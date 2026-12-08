@@ -446,6 +446,10 @@ func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer strin
 			out.err = fail(403, "Open Fleet to complete this request")
 			return out
 		}
+		if at.replied && ownerActionOf(qr.Options) != nil {
+			out.err = fail(400, "Use the action buttons on the question")
+			return out
+		}
 		if !mayAccessProjectID(p, deref(qr.ProjectID)) && deref(qr.ProjectID) != "" {
 			out.err = fail(403, "no access to project "+deref(qr.ProjectID))
 			return out

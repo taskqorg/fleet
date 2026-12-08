@@ -25,7 +25,7 @@ func TestPublishingGCSelection(t *testing.T) {
 	}}, env.ownerHeaders(), &p)
 	var cancelled, completed, current contract.TaskDetail
 	for _, task := range []*contract.TaskDetail{&cancelled, &completed, &current} {
-		env.opInto(t, "task_create", doc{"title": "Invented publishing GC task", "projectId": project}, env.ownerHeaders(), task)
+		env.opInto(t, "task_create", doc{"title": "Invented publishing GC task", "projectId": project, "completionRequirements": doc{"visualImpact": "nonvisual"}}, env.ownerHeaders(), task)
 	}
 
 	now := time.Now().UTC()

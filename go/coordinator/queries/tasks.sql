@@ -590,6 +590,7 @@ SELECT * FROM question
 WHERE task_id = sqlc.arg(task_id)::text AND state = 'open' AND tombstoned_at IS NULL
  AND kind IN ('agent_question', 'operator_decision')
  AND (data @> '{"taskLaunch":true}'::jsonb) = sqlc.arg(task_launch)::boolean
+ AND (options->'ownerAction') IS NOT DISTINCT FROM sqlc.narg(owner_action)::jsonb
 ORDER BY seq LIMIT 1;
 
 -- name: TaskFailureRoomSession :one

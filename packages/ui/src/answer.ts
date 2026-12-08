@@ -1,7 +1,7 @@
 // Answering open questions, the same way on every screen (controls/decision-block.md#open-question, OR-53): the labels a
 // question is answered with and the write state of a view's answers. `controls/open-question.tsx` shows them.
 import { createSignal } from 'solid-js';
-import type { MachineEnrollmentCard, ProductChoiceCard, SessionViewMachineAnswer } from '../../../contracts/generated/ops.ts';
+import type { MachineEnrollmentCard, ProductChoiceCard, QuestionOwnerAction, SessionViewMachineAnswer } from '../../../contracts/generated/ops.ts';
 import type { AcceptanceEvidenceRow } from './controls/acceptance-evidence.tsx';
 
 /** The connection a key request (a secret question) asks a key for: its options are {connection}. */
@@ -13,7 +13,7 @@ export const keyConnection = (options: unknown): string | undefined => {
 export type QuestionChoice = { label: string; value?: string; primary?: boolean };
 
 /** A question as the reads carry it: `questions_list` and `session_get` rows (text) and thread blocks (question). */
-export type OpenQuestionRow = AcceptanceEvidenceRow & { id: string; answerEligibility?: string; blockedAnswers?: string[]; code?: string | null; text?: string | null; question?: string | null; kind?: string | null; options?: unknown; deliveryAuthority?: boolean; choiceCard?: ProductChoiceCard; machineEnrollment?: MachineEnrollmentCard; machineAnswer?: SessionViewMachineAnswer };
+export type OpenQuestionRow = AcceptanceEvidenceRow & { id: string; answerEligibility?: string; blockedAnswers?: string[]; code?: string | null; text?: string | null; question?: string | null; kind?: string | null; options?: unknown; ownerAction?: QuestionOwnerAction; deliveryAuthority?: boolean; choiceCard?: ProductChoiceCard; machineEnrollment?: MachineEnrollmentCard; machineAnswer?: SessionViewMachineAnswer };
 
 /** Delivery decisions keep the same options on the task, the conversation and Telegram. */
 export function deliveryAuthorityChoices(options: unknown): string[] | undefined {
@@ -50,6 +50,15 @@ export function machineEnrollmentOutcome(answer?: string) {
   if (answer === 'Request changes') return 'A revised request needs a new owner decision.';
 }
 
+export function ownerQuestionOptions(options: unknown) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) return undefined;
+  const value = options as { ownerAction?: QuestionOwnerAction; choices?: unknown };
+  if (value.ownerAction?.kind === 'promote_visual_impact' && Array.isArray(value.choices)) return value;
+}
+
+export const isOwnerActionQuestion = (q: Pick<OpenQuestionRow, 'ownerAction' | 'options'>): boolean =>
+  !!q.ownerAction || !!ownerQuestionOptions(q.options);
+
 /**
  * The labels a question can be answered with, in the asker's order: its options (strings, or objects with a label or a
  * value), the two answers of an acceptance, `decline` for a key request (the key itself goes to `addKey`), else none.
@@ -58,7 +67,8 @@ export function answerLabels(q: Pick<OpenQuestionRow, 'kind' | 'options'>): stri
   if (keyConnection(q.options)) return ['decline'];
   const authority = deliveryAuthorityChoices(q.options);
   if (authority) return authority;
-  const choices = machineEnrollmentContent(q.options) ? (q.options as { choices?: unknown }).choices : q.options;
+  const choices = ownerQuestionOptions(q.options)?.choices ??
+    (machineEnrollmentContent(q.options) ? (q.options as { choices?: unknown }).choices : q.options);
   if (Array.isArray(choices) && choices.length) {
     return (choices as unknown[]).map(o => {
       if (o && typeof o === 'object') {
@@ -71,8 +81,8 @@ export function answerLabels(q: Pick<OpenQuestionRow, 'kind' | 'options'>): stri
   return q.kind === 'acceptance' ? ['accepted', 'rejected'] : [];
 }
 /** The answer buttons: `answerLabels`, the first one primary, except a key request's decline. */
-export const answerChoices = (q: Pick<OpenQuestionRow, 'kind' | 'options'>): QuestionChoice[] =>
-  answerLabels(q).map((label, i) => ({ label, primary: i === 0 && !keyConnection(q.options) }));
+export const answerChoices = (q: Pick<OpenQuestionRow, 'kind' | 'options' | 'ownerAction'>): QuestionChoice[] =>
+  answerLabels(q).map((label, i) => ({ label, primary: i === 0 && !keyConnection(q.options) && !isOwnerActionQuestion(q) }));
 
 export const reworkAnswer = (kind?: string | null) => kind === 'acceptance' ? 'rejected' : 'Request changes';
 
@@ -122,7 +132,8 @@ export function useAnswer<R = unknown>(io: AnswerIO<R>): Answers<R> {
         reply,
       } });
     } catch (e) {
-      const prefix = unknown ? 'Answer could not be confirmed' : 'The answer was not sent';
+      const prefix = unknown ? 'Answer could not be confirmed'
+        : isOwnerActionQuestion(q) ? 'Fleet could not apply the answer' : 'The answer was not sent';
       put(q.id, { error: `${prefix}: ${why(e)}`, retry, attempted: label });
     }
   };

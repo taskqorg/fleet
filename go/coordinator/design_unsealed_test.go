@@ -29,9 +29,9 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented unsealed design fixture."}},
 	}}, e.ownerHeaders(), &created)
 	var task, other contract.TaskDetail
-	e.opInto(t, "task_create", doc{"title": "Build from a draft", "projectId": project}, e.ownerHeaders(), &task)
+	e.opInto(t, "task_create", doc{"title": "Build from a draft", "projectId": project, "completionRequirements": doc{"visualImpact": "nonvisual"}}, e.ownerHeaders(), &task)
 	e.opInto(t, "task_update", doc{"taskId": task.Id, "visualImpact": "visual"}, e.ownerHeaders(), &task)
-	e.opInto(t, "task_create", doc{"title": "Another task", "projectId": project}, e.ownerHeaders(), &other)
+	e.opInto(t, "task_create", doc{"title": "Another task", "projectId": project, "completionRequirements": doc{"visualImpact": "nonvisual"}}, e.ownerHeaders(), &other)
 	artifact := func(taskID, name, hash string) string {
 		id := newID()
 		exec("INSERT INTO artifact (id,project_id,scope,content_hash,size,media_type,name,task_id,state) VALUES ($1,$2,'prod',$3,9,'text/html',$4,$5,'stored')", id, project, strings.Repeat(hash, 64), name, taskID)
@@ -235,7 +235,7 @@ func TestStandaloneDraftAcceptanceLeavesTaskForImplementation(t *testing.T) {
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented standalone draft fixture."}},
 	}}, e.ownerHeaders(), &project)
 	var task contract.TaskDetail
-	e.opInto(t, "task_create", doc{"title": "Implement the selected draft", "projectId": "fleet"}, e.ownerHeaders(), &task)
+	e.opInto(t, "task_create", doc{"title": "Implement the selected draft", "projectId": "fleet", "completionRequirements": doc{"visualImpact": "nonvisual"}}, e.ownerHeaders(), &task)
 	e.opInto(t, "task_update", doc{"taskId": task.Id, "visualImpact": "visual"}, e.ownerHeaders(), &task)
 
 	session, designer := newID(), newID()

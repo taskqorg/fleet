@@ -800,7 +800,7 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 }
 
 func askProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string) (contract.ProblemEscalateReply, error) {
-	existing, err := openTaskDecision(q, ask.TaskID, false)
+	existing, err := openTaskDecision(q, ask.TaskID, false, nil)
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err
 	}

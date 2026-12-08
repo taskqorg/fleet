@@ -664,7 +664,7 @@ func checkTaskLaunchQuestion(q *Request, taskID, projectID string) error {
 	return nil
 }
 
-func openTaskDecision(q *Request, taskID string, taskLaunch bool) (db.Question, error) {
+func openTaskDecision(q *Request, taskID string, taskLaunch bool, ownerAction *contract.QuestionOwnerAction) (db.Question, error) {
 	if taskID == "" {
 		return db.Question{}, nil
 	}
@@ -672,7 +672,11 @@ func openTaskDecision(q *Request, taskID string, taskLaunch bool) (db.Question, 
 	if err := q.db().TaskLifecycleLock(q.ctx(), taskID); err != nil {
 		return db.Question{}, err
 	}
-	row, err := q.db().TaskOpenDecision(q.ctx(), db.TaskOpenDecisionParams{TaskID: taskID, TaskLaunch: taskLaunch})
+	var actionJSON json.RawMessage
+	if ownerAction != nil {
+		actionJSON = jsonBytes(ownerAction)
+	}
+	row, err := q.db().TaskOpenDecision(q.ctx(), db.TaskOpenDecisionParams{TaskID: taskID, TaskLaunch: taskLaunch, OwnerAction: actionJSON})
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}
@@ -1512,7 +1516,7 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 			(row.Kind != db.QuestionKindAgentQuestion && row.Kind != db.QuestionKindAcceptance)) {
 		return "read-only", nil
 	}
-	if (data.HumanOnly && p.machine()) || (row.Kind == db.QuestionKindSecret && !fullAccess(p)) {
+	if (ownerActionOf(row.Options) != nil && !humanFleetOwner(q)) || (data.HumanOnly && p.machine()) || (row.Kind == db.QuestionKindSecret && !fullAccess(p)) {
 		return "read-only", nil
 	}
 	if data.TaskFailureTriage != nil {
@@ -1619,6 +1623,15 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	if len(cur.Data) > 0 {
 		decodeErr = json.Unmarshal(cur.Data, &data)
 	}
+	ownerAction := ownerActionOf(cur.Options)
+	if ownerAction != nil {
+		if !humanFleetOwner(q) || by != q.person.Email || by != deref(cur.AddressedTo) {
+			return nil, fail(403, "Only the addressed Fleet owner can answer this action")
+		}
+		if answer != approveVisualPromotion && answer != declineOwnerAction {
+			return nil, fail(400, "Choose Promote to full design or Decline")
+		}
+	}
 	if data.TaskFailureTriage != nil {
 		return answerTaskFailure(q, cur, data, answer, by)
 	}
@@ -1686,7 +1699,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 				return nil, fail(403, "This result requires human acceptance")
 			}
 		}
-		if !authority && !autoStall && !data.Idle && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
+		if ownerAction == nil && !authority && !autoStall && !data.Idle && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
 			if err := wakeQuestionReply(q, cur); err != nil {
 				return nil, err
 			}
@@ -1777,6 +1790,11 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		}
 		return nil, fail(409, "Question withdrawn")
 	}
+	if ownerAction != nil && answer == approveVisualPromotion {
+		if err := applyOwnerQuestionAction(q, cur, *ownerAction); err != nil {
+			return nil, err
+		}
+	}
 	if autoStall {
 		if err := applyWorkStallAnswer(q, cur, stall, answer); err != nil {
 			return nil, err
@@ -1794,7 +1812,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		if err := continueDeliveryAuthority(q, cur, delivery, answer); err != nil {
 			return nil, err
 		}
-	} else if !autoStall && !data.Idle && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
+	} else if (ownerAction == nil || answer == declineOwnerAction) && !autoStall && !data.Idle && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
 		if err := wakeQuestionReply(q, cur); err != nil {
 			return nil, err
 		}
@@ -1958,6 +1976,7 @@ type newTask struct {
 	Title, CreatedBy, DirectedBy, BlocksTaskID              string
 	CompletionRequirements                                  json.RawMessage
 	DependsOn                                               []string
+	RequireVisualImpact                                     bool // public Fleet intake requires the caller to classify scope
 	Held                                                    bool // a Held task: paused before its first queue (fleet-pm-agent.md §4)
 	Youtrack                                                *taskYoutrackLink
 }
@@ -2046,7 +2065,7 @@ func insertTask(q *Request, v newTask) (string, error) {
 	if deref(v.ProjectID) == "fleet" {
 		var requirements rawObject
 		_ = json.Unmarshal(cr, &requirements)
-		if _, declared := requirements["visualImpact"]; declared {
+		if _, declared := requirements["visualImpact"]; declared || v.RequireVisualImpact {
 			switch designImpactOf(cr) {
 			case "visual", "unknown", minorUIImpact, "nonvisual":
 			default:
@@ -2695,7 +2714,7 @@ func init() {
 		id, err := createTask(q, newTask{ProjectID: strPtr(r.ProjectId), BotID: strPtr(r.BotId), Title: r.Title, ExpectedOutcome: r.ExpectedOutcome, Priority: r.Priority,
 			CompletionRequirements: r.CompletionRequirements, ResultDestination: r.ResultDestination, CreatedBy: actor(q, "operator"), DirectedBy: director(q),
 			DependsOn: deps, BlocksTaskID: deref(r.BlocksTaskId), Held: q.agent != "" || (q.person != nil && q.person.MachineProjects != nil && r.Held == nil) || (r.Held != nil && *r.Held),
-			Youtrack: q.taskYoutrack})
+			Youtrack: q.taskYoutrack, RequireVisualImpact: true})
 		if err != nil {
 			return contract.TaskDetail{}, err
 		}

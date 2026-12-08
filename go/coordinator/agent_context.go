@@ -1155,8 +1155,13 @@ func sessionAttach(q *Request, r *contract.SessionTaskAttachRequest) (contract.S
 			return none, err
 		}
 		prof, _ := s.profile()
-		if needsDesignSelection(t) && s.Access != "read" && !fleetDesigner(s.ProjectID, prof.ID) {
-			return none, fail(409, "Start a task-bound implementation conversation so Fleet can admit its writer")
+		if s.Access != "read" && !fleetDesigner(s.ProjectID, prof.ID) {
+			if undeclaredDesignImpact(t) {
+				return none, fail(409, missingVisualImpactMessage)
+			}
+			if needsDesignSelection(t) {
+				return none, fail(409, "Start a task-bound implementation conversation so Fleet can admit its writer")
+			}
 		}
 		if err := taskAllowsWork(q, tid); err != nil {
 			return none, err

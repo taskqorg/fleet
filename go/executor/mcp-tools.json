@@ -251,6 +251,15 @@
       "properties": {
         "taskId": {"type": "string", "description": "For a task-bound execution, omit to use its task. An explicit ID must match. For a decision on another task, use its authorized task handoff."},
         "taskLaunch": {"type": "boolean", "description": "Set true when launching work on this task is the sole pending action. Fleet withdraws the question if the task is cancelled. Omit for shared questions and product decisions."},
+        "ownerAction": {
+          "type": "object", "additionalProperties": false, "required": ["kind", "visualImpact"],
+          "description": "Ask the Fleet owner to apply an operation to the bound task on approval. Omit blocker, choice, options and addressedTo.",
+          "properties": {
+            "kind": {"type": "string", "enum": ["promote_visual_impact"]},
+            "visualImpact": {"type": "string", "enum": ["visual"]},
+            "blockerQuestionId": {"type": "string", "description": "ID of the originating open technical blocker on this task. Approval closes it."}
+          }
+        },
         "blocker": {"type": "string", "enum": ["technical", "product", "authority", "access"], "description": "Route a blocking question on the task. Use without choice or addressedTo."},
         "addressedTo": {"type": "string", "description": "Email of an authorized Fleet person with project access. Defaults to the task director if set, otherwise the Fleet owner. Unsealed design choices always require and default to the Fleet owner."},
         "options": {"type": "array", "items": {"type": "string"}, "description": "Ordered answer values for a plain choice. Omit when supplying choice.options."},

@@ -751,6 +751,9 @@ func init() {
 		if err != nil {
 			return contract.QuestionAskReply{}, err
 		}
+		if r.OwnerAction != nil && (r.Choice != nil || r.Options != nil || r.Blocker != nil || r.AddressedTo != nil || isTrue(r.TaskLaunch)) {
+			return contract.QuestionAskReply{}, fail(400, "Omit choice, options, blocker, addressedTo and taskLaunch for an owner action")
+		}
 		if r.Choice != nil && r.Options != nil {
 			return contract.QuestionAskReply{}, fail(400, "Use options or choice.options")
 		}
@@ -761,23 +764,28 @@ func init() {
 		eid, fromExecution := strings.CutPrefix(q.agent, "execution:")
 		taskID := r.TaskId
 		var link db.TaskExecutionLinkRow
-		if r.Blocker != nil {
-			const unboundBlocker = "A blocker requires a task-bound execution. Continue in the task's worker execution or report the blocker through the authorized task or project handoff. Changing taskId cannot bind this execution."
+		if r.Blocker != nil || r.OwnerAction != nil {
+			unbound := "A blocker requires a task-bound execution. Continue in the task's worker execution or report the blocker through the authorized task or project handoff. Changing taskId cannot bind this execution."
+			mismatch := "The blocker taskId must match the asking execution's task. Omit taskId to use the asking execution's task."
+			if r.OwnerAction != nil {
+				unbound = "An owner action requires a task-bound execution"
+				mismatch = "The owner action taskId must match the asking execution's task. Omit taskId to use the asking execution's task."
+			}
 			if r.Choice != nil || r.AddressedTo != nil {
 				return contract.QuestionAskReply{}, fail(400, "Omit choice and addressedTo for a blocker")
 			}
 			if !fromExecution {
-				return contract.QuestionAskReply{}, fail(400, unboundBlocker)
+				return contract.QuestionAskReply{}, fail(400, unbound)
 			}
 			link, err = q.db().TaskExecutionLink(q.ctx(), eid)
 			if err != nil {
 				return contract.QuestionAskReply{}, err
 			}
 			if deref(link.TaskID) == "" || deref(link.SessionID) == "" {
-				return contract.QuestionAskReply{}, fail(400, unboundBlocker)
+				return contract.QuestionAskReply{}, fail(400, unbound)
 			}
 			if taskID != nil && *taskID != *link.TaskID {
-				return contract.QuestionAskReply{}, fail(400, "The blocker taskId must match the asking execution's task. Omit taskId to use the asking execution's task.")
+				return contract.QuestionAskReply{}, fail(400, mismatch)
 			}
 			taskID = link.TaskID
 		}
@@ -785,13 +793,18 @@ func init() {
 			d := projectQuestionOf(row)
 			var data struct {
 				productChoiceData
-				Blocker    string `json:"blocker"`
-				TaskLaunch bool   `json:"taskLaunch"`
+				Blocker           string `json:"blocker"`
+				TaskLaunch        bool   `json:"taskLaunch"`
+				OwnerActionReason string `json:"ownerActionReason"`
 			}
 			_ = json.Unmarshal(row.Data, &data)
-			if d.Text != r.Text || !reflect.DeepEqual(data.Choice, r.Choice) ||
+			originalText := d.Text
+			if d.OwnerAction != nil {
+				originalText = data.OwnerActionReason
+			}
+			if originalText != r.Text || !reflect.DeepEqual(d.OwnerAction, r.OwnerAction) || !reflect.DeepEqual(data.Choice, r.Choice) ||
 				data.Blocker != deref(r.Blocker) || data.TaskLaunch != taskLaunch ||
-				r.Choice == nil && !slices.Equal(d.Options, r.Options) ||
+				r.Choice == nil && r.OwnerAction == nil && !slices.Equal(d.Options, r.Options) ||
 				r.AddressedTo != nil && strings.ToLower(*r.AddressedTo) != deref(row.AddressedTo) ||
 				taskID != nil && *taskID != deref(row.TaskID) {
 				return contract.QuestionAskReply{}, fail(409, "Question identity conflict")
@@ -810,7 +823,7 @@ func init() {
 		at := time.UnixMilli(v.CreatedAt).UTC()
 		ask := questionAsk{ID: v.Id, Kind: "operator_decision", Text: r.Text, ProjectID: r.ProjectId, AskedBy: &v.Actor, RequestID: &v.RequestId, AskedAt: &at, Options: options, TaskLaunch: taskLaunch}
 		var parentBotID string
-		if r.Blocker != nil {
+		if r.Blocker != nil || r.OwnerAction != nil {
 			ask.TaskID, ask.SessionID, ask.ExecutionID, ask.AskedBy = *taskID, link.SessionID, &eid, &q.agent
 		} else if fromExecution {
 			ex, err := getExecution(q, eid)
@@ -829,7 +842,9 @@ func init() {
 			}
 		}
 		var holder string
-		if r.Blocker != nil {
+		if r.OwnerAction != nil {
+			holder, err = configureOwnerQuestionAction(q, *r.OwnerAction, &ask)
+		} else if r.Blocker != nil {
 			holder, err = configureTaskBlocker(q, *r.Blocker, &ask)
 		} else {
 			holder, err = configureProductChoice(q, r, &ask)
@@ -837,7 +852,7 @@ func init() {
 		if err != nil {
 			return v, err
 		}
-		existing, err := openTaskDecision(q, ask.TaskID, taskLaunch)
+		existing, err := openTaskDecision(q, ask.TaskID, taskLaunch, r.OwnerAction)
 		if err != nil {
 			return v, err
 		}
@@ -857,7 +872,7 @@ func init() {
 		if _, err = askQuestionAs(q, ask); err != nil {
 			return v, err
 		}
-		v.Options = tgChoices(ask.Options)
+		v.Text, v.Options, v.OwnerAction = ask.Text, tgChoices(ask.Options), r.OwnerAction
 		if holder != "" {
 			if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: holder, ID: ask.ID}); err != nil {
 				return v, err
@@ -1194,7 +1209,7 @@ func catalogueHead(q *Request) (rawObject, error) {
 func projectQuestionOf(x db.Question) contract.ProjectQuestion {
 	ms := func(t time.Time) int64 { return int64(math.Round(float64(t.UnixMicro()) / 1000)) }
 	v := contract.ProjectQuestion{Id: x.ID, ProjectId: deref(x.ProjectID), RequestId: deref(x.RequestID), Text: x.Text, State: string(x.State),
-		CreatedAt: ms(x.AskedAt), Actor: deref(x.AskedBy), AddressedTo: x.AddressedTo, Options: tgChoices(x.Options)}
+		CreatedAt: ms(x.AskedAt), Actor: deref(x.AskedBy), AddressedTo: x.AddressedTo, Options: tgChoices(x.Options), OwnerAction: ownerActionOf(x.Options)}
 	var data productChoiceData
 	if json.Unmarshal(x.Data, &data) == nil && data.Choice != nil {
 		v.Code, v.Choice = x.Code, data.Choice

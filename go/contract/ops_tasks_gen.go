@@ -1421,28 +1421,34 @@ func (v *ProjectPipelineViewRequest) Validate() error {
 
 // ProjectQuestion: A project question to the operator; state waiting or answered.
 type ProjectQuestion struct {
-	Actor       string         `json:"actor"`
-	AddressedTo *string        `json:"addressedTo,omitempty"`
-	Answer      *string        `json:"answer,omitempty"`
-	AnsweredAt  *int64         `json:"answeredAt,omitempty"`
-	AnsweredBy  *string        `json:"answeredBy,omitempty"`
-	Choice      *ProductChoice `json:"choice,omitempty"`
-	Code        *string        `json:"code,omitempty"`
-	CreatedAt   int64          `json:"createdAt"`
-	Hint        *string        `json:"hint,omitempty"`
-	Id          string         `json:"id"`
-	Options     []string       `json:"options,omitempty"`
-	ProjectId   string         `json:"projectId"`
-	RequestId   string         `json:"requestId"`
-	Reused      *bool          `json:"reused,omitempty"`
-	State       string         `json:"state"`
-	Text        string         `json:"text"`
+	Actor       string               `json:"actor"`
+	AddressedTo *string              `json:"addressedTo,omitempty"`
+	Answer      *string              `json:"answer,omitempty"`
+	AnsweredAt  *int64               `json:"answeredAt,omitempty"`
+	AnsweredBy  *string              `json:"answeredBy,omitempty"`
+	Choice      *ProductChoice       `json:"choice,omitempty"`
+	Code        *string              `json:"code,omitempty"`
+	CreatedAt   int64                `json:"createdAt"`
+	Hint        *string              `json:"hint,omitempty"`
+	Id          string               `json:"id"`
+	Options     []string             `json:"options,omitempty"`
+	OwnerAction *QuestionOwnerAction `json:"ownerAction,omitempty"`
+	ProjectId   string               `json:"projectId"`
+	RequestId   string               `json:"requestId"`
+	Reused      *bool                `json:"reused,omitempty"`
+	State       string               `json:"state"`
+	Text        string               `json:"text"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ProjectQuestion) Validate() error {
 	if v.Choice != nil {
 		if err := Check(v.Choice, "choice"); err != nil {
+			return err
+		}
+	}
+	if v.OwnerAction != nil {
+		if err := Check(v.OwnerAction, "ownerAction"); err != nil {
 			return err
 		}
 	}
@@ -2062,15 +2068,16 @@ func (v *QuestionAnswerRequest) Validate() error {
 type QuestionAskReply = ProjectQuestion
 
 type QuestionAskRequest struct {
-	AddressedTo *string        `json:"addressedTo,omitempty"`
-	Blocker     *string        `json:"blocker,omitempty"`
-	Choice      *ProductChoice `json:"choice,omitempty"`
-	Options     []string       `json:"options,omitempty"`
-	ProjectId   string         `json:"projectId"`
-	RequestId   string         `json:"requestId"`
-	TaskId      *string        `json:"taskId,omitempty"`
-	TaskLaunch  *bool          `json:"taskLaunch,omitempty"`
-	Text        string         `json:"text"`
+	AddressedTo *string              `json:"addressedTo,omitempty"`
+	Blocker     *string              `json:"blocker,omitempty"`
+	Choice      *ProductChoice       `json:"choice,omitempty"`
+	Options     []string             `json:"options,omitempty"`
+	OwnerAction *QuestionOwnerAction `json:"ownerAction,omitempty"`
+	ProjectId   string               `json:"projectId"`
+	RequestId   string               `json:"requestId"`
+	TaskId      *string              `json:"taskId,omitempty"`
+	TaskLaunch  *bool                `json:"taskLaunch,omitempty"`
+	Text        string               `json:"text"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }
@@ -2094,6 +2101,11 @@ func (v *QuestionAskRequest) UnmarshalJSON(b []byte) error {
 func (v *QuestionAskRequest) Validate() error {
 	if v.Choice != nil {
 		if err := Check(v.Choice, "choice"); err != nil {
+			return err
+		}
+	}
+	if v.OwnerAction != nil {
+		if err := Check(v.OwnerAction, "ownerAction"); err != nil {
 			return err
 		}
 	}
@@ -2164,6 +2176,17 @@ func (v QuestionKind) Valid() bool {
 		}
 	}
 	return false
+}
+
+type QuestionOwnerAction struct {
+	BlockerQuestionId *string `json:"blockerQuestionId,omitempty"`
+	Kind              string  `json:"kind"`
+	VisualImpact      string  `json:"visualImpact"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *QuestionOwnerAction) Validate() error {
+	return nil
 }
 
 type QuestionRecommendReply struct {
@@ -3003,7 +3026,7 @@ func (v *TaskConversation) Validate() error {
 
 type TaskCreateReply = TaskDetail
 
-// TaskCreateRequest: held: the task waits for task_release (always for an agent). For Fleet tasks, declare completionRequirements.visualImpact as visual, unknown, minor-ui or nonvisual.
+// TaskCreateRequest: held: the task waits for task_release (always for an agent). Fleet tasks require completionRequirements.visualImpact: visual, unknown, minor-ui or nonvisual.
 type TaskCreateRequest struct {
 	BlocksTaskId           *string         `json:"blocksTaskId,omitempty"`
 	BotId                  *string         `json:"botId,omitempty"`
@@ -3849,7 +3872,7 @@ func init() {
 		"project_view":            {Read: true, Long: false, Errors: []int{400, 404}, Auth: "project:projectId", Agent: "tool", Description: "One project's Overview in one read (docs/design-system/pages/projects.md): its open questions and the Lab decisions waiting for you (finished experiments without a decision, each variant with its score, trials, failures, median time and cost), tasks in flight, the pipelines it uses grouped by job (catalogue methods in use or scoped to it and the pipelines its Lab experiments ran, each with its best result on the project's sample), the latest results and conversations, and delivery (pull requests in flight, merged count, the last merge). Counted on the server.", View: true, Changes: []string{"session", "execution", "task", "question", "experiment", "artifact", "delivery:delivery-state:", "definition", "host"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\"],\"type\":\"object\"}")},
 		"projects_view":           {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "The Projects screen in one read: each visible project's open questions, sessions working and tasks in flight (the catalogue, every project), and the summary over the focus (projectIds or excludeProjectIds, '-' is work outside projects): the open questions waiting for you (the first 3 and how many), each project's sessions working and tasks in flight, and the pull requests in flight. Counted on the server.", View: true, Changes: []string{"session", "execution", "task", "question", "delivery:delivery-state:", "definition", "host"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"$comment\":\"The summary leaves these projects out ('-': work outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectIds\":{\"$comment\":\"The summary's focus: only these projects ('-': work outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},
 		"question_answer":         {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "Answers a project question, or any other question by id.", InputSchema: json.RawMessage("{\"$comment\":\"Answers a project question, or any other question by id.\",\"additionalProperties\":true,\"properties\":{\"answer\":{\"type\":\"string\"},\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"questionId\":{\"type\":\"string\"}},\"required\":[\"questionId\",\"answer\"],\"type\":\"object\"}")},
-		"question_ask":            {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "project:projectId", Agent: "tool", Description: "For a question whose sole pending action is launching work on its task, set taskLaunch: true. Fleet withdraws it when that task is cancelled. Omit for shared questions and product decisions. Ask a project question with text and a stable requestId. For a task blocker, supply blocker from a task-bound execution. An omitted taskId defaults to that execution's task. An explicit taskId must match. Omit choice and addressedTo. Use technical for technical and routing blockers so Fleet assigns the project PM bot. Use product, authority or access for decisions reserved to the Fleet owner (humanOnly). If Fleet reports no unambiguous PM, ask the owner to resolve only that routing prerequisite using an authority or access blocker. For plain multiple-choice questions, set options to ordered answer values. For a structured decision between options, omit blocker and supply choice in English with decision, onSilence, stable options, optionDetails keyed by those exact values with label, effect and optional imageArtifactIds, and recommendation with option and reason. For draft choices put actual consequences in effect, name retained preview images in imageArtifactIds, and use unsealedArtifacts for owner-selectable drafts. For one standalone unsealed draft, supply one option and attach the retained desktop and mobile previews to it. Fleet adds Rework automatically, so omit rework options. In a task-bound execution, omit taskId for a structured decision or use the bound task ID. For a decision on another task, use its authorized task handoff. For a structured decision, addressedTo takes an authorized Fleet person's email with project access. It defaults to the task director if set, otherwise the Fleet owner. An unsealed design choice always requires and defaults to the Fleet owner. A received HTTP 400 ends that submission. Correct the reported prerequisite before sending a new requestId. If you cannot correct it, stop submitting and report it through the authorized task or project handoff. If delivery is unconfirmed, follow the tool's receipt lookup or replay guidance with the original identity. Read the answer with question_history. If reused is true, read the existing task question with questions_list. Report persistent delivery blockers with publishing_report_blocker.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"addressedTo\":{\"type\":\"string\"},\"blocker\":{\"enum\":[\"technical\",\"product\",\"authority\",\"access\"],\"type\":\"string\"},\"choice\":{\"additionalProperties\":false,\"properties\":{\"decision\":{\"description\":\"One sentence that states the decision.\",\"type\":\"string\"},\"onSilence\":{\"description\":\"One sentence that states what happens if nobody answers.\",\"type\":\"string\"},\"optionDetails\":{\"additionalProperties\":{\"additionalProperties\":false,\"properties\":{\"effect\":{\"description\":\"The actual consequence of selecting this option, without repeating the label or saying that Fleet records it.\",\"type\":\"string\"},\"imageArtifactIds\":{\"items\":{\"description\":\"ID of a stored image artifact in this project.\",\"type\":\"string\"},\"type\":\"array\"},\"label\":{\"description\":\"Short button label.\",\"type\":\"string\"}},\"type\":\"object\"},\"type\":\"object\"},\"options\":{\"items\":{\"description\":\"Stable value returned as the answer.\",\"type\":\"string\"},\"type\":\"array\"},\"recommendation\":{\"additionalProperties\":false,\"properties\":{\"option\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"option\",\"reason\"],\"type\":\"object\"},\"unsealedArtifacts\":{\"additionalProperties\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"description\":\"Exact option values mapped to stored draft artifact IDs of the visual Fleet task.\",\"type\":\"object\"}},\"required\":[\"options\"],\"type\":\"object\"},\"options\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"},\"taskLaunch\":{\"type\":\"boolean\"},\"text\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"requestId\",\"text\"],\"type\":\"object\"}")},
+		"question_ask":            {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "project:projectId", Agent: "tool", Description: "For a question whose sole pending action is launching work on its task, set taskLaunch: true. Fleet withdraws it when that task is cancelled. Omit for shared questions and product decisions. Ask a project question with text and a stable requestId. For typed owner promotion on the bound Fleet task, set ownerAction.kind to promote_visual_impact and visualImpact to visual. Pass the originating technical blocker ID as ownerAction.blockerQuestionId to close it on approval. Omit blocker, choice, options and addressedTo. For a task blocker, supply blocker from a task-bound execution. An omitted taskId defaults to that execution's task. An explicit taskId must match. Omit choice and addressedTo. Use technical for technical and routing blockers so Fleet assigns the project PM bot. Use product, authority or access for decisions reserved to the Fleet owner (humanOnly). If Fleet reports no unambiguous PM, ask the owner to resolve only that routing prerequisite using an authority or access blocker. For plain multiple-choice questions, set options to ordered answer values. For a structured decision between options, omit blocker and supply choice in English with decision, onSilence, stable options, optionDetails keyed by those exact values with label, effect and optional imageArtifactIds, and recommendation with option and reason. For draft choices put actual consequences in effect, name retained preview images in imageArtifactIds, and use unsealedArtifacts for owner-selectable drafts. For one standalone unsealed draft, supply one option and attach the retained desktop and mobile previews to it. Fleet adds Rework automatically, so omit rework options. In a task-bound execution, omit taskId for a structured decision or use the bound task ID. For a decision on another task, use its authorized task handoff. For a structured decision, addressedTo takes an authorized Fleet person's email with project access. It defaults to the task director if set, otherwise the Fleet owner. An unsealed design choice always requires and defaults to the Fleet owner. A received HTTP 400 ends that submission. Correct the reported prerequisite before sending a new requestId. If you cannot correct it, stop submitting and report it through the authorized task or project handoff. If delivery is unconfirmed, follow the tool's receipt lookup or replay guidance with the original identity. Read the answer with question_history. If reused is true, read the existing task question with questions_list. Report persistent delivery blockers with publishing_report_blocker.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"addressedTo\":{\"type\":\"string\"},\"blocker\":{\"enum\":[\"technical\",\"product\",\"authority\",\"access\"],\"type\":\"string\"},\"choice\":{\"additionalProperties\":false,\"properties\":{\"decision\":{\"description\":\"One sentence that states the decision.\",\"type\":\"string\"},\"onSilence\":{\"description\":\"One sentence that states what happens if nobody answers.\",\"type\":\"string\"},\"optionDetails\":{\"additionalProperties\":{\"additionalProperties\":false,\"properties\":{\"effect\":{\"description\":\"The actual consequence of selecting this option, without repeating the label or saying that Fleet records it.\",\"type\":\"string\"},\"imageArtifactIds\":{\"items\":{\"description\":\"ID of a stored image artifact in this project.\",\"type\":\"string\"},\"type\":\"array\"},\"label\":{\"description\":\"Short button label.\",\"type\":\"string\"}},\"type\":\"object\"},\"type\":\"object\"},\"options\":{\"items\":{\"description\":\"Stable value returned as the answer.\",\"type\":\"string\"},\"type\":\"array\"},\"recommendation\":{\"additionalProperties\":false,\"properties\":{\"option\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"option\",\"reason\"],\"type\":\"object\"},\"unsealedArtifacts\":{\"additionalProperties\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"description\":\"Exact option values mapped to stored draft artifact IDs of the visual Fleet task.\",\"type\":\"object\"}},\"required\":[\"options\"],\"type\":\"object\"},\"options\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"ownerAction\":{\"additionalProperties\":false,\"properties\":{\"blockerQuestionId\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"promote_visual_impact\"],\"type\":\"string\"},\"visualImpact\":{\"enum\":[\"visual\"],\"type\":\"string\"}},\"required\":[\"kind\",\"visualImpact\"],\"type\":\"object\"},\"projectId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"},\"taskLaunch\":{\"type\":\"boolean\"},\"text\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"requestId\",\"text\"],\"type\":\"object\"}")},
 		"question_history":        {Read: true, Long: false, Errors: []int{404}, Auth: "project:projectId", Agent: "tool", Description: "Questions asked in a project (projectId) with their answers", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"required\":[\"projectId\"],\"type\":\"object\"}")},
 		"question_recommend":      {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "As the assigned project duty bot, record a recommendation and reason or localized copy for a private decision card. This does not answer the question.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"presentation\":{\"additionalProperties\":false,\"properties\":{\"language\":{\"enum\":[\"ru\"],\"type\":\"string\"},\"onSilence\":{\"description\":\"The consequence of silence in Russian, preserving the English meaning.\",\"type\":\"string\"},\"options\":{\"additionalProperties\":{\"additionalProperties\":false,\"properties\":{\"effect\":{\"type\":\"string\"},\"label\":{\"type\":\"string\"}},\"required\":[\"label\",\"effect\"],\"type\":\"object\"},\"description\":\"Map exact offered options to Russian labels and consequences. Never change answer values.\",\"type\":\"object\"},\"reason\":{\"description\":\"The recommendation's reason in Russian.\",\"type\":\"string\"},\"summary\":{\"description\":\"One sentence in Russian. For acceptance state what was delivered. For a choice state the decision.\",\"type\":\"string\"}},\"required\":[\"language\",\"summary\"],\"type\":\"object\"},\"questionCode\":{\"type\":\"string\"},\"recommendation\":{\"additionalProperties\":false,\"properties\":{\"option\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"option\",\"reason\"],\"type\":\"object\"}},\"required\":[\"questionCode\"],\"type\":\"object\"}")},
 		"questions":               {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "bound:session", Description: "List questions", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"sessionId\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"}},\"type\":\"object\"}")},
@@ -3857,7 +3880,7 @@ func init() {
 		"questions_list":          {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Questions by id, project, task, state or kind. Pass questionId to read answerEligibility for one visible open question. Eligible is a current observation for this caller. Rework-only permits only the offered rework answer. Read-only or unavailable gives no permission to submit through this view. Unknown or omitted means eligibility is unverified. blockedAnswers lists choices currently barred. Answer tools apply their own authority and state checks.", Changes: []string{"question", "task", "artifact", "execution"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"botId\":{\"type\":\"string\"},\"excludeProjectIds\":{\"$comment\":\"leave out rows of these projects (the app passes the person's ignored projects while the view names no project, OR-34); '-' is no project (an empty id or null is a 400); applied after projectIds, so a project in both is left out. Agents see every project unless they pass it.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"forPeople\":{\"$comment\":\"only questions to people: leaves out those addressed to a bot (a question in a task a bot manages), as Home and Needs you count\",\"type\":\"boolean\"},\"includeFailureTriage\":{\"$comment\":\"include terminal task failure triage in forPeople results, as the Questions inbox and its badge do\",\"type\":\"boolean\"},\"kind\":{\"type\":\"string\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"},\"projectIds\":{\"$comment\":\"keep rows of these projects only (the app passes the person's focus, OR-34); '-' is no project\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"questionId\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"questions_withdraw":      {Read: false, Long: false, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "Withdraw open questions with a reason. Available to the asker, a later execution of the same task session, the assigned or re-addressed technical blocker recipient, and full-access people. Each withdrawal is audited and releases its question wait.", InputSchema: json.RawMessage("{\"$comment\":\"Withdraws open questions within the caller’s authority; one audit row per question.\",\"additionalProperties\":false,\"properties\":{\"ids\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"ids\",\"reason\"],\"type\":\"object\"}")},
 		"task_cancel":             {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Cancel a task (taskId): no further work starts and running work is asked to stop", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
-		"task_create":             {Read: false, Long: false, Errors: []int{400, 403, 404, 409, 503}, Auth: "person", Agent: "bound:focus", Description: "held: the task waits for task_release (always for an agent). youtrackIssue links a readable issue key or immutable issue ID in the project's active YouTrack binding. An existing link returns 409. For Fleet tasks, declare completionRequirements.visualImpact as visual, unknown, minor-ui or nonvisual.", InputSchema: json.RawMessage("{\"$comment\":\"held: the task waits for task_release (always for an agent). For Fleet tasks, declare completionRequirements.visualImpact as visual, unknown, minor-ui or nonvisual.\",\"additionalProperties\":true,\"properties\":{\"blocksTaskId\":{\"$comment\":\"Atomically make this task a prerequisite of the named open task in the same project.\",\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"completionRequirements\":{},\"dependsOn\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"expectedOutcome\":{\"type\":\"string\"},\"held\":{\"type\":\"boolean\"},\"priority\":{\"type\":\"string\"},\"projectId\":{\"type\":[\"string\",\"null\"]},\"resultDestination\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"youtrackIssue\":{\"description\":\"Readable YouTrack issue key or immutable ID in the Fleet project’s active binding.\",\"type\":\"string\"}},\"required\":[\"title\"],\"type\":\"object\"}")},
+		"task_create":             {Read: false, Long: false, Errors: []int{400, 403, 404, 409, 503}, Auth: "person", Agent: "bound:focus", Description: "held: the task waits for task_release (always for an agent). youtrackIssue links a readable issue key or immutable issue ID in the project's active YouTrack binding. An existing link returns 409. Fleet tasks require completionRequirements.visualImpact: visual, unknown, minor-ui or nonvisual.", InputSchema: json.RawMessage("{\"$comment\":\"held: the task waits for task_release (always for an agent). Fleet tasks require completionRequirements.visualImpact: visual, unknown, minor-ui or nonvisual.\",\"additionalProperties\":true,\"properties\":{\"blocksTaskId\":{\"$comment\":\"Atomically make this task a prerequisite of the named open task in the same project.\",\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"completionRequirements\":{\"description\":\"Required for Fleet tasks. Include visualImpact: visual, unknown, minor-ui or nonvisual.\"},\"dependsOn\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"expectedOutcome\":{\"type\":\"string\"},\"held\":{\"type\":\"boolean\"},\"priority\":{\"type\":\"string\"},\"projectId\":{\"type\":[\"string\",\"null\"]},\"resultDestination\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"youtrackIssue\":{\"description\":\"Readable YouTrack issue key or immutable ID in the Fleet project’s active binding.\",\"type\":\"string\"}},\"required\":[\"title\"],\"type\":\"object\"}")},
 		"task_derived_check":      {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Check that stored task states match the states derived from their executions", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
 		"task_get":                {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Read a task with its executions, questions, results and visualStage for declared Fleet visual work. Pass the task UUID (id from a search task hit or a task_page row) as taskId. If you have a task code such as T-FLT-42, look it up with search or task_page first.", Changes: []string{"task", "execution", "question", "artifact", "problem"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"$comment\":\"Task UUID from the id field of a search task hit or task_page row. Display codes such as T-FLT-42 are only for lookup.\",\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_hold":               {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Hold a task (taskId): no new work starts until task_release", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},

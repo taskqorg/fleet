@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -91,7 +92,7 @@ func publishDefinitions(q *Request, keys []contract.DefinitionKey, preview, keep
 		return out, fail(409, "No project has Fleet's repository ("+githubPublicRepo+") and a worker role")
 	}
 	title, outcome := publishBrief(heads)
-	task, err := createTask(q, newTask{ProjectID: &project, Title: title, ExpectedOutcome: &outcome, CreatedBy: actor(q, "operator"), DirectedBy: director(q)})
+	task, err := createTask(q, newTask{ProjectID: &project, Title: title, ExpectedOutcome: &outcome, CompletionRequirements: json.RawMessage(`{"visualImpact":"nonvisual"}`), CreatedBy: actor(q, "operator"), DirectedBy: director(q)})
 	if err != nil {
 		return out, err
 	}
