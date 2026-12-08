@@ -80,10 +80,11 @@ func hostLoadFromContract(l *contract.HostLoad, now int64) *hostLoadObservation 
 // free memory would stay refused; swap above ruleSwapUsedShare is named in the reason and fires host-saturation
 // (docs/designs/fleet-host-cleanup.md#6-host-saturation). The reason names the top three memory consumers.
 func hostOverloadReason(hostID string, load *hostLoadObservation, now int64) string {
-	if load == nil {
-		return ""
-	}
-	if load.UpdatedAt > 0 && now-load.UpdatedAt >= hostLoadStaleMs {
+	return hostOverloadWithMemory(hostID, load, now, 0, 0)
+}
+
+func hostOverloadWithMemory(hostID string, load *hostLoadObservation, now int64, assigned, candidate float64) string {
+	if !usableHostLoad(load, now) {
 		return ""
 	}
 	var why string
@@ -92,10 +93,15 @@ func hostOverloadReason(hostID string, load *hostLoadObservation, now int64) str
 		why = fmt.Sprintf("free disk %.1f GB (%.1f%%)", *load.DiskFree/1e9, 100*(*load.DiskFree)/(*load.DiskTotal))
 	case load.Cpus != nil && *load.Cpus > 0 && load.Load1 != nil && *load.Load1 > float64(*load.Cpus):
 		why = fmt.Sprintf("load %.2f on %d cores", *load.Load1, *load.Cpus)
-	case load.MemTotal != nil && *load.MemTotal > 0 && load.MemFree != nil && *load.MemFree < ruleMemFreeShare*(*load.MemTotal):
-		why = fmt.Sprintf("free memory %.0f%% below %.0f%%", 100*(*load.MemFree)/(*load.MemTotal), 100*ruleMemFreeShare)
 	default:
-		return ""
+		why = hostMemoryReservation(load, assigned, candidate)
+		if why == "" && load.MemTotal != nil && *load.MemTotal > 0 &&
+			load.MemFree != nil && *load.MemFree < ruleMemFreeShare*(*load.MemTotal) {
+			why = fmt.Sprintf("free memory %.0f%% below %.0f%%", 100*(*load.MemFree)/(*load.MemTotal), 100*ruleMemFreeShare)
+		}
+		if why == "" {
+			return ""
+		}
 	}
 	if load.SwapTotal != nil && *load.SwapTotal > 0 && load.SwapUsed != nil && *load.SwapUsed > ruleSwapUsedShare*(*load.SwapTotal) {
 		why += fmt.Sprintf(", swap %s/%s GB", gb(*load.SwapUsed), gb(*load.SwapTotal))
@@ -105,6 +111,25 @@ func hostOverloadReason(hostID string, load *hostLoadObservation, now int64) str
 		reason += "; top: " + top
 	}
 	return reason
+}
+
+func usableHostLoad(load *hostLoadObservation, now int64) bool {
+	return load != nil && (load.UpdatedAt <= 0 || now-load.UpdatedAt < hostLoadStaleMs)
+}
+
+func hostMemoryReservation(load *hostLoadObservation, assigned, candidate float64) string {
+	if assigned+candidate <= 0 || load.MemTotal == nil || *load.MemTotal <= 0 || load.MemFree == nil {
+		return ""
+	}
+	free := *load.MemFree
+	floor := ruleMemFreeShare * *load.MemTotal
+	remaining := free - assigned - candidate
+	if remaining < floor {
+		const gib = 1 << 30
+		return fmt.Sprintf("free memory %.2f GiB minus %.2f GiB reserved for assigned runs and %.2f GiB for this run leaves %.2f GiB, below the %.2f GiB free-memory floor",
+			free/gib, assigned/gib, candidate/gib, remaining/gib, floor/gib)
+	}
+	return ""
 }
 
 // gb: bytes as whole gigabytes (GiB), at least one decimal below 10 GB so small hosts do not read 0.

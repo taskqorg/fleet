@@ -1920,6 +1920,10 @@
           "type": "integer",
           "minimum": 0
         },
+        "memoryNearPeakMs": {
+          "type": "integer",
+          "minimum": 0
+        },
         "activeMs": {
           "type": "integer",
           "minimum": 0

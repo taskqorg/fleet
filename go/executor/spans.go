@@ -565,6 +565,9 @@ func executionSpan(execution string, l *live) {
 		} else {
 			s.Set("missing.cpu_seconds", "no sample")
 		}
+		if r := l.workerExit.Resources; r != nil && r.MemoryNearPeakMs != nil {
+			s.Set("fleet.memory_near_peak_ms", strconv.FormatInt(*r.MemoryNearPeakMs, 10))
+		}
 		switch {
 		case l.workerExit.TimedOut:
 			s.Fail("timeout")
@@ -603,6 +606,9 @@ func executionSpan(execution string, l *live) {
 		s.PeakRSSBytes = &peak
 	} else {
 		s.Set("missing.cpu_seconds", "no sample")
+	}
+	if ms := l.memoryNearPeakMs(); ms != nil {
+		s.Set("fleet.memory_near_peak_ms", strconv.FormatInt(*ms, 10))
 	}
 	switch {
 	case l.timedOut:

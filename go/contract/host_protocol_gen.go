@@ -1601,6 +1601,7 @@ type ExecutionResourceSummary struct {
 	CpuMissingReason    *ExecutionResourceMissingReason `json:"cpuMissingReason,omitempty"`
 	CpuMs               *int64                          `json:"cpuMs,omitempty"`
 	MemoryMissingReason *ExecutionResourceMissingReason `json:"memoryMissingReason,omitempty"`
+	MemoryNearPeakMs    *int64                          `json:"memoryNearPeakMs,omitempty"`
 	PeakMemoryBytes     *int64                          `json:"peakMemoryBytes,omitempty"`
 	ToolCalls           map[string]ToolCallCounter      `json:"toolCalls,omitempty"`
 	ToolCallsOther      *ToolCallCounter                `json:"toolCallsOther,omitempty"`

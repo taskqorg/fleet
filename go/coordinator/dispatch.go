@@ -333,7 +333,8 @@ type dispatchContext struct {
 	roots                  map[string][]string
 	conns                  map[string][]string             // git connection names each host reported; absent: unknown
 	loads                  map[string]*hostLoadObservation // latest reported load/CPU/memory per host
-	running                map[string]int64                // active executions (preparing/running) per host, updated in-pass
+	memory                 placementMemory
+	running                map[string]int64 // active executions (preparing/running) per host, updated in-pass
 	runningAgents          map[string]int64
 	updating               map[string]string // pending executor release by host
 	accounts               []dispatchAccountRec
@@ -517,6 +518,10 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 	for _, r := range runningRows {
 		k.running[r.HostID] = int64(r.N)
 		k.runningAgents[r.HostID] = int64(r.AgentRuns)
+	}
+	advance("dispatch.context.memory")
+	if err := k.memory.load(q); err != nil {
+		return nil, err
 	}
 	advance("dispatch.context.accounts")
 	accountRows, err := q.db().AccountRows(q.ctx())
@@ -1297,7 +1302,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(id+" is updating to "+version, "host:"+id+":updating")
 				continue
 			}
-			if reason := hostOverloadReason(id, k.loads[id], limitNow); reason != "" {
+			if reason := k.memory.overload(id, k.loads[id], limitNow, deref(projectID)); reason != "" {
 				skip(reason, "host:"+id+":overloaded")
 				continue
 			}
@@ -1672,6 +1677,10 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 		}
 		if err := loadDispatchHomes(q, &e); err != nil {
+			return err
+		}
+		// Refresh under DISPATCH to see assignments committed after the pass snapshot, including script jobs.
+		if err := k.memory.refreshAssigned(q); err != nil {
 			return err
 		}
 		cs, err := a.executionCandidates(q, &e, k)

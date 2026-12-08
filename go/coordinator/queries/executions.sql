@@ -175,7 +175,7 @@ UPDATE execution_totals SET rate_limit_last=r.payload->'data',rate_limit_last_ba
 -- name: TotalsProcessClosed :exec
 -- The process resources of the last process.closed event; tool calls for an agent run (kind).
 WITH pc AS (
- SELECT payload->'data'->'resources' AS r
+ SELECT payload->'data'->'resources' AS r, updated_at
  FROM event
  WHERE NOT delta AND execution_id= @id::text AND type='process.closed'
  ORDER BY seq DESC LIMIT 1
@@ -184,6 +184,8 @@ WITH pc AS (
   jsonb_typeof(r)='object' AS has_obj,
   fleet_token_count(r->'cpuMs') AS cpu_ms,
   fleet_token_count(r->'peakMemoryBytes') AS peak_mem,
+  fleet_token_count(r->'memoryNearPeakMs') AS near_peak_ms,
+  updated_at,
   fleet_token_count(r->'activeMs') AS active_ms,
   fleet_token_count(r->'turnCount') AS turn_count,
   CASE WHEN jsonb_typeof(r->'cpuMissingReason')='string' THEN r->>'cpuMissingReason' END AS cpu_reason,
@@ -206,6 +208,8 @@ UPDATE execution_totals t SET
  END,
  peak_memory_bytes=coalesce(p.peak_mem,t.peak_memory_bytes),
  peak_memory_bytes_basis=CASE WHEN coalesce(p.peak_mem,t.peak_memory_bytes) IS NOT NULL THEN 'measured' ELSE t.peak_memory_bytes_basis END,
+ memory_near_peak_ms=CASE WHEN p.peak_mem > 0 AND @kind::text IN ('agent_run','host_job') THEN p.near_peak_ms END,
+ memory_sample_at=CASE WHEN p.peak_mem > 0 AND p.near_peak_ms IS NOT NULL AND @kind::text IN ('agent_run','host_job') THEN p.updated_at END,
  memory_missing_reason=CASE
   WHEN coalesce(p.peak_mem,t.peak_memory_bytes) IS NOT NULL THEN NULL
   WHEN p.has_obj THEN coalesce(p.mem_reason,t.memory_missing_reason)

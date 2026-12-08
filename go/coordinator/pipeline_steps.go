@@ -71,11 +71,7 @@ type pipelineScriptPayload struct {
 // scriptHost: the host for a script step that names none, chosen as dispatch chooses for agent work: held by someone
 // who may run the project's work, online, accepting work, able to run scripts, not overloaded or full, in host order with the default host first; a spare host
 // only when no other host qualifies (fleet-people-access.md §7). With none, the default host, as before.
-func scriptHost(q *Request, projectID, director string) (string, error) {
-	k, err := loadDispatchContext(q, context.Background())
-	if err != nil {
-		return "", err
-	}
+func scriptHost(q *Request, k *dispatchContext, projectID, director string) (string, error) {
 	only, err := k.projectOnly(q, projectID)
 	if err != nil {
 		return "", err
@@ -90,25 +86,39 @@ func scriptHost(q *Request, projectID, director string) (string, error) {
 	}
 	now := nowMs()
 	order := append([]string{q.app.hostID}, k.hostIDs...)
+	var memoryWait scriptPlacementWait
 	for _, spare := range []bool{false, true} {
 		for _, id := range order {
 			h, ok := k.hosts[id]
-			switch {
-			case !ok || !placementHostAllowed(only, id) || k.spare(id) != spare || deref(h.Intake) == "paused":
-			case !k.hostOnline(q.app, id, now) || !inList(k.caps[id], "script"):
-			case hostOverloadReason(id, k.loads[id], now) != "":
+			if !ok || !placementHostAllowed(only, id) || k.spare(id) != spare || deref(h.Intake) == "paused" ||
+				!k.hostOnline(q.app, id, now) || !inList(k.caps[id], "script") {
+				continue
+			}
 			// Queued steps take no slot (work-allocation B7), but a host full with running and queued work is skipped, so a
 			// burst of unpinned steps spreads over the hosts instead of queueing on the first.
-			case hostConcurrencyLimit(h, k.loads[id], now) > 0 && k.running[id]+queued[id] >= hostConcurrencyLimit(h, k.loads[id], now):
-			default:
-				allowed, err := holderMayRun(q, deref(h.Holder), projectID, director)
-				if err != nil || allowed {
-					return id, err
-				}
+			if slots := hostConcurrencyLimit(h, k.loads[id], now); slots > 0 && k.running[id]+queued[id] >= slots {
+				continue
 			}
+			allowed, err := holderMayRun(q, deref(h.Holder), projectID, director)
+			if err != nil {
+				return "", err
+			}
+			if !allowed {
+				continue
+			}
+			if k.memory.overload(id, k.loads[id], now, projectID) != "" {
+				if memoryWait == "" {
+					memoryWait = k.memory.scriptWait(id, k.loads[id], now, projectID)
+				}
+				continue
+			}
+			return id, nil
 		}
 	}
 	if len(only.Hosts) > 0 {
+		if memoryWait != "" {
+			return "", memoryWait
+		}
 		return "", scriptPlacementWait("No host allowed by project placement can run this script")
 	}
 	return q.app.hostID, nil
@@ -118,35 +128,52 @@ type scriptPlacementWait string
 
 func (w scriptPlacementWait) Error() string { return string(w) }
 
-func (run *runRecord) scriptPlacement(q *Request, hostID string) (string, error) {
+func (run *runRecord) planScriptPlacement(q *Request, hostID string) (string, error) {
+	k, err := loadDispatchContext(q, context.Background())
+	if err != nil {
+		return "", err
+	}
 	if hostID == "" {
-		var err error
-		hostID, err = scriptHost(q, run.project(), run.director())
+		hostID, err = scriptHost(q, k, run.project(), run.director())
 		if err != nil {
 			return "", err
 		}
 	}
-	host, err := liveHost(q, hostID)
-	if err != nil {
+	if err := run.checkScriptHost(q, hostID); err != nil {
 		return "", err
 	}
+	// The pinned and default routes bypass general overload screening, but count toward memory reservations.
+	if wait := k.memory.scriptWait(hostID, k.loads[hostID], nowMs(), run.project()); wait != "" {
+		return "", wait
+	}
+	return hostID, nil
+}
+
+func (run *runRecord) checkScriptHost(q *Request, hostID string) error {
+	host, err := liveHost(q, hostID)
+	if err != nil {
+		return err
+	}
 	if host != nil && deref(host.Intake) == "paused" {
-		return "", scriptPlacementWait(hostID + " is paused")
+		return scriptPlacementWait(hostID + " is paused")
 	}
 	only, err := (&dispatchContext{}).projectOnly(q, run.project())
 	if err != nil {
-		return "", err
+		return err
 	}
 	if !placementHostAllowed(only, hostID) {
-		return "", scriptPlacementWait("Project placement excludes " + hostID)
+		return scriptPlacementWait("Project placement excludes " + hostID)
 	}
-	return hostID, nil
+	return nil
 }
 
 // startScript reserves a script command as the run's own host job.
 func (run *runRecord) startScript(q *Request, stepExecutionID, command string, timeout json.RawMessage, hostID string, inputs []fileRef) (string, error) {
 	dir := run.director()
-	hostID, err := run.scriptPlacement(q, hostID)
+	if err := acquireTxLock(q, DISPATCH); err != nil {
+		return "", err
+	}
+	hostID, err := run.planScriptPlacement(q, hostID)
 	if err != nil {
 		return "", err
 	}
@@ -318,7 +345,7 @@ func pipelineStepAt(q *Request, now time.Time, c *kitClaim, run *runRecord, i in
 	}
 	if s.State == "preparing" {
 		if kind == "script" && s.PlacementWait != "" {
-			if _, err := run.scriptPlacement(q, firstString(run.Overrides.host(), def.Host)); err != nil {
+			if _, err := run.planScriptPlacement(q, firstString(run.Overrides.host(), def.Host)); err != nil {
 				var wait scriptPlacementWait
 				if errors.As(err, &wait) {
 					return waitForScriptPlacement(q, run, i, wait)

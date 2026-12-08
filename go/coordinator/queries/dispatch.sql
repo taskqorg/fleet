@@ -375,6 +375,21 @@ WHERE host_id IS NOT NULL AND kind IN ('agent_run','host_job') AND state IN ('pr
  AND (kind <> 'host_job' OR state = 'running')
 GROUP BY 1;
 
+-- name: DispMemoryEstimates :many
+-- One pair per measured execution. Older executors and incomplete readings have no sample time.
+SELECT coalesce(project_id, '')::text AS project_id,
+       percentile_disc(@percentile::float8) WITHIN GROUP (ORDER BY peak_memory_bytes)::bigint AS peak_bytes,
+       percentile_disc(@percentile::float8) WITHIN GROUP (ORDER BY memory_near_peak_ms)::bigint AS near_peak_ms
+FROM execution_totals
+WHERE memory_sample_at >= @since::timestamptz AND project_id IS NOT NULL
+GROUP BY project_id;
+
+-- name: DispAssignedMemoryRuns :many
+SELECT coalesce(host_id, '')::text AS host_id, coalesce(project_id, '')::text AS project_id, started_at
+FROM execution
+WHERE host_id IS NOT NULL AND project_id = ANY(@projects::text[])
+  AND kind IN ('agent_run','host_job') AND state IN ('preparing','running');
+
 -- name: DispReviewSiblings :many
 -- Pending reviews whose callers occupy a full host. Placement follows those reviews across eligible hosts.
 SELECT parent.id AS caller_id, review.id AS review_id
