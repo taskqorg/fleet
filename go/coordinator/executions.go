@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1281,13 +1282,7 @@ func init() {
 			period = 0
 		}
 		everyWake(ctx, "lost", period, a.lostCh, true, func(ctx context.Context, _ bool) error {
-			if err := reconcileLostExecutions(ctx, a); err != nil {
-				return err
-			}
-			if err := reconcileStrandedStartReceipts(ctx, a); err != nil {
-				return err
-			}
-			return requestStalledTurnShutdowns(ctx, a)
+			return errors.Join(reconcileLostExecutions(ctx, a), reconcileStrandedStartReceipts(ctx, a), requestStalledTurnShutdowns(ctx, a))
 		})
 	})
 }
@@ -1590,21 +1585,17 @@ func executionsReconcile(q *Request, r *contract.ExecutionsReconcileRequest) (co
 }
 
 func reconcileLostExecutions(ctx context.Context, a *App) error {
-	var candidates []db.DispLostCandidatesRow
-	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		var err error
-		candidates, err = q.db().DispLostCandidates(q.ctx(), lostCandidateParams(nil))
-		return err
-	}); err != nil || len(candidates) == 0 {
-		return err
-	}
-	for _, c := range candidates {
-		if !lostCandidateEligible(a, c) {
-			continue
-		}
-		if err := a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+	return runPassItems(ctx, a, "lost", &passCursor{}, 0, []string{GLOBAL, DISPATCH},
+		func(q *Request, after int64) ([]db.DispLostCandidatesRow, error) {
+			args := lostCandidateParams(nil)
+			args.AfterSeq = after
+			rows, err := q.db().DispLostCandidates(q.ctx(), args)
+			return slices.DeleteFunc(rows, func(c db.DispLostCandidatesRow) bool { return !lostCandidateEligible(a, c) }), err
+		},
+		func(c db.DispLostCandidatesRow) (int64, string) { return c.Seq, c.ID },
+		func(q *Request, candidate db.DispLostCandidatesRow) error {
 			// Re-check under row lock so a concurrent receipt wins.
-			c, still, err := lockLostCandidate(q, c.ID)
+			c, still, err := lockLostCandidate(q, candidate.ID)
 			if err != nil || !still {
 				return err
 			}
@@ -1612,15 +1603,9 @@ func reconcileLostExecutions(ctx context.Context, a *App) error {
 				return err
 			}
 			publish(q)
-			afterCommit(q, func() { // the dispatch pass promotes the session's next message
-				a.wakeDispatch()
-			})
+			afterCommit(q, a.wakeDispatch) // promote the session's next message
 			return nil
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
+		})
 }
 
 func reconcileStrandedStartReceipts(ctx context.Context, a *App) error {
@@ -1662,37 +1647,30 @@ func reconcileStrandedStartReceipts(ctx context.Context, a *App) error {
 // an execution open, so let their stop handler clean up and report the result.
 func requestStalledTurnShutdowns(ctx context.Context, a *App) error {
 	args := db.DispStalledTurnShutdownsParams{ClosedGraceSecs: lostClosedGrace().Seconds()}
-	var candidates []db.DispStalledTurnShutdownsRow
-	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		var err error
-		candidates, err = q.db().DispStalledTurnShutdowns(q.ctx(), args)
-		return err
-	}); err != nil || len(candidates) == 0 {
-		return err
-	}
-	return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-		args.Ids = make([]string, 0, len(candidates))
-		for _, row := range candidates {
-			if err := q.db().DispExecLock(q.ctx(), row.ID); err != nil {
+	return runPassItems(ctx, a, "stalled-turn-shutdowns", &passCursor{}, 0, []string{GLOBAL, DISPATCH},
+		func(q *Request, after int64) ([]db.DispStalledTurnShutdownsRow, error) {
+			filter := args
+			filter.AfterSeq = after
+			return q.db().DispStalledTurnShutdowns(q.ctx(), filter)
+		},
+		func(row db.DispStalledTurnShutdownsRow) (int64, string) { return row.Seq, row.ID },
+		func(q *Request, candidate db.DispStalledTurnShutdownsRow) error {
+			if err := q.db().DispExecLock(q.ctx(), candidate.ID); err != nil {
 				return err
 			}
-			args.Ids = append(args.Ids, row.ID)
-		}
-		rows, err := q.db().DispStalledTurnShutdowns(q.ctx(), args)
-		if err != nil {
-			return err
-		}
-		for _, row := range rows {
+			filter := args
+			filter.Ids = []string{candidate.ID}
+			rows, err := q.db().DispStalledTurnShutdowns(q.ctx(), filter)
+			if err != nil || len(rows) == 0 {
+				return err
+			}
+			row := rows[0]
 			c := agentCommand{ID: newID(), Kind: "stop", ExecutionID: row.ID, HostID: deref(row.HostID), ProjectID: deref(row.ProjectID), SessionID: deref(row.SessionID), Payload: json.RawMessage("{}")}
 			if err := commandPut(q, &c); err != nil {
 				return err
 			}
-			if err := audit(q, "execution:"+row.ID, "stop", nil, c.ID, auditExtra{ProjectID: row.ProjectID, Reason: "completed native turn stalled after event delivery failed"}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+			return audit(q, "execution:"+row.ID, "stop", nil, c.ID, auditExtra{ProjectID: row.ProjectID, Reason: "completed native turn stalled after event delivery failed"})
+		})
 }
 
 // executionAbandon ends an unfinished agent run or host job no host will finish: failed with problem unknown:abandoned

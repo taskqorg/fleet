@@ -94,7 +94,6 @@ func auditAutomaticDeadlines(ctx context.Context, a *App) error {
 // auditTaskLifecycle starts from source facts and repairs missing custody. The work kit still owns admission.
 func auditTaskLifecycle(ctx context.Context, a *App) error {
 	var answers, tasks, inactive []string
-	var staleDecisions bool
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
 		answers, err = q.db().TaskWakeAuditAnswers(q.ctx(), taskWakeCohort)
@@ -108,21 +107,11 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 			return err
 		}
 		inactive, err = q.db().TaskInactiveInProgress(q.ctx(), taskWakeCohort)
-		if err != nil {
-			return err
-		}
-		stale, err := q.db().StaleLifecycleDecisions(q.ctx(), db.StaleLifecycleDecisionsParams{Lim: ptr(int32(1))})
-		staleDecisions = len(stale) > 0
 		return err
 	}); err != nil {
-		return err
+		return errors.Join(err, auditStaleLifecycleDecisions(ctx, a))
 	}
-	var failed error
-	if staleDecisions {
-		failed = a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			return withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{Lim: ptr(int32(taskWakeCohort))})
-		})
-	}
+	failed := auditStaleLifecycleDecisions(ctx, a)
 	for _, id := range inactive {
 		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 			if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
@@ -155,6 +144,19 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 		}))
 	}
 	return failed
+}
+
+func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
+	return runPassItems(ctx, a, "stale-lifecycle-decisions", &a.staleDecisionCursor, taskWakeCohort, []string{GLOBAL},
+		func(q *Request, after int64) ([]db.StaleLifecycleDecisionsRow, error) {
+			return q.db().StaleLifecycleDecisions(q.ctx(), db.StaleLifecycleDecisionsParams{
+				AfterSeq: after, Lim: ptr(int32(taskWakeCohort)),
+			})
+		},
+		func(row db.StaleLifecycleDecisionsRow) (int64, string) { return row.Seq, row.ID },
+		func(q *Request, row db.StaleLifecycleDecisionsRow) error {
+			return withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{DecisionID: &row.ID})
+		})
 }
 
 func withdrawStaleLifecycleDecisions(q *Request, filter db.StaleLifecycleDecisionsParams) error {

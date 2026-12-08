@@ -6,6 +6,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"math/rand/v2"
 	"slices"
@@ -94,6 +96,70 @@ func setCoalescedScope(ctx context.Context, bg *bgTracker) func() {
 // pass never overlaps the next); d <= 0 turns it off.
 func every(ctx context.Context, name string, d time.Duration, fn func(context.Context) error) {
 	everyWake(ctx, name, d, nil, false, func(ctx context.Context, _ bool) error { return fn(ctx) })
+}
+
+// passCursor belongs to a single-flight scan. A bounded scan resumes from the last attempted sequence, then
+// sweeps from the start again. The zero value begins a sweep.
+type passCursor struct {
+	after  int64
+	failed bool
+}
+
+func runPassItems[T any](ctx context.Context, a *App, name string, cursor *passCursor, limit int, locks []string,
+	load func(*Request, int64) ([]T, error), key func(T) (int64, string), apply func(*Request, T) error,
+) error {
+	var rows []T
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		rows, err = load(q, cursor.after)
+		return err
+	}); err != nil {
+		return err
+	}
+	var failures []error
+	for _, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(errors.Join(failures...), err)
+		}
+		seq, id := key(row)
+		err := a.store.Write(ctx, nil, locks, func(q *Request) error { return apply(q, row) })
+		if cancelled := ctx.Err(); cancelled != nil {
+			return errors.Join(errors.Join(failures...), cancelled)
+		}
+		cursor.after = seq
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s item %s: %w", name, id, err))
+			cursor.failed = true
+		}
+	}
+	end := limit == 0 || len(rows) < limit
+	clean := end && !cursor.failed
+	if end {
+		*cursor = passCursor{}
+	}
+	return errors.Join(errors.Join(failures...), observePassItems(ctx, a, name, failures, clean))
+}
+
+func observePassItems(ctx context.Context, a *App, name string, failures []error, clean bool) error {
+	cause := "problem:pass:" + name
+	if len(failures) > 0 {
+		return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return problemRaise(q, "background-pass", Problem{
+				Cause: cause, RefreshText: true,
+				Text: fmt.Sprintf("%s failed for %d item(s). First failure: %v", name, len(failures), failures[0]),
+			})
+		})
+	}
+	if !clean {
+		return nil
+	}
+	var open bool
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		open, err = q.db().ProblemIsOpen(q.ctx(), cause)
+		return err
+	}); err != nil || !open {
+		return err
+	}
+	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error { return problemClose(q, cause) })
 }
 
 // everyWake is every that a wake also runs: a receive on wake runs fn at once, and wakes during a run coalesce into

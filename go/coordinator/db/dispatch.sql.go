@@ -755,9 +755,13 @@ WITH flagged AS (
     AND h.last_seen_at > now() - interval '300 seconds')) AS lost_retirement_host,
   (kind='host_job' AND state='running' AND observation='confirmed' AND coalesce(execution.last_seen_at, started_at, execution.updated_at) < now() - make_interval(secs => $3::float8)
    AND EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds')) AS is_silent_host_job,
-  (kind IN ('agent_run','host_job') AND (observation='unconfirmed' OR (coalesce((data->>'stopRequested')::boolean,false) AND EXISTS (SELECT 1 FROM command c
+  (kind IN ('agent_run','host_job') AND (observation='unconfirmed' OR
+   (CASE WHEN pg_input_is_valid(data->>'stopRequested', 'boolean') THEN (data->>'stopRequested')::boolean ELSE false END AND EXISTS (SELECT 1 FROM command c
    WHERE c.execution_id=execution.id AND c.kind='stop' AND c.status IN ('pending','unknown'))))
-   AND coalesce(to_timestamp((data->>'updatedAt')::float8/1000), started_at, execution.updated_at) < now() - make_interval(secs => $3::float8)) AS is_unconfirmed,
+   AND coalesce(
+     CASE WHEN pg_input_is_valid(data->>'updatedAt', 'double precision') THEN (data->>'updatedAt')::float8 END,
+     extract(epoch FROM coalesce(started_at, execution.updated_at)) * 1000
+   ) < extract(epoch FROM now() - make_interval(secs => $3::float8)) * 1000) AS is_unconfirmed,
   (kind='pipeline_step' AND coalesce(started_at, execution.updated_at) < now() - make_interval(secs => $3::float8)
    AND (
     (observation='unconfirmed' AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.kind='pipeline_run' AND r.id=coalesce(execution.parent_execution_id,split_part(execution.id,':step:',1))))
@@ -781,9 +785,10 @@ WITH flagged AS (
   WHERE ex->>'executionId'=execution.id AND ex->>'terminalQueued'='true' LIMIT 1
  ) queued ON kind IN ('agent_run','host_job')
  WHERE state IN ('preparing','running','waiting')
-  AND ($4::text[] IS NULL OR execution.id = ANY($4::text[]))
+  AND execution.seq > $4::bigint
+  AND ($5::text[] IS NULL OR execution.id = ANY($5::text[]))
 )
-SELECT id, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolean AS has_close, exit_code, turn_completed, outbox, reported_terminal_queued,
+SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolean AS has_close, exit_code, turn_completed, outbox, reported_terminal_queued,
  CASE
   WHEN is_outbox_failed THEN 'outbox_failed_receipt'
   WHEN is_terminal_cmd THEN 'terminal_command_open_execution'
@@ -808,11 +813,13 @@ type DispLostCandidatesParams struct {
 	HostOfflineSecs float64
 	ClosedGraceSecs float64
 	Secs            float64
+	AfterSeq        int64
 	Ids             []string
 }
 
 type DispLostCandidatesRow struct {
 	ID                     string
+	Seq                    int64
 	Kind                   string
 	State                  string
 	HostID                 *string
@@ -831,6 +838,7 @@ func (q *Queries) DispLostCandidates(ctx context.Context, arg DispLostCandidates
 		arg.HostOfflineSecs,
 		arg.ClosedGraceSecs,
 		arg.Secs,
+		arg.AfterSeq,
 		arg.Ids,
 	)
 	if err != nil {
@@ -842,6 +850,7 @@ func (q *Queries) DispLostCandidates(ctx context.Context, arg DispLostCandidates
 		var i DispLostCandidatesRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Seq,
 			&i.Kind,
 			&i.State,
 			&i.HostID,
@@ -1368,13 +1377,14 @@ func (q *Queries) DispRunningByHost(ctx context.Context) ([]DispRunningByHostRow
 }
 
 const dispStalledTurnShutdowns = `-- name: DispStalledTurnShutdowns :many
-SELECT e.id,e.host_id,e.project_id,e.session_id
+SELECT e.id,e.seq,e.host_id,e.project_id,e.session_id
 FROM execution e
 JOIN host_observation h ON h.id=e.host_id
 WHERE e.kind='agent_run' AND e.state='running' AND e.observation='confirmed'
- AND ($1::text[] IS NULL OR e.id=ANY($1::text[]))
+ AND e.seq > $1::bigint
+ AND ($2::text[] IS NULL OR e.id=ANY($2::text[]))
  AND e.harness IN ('codex','acp','antigravity')
- AND e.last_seen_at < now() - make_interval(secs => $2::float8)
+ AND e.last_seen_at < now() - make_interval(secs => $3::float8)
  AND h.last_seen_at > now() - interval '300 seconds'
  AND h.payload->'activeExecutions' ? e.id
  AND NOT coalesce(h.payload->'outbox'->'executions' @> jsonb_build_array(
@@ -1383,7 +1393,7 @@ WHERE e.kind='agent_run' AND e.state='running' AND e.observation='confirmed'
   AND ev.payload->'data'->>'route'='/api/hosts/events')
  AND EXISTS (SELECT 1 FROM event ev WHERE ev.execution_id=e.id AND NOT ev.delta AND ev.type='turn.completed'
   AND ev.payload->'data'->'fleetNormalized'->>'lifecycle'='turn.completed'
-  AND ev.updated_at < now() - make_interval(secs => $2::float8))
+  AND ev.updated_at < now() - make_interval(secs => $3::float8))
  AND NOT EXISTS (SELECT 1 FROM event ev WHERE ev.execution_id=e.id AND NOT ev.delta AND ev.type='process.closed')
  AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.kind='start' AND c.status='started')
  AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.kind='stop')
@@ -1391,12 +1401,14 @@ ORDER BY e.seq
 `
 
 type DispStalledTurnShutdownsParams struct {
+	AfterSeq        int64
 	Ids             []string
 	ClosedGraceSecs float64
 }
 
 type DispStalledTurnShutdownsRow struct {
 	ID        string
+	Seq       int64
 	HostID    *string
 	ProjectID *string
 	SessionID *string
@@ -1404,7 +1416,7 @@ type DispStalledTurnShutdownsRow struct {
 
 // A live executor still owns the run. Ask it to clean up before releasing the slot.
 func (q *Queries) DispStalledTurnShutdowns(ctx context.Context, arg DispStalledTurnShutdownsParams) ([]DispStalledTurnShutdownsRow, error) {
-	rows, err := q.db.Query(ctx, dispStalledTurnShutdowns, arg.Ids, arg.ClosedGraceSecs)
+	rows, err := q.db.Query(ctx, dispStalledTurnShutdowns, arg.AfterSeq, arg.Ids, arg.ClosedGraceSecs)
 	if err != nil {
 		return nil, err
 	}
@@ -1414,6 +1426,7 @@ func (q *Queries) DispStalledTurnShutdowns(ctx context.Context, arg DispStalledT
 		var i DispStalledTurnShutdownsRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.Seq,
 			&i.HostID,
 			&i.ProjectID,
 			&i.SessionID,

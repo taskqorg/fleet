@@ -76,6 +76,7 @@ type App struct {
 	artifactWaitsCh     chan struct{}
 	botWakeCh           chan struct{}
 	taskStallWake       chan struct{}
+	staleDecisionCursor passCursor // owned by the task-lifecycle audit
 	triggerCoverage     atomic.Pointer[triggerPassCoverage]
 
 	envCacheGen  atomic.Uint64

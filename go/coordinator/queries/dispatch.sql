@@ -222,9 +222,13 @@ WITH flagged AS (
     AND h.last_seen_at > now() - interval '300 seconds')) AS lost_retirement_host,
   (kind='host_job' AND state='running' AND observation='confirmed' AND coalesce(execution.last_seen_at, started_at, execution.updated_at) < now() - make_interval(secs => @secs::float8)
    AND EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds')) AS is_silent_host_job,
-  (kind IN ('agent_run','host_job') AND (observation='unconfirmed' OR (coalesce((data->>'stopRequested')::boolean,false) AND EXISTS (SELECT 1 FROM command c
+  (kind IN ('agent_run','host_job') AND (observation='unconfirmed' OR
+   (CASE WHEN pg_input_is_valid(data->>'stopRequested', 'boolean') THEN (data->>'stopRequested')::boolean ELSE false END AND EXISTS (SELECT 1 FROM command c
    WHERE c.execution_id=execution.id AND c.kind='stop' AND c.status IN ('pending','unknown'))))
-   AND coalesce(to_timestamp((data->>'updatedAt')::float8/1000), started_at, execution.updated_at) < now() - make_interval(secs => @secs::float8)) AS is_unconfirmed,
+   AND coalesce(
+     CASE WHEN pg_input_is_valid(data->>'updatedAt', 'double precision') THEN (data->>'updatedAt')::float8 END,
+     extract(epoch FROM coalesce(started_at, execution.updated_at)) * 1000
+   ) < extract(epoch FROM now() - make_interval(secs => @secs::float8)) * 1000) AS is_unconfirmed,
   (kind='pipeline_step' AND coalesce(started_at, execution.updated_at) < now() - make_interval(secs => @secs::float8)
    AND (
     (observation='unconfirmed' AND NOT EXISTS (SELECT 1 FROM execution r WHERE r.kind='pipeline_run' AND r.id=coalesce(execution.parent_execution_id,split_part(execution.id,':step:',1))))
@@ -248,9 +252,10 @@ WITH flagged AS (
   WHERE ex->>'executionId'=execution.id AND ex->>'terminalQueued'='true' LIMIT 1
  ) queued ON kind IN ('agent_run','host_job')
  WHERE state IN ('preparing','running','waiting')
+  AND execution.seq > sqlc.arg(after_seq)::bigint
   AND (sqlc.narg(ids)::text[] IS NULL OR execution.id = ANY(sqlc.narg(ids)::text[]))
 )
-SELECT id, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolean AS has_close, exit_code, turn_completed, outbox, reported_terminal_queued,
+SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolean AS has_close, exit_code, turn_completed, outbox, reported_terminal_queued,
  CASE
   WHEN is_outbox_failed THEN 'outbox_failed_receipt'
   WHEN is_terminal_cmd THEN 'terminal_command_open_execution'
@@ -276,10 +281,11 @@ SELECT execution.id FROM execution WHERE execution.id=$1 AND state IN ('preparin
 
 -- name: DispStalledTurnShutdowns :many
 -- A live executor still owns the run. Ask it to clean up before releasing the slot.
-SELECT e.id,e.host_id,e.project_id,e.session_id
+SELECT e.id,e.seq,e.host_id,e.project_id,e.session_id
 FROM execution e
 JOIN host_observation h ON h.id=e.host_id
 WHERE e.kind='agent_run' AND e.state='running' AND e.observation='confirmed'
+ AND e.seq > sqlc.arg(after_seq)::bigint
  AND (sqlc.narg(ids)::text[] IS NULL OR e.id=ANY(sqlc.narg(ids)::text[]))
  AND e.harness IN ('codex','acp','antigravity')
  AND e.last_seen_at < now() - make_interval(secs => @closed_grace_secs::float8)
