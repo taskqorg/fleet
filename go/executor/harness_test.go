@@ -253,12 +253,13 @@ func TestCodexProtocolDrainsQuotaAfterTurn(t *testing.T) {
 	w := &wire{session: &codexSession{profile: M{"verifyQuotaIdentity": true}, stage: 3, thread: "thread", turn: "turn", quotaReadPending: true},
 		stdin: open("stdin"), log: open("outbound")}
 	out := make(chan string, 4)
-	readStdout(stdout, open("raw"), w, false, out)
+	var eof bool
+	readStdout(stdout, open("raw"), w, false, out, &eof)
 	var events []M
 	for line := range out {
 		events = append(events, j(line))
 	}
-	if len(events) != 2 || events[0]["type"] != "turn.completed" ||
+	if !eof || len(events) != 2 || events[0]["type"] != "turn.completed" ||
 		events[1]["type"] != "limit_reading" || events[1]["quotaIdentityFingerprint"] == nil || w.stdin != nil {
 		t.Fatalf("terminal outcome, late proof and EOF must all be retained: %v", events)
 	}

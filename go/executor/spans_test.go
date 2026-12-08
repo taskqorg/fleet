@@ -26,6 +26,60 @@ func TestPsTime(t *testing.T) {
 	}
 }
 
+// The terminal execution span must be joinable to the start receipt and must
+// emit only the fixed first cause carried by the worker's private exit record.
+func TestWorkerCleanupSpan(t *testing.T) {
+	const execution, cid = "fixture-execution", "fixture-start"
+	command := commandOf(enc(M{"id": cid, "executionId": execution, "kind": "start", "payload": M{"harness": "codex"}}))
+	var ended *obs.Span
+	obs.SetSink(func(s *obs.Span) { ended = s })
+	t.Cleanup(func() { obs.SetSink(nil) })
+	for _, tc := range []struct {
+		cause           workerCleanupCause
+		closed, unknown bool
+		stage           string
+	}{
+		{cleanupScanFailed, true, true, "observe_owned"},
+		{cleanupSettlementScan, true, true, "settle_owned"},
+		{cleanupIdentityUnreadable, true, true, "settle_owned"},
+		{cleanupProcessesRemaining, true, true, "settle_owned"},
+		{cleanupHarnessExit, true, true, "shutdown_grace"},
+		{cleanupMCPOwnerClose, true, true, "mcp_owner"},
+		{cleanupGroupUnconfirmed, true, true, "mcp_groups"},
+		{cleanupOwnedFailed, true, true, "cleanup_owned"},
+		{cleanupProtocolFailed, true, true, "protocol"},
+		{cleanupScanFailed, false, true, ""},
+		{cleanupScanFailed, true, false, ""},
+		{"", true, true, ""},
+		{"invented raw error", true, true, ""},
+	} {
+		cause := tc.cause
+		if tc.stage != "" {
+			cause = ""
+			cause.remember(tc.cause)
+			cause.remember(cleanupOwnedFailed)
+		}
+		ex := workerExit{StdoutClosed: tc.closed, CleanupUnknown: tc.unknown, CleanupCause: cause}
+		var retained workerExit
+		if err := json.Unmarshal([]byte(enc(ex)), &retained); err != nil {
+			t.Fatal(err)
+		}
+		ended = nil
+		executionSpan(execution, &live{command: command, workerExit: &retained})
+		if ended == nil || ended.ExecutionID == nil || *ended.ExecutionID != execution {
+			t.Fatal("attributed execution span missing")
+		}
+		var reason, commandID string
+		if tc.stage != "" {
+			reason, commandID = string(tc.cause), cid
+		}
+		if ended.Attrs["fleet.worker.cleanup.stage"] != tc.stage ||
+			ended.Attrs["fleet.worker.cleanup.reason"] != reason || ended.Attrs["fleet.command_id"] != commandID {
+			t.Errorf("unexpected cleanup attributes for %+v: %v", tc, ended.Attrs)
+		}
+	}
+}
+
 // A heartbeat writes host readings; they leave through the outbox as one batch, and the file is removed once queued.
 func TestHeartbeatShips(t *testing.T) {
 	root := t.TempDir()
