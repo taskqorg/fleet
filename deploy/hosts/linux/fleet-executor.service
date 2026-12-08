@@ -14,6 +14,10 @@ Slice=-.slice
 EnvironmentFile=-%h/.config/fleet/executor.env
 ExecStart=%h/releases/current/fleet-executor
 KillMode=process
+# A kernel out-of-memory kill inside this unit's own cgroup does not fail the unit (the default, stop, fails it and
+# restarts the poller under the same pressure). Workers run in their own scopes under fleetwork.slice and keep their
+# own policy. This does not protect the main process: if the kernel picks the poller, Restart= brings it back.
+OOMPolicy=continue
 Restart=on-failure
 RestartSec=3
 UMask=0077
