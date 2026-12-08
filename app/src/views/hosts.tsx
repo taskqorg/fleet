@@ -152,6 +152,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
   // Liveness comes from lastSeenAt, which polls move without a change row; re-read every 5 s (D11 CUJ 5) and judge age on the
   // server's clock (serverNow) so a skewed browser clock does not mark hosts offline.
   const me = useOp('me', {});
+  const fullAccess = () => !!(me.data?.owner || me.data?.managesPeople);
   const hostsOp = useOp('hosts_list', {}, { every: 5000 });
   const connsOp = useOp('connections_list', {});
   const limits = useAccountLimits();
@@ -411,7 +412,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
 
   // Agents is a list and detail of its own (frames 1 and 2): its classes take the list column.
   return (
-    <Show when={section() !== 'problems'} fallback={<Problems id={props.id} onOpen={go} />}>
+    <Show when={section() !== 'problems'} fallback={<Problems id={props.id} canSnooze={fullAccess()} onOpen={go} />}>
     <Show when={section() !== 'agents'} fallback={<AgentGaps id={props.id} onOpen={go} />}>
     <ListDetail
       list={listPane}
@@ -455,8 +456,8 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
         section() === 'keys' ? (
           <KeysIdle conns={conns()} loading={!connsOp.data && !connsOp.error} error={connsOp.error} onRetry={connsOp.reload} onOpen={go} />
         ) : (
-          <SystemIdle hosts={hostRows()} fresh={fresh} now={now()} clockOffsetMs={clockOffsetMs()} conns={conns()}
-            loading={!hostsOp.data || !connsOp.data} error={loadError()} onRetry={() => { void hostsOp.reload(); void connsOp.reload(); }} onOpen={go} />
+          <SystemIdle hosts={hostRows()} fresh={fresh} clockOffsetMs={clockOffsetMs()} canSnooze={fullAccess()}
+            loading={!hostsOp.data && !hostsOp.error} error={hostsOp.error} onRetry={hostsOp.reload} onOpen={go} />
         )
       }
     />

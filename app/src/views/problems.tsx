@@ -1,23 +1,45 @@
 // System › Problems (docs/design-system/pages/system.md, board drafts/anomaly-routing frames B and E): every open
 // problem with the bot that owns it and where it stands, grouped stuck first; the opened problem shows its owner's
-// conversation, where the person reacts in words (OR-71: no Investigate or Dismiss). Reads problems_list (the change
-// stream rereads it on kind problem); idle, the work area opens the first stuck, else the first working problem (UR-35).
+// conversation. The Snoozed group folds by default and offers Unsnooze to people with full access.
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import {
-  Composer, DetailHead, DetailSection, Empty, ErrorBanner, GapRow, GroupHeader, KvRow, ListDetail, OfflineMarker,
+  Button, Composer, DetailHead, DetailSection, Empty, ErrorBanner, GapRow, GroupHeader, KvRow, ListDetail, OfflineMarker,
   ShellStatus, Skeleton, day, dayStart, moment, useTick, type Tone,
 } from '../../../packages/ui/src/index.ts';
 import { op } from '../api.ts';
 import { useOp } from '../store.ts';
 import { SessionView } from './session.tsx';
-import type { ProblemRow } from '../../../contracts/generated/ops.ts';
+import type { ProblemRow, ProblemUpdateRequest } from '../../../contracts/generated/ops.ts';
+import { problemPath as path } from './problem-signals.ts';
 
-const path = (code: string) => `/problems/${encodeURIComponent(code)}`;
 const t = (s?: string | null) => (s ? Date.parse(s) : NaN);
 
+export function useProblemPhaseUpdate(refresh: () => Promise<unknown>, focusAfter: () => HTMLElement | undefined) {
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal('');
+  const update = async (request: ProblemUpdateRequest) => {
+    if (busy()) return;
+    setError('');
+    setBusy(true);
+    try {
+      await op('problem_update', request);
+      await refresh().catch(() => {});
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body) focusAfter()?.focus({ preventScroll: true });
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, error, update };
+}
+
 /** A problem's phase in words and tone (status words, never codes). */
-export function phaseOf(p: ProblemRow): { text: string; tone: Tone } {
-  if (!p.ownerBotId) return { text: 'No owner', tone: 'danger' };
+export function phaseOf(p: ProblemRow, showMissingOwner = true): { text: string; tone: Tone } {
+  if (p.phase === 'snoozed') return { text: 'Snoozed', tone: 'neutral' };
+  if (showMissingOwner && !p.ownerBotId) return { text: 'No owner', tone: 'danger' };
   switch (p.phase) {
     case 'stuck': return { text: 'Stuck', tone: 'attention' };
     case 'working': return { text: 'Agent working', tone: 'running' };
@@ -30,8 +52,8 @@ export function phaseOf(p: ProblemRow): { text: string; tone: Tone } {
 
 type Group = { id: string; label: string; tone: Tone; rows: ProblemRow[] };
 
-function groupsOf(rows: readonly ProblemRow[]): Group[] {
-  const g = (id: string, label: string, tone: Tone, f: (p: ProblemRow) => boolean): Group => ({ id, label, tone, rows: rows.filter(f) });
+function groupsOf(active: readonly ProblemRow[], snoozed: ProblemRow[]): Group[] {
+  const g = (id: string, label: string, tone: Tone, f: (p: ProblemRow) => boolean): Group => ({ id, label, tone, rows: active.filter(f) });
   return [
     g('stuck', 'Stuck', 'attention', p => !!p.ownerBotId && p.phase === 'stuck'),
     g('unowned', 'Without owner', 'danger', p => !p.ownerBotId),
@@ -39,6 +61,7 @@ function groupsOf(rows: readonly ProblemRow[]): Group[] {
     g('escalated', 'Asked you', 'attention', p => !!p.ownerBotId && p.phase === 'escalated'),
     g('watching', 'Watching', 'neutral', p => !!p.ownerBotId && p.phase === 'watching'),
     g('new', 'New', 'neutral', p => !!p.ownerBotId && p.phase === 'new'),
+    { id: 'snoozed', label: 'Snoozed', tone: 'neutral', rows: snoozed } satisfies Group,
   ].filter(x => x.rows.length > 0);
 }
 
@@ -54,29 +77,33 @@ function headOf(rows: readonly ProblemRow[]): string {
   return [...owners, none ? `${none} without owner` : 'none without owner'].join(' · ');
 }
 
-export function Problems(p: { id?: string; onOpen: (path: string) => void }) {
-  const read = useOp('problems_list', () => ({ limit: 200 }));
+export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: string) => void }) {
+  const read = useOp('problems_list', { state: 'open', includeSnoozed: true, limit: 200 });
   const tick = useTick(60_000);
   const now = () => tick();
   const rows = createMemo(() => read.data?.problems ?? []);
-  const groups = createMemo(() => groupsOf(rows()));
+  const active = createMemo(() => rows().filter(x => x.phase !== 'snoozed'));
+  const groups = createMemo(() => groupsOf(active(), rows().filter(x => x.phase === 'snoozed')));
   // New folds once other groups show; while it is the only group it stays open.
   const [folded, setFolded] = createSignal<Record<string, boolean>>({});
-  const isFolded = (id: string) => folded()[id] ?? (id === 'new' && groups().length > 1);
+  const isFolded = (id: string) => folded()[id] ?? (id === 'snoozed' || (id === 'new' && groups().some(g => g.id !== 'new' && g.id !== 'snoozed')));
   const listed = createMemo(() => rows().find(x => x.code === p.id || x.id === p.id));
   // A closed problem (a link from a conversation or History) is read on its own.
   const single = useOp('problem_get', () => (p.id && read.data && !listed() ? { id: p.id } : null));
   const open = createMemo(() => listed() ?? single.data?.problem);
-  const idle = createMemo(() => rows().find(x => x.phase === 'stuck') ?? rows().find(x => x.phase === 'working' || x.phase === 'review') ?? rows()[0]);
+  const idle = createMemo(() => active().find(x => x.phase === 'stuck') ?? active().find(x => x.phase === 'working' || x.phase === 'review') ?? active()[0]);
   const when = (s: string) => { const at = t(s); return dayStart(at) === dayStart(now()) ? moment(at, now()) : day(at, now()); };
+  let panel: HTMLElement | undefined;
+  const unsnooze = useProblemPhaseUpdate(read.refresh, () => panel);
 
   const list = (
     <>
       <ShellStatus><OfflineMarker state={read.state} now={now()} /></ShellStatus>
-      <Show when={read.error && !read.data}><ErrorBanner text={read.error!} onRetry={read.reload} /></Show>
+      <Show when={read.error}>{error => <ErrorBanner text={error()} onRetry={read.reload} />}</Show>
       <Show when={read.data} fallback={<Show when={!read.error}><Skeleton rows={8} /></Show>}>
-        <section class="panel stack" aria-label="Problems">
+        <section class="panel stack" aria-label="Problems" tabindex={-1} ref={el => { panel = el; }}>
           <p><b>{rows().length.toLocaleString('en')} {rows().length === 1 ? 'problem' : 'problems'}</b> <span class="muted">{headOf(rows())}</span></p>
+          <Show when={unsnooze.error()}>{error => <ErrorBanner text={error()} />}</Show>
           <Show when={rows().length} fallback={<Empty text="No open problem: nothing is failing that a bot does not already handle." />}>
             <For each={groups()}>{g => (
               <div class="stack">
@@ -85,9 +112,17 @@ export function Problems(p: { id?: string; onOpen: (path: string) => void }) {
                 <Show when={!isFolded(g.id)}>
                   <ul class="gap-rows" aria-label={g.label}>
                     <For each={g.rows}>{x => (
-                      <GapRow name={x.count > 1 ? `${firstSentence(x.text)} ×${x.count}` : firstSentence(x.text)} detail={x.note || subjectOf(x)}
-                        chip={phaseOf(x)} fact={[x.ownerName, when(x.phaseAt)].filter(Boolean).join(' · ')} factTip={`changed ${moment(t(x.phaseAt), now())}`}
-                        href={path(x.code)} current={x === open()} onOpen={() => p.onOpen(path(x.code))} />
+                      <GapRow name={x.count > 1 ? `${problemTitle(x.text)} ×${x.count}` : problemTitle(x.text)} detail={x.note || subjectOf(x)}
+                        chip={phaseOf(x)}
+                        fact={[x.ownerName, x.phase === 'snoozed'
+                          ? (x.snoozedUntil ? `Until ${when(x.snoozedUntil)}` : 'Until cleared')
+                          : when(x.phaseAt)].filter(Boolean).join(' · ')}
+                        factTip={x.phase === 'snoozed' && x.snoozedUntil ? moment(t(x.snoozedUntil), now()) : `changed ${moment(t(x.phaseAt), now())}`}
+                        href={path(x.code)} current={x === open()} onOpen={() => p.onOpen(path(x.code))}
+                        action={<Show when={x.phase === 'snoozed' && p.canSnooze}>
+                          <Button label="Unsnooze" name={`Unsnooze ${problemTitle(x.text)}`} kind="quiet" disabledReason={unsnooze.busy() ? 'Updating problem' : undefined}
+                            onClick={() => void unsnooze.update({ id: x.id, phase: 'new' })} />
+                        </Show>} />
                     )}</For>
                   </ul>
                 </Show>
@@ -120,7 +155,7 @@ export function Problems(p: { id?: string; onOpen: (path: string) => void }) {
 
 /** A problem's title: its first sentence without a generic lead ("Agents lack something: "), a link or the counts that
  * follow, at most 90 characters. */
-function firstSentence(text: string): string {
+export function problemTitle(text: string): string {
   const body = text.replace(/^Agents lack something:\s*/, '');
   const s = (/^.*?\.(\s|$)/.exec(body)?.[0] ?? body).replace(/\.\s*$/, '').trim() || body;
   const short = s.replace(/,\s*\d[\d,]* failures? in .*$/, '').replace(/:?\s*https?:\/\/.*$/, '');
@@ -142,7 +177,7 @@ function linksOf(p: ProblemRow): { label: string; href: string }[] {
 /** What the problem is about, from its cause: its family and subject in plain words. */
 function subjectOf(p: ProblemRow): string {
   const body = p.text.replace(/^Agents lack something:\s*/, '');
-  const rest = body.slice(firstSentence(p.text).replace(/…$/, '').length).replace(/^[.,:]\s*/, '');
+  const rest = body.slice(problemTitle(p.text).replace(/…$/, '').length).replace(/^[.,:]\s*/, '');
   return rest.length > 160 ? `${rest.slice(0, 157)}…` : rest;
 }
 
@@ -160,7 +195,7 @@ function ProblemDetail(props: { p: ProblemRow; onClose?: () => void; reload: () 
   };
   return (
     <article class="detail stack" data-ui="detail" tabindex={-1} aria-label={p().code}>
-      <DetailHead crumb={`system · problems · ${p().code}`} title={p().count > 1 ? `${firstSentence(p().text)} ×${p().count}` : firstSentence(p().text)} onClose={props.onClose} />
+      <DetailHead crumb={`system · problems · ${p().code}`} title={p().count > 1 ? `${problemTitle(p().text)} ×${p().count}` : problemTitle(p().text)} onClose={props.onClose} />
       <KvRow icon="bot" label={p().ownerName ?? 'No bot owns it'} meta={<span class="muted">{p().note}</span>}
         value={<span>{p().state === 'closed' ? `Closed · ${p().closeReason ?? 'cleared'}` : phaseOf(p()).text}</span>} />
       <Show when={linksOf(p()).length}>
