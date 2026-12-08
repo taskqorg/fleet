@@ -2513,7 +2513,7 @@ func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
 				}
 				if tc.snapshot != "" {
 					observed.items = []contract.DeliveryItem{
-						{Repo: repo, Number: 41, Branch: &branch, Stage: contract.DeliveryStagePrFailed},
+						{Repo: repo, Number: 41, Branch: &branch, Stage: contract.DeliveryStageMerged},
 						{Repo: repo, Number: 42, Branch: &branch, Stage: tc.snapshot, IsDraft: &tc.draft, HeadSha: ptr(strings.Repeat("a", 40))},
 					}
 				}

@@ -360,7 +360,8 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 		}
 		stage, seen := out[t]
 		preferred := useCurrentObservations && !deliveryInFlight(stage) && deliveryInFlight(p.stage) ||
-			useCurrentObservations && !taskDeliveryPending(stage) && p.stage == contract.DeliveryStagePrOpen
+			useCurrentObservations && !taskDeliveryPending(stage) && p.stage == contract.DeliveryStagePrOpen ||
+			recovery != nil && !taskDeliveryPending(stage) && !openRecoveryDeliveryStage(stage) && openRecoveryDeliveryStage(p.stage)
 		if !seen || preferred {
 			out[t] = p.stage
 		}
