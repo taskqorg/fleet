@@ -8,15 +8,30 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 type recoveryDeliveryScope struct {
-	project, taskID   string
-	repositories      map[string]bool
-	retainedRepo      string
-	retainedNumber    int64
-	retainedOpenSince time.Time
-	retainedClosedAt  time.Time
+	project, taskID              string
+	repositories                 map[string]bool
+	retainedRepo                 string
+	retainedNumber               int64
+	retainedBranch, retainedHead string
+	retainedOpenSince            time.Time
+	retainedClosedAt             time.Time
+}
+
+func (s *recoveryDeliveryScope) matchesRetained(repo string, number int64, branch, head string) bool {
+	return repo == s.retainedRepo && number == s.retainedNumber &&
+		branch == s.retainedBranch && head == s.retainedHead
+}
+
+func (s *recoveryDeliveryScope) includesRepository(key string, repo *deliveryRepo) bool {
+	name, gitlab := strings.CutPrefix(key, "gitlab:")
+	if !gitlab {
+		name = "github.com/" + name
+	}
+	return repo != nil && slices.Contains(repo.projects, s.project) && s.repositories[name]
 }
 
 // A pull request links to a Fleet task through its branch. A session with a branch works on <prefix>/<session id>
@@ -109,16 +124,18 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 		repo       string
 		number     int64
 		branch     string
+		head       string
 		source     string
 		stage      contract.DeliveryStage
 		delivery   contract.DeliveryItem
+		repoKey    string
 		observedAt time.Time
 	}
 	byKey := map[string]pr{}
-	var closedAt time.Time
+	var closedAt, retainedOpenSince time.Time
 	var retainedKey string
 	if recovery != nil {
-		closedAt = recovery.retainedClosedAt
+		retainedOpenSince = recovery.retainedOpenSince
 		if recovery.retainedRepo != "" {
 			retainedKey = recovery.retainedRepo + "#" + strconv.FormatInt(recovery.retainedNumber, 10)
 		}
@@ -127,7 +144,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 	providerRepos := deliveryLast.repos
 	for repoKey, r := range providerRepos {
 		if recovery != nil {
-			if !slices.Contains(r.projects, recovery.project) {
+			if !recovery.includesRepository(repoKey, r) {
 				continue
 			}
 			if repoKey == recovery.retainedRepo {
@@ -147,15 +164,22 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 				// GitLab queue CI also depends on auto-merge from the open-list sample.
 				queueFromOpenList := stage == contract.DeliveryStageMqWait ||
 					(stage == contract.DeliveryStageMqCi && deref(it.Provider) == string(contract.PublishingProviderGitlab))
-				if queueFromOpenList && !r.ci.OpenListReadAt.IsZero() {
+				if (queueFromOpenList || recovery != nil && stage == contract.DeliveryStagePrOpen) && !r.ci.OpenListReadAt.IsZero() {
 					observedAt = r.ci.OpenListReadAt
+				}
+				head := deref(it.HeadSha)
+				if recovery != nil && stage == contract.DeliveryStagePrOpen && !r.ci.OpenListReadAt.IsZero() &&
+					recovery.matchesRetained(repoKey, it.Number, b, head) {
+					// The retained row can be written after the open list was read.
+					retainedOpenSince = r.ci.OpenListReadAt
 				}
 				if useCurrentObservations && r.problem != "" {
 					stage = ""
 					observedAt = r.checkedAt
 				}
 				byKey[repoKey+"#"+strconv.FormatInt(it.Number, 10)] = pr{
-					repo: it.Repo, number: it.Number, branch: b, stage: stage, delivery: it, observedAt: observedAt,
+					repo: it.Repo, number: it.Number, branch: b, head: head, stage: stage,
+					delivery: it, repoKey: repoKey, observedAt: observedAt,
 				}
 			}
 		}
@@ -172,6 +196,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 		key := repoKey + "#" + strconv.FormatInt(rec.Number, 10)
 		existing := byKey[key]
 		b := deref(rec.Branch)
+		head := deref(rec.HeadSha)
 		if b == "" {
 			b = existing.branch
 		}
@@ -189,7 +214,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 					closedAt = cached.observedAt
 				}
 			}
-			if r := providerRepos[repoKey]; r != nil {
+			if r := providerRepos[repoKey]; r != nil && (recovery == nil || recovery.includesRepository(repoKey, r)) {
 				revision, listed := r.ci.Changes[rec.Number]
 				closed := revision.Closed && !cached.observedAt.After(r.ci.ReadAt)
 				omitted := !listed && r.ci.OpenListComplete && !cached.observedAt.After(r.ci.OpenListReadAt)
@@ -201,12 +226,11 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 				}
 			}
 			if existing.branch != "" && !cached.observedAt.After(existing.observedAt) {
-				stage, b = existing.stage, existing.branch
+				stage, b, head = existing.stage, existing.branch, existing.head
 			} else if cached.observedAt.IsZero() && (deliveryInFlight(stage) || recovery != nil && stage == contract.DeliveryStagePrOpen) {
 				stage = ""
 			}
 			// Clearing GitLab auto-merge leaves any observed same-head pipeline running.
-			head := deref(rec.HeadSha)
 			gitLabQueueCleared := rec.Provider == contract.PublishingProviderGitlab && rec.AutoMergeEnabled != nil &&
 				!*rec.AutoMergeEnabled && existing.stage == contract.DeliveryStageMqCi
 			if stage == contract.DeliveryStagePrOpen && rec.ChecksState == nil &&
@@ -220,12 +244,15 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 			observedAt = existing.observedAt
 		}
 		if src := deref(rec.SourceExecutionId); branchSession(b) != "" || src != "" {
-			byKey[key] = pr{repo: rec.Repo, number: rec.Number, branch: b, source: src, stage: stage, delivery: existing.delivery, observedAt: observedAt}
+			byKey[key] = pr{repo: rec.Repo, number: rec.Number, branch: b, head: head, source: src, stage: stage,
+				delivery: existing.delivery, repoKey: repoKey, observedAt: observedAt}
 		}
 	}
 	pubMu.Unlock()
 	out := map[string]contract.DeliveryStage{}
-	if retainedKey != "" && (closedAt.IsZero() || closedAt.Before(recovery.retainedOpenSince)) {
+	if retainedKey != "" &&
+		(closedAt.IsZero() || closedAt.Before(retainedOpenSince)) &&
+		(recovery.retainedClosedAt.IsZero() || recovery.retainedClosedAt.Before(retainedOpenSince)) {
 		out[recovery.taskID] = contract.DeliveryStagePrOpen
 	}
 	if len(byKey) == 0 || len(taskIDs) == 0 {
@@ -267,10 +294,33 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 			st, found := bySource[p.source]
 			t, ok = st[1], found
 		}
+		if !ok || !slices.Contains(taskIDs, t) {
+			continue
+		}
+		if recovery != nil && p.stage == contract.DeliveryStagePrOpen && validCommitSHA(p.head) {
+			retiredAt := recovery.retainedClosedAt
+			if !recovery.matchesRetained(p.repoKey, p.number, p.branch, p.head) {
+				host := "github.com"
+				if path, gitlab := strings.CutPrefix(p.repoKey, "gitlab:"); gitlab {
+					host, _, _ = strings.Cut(path, "/")
+				}
+				var err error
+				retiredAt, err = recoveryRetirementClosedAt(q, db.ForgeRetirementClosedAtParams{
+					ProjectID: recovery.project, ForgeHost: host, Repo: p.repo,
+					RequestNumber: p.number, SourceRef: p.branch, HeadSha: p.head,
+				})
+				if err != nil {
+					return nil, err
+				}
+			}
+			if !retiredAt.IsZero() && !p.observedAt.After(retiredAt) {
+				continue
+			}
+		}
 		stage, seen := out[t]
 		preferred := useCurrentObservations && !deliveryInFlight(stage) && deliveryInFlight(p.stage) ||
 			useCurrentObservations && !taskDeliveryPending(stage) && p.stage == contract.DeliveryStagePrOpen
-		if ok && (!seen || preferred) && slices.Contains(taskIDs, t) {
+		if !seen || preferred {
 			out[t] = p.stage
 		}
 	}

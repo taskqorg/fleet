@@ -239,24 +239,27 @@ func taskRecoveryDeliveryStage(q *Request, t db.Task, proof db.TaskDeliveryResul
 		repo := deliveryBlocker{Provider: provider, Host: ref.Hostname(), Repo: pr.Repo}.repositoryKey()
 		if repo != "" {
 			scope.retainedRepo, scope.retainedNumber = repo, pr.Number
+			scope.retainedBranch, scope.retainedHead = pr.Branch, pr.HeadSHA
 			scope.retainedOpenSince = proof.StageSince
-			closedAt, err := q.db().ForgeRetirementClosedAt(q.ctx(), db.ForgeRetirementClosedAtParams{
+			scope.retainedClosedAt, err = recoveryRetirementClosedAt(q, db.ForgeRetirementClosedAtParams{
 				ProjectID: scope.project, ForgeHost: ref.Hostname(), Repo: pr.Repo,
 				RequestNumber: pr.Number, SourceRef: pr.Branch, HeadSha: pr.HeadSHA,
 			})
 			if err != nil {
 				return "", err
 			}
-			if closedAt != "" {
-				scope.retainedClosedAt, err = time.Parse(time.RFC3339Nano, closedAt)
-				if err != nil {
-					return "", err
-				}
-			}
 		}
 	}
 	stages, err := selectTaskDeliveryStages(q, []string{t.ID}, true, &scope)
 	return stages[t.ID], err
+}
+
+func recoveryRetirementClosedAt(q *Request, target db.ForgeRetirementClosedAtParams) (time.Time, error) {
+	closedAt, err := q.db().ForgeRetirementClosedAt(q.ctx(), target)
+	if err != nil || closedAt == "" {
+		return time.Time{}, err
+	}
+	return time.Parse(time.RFC3339Nano, closedAt)
 }
 
 var (

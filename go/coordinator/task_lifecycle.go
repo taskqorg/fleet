@@ -552,6 +552,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	}
 	const idlePR = "The linked pull request is open without observed delivery progress. Inspect its review and delivery status."
 	const pendingReply = "A retained answer still needs reconciliation."
+	const reviewEvidence = "Review the retained work and delivery evidence."
 	if proof.TaskID != "" {
 		if reply && !taskDeliveryPending(contract.DeliveryStage(pr.Stage)) {
 			return settleExpiredRecovery(q, now, lease, t, latest, pendingReply)
@@ -567,11 +568,14 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			switch {
 			case deliveryInFlight(stage):
 				return "", now.Add(time.Minute), nil
-			case stage == contract.DeliveryStagePrOpen:
+			case stage == contract.DeliveryStagePrOpen || retainedStage == contract.DeliveryStagePrOpen:
 				if reply {
 					return settleExpiredRecovery(q, now, lease, t, latest, pendingReply)
 				}
-				return settleExpiredRecovery(q, now, lease, t, latest, idlePR)
+				if stage == contract.DeliveryStagePrOpen {
+					return settleExpiredRecovery(q, now, lease, t, latest, idlePR)
+				}
+				return settleExpiredRecovery(q, now, lease, t, latest, reviewEvidence)
 			}
 		}
 		disposition, due, err := decideDeliveredTask(q, now, t, e, proof, pr, latest, false)
@@ -597,7 +601,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	case deliveryInFlight(stage) || (lease.IsZero() && taskDeliveryPending(stage)):
 		return "", now.Add(time.Minute), nil
 	case !lease.IsZero():
-		reason := "Review the retained work and delivery evidence."
+		reason := reviewEvidence
 		if reply {
 			reason = pendingReply
 		} else if stage == contract.DeliveryStagePrOpen {
