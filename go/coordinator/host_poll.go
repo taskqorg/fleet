@@ -202,6 +202,7 @@ type hostHeartbeat struct {
 	lastPersistedAt int64
 	stateSig        string
 	storesSig       string
+	outboxSig       string
 	load            *hostLoadObservation
 	overloaded      bool
 	// Poll health (host_poll_health.go): pollClean, no failure is recorded in the database; pollProblem, its
@@ -324,7 +325,7 @@ func (a *App) exitHostPoll(hostID string) {
 	a.pollMu.Unlock()
 }
 
-func (a *App) heartbeatNeedsFlush(hostID, stateSig, storesSig string, now int64) (flushObs, flushStores, stateChanged bool) {
+func (a *App) heartbeatNeedsFlush(hostID, stateSig, storesSig, outboxSig string, now int64) (flushObs, flushStores, stateChanged bool) {
 	a.ensureRuntime()
 	a.pollMu.Lock()
 	defer a.pollMu.Unlock()
@@ -339,6 +340,9 @@ func (a *App) heartbeatNeedsFlush(hostID, stateSig, storesSig string, now int64)
 	if hb.storesSig != storesSig {
 		flushStores = true
 	}
+	if hb.outboxSig != outboxSig {
+		flushObs = true
+	}
 	if now-hb.lastPersistedAt >= hostHeartbeatFlushMs {
 		flushObs = true
 		flushStores = true
@@ -349,17 +353,39 @@ func (a *App) heartbeatNeedsFlush(hostID, stateSig, storesSig string, now int64)
 	return flushObs, flushStores, stateChanged
 }
 
-func (a *App) commitHostHeartbeat(hostID, stateSig, storesSig string, persistedAt int64) {
+func (a *App) commitHostHeartbeat(hostID, stateSig, storesSig, outboxSig string, persistedAt int64) {
 	a.ensureRuntime()
 	a.pollMu.Lock()
 	hb := a.heartbeatOf(hostID)
 	hb.lastPersistedAt = persistedAt
 	hb.stateSig = stateSig
 	hb.storesSig = storesSig
+	hb.outboxSig = outboxSig
 	if persistedAt > hb.lastSeenAt {
 		hb.lastSeenAt = persistedAt
 	}
 	a.pollMu.Unlock()
+}
+
+// pollOutboxSignature detects changes in queued execution evidence without
+// treating row ages, retries or the observation counter as state changes.
+func pollOutboxSignature(outbox *contract.OutboxSnapshot) string {
+	if outbox == nil || outbox.Executions == nil {
+		return ""
+	}
+	type pendingExecution struct {
+		ID             string
+		TerminalQueued bool
+		Close          *contract.ProcessCloseObservation
+	}
+	pending := make([]pendingExecution, 0, len(outbox.Executions))
+	for _, execution := range outbox.Executions {
+		if execution.Depth > 0 || execution.TerminalQueued {
+			pending = append(pending, pendingExecution{execution.ExecutionId, execution.TerminalQueued, execution.Close})
+		}
+	}
+	sort.Slice(pending, func(i, j int) bool { return pending[i].ID < pending[j].ID })
+	return canonical(pending)
 }
 
 func (a *App) clearHostCache(hostID string) {
@@ -1216,7 +1242,8 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest) (contract.PollReply,
 
 	stateSig := canonical(obs)
 	storesSig := canonical(stores)
-	flushObs, flushStores, stateChanged := a.heartbeatNeedsFlush(host, stateSig, storesSig, now)
+	outboxSig := pollOutboxSignature(b.Outbox)
+	flushObs, flushStores, stateChanged := a.heartbeatNeedsFlush(host, stateSig, storesSig, outboxSig, now)
 	loadObs := hostLoadFromContract(b.Load, now)
 	if loadObs != nil {
 		if a.recordHostLoad(host, loadObs, false) {
@@ -1302,7 +1329,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest) (contract.PollReply,
 			}
 			afterCommit(wq, func() {
 				if !captureRefresh {
-					a.commitHostHeartbeat(host, stateSig, storesSig, now)
+					a.commitHostHeartbeat(host, stateSig, storesSig, outboxSig, now)
 				}
 				if stateChanged {
 					flushGen = a.triggerDispatch()

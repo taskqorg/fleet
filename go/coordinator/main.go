@@ -78,8 +78,7 @@ type App struct {
 	taskStallWake       chan struct{}
 	triggerCoverage     atomic.Pointer[triggerPassCoverage]
 
-	// Set before starting reconciliation, when the poll listener is available.
-	hostPollServingSince time.Time
+	hostPollListener *hostPollListener
 
 	// Each cursor belongs to its single-flight pass.
 	staleDecisionCursor   passCursor
@@ -308,10 +307,10 @@ func main() {
 			log.Printf("coordinator: update drain listener: %v", err)
 		}
 	}
-	a.hostPollServingSince = time.Now()
+	a.hostPollListener = &hostPollListener{Listener: ln}
 	startAll(bgCtx, a)
 	startDeliverySiteObservations(bgCtx, a.recordDeliverySite)
-	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := srv.Serve(a.hostPollListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
 	<-drained // Serve returns when Shutdown starts; in-flight requests and background workers finish first
@@ -828,6 +827,21 @@ func pgCode(err error) string {
 }
 
 var _ = fmt.Sprint
+
+// hostPollListener starts the silence clock when Serve first enters Accept.
+// A systemd socket can already be listening while startup work is still running.
+type hostPollListener struct {
+	net.Listener
+	acceptingSince atomic.Pointer[time.Time]
+}
+
+func (l *hostPollListener) Accept() (net.Conn, error) {
+	if l.acceptingSince.Load() == nil {
+		started := time.Now()
+		l.acceptingSince.CompareAndSwap(nil, &started)
+	}
+	return l.Listener.Accept()
+}
 
 // activatedListener takes the systemd socket (fleet.socket, held open across restarts so a release is no refused
 // connection) or binds addr for tests and manual runs.

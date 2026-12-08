@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"fleet/contract"
-	"fleet/coordinator/db"
 )
 
 // T-FLT-141: rejection of a start acknowledgement or a control receipt is
@@ -168,11 +167,17 @@ func TestReconcileClosedRunFromHostEvidence(t *testing.T) {
 	}
 	lifecycleSQL(t, e, `UPDATE host_observation SET last_seen_at=now()-interval '3 hours',
 		payload=jsonb_set(payload,'{outbox,executions}','[]') WHERE id='windows'`)
-	e.app.hostPollServingSince = time.Now()
+	e.app.hostPollListener = &hostPollListener{}
+	if r := reconcile(false); len(r.Candidates) != 0 || len(r.Reconciled) != 0 {
+		t.Fatalf("offline reconciliation ran before HTTP acceptance: %+v", r)
+	}
+	accepted := time.Now()
+	e.app.hostPollListener.acceptingSince.Store(&accepted)
 	if r := reconcile(false); len(r.Candidates) != 0 || len(r.Reconciled) != 0 {
 		t.Fatalf("startup must give the host a full polling interval: %+v", r)
 	}
-	e.app.hostPollServingSince = time.Now().Add(-time.Minute)
+	pollWindowElapsed := time.Now().Add(-time.Minute)
+	e.app.hostPollListener.acceptingSince.Store(&pollWindowElapsed)
 	e.app.enterHostPoll(host)
 	if r := reconcile(true); len(r.Candidates) != 0 {
 		t.Fatalf("current poll supersedes stale persisted heartbeat: %+v", r)
@@ -242,21 +247,25 @@ func TestReconcileStartupPreservesQueuedCompletedTurn(t *testing.T) {
 		VALUES ('start-command','close-in-outbox','windows','receipt-session','start','started');
 		INSERT INTO event (id,execution_id,delta,type,event_seq,updated_at,payload) VALUES
 		 ('earlier-close','close-in-outbox',false,'process.closed',1,now()-interval '2 minutes',
-		  '{"data":{"exitCode":0,"turnCompleted":true,"stdoutClosed":true,"cleanupUnknown":false}}');
-		INSERT INTO host_observation (id,last_seen_at,payload) VALUES ('windows',now()-interval '90 seconds',
-		'{"activeExecutions":["close-in-outbox"],"outbox":{"depth":1,"executions":[{"executionId":"close-in-outbox","terminalQueued":true,"depth":1,"oldestAgeMs":12000,"close":{"exitCode":0,"turnCompleted":true}}]}}')
-		ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`)
-	// Polling can resume while the executor's outbox observation is unavailable.
-	stale := time.Now().Add(-time.Minute)
-	for range 2 {
-		if err := e.ownerStore.Write(e.ctx, nil, nil, func(q *Request) error {
-			return q.db().HostObservationPut(q.ctx(), db.HostObservationPutParams{
-				ID: "windows", LastSeenAt: &stale, Payload: json.RawMessage(`{"activeExecutions":[]}`),
-			})
-		}); err != nil {
-			t.Fatal(err)
+		  '{"data":{"exitCode":0,"turnCompleted":true,"stdoutClosed":true,"cleanupUnknown":false}}')`)
+	headers := map[string]string{"Authorization": "Bearer " + token}
+	poll := func(outbox *contract.OutboxSnapshot) {
+		t.Helper()
+		poll := contract.PollRequest{HostId: "windows", Platform: contract.PlatformWin32, ActiveExecutions: []string{}, Outbox: outbox}
+		if code, body := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", poll, headers); code != 200 {
+			t.Fatalf("host poll: HTTP %d %v", code, body)
 		}
 	}
+	poll(&contract.OutboxSnapshot{Executions: []contract.OutboxExecution{}})
+	poll(&contract.OutboxSnapshot{Depth: 1, Executions: []contract.OutboxExecution{{
+		ExecutionId: "close-in-outbox", TerminalQueued: true, Depth: 1,
+		Close: &contract.ProcessCloseObservation{ExitCode: ptr(int64(0)), TurnCompleted: ptr(true)},
+	}}})
+	// The only change between these polls is the outbox observation.
+	poll(nil)
+	poll(nil)
+	lifecycleSQL(t, e, `UPDATE host_observation SET last_seen_at=now()-interval '90 seconds' WHERE id='windows'`)
+	e.app.clearHostCache("windows")
 	// Run the startup pass with only the persisted poll snapshot and no live poll.
 	if err := reconcileLostExecutions(e.ctx, e.app); err != nil {
 		t.Fatal(err)
@@ -273,7 +282,7 @@ func TestReconcileStartupPreservesQueuedCompletedTurn(t *testing.T) {
 			Data: json.RawMessage(`{"exitCode":0,"turnCompleted":true,"stdoutClosed":true,"cleanupUnknown":false}`),
 		},
 	}
-	if code, body := e.callJSON(t, "POST", "/api/hosts/receipts", receipt, map[string]string{"Authorization": "Bearer " + token}); code != 200 {
+	if code, body := e.callJSON(t, "POST", "/api/hosts/receipts", receipt, headers); code != 200 {
 		t.Fatalf("retried receipt: HTTP %d %v", code, body)
 	}
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM execution WHERE id='close-in-outbox'`).Scan(&state); err != nil || state != "succeeded" {

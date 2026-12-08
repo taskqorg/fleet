@@ -1440,14 +1440,22 @@ func lostCandidateEligible(a *App, c db.DispLostCandidatesRow) bool {
 	case "process_closed_host_offline":
 		online, _ := lostCandidateOnline(a, c)
 		return !c.ReportedOutboxPending && !online &&
-			time.Since(a.hostPollServingSince) >= hostStaleMs*time.Millisecond
+			a.hostPollWindowElapsed(hostStaleMs*time.Millisecond)
 	case "retirement_host_offline":
 		return !c.ReportedOutboxPending &&
-			time.Since(a.hostPollServingSince) >= retirementHostOfflineSecs*time.Second
+			a.hostPollWindowElapsed(retirementHostOfflineSecs*time.Second)
 	case "process_closed_host_missing", "missing_from_host_active_executions", "silent_host_job", "unconfirmed_expired":
 		return !c.ReportedOutboxPending
 	}
 	return true
+}
+
+func (a *App) hostPollWindowElapsed(interval time.Duration) bool {
+	if a == nil || a.hostPollListener == nil {
+		return true
+	}
+	since := a.hostPollListener.acceptingSince.Load()
+	return since != nil && time.Since(*since) >= interval
 }
 
 func lockLostCandidate(q *Request, id string) (db.DispLostCandidatesRow, bool, error) {
