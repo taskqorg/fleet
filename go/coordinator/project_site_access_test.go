@@ -131,6 +131,32 @@ func TestAgentSiteAccessRoleAndScope(t *testing.T) {
 	}
 }
 
+func TestAgentSiteAccessSelectsSameOriginReadOnlyTargetsByID(t *testing.T) {
+	roles := rawObject{"worker": jsonBytes("coding-worker")}
+	public := siteTestTarget()
+	public["id"], public["authKind"], public["expectedIdentity"] = "public", "cloudflare_access", "anonymous"
+	public["probe"].(doc)["path"] = "/api/health"
+	signedIn := siteTestTarget()
+	signedIn["probe"].(doc)["path"] = "/api/auth/whoami"
+	config, err := parseAgentSiteAccess(jsonBytes(doc{"mode": "web", "targets": []doc{public, signedIn}}), roles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target, reason := selectSiteTarget(config, roles, "worker", "coding-worker", "read", ""); target != nil || reason != "target_selection_required" {
+		t.Fatalf("without selection got %v, %q", target, reason)
+	}
+	config.DefaultTargetId = optStr("public")
+	for _, tc := range []struct{ requested, wantID, wantIdentity string }{
+		{"", "public", "anonymous"},
+		{"production", "production", "test-verifier"},
+	} {
+		target, reason := selectSiteTarget(config, roles, "worker", "coding-worker", "read", tc.requested)
+		if target == nil || reason != "" || target.Id != tc.wantID || deref(target.ExpectedIdentity) != tc.wantIdentity {
+			t.Errorf("selection %q got %v, %q", tc.requested, target, reason)
+		}
+	}
+}
+
 func TestAgentSiteAccessReadiness(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	owner := e.ownerHeaders()
