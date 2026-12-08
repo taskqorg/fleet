@@ -1,16 +1,17 @@
 // Runners (docs/design-system/pages/runners.md): everything that executes work, grouped by host, each run on a 24-hour
 // time strip with its time and resources. Cost is shown only on Spend (OR-54). Data: executions_runners.
-import { createMemo, For, Show } from 'solid-js';
+import { createMemo, createSignal, For, Show } from 'solid-js';
 import { useLocation } from '../router.ts';
 import { targetUrl } from '../routes.ts';
 import {
-  AgeChip, Button, CostFigures, Empty, EntityCode, ErrorBanner, Fact, Icon, Num,
+  AgeChip, Button, CostFigures, DetailHead, Empty, EntityCode, ErrorBanner, Fact, Icon, Num,
   OfflineMarker, ProblemRow, RowFacts, ShellStatus, Skeleton, StateBadge, TimeStrip, WorkFacts, age, cause, duration, harnesses, peerFence,
   type Harness, type Measured,
 } from '../../../packages/ui/src/index.ts';
 import { useOp } from '../store.ts';
+import { WorkHealth } from './host-health.tsx';
 import { useClockOffset } from './hosts.tsx';
-import type { RunnerRun } from '../../../contracts/generated/ops.ts';
+import type { CiJob, RunnerRun } from '../../../contracts/generated/ops.ts';
 
 const DAY = 864e5;
 const isActive = (r: RunnerRun) => r.state === 'preparing' || r.state === 'running' || r.state === 'waiting';
@@ -137,6 +138,9 @@ const JOB_STATE: Record<string, 'running' | 'preparing' | 'waiting'> = { in_prog
  * self-hosted runners, and jobs in flight or queued on a 24-hour strip. */
 function Ci(props: { now: number; clockOffsetMs: number }) {
   const ciOp = useOp('executions_ci', {}, { every: 60000 });
+  const [openJob, setOpenJob] = createSignal<number | null>(null);
+  const jobs = createMemo(() => new Map([...ciOp.data?.jobs ?? [], ...ciOp.data?.failedJobs ?? []].map(job => [job.id, job])));
+  const toggleJob = (id: number) => setOpenJob(current => current === id ? null : id);
   const from = createMemo(() => props.now - DAY);
   const partial = createMemo(() => (ciOp.data?.runsUncounted ?? 0) > 0 ? `${ciOp.data!.runsUncounted} runs not read yet` : undefined);
   // The finding first (2026-11-20 decision): GitHub-hosted minutes on a day the self-hosted runners stood free.
@@ -216,31 +220,59 @@ function Ci(props: { now: number; clockOffsetMs: number }) {
             )}</For>
           </div>
         </Show>
-        <Show when={data().jobs.length > 0}>
+        <Show when={jobs().size > 0}>
           <div class="vl-wrap runner-rows" style={{ '--cols': '1.25rem minmax(0,1fr) minmax(6rem,12rem) auto' }}>
-            <For each={data().jobs}>{j => {
-              const start = j.startedAt ?? j.createdAt ?? props.now;
-              const st = JOB_STATE[j.status] ?? 'waiting';
-              return (
-                <div role="row" class="vl-row static">
-                  <span class="lead"><StateBadge family="execution" state={st} reason={j.status !== 'in_progress' ? j.status : undefined} compact /></span>
-                  <span class="tt"><a class="title row-link" href={j.url} target="_blank" rel="noopener">{j.name}</a><span class="id">{j.workflow}</span></span>
-                  <TimeStrip from={from()} to={props.now} start={start} end={null} now={props.now} state={st} label={`${j.status}, since ${age(start, props.now).long}`} />
-                  <span class="rz">
-                    <RowFacts>
-                      <Fact icon="panels-top-left" text={j.runner} tip="Runner" />
-                      <Fact icon="clock" tip={j.status === 'queued' ? 'Queued for' : 'Running for'}>
-                        <AgeChip t={start} clockOffsetMs={props.clockOffsetMs} alertAfter={3600} tone="attention" alertLabel="long" />
-                      </Fact>
-                    </RowFacts>
-                  </span>
-                </div>
-              );
+            <For each={[...jobs().keys()]}>{id => {
+              const job = () => jobs().get(id);
+              return <Show when={job()}>{j => {
+                const start = () => j().startedAt ?? j().createdAt ?? props.now;
+                const done = () => j().status === 'completed';
+                const st = () => done() ? 'failed' : JOB_STATE[j().status] ?? 'waiting';
+                return <>
+                  <div role="row" class="vl-row static">
+                    <span class="lead"><StateBadge family="execution" state={st()} compact /></span>
+                    <span class="tt">
+                      <Button label={j().name} kind="quiet" rowLink expanded={openJob() === id} onClick={() => toggleJob(id)} />
+                      <span class="id">{j().workflow}</span>
+                    </span>
+                    <TimeStrip from={from()} to={props.now} start={start()} end={j().endedAt ?? null} now={props.now}
+                      state={st()} label={done() ? 'Failed' : `${j().status}, since ${age(start(), props.now).long}`} />
+                    <span class="rz">
+                      <RowFacts>
+                        <Fact icon="panels-top-left" text={j().runner} tip="Runner" />
+                        <Fact icon="clock" tip={done() ? 'Finished' : j().status === 'queued' ? 'Queued for' : 'Running for'}>
+                          <AgeChip t={j().endedAt ?? start()} clockOffsetMs={props.clockOffsetMs} alertAfter={done() ? undefined : 3600}
+                            tone="attention" alertLabel="long" />
+                        </Fact>
+                      </RowFacts>
+                    </span>
+                  </div>
+                  <Show when={openJob() === id}><CiJobDetail job={j()} /></Show>
+                </>;
+              }}</Show>;
             }}</For>
           </div>
         </Show>
-        <Show when={!data().jobs.length && !data().minutesToday.length && !idleRunners().length}><Empty text="No CI jobs today." /></Show>
+        <Show when={!jobs().size && !data().minutesToday.length && !idleRunners().length}><Empty text="No CI jobs today." /></Show>
       </section>
     )}</Show>
   );
+}
+
+
+function CiJobDetail(props: { job: CiJob }) {
+  const overlap = useOp('ci_job_host_pressure', () => ({ jobId: props.job.id }), { every: 60_000 });
+  const state = () => props.job.status === 'completed' ? 'failed' : JOB_STATE[props.job.status] ?? 'waiting';
+  const reason = () => ({
+    timed_out: 'Timed out',
+    failure: 'Failed',
+    startup_failure: 'Failed to start',
+    action_required: 'Action required',
+  })[props.job.conclusion ?? ''];
+  return <article class="detail" aria-label="CI job detail">
+    <DetailHead title={props.job.name} aside={props.job.workflow} state={<StateBadge family="execution" state={state()} />} />
+    <WorkHealth ci pressure={overlap.error ? null : overlap.data} reason={reason()}
+      started={props.job.startedAt} ended={props.job.endedAt} />
+    <a class="row-link" href={props.job.url} target="_blank" rel="noopener">Open on GitHub</a>
+  </article>;
 }

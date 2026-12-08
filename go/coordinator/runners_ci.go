@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"sort"
 	"strconv"
 	"sync"
@@ -26,6 +27,7 @@ type ciJob struct {
 	Conclusion  *string  `json:"conclusion"`
 	URL         string   `json:"html_url"`
 	Labels      []string `json:"labels"`
+	RunnerID    int64    `json:"runner_id"`
 	RunnerName  *string  `json:"runner_name"`
 	RunnerGroup *string  `json:"runner_group_name"`
 	CreatedAt   string   `json:"created_at"`
@@ -91,9 +93,14 @@ type ciRun struct {
 }
 
 // ciLast: the last pass (ciPass), which executions_ci serves; nil before the first one ends.
+type ciSnapshot struct {
+	contract.ExecutionsCiReply
+	byID map[int64]ciJob
+}
+
 var (
 	ciLastMu   sync.Mutex
-	ciLast     *contract.ExecutionsCiReply
+	ciLast     *ciSnapshot
 	ciViewedAt time.Time // the pass reads GitHub only while someone looks (keyed reads mint a token and record a call)
 	ciOff      bool
 )
@@ -113,7 +120,7 @@ func executionsCI(q *Request, _ *contract.ExecutionsCiRequest) (contract.Executi
 		}
 		return contract.ExecutionsCiReply{ServerNow: time.Now().UnixMilli(), Jobs: []contract.CiJob{}, MinutesToday: []contract.CiMinutes{}, Problems: []string{p}}, nil
 	}
-	return *ciLast, nil
+	return ciLast.ExecutionsCiReply, nil
 }
 
 // ciPass reads GitHub once (background, every FLEET_RUNNERS_CI_TICK_MS) and keeps the reply for executions_ci.
@@ -140,7 +147,7 @@ func ciPass(ctx context.Context, a *App, first bool) error {
 	return nil
 }
 
-func ciRead(ctx context.Context, a *App) (contract.ExecutionsCiReply, error) {
+func ciRead(ctx context.Context, a *App) (ciSnapshot, error) {
 	args := func(kv ...string) map[string]string {
 		m := map[string]string{"owner": ciOwner, "repo": ciRepo}
 		for i := 0; i+1 < len(kv); i += 2 {
@@ -210,6 +217,20 @@ func ciRead(ctx context.Context, a *App) (contract.ExecutionsCiReply, error) {
 	active := append(runIDs(runsOf(pollCtx, "runs_in_progress")), runIDs(runsOf(pollCtx, "runs_queued"))...)
 	recent := runsOf(ctx, "runs_recent", "date", today)
 	jobs := []contract.CiJob{}
+	failedJobs := []contract.CiJob{}
+	byID := map[int64]ciJob{}
+	record := func(j ciJob) {
+		name, hosted := ciRunner(j)
+		row := contract.CiJob{Id: j.ID, RunId: j.RunID, Workflow: j.WorkflowRun, Name: j.Name, Status: j.Status, Url: j.URL,
+			Runner: name, Hosted: hosted, RunnerName: j.RunnerName, CreatedAt: ciMs(j.CreatedAt), StartedAt: ciMs(j.StartedAt),
+			EndedAt: ciMs(deref(j.CompletedAt)), Conclusion: j.Conclusion}
+		if j.Status != "completed" {
+			jobs = append(jobs, row)
+		} else if failedRequiredCI(deref(j.Conclusion)) {
+			failedJobs = append(failedJobs, row)
+		}
+		byID[j.ID] = j
+	}
 	type acc struct {
 		minutes float64
 		jobs    int
@@ -254,12 +275,7 @@ func ciRead(ctx context.Context, a *App) (contract.ExecutionsCiReply, error) {
 		}
 		for _, j := range js {
 			count(j)
-			if j.Status == "completed" {
-				continue
-			}
-			name, hosted := ciRunner(j)
-			jobs = append(jobs, contract.CiJob{Id: j.ID, RunId: j.RunID, Workflow: j.WorkflowRun, Name: j.Name, Status: j.Status, Url: j.URL,
-				Runner: name, Hosted: hosted, RunnerName: j.RunnerName, CreatedAt: ciMs(j.CreatedAt), StartedAt: ciMs(j.StartedAt)})
+			record(j)
 		}
 	}
 	// Completed runs of today: their jobs count toward minutes, read once each. Without a key at most 20 new runs per
@@ -312,6 +328,9 @@ func ciRead(ctx context.Context, a *App) (contract.ExecutionsCiReply, error) {
 		}
 		for _, j := range js {
 			count(j)
+			if j.Status == "completed" {
+				record(j)
+			}
 		}
 	}
 	ciMu.Lock()
@@ -333,7 +352,7 @@ func ciRead(ctx context.Context, a *App) (contract.ExecutionsCiReply, error) {
 	for _, n := range names {
 		mins = append(mins, contract.CiMinutes{Runner: n, Hosted: minutes[n].hosted, Minutes: minutes[n].minutes, Jobs: int64(minutes[n].jobs)})
 	}
-	out := contract.ExecutionsCiReply{ServerNow: now.UnixMilli(), Keyed: keyed, Jobs: jobs, MinutesToday: mins, RunsUncounted: int64(missing), Problems: problems}
+	out := contract.ExecutionsCiReply{ServerNow: now.UnixMilli(), Keyed: keyed, Jobs: jobs, FailedJobs: failedJobs, MinutesToday: mins, RunsUncounted: int64(missing), Problems: problems}
 	if len(recent) >= 100 {
 		out.RunsUncounted = int64(missing) + 1 // more runs today than one page holds
 	}
@@ -368,7 +387,60 @@ func ciRead(ctx context.Context, a *App) (contract.ExecutionsCiReply, error) {
 			}
 		}
 	}
-	return out, nil
+	return ciSnapshot{ExecutionsCiReply: out, byID: byID}, nil
+}
+
+var ciHealthHosts = sync.OnceValues(func() (map[string]map[string]string, error) {
+	raw := os.Getenv("FLEET_HOST_HEALTH_RUNNERS")
+	if raw == "" {
+		return nil, nil
+	}
+	var bindings map[string]map[string]string
+	err := json.Unmarshal([]byte(raw), &bindings)
+	return bindings, err
+})
+
+func ciJobHostPressure(q *Request, r *contract.CiJobHostPressureRequest) (contract.CiJobHostPressureReply, error) {
+	out := contract.CiJobHostPressureReply{Pressure: []contract.HostPressureWindow{}}
+	if r.JobId <= 0 {
+		return out, fail(400, "Specify a positive jobId")
+	}
+	if q.person != nil && !mayAccessProjectID(q.person, ciProject) {
+		return out, errNotFound
+	}
+	ciLastMu.Lock()
+	snapshot := ciLast
+	ciLastMu.Unlock()
+	if snapshot == nil {
+		return out, errNotFound
+	}
+	job, ok := snapshot.byID[r.JobId]
+	if !ok {
+		return out, errNotFound
+	}
+
+	bindings, err := ciHealthHosts()
+	_, hosted := ciRunner(job)
+	host := bindings["github.com/"+ciOwner+"/"+ciRepo][fmt.Sprintf("runner:%d", job.RunnerID)]
+	if err != nil || hosted || job.RunnerID <= 0 || !hostID.MatchString(host) {
+		out.Unavailable = ptr("CI runner host is unmapped")
+		return out, nil
+	}
+	if job.Status != "in_progress" && job.Status != "completed" {
+		out.Unavailable = ptr("CI job has no observed execution interval")
+		return out, nil
+	}
+	var started, ended *time.Time
+	if t, err := time.Parse(time.RFC3339, job.StartedAt); err == nil {
+		started = &t
+	}
+	if job.Status == "in_progress" {
+		// The snapshot proves the job was active at collection time only.
+		ended = ptr(time.UnixMilli(snapshot.ServerNow))
+	} else if t, err := time.Parse(time.RFC3339, deref(job.CompletedAt)); err == nil {
+		ended = &t
+	}
+	return workHostPressure(q.ctx(), host, started, ended, true), nil
 }
 
 func init() {
@@ -389,4 +461,5 @@ func init() {
 		})
 	})
 	op("executions_ci", executionsCI)
+	op("ci_job_host_pressure", ciJobHostPressure)
 }

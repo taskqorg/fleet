@@ -3,7 +3,7 @@ import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import { type IconName, type StateOf, type Tone, type Harness, type StepKind, actions, states, stepKinds } from '../registry.ts';
 import { type Measured, type Kind, type CostFigureLike, bytes, exact, stamp, percent } from '../format.ts';
-import { Icon, StateBadge, Num, CostFigures, Ago, HarnessCounts } from './primitives.tsx';
+import { Button, Icon, StateBadge, Num, CostFigures, Ago, HarnessCounts } from './primitives.tsx';
 
 /* ---------- Fill bar (W9–W11) ---------- */
 
@@ -64,7 +64,7 @@ export type TreeNode = {
   id: string; name: string; state: StateOf<'execution'>; lastSeen?: number; note?: string;
   time?: Measured; tokens?: Measured; cost?: Measured; costFigures?: readonly CostFigureLike[]; children?: TreeNode[];
 };
-export function ExecTree(p: { nodes: TreeNode[]; now: number; label: string; selectedId?: string | null; onSelect?: (id: string) => void }) {
+export function ExecTree(p: { nodes: TreeNode[]; now: number; label: string; selectedId?: string | null; onSelect?: (id: string) => void; renderDetail?: (id: string) => JSX.Element }) {
   const openByDefault = (n: TreeNode): boolean => n.state !== 'succeeded' && n.state !== 'cancelled' || !!n.children?.some(openByDefault);
   const [open, setOpen] = createSignal<Record<string, boolean>>({});
   const [selState, setSelState] = createSignal<string | null>(null);
@@ -74,7 +74,7 @@ export function ExecTree(p: { nodes: TreeNode[]; now: number; label: string; sel
     const isOpen = createMemo(() => open()[n.id] ?? openByDefault(n));
     return (
       <li role="treeitem" aria-level={level} aria-expanded={n.children?.length ? (isOpen() ? 'true' : 'false') : undefined} aria-selected={sel() === n.id ? 'true' : 'false'}>
-        <div class="ti" onClick={() => { setSelState(n.id); p.onSelect?.(n.id); }}>
+        <div class="ti" onClick={() => { if (!p.renderDetail) { setSelState(n.id); p.onSelect?.(n.id); } }}>
           <Show when={n.children?.length} fallback={<span class="tw" />}>
             <button
               type="button"
@@ -86,7 +86,10 @@ export function ExecTree(p: { nodes: TreeNode[]; now: number; label: string; sel
             </button>
           </Show>
           <StateBadge family="execution" state={n.state} lastSeen={n.lastSeen} now={p.now} compact />
-          <span class="nm">{n.name}<Show when={n.note} keyed>{note => <span class="muted"> · {note}</span>}</Show></span>
+          <span class="nm"><Show when={p.renderDetail} fallback={n.name}>
+            <Button label={n.name} kind="quiet" rowLink expanded={sel() === n.id}
+              onClick={() => setSelState(sel() === n.id ? null : n.id)} />
+          </Show><Show when={n.note} keyed>{note => <span class="muted"> · {note}</span>}</Show></span>
           <span class="m">
             <Show when={n.time} keyed>{tm => <Num m={tm} kind="duration" />}</Show>
             <Show when={n.tokens} keyed>{tk => <Num m={tk} kind="count" />}</Show>
@@ -98,6 +101,7 @@ export function ExecTree(p: { nodes: TreeNode[]; now: number; label: string; sel
             </Show>
           </span>
         </div>
+        <Show when={sel() === n.id && p.renderDetail}>{p.renderDetail?.(n.id)}</Show>
         <Show when={n.children?.length && isOpen()}>
           <ul role="group">
             <For each={n.children ?? []}>{c => renderNode(c, level + 1)}</For>

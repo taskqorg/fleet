@@ -12,6 +12,8 @@ These URLs render the same session view in their respective [frames](#frames). L
 
 **Purpose.** The one place where a person works with a bot, a project PM or a task run ([principles](../owner-rules.md#principles-card) 2). It answers "what is this session doing, what does it need from me, and what has it done?" in that order.
 
+The conversation Details panel shows the latest run’s timing and failure reason when known. When host pressure overlapped that run, the [host pressure disclosure](hosts.md) shows the recorded interval.
+
 ## Layout
 
 From top to bottom, then the context panel on the right:

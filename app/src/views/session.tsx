@@ -20,6 +20,7 @@ import { access } from '../access.ts';
 import { useAttachments } from '../uploads.ts';
 import { useOp, useView } from '../store.ts';
 import type { SessionAgent, SessionGetReply } from '../../../contracts/generated/ops.ts';
+import { ExecutionHealth } from './host-health.tsx';
 import { nextUrl } from '../url.ts';
 import { uniqueThreadAttachments, useThread, type ThreadKey } from '../threads.ts';
 import { usePins } from '../prefs.ts';
@@ -518,7 +519,10 @@ function Session(props: SessionProps & { routeItem: string }) {
             <Show when={panel() === 'details'}>
               <section class="sv-panel" aria-label="Details">
                 <KvRow icon="messages-square" label="Session" value={<EntityCode code={s()!.code} id={props.id} kind="conversation" form="code" />} />
-                <Show when={latest()} keyed>{e => <KvRow icon="activity" label="Latest run" value={<EntityCode id={e.id} kind="execution" />} />}</Show>
+                <Show when={latest()}>{e => <>
+                  <KvRow icon="activity" label="Latest run" value={<EntityCode id={e().id} kind="execution" />} />
+                  <ExecutionHealth id={e().id} reason={e().error} started={e().startedAt} ended={e().endedAt} />
+                </>}</Show>
                 <Show when={detailsDoc.data} keyed fallback={<Show when={detailsDoc.error} fallback={<Skeleton rows={3} />}>{err => <ErrorBanner text={`Details did not load: ${err()}`} onRetry={detailsDoc.reload} />}</Show>}>
                   {d => <>
                     <ScopedRollupBar rollup={d.resources} cost={d.cost} inlineDetails={false} />

@@ -4,6 +4,7 @@
 // The screens keep their earlier internal paths (/hosts, /hosts/limits, /keys, /runners, /spend, /humans); the address
 // bar shows /system/... (app/src/routes.ts). Staleness is decided on the client from lastSeenAt (no write happens when a
 // host stops polling), re-evaluated every 5 s.
+import { HostHealth } from './host-health.tsx';
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, type Accessor } from 'solid-js';
 import { useLocation } from '../router.ts';
 import {
@@ -569,6 +570,7 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
       day={runners.data ? `${dayRuns().length} runs · ${duration(active() / 1000).text}` : undefined}
       slots={hostSlots(h(), dayRuns(), props.onOpen)}
       strip={runners.data ? { now: props.now, runs: dayRuns().filter(r => r.startedAt != null && props.now - r.startedAt < DAY).map(r => ({ start: r.startedAt!, end: r.endedAt, failed: r.state === 'failed' })) } : undefined} />
+    <Show when={props.fullAccess}><HostHealth host={h().id} now={props.now} /></Show>
     <HostDiskCapacity reading={h().diskCapacity} now={props.now} clockOffsetMs={props.clockOffsetMs} />
     {/* Frame 2A: one line per kind, name and version; a version off its pin in attention with the pin beside it. */}
     <Show when={h().harnessVersions?.length}>

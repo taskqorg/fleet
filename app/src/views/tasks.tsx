@@ -17,6 +17,7 @@ import { WorkReturn, workFault } from '../work-return.tsx';
 import { decisionEligibility, useAnswers } from '../answers.ts';
 import { useOp } from '../store.ts';
 import type { TaskRow as ContractTaskRow } from '../../../contracts/generated/ops.ts';
+import { ExecutionHealth } from './host-health.tsx';
 import { HistoryFeed } from './history.tsx';
 import { DEFAULT_TASK_SORT, DEFAULT_TASK_GROUP, toPageParams, type View } from '../../../packages/view-url/view-url.ts';
 import { usePins, prefs, setFocus, withFocus } from '../prefs.ts';
@@ -592,7 +593,13 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             <Switch fallback={renderDetailsBody()}>
               <Match when={activeTab() === 'executions'}>
                 <Show when={nodes().length} fallback={<Empty text="No executions recorded." />}>
-                  <ExecTree nodes={nodes()} now={now()} label="Executions" />
+                  <ExecTree nodes={nodes()} now={now()} label="Executions" renderDetail={id => {
+                    const execution = () => t()?.executions.find(e => e.id === id);
+                    return <Show when={execution()}>
+                      <ExecutionHealth id={id} reason={execution()?.failure?.text} problem={execution()?.problem}
+                        started={ms(execution()?.startedAt)} ended={ms(execution()?.endedAt)} />
+                    </Show>;
+                  }} />
                 </Show>
               </Match>
               <Match when={activeTab() === 'results'}>

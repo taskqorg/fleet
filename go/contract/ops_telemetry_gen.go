@@ -6,6 +6,17 @@ import "encoding/json"
 
 var _ json.RawMessage
 
+type CiJobHostPressureReply = ExecutionHostPressureReply
+
+type CiJobHostPressureRequest struct {
+	JobId int64 `json:"jobId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *CiJobHostPressureRequest) Validate() error {
+	return nil
+}
+
 // DeliveryTraceWindow: A half-open delivery pass start window, in positive Unix milliseconds.
 type DeliveryTraceWindow struct {
 	BeforeMs int64 `json:"beforeMs"`
@@ -52,9 +63,10 @@ func (v *DiskGrowthSample) Validate() error {
 }
 
 type ExecutionHostPressureReply struct {
-	HostId      *string              `json:"hostId,omitempty"`
-	Pressure    []HostPressureWindow `json:"pressure"`
-	Unavailable *string              `json:"unavailable,omitempty"`
+	FailureClassification *string              `json:"failureClassification,omitempty"`
+	HostId                *string              `json:"hostId,omitempty"`
+	Pressure              []HostPressureWindow `json:"pressure"`
+	Unavailable           *string              `json:"unavailable,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -760,7 +772,8 @@ func (v *TelemetryWriterLoss) Validate() error {
 
 func init() {
 	for n, o := range map[string]Operation{
-		"execution_host_pressure": {Read: false, Long: true, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read pressure observed on the recorded host during a visible execution. Only overlapping signal types and times are returned. An unavailable observation includes a reason.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"executionId\":{\"type\":\"string\"}},\"required\":[\"executionId\"],\"type\":\"object\"}")},
+		"ci_job_host_pressure":    {Read: false, Long: true, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read pressure observed on the configured self-hosted runner of a visible job in the Fleet CI snapshot.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"jobId\":{\"type\":\"integer\"}},\"required\":[\"jobId\"],\"type\":\"object\"}")},
+		"execution_host_pressure": {Read: false, Long: true, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read pressure observed on the recorded host during a visible execution. Reports the overlapping signals, intervals and derived failure classification when applicable. An unavailable observation includes a reason.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"executionId\":{\"type\":\"string\"}},\"required\":[\"executionId\"],\"type\":\"object\"}")},
 		"host_health":             {Read: false, Long: true, Errors: []int{400, 503}, Auth: "owner", Agent: "tool", Description: "Read retained host health and observed pressure windows for hostId between fromMs and toMs (Unix milliseconds, inclusive).", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"fromMs\":{\"type\":\"integer\"},\"hostId\":{\"type\":\"string\"},\"toMs\":{\"type\":\"integer\"}},\"required\":[\"hostId\",\"fromMs\",\"toMs\"],\"type\":\"object\"}")},
 		"host_metrics_series":     {Read: false, Long: true, Errors: []int{400, 503}, Auth: "owner", Agent: "tool", Description: "Host load, memory, swap occupancy, and Linux paging, PSI and onset trace links in chronological order. Requires hostId. Window is 1h (default), 6h or 24h.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"hostId\":{\"type\":\"string\"},\"window\":{\"enum\":[\"1h\",\"6h\",\"24h\"],\"type\":\"string\"}},\"required\":[\"hostId\"],\"type\":\"object\"}")},
 		"telemetry_disk":          {Read: false, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Daily maximum of each host.disk reading (docs/designs/fleet-host-cleanup.md#12-disk-readings); days defaults to 30.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"days\":{\"minimum\":1,\"type\":\"integer\"},\"host\":{\"type\":\"string\"}},\"type\":\"object\"}")},

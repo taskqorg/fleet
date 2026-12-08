@@ -31,7 +31,9 @@ func (v *AgentEnvironment) Validate() error {
 
 // CiJob: runner: the self-hosted runner's name, else the hosted label (ubuntu-latest). Times in ms.
 type CiJob struct {
+	Conclusion *string  `json:"conclusion,omitempty"`
 	CreatedAt  *float64 `json:"createdAt"`
+	EndedAt    *float64 `json:"endedAt,omitempty"`
 	Hosted     bool     `json:"hosted"`
 	Id         int64    `json:"id"`
 	Name       string   `json:"name"`
@@ -1145,8 +1147,9 @@ func (v *ExecutionsAbandonRequest) Validate() error {
 	return nil
 }
 
-// ExecutionsCiReply: The Runners screen's CI half for taskqorg/fleet, the last background pass (every FLEET_RUNNERS_CI_TICK_MS, default 1 min, first at start) read through githubRead (cached; keyed through the github connection, else unauthenticated). jobs: in progress and queued. minutesToday: job wall minutes since 00:00 UTC per runner type; runsUncounted: today's runs whose jobs are not read yet (minutes are a lower bound while above 0). runners: self-hosted runners, null without a key (state unknown).
+// ExecutionsCiReply: The Runners screen's CI half for taskqorg/fleet, the last background pass (every FLEET_RUNNERS_CI_TICK_MS, default 1 min, first at start) read through githubRead (cached; keyed through the github connection, else unauthenticated). jobs: in progress and queued. failedJobs: recent failed jobs in the same snapshot. minutesToday: job wall minutes since 00:00 UTC per runner type; runsUncounted: today's runs whose jobs are not read yet (minutes are a lower bound while above 0). runners: self-hosted runners, null without a key (state unknown).
 type ExecutionsCiReply struct {
+	FailedJobs    []CiJob     `json:"failedJobs,omitempty"`
 	Jobs          []CiJob     `json:"jobs"`
 	Keyed         bool        `json:"keyed"`
 	MinutesToday  []CiMinutes `json:"minutesToday"`
@@ -1158,6 +1161,11 @@ type ExecutionsCiReply struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ExecutionsCiReply) Validate() error {
+	for i := range v.FailedJobs {
+		if err := Check(&v.FailedJobs[i], "failedJobs"); err != nil {
+			return err
+		}
+	}
 	if v.Jobs == nil {
 		return Missing("jobs")
 	}
