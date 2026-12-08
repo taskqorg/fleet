@@ -3,7 +3,7 @@ import {
   Button, DetailHead, DetailSection, Disclosure, ErrorBanner, HostHealthReadings, InfiniteList, HostPressureDisclosure, HostPressureReadings,
   KvRow, Skeleton, StateBadge, cause, healthRange, type StateOf,
 } from '../../../packages/ui/src/index.ts';
-import type { DeliveryItem, ExecutionHostPressureReply, HostPressureWindow } from '../../../contracts/generated/ops.ts';
+import type { DeliveryItem, ExecutionHostPressureReply, GitlabCiJob, HostPressureWindow } from '../../../contracts/generated/ops.ts';
 import { useOp } from '../store.ts';
 import { useOpPages } from '../op-pages.ts';
 
@@ -89,6 +89,7 @@ export function CiJobHealth(props: {
   title: string;
   workflow?: string;
   state: StateOf<'execution'>;
+  unconfirmed?: boolean;
   reason?: string;
   started?: number | null;
   ended?: number | null;
@@ -107,7 +108,8 @@ export function CiJobHealth(props: {
     detail = el;
     queueMicrotask(() => { fallback = el.closest('[data-ci-jobs]'); });
   }} class="detail" aria-label="CI job detail">
-    <DetailHead title={props.title} aside={props.workflow} state={<StateBadge family="execution" state={props.state} />} />
+    <DetailHead title={props.title} aside={props.workflow} state={<StateBadge family="execution" state={props.state}
+      unconfirmed={props.unconfirmed} reason={props.unconfirmed ? 'Current job status unavailable' : undefined} />} />
     <WorkHealth ci pressure={props.pressure} reason={props.reason} started={props.started} ended={props.ended} />
     <Show when={props.source}><a class="row-link" href={props.source!.url} target="_blank" rel="noopener">{props.source!.label}</a></Show>
   </article>;
@@ -152,31 +154,45 @@ function GitlabPipelineJobs(props: { item: DeliveryItem; pipelineId: number }) {
     opts: { every: 60_000 },
   });
   const jobs = jobPage.first;
-  const pressure = useOp('ci_job_host_pressure', () => selected() ? { ...target(), jobId: selected()! } : null, { every: 60_000 });
+  const firstIds = createMemo(() => new Set(jobs.data?.jobs.map(job => job.id)));
   const byId = createMemo(() => new Map(jobPage.pages.rows.map(job => [job.id, job])));
   return <Show when={jobs.error} fallback={<Show when={jobs.data} fallback={<Skeleton rows={2} />}>
     <InfiniteList pages={jobPage.pages} label="CI jobs" endLabel="Older jobs">
       <Show when={byId().size} fallback={<p class="muted">No jobs observed for this pipeline.</p>}>
-        <For each={[...byId().keys()]}>{id => {
-          const job = () => byId().get(id)!;
-          const state = () => gitlabStates[job().status] ?? 'waiting';
-          return <>
-            <KvRow label={job().name} value={<>
-              <StateBadge family="execution" state={state()} compact />
-              <Button label={`Job details for ${job().name}`} icon="chevron-right" iconOnly kind="quiet"
-                expanded={selected() === id} onClick={() => setSelected(selected() === id ? undefined : id)} />
-            </>} />
-            <Show when={selected() === id}>
-              <CiJobHealth title={job().name} state={state()} started={job().startedAt} ended={job().endedAt}
-                reason={state() === 'failed' ? gitlabFailureReasons[job().failureReason ?? ''] ?? 'Failed' : undefined}
-                pressure={pressure.error ? null : pressure.data}
-                source={{ url: `https://${target().host}/${target().repo}/-/jobs/${id}`, label: 'Open on GitLab' }} />
-            </Show>
-          </>;
-        }}</For>
+        <For each={[...byId().keys()]}>{id =>
+          <GitlabJobRow item={props.item} job={byId().get(id)!} older={!firstIds().has(id)}
+            selected={selected() === id} onSelect={() => setSelected(selected() === id ? undefined : id)} />
+        }</For>
       </Show>
     </InfiniteList>
   </Show>}>
     <ErrorBanner text="CI jobs unavailable." onRetry={jobs.reload} />
   </Show>;
+}
+
+function GitlabJobRow(props: {
+  item: DeliveryItem; job: GitlabCiJob; older: boolean; selected: boolean; onSelect: () => void;
+}) {
+  const mutable = () => props.older && !['success', 'failed', 'canceled', 'skipped'].includes(props.job.status);
+  // OR-65 keeps older pages as snapshots. Read mutable jobs by ID so refreshes preserve the list position.
+  const live = useOp('ci_job_host_pressure', () => props.selected || mutable() ? {
+    projectId: props.item.projectId, repo: props.item.repo, host: props.item.host!, jobId: props.job.id,
+  } : null, { every: 60_000 });
+  const job = () => live.data?.gitlabJob ?? props.job;
+  const state = () => gitlabStates[job().status] ?? 'waiting';
+  const unconfirmed = () => mutable() && (!live.data?.gitlabJob || !!live.error || live.stale);
+  return <>
+    <KvRow label={job().name} value={<>
+      <StateBadge family="execution" state={state()} compact unconfirmed={unconfirmed()}
+        reason={unconfirmed() ? 'Current job status unavailable' : undefined} />
+      <Button label={`Job details for ${job().name}`} icon="chevron-right" iconOnly kind="quiet"
+        expanded={props.selected} onClick={props.onSelect} />
+    </>} />
+    <Show when={props.selected}>
+      <CiJobHealth title={job().name} state={state()} unconfirmed={unconfirmed()} started={job().startedAt} ended={job().endedAt}
+        reason={state() === 'failed' ? gitlabFailureReasons[job().failureReason ?? ''] ?? 'Failed' : undefined}
+        pressure={live.error ? null : live.data}
+        source={{ url: `https://${props.item.host}/${props.item.repo}/-/jobs/${job().id}`, label: 'Open on GitLab' }} />
+    </Show>
+  </>;
 }

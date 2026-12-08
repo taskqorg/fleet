@@ -482,7 +482,8 @@ func attributedCiPressure(ctx context.Context, repo, runner string, started, end
 		out.Unavailable = ptr("CI job is outside the verified runner host interval")
 		return out
 	}
-	return workHostPressure(ctx, binding.HostId, started, ended, true)
+	observed := workHostPressure(ctx, binding.HostId, started, ended, true)
+	return contract.CiJobHostPressureReply{HostId: observed.HostId, Pressure: observed.Pressure, Unavailable: observed.Unavailable}
 }
 
 func init() {

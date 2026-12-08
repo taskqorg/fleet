@@ -27,6 +27,17 @@ type gitlabHealthJob struct {
 	} `json:"runner_manager"`
 }
 
+func (j gitlabHealthJob) detail() contract.GitlabCiJob {
+	item := contract.GitlabCiJob{Id: j.ID, Name: j.Name, Status: j.Status, FailureReason: optStr(j.FailureReason)}
+	if j.StartedAt != nil {
+		item.StartedAt = ptr(j.StartedAt.UnixMilli())
+	}
+	if j.FinishedAt != nil {
+		item.EndedAt = ptr(j.FinishedAt.UnixMilli())
+	}
+	return item
+}
+
 func projectGitlabRead(q *Request, ctx context.Context, project, host, slug, tool string, args map[string]string) ([]byte, error) {
 	if project == "" || host == "" || slug == "" {
 		return nil, fail(400, "Specify the GitLab project, repository and host")
@@ -110,14 +121,7 @@ func gitlabCIJobs(q *Request, r *contract.GitlabCiJobsRequest) (contract.GitlabC
 		if j.Pipeline.ID != r.PipelineId || j.Pipeline.SHA != r.HeadSha || j.ID <= 0 || j.Name == "" {
 			continue
 		}
-		item := contract.GitlabCiJob{Id: j.ID, Name: j.Name, Status: j.Status, FailureReason: optStr(j.FailureReason)}
-		if j.StartedAt != nil {
-			item.StartedAt = ptr(j.StartedAt.UnixMilli())
-		}
-		if j.FinishedAt != nil {
-			item.EndedAt = ptr(j.FinishedAt.UnixMilli())
-		}
-		out.Jobs = append(out.Jobs, item)
+		out.Jobs = append(out.Jobs, j.detail())
 	}
 	return out, nil
 }
@@ -136,6 +140,7 @@ func gitlabJobHostPressure(q *Request, r *contract.CiJobHostPressureRequest) (co
 	if json.Unmarshal(raw, &j) != nil || j.ID != r.JobId || j.Status == "" {
 		return out, fail(503, "GitLab job observations unavailable")
 	}
+	out.GitlabJob = ptr(j.detail())
 	if j.RunnerManager.SystemID == "" {
 		out.Unavailable = ptr("CI runner host is unmapped")
 		return out, nil
@@ -143,7 +148,9 @@ func gitlabJobHostPressure(q *Request, r *contract.CiJobHostPressureRequest) (co
 	if j.Status == "running" && j.FinishedAt == nil && !observed.IsZero() {
 		j.FinishedAt = &observed
 	}
-	return attributedCiPressure(q.ctx(), host+"/"+slug, "manager:"+j.RunnerManager.SystemID, j.StartedAt, j.FinishedAt), nil
+	observedPressure := attributedCiPressure(q.ctx(), host+"/"+slug, "manager:"+j.RunnerManager.SystemID, j.StartedAt, j.FinishedAt)
+	observedPressure.GitlabJob = out.GitlabJob
+	return observedPressure, nil
 }
 
 func init() {

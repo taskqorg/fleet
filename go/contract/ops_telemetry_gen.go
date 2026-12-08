@@ -6,7 +6,30 @@ import "encoding/json"
 
 var _ json.RawMessage
 
-type CiJobHostPressureReply = ExecutionHostPressureReply
+type CiJobHostPressureReply struct {
+	GitlabJob   *GitlabCiJob         `json:"gitlabJob,omitempty"`
+	HostId      *string              `json:"hostId,omitempty"`
+	Pressure    []HostPressureWindow `json:"pressure"`
+	Unavailable *string              `json:"unavailable,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *CiJobHostPressureReply) Validate() error {
+	if v.GitlabJob != nil {
+		if err := Check(v.GitlabJob, "gitlabJob"); err != nil {
+			return err
+		}
+	}
+	if v.Pressure == nil {
+		return Missing("pressure")
+	}
+	for i := range v.Pressure {
+		if err := Check(&v.Pressure[i], "pressure"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 type CiJobHostPressureRequest struct {
 	Host      *string `json:"host,omitempty"`

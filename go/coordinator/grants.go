@@ -34,10 +34,11 @@ const ciConn = "<ci>"
 var gatewayUses = []gatewayUse{
 	{"github", "", "Delivery (go/coordinator/delivery.go)", []string{"pulls_open", "pulls_closed", "compare_commits", "runs_in_progress", "runs_queued", "releases", "runs_completed_pr", "runs_completed_mq"}},
 	{"github", ciConn, "Delivery history (go/coordinator/delivery_history.go)", []string{"pulls_closed_page", "releases_page", "workflow_runs_day", "workflow_runs_sha", "run_jobs"}},
-	{"github", ciConn, "Runners CI (go/coordinator/runners_ci.go)", []string{"runs_in_progress", "runs_queued", "runs_recent", "run_jobs", "org_runners"}},
+	{"github", ciConn, "Runners CI (go/coordinator/runners_ci.go)", []string{"runs_in_progress", "runs_queued", "runs_recent", "run_jobs", "run_attempt_jobs", "org_runners"}},
 	{"github", ciConn, "Pin qualification (go/coordinator/pins_qualify.go)", []string{"pull_files", "commit_status", "file_at"}},
 	{"github", ciConn, "Pin proposals view (go/coordinator/pins_view.go)", []string{"file_at", "pull_get"}},
 	{"gitlab", "", "Delivery (go/coordinator/delivery.go)", []string{"mrs_open", "mrs_merged", "pipelines_running", "pipelines_pending", "pipelines_failed", "releases", "delivery_branch", "delivery_pipelines", "pipeline_jobs", "delivery_merge_base", "delivery_mr"}},
+	{"gitlab", "", "CI job health (go/coordinator/host_health_gitlab.go)", []string{"delivery_mr", "host_pressure_pipeline_jobs", "host_pressure_job"}},
 	{"github", "", "Publishing retirement (go/coordinator/publishing_gc.go)", []string{"publishing_gc_request", "publishing_gc_commits"}},
 	{"gitlab", "", "Publishing retirement (go/coordinator/publishing_gc.go)", []string{"publishing_gc_request", "publishing_gc_commits"}},
 	{"github-pins", pinsWriteConn, "Pin publishing (go/coordinator/pins_publish.go, pins_watch.go)", []string{"status_create"}},

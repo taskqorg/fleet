@@ -15,7 +15,7 @@
   },
   "$defs": {
     "CiJobHostPressureRequest": {"type":"object", "required":["jobId"], "properties":{"jobId":{"type":"integer"}, "projectId":{"type":"string"}, "repo":{"type":"string"}, "host":{"type":"string"}}, "additionalProperties":false},
-    "CiJobHostPressureReply": {"$ref":"#/$defs/ExecutionHostPressureReply"},
+    "CiJobHostPressureReply": {"type":"object", "required":["pressure"], "properties":{"hostId":{"type":"string"}, "pressure":{"type":"array","items":{"$ref":"#/$defs/HostPressureWindow"}}, "unavailable":{"type":"string"}, "gitlabJob":{"$ref":"#/$defs/GitlabCiJob"}}, "additionalProperties":false},
     "GitlabCiPipelineRequest": {"type":"object", "required":["projectId","repo","host","number","headSha"], "properties":{"projectId":{"type":"string"}, "repo":{"type":"string"}, "host":{"type":"string"}, "number":{"type":"integer"}, "headSha":{"type":"string"}}, "additionalProperties":false},
     "GitlabCiPipelineReply": {"type":"object", "properties":{"pipelineId":{"type":"integer"}}, "additionalProperties":false},
     "GitlabCiJobsRequest": {"type":"object", "required":["projectId","repo","host","pipelineId","headSha"], "properties":{"projectId":{"type":"string"}, "repo":{"type":"string"}, "host":{"type":"string"}, "pipelineId":{"type":"integer"}, "headSha":{"type":"string"}, "page":{"type":"integer","minimum":1}}, "additionalProperties":false},
