@@ -6,7 +6,7 @@ import { AccessChanged, access, accessGeneration, accessSignal, assertAccessGene
 export { AccessChanged } from './access.ts';
 import type { Ops } from '../../contracts/generated/ops.ts';
 import { setDraftBackend } from '../../packages/ui/src/drafts.ts';
-import { fleetFetch, objectReply, reportFleetReply } from './errors.ts';
+import { classifyReplyRejection, fleetFetch, objectReply, reportFleetReply } from './errors.ts';
 
 export const online = cell(typeof navigator === 'undefined' ? true : navigator.onLine);
 export const signedOut = cell(false);
@@ -51,10 +51,14 @@ async function send<R>(target: OpName | 'POST /api/tools', body: unknown, signal
   catch { fence(); if (signal?.aborted) throw new OpError('aborted', 0); online.value = false; throw new OpError('offline', 0); }
   fence(); online.value = true;
   if (r.type === 'opaqueredirect' || r.status === 401) { signedOut.value = true; throw new OpError('signed out', r.status); }
-  const decoded: unknown = await r.json().catch(() => undefined);
+  let replyStage: ReturnType<typeof classifyReplyRejection> = 'shape';
+  const decoded: unknown = await r.json().catch(error => {
+    replyStage = classifyReplyRejection(error);
+    return undefined;
+  });
   const data = objectReply(decoded) ? decoded : undefined;
   fence();
-  reportFleetReply(target, r, data, signal);
+  reportFleetReply(target, r, data, signal, replyStage);
   if (decoded === undefined && signal?.aborted) throw new OpError('aborted', 0);
   if (!data && r.ok) throw new OpError('incomplete reply', r.status);
   if (r.status === 403 && data?.statusCode !== 403) { signedOut.value = true; throw new OpError('signed out', r.status); }
