@@ -763,8 +763,17 @@ func sessionProfile(q *Request, r *contract.SessionProfileRequest) (contract.Ses
 	if err != nil {
 		return none, err
 	}
-	s.Account = deref(r.Account)
-	if r.Account == nil {
+	if err := checkConversationProfileChange(q, s, pid); err != nil {
+		return none, err
+	}
+	if bodyKeys(q)["account"] {
+		if err := checkConversationAccount(q, pid, deref(r.Account)); err != nil {
+			return none, err
+		}
+		s.Account = deref(r.Account)
+		delete(s.rest, "account")
+	} else if personChoosesConversationAccount(q) {
+		s.Account = ""
 		delete(s.rest, "account")
 	}
 	s.AgentConfig = jsonBytes(p)
@@ -772,7 +781,7 @@ func sessionProfile(q *Request, r *contract.SessionProfileRequest) (contract.Ses
 		return none, err
 	}
 	profileID := p.text("id")
-	return contract.SessionProfileReply{SessionId: sid, ProfileId: profileID, Account: r.Account}, nil
+	return contract.SessionProfileReply{SessionId: sid, ProfileId: profileID, Account: agentOpt(s.Account)}, nil
 }
 
 // teardownPending: a session's teardown commands no host has fetched yet.

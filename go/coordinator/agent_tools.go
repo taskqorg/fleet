@@ -909,14 +909,6 @@ func agentTools(p *Person, designer, projectAgent bool) []string {
 	return out
 }
 
-// agentAccountArg: an account argument as AccountTakesWork reads it (a string, else its printed value).
-func agentAccountArg(raw json.RawMessage) string {
-	if s, ok := jsonText(raw); ok {
-		return s
-	}
-	return fmt.Sprint(jsonValue(raw))
-}
-
 // taskSessionRecoveryAllowed checks delegated status and continuation access within the director's project grants.
 func taskSessionRecoveryAllowed(q *Request, s agentSession, caller string) (bool, error) {
 	if s.TaskID == "" || s.ProjectID == "" || !mayAccessProjectID(q.person, s.ProjectID) {
@@ -1128,14 +1120,6 @@ func agentBoundArguments(q *Request, name string, a map[string]json.RawMessage, 
 				return nil, fail(403, "Profile not in project roles")
 			}
 		}
-		if acct, ok := a["account"]; ok {
-			if ok, err := q.db().AccountTakesWork(q.ctx(), agentAccountArg(acct)); err != nil || !ok {
-				if err == nil {
-					err = fail(403, "Account not available")
-				}
-				return nil, err
-			}
-		}
 	default:
 		if !jsonGiven(a["sessionId"]) {
 			a["sessionId"], sessionArg = jsonBytes(own), own
@@ -1153,27 +1137,6 @@ func agentBoundArguments(q *Request, name string, a map[string]json.RawMessage, 
 				return nil, err
 			}
 			a["boundProject"] = jsonBytes(p)
-		}
-	}
-	if name == "session_transition" {
-		target, err := sessionByID(q, sessionArg)
-		if err != nil {
-			return nil, err
-		}
-		current, _ := target.profile()
-		requested, _ := jsonText(a["profileId"])
-		pid := firstString(requested, current.ID)
-		if _, err := readTrustedProfile(q, pid); err != nil || pid == "" {
-			return nil, fail(403, "Unknown profile")
-		}
-		// ponytail: the account must be a registered managed account; its binding readiness on this host is the accounts area's resolve.
-		if acct, ok := a["account"]; ok && jsonGiven(acct) {
-			if ok, err := q.db().AccountTakesWork(q.ctx(), agentAccountArg(acct)); err != nil || !ok {
-				if err == nil {
-					err = fail(403, "Account not available")
-				}
-				return nil, err
-			}
 		}
 	}
 	return a, nil

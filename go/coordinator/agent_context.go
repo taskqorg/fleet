@@ -622,6 +622,47 @@ func makeHandoff(q *Request, s *agentSession, turns []agentTurn, strategy, sourc
 
 var accountPattern = regexp.MustCompile(`^(?:[a-z][a-z0-9-]{0,79}|[a-f0-9-]{36})$`)
 
+func personChoosesConversationAccount(q *Request) bool {
+	return q.agent == "" && q.caller == nil && q.person != nil && !q.person.machine()
+}
+
+// The trusted profile id is the subscription-testing designation in fleet-people-access.md.
+func subscriptionTestingProfile(id string) bool {
+	switch id {
+	case "pins-qualify-codex", "pins-qualify-claude", "pins-qualify-antigravity":
+		return true
+	}
+	return false
+}
+
+func checkConversationAccount(q *Request, profileID, account string) error {
+	if personChoosesConversationAccount(q) {
+		return nil
+	}
+	if !subscriptionTestingProfile(profileID) {
+		return fail(403, "Only a person or a subscription-testing profile may change the conversation account")
+	}
+	if account == "" {
+		return nil
+	}
+	ok, err := q.db().AccountTakesWork(q.ctx(), account)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fail(403, "Account not available")
+	}
+	return nil
+}
+
+func checkConversationProfileChange(q *Request, s agentSession, profileID string) error {
+	current, _ := s.profile()
+	if s.Account != "" && subscriptionTestingProfile(current.ID) && !subscriptionTestingProfile(profileID) && !personChoosesConversationAccount(q) {
+		return fail(403, "Clear the subscription-testing account before switching to an ordinary profile")
+	}
+	return nil
+}
+
 // sideOf: a continuation side: its key, model, effort and the rest of its profile (canonical).
 func sideOf(key string, cfg json.RawMessage) [4]string {
 	p, ok := profileOf(cfg)
@@ -641,6 +682,12 @@ func sideOf(key string, cfg json.RawMessage) [4]string {
 }
 
 func agentTransition(q *Request, b agentTransitionArgs) (contract.SessionTransitionReply, error) {
+	return applySessionTransition(q, b, false)
+}
+
+// A pending transition passed the account check when it was queued. The actor that
+// sends the next turn has no bearing on that already authorized choice.
+func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (contract.SessionTransitionReply, error) {
 	var none contract.SessionTransitionReply
 	sid := b.SessionID
 	if sid == "" {
@@ -709,6 +756,16 @@ func agentTransition(q *Request, b agentTransitionArgs) (contract.SessionTransit
 	}
 	profile := json.RawMessage(jsonBytes(profileDoc))
 	target, _ := profileOf(profile)
+	if !pending {
+		if err := checkConversationProfileChange(q, s, target.ID); err != nil {
+			return none, err
+		}
+		if hasAcct {
+			if err := checkConversationAccount(q, target.ID, acct); err != nil {
+				return none, err
+			}
+		}
+	}
 	if a, err := agentActive(q, sid); err != nil || a != nil {
 		if err != nil {
 			return none, err
@@ -789,6 +846,7 @@ func agentTransition(q *Request, b agentTransitionArgs) (contract.SessionTransit
 	}
 	if hasAcct {
 		next.Account = acct
+		delete(next.rest, "account")
 	}
 	if b.WorkingDirectory != nil && *b.WorkingDirectory != next.WorkingDirectory {
 		next.WorkingDirectory = *b.WorkingDirectory
@@ -884,11 +942,18 @@ func sessionFork(q *Request, r *contract.SessionForkRequest) (agentForkRecord, e
 	if len(es) > 0 {
 		last = &es[len(es)-1]
 	}
+	account := source.Account
+	if !personChoosesConversationAccount(q) && !subscriptionTestingProfile(profile.ID) {
+		account = ""
+	}
 	native := source.NativeSessionID
 	strategy, reason := "context_transfer", "host_capability_missing"
 	switch {
 	case deref(r.Strategy) == "context":
 		reason = "fresh_session_requested"
+	case account != source.Account:
+		// A native fork may need the source login, which balancing is free to move away from.
+		reason = "subscription_binding_not_inherited"
 	case last != nil && !last.terminal():
 		reason = "source_execution_open"
 	case native == "":
@@ -917,8 +982,8 @@ func sessionFork(q *Request, r *contract.SessionForkRequest) (agentForkRecord, e
 			break
 		}
 	}
-	// A fork keeps its source's profile, account, project, preset (presets.go), access, branch and starter.
-	s := agentSession{ID: newID(), CreatedAt: nowMs(), ForkOf: &fo, DirectedBy: source.DirectedBy, Account: source.Account, ProjectID: source.ProjectID, Preset: source.Preset,
+	// A fork keeps its source's profile, project, preset (presets.go), access, branch and starter.
+	s := agentSession{ID: newID(), CreatedAt: nowMs(), ForkOf: &fo, DirectedBy: source.DirectedBy, Account: account, ProjectID: source.ProjectID, Preset: source.Preset,
 		Access: source.Access, Branch: source.Branch, Starter: source.Starter}
 	if jsonGiven(source.AgentConfig) {
 		s.AgentConfig, s.ModelBinding = source.AgentConfig, source.ModelBinding
@@ -1299,6 +1364,11 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	}
 	if err := machineRequestProfile(q, project, role, profileID, pre, r, machineReview); err != nil {
 		return none, err
+	}
+	if given["account"] {
+		if err := checkConversationAccount(q, profileID, deref(r.Account)); err != nil {
+			return none, err
+		}
 	}
 	mappedReviewer := pid != "" && (role == "" || role == "reviewer") &&
 		profileID != "" && presetSettingsOf(project).Roles["reviewer"] == profileID

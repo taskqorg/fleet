@@ -25,6 +25,7 @@ Constraints that hold for all of them:
 
 * **Changes govern new work.** A change never moves, stops or switches a running process. Moving running work is an explicit interruption with continuation or handoff ([execution continuity](execution-continuity.md#continuation-and-handoff)).
 * **A preference never relaxes a requirement.** A profile, task or project that requires a harness, host or subscription keeps it; if that resource is out, the work waits with the reason visible instead of silently moving.
+* **An explicit conversation subscription is a requirement.** A person or a [subscription-testing profile](designs/fleet-people-access.md#explicit-conversation-subscription) can bind a conversation to one subscription. Ordinary agent starts and forks use balancing. Without an explicit requirement, a continuation can leave a paused home under the home placement rule below.
 * **No invented limits.** Fleet adds no caps, thresholds or quotas of its own. Every number in balancing is one a person set or one Fleet measured.
 * **Fleet suggests, a person decides.** Fleet never switches subscriptions by itself to use up quota (owner, 2026-11-25). It shows quota that will go unused, and HAL0 offers the matching preference; a person confirms.
 * **No rule engine.** Balance state is fields on the items it concerns, not a separate list of rules ([people and access](designs/fleet-people-access.md) keeps the same line). The words *out*, *only*, *prefer*, *avoid* and *cap* name those fields.

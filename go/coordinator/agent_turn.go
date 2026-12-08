@@ -66,7 +66,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 			q.person = priorPerson
 			return none, fail(403, "Session director unavailable")
 		}
-		_, transitionErr := agentTransition(q, *s.PendingTransition)
+		_, transitionErr := applySessionTransition(q, *s.PendingTransition, true)
 		q.person = priorPerson
 		if transitionErr != nil {
 			return none, transitionErr
