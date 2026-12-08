@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"fleet/coordinator/db"
@@ -33,7 +34,8 @@ type flowFinding struct {
 func flowFindings(f db.RulesFlowRow) []flowFinding {
 	var out []flowFinding
 	day, week, recent := f.RunSecsDay/3600, f.RunSecsWeek/3600/7, f.RunSecs3h/3600
-	if f.Active >= flowIdleActive && recent < flowIdleHours {
+	// A run its host confirmed in the last 10 minutes, preparing or running, is work in motion.
+	if f.Active >= flowIdleActive && recent < flowIdleHours && f.LiveRuns == 0 {
 		out = append(out, flowFinding{flowIdleRule, fmt.Sprintf(
 			"%d tasks are queued or in progress, and agents ran %.1fh in the last 3h.", f.Active, recent), recent})
 	}
@@ -65,22 +67,33 @@ func flowFindings(f db.RulesFlowRow) []flowFinding {
 }
 
 // readFlow reads the flow values under a savepoint: a failed read leaves the flow unknown and the transaction
-// usable for the other digest rules.
-func readFlow(q *Request, at time.Time, project *string) (db.RulesFlowRow, bool) {
+// usable for the other digest rules. A savepoint statement that fails leaves the transaction unusable and is the error.
+func readFlow(q *Request, at time.Time, project *string) (db.RulesFlowRow, bool, error) {
 	if err := exec(q, "SAVEPOINT digest_flow"); err != nil {
-		return db.RulesFlowRow{}, false
+		return db.RulesFlowRow{}, false, err
 	}
 	row, err := q.db().RulesFlow(q.ctx(), db.RulesFlowParams{ObservedAt: tstz(at), ProjectID: project})
 	if err != nil {
 		log.Printf("rules: flow read: %v", err)
-		if exec(q, "ROLLBACK TO SAVEPOINT digest_flow") != nil {
-			return db.RulesFlowRow{}, false
+		if rollbackErr := exec(q, "ROLLBACK TO SAVEPOINT digest_flow"); rollbackErr != nil {
+			return db.RulesFlowRow{}, false, fmt.Errorf("flow digest: %w", rollbackErr)
 		}
 	}
-	if exec(q, "RELEASE SAVEPOINT digest_flow") != nil {
-		return db.RulesFlowRow{}, false
+	if releaseErr := exec(q, "RELEASE SAVEPOINT digest_flow"); releaseErr != nil {
+		return db.RulesFlowRow{}, false, fmt.Errorf("flow digest: %w", releaseErr)
 	}
-	return row, err == nil
+	if err != nil {
+		return db.RulesFlowRow{}, false, nil
+	}
+	return row, true, nil
+}
+
+// digestProblemsSync syncs the digest findings' Problems. An unknown flow has no observation of the flow rules:
+// their open Problems stay and their clean-pass sequence breaks.
+func digestProblemsSync(q *Request, current []Problem, flowKnown bool) error {
+	return problemsSyncExcept(q, "digest-rules", current, func(cause string) (*Problem, bool) {
+		return nil, !flowKnown && strings.HasPrefix(cause, digestCausePrefix+"flow-")
+	})
 }
 
 // flowSummary: the digest's Flow line.

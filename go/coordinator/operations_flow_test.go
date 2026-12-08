@@ -51,6 +51,11 @@ func TestOperationsFlowRules(t *testing.T) {
 			$1::timestamptz - interval '9 hours', $1::timestamptz - interval '8 hours 30 minutes'
 		UNION ALL SELECT 'week-'||n, 'agent_run'::execution_kind, 'succeeded'::execution_state, 'confirmed'::observation, 'specq', 'failed-1',
 			$1::timestamptz - interval '3 days', $1::timestamptz - interval '3 days' + interval '20 hours' FROM generate_series(1,7) n`, at)
+	// Open runs nobody ended add no time: one last confirmed 12 days ago ends before the 7-day window,
+	// and one confirmed before its start has no length.
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,started_at,last_seen_at) VALUES
+		('stale-open','agent_run','running','confirmed','specq','failed-1',$1::timestamptz - interval '14 days',$1::timestamptz - interval '12 days'),
+		('seen-before-start','agent_run','running','confirmed','specq','failed-1',$1::timestamptz - interval '2 days',$1::timestamptz - interval '3 days')`, at)
 	lifecycleSQL(t, e, `INSERT INTO question (id, kind, project_id, task_id, text, asked_at, state, addressed_to) VALUES
 		('q-old','acceptance','specq','active-1','Accept?',$1::timestamptz - interval '6 hours','open',NULL),
 		('q-new','acceptance','specq','active-2','Accept?',$1::timestamptz - interval '1 hour','open',NULL),
@@ -108,6 +113,24 @@ func TestOperationsFlowRules(t *testing.T) {
 		FROM problem WHERE state='open' AND source='digest-rules' AND rule LIKE 'flow-%'`).Scan(&critical, &normal); err != nil || critical != 1 || normal != 4 {
 		t.Fatalf("severity: %d critical, %d normal (%v)", critical, normal, err)
 	}
+	// An unknown flow keeps the flow Problems open however many passes miss them; a known clean flow closes them.
+	sync := func(flowKnown bool, want int) {
+		t.Helper()
+		for range problemCleanRuns {
+			if err := e.app.store.Write(e.ctx, nil, []string{"problems:rules"}, func(q *Request) error {
+				return digestProblemsSync(q, nil, flowKnown)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var open int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem
+			WHERE state='open' AND source='digest-rules' AND rule LIKE 'flow-%'`).Scan(&open); err != nil || open != want {
+			t.Fatalf("flow known %v: %d open flow Problems, want %d (%v)", flowKnown, open, want, err)
+		}
+	}
+	sync(false, 5)
+	sync(true, 0)
 
 	// A run in the last 3 hours ends the idle finding; thresholds are strict.
 	// An open run counts while its host confirms it: one never seen again adds 10 minutes, a confirmed one ends the idle finding.
@@ -116,11 +139,34 @@ func TestOperationsFlowRules(t *testing.T) {
 	if got := observe(nil); got.flow.RunSecs3h != 600 || !slices.Contains(rules(got), flowIdleRule) {
 		t.Fatalf("an unconfirmed open run: %+v", got.flow)
 	}
+	// A run still preparing has no start and adds no time; while its host confirms it the fleet is not idle.
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,last_seen_at)
+		VALUES ('preparing','agent_run','preparing','confirmed','specq','active-2',$1::timestamptz - interval '1 minute')`, at)
+	if got := observe(nil); got.flow.RunSecs3h != 600 || got.flow.LiveRuns != 1 || slices.Contains(rules(got), flowIdleRule) {
+		t.Fatalf("a confirmed preparing run: %+v", got.flow)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET last_seen_at = $1::timestamptz - interval '11 minutes' WHERE id = 'preparing'`, at)
+	if got := observe(nil); got.flow.LiveRuns != 0 || !slices.Contains(rules(got), flowIdleRule) {
+		t.Fatalf("a preparing run not confirmed for 11 minutes: %+v", got.flow)
+	}
 	lifecycleSQL(t, e, `UPDATE execution SET last_seen_at = $1 WHERE id = 'recent'`, at)
 	if got := rules(observe(nil)); slices.Contains(got, flowIdleRule) || !slices.Contains(got, flowSlowdownRule) {
 		t.Fatalf("after a 1h run: %v", got)
 	}
+	// A closed task's open confirmed run counts as run time up to its cap: 2 of 4 hours here.
+	lifecycleSQL(t, e, `INSERT INTO task (id, project_id, title, state, created_at, state_at, accepted_at)
+		SELECT 'open-'||n, 'open', 'Closed', 'completed'::task_state, $1::timestamptz - interval '4 hours', $1, $1 FROM generate_series(1,3) n`, at)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,started_at,last_seen_at)
+		SELECT 'open-run-'||n, 'agent_run'::execution_kind, 'running'::execution_state, 'confirmed'::observation, 'open', 'open-'||n,
+			$1::timestamptz - interval '4 hours', $1::timestamptz - interval '2 hours 10 minutes' FROM generate_series(1,3) n`, at)
+	open := "open"
+	if got := observe(&open).flow; got.ClosedDay != 3 || got.ClosedWaitShare != 0.5 || got.WaitProjects != 0 || got.RunSecsDay != 3*2*3600 {
+		t.Fatalf("closed tasks with open runs: %+v", got)
+	}
 	if got := flowFindings(db.RulesFlowRow{ClosedDay: 5, ClosedWaitShare: 0.75, WaitWorstShare: 0.75, FailedStale: 4, Active: 2}); len(got) != 0 {
 		t.Fatalf("at the thresholds: %+v", got)
+	}
+	if got := flowFindings(db.RulesFlowRow{Active: 3, LiveRuns: 1}); len(got) != 0 {
+		t.Fatalf("idle with a live run: %+v", got)
 	}
 }

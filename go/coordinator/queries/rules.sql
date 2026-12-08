@@ -86,29 +86,42 @@ WHERE h.state IS DISTINCT FROM 'removed';
 -- questions waiting for a person. A share of -1 is unknown.
 WITH at AS (SELECT sqlc.arg(observed_at)::timestamptz AS t), runs AS (
  -- An open run counts up to its last confirmation by the host, so a row nobody ended does not count as work.
- SELECT e.started_at, coalesce(e.ended_at, least(at.t, coalesce(e.last_seen_at, e.started_at) + interval '10 minutes')) AS ended_at
+ -- A confirmation older than the start ends the run at its start.
+ SELECT e.started_at, coalesce(e.ended_at, greatest(e.started_at, least(at.t, coalesce(e.last_seen_at, e.started_at) + interval '10 minutes'))) AS ended_at
  FROM execution e, at
  WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND e.task_id IS NOT NULL AND e.started_at IS NOT NULL
    AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id)::text)
    -- The lower bound keeps the read on recent rows; a run older than 15 days is not counted.
    AND e.started_at < at.t AND e.started_at > at.t - interval '15 days' AND coalesce(e.ended_at, at.t) > at.t - interval '8 days'
-   AND (e.ended_at > e.started_at OR (e.ended_at IS NULL AND e.state = 'running' AND e.observation = 'confirmed'))
+   AND (e.ended_at > e.started_at OR (e.ended_at IS NULL AND e.state IN ('preparing', 'running') AND e.observation = 'confirmed'))
+), live AS (
+ -- Agent runs preparing or running that their host confirmed in the last 10 minutes; a preparing run has no start yet.
+ SELECT e.id FROM execution e, at
+ WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND e.task_id IS NOT NULL AND e.ended_at IS NULL
+   AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id)::text)
+   AND e.state IN ('preparing', 'running') AND e.observation = 'confirmed'
+   AND coalesce(e.last_seen_at, e.started_at) > at.t - interval '10 minutes' AND coalesce(e.last_seen_at, e.started_at) <= at.t
 ), tasks AS (
  SELECT t.id, t.project_id, t.state, t.held_by, t.created_at, t.state_at, coalesce(t.accepted_at, t.state_at) AS done_at
- FROM task t
+ FROM task t, at
  WHERE t.tombstoned_at IS NULL AND (sqlc.narg(project_id)::text IS NULL OR t.project_id = sqlc.narg(project_id)::text)
+   -- Completed tasks are read for 8 days; every task in another state is read.
+   AND (t.state <> 'completed' OR t.state_at > at.t - interval '8 days' OR t.accepted_at > at.t - interval '8 days')
 ), done AS (
  SELECT tasks.id, tasks.project_id, tasks.created_at, tasks.done_at FROM tasks, at
  WHERE tasks.state = 'completed' AND tasks.done_at > at.t - interval '24 hours' AND tasks.done_at <= at.t
 ), done_wait AS (
  SELECT d.id, d.project_id, extract(epoch FROM d.done_at - d.created_at)::float8 AS wall, coalesce((
   SELECT sum(extract(epoch FROM upper(r.during) - lower(r.during))) FROM (
-   SELECT unnest(range_agg(tstzrange(e.started_at, least(e.ended_at, d.done_at), '[)'))) AS during
+   SELECT unnest(range_agg(tstzrange(e.started_at, least(x.ended_at, d.done_at), '[)'))) AS during
    FROM execution e
+   -- An open run ends as in runs above.
+   CROSS JOIN LATERAL (SELECT coalesce(e.ended_at, least(at.t, coalesce(e.last_seen_at, e.started_at) + interval '10 minutes')) AS ended_at) x
    WHERE e.task_id = d.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
-     AND e.ended_at > e.started_at AND e.started_at < d.done_at
+     AND (e.ended_at IS NOT NULL OR (e.state IN ('preparing', 'running') AND e.observation = 'confirmed'))
+     AND x.ended_at > e.started_at AND e.started_at < d.done_at
   ) r), 0)::float8 AS run
- FROM done d WHERE d.done_at > d.created_at
+ FROM done d, at WHERE d.done_at > d.created_at
 ), untriaged AS (
  -- A failed task is history once its failure is acknowledged or retried (docs/contracts/task-lifecycle.md,
  -- Failed-task triage); it counts here while its triage decision is open.
@@ -125,12 +138,13 @@ WITH at AS (SELECT sqlc.arg(observed_at)::timestamptz AS t), runs AS (
      OR (q.kind = 'agent_question' AND position('@' IN q.addressed_to) > 0))
 )
 SELECT
- coalesce((SELECT sum(extract(epoch FROM least(runs.ended_at, at.t) - greatest(runs.started_at, at.t - interval '3 hours')))
+ coalesce((SELECT sum(greatest(0, extract(epoch FROM least(runs.ended_at, at.t) - greatest(runs.started_at, at.t - interval '3 hours'))))
    FROM runs WHERE runs.ended_at > at.t - interval '3 hours'), 0)::float8 AS run_secs_3h,
- coalesce((SELECT sum(extract(epoch FROM least(runs.ended_at, at.t) - greatest(runs.started_at, at.t - interval '24 hours')))
+ coalesce((SELECT sum(greatest(0, extract(epoch FROM least(runs.ended_at, at.t) - greatest(runs.started_at, at.t - interval '24 hours'))))
    FROM runs WHERE runs.ended_at > at.t - interval '24 hours'), 0)::float8 AS run_secs_day,
- coalesce((SELECT sum(extract(epoch FROM least(runs.ended_at, at.t - interval '24 hours') - greatest(runs.started_at, at.t - interval '8 days')))
-   FROM runs WHERE runs.started_at < at.t - interval '24 hours'), 0)::float8 AS run_secs_week,
+ coalesce((SELECT sum(greatest(0, extract(epoch FROM least(runs.ended_at, at.t - interval '24 hours') - greatest(runs.started_at, at.t - interval '8 days'))))
+   FROM runs WHERE runs.started_at < at.t - interval '24 hours' AND runs.ended_at > at.t - interval '8 days'), 0)::float8 AS run_secs_week,
+ (SELECT count(*) FROM live)::bigint AS live_runs,
  (SELECT count(*) FROM done)::bigint AS closed_day,
  (SELECT count(*) FROM tasks WHERE tasks.state = 'completed' AND tasks.done_at > at.t - interval '8 days'
    AND tasks.done_at <= at.t - interval '24 hours')::bigint AS closed_week,

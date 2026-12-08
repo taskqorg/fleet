@@ -269,7 +269,7 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 		current = append(current, p)
 	}
 	err = a.store.Write(ctx, nil, []string{"problems:rules"}, func(q *Request) error {
-		return problemsSync(q, "digest-rules", current)
+		return digestProblemsSync(q, current, signals.flowKnown)
 	})
 	return findings, err
 }

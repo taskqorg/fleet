@@ -89,7 +89,10 @@ func readOperationsSignals(q *Request, at time.Time, project *string) (operation
 			return out, fmt.Errorf("stuck digest: %w", err)
 		}
 	}
-	out.flow, out.flowKnown = readFlow(q, at, project)
+	out.flow, out.flowKnown, err = readFlow(q, at, project)
+	if err != nil {
+		return out, err
+	}
 	out.indices, err = readDigestIndices(q, at, project)
 	return out, err
 }
