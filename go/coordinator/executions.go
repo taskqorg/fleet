@@ -8,6 +8,7 @@ import (
 	"log"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1311,8 +1312,10 @@ func reconcileLostReason(cause string) string {
 	switch cause {
 	case "outbox_failed_receipt":
 		return "reconciled (outbox_failed_receipt): host terminal receipt failed delivery"
-	case "process_closed_no_receipt":
-		return "reconciled (process_closed_no_receipt): worker process exited without terminal receipt"
+	case "process_closed_host_offline":
+		return "reconciled (process_closed_host_offline): process closed and its host stopped polling"
+	case "process_closed_host_missing":
+		return "reconciled (process_closed_host_missing): process closed and its host reports no active execution or queued terminal receipt"
 	case "retirement_host_offline":
 		return "reconciled (retirement_host_offline): retirement host stopped polling"
 	case "terminal_command_open_execution":
@@ -1332,6 +1335,122 @@ func reconcileLostReason(cause string) string {
 	default:
 		return "reconciled: no host terminal receipt after process closed, host stopped reporting the run, or host lost track"
 	}
+}
+
+func executionFailure(problem, detail string) *contract.Failure {
+	if problem == "unknown:abandoned" {
+		// Keep the abandoned class for replay and recovery while presenting the observed cause.
+		if cause, _, ok := strings.Cut(strings.TrimPrefix(detail, "abandoned: reconciled ("), ")"); ok &&
+			strings.HasPrefix(cause, "process_closed_") {
+			return contract.PlainCause(cause, detail)
+		}
+	}
+	return contract.PlainCause(problem, detail)
+}
+
+func lostCandidateParams(ids []string) db.DispLostCandidatesParams {
+	return db.DispLostCandidatesParams{
+		Ids: ids, Secs: lostAfter.Seconds(), ClosedGraceSecs: lostClosedGrace().Seconds(),
+		HostOfflineSecs: (hostStaleMs * time.Millisecond).Seconds(),
+	}
+}
+
+func lostCandidateOnline(a *App, c db.DispLostCandidatesRow) (bool, *int64) {
+	var persisted float64
+	if c.LastPoll != nil {
+		persisted = float64(c.LastPoll.UnixMilli())
+	}
+	seen := a.effectiveHostSeen(deref(c.HostID), persisted)
+	if seen <= 0 {
+		return false, nil
+	}
+	age := max(int64(0), nowMs()-int64(seen))
+	return age < hostStaleMs, &age
+}
+
+func closedReceiptMissing(c db.DispLostCandidatesRow) bool {
+	return c.HasClose && c.ExitCode == "0" && c.TurnCompleted &&
+		(strings.HasPrefix(c.Cause, "process_closed_") || c.Cause == "outbox_failed_receipt")
+}
+
+func lostCandidateCause(c db.DispLostCandidatesRow) string {
+	if closedReceiptMissing(c) {
+		return "process_closed_no_receipt"
+	}
+	return c.Cause
+}
+
+func lostCandidateReason(a *App, c db.DispLostCandidatesRow) string {
+	reason := reconcileLostReason(c.Cause)
+	if closedReceiptMissing(c) {
+		reason = "reconciled (process_closed_no_receipt): the turn completed and the process exited normally without a terminal receipt. " + reason
+	}
+	if !c.HasClose {
+		return reason
+	}
+	var outbox contract.OutboxSnapshot
+	var hostDepth, hostAge, executionDepth, executionAge *int64
+	if c.Outbox != "" && json.Unmarshal([]byte(c.Outbox), &outbox) == nil && outbox.Executions != nil {
+		hostDepth = &outbox.Depth
+		executionDepth = ptr(int64(0))
+		if outbox.Oldest != nil {
+			hostAge = &outbox.Oldest.AgeMs
+		}
+		for _, ex := range outbox.Executions {
+			if ex.ExecutionId == c.ID {
+				executionDepth, executionAge = &ex.Depth, &ex.OldestAgeMs
+				break
+			}
+		}
+	}
+	online, pollAge := lostCandidateOnline(a, c)
+	hostState := "unknown"
+	if pollAge != nil {
+		hostState = "offline"
+		if online {
+			hostState = "online"
+		}
+	}
+	value := func(n *int64) string {
+		if n == nil {
+			return "unknown"
+		}
+		return strconv.FormatInt(*n, 10)
+	}
+	return fmt.Sprintf("%s (exit code %s, turn completed %t, host %s, last poll age %s ms, outbox depth %s, oldest age %s ms, execution outbox depth %s, oldest age %s ms)",
+		reason, firstString(c.ExitCode, "unknown"), c.TurnCompleted, hostState, value(pollAge), value(hostDepth), value(hostAge), value(executionDepth), value(executionAge))
+}
+
+func lostCandidateEligible(a *App, c db.DispLostCandidatesRow) bool {
+	switch c.Cause {
+	case "process_closed_host_offline":
+		online, _ := lostCandidateOnline(a, c)
+		return !online
+	case "missing_from_host_active_executions", "silent_host_job", "unconfirmed_expired":
+		if c.ReportedTerminalQueued {
+			online, _ := lostCandidateOnline(a, c)
+			return !online
+		}
+	}
+	return true
+}
+
+func lockLostCandidate(q *Request, id string) (db.DispLostCandidatesRow, bool, error) {
+	var none db.DispLostCandidatesRow
+	if err := lockExecutionTask(q, id); err != nil {
+		return none, false, err
+	}
+	if _, err := q.db().DispLockLost(q.ctx(), id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return none, false, nil
+		}
+		return none, false, err
+	}
+	rows, err := q.db().DispLostCandidates(q.ctx(), lostCandidateParams([]string{id}))
+	if err != nil || len(rows) == 0 {
+		return none, false, err
+	}
+	return rows[0], lostCandidateEligible(q.app, rows[0]), nil
 }
 
 func executionsReconcile(q *Request, r *contract.ExecutionsReconcileRequest) (contract.ExecutionsReconcileReply, error) {
@@ -1355,25 +1474,23 @@ func executionsReconcile(q *Request, r *contract.ExecutionsReconcileRequest) (co
 	if r.Reason != nil && (strings.TrimSpace(*r.Reason) == "" || len([]rune(*r.Reason)) > 4000) {
 		return out, fail(400, "Expected reason")
 	}
-	grace := lostClosedGrace()
-	candidates, err := q.db().DispLostCandidates(q.ctx(), db.DispLostCandidatesParams{
-		Secs:            lostAfter.Seconds(),
-		ClosedGraceSecs: grace.Seconds(),
-		Ids:             r.Ids,
-	})
+	candidates, err := q.db().DispLostCandidates(q.ctx(), lostCandidateParams(r.Ids))
 	if err != nil {
 		return out, err
 	}
 	eligible := make(map[string]db.DispLostCandidatesRow, len(candidates))
 	candidateIDs := make([]string, 0, len(candidates))
 	for _, c := range candidates {
+		if !lostCandidateEligible(q.app, c) {
+			continue
+		}
 		eligible[c.ID] = c
 		candidateIDs = append(candidateIDs, c.ID)
 		out.Candidates = append(out.Candidates, contract.ExecutionsReconcileItem{
 			Id:    c.ID,
 			Kind:  c.Kind,
 			State: c.State,
-			Cause: c.Cause,
+			Cause: lostCandidateCause(c),
 		})
 	}
 	if r.Ids != nil {
@@ -1408,7 +1525,7 @@ func executionsReconcile(q *Request, r *contract.ExecutionsReconcileRequest) (co
 			out.Skipped = append(out.Skipped, contract.ExecutionSkipped{Id: id, State: row.State, Reason: &why})
 		}
 	}
-	if preview || len(candidates) == 0 {
+	if preview || len(candidateIDs) == 0 {
 		return out, nil
 	}
 	if err := acquireTxLock(q, DISPATCH); err != nil {
@@ -1425,17 +1542,13 @@ func executionsReconcile(q *Request, r *contract.ExecutionsReconcileRequest) (co
 	if err := acquireTxLock(q, sessLocks...); err != nil {
 		return out, err
 	}
-	for _, c := range candidates {
-		still, err := q.db().DispLostStill(q.ctx(), db.DispLostStillParams{
-			ID:              c.ID,
-			Secs:            lostAfter.Seconds(),
-			ClosedGraceSecs: grace.Seconds(),
-		})
+	for _, id := range candidateIDs {
+		c, still, err := lockLostCandidate(q, id)
 		if err != nil {
 			return out, err
 		}
 		if !still {
-			rows, err := q.db().DispExecStates(q.ctx(), []string{c.ID})
+			rows, err := q.db().DispExecStates(q.ctx(), []string{id})
 			if err != nil {
 				return out, err
 			}
@@ -1443,12 +1556,16 @@ func executionsReconcile(q *Request, r *contract.ExecutionsReconcileRequest) (co
 			if len(rows) > 0 {
 				state = rows[0].State
 			}
-			out.Skipped = append(out.Skipped, contract.ExecutionSkipped{Id: c.ID, State: state, Reason: ptr("state changed before lock")})
+			out.Skipped = append(out.Skipped, contract.ExecutionSkipped{Id: id, State: state, Reason: ptr("state changed before lock")})
 			continue
 		}
-		reason := reconcileLostReason(c.Cause)
+		reason := lostCandidateReason(q.app, c)
 		if r.Reason != nil {
-			reason = *r.Reason
+			if c.HasClose {
+				reason += ". Operator reason: " + *r.Reason
+			} else {
+				reason = *r.Reason
+			}
 		}
 		state, err := executionAbandon(q, c.ID, reason)
 		if err != nil {
@@ -1470,30 +1587,25 @@ func executionsReconcile(q *Request, r *contract.ExecutionsReconcileRequest) (co
 }
 
 func reconcileLostExecutions(ctx context.Context, a *App) error {
-	grace := lostClosedGrace()
 	var candidates []db.DispLostCandidatesRow
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
-		candidates, err = q.db().DispLostCandidates(q.ctx(), db.DispLostCandidatesParams{
-			Secs:            lostAfter.Seconds(),
-			ClosedGraceSecs: grace.Seconds(),
-		})
+		candidates, err = q.db().DispLostCandidates(q.ctx(), lostCandidateParams(nil))
 		return err
 	}); err != nil || len(candidates) == 0 {
 		return err
 	}
 	for _, c := range candidates {
+		if !lostCandidateEligible(a, c) {
+			continue
+		}
 		if err := a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 			// Re-check under row lock so a concurrent receipt wins.
-			still, err := q.db().DispLostStill(q.ctx(), db.DispLostStillParams{
-				ID:              c.ID,
-				Secs:            lostAfter.Seconds(),
-				ClosedGraceSecs: grace.Seconds(),
-			})
+			c, still, err := lockLostCandidate(q, c.ID)
 			if err != nil || !still {
 				return err
 			}
-			if _, err := executionAbandon(q, c.ID, reconcileLostReason(c.Cause)); err != nil {
+			if _, err := executionAbandon(q, c.ID, lostCandidateReason(a, c)); err != nil {
 				return err
 			}
 			publish(q)

@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -20,6 +21,8 @@ import (
 const (
 	coordinatorSpikePrefix = "problem:error-spike:coordinator:http:"
 	requestLatencyPrefix   = "problem:latency:coordinator:"
+	outboxStallPrefix      = "problem:host-outbox:"
+	outboxStallAge         = 5 * time.Minute
 )
 
 // Rule factors (settings rules.<rule>.*; these are the defaults, tuned from the first week of data).
@@ -74,7 +77,8 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	}()
 	digestFindings, digestErr := digestStateRules(ctx, a, time.Now())
 	// The Postgres rules run even when the span store fails; its own question (problem:telemetry:clickhouse) covers that.
-	more, active, err := stateRules(ctx, a)
+	outboxKnown := map[string]bool{}
+	more, active, err := stateRules(ctx, a, outboxKnown)
 	if err != nil {
 		return err
 	}
@@ -167,7 +171,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 		}
 		data := ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value, HostID: f.HostId, StoreID: f.StoreId, ExecutionID: f.ExecutionId, DiskGrowth: f.DiskGrowth}
 		requestRule := strings.HasPrefix(f.Cause, coordinatorSpikePrefix) || f.Rule == "latency"
-		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, Severity: ruleProblemSeverity(f.Rule, diskReadings[f.Subject]), RefreshText: requestRule || f.Rule == "resource-failing" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule || f.Rule == hostSaturationRule || f.Rule == hostCPUHogRule || f.Rule == hostSwapThrashRule, RefreshData: requestRule, Data: data}
+		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, Severity: ruleProblemSeverity(f.Rule, diskReadings[f.Subject]), RefreshText: requestRule || f.Rule == "resource-failing" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule || f.Rule == hostSaturationRule || f.Rule == hostCPUHogRule || f.Rule == hostSwapThrashRule || f.Rule == "host-outbox", RefreshData: requestRule, Data: data}
 		if f.ProjectId != nil {
 			p.ProjectID = *f.ProjectId
 		}
@@ -177,6 +181,11 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 		return problemsSyncExcept(q, "rules", ps, func(cause string) (*Problem, bool) {
 			if holdRequest(cause) {
 				return nil, true
+			}
+			if host, ok := strings.CutPrefix(cause, outboxStallPrefix); ok {
+				if known, observed := outboxKnown[host]; observed && !known {
+					return nil, true
+				}
 			}
 			p := holdDiskCapacityProblem(cause, active, diskReadings)
 			return p, p != nil
@@ -451,7 +460,7 @@ func requestLatencyFindings(ctx context.Context) ([]contract.Finding, bool, erro
 }
 
 // stateRules: rules over Postgres state (store-fill, absence-store, stuck, unknown) and the host filter of the span rules.
-func stateRules(ctx context.Context, a *App) ([]contract.Finding, map[string]bool, error) {
+func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool) ([]contract.Finding, map[string]bool, error) {
 	var out []contract.Finding
 	active := map[string]bool{}
 	err := a.store.Read(ctx, nil, func(q *Request) error {
@@ -527,6 +536,20 @@ func stateRules(ctx context.Context, a *App) ([]contract.Finding, map[string]boo
 		for _, h := range hosts {
 			active[h] = true
 		}
+		observations, err := q.db().RulesHostOutboxes(q.ctx())
+		if err != nil {
+			return err
+		}
+		for _, row := range observations {
+			var outbox contract.OutboxSnapshot
+			known := row.Outbox != "" && json.Unmarshal([]byte(row.Outbox), &outbox) == nil && outbox.Executions != nil
+			outboxKnown[row.ID] = known
+			if known {
+				if f := outboxStallFinding(row.ID, outbox.Oldest); f != nil {
+					out = append(out, *f)
+				}
+			}
+		}
 		return nil
 	})
 	// unknown: spans were dropped within ruleDroppedFor; the question stays while drops go on.
@@ -541,6 +564,20 @@ func stateRules(ctx context.Context, a *App) ([]contract.Finding, map[string]boo
 		}
 	}
 	return out, active, err
+}
+
+func outboxStallFinding(host string, row *contract.OutboxOldest) *contract.Finding {
+	if row == nil || row.AgeMs < outboxStallAge.Milliseconds() {
+		return nil
+	}
+	f := contract.Finding{
+		Rule: "host-outbox", Cause: outboxStallPrefix + host, Subject: host,
+		HostId: &host, Value: float64(row.AgeMs) / 1000, Exemplars: []string{},
+	}
+	text(&f, fmt.Sprintf("Host %s outbox is delayed. Oldest row %s is %s old. Failed attempts %d. Last error %s.",
+		host, row.Route, (time.Duration(row.AgeMs)*time.Millisecond).Round(time.Second),
+		row.Attempts, firstString(deref(row.LastError), "unobserved")))
+	return &f
 }
 
 // cleanName: an operation name (and a client span's server.address) as it goes into a cause and a question: the span
@@ -564,7 +601,7 @@ func groupFindings(fs []contract.Finding, active map[string]bool) []contract.Fin
 	silent, seen := map[string]string{}, map[string]bool{}
 	var kept []contract.Finding
 	for _, f := range fs {
-		if seen[f.Cause] || (f.HostId != nil && f.Rule != "stuck" && f.StoreId == nil && !active[*f.HostId]) {
+		if seen[f.Cause] || (f.HostId != nil && f.Rule != "stuck" && f.Rule != "host-outbox" && f.StoreId == nil && !active[*f.HostId]) {
 			continue
 		}
 		seen[f.Cause] = true

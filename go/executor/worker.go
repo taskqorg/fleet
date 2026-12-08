@@ -1451,6 +1451,7 @@ func (e *executor) finishWorkerRun(execution string, l *live, ex *workerExit) (b
 	}
 	closed := contract.ProcessClosed{
 		ExitCode:                        ex.ExitCode,
+		TurnCompleted:                   &ex.Completed,
 		StdoutClosed:                    ex.StdoutClosed,
 		ObservedOwnedProcessesRemaining: ownedRemaining,
 		CleanupUnknown:                  ex.CleanupUnknown,
@@ -1468,9 +1469,6 @@ func (e *executor) finishWorkerRun(execution string, l *live, ex *workerExit) (b
 		}
 		return e.finishWorkerStops(execution, l)
 	}
-	if err := e.event(l.command, ex.Seq, contract.FleetEventTypeProcessClosed, closed); err != nil {
-		return false, err
-	}
 	sid, err := workOf(l.command)
 	if err != nil {
 		return false, err
@@ -1486,7 +1484,7 @@ func (e *executor) finishWorkerRun(execution string, l *live, ex *workerExit) (b
 		if l.trial != nil {
 			removeTrial(l.trial[0], l.trial[1])
 		}
-		return true, e.finish(l.command, "failed", l.native)
+		return true, e.finishClosed(l.command, "failed", l.native, ex.Seq, closed)
 	}
 	e.workerDiagnostics(dir, execution, l.command, ex.Seq+1)
 	if personalAgentRun(l.command) {
@@ -1498,7 +1496,7 @@ func (e *executor) finishWorkerRun(execution string, l *live, ex *workerExit) (b
 			return false, err
 		}
 	}
-	if err := e.finish(l.command, ex.Status, l.native); err != nil {
+	if err := e.finishClosed(l.command, ex.Status, l.native, ex.Seq, closed); err != nil {
 		return false, err
 	}
 	return e.finishWorkerStops(execution, l)

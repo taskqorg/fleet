@@ -127,10 +127,17 @@ printf %s "$FLEET_SESSION_ID" > "$FLEET_OUTPUT_DIR/sid"`
 			if b, err := os.ReadFile(filepath.Join(e.sessions, "hj-x", "output", "sid")); err != nil || len(b) != 0 {
 				t.Fatalf("FLEET_SESSION_ID %q %v", b, err)
 			}
-			var closed int
-			e.db.QueryRow(`SELECT count(*) FROM outbox WHERE route=? AND body LIKE '%"executionId":"hj-x"%' AND body LIKE '%process.closed%'`, contract.RouteEvents.Path).Scan(&closed)
-			if closed != 1 {
-				t.Fatal("process.closed events", closed)
+			var closed, bundled int
+			if err := e.db.QueryRow(`SELECT count(*) FILTER (WHERE route=?),
+				count(*) FILTER (WHERE route=? AND json_extract(body,'$.status')='completed'
+					AND json_extract(body,'$.processClosed.type')='process.closed'
+					AND json_extract(body,'$.processClosed.data.exitCode')=0)
+				FROM outbox WHERE json_extract(body,'$.executionId')='hj-x' AND body LIKE '%process.closed%'`,
+				contract.RouteEvents.Path, contract.RouteReceipts.Path).Scan(&closed, &bundled); err != nil {
+				t.Fatal(err)
+			}
+			if closed != 0 || bundled != 1 {
+				t.Fatalf("separate closes %d, bundled successful closes %d", closed, bundled)
 			}
 			if e.sessionBusy("hj-x") {
 				t.Fatal("finished host job still busy")

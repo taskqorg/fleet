@@ -444,6 +444,36 @@
       },
       "unevaluatedProperties": false
     },
+    "OutboxSnapshot": {
+      "type": "object",
+      "required": ["depth", "executions"],
+      "properties": {
+        "depth": {"type": "integer"},
+        "oldest": {"$ref": "#/$defs/OutboxOldest"},
+        "executions": {"type": "array", "items": {"$ref": "#/$defs/OutboxExecution"}}
+      }
+    },
+    "OutboxOldest": {
+      "type": "object",
+      "required": ["route", "ageMs", "attempts"],
+      "properties": {
+        "route": {"type": "string"},
+        "ageMs": {"type": "integer"},
+        "attempts": {"type": "integer"},
+        "lastError": {"type": "string"}
+      }
+    },
+    "OutboxExecution": {
+      "type": "object",
+      "required": ["executionId", "depth", "oldestAgeMs", "terminalQueued"],
+      "properties": {
+        "executionId": {"type": "string"},
+        "depth": {"type": "integer"},
+        "oldestAgeMs": {"type": "integer"},
+        "terminalQueued": {"type": "boolean"},
+        "close": {"$ref": "#/$defs/ProcessCloseObservation"}
+      }
+    },
     "PollRequest": {
       "type": "object",
       "required": [
@@ -457,6 +487,7 @@
         "activeExecutions"
       ],
       "properties": {
+        "outbox": {"$ref": "#/$defs/OutboxSnapshot"},
         "activeAccountLogins": {"type": "array", "items": {"$ref": "#/$defs/AccountLoginAttempt"}},
         "hostId": {
           "type": "string"
@@ -1102,7 +1133,8 @@
         "error": {
           "type": "string"
         },
-        "nativeSpawn": {"$ref": "#/$defs/NativeSpawnEvidence"}
+        "nativeSpawn": {"$ref": "#/$defs/NativeSpawnEvidence"},
+        "processClosed": {"$ref": "#/$defs/HostEvent"}
       }
     },
     "NativeSpawnEvidence": {
@@ -1249,6 +1281,7 @@
         "reason"
       ],
       "properties": {
+        "close": {"$ref": "#/$defs/ProcessCloseObservation"},
         "route": {
           "type": "string"
         },
@@ -1912,6 +1945,13 @@
         }
       }
     },
+    "ProcessCloseObservation": {
+      "type": "object",
+      "properties": {
+        "exitCode": {"type": "integer"},
+        "turnCompleted": {"type": "boolean"}
+      }
+    },
     "ProcessClosed": {
       "type": "object",
       "additionalProperties": false,
@@ -1922,6 +1962,7 @@
             "null"
           ]
         },
+        "turnCompleted": {"type": "boolean"},
         "stdoutClosed": {
           "type": "boolean"
         },

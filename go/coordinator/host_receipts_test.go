@@ -529,3 +529,45 @@ func TestBoundedHandoffReadsRecentRepliesOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkReceiptCommitsProcessCloseAtomically(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "windows"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,host_id)
+		VALUES ('bundled-run','host_job','running','confirmed','windows');
+		INSERT INTO command (id,execution_id,host_id,kind,status)
+		VALUES ('bundled-script','bundled-run','windows','script','started')`)
+	receipt := contract.Receipt{
+		HostId: host, ExecutionId: "bundled-run", CommandId: "bundled-script",
+		Status: contract.ReceiptStatusCompleted, Artifacts: []string{},
+		ProcessClosed: &contract.HostEvent{Id: "bundled-script-3", Seq: 3, Timestamp: nowMs(),
+			Type: string(contract.FleetEventTypeProcessClosed), Data: jsonBytes(contract.ProcessClosed{ExitCode: ptr(int64(0)), StdoutClosed: true})},
+	}
+	read := func(wantState string, wantCount int) {
+		t.Helper()
+		var state string
+		var count int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text,
+			(SELECT count(*) FROM event WHERE execution_id='bundled-run' AND type='process.closed')
+			FROM execution WHERE id='bundled-run'`).Scan(&state, &count); err != nil {
+			t.Fatal(err)
+		}
+		if state != wantState || count != wantCount {
+			t.Fatalf("state=%s close events=%d, want %s and %d", state, count, wantState, wantCount)
+		}
+	}
+	// Native ID validation happens after ingest. A refused receipt rolls the close back too.
+	receipt.NativeSessionId = ptr(strings.Repeat("x", 301))
+	if code, body := e.callJSON(t, "POST", contract.RouteReceipts.Path, receipt, headers); code != 400 {
+		t.Fatalf("invalid receipt %d %v", code, body)
+	}
+	read("running", 0)
+	receipt.NativeSessionId = nil
+	for range 2 {
+		if code, body := e.callJSON(t, "POST", contract.RouteReceipts.Path, receipt, headers); code != 200 {
+			t.Fatalf("receipt %d %v", code, body)
+		}
+		read("succeeded", 1)
+	}
+}

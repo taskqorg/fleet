@@ -41,3 +41,13 @@ ALTER TABLE commands ADD COLUMN script_staging_held INTEGER NOT NULL DEFAULT 0;
 -- Keep frequent transfer and heartbeat reads off the retained terminal rows.
 CREATE INDEX transfers_open_by_created ON transfers(created_at) WHERE state IN ('queued','running');
 CREATE INDEX commands_open ON commands(terminal) WHERE terminal=0;
+
+-- version 8
+-- Rows from an earlier release have only a lower bound on their age, measured since migration.
+ALTER TABLE outbox ADD COLUMN enqueued_at INTEGER;
+ALTER TABLE outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE outbox ADD COLUMN last_error TEXT;
+UPDATE outbox SET enqueued_at=CAST(unixepoch('subsec')*1000 AS INTEGER);
+CREATE TRIGGER outbox_enqueued AFTER INSERT ON outbox WHEN new.enqueued_at IS NULL BEGIN
+  UPDATE outbox SET enqueued_at=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE rowid=new.rowid;
+END;

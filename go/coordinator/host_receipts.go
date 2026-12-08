@@ -7,6 +7,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"strconv"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -14,7 +16,19 @@ import (
 
 func init() {
 	hostRoute(contract.RouteReceipts, func(q *Request, b *contract.Receipt) (contract.ReceiptReply, error) {
-		out, err := receiptTx(q, true, receiptLocks(b), func() (any, string, error) { return q.app.statusReceiptIn(q, b) })
+		var refused error
+		out, err := receiptTx(q, true, receiptLocks(b), func() (any, string, error) {
+			reply, ended, err := q.app.statusReceiptIn(q, b)
+			refused = nil
+			if errors.Is(err, errEventSequenceConflict) {
+				// Persist the conflict without a close event or receipt, as the events route does.
+				refused, err = err, nil
+			}
+			return reply, ended, err
+		})
+		if err == nil {
+			err = refused
+		}
 		r, _ := out.(contract.ReceiptReply)
 		return r, err
 	})
@@ -28,6 +42,9 @@ func init() {
 }
 
 func receiptLocks(b *contract.Receipt) []string {
+	if b.ProcessClosed != nil {
+		return []string{GLOBAL, DISPATCH}
+	}
 	switch b.Status {
 	case contract.ReceiptStatusCompleted, contract.ReceiptStatusFailed, contract.ReceiptStatusStopped:
 		return []string{GLOBAL, DISPATCH}
@@ -293,6 +310,19 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt) (any, string, err
 	}
 	if cur == 3 { // a repeated terminal receipt (an outbox retry) changes nothing: the gate and onReceipt ran once
 		return contract.ReceiptReply{Ok: true}, "", nil
+	}
+	if ev := b.ProcessClosed; ev != nil {
+		if (c.Kind != "start" && c.Kind != "script") ||
+			(status == "accepted" || status == "started") ||
+			ev.Type != string(contract.FleetEventTypeProcessClosed) ||
+			ev.Id != b.CommandId+"-"+strconv.FormatInt(ev.Seq, 10) {
+			return nil, "", fail(400, "Invalid bundled process close")
+		}
+		batch := &contract.HostEvents{HostId: b.HostId, ExecutionId: b.ExecutionId, Events: []contract.HostEvent{*ev}}
+		wire := jsonBytes(batch)
+		if _, err := ingestIn(q, wire, recOf(json.RawMessage(wire)), batch); err != nil {
+			return nil, "", err
+		}
 	}
 	if c.Kind == string(contract.CommandKindTeardown) {
 		// Cleanup reuses the execution ID. Its receipt settles only the cleanup command.

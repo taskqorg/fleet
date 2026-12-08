@@ -322,7 +322,8 @@ SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,v
    AND trunc((data->>'finishedAt')::numeric)=(data->>'finishedAt')::numeric
   THEN to_timestamp(((data->>'finishedAt')::bigint/1000)::double precision)
    + ((data->>'finishedAt')::bigint%1000)*interval '1 millisecond' END END)::timestamptz AS end_at,
- definitions,(data->'report')::jsonb AS report,system_actor,seq
+ definitions,(data->'report')::jsonb AS report,system_actor,seq,(CASE WHEN problem='unknown:abandoned' AND starts_with(data->>'error','abandoned: reconciled (process_closed_')
+ THEN data->>'error' ELSE '' END)::text AS failure_detail
 FROM execution_observation execution
 WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
  AND (sqlc.narg(task_id)::text IS NULL OR task_id = sqlc.narg(task_id))

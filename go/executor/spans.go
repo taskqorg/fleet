@@ -393,10 +393,50 @@ func spanBatches(file string) ([]contract.SpanBatchRequest, error) {
 	return out, nil
 }
 
+// Uploads report a histogram on the next heartbeat. A per-upload span would trigger another upload.
+var spanUploads struct {
+	sync.Mutex
+	counts [2][6]uint64
+}
+
+var spanUploadLatency = [...]time.Duration{
+	20 * time.Millisecond, 100 * time.Millisecond, time.Second, 5 * time.Second, 30 * time.Second,
+}
+
+func recordSpanUpload(elapsed time.Duration, ok bool) {
+	bucket := len(spanUploadLatency)
+	for i, upper := range spanUploadLatency {
+		if elapsed <= upper {
+			bucket = i
+			break
+		}
+	}
+	result := 0
+	if ok {
+		result = 1
+	}
+	spanUploads.Lock()
+	spanUploads.counts[result][bucket]++
+	spanUploads.Unlock()
+}
+
+func spanUploadHistogram(hb *obs.Span) {
+	spanUploads.Lock()
+	counts := spanUploads.counts
+	clear(spanUploads.counts[:])
+	spanUploads.Unlock()
+	if counts != [2][6]uint64{} {
+		hb.Set("fleet.span_upload_ms_buckets", "20,100,1000,5000,30000,overflow")
+		hb.Set("fleet.span_upload_failed_counts", enc(counts[0]))
+		hb.Set("fleet.span_upload_success_counts", enc(counts[1]))
+	}
+}
+
 // heartbeat writes host.heartbeat with host readings and, as its children, one process.reading per running Fleet
 // process. prev holds each Fleet pid's CPU seconds at the previous beat.
 func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActivity, memoryOnset *hostMemoryOnset, cpu *hostCPUSampler) {
 	ctx, hb := obs.Start(context.Background(), "host.heartbeat", obs.KindCheck)
+	spanUploadHistogram(hb)
 	if l, ok := load1(); ok {
 		hb.Load1 = &l
 	} else {

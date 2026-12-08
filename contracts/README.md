@@ -15,6 +15,8 @@ JSON Schema contracts shared by the coordinator, the app, the executor and the g
   coordinator's `hostRoute` and sent by the executor's `queueTo` and `transferReply`; TypeScript gets `HostRoutes`.
   `Command` is the union of one `<Kind>Command` per command kind (same envelope, the kind's payload); `Capability` lists
   the fixed capability names a host reports, and `contract.MissingCapability` is the one gate dispatch and poll apply.
+  A finish receipt can carry its `process.closed` event. The coordinator applies both in one transaction, preserving event identity on retries. A coordinator with the legacy strict receipt decoder receives the close and receipt separately on explicit rejection of the bundled body.
+  An ordinary poll can report an outbox snapshot with host depth, the oldest row, and per-execution queued terminal receipt information, including known exit code and turn completion from a bundled close. A missing snapshot means unknown. An empty execution list is an observation.
   An optional `StartPayload.observeNativeSpawn` negotiates additive `Receipt.nativeSpawn` evidence. False requests typed
   native `E2BIG` on failure. True also requests generation and successful spawn evidence. Legacy executors settle
   through the same receipts without the optional evidence. After a coordinator rejects a typed receipt with the legacy

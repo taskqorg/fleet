@@ -1,12 +1,16 @@
 package main
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
 	"time"
+
+	"fleet/contract"
 )
 
 // Requirement: an outbox row the coordinator needs longer than the heartbeat deadline to ingest is delivered by one
@@ -60,4 +64,54 @@ func TestSlowIngestDeliveredByOneRequest(t *testing.T) {
 		t.Fatalf("pending=%d event attempts=%d stored=%v", count(db, "outbox"), attempts["/api/hosts/events"], stored)
 	}
 	t.Logf("slow event and receipt delivered in %v", time.Since(began).Round(time.Millisecond))
+}
+
+func TestBundledCloseFallsBackOnLegacyReceiptDecoder(t *testing.T) {
+	db := journal(t)
+	defer db.Close()
+	var mu sync.Mutex
+	var stored []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.URL.Path {
+		case contract.RouteReceipts.Path:
+			var receipt contract.Receipt
+			if err := json.NewDecoder(r.Body).Decode(&receipt); err != nil {
+				t.Error(err)
+				w.WriteHeader(500)
+				return
+			}
+			if receipt.ProcessClosed != nil {
+				w.WriteHeader(400)
+				io.WriteString(w, `{"message":"Invalid body"}`)
+				return
+			}
+			stored = append(stored, string(receipt.Status))
+		case contract.RouteEvents.Path:
+			var events contract.HostEvents
+			if err := json.NewDecoder(r.Body).Decode(&events); err != nil || len(events.Events) != 1 {
+				t.Errorf("legacy close: %+v, %v", events, err)
+				w.WriteHeader(500)
+				return
+			}
+			stored = append(stored, events.Events[0].Id)
+		}
+		io.WriteString(w, "{}")
+	}))
+	defer server.Close()
+	closed := newHostEvent("fixture-start", 4, "process.closed", contract.ProcessClosed{StdoutClosed: true})
+	receipt := contract.Receipt{HostId: "fixture-host", ExecutionId: "fixture", CommandId: "fixture-start",
+		Status: contract.ReceiptStatusCompleted, ProcessClosed: &closed}
+	if err := queueTo(db, contract.RouteReceipts, receipt); err != nil {
+		t.Fatal(err)
+	}
+	if err := flush(db, server.URL, "invented-token", receipt.HostId); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if count(db, "outbox") != 0 || !slices.Equal(stored, []string{closed.Id, "completed"}) {
+		t.Fatalf("pending=%d stored=%v", count(db, "outbox"), stored)
+	}
 }

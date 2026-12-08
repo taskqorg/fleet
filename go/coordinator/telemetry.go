@@ -173,6 +173,9 @@ func spanName(r *http.Request) string {
 	if r.URL.Path == "/api/stream" {
 		return "" // a stream lasts as long as the tab: no span, it would only skew latency
 	}
+	if strings.HasPrefix(r.Pattern, "POST /api/hosts/") {
+		return r.Pattern
+	}
 	switch r.Pattern {
 	case "POST /api/ops/{name}", "POST /api/apps/ops/{name}":
 		n := r.PathValue("name")

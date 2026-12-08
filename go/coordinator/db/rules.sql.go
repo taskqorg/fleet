@@ -100,6 +100,38 @@ func (q *Queries) RulesCompletedTasks(ctx context.Context, arg RulesCompletedTas
 	return items, nil
 }
 
+const rulesHostOutboxes = `-- name: RulesHostOutboxes :many
+SELECT o.id, coalesce(o.payload->>'outbox','')::text AS outbox
+FROM host_observation o
+LEFT JOIN host h ON h.host_id=o.id
+WHERE h.state IS DISTINCT FROM 'removed'
+`
+
+type RulesHostOutboxesRow struct {
+	ID     string
+	Outbox string
+}
+
+func (q *Queries) RulesHostOutboxes(ctx context.Context) ([]RulesHostOutboxesRow, error) {
+	rows, err := q.db.Query(ctx, rulesHostOutboxes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RulesHostOutboxesRow
+	for rows.Next() {
+		var i RulesHostOutboxesRow
+		if err := rows.Scan(&i.ID, &i.Outbox); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const rulesResourceFailing = `-- name: RulesResourceFailing :many
 SELECT ('execution '||execution_id)::text AS item FROM (SELECT DISTINCT execution_id FROM resource_work WHERE last_error IS NOT NULL AND attempts>=$1::int) w
 UNION ALL SELECT ('build of project '||project_id)::text FROM resource_build WHERE NOT ready AND attempts>=$1::int

@@ -549,7 +549,7 @@ func botRunRowToContract(r db.BotRunsListRow, linkedTaskIDs []string) contract.B
 	}
 	var failure *contract.Failure
 	if r.State == "failed" || r.State == "cancelled" {
-		failure = contract.PlainCause(deref(r.Problem), r.Reason)
+		failure = executionFailure(deref(r.Problem), r.Reason)
 	}
 	var automation *contract.BotAutomationRef
 	if r.TriggerID != "" {

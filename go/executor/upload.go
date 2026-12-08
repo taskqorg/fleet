@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -223,7 +224,7 @@ func ioFailure(err error) *failure {
 }
 
 func (c *transferClient) post(route string, body any) (json.RawMessage, *failure) {
-	a := classify(postJSON(c.coordinator, c.url+route, c.token, body))
+	a := hostDelivery(context.Background(), c.coordinator, c.url, c.token, route, body)
 	observe(route, a)
 	switch a.kind {
 	case answerOK:

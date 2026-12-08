@@ -823,7 +823,8 @@ SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,v
    AND trunc((data->>'finishedAt')::numeric)=(data->>'finishedAt')::numeric
   THEN to_timestamp(((data->>'finishedAt')::bigint/1000)::double precision)
    + ((data->>'finishedAt')::bigint%1000)*interval '1 millisecond' END END)::timestamptz AS end_at,
- definitions,(data->'report')::jsonb AS report,system_actor,seq
+ definitions,(data->'report')::jsonb AS report,system_actor,seq,(CASE WHEN problem='unknown:abandoned' AND starts_with(data->>'error','abandoned: reconciled (process_closed_')
+ THEN data->>'error' ELSE '' END)::text AS failure_detail
 FROM execution_observation execution
 WHERE ($1::text IS NULL OR id = $1)
  AND ($2::text IS NULL OR task_id = $2)
@@ -892,6 +893,7 @@ type TaskExecutionsPageRow struct {
 	Report            []byte
 	SystemActor       *string
 	Seq               *int64
+	FailureDetail     string
 }
 
 // Execution rows (executions_list) in (seq, id) order after the cursor, each filter optional. system: include, only
@@ -950,6 +952,7 @@ func (q *Queries) TaskExecutionsPage(ctx context.Context, arg TaskExecutionsPage
 			&i.Report,
 			&i.SystemActor,
 			&i.Seq,
+			&i.FailureDetail,
 		); err != nil {
 			return nil, err
 		}
