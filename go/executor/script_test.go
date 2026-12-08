@@ -211,7 +211,8 @@ func TestPersonalScriptRetiresStaging(t *testing.T) {
 			}
 			if tc.name == "failed" {
 				var n int
-				if err := e.db.QueryRow(`SELECT count(*) FROM outbox WHERE route=? AND body LIKE '%invented diagnostic%'`, contract.RouteEvents.Path).Scan(&n); err != nil || n != 1 {
+				if err := e.db.QueryRow(`SELECT count(*) FROM outbox WHERE route=? AND json_extract(body,'$.status')='failed'
+					AND json_extract(body,'$.processClosed.data.stderrTail') LIKE '%invented diagnostic%'`, contract.RouteReceipts.Path).Scan(&n); err != nil || n != 1 {
 					t.Fatalf("failed script diagnostic count = %d, err = %v", n, err)
 				}
 				if err := settleJob(e.db, e.host, id, "upload", job, 0, nil, retryf("fixture transient")); err != nil {
