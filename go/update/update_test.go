@@ -735,3 +735,32 @@ func TestSettleSelfExecSkipsRestart(t *testing.T) {
 		t.Fatalf("restarts = %d, want 0 when selfExec probe turns up", f.restarts)
 	}
 }
+
+// A release that is current but not yet healthy (the poller missed the first activation lease) gets the in-place
+// attempt again on the next run, not a unit restart.
+func TestResumeRetriesSelfExecBeforeRestart(t *testing.T) {
+	f := newFixture(t)
+	f.p.selfExec = true
+	f.u.window = 200 * time.Millisecond
+	f.release("1.261111.0", 0)
+	if r := f.run("1.261111.0"); r == nil || string(r.State) != "ok" {
+		t.Fatalf("install: %+v", r)
+	}
+	if err := os.Remove(filepath.Join(f.root, "1.261111.0", "healthy")); err != nil {
+		t.Fatal(err)
+	}
+	// The old poller still runs through the resume probe, then replaces itself during the activation wait.
+	replaced := time.Now().Add(250 * time.Millisecond)
+	f.p.health = func(string) probe {
+		if time.Now().Before(replaced) {
+			return down
+		}
+		return up
+	}
+	if r := f.run("1.261111.0"); r == nil || string(r.State) != "ok" {
+		t.Fatalf("resume: %+v", r)
+	}
+	if f.restarts != 0 {
+		t.Fatalf("restarts = %d, want 0: the resumed release activates in place", f.restarts)
+	}
+}

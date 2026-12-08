@@ -546,11 +546,19 @@ func (u *updater) settle(p *part, ver string, restart bool) *Result {
 
 func (u *updater) settleWithDrain(p *part, ver string, restart bool, release func()) *Result {
 	startsFile, healthyFile := ver+"/starts", ver+"/healthy"
-	allowSelfExec := restart && p.selfExec
+	// A resumed release (restart false) whose first probe fails gets the same in-place attempt: the poller may have
+	// missed the earlier lease, and a busy host can only activate in place.
+	allowSelfExec := p.selfExec
 	for {
 		resumeExecutor := p.name == "executor" && !restart
-		if allowSelfExec {
+		if restart && allowSelfExec {
 			allowSelfExec = false
+			if release == nil {
+				var err error
+				if release, err = p.beginDrain(true); err != nil {
+					return u.drainResult(ver, err)
+				}
+			}
 			grace := min(5*time.Second, u.window/2)
 			for end := u.now().Add(grace); u.now().Before(end); {
 				if result, _, _ := p.checkHealth(ver); result == up {

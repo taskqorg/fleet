@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"fleet/contract"
 )
@@ -33,7 +34,17 @@ func validateAntigravitySettings(settings any) error {
 	return err
 }
 
-func exe() string { p, _ := os.Executable(); return p }
+// selfPath is this process's own binary, resolved once at start. On macOS os.Executable keeps the path the service
+// was started with, the `current` symlink, which moves to the next release while this process still runs the old one.
+var selfPath = func() string {
+	p, _ := os.Executable()
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return p
+}()
+
+func exe() string { return selfPath }
 
 // profileGrants: the profile's MCP grants (a profile that does not fit names none; profileValidate refuses it first).
 func profileGrants(v any) []contract.ProfileMcpGrant {

@@ -731,6 +731,7 @@ func (e *executor) reconcileProcesses() error {
 				},
 			}
 			unresolved[x.execution] = true
+			reapReattachedWorker(wdir)
 			continue
 		}
 		if _, err := e.db.Exec("UPDATE launches SET mcp_fenced=1 WHERE execution=?", x.execution); err != nil {

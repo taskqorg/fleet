@@ -210,7 +210,9 @@ func (e *executor) updateIdle(ctx context.Context) (bool, error) {
 // poller reattaches each launch whose worker holds its lock (reconcileProcesses), so a running turn does not hold the
 // update. What a restart would lose still holds it: an open command with no launch (it is still being prepared), a
 // launch without its command or without a live worker (the process loop reaps or finishes it first), and a required
-// transfer. Outbox rows are durable and the next poller delivers them.
+// transfer that exists at the check. Outbox rows are durable and the next poller delivers them; so is a transfer a
+// run queues between the check and the replacement, which resumes from its journal row. The lock probe runs on the
+// drain goroutine and holds a free lock for an instant; a start is inside Gate.active until its worker has the lock.
 func (e *executor) activateIdle(ctx context.Context) (bool, error) {
 	var busy bool
 	if err := e.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM commands c WHERE c.terminal=0
