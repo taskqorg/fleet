@@ -3,6 +3,7 @@
   "$comment": "Coordinator operations of the telemetry domain (docs/designs/fleet-telemetry.md section 5): spans in ClickHouse read through operations, never raw SQL. Project spans need the project grant; system spans (no projectId) need full access. The rules are in ops.schema.json $comment and contracts/README.md.",
   "operations": {
     "ci_job_host_pressure": {"read":false, "long":true, "errors":[400,404,503], "auth":"person", "agent":"tool", "description":"Read pressure observed on the configured runner host of a visible CI job. Job ID alone reads the Fleet CI snapshot. Project, repository slug and forge host identify a configured GitLab repository."},
+    "gitlab_ci_pipeline": {"read":false, "long":true, "errors":[400,404,409,503], "auth":"person", "agent":"tool", "description":"Resolve the current pipeline from an individual GitLab merge request in a configured repository, for the exact displayed head."},
     "gitlab_ci_jobs": {"read":false, "long":true, "errors":[400,404,503], "auth":"person", "agent":"tool", "description":"Page through jobs and their retry attempts of a visible GitLab pipeline for an exact commit in a configured project repository."},
     "execution_host_pressure": {"read":false, "long":true, "errors":[400,404], "auth":"person", "agent":"tool", "description":"Read pressure observed on the recorded host during a visible execution. Reports the overlapping signals, intervals and derived failure classification when applicable. An unavailable observation includes a reason."},
     "host_health": {"read": false, "long": true, "errors": [400, 503], "auth": "owner", "agent": "tool", "description": "Read retained host health and observed pressure windows for hostId between fromMs and toMs (Unix milliseconds, inclusive)."},
@@ -15,6 +16,8 @@
   "$defs": {
     "CiJobHostPressureRequest": {"type":"object", "required":["jobId"], "properties":{"jobId":{"type":"integer"}, "projectId":{"type":"string"}, "repo":{"type":"string"}, "host":{"type":"string"}}, "additionalProperties":false},
     "CiJobHostPressureReply": {"$ref":"#/$defs/ExecutionHostPressureReply"},
+    "GitlabCiPipelineRequest": {"type":"object", "required":["projectId","repo","host","number","headSha"], "properties":{"projectId":{"type":"string"}, "repo":{"type":"string"}, "host":{"type":"string"}, "number":{"type":"integer"}, "headSha":{"type":"string"}}, "additionalProperties":false},
+    "GitlabCiPipelineReply": {"type":"object", "properties":{"pipelineId":{"type":"integer"}}, "additionalProperties":false},
     "GitlabCiJobsRequest": {"type":"object", "required":["projectId","repo","host","pipelineId","headSha"], "properties":{"projectId":{"type":"string"}, "repo":{"type":"string"}, "host":{"type":"string"}, "pipelineId":{"type":"integer"}, "headSha":{"type":"string"}, "page":{"type":"integer","minimum":1}}, "additionalProperties":false},
     "GitlabCiJobsReply": {"type":"object", "required":["jobs"], "properties":{"jobs":{"type":"array","items":{"$ref":"#/$defs/GitlabCiJob"}}, "nextPage":{"type":"integer"}}, "additionalProperties":false},
     "GitlabCiJob": {"type":"object", "required":["id","name","status"], "properties":{"id":{"type":"integer"}, "name":{"type":"string"}, "status":{"type":"string"}, "failureReason":{"type":"string"}, "startedAt":{"type":"integer"}, "endedAt":{"type":"integer"}}, "additionalProperties":false},

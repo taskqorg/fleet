@@ -60,6 +60,31 @@ func projectGitlabRead(q *Request, ctx context.Context, project, host, slug, too
 	return raw, nil
 }
 
+func gitlabCIPipeline(q *Request, r *contract.GitlabCiPipelineRequest) (contract.GitlabCiPipelineReply, error) {
+	var out contract.GitlabCiPipelineReply
+	if r.Number <= 0 || !contract.ValidPublishingSHA(r.HeadSha) {
+		return out, fail(400, "Specify a positive merge request number with the exact headSha")
+	}
+	raw, err := projectGitlabRead(q, q.ctx(), r.ProjectId, r.Host, r.Repo, "delivery_mr",
+		map[string]string{"mr_iid": strconv.FormatInt(r.Number, 10)})
+	if err != nil {
+		return out, err
+	}
+	var mr glMR
+	if json.Unmarshal(raw, &mr) != nil || mr.IID != r.Number || mr.SHA == "" {
+		return out, fail(503, "GitLab merge request observation unavailable")
+	}
+	if mr.SHA != r.HeadSha {
+		return out, fail(409, "GitLab merge request head changed")
+	}
+	pipeline := mr.HeadPipeline
+	if pipeline != nil && pipeline.ID > 0 && pipeline.SHA == r.HeadSha &&
+		mr.TargetProjectID > 0 && pipeline.ProjectID == mr.TargetProjectID {
+		out.PipelineId = &pipeline.ID
+	}
+	return out, nil
+}
+
 func gitlabCIJobs(q *Request, r *contract.GitlabCiJobsRequest) (contract.GitlabCiJobsReply, error) {
 	out := contract.GitlabCiJobsReply{Jobs: []contract.GitlabCiJob{}}
 	page := int64(1)
@@ -123,4 +148,5 @@ func gitlabJobHostPressure(q *Request, r *contract.CiJobHostPressureRequest) (co
 
 func init() {
 	op("gitlab_ci_jobs", gitlabCIJobs)
+	op("gitlab_ci_pipeline", gitlabCIPipeline)
 }

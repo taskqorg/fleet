@@ -125,46 +125,58 @@ const gitlabFailureReasons: Record<string, string> = {
 
 export function GitlabCIJobs(props: { item: DeliveryItem }) {
   const [open, setOpen] = createSignal(false);
-  const [selection, setSelection] = createSignal<{ pipeline: number; job: number }>();
+  const pipeline = useOp('gitlab_ci_pipeline', () => open() ? {
+    projectId: props.item.projectId, repo: props.item.repo, host: props.item.host!,
+    number: props.item.number, headSha: props.item.headSha!,
+  } : null, { every: 60_000 });
+  return <section data-ci-jobs tabindex={-1}><Disclosure summary="CI jobs" onToggle={setOpen}>
+    <Show when={open()}>
+      <Show when={pipeline.error} fallback={<Show when={pipeline.data} fallback={<Skeleton rows={2} />}>
+        <Show when={pipeline.data!.pipelineId} keyed fallback={<p class="muted">No head pipeline observed for this merge request.</p>}>
+          {id => <GitlabPipelineJobs item={props.item} pipelineId={id} />}
+        </Show>
+      </Show>}>
+        <ErrorBanner text="CI jobs unavailable." onRetry={pipeline.reload} />
+      </Show>
+    </Show>
+  </Disclosure></section>;
+}
+
+function GitlabPipelineJobs(props: { item: DeliveryItem; pipelineId: number }) {
+  const [selected, setSelected] = createSignal<number>();
   const target = () => ({ projectId: props.item.projectId, repo: props.item.repo, host: props.item.host! });
-  const pipeline = () => props.item.pipelineId!;
-  const selected = () => selection()?.pipeline === pipeline() ? selection()?.job : undefined;
-  const jobPage = useOpPages('gitlab_ci_jobs', () => open() ? { ...target(), pipelineId: pipeline(), headSha: props.item.headSha! } : null, {
+  const jobPage = useOpPages('gitlab_ci_jobs', () => ({ ...target(), pipelineId: props.pipelineId, headSha: props.item.headSha! }), {
     page: reply => ({ rows: reply.jobs, next: reply.nextPage ?? null }),
     after: page => ({ page }),
     key: job => String(job.id),
     opts: { every: 60_000 },
   });
   const jobs = jobPage.first;
-  const pressure = useOp('ci_job_host_pressure', () => open() && selected() ? { ...target(), jobId: selected()! } : null, { every: 60_000 });
+  const pressure = useOp('ci_job_host_pressure', () => selected() ? { ...target(), jobId: selected()! } : null, { every: 60_000 });
   const byId = createMemo(() => new Map(jobPage.pages.rows.map(job => [job.id, job])));
-  return <section data-ci-jobs tabindex={-1}><Disclosure summary="CI jobs" onToggle={setOpen}>
-    <Show when={open()}>
-      <Show when={jobs.error} fallback={<Show when={jobs.data} fallback={<Skeleton rows={2} />}>
-        <InfiniteList pages={jobPage.pages} label="CI jobs" endLabel="Older jobs">
-          <Show when={byId().size} fallback={<p class="muted">No jobs observed for this pipeline.</p>}>
-            <For each={[...byId().keys()]}>{id => {
-              const job = () => byId().get(id)!;
-              const state = () => gitlabStates[job().status] ?? 'waiting';
-              return <>
-                <KvRow label={job().name} value={<>
-                  <StateBadge family="execution" state={state()} compact />
-                  <Button label={`Job details for ${job().name}`} icon="chevron-right" iconOnly kind="quiet"
-                    expanded={selected() === id} onClick={() => setSelection(selected() === id ? undefined : { pipeline: pipeline(), job: id })} />
-                </>} />
-                <Show when={selected() === id}>
-                  <CiJobHealth title={job().name} state={state()} started={job().startedAt} ended={job().endedAt}
-                    reason={state() === 'failed' ? gitlabFailureReasons[job().failureReason ?? ''] ?? 'Failed' : undefined}
-                    pressure={pressure.error ? null : pressure.data}
-                    source={{ url: `https://${target().host}/${target().repo}/-/jobs/${id}`, label: 'Open on GitLab' }} />
-                </Show>
-              </>;
-            }}</For>
-          </Show>
-        </InfiniteList>
-      </Show>}>
-        <ErrorBanner text="CI jobs unavailable." onRetry={jobs.reload} />
+  return <Show when={jobs.error} fallback={<Show when={jobs.data} fallback={<Skeleton rows={2} />}>
+    <InfiniteList pages={jobPage.pages} label="CI jobs" endLabel="Older jobs">
+      <Show when={byId().size} fallback={<p class="muted">No jobs observed for this pipeline.</p>}>
+        <For each={[...byId().keys()]}>{id => {
+          const job = () => byId().get(id)!;
+          const state = () => gitlabStates[job().status] ?? 'waiting';
+          return <>
+            <KvRow label={job().name} value={<>
+              <StateBadge family="execution" state={state()} compact />
+              <Button label={`Job details for ${job().name}`} icon="chevron-right" iconOnly kind="quiet"
+                expanded={selected() === id} onClick={() => setSelected(selected() === id ? undefined : id)} />
+            </>} />
+            <Show when={selected() === id}>
+              <CiJobHealth title={job().name} state={state()} started={job().startedAt} ended={job().endedAt}
+                reason={state() === 'failed' ? gitlabFailureReasons[job().failureReason ?? ''] ?? 'Failed' : undefined}
+                pressure={pressure.error ? null : pressure.data}
+                source={{ url: `https://${target().host}/${target().repo}/-/jobs/${id}`, label: 'Open on GitLab' }} />
+            </Show>
+          </>;
+        }}</For>
       </Show>
-    </Show>
-  </Disclosure></section>;
+    </InfiniteList>
+  </Show>}>
+    <ErrorBanner text="CI jobs unavailable." onRetry={jobs.reload} />
+  </Show>;
 }

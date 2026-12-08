@@ -998,6 +998,7 @@ func projectRemotes(q *Request, id string) []string {
 }
 
 type glMRPipeline struct {
+	ProjectID int64  `json:"project_id"`
 	ID        int64  `json:"id,omitempty"`
 	Status    string `json:"status"`
 	SHA       string `json:"sha"`
@@ -1073,9 +1074,6 @@ func gitlabDeliveryStages(project, host, repo string, g glRepo, now time.Time) (
 			it.Opened = &m.CreatedAt
 		}
 		it.Merged = m.MergedAt
-		if p := m.HeadPipeline; p != nil && p.ID > 0 && p.SHA != "" && p.SHA == m.SHA && m.SourceProjectID == m.TargetProjectID {
-			it.PipelineId = &p.ID
-		}
 		return it
 	}
 	pipeBySHA := map[string]glPipeline{}

@@ -264,7 +264,7 @@ export function PrDetail(props: { id: string; item?: Item; capability?: Publishi
           </Show>
         </DetailSection>
       )}</Show>
-      <Show when={props.item?.provider === 'gitlab' && props.item.pipelineId && props.item.host && props.item.headSha ? props.item : undefined}>
+      <Show when={props.item?.provider === 'gitlab' && props.item.host && props.item.headSha ? props.item : undefined}>
         {item => <GitlabCIJobs item={item()} />}
       </Show>
       <Show when={h().error && !h().data}><ErrorBanner text={`History did not load: ${h().error}`} /></Show>
