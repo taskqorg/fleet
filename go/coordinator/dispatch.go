@@ -115,7 +115,13 @@ func startDispatchLoop(ctx context.Context, a *App) {
 	})
 }
 
-func (a *App) dispatchPass(ctx context.Context, explicit bool) error {
+func (a *App) dispatchPass(ctx context.Context, explicit bool) (passErr error) {
+	reachedPlacement := false
+	defer func() {
+		if passErr != nil && !reachedPlacement {
+			a.subscriptionStalls.Store(nil)
+		}
+	}()
 	// Startup diagnostics are system timings, even if a caller runs the pass inline.
 	startupCtx := obs.WithRun(ctx, obs.Run{})
 	sweepCtx, sweepRead := obs.Start(startupCtx, "dispatch.startup.sweep-read", obs.KindCheck)
@@ -271,7 +277,10 @@ func (a *App) dispatchPass(ctx context.Context, explicit bool) error {
 			return err
 		}
 	}
-	return dispatchStep(ctx, "dispatch.place", func(ctx context.Context) error { return a.dispatchRun(ctx, "") })
+	return dispatchStep(ctx, "dispatch.place", func(ctx context.Context) error {
+		reachedPlacement = true
+		return a.dispatchRun(ctx, "")
+	})
 }
 
 // trySessionLock takes the session's lock in q's transaction without waiting; busy is true when another transaction

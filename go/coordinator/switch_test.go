@@ -105,10 +105,18 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	partial := *e.app.subscriptionStalls.Load()
 	partial.skipped = true
 	e.app.subscriptionStalls.Store(&partial)
+	var subscriptionFinding *contract.Finding
 	readProblems := func() []contract.ProblemRow {
 		t.Helper()
-		if _, err := digestStateRules(e.ctx, e.app, time.Now()); err != nil {
+		findings, err := digestStateRules(e.ctx, e.app, time.Now())
+		if err != nil {
 			t.Fatal(err)
+		}
+		subscriptionFinding = nil
+		for i := range findings {
+			if findings[i].Cause == "problem:"+legacy {
+				subscriptionFinding = &findings[i]
+			}
 		}
 		var listed contract.ProblemsListReply
 		e.opInto(t, "problems_list", doc{"state": "open"}, e.ownerHeaders(), &listed)
@@ -127,14 +135,22 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 		!strings.Contains(stalls[0].Text, blockedReset.Format("2006-01-02 15:04:05 MST")) {
 		t.Fatalf("want one critical subscription Problem with count, queue time and reset, got %+v", stalls)
 	}
+	var evidence subscriptionStallEvidence
+	if err := json.Unmarshal(stalls[0].Data, &evidence); err != nil {
+		t.Fatal(err)
+	}
+	if subscriptionFinding == nil || subscriptionFinding.Value != 5 || !deref(subscriptionFinding.ValueIsLowerBound) ||
+		deref(evidence.Value) != 5 || !deref(evidence.ValueIsLowerBound) {
+		t.Fatalf("partial count should be marked as a lower bound in the finding and Problem data: %+v, %s", subscriptionFinding, stalls[0].Data)
+	}
 	problemID := stalls[0].Id
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, problemsWatch); err != nil {
 		t.Fatal(err)
 	}
 	cancelled, cancel := context.WithCancel(e.ctx)
 	cancel()
-	if err := e.app.dispatchRun(cancelled, ""); err == nil {
-		t.Fatal("cancelled dispatch should fail to observe the queue")
+	if err := e.app.dispatchPass(cancelled, true); err == nil {
+		t.Fatal("cancelled dispatch should fail before placement")
 	}
 	stalls = readProblems()
 	if len(stalls) != 1 || stalls[0].Id != problemID || stalls[0].QuestionId != nil ||

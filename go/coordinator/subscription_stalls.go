@@ -24,15 +24,16 @@ type subscriptionStall struct {
 }
 
 type subscriptionStallEvidence struct {
-	Name  string   `json:"subscriptionName"`
-	Value *float64 `json:"value,omitempty"`
+	Name              string   `json:"subscriptionName"`
+	Value             *float64 `json:"value,omitempty"`
+	ValueIsLowerBound *bool    `json:"valueIsLowerBound,omitempty"`
 }
 
 func unknownSubscriptionStall(p db.Problem) *Problem {
 	var data subscriptionStallEvidence
 	_ = json.Unmarshal(p.Data, &data)
 	id, reason, _ := strings.Cut(strings.TrimPrefix(p.Cause, subscriptionStallPrefix), ":")
-	data.Name, data.Value = firstString(data.Name, id), nil
+	data = subscriptionStallEvidence{Name: firstString(data.Name, id)}
 	message := fmt.Sprintf("Subscription %s (%s) · Wait count and queue time unknown.", data.Name, strings.ReplaceAll(reason, "-", " "))
 	if reason == "limit" {
 		message += " Next reset unknown."
@@ -98,8 +99,10 @@ func (st *dispatchStalls) subscriptionFindings() []contract.Finding {
 			sinceText = " since " + time.UnixMilli(s.oldest).UTC().Format(stamp) + "."
 		}
 		count := fmt.Sprint(s.count)
+		var lowerBound *bool
 		if st.skipped {
 			count = "at least " + count
+			lowerBound = ptr(true)
 		}
 		runs := "runs"
 		if s.count == 1 {
@@ -115,7 +118,7 @@ func (st *dispatchStalls) subscriptionFindings() []contract.Finding {
 			message += " Next reset " + reset + "."
 		}
 		findings = append(findings, contract.Finding{Cause: "problem:" + cause, Rule: subscriptionStallRule,
-			Subject: s.name, Text: &message, Value: float64(s.count), Exemplars: []string{}})
+			Subject: s.name, Text: &message, Value: float64(s.count), ValueIsLowerBound: lowerBound, Exemplars: []string{}})
 	}
 	sort.Slice(findings, func(i, j int) bool { return findings[i].Cause < findings[j].Cause })
 	return findings
