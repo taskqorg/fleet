@@ -362,6 +362,7 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "", time.Time{}, err
 	}
 	if !authorized ||
+		(serviceGrantName.MatchString(s.DirectedBy) && (t.ID == "" || s.TaskID != t.ID)) ||
 		(t.ID != "" && deref(t.ProjectID) != s.ProjectID) ||
 		firstString(deref(question.ProjectID), s.ProjectID) != s.ProjectID ||
 		firstString(s.DeliveryID, s.TaskID, taskID) != taskID {
@@ -428,7 +429,8 @@ func taskSessionAuthorized(q *Request, s *agentSession) (bool, error) {
 	if errors.As(err, &denied) && denied.Code == 403 {
 		return false, nil
 	}
-	return mayAccessProjectID(person, s.ProjectID), err
+	return mayAccessProjectID(person, s.ProjectID) &&
+		(!serviceGrantName.MatchString(s.DirectedBy) || person.MachineProjects != nil && hasRole(person, "operator")), err
 }
 
 func taskSessionBusy(q *Request, sid string) (bool, error) {
