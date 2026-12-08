@@ -222,6 +222,55 @@ func retainedTaskDeliveryStage(q *Request, taskID string, projectID *string) (co
 	return contract.DeliveryStage(pr.Stage), err
 }
 
+func taskRecoveryDeliveryStage(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR) (contract.DeliveryStage, error) {
+	project := deref(t.ProjectID)
+	policy := deliveryPolicyForProject(q, project)
+	scope := recoveryDeliveryScope{project: project, taskID: t.ID, repositories: policy.repos}
+	stage := contract.DeliveryStage(pr.Stage)
+	retainedInScope := deref(proof.ProjectID) == scope.project && deliveryRepositoryAllowed(policy, pr)
+	if retainedInScope && deliveryInFlight(stage) && !openRecoveryDeliveryStage(stage) {
+		return stage, nil
+	}
+	if retainedInScope && (openRecoveryDeliveryStage(stage) || pr.Stage == "closed") {
+		ref, err := url.Parse(pr.URL)
+		if err != nil {
+			return "", err
+		}
+		provider := string(contract.PublishingProviderGithub)
+		if strings.Contains(ref.Path, "/-/merge_requests/") {
+			provider = string(contract.PublishingProviderGitlab)
+		}
+		repo := deliveryBlocker{Provider: provider, Host: ref.Hostname(), Repo: pr.Repo}.repositoryKey()
+		if repo != "" {
+			scope.retainedRepo, scope.retainedNumber = repo, pr.Number
+			scope.retainedBranch, scope.retainedHead = pr.Branch, pr.HeadSHA
+			scope.retainedOpenSince = proof.StageSince
+			if pr.Stage == "closed" {
+				scope.retainedForgeClosedAt = proof.StageSince
+			} else {
+				scope.retainedStage = stage
+			}
+			scope.retainedClosedAt, err = recoveryRetirementClosedAt(q, db.ForgeRetirementClosedAtParams{
+				ProjectID: scope.project, ForgeHost: ref.Hostname(), Repo: pr.Repo,
+				RequestNumber: pr.Number, SourceRef: pr.Branch, HeadSha: pr.HeadSHA,
+			})
+			if err != nil {
+				return "", err
+			}
+		}
+	}
+	stages, err := selectTaskDeliveryStages(q, []string{t.ID}, true, &scope)
+	return stages[t.ID], err
+}
+
+func recoveryRetirementClosedAt(q *Request, target db.ForgeRetirementClosedAtParams) (time.Time, error) {
+	closedAt, err := q.db().ForgeRetirementClosedAt(q.ctx(), target)
+	if err != nil || closedAt == "" {
+		return time.Time{}, err
+	}
+	return time.Parse(time.RFC3339Nano, closedAt)
+}
+
 var (
 	errRequiredRecoveryDelivery            = fail(409, "Task is waiting for the required verified delivery")
 	errRequiredRecoveryDeliveryOrLiveCheck = fail(409, "Task is waiting for the required verified delivery or live check")

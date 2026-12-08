@@ -552,43 +552,66 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	}
 	const idlePR = "The linked pull request is open without observed delivery progress. Inspect its review and delivery status."
 	const pendingReply = "A retained answer still needs reconciliation."
+	const reviewEvidence = "Review the retained work and delivery evidence."
 	if proof.TaskID != "" {
 		if reply && !taskDeliveryPending(contract.DeliveryStage(pr.Stage)) {
 			return settleExpiredRecovery(q, now, lease, t, latest, pendingReply)
 		}
-		disposition, due, err := decideDeliveredTask(q, now, t, e, proof, pr, latest, false)
-		if err == nil && !due.IsZero() && !lease.IsZero() && pr.Stage == string(contract.DeliveryStagePrOpen) {
-			stages, err := taskDeliveryActivity(q, []string{t.ID})
+		retainedStage := contract.DeliveryStage(pr.Stage)
+		retainedFailed := retainedStage == contract.DeliveryStagePrFailed || retainedStage == contract.DeliveryStageMqFailed
+		retainedActiveOutsideScope := !lease.IsZero() && deliveryInFlight(retainedStage) &&
+			!deliveryRepositoryAllowed(deliveryPolicyForProject(q, deref(t.ProjectID)), pr)
+		if !lease.IsZero() && deref(proof.ProjectID) == deref(t.ProjectID) &&
+			!pr.Delivered && !pr.RollbackConfirmed &&
+			(retainedActiveOutsideScope || openRecoveryDeliveryStage(retainedStage)) {
+			stage, err := taskRecoveryDeliveryStage(q, t, proof, pr)
 			if err != nil {
 				return "", time.Time{}, err
 			}
-			if !deliveryInFlight(stages[t.ID]) {
-				reason := idlePR
-				if reply {
-					reason = pendingReply
+			switch {
+			case deliveryInFlight(stage):
+				if !deliveryInFlight(retainedStage) || retainedActiveOutsideScope {
+					return "", now.Add(time.Minute), nil
 				}
-				return settleExpiredRecovery(q, now, lease, t, latest, reason)
+			case stage == contract.DeliveryStagePrOpen || !retainedFailed && openRecoveryDeliveryStage(retainedStage) || retainedActiveOutsideScope:
+				if reply {
+					return settleExpiredRecovery(q, now, lease, t, latest, pendingReply)
+				}
+				if stage == contract.DeliveryStagePrOpen {
+					return settleExpiredRecovery(q, now, lease, t, latest, idlePR)
+				}
+				return settleExpiredRecovery(q, now, lease, t, latest, reviewEvidence)
 			}
 		}
+		disposition, due, err := decideDeliveredTask(q, now, t, e, proof, pr, latest, false)
 		if err != nil || !due.IsZero() || lease.IsZero() || taskDeliveryPending(contract.DeliveryStage(pr.Stage)) {
 			return disposition, due, err
 		}
 		return settleExpiredRecovery(q, now, lease, t, latest, "Inspect the retained delivery and remaining result requirements.")
 	}
-	stage, err := taskDeliveryActivity(q, []string{t.ID})
+	var stage contract.DeliveryStage
+	if lease.IsZero() {
+		stages, err := taskDeliveryActivity(q, []string{t.ID})
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		stage = stages[t.ID]
+	} else {
+		stage, err = taskRecoveryDeliveryStage(q, t, proof, pr)
+	}
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	switch {
-	case deliveryInFlight(stage[t.ID]) || (lease.IsZero() && taskDeliveryPending(stage[t.ID])):
+	case deliveryInFlight(stage) || (lease.IsZero() && taskDeliveryPending(stage)):
 		return "", now.Add(time.Minute), nil
 	case !lease.IsZero():
-		reason := "Review the retained work and delivery evidence."
+		reason := reviewEvidence
 		if reply {
 			reason = pendingReply
-		} else if stage[t.ID] == contract.DeliveryStagePrOpen {
+		} else if stage == contract.DeliveryStagePrOpen {
 			reason = idlePR
-		} else if stage[t.ID] == "" {
+		} else if stage == "" {
 			awaitsDelivery, err := taskAwaitsDelivery(q, t)
 			if err != nil {
 				return "", time.Time{}, err
@@ -609,9 +632,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			}
 		}
 		return settleExpiredRecovery(q, now, lease, t, latest, reason)
-	case stage[t.ID] == contract.DeliveryStagePrFailed || stage[t.ID] == contract.DeliveryStageMqFailed:
+	case stage == contract.DeliveryStagePrFailed || stage == contract.DeliveryStageMqFailed:
 		return "blocked delivery decision", time.Time{}, deliveredTaskDecision(q, t, e, "Delivery checks failed. Inspect the existing pull request before authorizing corrective work.")
-	case stage[t.ID] != "":
+	case stage != "":
 		offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
 		if err != nil || len(offers) > 0 {
 			return "acceptance pending", time.Time{}, err

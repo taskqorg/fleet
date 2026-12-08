@@ -374,20 +374,10 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 		}
 	}
 	if action != "offer" && kind != prCIRecovery {
-		blocksRecovery := deliveryInFlight
-		if action == "retry" || action == "fail" {
-			blocksRecovery = taskDeliveryPending
-		}
-		stages, err := taskDeliveryActivity(q, []string{t.ID})
+		stage, err := retainedRecoveryActionStage(q, t, action)
 		if err != nil {
 			return err
-		}
-		if blocksRecovery(stages[t.ID]) {
-			return errRecoveryDeliveryPending
-		}
-		if stage, err := retainedTaskDeliveryStage(q, t.ID, t.ProjectID); err != nil {
-			return err
-		} else if blocksRecovery(stage) {
+		} else if taskDeliveryPending(stage) || ((action == "retry" || action == "fail") && openRecoveryDeliveryStage(stage)) {
 			return errRecoveryDeliveryPending
 		}
 	}
@@ -423,6 +413,36 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 		return fail(409, "The task is queued for work")
 	}
 	return nil
+}
+
+func retainedRecoveryActionStage(q *Request, t db.Task, action string) (contract.DeliveryStage, error) {
+	if action == "retry" || action == "fail" {
+		return pendingRecoveryDeliveryStage(q, t)
+	}
+	stages, err := taskDeliveryActivity(q, []string{t.ID})
+	if err != nil || deliveryInFlight(stages[t.ID]) {
+		return stages[t.ID], err
+	}
+	stage, err := retainedTaskDeliveryStage(q, t.ID, t.ProjectID)
+	if deliveryInFlight(stage) {
+		return stage, err
+	}
+	return "", err
+}
+
+func pendingRecoveryDeliveryStage(q *Request, t db.Task) (contract.DeliveryStage, error) {
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	var pr deliveryMergedPR
+	if err == nil && deref(proof.ProjectID) == deref(t.ProjectID) {
+		pr, err = scopedRetainedDelivery(q, proof)
+		if err != nil {
+			return "", err
+		}
+	}
+	return taskRecoveryDeliveryStage(q, t, proof, pr)
 }
 
 func protectRetainedRecoveryResult(q *Request, taskID string, latest db.TaskAcceptanceExecutionRow) error {

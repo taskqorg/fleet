@@ -560,14 +560,14 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 		if previous.StallKind == recoveryExhaustedStall {
 			// Any exact installation supersedes expiry of a recovery lease.
 			executionID = ""
-			stages, err := taskDeliveryActivity(q, []string{previous.TaskID})
+			task, err := taskLoad(q, previous.TaskID)
+			if errors.Is(err, errNotFound) {
+				return problemsCloseIDs(q, []string{p.ID}, "cleared")
+			}
 			if err != nil {
 				return err
 			}
-			if deliveryInFlight(stages[previous.TaskID]) {
-				return problemsCloseIDs(q, []string{p.ID}, "cleared")
-			}
-			if stage, err := retainedTaskDeliveryStage(q, previous.TaskID, previous.ProjectID); err != nil {
+			if stage, err := pendingRecoveryDeliveryStage(q, task); err != nil {
 				return err
 			} else if deliveryInFlight(stage) {
 				return problemsCloseIDs(q, []string{p.ID}, "cleared")

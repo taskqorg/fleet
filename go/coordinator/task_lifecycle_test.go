@@ -2113,12 +2113,12 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 	}
 }
 
-func installedRecoveryTestProject(t *testing.T, e *testCoordEnv) string {
+func installedRecoveryTestProject(t *testing.T, e *testCoordEnv, moreRepos ...doc) string {
 	t.Helper()
 	const project = "installed-recovery"
 	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
 		"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
-			"repos": []doc{{"remote": "https://github.com/taskqorg/fleet.git"}}, "integration": doc{"autoAccept": true}},
+			"repos": append([]doc{{"remote": "https://github.com/taskqorg/fleet.git"}}, moreRepos...), "integration": doc{"autoAccept": true}},
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented delivery fixture."}},
 	}}, e.ownerHeaders(), &doc{})
 	return project
@@ -2233,7 +2233,9 @@ func TestInstalledLiveCheckAfterCompletedReplyFollowup(t *testing.T) {
 
 func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	project := installedRecoveryTestProject(t, e)
+	const mrHost, mrRepo = "gitlab.example.com", "invented/project"
+	const mrRemote = "https://" + mrHost + "/" + mrRepo
+	project := installedRecoveryTestProject(t, e, doc{"remote": mrRemote + ".git", "forge": "gitlab"})
 	const manager = "d1111111-2222-4333-8444-555555555555"
 	const hal0 = "d2222222-2222-4333-8444-555555555555"
 	for _, id := range []string{manager, hal0} {
@@ -2244,10 +2246,13 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 		e.opInto(t, "bot_settings_save", doc{"botId": id, "projectId": project, "baseRevision": 0, "settings": settings}, e.ownerHeaders(), &doc{})
 	}
 	for _, tc := range []struct {
-		name                                     string
-		legacyCard, inferred, report, ci, active bool
-		wantStall                                bool
-		wantOffers                               int
+		name                                             string
+		legacyCard, inferred, report, ci, active, openPR bool
+		closedMR                                         bool
+		removedRetainedRepo                              bool
+		failedOpenPoll                                   bool
+		wantStall                                        bool
+		wantOffers                                       int
 	}{
 		{name: "expired lease without result", wantStall: true},
 		{name: "legacy owner card withdrawn before bot intake", legacyCard: true, wantStall: true},
@@ -2255,6 +2260,10 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 		{name: "expired lease with eligible result", report: true, wantOffers: 1},
 		{name: "active CI keeps custody", ci: true},
 		{name: "active execution keeps custody", active: true},
+		{name: "idle open PR after older retained failed PR", openPR: true, wantStall: true},
+		{name: "idle open PR with retained active CI from removed repo", openPR: true, removedRetainedRepo: true, wantStall: true},
+		{name: "failed poll takes retained active CI through idle duty", openPR: true, failedOpenPoll: true, wantStall: true},
+		{name: "complete open list releases expired retained MR", closedMR: true, wantStall: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, sid, run := newID(), newID(), newID()
@@ -2281,6 +2290,32 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id)
 					VALUES($1,'agent_run','running','confirmed',$2,$3,$4)`, newID(), id, sid, project)
 			}
+			if tc.openPR {
+				branch := "fleet/" + sid
+				deliveryMu.Lock()
+				previous := deliveryLast
+				current := contract.DeliveryStagePrOpen
+				var problem string
+				if tc.failedOpenPoll {
+					current, problem = contract.DeliveryStagePrCi, "invented forge error"
+				}
+				deliveryLast = deliveryState{repos: map[string]*deliveryRepo{
+					githubPublicRepo: {projects: []string{project}, problem: problem, checkedAt: now.Add(time.Second),
+						ci: deliveryEvidence{OpenListReadAt: now.Add(-time.Minute), ReadAt: now.Add(-time.Minute)}, items: []contract.DeliveryItem{
+							{Repo: githubPublicRepo, Number: 41, Branch: &branch, Stage: contract.DeliveryStagePrFailed},
+							{Repo: githubPublicRepo, Number: 42, Branch: &branch, Stage: current, HeadSha: ptr(strings.Repeat("a", 40))},
+						}},
+					"invented/removed-repo": {projects: []string{project}, items: []contract.DeliveryItem{
+						{Repo: "invented/removed-repo", Number: 1, Branch: &branch, Stage: contract.DeliveryStagePrCi},
+					}},
+				}}
+				deliveryMu.Unlock()
+				t.Cleanup(func() {
+					deliveryMu.Lock()
+					deliveryLast = previous
+					deliveryMu.Unlock()
+				})
+			}
 			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 				task, err := taskLoad(q, id)
 				if err != nil {
@@ -2293,6 +2328,41 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 					pr := installedRecoveryTestPR(sid, now.Add(-time.Hour))
 					pr.Delivered, pr.Stage = false, "pr_ci"
 					return retainTaskDelivery(q, task, pr)
+				}
+				if tc.openPR {
+					pr := installedRecoveryTestPR(sid, now.Add(-time.Hour))
+					pr.Number, pr.URL = 41, "https://github.com/taskqorg/fleet/pull/41"
+					pr.Delivered, pr.Stage = false, string(contract.DeliveryStagePrFailed)
+					if tc.removedRetainedRepo {
+						pr.Repo, pr.URL = "invented/removed-repo", "https://github.com/invented/removed-repo/pull/41"
+						pr.Stage = string(contract.DeliveryStagePrCi)
+					}
+					if tc.failedOpenPoll {
+						pr.Number, pr.URL = 42, "https://github.com/taskqorg/fleet/pull/42"
+						pr.Stage = string(contract.DeliveryStagePrCi)
+					}
+					return retainTaskDelivery(q, task, pr)
+				}
+				if tc.closedMR {
+					pr := installedRecoveryTestPR(sid, now.Add(-time.Hour))
+					pr.Repo, pr.URL = mrRepo, mrRemote+"/-/merge_requests/42"
+					pr.MergedAt, pr.MergeSHA, pr.Delivered, pr.Stage = "", "", false, string(contract.DeliveryStagePrOpen)
+					if err := retainTaskDelivery(q, task, pr); err != nil {
+						return err
+					}
+					deliveryMu.Lock()
+					previous := deliveryLast
+					deliveryLast = deliveryState{repos: map[string]*deliveryRepo{
+						"gitlab:" + mrHost + "/" + mrRepo: {
+							projects: []string{project}, ci: deliveryEvidence{OpenListComplete: true, OpenListReadAt: time.Now()},
+						},
+					}}
+					deliveryMu.Unlock()
+					t.Cleanup(func() {
+						deliveryMu.Lock()
+						deliveryLast = previous
+						deliveryMu.Unlock()
+					})
 				}
 				return nil
 			}); err != nil {
@@ -2330,6 +2400,26 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 				return
 			}
 			assertRecoveryLeaseStall(t, e, id, "manager", manager)
+			if tc.openPR {
+				if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+					task, err := taskLoad(q, id)
+					if err != nil {
+						return err
+					}
+					next, err := taskNextAction(q, task, contract.TaskDetail{})
+					if err == nil && (next == nil || !strings.Contains(next.ReleaseCondition, "pull request is open")) {
+						t.Errorf("task next action = %+v, want idle pull request explanation", next)
+					}
+					for _, action := range []string{"retry", "fail"} {
+						if got := recoveryControlReady(q, task, db.TaskAcceptanceExecutionRow{}, "delivery", action, false); !errors.Is(got, errRecoveryDeliveryPending) {
+							t.Errorf("%s = %v, want pending delivery refusal", action, got)
+						}
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			next := now.Add(workStallPassWindow + time.Minute)
 			pass(next)
 			assertRecoveryLeaseStall(t, e, id, "system", hal0)
@@ -2341,6 +2431,219 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT phase FROM problem WHERE cause=$1 AND state='open'`,
 				taskRecoveryCause(id, recoveryExhaustedStall)).Scan(&phase); err != nil || phase != "stuck" {
 				t.Fatalf("phase = %q, want stuck (%v)", phase, err)
+			}
+		})
+	}
+}
+
+func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const gitLabHost, gitLabRepo = "gitlab.example.com", "invented/project"
+	const gitLabRemote = "https://" + gitLabHost + "/" + gitLabRepo
+	project := installedRecoveryTestProject(t, e, doc{"remote": gitLabRemote + ".git", "forge": "gitlab"})
+	for _, tc := range []struct {
+		name            string
+		snapshot, proof contract.DeliveryStage
+		published       string
+		draft           bool
+		outsideProject  bool
+		pollFailure     string
+		removedRepo     bool
+		retired         bool
+		reopened        bool
+		changedHead     bool
+		gitLabList      string
+		wantPending     bool
+		wantStage       contract.DeliveryStage
+	}{
+		{name: "snapshot open", snapshot: contract.DeliveryStagePrOpen, wantPending: true},
+		{name: "snapshot draft", snapshot: contract.DeliveryStagePrOpen, draft: true, wantPending: true},
+		{name: "retained open", proof: contract.DeliveryStagePrOpen, wantPending: true},
+		{name: "combined draft", snapshot: contract.DeliveryStagePrOpen, proof: contract.DeliveryStagePrOpen, draft: true, wantPending: true},
+		{name: "active CI", snapshot: contract.DeliveryStagePrCi, wantPending: true},
+		{name: "later successful CI observation beats earlier publisher status", snapshot: contract.DeliveryStagePrCi,
+			proof: contract.DeliveryStagePrCi, published: "OPEN", wantPending: true, wantStage: contract.DeliveryStagePrCi},
+		{name: "later queued run beats earlier publisher status", snapshot: contract.DeliveryStageMqWait,
+			published: "OPEN", wantPending: true, wantStage: contract.DeliveryStageMqWait},
+		{name: "queued run preserves snapshot-only publisher reopen after retirement", snapshot: contract.DeliveryStageMqWait,
+			retired: true, published: "OPEN", wantPending: true, wantStage: contract.DeliveryStageMqWait},
+		{name: "queued run preserves publisher reopen with retained proof after retirement", snapshot: contract.DeliveryStageMqWait,
+			proof: contract.DeliveryStagePrOpen, retired: true, published: "OPEN", wantPending: true, wantStage: contract.DeliveryStageMqWait},
+		{name: "publisher reopen on a new head supersedes old queue activity", snapshot: contract.DeliveryStageMqWait,
+			retired: true, published: "OPEN", changedHead: true, wantPending: true, wantStage: contract.DeliveryStagePrOpen},
+		{name: "managed closure supersedes snapshot-only CI after the open list", snapshot: contract.DeliveryStagePrCi, published: "CLOSED"},
+		{name: "open snapshot with failed checks", snapshot: contract.DeliveryStagePrFailed, wantPending: true},
+		{name: "open snapshot with failed merge queue", snapshot: contract.DeliveryStageMqFailed, wantPending: true},
+		{name: "retained open request with failed checks", proof: contract.DeliveryStagePrFailed, wantPending: true},
+		{name: "queue wait", snapshot: contract.DeliveryStageMqWait, wantPending: true},
+		{name: "queue CI", snapshot: contract.DeliveryStageMqCi, wantPending: true},
+		{name: "release", proof: contract.DeliveryStageReleasing, wantPending: true},
+		{name: "install", proof: contract.DeliveryStageInstalling, wantPending: true},
+		{name: "managed open on renamed branch", published: "OPEN", wantPending: true},
+		{name: "failed poll for another project preserves managed open evidence", published: "OPEN", pollFailure: "foreign", wantPending: true},
+		{name: "failed poll for same project preserves managed open evidence", published: "OPEN", pollFailure: "scoped", wantPending: true},
+		{name: "failed poll does not supersede a managed open read after earlier failed checks", published: "OPEN", snapshot: contract.DeliveryStagePrFailed, pollFailure: "scoped", wantPending: true},
+		{name: "failed poll preserves last open snapshot", snapshot: contract.DeliveryStagePrOpen, pollFailure: "scoped", wantPending: true},
+		{name: "failed poll preserves open PR previously in CI", snapshot: contract.DeliveryStagePrCi, pollFailure: "scoped", wantPending: true},
+		{name: "managed closure replaces older open evidence", published: "CLOSED", snapshot: contract.DeliveryStagePrOpen, proof: contract.DeliveryStagePrOpen},
+		{name: "managed retirement receipt replaces older open evidence", retired: true, snapshot: contract.DeliveryStagePrOpen, proof: contract.DeliveryStagePrOpen},
+		{name: "retirement supersedes snapshot-only open list read before close", retired: true, snapshot: contract.DeliveryStagePrOpen},
+		{name: "open list read after retirement restores pending delivery", retired: true, reopened: true, snapshot: contract.DeliveryStagePrOpen, wantPending: true},
+		{name: "branch match in another project", outsideProject: true, snapshot: contract.DeliveryStagePrOpen},
+		{name: "branch match in removed repository", removedRepo: true, snapshot: contract.DeliveryStagePrOpen},
+		{name: "publishing record in another project", outsideProject: true, published: "OPEN"},
+		{name: "complete GitLab open list omits retained MR", proof: contract.DeliveryStagePrOpen, gitLabList: "complete"},
+		{name: "incomplete GitLab open list omits retained MR", proof: contract.DeliveryStagePrOpen, gitLabList: "incomplete", wantPending: true},
+		{name: "closed proof and failed checks", snapshot: contract.DeliveryStagePrFailed, proof: "closed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, run, "succeeded")
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason='technical recovery' WHERE id=$1`, id, project)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id=$2 WHERE id=$1`, run, project)
+			observationProject := project
+			if tc.outsideProject {
+				observationProject = "invented-other-project"
+			}
+			now := time.Now().UTC()
+			if tc.snapshot != "" || tc.pollFailure != "" {
+				branch := "fleet/" + sid
+				repo := githubPublicRepo
+				if tc.removedRepo {
+					repo = "invented/removed-repo"
+				}
+				openReadAt := now.Add(-2 * time.Second)
+				if tc.reopened {
+					openReadAt = now.Add(2 * time.Second)
+				}
+				observed := &deliveryRepo{
+					projects: []string{observationProject},
+					ci:       deliveryEvidence{ReadAt: now.Add(3 * time.Second), OpenListReadAt: openReadAt},
+				}
+				if tc.snapshot == contract.DeliveryStageMqWait && tc.published != "" {
+					observed.ci = githubDeliveryFacts(ghRepo{runs: []ghRun{{
+						Event: "merge_group", Status: "queued", Branch: "gh-readonly-queue/main/pr-42-invented",
+					}}}, observed.ci.ReadAt)
+					observed.ci.OpenListReadAt = openReadAt
+				}
+				if tc.snapshot != "" {
+					observed.items = []contract.DeliveryItem{
+						{Repo: repo, Number: 41, Branch: &branch, Stage: contract.DeliveryStageMerged},
+						{Repo: repo, Number: 42, Branch: &branch, Stage: tc.snapshot, IsDraft: &tc.draft, HeadSha: ptr(strings.Repeat("a", 40))},
+					}
+				}
+				if tc.pollFailure != "" {
+					observed.problem, observed.checkedAt = "invented forge error", now.Add(time.Hour)
+					observed.ci.ReadAt = openReadAt
+				}
+				if tc.pollFailure == "foreign" {
+					observed.projects = []string{"invented-other-project"}
+				}
+				deliveryMu.Lock()
+				previous := deliveryLast
+				deliveryLast = deliveryState{repos: map[string]*deliveryRepo{repo: observed}}
+				deliveryMu.Unlock()
+				t.Cleanup(func() {
+					deliveryMu.Lock()
+					deliveryLast = previous
+					deliveryMu.Unlock()
+				})
+			}
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				task, err := taskLoad(q, id)
+				if err != nil {
+					return err
+				}
+				if tc.proof != "" {
+					pr := installedRecoveryTestPR(sid, time.Now().Add(-time.Hour))
+					pr.Stage, pr.Delivered = string(tc.proof), false
+					if tc.gitLabList != "" {
+						pr.Repo, pr.URL = gitLabRepo, gitLabRemote+"/-/merge_requests/42"
+						pr.MergedAt, pr.MergeSHA = "", ""
+					}
+					if err := retainTaskDelivery(q, task, pr); err != nil {
+						return err
+					}
+					if tc.gitLabList != "" {
+						deliveryMu.Lock()
+						previous := deliveryLast
+						deliveryLast = deliveryState{repos: map[string]*deliveryRepo{
+							"gitlab:" + gitLabHost + "/" + gitLabRepo: {
+								projects: []string{project}, ci: deliveryEvidence{
+									OpenListComplete: tc.gitLabList == "complete", OpenListReadAt: time.Now(),
+								},
+							},
+						}}
+						deliveryMu.Unlock()
+						t.Cleanup(func() {
+							deliveryMu.Lock()
+							deliveryLast = previous
+							deliveryMu.Unlock()
+						})
+					}
+				}
+				if tc.retired {
+					pr := installedRecoveryTestPR(sid, now.Add(-time.Hour))
+					row, err := q.db().ForgeRetirementBegin(q.ctx(), db.ForgeRetirementBeginParams{
+						ID: newID(), ProjectID: project, RequestID: "invented-retirement-" + sid, Provider: "github",
+						ForgeHost: "github.com", Repo: strings.ToUpper(pr.Repo), RequestNumber: pr.Number, SourceRef: pr.Branch,
+						ExpectedHeadSha: pr.HeadSHA, DirectedBy: testOwnerEmail,
+					})
+					if err != nil {
+						return err
+					}
+					if _, err := q.db().ForgeRetirementAdvance(q.ctx(), db.ForgeRetirementAdvanceParams{
+						ID: row.ID, BeforeState: "closing", NextState: "done",
+						ClosedAt: ptr(now.Add(-time.Second).Format(time.RFC3339Nano)), ClosedBy: ptr("invented-publisher"),
+					}); err != nil {
+						return err
+					}
+				}
+				if tc.published != "" {
+					rec := contract.PublishingRecord{
+						ProjectId: observationProject, Provider: contract.PublishingProviderGithub, Host: "github.com", Repo: githubPublicRepo,
+						Number: 42, Branch: ptr("renamed-branch"), SourceExecutionId: &run,
+						Stage: string(contract.DeliveryStagePrOpen), State: &tc.published,
+					}
+					key := publishingRecordKey(observationProject, rec)
+					observedAt := time.Now()
+					if tc.wantStage != "" {
+						rec.Branch, rec.HeadSha, rec.ChecksState = ptr("fleet/"+sid), ptr(strings.Repeat("a", 40)), ptr("completed")
+						observedAt = now.Add(time.Second)
+					}
+					if tc.changedHead {
+						rec.HeadSha = ptr(strings.Repeat("b", 40))
+					}
+					pubMu.Lock()
+					pubRecords[key] = cachedPublishingRecord{PublishingRecord: rec, observedAt: observedAt}
+					pubMu.Unlock()
+					t.Cleanup(func() {
+						pubMu.Lock()
+						delete(pubRecords, key)
+						pubMu.Unlock()
+					})
+				}
+				if tc.wantStage != "" {
+					stage, err := pendingRecoveryDeliveryStage(q, task)
+					if err != nil || stage != tc.wantStage {
+						t.Errorf("delivery stage = %q, %v, want %q", stage, err, tc.wantStage)
+					}
+				}
+				for _, lock := range []bool{false, true} {
+					for _, action := range []string{"retry", "fail", "offer"} {
+						var want error
+						if tc.wantPending && action != "offer" {
+							want = errRecoveryDeliveryPending
+						}
+						if got := recoveryControlReady(q, task, db.TaskAcceptanceExecutionRow{}, "delivery", action, lock); !errors.Is(got, want) {
+							t.Errorf("%s (lock=%v) = %v, want %v", action, lock, got, want)
+						}
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}
