@@ -464,6 +464,13 @@ SELECT EXISTS(
           AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.kind='start'))
 ) AS blocked;
 
+-- name: DispActiveDesigner :one
+SELECT EXISTS (
+ SELECT 1 FROM execution e WHERE e.task_id=sqlc.arg(task_id)::text
+ AND e.kind='agent_run' AND e.tombstoned_at IS NULL AND e.state IN ('preparing','running','waiting')
+ AND coalesce(e.profile_id,e.data->'agentConfig'->>'id')=sqlc.arg(designer_profile)::text
+)::boolean;
+
 -- name: DispTaskSetWaitReason :exec
 UPDATE task SET wait_reason=sqlc.narg(wait_reason), updated_at=now() WHERE id= @id AND state='queued' AND wait_reason IS DISTINCT FROM sqlc.narg(wait_reason);
 

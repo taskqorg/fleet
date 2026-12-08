@@ -13,10 +13,53 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A declared design task keeps a writer queued even before its first offer.
+// Placement waits for the design workflow to admit the writer.
 type designBuildWait struct{ reason string }
 
 func (w *designBuildWait) Error() string { return w.reason }
+
+// The failed start's savepoint has been rolled back. Cancel an unplaced writer
+// only when there is no design work that can release its wait.
+func retireOrphanedDesignWriter(q *Request, e *dispatchExecution, reason string) (bool, error) {
+	s, err := dispatchSessionByID(q, e.SessionID)
+	if err != nil {
+		return false, err
+	}
+	profile, _ := profileOf(s.AgentConfig)
+	taskID := firstString(e.DeliveryID, s.DeliveryID, s.TaskID)
+	if taskID == "" || fleetDesigner(deref(e.projectID()), profile.ID) {
+		return false, nil
+	}
+	if err := q.db().TaskLifecycleLock(q.ctx(), taskID); err != nil {
+		return false, err
+	}
+	task, err := taskLoad(q, taskID)
+	if err != nil || !needsDesignSelection(task) {
+		return false, err
+	}
+	choice, err := designSelection(q, task)
+	if err != nil || hasDesignSelection(choice) || choice.State == db.QuestionStateOpen {
+		return false, err
+	}
+	open, err := q.db().TaskOpenUnsealedDesignOffer(q.ctx(), &taskID)
+	if err != nil || open {
+		return false, err
+	}
+	active, err := q.db().DispActiveDesigner(q.ctx(), db.DispActiveDesignerParams{TaskID: taskID, DesignerProfile: designProfileID})
+	if err != nil || active {
+		return false, err
+	}
+	cancelled, err := executionTransition(q, e.ID, executionEvent{
+		To: "cancelled", From: []string{"preparing"}, Observation: "confirmed", Problem: &reason,
+	})
+	if err != nil || !cancelled {
+		return false, err
+	}
+	if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: e.ID}); err != nil {
+		return false, err
+	}
+	return true, wakeTask(q, taskID)
+}
 
 const minorUIImpact = "minor-ui"
 const minorUIEvidenceNotice = "Minor UI fast-track: retain ui-before-<head>.png, ui-after-<head>.png and ui-regression-<head>.md in this execution for the full candidate commit SHA. Capture a before and after pair for every affected state and retain any additional pairs with the task. Use the same route, state, fixture, viewport and theme on base and candidate. Run the regression tests on the candidate and record the revisions, screenshots, commands and passing results in the report."

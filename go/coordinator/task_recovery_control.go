@@ -334,7 +334,7 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 		if !lock {
 			return q.db().TaskHasActiveLinkedExecutions(q.ctx(), &t.ID)
 		}
-		active, err := q.db().TaskCancelLinkedExecutions(q.ctx(), &t.ID)
+		active, err := q.db().TaskCancelLinkedExecutions(q.ctx(), db.TaskCancelLinkedExecutionsParams{TaskID: &t.ID})
 		return len(active) != 0, err
 	})
 	if err != nil {

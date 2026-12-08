@@ -293,13 +293,14 @@ func TestTaskQuestionWakeReplay(t *testing.T) {
 func TestTaskQuestionWakeWithoutAsker(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	for _, tc := range []struct {
-		kind, role string
-		busy       bool
+		kind, role      string
+		busy, preDesign bool
 	}{
 		{kind: "operator_decision", role: "worker"},
 		{kind: "agent_question", role: "pm", busy: true},
+		{kind: "operator_decision", role: "pm", preDesign: true},
 	} {
-		t.Run(tc.kind, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s/%s/pre-design=%t", tc.kind, tc.role, tc.preDesign), func(t *testing.T) {
 			taskID, oldSession, oldRun, qid := newID(), newID(), newID(), newID()
 			lifecycleTask(t, e, taskID, oldSession, oldRun, "succeeded")
 			lifecycleSQL(t, e, `UPDATE session SET payload='{"role":"worker"}' WHERE id=$1`, oldSession)
@@ -308,6 +309,18 @@ func TestTaskQuestionWakeWithoutAsker(t *testing.T) {
 				VALUES($1,$2,$3,jsonb_build_object('role',$4::text))`, sid, taskID, testOwnerEmail, tc.role)
 			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,task_id,directed_by,ended_at)
 				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now())`, run, sid, taskID, testOwnerEmail)
+			if tc.preDesign {
+				e.opInto(t, "project_create", doc{"id": "fleet", "requestId": "reply-design-fixture", "content": doc{
+					"settings":     doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"}},
+					"contextFiles": []doc{{"path": "rules.md", "text": "Invented design reply fixture."}},
+				}}, e.ownerHeaders(), &doc{})
+				lifecycleSQL(t, e, `UPDATE task SET project_id='fleet',completion_requirements='{"visualImpact":"visual"}' WHERE id=$1`, taskID)
+				lifecycleSQL(t, e, `UPDATE session SET project_id='fleet' WHERE task_id=$1`, taskID)
+				lifecycleSQL(t, e, `UPDATE session SET payload=payload||'{"access":"read"}' WHERE id=$1`, sid)
+				lifecycleSQL(t, e, `UPDATE execution SET project_id='fleet' WHERE task_id=$1`, taskID)
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,task_id,directed_by,project_id,ended_at)
+					VALUES($1,'agent_run','cancelled','confirmed',$2,$3,$4,'fleet',now())`, newID(), oldSession, taskID, testOwnerEmail)
+			}
 			if tc.busy {
 				lifecycleSQL(t, e, "UPDATE execution SET state='running',ended_at=NULL WHERE id=$1", oldRun)
 			}

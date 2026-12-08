@@ -35,7 +35,7 @@ UPDATE task SET state= @state,wait_reason=sqlc.narg(wait_reason),state_before_pa
 -- first, locked.
 WITH roots AS (
  SELECT r.id,r.kind FROM execution r
- WHERE r.task_id= @task_id OR (r.task_id IS NULL AND EXISTS (SELECT 1 FROM session s WHERE s.id=r.session_id AND s.task_id= @task_id))
+ WHERE r.task_id= sqlc.narg(task_id) OR (r.task_id IS NULL AND EXISTS (SELECT 1 FROM session s WHERE s.id=r.session_id AND s.task_id= sqlc.narg(task_id)))
 )
 SELECT e.id,e.kind FROM execution e
 WHERE e.state IN ('preparing','running','waiting')
@@ -43,6 +43,9 @@ AND (e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
  (e.delegation IS NOT NULL AND e.parent_execution_id IN (SELECT id FROM roots)) OR
  e.data->>'pipelineRunId' IN (SELECT id FROM roots WHERE kind='pipeline_run')
 ))) AND e.kind IN ('pipeline_run','agent_run','host_job')
+ AND NOT (sqlc.narg(idle_before)::timestamptz IS NOT NULL AND e.task_id IS NOT DISTINCT FROM sqlc.narg(task_id)
+  AND e.state='preparing' AND e.host_id IS NULL AND e.wait_reason IS NOT DISTINCT FROM 'permission'
+  AND e.updated_at<=sqlc.narg(idle_before)::timestamptz)
 ORDER BY (e.kind='pipeline_run') DESC,e.seq FOR UPDATE;
 
 -- name: TaskHasActiveLinkedExecutions :one

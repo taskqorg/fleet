@@ -54,6 +54,13 @@ SELECT coalesce(task_id, '')::text AS task_id FROM question
 WHERE id=sqlc.arg(id) AND state='open'
  AND (NOT sqlc.arg(bot_target)::boolean OR NOT (data ? 'blocker'));
 
+-- name: AnsweredQuestionTaskForBot :one
+SELECT coalesce(answered.task_id,'')::text AS task_id FROM question answered
+WHERE answered.id=sqlc.arg(id) AND answered.state='answered' AND answered.tombstoned_at IS NULL
+ AND EXISTS (SELECT 1 FROM question pending WHERE pending.task_id=answered.task_id
+   AND pending.state='open' AND pending.tombstoned_at IS NULL
+   AND pending.addressed_to='bot:'||sqlc.arg(bot_id)::text);
+
 -- name: ExecutionWatchState :one
 -- A failed or unconfirmed run, as the Needs you list counts it: not dismissed, not cancelled or abandoned, and not a
 -- pipeline step whose run failed already (the run is the one entry). If the current signal has a recorded transition,

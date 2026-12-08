@@ -22,12 +22,14 @@ JOIN LATERAL (
  WHERE e.task_id=s.task_id AND e.session_id=s.id AND e.kind='agent_run' AND e.tombstoned_at IS NULL
  ORDER BY e.seq DESC LIMIT 1
 ) last_run ON true
+CROSS JOIN LATERAL (
+ SELECT EXISTS (SELECT 1 FROM message m WHERE m.session_id=s.id AND m.request_id=sqlc.arg(request_id)::text)
+ OR EXISTS (SELECT 1 FROM queued_message m WHERE m.session_id=s.id AND m.request_id=sqlc.arg(request_id)::text) AS found
+) receipt
 WHERE s.task_id=sqlc.arg(task_id)::text AND s.tombstoned_at IS NULL
  AND coalesce(nullif(s.payload->>'role',''),s.payload->'agentConfig'->>'id') IN ('worker','pm')
-ORDER BY (
- EXISTS (SELECT 1 FROM message m WHERE m.session_id=s.id AND m.request_id=sqlc.arg(request_id)::text)
- OR EXISTS (SELECT 1 FROM queued_message m WHERE m.session_id=s.id AND m.request_id=sqlc.arg(request_id)::text)
-) DESC, last_run.seq DESC
+ AND (sqlc.arg(allow_worker)::boolean OR coalesce(nullif(s.payload->>'role',''),s.payload->'agentConfig'->>'id')='pm' OR receipt.found)
+ORDER BY receipt.found DESC, last_run.seq DESC
 LIMIT 1;
 
 -- name: TaskWakeBlocker :exec
@@ -514,7 +516,8 @@ WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL 
  AND t.updated_at<=sqlc.arg(idle_before)::timestamptz
  AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.tombstoned_at IS NULL
-   AND (e.state IN ('preparing','running','waiting') OR e.updated_at>sqlc.arg(idle_before)::timestamptz))
+   AND (e.updated_at>sqlc.arg(idle_before)::timestamptz OR (e.state IN ('preparing','running','waiting')
+    AND NOT (e.state='preparing' AND e.host_id IS NULL AND e.wait_reason IS NOT DISTINCT FROM 'permission'))))
  AND NOT EXISTS (SELECT 1 FROM session s JOIN execution e ON e.session_id=s.id
    WHERE s.task_id=t.id AND e.task_id IS NULL AND e.tombstoned_at IS NULL AND e.state IN ('preparing','running','waiting'))
  AND NOT EXISTS (SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
