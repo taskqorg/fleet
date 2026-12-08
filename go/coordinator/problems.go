@@ -643,11 +643,21 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 	var phase *string
 	if r.Phase != nil {
 		phase = ptr(string(*r.Phase))
-		if *phase == "stuck" && p.Source == stuckClusterSource {
-			return contract.ProblemUpdateReply{}, fail(409, "Cluster summaries track stuck members. Update the affected Problems.")
-		}
-		if *phase == "watching" && p.Source == "task-recovery" {
-			return contract.ProblemUpdateReply{}, fail(409, "Task recovery Problems cannot use watching. Follow problem_recover or problem_escalate.")
+		switch *r.Phase {
+		case contract.ProblemSetPhaseNew:
+			if p.Phase == "new" {
+				phase = nil
+			} else if p.Phase != "snoozed" {
+				return contract.ProblemUpdateReply{}, fail(409, "Only a snoozed problem can return to New")
+			}
+		case contract.ProblemSetPhaseStuck:
+			if p.Source == stuckClusterSource {
+				return contract.ProblemUpdateReply{}, fail(409, "Cluster summaries track stuck members. Update the affected Problems.")
+			}
+		case contract.ProblemSetPhaseWatching:
+			if p.Source == "task-recovery" {
+				return contract.ProblemUpdateReply{}, fail(409, "Task recovery Problems cannot use watching. Follow problem_recover or problem_escalate.")
+			}
 		}
 	}
 	var deadline *time.Time

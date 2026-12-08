@@ -1,0 +1,27 @@
+import type { ProblemRow, ProblemUpdateRequest } from '../../../contracts/generated/ops.ts';
+
+export const problemPath = (code: string) => `/system/problems/${encodeURIComponent(code)}`;
+
+export function problemDestination(p: Pick<ProblemRow, 'code' | 'data'>) {
+  const data = p.data as { connection?: unknown; hostId?: unknown } | null | undefined;
+  if (typeof data?.connection === 'string' && data.connection) {
+    return { label: 'Open connection', href: `/system/connections/${encodeURIComponent(data.connection)}` };
+  }
+  if (typeof data?.hostId === 'string' && data.hostId) {
+    return { label: 'Open host', href: `/system/hosts/${encodeURIComponent(data.hostId)}` };
+  }
+  return { label: 'Open problem', href: problemPath(p.code) };
+}
+
+export function needsAttention(rows: readonly ProblemRow[]): ProblemRow[] {
+  const urgent = (p: ProblemRow) => p.phase === 'stuck' || !p.ownerBotId;
+  return rows.filter(p => p.state === 'open' && p.phase !== 'snoozed' && p.severity !== 'info')
+    .sort((a, b) => Number(b.severity === 'critical') - Number(a.severity === 'critical')
+      || Number(urgent(b)) - Number(urgent(a)));
+}
+
+export function snoozeRequest(id: string, now: number, days?: 1 | 7): ProblemUpdateRequest {
+  return days === undefined
+    ? { id, phase: 'snoozed' }
+    : { id, phase: 'snoozed', snoozedUntil: new Date(now + days * 86_400_000).toISOString() };
+}

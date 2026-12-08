@@ -3,6 +3,7 @@
 // its days as a sparkline (the change marked), where its finding stands, and its last failure (OR-64: time last). The
 // step trail says how far a finding got; before/after compares the class's rate on each side of the change.
 import { For, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import type { Tone } from '../states.ts';
 import { Sparkline } from './figure-tile.tsx';
 
@@ -22,6 +23,7 @@ export function GapRow(p: {
   href: string;
   current?: boolean;
   onOpen: () => void;
+  action?: JSX.Element;
 }) {
   return (
     <li class={['gaprow', { cur: !!p.current, nospark: !p.days }]} data-ui="gap-row" aria-label={`${p.name}, ${p.chip.text}`}>
@@ -31,6 +33,7 @@ export function GapRow(p: {
       <Show when={p.days}>{days => <Sparkline values={days()} changeAt={p.changeAt} label={`${p.name}: ${days().join(', ')} a day`} />}</Show>
       <span class={['badge', `t-${p.chip.tone}`]} data-tip={p.chip.tip}>{p.chip.text}</span>
       <Show when={p.fact}><span class="gaprow-fact" data-tip={p.factTip}>{p.fact}</span></Show>
+      <Show when={p.action}><div class="gaprow-action">{p.action}</div></Show>
     </li>
   );
 }

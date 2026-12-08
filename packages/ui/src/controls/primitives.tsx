@@ -490,15 +490,19 @@ export function useAnchoredPopover(
 export function SplitButton(p: {
   main: { label: string; icon?: IconName; onClick?: () => void };
   alternatives: { label: string; icon?: IconName; onClick?: () => void }[]; kind?: 'primary' | 'default';
+  disabledReason?: string;
 }) {
   let wrap: HTMLSpanElement | undefined;
   return (
     <span ref={el => { wrap = el; }} class={['split', p.kind ?? 'default']} data-ui="split-button">
-      <Button label={p.main.label} icon={p.main.icon} kind={p.kind ?? 'default'} onClick={p.main.onClick} />
+      <Button label={p.main.label} icon={p.main.icon} kind={p.kind ?? 'default'} disabledReason={p.disabledReason} onClick={p.main.onClick} />
       <Menu container={wrap?.closest<HTMLElement>('.th-dark, .th-light') ?? undefined}>
         <MenuTrigger
           class={['btn', p.kind ?? 'default', 'split-more']}
           aria-label={`More actions for ${p.main.label}`}
+          disabled={!!p.disabledReason}
+          focusableWhenDisabled={true}
+          data-tip={p.disabledReason}
         >
           <Icon name="chevron-down" />
         </MenuTrigger>
@@ -642,6 +646,8 @@ export function SearchBox(p: {
 export function ProblemRow(p: {
   title: string; facts: JSX.Element; severity: 'warning' | 'failure';
   actions: { label: string; icon?: IconName; primary?: boolean; onClick?: () => void }[];
+  link?: { label: string; href: string; onOpen: (opener: HTMLAnchorElement) => void };
+  extraAction?: JSX.Element;
   /** Repeats of the same problem, aggregated into this one row (OR-58). */
   count?: number;
   /** Opens the problem's details, on the right of the title line. */
@@ -656,9 +662,18 @@ export function ProblemRow(p: {
       <Show when={p.onDetails} keyed>{d => <Button label="Details" kind="quiet" onClick={d} />}</Show>
       <span class="facts" data-important="">{p.facts}</span>
       <span class="acts">
+        <Show when={p.link}>{link => (
+          <a class="btn primary" href={link().href} onClick={e => {
+            if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+              e.preventDefault();
+              link().onOpen(e.currentTarget);
+            }
+          }}>{link().label}</a>
+        )}</Show>
         <For each={p.actions}>
           {a => <Button label={a.label} icon={a.icon} kind={a.primary ? 'primary' : 'default'} onClick={a.onClick} />}
         </For>
+        {p.extraAction}
       </span>
     </div>
   );

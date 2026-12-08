@@ -306,6 +306,17 @@ func TestProblemSnoozeAndSeverity(t *testing.T) {
 	if rows := list(doc{"minSeverity": "normal", "includeSnoozed": false}); len(rows) != 0 {
 		t.Fatalf("snoozed Problem was visible through the exclusion filter: %+v", rows)
 	}
+	var updated contract.ProblemUpdateReply
+	unsnooze := doc{"id": id, "phase": "new"}
+	e.opInto(t, "problem_update", unsnooze, h, &updated)
+	if got := updated.Problem; got.Id != id || got.Phase != "new" || got.SnoozedUntil != nil {
+		t.Fatalf("manual unsnooze: %+v", got)
+	}
+	e.opInto(t, "problem_update", unsnooze, h, &updated)
+	e.opInto(t, "problem_update", doc{"id": id, "phase": "working"}, h, &updated)
+	if status, _ := e.callJSON(t, "POST", "/api/ops/problem_update", unsnooze, h); status != 409 {
+		t.Fatalf("resetting a working Problem returned %d", status)
+	}
 
 	past := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
 	snooze(&past)
