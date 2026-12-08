@@ -11,8 +11,13 @@ import bugsink from '../../config/bugsink.json' with { type: 'json' };
 import type { Ops } from '../../contracts/generated/ops.ts';
 
 type RequestTarget = keyof Ops | 'POST /api/tools' | 'GET /{screen...}' | 'GET /ui-release.json' | 'GET /api/results/{id}' | 'PUT /api/uploads/{id}';
-type EdgeFailure = { target: RequestTarget; kind: 'transport' | 'http' | 'reply'; status?: number; traceId?: string };
-const responseTraces = new WeakMap<object, string>();
+type ReplyStage = 'body_read' | 'body_aborted' | 'json_parse' | 'shape' | 'unknown';
+type EdgeFailure = {
+  target: RequestTarget; kind: 'transport' | 'http' | 'reply'; status?: number; traceId?: string;
+  replyStage?: ReplyStage; departed?: boolean;
+};
+const responseTraces = new WeakMap<object, { traceId: string; canObserveDeparture: boolean }>();
+let documentDeparted = false;
 
 let ignored: (e: unknown) => boolean = () => false;
 const enabled = typeof window !== 'undefined' && !!bugsink.web;
@@ -24,6 +29,7 @@ let release: () => string | null = () => null;
 export function configureErrors(o: { ignore: (e: unknown) => boolean; release: () => string | null }) { ignored = o.ignore; release = o.release; }
 
 if (enabled) {
+  window.addEventListener('pagehide', event => { if (!event.persisted) documentDeparted = true; });
   const dedupe = dedupeIntegration();
   init({
     dsn: bugsink.web, tunnel: '/api/errors', environment: 'production',
@@ -63,6 +69,8 @@ if (enabled) {
           fingerprint: event.fingerprint,
           tags: { source: 'request-edge', operation: edge.target, failure: edge.kind,
             ...(edge.traceId ? { trace_id: edge.traceId } : {}),
+            ...(edge.replyStage ? { reply_stage: edge.replyStage } : {}),
+            ...(edge.departed ? { document_departure: 'pagehide' } : {}),
             ...(edge.status === undefined ? {} : { status: String(edge.status) }) },
         };
       }
@@ -92,6 +100,13 @@ export function objectReply(data: unknown): data is Record<string, unknown> {
   return data !== null && typeof data === 'object' && !Array.isArray(data);
 }
 
+export function classifyReplyRejection(error: unknown): ReplyStage {
+  if (error instanceof SyntaxError) return 'json_parse';
+  if (error instanceof TypeError) return 'body_read';
+  if (error instanceof DOMException && error.name === 'AbortError') return 'body_aborted';
+  return 'unknown';
+}
+
 /** A caller detected a missing field before it could use its typed reply. */
 export function reportFleetUnusable(target: RequestTarget, signal: AbortSignal) {
   if (!signal.aborted) captureEdge({ target, kind: 'reply' });
@@ -103,11 +118,16 @@ function ignoreResponse(r: FleetResponse) {
     || [401, 403, 407, 499].includes(r.status) || r.headers.get('cf-mitigated') === 'challenge';
 }
 
-export function reportFleetReply(target: RequestTarget, r: FleetResponse, data: unknown, signal?: AbortSignal) {
+export function reportFleetReply(target: RequestTarget, r: FleetResponse, data: unknown, signal?: AbortSignal, replyStage?: ReplyStage) {
   if (!enabled || signal?.aborted || ignoreResponse(r)) return;
-  const traceId = responseTraces.get(r);
+  const trace = responseTraces.get(r);
+  const traceId = trace?.traceId;
   if (r.ok) {
-    if (data === undefined) captureEdge({ target, kind: 'reply', status: r.status, traceId });
+    if (data === undefined) {
+      const interrupted = replyStage === 'body_read' || replyStage === 'body_aborted';
+      captureEdge({ target, kind: 'reply', status: r.status, traceId, replyStage: traceId ? replyStage : undefined,
+        departed: interrupted && trace?.canObserveDeparture && documentDeparted });
+    }
     return;
   }
   if (objectReply(data) && data.statusCode === r.status
@@ -128,13 +148,14 @@ export async function fleetFetch(target: RequestTarget, url: string, init: Reque
       init = { ...init, headers };
     }
   }
+  const canObserveDeparture = !!traceId && !init.keepalive && !documentDeparted;
   try {
     const response = await fetch(url, init);
-    if (traceId) responseTraces.set(response, traceId);
+    if (traceId) responseTraces.set(response, { traceId, canObserveDeparture });
     return response;
   } catch (error) {
     if (!init.signal?.aborted && !(error instanceof DOMException && error.name === 'AbortError')) {
-      captureEdge({ target, kind: 'transport', traceId });
+      captureEdge({ target, kind: 'transport', traceId, departed: canObserveDeparture && documentDeparted });
     }
     throw error;
   }
