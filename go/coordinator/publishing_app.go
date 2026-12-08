@@ -323,7 +323,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 			!projectpublisher.ManagedCloseBranch(op.Branch, prefix, op.Base) {
 			return g, fail(403, "Publishing close is outside the authorized managed branch")
 		}
-		if err := checkPublishingCloseOwner(q, projectID, prefix, op.Branch, ref); err != nil {
+		if err := checkPublishingRetirementOwner(q, projectID, prefix, op.Branch, ref, payload.RequestId); err != nil {
 			return g, err
 		}
 		op.Prefix = prefix

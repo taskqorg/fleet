@@ -38,6 +38,8 @@ var gatewayUses = []gatewayUse{
 	{"github", ciConn, "Pin qualification (go/coordinator/pins_qualify.go)", []string{"pull_files", "commit_status", "file_at"}},
 	{"github", ciConn, "Pin proposals view (go/coordinator/pins_view.go)", []string{"file_at", "pull_get"}},
 	{"gitlab", "", "Delivery (go/coordinator/delivery.go)", []string{"mrs_open", "mrs_merged", "pipelines_running", "pipelines_pending", "pipelines_failed", "releases", "delivery_branch", "delivery_pipelines", "pipeline_jobs", "delivery_merge_base", "delivery_mr"}},
+	{"github", "", "Publishing retirement (go/coordinator/publishing_gc.go)", []string{"publishing_gc_request", "publishing_gc_commits"}},
+	{"gitlab", "", "Publishing retirement (go/coordinator/publishing_gc.go)", []string{"publishing_gc_request", "publishing_gc_commits"}},
 	{"github-pins", pinsWriteConn, "Pin publishing (go/coordinator/pins_publish.go, pins_watch.go)", []string{"status_create"}},
 	{"bugsink", bugsinkConn, "Bugsink resolution (go/coordinator/bugsink.go)", []string{"issue_get"}},
 	{"youtrack", youtrackConnection, "YouTrack handoff (go/coordinator/youtrack_setup.go)", []string{"projects", "issue_get", "issue_comments", "comment_add"}},

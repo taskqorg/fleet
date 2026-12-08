@@ -49,6 +49,7 @@ type deliveryRepo struct {
 	problem        string
 	delivered      []deliveryMergedPR
 	gitLabInstalls map[string]map[string]*gitLabInstallation
+	gcOpen         []publishingGCObservation // positive observations from this process's provider reads
 }
 
 // deliveryMergedPR records a merged pull request snapshot and whether its delivery/deployment has completed.
@@ -183,7 +184,10 @@ type ghPull struct {
 	Body      string     `json:"body"`
 	URL       string     `json:"html_url"`
 	Draft     bool       `json:"draft"`
+	State     string     `json:"state"`
+	Commits   int        `json:"commits"`
 	CreatedAt string     `json:"created_at"`
+	UpdatedAt string     `json:"updated_at"`
 	MergedAt  *string    `json:"merged_at"`
 	MergeSHA  string     `json:"merge_commit_sha"`
 	AutoMerge any        `json:"auto_merge"`
@@ -448,6 +452,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 			observedAt := time.Now().UTC()
 			its, merged := gitlabDeliveryStages(t.projects[0], t.host, t.slug, gl, now)
 			r := &deliveryRepo{projects: t.projects, items: its, delivered: merged, ci: gitLabDeliveryFacts(gl, observedAt), checkedAt: observedAt}
+			for _, mr := range gl.open {
+				r.gcOpen = append(r.gcOpen, publishingGCObserveGitLab(contract.RepoRef{Provider: t.provider, Host: t.host, Slug: t.slug}, mr, gl))
+			}
 			if len(t.gitLabScopes) == 0 {
 				return collection{repo: r, fresh: true}, nil
 			}
@@ -477,6 +484,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 			if p := prev.repos[key]; p != nil {
 				r := *p
 				r.projects = t.projects
+				r.gcOpen = nil
 				return collection{repo: &r}, nil
 			}
 		}
@@ -561,7 +569,11 @@ func deliveryPass(ctx context.Context, a *App) error {
 		}
 		facts := githubDeliveryFacts(g, observedAt)
 		facts.OpenListReadAt = openReadAt
-		return collection{repo: &deliveryRepo{projects: t.projects, items: its, landing: l, delivered: merged, ci: facts, checkedAt: observedAt}, fresh: true}, nil
+		r := &deliveryRepo{projects: t.projects, items: its, landing: l, delivered: merged, ci: facts, checkedAt: observedAt}
+		for _, pr := range g.open {
+			r.gcOpen = append(r.gcOpen, publishingGCObserveGitHub(contract.RepoRef{Provider: t.provider, Host: t.host, Slug: t.slug}, pr, g))
+		}
+		return collection{repo: r, fresh: true}, nil
 	})
 	for i, result := range results {
 		key := targets[i]
@@ -650,6 +662,14 @@ func deliveryPass(ctx context.Context, a *App) error {
 		return reconcileDeliveryAuthority(q)
 	}); err != nil {
 		log.Printf("delivery authority reconciliation: %v", err)
+	}
+	if err == nil {
+		gcCtx, gc := deliverySpan(ctx, "publishing-gc")
+		gcErr := enqueuePublishingGC(gcCtx, a, next, now, publishingGCRead)
+		gc.End(gcErr)
+		if gcErr != nil {
+			log.Printf("delivery publishing GC: %v", gcErr)
+		}
 	}
 	return nil
 }

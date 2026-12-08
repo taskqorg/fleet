@@ -1224,6 +1224,26 @@ const providersJSON = `
     "inputSchema": {"type": "object", "required": ["owner", "repo"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}}},
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$"}
    },
+   "publishing_gc_request": {
+    "coordinatorRequires": "pulls_open",
+    "serviceActor": "coordinator",
+    "method": "GET",
+    "path": "/repos/{owner}/{repo}/pulls/{number}",
+    "unit": "requests",
+    "idempotent": true,
+    "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"},
+    "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "number": "^[0-9]+$"}
+   },
+   "publishing_gc_commits": {
+    "coordinatorRequires": "pulls_open",
+    "serviceActor": "coordinator",
+    "method": "GET",
+    "path": "/repos/{owner}/{repo}/pulls/{number}/commits?per_page=100&page={page}",
+    "unit": "requests",
+    "idempotent": true,
+    "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"},
+    "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "number": "^[0-9]+$", "page": "^[0-9]+$"}
+   },
    "runs_in_progress": {
     "method": "GET",
     "path": "/repos/{owner}/{repo}/actions/runs?status=in_progress&per_page=100",
@@ -1750,6 +1770,26 @@ const providersJSON = `
     "description": "Recently merged merge requests of a GitLab project.",
     "inputSchema": {"type": "object", "required": ["project_id"], "properties": {"project_id": {"type": "string"}}},
     "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$"}
+   },
+   "publishing_gc_request": {
+    "coordinatorRequires": "mrs_open",
+    "serviceActor": "coordinator",
+    "method": "GET",
+    "path": "/api/v4/projects/{project_id}/merge_requests/{number}",
+    "unit": "requests",
+    "idempotent": true,
+    "headers": {"Accept": "application/json"},
+    "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "number": "^[0-9]+$"}
+   },
+   "publishing_gc_commits": {
+    "coordinatorRequires": "mrs_open",
+    "serviceActor": "coordinator",
+    "method": "GET",
+    "path": "/api/v4/projects/{project_id}/merge_requests/{number}/commits?per_page=100&page={page}",
+    "unit": "requests",
+    "idempotent": true,
+    "headers": {"Accept": "application/json"},
+    "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "number": "^[0-9]+$", "page": "^[0-9]+$"}
    },
    "pipelines_running": {
     "method": "GET",
