@@ -1145,20 +1145,20 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 		return err
 	})
 
-	// Seed the previous binary's session state for both recovery entry points.
-	legacy := func() (string, string, string) {
+	// Seed retained rows with either the original or the taken conversation director.
+	retainedTask := func(director string) (string, string, string) {
 		t.Helper()
 		task, session, run := newID(), newID(), newID()
 		lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by,requested_by,taken_from)
 			SELECT $1,title,project_id,'waiting','awaiting result',directed_by,requested_by,taken_from FROM task WHERE id=$2`, task, taskID)
 		lifecycleSQL(t, e, `INSERT INTO session(id,project_id,task_id,directed_by,payload)
-			SELECT $1,project_id,$2,$3,payload-'startRequest' FROM session WHERE id=$4`, session, task, original, sid)
+			SELECT $1,project_id,$2,$3,payload-'startRequest' FROM session WHERE id=$4`, session, task, director, sid)
 		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,session_id,directed_by,account_id,started_at,ended_at,data)
 			SELECT $1,kind,state,observation,project_id,$2,$3,directed_by,account_id,started_at,ended_at,data FROM execution WHERE id=$4`,
 			run, task, session, eid)
 		return task, session, run
 	}
-	legacyTask, legacySession, legacyRun := legacy()
+	legacyTask, legacySession, legacyRun := retainedTask(original)
 	lifecycleSQL(t, e, `UPDATE execution SET data=data-'effectiveAccount' WHERE id=$1`, legacyRun)
 	if _, err := e.ownerStore.pool.Exec(e.ctx, "UPDATE session SET directed_by=$2 WHERE id=$1", legacySession, machine); err == nil ||
 		!strings.Contains(err.Error(), "session director is immutable") {
@@ -1187,11 +1187,16 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 	if err != nil || !continued || blocked {
 		t.Fatalf("legacy recovery: continued=%t blocked=%t err=%v", continued, blocked, err)
 	}
+	// The hosted tool checks exercise a turn that starts under a machine
+	// director. The legacy continuation above starts under its original director.
+	workerTask, workerSession, _ := retainedTask(machine)
+	write(func(q *Request) error { return wakeTask(q, workerTask) })
+	runLifecycleWake(t, e, "task:"+workerTask, time.Now().Add(time.Second))
 	var continuation db.TaskAcceptanceExecutionRow
 	var command dispatchStartCommand
 	write(func(q *Request) error {
 		var err error
-		continuation, err = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &legacyTask})
+		continuation, err = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &workerTask})
 		if err != nil {
 			return err
 		}
@@ -1200,7 +1205,7 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 			return err
 		}
 		command, err = e.app.startCommand(q, &run, host, &resolvedAccount{
-			AccountID: "invented-machine-account", Holder: machine, Taken: true, Binding: ptr("invented-machine-binding"),
+			AccountID: "invented-machine-account", Holder: machine, Binding: ptr("invented-machine-binding"),
 		})
 		return err
 	})
@@ -1271,14 +1276,14 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 	if status, reply := toolCall(continuation.ID, command.ID, "queue_list", doc{}); status != 403 || reply["message"] != "Machine access does not permit queue_list" {
 		t.Fatalf("machine run without a matching task binding: %d %v", status, reply)
 	}
-	lifecycleSQL(t, e, `UPDATE session SET task_id=NULL WHERE id=$1`, legacySession)
+	lifecycleSQL(t, e, `UPDATE session SET task_id=NULL WHERE id=$1`, workerSession)
 	for _, operation := range []string{"execution_status", "queue_list", "session_handoffs"} {
 		if status, reply := toolCall(continuation.ID, command.ID, operation, doc{}); status != 200 || reply["error"] != nil {
 			t.Fatalf("machine-directed project conversation %s: %d %v", operation, status, reply)
 		}
 	}
-	lifecycleSQL(t, e, `UPDATE session SET task_id=$2 WHERE id=$1`, legacySession, legacyTask)
-	lifecycleSQL(t, e, `UPDATE execution SET task_id=$2 WHERE id=$1`, continuation.ID, legacyTask)
+	lifecycleSQL(t, e, `UPDATE session SET task_id=$2 WHERE id=$1`, workerSession, workerTask)
+	lifecycleSQL(t, e, `UPDATE execution SET task_id=$2 WHERE id=$1`, continuation.ID, workerTask)
 	code, rpc := e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
 		HostId: host, CommandId: command.ID, ExecutionId: &continuation.ID, AgentToolKey: ptr("invented-worker-done"),
 		Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{
@@ -1293,13 +1298,13 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if run.DirectedBy != machine || run.TakenFrom != original || run.Report == nil || run.Report.Outcome != "succeeded" {
+		if run.DirectedBy != machine || run.TakenFrom != "" || run.Report == nil || run.Report.Outcome != "succeeded" {
 			t.Fatal("resumed execution did not record its own result under the machine director")
 		}
 		return nil
 	})
 
-	replyTask, replySession, _ := legacy()
+	replyTask, replySession, _ := retainedTask(original)
 	question := newID()
 	write(func(q *Request) error {
 		_, err := askQuestionAs(q, questionAsk{ID: question, TaskID: replyTask, ProjectID: project, Kind: "operator_decision",
