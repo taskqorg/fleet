@@ -128,6 +128,7 @@ LEFT JOIN session s ON s.id = d.id
 LEFT JOIN task t ON t.id = coalesce(s.task_id, CASE WHEN starts_with(s.subject, 'task:') THEN substr(s.subject, 6) END, (
   SELECT e.task_id FROM execution e WHERE e.session_id = d.id AND e.task_id IS NOT NULL AND e.kind = 'agent_run' ORDER BY e.seq DESC LIMIT 1
 ))
+ORDER BY d.id COLLATE "C"
 `
 
 type InventorySessionsRow struct {

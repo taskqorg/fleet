@@ -125,6 +125,16 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		}
 		at = max(nowMs(), int64(prev.At)+1)
 		summary.At = float64(at)
+		// Retry after Git removal even if the host no longer reports a worktree.
+		retries, err := q.db().InventoryReleaseRetrySessions(q.ctx(), &host)
+		if err != nil {
+			return err
+		}
+		for _, id := range retries {
+			if _, reported := bytes[id]; !reported {
+				ids = append(ids, id)
+			}
+		}
 		rows, err := q.db().InventorySessions(q.ctx(), ids)
 		if err != nil {
 			return err
@@ -135,6 +145,12 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 		closedComplete := measuredAll
 		closedWorktrees := map[string]int{}
 		for _, r := range rows {
+			if _, reported := bytes[r.ID]; !reported {
+				if _, err := inventoryTeardownOf(q, host, r, nil, false, nil); err != nil {
+					return err
+				}
+				continue
+			}
 			p := projects[r.ProjectID]
 			if p == nil {
 				p = &contract.HostDiskProject{ProjectId: r.ProjectID}
@@ -175,24 +191,6 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 				out.Keep++
 			case inventoryDeferred:
 				summary.Deferred++
-			}
-		}
-		// The same retry also covers a failed ref or directory removal after Git
-		// has removed the worktree and the host can no longer list it.
-		retries, err := q.db().InventoryReleaseRetrySessions(q.ctx(), &host)
-		if err != nil {
-			return err
-		}
-		rowsToRetry, err := q.db().InventorySessions(q.ctx(), retries)
-		if err != nil {
-			return err
-		}
-		for _, r := range rowsToRetry {
-			if _, reported := bytes[r.ID]; reported {
-				continue
-			}
-			if _, err := inventoryTeardownOf(q, host, r, nil, false, nil); err != nil {
-				return err
 			}
 		}
 		if measuredAll {
@@ -369,6 +367,25 @@ func recordInventoryDiagnostic(q *Request, host string, b *contract.PollRequest)
 func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, workspaceDirs []string, outputAbsent bool, branchScan *contract.InventoryBranchScan) (inventoryVerdict, error) {
 	if verdict := classifyInventory(r); verdict != inventoryTeardown {
 		return verdict, nil
+	}
+	// A new turn uses this same lock before reading its release fence.
+	// Recheck after taking it so an inventory cannot race an admitted turn.
+	lock := "session:" + r.ID
+	if !txHasLock(q.tx, lock) {
+		if !canAcquireTxLock(q.tx, lock) {
+			return inventoryDeferred, nil
+		}
+		if busy, err := trySessionLock(q, r.ID); err != nil || busy {
+			return inventoryDeferred, err
+		}
+		current, err := q.db().InventorySessions(q.ctx(), []string{r.ID})
+		if err != nil {
+			return inventoryKeep, err
+		}
+		r = current[0]
+		if verdict := classifyInventory(r); verdict != inventoryTeardown {
+			return verdict, nil
+		}
 	}
 	s, err := sessionByID(q, r.ID)
 	if err != nil {
