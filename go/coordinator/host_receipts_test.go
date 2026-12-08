@@ -589,12 +589,20 @@ func TestDispatchWakeBurstDuringTerminalReceipt(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,directed_by,requested_by)
 		SELECT 'wake-'||i,'Wake '||i,'desiign','queued',$1,$1 FROM generate_series(1,20) i`, testOwnerEmail)
 
-	locked, released, barrier := holdCaptureTestTx(t, e, func(q *Request) error {
-		return q.db().HostReceiptLockExecution(q.ctx(), run)
-	})
-	<-locked
-	ctx, cancel := context.WithTimeout(e.ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(e.ctx, 20*time.Second)
 	defer cancel()
+	blocker, err := e.ownerStore.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback(e.ctx)
+	var pid int
+	if err := blocker.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.New(blocker).HostReceiptLockExecution(ctx, run); err != nil {
+		t.Fatal(err)
+	}
 	request := func(path string, body any) *http.Request {
 		r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(jsonBytes(body))).WithContext(ctx)
 		r.Header.Set("Content-Type", "application/json")
@@ -613,7 +621,14 @@ func TestDispatchWakeBurstDuringTerminalReceipt(t *testing.T) {
 		serve.ServeHTTP(resp, receipt)
 		settled <- resp
 	}()
-	waitCaptureTestBlocker(t, e, barrier.pid)
+	waitCaptureTestBlocker(t, e, pid)
+	var sharedLocks int
+	if err := e.ownerStore.pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks
+		WHERE locktype='advisory' AND granted AND objsubid=1
+		AND classid IN ((hashtextextended($1,0)>>32 & 4294967295)::oid, (hashtextextended($2,0)>>32 & 4294967295)::oid)
+		AND $3=ANY(pg_blocking_pids(pg_locks.pid))`, GLOBAL, DISPATCH, pid).Scan(&sharedLocks); err != nil || sharedLocks != 0 {
+		t.Fatalf("terminal receipt holds %d shared locks while blocked: %v", sharedLocks, err)
+	}
 	if err := e.app.dispatchPass(ctx, true); err != nil {
 		t.Fatalf("dispatch while terminal receipt waits: %v", err)
 	}
@@ -626,8 +641,12 @@ func TestDispatchWakeBurstDuringTerminalReceipt(t *testing.T) {
 	if poll.Code != http.StatusOK {
 		t.Fatalf("host poll while terminal receipt waits: %d %s", poll.Code, poll.Body)
 	}
-	barrier.commit()
-	if err := <-released; err != nil {
+	select {
+	case resp := <-settled:
+		t.Fatalf("terminal receipt returned before the row unlocked: %d %s", resp.Code, resp.Body)
+	default:
+	}
+	if err := blocker.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if resp := <-settled; resp.Code != http.StatusOK {
