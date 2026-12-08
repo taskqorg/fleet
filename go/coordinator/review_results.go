@@ -1,0 +1,189 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const reviewResultQueue = "review-result"
+
+func init() {
+	kitRegister(&kitQueue{
+		Name: reviewResultQueue, Period: time.Second, Limit: 4, Workers: 4,
+		Due: reviewResultDue, Step: reviewResultStep,
+		Retry: kitRetry{Table: "review_result_work", Key: "execution_id",
+			Guard: "review_result_work.delivered_at IS NULL AND review_result_work.attempts=$5::int",
+			Class: func(error) string { return "review_result_delivery_failed" }, OnFail: reviewResultFailed},
+	})
+}
+
+func detachedReview(s *agentSession) bool {
+	return s.CreatedBySessionID != "" && s.Branch != nil && !*s.Branch &&
+		(s.Preset == "review" || s.Role == "reviewer" || s.ReviewChoice != "")
+}
+
+func queueReviewResult(q *Request, execution, status string) error {
+	added, err := q.db().ReviewResultAdd(q.ctx(), db.ReviewResultAddParams{ExecutionID: execution, Status: status})
+	if err != nil || added == 0 {
+		return err
+	}
+	return kitNotify(q, reviewResultQueue)
+}
+
+func reviewResultDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) {
+	rows, err := q.db().ReviewResultsDue(q.ctx(), db.ReviewResultsDueParams{DueAt: now, BatchSize: int32(limit)})
+	out := make([]*kitClaim, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, &kitClaim{Key: row.ExecutionID, Attempts: int(row.Attempts), Guard: []any{row.Attempts}})
+	}
+	return out, err
+}
+
+func reviewResultStep(q *Request, _ time.Time, claim *kitClaim) error {
+	work, err := q.db().ReviewResultGet(q.ctx(), claim.Key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || work.DeliveredAt != nil {
+		return err
+	}
+	if err, ok := claim.Result.(error); ok {
+		return err
+	}
+	e, err := getExecution(q, claim.Key)
+	if err != nil {
+		return err
+	}
+	s, err := sessionByID(q, e.SessionID)
+	if err != nil {
+		return err
+	}
+	result := " Fleet has no final review reply to store."
+	if work.ArtifactStored {
+		result = fmt.Sprintf(" Review result stored as %s. Read it with artifact_get.", *work.ArtifactID)
+	} else {
+		final, err := q.db().ReviewFinalReply(q.ctx(), db.ReviewFinalReplyParams{ExecutionID: &e.ID, Completed: work.Status == "completed"})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if strings.TrimSpace(final) != "" {
+			review, err := execGet(q.ctx(), q.app, e.ID)
+			if err != nil {
+				return err
+			}
+			task, err := reviewResultTask(q, &s, deref(review.ProjectID), review.TaskID)
+			if err != nil {
+				return err
+			}
+			scope := "prod"
+			if review.Experiment != nil {
+				scope = "lab"
+			}
+			id := work.ArtifactID
+			if id == nil {
+				// Reserve the identity before the store call. A restarted worker sees the same ID.
+				id, err = q.db().ReviewResultReserveArtifact(q.ctx(), db.ReviewResultReserveArtifactParams{ExecutionID: e.ID, ArtifactID: ptr(newID())})
+				if err != nil {
+					return err
+				}
+			}
+			a := q.app
+			claim.Call = func(ctx context.Context) any {
+				_, _, err := saveTaskObjectAs(ctx, a, review.ProjectID, task, scope, e.ID, "review-reply.md",
+					[]byte(final), "text/markdown; charset=utf-8", deref(id))
+				if err != nil {
+					return err
+				}
+				return true
+			}
+			return nil
+		}
+	}
+	if err := wakeRequester(q, &s, &e, work.Status, result); err != nil {
+		return err
+	}
+	if !work.ArtifactStored {
+		err = reviewResultProblems(q, &e, &s, true, "the review ended without a final reply")
+	} else {
+		err = problemsClose(q, []string{reviewResultCause(e.ID), reviewRequesterCause(e.ID)})
+	}
+	if err != nil {
+		return err
+	}
+	return q.db().ReviewResultDelivered(q.ctx(), claim.Key)
+}
+
+func reviewResultTask(q *Request, s *agentSession, project string, reviewTask *string) (*string, error) {
+	if project == "" {
+		return reviewTask, nil
+	}
+	if s.CreatedByExecutionID != "" {
+		caller, err := q.db().ArtExecution(q.ctx(), s.CreatedByExecutionID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if deref(caller.ProjectID) == project && caller.TaskID != nil {
+			return caller.TaskID, nil
+		}
+	}
+	caller, err := sessionMaybe(q, s.CreatedBySessionID)
+	if err != nil {
+		return nil, err
+	}
+	if caller != nil && caller.ProjectID == project && caller.TaskID != "" {
+		return &caller.TaskID, nil
+	}
+	return reviewTask, nil
+}
+
+func reviewResultCause(execution string) string { return "review-result-missing:" + execution }
+
+func reviewRequesterCause(execution string) string { return "review-result-undelivered:" + execution }
+
+func reviewResultFailed(q *Request, claim *kitClaim, _ error) error {
+	work, err := q.db().ReviewResultGet(q.ctx(), claim.Key)
+	if err != nil || work.DeliveredAt != nil {
+		return err
+	}
+	e, err := getExecution(q, claim.Key)
+	if err != nil {
+		return err
+	}
+	s, err := sessionByID(q, e.SessionID)
+	if err != nil {
+		return err
+	}
+	reason := "the requester wake failed and Fleet will retry"
+	if !work.ArtifactStored {
+		reason = "artifact storage failed and Fleet will retry"
+	} else if err := problemClose(q, reviewResultCause(e.ID)); err != nil {
+		return err
+	}
+	return reviewResultProblems(q, &e, &s, !work.ArtifactStored, reason)
+}
+
+func reviewResultProblems(q *Request, e *agentExecution, s *agentSession, missing bool, reason string) error {
+	task, err := reviewResultTask(q, s, s.ProjectID, strPtr(e.TaskID))
+	if err != nil {
+		return err
+	}
+	data := map[string]string{
+		"executionId": e.ID, "sessionId": s.ID, "taskId": deref(task),
+		"requesterSessionId": s.CreatedBySessionID, "requesterExecutionId": s.CreatedByExecutionID,
+	}
+	if missing {
+		if err := problemRaise(q, reviewResultQueue, Problem{Cause: reviewResultCause(e.ID), ProjectID: s.ProjectID, RefreshText: true,
+			Text: "Detached Review has no stored result because " + reason + ".", Data: data}); err != nil {
+			return err
+		}
+	}
+	return problemRaise(q, reviewResultQueue, Problem{Cause: reviewRequesterCause(e.ID), ProjectID: s.ProjectID, RefreshText: true,
+		Text: "Requester did not receive the detached Review result because " + reason + ".", Data: data})
+}

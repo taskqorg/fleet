@@ -2173,16 +2173,43 @@ func saveObject(ctx context.Context, a *App, projectID *string, scope, execution
 }
 
 func saveTaskObject(ctx context.Context, a *App, projectID, taskID *string, scope, executionID, name string, data []byte, media string) (string, string, error) {
+	return saveTaskObjectAs(ctx, a, projectID, taskID, scope, executionID, name, data, media, "")
+}
+
+// A caller that has reserved an ID can retry the same immutable object without creating another artifact.
+func saveTaskObjectAs(ctx context.Context, a *App, projectID, taskID *string, scope, executionID, name string, data []byte, media, reservedID string) (string, string, error) {
 	// The object is written in the row transaction under its object lock (writeObject), so a purge of the same content
 	// either finished before (the object is written again) or sees this copy.
-	id, hash := "", ""
+	id, hash := reservedID, ""
+	var locks []string
+	if reservedID != "" {
+		locks = []string{"execution:" + executionID}
+	}
 	write := func(tx pgx.Tx) error {
+		d := db.New(tx)
+		if reservedID != "" {
+			row, err := d.ArtByID(ctx, reservedID)
+			if err == nil {
+				if row.State != "stored" || deref(row.ExecutionID) != executionID || deref(row.ProjectID) != deref(projectID) ||
+					deref(row.TaskID) != deref(taskID) || row.Scope != scope || row.Name != name || row.MediaType != media ||
+					row.ContentHash != sha256hex(data) {
+					return fail(409, "Reserved artifact does not match the stored result")
+				}
+				hash = row.ContentHash
+				return nil
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
 		target, h, err := writeObject(context.WithValue(ctx, txKey{}, tx), a, projectID, scope, data, media)
 		if err != nil {
 			return err
 		}
-		id, hash = newID(), h
-		d := db.New(tx)
+		if id == "" {
+			id = newID()
+		}
+		hash = h
 		if err := d.ArtInsertStored(ctx, db.ArtInsertStoredParams{ID: id, ProjectID: projectID, Scope: scope, ContentHash: hash, Size: int64(len(data)), MediaType: media,
 			Name: name, ExecutionID: &executionID, TaskID: taskID, Summary: outputSummary(name, data)}); err != nil {
 			return err
@@ -2191,11 +2218,16 @@ func saveTaskObject(ctx context.Context, a *App, projectID, taskID *string, scop
 	}
 	var err error
 	if tx, ok := ctx.Value(txKey{}).(pgx.Tx); ok {
+		if len(locks) > 0 {
+			if err := acquireTxLocks(ctx, tx, locks...); err != nil {
+				return "", "", err
+			}
+		}
 		err = write(tx)
 	} else {
 		// No GLOBAL lock: two new rows; the object lock (writeObject) is what serializes this write with a purge, so
 		// the Head under it does not hold every other write.
-		err = a.store.Write(ctx, nil, nil, func(q *Request) error { return write(q.tx) })
+		err = a.store.Write(ctx, nil, locks, func(q *Request) error { return write(q.tx) })
 	}
 	return id, hash, err
 }

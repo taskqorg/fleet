@@ -195,3 +195,43 @@ func noErr(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+// Inline reports must queue the original text from a session without a writable worktree.
+func TestArtifactSaveInlineText(t *testing.T) {
+	db := artifactJournal(t)
+	ctx := M{"hostId": "h", "executionId": "review", "spool": t.TempDir(), "workdir": t.TempDir()}
+	const report = "## Verdict\n\nPass — geprüft.\n"
+	inline := M{"text": report, "name": "review.md", "media_type": "text/markdown", "required": true}
+	reply, err := delegationCall("artifact_save", inline, ctx, db)
+	noErr(t, err)
+	if refused(reply) {
+		t.Fatalf("inline report refused: %v", reply)
+	}
+	var path, name, media, execution string
+	noErr(t, db.QueryRow(`SELECT json_extract(body,'$.path'), json_extract(body,'$.name'),
+		json_extract(body,'$.mediaType'), json_extract(body,'$.executionId') FROM transfers WHERE kind='upload'`).
+		Scan(&path, &name, &media, &execution))
+	body, err := os.ReadFile(path)
+	noErr(t, err)
+	if string(body) != report || name != "review.md" || media != "text/markdown; charset=utf-8" || execution != "review" {
+		t.Fatalf("unexpected transfer: %q %q %q %q", body, name, media, execution)
+	}
+	var declared int
+	noErr(t, db.QueryRow("SELECT count(*) FROM outbox WHERE json_extract(body,'$.name')='review.md'").Scan(&declared))
+	if declared != 1 {
+		t.Fatalf("expected one required declaration, got %d", declared)
+	}
+	for _, args := range []M{
+		{},
+		{"text": report, "name": "review.md"},
+		{"text": report, "media_type": "text/markdown"},
+		{"text": report, "path": "review.md", "name": "review.md", "media_type": "text/markdown"},
+		{"text": false, "name": "review.md", "media_type": "text/markdown"},
+	} {
+		reply, err := delegationCall("artifact_save", args, ctx, db)
+		noErr(t, err)
+		if !refused(reply) {
+			t.Fatalf("invalid inline save accepted: %v", args)
+		}
+	}
+}

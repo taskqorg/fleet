@@ -106,6 +106,12 @@ func executionTransition(q *Request, id string, ev executionEvent) (bool, error)
 		return false, err
 	}
 	if ends {
+		if cur.Kind == db.ExecutionKindAgentRun {
+			status := map[string]string{"succeeded": "completed", "failed": "failed", "cancelled": "stopped"}[ev.To]
+			if err := queueReviewResult(q, id, status); err != nil {
+				return false, err
+			}
+		}
 		if cur.Kind == db.ExecutionKindAgentRun && ev.To == "failed" {
 			if err := confirmedBotLaunchFailure(q, id); err != nil {
 				return false, err

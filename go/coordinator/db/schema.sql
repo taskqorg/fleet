@@ -1443,6 +1443,15 @@ CREATE TABLE resource_work_scope (
   "project_id" text NOT NULL,
   "first_pending_at" timestamp with time zone
 );
+CREATE TABLE review_result_work (
+  "execution_id" text NOT NULL,
+  "status" text NOT NULL,
+  "artifact_id" text,
+  "delivered_at" timestamp with time zone,
+  "attempts" integer NOT NULL,
+  "next_attempt_at" timestamp with time zone NOT NULL,
+  "last_error" text
+);
 CREATE TABLE route_decision (
   "id" bigint NOT NULL,
   "execution_id" text NOT NULL,

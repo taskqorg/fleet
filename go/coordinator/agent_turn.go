@@ -840,6 +840,15 @@ func agentCommandReceipt(q *Request, c *agentCommand, e *agentExecution, status 
 	if c.Kind != "start" {
 		return nil
 	}
+	if status == "unknown" {
+		s, err := sessionMaybe(q, e.SessionID)
+		if err != nil {
+			return err
+		}
+		if s != nil && detachedReview(s) {
+			return reviewResultProblems(q, e, s, false, "review completion is unconfirmed")
+		}
+	}
 	if status == "completed" || status == "failed" || status == "stopped" {
 		if err := wake(q, e, status); err != nil {
 			return err
@@ -879,10 +888,19 @@ func wake(q *Request, e *agentExecution, status string) error {
 	if err != nil {
 		return err
 	}
-	parentSid := s.CreatedBySessionID
-	if parentSid == "" {
+	if s.CreatedBySessionID == "" {
 		return nil
 	}
+	if detachedReview(&s) {
+		// The terminal transition already queued the durable result and requester wake.
+		// Keep this path for terminal receipts that settle an already-ended execution.
+		return queueReviewResult(q, e.ID, status)
+	}
+	return wakeRequester(q, &s, e, status, "")
+}
+
+func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, result string) error {
+	parentSid := s.CreatedBySessionID
 	if canAcquireTxLock(q.tx, "session:"+parentSid) {
 		if err := acquireTxLock(q, "session:"+parentSid); err != nil {
 			return err
@@ -905,11 +923,11 @@ func wake(q *Request, e *agentExecution, status string) error {
 		report = fmt.Sprintf(" worker_done %s: %s", r.Outcome, deref(r.Summary))
 	}
 	_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &parentSid, RequestId: ptr("wake:" + e.ID),
-		Text: ptr(fmt.Sprintf(`Fleet: your session %s%s`+wakeResultOpen+`%s: %s.%s`+wakeResultClose+`{sessionId:"%s"}.`, s.ID, role, e.ID, status, report, s.ID))}, "wake")
-	if pgCode(err) != "" {
-		return err
+		Text: ptr(fmt.Sprintf(`Fleet: your session %s%s`+wakeResultOpen+`%s: %s.%s%s`+wakeResultClose+`{sessionId:"%s"}.`, s.ID, role, e.ID, status, report, result, s.ID))}, "wake")
+	if result == "" && pgCode(err) == "" {
+		return nil
 	}
-	return nil
+	return err
 }
 
 // agentDecorate: agentDecorateStart for dispatch.go, which holds the session and execution as open records: the fields
