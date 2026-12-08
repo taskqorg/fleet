@@ -2921,7 +2921,15 @@ func init() {
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return out, err
 			}
-			if err != nil || row.State != db.QuestionStateOpen || row.TombstonedAt != nil || agentView[questionData](row.Data).TaskFailureTriage != nil {
+			var triage bool
+			if err == nil {
+				data, decodeErr := recordMap(row.Data)
+				if decodeErr != nil {
+					return out, decodeErr
+				}
+				_, triage = data["taskFailureTriage"]
+			}
+			if err != nil || row.State != db.QuestionStateOpen || row.TombstonedAt != nil || triage {
 				state := "unknown"
 				if err == nil {
 					state = string(row.State)
