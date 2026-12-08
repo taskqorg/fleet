@@ -664,20 +664,47 @@ func checkTaskLaunchQuestion(q *Request, taskID, projectID string) error {
 	return nil
 }
 
-func openTaskDecision(q *Request, taskID string, taskLaunch bool, ownerAction *contract.QuestionOwnerAction) (db.Question, error) {
-	if taskID == "" {
+// taskDecisionReference recognizes a deliberate reference at the start of an ask.
+func taskDecisionReference(text string) string {
+	prefix, _, found := strings.Cut(strings.TrimSpace(text), ",")
+	code, startsWithFor := strings.CutPrefix(strings.ToUpper(prefix), "FOR ")
+	if found && startsWithFor && strings.HasPrefix(code, "Q-") && codePattern.FindString(code) == code {
+		return code
+	}
+	return ""
+}
+
+func reusableTaskDecision(q *Request, ask questionAsk, matchText bool) (db.Question, error) {
+	if ask.TaskID == "" {
 		return db.Question{}, nil
 	}
-	// Share the task lock with fresh agent asks so a concurrent decision sees the committed question.
-	if err := q.db().TaskLifecycleLock(q.ctx(), taskID); err != nil {
+	// Serialize lookup and insertion across the asks that can open a task decision.
+	if err := q.db().TaskLifecycleLock(q.ctx(), ask.TaskID); err != nil {
 		return db.Question{}, err
 	}
-	var actionJSON json.RawMessage
-	if ownerAction != nil {
-		actionJSON = jsonBytes(ownerAction)
+	params := db.TaskReusableDecisionParams{TaskID: ask.TaskID, ProjectID: strPtr(ask.ProjectID), TaskLaunch: ask.TaskLaunch}
+	if action := ownerActionOf(ask.Options); action != nil {
+		params.OwnerAction = jsonBytes(action)
 	}
-	row, err := q.db().TaskOpenDecision(q.ctx(), db.TaskOpenDecisionParams{TaskID: taskID, TaskLaunch: taskLaunch, OwnerAction: actionJSON})
+	code := taskDecisionReference(ask.Text)
+	if code != "" && params.OwnerAction == nil {
+		found, err := resolveCodes(q, []string{code})
+		if err != nil {
+			return db.Question{}, err
+		}
+		if ref, ok := found[code]; ok {
+			params.QuestionID = &ref.Id
+		} else {
+			return db.Question{}, fail(409, "Referenced question is unavailable in this task and launch scope")
+		}
+	} else if matchText {
+		params.QuestionText, params.QuestionOptions = &ask.Text, ask.Options
+	}
+	row, err := q.db().TaskReusableDecision(q.ctx(), params)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if params.QuestionID != nil {
+			return db.Question{}, fail(409, "Referenced question is unavailable in this task and launch scope")
+		}
 		err = nil
 	}
 	return row, err

@@ -468,3 +468,64 @@ test('cancellation withdraws both launch question kinds and preserves other deci
   assert.equal(replay.state, 'withdrawn');
   assert.equal(replay.withdrawal.reason, 'Requested launch withdrawn because the task was cancelled');
 });
+
+test('a coordinator follow-up joins the bot-addressed task blocker (Q-CBZ-411 and Q-CBZ-413)', async () => {
+  const projectId = 'hello-world';
+  const op = async (name: string, body: object) => ok(await browser('POST', '/api/ops/' + name, body));
+  await op('project_code_set', {projectId, code: 'TCZ'});
+  const botId = randomUUID();
+  await op('bot_settings_save', {botId, projectId, baseRevision: 0,
+    settings: {name: 'Invented health evidence PM', purpose: 'Route the fixture blocker', profileId: 'pm'}});
+  const {id: taskId} = await op('task_create', {projectId, title: 'T-CBZ-121 question fixture'});
+  const writer = await started(taskId, projectId);
+  const coordinator = await started(undefined, projectId);
+  for (const {h, commandId, executionId} of [writer, coordinator]) {
+    for (const status of ['accepted', 'started']) {
+      ok(await h('/api/hosts/receipts', {commandId, executionId, status}));
+    }
+  }
+  const toolCall = ({h, commandId, executionId}: typeof writer, name: string, args: object) =>
+    h('/api/hosts/agent-tools', {
+      hostId: 'trial-host', commandId, executionId, agentToolKey: randomUUID(),
+      request: {jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name, arguments: args}},
+    });
+  const tool = async (...args: Parameters<typeof toolCall>) => {
+    const {result} = ok(await toolCall(...args));
+    assert.ok(!result.isError, JSON.stringify(result));
+    return JSON.parse(result.content[0].text);
+  };
+
+  const text = 'For T-CBZ-121, can the project coordinator retain a direct, authorized GET response from next.cyprus.bz/api/health showing MR !120’s merge commit, or locate one from its deployment window?';
+  const original = await tool(writer, 'question_ask', {projectId, requestId: randomUUID(), blocker: 'technical', text});
+  assert.match(original.code, /^Q-/);
+  assert.equal(original.addressedTo, 'bot:' + botId);
+  const followUp = {taskId, requestId: randomUUID(),
+    question: `For ${original.code}, can you provide or point me to a retained authenticated GET response from https://next.cyprus.bz/api/health showing HTTP 200 and the merge commit after deployment?`};
+  const joined = await tool(coordinator, 'ask', followUp);
+  assert.deepEqual([joined.id, joined.code, joined.addressedTo, joined.reused],
+    [original.id, original.code, original.addressedTo, true]);
+  const identical = await tool(coordinator, 'ask', {taskId, requestId: randomUUID(), question: text});
+  assert.equal(identical.id, original.id);
+  const questions = async () => (await op('questions_list', {taskId})).questions;
+  const open = await questions();
+  assert.equal(open.length, 1);
+  const [row] = open;
+  assert.deepEqual([row.id, row.kind, row.addressedTo, row.text], [original.id, 'operator_decision', original.addressedTo, text]);
+  assert.deepEqual((await op('questions_list', {taskId, state: 'open', forPeople: true})).questions, []);
+  const {id: otherTask} = await op('task_create', {projectId, title: 'Different cause scope'});
+  const outside = await toolCall(coordinator, 'ask', {...followUp, taskId: otherTask, requestId: randomUUID()});
+  assert.equal(outside.status, 409);
+  assert.match(outside.body.message, /Referenced question is unavailable/);
+  assert.deepEqual((await op('questions_list', {taskId: otherTask})).questions, []);
+
+  const answer = 'The retained deployment record contains the required response.';
+  const refused = await toolCall(coordinator, 'question_answer', {questionId: original.id, answer});
+  assert.equal(refused.status, 403);
+  assert.match(refused.body.message, /Only the addressed project PM bot/);
+  await op('question_answer', {questionId: original.id, answer});
+  const [answered] = await questions();
+  assert.deepEqual([answered.id, answered.state, answered.answer], [original.id, 'answered', answer]);
+  assert.deepEqual((await op('questions_list', {taskId, state: 'open'})).questions, []);
+  const replay = await tool(coordinator, 'ask', followUp);
+  assert.deepEqual([replay.id, replay.state, replay.answer], [original.id, 'answered', answer]);
+});

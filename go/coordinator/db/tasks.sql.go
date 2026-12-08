@@ -1502,52 +1502,6 @@ func (q *Queries) TaskOpenAcceptances(ctx context.Context, taskID *string) ([]Ta
 	return items, nil
 }
 
-const taskOpenDecision = `-- name: TaskOpenDecision :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question
-WHERE task_id = $1::text AND state = 'open' AND tombstoned_at IS NULL
- AND kind IN ('agent_question', 'operator_decision')
- AND (data @> '{"taskLaunch":true}'::jsonb) = $2::boolean
- AND (options->'ownerAction') IS NOT DISTINCT FROM $3::jsonb
-ORDER BY seq LIMIT 1
-`
-
-type TaskOpenDecisionParams struct {
-	TaskID      string
-	TaskLaunch  bool
-	OwnerAction []byte
-}
-
-// Reuse within the same cancellation scope so a launch cannot inherit another decision's lifecycle.
-func (q *Queries) TaskOpenDecision(ctx context.Context, arg TaskOpenDecisionParams) (Question, error) {
-	row := q.db.QueryRow(ctx, taskOpenDecision, arg.TaskID, arg.TaskLaunch, arg.OwnerAction)
-	var i Question
-	err := row.Scan(
-		&i.ID,
-		&i.Kind,
-		&i.ProjectID,
-		&i.TaskID,
-		&i.ExecutionID,
-		&i.SessionID,
-		&i.Text,
-		&i.Options,
-		&i.AskedBy,
-		&i.AskedAt,
-		&i.Answer,
-		&i.AnsweredBy,
-		&i.AnsweredAt,
-		&i.State,
-		&i.UpdatedAt,
-		&i.Data,
-		&i.Seq,
-		&i.Cause,
-		&i.AddressedTo,
-		&i.RequestID,
-		&i.Code,
-		&i.TombstonedAt,
-	)
-	return i, err
-}
-
 const taskPipelineRerunIdleDecisions = `-- name: TaskPipelineRerunIdleDecisions :many
 SELECT id FROM question WHERE task_id= $1 AND execution_id= $2 AND state='open'
  AND kind='operator_decision' AND asked_by='fleet' AND data->>'idle'='true' AND NOT (data ? 'taskRecovery')
@@ -1899,6 +1853,69 @@ func (q *Queries) TaskQuestions(ctx context.Context, arg TaskQuestionsParams) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const taskReusableDecision = `-- name: TaskReusableDecision :one
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question
+WHERE task_id = $1::text AND tombstoned_at IS NULL
+ AND project_id IS NOT DISTINCT FROM $2::text
+ AND kind IN ('agent_question', 'operator_decision')
+ AND (data @> '{"taskLaunch":true}'::jsonb) = $3::boolean
+ AND (options->'ownerAction') IS NOT DISTINCT FROM $4::jsonb
+ AND (state = 'open' OR ($5::text IS NOT NULL AND state = 'answered'))
+ AND ($5::text IS NULL OR id = $5::text)
+ AND ($6::text IS NULL OR (text = $6::text
+  AND coalesce(options, '[]'::jsonb) = coalesce($7::jsonb, '[]'::jsonb)))
+ORDER BY seq LIMIT 1
+`
+
+type TaskReusableDecisionParams struct {
+	TaskID          string
+	ProjectID       *string
+	TaskLaunch      bool
+	OwnerAction     []byte
+	QuestionID      *string
+	QuestionText    *string
+	QuestionOptions []byte
+}
+
+// An explicit reference can read a settled cause. Other asks reuse only an open decision.
+func (q *Queries) TaskReusableDecision(ctx context.Context, arg TaskReusableDecisionParams) (Question, error) {
+	row := q.db.QueryRow(ctx, taskReusableDecision,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.TaskLaunch,
+		arg.OwnerAction,
+		arg.QuestionID,
+		arg.QuestionText,
+		arg.QuestionOptions,
+	)
+	var i Question
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.ProjectID,
+		&i.TaskID,
+		&i.ExecutionID,
+		&i.SessionID,
+		&i.Text,
+		&i.Options,
+		&i.AskedBy,
+		&i.AskedAt,
+		&i.Answer,
+		&i.AnsweredBy,
+		&i.AnsweredAt,
+		&i.State,
+		&i.UpdatedAt,
+		&i.Data,
+		&i.Seq,
+		&i.Cause,
+		&i.AddressedTo,
+		&i.RequestID,
+		&i.Code,
+		&i.TombstonedAt,
+	)
+	return i, err
 }
 
 const taskRowRecord = `-- name: TaskRowRecord :one

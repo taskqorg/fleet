@@ -857,7 +857,7 @@ func init() {
 		if err != nil {
 			return v, err
 		}
-		existing, err := openTaskDecision(q, ask.TaskID, taskLaunch, r.OwnerAction)
+		existing, err := reusableTaskDecision(q, ask, false)
 		if err != nil {
 			return v, err
 		}
