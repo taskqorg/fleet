@@ -38,11 +38,11 @@ func TestOperationsFlowRules(t *testing.T) {
 		t.Fatalf("empty fleet raised %v", got)
 	}
 	// Five tasks closed now after 10 hours each, with one hour of agent run each: 90% waiting.
-	// Six failed tasks: five over 24 hours old. Three tasks in progress and no run in the last 3 hours.
+	// Seven failed tasks; six await triage (below). Three tasks in progress and no run in the last 3 hours.
 	lifecycleSQL(t, e, `INSERT INTO task (id, project_id, title, state, created_at, state_at, accepted_at)
 		SELECT 'done-'||n, 'specq', 'Closed', 'completed'::task_state, $1::timestamptz - interval '10 hours', $1, $1 FROM generate_series(1,5) n
 		UNION ALL SELECT 'failed-'||n, 'specq', 'Failed', 'failed'::task_state, $1::timestamptz - interval '3 days',
-			$1::timestamptz - CASE WHEN n = 6 THEN interval '1 hour' ELSE interval '25 hours' END, NULL FROM generate_series(1,6) n
+			$1::timestamptz - interval '25 hours', NULL FROM generate_series(1,7) n
 		UNION ALL SELECT 'active-'||n, 'specq', 'Active', 'in_progress'::task_state, $1::timestamptz - interval '5 hours', $1::timestamptz - interval '5 hours', NULL FROM generate_series(1,3) n`, at)
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,started_at,ended_at)
 		SELECT 'run-'||n, 'agent_run'::execution_kind, 'succeeded'::execution_state, 'confirmed'::observation, 'specq', 'done-'||n,
@@ -56,6 +56,10 @@ func TestOperationsFlowRules(t *testing.T) {
 		('q-new','acceptance','specq','active-2','Accept?',$1::timestamptz - interval '1 hour','open',NULL),
 		('q-bot','operator_decision','specq','active-3','Decide?',$1::timestamptz - interval '9 hours','open','bot:pm'),
 		('q-done','acceptance','specq','done-1','Accept?',$1::timestamptz - interval '9 hours','answered',NULL)`, at)
+	// Six failed tasks await triage, five of them for over 24 hours; a bot-addressed decision is not a question to a person.
+	lifecycleSQL(t, e, `INSERT INTO question (id, kind, project_id, task_id, text, asked_at, state, addressed_to, data)
+		SELECT 'triage-'||n, 'operator_decision', 'specq', 'failed-'||n, 'Failed', $1::timestamptz - CASE WHEN n = 6 THEN interval '1 hour' ELSE interval '25 hours' END,
+			'open', 'bot:pm', '{"taskFailureTriage":{}}'::jsonb FROM generate_series(1,6) n`, at)
 
 	// Per-project thresholds: two waiting tasks are too few, and three tasks at exactly 75% do not count.
 	lifecycleSQL(t, e, `INSERT INTO task (id, project_id, title, state, created_at, state_at, accepted_at)
@@ -77,7 +81,7 @@ func TestOperationsFlowRules(t *testing.T) {
 		t.Fatalf("rules = %v, want %v", got, want)
 	}
 	digest := s.digest()
-	if !strings.Contains(digest, "Flow 24h: agents 8.5h (7d avg 20.0h), closed 10 (7d avg 0.0), median wait share 90%, open 3, failed 6 (5 over 24h), questions over 4h 1") {
+	if !strings.Contains(digest, "Flow 24h: agents 8.5h (7d avg 20.0h), closed 10 (7d avg 0.0), median wait share 90%, open 3, failed untriaged 6 (5 over 24h), questions over 4h 1") {
 		t.Fatalf("digest: %s", digest)
 	}
 	other := "other"

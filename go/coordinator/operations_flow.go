@@ -22,7 +22,7 @@ const (
 	flowSlowdownRatio = 0.5 // of the 7-day daily average
 	// flow-wait-share: a project with at least 3 tasks closed in 24 hours whose median share of time without an
 	// agent run is over 75%. Both thresholds are in RulesFlow (queries/rules.sql).
-	flowFailedStale = 5 // tasks failed for over 24 hours
+	flowFailedStale = 5 // failed tasks whose triage decision has been open for over 24 hours
 )
 
 type flowFinding struct {
@@ -53,7 +53,7 @@ func flowFindings(f db.RulesFlowRow) []flowFinding {
 	}
 	if f.FailedStale >= flowFailedStale {
 		out = append(out, flowFinding{flowFailedRule, fmt.Sprintf(
-			"%d tasks have been failed for over 24h with no retry, cancel or completion (%d failed in total).",
+			"%d failed tasks have waited for triage (acknowledge or retry) for over 24h; %d wait in total.",
 			f.FailedStale, f.Failed), float64(f.FailedStale)})
 	}
 	if f.AskedStale > 0 {
@@ -96,7 +96,7 @@ func (s operationsSignals) flowSummary() string {
 			wait += fmt.Sprintf(" (worst project %.0f%%)", 100*f.WaitWorstShare)
 		}
 	}
-	return fmt.Sprintf("agents %.1fh (7d avg %.1fh), closed %d (7d avg %.1f), median wait share %s, open %d, failed %d (%d over 24h), questions over 4h %d",
+	return fmt.Sprintf("agents %.1fh (7d avg %.1fh), closed %d (7d avg %.1f), median wait share %s, open %d, failed untriaged %d (%d over 24h), questions over 4h %d",
 		f.RunSecsDay/3600, f.RunSecsWeek/3600/7, f.ClosedDay, float64(f.ClosedWeek)/7, wait,
 		f.Active+f.Waiting, f.Failed, f.FailedStale, f.AskedStale)
 }

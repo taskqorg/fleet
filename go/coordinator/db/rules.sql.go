@@ -126,6 +126,12 @@ WITH at AS (SELECT $1::timestamptz AS t), runs AS (
      AND e.ended_at > e.started_at AND e.started_at < d.done_at
   ) r), 0)::float8 AS run
  FROM done d WHERE d.done_at > d.created_at
+), untriaged AS (
+ -- A failed task is history once its failure is acknowledged or retried (docs/contracts/task-lifecycle.md,
+ -- Failed-task triage); it counts here while its triage decision is open.
+ SELECT tasks.id, min(q.asked_at) AS asked_at FROM tasks JOIN question q ON q.task_id = tasks.id
+ WHERE tasks.state = 'failed' AND q.state = 'open' AND q.tombstoned_at IS NULL AND q.data ? 'taskFailureTriage'
+ GROUP BY tasks.id
 ), asked AS (
  SELECT q.asked_at FROM question q
  WHERE q.tombstoned_at IS NULL AND q.state = 'open'
@@ -156,8 +162,8 @@ SELECT
   ) worst), -1)::float8 AS wait_worst_share,
  (SELECT count(*) FROM tasks WHERE tasks.state IN ('queued', 'in_progress') AND tasks.held_by IS NULL)::bigint AS active,
  (SELECT count(*) FROM tasks WHERE tasks.state = 'waiting')::bigint AS waiting,
- (SELECT count(*) FROM tasks WHERE tasks.state = 'failed')::bigint AS failed,
- (SELECT count(*) FROM tasks WHERE tasks.state = 'failed' AND tasks.state_at < at.t - interval '24 hours')::bigint AS failed_stale,
+ (SELECT count(*) FROM untriaged)::bigint AS failed,
+ (SELECT count(*) FROM untriaged WHERE untriaged.asked_at < at.t - interval '24 hours')::bigint AS failed_stale,
  (SELECT count(*) FROM asked)::bigint AS asked,
  (SELECT count(*) FROM asked WHERE asked.asked_at < at.t - interval '4 hours')::bigint AS asked_stale,
  coalesce((SELECT extract(epoch FROM at.t - min(asked.asked_at)) FROM asked), 0)::float8 AS asked_oldest_secs
@@ -188,7 +194,7 @@ type RulesFlowRow struct {
 }
 
 // Flow of work (flow-* rules and the digest's Flow line, docs/designs/fleet-telemetry.md §6): agent run time,
-// closed tasks, the waiting share of the tasks closed in 24 hours (overall and by project), open and failed tasks,
+// closed tasks, the waiting share of the tasks closed in 24 hours (overall and by project), open tasks, failed tasks awaiting triage,
 // questions waiting for a person. A share of -1 is unknown.
 func (q *Queries) RulesFlow(ctx context.Context, arg RulesFlowParams) (RulesFlowRow, error) {
 	row := q.db.QueryRow(ctx, rulesFlow, arg.ObservedAt, arg.ProjectID)
