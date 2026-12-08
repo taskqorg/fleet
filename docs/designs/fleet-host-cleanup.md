@@ -130,6 +130,8 @@ Each pass (run end, start, hourly sweep of sessions and `/tmp`) that removed som
 
 * **Releases.** `fleet-update` keeps `current` and `previous`, with the harness versions they use. See [self-update](fleet-self-update.md).
 * **Session directories.** Release the working area when the session is settled and its work is closed. The teardown command removes the owned worktree and session directory once no other workspace needs that directory. Keep unresolved runs’ local evidence, and remove local output only when verified transfer receipts match its bytes. The hourly inventory retries missed or blocked teardown. Its local sweep also handles legacy directories that hold no worktree and have no live or unresolved journal entry.
+* **Local safeguards.** Both the effective sessions root and legacy root are covered. A worktree or set-aside copy stays until teardown verifies ownership and recovery. The journal protects open commands, launches and personal script staging. A socket protects its directory. Quarantine renames an eligible directory to `.sweep-<session>` before removal so a later command prepares into a fresh directory. Legacy output receipts without byte digests leave local output in place.
+* **Run files.** The executor uses a private Go cache per host and project. It reclaims legacy session Go caches in the hourly sweep. A confirmed run end discards the raw `native.jsonl` and `protocol-out.jsonl` logs and retains the final 1 MB of stderr until release.
 * **Retained records.** Keep results, telemetry and work history, including messages, questions, events and the transcript. Keep native transcripts outside the working area. Diagnostic artifact retention follows [artifact roles](fleet-data-foundation.md#3-artifact-store).
 
 ### 10. Worktree lifecycle for every run kind
@@ -247,7 +249,6 @@ The problem saves this pair when it opens or reopens, independent of span retent
 
 *   **Kill by process group or cgroup only.** `setsid` leaves the group. Cgroups exist on Linux only. The environment marker works on both platforms and survives every fork.
 *   **A separate rule for swap occupancy.** `host-saturation` owns occupancy. The active swap-thrashing rule observes swap movement in both directions.
-*   **Remove a session directory at teardown.** Rejected: a teardown comes only on delivery or archive, and most sessions without a worktree get neither, so their directories would never go, and a second removal path would be needed for them. The sweep covers both, and after teardown removes a worktree the next pass takes the directory.
 *   **A per-worktree check from each host.** Rejected: hundreds of requests an hour; the inventory batch asks once per host per hour.
 *   **Time-based worktree expiry.** Still rejected ([system management](fleet-system-management.md#time-based-worktree-expiry)): settlement and closure establish release eligibility.
 *   **Keep N releases or N days of sessions.** Rejected: a count or a horizon is an invented limit; rollback needs `previous`, and a session directory is needed while it has a worktree or a run.

@@ -800,6 +800,9 @@ type sessionArchived struct {
 
 // sessionArchive: one teardown command on the last execution's host.
 func sessionArchive(q *Request, sid string) (any, error) {
+	if err := acquireTxLock(q, "session:"+sid); err != nil {
+		return nil, err
+	}
 	s, err := sessionByID(q, sid)
 	if err != nil {
 		return nil, err
@@ -813,6 +816,9 @@ func sessionArchive(q *Request, sid string) (any, error) {
 			return nil, fail(409, "Execution active")
 		}
 	}
+	if err := markSessionArchived(q, &s); err != nil {
+		return nil, err
+	}
 	last := lastOnHost(es)
 	// A teardown still on its way is the answer; a finished one (kept, or sent on delivery) does not stop a new one.
 	if old, err := teardownPending(q, sid); err != nil || len(old) > 0 {
@@ -820,9 +826,6 @@ func sessionArchive(q *Request, sid string) (any, error) {
 			return nil, err
 		}
 		return old[0], nil
-	}
-	if err := markSessionArchived(q, &s); err != nil {
-		return nil, err
 	}
 	at := *s.ArchivedAt
 	if last == nil {
