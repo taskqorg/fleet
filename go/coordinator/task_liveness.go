@@ -253,6 +253,11 @@ func deliveryInFlight(stage contract.DeliveryStage) bool {
 	return false
 }
 
+// An idle open PR still fences recovery actions.
+func deliveryProgressing(stage contract.DeliveryStage) bool {
+	return stage != contract.DeliveryStagePrOpen && deliveryInFlight(stage)
+}
+
 func returnBotAcceptance(q *Request, id string, project, holder *string, reason string) (bool, error) {
 	n, err := q.db().TaskReturnBotAcceptance(q.ctx(), db.TaskReturnBotAcceptanceParams{ID: id, Holder: holder})
 	if err != nil || n == 0 {

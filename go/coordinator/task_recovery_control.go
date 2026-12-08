@@ -381,6 +381,11 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 		if deliveryInFlight(stages[t.ID]) {
 			return errRecoveryDeliveryPending
 		}
+		if stage, err := retainedTaskDeliveryStage(q, t.ID, t.ProjectID); err != nil {
+			return err
+		} else if deliveryInFlight(stage) {
+			return errRecoveryDeliveryPending
+		}
 	}
 	blocked, err := waitReason(q, t.ID)
 	if err != nil {
