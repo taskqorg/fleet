@@ -60,6 +60,22 @@ func taskBlockerDataOf(row db.Question) (questionData, error) {
 	return data, err
 }
 
+func queuedTechnicalBlockerObsolete(q *Request, m agentQueued) (bool, error) {
+	row, err := q.db().TaskQuestionForAnswer(q.ctx(), strings.TrimPrefix(m.RequestID, "blocker:"))
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (row.State != db.QuestionStateOpen ||
+		row.TombstonedAt != nil || deref(row.ProjectID) != m.ProjectID) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	botID, err := q.db().SessionBotID(q.ctx(), m.SessionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, nil
+	}
+	return botID == "" || deref(row.AddressedTo) != "bot:"+botID, err
+}
+
 func technicalBlockerMayAnswer(q *Request, row db.Question, data questionData) (bool, error) {
 	if humanFleetOwner(q) {
 		return true, nil

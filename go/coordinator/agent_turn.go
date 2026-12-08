@@ -331,8 +331,9 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	if err != nil {
 		return none, err
 	}
-	// A bot wake comes from coordinator admission. It still goes through the
-	// bot's live authority check below when the conversation queues the turn.
+	// An addressed blocker is a coordinator wake. The bot's own authority is
+	// checked below, including when the wake queues behind an active turn.
+	botBlockerWake := s.BotID != "" && technicalBlockerWake(source, deref(r.RequestId), wake)
 	if source != "wake" && wake == nil {
 		if err := machineTaskConversation(q, s); err != nil {
 			return none, err
@@ -438,16 +439,23 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		sender = "Fleet"
 	}
 	var botForHome *botFull
+	startNow := active == nil && len(waiting) == 0
 	if s.BotID != "" {
-		b, err := prepareBotSessionForTurn(q, &s)
+		var blockerProject string
+		if botBlockerWake {
+			blockerProject = s.ProjectID
+		}
+		b, err := prepareBotSessionForTurn(q, &s, startNow, blockerProject)
 		if err != nil {
 			return none, err
 		}
 		botForHome = &b
 	}
-	if active == nil && len(waiting) == 0 {
-		if err := refreshProfile(q, &s); err != nil {
-			return none, err
+	if startNow {
+		if s.PendingTransition == nil {
+			if err := refreshProfile(q, &s); err != nil {
+				return none, err
+			}
 		}
 		payload := attachmentPayload(attachments, ids)
 		var extra any
@@ -589,6 +597,9 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		if err == nil && !skip {
 			skip, err = queuedBotFailureWake(q, m)
 		}
+		if err == nil && !skip && technicalBlockerWake(m.Source, m.RequestID, m.BotWake) {
+			skip, err = queuedTechnicalBlockerObsolete(q, m)
+		}
 		if err != nil {
 			return err
 		} else if skip {
@@ -606,6 +617,23 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			}
 		}
 		if earlier {
+			// An incompatible transition can hold older work in the queue. Settle
+			// an ineligible blocker without consuming the earlier message.
+			if technicalBlockerWake(m.Source, m.RequestID, m.BotWake) {
+				s, err := sessionLocked(q, sid)
+				if err != nil {
+					return err
+				}
+				if s.PendingTransition != nil && s.BotID != "" {
+					_, err := prepareBotSessionForTurn(q, &s, false, m.ProjectID)
+					if errors.Is(err, errBotPendingTransition) {
+						m.State, queued[i].State, m.Error = "failed", "failed", err.Error()
+						if err := queuedMessagePut(q, &m); err != nil {
+							return err
+						}
+					}
+				}
+			}
 			continue
 		}
 		if a, err := agentActive(q, sid); err != nil {
@@ -669,9 +697,17 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			if err != nil {
 				return agentExecution{}, err
 			}
+			var blockerProject string
+			if technicalBlockerWake(m.Source, m.RequestID, m.BotWake) {
+				isBotHome = true
+				if s.BotID == "" || m.ProjectID == "" {
+					return agentExecution{}, fail(409, blockerPMUnavailable)
+				}
+				blockerProject = m.ProjectID
+			}
 			if s.BotID != "" {
 				isBotHome = true
-				b, err := prepareBotSessionForTurn(q, &s)
+				b, err := prepareBotSessionForTurn(q, &s, true, blockerProject)
 				if err != nil {
 					return agentExecution{}, err
 				}
@@ -710,6 +746,16 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		}()
 		es.End(err)
 		if err != nil {
+			if errors.Is(err, errBotPendingTransition) && !technicalBlockerWake(m.Source, m.RequestID, m.BotWake) {
+				// Keep ordinary work in order until the director reconciles the transition.
+				if m.Error != err.Error() {
+					m.Error = err.Error()
+					if err := queuedMessagePut(q, &m); err != nil {
+						return err
+					}
+				}
+				continue
+			}
 			if pgCode(err) != "" {
 				return err
 			}

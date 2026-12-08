@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,7 +24,14 @@ func TestTechnicalBlockerProjectPMEligibility(t *testing.T) {
 	addBot(pm, project, testOwnerEmail, `{}`)
 	addBot(duty, project, testOwnerEmail, `{"problems":{"system":true,"projects":["hello-world"]}}`)
 	addBot(alternate, project, testOwnerEmail, `{}`)
-	addBot(revoked, project, "invented-revoked@trial.test", `{}`)
+	const revokedDirector = "invented-revoked@trial.test"
+	addBot(revoked, project, revokedDirector, `{}`)
+	lifecycleSQL(t, e, `INSERT INTO person (email,name,roles,owner) VALUES ($1,'Invented former member','{operator}',false)`, revokedDirector)
+	people := map[string]*Person{revokedDirector: {Email: revokedDirector, Grants: []personGrant{{Kind: "project", ID: project}}}}
+	for _, p := range e.app.peopleSnapshot().list() {
+		people[p.Email] = p
+	}
+	e.app.publishPeople(people)
 	addBot("invented-other-project-pm", "fleet", testOwnerEmail, `{}`)
 	lifecycleSQL(t, e, `INSERT INTO youtrack_binding (id, project_id, bot_id, instance, remote_project_id, remote_project_key,
 		issue_ids, bot_user_id, reviewer_user_id, reviewer_person, token_sha256, started_ms, cursor_ms)
@@ -268,6 +276,314 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 				t.Fatalf("answer wake = (%q, %d ordinary continuations), %v", disposition, count, err)
 			}
 		})
+	}
+}
+
+// Publishing recovery preserves the original exact-head Problem and proceeds through the assigned duty queue.
+func TestDeliveryTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project, pm = "hello-world", "invented-project-pm"
+	const machine = "fleet-machine-delivery-blocker-fixture"
+	lifecycleSQL(t, e, `INSERT INTO person (email,name,roles,owner) VALUES ($1,$1,'{operator}',false)`, machine)
+	lifecycleSQL(t, e, `INSERT INTO service_grant (name,project_id,request_id,asked_by,role,project_ids,
+		approved_at,adopted_at,expires_at,provider_check,binding_check,client_id)
+		VALUES ($1,$2,'invented-delivery-blocker-grant',$3,'operator',ARRAY[$2],now(),now(),now()+interval '1 hour',
+		'','','invented-delivery-blocker.access')`, machine, project, testOwnerEmail)
+	if err := e.app.loadMachinePeople(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	machinePerson, err := e.app.resolveAccess(e.ctx, machine)
+	if err != nil || machinePerson.MachineProjects == nil {
+		t.Fatalf("managed machine grant = %v", err)
+	}
+	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ($1, $2, $3, 1)`, pm, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you)
+		VALUES ($1, 1, 'PM', 'Routing', 'pm', '', '', '', 'UTC', false)`, pm)
+	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ('invented-other-pm', $1, $2, 1)`, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you)
+		VALUES ('invented-other-pm', 1, 'Other PM', 'Routing', 'pm', '', '', '', 'UTC', false)`)
+	const duty, head = "invented-other-pm", "0123456789abcdef0123456789abcdef01234567"
+	lifecycleSQL(t, e, `UPDATE bot_revision SET duty='{"problems":{"projects":["hello-world"]}}' WHERE bot_id=$1`, duty)
+	pmSession, pmRun := newID(), newID()
+	lifecycleSQL(t, e, `INSERT INTO session (id, project_id, directed_by, bot_id) VALUES ($1, $2, $3, $4)`, pmSession, project, testOwnerEmail, pm)
+	lifecycleSQL(t, e, `INSERT INTO execution (id, project_id, kind, state, session_id, bot_id) VALUES ($1, $2, 'agent_run', 'running', $3, $4)`,
+		pmRun, project, pmSession, pm)
+
+	for _, name := range []string{
+		"delivery tie with active turn", "delivery tie with queued work only",
+		"delivery tie with compatible transition first", "delivery tie with later profile change", "delivery tie with later project change",
+		"delivery tie with withdrawn question", "delivery tie with reassigned question",
+	} {
+		t.Run(name, func(t *testing.T) {
+			hasEarlierWork := name != "delivery tie with compatible transition first"
+			taskID, sid, run := newID(), newID(), newID()
+			lifecycleSQL(t, e, `INSERT INTO task (id,project_id,title,state,directed_by)
+				VALUES ($1,$2,'Blocker fixture','in_progress',$3)`, taskID, project, machinePerson.Email)
+			lifecycleSQL(t, e, `INSERT INTO session (id,project_id,task_id,directed_by)
+				VALUES ($1,$2,$3,$4)`, sid, project, taskID, machinePerson.Email)
+			lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at)
+				VALUES ($1,'agent_run','running','confirmed',$2,$3,$4,$5,now())`, run, taskID, sid, project, machinePerson.Email)
+			var problemID, botSession, oldTurn string
+			answerRun := pmRun
+			{
+				for _, bot := range []string{pm, duty} {
+					lifecycleSQL(t, e, `INSERT INTO bot_task (bot_id,task_id,project_id,link_kind) VALUES ($1,$2,$3,'managed')`, bot, taskID, project)
+				}
+				if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+					p, err := raiseDeliveryBlocker(q, project, "", deliveryBlocker{
+						Task: taskID, Session: sid, Execution: run, Head: head, Branch: "fleet/" + sid,
+						Operation: "status", Reason: "provider_unavailable",
+					})
+					problemID = p.ID
+					if err == nil && deref(p.OwnerBotID) != duty {
+						t.Fatalf("delivery Problem owner = %q, want %q", deref(p.OwnerBotID), duty)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				mismatchedRun := newID()
+				if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+					_, err := configureTaskBlocker(q, "technical", &questionAsk{
+						TaskID: taskID, ProjectID: project, SessionID: &sid, ExecutionID: &mismatchedRun,
+					})
+					return err
+				}); err == nil || !strings.Contains(err.Error(), blockerPMUnavailable) {
+					t.Fatalf("tie with a Problem from another execution = %v, want routing refusal", err)
+				}
+				botSession = newID()
+				lifecycleSQL(t, e, `INSERT INTO session (id,project_id,directed_by,bot_id,subject,payload)
+					VALUES ($1,$2,$3,$4,$5,jsonb_build_object('agentConfig',jsonb_build_object('id','coding-worker'),
+						'pendingTransition',jsonb_build_object('sessionId',$1::text,'profileId','pm','account','invented-pending')))`,
+					botSession, project, testOwnerEmail, duty, "task:"+taskID)
+				if name == "delivery tie with active turn" {
+					oldTurn = newID()
+					lifecycleSQL(t, e, `INSERT INTO execution (id,project_id,kind,state,session_id,bot_id)
+						VALUES ($1,$2,'agent_run','running',$3,$4)`, oldTurn, project, botSession, duty)
+				}
+				if hasEarlierWork {
+					lifecycleSQL(t, e, `INSERT INTO queued_message (id,project_id,session_id,request_id,text,state)
+						VALUES ($1,$2,$3,'older-work','Invented earlier work','queued')`, newID(), project, botSession)
+				} else {
+					lifecycleSQL(t, e, `UPDATE definition SET retired_at=now() WHERE kind='agent' AND id='coding-worker'`)
+					t.Cleanup(func() {
+						lifecycleSQL(t, e, `UPDATE definition SET retired_at=NULL WHERE kind='agent' AND id='coding-worker'`)
+					})
+				}
+			}
+			var reply contract.QuestionAskReply
+			req := scopedRequest(e.ctx, e.app, machinePerson)
+			if err := e.appStore.Write(e.ctx, req, nil, func(q *Request) error {
+				q.agent, q.agentRunProject = "execution:"+run, project
+				args := jsonBytes(doc{
+					"projectId": project, "taskId": taskID, "requestId": "invented-blocker-" + name,
+					"blocker": "technical", "text": "Which prerequisite should this invented task use?",
+				})
+				out, err := e.app.runOp(q, "question_ask", args, nil)
+				if err != nil {
+					return err
+				}
+				reply = out.(contract.QuestionAskReply)
+				replay, err := e.app.runOp(q, "question_ask", args, nil)
+				if err == nil && replay.(contract.QuestionAskReply).Id != reply.Id {
+					t.Error("replaying the blocker request created another question")
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			holder := "bot:" + duty
+			var storedHolder, storedTask string
+			var storedHumanOnly bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT addressed_to, task_id, (data->>'humanOnly')::boolean
+				FROM question WHERE id=$1`, reply.Id).Scan(&storedHolder, &storedTask, &storedHumanOnly); err != nil ||
+				storedHolder != holder || deref(reply.AddressedTo) != holder || storedTask != taskID || storedHumanOnly {
+				t.Fatalf("stored route = (%q, %q, %t), reply = %q, error = %v", storedHolder, storedTask, storedHumanOnly, deref(reply.AddressedTo), err)
+			}
+			var pmWakes int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM (
+				SELECT session_id FROM message WHERE request_id=$1
+				UNION ALL SELECT session_id FROM queued_message WHERE request_id=$1 AND state='queued'
+				) wake JOIN session s ON s.id=wake.session_id WHERE s.subject=$2`, "blocker:"+reply.Id, "task:"+taskID).Scan(&pmWakes); err != nil ||
+				pmWakes != 1 {
+				t.Fatalf("direct duty wakes = %d, %v", pmWakes, err)
+			}
+			if problemID != "" {
+				var owner, retainedHead, retainedRun string
+				var occurrences int
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT owner_bot_id,data#>>'{delivery,headSha}',data#>>'{delivery,executionId}',count
+					FROM problem WHERE id=$1 AND state='open'`, problemID).Scan(&owner, &retainedHead, &retainedRun, &occurrences); err != nil ||
+					owner != duty || retainedHead != head || retainedRun != run || occurrences != 1 {
+					t.Fatalf("original Problem = (%q, %q, %q, %d), %v", owner, retainedHead, retainedRun, occurrences, err)
+				}
+				if hasEarlierWork {
+					var pending string
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT payload#>>'{pendingTransition,account}' FROM session WHERE id=$1`,
+						botSession).Scan(&pending); err != nil || pending != "invented-pending" {
+						t.Fatalf("pending transition after blocker admission = %q, %v", pending, err)
+					}
+				}
+				if oldTurn != "" {
+					var state string
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text FROM execution WHERE id=$1`, oldTurn).Scan(&state); err != nil || state != "running" {
+						t.Fatalf("existing turn after blocker admission = %q, %v", state, err)
+					}
+				}
+				promote := func(finished string) {
+					t.Helper()
+					if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+						if finished != "" {
+							x, err := getExecution(q, finished)
+							if err != nil {
+								return err
+							}
+							x.State, x.FinishedAt = "succeeded", jsonBytes(nowMs())
+							if err := executionPut(q, &x); err != nil {
+								return err
+							}
+						}
+						return agentPromoteOnly(q, botSession)
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				started := func(requestID string) string {
+					t.Helper()
+					var executionID, account, profile, runProject string
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT m.execution_id,s.payload->>'account',e.profile_id,e.project_id
+						FROM message m JOIN session s ON s.id=m.session_id JOIN execution e ON e.id=m.execution_id
+						WHERE m.session_id=$1 AND m.request_id=$2`,
+						botSession, requestID).Scan(&executionID, &account, &profile, &runProject); err != nil ||
+						account != "invented-pending" || profile != "pm" || runProject != project {
+						t.Fatalf("%s = %q with account %q, profile %q and project %q, %v", requestID, executionID, account, profile, runProject, err)
+					}
+					return executionID
+				}
+				if hasEarlierWork {
+					if name == "delivery tie with later profile change" || name == "delivery tie with later project change" {
+						transition := doc{"sessionId": botSession, "profileId": "coding-worker"}
+						if name == "delivery tie with later project change" {
+							transition["profileId"], transition["projectId"] = "pm", "fleet"
+						}
+						lifecycleSQL(t, e, `UPDATE session SET payload=jsonb_set(payload,'{pendingTransition}',
+							$2::jsonb) WHERE id=$1`, botSession, jsonBytes(transition))
+						promote(oldTurn)
+						promote("")
+						var kept, open, earlierQueued bool
+						if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (
+							SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
+							WHERE m.request_id=$1 AND m.state='failed' AND m.execution_id IS NULL
+							AND s.payload->'pendingTransition'=$3::jsonb
+							), EXISTS (SELECT 1 FROM question WHERE id=$2 AND state='open'),
+							EXISTS (SELECT 1 FROM queued_message WHERE session_id=$4 AND request_id='older-work'
+							  AND state='queued' AND execution_id IS NULL)`,
+							"blocker:"+reply.Id, reply.Id, jsonBytes(transition), botSession).Scan(&kept, &open, &earlierQueued); err != nil ||
+							!kept || !open || !earlierQueued {
+							t.Fatalf("transition preserved = %t, blocker open = %t, older work queued = %t, %v", kept, open, earlierQueued, err)
+						}
+						return
+					}
+					promote(oldTurn)
+					olderWork := started("older-work")
+					if name == "delivery tie with withdrawn question" || name == "delivery tie with reassigned question" {
+						if name == "delivery tie with withdrawn question" {
+							e.opInto(t, "questions_withdraw", doc{"ids": []string{reply.Id}, "reason": "Invented withdrawal"}, e.ownerHeaders(), &contract.QuestionsWithdrawReply{})
+						} else {
+							lifecycleSQL(t, e, `UPDATE question SET addressed_to=$2 WHERE id=$1`, reply.Id, testOwnerEmail)
+						}
+						promote(olderWork)
+						var cancelled bool
+						if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (
+							SELECT 1 FROM queued_message WHERE request_id=$1 AND state='cancelled' AND execution_id IS NULL
+							)`, "blocker:"+reply.Id).Scan(&cancelled); err != nil || !cancelled {
+							t.Fatalf("stale blocker wake cancelled = %t, %v", cancelled, err)
+						}
+						return
+					}
+					promote(olderWork)
+				}
+				answerRun = started("blocker:" + reply.Id)
+				promote("")
+				if replay := started("blocker:" + reply.Id); replay != answerRun {
+					t.Fatalf("repeated promotion started blocker as %q, want %q", replay, answerRun)
+				}
+			}
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				_, err := q.db().OpenQuestionTask(q.ctx(), db.OpenQuestionTaskParams{ID: reply.Id, BotTarget: true})
+				if err == nil {
+					t.Error("project-wide bot trigger would send another wake for the blocker")
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				ex, err := getExecution(q, run)
+				if err != nil {
+					return err
+				}
+				ex.State, ex.FinishedAt = "succeeded", jsonBytes(nowMs())
+				return executionPut(q, &ex)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
+			var state string
+			var turns, runs int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state::text, coalesce(r.turns,0),
+				(SELECT count(*) FROM execution WHERE task_id=t.id) FROM task t LEFT JOIN task_recovery r ON r.task_id=t.id
+				WHERE t.id=$1`, taskID).Scan(&state, &turns, &runs); err != nil || state != "waiting" || turns != 0 || runs != 1 {
+				t.Fatalf("open blocker = (%s, %d recovery turns, %d executions), %v", state, turns, runs, err)
+			}
+
+			args := doc{"questionId": reply.Id, "answer": "Use the existing prerequisite"}
+			answerAsPM := func() error {
+				return e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+					q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:"+answerRun
+					_, err := e.app.runOp(q, "questions_answer", jsonBytes(args), nil)
+					return err
+				})
+			}
+			for range 2 {
+				if err := answerAsPM(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rid := "reply:" + reply.Id
+			runLifecycleWake(t, e, rid, time.Now().Add(time.Second))
+			var count int
+			var disposition string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT disposition,
+				(SELECT count(*) FROM message WHERE request_id=$1 AND session_id=$2)
+				FROM task_wake WHERE id=$1`, rid, sid).Scan(&disposition, &count); err != nil ||
+				disposition != "ordinary message admitted" || count != 1 {
+				t.Fatalf("answer wake = (%q, %d ordinary continuations), %v", disposition, count, err)
+			}
+		})
+	}
+	lifecycleSQL(t, e, `UPDATE definition SET retired_at=now() WHERE kind='agent' AND id='pm'`)
+	for _, existing := range []bool{false, true} {
+		taskID, sid, run := newID(), newID(), newID()
+		lifecycleSQL(t, e, `INSERT INTO task (id,project_id,title,state) VALUES ($1,$2,'Unavailable PM fixture','in_progress')`, taskID, project)
+		lifecycleSQL(t, e, `INSERT INTO session (id,project_id,task_id,directed_by) VALUES ($1,$2,$3,$4)`, sid, project, taskID, machine)
+		lifecycleSQL(t, e, `INSERT INTO execution (id,session_id,task_id,project_id,directed_by,kind,state,observation)
+			VALUES ($1,$2,$3,$4,$5,'agent_run','running','confirmed')`, run, sid, taskID, project, machine)
+		if existing {
+			lifecycleSQL(t, e, `UPDATE session SET subject=$2 WHERE id=$1`, pmSession, "task:"+taskID)
+		}
+		req := scopedRequest(e.ctx, e.app, machinePerson)
+		err := e.appStore.Write(e.ctx, req, nil, func(q *Request) error {
+			q.agent, q.agentRunProject = "execution:"+run, project
+			_, err := e.app.runOp(q, "question_ask", jsonBytes(doc{
+				"projectId": project, "taskId": taskID, "requestId": "invented-missing-pm-" + run,
+				"blocker": "technical", "text": "Which prerequisite should this invented task use?",
+			}), nil)
+			return err
+		})
+		var refusal *HTTPError
+		if !asHTTP(err, &refusal) || refusal.Code != 409 || refusal.Msg != blockerPMUnavailable {
+			t.Fatalf("unavailable PM with existing conversation %t = %v, want routing refusal", existing, err)
+		}
 	}
 }
 
