@@ -305,6 +305,14 @@ func subjectTitle(q *Request, subject string) (string, error) {
 // syncBotSessionCompatibility continues the native session when project, workspace, host, profile and account are
 // compatible, and otherwise creates a retained handoff scoped to the bot's execution project.
 func syncBotSessionCompatibility(q *Request, s *agentSession, b *botFull) error {
+	if s.PendingTransition != nil {
+		// Keep the pending account choice within the bot's saved project and profile.
+		next := *s.PendingTransition
+		next.ProfileID = b.Settings.ProfileId
+		next.ProjectID = jsonBytes(b.ProjectId)
+		s.PendingTransition = &next
+		return nil
+	}
 	curProf, hasProf := s.profile()
 	if !hasProf || curProf.ID != b.Settings.ProfileId || s.ProjectID != b.ProjectId {
 		priorPerson := q.person
@@ -332,21 +340,63 @@ func syncBotSessionCompatibility(q *Request, s *agentSession, b *botFull) error 
 	return refreshProfile(q, s)
 }
 
-// prepareBotSessionForTurn rechecks bot authority and aligns the bot's conversation before queuing or launching a turn.
-func prepareBotSessionForTurn(q *Request, s *agentSession) (botFull, error) {
+// prepareBotSessionForTurn rechecks bot authority. An existing transition is applied by agentEnqueue.
+func prepareBotSessionForTurn(q *Request, s *agentSession, starting bool, blockerProject string) (botFull, error) {
 	b, err := unscoped(q, func() (botFull, error) {
 		return readBotFull(q, s.BotID)
 	})
 	if err != nil {
 		return botFull{}, err
 	}
+	if blockerProject != "" {
+		if err := checkTechnicalBlockerSession(q, s, &b, blockerProject); err != nil {
+			return b, err
+		}
+	}
 	if err := botAuthorityCheck(q, &b); err != nil {
 		return b, err
 	}
-	if err := syncBotSessionCompatibility(q, s, &b); err != nil {
-		return b, err
+	if !starting {
+		return b, nil
 	}
-	return b, nil
+	return b, syncBotSessionCompatibility(q, s, &b)
+}
+
+func checkTechnicalBlockerBot(q *Request, b *botFull, project string) error {
+	profileID := firstString(presetSettingsOf(projectSettingsOf(q, project)).Roles["pm"], "pm")
+	if b.ProjectId != project || b.Paused || b.Settings.ProfileId != profileID {
+		return fail(409, blockerPMUnavailable)
+	}
+	profile, err := readTrustedProfile(q, profileID)
+	if err != nil {
+		var denied *HTTPError
+		if asHTTP(err, &denied) && denied.Code == 400 {
+			return fail(409, blockerPMUnavailable)
+		}
+		return err
+	}
+	if !agentView[dispatchAgentProfile](profile).FleetOperations {
+		return fail(409, blockerPMUnavailable)
+	}
+	return nil
+}
+
+func checkTechnicalBlockerSession(q *Request, s *agentSession, b *botFull, project string) error {
+	if s.ProjectID != project {
+		return fail(409, blockerPMUnavailable)
+	}
+	if err := checkTechnicalBlockerBot(q, b, project); err != nil {
+		return err
+	}
+	if pending := s.PendingTransition; pending != nil {
+		current, _ := s.profile()
+		projectTarget, _ := jsonText(pending.ProjectID)
+		if firstString(pending.ProfileID, current.ID) != b.Settings.ProfileId ||
+			(len(pending.ProjectID) > 0 && projectTarget != project) {
+			return fail(409, "The PM conversation has a pending profile or project change. Resolve its routing prerequisite before asking again.")
+		}
+	}
+	return nil
 }
 
 func effectiveBotWorkingDir(explicitDir string, projectRaw json.RawMessage, host string) string {
@@ -617,6 +667,10 @@ type botWakeProvenance struct {
 	PMChange *pmChangeWake `json:"pmChange,omitempty"`
 }
 
+func technicalBlockerWake(source, requestID string, wake *botWakeProvenance) bool {
+	return source == "trigger" && wake != nil && wake.Cause == "needs_you" && strings.HasPrefix(requestID, "blocker:")
+}
+
 type botWakeReq struct {
 	Cause          string
 	DedupKey       string
@@ -719,9 +773,20 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 			text += "\n\n" + digest
 		}
 	}
-	if activeExec != nil {
-		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake)
-		return nil, s.ID, err == nil, err
+	blockerWake := technicalBlockerWake(req.Source, rid, wake)
+	if activeExec != nil || blockerWake {
+		submitted, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake)
+		if err != nil || !blockerWake {
+			return nil, s.ID, err == nil, err
+		}
+		if q.app != nil {
+			afterCommit(q, func() { q.app.wakeDispatch() })
+		}
+		if submitted.execution == nil {
+			return nil, s.ID, true, nil
+		}
+		rec, err := readBotRun(q, submitted.execution.ID)
+		return &rec, s.ID, true, err
 	}
 	if err := botAuthorityCheck(q, b); err != nil {
 		return nil, "", false, err

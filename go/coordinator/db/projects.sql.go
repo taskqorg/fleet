@@ -12,6 +12,14 @@ import (
 const projectBlockerPMs = `-- name: ProjectBlockerPMs :many
 WITH candidates AS (
   SELECT b.id, b.director, r.duty ? 'problems' AS problems_duty, CASE WHEN EXISTS (
+    SELECT 1 FROM problem p
+    WHERE p.project_id=b.project_id AND p.owner_bot_id=b.id
+     AND p.source='publishing-blocker' AND p.state='open' AND p.tombstoned_at IS NULL
+     AND p.data#>>'{delivery,taskId}'=$1::text
+     AND p.data#>>'{delivery,sessionId}'=$2::text
+     AND p.data#>>'{delivery,executionId}'=$3::text
+     AND nullif(p.data#>>'{delivery,headSha}', '') IS NOT NULL
+  ) THEN 3 WHEN EXISTS (
     SELECT 1 FROM bot_task bt WHERE bt.task_id=$1::text AND bt.bot_id=b.id AND bt.project_id=b.project_id
      AND bt.link_kind IN ('created','managed') AND bt.tombstoned_at IS NULL
   ) THEN 2 WHEN EXISTS (
@@ -20,7 +28,7 @@ WITH candidates AS (
      AND yb.bot_id=b.id AND yb.project_id=b.project_id AND yb.tombstoned_at IS NULL AND NOT yb.disconnected
   ) THEN 1 ELSE 0 END::integer AS affinity
   FROM bot b JOIN bot_revision r ON r.bot_id=b.id AND r.revision=b.revision
-  WHERE b.project_id=$2::text AND r.profile_id=$3::text AND b.tombstoned_at IS NULL AND NOT b.paused
+  WHERE b.project_id=$4::text AND r.profile_id=$5::text AND b.tombstoned_at IS NULL AND NOT b.paused
 )
 SELECT id, director, affinity FROM candidates
 WHERE affinity > 0 OR NOT problems_duty
@@ -28,9 +36,11 @@ ORDER BY affinity DESC
 `
 
 type ProjectBlockerPMsParams struct {
-	TaskID    string
-	ProjectID string
-	ProfileID string
+	TaskID      string
+	SessionID   string
+	ExecutionID string
+	ProjectID   string
+	ProfileID   string
 }
 
 type ProjectBlockerPMsRow struct {
@@ -39,9 +49,15 @@ type ProjectBlockerPMsRow struct {
 	Affinity int32
 }
 
-// Task-specific authority can qualify a Problems duty bot. Sharing the PM profile alone cannot.
+// A recorded publishing Problem or task ownership can qualify a duty bot.
 func (q *Queries) ProjectBlockerPMs(ctx context.Context, arg ProjectBlockerPMsParams) ([]ProjectBlockerPMsRow, error) {
-	rows, err := q.db.Query(ctx, projectBlockerPMs, arg.TaskID, arg.ProjectID, arg.ProfileID)
+	rows, err := q.db.Query(ctx, projectBlockerPMs,
+		arg.TaskID,
+		arg.SessionID,
+		arg.ExecutionID,
+		arg.ProjectID,
+		arg.ProfileID,
+	)
 	if err != nil {
 		return nil, err
 	}

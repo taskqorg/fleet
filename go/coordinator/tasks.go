@@ -697,10 +697,11 @@ func questionOptions(options []string) ([]byte, error) {
 
 const blockerPMUnavailable = "No unambiguous project PM bot. Ask the Fleet owner to resolve the routing prerequisite."
 
-func technicalBlockerPM(q *Request, taskID, projectID string) (string, error) {
-	profile := firstString(presetSettingsOf(projectSettingsOf(q, projectID)).Roles["pm"], "pm")
+func technicalBlockerPM(q *Request, ask *questionAsk) (string, error) {
+	profile := firstString(presetSettingsOf(projectSettingsOf(q, ask.ProjectID)).Roles["pm"], "pm")
 	bots, err := q.db().ProjectBlockerPMs(q.ctx(), db.ProjectBlockerPMsParams{
-		TaskID: taskID, ProjectID: projectID, ProfileID: profile,
+		TaskID: ask.TaskID, SessionID: deref(ask.SessionID), ExecutionID: deref(ask.ExecutionID),
+		ProjectID: ask.ProjectID, ProfileID: profile,
 	})
 	if err != nil {
 		return "", err
@@ -710,8 +711,8 @@ func technicalBlockerPM(q *Request, taskID, projectID string) (string, error) {
 		if selected.ID != "" && bot.Affinity < selected.Affinity {
 			break
 		}
-		err := verifyPersonProjectAccess(q, bot.Director, projectID, "Bot director is no longer a person of this Fleet",
-			"Bot director no longer has access to project "+projectID)
+		err := verifyPersonProjectAccess(q, bot.Director, ask.ProjectID, "Bot director is no longer a person of this Fleet",
+			"Bot director no longer has access to project "+ask.ProjectID)
 		if err != nil {
 			var httpErr *HTTPError
 			if asHTTP(err, &httpErr) && httpErr.Code == 403 {
@@ -746,7 +747,7 @@ func configureTaskBlocker(q *Request, blocker string, ask *questionAsk) (string,
 	var holder string
 	switch data.Blocker {
 	case "technical":
-		botID, err := technicalBlockerPM(q, task.ID, ask.ProjectID)
+		botID, err := technicalBlockerPM(q, ask)
 		if err != nil {
 			return "", err
 		}
@@ -776,21 +777,8 @@ func wakeTaskBlockerPM(q *Request, botID string, row db.Question) error {
 	if err != nil {
 		return err
 	}
-	project := deref(row.ProjectID)
-	profileID := firstString(presetSettingsOf(projectSettingsOf(q, project)).Roles["pm"], "pm")
-	if bot.ProjectId != project || bot.Settings.ProfileId != profileID {
-		return fail(409, blockerPMUnavailable)
-	}
-	profile, err := readTrustedProfile(q, profileID)
-	if err != nil {
-		var denied *HTTPError
-		if asHTTP(err, &denied) && denied.Code == 400 {
-			return fail(409, blockerPMUnavailable)
-		}
+	if err := checkTechnicalBlockerBot(q, &bot, deref(row.ProjectID)); err != nil {
 		return err
-	}
-	if !agentView[dispatchAgentProfile](profile).FleetOperations {
-		return fail(409, blockerPMUnavailable)
 	}
 	_, _, sent, err := admitBotWake(q, &bot, botWakeReq{
 		Cause: "needs_you", DedupKey: "blocker:" + row.ID, Thread: "task:" + deref(row.TaskID),

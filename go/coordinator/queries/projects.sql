@@ -9,9 +9,17 @@ SELECT project_id, code FROM project_code WHERE current;
 SELECT * FROM question WHERE kind='operator_decision' AND project_id=sqlc.arg(project_id)::text AND request_id=sqlc.arg(request_id)::text;
 
 -- name: ProjectBlockerPMs :many
--- Task-specific authority can qualify a Problems duty bot. Sharing the PM profile alone cannot.
+-- A recorded publishing Problem or task ownership can qualify a duty bot.
 WITH candidates AS (
   SELECT b.id, b.director, r.duty ? 'problems' AS problems_duty, CASE WHEN EXISTS (
+    SELECT 1 FROM problem p
+    WHERE p.project_id=b.project_id AND p.owner_bot_id=b.id
+     AND p.source='publishing-blocker' AND p.state='open' AND p.tombstoned_at IS NULL
+     AND p.data#>>'{delivery,taskId}'=sqlc.arg(task_id)::text
+     AND p.data#>>'{delivery,sessionId}'=sqlc.arg(session_id)::text
+     AND p.data#>>'{delivery,executionId}'=sqlc.arg(execution_id)::text
+     AND nullif(p.data#>>'{delivery,headSha}', '') IS NOT NULL
+  ) THEN 3 WHEN EXISTS (
     SELECT 1 FROM bot_task bt WHERE bt.task_id=sqlc.arg(task_id)::text AND bt.bot_id=b.id AND bt.project_id=b.project_id
      AND bt.link_kind IN ('created','managed') AND bt.tombstoned_at IS NULL
   ) THEN 2 WHEN EXISTS (
