@@ -187,7 +187,8 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 					// The retained row can be written after the open list was read.
 					retainedOpenSince = r.ci.OpenListReadAt
 				}
-				if useCurrentObservations && r.problem != "" && stage == "" {
+				// In recovery, order positive observations by the last successful read.
+				if useCurrentObservations && recovery == nil && r.problem != "" {
 					observedAt = r.checkedAt
 				}
 				byKey[repoKey+"#"+strconv.FormatInt(it.Number, 10)] = pr{

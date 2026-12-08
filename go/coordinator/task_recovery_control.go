@@ -441,9 +441,6 @@ func pendingRecoveryDeliveryStage(q *Request, t db.Task) (contract.DeliveryStage
 		if err != nil {
 			return "", err
 		}
-		if stage := contract.DeliveryStage(pr.Stage); deliveryInFlight(stage) {
-			return stage, nil
-		}
 	}
 	return taskRecoveryDeliveryStage(q, t, proof, pr)
 }

@@ -2249,6 +2249,7 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 		name                                             string
 		legacyCard, inferred, report, ci, active, openPR bool
 		closedMR                                         bool
+		removedRetainedRepo                              bool
 		wantStall                                        bool
 		wantOffers                                       int
 	}{
@@ -2259,6 +2260,7 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 		{name: "active CI keeps custody", ci: true},
 		{name: "active execution keeps custody", active: true},
 		{name: "idle open PR after older retained failed PR", openPR: true, wantStall: true},
+		{name: "idle open PR with retained active CI from removed repo", openPR: true, removedRetainedRepo: true, wantStall: true},
 		{name: "complete open list releases expired retained MR", closedMR: true, wantStall: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2323,6 +2325,10 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 					pr := installedRecoveryTestPR(sid, now.Add(-time.Hour))
 					pr.Number, pr.URL = 41, "https://github.com/taskqorg/fleet/pull/41"
 					pr.Delivered, pr.Stage = false, string(contract.DeliveryStagePrFailed)
+					if tc.removedRetainedRepo {
+						pr.Repo, pr.URL = "invented/removed-repo", "https://github.com/invented/removed-repo/pull/41"
+						pr.Stage = string(contract.DeliveryStagePrCi)
+					}
 					return retainTaskDelivery(q, task, pr)
 				}
 				if tc.closedMR {
@@ -2448,6 +2454,7 @@ func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
 		{name: "managed open on renamed branch", published: "OPEN", wantPending: true},
 		{name: "failed poll for another project preserves managed open evidence", published: "OPEN", pollFailure: "foreign", wantPending: true},
 		{name: "failed poll for same project preserves managed open evidence", published: "OPEN", pollFailure: "scoped", wantPending: true},
+		{name: "failed poll does not supersede a managed open read after earlier failed checks", published: "OPEN", snapshot: contract.DeliveryStagePrFailed, pollFailure: "scoped", wantPending: true},
 		{name: "failed poll preserves last open snapshot", snapshot: contract.DeliveryStagePrOpen, pollFailure: "scoped", wantPending: true},
 		{name: "failed poll preserves open PR previously in CI", snapshot: contract.DeliveryStagePrCi, pollFailure: "scoped", wantPending: true},
 		{name: "managed closure replaces older open evidence", published: "CLOSED", snapshot: contract.DeliveryStagePrOpen, proof: contract.DeliveryStagePrOpen},
@@ -2494,6 +2501,7 @@ func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
 				}
 				if tc.pollFailure != "" {
 					observed.problem, observed.checkedAt = "invented forge error", now.Add(time.Hour)
+					observed.ci.ReadAt = openReadAt
 				}
 				if tc.pollFailure == "foreign" {
 					observed.projects = []string{"invented-other-project"}

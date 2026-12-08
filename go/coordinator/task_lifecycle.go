@@ -558,9 +558,12 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			return settleExpiredRecovery(q, now, lease, t, latest, pendingReply)
 		}
 		retainedStage := contract.DeliveryStage(pr.Stage)
+		retainedActiveOutsideScope := !lease.IsZero() && deliveryInFlight(retainedStage) &&
+			!deliveryRepositoryAllowed(deliveryPolicyForProject(q, deref(t.ProjectID)), pr)
 		if !lease.IsZero() && deref(proof.ProjectID) == deref(t.ProjectID) &&
 			!pr.Delivered && !pr.RollbackConfirmed &&
-			(retainedStage == contract.DeliveryStagePrOpen || retainedStage == contract.DeliveryStagePrFailed || retainedStage == contract.DeliveryStageMqFailed) {
+			(retainedActiveOutsideScope || retainedStage == contract.DeliveryStagePrOpen ||
+				retainedStage == contract.DeliveryStagePrFailed || retainedStage == contract.DeliveryStageMqFailed) {
 			stage, err := taskRecoveryDeliveryStage(q, t, proof, pr)
 			if err != nil {
 				return "", time.Time{}, err
@@ -568,7 +571,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			switch {
 			case deliveryInFlight(stage):
 				return "", now.Add(time.Minute), nil
-			case stage == contract.DeliveryStagePrOpen || retainedStage == contract.DeliveryStagePrOpen:
+			case stage == contract.DeliveryStagePrOpen || retainedStage == contract.DeliveryStagePrOpen || retainedActiveOutsideScope:
 				if reply {
 					return settleExpiredRecovery(q, now, lease, t, latest, pendingReply)
 				}
