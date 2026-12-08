@@ -1443,57 +1443,36 @@ type resolvedAccount struct {
 	verifyQuotaIdentity bool
 }
 
-// mayTakeAccount: authority for an explicit account choice. Automatic placement also applies its candidate rules.
+// mayTakeAccount reports whether the take settings or full-access exception cover this work.
 func mayTakeAccount(q *Request, director, project string, takeProjects []string) bool {
 	p := q.peopleSnapshot().person(director)
 	return project != "" && inList(takeProjects, project) || p != nil && fullAccess(p)
 }
 
-// resolveAccount: the ready binding of a subscription on a host for this director; nil when none applies. director and
-// projectID are text or absent. dispatch.go keeps the reply on its candidate.
-func resolveAccount(q *Request, selection *string, harness, host string, director, projectID any, k *dispatchContext) (*resolvedAccount, error) {
-	requested := ""
-	if selection != nil {
-		requested = *selection
-	} else if harness == "codex" {
-		requested = defaultAccountBinding()
-	}
-	if requested == "" {
-		return nil, nil
-	}
+// resolveAccount returns the selected subscription's ready binding on this host.
+func resolveAccount(q *Request, accountID, harness, host, director string, k *dispatchContext) (*resolvedAccount, error) {
 	as, err := accountRecs(q)
 	if err != nil {
 		return nil, err
 	}
 	var a *accountRec
 	for i, x := range as {
-		if x.ID == requested || x.Name == requested || x.binding(host, &requested, true) != nil {
+		if x.ID == accountID {
 			a = &as[i]
 			break
 		}
 	}
 	if a == nil {
-		return nil, nil
+		return nil, fail(409, "Selected account has no observed ready binding on this host")
 	}
 	if a.Harness != harness {
 		return nil, fail(409, "Selected account harness mismatch")
-	}
-	dir, _ := director.(string)
-	project, _ := projectID.(string)
-	// A take rule covers its projects; a director with full access (the owner, or a grant on *, as site-agents has
-	// in development) may use any subscription. The execution records the serving holder on effectiveAccount.
-	takes := mayTakeAccount(q, dir, project, takeProjectsOf(a.Take))
-	if selection == nil && dir != "" && a.Holder != dir && !takes {
-		return nil, nil
 	}
 	intake := func(account accountRec) string {
 		return firstString(k.accountIntakeOverrides[account.ID], account.Intake)
 	}
 	root := k.quotaAliases[a.ID]
-	taken := dir != "" && a.Holder != dir
-	if taken && !takes {
-		return nil, fail(409, fmt.Sprintf("Subscription %s is held by %s; work directed by %s needs a take", a.Name, a.Holder, dir))
-	}
+	taken := director != "" && a.Holder != director
 	if ok, err := harnessAllowed(q, host, harness); err != nil || !ok {
 		if err == nil {
 			err = fail(409, fmt.Sprintf("%s is not allowed on host %s", harness, host))

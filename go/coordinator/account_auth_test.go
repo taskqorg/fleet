@@ -73,10 +73,10 @@ func TestAccountAuthInvalidatesExactRunBindingAndRoutesAroundIt(t *testing.T) {
 		t.Fatalf("mixed readiness: %+v hosts=%+v", it, it.Hosts)
 	}
 	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
-		if routed, err := resolveAccount(q, ptr(id), "codex", mac, testOwnerEmail, "", &dispatchContext{}); err == nil || routed != nil {
+		if routed, err := resolveAccount(q, id, "codex", mac, testOwnerEmail, &dispatchContext{}); err == nil || routed != nil {
 			t.Fatalf("expired binding still routes: %v %v", routed, err)
 		}
-		if routed, err := resolveAccount(q, ptr(id), "codex", win, testOwnerEmail, "", &dispatchContext{}); err != nil || routed == nil {
+		if routed, err := resolveAccount(q, id, "codex", win, testOwnerEmail, &dispatchContext{}); err != nil || routed == nil {
 			t.Fatalf("healthy sibling blocked: %v %v", routed, err)
 		}
 		return nil

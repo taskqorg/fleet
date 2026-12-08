@@ -394,13 +394,13 @@ type agentTurn struct {
 
 // transcript: retained turns of a session as untrusted context.
 func transcript(q *Request, sid string) ([]agentTurn, error) {
-	return transcriptScoped(q, sid, nil, 0)
+	return transcriptScoped(q, sid, nil, 0, "")
 }
 
 // transcriptForProject: retained turns of a session scoped to a single execution project so bot handoffs never leak
 // cross-project transcript context.
 func transcriptForProject(q *Request, sid, projectID string) ([]agentTurn, error) {
-	return transcriptScoped(q, sid, &projectID, 0)
+	return transcriptScoped(q, sid, &projectID, 0, "")
 }
 
 // transcriptRecent: transcriptForProject for a bounded handoff. Every turn is listed, but reply text is read only
@@ -410,7 +410,7 @@ func transcriptForProject(q *Request, sid, projectID string) ([]agentTurn, error
 // outlasted the executor's delivery deadline on every attempt, so the batch was rolled back and resent for two hours
 // and the run's end stayed behind it in the host's outbox).
 func transcriptRecent(q *Request, sid, projectID string, current ...string) ([]agentTurn, error) {
-	return transcriptScoped(q, sid, &projectID, hostMoveTurns, current...)
+	return transcriptScoped(q, sid, &projectID, hostMoveTurns, "", current...)
 }
 
 // A context-transfer fork can consume its first handoff without establishing native history.
@@ -462,7 +462,7 @@ func transcriptFillReplies(q *Request, turns []agentTurn) error {
 }
 
 // transcriptScoped: replies > 0 reads the reply text of the last replies turns only.
-func transcriptScoped(q *Request, sid string, projectID *string, replies int, current ...string) ([]agentTurn, error) {
+func transcriptScoped(q *Request, sid string, projectID *string, replies int, through string, current ...string) ([]agentTurn, error) {
 	// The turn list reads each run's id, state, project and harness, not its whole record: dispatch builds handoffs
 	// under DISPATCH, and a long conversation's records are tens of megabytes (ExecutionTurnsOfSession).
 	all, err := q.db().ExecutionTurnsOfSession(q.ctx(), sid)
@@ -474,6 +474,10 @@ func transcriptScoped(q *Request, sid string, projectID *string, replies int, cu
 		if !slices.Contains(current, e.ID) && (projectID == nil || firstString(e.ProjectID, e.DispatchProjectID) == *projectID) {
 			es = append(es, e)
 		}
+	}
+	if through != "" {
+		end := slices.IndexFunc(es, func(e db.ExecutionTurnsOfSessionRow) bool { return e.ID == through })
+		es = es[:end+1]
 	}
 	if replies <= 0 || replies > len(es) {
 		replies = len(es)

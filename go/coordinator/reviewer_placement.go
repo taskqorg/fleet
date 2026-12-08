@@ -531,6 +531,8 @@ func autoCodexReviewNote(cs []*candidate) string {
 
 func reviewPlacementRank(c *candidate, k *dispatchContext) int {
 	switch {
+	case c.Skipped == "" && preferredAccount(c):
+		return -1
 	case c.Skipped == "" && !k.spare(c.Host):
 		return 0
 	case c.Skipped == "":

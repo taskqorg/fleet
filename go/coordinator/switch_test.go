@@ -36,7 +36,7 @@ func TestFullSubscriptionWithoutSwitchPointIsSkipped(t *testing.T) {
 func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	t.Setenv("FLEET_LIMIT_REFRESH_INTERVAL_MS", "60000")
 	e := openTestCoordinator(t, false)
-	const host, accountID, accountName = "windows", "quota-account", "Quota fixture account"
+	const host, accountID, accountName, projectID = "windows", "quota-account", "Quota fixture account", "hello-world"
 	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
 	e.registerHost(t, "offline")
 	lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload)
@@ -45,6 +45,9 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
 	 VALUES ($1,$2,'codex',$3,'all','{"switchPct":95,"bindings":[{"hostId":"offline","binding":"old-login","readiness":"ready"},
 	 {"hostId":"windows","binding":"test-login","readiness":"ready"}]}')`, accountID, accountName, testOwnerEmail)
+	// Preserve a quota-only route so the test exercises probes and stall reporting.
+	e.opInto(t, "balance_set", doc{"item": doc{"kind": "project", "id": projectID}, "field": "only",
+		"value": contract.BalanceOnly{Hosts: []string{}, Subscriptions: []string{accountID}}}, e.ownerHeaders(), &contract.BalanceSetReply{})
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,data)
 	 VALUES ('full-run','agent_run','succeeded',$1,'windows','{}')`, accountID)
 	blockedReset := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
@@ -61,7 +64,7 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 			return err
 		}
 		for i := range 5 {
-			s := agentSession{ID: fmt.Sprintf("quota-session-%d", i), DirectedBy: testOwnerEmail, Account: accountID}
+			s := agentSession{ID: fmt.Sprintf("quota-session-%d", i), DirectedBy: testOwnerEmail, ProjectID: projectID, Account: accountID}
 			if err := sessionPut(q, &s); err != nil {
 				return err
 			}
@@ -265,8 +268,8 @@ func TestDispatchClaudeModelQuota(t *testing.T) {
 					run := dispatchExecution{Model: model, DirectedBy: ptr(testOwnerEmail),
 						Dispatch: &dispatchSpec{Harness: "claude", Host: ptr(host), Account: ptr(account)}}
 					routes, err := e.app.executionCandidates(q, &run, k)
-					if err != nil || len(routes) != 1 {
-						t.Fatalf("expected one route, got %v: %v", routes, err)
+					if err != nil || len(routes) == 0 {
+						t.Fatalf("expected a route for the preferred subscription, got %v: %v", routes, err)
 					}
 					route := routes[0]
 					if route.Host != host || route.Model != model || route.Subscription == nil || route.Subscription.ID != account {

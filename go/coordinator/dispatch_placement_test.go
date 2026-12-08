@@ -20,7 +20,8 @@ func TestDispatchBalancesCodingAndReviewWithHarnessHomes(t *testing.T) {
 	e.opInto(t, "project_create", doc{"requestId": "placement-project", "id": fleetReviewProject, "content": doc{
 		"settings": doc{"id": fleetReviewProject, "name": "Fleet",
 			"roles": doc{"worker": "coding-worker", "reviewer": claudeReviewProfile}, "contextFiles": []string{"rules.md"},
-			"subscriptions": []string{"codex-pds18-native", "codex-windows", "codex-owner-mac"}},
+			"subscriptions": []string{"codex-pds18-native", "codex-windows", "codex-owner-mac",
+				"claude-pds18-native", "claude-windows", "claude-owner-mac"}},
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented placement fixture."}},
 	}}, h, &project)
 

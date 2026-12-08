@@ -483,3 +483,71 @@ test('a coordinator follow-up joins and answers the bot-addressed task blocker (
   const replay = await tool(coordinator, 'ask', followUp);
   assert.deepEqual([replay.id, replay.state, replay.answer], [original.id, 'answered', answer]);
 });
+
+test('conversation subscription falls back with a recorded reason and obeys project placement', async () => {
+  const op = async (name: string, body: object) => ok(await browser('POST', '/api/ops/' + name, body));
+  const h = await host('trial-host');
+  const poll = async (q = '') => ok(await h('/api/hosts/poll' + q, {
+    platform: 'darwin', load: trialLoad, capabilities: ['native-fork'], stores: [], problems: [],
+  }));
+  const projectId = 'hello-world';
+  const preferred = await op('account_create', {name: 'trial-preferred', harness: 'codex'});
+  const alternate = await op('account_create', {name: 'trial-alternate', harness: 'codex'});
+  for (const account of [preferred, alternate]) {
+    ok(await h('/api/hosts/accounts', {
+      accountId: account.id, binding: account.name + '-login', platform: 'darwin',
+      readiness: 'ready', nativeLoginObserved: true, quota: 'unknown', reason: 'auth-verified',
+    }));
+  }
+  const start = (project = projectId) => op('session_start', {
+    requestId: randomUUID(), text: 'hello', projectId: project, profileId: 'pm',
+    hostId: 'trial-host', account: preferred.name,
+  });
+  const initial = await start();
+  const first = await hostCommand(poll, (c: any) => c.executionId === initial.executionId);
+  assert.equal(first?.payload.account, preferred.name + '-login');
+  for (const status of ['started', 'completed']) {
+    ok(await h('/api/hosts/receipts', {
+      commandId: first.id, executionId: initial.executionId, status, nativeSessionId: 'trial-original-thread',
+    }));
+  }
+  await op('account_update', {accountId: preferred.id, intake: 'paused'});
+
+  const fork = await op('session_fork', {
+    sessionId: initial.sessionId, requestId: randomUUID(), text: 'fork the trial',
+  });
+  assert.equal(fork.strategy, 'native');
+  const forkCommand = await hostCommand(poll, (c: any) => c.sessionId === fork.sessionId);
+  assert.equal(forkCommand?.payload.account, alternate.name + '-login');
+  assert.equal(forkCommand.payload.fork ?? null, null);
+  assert.match(forkCommand.payload.text, /Current request:\n/, 'the fork transfers context after changing login');
+
+  const {id: fallback} = await op('message_send', {
+    sessionId: initial.sessionId, requestId: randomUUID(), text: 'continue',
+  });
+  const command = await hostCommand(poll, (c: any) => c.executionId === fallback);
+  assert.equal(command?.payload.account, alternate.name + '-login');
+  assert.equal(command.payload.nativeSessionId ?? null, null);
+  const route = async (executionId: string) => (await op('route_decisions', {executionId})).decisions.at(-1);
+  let decision = await route(fallback);
+  assert.equal(decision.winner.subscription.id, alternate.id);
+  assert.equal(decision.candidates.find((c: any) => c.subscription?.id === preferred.id)?.skipped,
+    'Subscription trial-preferred is Paused');
+
+  await op('balance_set', {
+    item: {kind: 'project', id: projectId}, field: 'only', value: {subscriptions: [preferred.id]},
+  });
+  const listedProject = 'trial-subscription-list';
+  await op('project_create', {id: listedProject, requestId: randomUUID(), content: {settings: {
+    id: listedProject, name: 'Trial subscription list', subscriptions: [preferred.name], contextFiles: ['rules.md'],
+  }, contextFiles: [{path: 'rules.md', text: 'Invented subscription fixture.'}]}});
+  for (const project of [projectId, listedProject]) {
+    const {executionId: restricted} = await start(project);
+    await poll();
+    decision = await route(restricted);
+    assert.ok(decision, 'the restricted run records its wait');
+    assert.equal(decision.winner ?? null, null);
+    assert.match(decision.candidates.find((c: any) => c.subscription?.id === alternate.id)?.skipped,
+      /Project placement excludes/);
+  }
+});

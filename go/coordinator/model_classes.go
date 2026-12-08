@@ -177,6 +177,10 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 	spare := func(c *candidate) bool { return !c.isHome && k.spare(c.Host) }
 	slices.SortStableFunc(out, func(a, b *candidate) int {
 		switch {
+		case preferredAccount(a) && !preferredAccount(b):
+			return -1
+		case !preferredAccount(a) && preferredAccount(b):
+			return 1
 		case spare(a) == spare(b):
 			return 0
 		case spare(a):
