@@ -245,6 +245,16 @@ func TestInventoryAndDeliveredTeardownRetention(t *testing.T) {
 		t.Fatalf("old executor: archived=%v, teardown=%v, err=%v", archived, pending, err)
 	}
 
+	reviewer := newID()
+	lifecycleSQL(t, e, `INSERT INTO session(id,created_by_execution_id,payload)
+		VALUES($1,$2,'{"role":"reviewer"}'::jsonb)`, reviewer, run)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return deliveredTeardown(q, task) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT archived_at IS NOT NULL FROM session WHERE id=$1", reviewer).Scan(&archived); err != nil || !archived {
+		t.Fatalf("task-created review did not archive: %v, %v", archived, err)
+	}
+
 	if code, _ := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{"hostId": host, "platform": "linux",
 		"capabilities": []string{string(contract.CapabilityWorkspaceReleaseV1)}}, h); code != 200 {
 		t.Fatalf("fixture poll returned %d", code)

@@ -9,7 +9,7 @@ SELECT d.id::text AS id,
   (t.accepted_at IS NOT NULL)::bool AS accepted,
   coalesce(t.state = 'cancelled', false)::bool AS task_cancelled,
   coalesce(t.state = 'failed', false)::bool AS task_failed,
-  (s.task_id IS NULL AND coalesce(NOT starts_with(s.subject, 'task:'), true)
+  (s.task_id IS NULL AND parent.task_id IS NULL AND coalesce(NOT starts_with(s.subject, 'task:'), true)
     AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.session_id = d.id AND e.task_id IS NOT NULL AND e.kind = 'agent_run'))::bool AS taskless,
   coalesce(s.payload->>'preset' = 'review' OR s.payload->>'role' = 'reviewer', false)::bool AS review,
   (s.bot_id IS NOT NULL AND (
@@ -39,9 +39,11 @@ SELECT d.id::text AS id,
     )))::bool AS outputs_stored
 FROM unnest(@ids::text[]) AS d(id)
 LEFT JOIN session s ON s.id = d.id
+LEFT JOIN execution parent ON parent.id = coalesce(s.created_by_execution_id, s.parent_execution_id)
+  AND (s.payload->>'preset' = 'review' OR s.payload->>'role' = 'reviewer')
 LEFT JOIN task t ON t.id = coalesce(s.task_id, CASE WHEN starts_with(s.subject, 'task:') THEN substr(s.subject, 6) END, (
   SELECT e.task_id FROM execution e WHERE e.session_id = d.id AND e.task_id IS NOT NULL AND e.kind = 'agent_run' ORDER BY e.seq DESC LIMIT 1
-))
+), parent.task_id)
 ORDER BY d.id COLLATE "C";
 
 -- name: KeptTeardownWorkspaces :many

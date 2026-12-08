@@ -24,7 +24,10 @@ SELECT d.code, (SELECT state FROM fleet_conversation_state(d.id))::text AS state
 -- name: TaskSessionIDs :many
 -- The sessions a task's executions ran in (deliveredTeardown).
 SELECT e.session_id::text FROM execution e WHERE e.task_id = sqlc.narg(task_id) AND e.session_id IS NOT NULL
-UNION SELECT s.id::text FROM session s WHERE s.task_id = sqlc.narg(task_id) OR s.subject = 'task:' || sqlc.narg(task_id)::text;
+UNION SELECT s.id::text FROM session s WHERE s.task_id = sqlc.narg(task_id) OR s.subject = 'task:' || sqlc.narg(task_id)::text
+UNION SELECT s.id::text FROM execution parent JOIN session s
+  ON coalesce(s.created_by_execution_id, s.parent_execution_id) = parent.id
+  WHERE parent.task_id = sqlc.narg(task_id) AND (s.payload->>'preset' = 'review' OR s.payload->>'role' = 'reviewer');
 
 -- name: SessionDelegations :many
 -- The delegations a session takes part in, as parent or child (sessionGet).

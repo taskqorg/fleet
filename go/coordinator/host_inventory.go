@@ -446,7 +446,10 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 	}
 	for _, last := range candidates {
 		result := previous[last.ID]
-		if result.Reason == "teardown-failed" || result.Reason == "bot-retained" && keepBot || host == "" && result.Removed && !r.TaskCancelled {
+		if keepBot && (result.Reason == "teardown-failed" || result.Reason == "bot-retained") {
+			continue
+		}
+		if host == "" && result.Removed && result.Reason == "" && !r.TaskCancelled {
 			continue
 		}
 		cmd, err := teardownCommandWith(q, s, *last, teardownFlags{

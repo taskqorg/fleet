@@ -7,6 +7,10 @@ WITH related AS (
   UNION
   SELECT e.session_id, e.task_id FROM execution e
   WHERE e.kind = 'agent_run' AND e.session_id IS NOT NULL AND e.task_id IS NOT NULL
+  UNION
+  SELECT s.id, parent.task_id FROM execution parent JOIN session s
+    ON coalesce(s.created_by_execution_id, s.parent_execution_id) = parent.id
+    WHERE parent.task_id IS NOT NULL AND (s.payload->>'preset' = 'review' OR s.payload->>'role' = 'reviewer')
 )
 UPDATE session s SET archived_at = now(), updated_at = now()
 WHERE s.archived_at IS NULL AND s.tombstoned_at IS NULL

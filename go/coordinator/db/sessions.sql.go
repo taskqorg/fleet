@@ -604,6 +604,9 @@ func (q *Queries) SessionsByStartRequest(ctx context.Context, startRequest strin
 const taskSessionIDs = `-- name: TaskSessionIDs :many
 SELECT e.session_id::text FROM execution e WHERE e.task_id = $1 AND e.session_id IS NOT NULL
 UNION SELECT s.id::text FROM session s WHERE s.task_id = $1 OR s.subject = 'task:' || $1::text
+UNION SELECT s.id::text FROM execution parent JOIN session s
+  ON coalesce(s.created_by_execution_id, s.parent_execution_id) = parent.id
+  WHERE parent.task_id = $1 AND (s.payload->>'preset' = 'review' OR s.payload->>'role' = 'reviewer')
 `
 
 // The sessions a task's executions ran in (deliveredTeardown).
