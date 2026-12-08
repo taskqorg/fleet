@@ -2057,11 +2057,13 @@ AS $function$
    AND jsonb_typeof(q.data->'delivery') IS DISTINCT FROM 'object'
    AND NOT EXISTS (
     SELECT 1 FROM agent_tool_receipt r
-    WHERE r.operation = 'task_request_acceptance'
+    WHERE (r.operation = 'task_request_acceptance'
      AND r.result->>'id' = q.id AND r.result->>'askedBy' = q.asked_by
      AND r.result->>'taskId' = q.task_id AND r.result->>'executionId' = q.execution_id
      AND r.result->>'projectId' IS NOT DISTINCT FROM q.project_id
-     AND r.result->'artifactIds' = q.data->'artifactIds'
+     AND r.result->'artifactIds' = q.data->'artifactIds')
+     OR (r.operation = 'problem_recover' AND r.result->>'questionId' = q.id
+      AND r.result->'problem'->'data'->>'taskId' = q.task_id)
    )
  )
 $function$;

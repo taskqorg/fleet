@@ -1737,6 +1737,7 @@ func (q *Queries) TaskQuestionInsert(ctx context.Context, arg TaskQuestionInsert
 const taskQuestions = `-- name: TaskQuestions :many
 SELECT id,code,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,state::text AS state,
  (data->'artifactIds')::jsonb AS artifact_ids,(data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to,coalesce(data->>'unansweredReason','')::text AS unanswered_reason,
+ (CASE WHEN state='open' AND asked_by='fleet:recovery' THEN task_recovery_offer_retired(id) ELSE false END)::boolean AS retired_recovery_offer,
  CASE WHEN data ? 'productChoice' THEN jsonb_build_object('productChoice', data->'productChoice', 'inboxPresentation', data->'inboxPresentation', 'inboxRecommendation', data->'inboxRecommendation') END::jsonb AS choice_data
 FROM question
 WHERE ($1::text IS NULL OR id = $1)
@@ -1775,27 +1776,28 @@ type TaskQuestionsParams struct {
 }
 
 type TaskQuestionsRow struct {
-	ID               string
-	Code             *string
-	Kind             QuestionKind
-	ProjectID        *string
-	TaskID           *string
-	ExecutionID      *string
-	SessionID        *string
-	Text             string
-	Options          []byte
-	AskedBy          *string
-	AskedAt          time.Time
-	Answer           *string
-	AnsweredBy       *string
-	AnsweredAt       *time.Time
-	State            string
-	ArtifactIds      []byte
-	Cause            []byte
-	ReworkNote       string
-	AddressedTo      *string
-	UnansweredReason string
-	ChoiceData       []byte
+	ID                   string
+	Code                 *string
+	Kind                 QuestionKind
+	ProjectID            *string
+	TaskID               *string
+	ExecutionID          *string
+	SessionID            *string
+	Text                 string
+	Options              []byte
+	AskedBy              *string
+	AskedAt              time.Time
+	Answer               *string
+	AnsweredBy           *string
+	AnsweredAt           *time.Time
+	State                string
+	ArtifactIds          []byte
+	Cause                []byte
+	ReworkNote           string
+	AddressedTo          *string
+	UnansweredReason     string
+	RetiredRecoveryOffer bool
+	ChoiceData           []byte
 }
 
 // Question rows (questions_list): each filter optional; projects keeps those projects (projects_null: and questions
@@ -1843,6 +1845,7 @@ func (q *Queries) TaskQuestions(ctx context.Context, arg TaskQuestionsParams) ([
 			&i.ReworkNote,
 			&i.AddressedTo,
 			&i.UnansweredReason,
+			&i.RetiredRecoveryOffer,
 			&i.ChoiceData,
 		); err != nil {
 			return nil, err
