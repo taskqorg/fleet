@@ -262,13 +262,17 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 				}
 			}
 			keepProviderStage := !cached.observedAt.After(existing.observedAt)
+			recordOpen := recovery != nil && strings.EqualFold(deref(rec.State), "open") && validCommitSHA(head)
+			sameRevision := b == existing.branch && head == existing.head
 			if recordClosed && openRecoveryDeliveryStage(existing.stage) {
 				keepProviderStage = cached.observedAt.Before(existing.openObservedAt)
+			} else if recordOpen && openRecoveryDeliveryStage(existing.stage) && !sameRevision {
+				// Activity from the older revision cannot supersede a newer open observation.
+				keepProviderStage = !cached.observedAt.After(existing.openObservedAt)
 			}
 			if existing.branch != "" && keepProviderStage {
-				newerOpen := recovery != nil && strings.EqualFold(deref(rec.State), "open") &&
-					openRecoveryDeliveryStage(existing.stage) && b == existing.branch &&
-					validCommitSHA(head) && head == existing.head && openObservedAt.After(existing.openObservedAt)
+				newerOpen := recordOpen && sameRevision && openRecoveryDeliveryStage(existing.stage) &&
+					openObservedAt.After(existing.openObservedAt)
 				stage, b, head = existing.stage, existing.branch, existing.head
 				if !newerOpen {
 					openObservedAt = existing.openObservedAt

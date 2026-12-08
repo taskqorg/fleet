@@ -2451,6 +2451,7 @@ func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
 		removedRepo     bool
 		retired         bool
 		reopened        bool
+		changedHead     bool
 		gitLabList      string
 		wantPending     bool
 		wantStage       contract.DeliveryStage
@@ -2468,6 +2469,8 @@ func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
 			retired: true, published: "OPEN", wantPending: true, wantStage: contract.DeliveryStageMqWait},
 		{name: "queued run preserves publisher reopen with retained proof after retirement", snapshot: contract.DeliveryStageMqWait,
 			proof: contract.DeliveryStagePrOpen, retired: true, published: "OPEN", wantPending: true, wantStage: contract.DeliveryStageMqWait},
+		{name: "publisher reopen on a new head supersedes old queue activity", snapshot: contract.DeliveryStageMqWait,
+			retired: true, published: "OPEN", changedHead: true, wantPending: true, wantStage: contract.DeliveryStagePrOpen},
 		{name: "managed closure supersedes snapshot-only CI after the open list", snapshot: contract.DeliveryStagePrCi, published: "CLOSED"},
 		{name: "open snapshot with failed checks", snapshot: contract.DeliveryStagePrFailed, wantPending: true},
 		{name: "open snapshot with failed merge queue", snapshot: contract.DeliveryStageMqFailed, wantPending: true},
@@ -2518,7 +2521,7 @@ func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
 					projects: []string{observationProject},
 					ci:       deliveryEvidence{ReadAt: now.Add(3 * time.Second), OpenListReadAt: openReadAt},
 				}
-				if tc.wantStage == contract.DeliveryStageMqWait {
+				if tc.snapshot == contract.DeliveryStageMqWait && tc.published != "" {
 					observed.ci = githubDeliveryFacts(ghRepo{runs: []ghRun{{
 						Event: "merge_group", Status: "queued", Branch: "gh-readonly-queue/main/pr-42-invented",
 					}}}, observed.ci.ReadAt)
@@ -2608,6 +2611,9 @@ func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
 					if tc.wantStage != "" {
 						rec.Branch, rec.HeadSha, rec.ChecksState = ptr("fleet/"+sid), ptr(strings.Repeat("a", 40)), ptr("completed")
 						observedAt = now.Add(time.Second)
+					}
+					if tc.changedHead {
+						rec.HeadSha = ptr(strings.Repeat("b", 40))
 					}
 					pubMu.Lock()
 					pubRecords[key] = cachedPublishingRecord{PublishingRecord: rec, observedAt: observedAt}
