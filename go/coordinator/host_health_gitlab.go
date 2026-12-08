@@ -78,13 +78,10 @@ func projectGitlabRead(q *Request, ctx context.Context, project, host, slug, too
 
 func gitlabJobReadError(err error) error {
 	var provider *HTTPError
-	var deferred *providerPollDeferred
 	switch {
 	case errors.Is(err, errConnUnavailable), errors.Is(err, errNotGranted):
 		return errNotFound
 	case errors.As(err, &provider) && gitlabJobAccessLost(provider.Code):
-		return errNotFound
-	case errors.As(err, &deferred) && gitlabJobAccessLost(int(deferred.status)):
 		return errNotFound
 	default:
 		return fail(503, "GitLab job observations unavailable")

@@ -1,7 +1,7 @@
 // Cursor pages of one operation (OR-65): the first page is an ordinary live read (useOp rereads it on change rows, so new
 // rows arrive at the top); older pages are read once each through createPages, one in flight, aborted on unmount.
-import { op, type Ops } from './api.ts';
-import { useOp, canonical, readResyncEpoch, type OpOptions, type OpRead } from './store.ts';
+import { op, OpError, readAccessLost, type Ops } from './api.ts';
+import { useOp, canonical, denyGitlabJobList, readResyncEpoch, type OpOptions, type OpRead } from './store.ts';
 import { createPages, type Page, type Pages } from '../../packages/ui/src/index.ts';
 import type { OpName } from './api.ts';
 
@@ -18,7 +18,17 @@ export function useOpPages<K extends OpName, R, C>(name: K, request: () => Req<K
   const first = useOp(name, request, o.opts);
   const pages = createPages<R, C>({
     first: () => (first.data ? o.page(first.data) : null),
-    fetch: async (cursor, signal) => o.page(await op(name, { ...request()!, ...o.after(cursor) } as Req<K>, { signal })),
+    fetch: async (cursor, signal) => {
+      const scope = request()!;
+      try {
+        return o.page(await op(name, { ...scope, ...o.after(cursor) } as Req<K>, { signal }));
+      } catch (error) {
+        if (name === 'gitlab_ci_jobs' && !signal.aborted && error instanceof OpError && readAccessLost(error.status)) {
+          denyGitlabJobList(scope as Req<'gitlab_ci_jobs'>, error.status);
+        }
+        throw error;
+      }
+    },
     key: o.key,
     canFetch: name === 'bot_runs' ? () => !first.stale && !first.error && first.state === 'current' : undefined,
     reset: () => {

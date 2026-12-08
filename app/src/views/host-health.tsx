@@ -5,7 +5,7 @@ import {
 } from '../../../packages/ui/src/index.ts';
 import type { DeliveryItem, ExecutionHostPressureReply, GitlabCiJob, HostPressureWindow } from '../../../contracts/generated/ops.ts';
 import { readAccessLost } from '../api.ts';
-import { useOp } from '../store.ts';
+import { denyGitlabJobList, useOp } from '../store.ts';
 import { useOpPages } from '../op-pages.ts';
 
 export function HostHealth(props: { host: string; now: number }) {
@@ -157,8 +157,11 @@ export function GitlabCIJobs(props: { item: DeliveryItem }) {
 
 function GitlabPipelineJobs(props: { item: DeliveryItem; pipelineId: number }) {
   const [selected, setSelected] = createSignal<number>();
-  const target = () => ({ projectId: props.item.projectId, repo: props.item.repo, host: props.item.host! });
-  const jobPage = useOpPages('gitlab_ci_jobs', () => ({ ...target(), pipelineId: props.pipelineId, headSha: props.item.headSha! }), {
+  const scope = () => ({
+    projectId: props.item.projectId, repo: props.item.repo, host: props.item.host!,
+    pipelineId: props.pipelineId, headSha: props.item.headSha!,
+  });
+  const jobPage = useOpPages('gitlab_ci_jobs', scope, {
     page: reply => ({ rows: reply.jobs, next: reply.nextPage ?? null }),
     after: page => ({ page }),
     key: job => String(job.id),
@@ -176,7 +179,8 @@ function GitlabPipelineJobs(props: { item: DeliveryItem; pipelineId: number }) {
         <Show when={byId().size} fallback={<p class="muted">No jobs observed for this pipeline.</p>}>
           <For each={[...byId().keys()]}>{id =>
             <GitlabJobRow item={props.item} job={byId().get(id)!} older={!firstIds().has(id)} pageStale={jobs.stale || !!jobs.error}
-              selected={selected() === id} onSelect={() => setSelected(selected() === id ? undefined : id)} />
+              selected={selected() === id} onSelect={() => setSelected(selected() === id ? undefined : id)}
+              onDenied={status => denyGitlabJobList(scope(), status)} />
           }</For>
         </Show>
       </InfiniteList>
@@ -187,6 +191,7 @@ function GitlabPipelineJobs(props: { item: DeliveryItem; pipelineId: number }) {
 
 function GitlabJobRow(props: {
   item: DeliveryItem; job: GitlabCiJob; older: boolean; pageStale: boolean; selected: boolean; onSelect: () => void;
+  onDenied: (status: number) => void;
 }) {
   const terminal = (job: GitlabCiJob) => ['success', 'failed', 'canceled', 'skipped'].includes(job.status);
   const mutable = () => props.older && !terminal(props.job);
@@ -194,6 +199,9 @@ function GitlabJobRow(props: {
   const live = useOp('ci_job_host_pressure', () => props.selected || mutable() ? {
     projectId: props.item.projectId, repo: props.item.repo, host: props.item.host!, jobId: props.job.id,
   } : null, { every: 60_000 });
+  createEffect(() => live.status, status => {
+    if (status != null && readAccessLost(status)) props.onDenied(status);
+  });
   const exact = createMemo(() => {
     const job = live.data?.gitlabJob;
     if (!job || readAccessLost(live.status)) return undefined;
@@ -224,7 +232,7 @@ function GitlabJobRow(props: {
       <Button label={`Job details for ${job().name}`} icon="chevron-right" iconOnly kind="quiet"
         expanded={props.selected} onClick={props.onSelect} />
     </>} />
-    <Show when={props.selected}>
+    <Show when={props.selected && !readAccessLost(live.status)}>
       <CiJobHealth title={job().name} state={state()} unconfirmed={unconfirmed()} started={job().startedAt} ended={job().endedAt}
         reason={reason()} pressure={pressure()}
         source={{ url: `https://${props.item.host}/${props.item.repo}/-/jobs/${job().id}`, label: 'Open on GitLab' }} />

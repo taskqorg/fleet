@@ -483,11 +483,11 @@ async function startDoc(name: string, f: DocFlight, awaitResult = false, live = 
     return d;
   } catch (e) {
     if (live && interactionLock) await interactionLock;
-    if (newest() && read >= f.failed) {
-      f.failed = read;
+    const status = e instanceof OpError ? e.status : null;
+    const denied = liveCIRead(name) && readAccessLost(status);
+    if (newest() && (denied || read >= f.failed)) {
+      f.failed = Math.max(f.failed, read);
       entry.fetchedAt = 0;
-      const status = e instanceof OpError ? e.status : null;
-      const denied = liveCIRead(name) && readAccessLost(status);
       if (denied) f.shown = read; // A request started before the denial cannot restore its snapshot.
       s.value = { ...s.value, data: denied ? null : s.value?.data ?? null, error: errMsg(e), status };
     }
@@ -538,6 +538,15 @@ function discardDocReads() { for (const f of flights.values()) { f.shown = f.fai
 export const canonical = (v: unknown) => JSON.stringify(v, (_k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : x);
 /** The cache key of a read: the operation and its canonical request, shared by every view that asks the same. */
 export const opKey = (name: OpName, request: unknown) => name + ':' + canonical(request);
+
+/** A denial from another GitLab CI read supersedes this job list and its in-flight snapshots. */
+export function denyGitlabJobList(request: Ops['gitlab_ci_jobs']['request'], status: number) {
+  const key = opKey('gitlab_ci_jobs', request), flight = flights.get(key), entry = docs.get(key);
+  if (!flight || !entry) return;
+  flight.shown = flight.failed = flight.started;
+  entry.fetchedAt = 0;
+  entry.signal.value = { data: null, error: 'GitLab job observations unavailable', status };
+}
 
 const SCOPE: { field: string; of: (c: Change) => string | null | undefined }[] = [
   { field: 'taskId', of: c => c.taskId ?? (c.kind === 'task' ? c.id : null) },
