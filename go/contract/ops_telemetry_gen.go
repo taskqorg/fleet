@@ -156,6 +156,7 @@ type GitlabCiJob struct {
 	FailureReason *string `json:"failureReason,omitempty"`
 	Id            int64   `json:"id"`
 	Name          string  `json:"name"`
+	ObservedAt    *int64  `json:"observedAt,omitempty"`
 	StartedAt     *int64  `json:"startedAt,omitempty"`
 	Status        string  `json:"status"`
 }

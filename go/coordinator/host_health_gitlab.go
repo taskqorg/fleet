@@ -27,8 +27,11 @@ type gitlabHealthJob struct {
 	} `json:"runner_manager"`
 }
 
-func (j gitlabHealthJob) detail() contract.GitlabCiJob {
+func (j gitlabHealthJob) detail(observed time.Time) contract.GitlabCiJob {
 	item := contract.GitlabCiJob{Id: j.ID, Name: j.Name, Status: j.Status, FailureReason: optStr(j.FailureReason)}
+	if !observed.IsZero() {
+		item.ObservedAt = ptr(observed.UnixMilli())
+	}
 	if j.StartedAt != nil {
 		item.StartedAt = ptr(j.StartedAt.UnixMilli())
 	}
@@ -105,7 +108,9 @@ func gitlabCIJobs(q *Request, r *contract.GitlabCiJobsRequest) (contract.GitlabC
 	if r.PipelineId <= 0 || page <= 0 || !contract.ValidPublishingSHA(r.HeadSha) {
 		return out, fail(400, "Specify a positive pipelineId and page with the exact headSha")
 	}
-	raw, err := projectGitlabRead(q, q.ctx(), r.ProjectId, r.Host, r.Repo, "host_pressure_pipeline_jobs",
+	var observed time.Time
+	ctx := context.WithValue(q.ctx(), forgeReadAtKey{}, &observed)
+	raw, err := projectGitlabRead(q, ctx, r.ProjectId, r.Host, r.Repo, "host_pressure_pipeline_jobs",
 		map[string]string{"pipeline_id": strconv.FormatInt(r.PipelineId, 10), "page": strconv.FormatInt(page, 10)})
 	if err != nil {
 		return out, err
@@ -121,7 +126,7 @@ func gitlabCIJobs(q *Request, r *contract.GitlabCiJobsRequest) (contract.GitlabC
 		if j.Pipeline.ID != r.PipelineId || j.Pipeline.SHA != r.HeadSha || j.ID <= 0 || j.Name == "" {
 			continue
 		}
-		out.Jobs = append(out.Jobs, j.detail())
+		out.Jobs = append(out.Jobs, j.detail(observed))
 	}
 	return out, nil
 }
@@ -140,7 +145,7 @@ func gitlabJobHostPressure(q *Request, r *contract.CiJobHostPressureRequest) (co
 	if json.Unmarshal(raw, &j) != nil || j.ID != r.JobId || j.Status == "" {
 		return out, fail(503, "GitLab job observations unavailable")
 	}
-	out.GitlabJob = ptr(j.detail())
+	out.GitlabJob = ptr(j.detail(observed))
 	if j.RunnerManager.SystemID == "" {
 		out.Unavailable = ptr("CI runner host is unmapped")
 		return out, nil

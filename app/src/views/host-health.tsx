@@ -160,7 +160,7 @@ function GitlabPipelineJobs(props: { item: DeliveryItem; pipelineId: number }) {
     <InfiniteList pages={jobPage.pages} label="CI jobs" endLabel="Older jobs">
       <Show when={byId().size} fallback={<p class="muted">No jobs observed for this pipeline.</p>}>
         <For each={[...byId().keys()]}>{id =>
-          <GitlabJobRow item={props.item} job={byId().get(id)!} older={!firstIds().has(id)}
+          <GitlabJobRow item={props.item} job={byId().get(id)!} older={!firstIds().has(id)} pageStale={jobs.stale}
             selected={selected() === id} onSelect={() => setSelected(selected() === id ? undefined : id)} />
         }</For>
       </Show>
@@ -171,16 +171,24 @@ function GitlabPipelineJobs(props: { item: DeliveryItem; pipelineId: number }) {
 }
 
 function GitlabJobRow(props: {
-  item: DeliveryItem; job: GitlabCiJob; older: boolean; selected: boolean; onSelect: () => void;
+  item: DeliveryItem; job: GitlabCiJob; older: boolean; pageStale: boolean; selected: boolean; onSelect: () => void;
 }) {
-  const mutable = () => props.older && !['success', 'failed', 'canceled', 'skipped'].includes(props.job.status);
+  const terminal = (job: GitlabCiJob) => ['success', 'failed', 'canceled', 'skipped'].includes(job.status);
+  const mutable = () => props.older && !terminal(props.job);
   // OR-65 keeps older pages as snapshots. Read mutable jobs by ID so refreshes preserve the list position.
   const live = useOp('ci_job_host_pressure', () => props.selected || mutable() ? {
     projectId: props.item.projectId, repo: props.item.repo, host: props.item.host!, jobId: props.job.id,
   } : null, { every: 60_000 });
-  const job = () => live.data?.gitlabJob ?? props.job;
+  const exact = createMemo(() => {
+    const job = live.data?.gitlabJob;
+    if (!job) return undefined;
+    if (terminal(job) !== terminal(props.job)) return terminal(job) ? job : undefined;
+    if (!props.older && (live.error || live.stale)) return undefined;
+    return (job.observedAt ?? 0) >= (props.job.observedAt ?? 0) ? job : undefined;
+  });
+  const job = () => exact() ?? props.job;
   const state = () => gitlabStates[job().status] ?? 'waiting';
-  const unconfirmed = () => mutable() && (!live.data?.gitlabJob || !!live.error || live.stale);
+  const unconfirmed = () => !terminal(job()) && (exact() ? !!live.error || live.stale : props.older || props.pageStale);
   return <>
     <KvRow label={job().name} value={<>
       <StateBadge family="execution" state={state()} compact unconfirmed={unconfirmed()}
@@ -191,7 +199,7 @@ function GitlabJobRow(props: {
     <Show when={props.selected}>
       <CiJobHealth title={job().name} state={state()} unconfirmed={unconfirmed()} started={job().startedAt} ended={job().endedAt}
         reason={state() === 'failed' ? gitlabFailureReasons[job().failureReason ?? ''] ?? 'Failed' : undefined}
-        pressure={live.error ? null : live.data}
+        pressure={live.error || live.stale ? null : live.data}
         source={{ url: `https://${props.item.host}/${props.item.repo}/-/jobs/${job().id}`, label: 'Open on GitLab' }} />
     </Show>
   </>;
