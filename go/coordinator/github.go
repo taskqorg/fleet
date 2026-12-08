@@ -550,7 +550,11 @@ func gitlabConnectionOf(q *Request, host, owner, repoConn string) (name string, 
 	return "gitlab", nil, false, nil
 }
 
-func gitlabRead(ctx context.Context, a *App, project, host, owner, repoConn, tool string, args map[string]string) (_ []byte, err error) {
+func gitlabRead(ctx context.Context, a *App, project, host, owner, repoConn, tool string, args map[string]string) ([]byte, error) {
+	return readGitlab(ctx, a, project, host, owner, repoConn, tool, args, 30*time.Second)
+}
+
+func readGitlab(ctx context.Context, a *App, project, host, owner, repoConn, tool string, args map[string]string, ttl time.Duration) (_ []byte, err error) {
 	ctx, span := deliverySpan(ctx, "forge-read")
 	defer func() { span.End(err) }()
 	var connection string
@@ -576,7 +580,15 @@ func gitlabRead(ctx context.Context, a *App, project, host, owner, repoConn, too
 	if strings.Contains(path, "{") {
 		return nil, fmt.Errorf("gitlab %s: a path field is missing", tool)
 	}
-	return githubOnce(ctx, "key "+connection+" "+project+" "+host+" "+path, 30*time.Second, func() ([]byte, error) {
+	read := func() ([]byte, error) {
 		return readForgeGateway(ctx, a, "gitlab", connection, project, tool, args)
-	}, func(err error) bool { return err == nil })
+	}
+	if ttl == 0 {
+		body, err := read()
+		if observedAt, ok := ctx.Value(forgeReadAtKey{}).(*time.Time); ok {
+			*observedAt = time.Now()
+		}
+		return body, err
+	}
+	return githubOnce(ctx, "key "+connection+" "+project+" "+host+" "+path, ttl, read, func(err error) bool { return err == nil })
 }

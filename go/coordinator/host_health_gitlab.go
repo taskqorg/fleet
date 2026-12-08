@@ -69,7 +69,8 @@ func projectGitlabRead(q *Request, ctx context.Context, project, host, slug, too
 	}
 	owner, _, _ := strings.Cut(slug, "/")
 	args["project_id"] = url.PathEscape(slug)
-	raw, err := gitlabRead(ctx, q.app, project, host, owner, connection, tool, args)
+	// A recovery read must reach GitLab after a denial on another page or job.
+	raw, err := readGitlab(ctx, q.app, project, host, owner, connection, tool, args, 0)
 	if err != nil {
 		return nil, gitlabJobReadError(err)
 	}
