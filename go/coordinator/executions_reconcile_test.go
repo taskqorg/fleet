@@ -234,6 +234,9 @@ func TestReconcileStartupPreservesQueuedCompletedTurn(t *testing.T) {
 		VALUES ('close-in-outbox','agent_run','running','confirmed','windows','receipt-session');
 		INSERT INTO command (id,execution_id,host_id,session_id,kind,status)
 		VALUES ('start-command','close-in-outbox','windows','receipt-session','start','started');
+		INSERT INTO event (id,execution_id,delta,type,event_seq,updated_at,payload) VALUES
+		 ('earlier-close','close-in-outbox',false,'process.closed',1,now()-interval '2 minutes',
+		  '{"data":{"exitCode":0,"turnCompleted":true,"stdoutClosed":true,"cleanupUnknown":false}}');
 		INSERT INTO host_observation (id,last_seen_at,payload) VALUES ('windows',now()-interval '90 seconds',
 		'{"activeExecutions":["close-in-outbox"],"outbox":{"depth":1,"executions":[{"executionId":"close-in-outbox","terminalQueued":true,"depth":1,"oldestAgeMs":12000,"close":{"exitCode":0,"turnCompleted":true}}]}}')
 		ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`)
@@ -260,7 +263,7 @@ func TestReconcileStartupPreservesQueuedCompletedTurn(t *testing.T) {
 		HostId: "windows", CommandId: "start-command", ExecutionId: "close-in-outbox",
 		Status: contract.ReceiptStatusCompleted, Artifacts: []string{},
 		ProcessClosed: &contract.HostEvent{
-			Id: "start-command-1", Seq: 1, Type: "process.closed", Timestamp: nowMs(),
+			Id: "start-command-2", Seq: 2, Type: "process.closed", Timestamp: nowMs(),
 			Data: json.RawMessage(`{"exitCode":0,"turnCompleted":true,"stdoutClosed":true,"cleanupUnknown":false}`),
 		},
 	}
