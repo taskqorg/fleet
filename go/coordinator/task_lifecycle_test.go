@@ -997,8 +997,8 @@ func TestTaskRetryWithRevokedSessionDirector(t *testing.T) {
 	}
 }
 
-// A subscription take during autostart must move the session with the task and
-// run. Upgraded coordinators must also wake an idle task stranded by an older take.
+// Subscription changes preserve the task, session and run director.
+// Upgraded coordinators still wake idle tasks stranded by legacy takes.
 func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const project, original, machine, host = "desiign", "agents@trial.test", "fleet-machine-tight", "windows"
@@ -1020,15 +1020,12 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Exercise both persisted shapes through dispatch: the session follows
-	// the first machine take, but an intervening owner take can prevent that.
 	for _, sequence := range []struct {
-		name     string
-		holders  [2]string
-		director string
+		name    string
+		holders [2]string
 	}{
-		{"owner then machine", [2]string{testOwnerEmail, machine}, original},
-		{"machine then owner", [2]string{machine, testOwnerEmail}, machine},
+		{"owner then machine", [2]string{testOwnerEmail, machine}},
+		{"machine then owner", [2]string{machine, testOwnerEmail}},
 	} {
 		t.Run(sequence.name, func(t *testing.T) {
 			taskID := newID()
@@ -1072,7 +1069,7 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					if next == nil || next.SessionID != sessionID || i == 1 && next.DirectedBy != sequence.director {
+					if next == nil || next.SessionID != sessionID || next.DirectedBy != original {
 						t.Fatalf("after switch %d to %s, continuation = %+v", i+1, holder, next)
 					}
 					runID = next.ID
@@ -1189,12 +1186,34 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if deref(task.DirectedBy) != machine || run.DirectedBy != machine || session.DirectedBy != machine {
-			t.Fatalf("director after dispatch: task=%q run=%q session=%q, want %q for all three",
-				deref(task.DirectedBy), run.DirectedBy, session.DirectedBy, machine)
+		if deref(task.DirectedBy) != original || run.DirectedBy != original || session.DirectedBy != original || task.TakenFrom != nil {
+			t.Fatalf("director after dispatch: task=%q run=%q session=%q, want %q and no task take",
+				deref(task.DirectedBy), run.DirectedBy, session.DirectedBy, original)
+		}
+		onSubscriptionHost := *q
+		onSubscriptionHost.host = &authHost{HostID: host, Holder: machine}
+		person, err := hostAgentPerson(&onSubscriptionHost, run.DirectedBy, run.TakenFrom, run.EffectiveAccount)
+		if err != nil || person.Email != original {
+			t.Fatalf("subscription host did not keep the run director's tool rights: %v", err)
 		}
 		_, err = taskContinuationSession(q, task, &run)
 		return err
+	})
+
+	lifecycleSQL(t, e, `INSERT INTO execution_totals(execution_id,project_id,directed_by,billing_basis,wall_ms,tokens_input,tokens_output)
+		VALUES($1,$2,$3,'subscription',37,11,2) ON CONFLICT(execution_id) DO UPDATE
+		SET wall_ms=37,tokens_input=11,tokens_output=2`, eid, project, original)
+	write(func(q *Request) error {
+		for _, check := range []struct {
+			person string
+			tokens float64
+		}{{machine, 13}, {original, 0}} {
+			spend, err := q.db().BudgetSpendPerson(q.ctx(), db.BudgetSpendPersonParams{Person: check.person})
+			if err != nil || spend.Tokens != check.tokens {
+				t.Fatalf("budget tokens for %s = %v, want %v: %v", check.person, spend.Tokens, check.tokens, err)
+			}
+		}
+		return nil
 	})
 
 	// Seed retained rows with either the original or the taken conversation director.
@@ -1202,12 +1221,13 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 		t.Helper()
 		task, session, run := newID(), newID(), newID()
 		lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by,requested_by,taken_from)
-			SELECT $1,title,project_id,'waiting','awaiting result',directed_by,requested_by,taken_from FROM task WHERE id=$2`, task, taskID)
+			SELECT $1,title,project_id,'waiting','awaiting result',$3,requested_by,$4 FROM task WHERE id=$2`, task, taskID, machine, original)
 		lifecycleSQL(t, e, `INSERT INTO session(id,project_id,task_id,directed_by,payload)
 			SELECT $1,project_id,$2,$3,payload-'startRequest' FROM session WHERE id=$4`, session, task, director, sid)
 		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,session_id,directed_by,account_id,started_at,ended_at,data)
-			SELECT $1,kind,state,observation,project_id,$2,$3,directed_by,account_id,started_at,ended_at,data FROM execution WHERE id=$4`,
-			run, task, session, eid)
+			SELECT $1,kind,state,observation,project_id,$2,$3,$5,account_id,started_at,ended_at,
+			data || jsonb_build_object('directedBy',$5::text,'takenFrom',$6::text) FROM execution WHERE id=$4`,
+			run, task, session, eid, machine, original)
 		return task, session, run
 	}
 	legacyTask, legacySession, legacyRun := retainedTask(original)
@@ -1241,7 +1261,7 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 	}
 	// The hosted tool checks exercise a turn that starts under a machine
 	// director. The legacy continuation above starts under its original director.
-	workerTask, workerSession, _ := retainedTask(machine)
+	workerTask, workerSession, workerPreviousRun := retainedTask(machine)
 	write(func(q *Request) error { return wakeTask(q, workerTask) })
 	runLifecycleWake(t, e, "task:"+workerTask, time.Now().Add(time.Second))
 	var continuation db.TaskAcceptanceExecutionRow
@@ -1372,10 +1392,12 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 		t.Fatalf("legacy answer delivered under %q, want %q: %v", director, original, err)
 	}
 
+	var reassigned contract.TaskDetail
+	e.opInto(t, "task_take", doc{"taskId": taskID}, e.ownerHeaders(), &reassigned)
+	if deref(reassigned.DirectedBy) != testOwnerEmail || deref(reassigned.TakenFrom) != original {
+		t.Fatalf("explicit task take: director=%v takenFrom=%v", reassigned.DirectedBy, reassigned.TakenFrom)
+	}
 	write(func(q *Request) error {
-		if err := takeTask(q, taskID, testOwnerEmail, ""); err != nil {
-			return err
-		}
 		task, err := taskLoad(q, taskID)
 		if err != nil {
 			return err
@@ -1385,18 +1407,18 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 			return err
 		}
 		session, err := taskContinuationSession(q, task, &run)
-		if err != nil || session.ID != sid || session.DirectedBy != machine {
+		if err != nil || session.ID != sid || session.DirectedBy != original || run.DirectedBy != original {
 			t.Fatalf("continuation after task take: session=%+v error=%v", session, err)
 		}
 		return nil
 	})
 	lifecycleSQL(t, e, `UPDATE service_grant SET expires_at=now()-interval '1 minute' WHERE name=$1`, machine)
 	write(func(q *Request) error {
-		task, err := taskLoad(q, taskID)
+		task, err := taskLoad(q, workerTask)
 		if err != nil {
 			return err
 		}
-		run, err := getExecution(q, eid)
+		run, err := getExecution(q, workerPreviousRun)
 		if err != nil {
 			return err
 		}

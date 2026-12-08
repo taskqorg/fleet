@@ -14,7 +14,8 @@ SELECT * FROM budget ORDER BY set_at;
 
 -- name: BudgetsCovering :many
 -- The budgets of a project and of a person.
-SELECT * FROM budget WHERE (scope='project' AND scope_id=sqlc.arg(project_id)::text) OR (scope='person' AND scope_id=sqlc.arg(person)::text);
+SELECT * FROM budget WHERE (scope='project' AND scope_id=sqlc.arg(project_id)::text) OR (scope='person' AND scope_id=sqlc.arg(person)::text)
+ORDER BY (action='stop') DESC, set_at, id;
 
 -- name: BudgetsConnectionStop :many
 SELECT * FROM budget WHERE scope='connection' AND action='stop';
@@ -44,10 +45,12 @@ WHERE e.kind='tool_run' AND e.data->>'connection'=sqlc.arg(connection)::text
  AND (sqlc.narg(period)::text IS NULL OR (e.data->>'startedAt')::bigint >= (extract(epoch from now() - ('1 '||sqlc.narg(period)::text)::interval)*1000)::bigint);
 
 -- name: BudgetSpendPerson :one
--- A person's work (not Fleet's own calls) since the start of the period: wall time and tokens.
+-- Person attribution uses the holder snapshot for subscription runs and the director for other work.
 SELECT coalesce(sum(coalesce(t.wall_ms,0)),0)::float8 AS wall_ms, coalesce(sum(coalesce(t.tokens_input,0)+coalesce(t.tokens_output,0)),0)::float8 AS tokens
 FROM execution e JOIN execution_totals t ON t.execution_id=e.id
-WHERE e.directed_by=sqlc.arg(person)::text AND e.system_actor IS NULL
+WHERE CASE WHEN e.kind='agent_run' AND e.account_id IS NOT NULL
+ THEN nullif(e.data#>>'{effectiveAccount,holder}','') ELSE e.directed_by END = sqlc.arg(person)::text
+ AND e.system_actor IS NULL
  AND (sqlc.narg(period)::text IS NULL OR e.started_at >= now() - ('1 '||sqlc.narg(period)::text)::interval);
 
 -- name: BudgetSpendProject :one

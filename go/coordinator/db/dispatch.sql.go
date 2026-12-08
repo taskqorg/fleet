@@ -620,17 +620,6 @@ func (q *Queries) DispExecStates(ctx context.Context, ids []string) ([]DispExecS
 	return items, nil
 }
 
-const dispExecTask = `-- name: DispExecTask :one
-SELECT task_id FROM execution WHERE id=$1
-`
-
-func (q *Queries) DispExecTask(ctx context.Context, id string) (*string, error) {
-	row := q.db.QueryRow(ctx, dispExecTask, id)
-	var task_id *string
-	err := row.Scan(&task_id)
-	return task_id, err
-}
-
 const dispHarnessVersion = `-- name: DispHarnessVersion :exec
 UPDATE execution SET harness_version = $1::text WHERE id = $2 AND harness_version IS DISTINCT FROM $1::text
 `

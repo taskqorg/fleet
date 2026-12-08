@@ -153,20 +153,6 @@ func (q *Queries) ExecutionDefinitions(ctx context.Context, arg ExecutionDefinit
 	return err
 }
 
-const executionDirectedBy = `-- name: ExecutionDirectedBy :exec
-UPDATE execution SET directed_by= $1::text WHERE id= $2 AND directed_by IS DISTINCT FROM $1::text
-`
-
-type ExecutionDirectedByParams struct {
-	DirectedBy string
-	ID         string
-}
-
-func (q *Queries) ExecutionDirectedBy(ctx context.Context, arg ExecutionDirectedByParams) error {
-	_, err := q.db.Exec(ctx, executionDirectedBy, arg.DirectedBy, arg.ID)
-	return err
-}
-
 const executionEnded = `-- name: ExecutionEnded :exec
 INSERT INTO event(id,execution_id,session_id,project_id,type,at,payload) SELECT 'ended:'||e.id,e.id,e.session_id,e.project_id,'execution.ended',
  coalesce(e.ended_at,now()),jsonb_build_object('data',jsonb_build_object('fleetNormalized',jsonb_build_object('blocks','[]'::jsonb)))
@@ -461,10 +447,10 @@ const executionUpdate = `-- name: ExecutionUpdate :exec
 UPDATE execution SET observation= $1, project_id= $2, task_id=coalesce(task_id, $3), bot_id=coalesce(bot_id, $4), experiment_id= $5,
  variant= $6, parent_execution_id= $7, session_id= $8, account_id= $9,
  host_id= $10, harness= $11, model= $12, config_ref= $13, started_at= $14, ended_at= $15,
- data= $16::jsonb || jsonb_strip_nulls(jsonb_build_object('traceparent',data->'traceparent','traceActor',data->'traceActor')),
- directed_by=coalesce($17,directed_by), profile_id=coalesce($18,profile_id), profile_revision=coalesce($19,profile_revision),
- pipeline_id=coalesce($20,pipeline_id), pipeline_revision=coalesce($21,pipeline_revision), step_id=coalesce($22,step_id)
- WHERE id= $23
+ data= jsonb_delete($16::jsonb, 'directedBy') || jsonb_strip_nulls(jsonb_build_object('traceparent',data->'traceparent','traceActor',data->'traceActor','directedBy',coalesce(data->'directedBy',to_jsonb(directed_by)))),
+ profile_id=coalesce($17,profile_id), profile_revision=coalesce($18,profile_revision),
+ pipeline_id=coalesce($19,pipeline_id), pipeline_revision=coalesce($20,pipeline_revision), step_id=coalesce($21,step_id)
+ WHERE id= $22
 `
 
 type ExecutionUpdateParams struct {
@@ -484,7 +470,6 @@ type ExecutionUpdateParams struct {
 	StartedAt         *time.Time
 	EndedAt           *time.Time
 	Data              []byte
-	DirectedBy        *string
 	ProfileID         *string
 	ProfileRevision   *int64
 	PipelineID        *string
@@ -512,7 +497,6 @@ func (q *Queries) ExecutionUpdate(ctx context.Context, arg ExecutionUpdateParams
 		arg.StartedAt,
 		arg.EndedAt,
 		arg.Data,
-		arg.DirectedBy,
 		arg.ProfileID,
 		arg.ProfileRevision,
 		arg.PipelineID,

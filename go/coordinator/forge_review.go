@@ -181,18 +181,11 @@ func forgeSelectedRepoSlug(settings runSettings, hostID string) string {
 }
 
 func forgeResolveActor(q *Request, e agentExecution, projectID, holder string) (*Person, error) {
-	d := firstString(e.DirectedBy, holder)
-	person := q.peopleSnapshot().person(d)
-	if person == nil {
-		return nil, fail(403, "Director "+d+" is not a person of this Fleet")
-	}
-	if hp := q.peopleSnapshot().person(holder); d != holder && (hp == nil || !hp.Owner) {
-		return nil, fail(403, "Host "+deref(e.HostID)+" is held by "+holder+", not the director "+d)
-	}
-	if e.TakenFrom != "" {
-		if person = q.peopleSnapshot().person(e.TakenFrom); person == nil {
-			return nil, fail(403, "Requester "+e.TakenFrom+" is not a person of this Fleet")
-		}
+	sub := *q
+	sub.host = &authHost{HostID: deref(e.HostID), Holder: holder}
+	person, err := hostAgentPerson(&sub, firstString(e.DirectedBy, holder), e.TakenFrom, e.EffectiveAccount)
+	if err != nil {
+		return nil, err
 	}
 	if !mayAccessProjectID(person, projectID) {
 		return nil, fail(403, "Project outside actor grants")

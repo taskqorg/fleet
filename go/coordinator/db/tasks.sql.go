@@ -964,20 +964,6 @@ func (q *Queries) TaskExecutionsPage(ctx context.Context, arg TaskExecutionsPage
 	return items, nil
 }
 
-const taskExecutionsSetDirector = `-- name: TaskExecutionsSetDirector :exec
-UPDATE execution SET directed_by= $1 WHERE task_id= $2 AND state IN ('preparing','running','waiting')
-`
-
-type TaskExecutionsSetDirectorParams struct {
-	DirectedBy *string
-	TaskID     *string
-}
-
-func (q *Queries) TaskExecutionsSetDirector(ctx context.Context, arg TaskExecutionsSetDirectorParams) error {
-	_, err := q.db.Exec(ctx, taskExecutionsSetDirector, arg.DirectedBy, arg.TaskID)
-	return err
-}
-
 const taskFailureRoomSession = `-- name: TaskFailureRoomSession :one
 SELECT w.session_id
 FROM telegram_work w JOIN session s ON s.id=w.session_id AND s.tombstoned_at IS NULL

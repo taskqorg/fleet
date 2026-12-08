@@ -384,9 +384,6 @@ VALUES(@execution_id,sqlc.narg(project_id),sqlc.narg(host_id),@candidates,sqlc.n
 -- name: DispWaitReason :exec
 UPDATE execution SET wait_reason=sqlc.narg(wait_reason)::text WHERE id = @id;
 
--- name: DispExecTask :one
-SELECT task_id FROM execution WHERE id=$1;
-
 -- name: DispRunningByHost :many
 -- A host job counts once it runs: a script step handed to its host and queued in the executor takes no slot
 -- (work-allocation B7; 2026-11-26: 26 queued DAM steps showed owner-mac full against 2 that ran).

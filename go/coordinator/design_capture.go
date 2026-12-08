@@ -140,7 +140,7 @@ func designCaptureAuthority(q *Request, id, expectedHost string) (contract.Desig
 		}
 		sub := *q
 		sub.host = &authHost{HostID: origin.ID, Holder: deref(origin.Holder)}
-		person, err := hostAgentPerson(&sub, firstString(e.DirectedBy, s.DirectedBy, sub.host.Holder), e.TakenFrom)
+		person, err := hostAgentPerson(&sub, firstString(e.DirectedBy, s.DirectedBy, sub.host.Holder), e.TakenFrom, e.EffectiveAccount)
 		if err != nil {
 			return scope, err
 		}

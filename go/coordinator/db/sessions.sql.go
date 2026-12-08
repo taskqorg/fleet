@@ -426,23 +426,6 @@ func (q *Queries) SessionDelegations(ctx context.Context, sessionID string) ([][
 	return items, nil
 }
 
-const sessionMachineTakeRecorded = `-- name: SessionMachineTakeRecorded :one
-SELECT fleet_session_machine_take($1::text, $2::text, $3::text)::boolean
-`
-
-type SessionMachineTakeRecordedParams struct {
-	SessionID   string
-	Holder      string
-	ExecutionID string
-}
-
-func (q *Queries) SessionMachineTakeRecorded(ctx context.Context, arg SessionMachineTakeRecordedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, sessionMachineTakeRecorded, arg.SessionID, arg.Holder, arg.ExecutionID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const sessionOpenBySubject = `-- name: SessionOpenBySubject :one
 SELECT id FROM session
 WHERE subject = $1::text AND bot_id IS NULL AND archived_at IS NULL AND tombstoned_at IS NULL
@@ -582,20 +565,6 @@ func (q *Queries) SessionReleasePending(ctx context.Context, sessionID *string) 
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
-}
-
-const sessionSetMachineDirector = `-- name: SessionSetMachineDirector :exec
-UPDATE session SET directed_by = $1::text, updated_at=now() WHERE id = $2
-`
-
-type SessionSetMachineDirectorParams struct {
-	Holder string
-	ID     string
-}
-
-func (q *Queries) SessionSetMachineDirector(ctx context.Context, arg SessionSetMachineDirectorParams) error {
-	_, err := q.db.Exec(ctx, sessionSetMachineDirector, arg.Holder, arg.ID)
-	return err
 }
 
 const sessionsByStartRequest = `-- name: SessionsByStartRequest :many

@@ -135,7 +135,7 @@ func projectReceiptCaller(q, sub *Request, operation, executionID string, sessio
 	sub.agent = "execution:" + executionID
 	sub.agentRunProject = boundAgentProject(row, session.TaskID, session.ProjectID)
 	bindToolCallerSpan(sub, deref(row.TaskID), session.Role)
-	sub.person, err = hostAgentPerson(sub, firstString(deref(row.DirectedBy), session.DirectedBy), execution.TakenFrom)
+	sub.person, err = hostAgentPerson(sub, firstString(deref(row.DirectedBy), session.DirectedBy), execution.TakenFrom, execution.EffectiveAccount)
 	if err != nil {
 		return err
 	}

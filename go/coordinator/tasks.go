@@ -626,20 +626,6 @@ func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 	return awaitingResult, nil
 }
 
-func takeTask(q *Request, id, taker, from string) error {
-	t, err := taskLoad(q, id)
-	if err != nil {
-		return err
-	}
-	if deref(t.DirectedBy) == taker {
-		return nil
-	}
-	if err := q.db().TaskSetDirector(q.ctx(), db.TaskSetDirectorParams{ID: id, DirectedBy: &taker, TakenFrom: strPtr(firstString(deref(t.DirectedBy), from))}); err != nil {
-		return err
-	}
-	return q.db().TaskExecutionsSetDirector(q.ctx(), db.TaskExecutionsSetDirectorParams{TaskID: &id, DirectedBy: &taker})
-}
-
 // questionAsk: a new question. ProjectID and TaskID "" are none (TaskID is then its execution's); Options is JSON or
 // nil; AskedAt nil is now; Data is a JSON object (nil: {}).
 type questionAsk struct {
@@ -2927,7 +2913,7 @@ func init() {
 			return none, fail(403, "Take needs a grant on the task project")
 		}
 		if deref(t.DirectedBy) != p.Email {
-			if err := takeTask(q, id, p.Email, ""); err != nil {
+			if err := q.db().TaskSetDirector(q.ctx(), db.TaskSetDirectorParams{ID: id, DirectedBy: &p.Email, TakenFrom: t.DirectedBy}); err != nil {
 				return none, err
 			}
 			if err := audit(q, "task:"+id, "directedBy", t.DirectedBy, p.Email, auditExtra{ProjectID: t.ProjectID}); err != nil {
