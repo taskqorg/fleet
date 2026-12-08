@@ -807,11 +807,11 @@ func TestLegacyResultRetryPreservesExistingDecisions(t *testing.T) {
 	}
 }
 
-func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
+func TestTaskRetryWithRevokedSessionDirector(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	taskID, sid, run, artifactID := newID(), newID(), newID(), newID()
 	lifecycleTask(t, e, taskID, sid, run, "succeeded")
-	lifecycleSQL(t, e, "UPDATE execution SET directed_by='invented-current-director' WHERE id=$1", run)
+	lifecycleSQL(t, e, "UPDATE session SET director_access_revoked_at=now() WHERE id=$1", sid)
 	lifecycleSQL(t, e, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,task_id,state)
 		VALUES($1,'prod',$2,5,'text/plain','result.txt',$3,$4,'stored')`, artifactID, sha256hex([]byte("bytes")), run, taskID)
 
@@ -856,7 +856,7 @@ func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 	answer(retry.Id, idleRetryResult)
 	reconcile()
 	// A blocked continuation is one Problem per task: replays update it and ask the owner nothing.
-	problem := assertTaskRecoveryProblem(t, e, taskID, recoveryRetryRefused, "different directing actors")
+	problem := assertTaskRecoveryProblem(t, e, taskID, recoveryRetryRefused, "director access is unavailable or revoked")
 	reconcile()
 	if got := assertTaskRecoveryProblem(t, e, taskID, recoveryRetryRefused, "retained result is eligible"); got != problem {
 		t.Fatalf("replay replaced Problem %s with %s", problem, got)
@@ -869,7 +869,7 @@ func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 	// The refusal retains the original reason after another session change. A later run supersedes it.
 	lifecycleSQL(t, e, "UPDATE session SET archived_at=now() WHERE id=$1", sid)
 	reconcile()
-	if got := assertTaskRecoveryProblem(t, e, taskID, recoveryRetryRefused, "different directing actors"); got != problem {
+	if got := assertTaskRecoveryProblem(t, e, taskID, recoveryRetryRefused, "director access is unavailable or revoked"); got != problem {
 		t.Fatalf("a later wake replaced the refusal %s with %s", problem, got)
 	}
 	lifecycleSQL(t, e, "UPDATE session SET archived_at=NULL WHERE id=$1", sid)
@@ -945,49 +945,6 @@ func TestTaskRetryWithDifferentSessionDirector(t *testing.T) {
 	}
 }
 
-// Requirement: a task continues in its session only under one directing actor; a run the full-access rule placed on
-// the owner's subscription still belongs to its session's full-access director (fleet-people-access §5).
-// Risk: one principal continues another's work, or every such run stops at a continuation prerequisite.
-func TestTaskContinuationDirector(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	const full, scoped = "agents@trial.test", "member@trial.test"
-	for _, tc := range []struct {
-		name, session, run, takenFrom string
-		allowed                       bool
-	}{
-		{"owner subscription run of a full-access director", full, testOwnerEmail, full, true},
-		{"director without full access", scoped, testOwnerEmail, scoped, false},
-		{"run not taken from the session director", full, testOwnerEmail, "", false},
-		{"run on another holder's subscription", full, scoped, full, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			taskID, sid, run := newID(), newID(), newID()
-			lifecycleSQL(t, e, "INSERT INTO task(id,title,state,directed_by) VALUES($1,$1,'in_progress',$2)", taskID, tc.run)
-			lifecycleSQL(t, e, "INSERT INTO session(id,task_id,directed_by) VALUES($1,$2,$3)", sid, taskID, tc.session)
-			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,started_at,ended_at,data)
-				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now()-interval '1 minute',now(),
-				jsonb_strip_nulls(jsonb_build_object('takenFrom',nullif($5,''))))`, run, taskID, sid, tc.run, tc.takenFrom)
-			err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-				task, err := taskLoad(q, taskID)
-				if err != nil {
-					return err
-				}
-				x, err := executionMaybe(q, run)
-				if err != nil {
-					return err
-				}
-				x.DirectedBy = tc.run
-				_, err = taskContinuationSession(q, task, x)
-				return err
-			})
-			var refused *HTTPError
-			if tc.allowed && err != nil || !tc.allowed && (!errors.As(err, &refused) || !strings.Contains(refused.Msg, "different directing actors")) {
-				t.Fatalf("allowed=%t, got %v", tc.allowed, err)
-			}
-		})
-	}
-}
-
 // A subscription take during autostart must move the session with the task and
 // run. Upgraded coordinators must also wake an idle task stranded by an older take.
 func TestMachineSubscriptionTaskContinuation(t *testing.T) {
@@ -1011,6 +968,72 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Exercise both persisted shapes through dispatch: the session follows
+	// the first machine take, but an intervening owner take can prevent that.
+	for _, sequence := range []struct {
+		name     string
+		holders  [2]string
+		director string
+	}{
+		{"owner then machine", [2]string{testOwnerEmail, machine}, original},
+		{"machine then owner", [2]string{machine, testOwnerEmail}, machine},
+	} {
+		t.Run(sequence.name, func(t *testing.T) {
+			taskID := newID()
+			lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,directed_by,requested_by)
+				VALUES($1,'Consecutive subscription takes',$2,'queued',$3,$3)`, taskID, project, original)
+			var runID, sessionID string
+			write(func(q *Request) error {
+				if err := taskAutoStart(q); err != nil {
+					return err
+				}
+				first, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID})
+				runID, sessionID = first.ID, deref(first.SessionID)
+				return err
+			})
+			for i, holder := range sequence.holders {
+				write(func(q *Request) error {
+					run, err := executionGetAs[dispatchExecution](q, runID)
+					if err != nil {
+						return err
+					}
+					_, err = e.app.startCommand(q, &run, host, &resolvedAccount{
+						AccountID: "invented-account-" + holder, Holder: holder, Taken: true, Binding: ptr("invented-binding"),
+					})
+					return err
+				})
+				lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',started_at=now(),ended_at=now() WHERE id=$1`, runID)
+				write(func(q *Request) error {
+					task, err := taskLoad(q, taskID)
+					if err != nil {
+						return err
+					}
+					run, err := getExecution(q, runID)
+					if err != nil {
+						return err
+					}
+					session, err := taskContinuationSession(q, task, &run)
+					if err != nil {
+						return err
+					}
+					next, err := submitTaskContinuation(q, session, fmt.Sprintf("invented-switch-%d", i), "Continue work")
+					if err != nil {
+						return err
+					}
+					if next == nil || next.SessionID != sessionID || i == 1 && next.DirectedBy != sequence.director {
+						t.Fatalf("after switch %d to %s, continuation = %+v", i+1, holder, next)
+					}
+					runID = next.ID
+					return nil
+				})
+			}
+			var questions int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM question WHERE task_id=$1", taskID).Scan(&questions); err != nil || questions != 0 {
+				t.Fatalf("subscription switches created %d questions, error = %v", questions, err)
+			}
+		})
+	}
+
 	var sid, eid string
 	toolCall := func(execution, command, operation string, arguments doc) (int, doc) {
 		return e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
@@ -1122,49 +1145,25 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 		return err
 	})
 
-	// Seed the previous binary's session state for both recovery entry points.
-	legacy := func() (string, string, string) {
+	// Seed retained rows with either the original or the taken conversation director.
+	retainedTask := func(director string) (string, string, string) {
 		t.Helper()
 		task, session, run := newID(), newID(), newID()
 		lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by,requested_by,taken_from)
 			SELECT $1,title,project_id,'waiting','awaiting result',directed_by,requested_by,taken_from FROM task WHERE id=$2`, task, taskID)
 		lifecycleSQL(t, e, `INSERT INTO session(id,project_id,task_id,directed_by,payload)
-			SELECT $1,project_id,$2,$3,payload-'startRequest' FROM session WHERE id=$4`, session, task, original, sid)
+			SELECT $1,project_id,$2,$3,payload-'startRequest' FROM session WHERE id=$4`, session, task, director, sid)
 		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,session_id,directed_by,account_id,started_at,ended_at,data)
 			SELECT $1,kind,state,observation,project_id,$2,$3,directed_by,account_id,started_at,ended_at,data FROM execution WHERE id=$4`,
 			run, task, session, eid)
 		return task, session, run
 	}
-	legacyTask, legacySession, legacyRun := legacy()
+	legacyTask, legacySession, legacyRun := retainedTask(original)
 	lifecycleSQL(t, e, `UPDATE execution SET data=data-'effectiveAccount' WHERE id=$1`, legacyRun)
-	assertBlocked := func() {
-		t.Helper()
-		write(func(q *Request) error {
-			task, err := taskLoad(q, legacyTask)
-			if err != nil {
-				return err
-			}
-			run, err := getExecution(q, legacyRun)
-			if err != nil {
-				return err
-			}
-			_, err = taskContinuationSession(q, task, &run)
-			var refused *HTTPError
-			if !errors.As(err, &refused) || refused.Code != 409 || !strings.Contains(refused.Msg, "different directing actors") {
-				t.Fatalf("expected director conflict, got %v", err)
-			}
-			return nil
-		})
-	}
-	assertBlocked() // An explicit task take has no placement evidence.
 	if _, err := e.ownerStore.pool.Exec(e.ctx, "UPDATE session SET directed_by=$2 WHERE id=$1", legacySession, machine); err == nil ||
 		!strings.Contains(err.Error(), "session director is immutable") {
 		t.Fatalf("database accepted a director change without recorded placement: %v", err)
 	}
-	lifecycleSQL(t, e, `UPDATE execution SET data=(SELECT data FROM execution WHERE id=$2) WHERE id=$1`, legacyRun, eid)
-	lifecycleSQL(t, e, `UPDATE service_grant SET expires_at=now()-interval '1 minute' WHERE name=$1`, machine)
-	assertBlocked() // A cached roster entry cannot authorize an expired machine.
-	lifecycleSQL(t, e, `UPDATE service_grant SET expires_at=now()+interval '1 hour' WHERE name=$1`, machine)
 	write(func(q *Request) error {
 		task, err := taskLoad(q, legacyTask)
 		if err != nil {
@@ -1183,16 +1182,21 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 	var continued, blocked bool
 	err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (
 		SELECT 1 FROM execution WHERE task_id=$1 AND session_id=$2 AND directed_by=$3 AND id<>$4
-	), EXISTS (SELECT 1 FROM problem WHERE cause=$5 AND state='open')`, legacyTask, legacySession, machine, legacyRun,
+	), EXISTS (SELECT 1 FROM problem WHERE cause=$5 AND state='open')`, legacyTask, legacySession, original, legacyRun,
 		taskRecoveryCause(legacyTask, recoveryContinuationBlocked)).Scan(&continued, &blocked)
 	if err != nil || !continued || blocked {
 		t.Fatalf("legacy recovery: continued=%t blocked=%t err=%v", continued, blocked, err)
 	}
+	// The hosted tool checks exercise a turn that starts under a machine
+	// director. The legacy continuation above starts under its original director.
+	workerTask, workerSession, _ := retainedTask(machine)
+	write(func(q *Request) error { return wakeTask(q, workerTask) })
+	runLifecycleWake(t, e, "task:"+workerTask, time.Now().Add(time.Second))
 	var continuation db.TaskAcceptanceExecutionRow
 	var command dispatchStartCommand
 	write(func(q *Request) error {
 		var err error
-		continuation, err = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &legacyTask})
+		continuation, err = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &workerTask})
 		if err != nil {
 			return err
 		}
@@ -1272,14 +1276,14 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 	if status, reply := toolCall(continuation.ID, command.ID, "queue_list", doc{}); status != 403 || reply["message"] != "Machine access does not permit queue_list" {
 		t.Fatalf("machine run without a matching task binding: %d %v", status, reply)
 	}
-	lifecycleSQL(t, e, `UPDATE session SET task_id=NULL WHERE id=$1`, legacySession)
+	lifecycleSQL(t, e, `UPDATE session SET task_id=NULL WHERE id=$1`, workerSession)
 	for _, operation := range []string{"execution_status", "queue_list", "session_handoffs"} {
 		if status, reply := toolCall(continuation.ID, command.ID, operation, doc{}); status != 200 || reply["error"] != nil {
 			t.Fatalf("machine-directed project conversation %s: %d %v", operation, status, reply)
 		}
 	}
-	lifecycleSQL(t, e, `UPDATE session SET task_id=$2 WHERE id=$1`, legacySession, legacyTask)
-	lifecycleSQL(t, e, `UPDATE execution SET task_id=$2 WHERE id=$1`, continuation.ID, legacyTask)
+	lifecycleSQL(t, e, `UPDATE session SET task_id=$2 WHERE id=$1`, workerSession, workerTask)
+	lifecycleSQL(t, e, `UPDATE execution SET task_id=$2 WHERE id=$1`, continuation.ID, workerTask)
 	code, rpc := e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
 		HostId: host, CommandId: command.ID, ExecutionId: &continuation.ID, AgentToolKey: ptr("invented-worker-done"),
 		Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{
@@ -1300,7 +1304,7 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 		return nil
 	})
 
-	replyTask, replySession, _ := legacy()
+	replyTask, replySession, _ := retainedTask(original)
 	question := newID()
 	write(func(q *Request) error {
 		_, err := askQuestionAs(q, questionAsk{ID: question, TaskID: replyTask, ProjectID: project, Kind: "operator_decision",
@@ -1312,8 +1316,8 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 	var director string
 	err = e.ownerStore.pool.QueryRow(e.ctx, `SELECT e.directed_by FROM execution e JOIN message m ON m.execution_id=e.id
 		WHERE m.request_id=$1 AND e.session_id=$2`, "reply:"+question, replySession).Scan(&director)
-	if err != nil || director != machine {
-		t.Fatalf("legacy answer delivered under %q, want %q: %v", director, machine, err)
+	if err != nil || director != original {
+		t.Fatalf("legacy answer delivered under %q, want %q: %v", director, original, err)
 	}
 
 	write(func(q *Request) error {
@@ -1328,13 +1332,30 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = taskContinuationSession(q, task, &run)
-		var refused *HTTPError
-		if !errors.As(err, &refused) || refused.Code != 409 || !strings.Contains(refused.Msg, "lacks current authority") {
-			t.Fatalf("former machine director could continue after a task take: %v", err)
+		session, err := taskContinuationSession(q, task, &run)
+		if err != nil || session.ID != sid || session.DirectedBy != machine {
+			t.Fatalf("continuation after task take: session=%+v error=%v", session, err)
 		}
 		return nil
 	})
+	lifecycleSQL(t, e, `UPDATE service_grant SET expires_at=now()-interval '1 minute' WHERE name=$1`, machine)
+	write(func(q *Request) error {
+		task, err := taskLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		run, err := getExecution(q, eid)
+		if err != nil {
+			return err
+		}
+		_, err = taskContinuationSession(q, task, &run)
+		var refused *HTTPError
+		if !errors.As(err, &refused) || refused.Code != 409 || !strings.Contains(refused.Msg, "director access is unavailable or revoked") {
+			t.Fatalf("an expired machine grant allowed continuation: %v", err)
+		}
+		return nil
+	})
+	lifecycleSQL(t, e, `UPDATE service_grant SET expires_at=now()+interval '1 hour' WHERE name=$1`, machine)
 
 	directTask := newID()
 	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,directed_by,requested_by)
@@ -1378,7 +1399,8 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 	for _, tc := range []struct {
 		name, update, kind, reason string
 	}{
-		{"actor guard", "directed_by='invented-current-director'", recoveryContinuationBlocked, "different directing actors"},
+		{"revoked director", "", recoveryContinuationBlocked, "director access is unavailable or revoked"},
+		{"task guard", "", recoveryContinuationBlocked, "task or project scope"},
 		{"project guard", "project_id='invented-other-project'", recoveryContinuationBlocked, "task or project scope"},
 		{"unknown outcome", "state='failed',observation='unconfirmed',problem='unknown:abandoned'", "abandoned", "outcome is unknown"},
 		{"confirmed work failure", `data='{"report":{"outcome":"failed"}}'`, "worker_incomplete", "reported that the task is incomplete"},
@@ -1387,7 +1409,14 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			taskID, sid, run := newID(), newID(), newID()
 			lifecycleTask(t, e, taskID, sid, run, "succeeded")
-			lifecycleSQL(t, e, "UPDATE execution SET "+tc.update+" WHERE id=$1", run)
+			switch tc.name {
+			case "revoked director":
+				lifecycleSQL(t, e, "UPDATE session SET director_access_revoked_at=now() WHERE id=$1", sid)
+			case "task guard":
+				lifecycleSQL(t, e, "UPDATE session SET task_id=NULL WHERE id=$1", sid)
+			default:
+				lifecycleSQL(t, e, "UPDATE execution SET "+tc.update+" WHERE id=$1", run)
+			}
 			h := e.ownerHeaders()
 			legacy := ""
 			if tc.kind != "" {
@@ -1404,7 +1433,7 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.name == "actor guard" {
+			if tc.name == "revoked director" {
 				e.opInto(t, "task_update", doc{"taskId": taskID, "action": "pause"}, h, &contract.TaskDetail{})
 				settleStartupTasks(e.ctx, e.app)
 				runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
@@ -1431,6 +1460,9 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 				}
 				first = got
 				for _, question := range detail.Questions {
+					if tc.kind == recoveryContinuationBlocked && question.State == "open" {
+						t.Fatalf("blocked continuation opened a question: %+v", question)
+					}
 					if question.Id == legacy && question.State != "withdrawn" {
 						t.Fatalf("legacy prompt has no audited replacement: %+v", question)
 					}
@@ -1493,11 +1525,11 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 			}
 		}
 		inbox()
-		lifecycleSQL(t, e, "UPDATE execution SET directed_by='invented-current-director' WHERE id=$1", run)
+		lifecycleSQL(t, e, "UPDATE session SET director_access_revoked_at=now() WHERE id=$1", sid)
 		settleStartupTasks(e.ctx, e.app)
 		runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
 		inbox()
-		problem := assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "different directing actors")
+		problem := assertTaskRecoveryProblem(t, e, taskID, recoveryContinuationBlocked, "director access is unavailable or revoked")
 		recover := func(caller, id, action string, want int) contract.ProblemRecoverReply {
 			t.Helper()
 			var result any

@@ -1117,7 +1117,7 @@ func settleStartupTasks(ctx context.Context, a *App) {
 			if err != nil {
 				return err
 			}
-			return errors.Join(wakeRetainedTaskDelivery(q, id), wakeRetainedMachineTake(q, id))
+			return errors.Join(wakeRetainedTaskDelivery(q, id), wakeBlockedContinuation(q, id))
 		}); err != nil {
 			log.Printf("settle idle task %s: %v", id, err)
 		} else if asked {

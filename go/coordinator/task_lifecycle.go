@@ -292,7 +292,6 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	sid, runID := questionAskerSession(question), deref(question.ExecutionID)
 	taskID := deref(question.TaskID)
 	fallback := sid == ""
-	var runDirector string
 	if fallback {
 		task, err := taskLoad(q, taskID)
 		if errors.Is(err, errNotFound) {
@@ -315,7 +314,6 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			return "", time.Time{}, err
 		}
 		sid, runID = target.SessionID, target.ExecutionID
-		runDirector = deref(target.DirectedBy)
 	}
 	if err := kitLock(q, "session:"+sid); err != nil {
 		return "", time.Time{}, err
@@ -368,11 +366,12 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "reply receipt needs recovery", time.Time{}, taskRecoveryProblem(q, t, runID, sid,
 			"The answer is retained, but an incompatible or cancelled message occupies its delivery receipt.", "reply")
 	}
-	authorized, err := taskSessionAuthorized(q, t, s)
+	authorized, err := taskSessionAuthorized(q, s)
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	if !authorized ||
+		(serviceGrantName.MatchString(s.DirectedBy) && (t.ID == "" || s.TaskID != t.ID)) ||
 		(t.ID != "" && deref(t.ProjectID) != s.ProjectID) ||
 		firstString(deref(question.ProjectID), s.ProjectID) != s.ProjectID ||
 		firstString(s.DeliveryID, s.TaskID, taskID) != taskID {
@@ -383,23 +382,9 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if fallback && asking != nil {
-		asking.DirectedBy = runDirector
-	}
 	if asking == nil || asking.SessionID != sid || fallback && asking.ProjectID != s.ProjectID {
 		return "asking execution unavailable", time.Time{}, taskRecoveryProblem(q, t, runID, sid,
 			"The answer is retained, but Fleet cannot prove ownership of the previous execution.", "reply")
-	}
-	taken := false
-	if !continuationSameDirector(q, asking, s) {
-		taken, err = retainedMachineSubscriptionTake(q, t, asking, s)
-		if err != nil {
-			return "", time.Time{}, err
-		}
-		if fallback && !taken {
-			return "asking execution unavailable", time.Time{}, taskRecoveryProblem(q, t, runID, sid,
-				"The answer is retained, but Fleet cannot prove ownership of the previous execution.", "reply")
-		}
 	}
 	if asking.unconfirmed() && !now.Before(w.CreatedAt.Add(recoveryWindow)) {
 		return "asking turn ownership requires recovery", time.Time{}, taskRecoveryProblem(q, t, asking.ID, sid,
@@ -408,11 +393,6 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	busy, err := taskSessionBusy(q, sid)
 	if err != nil || busy || !asking.terminal() || asking.unconfirmed() {
 		return "", now.Add(5 * time.Second), err
-	}
-	if taken {
-		if err := q.db().SessionSetMachineDirector(q.ctx(), db.SessionSetMachineDirectorParams{ID: sid, Holder: asking.DirectedBy}); err != nil {
-			return "", time.Time{}, err
-		}
 	}
 	_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: &w.ID, Text: &text}, "wake")
 	if err != nil {
@@ -449,17 +429,17 @@ func questionReplyReceipt(q *Request, sid, requestID, text string) (string, bool
 	return "ordinary message recorded", false, nil
 }
 
-func taskSessionAuthorized(q *Request, t db.Task, s *agentSession) (bool, error) {
+func taskSessionAuthorized(q *Request, s *agentSession) (bool, error) {
 	if s == nil || s.ArchivedAt != nil || s.DirectorAccessRevokedAt != nil {
 		return false, nil
 	}
-	if serviceGrantName.MatchString(s.DirectedBy) {
-		if t.ID == "" || s.TaskID != t.ID || s.DirectedBy != deref(t.DirectedBy) {
-			return false, nil
-		}
-		return currentMachineTaskDirector(q, s.DirectedBy, s.ProjectID)
+	person, err := resolveAccessTx(q.ctx(), q.tx, s.DirectedBy)
+	var denied *HTTPError
+	if errors.As(err, &denied) && denied.Code == 403 {
+		return false, nil
 	}
-	return mayAccessProjectID(q.peopleSnapshot().person(s.DirectedBy), s.ProjectID), nil
+	return mayAccessProjectID(person, s.ProjectID) &&
+		(!serviceGrantName.MatchString(s.DirectedBy) || person.MachineProjects != nil && hasRole(person, "operator")), err
 }
 
 func taskSessionBusy(q *Request, sid string) (bool, error) {
@@ -1030,31 +1010,15 @@ func checkTaskContinuationSession(q *Request, t db.Task, e *agentExecution, lock
 	if s == nil || s.ArchivedAt != nil {
 		return nil, fail(409, "The previous task session is missing or archived.")
 	}
-	if !continuationSameDirector(q, e, s) {
-		taken, err := retainedMachineSubscriptionTake(q, t, e, s)
-		if err != nil {
-			return nil, err
-		}
-		if !taken {
-			return nil, fail(409, "The previous run and session have different directing actors.")
-		}
-		s.DirectedBy = e.DirectedBy
-		if lock {
-			if err := q.db().SessionSetMachineDirector(q.ctx(), db.SessionSetMachineDirectorParams{ID: s.ID, Holder: s.DirectedBy}); err != nil {
-				return nil, err
-			}
-		}
-		return s, nil
+	if !taskContinuationScope(t, e, s) {
+		return nil, fail(409, "The previous session's task or project scope cannot authorize this continuation.")
 	}
-	authorized, err := taskSessionAuthorized(q, t, s)
+	authorized, err := taskSessionAuthorized(q, s)
 	if err != nil {
 		return nil, err
 	}
 	if !authorized {
-		return nil, fail(409, "The previous session's director lacks current authority for the project.")
-	}
-	if !taskContinuationScope(t, e, s) {
-		return nil, fail(409, "The previous session's task or project scope cannot authorize this continuation.")
+		return nil, fail(409, "The previous task session's director access is unavailable or revoked.")
 	}
 	return s, nil
 }
@@ -1064,68 +1028,20 @@ func taskContinuationScope(t db.Task, e *agentExecution, s *agentSession) bool {
 		s.ProjectID == deref(t.ProjectID) && e.ProjectID == s.ProjectID && s.PipelineRunID == "" && s.BotID == ""
 }
 
-// Old dispatches changed the task and run but left the session under the
-// original director. Require recorded placement evidence as well as the current
-// task take, since an explicit task_take alone never transfers a conversation.
-func retainedMachineSubscriptionTake(q *Request, t db.Task, e *agentExecution, s *agentSession) (bool, error) {
-	if t.ID == "" || e.SessionID != s.ID || !e.terminal() || e.Observation != "confirmed" || !taskContinuationScope(t, e, s) ||
-		e.DirectedBy != deref(t.DirectedBy) || e.TakenFrom != s.DirectedBy || deref(t.TakenFrom) != s.DirectedBy {
-		return false, nil
-	}
-	eligible, err := machineSubscriptionTake(q, s.DirectedBy, e.DirectedBy, s.ProjectID)
-	if err != nil || !eligible {
-		return false, err
-	}
-	return q.db().SessionMachineTakeRecorded(q.ctx(), db.SessionMachineTakeRecordedParams{SessionID: s.ID, Holder: e.DirectedBy, ExecutionID: e.ID})
-}
-
-func wakeRetainedMachineTake(q *Request, id string) error {
+func wakeBlockedContinuation(q *Request, id string) error {
 	t, err := taskLoad(q, id)
-	if err != nil || t.State != db.TaskStateWaiting || t.HeldBy != nil || t.AcceptedAt != nil ||
-		!serviceGrantName.MatchString(deref(t.DirectedBy)) || deref(t.TakenFrom) == "" {
+	if err != nil || t.State != db.TaskStateWaiting || t.HeldBy != nil || t.AcceptedAt != nil {
 		return err
 	}
-	problems, err := q.db().TaskRecoveryProblems(q.ctx(), id)
-	if err != nil || !slices.ContainsFunc(problems, func(p db.TaskRecoveryProblemsRow) bool {
-		return p.Cause == taskRecoveryCause(id, recoveryContinuationBlocked)
-	}) {
-		return err
-	}
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && (latest.Kind != db.ExecutionKindAgentRun || latest.SessionID == nil) {
-		return nil
-	}
-	if err != nil {
+	open, err := q.db().ProblemIsOpen(q.ctx(), taskRecoveryCause(id, recoveryContinuationBlocked))
+	if err != nil || !open {
 		return err
 	}
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
 	if err != nil || pending {
 		return err
 	}
-	run, err := getExecution(q, latest.ID)
-	if err != nil {
-		return err
-	}
-	s, err := sessionMaybe(q, *latest.SessionID)
-	if err != nil || s == nil {
-		return err
-	}
-	taken, err := retainedMachineSubscriptionTake(q, t, &run, s)
-	if err != nil || !taken {
-		return err
-	}
 	return wakeTask(q, id)
-}
-
-// continuationSameDirector: the run and its session answer to one principal. A run that dispatch placed on the owner's
-// subscription is recorded under the owner with its real director in takenFrom (people-access §5, full access); it
-// still belongs to the session's director while that director holds full access.
-func continuationSameDirector(q *Request, e *agentExecution, s *agentSession) bool {
-	if e.DirectedBy == s.DirectedBy {
-		return true
-	}
-	director := q.peopleSnapshot().person(s.DirectedBy)
-	return director != nil && fullAccess(director) && e.TakenFrom == s.DirectedBy && e.DirectedBy != "" && e.DirectedBy == ownerEmail(q)
 }
 
 func submitTaskContinuation(q *Request, s *agentSession, requestID, input string) (*agentExecution, error) {
