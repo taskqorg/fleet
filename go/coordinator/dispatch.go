@@ -1911,7 +1911,19 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return err
 			}
 			if reviewerSession.CreatedBySessionID != "" {
-				if err := wake(q, &agentExecution{ID: id, SessionID: e.SessionID}, "failed to place the review. "+reason); err != nil {
+				child := &agentExecution{ID: id, SessionID: e.SessionID}
+				status := "failed to place the review. " + reason
+				if detachedReview(&reviewerSession) {
+					// Placement failed before any native turn. The caller gets the reason in this transaction.
+					if err := deliverReviewResult(q, &reviewerSession, child, status, nil, "Fleet could not place the review"); err != nil {
+						if pgCode(err) != "" {
+							return err
+						}
+						if err := queueReviewResult(q, id, status); err != nil {
+							return err
+						}
+					}
+				} else if err := wake(q, child, status); err != nil {
 					return err
 				}
 			}

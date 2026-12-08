@@ -65,10 +65,7 @@ func reviewResultStep(q *Request, _ time.Time, claim *kitClaim) error {
 	if err != nil {
 		return err
 	}
-	result := " Fleet has no final review reply to store."
-	if work.ArtifactStored {
-		result = fmt.Sprintf(" Review result stored as %s. Read it with artifact_get.", *work.ArtifactID)
-	} else {
+	if !work.ArtifactStored {
 		final, err := q.db().ReviewFinalReply(q.ctx(), db.ReviewFinalReplyParams{ExecutionID: &e.ID, Completed: work.Status == "completed"})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -105,19 +102,30 @@ func reviewResultStep(q *Request, _ time.Time, claim *kitClaim) error {
 			}
 			return nil
 		}
+		// A reserved ID can exist while the store is unavailable. Only pass through a stored ID.
+		work.ArtifactID = nil
 	}
-	if err := wakeRequester(q, &s, &e, work.Status, result); err != nil {
+	return deliverReviewResult(q, &s, &e, work.Status, work.ArtifactID, "the review ended without a final reply")
+}
+
+func deliverReviewResult(q *Request, s *agentSession, e *agentExecution, status string, artifactID *string, missingReason string) error {
+	result := " Fleet has no final review reply to store."
+	if artifactID != nil {
+		result = fmt.Sprintf(" Review result stored as %s. Read it with artifact_get.", *artifactID)
+	}
+	if err := wakeRequester(q, s, e, status, result); err != nil {
 		return err
 	}
-	if !work.ArtifactStored {
-		err = reviewResultProblems(q, &e, &s, true, "the review ended without a final reply")
+	var err error
+	if artifactID == nil {
+		err = reviewResultProblems(q, e, s, true, missingReason)
 	} else {
 		err = problemsClose(q, []string{reviewResultCause(e.ID), reviewRequesterCause(e.ID)})
 	}
 	if err != nil {
 		return err
 	}
-	return q.db().ReviewResultDelivered(q.ctx(), claim.Key)
+	return q.db().ReviewResultDelivered(q.ctx(), e.ID)
 }
 
 func reviewResultTask(q *Request, s *agentSession, project string, reviewTask *string) (*string, error) {
