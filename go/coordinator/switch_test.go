@@ -36,15 +36,15 @@ func TestFullSubscriptionWithoutSwitchPointIsSkipped(t *testing.T) {
 func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	t.Setenv("FLEET_LIMIT_REFRESH_INTERVAL_MS", "60000")
 	e := openTestCoordinator(t, false)
-	const host, accountID = "windows", "quota-account"
+	const host, accountID, accountName = "windows", "quota-account", "Quota fixture account"
 	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
 	e.registerHost(t, "offline")
 	lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload)
 	 VALUES ('windows',now(),$1) ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`,
 		jsonBytes(doc{"load": hostLoadFromContract(testPlacementLoad(), nowMs())}))
 	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
-	 VALUES ($1,$1,'codex',$2,'all','{"switchPct":95,"bindings":[{"hostId":"offline","binding":"old-login","readiness":"ready"},
-	 {"hostId":"windows","binding":"test-login","readiness":"ready"}]}')`, accountID, testOwnerEmail)
+	 VALUES ($1,$2,'codex',$3,'all','{"switchPct":95,"bindings":[{"hostId":"offline","binding":"old-login","readiness":"ready"},
+	 {"hostId":"windows","binding":"test-login","readiness":"ready"}]}')`, accountID, accountName, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,data)
 	 VALUES ('full-run','agent_run','succeeded',$1,'windows','{}')`, accountID)
 	blockedReset := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
@@ -131,7 +131,7 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	}
 	stalls := readProblems()
 	if len(stalls) != 1 || stalls[0].Cause != "problem:subscription:"+accountID+":limit" ||
-		stalls[0].Severity != contract.ProblemSeverityCritical || !strings.Contains(stalls[0].Text, accountID) ||
+		stalls[0].Severity != contract.ProblemSeverityCritical || !strings.Contains(stalls[0].Text, accountName) ||
 		!strings.Contains(stalls[0].Text, "at least 5 runs") || !strings.Contains(stalls[0].Text, "since") ||
 		!strings.Contains(stalls[0].Text, blockedReset.Format("2006-01-02 15:04:05 MST")) {
 		t.Fatalf("want one critical subscription Problem with count, queue time and reset, got %+v", stalls)
