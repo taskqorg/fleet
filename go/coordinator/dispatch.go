@@ -2481,6 +2481,10 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	}
 	if cfg != nil {
 		p.AgentConfig, p.Instructions = cfg, ptr("")
+		if e.ExperimentID == nil && e.PipelineRunID == nil && liveSession.PipelineRunID == nil &&
+			deref(p.ProjectId) == harnessrelease.NativeBunProject && host == harnessrelease.NativeBunHost && profile.ID == "coding-worker" {
+			p.NativeBun = ptr(true)
+		}
 		if design {
 			if toolPerson != nil {
 				p.FleetOperations = rawList(fleetOperationsFor(toolPerson, true, projectAgent))

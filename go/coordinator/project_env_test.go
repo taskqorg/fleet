@@ -2,7 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
+
+	"fleet/contract"
 )
 
 func TestCheckDevEnvironment(t *testing.T) {
@@ -36,5 +39,31 @@ func TestProjectSettingsEnvironment(t *testing.T) {
 	}
 	if _, _, err := projectSettings(map[string]any{"execution": map[string]any{"environment": map[string]any{"image": "php:8.2-cli"}}}); err == nil {
 		t.Fatal("environment without podman accepted")
+	}
+}
+
+func TestProjectSettingsNativeBun(t *testing.T) {
+	for _, tc := range []struct {
+		project, host, setting string
+		ok                     bool
+	}{
+		{"cs", "pds18-native", `,"nativeBun":"1.3.13"`, true},
+		{"cs", "pds18-native", "", true},
+		{"cs", "pds18-native", `,"nativeBun":"1.3.14"`, false},
+		{"cs", "owner-mac", `,"nativeBun":"1.3.13"`, false},
+		{"fleet", "pds18-native", `,"nativeBun":"1.3.13"`, false},
+	} {
+		raw := json.RawMessage(fmt.Sprintf(`{"id":%q,"environments":[{"hostId":%q,"checkoutPath":"/checkout"%s}]}`, tc.project, tc.host, tc.setting))
+		settings, unknown, err := projectSettings(raw)
+		if (err == nil) != tc.ok || len(unknown) != 0 {
+			t.Errorf("%s: error %v, unknown %v", raw, err, unknown)
+		}
+		if tc.ok {
+			var environments []contract.ProjectEnvironment
+			if err := json.Unmarshal(settings["environments"], &environments); err != nil || len(environments) != 1 ||
+				(deref(environments[0].NativeBun) == "1.3.13") != (tc.setting != "") {
+				t.Errorf("frozen environments: %s, %v", settings["environments"], err)
+			}
+		}
 	}
 }

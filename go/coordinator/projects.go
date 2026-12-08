@@ -25,6 +25,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/errtrack"
+	"fleet/harnessrelease"
 	"fleet/mcpserve"
 )
 
@@ -135,7 +136,7 @@ var settingsDefaults = func() map[string]json.RawMessage {
 }()
 
 var settingsOrder = []string{"agentSiteAccess", "contextSources", "repos", "environments", "roles", "worktree", "scripts", "setupStart", "integration", "delivery", "cleanup", "identity", "subscriptions", "placement", "execution", "errors", "presets", "data", "risks", "approvals"}
-var itemKeys = map[string][]string{"repos": {"id", "remote", "forge", "host", "defaultBranch", "connection", "path"}, "environments": {"hostId", "checkoutPath", "repo"}, "identity": {"name", "email"}}
+var itemKeys = map[string][]string{"repos": {"id", "remote", "forge", "host", "defaultBranch", "connection", "path"}, "environments": {"hostId", "checkoutPath", "repo", "nativeBun"}, "identity": {"name", "email"}}
 var settingEnums = map[string][]string{"worktree.envMode": {"worktree", "local"}, "setupStart": {"wait", "background"}, "integration.mode": {"pr", "direct"}, "integration.mergeMethod": {"squash", "merge", "rebase"}, "repos.forge": {"github", "gitlab"}, "data": {"public", "internal", "personal"}}
 
 // jsType: a JSON value's type as a setting's default and value compare (lists are objects).
@@ -354,6 +355,10 @@ func projectSettings(p any) (rawObject, []string, error) {
 				}
 				if text("hostId") == "" || text("checkoutPath") == "" {
 					return nil, nil, bad(k)
+				}
+				if o["nativeBun"] != nil && (rawText(in["id"]) != harnessrelease.NativeBunProject ||
+					text("hostId") != harnessrelease.NativeBunHost || text("nativeBun") != harnessrelease.NativeBunVersion) {
+					return nil, nil, bad(k + ".nativeBun")
 				}
 				items = append(items, it)
 			}

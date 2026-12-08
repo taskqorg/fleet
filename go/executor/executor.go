@@ -61,8 +61,9 @@ type executor struct {
 	loadMemTotal  float64
 	loadMemOK     bool
 
-	accountLogins  sync.Map // AccountLoginAttempt -> *runningAccountLogin
-	loginStartedAt int64    // last login timestamp allocated by the process loop
+	accountLogins  sync.Map             // AccountLoginAttempt -> *runningAccountLogin
+	loginStartedAt int64                // last login timestamp allocated by the process loop
+	nativeBun      nativeBunPreparation // owned by the command loop
 }
 
 // inTx runs fn with every journal write of the executor inside one transaction.
@@ -736,6 +737,7 @@ func (e *executor) exchange() (err error) {
 				}
 				if _, err := e.pollWait(beatCtx, 0); errors.Is(err, errHostRemoved) {
 					removed.Store(true)
+					cancelBeat()
 					return
 				}
 			}
@@ -762,7 +764,7 @@ func (e *executor) exchange() (err error) {
 			return err
 		}
 	}
-	return nil
+	return e.finishNativeBunPreparation(beatCtx)
 }
 
 // runOrFail runs one command. A command that errors before its run is live fails, and a start or input says why:
@@ -781,9 +783,16 @@ func (e *executor) runOrFail(m M) error {
 		return nil // unreceipted commands remain pending on the coordinator
 	}
 	defer e.updateDrain.Leave()
-	err := e.run(m)
+	return e.settleCommandError(m, e.run(m))
+}
+
+func (e *executor) settleCommandError(m M, err error) error {
 	if err == nil {
 		return nil
+	}
+	var recovery tickFailed
+	if errors.As(err, &recovery) {
+		return err
 	}
 	c := typedCommand(m)
 	id, _ := idOf(c, "id")

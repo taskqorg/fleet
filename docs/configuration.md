@@ -46,7 +46,7 @@ Every setting is per project; absent key means the default below. The coordinato
 | `capability`, `recommendedMethod` | none | Project recommendation for the catalogue. |
 | `repos[]` | `[]` | `{id, remote, forge: github\|gitlab = github, host?, defaultBranch = main, connection, path}`. `remote` required; `host` optional override for self-hosted instances when inferred host needs verification. |
 | `contextSources[]` | `[]` | Optional pinned instruction sources: `{repo, revision, core:[{path,sha256}], linked?:[{path,sha256}]}`. Full 40-character commit and SHA256 digests; repository and host environment must already be declared. See [pinned sources](#pinned-instruction-sources). |
-| `environments[]` | `[]` | `{hostId, checkoutPath, repo?}`: hosts allowed to run the project and their checkout. A host's environment `checkoutPath` is allowed there by itself; the host's `FLEET_PROJECT_ROOTS` only adds directories (another working directory). |
+| `environments[]` | `[]` | `{hostId, checkoutPath, repo?, nativeBun?}`. A host's environment `checkoutPath` is allowed there by itself. The host's `FLEET_PROJECT_ROOTS` adds other directories. See [native Bun](#native-bun) for the scoped pin. |
 | `roles` | `{}` | Role name to profile id (`pm`, `worker`, `reviewer`, ...). `session_start` takes a role, a profile id or a preset. |
 | `presets[]` | `[]` | What a new conversation does: `{id, name, description?, role?, profile?, access: read\|write = write, branch = access is write, starter?}`; a role the project maps or a trusted profile is required; write access needs `branch: true`. Empty: Fleet's system presets. A role the project does not map falls back on the preset's profile ([start a conversation](designs/fleet-conversations.md#start-a-conversation)). |
 | `worktree.envMode` | `worktree` | `worktree` \| `local`. Not built: `local`; a session in a git checkout always gets a worktree. |
@@ -215,6 +215,14 @@ preview bindings in place. During mixed-version rollout, old executors do ordina
 browser tool for managed projects. Managed browser use checks the current grant before each production
 request and closes the context when the grant becomes invalid. Rotation changes the grant generation.
 Use `project_readiness` to recheck, or `project_readiness {mode: "status"}` to inspect stored evidence.
+
+### Native Bun
+
+After the supporting release lands, set `nativeBun: "1.3.13"` on the `pds18-native` environment in the active `cs` project revision. The Linux amd64 executor applies this pin to ordinary launches with the `coding-worker` profile, outside Lab and pipeline runs. Activation uses the ordinary project revision operation with its current base revision and existing project edit authority. Keep the other settings in that revision.
+
+During preparation, the executor uses its release's updater to verify the [Bun release archive](https://github.com/oven-sh/bun/releases/tag/bun-v1.3.13) against Fleet's pinned SHA-256, then installs it in a private, digest-addressed project cache. Other host commands continue while provisioning runs. Failed provisioning stops the matching launch with a preparation error. The resulting executable directory leads each command's existing PATH in the native harness and Code Mode shell. The ordinary project setup script still runs in its own subprocess.
+
+To roll back, remove `nativeBun` from that environment in a new project revision. Fresh executions resolve the new revision and inherit the usual PATH. Already prepared executions keep their PATH and can still use the cached binary. Enabling or rolling back the project setting requires no executor restart.
 
 ### Project environment
 

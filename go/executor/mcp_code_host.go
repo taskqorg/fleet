@@ -184,11 +184,16 @@ func codeShellGuardian(args []string) error {
 // whose /tmp is private.
 func shellEnv(extra map[string]string, policy *codeShell) []string {
 	linuxSandbox := runtime.GOOS == "linux" && policy != nil && policy.Sandbox
+	scopedTool := policy != nil && policy.ToolDir != ""
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
 		return k == "FLEET_RUN_TOKEN" || k == "FLEET_GATEWAY_URL" || k == "FLEET_CF_ACCESS_FILE" || strings.HasPrefix(k, "FLEET_MCP_") ||
+			k == "PATH" && scopedTool ||
 			linuxSandbox && k == "TMPDIR"
 	})
+	if scopedTool {
+		env = append(env, "PATH="+nativeToolPath(policy.ToolDir, os.Getenv("PATH")))
+	}
 	if linuxSandbox {
 		env = append(env, "TMPDIR=/tmp")
 	}
