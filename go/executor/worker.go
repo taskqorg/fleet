@@ -1540,6 +1540,32 @@ func (e *executor) applyWorkerRecord(execution string, l *live, rec workerRecord
 	})
 }
 
+func (e *executor) finishScopedWorkerRun(execution string, l *live, oom bool) (bool, error) {
+	orphans, cleanupErr := cleanupRun(e.root, execution)
+	status := "stopped"
+	switch {
+	case oom:
+		status = "failed"
+	case cleanupErr != nil:
+		status = "unknown"
+	}
+	// The worker may have emitted more events than this poller observed.
+	exit := workerExit{
+		Status: status, OOMKilled: oom, Stopped: l.stopped,
+		Native: l.native, Seq: uint64(nowMs()), StartedAt: l.started,
+		Orphans: orphans,
+	}
+	if cleanupErr != nil {
+		exit.CleanupUnknown = true
+		exit.CleanupCause = cleanupRunScanFailed
+		exit.ProcessesUnresolved = true
+	}
+	if err := writeWorkerExit(l.worker.dir, exit); err != nil {
+		return false, err
+	}
+	return e.finishWorkerRun(execution, l, &exit)
+}
+
 func (e *executor) finishWorkerRun(execution string, l *live, ex *workerExit) (bool, error) {
 	l.native = ex.Native
 	l.stopped = ex.Stopped

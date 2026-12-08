@@ -990,22 +990,7 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 					return false, nil
 				}
 				if oom || !hasExit && settled && l.stopped && !l.cleanupUnknown {
-					status := "stopped"
-					if oom {
-						status = "failed"
-					}
-					// The worker can have emitted more events before dying than
-					// this image has seen, including before startup reconciliation.
-					orphans, _ := cleanupRun(e.root, execution)
-					exit := workerExit{
-						Status: status, OOMKilled: oom, Stopped: l.stopped,
-						Native: l.native, Seq: uint64(nowMs()), StartedAt: l.started,
-						Orphans: orphans,
-					}
-					if err := writeWorkerExit(l.worker.dir, exit); err != nil {
-						return false, err
-					}
-					return e.finishWorkerRun(execution, l, &exit)
+					return e.finishScopedWorkerRun(execution, l, oom)
 				}
 			}
 			if hasExit {

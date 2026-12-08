@@ -367,6 +367,47 @@ func TestWorkerUnresolvedExitReleasesCommandAndKeepsOwnership(t *testing.T) {
 	}
 }
 
+func TestScopedWorkerExitKeepsUnconfirmedCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name, status string
+		oom          bool
+	}{
+		{name: "scope stopped", status: "unknown"},
+		{name: "scope OOM", status: "failed", oom: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, root := scriptExecutor(t)
+			defer e.db.Close()
+			const execution = "scoped-exit"
+			dir := workerDirFor(root, execution)
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cmd := typedCommand(M{"kind": "start", "id": execution, "executionId": execution, "sessionId": "session", "payload": M{"harness": "codex"}})
+			l := &live{command: cmd, worker: &liveWorker{dir: dir, scoped: true}, started: time.Now(), stopped: !tc.oom}
+			snapshot := processes
+			processes = func() ([]proc, error) { return nil, errors.New("fixture snapshot failed") }
+			t.Cleanup(func() { processes = snapshot })
+			done, err := e.finishScopedWorkerRun(execution, l, tc.oom)
+			if err != nil || !done {
+				t.Fatalf("finish = %t, %v", done, err)
+			}
+			exit, ok, err := readWorkerExit(dir)
+			if err != nil || !ok || !exit.ProcessesUnresolved || exit.CleanupCause != cleanupRunScanFailed {
+				t.Fatalf("exit lost cleanup evidence: %+v, %v", exit, err)
+			}
+			var status, cleanup string
+			var remaining *string
+			err = e.db.QueryRow(`SELECT json_extract(body, '$.status'), json_extract(body, '$.processClosed.data.cleanupUnknown'),
+				json_extract(body, '$.processClosed.data.observedOwnedProcessesRemaining')
+				FROM outbox WHERE route='/api/hosts/receipts' AND json_extract(body, '$.commandId')=?`, execution).Scan(&status, &cleanup, &remaining)
+			if err != nil || status != tc.status || cleanup != "1" || remaining != nil {
+				t.Fatalf("receipt status=%q cleanupUnknown=%q remaining=%v, error=%v", status, cleanup, remaining, err)
+			}
+		})
+	}
+}
+
 func TestWorkerReattachesAcrossPollerRestart(t *testing.T) {
 	root, _ := filepath.EvalSymlinks(t.TempDir())
 	jpath := filepath.Join(root, "journal.sqlite")
