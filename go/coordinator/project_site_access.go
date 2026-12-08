@@ -28,21 +28,14 @@ func parseAgentSiteAccess(raw json.RawMessage, roles rawObject) (*contract.Agent
 	}
 
 	ids := map[string]bool{}
-	type destination struct {
-		origin string
-		scope  contract.AgentSiteAccessScope
-	}
-	seen := map[destination]bool{}
 	for _, t := range config.Targets {
 		if !idPattern.MatchString(t.Id) || ids[t.Id] {
 			return nil, bad("target id")
 		}
 		ids[t.Id] = true
-		dst := destination{t.Origin, t.Scope}
-		if !contract.ValidHTTPSBrowserOrigin(t.Origin) || seen[dst] {
-			return nil, bad("target origin or scope")
+		if !contract.ValidHTTPSBrowserOrigin(t.Origin) {
+			return nil, bad("target origin")
 		}
-		seen[dst] = true
 		if len(t.Roles) == 0 {
 			return nil, bad("target roles")
 		}

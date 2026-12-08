@@ -8,8 +8,11 @@ API connections ([connections](fleet-connections.md)) reach HTTP providers with 
 
 The optional `agentSiteAccess` project setting carries only intent. In `web` mode each target declares a stable ID,
 canonical HTTPS origin, `verify_read_only` or `operator` scope, project roles, authentication kind, and a same-origin
-readiness probe. Authenticated probes assert the application identity. Only GET, HEAD, and owner-approved read-only
-POST probes are permitted. An eligible default resolves multiple targets. Without a selection, ambiguity stays visible.
+readiness probe. Target IDs are unique within a project. Targets can share an origin and scope, including when
+they represent different principals. Authenticated probes assert the application identity. Only GET, HEAD, and
+owner-approved read-only POST probes are permitted. A run can select an eligible target by `siteTargetId`.
+Without an explicit selection, Fleet uses an eligible `defaultTargetId` or the sole eligible target. If several
+targets are eligible and there is no eligible default, Fleet requires an explicit selection.
 Explicit `not_a_web_app` is quiet. Without the setting, applicability is unknown and produces no site-access attention.
 
 A project revision cannot authorize credentials. The owner grants the exact target, scope and role/profile bindings in
