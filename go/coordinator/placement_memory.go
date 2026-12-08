@@ -64,7 +64,7 @@ func (m *placementMemory) reserved(host string, observedAt int64, project string
 // wait applies the reservation gate to every placement route. Pinned and
 // default scripts bypass general pressure checks under their existing policy.
 func (m *placementMemory) wait(host string, load *hostLoadObservation, now int64, project string, active, slots int64, checkPressure bool) string {
-	if load == nil {
+	if !load.hasPlacementObservation() {
 		return host + " is waiting for its first load observation"
 	}
 	stale := load.placementObservationStale(now)
@@ -107,7 +107,7 @@ func (m *placementMemory) wait(host string, load *hostLoadObservation, now int64
 }
 
 func (load *hostLoadObservation) placementObservationStale(now int64) bool {
-	if !usableHostLoad(load, now) || load.MemTimeUncertain {
+	if !load.hasPlacementObservation() || !usableHostLoad(load, now) || load.MemTimeUncertain {
 		return true
 	}
 	memAt := load.MemPressureAt
@@ -115,6 +115,11 @@ func (load *hostLoadObservation) placementObservationStale(now int64) bool {
 		memAt = load.MemSampleAt
 	}
 	return memAt > now || memAt > 0 && now-memAt >= hostLoadStaleMs
+}
+
+func (load *hostLoadObservation) hasPlacementObservation() bool {
+	return load != nil && (load.Cpus != nil || load.Load1 != nil || load.MemFree != nil || load.MemTotal != nil ||
+		load.DiskFree != nil || load.DiskTotal != nil)
 }
 
 func (load *hostLoadObservation) memorySampleAt(now int64) int64 {

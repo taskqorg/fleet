@@ -148,6 +148,7 @@ func TestStalePlacementRequiresMemoryAndSlotRoom(t *testing.T) {
 	const now, gib = int64(2 * hostLoadStaleMs), 1 << 30
 	stale := hostLoadFromContract(&contract.HostLoad{MemFree: ptr(4.0 * gib), MemTotal: ptr(30.0 * gib)}, now-hostLoadStaleMs)
 	noMemory := hostLoadFromContract(&contract.HostLoad{Cpus: ptr(int64(24))}, now-hostLoadStaleMs)
+	consumerOnly := hostLoadFromContract(&contract.HostLoad{TopCpu: []contract.HostCPUConsumer{{Command: "fixture"}}}, now)
 	noHeadroom := *stale
 	noHeadroom.MemFree = ptr(0.0)
 	for _, tc := range []struct {
@@ -157,6 +158,7 @@ func TestStalePlacementRequiresMemoryAndSlotRoom(t *testing.T) {
 		want          string
 	}{
 		{"first observation", nil, 0, 24, "waiting for its first load observation"},
+		{"consumer diagnostics only", consumerOnly, 0, 24, "waiting for its first load observation"},
 		{"stale with capacity", stale, 1, 24, ""},
 		{"missing cap", stale, 0, 0, "observation is stale and its concurrency limit is unknown"},
 		{"full cap", stale, 24, 24, "observation is stale and its concurrency limit is reached"},

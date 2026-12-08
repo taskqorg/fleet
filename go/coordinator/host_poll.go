@@ -59,7 +59,7 @@ type hostLoadObservation struct {
 }
 
 func hostLoadFromContract(l *contract.HostLoad, now int64) *hostLoadObservation {
-	if l == nil || l.Cpus == nil && l.Load1 == nil && l.MemFree == nil && l.MemTotal == nil && l.DiskFree == nil && l.DiskTotal == nil {
+	if l == nil {
 		return nil
 	}
 	var memAt, pressureAt int64
