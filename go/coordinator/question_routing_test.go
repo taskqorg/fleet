@@ -92,12 +92,13 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const project, pm = "hello-world", "invented-project-pm"
 	const pmDirector, worker = "agents@trial.test", "fleet-machine-blocker-fixture"
+	const machineClient = "00000000000000000000000000000000.access"
 	lifecycleSQL(t, e, `INSERT INTO person (email, name, roles, owner, loaded_at)
 		VALUES ($1, $1, ARRAY['operator'], false, now())`, worker)
-	lifecycleSQL(t, e, `INSERT INTO service_grant (name, project_id, request_id, asked_by, role, project_ids,
+	lifecycleSQL(t, e, `INSERT INTO service_grant (name, project_id, request_id, asked_by, role, project_ids, all_projects,
 		approved_at, adopted_at, expires_at, provider_check, binding_check, client_id)
-		VALUES ($1, $2, 'invented-blocker-grant', $3, 'operator', ARRAY['*'], now(), now(), now()+interval '1 hour',
-		'', '', 'invented-blocker-worker.access')`, worker, project, testOwnerEmail)
+		VALUES ($1, $2, 'invented-blocker-grant', $3, 'operator', ARRAY[]::text[], true, now(), now(), now()+interval '1 hour',
+		'', '', $4)`, worker, project, testOwnerEmail, machineClient)
 	if err := e.app.loadMachinePeople(e.ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +107,7 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	machineHeaders := e.ownerHeaders()
-	machineHeaders["X-Fleet-Person"] = "invented-blocker-worker.access"
+	machineHeaders["X-Fleet-Person"] = machineClient
 	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ($1, $2, $3, 1)`, pm, project, pmDirector)
 	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you)
 		VALUES ($1, 1, 'PM', 'Routing', 'pm', '', '', '', 'UTC', false)`, pm)
