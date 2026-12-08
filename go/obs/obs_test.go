@@ -186,3 +186,17 @@ func TestMarkRefusedThroughWrapper(t *testing.T) {
 		t.Fatal("MarkRefused did not reach the Recorder under a wrapper")
 	}
 }
+
+func TestWriterReportsOutageThatRecoveredBeforeNotification(t *testing.T) {
+	var transitions []string
+	w := &Writer{Fails: 3, OnDown: func() { transitions = append(transitions, "down") },
+		OnUp: func(n int64) { transitions = append(transitions, fmt.Sprintf("up:%d", n)) }}
+	ctx := context.Background()
+	for range 3 {
+		w.ObserveInsert(ctx, 2, fmt.Errorf("fixture outage"))
+	}
+	w.ObserveInsert(ctx, 1, nil)
+	if stillDown := w.notifyInsertProblem(false); stillDown || fmt.Sprint(transitions) != "[down up:6]" {
+		t.Fatalf("notifications = %v, down = %v", transitions, stillDown)
+	}
+}

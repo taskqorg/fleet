@@ -8,8 +8,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -35,16 +38,17 @@ var fleetProcesses = map[string][]string{
 }
 
 var (
-	spanMu            sync.Mutex
-	spanDir           string
-	spanOutboxDropped atomic.Uint64
+	spanDir            string
+	spanOutboxDropped  atomic.Uint64
+	spanStagingDropped atomic.Uint64
+	spanStagingBytes   = int64(spanOutboxMaxBatches()) * maxRequestBytes
 )
 
 const defaultSpanOutboxMaxBatches = 32
 
 func spanOutboxMaxBatches() int {
 	n, err := strconv.Atoi(os.Getenv("FLEET_SPAN_OUTBOX_MAX_BATCHES"))
-	if err != nil || n < 1 {
+	if err != nil || n < 1 || int64(n) > math.MaxInt64/maxRequestBytes {
 		return defaultSpanOutboxMaxBatches
 	}
 	return n
@@ -83,31 +87,59 @@ func appendSpan(s *obs.Span) {
 	if err != nil {
 		return
 	}
-	spanMu.Lock()
-	defer spanMu.Unlock()
-	f, err := os.OpenFile(filepath.Join(spanDir, "current.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		return
-	}
-	f.Write(append(b, '\n'))
-	f.Close()
+	appendSpanLine(spanDir, b, spanStagingBytes)
 }
 
-// queueSpans rotates staged files and removes each after the bounded enqueue commits.
+// Sidecars share the same spool and never wait on its lock or append beyond its byte budget.
+func appendSpanLine(dir string, line []byte, maxBytes int64) {
+	written := withSpanSpool(dir, func(current string) bool {
+		f, err := os.OpenFile(current, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return false
+		}
+		defer f.Close()
+		stat, err := f.Stat()
+		if err != nil || int64(len(line))+1 > maxBytes-stat.Size() {
+			return false
+		}
+		_, err = f.Write(append(line, '\n'))
+		return err == nil
+	})
+	if !written {
+		spanStagingDropped.Add(1)
+	}
+}
+
+func withSpanSpool(dir string, use func(string) bool) bool {
+	if dir == "" {
+		return false
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, "span.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return false
+	}
+	defer lock.Close()
+	return unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil &&
+		use(filepath.Join(dir, "current.jsonl"))
+}
+
+// queueSpans rotates the shared spool and any browser file left by an older executor.
 func queueSpans(db *sql.DB, maxBatches int) {
-	spanMu.Lock()
-	cur := filepath.Join(spanDir, "current.jsonl")
-	if st, err := os.Stat(cur); err == nil && st.Size() > 0 {
-		os.Rename(cur, filepath.Join(spanDir, fmt.Sprintf("pending-%d.jsonl", time.Now().UnixNano())))
-	}
-	spanMu.Unlock()
-	if _, err := os.Stat(filepath.Join(spanDir, "browser-current.jsonl")); err == nil {
-		// Browser sidecars and the poller use the same file lock for append and rotation.
-		withBrowserSpanFile(spanDir, func(current string) {
-			os.Rename(current, filepath.Join(spanDir, fmt.Sprintf("pending-browser-%d.jsonl", time.Now().UnixNano())))
-		})
-	}
 	files, _ := filepath.Glob(filepath.Join(spanDir, "pending-*.jsonl"))
+	if len(files) == 0 {
+		withSpanSpool(spanDir, func(current string) bool {
+			st, err := os.Stat(current)
+			return err == nil && st.Size() > 0 &&
+				os.Rename(current, filepath.Join(spanDir, fmt.Sprintf("pending-%d.jsonl", time.Now().UnixNano()))) == nil
+		})
+		if _, err := os.Stat(filepath.Join(spanDir, "browser-current.jsonl")); err == nil {
+			// Browser sidecars and the poller use the same file lock for append and rotation.
+			withBrowserSpanFile(spanDir, func(current string) {
+				os.Rename(current, filepath.Join(spanDir, fmt.Sprintf("pending-browser-%d.jsonl", time.Now().UnixNano())))
+			})
+		}
+		files, _ = filepath.Glob(filepath.Join(spanDir, "pending-*.jsonl"))
+	}
 	sort.Strings(files)
 	if len(files) == 0 {
 		if err := queueSpanBatches(db, nil, maxBatches); err != nil {
@@ -135,10 +167,17 @@ func queueSpans(db *sql.DB, maxBatches int) {
 }
 
 func queueSpanBatches(db *sql.DB, batches []contract.SpanBatchRequest, maxBatches int) error {
-	newest := make([]string, 0, min(len(batches), maxBatches))
+	spanFlight.Lock()
+	defer spanFlight.Unlock()
+	claimed := spanFlight.rows[db]
+	waiting := maxBatches
+	if claimed != 0 {
+		waiting--
+	}
+	newest := make([]string, 0, min(len(batches), waiting))
 	var dropped uint64
 	for i := len(batches) - 1; i >= 0; i-- {
-		if len(newest) < maxBatches {
+		if len(newest) < waiting {
 			if body := enc(batches[i]); len(body) <= maxRequestBytes {
 				newest = append(newest, body)
 				continue
@@ -157,9 +196,12 @@ func queueSpanBatches(db *sql.DB, batches []contract.SpanBatchRequest, maxBatche
 			return err
 		}
 	}
-	rows, err := tx.Query(`DELETE FROM outbox WHERE rowid IN (
-		SELECT rowid FROM outbox WHERE route=? ORDER BY rowid DESC LIMIT -1 OFFSET ?
-	) RETURNING coalesce(json_array_length(body,'$.spans'),0)`, spansRoute, maxBatches)
+	rows, err := tx.Query(`DELETE FROM outbox WHERE route=? AND rowid<>? AND
+		(octet_length(body)>? OR rowid IN (
+			SELECT rowid FROM outbox WHERE route=? AND rowid<>? AND octet_length(body)<=?
+			ORDER BY rowid DESC LIMIT -1 OFFSET ?
+		)) RETURNING coalesce(json_array_length(body,'$.spans'),0)`,
+		spansRoute, claimed, maxRequestBytes, spansRoute, claimed, maxRequestBytes, waiting)
 	if err != nil {
 		return err
 	}
@@ -189,6 +231,75 @@ func countSpanOutboxDrop(n uint64, reason string) {
 }
 
 var spansRoute = contract.RouteSpans.Path
+
+// The span lane claims one row before reading its body. Eviction protects only that row.
+var spanFlight = struct {
+	sync.Mutex
+	rows map[*sql.DB]int64
+}{rows: make(map[*sql.DB]int64)}
+
+const spanRetryKey = "row spans"
+
+func (p *outboxPass) spanLane(rowID int64) error {
+	if p.stopped() || retryWaiting(spanRetryKey) {
+		return nil
+	}
+	db := p.db
+	spanFlight.Lock()
+	var body string
+	err := db.QueryRow("SELECT body FROM outbox WHERE rowid=? AND route=?", rowID, spansRoute).Scan(&body)
+	if err == nil {
+		spanFlight.rows[db] = rowID
+	}
+	spanFlight.Unlock()
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() {
+		spanFlight.Lock()
+		delete(spanFlight.rows, db)
+		spanFlight.Unlock()
+	}()
+
+	a := answer{kind: answerReject, status: http.StatusRequestEntityTooLarge}
+	if len(body) <= maxRequestBytes {
+		a = hostDelivery(context.Background(), deliveryClient, p.url, p.token, spansRoute, decM(body))
+	}
+	if a.kind == answerRetry || a.kind == answerEdge {
+		reason := outboxFailure(a)
+		if _, err := db.Exec("UPDATE outbox SET attempts=attempts+1,last_error=? WHERE rowid=?", reason, rowID); err != nil {
+			return err
+		}
+		markRetry(spanRetryKey)
+		p.mu.Lock()
+		if p.retryErr == nil {
+			p.retryErr = fmt.Errorf("%s: %s", spansRoute, reason)
+		}
+		p.mu.Unlock()
+		return nil
+	}
+	spanFlight.Lock()
+	_, err = db.Exec("DELETE FROM outbox WHERE rowid=?", rowID)
+	delete(spanFlight.rows, db)
+	spanFlight.Unlock()
+	if err != nil {
+		return err
+	}
+	clearRetry(spanRetryKey)
+	if a.kind == answerReject {
+		batch := typed[contract.SpanBatchRequest](decM(body))
+		countSpanOutboxDrop(uint64(len(batch.Spans)), fmt.Sprintf("HTTP %d", a.status))
+		return nil
+	}
+	p.mu.Lock()
+	p.sent = true
+	p.mu.Unlock()
+	lastSent.Store(nowMs())
+	return nil
+}
 
 func durationMs(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(), 10) }
 
@@ -331,7 +442,7 @@ func observeDeliveryAnswer(s *obs.Span, a answer, elapsed time.Duration) {
 }
 
 // An MCP process records a deadline independently of the delivery lane, including when the row has yet to send.
-// Publish a complete pending file for the host's span spool to pick up. A telemetry failure cannot change the reply.
+// Append to the host's bounded spool. A telemetry failure cannot change the reply.
 func recordToolPending(db *sql.DB, host, command, execution, route, operation, key string, started time.Time) {
 	ctx := toolSpanContext(db, command, execution)
 	if ctx == nil {
@@ -351,15 +462,7 @@ func recordToolPending(db *sql.DB, host, command, execution, route, operation, k
 	if dir == "" {
 		return
 	}
-	f, err := os.CreateTemp(filepath.Join(dir, "spans"), "tool-*")
-	if err != nil {
-		return
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(append(line, '\n'))
-	if closeErr := f.Close(); err == nil && closeErr == nil {
-		os.Rename(f.Name(), filepath.Join(filepath.Dir(f.Name()), "pending-"+filepath.Base(f.Name())+".jsonl"))
-	}
+	appendSpanLine(filepath.Join(dir, "spans"), line, spanStagingBytes)
 }
 
 func withBrowserSpanFile(dir string, use func(string)) {
@@ -371,7 +474,7 @@ func withBrowserSpanFile(dir string, use func(string)) {
 		return
 	}
 	defer lock.Close()
-	if unix.Flock(int(lock.Fd()), unix.LOCK_EX) == nil {
+	if unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil {
 		use(filepath.Join(dir, "browser-current.jsonl"))
 	}
 }
@@ -403,14 +506,10 @@ func (b *browserToolTelemetry) record(request mcpRequest, size int, failed bool,
 	if b.Root == "" {
 		return
 	}
-	withBrowserSpanFile(filepath.Join(b.Root, "spans"), func(current string) {
-		f, err := os.OpenFile(current, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
-			return
-		}
-		defer f.Close()
-		json.NewEncoder(f).Encode(s)
-	})
+	line, err := json.Marshal(s)
+	if err == nil {
+		appendSpanLine(filepath.Join(b.Root, "spans"), line, spanStagingBytes)
+	}
 }
 
 func spanBatches(file string) ([]contract.SpanBatchRequest, error) {
@@ -507,6 +606,7 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 	ctx, hb := obs.Start(context.Background(), "host.heartbeat", obs.KindCheck)
 	spanUploadHistogram(hb)
 	hb.Set("fleet.span_outbox_dropped", strconv.FormatUint(spanOutboxDropped.Load(), 10))
+	hb.Set("fleet.span_staging_dropped", strconv.FormatUint(spanStagingDropped.Load(), 10))
 	if l, ok := load1(); ok {
 		hb.Load1 = &l
 	} else {

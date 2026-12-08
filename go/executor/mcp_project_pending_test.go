@@ -145,11 +145,7 @@ func TestProjectToolPendingRecovery(t *testing.T) {
 				t.Fatal(again)
 			}
 			call("agent_tool_result", M{"requestKey": key}, ctx)
-			files, err := filepath.Glob(filepath.Join(spool, "pending-*.jsonl"))
-			if err != nil || len(files) != 1 {
-				t.Fatalf("expected one original pending span after repeated lookups, got %v (%v)", files, err)
-			}
-			raw, err := os.ReadFile(files[0])
+			raw, err := os.ReadFile(filepath.Join(spool, "current.jsonl"))
 			if err != nil {
 				t.Fatal(err)
 			}

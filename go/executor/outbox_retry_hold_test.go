@@ -254,7 +254,7 @@ func TestServerErrorRowSetAsideAfterLimit(t *testing.T) {
 // A dial failure on the telemetry route must never hold execution deliveries.
 func TestUnreachableSpanLaneLeavesWorkAvailable(t *testing.T) {
 	resetRetryRows(t)
-	t.Cleanup(func() { retryDone(outboxRow{route: spansRoute}.retryKey()) })
+	t.Cleanup(func() { clearRetry(spanRetryKey) })
 	db := journal(t)
 	defer db.Close()
 	if err := queue(db, spansRoute, M{"batchId": "fixture", "spans": []M{{}}}); err != nil {
@@ -291,7 +291,7 @@ func TestUnreachableSpanLaneLeavesWorkAvailable(t *testing.T) {
 		t.Fatalf("work stayed queued: %d, %v", eventRows, err)
 	}
 	before := spanOutboxDropped.Load()
-	retryDone(outboxRow{route: spansRoute}.retryKey())
+	clearRetry(spanRetryKey)
 	if err := flush(db, server.URL, "invented-token", "fixture-host"); err != nil {
 		t.Fatal(err)
 	}

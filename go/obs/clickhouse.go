@@ -200,11 +200,12 @@ type Writer struct {
 	loss        atomic.Pointer[WriterLoss]
 	discarded   atomic.Int64
 
-	insertMu  sync.Mutex
-	downDrop  int64
-	failed    int
-	down      bool
-	recovered int64
+	insertMu    sync.Mutex
+	downDrop    int64
+	failed      int
+	down        bool
+	pendingDown bool
+	recovered   int64
 
 	payloadWritesMu sync.Mutex
 	payloadWrites   [64]PayloadStorageWrite
@@ -313,18 +314,7 @@ func (w *Writer) Run(ctx context.Context) {
 				return
 			case <-w.notes:
 			}
-			w.insertMu.Lock()
-			down, recovered := w.down, w.recovered
-			w.insertMu.Unlock()
-			if down == notifiedDown {
-				continue
-			}
-			notifiedDown = down
-			if down && w.OnDown != nil {
-				w.OnDown()
-			} else if !down && w.OnUp != nil {
-				w.OnUp(recovered)
-			}
+			notifiedDown = w.notifyInsertProblem(notifiedDown)
 		}
 	}()
 	go func() {
@@ -392,7 +382,7 @@ func (w *Writer) ObserveInsert(ctx context.Context, count int, err error) {
 		}
 		w.recordLoss(int64(count), insertErrorClass(err))
 		if w.failed++; w.failed >= w.Fails && !w.down {
-			w.down = true
+			w.down, w.pendingDown = true, true
 			w.wakeInsertProblem()
 		}
 		return
@@ -407,6 +397,27 @@ func (w *Writer) ObserveInsert(ctx context.Context, count int, err error) {
 		s.End(nil)
 		w.wakeInsertProblem()
 	}
+}
+
+// Retain a threshold crossing until the Problem worker observes it, even after recovery.
+func (w *Writer) notifyInsertProblem(notifiedDown bool) bool {
+	w.insertMu.Lock()
+	down, crossed, recovered := w.down, w.pendingDown, w.recovered
+	w.pendingDown = false
+	w.insertMu.Unlock()
+	if !notifiedDown && (crossed || down) {
+		if w.OnDown != nil {
+			w.OnDown()
+		}
+		notifiedDown = true
+	}
+	if notifiedDown && !down {
+		if w.OnUp != nil {
+			w.OnUp(recovered)
+		}
+		notifiedDown = false
+	}
+	return notifiedDown
 }
 
 // One pending wake is enough to reconcile the latest state. Problem writes cannot hold an insert caller.

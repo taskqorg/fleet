@@ -442,15 +442,19 @@ func queue(db execer, route string, v any) error {
 
 var heldOnly atomic.Bool
 
-// A retry holds one row or the span lane while other lanes flow.
-func retryWait(key string) bool {
+// Rows that got a retry answer (5xx, 429, timeout), by rowKey: each waits out its own backoff while other rows flow.
+func retryWait(n int64) bool { return retryWaiting(rowKey(n)) }
+
+func retryWaiting(key string) bool {
 	holdMu.Lock()
 	defer holdMu.Unlock()
 	r, ok := holds[key]
 	return ok && nowMs() < r.nextAt
 }
 
-func retryFailed(key string) {
+func retryFailed(n int64) { markRetry(rowKey(n)) }
+
+func markRetry(key string) {
 	holdMu.Lock()
 	defer holdMu.Unlock()
 	attempts, first := 0, nowMs()
@@ -463,7 +467,9 @@ func retryFailed(key string) {
 	holds[key] = &hold{attempts: attempts, nextAt: nowMs() + backoff(int64(attempts)), firstAt: first}
 }
 
-func retryDone(key string) {
+func retryDone(n int64) { clearRetry(rowKey(n)) }
+
+func clearRetry(key string) {
 	holdMu.Lock()
 	defer holdMu.Unlock()
 	delete(holds, key)
@@ -482,14 +488,6 @@ type outboxRow struct {
 	loaded                     bool // its body was read: still queued
 	queuedAt                   sql.NullInt64
 	queuedBehind               sql.NullBool
-}
-
-func (r outboxRow) retryKey() string {
-	if r.route == spansRoute {
-		// The oldest batch can be evicted while a request is in flight.
-		return "retry " + spansRoute
-	}
-	return rowKey(r.n)
 }
 
 // laneBusy: lanes with a delivery in flight, by journal. A scan skips them; their newer rows go with their next run, in
@@ -606,7 +604,7 @@ const outboxBoardWaitSQL = `CASE WHEN route=? AND json_valid(body) THEN CASE
 // execution (its route when it has none): one slow row must not stop other executions' events and receipts (16 Nov
 // 2026: a cancelled project operation at the head held 435 rows and the update drain). When the coordinator as a whole
 // cannot be reached (dial refused or timed out) or answers 429 or 503, every lane holds for 2 s, then one request probes
-// it (mayAsk). Span failures only affect their own lane and never take the probe.
+// it (mayAsk). Span batches use their own backoff and never set the coordinator stop.
 func startFlush(db *sql.DB, url, token, host string) (wait func() error, err error) {
 	// The scan reads lane keys only (in SQL; a body that is not JSON is in its route's lane) and claims idle lanes under
 	// laneMu: a lane run that ends meanwhile releases its lane after the scan, so no claimed lane holds rows its earlier
@@ -739,6 +737,9 @@ func flush(db *sql.DB, url, token, host string) error {
 // lane delivers one lane's rows in order until they are sent or one holds the lane. Bodies are read once its head row
 // may go, so a held lane does not reread its backlog on every scan.
 func (p *outboxPass) lane(rows []outboxRow) error {
+	if rows[0].route == spansRoute {
+		return p.spanLane(rows[0].n)
+	}
 	db := p.db
 	single, read := false, false
 	nextTool := 0
@@ -750,21 +751,20 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			return nil
 		}
 		r := rows[i]
-		spanBatch := r.route == spansRoute
 		// hold ends the lane; route also holds the route for this pass's other lanes.
 		hold := func(route bool) {
 			p.mu.Lock()
 			if route {
 				p.routes[r.route] = true
 			}
-			p.held = p.held || !spanBatch
+			p.held = true
 			p.mu.Unlock()
 		}
 		if p.routeHeld(r.route) || edgeWait(r.route) {
 			hold(true)
 			return nil
 		}
-		if retryWait(r.retryKey()) {
+		if retryWait(r.n) {
 			hold(false)
 			return nil
 		}
@@ -793,7 +793,7 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 				if _, err := db.Exec("DELETE FROM outbox WHERE rowid=?", r.n); err != nil {
 					return err
 				}
-				retryDone(r.retryKey())
+				retryDone(r.n)
 				i++
 				continue
 			}
@@ -822,14 +822,10 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			}
 			shrinkEvents(value, maxRequestBytes) // one event over the cap is cut, never refused whole (2026-11-25: 1-4 MB events lost)
 		}
-		probe := false
-		if !spanBatch {
-			var ok bool
-			ok, probe = mayAsk(db)
-			if !ok {
-				hold(false)
-				return nil
-			}
+		ok, probe := mayAsk(db)
+		if !ok {
+			hold(false)
+			return nil
 		}
 		ctx, span := toolDeliverySpan(db, r, value)
 		// The lane snapshot supplies the first waiting tool when it was already queued. Later arrivals
@@ -893,10 +889,8 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			eventSpan.End(err)
 		}
 		busy := a.kind == answerRetry && (a.status == http.StatusTooManyRequests || a.status == http.StatusServiceUnavailable)
-		stop := !spanBatch && (a.kind == answerRetry && a.unreachable || busy)
-		if !spanBatch {
-			answered(db, !stop, probe)
-		}
+		stop := a.kind == answerRetry && (a.unreachable || busy)
+		answered(db, !stop, probe)
 		if a.kind != answerOK {
 			for _, row := range batch {
 				if _, err := db.Exec("UPDATE outbox SET attempts=attempts+1,last_error=? WHERE rowid=?", outboxFailure(a), row.n); err != nil {
@@ -905,7 +899,7 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 				}
 			}
 		}
-		serverFailed := !spanBatch && a.kind == answerRetry && !stop && len(batch) == 1 && serverFailedLong(r.n, a)
+		serverFailed := a.kind == answerRetry && !stop && len(batch) == 1 && serverFailedLong(r.n, a)
 		if serverFailed {
 			a.kind = answerReject // set aside below, reported as outbox.failed on its execution
 		}
@@ -932,7 +926,7 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 				continue
 			}
 			for _, b := range batch {
-				retryFailed(b.retryKey())
+				retryFailed(b.n)
 			}
 			p.mu.Lock()
 			if p.retryErr == nil {
@@ -947,18 +941,6 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 			endEvent("edge_hold", nil)
 			return nil
 		case answerReject:
-			if spanBatch {
-				var dropped uint64
-				err := db.QueryRow(`DELETE FROM outbox WHERE rowid=? AND route=?
-					RETURNING coalesce(json_array_length(body,'$.spans'),0)`, r.n, spansRoute).Scan(&dropped)
-				if err != nil && !errors.Is(err, sql.ErrNoRows) {
-					return err
-				}
-				countSpanOutboxDrop(dropped, fmt.Sprintf("HTTP %d", a.status))
-				retryDone(r.retryKey())
-				i++
-				continue
-			}
 			// A rolled-back coordinator replies "Invalid body" when strict decoding rejects the extra field.
 			// Persist a metadata-only downgrade on the same row before retrying it once.
 			if r.route == contract.RouteReceipts.Path && legacyReceiptBody(a) {
@@ -967,7 +949,7 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 					WHERE rowid=? AND json_type(body,'$.nativeSpawn')='object' RETURNING body`, r.n).Scan(&body)
 				if err == nil {
 					rows[i].body = body
-					retryDone(r.retryKey())
+					retryDone(r.n)
 					continue
 				}
 				if !errors.Is(err, sql.ErrNoRows) {
@@ -1003,13 +985,13 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 				} else {
 					endEvent("set_aside", nil)
 				}
-				retryDone(r.retryKey())
+				retryDone(r.n)
 				i++
 				continue
 			}
 		}
 		for _, b := range batch {
-			retryDone(b.retryKey())
+			retryDone(b.n)
 		}
 		i += len(batch)
 		p.mu.Lock()
