@@ -162,6 +162,16 @@ Log in once per subscription per environment that runs it. The table states prov
 *   **Project without the Mac.** `config/projects/desiign` (`Amoenum/desiign`, no repository connection: git runs with the host's own access, like `cs` (organization deploy keys are off), `integration.mode: direct`, environments `owner-mac` and `windows`; roles follow the project's D09: `worker` Claude, `designer` Codex). On the deployed coordinator, Alina is an operator in `people.json` (outside the repository) with a grant on `desiign` only, and `account_update` gives the owner's subscriptions `take.projects: ["desiign"]`, so her work runs on his plans. Her Mac, store and file locations come later.
 *   **Live (2026-11-10, release `3ec7127e5ac1`).** Alina is in `people.json` (operator, `project:desiign`) and in the Cloudflare Access group `fleet-people`, so she signs in at `https://fleet.ufobe.com`. The owner's seven subscriptions have `take.projects: ["desiign"]`. Each host's `FLEET_PROJECT_ROOTS` lists its desiign checkout. Checks: as Alina, `project_list` returns only `desiign`, `/api/projects/cs` is 404 and `/api/accounts` is 403, while the owner sees every project. A task she directed ran on `claude-owner` on `owner-mac` through take (`directedBy` the owner, `takenFrom` Alina) and completed. Gap: `task.taken_from` stays empty; only the execution records the take.
 
+### Explicit conversation subscription
+
+A person may choose the conversation's explicit `account` in the Account picker, or set or clear it through `session_transition`. The subscription requirement has its own authority rule, separate from the director's project grants.
+
+Fleet marks subscription-testing profiles by their existing trusted profile `id`. The allowed IDs are `pins-qualify-codex`, `pins-qualify-claude` and `pins-qualify-antigravity`. Agent requests to set or clear `account` through `session_start`, `session_transition` or `session_profile` require the destination profile to be on that list. An agent's fork of an ordinary conversation starts without an explicit account. A subscription-testing fork retains its source account. The coordinator's qualification and Lab placement controls continue to supply the named subscription for their trials.
+
+An agent must clear a subscription-testing conversation's explicit account before switching it to an ordinary profile.
+
+For legacy open task conversations, clear only pins with retained evidence that an agent set the current choice. Preserve person-set choices and choices with unknown provenance. Record each cleared conversation and its previous choice in the existing audit log.
+
 ### 6. Dispatch
 
 The coordinator's dispatch pass places queued agent executions in queue order. Host polls can wake the pass. Queue time records the constraints: project, harness, profile, director, priority and any explicit subscription or host. Dispatch considers preparing executions that have no host and no stop request. A candidate is a subscription and a host where it has a binding.

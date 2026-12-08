@@ -572,9 +572,7 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 		VALUES ('review-claude','review-claude','claude',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{"bindings": []doc{{
 		"hostId": alternate, "binding": "claude-login", "readiness": "ready", "models": []string{"sonnet"},
 	}}}))
-	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
-		VALUES ('review-local','review-local','codex',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{"bindings": []doc{binding}}))
-	for account, id := range map[string]string{"review-account": host, "review-claude": alternate, "review-local": host} {
+	for account, id := range map[string]string{"review-account": host, "review-claude": alternate} {
 		reading := newID()
 		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,data)
 			VALUES ($1,'agent_run','succeeded',$2,$3,'{}')`, reading, account, id)
@@ -722,7 +720,11 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO command (id,execution_id,host_id,project_id,kind,status,payload,handed_out)
 		VALUES ($1,$2,$3,$4,'start','started','{}',true)`, otherCommand, other, host, projectID)
 	e.opInto(t, "hosts_update", doc{"id": host, "maxConcurrent": 2}, e.ownerHeaders(), &updated)
-	unpinned := doc{"role": "reviewer", "account": "review-local", "requestId": "unrelated-can-finish", "text": "Review the invented candidate."}
+	// Leave only the busy host eligible while an unrelated run can still release a slot.
+	projectItem := doc{"kind": "project", "id": projectID}
+	e.opInto(t, "balance_set", doc{"item": projectItem, "field": "only",
+		"value": contract.BalanceOnly{Hosts: []string{host}, Subscriptions: []string{}}}, e.ownerHeaders(), &contract.BalanceSetReply{})
+	unpinned := doc{"role": "reviewer", "requestId": "unrelated-can-finish", "text": "Review the invented candidate."}
 	if code, body := start(unpinned); code != 200 {
 		t.Fatalf("unrelated active run can free a slot: %d %v", code, body)
 	}
@@ -730,6 +732,8 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 	if code, body := startFrom(host, other, otherCommand, hostHeaders, pinned); code != 409 || !strings.Contains(string(jsonBytes(body)), "Omit hostId") {
 		t.Fatalf("callers occupying both slots should be refused: %d %v", code, body)
 	}
+	e.opInto(t, "balance_set", doc{"item": projectItem, "field": "only",
+		"value": contract.BalanceOnly{Hosts: []string{}, Subscriptions: []string{}}}, e.ownerHeaders(), &contract.BalanceSetReply{})
 
 	// Both hosts are saturated. The first reviewer can wait while the alternate caller has no pending review.
 	// The second request would close the cycle across both hosts, so refuse it before creating a session.
