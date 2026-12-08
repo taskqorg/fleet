@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -94,6 +95,16 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 			t.Fatal("the subscription took work before a fresh reading")
 		}
 	}
+	// During rollout an incomplete dispatch can leave the legacy row open.
+	legacy := "subscription:" + accountID + ":limit"
+	if err := e.app.store.Write(e.ctx, nil, []string{DISPATCH}, func(q *Request) error {
+		return problemRaise(q, "", Problem{Cause: legacy, Text: "Legacy dispatch stall"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	partial := *e.app.subscriptionStalls.Load()
+	partial.skipped = true
+	e.app.subscriptionStalls.Store(&partial)
 	readProblems := func() []contract.ProblemRow {
 		t.Helper()
 		if _, err := digestStateRules(e.ctx, e.app, time.Now()); err != nil {
@@ -112,13 +123,24 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	stalls := readProblems()
 	if len(stalls) != 1 || stalls[0].Cause != "problem:subscription:"+accountID+":limit" ||
 		stalls[0].Severity != contract.ProblemSeverityCritical || !strings.Contains(stalls[0].Text, accountID) ||
-		!strings.Contains(stalls[0].Text, "5 runs") || !strings.Contains(stalls[0].Text, "since") ||
+		!strings.Contains(stalls[0].Text, "at least 5 runs") || !strings.Contains(stalls[0].Text, "since") ||
 		!strings.Contains(stalls[0].Text, blockedReset.Format("2006-01-02 15:04:05 MST")) {
 		t.Fatalf("want one critical subscription Problem with count, queue time and reset, got %+v", stalls)
 	}
 	problemID := stalls[0].Id
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, problemsWatch); err != nil {
 		t.Fatal(err)
+	}
+	cancelled, cancel := context.WithCancel(e.ctx)
+	cancel()
+	if err := e.app.dispatchRun(cancelled, ""); err == nil {
+		t.Fatal("cancelled dispatch should fail to observe the queue")
+	}
+	stalls = readProblems()
+	if len(stalls) != 1 || stalls[0].Id != problemID || stalls[0].QuestionId != nil ||
+		!strings.Contains(stalls[0].Text, "Wait count and queue time unknown") ||
+		!strings.Contains(stalls[0].Text, "Next reset unknown") {
+		t.Fatalf("incomplete dispatch should preserve the Problem and mark stale evidence unknown: %+v", stalls)
 	}
 	switchReset := blockedReset.Add(time.Hour)
 	lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,delta,type,event_seq,updated_at,payload)
@@ -128,6 +150,7 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	dispatch()
 	stalls = readProblems()
 	if len(stalls) != 1 || stalls[0].Id != problemID || stalls[0].QuestionId != nil ||
+		!strings.Contains(stalls[0].Text, "5 runs") || strings.Contains(stalls[0].Text, "at least") ||
 		!strings.Contains(stalls[0].Text, switchReset.Format("2006-01-02 15:04:05 MST")) {
 		t.Fatalf("switch point should refresh the same Problem without a question: %+v", stalls)
 	}

@@ -1,12 +1,14 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 const (
@@ -19,6 +21,23 @@ type subscriptionStall struct {
 	count        int
 	oldest       int64
 	reading      *Reading
+}
+
+type subscriptionStallEvidence struct {
+	Name  string   `json:"subscriptionName"`
+	Value *float64 `json:"value,omitempty"`
+}
+
+func unknownSubscriptionStall(p db.Problem) *Problem {
+	var data subscriptionStallEvidence
+	_ = json.Unmarshal(p.Data, &data)
+	id, reason, _ := strings.Cut(strings.TrimPrefix(p.Cause, subscriptionStallPrefix), ":")
+	data.Name, data.Value = firstString(data.Name, id), nil
+	message := fmt.Sprintf("Subscription %s (%s) · Wait count and queue time unknown.", data.Name, strings.ReplaceAll(reason, "-", " "))
+	if reason == "limit" {
+		message += " Next reset unknown."
+	}
+	return &Problem{Cause: p.Cause, Rule: subscriptionStallRule, Text: message, Data: data}
 }
 
 // subscriptionCause recognizes the existing placement keys. Other subscription

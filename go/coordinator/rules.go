@@ -282,11 +282,16 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 		dispatch := a.subscriptionStalls.Load()
 		stalls := dispatch.subscriptionFindings()
 		observed := current
+		legacy := make([]string, 0, len(stalls))
 		for i := range stalls {
 			f := &stalls[i]
 			f.Since = firstString(since[f.Cause], at.UTC().Format(time.RFC3339))
+			legacy = append(legacy, strings.TrimPrefix(f.Cause, "problem:"))
 			observed = append(observed, Problem{Cause: f.Cause, Rule: f.Rule, Text: *f.Text, Severity: contract.ProblemSeverityCritical,
-				RefreshText: true, RefreshData: true, Data: ruleProblemData{Value: &f.Value}})
+				RefreshText: true, RefreshData: true, Data: subscriptionStallEvidence{Name: f.Subject, Value: &f.Value}})
+		}
+		if err := problemsClose(q, legacy); err != nil {
+			return err
 		}
 		afterCommit(q, func() { findings = append(findings, stalls...) })
 		return digestProblemsSync(q, observed, signals.flowKnown, signals.questions.known, dispatch != nil && !dispatch.skipped)

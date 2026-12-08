@@ -1475,6 +1475,12 @@ func (st *dispatchStalls) add(cause string, s dispatchStall) {
 // run of 37 queued sessions). Host context is read once per pass, and liveness also reads the current poll cache.
 // A run ending meanwhile only frees a slot this pass does not count yet. polling == "" evaluates and assigns every host.
 func (a *App) dispatchRun(ctx context.Context, polling string) error {
+	st := &dispatchStalls{causes: map[string]dispatchStall{}, subscriptions: map[string]subscriptionStall{}}
+	finished := false
+	defer func() {
+		st.skipped = st.skipped || !finished
+		a.subscriptionStalls.Store(st)
+	}()
 	if a.updateDrain.Draining() {
 		return nil
 	}
@@ -1496,7 +1502,6 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 	}); err != nil {
 		return err
 	}
-	st := &dispatchStalls{causes: map[string]dispatchStall{}, subscriptions: map[string]subscriptionStall{}}
 	var passErr error
 	for _, id := range ids {
 		if ctx.Err() != nil {
@@ -1570,8 +1575,8 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 		}
 		a.updateDrain.Leave()
 	}
+	finished = true
 	err := a.store.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error { return dispatchStallsSet(q, st) })
-	a.subscriptionStalls.Store(st)
 	return errors.Join(passErr, err)
 }
 
