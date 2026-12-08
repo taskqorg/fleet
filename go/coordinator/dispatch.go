@@ -2477,6 +2477,10 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 				}
 			}
 			p.FleetOperations = rawList(opsList)
+		} else if toolPerson != nil && !machineDirector && task != "" && deref(d.ProjectID) != "" {
+			const name = "questions_withdraw"
+			op := contract.Operations[name]
+			p.FleetOperations = rawList([]agentOperation{{Name: name, Description: op.Description, InputSchema: op.AgentSchema()}})
 		}
 	}
 	if len(dp.Inputs) > 0 {

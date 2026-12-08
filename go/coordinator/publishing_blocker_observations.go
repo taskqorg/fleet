@@ -175,6 +175,9 @@ func observePublishingBlockers(q *Request, b *contract.PublishingHostRecord) err
 	if observedAt.IsZero() {
 		return nil // Older host receipts can arrive late. Use the delivery pass for those.
 	}
+	if err := observePublishingTaskBlockers(q, b, observedAt); err != nil {
+		return err
+	}
 	ps, err := q.db().OpenDeliveryProblems(q.ctx(), db.OpenDeliveryProblemsParams{Host: &b.Host, Repo: &b.Repo, ProjectID: b.ProjectId})
 	if err != nil {
 		return err

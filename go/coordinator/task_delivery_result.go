@@ -49,6 +49,9 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 			return err
 		}
 		for _, it := range repo.items {
+			if reposByURL[it.Url] != nil {
+				continue // The exact request observation is newer than the open-list sample.
+			}
 			switch it.Stage {
 			case contract.DeliveryStagePrOpen, contract.DeliveryStagePrCi, contract.DeliveryStagePrFailed,
 				contract.DeliveryStageMqWait, contract.DeliveryStageMqCi, contract.DeliveryStageMqFailed:
@@ -79,6 +82,10 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 			return err
 		}
 		pr := applyGitLabInstallation(deployments[match.projectID], match.pr, repo.gitLabInstalls[match.projectID][match.pr.MergeSHA])
+		fact, observed := taskBlockerDeliveryFact(pr, repo.ci)
+		if err := observeTaskBlockerDelivery(q, t.ID, pr, observed, fact); err != nil {
+			return err
+		}
 		if err := retainTaskDelivery(q, t, pr); err != nil {
 			return err
 		}

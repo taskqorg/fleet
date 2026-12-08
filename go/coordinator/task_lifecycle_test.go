@@ -1211,6 +1211,11 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 	if err := json.Unmarshal(command.Payload, &start); err != nil || isTrue(start.HideQueueList) || isTrue(start.HideSessionHandoffs) {
 		t.Fatalf("machine-directed continuation hid standard worker tools: %v", err)
 	}
+	if !slices.ContainsFunc(start.FleetOperations, func(raw json.RawMessage) bool {
+		return jsonPathString(raw, "name") == "questions_withdraw"
+	}) {
+		t.Fatal("task continuation has no withdrawal tool")
+	}
 	for _, operation := range []string{"execution_status", "queue_list", "session_handoffs", "publishing_capabilities", "publishing_ci_recovery"} {
 		if status, reply := toolCall(continuation.ID, command.ID, operation, doc{}); status != 200 || reply["error"] != nil {
 			t.Fatalf("machine-directed %s: %d %v", operation, status, reply)

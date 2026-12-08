@@ -1439,15 +1439,19 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 
 // questionData: the fields of a question's data the answer path reads.
 type questionData struct {
-	TaskFailureTriage *taskFailureTriage `json:"taskFailureTriage,omitempty"`
-	Blocker           string             `json:"blocker,omitempty"`
-	EarlierResult     bool               `json:"earlierResult"`
-	HumanOnly         bool               `json:"humanOnly"`
-	Idle              bool               `json:"idle"`
-	StallEscalation   bool               `json:"stallEscalation,omitempty"`
-	TaskRecovery      string             `json:"taskRecovery,omitempty"`
-	ArtifactIds       []string           `json:"artifactIds"`
-	Delivery          *deliveryMergedPR  `json:"delivery,omitempty"`
+	TaskFailureTriage   *taskFailureTriage `json:"taskFailureTriage,omitempty"`
+	BlockerBot          string             `json:"blockerBot,omitempty"`
+	BlockerRoutedAt     time.Time          `json:"blockerRoutedAt,omitempty"`
+	BlockerDelivery     map[string]string  `json:"blockerDelivery,omitempty"`
+	UnansweredExecution string             `json:"unansweredExecution,omitempty"`
+	Blocker             string             `json:"blocker,omitempty"`
+	EarlierResult       bool               `json:"earlierResult"`
+	HumanOnly           bool               `json:"humanOnly"`
+	Idle                bool               `json:"idle"`
+	StallEscalation     bool               `json:"stallEscalation,omitempty"`
+	TaskRecovery        string             `json:"taskRecovery,omitempty"`
+	ArtifactIds         []string           `json:"artifactIds"`
+	Delivery            *deliveryMergedPR  `json:"delivery,omitempty"`
 }
 
 func sameDeliveryRef(a, b *deliveryMergedPR) bool {
@@ -1486,17 +1490,27 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 		return "", err
 	}
 	p := q.person
-	if row.State != db.QuestionStateOpen || p == nil || isViewer(p) || q.agent != "" || q.caller != nil ||
-		(deref(row.AddressedTo) != "" && !strings.EqualFold(deref(row.AddressedTo), p.Email)) {
+	if row.State != db.QuestionStateOpen || p == nil || isViewer(p) || q.agent != "" || q.caller != nil {
 		return "read-only", nil
 	}
-	if p.MachineProjects != nil && (!machineGrantPermits(p, "questions_answer") ||
-		(row.Kind != db.QuestionKindAgentQuestion && row.Kind != db.QuestionKindAcceptance)) {
-		return "read-only", nil
-	}
-	var data questionData
-	if err := lenientDecode(row.Data, &data); err != nil {
+	data, err := taskBlockerDataOf(row)
+	if err != nil {
 		return "", err
+	}
+	if data.Blocker == "technical" {
+		allowed, err := technicalBlockerMayAnswer(q, row, data)
+		if err != nil {
+			return "", err
+		}
+		if allowed {
+			return "eligible", nil
+		}
+		return "read-only", nil
+	}
+	if (deref(row.AddressedTo) != "" && !strings.EqualFold(deref(row.AddressedTo), p.Email)) ||
+		p.MachineProjects != nil && (!machineGrantPermits(p, "questions_answer") ||
+			(row.Kind != db.QuestionKindAgentQuestion && row.Kind != db.QuestionKindAcceptance)) {
+		return "read-only", nil
 	}
 	if (data.HumanOnly && p.machine()) || (row.Kind == db.QuestionKindSecret && !fullAccess(p)) {
 		return "read-only", nil
@@ -1618,17 +1632,13 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 			return nil, fail(403, "Only the addressed Fleet owner can answer this blocker")
 		}
 	}
-	if data.Blocker == "technical" && !humanFleetOwner(q) {
-		eid, ok := strings.CutPrefix(q.agent, "execution:")
-		if !ok {
-			return nil, fail(403, "Only the addressed project PM bot or Fleet owner can answer this blocker")
-		}
-		bot, err := q.db().ExecutionBotID(q.ctx(), eid)
+	if data.Blocker == "technical" {
+		allowed, err := technicalBlockerMayAnswer(q, cur, data)
 		if err != nil {
 			return nil, err
 		}
-		if bot == "" || "bot:"+bot != deref(cur.AddressedTo) {
-			return nil, fail(403, "Only the addressed project PM bot or Fleet owner can answer this blocker")
+		if !allowed {
+			return nil, fail(403, "Only the addressed project PM bot, re-addressed director or Fleet owner can answer this blocker")
 		}
 	}
 	if err := productChoiceMayAnswer(q, cur, answer); err != nil {
@@ -1644,7 +1654,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		}
 	}
 	if q.person != nil && q.person.MachineProjects != nil &&
-		cur.Kind != db.QuestionKindAgentQuestion && cur.Kind != db.QuestionKindAcceptance {
+		data.Blocker != "technical" && cur.Kind != db.QuestionKindAgentQuestion && cur.Kind != db.QuestionKindAcceptance {
 		return nil, fail(403, "A machine operator can answer technical questions and eligible result offers only")
 	}
 	var stall workStallDecision
@@ -1918,7 +1928,7 @@ func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []stri
 		}
 		out = append(out, contract.QuestionRow{ChoiceCard: choice, Id: r.ID, Code: r.Code, Kind: contract.QuestionKind(r.Kind), ProjectId: r.ProjectID, TaskId: r.TaskID, ExecutionId: r.ExecutionID,
 			SessionId: r.SessionID, Text: decisionCardCopy(r.Text), Options: rawJSON(r.Options), AskedBy: r.AskedBy, AskedAt: timeText(r.AskedAt), Answer: r.Answer, AnsweredBy: r.AnsweredBy,
-			AnsweredAt: optTime(r.AnsweredAt), State: r.State, ArtifactIds: r.ArtifactIds, Acceptance: contexts[r.ID], Cause: r.Cause, ReworkNote: optStr(r.ReworkNote), AddressedTo: strPtr(r.AddressedTo)})
+			AnsweredAt: optTime(r.AnsweredAt), State: r.State, ArtifactIds: r.ArtifactIds, Acceptance: contexts[r.ID], Cause: r.Cause, ReworkNote: optStr(r.ReworkNote), UnansweredReason: optStr(r.UnansweredReason), AddressedTo: strPtr(r.AddressedTo)})
 	}
 	return out, nil
 }
@@ -2422,6 +2432,9 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	}
 	for i := range d.Questions {
 		if d.Questions[i].State == "open" {
+			if reason := deref(d.Questions[i].UnansweredReason); reason != "" {
+				d.Questions[i].Text += "\n\nBot pass ended without an answer. " + reason
+			}
 			d.Questions[i].AnswerEligibility = observeQuestionEligibility(q, d.Questions[i].Id, &d.Questions[i].BlockedAnswers)
 		}
 	}
@@ -2891,8 +2904,7 @@ func init() {
 		}
 		return contract.QuestionsListReply{Questions: qs}, err
 	})
-	// questions_withdraw: the owner (or full access) withdraws open questions that no longer need anyone, with one
-	// setting-change audit row each. A cause is let go, so a problem still present is asked again by its source.
+	// Withdrawals preserve the actor and reason and schedule normal task settlement.
 	op("questions_withdraw", func(q *Request, r *contract.QuestionsWithdrawRequest) (contract.QuestionsWithdrawReply, error) {
 		out := contract.QuestionsWithdrawReply{Withdrawn: []string{}, Skipped: []contract.QuestionSkipped{}}
 		if strings.TrimSpace(r.Reason) == "" || len([]rune(r.Reason)) > 4000 {
@@ -2905,17 +2917,32 @@ func init() {
 			if !idOK(id) {
 				return out, fail(400, "Expected question ids")
 			}
-			row, err := q.db().TaskQuestionLock(q.ctx(), id)
+			row, err := q.db().TaskQuestionForAnswer(q.ctx(), id)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return out, err
 			}
-			if err != nil || row.State != db.QuestionStateOpen || row.TaskFailureTriage {
+			var triage bool
+			if err == nil {
+				data, decodeErr := recordMap(row.Data)
+				if decodeErr != nil {
+					return out, decodeErr
+				}
+				_, triage = data["taskFailureTriage"]
+			}
+			if err != nil || row.State != db.QuestionStateOpen || row.TombstonedAt != nil || triage {
 				state := "unknown"
 				if err == nil {
 					state = string(row.State)
 				}
 				out.Skipped = append(out.Skipped, contract.QuestionSkipped{Id: id, State: state})
 				continue
+			}
+			allowed, err := mayWithdrawQuestion(q, row)
+			if err != nil {
+				return out, err
+			}
+			if !allowed {
+				return out, fail(403, "Question withdrawal is outside the caller’s authority")
 			}
 			by, at := actor(q, "operator"), nowMs()
 			w := struct { // as lab_rating_withdraw records it

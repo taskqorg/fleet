@@ -275,31 +275,44 @@ func scopedRetainedDelivery(q *Request, row db.TaskDeliveryResult) (deliveryMerg
 	return applyGitLabInstallation(d, pr, pr.GitLab), nil
 }
 
-func readLinkedGitLabMerges(ctx context.Context, read gitLabDeliveryRead, host, repo string,
-	linked []int64, merged []deliveryMergedPR, open []glMR,
+func readLinkedGitLabRequests(ctx context.Context, read gitLabDeliveryRead, host, repo string,
+	linked, blockers []int64, merged []deliveryMergedPR, changes map[int64]deliveryRevision,
 ) []deliveryMergedPR {
 	seen := map[int64]bool{}
 	for _, mr := range merged {
 		seen[mr.Number] = true
 	}
-	for _, mr := range open {
-		seen[mr.IID] = true
-	}
 	var found []glMR
+	var closed []deliveryMergedPR
 	for _, id := range linked {
-		if seen[id] {
+		revision, open := changes[id]
+		if seen[id] || open && (!slices.Contains(blockers, id) || revision.Closed || revision.Pipeline != nil) {
 			continue
 		}
 		var mr glMR
 		if err := readGitLabDelivery(ctx, read, "delivery_mr", map[string]string{"mr_iid": strconv.FormatInt(id, 10)}, &mr); err != nil {
 			continue
 		}
-		if mr.IID == id && mr.State == "merged" && mr.WebURL == fmt.Sprintf("https://%s/%s/-/merge_requests/%d", host, repo, id) {
+		if mr.IID != id || mr.WebURL != fmt.Sprintf("https://%s/%s/-/merge_requests/%d", host, repo, id) {
+			continue
+		}
+		switch mr.State {
+		case "merged":
 			found = append(found, mr)
+		case "opened":
+			if open && revision.Head == mr.SHA && revision.Branch == mr.SourceBranch {
+				revision.Pipeline = mr.HeadPipeline
+				changes[id] = revision
+			}
+		case "closed":
+			if slices.Contains(blockers, id) {
+				closed = append(closed, deliveryMergedPR{Repo: repo, Number: id, URL: mr.WebURL,
+					Branch: mr.SourceBranch, HeadSHA: mr.SHA, Stage: "closed", ClosedAt: deliveryTimestamp(mr.ClosedAt)})
+			}
 		}
 	}
 	_, observed := gitlabDeliveryStages("", host, repo, glRepo{merged: found}, time.Now())
-	return observed
+	return append(observed, closed...)
 }
 
 func gitLabInstallationCandidates(ctx context.Context, a *App, project string, candidates []deliveryMergedPR) ([]deliveryMergedPR, error) {

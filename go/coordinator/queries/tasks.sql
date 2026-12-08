@@ -258,7 +258,7 @@ UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb(@note::text)) WH
 -- Question rows (questions_list): each filter optional; projects keeps those projects (projects_null: and questions
 -- outside projects), excluded leaves those out (exclude_null: and questions outside projects).
 SELECT id,code,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,state::text AS state,
- (data->'artifactIds')::jsonb AS artifact_ids,(data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to,
+ (data->'artifactIds')::jsonb AS artifact_ids,(data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to,coalesce(data->>'unansweredReason','')::text AS unanswered_reason,
  CASE WHEN data ? 'productChoice' THEN jsonb_build_object('productChoice', data->'productChoice', 'inboxPresentation', data->'inboxPresentation', 'inboxRecommendation', data->'inboxRecommendation') END::jsonb AS choice_data
 FROM question
 WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
@@ -468,9 +468,6 @@ SELECT EXISTS (
  SELECT 1 FROM audit_log a WHERE a.project_id='fleet' AND a.target='task:'||sqlc.arg(task_id)::text
  AND a.field='designImpactPromotion' AND a.value->'retiredSessions' ? sqlc.arg(session_id)::text
 )::boolean;
-
--- name: TaskQuestionLock :one
-SELECT project_id, state, (data ? 'taskFailureTriage')::boolean AS task_failure_triage FROM question WHERE id=$1 FOR UPDATE;
 
 -- name: TaskAgentQuestionProject :one
 -- An agent's question and the project of its question or session.
