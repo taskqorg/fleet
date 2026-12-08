@@ -1507,17 +1507,19 @@ SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, a
 WHERE task_id = $1::text AND state = 'open' AND tombstoned_at IS NULL
  AND kind IN ('agent_question', 'operator_decision')
  AND (data @> '{"taskLaunch":true}'::jsonb) = $2::boolean
+ AND (options->'ownerAction') IS NOT DISTINCT FROM $3::jsonb
 ORDER BY seq LIMIT 1
 `
 
 type TaskOpenDecisionParams struct {
-	TaskID     string
-	TaskLaunch bool
+	TaskID      string
+	TaskLaunch  bool
+	OwnerAction []byte
 }
 
 // Reuse within the same cancellation scope so a launch cannot inherit another decision's lifecycle.
 func (q *Queries) TaskOpenDecision(ctx context.Context, arg TaskOpenDecisionParams) (Question, error) {
-	row := q.db.QueryRow(ctx, taskOpenDecision, arg.TaskID, arg.TaskLaunch)
+	row := q.db.QueryRow(ctx, taskOpenDecision, arg.TaskID, arg.TaskLaunch, arg.OwnerAction)
 	var i Question
 	err := row.Scan(
 		&i.ID,

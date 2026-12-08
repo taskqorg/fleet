@@ -27,7 +27,7 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented publishing fixture."}},
 	}}, env.ownerHeaders(), &project)
 	var task contract.TaskDetail
-	env.opInto(t, "task_create", doc{"title": "Publish an invented nonvisual fix", "projectId": "fleet"}, env.ownerHeaders(), &task)
+	env.opInto(t, "task_create", doc{"title": "Publish an invented nonvisual fix", "projectId": "fleet", "completionRequirements": doc{"visualImpact": "nonvisual"}}, env.ownerHeaders(), &task)
 	env.opInto(t, "task_update", doc{"taskId": task.Id, "visualImpact": "nonvisual"}, env.ownerHeaders(), &task)
 	session, source, cmd := newID(), newID(), newID()
 	now := time.Now()

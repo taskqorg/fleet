@@ -72,6 +72,12 @@ func designImpactOf(requirements json.RawMessage) string {
 	return r.VisualImpact
 }
 
+const missingVisualImpactMessage = "Declare completionRequirements.visualImpact before the first implementation writer"
+
+func undeclaredDesignImpact(t db.Task) bool {
+	return deref(t.ProjectID) == "fleet" && designImpactOf(t.CompletionRequirements) == ""
+}
+
 func needsDesignSelection(t db.Task) bool {
 	impact := designImpactOf(t.CompletionRequirements)
 	return deref(t.ProjectID) == "fleet" && (impact == "visual" || impact == "unknown")
@@ -433,6 +439,15 @@ func claimDesignInputs(q *Request, task, id, commandID, repo string) ([]contract
 	t, row, err := activeDesignOffer(q, task)
 	if err != nil {
 		return nil, "", err
+	}
+	if undeclaredDesignImpact(t) {
+		prior, err := q.db().TaskPriorDesignWriterSessions(q.ctx(), &task)
+		if err != nil {
+			return nil, "", err
+		}
+		if len(prior) == 0 {
+			return nil, "", &designBuildWait{missingVisualImpactMessage}
+		}
 	}
 	if needsDesignSelection(t) {
 		if err := designStageAllowsStart(t); err != nil {

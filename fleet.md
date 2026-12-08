@@ -58,7 +58,7 @@ Own work from task creation to an accepted result:
 - Task: identity, project, expected outcome, dependencies, completion requirements and result destination.
 - Execution: agent and environment assignment, state and execution history.
 - Questions retain work context, show addressee and wait reason, reach authorized actors, and return answers to the relevant execution ([communication](docs/system-operations.md#agent-communication)).
-  Require and record the authorized person for `humanOnly`. Refuse even delegated agents, offering the person's Fleet session or linked Telegram button. Preserve the question, audit and waiting work.
+  Require and record the authorized person for `humanOnly`. Refuse even delegated agents, offering the person's Fleet session or linked Telegram button. Preserve the question, audit and waiting work. [Typed owner actions](docs/system-operations.md#owner-actions) apply their operation under the owner’s authority in the answer transaction.
 - Results: retain accessible materials and checks linked to their task and execution. Projects choose repositories, file or object storage, or external systems as destinations; Fleet need not store every artifact itself.
 - Artifact delivery preserves stored bytes, access rules and verification evidence. See [result artifact handling](docs/contracts/task-lifecycle.md#result-artifact-handling).
 - Completion: distinguish creation, verification and publication; enforce the task's requirements under project rules.

@@ -6,7 +6,7 @@ import { ErrorBanner } from './primitives.tsx';
 import { QuestionCard } from './question-card.tsx';
 import { actor } from '../format.ts';
 import { Markdown } from './thread.tsx';
-import { answerChoices, deliveryAuthorityContent, keyConnection, machineEnrollmentContent, machineEnrollmentOutcome, reworkAnswer, type Answers, type OpenQuestionRow } from '../answer.ts';
+import { answerChoices, deliveryAuthorityContent, keyConnection, machineEnrollmentContent, machineEnrollmentOutcome, isOwnerActionQuestion, reworkAnswer, type Answers, type OpenQuestionRow } from '../answer.ts';
 
 /** The outcome of an answer written under a question that is not a card (a full decision block). */
 export function AnswerNote(p: { answers: Answers<unknown>; id: string; readOnly?: boolean; retryOnly?: string; blockedAnswers?: readonly string[] }) {
@@ -42,7 +42,7 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
         showImages={p.showImages}
         readOnly={blocked()}
         blockedAnswers={blockedAnswers()}
-        allowTyped={p.q.kind !== 'acceptance' && (!reworkOnly() || !!p.q.choiceCard)}
+        allowTyped={!isOwnerActionQuestion(p.q) && p.q.kind !== 'acceptance' && (!reworkOnly() || !!p.q.choiceCard)}
         evidenceAfterAnswer={p.evidenceAfterAnswer}
         question={text()}
         choiceCard={p.q.choiceCard}

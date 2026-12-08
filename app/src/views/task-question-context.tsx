@@ -1,11 +1,12 @@
 import { Match, Show, Switch, createMemo } from 'solid-js';
 import { AcceptanceEvidence, EntityCode } from '../../../packages/ui/src/index.ts';
+import { isOwnerActionQuestion } from '../../../packages/ui/src/answer.ts';
 import type { QuestionRow } from '../../../contracts/generated/ops.ts';
 
 /** Whether a typed answer can be accepted: acceptance and a decision with options take their options only (the server
  * refuses other text for a failed run's decision), so their field would only mislead. */
 export function typedAnswer(q: QuestionRow): boolean {
-  if (q.kind === 'acceptance') return false;
+  if (q.kind === 'acceptance' || isOwnerActionQuestion(q)) return false;
   return !(q.kind === 'operator_decision' && Array.isArray(q.options) && q.options.length > 0);
 }
 

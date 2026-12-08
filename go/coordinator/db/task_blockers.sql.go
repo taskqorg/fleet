@@ -139,6 +139,10 @@ WHERE t.project_id=q.project_id AND t.tombstoned_at IS NULL
  AND t.state IN ('queued','in_progress','waiting','paused')
  AND q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' AND q.data->>'blocker'='technical'
  AND ($1::text IS NULL OR q.task_id=$1)
+ AND NOT EXISTS (
+  SELECT 1 FROM question a WHERE a.task_id=q.task_id AND a.state='open' AND a.tombstoned_at IS NULL
+   AND a.options->'ownerAction'->>'blockerQuestionId'=q.id
+ )
 ORDER BY q.asked_at,q.id
 `
 

@@ -1869,6 +1869,7 @@ type SessionViewQuestion struct {
 	MachineAnswer     *SessionViewMachineAnswer `json:"machineAnswer,omitempty"`
 	MachineEnrollment *MachineEnrollmentCard    `json:"machineEnrollment,omitempty"`
 	Options           []string                  `json:"options"`
+	OwnerAction       *QuestionOwnerAction      `json:"ownerAction,omitempty"`
 	SessionId         string                    `json:"sessionId"`
 	TaskId            *string                   `json:"taskId,omitempty"`
 	Text              string                    `json:"text"`
@@ -1893,6 +1894,11 @@ func (v *SessionViewQuestion) Validate() error {
 	}
 	if v.Options == nil {
 		return Missing("options")
+	}
+	if v.OwnerAction != nil {
+		if err := Check(v.OwnerAction, "ownerAction"); err != nil {
+			return err
+		}
 	}
 	return nil
 }

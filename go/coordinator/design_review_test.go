@@ -42,7 +42,7 @@ func TestDesignReviewOwnerRoundTrip(t *testing.T) {
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented design publishing fixture."}},
 	}}, e.ownerHeaders(), &publicationSettings)
 	var task contract.TaskDetail
-	e.opInto(t, "task_create", doc{"title": "Compare a design", "projectId": project, "completionRequirements": doc{"requireHumanAcceptance": true}}, e.ownerHeaders(), &task)
+	e.opInto(t, "task_create", doc{"title": "Compare a design", "projectId": project, "completionRequirements": doc{"requireHumanAcceptance": true, "visualImpact": "nonvisual"}}, e.ownerHeaders(), &task)
 	e.opInto(t, "task_update", doc{"taskId": task.Id, "visualImpact": "unknown"}, e.ownerHeaders(), &task)
 	checkStage := func(want contract.TaskVisualStage) {
 		t.Helper()

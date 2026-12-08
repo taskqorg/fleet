@@ -36,7 +36,7 @@ func TestDesignCaptureDispatchAuthorizationReplayAndReturn(t *testing.T) {
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented renderer fixture."}},
 	}}, e.ownerHeaders(), &project)
 	var task contract.TaskDetail
-	e.opInto(t, "task_create", doc{"title": "Synthetic capture", "projectId": "fleet"}, e.ownerHeaders(), &task)
+	e.opInto(t, "task_create", doc{"title": "Synthetic capture", "projectId": "fleet", "completionRequirements": doc{"visualImpact": "nonvisual"}}, e.ownerHeaders(), &task)
 	const designerHost = "capture-designer"
 	designerSecret := e.registerHost(t, designerHost)
 	rendererSecret := e.registerHost(t, contract.DesignCaptureHost)
