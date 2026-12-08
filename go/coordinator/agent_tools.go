@@ -111,6 +111,26 @@ func agentAsk(q *Request, r *contract.AskRequest) (contract.AskReply, error) {
 	if projectID == "" {
 		projectID = s.ProjectID
 	}
+	options, err := questionOptions(r.Options)
+	if err != nil {
+		return nil, err
+	}
+	existing, err := reusableTaskDecision(q, questionAsk{
+		TaskID: taskID, ProjectID: projectID, TaskLaunch: taskLaunch, Text: question, Options: options,
+	}, true)
+	if err != nil {
+		return nil, err
+	}
+	if existing.ID != "" {
+		joined, err := agentQuestionOf(existing)
+		if err != nil {
+			return nil, err
+		}
+		joined.rest = nil
+		out := recOf(joined)
+		out["reused"], out["code"], out["addressedTo"] = jsonBytes(true), jsonBytes(existing.Code), jsonBytes(existing.AddressedTo)
+		return out, nil
+	}
 	if taskLaunch {
 		if err := checkTaskLaunchQuestion(q, taskID, projectID); err != nil {
 			return nil, err

@@ -584,13 +584,18 @@ SELECT EXISTS (SELECT 1 FROM bot_task WHERE task_id = sqlc.arg(task_id) AND bot_
 SELECT bot_id FROM bot_task WHERE task_id = $1 AND link_kind IN ('created', 'managed') AND tombstoned_at IS NULL
 ORDER BY created_at LIMIT 1;
 
--- name: TaskOpenDecision :one
--- Reuse within the same cancellation scope so a launch cannot inherit another decision's lifecycle.
+-- name: TaskReusableDecision :one
+-- An explicit reference can read a settled cause. Other asks reuse only an open decision.
 SELECT * FROM question
-WHERE task_id = sqlc.arg(task_id)::text AND state = 'open' AND tombstoned_at IS NULL
+WHERE task_id = sqlc.arg(task_id)::text AND tombstoned_at IS NULL
+ AND project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text
  AND kind IN ('agent_question', 'operator_decision')
  AND (data @> '{"taskLaunch":true}'::jsonb) = sqlc.arg(task_launch)::boolean
  AND (options->'ownerAction') IS NOT DISTINCT FROM sqlc.narg(owner_action)::jsonb
+ AND (state = 'open' OR (sqlc.narg(question_id)::text IS NOT NULL AND state = 'answered'))
+ AND (sqlc.narg(question_id)::text IS NULL OR id = sqlc.narg(question_id)::text)
+ AND (sqlc.narg(question_text)::text IS NULL OR (text = sqlc.narg(question_text)::text
+  AND coalesce(options, '[]'::jsonb) = coalesce(sqlc.narg(question_options)::jsonb, '[]'::jsonb)))
 ORDER BY seq LIMIT 1;
 
 -- name: TaskFailureRoomSession :one
