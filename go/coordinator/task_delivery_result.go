@@ -228,10 +228,10 @@ func taskRecoveryDeliveryStage(q *Request, t db.Task, proof db.TaskDeliveryResul
 	scope := recoveryDeliveryScope{project: project, taskID: t.ID, repositories: policy.repos}
 	stage := contract.DeliveryStage(pr.Stage)
 	retainedInScope := deref(proof.ProjectID) == scope.project && deliveryRepositoryAllowed(policy, pr)
-	if retainedInScope && deliveryInFlight(stage) {
+	if retainedInScope && deliveryInFlight(stage) && !openRecoveryDeliveryStage(stage) {
 		return stage, nil
 	}
-	if retainedInScope && stage == contract.DeliveryStagePrOpen {
+	if retainedInScope && openRecoveryDeliveryStage(stage) {
 		ref, err := url.Parse(pr.URL)
 		if err != nil {
 			return "", err
@@ -244,6 +244,7 @@ func taskRecoveryDeliveryStage(q *Request, t db.Task, proof db.TaskDeliveryResul
 		if repo != "" {
 			scope.retainedRepo, scope.retainedNumber = repo, pr.Number
 			scope.retainedBranch, scope.retainedHead = pr.Branch, pr.HeadSHA
+			scope.retainedStage = stage
 			scope.retainedOpenSince = proof.StageSince
 			scope.retainedClosedAt, err = recoveryRetirementClosedAt(q, db.ForgeRetirementClosedAtParams{
 				ProjectID: scope.project, ForgeHost: ref.Hostname(), Repo: pr.Repo,

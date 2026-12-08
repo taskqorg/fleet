@@ -17,6 +17,7 @@ type recoveryDeliveryScope struct {
 	retainedRepo                 string
 	retainedNumber               int64
 	retainedBranch, retainedHead string
+	retainedStage                contract.DeliveryStage
 	retainedOpenSince            time.Time
 	retainedClosedAt             time.Time
 }
@@ -36,13 +37,18 @@ func (s *recoveryDeliveryScope) includesRepository(key string, repo *deliveryRep
 
 // A failed read cannot establish continued progress or contradict an observed open request.
 func stageAfterDeliveryPollFailure(stage contract.DeliveryStage, recovery *recoveryDeliveryScope) contract.DeliveryStage {
-	if recovery != nil {
-		switch stage {
-		case contract.DeliveryStagePrOpen, contract.DeliveryStagePrCi, contract.DeliveryStageMqWait, contract.DeliveryStageMqCi:
-			return contract.DeliveryStagePrOpen
-		}
+	if recovery != nil && openRecoveryDeliveryStage(stage) {
+		return contract.DeliveryStagePrOpen
 	}
 	return ""
+}
+
+func openRecoveryDeliveryStage(stage contract.DeliveryStage) bool {
+	switch stage {
+	case contract.DeliveryStagePrOpen, contract.DeliveryStagePrCi, contract.DeliveryStageMqWait, contract.DeliveryStageMqCi:
+		return true
+	}
+	return false
 }
 
 // A pull request links to a Fleet task through its branch. A session with a branch works on <prefix>/<session id>
@@ -145,8 +151,10 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 	byKey := map[string]pr{}
 	var closedAt, retainedOpenSince time.Time
 	var retainedKey string
+	var retainedStage contract.DeliveryStage
 	if recovery != nil {
 		retainedOpenSince = recovery.retainedOpenSince
+		retainedStage = recovery.retainedStage
 		if recovery.retainedRepo != "" {
 			retainedKey = recovery.retainedRepo + "#" + strconv.FormatInt(recovery.retainedNumber, 10)
 		}
@@ -166,6 +174,9 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 				if !listed && r.ci.OpenListComplete && r.ci.OpenListReadAt.After(closedAt) {
 					closedAt = r.ci.OpenListReadAt
 				}
+				if r.problem != "" && !r.checkedAt.Before(retainedOpenSince) {
+					retainedStage = contract.DeliveryStagePrOpen
+				}
 			}
 		}
 		for _, it := range r.items {
@@ -178,13 +189,14 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 				// GitLab queue CI also depends on auto-merge from the open-list sample.
 				queueFromOpenList := stage == contract.DeliveryStageMqWait ||
 					(stage == contract.DeliveryStageMqCi && deref(it.Provider) == string(contract.PublishingProviderGitlab))
-				if (queueFromOpenList || recovery != nil && stage == contract.DeliveryStagePrOpen) && !r.ci.OpenListReadAt.IsZero() {
+				if (queueFromOpenList || recovery != nil && openRecoveryDeliveryStage(stage)) && !r.ci.OpenListReadAt.IsZero() {
 					observedAt = r.ci.OpenListReadAt
 				}
 				head := deref(it.HeadSha)
-				if recovery != nil && stage == contract.DeliveryStagePrOpen && !r.ci.OpenListReadAt.IsZero() &&
+				if recovery != nil && openRecoveryDeliveryStage(stage) && !r.ci.OpenListReadAt.IsZero() &&
 					recovery.matchesRetained(repoKey, it.Number, b, head) {
 					// The retained row can be written after the open list was read.
+					retainedStage = stage
 					retainedOpenSince = r.ci.OpenListReadAt
 				}
 				// In recovery, order positive observations by the last successful read.
@@ -257,6 +269,10 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 		if !observedAt.After(existing.observedAt) {
 			observedAt = existing.observedAt
 		}
+		if recovery != nil && openRecoveryDeliveryStage(stage) && observedAt.After(retainedOpenSince) &&
+			recovery.matchesRetained(repoKey, rec.Number, b, head) {
+			retainedStage, retainedOpenSince = stage, observedAt
+		}
 		if src := deref(rec.SourceExecutionId); branchSession(b) != "" || src != "" {
 			byKey[key] = pr{repo: rec.Repo, number: rec.Number, branch: b, head: head, source: src, stage: stage,
 				delivery: existing.delivery, repoKey: repoKey, observedAt: observedAt}
@@ -267,7 +283,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 	if retainedKey != "" &&
 		(closedAt.IsZero() || closedAt.Before(retainedOpenSince)) &&
 		(recovery.retainedClosedAt.IsZero() || recovery.retainedClosedAt.Before(retainedOpenSince)) {
-		out[recovery.taskID] = contract.DeliveryStagePrOpen
+		out[recovery.taskID] = retainedStage
 	}
 	if len(byKey) == 0 || len(taskIDs) == 0 {
 		return out, nil
@@ -275,7 +291,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 	prs := make([]pr, 0, len(byKey))
 	branches, sources := make([]string, 0, len(byKey)), []string{}
 	for key, p := range byKey {
-		if key == retainedKey && p.stage == contract.DeliveryStagePrOpen &&
+		if key == retainedKey && openRecoveryDeliveryStage(p.stage) &&
 			!closedAt.IsZero() && !p.observedAt.After(closedAt) {
 			continue
 		}
@@ -311,7 +327,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 		if !ok || !slices.Contains(taskIDs, t) {
 			continue
 		}
-		if recovery != nil && p.stage == contract.DeliveryStagePrOpen && validCommitSHA(p.head) {
+		if recovery != nil && openRecoveryDeliveryStage(p.stage) && validCommitSHA(p.head) {
 			retiredAt := recovery.retainedClosedAt
 			if !recovery.matchesRetained(p.repoKey, p.number, p.branch, p.head) {
 				host := "github.com"

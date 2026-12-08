@@ -2250,6 +2250,7 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 		legacyCard, inferred, report, ci, active, openPR bool
 		closedMR                                         bool
 		removedRetainedRepo                              bool
+		failedOpenPoll                                   bool
 		wantStall                                        bool
 		wantOffers                                       int
 	}{
@@ -2261,6 +2262,7 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 		{name: "active execution keeps custody", active: true},
 		{name: "idle open PR after older retained failed PR", openPR: true, wantStall: true},
 		{name: "idle open PR with retained active CI from removed repo", openPR: true, removedRetainedRepo: true, wantStall: true},
+		{name: "failed poll takes retained active CI through idle duty", openPR: true, failedOpenPoll: true, wantStall: true},
 		{name: "complete open list releases expired retained MR", closedMR: true, wantStall: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2292,11 +2294,17 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 				branch := "fleet/" + sid
 				deliveryMu.Lock()
 				previous := deliveryLast
+				current := contract.DeliveryStagePrOpen
+				var problem string
+				if tc.failedOpenPoll {
+					current, problem = contract.DeliveryStagePrCi, "invented forge error"
+				}
 				deliveryLast = deliveryState{repos: map[string]*deliveryRepo{
-					githubPublicRepo: {projects: []string{project}, items: []contract.DeliveryItem{
-						{Repo: githubPublicRepo, Number: 41, Branch: &branch, Stage: contract.DeliveryStagePrFailed},
-						{Repo: githubPublicRepo, Number: 42, Branch: &branch, Stage: contract.DeliveryStagePrOpen},
-					}},
+					githubPublicRepo: {projects: []string{project}, problem: problem, checkedAt: now.Add(time.Second),
+						ci: deliveryEvidence{OpenListReadAt: now.Add(-time.Minute), ReadAt: now.Add(-time.Minute)}, items: []contract.DeliveryItem{
+							{Repo: githubPublicRepo, Number: 41, Branch: &branch, Stage: contract.DeliveryStagePrFailed},
+							{Repo: githubPublicRepo, Number: 42, Branch: &branch, Stage: current, HeadSha: ptr(strings.Repeat("a", 40))},
+						}},
 					"invented/removed-repo": {projects: []string{project}, items: []contract.DeliveryItem{
 						{Repo: "invented/removed-repo", Number: 1, Branch: &branch, Stage: contract.DeliveryStagePrCi},
 					}},
@@ -2327,6 +2335,10 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 					pr.Delivered, pr.Stage = false, string(contract.DeliveryStagePrFailed)
 					if tc.removedRetainedRepo {
 						pr.Repo, pr.URL = "invented/removed-repo", "https://github.com/invented/removed-repo/pull/41"
+						pr.Stage = string(contract.DeliveryStagePrCi)
+					}
+					if tc.failedOpenPoll {
+						pr.Number, pr.URL = 42, "https://github.com/taskqorg/fleet/pull/42"
 						pr.Stage = string(contract.DeliveryStagePrCi)
 					}
 					return retainTaskDelivery(q, task, pr)

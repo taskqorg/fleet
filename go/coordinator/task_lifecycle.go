@@ -562,7 +562,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			!deliveryRepositoryAllowed(deliveryPolicyForProject(q, deref(t.ProjectID)), pr)
 		if !lease.IsZero() && deref(proof.ProjectID) == deref(t.ProjectID) &&
 			!pr.Delivered && !pr.RollbackConfirmed &&
-			(retainedActiveOutsideScope || retainedStage == contract.DeliveryStagePrOpen ||
+			(retainedActiveOutsideScope || openRecoveryDeliveryStage(retainedStage) ||
 				retainedStage == contract.DeliveryStagePrFailed || retainedStage == contract.DeliveryStageMqFailed) {
 			stage, err := taskRecoveryDeliveryStage(q, t, proof, pr)
 			if err != nil {
@@ -570,8 +570,10 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			}
 			switch {
 			case deliveryInFlight(stage):
-				return "", now.Add(time.Minute), nil
-			case stage == contract.DeliveryStagePrOpen || retainedStage == contract.DeliveryStagePrOpen || retainedActiveOutsideScope:
+				if !deliveryInFlight(retainedStage) || retainedActiveOutsideScope {
+					return "", now.Add(time.Minute), nil
+				}
+			case stage == contract.DeliveryStagePrOpen || openRecoveryDeliveryStage(retainedStage) || retainedActiveOutsideScope:
 				if reply {
 					return settleExpiredRecovery(q, now, lease, t, latest, pendingReply)
 				}
