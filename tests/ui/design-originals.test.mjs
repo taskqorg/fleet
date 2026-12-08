@@ -76,8 +76,15 @@ test('private import captures detached worktree without writing its Git metadata
   assert.throws(() => packOverlay(checkout, base, ['../outside']), /Unsupported draft path/);
 });
 
+const quietHistoryFixture = structuredClone(historyFixture);
+for (const { scenario } of quietHistoryFixture.cases) {
+  for (const row of scenario.responses) {
+    if (row.op === 'history_view' && !row.request.section) row.request.excludeSection = 'system';
+  }
+}
+
 test('the designer fixture uses exact synthetic requests on real paths', async () => {
-  for (const { scenario } of [...appOriginalsFixture.cases, ...projectSetupFixture.cases, ...historyFixture.cases]) {
+  for (const { scenario } of [...appOriginalsFixture.cases, ...projectSetupFixture.cases, ...historyFixture.cases, ...quietHistoryFixture.cases]) {
     const files = { '/index.html': Buffer.from('<script type="module" src="/assets/main-test.js"></script>').toString('base64'),
       '/assets/main-test.js': Buffer.from('export const fixture = true').toString('base64') };
     const site = await openSite(files, scenario, true);
@@ -101,6 +108,11 @@ test('the designer fixture uses exact synthetic requests on real paths', async (
       assert.equal((await call('boot', { unexpected: true })).status, 404);
       assert.deepEqual([...site.missing], ['boot']);
       assert.deepEqual([...site.unmatched], ['boot:{"unexpected":true}']);
+      if (scenario.target === '/history') {
+        const quiet = scenario.responses.some(row => row.request.excludeSection === 'system');
+        assert.equal((await call('history_view', quiet ? {} : { excludeSection: 'system' })).status, 404);
+        assert.equal((await fetch(site.origin + '/history?section=system')).status, 404);
+      }
     } finally {
       await site.close();
     }
@@ -123,6 +135,9 @@ test('History keeps its own route, fixture reads and four cells in designer repl
     cases: Object.fromEntries(data.cases.map(({ scopeKey, scenario }) => [scopeKey, { ...scenario, recipe: sha, sourceSha256: sha }])),
   }));
   assert.deepEqual(Object.keys(policy(fixture).cases), fixture.cases.map(item => item.scopeKey));
+  checkFixture(quietHistoryFixture);
+  const quietPolicy = policy(quietHistoryFixture);
+  assert.deepEqual(Object.keys(quietPolicy.cases), quietHistoryFixture.cases.map(item => item.scopeKey));
   for (const change of [
     item => { item.scopeKey = 'pages/projects/setup:overview'; },
     item => { item.scenario.target = '/projects/TST/setup'; },
@@ -135,6 +150,18 @@ test('History keeps its own route, fixture reads and four cells in designer repl
     assert.throws(() => checkFixture(copy), /History must use its canonical route/);
     assert.throws(() => policy(copy), /Invalid protected app route policy/);
   }
+  for (const change of [
+    item => { item.scenario.start = '/history?section=system'; },
+    item => { delete item.scenario.responses.find(row => row.request.outcome === 'failed').request.excludeSection; },
+    item => { item.scenario.responses.find(row => row.request.outcome === 'failed').request.before = 42; },
+    item => { item.scenario.responses.find(row => row.request.outcome === 'failed').reply.entries[0].section = 'system'; },
+    item => { item.scenario.responses.find(row => row.request.excludeSection).required = false; },
+  ]) {
+    const copy = structuredClone(quietHistoryFixture);
+    change(copy.cases[1]);
+    assert.throws(() => checkFixture(copy), /History must use its canonical route/);
+    assert.throws(() => policy(copy), /Invalid protected app route policy/);
+  }
 
   const cases = fixture.cases.map((item, index) => ({
     scopeKey: item.scopeKey, recipe: sha, recipeFile: `case-${index + 1}-recipe.json`, recipeSha256: sha,
@@ -143,6 +170,7 @@ test('History keeps its own route, fixture reads and four cells in designer repl
     })),
   }));
   assert.ok(validateCases(cases, fixture));
+  assert.ok(validateCases(cases, quietHistoryFixture));
   cases[0].frames[0].routes = ['/projects/TST/setup'];
   assert.equal(validateCases(cases, fixture), false);
   cases[0].frames[0].routes = ['/history'];
