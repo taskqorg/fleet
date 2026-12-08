@@ -144,7 +144,7 @@ func TestDesignCaptureDowngradedDestinationNeverSendsPermit(t *testing.T) {
 		func() bool {
 			return (captureUploadAuthority{OriginHost: contract.DesignCaptureHost, StageInput: dest}).redemptionReady(captureDestinationReady)
 		})
-	if !errors.Is(err, errCaptureStageUnavailable) {
+	if err != (contract.DesignCaptureBrokerFailure{Step: "check_destination", Detail: "unavailable"}) {
 		t.Fatalf("admission ignored destination downgrade: %v", err)
 	}
 	if err := <-done; err != nil {

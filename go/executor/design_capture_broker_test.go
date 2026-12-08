@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 // Simulate a successful broker without namespaces, Chromium or elevated privileges.
@@ -108,6 +109,40 @@ func TestDesignCaptureBrokerFixedFrames(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(input, "permit.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("host permit escaped to a named input")
 	}
+	assertCaptureFailureSpan(t, nil, "", "")
+}
+
+type captureCloseFailureConn struct{ net.Conn }
+
+func (c captureCloseFailureConn) Close() error {
+	_ = c.Conn.Close()
+	return errors.New("invented private cleanup data")
+}
+
+func assertCaptureFailureSpan(t *testing.T, failure error, step, detail string) {
+	t.Helper()
+	const traceID = "11111111111111111111111111111111"
+	command := commandOf(enc(M{"kind": "script", "id": "capture", "executionId": "capture",
+		"traceparent": "00-" + traceID + "-2222222222222222-01", "payload": M{"command": contract.DesignCaptureScript}}))
+	exitCode := int64(0)
+	ex := &workerExit{ExitCode: &exitCode, Succeeded: true, StdoutClosed: true, StartedAt: time.Now()}
+	if failure != nil {
+		exitCode = 1
+		ex.Succeeded, ex.CleanupUnknown, ex.CleanupCause = false, true, cleanupOwnedFailed
+		ex.StderrTail = optStr(fmt.Sprintln("executor:", failure))
+	}
+	var retained *obs.Span
+	obs.SetSink(func(s *obs.Span) { retained = s })
+	defer obs.SetSink(nil)
+	executionSpan("capture", &live{command: command, workerExit: ex})
+	if retained == nil || retained.TraceID != traceID || retained.ParentSpanID != "2222222222222222" ||
+		retained.Attrs["fleet.design_capture.failure_step"] != step || retained.Attrs["fleet.design_capture.failure_detail"] != detail {
+		t.Fatalf("wrong capture trace evidence: %+v", retained)
+	}
+	if failure != nil && (retained.Attrs["fleet.worker.cleanup.reason"] != string(cleanupOwnedFailed) ||
+		strings.Contains(enc(retained), "invented private")) {
+		t.Fatal("cleanup masked the first failure or private detail reached the trace")
+	}
 }
 
 func TestDesignCaptureBrokerFailureFrames(t *testing.T) {
@@ -118,17 +153,16 @@ func TestDesignCaptureBrokerFailureFrames(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct {
-		name, frame string
-		want        error
+		name, frame, step, detail string
 	}{
-		{"guest", "FDE1\x00\x00\x00\x01\x00\x00\x00\x00", contract.DesignCaptureGuestFailed},
-		{"toolchain", "FDE1\x00\x00\x00\x02\x00\x00\x00\x00", contract.DesignCaptureToolchain},
-		{"transport", "FDE1\x00\x00\x00\x03\x00\x00\x00\x00", contract.DesignCaptureGuestTransport},
-		{"rejected", "FDE1\x00\x00\x00\x04\x00\x00\x00\x00", contract.DesignCaptureResultRejected},
-		{"legacy EOF", "", errCaptureBroker},
-		{"unknown", "FDE1\x00\x00\x00\x05\x00\x00\x00\x00", errCaptureBroker},
-		{"reserved", "FDE1\x00\x00\x00\x02\x00\x00\x00\x01", errCaptureBroker},
-		{"extra bytes", "FDE1\x00\x00\x00\x02\x00\x00\x00\x00extra", errCaptureBroker},
+		{"guest", "FDE1\x00\x00\x00\x01\x00\x00\x00\x00", "broker_result", "guest_failed"},
+		{"toolchain", "FDE1\x00\x00\x00\x02\x00\x00\x00\x00", "broker_result", "toolchain"},
+		{"transport", "FDE1\x00\x00\x00\x03\x00\x00\x00\x00", "broker_result", "guest_transport"},
+		{"rejected", "FDE1\x00\x00\x00\x04\x00\x00\x00\x00", "broker_result", "result_rejected"},
+		{"legacy EOF", "", "read_response_header", "eof"},
+		{"unknown", "FDE1\x00\x00\x00\x05\x00\x00\x00\x00", "broker_result", "invalid_frame"},
+		{"reserved", "FDE1\x00\x00\x00\x02\x00\x00\x00\x01", "broker_result", "invalid_frame"},
+		{"extra bytes", "FDE1\x00\x00\x00\x02\x00\x00\x00\x00invented private response", "broker_result", "unexpected_data"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client, server := net.Pipe()
@@ -144,9 +178,17 @@ func TestDesignCaptureBrokerFailureFrames(t *testing.T) {
 				}
 			}()
 			deadline := time.Now().Add(time.Second)
-			receipt, archive, err := captureBrokerResponse(client, input, []byte("permit"), deadline, deadline, func() bool { return true })
-			if receipt != 0 || archive != 0 || !errors.Is(err, tc.want) {
-				t.Fatalf("failure response = %d, %d, %v; want %v", receipt, archive, err, tc.want)
+			conn, receipt, archive, err := awaitCaptureBroker(func() (net.Conn, error) {
+				return captureCloseFailureConn{client}, nil
+			}, input, []byte("permit"), deadline, deadline, 0, func() bool { return true })
+			if conn != nil || receipt != 0 || archive != 0 || err == nil {
+				t.Fatalf("capture unexpectedly proceeded: %v, %d, %d, %v", conn, receipt, archive, err)
+			}
+			if tc.name == "legacy EOF" || tc.name == "extra bytes" {
+				assertCaptureFailureSpan(t, err, tc.step, tc.detail)
+			}
+			if err.Error() != fmt.Sprintf("fixed Fleet design capture broker: %s (%s)", tc.step, tc.detail) {
+				t.Fatalf("wrong first broker failure: %v", err)
 			}
 		})
 	}

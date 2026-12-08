@@ -8,8 +8,11 @@ import (
 	"os"
 )
 
-func captureBrokerReady() bool             { return false }
-func dialCaptureBroker() (net.Conn, error) { return nil, errCaptureBroker }
+func captureBrokerReady() bool { return false }
+
+func dialCaptureBroker() (net.Conn, error) {
+	return nil, captureFailure("check_socket", "unavailable")
+}
 
 func protectCaptureMemory() error { return errAppCapture }
 
