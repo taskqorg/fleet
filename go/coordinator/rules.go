@@ -167,7 +167,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 		}
 		data := ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value, HostID: f.HostId, StoreID: f.StoreId, ExecutionID: f.ExecutionId, DiskGrowth: f.DiskGrowth}
 		requestRule := strings.HasPrefix(f.Cause, coordinatorSpikePrefix) || f.Rule == "latency"
-		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, RefreshText: requestRule || f.Rule == "resource-failing" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule || f.Rule == hostSaturationRule || f.Rule == hostCPUHogRule || f.Rule == hostSwapThrashRule, RefreshData: requestRule, Data: data}
+		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, Severity: ruleProblemSeverity(f.Rule, diskReadings[f.Subject]), RefreshText: requestRule || f.Rule == "resource-failing" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule || f.Rule == hostSaturationRule || f.Rule == hostCPUHogRule || f.Rule == hostSwapThrashRule, RefreshData: requestRule, Data: data}
 		if f.ProjectId != nil {
 			p.ProjectID = *f.ProjectId
 		}
@@ -247,7 +247,7 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 			message = fmt.Sprintf("Activity flood: %d patterns exceed 50 rows and 25%% of system activity over 3h. See telemetry_findings for the grouped evidence.", int(f.Value))
 		}
 		data := ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value}
-		p := Problem{Cause: f.Cause, Rule: f.Rule, Text: message, RefreshText: true, RefreshData: true}
+		p := Problem{Cause: f.Cause, Rule: f.Rule, Text: message, Severity: ruleProblemSeverity(f.Rule, contract.HostDiskCapacity{}), RefreshText: true, RefreshData: true}
 		if f.Rule == indexCoverageRule {
 			data.IndexCoverageFirst = signals.indices.evidence
 			data.IndexCoverage = signals.indices.evidence
@@ -260,6 +260,18 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 		return problemsSync(q, "digest-rules", current)
 	})
 	return findings, err
+}
+
+func ruleProblemSeverity(rule string, disk contract.HostDiskCapacity) contract.ProblemSeverity {
+	switch rule {
+	case "leftovers", "youtrack-stale-open", "disk-growth":
+		return contract.ProblemSeverityInfo
+	case diskCapacityRule:
+		if disk.Warning != nil && *disk.Warning == contract.HostDiskCapacityLevelFailure {
+			return contract.ProblemSeverityCritical
+		}
+	}
+	return contract.ProblemSeverityNormal
 }
 
 // ruleProblemData: the data of a rule finding's problem (Problem.Data, problems.go, is still a map).

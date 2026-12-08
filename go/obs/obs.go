@@ -335,7 +335,7 @@ func HTTPOutcome(status int, refused bool) (string, string) {
 	switch {
 	case status < 400:
 		return OK, ""
-	case status == 401 || status == 423 || status == 429 || refused:
+	case status == 400 || status == 401 || status == 404 || status == 423 || status == 429 || refused:
 		return Refused, ""
 	case status < 500:
 		return Error, "http_4xx"

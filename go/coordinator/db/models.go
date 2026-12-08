@@ -1612,6 +1612,8 @@ type Problem struct {
 	StallStage    *string
 	StallDeadline *time.Time
 	StallPassID   *string
+	Severity      string
+	SnoozedUntil  *time.Time
 }
 
 type ProblemDismissal struct {

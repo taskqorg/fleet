@@ -9,6 +9,8 @@ import (
 	"os/user"
 	"strings"
 	"time"
+
+	"fleet/contract"
 )
 
 const postgresBackupCause = "problem:backup:missing"
@@ -27,7 +29,7 @@ func init() {
 			text := postgresBackupProblem("/backup/fleet/daily", time.Now())
 			var problems []Problem
 			if text != "" {
-				problems = []Problem{{Cause: postgresBackupCause, Text: text, RefreshText: true}}
+				problems = []Problem{{Cause: postgresBackupCause, Text: text, RefreshText: true, Severity: contract.ProblemSeverityCritical}}
 			}
 			return a.store.Write(ctx, nil, []string{"problems:postgres-backup"}, func(q *Request) error {
 				return problemsSync(q, "postgres-backup", problems)

@@ -126,6 +126,9 @@ WHERE api_connection.provider IS NOT DISTINCT FROM excluded.provider;
 -- name: ConnectionKeyByID :one
 SELECT * FROM connection_key WHERE id=$1;
 
+-- name: ConnectionKeyLock :one
+SELECT * FROM connection_key WHERE id=$1 FOR UPDATE;
+
 -- name: ConnectionKeys :many
 SELECT * FROM connection_key
 WHERE (sqlc.narg(connection_id)::text IS NULL OR connection_id = sqlc.narg(connection_id)) ORDER BY seq;

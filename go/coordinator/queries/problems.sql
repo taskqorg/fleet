@@ -10,28 +10,35 @@ SELECT id FROM problem WHERE cause = @cause AND state = 'closed' AND closed_at >
 ORDER BY closed_at DESC LIMIT 1 FOR UPDATE;
 
 -- name: ProblemInsert :exec
-INSERT INTO problem(id, cause, source, rule, project_id, text, data, owner_bot_id)
-VALUES (@id, @cause, @source, @rule, sqlc.narg(project_id), @text, @data::jsonb, sqlc.narg(owner_bot_id));
+INSERT INTO problem(id, cause, source, rule, project_id, text, data, owner_bot_id, severity)
+VALUES (@id, @cause, @source, @rule, sqlc.narg(project_id), @text, @data::jsonb, sqlc.narg(owner_bot_id), @severity);
 
 -- name: ProblemReopen :exec
 UPDATE problem SET state = 'open', phase = 'new', phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
  count = count + 1, seen_at = now(), reopened = reopened + 1, text = @text, data = @data::jsonb,
+ severity = @severity, snoozed_until = NULL,
  owner_bot_id = coalesce(owner_bot_id, sqlc.narg(owner_bot_id)), wake_reason = 'back'
 WHERE id = @id;
 
--- name: ProblemSeen :exec
--- A raise of an open cause: one more occurrence; text and data refreshed when given.
-UPDATE problem SET count = count + 1, seen_at = now(), misses = 0,
- text = coalesce(sqlc.narg(text), text), data = coalesce(sqlc.narg(data)::jsonb, data)
-WHERE id = @id;
-
--- name: ProblemPresent :exec
--- A sync source still sees the cause: its miss count clears; text refreshed when given.
-UPDATE problem SET misses = 0, seen_at = now(), text = coalesce(sqlc.narg(text), text),
- data = CASE WHEN data ? sqlc.narg(preserve_data_key)::text AND sqlc.narg(data)::jsonb ? sqlc.narg(preserve_data_key)::text
-        THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
-        ELSE coalesce(sqlc.narg(data)::jsonb, data) END
-WHERE id = @id;
+-- name: ProblemObserve :exec
+-- A raise increments the count, a tally replaces it, and a sync leaves it unchanged.
+-- Apply a severity regression and its wake atomically against the stored observation.
+UPDATE problem SET
+ count = coalesce(sqlc.narg(tally)::int, count + CASE WHEN @increment_count::bool THEN 1 ELSE 0 END),
+ seen_at = coalesce(sqlc.narg(observed_at)::timestamptz, now()), misses = 0,
+ text = coalesce(sqlc.narg(text)::text, text),
+ data = CASE
+   WHEN @data_only_when_snoozed::bool AND phase <> 'snoozed' THEN data
+   WHEN data ? sqlc.narg(preserve_data_key)::text AND sqlc.narg(data)::jsonb ? sqlc.narg(preserve_data_key)::text
+     THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
+   ELSE coalesce(sqlc.narg(data)::jsonb, data) END,
+ severity = coalesce(sqlc.narg(severity)::text, severity),
+ phase = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 'new' ELSE phase END,
+ phase_at = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN now() ELSE phase_at END,
+ snoozed_until = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN NULL ELSE snoozed_until END,
+ quiet_wakes = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 0 ELSE quiet_wakes END,
+ wake_reason = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 'severity-regressed' ELSE wake_reason END
+WHERE id = @id AND state = 'open';
 
 -- name: ProblemMissed :exec
 UPDATE problem SET misses = @misses, text = coalesce(sqlc.narg(text), text), data = coalesce(sqlc.narg(data)::jsonb, data)
@@ -57,6 +64,11 @@ SELECT EXISTS(SELECT 1 FROM problem WHERE cause = $1 AND state = 'open');
 SELECT * FROM problem
 WHERE (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state)::text)
  AND (sqlc.narg(phase)::text IS NULL OR phase = sqlc.narg(phase)::text)
+ AND (coalesce(sqlc.narg(include_snoozed)::bool, true) OR phase <> 'snoozed')
+ AND CASE sqlc.narg(min_severity)::text
+  WHEN 'critical' THEN severity = 'critical'
+  WHEN 'normal' THEN severity IN ('normal', 'critical')
+  ELSE true END
  AND (sqlc.narg(owner_bot_id)::text IS NULL OR owner_bot_id = sqlc.narg(owner_bot_id)::text)
  AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id)::text)
  AND (sqlc.narg(before)::bigint IS NULL OR seq < sqlc.narg(before)::bigint)
@@ -64,6 +76,9 @@ ORDER BY seq DESC LIMIT @lim;
 
 -- name: ProblemGet :one
 SELECT * FROM problem WHERE id = $1;
+
+-- name: ProblemLock :one
+SELECT * FROM problem WHERE id = $1 FOR UPDATE;
 
 -- name: ProblemBySeq :one
 SELECT * FROM problem WHERE seq = $1;
@@ -74,13 +89,16 @@ SELECT * FROM problem WHERE cause = $1 AND state = 'open';
 -- name: ProblemUpdate :exec
 -- An update counts as activity. Only changes from outside the owner bot request a wake.
 UPDATE problem SET phase = coalesce(sqlc.narg(phase)::text, phase),
+ snoozed_until = CASE WHEN sqlc.narg(phase)::text = 'snoozed' THEN sqlc.narg(snoozed_until)::timestamptz
+                      WHEN sqlc.narg(phase)::text IS NOT NULL THEN NULL ELSE snoozed_until END,
  phase_at = CASE WHEN coalesce(sqlc.narg(phase)::text, phase) <> phase OR (phase = 'stuck' AND
   (coalesce(sqlc.narg(note)::text, note) <> note OR coalesce(sqlc.narg(work)::text, work) <> work))
   THEN now() ELSE phase_at END,
  note = coalesce(sqlc.narg(note)::text, note), work = coalesce(sqlc.narg(work)::text, work),
  quiet_wakes = CASE WHEN sqlc.narg(phase)::text IS NOT NULL OR sqlc.narg(note)::text IS NOT NULL OR sqlc.narg(work)::text IS NOT NULL THEN 0 ELSE quiet_wakes END,
  question_id = CASE WHEN @clear_question::bool THEN NULL ELSE coalesce(sqlc.narg(question_id)::text, question_id) END,
- wake_reason = CASE WHEN @wake_owner::bool AND
+ wake_reason = CASE WHEN coalesce(sqlc.narg(phase)::text, phase) = 'snoozed' THEN NULL
+ WHEN @wake_owner::bool AND
   (coalesce(sqlc.narg(phase)::text, phase) <> phase OR coalesce(sqlc.narg(note)::text, note) <> note
    OR coalesce(sqlc.narg(work)::text, work) <> work OR (@clear_question::bool AND question_id IS NOT NULL))
   THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
@@ -127,8 +145,8 @@ UPDATE problem SET owner_bot_id = @bot::text WHERE state = 'open' AND owner_bot_
 -- name: ProblemQuietWake :exec
 -- A delivered batch consumes exactly its locked rows. Turning stuck here is part of that wake.
 UPDATE problem SET woken_at = now(), wake_reason = NULL, quiet_wakes = quiet_wakes + 1,
- phase = CASE WHEN source <> 'stuck-cluster' AND quiet_wakes + 1 >= @stuck_wakes::int AND phase NOT IN ('escalated', 'watching') THEN 'stuck' ELSE phase END,
- phase_at = CASE WHEN source <> 'stuck-cluster' AND quiet_wakes + 1 >= @stuck_wakes::int AND phase NOT IN ('escalated', 'watching', 'stuck') THEN now() ELSE phase_at END
+ phase = CASE WHEN source <> 'stuck-cluster' AND quiet_wakes + 1 >= @stuck_wakes::int AND phase NOT IN ('escalated', 'watching', 'snoozed') THEN 'stuck' ELSE phase END,
+ phase_at = CASE WHEN source <> 'stuck-cluster' AND quiet_wakes + 1 >= @stuck_wakes::int AND phase NOT IN ('escalated', 'watching', 'snoozed', 'stuck') THEN now() ELSE phase_at END
 WHERE id = ANY(@ids::text[]) AND state = 'open';
 
 -- name: ProblemsStale :exec
@@ -142,6 +160,17 @@ WHERE state = 'open' AND (
 -- name: ProblemsExpireWatching :execrows
 UPDATE problem SET phase = 'working', phase_at = now(), quiet_wakes = 0, wake_reason = 'watch-expired'
 WHERE state = 'open' AND phase = 'watching' AND phase_at <= @watch_before::timestamptz;
+
+-- name: ProblemsExpireSnoozed :execrows
+UPDATE problem SET phase = 'new', phase_at = now(), snoozed_until = NULL, quiet_wakes = 0, wake_reason = 'snooze-expired'
+WHERE state = 'open' AND phase = 'snoozed' AND snoozed_until <= now();
+
+-- name: ProblemsCriticalDue :many
+SELECT p.* FROM problem p
+WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.severity = 'critical'
+ AND (p.owner_bot_id IS NULL OR p.phase_at <= @before::timestamptz)
+ AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
+ORDER BY p.id FOR UPDATE OF p SKIP LOCKED;
 
 -- name: ProblemStallExists :one
 SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND cause ~ @pattern::text);
@@ -194,17 +223,11 @@ FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=s
 
 -- name: ProblemRefreshRecovery :exec
 UPDATE problem SET text = @text,data = @data::jsonb,owner_bot_id = sqlc.narg(owner_bot_id)::text,seen_at=now(),
- wake_reason=CASE WHEN @wake::boolean AND question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
+ wake_reason=CASE WHEN @wake::boolean AND phase <> 'snoozed' AND question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
  quiet_wakes=CASE WHEN @wake::boolean THEN 0 ELSE quiet_wakes END WHERE id = @id AND state='open';
 
--- name: ProblemTally :exec
--- A source that counts its own occurrences (agent gaps): count and last seen are the source's, not one per pass.
-UPDATE problem SET count = @count::int, seen_at = @seen_at::timestamptz, misses = 0,
- text = coalesce(sqlc.narg(text), text), data = coalesce(sqlc.narg(data)::jsonb, data)
-WHERE id = @id;
-
 -- name: ProblemsWakePending :one
-SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND owner_bot_id = @bot::text AND wake_reason IS NOT NULL
+SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND owner_bot_id = @bot::text AND wake_reason IS NOT NULL
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= @batch_at::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
       OR (stall_stage IN ('manager', 'system') AND stall_pass_id IS NULL))
@@ -216,7 +239,7 @@ SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND owner_bot_id = @bot
 -- name: ProblemsLockWakeBatch :many
 -- Re-read at admission, including after a split trigger pass. Leave concurrent writers' rows for the next pass.
 SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason FROM problem
-WHERE state = 'open' AND owner_bot_id = @bot::text AND wake_reason IS NOT NULL
+WHERE state = 'open' AND phase <> 'snoozed' AND owner_bot_id = @bot::text AND wake_reason IS NOT NULL
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= @batch_at::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
       OR (stall_stage IN ('manager', 'system') AND stall_pass_id IS NULL))

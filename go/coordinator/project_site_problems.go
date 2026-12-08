@@ -58,7 +58,7 @@ func (a *App) reconcileProjectSiteProblems(ctx context.Context) error {
 					p := Problem{Cause: cause, ProjectID: head.id, Rule: "R-PROJECT-SITE-ACCESS", Text: text}
 					err = problemRaise(q, projectSiteProblemSource, p)
 				} else if err == nil && open.Text != text {
-					err = q.db().ProblemPresent(q.ctx(), db.ProblemPresentParams{ID: open.ID, Text: &text})
+					err = q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: open.ID, Text: &text})
 				}
 				if err != nil {
 					return err

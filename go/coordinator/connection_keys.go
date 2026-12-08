@@ -150,7 +150,7 @@ func connectionsKeyState(q *Request, r *contract.ConnectionsKeyStateRequest) (an
 	if id != "" && !strings.HasPrefix(id, "key:") {
 		id = "key:" + id
 	}
-	kp, err := connKeyMaybe(q, id)
+	kp, err := connKeyForUpdate(q, id)
 	if err != nil {
 		return nil, err
 	}
@@ -185,8 +185,16 @@ func connectionsKeyState(q *Request, r *contract.ConnectionsKeyStateRequest) (an
 		enabled := float64(now)
 		k.DisabledReason, k.DisabledAt, k.Problem, k.EnabledAt = nil, nil, nil, &enabled
 	}
+	if to == "retired" {
+		k.Problem = nil
+	}
 	if err := connKeyPut(q, k); err != nil {
 		return nil, err
+	}
+	if to == "active" || to == "retired" {
+		if err := problemClose(q, activeKeyProblemCause(k.Fingerprint)); err != nil {
+			return nil, err
+		}
 	}
 	// The key left disabled (enabled again or retired): its refused-key question no longer needs the owner.
 	if err := problemClose(q, "key:"+k.Fingerprint+":disabled"); err != nil {
@@ -285,7 +293,7 @@ func connectionsKeyMove(q *Request, r *contract.ConnectionsKeyMoveRequest) (cont
 	if from.Provider == contract.ProjectHTTPProvider {
 		return no, fail(409, "Project HTTP keys stay bound to their connection")
 	}
-	k, err := connKeyMaybe(q, "key:"+r.Key)
+	k, err := connKeyForUpdate(q, "key:"+r.Key)
 	if err != nil {
 		return no, err
 	}

@@ -104,7 +104,10 @@ func init() {
 func telemetryProblem(ctx context.Context, a *App, open bool) {
 	err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		if open {
-			return problemOpen(q, "problem:telemetry:clickhouse", nil, "Telemetry: ClickHouse refuses span inserts; spans are dropped and counted until it answers.")
+			return problemRaise(q, "direct", Problem{
+				Cause: "problem:telemetry:clickhouse", Severity: contract.ProblemSeverityCritical,
+				Text: "Telemetry: ClickHouse refuses span inserts; spans are dropped and counted until it answers.",
+			})
 		}
 		return problemClose(q, "problem:telemetry:clickhouse")
 	})

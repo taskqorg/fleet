@@ -5,16 +5,18 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
-// Requirement: an anomaly is a problem row, never a question (docs/designs/fleet-system-management.md#problems-anomalies-
-// with-a-bot-owner): one open row per cause, a repeat counts, a cleared cause closes, a cause back within a day reopens
+// docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner
+// Each cause has one open Problem. A repeat counts, a cleared cause closes, and a cause back within a day reopens
 // its row, and the bot whose duty names the problem owns it. Risk: anomalies reach Needs you as investigate/dismiss
 // questions nobody answers (34 on prod, 2026-11-26), or a returning cause loses its owner's work.
 func TestProblemLifecycle(t *testing.T) {
@@ -42,7 +44,7 @@ func TestProblemLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	q := &Request{tx: tx}
+	q := &Request{tx: tx, peopleView: &peopleSnapshot{}}
 	get := func(cause string) db.Problem {
 		t.Helper()
 		p, err := q.db().ProblemOpenGet(ctx, cause)
@@ -231,5 +233,190 @@ func TestMachineIdentity(t *testing.T) {
 		if got := c.p.machine(); got != c.want {
 			t.Errorf("%+v: machine %v, want %v", c.p, got, c.want)
 		}
+	}
+}
+
+// Snooze keeps an observed cause open without duty wakes. Expiry and a critical regression independently restore it.
+func TestProblemSnoozeAndSeverity(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	h := e.ownerHeaders()
+	const source = "snooze-fixture"
+	const cause = "problem:test:snooze"
+	p := Problem{Cause: cause, Text: "Fixture", Unowned: true}
+	write := func(fn func(*Request) error) {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(func(q *Request) error {
+		if err := problemRaise(q, source, Problem{Cause: "problem:test:info", Text: "Fixture", Severity: contract.ProblemSeverityInfo}); err != nil {
+			return err
+		}
+		return problemsSync(q, source, []Problem{p})
+	})
+	get := func() contract.ProblemRow {
+		t.Helper()
+		var out contract.ProblemGetReply
+		e.opInto(t, "problem_get", doc{"cause": cause}, h, &out)
+		return out.Problem
+	}
+	id := get().Id
+	snooze := func(until *string) contract.ProblemRow {
+		t.Helper()
+		args := doc{"id": id, "phase": "snoozed"}
+		if until != nil {
+			args["snoozedUntil"] = *until
+		}
+		var out contract.ProblemUpdateReply
+		e.opInto(t, "problem_update", args, h, &out)
+		return out.Problem
+	}
+	list := func(args doc) []contract.ProblemRow {
+		t.Helper()
+		var out contract.ProblemsListReply
+		e.opInto(t, "problems_list", args, h, &out)
+		return out.Problems
+	}
+
+	future := time.Now().UTC().Add(time.Hour).Truncate(time.Second).Format(time.RFC3339)
+	snoozed := snooze(&future)
+	if snoozed.State != "open" || snoozed.Phase != "snoozed" || snoozed.Severity != "normal" || deref(snoozed.SnoozedUntil) != future {
+		t.Fatalf("snoozed Problem: %+v", snoozed)
+	}
+	var auditCount int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM audit_log WHERE target=$1 AND field IN ('phase','snoozedUntil')", "problem:"+snoozed.Code).Scan(&auditCount); err != nil || auditCount != 2 {
+		t.Fatalf("snooze audit count = %d, err = %v", auditCount, err)
+	}
+	p.Data = map[string]string{"observation": "refreshed"}
+	write(func(q *Request) error { return problemsSync(q, source, []Problem{p}) })
+	refreshed := get()
+	if refreshed.Id != id || refreshed.Phase != "snoozed" || refreshed.SeenAt == snoozed.SeenAt ||
+		!strings.Contains(string(refreshed.Data), `"refreshed"`) {
+		t.Fatalf("refreshed snooze: %+v", refreshed)
+	}
+	var wake *string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT wake_reason FROM problem WHERE id=$1", id).Scan(&wake); err != nil || wake != nil {
+		t.Fatalf("snooze wake = %v, err = %v", wake, err)
+	}
+	visible := list(doc{"minSeverity": "normal"})
+	if len(visible) != 1 || visible[0].Id != id {
+		t.Fatalf("normal minimum and default snooze inclusion: %+v", visible)
+	}
+	if rows := list(doc{"minSeverity": "normal", "includeSnoozed": false}); len(rows) != 0 {
+		t.Fatalf("snoozed Problem was visible through the exclusion filter: %+v", rows)
+	}
+
+	past := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	snooze(&past)
+	write(problemsWatch)
+	if expired := get(); expired.Phase != "new" || expired.SnoozedUntil != nil {
+		t.Fatalf("expired snooze: %+v", expired)
+	}
+	for _, tc := range []struct {
+		name     string
+		producer func(*Request, Problem) error
+	}{
+		{"raise", func(q *Request, p Problem) error { return problemRaise(q, source, p) }},
+		{"sync", func(q *Request, p Problem) error { return problemsSync(q, source, []Problem{p}) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p.Severity = contract.ProblemSeverityNormal
+			write(func(q *Request) error { return tc.producer(q, p) })
+			snooze(&future)
+			p.Severity = contract.ProblemSeverityCritical
+			write(func(q *Request) error { return tc.producer(q, p) })
+			got := get()
+			if got.Id != id || got.Phase != "new" || got.Severity != "critical" || got.SnoozedUntil != nil {
+				t.Fatalf("critical regression: %+v", got)
+			}
+		})
+	}
+	indefinite := snooze(nil)
+	if indefinite.SnoozedUntil != nil {
+		t.Fatalf("indefinite snooze: %+v", indefinite)
+	}
+	write(func(q *Request) error {
+		if err := problemsSync(q, source, []Problem{p}); err != nil {
+			return err
+		}
+		return problemsWatch(q)
+	})
+	if muted := get(); muted.Phase != "snoozed" || muted.QuestionId != nil {
+		t.Fatalf("unchanged critical snooze: %+v", muted)
+	}
+	write(func(q *Request) error {
+		for range problemCleanRuns {
+			if err := problemsSync(q, source, nil); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	var out contract.ProblemGetReply
+	e.opInto(t, "problem_get", doc{"id": id}, h, &out)
+	if out.Problem.State != "closed" || deref(out.Problem.CloseReason) != "cleared" {
+		t.Fatalf("cleared snooze: %+v", out.Problem)
+	}
+}
+
+// A critical SLA question reaches the owner once while open and is withdrawn when its cause clears.
+func TestProblemCriticalSLA(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	h := e.ownerHeaders()
+	const owned = "problem:test:critical-owned"
+	const unowned = "problem:test:critical-unowned"
+	write := func(fn func(*Request) error) {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(func(q *Request) error {
+		for _, p := range []Problem{
+			{Cause: owned, Text: "Owned critical", Severity: contract.ProblemSeverityCritical, Owner: "fixture-duty"},
+			{Cause: unowned, Text: "Unowned critical", Severity: contract.ProblemSeverityCritical, Unowned: true},
+		} {
+			if err := problemRaise(q, "fixture", p); err != nil {
+				return err
+			}
+		}
+		return problemsWatch(q)
+	})
+	get := func(cause string) contract.ProblemRow {
+		t.Helper()
+		var out contract.ProblemGetReply
+		e.opInto(t, "problem_get", doc{"cause": cause}, h, &out)
+		return out.Problem
+	}
+	unownedProblem := get(unowned)
+	if unownedProblem.Phase != "escalated" || unownedProblem.QuestionId == nil || get(owned).QuestionId != nil {
+		t.Fatalf("immediate escalation applies only to the unowned Problem: %+v", unownedProblem)
+	}
+	if _, err := e.ownerStore.pool.Exec(e.ctx, "UPDATE problem SET phase_at=now()-interval '16 minutes' WHERE cause=$1", owned); err != nil {
+		t.Fatal(err)
+	}
+	write(problemsWatch)
+	ownedProblem := get(owned)
+	if ownedProblem.Phase != "escalated" || ownedProblem.QuestionId == nil {
+		t.Fatalf("aged critical Problem did not escalate: %+v", ownedProblem)
+	}
+	write(problemsWatch)
+	if got := get(unowned); deref(got.QuestionId) != deref(unownedProblem.QuestionId) {
+		t.Fatalf("watchdog duplicated an open escalation: %+v", got)
+	}
+	write(func(q *Request) error {
+		row, data, person, err := telegramPrivateDecision(q, *ownedProblem.QuestionId, false)
+		if err != nil {
+			return err
+		}
+		if deref(row.AddressedTo) != testOwnerEmail || person == nil || person.Email != testOwnerEmail || data.Escalation != "only-you" {
+			return fmt.Errorf("critical escalation missing addressed Telegram route: %s, %s", deref(row.AddressedTo), data.Escalation)
+		}
+		return problemClose(q, owned)
+	})
+	var state string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state::text FROM question WHERE id=$1", *ownedProblem.QuestionId).Scan(&state); err != nil || state != "withdrawn" {
+		t.Fatalf("cleared critical escalation = %q, err = %v", state, err)
 	}
 }

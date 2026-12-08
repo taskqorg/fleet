@@ -199,6 +199,9 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 				}
 				open.Data, open.StallSince = data, &since
 			}
+			if open.Phase == "snoozed" {
+				return nil
+			}
 			if open.QuestionID != nil {
 				return repairLegacyStallCard(q, open)
 			}
@@ -219,6 +222,9 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		}
 		if err := q.db().WorkStallRefresh(q.ctx(), db.WorkStallRefreshParams{ID: legacy.ID, Since: tsOf(&since), Text: text, Data: data}); err != nil {
 			return err
+		}
+		if legacy.Phase == "snoozed" {
+			return nil
 		}
 		return workStallStage(q, legacy.ID, project, bot, stage, since, now)
 	}
@@ -629,6 +635,9 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 			}
 			return problemsCloseIDs(q, []string{p.ID}, "cleared")
 		}
+	}
+	if p.Phase == "snoozed" {
+		return nil
 	}
 	if p.QuestionID != nil {
 		return repairLegacyStallCard(q, p)

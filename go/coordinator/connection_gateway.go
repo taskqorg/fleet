@@ -467,7 +467,7 @@ func connReconcile(ctx context.Context, a *App) {
 	}
 	err = a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		for _, row := range report.Keys {
-			k, err := connKeyMaybe(q, "key:"+row.Key)
+			k, err := connKeyForUpdate(q, "key:"+row.Key)
 			if err != nil {
 				return err
 			}
@@ -534,8 +534,15 @@ func connReconcileMarkUnknown(ctx context.Context, a *App, reason string) {
 		if err != nil {
 			return err
 		}
-		for _, k := range keys {
-			if k.State == "retired" || (!reconcilable[k.ConnectionID] && k.Reconcile == nil) {
+		for _, listed := range keys {
+			if listed.State == "retired" || (!reconcilable[listed.ConnectionID] && listed.Reconcile == nil) {
+				continue
+			}
+			k, err := connKeyForUpdate(q, listed.ID)
+			if err != nil {
+				return err
+			}
+			if k == nil {
 				continue
 			}
 			rc := keyReconcile{}
@@ -545,7 +552,7 @@ func connReconcileMarkUnknown(ctx context.Context, a *App, reason string) {
 			r := reason
 			rc.At, rc.Unknown = at, &r
 			k.Reconcile = &rc
-			if err := connKeyPut(q, k); err != nil {
+			if err := connKeyPut(q, *k); err != nil {
 				return err
 			}
 		}
