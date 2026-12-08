@@ -222,6 +222,43 @@ func retainedTaskDeliveryStage(q *Request, taskID string, projectID *string) (co
 	return contract.DeliveryStage(pr.Stage), err
 }
 
+func taskRecoveryDeliveryStage(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR) (contract.DeliveryStage, error) {
+	project := deref(t.ProjectID)
+	policy := deliveryPolicyForProject(q, project)
+	scope := recoveryDeliveryScope{project: project, taskID: t.ID, repositories: policy.repos}
+	if pr.Stage == string(contract.DeliveryStagePrOpen) && deref(proof.ProjectID) == scope.project &&
+		deliveryRepositoryAllowed(policy, pr) {
+		ref, err := url.Parse(pr.URL)
+		if err != nil {
+			return "", err
+		}
+		provider := string(contract.PublishingProviderGithub)
+		if strings.Contains(ref.Path, "/-/merge_requests/") {
+			provider = string(contract.PublishingProviderGitlab)
+		}
+		repo := deliveryBlocker{Provider: provider, Host: ref.Hostname(), Repo: pr.Repo}.repositoryKey()
+		if repo != "" {
+			scope.retainedRepo, scope.retainedNumber = repo, pr.Number
+			scope.retainedOpenSince = proof.StageSince
+			closedAt, err := q.db().ForgeRetirementClosedAt(q.ctx(), db.ForgeRetirementClosedAtParams{
+				ProjectID: scope.project, ForgeHost: ref.Hostname(), Repo: pr.Repo,
+				RequestNumber: pr.Number, SourceRef: pr.Branch, HeadSha: pr.HeadSHA,
+			})
+			if err != nil {
+				return "", err
+			}
+			if closedAt != "" {
+				scope.retainedClosedAt, err = time.Parse(time.RFC3339Nano, closedAt)
+				if err != nil {
+					return "", err
+				}
+			}
+		}
+	}
+	stages, err := selectTaskDeliveryStages(q, []string{t.ID}, true, &scope)
+	return stages[t.ID], err
+}
+
 var (
 	errRequiredRecoveryDelivery            = fail(409, "Task is waiting for the required verified delivery")
 	errRequiredRecoveryDeliveryOrLiveCheck = fail(409, "Task is waiting for the required verified delivery or live check")

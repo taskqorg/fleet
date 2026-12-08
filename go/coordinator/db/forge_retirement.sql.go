@@ -146,6 +146,39 @@ func (q *Queries) ForgeRetirementBegin(ctx context.Context, arg ForgeRetirementB
 	return i, err
 }
 
+const forgeRetirementClosedAt = `-- name: ForgeRetirementClosedAt :one
+SELECT coalesce((
+  SELECT closed_at FROM forge_retirement
+  WHERE project_id=$1 AND forge_host=$2 AND repo=$3
+    AND request_number=$4 AND source_ref=$5
+    AND expected_head_sha=$6 AND closed_at IS NOT NULL AND deleted_at IS NULL
+  ORDER BY closed_at::timestamptz DESC LIMIT 1
+), '')::text
+`
+
+type ForgeRetirementClosedAtParams struct {
+	ProjectID     string
+	ForgeHost     string
+	Repo          string
+	RequestNumber int64
+	SourceRef     string
+	HeadSha       string
+}
+
+func (q *Queries) ForgeRetirementClosedAt(ctx context.Context, arg ForgeRetirementClosedAtParams) (string, error) {
+	row := q.db.QueryRow(ctx, forgeRetirementClosedAt,
+		arg.ProjectID,
+		arg.ForgeHost,
+		arg.Repo,
+		arg.RequestNumber,
+		arg.SourceRef,
+		arg.HeadSha,
+	)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const forgeRetirementCommandActive = `-- name: ForgeRetirementCommandActive :one
 SELECT EXISTS (
   SELECT 1 FROM command c JOIN execution e ON e.id = c.execution_id
