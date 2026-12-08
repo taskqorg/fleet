@@ -173,8 +173,8 @@ func (e needsSessionLock) Error() string { return "event batch needs the lock of
 // forgetRejectedNative: the host refused to resume the native session this run was started with (a rejected Codex
 // thread/resume, or a session its account binding no longer matches) and would refuse it on every later run. The
 // session forgets it and hands its earlier turns to the next run, which starts a fresh native session. The refused run
-// stays failed; nothing is retried here.
-func forgetRejectedNative(q *Request, executionID string) error {
+// stays in execution history. A replacement excludes its request from the handoff so the current input appears once.
+func forgetRejectedNative(q *Request, executionID string, replacing bool) error {
 	e, err := getExecution(q, executionID)
 	if err != nil || e.SessionID == "" {
 		return err
@@ -222,14 +222,14 @@ func forgetRejectedNative(q *Request, executionID string) error {
 		delete(s.NativeSessions, key)
 		changed = true
 	}
-	if refused[s.NativeSessionID] {
+	if refused[s.NativeSessionID] || replacing {
 		if s.PendingHandoffID != "" { // a delta made for a resumed native session does not fit the fresh one
 			h, err := handoffGet(q, s.PendingHandoffID)
 			if errors.Is(err, errNotFound) { // a link to a handoff that is gone is no handoff
 				s.PendingHandoffID = ""
 			} else if err != nil {
 				return err
-			} else if h.Strategy == "delta_since_target_last_seen" {
+			} else if h.Strategy == "delta_since_target_last_seen" || replacing && h.Strategy == "native_reset" {
 				h.State = "superseded"
 				if err := handoffPut(q, &h); err != nil {
 					return err
@@ -239,17 +239,31 @@ func forgetRejectedNative(q *Request, executionID string) error {
 		}
 		if s.PendingHandoffID == "" {
 			project := firstString(e.dispatchProject(), s.ProjectID)
-			turns, err := transcriptRecent(q, s.ID, project, "")
+			current := ""
+			if replacing {
+				current = e.ID
+			}
+			turns, err := transcriptRecent(q, s.ID, project, current)
 			if err != nil {
 				return err
 			}
 			to := agentSession{ID: s.ID, AgentConfig: s.AgentConfig, Account: s.Account, ProjectID: project, WorkingDirectory: s.WorkingDirectory, WorkspaceKey: s.WorkspaceKey}
-			if _, err := makeHandoff(q, &to, turns, "native_reset", "session "+s.ID+", whose native session the host refused to resume"); err != nil {
+			var inherited []*agentHandoff
+			if replacing && s.ForkOf != nil {
+				snapshot, err := forkHandoffSnapshot(q, s.ID, project, *s.ForkOf)
+				if err != nil {
+					return err
+				}
+				if snapshot != nil {
+					inherited = append(inherited, snapshot)
+				}
+			}
+			if _, err := makeHandoff(q, &to, turns, "native_reset", "session "+s.ID+", whose native session the host refused to resume", inherited...); err != nil {
 				return err
 			}
 			s.PendingHandoffID = to.PendingHandoffID
 		}
-		s.NativeSessionID, changed = "", true
+		s.NativeSessionID, s.ForkNativeSessionID, changed = "", "", true
 	}
 	if !changed {
 		return nil
@@ -380,13 +394,13 @@ type agentTurn struct {
 
 // transcript: retained turns of a session as untrusted context.
 func transcript(q *Request, sid string) ([]agentTurn, error) {
-	return transcriptScoped(q, sid, nil, 0, "")
+	return transcriptScoped(q, sid, nil, 0)
 }
 
 // transcriptForProject: retained turns of a session scoped to a single execution project so bot handoffs never leak
 // cross-project transcript context.
 func transcriptForProject(q *Request, sid, projectID string) ([]agentTurn, error) {
-	return transcriptScoped(q, sid, &projectID, 0, "")
+	return transcriptScoped(q, sid, &projectID, 0)
 }
 
 // transcriptRecent: transcriptForProject for a bounded handoff. Every turn is listed, but reply text is read only
@@ -395,8 +409,8 @@ func transcriptForProject(q *Request, sid, projectID string) ([]agentTurn, error
 // whole event store (2026-11-30, C-FLT-941: 961 runs, 255 MB of events; the native_reset handoff made at ingest
 // outlasted the executor's delivery deadline on every attempt, so the batch was rolled back and resent for two hours
 // and the run's end stayed behind it in the host's outbox).
-func transcriptRecent(q *Request, sid, projectID, current string) ([]agentTurn, error) {
-	return transcriptScoped(q, sid, &projectID, hostMoveTurns, current)
+func transcriptRecent(q *Request, sid, projectID string, current ...string) ([]agentTurn, error) {
+	return transcriptScoped(q, sid, &projectID, hostMoveTurns, current...)
 }
 
 // A context-transfer fork can consume its first handoff without establishing native history.
@@ -448,7 +462,7 @@ func transcriptFillReplies(q *Request, turns []agentTurn) error {
 }
 
 // transcriptScoped: replies > 0 reads the reply text of the last replies turns only.
-func transcriptScoped(q *Request, sid string, projectID *string, replies int, current string) ([]agentTurn, error) {
+func transcriptScoped(q *Request, sid string, projectID *string, replies int, current ...string) ([]agentTurn, error) {
 	// The turn list reads each run's id, state, project and harness, not its whole record: dispatch builds handoffs
 	// under DISPATCH, and a long conversation's records are tens of megabytes (ExecutionTurnsOfSession).
 	all, err := q.db().ExecutionTurnsOfSession(q.ctx(), sid)
@@ -457,7 +471,7 @@ func transcriptScoped(q *Request, sid string, projectID *string, replies int, cu
 	}
 	es := make([]db.ExecutionTurnsOfSessionRow, 0, len(all))
 	for _, e := range all {
-		if e.ID != current && (projectID == nil || firstString(e.ProjectID, e.DispatchProjectID) == *projectID) {
+		if !slices.Contains(current, e.ID) && (projectID == nil || firstString(e.ProjectID, e.DispatchProjectID) == *projectID) {
 			es = append(es, e)
 		}
 	}

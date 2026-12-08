@@ -365,6 +365,7 @@ type agentExecution struct {
 	LaunchTriggerID  string          `json:"launchTriggerId,omitempty"`
 	ContinuationKey  string          `json:"continuationKey,omitempty"`
 	NativeSessionID  string          `json:"nativeSessionId,omitempty"`
+	ResumeReplacedBy string          `json:"resumeReplacedBy,omitempty"`
 	// ReadinessOfSessionID: a readiness host job's caller session, which may read its result (execution_status).
 	ReadinessOfSessionID  string                 `json:"readinessOfSessionId,omitempty"`
 	ForkOfNativeSessionID string                 `json:"forkOfNativeSessionId,omitempty"`

@@ -22,7 +22,7 @@ For managed publishing, `project_readiness` checks repository visibility and mer
 
 ## Handoff and turn recovery
 
-Host moves start fresh with the retained handoff. Check native identity against the start command and receipts. A rejected nonterminal receipt leaves the outcome open. Pre-turn resume rejection fails after confirmed cleanup. [Codex recovery](../execution-continuity.md#codex-recovery) preserves queued work.
+Host moves start fresh with the retained handoff. Check native identity against the start command and receipts. A rejected nonterminal receipt leaves the outcome open. When Codex rejects a task’s native resume before the turn starts, confirmed process cleanup lets Fleet queue the same request in a fresh native thread through ordinary placement. Fleet retains the conversation, bounded history handoff, workspace identity and delivery check. The rejected launch remains diagnostic history and consumes no task attempt or recovery turn. Task holds, cancellation and current grants still apply. Transport failures with uncertain outcomes follow normal reconciliation. [Codex recovery](../execution-continuity.md#codex-recovery) preserves queued work.
 
 [Manual fresh-session boundaries](../execution-continuity.md#fresh-session-example) retain routing decisions, handoff packets and execution lineage.
 

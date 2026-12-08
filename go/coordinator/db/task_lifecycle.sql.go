@@ -1250,6 +1250,62 @@ func (q *Queries) TaskReplyRecoveryBlocked(ctx context.Context, arg TaskReplyRec
 	return column_1, err
 }
 
+const taskResumeRejectedBeforeTurn = `-- name: TaskResumeRejectedBeforeTurn :one
+SELECT EXISTS (
+ SELECT 1 FROM event WHERE execution_id=$1::text AND NOT delta
+ AND type='protocol.failed' AND event_seq<$2::bigint
+ AND payload #>> '{data,resumeRejected}'='true'
+ AND starts_with(id, 'event:'||$1::text||':'||$3::text||'-')
+) AND NOT EXISTS (
+ SELECT 1 FROM event WHERE execution_id=$1::text AND NOT delta
+ AND (type IN ('turn.started','turn.completed') OR
+      (type='protocol.write' AND payload #>> '{data,method}'='turn/start'))
+) AS rejected
+`
+
+type TaskResumeRejectedBeforeTurnParams struct {
+	ExecutionID string
+	CloseSeq    int64
+	CommandID   string
+}
+
+func (q *Queries) TaskResumeRejectedBeforeTurn(ctx context.Context, arg TaskResumeRejectedBeforeTurnParams) (*bool, error) {
+	row := q.db.QueryRow(ctx, taskResumeRejectedBeforeTurn, arg.ExecutionID, arg.CloseSeq, arg.CommandID)
+	var rejected *bool
+	err := row.Scan(&rejected)
+	return rejected, err
+}
+
+const taskResumeReplaceRecovery = `-- name: TaskResumeReplaceRecovery :exec
+UPDATE task_recovery SET execution_id= $1::text WHERE task_id= $2::text AND execution_id= $3::text
+`
+
+type TaskResumeReplaceRecoveryParams struct {
+	Replacement string
+	TaskID      string
+	Rejected    string
+}
+
+func (q *Queries) TaskResumeReplaceRecovery(ctx context.Context, arg TaskResumeReplaceRecoveryParams) error {
+	_, err := q.db.Exec(ctx, taskResumeReplaceRecovery, arg.Replacement, arg.TaskID, arg.Rejected)
+	return err
+}
+
+const taskResumeReplaceVerification = `-- name: TaskResumeReplaceVerification :exec
+UPDATE task_delivery_verification SET execution_id= $1::text WHERE task_id= $2::text AND execution_id= $3::text
+`
+
+type TaskResumeReplaceVerificationParams struct {
+	Replacement string
+	TaskID      string
+	Rejected    string
+}
+
+func (q *Queries) TaskResumeReplaceVerification(ctx context.Context, arg TaskResumeReplaceVerificationParams) error {
+	_, err := q.db.Exec(ctx, taskResumeReplaceVerification, arg.Replacement, arg.TaskID, arg.Rejected)
+	return err
+}
+
 const taskReturnBotAcceptance = `-- name: TaskReturnBotAcceptance :execrows
 UPDATE question SET addressed_to=NULL,updated_at=now(),
  data=data||'{"humanOnly":true}'::jsonb

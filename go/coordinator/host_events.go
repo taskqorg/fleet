@@ -480,7 +480,7 @@ func ingestIn(q *Request, wire json.RawMessage, b rawObject, batch *contract.Hos
 				return none, err
 			}
 			if typ == string(contract.FleetEventTypeProtocolFailed) && resumeRefused(d) || problem == nativeBindingPreparationFailure {
-				if err := forgetRejectedNative(q, xid); err != nil {
+				if err := forgetRejectedNative(q, xid, false); err != nil {
 					return none, err
 				}
 			}

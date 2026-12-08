@@ -855,6 +855,7 @@ type dispatchExecution struct {
 	LaunchTriggerID       string               `json:"launchTriggerId,omitempty"`
 	ForkOfNativeSessionID string               `json:"forkOfNativeSessionId,omitempty"`
 	HandoffID             string               `json:"handoffId,omitempty"`
+	NativeResumeOf        string               `json:"nativeResumeOf,omitempty"`
 	BotContext            *botExecutionContext `json:"botContext,omitempty"`
 	rest                  recordRest
 }
@@ -2623,7 +2624,8 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			return none, err
 		}
 	}
-	if d.NativeStale || accountChange || worktreeGone {
+	nativeReset := e.NativeResumeOf != ""
+	if d.NativeStale || accountChange || worktreeGone || nativeReset {
 		p.NativeSessionId = nil
 	}
 	moved := deref(liveSession.NativeSessionID) != "" && deref(p.NativeSessionId) == ""
@@ -2635,9 +2637,12 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		ProjectID: deref(d.ProjectID), WorkingDirectory: deref(d.WorkingDirectory), WorkspaceKey: deref(d.WorkspaceKey),
 		NativeSessionID: deref(p.NativeSessionId), ForkNativeSessionID: liveSession.ForkNativeSessionID, PendingHandoffID: liveSession.PendingHandoffID,
 		BotID: deref(liveSession.BotID)}
+	if nativeReset {
+		sess.ForkNativeSessionID = ""
+	}
 	// A session transition's pending delta holds only the turns since the native session it resumed; this start drops
 	// that session, so the fresh one gets the whole handoff below instead.
-	if hid := sess.PendingHandoffID; moved && hid != "" {
+	if hid := sess.PendingHandoffID; (moved || nativeReset) && hid != "" {
 		h, err := handoffGet(q, hid)
 		if err != nil {
 			return none, err
@@ -2658,13 +2663,13 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	// queued request, keeping the earlier request as history.
 	noCodexThread := d.Harness == "codex" && deref(d.Last) != "" && sess.NativeSessionID == ""
 	rolloverRecovery := liveSession.PMRolloverSeq > 0 && deref(liveSession.NativeSessionID) == ""
-	if (moved || noCodexThread || rolloverRecovery) && sess.PendingHandoffID == "" {
-		turns, err := transcriptRecent(q, sess.ID, sess.ProjectID, e.ID)
+	if (moved || noCodexThread || rolloverRecovery || nativeReset) && sess.PendingHandoffID == "" {
+		turns, err := transcriptRecent(q, sess.ID, sess.ProjectID, e.ID, e.NativeResumeOf)
 		if err != nil {
 			return none, err
 		}
 		var inherited []*agentHandoff
-		if (noCodexThread && !moved) || rolloverRecovery {
+		if (noCodexThread && !moved) || rolloverRecovery || nativeReset {
 			snapshot, err := forkHandoffSnapshot(q, sess.ID, sess.ProjectID, agentView[agentForkOf](liveSession.rest["forkOf"]))
 			if err != nil {
 				return none, err
@@ -2677,7 +2682,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		if accountChange { // the same host: the worktree is still here, only the native session is not
 			strategy, source = "account_change", "session "+sess.ID+" under another account"
 		}
-		if !moved && deref(d.Last) == host {
+		if nativeReset || !moved && deref(d.Last) == host {
 			strategy, source = "native_reset", "session "+sess.ID+", which has no reusable Codex thread"
 		} else if worktreeGone && !accountChange && !d.NativeStale { // the same host and account, a new worktree
 			strategy, source = "native_reset", "session "+sess.ID+", whose worktree was removed after its last run"

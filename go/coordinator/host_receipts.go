@@ -472,6 +472,13 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt) (any, string, err
 			}
 		}
 	}
+	replaced := false
+	if !wasFinal && status == "failed" && kind == "start" {
+		replaced, err = replaceRejectedTaskResume(q, &e, &c, b.ProcessClosed)
+		if err != nil {
+			return nil, "", err
+		}
+	}
 	if err := executionPut(q, &e); err != nil {
 		return nil, "", err
 	}
@@ -508,8 +515,10 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt) (any, string, err
 		if e.State == "failed" && status == "completed" {
 			reported = "failed"
 		}
-		if err := agentCommandReceipt(q, &c, &e, reported); err != nil {
-			return nil, "", err
+		if !replaced {
+			if err := agentCommandReceipt(q, &c, &e, reported); err != nil {
+				return nil, "", err
+			}
 		}
 		if e.terminal() {
 			if e.SessionID != "" && (kind == "start" || kind == "stop" || kind == "script") {
