@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,10 +20,12 @@ import (
 )
 
 const (
-	coordinatorSpikePrefix = "problem:error-spike:coordinator:http:"
-	requestLatencyPrefix   = "problem:latency:coordinator:"
-	outboxStallPrefix      = "problem:host-outbox:"
-	outboxStallAge         = 5 * time.Minute
+	coordinatorSpikePrefix   = "problem:error-spike:coordinator:http:"
+	requestLatencyPrefix     = "problem:latency:coordinator:"
+	machineToolRefusalRule   = "machine-tool-refusal"
+	machineToolRefusalPrefix = "problem:" + machineToolRefusalRule + ":"
+	outboxStallPrefix        = "problem:host-outbox:"
+	outboxStallAge           = 5 * time.Minute
 )
 
 // Rule factors (settings rules.<rule>.*; these are the defaults, tuned from the first week of data).
@@ -157,7 +160,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	rulesSince = since
 	rulesMu.Unlock()
 	holdRequest := func(cause string) bool {
-		return !spanEvaluated && strings.HasPrefix(cause, "problem:error-spike:coordinator:") ||
+		return !spanEvaluated && (strings.HasPrefix(cause, "problem:error-spike:coordinator:") || strings.HasPrefix(cause, machineToolRefusalPrefix)) ||
 			!latencyEvaluated && strings.HasPrefix(cause, requestLatencyPrefix)
 	}
 	var ps []Problem
@@ -170,7 +173,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 			txt = *f.Text
 		}
 		data := ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value, HostID: f.HostId, StoreID: f.StoreId, ExecutionID: f.ExecutionId, DiskGrowth: f.DiskGrowth}
-		requestRule := strings.HasPrefix(f.Cause, coordinatorSpikePrefix) || f.Rule == "latency"
+		requestRule := strings.HasPrefix(f.Cause, coordinatorSpikePrefix) || f.Rule == "latency" || f.Rule == machineToolRefusalRule
 		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, Severity: ruleProblemSeverity(f.Rule, diskReadings[f.Subject]), RefreshText: requestRule || f.Rule == "resource-failing" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule || f.Rule == hostSaturationRule || f.Rule == hostCPUHogRule || f.Rule == hostSwapThrashRule || f.Rule == "host-outbox", RefreshData: requestRule, Data: data}
 		if f.ProjectId != nil {
 			p.ProjectID = *f.ProjectId
@@ -297,7 +300,7 @@ type ruleProblemData struct {
 
 func text(f *contract.Finding, s string) { f.Text = &s }
 
-var spanRule = map[string]bool{"absence-host": true, "absence-pass": true, "error-spike": true, hostSaturationRule: true, hostCPUHogRule: true, hostSwapThrashRule: true, "disk-growth": true, "orphan": true}
+var spanRule = map[string]bool{"absence-host": true, "absence-pass": true, "error-spike": true, machineToolRefusalRule: true, hostSaturationRule: true, hostCPUHogRule: true, hostSwapThrashRule: true, "disk-growth": true, "orphan": true}
 
 // spanRules: absence-host, absence-pass, error-spike and host pressure rules over the span table.
 func spanRules(ctx context.Context) ([]contract.Finding, error) {
@@ -400,7 +403,58 @@ func spanRules(ctx context.Context) ([]contract.Finding, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(out, pressure...), nil
+	refusals, err := machineToolRefusalFindings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, pressure...)
+	return append(out, refusals...), nil
+}
+
+// Count by operation, caller role and task. A Problem combines those groups for one operation.
+func machineToolRefusalFindings(ctx context.Context) ([]contract.Finding, error) {
+	var rows []struct {
+		Operation string
+		Role      string
+		Task      string
+		Calls     uint64
+		Exemplars []string
+	}
+	if err := spanStore.Query(ctx, `SELECT attrs['fleet.operation'] AS Operation, attrs['fleet.caller_role'] AS Role,
+		ifNull(task_id, '') AS Task, count() AS Calls, groupUniqArray(5)(trace_id) AS Exemplars
+		FROM span WHERE service = 'coordinator' AND kind = 'server'
+		AND start >= now64() - INTERVAL 24 HOUR AND attrs['fleet.authorization_refusal'] = 'machine_operation'
+		AND isNotNull(execution_id) GROUP BY Operation, Role, Task
+		ORDER BY Operation, Calls DESC, Role, Task`, nil, &rows); err != nil {
+		return nil, err
+	}
+	var out []contract.Finding
+	for i := 0; i < len(rows); {
+		operation := rows[i].Operation
+		var examples []string
+		var groups []string
+		var count uint64
+		for ; i < len(rows) && rows[i].Operation == operation; i++ {
+			row := rows[i]
+			count += row.Calls
+			for _, trace := range row.Exemplars {
+				if len(examples) < 5 && !slices.Contains(examples, trace) {
+					examples = append(examples, trace)
+				}
+			}
+			if len(groups) < 5 {
+				groups = append(groups, fmt.Sprintf("%s / %s (%d)", row.Role, firstString(row.Task, "no task"), row.Calls))
+			}
+		}
+		if count >= 2 {
+			f := contract.Finding{Rule: machineToolRefusalRule, Subject: operation, Value: float64(count),
+				Cause: machineToolRefusalPrefix + operation, Exemplars: examples}
+			text(&f, fmt.Sprintf("Machine access refused %d agent calls to %s in 24 hours. Caller role / task examples: %s.",
+				count, operation, strings.Join(groups, ", ")))
+			out = append(out, f)
+		}
+	}
+	return out, nil
 }
 
 // Read the seven-day baseline from merge states. Look back into raw spans only

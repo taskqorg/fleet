@@ -50,28 +50,42 @@ func machineGrantPermits(p *Person, operation string) bool {
 	return false
 }
 
-func machineWorkerReport(p *Person, operation string) bool {
-	return operation == "worker_done" && hasRole(p, "operator")
+func machineDirectorCall(p *Person, projectAgent bool) bool {
+	return p != nil && p.MachineProjects != nil && !projectAgent
+}
+
+func machineOperationRefused(q *Request, operation string) error {
+	observeMachineToolRefusal(q, operation)
+	switch {
+	case strings.HasPrefix(operation, "design_"):
+		return fail(403, "Only the Fleet owner can record a design selection")
+	case strings.HasPrefix(operation, "trigger_"):
+		return fail(403, "A machine operator cannot control triggers of other identities")
+	default:
+		return fail(403, "Machine access does not permit "+operation)
+	}
 }
 
 func machineGrantOp(q *Request, operation string) error {
 	if q.person == nil || q.person.MachineProjects == nil {
 		return nil
 	}
-	if q.host != nil && machineWorkerReport(q.person, operation) {
-		if id := jsonPathString(q.body, "executionId"); id != "" && q.agent == "execution:"+id {
-			return nil
+	if q.agentRunProject != "" {
+		// Detached Review keeps its narrower placement and checkout rules.
+		if operation == "session_start" {
+			given := bodyKeys(q)
+			if machineReviewStart(q, given) {
+				for _, key := range []string{"siteTargetId", "account", "hostId", "projects"} {
+					if given[key] {
+						return fail(403, "A machine operator cannot set "+key+" on a detached Review")
+					}
+				}
+			}
 		}
+		return nil
 	}
 	if !machineGrantPermits(q.person, operation) {
-		switch {
-		case strings.HasPrefix(operation, "design_"):
-			return fail(403, "Only the Fleet owner can record a design selection")
-		case strings.HasPrefix(operation, "trigger_"):
-			return fail(403, "A machine operator cannot control triggers of other identities")
-		default:
-			return fail(403, "Machine access does not permit "+operation)
-		}
+		return machineOperationRefused(q, operation)
 	}
 	if operation == "task_create" && jsonPathString(q.body, "projectId") == "" {
 		return fail(400, "A machine task needs a project")
@@ -81,21 +95,12 @@ func machineGrantOp(q *Request, operation string) error {
 	}
 	if operation == "session_start" {
 		given := bodyKeys(q)
-		review := machineReviewStart(q, given)
-		if jsonPathString(q.body, "projectId") == "" || !review && jsonPathString(q.body, "taskId") == "" {
+		if jsonPathString(q.body, "projectId") == "" || jsonPathString(q.body, "taskId") == "" {
 			return fail(400, "A machine operator starts conversations for a named project task")
 		}
-		restricted := []string{"siteTargetId", "account", "hostId"}
-		conversation := "a task conversation"
-		if review {
-			restricted = append(restricted, "projects")
-			conversation = "a detached Review"
-		} else {
-			restricted = append(restricted, "callerSessionId", "callerExecutionId")
-		}
-		for _, key := range restricted {
+		for _, key := range []string{"siteTargetId", "account", "hostId", "callerSessionId", "callerExecutionId"} {
 			if given[key] {
-				return fail(403, "A machine operator cannot set "+key+" on "+conversation)
+				return fail(403, "A machine operator cannot set "+key+" on a task conversation")
 			}
 		}
 	}

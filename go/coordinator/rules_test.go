@@ -103,6 +103,30 @@ func TestPassAbsenceUsesLastCompletion(t *testing.T) {
 	})
 }
 
+// Refusals from separate roles and tasks must open one operation Problem with counts and trace examples.
+func TestMachineToolRefusalFinding(t *testing.T) {
+	ch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"Operation":"queue_list","Role":"worker","Task":"task-one","Calls":2,"Exemplars":["trace-one","trace-two"]}
+{"Operation":"queue_list","Role":"pm","Task":"task-two","Calls":1,"Exemplars":["trace-two","trace-three"]}
+{"Operation":"worker_done","Role":"worker","Task":"task-two","Calls":1,"Exemplars":["trace-four"]}
+`)
+	}))
+	defer ch.Close()
+	oldStore := spanStore
+	spanStore = &obs.ClickHouse{URL: ch.URL}
+	defer func() { spanStore = oldStore }()
+	findings, err := machineToolRefusalFindings(context.Background())
+	if err != nil || len(findings) != 1 {
+		t.Fatalf("findings = %+v, err = %v", findings, err)
+	}
+	got := findings[0]
+	if got.Cause != "problem:machine-tool-refusal:queue_list" || got.Value != 3 ||
+		strings.Join(got.Exemplars, ",") != "trace-one,trace-two,trace-three" ||
+		!strings.Contains(deref(got.Text), "worker / task-one (2), pm / task-two (1)") {
+		t.Fatalf("unexpected refusal finding %+v", got)
+	}
+}
+
 // Requirement: a mixed pressure window gives threshold counts, latest swap and attributed CPU and RAM rankings.
 // Risk: the alert hides an active pressure source or misidentifies the consumer ranking.
 func TestHostSaturationNamesSwapAndTopConsumers(t *testing.T) {

@@ -318,6 +318,14 @@ func agentTable(name string) bool {
 	return ok && contract.Operations[name].Agent == "bound:session"
 }
 
+// boundAgentProject identifies an agent run with a consistent, persisted project and optional task binding.
+func boundAgentProject(run db.Execution, sessionTask, sessionProject string) string {
+	if run.Kind == db.ExecutionKindAgentRun && deref(run.TaskID) == sessionTask && deref(run.ProjectID) == sessionProject {
+		return sessionProject
+	}
+	return ""
+}
+
 // hostAgentPerson checks whose grants a host can use for a native tool call.
 func hostAgentPerson(q *Request, director, takenFrom string) (*Person, error) {
 	person := q.peopleSnapshot().person(director)
@@ -357,15 +365,24 @@ func init() {
 		sessionProject, focused := "", false // the calling session's own project; whether it has any focus
 		designer := false
 		prove := func() error {
+			q.agentRunProject = ""
 			var e agentExecution
+			var row db.Execution
 			var sessionDirector string
 			if executionID != "" {
 				var err error
-				if e, err = getExecution(q, executionID); err != nil {
+				row, err = q.db().ExecutionByID(q.ctx(), executionID)
+				if errors.Is(err, pgx.ErrNoRows) {
+					return errNotFound
+				}
+				if err != nil {
 					return err
 				}
-				if deref(e.HostID) != b.HostId {
+				if deref(row.HostID) != b.HostId {
 					return fail(403, "Execution rejected")
+				}
+				if e, err = executionAs[agentExecution](row); err != nil {
+					return err
 				}
 			}
 			c, err := commandGet(q, b.CommandId)
@@ -389,6 +406,8 @@ func init() {
 				} else if s != nil {
 					focus, sessionProject, focused = focusIDsOf(s.Focus), s.ProjectID, s.Focus != nil
 					sessionDirector = s.DirectedBy
+					q.agentRunProject = boundAgentProject(row, s.TaskID, s.ProjectID)
+					bindToolCallerSpan(q, deref(row.TaskID), s.Role)
 					if s.BotID != "" {
 						bot, err := unscoped(q, func() (botFull, error) {
 							return readBotFull(q, s.BotID)
@@ -460,6 +479,9 @@ func init() {
 		prepareOp := func(q *Request, name string, raw json.RawMessage) (json.RawMessage, error) {
 			if isResourceRead(name) && !resourceReadsEnabled {
 				return nil, fail(503, "Prepared project reads disabled")
+			}
+			if _, known := operations[name]; known && machineDirectorCall(q.person, q.agentRunProject != "") && !machineGrantPermits(q.person, name) {
+				return nil, machineOperationRefused(q, name)
 			}
 			if !agentMay(q.person, name) {
 				return nil, fail(400, "Unknown agent tool")
@@ -634,7 +656,7 @@ func init() {
 					return err
 				}
 				var handleErr error
-				out, handleErr = mcpserve.Server{Name: "fleet-agent", Tools: agentTools(q.person, designer), AgentBound: true, Call: func(name string, raw json.RawMessage) (any, error) {
+				out, handleErr = mcpserve.Server{Name: "fleet-agent", Tools: agentTools(q.person, designer, q.agentRunProject != ""), AgentBound: true, Call: func(name string, raw json.RawMessage) (any, error) {
 					if agentTable(name) {
 						bound, rc, err := prepareTable(q, name, raw)
 						if err != nil {
@@ -829,9 +851,6 @@ func agentDenied(name string) bool { return contract.Operations[name].Agent == "
 // agentMay: an operation outside the agent table offered to the director: one whose declared auth is architect needs
 // the architect role; every other one is offered and runOp's declaredAuth decides.
 func agentMay(p *Person, name string) bool {
-	if p != nil && p.MachineProjects != nil && !machineGrantPermits(p, name) {
-		return false
-	}
 	if !resourceOperationAdvertised(name) {
 		return false
 	}
@@ -853,10 +872,10 @@ func agentMay(p *Person, name string) bool {
 }
 
 // agentTools: the agent table plus every operation the director may call, as published by tools/list.
-func agentTools(p *Person, designer bool) []string {
+func agentTools(p *Person, designer, projectAgent bool) []string {
 	out := []string{}
 	for n := range operations {
-		if p != nil && p.MachineProjects != nil && !machineGrantPermits(p, n) && !machineWorkerReport(p, n) {
+		if machineDirectorCall(p, projectAgent) && !machineGrantPermits(p, n) {
 			continue
 		}
 		if designer && !contract.FleetDesignerAgentTool(n) {
@@ -1150,12 +1169,12 @@ type agentOperation struct {
 // fleetOperations: name and description of every tool the director may call, for the
 // executor's tool list of a profile with fleetOperations (its MCP server forwards them to /api/hosts/agent-tools).
 func fleetOperations(p *Person) []agentOperation {
-	return fleetOperationsFor(p, false)
+	return fleetOperationsFor(p, false, false)
 }
 
-func fleetOperationsFor(p *Person, designer bool) []agentOperation {
+func fleetOperationsFor(p *Person, designer, projectAgent bool) []agentOperation {
 	out := []agentOperation{}
-	for _, t := range mcpserve.List(agentTools(p, designer), true) { // the agent table too: the executor's own list predates focus_set and watch_*
+	for _, t := range mcpserve.List(agentTools(p, designer, projectAgent), true) { // the agent table too: the executor's own list predates focus_set and watch_*
 		out = append(out, agentOperation{Name: t.Name, InputSchema: t.InputSchema, Description: t.Description})
 	}
 	return out
