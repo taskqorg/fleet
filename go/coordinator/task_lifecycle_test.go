@@ -377,7 +377,11 @@ func TestTaskMissingResultRecovery(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	taskID, sid, run := newID(), newID(), newID()
 	lifecycleTask(t, e, taskID, sid, run, "running")
-	// The terminal fact and wake commit together. No in-process callback is needed to consume the wake.
+	lifecycleSQL(t, e, "UPDATE task SET project_id='hello-world' WHERE id=$1", taskID)
+	lifecycleSQL(t, e, "UPDATE session SET project_id='hello-world' WHERE id=$1", sid)
+	lifecycleSQL(t, e, "UPDATE execution SET project_id='hello-world' WHERE id=$1", run)
+	// This is a confirmed completion without a result. Drive its durable wake
+	// directly so admission is independent of the background pass and host poll.
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		ex, err := getExecution(q, run)
 		if err != nil {
@@ -438,7 +442,55 @@ func TestTaskMissingResultRecovery(t *testing.T) {
 		VALUES($1,'prod',$2,5,'text/plain','Invented policy blocker report',$3,$4,'stored',false)`,
 		newID(), sha256hex([]byte("block")), *recovery.ExecutionID, taskID)
 	runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
-	assertTaskRecoveryProblem(t, e, taskID, "missing_result", "without new verified progress")
+	problemID := assertTaskRecoveryProblem(t, e, taskID, "missing_result", "without new verified progress")
+	var detail contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": taskID}, e.ownerHeaders(), &detail)
+	if detail.NextAction == nil || detail.NextAction.Kind != "reconcile" || !strings.HasPrefix(detail.NextAction.Reference, "P-") {
+		t.Fatalf("exhausted recovery did not point to its Problem: %+v", detail.NextAction)
+	}
+	if deref(detail.DirectedBy) != testOwnerEmail || len(detail.Executions) != 2 || len(detail.Questions) != 0 {
+		t.Fatalf("exhausted recovery changed task authority or work: director=%v, executions=%d, questions=%d",
+			deref(detail.DirectedBy), len(detail.Executions), len(detail.Questions))
+	}
+	var problem contract.ProblemGetReply
+	e.opInto(t, "problem_get", doc{"id": detail.NextAction.Reference}, e.ownerHeaders(), &problem)
+	var problemData rawObject
+	if err := json.Unmarshal(problem.Problem.Data, &problemData); err != nil {
+		t.Fatal(err)
+	}
+	if problem.Problem.Id != problemID || problemData.text("taskId") != taskID {
+		t.Fatalf("task points to the wrong recovery Problem: %+v", problem.Problem)
+	}
+	if problem.Recovery == nil || problem.Recovery.State != "current" ||
+		!slices.ContainsFunc(problem.Recovery.Actions, func(a contract.ProblemRecoveryAction) bool {
+			return a.Action == "fail" && a.Status == "eligible"
+		}) {
+		t.Fatalf("operator cannot settle the current recovery Problem: %+v", problem.Recovery)
+	}
+	// SSE's committed change source contains the insertion for this exact Problem.
+	var insertions int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM change WHERE kind='problem' AND id=$1 AND op='I'", problemID).
+		Scan(&insertions); err != nil || insertions != 1 {
+		t.Fatalf("Problem insert changes=%d, want 1, err=%v", insertions, err)
+	}
+	var original contract.SessionGetReply
+	e.opInto(t, "session_get", doc{"sessionId": sid}, e.ownerHeaders(), &original)
+	if deref(original.DirectedBy) != testOwnerEmail || len(original.Executions) != len(detail.Executions) {
+		t.Fatalf("recovery changed original session authority or work: director=%v, executions=%d",
+			deref(original.DirectedBy), len(original.Executions))
+	}
+	var recovered contract.ProblemRecoverReply
+	e.opInto(t, "problem_recover", doc{
+		"id": problem.Problem.Code, "action": "fail", "reason": "The recovery episode exhausted the available work.",
+	}, e.ownerHeaders(), &recovered)
+	var settled contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": taskID}, e.ownerHeaders(), &settled)
+	if recovered.Problem.State != "closed" || settled.State != "failed" ||
+		deref(settled.DirectedBy) != testOwnerEmail || len(settled.Executions) != len(detail.Executions) {
+		t.Fatalf("operator settlement: problem=%s task=%s director=%v executions=%d",
+			recovered.Problem.State, settled.State, deref(settled.DirectedBy), len(settled.Executions))
+	}
+
 	deliverable := newID()
 	lifecycleSQL(t, e, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,task_id,state,required)
 		VALUES($1,'prod',$2,6,'text/plain','Invented deliverable',$3,$4,'stored',true)`,
