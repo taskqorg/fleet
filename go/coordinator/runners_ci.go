@@ -203,7 +203,7 @@ func ciRead(ctx context.Context, a *App) (ciSnapshot, error) {
 	prefetch := func(ids []int64, attempts map[int64]int64) map[int64]jobsReply {
 		out := map[int64]jobsReply{}
 		for _, id := range ids {
-			js, err := jobsOf(id)
+			js, err := jobsOf(id, attempts[id])
 			out[id] = jobsReply{js, err}
 		}
 		return out
