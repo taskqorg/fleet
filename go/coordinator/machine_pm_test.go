@@ -15,20 +15,24 @@ func TestMachineReviewStartGrant(t *testing.T) {
 	machine := &Person{Roles: []string{"operator"}, MachineProjects: []string{"fleet"}}
 	for _, tc := range []struct {
 		name, agent, args string
+		projectAgent      bool
 		want              int
 	}{
-		{"bound review", "execution:worker-run", `"preset":"review","reviewer":"auto","access":"read","branch":false`, 0},
-		{"review defaults", "execution:worker-run", `"preset":"review"`, 0},
-		{"direct machine", "", `"preset":"review"`, 400},
-		{"different caller", "execution:other-run", `"preset":"review"`, 400},
-		{"taskless write", "execution:worker-run", `"preset":"fix","access":"write","branch":true`, 400},
-		{"task-bound call retains restrictions", "execution:worker-run", `"preset":"fix","taskId":"worker-task"`, 403},
-		{"alternate host", "execution:worker-run", `"preset":"review","hostId":"other-host"`, 403},
-		{"expanded focus", "execution:worker-run", `"preset":"review","projects":["other-project"]`, 403},
+		{"bound review", "execution:worker-run", `"preset":"review","reviewer":"auto","access":"read","branch":false`, true, 0},
+		{"review defaults", "execution:worker-run", `"preset":"review"`, true, 0},
+		{"direct machine", "", `"preset":"review"`, false, 400},
+		{"different caller", "execution:other-run", `"preset":"review"`, false, 400},
+		{"taskless write", "execution:worker-run", `"preset":"fix","access":"write","branch":true`, false, 400},
+		{"task-bound call retains restrictions", "execution:worker-run", `"preset":"fix","taskId":"worker-task"`, false, 403},
+		{"alternate host", "execution:worker-run", `"preset":"review","hostId":"other-host"`, true, 403},
+		{"expanded focus", "execution:worker-run", `"preset":"review","projects":["other-project"]`, true, 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			q := &Request{person: machine, agent: tc.agent, body: json.RawMessage(
 				`{"projectId":"fleet","callerSessionId":"worker-session","callerExecutionId":"worker-run",` + tc.args + `}`)}
+			if tc.projectAgent {
+				q.agentRunProject = "fleet"
+			}
 			err := machineGrantOp(q, "session_start")
 			var denied *HTTPError
 			if tc.want == 0 && err != nil || tc.want != 0 && (!errors.As(err, &denied) || denied.Code != tc.want) {
@@ -77,11 +81,11 @@ func TestMachineToolRefusalSpan(t *testing.T) {
 	}
 	bindToolHTTPSpan(q, "invented-run", "fleet", "queue_list")
 	bindToolCallerSpan(q, "invented-task", "worker")
-	q.agentTaskProject = "fleet"
+	q.agentRunProject = "fleet"
 	if err := machineGrantOp(q, "queue_list"); err != nil || span.Attrs["fleet.authorization_refusal"] != "" {
 		t.Fatalf("task call mislabeled as refused: %v, %v", err, span.Attrs)
 	}
-	q.agentTaskProject = ""
+	q.agentRunProject = ""
 	if err := machineGrantOp(q, "queue_list"); err == nil ||
 		span.Attrs["fleet.authorization_refusal"] != "machine_operation" ||
 		span.Attrs["fleet.operation"] != "queue_list" || span.Attrs["fleet.caller_role"] != "worker" ||

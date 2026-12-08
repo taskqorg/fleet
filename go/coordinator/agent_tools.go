@@ -318,9 +318,9 @@ func agentTable(name string) bool {
 	return ok && contract.Operations[name].Agent == "bound:session"
 }
 
-// taskAgentProject identifies an agent run with a consistent, persisted task and project binding.
-func taskAgentProject(kind, task, project, sessionTask, sessionProject string) string {
-	if kind == "agent_run" && task != "" && task == sessionTask && project == sessionProject {
+// boundAgentProject identifies an agent run with a consistent, persisted project and optional task binding.
+func boundAgentProject(kind, task, project, sessionTask, sessionProject string) string {
+	if kind == "agent_run" && task == sessionTask && project == sessionProject {
 		return project
 	}
 	return ""
@@ -365,7 +365,7 @@ func init() {
 		sessionProject, focused := "", false // the calling session's own project; whether it has any focus
 		designer := false
 		prove := func() error {
-			q.agentTaskProject = ""
+			q.agentRunProject = ""
 			var e agentExecution
 			var sessionDirector string
 			if executionID != "" {
@@ -398,7 +398,7 @@ func init() {
 				} else if s != nil {
 					focus, sessionProject, focused = focusIDsOf(s.Focus), s.ProjectID, s.Focus != nil
 					sessionDirector = s.DirectedBy
-					q.agentTaskProject = taskAgentProject(e.Kind, e.TaskID, e.ProjectID, s.TaskID, s.ProjectID)
+					q.agentRunProject = boundAgentProject(e.Kind, e.TaskID, e.ProjectID, s.TaskID, s.ProjectID)
 					bindToolCallerSpan(q, e.TaskID, s.Role)
 					if s.BotID != "" {
 						bot, err := unscoped(q, func() (botFull, error) {
@@ -472,7 +472,7 @@ func init() {
 			if isResourceRead(name) && !resourceReadsEnabled {
 				return nil, fail(503, "Prepared project reads disabled")
 			}
-			if _, known := operations[name]; known && machineDirectorCall(q.person, q.agentTaskProject != "") && !machineGrantPermits(q.person, name) {
+			if _, known := operations[name]; known && machineDirectorCall(q.person, q.agentRunProject != "") && !machineGrantPermits(q.person, name) {
 				return nil, machineOperationRefused(q, name)
 			}
 			if !agentMay(q.person, name) {
@@ -648,7 +648,7 @@ func init() {
 					return err
 				}
 				var handleErr error
-				out, handleErr = mcpserve.Server{Name: "fleet-agent", Tools: agentTools(q.person, designer, q.agentTaskProject != ""), AgentBound: true, Call: func(name string, raw json.RawMessage) (any, error) {
+				out, handleErr = mcpserve.Server{Name: "fleet-agent", Tools: agentTools(q.person, designer, q.agentRunProject != ""), AgentBound: true, Call: func(name string, raw json.RawMessage) (any, error) {
 					if agentTable(name) {
 						bound, rc, err := prepareTable(q, name, raw)
 						if err != nil {
@@ -864,10 +864,10 @@ func agentMay(p *Person, name string) bool {
 }
 
 // agentTools: the agent table plus every operation the director may call, as published by tools/list.
-func agentTools(p *Person, designer, taskAgent bool) []string {
+func agentTools(p *Person, designer, projectAgent bool) []string {
 	out := []string{}
 	for n := range operations {
-		if machineDirectorCall(p, taskAgent) && !machineGrantPermits(p, n) {
+		if machineDirectorCall(p, projectAgent) && !machineGrantPermits(p, n) {
 			continue
 		}
 		if designer && !contract.FleetDesignerAgentTool(n) {
@@ -1164,9 +1164,9 @@ func fleetOperations(p *Person) []agentOperation {
 	return fleetOperationsFor(p, false, false)
 }
 
-func fleetOperationsFor(p *Person, designer, taskAgent bool) []agentOperation {
+func fleetOperationsFor(p *Person, designer, projectAgent bool) []agentOperation {
 	out := []agentOperation{}
-	for _, t := range mcpserve.List(agentTools(p, designer, taskAgent), true) { // the agent table too: the executor's own list predates focus_set and watch_*
+	for _, t := range mcpserve.List(agentTools(p, designer, projectAgent), true) { // the agent table too: the executor's own list predates focus_set and watch_*
 		out = append(out, agentOperation{Name: t.Name, InputSchema: t.InputSchema, Description: t.Description})
 	}
 	return out

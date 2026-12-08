@@ -2434,8 +2434,8 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	var opsList []agentOperation
 	// Match hostAgentPerson: a subscription take keeps the original requester's grants.
 	toolPerson := q.peopleSnapshot().person(firstString(rawText(e.TakenFrom), deref(e.DirectedBy), deref(liveSession.row.DirectedBy)))
-	taskAgent := taskAgentProject(e.Kind, e.TaskID, e.ProjectID, liveSession.TaskID, deref(liveSession.row.ProjectID)) != ""
-	machineDirector := machineDirectorCall(toolPerson, taskAgent)
+	projectAgent := boundAgentProject(e.Kind, e.TaskID, e.ProjectID, liveSession.TaskID, deref(liveSession.row.ProjectID)) != ""
+	machineDirector := machineDirectorCall(toolPerson, projectAgent)
 	hideQueueList := machineDirector && !machineGrantPermits(toolPerson, "queue_list")
 	hideSessionHandoffs := machineDirector && !machineGrantPermits(toolPerson, "session_handoffs")
 	if hideQueueList {
@@ -2448,14 +2448,14 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		p.AgentConfig, p.Instructions = cfg, ptr("")
 		if design {
 			if toolPerson != nil {
-				p.FleetOperations = rawList(fleetOperationsFor(toolPerson, true, taskAgent))
+				p.FleetOperations = rawList(fleetOperationsFor(toolPerson, true, projectAgent))
 			}
 		} else if prof.FleetOperations && toolPerson != nil {
-			opsDirector, opsList = toolPerson, fleetOperationsFor(toolPerson, false, taskAgent)
+			opsDirector, opsList = toolPerson, fleetOperationsFor(toolPerson, false, projectAgent)
 			p.FleetOperations = rawList(opsList)
 		} else if toolPerson != nil && balancingAgent(q, profile.ID, deref(liveSession.Role), e.BotContext) {
 			opsDirector = toolPerson
-			for _, operation := range fleetOperationsFor(toolPerson, false, taskAgent) {
+			for _, operation := range fleetOperationsFor(toolPerson, false, projectAgent) {
 				if slices.Contains(balancingOperations, operation.Name) {
 					opsList = append(opsList, operation)
 				}

@@ -1395,11 +1395,11 @@
           "items": {}
         },
         "hideQueueList": {
-          "$comment": "Discovery only. Omit queue_list when a machine caller has no task execution binding. Calls still use the coordinator's current authorization.",
+          "$comment": "Discovery only. Omit queue_list when a machine caller has no project execution binding. Calls still use the coordinator's current authorization.",
           "type": "boolean"
         },
         "hideSessionHandoffs": {
-          "$comment": "Discovery only. Omit session_handoffs when a machine caller has no task execution binding. Calls still use the coordinator's current authorization.",
+          "$comment": "Discovery only. Omit session_handoffs when a machine caller has no project execution binding. Calls still use the coordinator's current authorization.",
           "type": "boolean"
         },
         "webRoute": {

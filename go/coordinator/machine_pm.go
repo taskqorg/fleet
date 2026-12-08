@@ -50,8 +50,8 @@ func machineGrantPermits(p *Person, operation string) bool {
 	return false
 }
 
-func machineDirectorCall(p *Person, taskAgent bool) bool {
-	return p != nil && p.MachineProjects != nil && !taskAgent
+func machineDirectorCall(p *Person, projectAgent bool) bool {
+	return p != nil && p.MachineProjects != nil && !projectAgent
 }
 
 func machineOperationRefused(q *Request, operation string) error {
@@ -67,7 +67,21 @@ func machineOperationRefused(q *Request, operation string) error {
 }
 
 func machineGrantOp(q *Request, operation string) error {
-	if !machineDirectorCall(q.person, q.agentTaskProject != "") {
+	if q.person == nil || q.person.MachineProjects == nil {
+		return nil
+	}
+	if q.agentRunProject != "" {
+		// Detached Review keeps its narrower placement and checkout rules.
+		if operation == "session_start" {
+			given := bodyKeys(q)
+			if machineReviewStart(q, given) {
+				for _, key := range []string{"siteTargetId", "account", "hostId", "projects"} {
+					if given[key] {
+						return fail(403, "A machine operator cannot set "+key+" on a detached Review")
+					}
+				}
+			}
+		}
 		return nil
 	}
 	if !machineGrantPermits(q.person, operation) {
@@ -81,21 +95,12 @@ func machineGrantOp(q *Request, operation string) error {
 	}
 	if operation == "session_start" {
 		given := bodyKeys(q)
-		review := machineReviewStart(q, given)
-		if jsonPathString(q.body, "projectId") == "" || !review && jsonPathString(q.body, "taskId") == "" {
+		if jsonPathString(q.body, "projectId") == "" || jsonPathString(q.body, "taskId") == "" {
 			return fail(400, "A machine operator starts conversations for a named project task")
 		}
-		restricted := []string{"siteTargetId", "account", "hostId"}
-		conversation := "a task conversation"
-		if review {
-			restricted = append(restricted, "projects")
-			conversation = "a detached Review"
-		} else {
-			restricted = append(restricted, "callerSessionId", "callerExecutionId")
-		}
-		for _, key := range restricted {
+		for _, key := range []string{"siteTargetId", "account", "hostId", "callerSessionId", "callerExecutionId"} {
 			if given[key] {
-				return fail(403, "A machine operator cannot set "+key+" on "+conversation)
+				return fail(403, "A machine operator cannot set "+key+" on a task conversation")
 			}
 		}
 	}

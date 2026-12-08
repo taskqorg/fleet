@@ -1267,6 +1267,13 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 	if status, reply := toolCall(continuation.ID, command.ID, "queue_list", doc{}); status != 403 || reply["message"] != "Machine access does not permit queue_list" {
 		t.Fatalf("machine run without a matching task binding: %d %v", status, reply)
 	}
+	lifecycleSQL(t, e, `UPDATE session SET task_id=NULL WHERE id=$1`, legacySession)
+	for _, operation := range []string{"execution_status", "queue_list", "session_handoffs"} {
+		if status, reply := toolCall(continuation.ID, command.ID, operation, doc{}); status != 200 || reply["error"] != nil {
+			t.Fatalf("machine-directed project conversation %s: %d %v", operation, status, reply)
+		}
+	}
+	lifecycleSQL(t, e, `UPDATE session SET task_id=$2 WHERE id=$1`, legacySession, legacyTask)
 	lifecycleSQL(t, e, `UPDATE execution SET task_id=$2 WHERE id=$1`, continuation.ID, legacyTask)
 	code, rpc := e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
 		HostId: host, CommandId: command.ID, ExecutionId: &continuation.ID, AgentToolKey: ptr("invented-worker-done"),
