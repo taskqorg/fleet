@@ -553,16 +553,16 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	const idlePR = "The linked pull request is open without observed delivery progress. Inspect its review and delivery status."
 	const pendingReply = "A retained answer still needs reconciliation."
 	if proof.TaskID != "" {
-		if reply && !deliveryInFlight(contract.DeliveryStage(pr.Stage)) {
+		if reply && !taskDeliveryPending(contract.DeliveryStage(pr.Stage)) {
 			return settleExpiredRecovery(q, now, lease, t, latest, pendingReply)
 		}
 		disposition, due, err := decideDeliveredTask(q, now, t, e, proof, pr, latest, false)
 		if err == nil && !due.IsZero() && !lease.IsZero() && pr.Stage == string(contract.DeliveryStagePrOpen) {
-			stages, err := taskDeliveryStages(q, []string{t.ID})
+			stages, err := taskDeliveryActivity(q, []string{t.ID})
 			if err != nil {
 				return "", time.Time{}, err
 			}
-			if stage := stages[t.ID]; stage == "" || stage == contract.DeliveryStagePrOpen {
+			if !deliveryInFlight(stages[t.ID]) {
 				reason := idlePR
 				if reply {
 					reason = pendingReply
@@ -570,7 +570,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 				return settleExpiredRecovery(q, now, lease, t, latest, reason)
 			}
 		}
-		if err != nil || !due.IsZero() || lease.IsZero() || deliveryInFlight(contract.DeliveryStage(pr.Stage)) {
+		if err != nil || !due.IsZero() || lease.IsZero() || taskDeliveryPending(contract.DeliveryStage(pr.Stage)) {
 			return disposition, due, err
 		}
 		return settleExpiredRecovery(q, now, lease, t, latest, "Inspect the retained delivery and remaining result requirements.")
@@ -580,7 +580,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "", time.Time{}, err
 	}
 	switch {
-	case deliveryProgressing(stage[t.ID]) || (lease.IsZero() && deliveryInFlight(stage[t.ID])):
+	case deliveryInFlight(stage[t.ID]) || (lease.IsZero() && taskDeliveryPending(stage[t.ID])):
 		return "", now.Add(time.Minute), nil
 	case !lease.IsZero():
 		reason := "Review the retained work and delivery evidence."

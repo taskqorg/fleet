@@ -564,12 +564,12 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 			if err != nil {
 				return err
 			}
-			if deliveryProgressing(stages[previous.TaskID]) {
+			if deliveryInFlight(stages[previous.TaskID]) {
 				return problemsCloseIDs(q, []string{p.ID}, "cleared")
 			}
 			if stage, err := retainedTaskDeliveryStage(q, previous.TaskID, previous.ProjectID); err != nil {
 				return err
-			} else if deliveryProgressing(stage) {
+			} else if deliveryInFlight(stage) {
 				return problemsCloseIDs(q, []string{p.ID}, "cleared")
 			}
 		}
