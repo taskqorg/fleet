@@ -21,16 +21,21 @@ UPDATE run_token SET revoked_at=to_timestamp(sqlc.arg(at)::float8/1000), updated
 UPDATE run_token SET revoked_at=to_timestamp(sqlc.arg(at)::float8/1000), updated_at=now()
  WHERE step AND revoked_at IS NULL AND coalesce(created_at, 'epoch') < to_timestamp(sqlc.arg(started)::float8/1000);
 
--- name: OpenRunTokenExecutions :many
--- The visible run states of open execution tokens, in token order. A missing run has an empty state.
-WITH open AS MATERIALIZED (
-  SELECT execution_id, min(seq) AS first_seq FROM run_token
-  WHERE revoked_at IS NULL AND step IS NULL AND personal IS NULL AND execution_id IS NOT NULL
-  GROUP BY execution_id
-)
-SELECT o.execution_id::text AS execution_id,
-       coalesce((SELECT e.state::text FROM execution e WHERE e.id = o.execution_id AND e.kind IN ('agent_run','host_job')), '')::text AS state
-FROM open o ORDER BY o.first_seq;
+-- name: DanglingRunTokens :many
+-- The ordinary execution token marks a run as eligible for cleanup. Its sibling tokens stay
+-- eligible even if that token was already revoked during a partial cleanup.
+SELECT t.id FROM run_token t
+WHERE t.revoked_at IS NULL AND t.execution_id IS NOT NULL
+ AND EXISTS (SELECT 1 FROM run_token own WHERE own.execution_id=t.execution_id AND own.step IS NULL AND own.personal IS NULL)
+ AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id=t.execution_id AND e.kind IN ('agent_run','host_job')
+  AND e.state IN ('preparing','running','waiting'))
+ORDER BY t.seq;
+
+-- name: RevokeDanglingRunToken :execrows
+UPDATE run_token t SET revoked_at=now(), updated_at=now()
+WHERE t.id=$1 AND t.revoked_at IS NULL
+ AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id=t.execution_id AND e.kind IN ('agent_run','host_job')
+  AND e.state IN ('preparing','running','waiting'));
 
 -- name: ConnHasActiveKey :one
 -- Whether connection name has an active key.

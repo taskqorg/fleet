@@ -101,20 +101,25 @@ func every(ctx context.Context, name string, d time.Duration, fn func(context.Co
 // passCursor belongs to a single-flight scan. A bounded scan resumes from the last attempted sequence, then
 // sweeps from the start again. The zero value begins a sweep.
 type passCursor struct {
-	after    int64
-	failures []string
+	after       int64
+	through     int64
+	failures    []string
+	unavailable bool // this scan records the effects of an unavailable observation
 }
 
 func runPassItems[T any](ctx context.Context, a *App, name string, cursor *passCursor, limit int, locks []string,
-	load func(*Request, int64) ([]T, error), key func(T) (int64, string), apply func(*Request, T) error,
+	load func(*Request, *passCursor) ([]T, error), key func(T) (int64, string), apply func(*Request, T) error,
 ) error {
 	var rows []T
+	var page passCursor
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		rows, err = load(q, cursor.after)
+		page = *cursor
+		rows, err = load(q, &page)
 		return err
 	}); err != nil {
 		return err
 	}
+	*cursor = page
 	var failures []error
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
@@ -134,11 +139,12 @@ func runPassItems[T any](ctx context.Context, a *App, name string, cursor *passC
 	}
 	end := limit == 0 || len(rows) < limit
 	sweepFailures := cursor.failures
+	clean := end && len(sweepFailures) == 0 && !cursor.unavailable
 	if end {
-		*cursor = passCursor{}
+		*cursor = passCursor{unavailable: cursor.unavailable}
 	}
 	var observation error
-	if len(failures) > 0 || end && len(sweepFailures) == 0 {
+	if len(failures) > 0 || clean {
 		observation = observePassItems(ctx, a, name, sweepFailures)
 	}
 	return errors.Join(errors.Join(failures...), observation)

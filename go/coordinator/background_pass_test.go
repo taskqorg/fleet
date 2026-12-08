@@ -11,10 +11,11 @@ import (
 func TestConnectionsPassIsolatesPoisonedToken(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	t.Setenv("FLEET_GATEWAY_DIR", "")
-	lifecycleSQL(t, e, `INSERT INTO run_token (id,execution_id) VALUES ('poison-token','poison'), ('good-token','good');
+	lifecycleSQL(t, e, `INSERT INTO run_token (id,execution_id,personal)
+		VALUES ('poison-token','same-run',true), ('good-token','same-run',NULL);
 		ALTER TABLE run_token ADD CONSTRAINT poison CHECK (id <> 'poison-token' OR revoked_at IS NULL)`)
 
-	requirePassFailure(t, connTickPass(e.ctx, e.app), "connections", "poison")
+	requirePassFailure(t, connTickPass(e.ctx, e.app), "connections", "poison-token")
 	var bad, good bool
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
 		(SELECT revoked_at IS NOT NULL FROM run_token WHERE id='poison-token'),
@@ -22,6 +23,14 @@ func TestConnectionsPassIsolatesPoisonedToken(t *testing.T) {
 		t.Fatalf("revoked tokens: poison=%t good=%t err=%v", bad, good, err)
 	}
 	requirePassProblem(t, e, "connections", 1)
+	lifecycleSQL(t, e, `ALTER TABLE run_token DROP CONSTRAINT poison`)
+	if err := connTickPass(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT revoked_at IS NOT NULL FROM run_token
+		WHERE id='poison-token'`).Scan(&bad); err != nil || !bad {
+		t.Fatalf("retry after sibling revoked: poison revoked=%t err=%v", bad, err)
+	}
 }
 
 func TestUsageReconcileIsolatesPoisonedKey(t *testing.T) {
@@ -59,6 +68,20 @@ func TestUsageReconcileIsolatesPoisonedKey(t *testing.T) {
 		t.Fatalf("unknown observations: poison=%q good=%q", bad, good)
 	}
 	requirePassProblem(t, e, "reconcile", 2)
+
+	lifecycleSQL(t, e, `ALTER TABLE connection_key DROP CONSTRAINT poison`)
+	if err := connReconcileMarkUnknown(e.ctx, e.app, "fixture unavailable"); err == nil || !strings.Contains(err.Error(), "fixture unavailable") {
+		t.Fatalf("expected the gateway observation to stay unavailable: %v", err)
+	}
+	requirePassProblem(t, e, "reconcile", 2)
+	if err := connReconcile(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	var open bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM problem WHERE cause='problem:pass:reconcile'
+		AND state='open')`).Scan(&open); err != nil || open {
+		t.Fatalf("Problem open after successful observations: %t, err=%v", open, err)
+	}
 }
 
 func TestLostPassIsolatesPoisonedExecution(t *testing.T) {
@@ -120,15 +143,21 @@ func TestStaleDecisionAuditAdvancesPastPoisonedBatch(t *testing.T) {
 
 	pass := func() error { return auditTaskLifecycle(e.ctx, e.app) }
 	requirePassFailure(t, pass(), "stale-lifecycle-decisions", "poison-1")
+	// Arrivals could fill every page. Let the active sweep finish against its original upper key.
+	lifecycleSQL(t, e, `INSERT INTO question (id,kind,task_id,asked_by,text,data)
+		SELECT 'late-'||n,'agent_question','cancelled','fleet','Launch?','{"taskLaunch":true}'
+		FROM generate_series(1,$1::int) n ORDER BY n`, taskWakeCohort)
 	if err := pass(); err != nil {
 		t.Fatal(err)
 	}
-	var bad int
+	var bad, late int
 	var good string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
 		(SELECT count(*) FROM question WHERE id LIKE 'poison-%' AND state='open'),
-		(SELECT state FROM question WHERE id='good')`).Scan(&bad, &good); err != nil || bad != taskWakeCohort || good != "withdrawn" {
-		t.Fatalf("decisions after two batches: poisoned open=%d good=%s err=%v", bad, good, err)
+		(SELECT state FROM question WHERE id='good'),
+		(SELECT count(*) FROM question WHERE id LIKE 'late-%' AND state='open')`).Scan(&bad, &good, &late); err != nil ||
+		bad != taskWakeCohort || good != "withdrawn" || late != taskWakeCohort {
+		t.Fatalf("decisions after two batches: poisoned open=%d good=%s late open=%d err=%v", bad, good, late, err)
 	}
 	requirePassProblem(t, e, "stale-lifecycle-decisions", 1)
 	var failures int
@@ -140,7 +169,7 @@ func TestStaleDecisionAuditAdvancesPastPoisonedBatch(t *testing.T) {
 	requirePassProblem(t, e, "stale-lifecycle-decisions", 2)
 
 	lifecycleSQL(t, e, `ALTER TABLE audit_log DROP CONSTRAINT poison`)
-	for range 3 {
+	for range 4 {
 		if err := pass(); err != nil {
 			t.Fatal(err)
 		}

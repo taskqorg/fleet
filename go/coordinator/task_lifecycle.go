@@ -148,9 +148,16 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 
 func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
 	return runPassItems(ctx, a, "stale-lifecycle-decisions", &a.staleDecisionCursor, taskWakeCohort, []string{GLOBAL},
-		func(q *Request, after int64) ([]db.StaleLifecycleDecisionsRow, error) {
+		func(q *Request, page *passCursor) ([]db.StaleLifecycleDecisionsRow, error) {
+			if page.after == 0 {
+				through, err := q.db().LifecycleDecisionSweepEnd(q.ctx())
+				if err != nil {
+					return nil, err
+				}
+				page.through = through
+			}
 			return q.db().StaleLifecycleDecisions(q.ctx(), db.StaleLifecycleDecisionsParams{
-				AfterSeq: after, Lim: ptr(int32(taskWakeCohort)),
+				AfterSeq: page.after, ThroughSeq: &page.through, Lim: ptr(int32(taskWakeCohort)),
 			})
 		},
 		func(row db.StaleLifecycleDecisionsRow) (int64, string) { return row.Seq, row.ID },

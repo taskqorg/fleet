@@ -1586,9 +1586,9 @@ func executionsReconcile(q *Request, r *contract.ExecutionsReconcileRequest) (co
 
 func reconcileLostExecutions(ctx context.Context, a *App) error {
 	return runPassItems(ctx, a, "lost", &passCursor{}, 0, []string{GLOBAL, DISPATCH},
-		func(q *Request, after int64) ([]db.DispLostCandidatesRow, error) {
+		func(q *Request, page *passCursor) ([]db.DispLostCandidatesRow, error) {
 			args := lostCandidateParams(nil)
-			args.AfterSeq = after
+			args.AfterSeq = page.after
 			rows, err := q.db().DispLostCandidates(q.ctx(), args)
 			return slices.DeleteFunc(rows, func(c db.DispLostCandidatesRow) bool { return !lostCandidateEligible(a, c) }), err
 		},
@@ -1648,9 +1648,9 @@ func reconcileStrandedStartReceipts(ctx context.Context, a *App) error {
 func requestStalledTurnShutdowns(ctx context.Context, a *App) error {
 	args := db.DispStalledTurnShutdownsParams{ClosedGraceSecs: lostClosedGrace().Seconds()}
 	return runPassItems(ctx, a, "stalled-turn-shutdowns", &passCursor{}, 0, []string{GLOBAL, DISPATCH},
-		func(q *Request, after int64) ([]db.DispStalledTurnShutdownsRow, error) {
+		func(q *Request, page *passCursor) ([]db.DispStalledTurnShutdownsRow, error) {
 			filter := args
-			filter.AfterSeq = after
+			filter.AfterSeq = page.after
 			return q.db().DispStalledTurnShutdowns(q.ctx(), filter)
 		},
 		func(row db.DispStalledTurnShutdownsRow) (int64, string) { return row.Seq, row.ID },

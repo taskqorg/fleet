@@ -12,6 +12,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const lifecycleDecisionSweepEnd = `-- name: LifecycleDecisionSweepEnd :one
+SELECT coalesce(max(seq),0)::bigint FROM question
+`
+
+func (q *Queries) LifecycleDecisionSweepEnd(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, lifecycleDecisionSweepEnd)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const staleLifecycleDecisions = `-- name: StaleLifecycleDecisions :many
 SELECT decision.id,decision.seq,decision.project_id,decision.reason FROM (
 SELECT q.id, q.project_id, q.seq, (CASE WHEN p.state='closed' THEN 'Recovery Problem closed: P-' || p.seq
@@ -40,14 +51,16 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled'
  AND $2::text[] IS NULL
 ) decision
 WHERE decision.seq > $3::bigint
- AND ($4::text IS NULL OR decision.id=$4::text)
-ORDER BY decision.seq LIMIT $5::int
+ AND ($4::bigint IS NULL OR decision.seq <= $4::bigint)
+ AND ($5::text IS NULL OR decision.id=$5::text)
+ORDER BY decision.seq LIMIT $6::int
 `
 
 type StaleLifecycleDecisionsParams struct {
 	TaskID     *string
 	ProblemIds []string
 	AfterSeq   int64
+	ThroughSeq *int64
 	DecisionID *string
 	Lim        *int32
 }
@@ -67,6 +80,7 @@ func (q *Queries) StaleLifecycleDecisions(ctx context.Context, arg StaleLifecycl
 		arg.TaskID,
 		arg.ProblemIds,
 		arg.AfterSeq,
+		arg.ThroughSeq,
 		arg.DecisionID,
 		arg.Lim,
 	)

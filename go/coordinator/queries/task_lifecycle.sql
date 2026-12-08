@@ -412,6 +412,9 @@ SELECT id,coalesce(data->>'taskRecovery','')::text AS cause FROM question
 WHERE task_id=$1 AND state='open' AND kind='operator_decision' AND asked_by='fleet' AND data ? 'taskRecovery'
 ORDER BY seq;
 
+-- name: LifecycleDecisionSweepEnd :one
+SELECT coalesce(max(seq),0)::bigint FROM question;
+
 -- name: StaleLifecycleDecisions :many
 -- A generated stall card can have only a problemId and stall key, without question.task_id.
 -- The original Fleet-generated stall card used only-you. Explicit escalations have an asking actor.
@@ -443,6 +446,7 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled'
  AND sqlc.narg(problem_ids)::text[] IS NULL
 ) decision
 WHERE decision.seq > sqlc.arg(after_seq)::bigint
+ AND (sqlc.narg(through_seq)::bigint IS NULL OR decision.seq <= sqlc.narg(through_seq)::bigint)
  AND (sqlc.narg(decision_id)::text IS NULL OR decision.id=sqlc.narg(decision_id)::text)
 ORDER BY decision.seq LIMIT sqlc.narg(lim)::int;
 

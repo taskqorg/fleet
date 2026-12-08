@@ -228,7 +228,7 @@ For the [supported browser requests](fleet-error-tracking.md#2-browser-tunnel), 
 
 ### Coordinator passes
 
-`every` and `everyWake` run single-flight passes inside `obs.Pass`. The item runner isolates each item's transactional work and records the identity and reason for each failure in the pass error. Independent operations still run after a failure. Bounded scans use a stable keyset, advance past attempted items regardless of outcome, and wrap at the end of the sweep so failed items can retry. Scan errors leave the cursor in place.
+`every` and `everyWake` run single-flight passes inside `obs.Pass`. The item runner isolates each item's transactional work and records the identity and reason for each failure in the pass error. Independent operations still run after a failure. Bounded scans pin the upper key for each sweep, advance past attempted items regardless of outcome, and wrap at the end so failed items can retry even when more items arrive. Scan errors leave the cursor in place.
 
 Item failures use the existing Problems path with a stable cause per pass. Further failures update that cause with the failed items and reasons observed so far in the sweep. A complete clean sweep clears it. Partial success and unavailable scans leave recovery unknown. Scheduling and alert delivery use the existing mechanisms.
 

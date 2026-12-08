@@ -350,21 +350,23 @@ var (
 // One pass: ingest without GLOBAL, republish when the blocked set changed, revoke tokens of ended or unknown runs.
 func connTickPass(ctx context.Context, a *App) error {
 	ingestCtx, ingest := obs.Start(ctx, "connections.ingest", obs.KindInternal)
-	_, err := connIngestPass(ingestCtx, a)
-	ingest.End(err)
-	if err != nil {
-		return err
-	}
+	_, ingestErr := connIngestPass(ingestCtx, a)
+	ingest.End(ingestErr)
 	var blockedJSON string
 	revokeErr := runPassItems(ctx, a, "connections", &passCursor{}, 0, []string{GLOBAL},
-		func(q *Request, _ int64) ([]db.OpenRunTokenExecutionsRow, error) {
-			rows, err := q.db().OpenRunTokenExecutions(q.ctx())
-			return slices.DeleteFunc(rows, func(r db.OpenRunTokenExecutionsRow) bool {
-				return r.State != "" && !executionEnds(r.State)
-			}), err
+		func(q *Request, _ *passCursor) ([]string, error) { return q.db().DanglingRunTokens(q.ctx()) },
+		func(id string) (int64, string) { return 0, id },
+		func(q *Request, id string) error {
+			n, err := q.db().RevokeDanglingRunToken(q.ctx(), id)
+			if n > 0 {
+				publish(q)
+			}
+			return err
 		},
-		func(r db.OpenRunTokenExecutionsRow) (int64, string) { return 0, r.ExecutionID },
-		func(q *Request, r db.OpenRunTokenExecutionsRow) error { return revokeTokens(q, r.ExecutionID) })
+	)
+	if ingestErr != nil {
+		return errors.Join(ingestErr, revokeErr) // budget publication needs a settled ingest observation
+	}
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		b, err := blockedConnections(q)
 		if err != nil {
@@ -449,7 +451,7 @@ func connReconcile(ctx context.Context, a *App) error {
 		at = jsonBytes(nowMs())
 	}
 	return runPassItems(ctx, a, "reconcile", &passCursor{}, 0, []string{GLOBAL},
-		func(*Request, int64) ([]usageReportKey, error) { return report.Keys, nil },
+		func(*Request, *passCursor) ([]usageReportKey, error) { return report.Keys, nil },
 		func(row usageReportKey) (int64, string) { return 0, row.Key },
 		func(q *Request, row usageReportKey) error {
 			k, err := connKeyForUpdate(q, "key:"+row.Key)
@@ -491,8 +493,8 @@ func connReconcile(ctx context.Context, a *App) error {
 func connReconcileMarkUnknown(ctx context.Context, a *App, reason string) error {
 	at := jsonBytes(nowMs())
 	reconcilable := map[string]bool{}
-	return runPassItems(ctx, a, "reconcile", &passCursor{}, 0, []string{GLOBAL},
-		func(q *Request, _ int64) ([]db.ConnectionKey, error) {
+	markErr := runPassItems(ctx, a, "reconcile", &passCursor{unavailable: true}, 0, []string{GLOBAL},
+		func(q *Request, _ *passCursor) ([]db.ConnectionKey, error) {
 			connections, err := apiConnectionAll(q)
 			if err != nil {
 				return nil, err
@@ -520,6 +522,7 @@ func connReconcileMarkUnknown(ctx context.Context, a *App, reason string) error 
 			k.Reconcile = &rc
 			return connKeyPut(q, *k)
 		})
+	return errors.Join(errors.New(reason), markErr)
 }
 
 // gatewayCall: one in-process call through fleet-gateway (contract.GatewayCall). idempotent is the catalogue tool's
