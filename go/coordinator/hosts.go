@@ -31,7 +31,7 @@ const hostStaleMs = 30000
 var (
 	hostID    = regexp.MustCompile(`^[a-z][a-z0-9-]{0,79}$`)
 	hexHash   = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	hostRoles = regexp.MustCompile(`^(publication|inspector-for:[a-z][a-z0-9-]{0,79})$`)
+	hostRoles = regexp.MustCompile(`^(publication|telemetry|inspector-for:[a-z][a-z0-9-]{0,79})$`)
 )
 
 func init() {
@@ -325,9 +325,12 @@ func hostsRegister(q *Request, b *contract.HostsRegisterRequest) (contract.HostW
 	roles := []string{}
 	for _, r := range b.Roles {
 		if !hostRoles.MatchString(r) {
-			return out, fail(400, "roles: publication or inspector-for:<hostId>")
+			return out, fail(400, "roles: publication, telemetry or inspector-for:<hostId>")
 		}
 		roles = append(roles, r)
+	}
+	if slices.Contains(roles, "telemetry") && (len(roles) != 1 || given(b.Harnesses)) {
+		return out, fail(400, "A telemetry host takes no other roles or harnesses")
 	}
 	harnesses := json.RawMessage("{}")
 	if given(b.Harnesses) {

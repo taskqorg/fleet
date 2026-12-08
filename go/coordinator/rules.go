@@ -86,7 +86,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 		return err
 	}
 	var fs []contract.Finding
-	var spanErr, latencyErr error
+	var spanErr, latencyErr, healthErr error
 	var spanEvaluated, latencyEvaluated bool
 	if spanStore != nil {
 		fs, spanErr = spanRules(ctx)
@@ -127,6 +127,12 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 			}
 			rulesMu.Unlock()
 		}
+	}
+	var healthRecovered map[string]bool
+	if spanStore != nil {
+		var health []contract.Finding
+		health, healthRecovered, healthErr = readHostHealthFindings(ctx, time.Now())
+		fs = append(fs, health...)
 	}
 	var diskReadings map[string]contract.HostDiskCapacity
 	var diskErr error
@@ -174,7 +180,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 		}
 		data := ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value, HostID: f.HostId, StoreID: f.StoreId, ExecutionID: f.ExecutionId, DiskGrowth: f.DiskGrowth}
 		requestRule := strings.HasPrefix(f.Cause, coordinatorSpikePrefix) || f.Rule == "latency" || f.Rule == machineToolRefusalRule
-		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, Severity: ruleProblemSeverity(f.Rule, diskReadings[f.Subject]), RefreshText: requestRule || f.Rule == "resource-failing" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule || f.Rule == hostSaturationRule || f.Rule == hostCPUHogRule || f.Rule == hostSwapThrashRule || f.Rule == "host-outbox", RefreshData: requestRule, Data: data}
+		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, Severity: ruleProblemSeverity(f.Rule, diskReadings[f.Subject]), RefreshText: requestRule || f.Rule == "resource-failing" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule || f.Rule == hostSaturationRule || f.Rule == hostCPUHogRule || f.Rule == hostSwapThrashRule || f.Rule == hostHealthRule || f.Rule == "host-outbox", RefreshData: requestRule, Data: data}
 		if f.ProjectId != nil {
 			p.ProjectID = *f.ProjectId
 		}
@@ -183,6 +189,9 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	if err := a.store.Write(ctx, nil, []string{"problems:rules"}, func(q *Request) error {
 		return problemsSyncExcept(q, "rules", ps, func(cause string) (*Problem, bool) {
 			if holdRequest(cause) {
+				return nil, true
+			}
+			if host := hostHealthProblemHost(cause); host != "" && active[host] && !healthRecovered[cause] {
 				return nil, true
 			}
 			if host, ok := strings.CutPrefix(cause, outboxStallPrefix); ok {
@@ -196,7 +205,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	}); err != nil {
 		return err
 	}
-	passErr = errors.Join(spanErr, latencyErr, diskErr, digestErr)
+	passErr = errors.Join(spanErr, latencyErr, healthErr, diskErr, digestErr)
 	rulesMu.Lock()
 	rulesIncomplete = passErr != nil || spanStore == nil
 	if !rulesIncomplete {

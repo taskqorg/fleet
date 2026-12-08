@@ -30,13 +30,15 @@ func hostPressure(out *contract.HostLoad, cpu *hostCPUSampler) []int64 {
 }
 
 type hostCPUSampler struct {
-	at   time.Time
-	prev map[int64]hostProcessSample
+	at     time.Time
+	prev   map[int64]hostProcessSample
+	topRSS []contract.HostRSSConsumer
 }
 
 type hostProcessSample struct {
 	contract.HostCPUConsumer
 	cpuSeconds float64
+	rssBytes   float64
 }
 
 func (s *hostCPUSampler) sample(out *contract.HostLoad) []int64 {
@@ -51,12 +53,17 @@ func (s *hostCPUSampler) sample(out *contract.HostLoad) []int64 {
 		*s = hostCPUSampler{}
 		return nil
 	}
+	s.topRSS = nil
 	var samples []hostProcessSample
 	for _, line := range strings.Split(string(b), "\n") {
 		if p, ok := psConsumer(line); ok {
 			p.MemBytes += swappedBytes(int(p.Pid))
 			samples = append(samples, p)
 		}
+	}
+	slices.SortStableFunc(samples, func(a, b hostProcessSample) int { return cmp.Compare(b.rssBytes, a.rssBytes) })
+	for _, p := range samples[:min(5, len(samples))] {
+		s.topRSS = append(s.topRSS, contract.HostRSSConsumer{Command: p.Command, ResidentBytes: p.rssBytes})
 	}
 	s.rank(out, samples, at)
 	marked := make(map[int64]bool)
@@ -151,5 +158,6 @@ func psConsumer(line string) (hostProcessSample, bool) {
 		HostCPUConsumer: contract.HostCPUConsumer{Pid: pid, User: fields[1],
 			Command: strings.TrimSuffix(filepath.Base(rest), ":"), MemBytes: float64(rss) * 1024, AgeSeconds: psTime(fields[3])},
 		cpuSeconds: psTime(fields[4]),
+		rssBytes:   float64(rss) * 1024,
 	}, true
 }

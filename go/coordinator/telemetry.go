@@ -257,6 +257,11 @@ func hostSpans(q *Request, b *contract.SpanBatchRequest) (any, error) {
 			skipped++
 			continue
 		}
+		if q.host.TelemetryOnly && (s.Service != "executor" || s.Kind != obs.KindCheck ||
+			(s.Name != "host.heartbeat" && s.Name != "host.memory.sample" && s.Name != "process.reading") || s.ExecutionID != nil) {
+			skipped++
+			continue
+		}
 		// The work identity comes from the execution row, never from the host: a host cannot write into a project's view.
 		s.ProjectID, s.TaskID, s.ExperimentID, s.AccountID = nil, nil, nil, nil
 		if s.ExecutionID != nil {

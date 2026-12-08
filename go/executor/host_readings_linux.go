@@ -3,6 +3,7 @@
 package main
 
 import (
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -36,7 +37,10 @@ func memory() (free, total float64, ok bool) {
 		if len(f) < 2 {
 			continue
 		}
-		v, _ := strconv.ParseFloat(f[1], 64)
+		v, err := strconv.ParseFloat(f[1], 64)
+		if err != nil || v < 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+			continue
+		}
 		switch f[0] {
 		case "MemAvailable:":
 			free, ok = v*1024, true
@@ -74,8 +78,10 @@ func meminfo(keys ...string) (map[string]float64, bool) {
 		}
 		for _, k := range keys {
 			if f[0] == k+":" {
-				v, _ := strconv.ParseFloat(f[1], 64)
-				out[k] = v * 1024
+				v, err := strconv.ParseFloat(f[1], 64)
+				if err == nil && v >= 0 && !math.IsNaN(v) && !math.IsInf(v, 0) {
+					out[k] = v * 1024
+				}
 			}
 		}
 	}
@@ -84,10 +90,45 @@ func meminfo(keys ...string) (map[string]float64, bool) {
 
 func swap() (used, total float64, ok bool) {
 	m, ok := meminfo("SwapTotal", "SwapFree")
-	if !ok {
+	if !ok || m["SwapFree"] > m["SwapTotal"] {
 		return 0, 0, false
 	}
 	return m["SwapTotal"] - m["SwapFree"], m["SwapTotal"], true
+}
+
+// hostPressureReadings publishes the averages for stalls measurable on the running kernel.
+func hostPressureReadings(hb *obs.Span) {
+	for _, resource := range []string{"memory", "cpu", "io"} {
+		data, _ := os.ReadFile("/proc/pressure/" + resource)
+		for _, row := range []string{"some", "full"} {
+			// CPU full has no system-wide meaning.
+			if resource == "cpu" && row == "full" {
+				continue
+			}
+			key := resource + "_" + row + "_avg10"
+			if value, ok := pressureAverage(string(data), row); ok {
+				hb.Set("fleet.psi."+key, strconv.FormatFloat(value, 'f', -1, 64))
+			} else {
+				hb.Set("missing.psi."+key, "unavailable or invalid")
+			}
+		}
+	}
+}
+
+func pressureAverage(data, row string) (float64, bool) {
+	for line := range strings.SplitSeq(data, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || fields[0] != row {
+			continue
+		}
+		for _, field := range fields[1:] {
+			if raw, ok := strings.CutPrefix(field, "avg10="); ok {
+				value, err := strconv.ParseFloat(raw, 64)
+				return value, err == nil && !math.IsNaN(value) && value >= 0 && value <= 100
+			}
+		}
+	}
+	return 0, false
 }
 
 // hostMemoryActivity holds valid counters from the preceding heartbeat only.

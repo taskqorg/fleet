@@ -145,6 +145,7 @@ func migrateJournal(db *sql.DB) (err error) {
 // subcommands: argv[1] -> handler. No argument runs the executor loop.
 var subcommands = map[string]func(args []string) error{
 	"design-capture-client": captureBrokerCLI,
+	"health-reporter":       runHealthReporter,
 	"project-publisher":     func([]string) error { return projectpublisher.Serve() },
 
 	"mcp":            func(args []string) error { return runMCP(args) }, // part E2

@@ -19,6 +19,26 @@ type hostMemoryActivity struct{}
 
 func (*hostMemoryActivity) sample(*obs.Span) {}
 
+func hostPressureReadings(hb *obs.Span) {
+	hb.Set("missing.psi", "unsupported on macOS")
+	level, err := unix.SysctlUint32("kern.memorystatus_vm_pressure_level")
+	if err == nil {
+		// The sysctl returns the userspace pressure flags, separate from the kernel enum.
+		switch level {
+		case 1:
+			hb.Set("fleet.memory_pressure_level", "normal")
+			return
+		case 2:
+			hb.Set("fleet.memory_pressure_level", "warning")
+			return
+		case 4:
+			hb.Set("fleet.memory_pressure_level", "critical")
+			return
+		}
+	}
+	hb.Set("missing.memory_pressure_level", "unavailable")
+}
+
 type hostMemoryOnset struct{}
 
 func (*hostMemoryOnset) start()                                       {}
