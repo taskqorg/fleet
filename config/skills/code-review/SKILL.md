@@ -11,7 +11,9 @@ Use the workflow that matches the invocation's tools and authority. Apply the re
 
 1. Use the granted file-reading and search tools to inspect the supplied task, staged inputs and changes, relevant contracts, and retained check results. Use the literal input directory from Fleet launch context when reviewing staged materials.
 2. For whole-branch delivery review, inspect the caller-supplied `origin/<base>...HEAD` diff and exact head, base and check evidence. State which inputs or results are missing and which claims remain unverified. For a staged implementation review, inspect the supplied files against the task and report the scope you could verify.
-3. Return findings and the verdict in the final reply, using the caller's requested format. For `review-reply`, Fleet validates and retains the JSON reply and Markdown report. Shell commands, file changes and publication belong to the publishing worker.
+3. Return findings and the verdict in the final reply, using the caller's requested format. For `review-reply`, Fleet validates and retains the JSON reply and Markdown report. If separate retention is requested and `artifact_save` is granted, pass inline `text`, `name`, and `media_type`. Checks that require executing the candidate, file changes and publication belong to the publishing worker.
+
+Keep the worktree and `$TMPDIR` read-only. Avoid writing scratch or report files and using shell here-documents, which can create temporary files.
 
 ## Rules
 
