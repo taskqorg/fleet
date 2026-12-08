@@ -563,8 +563,23 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow) error {
 	}
 	input := "Fleet lost the previous run on its host. Continue this task from the retained conversation, results and worktree. " +
 		"Read back the state of any prior external action before repeating it, and leave it untouched if its outcome remains unknown."
+	if err := exec(q, "SAVEPOINT host_loss_continuation"); err != nil {
+		return err
+	}
 	continued, err := admitBudgetedTaskContinuation(q, t, s, "recover:host-loss:"+loss.ID, input, progress)
-	if err != nil || continued == nil {
+	if err != nil {
+		var refusal *HTTPError
+		if !errors.As(err, &refusal) || refusal.Code >= 500 {
+			return err
+		}
+		if err := exec(q, "ROLLBACK TO SAVEPOINT host_loss_continuation"); err != nil {
+			return err
+		}
+		if err := duty(refusal.Msg); err != nil {
+			return err
+		}
+	}
+	if err := exec(q, "RELEASE SAVEPOINT host_loss_continuation"); err != nil || continued == nil {
 		return err
 	}
 	return closeTaskRecoveryKind(q, t.ID, "abandoned")
