@@ -178,6 +178,7 @@ WITH flagged AS (
   execution.host_id, ho.last_seen_at AS last_poll, coalesce(closed.updated_at,queued.closed_at) AS closed_at,
   coalesce(closed.close_data->>'exitCode',queued.close_data->>'exitCode','')::text AS exit_code,
   coalesce(ho.payload->>'outbox','')::text AS outbox,
+  coalesce(ho.last_seen_at>closed.updated_at OR queued.closed_at IS NOT NULL,false)::boolean AS outbox_covers_close,
   (coalesce(closed.close_data->>'turnCompleted',queued.close_data->>'turnCompleted','false')='true'
    OR (closed.updated_at IS NOT NULL AND EXISTS (
     SELECT 1 FROM event ev WHERE ev.execution_id=execution.id AND NOT ev.delta
@@ -255,7 +256,7 @@ WITH flagged AS (
   AND execution.seq > sqlc.arg(after_seq)::bigint
   AND (sqlc.narg(ids)::text[] IS NULL OR execution.id = ANY(sqlc.narg(ids)::text[]))
 )
-SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolean AS has_close, exit_code, turn_completed, outbox, reported_terminal_queued,
+SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolean AS has_close, exit_code, turn_completed, outbox, outbox_covers_close, reported_terminal_queued,
  CASE
   WHEN is_outbox_failed THEN 'outbox_failed_receipt'
   WHEN is_terminal_cmd THEN 'terminal_command_open_execution'

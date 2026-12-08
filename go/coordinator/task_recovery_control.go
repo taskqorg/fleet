@@ -546,6 +546,9 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow) error {
 	if err != nil {
 		return fenced(err)
 	}
+	if !loss.OutboxCoversClose {
+		return duty("The last host outbox observation does not cover the process close")
+	}
 	if hostLossOutboxUncertain(loss) {
 		return duty("The host outbox may still contain requests with unconfirmed effects")
 	}

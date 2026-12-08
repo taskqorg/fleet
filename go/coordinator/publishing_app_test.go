@@ -62,12 +62,22 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 	})
 	q := &Request{app: env.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
 	b := contract.PublishingAppRequest{HostId: host, ExecutionId: source, CommandId: cmd, AgentToolKey: "invented-request",
-		Action: "publish_draft", Title: ptr("fixture"), Body: ptr(""), ExpectedHeadSha: ptr(strings.Repeat("a", 40))}
+		Action: "publish_draft", Title: ptr("fixture"), Body: ptr(""), ExpectedHeadSha: ptr(strings.Repeat("a", 40)),
+		RequestId: ptr("invented-direct-draft")}
 	hits := 0
 	authorize := func(_ context.Context, op projectpublisher.Operation) (projectpublisher.Reply, error) {
 		hits++
 		if op.Branch != "fleet/"+contract.WorkspaceSession(session, key) || op.Base != "main" || op.Head != *b.ExpectedHeadSha {
 			t.Fatalf("incorrect scoped operation: %+v", op)
+		}
+		if err := env.app.store.Read(env.ctx, nil, func(q *Request) error {
+			pending, err := q.db().LostRunPublishingUnconfirmed(q.ctx(), source)
+			if !pending && err == nil {
+				t.Fatal("direct publisher authorization ran before its durable intent")
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
 		}
 		return projectpublisher.Reply{Ticket: "invented-single-use-ticket"}, nil
 	}
@@ -78,6 +88,20 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 	// One task cannot recover its PR from a fresh managed branch. The prior publication
 	// receipt belongs to this very task, but names its original workspace.
 	branch := "fleet/" + contract.WorkspaceSession(session, key)
+	write(func(q *Request) error {
+		for _, request := range []string{"invented-other-request", *b.RequestId} {
+			record := contract.PublishingHostRecord{CommandId: &cmd, RequestId: &request,
+				SourceExecutionId: &source, Branch: branch, HeadSha: *b.ExpectedHeadSha}
+			if err := audit(q, "publishing:"+projectpublisher.Repo, b.Action, nil, record, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+				return err
+			}
+			pending, err := q.db().LostRunPublishingUnconfirmed(q.ctx(), source)
+			if err != nil || pending != (request != *b.RequestId) {
+				t.Fatalf("pending publication after receipt for %s = %t, %v", request, pending, err)
+			}
+		}
+		return nil
+	})
 	t.Run("delayed initial draft reuses its verified pack and audited relay", func(t *testing.T) {
 		prior := newID()
 		request := "invented-initial-draft"

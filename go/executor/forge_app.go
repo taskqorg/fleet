@@ -91,6 +91,12 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 		AgentToolKey: ctx.CommandId + ":publishing-app:" + newID(), Action: action, RequestId: args.RequestId, ExpectedHeadSha: optStr(head),
 		Title: args.Title, Body: args.Body, Lease: optStr(args.leaseSHA), MergeMethod: args.MergeMethod,
 		ArtifactId: args.ArtifactId, Description: args.Description}
+	if !remotePush && action != "status" && action != "capabilities" && str0(req.RequestId) == "" {
+		// Older callers may omit a request ID. The journaled provider result
+		// still needs the identity of the coordinator's direct handout.
+		req.RequestId = optStr(req.AgentToolKey)
+		args.RequestId = req.RequestId
+	}
 	if action == projectpublisher.RepublishDraft {
 		req.Number = args.Number
 	}

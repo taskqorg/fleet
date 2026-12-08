@@ -53,9 +53,38 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 		if err != nil {
 			return err
 		}
+		if g.directMutation {
+			// Fence admission against lost-run settlement before handing out work
+			// to the publisher. Scope was checked before taking these row locks.
+			if err := lockExecutionTask(rq, g.source); err != nil {
+				return err
+			}
+			if err := rq.db().DispExecLock(rq.ctx(), g.source); err != nil {
+				return err
+			}
+			source, err := getExecution(rq, g.source)
+			if err != nil {
+				return err
+			}
+			if source.State != "running" || source.unconfirmed() || isTrue(source.StopRequested) || isTrue(source.TaskStopRequested) {
+				return fail(409, "Publishing requires an active source execution")
+			}
+		}
 		if b.HostId != projectpublisher.Executor && projectpublisher.PushAction(g.op.Action) {
 			relayCommand, err = queueAppPack(rq, g, deref(b.PackArtifactId))
 			return err
+		}
+		if g.directMutation {
+			intent := struct {
+				CommandID string `json:"commandId"`
+				RequestID string `json:"requestId"`
+				Action    string `json:"action"`
+				Branch    string `json:"branch"`
+				Head      string `json:"head"`
+			}{b.CommandId, g.request, g.op.Action, g.op.Branch, g.op.Head}
+			if err := audit(rq, "execution:"+g.source, "publishing_intent", nil, intent, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+				return err
+			}
 		}
 		if fenced {
 			ctx, cancel := context.WithTimeout(rq.ctx(), 30*time.Second)
@@ -158,6 +187,7 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 type appPublishingGrant struct {
 	op               projectpublisher.Operation
 	source, request  string
+	directMutation   bool
 	recoveryArtifact string
 	packTask         string
 	packWorkspace    string
@@ -211,6 +241,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	}
 	switch contract.CommandKind(c.Kind) {
 	case contract.CommandKindStart, contract.CommandKindInput:
+		g.directMutation = op.Action != "status" && op.Action != "capabilities"
 		e, err = getExecution(q, c.ExecutionID)
 		if err != nil {
 			return g, err

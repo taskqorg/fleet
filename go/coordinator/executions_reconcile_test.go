@@ -246,24 +246,23 @@ func TestReconcileHostLostTaskContinuation(t *testing.T) {
 		name, poll, outbox, close, uncertainReason string
 	}{
 		{name: "host missing", poll: "1 second", outbox: `{"executions":[]}`, close: `{"exitCode":1}`},
-		{name: "host offline", poll: "2 hours", outbox: `{"executions":[]}`, close: `{"exitCode":1}`},
+		{name: "host offline", poll: "2 hours", outbox: `{"executions":[{"executionId":"RUN_ID","depth":1,"terminalQueued":true,"close":{"exitCode":1}}]}`, close: `{"exitCode":1}`},
+		{name: "host offline with older snapshot", poll: "2 hours", outbox: `{"executions":[]}`, close: `{"exitCode":1}`, uncertainReason: "observation does not cover the process close"},
 		{name: "unreconciled reply", poll: "1 second", outbox: `{"executions":[]}`, close: `{"exitCode":1}`, uncertainReason: "An unreconciled receipt prevents retry"},
 		{name: "unconfirmed publication", poll: "1 second", outbox: `{"executions":[]}`, close: `{"exitCode":1}`, uncertainReason: "publishing action has no confirmed forge result"},
-		{name: "pending outbox work", poll: "2 hours", outbox: `{"executions":[{"executionId":"lost-outbox","depth":2,"terminalQueued":true}]}`, close: `{"exitCode":1}`, uncertainReason: "requests with unconfirmed effects"},
+		{name: "pending outbox work", poll: "2 hours", outbox: `{"executions":[{"executionId":"RUN_ID","depth":2,"terminalQueued":true,"close":{"exitCode":1}}]}`, close: `{"exitCode":1}`, uncertainReason: "requests with unconfirmed effects"},
 		{name: "completed turn", poll: "1 second", outbox: `{"executions":[]}`, close: `{"exitCode":0,"turnCompleted":true}`, uncertainReason: "outcome is unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task, sid, run := newID(), newID(), newID()
-			if tc.name == "pending outbox work" {
-				run = "lost-outbox"
-			}
 			lifecycleTask(t, e, task, sid, run, "running")
 			lifecycleSQL(t, e, "UPDATE execution SET host_id=$2 WHERE id=$1", run, host)
 			lifecycleSQL(t, e, `INSERT INTO event (id,execution_id,delta,type,event_seq,updated_at,payload)
 				VALUES ($1||'-close',$1,false,'process.closed',1,now()-interval '1 hour',jsonb_build_object('data',$2::jsonb))`, run, tc.close)
 			lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload)
 				VALUES ($1,now()-$2::interval,jsonb_build_object('activeExecutions','[]'::jsonb,'outbox',$3::jsonb))
-				ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`, host, tc.poll, tc.outbox)
+				ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`,
+				host, tc.poll, strings.ReplaceAll(tc.outbox, "RUN_ID", run))
 			switch tc.name {
 			case "unreconciled reply":
 				lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,text,data)
