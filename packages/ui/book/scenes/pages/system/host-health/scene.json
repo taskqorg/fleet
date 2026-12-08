@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/hosts.md",
+  "route": "/host-health-study",
+  "states": {
+    "default": "/host-health-study/host",
+    "execution": "/host-health-study/execution",
+    "execution-open": "/host-health-study/execution-open",
+    "ci": "/host-health-study/ci",
+    "ci-open": "/host-health-study/ci-open",
+    "host-unavailable": "/host-health-study/host-unavailable",
+    "execution-clear": "/host-health-study/execution-clear",
+    "ci-restricted": "/host-health-study/ci-restricted"
+  },
+  "landmark": "[data-pressure-study]"
+}

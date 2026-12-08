@@ -12,6 +12,7 @@ import type { ArtifactRow } from '../../../contracts/generated/ops.ts';
 import { withFocus, prefsRead, listGroups, setListGroups } from '../prefs.ts';
 import { closedGroups, flipGroup } from '../lists.ts';
 import { useOp } from '../store.ts';
+import { ExecutionHealth } from './host-health.tsx';
 import { useUrlView } from '../url.ts';
 import { useListPage, ListPagePanel, type LocalList, type ListPage, type ListItem, type Frame } from '../list-page.tsx';
 import { closeWork, hasWorkOrigin, useLocation, useTalkContext } from '../router.ts';
@@ -588,6 +589,7 @@ export function ProducingRun(props: { id: string }) {
           <Show when={state()} fallback={<p class="muted">Run state unknown.</p>}>
             {state => <StateBadge family="execution" state={state()} />}
           </Show>
+          <ExecutionHealth id={props.id} />
           <Show when={row().at}>{at => <KvRow label="Observed" value={<AgeChip t={Date.parse(at())} />} />}</Show>
           <For each={row().facts.filter(f => f.label === 'Task' || f.label === 'Conversation' || f.label === 'Model')}>{fact =>
             <KvRow label={fact.label} value={fact.label === 'Task' || fact.label === 'Conversation'

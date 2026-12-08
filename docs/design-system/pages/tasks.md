@@ -38,3 +38,5 @@ For coordinator-local publication leaves, the execution tree names the coordinat
 **Open.** None from stage 3. Phone navigation (d) is still open.
 
 Private design preview: [Question image context](../../../packages/ui/book/scenes/pages/conversations/question-image-context).
+
+Under Executions, selecting a run opens its timing and recorded failure classification in place. An observed host pressure overlap adds the [host pressure disclosure](hosts.md), with measurements available under the host telemetry grant.

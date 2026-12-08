@@ -16,6 +16,7 @@ if (typeof window !== 'undefined') {
 }
 
 export class OpError extends Error { readonly status: number; constructor(message: string, status: number) { super(message); this.status = status; } }
+export const readAccessLost = (status?: number | null) => status === 401 || status === 403 || status === 404;
 
 export type { Ops };
 export type OpName = keyof Ops;

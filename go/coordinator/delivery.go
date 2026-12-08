@@ -998,6 +998,7 @@ func projectRemotes(q *Request, id string) []string {
 }
 
 type glMRPipeline struct {
+	ProjectID int64  `json:"project_id"`
 	ID        int64  `json:"id,omitempty"`
 	Status    string `json:"status"`
 	SHA       string `json:"sha"`

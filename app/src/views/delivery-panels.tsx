@@ -7,6 +7,7 @@ import {
 } from '../../../packages/ui/src/index.ts';
 import { op } from '../api.ts';
 import { useOp } from '../store.ts';
+import { GitlabCIJobs } from './host-health.tsx';
 import { DELIVERY_FAILED } from '../system-views.ts';
 import {
   MIN, DAY, FLEET, ORDER, DONE, RANGES, uiOnly, releaseLabel, idOf, providerLabel, ms, fmt, kept, failed, q, sec,
@@ -263,6 +264,9 @@ export function PrDetail(props: { id: string; item?: Item; capability?: Publishi
           </Show>
         </DetailSection>
       )}</Show>
+      <Show when={props.item?.provider === 'gitlab' && props.item.host && props.item.headSha ? props.item : undefined}>
+        {item => <GitlabCIJobs item={item()} />}
+      </Show>
       <Show when={h().error && !h().data}><ErrorBanner text={`History did not load: ${h().error}`} /></Show>
       <Show when={x()} fallback={
         <Show when={props.item} fallback={

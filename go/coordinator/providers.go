@@ -1730,6 +1730,26 @@ const providersJSON = `
     "inputSchema": {"type": "object", "required": ["project_id", "pipeline_id"], "properties": {"project_id": {"type": "string"}, "pipeline_id": {"type": "string"}}},
     "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "pipeline_id": "^[0-9]{1,12}$"}
    },
+   "host_pressure_pipeline_jobs": {
+    "method": "GET",
+    "path": "/api/v4/projects/{project_id}/pipelines/{pipeline_id}/jobs?include_retried=true&per_page=100&page={page}",
+    "coordinatorRequires": "pipeline_jobs",
+    "serviceActor": "coordinator",
+    "unit": "requests",
+    "idempotent": true,
+    "description": "Read one page of CI jobs, including previous attempts of a retried job.",
+    "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "pipeline_id": "^[0-9]{1,12}$", "page": "^[0-9]{1,12}$"}
+   },
+   "host_pressure_job": {
+    "method": "GET",
+    "path": "/api/v4/projects/{project_id}/jobs/{job_id}",
+    "coordinatorRequires": "pipeline_jobs",
+    "serviceActor": "coordinator",
+    "unit": "requests",
+    "idempotent": true,
+    "description": "Read the CI job's runner manager identity and timing.",
+    "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "job_id": "^[0-9]{1,12}$"}
+   },
    "job_log": {
     "method": "GET",
     "path": "/api/v4/projects/{project_id}/jobs/{job_id}/trace",

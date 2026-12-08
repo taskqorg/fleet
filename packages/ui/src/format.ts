@@ -268,6 +268,15 @@ export function clock(t: number): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+/** A short observation interval in the viewer’s time zone unless one is fixed by a reference fixture. */
+export function healthRange(from: number, to: number, timeZone?: string): string {
+  const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone });
+  const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', timeZone });
+  return day.format(from) === day.format(to)
+    ? `${time.format(from)}–${time.format(to)}`
+    : `${day.format(from)} ${time.format(from)} – ${day.format(to)} ${time.format(to)}`;
+}
+
 /** Share of a whole: 3%, 41%, 97%. */
 export function percent(part: number, whole: number): Formatted {
   const v = Math.round(part / whole * 100);

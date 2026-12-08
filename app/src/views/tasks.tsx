@@ -17,6 +17,7 @@ import { WorkReturn, workFault } from '../work-return.tsx';
 import { decisionEligibility, useAnswers } from '../answers.ts';
 import { useOp } from '../store.ts';
 import type { TaskRow as ContractTaskRow } from '../../../contracts/generated/ops.ts';
+import { ExecutionHealth } from './host-health.tsx';
 import { HistoryFeed } from './history.tsx';
 import { DEFAULT_TASK_SORT, DEFAULT_TASK_GROUP, toPageParams, type View } from '../../../packages/view-url/view-url.ts';
 import { usePins, prefs, setFocus, withFocus } from '../prefs.ts';
@@ -389,6 +390,8 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   });
   const openQs = createMemo(() => (t()?.questions ?? []).filter(q => q.state === 'open'));
   const nodes = createMemo<TreeNode[]>(() => buildExecTree(t()?.executions ?? []));
+  const openableRuns = createMemo(() => new Map(t()?.executions
+    .filter(e => e.kind === 'agent_run' || e.kind === 'host_job').map(e => [e.id, e])));
   const disabled = () => (off() ? 'offline' : undefined);
   const latestExecution = createMemo(() => t()?.executions.findLast(e => e.kind !== 'child_agent')); // task_get preserves execution sequence.
   const unconfirmed = createMemo(() => {
@@ -592,7 +595,13 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             <Switch fallback={renderDetailsBody()}>
               <Match when={activeTab() === 'executions'}>
                 <Show when={nodes().length} fallback={<Empty text="No executions recorded." />}>
-                  <ExecTree nodes={nodes()} now={now()} label="Executions" />
+                  <ExecTree nodes={nodes()} now={now()} label="Executions" canOpen={id => openableRuns().has(id)} renderDetail={id => {
+                    const execution = () => openableRuns().get(id);
+                    return <Show when={execution()}>
+                      <ExecutionHealth id={id} reason={execution()?.failure?.text} problem={execution()?.problem}
+                        started={ms(execution()?.startedAt)} ended={ms(execution()?.endedAt)} />
+                    </Show>;
+                  }} />
                 </Show>
               </Match>
               <Match when={activeTab() === 'results'}>
