@@ -2080,6 +2080,7 @@ type HostLoad struct {
 	Load1         *float64          `json:"load1,omitempty"`
 	MemCompressed *float64          `json:"memCompressed,omitempty"`
 	MemFree       *float64          `json:"memFree,omitempty"`
+	MemSampleAt   *int64            `json:"memSampleAt,omitempty"`
 	MemTotal      *float64          `json:"memTotal,omitempty"`
 	SwapTotal     *float64          `json:"swapTotal,omitempty"`
 	SwapUsed      *float64          `json:"swapUsed,omitempty"`

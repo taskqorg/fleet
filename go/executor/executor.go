@@ -459,8 +459,8 @@ func (e *executor) sampleHostLoad() *contract.HostLoad {
 	}
 	e.loadMu.Lock()
 	if e.loadMemAt.IsZero() || time.Since(e.loadMemAt) >= hostLoadMemTTL {
-		free, total, ok := memory()
 		e.loadMemAt = time.Now()
+		free, total, ok := memory()
 		e.loadMemFree, e.loadMemTotal, e.loadMemOK = free, total, ok
 		e.loadPressure = contract.HostLoad{}
 		hostPressure(&e.loadPressure, &e.loadCPU)
@@ -474,6 +474,7 @@ func (e *executor) sampleHostLoad() *contract.HostLoad {
 		}
 	}
 	free, total, ok := e.loadMemFree, e.loadMemTotal, e.loadMemOK
+	memAt := e.loadMemAt.UnixMilli()
 	p := e.loadPressure
 	out.DiskFree, out.DiskTotal, out.TopCpu = p.DiskFree, p.DiskTotal, p.TopCpu
 	out.SwapUsed, out.SwapTotal, out.MemCompressed, out.TmpUsed, out.TmpTotal, out.Top = p.SwapUsed, p.SwapTotal, p.MemCompressed, p.TmpUsed, p.TmpTotal, p.Top
@@ -481,6 +482,7 @@ func (e *executor) sampleHostLoad() *contract.HostLoad {
 	if ok && total > 0 && free >= 0 {
 		out.MemFree = &free
 		out.MemTotal = &total
+		out.MemSampleAt = &memAt
 	}
 	return out
 }

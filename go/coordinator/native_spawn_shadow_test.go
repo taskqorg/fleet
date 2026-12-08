@@ -207,7 +207,7 @@ func TestNativeSpawnShadowSettlement(t *testing.T) {
 
 	// FLT-80 holds an overloaded home. Removing it lets the same trigger select the alternate
 	// independently of the retained E2BIG observation.
-	e.app.recordHostLoad(primary, &hostLoadObservation{UpdatedAt: nowMs(), Cpus: ptr(int64(1)), Load1: ptr(2.0)}, true, false)
+	e.app.recordHostLoad(primary, &hostLoadObservation{UpdatedAt: nowMs(), Cpus: ptr(int64(1)), Load1: ptr(2.0)}, false)
 	fire(sid, "alternate")
 	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
 		t.Fatal(err)

@@ -149,7 +149,17 @@ func (a *App) dispatchPass(ctx context.Context, explicit bool) error {
 		return err
 	}
 	if pipelineEvery <= 0 {
-		if err := a.store.Write(ctx, nil, nil, func(q *Request) error {
+		var locks []string
+		if explicit {
+			// Order the capacity wake after an in-flight script retry parks its work.
+			locks = []string{GLOBAL}
+		}
+		if err := a.store.Write(ctx, nil, locks, func(q *Request) error {
+			if explicit {
+				if err := wakeWaitingScripts(q); err != nil {
+					return err
+				}
+			}
 			now := time.Now()
 			runs, err := q.db().PipelineReviewerWaitsDueForWake(q.ctx(), now)
 			if err != nil {

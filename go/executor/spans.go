@@ -443,9 +443,11 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 		hb.Set("missing.load1", "unreadable")
 	}
 	hb.Set("fleet.cpus", strconv.Itoa(runtime.NumCPU()))
+	memAt := time.Now().UnixMilli()
 	if free, total, ok := memory(); ok {
 		hb.MemFree = &free
 		hb.Set("fleet.mem_total", strconv.FormatFloat(total, 'f', 0, 64))
+		hb.Set("fleet.mem_sample_at", strconv.FormatInt(memAt, 10))
 	} else {
 		hb.Set("missing.mem_free", "unreadable")
 	}

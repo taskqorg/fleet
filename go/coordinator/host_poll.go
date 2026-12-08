@@ -37,40 +37,55 @@ const (
 )
 
 type hostLoadObservation struct {
-	Load1         *float64                   `json:"load1,omitempty"`
-	Cpus          *int64                     `json:"cpus,omitempty"`
-	MemFree       *float64                   `json:"memFree,omitempty"`
-	MemTotal      *float64                   `json:"memTotal,omitempty"`
-	SwapUsed      *float64                   `json:"swapUsed,omitempty"`
-	SwapTotal     *float64                   `json:"swapTotal,omitempty"`
-	MemCompressed *float64                   `json:"memCompressed,omitempty"`
-	TmpUsed       *float64                   `json:"tmpUsed,omitempty"`
-	TmpTotal      *float64                   `json:"tmpTotal,omitempty"`
-	TopCpu        []contract.HostCPUConsumer `json:"topCpu,omitempty"`
-	Top           []contract.HostConsumer    `json:"top,omitempty"` // largest first; from a heartbeat span: pid 0
-	DiskFree      *float64                   `json:"diskFree,omitempty"`
-	DiskTotal     *float64                   `json:"diskTotal,omitempty"`
-	DiskSampleAt  int64                      `json:"diskSampleAt,omitempty"`
-	UpdatedAt     int64                      `json:"updatedAt,omitempty"`
+	Load1            *float64                   `json:"load1,omitempty"`
+	Cpus             *int64                     `json:"cpus,omitempty"`
+	MemFree          *float64                   `json:"memFree,omitempty"`
+	MemTotal         *float64                   `json:"memTotal,omitempty"`
+	MemSampleAt      int64                      `json:"memSampleAt,omitempty"`
+	MemPressureAt    int64                      `json:"memPressureAt,omitempty"`
+	MemTimeUncertain bool                       `json:"memTimeUncertain,omitempty"`
+	FutureMemPollAt  int64                      `json:"futureMemPollAt,omitempty"`
+	SwapUsed         *float64                   `json:"swapUsed,omitempty"`
+	SwapTotal        *float64                   `json:"swapTotal,omitempty"`
+	MemCompressed    *float64                   `json:"memCompressed,omitempty"`
+	TmpUsed          *float64                   `json:"tmpUsed,omitempty"`
+	TmpTotal         *float64                   `json:"tmpTotal,omitempty"`
+	TopCpu           []contract.HostCPUConsumer `json:"topCpu,omitempty"`
+	Top              []contract.HostConsumer    `json:"top,omitempty"` // largest first; from a heartbeat span: pid 0
+	DiskFree         *float64                   `json:"diskFree,omitempty"`
+	DiskTotal        *float64                   `json:"diskTotal,omitempty"`
+	DiskSampleAt     int64                      `json:"diskSampleAt,omitempty"`
+	UpdatedAt        int64                      `json:"updatedAt,omitempty"`
 }
 
 func hostLoadFromContract(l *contract.HostLoad, now int64) *hostLoadObservation {
 	if l == nil {
 		return nil
 	}
+	var memAt, pressureAt int64
+	if l.MemFree != nil && l.MemTotal != nil {
+		memAt = deref64(l.MemSampleAt)
+		pressureAt = memAt
+		if pressureAt <= 0 {
+			pressureAt = now
+		}
+	}
 	return &hostLoadObservation{
-		Load1:         l.Load1,
-		Cpus:          l.Cpus,
-		MemFree:       l.MemFree,
-		MemTotal:      l.MemTotal,
-		SwapUsed:      l.SwapUsed,
-		SwapTotal:     l.SwapTotal,
-		MemCompressed: l.MemCompressed,
-		TmpUsed:       l.TmpUsed,
-		TmpTotal:      l.TmpTotal,
-		Top:           l.Top,
-		TopCpu:        l.TopCpu,
-		DiskFree:      l.DiskFree, DiskTotal: l.DiskTotal, DiskSampleAt: now,
+		Load1:            l.Load1,
+		Cpus:             l.Cpus,
+		MemFree:          l.MemFree,
+		MemTotal:         l.MemTotal,
+		MemSampleAt:      memAt,
+		MemPressureAt:    pressureAt,
+		MemTimeUncertain: memAt > now,
+		SwapUsed:         l.SwapUsed,
+		SwapTotal:        l.SwapTotal,
+		MemCompressed:    l.MemCompressed,
+		TmpUsed:          l.TmpUsed,
+		TmpTotal:         l.TmpTotal,
+		Top:              l.Top,
+		TopCpu:           l.TopCpu,
+		DiskFree:         l.DiskFree, DiskTotal: l.DiskTotal, DiskSampleAt: now,
 		UpdatedAt: now,
 	}
 }
@@ -384,33 +399,70 @@ func (a *App) effectiveHostSeen(hostID string, dbSeen float64) float64 {
 	return dbSeen
 }
 
-func (a *App) recordHostLoad(hostID string, load *hostLoadObservation, overloaded, onlyIfNewer bool) (changed bool) {
+func (a *App) recordHostLoad(hostID string, load *hostLoadObservation, onlyIfNewer bool) (changed bool) {
 	if a == nil || hostID == "" || load == nil {
 		return false
 	}
 	a.ensureRuntime()
 	a.pollMu.Lock()
-	defer a.pollMu.Unlock()
 	hb := a.heartbeatOf(hostID)
-	if onlyIfNewer && hb.load != nil && hb.load.UpdatedAt >= load.UpdatedAt {
-		return false
-	}
 	prevKnown := hb.load != nil
 	prevOverloaded := hb.overloaded
 	cp := *load
+	var futureMemPollAt int64
+	if prevKnown {
+		futureMemPollAt = hb.load.FutureMemPollAt
+	}
+	if !onlyIfNewer && cp.MemSampleAt > 0 {
+		if cp.MemTimeUncertain {
+			futureMemPollAt = cp.MemSampleAt
+		} else if cp.MemSampleAt == futureMemPollAt {
+			cp.MemTimeUncertain = true
+		}
+	}
 	if hb.load != nil {
+		previous := hb.load
+		previousMemAt := previous.MemPressureAt
+		if onlyIfNewer && previous.UpdatedAt >= cp.UpdatedAt {
+			if cp.MemSampleAt <= 0 || cp.MemTimeUncertain ||
+				previous.UpdatedAt-cp.MemSampleAt >= hostLoadStaleMs ||
+				(!previous.MemTimeUncertain && cp.MemSampleAt <= previousMemAt) {
+				a.pollMu.Unlock()
+				return false
+			}
+			cp = *previous
+			cp.setMemory(load)
+		} else if cp.MemPressureAt > 0 && previousMemAt > cp.MemPressureAt && !previous.MemTimeUncertain &&
+			cp.UpdatedAt-previousMemAt < hostLoadStaleMs {
+			cp.setMemory(previous)
+		} else if cp.MemSampleAt == previous.MemSampleAt && previous.MemTimeUncertain {
+			cp.MemTimeUncertain = true
+		}
 		if onlyIfNewer && hb.load.DiskTotal != nil && cp.UpdatedAt-hb.load.DiskSampleAt < hostLoadStaleMs {
 			// The post-sweep poll is authoritative for placement. The
 			// independent heartbeat may have sampled before the sweep.
 			cp.DiskFree, cp.DiskTotal, cp.DiskSampleAt = hb.load.DiskFree, hb.load.DiskTotal, hb.load.DiskSampleAt
-			overloaded = hostOverloadReason(hostID, &cp, cp.UpdatedAt) != ""
 		} else if cp.DiskFree == nil && !onlyIfNewer && hb.load.DiskTotal == nil && cp.UpdatedAt-hb.load.UpdatedAt < hostLoadStaleMs {
 			cp.DiskFree = hb.load.DiskFree
 		}
 	}
+	cp.FutureMemPollAt = futureMemPollAt
+	memoryAdvanced := cp.MemFree != nil && cp.MemTotal != nil && cp.MemSampleAt > 0 &&
+		(!prevKnown || cp.MemSampleAt != hb.load.MemSampleAt)
+	overloaded := hostOverloadReason(hostID, &cp, cp.UpdatedAt) != ""
 	hb.load = &cp
 	hb.overloaded = overloaded
+	a.pollMu.Unlock()
+	if memoryAdvanced && pipelineEvery <= 0 {
+		a.wakeDispatch()
+	}
 	return (!prevKnown && overloaded) || (prevKnown && prevOverloaded != overloaded)
+}
+
+func (load *hostLoadObservation) setMemory(from *hostLoadObservation) {
+	load.MemFree, load.MemTotal = from.MemFree, from.MemTotal
+	load.MemSampleAt, load.MemTimeUncertain = from.MemSampleAt, from.MemTimeUncertain
+	load.MemPressureAt = from.MemPressureAt
 }
 
 func (a *App) effectiveHostLoad(hostID string, dbLoad *hostLoadObservation) *hostLoadObservation {
@@ -1167,12 +1219,11 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest) (contract.PollReply,
 	flushObs, flushStores, stateChanged := a.heartbeatNeedsFlush(host, stateSig, storesSig, now)
 	loadObs := hostLoadFromContract(b.Load, now)
 	if loadObs != nil {
-		overloaded := hostOverloadReason(host, loadObs, now) != ""
-		if a.recordHostLoad(host, loadObs, overloaded, false) {
+		if a.recordHostLoad(host, loadObs, false) {
 			flushObs = true
 			stateChanged = true
 		}
-		obs.Load = loadObs
+		obs.Load = a.effectiveHostLoad(host, loadObs)
 	}
 	// Store changes persist with host observations without triggering global state-change work.
 	obs.Stores = stores

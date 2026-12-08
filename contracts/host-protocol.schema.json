@@ -678,6 +678,7 @@
         "cpus": { "type": "integer", "minimum": 1 },
         "memFree": { "type": "number", "minimum": 0 },
         "memTotal": { "type": "number", "minimum": 0 },
+        "memSampleAt": { "$comment": "Memory sample acquisition time in Unix milliseconds", "type": "integer", "minimum": 1 },
         "swapUsed": { "type": "number", "minimum": 0 },
         "swapTotal": { "type": "number", "minimum": 0 },
         "diskFree": { "type": "number", "minimum": 0 },

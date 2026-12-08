@@ -64,16 +64,23 @@ func (m *placementMemory) overload(host string, load *hostLoadObservation, now i
 	if !usableHostLoad(load, now) {
 		return ""
 	}
-	assigned, candidate := m.reserved(host, load.UpdatedAt, project)
+	assigned, candidate := m.reserved(host, load.memorySampleAt(now), project)
 	return hostOverloadWithMemory(host, load, now, assigned, candidate)
 }
 
 func (m *placementMemory) scriptWait(host string, load *hostLoadObservation, now int64, project string) scriptPlacementWait {
 	if usableHostLoad(load, now) {
-		assigned, candidate := m.reserved(host, load.UpdatedAt, project)
+		assigned, candidate := m.reserved(host, load.memorySampleAt(now), project)
 		if reason := hostMemoryReservation(load, assigned, candidate); reason != "" {
 			return scriptPlacementWait(host + " is overloaded (" + reason + ")")
 		}
 	}
 	return ""
+}
+
+func (load *hostLoadObservation) memorySampleAt(now int64) int64 {
+	if load.MemTimeUncertain || now-load.MemSampleAt >= hostLoadStaleMs {
+		return 0
+	}
+	return load.MemSampleAt
 }
