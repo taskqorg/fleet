@@ -80,6 +80,7 @@ type App struct {
 
 	// Each cursor belongs to its single-flight pass.
 	staleDecisionCursor   passCursor
+	archiveCursor         passCursor
 	lostCursor            passCursor
 	stalledTurnCursor     passCursor
 	strandedReceiptCursor passCursor

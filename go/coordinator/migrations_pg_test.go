@@ -68,10 +68,19 @@ func TestMigrationConvertsNumberedDatabase(t *testing.T) {
 	}
 }
 
-// Requirement: startup can upgrade a populated schema. Risk: an index build or backfill
-// that is cheap on an empty database stalls coordinator startup on existing data.
+// Requirement: startup and each archive page stay within their existing budgets.
+// Risk: an empty or all-open fixture misses production-like retention work.
 func TestMigrationScale(t *testing.T) {
-	const rows = 20_000
+	t.Run("numbered upgrade", func(t *testing.T) {
+		testMigrationScale(t, "", 20_000, 0, 0, 0)
+	})
+	t.Run("production archive backlog", func(t *testing.T) {
+		const archiveMigration = "20261208T1555Z_archive_closed_task_conversations"
+		testMigrationScale(t, archiveMigration, 3_500, 800, 1_000, 106_500)
+	})
+}
+
+func testMigrationScale(t *testing.T, firstPending string, rows, closedTasks, closedSessions, toolExecutions int) {
 	const activityRows = 1000
 	const budget = 30 * time.Second
 
@@ -88,6 +97,14 @@ func TestMigrationScale(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := timestampedMigrationStart(t, ms)
+	if firstPending != "" {
+		for start < len(ms) && ms[start].id != firstPending {
+			start++
+		}
+		if start == len(ms) {
+			t.Fatalf("migration %s is missing", firstPending)
+		}
+	}
 	if err := applyMigrations(ctx, url, ms[:start]); err != nil {
 		t.Fatal(err)
 	}
@@ -115,14 +132,22 @@ func TestMigrationScale(t *testing.T) {
 			rows int
 			sql  string
 		}{
-			{rows, `INSERT INTO task(id, project_id, title) SELECT 'task-' || n, 'migration-scale', 'Scale task'
-			 FROM generate_series(1, $1) n`},
-			{rows, `INSERT INTO session(id, project_id, task_id) SELECT 'session-' || n, 'migration-scale', 'task-' || n
-			 FROM generate_series(1, $1) n`},
+			{rows, fmt.Sprintf(`INSERT INTO task(id, project_id, title, state)
+			 SELECT 'task-' || n, 'migration-scale', 'Scale task',
+			        CASE WHEN n <= %d THEN 'completed' ELSE 'queued' END::task_state
+			 FROM generate_series(1, $1) n`, closedTasks)},
+			{rows, fmt.Sprintf(`INSERT INTO session(id, project_id, task_id)
+			 SELECT 'session-' || n, 'migration-scale',
+			        'task-' || CASE WHEN n <= %d THEN 1 + mod(n - 1, %d) ELSE n END
+			 FROM generate_series(1, $1) n ORDER BY n`, closedSessions, max(1, closedTasks))},
 			{rows, `INSERT INTO execution(id, kind, state, project_id, session_id, task_id, started_at, ended_at)
 			 SELECT 'execution-' || n, 'agent_run', 'succeeded', 'migration-scale', 'session-' || n,
-			        CASE WHEN n % 100 <> 0 THEN 'task-' || n END, now(), now()
-			 FROM generate_series(1, $1) n`},
+			        CASE WHEN n % 100 <> 0 THEN s.task_id END, now(), now()
+			 FROM generate_series(1, $1) n JOIN session s ON s.id = 'session-' || n`},
+			{toolExecutions, fmt.Sprintf(`INSERT INTO execution(id, kind, state, project_id, session_id, parent_execution_id, started_at, ended_at)
+			 SELECT 'call:scale-' || n, 'tool_run', 'succeeded', 'migration-scale',
+			        'session-' || (1 + mod(n - 1, %d)), 'execution-' || (1 + mod(n - 1, %d)), now(), now()
+			 FROM generate_series(1, $1) n`, rows, rows)},
 			{rows, `INSERT INTO event(id, execution_id, session_id, project_id, event_seq, type)
 			 SELECT 'event-' || n, 'execution-' || n, 'session-' || n, 'migration-scale', 1, 'item.completed'
 			 FROM generate_series(1, $1) n`},
@@ -161,8 +186,8 @@ func TestMigrationScale(t *testing.T) {
 	if err != nil || elapsed > budget {
 		t.Fatalf("populated upgrade took %s (budget %s): %v", elapsed, budget, err)
 	}
-	t.Logf("applied %d timestamped migrations and current schema with %d rows per core table and %d activity rows in %s",
-		len(ms)-start, rows, activityRows, elapsed)
+	t.Logf("applied %d timestamped migrations and current schema with %d executions, %d sessions (%d on %d closed tasks) and %d activity rows in %s",
+		len(ms)-start, rows+toolExecutions, rows, closedSessions, closedTasks, activityRows, elapsed)
 
 	var recorded int
 	if err := conn.QueryRow(ctx, `SELECT count(*) FROM schema_migration`).Scan(&recorded); err != nil {
@@ -171,6 +196,40 @@ func TestMigrationScale(t *testing.T) {
 	if recorded != len(ms) {
 		t.Fatalf("recorded %d migrations after upgrade, want %d", recorded, len(ms))
 	}
+	if closedSessions == 0 {
+		return
+	}
+
+	if _, err := conn.Exec(ctx, "SELECT set_config('fleet.project_ids', '*', false)"); err != nil {
+		t.Fatal(err)
+	}
+	archived := func(want int) {
+		t.Helper()
+		var got int
+		err := conn.QueryRow(ctx, "SELECT count(*) FROM session WHERE project_id='migration-scale' AND archived_at IS NOT NULL").Scan(&got)
+		if err != nil || got != want {
+			t.Fatalf("archived %d conversations, want %d: %v", got, want, err)
+		}
+	}
+	// This assertion catches a return to the startup backfill even when the
+	// old query happens to finish within the statement limit on the test host.
+	archived(0)
+
+	appStore, err := openStore(ctx, testPGURL("fleet_app", name, sock, port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer appStore.Close()
+	pageCtx, stopPage := context.WithTimeout(ctx, taskLifecycleAuditPeriod)
+	defer stopPage()
+	began = time.Now()
+	err = auditClosedConversations(pageCtx, &App{store: appStore})
+	elapsed = time.Since(began)
+	if err != nil || elapsed > taskLifecycleAuditPeriod {
+		t.Fatalf("archive page took %s (budget %s): %v", elapsed, taskLifecycleAuditPeriod, err)
+	}
+	archived(taskWakeCohort)
+	t.Logf("archived a %d-conversation page in %s", taskWakeCohort, elapsed)
 }
 
 func latestNumbered(t *testing.T) int {

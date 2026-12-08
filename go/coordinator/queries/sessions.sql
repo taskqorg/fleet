@@ -43,6 +43,15 @@ SELECT delegation FROM execution WHERE delegation IS NOT NULL
 -- name: SessionByID :one
 SELECT * FROM session WHERE id=$1;
 
+-- name: ClosedConversationSweepEnd :one
+SELECT coalesce(max(seq), 0)::bigint FROM session;
+
+-- name: OpenConversationPage :many
+SELECT id, seq FROM session
+WHERE seq > @after_seq AND seq <= @through_seq
+  AND archived_at IS NULL AND tombstoned_at IS NULL
+ORDER BY seq LIMIT @page_size;
+
 -- name: SessionByIDLocked :one
 SELECT * FROM session WHERE id=$1 FOR UPDATE;
 

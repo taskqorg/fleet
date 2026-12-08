@@ -38,12 +38,26 @@ SELECT d.id::text AS id,
         AND NOT EXISTS (SELECT 1 FROM artifact_copy p WHERE p.store_id = c.store_id AND p.state = 'purge_pending')
     )))::bool AS outputs_stored
 FROM unnest(@ids::text[]) AS d(id)
-LEFT JOIN session s ON s.id = d.id
-LEFT JOIN execution parent ON parent.id = coalesce(s.created_by_execution_id, s.parent_execution_id)
-  AND (s.payload->>'preset' = 'review' OR s.payload->>'role' = 'reviewer')
-LEFT JOIN task t ON t.id = coalesce(s.task_id, CASE WHEN starts_with(s.subject, 'task:') THEN substr(s.subject, 6) END, (
-  SELECT e.task_id FROM execution e WHERE e.session_id = d.id AND e.task_id IS NOT NULL AND e.kind = 'agent_run' ORDER BY e.seq DESC LIMIT 1
-), parent.task_id)
+-- Resolve the named records before joining full tables under row-level security.
+LEFT JOIN LATERAL (
+  SELECT id, project_id, task_id, subject, archived_at, created_by_execution_id,
+         parent_execution_id, pipeline_run_id, bot_id, tombstoned_at, payload
+  FROM session WHERE id = d.id LIMIT 1
+) s ON true
+LEFT JOIN LATERAL (
+  SELECT task_id FROM execution WHERE id = coalesce(s.created_by_execution_id, s.parent_execution_id)
+    AND (s.payload->>'preset' = 'review' OR s.payload->>'role' = 'reviewer')
+  LIMIT 1
+) parent ON true
+LEFT JOIN LATERAL (
+  SELECT id, accepted_at, state FROM task WHERE id = coalesce(s.task_id,
+    CASE WHEN starts_with(s.subject, 'task:') THEN substr(s.subject, 6) END, (
+      SELECT e.task_id FROM execution e
+      WHERE e.session_id = d.id AND e.task_id IS NOT NULL AND e.kind = 'agent_run'
+      ORDER BY e.seq DESC LIMIT 1
+    ), parent.task_id)
+  LIMIT 1
+) t ON true
 ORDER BY d.id COLLATE "C";
 
 -- name: KeptTeardownWorkspaces :many
