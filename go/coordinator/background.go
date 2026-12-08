@@ -101,8 +101,8 @@ func every(ctx context.Context, name string, d time.Duration, fn func(context.Co
 // passCursor belongs to a single-flight scan. A bounded scan resumes from the last attempted sequence, then
 // sweeps from the start again. The zero value begins a sweep.
 type passCursor struct {
-	after  int64
-	failed bool
+	after    int64
+	failures []string
 }
 
 func runPassItems[T any](ctx context.Context, a *App, name string, cursor *passCursor, limit int, locks []string,
@@ -127,30 +127,36 @@ func runPassItems[T any](ctx context.Context, a *App, name string, cursor *passC
 		}
 		cursor.after = seq
 		if err != nil {
-			failures = append(failures, fmt.Errorf("%s item %s: %w", name, id, err))
-			cursor.failed = true
+			failure := fmt.Errorf("%s item %s: %w", name, id, err)
+			failures = append(failures, failure)
+			cursor.failures = append(cursor.failures, failure.Error())
 		}
 	}
 	end := limit == 0 || len(rows) < limit
-	clean := end && !cursor.failed
+	sweepFailures := cursor.failures
 	if end {
 		*cursor = passCursor{}
 	}
-	return errors.Join(errors.Join(failures...), observePassItems(ctx, a, name, failures, clean))
+	var observation error
+	if len(failures) > 0 || end && len(sweepFailures) == 0 {
+		observation = observePassItems(ctx, a, name, sweepFailures)
+	}
+	return errors.Join(errors.Join(failures...), observation)
 }
 
-func observePassItems(ctx context.Context, a *App, name string, failures []error, clean bool) error {
+// observePassItems reports a failed batch or clears the Problem after a complete clean sweep.
+func observePassItems(ctx context.Context, a *App, name string, failures []string) error {
 	cause := "problem:pass:" + name
 	if len(failures) > 0 {
 		return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			return problemRaise(q, "background-pass", Problem{
 				Cause: cause, RefreshText: true,
-				Text: fmt.Sprintf("%s failed for %d item(s). First failure: %v", name, len(failures), failures[0]),
+				Text: fmt.Sprintf("%s failed for %d item(s) this sweep. First failure: %s", name, len(failures), failures[0]),
+				Data: struct {
+					Failures []string `json:"failures"`
+				}{Failures: failures},
 			})
 		})
-	}
-	if !clean {
-		return nil
 	}
 	var open bool
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {

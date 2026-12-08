@@ -131,6 +131,11 @@ func TestStaleDecisionAuditAdvancesPastPoisonedBatch(t *testing.T) {
 		t.Fatalf("decisions after two batches: poisoned open=%d good=%s err=%v", bad, good, err)
 	}
 	requirePassProblem(t, e, "stale-lifecycle-decisions", 1)
+	var failures int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT jsonb_array_length(data->'failures') FROM problem
+		WHERE cause='problem:pass:stale-lifecycle-decisions' AND state='open'`).Scan(&failures); err != nil || failures != taskWakeCohort {
+		t.Fatalf("retained failed items=%d, want %d, err=%v", failures, taskWakeCohort, err)
+	}
 	requirePassFailure(t, pass(), "stale-lifecycle-decisions", "poison-1")
 	requirePassProblem(t, e, "stale-lifecycle-decisions", 2)
 
