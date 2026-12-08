@@ -159,7 +159,7 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
   OR EXISTS (
    SELECT 1 FROM question q JOIN execution e ON e.id=q.execution_id
    WHERE q.task_id=t.id AND q.kind='acceptance' AND q.state='open'
-    AND (q.asked_by='fleet:recovery' OR NOT (e.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (e.parent_execution_id IS NULL OR (e.kind='agent_run' AND e.delegation IS NULL AND EXISTS (
+    AND (task_recovery_offer_retired(q.id) OR NOT (e.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (e.parent_execution_id IS NULL OR (e.kind='agent_run' AND e.delegation IS NULL AND EXISTS (
   SELECT 1 FROM execution up WHERE up.id=e.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM e.task_id)))))
   )
   OR (
@@ -382,7 +382,7 @@ SELECT * FROM question WHERE id=$1 AND kind IN ('agent_question','operator_decis
 
 -- name: TaskWakeQuestionTask :one
 SELECT q.task_id FROM question q WHERE q.id=$1
- AND NOT (q.kind='acceptance' AND q.asked_by IS NOT DISTINCT FROM 'fleet:recovery'
+ AND NOT (task_recovery_offer_retired(q.id)
   AND EXISTS (SELECT 1 FROM task t WHERE t.id=q.task_id AND t.state IN ('paused','completed','failed','cancelled')));
 
 -- name: TaskWakeForAction :one
@@ -451,6 +451,7 @@ UNION ALL
 SELECT q.id,q.project_id,q.seq,'The automatic recovery offer needs a successful work report.'::text AS reason
 FROM question q
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='acceptance' AND q.asked_by='fleet:recovery'
+ AND task_recovery_offer_retired(q.id)
  AND (sqlc.narg(task_id)::text IS NULL OR q.task_id=sqlc.narg(task_id)::text)
  AND sqlc.narg(problem_ids)::text[] IS NULL
 ) decision

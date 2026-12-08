@@ -1855,6 +1855,17 @@ func (q *Queries) TaskQuestions(ctx context.Context, arg TaskQuestionsParams) ([
 	return items, nil
 }
 
+const taskRecoveryOfferRetired = `-- name: TaskRecoveryOfferRetired :one
+SELECT task_recovery_offer_retired($1::text)::boolean AS retired
+`
+
+func (q *Queries) TaskRecoveryOfferRetired(ctx context.Context, offerID string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskRecoveryOfferRetired, offerID)
+	var retired bool
+	err := row.Scan(&retired)
+	return retired, err
+}
+
 const taskReusableDecision = `-- name: TaskReusableDecision :one
 SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question
 WHERE task_id = $1::text AND tombstoned_at IS NULL
@@ -2112,12 +2123,12 @@ func (q *Queries) TaskTraceOf(ctx context.Context, id string) (string, error) {
 }
 
 const taskUnsupportedAcceptanceOffers = `-- name: TaskUnsupportedAcceptanceOffers :many
-SELECT q.id,q.project_id,(CASE WHEN q.asked_by='fleet:recovery'
+SELECT q.id,q.project_id,(CASE WHEN task_recovery_offer_retired(q.id)
  THEN 'The automatic recovery offer needs a successful work report.'
  ELSE 'The offered execution was ancillary to the task result.' END)::text AS reason
 FROM question q JOIN execution x ON x.id=q.execution_id
 WHERE q.task_id=$1 AND q.kind='acceptance' AND q.state='open'
- AND (q.asked_by='fleet:recovery' OR NOT (x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
+ AND (task_recovery_offer_retired(q.id) OR NOT (x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
   SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id)))))
 `
 

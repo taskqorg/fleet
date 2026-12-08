@@ -94,12 +94,12 @@ SELECT id,execution_id,asked_by,data FROM question WHERE task_id=$1 AND kind='ac
 
 -- name: TaskUnsupportedAcceptanceOffers :many
 -- Open offers from the retired recovery fallback or work outside TaskAcceptanceExecution.
-SELECT q.id,q.project_id,(CASE WHEN q.asked_by='fleet:recovery'
+SELECT q.id,q.project_id,(CASE WHEN task_recovery_offer_retired(q.id)
  THEN 'The automatic recovery offer needs a successful work report.'
  ELSE 'The offered execution was ancillary to the task result.' END)::text AS reason
 FROM question q JOIN execution x ON x.id=q.execution_id
 WHERE q.task_id=$1 AND q.kind='acceptance' AND q.state='open'
- AND (q.asked_by='fleet:recovery' OR NOT (x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
+ AND (task_recovery_offer_retired(q.id) OR NOT (x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
   SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id)))));
 
 -- name: TaskHasPendingWork :one
@@ -250,6 +250,9 @@ SELECT * FROM question WHERE id=$1;
 -- name: TaskQuestionForAnswer :one
 -- Serialize acceptance authority checks with an in-place change of addressee.
 SELECT * FROM question WHERE id=$1 FOR UPDATE;
+
+-- name: TaskRecoveryOfferRetired :one
+SELECT task_recovery_offer_retired(sqlc.arg(offer_id)::text)::boolean AS retired;
 
 -- name: TaskAccept :exec
 UPDATE task SET accepted_by= @accepted_by,accepted_at=now(),accepted_artifact_ids= @artifact_ids::text[] WHERE id= @id;

@@ -971,7 +971,7 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 				return false, err
 			}
 		}
-		selected, err := eligibleOfferedTaskResult(q, id, data, pending, deref(question.AskedBy))
+		selected, err := eligibleOfferedTaskResult(q, id, question.ID, data, pending, deref(question.AskedBy))
 		var conflict *HTTPError
 		if err != nil && (!errors.As(err, &conflict) || conflict.Code != 409) {
 			return false, err
@@ -1487,7 +1487,7 @@ func answerableOffer(q *Request, row db.Question, data questionData, by string) 
 	if err != nil {
 		return none, err
 	}
-	selected, err := eligibleOfferedTaskResult(q, t.ID, data, pending, deref(row.AskedBy))
+	selected, err := eligibleOfferedTaskResult(q, t.ID, row.ID, data, pending, deref(row.AskedBy))
 	if err == nil && (selected.id != deref(row.ExecutionID) || !selected.matches(data.ArtifactIds)) {
 		err = fail(409, "The offer no longer matches the eligible result")
 	}
@@ -1570,6 +1570,9 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 	}
 	if row.Kind == db.QuestionKindAcceptance {
 		_, err = answerableOffer(q, row, data, p.Email)
+	}
+	if errors.Is(err, errRetiredRecoveryOffer) {
+		return "unavailable", nil
 	}
 	if errors.As(err, &denied) && denied.Code < 500 {
 		return "rework-only", nil
@@ -1719,8 +1722,10 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	if cur.State != db.QuestionStateOpen {
 		return nil, fail(409, "Question withdrawn")
 	}
-	if cur.Kind == db.QuestionKindAcceptance && deref(cur.AskedBy) == retiredRecoveryOfferActor {
-		return nil, errRetiredRecoveryOffer
+	if cur.Kind == db.QuestionKindAcceptance {
+		if err := checkRetiredRecoveryOffer(q, cur.ID, deref(cur.AskedBy)); err != nil {
+			return nil, err
+		}
 	}
 	if autoStall {
 		if err := kitLock(q, DISPATCH); err != nil {
