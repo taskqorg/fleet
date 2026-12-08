@@ -6,32 +6,6 @@ import "encoding/json"
 
 var _ json.RawMessage
 
-type CiJobHostPressureReply struct {
-	FailureReason *string                    `json:"failureReason,omitempty"`
-	HostPressure  ExecutionHostPressureReply `json:"hostPressure"`
-	JobId         int64                      `json:"jobId"`
-	Status        string                     `json:"status"`
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *CiJobHostPressureReply) Validate() error {
-	if err := Check(&v.HostPressure, "hostPressure"); err != nil {
-		return err
-	}
-	return nil
-}
-
-type CiJobHostPressureRequest struct {
-	JobId     int64  `json:"jobId"`
-	ProjectId string `json:"projectId"`
-	RepoId    string `json:"repoId"`
-}
-
-// Validate: the schema's required fields and enums (see Check).
-func (v *CiJobHostPressureRequest) Validate() error {
-	return nil
-}
-
 // DeliveryTraceWindow: A half-open delivery pass start window, in positive Unix milliseconds.
 type DeliveryTraceWindow struct {
 	BeforeMs int64 `json:"beforeMs"`
@@ -78,10 +52,9 @@ func (v *DiskGrowthSample) Validate() error {
 }
 
 type ExecutionHostPressureReply struct {
-	FailureClassification *string              `json:"failureClassification,omitempty"`
-	HostId                *string              `json:"hostId,omitempty"`
-	Pressure              []HostPressureWindow `json:"pressure"`
-	Unavailable           *string              `json:"unavailable,omitempty"`
+	HostId      *string              `json:"hostId,omitempty"`
+	Pressure    []HostPressureWindow `json:"pressure"`
+	Unavailable *string              `json:"unavailable,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -787,7 +760,6 @@ func (v *TelemetryWriterLoss) Validate() error {
 
 func init() {
 	for n, o := range map[string]Operation{
-		"ci_job_host_pressure":    {Read: false, Long: true, Errors: []int{400, 404, 503}, Auth: "person", Agent: "tool", Description: "Read pressure observed during a provider-verified CI job, using the configured repository and runner host mapping. Requires projectId, repoId and jobId.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"jobId\":{\"type\":\"integer\"},\"projectId\":{\"type\":\"string\"},\"repoId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"repoId\",\"jobId\"],\"type\":\"object\"}")},
 		"execution_host_pressure": {Read: false, Long: true, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read pressure observed on the recorded host during a visible execution. Only overlapping signal types and times are returned. An unavailable observation includes a reason.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"executionId\":{\"type\":\"string\"}},\"required\":[\"executionId\"],\"type\":\"object\"}")},
 		"host_health":             {Read: false, Long: true, Errors: []int{400, 503}, Auth: "owner", Agent: "tool", Description: "Read retained host health and observed pressure windows for hostId between fromMs and toMs (Unix milliseconds, inclusive).", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"fromMs\":{\"type\":\"integer\"},\"hostId\":{\"type\":\"string\"},\"toMs\":{\"type\":\"integer\"}},\"required\":[\"hostId\",\"fromMs\",\"toMs\"],\"type\":\"object\"}")},
 		"host_metrics_series":     {Read: false, Long: true, Errors: []int{400, 503}, Auth: "owner", Agent: "tool", Description: "Host load, memory, swap occupancy, and Linux paging, PSI and onset trace links in chronological order. Requires hostId. Window is 1h (default), 6h or 24h.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"hostId\":{\"type\":\"string\"},\"window\":{\"enum\":[\"1h\",\"6h\",\"24h\"],\"type\":\"string\"}},\"required\":[\"hostId\"],\"type\":\"object\"}")},

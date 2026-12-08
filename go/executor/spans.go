@@ -616,7 +616,6 @@ func executionSpan(execution string, l *live) {
 	s.End(nil)
 }
 
-// recordHostCPU keeps the JSON intact across the span attribute size boundary.
 func recordHostRSS(hb *obs.Span, consumers []contract.HostRSSConsumer) {
 	if len(consumers) == 0 {
 		hb.Set("missing.top_rss", "no readable process samples")
@@ -629,6 +628,7 @@ func recordHostRSS(hb *obs.Span, consumers []contract.HostRSSConsumer) {
 	}
 }
 
+// recordHostCPU keeps the JSON intact across the span attribute size boundary.
 func recordHostCPU(hb *obs.Span, top []contract.HostCPUConsumer, workers []int64) {
 	if len(top) == 0 {
 		return

@@ -19,7 +19,7 @@ import (
 )
 
 // Requirement: retained heartbeat evidence connects the history read, existing Problem findings
-// and work failure classification. Risk: gaps and unavailable samples create a false positive.
+// and execution overlap. Risk: gaps and unavailable samples create a false positive.
 func TestHostHealthPressureEvidence(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	start := now.Add(-5 * time.Minute)
@@ -95,14 +95,14 @@ func TestHostHealthPressureEvidence(t *testing.T) {
 	output, _ := json.Marshal(got)
 	t.Logf("synthetic host_health reply %s", output)
 
-	findings, err := readHostHealthFindings(context.Background(), now)
-	if err != nil || len(findings) != 1 || findings[0].Cause != fmt.Sprintf("problem:host:%s:health-memory", host) {
+	findings, recovered, err := readHostHealthFindings(context.Background(), now)
+	if err != nil || len(findings) != 1 || recovered[findings[0].Cause] || findings[0].Cause != fmt.Sprintf("problem:host:%s:health-memory", host) {
 		t.Fatalf("host findings = %+v, %v", findings, err)
 	}
-	work := workHostPressure(context.Background(), host, &from, &to, true, true)
-	if deref(work.FailureClassification) != "host_pressure_overlap" || !slices.Equal(work.Pressure, got.Pressure) ||
+	work := workHostPressure(context.Background(), host, &from, &to, true)
+	if !slices.Equal(work.Pressure, got.Pressure) ||
 		work.Unavailable != nil {
-		t.Fatalf("execution classification = %+v", work)
+		t.Fatalf("execution overlap = %+v", work)
 	}
 	for _, missing := range []string{"absent", "zero", "gap"} {
 		t.Run(missing, func(t *testing.T) {
@@ -116,34 +116,21 @@ func TestHostHealthPressureEvidence(t *testing.T) {
 			samples = slices.Clone(samples)
 			switch missing {
 			case "absent":
-				samples[2].Attrs = nil
+				samples[4].Attrs = nil
 			case "zero":
-				samples[2].Attrs = map[string]string{"fleet.psi.memory_some_avg10": "0"}
+				samples[4].Attrs = map[string]string{"fleet.psi.memory_some_avg10": "0"}
 			case "gap":
 				samples = slices.Delete(samples, 2, 3)
 			}
 			samplesMu.Unlock()
-			if got := workHostPressure(context.Background(), host, &from, &to, true, true); len(got.Pressure) != 0 ||
-				got.FailureClassification != nil {
-				t.Fatalf("incomplete streak classified = %+v", got)
+			findings, recovered, err := readHostHealthFindings(context.Background(), now)
+			cause := hostHealthCause(host, contract.HostPressureSignalMemory)
+			if err != nil || len(findings) != 0 || recovered[cause] != (missing == "zero") {
+				t.Fatalf("findings = %+v, recovery = %v, err = %v", findings, recovered, err)
+			}
+			if got := workHostPressure(context.Background(), host, &from, &to, true); len(got.Pressure) != 0 {
+				t.Fatalf("incomplete streak overlapped = %+v", got)
 			}
 		})
-	}
-}
-
-func TestHostPressureRunnerIdentity(t *testing.T) {
-	var job ciPressureJob
-	if err := json.Unmarshal([]byte(`{"runner_id":42,"runner_group_name":"GitHub Actions","runner_manager":{"system_id":"s_fixture"}}`), &job); err != nil {
-		t.Fatal(err)
-	}
-	if got := job.runner("gitlab"); got != "manager:s_fixture" {
-		t.Fatalf("GitLab mapping used %q", got)
-	}
-	if got := job.runner("github"); got != "" {
-		t.Fatalf("GitHub hosted runner mapped as %q", got)
-	}
-	job.RunnerGroup = "Self-hosted"
-	if got := job.runner("github"); got != "runner:42" {
-		t.Fatalf("self-hosted runner mapped as %q", got)
 	}
 }

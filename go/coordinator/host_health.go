@@ -86,7 +86,6 @@ type hostHealthSample struct {
 func init() {
 	op("host_health", hostHealth)
 	op("execution_host_pressure", executionHostPressure)
-	op("ci_job_host_pressure", ciJobHostPressure)
 }
 
 func (s hostHealthSample) atMs() int64 {
@@ -206,15 +205,43 @@ func hostHealthOverlap(rows []hostHealthSample, policy hostHealthPolicy, from, t
 	return slices.Compact(overlap)
 }
 
-func hostHealthProblemCause(cause string) bool {
-	host, ok := strings.CutPrefix(cause, hostHealthCausePrefix)
-	return ok && strings.Contains(host, hostHealthCauseSuffix)
+func hostHealthCause(host string, signal contract.HostPressureSignal) string {
+	return hostHealthCausePrefix + host + hostHealthCauseSuffix + string(signal)
 }
 
-func readHostHealthFindings(ctx context.Context, now time.Time) ([]contract.Finding, error) {
+func hostHealthProblemHost(cause string) string {
+	key, ok := strings.CutPrefix(cause, hostHealthCausePrefix)
+	if !ok {
+		return ""
+	}
+	host, signal, ok := strings.Cut(key, hostHealthCauseSuffix)
+	if ok && hostID.MatchString(host) && contract.HostPressureSignal(signal).Valid() {
+		return host
+	}
+	return ""
+}
+
+func hostHealthRecovery(recovered map[string]bool, host string, sample hostHealthSample, policy hostHealthPolicy) {
+	if psi := sample.MemorySomeAvg10; psi != nil && *psi >= 0 && *psi < policy.MemoryPSI {
+		recovered[hostHealthCause(host, contract.HostPressureSignalMemory)] = true
+	} else if level := deref(sample.MemoryPressureLevel); level == "normal" || level == "warning" && policy.MacMemoryLevel == "critical" {
+		recovered[hostHealthCause(host, contract.HostPressureSignalMemory)] = true
+	}
+	if used, total := sample.SwapUsed, sample.SwapTotal; used != nil && total != nil && *used >= 0 && *used <= *total &&
+		(*total == 0 || *used / *total < policy.SwapShare) {
+		recovered[hostHealthCause(host, contract.HostPressureSignalSwap)] = true
+	}
+	if len(sample.TopRss) > 0 && !slices.ContainsFunc(sample.TopRss, func(c contract.HostRSSConsumer) bool {
+		return c.ResidentBytes >= policy.ResidentBytes
+	}) {
+		recovered[hostHealthCause(host, contract.HostPressureSignalConsumer)] = true
+	}
+}
+
+func readHostHealthFindings(ctx context.Context, now time.Time) ([]contract.Finding, map[string]bool, error) {
 	policies, err := configuredHostHealth()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	lookback := defaultHostHealth.duration() + hostHealthGap*2
 	for _, policy := range policies {
@@ -222,9 +249,10 @@ func readHostHealthFindings(ctx context.Context, now time.Time) ([]contract.Find
 	}
 	rows, err := readHostHealth(ctx, "", now.Add(-lookback).UnixMilli(), now.UnixMilli())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var findings []contract.Finding
+	recovered := map[string]bool{}
 	for len(rows) > 0 {
 		host := rows[0].HostID
 		n := 1
@@ -234,6 +262,7 @@ func readHostHealthFindings(ctx context.Context, now time.Time) ([]contract.Find
 		policy := hostHealthPolicyFor(policies, host)
 		latest := rows[n-1].atMs()
 		if latest > 0 && now.UnixMilli()-latest <= hostHealthGap.Milliseconds() {
+			hostHealthRecovery(recovered, host, rows[n-1], policy)
 			active := map[contract.HostPressureSignal]pressureEvidence{}
 			for _, evidence := range hostHealthWindows(rows[:n], policy) {
 				prior, exists := active[evidence.Signal]
@@ -256,13 +285,13 @@ func readHostHealthFindings(ctx context.Context, now time.Time) ([]contract.Find
 					message = fmt.Sprintf("Host %s repeatedly reported %s above the resident memory threshold. Latest RSS %s GB.", host, evidence.consumer, gb(evidence.value))
 				}
 				findings = append(findings, contract.Finding{Rule: hostHealthRule, HostId: &host, Subject: host,
-					Cause: hostHealthCausePrefix + host + hostHealthCauseSuffix + string(signal), Value: evidence.value,
+					Cause: hostHealthCause(host, signal), Value: evidence.value,
 					Text: &message, Exemplars: []string{evidence.trace}})
 			}
 		}
 		rows = rows[n:]
 	}
-	return findings, nil
+	return findings, recovered, nil
 }
 
 func executionHostPressure(q *Request, r *contract.ExecutionHostPressureRequest) (contract.ExecutionHostPressureReply, error) {
@@ -282,10 +311,10 @@ func executionHostPressure(q *Request, r *contract.ExecutionHostPressureRequest)
 		return out, err
 	}
 	return workHostPressure(q.ctx(), deref(execution.HostID), execution.StartedAt, execution.EndedAt,
-		executionEnds(string(execution.State)), string(execution.State) == "failed"), nil
+		executionEnds(string(execution.State))), nil
 }
 
-func workHostPressure(ctx context.Context, host string, started, ended *time.Time, terminal, failed bool) contract.ExecutionHostPressureReply {
+func workHostPressure(ctx context.Context, host string, started, ended *time.Time, terminal bool) contract.ExecutionHostPressureReply {
 	out := contract.ExecutionHostPressureReply{HostId: optStr(host), Pressure: []contract.HostPressureWindow{}}
 	if host == "" || started == nil {
 		out.Unavailable = ptr("Work host or start time is unknown")
@@ -311,8 +340,6 @@ func workHostPressure(ctx context.Context, host string, started, ended *time.Tim
 	out.Pressure = hostHealthOverlap(rows, policy, from, to)
 	if len(out.Pressure) == 0 {
 		out.Unavailable = ptr("No pressure overlap established from retained host samples")
-	} else if failed {
-		out.FailureClassification = ptr("host_pressure_overlap")
 	}
 	return out
 }

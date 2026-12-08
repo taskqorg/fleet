@@ -1120,16 +1120,6 @@ const providersJSON = `
     "inputSchema": {"type": "object", "required": ["owner", "repo", "run_id"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "run_id": {"type": "string"}}},
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "run_id": "^[0-9]+$"}
    },
-   "host_pressure_job": {
-    "method": "GET",
-    "path": "/repos/{owner}/{repo}/actions/jobs/{job_id}",
-    "coordinatorRequires": "run_jobs",
-    "serviceActor": "coordinator",
-    "unit": "requests",
-    "idempotent": true,
-    "description": "Read the CI job's runner identity and execution interval.",
-    "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "job_id": "^[0-9]+$"}
-   },
    "run_attempt": {
     "method": "GET",
     "path": "/repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}",
@@ -1739,16 +1729,6 @@ const providersJSON = `
     "description": "Jobs of a pipeline: stage, status, failure reason.",
     "inputSchema": {"type": "object", "required": ["project_id", "pipeline_id"], "properties": {"project_id": {"type": "string"}, "pipeline_id": {"type": "string"}}},
     "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "pipeline_id": "^[0-9]{1,12}$"}
-   },
-   "host_pressure_job": {
-    "method": "GET",
-    "path": "/api/v4/projects/{project_id}/jobs/{job_id}",
-    "coordinatorRequires": "pipeline_jobs",
-    "serviceActor": "coordinator",
-    "unit": "requests",
-    "idempotent": true,
-    "description": "Read the CI job's runner identity and execution interval.",
-    "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "job_id": "^[0-9]{1,12}$"}
    },
    "job_log": {
     "method": "GET",

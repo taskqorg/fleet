@@ -128,9 +128,10 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 			rulesMu.Unlock()
 		}
 	}
+	var healthRecovered map[string]bool
 	if spanStore != nil {
 		var health []contract.Finding
-		health, healthErr = readHostHealthFindings(ctx, time.Now())
+		health, healthRecovered, healthErr = readHostHealthFindings(ctx, time.Now())
 		fs = append(fs, health...)
 	}
 	var diskReadings map[string]contract.HostDiskCapacity
@@ -187,7 +188,10 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	}
 	if err := a.store.Write(ctx, nil, []string{"problems:rules"}, func(q *Request) error {
 		return problemsSyncExcept(q, "rules", ps, func(cause string) (*Problem, bool) {
-			if holdRequest(cause) || (healthErr != nil || spanStore == nil) && hostHealthProblemCause(cause) {
+			if holdRequest(cause) {
+				return nil, true
+			}
+			if host := hostHealthProblemHost(cause); host != "" && active[host] && !healthRecovered[cause] {
 				return nil, true
 			}
 			if host, ok := strings.CutPrefix(cause, outboxStallPrefix); ok {

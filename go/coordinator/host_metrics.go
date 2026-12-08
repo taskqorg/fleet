@@ -283,7 +283,7 @@ func readHostHealth(ctx context.Context, host string, from, to int64) ([]hostHea
 		arrayMap(i -> attrs[concat('fleet.top_rss.', toString(i))], range(5)) AS Consumers
 	FROM span WHERE `+executorHeartbeat+`
 		AND ({host:String} = '' OR host_id = {host:String})
-		AND start >= fromUnixTimestamp64Milli({from:Int64}) AND start <= fromUnixTimestamp64Milli({to:Int64})
+		AND start >= fromUnixTimestamp64Milli({from:Int64}) AND start < fromUnixTimestamp64Milli({to:Int64}) + INTERVAL 1 MILLISECOND
 	ORDER BY host_id, start, trace_id, span_id LIMIT 1 BY host_id, start`, map[string]string{
 		"host": host, "from": strconv.FormatInt(from, 10), "to": strconv.FormatInt(to, 10),
 	}, &rows)
