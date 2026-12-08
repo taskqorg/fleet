@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +21,7 @@ type deliveryEvidence struct {
 	ReadAt           time.Time                  `json:"readAt,omitzero"`
 	OpenListReadAt   time.Time                  `json:"openListReadAt,omitzero"`
 	OpenListComplete bool                       `json:"openListComplete,omitempty"`
+	QueuedGroups     []int64                    `json:"queuedGroups,omitempty"`
 	Runs             []ghRun                    `json:"runs,omitempty"`
 }
 
@@ -37,6 +39,14 @@ func githubDeliveryFacts(g ghRepo, readAt time.Time) deliveryEvidence {
 	}
 	for _, p := range g.open {
 		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA}
+	}
+	for _, r := range g.runs {
+		if m := queueBranch.FindStringSubmatch(r.Branch); r.Event == "merge_group" && r.Status != "in_progress" && m != nil {
+			n, err := strconv.ParseInt(m[1], 10, 64)
+			if err == nil && !slices.Contains(e.QueuedGroups, n) {
+				e.QueuedGroups = append(e.QueuedGroups, n)
+			}
+		}
 	}
 	for _, list := range [][]ghRun{g.runs, g.finished} {
 		for _, r := range list {

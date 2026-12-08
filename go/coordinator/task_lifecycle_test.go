@@ -2453,7 +2453,7 @@ func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
 		reopened        bool
 		gitLabList      string
 		wantPending     bool
-		wantActiveCI    bool
+		wantStage       contract.DeliveryStage
 	}{
 		{name: "snapshot open", snapshot: contract.DeliveryStagePrOpen, wantPending: true},
 		{name: "snapshot draft", snapshot: contract.DeliveryStagePrOpen, draft: true, wantPending: true},
@@ -2461,7 +2461,10 @@ func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
 		{name: "combined draft", snapshot: contract.DeliveryStagePrOpen, proof: contract.DeliveryStagePrOpen, draft: true, wantPending: true},
 		{name: "active CI", snapshot: contract.DeliveryStagePrCi, wantPending: true},
 		{name: "later successful CI observation beats earlier publisher status", snapshot: contract.DeliveryStagePrCi,
-			proof: contract.DeliveryStagePrCi, published: "OPEN", wantPending: true, wantActiveCI: true},
+			proof: contract.DeliveryStagePrCi, published: "OPEN", wantPending: true, wantStage: contract.DeliveryStagePrCi},
+		{name: "later queued run beats earlier publisher status", snapshot: contract.DeliveryStageMqWait,
+			published: "OPEN", wantPending: true, wantStage: contract.DeliveryStageMqWait},
+		{name: "managed closure supersedes snapshot-only CI after the open list", snapshot: contract.DeliveryStagePrCi, published: "CLOSED"},
 		{name: "open snapshot with failed checks", snapshot: contract.DeliveryStagePrFailed, wantPending: true},
 		{name: "open snapshot with failed merge queue", snapshot: contract.DeliveryStageMqFailed, wantPending: true},
 		{name: "retained open request with failed checks", proof: contract.DeliveryStagePrFailed, wantPending: true},
@@ -2510,6 +2513,12 @@ func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
 				observed := &deliveryRepo{
 					projects: []string{observationProject},
 					ci:       deliveryEvidence{ReadAt: now.Add(3 * time.Second), OpenListReadAt: openReadAt},
+				}
+				if tc.wantStage == contract.DeliveryStageMqWait {
+					observed.ci = githubDeliveryFacts(ghRepo{runs: []ghRun{{
+						Event: "merge_group", Status: "queued", Branch: "gh-readonly-queue/main/pr-42-invented",
+					}}}, observed.ci.ReadAt)
+					observed.ci.OpenListReadAt = openReadAt
 				}
 				if tc.snapshot != "" {
 					observed.items = []contract.DeliveryItem{
@@ -2592,7 +2601,7 @@ func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
 					}
 					key := publishingRecordKey(observationProject, rec)
 					observedAt := time.Now()
-					if tc.wantActiveCI {
+					if tc.wantStage != "" {
 						rec.Branch, rec.HeadSha, rec.ChecksState = ptr("fleet/"+sid), ptr(strings.Repeat("a", 40)), ptr("completed")
 						observedAt = now.Add(time.Second)
 					}
@@ -2605,10 +2614,10 @@ func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
 						pubMu.Unlock()
 					})
 				}
-				if tc.wantActiveCI {
+				if tc.wantStage != "" {
 					stage, err := pendingRecoveryDeliveryStage(q, task)
-					if err != nil || stage != contract.DeliveryStagePrCi {
-						t.Errorf("delivery stage = %q, %v, want active CI", stage, err)
+					if err != nil || stage != tc.wantStage {
+						t.Errorf("delivery stage = %q, %v, want %q", stage, err, tc.wantStage)
 					}
 				}
 				for _, lock := range []bool{false, true} {

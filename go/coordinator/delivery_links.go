@@ -192,7 +192,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 				}
 				observedAt := r.ci.ReadAt
 				// GitLab queue CI also depends on auto-merge from the open-list sample.
-				queueFromOpenList := stage == contract.DeliveryStageMqWait ||
+				queueFromOpenList := (stage == contract.DeliveryStageMqWait && (recovery == nil || !slices.Contains(r.ci.QueuedGroups, it.Number))) ||
 					(stage == contract.DeliveryStageMqCi && deref(it.Provider) == string(contract.PublishingProviderGitlab))
 				if (queueFromOpenList || recovery != nil && stage == contract.DeliveryStagePrOpen) && !r.ci.OpenListReadAt.IsZero() {
 					observedAt = r.ci.OpenListReadAt
@@ -261,7 +261,11 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 					stage = stageAfterDeliveryPollFailure(stage, recovery)
 				}
 			}
-			if existing.branch != "" && !cached.observedAt.After(existing.observedAt) {
+			keepProviderStage := !cached.observedAt.After(existing.observedAt)
+			if recordClosed && openRecoveryDeliveryStage(existing.stage) {
+				keepProviderStage = cached.observedAt.Before(existing.openObservedAt)
+			}
+			if existing.branch != "" && keepProviderStage {
 				stage, b, head = existing.stage, existing.branch, existing.head
 				openObservedAt = existing.openObservedAt
 			} else if cached.observedAt.IsZero() && (deliveryInFlight(stage) || recovery != nil && stage == contract.DeliveryStagePrOpen) {
