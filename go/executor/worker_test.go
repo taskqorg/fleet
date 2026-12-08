@@ -119,9 +119,22 @@ read -r line
 
 func testCompletedTurnShutdown(t *testing.T, afterEOF, wantReceipt string) {
 	t.Helper()
-	e, root := scriptExecutor(t)
-	defer e.db.Close()
 	const execution, cid, sid = "completed-turn", "start-command", "session"
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	journalPath := filepath.Join(root, "journal.sqlite")
+	db, err := openJournal(journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &executor{db: db, ex: db, root: root, host: "fake", live: map[string]*live{}, sessions: filepath.Join(root, "sessions"), harnessCache: map[string]M{}}
+	t.Cleanup(func() { _ = e.db.Close() })
+	scanFailure := filepath.Join(workerDirFor(root, execution), "fail-process-scan")
+	if err := os.Mkdir(filepath.Join(root, "spool"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	var ended *obs.Span
 	obs.SetSink(func(s *obs.Span) {
 		if s.Name == "execution" && s.ExecutionID != nil && *s.ExecutionID == execution {
@@ -190,6 +203,7 @@ read -r line
 	var receivedMu sync.Mutex
 	var received []string
 	var harnessSeq, firstProtocolSeq int64
+	var finishReceipts []contract.Receipt
 	url, _ := serve(t, func(route string, body M) int {
 		receivedMu.Lock()
 		defer receivedMu.Unlock()
@@ -212,6 +226,7 @@ read -r line
 			receipt := typed[contract.Receipt](body)
 			if receipt.ProcessClosed != nil {
 				received = append(received, receipt.ProcessClosed.Type)
+				finishReceipts = append(finishReceipts, receipt)
 			}
 			received = append(received, string(receipt.Status))
 		}
@@ -228,6 +243,33 @@ read -r line
 	}
 	if err := flush(e.db, url, "invented-token", e.host); err != nil {
 		t.Fatal(err)
+	}
+	if wantReceipt == "completed" {
+		// Lose exactly one periodic ownership scan while the turn is active.
+		if err := os.WriteFile(scanFailure, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for until := time.Now().Add(8 * time.Second); !exists(scanFailure + ".observed"); {
+			if time.Now().After(until) {
+				t.Fatal("worker did not encounter the injected scan failure")
+			}
+			time.Sleep(tickEvery)
+		}
+		// Replace the poller while the same detached worker holds the launch.
+		if err := e.db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		db, err := openJournal(journalPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e = &executor{db: db, ex: db, root: root, host: e.host, live: map[string]*live{}, sessions: e.sessions}
+		if err := e.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		if e.live[execution] == nil {
+			t.Fatal("replacement poller did not recover the worker")
+		}
 	}
 	if err := os.WriteFile(filepath.Join(dir, "complete"), nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -261,6 +303,9 @@ read -r line
 		if !slices.Contains(received, marker) {
 			t.Fatalf("missing %q in delivered events and receipts %v", marker, received)
 		}
+	}
+	if len(finishReceipts) != 1 || finishReceipts[0].CommandId != cid || string(finishReceipts[0].Status) != wantReceipt {
+		t.Fatalf("expected one bundled %s receipt for %s, got %v", wantReceipt, cid, finishReceipts)
 	}
 	if active := e.activeExecutions(); len(active) != 0 {
 		t.Fatalf("completed execution still owns a host slot: %v", active)

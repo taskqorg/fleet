@@ -30,6 +30,8 @@ The executor drains native turn output and closes owned processes before reporti
 
 A terminal host receipt for an agent run outside a pipeline or experiment locks the execution, its session and the session that created it when present. The bundled process close, execution transition, creator wake and workspace release settle in the same transaction. Dispatch skips busy sessions and can advance other work while the receipt settles.
 
+A missed process snapshot while observing a running turn does not invalidate later cleanup and settlement evidence. If the terminal output or process cleanup remains unconfirmed, the executor retains the uncertainty and its observed cause. A replacement executor uses the same detached worker exit record and journal to deliver the receipt.
+
 Workspace teardown reuses a run's execution ID. Its receipt settles the cleanup command only. Lost-run reconciliation uses a teardown event only when it confirms workspace removal. A rejected teardown receipt provides no evidence that the run ended.
 
 When a process exits between ownership verification and a cleanup signal, a fresh process snapshot can confirm it is a zombie even if the OS still reserves its PID. An unreadable live process remains unconfirmed.

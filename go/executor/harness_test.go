@@ -265,6 +265,29 @@ func TestCodexProtocolDrainsQuotaAfterTurn(t *testing.T) {
 	}
 }
 
+func TestReadStdoutRequiresJournaledFinalLine(t *testing.T) {
+	dir := t.TempDir()
+	input := filepath.Join(dir, "stdout")
+	if err := os.WriteFile(input, []byte("trailing line"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := os.Open(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.Open(input) // A read-only journal forces the final write to fail.
+	if err != nil {
+		stdout.Close()
+		t.Fatal(err)
+	}
+	out := make(chan string, 1)
+	var eof bool
+	readStdout(stdout, raw, nil, false, out, &eof)
+	if _, ok := <-out; eof || ok {
+		t.Fatal("a final line lost before journaling must not confirm the output drain")
+	}
+}
+
 // Risk: ACP prompts without the qualified protocol version (any runtime release of protocol 1 runs), the requested model or mode, or answers client permission requests.
 func TestACPSession(t *testing.T) {
 	profile := j(`{"model":"g","text":"task","agentConfig":{"instructions":"explicit user","settings":{"mode":"accept-edits"}}}`)

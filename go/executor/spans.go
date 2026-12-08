@@ -791,7 +791,7 @@ func executionSpan(execution string, l *live) {
 		case !l.workerExit.Succeeded || l.workerExit.CleanupUnknown:
 			s.Fail("internal")
 		}
-		if ex := l.workerExit; ex.StdoutClosed && ex.CleanupUnknown {
+		if ex := l.workerExit; ex.CleanupUnknown {
 			if stage := ex.CleanupCause.stage(); stage != "" {
 				s.Set("fleet.worker.cleanup.stage", stage)
 				s.Set("fleet.worker.cleanup.reason", string(ex.CleanupCause))
