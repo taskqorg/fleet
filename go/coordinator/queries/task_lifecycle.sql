@@ -381,7 +381,9 @@ SELECT * FROM question WHERE id=$1 AND kind IN ('agent_question','operator_decis
  AND asked_by='execution:'||execution_id AND session_id IS NOT NULL;
 
 -- name: TaskWakeQuestionTask :one
-SELECT task_id FROM question WHERE id=$1;
+SELECT q.task_id FROM question q WHERE q.id=$1
+ AND NOT (q.kind='acceptance' AND q.asked_by IS NOT DISTINCT FROM 'fleet:recovery'
+  AND EXISTS (SELECT 1 FROM task t WHERE t.id=q.task_id AND t.state IN ('paused','completed','failed','cancelled')));
 
 -- name: TaskWakeForAction :one
 SELECT * FROM task_wake WHERE task_id=$1 AND disposition IS NULL

@@ -1792,7 +1792,9 @@ func (q *Queries) TaskWakePendingReply(ctx context.Context, arg TaskWakePendingR
 }
 
 const taskWakeQuestionTask = `-- name: TaskWakeQuestionTask :one
-SELECT task_id FROM question WHERE id=$1
+SELECT q.task_id FROM question q WHERE q.id=$1
+ AND NOT (q.kind='acceptance' AND q.asked_by IS NOT DISTINCT FROM 'fleet:recovery'
+  AND EXISTS (SELECT 1 FROM task t WHERE t.id=q.task_id AND t.state IN ('paused','completed','failed','cancelled')))
 `
 
 func (q *Queries) TaskWakeQuestionTask(ctx context.Context, id string) (*string, error) {

@@ -70,6 +70,9 @@ func questionTransition(q *Request, id string, ev questionEvent) (bool, error) {
 
 func wakeAfterQuestionWithdrawal(q *Request, id string) error {
 	taskID, err := q.db().TaskWakeQuestionTask(q.ctx(), id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
 	if err != nil || taskID == nil {
 		return err
 	}
