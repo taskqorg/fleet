@@ -1152,7 +1152,9 @@ func eligibleOfferedTaskResult(q *Request, taskID string, data questionData, pen
 		}
 		return selected, err
 	}
-	selected, err := eligibleTaskResult(q, taskID, data.EarlierResult, pending, askedBy == "fleet", data.Delivery)
+	// Existing automatic recovery offers need the same work report as ordinary automatic offers.
+	requireReport := askedBy == "fleet" || askedBy == "fleet:recovery"
+	selected, err := eligibleTaskResult(q, taskID, data.EarlierResult, pending, requireReport, data.Delivery)
 	if err == nil && selected.humanOnly && !data.HumanOnly {
 		return taskAcceptanceResult{}, fail(409, "The offer requires an explicit human answer")
 	}

@@ -40,6 +40,8 @@ With automatic delivery acceptance on, known PR results wait for delivery. `flee
 
 An explicit ordinary agent result offer can select a confirmed successful run with no work report. A report of incomplete work blocks it.
 
+An expired recovery lease uses the ordinary automatic settlement rules. A confirmed agent exit with a retained recovery original still needs a successful work report for an automatic offer based on that run. Retain the original for reconciliation. Verified delivery can still supply an eligible result under its own rules.
+
 When a project explicitly sets `integration.autoAccept: true`, an eligible nonvisual result offered through `task_request_acceptance` or an authorized `problem_recover` completes the task and returns an answered acceptance record. Fleet records the requesting actor, selected execution and accepted artifacts in the same transaction. Known PRs and required live checks still need verified delivery. An outstanding human-only or earlier-result offer and a prior rejection of the selected result retain their authority.
 
 The operation offers results to people when project auto-acceptance is disabled or unset, when the task requires visual or human acceptance, or when the task sets `autoAccept: false`. A direct operator request still opens an offer.
