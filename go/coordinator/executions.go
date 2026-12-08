@@ -1542,15 +1542,7 @@ func executionsReconcile(q *Request, r *contract.ExecutionsReconcileRequest) (co
 	if err := acquireTxLock(q, DISPATCH); err != nil {
 		return out, err
 	}
-	sessions, err := q.db().DispExecSessions(q.ctx(), candidateIDs)
-	if err != nil {
-		return out, err
-	}
-	sessLocks := make([]string, 0, len(sessions))
-	for _, sid := range sessions {
-		sessLocks = append(sessLocks, "session:"+sid)
-	}
-	if err := acquireTxLock(q, sessLocks...); err != nil {
+	if err := lockLostSessions(q, candidateIDs); err != nil {
 		return out, err
 	}
 	for _, id := range candidateIDs {
@@ -1597,6 +1589,18 @@ func executionsReconcile(q *Request, r *contract.ExecutionsReconcileRequest) (co
 	return out, nil
 }
 
+func lockLostSessions(q *Request, ids []string) error {
+	sessions, err := q.db().DispExecSessions(q.ctx(), ids)
+	if err != nil {
+		return err
+	}
+	locks := make([]string, 0, len(sessions))
+	for _, sid := range sessions {
+		locks = append(locks, "session:"+sid)
+	}
+	return acquireTxLock(q, locks...)
+}
+
 func reconcileLostExecutions(ctx context.Context, a *App) error {
 	return runPassItems(ctx, a, "lost", &a.lostCursor, 0, []string{GLOBAL, DISPATCH},
 		func(q *Request, page *passCursor) ([]db.DispLostCandidatesRow, error) {
@@ -1607,14 +1611,8 @@ func reconcileLostExecutions(ctx context.Context, a *App) error {
 		},
 		func(c db.DispLostCandidatesRow) (int64, string) { return c.Seq, c.ID },
 		func(q *Request, candidate db.DispLostCandidatesRow) error {
-			sessions, err := q.db().DispExecSessions(q.ctx(), []string{candidate.ID})
-			if err != nil {
+			if err := lockLostSessions(q, []string{candidate.ID}); err != nil {
 				return err
-			}
-			for _, sid := range sessions {
-				if err := kitLock(q, "session:"+sid); err != nil {
-					return err
-				}
 			}
 			// Re-check under row lock so a concurrent receipt wins.
 			c, still, err := lockLostCandidate(q, candidate.ID)
