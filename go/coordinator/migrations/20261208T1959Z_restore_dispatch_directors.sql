@@ -27,7 +27,7 @@ WITH takes AS (
 UPDATE task t SET directed_by=h.original_director, taken_from=NULL
 FROM history h WHERE t.id=h.id AND h.directed_by=h.holder;
 
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='session'::regclass AND tgname='session_director_immutable') THEN ALTER TABLE session DISABLE TRIGGER session_director_immutable; END IF; END $$;
+ALTER TABLE session DISABLE TRIGGER session_director_immutable;
 
 WITH original AS (
  SELECT DISTINCT ON (s.id) s.id, e.data->>'takenFrom' AS director
@@ -44,6 +44,6 @@ WITH original AS (
 UPDATE session s SET directed_by=o.director
 FROM original o WHERE s.id=o.id;
 
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='session'::regclass AND tgname='session_director_immutable') THEN ALTER TABLE session ENABLE TRIGGER session_director_immutable; END IF; END $$;
+ALTER TABLE session ENABLE TRIGGER session_director_immutable;
 
 DROP FUNCTION IF EXISTS fleet_session_machine_take(text,text,text);

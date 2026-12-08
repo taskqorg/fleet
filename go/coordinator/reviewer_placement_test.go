@@ -709,10 +709,14 @@ func TestProjectCodexReviewerSessionStart(t *testing.T) {
 	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
 		t.Fatal(err)
 	}
-	var takenFrom, placedHost string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->>'takenFrom',host_id FROM execution WHERE session_id=$1`, scoped.SessionId).
-		Scan(&takenFrom, &placedHost); err != nil || takenFrom != memberEmail || placedHost != alternate {
-		t.Fatalf("project member placement = %q/%q (%v), want %s/%s", takenFrom, placedHost, err, memberEmail, alternate)
+	var runDirector, holder, placedHost string
+	var hasTake bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT directed_by,data#>>'{effectiveAccount,holder}',host_id,data ? 'takenFrom'
+		FROM execution WHERE session_id=$1`, scoped.SessionId).
+		Scan(&runDirector, &holder, &placedHost, &hasTake); err != nil || runDirector != memberEmail ||
+		holder != testOwnerEmail || placedHost != alternate || hasTake {
+		t.Fatalf("project member placement = director %q, holder %q, host %q, legacy take %t: %v",
+			runDirector, holder, placedHost, hasTake, err)
 	}
 
 	other, otherCommand, otherSession := newID(), newID(), newID()
