@@ -416,17 +416,21 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 }
 
 func retainedRecoveryActionStage(q *Request, t db.Task, action string) (contract.DeliveryStage, error) {
-	if action != "retry" && action != "fail" {
-		stages, err := taskDeliveryActivity(q, []string{t.ID})
-		if err != nil || deliveryInFlight(stages[t.ID]) {
-			return stages[t.ID], err
-		}
-		stage, err := retainedTaskDeliveryStage(q, t.ID, t.ProjectID)
-		if deliveryInFlight(stage) {
-			return stage, err
-		}
-		return "", err
+	if action == "retry" || action == "fail" {
+		return pendingRecoveryDeliveryStage(q, t)
 	}
+	stages, err := taskDeliveryActivity(q, []string{t.ID})
+	if err != nil || deliveryInFlight(stages[t.ID]) {
+		return stages[t.ID], err
+	}
+	stage, err := retainedTaskDeliveryStage(q, t.ID, t.ProjectID)
+	if deliveryInFlight(stage) {
+		return stage, err
+	}
+	return "", err
+}
+
+func pendingRecoveryDeliveryStage(q *Request, t db.Task) (contract.DeliveryStage, error) {
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err

@@ -149,7 +149,8 @@ func (q *Queries) ForgeRetirementBegin(ctx context.Context, arg ForgeRetirementB
 const forgeRetirementClosedAt = `-- name: ForgeRetirementClosedAt :one
 SELECT coalesce((
   SELECT closed_at FROM forge_retirement
-  WHERE project_id=$1 AND forge_host=$2 AND repo=$3
+  WHERE project_id=$1 AND forge_host=$2
+    AND (repo=$3::text OR (provider='github' AND lower(repo)=lower($3::text)))
     AND request_number=$4 AND source_ref=$5
     AND expected_head_sha=$6 AND closed_at IS NOT NULL AND deleted_at IS NULL
   ORDER BY closed_at::timestamptz DESC LIMIT 1

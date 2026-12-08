@@ -34,6 +34,17 @@ func (s *recoveryDeliveryScope) includesRepository(key string, repo *deliveryRep
 	return repo != nil && slices.Contains(repo.projects, s.project) && s.repositories[name]
 }
 
+// A failed read cannot establish continued progress or contradict an observed open request.
+func stageAfterDeliveryPollFailure(stage contract.DeliveryStage, recovery *recoveryDeliveryScope) contract.DeliveryStage {
+	if recovery != nil {
+		switch stage {
+		case contract.DeliveryStagePrOpen, contract.DeliveryStagePrCi, contract.DeliveryStageMqWait, contract.DeliveryStageMqCi:
+			return contract.DeliveryStagePrOpen
+		}
+	}
+	return ""
+}
+
 // A pull request links to a Fleet task through its branch. A session with a branch works on <prefix>/<session id>
 // (executor sessionBranch), and its pull request keeps that head branch whether the worker opened it with gh or through
 // project-forge, so the link needs no step from the worker and no stored row: it is read from the session each time.
@@ -160,6 +171,9 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 		for _, it := range r.items {
 			if b := deref(it.Branch); b != "" && (useCurrentObservations || branchSession(b) != "") {
 				stage := it.Stage
+				if useCurrentObservations && r.problem != "" {
+					stage = stageAfterDeliveryPollFailure(stage, recovery)
+				}
 				observedAt := r.ci.ReadAt
 				// GitLab queue CI also depends on auto-merge from the open-list sample.
 				queueFromOpenList := stage == contract.DeliveryStageMqWait ||
@@ -173,8 +187,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 					// The retained row can be written after the open list was read.
 					retainedOpenSince = r.ci.OpenListReadAt
 				}
-				if useCurrentObservations && r.problem != "" {
-					stage = ""
+				if useCurrentObservations && r.problem != "" && stage == "" {
 					observedAt = r.checkedAt
 				}
 				byKey[repoKey+"#"+strconv.FormatInt(it.Number, 10)] = pr{
@@ -222,7 +235,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 					continue
 				}
 				if r.problem != "" && !cached.observedAt.After(r.checkedAt) {
-					stage = ""
+					stage = stageAfterDeliveryPollFailure(stage, recovery)
 				}
 			}
 			if existing.branch != "" && !cached.observedAt.After(existing.observedAt) {

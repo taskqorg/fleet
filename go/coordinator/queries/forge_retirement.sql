@@ -4,7 +4,8 @@ SELECT * FROM forge_retirement WHERE id = $1 FOR UPDATE;
 -- name: ForgeRetirementClosedAt :one
 SELECT coalesce((
   SELECT closed_at FROM forge_retirement
-  WHERE project_id=sqlc.arg(project_id) AND forge_host=sqlc.arg(forge_host) AND repo=sqlc.arg(repo)
+  WHERE project_id=sqlc.arg(project_id) AND forge_host=sqlc.arg(forge_host)
+    AND (repo=sqlc.arg(repo)::text OR (provider='github' AND lower(repo)=lower(sqlc.arg(repo)::text)))
     AND request_number=sqlc.arg(request_number) AND source_ref=sqlc.arg(source_ref)
     AND expected_head_sha=sqlc.arg(head_sha) AND closed_at IS NOT NULL AND deleted_at IS NULL
   ORDER BY closed_at::timestamptz DESC LIMIT 1
