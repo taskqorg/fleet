@@ -423,10 +423,10 @@ func (e *executor) receipt(c contract.Command, status string, native string) err
 }
 
 func (e *executor) receiptWithSpawn(c contract.Command, status string, native string, spawn *contract.NativeSpawnEvidence) error {
-	return e.queueReceipt(c, status, native, spawn, nil)
+	return e.queueReceipt(c, status, native, spawn, nil, "")
 }
 
-func (e *executor) queueReceipt(c contract.Command, status, native string, spawn *contract.NativeSpawnEvidence, closed *contract.HostEvent) error {
+func (e *executor) queueReceipt(c contract.Command, status, native string, spawn *contract.NativeSpawnEvidence, closed *contract.HostEvent, reason string) error {
 	declared := e.declared
 	e.declared = nil
 	cid, err := idOf(c, "id")
@@ -441,6 +441,9 @@ func (e *executor) queueReceipt(c contract.Command, status, native string, spawn
 		declared = []string{}
 	}
 	r := contract.Receipt{HostId: e.host, CommandId: cid, ExecutionId: ex, Status: contract.ReceiptStatus(status), Artifacts: declared, NativeSpawn: spawn, ProcessClosed: closed}
+	if reason != "" {
+		r.Error = &reason
+	}
 	if native != "" {
 		r.NativeSessionId = &native
 	}
@@ -470,9 +473,9 @@ func newHostEvent(command string, seq uint64, kind string, data any) contract.Ho
 		Timestamp: nowMs(), Data: json.RawMessage(enc(data))}
 }
 
-func (e *executor) finishClosed(c contract.Command, status, native string, seq uint64, data contract.ProcessClosed) error {
+func (e *executor) finishClosed(c contract.Command, status, native string, seq uint64, data contract.ProcessClosed, reason string) error {
 	closed := newHostEvent(c.Id(), seq, string(contract.FleetEventTypeProcessClosed), data)
-	return e.finishReceipt(c, status, native, nil, &closed)
+	return e.finishReceipt(c, status, native, nil, &closed, reason)
 }
 
 func (e *executor) finish(c contract.Command, status, native string) error {
@@ -480,10 +483,10 @@ func (e *executor) finish(c contract.Command, status, native string) error {
 }
 
 func (e *executor) finishWithSpawn(c contract.Command, status, native string, spawn *contract.NativeSpawnEvidence) error {
-	return e.finishReceipt(c, status, native, spawn, nil)
+	return e.finishReceipt(c, status, native, spawn, nil, "")
 }
 
-func (e *executor) finishReceipt(c contract.Command, status, native string, spawn *contract.NativeSpawnEvidence, closed *contract.HostEvent) error {
+func (e *executor) finishReceipt(c contract.Command, status, native string, spawn *contract.NativeSpawnEvidence, closed *contract.HostEvent, reason string) error {
 	id, _ := idOf(c, "id")
 	execution, _ := idOf(c, "executionId")
 	if l := e.live[execution]; l != nil && l.mcp != nil && l.commandID() == id {
@@ -492,7 +495,7 @@ func (e *executor) finishReceipt(c contract.Command, status, native string, spaw
 		}
 	}
 	return e.inTx(func() error {
-		if err := e.queueReceipt(c, status, native, spawn, closed); err != nil {
+		if err := e.queueReceipt(c, status, native, spawn, closed, reason); err != nil {
 			return err
 		}
 		cid, err := idOf(c, "id")

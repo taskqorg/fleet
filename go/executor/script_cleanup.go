@@ -129,7 +129,7 @@ func (e *executor) finishPersonalScriptRun(execution string, l *live, ex *worker
 			return err
 		}
 		e.declared = result.Names
-		return e.finishClosed(c, status, l.native, ex.Seq, closed)
+		return e.finishClosed(c, status, l.native, ex.Seq, closed, ex.failureReason())
 	})
 }
 

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net"
@@ -56,6 +57,7 @@ type workerSpec struct {
 	Trial        *[2]string      `json:"trial,omitempty"`
 	InitialSeq   uint64          `json:"initialSeq"`
 	ObserveSpawn bool            `json:"observeSpawn,omitempty"`
+	Scoped       bool            `json:"scoped,omitempty"`
 
 	BrowserTools *browserToolTelemetry `json:"browserTools,omitempty"`
 }
@@ -99,6 +101,7 @@ type workerControlResp struct {
 
 type workerExit struct {
 	Status              string                             `json:"status"`
+	OOMKilled           bool                               `json:"oomKilled,omitempty"`
 	ExitCode            *int64                             `json:"exitCode,omitempty"`
 	StdoutClosed        bool                               `json:"stdoutClosed"`
 	CleanupUnknown      bool                               `json:"cleanupUnknown"`
@@ -118,6 +121,13 @@ type workerExit struct {
 	PeakRSS             uint64                             `json:"peakRss"`
 	Resources           *contract.ExecutionResourceSummary `json:"resources,omitempty"`
 	StderrTail          *string                            `json:"stderrTail,omitempty"`
+}
+
+func (ex *workerExit) failureReason() string {
+	if ex.OOMKilled {
+		return "out of memory"
+	}
+	return ""
 }
 
 // The exit record carries only a fixed reason code. stage also validates codes read from disk.
@@ -402,6 +412,12 @@ func runWorker(args []string) error {
 		sendReply(workerStartReply{Ok: false, FailReason: err.Error()})
 		return err
 	}
+	if spec.Scoped {
+		if err := verifyWorkerScope(workerDir); err != nil {
+			sendReply(workerStartReply{Ok: false, FailReason: err.Error()})
+			return err
+		}
+	}
 	if err := useManagedTools(); err != nil {
 		sendReply(workerStartReply{Ok: false, FailReason: err.Error()})
 		return err
@@ -409,16 +425,24 @@ func runWorker(args []string) error {
 	if pin := acquireReleasePin(spec.DataDir); pin != nil {
 		defer pin.Close()
 	}
-	wlock, err := os.OpenFile(filepath.Join(workerDir, "worker.lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
+	var wlock *os.File
+	if spec.Scoped {
+		// systemd-run moves itself to the scope before exec, retaining the
+		// launch lock and the existing handshake and authority descriptors.
+		fd := 3 + len(args)
+		unix.CloseOnExec(fd)
+		wlock = os.NewFile(uintptr(fd), "worker.lock")
+	} else {
+		wlock, err = lockWorker(workerDir)
+	}
+	if err != nil || wlock == nil {
+		if err == nil {
+			err = errors.New("worker lock descriptor missing")
+		}
 		sendReply(workerStartReply{Ok: false, FailReason: err.Error()})
 		return err
 	}
 	defer wlock.Close()
-	if err := unix.Flock(int(wlock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		sendReply(workerStartReply{Ok: false, FailReason: "worker lock held: " + err.Error()})
-		return err
-	}
 	// A poller that replaced itself in place reaps this worker by pid (reapReattachedWorker).
 	_ = os.WriteFile(filepath.Join(workerDir, "worker.pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
 
@@ -1068,6 +1092,10 @@ func runWorker(args []string) error {
 		Resources:           res,
 		StderrTail:          stderrTail(spec.Dir, spec.Execution, code),
 	}
+	return writeWorkerExit(workerDir, ex)
+}
+
+func writeWorkerExit(workerDir string, ex workerExit) error {
 	tmpExit := filepath.Join(workerDir, "exit.json.tmp")
 	if err := os.WriteFile(tmpExit, []byte(enc(ex)), 0o600); err != nil {
 		return err
@@ -1083,11 +1111,13 @@ func peerUID(c *net.UnixConn) (int, error) {
 // ---- Poller-side worker client & reattachment ----
 
 type liveWorker struct {
-	dir     string
-	sock    string
-	trial   *[2]string
-	lastSeq uint64
-	offset  int64
+	dir          string
+	sock         string
+	trial        *[2]string
+	lastSeq      uint64
+	offset       int64
+	scoped       bool
+	noStartReply bool
 }
 
 func (e *executor) spawnWorker(c contract.Command, spec workerSpec, authority *browserAuthority) (*live, error) {
@@ -1095,6 +1125,7 @@ func (e *executor) spawnWorker(c contract.Command, spec workerSpec, authority *b
 }
 
 func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, authority *browserAuthority, capture *captureUploadAuthority) (*live, error) {
+	spec.Scoped = e.scopeWorkers
 	if has(spec.Servers, "project-browser") {
 		spec.BrowserTools = &browserToolTelemetry{
 			Root: e.root, Host: e.host, Traceparent: str0(c.Traceparent()), ExecutionID: spec.Execution, Run: c.Run(),
@@ -1151,13 +1182,26 @@ func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, a
 		cmd.ExtraFiles = append(cmd.ExtraFiles, pipe)
 	}
 
-	if err := cmd.Start(); err != nil {
+	var lock *os.File
+	if spec.Scoped {
+		lock, err = lockWorker(wdir)
+		if err != nil {
+			pw.Close()
+			return nil, err
+		}
+		defer lock.Close()
+		cmd.ExtraFiles = append(cmd.ExtraFiles, lock)
+		scopeWorkerCommand(cmd, wdir)
+	}
+	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd, SameGroup: true})
+	if err != nil {
 		pw.Close()
 		return nil, err
 	}
+	if lock != nil {
+		lock.Close() // Only the scoped process holds the lock from here.
+	}
 	pw.Close()
-	// Reap our direct child when it exits if this poller remains alive; ignore wait result since worker.lock + exit.json own completion.
-	errtrack.Go("worker.reap", func() { _ = cmd.Wait() })
 
 	var rep workerStartReply
 	line, rerr := bufio.NewReader(pr).ReadString('\n')
@@ -1171,6 +1215,17 @@ func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, a
 		return nil, unconfirmed(rerr)
 	}
 	if line == "" {
+		if spec.Scoped {
+			// A signalled launcher with no reply can be the scope's OOM victim.
+			_ = proc.Wait()
+			if state := cmd.ProcessState; state != nil && !state.Exited() {
+				return &live{
+					command: c, native: spec.Native, seq: spec.InitialSeq, trial: spec.Trial, started: time.Now(),
+					worker: &liveWorker{dir: wdir, scoped: true, noStartReply: true},
+				}, nil
+			}
+			return nil, unconfirmed(errors.New("scoped worker exited without reporting start status. Check the systemd user manager"))
+		}
 		return nil, unconfirmed(errors.New("worker exited without reporting start status"))
 	}
 	if err := json.Unmarshal([]byte(line), &rep); err != nil {
@@ -1197,9 +1252,10 @@ func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, a
 		trial:       spec.Trial,
 		nativeSpawn: rep.NativeSpawn,
 		worker: &liveWorker{
-			dir:   wdir,
-			sock:  readWorkerSockPath(wdir),
-			trial: spec.Trial,
+			dir:    wdir,
+			sock:   readWorkerSockPath(wdir),
+			trial:  spec.Trial,
+			scoped: spec.Scoped,
 		},
 	}
 	if rep.MCPDir != "" {
@@ -1227,7 +1283,7 @@ func workerCall(sock string, req workerControlReq) (workerControlResp, error) {
 		return resp, err
 	}
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(5 * time.Second))
+	c.SetDeadline(time.Now().Add(workerControlTimeout))
 	if err := json.NewEncoder(c).Encode(req); err != nil {
 		return resp, err
 	}
@@ -1275,7 +1331,21 @@ func reapReattachedWorker(workerDir string) {
 	})
 }
 
-// workerLockAlive checks whether worker.lock is currently held by a running run-worker.
+const workerControlTimeout = 5 * time.Second
+
+func lockWorker(workerDir string) (*os.File, error) {
+	f, err := os.OpenFile(filepath.Join(workerDir, "worker.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		f.Close()
+		return nil, fmt.Errorf("worker lock held: %w", err)
+	}
+	return f, nil
+}
+
+// workerLockAlive checks whether worker.lock is held by the launched worker or its scope launcher.
 func workerLockAlive(workerDir string) (alive bool, err error) {
 	lockPath := filepath.Join(workerDir, "worker.lock")
 	f, err := os.Open(lockPath)
@@ -1509,7 +1579,7 @@ func (e *executor) finishWorkerRun(execution string, l *live, ex *workerExit) (b
 		if l.trial != nil {
 			removeTrial(l.trial[0], l.trial[1])
 		}
-		return true, e.finishClosed(l.command, "failed", l.native, ex.Seq, closed)
+		return true, e.finishClosed(l.command, "failed", l.native, ex.Seq, closed, ex.failureReason())
 	}
 	e.workerDiagnostics(dir, execution, l.command, ex.Seq+1)
 	if personalAgentRun(l.command) {
@@ -1521,7 +1591,7 @@ func (e *executor) finishWorkerRun(execution string, l *live, ex *workerExit) (b
 			return false, err
 		}
 	}
-	if err := e.finishClosed(l.command, ex.Status, l.native, ex.Seq, closed); err != nil {
+	if err := e.finishClosed(l.command, ex.Status, l.native, ex.Seq, closed, ex.failureReason()); err != nil {
 		return false, err
 	}
 	return e.finishWorkerStops(execution, l)
@@ -1538,7 +1608,7 @@ func (e *executor) finishWorkerStops(execution string, l *live) (bool, error) {
 	if !l.stopped {
 		return true, nil
 	}
-	rs, err := e.db.Query("SELECT body FROM commands WHERE json_extract(body,'$.executionId')=? AND json_extract(body,'$.kind')='stop'", execution)
+	rs, err := e.db.Query("SELECT body FROM commands WHERE json_extract(body,'$.executionId')=? AND json_extract(body,'$.kind')='stop' AND terminal=0", execution)
 	if err != nil {
 		return false, err
 	}

@@ -155,6 +155,7 @@ Recommendation: A1. It fits "never block other pull requests" and "compatibility
 | [fleet.md, Observation and evaluation](../../fleet.md#observation-and-evaluation) | Compatibility as versioned facts, with no implementation. | Qualification writes those facts, and `harnessrelease.ModelError` becomes one of them. |
 | [data foundation P3-D4](fleet-data-foundation.md) | A host without ffmpeg "reports it". | A missing system tool is a capability shown as missing, with its reason. |
 | [pds-codex-environment](../pds-codex-environment.md) | Hand-installed CLI runtime directories. | Removed; the managed pins replace them. |
+| [Linux and WSL placement](../deployment.md#roles-and-placement) | Detached runs inherit the executor unit's cgroup. | Each run starts in its own scope under the work slice. The executor continues polling and reports an OOM from the affected scope. The host operator owns work limits. |
 
 ## 7. Release pacing
 

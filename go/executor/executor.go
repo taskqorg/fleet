@@ -39,6 +39,7 @@ type executor struct {
 	token         string
 	host          string
 	live          map[string]*live
+	scopeWorkers  bool
 	sessions      string
 	harnessCache  map[string]M
 	storeCfg      *storeFile
@@ -230,6 +231,7 @@ func runExecutor() error {
 	}
 	logStatus(db, host)
 	e := &executor{db: db, ex: db, root: root, url: url, token: token, host: host, live: map[string]*live{}, sessions: sessions, harnessCache: map[string]M{}, storeCfg: storeConfig(), startedAt: logStarted.UnixMicro()}
+	e.scopeWorkers = runtime.GOOS == "linux"
 	if err := requeueUnauthorized(db); err != nil {
 		return err
 	}
@@ -698,6 +700,9 @@ func (e *executor) tickProcesses() error {
 			retainScript := personalScriptJob(l.command) && (l.cleanupUnknown ||
 				(l.workerExit != nil && scriptExitUnconfirmed(l.workerExit)))
 			if !retainScript && (l.workerExit == nil || !l.workerExit.ProcessesUnresolved) {
+				if l.workerExit != nil && l.workerExit.OOMKilled {
+					resetWorkerScope(e.baseCtx(), l.worker.dir)
+				}
 				if err := e.release(execution); err != nil {
 					return err
 				}
