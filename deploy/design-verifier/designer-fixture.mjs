@@ -36,18 +36,22 @@ export function historyCaseOK(scopeKey, scenario) {
   if (!reference || ['start', 'target', 'landmark', 'flow'].some(key => scenario[key] !== reference[key]) ||
       Object.hasOwn(scenario, 'proof')) return false;
 
+  const quiet = scenario.responses.some(({ op, request }) => op === 'history_view' && request?.excludeSection === 'system');
+  const expected = quiet ? reference.responses.map(row => row.op === 'history_view' && !row.request.section ?
+    { ...row, request: { ...row.request, excludeSection: 'system' } } : row) : reference.responses;
   const seen = new Set();
   for (const { op, request, reply, required } of scenario.responses) {
-    const index = reference.responses.findIndex(row => row.op === op && isDeepStrictEqual(row.request, request));
-    if (index < 0 || seen.has(index) || !object(reply) || reference.responses[index].required && required !== true ||
+    const index = expected.findIndex(row => row.op === op && isDeepStrictEqual(row.request, request));
+    if (index < 0 || seen.has(index) || !object(reply) || expected[index].required && required !== true ||
         op === 'history_view' && (!Array.isArray(reply.entries) || !reply.entries.length ||
           reply.entries.some(entry => !object(entry) || typeof entry.title !== 'string' ||
             request.section && entry.section !== request.section ||
+            request.excludeSection === 'system' && entry.section !== 'work' && entry.section !== 'lab' ||
             request.kinds && !request.kinds.includes(entry.kind) ||
             request.outcome && entry.outcome !== request.outcome))) return false;
     seen.add(index);
   }
-  return reference.responses.every((row, index) => !row.required || seen.has(index));
+  return expected.every((row, index) => !row.required || seen.has(index));
 }
 
 function checkLiveAccess({ scopeKey, scenario }, reference) {
