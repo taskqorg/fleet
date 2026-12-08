@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -569,5 +572,81 @@ func TestWorkReceiptCommitsProcessCloseAtomically(t *testing.T) {
 			t.Fatalf("receipt %d %v", code, body)
 		}
 		read("succeeded", 1)
+	}
+}
+
+func TestDispatchWakeBurstDuringTerminalReceipt(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host, run = "windows", "finishing-run"
+	secret := e.registerHost(t, host)
+	lifecycleSQL(t, e, `INSERT INTO session(id) VALUES ('finishing-session');
+		INSERT INTO execution(id,kind,state,host_id,session_id)
+		VALUES ('finishing-run','agent_run','running','windows','finishing-session');
+		INSERT INTO command(id,execution_id,host_id,kind,status)
+		VALUES ('finishing-start','finishing-run','windows','start','started')`)
+	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,directed_by,requested_by)
+		SELECT 'wake-'||i,'Wake '||i,'desiign','queued',$1,$1 FROM generate_series(1,20) i`, testOwnerEmail)
+
+	ctx := e.ctx
+	blocker, err := e.ownerStore.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback(e.ctx)
+	var pid int
+	if err := blocker.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.New(blocker).HostReceiptLockExecution(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	request := func(path string, body any) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(jsonBytes(body))).WithContext(ctx)
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+secret)
+		return r
+	}
+	serve := e.app.routes()
+	receipt := request(contract.RouteReceipts.Path, contract.Receipt{
+		HostId: host, ExecutionId: run, CommandId: "finishing-start", Status: contract.ReceiptStatusCompleted,
+		ProcessClosed: &contract.HostEvent{Id: "finishing-start-1", Seq: 1, Timestamp: nowMs(),
+			Type: string(contract.FleetEventTypeProcessClosed), Data: jsonBytes(contract.ProcessClosed{ExitCode: ptr(int64(0)), StdoutClosed: true})},
+	})
+	settled := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		resp := httptest.NewRecorder()
+		serve.ServeHTTP(resp, receipt)
+		settled <- resp
+	}()
+	waitCaptureTestBlocker(t, e, pid)
+	var sharedLocks int
+	if err := e.ownerStore.pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks
+		WHERE locktype='advisory' AND granted AND objsubid=1
+		AND classid IN ((hashtextextended($1,0)>>32 & 4294967295)::oid, (hashtextextended($2,0)>>32 & 4294967295)::oid)
+		AND $3=ANY(pg_blocking_pids(pg_locks.pid))`, GLOBAL, DISPATCH, pid).Scan(&sharedLocks); err != nil || sharedLocks != 0 {
+		t.Fatalf("terminal receipt holds %d shared locks while blocked: %v", sharedLocks, err)
+	}
+	if err := e.app.dispatchPass(ctx, true); err != nil {
+		t.Fatalf("dispatch while terminal receipt waits: %v", err)
+	}
+	var started int
+	if err := e.ownerStore.pool.QueryRow(ctx, `SELECT count(DISTINCT task_id) FROM session WHERE task_id LIKE 'wake-%'`).Scan(&started); err != nil || started != 20 {
+		t.Fatalf("task starts = %d, want 20: %v", started, err)
+	}
+	poll := httptest.NewRecorder()
+	serve.ServeHTTP(poll, request("/api/hosts/poll?wait=1ms", doc{"hostId": host}))
+	if poll.Code != http.StatusOK {
+		t.Fatalf("host poll while terminal receipt waits: %d %s", poll.Code, poll.Body)
+	}
+	select {
+	case resp := <-settled:
+		t.Fatalf("terminal receipt returned before the row unlocked: %d %s", resp.Code, resp.Body)
+	default:
+	}
+	if err := blocker.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if resp := <-settled; resp.Code != http.StatusOK {
+		t.Fatalf("terminal receipt: %d %s", resp.Code, resp.Body)
 	}
 }
