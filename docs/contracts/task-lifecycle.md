@@ -108,7 +108,9 @@ Use `blocker: "technical"` for technical and routing questions. Fleet selects an
 
 An open blocker question fences automatic recovery. An authorized answer uses the existing durable reply wake to continue the asking session once when eligible. Transient failures remain eligible for bounded recovery.
 
-The recorded asker may withdraw an open question with a reason. An execution may also withdraw a question asked in the same task session while both task and project still match. Fleet audits the withdrawal and settles the task through its durable wake. A technical blocker can also be withdrawn by its assigned PM or its re-addressed director. Other decision authorities still apply.
+A person acting directly with full access may withdraw eligible open questions with a reason. For agent questions and operator decisions, the recorded asker may withdraw, as may an execution continuing the asking session when the task and project still match. Technical blockers also allow the assigned bot, the re-addressed director acting directly, or the PM execution admitted for that blocker's delivery wake. The caller needs project access where applicable. Project visibility or the director's full access alone does not authorize a delegated caller.
+
+After a `403 Question withdrawal is outside the caller’s authority` response, stop retrying unless the caller's authority for that question changes. Fleet audits each withdrawal and settles the task through its durable wake. Other decision authorities still apply.
 
 When a bot finishes a confirmed turn prompted by a technical blocker without answering, Fleet records the unanswered pass and the bot's stated reason if available on the task question. After 30 minutes from the ask by default (`FLEET_BLOCKER_QUESTION_TIMEOUT_MS`), Fleet re-addresses the open technical blocker to the creating task director with current project access. Fleet routes to the owner if that director cannot act or leaves the blocker unanswered for another response interval. The re-addressed director can answer or withdraw it. Escalation keeps the question open and retains its audit history.
 
