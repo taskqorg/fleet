@@ -12,12 +12,18 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func init() {
 	hostRoute(contract.RouteReceipts, func(q *Request, b *contract.Receipt) (contract.ReceiptReply, error) {
+		locks, err := hostReceiptLocks(q, b)
+		if err != nil {
+			return contract.ReceiptReply{}, err
+		}
 		var refused error
-		out, err := receiptTx(q, true, receiptLocks(b), func() (any, string, error) {
+		out, err := receiptTx(q, true, locks, func() (any, string, error) {
 			reply, ended, err := q.app.statusReceiptIn(q, b)
 			refused = nil
 			if errors.Is(err, errEventSequenceConflict) {
@@ -51,6 +57,45 @@ func receiptLocks(b *contract.Receipt) []string {
 	default:
 		return []string{"execution:" + b.ExecutionId}
 	}
+}
+
+// Standalone agent runs settle under the locks of their execution and the
+// conversations they can write. Their process-close work can be substantial,
+// and placement already checks the session lock before starting another turn.
+// The run's kind, pipeline link and conversation lineage are set at creation.
+func hostReceiptLocks(q *Request, b *contract.Receipt) ([]string, error) {
+	locks := receiptLocks(b)
+	if locks[0] != GLOBAL {
+		return locks, nil
+	}
+	err := q.app.store.Read(q.ctx(), q, func(q *Request) error {
+		e, err := q.db().ExecutionByID(q.ctx(), b.ExecutionId)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil // The receipt transaction still verifies its command and execution.
+		}
+		if err != nil || e.Kind != db.ExecutionKindAgentRun || e.ExperimentID != nil {
+			return err
+		}
+		pipeline, err := q.db().PipelineRunOfExecution(q.ctx(), b.ExecutionId)
+		if err != nil || pipeline != "" {
+			return err
+		}
+		locks, err = hostReceiptEntityLocks(q, b.ExecutionId)
+		return err
+	})
+	return locks, err
+}
+
+func hostReceiptEntityLocks(q *Request, execution string) ([]string, error) {
+	sids, err := q.db().HostReceiptSessions(q.ctx(), execution)
+	if err != nil {
+		return nil, err
+	}
+	locks := []string{"execution:" + execution}
+	for _, sid := range sids {
+		locks = append(locks, "session:"+sid)
+	}
+	return locks, nil
 }
 
 // receiptTx runs fn in one transaction: a write transaction acquiring locks, or a read transaction without advisory
@@ -281,13 +326,9 @@ func (a *App) childReceiptIn(q *Request, b *contract.ChildReceipt) (any, error) 
 // statusReceiptIn: POST /api/hosts/receipts (contract.Receipt), a command's status.
 func (a *App) statusReceiptIn(q *Request, b *contract.Receipt) (any, string, error) {
 	if txHasLock(q.tx, GLOBAL) {
-		sids, err := q.db().HostReceiptSessions(q.ctx(), b.ExecutionId)
+		locks, err := hostReceiptEntityLocks(q, b.ExecutionId)
 		if err != nil {
 			return nil, "", err
-		}
-		locks := []string{"execution:" + b.ExecutionId}
-		for _, sid := range sids {
-			locks = append(locks, "session:"+sid)
 		}
 		if err := acquireTxLock(q, locks...); err != nil {
 			return nil, "", err
@@ -476,8 +517,7 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt) (any, string, err
 					return nil, "", err
 				}
 			}
-			// The dispatch pass promotes the session's next message, never this transaction: under GLOBAL+DISPATCH a
-			// promotion's board checks held every writer behind it (2026-11-26: promote.terminal-check 28 s).
+			// The dispatch pass promotes the session's next message after settlement commits.
 			afterCommit(q, func() { a.wakeDispatch() })
 		}
 	}
