@@ -278,6 +278,8 @@ func ruleProblemSeverity(rule string, disk contract.HostDiskCapacity) contract.P
 	switch rule {
 	case "leftovers", "youtrack-stale-open", "disk-growth":
 		return contract.ProblemSeverityInfo
+	case flowIdleRule:
+		return contract.ProblemSeverityCritical
 	case diskCapacityRule:
 		if disk.Warning != nil && *disk.Warning == contract.HostDiskCapacityLevelFailure {
 			return contract.ProblemSeverityCritical

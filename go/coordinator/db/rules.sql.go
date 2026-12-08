@@ -100,6 +100,119 @@ func (q *Queries) RulesCompletedTasks(ctx context.Context, arg RulesCompletedTas
 	return items, nil
 }
 
+const rulesFlow = `-- name: RulesFlow :one
+WITH at AS (SELECT $1::timestamptz AS t), runs AS (
+ -- An open run counts up to its last confirmation by the host, so a row nobody ended does not count as work.
+ SELECT e.started_at, coalesce(e.ended_at, least(at.t, coalesce(e.last_seen_at, e.started_at) + interval '10 minutes')) AS ended_at
+ FROM execution e, at
+ WHERE e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND e.task_id IS NOT NULL AND e.started_at IS NOT NULL
+   AND ($2::text IS NULL OR e.project_id = $2::text)
+   -- The lower bound keeps the read on recent rows; a run older than 15 days is not counted.
+   AND e.started_at < at.t AND e.started_at > at.t - interval '15 days' AND coalesce(e.ended_at, at.t) > at.t - interval '8 days'
+   AND (e.ended_at > e.started_at OR (e.ended_at IS NULL AND e.state = 'running' AND e.observation = 'confirmed'))
+), tasks AS (
+ SELECT t.id, t.project_id, t.state, t.held_by, t.created_at, t.state_at, coalesce(t.accepted_at, t.state_at) AS done_at
+ FROM task t
+ WHERE t.tombstoned_at IS NULL AND ($2::text IS NULL OR t.project_id = $2::text)
+), done AS (
+ SELECT tasks.id, tasks.project_id, tasks.created_at, tasks.done_at FROM tasks, at
+ WHERE tasks.state = 'completed' AND tasks.done_at > at.t - interval '24 hours' AND tasks.done_at <= at.t
+), done_wait AS (
+ SELECT d.id, d.project_id, extract(epoch FROM d.done_at - d.created_at)::float8 AS wall, coalesce((
+  SELECT sum(extract(epoch FROM upper(r.during) - lower(r.during))) FROM (
+   SELECT unnest(range_agg(tstzrange(e.started_at, least(e.ended_at, d.done_at), '[)'))) AS during
+   FROM execution e
+   WHERE e.task_id = d.id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+     AND e.ended_at > e.started_at AND e.started_at < d.done_at
+  ) r), 0)::float8 AS run
+ FROM done d WHERE d.done_at > d.created_at
+), asked AS (
+ SELECT q.asked_at FROM question q
+ WHERE q.tombstoned_at IS NULL AND q.state = 'open'
+   AND ($2::text IS NULL OR q.project_id = $2::text)
+   AND (q.kind = 'acceptance'
+     OR (q.kind = 'operator_decision' AND coalesce(q.addressed_to,'') NOT LIKE 'bot:%'
+         AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NULL)
+     OR (q.kind = 'agent_question' AND position('@' IN q.addressed_to) > 0))
+)
+SELECT
+ coalesce((SELECT sum(extract(epoch FROM least(runs.ended_at, at.t) - greatest(runs.started_at, at.t - interval '3 hours')))
+   FROM runs WHERE runs.ended_at > at.t - interval '3 hours'), 0)::float8 AS run_secs_3h,
+ coalesce((SELECT sum(extract(epoch FROM least(runs.ended_at, at.t) - greatest(runs.started_at, at.t - interval '24 hours')))
+   FROM runs WHERE runs.ended_at > at.t - interval '24 hours'), 0)::float8 AS run_secs_day,
+ coalesce((SELECT sum(extract(epoch FROM least(runs.ended_at, at.t - interval '24 hours') - greatest(runs.started_at, at.t - interval '8 days')))
+   FROM runs WHERE runs.started_at < at.t - interval '24 hours'), 0)::float8 AS run_secs_week,
+ (SELECT count(*) FROM done)::bigint AS closed_day,
+ (SELECT count(*) FROM tasks WHERE tasks.state = 'completed' AND tasks.done_at > at.t - interval '8 days'
+   AND tasks.done_at <= at.t - interval '24 hours')::bigint AS closed_week,
+ coalesce((SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY greatest(0, 1 - w.run / w.wall)) FROM done_wait w), -1)::float8 AS closed_wait_share,
+ coalesce((SELECT count(*) FROM (
+   SELECT w.project_id FROM done_wait w GROUP BY w.project_id
+   HAVING count(*) >= 3 AND percentile_cont(0.5) WITHIN GROUP (ORDER BY greatest(0, 1 - w.run / w.wall)) > 0.75
+  ) slow), 0)::bigint AS wait_projects,
+ coalesce((SELECT max(share) FROM (
+   SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY greatest(0, 1 - w.run / w.wall)) AS share
+   FROM done_wait w GROUP BY w.project_id HAVING count(*) >= 3
+  ) worst), -1)::float8 AS wait_worst_share,
+ (SELECT count(*) FROM tasks WHERE tasks.state IN ('queued', 'in_progress') AND tasks.held_by IS NULL)::bigint AS active,
+ (SELECT count(*) FROM tasks WHERE tasks.state = 'waiting')::bigint AS waiting,
+ (SELECT count(*) FROM tasks WHERE tasks.state = 'failed')::bigint AS failed,
+ (SELECT count(*) FROM tasks WHERE tasks.state = 'failed' AND tasks.state_at < at.t - interval '24 hours')::bigint AS failed_stale,
+ (SELECT count(*) FROM asked)::bigint AS asked,
+ (SELECT count(*) FROM asked WHERE asked.asked_at < at.t - interval '4 hours')::bigint AS asked_stale,
+ coalesce((SELECT extract(epoch FROM at.t - min(asked.asked_at)) FROM asked), 0)::float8 AS asked_oldest_secs
+FROM at
+`
+
+type RulesFlowParams struct {
+	ObservedAt pgtype.Timestamptz
+	ProjectID  *string
+}
+
+type RulesFlowRow struct {
+	RunSecs3h       float64
+	RunSecsDay      float64
+	RunSecsWeek     float64
+	ClosedDay       int64
+	ClosedWeek      int64
+	ClosedWaitShare float64
+	WaitProjects    int64
+	WaitWorstShare  float64
+	Active          int64
+	Waiting         int64
+	Failed          int64
+	FailedStale     int64
+	Asked           int64
+	AskedStale      int64
+	AskedOldestSecs float64
+}
+
+// Flow of work (flow-* rules and the digest's Flow line, docs/designs/fleet-telemetry.md §6): agent run time,
+// closed tasks, the waiting share of the tasks closed in 24 hours (overall and by project), open and failed tasks,
+// questions waiting for a person. A share of -1 is unknown.
+func (q *Queries) RulesFlow(ctx context.Context, arg RulesFlowParams) (RulesFlowRow, error) {
+	row := q.db.QueryRow(ctx, rulesFlow, arg.ObservedAt, arg.ProjectID)
+	var i RulesFlowRow
+	err := row.Scan(
+		&i.RunSecs3h,
+		&i.RunSecsDay,
+		&i.RunSecsWeek,
+		&i.ClosedDay,
+		&i.ClosedWeek,
+		&i.ClosedWaitShare,
+		&i.WaitProjects,
+		&i.WaitWorstShare,
+		&i.Active,
+		&i.Waiting,
+		&i.Failed,
+		&i.FailedStale,
+		&i.Asked,
+		&i.AskedStale,
+		&i.AskedOldestSecs,
+	)
+	return i, err
+}
+
 const rulesHostOutboxes = `-- name: RulesHostOutboxes :many
 SELECT o.id, coalesce(o.payload->>'outbox','')::text AS outbox
 FROM host_observation o
