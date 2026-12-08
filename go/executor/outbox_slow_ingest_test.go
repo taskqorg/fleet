@@ -96,15 +96,37 @@ func TestBundledCloseFallsBackOnLegacyReceiptDecoder(t *testing.T) {
 				w.WriteHeader(500)
 				return
 			}
+			closed := typedRaw[contract.ProcessClosed](events.Events[0].Data)
+			if events.Events[0].Id == "old-fixture-start-4" {
+				if string(events.Events[0].Data) != "null" {
+					t.Error("fallback changed an older close that might already have been delivered")
+				}
+			} else {
+				if !closed.StdoutClosed {
+					t.Error("legacy close lost its process evidence")
+				}
+				var stamped int64
+				err := db.QueryRow(`SELECT json_extract(body,'$.processClosed.data.receiptJournaledAt')
+					FROM outbox WHERE route=? AND json_extract(body,'$.commandId')='fixture-start'`, contract.RouteReceipts.Path).Scan(&stamped)
+				if err != nil || stamped <= 0 || closed.ReceiptJournaledAt == nil || *closed.ReceiptJournaledAt != stamped {
+					t.Errorf("legacy close lacks the durable receipt stamp: sent=%v, stored=%d, err=%v", closed.ReceiptJournaledAt, stamped, err)
+				}
+			}
 			stored = append(stored, events.Events[0].Id)
 		}
 		io.WriteString(w, "{}")
 	}))
 	defer server.Close()
-	closed := newHostEvent("fixture-start", 4, "process.closed", contract.ProcessClosed{StdoutClosed: true})
+	closed := newHostEvent("fixture-start", 4, "process.closed", contract.ProcessClosed{StdoutClosed: true, ReceiptJournaledAt: new(int64)})
 	receipt := contract.Receipt{HostId: "fixture-host", ExecutionId: "fixture", CommandId: "fixture-start",
 		Status: contract.ReceiptStatusCompleted, ProcessClosed: &closed}
 	if err := queueTo(db, contract.RouteReceipts, receipt); err != nil {
+		t.Fatal(err)
+	}
+	oldClose := newHostEvent("old-fixture-start", 4, "process.closed", contract.ProcessClosed{StdoutClosed: true})
+	oldReceipt := receipt
+	oldReceipt.CommandId, oldReceipt.ProcessClosed = "old-fixture-start", &oldClose
+	if err := queueTo(db, contract.RouteReceipts, oldReceipt); err != nil {
 		t.Fatal(err)
 	}
 	if err := flush(db, server.URL, "invented-token", receipt.HostId); err != nil {
@@ -112,7 +134,7 @@ func TestBundledCloseFallsBackOnLegacyReceiptDecoder(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if count(db, "outbox") != 0 || !slices.Equal(stored, []string{closed.Id, "completed"}) {
+	if count(db, "outbox") != 0 || !slices.Equal(stored, []string{closed.Id, "completed", oldClose.Id, "completed"}) {
 		t.Fatalf("pending=%d stored=%v", count(db, "outbox"), stored)
 	}
 }

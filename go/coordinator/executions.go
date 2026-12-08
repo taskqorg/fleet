@@ -1795,7 +1795,7 @@ func abandonExecution(q *Request, id, reason string, hostLoss *db.DispLostCandid
 		}
 	}
 	if hostLoss != nil {
-		return "", recoverHostLostTask(q, *hostLoss)
+		return "", recoverHostLostTask(q, *hostLoss, starts)
 	}
 	return "", nil
 }

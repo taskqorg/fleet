@@ -1966,7 +1966,8 @@
       "type": "object",
       "properties": {
         "exitCode": {"type": "integer"},
-        "turnCompleted": {"type": "boolean"}
+        "turnCompleted": {"type": "boolean"},
+        "cleanupUnknown": {"type": "boolean", "description": "Whether process ownership cleanup or the terminal receipt remains unconfirmed."}
       }
     },
     "ProcessClosed": {
@@ -1980,6 +1981,7 @@
           ]
         },
         "turnCompleted": {"type": "boolean"},
+        "receiptJournaledAt": {"type": "integer", "description": "Zero until the executor records a timestamp after journaling the receipt and before legacy standalone close delivery."},
         "stdoutClosed": {
           "type": "boolean"
         },

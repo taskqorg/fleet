@@ -712,9 +712,17 @@ WITH flagged AS (
   coalesce(closed.close_data->>'exitCode',queued.close_data->>'exitCode','')::text AS exit_code,
   coalesce(ho.payload->>'outbox','')::text AS outbox,
   coalesce(queued.closed_at IS NOT NULL OR (
-   jsonb_typeof(ho.payload->'outbox'->'sampledAt')='number' AND jsonb_typeof(closed.host_timestamp)='number'
-   AND ho.payload->'outbox'->'sampledAt'>closed.host_timestamp
+   jsonb_typeof(ho.payload->'outbox'->'sampledAt')='number'
+   AND jsonb_typeof(closed.close_data->'receiptJournaledAt')='number'
+   AND closed.close_data->'receiptJournaledAt'>'0'::jsonb
+   AND ho.payload->'outbox'->'sampledAt'>closed.close_data->'receiptJournaledAt'
   ),false)::boolean AS outbox_covers_close,
+  (closed.close_data->>'cleanupUnknown' IS DISTINCT FROM 'false'
+   AND queued.close_data->>'cleanupUnknown' IS DISTINCT FROM 'false'
+   OR coalesce(closed.close_data->>'cleanupUnknown'='true',false)
+   OR coalesce(queued.close_data->>'cleanupUnknown'='true',false)
+   OR coalesce(closed.close_data->>'observedOwnedProcessesRemaining'='true',false)
+  )::boolean AS cleanup_unconfirmed,
   (coalesce(closed.close_data->>'turnCompleted',queued.close_data->>'turnCompleted','false')='true'
    OR (closed.updated_at IS NOT NULL AND EXISTS (
     SELECT 1 FROM event ev WHERE ev.execution_id=execution.id AND NOT ev.delta
@@ -774,7 +782,7 @@ WITH flagged AS (
  FROM execution
  LEFT JOIN host_observation ho ON ho.id=execution.host_id
  LEFT JOIN LATERAL (
-  SELECT ev.updated_at,ev.event_seq,ev.payload->'timestamp' AS host_timestamp,
+  SELECT ev.updated_at,ev.event_seq,
    CASE WHEN ev.type='process.closed' THEN ev.payload->'data' ELSE ev.payload->'data'->'close' END AS close_data
   FROM event ev WHERE NOT ev.delta AND ev.execution_id=execution.id
    AND (ev.type='process.closed' OR (ev.type='outbox.failed' AND jsonb_typeof(ev.payload->'data'->'close')='object'))
@@ -792,7 +800,7 @@ WITH flagged AS (
   AND execution.seq > $4::bigint
   AND ($5::text[] IS NULL OR execution.id = ANY($5::text[]))
 )
-SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolean AS has_close, exit_code, turn_completed, outbox, outbox_covers_close, reported_terminal_queued,
+SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolean AS has_close, exit_code, turn_completed, outbox, outbox_covers_close, cleanup_unconfirmed, reported_terminal_queued,
  CASE
   WHEN is_outbox_failed THEN 'outbox_failed_receipt'
   WHEN is_terminal_cmd THEN 'terminal_command_open_execution'
@@ -833,6 +841,7 @@ type DispLostCandidatesRow struct {
 	TurnCompleted          bool
 	Outbox                 string
 	OutboxCoversClose      bool
+	CleanupUnconfirmed     bool
 	ReportedTerminalQueued bool
 	Cause                  string
 }
@@ -865,6 +874,7 @@ func (q *Queries) DispLostCandidates(ctx context.Context, arg DispLostCandidates
 			&i.TurnCompleted,
 			&i.Outbox,
 			&i.OutboxCoversClose,
+			&i.CleanupUnconfirmed,
 			&i.ReportedTerminalQueued,
 			&i.Cause,
 		); err != nil {

@@ -2903,8 +2903,9 @@ func (v ProblemKind) Valid() bool {
 }
 
 type ProcessCloseObservation struct {
-	ExitCode      *int64 `json:"exitCode,omitempty"`
-	TurnCompleted *bool  `json:"turnCompleted,omitempty"`
+	CleanupUnknown *bool  `json:"cleanupUnknown,omitempty"`
+	ExitCode       *int64 `json:"exitCode,omitempty"`
+	TurnCompleted  *bool  `json:"turnCompleted,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2916,6 +2917,7 @@ type ProcessClosed struct {
 	CleanupUnknown                  bool                      `json:"cleanupUnknown"`
 	ExitCode                        *int64                    `json:"exitCode"`
 	ObservedOwnedProcessesRemaining *bool                     `json:"observedOwnedProcessesRemaining,omitempty"`
+	ReceiptJournaledAt              *int64                    `json:"receiptJournaledAt,omitempty"`
 	Resources                       *ExecutionResourceSummary `json:"resources,omitempty"`
 	StderrTail                      *string                   `json:"stderrTail,omitempty"`
 	StdoutClosed                    bool                      `json:"stdoutClosed"`

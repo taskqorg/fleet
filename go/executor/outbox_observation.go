@@ -15,8 +15,9 @@ func outboxSnapshot(db *sql.DB) (*contract.OutboxSnapshot, error) {
 		CASE WHEN route=? AND json_valid(body) THEN
 			coalesce(json_extract(body,'$.status') IN ('completed','failed','stopped')
 			OR json_type(body,'$.processClosed')='object',false) ELSE false END,
-		CASE WHEN route=? AND json_valid(body) THEN json_extract(body,'$.processClosed.data') END
-		FROM outbox ORDER BY rowid`, contract.RouteReceipts.Path, contract.RouteReceipts.Path)
+		CASE WHEN route=? AND json_valid(body) THEN json_extract(body,'$.processClosed.data') END,
+		CASE WHEN route=? AND json_valid(body) THEN json_extract(body,'$.status') END
+		FROM outbox ORDER BY rowid`, contract.RouteReceipts.Path, contract.RouteReceipts.Path, contract.RouteReceipts.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -27,9 +28,9 @@ func outboxSnapshot(db *sql.DB) (*contract.OutboxSnapshot, error) {
 	for rows.Next() {
 		var item contract.OutboxOldest
 		var enqueued int64
-		var lastError, execution, closeData sql.NullString
+		var lastError, execution, closeData, status sql.NullString
 		var isTerminal bool
-		if err := rows.Scan(&item.Route, &enqueued, &item.Attempts, &lastError, &execution, &isTerminal, &closeData); err != nil {
+		if err := rows.Scan(&item.Route, &enqueued, &item.Attempts, &lastError, &execution, &isTerminal, &closeData, &status); err != nil {
 			return nil, err
 		}
 		item.AgeMs = max(0, at-enqueued)
@@ -49,6 +50,9 @@ func outboxSnapshot(db *sql.DB) (*contract.OutboxSnapshot, error) {
 			ex.TerminalQueued = ex.TerminalQueued || isTerminal
 			if closeData.Valid {
 				ex.Close = processCloseObservation([]byte(closeData.String))
+				if status.String == "unknown" {
+					ex.Close.CleanupUnknown = new(true)
+				}
 			}
 			byExecution[id] = ex
 		}
@@ -82,6 +86,14 @@ func outboxFailure(a answer) string {
 }
 
 func processCloseObservation(raw []byte) *contract.ProcessCloseObservation {
-	close := typedRaw[contract.ProcessClosed](raw)
-	return &contract.ProcessCloseObservation{ExitCode: close.ExitCode, TurnCompleted: close.TurnCompleted}
+	close := typedRaw[struct {
+		ExitCode                        *int64 `json:"exitCode"`
+		TurnCompleted                   *bool  `json:"turnCompleted"`
+		CleanupUnknown                  *bool  `json:"cleanupUnknown"`
+		ObservedOwnedProcessesRemaining *bool  `json:"observedOwnedProcessesRemaining"`
+	}](raw)
+	if close.ObservedOwnedProcessesRemaining != nil && *close.ObservedOwnedProcessesRemaining {
+		close.CleanupUnknown = new(true)
+	}
+	return &contract.ProcessCloseObservation{ExitCode: close.ExitCode, TurnCompleted: close.TurnCompleted, CleanupUnknown: close.CleanupUnknown}
 }

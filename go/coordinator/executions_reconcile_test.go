@@ -242,17 +242,21 @@ func TestReconcileHostLostTaskContinuation(t *testing.T) {
 	lifecycleSQL(t, e, "INSERT INTO bot(id,project_id,director,revision) VALUES($1,'fleet',$2,1)", duty, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
 		VALUES($1,1,'Duty','Recovery','pm','','','','UTC',true,'{"problems":{"system":true}}')`, duty)
+	const journaledClose = `{"exitCode":1,"receiptJournaledAt":2500,"cleanupUnknown":false}`
 	for _, tc := range []struct {
 		name, poll, outbox, close, uncertainReason string
 	}{
-		{name: "host missing", poll: "1 second", outbox: `{"sampledAt":3000,"executions":[]}`, close: `{"exitCode":1}`},
-		{name: "host offline", poll: "2 hours", outbox: `{"executions":[{"executionId":"RUN_ID","depth":1,"terminalQueued":true,"close":{"exitCode":1}}]}`, close: `{"exitCode":1}`},
-		{name: "host offline with older snapshot", poll: "2 hours", outbox: `{"executions":[]}`, close: `{"exitCode":1}`, uncertainReason: "observation does not cover the process close"},
-		{name: "delayed pre-close snapshot", poll: "1 second", outbox: `{"sampledAt":1000,"executions":[]}`, close: `{"exitCode":1}`, uncertainReason: "observation does not cover the process close"},
-		{name: "open task question", poll: "1 second", outbox: `{"sampledAt":3000,"executions":[]}`, close: `{"exitCode":1}`},
-		{name: "unreconciled reply", poll: "1 second", outbox: `{"sampledAt":3000,"executions":[]}`, close: `{"exitCode":1}`, uncertainReason: "An unreconciled receipt prevents retry"},
-		{name: "unconfirmed publication", poll: "1 second", outbox: `{"sampledAt":3000,"executions":[]}`, close: `{"exitCode":1}`, uncertainReason: "publishing action has no confirmed forge result"},
-		{name: "pending outbox work", poll: "2 hours", outbox: `{"executions":[{"executionId":"RUN_ID","depth":2,"terminalQueued":true,"close":{"exitCode":1}}]}`, close: `{"exitCode":1}`, uncertainReason: "requests with unconfirmed effects"},
+		{name: "host missing", poll: "1 second", outbox: `{"sampledAt":3000,"executions":[]}`, close: journaledClose},
+		{name: "host offline", poll: "2 hours", outbox: `{"executions":[{"executionId":"RUN_ID","depth":1,"terminalQueued":true,"close":{"exitCode":1,"cleanupUnknown":false}}]}`},
+		{name: "host offline with older snapshot", poll: "2 hours", outbox: `{"executions":[]}`, close: journaledClose, uncertainReason: "observation does not cover the process close"},
+		{name: "delayed pre-close snapshot", poll: "1 second", outbox: `{"sampledAt":1000,"executions":[]}`, close: journaledClose, uncertainReason: "observation does not cover the process close"},
+		{name: "sample before durable legacy close", poll: "1 second", outbox: `{"sampledAt":2200,"executions":[]}`, close: journaledClose, uncertainReason: "observation does not cover the process close"},
+		{name: "unknown cleanup", poll: "2 hours", outbox: `{"executions":[{"executionId":"RUN_ID","depth":1,"terminalQueued":true,"close":{"exitCode":1,"cleanupUnknown":true}}]}`, uncertainReason: "owned-process cleanup is unconfirmed"},
+		{name: "open task question", poll: "1 second", outbox: `{"sampledAt":3000,"executions":[]}`, close: journaledClose},
+		{name: "unreconciled reply", poll: "1 second", outbox: `{"sampledAt":3000,"executions":[]}`, close: journaledClose, uncertainReason: "An unreconciled receipt prevents retry"},
+		{name: "unconfirmed publication", poll: "1 second", outbox: `{"sampledAt":3000,"executions":[]}`, close: journaledClose, uncertainReason: "publishing action has no confirmed forge result"},
+		{name: "untracked forge grant", poll: "1 second", outbox: `{"sampledAt":3000,"executions":[]}`, close: journaledClose, uncertainReason: "could publish outside the Fleet App"},
+		{name: "pending outbox work", poll: "2 hours", outbox: `{"executions":[{"executionId":"RUN_ID","depth":2,"terminalQueued":true,"close":{"exitCode":1,"cleanupUnknown":false}}]}`, uncertainReason: "requests with unconfirmed effects"},
 		{name: "completed turn", poll: "1 second", outbox: `{"executions":[]}`, close: `{"exitCode":0,"turnCompleted":true}`, uncertainReason: "outcome is unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -260,9 +264,11 @@ func TestReconcileHostLostTaskContinuation(t *testing.T) {
 			var question string
 			lifecycleTask(t, e, task, sid, run, "running")
 			lifecycleSQL(t, e, "UPDATE execution SET host_id=$2 WHERE id=$1", run, host)
-			lifecycleSQL(t, e, `INSERT INTO event (id,execution_id,delta,type,event_seq,updated_at,payload)
-				VALUES ($1||'-close',$1,false,'process.closed',1,now()-interval '1 hour',
-					jsonb_build_object('timestamp',2000,'data',$2::jsonb))`, run, tc.close)
+			if tc.close != "" {
+				lifecycleSQL(t, e, `INSERT INTO event (id,execution_id,delta,type,event_seq,updated_at,payload)
+					VALUES ($1||'-close',$1,false,'process.closed',1,now()-interval '1 hour',
+						jsonb_build_object('timestamp',2000,'data',$2::jsonb))`, run, tc.close)
+			}
 			lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload)
 				VALUES ($1,now()-$2::interval,jsonb_build_object('activeExecutions','[]'::jsonb,'outbox',$3::jsonb))
 				ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`,
@@ -283,6 +289,10 @@ func TestReconcileHostLostTaskContinuation(t *testing.T) {
 				lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,kind,status,handed_out,payload)
 					VALUES ($1,$2,$3,'publishing','completed',true,
 						jsonb_build_object('payload',jsonb_build_object('sourceExecutionId',$4::text,'action','publish_draft')))`, newID(), job, host, run)
+			case "untracked forge grant":
+				lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,kind,status,payload)
+					VALUES ($1,$2,$3,'start','started',
+						'{"payload":{"projectId":"invented-project","project":{"execution":{"forge":true}}}}')`, newID(), run, host)
 			}
 
 			if err := reconcileLostExecutions(e.ctx, e.app); err != nil {

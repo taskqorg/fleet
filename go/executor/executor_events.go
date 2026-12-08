@@ -474,6 +474,7 @@ func newHostEvent(command string, seq uint64, kind string, data any) contract.Ho
 }
 
 func (e *executor) finishClosed(c contract.Command, status, native string, seq uint64, data contract.ProcessClosed, reason string) error {
+	data.ReceiptJournaledAt = new(int64)
 	closed := newHostEvent(c.Id(), seq, string(contract.FleetEventTypeProcessClosed), data)
 	return e.finishReceipt(c, status, native, nil, &closed, reason)
 }

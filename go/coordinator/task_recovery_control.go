@@ -10,6 +10,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -482,7 +483,7 @@ func requireNoTaskRecoveryDeliveryEvidence(q *Request, taskID string) error {
 
 // recoverHostLostTask runs under the same locks and transaction as abandonment.
 // An existing custodian (including the delivery reducer) keeps its normal wake.
-func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow) error {
+func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow, starts []agentCommand) error {
 	id, err := q.db().ExecutionTaskOf(q.ctx(), loss.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -542,12 +543,18 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow) error {
 	if publishingUnconfirmed {
 		return duty("A linked publishing action has no confirmed forge result")
 	}
+	if untrackedForgeGrant(starts) {
+		return duty("The lost run could publish outside the Fleet App without a durable handout")
+	}
 	s, err := taskRecoveryRetrySession(q, t, latest, "abandoned", true, true)
 	if err != nil {
 		return fenced(err)
 	}
 	if !loss.OutboxCoversClose {
 		return duty("The last host outbox observation does not cover the process close")
+	}
+	if loss.CleanupUnconfirmed {
+		return duty("The lost run's owned-process cleanup is unconfirmed")
 	}
 	if hostLossOutboxUncertain(loss) {
 		return duty("The host outbox may still contain requests with unconfirmed effects")
@@ -586,6 +593,27 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow) error {
 		return err
 	}
 	return closeTaskRecoveryKind(q, t.ID, "abandoned")
+}
+
+func untrackedForgeGrant(starts []agentCommand) bool {
+	for _, command := range starts {
+		var start contract.StartPayload
+		if json.Unmarshal(command.Payload, &start) != nil {
+			return true
+		}
+		var settings runSettings
+		if lenientDecode(jsonBytes(start.Project), &settings) != nil {
+			return true
+		}
+		if isTrue(start.ReadOnly) || settings.Execution == nil || !settings.Execution.Forge {
+			continue
+		}
+		ref, ok := forgeSelectedRepoRef(settings, command.HostID)
+		if deref(start.ProjectId) != "fleet" || !ok || !projectpublisher.Required(ref) {
+			return true
+		}
+	}
+	return false
 }
 
 func hostLossOutboxUncertain(loss db.DispLostCandidatesRow) bool {

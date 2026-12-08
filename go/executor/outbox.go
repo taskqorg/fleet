@@ -854,8 +854,8 @@ func (p *outboxPass) lane(rows []outboxRow) error {
 		}
 		a := sendWithClient(ctx, outboxDeliveryClient(r.boardWait), p.url, p.token, r.route, r.route, value)
 		if r.route == contract.RouteReceipts.Path && legacyReceiptBody(a) {
-			receipt := typed[contract.Receipt](value)
-			if receipt.ProcessClosed != nil {
+			var receipt contract.Receipt
+			if json.Unmarshal([]byte(r.body), &receipt) == nil && receipt.ProcessClosed != nil {
 				legacyAnswer, err := p.deliverLegacyClose(ctx, &r, receipt)
 				if err != nil {
 					cancel()
@@ -1053,6 +1053,22 @@ func legacyReceiptBody(a answer) bool {
 }
 
 func (p *outboxPass) deliverLegacyClose(ctx context.Context, row *outboxRow, receipt contract.Receipt) (answer, error) {
+	// Stamp the already-durable receipt before sending its standalone close.
+	// Keep the same evidence across retries that race another outbox snapshot.
+	closed := typedRaw[contract.ProcessClosed](receipt.ProcessClosed.Data)
+	if closed.ReceiptJournaledAt == nil {
+		// Older fallback code sent a null Data field. Retries must match that frame.
+		receipt.ProcessClosed.Data = nil
+	} else if *closed.ReceiptJournaledAt == 0 {
+		if err := p.db.QueryRow(`UPDATE outbox SET body=json_set(body,'$.processClosed.data.receiptJournaledAt',
+			coalesce(nullif(json_extract(body,'$.processClosed.data.receiptJournaledAt'),0),?))
+			WHERE rowid=? RETURNING body`, nowMs(), row.n).Scan(&row.body); err != nil {
+			return answer{}, err
+		}
+		if err := json.Unmarshal([]byte(row.body), &receipt); err != nil {
+			return answer{}, err
+		}
+	}
 	events := contract.HostEvents{HostId: receipt.HostId, ExecutionId: receipt.ExecutionId, Events: []contract.HostEvent{*receipt.ProcessClosed}}
 	a := sendWithClient(ctx, deliveryClient, p.url, p.token, contract.RouteEvents.Path, contract.RouteEvents.Path, events)
 	if a.kind != answerOK {
