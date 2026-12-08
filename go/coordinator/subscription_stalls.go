@@ -66,7 +66,7 @@ func (st *dispatchStalls) addSubscriptions(blocked []*candidate, queuedAt int64)
 			continue
 		}
 		s := st.subscriptions[c.Cause]
-		s.name, s.reason = firstString(c.Subscription.Name, c.Subscription.ID), reason
+		s.name, s.reason = firstString(deref(c.Subscription.Name), c.Subscription.ID), reason
 		if !seen[c.Cause] {
 			seen[c.Cause] = true
 			s.count++
