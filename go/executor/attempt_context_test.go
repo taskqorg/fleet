@@ -134,7 +134,7 @@ func assertAttemptSourceStartBlocked(t *testing.T, p M, source string) {
 	t.Setenv("FLEET_PROJECT_ROOTS", source)
 	payload := M{"agentConfig": M{"id": "baseline", "model": "gpt-6.1-sol", "effort": "low", "instructions": "profile", "mcpServers": []any{}, "fleetTools": false, "collaborationTools": false}, "model": "gpt-6.1-sol", "effort": "low", "account": "fixture", "text": "read only", "project": p}
 	c := M{"id": "source-negative", "executionId": "source-negative-execution", "sessionId": "source-negative-session", "kind": "start", "payload": payload}
-	if err := e.start(typedCommand(c), "source-negative", "source-negative-execution", "source-negative-session", payload); err != nil {
+	if err := e.start(typedCommand(c), "source-negative", "source-negative-execution", "source-negative-session", payload, ""); err != nil {
 		t.Fatal(err)
 	}
 	if exists(marker) || len(e.live) != 0 || lastReceipt(e, "source-negative") != "failed" {

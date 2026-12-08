@@ -1329,6 +1329,10 @@
           "$comment": "Omit for legacy receipts. False opts into typed E2BIG. True also requests launch generation and successful spawn evidence for a trigger.",
           "type": "boolean"
         },
+        "nativeBun": {
+          "$comment": "Ordinary coding-worker start eligible for the scoped Bun provision. The executor also checks the frozen project environment.",
+          "type": "boolean"
+        },
         "harness": {
           "type": "string"
         },
@@ -1662,6 +1666,10 @@
           "type": "string"
         },
         "checkoutPath": {
+          "type": "string"
+        },
+        "nativeBun": {
+          "$comment": "Opt-in Bun pin for cs coding-worker launches on pds18-native.",
           "type": "string"
         },
         "repo": {

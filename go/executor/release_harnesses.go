@@ -150,30 +150,39 @@ func runExecutable(name, fallback string, p any) (string, bool, error) {
 	if err := harnessrelease.ModelError(name, c.Asset.Version, model); err != nil {
 		return "", true, err
 	}
+	path, err := stagePinnedAsset(context.Background(), harnessrelease.CLIs, name, filepath.Join(envOr("FLEET_DATA_DIR", defaultDataDir()), "candidates"), c.Asset)
+	return path, true, err
+}
+
+func stagePinnedAsset(ctx context.Context, kind harnessrelease.Kind, name, cache string, asset harnessrelease.Asset) (string, error) {
 	release := releaseHarnesses()
 	if release.err != nil {
-		return "", true, release.err
+		return "", release.err
 	}
 	exe, err := os.Executable()
 	if err == nil {
 		exe, err = filepath.EvalSymlinks(exe)
 	}
 	if err != nil {
-		return "", true, err
+		return "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(exe), "fleet-update"), "stage-candidate", "cli", name,
-		filepath.Join(envOr("FLEET_DATA_DIR", defaultDataDir()), "candidates"), enc(c.Asset))
+	cmd := exec.CommandContext(ctx, filepath.Join(filepath.Dir(exe), "fleet-update"), "stage-candidate", kind.Name, name, cache, enc(asset))
+	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			return "", true, fmt.Errorf("harness candidate %s %s: %s", name, c.Asset.Version, strings.TrimSpace(string(exit.Stderr)))
+			label := kind.Name
+			if label == harnessrelease.CLIs.Name {
+				label = "harness candidate"
+			}
+			return "", fmt.Errorf("%s %s %s: %s", label, name, asset.Version, strings.TrimSpace(string(exit.Stderr)))
 		}
-		return "", true, err
+		return "", err
 	}
-	return strings.TrimSpace(string(out)), true, nil
+	return strings.TrimSpace(string(out)), nil
 }
 
 // harnessCandidate: a proposed CLI pin a qualification run uses.

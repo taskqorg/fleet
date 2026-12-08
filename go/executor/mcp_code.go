@@ -67,7 +67,8 @@ type codeShell struct {
 	Sandbox  bool     `json:"sandbox"`
 	Network  bool     `json:"network"`
 	ReadOnly bool     `json:"readOnly"`
-	Pinned   bool     `json:"pinned"` // the roots are canonical already: a changed one fails
+	Pinned   bool     `json:"pinned"`            // the roots are canonical already: a changed one fails
+	ToolDir  string   `json:"toolDir,omitempty"` // a provisioned directory to prepend to this shell's PATH
 	Hide     []string `json:"hide"`
 	Read     []string `json:"read"`
 	Write    []string `json:"write"`

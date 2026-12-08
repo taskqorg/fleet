@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/harnessrelease"
 	"fleet/projectpublisher"
 )
 
@@ -100,6 +101,8 @@ func (e *executor) run(c M) error {
 			} else {
 				l.cleanupUnknown = true
 			}
+		} else if handled, err := e.stopNativeBunStart(cmd, execution, session); handled {
+			return err
 		} else if err := e.releaseLaunchWindow(execution, session); err != nil {
 			return err
 		}
@@ -216,12 +219,15 @@ func (e *executor) run(c M) error {
 		return e.script(cmd, execution, session)
 	case contract.CommandKindStart, contract.CommandKindInput:
 		p, _ := payload.(M) // open JSON: the harness adapters still read the start payload as a map
-		return e.start(cmd, cid, execution, session, p)
+		if e.selectsNativeBun(cmd) {
+			return e.prepareNativeBun(nativeBunStart{c, execution, session}, e.provisionNativeBun)
+		}
+		return e.start(cmd, cid, execution, session, p, "")
 	}
 	return e.finish(cmd, "failed", "")
 }
 
-func (e *executor) start(c contract.Command, cid, execution, session string, p M) error {
+func (e *executor) start(c contract.Command, cid, execution, session string, p M, bunDir string) error {
 	// A session with a recorded launch is running, or its process from before a restart is not confirmed gone.
 	var busy string
 	err := e.db.QueryRow("SELECT execution FROM launches WHERE session=? LIMIT 1", session).Scan(&busy)
@@ -324,6 +330,9 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if err != nil {
 		return fail(1, err.Error())
 	}
+	if bunDir != "" {
+		applyNativeToolPath(cmd, bunDir)
+	}
 	repo, hasRepo := repoPath(sp.WorkingDirectory, project, e.host)
 	checkoutTop := ""
 	w, top, created, hasW, err := worktree(dir, workspaceSession(session, key), repo, hasRepo, projectRootsFor(project, e.host), e.forbidden(), project, sp.Branch != nil && !*sp.Branch)
@@ -377,6 +386,9 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		resolved.Runtime = claudeLaunchInstructions(cmd, inputDir, outputDir)
 	}
 	p, evidence = prepareInstructions(name, p, str0(sp.Instructions), resolved, evidence)
+	if bunDir != "" {
+		evidence["nativeTools"] = M{"bun": M{"version": harnessrelease.NativeBunVersion, "hostId": e.host}}
+	}
 	if err := e.event(c, 0, contract.FleetEventTypePreparation, evidence); err != nil {
 		return err
 	}
@@ -669,6 +681,12 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if codeMode != "" {
 		auth := codeAuthorityFor(name, cfg, work, codeReadRoots, gitRoots, sp.GitNetwork != nil && *sp.GitNetwork, sp.ReadOnly != nil && *sp.ReadOnly, e.root)
 		auth.env = M{"FLEET_INPUT_DIR": inputDir, "FLEET_OUTPUT_DIR": outputDir}
+		if bunDir != "" && auth.shell != nil {
+			auth.shell["toolDir"] = bunDir
+			if jAt(auth.shell, "sandbox") == true {
+				auth.shell["read"] = append(jArr(auth.shell, "read"), bunDir)
+			}
+		}
 		if sp.Project != nil {
 			auth.gitEnv = anyStrings(gitAccess)
 		}

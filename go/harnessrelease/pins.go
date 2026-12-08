@@ -28,7 +28,7 @@ type Asset struct {
 
 // Kind is one kind of release-managed component: its pin file, cache directory and component names.
 type Kind struct {
-	Name    string // "cli" or "tool", the prefix of a component name (cli/codex)
+	Name    string // kind prefix of a component name (for example cli/codex)
 	File    string // under the release's config/
 	Dir     string // under the releases root
 	Names   []string
@@ -63,8 +63,30 @@ var (
 	Kinds = []Kind{CLIs, Tools}
 )
 
-// KindNamed: the kind called name ("cli", "tool").
+const (
+	NativeBunProject = "cs"
+	NativeBunHost    = "pds18-native"
+	NativeBunVersion = "1.3.13"
+	nativeBunOrigin  = "https://github.com/oven-sh/bun/releases/download/"
+)
+
+// ProjectTools can be staged on demand. It is deliberately outside Kinds, which the updater installs for every host.
+var ProjectTools = Kind{Name: "project-tool", Dir: "tools", Names: []string{"bun"}, Origins: map[string]string{"bun": nativeBunOrigin}}
+
+func NativeBunAsset() Asset {
+	return Asset{
+		Version: NativeBunVersion,
+		URL:     nativeBunOrigin + "bun-v" + NativeBunVersion + "/bun-linux-x64.zip",
+		SHA256:  "79c0771fa8b92c33aae41e15a0e0d307ea99d0e2f00317c71c6c53237a78e25a",
+		Entry:   "bun-linux-x64/bun",
+	}
+}
+
+// KindNamed resolves the kind used by the on-demand installer.
 func KindNamed(name string) (Kind, bool) {
+	if name == ProjectTools.Name {
+		return ProjectTools, true
+	}
 	for _, k := range Kinds {
 		if k.Name == name {
 			return k, true

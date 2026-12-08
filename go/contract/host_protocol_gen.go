@@ -3090,6 +3090,7 @@ func (v *ProjectDevService) Validate() error {
 type ProjectEnvironment struct {
 	CheckoutPath *string `json:"checkoutPath,omitempty"`
 	HostId       *string `json:"hostId,omitempty"`
+	NativeBun    *string `json:"nativeBun,omitempty"`
 	Repo         *string `json:"repo,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
@@ -4090,6 +4091,7 @@ type StartPayload struct {
 	Inputs              []InputArtifact            `json:"inputs,omitempty"`
 	Instructions        *string                    `json:"instructions,omitempty"`
 	Model               *string                    `json:"model,omitempty"`
+	NativeBun           *bool                      `json:"nativeBun,omitempty"`
 	NativeSessionId     *string                    `json:"nativeSessionId,omitempty"`
 	ObserveNativeSpawn  *bool                      `json:"observeNativeSpawn,omitempty"`
 	Project             map[string]json.RawMessage `json:"project,omitempty"`

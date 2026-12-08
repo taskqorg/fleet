@@ -218,8 +218,12 @@ func harnessVersionRuns(exe, stage, version string, path []string) error {
 	if ctx.Err() != nil {
 		return fmt.Errorf("%s --version did not answer within %s", filepath.Base(exe), harnessVersionWait)
 	}
-	if err != nil || !strings.Contains(string(out), version) {
-		answer := strings.TrimSpace(string(out))
+	answer := strings.TrimSpace(string(out))
+	matches := strings.Contains(answer, version)
+	if filepath.Base(exe) == "bun" {
+		matches = answer == version
+	}
+	if err != nil || !matches {
 		if len(answer) > 200 {
 			answer = answer[:200]
 		}
