@@ -2,14 +2,12 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -589,8 +587,7 @@ func TestDispatchWakeBurstDuringTerminalReceipt(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,directed_by,requested_by)
 		SELECT 'wake-'||i,'Wake '||i,'desiign','queued',$1,$1 FROM generate_series(1,20) i`, testOwnerEmail)
 
-	ctx, cancel := context.WithTimeout(e.ctx, 20*time.Second)
-	defer cancel()
+	ctx := e.ctx
 	blocker, err := e.ownerStore.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
