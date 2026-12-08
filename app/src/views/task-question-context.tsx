@@ -1,6 +1,6 @@
 import { Match, Show, Switch, createMemo } from 'solid-js';
 import { AcceptanceEvidence, EntityCode } from '../../../packages/ui/src/index.ts';
-import { isOwnerActionQuestion } from '../../../packages/ui/src/answer.ts';
+import { isOwnerActionQuestion, ownerQuestionOptions } from '../../../packages/ui/src/answer.ts';
 import type { QuestionRow } from '../../../contracts/generated/ops.ts';
 
 /** Whether a typed answer can be accepted: acceptance and a decision with options take their options only (the server
@@ -34,6 +34,9 @@ export function TaskQuestionContext(props: { question: QuestionRow }) {
         </>
       }
     >
+      <Match when={ownerQuestionOptions(q().options)?.ownerAction}>
+        {action => <Show when={action().blockerQuestionId}><p>Declining keeps the technical blocker open.</p></Show>}
+      </Match>
       <Match when={q().kind === 'acceptance'}>
         <AcceptanceEvidence q={q()} />
       </Match>
