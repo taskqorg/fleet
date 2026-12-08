@@ -1176,8 +1176,18 @@ const providersJSON = `
     "unit": "requests",
     "idempotent": true,
     "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"},
-    "description": "Runs of one workflow for one event on one head commit.",
-    "inputSchema": {"type": "object", "required": ["owner", "repo", "workflow", "event", "sha"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "workflow": {"type": "string"}, "event": {"type": "string"}, "sha": {"type": "string"}}},
+    "description": "Read up to 100 GitHub runs for one workflow, event and exact head commit. For example, {\"owner\":\"taskqorg\",\"repo\":\"fleet\",\"workflow\":\"ci.yml\",\"event\":\"pull_request\",\"sha\":\"6d210ec9d3496072303391f7bdc9f1ec09d9269e\"}. Missing fields or values that fail gateway path validation return Fleet HTTP 400 bad-request before GitHub is called. An upstream rejection carries the provider status, such as provider-404.",
+    "inputSchema": {
+     "type": "object",
+     "required": ["owner", "repo", "workflow", "event", "sha"],
+     "properties": {
+      "owner": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+$", "not": {"enum": [".", ".."]}, "description": "Repository owner login as one path segment, such as taskqorg."},
+      "repo": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+$", "not": {"enum": [".", ".."]}, "description": "Bare repository name as one path segment, such as fleet."},
+      "workflow": {"type": "string", "pattern": "^[A-Za-z0-9_.-]+$", "not": {"enum": [".", ".."]}, "description": "Workflow filename such as ci.yml, or numeric workflow ID as a string."},
+      "event": {"type": "string", "pattern": "^[a-z_]+$", "description": "GitHub event name in lowercase ASCII letters and underscores, such as pull_request or merge_group."},
+      "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$", "description": "Full 40-character lowercase hexadecimal head commit SHA."}
+     }
+    },
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "workflow": "^[A-Za-z0-9_.-]+$", "event": "^[a-z_]+$", "sha": "^[0-9a-f]{40}$"}
    },
    "org_runners": {
