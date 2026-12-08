@@ -3,10 +3,12 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -16,6 +18,11 @@ import (
 type hostMemoryActivity struct{}
 
 func (*hostMemoryActivity) sample(*obs.Span) {}
+
+type hostMemoryOnset struct{}
+
+func (*hostMemoryOnset) start()                                       {}
+func (*hostMemoryOnset) record(context.Context, *obs.Span, time.Time) {}
 
 // load1: vm.loadavg is struct loadavg {fixpt_t ldavg[3]; long fscale} (uint32 x3, padding, int64 on arm64 and amd64).
 func load1() (float64, bool) {

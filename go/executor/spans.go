@@ -50,12 +50,14 @@ func startTelemetry(root string, db *sql.DB, host string) {
 		return
 	}
 	obs.SetSink(appendSpan)
+	var memoryOnset hostMemoryOnset
+	memoryOnset.start()
 	errtrack.Go("telemetry.minute", func() {
 		prev := map[int]float64{}
 		var memoryActivity hostMemoryActivity
 		var cpu hostCPUSampler
 		for t := time.Now(); ; t = time.Now() {
-			heartbeat(root, prev, &memoryActivity, &cpu)
+			heartbeat(root, prev, &memoryActivity, &memoryOnset, &cpu)
 			queueSpans(db)
 			time.Sleep(time.Until(t.Add(time.Minute)))
 		}
@@ -78,8 +80,8 @@ func appendSpan(s *obs.Span) {
 	f.Close()
 }
 
-// queueSpans: current.jsonl becomes a pending file; each pending file is queued in the outbox as batches of up to 1000
-// spans with a stable batch id (a retried batch is deduplicated by the coordinator), and removed in the same
+// queueSpans: current.jsonl becomes a pending file; each pending file is queued in the outbox under the request
+// byte and 1000-span limits, with stable batch ids (a retried batch is deduplicated by the coordinator), and removed in the same
 // transaction. The outbox delivers them like every other row; a batch the coordinator refuses for good goes to
 // outbox_failed. A file with a line longer than the buffer becomes failed-*.jsonl: kept for a look, never queued.
 func queueSpans(db *sql.DB) {
@@ -353,11 +355,27 @@ func spanBatches(file string) ([]contract.SpanBatchRequest, error) {
 	base := strings.TrimSuffix(filepath.Base(file), ".jsonl")
 	var out []contract.SpanBatchRequest
 	var batch []json.RawMessage
+	ordinal := 0
 	cut := func() {
-		if len(batch) > 0 {
-			out = append(out, contract.SpanBatchRequest{BatchId: base + "-" + strconv.Itoa(len(out)), Spans: batch})
-			batch = nil
+		if len(batch) == 0 {
+			return
 		}
+		id := base + "-" + strconv.Itoa(ordinal)
+		ordinal++
+		const wrapperBytes = 256 // batch id, JSON envelope and host id
+		from, part, size := 0, 0, wrapperBytes
+		for i, row := range batch {
+			if i > from && size+len(row)+1 > maxRequestBytes {
+				out = append(out, contract.SpanBatchRequest{BatchId: id + "-" + strconv.Itoa(part), Spans: batch[from:i]})
+				from, part, size = i, part+1, wrapperBytes
+			}
+			size += len(row) + 1
+		}
+		if part > 0 {
+			id += "-" + strconv.Itoa(part)
+		}
+		out = append(out, contract.SpanBatchRequest{BatchId: id, Spans: batch[from:]})
+		batch = nil
 	}
 	for sc.Scan() {
 		if !json.Valid(sc.Bytes()) {
@@ -377,7 +395,7 @@ func spanBatches(file string) ([]contract.SpanBatchRequest, error) {
 
 // heartbeat writes host.heartbeat with host readings and, as its children, one process.reading per running Fleet
 // process. prev holds each Fleet pid's CPU seconds at the previous beat.
-func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActivity, cpu *hostCPUSampler) {
+func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActivity, memoryOnset *hostMemoryOnset, cpu *hostCPUSampler) {
 	ctx, hb := obs.Start(context.Background(), "host.heartbeat", obs.KindCheck)
 	if l, ok := load1(); ok {
 		hb.Load1 = &l
@@ -404,6 +422,7 @@ func heartbeat(root string, prev map[int]float64, memoryActivity *hostMemoryActi
 	}
 	recordHostCPU(hb, pressure.TopCpu, workers)
 	memoryActivity.sample(hb)
+	memoryOnset.record(ctx, hb, time.Now())
 	if free, _, source := readHostDisk(root); free != nil {
 		hb.DiskFree = free
 		if source != "" {

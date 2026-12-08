@@ -24,7 +24,8 @@ func TestHostMetricsSeries(t *testing.T) {
 	ch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query, _ := io.ReadAll(r.Body)
 		if !strings.Contains(string(query), executorHeartbeat) || !strings.Contains(string(query), "host_id = {host:String}") ||
-			!strings.Contains(string(query), "ORDER BY start") || r.URL.Query().Get("param_host") != "sample-host" {
+			!strings.Contains(string(query), hostOnsetColumns) || !strings.Contains(string(query), "ORDER BY start") ||
+			r.URL.Query().Get("param_host") != "sample-host" {
 			t.Errorf("unexpected ClickHouse request: %q %v", query, r.URL.Query())
 		}
 		to, err := strconv.ParseInt(r.URL.Query().Get("param_to"), 10, 64)
@@ -35,7 +36,7 @@ func TestHostMetricsSeries(t *testing.T) {
 		switch r.URL.Query().Get("param_hours") {
 		case "1":
 			fmt.Fprintln(w, `{"at":"2026-12-03 08:01:02.123456","load1":1.5,"cpus":4,"memFree":20,"memTotal":40,"swapUsed":0,"swapTotal":10,"swapInPages":null,"swapOutPages":0}`)
-			fmt.Fprintln(w, `{"at":"2026-12-03 08:02:02.123456","swapInPages":42}`)
+			fmt.Fprintln(w, `{"at":"2026-12-03 08:02:02.123456","swapInPages":42,"memoryStallSomeUs":0,"memoryOnset":"retained","memoryOnsetMissing":"cgroup charge fields incomplete","memoryOnsetTraceId":"a123456789abcdefa123456789abcdef"}`)
 		case "6":
 		case "24":
 			w.WriteHeader(http.StatusBadGateway)
@@ -65,7 +66,11 @@ func TestHostMetricsSeries(t *testing.T) {
 	}
 	first, second := got.Points[0], got.Points[1]
 	if first.At != "2026-12-03T08:01:02.123456Z" || first.SwapInPages != nil ||
-		first.SwapOutPages == nil || *first.SwapOutPages != 0 || second.SwapInPages == nil || *second.SwapInPages != 42 || second.Cpus != nil {
+		first.SwapOutPages == nil || *first.SwapOutPages != 0 || second.SwapInPages == nil || *second.SwapInPages != 42 || second.Cpus != nil ||
+		first.MemoryStallSomeUs != nil || first.MemoryOnset != nil || first.MemoryOnsetTraceId != nil || first.MemoryOnsetMissing != nil ||
+		second.MemoryStallSomeUs == nil || *second.MemoryStallSomeUs != 0 || second.MemoryStallFullUs != nil ||
+		deref(second.MemoryOnset) != "retained" || deref(second.MemoryOnsetMissing) != "cgroup charge fields incomplete" ||
+		deref(second.MemoryOnsetTraceId) != "a123456789abcdefa123456789abcdef" {
 		t.Fatalf("history points: %+v", got.Points)
 	}
 	q.body = json.RawMessage(`{"hostId":"sample-host","window":"6h"}`)
