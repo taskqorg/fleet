@@ -1321,7 +1321,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				skip(id+" is updating to "+version, "host:"+id+":updating")
 				continue
 			}
-			if reason := k.memory.overload(id, k.loads[id], limitNow, deref(projectID)); reason != "" {
+			if reason := k.memory.wait(id, k.loads[id], limitNow, deref(projectID), k.running[id], slots, true); reason != "" {
 				skip(reason, "host:"+id+":overloaded")
 				continue
 			}
@@ -2065,7 +2065,7 @@ func hostConcurrencyLimit(hv dispatchHost, load *hostLoadObservation, now int64)
 	if hv.MaxConcurrent != nil && *hv.MaxConcurrent > 0 {
 		return *hv.MaxConcurrent
 	}
-	if load != nil && load.Cpus != nil && *load.Cpus > 0 && (load.UpdatedAt == 0 || now-load.UpdatedAt < hostLoadStaleMs) {
+	if usableHostLoad(load, now) && load.Cpus != nil && *load.Cpus > 0 {
 		return *load.Cpus
 	}
 	return 0

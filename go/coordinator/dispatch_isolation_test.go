@@ -14,7 +14,7 @@ func TestDispatchPassIsolatesExecutionInvariant(t *testing.T) {
 	for _, host := range []string{"poison-host", "healthy-host"} {
 		headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
 		code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
-			HostId: host, Platform: contract.PlatformLinux,
+			HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(),
 			Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
 		}, headers)
 		if code != 200 {

@@ -57,7 +57,7 @@ func TestNativeSpawnShadowSettlement(t *testing.T) {
 	for _, host := range []string{primary, alternate} {
 		headers[host] = map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
 		code, body := e.callJSON(t, "POST", contract.RoutePoll.Path,
-			contract.PollRequest{HostId: host, Platform: contract.PlatformLinux, Capabilities: []string{"codex"}}, headers[host])
+			contract.PollRequest{HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(), Capabilities: []string{"codex"}}, headers[host])
 		if code != 200 {
 			t.Fatalf("poll %s: %d %v", host, code, body)
 		}

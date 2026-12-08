@@ -10,6 +10,11 @@ import (
 	"fleet/obs"
 )
 
+func testPlacementLoad() *contract.HostLoad {
+	const gib = 1 << 30
+	return &contract.HostLoad{MemTotal: ptr(30.0 * gib), MemFree: ptr(15.0 * gib)}
+}
+
 // Replay eight starts on a 30 GiB host with 15 GiB free and a measured peak of 1.8 GiB.
 // Pending launches and an older reading must not let the eighth run start.
 func TestDispatchReservesMemoryForBurst(t *testing.T) {
@@ -94,13 +99,31 @@ func TestDispatchReservesMemoryForBurst(t *testing.T) {
 	dispatch()
 	count(7)
 	var candidates json.RawMessage
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT candidates FROM route_decision
-	 WHERE execution_id=$1 AND winner IS NULL ORDER BY at DESC LIMIT 1`, ids[7]).Scan(&candidates); err != nil {
-		t.Fatal(err)
+	checkReason := func(want string) {
+		t.Helper()
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT candidates FROM route_decision
+		 WHERE execution_id=$1 AND winner IS NULL ORDER BY at DESC, id DESC LIMIT 1`, ids[7]).Scan(&candidates); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(candidates), want) {
+			t.Fatalf("expected %q in placement reason, got %s", want, candidates)
+		}
 	}
-	if !strings.Contains(string(candidates), "15.00 GiB minus 12.60 GiB reserved for assigned runs and 1.80 GiB for this run leaves 0.60 GiB") {
-		t.Fatalf("expected memory reservation reason, got %s", candidates)
-	}
+	const exhausted = "15.00 GiB minus 12.60 GiB reserved for assigned runs and 1.80 GiB for this run leaves 0.60 GiB"
+	checkReason(exhausted)
+	// Keep the host online but age its entire load observation past the limit.
+	e.opInto(t, "hosts_update", doc{"id": host, "maxConcurrent": 24}, owner, new(doc))
+	e.app.pollMu.Lock()
+	stale := *e.app.heartbeats[host].load
+	stale.UpdatedAt = nowMs() - hostLoadStaleMs
+	stale.MemSampleAt, stale.MemPressureAt = stale.UpdatedAt, stale.UpdatedAt
+	e.app.heartbeats[host].load = &stale
+	e.app.pollMu.Unlock()
+	lifecycleSQL(t, e, `UPDATE host_observation SET payload=jsonb_set(payload, '{load}', $2::jsonb) WHERE id=$1`, host, jsonBytes(stale))
+	dispatch()
+	count(7)
+	checkReason("observation is stale")
+	checkReason(exhausted)
 	// The seven runs started after the reading used for the burst.
 	lifecycleSQL(t, e, `UPDATE execution SET started_at=now(),state='running' WHERE id=ANY($1::text[]) AND host_id=$2`, ids, host)
 	dispatch()
@@ -110,6 +133,7 @@ func TestDispatchReservesMemoryForBurst(t *testing.T) {
 	pollAt(15, time.Now().Add(-ramp-time.Minute))
 	dispatch()
 	count(7)
+	checkReason("observation is stale")
 	// A fresh reading sees the seven runs holding their memory.
 	poll(2.4)
 	dispatch()
@@ -117,6 +141,40 @@ func TestDispatchReservesMemoryForBurst(t *testing.T) {
 	poll(4)
 	dispatch()
 	count(8)
+}
+
+func TestStalePlacementRequiresMemoryAndSlotRoom(t *testing.T) {
+	const host = "memory-host"
+	const now, gib = int64(2 * hostLoadStaleMs), 1 << 30
+	stale := hostLoadFromContract(&contract.HostLoad{MemFree: ptr(4.0 * gib), MemTotal: ptr(30.0 * gib)}, now-hostLoadStaleMs)
+	noMemory := hostLoadFromContract(&contract.HostLoad{Cpus: ptr(int64(24))}, now-hostLoadStaleMs)
+	consumerOnly := hostLoadFromContract(&contract.HostLoad{TopCpu: []contract.HostCPUConsumer{{Command: "fixture"}}}, now)
+	noHeadroom := *stale
+	noHeadroom.MemFree = ptr(0.0)
+	for _, tc := range []struct {
+		name          string
+		load          *hostLoadObservation
+		active, slots int64
+		want          string
+	}{
+		{"first observation", nil, 0, 24, "waiting for its first load observation"},
+		{"consumer diagnostics only", consumerOnly, 0, 24, "waiting for its first load observation"},
+		{"stale with capacity", stale, 1, 24, ""},
+		{"missing cap", stale, 0, 0, "observation is stale and its concurrency limit is unknown"},
+		{"full cap", stale, 24, 24, "observation is stale and its concurrency limit is reached"},
+		{"missing memory", noMemory, 0, 24, "observation is stale and free memory is unknown"},
+		{"below floor without estimates", &noHeadroom, 0, 24, "below the 1.50 GiB free-memory floor"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			memory := placementMemory{}
+			for _, checkPressure := range []bool{true, false} {
+				got := memory.wait(host, tc.load, now, "", tc.active, tc.slots, checkPressure)
+				if tc.want == "" && got != "" || tc.want != "" && !strings.Contains(got, tc.want) {
+					t.Fatalf("checkPressure=%v: got %q, want %q", checkPressure, got, tc.want)
+				}
+			}
+		})
+	}
 }
 
 func TestNewMemorySampleWakesWaitingScriptWithoutPipelineTick(t *testing.T) {

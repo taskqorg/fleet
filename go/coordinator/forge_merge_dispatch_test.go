@@ -19,7 +19,7 @@ func TestDispatchWaitsForForgeMergeReadiness(t *testing.T) {
 	poll := func() {
 		t.Helper()
 		status, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
-			HostId: host, Platform: contract.PlatformLinux, Capabilities: []string{
+			HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(), Capabilities: []string{
 				string(contract.CapabilityStartAccessV1),
 				contract.PublishingHostCapability("gitlab", "gitlab.example.test", "group/repo"),
 			},

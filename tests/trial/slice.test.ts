@@ -34,6 +34,7 @@ async function host(id: string) {
   return (path: string, body: unknown, headers: Record<string, string> = {}) => call('POST', path, body, {authorization: 'Bearer ' + secret, ...headers});
 }
 // The coordinator's default host is trial-host (FLEET_HOST_ID in run.ts): its poll claims a queued execution.
+const trialLoad = {memFree: 15 * 2 ** 30, memTotal: 30 * 2 ** 30};
 const session = async () => ok(await browser('POST', '/api/ops/session_create', {})).sessionId as string;
 async function started(taskId?: string, projectId = 'hello-world') {
   const h = await host('trial-host');
@@ -41,7 +42,7 @@ async function started(taskId?: string, projectId = 'hello-world') {
   const started = ok(await browser('POST', '/api/ops/session_start', {requestId: randomUUID(), text: 'hello', projectId, profileId: 'pm', hostId: 'trial-host', taskId}));
   const sessionId = started.sessionId;
   const execution = {id: started.executionId};
-  const command = await hostCommand(async q => ok(await h('/api/hosts/poll' + q, {platform: 'darwin', capabilities: [], stores: [], problems: []})), (c: any) => c.executionId === execution.id);
+  const command = await hostCommand(async q => ok(await h('/api/hosts/poll' + q, {platform: 'darwin', load: trialLoad, capabilities: [], stores: [], problems: []})), (c: any) => c.executionId === execution.id);
   assert.ok(command, 'the poll delivers the start command');
   return {h, sessionId, executionId: execution.id as string, commandId: command.id as string};
 }
@@ -128,7 +129,7 @@ test('SL5 a poll of the default host claims a queued execution and delivers its 
   const other = await host('other-host');
   assert.ok(await noHostCommand(async q => ok(await other('/api/hosts/poll' + q, {platform: 'linux', capabilities: [], stores: [], problems: []})), (c: any) => c.id === commandId || c.executionId === executionId), 'another host never gets this command');
   const h = await host('trial-host');
-  const again = await hostCommand(async q => ok(await h('/api/hosts/poll' + q, {platform: 'darwin', capabilities: [], stores: [], problems: []})), (c: any) => c.id === commandId);
+  const again = await hostCommand(async q => ok(await h('/api/hosts/poll' + q, {platform: 'darwin', load: trialLoad, capabilities: [], stores: [], problems: []})), (c: any) => c.id === commandId);
   assert.equal(again?.kind, 'start'); assert.equal(again?.payload?.text, 'hello'); assert.equal(again?.status, 'pending'); assert.equal(again?.hostId, 'trial-host');
 });
 
@@ -209,7 +210,7 @@ test('an answer continues the finished asking turn once (risk: a stalled task or
   await Promise.all([answer(finished, 'Proceed after the answer.'), answer(finished, 'Proceed after the answer.')]);
 
   const command = await hostCommand(async q => ok(await h('/api/hosts/poll' + q, {
-    platform: 'darwin', capabilities: [], stores: [], problems: [],
+    platform: 'darwin', load: trialLoad, capabilities: [], stores: [], problems: [],
   })), (c: any) => c.kind === 'start' && c.sessionId === sessionId && c.executionId !== executionId);
   assert.ok(command, 'the durable wake reaches the original session host');
   const {executions, messages, queued} = await read();
@@ -236,7 +237,7 @@ nodeTest('an exhausted recovery episode routes one Problem and leaves the origin
     assert.ok(await events.until(changes => changes.some(x => x.event === 'ready')));
     await complete({id: commandId, executionId});
     const first = await hostCommand(async q => ok(await h('/api/hosts/poll' + q, {
-      platform: 'darwin', capabilities: [], stores: [], problems: [],
+      platform: 'darwin', load: trialLoad, capabilities: [], stores: [], problems: [],
     })), (c: any) => c.kind === 'start' && c.sessionId === sessionId && c.executionId !== executionId);
     assert.ok(first, 'automatic recovery starts in the original session');
     await complete(first);

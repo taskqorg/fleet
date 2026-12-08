@@ -13,6 +13,11 @@ func TestPipelineScriptHostJobKeepsRunProject(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const project, host = "hello-world", "script-fixture"
 	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	if code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
+		HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(),
+	}, headers); code != 200 {
+		t.Fatalf("poll: HTTP %d %v", code, body)
+	}
 	for _, tc := range []struct {
 		name, class string
 		snapshot    json.RawMessage

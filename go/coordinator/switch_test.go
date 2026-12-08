@@ -40,7 +40,8 @@ func TestDispatchRefreshesFullSubscription(t *testing.T) {
 	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
 	e.registerHost(t, "offline")
 	lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload)
-	 VALUES ('windows',now(),'{}') ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at`)
+	 VALUES ('windows',now(),$1) ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`,
+		jsonBytes(doc{"load": hostLoadFromContract(testPlacementLoad(), nowMs())}))
 	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
 	 VALUES ($1,$1,'codex',$2,'all','{"switchPct":95,"bindings":[{"hostId":"offline","binding":"old-login","readiness":"ready"},
 	 {"hostId":"windows","binding":"test-login","readiness":"ready"}]}')`, accountID, testOwnerEmail)
@@ -202,8 +203,9 @@ func TestDispatchClaudeModelQuota(t *testing.T) {
 	const host, account = "claude-host", "claude-account"
 	e.registerHost(t, host)
 	lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload)
-	 VALUES ($1,now(),'{"harnessVersions":[{"harness":"claude","expected":"2.1.321","observed":"2.1.321"}]}')
-	 ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`, host)
+	 VALUES ($1,now(),jsonb_set('{"harnessVersions":[{"harness":"claude","expected":"2.1.321","observed":"2.1.321"}]}', '{load}', $2))
+	 ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`, host,
+		jsonBytes(hostLoadFromContract(testPlacementLoad(), nowMs())))
 	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
 	 VALUES ($1,$1,'claude',$2,'all',$3)`, account, testOwnerEmail, jsonBytes(doc{"bindings": []doc{{
 		"hostId": host, "binding": "test-login", "readiness": "ready",

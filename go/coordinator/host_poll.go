@@ -90,8 +90,8 @@ func hostLoadFromContract(l *contract.HostLoad, now int64) *hostLoadObservation 
 	}
 }
 
-// hostOverloadReason: why dispatch places no new run on the host, or "": load above the CPU count or free memory below
-// ruleMemFreeShare. Swap alone does not refuse placement: macOS keeps swap long after pressure passes, so a host with
+// hostOverloadReason reports measured CPU, memory or disk pressure. Placement
+// separately checks reservations and observation gaps. Swap alone does not refuse placement: macOS keeps swap long after pressure passes, so a host with
 // free memory would stay refused; swap above ruleSwapUsedShare is named in the reason and fires host-saturation
 // (docs/designs/fleet-host-cleanup.md#6-host-saturation). The reason names the top three memory consumers.
 func hostOverloadReason(hostID string, load *hostLoadObservation, now int64) string {
@@ -109,7 +109,9 @@ func hostOverloadWithMemory(hostID string, load *hostLoadObservation, now int64,
 	case load.Cpus != nil && *load.Cpus > 0 && load.Load1 != nil && *load.Load1 > float64(*load.Cpus):
 		why = fmt.Sprintf("load %.2f on %d cores", *load.Load1, *load.Cpus)
 	default:
-		why = hostMemoryReservation(load, assigned, candidate)
+		if assigned+candidate > 0 && load.MemFree != nil && load.MemTotal != nil && *load.MemTotal > 0 {
+			why = hostMemoryReservation(load, assigned, candidate)
+		}
 		if why == "" && load.MemTotal != nil && *load.MemTotal > 0 &&
 			load.MemFree != nil && *load.MemFree < ruleMemFreeShare*(*load.MemTotal) {
 			why = fmt.Sprintf("free memory %.0f%% below %.0f%%", 100*(*load.MemFree)/(*load.MemTotal), 100*ruleMemFreeShare)
@@ -129,13 +131,10 @@ func hostOverloadWithMemory(hostID string, load *hostLoadObservation, now int64,
 }
 
 func usableHostLoad(load *hostLoadObservation, now int64) bool {
-	return load != nil && (load.UpdatedAt <= 0 || now-load.UpdatedAt < hostLoadStaleMs)
+	return load != nil && load.UpdatedAt > 0 && load.UpdatedAt <= now && now-load.UpdatedAt < hostLoadStaleMs
 }
 
 func hostMemoryReservation(load *hostLoadObservation, assigned, candidate float64) string {
-	if assigned+candidate <= 0 || load.MemTotal == nil || *load.MemTotal <= 0 || load.MemFree == nil {
-		return ""
-	}
 	free := *load.MemFree
 	floor := ruleMemFreeShare * *load.MemTotal
 	remaining := free - assigned - candidate
@@ -449,6 +448,7 @@ func (a *App) recordHostLoad(hostID string, load *hostLoadObservation, onlyIfNew
 	cp.FutureMemPollAt = futureMemPollAt
 	memoryAdvanced := cp.MemFree != nil && cp.MemTotal != nil && cp.MemSampleAt > 0 &&
 		(!prevKnown || cp.MemSampleAt != hb.load.MemSampleAt)
+	observationRecovered := hb.load.placementObservationStale(cp.UpdatedAt) && !cp.placementObservationStale(cp.UpdatedAt)
 	overloaded := hostOverloadReason(hostID, &cp, cp.UpdatedAt) != ""
 	hb.load = &cp
 	hb.overloaded = overloaded
@@ -456,7 +456,7 @@ func (a *App) recordHostLoad(hostID string, load *hostLoadObservation, onlyIfNew
 	if memoryAdvanced && pipelineEvery <= 0 {
 		a.wakeDispatch()
 	}
-	return (!prevKnown && overloaded) || (prevKnown && prevOverloaded != overloaded)
+	return observationRecovered || (!prevKnown && overloaded) || (prevKnown && prevOverloaded != overloaded)
 }
 
 func (load *hostLoadObservation) setMemory(from *hostLoadObservation) {
