@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -40,7 +42,12 @@ func TestUsageReconcileIsolatesPoisonedKey(t *testing.T) {
 			('key:poison','fixture','{"reconcile":{"at":0}}'), ('key:good','fixture','{"reconcile":{"at":0}}')`)
 	lifecycleSQL(t, e, `ALTER TABLE connection_key ADD CONSTRAINT poison CHECK
 			(id <> 'key:poison' OR payload->'reconcile'->>'at' = '0')`)
+	var partial atomic.Bool
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if partial.Load() {
+			fmt.Fprint(w, `{"at":2,"keys":[{"key":"poison","usage":null,"unknown":"fixture provider unavailable"},{"key":"good","usage":4}]}`)
+			return
+		}
 		fmt.Fprint(w, `{"at":1,"keys":[{"key":"poison","usage":2},{"key":"good","usage":3}]}`)
 	}))
 	t.Cleanup(gateway.Close)
@@ -74,6 +81,16 @@ func TestUsageReconcileIsolatesPoisonedKey(t *testing.T) {
 		t.Fatalf("expected the gateway observation to stay unavailable: %v", err)
 	}
 	requirePassProblem(t, e, "reconcile", 2)
+	partial.Store(true)
+	if err := connReconcile(e.ctx, e.app); err == nil || !strings.Contains(err.Error(), "usage unavailable") {
+		t.Fatalf("expected the partial gateway report to stay unavailable: %v", err)
+	}
+	read()
+	if bad != "2" || good != "2" {
+		t.Fatalf("partial observations: poison=%q good=%q", bad, good)
+	}
+	requirePassProblem(t, e, "reconcile", 2)
+	partial.Store(false)
 	if err := connReconcile(e.ctx, e.app); err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +99,26 @@ func TestUsageReconcileIsolatesPoisonedKey(t *testing.T) {
 		AND state='open')`).Scan(&open); err != nil || open {
 		t.Fatalf("Problem open after successful observations: %t, err=%v", open, err)
 	}
+}
+
+func TestStrandedStartPassIsolatesPoisonedCommand(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,host_id) VALUES
+		('a-poison','agent_run','failed','fixture-host'), ('z-good','agent_run','failed','fixture-host');
+		INSERT INTO command (id,kind,status,execution_id,host_id)
+		SELECT id||'-start','start','started',id,'fixture-host' FROM execution;
+		INSERT INTO event (id,execution_id,event_seq,type,payload)
+		SELECT 'event:'||id||':'||id||'-start-1',id,1,'process.closed','{}' FROM execution;
+		ALTER TABLE audit_log ADD CONSTRAINT poison CHECK (target <> 'command:a-poison-start')`)
+
+	requirePassFailure(t, reconcileStrandedStartReceipts(e.ctx, e.app), "stranded-start-receipts", "a-poison-start")
+	var bad, good string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+		(SELECT status FROM command WHERE id='a-poison-start'),
+		(SELECT status FROM command WHERE id='z-good-start')`).Scan(&bad, &good); err != nil || bad != "started" || good != "unknown" {
+		t.Fatalf("start receipts: poison=%s good=%s err=%v", bad, good, err)
+	}
+	requirePassProblem(t, e, "stranded-start-receipts", 1)
 }
 
 func TestLostPassIsolatesPoisonedExecution(t *testing.T) {
@@ -149,6 +186,15 @@ func TestStaleDecisionAuditAdvancesPastPoisonedBatch(t *testing.T) {
 		t.Fatalf("expected the Problem write to fail: %v", err)
 	}
 	lifecycleSQL(t, e, `ALTER TABLE problem DROP CONSTRAINT retry_observation`)
+	cursor := &e.app.staleDecisionCursor
+	after, through := cursor.after, cursor.through
+	scanErr := errors.New("fixture scan failure")
+	err = runPassItems[string](e.ctx, e.app, "stale-lifecycle-decisions", cursor, taskWakeCohort, nil,
+		func(*Request, *passCursor) ([]string, error) { return nil, scanErr }, nil, nil)
+	if !errors.Is(err, scanErr) || cursor.after != after || cursor.through != through {
+		t.Fatalf("scan failure moved the cursor: after=%d through=%d err=%v", cursor.after, cursor.through, err)
+	}
+	requirePassProblem(t, e, "stale-lifecycle-decisions", 1)
 	// Arrivals could fill every page. Let the active sweep finish against its original upper key.
 	lifecycleSQL(t, e, `INSERT INTO question (id,kind,task_id,asked_by,text,data)
 		SELECT 'late-'||n,'agent_question','cancelled','fleet','Launch?','{"taskLaunch":true}'

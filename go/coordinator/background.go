@@ -119,7 +119,7 @@ func runPassItems[T any](ctx context.Context, a *App, name string, cursor *passC
 		rows, err = load(q, &page)
 		return err
 	}); err != nil {
-		return err
+		return errors.Join(err, reportPendingPassItems(ctx, a, name, cursor))
 	}
 	*cursor = page
 	var failures []error
@@ -147,8 +147,7 @@ func runPassItems[T any](ctx context.Context, a *App, name string, cursor *passC
 	var observation error
 	switch {
 	case cursor.unreported:
-		observation = observePassItems(ctx, a, name, cursor.failures)
-		cursor.unreported = observation != nil
+		observation = reportPendingPassItems(ctx, a, name, cursor)
 	case end && !cursor.failed && !cursor.unavailable:
 		observation = observePassItems(ctx, a, name, nil)
 	}
@@ -159,6 +158,18 @@ func runPassItems[T any](ctx context.Context, a *App, name string, cursor *passC
 		}
 	}
 	return errors.Join(errors.Join(failures...), observation)
+}
+
+func reportPendingPassItems(ctx context.Context, a *App, name string, cursor *passCursor) error {
+	if !cursor.unreported {
+		return nil
+	}
+	err := observePassItems(ctx, a, name, cursor.failures)
+	cursor.unreported = err != nil
+	if !cursor.unreported && !cursor.failed {
+		cursor.failures = nil
+	}
+	return err
 }
 
 // observePassItems reports a failed batch or clears the Problem after a complete clean sweep.

@@ -450,7 +450,9 @@ func connReconcile(ctx context.Context, a *App) error {
 	if isNull(at) {
 		at = jsonBytes(nowMs())
 	}
-	return runPassItems(ctx, a, "reconcile", &a.usageReconcileCursor, 0, []string{GLOBAL},
+	cursor := &a.usageReconcileCursor
+	defer func() { cursor.unavailable = false }()
+	reconcileErr := runPassItems(ctx, a, "reconcile", cursor, 0, []string{GLOBAL},
 		func(*Request, *passCursor) ([]usageReportKey, error) { return report.Keys, nil },
 		func(row usageReportKey) (int64, string) { return 0, row.Key },
 		func(q *Request, row usageReportKey) error {
@@ -459,6 +461,7 @@ func connReconcile(ctx context.Context, a *App) error {
 				return err
 			}
 			if usage, ok := jsonAs[float64](row.Usage); !ok {
+				cursor.unavailable = true
 				rc := keyReconcile{}
 				if k.Reconcile != nil {
 					rc = *k.Reconcile
@@ -486,6 +489,10 @@ func connReconcile(ctx context.Context, a *App) error {
 			}
 			return connKeyPut(q, *k)
 		})
+	if cursor.unavailable {
+		return errors.Join(reconcileErr, errors.New("usage unavailable for one or more keys"))
+	}
+	return reconcileErr
 }
 
 // connReconcileMarkUnknown records a top-level /v1/usage failure on each reconcilable non-retired key while preserving

@@ -1609,37 +1609,26 @@ func reconcileLostExecutions(ctx context.Context, a *App) error {
 }
 
 func reconcileStrandedStartReceipts(ctx context.Context, a *App) error {
-	var ids []string
-	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		var err error
-		ids, err = q.db().CommandsWithStrandedStartReceipt(q.ctx(), nil)
-		return err
-	}); err != nil || len(ids) == 0 {
-		return err
-	}
-	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		for _, id := range ids {
+	return runPassItems(ctx, a, "stranded-start-receipts", &a.strandedReceiptCursor, 0, []string{GLOBAL},
+		func(q *Request, _ *passCursor) ([]string, error) {
+			return q.db().CommandsWithStrandedStartReceipt(q.ctx(), nil)
+		},
+		func(id string) (int64, string) { return 0, id },
+		func(q *Request, id string) error {
 			// A late receipt may have arrived since discovery.
 			if _, err := commandStatus(q, id); err != nil {
 				return err
 			}
 			current, err := q.db().CommandsWithStrandedStartReceipt(q.ctx(), &id)
-			if err != nil {
+			if err != nil || len(current) == 0 {
 				return err
-			}
-			if len(current) == 0 {
-				continue
 			}
 			reason := "process closed without a terminal start receipt"
 			if err := commandTransition(q, id, "unknown", &reason); err != nil {
 				return err
 			}
-			if err := audit(q, "command:"+id, "status", nil, "unknown", auditExtra{Reason: reason}); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+			return audit(q, "command:"+id, "status", nil, "unknown", auditExtra{Reason: reason})
+		})
 }
 
 // requestStalledTurnShutdowns issues ordinary host stops without cancelling the
