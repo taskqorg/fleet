@@ -278,7 +278,7 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 		current = append(current, p)
 	}
 	err = a.store.Write(ctx, nil, []string{"problems:rules"}, func(q *Request) error {
-		return problemsSync(q, "digest-rules", current)
+		return digestProblemsSync(q, current, signals.flowKnown)
 	})
 	return findings, err
 }
@@ -287,6 +287,8 @@ func ruleProblemSeverity(rule string, disk contract.HostDiskCapacity) contract.P
 	switch rule {
 	case "leftovers", "youtrack-stale-open", "disk-growth":
 		return contract.ProblemSeverityInfo
+	case flowIdleRule:
+		return contract.ProblemSeverityCritical
 	case diskCapacityRule:
 		if disk.Warning != nil && *disk.Warning == contract.HostDiskCapacityLevelFailure {
 			return contract.ProblemSeverityCritical

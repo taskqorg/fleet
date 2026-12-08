@@ -22,6 +22,9 @@ type operationsSignals struct {
 	clusters []db.ProblemStuckClustersRow
 	youtrack int64
 	indices  digestIndices
+	flow     db.RulesFlowRow
+	// flowKnown is false when the flow read failed: the other digest rules still run.
+	flowKnown bool
 }
 
 type digestIndices struct {
@@ -85,6 +88,10 @@ func readOperationsSignals(q *Request, at time.Time, project *string) (operation
 		if err != nil {
 			return out, fmt.Errorf("stuck digest: %w", err)
 		}
+	}
+	out.flow, out.flowKnown, err = readFlow(q, at, project)
+	if err != nil {
+		return out, err
 	}
 	out.indices, err = readDigestIndices(q, at, project)
 	return out, err
@@ -239,6 +246,11 @@ func (s operationsSignals) findings() []contract.Finding {
 	if s.youtrack > 0 {
 		add("youtrack-stale-open", fmt.Sprintf("%d YouTrack issues lack confirmed resolution more than 24h after the linked Fleet task completed or was cancelled.", s.youtrack), float64(s.youtrack))
 	}
+	if s.flowKnown {
+		for _, f := range flowFindings(s.flow) {
+			add(f.rule, f.text, f.value)
+		}
+	}
 	return out
 }
 
@@ -284,8 +296,8 @@ func (s operationsSignals) digest() string {
 	for _, cluster := range s.clusters {
 		victims += cluster.Victims
 	}
-	digest := fmt.Sprintf("Fleet operations digest\nActivity 3h: %s\nIndices 6h: %s\nStale YouTrack: %d\nStuck: %d clusters, %d victims",
-		firstString(strings.Join(activity, ", "), "no activity"), s.indices.summary(), s.youtrack, len(s.clusters), victims)
+	digest := fmt.Sprintf("Fleet operations digest\nActivity 3h: %s\nIndices 6h: %s\nFlow 24h: %s\nStale YouTrack: %d\nStuck: %d clusters, %d victims",
+		firstString(strings.Join(activity, ", "), "no activity"), s.indices.summary(), s.flowSummary(), s.youtrack, len(s.clusters), victims)
 	for idx, cluster := range s.clusters {
 		line := fmt.Sprintf("\n%s %s: %s ×%d (%s)", digestLabel(firstString(cluster.Project, "system"), 24),
 			digestLabel(cluster.Source, 24), digestLabel(cluster.Reason, 64), cluster.Victims, clusterExamples(cluster.Examples))
