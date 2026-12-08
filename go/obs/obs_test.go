@@ -34,8 +34,8 @@ func TestHTTPOutcome(t *testing.T) {
 		refused bool
 		outcome string
 		class   string
-	}{{200, false, OK, ""}, {302, false, OK, ""}, {401, false, Refused, ""}, {403, true, Refused, ""}, {403, false, Error, "http_4xx"},
-		{409, true, Refused, ""}, {404, false, Error, "http_4xx"}, {429, false, Refused, ""}, {500, false, Error, "http_5xx"}} {
+	}{{200, false, OK, ""}, {302, false, OK, ""}, {400, false, Refused, ""}, {401, false, Refused, ""}, {403, true, Refused, ""}, {403, false, Error, "http_4xx"},
+		{409, true, Refused, ""}, {404, false, Refused, ""}, {429, false, Refused, ""}, {500, false, Error, "http_5xx"}} {
 		if o, k := HTTPOutcome(c.status, c.refused); o != c.outcome || k != c.class {
 			t.Fatal(c.status, o, k)
 		}

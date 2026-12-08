@@ -439,11 +439,15 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 		t.PipelineRunID == nil && !t.Step && startedAt != nil &&
 		time.UnixMilli(*startedAt).Before(time.Now().UTC().Truncate(24*time.Hour).Add(48*time.Hour)) && l.Connection != "" && l.Outcome == contract.CallOutcomeOk &&
 		l.Transfer == nil && l.Phase == nil && l.Usage == nil && l.Tokens == nil && l.Disabled == nil && l.KeyProblem == nil {
-		return recordSystemToolCall(q, db.ToolCallTelemetryInsertParams{
+		recorded, err := recordSystemToolCall(q, db.ToolCallTelemetryInsertParams{
 			ID: id, ProjectID: t.ProjectID, SystemActor: *t.SystemActor, ParentExecutionID: parent,
 			StartedAt: time.UnixMilli(*startedAt), EndedAt: time.UnixMilli(*endedAt),
 			WallMs: max(l.Ms, 0), Payload: jsonBytes(data),
 		}, l.Connection, l.Tool)
+		if err != nil || !recorded {
+			return recorded, err
+		}
+		return true, connObserveKey(q, l)
 	}
 	inserted, err := insertExecution(q, callExecution{ID: id, Kind: "tool_run", State: state, ProjectID: t.ProjectID, ParentExecutionID: parent,
 		ExperimentID: t.ExperimentID, TaskID: pr.TaskID, SessionID: pr.SessionID, DirectedBy: directedBy, StartedAt: startedAt, EndedAt: endedAt,
@@ -505,6 +509,12 @@ func connAccount(q *Request, id string, l contract.CallLine, step bool) error {
 			return err
 		}
 	}
+	return connObserveKey(q, l)
+}
+
+func activeKeyProblemCause(fp string) string { return "key:" + fp + ":problem" }
+
+func connObserveKey(q *Request, l contract.CallLine) error {
 	at := l.StartedAt
 	if l.ProviderAttemptAt != nil {
 		at = *l.ProviderAttemptAt
@@ -515,26 +525,40 @@ func connAccount(q *Request, id string, l contract.CallLine, step bool) error {
 		}
 	}
 	if p := l.KeyProblem; p != nil && p.Key != "" {
-		k, err := connKeyMaybe(q, "key:"+p.Key)
-		if err != nil {
+		k, err := connKeyForUpdate(q, "key:"+p.Key)
+		if err != nil || k == nil || k.State != "active" {
 			return err
 		}
-		if k != nil {
-			msg := p.Message
-			if len(msg) > 500 {
-				msg = msg[:500]
-			}
-			if at == 0 {
-				at = nowMs()
-			}
-			if k.EnabledAt != nil && int64(*k.EnabledAt) >= at {
-				return nil
-			}
-			k.Problem = &keyProblem{Status: p.Status, Message: msg, At: at}
-			if err := connKeyPut(q, *k); err != nil {
-				return err
-			}
+		if at == 0 {
+			at = nowMs()
 		}
+		if k.EnabledAt != nil && int64(*k.EnabledAt) >= at || k.Problem != nil && k.Problem.At > at {
+			return nil
+		}
+		msg := p.Message
+		if len(msg) > 500 {
+			msg = msg[:500]
+		}
+		k.Problem = &keyProblem{Status: p.Status, Message: msg, At: at}
+		if err := connKeyPut(q, *k); err != nil {
+			return err
+		}
+		return problemRaise(q, "connection-key", Problem{
+			Cause: activeKeyProblemCause(p.Key), Severity: contract.ProblemSeverityNormal, ProjectID: deref(k.ProjectID),
+			Text:        fmt.Sprintf("Active API key for %s reported a provider problem (HTTP %d).", l.Connection, p.Status),
+			RefreshText: true, Data: map[string]string{"connection": l.Connection, "keyId": k.ID},
+		})
+	}
+	if fp := deref(l.KeyFingerprint); l.Outcome == contract.CallOutcomeOk && fp != "" && at > 0 {
+		k, err := connKeyForUpdate(q, "key:"+fp)
+		if err != nil || k == nil || k.Problem == nil || k.Problem.At >= at {
+			return err
+		}
+		k.Problem = nil
+		if err := connKeyPut(q, *k); err != nil {
+			return err
+		}
+		return problemClose(q, activeKeyProblemCause(fp))
 	}
 	return nil
 }
@@ -585,6 +609,8 @@ func connComplete(q *Request, l contract.CallLine) (recorded bool, err error) {
 			if err := connAccount(q, id, l, false); err != nil {
 				return false, err
 			}
+		} else if err := connObserveKey(q, l); err != nil {
+			return false, err
 		}
 		if err := q.db().ConnTransferTotals(q.ctx(), db.ConnTransferTotalsParams{ID: id, Ms: ms}); err != nil {
 			return false, err
@@ -603,7 +629,7 @@ func connComplete(q *Request, l contract.CallLine) (recorded bool, err error) {
 }
 
 func connDisable(q *Request, fp string, status, attemptedAt int64) error {
-	k, err := connKeyMaybe(q, "key:"+fp)
+	k, err := connKeyForUpdate(q, "key:"+fp)
 	if err != nil || k == nil || k.State == "retired" || k.State == "disabled" {
 		return err
 	}
@@ -612,8 +638,11 @@ func connDisable(q *Request, fp string, status, attemptedAt int64) error {
 	}
 	st := fmt.Sprint(status)
 	reason, now := "provider answered HTTP "+st, nowMs()
-	k.State, k.DisabledReason, k.DisabledAt = "disabled", &reason, &now
+	k.State, k.DisabledReason, k.DisabledAt, k.Problem = "disabled", &reason, &now, nil
 	if err := connKeyPut(q, *k); err != nil {
+		return err
+	}
+	if err := problemClose(q, activeKeyProblemCause(fp)); err != nil {
 		return err
 	}
 	publish(q)

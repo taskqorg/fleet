@@ -2,7 +2,7 @@
 // stalls and direct signals as problem rows keyed by cause, each owned by a bot by duty; the only writer of problem
 // rows (DESIGN_RULES.md S6). A problem is not a question: a source never asks anyone. One open row per cause; a raise
 // of an open cause counts one more occurrence; a cause that returns within problemReopenHours of closing reopens its
-// row with its owner, work and conversation. The owner bot asks the owner only through problem_escalate.
+// row with its owner, work and conversation. Escalations come from duty, the watchdog or the critical SLA.
 package main
 
 import (
@@ -28,11 +28,13 @@ const (
 	problemStuckWakes  = 3  // problems.stuckWakes
 	problemStuckHours  = 48 // problems.stuckHours
 	problemWatchTTL    = 24 * time.Hour
+	problemCriticalSLA = 15 * time.Minute
 )
 
 // Problem is one current cause of a source.
 type Problem struct {
 	Cause, Text, Rule string
+	Severity          contract.ProblemSeverity
 	ProjectID         string     // "" for a system cause
 	RefreshText       bool       // Refresh the text while this problem is open.
 	RefreshData       bool       // Refresh evidence on a sync without counting another occurrence.
@@ -63,6 +65,13 @@ func problemData(source string, p Problem) ([]byte, error) {
 	return json.Marshal(data)
 }
 
+func (p Problem) severity() string {
+	if p.Severity == "" {
+		return string(contract.ProblemSeverityNormal)
+	}
+	return string(p.Severity)
+}
+
 // problemRaise opens p, or counts one more occurrence of its open row; it answers the row's id.
 func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 	data, err := problemData(source, p)
@@ -78,7 +87,9 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 		if p.Count > 0 {
 			return open.ID, problemTally(q, open.ID, p, text, data)
 		}
-		return open.ID, q.db().ProblemSeen(q.ctx(), db.ProblemSeenParams{ID: open.ID, Text: text, Data: data})
+		return open.ID, q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
+			ID: open.ID, IncrementCount: true, Text: text, Data: data, Severity: ptr(p.severity()),
+		})
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
@@ -94,14 +105,14 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 	since := tsOf(new(time.Now().Add(-problemReopenHours * time.Hour)))
 	id, err := q.db().ProblemRecentClosed(q.ctx(), db.ProblemRecentClosedParams{Cause: p.Cause, Since: since})
 	if err == nil {
-		return id, q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: id, Text: p.Text, Data: data, OwnerBotID: owner})
+		return id, q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: id, Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity()})
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
 	id = newID()
 	if err := q.db().ProblemInsert(q.ctx(), db.ProblemInsertParams{ID: id, Cause: p.Cause, Source: source, Rule: p.Rule,
-		ProjectID: optStr(p.ProjectID), Text: p.Text, Data: data, OwnerBotID: owner}); err != nil || p.Count <= 0 {
+		ProjectID: optStr(p.ProjectID), Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity()}); err != nil || p.Count <= 0 {
 		return id, err
 	}
 	return id, problemTally(q, id, p, nil, nil)
@@ -135,7 +146,7 @@ func refreshTaskRecoveryProblem(q *Request, open db.Problem, p Problem) error {
 	}); err != nil {
 		return err
 	}
-	if wake && q.app != nil {
+	if wake && open.Phase != "snoozed" && q.app != nil {
 		afterCommit(q, q.app.wakeBots)
 	}
 	return nil
@@ -172,19 +183,16 @@ func problemTally(q *Request, id string, p Problem, text *string, data []byte) e
 	if p.SeenAt != nil {
 		seen = *p.SeenAt
 	}
-	return q.db().ProblemTally(q.ctx(), db.ProblemTallyParams{ID: id, Count: int32(min(p.Count, 1<<31-1)), SeenAt: tsOf(&seen), Text: text, Data: data})
+	return q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
+		ID: id, Tally: ptr(int32(min(p.Count, 1<<31-1))), ObservedAt: tsOf(&seen),
+		Text: text, Data: data, Severity: ptr(p.severity()),
+	})
 }
 
 // problemRaise: problemRaiseID without the id.
 func problemRaise(q *Request, source string, p Problem) error {
 	_, err := problemRaiseID(q, source, p)
 	return err
-}
-
-// problemOpen: a one-off sender's cause (span writer, backup).
-func problemOpen(q *Request, cause string, projectID any, text string) error {
-	pid, _ := projectID.(string)
-	return problemRaise(q, "direct", Problem{Cause: cause, Text: text, ProjectID: pid})
 }
 
 // problemClose: the cause is gone: its open problem closes as cleared.
@@ -222,11 +230,11 @@ func problemsCloseIDs(q *Request, ids []string, reason string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	asked, err := q.db().ProblemQuestionIDs(q.ctx(), ids)
+	closed, err := q.db().ProblemsClose(q.ctx(), db.ProblemsCloseParams{Ids: ids, Reason: reason})
 	if err != nil {
 		return err
 	}
-	closed, err := q.db().ProblemsClose(q.ctx(), db.ProblemsCloseParams{Ids: ids, Reason: reason})
+	asked, err := q.db().ProblemQuestionIDs(q.ctx(), closed)
 	if err != nil {
 		return err
 	}
@@ -295,15 +303,13 @@ func problemsSyncExcept(q *Request, source string, current []Problem, hold func(
 			if p.RefreshText {
 				text = &p.Text
 			}
-			var data []byte
-			if p.RefreshData || p.Rule == diskCapacityRule {
-				data, err = problemData(source, p)
-				if err != nil {
-					return err
-				}
+			data, err := problemData(source, p)
+			if err != nil {
+				return err
 			}
-			if err := q.db().ProblemPresent(q.ctx(), db.ProblemPresentParams{
-				ID: h.ID, Text: text, Data: data, PreserveDataKey: p.PreserveDataKey,
+			if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
+				ID: h.ID, Text: text, Data: data, PreserveDataKey: p.PreserveDataKey, Severity: ptr(p.severity()),
+				DataOnlyWhenSnoozed: !p.RefreshData && p.Rule != diskCapacityRule,
 			}); err != nil {
 				return err
 			}
@@ -474,6 +480,7 @@ func problemOut(q *Request, p db.Problem) contract.ProblemRow {
 func problemOutNamed(q *Request, p db.Problem, names map[string]*string, conversation bool) contract.ProblemRow {
 	out := contract.ProblemRow{Id: p.ID, Code: problemCode(p.Seq), Cause: p.Cause, Source: p.Source, ProjectId: p.ProjectID,
 		Text: p.Text, Data: p.Data, State: contract.ProblemState(p.State), Phase: contract.ProblemPhase(p.Phase),
+		Severity: contract.ProblemSeverity(p.Severity), SnoozedUntil: formatTimePtr(p.SnoozedUntil),
 		OwnerBotId: p.OwnerBotID, Note: p.Note, Work: p.Work, QuestionId: p.QuestionID, Count: int64(p.Count),
 		Reopened: int64(p.Reopened), OpenedAt: p.OpenedAt.UTC().Format(time.RFC3339Nano), SeenAt: p.SeenAt.UTC().Format(time.RFC3339Nano),
 		PhaseAt: p.PhaseAt.UTC().Format(time.RFC3339Nano), ClosedAt: formatTimePtr(p.ClosedAt), CloseReason: p.CloseReason}
@@ -541,8 +548,13 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 		}
 		before = &p.Seq
 	}
+	var minSeverity *string
+	if r.MinSeverity != nil {
+		minSeverity = ptr(string(*r.MinSeverity))
+	}
 	rows, err := q.db().ProblemsList(q.ctx(), db.ProblemsListParams{State: state, Phase: phase, OwnerBotID: r.OwnerBotId,
-		ProjectID: r.ProjectId, Before: before, Lim: int32(lim + 1)})
+		ProjectID: r.ProjectId, Before: before, Lim: int32(lim + 1), IncludeSnoozed: r.IncludeSnoozed,
+		MinSeverity: minSeverity})
 	if err != nil {
 		return out, err
 	}
@@ -599,8 +611,20 @@ func problemMayAct(q *Request, p db.Problem) error {
 	return fail(403, "Only the problem's owner bot or the owner acts on it")
 }
 
+func problemFindLocked(q *Request, id string) (db.Problem, error) {
+	p, err := problemFind(q, id, "")
+	if err != nil {
+		return p, err
+	}
+	p, err = q.db().ProblemLock(q.ctx(), p.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return p, errNotFound
+	}
+	return p, err
+}
+
 func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.ProblemUpdateReply, error) {
-	p, err := problemFind(q, r.Id, "")
+	p, err := problemFindLocked(q, r.Id)
 	if err != nil {
 		return contract.ProblemUpdateReply{}, err
 	}
@@ -626,9 +650,35 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			return contract.ProblemUpdateReply{}, fail(409, "Task recovery Problems cannot use watching. Follow problem_recover or problem_escalate.")
 		}
 	}
+	var deadline *time.Time
+	if r.SnoozedUntil != nil {
+		if firstString(deref(phase), p.Phase) != "snoozed" {
+			return contract.ProblemUpdateReply{}, fail(400, "snoozedUntil requires phase snoozed")
+		}
+		until, err := time.Parse(time.RFC3339Nano, *r.SnoozedUntil)
+		if err != nil {
+			return contract.ProblemUpdateReply{}, fail(400, "Expected snoozedUntil in RFC 3339 format")
+		}
+		phase, deadline = ptr("snoozed"), &until
+	}
 	if phase != nil || r.Note != nil || r.Work != nil {
-		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: phase, Note: r.Note, Work: r.Work, WakeOwner: q.agent == ""}); err != nil {
+		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
+			ID: p.ID, Phase: phase, SnoozedUntil: tsOf(deadline), Note: r.Note, Work: r.Work, WakeOwner: q.agent == "",
+		}); err != nil {
 			return contract.ProblemUpdateReply{}, err
+		}
+		if phase != nil && (p.Phase == "snoozed" || *phase == "snoozed") {
+			target, extra := "problem:"+problemCode(p.Seq), auditExtra{ProjectID: p.ProjectID}
+			if p.Phase != *phase {
+				if err := audit(q, target, "phase", p.Phase, *phase, extra); err != nil {
+					return contract.ProblemUpdateReply{}, err
+				}
+			}
+			if deref(formatTimePtr(p.SnoozedUntil)) != deref(formatTimePtr(deadline)) {
+				if err := audit(q, target, "snoozedUntil", formatTimePtr(p.SnoozedUntil), formatTimePtr(deadline), extra); err != nil {
+					return contract.ProblemUpdateReply{}, err
+				}
+			}
 		}
 	}
 	if r.Close != nil {
@@ -669,7 +719,7 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 }
 
 func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract.ProblemEscalateReply, error) {
-	p, err := problemFind(q, r.Id, "")
+	p, err := problemFindLocked(q, r.Id)
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err
 	}
@@ -679,6 +729,9 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	}
 	if p.State != "open" {
 		return contract.ProblemEscalateReply{}, fail(409, "The problem is closed")
+	}
+	if p.Phase == "snoozed" {
+		return contract.ProblemEscalateReply{}, fail(409, "The problem is snoozed")
 	}
 	if p.QuestionID != nil {
 		if open, err := q.db().ProblemQuestionOpen(q.ctx(), *p.QuestionID); err != nil {
@@ -792,6 +845,10 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 			what = "problem back"
 		case "watch-expired":
 			what = "problem watch expired"
+		case "snooze-expired":
+			what = "problem snooze expired"
+		case "severity-regressed":
+			what = "problem became critical"
 		}
 		lines = append(lines, fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
 			what, problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(p.Text, 300)))
@@ -823,14 +880,18 @@ func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wak
 	if json.Unmarshal(data, &d) != nil || d.ProblemID == "" {
 		return nil
 	}
-	p, err := q.db().ProblemGet(q.ctx(), d.ProblemID)
+	p, err := q.db().ProblemLock(q.ctx(), d.ProblemID)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && (p.QuestionID == nil || *p.QuestionID != questionID || p.State != "open") {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("working"), ClearQuestion: true, WakeOwner: wakeOwner})
+	var phase *string
+	if p.Phase != "snoozed" {
+		phase = ptr("working")
+	}
+	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: phase, ClearQuestion: true, WakeOwner: wakeOwner})
 }
 
 // problemTalkOp: a person's message to the problem's owner bot, in the problem's conversation (created on the first
@@ -873,10 +934,8 @@ const (
 	dutyCause      = "duty:%s:down"
 )
 
-// problemsWatch: the watchdog (rule 6): a working problem past problems.stuckHours turns stuck; a duty bot whose
-// problem trigger fails, or whose oldest new problem waits duty.newMinutes with no run of the bot since, is down: one
-// problem without an owner and one only-you question to the owner, never one per waiting problem. Both close when the
-// bot runs again.
+// problemsWatch advances expired phases, records duty outages and escalates critical Problems that are due.
+// A down duty bot has one unowned critical Problem that closes when it runs again.
 func problemsWatch(q *Request) error {
 	if err := q.db().ProblemsStale(q.ctx(), problemStuckHours); err != nil {
 		return err
@@ -890,7 +949,11 @@ func problemsWatch(q *Request) error {
 	if err != nil {
 		return err
 	}
-	if expired > 0 && q.app != nil {
+	snoozed, err := q.db().ProblemsExpireSnoozed(q.ctx())
+	if err != nil {
+		return err
+	}
+	if expired+snoozed > 0 && q.app != nil {
 		afterCommit(q, q.app.wakeBots)
 	}
 	if err := syncStuckProblemClusters(q, now); err != nil {
@@ -924,37 +987,25 @@ func problemsWatch(q *Request) error {
 			continue
 		}
 		text := fmt.Sprintf("%s is not working: %s. %d problems wait for it. A PM can fix it or take the problems duty: tell one on Home.", b.Name, reason, b.Waiting)
-		// One down problem while it lasts: an open one only gets the current text, never one more occurrence a minute.
-		p, err := q.db().ProblemOpenGet(q.ctx(), cause)
-		if errors.Is(err, pgx.ErrNoRows) {
-			var id string
-			if id, err = problemRaiseID(q, "watchdog", Problem{Cause: cause, Text: text, Unowned: true}); err == nil {
-				p, err = q.db().ProblemGet(q.ctx(), id)
-			}
-		} else if err == nil {
-			err = q.db().ProblemPresent(q.ctx(), db.ProblemPresentParams{ID: p.ID, Text: &text})
+		// Retain one down Problem with the current evidence while the duty is unavailable.
+		const severity = contract.ProblemSeverityCritical
+		open, err := q.db().ProblemOpenByCause(q.ctx(), cause)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			err = problemRaise(q, "watchdog", Problem{Cause: cause, Text: text, Severity: severity, Unowned: true})
+		case err == nil:
+			err = q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: open.ID, Text: &text, Severity: ptr(string(severity))})
 		}
 		if err != nil {
 			return err
 		}
-		if p.QuestionID != nil {
-			if open, err := q.db().ProblemQuestionOpen(q.ctx(), *p.QuestionID); err != nil {
-				return err
-			} else if open {
-				continue
-			}
-		}
-		fleet := "fleet"
-		data := jsonBytes(struct {
-			ProblemID  string `json:"problemId"`
-			Problem    string `json:"problem"`
-			Escalation string `json:"escalation"`
-		}{p.ID, problemCode(p.Seq), "only-you"})
-		qid, err := askQuestionAs(q, questionAsk{Kind: "operator_decision", Text: text + " (" + problemCode(p.Seq) + ", only you can do this)", AskedBy: &fleet, Data: data})
-		if err != nil {
-			return err
-		}
-		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("escalated"), QuestionID: &qid}); err != nil {
+	}
+	due, err := q.db().ProblemsCriticalDue(q.ctx(), tstz(now.Add(-problemCriticalSLA)))
+	if err != nil {
+		return err
+	}
+	for _, p := range due {
+		if err := escalateCriticalProblem(q, p); err != nil {
 			return err
 		}
 	}
@@ -964,6 +1015,21 @@ func problemsWatch(q *Request) error {
 const stuckClusterSource = "stuck-cluster"
 
 // Reconcile one durable wake per cluster through the regular Problems trigger.
+// escalateCriticalProblem links the addressed decision in the same transaction as its admission.
+func escalateCriticalProblem(q *Request, p db.Problem) error {
+	code := problemCode(p.Seq)
+	text := fmt.Sprintf("Critical problem %s needs your attention. %s", code, p.Text)
+	if p.Source == "watchdog" {
+		text = fmt.Sprintf("%s (%s, only you can do this)", p.Text, code)
+	}
+	data := workStallDecision{ProblemID: p.ID, Problem: code, Escalation: "only-you"}
+	_, err := askProblemDecision(q, p, questionAsk{
+		Kind: "operator_decision", Text: text, AskedBy: ptr("fleet"), ProjectID: deref(p.ProjectID),
+		Data: jsonBytes(data), DirectToOwner: true,
+	}, ownerEmail(q))
+	return err
+}
+
 func syncStuckProblemClusters(q *Request, now time.Time) error {
 	clusters, err := q.db().ProblemStuckClusters(q.ctx(), db.ProblemStuckClustersParams{ObservedAt: tstz(now)})
 	if err != nil {
@@ -1000,7 +1066,7 @@ func syncStuckProblemClusters(q *Request, now time.Time) error {
 		if err != nil {
 			return err
 		}
-		if err := q.db().ProblemPresent(q.ctx(), db.ProblemPresentParams{ID: id, Text: &p.Text, Data: data}); err != nil {
+		if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: id, Text: &p.Text, Data: data}); err != nil {
 			return err
 		}
 		delete(unmatched, cause)
@@ -1111,13 +1177,13 @@ func botBreaker(q *Request, now time.Time) error {
 				return err
 			}
 			st.PausedAt, st.Probation = "", now.Add(breakerWindowMin*time.Minute).UTC().Format(time.RFC3339)
-			if err := q.db().ProblemTally(q.ctx(), db.ProblemTallyParams{ID: held.ID, Count: held.Count, SeenAt: tsOf(&now), Data: jsonBytes(st)}); err != nil {
+			if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: held.ID, Tally: &held.Count, ObservedAt: tsOf(&now), Data: jsonBytes(st)}); err != nil {
 				return err
 			}
 		case held != nil && !b.Paused && st.Probation == "":
 			// A person resumed it: probation from now.
 			st.PausedAt, st.Probation = "", now.Add(breakerWindowMin*time.Minute).UTC().Format(time.RFC3339)
-			if err := q.db().ProblemTally(q.ctx(), db.ProblemTallyParams{ID: held.ID, Count: held.Count, SeenAt: tsOf(&now), Data: jsonBytes(st)}); err != nil {
+			if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: held.ID, Tally: &held.Count, ObservedAt: tsOf(&now), Data: jsonBytes(st)}); err != nil {
 				return err
 			}
 		case held != nil && !b.Paused && st.Probation != "":

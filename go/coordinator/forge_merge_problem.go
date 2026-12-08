@@ -40,7 +40,7 @@ func recordMergePermissionProblem(q *Request, project, source string, d delivery
 		if err := associateMergePermission(q, source, code); err != nil {
 			return "", err
 		}
-		return code, q.db().ProblemSeen(q.ctx(), db.ProblemSeenParams{ID: open.ID})
+		return code, q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: open.ID, IncrementCount: true})
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err

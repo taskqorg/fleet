@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -76,4 +78,75 @@ func TestConnectionSpoolResumesConfirmedPrefix(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(1, complete-len(bad)+len(fourth), 0)
+}
+
+// An active key's provider complaint reaches the ledger. Older successes leave the newer failure in place.
+func TestActiveKeyProblemClears(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	t.Setenv("FLEET_SECRET_DIR", t.TempDir())
+	h := e.ownerHeaders()
+	var ignored doc
+	e.opInto(t, "connections_create", doc{"name": "openai", "provider": "openai"}, h, &ignored)
+	var key connKey
+	e.opInto(t, "connections_key_add", doc{"connection": "openai", "value": "sk-invented-problem-key"}, h, &key)
+	if _, err := e.ownerStore.pool.Exec(e.ctx, "INSERT INTO run_token(id, project_id) VALUES ('run-token:invented-regular', 'a')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO run_token(id, project_id, payload) VALUES ('run-token:invented-system', 'a', '{"systemActor":"fixture"}')`); err != nil {
+		t.Fatal(err)
+	}
+	cause := activeKeyProblemCause(key.Fingerprint)
+	at := nowMs()
+	record := func(id, token string, at int64, outcome contract.CallOutcome, problem *contract.CallKeyProblem) {
+		t.Helper()
+		l := contract.CallLine{
+			CallId: id, TokenSha256: &token, ExecutionId: ptr("fixture-execution"), Outcome: outcome,
+			Connection: "openai", Tool: "fixture", KeyFingerprint: &key.Fingerprint, StartedAt: at, KeyProblem: problem,
+		}
+		if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+			added, err := connRecord(q, l)
+			if err == nil && !added {
+				return fmt.Errorf("fixture call %s was not recorded", id)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report := &contract.CallKeyProblem{Key: key.Fingerprint, Status: 429, Message: "Fixture quota complaint"}
+	record("key-error", "invented-regular", at, contract.CallOutcomeError, report)
+	var problem contract.ProblemGetReply
+	e.opInto(t, "problem_get", doc{"cause": cause}, h, &problem)
+	var evidence struct {
+		Connection string `json:"connection"`
+		KeyID      string `json:"keyId"`
+	}
+	if err := json.Unmarshal(problem.Problem.Data, &evidence); err != nil || evidence.Connection != "openai" ||
+		evidence.KeyID != key.ID || problem.Problem.Severity != "normal" {
+		t.Fatalf("active key Problem evidence: %+v, err = %v", evidence, err)
+	}
+	record("key-older-success", "invented-regular", at-1, contract.CallOutcomeOk, nil)
+	e.opInto(t, "problem_get", doc{"cause": cause}, h, &problem)
+
+	checkCleared := func() {
+		t.Helper()
+		id := problem.Problem.Id
+		e.opInto(t, "problem_get", doc{"id": id}, h, &problem)
+		if problem.Problem.State != "closed" || deref(problem.Problem.CloseReason) != "cleared" {
+			t.Fatalf("active key Problem stayed open: %+v", problem.Problem)
+		}
+	}
+	record("key-newer-success", "invented-system", at+1, contract.CallOutcomeOk, nil)
+	checkCleared()
+
+	record("key-error-after-success", "invented-regular", at+2, contract.CallOutcomeError, report)
+	e.opInto(t, "problem_get", doc{"cause": cause}, h, &problem)
+	e.opInto(t, "connections_key_state", doc{"keyId": key.ID, "state": "draining"}, h, &ignored)
+	e.opInto(t, "connections_key_state", doc{"keyId": key.ID, "state": "active"}, h, &ignored)
+	checkCleared()
+
+	record("key-error-before-retire", "invented-regular", nowMs()+1, contract.CallOutcomeError, report)
+	e.opInto(t, "problem_get", doc{"cause": cause}, h, &problem)
+	e.opInto(t, "connections_key_state", doc{"keyId": key.ID, "state": "retired"}, h, &ignored)
+	checkCleared()
 }

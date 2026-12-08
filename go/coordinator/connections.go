@@ -246,7 +246,14 @@ func connKeyMaybe(q *Request, id string) (*connKey, error) {
 	if id == "" {
 		return nil, nil
 	}
-	r, err := q.db().ConnectionKeyByID(q.ctx(), id)
+	return connKeyResult(q.db().ConnectionKeyByID(q.ctx(), id))
+}
+
+func connKeyForUpdate(q *Request, id string) (*connKey, error) {
+	return connKeyResult(q.db().ConnectionKeyLock(q.ctx(), id))
+}
+
+func connKeyResult(r db.ConnectionKey, err error) (*connKey, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

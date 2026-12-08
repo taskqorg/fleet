@@ -534,6 +534,28 @@ func (q *Queries) ConnectionKeyByID(ctx context.Context, id string) (ConnectionK
 	return i, err
 }
 
+const connectionKeyLock = `-- name: ConnectionKeyLock :one
+SELECT id, connection_id, fingerprint, state, added_at, project_id, payload, seq, updated_at, tombstoned_at FROM connection_key WHERE id=$1 FOR UPDATE
+`
+
+func (q *Queries) ConnectionKeyLock(ctx context.Context, id string) (ConnectionKey, error) {
+	row := q.db.QueryRow(ctx, connectionKeyLock, id)
+	var i ConnectionKey
+	err := row.Scan(
+		&i.ID,
+		&i.ConnectionID,
+		&i.Fingerprint,
+		&i.State,
+		&i.AddedAt,
+		&i.ProjectID,
+		&i.Payload,
+		&i.Seq,
+		&i.UpdatedAt,
+		&i.TombstonedAt,
+	)
+	return i, err
+}
+
 const connectionKeyMove = `-- name: ConnectionKeyMove :exec
 UPDATE connection_key SET state= $1, updated_at=now() WHERE id= $2
 `

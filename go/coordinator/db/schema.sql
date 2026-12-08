@@ -1148,7 +1148,9 @@ CREATE TABLE problem (
   "stall_since" timestamp with time zone,
   "stall_stage" text,
   "stall_deadline" timestamp with time zone,
-  "stall_pass_id" text
+  "stall_pass_id" text,
+  "severity" text NOT NULL,
+  "snoozed_until" timestamp with time zone
 );
 CREATE TABLE problem_dismissal (
   "execution_id" text NOT NULL,

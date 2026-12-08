@@ -78,3 +78,28 @@ func TestBrowserRequestArrival(t *testing.T) {
 		})
 	}
 }
+
+func TestHTTPClientRefusalSpans(t *testing.T) {
+	var span *obs.Span
+	obs.SetSink(func(s *obs.Span) { span = s })
+	t.Cleanup(func() { obs.SetSink(nil) })
+	for _, tc := range []struct {
+		status  int
+		outcome string
+		class   string
+	}{
+		{http.StatusBadRequest, obs.Refused, ""},
+		{http.StatusNotFound, obs.Refused, ""},
+		{http.StatusBadGateway, obs.Error, "http_5xx"},
+	} {
+		handler := obs.Handler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			writeError(w, fail(tc.status, "Fixture"))
+		}), spanName)
+		span = nil
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/ops/fixture", nil))
+		if rec.Code != tc.status || span == nil || span.Outcome != tc.outcome || span.ErrorClass != tc.class {
+			t.Fatalf("HTTP %d: response = %d, span = %+v", tc.status, rec.Code, span)
+		}
+	}
+}
