@@ -178,7 +178,7 @@ WITH flagged AS (
   execution.host_id, ho.last_seen_at AS last_poll, coalesce(closed.updated_at,queued.closed_at) AS closed_at,
   coalesce(closed.close_data->>'exitCode',queued.close_data->>'exitCode','')::text AS exit_code,
   coalesce(ho.payload->>'outbox','')::text AS outbox,
-  coalesce(queued.closed_at IS NOT NULL OR (
+  coalesce((queued.closed_at IS NOT NULL AND jsonb_typeof(ho.payload->'outbox'->'executions')='array') OR (
    ho.payload->'outbox'->>'journalEpoch'=nullif(closed.close_data->>'receiptJournalEpoch','')
    AND jsonb_typeof(ho.payload->'outbox'->'journalPosition')='number'
    AND jsonb_typeof(closed.close_data->'receiptJournalPosition')='number'
@@ -260,9 +260,13 @@ WITH flagged AS (
  LEFT JOIN LATERAL (
   SELECT true AS terminal_queued, ex->'close' AS close_data,
    CASE WHEN jsonb_typeof(ex->'close')='object' AND (state<>'waiting' OR coalesce(data->>'waitReason','')<>'artifacts') THEN ho.last_seen_at END AS closed_at
-  FROM jsonb_array_elements(CASE WHEN jsonb_typeof(ho.payload->'outbox'->'executions')='array'
-   THEN ho.payload->'outbox'->'executions' ELSE '[]'::jsonb END) ex
-  WHERE ex->>'executionId'=execution.id AND ex->>'terminalQueued'='true' LIMIT 1
+  FROM jsonb_array_elements(CASE
+   WHEN jsonb_typeof(ho.payload->'outbox'->'executions')='array' THEN ho.payload->'outbox'->'executions'
+   WHEN jsonb_typeof(ho.payload->'lastCompleteOutbox'->'executions')='array' THEN ho.payload->'lastCompleteOutbox'->'executions'
+   ELSE '[]'::jsonb END) ex
+  WHERE ex->>'executionId'=execution.id AND ex->>'terminalQueued'='true'
+   AND (jsonb_typeof(ho.payload->'outbox'->'executions')='array'
+    OR coalesce(closed.close_data->>'exitCode',ex->'close'->>'exitCode')='0') LIMIT 1
  ) queued ON kind IN ('agent_run','host_job')
  WHERE state IN ('preparing','running','waiting')
   AND execution.seq > sqlc.arg(after_seq)::bigint

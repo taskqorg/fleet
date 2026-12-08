@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // T-FLT-141: rejection of a start acknowledgement or a control receipt is
@@ -236,6 +237,17 @@ func TestReconcileStartupPreservesQueuedCompletedTurn(t *testing.T) {
 		INSERT INTO host_observation (id,last_seen_at,payload) VALUES ('windows',now()-interval '90 seconds',
 		'{"activeExecutions":["close-in-outbox"],"outbox":{"depth":1,"executions":[{"executionId":"close-in-outbox","terminalQueued":true,"depth":1,"oldestAgeMs":12000,"close":{"exitCode":0,"turnCompleted":true}}]}}')
 		ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`)
+	// Polling can resume while the executor's outbox observation is unavailable.
+	stale := time.Now().Add(-time.Minute)
+	for range 2 {
+		if err := e.ownerStore.Write(e.ctx, nil, nil, func(q *Request) error {
+			return q.db().HostObservationPut(q.ctx(), db.HostObservationPutParams{
+				ID: "windows", LastSeenAt: &stale, Payload: json.RawMessage(`{"activeExecutions":[]}`),
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// Run the startup pass with only the persisted poll snapshot and no live poll.
 	if err := reconcileLostExecutions(e.ctx, e.app); err != nil {
 		t.Fatal(err)
