@@ -3,7 +3,7 @@
 import { AccessChanged, accessGeneration, ensureAccessGeneration, isAccessCurrent, assertAccessGeneration } from './access.ts';
 import { createEffect, createMemo, createSignal, runWithOwner, untrack } from 'solid-js';
 import { cell, readValue, type Cell, type MaybeAccessor } from './signal.ts';
-import { op, online, signedOut, OpError, type Ops, type OpName } from './api.ts';
+import { op, online, signedOut, OpError, readAccessLost, type Ops, type OpName } from './api.ts';
 import type { ViewName } from '../../contracts/generated/ops.ts';
 import { subscribe, feedState, type Change } from './feed.ts';
 import { compareKeys, type Row, type SortKey } from './lists.ts';
@@ -427,12 +427,13 @@ export function useList<K extends Kind>(kind: K, urlViewInput: MaybeAccessor<Vie
 type DocReader = { fetch: () => Promise<unknown> };
 type DocFlight = { readers: Set<DocReader>; started: number; shown: number; failed: number; scheduled: boolean; live?: boolean; cleared: number };
 const flights = new Map<string, DocFlight>();
+const liveCIRead = (key: string) => /^(gitlab_ci_pipeline|gitlab_ci_jobs|ci_job_host_pressure):/.test(key);
 function docEntry(name: string): DocEntry {
   let e = docs.get(name);
   if (!e) {
     const made: DocEntry = e = { signal: cell<Doc | null>(null), fetchedAt: 0, dirty: false, dirtySeq: 0 };
     docs.set(name, made); evictDocs();
-    restoreDoc(name, made);
+    if (!liveCIRead(name)) restoreDoc(name, made);
   }
   return e;
 }
@@ -467,7 +468,7 @@ async function startDoc(name: string, f: DocFlight, awaitResult = false, live = 
       // remounts the rows, cards and inputs it did not change.
       s.value = { data: share(s.value?.data ?? d, d), error: f.failed > read ? s.value?.error ?? null : null,
         ...(entry.dirtySeq !== dirtyAtStart ? { stale: true } : {}) };
-      persist(name, d);
+      if (!liveCIRead(name)) persist(name, d);
       if (f.failed <= read) { entry.fetchedAt = Date.now(); if (entry.dirtySeq === dirtyAtStart) entry.dirty = false; }
       touchDoc(name, entry);
     }
@@ -485,7 +486,10 @@ async function startDoc(name: string, f: DocFlight, awaitResult = false, live = 
     if (newest() && read >= f.failed) {
       f.failed = read;
       entry.fetchedAt = 0;
-      s.value = { ...s.value, data: s.value?.data ?? null, error: errMsg(e), status: e instanceof OpError ? e.status : null };
+      const status = e instanceof OpError ? e.status : null;
+      const denied = liveCIRead(name) && readAccessLost(status);
+      if (denied) f.shown = read; // A request started before the denial cannot restore its snapshot.
+      s.value = { ...s.value, data: denied ? null : s.value?.data ?? null, error: errMsg(e), status };
     }
     if (awaitResult) throw e;
   }
@@ -518,7 +522,15 @@ export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { na
     if (v?.data && decisionRead(entry.name)) invalidateDoc(entry);
     readDoc(name);
   }
-  return () => { flight.readers.delete(reader); queueMicrotask(() => { if (!flight.readers.size && flights.get(name) === flight) { flights.delete(name); evictDocs(); } }); };
+  return () => {
+    flight.readers.delete(reader);
+    queueMicrotask(() => {
+      if (flight.readers.size || flights.get(name) !== flight) return;
+      flights.delete(name);
+      if (liveCIRead(name)) { entry.signal.value = null; docs.delete(name); }
+      evictDocs();
+    });
+  };
 }
 function discardDocReads() { for (const f of flights.values()) { f.shown = f.failed = f.started; f.cleared++; } }
 

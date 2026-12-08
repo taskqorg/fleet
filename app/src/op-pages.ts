@@ -23,7 +23,7 @@ export function useOpPages<K extends OpName, R, C>(name: K, request: () => Req<K
     canFetch: name === 'bot_runs' ? () => !first.stale && !first.error && first.state === 'current' : undefined,
     reset: () => {
       const r = request();
-      if (r === null) return null;
+      if (r === null || name === 'gitlab_ci_jobs' && !first.data) return null;
       const key = canonical(r);
       return name === 'bot_runs' ? key + ':' + readResyncEpoch.value : key;
     },

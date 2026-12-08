@@ -507,6 +507,9 @@ func readForgeGateway(ctx context.Context, a *App, provider, connection, project
 			if provider == "github" && deref(line.ErrorCode) == "unknown-tool" {
 				return nil, reply, fmt.Errorf("github %s: %w: connection %s lacks it (connections_set_tools)", tool, errNotGranted, connection)
 			}
+			if provider == "gitlab" && gitlabJobAccessLost(int(line.Status)) {
+				return nil, reply, fail(int(line.Status), fmt.Sprintf("GitLab %s: HTTP %d", tool, line.Status))
+			}
 			return nil, reply, fmt.Errorf("%s %s: %s %d", provider, tool, deref(line.ErrorCode), line.Status)
 		}
 		return line.Output, reply, nil
@@ -559,7 +562,7 @@ func gitlabRead(ctx context.Context, a *App, project, host, owner, repoConn, too
 		return nil, fmt.Errorf("gitlab connection of %s: %w", host, err)
 	}
 	if !keyed {
-		return nil, fmt.Errorf("no gitlab key on connection %s", connection)
+		return nil, fmt.Errorf("no gitlab key on connection %s: %w", connection, errNotFound)
 	}
 	path := gatewayProviders["gitlab"].Tools[tool].Path
 	if path == "" {

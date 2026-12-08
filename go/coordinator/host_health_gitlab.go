@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -69,9 +71,28 @@ func projectGitlabRead(q *Request, ctx context.Context, project, host, slug, too
 	args["project_id"] = url.PathEscape(slug)
 	raw, err := gitlabRead(ctx, q.app, project, host, owner, connection, tool, args)
 	if err != nil {
-		return nil, fail(503, "GitLab job observations unavailable")
+		return nil, gitlabJobReadError(err)
 	}
 	return raw, nil
+}
+
+func gitlabJobReadError(err error) error {
+	var provider *HTTPError
+	var deferred *providerPollDeferred
+	switch {
+	case errors.Is(err, errConnUnavailable), errors.Is(err, errNotGranted):
+		return errNotFound
+	case errors.As(err, &provider) && gitlabJobAccessLost(provider.Code):
+		return errNotFound
+	case errors.As(err, &deferred) && gitlabJobAccessLost(int(deferred.status)):
+		return errNotFound
+	default:
+		return fail(503, "GitLab job observations unavailable")
+	}
+}
+
+func gitlabJobAccessLost(status int) bool {
+	return status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusNotFound
 }
 
 func gitlabCIPipeline(q *Request, r *contract.GitlabCiPipelineRequest) (contract.GitlabCiPipelineReply, error) {

@@ -1,9 +1,10 @@
-import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import {
   Button, DetailHead, DetailSection, Disclosure, ErrorBanner, HostHealthReadings, InfiniteList, HostPressureDisclosure, HostPressureReadings,
   KvRow, Skeleton, StateBadge, cause, healthRange, type StateOf,
 } from '../../../packages/ui/src/index.ts';
 import type { DeliveryItem, ExecutionHostPressureReply, GitlabCiJob, HostPressureWindow } from '../../../contracts/generated/ops.ts';
+import { readAccessLost } from '../api.ts';
 import { useOp } from '../store.ts';
 import { useOpPages } from '../op-pages.ts';
 
@@ -133,15 +134,13 @@ const gitlabFailureReasons: Record<string, string> = {
   script_failure: 'Script failed',
 };
 
-const gitlabAccessLost = (status: number | null) => status === 401 || status === 403 || status === 404;
-
 export function GitlabCIJobs(props: { item: DeliveryItem }) {
   const [open, setOpen] = createSignal(false);
   const pipeline = useOp('gitlab_ci_pipeline', () => open() ? {
     projectId: props.item.projectId, repo: props.item.repo, host: props.item.host!,
     number: props.item.number, headSha: props.item.headSha!,
   } : null, { every: 60_000 });
-  const visible = () => gitlabAccessLost(pipeline.status) || pipeline.status === 409 ? null : pipeline.data;
+  const visible = () => readAccessLost(pipeline.status) || pipeline.status === 409 ? null : pipeline.data;
   return <section data-ci-jobs tabindex={-1}><Disclosure summary="CI jobs" onToggle={setOpen}>
     <Show when={open()}>
       <Show when={visible()?.pipelineId} keyed fallback={<Show when={!pipeline.error}>
@@ -166,10 +165,13 @@ function GitlabPipelineJobs(props: { item: DeliveryItem; pipelineId: number }) {
     opts: { every: 60_000 },
   });
   const jobs = jobPage.first;
+  createEffect(() => readAccessLost(jobs.status), denied => {
+    if (denied) setSelected(undefined);
+  });
   const firstIds = createMemo(() => new Set(jobs.data?.jobs.map(job => job.id)));
   const byId = createMemo(() => new Map(jobPage.pages.rows.map(job => [job.id, job])));
   return <>
-    <Show when={!gitlabAccessLost(jobs.status) && jobs.data} fallback={<Show when={!jobs.error}><Skeleton rows={2} /></Show>}>
+    <Show when={!readAccessLost(jobs.status) && jobs.data} fallback={<Show when={!jobs.error}><Skeleton rows={2} /></Show>}>
       <InfiniteList pages={jobPage.pages} label="CI jobs" endLabel="Older jobs">
         <Show when={byId().size} fallback={<p class="muted">No jobs observed for this pipeline.</p>}>
           <For each={[...byId().keys()]}>{id =>
@@ -194,7 +196,7 @@ function GitlabJobRow(props: {
   } : null, { every: 60_000 });
   const exact = createMemo(() => {
     const job = live.data?.gitlabJob;
-    if (!job || gitlabAccessLost(live.status)) return undefined;
+    if (!job || readAccessLost(live.status)) return undefined;
     if (terminal(job) !== terminal(props.job)) return terminal(job) ? job : undefined;
     if (!props.older && (live.error || live.stale)) return undefined;
     return (job.observedAt ?? 0) >= (props.job.observedAt ?? 0) ? job : undefined;
