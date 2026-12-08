@@ -224,7 +224,22 @@ Old executors ignore the new `Command` field (the schema allows unknown fields t
 
 For the [supported browser requests](fleet-error-tracking.md#2-browser-tunnel), a valid propagated trace on a same-origin Fetch or XHR request records a coordinator `browser.request.arrival` check as soon as the request enters the HTTP handler, before reading its body, authenticating the operation or waiting for its response. The check shares the request trace ID and uses the existing asynchronous writer and trace-read access. Its success means only that the coordinator saw the request headers. A completed server span can add the handling outcome. Cloudflare and proxy forwarding are outside this observation. Missing checks or spans leave arrival unknown, including when telemetry is delayed, dropped or unavailable. A Chromium error or cancellation describes the browser outcome. It cannot establish arrival, forwarding or whether a mutation committed. Use a correlated durable receipt for a mutation outcome and treat nearby timestamps as correlation only.
 
-**Package `obs`** (new, stdlib only, in the Go module): `obs.Start(ctx, name, kind) (ctx, *Span)`, `(*Span).Set(key, value)`, `(*Span).End(err)`, `obs.Handler(http.Handler)`, `obs.Transport(http.RoundTripper)`, `obs.Pass(ctx, name, func(ctx) (items int, err error))`. Context carries trace and run identity (project, task, execution, actor); product code never passes ids by hand. Trace data rides in the request context, so handler signatures do not change. Passes have no common runner today, so stage 1 wraps each pass call site; the list is in [Detailed Implementation](#detailed-implementation). `log/slog` replaces `log` in a stage 0 change, and every line carries `trace_id` from context.
+**Package `obs`** (stdlib only, in the Go module): `obs.Start(ctx, name, kind) (ctx, *Span)`, `(*Span).Set(key, value)`, `(*Span).End(err)`, `obs.Handler(http.Handler)`, `obs.Transport(http.RoundTripper)`, `obs.Pass(ctx, name, func(ctx) (items int, err error))`. Context carries trace and run identity (project, task, execution, actor). Trace data rides in the request context. `log/slog` replaces `log` in a stage 0 change, and every line carries `trace_id` from context.
+
+### Coordinator passes
+
+`every` and `everyWake` run single-flight passes inside `obs.Pass`. The item runner isolates each item's transactional work and records the identity and reason for each failure in the pass error. Independent operations still run after a failure. Bounded scans pin the upper key for each sweep, advance past attempted items regardless of outcome, and wrap at the end so failed items can retry even when more items arrive. Scan errors leave the cursor in place.
+
+Item failures use the existing Problems path with a stable cause per pass. Further failures update that cause with the failed items and reasons observed so far in the sweep. A failed Problem write leaves those observations pending for the next pass, even if that pass cannot load its candidates. A complete clean sweep clears the cause after pending observations have been recorded. Partial success and unavailable observations, including refusals or omissions of eligible usage keys, leave recovery unknown. Pending observations and cursors live in the scheduled pass process. The [work kit](fleet-standard.md#the-standards) still owns durable retry queues.
+
+#### Drift
+
+| Scope | Progress toward the contract |
+| --- | --- |
+| Lost execution reconciliation, stranded start receipts, stalled turn shutdown and stale lifecycle decision audit | Use the common item runner. The three lost-execution scans run independently on the same schedule. |
+| Gateway execution-token cleanup and per-key usage reconciliation | Use the common item runner for token and key writes. |
+| Idle session archive | The separate retention change owns its scan and isolation. |
+| Other scheduled scans | Some loops retain shared snapshots or checkpoint transactions. Bounded task audits outside stale-decision withdrawal still start each tick from the first page. The delivery audit records each pass's behavior. |
 
 ### Host health and pressure attribution
 

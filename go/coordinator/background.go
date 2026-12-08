@@ -6,6 +6,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log"
 	"math/rand/v2"
 	"slices"
@@ -94,6 +96,104 @@ func setCoalescedScope(ctx context.Context, bg *bgTracker) func() {
 // pass never overlaps the next); d <= 0 turns it off.
 func every(ctx context.Context, name string, d time.Duration, fn func(context.Context) error) {
 	everyWake(ctx, name, d, nil, false, func(ctx context.Context, _ bool) error { return fn(ctx) })
+}
+
+// passCursor belongs to a single-flight scan. A bounded scan resumes from the last attempted sequence, then
+// sweeps from the start again. The zero value begins a sweep.
+type passCursor struct {
+	after       int64
+	through     int64
+	failures    []string
+	failed      bool
+	unreported  bool
+	unavailable bool // this scan records the effects of an unavailable observation
+}
+
+func runPassItems[T any](ctx context.Context, a *App, name string, cursor *passCursor, limit int, locks []string,
+	load func(*Request, *passCursor) ([]T, error), key func(T) (int64, string), apply func(*Request, T) error,
+) error {
+	var rows []T
+	var page passCursor
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		page = *cursor
+		rows, err = load(q, &page)
+		return err
+	}); err != nil {
+		return errors.Join(err, reportPendingPassItems(ctx, a, name, cursor))
+	}
+	*cursor = page
+	var failures []error
+	for _, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(errors.Join(failures...), err)
+		}
+		seq, id := key(row)
+		err := a.store.Write(ctx, nil, locks, func(q *Request) error { return apply(q, row) })
+		if cancelled := ctx.Err(); cancelled != nil {
+			return errors.Join(errors.Join(failures...), cancelled)
+		}
+		cursor.after = seq
+		if err != nil {
+			failure := fmt.Errorf("%s item %s: %w", name, id, err)
+			failures = append(failures, failure)
+			detail := failure.Error()
+			if !slices.Contains(cursor.failures, detail) {
+				cursor.failures = append(cursor.failures, detail)
+			}
+			cursor.failed, cursor.unreported = true, true
+		}
+	}
+	end := limit == 0 || len(rows) < limit
+	var observation error
+	switch {
+	case cursor.unreported:
+		observation = reportPendingPassItems(ctx, a, name, cursor)
+	case end && !cursor.failed && !cursor.unavailable:
+		observation = observePassItems(ctx, a, name, nil)
+	}
+	if end {
+		cursor.after, cursor.through, cursor.failed = 0, 0, false
+		if !cursor.unreported {
+			cursor.failures = nil
+		}
+	}
+	return errors.Join(errors.Join(failures...), observation)
+}
+
+func reportPendingPassItems(ctx context.Context, a *App, name string, cursor *passCursor) error {
+	if !cursor.unreported {
+		return nil
+	}
+	err := observePassItems(ctx, a, name, cursor.failures)
+	cursor.unreported = err != nil
+	if !cursor.unreported && !cursor.failed {
+		cursor.failures = nil
+	}
+	return err
+}
+
+// observePassItems reports a failed batch or clears the Problem after a complete clean sweep.
+func observePassItems(ctx context.Context, a *App, name string, failures []string) error {
+	cause := "problem:pass:" + name
+	if len(failures) > 0 {
+		return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return problemRaise(q, "background-pass", Problem{
+				Cause: cause, RefreshText: true,
+				Text: fmt.Sprintf("%s recorded %d item failure(s). First failure: %s", name, len(failures), failures[0]),
+				Data: struct {
+					Failures []string `json:"failures"`
+				}{Failures: failures},
+			})
+		})
+	}
+	var open bool
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		open, err = q.db().ProblemIsOpen(q.ctx(), cause)
+		return err
+	}); err != nil || !open {
+		return err
+	}
+	return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error { return problemClose(q, cause) })
 }
 
 // everyWake is every that a wake also runs: a receive on wake runs fn at once, and wakes during a run coalesce into

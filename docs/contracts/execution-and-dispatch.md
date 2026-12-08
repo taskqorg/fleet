@@ -10,7 +10,9 @@ The candidate executor reports startup health after an authenticated poll during
 
 New task-bound coding workers prefer lower-cost models for [declared routine work](../work-allocation.md#model-classes).
 
-Placement isolates each queued execution. A permanent invariant failure rolls back the placement, fails the still-unassigned execution with the exact diagnostic and raises one Problem per execution. Other queued work gets its placement attempt in the same pass. Retryable or unclassified errors leave the affected execution queued.
+Every background pass must isolate independent items. An item failure rolls back that item's transactional work, records its identity and reason, and leaves other items' attempts and outcomes independent. Bounded scans advance across failed items and revisit them on the next sweep. See [coordinator passes and implementation coverage](../designs/fleet-telemetry.md#coordinator-passes).
+
+For placement, a permanent invariant failure rolls back the placement, fails the still-unassigned execution with the exact diagnostic and raises one Problem per execution. Retryable or unclassified errors leave the affected execution queued.
 
 Dispatch preserves the session director on ordinary updates. A subscription take changes the director only when the current task and the selected execution record the same authorized [machine subscription take](../designs/fleet-people-access.md#5-director-and-take).
 

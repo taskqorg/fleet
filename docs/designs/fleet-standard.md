@@ -74,9 +74,11 @@ store, pipeline step, resource build/repair) has one transition table `map[from]
 `<x>Transition(q, id, event)` function, the only writer of its state column, which also runs the side
 effects (totals, ended events, command stop).
 
-**S6 Background work.** Item work (anything retried) only through the work kit: durable `attempts`,
-`next_attempt_at`, `last_error` columns, registered queues with their own period, one wake channel.
-Periodic passes only through `every()` in `background.go`. No `go func`, `time.Sleep`, tickers or
+**S6 Background work.** The work kit owns durable item retries. Registered queues keep `attempts`,
+`next_attempt_at` and `last_error` columns, their own period and one wake channel.
+Periodic passes re-observe current eligibility on the existing schedule through `every()` or `everyWake()`
+in `background.go`. See [coordinator passes](fleet-telemetry.md#coordinator-passes) for item isolation.
+No `go func`, `time.Sleep`, tickers or
 mutex maps elsewhere except HTTP/stream plumbing. Problems for the owner only through `problems.go`
 (condition rules via `problemsSync`, one dedupe rule). Wakes only through `wake_outbox` or `afterCommit`.
 

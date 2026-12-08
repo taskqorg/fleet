@@ -649,6 +649,37 @@ func (q *Queries) ConnectionKeys(ctx context.Context, connectionID *string) ([]C
 	return items, nil
 }
 
+const danglingRunTokens = `-- name: DanglingRunTokens :many
+SELECT t.id FROM run_token t
+WHERE t.revoked_at IS NULL AND t.execution_id IS NOT NULL
+ AND EXISTS (SELECT 1 FROM run_token own WHERE own.execution_id=t.execution_id AND own.step IS NULL AND own.personal IS NULL)
+ AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id=t.execution_id AND e.kind IN ('agent_run','host_job')
+  AND e.state IN ('preparing','running','waiting'))
+ORDER BY t.seq
+`
+
+// The ordinary execution token marks a run as eligible for cleanup. Its sibling tokens stay
+// eligible even if that token was already revoked during a partial cleanup.
+func (q *Queries) DanglingRunTokens(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, danglingRunTokens)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteAPIConnection = `-- name: DeleteAPIConnection :exec
 WITH c AS (DELETE FROM api_connection WHERE id= $1::text)
 DELETE FROM audit_log WHERE target= $1::text
@@ -660,41 +691,19 @@ func (q *Queries) DeleteAPIConnection(ctx context.Context, id string) error {
 	return err
 }
 
-const openRunTokenExecutions = `-- name: OpenRunTokenExecutions :many
-WITH open AS MATERIALIZED (
-  SELECT execution_id, min(seq) AS first_seq FROM run_token
-  WHERE revoked_at IS NULL AND step IS NULL AND personal IS NULL AND execution_id IS NOT NULL
-  GROUP BY execution_id
-)
-SELECT o.execution_id::text AS execution_id,
-       coalesce((SELECT e.state::text FROM execution e WHERE e.id = o.execution_id AND e.kind IN ('agent_run','host_job')), '')::text AS state
-FROM open o ORDER BY o.first_seq
+const revokeDanglingRunToken = `-- name: RevokeDanglingRunToken :execrows
+UPDATE run_token t SET revoked_at=now(), updated_at=now()
+WHERE t.id=$1 AND t.revoked_at IS NULL
+ AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.id=t.execution_id AND e.kind IN ('agent_run','host_job')
+  AND e.state IN ('preparing','running','waiting'))
 `
 
-type OpenRunTokenExecutionsRow struct {
-	ExecutionID string
-	State       string
-}
-
-// The visible run states of open execution tokens, in token order. A missing run has an empty state.
-func (q *Queries) OpenRunTokenExecutions(ctx context.Context) ([]OpenRunTokenExecutionsRow, error) {
-	rows, err := q.db.Query(ctx, openRunTokenExecutions)
+func (q *Queries) RevokeDanglingRunToken(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeDanglingRunToken, id)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	var items []OpenRunTokenExecutionsRow
-	for rows.Next() {
-		var i OpenRunTokenExecutionsRow
-		if err := rows.Scan(&i.ExecutionID, &i.State); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return result.RowsAffected(), nil
 }
 
 const revokeExecutionTokens = `-- name: RevokeExecutionTokens :execrows

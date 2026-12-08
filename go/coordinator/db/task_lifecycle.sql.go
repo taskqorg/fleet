@@ -12,8 +12,19 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const lifecycleDecisionSweepEnd = `-- name: LifecycleDecisionSweepEnd :one
+SELECT coalesce(max(seq),0)::bigint FROM question
+`
+
+func (q *Queries) LifecycleDecisionSweepEnd(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, lifecycleDecisionSweepEnd)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const staleLifecycleDecisions = `-- name: StaleLifecycleDecisions :many
-SELECT decision.id,decision.project_id,decision.reason FROM (
+SELECT decision.id,decision.seq,decision.project_id,decision.reason FROM (
 SELECT q.id, q.project_id, q.seq, (CASE WHEN p.state='closed' THEN 'Recovery Problem closed: P-' || p.seq
   ELSE 'Task reached a terminal state: ' || t.state::text END)::text AS reason
 FROM question q
@@ -38,17 +49,25 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled'
  AND q.project_id IS NOT DISTINCT FROM t.project_id
  AND ($1::text IS NULL OR t.id=$1::text)
  AND $2::text[] IS NULL
-) decision ORDER BY decision.seq LIMIT $3::int
+) decision
+WHERE decision.seq > $3::bigint
+ AND ($4::bigint IS NULL OR decision.seq <= $4::bigint)
+ AND ($5::text IS NULL OR decision.id=$5::text)
+ORDER BY decision.seq LIMIT $6::int
 `
 
 type StaleLifecycleDecisionsParams struct {
 	TaskID     *string
 	ProblemIds []string
+	AfterSeq   int64
+	ThroughSeq *int64
+	DecisionID *string
 	Lim        *int32
 }
 
 type StaleLifecycleDecisionsRow struct {
 	ID        string
+	Seq       int64
 	ProjectID *string
 	Reason    string
 }
@@ -57,7 +76,14 @@ type StaleLifecycleDecisionsRow struct {
 // The original Fleet-generated stall card used only-you. Explicit escalations have an asking actor.
 // The validated question target stays fixed when the asking conversation attaches to another task.
 func (q *Queries) StaleLifecycleDecisions(ctx context.Context, arg StaleLifecycleDecisionsParams) ([]StaleLifecycleDecisionsRow, error) {
-	rows, err := q.db.Query(ctx, staleLifecycleDecisions, arg.TaskID, arg.ProblemIds, arg.Lim)
+	rows, err := q.db.Query(ctx, staleLifecycleDecisions,
+		arg.TaskID,
+		arg.ProblemIds,
+		arg.AfterSeq,
+		arg.ThroughSeq,
+		arg.DecisionID,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +91,12 @@ func (q *Queries) StaleLifecycleDecisions(ctx context.Context, arg StaleLifecycl
 	var items []StaleLifecycleDecisionsRow
 	for rows.Next() {
 		var i StaleLifecycleDecisionsRow
-		if err := rows.Scan(&i.ID, &i.ProjectID, &i.Reason); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Seq,
+			&i.ProjectID,
+			&i.Reason,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

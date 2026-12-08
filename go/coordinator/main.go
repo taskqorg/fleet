@@ -78,6 +78,14 @@ type App struct {
 	taskStallWake       chan struct{}
 	triggerCoverage     atomic.Pointer[triggerPassCoverage]
 
+	// Each cursor belongs to its single-flight pass.
+	staleDecisionCursor   passCursor
+	lostCursor            passCursor
+	stalledTurnCursor     passCursor
+	strandedReceiptCursor passCursor
+	tokenCleanupCursor    passCursor
+	usageReconcileCursor  passCursor
+
 	envCacheGen  atomic.Uint64
 	envMu        sync.RWMutex
 	envCacheData map[string][]string

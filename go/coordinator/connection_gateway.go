@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -43,7 +44,7 @@ func init() {
 			}
 			return err
 		})
-		every(ctx, "reconcile", envMs("FLEET_RECONCILE_MS", 600000), func(ctx context.Context) error { connReconcile(ctx, a); return nil })
+		every(ctx, "reconcile", envMs("FLEET_RECONCILE_MS", 600000), func(ctx context.Context) error { return connReconcile(ctx, a) })
 	})
 }
 
@@ -349,13 +350,23 @@ var (
 // One pass: ingest without GLOBAL, republish when the blocked set changed, revoke tokens of ended or unknown runs.
 func connTickPass(ctx context.Context, a *App) error {
 	ingestCtx, ingest := obs.Start(ctx, "connections.ingest", obs.KindInternal)
-	_, err := connIngestPass(ingestCtx, a)
-	ingest.End(err)
-	if err != nil {
-		return err
-	}
+	_, ingestErr := connIngestPass(ingestCtx, a)
+	ingest.End(ingestErr)
 	var blockedJSON string
-	var toRevoke []string
+	revokeErr := runPassItems(ctx, a, "connections", &a.tokenCleanupCursor, 0, []string{GLOBAL},
+		func(q *Request, _ *passCursor) ([]string, error) { return q.db().DanglingRunTokens(q.ctx()) },
+		func(id string) (int64, string) { return 0, id },
+		func(q *Request, id string) error {
+			n, err := q.db().RevokeDanglingRunToken(q.ctx(), id)
+			if n > 0 {
+				publish(q)
+			}
+			return err
+		},
+	)
+	if ingestErr != nil {
+		return errors.Join(ingestErr, revokeErr) // budget publication needs a settled ingest observation
+	}
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		b, err := blockedConnections(q)
 		if err != nil {
@@ -369,30 +380,9 @@ func connTickPass(ctx context.Context, a *App) error {
 		}
 		sort.Strings(names)
 		blockedJSON = string(jsonBytes(names))
-		open, err := q.db().OpenRunTokenExecutions(q.ctx())
-		if err != nil {
-			return err
-		}
-		for _, run := range open {
-			if run.State == "" || executionEnds(run.State) {
-				toRevoke = append(toRevoke, run.ExecutionID)
-			}
-		}
 		return nil
 	}); err != nil {
-		return err
-	}
-	if len(toRevoke) > 0 {
-		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			for _, id := range toRevoke {
-				if err := revokeTokens(q, id); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
-			return err
-		}
+		return errors.Join(revokeErr, err)
 	}
 	lastBlockedMu.Lock()
 	changed := blockedJSON != lastBlocked
@@ -403,28 +393,29 @@ func connTickPass(ctx context.Context, a *App) error {
 	if changed {
 		schedulePublish(ctx, "connections-tick")
 	}
-	return nil
+	return revokeErr
 }
 
 // usageReport: the gateway's per-key provider usage (GET /v1/usage).
 type usageReport struct {
-	At   json.RawMessage `json:"at"`
-	Keys []struct {
-		Key     string          `json:"key"`
-		Usage   json.RawMessage `json:"usage"`
-		Unknown json.RawMessage `json:"unknown"`
-	} `json:"keys"`
+	At   json.RawMessage  `json:"at"`
+	Keys []usageReportKey `json:"keys"`
+}
+
+type usageReportKey struct {
+	Key     string          `json:"key"`
+	Usage   json.RawMessage `json:"usage"`
+	Unknown json.RawMessage `json:"unknown"`
 }
 
 // Reconcile (§2): the provider's per-key usage since the first observation against the credits recorded through the gateway.
-func connReconcile(ctx context.Context, a *App) {
+func connReconcile(ctx context.Context, a *App) error {
 	if gatewayURL() == "" {
-		return
+		return nil
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", gatewayURL()+"/v1/usage", nil)
 	if err != nil {
-		connReconcileMarkUnknown(ctx, a, "usage request: invalid gateway URL")
-		return
+		return connReconcileMarkUnknown(ctx, a, "usage request: invalid gateway URL")
 	}
 	req.Header.Set("Authorization", "Bearer "+usageToken)
 	res, err := http.DefaultClient.Do(req)
@@ -433,48 +424,48 @@ func connReconcile(ctx context.Context, a *App) {
 		if usageToken != "" {
 			reason = strings.ReplaceAll(reason, usageToken, "[redacted]")
 		}
-		connReconcileMarkUnknown(ctx, a, reason)
-		return
+		return connReconcileMarkUnknown(ctx, a, reason)
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
-		connReconcileMarkUnknown(ctx, a, fmt.Sprintf("usage HTTP %d", res.StatusCode))
-		return
+		return connReconcileMarkUnknown(ctx, a, fmt.Sprintf("usage HTTP %d", res.StatusCode))
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20+1))
 	if err != nil {
-		connReconcileMarkUnknown(ctx, a, "usage reply read error")
-		return
+		return connReconcileMarkUnknown(ctx, a, "usage reply read error")
 	}
 	if len(body) > 1<<20 {
-		connReconcileMarkUnknown(ctx, a, "usage reply too large")
-		return
+		return connReconcileMarkUnknown(ctx, a, "usage reply too large")
 	}
 	var report usageReport
 	if err := json.Unmarshal(body, &report); err != nil || report.Keys == nil {
-		connReconcileMarkUnknown(ctx, a, "usage reply invalid JSON")
-		return
+		return connReconcileMarkUnknown(ctx, a, "usage reply invalid JSON")
 	}
 	if !isNull(report.At) {
 		if _, ok := jsonAs[float64](report.At); !ok {
-			connReconcileMarkUnknown(ctx, a, "usage reply invalid JSON")
-			return
+			return connReconcileMarkUnknown(ctx, a, "usage reply invalid JSON")
 		}
 	}
 	at := orNull(report.At)
 	if isNull(at) {
 		at = jsonBytes(nowMs())
 	}
-	err = a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		for _, row := range report.Keys {
+	cursor := &a.usageReconcileCursor
+	coverageErr := a.store.Read(ctx, nil, func(q *Request) error {
+		return checkUsageReportCoverage(q, report.Keys)
+	})
+	cursor.unavailable = coverageErr != nil
+	defer func() { cursor.unavailable = false }()
+	reconcileErr := runPassItems(ctx, a, "reconcile", cursor, 0, []string{GLOBAL},
+		func(*Request, *passCursor) ([]usageReportKey, error) { return report.Keys, nil },
+		func(row usageReportKey) (int64, string) { return 0, row.Key },
+		func(q *Request, row usageReportKey) error {
 			k, err := connKeyForUpdate(q, "key:"+row.Key)
-			if err != nil {
+			if err != nil || k == nil {
 				return err
 			}
-			if k == nil {
-				continue
-			}
 			if usage, ok := jsonAs[float64](row.Usage); !ok {
+				cursor.unavailable = true
 				rc := keyReconcile{}
 				if k.Reconcile != nil {
 					rc = *k.Reconcile
@@ -500,67 +491,82 @@ func connReconcile(ctx context.Context, a *App) {
 				difference := delta - recorded
 				k.Reconcile = &keyReconcile{At: at, ProviderDelta: &delta, Recorded: &recorded, Difference: &difference}
 			}
-			if err := connKeyPut(q, *k); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		log.Printf("usage reconcile: %v", err)
+			return connKeyPut(q, *k)
+		})
+	if cursor.unavailable && coverageErr == nil {
+		coverageErr = errors.New("usage unavailable for one or more keys")
 	}
+	return errors.Join(reconcileErr, coverageErr)
+}
+
+func checkUsageReportCoverage(q *Request, rows []usageReportKey) error {
+	reconcilable, err := usageReconcileConnections(q)
+	if err != nil {
+		return err
+	}
+	keys, err := q.db().ConnectionKeys(q.ctx(), nil)
+	if err != nil {
+		return err
+	}
+	reported := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		reported["key:"+row.Key] = true
+	}
+	var missing error
+	for _, key := range keys {
+		if reconcilable[key.ConnectionID] && (key.State == "active" || key.State == "disabled") && !reported[key.ID] {
+			missing = errors.Join(missing, fmt.Errorf("usage report omitted %s", key.ID))
+		}
+	}
+	return missing
+}
+
+func usageReconcileConnections(q *Request) (map[string]bool, error) {
+	connections, err := apiConnectionAll(q)
+	if err != nil {
+		return nil, err
+	}
+	reconcilable := make(map[string]bool, len(connections))
+	for _, c := range connections {
+		p := gatewayProviders[c.Provider]
+		if p.Usage != nil && p.Usage.Path != "" && p.Usage.Field != "" {
+			reconcilable[c.Name] = true
+		}
+	}
+	return reconcilable, nil
 }
 
 // connReconcileMarkUnknown records a top-level /v1/usage failure on each reconcilable non-retired key while preserving
 // any prior measurement fields.
-func connReconcileMarkUnknown(ctx context.Context, a *App, reason string) {
-	if ctx.Err() != nil {
-		return
-	}
+func connReconcileMarkUnknown(ctx context.Context, a *App, reason string) error {
 	at := jsonBytes(nowMs())
-	err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		connections, err := apiConnectionAll(q)
-		if err != nil {
-			return err
-		}
-		reconcilable := make(map[string]bool, len(connections))
-		for _, c := range connections {
-			p := gatewayProviders[c.Provider]
-			if p.Usage != nil && p.Usage.Path != "" && p.Usage.Field != "" {
-				reconcilable[c.Name] = true
-			}
-		}
-		keys, err := connKeysList(q, nil)
-		if err != nil {
-			return err
-		}
-		for _, listed := range keys {
-			if listed.State == "retired" || (!reconcilable[listed.ConnectionID] && listed.Reconcile == nil) {
-				continue
-			}
-			k, err := connKeyForUpdate(q, listed.ID)
+	reconcilable := map[string]bool{}
+	a.usageReconcileCursor.unavailable = true
+	defer func() { a.usageReconcileCursor.unavailable = false }()
+	markErr := runPassItems(ctx, a, "reconcile", &a.usageReconcileCursor, 0, []string{GLOBAL},
+		func(q *Request, _ *passCursor) ([]db.ConnectionKey, error) {
+			var err error
+			reconcilable, err = usageReconcileConnections(q)
 			if err != nil {
-				return err
+				return nil, err
 			}
-			if k == nil {
-				continue
+			return q.db().ConnectionKeys(q.ctx(), nil)
+		},
+		func(k db.ConnectionKey) (int64, string) { return 0, k.ID },
+		func(q *Request, listed db.ConnectionKey) error {
+			k, err := connKeyForUpdate(q, listed.ID)
+			if err != nil || k == nil || k.State == "retired" || (!reconcilable[k.ConnectionID] && k.Reconcile == nil) {
+				return err
 			}
 			rc := keyReconcile{}
 			if k.Reconcile != nil {
 				rc = *k.Reconcile
 			}
-			r := reason
-			rc.At, rc.Unknown = at, &r
+			rc.At, rc.Unknown = at, &reason
 			k.Reconcile = &rc
-			if err := connKeyPut(q, *k); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		log.Printf("usage reconcile: %v", err)
-	}
+			return connKeyPut(q, *k)
+		})
+	return errors.Join(errors.New(reason), markErr)
 }
 
 // gatewayCall: one in-process call through fleet-gateway (contract.GatewayCall). idempotent is the catalogue tool's
