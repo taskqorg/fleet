@@ -178,6 +178,19 @@ WITH flagged AS (
   execution.host_id, ho.last_seen_at AS last_poll, coalesce(closed.updated_at,queued.closed_at) AS closed_at,
   coalesce(closed.close_data->>'exitCode',queued.close_data->>'exitCode','')::text AS exit_code,
   coalesce(ho.payload->>'outbox','')::text AS outbox,
+  coalesce(queued.closed_at IS NOT NULL OR (
+   ho.payload->'outbox'->>'journalEpoch'=nullif(closed.close_data->>'receiptJournalEpoch','')
+   AND jsonb_typeof(ho.payload->'outbox'->'journalPosition')='number'
+   AND jsonb_typeof(closed.close_data->'receiptJournalPosition')='number'
+   AND closed.close_data->'receiptJournalPosition'>'0'::jsonb
+   AND ho.payload->'outbox'->'journalPosition'>closed.close_data->'receiptJournalPosition'
+  ),false)::boolean AS outbox_covers_close,
+  (closed.close_data->>'cleanupUnknown' IS DISTINCT FROM 'false'
+   AND queued.close_data->>'cleanupUnknown' IS DISTINCT FROM 'false'
+   OR coalesce(closed.close_data->>'cleanupUnknown'='true',false)
+   OR coalesce(queued.close_data->>'cleanupUnknown'='true',false)
+   OR coalesce(closed.close_data->>'observedOwnedProcessesRemaining'='true',false)
+  )::boolean AS cleanup_unconfirmed,
   (coalesce(closed.close_data->>'turnCompleted',queued.close_data->>'turnCompleted','false')='true'
    OR (closed.updated_at IS NOT NULL AND EXISTS (
     SELECT 1 FROM event ev WHERE ev.execution_id=execution.id AND NOT ev.delta
@@ -255,7 +268,7 @@ WITH flagged AS (
   AND execution.seq > sqlc.arg(after_seq)::bigint
   AND (sqlc.narg(ids)::text[] IS NULL OR execution.id = ANY(sqlc.narg(ids)::text[]))
 )
-SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolean AS has_close, exit_code, turn_completed, outbox, reported_terminal_queued,
+SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolean AS has_close, exit_code, turn_completed, outbox, outbox_covers_close, cleanup_unconfirmed, reported_terminal_queued,
  CASE
   WHEN is_outbox_failed THEN 'outbox_failed_receipt'
   WHEN is_terminal_cmd THEN 'terminal_command_open_execution'
@@ -328,8 +341,9 @@ UPDATE execution SET problem='unknown:abandoned' WHERE id=$1;
 UPDATE execution_totals SET wall_ms=NULL,wall_ms_basis='unavailable' WHERE execution_id=$1;
 
 -- name: DispOpenQuestions :many
--- Questions answered back into this execution lose their recipient on abandonment.
-SELECT id FROM question WHERE execution_id=$1 AND state='open' AND kind='agent_question';
+-- For host-loss recovery a task question keeps custody of the task and its reply.
+SELECT id FROM question WHERE execution_id=sqlc.arg(execution_id) AND state='open' AND kind='agent_question'
+AND (NOT sqlc.arg(preserve_task_questions)::boolean OR task_id IS NULL);
 
 -- Dispatch (dispatch.go).
 

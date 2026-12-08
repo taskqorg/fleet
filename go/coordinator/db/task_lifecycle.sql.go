@@ -12,6 +12,26 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const directPublishingIntentExists = `-- name: DirectPublishingIntentExists :one
+SELECT EXISTS (
+ SELECT 1 FROM audit_log
+ WHERE target='execution:'||$1::text AND field='publishing_intent'
+ AND value->>'authorizationKey'=$2::text
+)::boolean
+`
+
+type DirectPublishingIntentExistsParams struct {
+	ExecutionID      string
+	AuthorizationKey string
+}
+
+func (q *Queries) DirectPublishingIntentExists(ctx context.Context, arg DirectPublishingIntentExistsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, directPublishingIntentExists, arg.ExecutionID, arg.AuthorizationKey)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const lifecycleDecisionSweepEnd = `-- name: LifecycleDecisionSweepEnd :one
 SELECT coalesce(max(seq),0)::bigint FROM question
 `
@@ -19,6 +39,43 @@ SELECT coalesce(max(seq),0)::bigint FROM question
 func (q *Queries) LifecycleDecisionSweepEnd(ctx context.Context) (int64, error) {
 	row := q.db.QueryRow(ctx, lifecycleDecisionSweepEnd)
 	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const lostRunPublishingUnconfirmed = `-- name: LostRunPublishingUnconfirmed :one
+SELECT (EXISTS (
+ SELECT 1 FROM audit_log intent
+ WHERE intent.target='execution:'||$1::text AND intent.field='publishing_intent'
+ AND NOT EXISTS (
+  SELECT 1 FROM audit_log a WHERE a.target='publishing:taskqorg/fleet' AND a.project_id=intent.project_id
+  AND a.seq>intent.seq AND a.value->>'sourceExecutionId'=$1::text
+  AND a.field=intent.value->>'action' AND a.value->>'commandId'=intent.value->>'commandId'
+  AND a.value->'result'->>'appAuthorizationKey'=intent.value->>'authorizationKey'
+  AND coalesce(a.value->>'requestId','')=intent.value->>'requestId'
+  AND a.value->>'branch'=intent.value->>'branch'
+  AND (intent.value->>'head'='' OR a.value->>'headSha'=intent.value->>'head')
+  AND coalesce(a.value->>'error','')=''
+ )
+) OR EXISTS (
+ SELECT 1 FROM command c
+ WHERE c.kind='publishing' AND c.tombstoned_at IS NULL
+ AND c.payload->'payload'->>'sourceExecutionId'=$1::text
+ AND c.payload->'payload'->>'action' NOT IN ('status','capabilities')
+ AND (c.handed_out OR c.status<>'stopped')
+ AND NOT EXISTS (
+  SELECT 1 FROM audit_log a WHERE a.target LIKE 'publishing:%' AND a.project_id=c.project_id
+  AND a.value->>'commandId'=c.id AND a.field=c.payload->'payload'->>'action'
+  AND coalesce(a.value->>'error','')=''
+ )
+))::boolean
+`
+
+// A publisher can outlive the originating run. A terminal host receipt alone
+// does not establish whether the forge mutation happened.
+func (q *Queries) LostRunPublishingUnconfirmed(ctx context.Context, executionID string) (bool, error) {
+	row := q.db.QueryRow(ctx, lostRunPublishingUnconfirmed, executionID)
+	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
 }

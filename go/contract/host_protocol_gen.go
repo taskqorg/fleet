@@ -2689,9 +2689,11 @@ func (v *OutboxOldest) Validate() error {
 }
 
 type OutboxSnapshot struct {
-	Depth      int64             `json:"depth"`
-	Executions []OutboxExecution `json:"executions"`
-	Oldest     *OutboxOldest     `json:"oldest,omitempty"`
+	Depth           int64             `json:"depth"`
+	Executions      []OutboxExecution `json:"executions"`
+	JournalEpoch    *string           `json:"journalEpoch,omitempty"`
+	JournalPosition *int64            `json:"journalPosition,omitempty"`
+	Oldest          *OutboxOldest     `json:"oldest,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2902,8 +2904,9 @@ func (v ProblemKind) Valid() bool {
 }
 
 type ProcessCloseObservation struct {
-	ExitCode      *int64 `json:"exitCode,omitempty"`
-	TurnCompleted *bool  `json:"turnCompleted,omitempty"`
+	CleanupUnknown *bool  `json:"cleanupUnknown,omitempty"`
+	ExitCode       *int64 `json:"exitCode,omitempty"`
+	TurnCompleted  *bool  `json:"turnCompleted,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2915,6 +2918,8 @@ type ProcessClosed struct {
 	CleanupUnknown                  bool                      `json:"cleanupUnknown"`
 	ExitCode                        *int64                    `json:"exitCode"`
 	ObservedOwnedProcessesRemaining *bool                     `json:"observedOwnedProcessesRemaining,omitempty"`
+	ReceiptJournalEpoch             *string                   `json:"receiptJournalEpoch,omitempty"`
+	ReceiptJournalPosition          *int64                    `json:"receiptJournalPosition,omitempty"`
 	Resources                       *ExecutionResourceSummary `json:"resources,omitempty"`
 	StderrTail                      *string                   `json:"stderrTail,omitempty"`
 	StdoutClosed                    bool                      `json:"stdoutClosed"`

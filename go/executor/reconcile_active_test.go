@@ -55,7 +55,7 @@ func TestPollReportsActiveExecutions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := queueTo(db, contract.RouteReceipts, contract.Receipt{
-		HostId: "h-active", CommandId: "cmd-outbox", ExecutionId: "exec-outbox", Status: contract.ReceiptStatusCompleted,
+		HostId: "h-active", CommandId: "cmd-outbox", ExecutionId: "exec-outbox", Status: contract.ReceiptStatusUnknown,
 		ProcessClosed: &contract.HostEvent{Data: json.RawMessage(`{"exitCode":0,"turnCompleted":true}`)},
 	}); err != nil {
 		t.Fatal(err)
@@ -79,7 +79,8 @@ func TestPollReportsActiveExecutions(t *testing.T) {
 	}
 
 	snapshot := captured.Outbox
-	if snapshot == nil || snapshot.Depth != 2 || len(snapshot.Executions) != 2 || snapshot.Oldest == nil ||
+	if snapshot == nil || snapshot.JournalEpoch == nil || *snapshot.JournalEpoch != journalObservationEpoch ||
+		snapshot.JournalPosition == nil || *snapshot.JournalPosition <= 0 || snapshot.Depth != 2 || len(snapshot.Executions) != 2 || snapshot.Oldest == nil ||
 		snapshot.Oldest.Route != contract.RouteReceipts.Path || snapshot.Oldest.AgeMs < 310000 ||
 		snapshot.Oldest.Attempts != 2 || snapshot.Oldest.LastError == nil || *snapshot.Oldest.LastError != "delivery timed out" {
 		t.Fatalf("outbox evidence: %+v", snapshot)
@@ -87,7 +88,8 @@ func TestPollReportsActiveExecutions(t *testing.T) {
 	queued := snapshot.Executions[1]
 	if queued.ExecutionId != "exec-outbox" || !queued.TerminalQueued || queued.Depth != 1 || queued.OldestAgeMs < 310000 ||
 		queued.Close == nil || queued.Close.ExitCode == nil || *queued.Close.ExitCode != 0 ||
-		queued.Close.TurnCompleted == nil || !*queued.Close.TurnCompleted {
+		queued.Close.TurnCompleted == nil || !*queued.Close.TurnCompleted ||
+		queued.Close.CleanupUnknown == nil || !*queued.Close.CleanupUnknown {
 		t.Fatalf("execution queue evidence: %+v", queued)
 	}
 

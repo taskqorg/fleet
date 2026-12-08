@@ -53,39 +53,34 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 		if err != nil {
 			return err
 		}
+		if g.directMutation {
+			if err := lockActiveAppSource(rq, g.source); err != nil {
+				return err
+			}
+		}
 		if b.HostId != projectpublisher.Executor && projectpublisher.PushAction(g.op.Action) {
 			relayCommand, err = queueAppPack(rq, g, deref(b.PackArtifactId))
 			return err
 		}
-		if fenced {
-			ctx, cancel := context.WithTimeout(rq.ctx(), 30*time.Second)
-			defer cancel()
-			if g.op.Action == "request_merge" {
-				ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
-				code, err := openMergePermissionCode(rq, "fleet", mergePermissionTarget(ref, g.op.Base))
-				if err != nil {
-					return err
-				}
-				if code != "" {
-					authorizeErr = errors.New(mergeOnHold(code))
-					return associateMergePermission(rq, g.source, code)
-				}
-				if err := bindAppMergeTarget(ctx, rq, &g.op, authorize); err != nil {
-					return err
-				}
+		if g.directMutation {
+			seen, err := rq.db().DirectPublishingIntentExists(rq.ctx(), db.DirectPublishingIntentExistsParams{
+				ExecutionID: g.source, AuthorizationKey: b.AgentToolKey,
+			})
+			if err != nil {
+				return err
 			}
-			out, authorizeErr = authorize(ctx, g.op)
-			if g.op.Action == "request_merge" && authorizeErr != nil && contract.IsMergePermissionError(authorizeErr.Error()) {
-				ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
-				d := mergePermissionTarget(ref, g.op.Base)
-				d.Branch, d.Number, d.Head = g.op.Branch, g.op.Number, g.op.Head
-				d.Mediator, d.Observation = projectpublisher.Executor, authorizeErr.Error()
-				code, err := recordMergePermissionProblem(rq, "fleet", g.source, d)
-				if err != nil {
-					return err
-				}
-				authorizeErr = errors.New(contract.MergePermissionProblemDetail(d.Observation, code))
+			if seen {
+				return fail(409, "Publishing authorization is already recorded. Read live status before retrying.")
 			}
+			intent := struct {
+				CommandID        string `json:"commandId"`
+				RequestID        string `json:"requestId"`
+				AuthorizationKey string `json:"authorizationKey"`
+				Action           string `json:"action"`
+				Branch           string `json:"branch"`
+				Head             string `json:"head"`
+			}{b.CommandId, g.request, b.AgentToolKey, g.op.Action, g.op.Branch, g.op.Head}
+			return audit(rq, "execution:"+g.source, "publishing_intent", nil, intent, auditExtra{ProjectID: ptr("fleet")})
 		}
 		return nil
 	})
@@ -102,6 +97,59 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 	if relayCommand != "" {
 		q.app.wakeHost(projectpublisher.Executor)
 		return appPackResult(q, relayCommand)
+	}
+	if fenced {
+		// The intent is committed. Reacquire the veto fence and recheck
+		// eligibility so a later veto or lost source still blocks the call.
+		providerCalled := false
+		err = q.app.store.Write(q.ctx(), q, []string{appRecoveryLock}, func(rq *Request) error {
+			if providerCalled {
+				return fail(409, "Publishing outcome is unconfirmed. Read live status before retrying.")
+			}
+			var err error
+			g, err = appPublishingScope(rq, b)
+			if err != nil {
+				return err
+			}
+			if g.directMutation {
+				if err := lockActiveAppSource(rq, g.source); err != nil {
+					return err
+				}
+			}
+			ctx, cancel := context.WithTimeout(rq.ctx(), 30*time.Second)
+			defer cancel()
+			if g.op.Action == "request_merge" {
+				ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
+				code, err := openMergePermissionCode(rq, "fleet", mergePermissionTarget(ref, g.op.Base))
+				if err != nil {
+					return err
+				}
+				if code != "" {
+					authorizeErr = errors.New(mergeOnHold(code))
+					return associateMergePermission(rq, g.source, code)
+				}
+				if err := bindAppMergeTarget(ctx, rq, &g.op, authorize); err != nil {
+					return err
+				}
+			}
+			providerCalled = true
+			out, authorizeErr = authorize(ctx, g.op)
+			if g.op.Action == "request_merge" && authorizeErr != nil && contract.IsMergePermissionError(authorizeErr.Error()) {
+				ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
+				d := mergePermissionTarget(ref, g.op.Base)
+				d.Branch, d.Number, d.Head = g.op.Branch, g.op.Number, g.op.Head
+				d.Mediator, d.Observation = projectpublisher.Executor, authorizeErr.Error()
+				code, err := recordMergePermissionProblem(rq, "fleet", g.source, d)
+				if err != nil {
+					return err
+				}
+				authorizeErr = errors.New(contract.MergePermissionProblemDetail(d.Observation, code))
+			}
+			return nil
+		})
+		if err != nil {
+			return reply, err
+		}
 	}
 	if g.op.Action == projectpublisher.ClosePR {
 		return publishAppRetirement(q, b, g, authorize)
@@ -155,9 +203,28 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 	return reply, nil
 }
 
+func lockActiveAppSource(q *Request, id string) error {
+	// Lock in abandonment's order, then recheck the scoped source.
+	if err := lockExecutionTask(q, id); err != nil {
+		return err
+	}
+	if err := q.db().DispExecLock(q.ctx(), id); err != nil {
+		return err
+	}
+	source, err := getExecution(q, id)
+	if err != nil {
+		return err
+	}
+	if source.State != "running" || source.unconfirmed() || isTrue(source.StopRequested) || isTrue(source.TaskStopRequested) {
+		return fail(409, "Publishing requires an active source execution")
+	}
+	return nil
+}
+
 type appPublishingGrant struct {
 	op               projectpublisher.Operation
 	source, request  string
+	directMutation   bool
 	recoveryArtifact string
 	packTask         string
 	packWorkspace    string
@@ -211,6 +278,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	}
 	switch contract.CommandKind(c.Kind) {
 	case contract.CommandKindStart, contract.CommandKindInput:
+		g.directMutation = op.Action != "status" && op.Action != "capabilities"
 		e, err = getExecution(q, c.ExecutionID)
 		if err != nil {
 			return g, err

@@ -80,6 +80,42 @@ SELECT EXISTS (
    AND coalesce(e.request_id,'') NOT LIKE 'recover:%' AND coalesce(e.request_id,'') NOT LIKE 'verify-delivery:%')
 )::boolean;
 
+-- name: LostRunPublishingUnconfirmed :one
+-- A publisher can outlive the originating run. A terminal host receipt alone
+-- does not establish whether the forge mutation happened.
+SELECT (EXISTS (
+ SELECT 1 FROM audit_log intent
+ WHERE intent.target='execution:'||sqlc.arg(execution_id)::text AND intent.field='publishing_intent'
+ AND NOT EXISTS (
+  SELECT 1 FROM audit_log a WHERE a.target='publishing:taskqorg/fleet' AND a.project_id=intent.project_id
+  AND a.seq>intent.seq AND a.value->>'sourceExecutionId'=sqlc.arg(execution_id)::text
+  AND a.field=intent.value->>'action' AND a.value->>'commandId'=intent.value->>'commandId'
+  AND a.value->'result'->>'appAuthorizationKey'=intent.value->>'authorizationKey'
+  AND coalesce(a.value->>'requestId','')=intent.value->>'requestId'
+  AND a.value->>'branch'=intent.value->>'branch'
+  AND (intent.value->>'head'='' OR a.value->>'headSha'=intent.value->>'head')
+  AND coalesce(a.value->>'error','')=''
+ )
+) OR EXISTS (
+ SELECT 1 FROM command c
+ WHERE c.kind='publishing' AND c.tombstoned_at IS NULL
+ AND c.payload->'payload'->>'sourceExecutionId'=sqlc.arg(execution_id)::text
+ AND c.payload->'payload'->>'action' NOT IN ('status','capabilities')
+ AND (c.handed_out OR c.status<>'stopped')
+ AND NOT EXISTS (
+  SELECT 1 FROM audit_log a WHERE a.target LIKE 'publishing:%' AND a.project_id=c.project_id
+  AND a.value->>'commandId'=c.id AND a.field=c.payload->'payload'->>'action'
+  AND coalesce(a.value->>'error','')=''
+ )
+))::boolean;
+
+-- name: DirectPublishingIntentExists :one
+SELECT EXISTS (
+ SELECT 1 FROM audit_log
+ WHERE target='execution:'||sqlc.arg(execution_id)::text AND field='publishing_intent'
+ AND value->>'authorizationKey'=sqlc.arg(authorization_key)::text
+)::boolean;
+
 -- name: TaskSupersededDeliveryReplyProblems :many
 -- A confirmed pre-install follow-up can supersede an old ownership refusal.
 -- Conflicting receipts and owner-only answers keep their recovery route.

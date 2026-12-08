@@ -1078,6 +1078,14 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	reason, cause := "The last run of "+t.Title+" "+t.Latest, "run_failed"
 	switch {
 	case deref(latest.Problem) == "unknown:abandoned":
+		// Keep the specific evidence recorded by host-loss settlement for duty.
+		p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(id, "abandoned"))
+		if err == nil && jsonPathString(p.Data, "executionId") == latest.ID {
+			return true, nil
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
+		}
 		reason, cause = "The last run was abandoned. Its outcome is unknown", "abandoned"
 	case latest.AutomaticStop == "deadline":
 		reason, cause = "Fleet stopped the automatic turn after its recovery deadline", "missing_result"

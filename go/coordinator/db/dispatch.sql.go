@@ -711,6 +711,19 @@ WITH flagged AS (
   execution.host_id, ho.last_seen_at AS last_poll, coalesce(closed.updated_at,queued.closed_at) AS closed_at,
   coalesce(closed.close_data->>'exitCode',queued.close_data->>'exitCode','')::text AS exit_code,
   coalesce(ho.payload->>'outbox','')::text AS outbox,
+  coalesce(queued.closed_at IS NOT NULL OR (
+   ho.payload->'outbox'->>'journalEpoch'=nullif(closed.close_data->>'receiptJournalEpoch','')
+   AND jsonb_typeof(ho.payload->'outbox'->'journalPosition')='number'
+   AND jsonb_typeof(closed.close_data->'receiptJournalPosition')='number'
+   AND closed.close_data->'receiptJournalPosition'>'0'::jsonb
+   AND ho.payload->'outbox'->'journalPosition'>closed.close_data->'receiptJournalPosition'
+  ),false)::boolean AS outbox_covers_close,
+  (closed.close_data->>'cleanupUnknown' IS DISTINCT FROM 'false'
+   AND queued.close_data->>'cleanupUnknown' IS DISTINCT FROM 'false'
+   OR coalesce(closed.close_data->>'cleanupUnknown'='true',false)
+   OR coalesce(queued.close_data->>'cleanupUnknown'='true',false)
+   OR coalesce(closed.close_data->>'observedOwnedProcessesRemaining'='true',false)
+  )::boolean AS cleanup_unconfirmed,
   (coalesce(closed.close_data->>'turnCompleted',queued.close_data->>'turnCompleted','false')='true'
    OR (closed.updated_at IS NOT NULL AND EXISTS (
     SELECT 1 FROM event ev WHERE ev.execution_id=execution.id AND NOT ev.delta
@@ -788,7 +801,7 @@ WITH flagged AS (
   AND execution.seq > $4::bigint
   AND ($5::text[] IS NULL OR execution.id = ANY($5::text[]))
 )
-SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolean AS has_close, exit_code, turn_completed, outbox, reported_terminal_queued,
+SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolean AS has_close, exit_code, turn_completed, outbox, outbox_covers_close, cleanup_unconfirmed, reported_terminal_queued,
  CASE
   WHEN is_outbox_failed THEN 'outbox_failed_receipt'
   WHEN is_terminal_cmd THEN 'terminal_command_open_execution'
@@ -828,6 +841,8 @@ type DispLostCandidatesRow struct {
 	ExitCode               string
 	TurnCompleted          bool
 	Outbox                 string
+	OutboxCoversClose      bool
+	CleanupUnconfirmed     bool
 	ReportedTerminalQueued bool
 	Cause                  string
 }
@@ -859,6 +874,8 @@ func (q *Queries) DispLostCandidates(ctx context.Context, arg DispLostCandidates
 			&i.ExitCode,
 			&i.TurnCompleted,
 			&i.Outbox,
+			&i.OutboxCoversClose,
+			&i.CleanupUnconfirmed,
 			&i.ReportedTerminalQueued,
 			&i.Cause,
 		); err != nil {
@@ -982,11 +999,17 @@ func (q *Queries) DispOpenDelegations(ctx context.Context) ([][]byte, error) {
 
 const dispOpenQuestions = `-- name: DispOpenQuestions :many
 SELECT id FROM question WHERE execution_id=$1 AND state='open' AND kind='agent_question'
+AND (NOT $2::boolean OR task_id IS NULL)
 `
 
-// Questions answered back into this execution lose their recipient on abandonment.
-func (q *Queries) DispOpenQuestions(ctx context.Context, executionID *string) ([]string, error) {
-	rows, err := q.db.Query(ctx, dispOpenQuestions, executionID)
+type DispOpenQuestionsParams struct {
+	ExecutionID           *string
+	PreserveTaskQuestions bool
+}
+
+// For host-loss recovery a task question keeps custody of the task and its reply.
+func (q *Queries) DispOpenQuestions(ctx context.Context, arg DispOpenQuestionsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, dispOpenQuestions, arg.ExecutionID, arg.PreserveTaskQuestions)
 	if err != nil {
 		return nil, err
 	}

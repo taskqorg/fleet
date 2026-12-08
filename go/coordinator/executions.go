@@ -434,11 +434,15 @@ func executionsRawBySession(q *Request, sid string) ([]rawObject, error) {
 // executionPut writes *v as an execution record (agent_run or host_job) and reads back what the write completed
 // (a trace) into it.
 func executionPut[T any](q *Request, v *T) error {
+	return executionPutSettling(q, v, true)
+}
+
+func executionPutSettling[T any](q *Request, v *T, settleIdle bool) error {
 	var r rawObject
 	if err := json.Unmarshal(jsonBytes(*v), &r); err != nil || r == nil {
 		return fmt.Errorf("execution record is not an object")
 	}
-	if err := executionPutRaw(q, r); err != nil {
+	if err := executionPutRawSettling(q, r, settleIdle); err != nil {
 		return err
 	}
 	return json.Unmarshal(jsonBytes(r), v)
@@ -512,6 +516,10 @@ func resolveExecutionBotID(q *Request, e rawObject, sess *agentSession, handoff 
 // (executionTransitions, moved by executionTransition); observation stays 'unconfirmed' only while the state does not move.
 // kind is fixed by the first write. Both live in their columns only, then the record's task settles.
 func executionPutRaw(q *Request, e rawObject) error {
+	return executionPutRawSettling(q, e, true)
+}
+
+func executionPutRawSettling(q *Request, e rawObject, settleIdle bool) error {
 	id := e.text("id")
 	previous, err := q.db().ExecutionStateOf(q.ctx(), id)
 	if err != nil {
@@ -683,7 +691,7 @@ func executionPutRaw(q *Request, e rawObject) error {
 				return err
 			}
 		}
-		if prev == "" || executionEnds(state) && (state != prev || observation != previous.Observation) {
+		if settleIdle && (prev == "" || executionEnds(state) && (state != prev || observation != previous.Observation)) {
 			if q.tx != nil {
 				if serr := exec(q, "SAVEPOINT settle_idle_task"); serr != nil {
 					return serr
@@ -1534,15 +1542,7 @@ func executionsReconcile(q *Request, r *contract.ExecutionsReconcileRequest) (co
 	if err := acquireTxLock(q, DISPATCH); err != nil {
 		return out, err
 	}
-	sessions, err := q.db().DispExecSessions(q.ctx(), candidateIDs)
-	if err != nil {
-		return out, err
-	}
-	sessLocks := make([]string, 0, len(sessions))
-	for _, sid := range sessions {
-		sessLocks = append(sessLocks, "session:"+sid)
-	}
-	if err := acquireTxLock(q, sessLocks...); err != nil {
+	if err := lockLostSessions(q, candidateIDs); err != nil {
 		return out, err
 	}
 	for _, id := range candidateIDs {
@@ -1570,7 +1570,7 @@ func executionsReconcile(q *Request, r *contract.ExecutionsReconcileRequest) (co
 				reason = *r.Reason
 			}
 		}
-		state, err := executionAbandon(q, c.ID, reason)
+		state, err := settleLostCandidate(q, c, reason)
 		if err != nil {
 			return out, err
 		}
@@ -1589,6 +1589,18 @@ func executionsReconcile(q *Request, r *contract.ExecutionsReconcileRequest) (co
 	return out, nil
 }
 
+func lockLostSessions(q *Request, ids []string) error {
+	sessions, err := q.db().DispExecSessions(q.ctx(), ids)
+	if err != nil {
+		return err
+	}
+	locks := make([]string, 0, len(sessions))
+	for _, sid := range sessions {
+		locks = append(locks, "session:"+sid)
+	}
+	return acquireTxLock(q, locks...)
+}
+
 func reconcileLostExecutions(ctx context.Context, a *App) error {
 	return runPassItems(ctx, a, "lost", &a.lostCursor, 0, []string{GLOBAL, DISPATCH},
 		func(q *Request, page *passCursor) ([]db.DispLostCandidatesRow, error) {
@@ -1599,12 +1611,15 @@ func reconcileLostExecutions(ctx context.Context, a *App) error {
 		},
 		func(c db.DispLostCandidatesRow) (int64, string) { return c.Seq, c.ID },
 		func(q *Request, candidate db.DispLostCandidatesRow) error {
+			if err := lockLostSessions(q, []string{candidate.ID}); err != nil {
+				return err
+			}
 			// Re-check under row lock so a concurrent receipt wins.
 			c, still, err := lockLostCandidate(q, candidate.ID)
 			if err != nil || !still {
 				return err
 			}
-			if _, err := executionAbandon(q, c.ID, lostCandidateReason(a, c)); err != nil {
+			if _, err := settleLostCandidate(q, c, lostCandidateReason(a, c)); err != nil {
 				return err
 			}
 			publish(q)
@@ -1634,6 +1649,14 @@ func reconcileStrandedStartReceipts(ctx context.Context, a *App) error {
 			}
 			return audit(q, "command:"+id, "status", nil, "unknown", auditExtra{Reason: reason})
 		})
+}
+
+func settleLostCandidate(q *Request, c db.DispLostCandidatesRow, reason string) (string, error) {
+	cause := lostCandidateCause(c)
+	if c.Kind == "agent_run" && (cause == "process_closed_host_missing" || cause == "process_closed_host_offline") {
+		return abandonExecution(q, c.ID, reason, &c)
+	}
+	return executionAbandon(q, c.ID, reason)
 }
 
 // requestStalledTurnShutdowns issues ordinary host stops without cancelling the
@@ -1672,6 +1695,10 @@ func requestStalledTurnShutdowns(ctx context.Context, a *App) error {
 // the caller promotes queued work once after its batch. It returns the state of an
 // execution it leaves alone ("unknown": not an agent run or host job), "" when it ended it.
 func executionAbandon(q *Request, id, reason string) (string, error) {
+	return abandonExecution(q, id, reason, nil)
+}
+
+func abandonExecution(q *Request, id, reason string, hostLoss *db.DispLostCandidatesRow) (string, error) {
 	if err := lockExecutionTask(q, id); err != nil {
 		return "", err
 	}
@@ -1723,7 +1750,9 @@ func executionAbandon(q *Request, id, reason string) (string, error) {
 		return "", err
 	}
 	// Record the loss and withdraw questions that need the old turn before executionPut settles its task.
-	asked, err := q.db().DispOpenQuestions(q.ctx(), &id)
+	asked, err := q.db().DispOpenQuestions(q.ctx(), db.DispOpenQuestionsParams{
+		ExecutionID: &id, PreserveTaskQuestions: hostLoss != nil,
+	})
 	if err != nil {
 		return "", err
 	}
@@ -1741,7 +1770,8 @@ func executionAbandon(q *Request, id, reason string) (string, error) {
 	}
 	now := nowMs()
 	e.State, e.StopRequested, e.StopDetail, e.Error, e.UpdatedAt, e.FinishedAt = "failed", ptr(true), "abandoned", "abandoned: "+reason, now, jsonBytes(now)
-	if err := executionPut(q, &e); err != nil {
+	// A host-loss continuation needs the final observation and handoff state before it can take custody.
+	if err := executionPutSettling(q, &e, hostLoss == nil); err != nil {
 		return "", err
 	}
 	if err := markObservation(q, id, "unconfirmed"); err != nil {
@@ -1763,6 +1793,9 @@ func executionAbandon(q *Request, id, reason string) (string, error) {
 		if err := agentCommandReceipt(q, &starts[0], &e, "failed"); err != nil {
 			return "", err
 		}
+	}
+	if hostLoss != nil {
+		return "", recoverHostLostTask(q, *hostLoss, starts)
 	}
 	return "", nil
 }

@@ -449,6 +449,8 @@
       "required": ["depth", "executions"],
       "properties": {
         "depth": {"type": "integer"},
+        "journalEpoch": {"type": "string", "description": "Identity of the executor process ordering its journal observations."},
+        "journalPosition": {"type": "integer", "description": "Position assigned when the outbox snapshot began."},
         "oldest": {"$ref": "#/$defs/OutboxOldest"},
         "executions": {"type": "array", "items": {"$ref": "#/$defs/OutboxExecution"}}
       }
@@ -1965,7 +1967,8 @@
       "type": "object",
       "properties": {
         "exitCode": {"type": "integer"},
-        "turnCompleted": {"type": "boolean"}
+        "turnCompleted": {"type": "boolean"},
+        "cleanupUnknown": {"type": "boolean", "description": "Whether process ownership cleanup or the terminal receipt remains unconfirmed."}
       }
     },
     "ProcessClosed": {
@@ -1979,6 +1982,8 @@
           ]
         },
         "turnCompleted": {"type": "boolean"},
+        "receiptJournalEpoch": {"type": "string", "description": "Executor process that observed the journaled receipt before legacy close delivery."},
+        "receiptJournalPosition": {"type": "integer", "description": "Zero until the executor records its post-journal observation before legacy close delivery."},
         "stdoutClosed": {
           "type": "boolean"
         },

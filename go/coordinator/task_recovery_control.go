@@ -10,6 +10,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -478,6 +479,158 @@ func requireNoTaskRecoveryDeliveryEvidence(q *Request, taskID string) error {
 		return fail(409, "The task already has scoped delivery evidence to reconcile")
 	}
 	return err
+}
+
+// recoverHostLostTask runs under the same locks and transaction as abandonment.
+// An existing custodian (including the delivery reducer) keeps its normal wake.
+func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow, starts []agentCommand) error {
+	id, err := q.db().ExecutionTaskOf(q.ctx(), loss.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || id == nil {
+		return err
+	}
+	t, err := taskLoad(q, *id)
+	if err != nil || !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
+		return err
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: id})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && latest.ID != loss.ID {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if retired, err := designRetiredSession(q, t, deref(latest.SessionID)); err != nil || retired {
+		return err
+	}
+	if owned, err := q.db().TaskDeliveryVerificationOwnsExecution(q.ctx(), loss.ID); err != nil || owned {
+		return err
+	}
+	if installed, err := installedDeliverySupersedesStall(q, *id, loss.ID); err != nil || installed {
+		return err
+	}
+	if pending, err := q.db().TaskHasPendingWork(q.ctx(), id); err != nil || pending {
+		return err
+	}
+	if blocked, err := waitReason(q, *id); err != nil || blocked != "" {
+		return err
+	}
+
+	duty := func(reason string) error {
+		return taskRecoveryProblem(q, t, loss.ID, deref(latest.SessionID), "Host loss: "+reason, "abandoned")
+	}
+	fenced := func(err error) error {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code < 500 {
+			return duty(refusal.Msg)
+		}
+		return err
+	}
+	// The existing retry checks protect retained replies, forge references,
+	// eligible results, current authority and linked work.
+	if err := recoveryControlReady(q, t, latest, "abandoned", "retry", false); err != nil {
+		return fenced(err)
+	}
+	if err := protectRetainedRecoveryResult(q, t.ID, latest); err != nil {
+		return fenced(err)
+	}
+	publishingUnconfirmed, err := q.db().LostRunPublishingUnconfirmed(q.ctx(), loss.ID)
+	if err != nil {
+		return err
+	}
+	if publishingUnconfirmed {
+		return duty("A linked publishing action has no confirmed forge result")
+	}
+	if untrackedForgeGrant(starts) {
+		return duty("The lost run could publish outside the Fleet App without a durable handout")
+	}
+	s, err := taskRecoveryRetrySession(q, t, latest, "abandoned", true, true)
+	if err != nil {
+		return fenced(err)
+	}
+	if !loss.OutboxCoversClose {
+		return duty("The last host outbox observation does not cover the process close")
+	}
+	if loss.CleanupUnconfirmed {
+		return duty("The lost run's owned-process cleanup is unconfirmed")
+	}
+	if hostLossOutboxUncertain(loss) {
+		return duty("The host outbox may still contain requests with unconfirmed effects")
+	}
+	r, err := q.db().TaskRecoveryGet(q.ctx(), *id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	now := time.Now()
+	r, progress, err := taskRecoveryBudget(q, now, t, r)
+	if err != nil {
+		return err
+	}
+	if reason := recoveryStopReason(now, r, progress); reason != "" {
+		return duty(reason)
+	}
+	input := "Fleet lost the previous run on its host. Continue this task from the retained conversation, results and worktree. " +
+		"Read back the state of any prior external action before repeating it, and leave it untouched if its outcome remains unknown."
+	if err := exec(q, "SAVEPOINT host_loss_continuation"); err != nil {
+		return err
+	}
+	continued, err := admitBudgetedTaskContinuation(q, t, s, "recover:host-loss:"+loss.ID, input, progress)
+	if err != nil {
+		var refusal *HTTPError
+		if !errors.As(err, &refusal) || refusal.Code >= 500 {
+			return err
+		}
+		if err := exec(q, "ROLLBACK TO SAVEPOINT host_loss_continuation"); err != nil {
+			return err
+		}
+		if err := duty(refusal.Msg); err != nil {
+			return err
+		}
+	}
+	if err := exec(q, "RELEASE SAVEPOINT host_loss_continuation"); err != nil || continued == nil {
+		return err
+	}
+	return closeTaskRecoveryKind(q, t.ID, "abandoned")
+}
+
+func untrackedForgeGrant(starts []agentCommand) bool {
+	for _, command := range starts {
+		var start contract.StartPayload
+		if json.Unmarshal(command.Payload, &start) != nil {
+			return true
+		}
+		var settings runSettings
+		if lenientDecode(jsonBytes(start.Project), &settings) != nil {
+			return true
+		}
+		if isTrue(start.ReadOnly) || settings.Execution == nil || !settings.Execution.Forge {
+			continue
+		}
+		profileID, _ := jsonText(start.AgentConfig["id"])
+		if len(settings.Execution.Profiles) != 0 && !slices.Contains(settings.Execution.Profiles, profileID) {
+			continue
+		}
+		ref, ok := forgeSelectedRepoRef(settings, command.HostID)
+		if deref(start.ProjectId) != "fleet" || !ok || !projectpublisher.Required(ref) {
+			return true
+		}
+	}
+	return false
+}
+
+func hostLossOutboxUncertain(loss db.DispLostCandidatesRow) bool {
+	var outbox contract.OutboxSnapshot
+	if json.Unmarshal([]byte(loss.Outbox), &outbox) != nil || outbox.Executions == nil {
+		return true
+	}
+	for _, run := range outbox.Executions {
+		if run.ExecutionId == loss.ID {
+			return run.Depth != 1 || !run.TerminalQueued
+		}
+	}
+	return false
 }
 
 func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, lock, dutyRetry bool) (*agentSession, error) {

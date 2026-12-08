@@ -62,12 +62,22 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 	})
 	q := &Request{app: env.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
 	b := contract.PublishingAppRequest{HostId: host, ExecutionId: source, CommandId: cmd, AgentToolKey: "invented-request",
-		Action: "publish_draft", Title: ptr("fixture"), Body: ptr(""), ExpectedHeadSha: ptr(strings.Repeat("a", 40))}
+		Action: "publish_draft", Title: ptr("fixture"), Body: ptr(""), ExpectedHeadSha: ptr(strings.Repeat("a", 40)),
+		RequestId: ptr("invented-direct-draft")}
 	hits := 0
 	authorize := func(_ context.Context, op projectpublisher.Operation) (projectpublisher.Reply, error) {
 		hits++
 		if op.Branch != "fleet/"+contract.WorkspaceSession(session, key) || op.Base != "main" || op.Head != *b.ExpectedHeadSha {
 			t.Fatalf("incorrect scoped operation: %+v", op)
+		}
+		if err := env.app.store.Read(env.ctx, nil, func(q *Request) error {
+			pending, err := q.db().LostRunPublishingUnconfirmed(q.ctx(), source)
+			if err == nil && pending != (op.Action != "status") {
+				t.Fatalf("unconfirmed publishing intent during %s = %t", op.Action, pending)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
 		}
 		return projectpublisher.Reply{Ticket: "invented-single-use-ticket"}, nil
 	}
@@ -75,9 +85,60 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 	if err != nil || deref(got.Ticket) != "invented-single-use-ticket" || hits != 1 {
 		t.Fatalf("normal start command could not publish: %+v, %v", got, err)
 	}
+	if _, err := publishApp(q, &b, authorize); err == nil || !strings.Contains(err.Error(), "authorization is already recorded") || hits != 1 {
+		t.Fatalf("the same authorization reached the publisher again: %v", err)
+	}
+	overlap := b
+	overlap.AgentToolKey = "invented-overlap-authorization"
+	if reply, err := publishApp(q, &overlap, func(context.Context, projectpublisher.Operation) (projectpublisher.Reply, error) {
+		return projectpublisher.Reply{Ticket: "invented-overlap-ticket"}, nil
+	}); err != nil || deref(reply.Ticket) != "invented-overlap-ticket" {
+		t.Fatalf("second authorization with the same request: %+v, %v", reply, err)
+	}
 	// One task cannot recover its PR from a fresh managed branch. The prior publication
 	// receipt belongs to this very task, but names its original workspace.
 	branch := "fleet/" + contract.WorkspaceSession(session, key)
+	write(func(q *Request) error {
+		for _, key := range []string{"invented-other-authorization", b.AgentToolKey, overlap.AgentToolKey} {
+			record := contract.PublishingHostRecord{CommandId: &cmd, RequestId: b.RequestId,
+				SourceExecutionId: &source, Branch: branch, HeadSha: *b.ExpectedHeadSha,
+				Result: jsonBytes(doc{"appAuthorizationKey": key})}
+			if err := audit(q, "publishing:"+projectpublisher.Repo, b.Action, nil, record, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+				return err
+			}
+			pending, err := q.db().LostRunPublishingUnconfirmed(q.ctx(), source)
+			if err != nil || pending != (key != overlap.AgentToolKey) {
+				t.Fatalf("pending publication after receipt for %s = %t, %v", key, pending, err)
+			}
+		}
+		return nil
+	})
+	merge := b
+	merge.Action = "request_merge"
+	merge.AgentToolKey = "invented-merge-authorization"
+	mergeResult := jsonBytes(doc{"number": 3, "branch": branch, "headSha": *b.ExpectedHeadSha})
+	mergeCalls := 0
+	if _, err := publishApp(q, &merge, func(_ context.Context, op projectpublisher.Operation) (projectpublisher.Reply, error) {
+		if op.Action == projectpublisher.ResolveMergeTarget {
+			return projectpublisher.Reply{Result: mergeResult}, nil
+		}
+		mergeCalls++
+		return projectpublisher.Reply{Result: mergeResult}, env.app.store.Read(env.ctx, nil, func(q *Request) error {
+			pending, err := q.db().LostRunPublishingUnconfirmed(q.ctx(), source)
+			if err == nil && !pending {
+				return fmt.Errorf("merge reached the provider before committing its authorization")
+			}
+			return err
+		})
+	}); err != nil || mergeCalls != 1 {
+		t.Fatalf("direct merge authorization called the provider %d times: %v", mergeCalls, err)
+	}
+	write(func(q *Request) error {
+		record := contract.PublishingHostRecord{CommandId: &cmd, RequestId: merge.RequestId,
+			SourceExecutionId: &source, Branch: branch, HeadSha: *b.ExpectedHeadSha,
+			Result: jsonBytes(doc{"appAuthorizationKey": merge.AgentToolKey})}
+		return audit(q, "publishing:"+projectpublisher.Repo, merge.Action, nil, record, auditExtra{ProjectID: ptr("fleet")})
+	})
 	t.Run("delayed initial draft reuses its verified pack and audited relay", func(t *testing.T) {
 		prior := newID()
 		request := "invented-initial-draft"
