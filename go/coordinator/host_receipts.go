@@ -8,6 +8,8 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
+	"slices"
 	"strconv"
 
 	"fleet/contract"
@@ -24,7 +26,7 @@ func init() {
 		}
 		var refused error
 		out, err := receiptTx(q, true, locks, func() (any, string, error) {
-			reply, ended, err := q.app.statusReceiptIn(q, b)
+			reply, ended, err := q.app.statusReceiptIn(q, b, locks)
 			refused = nil
 			if errors.Is(err, errEventSequenceConflict) {
 				// Persist the conflict without a close event or receipt, as the events route does.
@@ -59,30 +61,47 @@ func receiptLocks(b *contract.Receipt) []string {
 	}
 }
 
-// Standalone agent runs settle under the locks of their execution and the
-// conversations they can write. Their process-close work can be substantial,
-// and placement already checks the session lock before starting another turn.
-// The run's kind, pipeline link and conversation lineage are set at creation.
+// Plan standalone receipts under the execution and conversation locks. The
+// receipt rechecks this plan after acquiring those locks and the execution row.
 func hostReceiptLocks(q *Request, b *contract.Receipt) ([]string, error) {
 	locks := receiptLocks(b)
 	if locks[0] != GLOBAL {
 		return locks, nil
 	}
 	err := q.app.store.Read(q.ctx(), q, func(q *Request) error {
-		e, err := q.db().ExecutionByID(q.ctx(), b.ExecutionId)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil // The receipt transaction still verifies its command and execution.
+		scoped, err := hostReceiptScopedLocks(q, b.ExecutionId, false)
+		if scoped != nil {
+			locks = scoped
 		}
-		if err != nil || e.Kind != db.ExecutionKindAgentRun || e.ExperimentID != nil {
-			return err
-		}
-		pipeline, err := q.db().PipelineRunOfExecution(q.ctx(), b.ExecutionId)
-		if err != nil || pipeline != "" {
-			return err
-		}
-		locks, err = hostReceiptEntityLocks(q, b.ExecutionId)
 		return err
 	})
+	return locks, err
+}
+
+func hostReceiptScopedLocks(q *Request, execution string, fenceLineage bool) ([]string, error) {
+	e, err := q.db().ExecutionByID(q.ctx(), execution)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil || e.Kind != db.ExecutionKindAgentRun || e.ExperimentID != nil {
+		return nil, err
+	}
+	pipeline, err := q.db().PipelineRunOfExecution(q.ctx(), execution)
+	if err != nil || pipeline != "" {
+		return nil, err
+	}
+	if sid := deref(e.SessionID); fenceLineage && sid != "" {
+		if !txHasLock(q.tx, "session:"+sid) {
+			return nil, nil
+		}
+		// Keep the creator link stable through settlement, including writes
+		// that update the session row without its advisory lock.
+		if _, err := q.db().SessionByIDLocked(q.ctx(), sid); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+	}
+	locks, err := hostReceiptEntityLocks(q, execution)
+	slices.Sort(locks)
 	return locks, err
 }
 
@@ -324,7 +343,7 @@ func (a *App) childReceiptIn(q *Request, b *contract.ChildReceipt) (any, error) 
 }
 
 // statusReceiptIn: POST /api/hosts/receipts (contract.Receipt), a command's status.
-func (a *App) statusReceiptIn(q *Request, b *contract.Receipt) (any, string, error) {
+func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []string) (any, string, error) {
 	if txHasLock(q.tx, GLOBAL) {
 		locks, err := hostReceiptEntityLocks(q, b.ExecutionId)
 		if err != nil {
@@ -345,6 +364,15 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt) (any, string, err
 	// receipt cannot overwrite a durable stop request.
 	if err := q.db().HostReceiptLockExecution(q.ctx(), b.ExecutionId); err != nil {
 		return nil, "", err
+	}
+	if !txHasLock(q.tx, GLOBAL) && receiptLocks(b)[0] == GLOBAL {
+		current, err := hostReceiptScopedLocks(q, b.ExecutionId, true)
+		if err != nil {
+			return nil, "", err
+		}
+		if current == nil || !slices.Equal(current, plannedLocks) {
+			return nil, "", fail(http.StatusServiceUnavailable, "Receipt lock scope changed; retry the receipt")
+		}
 	}
 	status := string(b.Status) // an enum value: Validate refused any other
 	cur := receiptRank[c.Status]

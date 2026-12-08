@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -744,5 +745,54 @@ func TestTaskResumeRejectionContinuesVerification(t *testing.T) {
 		!strings.Contains(got, "The merge request has merged.") ||
 		!strings.HasSuffix(got, "Current request:\n"+input) || strings.Count(got, input) != 1 {
 		t.Fatalf("fresh start has native identity or lost the retained request: %q", got)
+	}
+}
+
+func TestTerminalReceiptRejectsStaleLockScope(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "windows"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	for _, tc := range []struct {
+		name   string
+		change string
+	}{
+		{"creator", `UPDATE session SET created_by_session_id='new-parent' WHERE id='receipt-session'`},
+		{"session", `UPDATE execution SET session_id='new-parent' WHERE id='receipt-run'`},
+		{"pipeline", `UPDATE execution SET data='{"pipelineRunId":"fixture-pipeline"}' WHERE id='receipt-run'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lifecycleSQL(t, e, `INSERT INTO session(id) VALUES ('old-parent'), ('new-parent') ON CONFLICT DO NOTHING;
+				INSERT INTO session(id,created_by_session_id) VALUES ('receipt-session','old-parent')
+				ON CONFLICT (id) DO UPDATE SET created_by_session_id='old-parent';
+				INSERT INTO execution(id,kind,state,host_id,session_id) VALUES ('receipt-run','agent_run','running','windows','receipt-session')
+				ON CONFLICT (id) DO UPDATE SET state='running',session_id='receipt-session',data='{}';
+				INSERT INTO command(id,execution_id,host_id,kind,status) VALUES ('receipt-start','receipt-run','windows','start','started')
+				ON CONFLICT (id) DO UPDATE SET status='started'`)
+			b := contract.Receipt{HostId: host, ExecutionId: "receipt-run", CommandId: "receipt-start", Status: contract.ReceiptStatusCompleted}
+			q := &Request{app: e.app, host: &authHost{HostID: host}, r: httptest.NewRequest(http.MethodPost, contract.RouteReceipts.Path, nil).WithContext(e.ctx)}
+			locks, err := hostReceiptLocks(q, &b)
+			if err != nil || len(locks) != 3 {
+				t.Fatalf("initial lock plan: %v, %v", locks, err)
+			}
+			lifecycleSQL(t, e, tc.change)
+			err = e.appStore.Write(e.ctx, q, locks, func(q *Request) error {
+				_, _, err := e.app.statusReceiptIn(q, &b, locks)
+				return err
+			})
+			var he *HTTPError
+			if !errors.As(err, &he) || he.Code != http.StatusServiceUnavailable {
+				t.Fatalf("receipt under stale locks returned %v, want retryable HTTP 503", err)
+			}
+			var state, status string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT e.state::text, c.status::text FROM execution e
+				JOIN command c ON c.execution_id=e.id WHERE e.id='receipt-run' AND c.id='receipt-start'`).Scan(&state, &status); err != nil || state != "running" || status != "started" {
+				t.Fatalf("stale plan changed execution=%s or command=%s: %v", state, status, err)
+			}
+			if tc.name == "creator" {
+				if code, reply := e.callJSON(t, http.MethodPost, contract.RouteReceipts.Path, b, headers); code != http.StatusOK {
+					t.Fatalf("fresh receipt returned %d: %v", code, reply)
+				}
+			}
+		})
 	}
 }
