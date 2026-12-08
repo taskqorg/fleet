@@ -451,6 +451,10 @@ func connReconcile(ctx context.Context, a *App) error {
 		at = jsonBytes(nowMs())
 	}
 	cursor := &a.usageReconcileCursor
+	coverageErr := a.store.Read(ctx, nil, func(q *Request) error {
+		return checkUsageReportCoverage(q, report.Keys)
+	})
+	cursor.unavailable = coverageErr != nil
 	defer func() { cursor.unavailable = false }()
 	reconcileErr := runPassItems(ctx, a, "reconcile", cursor, 0, []string{GLOBAL},
 		func(*Request, *passCursor) ([]usageReportKey, error) { return report.Keys, nil },
@@ -489,10 +493,47 @@ func connReconcile(ctx context.Context, a *App) error {
 			}
 			return connKeyPut(q, *k)
 		})
-	if cursor.unavailable {
-		return errors.Join(reconcileErr, errors.New("usage unavailable for one or more keys"))
+	if cursor.unavailable && coverageErr == nil {
+		coverageErr = errors.New("usage unavailable for one or more keys")
 	}
-	return reconcileErr
+	return errors.Join(reconcileErr, coverageErr)
+}
+
+func checkUsageReportCoverage(q *Request, rows []usageReportKey) error {
+	reconcilable, err := usageReconcileConnections(q)
+	if err != nil {
+		return err
+	}
+	keys, err := q.db().ConnectionKeys(q.ctx(), nil)
+	if err != nil {
+		return err
+	}
+	reported := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		reported["key:"+row.Key] = true
+	}
+	var missing error
+	for _, key := range keys {
+		if reconcilable[key.ConnectionID] && (key.State == "active" || key.State == "disabled") && !reported[key.ID] {
+			missing = errors.Join(missing, fmt.Errorf("usage report omitted %s", key.ID))
+		}
+	}
+	return missing
+}
+
+func usageReconcileConnections(q *Request) (map[string]bool, error) {
+	connections, err := apiConnectionAll(q)
+	if err != nil {
+		return nil, err
+	}
+	reconcilable := make(map[string]bool, len(connections))
+	for _, c := range connections {
+		p := gatewayProviders[c.Provider]
+		if p.Usage != nil && p.Usage.Path != "" && p.Usage.Field != "" {
+			reconcilable[c.Name] = true
+		}
+	}
+	return reconcilable, nil
 }
 
 // connReconcileMarkUnknown records a top-level /v1/usage failure on each reconcilable non-retired key while preserving
@@ -504,16 +545,10 @@ func connReconcileMarkUnknown(ctx context.Context, a *App, reason string) error 
 	defer func() { a.usageReconcileCursor.unavailable = false }()
 	markErr := runPassItems(ctx, a, "reconcile", &a.usageReconcileCursor, 0, []string{GLOBAL},
 		func(q *Request, _ *passCursor) ([]db.ConnectionKey, error) {
-			connections, err := apiConnectionAll(q)
+			var err error
+			reconcilable, err = usageReconcileConnections(q)
 			if err != nil {
 				return nil, err
-			}
-			reconcilable = make(map[string]bool, len(connections))
-			for _, c := range connections {
-				p := gatewayProviders[c.Provider]
-				if p.Usage != nil && p.Usage.Path != "" && p.Usage.Field != "" {
-					reconcilable[c.Name] = true
-				}
 			}
 			return q.db().ConnectionKeys(q.ctx(), nil)
 		},

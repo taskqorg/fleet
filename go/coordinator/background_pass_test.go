@@ -37,18 +37,21 @@ func TestConnectionsPassIsolatesPoisonedToken(t *testing.T) {
 
 func TestUsageReconcileIsolatesPoisonedKey(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	lifecycleSQL(t, e, `INSERT INTO api_connection (id,name,payload) VALUES ('connection:fixture','fixture','{}');
+	lifecycleSQL(t, e, `INSERT INTO api_connection (id,name,provider,payload) VALUES ('connection:fixture','fixture','tavily','{}');
 		INSERT INTO connection_key (id,connection_id,payload) VALUES
 			('key:poison','fixture','{"reconcile":{"at":0}}'), ('key:good','fixture','{"reconcile":{"at":0}}')`)
 	lifecycleSQL(t, e, `ALTER TABLE connection_key ADD CONSTRAINT poison CHECK
 			(id <> 'key:poison' OR payload->'reconcile'->>'at' = '0')`)
-	var partial atomic.Bool
+	var observation atomic.Int32
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if partial.Load() {
+		switch observation.Load() {
+		case 1:
 			fmt.Fprint(w, `{"at":2,"keys":[{"key":"poison","usage":null,"unknown":"fixture provider unavailable"},{"key":"good","usage":4}]}`)
-			return
+		case 2:
+			fmt.Fprint(w, `{"at":3,"keys":[{"key":"good","usage":5}]}`)
+		default:
+			fmt.Fprint(w, `{"at":1,"keys":[{"key":"poison","usage":2},{"key":"good","usage":3}]}`)
 		}
-		fmt.Fprint(w, `{"at":1,"keys":[{"key":"poison","usage":2},{"key":"good","usage":3}]}`)
 	}))
 	t.Cleanup(gateway.Close)
 	t.Setenv("FLEET_GATEWAY_URL", gateway.URL)
@@ -81,7 +84,7 @@ func TestUsageReconcileIsolatesPoisonedKey(t *testing.T) {
 		t.Fatalf("expected the gateway observation to stay unavailable: %v", err)
 	}
 	requirePassProblem(t, e, "reconcile", 2)
-	partial.Store(true)
+	observation.Store(1)
 	if err := connReconcile(e.ctx, e.app); err == nil || !strings.Contains(err.Error(), "usage unavailable") {
 		t.Fatalf("expected the partial gateway report to stay unavailable: %v", err)
 	}
@@ -90,7 +93,16 @@ func TestUsageReconcileIsolatesPoisonedKey(t *testing.T) {
 		t.Fatalf("partial observations: poison=%q good=%q", bad, good)
 	}
 	requirePassProblem(t, e, "reconcile", 2)
-	partial.Store(false)
+	observation.Store(2)
+	if err := connReconcile(e.ctx, e.app); err == nil || !strings.Contains(err.Error(), "usage report omitted key:poison") {
+		t.Fatalf("expected an unavailable observation for the omitted key: %v", err)
+	}
+	read()
+	if bad != "2" || good != "3" {
+		t.Fatalf("measurements after omission: poison=%q good=%q", bad, good)
+	}
+	requirePassProblem(t, e, "reconcile", 2)
+	observation.Store(0)
 	if err := connReconcile(e.ctx, e.app); err != nil {
 		t.Fatal(err)
 	}
