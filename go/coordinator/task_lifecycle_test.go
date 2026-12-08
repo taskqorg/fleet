@@ -2543,7 +2543,7 @@ func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
 				if tc.retired {
 					pr := installedRecoveryTestPR(sid, now.Add(-time.Hour))
 					row, err := q.db().ForgeRetirementBegin(q.ctx(), db.ForgeRetirementBeginParams{
-						ID: newID(), ProjectID: project, RequestID: "invented-retirement", Provider: "github",
+						ID: newID(), ProjectID: project, RequestID: "invented-retirement-" + sid, Provider: "github",
 						ForgeHost: "github.com", Repo: pr.Repo, RequestNumber: pr.Number, SourceRef: pr.Branch,
 						ExpectedHeadSha: pr.HeadSHA, DirectedBy: testOwnerEmail,
 					})
@@ -2551,7 +2551,7 @@ func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
 						return err
 					}
 					if _, err := q.db().ForgeRetirementAdvance(q.ctx(), db.ForgeRetirementAdvanceParams{
-						ID: row.ID, BeforeState: "closing", NextState: "closed",
+						ID: row.ID, BeforeState: "closing", NextState: "done",
 						ClosedAt: ptr(now.Add(-time.Second).Format(time.RFC3339Nano)), ClosedBy: ptr("invented-publisher"),
 					}); err != nil {
 						return err
