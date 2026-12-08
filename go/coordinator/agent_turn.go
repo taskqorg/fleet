@@ -331,7 +331,9 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	if err != nil {
 		return none, err
 	}
-	if source != "wake" {
+	// A bot wake comes from coordinator admission. It still goes through the
+	// bot's live authority check below when the conversation queues the turn.
+	if source != "wake" && wake == nil {
 		if err := machineTaskConversation(q, s); err != nil {
 			return none, err
 		}
