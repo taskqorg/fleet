@@ -332,6 +332,9 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt) (any, string, err
 		if err := commandPut(q, &c); err != nil {
 			return nil, "", err
 		}
+		if receiptRank[status] == 3 {
+			afterCommit(q, a.wakeDispatch)
+		}
 		return contract.ReceiptReply{Ok: true}, "", nil
 	}
 	e, err := getExecution(q, b.ExecutionId)
@@ -468,6 +471,11 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt) (any, string, err
 			return nil, "", err
 		}
 		if e.terminal() {
+			if e.SessionID != "" && (kind == "start" || kind == "stop" || kind == "script") {
+				if err := releaseSettledSessions(q, []string{e.SessionID}); err != nil {
+					return nil, "", err
+				}
+			}
 			// The dispatch pass promotes the session's next message, never this transaction: under GLOBAL+DISPATCH a
 			// promotion's board checks held every writer behind it (2026-11-26: promote.terminal-check 28 s).
 			afterCommit(q, func() { a.wakeDispatch() })

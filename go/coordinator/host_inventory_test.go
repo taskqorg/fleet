@@ -10,6 +10,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/obs"
+	"fleet/projectpublisher"
 )
 
 // A count keeps its existing unit and cleanup verdict. Only the counted
@@ -107,15 +108,18 @@ func TestClassifyInventory(t *testing.T) {
 		want inventoryVerdict
 	}{
 		{"no row", db.InventorySessionsRow{}, inventoryUnknown},
-		{"open chat", db.InventorySessionsRow{Known: true}, inventoryRetained},
-		{"pipeline step ended", db.InventorySessionsRow{Known: true, Pipeline: true}, inventoryTeardown},
+		{"unused chat", db.InventorySessionsRow{Known: true, Taskless: true}, inventoryRetained},
+		{"settled chat", db.InventorySessionsRow{Known: true, Taskless: true, AllTerminal: true}, inventoryTeardown},
+		{"open task", db.InventorySessionsRow{Known: true, AllTerminal: true}, inventoryRetained},
+		{"task review ended", db.InventorySessionsRow{Known: true, Review: true, AllTerminal: true}, inventoryTeardown},
+		{"pipeline step ended", db.InventorySessionsRow{Known: true, Pipeline: true, AllTerminal: true}, inventoryTeardown},
 		{"pipeline step uploading", db.InventorySessionsRow{Known: true, Pipeline: true, Uploading: true}, inventoryDeferred},
 		{"archived, live run", db.InventorySessionsRow{Known: true, Archived: true, Live: true}, inventoryKeep},
 		{"delivered, question open", db.InventorySessionsRow{Known: true, Accepted: true, Asking: true}, inventoryDeferred},
 		{"delivered, command pending", db.InventorySessionsRow{Known: true, Accepted: true, Busy: true}, inventoryDeferred},
 		{"delivered", db.InventorySessionsRow{Known: true, Accepted: true}, inventoryTeardown},
 		{"terminal task", db.InventorySessionsRow{Known: true, TaskTerminal: true}, inventoryTeardown},
-		{"persisted merge", db.InventorySessionsRow{Known: true, Merges: []byte(`{"fleet/example":{"head":"head"}}`)}, inventoryTeardown},
+		{"merged, task open", db.InventorySessionsRow{Known: true, Merges: []byte(`{"fleet/example":{"head":"head"}}`)}, inventoryRetained},
 		{"settled bot", db.InventorySessionsRow{Known: true, Bot: true}, inventoryTeardown},
 	} {
 		if got := classifyInventory(c.row); got != c.want {
@@ -279,6 +283,13 @@ func TestInventoryAndDeliveredTeardownRetention(t *testing.T) {
 					t.Fatalf("closed task worktree census = %d, %v", physical, err)
 				}
 			}
+			var archived bool
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT archived_at IS NOT NULL FROM session WHERE id=$1", sid).Scan(&archived); err != nil {
+				t.Fatal(err)
+			}
+			if archived != (tc.runState != "running" && !tc.busy) {
+				t.Fatalf("archived = %v, run state %s, busy %v", archived, tc.runState, tc.busy)
+			}
 			var count int
 			var payload []byte
 			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*), coalesce(jsonb_agg(payload->'payload'),'[]'::jsonb) FROM command WHERE session_id=$1 AND kind='teardown'", sid).Scan(&count, &payload); err != nil {
@@ -298,11 +309,44 @@ func TestInventoryAndDeliveredTeardownRetention(t *testing.T) {
 			if (p.OutputsStored != nil && *p.OutputsStored) != tc.stored || tc.stored && (len(p.OutputProof) != 1 || p.OutputProof[0].Sha256 != sha256hex([]byte("bytes"))) {
 				t.Fatalf("retention proof = %s", payload)
 			}
-			if (p.DeleteBranch != nil && *p.DeleteBranch) != tc.accepted || p.RetentionTeardown == nil || !*p.RetentionTeardown {
+			if isTrue(p.DeleteBranch) != tc.accepted || !isTrue(p.RetentionTeardown) || !isTrue(p.ReleaseWorkspace) ||
+				isTrue(p.DiscardSource) != (tc.state == "cancelled") || isTrue(p.KeepBranch) != (tc.state == "failed") {
 				t.Fatalf("unsafe branch/grant flag = %s", payload)
 			}
 		})
 	}
+}
+
+// The stored diagnostic's lifetime follows its owner. A publish pack can
+// be needed to resume delivery even after the original execution has ended.
+func TestClosedDiagnosticArtifacts(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	task, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, run, "succeeded")
+	taskless, unknown := newID(), newID()
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation)
+		VALUES ($1,'agent_run','succeeded','confirmed'), ($2,'agent_run','failed','unconfirmed')`, taskless, unknown)
+	for _, a := range []struct{ id, run, name, media, role string }{
+		{"task-diagnostic", run, "mcp-lifecycle-test", "text/plain", "diagnostic"},
+		{"settled-diagnostic", taskless, "mcp-lifecycle-test", "text/plain", "diagnostic"},
+		{"unresolved-diagnostic", unknown, "mcp-lifecycle-test", "text/plain", "diagnostic"},
+		{"delivery-pack", taskless, "publishing-invented.pack", projectpublisher.PackMediaType, "diagnostic"},
+		{"result", taskless, "result.txt", "text/plain", "original"},
+	} {
+		lifecycleSQL(t, e, `INSERT INTO artifact(id,execution_id,scope,content_hash,size,name,media_type,role,state)
+			VALUES($1,$2,'prod',$3,1,$4,$5,$6,'stored')`, a.id, a.run, sha256hex([]byte(a.id)), a.name, a.media, a.role)
+	}
+	check := func(want ...string) {
+		t.Helper()
+		ids, err := db.New(e.ownerStore.pool).ClosedDiagnosticArtifacts(e.ctx, projectpublisher.PackMediaType)
+		slices.Sort(ids)
+		if err != nil || !slices.Equal(ids, want) {
+			t.Fatalf("closed diagnostics = %v, %v, want %v", ids, err, want)
+		}
+	}
+	check("settled-diagnostic")
+	lifecycleSQL(t, e, "UPDATE task SET state='completed' WHERE id=$1", task)
+	check("settled-diagnostic", "task-diagnostic")
 }
 
 // Repeated inventories keep an output refusal visible without dispatching
@@ -425,6 +469,7 @@ func TestSessionMergeRetainedAfterDeliveryWindow(t *testing.T) {
 	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
 	id, sid, run := newID(), newID(), newID()
 	lifecycleTask(t, e, id, sid, run, "failed")
+	lifecycleSQL(t, e, "UPDATE task SET state='completed' WHERE id=$1", id)
 	lifecycleSQL(t, e, "UPDATE session SET project_id=$2 WHERE id=$1", sid, project)
 	lifecycleSQL(t, e, "UPDATE execution SET host_id=$2,project_id=$3,data=$4::jsonb WHERE id=$1", run, host, project, jsonBytes(doc{
 		"dispatch":          doc{"projectId": project},
@@ -478,34 +523,6 @@ func TestSessionMergeRetainedAfterDeliveryWindow(t *testing.T) {
 		t.Fatalf("previous unpushed keep wasn't retried with recovered merge: %q %v", mergedHead, err)
 	}
 
-}
-
-// The idle archive must finish the snapshot even when its oldest row fails
-// and the next eligible rows extend beyond the former 100-row batch.
-func TestIdleArchiveContinuesAfterRowFailure(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	t.Setenv("FLEET_SESSIONS_IDLE_ARCHIVE_DAYS", "7")
-	lifecycleSQL(t, e, `INSERT INTO session(id, directed_by, created_at)
-		SELECT 'idle-fixture-' || n, $1, now() - interval '14 days' + n * interval '1 second'
-		FROM generate_series(0, 101) n`, testOwnerEmail)
-	lifecycleSQL(t, e, `CREATE FUNCTION reject_idle_fixture() RETURNS trigger LANGUAGE plpgsql AS $$
-		BEGIN
-			IF NEW.id = 'idle-fixture-0' AND NEW.archived_at IS NOT NULL THEN
-				RAISE EXCEPTION 'idle fixture rollback';
-			END IF;
-			RETURN NEW;
-		END $$`)
-	lifecycleSQL(t, e, `CREATE TRIGGER reject_idle_fixture BEFORE UPDATE ON session
-		FOR EACH ROW EXECUTE FUNCTION reject_idle_fixture()`)
-
-	if err := idleArchivePass(e.ctx, e.app); err == nil || !strings.Contains(err.Error(), "idle fixture rollback") {
-		t.Fatalf("pass error = %v, want the row failure", err)
-	}
-	var remaining int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM session
-		WHERE id LIKE 'idle-fixture-%' AND archived_at IS NULL`).Scan(&remaining); err != nil || remaining != 1 {
-		t.Fatalf("remaining = %d, err = %v, want only the failed row", remaining, err)
-	}
 }
 
 // A historical terminal run with its exact process close can stop blocking

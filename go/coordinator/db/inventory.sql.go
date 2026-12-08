@@ -51,39 +51,34 @@ func (q *Queries) HostInventorySet(ctx context.Context, arg HostInventorySetPara
 	return result.RowsAffected(), nil
 }
 
-const idleSessionsToArchive = `-- name: IdleSessionsToArchive :many
-SELECT s.id::text FROM session s
-WHERE s.archived_at IS NULL AND s.tombstoned_at IS NULL AND s.pipeline_run_id IS NULL AND s.task_id IS NULL AND s.bot_id IS NULL
-  AND ($1::text IS NULL OR s.id = $1::text)
-  AND s.created_at < $2
-  AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.session_id = s.id AND (e.state IN ('preparing', 'running', 'waiting') OR coalesce(e.ended_at, e.updated_at) >= $2))
-  AND NOT EXISTS(SELECT 1 FROM message m WHERE m.session_id = s.id AND m.updated_at >= $2)
-  AND NOT EXISTS(SELECT 1 FROM command c WHERE c.session_id = s.id AND c.status IN ('pending', 'accepted', 'started'))
-  AND NOT EXISTS(SELECT 1 FROM question x WHERE x.session_id = s.id AND x.state = 'open')
-ORDER BY s.created_at, s.id
+const inventoryReleaseRetrySessions = `-- name: InventoryReleaseRetrySessions :many
+SELECT DISTINCT c.session_id::text AS id FROM command c
+JOIN LATERAL (
+  SELECT e.payload #>> '{data,reason}' AS reason FROM event e
+  WHERE e.execution_id = c.execution_id AND e.type = 'teardown'
+  ORDER BY e.at DESC NULLS LAST, e.seq DESC LIMIT 1
+) ev ON true
+WHERE c.host_id = $1 AND c.kind = 'teardown' AND c.status = 'failed'
+ AND c.session_id IS NOT NULL AND c.payload #>> '{payload,releaseWorkspace}' = 'true'
+ AND ev.reason IN ('branch-release-failed','workspace-release-unverified')
+ AND NOT EXISTS (SELECT 1 FROM command later
+   WHERE later.execution_id = c.execution_id AND later.kind = 'teardown' AND later.seq > c.seq)
 `
 
-type IdleSessionsToArchiveParams struct {
-	SessionID *string
-	Before    *time.Time
-}
-
-// Sessions the Idle archive takes (docs/designs/fleet-host-cleanup.md#10-worktree-lifecycle-for-every-run-kind): open,
-// not a pipeline step, no task, not a bot's thread (bots keep their own continuity), no live execution, no pending command, no open question, and no message, turn or
-// execution since @before.
-func (q *Queries) IdleSessionsToArchive(ctx context.Context, arg IdleSessionsToArchiveParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, idleSessionsToArchive, arg.SessionID, arg.Before)
+// Branch or directory removal can fail after the worktree disappears from inventory.
+func (q *Queries) InventoryReleaseRetrySessions(ctx context.Context, hostID *string) ([]string, error) {
+	rows, err := q.db.Query(ctx, inventoryReleaseRetrySessions, hostID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var items []string
 	for rows.Next() {
-		var s_id string
-		if err := rows.Scan(&s_id); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, s_id)
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -98,6 +93,21 @@ SELECT d.id::text AS id,
   (s.archived_at IS NOT NULL)::bool AS archived,
   (s.pipeline_run_id IS NOT NULL)::bool AS pipeline,
   (t.accepted_at IS NOT NULL)::bool AS accepted,
+  coalesce(t.state = 'cancelled', false)::bool AS task_cancelled,
+  coalesce(t.state = 'failed', false)::bool AS task_failed,
+  (s.task_id IS NULL AND coalesce(NOT starts_with(s.subject, 'task:'), true)
+    AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.session_id = d.id AND e.task_id IS NOT NULL AND e.kind = 'agent_run'))::bool AS taskless,
+  coalesce(s.payload->>'preset' = 'review' OR s.payload->>'role' = 'reviewer', false)::bool AS review,
+  (s.bot_id IS NOT NULL AND (
+    EXISTS(SELECT 1 FROM question q WHERE q.id = CASE WHEN starts_with(s.subject, 'question:') THEN substr(s.subject, 10) END AND q.state IN ('answered','withdrawn'))
+    OR EXISTS(SELECT 1 FROM problem p WHERE p.id = CASE WHEN starts_with(s.subject, 'problem:') THEN substr(s.subject, 9) END AND p.state = 'closed')
+    OR (starts_with(s.subject, 'pr:') AND EXISTS(
+      SELECT 1 FROM delivery_snapshot ds
+      CROSS JOIN LATERAL jsonb_array_elements(ds.state #> ARRAY['repos', lower(split_part(substr(s.subject, 4), '#', 1)), 'delivered']) pr
+      WHERE ds.id = 'last' AND pr->>'number' = split_part(s.subject, '#', 2)
+        AND (nullif(pr->>'mergedAt', '') IS NOT NULL OR nullif(pr->>'closedAt', '') IS NOT NULL)
+    ))
+  ))::bool AS bot_subject_closed,
   coalesce(t.state IN ('completed', 'failed', 'cancelled'), false)::bool AS task_terminal,
   (s.bot_id IS NOT NULL)::bool AS bot,
   coalesce(s.payload->'cleanupMerge', '{}'::jsonb)::jsonb AS merges,
@@ -115,27 +125,32 @@ SELECT d.id::text AS id,
     )))::bool AS outputs_stored
 FROM unnest($1::text[]) AS d(id)
 LEFT JOIN session s ON s.id = d.id
-LEFT JOIN task t ON t.id = coalesce(s.task_id, (
-  SELECT e.task_id FROM execution e WHERE e.session_id = d.id AND e.task_id IS NOT NULL ORDER BY e.seq DESC LIMIT 1
+LEFT JOIN task t ON t.id = coalesce(s.task_id, CASE WHEN starts_with(s.subject, 'task:') THEN substr(s.subject, 6) END, (
+  SELECT e.task_id FROM execution e WHERE e.session_id = d.id AND e.task_id IS NOT NULL AND e.kind = 'agent_run' ORDER BY e.seq DESC LIMIT 1
 ))
 `
 
 type InventorySessionsRow struct {
-	ID            string
-	Known         bool
-	ProjectID     string
-	Archived      bool
-	Pipeline      bool
-	Accepted      bool
-	TaskTerminal  bool
-	Bot           bool
-	Merges        []byte
-	AllTerminal   bool
-	Live          bool
-	Busy          bool
-	Asking        bool
-	Uploading     bool
-	OutputsStored *bool
+	ID               string
+	Known            bool
+	ProjectID        string
+	Archived         bool
+	Pipeline         bool
+	Accepted         bool
+	TaskCancelled    bool
+	TaskFailed       bool
+	Taskless         bool
+	Review           bool
+	BotSubjectClosed bool
+	TaskTerminal     bool
+	Bot              bool
+	Merges           []byte
+	AllTerminal      bool
+	Live             bool
+	Busy             bool
+	Asking           bool
+	Uploading        bool
+	OutputsStored    *bool
 }
 
 // The state of each session a host's inventory names (host_inventory.go, docs/designs/fleet-host-cleanup.md#11-inventory-reconcile),
@@ -156,6 +171,11 @@ func (q *Queries) InventorySessions(ctx context.Context, ids []string) ([]Invent
 			&i.Archived,
 			&i.Pipeline,
 			&i.Accepted,
+			&i.TaskCancelled,
+			&i.TaskFailed,
+			&i.Taskless,
+			&i.Review,
+			&i.BotSubjectClosed,
 			&i.TaskTerminal,
 			&i.Bot,
 			&i.Merges,
@@ -180,12 +200,13 @@ const keptTeardownWorkspaces = `-- name: KeptTeardownWorkspaces :many
 WITH latest AS (
   SELECT DISTINCT ON (execution_id) execution_id, id, event_seq, at,
     coalesce(payload->'data'->>'reason', '')::text AS reason,
-    coalesce(payload->'data'->>'mergedHead', '')::text AS merged_head
+    coalesce(payload->'data'->>'mergedHead', '')::text AS merged_head,
+    (payload #>> '{data,removed}' IS NOT DISTINCT FROM 'true')::boolean AS removed
   FROM event
   WHERE execution_id = ANY($1::text[]) AND type = 'teardown'
   ORDER BY execution_id, at DESC NULLS LAST, seq DESC
 )
-SELECT l.execution_id::text AS run_id, l.reason, l.merged_head, l.at,
+SELECT l.execution_id::text AS run_id, l.reason, l.merged_head, l.at, l.removed,
   (CASE WHEN c.id IS NOT NULL THEN
     CASE WHEN c.payload #>> '{payload,outputsStored}' = 'true'
       THEN coalesce(c.payload #> '{payload,outputProof}', '[]'::jsonb)
@@ -203,6 +224,7 @@ type KeptTeardownWorkspacesRow struct {
 	Reason           string
 	MergedHead       string
 	At               *time.Time
+	Removed          bool
 	PriorOutputProof []byte
 }
 
@@ -222,6 +244,7 @@ func (q *Queries) KeptTeardownWorkspaces(ctx context.Context, ids []string) ([]K
 			&i.Reason,
 			&i.MergedHead,
 			&i.At,
+			&i.Removed,
 			&i.PriorOutputProof,
 		); err != nil {
 			return nil, err

@@ -370,7 +370,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		_, err = unscoped(q, func() (struct{}, error) {
 			return struct{}{}, wakeBlocker(q, id)
 		})
-		if err == nil && trigger != "accepted" {
+		if err == nil && trigger != "accepted" && trigger != "cancel" {
 			err = deliveredTeardown(q, id)
 		}
 	case "resume", "release":
@@ -457,7 +457,10 @@ func cancelTask(q *Request, id string) error {
 	// The scoped transition above checked the operator's authority. The
 	// selected work may have coordinator-owned commands without a project.
 	_, err := unscoped(q, func() (struct{}, error) { return struct{}{}, cancelTaskWork(q, id) })
-	return err
+	if err != nil {
+		return err
+	}
+	return deliveredTeardown(q, id)
 }
 
 func cancelTaskWork(q *Request, id string) error {

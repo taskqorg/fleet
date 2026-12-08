@@ -439,12 +439,14 @@ func artRows(rs []db.Artifact) []Artifact {
 }
 
 // diagnosticFile: a file the executor writes about its own run (the MCP lifecycle receipts, mcp_stdio.go), stored with
-// role diagnostic: never a result, deleted after diagnosticDays (placement.go).
+// role diagnostic: never a result, deleted when its owning work closes (placement.go).
 func diagnosticFile(name string) bool {
 	return strings.HasPrefix(filepath.Base(name), "mcp-lifecycle-")
 }
 
-const diagnosticDays = 7
+func publishingPack(name, media string) bool {
+	return media == projectpublisher.PackMediaType && strings.HasPrefix(name, "publishing-") && strings.HasSuffix(name, ".pack")
+}
 
 // storedArtifactRows: every stored artifact, for placement.go.
 func storedArtifactRows(ctx context.Context, a *App) ([]Artifact, error) {
@@ -807,7 +809,7 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	if role != "thumbnail" && role != "poster" {
 		role = "original"
 	}
-	if diagnosticFile(file) || (media == projectpublisher.PackMediaType && strings.HasPrefix(file, "publishing-") && strings.HasSuffix(file, ".pack")) {
+	if diagnosticFile(file) || publishingPack(file, media) {
 		role = "diagnostic"
 	}
 	insert := func(tx pgx.Tx, state string) error {

@@ -123,6 +123,46 @@ exec "${0%/*}/real/git" "$@"
 		}
 		git(top, "show-ref", "--verify", "refs/heads/follow-up")
 	})
+	for _, cancel := range []bool{false, true} {
+		sid := "per-turn-release"
+		if cancel {
+			sid = "cancelled-release"
+		}
+		t.Run(sid, func(t *testing.T) {
+			dir := e.commandDir(sid, "")
+			w := filepath.Join(dir, "worktree")
+			branch, kept := "fleet/"+sid, "refs/fleet-kept/"+sid
+			git(top, "worktree", "add", "-q", "-b", branch, w)
+			mustWriteCleanup(t, filepath.Join(w, "commit.txt"), "committed")
+			git(w, "add", "commit.txt")
+			git(w, "commit", "-qm", "unpublished")
+			mustWriteCleanup(t, filepath.Join(w, "uncommitted.txt"), "working")
+			git(w, "update-ref", kept, "HEAD")
+			cmd := typedCommand(M{"kind": "teardown", "id": "c", "executionId": run, "sessionId": sid, "hostId": "local", "payload": M{
+				"retentionTeardown": true, "preserveSource": true, "releaseWorkspace": true,
+				"keepBranch": !cancel, "discardSource": cancel, "project": M{}, "workingDirectory": top,
+			}})
+			if got := e.teardownSession(cmd, "c", sid); !got.Removed || got.Reason != nil || exists(dir) {
+				t.Fatalf("release = %+v, directory exists: %v", got, exists(dir))
+			}
+			if cancel {
+				if got := e.teardownSession(cmd, "c", sid); str0(got.Reason) != "no-worktree" {
+					t.Fatalf("repeat cancellation: %+v", got)
+				}
+				if refs := git(top, "for-each-ref", "--format=%(refname)", "refs/heads/"+branch, kept); refs != "" {
+					t.Fatalf("cancelled refs remain: %s", refs)
+				}
+			} else {
+				if git(top, "show", branch+":commit.txt") != "committed" || git(top, "show", kept+":uncommitted.txt") != "working" {
+					t.Fatal("release lost recoverable source")
+				}
+				git(top, "worktree", "add", "-q", w, branch)
+				if got, err := os.ReadFile(filepath.Join(w, "commit.txt")); err != nil || string(got) != "committed" {
+					t.Fatalf("fresh worktree lost session branch: %q, %v", got, err)
+				}
+			}
+		})
+	}
 	for _, tc := range []struct {
 		session       string
 		output        string

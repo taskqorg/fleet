@@ -68,6 +68,30 @@ func (q *Queries) AgentsCompatibilityRuns(ctx context.Context, arg AgentsCompati
 	return items, nil
 }
 
+const botSubjectSessionIDs = `-- name: BotSubjectSessionIDs :many
+SELECT id FROM session WHERE subject = ANY($1::text[]) AND bot_id IS NOT NULL AND tombstoned_at IS NULL
+`
+
+func (q *Queries) BotSubjectSessionIDs(ctx context.Context, subjects []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, botSubjectSessionIDs, subjects)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const executionDelegations = `-- name: ExecutionDelegations :many
 SELECT delegation FROM execution WHERE delegation IS NOT NULL
   AND (delegation->>'parentExecutionId' = $1::text OR delegation->>'childExecutionId' = $1::text
@@ -497,6 +521,20 @@ func (q *Queries) SessionPut(ctx context.Context, arg SessionPutParams) error {
 	return err
 }
 
+const sessionReleasePending = `-- name: SessionReleasePending :one
+SELECT EXISTS(SELECT 1 FROM command
+ WHERE session_id = $1 AND kind = 'teardown' AND status IN ('pending','accepted','started')
+ AND payload #>> '{payload,releaseWorkspace}' = 'true')::bool
+`
+
+// A turn waits for the working-area release and its observed result.
+func (q *Queries) SessionReleasePending(ctx context.Context, sessionID *string) (bool, error) {
+	row := q.db.QueryRow(ctx, sessionReleasePending, sessionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const sessionSetMachineDirector = `-- name: SessionSetMachineDirector :exec
 UPDATE session SET directed_by = $1::text, updated_at=now() WHERE id = $2
 `
@@ -565,7 +603,7 @@ func (q *Queries) SessionsByStartRequest(ctx context.Context, startRequest strin
 
 const taskSessionIDs = `-- name: TaskSessionIDs :many
 SELECT e.session_id::text FROM execution e WHERE e.task_id = $1 AND e.session_id IS NOT NULL
-UNION SELECT s.id::text FROM session s WHERE s.task_id = $1
+UNION SELECT s.id::text FROM session s WHERE s.task_id = $1 OR s.subject = 'task:' || $1::text
 `
 
 // The sessions a task's executions ran in (deliveredTeardown).

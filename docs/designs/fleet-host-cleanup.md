@@ -9,7 +9,7 @@
 
 ## Overview
 
-Each Fleet run carries one marker, its execution id, in the environment of every process it starts. It also gets its own temporary directory. When the run ends, and when the executor starts, the executor kills every process that carries the marker of a run that is no longer live, and removes the run's temporary directory. Every hour it removes session directories nothing needs any more; `fleet-update` keeps only the releases rollback needs. Each cleanup pass records what it removed. Host readings gain swap, compressed memory, `/tmp` use and the top memory and CPU consumers. Host pressure findings name both rankings.
+Each Fleet run carries one marker, its execution id, in the environment of every process it starts. It also gets its own temporary directory. When the run ends, and when the executor starts, the executor kills every process that carries the marker of a run that is no longer live, and removes the run's temporary directory. Close releases settled working areas and the hourly inventory retries missed releases; `fleet-update` keeps only the releases rollback needs. Each cleanup pass records what it removed. Host readings gain swap, compressed memory, `/tmp` use and the top memory and CPU consumers. Host pressure findings name both rankings.
 
 Tests use one long-lived PostgreSQL cluster per machine and one template database per schema version, so a test run never creates or leaves a cluster.
 
@@ -36,7 +36,7 @@ Process ownership has gaps. The executor tracks a run's descendants by parent li
 7.  Each cleanup pass records what it removed (`host.cleanup` span); each execution span carries `fleet.orphans`.
 8.  Tests never run `initdb` per run and never leave a cluster behind.
 9.  A host keeps only the releases rollback needs, and a session directory goes once it holds no worktree and nothing uses it.
-10. Every run kind's worktree goes once its session is settled, not only delivered ones; a run's outputs never stay in a worktree after they are stored, and a `personal` project's run-local staging goes at confirmed run end after its outputs are queued.
+10. A worktree goes once its session is settled and its work is closed; a run's outputs never stay in a worktree after they are stored, and a `personal` project's run-local staging goes at confirmed run end after its outputs are queued.
 11. A worktree the coordinator does not know, or no longer needs, is found and removed without a person.
 12. Fleet's disk use on every host is telemetry: bytes by category and by project, with trends.
 13. Leaving or taking too much space, failing to clean up, and starting work too often raise problems owned by a bot (HAL0 by default).
@@ -128,37 +128,25 @@ Each pass (run end, start, hourly sweep of sessions and `/tmp`) that removed som
 
 ### 9. Retention: releases and session directories
 
-Audit of 2026-11-25: owner-mac `~/releases` 1.3 GB and its sessions root 1399 directories, 4.6 GB; WSL `~/releases` 1.6 GB; PDS18 `/opt/fleet-agent/releases` 1.5 GB.
-
-*   **Releases.** `fleet-update` already prunes each releases root to `current` and `previous` and `harnesses/` to the CLIs those two name ([self-update](fleet-self-update.md)); that is most of each root, and rollback needs it. The leftovers were the `fleet-<sha12>-<os>-<arch>` directories of the layout before self-update (5 to 7 per root, 24 to 47 MB each, about 1 GB on the four roots), which nothing links to. The same prune now removes them.
-*   **Session directories.** On owner-mac 1334 of the 1399 held no worktree (3.5 GB: per-session Go caches, raw native logs, inputs); 65 held one (1.3 GB). The hourly pass of section 3 runs on every host (not only with `FLEET_TMP_SWEEP`) and removes a directory under `FLEET_SESSIONS_ROOT` (and the legacy `<data>/sessions`) when all hold:
-    *   no `worktree*` entry in it or under `workspaces/*`: a worktree or set-aside copy stays until teardown verifies ownership and recovery ([system management](fleet-system-management.md));
-    *   nothing in it changed within two levels for `FLEET_TMP_SWEEP_AGE_HOURS` (1 hour by default), and it holds no socket;
-    *   the journal holds no open command, launch or personal script staging hold for that directory. This check comes last. The directory is then renamed to `.sweep-<session>` before removal, so a command accepted after the check prepares into a fresh directory.
-
-    The executor provisions one private Go cache per host and project for writable Codex turns. New runs do not create session-local Go caches. The hourly sweep reclaims idle legacy caches even where a worktree must stay. At confirmed run end, discard the raw `native.jsonl` and `protocol-out.jsonl` logs and retain the final 1 MB of stderr. Unresolved runs retain their local evidence.
-
-    Where a session directory still contains output, verified transfer receipts must cover its current bytes before the age sweep can remove it. Legacy receipts without byte digests leave that output in place. What goes is rebuilt by the next turn: per-run logs were already sent, inputs are fetched per run, caches refill. Native transcripts live in the native home, outside the session directory. The pass is one more source in the `host.cleanup` span (`trigger: sweep`).
+* **Releases.** `fleet-update` keeps `current` and `previous`, with the harness versions they use. See [self-update](fleet-self-update.md).
+* **Session directories.** Release the working area when the session is settled and its work is closed. The teardown command removes the owned worktree and session directory once no other workspace needs that directory. Keep unresolved runs’ local evidence, and remove local output only when verified transfer receipts match its bytes. The hourly inventory retries missed or blocked teardown. Its local sweep also handles legacy directories that hold no worktree and have no live or unresolved journal entry.
+* **Retained records.** Keep results, telemetry and work history, including messages, questions, events and the transcript. Keep native transcripts outside the working area. Diagnostic artifact retention follows [artifact roles](fleet-data-foundation.md#3-artifact-store).
 
 ### 10. Worktree lifecycle for every run kind
 
-Audit of 2026-11-26: 502 worktree directories held 24 GB of the 26.6 GB in the three sessions roots. Teardown came only from task acceptance and archive, so pipeline step sessions (279 of `fleet`, 29 of `dam` with personal results), project chats without a task (88) and sessions with no row any more (about 85, from before the v3 schema) kept theirs. Each step's `output/` is untracked, so `keepWhen: uncommitted` would have kept them even after a teardown.
-
-A session is **settled** when it has no execution in `preparing`, `running` or `waiting`, no pending command, no open question, and every artifact of its executions is stored or failed. A terminal execution's unconfirmed observation records uncertainty about its outcome. It does not by itself establish live work. Both delivery and inventory use the same eligibility check. The executor's journal protects unresolved processes and pending commands at removal time.
+A session is **settled** when it has no live execution, pending command, open question or pending artifact. The executor’s journal also protects unresolved processes and pending commands at removal time. Delivery and inventory use the same eligibility check.
 
 Execution reconciliation moves a stranded start receipt to `unknown` when the execution is already terminal and its own start command has a retained process-close event. The closed process therefore stops blocking settlement. A later terminal receipt can still settle the command.
 
-A settled session qualifies for teardown on these triggers:
-
-| Run kind | Trigger |
+| Run kind | When the working area is released |
 |---|---|
-| Task session | the task is accepted, done, failed or cancelled, or the pull request of its session branch is confirmed merged. Acceptance and confirmed merge authorize forced branch deletion. |
-| Bot conversation | when settled, remove only legacy session caches, run logs and `.egm/connected`. Keep the worktree and its conversation state. |
-| Pipeline step session | the step's execution has ended; no turn continues a step, so nothing waits for delivery; `deleteBranch: true` |
-| Session archived | archive (built), including the Idle archive below |
-| Project chat without task | Idle archive: no turn, message or execution for `sessions.idleArchiveDays` (default 7, owner decision 2026-11-26), no live execution and no open question; the session is archived as `session_archive` does it, by Fleet (`actor.kind = system`), and unarchive brings it back |
+| Task conversation and its reviewers | On task completion, failure or cancellation. Once settled, archive the conversation using the ordinary archive operation and queue teardown in the same transaction. |
+| Pipeline step or one-shot conversation, including a reviewer, probe, qualification, Lab run or document reader | When its execution ends and the session is settled. A task-linked review can release its working area before the task archives its conversation. |
+| Direct chat without a task | After each settled turn. The next message creates a worktree from the session branch and resumes the conversation or receives a retained-history handoff. The conversation stays available between turns. |
+| Bot conversation | When its subject closes. A subject with no observed close keeps its workspace, as does the bot’s conversation without a subject for the life of the bot. |
+| Manually archived conversation | When settled. |
 
-The Idle archive takes one ordered snapshot of eligible sessions and rechecks eligibility before archiving each session in its own transaction. A row that fails records its session and reason. The pass continues with later rows, and the next pass can retry the failed row.
+A cancelled task discards its unmerged session branches and `refs/fleet-kept` refs. A failed task releases its working area and keeps those refs so it can recover its work until final closure. A chat keeps its session branch across turns. Confirmed merges are recorded by workspace branch and head.
 
 **Retained outputs.** Delivery and inventory carry the same verified output state. Before removing untracked `worktree/output`, match each local file to a retained artifact by relative path, size and SHA-256. Treat missing, changed or unreadable bytes as a keep with a reason. Retry legacy uncommitted keeps through the ordinary teardown command when retention evidence and workspace ownership are available. For a project with `data: personal` ([project access](fleet-project-access.md#personal-data)) the run's `output/` and its fetched inputs are removed at run end, after the upload is queued, whatever the upload's outcome: a failed upload is a `personal-output` problem, not a copy left on disk. A `personal` project's step worktree goes at step end even when `keepWhen` would keep it for `uncommitted`, since steps write no tracked work.
 
@@ -166,18 +154,18 @@ A sessionless script job uses the data class from the pipeline's project snapsho
 
 When preparation of a personal agent run ends before worker handoff, the executor removes the empty output directory if this preparation created it and its identity still matches. It preserves pre-existing or populated directories and leaves the worktree in place. The workspace trace records the preparation cleanup outcome. From worker handoff onward, the existing run-end and teardown rules govern output.
 
-Before a settled non-bot worktree with source changes is removed, save its working tree and staging area under `refs/fleet-kept/<session>` in the owning repository and verify the ref and its content. The ref tree contains working files and untracked source, its first parent is the original HEAD, and its second parent holds the staged tree. Later snapshots keep the earlier ref in their ancestry. Preserve the worktree if source recovery cannot be verified. When teardown removes a worktree, also remove its legacy local Go cache, staged input and run logs.
+Before removing a settled worktree with source changes that the close does not authorize discarding, save its working tree and staging area under `refs/fleet-kept/<session>` in the owning repository and verify the ref and its content. The ref tree contains working files and untracked source, its first parent is the original HEAD, and its second parent holds the staged tree. Later snapshots keep the earlier ref in their ancestry. Preserve the worktree if source recovery cannot be verified. When teardown removes a worktree, also remove its legacy local Go cache, staged input and run logs.
 
 ### 11. Inventory reconcile
 
-The hourly pass of section 9 also lists every session directory that still holds a worktree and sends the list in one request, `POST /api/hosts/inventory` (`{sessions: [{id, bytes, changedAt}]}`; a few hundred rows a day per host). The coordinator answers in the same response, from one query over the batch:
+The hourly pass of section 9 also lists every session directory that still holds a worktree and sends the list in one request, `POST /api/hosts/inventory` (`{sessions: [{id, bytes, changedAt}]}`; a few hundred rows a day per host). The coordinator answers in the same response, from its batch classification:
 
 *   **keep:** a live execution prevents teardown.
 *   **deferred:** a pending command, open question or pending artifact protects an otherwise terminal session. The inventory counts it separately from live work.
-*   **teardown:** the session is settled and one of the section 10 triggers holds; the coordinator queues the teardown command as on delivery, and the host gets it on its next poll.
+*   **teardown:** the session is settled and its work is closed under section 10. The coordinator queues the same teardown command used at close, and the host gets it on its next poll.
 *   **unknown:** no session row, or a tombstoned one. The executor uses the journal and registered Git checkout to establish ownership. It keeps bot worktrees and files whose ownership or recovery evidence is missing.
 
-Sessions without a cleanup trigger, bot worktrees already cleaned, and worktrees with an observed teardown keep reason stay in place. The coordinator retains confirmed merges by project, session and branch beyond the delivery display window. Fleet rebuilds historical merge evidence from its paginated delivery history. Other repositories retain the merges observed by their delivery pass. Forcing deletion of a merged branch requires the original workspace branch and a local HEAD covered by the recorded merge head. The inventory routes each workspace to the host and launch settings that own it.
+Sessions with open work and worktrees blocked by a verified keep reason stay in place. The coordinator retains confirmed merges by project, session and branch beyond the delivery display window. Fleet rebuilds historical merge evidence from its paginated delivery history. Other repositories retain the merges observed by their delivery pass. Forcing deletion of a merged branch requires the original workspace branch and a local HEAD covered by the recorded merge head. The inventory routes each workspace to the host and launch settings that own it. It retries failed ref or directory removal using teardown receipts even after the worktree disappears from the host report.
 
 When teardown reports `output-unverified`, inventory counts the workspace as kept and delivery also skips dispatch while the last launch and the output proof supplied to teardown stay the same. Teardown can retry when the effective proof changes, the host confirms there is no remaining output, or a later run supplies a new workspace launch. An older refusal without its original command can be retried to establish that evidence. Every retry applies the same workspace ownership and local byte checks before any removal.
 
@@ -261,7 +249,7 @@ The problem saves this pair when it opens or reopens, independent of span retent
 *   **A separate rule for swap occupancy.** `host-saturation` owns occupancy. The active swap-thrashing rule observes swap movement in both directions.
 *   **Remove a session directory at teardown.** Rejected: a teardown comes only on delivery or archive, and most sessions without a worktree get neither, so their directories would never go, and a second removal path would be needed for them. The sweep covers both, and after teardown removes a worktree the next pass takes the directory.
 *   **A per-worktree check from each host.** Rejected: hundreds of requests an hour; the inventory batch asks once per host per hour.
-*   **Time-based worktree expiry.** Still rejected ([system management](fleet-system-management.md#time-based-worktree-expiry)): the Idle archive is a session rule, it acts on settled sessions only and `keepWhen` keeps unpushed work.
+*   **Time-based worktree expiry.** Still rejected ([system management](fleet-system-management.md#time-based-worktree-expiry)): settlement and closure establish release eligibility.
 *   **Keep N releases or N days of sessions.** Rejected: a count or a horizon is an invented limit; rollback needs `previous`, and a session directory is needed while it has a worktree or a run.
 *   **Kill containers started during a run.** Rejected: no reliable link from a container to a run on a shared Docker host.
 

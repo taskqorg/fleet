@@ -2614,12 +2614,10 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			d.Homes != nil && d.Last != nil && !sameText(d.LastBinding, p.Account) ||
 			under != "" && binding == nil && p.Account == nil
 	}
-	// A teardown removed the worktree since the run that last reported the native session. The host sweeps a session
-	// directory without a worktree a day later, and with it the account binding marker, so it would refuse this resume
-	// (T-FLT-197: seven failed launches). The reset does not wait for the sweep: the branch and checkout the native
-	// session worked in are gone either way. It holds until a run reports a new native session.
+	// Removing the working area also removes the native resume binding.
+	// The next turn rebuilds the checkout and gets the retained transcript.
 	worktreeGone := false
-	if reporter := nativeReporter(&liveSession); p.NativeSessionId != nil && reporter != "" && !bot {
+	if reporter := nativeReporter(&liveSession); p.NativeSessionId != nil && reporter != "" {
 		if worktreeGone, err = q.db().DispWorktreeRemoved(q.ctx(), db.DispWorktreeRemovedParams{
 			SessionID: liveSession.ID, HostID: host, WorkspaceKey: deref(d.WorkspaceKey), ReportedBy: reporter}); err != nil {
 			return none, err

@@ -9,14 +9,11 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"log"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -63,7 +60,7 @@ func classifyInventory(r db.InventorySessionsRow) inventoryVerdict {
 		return inventoryKeep
 	case r.Busy || r.Asking || r.Uploading:
 		return inventoryDeferred
-	case !(r.Archived || r.Pipeline || r.Accepted || r.TaskTerminal || r.Bot || string(r.Merges) != "{}" && len(r.Merges) > 0):
+	case !(r.Archived || r.TaskTerminal || r.Accepted || r.Bot || r.AllTerminal && (r.Pipeline || r.Review || r.Taskless)):
 		return inventoryRetained
 	}
 	return inventoryTeardown
@@ -178,6 +175,24 @@ func hostInventory(q *Request, b *contract.HostInventoryRequest) (contract.HostI
 				out.Keep++
 			case inventoryDeferred:
 				summary.Deferred++
+			}
+		}
+		// The same retry also covers a failed ref or directory removal after Git
+		// has removed the worktree and the host can no longer list it.
+		retries, err := q.db().InventoryReleaseRetrySessions(q.ctx(), &host)
+		if err != nil {
+			return err
+		}
+		rowsToRetry, err := q.db().InventorySessions(q.ctx(), retries)
+		if err != nil {
+			return err
+		}
+		for _, r := range rowsToRetry {
+			if _, reported := bytes[r.ID]; reported {
+				continue
+			}
+			if _, err := inventoryTeardownOf(q, host, r, nil, false, nil); err != nil {
+				return err
 			}
 		}
 		if measuredAll {
@@ -359,6 +374,11 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 	if err != nil {
 		return inventoryKeep, err
 	}
+	if r.TaskTerminal || r.BotSubjectClosed {
+		if err := markSessionArchived(q, &s); err != nil {
+			return inventoryKeep, err
+		}
+	}
 	es, err := agentExecutions(q, r.ID)
 	if err != nil {
 		return inventoryKeep, err
@@ -397,7 +417,8 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 		return inventoryKeep, err
 	}
 	verdict := inventoryKept
-	if r.Bot {
+	keepBot := r.Bot && !(r.TaskTerminal || r.BotSubjectClosed || r.Archived)
+	if keepBot {
 		verdict = inventoryRetained
 	}
 	previous := make(map[string]db.KeptTeardownWorkspacesRow, len(kept))
@@ -406,12 +427,13 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 	}
 	for _, last := range candidates {
 		result := previous[last.ID]
-		if result.Reason == "teardown-failed" || result.Reason == "bot-retained" {
+		if result.Reason == "teardown-failed" || result.Reason == "bot-retained" && keepBot || host == "" && result.Removed && !r.TaskCancelled {
 			continue
 		}
 		cmd, err := teardownCommandWith(q, s, *last, teardownFlags{
 			preserveSource: true, deleteBranch: r.Accepted || r.Pipeline, outputsStored: r.OutputsStored != nil && *r.OutputsStored, step: r.Pipeline,
-			merges: merges, mergeRequired: !(r.Accepted || r.Archived || r.Pipeline || r.TaskTerminal || r.Bot), priorKeep: result,
+			release: !keepBot, keepBranch: r.TaskFailed || (!r.Archived && !r.Bot && r.Taskless && !r.Review && !r.Pipeline),
+			discardSource: r.TaskCancelled, keepBot: keepBot, merges: merges, priorKeep: result,
 			outputAbsent: outputAbsent, branchScan: branchScan,
 		})
 		if err != nil {
@@ -428,59 +450,4 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 func projectPersonal(q *Request, id string) bool {
 	set, err := projectSettingsByID(q, id)
 	return err == nil && set.text("data") == "personal"
-}
-
-// The Idle archive (docs/designs/fleet-host-cleanup.md#10-worktree-lifecycle-for-every-run-kind): every hour, project
-// chats without a task that saw no turn, message or run for FLEET_SESSIONS_IDLE_ARCHIVE_DAYS (7) are archived by Fleet,
-// as session_archive does it, so their worktrees go (keepWhen still keeps unpushed work); unarchive brings them back.
-func init() {
-	onStart(func(ctx context.Context, a *App) {
-		every(ctx, "idle-archive", envMs("FLEET_IDLE_ARCHIVE_TICK_MS", 3_600_000), func(ctx context.Context) error {
-			return idleArchivePass(ctx, a)
-		})
-	})
-}
-
-func idleArchivePass(ctx context.Context, a *App) error {
-	days, err := strconv.Atoi(envOr("FLEET_SESSIONS_IDLE_ARCHIVE_DAYS", "7"))
-	if err != nil || days < 1 {
-		days = 7
-	}
-	before := time.Now().Add(-time.Duration(days) * 24 * time.Hour)
-	var ids []string
-	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		var err error
-		ids, err = q.db().IdleSessionsToArchive(q.ctx(), db.IdleSessionsToArchiveParams{Before: &before})
-		return err
-	}); err != nil {
-		return err
-	}
-	var failures int
-	var firstFailure error
-	for _, id := range ids {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		err := a.store.Write(ctx, nil, []string{GLOBAL, "session:" + id}, func(q *Request) error {
-			eligible, err := q.db().IdleSessionsToArchive(q.ctx(), db.IdleSessionsToArchiveParams{Before: &before, SessionID: &id})
-			if err != nil || len(eligible) == 0 {
-				return err
-			}
-			_, err = sessionArchive(q, id)
-			return err
-		})
-		if err != nil && ctx.Err() == nil {
-			log.Printf("idle-archive: session %s: %v", id, err)
-			if he := (*HTTPError)(nil); !errors.As(err, &he) {
-				failures++
-				if firstFailure == nil {
-					firstFailure = err
-				}
-			}
-		}
-	}
-	if failures != 0 {
-		return fmt.Errorf("idle archive failed for %d sessions: %w", failures, firstFailure)
-	}
-	return nil
 }

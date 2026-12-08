@@ -821,14 +821,10 @@ func sessionArchive(q *Request, sid string) (any, error) {
 		}
 		return old[0], nil
 	}
-	at := nowMs()
-	s.ArchivedAt = &at
-	if err := sessionPut(q, &s); err != nil {
+	if err := markSessionArchived(q, &s); err != nil {
 		return nil, err
 	}
-	if err := audit(q, "session:"+sid, "archivedAt", nil, at, auditExtra{}); err != nil {
-		return nil, err
-	}
+	at := *s.ArchivedAt
 	if last == nil {
 		return sessionArchived{SessionID: sid, ArchivedAt: at}, nil
 	}
@@ -840,7 +836,19 @@ func sessionArchive(q *Request, sid string) (any, error) {
 	if r.Busy || r.Asking || r.Uploading {
 		return sessionArchived{SessionID: sid, ArchivedAt: at}, nil
 	}
-	return teardownCommandWith(q, s, *last, teardownFlags{preserveSource: true, outputsStored: r.OutputsStored != nil && *r.OutputsStored})
+	return teardownCommandWith(q, s, *last, teardownFlags{preserveSource: true, release: true, outputsStored: r.OutputsStored != nil && *r.OutputsStored})
+}
+
+func markSessionArchived(q *Request, s *agentSession) error {
+	if s.ArchivedAt != nil {
+		return nil
+	}
+	at := nowMs()
+	s.ArchivedAt = &at
+	if err := sessionPut(q, s); err != nil {
+		return err
+	}
+	return audit(q, "session:"+s.ID, "archivedAt", nil, at, auditExtra{})
 }
 
 // sessionDeleteArchive: a deleted session is archived (object_delete, cleanup.go tombstone) and its worktree torn down
@@ -889,6 +897,9 @@ type teardownPayload struct {
 	OutputsStored     bool                      `json:"outputsStored,omitempty"`
 	OutputProof       []contract.TeardownOutput `json:"outputProof,omitempty"`
 	RetentionTeardown bool                      `json:"retentionTeardown"`
+	ReleaseWorkspace  bool                      `json:"releaseWorkspace,omitempty"`
+	KeepBranch        bool                      `json:"keepBranch,omitempty"`
+	DiscardSource     bool                      `json:"discardSource,omitempty"`
 	PreserveSource    bool                      `json:"preserveSource,omitempty"`
 	BotConversation   bool                      `json:"botConversation,omitempty"`
 	MergedHead        string                    `json:"mergedHead,omitempty"`
@@ -912,7 +923,7 @@ func teardownCommand(q *Request, s agentSession, last agentExecution, deleteBran
 type teardownFlags struct {
 	deleteBranch, outputsStored, step, preserveSource bool
 	merges                                            map[string]sessionMergeEvidence
-	mergeRequired                                     bool
+	release, keepBranch, discardSource, keepBot       bool
 	priorKeep                                         db.KeptTeardownWorkspacesRow
 	outputAbsent                                      bool
 	branchScan                                        *contract.InventoryBranchScan
@@ -952,7 +963,8 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 	if live, err := knownHost(q, host); err != nil || !live {
 		return teardownSkipped{SessionID: sid, Cleanup: "skipped", Reason: "host-gone"}, err
 	}
-	payload := teardownPayload{RetentionTeardown: true, BotConversation: s.BotID != "", PreserveSource: f.preserveSource}
+	payload := teardownPayload{RetentionTeardown: true, BotConversation: f.keepBot || !f.release && s.BotID != "", PreserveSource: f.preserveSource,
+		ReleaseWorkspace: f.release, KeepBranch: f.keepBranch, DiscardSource: f.discardSource}
 	missingWorkspace := teardownSkipped{SessionID: sid, Cleanup: "unknown", Reason: "cleanup_context_unknown: original workspace settings unavailable"}
 	if last.Dispatch == nil && last.ProjectID != "" {
 		if found, err := legacyTeardownWorkspace(q, last, &payload); err != nil || !found {
@@ -1017,7 +1029,7 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 	for _, row := range rows {
 		payload.OutputProof = append(payload.OutputProof, contract.TeardownOutput{Name: row.Name, Size: row.Size, Sha256: row.ContentHash})
 	}
-	payload.OutputsStored = f.outputsStored && len(payload.OutputProof) > 0
+	payload.OutputsStored = (f.outputsStored || f.release) && len(payload.OutputProof) > 0
 	if f.priorKeep.Reason == "output-unverified" && !f.outputAbsent && len(f.priorKeep.PriorOutputProof) > 0 {
 		var prior, effective []contract.TeardownOutput
 		if payload.OutputsStored {
@@ -1035,11 +1047,7 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 			payload.MergedHead = f.merges[contract.SessionBranch(project, contract.WorkspaceSession(sid, workspace))].Head
 		}
 	}
-	if f.mergeRequired && payload.MergedHead == "" {
-		return teardownSkipped{SessionID: sid, Cleanup: "unknown", Reason: "cleanup_merge_workspace_unknown"}, nil
-	}
-
-	if f.priorKeep.Reason == "unpushed" && !payload.DeleteBranch && payload.MergedHead == f.priorKeep.MergedHead {
+	if f.priorKeep.Reason == "unpushed" && !payload.DeleteBranch && !payload.ReleaseWorkspace && payload.MergedHead == f.priorKeep.MergedHead {
 		return teardownSkipped{SessionID: sid, Cleanup: "kept", Reason: "unpushed"}, nil
 	}
 
@@ -1048,12 +1056,33 @@ func teardownCommandWith(q *Request, s agentSession, last agentExecution, f tear
 	return c, err
 }
 
-// deliveredTeardown: an accepted task's sessions get their worktree teardown (fleet-system-management.md, Worktree on
-// delivery). A session with a live execution, or a teardown still pending, is left alone; archiving it later sends one.
+// deliveredTeardown queues release for a closed task's settled conversations.
 func deliveredTeardown(q *Request, taskID string) error {
 	sids, err := q.db().TaskSessionIDs(q.ctx(), &taskID)
 	if err != nil {
 		return err
+	}
+	return releaseSettledSessions(q, sids)
+}
+
+func releaseBotSubjects(q *Request, kind string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	subjects := make([]string, 0, len(ids))
+	for _, id := range ids {
+		subjects = append(subjects, kind+":"+id)
+	}
+	sids, err := q.db().BotSubjectSessionIDs(q.ctx(), subjects)
+	if err != nil {
+		return err
+	}
+	return releaseSettledSessions(q, sids)
+}
+
+func releaseSettledSessions(q *Request, sids []string) error {
+	if len(sids) == 0 {
+		return nil
 	}
 	rows, err := q.db().InventorySessions(q.ctx(), sids)
 	if err != nil {

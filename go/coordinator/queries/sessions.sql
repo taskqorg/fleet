@@ -24,7 +24,7 @@ SELECT d.code, (SELECT state FROM fleet_conversation_state(d.id))::text AS state
 -- name: TaskSessionIDs :many
 -- The sessions a task's executions ran in (deliveredTeardown).
 SELECT e.session_id::text FROM execution e WHERE e.task_id = sqlc.narg(task_id) AND e.session_id IS NOT NULL
-UNION SELECT s.id::text FROM session s WHERE s.task_id = sqlc.narg(task_id);
+UNION SELECT s.id::text FROM session s WHERE s.task_id = sqlc.narg(task_id) OR s.subject = 'task:' || sqlc.narg(task_id)::text;
 
 -- name: SessionDelegations :many
 -- The delegations a session takes part in, as parent or child (sessionGet).
@@ -113,3 +113,13 @@ WHERE subject = @subject::text AND bot_id IS NULL AND archived_at IS NULL AND to
  AND coalesce(payload->>'role','') = @role::text
 ORDER BY seq DESC
 LIMIT 1;
+
+
+-- name: SessionReleasePending :one
+-- A turn waits for the working-area release and its observed result.
+SELECT EXISTS(SELECT 1 FROM command
+ WHERE session_id = @session_id AND kind = 'teardown' AND status IN ('pending','accepted','started')
+ AND payload #>> '{payload,releaseWorkspace}' = 'true')::bool;
+
+-- name: BotSubjectSessionIDs :many
+SELECT id FROM session WHERE subject = ANY(@subjects::text[]) AND bot_id IS NOT NULL AND tombstoned_at IS NULL;

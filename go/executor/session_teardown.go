@@ -32,18 +32,28 @@ func (e *executor) teardownSession(cmd contract.Command, cid, session string) (r
 	}
 	key := workspaceKey(cmd)
 	dir := e.commandDir(session, key)
-	if !e.insideDirs(dir) {
-		return refusedTeardown("no-worktree")
-	}
 	w := filepath.Join(dir, "worktree")
+	release := p.ReleaseWorkspace != nil && *p.ReleaseWorkspace
+	discard := release && p.DiscardSource != nil && *p.DiscardSource
 	if p.BotConversation != nil && *p.BotConversation {
+		if !e.insideDirs(dir) {
+			return refusedTeardown("no-worktree")
+		}
 		if err := cleanupWorkspaceFiles(dir, true); err != nil {
 			return refusedTeardown("teardown-failed")
 		}
 		return refusedTeardown("bot-retained")
 	}
-	if !exists(filepath.Join(w, ".git")) {
-		if len(worktreesIn(dir)) == 0 && !hasWorktree(dir) {
+	hasGit := exists(filepath.Join(w, ".git"))
+	if exists(dir) && !e.insideDirs(dir) {
+		return refusedTeardown("worktree-ownership-unknown")
+	}
+	if !hasGit && (!release || !discard) {
+		if release {
+			if err := e.releaseSessionDirectory(session, cid); err != nil {
+				return refusedTeardown("workspace-release-unverified")
+			}
+		} else if e.insideDirs(dir) && !hasWorktree(dir) {
 			if err := cleanupWorkspaceFiles(dir, false); err != nil {
 				return refusedTeardown("teardown-failed")
 			}
@@ -63,6 +73,14 @@ func (e *executor) teardownSession(cmd contract.Command, cid, session string) (r
 	if err != nil || overlaps(top, e.forbidden()) || !withinProjectRoots(top, allowed) {
 		return refusedTeardown("worktree-ownership-unknown")
 	}
+	branch := contract.SessionBranch(project, workspaceSession(session, key))
+	detached := p.Branch != nil && !*p.Branch
+	if !hasGit {
+		if hasWorktree(dir) {
+			return refusedTeardown("worktree-ownership-unknown")
+		}
+		return e.finishWorkspaceRelease(session, cid, top, branch, detached, discard, refusedTeardown("no-worktree"))
+	}
 	roots, err := nativeGitRoots(top, w)
 	if err != nil {
 		return refusedTeardown("worktree-ownership-unknown")
@@ -73,12 +91,12 @@ func (e *executor) teardownSession(cmd contract.Command, cid, session string) (r
 			return refusedTeardown("worktree-ownership-unknown")
 		}
 	}
-	if p.Branch == nil || *p.Branch {
+	if !detached {
 		ref, err := worktreeHeadRef(w)
 		if err != nil {
 			return refusedTeardown("worktree-branch-probe-failed")
 		}
-		if ref != "refs/heads/"+contract.SessionBranch(project, workspaceSession(session, key)) {
+		if ref != "refs/heads/"+branch {
 			return refusedTeardown("worktree-branch-mismatch")
 		}
 	}
@@ -89,17 +107,87 @@ func (e *executor) teardownSession(cmd contract.Command, cid, session string) (r
 	}
 	probeOutput = true
 	data := teardownWith(dir, workspaceSession(session, key), top, project, teardownOptions{
-		deleteBranch:   p.DeleteBranch != nil && *p.DeleteBranch,
-		detached:       p.Branch != nil && !*p.Branch,
+		deleteBranch: p.DeleteBranch != nil && *p.DeleteBranch,
+		detached:     detached,
+		release:      release, keepBranch: p.KeepBranch != nil && *p.KeepBranch, discardSource: discard,
 		preserveSource: p.PreserveSource != nil && *p.PreserveSource, outputProof: proof, mergedHead: str0(p.MergedHead), refSession: session,
 	})
 	if str0(data.Reason) == "unpushed" {
 		data.MergedHead = p.MergedHead
 	}
-	if data.Removed && cleanupWorkspaceFiles(dir, false) != nil {
-		data.Reason = new("teardown-failed")
+	if data.Removed {
+		if release {
+			return e.finishWorkspaceRelease(session, cid, top, branch, detached, discard, data)
+		}
+		if cleanupWorkspaceFiles(dir, false) != nil {
+			data.Reason = new("teardown-failed")
+		}
 	}
 	return data
+}
+
+// A cancellation can retry after worktree removal and delete only the refs
+// named by the original workspace. Git's branch command protects other worktrees.
+func (e *executor) finishWorkspaceRelease(session, command, repo, branch string, detached, discard bool, result contract.Teardown) contract.Teardown {
+	if discard {
+		if !detached {
+			ref := "refs/heads/" + branch
+			_, err := teardownGit(repo, "show-ref", "--verify", "--quiet", ref)
+			var exit *exec.ExitError
+			if err == nil {
+				_, err = teardownGit(repo, "branch", "-D", "--", branch)
+			} else if errors.As(err, &exit) && exit.ExitCode() == 1 {
+				err = nil // already absent
+			}
+			if err != nil {
+				result.Reason = new("branch-release-failed")
+				return result
+			}
+			result.BranchDeleted = new(true)
+		}
+		if _, err := teardownGit(repo, "update-ref", "-d", "refs/fleet-kept/"+session); err != nil {
+			result.Reason = new("branch-release-failed")
+			return result
+		}
+	}
+	if err := e.releaseSessionDirectory(session, command); err != nil {
+		result.Reason = new("workspace-release-unverified")
+	}
+	return result
+}
+
+func (e *executor) releaseSessionDirectory(session, command string) error {
+	dir := e.sessionDir(session)
+	gone := filepath.Join(filepath.Dir(dir), ".sweep-"+session)
+	e.cleanupMu.Lock()
+	info, err := os.Lstat(dir)
+	if os.IsNotExist(err) || err == nil && hasWorktree(dir) {
+		e.cleanupMu.Unlock()
+		return nil
+	}
+	if err != nil || !e.insideDirs(dir) {
+		e.cleanupMu.Unlock()
+		return errors.New("session directory ownership is unknown")
+	}
+	if _, protected := recent(dir, info, 2); protected || e.sessionCleanupBlockExcept(session, command) != "" {
+		e.cleanupMu.Unlock()
+		return errors.New("session directory is protected")
+	}
+	if err = e.proveSessionOutputs(dir, session); err == nil {
+		if reason := quarantineSweepDir(dir, info, gone); reason != "" {
+			err = errors.New(string(reason))
+		}
+	}
+	e.cleanupMu.Unlock()
+	if err != nil {
+		return err
+	}
+	var ledger cleanupLedger
+	if err := ledger.removeDir(gone); err != nil {
+		return err
+	}
+	ledger.record("teardown")
+	return nil
 }
 
 // Git exits 1 for a detached HEAD and reports probe errors separately.
@@ -236,6 +324,14 @@ func (e *executor) proveSweepOutputs(path string) error {
 		}
 		return errors.New("bot conversation directory")
 	}
+	return e.proveSessionOutputs(path, session)
+}
+
+func (e *executor) proveSessionOutputs(path, session string) error {
+	dirs, err := sessionWorkspaceDirs(path)
+	if err != nil {
+		return err
+	}
 	var proof []contract.TeardownOutput
 	loaded := false
 	for _, dir := range dirs {
@@ -278,7 +374,10 @@ func (e *executor) sessionBotStatus(session string) (bot, known bool, err error)
 	err = e.db.QueryRow(`SELECT coalesce(max(json_extract(body,'$.payload.botConversation')),0),
         count(json_extract(body,'$.payload.botConversation')) > 0 FROM commands
         WHERE coalesce(nullif(json_extract(body,'$.sessionId'),''),json_extract(body,'$.executionId')) = ?
-          AND json_type(body,'$.payload.botConversation') IN ('true','false')`, session).Scan(&bot, &known)
+          AND json_type(body,'$.payload.botConversation') IN ('true','false')
+          AND rowid > coalesce((SELECT max(rowid) FROM commands
+            WHERE coalesce(nullif(json_extract(body,'$.sessionId'),''),json_extract(body,'$.executionId')) = ?
+              AND json_extract(body,'$.payload.releaseWorkspace') = 1), 0)`, session, session).Scan(&bot, &known)
 	return
 }
 

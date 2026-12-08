@@ -24,7 +24,7 @@ The owner runs Fleet from the app without a shell: add, pause and remove hosts; 
 ## The Problem
 
 *   Hosts cannot be removed. `pds18-program` and `owner-mac-program` sit paused forever.
-*   A worktree goes only at `session_archive`. Delivered work keeps its checkout on disk until someone archives the session.
+*   Working-area release follows [the session lifecycle](fleet-host-cleanup.md#10-worktree-lifecycle-for-every-run-kind).
 *   Tasks, executions, projects, Lab experiments and connections have no archive or delete. Acceptance runs leave data nobody can clean from the app.
 *   System anomalies use the Problems rules below. The nightly PostgreSQL freshness check is specified under Backups.
 *   Pre-deploy dumps are managed by self-update. The Fleet PostgreSQL nightly job and restore check are specified under Backups.
@@ -248,9 +248,7 @@ All numbers are settings with these defaults: `breaker.factor` 10, `breaker.wind
     *   `uncommitted`: `git status --porcelain` non-empty.
     *   `unpushed`: `git rev-list @{u}..HEAD` non-empty, or no upstream.
     *   `teardown-failed`: an earlier teardown of this worktree failed.
-*   **Trigger:** the coordinator sends `teardown` when a session's task is accepted or its PR is merged. **PR merge detection:** the delivery pass already polls the project's merged pull requests; a merged PR whose head branch is `<branchPrefix>/<session>` names its session. Other run kinds (pipeline steps, Idle chats, sessions without a row) follow [host cleanup, sections 10 and 11](fleet-host-cleanup.md#10-worktree-lifecycle-for-every-run-kind).
-*   **Local branch:** after a merged PR the executor runs `git branch -D <branch>` (today it uses `-d`, which refuses squash-merged branches) (squash merges leave it unmerged locally); the remote branch stays.
-*   **Kept:** abandoned or failed sessions keep their worktree until they are archived, by a person or by the Idle archive ([host cleanup, section 10](fleet-host-cleanup.md#10-worktree-lifecycle-for-every-run-kind)). A teardown refused by `keepWhen` reports the reason; the session shows "worktree kept: unpushed".
+*   **Trigger and Git retention.** Follow [working-area release](fleet-host-cleanup.md#10-worktree-lifecycle-for-every-run-kind) and [inventory reconciliation](fleet-host-cleanup.md#11-inventory-reconcile). A refused teardown records its keep reason.
 *   Journal entry per Fleet teardown (`actor.kind = system`).
 
 ### Backups
