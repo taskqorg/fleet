@@ -38,6 +38,7 @@ type Problem struct {
 	ProjectID         string     // "" for a system cause
 	RefreshText       bool       // Refresh the text while this problem is open.
 	RefreshData       bool       // Refresh evidence on a sync without counting another occurrence.
+	KeepClosed        bool       // Respect a closure since the observation, even when the cause is still present.
 	PreserveDataKey   *string    // Keep the first captured value of this evidence field through syncs.
 	Unowned           bool       // No duty owns it (the watchdog's: the duty bot itself is down).
 	Count             int64      // >0: the source's own tally of occurrences (agent gaps), not one per raise
@@ -105,6 +106,9 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 	since := tsOf(new(time.Now().Add(-problemReopenHours * time.Hour)))
 	id, err := q.db().ProblemRecentClosed(q.ctx(), db.ProblemRecentClosedParams{Cause: p.Cause, Since: since})
 	if err == nil {
+		if p.KeepClosed {
+			return id, nil
+		}
 		return id, q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: id, Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity()})
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {

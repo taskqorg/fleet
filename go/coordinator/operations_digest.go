@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -25,6 +26,7 @@ type operationsSignals struct {
 	flow     db.RulesFlowRow
 	// flowKnown is false when the flow read failed: the other digest rules still run.
 	flowKnown bool
+	questions ownerQuestionSignals
 }
 
 type digestIndices struct {
@@ -89,12 +91,37 @@ func readOperationsSignals(q *Request, at time.Time, project *string) (operation
 			return out, fmt.Errorf("stuck digest: %w", err)
 		}
 	}
-	out.flow, out.flowKnown, err = readFlow(q, at, project)
+	out.flow, out.flowKnown, err = readDigestSignal(q, "flow", func() (db.RulesFlowRow, error) {
+		return d.RulesFlow(ctx, db.RulesFlowParams{ObservedAt: tstz(at), ProjectID: project})
+	})
+	if err != nil {
+		return out, err
+	}
+	out.questions, err = readOwnerQuestionSignals(q, at, project)
 	if err != nil {
 		return out, err
 	}
 	out.indices, err = readDigestIndices(q, at, project)
 	return out, err
+}
+
+// A failed observation leaves the transaction usable for the other digest rules.
+func readDigestSignal[T any](q *Request, name string, read func() (T, error)) (T, bool, error) {
+	var zero T
+	if err := exec(q, "SAVEPOINT digest_signal"); err != nil {
+		return zero, false, err
+	}
+	value, err := read()
+	if err != nil {
+		log.Printf("rules: %s read: %v", name, err)
+		if rollbackErr := exec(q, "ROLLBACK TO SAVEPOINT digest_signal"); rollbackErr != nil {
+			return zero, false, fmt.Errorf("%s digest: %w", name, rollbackErr)
+		}
+	}
+	if releaseErr := exec(q, "RELEASE SAVEPOINT digest_signal"); releaseErr != nil {
+		return zero, false, fmt.Errorf("%s digest: %w", name, releaseErr)
+	}
+	return value, err == nil, nil
 }
 
 func readDigestIndices(q *Request, at time.Time, project *string) (digestIndices, error) {
@@ -251,7 +278,7 @@ func (s operationsSignals) findings() []contract.Finding {
 			add(f.rule, f.text, f.value)
 		}
 	}
-	return out
+	return append(out, s.questions.findings...)
 }
 
 func (i digestIndices) summary() string {
@@ -298,6 +325,7 @@ func (s operationsSignals) digest() string {
 	}
 	digest := fmt.Sprintf("Fleet operations digest\nActivity 3h: %s\nIndices 6h: %s\nFlow 24h: %s\nStale YouTrack: %d\nStuck: %d clusters, %d victims",
 		firstString(strings.Join(activity, ", "), "no activity"), s.indices.summary(), s.flowSummary(), s.youtrack, len(s.clusters), victims)
+	digest += "\n" + s.questions.summary(950-len(digest)-1)
 	for idx, cluster := range s.clusters {
 		line := fmt.Sprintf("\n%s %s: %s ×%d (%s)", digestLabel(firstString(cluster.Project, "system"), 24),
 			digestLabel(cluster.Source, 24), digestLabel(cluster.Reason, 64), cluster.Victims, clusterExamples(cluster.Examples))
@@ -308,6 +336,14 @@ func (s operationsSignals) digest() string {
 		digest += line
 	}
 	return digest
+}
+
+// Unknown observations keep their open Problems and break the sequence of clean passes.
+func digestProblemsSync(q *Request, current []Problem, flowKnown, questionsKnown bool) error {
+	return problemsSyncExcept(q, "digest-rules", current, func(cause string) (*Problem, bool) {
+		return nil, !flowKnown && strings.HasPrefix(cause, digestCausePrefix+"flow-") ||
+			!questionsKnown && strings.HasPrefix(cause, ownerQuestionCause)
+	})
 }
 
 func clusterExamples(seqs []int64) string {

@@ -268,6 +268,79 @@ func TestOperationsIndexCoverageEvidenceSurvivesWindowRoll(t *testing.T) {
 
 const digestTestBot = "a1100000-1111-4222-8333-444444444444"
 
+func TestOperationsOwnerQuestions(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.appStore.app = e.app
+	setupDigestBot(t, e)
+	at := time.Date(2026, time.December, 8, 18, 0, 0, 0, time.FixedZone("UTC-07", -7*3600))
+	lifecycleSQL(t, e, `INSERT INTO question
+	  (id, kind, project_id, addressed_to, text, state, asked_at, updated_at, answered_at, tombstoned_at, data)
+	  SELECT id, 'operator_decision', project, recipient, 'Invented question', state::question_state,
+	    $1::timestamptz-asked_ago, $1::timestamptz-updated_ago,
+	    CASE WHEN answered THEN $1::timestamptz-updated_ago END,
+	    CASE WHEN deleted THEN $1::timestamptz END, data::jsonb
+	  FROM (VALUES
+	    ('tech', 'specq', $2::text, 'open', '2 days'::interval, '2 days'::interval, false, false, '{"blocker":"technical"}'),
+	    ('both', 'specq', $2, 'withdrawn', '30 minutes', '15 minutes', false, false, '{"blocker":"technical","escalation":"authority"}'),
+	    ('stall', 'specq', $2, 'withdrawn', '3 hours', '5 minutes', false, false, '{"escalation":"work-stall"}'),
+	    ('product', 'specq', $2, 'open', '15 minutes', '15 minutes', false, false, '{"blocker":"product"}'),
+	    ('answered', 'specq', $2, 'withdrawn', '10 minutes', '5 minutes', true, false, '{"blocker":"access"}'),
+	    ('historical', 'specq', $2, 'withdrawn', '4 days', '2 days', false, false, '{}'),
+	    ('bot', 'specq', 'bot:pm', 'open', '5 minutes', '5 minutes', false, false, '{"blocker":"technical"}'),
+	    ('deleted', 'specq', $2, 'open', '5 minutes', '5 minutes', false, true, '{"blocker":"technical"}'),
+	    ('other-project', 'fleet', $2, 'open', '5 minutes', '5 minutes', false, false, '{}')
+	  ) AS rows(id, project, recipient, state, asked_ago, updated_ago, answered, deleted, data)`, at, testOwnerEmail)
+
+	for range 2 {
+		findings, err := digestStateRules(e.ctx, e.app, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, f := range findings {
+			if f.Rule != ownerQuestionRule {
+				continue
+			}
+			count++
+			if len(f.Exemplars) != 1 || !strings.HasPrefix(f.Exemplars[0], "Q-") || deref(f.ProjectId) != "specq" {
+				t.Errorf("question finding evidence and scope: %+v", f)
+			}
+		}
+		if count != 3 {
+			t.Fatalf("routing findings = %d, want 3", count)
+		}
+	}
+	want := "Owner questions 2026-12-09 UTC: 3 asked (1 technical), 2 withdrawn unanswered, 2 open (oldest 48h0m0s), access/unclassified 1, product/unclassified 1, technical/authority 1"
+	// The fixture's wall clock is independent of the snapshot's freshness check.
+	rulesMu.Lock()
+	digest := rulesDigests["specq"]
+	rulesMu.Unlock()
+	if !strings.Contains(digest, want) {
+		t.Fatalf("owner-question line = %q, want %q", digest, want)
+	}
+	var count, occurrences int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), sum(p.count)
+	  FROM problem p JOIN question q ON p.cause = $1 || q.id
+	  WHERE p.rule = $2 AND p.state = 'open' AND p.severity = 'normal' AND p.owner_bot_id = $3
+	    AND p.project_id = q.project_id AND p.data->'exemplars'->>0 = q.code AND position(q.code IN p.text) > 0`,
+		ownerQuestionCause, ownerQuestionRule, digestTestBot).Scan(&count, &occurrences); err != nil || count != 3 || occurrences != 3 {
+		t.Fatalf("duty-owned Problems = %d, occurrences = %d (%v)", count, occurrences, err)
+	}
+	var id string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM problem WHERE cause = $1`, ownerQuestionCause+"both").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return problemsCloseIDs(q, []string{id}, "fixed")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	findings, err := digestStateRules(e.ctx, e.app, at)
+	if err != nil || slices.ContainsFunc(findings, func(f contract.Finding) bool { return f.Cause == ownerQuestionCause+"both" }) {
+		t.Fatalf("closed Problem should stay closed: %v (%v)", findings, err)
+	}
+}
+
 func setupDigestBot(t *testing.T, e *testCoordEnv) {
 	t.Helper()
 	var out contract.BotSettingsSaveReply
@@ -355,6 +428,7 @@ func TestOperationsStuckClusterWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(flow, "Fleet operations digest") || !strings.Contains(flow, "Stuck: 1 clusters, 3 victims") ||
+		!strings.Contains(flow, "Owner questions ") ||
 		!strings.Contains(flow, "Stale YouTrack: 0") || !strings.Contains(flow, "visible activity") ||
 		strings.Contains(flow, "cross-project activity") {
 		t.Fatalf("missing digest from Flow watch: %s", flow)
