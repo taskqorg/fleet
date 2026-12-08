@@ -180,6 +180,47 @@ func TestStalledShutdownIsolatesPoisonedExecution(t *testing.T) {
 	requirePassProblem(t, e, "stalled-turn-shutdowns", 1)
 }
 
+func TestClosedConversationAuditAdvancesAndArchivesSettledWork(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	lifecycleSQL(t, e, `INSERT INTO task (id,title,state) VALUES
+		('closed','Closed task','completed'), ('open','Open task','in_progress')`)
+	lifecycleSQL(t, e, `INSERT INTO session (id,task_id)
+		SELECT 'closed-'||n,'closed' FROM generate_series(1,$1::int) n ORDER BY n`, taskWakeCohort)
+	lifecycleSQL(t, e, `INSERT INTO session (id,task_id) VALUES
+		('later','closed'), ('busy','closed'), ('open','open'), ('chat',NULL);
+		INSERT INTO question (id,kind,session_id,asked_by,text) VALUES
+		('hold','agent_question','busy','fleet','Invented question');
+		ALTER TABLE audit_log ADD CONSTRAINT poison CHECK (target <> 'session:closed-1')`)
+
+	pass := func() error { return auditClosedConversations(e.ctx, e.app) }
+	archived := func(id string, want bool) {
+		t.Helper()
+		var got bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT archived_at IS NOT NULL FROM session WHERE id=$1", id).Scan(&got); err != nil || got != want {
+			t.Fatalf("%s archived=%v want %v, err=%v", id, got, want, err)
+		}
+	}
+	requirePassFailure(t, pass(), "closed-task-conversations", "closed-1")
+	archived("closed-1", false)
+	archived("closed-2", true)
+	archived("later", false)
+	if err := pass(); err != nil {
+		t.Fatal(err)
+	}
+	archived("later", true)
+	for _, id := range []string{"busy", "open", "chat"} {
+		archived(id, false)
+	}
+
+	lifecycleSQL(t, e, `ALTER TABLE audit_log DROP CONSTRAINT poison;
+		UPDATE question SET state='withdrawn' WHERE id='hold'`)
+	if err := pass(); err != nil {
+		t.Fatal(err)
+	}
+	archived("closed-1", true)
+	archived("busy", true)
+}
+
 func TestStaleDecisionAuditAdvancesPastPoisonedBatch(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	lifecycleSQL(t, e, `INSERT INTO task (id,title,state) VALUES ('cancelled','Cancelled task','cancelled')`)

@@ -92,6 +92,17 @@ func (q *Queries) BotSubjectSessionIDs(ctx context.Context, subjects []string) (
 	return items, nil
 }
 
+const closedConversationSweepEnd = `-- name: ClosedConversationSweepEnd :one
+SELECT coalesce(max(seq), 0)::bigint FROM session
+`
+
+func (q *Queries) ClosedConversationSweepEnd(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, closedConversationSweepEnd)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const executionDelegations = `-- name: ExecutionDelegations :many
 SELECT delegation FROM execution WHERE delegation IS NOT NULL
   AND (delegation->>'parentExecutionId' = $1::text OR delegation->>'childExecutionId' = $1::text
@@ -189,6 +200,44 @@ func (q *Queries) Messages(ctx context.Context, arg MessagesParams) ([]Message, 
 			&i.UpdatedAt,
 			&i.TombstonedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const openConversationPage = `-- name: OpenConversationPage :many
+SELECT id, seq FROM session
+WHERE seq > $1 AND seq <= $2
+  AND archived_at IS NULL AND tombstoned_at IS NULL
+ORDER BY seq LIMIT $3
+`
+
+type OpenConversationPageParams struct {
+	AfterSeq   int64
+	ThroughSeq int64
+	PageSize   int32
+}
+
+type OpenConversationPageRow struct {
+	ID  string
+	Seq int64
+}
+
+func (q *Queries) OpenConversationPage(ctx context.Context, arg OpenConversationPageParams) ([]OpenConversationPageRow, error) {
+	rows, err := q.db.Query(ctx, openConversationPage, arg.AfterSeq, arg.ThroughSeq, arg.PageSize)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OpenConversationPageRow
+	for rows.Next() {
+		var i OpenConversationPageRow
+		if err := rows.Scan(&i.ID, &i.Seq); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

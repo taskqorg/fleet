@@ -12,15 +12,17 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 )
 
 const (
-	taskWakeQueue  = "task-lifecycle"
-	taskWakeCohort = 48
-	recoveryLimit  = 2
-	recoveryWindow = 90 * time.Minute
+	taskWakeQueue            = "task-lifecycle"
+	taskWakeCohort           = 48
+	taskLifecycleAuditPeriod = time.Minute
+	recoveryLimit            = 2
+	recoveryWindow           = 90 * time.Minute
 
 	recoveryContinuationBlocked = "continuation_blocked"
 	recoveryRetryRefused        = "retry_refused"
@@ -38,8 +40,8 @@ func init() {
 	})
 	onStart(func(ctx context.Context, a *App) {
 		a.ensureRuntime()
-		everyWake(ctx, "task-lifecycle-audit", time.Minute, a.taskStallWake, true, func(ctx context.Context, _ bool) error {
-			return errors.Join(auditTaskBlockers(ctx, a, time.Now()), auditAutomaticDeadlines(ctx, a), auditTaskLiveness(ctx, a, time.Now()), auditWorkStalls(ctx, a, time.Now()), auditTaskLifecycle(ctx, a))
+		everyWake(ctx, "task-lifecycle-audit", taskLifecycleAuditPeriod, a.taskStallWake, true, func(ctx context.Context, _ bool) error {
+			return errors.Join(auditTaskBlockers(ctx, a, time.Now()), auditAutomaticDeadlines(ctx, a), auditTaskLiveness(ctx, a, time.Now()), auditWorkStalls(ctx, a, time.Now()), auditTaskLifecycle(ctx, a), auditClosedConversations(ctx, a))
 		})
 	})
 }
@@ -163,6 +165,44 @@ func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
 		func(row db.StaleLifecycleDecisionsRow) (int64, string) { return row.Seq, row.ID },
 		func(q *Request, row db.StaleLifecycleDecisionsRow) error {
 			return withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{DecisionID: &row.ID})
+		})
+}
+
+// A host inventory cannot name a conversation whose worktree is already gone.
+func auditClosedConversations(ctx context.Context, a *App) (err error) {
+	ctx, span := obs.Start(ctx, "task-lifecycle.archive-page", obs.KindInternal)
+	span.Set("fleet.archive.from_seq", fmt.Sprint(a.archiveCursor.after))
+	defer func() {
+		span.Set("fleet.archive.after_seq", fmt.Sprint(a.archiveCursor.after))
+		span.End(err)
+	}()
+	return runPassItems(ctx, a, "closed-task-conversations", &a.archiveCursor, taskWakeCohort, []string{GLOBAL},
+		func(q *Request, page *passCursor) ([]db.OpenConversationPageRow, error) {
+			if page.after == 0 {
+				through, err := q.db().ClosedConversationSweepEnd(q.ctx())
+				if err != nil {
+					return nil, err
+				}
+				page.through = through
+			}
+			span.Set("fleet.archive.through_seq", fmt.Sprint(page.through))
+			return q.db().OpenConversationPage(q.ctx(), db.OpenConversationPageParams{
+				AfterSeq: page.after, ThroughSeq: page.through, PageSize: taskWakeCohort,
+			})
+		},
+		func(row db.OpenConversationPageRow) (int64, string) { return row.Seq, row.ID },
+		func(q *Request, row db.OpenConversationPageRow) error {
+			if busy, err := trySessionLock(q, row.ID); err != nil || busy {
+				return err
+			}
+			rows, err := q.db().InventorySessions(q.ctx(), []string{row.ID})
+			if err != nil {
+				return err
+			}
+			if r := rows[0]; r.TaskTerminal && !r.Archived {
+				_, err = inventoryTeardownOf(q, "", r, nil, false, nil)
+			}
+			return err
 		})
 }
 
