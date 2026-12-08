@@ -1354,10 +1354,13 @@ func executionFailure(problem, detail string) *contract.Failure {
 	return contract.PlainCause(problem, detail)
 }
 
+const retirementHostOfflineSecs = 300
+
 func lostCandidateParams(ids []string) db.DispLostCandidatesParams {
 	return db.DispLostCandidatesParams{
 		Ids: ids, Secs: lostAfter.Seconds(), ClosedGraceSecs: lostClosedGrace().Seconds(),
-		HostOfflineSecs: (hostStaleMs * time.Millisecond).Seconds(),
+		HostOfflineSecs:           (hostStaleMs * time.Millisecond).Seconds(),
+		RetirementHostOfflineSecs: retirementHostOfflineSecs,
 	}
 }
 
@@ -1431,14 +1434,23 @@ func lostCandidateEligible(a *App, c db.DispLostCandidatesRow) bool {
 	switch c.Cause {
 	case "process_closed_host_offline":
 		online, _ := lostCandidateOnline(a, c)
-		return !online
-	case "missing_from_host_active_executions", "silent_host_job", "unconfirmed_expired":
-		if c.ReportedTerminalQueued {
-			online, _ := lostCandidateOnline(a, c)
-			return !online
-		}
+		return !c.ReportedOutboxPending && !online &&
+			a.hostPollWindowElapsed(hostStaleMs*time.Millisecond)
+	case "retirement_host_offline":
+		return !c.ReportedOutboxPending &&
+			a.hostPollWindowElapsed(retirementHostOfflineSecs*time.Second)
+	case "process_closed_host_missing", "missing_from_host_active_executions", "silent_host_job", "unconfirmed_expired":
+		return !c.ReportedOutboxPending
 	}
 	return true
+}
+
+func (a *App) hostPollWindowElapsed(interval time.Duration) bool {
+	if a == nil || a.hostPollListener == nil {
+		return true
+	}
+	since := a.hostPollListener.acceptingSince.Load()
+	return since != nil && time.Since(*since) >= interval
 }
 
 func lockLostCandidate(q *Request, id string) (db.DispLostCandidatesRow, bool, error) {

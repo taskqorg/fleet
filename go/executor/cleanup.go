@@ -48,14 +48,15 @@ type markedProc struct {
 	ident, execution string
 }
 
-// markedProcesses: live processes carrying this executor's run marker, with their incarnation. Another user's process
-// has an unreadable environment and is never listed.
-func markedProcesses(root string) ([]markedProc, error) {
+// markedProcesses reads live processes carrying this executor's run marker and their incarnations.
+// An empty execution includes all runs. An unreadable identity leaves matching live work unconfirmed.
+func markedProcesses(root, execution string) ([]markedProc, error) {
 	table, err := processes()
 	if err != nil {
 		return nil, err
 	}
 	var out []markedProc
+	var scanErr error
 	for _, p := range table {
 		if p.pid == os.Getpid() || strings.HasPrefix(p.stat, "Z") {
 			continue
@@ -64,14 +65,16 @@ func markedProcesses(root string) ([]markedProc, error) {
 			continue
 		}
 		ex, ok := processEnv(p.pid, runMarkerKey)
-		if !ok {
+		if !ok || execution != "" && ex != execution {
 			continue
 		}
 		if id, err := identity(p.pid); err == nil {
 			out = append(out, markedProc{p.pid, id, ex})
+		} else if scanErr == nil && !errors.Is(syscall.Kill(p.pid, 0), syscall.ESRCH) {
+			scanErr = identityUnknown{p.pid, err}
 		}
 	}
-	return out, nil
+	return out, scanErr
 }
 
 // killMarked: SIGTERM (so a database shuts down and frees its shared memory), up to 3 s to leave, then SIGKILL; each
@@ -220,17 +223,16 @@ func measureTreeFiles(d string, observe func(string, int64, bool)) (int64, bool)
 }
 
 // cleanupRun: after a run's owned tree is killed, its marked processes that escaped it (double fork, setsid) are
-// killed and its TMPDIR removed. Answers the number of escaped processes (the execution span's fleet.orphans).
-func cleanupRun(root, execution string) int {
+// killed and its TMPDIR removed. Returns the number signalled and any unresolved scan or process.
+func cleanupRun(root, execution string) (int, error) {
 	var c cleanupLedger
-	if ps, err := markedProcesses(root); err == nil {
-		var mine []markedProc
-		for _, p := range ps {
-			if p.execution == execution {
-				mine = append(mine, p)
-			}
+	mine, scanErr := markedProcesses(root, execution)
+	c.processes = killMarked(mine)
+	for _, p := range mine {
+		if scanErr == nil && !gone(p.pid, p.ident) {
+			scanErr = errors.New("escaped process cleanup unconfirmed")
+			break
 		}
-		c.processes = killMarked(mine)
 	}
 	d := runTempDir(root, execution)
 	if _, err := os.Lstat(d); err == nil {
@@ -242,14 +244,14 @@ func cleanupRun(root, execution string) int {
 		c.dirs = max(c.dirs, 1)
 	}
 	c.record("run-end")
-	return c.processes
+	return c.processes, scanErr
 }
 
 // cleanupAtStart: after reconcileProcesses, every marked process and run TMPDIR of an execution that is not still
 // unresolved is a leftover of an earlier executor.
 func cleanupAtStart(root string, unresolved map[string]bool) {
 	var c cleanupLedger
-	if ps, err := markedProcesses(root); err == nil {
+	if ps, _ := markedProcesses(root, ""); len(ps) > 0 {
 		var left []markedProc
 		for _, p := range ps {
 			if !unresolved[p.execution] {

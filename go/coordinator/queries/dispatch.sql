@@ -178,7 +178,7 @@ WITH flagged AS (
   execution.host_id, ho.last_seen_at AS last_poll, coalesce(closed.updated_at,queued.closed_at) AS closed_at,
   coalesce(closed.close_data->>'exitCode',queued.close_data->>'exitCode','')::text AS exit_code,
   coalesce(ho.payload->>'outbox','')::text AS outbox,
-  coalesce(queued.closed_at IS NOT NULL OR (
+  coalesce((queued.closed_at IS NOT NULL AND jsonb_typeof(ho.payload->'outbox'->'executions')='array') OR (
    ho.payload->'outbox'->>'journalEpoch'=nullif(closed.close_data->>'receiptJournalEpoch','')
    AND jsonb_typeof(ho.payload->'outbox'->'journalPosition')='number'
    AND jsonb_typeof(closed.close_data->'receiptJournalPosition')='number'
@@ -203,7 +203,7 @@ WITH flagged AS (
    AND NOT coalesce(queued.terminal_queued,false)) AS closed_missing,
   (coalesce(closed.updated_at,queued.closed_at) IS NOT NULL AND coalesce(ho.last_seen_at,closed.updated_at) <
    clock_timestamp() - make_interval(secs => @host_offline_secs::float8)) AS closed_offline,
-  coalesce(queued.terminal_queued,false)::boolean AS reported_terminal_queued,
+  coalesce(queued.pending,false)::boolean AS reported_outbox_pending,
   coalesce(queued.terminal_queued AND ho.last_seen_at >= clock_timestamp() - make_interval(secs => @host_offline_secs::float8),false) AS terminal_queued,
   (kind IN ('agent_run','host_job') AND (state IN ('preparing','running') OR (state='waiting' AND coalesce(data->>'waitReason','')<>'artifacts')) AND EXISTS (
    SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind IN ('start','script','publishing') AND c.status IN ('completed','failed','stopped')
@@ -232,7 +232,7 @@ WITH flagged AS (
    AND EXISTS (SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.kind='publishing'
     AND c.status IN ('pending','accepted','started') AND c.payload->'payload'->>'action'='close_pr')
    AND NOT EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id
-    AND h.last_seen_at > now() - interval '300 seconds')) AS lost_retirement_host,
+    AND h.last_seen_at > now() - make_interval(secs => @retirement_host_offline_secs::float8))) AS lost_retirement_host,
   (kind='host_job' AND state='running' AND observation='confirmed' AND coalesce(execution.last_seen_at, started_at, execution.updated_at) < now() - make_interval(secs => @secs::float8)
    AND EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds')) AS is_silent_host_job,
   (kind IN ('agent_run','host_job') AND (observation='unconfirmed' OR
@@ -258,17 +258,22 @@ WITH flagged AS (
  ) closed ON kind IN ('agent_run','host_job') AND host_id IS NOT NULL
   AND (state <> 'waiting' OR coalesce(data->>'waitReason','') <> 'artifacts')
  LEFT JOIN LATERAL (
-  SELECT true AS terminal_queued, ex->'close' AS close_data,
-   CASE WHEN jsonb_typeof(ex->'close')='object' AND (state<>'waiting' OR coalesce(data->>'waitReason','')<>'artifacts') THEN ho.last_seen_at END AS closed_at
-  FROM jsonb_array_elements(CASE WHEN jsonb_typeof(ho.payload->'outbox'->'executions')='array'
-   THEN ho.payload->'outbox'->'executions' ELSE '[]'::jsonb END) ex
-  WHERE ex->>'executionId'=execution.id AND ex->>'terminalQueued'='true' LIMIT 1
+  SELECT true AS pending, ex->>'terminalQueued'='true' AS terminal_queued,
+   CASE WHEN ex->>'terminalQueued'='true' THEN ex->'close' END AS close_data,
+   CASE WHEN ex->>'terminalQueued'='true' AND jsonb_typeof(ex->'close')='object'
+    AND (state<>'waiting' OR coalesce(data->>'waitReason','')<>'artifacts') THEN ho.last_seen_at END AS closed_at
+  FROM jsonb_array_elements(CASE
+   WHEN jsonb_typeof(ho.payload->'outbox'->'executions')='array' THEN ho.payload->'outbox'->'executions'
+   WHEN jsonb_typeof(ho.payload->'lastCompleteOutbox'->'executions')='array' THEN ho.payload->'lastCompleteOutbox'->'executions'
+   ELSE '[]'::jsonb END) ex
+  WHERE ex->>'executionId'=execution.id AND (ex->>'terminalQueued'='true'
+   OR (jsonb_typeof(ex->'depth')='number' AND ex->'depth'>'0'::jsonb)) LIMIT 1
  ) queued ON kind IN ('agent_run','host_job')
  WHERE state IN ('preparing','running','waiting')
   AND execution.seq > sqlc.arg(after_seq)::bigint
   AND (sqlc.narg(ids)::text[] IS NULL OR execution.id = ANY(sqlc.narg(ids)::text[]))
 )
-SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolean AS has_close, exit_code, turn_completed, outbox, outbox_covers_close, cleanup_unconfirmed, reported_terminal_queued,
+SELECT id, seq, kind, state, host_id, last_poll, (closed_at IS NOT NULL)::boolean AS has_close, exit_code, turn_completed, outbox, outbox_covers_close, cleanup_unconfirmed, reported_outbox_pending,
  CASE
   WHEN is_outbox_failed THEN 'outbox_failed_receipt'
   WHEN is_terminal_cmd THEN 'terminal_command_open_execution'

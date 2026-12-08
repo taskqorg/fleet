@@ -139,9 +139,11 @@ const (
 	cleanupIdentityUnreadable workerCleanupCause = "owned_identity_unreadable"
 	cleanupProcessesRemaining workerCleanupCause = "owned_processes_remaining"
 	cleanupHarnessExit        workerCleanupCause = "harness_exit_unconfirmed"
+	cleanupStdoutUnconfirmed  workerCleanupCause = "stdout_drain_unconfirmed"
 	cleanupMCPOwnerClose      workerCleanupCause = "owner_close_failed"
 	cleanupGroupUnconfirmed   workerCleanupCause = "group_cleanup_unconfirmed"
 	cleanupOwnedFailed        workerCleanupCause = "owned_cleanup_failed"
+	cleanupRunScanFailed      workerCleanupCause = "escaped_process_scan_failed"
 	cleanupProtocolFailed     workerCleanupCause = "protocol_outcome_unconfirmed"
 )
 
@@ -153,11 +155,13 @@ func (c workerCleanupCause) stage() string {
 		return "settle_owned"
 	case cleanupHarnessExit:
 		return "shutdown_grace"
+	case cleanupStdoutUnconfirmed:
+		return "drain_stdout"
 	case cleanupMCPOwnerClose:
 		return "mcp_owner"
 	case cleanupGroupUnconfirmed:
 		return "mcp_groups"
-	case cleanupOwnedFailed:
+	case cleanupOwnedFailed, cleanupRunScanFailed:
 		return "cleanup_owned"
 	case cleanupProtocolFailed:
 		return "protocol"
@@ -757,9 +761,7 @@ func runWorker(args []string) error {
 	mcpCleanupAttempted := false // protected by mu
 	killOwned := func() error {
 		if protocol {
-			if l.observe() != nil {
-				markCleanupUnknown(cleanupScanFailed)
-			}
+			_ = l.observe() // Final cleanup verifies ownership after the leader exits.
 			proc.Kill()
 			if !mcpCleanupAttempted {
 				// The worker loop first gives each guardian a chance to end its group.
@@ -825,9 +827,9 @@ func runWorker(args []string) error {
 	recordOwned := func() {
 		mu.Lock()
 		defer mu.Unlock()
-		if l.observe() != nil {
-			markCleanupUnknown(cleanupScanFailed)
-		}
+		// A missed sample leaves the last owned identities intact. Final cleanup
+		// takes fresh snapshots and checks whether those incarnations are gone.
+		_ = l.observe()
 		added := map[int]string{}
 		for pid, id := range l.owned {
 			if l.journaled[pid] {
@@ -916,8 +918,14 @@ func runWorker(args []string) error {
 			l.seq++
 			_ = lw.emit(workerRecord{Kind: "fleet_event", EventSeq: l.seq, EventType: string(contract.FleetEventTypeProcessCleanupUnknown), Data: json.RawMessage(enc(M{"reason": ownedErr.Error()}))})
 		}
-		l.orphans = cleanupRun(spec.DataDir, spec.Execution)
-		return groupErr == nil
+		orphans, scanErr := cleanupRun(spec.DataDir, spec.Execution)
+		l.orphans = orphans
+		if scanErr != nil {
+			mu.Lock()
+			markCleanupUnknown(cleanupRunScanFailed)
+			mu.Unlock()
+		}
+		return groupErr == nil && scanErr == nil
 	}
 
 	beat := time.NewTicker(tickEvery)
@@ -938,7 +946,7 @@ func runWorker(args []string) error {
 	// time to shut it down before forcing an unconfirmed process outcome.
 	const shutdownGrace = 5 * time.Second
 	var shutdownC <-chan time.Time
-	stdoutInterrupted := false
+	stdoutForcedClosed := false
 	processesSettled, processesUnresolved := false, false
 	var settlementCause workerCleanupCause
 	checkProcesses := func() {
@@ -988,7 +996,7 @@ func runWorker(args []string) error {
 			mu.Lock()
 			if exitedSent {
 				if !l.eof {
-					stdoutInterrupted = true
+					stdoutForcedClosed = true
 					_ = pr.Close()
 				}
 				if !processesSettled {
@@ -996,7 +1004,7 @@ func runWorker(args []string) error {
 				}
 				processesUnresolved = processesUnresolved || !processesSettled
 				processesSettled = true
-				l.cleanupUnknown = l.cleanupUnknown || processesUnresolved || stdoutInterrupted
+				l.cleanupUnknown = l.cleanupUnknown || processesUnresolved
 			} else if !l.exitedNow() {
 				markCleanupUnknown(cleanupHarnessExit)
 				_ = killOwned()
@@ -1032,7 +1040,7 @@ func runWorker(args []string) error {
 		l.wire.mu.Unlock()
 	}
 	if !protocol {
-		cleanup()
+		processesUnresolved = !cleanup()
 	}
 	if processesUnresolved {
 		// Retain any identities learned during cleanup for a later startup retry.
@@ -1045,16 +1053,19 @@ func runWorker(args []string) error {
 	}
 	mu.Lock()
 	_ = l.observe()
+	// An EOF already read before grace expired still confirms the drain.
+	// A known pre-turn refusal can return from the reader without EOF.
+	stdoutClosed := spec.Kind != "harness" || stdoutEOF
+	if !stdoutClosed && (l.completed || stdoutForcedClosed) {
+		markCleanupUnknown(cleanupStdoutUnconfirmed)
+	}
 	res := buildExecutionResourceSummary(l)
 	var cpu float64
 	for _, c := range l.cpu {
 		cpu += c
 	}
 	cleanupUnknown := l.cleanupUnknown
-	var exitCleanupCause workerCleanupCause
-	if stdoutEOF && !stdoutInterrupted {
-		exitCleanupCause = cleanupCause
-	}
+	exitCleanupCause := cleanupCause
 	timedOut := l.timedOut
 	stopped := l.stopped
 	completed := l.completed
@@ -1073,7 +1084,7 @@ func runWorker(args []string) error {
 	ex := workerExit{
 		Status:              status,
 		ExitCode:            code,
-		StdoutClosed:        l.eof && !stdoutInterrupted,
+		StdoutClosed:        stdoutClosed,
 		CleanupUnknown:      cleanupUnknown,
 		CleanupCause:        exitCleanupCause,
 		ProcessesUnresolved: processesUnresolved,
@@ -1527,6 +1538,32 @@ func (e *executor) applyWorkerRecord(execution string, l *live, rec workerRecord
 		}
 		return nil
 	})
+}
+
+func (e *executor) finishScopedWorkerRun(execution string, l *live, oom bool) (bool, error) {
+	orphans, cleanupErr := cleanupRun(e.root, execution)
+	status := "stopped"
+	switch {
+	case oom:
+		status = "failed"
+	case cleanupErr != nil:
+		status = "unknown"
+	}
+	// The worker may have emitted more events than this poller observed.
+	exit := workerExit{
+		Status: status, OOMKilled: oom, Stopped: l.stopped,
+		Native: l.native, Seq: uint64(nowMs()), StartedAt: l.started,
+		Orphans: orphans,
+	}
+	if cleanupErr != nil {
+		exit.CleanupUnknown = true
+		exit.CleanupCause = cleanupRunScanFailed
+		exit.ProcessesUnresolved = true
+	}
+	if err := writeWorkerExit(l.worker.dir, exit); err != nil {
+		return false, err
+	}
+	return e.finishWorkerRun(execution, l, &exit)
 }
 
 func (e *executor) finishWorkerRun(execution string, l *live, ex *workerExit) (bool, error) {

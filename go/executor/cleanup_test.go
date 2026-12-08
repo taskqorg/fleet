@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/executor/supervise"
 )
 
 // TestHelperSleep is the marked process of the cleanup tests when FLEET_HELPER_SLEEP is set: the test binary itself,
@@ -21,6 +24,32 @@ func TestHelperSleep(t *testing.T) {
 }
 
 func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }
+
+func TestCleanupRunKeepsUnreadableMarkedProcessUnconfirmed(t *testing.T) {
+	root := t.TempDir()
+	cmd := exec.Command(exe(), "-test.run=^TestHelperSleep$")
+	cmd.Env = []string{"FLEET_HELPER_SLEEP=1"}
+	if err := markRun(cmd, root, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	child, err := supervise.Spawn(supervise.Spec{Cmd: cmd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { child.Kill(); _ = child.Wait() })
+	original := identity
+	t.Cleanup(func() { identity = original })
+	identity = func(pid int) (string, error) {
+		if pid == child.Pid {
+			return "", errors.New("fixture identity read failed")
+		}
+		return original(pid)
+	}
+	var unknown identityUnknown
+	if n, err := cleanupRun(root, "fixture"); n != 0 || !errors.As(err, &unknown) || unknown.pid != child.Pid {
+		t.Fatalf("cleanup signalled %d and returned %v, want unknown identity for PID %d", n, err, child.Pid)
+	}
+}
 
 // Requirement: the /tmp sweep removes only old entries of the executor user that hold no socket. Risk: a live
 // program's endpoint or a fresh cache is removed under it.

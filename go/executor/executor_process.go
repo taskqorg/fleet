@@ -105,16 +105,15 @@ func readStdout(r *os.File, rawLog *os.File, w *wire, acpProtocol bool, out chan
 	sc := bufio.NewReader(r)
 	for {
 		line, err := sc.ReadString('\n')
-		if err == io.EOF {
-			*eof = true // The caller reads this only after the output channel closes.
-		}
 		if line == "" && err != nil {
+			*eof = err == io.EOF
 			break
 		}
 		line = strings.TrimSuffix(strings.TrimSuffix(line, "\n"), "\r")
 		if _, werr := rawLog.WriteString(line + "\n"); werr != nil || rawLog.Sync() != nil {
 			break
 		}
+		*eof = err == io.EOF // Read only after the output channel closes.
 		if w == nil {
 			out <- line
 			if err != nil {
@@ -125,6 +124,9 @@ func readStdout(r *os.File, rawLog *os.File, w *wire, acpProtocol bool, out chan
 		w.mu.Lock()
 		if w.session == nil || w.stdin == nil {
 			w.mu.Unlock()
+			if err != nil {
+				break
+			}
 			continue
 		}
 		v, derr := dec(line)
@@ -646,16 +648,14 @@ func (e *executor) orphanedLaunchGone(execution string, group int) (bool, error)
 	if err := rows.Err(); err != nil || !hasOwned {
 		return false, err
 	}
-	marked, err := markedProcesses(e.root)
-	if err != nil {
+	if exit, ok, err := readWorkerExit(wdir); err != nil {
 		return false, nil
+	} else if ok && exit.ProcessesUnresolved {
+		_, err = cleanupRun(e.root, execution)
+		return err == nil, nil
 	}
-	for _, p := range marked {
-		if p.execution == execution {
-			return false, nil
-		}
-	}
-	return true, nil
+	marked, err := markedProcesses(e.root, execution)
+	return err == nil && len(marked) == 0, nil
 }
 
 func (e *executor) commandBody(id string, onlyOpen bool) (string, bool) {
@@ -685,6 +685,7 @@ func (e *executor) reconcileProcesses() error {
 		survived           bool
 		err                error
 		personalScript     bool
+		retryEscaped       bool
 	}
 	var all []*launch
 	rs, err := e.db.Query("SELECT execution,command,grp,COALESCE(worker_seq,0) FROM launches")
@@ -708,7 +709,12 @@ func (e *executor) reconcileProcesses() error {
 	for _, x := range all {
 		wdir := workerDirFor(e.root, x.execution)
 		alive, lockErr := workerLockAlive(wdir)
-		exit, hasExit, _ := readWorkerExit(wdir)
+		exit, hasExit, exitErr := readWorkerExit(wdir)
+		if exitErr != nil {
+			unresolved[x.execution] = true
+			continue
+		}
+		x.retryEscaped = hasExit && exit.ProcessesUnresolved
 		spec, _ := readWorkerSpec(wdir)
 		scoped := spec != nil && spec.Scoped
 		b, hasCommand := e.commandBody(x.command, false)
@@ -833,6 +839,10 @@ func (e *executor) reconcileProcesses() error {
 		// No owned row: the executor died between spawn and the identity write, so the process cannot be named and
 		// its absence is not proven. The launch stays and keeps its session refused until a stop for it (W3-1).
 		resolved := len(x.l.owned) > 0 && x.err == nil && err == nil && !alive
+		if resolved && x.retryEscaped {
+			_, err := cleanupRun(e.root, x.execution)
+			resolved = err == nil
+		}
 		// Reported once, while the command is open; the reconcile below then finishes it unknown.
 		if b, ok := e.commandBody(x.command, true); ok {
 			if err := e.event(commandOf(b), uint64(nowMs()), contract.FleetEventTypeProcessReconciled, contract.ProcessReconciled{OwnedProcesses: int64(len(x.l.owned)), Survived: x.survived,
@@ -980,21 +990,7 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 					return false, nil
 				}
 				if oom || !hasExit && settled && l.stopped && !l.cleanupUnknown {
-					status := "stopped"
-					if oom {
-						status = "failed"
-					}
-					// The worker can have emitted more events before dying than
-					// this image has seen, including before startup reconciliation.
-					exit := workerExit{
-						Status: status, OOMKilled: oom, Stopped: l.stopped,
-						Native: l.native, Seq: uint64(nowMs()), StartedAt: l.started,
-						Orphans: cleanupRun(e.root, execution),
-					}
-					if err := writeWorkerExit(l.worker.dir, exit); err != nil {
-						return false, err
-					}
-					return e.finishWorkerRun(execution, l, &exit)
+					return e.finishScopedWorkerRun(execution, l, oom)
 				}
 			}
 			if hasExit {
@@ -1080,7 +1076,10 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 		}
 		// What escaped the owned tree (double fork, setsid) still carries the run marker.
 		if !l.swept {
-			l.orphans, l.swept = cleanupRun(e.root, execution), true
+			var err error
+			l.orphans, err = cleanupRun(e.root, execution)
+			l.cleanupUnknown = l.cleanupUnknown || err != nil
+			l.swept = true
 		}
 	}
 	name := commandHarness(l.command)

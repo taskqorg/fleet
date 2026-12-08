@@ -1,12 +1,19 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"fleet/contract"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // T-FLT-141: rejection of a start acknowledgement or a control receipt is
@@ -164,7 +171,19 @@ func TestReconcileClosedRunFromHostEvidence(t *testing.T) {
 	if r := reconcile(false); len(r.Candidates) != 0 || len(r.Reconciled) != 0 {
 		t.Fatalf("live host with queued terminal receipt: %+v", r)
 	}
-	lifecycleSQL(t, e, `UPDATE host_observation SET last_seen_at=now()-interval '90 seconds' WHERE id='windows'`)
+	lifecycleSQL(t, e, `UPDATE host_observation SET last_seen_at=now()-interval '3 hours',
+		payload=jsonb_set(payload,'{outbox,executions}','[]') WHERE id='windows'`)
+	e.app.hostPollListener = &hostPollListener{}
+	if r := reconcile(false); len(r.Candidates) != 0 || len(r.Reconciled) != 0 {
+		t.Fatalf("offline reconciliation ran before HTTP acceptance: %+v", r)
+	}
+	accepted := time.Now()
+	e.app.hostPollListener.acceptingSince.Store(&accepted)
+	if r := reconcile(false); len(r.Candidates) != 0 || len(r.Reconciled) != 0 {
+		t.Fatalf("startup must give the host a full polling interval: %+v", r)
+	}
+	pollWindowElapsed := time.Now().Add(-time.Minute)
+	e.app.hostPollListener.acceptingSince.Store(&pollWindowElapsed)
 	e.app.enterHostPoll(host)
 	if r := reconcile(true); len(r.Candidates) != 0 {
 		t.Fatalf("current poll supersedes stale persisted heartbeat: %+v", r)
@@ -174,6 +193,14 @@ func TestReconcileClosedRunFromHostEvidence(t *testing.T) {
 	e.app.pollMu.Lock()
 	e.app.heartbeats[host].lastSeenAt -= 90000
 	e.app.pollMu.Unlock()
+	lifecycleSQL(t, e, `UPDATE host_observation SET
+		payload=jsonb_set(payload,'{outbox,executions}',
+		  '[{"executionId":"closed-run","terminalQueued":false,"depth":2,"oldestAgeMs":430000}]') WHERE id='windows'`)
+	if r := reconcile(false); len(r.Candidates) != 0 || len(r.Reconciled) != 0 {
+		t.Fatalf("stale poll still reports undelivered work for the run: %+v", r)
+	}
+	lifecycleSQL(t, e, `UPDATE host_observation SET
+		payload=jsonb_set(payload,'{outbox,executions}','[]') WHERE id='windows'`)
 	if r := reconcile(false); !slices.Equal(r.Reconciled, []string{"closed-run"}) ||
 		len(r.Candidates) != 1 || r.Candidates[0].Cause != "process_closed_no_receipt" {
 		t.Fatalf("offline host verdict: %+v", r)
@@ -182,7 +209,7 @@ func TestReconcileClosedRunFromHostEvidence(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT problem,data->>'error' FROM execution WHERE id='closed-run'`).Scan(&problem, &detail); err != nil {
 		t.Fatal(err)
 	}
-	for _, evidence := range []string{"process_closed_host_offline", "exit code 0", "turn completed true", "host offline", "last poll age", "outbox depth 4", "oldest age 485000", "execution outbox depth 2", "oldest age 430000"} {
+	for _, evidence := range []string{"process_closed_host_offline", "exit code 0", "turn completed true", "host offline", "last poll age", "outbox depth 4", "oldest age 485000", "execution outbox depth 0", "oldest age unknown"} {
 		if !strings.Contains(detail, evidence) {
 			t.Fatalf("missing %q in %s", evidence, detail)
 		}
@@ -216,19 +243,134 @@ func TestReconcileClosedRunRequiresCompleteMissingReport(t *testing.T) {
 	}
 }
 
-func TestReconcileHostSilentBeforeBundledCloseArrives(t *testing.T) {
+func TestReconcileStartupPreservesQueuedCompletedTurn(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	e.registerHost(t, "windows")
-	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,host_id)
-		VALUES ('close-in-outbox','agent_run','running','confirmed','windows');
-		INSERT INTO host_observation (id,last_seen_at,payload) VALUES ('windows',now()-interval '90 seconds',
-		'{"activeExecutions":["close-in-outbox"],"outbox":{"depth":1,"executions":[{"executionId":"close-in-outbox","terminalQueued":true,"depth":1,"oldestAgeMs":12000,"close":{"exitCode":0,"turnCompleted":true}}]}}')
-		ON CONFLICT (id) DO UPDATE SET last_seen_at=excluded.last_seen_at,payload=excluded.payload`)
-	var result contract.ExecutionsReconcileReply
-	e.opInto(t, "executions_reconcile", contract.ExecutionsReconcileRequest{Ids: []string{"close-in-outbox"}}, e.ownerHeaders(), &result)
-	if len(result.Candidates) != 1 || result.Candidates[0].Cause != "process_closed_no_receipt" ||
-		!slices.Equal(result.Reconciled, []string{"close-in-outbox"}) {
-		t.Fatalf("host stopped polling before bundled close arrived: %+v", result)
+	token := e.registerHost(t, "windows")
+	lifecycleSQL(t, e, `INSERT INTO session (id) VALUES ('receipt-session');
+		INSERT INTO execution (id,kind,state,observation,host_id,session_id)
+		VALUES ('close-in-outbox','agent_run','running','confirmed','windows','receipt-session');
+		INSERT INTO command (id,execution_id,host_id,session_id,kind,status)
+		VALUES ('start-command','close-in-outbox','windows','receipt-session','start','started');
+		INSERT INTO event (id,execution_id,delta,type,event_seq,updated_at,payload) VALUES
+		 ('earlier-close','close-in-outbox',false,'process.closed',1,now()-interval '2 minutes',
+		  '{"data":{"exitCode":0,"turnCompleted":true,"stdoutClosed":true,"cleanupUnknown":false}}')`)
+	headers := map[string]string{"Authorization": "Bearer " + token}
+	report := contract.PollRequest{HostId: "windows", Platform: contract.PlatformWin32, ActiveExecutions: []string{}}
+	poll := func(outbox *contract.OutboxSnapshot) {
+		t.Helper()
+		report.Outbox = outbox
+		if code, body := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", report, headers); code != 200 {
+			t.Fatalf("host poll: HTTP %d %v", code, body)
+		}
+	}
+	poll(&contract.OutboxSnapshot{Executions: []contract.OutboxExecution{}})
+	var firstPoll time.Time
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT last_seen_at FROM host_observation WHERE id='windows'`).Scan(&firstPoll); err != nil {
+		t.Fatal(err)
+	}
+	// Fix the second poll's observation time at the first poll's millisecond.
+	// Only the outbox changed. The second write must win under the host lock.
+	report.Outbox = &contract.OutboxSnapshot{Depth: 1, Executions: []contract.OutboxExecution{{
+		ExecutionId: "close-in-outbox", TerminalQueued: true, Depth: 1,
+		Close: &contract.ProcessCloseObservation{ExitCode: ptr(int64(0)), TurnCompleted: ptr(true)},
+	}}}
+	q := &Request{
+		app: e.app, r: httptest.NewRequest("POST", "/api/hosts/poll?wait=1ms", nil).WithContext(e.ctx),
+		host: &authHost{HostID: "windows", Holder: testOwnerEmail}, body: jsonBytes(report),
+	}
+	pollThroughCommit(t, e, q, &report, firstPoll.UnixMilli())
+	poll(nil)
+	poll(nil)
+	lifecycleSQL(t, e, `UPDATE host_observation SET last_seen_at=now()-interval '90 seconds' WHERE id='windows'`)
+	e.app.clearHostCache("windows")
+	// Run the startup pass with only the persisted poll snapshot and no live poll.
+	if err := reconcileLostExecutions(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM execution WHERE id='close-in-outbox'`).Scan(&state); err != nil || state != "running" {
+		t.Fatalf("before receipt: state=%q, err=%v", state, err)
+	}
+	receipt := contract.Receipt{
+		HostId: "windows", CommandId: "start-command", ExecutionId: "close-in-outbox",
+		Status: contract.ReceiptStatusCompleted, Artifacts: []string{},
+		ProcessClosed: &contract.HostEvent{
+			Id: "start-command-2", Seq: 2, Type: "process.closed", Timestamp: nowMs(),
+			Data: json.RawMessage(`{"exitCode":0,"turnCompleted":true,"stdoutClosed":true,"cleanupUnknown":false}`),
+		},
+	}
+	if code, body := e.callJSON(t, "POST", "/api/hosts/receipts", receipt, headers); code != 200 {
+		t.Fatalf("retried receipt: HTTP %d %v", code, body)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM execution WHERE id='close-in-outbox'`).Scan(&state); err != nil || state != "succeeded" {
+		t.Fatalf("after receipt: state=%q, err=%v", state, err)
+	}
+}
+
+// Pause the queued observation after PostgreSQL commits, before the
+// heartbeat cache callback. A competing flush must still be excluded.
+func pollThroughCommit(t *testing.T, e *testCoordEnv, q *Request, report *contract.PollRequest, now int64) {
+	t.Helper()
+	committed, resume := make(chan struct{}), make(chan struct{})
+	cfg := e.appStore.pool.Config()
+	cfg.ConnConfig.Tracer = pollCommitBarrier{committed: committed, resume: resume}
+	traced, err := pgxpool.NewWithConfig(e.ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer traced.Close()
+	original := e.appStore.pool
+	e.appStore.pool = traced
+	defer func() { e.appStore.pool = original }()
+
+	done := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	var pollErr error
+	go func() {
+		defer close(done)
+		_, pollErr = e.app.pollOnce(q, report, now)
+	}()
+	defer func() {
+		release()
+		<-done
+	}()
+	select {
+	case <-committed:
+	case <-done:
+		t.Fatalf("poll exited before its commit: %v", pollErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("poll did not commit")
+	}
+	entry := e.app.hostWakeEntryFor(report.HostId)
+	if entry.observationMu.TryLock() {
+		entry.observationMu.Unlock()
+		t.Fatal("a competing observation could write before the committed snapshot reaches the heartbeat cache")
+	}
+	release()
+	<-done
+	if pollErr != nil {
+		t.Fatal(pollErr)
+	}
+}
+
+type pollCommitBarrier struct {
+	committed chan struct{}
+	resume    <-chan struct{}
+}
+
+func (pollCommitBarrier) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (b pollCommitBarrier) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if data.Err != nil || data.CommandTag.String() != "COMMIT" {
+		return
+	}
+	select {
+	case <-b.committed:
+	default:
+		close(b.committed)
+		<-b.resume
 	}
 }
 
@@ -243,22 +385,24 @@ func TestReconcileHostLostTaskContinuation(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO bot_revision(bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
 		VALUES($1,1,'Duty','Recovery','pm','','','','UTC',true,'{"problems":{"system":true}}')`, duty)
 	const journaledClose = `{"exitCode":1,"receiptJournalEpoch":"origin","receiptJournalPosition":2500,"cleanupUnknown":false}`
+	const emptyOutbox = `{"journalEpoch":"origin","journalPosition":3000,"executions":[]}`
 	for _, tc := range []struct {
 		name, poll, outbox, close, uncertainReason string
+		hold                                       bool
 	}{
-		{name: "host missing", poll: "1 second", outbox: `{"journalEpoch":"origin","journalPosition":3000,"executions":[]}`, close: journaledClose},
-		{name: "host offline", poll: "2 hours", outbox: `{"executions":[{"executionId":"RUN_ID","depth":1,"terminalQueued":true,"close":{"exitCode":1,"cleanupUnknown":false}}]}`},
+		{name: "host missing", poll: "1 second", outbox: emptyOutbox, close: journaledClose},
+		{name: "host offline", poll: "2 hours", outbox: emptyOutbox, close: journaledClose},
 		{name: "host offline with older snapshot", poll: "2 hours", outbox: `{"executions":[]}`, close: journaledClose, uncertainReason: "observation does not cover the process close"},
 		{name: "delayed pre-close snapshot", poll: "1 second", outbox: `{"journalEpoch":"origin","journalPosition":1000,"executions":[]}`, close: journaledClose, uncertainReason: "observation does not cover the process close"},
 		{name: "sample before durable legacy close", poll: "1 second", outbox: `{"journalEpoch":"origin","journalPosition":2200,"executions":[]}`, close: journaledClose, uncertainReason: "observation does not cover the process close"},
 		{name: "sample from a new process", poll: "1 second", outbox: `{"journalEpoch":"restart","journalPosition":3000,"executions":[]}`, close: journaledClose, uncertainReason: "observation does not cover the process close"},
-		{name: "unknown cleanup", poll: "2 hours", outbox: `{"executions":[{"executionId":"RUN_ID","depth":1,"terminalQueued":true,"close":{"exitCode":1,"cleanupUnknown":true}}]}`, uncertainReason: "owned-process cleanup is unconfirmed"},
+		{name: "unknown cleanup", poll: "2 hours", outbox: emptyOutbox, close: strings.Replace(journaledClose, "false", "true", 1), uncertainReason: "owned-process cleanup is unconfirmed"},
 		{name: "open task question", poll: "1 second", outbox: `{"journalEpoch":"origin","journalPosition":3000,"executions":[]}`, close: journaledClose},
 		{name: "unreconciled reply", poll: "1 second", outbox: `{"journalEpoch":"origin","journalPosition":3000,"executions":[]}`, close: journaledClose, uncertainReason: "An unreconciled receipt prevents retry"},
 		{name: "unconfirmed publication", poll: "1 second", outbox: `{"journalEpoch":"origin","journalPosition":3000,"executions":[]}`, close: journaledClose, uncertainReason: "publishing action has no confirmed forge result"},
 		{name: "untracked forge grant", poll: "1 second", outbox: `{"journalEpoch":"origin","journalPosition":3000,"executions":[]}`, close: journaledClose, uncertainReason: "could publish outside the Fleet App"},
 		{name: "profile excluded from forge grant", poll: "1 second", outbox: `{"journalEpoch":"origin","journalPosition":3000,"executions":[]}`, close: journaledClose},
-		{name: "pending outbox work", poll: "2 hours", outbox: `{"executions":[{"executionId":"RUN_ID","depth":2,"terminalQueued":true,"close":{"exitCode":1,"cleanupUnknown":false}}]}`, uncertainReason: "requests with unconfirmed effects"},
+		{name: "pending outbox work", poll: "2 hours", outbox: `{"executions":[{"executionId":"RUN_ID","depth":2,"terminalQueued":true,"close":{"exitCode":1,"cleanupUnknown":false}}]}`, hold: true},
 		{name: "completed turn", poll: "1 second", outbox: `{"executions":[]}`, close: `{"exitCode":0,"turnCompleted":true}`, uncertainReason: "outcome is unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -307,13 +451,19 @@ func TestReconcileHostLostTaskContinuation(t *testing.T) {
 			}
 			var state, observation, problem string
 			var continuations, turns, messages int
-			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text,observation::text,problem,
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text,observation::text,coalesce(problem,''),
 				(SELECT count(*) FROM execution n JOIN message m ON m.execution_id=n.id
 				 WHERE n.task_id=$2 AND n.session_id=$3 AND n.state='preparing'
 				 AND m.source='wake' AND m.sent_by='Fleet' AND m.request_id='recover:host-loss:'||$1),
 				coalesce((SELECT turns FROM task_recovery WHERE task_id=$2),0),
 				(SELECT count(*) FROM message WHERE session_id=$3)
 				FROM execution WHERE id=$1`, run, task, sid).Scan(&state, &observation, &problem, &continuations, &turns, &messages)
+			if tc.hold {
+				if err != nil || state != "running" || problem != "" || continuations != 0 || turns != 0 || messages != 0 {
+					t.Fatalf("queued delivery lost custody: %s / %q, continuations=%d, budget=%d, messages=%d (%v)", state, problem, continuations, turns, messages, err)
+				}
+				return
+			}
 			if err != nil || state != "failed" || observation != "unconfirmed" || problem != "unknown:abandoned" {
 				t.Fatalf("lost run = %s / %s / %s, %v", state, observation, problem, err)
 			}

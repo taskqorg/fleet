@@ -156,7 +156,10 @@ INSERT INTO host_observation(id, holder, last_seen_at, project_id, payload)
 VALUES (@id, sqlc.narg(holder), sqlc.narg(last_seen_at), sqlc.narg(project_id), @payload)
 ON CONFLICT(id) DO UPDATE SET payload=excluded.payload || jsonb_strip_nulls(jsonb_build_object(
  'inventory', host_observation.payload->'inventory',
- 'inventoryDiagnostics', host_observation.payload->'inventoryDiagnostics')), updated_at=now(),
+ 'inventoryDiagnostics', host_observation.payload->'inventoryDiagnostics',
+ 'lastCompleteOutbox', CASE WHEN jsonb_typeof(excluded.payload->'outbox'->'executions') IS DISTINCT FROM 'array'
+  THEN CASE WHEN jsonb_typeof(host_observation.payload->'outbox'->'executions')='array'
+   THEN host_observation.payload->'outbox' ELSE host_observation.payload->'lastCompleteOutbox' END END)), updated_at=now(),
  holder=excluded.holder, last_seen_at=excluded.last_seen_at, project_id=excluded.project_id;
 
 -- name: RouteDecisionsOfSubscription :many

@@ -695,14 +695,17 @@ func (e *executor) tickProcesses() error {
 			return err
 		}
 		if done {
+			// OOM is confirmed independently of any escaped processes. Its
+			// receipt is queued now, so retire the failed scope even if the
+			// launch fence must stay for later cleanup.
+			if l.workerExit != nil && l.workerExit.OOMKilled {
+				resetWorkerScope(e.baseCtx(), l.worker.dir)
+			}
 			// A terminal command can still need process reconciliation. Keep its
 			// launch fence and identities for startup cleanup or drain-time reaping.
 			retainScript := personalScriptJob(l.command) && (l.cleanupUnknown ||
 				(l.workerExit != nil && scriptExitUnconfirmed(l.workerExit)))
 			if !retainScript && (l.workerExit == nil || !l.workerExit.ProcessesUnresolved) {
-				if l.workerExit != nil && l.workerExit.OOMKilled {
-					resetWorkerScope(e.baseCtx(), l.worker.dir)
-				}
 				if err := e.release(execution); err != nil {
 					return err
 				}

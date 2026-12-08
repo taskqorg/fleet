@@ -24,8 +24,10 @@ type proc struct {
 	name      string  // base name of the program (the first word of args: comm is cut to 15 bytes on Linux)
 }
 
-// processes is one ps snapshot: pid, parent and state.
-func processes() ([]proc, error) {
+var processes = snapshotProcesses // Tests can inject a missed snapshot.
+
+// snapshotProcesses reads one ps snapshot: pid, parent and state.
+func snapshotProcesses() ([]proc, error) {
 	var out bytes.Buffer
 	cmd := exec.Command("/bin/ps", "-ww", "-axo", "pid=,ppid=,stat=,rss=,time=,args=")
 	cmd.Stdout = &out

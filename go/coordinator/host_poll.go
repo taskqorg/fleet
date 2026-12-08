@@ -202,6 +202,7 @@ type hostHeartbeat struct {
 	lastPersistedAt int64
 	stateSig        string
 	storesSig       string
+	outboxSig       string
 	load            *hostLoadObservation
 	overloaded      bool
 	// Poll health (host_poll_health.go): pollClean, no failure is recorded in the database; pollProblem, its
@@ -214,8 +215,9 @@ type hostHeartbeat struct {
 }
 
 type hostWakeEntry struct {
-	mu sync.Mutex
-	ch chan struct{}
+	mu            sync.Mutex
+	ch            chan struct{}
+	observationMu sync.Mutex
 }
 
 func (e *hostWakeEntry) current() <-chan struct{} {
@@ -237,7 +239,9 @@ func (e *hostWakeEntry) wake() {
 }
 
 func init() {
-	hostRouteObserved(contract.RoutePoll, pollObserved, func(q *Request, b *contract.PollRequest) (contract.PollReply, error) { return q.app.pollOnce(q, b) })
+	hostRouteObserved(contract.RoutePoll, pollObserved, func(q *Request, b *contract.PollRequest) (contract.PollReply, error) {
+		return q.app.pollOnce(q, b, nowMs())
+	})
 	hostRoute(contract.RoutePollStartup, startupPoll)
 }
 
@@ -324,7 +328,7 @@ func (a *App) exitHostPoll(hostID string) {
 	a.pollMu.Unlock()
 }
 
-func (a *App) heartbeatNeedsFlush(hostID, stateSig, storesSig string, now int64) (flushObs, flushStores, stateChanged bool) {
+func (a *App) heartbeatNeedsFlush(hostID, stateSig, storesSig, outboxSig string, now int64) (flushObs, flushStores, stateChanged bool) {
 	a.ensureRuntime()
 	a.pollMu.Lock()
 	defer a.pollMu.Unlock()
@@ -339,6 +343,9 @@ func (a *App) heartbeatNeedsFlush(hostID, stateSig, storesSig string, now int64)
 	if hb.storesSig != storesSig {
 		flushStores = true
 	}
+	if hb.outboxSig != outboxSig {
+		flushObs = true
+	}
 	if now-hb.lastPersistedAt >= hostHeartbeatFlushMs {
 		flushObs = true
 		flushStores = true
@@ -349,17 +356,39 @@ func (a *App) heartbeatNeedsFlush(hostID, stateSig, storesSig string, now int64)
 	return flushObs, flushStores, stateChanged
 }
 
-func (a *App) commitHostHeartbeat(hostID, stateSig, storesSig string, persistedAt int64) {
+func (a *App) commitHostHeartbeat(hostID, stateSig, storesSig, outboxSig string, persistedAt int64) {
 	a.ensureRuntime()
 	a.pollMu.Lock()
 	hb := a.heartbeatOf(hostID)
 	hb.lastPersistedAt = persistedAt
 	hb.stateSig = stateSig
 	hb.storesSig = storesSig
+	hb.outboxSig = outboxSig
 	if persistedAt > hb.lastSeenAt {
 		hb.lastSeenAt = persistedAt
 	}
 	a.pollMu.Unlock()
+}
+
+// pollOutboxSignature detects changes in queued execution evidence without
+// treating row ages, retries or the observation counter as state changes.
+func pollOutboxSignature(outbox *contract.OutboxSnapshot) string {
+	if outbox == nil || outbox.Executions == nil {
+		return ""
+	}
+	type pendingExecution struct {
+		ID             string
+		TerminalQueued bool
+		Close          *contract.ProcessCloseObservation
+	}
+	pending := make([]pendingExecution, 0, len(outbox.Executions))
+	for _, execution := range outbox.Executions {
+		if execution.Depth > 0 || execution.TerminalQueued {
+			pending = append(pending, pendingExecution{execution.ExecutionId, execution.TerminalQueued, execution.Close})
+		}
+	}
+	sort.Slice(pending, func(i, j int) bool { return pending[i].ID < pending[j].ID })
+	return canonical(pending)
 }
 
 func (a *App) clearHostCache(hostID string) {
@@ -1142,12 +1171,10 @@ func reportsCaptureStage(b *contract.PollRequest) bool {
 		})
 }
 
-func (a *App) pollOnce(q *Request, b *contract.PollRequest) (contract.PollReply, error) {
+func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*string, uint64, error) {
 	host := hostOf(q)
-	a.observeLoginPoll(host, b.ActiveAccountLogins)
 	open := q.obj() // the open parts (stores, update) as the host's plain JSON
 	stores := rawAny(open.Stores)
-	now := nowMs()
 	obs := hostPollObservation{ID: host, Holder: q.host.Holder}
 	obs.Version, obs.Drain = b.Version, b.Drain
 	siteAccessSupported := contract.HasCapability(b.Capabilities, string(contract.CapabilityAgentSiteAccessV1))
@@ -1216,7 +1243,13 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest) (contract.PollReply,
 
 	stateSig := canonical(obs)
 	storesSig := canonical(stores)
-	flushObs, flushStores, stateChanged := a.heartbeatNeedsFlush(host, stateSig, storesSig, now)
+	outboxSig := pollOutboxSignature(b.Outbox)
+	// Keep the cache check, SQL write and commit callback in order for this
+	// host. The transaction releases its host lock before the callback runs.
+	entry := a.hostWakeEntryFor(host)
+	entry.observationMu.Lock()
+	defer entry.observationMu.Unlock()
+	flushObs, flushStores, stateChanged := a.heartbeatNeedsFlush(host, stateSig, storesSig, outboxSig, now)
 	loadObs := hostLoadFromContract(b.Load, now)
 	if loadObs != nil {
 		if a.recordHostLoad(host, loadObs, false) {
@@ -1246,9 +1279,10 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest) (contract.PollReply,
 					BrowserTargets []contract.BrowserTargetObservation `json:"browserTargets"`
 				}
 				if r, err := wq.db().HostObservationOf(wq.ctx(), host); err == nil {
-					if r.LastSeenAt != nil && r.LastSeenAt.UnixMilli() >= now {
-						return nil // both poll write paths keep the observation that already won the host lock
+					if r.LastSeenAt != nil && r.LastSeenAt.UnixMilli() > now {
+						return nil // older polls cannot overwrite a newer observation
 					}
+					// For equal timestamps, the host lock orders the writes.
 					var p struct {
 						Update         json.RawMessage                     `json:"update"`
 						PollError      json.RawMessage                     `json:"pollError"`
@@ -1302,7 +1336,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest) (contract.PollReply,
 			}
 			afterCommit(wq, func() {
 				if !captureRefresh {
-					a.commitHostHeartbeat(host, stateSig, storesSig, now)
+					a.commitHostHeartbeat(host, stateSig, storesSig, outboxSig, now)
 				}
 				if stateChanged {
 					flushGen = a.triggerDispatch()
@@ -1310,18 +1344,27 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest) (contract.PollReply,
 			})
 			return nil
 		}); err != nil {
-			return contract.PollReply{}, err
+			return nil, 0, err
 		}
 	}
+	return pace.target, flushGen, nil
+}
 
+func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract.PollReply, error) {
+	host := hostOf(q)
+	a.observeLoginPoll(host, b.ActiveAccountLogins)
+	target, flushGen, err := a.observeHostPoll(q, b, now)
+	if err != nil {
+		return contract.PollReply{}, err
+	}
 	if err := recordDiagnosis(q, host, b.Diagnosis); err != nil {
 		return contract.PollReply{}, err
 	}
+	ctx := q.ctx()
 	inventoryDiagnosticAck := recordInventoryDiagnostic(q, host, b)
 	wait := parsePollWait(q.r)
 	out := []contract.Command{}
 	var loginCodes []contract.AccountLoginDelivery
-	var err error
 	if wait == 0 {
 		target := flushGen
 		if cur := a.currentDispatchReqGen(); cur > target {
@@ -1369,7 +1412,7 @@ replyNow:
 	if len(loginCodes) == 0 && ctx.Err() == nil {
 		loginCodes = a.takeLoginCodes(host, b.ActiveAccountLogins)
 	}
-	reply := contract.PollReply{Commands: out, AccountLoginCodes: loginCodes, Target: pace.target, AutoUpdate: ptr(autoUpdateOf(q.host)), InventoryDiagnosticAck: inventoryDiagnosticAck}
+	reply := contract.PollReply{Commands: out, AccountLoginCodes: loginCodes, Target: target, AutoUpdate: ptr(autoUpdateOf(q.host)), InventoryDiagnosticAck: inventoryDiagnosticAck}
 	if pollWantsDiagnosis(q, host) {
 		reply.Diagnose = ptr(true)
 	}
