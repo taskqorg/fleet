@@ -707,8 +707,10 @@ func (e *executor) reconcileProcesses() error {
 	var launches []*launch
 	for _, x := range all {
 		wdir := workerDirFor(e.root, x.execution)
-		alive, _ := workerLockAlive(wdir)
+		alive, lockErr := workerLockAlive(wdir)
 		exit, hasExit, _ := readWorkerExit(wdir)
+		spec, _ := readWorkerSpec(wdir)
+		scoped := spec != nil && spec.Scoped
 		b, hasCommand := e.commandBody(x.command, false)
 		cmd := commandOf(b)
 		x.personalScript = personalScriptJob(cmd)
@@ -726,8 +728,7 @@ func (e *executor) reconcileProcesses() error {
 			}
 			needsExit = !result.Reported
 		}
-		if hasCommand && (alive || needsExit) {
-			spec, _ := readWorkerSpec(wdir)
+		if hasCommand && (alive || needsExit || scoped && lockErr == nil && commandOpen) {
 			native := ""
 			if sid, serr := workOf(cmd); serr == nil {
 				_ = e.db.QueryRow("SELECT native FROM sessions WHERE id=?", sid).Scan(&native)
@@ -757,6 +758,7 @@ func (e *executor) reconcileProcesses() error {
 					sock:    readWorkerSockPath(wdir),
 					trial:   trial,
 					lastSeq: x.workerSeq,
+					scoped:  scoped,
 				},
 			}
 			unresolved[x.execution] = true
@@ -957,7 +959,7 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if hasExit {
+		if hasExit && (!l.worker.scoped || ex.OOMKilled) {
 			if err := e.drainWorkerEvents(execution, l); err != nil {
 				return false, err
 			}
@@ -966,8 +968,36 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 		alive, lerr := workerLockAlive(l.worker.dir)
 		if lerr == nil && !alive {
 			ex, hasExit, err = readWorkerExit(l.worker.dir)
-			if err == nil && hasExit {
-				_ = e.drainWorkerEvents(execution, l)
+			if err != nil {
+				return false, err
+			}
+			if err := e.drainWorkerEvents(execution, l); err != nil {
+				return false, err
+			}
+			if l.worker.scoped {
+				pending, oom, settled := workerScopeExit(e.baseCtx(), l.worker.dir)
+				if pending {
+					return false, nil
+				}
+				if oom || !hasExit && settled && l.stopped && !l.cleanupUnknown {
+					status := "stopped"
+					if oom {
+						status = "failed"
+					}
+					// The worker can have emitted more events before dying than
+					// this image has seen, including before startup reconciliation.
+					exit := workerExit{
+						Status: status, OOMKilled: oom, Stopped: l.stopped,
+						Native: l.native, Seq: uint64(nowMs()), StartedAt: l.started,
+						Orphans: cleanupRun(e.root, execution),
+					}
+					if err := writeWorkerExit(l.worker.dir, exit); err != nil {
+						return false, err
+					}
+					return e.finishWorkerRun(execution, l, &exit)
+				}
+			}
+			if hasExit {
 				return e.finishWorkerRun(execution, l, ex)
 			}
 			for pid, id := range readWorkerPIDLines(filepath.Join(l.worker.dir, "owned.jsonl")) {
@@ -1183,7 +1213,7 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 		if l.trial != nil {
 			removeTrial(l.trial[0], l.trial[1])
 		}
-		return true, e.finishClosed(l.command, "failed", l.native, closedSeq, closed)
+		return true, e.finishClosed(l.command, "failed", l.native, closedSeq, closed, "")
 	}
 	// Diagnostic retention must not turn an original unknown/failure into another execution outcome
 	// or hold a clean exit in waiting behind optional diagnostic log uploads.
@@ -1213,7 +1243,7 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 	case l.state() != nil && l.state().Success() && l.completed:
 		status = "completed"
 	}
-	if err := e.finishClosed(l.command, status, l.native, closedSeq, closed); err != nil {
+	if err := e.finishClosed(l.command, status, l.native, closedSeq, closed, ""); err != nil {
 		return false, err
 	}
 	if l.stopped {

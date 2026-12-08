@@ -14,6 +14,8 @@ Deliver the web interfaces first under the [delivery order](designs/fleet-stack.
 
 These roles may share a machine and package. A persistent server coordinates local and remote execution hosts; operator computers may disconnect while server work continues. An environment is an execution context, not necessarily a separate host. Register hosts and their environments under the [allocation contract](work-allocation.md).
 
+The executor's polling, stop delivery, outbox and startup reconciliation stay outside the resource limits of the work they control. Linux and WSL use the systemd user manager with cgroup v2. The executor service and work slice are on separate branches, and each run has its own scope. A scope OOM ends that run and records its cause while sibling runs and the executor continue. The host operator sets work memory limits on the work slice, including the PDS18 policy in `tight.md` D16. macOS has no cgroups and uses its native detached processes without equivalent isolation.
+
 Use one authoritative coordination state per installation as the initial model. Multiple interfaces and execution hosts share it. An independently writable offline replica and automatic multi-coordinator failover are not required by these scenarios.
 
 ## State and materials

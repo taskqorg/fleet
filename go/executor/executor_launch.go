@@ -91,7 +91,8 @@ func (e *executor) run(c M) error {
 		if l, ok := e.live[execution]; ok {
 			l.stopped = true
 			if l.worker != nil {
-				if workerStop(l.worker.sock, cid) == nil {
+				if workerStop(l.worker.sock, cid) == nil ||
+					l.worker.scoped && stopWorkerScope(e.baseCtx(), l.worker.dir) == nil {
 					result = "accepted"
 				} else {
 					l.cleanupUnknown = true
@@ -818,6 +819,9 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		return fail(1, err.Error())
 	}
 	e.live[execution], launched = l, true
+	if l.worker.noStartReply {
+		return nil
+	}
 	if err := e.event(c, harnessLaunchSeq, contract.FleetEventTypeHarness, observed); err != nil {
 		return err
 	}
@@ -1105,6 +1109,9 @@ func (e *executor) script(c contract.Command, execution, session string) error {
 		return refuse(err.Error())
 	}
 	e.live[execution] = l
+	if l.worker.noStartReply {
+		return nil
+	}
 	if err := e.event(c, 1, contract.FleetEventTypeScriptStarted, contract.ScriptStarted{Commit: sp.Commit, TimeoutMs: sp.TimeoutMs, TrialWorktree: work}); err != nil {
 		return err
 	}
