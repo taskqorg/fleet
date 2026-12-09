@@ -637,13 +637,14 @@ func (q *Queries) AgentGapsRestoreOlderGatewayTimes(ctx context.Context, since p
 }
 
 const runHealthOpenHandoff = `-- name: RunHealthOpenHandoff :one
-WITH cur AS (SELECT id, session_id, task_id, seq FROM execution WHERE id= $1::text),
+WITH cur AS (SELECT id, session_id, task_id, seq, coalesce(data->>'automationSource','') AS source FROM execution WHERE id= $1::text),
 runs AS (
  SELECT prev.id, prev.id = cur.id AS own FROM cur JOIN execution prev ON prev.session_id=cur.session_id
   AND prev.task_id=cur.task_id AND prev.seq<=cur.seq AND prev.tombstoned_at IS NULL
 ),
 open AS (
  SELECT r.own FROM runs r JOIN execution c ON c.tombstoned_at IS NULL AND c.state IN ('preparing','running','waiting')
+  AND NOT (c.state='preparing' AND c.wait_reason IS NOT NULL AND coalesce((c.data->>'placementDefect')::boolean, false))
   AND (c.parent_execution_id=r.id OR c.session_id IN (
    SELECT s.id FROM session s WHERE s.created_by_execution_id=r.id AND s.tombstoned_at IS NULL))
 ),
@@ -658,14 +659,16 @@ previous AS (
 )
 SELECT (
  (EXISTS (SELECT 1 FROM open WHERE own) AND NOT (SELECT handoff FROM previous))
- OR (EXISTS (SELECT 1 FROM open WHERE NOT own) AND NOT (SELECT started_any FROM started))
+ OR (EXISTS (SELECT 1 FROM open WHERE NOT own) AND NOT (SELECT started_any FROM started)
+  AND (SELECT source FROM cur) IN ('builtin:wake','builtin:child-result'))
 )::boolean
 `
 
 // Work handed off and still active: delegations and conversations started by this run or by an earlier run of the
-// same task conversation. Waiting on an earlier run's helpers is a handoff when this run started none itself, such as
-// a child-result wake while another helper still works. A run that starts a helper gets the credit only when the
-// previous run of the conversation did not already pass on a handoff, which bounds a helper chain.
+// same task conversation. A run held by a defect-class placement cause is not active work (same rule as
+// TaskHasPendingWork). Waiting on an earlier run's helpers is a handoff only for a wake or child-result turn that
+// started no helper itself. A run that starts a helper gets the credit only when the previous run of the conversation
+// did not already pass on a handoff, which bounds a helper chain.
 func (q *Queries) RunHealthOpenHandoff(ctx context.Context, id string) (bool, error) {
 	row := q.db.QueryRow(ctx, runHealthOpenHandoff, id)
 	var column_1 bool

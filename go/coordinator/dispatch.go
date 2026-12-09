@@ -697,6 +697,14 @@ func accountHarness(a dispatchAccountRec) string {
 var waitReasons = []string{"permission", "question", "auth", "dependency", "artifacts", "placement", noWorkerRole, workerStartRefused}
 
 // waitKindOf: the wait reason of a dispatch stall cause (dispatch causes, causeOf).
+// placementDefectWait: the wait cause is a defect-class refusal (placement_causes.go), which needs a fix rather than
+// time. Passing causes (offline, concurrency, overloaded, subscription limit, budget) and intended settings are not.
+func placementDefectWait(cause string) bool {
+	code, _ := ClassifyCauseString(cause)
+	def, ok := LookupRefusalCause(code)
+	return ok && def.Class == ClassDefect
+}
+
 func waitKindOf(cause string) string {
 	switch {
 	case strings.HasSuffix(cause, ":trust"), strings.HasSuffix(cause, ":holder"), strings.HasSuffix(cause, ":not-taken"), strings.HasPrefix(cause, "budget:"):
@@ -862,6 +870,7 @@ type dispatchExecution struct {
 	CreatedAt             int64                `json:"createdAt,omitempty"`
 	HomeUpdateWaitSince   *int64               `json:"homeUpdateWaitSince,omitempty"`
 	HomeProbeWaitSince    *int64               `json:"homeProbeWaitSince,omitempty"`
+	PlacementDefect       *bool                `json:"placementDefect,omitempty"` // the wait cause is defect-class
 	ID                    string               `json:"id"`
 	SessionID             string               `json:"sessionId,omitempty"`
 	ParentExecutionID     *string              `json:"parentExecutionId,omitempty"`
@@ -1934,6 +1943,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return nil
 			}
 			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince, claimed.HomeProbeWaitSince = nil, nil, nil, nil
+			claimed.PlacementDefect = nil
 			claimed.Dispatch = e.Dispatch
 			delete(claimed.rest, "waitReason")
 			delete(claimed.rest, "waitDetail")
@@ -2157,7 +2167,8 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		// take the run and while a stopped route is the wait reason. Only that wait keeps it: the wait text is the same
 		// when the probe then fails.
 		probeHold := probeWaits(cs)
-		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) {
+		defect := placementDefectWait(cause)
+		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect) {
 			claimed, err := claimRow(q, id)
 			if err != nil {
 				return err
@@ -2167,9 +2178,13 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			cur = claimed
 		}
-		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) {
+		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect) {
 			kind := waitKindOf(cause)
 			cur.WaitReason, cur.WaitDetail = &kind, &reason
+			cur.PlacementDefect = nil
+			if defect {
+				cur.PlacementDefect = new(true)
+			}
 			cur.Dispatch = e.Dispatch
 			if !probeHold {
 				cur.HomeProbeWaitSince = nil
