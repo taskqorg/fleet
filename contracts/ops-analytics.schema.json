@@ -157,7 +157,9 @@
         "person",
         "purpose",
         "category",
-        "bot"
+        "bot",
+        "trigger",
+        "quiet"
       ]
     },
     "AnalyticsFilter": {
@@ -186,7 +188,9 @@
         "person": {"type": "array", "items": {"type": "string"}},
         "purpose": {"type": "array", "items": {"type": "string"}},
         "category": {"type": "array", "items": {"type": "string"}},
-        "bot": {"type": "array", "items": {"type": "string"}}
+        "bot": {"type": "array", "items": {"type": "string"}},
+        "trigger": {"type": "array", "items": {"type": "string"}},
+        "quiet": {"type": "array", "items": {"type": "string"}}
       },
       "additionalProperties": false
     },

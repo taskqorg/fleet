@@ -1181,7 +1181,7 @@ func startAgentStep(q *Request, run *runRecord, step *pipelineDefStep, stepExecu
 	payload := map[string]json.RawMessage{"inputs": jsonBytes(inputs), "skills": jsonBytes(skills), "webRoute": jsonBytes(web)}
 	extra := pipelineAgentExtra{PipelineStepID: stepExecutionID, PipelineRunID: run.ID, DirectedBy: run.director(), ExperimentID: run.ExperimentID,
 		StepPublishes: stepPublishes(step, profile)}
-	e, err := agentEnqueue(q, &s, prompt, "pipeline:"+stepExecutionID, payload, extra, overrides.host(), nil)
+	e, err := agentEnqueue(q, &s, prompt, "pipeline:"+stepExecutionID, payload, extra, overrides.host(), &agentProvenance{AutomationSource: "pipeline"})
 	if err != nil {
 		return "", err
 	}

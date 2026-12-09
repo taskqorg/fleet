@@ -1,32 +1,42 @@
-export type TriggerState = 'overdue' | 'runaway' | 'scheduled' | 'unknown' | 'manual' | 'paused';
+import type { AutomationOverviewRow, AutomationUsage } from '../../../../../src/index.ts';
 
-export type TriggerRow = {
-  key: string;
-  name: string;
-  target: string;
-  cadence: string;
-  state: TriggerState;
-  lastFire: string;
-  evidence: string;
-  owner?: string;
-};
+export const periods = [
+  { id: '2026-12-09', label: '9 Dec' },
+  { id: '2026-12-08', label: '8 Dec' },
+  { id: '7d', label: 'Last 7 days' },
+];
 
-export type TriggerOverview = { rows: TriggerRow[] };
+type Row = Omit<AutomationOverviewRow, 'evidence' | 'usage' | 'inFindings'> & { evidence: string; usage: (AutomationUsage | null)[] };
+const usage = (runs: number, noAction: number, modelMs: number | null, subscriptionUsd: number | null, unknownVerdicts = 0) =>
+  ({ runs, noAction, unknownVerdicts, modelMs, subscriptionUsd });
 
-// Invented preview observations. These examples do not define detection thresholds.
-export const triggerFixture: TriggerOverview = {
-  rows: [
-    { key: 'review-sync', name: 'Review sync', target: 'Release manager', cadence: 'Every 5 min', state: 'runaway',
-      lastFire: '1 min ago', evidence: '24 wakes in 10 min. The configured interval is 5 min.', owner: 'HAL0' },
-    { key: 'queue-check', name: 'Queue check', target: 'Delivery watch', cadence: 'Every 15 min', state: 'overdue',
-      lastFire: '1 h ago', evidence: 'The scheduler is reporting. It missed three checks for this trigger.', owner: 'HAL0' },
-    { key: 'morning-digest', name: 'Morning digest', target: 'Ops digest', cadence: 'Daily at 09:00', state: 'scheduled',
-      lastFire: '4 h ago', evidence: 'Last wake completed. Next wake tomorrow at 09:00 (UTC+7).' },
-    { key: 'mirror-check', name: 'Mirror check', target: 'Repository watch', cadence: 'Every 30 min', state: 'unknown',
-      lastFire: 'Unknown', evidence: 'Fleet could not read this trigger’s recent scheduler history.' },
-    { key: 'handoff-summary', name: 'Handoff summary', target: 'Release desk', cadence: 'On demand', state: 'manual',
-      lastFire: 'Yesterday', evidence: 'Runs only when requested.' },
-    { key: 'nightly-report', name: 'Nightly report', target: 'Reporting', cadence: 'Daily at 02:00', state: 'paused',
-      lastFire: '2 Dec', evidence: 'The schedule is paused.' }
-  ]
-};
+// Invented trigger_overview replies. Values are independent of production.
+const rows: Row[] = [
+  {
+    key: 'fleet-focus', name: 'Focus changes', target: 'Fleet PM', state: 'runaway', cadence: 'Every 15s',
+    lastFire: '31s ago', owner: 'System duty', enabled: true, setBy: 'Fleet PM', canEnable: true,
+    evidence: 'The scheduler confirmed repeated automatic fires in the last ten minutes.',
+    usage: [usage(128, 112, 3420000, 8.64), usage(246, 220, 7210000, 17.90), usage(1312, 1162, 35240000, 91.25)],
+  },
+  {
+    key: 'web-focus', name: 'Focus changes', target: 'Web PM', state: 'scheduled', cadence: 'Every 15s',
+    lastFire: '3m ago', enabled: true, setBy: 'Web PM', canEnable: true, evidence: 'The scheduler is observing this rule.',
+    usage: [usage(74, 60, 1482000, 4.22), usage(159, 140, 3600000, 10.75), usage(820, 701, 17820000, 52.32)],
+  },
+  {
+    key: 'docs-focus', name: 'Focus changes', target: 'Documentation PM', state: 'paused', cadence: 'Every 15s',
+    lastFire: 'Yesterday', enabled: false, setBy: 'Mara', canEnable: true, evidence: 'Mara turned off this trigger.',
+    usage: [usage(0, 0, 0, 0), usage(41, 38, 648000, 2.18), usage(206, 177, 4260000, 11.03)],
+  },
+  {
+    key: 'conversation-check', name: 'Conversation check', target: 'Reconcile open delivery work across the release and infrastructure conversations',
+    state: 'unknown', cadence: 'Every 5m', lastFire: 'Unknown', enabled: true, setBy: 'Unknown', canEnable: false,
+    evidence: 'Some runs have no retained verdict, API duration or subscription valuation.',
+    usage: [usage(8, 3, null, null, 4), null, usage(43, 20, null, null, 12)],
+  },
+];
+
+export function automationFixture(period: string) {
+  const index = periods.findIndex(item => item.id === period);
+  return rows.map(({ usage, ...row }) => ({ ...row, inFindings: row.state === 'runaway' || row.state === 'overdue', usage: usage[index] ?? null }));
+}

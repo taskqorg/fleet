@@ -136,9 +136,16 @@ type sqlAnalyticsFilter struct {
 // sqlAnalytics: the analytics_query statement and its arguments. It reads the caller's visible leaves started in
 // [from, to) (inside the caller's RLS transaction, never escalating fleet.project_ids) under the system activity, the
 // project and the filters, grouped by dims (each one of analyticsDimExpr) with a total row, with costs when cost.
-func sqlAnalytics(from, to time.Time, system *contract.SystemActivity, project *string, filters []sqlAnalyticsFilter, dims []contract.AnalyticsDimension, cost, wantCalls, wantP50, wantP95, needWindowVisible bool) (string, []any) {
+func sqlAnalytics(from, to time.Time, system *contract.SystemActivity, project *string, filters []sqlAnalyticsFilter, dims []contract.AnalyticsDimension, cost, wantCalls, wantP50, wantP95, needWindowVisible, currentTriggerInstances bool) (string, []any) {
 	params := []any{from, to}
 	baseConds := []string{analyticsLeafFilter, "e.started_at >= $1", "e.started_at < $2", systemFilter(system, "e.system_actor")}
+	if currentTriggerInstances {
+		baseConds = append(baseConds, `EXISTS (
+ SELECT 1 FROM trigger tr WHERE tr.id = e.data->>'launchTriggerId'
+ AND e.started_at >= tr.created_at
+ AND (tr.session_id = e.session_id OR tr.bot_id = e.bot_id)
+)`)
+	}
 	if project != nil {
 		params = append(params, *project)
 		baseConds = append(baseConds, fmt.Sprintf("e.project_id = $%d", len(params)))
@@ -336,6 +343,8 @@ var analyticsDimExpr = map[contract.AnalyticsDimension]string{
 	contract.AnalyticsDimensionPurpose:          `l.purpose`,
 	contract.AnalyticsDimensionCategory:         `l.category`,
 	contract.AnalyticsDimensionBot:              `l.bot_id`,
+	contract.AnalyticsDimensionTrigger:          `l.trigger`,
+	contract.AnalyticsDimensionQuiet:            `l.quiet`,
 	contract.AnalyticsDimensionApp:              `l.app_id`,
 }
 
@@ -380,6 +389,9 @@ func analyticsBaseLeavesSelect(needCategory, needCalls, systemCalls bool) string
   e.task_id,
   e.session_id,
   e.bot_id,
+  coalesce(nullif(e.data->>'launchTriggerId', ''), nullif(e.data->>'automationSource', ''),
+           'builtin:' || nullif(e.data->'botContext'->>'cause', '')) AS trigger,
+  coalesce(e.data->>'automationQuiet', e.data->'botContext'->>'quiet') AS quiet,
   e.app_id,
   e.parent_execution_id,
   e.pipeline_id,

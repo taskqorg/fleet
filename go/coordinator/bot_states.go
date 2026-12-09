@@ -1,14 +1,12 @@
-// Bot runs (docs/designs/fleet-conversations.md, migration step 4): a bot run is the run (execution) of a turn in one of
-// the bot's conversations, so its state is the execution's (execution_states.go). settleBotRun adds the one fact a run
-// does not have by itself: whether a wake that succeeded changed nothing (quiet).
+// Automatic turns retain their no-action verdict on the execution when they succeed.
 package main
 
 import (
 	"fleet/coordinator/db"
 )
 
-// settleBotRun records the quiet verdict of a bot wake's run once it succeeded (a message is never quiet) and wakes the
-// bots loop when a bot run ended. Safe to call inside any transaction holding the execution row.
+// settleBotRun records the no-action verdict of a successful automatic turn and wakes
+// the bots loop when a bot run ends. The caller holds the execution row.
 func settleBotRun(q *Request, executionID string) error {
 	if executionID == "" {
 		return nil
@@ -16,10 +14,12 @@ func settleBotRun(q *Request, executionID string) error {
 	e, err := unscoped(q, func() (*agentExecution, error) {
 		return executionMaybe(q, executionID)
 	})
-	if err != nil || e == nil || e.BotContext == nil {
+	if err != nil || e == nil {
 		return err
 	}
-	if bc := e.BotContext; e.State == "succeeded" && bc.Cause != "" && bc.Quiet == nil {
+	if e.State == "succeeded" && (e.LaunchTriggerID != "" || e.AutomationSource != "" ||
+		(e.BotContext != nil && e.BotContext.Cause != "")) && e.AutomationQuiet == nil &&
+		(e.BotContext == nil || e.BotContext.LegacyQuiet == nil) {
 		mutated, err := unscoped(q, func() (bool, error) {
 			return q.db().BotExecutionMutated(q.ctx(), executionID)
 		})
@@ -32,12 +32,12 @@ func settleBotRun(q *Request, executionID string) error {
 			return err
 		}
 	}
-	if e.terminal() && !e.unconfirmed() {
+	if e.BotContext != nil && e.terminal() && !e.unconfirmed() {
 		if err := settleBotAcceptancePass(q, executionID); err != nil {
 			return err
 		}
 	}
-	if e.terminal() && q.app != nil {
+	if e.BotContext != nil && e.terminal() && q.app != nil {
 		afterCommit(q, func() { q.app.wakeBots() })
 	}
 	return nil

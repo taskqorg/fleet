@@ -14,10 +14,10 @@ import (
 
 const triggerCreate = `-- name: TriggerCreate :execrows
 INSERT INTO trigger(id, session_id, bot_id, project_id, revision, name, preset_id, text, when_kind, every_ms, daily_time,
-                    daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, delivery_watch, shadow)
+                    daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, delivery_watch, shadow, enabled_by)
 VALUES ($1, $2, $3, $4, 1, $5, $6, $7, $8,
         $9, $10, $11, $12::text[], $13, $14, $15,
-        $16, $17, $18)
+        $16, $17, $18, $19)
 ON CONFLICT (id) DO NOTHING
 `
 
@@ -40,6 +40,7 @@ type TriggerCreateParams struct {
 	NextAt         *time.Time
 	DeliveryWatch  []byte
 	Shadow         bool
+	EnabledBy      string
 }
 
 func (q *Queries) TriggerCreate(ctx context.Context, arg TriggerCreateParams) (int64, error) {
@@ -62,6 +63,7 @@ func (q *Queries) TriggerCreate(ctx context.Context, arg TriggerCreateParams) (i
 		arg.NextAt,
 		arg.DeliveryWatch,
 		arg.Shadow,
+		arg.EnabledBy,
 	)
 	if err != nil {
 		return 0, err
@@ -96,7 +98,7 @@ func (q *Queries) TriggerDeleteIDs(ctx context.Context, ids []string) error {
 }
 
 const triggerDue = `-- name: TriggerDue :many
-SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires, t.delivery_watch, t.shadow
+SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires, t.delivery_watch, t.shadow, t.enabled_by
 FROM trigger t
 LEFT JOIN session s ON s.id = t.session_id
 LEFT JOIN bot b ON b.id = t.bot_id
@@ -146,6 +148,7 @@ func (q *Queries) TriggerDue(ctx context.Context) ([]Trigger, error) {
 			&i.ScheduledFires,
 			&i.DeliveryWatch,
 			&i.Shadow,
+			&i.EnabledBy,
 		); err != nil {
 			return nil, err
 		}
@@ -159,7 +162,7 @@ func (q *Queries) TriggerDue(ctx context.Context) ([]Trigger, error) {
 
 const triggerGet = `-- name: TriggerGet :one
 
-SELECT id, session_id, bot_id, project_id, revision, name, preset_id, text, when_kind, every_ms, daily_time, daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, last_slot, fires, last_fire_at, quiet_checks, quiet_since, last_error, limits_signaled, created_at, observed_schedule_day, scheduled_fires, delivery_watch, shadow FROM trigger WHERE id = $1
+SELECT id, session_id, bot_id, project_id, revision, name, preset_id, text, when_kind, every_ms, daily_time, daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, last_slot, fires, last_fire_at, quiet_checks, quiet_since, last_error, limits_signaled, created_at, observed_schedule_day, scheduled_fires, delivery_watch, shadow, enabled_by FROM trigger WHERE id = $1
 `
 
 // Triggers (triggers.go; migration 106; docs/designs/fleet-triggers.md): timed and change wakes of a session or a bot.
@@ -196,6 +199,7 @@ func (q *Queries) TriggerGet(ctx context.Context, id string) (Trigger, error) {
 		&i.ScheduledFires,
 		&i.DeliveryWatch,
 		&i.Shadow,
+		&i.EnabledBy,
 	)
 	return i, err
 }
@@ -235,7 +239,7 @@ func (q *Queries) TriggerLegacyWakeExists(ctx context.Context, arg TriggerLegacy
 }
 
 const triggerList = `-- name: TriggerList :many
-SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires, t.delivery_watch, t.shadow,
+SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires, t.delivery_watch, t.shadow, t.enabled_by,
        coalesce(r.state, '')::text AS last_state,
        coalesce(r.observation, '')::text AS last_observation,
        coalesce(r.reason, '')::text AS last_reason,
@@ -321,6 +325,7 @@ func (q *Queries) TriggerList(ctx context.Context, arg TriggerListParams) ([]Tri
 			&i.Trigger.ScheduledFires,
 			&i.Trigger.DeliveryWatch,
 			&i.Trigger.Shadow,
+			&i.Trigger.EnabledBy,
 			&i.LastState,
 			&i.LastObservation,
 			&i.LastReason,
@@ -426,7 +431,7 @@ func (q *Queries) TriggerMonitorWake(ctx context.Context) error {
 }
 
 const triggerOverview = `-- name: TriggerOverview :many
-SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires, t.delivery_watch, t.shadow,
+SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires, t.delivery_watch, t.shadow, t.enabled_by,
        coalesce(nullif(s.title, ''), nullif(s.code, ''), nullif(br.name, ''), nullif(b.code, ''), 'Conversation')::text AS target_name,
        coalesce(b.paused, false)::boolean AS bot_paused,
        coalesce(p.overdue_seq, 0)::bigint AS overdue_seq,
@@ -501,6 +506,7 @@ func (q *Queries) TriggerOverview(ctx context.Context) ([]TriggerOverviewRow, er
 			&i.Trigger.ScheduledFires,
 			&i.Trigger.DeliveryWatch,
 			&i.Trigger.Shadow,
+			&i.Trigger.EnabledBy,
 			&i.TargetName,
 			&i.BotPaused,
 			&i.OverdueSeq,
@@ -673,11 +679,11 @@ const triggerUpdate = `-- name: TriggerUpdate :execrows
 UPDATE trigger
 SET revision = revision + 1, name = $1, preset_id = $2, text = $3, when_kind = $4,
     every_ms = $5, daily_time = $6, daily_zone = $7, if_changed = $8::text[],
-    enabled = $9, scheduled_fires = CASE WHEN effective_since = $10 THEN scheduled_fires ELSE '{}' END,
-    effective_since = $10, change_cursor = $11, next_at = $12,
-    delivery_watch = $13, shadow = $14,
-    observed_schedule_day = CASE WHEN effective_since = $10 THEN observed_schedule_day END
-WHERE id = $15 AND revision = $16
+    enabled = $9, enabled_by = $10, scheduled_fires = CASE WHEN effective_since = $11 THEN scheduled_fires ELSE '{}' END,
+    effective_since = $11, change_cursor = $12, next_at = $13,
+    delivery_watch = $14, shadow = $15,
+    observed_schedule_day = CASE WHEN effective_since = $11 THEN observed_schedule_day END
+WHERE id = $16 AND revision = $17
 `
 
 type TriggerUpdateParams struct {
@@ -690,6 +696,7 @@ type TriggerUpdateParams struct {
 	DailyZone      string
 	IfChanged      []string
 	Enabled        bool
+	EnabledBy      string
 	EffectiveSince time.Time
 	ChangeCursor   int64
 	NextAt         *time.Time
@@ -710,6 +717,7 @@ func (q *Queries) TriggerUpdate(ctx context.Context, arg TriggerUpdateParams) (i
 		arg.DailyZone,
 		arg.IfChanged,
 		arg.Enabled,
+		arg.EnabledBy,
 		arg.EffectiveSince,
 		arg.ChangeCursor,
 		arg.NextAt,

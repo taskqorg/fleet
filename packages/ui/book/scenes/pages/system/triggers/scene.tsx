@@ -1,6 +1,6 @@
-import { createSignal, onCleanup } from 'solid-js';
-import { CatalogueTree, DetailHead, Empty, ListDetail, TriggerOverviewContent } from '../../../../../src/index.ts';
-import { triggerFixture } from './fixture.ts';
+import { createMemo, createSignal, onCleanup } from 'solid-js';
+import { CatalogueTree, DetailHead, Empty, ListDetail, AutomationOverviewContent } from '../../../../../src/index.ts';
+import { automationFixture, periods } from './fixture.ts';
 
 const roots = [
   { id: 'problems', label: 'Problems', icon: 'circle-alert' },
@@ -16,6 +16,14 @@ const roots = [
 
 export default function Scene() {
   const [open, setOpen] = createSignal(true);
+
+  const [period, setPeriod] = createSignal('2026-12-09');
+  const [settings, setSettings] = createSignal<Record<string, boolean>>({});
+  const rows = createMemo(() => automationFixture(period()).map(row => {
+    const enabled = settings()[row.key];
+    return { ...row, evidence: <p>{row.evidence}</p>,
+      ...(enabled === undefined ? {} : { enabled, setBy: 'You', state: enabled ? row.state : 'paused' as const }) };
+  }));
 
   let returnFocus: MutationObserver | undefined;
   onCleanup(() => returnFocus?.disconnect());
@@ -46,7 +54,8 @@ export default function Scene() {
       detail={open() ? (
         <article class="detail" data-ui="detail" aria-label="Triggers" tabindex={-1}>
           <DetailHead title="Triggers" onClose={close} />
-          <TriggerOverviewContent rows={triggerFixture.rows.map(row => ({ ...row, evidence: <p>{row.evidence}</p> }))} />
+          <AutomationOverviewContent rows={rows()} periods={periods} period={period()} onPeriod={setPeriod}
+            onEnable={(key, enabled) => setSettings(current => ({ ...current, [key]: enabled }))} />
         </article>
       ) : undefined}
       idle={<Empty text="Two trigger findings are open." />}

@@ -103,7 +103,7 @@ SELECT e.id, e.id AS execution_id, e.bot_id::text AS bot_id, coalesce(e.project_
        coalesce(e.data->'botContext'->>'cause', 'message')::text AS cause,
        (CASE WHEN e.state = 'preparing' THEN 'queued' ELSE e.state::text END)::text AS state,
        e.observation::text AS observation,
-       coalesce((e.data->'botContext'->>'quiet')::boolean, false)::boolean AS quiet,
+       coalesce((e.data->>'automationQuiet')::boolean, (e.data->'botContext'->>'quiet')::boolean) AS verdict,
        coalesce(nullif(e.data->>'error', ''), nullif(e.problem, ''), e.data->>'stopDetail', '')::text AS reason,
        coalesce(m.sent_by, '')::text AS sent_by, coalesce(m.source, '')::text AS source, e.host_id, e.problem,
        coalesce(m.payload->>'triggerId', '')::text AS trigger_id,
@@ -121,7 +121,7 @@ SELECT 'skip:' || length(l.trigger_id)::text || ':' || l.trigger_id || l.request
        coalesce(l.state, CASE l.reason WHEN 'failed' THEN 'failed' WHEN 'skipped' THEN 'skipped'
          WHEN 'paused' THEN 'skipped' ELSE 'unknown' END),
        CASE WHEN l.state IS NOT NULL OR l.reason IN ('failed', 'skipped', 'paused')
-         THEN 'confirmed' ELSE 'unconfirmed' END, false, l.reason, '', 'trigger', NULL::text, NULL::text,
+         THEN 'confirmed' ELSE 'unconfirmed' END, NULL::boolean, l.reason, '', 'trigger', NULL::text, NULL::text,
        l.trigger_id, coalesce(l.trigger_name, ''), coalesce(l.trigger_revision, 0), l.at, NULL::timestamptz, NULL::timestamptz
 FROM trigger_log l
 LEFT JOIN trigger t ON t.id = l.trigger_id AND l.at >= t.created_at
@@ -130,7 +130,10 @@ WHERE l.project_id IS NOT NULL
 ), ordered AS (
   SELECT wakes.*, (extract(epoch FROM created_at) * 1000000)::bigint AS seq FROM wakes
 )
-SELECT * FROM ordered
+SELECT id, execution_id, bot_id, project_id, session_id, bot_revision, memory_revision, cause, state, observation,
+       coalesce(verdict, false)::boolean AS quiet, reason, sent_by, source, host_id, problem,
+       trigger_id, trigger_name, trigger_revision, created_at, started_at, ended_at, seq
+FROM ordered
 WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
   AND (sqlc.narg(bot_id)::text IS NULL OR bot_id = sqlc.narg(bot_id))
   AND (sqlc.narg(trigger_id)::text IS NULL OR nullif(trigger_id, '') = sqlc.narg(trigger_id))
@@ -140,7 +143,7 @@ WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
   AND (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state))
   AND (sqlc.narg(cause)::text IS NULL OR cause = sqlc.narg(cause))
   AND (sqlc.narg(observation)::text IS NULL OR observation = sqlc.narg(observation))
-  AND (sqlc.narg(quiet)::boolean IS NULL OR quiet = sqlc.narg(quiet))
+  AND (sqlc.narg(quiet)::boolean IS NULL OR verdict = sqlc.narg(quiet))
   AND (sqlc.narg(after_seq)::bigint IS NULL OR (seq, id) < (sqlc.narg(after_seq)::bigint, sqlc.narg(after_id)::text))
 ORDER BY seq DESC, id DESC
 LIMIT sqlc.arg(lim)::int;
@@ -159,14 +162,16 @@ ORDER BY e.seq DESC LIMIT 1;
 
 -- name: BotRunSetQuiet :exec
 -- A wake's verdict once its run succeeded: quiet when it changed nothing (BotExecutionMutated).
-UPDATE execution SET data = jsonb_set(data, '{botContext,quiet}', to_jsonb(@quiet::boolean))
-WHERE id = @id AND data ? 'botContext';
+UPDATE execution SET data = jsonb_set(data, '{automationQuiet}', to_jsonb(@quiet::boolean))
+WHERE id = @id;
 
 -- name: BotExecutionMutated :one
 SELECT (
   EXISTS (SELECT 1 FROM session s WHERE s.created_by_execution_id = @execution_id::text AND s.tombstoned_at IS NULL)
   OR EXISTS (SELECT 1 FROM question qu WHERE qu.execution_id = @execution_id::text AND qu.tombstoned_at IS NULL)
-  OR EXISTS (SELECT 1 FROM audit_log al WHERE al.actor = 'execution:' || @execution_id::text)
+  OR EXISTS (SELECT 1 FROM audit_log al WHERE al.actor = 'execution:' || @execution_id::text
+      AND (al.target IS DISTINCT FROM 'trigger:' || (SELECT data->>'launchTriggerId' FROM execution WHERE id = @execution_id::text)
+           OR al.field <> 'revision' OR al.previous IS NOT DISTINCT FROM '0'::jsonb))
   OR EXISTS (SELECT 1 FROM change ch WHERE ch.actor = 'execution:' || @execution_id::text AND ch.kind IN ('task', 'question', 'session', 'bot', 'board', 'delivery'))
 )::boolean AS mutated;
 

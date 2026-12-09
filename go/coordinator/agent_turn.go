@@ -40,12 +40,13 @@ func agentActive(q *Request, sid string) (*agentExecution, error) {
 
 // agentProvenance: who sent a message and its trace (a queued message carries both to its turn).
 type agentProvenance struct {
-	AuthoritySender string
-	SenderProject   string
-	SentBy          string `json:"sentBy,omitempty"`
-	Source          string `json:"source,omitempty"`
-	Traceparent     string `json:"traceparent,omitempty"`
-	TraceActor      string `json:"traceActor,omitempty"`
+	AutomationSource string
+	AuthoritySender  string
+	SenderProject    string
+	SentBy           string `json:"sentBy,omitempty"`
+	Source           string `json:"source,omitempty"`
+	Traceparent      string `json:"traceparent,omitempty"`
+	TraceActor       string `json:"traceActor,omitempty"`
 	// TriggerID: the trigger that sent the message (triggers.go), kept on the queued and sent message.
 	TriggerID string             `json:"triggerId,omitempty"`
 	BotWake   *botWakeProvenance `json:"botWake,omitempty"`
@@ -253,6 +254,18 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	}
 	if prov != nil {
 		e.LaunchTriggerID = prov.TriggerID
+		if prov.AutomationSource != "" {
+			e.AutomationSource = "builtin:" + prov.AutomationSource
+		} else if prov.TriggerID == "" {
+			switch prov.Source {
+			case "wake", "transition":
+				e.AutomationSource = "builtin:" + prov.Source
+			default:
+				if prov.BotWake != nil {
+					e.AutomationSource = "builtin:" + prov.BotWake.Cause
+				}
+			}
+		}
 		e.MessageSender, e.MessageSenderProject = prov.AuthoritySender, prov.SenderProject
 	}
 	if s.BotID != "" && e.BotContext == nil {
@@ -888,6 +901,9 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		_, ts := obs.Start(q.ctx(), "promote.terminal-check", obs.KindInternal)
 		skip, err := boardWakeTerminal(q, m)
 		ts.End(err)
+		if err == nil && !skip {
+			skip, err = queuedTriggerDisabled(q, m)
+		}
 		if err == nil && !skip {
 			skip, err = queuedBotFailureWake(q, m)
 		}

@@ -216,7 +216,7 @@ export function ReflowTable(p: { label: string; head: string[]; cols: string; ch
 
 /** One row of a ReflowTable: the whole row opens it (OR-26) and its name is the row's button; while `selected`, `detail` shows under it at full width; a row selected when it appears scrolls into view and takes the focus. */
 export function ReflowRow(p: {
-  name: string; lead?: JSX.Element; selected?: boolean; onOpen?: () => void;
+  name: string; subtitle?: string; lead?: JSX.Element; selected?: boolean; onOpen?: () => void;
   cells: { part: ReflowPart; el: JSX.Element }[]; detail?: JSX.Element;
 }) {
   // A row that is open when it appears (a deep link such as /system/access?server=pds9, a reload) scrolls to the top of
@@ -241,6 +241,7 @@ export function ReflowRow(p: {
           <Show when={p.onOpen} fallback={<span class="t-label">{p.name}</span>}>
             {open => <button type="button" class="t-label" aria-expanded={p.selected ? 'true' : 'false'} onClick={e => { e.stopPropagation(); open()(); }}>{p.name}</button>}
           </Show>
+          <Show when={p.subtitle}><span class="reflow-subtitle">{p.subtitle}</span></Show>
         </span>
         <For each={p.cells}>{c => <span class={[`reflow-${c.part}`, { 'reflow-empty': c.el == null || c.el === '' }]} role="cell">{c.el}</span>}</For>
       </div>
