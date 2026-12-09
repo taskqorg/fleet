@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,9 +52,72 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	}
 	checked, err := observeGitHubRecoveryChecks(ctx, target, read, o)
 	if err != nil && target.ref.Slug == githubPublicRepo && target.worker.BaseBranch == "main" {
-		return observeFleetWorkflowRecovery(ctx, target, read, o, err)
+		checked, err = observeFleetWorkflowRecovery(ctx, target, read, o, err)
 	}
-	return checked, err
+	if err != nil || checked.check != "" || checked.running {
+		return checked, err
+	}
+	return observeGitHubRecoveryQueue(ctx, target, read, checked)
+}
+
+// A pull request waiting in GitHub's merge queue shows no running check on its head and no REST field: only the
+// GraphQL merge queue entry says a merge is in flight, as GitLab's merge-when-pipeline-succeeds does. An entry GitHub
+// marks UNMERGEABLE, or none (removed after a failed group or a conflict), leaves the observation as it was.
+// The read only adds evidence: when it fails the observation stays as the REST reads made it (logged, never a
+// recovery read error), and a push between the two reads defers the pass to the next poll.
+func observeGitHubRecoveryQueue(ctx context.Context, target deliveryRecoveryTarget, read gitLabDeliveryRead, o deliveryRecoveryObservation) (deliveryRecoveryObservation, error) {
+	var reply struct {
+		Data struct {
+			Repository *struct {
+				PullRequest *struct {
+					Number          int64
+					State           string
+					HeadRefOid      string
+					MergeQueueEntry *struct{ State string }
+				}
+			}
+		}
+		Errors []json.RawMessage
+	}
+	unread := func(reason string) (deliveryRecoveryObservation, error) {
+		log.Printf("delivery recovery %s: merge queue entry unread, kept the REST observation: %s", target.key(), reason)
+		return o, nil
+	}
+	if err := readGitLabDelivery(ctx, read, "delivery_merge_queue_entry", map[string]string{"number": target.worker.Number}, &reply); err != nil {
+		// A deferred or suppressed read too: the REST observation decides this pass, as before the queue read.
+		return unread(err.Error())
+	}
+	if len(reply.Errors) > 0 {
+		return unread("GraphQL errors " + string(jsonBytes(reply.Errors)))
+	}
+	if reply.Data.Repository == nil || reply.Data.Repository.PullRequest == nil {
+		return unread("no repository or pull request in the reply")
+	}
+	pr := reply.Data.Repository.PullRequest
+	if strconv.FormatInt(pr.Number, 10) != target.worker.Number {
+		return unread("the reply names pull request " + strconv.FormatInt(pr.Number, 10))
+	}
+	switch pr.State {
+	case "MERGED":
+		// The queue merged it after the REST read.
+		o.closed, o.merged = true, true
+		return o, nil
+	case "CLOSED":
+		o.closed = true
+		return o, nil
+	}
+	if pr.HeadRefOid != o.head {
+		// A push between the REST and GraphQL reads: the next poll reads the new head.
+		log.Printf("delivery recovery %s: head moved from %s to %s between reads, pass deferred", target.key(), o.head, pr.HeadRefOid)
+		return o, &providerPollDeferred{until: time.Now()}
+	}
+	if e := pr.MergeQueueEntry; e != nil {
+		switch e.State {
+		case "QUEUED", "AWAITING_CHECKS", "MERGEABLE", "LOCKED":
+			o.queued = true
+		}
+	}
+	return o, nil
 }
 
 type deliveryRequiredCheck struct {

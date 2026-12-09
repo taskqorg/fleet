@@ -1027,7 +1027,7 @@ const providersJSON = `
  },
  "github": {
   "baseUrl": "https://api.github.com",
-  "instructions": "Read-only GitHub REST reads of a repository (pull requests, workflow runs, releases). The key is a read-only fine-grained token. Find a repository with repos_search; its ssh_url is the remote for a Fleet project.",
+  "instructions": "Read-only GitHub REST reads of a repository (pull requests, workflow runs, releases); the coordinator also makes fixed GraphQL reads (merge queue entry). The key is a read-only fine-grained token. Find a repository with repos_search; its ssh_url is the remote for a Fleet project.",
   "tools": {
    "commit_status": {
     "method": "GET",
@@ -1113,6 +1113,7 @@ const providersJSON = `
    "delivery_required_branch": {"method": "GET", "path": "/repos/{owner}/{repo}/branches/{ref}", "coordinatorRequires": "pull_get", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "ref": "^[A-Za-z0-9_./-]+$"}, "pathSegmentFields": ["ref"]},
    "delivery_required_checks": {"method": "GET", "path": "/repos/{owner}/{repo}/rules/branches/{ref}", "coordinatorRequires": "pull_get", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "ref": "^[A-Za-z0-9_./-]+$"}, "pathSegmentFields": ["ref"]},
    "delivery_check_runs": {"method": "GET", "path": "/repos/{owner}/{repo}/commits/{sha}/check-runs?per_page=100", "coordinatorRequires": "run_jobs", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "sha": "^[a-f0-9]{40}$"}},
+   "delivery_merge_queue_entry": {"method": "POST", "path": "/graphql", "coordinatorRequires": "pull_get", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "inject": {"query": "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){number state headRefOid mergeQueueEntry{state}}}}"}},
    "delivery_check_annotations": {"method": "GET", "path": "/repos/{owner}/{repo}/check-runs/{id}/annotations?per_page=100", "coordinatorRequires": "run_jobs", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "id": "^[0-9]+$"}},
    "run_jobs": {
     "method": "GET",

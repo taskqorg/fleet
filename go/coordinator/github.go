@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -157,6 +158,16 @@ func githubToolPath(tool string, args map[string]string) (string, error) {
 	return path, nil
 }
 
+// githubReadKey names a keyed read in the cache: its path, and for a GraphQL read (one path for every object) its
+// variables too.
+func githubReadKey(tool string, args map[string]string) (string, error) {
+	path, err := githubToolPath(tool, args)
+	if err == nil && gatewayProviders["github"].Tools[tool].Method != http.MethodGet {
+		path += " " + string(jsonBytes(args))
+	}
+	return path, err
+}
+
 // githubRead: the reply body of tool with args (the path fields, e.g. owner and repo) for project's access check. A
 // reply younger than 30 s (keyed) or 5 min (public) is served from the cache. keyed says which way it went.
 func githubRead(ctx context.Context, a *App, project, tool string, args map[string]string) (body []byte, keyed bool, err error) {
@@ -173,6 +184,10 @@ func githubRead(ctx context.Context, a *App, project, tool string, args map[stri
 	if err != nil {
 		return nil, keyed, err
 	}
+	key, err := githubReadKey(tool, args)
+	if err != nil {
+		return nil, keyed, err
+	}
 	ttl := 30 * time.Second
 	if !keyed {
 		ttl = 5 * time.Minute
@@ -181,14 +196,14 @@ func githubRead(ctx context.Context, a *App, project, tool string, args map[stri
 		}
 	}
 	// A keyed reply is served only to the project its token was minted for; the public reply is the same for all.
-	cacheKey := "public " + path
+	cacheKey := "public " + key
 	if keyed {
-		cacheKey = "key " + connection + " " + project + " " + path
+		cacheKey = "key " + connection + " " + project + " " + key
 	}
 	public := func() ([]byte, error) {
 		// A failed public read is kept too (a rate-limited address must not ask again before the cache expires), but
 		// not a caller that left: its cancelled read says nothing about GitHub.
-		return githubOnce(ctx, "public "+path, 5*time.Minute, func() ([]byte, error) {
+		return githubOnce(ctx, "public "+key, 5*time.Minute, func() ([]byte, error) {
 			return forgePollRead(ctx, a, project, "github", "public", tool, func() ([]byte, providerPollReply, error) {
 				return githubPublic(ctx, path)
 			})
@@ -245,7 +260,7 @@ func githubReadKeyed(ctx context.Context, a *App, project, tool string, args map
 	if !keyed {
 		return nil, fmt.Errorf("no github key on connection %s", connection)
 	}
-	path, err := githubToolPath(tool, args)
+	path, err := githubReadKey(tool, args)
 	if err != nil {
 		return nil, err
 	}
@@ -492,7 +507,11 @@ func readForgeGateway(ctx context.Context, a *App, provider, connection, project
 		ctx, request := deliverySpan(ctx, "forge-request")
 		defer func() { request.End(err) }()
 		spec := gatewayProviders[provider].Tools[tool]
-		line := gatewayCall(ctx, token, connection, tool, args, spec.Idempotent)
+		body, err := forgeGatewayBody(provider, spec, args)
+		if err != nil {
+			return nil, providerPollReply{}, err
+		}
+		line := gatewayCall(ctx, token, connection, tool, body, spec.Idempotent)
 		reply := providerGatewayReply(line)
 		// The gateway confirmed a failed read attempt. Keep the original call outcome
 		// and back off the next automatic poll of this GET.
@@ -514,6 +533,26 @@ func readForgeGateway(ctx context.Context, a *App, provider, connection, project
 		}
 		return line.Output, reply, nil
 	})
+}
+
+// forgeGatewayBody is the call body. A GitHub GraphQL read sends its fields as the variables of the catalogue's fixed
+// query (the gateway adds the query): owner, repo and the pull request number, a GraphQL Int.
+func forgeGatewayBody(provider string, spec contract.GatewayTool, args map[string]string) (any, error) {
+	if provider != "github" || spec.Path != "/graphql" {
+		return args, nil
+	}
+	type variables struct {
+		Owner  string `json:"owner"`
+		Repo   string `json:"repo"`
+		Number int64  `json:"number"`
+	}
+	n, err := strconv.ParseInt(args["number"], 10, 64)
+	if err != nil || n <= 0 || len(args) != 3 || args["owner"] == "" || args["repo"] == "" {
+		return nil, fmt.Errorf("github GraphQL read takes owner, repo and a pull request number: %v", args)
+	}
+	return struct {
+		Variables variables `json:"variables"`
+	}{variables{args["owner"], args["repo"], n}}, nil
 }
 
 // gitlabConnectionOf finds an active gateway API connection for a GitLab host/owner (gitlab-<host>, gitlab-<owner>, or gitlab).
