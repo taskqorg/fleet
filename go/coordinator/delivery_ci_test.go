@@ -486,3 +486,82 @@ func TestGitHubDeliveryRecoveryReadsOnlyRequiredCurrentHead(t *testing.T) {
 		t.Fatalf("incorrect failure observation %+v, error %v", o, err)
 	}
 }
+
+func TestGitHubDeliveryRecoveryObservesMergeQueue(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	target := deliveryRecoveryTarget{
+		ref:    contract.RepoRef{Provider: "github", Slug: "invented/delivery"},
+		worker: db.DeliveryCIWorkersRow{Number: "42", Branch: "fleet/topic", BaseBranch: "release/v2"},
+	}
+	for _, tc := range []struct {
+		name, state, entry string // entry: the merge queue entry's state, "" for none
+		queued, merged     bool
+		want               deliveryRecoveryCode
+	}{
+		{name: "queued", state: "OPEN", entry: "QUEUED", queued: true},
+		{name: "awaiting the merge group", state: "OPEN", entry: "AWAITING_CHECKS", queued: true},
+		{name: "dequeued after a failed group", state: "OPEN", want: deliveryMerge},
+		{name: "unmergeable entry", state: "OPEN", entry: "UNMERGEABLE", want: deliveryMerge},
+		{name: "merged by the queue", state: "MERGED", merged: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr := ghPull{Number: 42, State: "open", MergeState: "clean"}
+			pr.Head.Repo.FullName, pr.Head.Ref, pr.Head.SHA = target.ref.Slug, target.worker.Branch, head
+			pr.Base.Ref = target.worker.BaseBranch
+			var asked []string
+			read := func(ctx context.Context, tool string, fields map[string]string) ([]byte, error) {
+				switch tool {
+				case "pull_get":
+					return jsonBytes(pr), nil
+				case "delivery_required_checks":
+					return []byte(`[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"lint"}]}}]`), nil
+				case "delivery_required_branch":
+					return []byte(`{"name":"release/v2"}`), nil
+				case "delivery_check_runs":
+					return jsonBytes(doc{"total_count": 1, "check_runs": []doc{
+						{"id": 4, "name": "lint", "head_sha": head, "status": "completed", "conclusion": "success"},
+					}}), nil
+				case "delivery_merge_queue_entry":
+					asked = append(asked, fields["number"])
+					entry := any(nil)
+					if tc.entry != "" {
+						entry = doc{"state": tc.entry}
+					}
+					return jsonBytes(doc{"data": doc{"repository": doc{"pullRequest": doc{
+						"number": 42, "state": tc.state, "headRefOid": head, "mergeQueueEntry": entry}}}}), nil
+				default:
+					t.Fatalf("unexpected forge read %s", tool)
+					return nil, nil
+				}
+			}
+			o, err := observeGitHubRecovery(t.Context(), target, read)
+			if err != nil || !slices.Equal(asked, []string{"42"}) {
+				t.Fatalf("merge queue reads %v, error %v, want one read of pull request 42", asked, err)
+			}
+			// A merge closes recovery before any work is chosen (admitDeliveryCIWorker).
+			if o.queued != tc.queued || o.merged != tc.merged || !tc.merged && o.work(true).code != tc.want {
+				t.Fatalf("observation queued=%v merged=%v work %q, want %v, %v and %q", o.queued, o.merged, o.work(true).code, tc.queued, tc.merged, tc.want)
+			}
+		})
+	}
+}
+
+func TestGitHubGraphQLReadSendsVariables(t *testing.T) {
+	spec := gatewayProviders["github"].Tools["delivery_merge_queue_entry"]
+	if spec.CoordinatorRequires == nil || deref(spec.ServiceActor) != "coordinator" || spec.Method != "POST" || len(spec.Inject["query"]) == 0 {
+		t.Fatalf("merge queue read is not a coordinator-only GraphQL query: %+v", spec)
+	}
+	body, err := forgeGatewayBody("github", spec, map[string]string{"owner": "invented", "repo": "delivery", "number": "42"})
+	if err != nil || string(jsonBytes(body)) != `{"variables":{"owner":"invented","repo":"delivery","number":42}}` {
+		t.Fatalf("GraphQL body %s, error %v", jsonBytes(body), err)
+	}
+	if body, _ := forgeGatewayBody("github", gatewayProviders["github"].Tools["pull_get"], map[string]string{"number": "42"}); string(jsonBytes(body)) != `{"number":"42"}` {
+		t.Fatalf("REST body changed: %s", jsonBytes(body))
+	}
+	// One GraphQL path serves every pull request: the cached reply of one must never answer another.
+	a, _ := githubReadKey("delivery_merge_queue_entry", map[string]string{"owner": "invented", "repo": "delivery", "number": "42"})
+	b, _ := githubReadKey("delivery_merge_queue_entry", map[string]string{"owner": "invented", "repo": "delivery", "number": "43"})
+	if a == b {
+		t.Fatalf("pull requests 42 and 43 share the cache key %q", a)
+	}
+}

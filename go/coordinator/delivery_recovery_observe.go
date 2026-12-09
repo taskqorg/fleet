@@ -51,9 +51,60 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	}
 	checked, err := observeGitHubRecoveryChecks(ctx, target, read, o)
 	if err != nil && target.ref.Slug == githubPublicRepo && target.worker.BaseBranch == "main" {
-		return observeFleetWorkflowRecovery(ctx, target, read, o, err)
+		checked, err = observeFleetWorkflowRecovery(ctx, target, read, o, err)
 	}
-	return checked, err
+	if err != nil || checked.check != "" || checked.running {
+		return checked, err
+	}
+	return observeGitHubRecoveryQueue(ctx, target, read, checked)
+}
+
+// A pull request waiting in GitHub's merge queue shows no running check on its head and no REST field: only the
+// GraphQL merge queue entry says a merge is in flight, as GitLab's merge-when-pipeline-succeeds does. An entry GitHub
+// marks UNMERGEABLE, or none (removed after a failed group or a conflict), leaves the observation as it was.
+func observeGitHubRecoveryQueue(ctx context.Context, target deliveryRecoveryTarget, read gitLabDeliveryRead, o deliveryRecoveryObservation) (deliveryRecoveryObservation, error) {
+	var reply struct {
+		Data struct {
+			Repository *struct {
+				PullRequest *struct {
+					Number          int64
+					State           string
+					HeadRefOid      string
+					MergeQueueEntry *struct{ State string }
+				}
+			}
+		}
+		Errors []json.RawMessage
+	}
+	if err := readGitLabDelivery(ctx, read, "delivery_merge_queue_entry", map[string]string{"number": target.worker.Number}, &reply); err != nil {
+		return o, err
+	}
+	if len(reply.Errors) > 0 || reply.Data.Repository == nil || reply.Data.Repository.PullRequest == nil {
+		return o, errors.New("GitHub merge queue entry is unreadable")
+	}
+	pr := reply.Data.Repository.PullRequest
+	if strconv.FormatInt(pr.Number, 10) != target.worker.Number {
+		return o, errors.New("GitHub returned the merge queue entry of a different pull request")
+	}
+	switch pr.State {
+	case "MERGED":
+		// The queue merged it after the REST read.
+		o.closed, o.merged = true, true
+		return o, nil
+	case "CLOSED":
+		o.closed = true
+		return o, nil
+	}
+	if pr.HeadRefOid != o.head {
+		return o, errors.New("GitHub returned the merge queue entry for a different head")
+	}
+	if e := pr.MergeQueueEntry; e != nil {
+		switch e.State {
+		case "QUEUED", "AWAITING_CHECKS", "MERGEABLE", "LOCKED":
+			o.queued = true
+		}
+	}
+	return o, nil
 }
 
 type deliveryRequiredCheck struct {
