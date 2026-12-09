@@ -101,7 +101,7 @@ An **anomaly** is any signal of a fault or a deviation: a telemetry rule finding
 **Routing rule.**
 
 1. Every problem is visible passively: the Home pulse line counts them, System › Problems lists them. No automation hides one.
-2. A matching duty bot owns the Problem. The system duty bot (HAL0) is the fallback. The Problem stays unowned when neither is available.
+2. A matching duty bot owns the Problem. The system duty bot (HAL0) is the fallback. The Problem stays unowned when neither is available. A paused bot holds no duty. Pausing it hands its open Problems to the duty that still covers them, or leaves them unowned for the owner. On resume it takes back the unowned Problems its duty names.
 3. Needs you receives a problem as an addressed escalation. Agents use `problem_escalate` for one of three kinds: `only-you` (a step needs something only a person holds: a key, an account, money, a vendor or legal act), `product` (several acceptable outcomes and no approved requirement picks one), `authority` (the fix is irreversible, deletes data or overrides the owner's own setting).
 4. For escalation outside the watchdog and SLA rules, ask: "Could an agent with every Fleet tool finish this without asking anyone?" Yes: it is only a problem. No: the escalation names what only the person can give and what waits until they do. "Should I look?" never qualifies.
 5. Signal sources record Problems. The watchdog, critical SLA and work-stall escalation rules define when the coordinator creates an addressed question.

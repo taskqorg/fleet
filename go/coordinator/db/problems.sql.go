@@ -1353,6 +1353,16 @@ func (q *Queries) ProblemsOwnedIDs(ctx context.Context, bot string) ([]string, e
 	return items, nil
 }
 
+const problemsReleaseOwner = `-- name: ProblemsReleaseOwner :exec
+UPDATE problem SET owner_bot_id = NULL WHERE state = 'open' AND owner_bot_id = $1::text
+`
+
+// A paused bot's open Problems lose their owner, so the next duty bot or the owner sees them.
+func (q *Queries) ProblemsReleaseOwner(ctx context.Context, bot string) error {
+	_, err := q.db.Exec(ctx, problemsReleaseOwner, bot)
+	return err
+}
+
 const problemsSetOwner = `-- name: ProblemsSetOwner :exec
 UPDATE problem SET owner_bot_id = $1::text WHERE state = 'open' AND owner_bot_id IS NULL
  AND (CASE WHEN $2::bool THEN project_id IS NULL OR NOT (project_id = ANY($3::text[])) ELSE false END
@@ -1516,7 +1526,7 @@ func (q *Queries) PublishingProblemByTechnicalRequest(ctx context.Context, arg P
 const publishingProblemsForTechnicalAsk = `-- name: PublishingProblemsForTechnicalAsk :many
 SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until FROM problem
 WHERE project_id = $1::text AND source = 'publishing-blocker'
- AND state = 'open' AND tombstoned_at IS NULL AND owner_bot_id IS NOT NULL
+ AND state = 'open' AND tombstoned_at IS NULL
  AND data#>>'{delivery,taskId}' = $2::text
  AND data#>>'{delivery,sessionId}' = $3::text
  AND data#>>'{delivery,executionId}' = $4::text

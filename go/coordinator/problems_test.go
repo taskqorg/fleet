@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -567,5 +568,69 @@ func TestTaskCreateDuplicateProblem(t *testing.T) {
 	create("normalize this title")
 	if got := get(doc{"id": p.Id}); got.State != contract.ProblemStateClosed || got.Count != 4 {
 		t.Fatalf("person's closure was ignored: %+v", got)
+	}
+}
+
+// A paused bot cannot act on a Problem. Its open Problems go to the duty that
+// still covers them, or stay unowned for the owner, and a resumed bot takes
+// back the unowned ones its duty names.
+func TestProblemOwnerFollowsBotPause(t *testing.T) {
+	t.Setenv("FLEET_PROJECT_CONFIG_DIRECTORY", filepath.Join("..", "..", "config"))
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	bots := []string{newID(), newID()}
+	slices.Sort(bots) // the first duty by id owns a tie
+	for _, id := range bots {
+		var saved contract.BotSettingsSaveReply
+		e.opInto(t, "bot_settings_save", doc{"botId": id, "projectId": "specq", "baseRevision": 0,
+			"settings": doc{"name": id, "purpose": "Problem duty", "profileId": "pm", "duty": doc{"problems": doc{"system": true}}}}, owner, &saved)
+	}
+	raise := func() string {
+		t.Helper()
+		var id string
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			var err error
+			id, err = problemRaiseID(q, "direct", Problem{Cause: "problem:pause-routing:" + newID(), Text: "Needs an actor"})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	ownerOf := func(id string) string {
+		t.Helper()
+		var bot *string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT owner_bot_id FROM problem WHERE id=$1", id).Scan(&bot); err != nil {
+			t.Fatal(err)
+		}
+		return deref(bot)
+	}
+	pause := func(bot string, paused bool) {
+		t.Helper()
+		var reply contract.BotPauseReply
+		e.opInto(t, "bot_pause", doc{"botId": bot, "paused": paused}, owner, &reply)
+	}
+
+	first := raise()
+	if got := ownerOf(first); got != bots[0] {
+		t.Fatalf("first duty bot does not own the Problem: %q", got)
+	}
+	pause(bots[0], true)
+	second := raise()
+	if ownerOf(first) != bots[1] || ownerOf(second) != bots[1] {
+		t.Fatalf("with %s paused: owners %q and %q, want %s", bots[0], ownerOf(first), ownerOf(second), bots[1])
+	}
+	pause(bots[1], true)
+	third := raise()
+	for _, id := range []string{first, second, third} {
+		if got := ownerOf(id); got != "" {
+			t.Fatalf("with every duty bot paused, Problem %s is owned by %q", id, got)
+		}
+	}
+	pause(bots[0], false)
+	for _, id := range []string{first, second, third} {
+		if got := ownerOf(id); got != bots[0] {
+			t.Fatalf("resumed duty bot did not take back Problem %s: %q", id, got)
+		}
 	}
 }

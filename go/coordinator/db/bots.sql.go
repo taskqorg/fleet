@@ -143,7 +143,7 @@ func (q *Queries) BotCreate(ctx context.Context, arg BotCreateParams) (int64, er
 
 const botDuties = `-- name: BotDuties :many
 SELECT b.id, b.project_id, s.duty FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
-WHERE b.tombstoned_at IS NULL AND s.duty ? 'problems' ORDER BY b.id
+WHERE b.tombstoned_at IS NULL AND NOT b.paused AND s.duty ? 'problems' ORDER BY b.id
 `
 
 type BotDutiesRow struct {
@@ -152,7 +152,8 @@ type BotDutiesRow struct {
 	Duty      []byte
 }
 
-// Live bots with a problem duty (problems.go problemOwner), oldest first so a tie keeps its owner.
+// Live, unpaused bots with a problem duty (problems.go problemOwner), oldest first so a tie keeps its owner.
+// A paused bot cannot act on a Problem, so it holds no duty until it resumes.
 func (q *Queries) BotDuties(ctx context.Context) ([]BotDutiesRow, error) {
 	rows, err := q.db.Query(ctx, botDuties)
 	if err != nil {

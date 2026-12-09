@@ -447,6 +447,31 @@ func problemsAdopt(q *Request, botID string, d *contract.BotDuty) error {
 		Projects: append([]string{}, d.Problems.Projects...)})
 }
 
+// problemsFollowPause keeps every open Problem with an owner that can act. A paused bot's Problems go to the
+// duty that now covers them, or stay unowned for the owner; a resumed bot takes back the unowned ones its duty names.
+func problemsFollowPause(q *Request, botID string, paused bool) error {
+	if !paused {
+		b, err := readBotFull(q, botID)
+		if err != nil {
+			return err
+		}
+		return problemsAdopt(q, botID, b.Settings.Duty)
+	}
+	if err := q.db().ProblemsReleaseOwner(q.ctx(), botID); err != nil {
+		return err
+	}
+	duties, err := problemDuties(q)
+	if err != nil {
+		return err
+	}
+	for _, d := range duties {
+		if err := problemsAdopt(q, d.bot, &contract.BotDuty{Problems: &contract.BotProblemDuty{System: &d.system, Projects: d.projects}}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Operations.
 
 func init() {
@@ -1196,6 +1221,9 @@ func botBreaker(q *Request, now time.Time) error {
 			if err := q.db().BotBreakerPause(q.ctx(), db.BotBreakerPauseParams{ID: b.ID, Paused: false}); err != nil {
 				return err
 			}
+			if err := problemsFollowPause(q, b.ID, false); err != nil {
+				return err
+			}
 			if err := audit(q, "bot:"+b.ID, "paused", true, false, auditExtra{Reason: "burst problem closed"}); err != nil {
 				return err
 			}
@@ -1205,6 +1233,9 @@ func botBreaker(q *Request, now time.Time) error {
 				cool = max(st.CoolMin, breakerCoolMinutes) * 2 // tripped again on probation
 			}
 			if err := q.db().BotBreakerPause(q.ctx(), db.BotBreakerPauseParams{ID: b.ID, Paused: true}); err != nil {
+				return err
+			}
+			if err := problemsFollowPause(q, b.ID, true); err != nil {
 				return err
 			}
 			if err := audit(q, "bot:"+b.ID, "paused", false, true, auditExtra{Reason: "burst"}); err != nil {
@@ -1222,6 +1253,9 @@ func botBreaker(q *Request, now time.Time) error {
 				continue
 			}
 			if err := q.db().BotBreakerPause(q.ctx(), db.BotBreakerPauseParams{ID: b.ID, Paused: false}); err != nil {
+				return err
+			}
+			if err := problemsFollowPause(q, b.ID, false); err != nil {
 				return err
 			}
 			if err := audit(q, "bot:"+b.ID, "paused", true, false, auditExtra{Reason: "burst probation"}); err != nil {

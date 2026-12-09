@@ -145,6 +145,10 @@ UPDATE problem SET owner_bot_id = @bot::text WHERE state = 'open' AND owner_bot_
  AND (CASE WHEN @system::bool THEN project_id IS NULL OR NOT (project_id = ANY(@claimed::text[])) ELSE false END
   OR project_id = ANY(@projects::text[]));
 
+-- name: ProblemsReleaseOwner :exec
+-- A paused bot's open Problems lose their owner, so the next duty bot or the owner sees them.
+UPDATE problem SET owner_bot_id = NULL WHERE state = 'open' AND owner_bot_id = @bot::text;
+
 -- name: ProblemQuietWake :exec
 -- A delivered batch consumes exactly its locked rows. Turning stuck here is part of that wake.
 UPDATE problem SET woken_at = now(), wake_reason = NULL, quiet_wakes = quiet_wakes + 1,
@@ -376,7 +380,7 @@ ORDER BY victims DESC, project COLLATE "C", source COLLATE "C", reason COLLATE "
 -- name: PublishingProblemsForTechnicalAsk :many
 SELECT * FROM problem
 WHERE project_id = sqlc.arg(project_id)::text AND source = 'publishing-blocker'
- AND state = 'open' AND tombstoned_at IS NULL AND owner_bot_id IS NOT NULL
+ AND state = 'open' AND tombstoned_at IS NULL
  AND data#>>'{delivery,taskId}' = sqlc.arg(task_id)::text
  AND data#>>'{delivery,sessionId}' = sqlc.arg(session_id)::text
  AND data#>>'{delivery,executionId}' = sqlc.arg(execution_id)::text
