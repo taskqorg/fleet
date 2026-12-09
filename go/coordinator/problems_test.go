@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -14,6 +15,72 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 )
+
+func TestWorkStallEvidenceAnswerRoute(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project, bot, dutySession, dutyRun = "hello-world", "evidence-duty", "evidence-duty-session", "evidence-duty-run"
+	taskID, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, taskID, sid, run, "running")
+	lifecycleSQL(t, e, `UPDATE task SET project_id=$2 WHERE id=$1`, taskID, project)
+	lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+	lifecycleSQL(t, e, `UPDATE execution SET project_id=$2 WHERE id=$1`, run, project)
+	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ($1,$2,$3,1)`, bot, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO session (id, project_id, bot_id) VALUES ($1,$2,$3)`, dutySession, project, bot)
+	lifecycleSQL(t, e, `INSERT INTO execution (id, project_id, kind, state, session_id, bot_id)
+		VALUES ($1,$2,'agent_run','running',$3,$4)`, dutyRun, project, dutySession, bot)
+	problem := "invented-evidence-stall"
+	lifecycleSQL(t, e, `INSERT INTO problem (id, cause, source, rule, project_id, text, owner_bot_id, stall_stage, stall_since, data)
+		VALUES ($1,$1,'test','test',$2,'Missing journal count',$3,'diagnosis',now(),
+			jsonb_build_object('taskId',$4::text,'executionId',$5::text,'stallKind','idle'))`, problem, project, bot, taskID, run)
+
+	duty := scopedRequest(e.ctx, e.app, &Person{Email: testOwnerEmail, Owner: true})
+	duty.agent = "execution:" + dutyRun
+	oldRequest := "Please post the exact count for one hour in the task conversation."
+	out, err := e.app.runOp(duty, "problem_escalate", jsonBytes(doc{"id": problem, "kind": "only-you", "text": oldRequest}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	qid := out.(contract.ProblemEscalateReply).QuestionId
+	var questionCode, questionText string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code,text FROM question WHERE id=$1`, qid).Scan(&questionCode, &questionText); err != nil {
+		t.Fatal(err)
+	}
+	evidence := "Invented journal evidence for " + questionCode + ": 00:00–01:00 UTC, version 1.0, 30 starts, 0 timeouts."
+	headers := e.ownerHeaders()
+	var sent contract.MessageSendReply
+	e.opInto(t, "message_send", doc{"sessionId": sid, "requestId": "invented-evidence-post", "text": evidence}, headers, &sent)
+
+	answer := jsonBytes(doc{"questionId": qid, "answer": evidence})
+	_, err = e.app.runOp(duty, "questions_answer", answer, nil)
+	if refusal, ok := errors.AsType[*HTTPError](err); !ok || refusal.Code != 403 {
+		t.Fatalf("delegated answer must be refused, got %v", err)
+	}
+	var state, wait, phase string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.state,t.wait_reason,p.phase FROM question q
+		JOIN task t ON t.id=q.task_id JOIN problem p ON p.question_id=q.id WHERE q.id=$1`, qid).Scan(&state, &wait, &phase); err != nil {
+		t.Fatal(err)
+	}
+	if state != "open" || wait != "question" || phase != "escalated" {
+		t.Fatalf("conversation post or refused answer altered the wait: %s / %s / %s", state, wait, phase)
+	}
+	if !strings.Contains(questionText, "Open this question in Questions and use its Answer field") || !strings.Contains(questionText, oldRequest) {
+		t.Errorf("escalation must identify the answer field and retain the evidence request, got %q", questionText)
+	}
+
+	e.opInto(t, "questions_answer", doc{"questionId": qid, "answer": evidence}, headers, &contract.QuestionRow{})
+	var recorded, by string
+	var returnedToDuty, accepted bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.state,q.answer,q.answered_by,coalesce(t.wait_reason,''),
+		p.phase='working' AND p.question_id IS NULL,t.accepted_at IS NOT NULL FROM question q
+		JOIN task t ON t.id=q.task_id JOIN problem p ON p.id=$2 WHERE q.id=$1`, qid, problem).
+		Scan(&state, &recorded, &by, &wait, &returnedToDuty, &accepted); err != nil {
+		t.Fatal(err)
+	}
+	if state != "answered" || recorded != evidence || by != testOwnerEmail || wait == "question" || !returnedToDuty || accepted {
+		t.Fatalf("answer readback: state=%s text=%q actor=%s wait=%q returned to duty=%t accepted=%t",
+			state, recorded, by, wait, returnedToDuty, accepted)
+	}
+}
 
 // docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner
 // Each cause has one open Problem. A repeat counts, a cleared cause closes, and a cause back within a day reopens
