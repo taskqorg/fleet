@@ -704,7 +704,8 @@ func placementDefectCode(code RefusalCode) bool {
 }
 
 // placementDefectWait: every candidate was refused for a defect-class cause, so the run waits for a fix. Any
-// candidate refused for another class, or not refused, can still place it with time: no defect wait.
+// candidate refused for another class, or not refused, can still place it with time: no defect wait. No candidate
+// at all also needs a fix (as settingsRefuse and the no-candidate agent gap treat it).
 func placementDefectWait(cs []*candidate) bool {
 	for _, c := range cs {
 		if c.Skipped == "" {
@@ -714,7 +715,7 @@ func placementDefectWait(cs []*candidate) bool {
 			return false
 		}
 	}
-	return len(cs) > 0
+	return true
 }
 
 // waitKindOf: the wait reason of a dispatch stall cause (dispatch causes, causeOf).
@@ -2181,7 +2182,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		// take the run and while a stopped route is the wait reason. Only that wait keeps it: the wait text is the same
 		// when the probe then fails.
 		probeHold := probeWaits(cs)
-		defect := placementDefectWait(cs)
+		defect := placementDefectWait(stallCandidates(cs, held))
 		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect) {
 			claimed, err := claimRow(q, id)
 			if err != nil {
@@ -2238,10 +2239,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		} else if first != nil && first.Subscription != nil {
 			holder = deref(first.Subscription.Holder)
 		}
-		blocked := cs
-		if held != nil {
-			blocked = []*candidate{held}
-		}
+		blocked := stallCandidates(cs, held)
 		if !eligibility {
 			afterCommit(q, func() { st.addSubscriptions(blocked, cur.CreatedAt) })
 		}
@@ -3054,6 +3052,14 @@ func loadDispatchHomes(q *Request, e *dispatchExecution) error {
 		d.selectHarness(d.Harness)
 	}
 	return nil
+}
+
+// stallCandidates: the routes a waiting run is stalled on. A held continuation home is the only one (dispatchChoice).
+func stallCandidates(cs []*candidate, held *candidate) []*candidate {
+	if held != nil {
+		return []*candidate{held}
+	}
+	return cs
 }
 
 // dispatchChoice returns the first startable route or the reason dispatch would wait.

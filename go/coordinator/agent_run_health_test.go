@@ -490,3 +490,30 @@ func TestPlacementDefectWait(t *testing.T) {
 		t.Fatal("no defect-class refusal codes registered")
 	}
 }
+
+// The defect rule reads the same routes as the stall: no route at all needs a
+// fix, and a held continuation home is the only route that counts. The held
+// case is tested here, not through dispatchRun: the fixture has no executor
+// that keeps a conversation home across turns, so dispatchChoice never holds one.
+func TestPlacementDefectWaitRoutes(t *testing.T) {
+	defect := func(host string) *candidate {
+		return &candidate{Host: host, Cause: "host:" + host + ":start-access", Skipped: host + " lacks start-access-v1"}
+	}
+	offline := &candidate{Host: "other", Cause: "host:other:offline", Skipped: "other is offline"}
+	if !placementDefectWait(nil) {
+		t.Error("no candidate is not a defect wait")
+	}
+	home := defect("home")
+	home.isHome = true
+	cs := []*candidate{offline, home}
+	_, _, held := dispatchChoice(cs)
+	if held != home {
+		t.Fatalf("dispatchChoice held %v, want the home", held)
+	}
+	if !placementDefectWait(stallCandidates(cs, held)) {
+		t.Error("a held home refused for a defect is not a defect wait")
+	}
+	if placementDefectWait(stallCandidates(cs, nil)) {
+		t.Error("an offline route counts as a defect wait")
+	}
+}
