@@ -124,7 +124,8 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 
 // refreshTaskRecoveryProblem changes a duty item only when new evidence or ownership differs.
 func refreshTaskRecoveryProblem(q *Request, open db.Problem, p Problem) error {
-	// An owned Problem follows the current duty; an unowned one gets an owner as a new Problem would.
+	// An owned Problem follows the current duty, but never moves to a paused bot;
+	// an unowned one gets an owner as a new Problem would.
 	choose := problemOwner
 	if open.OwnerBotID == nil {
 		choose = newProblemOwner
@@ -132,6 +133,13 @@ func refreshTaskRecoveryProblem(q *Request, open db.Problem, p Problem) error {
 	owner, err := choose(q, p.ProjectID)
 	if err != nil {
 		return err
+	}
+	if open.OwnerBotID != nil && owner != nil && *owner != *open.OwnerBotID {
+		if ok, err := botUnpaused(q, *owner); err != nil {
+			return err
+		} else if !ok {
+			owner = open.OwnerBotID
+		}
 	}
 	data, err := problemData("task-recovery", p)
 	if err != nil {
@@ -444,6 +452,15 @@ func newProblemOwner(q *Request, projectID string) (*string, error) {
 	return nil, nil
 }
 
+// botUnpaused: the bot exists and is not paused, so it may take a Problem as a new owner.
+func botUnpaused(q *Request, id string) (bool, error) {
+	b, err := q.db().BotGet(q.ctx(), id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && !b.Paused, err
+}
+
 func projectProblemDuty(duties []problemDuty, projectID string) string {
 	if projectID != "" {
 		for _, d := range duties {
@@ -460,6 +477,10 @@ func projectProblemDuty(duties []problemDuty, projectID string) string {
 func problemsAdopt(q *Request, botID string, d *contract.BotDuty) error {
 	if d == nil || d.Problems == nil {
 		return nil
+	}
+	// A paused bot saving its duty takes nothing yet; it adopts on resume.
+	if ok, err := botUnpaused(q, botID); err != nil || !ok {
+		return err
 	}
 	duties, err := problemDuties(q)
 	if err != nil {

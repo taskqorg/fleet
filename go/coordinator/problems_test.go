@@ -644,6 +644,26 @@ func TestProblemOwnerFollowsBotPause(t *testing.T) {
 		t.Fatalf("with %s paused: owners %q and %q, want it to keep the first and %s to get the second",
 			bots[0], ownerOf(first), ownerOf(second), bots[1])
 	}
+	// A refresh of a Problem owned by the other bot does not move it to the paused one.
+	moved := "task-recovery:" + newID() + ":result"
+	write(func(q *Request) error {
+		p := Problem{Cause: moved, Text: "Run failed", Data: map[string]string{"executionId": newID()}}
+		if _, err := problemRaiseID(q, "task-recovery", p); err != nil {
+			return err
+		}
+		open, err := q.db().ProblemOpenGet(q.ctx(), moved)
+		if err != nil {
+			return err
+		}
+		p.Text = "Run failed again"
+		return refreshTaskRecoveryProblem(q, open, p)
+	})
+	var movedOwner *string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT owner_bot_id FROM problem WHERE cause=$1 AND state='open'", moved).Scan(&movedOwner); err != nil {
+		t.Fatal(err)
+	} else if deref(movedOwner) != bots[1] {
+		t.Fatalf("refreshed recovery Problem owned by %q, want it to stay with %s", deref(movedOwner), bots[1])
+	}
 	// Recovery checks, status and diagnostics still see the paused bot's duty.
 	write(func(q *Request) error {
 		duty, err := problemOwner(q, "")
