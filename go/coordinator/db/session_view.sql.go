@@ -112,7 +112,7 @@ func (q *Queries) SessionViewLastMessage(ctx context.Context, sessionID string) 
 const sessionViewOpenQuestions = `-- name: SessionViewOpenQuestions :many
 SELECT x.id, x.code, coalesce(x.session_id, '')::text AS session_id, x.kind::text AS kind, x.text, coalesce(x.options, '[]')::jsonb AS options, x.execution_id, x.task_id,
  (CASE WHEN $1::boolean THEN x.data->'artifactIds' END)::jsonb AS artifact_ids,
- CASE WHEN x.data ? 'productChoice' THEN jsonb_build_object('productChoice', x.data->'productChoice', 'inboxPresentation', x.data->'inboxPresentation', 'inboxRecommendation', x.data->'inboxRecommendation') END::jsonb AS choice_data,
+ CASE WHEN x.data ?| ARRAY['productChoice','designOffer'] THEN jsonb_build_object('productChoice', x.data->'productChoice', 'designOffer', x.data->'designOffer', 'inboxPresentation', x.data->'inboxPresentation', 'inboxRecommendation', x.data->'inboxRecommendation') END::jsonb AS choice_data,
  x.answer, x.answered_at
 FROM question x WHERE x.session_id = ANY ($2::text[]) AND (
  x.state = 'open' OR (x.state = 'answered' AND x.options ? 'machineEnrollment' AND x.id = (

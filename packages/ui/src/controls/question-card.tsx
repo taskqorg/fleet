@@ -24,6 +24,8 @@ export function QuestionCard(p: {
   blockedAnswers?: readonly string[];
   evidenceAfterAnswer?: boolean;
   onAnswer?: (answer: string) => void;
+  answerPrompt?: string;
+  reworkValue?: string;
   onTypedAnswer?: (answer: string) => void;
   /** A key request: the one-line field takes the key (write-only) and Add key sends it here, never to onAnswer. */
   onSecret?: (value: string) => void;
@@ -58,7 +60,7 @@ export function QuestionCard(p: {
       when={p.answered}
       keyed
       fallback={
-        <div class={['qcard', { danger: danger() }]} data-ui="question-card" data-structured-choice={!!p.choiceCard || undefined} role="group" aria-label={decision()} data-question-images={p.showImages || p.choiceCard ? p.questionId ?? '' : undefined} onClick={e => e.stopPropagation()}>
+        <div class={['qcard', { danger: danger() }]} data-ui="question-card" data-structured-choice={!!(p.choiceCard || p.reworkValue) || undefined} role="group" aria-label={decision()} data-question-images={p.showImages || p.choiceCard ? p.questionId ?? '' : undefined} onClick={e => e.stopPropagation()}>
           {ref()}
           {/* Codes, Fleet links and UUIDs in the text are entity references (OR-38, OR-44), never raw ids or URLs. */}
           <p class="qcard-q">{linkCodes(decision(), 0)}</p>
@@ -100,7 +102,11 @@ export function QuestionCard(p: {
                   busy={p.answering === (c().value ?? c().label)}
                   disabledReason={p.blockedAnswers?.includes(c().value ?? c().label) ? 'This choice is unavailable'
                     : p.answering && p.answering !== (c().value ?? c().label) ? 'Sending the answer' : undefined}
-                  onClick={() => send(c().value ?? c().label)}
+                  onClick={() => {
+                    const value = c().value ?? c().label;
+                    if (value === p.reworkValue && answer().trim()) sendTyped();
+                    else send(value);
+                  }}
                 />
               )}
             </For>
@@ -126,8 +132,8 @@ export function QuestionCard(p: {
             <input
               class="qcard-answer"
               value={answer()}
-              placeholder={p.onTypedAnswer ? "Request rework…" : "Answer…"}
-              aria-label={`${p.onTypedAnswer ? "Request rework" : "Answer"}: ${decision()}`}
+              placeholder={p.answerPrompt ?? (p.onTypedAnswer ? "Request rework…" : "Answer…")}
+              aria-label={p.answerPrompt ?? `${p.onTypedAnswer ? "Request rework" : "Answer"}: ${decision()}`}
               disabled={!!p.answering}
               onInput={e => setAnswer(e.currentTarget.value)}
               onKeyDown={e => { if (isSubmitEnter(e)) { e.preventDefault(); sendTyped(); } }}

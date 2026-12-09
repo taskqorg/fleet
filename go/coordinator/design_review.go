@@ -377,7 +377,11 @@ func createDesignOffer(q *Request, r *contract.DesignOfferRequest) (contract.Des
 		return out, err
 	}
 	seal := designSeal{Revision: revision, RequestID: r.RequestId, Request: *r, Digest: digest}
-	text, options, err := designQuestion(q, r)
+	taskSummary := ""
+	if task, err := q.db().TaskGet(q.ctx(), e.TaskID); err == nil {
+		taskSummary = designTaskSummary(task.Title, deref(task.ExpectedOutcome))
+	}
+	text, options, err := designQuestion(q, r, taskSummary)
 	if err != nil {
 		return out, err
 	}
@@ -395,8 +399,19 @@ func createDesignOffer(q *Request, r *contract.DesignOfferRequest) (contract.Des
 	return seal.reply(row), nil
 }
 
+func designTaskSummary(title, outcome string) string {
+	s := strings.TrimSpace(title)
+	if s == "" {
+		s = strings.TrimSpace(outcome)
+	}
+	if i := strings.IndexAny(s, "\r\n"); i >= 0 {
+		s = strings.TrimSpace(s[:i])
+	}
+	return s
+}
+
 // Artifact entity codes are rendered as navigable result cards by every web question surface.
-func designQuestion(q *Request, r *contract.DesignOfferRequest) (string, []string, error) {
+func designQuestion(q *Request, r *contract.DesignOfferRequest, taskSummary string) (string, []string, error) {
 	var b strings.Builder
 	code := func(id string) (string, error) {
 		a, err := q.db().DesignOfferArtifact(q.ctx(), id)
@@ -408,30 +423,41 @@ func designQuestion(q *Request, r *contract.DesignOfferRequest) (string, []strin
 		}
 		return *a.Code, nil
 	}
-	walk, err := code(r.WalkArtifactId)
-	if err != nil {
+	if _, err := code(r.WalkArtifactId); err != nil {
 		return "", nil, err
 	}
-	fmt.Fprintf(&b, "Choose a design for %s. Live walk %s.", r.Repository, walk)
+	if taskSummary != "" {
+		b.WriteString(taskSummary)
+	} else {
+		fmt.Fprintf(&b, "Design for %s.", r.Repository)
+	}
+	if len(r.Options) == 1 {
+		b.WriteString("\n\nOne draft. Accept it or ask for a change.")
+	} else {
+		b.WriteString("\n\nChoose a draft or ask for a change.")
+	}
 	keys := []string{}
 	for _, o := range r.Options {
-		source, err := code(o.SourceArtifactId)
-		if err != nil {
+		if _, err := code(o.SourceArtifactId); err != nil {
 			return "", nil, err
 		}
 		keys = append(keys, o.Key)
-		fmt.Fprintf(&b, "\n\n%s. %s · %s", o.Key, o.Label, source)
+		fmt.Fprintf(&b, "\n\n%s: %s", o.Key, o.Label)
+		var views []string
 		for _, c := range o.Cases {
-			fmt.Fprintf(&b, "\n%s", c.ScopeKey)
 			for _, f := range c.Frames {
 				frame, err := code(f.ArtifactId)
 				if err != nil {
 					return "", nil, err
 				}
-				fmt.Fprintf(&b, "\n%s %s · %s · %s", f.Viewport, f.Theme, frame, f.Critique)
+				views = append(views, fmt.Sprintf("%s %s · %s", f.Viewport, f.Theme, frame))
 			}
 		}
+		if len(views) > 0 {
+			fmt.Fprintf(&b, "\n  %s", strings.Join(views, ", "))
+		}
 	}
+	b.WriteString("\n\nChoose: the build starts from this draft.\nRequest changes: the designer makes another round with your note.")
 	return b.String(), append(keys, designRework), nil
 }
 
