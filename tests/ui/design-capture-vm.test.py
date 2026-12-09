@@ -36,6 +36,11 @@ capture = broker.capture
 HASH = lambda data: hashlib.sha256(data).hexdigest()
 SIGNING_SEED = '9d61b19deffd5a60ba844af492ec2cc4' + '4449c5697b326919703bac031cae7f60'
 PUBLIC_KEY = 'd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a'
+# Capture staging holds the permit ledger, which commits with fsync. On disk that fsync queues behind other writeback:
+# the release selftest runs seconds after extracting the release tarballs onto a runner disk capped at 20 MB/s, and the
+# commit then outlasts the client's 3-second deadline. These tests check the protocol and ledger logic, not disk
+# durability, so their staging lives in memory, where fsync does not wait on a device.
+STAGING_PARENT = '/dev/shm'
 
 
 def frame(data):
@@ -44,7 +49,7 @@ def frame(data):
 
 class CaptureTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=STAGING_PARENT)))
         self.key = self.root / 'invented-key.der'
         self.key.write_bytes(bytes.fromhex('302e020100300506032b657004220420' + SIGNING_SEED))
         self.staging = self.root / 'staging'
@@ -194,7 +199,7 @@ class CaptureTests(unittest.TestCase):
             ('oversized bundle', struct.pack('>I', capture.FILES[1][1] + 1)),
             ('extra input', b''.join(map(frame, self.files)) + b'added bytes'),
         ):
-            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+            with self.subTest(name=name), tempfile.TemporaryDirectory(dir=STAGING_PARENT) as directory:
                 root = Path(directory)
                 self.assertEqual(self.exchange(ticket + payload, staging=root), b'')
                 self.assertEqual(self.exchange(self.wire(), staging=root), b'')
@@ -215,7 +220,7 @@ class CaptureTests(unittest.TestCase):
         for output in (good[:-1], good+b'junk', self.reply(commit='d'*40),
                        self.reply(runtime={**self.config['runtime'], 'node': 'wrong'}),
                        good[:-1]+bytes([good[-1] ^ 1])):
-            with self.subTest(output=len(output)), tempfile.TemporaryDirectory() as directory:
+            with self.subTest(output=len(output)), tempfile.TemporaryDirectory(dir=STAGING_PARENT) as directory:
                 self.assertEqual(self.exchange(self.wire(), staging=Path(directory), runner=lambda *_: (0, output)),
                                  capture.REPLY.pack(b'FDE1', 4, 0))
 
@@ -224,7 +229,7 @@ class CaptureTests(unittest.TestCase):
             raise ValueError('invented guest detail')
 
         for code, runner in ((1, lambda *_: (2, b'')), (2, lambda *_: (3, b'')), (3, invalid_frame)):
-            with self.subTest(code=code), tempfile.TemporaryDirectory() as directory:
+            with self.subTest(code=code), tempfile.TemporaryDirectory(dir=STAGING_PARENT) as directory:
                 root = Path(directory)
                 self.assertEqual(self.exchange(self.wire(), staging=root, runner=runner),
                                  capture.REPLY.pack(b'FDE1', code, 0))
