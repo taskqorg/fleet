@@ -2,9 +2,66 @@ package main
 
 import (
 	"fmt"
+	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
+
+func init() {
+	op("flow_receipt_rates", flowReceiptRates)
+}
+
+func flowReceiptRates(q *Request, r *contract.FlowReceiptRatesRequest) (contract.FlowReceiptRatesReply, error) {
+	var reply contract.FlowReceiptRatesReply
+	if r.ProjectId == nil {
+		if !fullAccess(q.person) {
+			return reply, fail(403, "System receipt rates require full access")
+		}
+	} else if !mayAccessProjectID(q.person, *r.ProjectId) {
+		return reply, fail(404, "Unknown project")
+	}
+	from, fromErr := time.Parse(time.RFC3339, r.From)
+	until, untilErr := time.Parse(time.RFC3339, r.Until)
+	if fromErr != nil || untilErr != nil || !from.Before(until) {
+		return reply, fail(400, "Expected an increasing RFC 3339 from and until window")
+	}
+	rows, err := readFlowReceiptRates(q, from, until, r.ProjectId)
+	if err != nil {
+		return reply, err
+	}
+	reply.Rows = make([]contract.FlowReceiptRate, 0, len(rows))
+	for _, row := range rows {
+		reply.Rows = append(reply.Rows, contract.FlowReceiptRate{
+			Day: row.Day, HostId: row.HostID, Ended: row.Ended, Confirmed: row.Confirmed,
+			Relabelled: row.Relabelled, Rate: float64(row.Confirmed) / float64(row.Ended),
+		})
+	}
+	return reply, nil
+}
+
+func readFlowReceiptRates(q *Request, from, until time.Time, project *string) ([]db.RulesFlowReceiptRatesRow, error) {
+	return q.db().RulesFlowReceiptRates(q.ctx(), db.RulesFlowReceiptRatesParams{
+		WinFrom: tstz(from), WinTo: tstz(until), ProjectID: project,
+	})
+}
+
+func (s operationsSignals) receiptSummary() string {
+	if !s.receiptsKnown {
+		return "receipts unknown"
+	}
+	var ended, confirmed, relabelled int64
+	for _, row := range s.receipts {
+		ended += row.Ended
+		confirmed += row.Confirmed
+		relabelled += row.Relabelled
+	}
+	if ended == 0 {
+		return "no ended runs for receipt rate"
+	}
+	return fmt.Sprintf("receipts %d/%d (%.1f%%), %d relabelled", confirmed, ended,
+		100*float64(confirmed)/float64(ended), relabelled)
+}
 
 // Flow rules (docs/designs/fleet-telemetry.md §6, Flow of work): whether work moves, from PostgreSQL state alone.
 const (

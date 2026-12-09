@@ -236,6 +236,66 @@ func (q *Queries) RulesFlow(ctx context.Context, arg RulesFlowParams) (RulesFlow
 	return i, err
 }
 
+const rulesFlowReceiptRates = `-- name: RulesFlowReceiptRates :many
+SELECT to_char(e.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')::text AS day, e.host_id,
+ count(*) AS ended,
+ count(*) FILTER (WHERE e.observation = 'confirmed' AND EXISTS (
+  SELECT 1 FROM command c
+  WHERE c.execution_id = e.id AND c.host_id = e.host_id AND c.tombstoned_at IS NULL
+  AND ((c.kind = 'start' AND c.status IN ('completed', 'failed'))
+    OR (c.kind IN ('start', 'stop') AND c.status = 'stopped' AND c.handed_out AND c.stop_detail IS NULL))
+ )) AS confirmed,
+ count(*) FILTER (WHERE e.problem = 'unknown:abandoned' AND
+  starts_with(e.data->>'error', 'abandoned: reconciled (process_closed_no_receipt):')) AS relabelled
+FROM execution e
+WHERE e.kind = 'agent_run' AND e.started_at IS NOT NULL AND e.tombstoned_at IS NULL
+ AND e.ended_at >= $1::timestamptz AND e.ended_at < $2::timestamptz
+ AND ($3::text IS NULL OR e.project_id = $3::text)
+GROUP BY 1, 2
+ORDER BY 1, 2
+`
+
+type RulesFlowReceiptRatesParams struct {
+	WinFrom   pgtype.Timestamptz
+	WinTo     pgtype.Timestamptz
+	ProjectID *string
+}
+
+type RulesFlowReceiptRatesRow struct {
+	Day        string
+	HostID     *string
+	Ended      int64
+	Confirmed  int64
+	Relabelled int64
+}
+
+// A late command acknowledgement cannot confirm a run already settled as abandoned.
+func (q *Queries) RulesFlowReceiptRates(ctx context.Context, arg RulesFlowReceiptRatesParams) ([]RulesFlowReceiptRatesRow, error) {
+	rows, err := q.db.Query(ctx, rulesFlowReceiptRates, arg.WinFrom, arg.WinTo, arg.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RulesFlowReceiptRatesRow
+	for rows.Next() {
+		var i RulesFlowReceiptRatesRow
+		if err := rows.Scan(
+			&i.Day,
+			&i.HostID,
+			&i.Ended,
+			&i.Confirmed,
+			&i.Relabelled,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const rulesHostOutboxes = `-- name: RulesHostOutboxes :many
 SELECT o.id, coalesce(o.payload->>'outbox','')::text AS outbox
 FROM host_observation o

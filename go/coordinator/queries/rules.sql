@@ -47,6 +47,25 @@ FROM grouped
 ORDER BY n DESC, kind COLLATE "C", group_key COLLATE "C", title COLLATE "C"
 LIMIT 3;
 
+-- name: RulesFlowReceiptRates :many
+-- A late command acknowledgement cannot confirm a run already settled as abandoned.
+SELECT to_char(e.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')::text AS day, e.host_id,
+ count(*) AS ended,
+ count(*) FILTER (WHERE e.observation = 'confirmed' AND EXISTS (
+  SELECT 1 FROM command c
+  WHERE c.execution_id = e.id AND c.host_id = e.host_id AND c.tombstoned_at IS NULL
+  AND ((c.kind = 'start' AND c.status IN ('completed', 'failed'))
+    OR (c.kind IN ('start', 'stop') AND c.status = 'stopped' AND c.handed_out AND c.stop_detail IS NULL))
+ )) AS confirmed,
+ count(*) FILTER (WHERE e.problem = 'unknown:abandoned' AND
+  starts_with(e.data->>'error', 'abandoned: reconciled (process_closed_no_receipt):')) AS relabelled
+FROM execution e
+WHERE e.kind = 'agent_run' AND e.started_at IS NOT NULL AND e.tombstoned_at IS NULL
+ AND e.ended_at >= sqlc.arg(win_from)::timestamptz AND e.ended_at < sqlc.arg(win_to)::timestamptz
+ AND (sqlc.narg(project_id)::text IS NULL OR e.project_id = sqlc.narg(project_id)::text)
+GROUP BY 1, 2
+ORDER BY 1, 2;
+
 -- name: RulesCompletedTasks :many
 SELECT id FROM task
 WHERE state = 'completed' AND tombstoned_at IS NULL

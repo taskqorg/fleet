@@ -20,6 +20,8 @@ The [Fleet ops-cycle skill](../../config/skills/fleet-ops-cycle/SKILL.md) gives 
 
 The coordinator's watchdog, not HAL0, reports HAL0 itself down ([rule 6](../designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner)).
 
+- **Receipt rate.** Measure started agent runs by assigned host and UTC day of settlement. A confirmed terminal receipt requires both a confirmed execution outcome and retained terminal evidence from its host’s start or stop command. Count runs classified as `process_closed_no_receipt` separately. Expose these observations through the existing [Flow of work](../designs/fleet-telemetry.md#6-rules) reads and digest.
+
 ## Payload retention
 
 - Deduplicate event and command prompts and skills by ID and SHA-256. Archive completed-item payloads over 8 KiB by SHA-256 in private Garage storage. Keep searchable transcripts in PostgreSQL. Roll up quota and usage after 72 hours, preserving quota proof and token accounting.
