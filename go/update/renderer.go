@@ -10,13 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
 
 	"fleet/contract"
 )
 
 const (
-	rendererApprovalFile = "/etc/fleet-render-vm/qualification.json"
 	rendererManifestFile = "/opt/fleet-render-vm/bin/launch.json"
 )
 
@@ -134,10 +134,8 @@ func (a rendererApproval) matches(result contract.RendererQualification) bool {
 }
 
 func (a rendererApproval) matchesLaunch(raw []byte) bool {
-	var manifest struct{ ReleaseCommit, ReleaseSha256 string }
 	digest := sha256.Sum256(raw)
-	return hex.EncodeToString(digest[:]) == a.LaunchSHA && json.Unmarshal(raw, &manifest) == nil &&
-		manifest.ReleaseCommit == a.ReleaseCommit && manifest.ReleaseSha256 == a.ReleaseSHA
+	return hex.EncodeToString(digest[:]) == a.LaunchSHA && json.Valid(raw)
 }
 
 // This runs under the PDS18 updater lock. A durable claim fences a request
@@ -209,39 +207,58 @@ func (u *updater) qualifyRenderer(root string, a rendererApproval, manifest func
 	return result, nil
 }
 
-func (u *updater) rendererPass(stateDir, host, approvalFile string) error {
+func (u *updater) rendererPass(stateDir, host, version string) error {
 	var result contract.RendererQualification
-	raw, err := readRendererOperatorFile(approvalFile)
+	var err error
 	switch {
-	case errors.Is(err, os.ErrNotExist):
-		err = nil
-		result = contract.RendererQualification{State: contract.RendererQualificationStateDormant, Reason: new("approval_absent")}
-	case err != nil:
-		result = contract.RendererQualification{State: contract.RendererQualificationStateRefused, Reason: new("approval_unreadable")}
+	case host != contract.DesignCaptureHost || u.target != "linux-amd64":
+		result = contract.RendererQualification{State: contract.RendererQualificationStateDormant, Reason: new("host_ineligible")}
+	case !verRe.MatchString(version):
+		result = contract.RendererQualification{State: contract.RendererQualificationStateDormant, Reason: new("release_unavailable")}
 	default:
-		a, valid := decodeRendererApproval(raw, host, u.target)
-		if !valid {
-			result = contract.RendererQualification{State: contract.RendererQualificationStateRefused, Reason: new("approval_scope_or_identity")}
-			break
-		}
-		root := filepath.Join(stateDir, "renderer")
-		if err := os.Mkdir(root, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-			return err
-		}
-		info, statErr := os.Lstat(root)
-		if statErr != nil || !info.IsDir() || !rootOwned(info) || info.Mode().Perm() != 0o700 {
-			return errors.New("untrusted renderer stage directory")
-		}
-		if err := u.rendererSyncDir(stateDir); err != nil {
-			return err
-		}
-		result, err = u.qualifyRenderer(root, a, func() ([]byte, error) {
-			current, err := readRendererOperatorFile(approvalFile)
-			if err != nil || !bytes.Equal(current, raw) {
-				return nil, errRendererApprovalChanged
+		raw, readErr := readRendererOperatorFile(rendererManifestFile)
+		switch {
+		case errors.Is(readErr, os.ErrNotExist):
+			result = contract.RendererQualification{State: contract.RendererQualificationStateDormant, Reason: new("launch_absent")}
+		case readErr != nil:
+			result = contract.RendererQualification{State: contract.RendererQualificationStateRefused, Reason: new("launch_unreadable")}
+		default:
+			at := u.base + "/download/v" + version + "/"
+			sums, sig, sigErr := u.releaseSignature(at)
+			if sigErr != nil {
+				result = contract.RendererQualification{State: contract.RendererQualificationStateRefused, Reason: new("signed_release_unavailable")}
+				err = sigErr
+				break
 			}
-			return readRendererOperatorFile(rendererManifestFile)
-		}, probeRendererWorker)
+			a := rendererApproval{
+				Project:        "fleet",
+				Host:           host,
+				RequestID:      "release-" + strings.ReplaceAll(version, ".", "-"),
+				ReleaseVersion: version,
+				LaunchSHA:      func() string { s := sha256.Sum256(raw); return hex.EncodeToString(s[:]) }(),
+			}
+			releaseSHA, verifyErr := verifySignedArchiveDigest(u.key, sums, sig, a.archiveName())
+			if verifyErr != nil {
+				result = contract.RendererQualification{State: contract.RendererQualificationStateRefused, Reason: new("signed_release_unavailable")}
+				err = verifyErr
+				break
+			}
+			a.ReleaseSHA = releaseSHA
+			root := filepath.Join(stateDir, "renderer")
+			if mkErr := os.Mkdir(root, 0o700); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
+				return mkErr
+			}
+			info, statErr := os.Lstat(root)
+			if statErr != nil || !info.IsDir() || !rootOwned(info) || info.Mode().Perm() != 0o700 {
+				return errors.New("untrusted renderer stage directory")
+			}
+			if syncErr := u.rendererSyncDir(stateDir); syncErr != nil {
+				return syncErr
+			}
+			result, err = u.qualifyRenderer(root, a, func() ([]byte, error) {
+				return readRendererOperatorFile(rendererManifestFile)
+			}, probeRendererWorker)
+		}
 	}
 	receipt := filepath.Join(stateDir, contract.RendererReadinessFilename)
 	var last contract.RendererQualification

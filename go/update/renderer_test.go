@@ -66,15 +66,14 @@ func (f *fixture) rendererRelease(version string) (rendererApproval, []byte) {
 
 func TestRendererApprovalAbsentOrForeignScope(t *testing.T) {
 	f := newFixture(t)
-	path := filepath.Join(f.root, "missing-approval.json")
-	if err := f.u.rendererPass(f.root, contract.DesignCaptureHost, path); err != nil {
+	if err := f.u.rendererPass(f.root, contract.DesignCaptureHost, ""); err != nil {
 		t.Fatal(err)
 	}
 	var result contract.RendererQualification
 	receipt := filepath.Join(f.root, contract.RendererReadinessFilename)
 	if !readJSON(receipt, &result) || result.State != contract.RendererQualificationStateDormant ||
 		exists(filepath.Join(f.root, "renderer")) || len(f.served) != 0 {
-		t.Fatalf("absent approval had side effects: %+v", result)
+		t.Fatalf("absent release had side effects: %+v", result)
 	}
 	a, _ := f.rendererRelease("1.261129.1")
 	raw, _ := json.Marshal(a)
