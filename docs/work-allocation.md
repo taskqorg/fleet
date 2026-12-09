@@ -58,7 +58,7 @@ Who may set them follows existing authority: a host's or subscription's holder (
 The balance read combines a real account and its host logins (B11):
 
 * **Account:** one real provider identity (a ChatGPT, Claude or Google login), with its holder, harness, intake, preference, take rule, `switchPct` and readings. Provider limits belong to the account, so readings are kept per account, not per host.
-* **Login:** that account authorized on one host, with a state: `ready`, `not logged in` or `expired` (from the existing binding readiness checks).
+* **Login:** that account authorized on one host, with a state: `ready`, `not logged in` or `expired` (from the existing binding readiness checks), and per `(host, agent kind, account)` combination readiness (`works`: `yes`, `no` with cause, or `unknown`) in `balance_view` (owner decision, 2026-12-09).
 
 Placement picks a routing record and a ready login. Fleet groups records linked by `account_quotas_link` while their native identity proof remains valid. The canonical account supplies combined readings and subscription preference. Setting its intake to out pauses the pool. A linked routing record can also pause its own login independently. The read reports holder and take rules from visible records. [People and access](designs/fleet-people-access.md)
 

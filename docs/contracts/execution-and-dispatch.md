@@ -4,6 +4,12 @@ Executor readiness, worker model preference, native handoff and closure, and ses
 
 ## Readiness and placement
 
+Owner decision (2026-12-09): every run outcome is classified by `(host, agent kind, account, project)` and a registered cause shared with the placement cause registry: `preparation_failed` (naming the check), `worktree_unwritable`, `forge_unreachable`, `login_rejected`, `quota_rejected`, `harness_crashed`, and `unknown`.
+
+Two consecutive deterministic failures with the same cause on one `(host, agent kind, account)` combination, with no success between, open one Problem naming the cause and mark the combination not ready, which placement reads as a registered refusal. A failed preparation check returns the task's run to the queue for another candidate instead of failing the task, bounded so it cannot loop.
+
+A combination clears its not-ready mark on the next successful real run, or on one small canary run started by Fleet after the fix is claimed that performs checkout, write, commit, push and delete on a scratch branch. A canary run is the only proof for a harness that grants write access inside the turn (Antigravity over ACP). Canary runs are counted and shown apart from real work, and run only after a failure or a claimed fix, never on a timer.
+
 For sandboxed Antigravity in accept-edits mode, the executor advertises `antigravity-sandbox-write-v1` after a local ACP turn has written a file, run Git status and committed the file in an isolated linked worktree. Fleet checks the result on disk. The executor uses the normal launch flags, a ready local binding and the CLI's default model. The capability stays absent while evidence is missing or invalidated.
 
 The executor caches the result for the observed CLI version and sandbox flag and refreshes it in the background every 10 minutes. An early tool failure on the provisioned Git link or output directory invalidates the proof and requests a fresh probe. A failed probe opens the [host Problem](../designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner). A passed probe clears it. Both placement and command handout use the same capability.
