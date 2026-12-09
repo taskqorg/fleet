@@ -477,7 +477,7 @@ function RunState(props: { run: BotRun; lastObserved?: boolean }) {
     <Show when={props.run.observation === 'unconfirmed' || !VALID_BOT_RUN_STATES.has(props.run.state)} fallback={
       <><StateBadge family="botRun" state={asBotRunState(props.run.state)} reason={reasonLabel(props.run.reason)} />
         <Show when={props.lastObserved}><span class="muted">Last observed</span></Show>
-        <Show when={props.run.quiet}><span class="muted">Quiet</span></Show></>
+        <Show when={props.run.quiet}><span class="muted">No action</span></Show></>
     }>
       <span class="badge t-attention bot-run-unknown"><Icon name="circle-dashed" /> Unknown outcome</span>
     </Show>
@@ -486,7 +486,7 @@ function RunState(props: { run: BotRun; lastObserved?: boolean }) {
 
 function runEvidence(run: BotRun, fallback: string) {
   return run.observation === 'unconfirmed' ? reasonLabel(run.reason) || 'Wake outcome could not be confirmed'
-    : runCause(run)?.text ?? (reasonLabel(run.reason) || (run.quiet ? 'No change reported' : sourceLabel(run.source) || fallback));
+    : runCause(run)?.text ?? (reasonLabel(run.reason) || (run.quiet ? 'No action' : sourceLabel(run.source) || fallback));
 }
 
 const runFilters = new Set<string>(['active', 'quiet', 'skipped', 'queued', 'failed', 'unconfirmed']);

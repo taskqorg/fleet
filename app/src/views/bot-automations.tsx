@@ -1,6 +1,6 @@
 import { For, Match, Show, Switch, createMemo, createSignal, untrack } from 'solid-js';
 import {
-  Ago, Button, Choice, ConfigurationFacts, ConfigurationSource, DetailSection, Empty, ErrorBanner, KvRow, PolicyObservation, Skeleton, StateBadge, TextField, zonedTime,
+  Ago, Button, Choice, ConfigurationFacts, ConfigurationSource, DetailSection, Empty, ErrorBanner, KvRow, PolicyObservation, Skeleton, StateBadge, TextField, duration, zonedTime,
 } from '../../../packages/ui/src/index.ts';
 import { OpError, useAlive, writeOnce, type Ops } from '../api.ts';
 import { useOp } from '../store.ts';
@@ -16,7 +16,7 @@ type TriggerPatch = NonNullable<Ops['trigger_save']['request']['settings']>;
 type Settings = { name: string; instructions: string; kind: 'manual' | 'schedule' | 'needs_you'; scheduleTime: string; scheduleZone: string; event: 'none' | 'all' | 'question' | 'execution'; enabled: boolean };
 
 function settingsOf(t: Automation): Settings {
-  const s = t.settings, kinds = [...s.ifChanged].sort().join(',');
+  const s = t.settings, kinds = s.ifChanged.toSorted().join(',');
   const kind = s.when === 'daily' ? 'schedule' : s.when === 'manual' ? 'manual' : 'needs_you';
   return {
     name: s.name, instructions: s.text, kind, scheduleTime: s.dailyTime ?? '', scheduleZone: s.dailyZone ?? '', enabled: s.enabled,
@@ -24,9 +24,9 @@ function settingsOf(t: Automation): Settings {
   };
 }
 
-/** A trigger the form can show: daily, manual, or a check each pass (every passMs, the server's pass, or less) on
+/** A trigger whose schedule the simple editor can represent: daily, manual, or a check each pass (every passMs, the server's pass, or less) on
  *  questions or execution problems (others are changed through the API, trigger_save). */
-const shown = (passMs: number) => (t: Automation) => t.settings.when !== 'every' || ((t.settings.everyMs ?? 0) <= passMs &&
+const canEditSchedule = (t: Automation, passMs: number) => t.settings.when !== 'every' || ((t.settings.everyMs ?? 0) <= passMs &&
   t.settings.ifChanged.length > 0 && t.settings.ifChanged.every(k => k === 'question' || k === 'execution'));
 
 /** The trigger settings of the form; Needs you checks every pass (passMs, from trigger_list). */
@@ -84,7 +84,7 @@ export function BotAutomations(props: {
   const [busy, setBusy] = createSignal<string | null>(null);
   const [error, setError] = createSignal('');
   const [note, setNote] = createSignal('');
-  const selected = createMemo(() => read.data?.triggers.filter(shown(read.data.passMs)).find(a => a.id === props.edit));
+  const selected = createMemo(() => read.data?.triggers.find(a => a.id === props.edit));
   const [, go] = useLocation();
   const presets = useOp('session_presets', () => props.source ? { projectId: props.bot.projectId } : null);
   const profile = () => presets.data?.presets.find(preset => preset.profileId === props.bot.settings.profileId)?.name;
@@ -180,9 +180,9 @@ export function BotAutomations(props: {
                 <Button label="New automation" icon="plus" kind="primary" disabledReason={current() ? undefined : 'Automation observation is stale'} returnKey="new-automation" onClick={e => props.onEdit('new', e.currentTarget as HTMLElement)} />
               </div>
             </Show>
-            <Show when={read.data?.triggers.filter(shown(read.data.passMs)).length}
+            <Show when={read.data?.triggers.length}
               fallback={<Empty text={current() ? 'No automations yet.' : 'Current automation list unavailable.'} />}>
-              <For each={read.data?.triggers.filter(shown(read.data.passMs))}>{automation => (<Show when={settingsOf(automation)} keyed>{set => (
+              <For each={read.data?.triggers}>{automation => (<Show when={settingsOf(automation)} keyed>{set => (
                 <DetailSection title={set.name} action={
                   <Show when={read.data?.canManage}>
                     <Button label={'Edit ' + set.name} icon="pencil" iconOnly disabledReason={current() ? undefined : 'Automation observation is stale'} returnKey={'automation-edit-' + automation.id}
@@ -204,8 +204,12 @@ export function BotAutomations(props: {
                     ] : []),
                     { label: 'Scope', value: props.bot.settings.name + ' within ' + props.projectName },
                     { label: current() ? 'Revision' : 'Last observed revision', value: String(automation.revision) },
-                    { label: 'Trigger', value: triggerOptions.find(t => t.id === set.kind)?.label },
-                    ...(set.kind === 'needs_you' ? [{ label: 'Events', value: eventOptions.find(t => t.id === set.event)?.label }] : []),
+                    { label: 'Trigger', value: automation.settings.when === 'every' && automation.settings.everyMs
+                      ? `Every ${duration(automation.settings.everyMs / 1000).text}`
+                      : triggerOptions.find(t => t.id === set.kind)?.label },
+                    ...(automation.settings.ifChanged.length ? [{
+                      label: 'Events', value: automation.settings.ifChanged.join(', '),
+                    }] : []),
                     { label: 'Status', value: !current() ? 'Current status unknown' : !set.enabled ? 'Paused' : props.bot.paused ? 'Bot paused' : 'Enabled' },
                   ]} />
                   <KvRow icon="clock" label="Last outcome" value={
@@ -276,6 +280,7 @@ function AutomationEditor(props: {
   const draft = useConfigurationDraft('automation:' + props.bot.id + ':' + (initial?.id ?? 'new'),
     { settings: initialSettings, id: initial?.id ?? crypto.randomUUID() }, initial?.revision ?? 0);
   const settings = () => draft.draft().value.settings;
+  const editableSchedule = () => !props.item || canEditSchedule(props.item, props.passMs);
   const [conflict, setConflict] = createSignal<Automation>();
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal('');
@@ -342,13 +347,14 @@ function AutomationEditor(props: {
     setNameError(name ? '' : 'Enter an automation name.');
     setTimeError(s.kind === 'schedule' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(scheduleTime) ? 'Enter a time in HH:MM.' : '');
     setZoneError(s.kind === 'schedule' && !scheduleZone ? 'Enter an IANA time zone.' : '');
-    if (nameError() || timeError() || zoneError()) return;
+    if (nameError() || editableSchedule() && (timeError() || zoneError())) return;
 
     setBusy(true);
     try {
       const input = { ...s, name, scheduleTime, scheduleZone };
-      const changes = submitted.revision === 0 ? triggerOf(input, props.passMs)
-        : triggerPatch(input, submitted.base.settings, props.passMs);
+      const changes = !editableSchedule() ? { name: input.name, text: input.instructions }
+        : submitted.revision === 0 ? triggerOf(input, props.passMs)
+          : triggerPatch(input, submitted.base.settings, props.passMs);
       const { trigger } = await writeOnce('trigger_save', {
         id, baseRevision: submitted.revision, botId: props.bot.id,
         settings: changes,
@@ -416,18 +422,20 @@ function AutomationEditor(props: {
       <TextField label="Name" value={settings().name} error={nameError()}
         onChange={name => { patch({ name }); setNameError(''); }} />
       <TextField label="Instructions" multiline value={settings().instructions} onChange={instructions => patch({ instructions })} />
-      <Choice label="Trigger type" value={settings().kind} options={triggerOptions}
-        onChange={kind => changeKind(kind as Settings['kind'])} />
-      <Show when={settings().kind === 'schedule'}>
-        <TextField label="Daily wake time" value={settings().scheduleTime} error={timeError()} help="Local time in HH:MM."
-          onChange={scheduleTime => { patch({ scheduleTime }); setTimeError(''); }} />
-        <TextField label="Time zone" value={settings().scheduleZone} error={zoneError()} help="Use an IANA time zone, such as Europe/Paris."
-          onChange={scheduleZone => { patch({ scheduleZone }); setZoneError(''); }} />
-        <p class="muted">After downtime, Fleet catches up today’s eligible wake. A clock change can skip the chosen time.</p>
-      </Show>
-      <Show when={settings().kind === 'needs_you'}>
-        <Choice label="Event filter" value={settings().event} options={eventOptions}
-          onChange={event => patch({ event: event as Settings['event'] })} />
+      <Show when={editableSchedule()}>
+        <Choice label="Trigger type" value={settings().kind} options={triggerOptions}
+          onChange={kind => changeKind(kind as Settings['kind'])} />
+        <Show when={settings().kind === 'schedule'}>
+          <TextField label="Daily wake time" value={settings().scheduleTime} error={timeError()} help="Local time in HH:MM."
+            onChange={scheduleTime => { patch({ scheduleTime }); setTimeError(''); }} />
+          <TextField label="Time zone" value={settings().scheduleZone} error={zoneError()} help="Use an IANA time zone, such as Europe/Paris."
+            onChange={scheduleZone => { patch({ scheduleZone }); setZoneError(''); }} />
+          <p class="muted">After downtime, Fleet catches up today’s eligible wake. A clock change can skip the chosen time.</p>
+        </Show>
+        <Show when={settings().kind === 'needs_you'}>
+          <Choice label="Event filter" value={settings().event} options={eventOptions}
+            onChange={event => patch({ event: event as Settings['event'] })} />
+        </Show>
       </Show>
       <div class="row" style={{ gap: 'var(--space-2)' }}>
         <Button label={draft.draft().acknowledged !== undefined ? 'Review saved automation' : initial ? 'Save changes' : 'Create automation'}

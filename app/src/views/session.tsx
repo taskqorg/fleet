@@ -297,12 +297,13 @@ function Session(props: SessionProps & { routeItem: string }) {
   const ctx = () => view()?.context;
   const trigDoc = { get data() { return view()?.triggers; }, reload: () => sDoc.reload() };
   const plan = createMemo<PlanStep[]>(() => (ctx()?.plan?.steps ?? []).map(st => ({ text: st.title, done: st.done })));
-  // Timers: the session's timed triggers. One that checks every pass (passMs, the server's FLEET_TRIGGER_TICK_MS, or less) follows changes, not the clock, and
-  // is not shown, as in session_context.
-  const timed = createMemo(() => { const pass = trigDoc.data?.passMs ?? 0; return (trigDoc.data?.triggers ?? []).filter(t => t.settings.when === 'daily' || (t.settings.when === 'every' && (t.settings.everyMs ?? 0) > pass)); });
+  const triggers = () => trigDoc.data?.triggers ?? [];
+  const timed = () => triggers().filter(t => t.settings.when === 'daily' ||
+    (t.settings.when === 'every' && (t.settings.everyMs ?? 0) > (trigDoc.data?.passMs ?? 0)));
   const [editing, setEditing] = createSignal<{ id: string; revision: number } | null>(null);
-  const timers = createMemo<Timer[]>(() => timed().map(t => ({
-    id: t.id, schedule: scheduleOf(t.settings), text: t.settings.text, paused: !t.settings.enabled, readOnly: !trigDoc.data?.canManage,
+  const timers = createMemo<Timer[]>(() => triggers().map(t => ({
+    id: t.id, schedule: t.settings.name,
+    text: [scheduleOf(t.settings), t.settings.ifChanged.join(', '), t.settings.text].filter(Boolean).join(' · '), paused: !t.settings.enabled, readOnly: !trigDoc.data?.canManage,
     nextAt: timeOf(t.nextAt) ?? undefined, selected: editing()?.id === t.id,
     quiet: t.quietChecks > 0 ? `${plural(t.quietChecks, 'quiet check')}${t.quietSince ? ` since ${clock(Date.parse(t.quietSince))}` : ''}` : undefined,
   })));
@@ -342,7 +343,7 @@ function Session(props: SessionProps & { routeItem: string }) {
     setFill(f => ({ text: r.text, seq: (f?.seq ?? 0) + 1 }));
   };
   const onTimer = (id: string, action: 'pause' | 'edit' | 'cancel', closeSheet: () => void) => {
-    const t = timed().find(x => x.id === id);
+    const t = triggers().find(x => x.id === id);
     if (!t) return;
     setFailure(null);
     if (action === 'edit') closeSheet();

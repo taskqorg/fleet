@@ -447,6 +447,11 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 		s.PresetId = &p.Id
 	}
 	applyTriggerInput(&s, in.input)
+	setter := actor(q, "fleet")
+	if exists && strings.HasPrefix(setter, "execution:") && !current.Enabled && current.EnabledBy != "" &&
+		current.EnabledBy != "fleet" && !strings.HasPrefix(current.EnabledBy, "execution:") {
+		s.Enabled = false
+	}
 	if err := normalizeTriggerSettings(&s); err != nil {
 		return none, err
 	}
@@ -497,18 +502,21 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 		}
 	}
 	sessionID, botID := in.target.ref()
+	if exists && current.Enabled == s.Enabled {
+		setter = current.EnabledBy
+	}
 	var changed int64
 	if !exists {
 		changed, err = q.db().TriggerCreate(q.ctx(), db.TriggerCreateParams{ID: in.id, SessionID: sessionID, BotID: botID,
 			ProjectID: in.target.projectID, Name: s.Name, PresetID: deref(s.PresetId), Text: s.Text, WhenKind: string(s.When),
 			EveryMs: s.EveryMs, DailyTime: deref(s.DailyTime), DailyZone: deref(s.DailyZone), IfChanged: s.IfChanged,
 			Enabled: s.Enabled, EffectiveSince: effectiveSince, ChangeCursor: cursor, NextAt: nextAt,
-			DeliveryWatch: jsonBytes(s.DeliveryWatch), Shadow: shadow})
+			DeliveryWatch: jsonBytes(s.DeliveryWatch), Shadow: shadow, EnabledBy: setter})
 	} else {
 		changed, err = q.db().TriggerUpdate(q.ctx(), db.TriggerUpdateParams{ID: in.id, Revision: current.Revision, Name: s.Name,
 			PresetID: deref(s.PresetId), Text: s.Text, WhenKind: string(s.When), EveryMs: s.EveryMs, DailyTime: deref(s.DailyTime),
 			DailyZone: deref(s.DailyZone), IfChanged: s.IfChanged, Enabled: s.Enabled, EffectiveSince: effectiveSince,
-			ChangeCursor: cursor, NextAt: nextAt, DeliveryWatch: jsonBytes(s.DeliveryWatch), Shadow: shadow})
+			ChangeCursor: cursor, NextAt: nextAt, DeliveryWatch: jsonBytes(s.DeliveryWatch), Shadow: shadow, EnabledBy: setter})
 	}
 	if err != nil {
 		return none, err
@@ -728,6 +736,27 @@ func triggerOne(q *Request, id string, now time.Time) error {
 	}
 	_, err = triggerCheck(q, t, target, now, false)
 	return err
+}
+
+// A disabled rule cannot start a queued automatic turn. Run now has
+// its own request key and may still run when the rule is disabled.
+func queuedTriggerDisabled(q *Request, m agentQueued) (bool, error) {
+	if m.Source != "trigger" || m.TriggerID == "" ||
+		strings.HasPrefix(m.RequestID, "trigger:"+m.TriggerID+":run:") ||
+		(m.BotWake != nil && m.BotWake.Cause == "manual") {
+		return false, nil
+	}
+	trigger, err := unscoped(q, func() (db.Trigger, error) {
+		return q.db().TriggerGet(q.ctx(), m.TriggerID)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil // older queued wakes still follow their retained authority checks
+	}
+	if err != nil {
+		return false, err
+	}
+	return !trigger.Enabled || (m.BotWake != nil && m.BotWake.Instance != 0 &&
+		trigger.CreatedAt.UnixMicro() != m.BotWake.Instance), nil
 }
 
 // triggerBusy: the session still has a trigger message queued, or the bot is running a turn: the next pass

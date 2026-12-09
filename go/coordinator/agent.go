@@ -365,6 +365,8 @@ type agentExecution struct {
 	MessageSender        string          `json:"messageSender,omitempty"`
 	MessageSenderProject string          `json:"messageSenderProject,omitempty"`
 	LaunchTriggerID      string          `json:"launchTriggerId,omitempty"`
+	AutomationSource     string          `json:"automationSource,omitempty"`
+	AutomationQuiet      *bool           `json:"automationQuiet,omitempty"`
 	ContinuationKey      string          `json:"continuationKey,omitempty"`
 	NativeSessionID      string          `json:"nativeSessionId,omitempty"`
 	ResumeReplacedBy     string          `json:"resumeReplacedBy,omitempty"`

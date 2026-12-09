@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/session.md",
+  "route": "/conversations",
+  "states": { "default": "/conversations/automation-context" },
+  "landmark": "[aria-label='Session context']"
+}

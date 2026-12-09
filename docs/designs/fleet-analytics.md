@@ -44,6 +44,8 @@ One operation under the [data foundation §6](fleet-data-foundation.md#6-operati
 
 **Lab use.** The Lab comparison reads trials through the same contract with `experiment` and `variant` as dimensions; the statistics on top are Lab's ([statistics](fleet-lab.md#statistics)).
 
+For automation accounting (owner decision, 2026-12-09, T-FLT-772), group or filter `analytics_query` by `trigger` (rule ID or named built-in source) and `quiet` (the retained boolean verdict). Unknown values remain unknown. System › Triggers uses the same leaf execution counts, API duration and USD valuation at subscription basis. See [Automation accounting](fleet-triggers.md#automation-accounting).
+
 ## Spend view
 
 The owner reads the [Spend screen](../design-system/pages/spend.md), and agents call the same spend operation through MCP. It reads stored leaf valuations, reprices stale valuations, and uses retained execution and call durations.

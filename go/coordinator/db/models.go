@@ -2475,6 +2475,7 @@ type Trigger struct {
 	ScheduledFires      []time.Time
 	DeliveryWatch       []byte
 	Shadow              bool
+	EnabledBy           string
 }
 
 type TriggerLog struct {

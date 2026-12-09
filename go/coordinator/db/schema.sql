@@ -1946,7 +1946,8 @@ CREATE TABLE trigger (
   "observed_schedule_day" text,
   "scheduled_fires" timestamp with time zone[] NOT NULL,
   "delivery_watch" jsonb NOT NULL,
-  "shadow" boolean NOT NULL
+  "shadow" boolean NOT NULL,
+  "enabled_by" text NOT NULL
 );
 CREATE TABLE trigger_log (
   "trigger_id" text NOT NULL,

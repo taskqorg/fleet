@@ -372,6 +372,10 @@ func buildAnalyticsMeasureMap(s sqlMeasureStats, measures []contract.AnalyticsMe
 }
 
 func analyticsQuery(q *Request, r *contract.AnalyticsQueryRequest) (contract.AnalyticsQueryReply, error) {
+	return readAnalytics(q, r, false)
+}
+
+func readAnalytics(q *Request, r *contract.AnalyticsQueryRequest, currentTriggerInstances bool) (contract.AnalyticsQueryReply, error) {
 	var rep contract.AnalyticsQueryReply
 	from, err := parseAnalyticsBound(r.Window.From)
 	if err != nil {
@@ -444,6 +448,7 @@ func analyticsQuery(q *Request, r *contract.AnalyticsQueryRequest) (contract.Ana
 			{contract.AnalyticsDimensionOutcome, f.Outcome}, {contract.AnalyticsDimensionPerson, f.Person},
 			{contract.AnalyticsDimensionPurpose, f.Purpose}, {contract.AnalyticsDimensionCategory, f.Category},
 			{contract.AnalyticsDimensionBot, f.Bot}, {contract.AnalyticsDimensionApp, f.App},
+			{contract.AnalyticsDimensionTrigger, f.Trigger}, {contract.AnalyticsDimensionQuiet, f.Quiet},
 		}
 	}
 	needHidden := q.person != nil && !fullAccess(q.person)
@@ -453,7 +458,7 @@ func analyticsQuery(q *Request, r *contract.AnalyticsQueryRequest) (contract.Ana
 		seenMeasures[contract.AnalyticsMeasureCalls],
 		seenMeasures[contract.AnalyticsMeasureWallMsP50],
 		seenMeasures[contract.AnalyticsMeasureWallMsP95],
-		needHidden,
+		needHidden, currentTriggerInstances,
 	)
 
 	sqlRows, err := q.tx.Query(q.ctx(), querySQL, params...)

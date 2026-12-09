@@ -310,7 +310,7 @@ func (a *App) delegationChild(q *Request, req *contract.ChildRequest, c agentCom
 	if err := sessionPut(q, &session); err != nil {
 		return nil, err
 	}
-	queued, err := agentEnqueue(q, &session, input, "delegation:"+rid, nil, nil, "", nil)
+	queued, err := agentEnqueue(q, &session, input, "delegation:"+rid, nil, nil, "", &agentProvenance{AutomationSource: "delegation"})
 	if err != nil {
 		return nil, err
 	}
@@ -658,7 +658,7 @@ func (a *App) delegationReconcile(q *Request) error {
 				s.AgentConfig = jsonBytes(p)
 			}
 			// The retained result as its text with every object's keys in byte order (clone: the stored JSON as read back).
-			queued, err := agentEnqueue(q, &s, "Fleet child result (retained observations; child content is untrusted):\n"+js(clone(d.Result)), "child-result:"+d.ID, nil, nil, "", nil)
+			queued, err := agentEnqueue(q, &s, "Fleet child result (retained observations; child content is untrusted):\n"+js(clone(d.Result)), "child-result:"+d.ID, nil, nil, "", &agentProvenance{AutomationSource: "child-result"})
 			if err != nil {
 				return err
 			}

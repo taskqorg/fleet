@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -126,13 +127,17 @@ func observedTrigger(q *Request, row db.TriggerOverviewRow, now time.Time, cover
 	return "scheduled", "The scheduler is reporting.", nil
 }
 
-func triggerOverview(q *Request, _ *contract.TriggerOverviewRequest) (contract.TriggerOverviewReply, error) {
+func triggerOverview(q *Request, request *contract.TriggerOverviewRequest) (contract.TriggerOverviewReply, error) {
 	out := contract.TriggerOverviewReply{Rows: []contract.TriggerOverviewRow{}}
 	rows, err := q.db().TriggerOverview(q.ctx())
 	if err != nil {
 		return out, err
 	}
 	now := time.Now()
+	usage, err := triggerUsage(q, deref(request.Period), now, rows)
+	if err != nil {
+		return out, err
+	}
 	coverage := q.app.observedTriggers(now)
 	for _, r := range rows {
 		t := r.Trigger
@@ -143,7 +148,22 @@ func triggerOverview(q *Request, _ *contract.TriggerOverviewRequest) (contract.T
 		row := contract.TriggerOverviewRow{
 			Id: t.ID, Name: t.Name, Target: r.TargetName, When: contract.TriggerWhen(t.WhenKind),
 			State: state, Evidence: evidence, EveryMs: t.EveryMs, DailyTime: optStr(t.DailyTime), DailyZone: optStr(t.DailyZone),
-			LastFireAt: formatTimeOpt(t.LastFireAt),
+			LastFireAt: formatTimeOpt(t.LastFireAt), Revision: int64(t.Revision), Enabled: t.Enabled,
+			SetBy: triggerEnableSetter(q, t.EnabledBy, r.TargetName), Usage: usage[t.ID],
+		}
+		if mayWriteProject(q.person) {
+			target, err := triggerTargetOfRow(q, t)
+			if err == nil {
+				err = target.manages(q)
+			}
+			if err == nil {
+				err = target.writable(q)
+			}
+			var denied *HTTPError
+			if err != nil && !errors.Is(err, errNotFound) && (!errors.As(err, &denied) || denied.Code >= 500) {
+				return out, err
+			}
+			row.CanEnable = err == nil
 		}
 		switch state {
 		case "overdue":
@@ -163,6 +183,84 @@ func triggerOverview(q *Request, _ *contract.TriggerOverviewRequest) (contract.T
 		out.Rows = append(out.Rows, row)
 	}
 	return out, nil
+}
+
+func triggerEnableSetter(q *Request, setter, target string) *string {
+	switch {
+	case setter == "":
+		return nil
+	case setter == "fleet":
+		return ptr("Fleet")
+	case strings.HasPrefix(setter, "execution:"):
+		return &target
+	}
+	if person := q.peopleSnapshot().person(setter); person != nil {
+		return ptr(personName(person))
+	}
+	return nil
+}
+
+func triggerUsage(q *Request, period string, now time.Time, triggers []db.TriggerOverviewRow) (map[string]*contract.TriggerUsage, error) {
+	day := now.UTC().Truncate(24 * time.Hour)
+	from, to := day, day.AddDate(0, 0, 1)
+	switch period {
+	case "":
+	case "7d":
+		from = day.AddDate(0, 0, -6)
+	default:
+		var err error
+		from, err = time.Parse(time.DateOnly, period)
+		if err != nil {
+			return nil, fail(400, "Expected a UTC date or 7d")
+		}
+		to = from.AddDate(0, 0, 1)
+	}
+	usage := make(map[string]*contract.TriggerUsage, len(triggers))
+	ids := make([]string, 0, len(triggers))
+	for _, row := range triggers {
+		id := row.Trigger.ID
+		ids = append(ids, id)
+		usage[id] = &contract.TriggerUsage{ModelMs: ptr(0.0), SubscriptionUsd: ptr(0.0)}
+	}
+	if len(ids) == 0 {
+		return usage, nil
+	}
+	result, err := readAnalytics(q, &contract.AnalyticsQueryRequest{
+		Window:     contract.AnalyticsWindow{From: jsonBytes(from), To: jsonBytes(to)},
+		Dimensions: []contract.AnalyticsDimension{contract.AnalyticsDimensionTrigger, contract.AnalyticsDimensionQuiet},
+		Filters:    &contract.AnalyticsFilter{Trigger: ids, Kind: []string{"agent_run"}},
+		Measures:   []contract.AnalyticsMeasure{contract.AnalyticsMeasureExecutions, contract.AnalyticsMeasureApiMs, contract.AnalyticsMeasureCost},
+	}, true)
+	if err != nil {
+		return nil, err
+	}
+	for _, bucket := range result.Rows {
+		u := usage[bucket.Dimensions["trigger"]]
+		if u == nil {
+			continue
+		}
+		runs := int64(*bucket.Measures["executions"].Value)
+		u.Runs += runs
+		switch bucket.Dimensions["quiet"] {
+		case "true":
+			u.NoAction += runs
+		case "unknown":
+			u.UnknownVerdicts += runs
+		}
+		model := bucket.Measures["api_ms"]
+		if model.Basis == contract.ResourceBasisUnavailable || model.Value == nil {
+			u.ModelMs = nil
+		} else if u.ModelMs != nil {
+			*u.ModelMs += *model.Value
+		}
+		if len(bucket.Cost) != 1 || bucket.Cost[0].Basis != contract.ResourceBasisSubscription ||
+			deref(bucket.Cost[0].Currency) != "USD" || bucket.Cost[0].Value == nil {
+			u.SubscriptionUsd = nil
+		} else if u.SubscriptionUsd != nil {
+			*u.SubscriptionUsd += *bucket.Cost[0].Value
+		}
+	}
+	return usage, nil
 }
 
 func triggerMonitorProblems(ctx context.Context, a *App, published *time.Time) error {

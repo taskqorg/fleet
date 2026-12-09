@@ -177,7 +177,9 @@ const botExecutionMutated = `-- name: BotExecutionMutated :one
 SELECT (
   EXISTS (SELECT 1 FROM session s WHERE s.created_by_execution_id = $1::text AND s.tombstoned_at IS NULL)
   OR EXISTS (SELECT 1 FROM question qu WHERE qu.execution_id = $1::text AND qu.tombstoned_at IS NULL)
-  OR EXISTS (SELECT 1 FROM audit_log al WHERE al.actor = 'execution:' || $1::text)
+  OR EXISTS (SELECT 1 FROM audit_log al WHERE al.actor = 'execution:' || $1::text
+      AND (al.target IS DISTINCT FROM 'trigger:' || (SELECT data->>'launchTriggerId' FROM execution WHERE id = $1::text)
+           OR al.field <> 'revision' OR al.previous IS NOT DISTINCT FROM '0'::jsonb))
   OR EXISTS (SELECT 1 FROM change ch WHERE ch.actor = 'execution:' || $1::text AND ch.kind IN ('task', 'question', 'session', 'bot', 'board', 'delivery'))
 )::boolean AS mutated
 `
@@ -585,8 +587,8 @@ func (q *Queries) BotRunByRequest(ctx context.Context, arg BotRunByRequestParams
 }
 
 const botRunSetQuiet = `-- name: BotRunSetQuiet :exec
-UPDATE execution SET data = jsonb_set(data, '{botContext,quiet}', to_jsonb($1::boolean))
-WHERE id = $2 AND data ? 'botContext'
+UPDATE execution SET data = jsonb_set(data, '{automationQuiet}', to_jsonb($1::boolean))
+WHERE id = $2
 `
 
 type BotRunSetQuietParams struct {
@@ -608,7 +610,7 @@ SELECT e.id, e.id AS execution_id, e.bot_id::text AS bot_id, coalesce(e.project_
        coalesce(e.data->'botContext'->>'cause', 'message')::text AS cause,
        (CASE WHEN e.state = 'preparing' THEN 'queued' ELSE e.state::text END)::text AS state,
        e.observation::text AS observation,
-       coalesce((e.data->'botContext'->>'quiet')::boolean, false)::boolean AS quiet,
+       coalesce((e.data->>'automationQuiet')::boolean, (e.data->'botContext'->>'quiet')::boolean) AS verdict,
        coalesce(nullif(e.data->>'error', ''), nullif(e.problem, ''), e.data->>'stopDetail', '')::text AS reason,
        coalesce(m.sent_by, '')::text AS sent_by, coalesce(m.source, '')::text AS source, e.host_id, e.problem,
        coalesce(m.payload->>'triggerId', '')::text AS trigger_id,
@@ -626,16 +628,19 @@ SELECT 'skip:' || length(l.trigger_id)::text || ':' || l.trigger_id || l.request
        coalesce(l.state, CASE l.reason WHEN 'failed' THEN 'failed' WHEN 'skipped' THEN 'skipped'
          WHEN 'paused' THEN 'skipped' ELSE 'unknown' END),
        CASE WHEN l.state IS NOT NULL OR l.reason IN ('failed', 'skipped', 'paused')
-         THEN 'confirmed' ELSE 'unconfirmed' END, false, l.reason, '', 'trigger', NULL::text, NULL::text,
+         THEN 'confirmed' ELSE 'unconfirmed' END, NULL::boolean, l.reason, '', 'trigger', NULL::text, NULL::text,
        l.trigger_id, coalesce(l.trigger_name, ''), coalesce(l.trigger_revision, 0), l.at, NULL::timestamptz, NULL::timestamptz
 FROM trigger_log l
 LEFT JOIN trigger t ON t.id = l.trigger_id AND l.at >= t.created_at
 JOIN bot b ON b.id = coalesce(l.bot_id, t.bot_id) AND b.tombstoned_at IS NULL
 WHERE l.project_id IS NOT NULL
 ), ordered AS (
-  SELECT wakes.id, wakes.execution_id, wakes.bot_id, wakes.project_id, wakes.session_id, wakes.bot_revision, wakes.memory_revision, wakes.cause, wakes.state, wakes.observation, wakes.quiet, wakes.reason, wakes.sent_by, wakes.source, wakes.host_id, wakes.problem, wakes.trigger_id, wakes.trigger_name, wakes.trigger_revision, wakes.created_at, wakes.started_at, wakes.ended_at, (extract(epoch FROM created_at) * 1000000)::bigint AS seq FROM wakes
+  SELECT wakes.id, wakes.execution_id, wakes.bot_id, wakes.project_id, wakes.session_id, wakes.bot_revision, wakes.memory_revision, wakes.cause, wakes.state, wakes.observation, wakes.verdict, wakes.reason, wakes.sent_by, wakes.source, wakes.host_id, wakes.problem, wakes.trigger_id, wakes.trigger_name, wakes.trigger_revision, wakes.created_at, wakes.started_at, wakes.ended_at, (extract(epoch FROM created_at) * 1000000)::bigint AS seq FROM wakes
 )
-SELECT id, execution_id, bot_id, project_id, session_id, bot_revision, memory_revision, cause, state, observation, quiet, reason, sent_by, source, host_id, problem, trigger_id, trigger_name, trigger_revision, created_at, started_at, ended_at, seq FROM ordered
+SELECT id, execution_id, bot_id, project_id, session_id, bot_revision, memory_revision, cause, state, observation,
+       coalesce(verdict, false)::boolean AS quiet, reason, sent_by, source, host_id, problem,
+       trigger_id, trigger_name, trigger_revision, created_at, started_at, ended_at, seq
+FROM ordered
 WHERE ($1::text IS NULL OR id = $1)
   AND ($2::text IS NULL OR bot_id = $2)
   AND ($3::text IS NULL OR nullif(trigger_id, '') = $3)
@@ -645,7 +650,7 @@ WHERE ($1::text IS NULL OR id = $1)
   AND ($7::text IS NULL OR state = $7)
   AND ($8::text IS NULL OR cause = $8)
   AND ($9::text IS NULL OR observation = $9)
-  AND ($10::boolean IS NULL OR quiet = $10)
+  AND ($10::boolean IS NULL OR verdict = $10)
   AND ($11::bigint IS NULL OR (seq, id) < ($11::bigint, $12::text))
 ORDER BY seq DESC, id DESC
 LIMIT $13::int

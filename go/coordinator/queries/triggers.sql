@@ -50,17 +50,17 @@ ORDER BY t.id;
 
 -- name: TriggerCreate :execrows
 INSERT INTO trigger(id, session_id, bot_id, project_id, revision, name, preset_id, text, when_kind, every_ms, daily_time,
-                    daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, delivery_watch, shadow)
+                    daily_zone, if_changed, enabled, effective_since, change_cursor, next_at, delivery_watch, shadow, enabled_by)
 VALUES (@id, sqlc.narg(session_id), sqlc.narg(bot_id), sqlc.narg(project_id), 1, @name, @preset_id, @text, @when_kind,
         sqlc.narg(every_ms), @daily_time, @daily_zone, @if_changed::text[], @enabled, @effective_since, @change_cursor,
-        sqlc.narg(next_at), @delivery_watch, @shadow)
+        sqlc.narg(next_at), @delivery_watch, @shadow, @enabled_by)
 ON CONFLICT (id) DO NOTHING;
 
 -- name: TriggerUpdate :execrows
 UPDATE trigger
 SET revision = revision + 1, name = @name, preset_id = @preset_id, text = @text, when_kind = @when_kind,
     every_ms = sqlc.narg(every_ms), daily_time = @daily_time, daily_zone = @daily_zone, if_changed = @if_changed::text[],
-    enabled = @enabled, scheduled_fires = CASE WHEN effective_since = @effective_since THEN scheduled_fires ELSE '{}' END,
+    enabled = @enabled, enabled_by = @enabled_by, scheduled_fires = CASE WHEN effective_since = @effective_since THEN scheduled_fires ELSE '{}' END,
     effective_since = @effective_since, change_cursor = @change_cursor, next_at = sqlc.narg(next_at),
     delivery_watch = @delivery_watch, shadow = @shadow,
     observed_schedule_day = CASE WHEN effective_since = @effective_since THEN observed_schedule_day END

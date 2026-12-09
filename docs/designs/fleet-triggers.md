@@ -89,6 +89,14 @@ trigger or bot reads Paused. Manual triggers read Manual. Missing or stale sched
   them after the standard consecutive clean observations. The monitor does not change a trigger's settings,
   schedule, or ability to fire.
 
+## Automation accounting
+
+Owner decision, 2026-12-09 (T-FLT-772). Keep every automation visible on the existing trigger surfaces. System › Triggers pairs each rule's reporting-period run count, no-action count and share, model API time and subscription-equivalent USD with its Enable switch and the last setter. The switch uses the existing target authority and revision check. A person who turns a rule off keeps it off across agent saves. Disabling ends automatic admission by the next scheduler pass and leaves already started turns intact. Run now remains explicit.
+
+A completed automation run has no action when it succeeded without a recorded state change or a message to a person. An agent re-saving the rule that woke it does not count. Scheduler checks without a run are separate. Historical runs without a retained verdict, API duration or complete subscription valuation show the affected figure as unknown.
+
+The execution stores the trigger ID or the named built-in wake source in JSON. The existing analytics SQL can group those fields and the nullable quiet verdict, so no duplicate attribution columns are needed. See [Analytics](fleet-analytics.md#analytics_query).
+
 ## Presets
 
 A preset is a JSON file `config/triggers/<id>.json` with the trigger fields except target, state and revision: `{id, name, description, text, when, ifChanged, target: session|bot}`. `trigger_save` copies the preset's values into the trigger when the request names `presetId` and omits a field. Changing a preset does not change triggers made from it.

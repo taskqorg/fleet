@@ -40,6 +40,7 @@ From top to bottom, then the context panel on the right:
 
 **Context panel** ([context panel](../controls/context-panel.md), [FLT-30](https://youtrack.ufobe.com/issue/FLT-30)), a [side panel](../controls/side-panel.md) right of the transcript, its own scroller ([OR-25](../owner-rules.md)):
 * Plan with done items checked, Timers (pause or resume, edit, cancel), Automations, Swarm members with their steps done, related Tasks; each section hidden when empty ([OR-29](../owner-rules.md)).
+  The owner’s 2026-12-09 decision (T-FLT-772) shows every saved rule in scope, including per-pass rules. The next-timer chip follows timed wakes. See the [automation context scene](../../../packages/ui/book/scenes/pages/conversations/automation-context).
 * A quiet last line: "Model, tokens, cost and ids: Details".
 * Open or closed and its width are stored per person (`panels.session-context`, `widths.session-context`), the same for every session ([OR-41](../owner-rules.md)). An open panel with every section empty shows only the Details line, so it never comes and goes with the data.
 
@@ -82,7 +83,7 @@ The Library frame applies to the conversation opened from **Talk to it**. Openin
 | Question card | `questions_list` for the session; answered with `questions_answer` |
 | Composer | `thread_composer`, `message_send`; Stop is `execution_stop` |
 | Fork | `session_fork` |
-| Context panel | `session_context {sessionId}`: `plan` (steps with `done`, from the session's work plan, else its task's), `botId` (the bot whose home session it is), `swarm` (the other members of that board with their state), `tasks` (its own task, the plan's, the spawned ones and its bot's). Timers: `trigger_list {sessionId}` (repeating, slower than the pass); automations: `trigger_list {botId}` |
+| Context panel | `session_context {sessionId}`: `plan` (steps with `done`, from the session's work plan, else its task's), `botId` (the bot whose home session it is), `swarm` (the other members of that board with their state), `tasks` (its own task, the plan's, the spawned ones and its bot's). Timers: `trigger_list {sessionId}` (session rules); automations: `trigger_list {botId}` |
 | Timer actions | Pause, Resume and Cancel: `trigger_save` (`enabled`) and `trigger_delete` with the revision shown; Edit fills the composer with the trigger's command, which `session_command_preview` previews and `session_command` applies ([composer commands](../controls/composer.md#commands)); 409 when the trigger changed meanwhile |
 | Automation actions | `trigger_save` (enable, pause, edit) |
 | Details | `execution_totals`, scoped resource rollup |
