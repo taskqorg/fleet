@@ -926,7 +926,28 @@ func taskAutomaticStartPreview(q *Request, executionID string) (bool, time.Time,
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, time.Time{}, nil
 	}
-	return check.Allowed, check.Deadline, err
+	if err != nil || !check.Allowed || check.RegisteredTaskID == "" {
+		return check.Allowed, check.Deadline, err
+	}
+	t, err := taskLoad(q, check.RegisteredTaskID)
+	if err != nil {
+		return false, check.Deadline, err
+	}
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if err != nil {
+		return false, check.Deadline, err
+	}
+	pr, err := scopedRetainedDelivery(q, proof)
+	if err != nil {
+		return false, check.Deadline, err
+	}
+	registration := registeredLiveCheck(t)
+	requirement, policyErr := taskLiveCheck(t)
+	if registration == nil || policyErr != nil || t.HeldBy != nil {
+		return false, check.Deadline, nil
+	}
+	current, err := registeredLiveCheckCurrent(q, t, *registration, proof, pr, requirement)
+	return current, check.Deadline, err
 }
 
 func reconcileAutomaticTurns(q *Request, now time.Time, t db.Task, r db.TaskRecovery, proof db.TaskDeliveryResult) (time.Time, error) {
@@ -1369,7 +1390,7 @@ func withdrawResolvedTaskRecovery(q *Request, t db.Task, proof db.TaskDeliveryRe
 				if err != nil {
 					return err
 				}
-				if len(attempts) == 0 && proof.VerificationKey == deliveryCheckKey(t.ID, requirement, pr) {
+				if len(attempts) == 0 && proof.VerificationKey == taskDeliveryCheckKey(t, requirement, pr) {
 					resolved = append(resolved, decision.ID)
 				}
 				continue

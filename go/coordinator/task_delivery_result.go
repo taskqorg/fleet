@@ -97,43 +97,60 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 	if err := q.db().TaskLifecycleLock(q.ctx(), t.ID); err != nil {
 		return err
 	}
+	var err error
+	t, err = taskLoad(q, t.ID)
+	if err != nil {
+		return err
+	}
+	previous, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	var old deliveryMergedPR
+	if previous.TaskID != "" {
+		old, err = scopedRetainedDelivery(q, previous)
+		if err != nil {
+			return err
+		}
+	}
 	if strings.EqualFold(pr.Repo, githubPublicRepo) && (!pr.ReleaseCovered ||
 		!validCommitSHA(pr.ReleaseTarget) || len(pr.InstalledOn) == 0) {
 		pr.Delivered = false
 	}
 	pr.OpenedAt, pr.MergedAt = deliveryTimestamp(pr.OpenedAt), deliveryTimestamp(pr.MergedAt)
 	landing := pr
-	if pr.Stage != "ambiguous" && (!pr.Delivered || pr.GitLab != nil || strings.EqualFold(pr.Repo, githubPublicRepo)) {
-		previous, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
-		if err == nil {
-			old, err := scopedRetainedDelivery(q, previous)
-			if err != nil {
-				return err
-			}
-			if old.Delivered && !pr.Delivered && pr.Stage == "closed" && old.URL != pr.URL {
-				return nil // A discarded branch cannot supersede confirmed delivery.
-			}
-			if old.RollbackConfirmed && !pr.Delivered && old.URL == pr.URL && old.HeadSHA == pr.HeadSHA &&
-				old.MergeSHA == pr.MergeSHA && old.Release == pr.Release {
-				pr.RollbackConfirmed = true
-			}
-			if old.Delivered && old.URL == pr.URL && old.HeadSHA == pr.HeadSHA && old.MergeSHA == pr.MergeSHA {
-				if confirmedRolloutRollback(old, pr.ObservedOn) {
-					// A qualified replacement is itself new rollout evidence.
-					if !pr.Delivered {
-						pr.RollbackConfirmed = true
-					}
-				} else if !pr.Delivered || old.GitLab != nil || laterNativeDeliveryRelease(old, pr) {
-					old.OpenedAt = firstString(old.OpenedAt, pr.OpenedAt)
-					pr = old
+	if previous.TaskID != "" && pr.Stage != "ambiguous" &&
+		(!pr.Delivered || pr.GitLab != nil || strings.EqualFold(pr.Repo, githubPublicRepo)) {
+		if old.Delivered && !pr.Delivered && pr.Stage == "closed" && old.URL != pr.URL {
+			return nil // A discarded branch cannot supersede confirmed delivery.
+		}
+		if old.RollbackConfirmed && !pr.Delivered && old.URL == pr.URL && old.HeadSHA == pr.HeadSHA &&
+			old.MergeSHA == pr.MergeSHA && old.Release == pr.Release {
+			pr.RollbackConfirmed = true
+		}
+		if old.Delivered && old.URL == pr.URL && old.HeadSHA == pr.HeadSHA && old.MergeSHA == pr.MergeSHA {
+			if confirmedRolloutRollback(old, pr.ObservedOn) {
+				// A qualified replacement is itself new rollout evidence.
+				if !pr.Delivered {
+					pr.RollbackConfirmed = true
 				}
+			} else if !pr.Delivered || old.GitLab != nil || laterNativeDeliveryRelease(old, pr) {
+				old.OpenedAt = firstString(old.OpenedAt, pr.OpenedAt)
+				pr = old
 			}
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return err
 		}
 	}
 	requirement, _ := taskLiveCheck(t)
 	key := deliveryCheckKey(t.ID, requirement, pr)
+	if needsDesignSelection(t) && deref(previous.ProjectID) == deref(t.ProjectID) &&
+		old.Delivered && pr.Delivered && installedCheckTarget(old) == installedCheckTarget(pr) &&
+		deliveryCheckKey(t.ID, "", old) == deliveryCheckKey(t.ID, "", pr) {
+		// A later look at the same installation cannot change its registered policy.
+		key = previous.VerificationKey
+	} else if registeredLiveCheck(t) != nil {
+		// Only explicit registration can bind this criterion to an installation.
+		key = deliveryCheckKey(t.ID, "", pr)
+	}
 	n, err := q.db().TaskDeliveryProofPut(q.ctx(), db.TaskDeliveryProofPutParams{
 		TaskID: t.ID, ProjectID: t.ProjectID, Proof: jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: pr.Delivered}),
 		VerificationKey: key,
@@ -320,7 +337,7 @@ func requestedAcceptanceDelivery(q *Request, t db.Task, req taskCompletionReq, p
 		return nil, err
 	}
 	if deref(proof.ProjectID) != deref(t.ProjectID) || !deliveryRepositoryAllowed(policy, pr) ||
-		!taskSelectsRetainedDelivery(t, req, pr, policy) || proof.VerificationKey != deliveryCheckKey(t.ID, liveCheck, pr) {
+		!taskSelectsRetainedDelivery(t, req, pr, policy) || proof.VerificationKey != taskDeliveryCheckKey(t, liveCheck, pr) {
 		return nil, fail(409, "The selected delivery no longer matches the task requirements")
 	}
 	verified, err := taskDeliveryVerified(q, t, liveCheck, pr)
@@ -460,6 +477,18 @@ func taskDeliveryVerified(q *Request, t db.Task, requirement string, pr delivery
 	if !pr.Delivered {
 		return false, nil
 	}
+	var admittedExecution *string
+	if registration := registeredLiveCheck(t); registration != nil {
+		proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+		if err != nil {
+			return false, err
+		}
+		current, err := registeredLiveCheckCurrent(q, t, *registration, proof, pr, requirement)
+		if err != nil || !current {
+			return false, err
+		}
+		admittedExecution = &registration.Receipt.ExecutionId
+	}
 	if requirement == "" {
 		return true, nil
 	}
@@ -468,7 +497,8 @@ func taskDeliveryVerified(q *Request, t db.Task, requirement string, pr delivery
 		return false, nil
 	}
 	return q.db().TaskDeliveryVerified(q.ctx(), db.TaskDeliveryVerifiedParams{
-		TaskID: &t.ID, VerificationKey: deliveryCheckKey(t.ID, requirement, pr), DeliveredAt: pgtype.Timestamptz{Time: at, Valid: true},
+		TaskID: &t.ID, VerificationKey: taskDeliveryCheckKey(t, requirement, pr), DeliveredAt: pgtype.Timestamptz{Time: at, Valid: true},
+		AdmittedExecution: admittedExecution,
 	})
 }
 
@@ -521,7 +551,7 @@ func verifiedSupersedingDelivery(q *Request, duplicate, source db.Task, prURL st
 	if err != nil {
 		return deliveryMergedPR{}, err
 	}
-	if !verified || proof.VerificationKey != deliveryCheckKey(source.ID, check, pr) {
+	if !verified || proof.VerificationKey != taskDeliveryCheckKey(source, check, pr) {
 		return deliveryMergedPR{}, errRequiredRecoverySiblingLiveCheck
 	}
 	// Closed tasks no longer receive rollout updates. Recheck current host evidence before reusing their proof.
@@ -578,7 +608,7 @@ func installedDeliveryBeforeBindingFailure(t db.Task, run db.TaskAcceptanceExecu
 		return false
 	}
 	requirement, err := taskLiveCheck(t)
-	if err != nil || proof.VerificationKey != deliveryCheckKey(t.ID, requirement, pr) {
+	if err != nil || proof.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {
 		return false
 	}
 	req, err := taskAcceptancePolicy(t)
@@ -746,6 +776,9 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 		if !pr.Delivered || !deliveryRepositoryAllowed(deliveryPolicyForProject(q, deref(t.ProjectID)), pr) ||
 			delivery != nil && !sameDeliveryRef(&pr, delivery) {
 			return taskAcceptanceResult{}, fail(409, "The selected delivery no longer matches the verified result")
+		}
+		if needsDesignSelection(t) && proof.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {
+			return taskAcceptanceResult{}, errRequiredRecoveryLiveCheck
 		}
 		verified, err := taskDeliveryVerified(q, t, requirement, pr)
 		if err != nil {
@@ -1048,7 +1081,7 @@ func visualInstalledEvidence(q *Request, t db.Task, pr deliveryMergedPR, run db.
 	}
 	rows, err := q.db().TaskVisualInstalledEvidence(q.ctx(), db.TaskVisualInstalledEvidenceParams{
 		TaskID: &t.ID, SessionID: run.SessionID, Publisher: run.ID, Admissions: admissions,
-		VerificationKey: deliveryCheckKey(t.ID, requirement, pr), DeliveredAt: pgtype.Timestamptz{Time: landed, Valid: true},
+		VerificationKey: taskDeliveryCheckKey(t, requirement, pr), DeliveredAt: pgtype.Timestamptz{Time: landed, Valid: true},
 	})
 	if err != nil || len(rows) == 0 {
 		return nil, err
@@ -1108,7 +1141,7 @@ func deliveryRequirementsKnown(t db.Task) bool {
 	for key := range requirements {
 		switch key {
 		case "requireHumanAcceptance", "requiresHumanAcceptance", "manualAcceptance", "autoAccept", "acceptance", "prNumber",
-			"pullRequest", "prUrl", "branch", "liveCheck", "artifacts":
+			"pullRequest", "prUrl", "branch", "liveCheck", "liveCheckRegistration", "artifacts":
 		case "visualImpact":
 			if designImpactOf(t.CompletionRequirements) != "nonvisual" && !needsDesignSelection(t) && !minorUITask(t) {
 				return false
@@ -1219,6 +1252,9 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 	if err != nil {
 		return "completion policy decision", time.Time{}, deliveredTaskDecision(q, t, e, err.Error())
 	}
+	if needsDesignSelection(t) && proof.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {
+		return reconcileDeliveryCheck(q, now, t, e, proof, pr, requirement)
+	}
 	verified, err := taskDeliveryVerified(q, t, requirement, pr)
 	if err != nil {
 		return "", time.Time{}, err
@@ -1277,7 +1313,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 			recoveryBlocked = "retry prerequisite"
 		}
 	}
-	key := deliveryCheckKey(t.ID, requirement, pr)
+	key := taskDeliveryCheckKey(t, requirement, pr)
 	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
 	repositoryAllowed := deliveryRepositoryAllowed(policy, pr)
 	switch {
@@ -1287,6 +1323,10 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		return "live check policy changed", time.Time{}, deliveredTaskDecision(q, t, e, "The required live check changed after the delivery was recorded.")
 	case !repositoryAllowed:
 		return "delivery repository changed", time.Time{}, deliveredTaskDecision(q, t, e, "The retained delivery repository is no longer allowed for the project.")
+	}
+	if registeredLiveCheck(t) != nil {
+		return "registered live check requires evidence", time.Time{}, deliveredTaskDecision(q, t, e,
+			"The registered live check has no verified result on its bound installation and selection.")
 	}
 	attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), key)
 	if err != nil {
@@ -1357,8 +1397,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 			deadline = attemptDeadline
 		}
 	}
-	input := fmt.Sprintf("Fleet delivery verification for task %s. Delivery %s landed at stage %s, release %s (head %s, merge %s). Perform only the required check: %s. Report an affirmative result with worker_done outcome succeeded, liveCheck %q and a summary of what was observed. If missing evidence prevented verification, use outcome failed, the same liveCheck key, liveCheckGap missing_fixture, expired_observation_window, or unavailable_evidence, and explain what prevented the check. Report regressions and other failures with outcome failed and a summary, omitting liveCheck and liveCheckGap.",
-		firstString(deref(t.Code), t.Title), pr.URL, pr.Stage, pr.Release, pr.HeadSHA, pr.MergeSHA, requirement, key)
+	input := deliveryCheckInput(t, pr, requirement, key)
 	requestID := "verify-delivery:" + key
 	if len(attempts) == 1 {
 		requestID += ":retry"
@@ -1387,6 +1426,11 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		Deadline: deadline, Attempt: int32(len(attempts) + 1),
 	})
 	return "", now.Add(5 * time.Second), err
+}
+
+func deliveryCheckInput(t db.Task, pr deliveryMergedPR, requirement, key string) string {
+	return fmt.Sprintf("Fleet delivery verification for task %s. Delivery %s landed at stage %s, release %s (head %s, merge %s). Perform only the required check: %s. Report an affirmative result with worker_done outcome succeeded, liveCheck %q and a summary of what was observed. If missing evidence prevented verification, use outcome failed, the same liveCheck key, liveCheckGap missing_fixture, expired_observation_window, or unavailable_evidence, and explain what prevented the check. Report regressions and other failures with outcome failed and a summary, omitting liveCheck and liveCheckGap.",
+		firstString(deref(t.Code), t.Title), pr.URL, pr.Stage, pr.Release, pr.HeadSHA, pr.MergeSHA, requirement, key)
 }
 
 func admitFreshDeliveryCheck(q *Request, t db.Task, e *agentExecution, requestID, input string) (*agentExecution, error) {

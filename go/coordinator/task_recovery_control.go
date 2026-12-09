@@ -726,6 +726,17 @@ func checkDeliveryRetry(q *Request, t db.Task, latestID string) error {
 	if err != nil || !pr.Delivered {
 		return err
 	}
+	if registeredLiveCheck(t) != nil {
+		requirement, err := taskLiveCheck(t)
+		if err != nil {
+			return err
+		}
+		verified, err := taskDeliveryVerified(q, t, requirement, pr)
+		if err == nil && !verified {
+			return fail(409, "The registered live check has no remaining verification admission.")
+		}
+		return err
+	}
 	_, installed := deliveryCheckInstallation(pr)
 	requirement, err := taskLiveCheck(t)
 	if !installed || err != nil || requirement == "" || proof.VerificationKey != deliveryCheckKey(t.ID, requirement, pr) {

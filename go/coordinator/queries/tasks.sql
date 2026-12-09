@@ -152,6 +152,7 @@ SELECT id FROM question WHERE task_id= @task_id AND execution_id= @execution_id 
 SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed_by,project_id,coalesce(profile_id,data->'agentConfig'->>'id','')::text AS profile_id,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome FROM execution x
  WHERE x.task_id= @task_id AND x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND x.tombstoned_at IS NULL
  AND (sqlc.narg(execution_id)::text IS NULL OR x.id = sqlc.narg(execution_id))
+ AND (sqlc.narg(session_id)::text IS NULL OR x.session_id = sqlc.narg(session_id))
  AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
   SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id)))
  AND NOT (x.state='cancelled' AND (
@@ -433,6 +434,10 @@ ORDER BY t.seq;
 UPDATE task SET title=coalesce(sqlc.narg(title),title),expected_outcome=coalesce(sqlc.narg(expected_outcome),expected_outcome),
  priority=coalesce(sqlc.narg(priority),priority),result_destination=coalesce(sqlc.narg(result_destination),result_destination),updated_at=now()
 WHERE id = @id;
+
+-- name: TaskRegisterLiveCheck :exec
+UPDATE task SET completion_requirements=completion_requirements||sqlc.arg(registration)::jsonb,updated_at=now()
+WHERE id=sqlc.arg(task_id);
 
 -- name: TaskDeclareDesignImpact :exec
 UPDATE task SET completion_requirements=jsonb_set(completion_requirements,'{visualImpact}',to_jsonb(sqlc.arg(impact)::text)),updated_at=now()

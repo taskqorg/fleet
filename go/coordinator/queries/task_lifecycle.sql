@@ -272,6 +272,22 @@ WHERE (task_delivery_result.proof IS DISTINCT FROM excluded.proof
 -- name: TaskDeliveryProof :one
 SELECT * FROM task_delivery_result WHERE task_id=$1;
 
+-- name: TaskPreMergeBriefMessage :one
+SELECT coalesce(m.text,'')::text
+FROM task t JOIN session s ON s.task_id=t.id AND s.project_id=t.project_id
+JOIN message m ON m.session_id=s.id AND m.project_id=t.project_id
+JOIN execution e ON e.id=m.execution_id AND e.task_id=t.id AND e.project_id=t.project_id AND e.session_id=s.id
+WHERE t.id=sqlc.arg(task_id) AND m.id=sqlc.arg(message_id)
+ AND m.tombstoned_at IS NULL AND e.tombstoned_at IS NULL AND s.tombstoned_at IS NULL
+ AND e.kind='agent_run' AND e.started_at<=sqlc.arg(merged_at)::timestamptz AND m.updated_at<=sqlc.arg(merged_at)::timestamptz
+ AND m.sent_by IN (t.directed_by,t.created_by,t.requested_by);
+
+-- name: TaskDeliveryProofRekey :exec
+UPDATE task_delivery_result SET verification_key=sqlc.arg(verification_key) WHERE task_id=sqlc.arg(task_id);
+
+-- name: TaskHasDeliveryVerification :one
+SELECT EXISTS (SELECT 1 FROM task_delivery_verification WHERE task_id=$1)::boolean;
+
 -- name: TaskDeliveryReviewPublisher :one
 SELECT coalesce(nullif(value->>'sourceExecutionId',''),value->>'executionId','')::text AS execution_id
 FROM audit_log
@@ -308,6 +324,12 @@ SELECT EXISTS (
  AND e.data->'report'->>'outcome'='succeeded'
  AND e.data->'report'->>'liveCheck'=sqlc.arg(verification_key)::text
  AND e.ended_at>=sqlc.arg(delivered_at)::timestamptz
+ AND (sqlc.narg(admitted_execution)::text IS NULL OR (
+  e.id=sqlc.narg(admitted_execution)::text AND e.started_at>=sqlc.arg(delivered_at)::timestamptz
+  AND EXISTS (SELECT 1 FROM task_delivery_verification v
+   WHERE v.execution_id=e.id AND v.task_id=e.task_id AND v.project_id IS NOT DISTINCT FROM e.project_id
+    AND v.verification_key=sqlc.arg(verification_key)::text AND e.ended_at<=v.deadline)
+ ))
 )::boolean;
 
 -- name: TaskVisualInstalledEvidence :many
@@ -392,7 +414,9 @@ SELECT coalesce((a.deadline>clock_timestamp() AND t.state IN ('queued','in_progr
    AND qq.kind IN ('agent_question','operator_decision','secret'))
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
    WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IS DISTINCT FROM 'completed')
-),false)::boolean AS allowed,a.deadline
+),false)::boolean AS allowed,a.deadline,
+ CASE WHEN t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId'=sqlc.arg(execution_id)::text
+      THEN t.id ELSE '' END::text AS registered_task_id
 FROM (
  SELECT r.task_id,r.deadline,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=sqlc.arg(execution_id)::text
  UNION ALL
