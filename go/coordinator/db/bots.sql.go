@@ -1361,17 +1361,6 @@ WITH paused AS (
   LEFT JOIN session cs ON cs.id = e.session_id
   WHERE e.delegation->>'state' = 'result-retained' AND s.tombstoned_at IS NULL
   UNION ALL
-  SELECT b.id, (coalesce(t.code || ' · ', '') || t.title)::text, t.seq
-  FROM youtrack_task y JOIN youtrack_binding binding ON binding.id = y.binding_id
-  JOIN paused b ON b.id = binding.bot_id
-  JOIN task t ON t.id = y.task_id
-  WHERE t.pause_reason = 'held' AND t.tombstoned_at IS NULL AND y.tombstoned_at IS NULL
-    AND y.assignment_authorized AND y.issue_resolved IS DISTINCT FROM true
-    AND EXISTS (
-      SELECT 1 FROM youtrack_receipt receipt WHERE receipt.binding_id = y.binding_id AND receipt.issue_id = y.issue_id
-        AND receipt.remote_event LIKE 'paused-handoff:%' AND receipt.tombstoned_at IS NULL
-    )
-  UNION ALL
   SELECT p.owner_bot_id, ('P-' || p.seq || ' · ' || p.text)::text, p.seq
   FROM problem p JOIN paused b ON b.id = p.owner_bot_id
   WHERE p.state = 'open' AND p.phase <> 'snoozed'

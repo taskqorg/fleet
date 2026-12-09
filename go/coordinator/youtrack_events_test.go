@@ -809,21 +809,65 @@ func TestYoutrackAgentHandoffPostgres(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT bot_id FROM youtrack_binding WHERE id=$1", bindingID).Scan(&botID); err != nil {
 		t.Fatal(err)
 	}
+	// Owner decision, 2026-12-09 (T-FLT-771). Nothing a person assigns in YouTrack during a pause is lost: the verified
+	// action waits as an addressed request, starts no run, and is acted on exactly once after resume. Risk: an
+	// assignment on an already linked issue was marked seen and dropped, and a first-time handoff stayed held forever.
+	linked := ytTestAssignment(ytTestFirst, "assign.linked-during-pause", ytTestReviewer, ytTestBot, at(14))
+	first := ytTestAssignment(ytTestRemoteOther, "assign.new-during-pause", ytTestReviewer, ytTestBot, at(14))
+	// Each request: its queued rows, how many wait on the pause, how many started a turn.
+	requests := func(what string, rows, waiting, started int) {
+		t.Helper()
+		for _, ev := range []youtrackActivity{linked, first} {
+			rid := "youtrack:" + bindingID + ":" + sha256hex([]byte(ev.issueID()+" "+ev.ID))
+			var gotRows, gotWaiting, gotStarted int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), count(*) FILTER (WHERE state = 'queued' AND payload->>'error' = $2),
+				count(*) FILTER (WHERE state = 'started') FROM queued_message WHERE request_id = $1`,
+				rid, errBotAutomationsPaused.Error()).Scan(&gotRows, &gotWaiting, &gotStarted); err != nil {
+				t.Fatal(err)
+			}
+			if gotRows != rows || gotWaiting != waiting || gotStarted != started {
+				t.Fatalf("%s, %s: %d requests, %d waiting on the pause, %d started; want %d, %d, %d", what, ev.ID, gotRows, gotWaiting, gotStarted, rows, waiting, started)
+			}
+		}
+	}
+	promote := func() {
+		t.Helper()
+		// Earlier turns of this fixture never ran on a host: end them so each conversation is free.
+		lifecycleSQL(t, e, `UPDATE execution x SET state = 'succeeded', ended_at = now() FROM session s
+			WHERE s.id = x.session_id AND s.bot_id = $1 AND x.state NOT IN ('succeeded','failed','cancelled')`, botID)
+		rows, err := e.ownerStore.pool.Query(e.ctx, "SELECT id FROM session WHERE bot_id = $1", botID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sessions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, sid := range sessions {
+			if err := e.app.store.Write(e.ctx, nil, []string{"session:" + sid}, func(q *Request) error { return agentPromoteOnly(q, sid) }); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	var paused contract.BotPauseReply
 	e.opInto(t, "bot_pause", doc{"botId": botID, "paused": true}, e.ownerHeaders(), &paused)
-	add(ytTestFirst, ytTestBot, ytTestComment(ytTestFirst, "comment.paused", "4-42", ytTestReviewer, at(14)))
-	add(ytTestRemoteOther, ytTestBot, ytTestAssignment(ytTestRemoteOther, "assign.during-pause", ytTestReviewer, ytTestBot, at(14)))
-	lifecycleSQL(t, e, `INSERT INTO youtrack_receipt(binding_id, issue_id, remote_event, project_id, observed_ms, woke)
-		VALUES ($1, $2, 'event:assign.during-pause', 'yt-agent', $3, false)`, bindingID, ytTestRemoteOther, at(14))
-	reconcile(15, 3, "observed paused activity")
+	add(ytTestFirst, ytTestBot, linked)
+	add(ytTestRemoteOther, ytTestBot, first)
+	reconcile(15, 5, "both paused assignments were taken once")
+	reconcile(16, 5, "a repeated scan during the pause")
+	promote()
+	requests("paused", 1, 1, 0)
 	var waiting contract.BotGetReply
 	e.opInto(t, "bot_get", doc{"botId": botID}, e.ownerHeaders(), &waiting)
-	if waiting.Waiting == nil || !slices.Contains(waiting.Waiting.Requests, "T-YA-3 · YouTrack FLT-12") {
-		t.Fatalf("the first-time paused assignment did not become a visible waiting task: %+v", waiting.Waiting)
+	if waiting.Waiting == nil || 2 > len(slices.DeleteFunc(slices.Clone(waiting.Waiting.Requests), func(r string) bool { return !strings.Contains(r, "YouTrack assignment") })) {
+		t.Fatalf("the paused assignments are not both visible as waiting: %+v", waiting.Waiting)
 	}
-	add(ytTestFirst, ytTestBot, ytTestComment(ytTestFirst, "comment.missed-during-pause", "4-43", ytTestReviewer, at(16)))
 	e.opInto(t, "bot_pause", doc{"botId": botID, "paused": false}, e.ownerHeaders(), &paused)
-	lifecycleSQL(t, e, "UPDATE bot SET resumed_at=$2 WHERE id=$1", botID, time.UnixMilli(at(17)))
-	reconcile(18, 3, "late activity from before resume")
-	hook(add(ytTestFirst, ytTestBot, ytTestComment(ytTestFirst, "comment.after-resume", "4-44", ytTestReviewer, at(19))), 4, "new activity after resume")
+	promote()
+	promote() // the linked issue's conversation first starts the comment queued before the pause
+	requests("resumed", 1, 0, 1)
+	reconcile(18, 5, "a scan after resume replays nothing")
+	promote()
+	requests("resumed and scanned again", 1, 0, 1)
+	hook(add(ytTestFirst, ytTestBot, ytTestComment(ytTestFirst, "comment.after-resume", "4-44", ytTestReviewer, at(19))), 6, "new activity after resume")
 }
