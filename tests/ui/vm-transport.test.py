@@ -72,7 +72,8 @@ class TransportTests(unittest.TestCase):
     def test_qmp_connect_respects_deadline_with_full_unix_backlog(self):
         class Process:
             def poll(self): return None
-        with tempfile.TemporaryDirectory() as root, socket.socket(socket.AF_UNIX) as listener, \
+        # Keep the filesystem socket address short even under a deeply nested TMPDIR.
+        with tempfile.TemporaryDirectory(dir='/tmp') as root, socket.socket(socket.AF_UNIX) as listener, \
                 socket.socket(socket.AF_UNIX) as filler:
             path = str(Path(root) / 'qmp.sock')
             listener.bind(path)
@@ -304,7 +305,7 @@ class TransportTests(unittest.TestCase):
         module = Path(os.environ.get('T199_CLIENT_MODULE', str(ROOT / 'deploy/design-verifier/vm-backend.mjs')))
         if not module.is_file():
             self.skipTest('client lands from the parallel T199 branch')
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory(dir='/tmp') as root:
             path = str(Path(root) / 'broker.sock')
             listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             listener.bind(path); listener.listen(1)

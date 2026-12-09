@@ -506,7 +506,7 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs['stderr'], subprocess.DEVNULL)
 
     def test_private_guest_handoff_requires_root_and_has_fixed_reply(self):
-        with tempfile.TemporaryDirectory() as temp, socket.socket(socket.AF_UNIX) as listener:
+        with tempfile.TemporaryDirectory(dir='/tmp') as temp, socket.socket(socket.AF_UNIX) as listener:
             path = str(Path(temp) / 'worker')
             listener.bind(path)
             listener.listen(1)
