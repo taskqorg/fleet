@@ -1136,6 +1136,13 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					skip(RefusalForgePermissionDenied, reason+". Recheck project readiness after updating access", contract.ForgePermissionDenied)
 					continue
 				}
+				if a.defectProducer != nil {
+					for _, cause := range a.defectProducer.ClearResource("forge") {
+						if err := problemClose(q, cause); err != nil {
+							log.Printf("placement defect close %s: %v", cause, err)
+						}
+					}
+				}
 			}
 			if requirements != nil && requirements.Forge && publishes(e) {
 				if reason := hostProjectPublishingMissingReason(k.caps[id], settings, id, appReady); reason != "" {
@@ -1445,7 +1452,8 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			if b.action == "warn" {
 				c.Warnings = append(c.Warnings, b.reason)
 			} else if c.Skipped == "" {
-				c.Skipped, c.Cause, c.Stop = b.reason, "budget:"+b.id+":reached", b.action == "stop"
+				skipCandidate(c, RefusalBudgetReached, "budget:"+b.id+":reached", b.reason)
+				c.Stop = b.action == "stop"
 			}
 		}
 	}
@@ -1769,7 +1777,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				if code, res := ClassifyCauseString(c.Cause); code != "" {
 					if p := a.defectProducer.Observe(now, res, code, c.Skipped, deref(e.projectID())); p != nil {
 						if err := problemRaise(q, "placement-defect", *p); err != nil {
-							return err
+							log.Printf("placement defect raise %s: %v", p.Cause, err)
+						} else {
+							a.defectProducer.MarkOpened(p.Cause)
 						}
 					}
 				}
@@ -1906,15 +1916,14 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				k.runningAgents[host]++
 			})
 			if a.defectProducer != nil {
-				for _, cause := range a.defectProducer.ClearResource("host:" + host) {
-					if err := problemClose(q, cause); err != nil {
-						return err
-					}
-				}
+				resources := []string{"host:" + host, "forge", "placement"}
 				if best.Subscription != nil {
-					for _, cause := range a.defectProducer.ClearResource("subscription:" + best.Subscription.ID) {
+					resources = append(resources, "subscription:"+best.Subscription.ID)
+				}
+				for _, res := range resources {
+					for _, cause := range a.defectProducer.ClearResource(res) {
 						if err := problemClose(q, cause); err != nil {
-							return err
+							log.Printf("placement defect close %s: %v", cause, err)
 						}
 					}
 				}

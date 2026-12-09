@@ -418,7 +418,9 @@ func (a *App) executionCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			index = pipelineStepIndex(pipeline, deref(e.PipelineStepID))
 		}
 		if index < 0 || !fleetReviewStep(pipeline, pipeline.def(index)) {
-			return []*candidate{{Skipped: "Pipeline review placement no longer applies", Cause: "placement:review:authority"}}, nil
+			c := &candidate{}
+			skipCandidate(c, RefusalPlacementReviewAuthority, "placement:review:authority", "Pipeline review placement no longer applies")
+			return []*candidate{c}, nil
 		}
 	}
 	return a.reviewerCandidates(q, e, k, pipeline, index)
@@ -437,7 +439,9 @@ func (a *App) reviewerCandidates(q *Request, e *dispatchExecution, k *dispatchCo
 				if !asHTTP(err, &he) || he.Code >= 500 {
 					return nil, err
 				}
-				return []*candidate{{Skipped: "Project reviewer role " + mapped + ": " + he.Msg, Cause: "placement:review:profile"}}, nil
+				c := &candidate{}
+				skipCandidate(c, RefusalPlacementReviewProfile, "placement:review:profile", "Project reviewer role "+mapped+": "+he.Msg)
+				return []*candidate{c}, nil
 			}
 		}
 	}
@@ -456,7 +460,9 @@ func (a *App) reviewerCandidates(q *Request, e *dispatchExecution, k *dispatchCo
 				if !asHTTP(err, &he) || he.Code >= 500 {
 					return nil, err
 				}
-				candidates = append(candidates, &candidate{Reviewer: reviewer, Skipped: "Reviewer profile unavailable", Cause: "placement:review:profile"})
+				c := &candidate{Reviewer: reviewer}
+				skipCandidate(c, RefusalPlacementReviewProfile, "placement:review:profile", "Reviewer profile unavailable")
+				candidates = append(candidates, c)
 				continue
 			}
 			profile = cfg
@@ -467,7 +473,9 @@ func (a *App) reviewerCandidates(q *Request, e *dispatchExecution, k *dispatchCo
 				if !asHTTP(err, &he) || he.Code >= 500 {
 					return nil, err
 				}
-				candidates = append(candidates, &candidate{Reviewer: reviewer, Skipped: reviewLabel(reviewer) + ": " + he.Msg, Cause: "placement:review:authority"})
+				c := &candidate{Reviewer: reviewer}
+				skipCandidate(c, RefusalPlacementReviewAuthority, "placement:review:authority", reviewLabel(reviewer)+": "+he.Msg)
+				candidates = append(candidates, c)
 				continue
 			}
 		}
@@ -481,7 +489,9 @@ func (a *App) reviewerCandidates(q *Request, e *dispatchExecution, k *dispatchCo
 			return nil, err
 		}
 		if len(ranked) == 0 {
-			ranked = []*candidate{{Skipped: "No compatible host and subscription", Cause: "placement:review:binding"}}
+			c := &candidate{}
+			skipCandidate(c, RefusalPlacementReviewBinding, "placement:review:binding", "No compatible host and subscription")
+			ranked = []*candidate{c}
 		}
 		for _, item := range ranked {
 			item.Reviewer, item.reviewProfile = reviewer, raw

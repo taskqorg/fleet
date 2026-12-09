@@ -53,8 +53,13 @@ const (
 	RefusalSubscriptionModel         RefusalCode = "subscription_model"
 	RefusalSubscriptionHarness       RefusalCode = "subscription_harness"
 	RefusalPlacementHarness          RefusalCode = "placement_harness"
-	RefusalHostSubscriptionHarness   RefusalCode = "host_subscription_harness"
-	RefusalDirectorSubscription      RefusalCode = "director_subscription"
+	RefusalHostSubscriptionHarness        RefusalCode = "host_subscription_harness"
+	RefusalDirectorSubscription           RefusalCode = "director_subscription"
+	RefusalPlacementHomeLogin             RefusalCode = "placement_home_login"
+	RefusalHostRemoved                    RefusalCode = "host_removed"
+	RefusalPlacementRequestedSubscription RefusalCode = "placement_requested_subscription"
+	RefusalHostRequested                  RefusalCode = "host_requested"
+	RefusalPlacementReviewAuthority       RefusalCode = "placement_review_authority"
 
 	// Defect causes: something is missing or broken on a resource.
 	RefusalForgePermissionDenied        RefusalCode = "forge_permission_denied"
@@ -72,6 +77,8 @@ const (
 	RefusalSubscriptionNotReady         RefusalCode = "subscription_not_ready"
 	RefusalSubscriptionRefused          RefusalCode = "subscription_refused"
 	RefusalPlacementStartRefused        RefusalCode = "placement_start_refused"
+	RefusalPlacementReviewProfile       RefusalCode = "placement_review_profile"
+	RefusalPlacementReviewBinding       RefusalCode = "placement_review_binding"
 )
 
 // RefusalCauseDef describes a registered placement refusal cause.
@@ -105,6 +112,11 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalPlacementHarness, Class: ClassIntendedSetting},
 	{Code: RefusalHostSubscriptionHarness, Class: ClassIntendedSetting},
 	{Code: RefusalDirectorSubscription, Class: ClassIntendedSetting},
+	{Code: RefusalPlacementHomeLogin, Class: ClassIntendedSetting},
+	{Code: RefusalHostRemoved, Class: ClassIntendedSetting},
+	{Code: RefusalPlacementRequestedSubscription, Class: ClassIntendedSetting},
+	{Code: RefusalHostRequested, Class: ClassIntendedSetting},
+	{Code: RefusalPlacementReviewAuthority, Class: ClassIntendedSetting},
 
 	// Defects
 	{Code: RefusalForgePermissionDenied, Class: ClassDefect, Fixer: FixerPerson, Action: "Correct the forge token or project access grant and recheck project readiness"},
@@ -122,6 +134,8 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalSubscriptionNotReady, Class: ClassDefect, Fixer: FixerPerson, Action: "Complete or refresh the subscription login on the host"},
 	{Code: RefusalSubscriptionRefused, Class: ClassDefect, Fixer: FixerPerson, Action: "Check subscription credentials and host binding"},
 	{Code: RefusalPlacementStartRefused, Class: ClassDefect, Fixer: FixerDutyBot, Action: "Inspect host start refusal and executor logs"},
+	{Code: RefusalPlacementReviewProfile, Class: ClassDefect, Fixer: FixerPerson, Action: "Configure or repair the reviewer profile"},
+	{Code: RefusalPlacementReviewBinding, Class: ClassDefect, Fixer: FixerPerson, Action: "Bind a compatible host and subscription for review"},
 }
 
 var refusalRegistry = func() map[RefusalCode]RefusalCauseDef {
@@ -140,10 +154,11 @@ func LookupRefusalCause(code RefusalCode) (RefusalCauseDef, bool) {
 
 // skipCandidate records a placement refusal on a candidate using a registered RefusalCode.
 func skipCandidate(c *candidate, code RefusalCode, causeKey, reason string) {
-	if _, ok := refusalRegistry[code]; !ok {
-		panic(fmt.Sprintf("unregistered placement refusal code: %q", code))
-	}
 	c.Skipped = reason
+	if _, ok := refusalRegistry[code]; !ok {
+		c.Cause = "unregistered:" + string(code)
+		return
+	}
 	c.Cause = causeKey
 }
 
@@ -188,9 +203,14 @@ func defectProblemCause(resource string, code RefusalCode) string {
 	return fmt.Sprintf("%s%s:%s", placementDefectNamespace, resource, code)
 }
 
-// Observe records a refusal at `at`. If the code is defect-class and has persisted for at least
-// the producer's window, it returns the Problem to raise (and marks it opened).
+// Observe records a refusal at `at`. If the code is defect-class and has persisted contiguously
+// for at least the producer's window, it returns the Problem to raise. Call MarkOpened after
+// problemRaise succeeds so a failed raise does not suppress future attempts.
 func (p *PlacementDefectProducer) Observe(at time.Time, resource string, code RefusalCode, humanText, projectID string) *Problem {
+	if code == RefusalHostAntigravitySandboxWrite {
+		// Owned by the executor probe as a system-duty Problem (PR #1818).
+		return nil
+	}
 	def, ok := LookupRefusalCause(code)
 	if !ok || def.Class != ClassDefect || resource == "" {
 		return nil
@@ -210,6 +230,12 @@ func (p *PlacementDefectProducer) Observe(at time.Time, resource string, code Re
 		}
 		return nil
 	}
+	if !o.opened && at.Sub(o.lastSeen) > p.window {
+		// Gap longer than the persistence window resets the contiguous observation window.
+		o.firstSeen = at
+		o.lastSeen = at
+		return nil
+	}
 	if at.Before(o.firstSeen) {
 		o.firstSeen = at
 	}
@@ -219,7 +245,6 @@ func (p *PlacementDefectProducer) Observe(at time.Time, resource string, code Re
 	if o.opened || at.Sub(o.firstSeen) < p.window {
 		return nil
 	}
-	o.opened = true
 	sev := contract.ProblemSeverityNormal
 	if def.Fixer == FixerPerson {
 		sev = contract.ProblemSeverityCritical
@@ -231,6 +256,15 @@ func (p *PlacementDefectProducer) Observe(at time.Time, resource string, code Re
 		ProjectID: projectID,
 		Text:      text,
 		Severity:  sev,
+	}
+}
+
+// MarkOpened marks a Problem cause as opened after problemRaise succeeds.
+func (p *PlacementDefectProducer) MarkOpened(cause string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if o, ok := p.obs[cause]; ok {
+		o.opened = true
 	}
 }
 
@@ -267,6 +301,16 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 		return RefusalPlacementOnlySubscription, "placement"
 	case cause == "placement:start-refused":
 		return RefusalPlacementStartRefused, "placement"
+	case cause == "placement:home-login":
+		return RefusalPlacementHomeLogin, "placement"
+	case cause == "placement:requested-subscription":
+		return RefusalPlacementRequestedSubscription, "placement"
+	case cause == "placement:review:authority":
+		return RefusalPlacementReviewAuthority, "placement"
+	case cause == "placement:review:profile":
+		return RefusalPlacementReviewProfile, "placement"
+	case cause == "placement:review:binding":
+		return RefusalPlacementReviewBinding, "placement"
 	case strings.HasPrefix(cause, "director:"):
 		return RefusalDirectorSubscription, cause
 	case strings.HasPrefix(cause, "budget:") && strings.HasSuffix(cause, ":reached"):
@@ -339,6 +383,10 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 			return RefusalHostDesignCheckout, res
 		case rest == "review-checkout":
 			return RefusalHostReviewCheckout, res
+		case rest == "removed":
+			return RefusalHostRemoved, res
+		case rest == "requested":
+			return RefusalHostRequested, res
 		case strings.HasPrefix(rest, "tool:"):
 			return RefusalHostTool, res
 		case strings.HasPrefix(rest, "roots:"):
@@ -350,7 +398,7 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 		case strings.HasSuffix(rest, "-version"):
 			return RefusalHostCapabilityVersion, res
 		}
-	case strings.HasPrefix(cause, "placement:"):
+	case strings.HasPrefix(cause, "placement:") && strings.Count(cause, ":") == 2:
 		return RefusalPlacementHarness, cause
 	}
 	return "", ""

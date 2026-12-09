@@ -258,7 +258,7 @@ func main() {
 			store.Close()
 		}
 	}()
-	a := &App{store: store, browserSecret: os.Getenv("FLEET_BROWSER_SECRET"), hostID: os.Getenv("FLEET_HOST_ID")}
+	a := &App{store: store, browserSecret: os.Getenv("FLEET_BROWSER_SECRET"), hostID: os.Getenv("FLEET_HOST_ID"), defectProducer: NewPlacementDefectProducer(PlacementDefectWindow)}
 	a.peopleCloudflare, a.peopleCloudflareConfigError = cloudflarePeopleFromEnv()
 	a.ensureRuntime()
 	if a.hostID == "" {
