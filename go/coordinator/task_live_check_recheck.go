@@ -106,7 +106,7 @@ func recheckLiveCheck(q *Request, r *contract.TaskRecheckLiveCheckRequest) (cont
 		return out, err
 	}
 	key := fixtureRecheckKey(r.OriginalLiveCheck)
-	input := deliveryCheckInput(t, pr, current.Request.Criterion, key) +
+	input := deliveryCheckInput(t, pr, current.Request.Criterion, key, true) +
 		fmt.Sprintf(" This is the one registered fixture recheck. Use the already authorized isolated fixture described by %s (artifact %s) and %s (artifact %s) for exact release target %s. Reproduce the check in this execution, retain your own live originals and name their result codes in your report.",
 			deref(evidence.binding.Code), evidence.binding.ID, deref(evidence.report.Code), evidence.report.ID, pr.ReleaseTarget)
 	out, err = admitRegisteredLiveCheck(q, t, s, key, input)

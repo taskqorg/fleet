@@ -1359,7 +1359,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 			deadline = attemptDeadline
 		}
 	}
-	input := deliveryCheckInput(t, pr, requirement, key)
+	input := deliveryCheckInput(t, pr, requirement, key, true)
 	requestID := "verify-delivery:" + key
 	if len(attempts) == 1 {
 		requestID += ":retry"
@@ -1390,9 +1390,13 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	return "", now.Add(5 * time.Second), err
 }
 
-func deliveryCheckInput(t db.Task, pr deliveryMergedPR, requirement, key string) string {
-	return fmt.Sprintf("Fleet delivery verification for task %s. Delivery %s landed at stage %s, release %s (head %s, merge %s). Perform only the required check: %s. Report an affirmative result with worker_done outcome succeeded, liveCheck %q and a summary of what was observed. If missing evidence prevented verification, use outcome failed, the same liveCheck key, liveCheckGap missing_fixture, expired_observation_window, or unavailable_evidence, and explain what prevented the check. Report regressions and other failures with outcome failed and a summary, omitting liveCheck and liveCheckGap.",
+func deliveryCheckInput(t db.Task, pr deliveryMergedPR, requirement, key string, admitGap bool) string {
+	input := fmt.Sprintf("Fleet delivery verification for task %s. Delivery %s landed at stage %s, release %s (head %s, merge %s). Perform only the required check: %s. Report an affirmative result with worker_done outcome succeeded, liveCheck %q and a summary of what was observed.",
 		firstString(deref(t.Code), t.Title), pr.URL, pr.Stage, pr.Release, pr.HeadSHA, pr.MergeSHA, requirement, key)
+	if !admitGap {
+		return input + " Report any failure or unavailable evidence with outcome failed and an evidence summary, omitting liveCheck and liveCheckGap."
+	}
+	return input + " If missing evidence prevented verification, use outcome failed, the same liveCheck key, liveCheckGap missing_fixture, expired_observation_window, or unavailable_evidence, and explain what prevented the check. Report regressions and other failures with outcome failed and a summary, omitting liveCheck and liveCheckGap."
 }
 
 func admitFreshDeliveryCheck(q *Request, t db.Task, e *agentExecution, requestID, input string) (*agentExecution, error) {
