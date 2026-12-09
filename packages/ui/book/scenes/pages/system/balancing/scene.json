@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/balancing.md",
+  "route": "/system",
+  "states": {
+    "default": "/system/balancing",
+    "preset": "/system/balancing-preset",
+    "computers": "/system/balancing-computers"
+  },
+  "landmark": "[data-balancing-ready]",
+  "stateLandmarks": {
+    "preset": ".bal-review",
+    "computers": "[data-bal-computers]"
+  }
+}

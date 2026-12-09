@@ -1,0 +1,214 @@
+import { createMemo, createSignal, createStore, For, onSettled, Show } from 'solid-js';
+import { Button, Choice, DetailSection, Disclosure, ErrorBanner, FillBar, Icon, ShareBar, duration, zonedTime } from '../../../../../src/index.ts';
+import { clock, hour, initial, options, type Change, type Overview, type RowKind, type Window } from './fixture.ts';
+
+const periods = [{ id: 'now', label: 'Now' }, { id: '24h', label: '24h' }, { id: '7d', label: '7d' }];
+const presets = [
+  { id: 'hour', label: 'One hour' },
+  { id: 'evening', label: 'Until this evening' },
+  { id: 'reset', label: 'Until its reset' },
+  { id: 'manual', label: 'Until I change it' },
+];
+const sectionTitles = { agents: 'Agent kinds', accounts: 'Accounts', computers: 'Computers' };
+const column = { display: 'grid', gap: 'var(--space-2)', 'min-inline-size': '0' };
+const cluster = { display: 'flex', 'align-items': 'center', 'flex-wrap': 'wrap', gap: 'var(--space-2)' };
+const panel = { padding: 'var(--space-3)', border: '1px solid var(--line)', 'border-radius': 'var(--radius-lg)' };
+const stamp = (at: number) => zonedTime(at, 'UTC');
+type Row = { id: string; name: string; value: string; until?: number | null; reset?: number | null };
+type Edit = { kind: RowKind; row: Row; value: string; opener?: HTMLElement | null; pane?: HTMLElement; top: number };
+
+export function BalancingStageOne(p: {
+  data: Overview;
+  window: Window;
+  setWindow: (window: Window) => void;
+  clock: number;
+  preview: (change: Change) => Promise<string>;
+  apply: (change: Change) => Promise<void>;
+  undo: () => Promise<void>;
+  openSpend: (opener: HTMLElement) => void;
+  startPreset?: boolean;
+  startComputers?: boolean;
+}) {
+  const [edit, setEdit] = createSignal<Edit | undefined>(p.startPreset ? { kind: 'accounts', row: p.data.accounts[2], value: 'out', top: 0 } : undefined);
+  const [preset, setPreset] = createSignal(p.startPreset ? 'reset' : 'manual');
+  const [review, setReview] = createSignal<{ change: Change; result: string }>();
+  const [notice, setNotice] = createSignal('');
+  const [error, setError] = createSignal('');
+  const [undoRow, setUndoRow] = createSignal<string>();
+  const [busy, setBusy] = createSignal(false);
+  let editor: HTMLElement | undefined;
+  let computers: HTMLDivElement | undefined;
+  onSettled(() => {
+    if (p.startPreset) editor?.scrollIntoView({ block: 'center' });
+    if (p.startComputers) computers?.scrollIntoView({ block: 'start' });
+  });
+  const availablePresets = () => presets.filter(x => x.id !== 'reset' || (edit()?.row.reset ?? 0) > p.clock);
+  const split = createMemo(() => p.data.split[p.window].map((v, i) => ({
+    label: ['Codex', 'Claude', 'Antigravity', 'Locked'][i], v, tone: (['d1', 'd2', 'd3', 'd4'] as const)[i], hatched: i === 3,
+  })));
+
+  function begin(kind: RowKind, row: Row, value: string, group?: HTMLElement) {
+    if (busy() || value === row.value) return;
+    const active = document.activeElement;
+    const opener = active instanceof HTMLElement && group?.contains(active) ? active : group?.querySelector('button');
+    let pane = group?.parentElement ?? undefined;
+    while (pane && !/auto|scroll/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement ?? undefined;
+    setError('');
+    setReview(undefined);
+    setPreset('manual');
+    setEdit({ kind, row, value, opener, pane, top: pane?.scrollTop ?? 0 });
+    requestAnimationFrame(() => editor?.focus());
+  }
+
+  function close(applied = false) {
+    const source = edit();
+    setEdit(undefined);
+    setReview(undefined);
+    setError('');
+    requestAnimationFrame(() => {
+      const selected = source?.opener?.parentElement?.querySelector<HTMLElement>('[aria-pressed="true"]');
+      (applied ? selected ?? source?.opener : source?.opener)?.focus({ preventScroll: true });
+      if (source?.pane) source.pane.scrollTop = source.top;
+    });
+  }
+
+  async function run(action: () => Promise<void>) {
+    if (busy()) return;
+    setBusy(true);
+    setError('');
+    try { await action(); }
+    catch (err) { setError(err instanceof Error ? err.message : 'Balancing could not be refreshed.'); }
+    finally { setBusy(false); }
+  }
+
+  const returnTime = () => {
+    if (preset() === 'hour') return p.clock + hour;
+    if (preset() === 'reset') return edit()?.row.reset ?? null;
+    if (preset() === 'evening') {
+      const today = new Date(p.clock).setUTCHours(18, 0, 0, 0);
+      return today > p.clock ? today : today + 24 * hour;
+    }
+    return null;
+  };
+
+  function switchFor(kind: RowKind, row: Row) {
+    let group: HTMLDivElement | undefined;
+    return <div ref={el => { group = el; }}>
+      <Choice label={row.name + ' setting'} options={options[kind]} value={row.value} onChange={value => begin(kind, row, value, group)} />
+      <Show when={row.until}>{at => <div class="muted">Returns {stamp(at())}</div>}</Show>
+      <Show when={undoRow() === row.id}><Button label="Undo" icon="rotate-ccw" kind="quiet" busy={busy()} onClick={() => run(async () => {
+        await p.undo();
+        setUndoRow(undefined);
+        setNotice('Previous setting and return time restored.');
+        requestAnimationFrame(() => group?.querySelector<HTMLElement>('[aria-pressed="true"]')?.focus({ preventScroll: true }));
+      })} /></Show>
+    </div>;
+  }
+
+  function editorFor(kind: RowKind, row: Row) {
+    return <Show when={edit()?.kind === kind && edit()?.row.id === row.id && edit()}>{draft =>
+      <section class="bal-review" aria-label="Review change" tabindex={-1} ref={el => { editor = el; }} style={{ ...panel, ...column }}>
+        <strong>{draft().row.name} · {options[kind].find(x => x.id === draft().value)?.label}</strong>
+        <Show when={!review()}>
+          <div class="muted">Return to the previous setting</div>
+          <Choice label="Return time" options={availablePresets()} value={preset()} onChange={setPreset} />
+        </Show>
+        <div>{returnTime() ? 'Returns ' + stamp(returnTime()!) : 'Stays until you change it'}</div>
+        <Show when={review()}>{r => <p role="status" style={{ margin: 0 }}>{r().result}</p>}</Show>
+        <Show when={error()}>{msg => <ErrorBanner text={msg()} />}</Show>
+        <div style={cluster}>
+          <Show when={review()} fallback={<Button label="Preview" kind="primary" busy={busy()} onClick={() => run(async () => {
+            const change = { kind, id: row.id, value: draft().value, until: returnTime() };
+            setReview({ change, result: await p.preview(change) });
+            requestAnimationFrame(() => editor?.querySelector<HTMLElement>('[data-bal-apply] button')?.focus({ preventScroll: true }));
+          })} />}>{r => <span data-bal-apply><Button label="Apply" kind="primary" busy={busy()} onClick={() => run(async () => {
+            await p.apply(r().change);
+            setUndoRow(row.id);
+            setNotice('Change applied to ' + row.name + '.');
+            close(true);
+          })} /></span>}</Show>
+          <Button label="Cancel" kind="quiet" disabledReason={busy() ? 'Change in progress' : undefined} onClick={() => close()} />
+        </div>
+      </section>
+    }</Show>;
+  }
+
+  const runs = (n: number) => <span style={cluster} aria-label={n + ' running'}><Icon name="activity" label="Running" /><span class="mono">{n}</span></span>;
+  const scope = () => <p class="muted" style={{ margin: '0 0 var(--space-1)' }}>Changes apply to new conversations only.</p>;
+
+  return <article class="detail live" data-ui="balancing" data-balancing-ready aria-label="Balancing" style={{ ...column, gap: 'var(--space-3)' }}>
+    <header class="bal-title"><h1 style={{ margin: 0 }}>Balancing</h1>
+      <Button label="Spend" kind="quiet" onClick={e => p.openSpend(e.currentTarget as HTMLElement)} />
+    </header>
+    <section class="bal-now" aria-label="Now" style={panel}>
+      <div style={column}><h2 style={{ margin: 0 }}>Now</h2>
+        <strong>{p.data.next}</strong>
+        <Show when={p.data.preferredBlocked}><span class="muted">{p.data.preferredBlocked}</span></Show>
+      </div>
+      <div style={column}>
+        <strong>Runs now</strong>
+        <dl class="bal-running"><For each={p.data.agents}>{a => <div><dt>{a.name}</dt><dd class="mono">{a.running}</dd></div>}</For></dl>
+        <For each={p.data.queued} fallback={<span class="muted">No queued runs</span>}>{q =>
+          <span style={cluster}><Icon name="clock" label="Queued" /> <strong class="mono">{q.count}</strong> <span>{q.reason}</span></span>
+        }</For>
+      </div>
+    </section>
+    <DetailSection title="Actual split" action={<Choice label="Split window" options={periods} value={p.window} onChange={id => p.setWindow(id as Window)} />}>
+      <ShareBar label="Actual split by subscription-equivalent value" parts={split()} value={String} percentOnly
+        note="Locked work includes continuations and conversations tied to one agent kind." />
+    </DetailSection>
+    <span class="sr-only" role="status">{notice()}</span>
+    <Show when={!edit() && error()}>{msg => <ErrorBanner text={msg()} />}</Show>
+    <DetailSection title={sectionTitles.agents}>{scope()}
+      <ul class="bal-list"><For each={p.data.agents}>{a => <li><div class="bal-row">
+        <strong>{a.name}</strong><span>Can start now · {a.availability}</span>{switchFor('agents', a)}
+      </div>{editorFor('agents', a)}</li>}</For></ul>
+    </DetailSection>
+    <DetailSection title={sectionTitles.accounts}>{scope()}
+      <ul class="bal-list"><For each={p.data.accounts}>{a => <li><div class="bal-row">
+        <strong>{a.name}</strong>
+        <div class="bal-account">
+          <div><FillBar total={100} unit="percent" segments={[{ label: 'Used', bytes: a.used }]} />
+            <span class="muted">Resets in {duration((a.reset - p.clock) / 1000).text}</span></div>
+          <div class="bal-login"><div>Signed in · {a.ready.join(', ') || 'None'}</div>
+            <Show when={a.unfinished.length}><div class="muted">Sign-in unfinished · {a.unfinished.join(', ')}</div></Show>
+          </div>{runs(a.running)}
+        </div>{switchFor('accounts', a)}
+      </div>{editorFor('accounts', a)}</li>}</For></ul>
+    </DetailSection>
+    <div ref={el => { computers = el; }} data-bal-computers><DetailSection title={sectionTitles.computers}>{scope()}
+      <ul class="bal-list"><For each={p.data.computers}>{c => <li><div class="bal-row">
+        <strong>{c.name}</strong><span style={cluster}><Icon name="activity" label="Running" /> <span class="mono">{c.running} / {c.slots}</span> slots</span>
+        {switchFor('computers', c)}
+      </div>{editorFor('computers', c)}</li>}</For></ul>
+    </DetailSection>
+    </div>
+    <Disclosure summary="More settings">
+      <ul><li>Recent picks</li><li>Model classes</li><li>Project restrictions</li><li>Soonest reset ordering</li><li>Model preferences</li></ul>
+    </Disclosure>
+  </article>;
+}
+
+export default function Scene(props: { path: string }) {
+  const [window, setWindow] = createSignal<Window>('24h');
+  const [data, setData] = createStore(structuredClone(initial));
+  let previous: Change | undefined;
+  const row = (c: Change) => data[c.kind].find(item => item.id === c.id);
+  function update(c: Change) {
+    setData(draft => {
+      const item = draft[c.kind].find(entry => entry.id === c.id);
+      if (item) Object.assign(item, { value: c.value, until: c.until });
+    });
+  }
+  return <BalancingStageOne data={data} window={window()} setWindow={setWindow} clock={clock}
+    startPreset={props.path.endsWith('-preset')} startComputers={props.path.endsWith('-computers')}
+    preview={async () => 'No queued runs would move. Running work stays assigned.'}
+    apply={async c => {
+      const item = row(c);
+      if (!item) return;
+      previous = { ...c, value: item.value, until: 'until' in item ? item.until as number | null : null };
+      update(c);
+    }}
+    undo={async () => { if (previous) update(previous); previous = undefined; }}
+    openSpend={() => {}} />;
+}
