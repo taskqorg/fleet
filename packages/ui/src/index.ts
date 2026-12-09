@@ -19,3 +19,5 @@ export * from './patterns/configuration.tsx';
 export * from './patterns/failed-tasks.tsx';
 export * from './patterns/access-ledger.tsx';
 export * from './controls/host-health.tsx';
+
+export { openResultImage } from './controls/overlays.tsx';

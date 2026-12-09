@@ -291,7 +291,21 @@ func (d telegramDecisionData) productChoiceCard(lang string) *contract.ProductCh
 
 func productChoiceForWeb(q *Request, raw []byte) (*contract.ProductChoiceCard, error) {
 	var data telegramDecisionData
-	if json.Unmarshal(raw, &data) != nil || !hasProductChoiceDetails(data.ProductChoice) {
+	if json.Unmarshal(raw, &data) != nil {
+		return nil, nil
+	}
+	if data.DesignOffer != nil {
+		lang := ""
+		if q.person != nil {
+			person, err := q.db().TelegramPersonGet(q.ctx(), q.person.Email)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return nil, err
+			}
+			lang = person.Language
+		}
+		return designOfferCard(data, lang), nil
+	}
+	if !hasProductChoiceDetails(data.ProductChoice) {
 		return nil, nil
 	}
 	lang := ""
@@ -308,6 +322,49 @@ func productChoiceForWeb(q *Request, raw []byte) (*contract.ProductChoiceCard, e
 		card.Options = append(card.Options, standaloneDraftRework(lang))
 	}
 	return card, nil
+}
+
+func designOfferCard(data telegramDecisionData, lang string) *contract.ProductChoiceCard {
+	r := data.DesignOffer.Request
+	p := data.presentation(lang)
+	decision := say(lang, "designOfferSeveralDrafts", "")
+	if len(r.Options) == 1 {
+		decision = say(lang, "designOfferOneDraft", "")
+	}
+	if p != nil && strings.TrimSpace(p.Summary) != "" {
+		decision = p.Summary
+	}
+	options := make([]contract.ProductChoiceCardOption, 0, len(r.Options)+1)
+	for _, o := range r.Options {
+		label := fmt.Sprintf("%s: %s", o.Key, o.Label)
+		if p != nil {
+			if translated := strings.TrimSpace(p.Options[o.Key].Label); translated != "" {
+				label = fmt.Sprintf("%s: %s", o.Key, translated)
+			}
+		}
+		var frames []string
+		for _, c := range o.Cases {
+			for _, f := range c.Frames {
+				frames = append(frames, f.ArtifactId)
+			}
+		}
+		options = append(options, contract.ProductChoiceCardOption{
+			Value:            o.Key,
+			Label:            label,
+			Effect:           say(lang, "designOfferChooseEffect", ""),
+			ImageArtifactIds: frames,
+		})
+	}
+	options = append(options, contract.ProductChoiceCardOption{
+		Value:  designRework,
+		Label:  say(lang, "decisionDraftRework", ""),
+		Effect: say(lang, "designOfferReworkEffect", ""),
+	})
+	return &contract.ProductChoiceCard{
+		Decision:  decision,
+		OnSilence: say(lang, "designOfferWaiting", ""),
+		Options:   options,
+	}
 }
 
 func standaloneDraftRework(lang string) contract.ProductChoiceCardOption {

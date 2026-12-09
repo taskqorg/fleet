@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/controls/decision-block.md",
+  "route": "/conversations",
+  "states": {
+    "default": "/conversations/design-offer-one",
+    "several": "/conversations/design-offer-several"
+  },
+  "landmark": "[data-ui=question-card]"
+}
