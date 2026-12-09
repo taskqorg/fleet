@@ -1138,9 +1138,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					continue
 				}
 			}
-			if requirements != nil && requirements.Forge && publishes(e) && !hostHasProjectPublishingCapability(k.caps[id], settings, id, appReady) {
-				skip("project forge connection unavailable on "+id, "host:"+id+":forge")
-				continue
+			if requirements != nil && requirements.Forge && publishes(e) {
+				if reason := hostProjectPublishingMissingReason(k.caps[id], settings, id, appReady); reason != "" {
+					skip(reason, "host:"+id+":forge")
+					continue
+				}
 			}
 			if needsMergeReadiness {
 				probe := mergeReadinessRoute(settings, id)

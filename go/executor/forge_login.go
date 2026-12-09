@@ -26,14 +26,17 @@ var forgeLogins = struct {
 // forgeLoginRecheck: how old a forge login answer may be before it is checked again.
 const forgeLoginRecheck = 10 * time.Minute
 
+// forgeLoginRetryRecheck: how soon a failed forge login check is retried so transient errors recover quickly.
+const forgeLoginRetryRecheck = 30 * time.Second
+
 // forgeLoginVerified: the last answer for provider and host; a missing or stale one starts a background check.
 func forgeLoginVerified(provider, host string) bool {
 	key := provider + "|" + strings.ToLower(host)
 	forgeLogins.Lock()
 	defer forgeLogins.Unlock()
 	recheck := forgeLoginRecheck
-	if provider == projectpublisher.Mode {
-		recheck = 30 * time.Second
+	if provider == projectpublisher.Mode || !forgeLogins.ok[key] {
+		recheck = forgeLoginRetryRecheck
 	}
 	if at, seen := forgeLogins.at[key]; (!seen || time.Since(at) > recheck) && !forgeLogins.busy[key] {
 		forgeLogins.busy[key] = true
