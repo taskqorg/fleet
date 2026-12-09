@@ -856,7 +856,9 @@ Throughput is not the constraint. A write transaction takes a few milliseconds (
     *   Outbox ingest keeps up with 10 parallel sessions. Ten parallel Codex turns were proven live on today's outbox; the new event classes are a target to measure in Phase 4.
 *   **Durability.**
     *   Postgres is backed up by the existing nightly `pg_dump` (tight-D6). A backup counts only after a restore proof.
-    *   ClickHouse and Garage backups go to `/backup/fleet/` for the provider pull. Their restore proof is part of acceptance.
+    *   The existing PDS18 timer writes ClickHouse and Garage backups to `/backup/fleet/<UTC day>/` for the provider pull. The signed updater refreshes the installed backup script. The provider pull needs separate delivery and restore evidence.
+    *   Garage retains a complete dated filesystem tree for each restore point. A new tree hard-links objects from the latest prior mirror and syncs through a private stage. Replacements and deletions remove the stage's links before writing new bytes. A failed sync preserves older restore points. The existing rotation keeps the five newest dated directories after success and is the only operation that removes old full copies.
+    *   The nightly job reports free bytes before, the lowest sampled value and free bytes after rotation. It also reports the new Garage tree's allocated bytes and the allocated bytes removed from the dated backup trees by rotation. Qualification compares SHA-256 from the new dated tree and live Garage for one reused object and one new object.
     *   Projects with a single artifact location accept the risk of a single copy. The task view shows that risk.
 *   **Rollout & Rollback.**
     *   Rollout is phased; each phase ships on its own.
