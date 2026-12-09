@@ -1978,6 +1978,40 @@ func (q *Queries) TaskRowRecord(ctx context.Context, id string) ([]byte, error) 
 	return column_1, err
 }
 
+const taskSessionDeliveredRun = `-- name: TaskSessionDeliveredRun :one
+SELECT prior.id FROM execution current_run
+JOIN execution prior ON prior.task_id=current_run.task_id AND prior.session_id=current_run.session_id
+ AND prior.seq<current_run.seq AND prior.project_id IS NOT DISTINCT FROM current_run.project_id
+WHERE current_run.id= $1 AND current_run.task_id= $2
+ AND prior.kind='agent_run' AND prior.delegation IS NULL AND prior.tombstoned_at IS NULL
+ AND prior.state='succeeded' AND prior.observation='confirmed'
+ AND prior.data->'report'->>'outcome'='succeeded'
+ AND task_primary_attempt(prior)
+ AND EXISTS (SELECT 1 FROM artifact a WHERE a.execution_id=prior.id AND (a.task_id IS NULL OR a.task_id=prior.task_id)
+  AND a.project_id IS NOT DISTINCT FROM prior.project_id
+  AND a.required AND a.role='original' AND a.state='stored' AND a.name NOT LIKE 'mcp-lifecycle-%'
+  AND a.deleted_at IS NULL AND a.tombstoned_at IS NULL)
+ AND NOT EXISTS (SELECT 1 FROM execution later JOIN artifact b ON b.execution_id=later.id
+  WHERE later.task_id=current_run.task_id AND later.seq>prior.seq AND later.seq<=current_run.seq
+   AND later.tombstoned_at IS NULL AND task_primary_attempt(later)
+   AND b.role='original' AND b.name NOT LIKE 'mcp-lifecycle-%' AND b.tombstoned_at IS NULL)
+ORDER BY prior.seq DESC LIMIT 1
+`
+
+type TaskSessionDeliveredRunParams struct {
+	ExecutionID string
+	TaskID      *string
+}
+
+// The run of the current run's conversation that reported success and stored the task's required original, when
+// every later run, the current one included, stored no original: follow-ups that only acknowledged keep that result.
+func (q *Queries) TaskSessionDeliveredRun(ctx context.Context, arg TaskSessionDeliveredRunParams) (string, error) {
+	row := q.db.QueryRow(ctx, taskSessionDeliveredRun, arg.ExecutionID, arg.TaskID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const taskSetDirector = `-- name: TaskSetDirector :exec
 UPDATE task SET directed_by= $1,taken_from=$2,updated_at=now() WHERE id= $3
 `

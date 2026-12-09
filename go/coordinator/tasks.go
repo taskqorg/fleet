@@ -1278,10 +1278,23 @@ func acceptanceResult(q *Request, taskID string, earlier, pending, requireReport
 	earlierRequired, err := q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
 		TaskID: &taskID, ExecutionID: e.ID,
 	})
-	if err == nil && earlierRequired {
+	if err != nil || !earlierRequired {
+		return result, err
+	}
+	// Follow-ups in the delivering conversation that stored nothing, such as wakes
+	// that acknowledged child results, leave that run's result as the task's result.
+	delivered, err := q.db().TaskSessionDeliveredRun(q.ctx(), db.TaskSessionDeliveredRunParams{TaskID: &taskID, ExecutionID: e.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
 		return result, fail(409, retainedResultReconciliation)
 	}
-	return result, err
+	if err != nil {
+		return result, err
+	}
+	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID, ExecutionID: &delivered})
+	if err != nil {
+		return taskAcceptanceResult{}, err
+	}
+	return acceptanceExecutionResult(q, task, run, requireReport, "")
 }
 
 func acceptanceExecutionResult(q *Request, task db.Task, e db.TaskAcceptanceExecutionRow, requireReport bool, head string, liveEvidence ...Artifact) (taskAcceptanceResult, error) {

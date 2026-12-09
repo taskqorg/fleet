@@ -130,6 +130,24 @@ SELECT EXISTS (
 SELECT name FROM artifact WHERE execution_id=$1 AND state='stored' AND role='original'
  AND scope='prod' AND deleted_at IS NULL AND tombstoned_at IS NULL;
 
+-- name: RunHealthSessionResultNames :many
+-- Results an earlier finished run of the same task conversation stored: a follow-up turn there adds to delivered work.
+SELECT a.name FROM execution cur
+JOIN execution prior ON prior.session_id=cur.session_id AND prior.task_id=cur.task_id AND prior.seq<cur.seq
+ AND prior.state='succeeded' AND prior.tombstoned_at IS NULL
+JOIN artifact a ON a.execution_id=prior.id AND (a.task_id IS NULL OR a.task_id=prior.task_id)
+WHERE cur.id=$1 AND a.state='stored' AND a.role='original' AND a.scope='prod'
+ AND a.deleted_at IS NULL AND a.tombstoned_at IS NULL;
+
+-- name: RunHealthOpenHandoff :one
+-- Work this run handed off and that is still active: its delegations and the conversations it started.
+SELECT EXISTS (
+ SELECT 1 FROM execution c
+ WHERE c.tombstoned_at IS NULL AND c.state IN ('preparing','running','waiting')
+  AND (c.parent_execution_id=$1 OR c.session_id IN (
+   SELECT s.id FROM session s WHERE s.created_by_execution_id=$1 AND s.tombstoned_at IS NULL))
+)::boolean;
+
 -- name: RunHealthQuestionOrDelivery :one
 SELECT (
  EXISTS (SELECT 1 FROM question WHERE task_id= @task_id::text AND state='open' AND tombstoned_at IS NULL

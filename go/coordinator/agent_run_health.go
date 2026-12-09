@@ -222,8 +222,19 @@ func qualifyRunWork(q *Request, e rawObject, taskID string) error {
 	if err != nil || req.ResultOnly && len(names) > 0 || slices.ContainsFunc(names, runResultArtifact) {
 		return err
 	}
+	// A follow-up turn of a conversation that already stored the result, such as
+	// a wake that acknowledges child results, keeps that delivery.
+	delivered, err := q.db().RunHealthSessionResultNames(q.ctx(), id)
+	if err != nil || req.ResultOnly && len(delivered) > 0 || slices.ContainsFunc(delivered, runResultArtifact) {
+		return err
+	}
 	waiting, err := q.db().RunHealthQuestionOrDelivery(q.ctx(), db.RunHealthQuestionOrDeliveryParams{TaskID: taskID, ResultOnly: req.ResultOnly})
 	if err != nil || waiting {
+		return err
+	}
+	// Delegations and conversations this run started that are still working are an outstanding handoff.
+	handoff, err := q.db().RunHealthOpenHandoff(q.ctx(), &id)
+	if err != nil || handoff {
 		return err
 	}
 	if !req.ResultOnly {
