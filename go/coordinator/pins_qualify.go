@@ -60,7 +60,7 @@ func (v pinsVariant) label() string {
 }
 
 // pinsHostVariants: the trials for a proposal: every changed CLI, on every host where a ready account binds it, once per
-// configured model. current is this release's pins per target; models the configured models per harness.
+// configured model the login offers. current is this release's pins per target; models the configured models per harness.
 func pinsHostVariants(accounts []accountRec, current, candidate pinsCandidate, models map[string][]string) []pinsVariant {
 	out := []pinsVariant{}
 	seen := map[string]bool{}
@@ -75,6 +75,10 @@ func pinsHostVariants(accounts []accountRec, current, candidate pinsCandidate, m
 				continue
 			}
 			for _, m := range models[a.Harness] {
+				// A login that does not offer the model cannot qualify the CLI with it; an unprobed list still tries.
+				if b.modelRefusal(m) != "" {
+					continue
+				}
 				v := pinsVariant{Host: *b.HostID, Account: a.ID, Harness: a.Harness, Model: m, Target: target, Asset: next}
 				if !seen[v.label()] {
 					seen[v.label()] = true

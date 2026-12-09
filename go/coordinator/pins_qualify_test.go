@@ -13,7 +13,7 @@ import (
 )
 
 // TestPinsHostVariants: one trial per changed CLI, host with a ready binding and configured model; unchanged CLIs,
-// unready bindings and unknown platforms run nothing; WSL (win32) runs the linux pin.
+// unready bindings, unknown platforms and models a login's probed list lacks run nothing; WSL (win32) runs the linux pin.
 func TestPinsHostVariants(t *testing.T) {
 	asset := func(d string) harnessrelease.Asset { return harnessrelease.Asset{Version: "1.0.0", SHA256: d} }
 	current := pinsCandidate{"linux-amd64": {"codex": asset("a"), "claude": asset("c")}, "darwin-arm64": {"codex": asset("a")}}
@@ -24,6 +24,7 @@ func TestPinsHostVariants(t *testing.T) {
 	accounts := []accountRec{
 		{ID: "x", Harness: "codex", accountPayload: accountPayload{Bindings: []json.RawMessage{binding("pds18", "linux", "ready"), binding("mac", "darwin", "ready"), binding("off", "linux", "needs-login")}}},
 		{ID: "y", Harness: "codex", accountPayload: accountPayload{Bindings: []json.RawMessage{binding("pds18", "linux", "ready"), binding("win", "win32", "ready")}}},
+		{ID: "w", Harness: "codex", accountPayload: accountPayload{Bindings: []json.RawMessage{[]byte(`{"hostId":"lim","platform":"linux","readiness":"ready","models":["m1"]}`)}}},
 		{ID: "z", Harness: "claude", accountPayload: accountPayload{Bindings: []json.RawMessage{binding("pds18", "linux", "ready")}}},
 	}
 	vs := pinsHostVariants(accounts, current, candidate, map[string][]string{"codex": {"m1", "m2"}, "claude": {"s"}})
@@ -31,8 +32,8 @@ func TestPinsHostVariants(t *testing.T) {
 	for _, v := range vs {
 		labels = append(labels, v.label())
 	}
-	want := []string{"mac codex m1", "mac codex m2", "pds18 codex m1", "pds18 codex m2", "win codex m1", "win codex m2"}
-	if string(jsonBytes(labels)) != string(jsonBytes(want)) || vs[2].Account != "x" || vs[2].Asset.SHA256 != "b" {
+	want := []string{"lim codex m1", "mac codex m1", "mac codex m2", "pds18 codex m1", "pds18 codex m2", "win codex m1", "win codex m2"}
+	if string(jsonBytes(labels)) != string(jsonBytes(want)) || vs[3].Account != "x" || vs[3].Asset.SHA256 != "b" {
 		t.Fatalf("%v %+v", labels, vs)
 	}
 }

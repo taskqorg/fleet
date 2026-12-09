@@ -8,6 +8,10 @@
     {
       "harness": "claude",
       "model": "sonnet"
+    },
+    {
+      "harness": "antigravity",
+      "model": "gemini-4-neon-medium"
     }
   ],
   "id": "coding"

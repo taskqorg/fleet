@@ -4,6 +4,11 @@
       "efforts": [],
       "id": "gemini-4-hydrogen-low",
       "label": "Gemini 4 Hydrogen (low)"
+    },
+    {
+      "efforts": [],
+      "id": "gemini-4-neon-medium",
+      "label": "Gemini 4 Neon (medium)"
     }
   ],
   "claude": [
