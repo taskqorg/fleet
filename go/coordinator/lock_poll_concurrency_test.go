@@ -37,7 +37,20 @@ const testPGClusterEnv = "FLEET_TEST_PG_CLUSTER"
 
 // TestMain leaves the machine's test cluster running (pg_fixture_test.go); it drops this process's law template.
 func TestMain(m *testing.M) {
+	// No test reaches GitHub: a keyless read (githubPublic) gets 503 from a local server, and the run fails naming it.
+	var reached sync.Map
+	guard := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached.Store(r.URL.Path, true)
+		http.Error(w, "tests never read GitHub", http.StatusServiceUnavailable)
+	}))
+	githubPublicBase.Store(&guard.URL)
 	code := m.Run()
+	guard.Close()
+	reached.Range(func(path, _ any) bool {
+		fmt.Fprintf(os.Stderr, "a test read GitHub without a key: GET %s\n", path)
+		code = max(code, 1)
+		return true
+	})
 	if lawTemplate.name != "" {
 		dropTestDB(lawTemplate.sock, lawTemplate.port, lawTemplate.name)
 	}
