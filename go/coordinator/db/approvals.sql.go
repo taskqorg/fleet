@@ -46,20 +46,27 @@ func (q *Queries) ApprovalByRequest(ctx context.Context, arg ApprovalByRequestPa
 }
 
 const approvalOf = `-- name: ApprovalOf :one
-SELECT (data->'approval')::jsonb AS approval, coalesce(q.project_id, s.project_id, '')::text AS project_id
+SELECT (data->'approval')::jsonb AS approval, coalesce(q.project_id, s.project_id, '')::text AS project_id, q.execution_id, q.session_id
 FROM question q LEFT JOIN session s ON s.id = q.session_id WHERE q.id = $1 AND q.data ? 'approval'
 `
 
 type ApprovalOfRow struct {
-	Approval  []byte
-	ProjectID string
+	Approval    []byte
+	ProjectID   string
+	ExecutionID *string
+	SessionID   *string
 }
 
 // The scope of an approval card and its project (none: the question is no approval card).
 func (q *Queries) ApprovalOf(ctx context.Context, id string) (ApprovalOfRow, error) {
 	row := q.db.QueryRow(ctx, approvalOf, id)
 	var i ApprovalOfRow
-	err := row.Scan(&i.Approval, &i.ProjectID)
+	err := row.Scan(
+		&i.Approval,
+		&i.ProjectID,
+		&i.ExecutionID,
+		&i.SessionID,
+	)
 	return i, err
 }
 

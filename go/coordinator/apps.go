@@ -66,6 +66,7 @@ func (c *appCaller) narrow(p *Person) *Person {
 	out.Owner = false
 	out.Roles = []string{"operator"}
 	out.Grants = []personGrant{{Kind: "project", ID: c.ProjectID}}
+	out.ProjectScope = nil
 	return out
 }
 

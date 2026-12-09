@@ -116,7 +116,7 @@ func accessStatus(q *Request) (contract.AccessStatusReply, error) {
 			out.Counts.NeedYou++
 		}
 	}
-	if q.agent == "" && q.person != nil && q.person.Owner && !q.person.machine() {
+	if q.person != nil && q.person.Owner {
 		grants, err := q.db().ServiceGrantList(q.ctx())
 		if err != nil {
 			return out, err
@@ -770,13 +770,13 @@ func accessOnboard(q *Request, r *contract.AccessOnboardRequest) (contract.Acces
 }
 
 func canSignIn(q *Request, account accountRec) bool {
-	return q.agent == "" && q.person != nil && !q.person.machine() && (q.person.Owner || q.person.Email == account.Holder)
+	return q.person != nil && (q.person.Owner || q.person.Email == account.Holder)
 }
 
 // This branch has no write transaction, agent receipt or audit. Only the browser operation can supply a code.
 func accessSubmitLoginCode(q *Request, r *contract.AccessOnboardRequest) (contract.AccessOnboardReply, error) {
 	var no contract.AccessOnboardReply
-	if q.agent != "" || q.host != nil || q.caller != nil || q.person == nil || q.person.machine() ||
+	if q.agent != "" || q.host != nil || q.caller != nil || q.person == nil ||
 		q.r == nil || q.r.URL.Path != "/api/ops/access_onboard" {
 		return no, fail(403, "Submit authorization codes only in System › Access")
 	}

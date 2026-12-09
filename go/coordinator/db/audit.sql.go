@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const auditAppPackResult = `-- name: AuditAppPackResult :one
@@ -288,6 +290,33 @@ func (q *Queries) AuditRecords(ctx context.Context, arg AuditRecordsParams) ([]A
 		return nil, err
 	}
 	return items, nil
+}
+
+const auditTriggerAuthor = `-- name: AuditTriggerAuthor :one
+SELECT coalesce(on_behalf_of, actor)::text AS author, (on_behalf_of IS NOT NULL)::boolean AS delegated
+FROM audit_log
+WHERE target = 'trigger:' || $1::text AND field = 'revision' AND value = to_jsonb($2::int)
+  AND at >= $3::timestamptz
+ORDER BY seq DESC LIMIT 1
+`
+
+type AuditTriggerAuthorParams struct {
+	TriggerID string
+	Revision  int32
+	CreatedAt pgtype.Timestamptz
+}
+
+type AuditTriggerAuthorRow struct {
+	Author    string
+	Delegated bool
+}
+
+// Read the author of this trigger revision from its retained settings record.
+func (q *Queries) AuditTriggerAuthor(ctx context.Context, arg AuditTriggerAuthorParams) (AuditTriggerAuthorRow, error) {
+	row := q.db.QueryRow(ctx, auditTriggerAuthor, arg.TriggerID, arg.Revision, arg.CreatedAt)
+	var i AuditTriggerAuthorRow
+	err := row.Scan(&i.Author, &i.Delegated)
+	return i, err
 }
 
 const peopleCloudflareAudit = `-- name: PeopleCloudflareAudit :many

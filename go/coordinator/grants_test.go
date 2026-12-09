@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -15,6 +16,41 @@ import (
 	"fleet/contract"
 	"fleet/harnessrelease"
 )
+
+func TestApprovalResourceAuthority(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	task, session, work, card := newID(), newID(), newID(), newID()
+	lifecycleTask(t, e, task, session, work, "running")
+	continuation, judge, judgeSession := newID(), newID(), newID()
+	lifecycleSQL(t, e, "INSERT INTO session(id,task_id,directed_by) VALUES($1,$2,$3)", judgeSession, task, testOwnerEmail)
+	lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,session_id,task_id) VALUES($1,'agent_run','running',$2,$3),($4,'agent_run','running',$5,$3)",
+		continuation, session, task, judge, judgeSession)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,execution_id,text,data)
+		VALUES($1,'agent_question','desiign',$2,'Invented deployment approval',
+		'{"approval":{"action":"live-deploy","risk":"radical"}}')`, card, work)
+	for _, tc := range []struct {
+		email, run string
+		allowed    bool
+	}{
+		{"member@trial.test", "", true},
+		{"member@trial.test", "execution:" + judge, true},
+		{"member@trial.test", "execution:" + work, false},
+		{"member@trial.test", "execution:" + continuation, false},
+		{"outsider@trial.test", "execution:outside-project", false},
+	} {
+		if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+			q.person, q.agent = q.peopleSnapshot().person(tc.email), tc.run
+			err := approvalMayAnswer(q, card)
+			var refused *HTTPError
+			if tc.allowed && err != nil || !tc.allowed && (!errors.As(err, &refused) || refused.Code != 403) {
+				t.Fatalf("approval for %s / %s: %v (allowed %v)", tc.email, tc.run, err, tc.allowed)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 // Requirement: a connection lacking a catalogue tool that Fleet uses shows as missing in connections_drift, naming the
 // tool and its users, and raises problem problem:grant:<connection>; granting it again clears both. A coordinator call the

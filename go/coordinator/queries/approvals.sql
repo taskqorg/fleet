@@ -9,7 +9,7 @@ ORDER BY asked_at DESC LIMIT 1;
 
 -- name: ApprovalOf :one
 -- The scope of an approval card and its project (none: the question is no approval card).
-SELECT (data->'approval')::jsonb AS approval, coalesce(q.project_id, s.project_id, '')::text AS project_id
+SELECT (data->'approval')::jsonb AS approval, coalesce(q.project_id, s.project_id, '')::text AS project_id, q.execution_id, q.session_id
 FROM question q LEFT JOIN session s ON s.id = q.session_id WHERE q.id = $1 AND q.data ? 'approval';
 
 -- name: ApprovalOpenForSession :many

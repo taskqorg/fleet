@@ -398,7 +398,7 @@ func sessionRename(q *Request, b *contract.SessionRenameRequest) (contract.Sessi
 	if err != nil {
 		return contract.SessionRenameReply{}, err
 	}
-	if err := sessionDirects(q, &s); err != nil {
+	if err := sessionSettingsAccess(q, &s); err != nil {
 		return contract.SessionRenameReply{}, err
 	}
 	by := actor(q, "operator")

@@ -248,6 +248,20 @@ func (q *Queries) OpenConversationPage(ctx context.Context, arg OpenConversation
 	return items, nil
 }
 
+const privateSessionHandoutGranted = `-- name: PrivateSessionHandoutGranted :one
+SELECT (project_id IS NULL AND director_access_revoked_at IS NULL)::boolean AS granted
+FROM session WHERE id = $1::text AND tombstoned_at IS NULL
+FOR SHARE NOWAIT
+`
+
+// Hold the private grant through first command delivery. Roster revocation updates this row.
+func (q *Queries) PrivateSessionHandoutGranted(ctx context.Context, sessionID string) (bool, error) {
+	row := q.db.QueryRow(ctx, privateSessionHandoutGranted, sessionID)
+	var granted bool
+	err := row.Scan(&granted)
+	return granted, err
+}
+
 const receiptInsert = `-- name: ReceiptInsert :exec
 INSERT INTO agent_tool_receipt(id, execution_id, directing_email, operation, payload_sha, result, authority)
 VALUES ($1, $2, $3, $4, $5, $6, $7)

@@ -857,6 +857,79 @@ type pollExecutionView struct {
 	DirectedBy        json.RawMessage `json:"directedBy"`
 }
 
+const handoutPermissionWait = "Waiting for current project and message authority to hand out the command."
+
+// Check authority before first delivery. A committed handout can already be in flight.
+func commandHandoutAuthority(q *Request, cv pollCommandView, e agentExecution, kind string) (bool, error) {
+	if cv.HandedOut == nil || *cv.HandedOut || kind != "agent_run" ||
+		(cv.Kind != "start" && cv.Kind != "steer") {
+		return true, nil
+	}
+	if e.ProjectID == "" && e.SessionID != "" {
+		allowed, err := q.db().PrivateSessionHandoutGranted(q.ctx(), e.SessionID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil || !allowed {
+			return allowed, err
+		}
+	}
+	director := firstString(e.TakenFrom, e.DirectedBy)
+	if director != "" {
+		p, err := resolvePersonLive(q, director)
+		if err != nil || !mayWriteProject(p) || e.ProjectID != "" && !mayAccessProjectID(p, e.ProjectID) {
+			return false, err
+		}
+		if cv.Kind == "start" {
+			allowed, err := preparedSubscriptionAllowed(q, p, e.ProjectID, e.EffectiveAccount)
+			if err != nil || !allowed {
+				return allowed, err
+			}
+		}
+	}
+	email, boundProject := e.MessageSender, e.MessageSenderProject
+	if cv.Kind == "steer" {
+		messages, err := queuedMessages(q, db.QueuedMessagesParams{SteerCommandID: &cv.ID})
+		if err != nil || len(messages) == 0 {
+			return err == nil, err
+		}
+		m := messages[0]
+		email, boundProject = taskMessageAuthor(agentSession{TaskID: e.TaskID}, m), m.SenderProject
+	}
+	if email == "" {
+		return true, nil
+	}
+	if boundProject != "" && boundProject != e.ProjectID {
+		return false, nil
+	}
+	sender, err := taskMessageSender(q, email, boundProject)
+	if err != nil {
+		return false, err
+	}
+	return mayDirectIssuedRun(q, sender, e)
+}
+
+// The selected subscription is a live grant until the first handout commits.
+func preparedSubscriptionAllowed(q *Request, director *Person, project string, effective json.RawMessage) (bool, error) {
+	var binding resolvedAccount
+	if json.Unmarshal(effective, &binding) != nil || binding.AccountID == "" {
+		return true, nil
+	}
+	row, err := q.db().AccountRowForHandout(q.ctx(), binding.AccountID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	account, err := accountRecOf(row)
+	if err != nil {
+		return false, err
+	}
+	return account.Intake != "paused" && account.Holder == binding.Holder &&
+		(account.Holder == director.Email || fullAccess(director) || project != "" && inList(takeProjectsOf(account.Take), project)), nil
+}
+
 // pollReadyCommand: command c as the host gets it now, or nil while it is not ready. The ready filter may rewrite the
 // command (delegation inputs), so the reply is the command as stored after it.
 func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandView, prepared map[string]pollPreparedEntry, caps []string, fixedCapture bool) (*contract.Command, error) {
@@ -899,7 +972,14 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		}
 		cv = pollCommandOf(rows[0], cv.HostID)
 	}
-	e, err := executionRawGet(wq, cv.ExecutionID) // open: the delegation and handoff gates may rewrite it
+	row, err := wq.db().ExecutionByID(wq.ctx(), cv.ExecutionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, errNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	e, err := executionRawOf(row) // open: the delegation and handoff gates may rewrite it
 	if err != nil {
 		return nil, err
 	}
@@ -918,6 +998,24 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		director, _ := rawAny(ev.DirectedBy).(string)
 		if allowed, err := holderMayRun(wq, hostDoc.holder(), project, director); err != nil || !allowed {
 			return nil, err
+		}
+	}
+	if cv.HandedOut != nil && !*cv.HandedOut && (cv.Kind == "start" || cv.Kind == "steer") {
+		allowed, err := commandHandoutAuthority(wq, cv, agentView[agentExecution](e), string(row.Kind))
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
+			if cv.Kind == "start" && rawText(e["waitDetail"]) != handoutPermissionWait {
+				return nil, wq.db().DispWaitReason(wq.ctx(), db.DispWaitReasonParams{ID: cv.ExecutionID,
+					WaitReason: ptr("permission"), WaitDetail: ptr(handoutPermissionWait)})
+			}
+			return nil, nil
+		}
+		if cv.Kind == "start" && rawText(e["waitDetail"]) == handoutPermissionWait {
+			if err := wq.db().DispWaitReason(wq.ctx(), db.DispWaitReasonParams{ID: cv.ExecutionID, WaitDetail: ptr("")}); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if cv.Kind != "stop" && !fixedCapture {

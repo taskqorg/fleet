@@ -270,15 +270,17 @@ func authorizePrimaryPipeline(q *Request, taskID, projectID string) error {
 	if !idOK(taskID) || projectID == "" {
 		return fail(400, "Expected taskId and its projectId")
 	}
-	if q.agent != "" || q.caller != nil || q.person == nil {
-		return fail(403, "Only the task director or Fleet owner can start a primary task pipeline")
+	if !mayEditProject(q) {
+		return fail(403, "Starting primary task work requires project write access")
+	}
+	if q.caller != nil {
+		return fail(403, "The app's pipeline grant does not authorize starting primary work on a task")
 	}
 	task, err := taskLoad(q, taskID)
 	if err != nil {
 		return err
 	}
-	if deref(task.ProjectID) != projectID || !mayAccessProjectID(q.person, projectID) ||
-		(!fullAccess(q.person) && q.person.Email != deref(task.DirectedBy)) {
+	if deref(task.ProjectID) != projectID || !mayAccessProjectID(q.person, projectID) {
 		return fail(403, "The task and its project must be under the pipeline operator's authority")
 	}
 	return nil

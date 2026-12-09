@@ -338,3 +338,70 @@ func TestBotRunsIncludesLoggedSkips(t *testing.T) {
 		t.Fatalf("the subject conversation wake lost its admission provenance: %+v", subject)
 	}
 }
+
+// An ordinary message queued behind a bot turn resumes when the project grant returns.
+func TestBotQueuedMessageWaitsForProjectPermission(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project, operator = "desiign", "member@trial.test"
+	member := e.ownerHeaders()
+	member["X-Fleet-Person"] = operator
+	bot := newID()
+	e.opInto(t, "bot_settings_save", doc{"botId": bot, "projectId": project, "baseRevision": 0,
+		"settings": doc{"name": "Permission fixture", "purpose": "Verify the queue", "profileId": "pm", "instructions": "fixture", "soul": "fixture"}},
+		member, &contract.BotSettingsSaveReply{})
+	var first contract.BotRunReply
+	e.opInto(t, "bot_run", doc{"botId": bot, "requestId": "permission-first", "text": "Invented first turn"}, member, &first)
+	if first.Run == nil || first.Run.ExecutionId == nil {
+		t.Fatal("fixture did not admit a first turn")
+	}
+	send := func(id string) {
+		t.Helper()
+		var reply contract.MessageSendReply
+		e.opInto(t, "message_send", doc{"sessionId": first.SessionId, "requestId": id, "text": "Invented queued message"},
+			e.ownerHeaders(), &reply)
+		if queued, _ := jsonBool(reply["queued"]); !queued {
+			t.Fatalf("message %s did not queue: %+v", id, reply)
+		}
+	}
+	send("permission-pending")
+	blocker := newID()
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,session_id,text,state,addressed_to)
+		VALUES($1,'operator_decision',$2,$3,'Invented technical blocker','open','bot:'||$4)`, blocker, project, first.SessionId, bot)
+	lifecycleSQL(t, e, `INSERT INTO queued_message(id,session_id,project_id,request_id,state,source,text,created_at,payload)
+		VALUES($1,$2,$3,'blocker:'||$4,'queued','trigger','Invented technical wake',now()+interval '1 millisecond',
+			'{"botWake":{"cause":"needs_you"}}')`, newID(), first.SessionId, project, blocker)
+	lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email=$1 AND object_kind='project' AND object_id=$2", operator, project)
+	lifecycleSQL(t, e, "UPDATE execution SET state='succeeded', ended_at=now() WHERE id=$1", *first.Run.ExecutionId)
+	promote := func() {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+			return agentPromoteOnly(q, first.SessionId)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(id, wantState, wantReason string) {
+		t.Helper()
+		var state, reason string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, coalesce(payload->>'error','')
+			FROM queued_message WHERE session_id=$1 AND request_id=$2`, first.SessionId, id).
+			Scan(&state, &reason); err != nil || state != wantState || reason != wantReason {
+			t.Fatalf("%s state=%q reason=%q (%v)", id, state, reason, err)
+		}
+	}
+	promote()
+	const reason = "Bot director no longer has access to project " + project
+	check("permission-pending", "queued", reason)
+	check("blocker:"+blocker, "failed", reason)
+	send("permission-arrived")
+	check("permission-arrived", "queued", reason)
+
+	lifecycleSQL(t, e, "INSERT INTO person_grant (email, object_kind, object_id) VALUES ($1,'project',$2)", operator, project)
+	lifecycleSQL(t, e, "UPDATE person SET roles=ARRAY['viewer'] WHERE email=$1", operator)
+	promote()
+	check("permission-pending", "queued", reason)
+	lifecycleSQL(t, e, "UPDATE person SET roles=ARRAY['operator'] WHERE email=$1", operator)
+	promote()
+	check("permission-pending", "started", "")
+	check("permission-arrived", "queued", reason)
+}

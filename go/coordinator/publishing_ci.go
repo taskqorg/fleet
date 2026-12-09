@@ -223,7 +223,7 @@ func publishingRerunFailed(q *Request, r *contract.PublishingRerunFailedRequest)
 		if err := json.Unmarshal(prior.Payload, &original); err != nil {
 			return none, err
 		}
-		if original.Session != request.Session || original.Director != request.Director ||
+		if original.Session != request.Session ||
 			string(jsonBytes(original.Request)) != string(jsonBytes(request.Request)) {
 			return none, fail(409, "CI recovery request identity conflict")
 		}
@@ -235,9 +235,6 @@ func publishingRerunFailed(q *Request, r *contract.PublishingRerunFailedRequest)
 	payload, err := ciSource(q, projectID, executionID)
 	if err != nil {
 		return none, err
-	}
-	if q.person == nil || (q.person.Email != payload.Director && (q.agent != "" || !fullAccess(q.person))) {
-		return none, fail(403, "CI recovery source belongs to another director")
 	}
 	// A provider PR is a single budget even when the repository is bound to more than one Fleet project.
 	roundKey := ciRecoveryRoundKey(payload.Target.Host, payload.Target.Repo, strconv.FormatInt(r.Number, 10), r.ExpectedHeadSha)
@@ -409,7 +406,7 @@ func ciCheckSource(q *Request, row db.PublishingCiRecovery, p ciRecoveryPayload)
 	if err != nil {
 		return err
 	}
-	if fresh.Task != p.Task || fresh.Session != p.Session || fresh.Director != p.Director ||
+	if fresh.Task != p.Task || fresh.Session != p.Session ||
 		fresh.Target.Provider != p.Target.Provider || fresh.Target.Host != p.Target.Host ||
 		fresh.Target.Repo != p.Target.Repo || fresh.Target.BaseBranch != p.Target.BaseBranch ||
 		deref(fresh.Target.Branch) != deref(p.Target.Branch) ||
@@ -638,9 +635,11 @@ func ciRecoveryHandoff(q *Request, row db.PublishingCiRecovery, p ciRecoveryPayl
 	if err != nil {
 		return err
 	}
-	person := q.peopleSnapshot().person(p.Director)
-	if session != nil && session.ProjectID == row.ProjectID && session.ArchivedAt == nil &&
-		session.DirectorAccessRevokedAt == nil && person != nil && mayAccessProjectID(person, row.ProjectID) &&
+	authorized, err := taskSessionAuthorized(q, session)
+	if err != nil {
+		return err
+	}
+	if authorized && session.ProjectID == row.ProjectID &&
 		firstString(session.DeliveryID, session.TaskID) == p.Task &&
 		(task.State == db.TaskStateInProgress || task.State == db.TaskStateWaiting) {
 		if _, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &p.Session, RequestId: ptr("ci-recovery:" + row.ID),

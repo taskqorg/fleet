@@ -229,8 +229,8 @@ func hashFrom(state string) (hash.Hash, error) {
 // uploadBegin: the session's project when sessionId names one the caller sees, else projectId under the caller's grant.
 func uploadBegin(q *Request, b *contract.ArtifactUploadBeginRequest) (contract.ArtifactUploadBeginReply, error) {
 	var none contract.ArtifactUploadBeginReply
-	if q.person == nil || q.agent != "" {
-		return none, fail(403, "Uploads are made by a person; an agent attaches its artifact_save outputs")
+	if q.person == nil || isViewer(q.person) {
+		return none, fail(403, "Uploads require write access")
 	}
 	if b.Size < 0 {
 		return none, fail(400, "Invalid size")
@@ -454,8 +454,8 @@ func (a *App) uploadPart(w http.ResponseWriter, r *http.Request) {
 		if err := a.authorize(q); err != nil {
 			return nil, err
 		}
-		if q.person == nil || q.agent != "" { // the gate of artifact_upload_begin
-			return nil, fail(403, "Uploads are made by a person")
+		if q.person == nil || isViewer(q.person) {
+			return nil, fail(403, "Uploads require write access")
 		}
 		id := r.PathValue("id")
 		if !uploadIDPattern.MatchString(id) {

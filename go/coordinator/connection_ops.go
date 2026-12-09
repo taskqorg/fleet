@@ -116,8 +116,8 @@ func connectionsCreate(q *Request, r *contract.ConnectionsCreateRequest) (any, e
 		return nil, fail(400, "Expected name and a known provider")
 	}
 	if provider == contract.ProjectHTTPProvider {
-		if !fullAccess(q.person) || q.agent != "" {
-			return nil, fail(403, "A full-access person must configure the HTTP destination")
+		if !fullAccess(q.person) {
+			return nil, fail(403, "Configuring the HTTP destination requires Fleet administration access")
 		}
 		if r.Http == nil {
 			return nil, fail(400, "project-http requires an http policy")
@@ -289,9 +289,6 @@ func connectionsSetAccess(q *Request, r *contract.ConnectionsSetAccessRequest) (
 
 func connectionsSetHTTP(q *Request, r *contract.ConnectionsSetHttpRequest) (contract.ConnectionsSetHttpReply, error) {
 	var no contract.ConnectionsSetHttpReply
-	if q.agent != "" {
-		return no, fail(403, "A full-access person must configure the HTTP destination")
-	}
 	c, err := connNamed(q, r.Connection)
 	if err != nil {
 		return no, err

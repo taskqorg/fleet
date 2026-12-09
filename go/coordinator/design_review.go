@@ -369,8 +369,8 @@ func createDesignOffer(q *Request, r *contract.DesignOfferRequest) (contract.Des
 		}
 	}
 	owner := q.peopleSnapshot().person(ownerEmail(q))
-	if owner == nil || owner.machine() {
-		return out, fail(409, "No human Fleet owner is configured")
+	if owner == nil {
+		return out, fail(409, "No Fleet owner is configured")
 	}
 	digest, err := designDigest(q, r, e.ProjectID, e.TaskID, e.ID, true, true)
 	if err != nil {
@@ -435,6 +435,13 @@ func designQuestion(q *Request, r *contract.DesignOfferRequest) (string, []strin
 	return b.String(), append(keys, designRework), nil
 }
 
+func designDecisionRecipient(q *Request, row db.Question) error {
+	if q.person == nil || !q.person.Owner || deref(row.AddressedTo) != q.person.Email {
+		return fail(403, "Only the addressed Fleet owner can choose a design")
+	}
+	return requireIndependentJudge(q, q.agent, deref(row.ExecutionID), deref(row.SessionID))
+}
+
 func checkCurrentDesignDecision(q *Request, row db.Question, answer string) error {
 	latest, err := q.db().LatestDesignOffer(q.ctx(), row.TaskID)
 	if err != nil {
@@ -450,6 +457,9 @@ func checkCurrentDesignDecision(q *Request, row db.Question, answer string) erro
 }
 
 func observeDesignDecision(q *Request, row db.Question) error {
+	if err := designDecisionRecipient(q, row); err != nil {
+		return err
+	}
 	if err := readActiveDesignTask(q, deref(row.TaskID), deref(row.ProjectID)); err != nil {
 		return err
 	}
@@ -468,6 +478,9 @@ func checkDesignEvidence(q *Request, row db.Question, s *designSeal, lock bool) 
 }
 
 func designMayAnswer(q *Request, row db.Question, s *designSeal, answer string) error {
+	if err := designDecisionRecipient(q, row); err != nil {
+		return err
+	}
 	if err := activeDesignTask(q, deref(row.TaskID), deref(row.ProjectID)); err != nil {
 		return err
 	}

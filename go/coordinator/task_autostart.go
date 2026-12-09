@@ -83,12 +83,16 @@ func autoStartTask(q *Request, t db.DispStartableTasksRow) error {
 		}
 		return q.db().DispTaskSetWaitReason(q.ctx(), db.DispTaskSetWaitReasonParams{ID: t.ID, WaitReason: &reason})
 	}
-	director := q.peopleSnapshot().person(t.DirectedBy)
-	if director == nil {
-		if serviceGrantName.MatchString(t.DirectedBy) {
-			return fail(403, "The machine task director is unavailable")
+	director, err := resolvePersonLive(q, firstString(t.DirectedBy, ownerEmailOf(q.app)))
+	if err != nil {
+		return err
+	}
+	if !mayWriteProject(director) || !mayAccessProjectID(director, t.ProjectID) {
+		const permissionWait = "permission"
+		if t.WaitReason == permissionWait {
+			return nil
 		}
-		director = q.peopleSnapshot().person(ownerEmailOf(q.app))
+		return q.db().DispTaskSetWaitReason(q.ctx(), db.DispTaskSetWaitReasonParams{ID: t.ID, WaitReason: ptr(permissionWait)})
 	}
 	text := autoStartText(t)
 	if role == "designer" {

@@ -1629,7 +1629,7 @@ func publishingCloseOwner(q *Request, project, prefix, branch string, ref contra
 }
 
 func publishingClosePR(q *Request, r *contract.PublishingClosePrRequest) (contract.PublishingClosePrReply, error) {
-	if q.person == nil || !fullAccess(q.person) || q.agent != "" {
+	if q.person == nil || !fullAccess(q.person) {
 		return contract.PublishingClosePrReply{}, fail(403, "Closing a request requires a Fleet operator with full access")
 	}
 	if strings.HasPrefix(strings.TrimSpace(r.RequestId), publishingGCRequestPrefix) {

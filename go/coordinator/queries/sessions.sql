@@ -129,3 +129,9 @@ SELECT EXISTS(SELECT 1 FROM command
 
 -- name: BotSubjectSessionIDs :many
 SELECT id FROM session WHERE subject = ANY(@subjects::text[]) AND bot_id IS NOT NULL AND tombstoned_at IS NULL;
+
+-- name: PrivateSessionHandoutGranted :one
+-- Hold the private grant through first command delivery. Roster revocation updates this row.
+SELECT (project_id IS NULL AND director_access_revoked_at IS NULL)::boolean AS granted
+FROM session WHERE id = @session_id::text AND tombstoned_at IS NULL
+FOR SHARE NOWAIT;

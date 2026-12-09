@@ -120,7 +120,7 @@ func declareDesignImpact(q *Request, id, impact string, approvedQuestion bool) e
 		if needsDesignSelection(task) || impact != "visual" && impact != "unknown" {
 			return fail(409, "After the first implementation writer, only promotion to full design is allowed")
 		}
-		if !humanFleetOwner(q) && !(approvedQuestion && fullAccess(q.person)) {
+		if q.person == nil || !q.person.Owner && !(approvedQuestion && fullAccess(q.person)) {
 			return fail(403, "Only the Fleet owner can promote a task after its first implementation writer")
 		}
 		if err := checkDesignPromotion(q, id); err != nil {

@@ -59,13 +59,16 @@ type personGrant = struct {
 
 func resolveAccessQuery(ctx context.Context, tx pgx.Tx, email string, share bool) (*Person, error) {
 	p, err := resolveRosterAccess(ctx, tx, email, share)
-	if err != nil || !serviceGrantName.MatchString(email) {
+	if err != nil {
 		return p, err
 	}
 	d := db.New(tx)
+	if !serviceGrantName.MatchString(email) {
+		return resolveProjectOnlyScope(ctx, d, p)
+	}
 	grant, err := d.ServiceGrantManagedPerson(ctx, email)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return p, nil
+		return resolveProjectOnlyScope(ctx, d, p)
 	}
 	if err != nil {
 		return nil, err
@@ -82,6 +85,17 @@ func resolveAccessQuery(ctx context.Context, tx pgx.Tx, email string, share bool
 			return nil, err
 		}
 		p.MachineProjects = append([]string{}, ids...)
+	}
+	return p, nil
+}
+
+func resolveProjectOnlyScope(ctx context.Context, d *db.Queries, p *Person) (*Person, error) {
+	if hasAllProjects(p) && !fullAccess(p) && !hasRole(p, "architect") && !isViewer(p) {
+		ids, err := d.ServiceGrantProjectIDs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		p.ProjectScope = append([]string{}, ids...)
 	}
 	return p, nil
 }
@@ -180,6 +194,10 @@ func seedProjectDefinitions() ([]definitionFile, map[string]error) {
 	return files, broken
 }
 
+func isManagedMachinePrincipal(p *Person) bool {
+	return p != nil && p.MachineProjects != nil
+}
+
 func refreshRequestAccess(q *Request) error {
 	if q.person == nil {
 		return nil
@@ -200,7 +218,7 @@ func refreshRequestAccess(q *Request) error {
 	if q.caller != nil {
 		p = q.caller.narrow(p)
 	}
-	if project := q.agentRunProject; project != "" && p.MachineProjects != nil {
+	if project := q.agentRunProject; project != "" && isManagedMachinePrincipal(p) {
 		if !hasRole(p, "operator") || !mayAccessProjectID(p, project) {
 			return fail(403, "The machine grant no longer admits this run project")
 		}

@@ -211,19 +211,18 @@ func (q *Queries) DispAssignedMemoryRuns(ctx context.Context, projects []string)
 
 const dispAttachmentJoin = `-- name: DispAttachmentJoin :execrows
 
-UPDATE artifact SET session_id= $1 WHERE id= $2 AND (session_id= $1 OR (NOT $3::boolean AND session_id IS NULL))
+UPDATE artifact SET session_id= $1 WHERE id= $2 AND (session_id= $1 OR session_id IS NULL)
 `
 
 type DispAttachmentJoinParams struct {
 	SessionID *string
 	ID        string
-	Agent     bool
 }
 
 // Attachments (attachments.go).
-// A person's upload joins the session it is sent in (unattached or already its own); an agent's only when already its own.
+// An upload joins a conversation once. The caller checks the project's grant and the session in scope.
 func (q *Queries) DispAttachmentJoin(ctx context.Context, arg DispAttachmentJoinParams) (int64, error) {
-	result, err := q.db.Exec(ctx, dispAttachmentJoin, arg.SessionID, arg.ID, arg.Agent)
+	result, err := q.db.Exec(ctx, dispAttachmentJoin, arg.SessionID, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -1634,16 +1633,21 @@ func (q *Queries) DispVerifiedStores(ctx context.Context, artifactID string) ([]
 }
 
 const dispWaitReason = `-- name: DispWaitReason :exec
-UPDATE execution SET wait_reason=$1::text WHERE id = $2
+UPDATE execution
+SET wait_reason=$1::text,
+ data=CASE WHEN $2::text IS NULL THEN data
+      ELSE data || jsonb_build_object('waitReason', $1::text, 'waitDetail', $2::text) END
+WHERE id = $3
 `
 
 type DispWaitReasonParams struct {
 	WaitReason *string
+	WaitDetail *string
 	ID         string
 }
 
 func (q *Queries) DispWaitReason(ctx context.Context, arg DispWaitReasonParams) error {
-	_, err := q.db.Exec(ctx, dispWaitReason, arg.WaitReason, arg.ID)
+	_, err := q.db.Exec(ctx, dispWaitReason, arg.WaitReason, arg.WaitDetail, arg.ID)
 	return err
 }
 

@@ -38,6 +38,7 @@ import (
 type Person struct {
 	AccessVersion   string   `json:"-"`
 	MachineProjects []string `json:"-"` // resolved from the approved managed grant
+	ProjectScope    []string `json:"-"` // named projects in a project-only wildcard grant
 	Email           string   `json:"email"`
 	Name            string   `json:"name"`
 	Roles           []string `json:"roles"`
@@ -353,8 +354,8 @@ func personRow(raw json.RawMessage) (*Person, error) {
 		return nil, errors.New("a viewer (" + p.Email + ") has project grants only and is not the owner")
 	}
 	for _, g := range p.Grants {
-		if !((g.Kind == "project" && g.ID != "" && !strings.ContainsAny(g.ID, ",\r\n\t ") && (g.ID != "*" || hasRole(&p, "architect") || isViewer(&p))) ||
-			(g.Kind == "lab" && g.ID == "personal" && p.AccessCommonName == "") || g.Kind == "*") {
+		if !((g.Kind == "project" && g.ID != "" && !strings.ContainsAny(g.ID, ",\r\n\t ")) ||
+			(g.Kind == "lab" && g.ID == "personal") || g.Kind == "*") {
 			return nil, errors.New("grants of " + p.Email + " must be [{kind, id}]")
 		}
 	}
@@ -478,7 +479,10 @@ func scopeOf(p *Person) *Scope {
 	if p == nil || fullAccess(p) {
 		return nil
 	}
-	if hasAllProjects(p) {
+	if p.ProjectScope != nil {
+		return &Scope{ProjectIDs: strings.Join(p.ProjectScope, ","), Person: p.Email}
+	}
+	if hasAllProjects(p) && (hasRole(p, "architect") || isViewer(p)) {
 		return &Scope{ProjectIDs: "*", Person: p.Email}
 	}
 	ids := []string{}

@@ -25,6 +25,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const triggerPermissionWait = "Waiting for current project authority on the trigger target."
+
 // triggerTickMs: the pass interval. A trigger every this often or less checks each pass, as the watch did.
 func triggerTickMs() int64 { return envMs("FLEET_TRIGGER_TICK_MS", 15000).Milliseconds() }
 
@@ -93,21 +95,51 @@ func triggerTargetOfRow(q *Request, t db.Trigger) (triggerTarget, error) {
 	return triggerTargetOf(q, deref(t.SessionID), deref(t.BotID))
 }
 
-// manages: the caller may create, change, run and delete triggers of the target: the person who directs the session
-// or the bot, a person with full access, and an agent for its own session or one its director directs.
+// manages checks the trigger target and the projects its change watch could read.
 func (t triggerTarget) manages(q *Request) error {
+	if q.agent != "" {
+		run, err := q.db().ExecutionByID(q.ctx(), strings.TrimPrefix(q.agent, "execution:"))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err != nil || (t.bot != nil && deref(run.BotID) != t.botID) || (t.bot == nil && deref(run.SessionID) != t.sessionID) {
+			return fail(403, "Agent trigger settings require the calling conversation or its own bot")
+		}
+	}
 	if t.bot != nil {
 		return botDirects(q, t.bot.BotRecord)
 	}
-	if q.person == nil || fullAccess(q.person) || deref(t.session.DirectedBy) == q.person.Email {
+	if botID := deref(t.session.BotID); botID != "" {
+		bot, err := readBot(q, botID)
+		if err != nil {
+			return err
+		}
+		return botDirects(q, bot)
+	}
+	if fullAccess(q.person) {
 		return nil
 	}
-	if q.agent != "" {
-		if e, err := getExecution(q, strings.TrimPrefix(q.agent, "execution:")); err == nil && e.SessionID == t.sessionID {
+	if t.projectID == nil {
+		if deref(t.session.DirectedBy) == q.person.Email {
 			return nil
 		}
+		return fail(403, "Trigger settings require access to the private conversation")
 	}
-	return fail(403, "Session is directed by someone else")
+	if !mayAccessProjectID(q.person, *t.projectID) {
+		return fail(403, "Trigger settings require access to the conversation’s project")
+	}
+	s, err := sessionByID(q, t.sessionID)
+	if err != nil {
+		return err
+	}
+	allowed, err := mayDirectTaskRun(q, q.person, s.DirectedBy, s.ProjectID, s.AgentConfig, nil)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return fail(403, "Trigger settings require the conversation’s current run grants")
+	}
+	return projectSetCheck(q, t.session.focus())
 }
 
 // writable: a session target whose task is cancelled takes no new triggers (taskAllowsWork).
@@ -708,8 +740,87 @@ func triggerBusy(q *Request, t db.Trigger) (bool, error) {
 	return q.db().BotTriggerWakeQueued(q.ctx(), db.BotTriggerWakeQueuedParams{BotID: t.BotID, Column2: t.ID})
 }
 
+type triggerAuthor struct {
+	person  *Person
+	project string
+}
+
+// A stored trigger revision acts within the grants of the actor who configured it.
+func triggerSendAuthority(q *Request, t db.Trigger, target triggerTarget, manual bool) (triggerAuthor, bool, error) {
+	var author triggerAuthor
+	if target.session == nil || deref(target.session.BotID) != "" {
+		return author, true, nil
+	}
+	s, err := sessionByID(q, target.sessionID)
+	if err != nil {
+		return author, false, err
+	}
+	if s.ProjectID == "" && s.DirectorAccessRevokedAt != nil {
+		return author, false, nil
+	}
+	if manual {
+		author.person, author.project = q.person, q.agentRunProject
+		return author, true, nil // triggerManaged checked the caller's current grants.
+	}
+	saved, err := q.db().AuditTriggerAuthor(q.ctx(), db.AuditTriggerAuthorParams{TriggerID: t.ID, Revision: t.Revision, CreatedAt: tsOf(&t.CreatedAt)})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && saved.Author == "fleet" {
+		return author, true, nil // Legacy and coordinator triggers were admitted as work of the target.
+	}
+	if err != nil {
+		return author, false, err
+	}
+	author.person, err = resolvePersonLive(q, saved.Author)
+	if err != nil {
+		return author, false, err
+	}
+
+	if s.ProjectID == "" {
+		return author, mayWriteProject(author.person) && (fullAccess(author.person) || author.person.Email == s.DirectedBy), nil
+	}
+	if saved.Delegated && isManagedMachinePrincipal(author.person) {
+		author.project = deref(t.ProjectID)
+		if author.project != s.ProjectID {
+			return author, false, nil
+		}
+		author.person, err = taskMessageSender(q, saved.Author, author.project)
+		if err != nil {
+			return author, false, err
+		}
+	}
+	allowed, err := mayDirectTaskRun(q, author.person, s.DirectedBy, s.ProjectID, s.AgentConfig, nil)
+	if err != nil || !allowed {
+		return author, allowed, err
+	}
+	return author, !slices.ContainsFunc(target.session.focus(), func(project string) bool {
+		return !mayAccessProjectID(author.person, project)
+	}), nil
+}
+
 // triggerCheck: one check of t; manual fires whatever the time and the condition say. Reports whether it sent.
 func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time, manual bool) (bool, error) {
+	var directedBy string
+	if target.bot != nil {
+		directedBy = target.bot.Director
+	} else {
+		directedBy = deref(target.session.DirectedBy)
+	}
+	dir, err := resolvePersonLive(q, firstString(directedBy, ownerEmail(q)))
+	if err != nil {
+		return false, err
+	}
+	focusDenied := target.session != nil && slices.ContainsFunc(target.session.focus(), func(project string) bool {
+		return !mayAccessProjectID(dir, project)
+	})
+	sender, authorized, err := triggerSendAuthority(q, t, target, manual)
+	if err != nil {
+		return false, err
+	}
+	if !mayWriteProject(dir) || (target.projectID != nil && !mayAccessProjectID(dir, *target.projectID)) || focusDenied || !authorized {
+		if deref(t.LastError) == triggerPermissionWait {
+			return false, nil
+		}
+		return false, q.db().TriggerSetError(q.ctx(), db.TriggerSetErrorParams{ID: t.ID, Error: triggerPermissionWait})
+	}
 	if !manual && !t.Shadow {
 		if busy, err := triggerBusy(q, t); err != nil || busy {
 			return false, err
@@ -723,7 +834,7 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 	var parts []threadPart
 	if len(t.IfChanged) > 0 {
 		var err error
-		if parts, cursor, limits, err = triggerChanges(q, t, target, now); err != nil {
+		if parts, cursor, limits, err = triggerChanges(q, t, target, dir, now); err != nil {
 			return false, err
 		}
 	}
@@ -755,6 +866,7 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 		_, err := q.db().TriggerState(q.ctx(), st)
 		return false, err
 	}
+	var shared []db.Trigger
 	sharedScan := false
 	if len(t.IfChanged) > 0 {
 		// The message lists every change the target's change triggers watch, from the earliest of their cursors, so
@@ -765,7 +877,8 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 		}
 		if all.IfChanged != nil {
 			sharedScan = true
-			if parts, cursor, st.LimitsSignaled, err = triggerChanges(q, all, target, now, sources...); err != nil {
+			shared = sources[1:]
+			if parts, cursor, st.LimitsSignaled, err = triggerChanges(q, all, target, dir, now, sources...); err != nil {
 				return false, err
 			}
 			if st.LimitsSignaled == nil {
@@ -777,13 +890,11 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 	sent := false
 	if manual || len(t.IfChanged) == 0 || len(parts) > 0 {
 		var err error
-		sent, err = triggerSend(q, t, target, slot, parts, now, manual)
+		sent, err = triggerSend(q, t, target, slot, parts, now, manual, sender)
 		if err != nil {
 			return false, err
 		}
 	}
-	share := len(t.IfChanged) > 0
-	sessionID, botID := target.ref()
 	commit := func(q *Request, sent bool) error {
 		if sharedScan && st.ChangeCursor != t.ChangeCursor {
 			oldest, err := q.db().StreamOldestCursor(q.ctx(), []int64{t.ChangeCursor, st.ChangeCursor})
@@ -808,10 +919,15 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 				return err
 			}
 		}
-		if !share {
+		if len(shared) == 0 {
 			return nil
 		}
-		return q.db().TriggerShareCursor(q.ctx(), db.TriggerShareCursorParams{ChangeCursor: cursor, ID: t.ID, SessionID: sessionID, BotID: botID})
+		ids, revisions := make([]string, 0, len(shared)), make([]int32, 0, len(shared))
+		for _, sibling := range shared {
+			ids = append(ids, sibling.ID)
+			revisions = append(revisions, sibling.Revision)
+		}
+		return q.db().TriggerShareCursor(q.ctx(), db.TriggerShareCursorParams{ChangeCursor: cursor, Ids: ids, Revisions: revisions})
 	}
 	if q.later != nil && len(q.later.wakes) > 0 {
 		q.later.state = commit // after the wakes (sendLaterWakes)
@@ -832,6 +948,13 @@ func triggerTargetChanges(q *Request, t db.Trigger, target triggerTarget) (db.Tr
 	for _, r := range rows {
 		o := r.Trigger
 		if o.ID == t.ID || !o.Enabled || o.Shadow || len(o.IfChanged) == 0 {
+			continue
+		}
+		_, allowed, err := triggerSendAuthority(q, o, target, false)
+		if err != nil {
+			return all, nil, err
+		}
+		if !allowed {
 			continue
 		}
 		sources = append(sources, o)
@@ -859,7 +982,12 @@ func triggerTargetChanges(q *Request, t db.Trigger, target triggerTarget) (db.Tr
 // Changes go one message per subject (threads_bot.go changeThread), in the order the subjects first changed. A session
 // target gets them in its threads; a bot target in its conversation for each subject (fleet-conversations.md#rules). A
 // check without changes (a timed wake, Run now) is one message: in the session, or in the bot's trigger conversation.
-func triggerSend(q *Request, t db.Trigger, target triggerTarget, slot string, all []threadPart, now time.Time, manual bool) (bool, error) {
+func triggerSend(q *Request, t db.Trigger, target triggerTarget, slot string, all []threadPart, now time.Time, manual bool, sender triggerAuthor) (bool, error) {
+	if sender.person != nil {
+		originalPerson, originalProject := q.person, q.agentRunProject
+		q.person, q.agentRunProject = sender.person, sender.project
+		defer func() { q.person, q.agentRunProject = originalPerson, originalProject }()
+	}
 	if len(all) == 0 {
 		return triggerSendOne(q, t, target, slot, nil, "", now, manual)
 	}
@@ -1111,14 +1239,14 @@ func triggerChangeText(project string, parts []string) string {
 
 // triggerChanges: the changes after the trigger's cursor that its condition names, classified by trigger_focus.go,
 // and the cursor and sent limits keys after them.
-func triggerChanges(q *Request, t db.Trigger, target triggerTarget, now time.Time, sources ...db.Trigger) ([]threadPart, int64, []string, error) {
+func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person, now time.Time, sources ...db.Trigger) ([]threadPart, int64, []string, error) {
 	var focus []string
-	var directedBy, self, botID string
+	var self, botID string
 	if target.bot != nil {
-		focus, directedBy = []string{target.bot.ProjectId}, target.bot.Director
+		focus = []string{target.bot.ProjectId}
 		botID = target.botID
 	} else {
-		focus, directedBy, self = target.session.focus(), deref(target.session.DirectedBy), target.sessionID
+		focus, self = target.session.focus(), target.sessionID
 	}
 	// A bot's conversation for one subject (a problem's) sees only the tasks it works, never the whole project: each
 	// of HAL0's 48 problem conversations kept a project-wide focus watch (pm-watch), and every change in project fleet
@@ -1140,10 +1268,6 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, now time.Tim
 				subjectTasks[id] = true
 			}
 		}
-	}
-	dir := q.peopleSnapshot().person(firstString(directedBy, ownerEmail(q)))
-	if dir == nil {
-		return nil, t.ChangeCursor, t.LimitsSignaled, fail(403, "Director of the trigger's target is not a person of this Fleet")
 	}
 	own, children := map[string]bool{}, map[string]bool{}
 	selves := []string{}
@@ -1213,9 +1337,7 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, now time.Tim
 			if !slices.Contains(t.IfChanged, string(c.Kind)) || (c.Kind != "task" && c.Kind != "delivery" && seen[string(c.Kind)+c.Id]) ||
 				(c.Actor != nil && own[*c.Actor]) || (c.SessionId != nil && (children[*c.SessionId] || *c.SessionId == self)) ||
 				(focus != nil && c.Kind != "host" && !slices.Contains(focus, p)) ||
-				// A bot's wake in its own project checks its director's authority when admitted and records a refusal
-				// as a failed run; anything else (hosts, other projects) the director must see.
-				(!fullAccess(dir) && !mayAccessProjectID(dir, p) && (c.Kind == "delivery" || target.bot == nil || p != target.bot.ProjectId)) {
+				!mayAccessProjectID(dir, p) {
 				continue
 			}
 			if c.Kind == "delivery" {

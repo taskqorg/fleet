@@ -1495,6 +1495,30 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 	})
 }
 
+// Autostart must not run queued work under a replacement principal after revocation.
+func TestTaskAutostartWaitsForProjectPermission(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := "desiign"
+	lifecycleSQL(t, e, "UPDATE person SET roles=ARRAY['viewer'] WHERE email='member@trial.test'")
+	for _, director := range []string{"fleet-machine-revoked", "revoked@trial.test", "outsider@trial.test", "member@trial.test"} {
+		task := newID()
+		lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,directed_by)
+			VALUES($1,'Unavailable authority',$2,'queued',$3)`, task, project, director)
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, taskAutoStart); err != nil {
+			t.Fatal(err)
+		}
+		var reason string
+		var executions int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(wait_reason, ''),
+			(SELECT count(*) FROM execution WHERE task_id=$1) FROM task WHERE id=$1`, task).Scan(&reason, &executions); err != nil {
+			t.Fatal(err)
+		}
+		if reason != "permission" || executions != 0 {
+			t.Fatalf("%s: wait = %q, started %d executions", director, reason, executions)
+		}
+	}
+}
+
 func assertTaskRecoveryProblem(t *testing.T, e *testCoordEnv, taskID, kind, reason string) string {
 	t.Helper()
 	var problemID, body string
@@ -1894,16 +1918,14 @@ func TestTaskReplyWithConflictingReceiptDoesNotReplay(t *testing.T) {
 
 func TestTaskDependencyWake(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	const project = "dependency-wake-test"
+	const project = "desiign"
 	h := e.ownerHeaders()
-	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
-		"settings":     doc{"id": project, "name": project, "contextFiles": []string{"rules.md"}},
-		"contextFiles": []doc{{"path": "rules.md", "text": "Dependency fixture."}},
-	}}, h, &map[string]any{})
+	member := e.ownerHeaders()
+	member["X-Fleet-Person"] = "member@trial.test"
 	var dependent, first, second contract.TaskDetail
 	e.opInto(t, "task_create", doc{"title": "Waiting work", "projectId": project}, h, &dependent)
 	lifecycleSQL(t, e, "UPDATE task SET state='in_progress' WHERE id=$1", dependent.Id)
-	e.opInto(t, "task_create", doc{"title": "First blocker", "projectId": project, "blocksTaskId": dependent.Id}, h, &first)
+	e.opInto(t, "task_create", doc{"title": "First blocker", "projectId": project, "blocksTaskId": dependent.Id}, member, &first)
 	e.opInto(t, "task_create", doc{"title": "Second blocker", "projectId": project, "blocksTaskId": dependent.Id}, h, &second)
 	runLifecycleWake(t, e, "task:"+dependent.Id, time.Now().Add(time.Second))
 	complete := func(blocker string) {
@@ -1956,7 +1978,18 @@ func TestTaskDependencyWake(t *testing.T) {
 	runLifecycleWake(t, e, "task:"+dependent.Id, at)
 	cause := taskRecoveryCause(dependent.Id, "dependency")
 	assertTaskRecoveryProblem(t, e, dependent.Id, "dependency", "A required task failed")
-	e.opInto(t, "task_update", doc{"taskId": dependent.Id, "waiveDependencyId": waived.Id}, h, &dependent)
+	if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+		q.person, q.agent = q.peopleSnapshot().person("outsider@trial.test"), "execution:dependency-fixture"
+		err := resolveTaskDependency(q, dependent.Id, waived.Id, "")
+		var denied *HTTPError
+		if !errors.As(err, &denied) || denied.Code != 403 {
+			t.Fatalf("out-of-project dependency waiver returned %v", err)
+		}
+		q.person = q.peopleSnapshot().person(member["X-Fleet-Person"])
+		return resolveTaskDependency(q, dependent.Id, waived.Id, "")
+	}); err != nil {
+		t.Fatal(err)
+	}
 	runLifecycleWake(t, e, "task:"+dependent.Id, time.Now().Add(time.Second))
 	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
 		open, err := q.db().ProblemIsOpen(q.ctx(), cause)

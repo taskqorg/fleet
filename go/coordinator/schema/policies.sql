@@ -127,23 +127,11 @@ CREATE POLICY project_scope ON budget FOR ALL TO public USING (((current_setting
 -- change
 ALTER TABLE change ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS access_server_change ON change;
-CREATE POLICY access_server_change ON change FOR SELECT TO public USING ((kind = 'access-server'::text));
+CREATE POLICY access_server_change ON change FOR SELECT TO public USING (((kind = 'access-server'::text) AND (EXISTS ( SELECT 1
+   FROM access_grant g
+  WHERE ((g.server_id = change.id) AND fleet_visible(g.project_id))))));
 DROP POLICY IF EXISTS directed_change ON change;
 CREATE POLICY directed_change ON change FOR ALL TO public USING (((project_id IS NULL) AND fleet_own_projectless_session(session_id)));
-DROP POLICY IF EXISTS machine_change_feed ON change;
-CREATE POLICY machine_change_feed ON change AS RESTRICTIVE FOR SELECT TO public USING (
-CASE
-    WHEN (current_setting('fleet.machine_change_feed'::text, true) = 'on'::text) THEN ((project_id IS NOT NULL) AND fleet_visible(project_id) AND (kind = ANY (ARRAY['task'::text, 'session'::text, 'event'::text, 'execution'::text, 'artifact'::text, 'question'::text])) AND ((task_id IS NOT NULL) OR (session_id IS NOT NULL)) AND ((task_id IS NULL) OR (EXISTS ( SELECT 1
-       FROM task t
-      WHERE ((t.id = change.task_id) AND (t.project_id = change.project_id) AND (t.directed_by = current_setting('fleet.person'::text, true)))))) AND ((session_id IS NULL) OR (EXISTS ( SELECT 1
-       FROM session s
-      WHERE ((s.id = change.session_id) AND (s.project_id = change.project_id) AND (s.directed_by = current_setting('fleet.person'::text, true)) AND (s.director_access_revoked_at IS NULL) AND ((s.task_id IS NULL) OR (s.task_id = change.task_id) OR (EXISTS ( SELECT 1
-               FROM task t
-              WHERE ((t.id = s.task_id) AND (t.project_id = change.project_id) AND (t.directed_by = current_setting('fleet.person'::text, true)))))))))) AND ((kind <> 'question'::text) OR (EXISTS ( SELECT 1
-       FROM question q
-      WHERE ((q.id = change.id) AND (q.project_id = change.project_id))))))
-    ELSE true
-END);
 DROP POLICY IF EXISTS project_scope ON change;
 CREATE POLICY project_scope ON change FOR ALL TO public USING ((fleet_visible(project_id) OR (holder = current_setting('fleet.person'::text, true))));
 

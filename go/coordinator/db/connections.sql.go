@@ -691,6 +691,36 @@ func (q *Queries) DeleteAPIConnection(ctx context.Context, id string) error {
 	return err
 }
 
+const executionTokenConnections = `-- name: ExecutionTokenConnections :many
+SELECT DISTINCT c.name::text
+FROM run_token t
+CROSS JOIN LATERAL jsonb_array_elements_text(t.payload->'connections') c(name)
+WHERE t.execution_id = $1::text AND t.revoked_at IS NULL
+ AND t.director_access_revoked_at IS NULL
+ORDER BY c.name
+`
+
+// Read the live grant names without exporting the execution's bearer.
+func (q *Queries) ExecutionTokenConnections(ctx context.Context, executionID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, executionTokenConnections, executionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var c_name string
+		if err := rows.Scan(&c_name); err != nil {
+			return nil, err
+		}
+		items = append(items, c_name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const revokeDanglingRunToken = `-- name: RevokeDanglingRunToken :execrows
 UPDATE run_token t SET revoked_at=now(), updated_at=now()
 WHERE t.id=$1 AND t.revoked_at IS NULL

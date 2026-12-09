@@ -473,13 +473,8 @@ func taskSessionAuthorized(q *Request, s *agentSession) (bool, error) {
 	if s == nil || s.ArchivedAt != nil || s.DirectorAccessRevokedAt != nil {
 		return false, nil
 	}
-	person, err := resolveAccessTx(q.ctx(), q.tx, s.DirectedBy)
-	var denied *HTTPError
-	if errors.As(err, &denied) && denied.Code == 403 {
-		return false, nil
-	}
-	return mayAccessProjectID(person, s.ProjectID) &&
-		(!serviceGrantName.MatchString(s.DirectedBy) || person.MachineProjects != nil && hasRole(person, "operator")), err
+	person, err := resolvePersonLive(q, s.DirectedBy)
+	return person != nil && !isViewer(person) && mayAccessProjectID(person, s.ProjectID), err
 }
 
 func taskSessionBusy(q *Request, sid string) (bool, error) {

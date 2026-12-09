@@ -27,6 +27,10 @@ func TestCIRerunDurableCoordinator(t *testing.T) {
 	var project projectWriteResult
 	projectContent := doc{"settings": settings, "contextFiles": []doc{{"path": "rules.md", "text": "CI pilot fixture."}}}
 	e.opInto(t, "project_create", doc{"requestId": proj, "id": proj, "content": projectContent}, h, &project)
+	const memberEmail = "member@trial.test"
+	lifecycleSQL(t, e, "INSERT INTO person_grant (email, object_kind, object_id) VALUES ($1, 'project', $2)", memberEmail, proj)
+	member := e.ownerHeaders()
+	member["X-Fleet-Person"] = memberEmail
 	now := time.Now()
 	var task contract.TaskDetail
 	e.opInto(t, "task_create", doc{"title": "CI recovery fixture", "projectId": proj}, h, &task)
@@ -66,12 +70,12 @@ func TestCIRerunDurableCoordinator(t *testing.T) {
 	submit := func(r contract.PublishingRerunFailedRequest) contract.PublishingRerunFailedReply {
 		t.Helper()
 		var out contract.PublishingRerunFailedReply
-		e.opInto(t, "publishing_rerun_failed", r, h, &out)
+		e.opInto(t, "publishing_rerun_failed", r, member, &out)
 		return out
 	}
 	reject := func(r contract.PublishingRerunFailedRequest, code int) {
 		t.Helper()
-		if status, got := e.callJSON(t, "POST", "/api/ops/publishing_rerun_failed", r, h); status != code {
+		if status, got := e.callJSON(t, "POST", "/api/ops/publishing_rerun_failed", r, member); status != code {
 			t.Fatalf("submit %q = %d %v, want %d", r.RequestId, status, got, code)
 		}
 	}
@@ -99,6 +103,11 @@ func TestCIRerunDurableCoordinator(t *testing.T) {
 	reject(r, 409)
 	if retry := submit(request("first", "a")); retry.Id != concurrent[0].Id {
 		t.Fatalf("request replay created a round: %+v", retry)
+	}
+	var peerReplay contract.PublishingRerunFailedReply
+	e.opInto(t, "publishing_rerun_failed", request("first", "a"), h, &peerReplay)
+	if peerReplay.Id != concurrent[0].Id {
+		t.Fatalf("project operator replay created a round: %+v", peerReplay)
 	}
 	readRow := func(key string) db.PublishingCiRecovery {
 		t.Helper()

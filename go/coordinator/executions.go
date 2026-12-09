@@ -322,6 +322,12 @@ func executionRawOf(r db.Execution) (rawObject, error) {
 	out["id"] = jsonBytes(r.ID)
 	out["sessionId"] = jsonBytes(r.SessionID)
 	out["projectId"] = jsonBytes(r.ProjectID)
+	if r.TaskID != nil {
+		out["taskId"] = jsonBytes(r.TaskID)
+	}
+	if r.DirectedBy != nil {
+		out["directedBy"] = jsonBytes(r.DirectedBy)
+	}
 	out["hostId"] = jsonBytes(r.HostID)
 	out["state"] = jsonBytes(string(r.State))
 	out["observation"] = jsonBytes(string(r.Observation))

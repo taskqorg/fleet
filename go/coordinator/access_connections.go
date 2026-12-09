@@ -184,7 +184,7 @@ func accessExpand(q *Request, run mintRun, requested []string) ([]string, error)
 // accessTokenAllowed: a personal connection token may name a project access connection when the person minting it
 // sees every project the connection is open to (the owner's and site-agents' own sessions read a project's database).
 func accessTokenAllowed(q *Request, c apiConnection, run mintRun) bool {
-	if run.Personal == nil || q.person == nil || q.agent != "" || !isAccessProvider(c.Provider) || len(c.Access.Projects) == 0 {
+	if run.Personal == nil || q.person == nil || !isAccessProvider(c.Provider) || len(c.Access.Projects) == 0 {
 		return false
 	}
 	for _, p := range c.Access.Projects {

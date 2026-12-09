@@ -55,6 +55,28 @@ func TestSessionlessHostJobStatus(t *testing.T) {
 				t.Errorf("sessionId %q: expected HTTP %d with %q, got %v", tc.session, tc.code, tc.hint, err)
 			}
 		}
+		const project = "desiign"
+		for _, sid := range []string{"caller-session", "other-session"} {
+			if err := sessionPut(q, &agentSession{ID: sid, ProjectID: project}); err != nil {
+				return err
+			}
+		}
+		for _, run := range []agentExecution{
+			{ID: "caller-run", SessionID: "caller-session", ProjectID: project, State: "running", CreatedAt: nowMs()},
+			{ID: "other-run", SessionID: "other-session", ProjectID: project, State: "running", CreatedAt: nowMs()},
+		} {
+			if err := executionPut(q, &run); err != nil {
+				return err
+			}
+		}
+		q.person = q.peopleSnapshot().person("member@trial.test")
+		bound, err = agentBoundArguments(q, "execution_status", map[string]json.RawMessage{"sessionId": jsonBytes("other-session")}, "caller-run")
+		if err != nil {
+			return err
+		}
+		if id, _ := jsonText(bound["executionId"]); id != "other-run" {
+			t.Fatalf("project session status resolved to %q", id)
+		}
 		return rep.Validate()
 	}); err != nil {
 		t.Fatal(err)

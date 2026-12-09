@@ -116,8 +116,11 @@ func serviceGrantSecretFile(g db.ServiceGrant) (string, error) {
 
 func serviceGrantTake(q *Request, r *contract.ServiceGrantTakeRequest) (contract.ServiceGrantTakeReply, error) {
 	var out contract.ServiceGrantTakeReply
-	if err := serviceGrantHumanOwner(q); err != nil {
+	if err := serviceGrantOwner(q); err != nil {
 		return out, err
+	}
+	if q.agent != "" {
+		return out, fail(403, "Service credential values cannot enter model context")
 	}
 	g, err := serviceGrantManagedLock(q, r.Name)
 	if err != nil {
@@ -168,7 +171,7 @@ func serviceGrantManagedLock(q *Request, name string) (db.ServiceGrant, error) {
 
 func serviceGrantRevoke(q *Request, r *contract.ServiceGrantRevokeRequest) (contract.ServiceGrantRevokeReply, error) {
 	var out contract.ServiceGrantRevokeReply
-	if err := serviceGrantHumanOwner(q); err != nil {
+	if err := serviceGrantOwner(q); err != nil {
 		return out, err
 	}
 	g, err := serviceGrantManagedLock(q, r.Name)

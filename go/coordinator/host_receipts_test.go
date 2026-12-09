@@ -243,7 +243,7 @@ func TestHostMoveNativeReceipt(t *testing.T) {
 	receipt(fresh, contract.ReceiptStatusStarted, "", nil, 200)
 	const queuedText = "inspect the current state"
 	queued := agentQueued{ID: "queued-after-reset", SessionID: session, RequestID: "req-after-reset",
-		Text: queuedText, State: "queued", CreatedAt: nowMs()}
+		Text: queuedText, SentBy: testOwnerEmail, State: "queued", CreatedAt: nowMs()}
 	write := func(f func(*Request) error) {
 		t.Helper()
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, f); err != nil {

@@ -59,6 +59,10 @@ func mayEditProject(q *Request) bool {
 	return q.person != nil && (fullAccess(q.person) || hasRole(q.person, "operator"))
 }
 
+func mayWriteProject(p *Person) bool {
+	return p != nil && (fullAccess(p) || hasRole(p, "operator") || hasRole(p, "architect"))
+}
+
 // projectWrite: a project_create or project_update; its reply JSON (a retry replays the recorded one).
 func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 	id := w.id
@@ -114,14 +118,14 @@ func projectWrite(q *Request, create bool, w projectWriteArgs) ([]byte, error) {
 		}
 		return nil, fail(404, "Unknown project")
 	}
-	if q.agent != "" || !fullAccess(q.person) {
+	if !fullAccess(q.person) {
 		var previous json.RawMessage
 		if head != nil {
 			previous = projectCIRerunSetting(recOf(head.Content)["settings"])
 		}
 		next := projectCIRerunSetting(bundle["settings"])
 		if js(jsonValue(previous)) != js(jsonValue(next)) {
-			return nil, fail(403, "Only an owner-authorized person may change the CI rerun grant")
+			return nil, fail(403, "Changing the CI rerun grant requires Fleet administration access")
 		}
 	}
 	if create {

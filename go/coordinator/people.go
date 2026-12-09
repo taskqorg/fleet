@@ -34,6 +34,7 @@ func copyPerson(p *Person) *Person {
 	c := *p
 	c.Roles = slices.Clone(p.Roles)
 	c.MachineProjects = slices.Clone(p.MachineProjects)
+	c.ProjectScope = slices.Clone(p.ProjectScope)
 	c.Grants = slices.Clone(p.Grants)
 	return &c
 }
@@ -156,7 +157,7 @@ func grantsVersion(p *Person) string {
 func hasRole(p *Person, r string) bool { return p != nil && slices.Contains(p.Roles, r) }
 
 func hasAllProjects(p *Person) bool {
-	return (hasRole(p, "architect") || isViewer(p) || (p != nil && p.MachineProjects != nil && hasRole(p, "operator"))) && slices.Contains(p.Grants, personGrant{"project", "*"})
+	return p != nil && slices.Contains(p.Grants, personGrant{"project", "*"})
 }
 
 // isViewer: a person with the viewer role only (docs/designs/fleet-people-access.md, Wall viewer): reads within the
