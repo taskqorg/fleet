@@ -696,15 +696,28 @@ func accountHarness(a dispatchAccountRec) string {
 // (question), a login or subscription (auth). The others wait on Fleet itself.
 var waitReasons = []string{"permission", "question", "auth", "dependency", "artifacts", "placement", noWorkerRole, workerStartRefused}
 
-// waitKindOf: the wait reason of a dispatch stall cause (dispatch causes, causeOf).
-// placementDefectWait: the wait cause is a defect-class refusal (placement_causes.go), which needs a fix rather than
-// time. Passing causes (offline, concurrency, overloaded, subscription limit, budget) and intended settings are not.
-func placementDefectWait(cause string) bool {
-	code, _ := ClassifyCauseString(cause)
+// placementDefectCode: a defect-class refusal (placement_causes.go) needs a fix rather than time. Passing causes
+// (offline, concurrency, overloaded, subscription limit, budget) and intended settings are not defects.
+func placementDefectCode(code RefusalCode) bool {
 	def, ok := LookupRefusalCause(code)
 	return ok && def.Class == ClassDefect
 }
 
+// placementDefectWait: every candidate was refused for a defect-class cause, so the run waits for a fix. Any
+// candidate refused for another class, or not refused, can still place it with time: no defect wait.
+func placementDefectWait(cs []*candidate) bool {
+	for _, c := range cs {
+		if c.Skipped == "" {
+			return false
+		}
+		if code, _ := ClassifyCauseString(c.Cause); !placementDefectCode(code) {
+			return false
+		}
+	}
+	return len(cs) > 0
+}
+
+// waitKindOf: the wait reason of a dispatch stall cause (dispatch causes, causeOf).
 func waitKindOf(cause string) string {
 	switch {
 	case strings.HasSuffix(cause, ":trust"), strings.HasSuffix(cause, ":holder"), strings.HasSuffix(cause, ":not-taken"), strings.HasPrefix(cause, "budget:"):
@@ -1926,6 +1939,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 						return nil
 					}
 					e.WaitReason, e.WaitDetail = &reason, &detail
+					e.PlacementDefect = nil
 					if err := executionPut(q, &e); err != nil {
 						return err
 					}
@@ -2167,7 +2181,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		// take the run and while a stopped route is the wait reason. Only that wait keeps it: the wait text is the same
 		// when the probe then fails.
 		probeHold := probeWaits(cs)
-		defect := placementDefectWait(cause)
+		defect := placementDefectWait(cs)
 		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect) {
 			claimed, err := claimRow(q, id)
 			if err != nil {

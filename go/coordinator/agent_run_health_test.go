@@ -473,16 +473,20 @@ func TestHelperConversationPendingWork(t *testing.T) {
 	}
 }
 
-// Only a defect-class placement cause marks a wait as needing a fix.
+// Only a defect-class placement cause marks a wait as needing a fix: every
+// registered code, by its class.
 func TestPlacementDefectWait(t *testing.T) {
-	for cause, want := range map[string]bool{
-		"host:h:offline": false, "host:h:concurrency": false, "host:h:overloaded": false,
-		"subscription:s:limit": false, "budget:b:reached": false,
-		"host:h:trust": false, "placement:only:host": false,
-		"host:h:forge": true, "subscription:s:not-ready": true, "placement:start-refused": true,
-	} {
-		if got := placementDefectWait(cause); got != want {
-			t.Errorf("placementDefectWait(%q) = %v, want %v", cause, got, want)
+	defects := 0
+	for _, def := range refusalRegistryList {
+		want := def.Class == ClassDefect
+		if want {
+			defects++
 		}
+		if got := placementDefectCode(def.Code); got != want {
+			t.Errorf("placementDefectCode(%s) = %v, want %v (class %s)", def.Code, got, want, def.Class)
+		}
+	}
+	if defects == 0 {
+		t.Fatal("no defect-class refusal codes registered")
 	}
 }

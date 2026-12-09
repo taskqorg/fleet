@@ -143,3 +143,97 @@ func TestDispatchTaskWaitsForWriteGrant(t *testing.T) {
 	poll()
 	count(1, false)
 }
+
+// Dispatch records a defect wait only when every candidate was refused for a
+// defect-class cause: a host without start-access-v1 for a read-only start
+// needs an update. A passing cause on another candidate (offline) is not a
+// defect wait, and a placed run carries no flag.
+func TestDispatchRecordsDefectPlacementWait(t *testing.T) {
+	t.Setenv("FLEET_DEFAULT_ACCOUNT_BINDING", "")
+	setup := func(t *testing.T, hosts ...string) (*testCoordEnv, func(host string, caps ...string)) {
+		t.Helper()
+		e := openTestCoordinator(t, false)
+		secrets := map[string]string{}
+		for _, host := range hosts {
+			secrets[host] = e.registerHost(t, host)
+			lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+				VALUES ($1,$1,'codex',$2,'all',$3)`, "account-"+host, testOwnerEmail,
+				jsonBytes(doc{"bindings": []doc{{"hostId": host, "binding": host + "-login", "readiness": "ready"}}}))
+		}
+		poll := func(host string, caps ...string) {
+			t.Helper()
+			if code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
+				HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(), Capabilities: caps,
+			}, map[string]string{"Authorization": "Bearer " + secrets[host]}); code != 200 {
+				t.Fatalf("poll %s: %d %v", host, code, reply)
+			}
+		}
+		return e, poll
+	}
+	start := func(t *testing.T, e *testCoordEnv, pin string) string {
+		t.Helper()
+		req := doc{"profileId": "codex-researcher", "requestId": newID(), "access": "read", "text": "Run the invented dispatch fixture."}
+		if pin != "" {
+			req["hostId"] = pin
+		}
+		var session contract.SessionStartReply
+		e.opInto(t, "session_start", req, e.ownerHeaders(), &session)
+		id, _ := jsonText(session.ExecutionId)
+		if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	read := func(t *testing.T, e *testCoordEnv, id string) (state, wait string, defect bool) {
+		t.Helper()
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, coalesce(wait_reason,''),
+			coalesce((data->>'placementDefect')::boolean,false) FROM execution WHERE id=$1`, id).Scan(&state, &wait, &defect); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	commands := func(t *testing.T, e *testCoordEnv, id string) int {
+		t.Helper()
+		var n int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM command WHERE execution_id=$1 AND kind='start'`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	t.Run("one-host", func(t *testing.T) {
+		const host = "defect-host"
+		e, poll := setup(t, host)
+		poll(host, "codex") // no start-access-v1: a defect-class refusal
+		id := start(t, e, host)
+		if _, wait, defect := read(t, e, id); wait == "" || !defect {
+			t.Fatalf("defect wait %q flag %v, want a flagged wait", wait, defect)
+		}
+		// The host is updated: the run is claimed and carries no flag.
+		poll(host, string(contract.CapabilityStartAccessV1), "codex")
+		if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+		if _, wait, defect := read(t, e, id); wait != "" || defect || commands(t, e, id) != 1 {
+			t.Fatalf("placed wait %q flag %v starts %d, want a start without flag", wait, defect, commands(t, e, id))
+		}
+	})
+
+	t.Run("second-host-offline", func(t *testing.T) {
+		const host, other = "defect-host", "offline-host"
+		e, poll := setup(t, host, other)
+		poll(host, "codex")
+		poll(other, string(contract.CapabilityStartAccessV1), "codex")
+		// The other host stops polling: offline, a passing cause.
+		lifecycleSQL(t, e, `UPDATE host_observation SET last_seen_at=now()-interval '1 day' WHERE id=$1`, other)
+		e.app.pollMu.Lock()
+		delete(e.app.heartbeats, other)
+		e.app.pollMu.Unlock()
+		id := start(t, e, "")
+		var cands string
+		_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce((SELECT candidates::text FROM route_decision WHERE execution_id=$1 ORDER BY id DESC LIMIT 1),'')`, id).Scan(&cands)
+		if _, wait, defect := read(t, e, id); wait == "" || defect {
+			t.Fatalf("wait %q flag %v with an offline second candidate, want an unflagged wait; candidates %s", wait, defect, cands)
+		}
+	})
+}
