@@ -112,8 +112,8 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 	} else if requested != nil && requested.ID != account {
 		move.Cause, move.Reason = "placement:requested-subscription", "Requested a different subscription"
 	} else {
-		home := &candidate{Host: host, Harness: x.Harness, Model: e.Model,
-			Skipped: "Previous login is no longer ready on " + host, Cause: "placement:home-login"}
+		home := &candidate{Host: host, Harness: x.Harness, Model: e.Model}
+		skipCandidate(home, RefusalPlacementHomeLogin, "placement:home-login", "Previous login is no longer ready on "+host)
 		for _, s := range k.accounts {
 			if s.ID == account {
 				home.Subscription = subOf(&s)
@@ -135,7 +135,8 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 		var forced bool
 		switch {
 		case k.hosts[host].ID == "":
-			home.Skipped, home.Cause, forced = host+" was removed", "host:"+host+":removed", true
+			skipCandidate(home, RefusalHostRemoved, "host:"+host+":removed", host+" was removed")
+			forced = true
 		case home.Skipped == "":
 			home.isHome = true
 			return append([]*candidate{home}, cs...)

@@ -73,6 +73,7 @@ type App struct {
 	balancePending      atomic.Int64
 	dispatchDoneGen     uint64
 	subscriptionStalls  atomic.Pointer[dispatchStalls]
+	defectProducer      *PlacementDefectProducer
 	lostCh              chan struct{}
 	artifactWaitsCh     chan struct{}
 	botWakeCh           chan struct{}
@@ -257,7 +258,7 @@ func main() {
 			store.Close()
 		}
 	}()
-	a := &App{store: store, browserSecret: os.Getenv("FLEET_BROWSER_SECRET"), hostID: os.Getenv("FLEET_HOST_ID")}
+	a := &App{store: store, browserSecret: os.Getenv("FLEET_BROWSER_SECRET"), hostID: os.Getenv("FLEET_HOST_ID"), defectProducer: NewPlacementDefectProducer(PlacementDefectWindow)}
 	a.peopleCloudflare, a.peopleCloudflareConfigError = cloudflarePeopleFromEnv()
 	a.ensureRuntime()
 	if a.hostID == "" {

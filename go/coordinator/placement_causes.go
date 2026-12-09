@@ -1,0 +1,405 @@
+package main
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"fleet/contract"
+)
+
+// RefusalClass classifies why placement skipped a candidate.
+type RefusalClass string
+
+const (
+	ClassPassing         RefusalClass = "passing"
+	ClassIntendedSetting RefusalClass = "intended_setting"
+	ClassDefect          RefusalClass = "defect"
+)
+
+// DefectFixer identifies who can resolve a defect-class refusal cause.
+type DefectFixer string
+
+const (
+	FixerNone    DefectFixer = ""
+	FixerFleet   DefectFixer = "fleet"
+	FixerDutyBot DefectFixer = "duty_bot"
+	FixerPerson  DefectFixer = "only_person"
+)
+
+// RefusalCode is a typed identifier for a placement refusal cause.
+type RefusalCode string
+
+const (
+	// Passing causes: transient conditions that clear on their own.
+	RefusalHostOffline        RefusalCode = "host_offline"
+	RefusalHostUpdating       RefusalCode = "host_updating"
+	RefusalHostOverloaded     RefusalCode = "host_overloaded"
+	RefusalHostConcurrency    RefusalCode = "host_concurrency"
+	RefusalHostPaused         RefusalCode = "host_paused"
+	RefusalSubscriptionPaused RefusalCode = "subscription_paused"
+	RefusalSubscriptionLimit  RefusalCode = "subscription_limit"
+	RefusalBudgetReached      RefusalCode = "budget_reached"
+
+	// Intended setting causes: explicit configuration or trust boundaries.
+	RefusalPlacementOnlyHost         RefusalCode = "placement_only_host"
+	RefusalPlacementOnlySubscription RefusalCode = "placement_only_subscription"
+	RefusalHostDesignPlatform        RefusalCode = "host_design_platform"
+	RefusalHostTrust                 RefusalCode = "host_trust"
+	RefusalHostHolder                RefusalCode = "host_holder"
+	RefusalSubscriptionNotTaken      RefusalCode = "subscription_not_taken"
+	RefusalSubscriptionModel         RefusalCode = "subscription_model"
+	RefusalSubscriptionHarness       RefusalCode = "subscription_harness"
+	RefusalPlacementHarness          RefusalCode = "placement_harness"
+	RefusalHostSubscriptionHarness        RefusalCode = "host_subscription_harness"
+	RefusalDirectorSubscription           RefusalCode = "director_subscription"
+	RefusalPlacementHomeLogin             RefusalCode = "placement_home_login"
+	RefusalHostRemoved                    RefusalCode = "host_removed"
+	RefusalPlacementRequestedSubscription RefusalCode = "placement_requested_subscription"
+	RefusalHostRequested                  RefusalCode = "host_requested"
+	RefusalPlacementReviewAuthority       RefusalCode = "placement_review_authority"
+
+	// Defect causes: something is missing or broken on a resource.
+	RefusalForgePermissionDenied        RefusalCode = "forge_permission_denied"
+	RefusalHostForge                    RefusalCode = "host_forge"
+	RefusalHostTool                     RefusalCode = "host_tool"
+	RefusalHostStartAccess              RefusalCode = "host_start_access"
+	RefusalHostWorkspaceVersion         RefusalCode = "host_workspace_version"
+	RefusalHostAntigravitySandboxWrite  RefusalCode = "host_antigravity_sandbox_write"
+	RefusalHostCapabilityVersion        RefusalCode = "host_capability_version"
+	RefusalHostReviewHarness            RefusalCode = "host_review_harness"
+	RefusalHostDesignCheckout           RefusalCode = "host_design_checkout"
+	RefusalHostReviewCheckout           RefusalCode = "host_review_checkout"
+	RefusalHostRoots                    RefusalCode = "host_roots"
+	RefusalHostConnection               RefusalCode = "host_connection"
+	RefusalSubscriptionNotReady         RefusalCode = "subscription_not_ready"
+	RefusalSubscriptionRefused          RefusalCode = "subscription_refused"
+	RefusalPlacementStartRefused        RefusalCode = "placement_start_refused"
+	RefusalPlacementReviewProfile       RefusalCode = "placement_review_profile"
+	RefusalPlacementReviewBinding       RefusalCode = "placement_review_binding"
+)
+
+// RefusalCauseDef describes a registered placement refusal cause.
+type RefusalCauseDef struct {
+	Code   RefusalCode
+	Class  RefusalClass
+	Fixer  DefectFixer
+	Action string
+}
+
+var refusalRegistryList = []RefusalCauseDef{
+	// Passing
+	{Code: RefusalHostOffline, Class: ClassPassing},
+	{Code: RefusalHostUpdating, Class: ClassPassing},
+	{Code: RefusalHostOverloaded, Class: ClassPassing},
+	{Code: RefusalHostConcurrency, Class: ClassPassing},
+	{Code: RefusalHostPaused, Class: ClassPassing},
+	{Code: RefusalSubscriptionPaused, Class: ClassPassing},
+	{Code: RefusalSubscriptionLimit, Class: ClassPassing},
+	{Code: RefusalBudgetReached, Class: ClassPassing},
+
+	// Intended settings
+	{Code: RefusalPlacementOnlyHost, Class: ClassIntendedSetting},
+	{Code: RefusalPlacementOnlySubscription, Class: ClassIntendedSetting},
+	{Code: RefusalHostDesignPlatform, Class: ClassIntendedSetting},
+	{Code: RefusalHostTrust, Class: ClassIntendedSetting},
+	{Code: RefusalHostHolder, Class: ClassIntendedSetting},
+	{Code: RefusalSubscriptionNotTaken, Class: ClassIntendedSetting},
+	{Code: RefusalSubscriptionModel, Class: ClassIntendedSetting},
+	{Code: RefusalSubscriptionHarness, Class: ClassIntendedSetting},
+	{Code: RefusalPlacementHarness, Class: ClassIntendedSetting},
+	{Code: RefusalHostSubscriptionHarness, Class: ClassIntendedSetting},
+	{Code: RefusalDirectorSubscription, Class: ClassIntendedSetting},
+	{Code: RefusalPlacementHomeLogin, Class: ClassIntendedSetting},
+	{Code: RefusalHostRemoved, Class: ClassIntendedSetting},
+	{Code: RefusalPlacementRequestedSubscription, Class: ClassIntendedSetting},
+	{Code: RefusalHostRequested, Class: ClassIntendedSetting},
+	{Code: RefusalPlacementReviewAuthority, Class: ClassIntendedSetting},
+
+	// Defects
+	{Code: RefusalForgePermissionDenied, Class: ClassDefect, Fixer: FixerPerson, Action: "Correct the forge token or project access grant and recheck project readiness"},
+	{Code: RefusalHostForge, Class: ClassDefect, Fixer: FixerPerson, Action: "Configure or repair the forge connection on the host"},
+	{Code: RefusalHostTool, Class: ClassDefect, Fixer: FixerDutyBot, Action: "Install or repair the missing coding tool on the host"},
+	{Code: RefusalHostStartAccess, Class: ClassDefect, Fixer: FixerFleet, Action: "Upgrade the host executor to a version with start-access-v1"},
+	{Code: RefusalHostWorkspaceVersion, Class: ClassDefect, Fixer: FixerFleet, Action: "Upgrade the host executor to a version with workspace-key-v1"},
+	{Code: RefusalHostAntigravitySandboxWrite, Class: ClassDefect, Fixer: FixerPerson, Action: "Grant antigravity sandbox write access to worktree and git directory on the host"},
+	{Code: RefusalHostCapabilityVersion, Class: ClassDefect, Fixer: FixerFleet, Action: "Upgrade the host executor to support the required capability"},
+	{Code: RefusalHostReviewHarness, Class: ClassDefect, Fixer: FixerDutyBot, Action: "Install or enable the review harness on the host"},
+	{Code: RefusalHostDesignCheckout, Class: ClassDefect, Fixer: FixerPerson, Action: "Configure one Fleet checkout on the host"},
+	{Code: RefusalHostReviewCheckout, Class: ClassDefect, Fixer: FixerDutyBot, Action: "Clone or configure a compatible repository checkout on the host"},
+	{Code: RefusalHostRoots, Class: ClassDefect, Fixer: FixerPerson, Action: "Add the checkout path to FLEET_PROJECT_ROOTS on the host"},
+	{Code: RefusalHostConnection, Class: ClassDefect, Fixer: FixerPerson, Action: "Add the missing git connection credentials on the host"},
+	{Code: RefusalSubscriptionNotReady, Class: ClassDefect, Fixer: FixerPerson, Action: "Complete or refresh the subscription login on the host"},
+	{Code: RefusalSubscriptionRefused, Class: ClassDefect, Fixer: FixerPerson, Action: "Check subscription credentials and host binding"},
+	{Code: RefusalPlacementStartRefused, Class: ClassDefect, Fixer: FixerDutyBot, Action: "Inspect host start refusal and executor logs"},
+	{Code: RefusalPlacementReviewProfile, Class: ClassDefect, Fixer: FixerPerson, Action: "Configure or repair the reviewer profile"},
+	{Code: RefusalPlacementReviewBinding, Class: ClassDefect, Fixer: FixerPerson, Action: "Bind a compatible host and subscription for review"},
+}
+
+var refusalRegistry = func() map[RefusalCode]RefusalCauseDef {
+	m := make(map[RefusalCode]RefusalCauseDef, len(refusalRegistryList))
+	for _, d := range refusalRegistryList {
+		m[d.Code] = d
+	}
+	return m
+}()
+
+// LookupRefusalCause returns the registered definition for a refusal code.
+func LookupRefusalCause(code RefusalCode) (RefusalCauseDef, bool) {
+	d, ok := refusalRegistry[code]
+	return d, ok
+}
+
+// skipCandidate records a placement refusal on a candidate using a registered RefusalCode.
+func skipCandidate(c *candidate, code RefusalCode, causeKey, reason string) {
+	c.Skipped = reason
+	if _, ok := refusalRegistry[code]; !ok {
+		c.Cause = "unregistered:" + string(code)
+		return
+	}
+	c.Cause = causeKey
+}
+
+// PlacementDefectWindow is the persistence window before a defect-class refusal opens a Problem.
+// Chosen from 7-day route_decision data: real defects (e.g. host:windows:connection:gradus-gitlab,
+// host:windows:forge) recur across hours/days, while 5 minutes filters single-poll blips.
+const PlacementDefectWindow = 5 * time.Minute
+
+const placementDefectNamespace = "placement-defect:"
+
+type defectObservation struct {
+	resource  string
+	code      RefusalCode
+	firstSeen time.Time
+	lastSeen  time.Time
+	opened    bool
+	text      string
+	projectID string
+}
+
+// PlacementDefectProducer tracks persistent defect-class placement refusals per (resource, cause)
+// and opens Problems in the placement-defect: namespace. Problems close only when a start on
+// that resource succeeds or a readiness check passes, never when demand stops.
+type PlacementDefectProducer struct {
+	mu     sync.Mutex
+	window time.Duration
+	obs    map[string]*defectObservation
+}
+
+// NewPlacementDefectProducer creates a producer with the given persistence window.
+func NewPlacementDefectProducer(window time.Duration) *PlacementDefectProducer {
+	if window <= 0 {
+		window = PlacementDefectWindow
+	}
+	return &PlacementDefectProducer{
+		window: window,
+		obs:    make(map[string]*defectObservation),
+	}
+}
+
+func defectProblemCause(resource string, code RefusalCode) string {
+	return fmt.Sprintf("%s%s:%s", placementDefectNamespace, resource, code)
+}
+
+// Observe records a refusal at `at`. If the code is defect-class and has persisted contiguously
+// for at least the producer's window, it returns the Problem to raise. Call MarkOpened after
+// problemRaise succeeds so a failed raise does not suppress future attempts.
+func (p *PlacementDefectProducer) Observe(at time.Time, resource string, code RefusalCode, humanText, projectID string) *Problem {
+	if code == RefusalHostAntigravitySandboxWrite {
+		// Owned by the executor probe as a system-duty Problem (PR #1818).
+		return nil
+	}
+	def, ok := LookupRefusalCause(code)
+	if !ok || def.Class != ClassDefect || resource == "" {
+		return nil
+	}
+	key := defectProblemCause(resource, code)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	o, exists := p.obs[key]
+	if !exists {
+		p.obs[key] = &defectObservation{
+			resource:  resource,
+			code:      code,
+			firstSeen: at,
+			lastSeen:  at,
+			text:      humanText,
+			projectID: projectID,
+		}
+		return nil
+	}
+	if !o.opened && at.Sub(o.lastSeen) > p.window {
+		// Gap longer than the persistence window resets the contiguous observation window.
+		o.firstSeen = at
+		o.lastSeen = at
+		return nil
+	}
+	if at.Before(o.firstSeen) {
+		o.firstSeen = at
+	}
+	if at.After(o.lastSeen) {
+		o.lastSeen = at
+	}
+	if o.opened || at.Sub(o.firstSeen) < p.window {
+		return nil
+	}
+	sev := contract.ProblemSeverityNormal
+	if def.Fixer == FixerPerson {
+		sev = contract.ProblemSeverityCritical
+	}
+	text := fmt.Sprintf("%s. Action: %s.", strings.TrimSuffix(humanText, "."), def.Action)
+	return &Problem{
+		Cause:     key,
+		Rule:      "placement-defect",
+		ProjectID: projectID,
+		Text:      text,
+		Severity:  sev,
+	}
+}
+
+// MarkOpened marks a Problem cause as opened after problemRaise succeeds.
+func (p *PlacementDefectProducer) MarkOpened(cause string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if o, ok := p.obs[cause]; ok {
+		o.opened = true
+	}
+}
+
+// ClearResource marks a resource healthy (e.g. a start succeeded or readiness check passed)
+// and returns the Problem causes to close.
+func (p *PlacementDefectProducer) ClearResource(resource string) []string {
+	if resource == "" {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var toClose []string
+	for key, o := range p.obs {
+		if o.resource == resource {
+			if o.opened {
+				toClose = append(toClose, key)
+			}
+			delete(p.obs, key)
+		}
+	}
+	sort.Strings(toClose)
+	return toClose
+}
+
+// ClassifyCauseString maps a legacy/stored cause string (e.g. from route_decision.candidates)
+// to its RefusalCode and resource.
+func ClassifyCauseString(cause string) (RefusalCode, string) {
+	switch {
+	case cause == contract.ForgePermissionDenied:
+		return RefusalForgePermissionDenied, "forge"
+	case cause == "placement:only:host":
+		return RefusalPlacementOnlyHost, "placement"
+	case cause == "placement:only:subscription":
+		return RefusalPlacementOnlySubscription, "placement"
+	case cause == "placement:start-refused":
+		return RefusalPlacementStartRefused, "placement"
+	case cause == "placement:home-login":
+		return RefusalPlacementHomeLogin, "placement"
+	case cause == "placement:requested-subscription":
+		return RefusalPlacementRequestedSubscription, "placement"
+	case cause == "placement:review:authority":
+		return RefusalPlacementReviewAuthority, "placement"
+	case cause == "placement:review:profile":
+		return RefusalPlacementReviewProfile, "placement"
+	case cause == "placement:review:binding":
+		return RefusalPlacementReviewBinding, "placement"
+	case strings.HasPrefix(cause, "director:"):
+		return RefusalDirectorSubscription, cause
+	case strings.HasPrefix(cause, "budget:") && strings.HasSuffix(cause, ":reached"):
+		return RefusalBudgetReached, cause
+	case strings.HasPrefix(cause, "subscription:"):
+		parts := strings.SplitN(cause, ":", 3)
+		subID := ""
+		rest := ""
+		if len(parts) >= 2 {
+			subID = parts[1]
+		}
+		if len(parts) == 3 {
+			rest = parts[2]
+		}
+		switch {
+		case rest == "not-taken":
+			return RefusalSubscriptionNotTaken, "subscription:" + subID
+		case rest == "paused":
+			return RefusalSubscriptionPaused, "subscription:" + subID
+		case rest == "limit":
+			return RefusalSubscriptionLimit, "subscription:" + subID
+		case rest == "not-ready":
+			return RefusalSubscriptionNotReady, "subscription:" + subID
+		case rest == "refused":
+			return RefusalSubscriptionRefused, "subscription:" + subID
+		case rest == "harness":
+			return RefusalSubscriptionHarness, "subscription:" + subID
+		case strings.HasPrefix(rest, "model:"):
+			return RefusalSubscriptionModel, "subscription:" + subID
+		}
+	case strings.HasPrefix(cause, "host:"):
+		parts := strings.SplitN(cause, ":", 3)
+		hostID := ""
+		rest := ""
+		if len(parts) >= 2 {
+			hostID = parts[1]
+		}
+		if len(parts) == 3 {
+			rest = parts[2]
+		}
+		res := "host:" + hostID
+		switch {
+		case rest == "offline":
+			return RefusalHostOffline, res
+		case rest == "updating":
+			return RefusalHostUpdating, res
+		case rest == "overloaded":
+			return RefusalHostOverloaded, res
+		case rest == "concurrency":
+			return RefusalHostConcurrency, res
+		case rest == "paused":
+			return RefusalHostPaused, res
+		case rest == "design-platform":
+			return RefusalHostDesignPlatform, res
+		case rest == "trust":
+			return RefusalHostTrust, res
+		case rest == "holder":
+			return RefusalHostHolder, res
+		case rest == "forge":
+			return RefusalHostForge, res
+		case rest == "start-access":
+			return RefusalHostStartAccess, res
+		case rest == "workspace-version":
+			return RefusalHostWorkspaceVersion, res
+		case rest == "antigravity-sandbox-write":
+			return RefusalHostAntigravitySandboxWrite, res
+		case rest == "review-harness":
+			return RefusalHostReviewHarness, res
+		case rest == "design-checkout":
+			return RefusalHostDesignCheckout, res
+		case rest == "review-checkout":
+			return RefusalHostReviewCheckout, res
+		case rest == "removed":
+			return RefusalHostRemoved, res
+		case rest == "requested":
+			return RefusalHostRequested, res
+		case strings.HasPrefix(rest, "tool:"):
+			return RefusalHostTool, res
+		case strings.HasPrefix(rest, "roots:"):
+			return RefusalHostRoots, res
+		case strings.HasPrefix(rest, "connection:"):
+			return RefusalHostConnection, res
+		case strings.HasPrefix(rest, "subscription:"):
+			return RefusalHostSubscriptionHarness, res
+		case strings.HasSuffix(rest, "-version"):
+			return RefusalHostCapabilityVersion, res
+		}
+	case strings.HasPrefix(cause, "placement:") && strings.Count(cause, ":") == 2:
+		return RefusalPlacementHarness, cause
+	}
+	return "", ""
+}
