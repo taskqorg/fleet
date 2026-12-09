@@ -416,6 +416,7 @@ func ingestIn(q *Request, wire json.RawMessage, b rawObject, batch *contract.Hos
 	if err := ingestRunHealth(q, execution, prepared); err != nil {
 		return none, err
 	}
+	ingestRunOutcome(execution)
 	for _, p := range prepared {
 		if c := p.conflict; c != nil && c.State != "delivered" {
 			at := nowMs()
