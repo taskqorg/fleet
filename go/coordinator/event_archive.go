@@ -165,7 +165,61 @@ func (t payloadStorageTime) set(span *obs.Span, name string) {
 
 type payloadStorageTimingKey struct{}
 type payloadStorageTiming struct {
-	write, contentPut, text, event, lookup, put, verify payloadStorageTime
+	write, contentPut, text, event, lookup, put, verify, archiveLock payloadStorageTime
+	admission, executionLock, archiveWait, sqlWork                   payloadStorageWriteStage
+	settlement, endHooks, backoff                                    payloadStorageWriteStage
+	attempts, begun, committed, retries                              int
+}
+
+type payloadStorageWriteStage struct{ total, max payloadStorageTime }
+
+func (s *payloadStorageWriteStage) add(elapsed time.Duration) {
+	s.total += payloadStorageTime(elapsed)
+	s.max = max(s.max, payloadStorageTime(elapsed))
+}
+
+func (t *payloadStorageTiming) writeTx(ctx context.Context, store *Store, locks []string, fn func(*Request) error) error {
+	var tx storeWriteTiming
+	ctx = context.WithValue(ctx, storeWriteTimingKey{}, &tx)
+	text, contentPut, verify, archiveLock := t.text, t.contentPut, t.verify, t.archiveLock
+	done := t.write.start()
+	err := store.Write(ctx, nil, locks, fn)
+	done()
+	archiveWait := t.archiveLock - archiveLock
+	// Store work already excludes the initial advisory lock. The content insert is inside text compaction.
+	sqlWork := payloadStorageTime(tx.writeWork) - (t.text - text) + (t.contentPut - contentPut) - (t.verify - verify) - archiveWait
+	t.admission.add(tx.writeAdmission)
+	t.executionLock.add(tx.writeLock)
+	t.archiveWait.add(time.Duration(archiveWait))
+	t.sqlWork.add(time.Duration(sqlWork))
+	t.settlement.add(tx.writeSettlement)
+	t.endHooks.add(tx.endHooks)
+	t.backoff.add(tx.writeBackoff)
+	t.attempts += tx.writeAttempts
+	t.begun += tx.writeBegun
+	t.committed += tx.writeCommitted
+	t.retries += tx.writeRetries
+	return err
+}
+
+func (t *payloadStorageTiming) recordWriteStages(span *obs.Span) {
+	if t.attempts == 0 {
+		return
+	}
+	for _, field := range []struct {
+		name  string
+		stage payloadStorageWriteStage
+	}{
+		{"admission", t.admission}, {"execution_lock", t.executionLock}, {"archive_lock", t.archiveWait},
+		{"sql_work", t.sqlWork}, {"settlement", t.settlement}, {"end_hooks", t.endHooks}, {"backoff", t.backoff},
+	} {
+		field.stage.total.set(span, "write_"+field.name)
+		field.stage.max.set(span, "write_"+field.name+"_max")
+	}
+	span.Set("fleet.payload_storage.write_attempts", strconv.Itoa(t.attempts))
+	span.Set("fleet.payload_storage.write_begun", strconv.Itoa(t.begun))
+	span.Set("fleet.payload_storage.write_committed", strconv.Itoa(t.committed))
+	span.Set("fleet.payload_storage.write_retries", strconv.Itoa(t.retries))
 }
 
 func payloadStoragePass(ctx context.Context, a *App) error {
@@ -218,14 +272,14 @@ func payloadStoragePass(ctx context.Context, a *App) error {
 	timing.lookup.set(process, "store_lookup")
 	timing.put.set(process, "archive_put")
 	timing.verify.set(process, "archive_verify")
+	timing.recordWriteStages(process)
 	process.End(err)
 	return err
 }
 
 func processStoredPayloads(ctx context.Context, a *App, cmds []db.Command, events []db.Event, timing *payloadStorageTiming) error {
 	for _, c := range cmds {
-		done := timing.write.start()
-		err := a.store.Write(ctx, nil, nil, func(q *Request) error {
+		err := timing.writeTx(ctx, a.store, nil, func(q *Request) error {
 			done := timing.text.start()
 			payload, refs, err := compactTextPayload(q, c.Kind, true, c.ProjectID, c.ExecutionID, c.Payload)
 			done()
@@ -236,7 +290,6 @@ func processStoredPayloads(ctx context.Context, a *App, cmds []db.Command, event
 				ID: c.ID, ProjectID: c.ProjectID, SessionID: c.SessionID, Original: c.Payload, Payload: payload, Refs: refs,
 			})
 		})
-		done()
 		if err != nil {
 			return err
 		}
@@ -309,8 +362,7 @@ func compactStoredEvent(ctx context.Context, a *App, e db.Event, archive *eventA
 		lock = []string{"execution:" + *e.ExecutionID}
 	}
 	prepared()
-	defer timing.write.start()()
-	return a.store.Write(ctx, nil, lock, func(q *Request) error {
+	return timing.writeTx(ctx, a.store, lock, func(q *Request) error {
 		if compactEventKind(kind) {
 			var err error
 			done := timing.text.start()
@@ -325,11 +377,14 @@ func compactStoredEvent(ctx context.Context, a *App, e db.Event, archive *eventA
 			return err
 		}
 		if archive != nil {
-			if err := objectLock(q.ctx(), q.tx, archive.store.ID, eventArchiveKey(*p.ArchiveSha256)); err != nil {
+			done := timing.archiveLock.start()
+			err := objectLock(q.ctx(), q.tx, archive.store.ID, eventArchiveKey(*p.ArchiveSha256))
+			done()
+			if err != nil {
 				return err
 			}
-			done := timing.verify.start()
-			_, err := archive.read(q.ctx(), *p.ArchiveSha256)
+			done = timing.verify.start()
+			_, err = archive.read(q.ctx(), *p.ArchiveSha256)
 			done()
 			if err != nil {
 				return err
