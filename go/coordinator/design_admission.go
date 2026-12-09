@@ -404,6 +404,11 @@ func selectedBuildSource(q *Request, row db.Question, repo string) (*contract.De
 	if s == nil || !hasDesignSelection(row) {
 		return nil, &designBuildWait{"Waiting for the Fleet owner's design selection"}
 	}
+	if ok, err := designChosenWithAuthority(q, deref(row.AnsweredBy)); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, &designBuildWait{"The design selection was not made with Fleet owner authority"}
+	}
 	if repo != s.Request.Repository {
 		return nil, &designBuildWait{"The build repository differs from the selected design"}
 	}

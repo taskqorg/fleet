@@ -58,6 +58,21 @@ func designChoiceAuthority(q *Request) bool {
 	return q.person != nil && fullAccess(q.person)
 }
 
+// designChosenWithAuthority rechecks, at every admission and verification, that the recorded chooser still holds Fleet
+// owner authority. An agent's answer is recorded as its execution; its authority is that of the run's director.
+func designChosenWithAuthority(q *Request, answeredBy string) (bool, error) {
+	chooser := answeredBy
+	if id, run := strings.CutPrefix(answeredBy, "execution:"); run {
+		e, err := executionMaybe(q, id)
+		if err != nil || e == nil {
+			return false, err
+		}
+		chooser = e.DirectedBy
+	}
+	p := q.peopleSnapshot().person(chooser)
+	return p != nil && fullAccess(p), nil
+}
+
 // unsealedDesignInForce answers the newest unsealed selection of task, and whether no sealed offer was answered after it.
 func unsealedDesignInForce(q *Request, task string) (db.Question, bool, error) {
 	row, err := q.db().LatestUnsealedDesignSelection(q.ctx(), &task)

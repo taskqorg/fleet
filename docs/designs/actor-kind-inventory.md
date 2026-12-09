@@ -6,7 +6,7 @@ The [ratchet specification](fleet-standard.md#actor-kind-refusal-ratchet) define
 # Kind	Key	Ground	Resource	Reason
 operation	connections_key_add	4	Connection secret key	Accepts the key value that would otherwise enter model context.
 operation	connections_token_create	4	Gateway connection token	Returns the new token value once.
-operation	design_unsealed_select	2	Unsealed design selection	Fleet’s owner-selected design policy requires the signed-in owner to choose the retained artifacts.
+operation	design_unsealed_select	3	Unsealed design selection	Keeps the selection out of agent runs, where the designer or writer of the task could select its own draft; a holder of Fleet owner authority calls it directly.
 operation	hosts_register	4	Host credential	Can mint and return a host secret.
 operation	hosts_rotate_secret	4	Host credential	Returns the replacement host secret.
 operation	local_agent_connect	4	Local agent connection token	Can return a setup command containing a freshly minted token.
