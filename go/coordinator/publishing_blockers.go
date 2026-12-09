@@ -158,7 +158,7 @@ func raiseDeliveryBlocker(q *Request, project, taskCode string, d deliveryBlocke
 	}
 	id, err := problemRaiseID(q, publishingBlockerSource, Problem{
 		Cause: d.cause(project), Text: label, ProjectID: project, RefreshText: true,
-		Data: publishingBlockerData{Delivery: d},
+		Data: publishingBlockerData{Delivery: d}, PreserveDataKey: ptr(publishingTechnicalBlockersKey),
 	})
 	if err != nil {
 		return db.Problem{}, err

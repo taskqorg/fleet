@@ -15,7 +15,10 @@ VALUES (@id, @cause, @source, @rule, sqlc.narg(project_id), @text, @data::jsonb,
 
 -- name: ProblemReopen :exec
 UPDATE problem SET state = 'open', phase = 'new', phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
- count = count + 1, seen_at = now(), reopened = reopened + 1, text = @text, data = @data::jsonb,
+ count = count + 1, seen_at = now(), reopened = reopened + 1, text = @text,
+ data = CASE WHEN data ? sqlc.narg(preserve_data_key)::text
+   THEN jsonb_set(@data::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
+   ELSE @data::jsonb END,
  severity = @severity, snoozed_until = NULL,
  owner_bot_id = coalesce(owner_bot_id, sqlc.narg(owner_bot_id)), wake_reason = 'back'
 WHERE id = @id;
@@ -29,7 +32,7 @@ UPDATE problem SET
  text = coalesce(sqlc.narg(text)::text, text),
  data = CASE
    WHEN @data_only_when_snoozed::bool AND phase <> 'snoozed' THEN data
-   WHEN data ? sqlc.narg(preserve_data_key)::text AND sqlc.narg(data)::jsonb ? sqlc.narg(preserve_data_key)::text
+   WHEN data ? sqlc.narg(preserve_data_key)::text AND sqlc.narg(data)::jsonb IS NOT NULL
      THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
    ELSE coalesce(sqlc.narg(data)::jsonb, data) END,
  severity = coalesce(sqlc.narg(severity)::text, severity),
@@ -369,3 +372,18 @@ SELECT project::text, source::text, reason::text, count(*) AS victims,
 FROM sampled
 GROUP BY project, source, reason
 ORDER BY victims DESC, project COLLATE "C", source COLLATE "C", reason COLLATE "C";
+
+-- name: PublishingProblemsForTechnicalAsk :many
+SELECT * FROM problem
+WHERE project_id = sqlc.arg(project_id)::text AND source = 'publishing-blocker'
+ AND state = 'open' AND tombstoned_at IS NULL AND owner_bot_id IS NOT NULL
+ AND data#>>'{delivery,taskId}' = sqlc.arg(task_id)::text
+ AND data#>>'{delivery,sessionId}' = sqlc.arg(session_id)::text
+ AND data#>>'{delivery,executionId}' = sqlc.arg(execution_id)::text
+ AND data#>>'{delivery,headSha}' ~ '^[a-f0-9]{40}$'
+ORDER BY id LIMIT 2 FOR UPDATE;
+
+-- name: PublishingProblemByTechnicalRequest :one
+SELECT * FROM problem
+WHERE project_id = sqlc.arg(project_id)::text AND source = 'publishing-blocker'
+ AND tombstoned_at IS NULL AND data->'technicalBlockers' ? sqlc.arg(request_id)::text;

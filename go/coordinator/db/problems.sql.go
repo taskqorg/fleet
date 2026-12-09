@@ -574,7 +574,7 @@ UPDATE problem SET
  text = coalesce($4::text, text),
  data = CASE
    WHEN $5::bool AND phase <> 'snoozed' THEN data
-   WHEN data ? $6::text AND $7::jsonb ? $6::text
+   WHEN data ? $6::text AND $7::jsonb IS NOT NULL
      THEN jsonb_set($7::jsonb, ARRAY[$6::text], data->$6::text)
    ELSE coalesce($7::jsonb, data) END,
  severity = coalesce($8::text, severity),
@@ -793,23 +793,28 @@ func (q *Queries) ProblemRefreshRecovery(ctx context.Context, arg ProblemRefresh
 
 const problemReopen = `-- name: ProblemReopen :exec
 UPDATE problem SET state = 'open', phase = 'new', phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
- count = count + 1, seen_at = now(), reopened = reopened + 1, text = $1, data = $2::jsonb,
- severity = $3, snoozed_until = NULL,
- owner_bot_id = coalesce(owner_bot_id, $4), wake_reason = 'back'
-WHERE id = $5
+ count = count + 1, seen_at = now(), reopened = reopened + 1, text = $1,
+ data = CASE WHEN data ? $2::text
+   THEN jsonb_set($3::jsonb, ARRAY[$2::text], data->$2::text)
+   ELSE $3::jsonb END,
+ severity = $4, snoozed_until = NULL,
+ owner_bot_id = coalesce(owner_bot_id, $5), wake_reason = 'back'
+WHERE id = $6
 `
 
 type ProblemReopenParams struct {
-	Text       string
-	Data       []byte
-	Severity   string
-	OwnerBotID *string
-	ID         string
+	Text            string
+	PreserveDataKey *string
+	Data            []byte
+	Severity        string
+	OwnerBotID      *string
+	ID              string
 }
 
 func (q *Queries) ProblemReopen(ctx context.Context, arg ProblemReopenParams) error {
 	_, err := q.db.Exec(ctx, problemReopen,
 		arg.Text,
+		arg.PreserveDataKey,
 		arg.Data,
 		arg.Severity,
 		arg.OwnerBotID,
@@ -1455,6 +1460,133 @@ UPDATE problem SET woken_at = now() WHERE id = ANY($1::text[])
 func (q *Queries) ProblemsWoken(ctx context.Context, ids []string) error {
 	_, err := q.db.Exec(ctx, problemsWoken, ids)
 	return err
+}
+
+const publishingProblemByTechnicalRequest = `-- name: PublishingProblemByTechnicalRequest :one
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until FROM problem
+WHERE project_id = $1::text AND source = 'publishing-blocker'
+ AND tombstoned_at IS NULL AND data->'technicalBlockers' ? $2::text
+`
+
+type PublishingProblemByTechnicalRequestParams struct {
+	ProjectID string
+	RequestID string
+}
+
+func (q *Queries) PublishingProblemByTechnicalRequest(ctx context.Context, arg PublishingProblemByTechnicalRequestParams) (Problem, error) {
+	row := q.db.QueryRow(ctx, publishingProblemByTechnicalRequest, arg.ProjectID, arg.RequestID)
+	var i Problem
+	err := row.Scan(
+		&i.ID,
+		&i.Seq,
+		&i.Cause,
+		&i.Source,
+		&i.Rule,
+		&i.ProjectID,
+		&i.Text,
+		&i.Data,
+		&i.State,
+		&i.Phase,
+		&i.OwnerBotID,
+		&i.Note,
+		&i.Work,
+		&i.QuestionID,
+		&i.Count,
+		&i.Misses,
+		&i.QuietWakes,
+		&i.Reopened,
+		&i.OpenedAt,
+		&i.SeenAt,
+		&i.PhaseAt,
+		&i.ClosedAt,
+		&i.CloseReason,
+		&i.TombstonedAt,
+		&i.WokenAt,
+		&i.WakeReason,
+		&i.StallSince,
+		&i.StallStage,
+		&i.StallDeadline,
+		&i.StallPassID,
+		&i.Severity,
+		&i.SnoozedUntil,
+	)
+	return i, err
+}
+
+const publishingProblemsForTechnicalAsk = `-- name: PublishingProblemsForTechnicalAsk :many
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until FROM problem
+WHERE project_id = $1::text AND source = 'publishing-blocker'
+ AND state = 'open' AND tombstoned_at IS NULL AND owner_bot_id IS NOT NULL
+ AND data#>>'{delivery,taskId}' = $2::text
+ AND data#>>'{delivery,sessionId}' = $3::text
+ AND data#>>'{delivery,executionId}' = $4::text
+ AND data#>>'{delivery,headSha}' ~ '^[a-f0-9]{40}$'
+ORDER BY id LIMIT 2 FOR UPDATE
+`
+
+type PublishingProblemsForTechnicalAskParams struct {
+	ProjectID   string
+	TaskID      string
+	SessionID   string
+	ExecutionID string
+}
+
+func (q *Queries) PublishingProblemsForTechnicalAsk(ctx context.Context, arg PublishingProblemsForTechnicalAskParams) ([]Problem, error) {
+	rows, err := q.db.Query(ctx, publishingProblemsForTechnicalAsk,
+		arg.ProjectID,
+		arg.TaskID,
+		arg.SessionID,
+		arg.ExecutionID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Problem
+	for rows.Next() {
+		var i Problem
+		if err := rows.Scan(
+			&i.ID,
+			&i.Seq,
+			&i.Cause,
+			&i.Source,
+			&i.Rule,
+			&i.ProjectID,
+			&i.Text,
+			&i.Data,
+			&i.State,
+			&i.Phase,
+			&i.OwnerBotID,
+			&i.Note,
+			&i.Work,
+			&i.QuestionID,
+			&i.Count,
+			&i.Misses,
+			&i.QuietWakes,
+			&i.Reopened,
+			&i.OpenedAt,
+			&i.SeenAt,
+			&i.PhaseAt,
+			&i.ClosedAt,
+			&i.CloseReason,
+			&i.TombstonedAt,
+			&i.WokenAt,
+			&i.WakeReason,
+			&i.StallSince,
+			&i.StallStage,
+			&i.StallDeadline,
+			&i.StallPassID,
+			&i.Severity,
+			&i.SnoozedUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taskHasOwnedOpenProblem = `-- name: TaskHasOwnedOpenProblem :one
