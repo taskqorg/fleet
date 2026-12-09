@@ -63,11 +63,13 @@ func designChoiceAuthority(q *Request) bool {
 func designChosenWithAuthority(q *Request, answeredBy string) (bool, error) {
 	chooser := answeredBy
 	if id, run := strings.CutPrefix(answeredBy, "execution:"); run {
-		e, err := executionMaybe(q, id)
+		// The answering run may be projectless or belong to another project than the caller sees (the verifier holds
+		// the fleet grant only). Its authority is the principal it acted for, as agent tools resolve it.
+		e, err := unscoped(q, func() (*dispatchExecution, error) { return executionMaybeAs[dispatchExecution](q, id) })
 		if err != nil || e == nil {
 			return false, err
 		}
-		chooser = e.DirectedBy
+		chooser = firstString(rawText(e.TakenFrom), deref(e.DirectedBy))
 	}
 	p := q.peopleSnapshot().person(chooser)
 	return p != nil && fullAccess(p), nil
