@@ -1,5 +1,6 @@
 import { createMemo } from 'solid-js';
-import { plural } from '../../../packages/ui/src/index.ts';
+import { BalanceLine, plural, type BalanceLineData } from '../../../packages/ui/src/index.ts';
+import { useLocation } from '../router.ts';
 import { useView } from '../store.ts';
 import type { BalanceViewReply } from '../../../contracts/generated/ops-people.ts';
 
@@ -13,12 +14,17 @@ function formatBalanceCounts(running: number, queued: number | 'Unknown', hostsO
   return `${running} running · ${queued} queued · ${plural(hostsOut, 'host')} out`;
 }
 
-export function BalanceSummary() {
+export function BalanceSummary(props: { passive?: boolean }) {
+  const [, go] = useLocation();
   const read = useView('balance_summary', {}, { quiet: 2000 });
-  const text = createMemo(() => {
-    const data = read.data;
-    if (!data || read.state !== 'current' || read.stale || read.error) return 'Balance unknown';
-    return formatBalanceCounts(data.running, data.queued, data.hostsOut);
+  const data = createMemo(() => {
+    if (!read.data || read.state !== 'current' || read.stale || read.error) return undefined;
+    // Preview contract. T-FLT-748 supplies the actual computed placement sentence.
+    return (read.data as typeof read.data & { line?: BalanceLineData }).line;
   });
-  return <span class="muted" role="status">{text()}</span>;
+  return <BalanceLine data={data()} passive={props.passive} loading={read.state === 'updating' && !read.data && !read.error} onOpen={event => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+    event.preventDefault();
+    go('/system/balancing', { retainSource: true, opener: event.currentTarget as HTMLElement });
+  }} />;
 }

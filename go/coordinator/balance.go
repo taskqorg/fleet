@@ -26,11 +26,13 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		return out, err
 	}
 	executing := map[string]bool{}
+	var outHosts []string
 	for _, host := range hosts {
 		if host.executes() {
 			executing[host.ID] = true
 			if balanceIntake(host.Intake) == "out" {
 				out.HostsOut++
+				outHosts = append(outHosts, host.ID+" out")
 			}
 		}
 	}
@@ -38,9 +40,11 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 	if err != nil {
 		return out, err
 	}
+	byKind := map[string]int64{}
 	for _, row := range work {
 		if row.OccupiesSlot && executing[deref(row.HostID)] {
 			out.Running++
+			byKind["agent"]++
 		}
 	}
 	queued, err := q.db().BalanceQueuedIDs(q.ctx(), nil)
@@ -55,6 +59,29 @@ func balanceSummary(q *Request, _ *contract.BalanceSummaryRequest) (contract.Bal
 		if claimable(&run) {
 			out.Queued++
 		}
+	}
+	running := make([]contract.BalanceLineRun, 0, len(byKind))
+	for kind, count := range byKind {
+		running = append(running, contract.BalanceLineRun{Kind: kind, Count: count})
+	}
+	slices.SortFunc(running, func(a, b contract.BalanceLineRun) int {
+		if a.Count != b.Count {
+			return int(b.Count - a.Count)
+		}
+		return strings.Compare(a.Kind, b.Kind)
+	})
+	if outHosts == nil {
+		outHosts = []string{}
+	}
+	now := "Next new task goes to available host."
+	if out.Queued > 0 && len(executing) > 0 && int(out.HostsOut) == len(executing) {
+		now = "New work waits because every eligible host is out."
+	}
+	out.Line = contract.BalanceLine{
+		Now:        now,
+		Running:    running,
+		Out:        outHosts,
+		NeedsOwner: []string{},
 	}
 	return out, nil
 }

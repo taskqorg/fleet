@@ -722,3 +722,10 @@ The owner selected Option A in [T-FLT-144](https://fleet.ufobe.com/projects/FLT/
 ## 2026-12-02: Bulk recovery on Home and Live
 
 **Unsealed owner selection Q-FLT-1085** for [T-FLT-400](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-400), recorded from the Q-FLT-1083 draft card. The owner chose inline bulk retry, diagnosis and confirmed cancellation for eligible addressed task decisions. The [task recovery pattern](patterns/stall-recovery.md) keeps the existing authority, individual actions and unrelated pending items.
+
+
+## 2026-12-09: Balance at a glance on Home and Live
+
+The owner answered “launch all of them” to the coordinator’s five balancing changes. T-FLT-753 records the glance requirement: “which account is used now, on which accounts the tasks run”. This amends the 2026-11-25 Live placement decision and permits agent kinds and account names in the Home balance line under OR-54. Cost belongs on Spend.
+
+[Home](pages/home.md#layout) places the shared line directly below the pulse. [Live](pages/live.md#balance) uses the same line in its Balance block. It links to System › Balancing and shows the computed next placement and any fallback reason, current runs by agent kind and account, what is out and until when, and a warning chip for the three conditions that need the owner. Both routes use the same visible snapshot and existing change-feed coalescing. The placement computation is T-FLT-748.

@@ -11,6 +11,7 @@ import {
   type Blocker, type PulseProblems, type Target, type Life, type AvatarMark,
   timeOf, WorkFacts, peerFence, Fact,
 } from '../../../packages/ui/src/index.ts';
+import { BalanceSummary } from './balancing-summary.tsx';
 import { formatView } from '../../../packages/view-url/view-url.ts';
 import { targetUrl } from '../routes.ts';
 import { useLocation, useSearch } from '../router.ts';
@@ -435,6 +436,7 @@ function HomePage() {
           countHref={stateHref}
           liveHref="/live"
         />
+        <BalanceSummary />
       </header>
       <Composer
         placeholder="Talk to anyone…"
