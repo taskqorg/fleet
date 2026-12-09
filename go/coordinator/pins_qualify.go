@@ -61,9 +61,12 @@ func (v pinsVariant) label() string {
 
 // pinsHostVariants: the trials for a proposal: every changed CLI, on every host where a ready account binds it, once per
 // configured model the login offers. current is this release's pins per target; models the configured models per harness.
-func pinsHostVariants(accounts []accountRec, current, candidate pinsCandidate, models map[string][]string) []pinsVariant {
-	out := []pinsVariant{}
+// dropped names each host and changed CLI left without a trial because no login there offers a configured model (or the
+// CLI has none configured), so the qualification says so instead of leaving the CLI out silently.
+func pinsHostVariants(accounts []accountRec, current, candidate pinsCandidate, models map[string][]string) (out []pinsVariant, dropped []pinsDrop) {
+	out = []pinsVariant{}
 	seen := map[string]bool{}
+	empty := map[string]pinsDrop{} // host and CLI without a trial
 	for _, a := range accounts {
 		for _, b := range a.bindings() {
 			if b.HostID == nil || deref(b.Readiness) != "ready" {
@@ -74,21 +77,69 @@ func pinsHostVariants(accounts []accountRec, current, candidate pinsCandidate, m
 			if target == "" || !ok || current[target][a.Harness].Digest() == next.Digest() {
 				continue
 			}
+			kept := 0
 			for _, m := range models[a.Harness] {
 				// A login that does not offer the model cannot qualify the CLI with it; an unprobed list still tries.
 				if b.modelRefusal(m) != "" {
 					continue
 				}
+				kept++
 				v := pinsVariant{Host: *b.HostID, Account: a.ID, Harness: a.Harness, Model: m, Target: target, Asset: next}
 				if !seen[v.label()] {
 					seen[v.label()] = true
 					out = append(out, v)
 				}
 			}
+			if kept == 0 {
+				why := "no configured model"
+				if len(models[a.Harness]) > 0 {
+					why = "login " + a.ID + " offers none of the configured models " + strings.Join(models[a.Harness], ", ")
+				}
+				key := *b.HostID + " " + a.Harness
+				if _, ok := empty[key]; !ok {
+					empty[key] = pinsDrop{Host: *b.HostID, Harness: a.Harness, Why: why}
+				}
+			}
 		}
 	}
+	for _, d := range empty {
+		if !slices.ContainsFunc(out, func(v pinsVariant) bool { return v.Host == d.Host && v.Harness == d.Harness }) {
+			dropped = append(dropped, d)
+		}
+	}
+	sort.Slice(dropped, func(i, j int) bool { return dropped[i].String() < dropped[j].String() })
 	sort.Slice(out, func(i, j int) bool { return out[i].label() < out[j].label() })
+	return out, dropped
+}
+
+// pinsDrop: a host and changed CLI left without a trial (pinsHostVariants), and why.
+type pinsDrop struct{ Host, Harness, Why string }
+
+func (d pinsDrop) String() string { return d.Host + " " + d.Harness + " (" + d.Why + ")" }
+
+// pinsDropNames: the drops as the experiment's goal and the qualify-hosts text name them.
+func pinsDropNames(dropped []pinsDrop) []string {
+	out := []string{}
+	for _, d := range dropped {
+		out = append(out, d.String())
+	}
 	return out
+}
+
+// pinsUnrunnable: the failed outcome of a proposal with a changed CLI that no trial on any host can qualify: every host
+// of that CLI was dropped (pinsHostVariants). A visible failure, never a silent wait or a pass with the CLI untried.
+// nil when every changed CLI has a trial somewhere, or nothing changed.
+func pinsUnrunnable(variants []pinsVariant, dropped []pinsDrop) *pinsQualifyState {
+	untried := []string{}
+	for _, d := range dropped {
+		if !slices.ContainsFunc(variants, func(v pinsVariant) bool { return v.Harness == d.Harness }) {
+			untried = append(untried, d.String())
+		}
+	}
+	if len(untried) == 0 {
+		return nil
+	}
+	return &pinsQualifyState{Done: true, Failures: []string{"no trial can run: " + strings.Join(untried, ", ")}}
 }
 
 // pinsHost: a host as host qualification sees it: its running executor, whether it polled in the last hour, and
@@ -229,7 +280,8 @@ func pinsTrialOutcome(variants []string, runs []*labRun, scores []labScore) pins
 }
 
 // pinsQualifyHead runs step 4 for one proposal head: starts the experiment when there is none, reads it otherwise.
-// Answers nil until the experiment is done. Without a live host that can run a trial, it waits.
+// Answers nil until the experiment is done. Without a live host that can run a trial, it waits; when no login offers a
+// configured model of some changed CLI on any host, it answers that failure at once (pinsUnrunnable).
 func pinsQualifyHead(ctx context.Context, a *App, pr ghPull, candidate pinsCandidate) (*pinsQualifyState, error) {
 	group := "pins:cli:" + pr.Head.SHA
 	var state *pinsQualifyState
@@ -277,10 +329,15 @@ func pinsQualifyHead(ctx context.Context, a *App, pr ghPull, candidate pinsCandi
 		if err != nil {
 			return err
 		}
-		variants, skipped, ready := pinsLiveVariants(pinsHostVariants(accounts, current, candidate, models), pinsHostsOf(seen, time.Now()), executorRelease())
+		all, dropped := pinsHostVariants(accounts, current, candidate, models)
+		variants, skipped, ready := pinsLiveVariants(all, pinsHostsOf(seen, time.Now()), executorRelease())
+		if state = pinsUnrunnable(all, dropped); state != nil {
+			return nil
+		}
 		if !ready || len(variants) == 0 {
 			return nil // wait: a host still runs an executor without candidate runs, or no host can run a trial now
 		}
+		skipped = append(pinsDropNames(dropped), skipped...)
 		example, err := pinsQualifyExampleID(q)
 		if err != nil {
 			return err
@@ -448,7 +505,7 @@ func pinsHostPass(ctx context.Context, a *App, open []ghPull) map[string][]strin
 		if err != nil {
 			log.Printf("pins qualification %s: %v", pr.URL, err)
 		}
-		if err != nil || st == nil || st.Trials == 0 {
+		if err != nil || st == nil || st.Trials == 0 && len(st.Failures) == 0 {
 			continue
 		}
 		desc := fmt.Sprintf("%d trials passed on the hosts", st.Trials)

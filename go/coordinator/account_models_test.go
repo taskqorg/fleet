@@ -28,19 +28,23 @@ func TestModelRefusal(t *testing.T) {
 func TestClassModelRefusal(t *testing.T) {
 	probed := accountBinding{Models: []string{"gemini-4-neon-medium"}}
 	for _, c := range []struct {
-		b              accountBinding
-		harness, model string
-		want           bool
+		b                  accountBinding
+		harness, model     string
+		want, wantUnprobed bool
 	}{
-		{accountBinding{}, "antigravity", "gemini-4-neon-medium", true}, // not probed: the class falls to its next candidate
-		{accountBinding{}, "codex", "gpt-6.2-sol", false},               // other harnesses start without a list, as before
-		{accountBinding{}, "claude", "sonnet", false},
-		{accountBinding{}, "antigravity", "", false},
-		{probed, "antigravity", "gemini-4-neon-medium", false},
-		{probed, "antigravity", "gemini-4-neon-high", true},
+		{accountBinding{}, "antigravity", "gemini-4-neon-medium", true, true}, // not probed: the class falls to its next candidate
+		{accountBinding{}, "codex", "gpt-6.2-sol", false, false},              // other harnesses start without a list, as before
+		{accountBinding{}, "claude", "sonnet", false, false},
+		{accountBinding{}, "antigravity", "", false, false},
+		{probed, "antigravity", "gemini-4-neon-medium", false, false},
+		{probed, "antigravity", "gemini-4-neon-high", true, false}, // probed and not offered: a model skip, not a missing probe
+		{accountBinding{RejectedModels: map[string]int64{"gemini-4-neon-medium": 1}}, "antigravity", "gemini-4-neon-medium", true, false},
 	} {
 		if got := c.b.classModelRefusal(c.harness, c.model) != ""; got != c.want {
 			t.Errorf("%+v %s %q: refused %v, want %v", c.b, c.harness, c.model, got, c.want)
+		}
+		if got := c.b.modelUnprobed(c.harness, c.model); got != c.wantUnprobed {
+			t.Errorf("%+v %s %q: unprobed %v, want %v", c.b, c.harness, c.model, got, c.wantUnprobed)
 		}
 	}
 }

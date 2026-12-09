@@ -191,7 +191,7 @@ func (a *App) rankModelTier(q *Request, e *dispatchExecution, k *dispatchContext
 		}
 		trial, spec := *e, *e.Dispatch
 		spec.selectHarness(harness)
-		trial.Dispatch, trial.Model, trial.classCandidate = &spec, model.Model, true
+		trial.Dispatch, trial.Model, trial.requireProbedModels = &spec, model.Model, tier.Id == codingClass
 		ranked, err := a.rankFixedCandidates(q, &trial, k)
 		if err != nil {
 			return nil, err

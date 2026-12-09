@@ -3,7 +3,7 @@ package main
 // J5 account compatibility (docs/designs/fleet-ia-and-journeys.md section 3): each binding of a subscription carries the
 // models its host's vendor CLI offered at inspection (probe) and the models a run on it failed with as not found
 // (learned). The router skips a binding for a model it knows the binding does not serve; an unknown list skips only an
-// Antigravity model class candidate (classModelRefusal).
+// Antigravity candidate of the standard coding tier (classModelRefusal).
 
 import (
 	"regexp"
@@ -51,15 +51,24 @@ func (b accountBinding) modelRefusal(model string) string {
 	return ""
 }
 
-// classModelRefusal: modelRefusal for a model class candidate. A class has other candidates to fall to, so an
-// Antigravity login whose model list was never probed does not count as offering the model: its list depends on the
-// login and its ids change between CLI releases. Codex and Claude logins without a list keep starting as before.
-func (b accountBinding) classModelRefusal(harness, model string) string {
-	if why := b.modelRefusal(model); why != "" || model == "" || harness != "antigravity" || b.Models != nil {
-		return why
-	}
-	return "has no probed model list, so " + model + " is unknown (probe)"
+// modelUnprobed: model is a standard coding tier candidate on Antigravity (requireProbedModels) and this login reported no
+// model list, so nobody knows whether it offers model. The tier has other candidates to fall to, and Antigravity's list
+// depends on the login and its ids change between CLI releases. Codex and Claude logins without a list, the routine tier
+// and profiles that name one harness and model keep starting as before.
+func (b accountBinding) modelUnprobed(harness, model string) bool {
+	return model != "" && harness == "antigravity" && b.Models == nil && b.modelRefusal(model) == ""
 }
+
+// classModelRefusal: modelRefusal for a standard coding tier candidate: an unprobed Antigravity login is skipped too.
+func (b accountBinding) classModelRefusal(harness, model string) string {
+	if b.modelUnprobed(harness, model) {
+		return "has no probed model list, so Fleet cannot tell whether it offers " + model
+	}
+	return b.modelRefusal(model)
+}
+
+// unprobedModelFix: what lets a run waiting on an unprobed login start; no setting change does.
+const unprobedModelFix = "Inspect the login again (account_connect) so its host reports the models it offers."
 
 // rejectedModelText: a run failure that says the vendor does not know the requested model.
 var rejectedModelText = regexp.MustCompile(`(?i)model_?not_?found|unknown model|model[^\n]{0,80}(not found|does not exist)`)
