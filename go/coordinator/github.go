@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"fleet/contract"
@@ -269,10 +270,18 @@ func githubReadKeyed(ctx context.Context, a *App, project, tool string, args map
 	}, func(err error) bool { return err == nil })
 }
 
+// githubPublicBase overrides GitHub's API base for keyless reads; nil is https://api.github.com. Tests point it at a
+// local server so no test reaches GitHub.
+var githubPublicBase atomic.Pointer[string]
+
 func githubPublic(ctx context.Context, path string) (_ []byte, _ providerPollReply, err error) {
 	ctx, span := deliverySpan(ctx, "forge-request")
 	defer func() { span.End(err) }()
-	req, err := http.NewRequestWithContext(ctx, "GET", "https://api.github.com"+path, nil)
+	base := "https://api.github.com"
+	if p := githubPublicBase.Load(); p != nil {
+		base = *p
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", base+path, nil)
 	if err != nil {
 		return nil, providerPollReply{}, err
 	}
