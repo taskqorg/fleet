@@ -137,7 +137,7 @@ func TestOrphanedDesignWriterReturnsToDesign(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				retired, err := retireOrphanedDesignWriter(q, &writer, "Waiting for the first sealed design offer")
+				retired, err := retireOrphanedDesignWriter(q, &writer, designWaitsForDesigner)
 				if err == nil && retired != (blocker == "none") {
 					t.Errorf("retired writer = %t with %s", retired, blocker)
 				}

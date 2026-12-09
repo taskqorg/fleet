@@ -1,6 +1,6 @@
-// An unsealed design selection is the Fleet owner's recorded choice of a retained draft that Fleet could not seal
-// (owner decision of 2026-11-30). It admits one implementation writer like a sealed selection, is marked unsealed
-// wherever it is stored or handed over, and yields to any sealed offer answered after it.
+// The design selection is the Fleet owner's recorded choice of pictures the designer took in its own run (owner
+// decisions of 2026-11-30 and 2026-12-09). It admits one implementation writer and is the one path of a visual task.
+// The stored record keeps its "unsealed" names. A sealed offer of the retired renderer path still reads and admits.
 package main
 
 import (
@@ -22,7 +22,8 @@ const designUnsealedAnswer = "Use this unsealed draft"
 type unsealedDesign struct {
 	Unsealed bool `json:"unsealed"`
 	Revision int  `json:"revision"`
-	// SealedRevision is the newest sealed offer revision when the owner chose, unanswered then; 0 when there was none.
+	// SealedRevision is the lowest sealed offer revision whose answer outranks this record: the newest one when the owner
+	// chose if it was unanswered, the next one if it was answered; 0 when there was none.
 	SealedRevision int64                             `json:"sealedRevision"`
 	Repository     string                            `json:"repository"`
 	Artifacts      []contract.DesignUnsealedArtifact `json:"artifacts"`
@@ -169,7 +170,7 @@ func unsealedBuildSource(q *Request, row db.Question, s *unsealedDesign, repo st
 	chooser := q.peopleSnapshot().person(deref(row.AnsweredBy))
 	if !s.Unsealed || row.State != db.QuestionStateAnswered || deref(row.Answer) != designUnsealedAnswer || row.AnsweredBy == nil ||
 		deref(row.AnsweredBy) != deref(row.AskedBy) || chooser == nil || !fullAccess(chooser) {
-		return &designBuildWait{"Waiting for the Fleet owner's design selection"}
+		return &designBuildWait{designWaitsForOwner}
 	}
 	if repo != s.Repository {
 		return &designBuildWait{"The build repository differs from the selected design"}
@@ -221,12 +222,12 @@ func (s *unsealedDesign) inputs(prefix string) []contract.InputArtifact {
 	return out
 }
 
-// unsealedDesignNotice is the mark the writer's turn text carries instead of the sealed selection line.
+// unsealedDesignNotice tells the writer whose pictures the owner chose and how they were taken.
 func unsealedDesignNotice(row db.Question, s *unsealedDesign) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "\n\nUNSEALED design selection: the Fleet owner chose this unsealed draft for the task (decision %s). ", firstString(deref(row.Code), row.ID))
-	b.WriteString("Fleet did not seal it: no digest of sealed originals and no four-frame references exist to verify against. ")
-	b.WriteString("Wherever the pull request cites the design selection, name it an unsealed owner selection with that decision code.\n")
+	fmt.Fprintf(&b, "\n\nDesign selection: the Fleet owner chose these pictures for the task (decision %s). ", firstString(deref(row.Code), row.ID))
+	b.WriteString("The designer took them in its own run: Fleet rendered no four-frame references to verify against. ")
+	b.WriteString("Wherever the pull request cites the design selection, name it the owner's selection of the designer's pictures with that decision code.\n")
 	if s.Note != "" {
 		fmt.Fprintf(&b, "\nOwner note: %s\n", s.Note)
 	}
@@ -236,7 +237,7 @@ func unsealedDesignNotice(row db.Question, s *unsealedDesign) string {
 
 func unsealedDesignQuestion(task db.Task, s *unsealedDesign) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "UNSEALED design selection for %s. The Fleet owner chose this unsealed draft for the production stage. Fleet holds no seal for it: no digest of sealed originals and no four-frame references.", firstString(deref(task.Code), task.Title))
+	fmt.Fprintf(&b, "Design selection for %s. The Fleet owner chose these pictures for the production stage. The designer took them in its own run; Fleet did not render them itself.", firstString(deref(task.Code), task.Title))
 	for _, a := range s.Artifacts {
 		if code := deref(a.Code); code != "" {
 			fmt.Fprintf(&b, "\n%s · %s", code, a.Name)
@@ -304,9 +305,6 @@ func planUnsealedChoice(q *Request, r *contract.DesignUnsealedSelectRequest, loc
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return unsealedChoicePlan{}, err
 	}
-	if err == nil && sealed.State == db.QuestionStateAnswered {
-		return unsealedChoicePlan{}, fail(409, "The task's sealed design offer is already answered and takes precedence")
-	}
 	var sealedRevision int64
 	if err == nil {
 		seal, err := designRecord(sealed)
@@ -317,6 +315,24 @@ func planUnsealedChoice(q *Request, r *contract.DesignUnsealedSelectRequest, loc
 			return unsealedChoicePlan{}, fail(409, "Previous design offer is unreadable")
 		}
 		sealedRevision = int64(seal.Revision)
+		// The owner's newest choice wins: an answered sealed offer yields to it once its writer has stopped, and only
+		// a later sealed revision can outrank this record.
+		if sealed.State == db.QuestionStateAnswered {
+			sealedRevision++
+			writer, err := designWriter(sealed)
+			if err != nil {
+				return unsealedChoicePlan{}, err
+			}
+			if writer != "" {
+				build, err := executionMaybe(q, writer)
+				if err != nil {
+					return unsealedChoicePlan{}, err
+				}
+				if build != nil && !build.terminal() {
+					return unsealedChoicePlan{}, fail(409, "Stop the active implementation before replacing its design")
+				}
+			}
+		}
 	}
 	artifacts, ok, err := readUnsealedDesignArtifacts(q, "fleet", t.ID, r.ArtifactIds, lock)
 	if err != nil {

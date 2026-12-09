@@ -216,16 +216,75 @@ func activeDesignOffer(q *Request, task string) (db.Task, db.Question, error) {
 	}
 	row, err := designSelection(q, t)
 	if err == nil && row.ID == "" && needsDesignSelection(t) {
-		err = &designBuildWait{"Waiting for the first sealed design offer"}
+		err = designStageWait(q, task)
 	}
 	return t, row, err
+}
+
+// designStageWait names who acts before a selection: the owner once the designer's pictures are on a decision card,
+// the designer before that and after a request for changes.
+func designStageWait(q *Request, task string) error {
+	offered, err := q.db().TaskOpenUnsealedDesignOffer(q.ctx(), &task)
+	if err != nil {
+		return err
+	}
+	if offered {
+		return &designBuildWait{designWaitsForOwner}
+	}
+	return &designBuildWait{designWaitsForDesigner}
+}
+
+const (
+	designWaitsForDesigner = "Waiting for design pictures from the designer"
+	designWaitsForOwner    = "Waiting for the owner to choose a design"
+)
+
+const designPicturesRequest = "This task has no design pictures for the owner to choose from. Post the draft pictures you retained as one decision card: call question_ask with choice.options, choice.optionDetails (label, effect and imageArtifactIds for each option) and choice.unsealedArtifacts naming each option's stored draft artifacts. If no draft is stored yet, capture and store it first."
+
+// askDesignerForPictures gives the task's designer one turn to post its drafts as a decision card when its last run
+// succeeded without one. The request ID admits that turn once for each designer conversation. It reports a new turn.
+func askDesignerForPictures(q *Request, t db.Task) (bool, error) {
+	if !needsDesignSelection(t) {
+		return false, nil
+	}
+	if choice, err := designSelection(q, t); err != nil || hasDesignSelection(choice) || choice.State == db.QuestionStateOpen {
+		return false, err
+	}
+	if offered, err := q.db().TaskOpenUnsealedDesignOffer(q.ctx(), &t.ID); err != nil || offered {
+		return false, err
+	}
+	// A withdrawn card restarts the design stage in a fresh conversation (designAutoStart).
+	if _, err := q.db().DispLatestDesignWithdrawal(q.ctx(), &t.ID); !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	id, err := q.db().DispLatestDesignerRun(q.ctx(), db.DispLatestDesignerRunParams{TaskID: t.ID, DesignerProfile: designProfileID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	designer, err := executionMaybe(q, id)
+	if err != nil || designer == nil || designer.State != "succeeded" {
+		return false, err
+	}
+	var turn *agentExecution
+	err = withSavepoint(q, func(sub *Request) (err error) {
+		turn, err = admitTaskContinuation(sub, t, designer, "design-pictures:"+t.ID, designPicturesRequest)
+		return err
+	})
+	var refused *HTTPError
+	if errors.As(err, &refused) && refused.Code < 500 {
+		return false, nil // The conversation cannot take the turn; the wait text still names the designer.
+	}
+	return err == nil && turn != nil && !turn.terminal(), err
 }
 
 func designSelection(q *Request, t db.Task) (db.Question, error) {
 	if !needsDesignSelection(t) {
 		return db.Question{}, nil
 	}
-	// The owner's unsealed selection admits until a sealed offer is answered after it (design_unsealed.go).
+	// The owner's choice of the designer's pictures admits until a later sealed offer is answered (design_unsealed.go).
 	if unsealed, ok, err := unsealedDesignInForce(q, t.ID); err != nil || ok {
 		return unsealed, err
 	}
@@ -402,7 +461,10 @@ func selectedBuildSource(q *Request, row db.Question, repo string) (*contract.De
 		return nil, err
 	}
 	if s == nil || !hasDesignSelection(row) {
-		return nil, &designBuildWait{"Waiting for the Fleet owner's design selection"}
+		if row.State == db.QuestionStateOpen {
+			return nil, &designBuildWait{designWaitsForOwner}
+		}
+		return nil, designStageWait(q, deref(row.TaskID))
 	}
 	if ok, err := designChosenWithAuthority(q, deref(row.AnsweredBy)); err != nil {
 		return nil, err

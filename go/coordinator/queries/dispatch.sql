@@ -500,6 +500,13 @@ SELECT EXISTS (
  AND coalesce(e.profile_id,e.data->'agentConfig'->>'id')=sqlc.arg(designer_profile)::text
 )::boolean;
 
+-- name: DispLatestDesignerRun :one
+-- The designer run a request for draft pictures continues: the task's newest one, whatever ran after it.
+SELECT e.id FROM execution e WHERE e.task_id=sqlc.arg(task_id)::text
+ AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+ AND coalesce(e.profile_id,e.data->'agentConfig'->>'id')=sqlc.arg(designer_profile)::text
+ORDER BY e.seq DESC LIMIT 1;
+
 -- name: DispTaskSetWaitReason :exec
 UPDATE task SET wait_reason=sqlc.narg(wait_reason), updated_at=now() WHERE id= @id AND state='queued' AND wait_reason IS DISTINCT FROM sqlc.narg(wait_reason);
 
