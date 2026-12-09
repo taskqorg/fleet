@@ -2407,6 +2407,7 @@ type dispatchSession struct {
 	Branch              *bool                      `json:"branch,omitempty"`
 	Starter             string                     `json:"starter,omitempty"`
 	WorkspaceSnapshots  map[string]json.RawMessage `json:"workspaceSnapshots,omitempty"`
+	ReviewHead          string                     `json:"reviewHead,omitempty"`
 	BotID               *string                    `json:"-"`
 	row                 db.Session                 `json:"-"`
 	rest                recordRest
@@ -2428,6 +2429,7 @@ type dispatchSessionPayload struct {
 	Branch              *bool                      `json:"branch,omitempty"`
 	Starter             string                     `json:"starter,omitempty"`
 	WorkspaceSnapshots  map[string]json.RawMessage `json:"workspaceSnapshots,omitempty"`
+	ReviewHead          string                     `json:"reviewHead,omitempty"`
 
 	ModelBinding *modelClassBinding `json:"modelBinding,omitempty"`
 }
@@ -2483,6 +2485,7 @@ func dispatchSessionPut(q *Request, s *dispatchSession) error {
 		Branch:              s.Branch,
 		Starter:             s.Starter,
 		WorkspaceSnapshots:  s.WorkspaceSnapshots,
+		ReviewHead:          s.ReviewHead,
 	}
 	payload, err := restEncode(p, s.rest)
 	if err != nil {
@@ -2664,6 +2667,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			}
 		} else if !publishes(e) {
 			withoutForge(p.Project)
+		}
+		if liveSession.ReviewHead != "" {
+			reviewCheckoutAt(p, liveSession.ReviewHead)
 		}
 	}
 	var snapSettings json.RawMessage

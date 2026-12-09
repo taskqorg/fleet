@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
@@ -356,7 +357,13 @@ func verifyForgeReview(q *Request, b *contract.ForgeReviewRequest, appRoute bool
 		if err != nil {
 			return fail(403, "Review execution unavailable")
 		}
-		independent = revExec.SessionID != e.SessionID
+		independent, err = reviewedIndependently(rq, s, revExec, b.HeadSha, b.Branch)
+		if err != nil {
+			return err
+		}
+		if !independent {
+			return fail(409, selfReviewRefusal(b.HeadSha, b.Branch))
+		}
 		return nil
 	})
 	if err != nil {
@@ -372,6 +379,9 @@ func verifyForgeReview(q *Request, b *contract.ForgeReviewRequest, appRoute bool
 	}
 	if !strings.Contains(strings.ToLower(string(content)), b.HeadSha) {
 		return none, fail(409, "Review artifact does not reference exact commit "+b.HeadSha)
+	}
+	if err := passingReview(string(content), b.HeadSha); err != nil {
+		return none, err
 	}
 
 	var recordedActor string
@@ -456,6 +466,106 @@ func verifyForgeReview(q *Request, b *contract.ForgeReviewRequest, appRoute bool
 	}, nil
 }
 
+// startReviewerHint: how the writer gets a review that can set the check.
+func startReviewerHint(head, branch string) string {
+	return "After publish_draft, start a reviewer with session_start (role \"reviewer\", reviewHeadSha \"" + head +
+		"\", reviewBranch \"" + branch + "\") and record its review."
+}
+
+// selfReviewRefusal tells the writer why its own review does not satisfy the required check and how to get one that does.
+func selfReviewRefusal(head, branch string) string {
+	return "The code-review check needs a review by an independent reviewer; this artifact comes from the writer " +
+		"or another session that is not a reviewer. It stays saved but does not set the check. " + startReviewerHint(head, branch)
+}
+
+// reviewCheckoutRefusal: a detached reviewer whose checkout did not start at the head being recorded.
+func reviewCheckoutRefusal(checkout, head, branch string) string {
+	saw := "was started without reviewHeadSha, so its checkout began at the base branch"
+	if checkout != "" {
+		saw = "checked out head " + checkout
+	}
+	return "This reviewer " + saw + ", not head " + head + ", so its review does not set the check. " + startReviewerHint(head, branch)
+}
+
+// passingReview: the report attests head and passes; otherwise a refusal that names the case and the next step.
+func passingReview(content, head string) error {
+	reviewed, verdict := reviewVerdict(content)
+	switch {
+	case reviewed != head:
+		return fail(409, "The review report has no \"head_sha: "+head+"\" line, so it does not review this head. "+
+			"Request an independent review of head "+head+" (the reviewer fetches the pushed branch), then record that review.")
+	case verdict == reviewFail:
+		return fail(409, "The independent review of this head says Fail, so the code-review check stays unset. "+
+			"Fix the reviewer's findings, commit and push them with publish_draft, then request a review of the new head and record it.")
+	case verdict != reviewPass:
+		return fail(409, "The review report's verdict is unreadable. It needs a \"## Verdict\" section whose first line is "+
+			"\"Pass\" or \"Fail: <reason>\" (or \"## Verdict: Pass\"). Ask the reviewer to restate its verdict in that form "+
+			"for the same head; no new head is needed.")
+	}
+	return nil
+}
+
+// reviewedIndependently: the review evidence comes from another session that is a reviewer of this head: a detached
+// review started by a caller session whose checkout began at head (session_start reviewHeadSha), or the review step
+// of a pipeline run for head. Neither may write a branch or run a publishing profile.
+func reviewedIndependently(q *Request, writer agentSession, review agentExecution, head, branch string) (bool, error) {
+	if review.SessionID == "" || review.SessionID == writer.ID {
+		return false, nil
+	}
+	reviewer, err := sessionByID(q, review.SessionID)
+	if err != nil {
+		return false, fail(403, "Review session unavailable")
+	}
+	if reviewer.Branch == nil || *reviewer.Branch || !reviewerProfile(q, &reviewer) {
+		return false, nil
+	}
+	if detachedReview(&reviewer) {
+		if reviewer.ReviewHead != head {
+			return false, fail(409, reviewCheckoutRefusal(reviewer.ReviewHead, head, branch))
+		}
+		return true, nil
+	}
+	return pipelineReviewStep(q, review, head, branch)
+}
+
+// reviewerProfile: the session runs a known profile that neither publishes nor designs, so a writer cannot
+// label a session of its own kind "reviewer".
+func reviewerProfile(q *Request, s *agentSession) bool {
+	p, ok := s.profile()
+	if !ok || p.ID == "" || agentView[struct {
+		Publishing bool `json:"publishing"`
+	}](s.AgentConfig).Publishing {
+		return false
+	}
+	return validateReviewerProfile(roleProfile(q, p.ID)) == nil
+}
+
+// pipelineReviewStep: the execution ran a pipeline's non-publishing review step for head.
+func pipelineReviewStep(q *Request, review agentExecution, head, branch string) (bool, error) {
+	native := agentView[pipelineNativeRecord](review)
+	if native.PipelineRunID == "" {
+		return false, nil
+	}
+	run, err := getRun(q, native.PipelineRunID)
+	if err != nil || run == nil {
+		return false, err
+	}
+	index := pipelineStepIndex(run, native.PipelineStepID)
+	if index < 0 || index >= len(run.Steps) || index >= len(run.Definition.Steps) || run.Steps[index].ExecutionID != review.ID {
+		return false, nil
+	}
+	step := run.def(index)
+	output, _ := jsonString(step.Output)
+	if step.Kind != "agent" || step.Publishes || step.Role != "reviewer" && output != pipelineReviewReply {
+		return false, nil
+	}
+	if run.reviewHead() != head {
+		return false, fail(409, "The pipeline review was of candidate "+firstString(run.reviewHead(), "without a reviewHeadSha")+
+			", not head "+head+", so it does not set the check. "+startReviewerHint(head, branch))
+	}
+	return true, nil
+}
+
 func verifyPipelineReviewEvidence(q *Request, execution agentExecution, taskID, head, content string) error {
 	native := agentView[pipelineNativeRecord](execution)
 	if native.PipelineRunID == "" {
@@ -488,4 +598,53 @@ func verifyPipelineReviewEvidence(q *Request, execution agentExecution, taskID, 
 		return fail(409, "Pipeline review requires passing native evidence bound to the exact head")
 	}
 	return nil
+}
+
+// reviewCheckoutAt: a reviewer's detached checkout starts at the head it reviews; the executor fetches it first.
+func reviewCheckoutAt(p *contract.StartPayload, head string) {
+	if p.Project == nil {
+		return
+	}
+	var wt contract.ProjectWorktree
+	_ = json.Unmarshal(p.Project["worktree"], &wt)
+	wt.BaseRef = &head
+	p.Project["worktree"] = jsonBytes(wt)
+}
+
+// sessionReviewHead: session_start's reviewHeadSha and reviewBranch, accepted only for a detached reviewer that the
+// calling agent starts for its own managed branch at a head publish_draft pushed.
+func sessionReviewHead(q *Request, r *contract.SessionStartRequest, pid string, reviewer bool) (string, error) {
+	head, branch := deref(r.ReviewHeadSha), deref(r.ReviewBranch)
+	if head == "" && branch == "" {
+		return "", nil
+	}
+	if !forgeSHAPattern.MatchString(head) || !validForgeBranch(branch) {
+		return "", fail(400, "Expected reviewHeadSha (exact 40-character lowercase commit SHA) with reviewBranch")
+	}
+	if !reviewer {
+		return "", fail(400, "reviewHeadSha starts a detached read-only reviewer only")
+	}
+	callerID := deref(r.CallerExecutionId)
+	if pid == "" || callerID == "" {
+		return "", fail(403, "reviewHeadSha needs the calling agent's own branch")
+	}
+	caller, err := getExecution(q, callerID)
+	if err != nil || caller.SessionID != deref(r.CallerSessionId) {
+		return "", fail(403, "reviewHeadSha needs the calling agent's own branch")
+	}
+	_, prefix, err := forgeProjectSettings(q, caller, pid)
+	if err != nil {
+		return "", err
+	}
+	if branch != publicationExecutionBranch(prefix, caller) {
+		return "", fail(403, "reviewBranch is not the calling agent's own branch")
+	}
+	pushed, err := q.db().AuditBranchHeadPublished(q.ctx(), db.AuditBranchHeadPublishedParams{ProjectID: pid, Branch: branch, HeadSha: head})
+	if err != nil {
+		return "", err
+	}
+	if !pushed {
+		return "", fail(409, "Head "+head+" of "+branch+" was not pushed with publish_draft; push it, then start the review")
+	}
+	return head, nil
 }

@@ -285,7 +285,9 @@ type agentSession struct {
 	TransitionCleanup       json.RawMessage        `json:"transitionCleanup,omitempty"`
 	Focus                   *agentFocus            `json:"focus,omitempty"`
 	ReadinessOfSessionID    string                 `json:"readinessOfSessionId,omitempty"`
-	rest                    recordRest
+	// ReviewHead: a detached reviewer's checkout head, the caller's pushed head it reviews (session_start reviewHeadSha).
+	ReviewHead string `json:"reviewHead,omitempty"`
+	rest       recordRest
 
 	ModelBinding *modelClassBinding `json:"modelBinding,omitempty"`
 }

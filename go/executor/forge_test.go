@@ -981,3 +981,57 @@ esac
 		t.Fatalf("forge check %q after a stop during the pause, want ok from the retry", forge)
 	}
 }
+
+// Requirement: writers get the required code-review check from an independent reviewer, never from their own review (T-FLT-751).
+// Risk: the shipped prompt keeps telling writers to record their own review, which Fleet now refuses, so delivery stalls.
+func TestCodingWorkerRequestsIndependentReview(t *testing.T) {
+	profileBytes, err := os.ReadFile(filepath.Join("..", "..", "config", "agents", "coding-worker.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	skillBytes, err := os.ReadFile(filepath.Join("..", "..", "config", "skills", "code-review", "SKILL.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var profile struct {
+		Instructions string `json:"instructions"`
+	}
+	if err := json.Unmarshal(profileBytes, &profile); err != nil {
+		t.Fatal(err)
+	}
+	skill := string(skillBytes)
+	for _, c := range []struct{ where, text, want string }{
+		{"coding-worker", profile.Instructions, "Your own review never satisfies the required code-review check"},
+		{"coding-worker", profile.Instructions, "session_start with role reviewer"},
+		{"coding-worker", profile.Instructions, "record_code_review with expectedHeadSha, the independent reviewer's stored artifactId"},
+		{"code-review skill", skill, "Fleet refuses `record_code_review` with an artifact from the writer's session"},
+		{"code-review skill", skill, "`artifactId` (the independent reviewer's stored artifact ID for that head)"},
+		{"coding-worker", profile.Instructions, "ask for a report with the line head_sha: <sha> and a ## Verdict section whose first line is Pass or Fail: <reason>"},
+		{"coding-worker", profile.Instructions, "first call publish_draft with requestId and expectedHeadSha"},
+		{"coding-worker", profile.Instructions, "session_start with role reviewer, reviewHeadSha the exact 40-character pushed head and reviewBranch your branch"},
+		{"coding-worker", profile.Instructions, "tell it to review origin/<base>...HEAD in its checkout"},
+		{"coding-worker", profile.Instructions, "the changed files (git diff --stat origin/<base>...HEAD)"},
+		{"code-review skill", skill, "lists the changed files (`git diff --stat origin/<base>...HEAD`)"},
+		{"code-review skill", skill, "A reviewer without a shell (only file-reading and search tools) cannot run `git diff`: it reads the changed files the writer listed, in its checkout, which is at the head."},
+		{"code-review skill", skill, "**Request the independent review of the pushed head**"},
+		{"code-review skill", skill, "`reviewHeadSha`: the exact 40-character pushed head, `reviewBranch`: your branch"},
+		{"code-review skill", skill, "confirm `git rev-parse HEAD` is that head and review `origin/<base>...HEAD` there"},
+		{"coding-worker", profile.Instructions, "Only a Pass verdict on the exact head sets the check."},
+		{"code-review skill", skill, "Start the report with a `head_sha: <40-character head SHA>` line, then a `## Verdict` section whose first line is `Pass` or `Fail: <reason>`"},
+		{"code-review skill", skill, "On `Fail`, fix the findings, commit, push with `publish_draft`, and request a review of the new head"},
+	} {
+		if !strings.Contains(c.text, c.want) {
+			t.Errorf("%s does not say %q", c.where, c.want)
+		}
+	}
+	if strings.Index(profile.Instructions, "call publish_draft") > strings.Index(profile.Instructions, "get an independent review of that pushed head") ||
+		strings.Index(skill, "**Push the draft**") > strings.Index(skill, "**Request the independent review of the pushed head**") {
+		t.Error("writers are told to request the independent review before pushing the head the reviewer must see")
+	}
+	if strings.Contains(profile.Instructions, "review pipeline") || strings.Contains(skill, "review pipeline") {
+		t.Error("writers are sent to a review pipeline no project has; the route is session_start with reviewHeadSha")
+	}
+	if strings.Contains(skill, "Persist exact-SHA review evidence") {
+		t.Error("code-review skill still has the writer persist its own review as the check's evidence")
+	}
+}

@@ -1363,6 +1363,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			{"role", o.Role != "" && deref(r.Role) != o.Role},
 			{"siteTargetId", deref(r.SiteTargetId) != o.SiteTargetID},
 			{"reviewer", reviewer != o.ReviewChoice},
+			{"reviewHeadSha", deref(r.ReviewHeadSha) != o.ReviewHead},
 		} {
 			if given[c.key] && c.conflict {
 				return none, fail(409, "requestId already started a session with another "+c.key)
@@ -1535,6 +1536,11 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	if readOnlyChild && access == "write" {
 		return none, fail(403, "A read-only conversation starts read-only sessions only")
 	}
+	reviewSession := access == "read" && !branch && (role == "reviewer" || reviewer != "" || mappedReviewer || pre != nil && pre.ID == "review")
+	reviewHead, err := sessionReviewHead(q, r, pid, reviewSession)
+	if err != nil {
+		return none, err
+	}
 	setup, _ := jsonText(r.Setup)
 	if given["setup"] && setup != "run" && setup != "skip" {
 		return none, fail(400, "Expected setup run|skip")
@@ -1608,7 +1614,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	s := agentSession{ID: newID(), CreatedAt: nowMs(), AgentConfig: jsonBytes(profile), StartRequest: key, Access: access, Branch: &branch, ProjectID: pid, TaskID: taskID,
 		SiteTargetID: deref(r.SiteTargetId),
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
-		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != ""}
+		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != "", ReviewHead: reviewHead}
 	if reviewer != "" || machineReview {
 		s.ReviewRequestHash, s.ReviewBriefHash = reviewRequestHash(q, r), reviewBriefHash(q, r)
 	}
