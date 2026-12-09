@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,6 +69,9 @@ type forgeContext struct {
 	openPublishingPack   func() (io.ReadCloser, error)
 	checkMergePermission func(contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error)
 	mergeProbeDeadline   time.Time
+	// prepare: the run preparation's context. Its deadline bounds the repository probe and its retry; its cancellation
+	// ends the retry pause and starts no new attempt. nil leaves the probe bounded by probeWait alone.
+	prepare context.Context
 }
 
 func resolveGlabStore(store string) string {
@@ -576,10 +580,29 @@ func forgeRunFor(cmd *exec.Cmd, wait time.Duration) ([]byte, string, error) {
 var forgeProbeRetryWait = 2 * time.Second
 
 // repositoryProbe reads the repository once more after a failure, so one provider or network blip does not fail
-// run preparation. Each failure logs the exit code and the redacted end of stderr.
+// run preparation. Each failure logs the exit code and the redacted end of stderr. Both attempts and the pause
+// between them stay inside the preparation context: no attempt starts after it ends, each is cut at its deadline,
+// and the retry is skipped when the deadline comes before it could start.
 func repositoryProbe(ctx forgeContext, name string, args ...string) ([]byte, error) {
+	prep := ctx.prepare
+	if prep == nil {
+		prep = context.Background()
+	}
 	for attempt := 1; ; attempt++ {
-		out, stderr, err := forgeRun(forgeCommand(ctx, name, args...))
+		if err := prep.Err(); err != nil {
+			return nil, err
+		}
+		wait := ctx.forgeProbeWait()
+		if d, ok := prep.Deadline(); ok {
+			wait = min(wait, time.Until(d))
+		}
+		if wait <= 0 {
+			return nil, context.DeadlineExceeded
+		}
+		var stderr tailBuf // capped: a noisy probe cannot grow the executor's memory
+		cmd := forgeCommand(ctx, name, args...)
+		cmd.Stderr = &stderr
+		out, err := boundedOutput(cmd, wait)
 		if err == nil {
 			return out, nil
 		}
@@ -588,16 +611,36 @@ func repositoryProbe(ctx forgeContext, name string, args ...string) ([]byte, err
 		if errors.As(err, &exit) {
 			code = exit.ExitCode()
 		}
-		tail := strings.Join(strings.Fields(redactLine(stderr)), " ") // redact before the cut: a cut token no longer matches
-		if len(tail) > 300 {
-			tail = tail[len(tail)-300:]
-		}
-		log.Printf("forge repository probe failed: %s attempt %d of 2, exit %d (%v), stderr: %s", name, attempt, code, err, tail)
+		log.Printf("forge repository probe failed: %s attempt %d of 2, exit %d (%v), stderr: %s", name, attempt, code, err, probeStderrTail(stderr.String()))
 		if attempt == 2 {
 			return nil, err
 		}
-		time.Sleep(forgeProbeRetryWait)
+		if d, ok := prep.Deadline(); ok && time.Until(d) <= forgeProbeRetryWait {
+			return nil, err
+		}
+		pause := time.NewTimer(forgeProbeRetryWait)
+		select {
+		case <-prep.Done():
+			pause.Stop()
+			return nil, err
+		case <-pause.C:
+		}
 	}
+}
+
+// probeStderrTail: the last 300 bytes of a probe's stderr, whitespace collapsed and secrets redacted. Redaction runs
+// before the cut, so a token cut in half no longer matches. A full buffer may have lost the start of its first line,
+// and with it the prefix that marks a secret, so that line is dropped.
+func probeStderrTail(stderr string) string {
+	if len(stderr) >= tailBufSize {
+		_, rest, _ := strings.Cut(stderr, "\n")
+		stderr = rest
+	}
+	tail := strings.Join(strings.Fields(redactLine(stderr)), " ")
+	if len(tail) > 300 {
+		tail = tail[len(tail)-300:]
+	}
+	return tail
 }
 
 func forgeSanitizeErr(prefix, stderr string, err error) error {
@@ -2270,10 +2313,10 @@ func (e *executor) publishingSourceWorktree(execution string) (string, error) {
 
 // forgeReadiness checks readiness for a GitHub or GitLab repository binding.
 func forgeReadiness(remote string) string {
-	return publishingReadiness(remote, "", "")
+	return publishingReadiness(context.Background(), remote, "", "")
 }
 
-func publishingReadiness(remote, forgeHint, hostHint string) string {
+func publishingReadiness(prepare context.Context, remote, forgeHint, hostHint string) string {
 	ref, ok := contract.ParseRepoRemote(remote, forgeHint, hostHint)
 	if !ok || !forgeRepoGrantedRef(ref) {
 		return "forge-repository-not-granted"
@@ -2301,6 +2344,7 @@ func publishingReadiness(remote, forgeHint, hostHint string) string {
 		Home:           os.TempDir(),
 		CredentialHome: os.Getenv("HOME"),
 		Workdir:        os.TempDir(),
+		prepare:        prepare,
 	}
 	if !ctx.hasCredentialStore(ref.Provider) {
 		return "forge-credential-store-missing"

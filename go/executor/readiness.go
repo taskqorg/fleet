@@ -4,6 +4,7 @@ package main
 // or secrets leave the host.
 
 import (
+	"context"
 	"errors"
 	"fleet/contract"
 	"os"
@@ -295,7 +296,7 @@ func (e *executor) readiness(payload any, registry string, forbidden ...[]string
 	if (len(execution.Profiles) == 0 || len(codingHarnesses) > 0) && execution.Forge != nil && *execution.Forge {
 		var forgeErr string
 		if repo := gitRepo(project, nil); repo != nil {
-			forgeErr = publishingReadiness(str0(repo.Remote), str0(repo.Forge), str0(repo.Host))
+			forgeErr = publishingReadiness(context.WithoutCancel(e.baseCtx()), str0(repo.Remote), str0(repo.Forge), str0(repo.Host))
 		} else {
 			forgeErr = "forge-repository-not-granted"
 		}

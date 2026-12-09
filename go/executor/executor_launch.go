@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -482,7 +483,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		if repo == nil {
 			repo = &contract.ProjectRepo{}
 		}
-		if reason := publishingReadiness(str0(repo.Remote), str0(repo.Forge), str0(repo.Host)); reason != "" {
+		if reason := publishingReadiness(context.WithoutCancel(e.baseCtx()), str0(repo.Remote), str0(repo.Forge), str0(repo.Host)); reason != "" {
 			return fail(1, reason)
 		}
 		ref, refOK := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host))

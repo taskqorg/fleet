@@ -575,18 +575,20 @@ func jobStatus(j *codeJob) string {
 	}
 }
 
-// tailBuf keeps the last 4 KiB written to it: the reason a runtime stopped, not its whole log.
+// tailBuf keeps the last tailBufSize bytes written to it: the reason a runtime stopped, not its whole log.
 type tailBuf struct {
 	mu sync.Mutex
 	b  []byte
 }
 
+const tailBufSize = 4096
+
 func (t *tailBuf) Write(p []byte) (int, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.b = append(t.b, p...)
-	if len(t.b) > 4096 {
-		t.b = t.b[len(t.b)-4096:]
+	if len(t.b) > tailBufSize {
+		t.b = t.b[len(t.b)-tailBufSize:]
 	}
 	return len(p), nil
 }

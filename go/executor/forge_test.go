@@ -789,3 +789,195 @@ esac
 		}
 	}
 }
+
+// repositoryProbeFixture: a gh stand-in on PATH whose repository probe runs body (other calls succeed silently);
+// count holds one line per repository probe.
+func repositoryProbeFixture(t *testing.T, body string) (forgeContext, string, *strings.Builder) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	bin := t.TempDir()
+	count := filepath.Join(bin, "count")
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *repos/invented/project) ;; *) exit 0 ;; esac\necho x >> %q\n%s\n", count, body)
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	return forgeContext{Provider: "github", Repo: "invented/project", Store: t.TempDir()}, count, &logged
+}
+
+func probeCount(t *testing.T, count string) int {
+	t.Helper()
+	b, err := os.ReadFile(count)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(b), "\n")
+}
+
+// Requirement: cancelling run preparation ends the pause before the repository probe's retry at once.
+// Risk: an executor stop waits out the retry pause before preparation returns.
+func TestRepositoryProbeRetryPauseCancels(t *testing.T) {
+	old := forgeProbeRetryWait
+	forgeProbeRetryWait = time.Minute
+	defer func() { forgeProbeRetryWait = old }()
+	ctx, count, logged := repositoryProbeFixture(t, "echo 'HTTP 502' >&2; exit 7")
+	prepare, cancel := context.WithCancel(context.Background())
+	ctx.prepare = prepare
+	time.AfterFunc(200*time.Millisecond, cancel)
+	start := time.Now()
+	_, err := repositoryProbe(ctx, "gh", "api", "repos/invented/project")
+	if err == nil || time.Since(start) > 5*time.Second || probeCount(t, count) != 1 {
+		t.Fatalf("cancelled pause: err %v after %s and %d probes, want a failure soon after the cancel and no retry; log %s", err, time.Since(start), probeCount(t, count), logged.String())
+	}
+	if _, err := repositoryProbe(ctx, "gh", "api", "repos/invented/project"); !errors.Is(err, context.Canceled) || probeCount(t, count) != 1 {
+		t.Fatalf("cancelled preparation: err %v after %d probes, want context.Canceled and no new probe", err, probeCount(t, count))
+	}
+}
+
+// Requirement: the repository probe and its retry stay inside the preparation deadline: no retry that cannot start
+// before it, and an attempt still running at the deadline is cut there. Risk: preparation overruns its budget.
+func TestRepositoryProbeRespectsPreparationDeadline(t *testing.T) {
+	old := forgeProbeRetryWait
+	forgeProbeRetryWait = 2 * time.Second
+	defer func() { forgeProbeRetryWait = old }()
+	ctx, count, _ := repositoryProbeFixture(t, "echo 'HTTP 502' >&2; exit 7")
+	prepare, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	ctx.prepare = prepare
+	start := time.Now()
+	if _, err := repositoryProbe(ctx, "gh", "api", "repos/invented/project"); err == nil || time.Since(start) >= time.Second || probeCount(t, count) != 1 {
+		t.Fatalf("retry past the deadline: err %v after %s and %d probes, want one probe and no pause", err, time.Since(start), probeCount(t, count))
+	}
+
+	ctx, count, _ = repositoryProbeFixture(t, "sleep 30")
+	prepare, cancel = context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	ctx.prepare = prepare
+	start = time.Now()
+	if _, err := repositoryProbe(ctx, "gh", "api", "repos/invented/project"); err == nil || time.Since(start) > 5*time.Second || probeCount(t, count) != 1 {
+		t.Fatalf("slow probe: err %v after %s and %d probes, want it cut at the 300 ms deadline", err, time.Since(start), probeCount(t, count))
+	}
+}
+
+// Requirement: a probe's stderr is kept only up to a fixed tail, and the logged tail stays redacted even when the cap
+// cuts a secret in half. Risk: a noisy probe grows executor memory, or a cut token reaches the log.
+func TestRepositoryProbeStderrCappedAndRedacted(t *testing.T) {
+	var buf tailBuf
+	chunk := strings.Repeat("noise ", 1000)
+	for range 200 {
+		_, _ = buf.Write([]byte(chunk))
+	}
+	if len(buf.String()) != tailBufSize {
+		t.Fatalf("tail after 1.2 MB: %d bytes, want %d", len(buf.String()), tailBufSize)
+	}
+	// A full buffer whose first line is the end of a token, cut from its "Bearer glpat-" prefix; whitespace padding
+	// collapses, so the fragment would land in the logged 300 bytes unless the first line is dropped.
+	fragment, end := "fixturesecret1234\n", "HTTP 502 Bad Gateway\n"
+	cut := fragment + strings.Repeat(" \n", (tailBufSize-len(fragment)-len(end))/2) + end
+	cut += strings.Repeat(" ", tailBufSize-len(cut))
+	if len(cut) != tailBufSize {
+		t.Fatalf("fixture %d bytes, want %d", len(cut), tailBufSize)
+	}
+	if got := probeStderrTail(cut); strings.Contains(got, "fixturesecret") || !strings.Contains(got, "HTTP 502") {
+		t.Fatalf("cut secret line: tail %q, want the line dropped and the end kept", got)
+	}
+
+	old := forgeProbeRetryWait
+	forgeProbeRetryWait = 0
+	defer func() { forgeProbeRetryWait = old }()
+	ctx, _, logged := repositoryProbeFixture(t, `i=0; while [ $i -lt 2000 ]; do echo 'noise noise noise noise noise noise noise noise noise noise noise noise' >&2; i=$((i+1)); done
+echo 'HTTP 502 Bad Gateway, sent Authorization: Bearer glpat-fixturesecret1234' >&2; exit 7`)
+	if _, err := repositoryProbe(ctx, "gh", "api", "repos/invented/project"); err == nil {
+		t.Fatal("failing probe returned no error")
+	}
+	text := logged.String()
+	if strings.Count(text, "exit 7") != 2 || !strings.Contains(text, "HTTP 502") || strings.Contains(text, "fixturesecret") {
+		t.Fatalf("log %q: want two failures with the stderr end, no token", text)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
+		if _, tail, _ := strings.Cut(line, "stderr: "); len(tail) > 300 {
+			t.Fatalf("logged tail %d bytes, want at most 300", len(tail))
+		}
+	}
+}
+
+// Requirement: an executor stop during the repository probe's retry pause does not cut a readiness or start command:
+// run preparation passes a context without the stop's cancellation, so the retry runs and the command ends with its
+// normal verdict. Risk: a normal shutdown turns into forge-repository-auth-unready, or leaves the run lost.
+func TestRepositoryProbeStopDuringPauseKeepsVerdict(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	old := forgeProbeRetryWait
+	forgeProbeRetryWait = time.Second
+	defer func() { forgeProbeRetryWait = old }()
+	bin := t.TempDir()
+	count := filepath.Join(bin, "count")
+	script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *api*user) echo '{"login":"fixture"}' ;;
+  *repos/invented/project)
+    echo x >> %q
+    [ "$(wc -l < %q)" -gt 1 ] && { echo '{"full_name":"invented/project","permissions":{"push":true}}'; exit 0; }
+    echo 'HTTP 502' >&2; exit 7 ;;
+esac
+`, count, count)
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(os.Stderr)
+	store := t.TempDir()
+	if err := os.WriteFile(filepath.Join(store, "hosts.yml"), []byte("github.example.test: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLEET_FORGE_CONFIG_DIR", store)
+	t.Setenv("FLEET_FORGE_REPOSITORIES", "github.example.test/invented/project")
+	e, _ := scriptExecutor(t)
+	stop, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.stopCtx = stop
+	time.AfterFunc(200*time.Millisecond, cancel)
+	project := M{"repos": []any{M{"remote": "https://github.example.test/invented/project.git", "forge": "github"}}, "execution": M{"forge": true}}
+	if err := e.run(M{"id": "stop-ready", "executionId": "stop-ready-x", "kind": "readiness", "payload": M{"project": project}}); err != nil {
+		t.Fatal(err)
+	}
+	if stop.Err() == nil || probeCount(t, count) < 2 { // later merge-permission reads of the repository count too
+		t.Fatalf("stop during the pause: stop %v, %d probes, want the stop to land in the pause and the retry to run", stop.Err(), probeCount(t, count))
+	}
+	if r := lastReceipt(e, "stop-ready"); r != "completed" && r != "failed" {
+		t.Fatalf("receipt %q after a stop during the pause, want the command finished", r)
+	}
+	rows, err := e.db.Query("SELECT body FROM outbox WHERE route='/api/hosts/events'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	forge := ""
+	for rows.Next() {
+		var raw string
+		rows.Scan(&raw)
+		for _, ev := range jArr(decM(raw), "events") {
+			if jStr(ev, "type") != "readiness" {
+				continue
+			}
+			for _, c := range jArr(ev, "data", "checks") {
+				if jStr(c, "check") == "forge" {
+					forge = jStr(c, "status")
+				}
+			}
+		}
+	}
+	if forge != "ok" {
+		t.Fatalf("forge check %q after a stop during the pause, want ok from the retry", forge)
+	}
+}
