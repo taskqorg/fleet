@@ -130,6 +130,21 @@ SELECT EXISTS (
 SELECT name FROM artifact WHERE execution_id=$1 AND state='stored' AND role='original'
  AND scope='prod' AND deleted_at IS NULL AND tombstoned_at IS NULL;
 
+-- name: RunHealthOpenHandoff :one
+-- Work this run handed off and that is still active: its delegations and the conversations it started. A run whose
+-- previous run in the conversation already passed on a handoff gets no handoff credit, which bounds a helper chain.
+SELECT (EXISTS (
+ SELECT 1 FROM execution c
+ WHERE c.tombstoned_at IS NULL AND c.state IN ('preparing','running','waiting')
+  AND (c.parent_execution_id= @id::text OR c.session_id IN (
+   SELECT s.id FROM session s WHERE s.created_by_execution_id= @id::text AND s.tombstoned_at IS NULL))
+) AND NOT coalesce((
+ SELECT (prev.data#>>'{runHealth,handoff}')::boolean FROM execution cur
+ JOIN execution prev ON prev.session_id=cur.session_id AND prev.task_id=cur.task_id AND prev.seq<cur.seq
+ WHERE cur.id= @id::text AND prev.tombstoned_at IS NULL AND task_primary_attempt(prev)
+ ORDER BY prev.seq DESC LIMIT 1
+), false))::boolean;
+
 -- name: RunHealthQuestionOrDelivery :one
 SELECT (
  EXISTS (SELECT 1 FROM question WHERE task_id= @task_id::text AND state='open' AND tombstoned_at IS NULL

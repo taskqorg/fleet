@@ -636,6 +636,29 @@ func (q *Queries) AgentGapsRestoreOlderGatewayTimes(ctx context.Context, since p
 	return err
 }
 
+const runHealthOpenHandoff = `-- name: RunHealthOpenHandoff :one
+SELECT (EXISTS (
+ SELECT 1 FROM execution c
+ WHERE c.tombstoned_at IS NULL AND c.state IN ('preparing','running','waiting')
+  AND (c.parent_execution_id= $1::text OR c.session_id IN (
+   SELECT s.id FROM session s WHERE s.created_by_execution_id= $1::text AND s.tombstoned_at IS NULL))
+) AND NOT coalesce((
+ SELECT (prev.data#>>'{runHealth,handoff}')::boolean FROM execution cur
+ JOIN execution prev ON prev.session_id=cur.session_id AND prev.task_id=cur.task_id AND prev.seq<cur.seq
+ WHERE cur.id= $1::text AND prev.tombstoned_at IS NULL AND task_primary_attempt(prev)
+ ORDER BY prev.seq DESC LIMIT 1
+), false))::boolean
+`
+
+// Work this run handed off and that is still active: its delegations and the conversations it started. A run whose
+// previous run in the conversation already passed on a handoff gets no handoff credit, which bounds a helper chain.
+func (q *Queries) RunHealthOpenHandoff(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, runHealthOpenHandoff, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const runHealthPut = `-- name: RunHealthPut :exec
 UPDATE execution SET data=jsonb_set(data,'{runHealth}',$1::jsonb)
 WHERE id= $2::text

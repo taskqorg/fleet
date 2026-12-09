@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"path"
 	"regexp"
 	"slices"
@@ -9,6 +10,8 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const nothingDelivered = "nothing_delivered"
@@ -20,6 +23,7 @@ type runHealth struct {
 	Sequence    int64                         `json:"sequence"`
 	EditClaim   bool                          `json:"editClaim,omitempty"`
 	CommitClaim bool                          `json:"commitClaim,omitempty"`
+	Handoff     bool                          `json:"handoff,omitempty"` // passed on an open handoff
 }
 
 func readRunHealth(raw json.RawMessage) runHealth {
@@ -222,9 +226,25 @@ func qualifyRunWork(q *Request, e rawObject, taskID string) error {
 	if err != nil || req.ResultOnly && len(names) > 0 || slices.ContainsFunc(names, runResultArtifact) {
 		return err
 	}
+	// A wake or child-result turn of a conversation whose earlier run delivered
+	// an unrejected result keeps that delivery.
+	if _, err := q.db().TaskSessionDeliveredRun(q.ctx(), db.TaskSessionDeliveredRunParams{TaskID: &taskID, ExecutionID: id}); !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
 	waiting, err := q.db().RunHealthQuestionOrDelivery(q.ctx(), db.RunHealthQuestionOrDeliveryParams{TaskID: taskID, ResultOnly: req.ResultOnly})
 	if err != nil || waiting {
 		return err
+	}
+	// Delegations and conversations this run started that are still working are
+	// an outstanding handoff, once per conversation until a run delivers.
+	handoff, err := q.db().RunHealthOpenHandoff(q.ctx(), id)
+	if err != nil {
+		return err
+	}
+	if handoff {
+		h.Handoff = true
+		e["runHealth"] = jsonBytes(h)
+		return nil
 	}
 	if !req.ResultOnly {
 		publication, err := q.db().ThreadPublishingResults(q.ctx(), db.ThreadPublishingResultsParams{Ids: []string{id}, Changed: []string{}})

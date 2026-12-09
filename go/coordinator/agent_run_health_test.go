@@ -70,6 +70,9 @@ func TestRunWorkHostReceipt(t *testing.T) {
 		{"empty", "failed"}, {"review-paper-only", "failed"}, {"open-question", "succeeded"}, {"answered-question", "failed"},
 		{"diagnostic-result", "succeeded"}, {"diagnostic-review-result", "succeeded"}, {"diagnostic-edit-only", "failed"}, {"host-edit", "succeeded"}, {"host-commit", "succeeded"},
 		{"host-unavailable", "failed"}, {"legacy-host", "succeeded"},
+		{"open-handoff", "succeeded"}, {"finished-handoff", "failed"},
+		{"session-delivered", "succeeded"}, {"other-session-delivered", "failed"}, {"session-rework", "failed"},
+		{"session-failed-report", "failed"}, {"session-rejected", "failed"}, {"handoff-chain", "failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task, session, run := newID(), newID(), newID()
@@ -146,6 +149,49 @@ func TestRunWorkHostReceipt(t *testing.T) {
 				exit.Head = new(strings.Repeat("d", 40))
 			case "host-unavailable":
 				exit.State = "unavailable"
+			case "open-handoff", "finished-handoff", "handoff-chain":
+				// The worker started a helper conversation and ended its turn waiting for it.
+				state := "running"
+				if tc.name == "finished-handoff" {
+					state = "succeeded"
+				}
+				if tc.name == "handoff-chain" {
+					// The previous turn of this conversation already passed on its own helper.
+					previous := newID()
+					lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,started_at,ended_at,data)
+						VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now()-interval '1 hour',now()-interval '50 minutes',
+						'{"runHealth":{"handoff":true}}')`, previous, task, session, testOwnerEmail)
+					lifecycleSQL(t, e, `UPDATE execution SET seq=(SELECT max(seq)+1 FROM execution) WHERE id=$1`, run)
+				}
+				helper := newID()
+				lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,created_by_execution_id) VALUES($1,$2,$3)`, helper, testOwnerEmail, run)
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,directed_by,started_at)
+					VALUES($1,'agent_run',$2::execution_state,'confirmed',$3,$4,now())`, newID(), state, helper, testOwnerEmail)
+			case "session-delivered", "other-session-delivered", "session-rework", "session-failed-report", "session-rejected":
+				// An earlier run stored the result; this follow-up turn only acknowledged.
+				where, outcome := session, "succeeded"
+				if tc.name == "other-session-delivered" {
+					where = newID()
+					lifecycleSQL(t, e, "INSERT INTO session(id,task_id,directed_by) VALUES($1,$2,$3)", where, task, testOwnerEmail)
+				}
+				if tc.name == "session-failed-report" {
+					outcome = "failed"
+				}
+				earlier := newID()
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,started_at,ended_at,data)
+					VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now()-interval '1 hour',now()-interval '50 minutes',
+					jsonb_build_object('report',jsonb_build_object('outcome',$5::text)))`, earlier, task, where, testOwnerEmail, outcome)
+				lifecycleSQL(t, e, `UPDATE execution SET seq=(SELECT max(seq)+1 FROM execution) WHERE id=$1`, run)
+				if tc.name != "session-rework" {
+					// A wake turn; an owner's rework message carries no automation source.
+					lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"automationSource":"builtin:wake"}' WHERE id=$1`, run)
+				}
+				lifecycleSQL(t, e, `INSERT INTO artifact(id,execution_id,task_id,name,scope,state,role,content_hash,media_type,size)
+					VALUES($1,$2,$3,'walkthrough.md','prod','stored','original',$4,'text/markdown',1)`, newID(), earlier, task, digest)
+				if tc.name == "session-rejected" {
+					lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,execution_id,text,asked_by,state,answer)
+						VALUES($1,'acceptance',$2,$3,'Accept?','fleet','answered','rejected')`, newID(), task, earlier)
+				}
 			}
 			b := contract.Receipt{HostId: host, ExecutionId: run, CommandId: command, Status: "completed", Artifacts: []string{},
 				ProcessClosed: &contract.HostEvent{Id: command + "-6", Seq: 6, Type: "process.closed", Timestamp: 1006,
@@ -186,6 +232,165 @@ func TestRunWorkHostReceipt(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
+			}
+		})
+	}
+}
+
+// T-CBZ-150 (J1): the worker hands the walkthroughs to helper conversations
+// and ends its turn, a wake turn stores the required report, and two more wake
+// turns only acknowledge the helpers' results. The task offers the stored
+// report for acceptance instead of waiting for recovery.
+func TestRunWorkAcknowledgeTurnsKeepDeliveredResult(t *testing.T) {
+	t.Setenv("FLEET_PROJECT_CONFIG_DIRECTORY", filepath.Join("..", "..", "config"))
+	e := openTestCoordinator(t, false)
+	host := "pds18-native"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	head, digest := strings.Repeat("a", 40), strings.Repeat("b", 64)
+	task, session, worker := newID(), newID(), newID()
+	lifecycleTask(t, e, task, session, worker, "running")
+	lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"visualImpact":"nonvisual"}',
+		result_destination='Fleet artifact attached to this task (report-only; no merge request).' WHERE id=$1`, task)
+	finish := func(run string) {
+		t.Helper()
+		lifecycleSQL(t, e, `UPDATE execution SET host_id=$2,harness='antigravity',data=data||'{"report":{"outcome":"succeeded"}}' WHERE id=$1`, run, host)
+		command := "start-" + run
+		lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,kind,status) VALUES($1,$2,$3,'start','started')`, command, run, host)
+		start := contract.HostEvents{HostId: host, ExecutionId: run, Events: []contract.HostEvent{{
+			Id: run + "-1", Seq: 1, Type: "worktree.observation", Timestamp: 1001, Data: jsonBytes(runWorkSample("start", head, digest)),
+		}}}
+		if code, body := e.callJSON(t, "POST", contract.RouteEvents.Path, start, headers); code != 200 {
+			t.Fatalf("start sample: %d %v", code, body)
+		}
+		b := contract.Receipt{HostId: host, ExecutionId: run, CommandId: command, Status: "completed", Artifacts: []string{},
+			ProcessClosed: &contract.HostEvent{Id: command + "-2", Seq: 2, Type: "process.closed", Timestamp: 1002,
+				Data: jsonBytes(contract.ProcessClosed{ExitCode: new(int64), StdoutClosed: true, WorktreeObservation: runWorkSample("exit", head, digest)})}}
+		if code, body := e.callJSON(t, "POST", contract.RouteReceipts.Path, b, headers); code != 200 {
+			t.Fatalf("finish %s: %d %v", run, code, body)
+		}
+	}
+	state := func(run string) string {
+		t.Helper()
+		var s string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM execution WHERE id=$1", run).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	turn := func() string {
+		t.Helper()
+		run := newID()
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,started_at,data)
+			VALUES($1,'agent_run','running','confirmed',$2,$3,$4,now(),'{"automationSource":"builtin:wake"}')`, run, task, session, testOwnerEmail)
+		return run
+	}
+
+	var helpers []string
+	for range 2 {
+		helper, helperRun := newID(), newID()
+		lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,created_by_execution_id) VALUES($1,$2,$3)`, helper, testOwnerEmail, worker)
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,parent_execution_id,directed_by,started_at)
+			VALUES($1,'agent_run','running','confirmed',$2,$3,$4,now())`, helperRun, helper, worker, testOwnerEmail)
+		helpers = append(helpers, helperRun)
+	}
+	finish(worker)
+	if got := state(worker); got != "succeeded" {
+		t.Fatalf("worker waiting on its helpers = %q, want succeeded", got)
+	}
+	// The open handoff is pending work: no acceptance while the helpers run.
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, task) }); err != nil {
+		t.Fatal(err)
+	}
+	runLifecycleWake(t, e, "task:"+task, time.Now().Add(time.Second))
+	var early int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND kind='acceptance'`, task).Scan(&early); err != nil || early != 0 {
+		t.Fatalf("acceptance offered while helpers run: %d, %v", early, err)
+	}
+	for _, helper := range helpers {
+		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',ended_at=now() WHERE id=$1`, helper)
+	}
+	report := turn()
+	lifecycleSQL(t, e, `INSERT INTO artifact(id,execution_id,task_id,name,scope,state,role,required,content_hash,media_type,size)
+		VALUES($1,$2,$3,'J1 signed-in walkthrough on next.md','prod','stored','original',true,$4,'text/markdown',1)`, newID(), report, task, digest)
+	finish(report)
+	acknowledged := []string{turn()}
+	finish(acknowledged[0])
+	acknowledged = append(acknowledged, turn())
+	finish(acknowledged[1])
+	for _, run := range append([]string{report}, acknowledged...) {
+		if got := state(run); got != "succeeded" {
+			t.Fatalf("turn %s = %q, want succeeded", run, got)
+		}
+	}
+
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error { return wakeTask(q, task) }); err != nil {
+		t.Fatal(err)
+	}
+	runLifecycleWake(t, e, "task:"+task, time.Now().Add(time.Second))
+	var waitReason *string
+	var offered string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.wait_reason, coalesce((SELECT q.execution_id FROM question q
+		WHERE q.task_id=t.id AND q.kind='acceptance' AND q.state='open' LIMIT 1),'') FROM task t WHERE t.id=$1`, task).Scan(&waitReason, &offered); err != nil {
+		t.Fatal(err)
+	}
+	if offered != report || deref(waitReason) == awaitingRecovery {
+		t.Fatalf("acceptance offers %q (want the report run %q), wait reason %q", offered, report, deref(waitReason))
+	}
+}
+
+// The acknowledged result stands only while nothing contradicts it: not after a
+// rejection, a failed report, an owner's rework turn or a task that delivers
+// through a branch or PR. Artifact rules on the task do not block it.
+func TestSessionDeliveredResultSelection(t *testing.T) {
+	t.Setenv("FLEET_PROJECT_CONFIG_DIRECTORY", filepath.Join("..", "..", "config"))
+	e := openTestCoordinator(t, false)
+	for _, tc := range []struct {
+		name     string
+		selected bool
+	}{
+		{"acknowledged", true}, {"artifact-rules", true}, {"rejected", false},
+		{"failed-report", false}, {"rework-turn", false}, {"pr-task-later-commit", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, session, report := newID(), newID(), newID()
+			lifecycleTask(t, e, task, session, report, "succeeded")
+			requirements, destination, outcome := `{"visualImpact":"nonvisual"}`, "Fleet artifact attached to this task.", "succeeded"
+			switch tc.name {
+			case "artifact-rules":
+				requirements = `{"visualImpact":"nonvisual","artifacts":["walkthrough-*.md"]}`
+			case "pr-task-later-commit":
+				destination = "The reviewed pull request"
+			case "failed-report":
+				outcome = "failed"
+			}
+			lifecycleSQL(t, e, `UPDATE task SET completion_requirements=$2,result_destination=$3 WHERE id=$1`, task, requirements, destination)
+			lifecycleSQL(t, e, `UPDATE execution SET data=jsonb_build_object('report',jsonb_build_object('outcome',$2::text)) WHERE id=$1`, report, outcome)
+			lifecycleSQL(t, e, `INSERT INTO artifact(id,execution_id,task_id,name,scope,state,role,required,content_hash,media_type,size)
+				VALUES($1,$2,$3,'walkthrough-j1.md','prod','stored','original',true,$4,'text/markdown',1)`, newID(), report, task, strings.Repeat("b", 64))
+			if tc.name == "rejected" {
+				lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,execution_id,text,asked_by,state,answer)
+					VALUES($1,'acceptance',$2,$3,'Accept?','fleet','answered','rejected')`, newID(), task, report)
+			}
+			source, health := `"builtin:wake"`, `{}`
+			if tc.name == "rework-turn" {
+				source = `null`
+			}
+			if tc.name == "pr-task-later-commit" {
+				health = `{"work":{"state":"observed","lastChange":"commit"}}`
+			}
+			follow := newID()
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,started_at,ended_at,data)
+				VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now(),now(),jsonb_build_object('report','{"outcome":"succeeded"}'::jsonb,
+				'automationSource',$5::jsonb,'runHealth',$6::jsonb))`, follow, task, session, testOwnerEmail, source, health)
+			var got taskAcceptanceResult
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				got, _ = acceptanceResult(q, task, false, false, true)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if (got.id == report) != tc.selected {
+				t.Fatalf("selected %q; want the report run selected=%v", got.id, tc.selected)
 			}
 		})
 	}
