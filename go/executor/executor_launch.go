@@ -160,6 +160,9 @@ func (e *executor) run(c M) error {
 			data = e.readiness(payload, os.Getenv("FLEET_NATIVE_ACCOUNTS"), e.forbidden())
 			e.recheckProjectSites(payload, project.AgentSiteAccess)
 		}
+		if e.baseCtx().Err() != nil {
+			return nil // stopping: checks cut by the stop are no verdict; the unreceipted command stays pending, as in runOrFail
+		}
 		ok := data.Ok
 		if err := e.event(cmd, 0, contract.FleetEventTypeReadiness, data); err != nil {
 			return err
@@ -483,6 +486,9 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			repo = &contract.ProjectRepo{}
 		}
 		if reason := publishingReadiness(e.baseCtx(), str0(repo.Remote), str0(repo.Forge), str0(repo.Host)); reason != "" {
+			if e.baseCtx().Err() != nil {
+				return nil // stopping: a probe cut by the stop is no verdict; the unreceipted start stays pending, as in runOrFail
+			}
 			return fail(1, reason)
 		}
 		ref, refOK := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host))

@@ -799,7 +799,7 @@ func repositoryProbeFixture(t *testing.T, body string) (forgeContext, string, *s
 	}
 	bin := t.TempDir()
 	count := filepath.Join(bin, "count")
-	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *repos/invented/project*) ;; *) exit 0 ;; esac\necho x >> %q\n%s\n", count, body)
+	script := fmt.Sprintf("#!/bin/sh\ncase \"$*\" in *repos/invented/project) ;; *) exit 0 ;; esac\necho x >> %q\n%s\n", count, body)
 	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -878,9 +878,14 @@ func TestRepositoryProbeStderrCappedAndRedacted(t *testing.T) {
 	if len(buf.String()) != tailBufSize {
 		t.Fatalf("tail after 1.2 MB: %d bytes, want %d", len(buf.String()), tailBufSize)
 	}
-	secret := "Authorization: Bearer glpat-fixturesecret1234\n"
-	end := "HTTP 502 Bad Gateway\n"
-	cut := secret[len("Authorization: Bearer glpat-"):] + strings.Repeat("y", tailBufSize-len(secret)+len("Authorization: Bearer glpat-")-len(end)) + end
+	// A full buffer whose first line is the end of a token, cut from its "Bearer glpat-" prefix; whitespace padding
+	// collapses, so the fragment would land in the logged 300 bytes unless the first line is dropped.
+	fragment, end := "fixturesecret1234\n", "HTTP 502 Bad Gateway\n"
+	cut := fragment + strings.Repeat(" \n", (tailBufSize-len(fragment)-len(end))/2) + end
+	cut += strings.Repeat(" ", tailBufSize-len(cut))
+	if len(cut) != tailBufSize {
+		t.Fatalf("fixture %d bytes, want %d", len(cut), tailBufSize)
+	}
 	if got := probeStderrTail(cut); strings.Contains(got, "fixturesecret") || !strings.Contains(got, "HTTP 502") {
 		t.Fatalf("cut secret line: tail %q, want the line dropped and the end kept", got)
 	}
@@ -901,5 +906,44 @@ echo 'HTTP 502 Bad Gateway, sent Authorization: Bearer glpat-fixturesecret1234' 
 		if _, tail, _ := strings.Cut(line, "stderr: "); len(tail) > 300 {
 			t.Fatalf("logged tail %d bytes, want at most 300", len(tail))
 		}
+	}
+}
+
+// Requirement: an executor stop during the repository probe's retry pause is no readiness verdict: the readiness
+// command gets no final receipt, with no readiness or readiness.failed event. Risk: every normal shutdown during a probe
+// reports forge-repository-auth-unready, the false failure #1829 removed.
+func TestRepositoryProbeStopDuringPauseIsNoVerdict(t *testing.T) {
+	old := forgeProbeRetryWait
+	forgeProbeRetryWait = time.Minute
+	defer func() { forgeProbeRetryWait = old }()
+	_, count, _ := repositoryProbeFixture(t, "echo 'HTTP 502' >&2; exit 7")
+	store := t.TempDir()
+	if err := os.WriteFile(filepath.Join(store, "hosts.yml"), []byte("github.example.test: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLEET_FORGE_CONFIG_DIR", store)
+	t.Setenv("FLEET_FORGE_REPOSITORIES", "github.example.test/invented/project")
+	e, _ := scriptExecutor(t)
+	stop, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.stopCtx = stop
+	time.AfterFunc(300*time.Millisecond, cancel)
+	project := M{"repos": []any{M{"remote": "https://github.example.test/invented/project.git", "forge": "github"}}, "execution": M{"forge": true}}
+	start := time.Now()
+	if err := e.run(M{"id": "stop-ready", "executionId": "stop-ready-x", "kind": "readiness", "payload": M{"project": project}}); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 10*time.Second || probeCount(t, count) != 1 {
+		t.Fatalf("stop during the pause: returned after %s with %d probes, want soon after the stop and no retry", time.Since(start), probeCount(t, count))
+	}
+	if r := lastReceipt(e, "stop-ready"); r == "failed" || r == "completed" {
+		t.Fatalf("final receipt %q after a stop, want the command left open", r)
+	}
+	var events int
+	if err := e.db.QueryRow("SELECT count(*) FROM outbox WHERE route='/api/hosts/events' AND body LIKE '%readiness%'").Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	if events != 0 {
+		t.Fatalf("%d readiness events after a stop, want none", events)
 	}
 }

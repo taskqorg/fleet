@@ -69,8 +69,8 @@ type forgeContext struct {
 	openPublishingPack   func() (io.ReadCloser, error)
 	checkMergePermission func(contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error)
 	mergeProbeDeadline   time.Time
-	// prepare: the run preparation's context. Its deadline bounds the repository probe and its retry, and its
-	// cancellation stops them; nil leaves the probe bounded by probeWait alone.
+	// prepare: the run preparation's context. Its deadline bounds the repository probe and its retry; its cancellation
+	// ends the retry pause and starts no new attempt. nil leaves the probe bounded by probeWait alone.
 	prepare context.Context
 }
 
