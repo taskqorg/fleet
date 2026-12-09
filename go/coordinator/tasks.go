@@ -2537,6 +2537,7 @@ func taskListRows(q *Request, sql string, p []any, err error) ([]contract.TaskRo
 			out[i].Stage = &s
 		}
 	}
+	populateTaskPlainStates(out)
 	return out, err
 }
 

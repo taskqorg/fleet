@@ -215,6 +215,24 @@ Fleet owns closure for linked issues. Task acceptance and the final YouTrack not
 
 The [Fleet contract](../../fleet.md#task-states) defines the shared state meanings.
 
+### Delivery, proof and plain states (owner decision 2026-12-09)
+
+Each task carries two separate facts alongside its underlying lifecycle state:
+- `delivery`: `not_delivered`, `merged`, or `installed`.
+- `proof`: `proven`, `not_yet_proven`, or `cannot_be_proven` (with the reason).
+
+Lists and Home derive one of four plain states from `delivery`, `proof` and the lifecycle state, while the underlying lifecycle state stays unchanged:
+- `moving`: active, queued, or waiting on a dependency or running delivery.
+- `waiting for you`: waiting on a human decision, acceptance, or paused/held for the operator.
+- `delivered`: `delivery` is `merged` or `installed` (or `completed`), with an unproven mark when `proof` is `not_yet_proven` or `cannot_be_proven`.
+- `lost`: `failed` or `cancelled` with `not_delivered`.
+
+An unproven delivery is a debt: when a later run or check proves the path, the unproven mark clears automatically.
+
+Historical failed tasks whose change is verified as merged and installed are relabeled through `complete_with_gap` with their named gap, rather than editing rows directly. Synthetic test tasks are excluded from task lists.
+
+One unmoving-work list feeds the daily summary (without creating another inbox): tasks that are failed with no delivered change and no triage, paused (with who paused and why), or waiting on a question whose addressee is stopped.
+
 Show wait reasons and release conditions. Missing executors, environments, access or capacity keep unstarted tasks queued and show the prerequisite.
 
 An idle conversation does not prevent automatic worker start on an otherwise eligible queued task. Preserve existing or queued work and the linked Fleet designer reservation used by the attach-then-send flow.

@@ -837,6 +837,7 @@ type TaskRow struct {
 	Agent             *string        `json:"agent"`
 	Code              *string        `json:"code"`
 	CreatedAt         string         `json:"createdAt"`
+	Delivery          *string        `json:"delivery,omitempty"`
 	Executions        int64          `json:"executions"`
 	HeldBy            *string        `json:"heldBy,omitempty"`
 	HeldByName        *string        `json:"heldByName,omitempty"`
@@ -846,8 +847,11 @@ type TaskRow struct {
 	LastStartedAt     *string        `json:"lastStartedAt,omitempty"`
 	OpenQuestions     int64          `json:"openQuestions"`
 	PauseReason       *string        `json:"pauseReason"`
+	PlainState        *string        `json:"plainState,omitempty"`
 	Priority          string         `json:"priority"`
 	ProjectId         *string        `json:"projectId"`
+	Proof             *string        `json:"proof,omitempty"`
+	ProofReason       *string        `json:"proofReason,omitempty"`
 	RunWork           *RunWork       `json:"runWork,omitempty"`
 	SortKey           []SortKeyPart  `json:"sortKey"`
 	Stage             *DeliveryStage `json:"stage,omitempty"`

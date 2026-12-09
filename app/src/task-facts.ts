@@ -9,6 +9,38 @@ import type { Harness } from '../../packages/ui/src/registry.ts';
 import { finishedStates } from '../../packages/ui/src/states.ts';
 
 export const TERMINAL_TASK_STATES = finishedStates.task;
+
+export type PlainTaskState = 'moving' | 'waiting_for_you' | 'delivered' | 'lost';
+
+/** Plain state for Lists and Home: moving, waiting for you, delivered (with unproven mark), lost. */
+export function plainTaskState(t: Pick<ContractTaskRow, 'state' | 'plainState' | 'proof' | 'proofReason' | 'stage' | 'openQuestions'>): {
+  state: PlainTaskState;
+  label: string;
+  unproven: boolean;
+  proofReason?: string;
+} {
+  const state: PlainTaskState =
+    t.plainState ??
+    (t.state === 'completed' || t.stage === 'installed' || t.stage === 'merged' || t.stage === 'releasing' || t.stage === 'installing'
+      ? 'delivered'
+      : t.state === 'paused' || t.state === 'held' || (t.state === 'waiting' && (t.openQuestions ?? 0) > 0)
+        ? 'waiting_for_you'
+        : t.state === 'failed' || t.state === 'cancelled'
+          ? 'lost'
+          : 'moving');
+  const unproven = state === 'delivered' && t.proof !== undefined && t.proof !== 'proven';
+  const label =
+    state === 'moving'
+      ? 'Moving'
+      : state === 'waiting_for_you'
+        ? 'Waiting for you'
+        : state === 'delivered'
+          ? unproven
+            ? 'Delivered (unproven)'
+            : 'Delivered'
+          : 'Lost';
+  return { state, label, unproven, proofReason: t.proofReason ?? undefined };
+}
 /** Matches coordinator ruleStuck (30m) for judging whether active execution contact is stale. */
 export const ACTIVE_EXECUTION_STALE_MS = 30 * 60 * 1000;
 
