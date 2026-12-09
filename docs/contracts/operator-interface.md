@@ -39,14 +39,14 @@ Retain assessments as knowledge. Recommendations change only through a separate 
 
 ## Visual delivery
 
-**Target — visual delivery.** Visible Fleet UI changes follow [OR-62 and OR-69](../design-system/owner-rules.md#rules). The full workflow requires the owner's selection before implementation. Trusted `design-approval` covers the exact PR head and queue tree. Unresolved impact stays pending. Cutover requires qualified workflow, issuer and host evidence.
+Visible Fleet UI changes follow [OR-62 and OR-69](../design-system/owner-rules.md#rules). The full workflow has one path: the designer posts its draft pictures as a decision card, the Fleet owner chooses, and Fleet admits the writer. `design-approval` is not a required check ([design approval](../designs/fleet-delivery-pipeline.md#design-approval)).
 
 Fleet tasks declare visual impact before the first production writer. See [visual task stages and fast-track evidence](../design-system/README.md#task-stages).
 
-`design_review_get` returns `state: "absent"` and `taskId` for a visible task without a sealed offer. Read again after evidence of an offer-state change. A 404 leaves offer state unknown.
+`design_review_get` reads a sealed offer of the retired renderer path. It returns `state: "absent"` and `taskId` for a visible task without one, which is the normal case. Read the owner's selection with `design_unsealed_get`. A 404 leaves the state unknown.
 
-A standalone unsealed card may offer one draft with retained desktop and mobile previews. The Fleet owner accepts it or requests changes in Web or Telegram. Acceptance records its artifacts for writer admission. A successful designer run leaves the task for implementation. Cards use action labels and working evidence links.
+The designer's card offers one to five drafts and reads `Pictures taken by the designer`. A card with one draft carries its retained previews and is accepted or returned for changes. The Fleet owner answers in Web or Telegram. The chosen option's artifacts are recorded for writer admission. A waiting writer says who acts: `Waiting for design pictures from the designer`, then `Waiting for the owner to choose a design`. A successful designer run leaves the task for implementation. Cards use action labels and working evidence links.
 
-Fleet routes the official designer to an eligible Linux executor with the Fleet checkout, Node, pnpm and managed Chromium. Those tools belong to the design role even when the project's writer tool list differs. The designer can read the bound task's design decisions, offer sealed evidence, or ask for an unsealed owner selection or a task blocker. The isolated preview worktree has no delivery branch or forge grant. The protected verifier classifies PR and merge-group changes independently of task declarations.
+Fleet routes the official designer to an eligible Linux executor with the Fleet checkout, Node, pnpm and managed Chromium. Those tools belong to the design role even when the project's writer tool list differs. The designer can read the bound task's design decisions, post its draft pictures as the owner's decision card, or ask about a task blocker. The retired `design_offer` and `design_capture` stay callable until the renderer is removed. The isolated preview worktree has no delivery branch or forge grant. The protected verifier classifies PR and merge-group changes independently of task declarations.
 
 Designer tool discovery omits queue and handoff reads. The host agent endpoint returns `403 Operation is outside the Fleet designer grant` for either call before session binding.

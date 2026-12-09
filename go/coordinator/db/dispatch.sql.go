@@ -653,6 +653,26 @@ func (q *Queries) DispLatestDesignWithdrawal(ctx context.Context, taskID *string
 	return i, err
 }
 
+const dispLatestDesignerRun = `-- name: DispLatestDesignerRun :one
+SELECT e.id FROM execution e WHERE e.task_id=$1::text
+ AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+ AND coalesce(e.profile_id,e.data->'agentConfig'->>'id')=$2::text
+ORDER BY e.seq DESC LIMIT 1
+`
+
+type DispLatestDesignerRunParams struct {
+	TaskID          string
+	DesignerProfile string
+}
+
+// The designer run a request for draft pictures continues: the task's newest one, whatever ran after it.
+func (q *Queries) DispLatestDesignerRun(ctx context.Context, arg DispLatestDesignerRunParams) (string, error) {
+	row := q.db.QueryRow(ctx, dispLatestDesignerRun, arg.TaskID, arg.DesignerProfile)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const dispLatestReconciliation = `-- name: DispLatestReconciliation :one
 SELECT jsonb_build_object('id', id, 'at', (extract(epoch FROM at) * 1000)::bigint, 'items', payload)::jsonb FROM reconciliation ORDER BY seq DESC LIMIT 1
 `

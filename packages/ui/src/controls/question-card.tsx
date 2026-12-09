@@ -69,7 +69,7 @@ export function QuestionCard(p: {
           <Show when={p.choiceCard}>
             {card => (
               <div class="qcard-decision">
-                <Show when={card().unsealed}><p>Unsealed design draft</p></Show>
+                <Show when={card().unsealed}><p>Pictures taken by the designer</p></Show>
                 <ul class="qcard-effects">
                   <For each={card().options} keyed={option => option.value}>
                     {option => (

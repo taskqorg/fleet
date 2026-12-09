@@ -115,8 +115,8 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 	if code, receipt := agentGet(newID()); code != 404 || !reflect.DeepEqual(receipt, missing) {
 		t.Fatalf("missing task did not reach the host as a generic refusal: %d %v", code, receipt)
 	}
-	if got := wait(claim(first, "c1")); got != "Waiting for the first sealed design offer" {
-		t.Fatalf("a task without any decision did not keep its sealed wait: %q", got)
+	if got := wait(claim(first, "c1")); got != designWaitsForDesigner {
+		t.Fatalf("a task without any decision did not wait for the designer's pictures: %q", got)
 	}
 
 	request := contract.DesignUnsealedSelectRequest{TaskId: task.Id, ArtifactIds: []string{draft, source}, Note: ptr("  Option one as drawn.  ")}
@@ -136,7 +136,7 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 	if code, _ := e.callJSON(t, "POST", "/api/ops/design_unsealed_select", doc{"taskId": task.Id, "artifactIds": []string{foreign}}, e.ownerHeaders()); code != 409 {
 		t.Fatalf("an artifact of another task was selected: %d", code)
 	}
-	if got := wait(claim(first, "c1")); got != "Waiting for the first sealed design offer" {
+	if got := wait(claim(first, "c1")); got != designWaitsForDesigner {
 		t.Fatalf("a refused selection changed admission: %q", got)
 	}
 
@@ -161,7 +161,7 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	if row.State != db.QuestionStateAnswered || deref(row.AnsweredBy) != testOwnerEmail || deref(row.AddressedTo) != testOwnerEmail ||
-		!strings.HasPrefix(row.Text, "UNSEALED design selection") || audits != 1 {
+		!strings.HasPrefix(row.Text, "Design selection for ") || !strings.Contains(row.Text, "The designer took them in its own run") || audits != 1 {
 		t.Fatalf("the selection is not a marked, audited owner decision: %+v, audits %d", row, audits)
 	}
 
@@ -173,7 +173,7 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 		inputs[1] != (contract.InputArtifact{ArtifactId: source, Path: prefix + "unsealed-2-source.tar.gz"}) {
 		t.Fatalf("writer inputs are not the selected artifacts: %+v", inputs)
 	}
-	for _, mark := range []string{"UNSEALED design selection", "decision " + deref(row.Code) + ")", "no digest of sealed originals and no four-frame references", "Owner note: Option one as drawn."} {
+	for _, mark := range []string{"Design selection: the Fleet owner chose these pictures", "decision " + deref(row.Code) + ")", "The designer took them in its own run", "Owner note: Option one as drawn."} {
 		if !strings.Contains(notice, mark) {
 			t.Fatalf("writer notice lacks %q: %q", mark, notice)
 		}
@@ -216,8 +216,8 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 		t.Fatalf("a sealed answer took the admission from the running writer: %d", code)
 	}
 	exec("UPDATE question SET state='answered',answer=$2,answered_by=$3,answered_at=now() WHERE id=$1", sealed, designRework, testOwnerEmail)
-	if got := wait(claim(first, "c5")); got != "Waiting for the Fleet owner's design selection" {
-		t.Fatalf("sealed rework did not block the unsealed selection: %q", got)
+	if got := wait(claim(first, "c5")); got != designWaitsForDesigner {
+		t.Fatalf("sealed rework did not return the task to the designer: %q", got)
 	}
 	if err := publish(first); err == nil {
 		t.Fatal("the writer published after sealed rework")
@@ -227,7 +227,7 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 		t.Fatalf("an outranked selection still reads as %s", read.State)
 	}
 	if code, _ := e.callJSON(t, "POST", "/api/ops/design_unsealed_select", doc{"taskId": task.Id, "artifactIds": []string{draft}}, e.ownerHeaders()); code != 409 {
-		t.Fatalf("an unsealed selection replaced an answered sealed offer: %d", code)
+		t.Fatalf("a new selection stranded the running writer after sealed rework: %d", code)
 	}
 	exec("UPDATE question SET answer='A' WHERE id=$1", sealed)
 	var active db.Question
@@ -235,7 +235,7 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 		t.Fatalf("a later sealed selection did not take precedence: %s, %v", active.ID, err)
 	}
 	exec(`INSERT INTO question (id,kind,project_id,task_id,text,asked_by,addressed_to,data) VALUES ($1,'operator_decision',$2,$3,'Choose a design','execution:designer',$4,'{"designOffer":{"revision":2,"requestId":"r2","digest":"x","request":{"repository":"github.com/taskqorg/fleet"}}}')`, newID(), project, task.Id, testOwnerEmail)
-	if got := wait(claim(first, "c6")); got != "Waiting for the Fleet owner's design selection" {
+	if got := wait(claim(first, "c6")); got != designWaitsForOwner {
 		t.Fatalf("a replacement offer revived the outranked unsealed selection: %q", got)
 	}
 }

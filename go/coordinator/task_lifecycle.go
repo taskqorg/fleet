@@ -564,6 +564,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if pending {
 		return "", now.Add(15 * time.Second), nil
 	}
+	if asked, err := askDesignerForPictures(q, t); err != nil || asked {
+		return "designer asked for pictures", time.Time{}, err
+	}
 	// Idle state follows retained work even when a reply, delivery, or existing Problem owns the next action.
 	state, err := settleTask(q, t.ID, "")
 	if err != nil {

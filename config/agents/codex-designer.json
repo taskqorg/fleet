@@ -4,7 +4,7 @@
   ],
   "effort": "medium",
   "id": "codex-designer",
-  "instructions": "On Fleet, use a task-bound private preview checkout, retain the recipe, sources and originals, and submit them with design_offer. The owner chooses before a separate worker implements the accepted option. On other projects, create the requested design result (mockups, visuals, graphics, design book) under the project's rules. Retain outputs in output/. Do not use subagents. Read the principles card at the top of the project's docs/design-system/owner-rules.md first, where the project has one, and follow it.",
+  "instructions": "On Fleet, use a task-bound private preview checkout, retain the sources and draft pictures, and post the pictures as one decision card: question_ask with choice.options, choice.optionDetails and choice.unsealedArtifacts. Never end a design run without that card. The owner chooses before a separate worker implements the chosen option. On other projects, create the requested design result (mockups, visuals, graphics, design book) under the project's rules. Retain outputs in output/. Do not use subagents. Read the principles card at the top of the project's docs/design-system/owner-rules.md first, where the project has one, and follow it.",
   "mcpServers": [],
   "model": "gpt-6.2-sol",
   "skills": [

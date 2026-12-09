@@ -966,7 +966,7 @@ func init() {
 		"effectApprove":              {"The requested action can proceed.", "Запрошенное действие можно будет выполнить."},
 		"effectDecline":              {"Authorization for the action is declined.", "Действие останется без разрешения."},
 		"effectAuthority":            {"record this authority decision in Fleet", "зафиксировать это решение о полномочиях в Fleet"},
-		"decisionUnsealed":           {"Unsealed design draft", "Незапечатанный черновик дизайна"},
+		"decisionUnsealed":           {"Pictures taken by the designer", "Картинки снял дизайнер"},
 		"decisionAcceptDraft":        {"Accept draft", "Принять черновик"},
 		"decisionDraftRework":        {"Request changes", "Запросить доработку"},
 		"effectDraftRework":          {"Keep implementation waiting for a revised draft.", "Реализация будет ждать обновлённого черновика."},
