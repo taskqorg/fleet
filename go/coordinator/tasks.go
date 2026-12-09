@@ -1088,50 +1088,84 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	return true, taskRecoveryProblem(q, task, t.LatestID, deref(t.LatestSession), reason, cause)
 }
 
-// Settlement runs in the background: the coordinator must accept connections before it. Each idle task takes the
-// global lock in its own transaction, and with many idle tasks the pass outlasts the updater's health window, so
-// every release was refused as unhealthy (2026-12-09: 17 idle tasks, about three minutes, releases .28 to .30).
+// Startup task settlement runs in the background so it cannot delay serving health requests.
 func init() {
 	onStart(func(ctx context.Context, a *App) {
-		untilDone(ctx, "settle idle tasks", time.Minute, func(ctx context.Context) error {
-			settleStartupTasks(ctx, a)
-			return nil
+		untilDone(ctx, "startup task settlement", time.Minute, func(ctx context.Context) error {
+			return settleStartupTasks(ctx, a)
 		})
 	})
 }
 
-// Each idle task gets its own transaction so a failure cannot roll back other settlements.
-func settleStartupTasks(ctx context.Context, a *App) {
+// Each candidate gets its own transaction so a failure cannot roll back other settlements.
+// A failed candidate read retries the pass. Snapshot replay and individual writes are best effort.
+func settleStartupTasks(ctx context.Context, a *App) (passErr error) {
+	ctx, pass := obs.Start(ctx, "pass.startup-task-settlement", obs.KindPass)
+	defer func() { pass.End(passErr) }()
+	pass.Set("fleet.startup_settlement.version", version)
 	if err := a.store.Write(ctx, nil, []string{GLOBAL}, restoreMissedTaskDeliveries); err != nil {
-		log.Printf("settle idle tasks: replay delivery snapshot: %v", err)
+		pass.Fail(obs.Classify(err))
+		log.Printf("startup task settlement: replay delivery snapshot: %v", err)
 	}
 	var ids []string
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		ids, err = q.db().TaskStartupSettlementIDs(q.ctx())
 		return err
 	}); err != nil {
-		log.Printf("settle idle tasks: %v", err)
-		return
+		return fmt.Errorf("read candidates: %w", err)
 	}
+	pass.Set("fleet.startup_settlement.candidates", strconv.Itoa(len(ids)))
 	n := 0
 	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		taskCtx, span := obs.Start(ctx, "startup-task-settlement.task", obs.KindInternal)
+		span.Set("fleet.task_id", id)
+		started := time.Now()
 		asked := false
-		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		var idle, retained, blocked time.Duration
+		err := a.store.Write(taskCtx, nil, []string{GLOBAL}, func(q *Request) error {
+			stage := time.Now()
 			var err error
 			asked, err = settleIdleTask(q, id)
+			idle += time.Since(stage)
 			if err != nil {
 				return err
 			}
-			return errors.Join(wakeRetainedTaskDelivery(q, id), wakeBlockedContinuation(q, id))
-		}); err != nil {
-			log.Printf("settle idle task %s: %v", id, err)
+			stage = time.Now()
+			retainedErr := wakeRetainedTaskDelivery(q, id)
+			retained += time.Since(stage)
+			stage = time.Now()
+			blockedErr := wakeBlockedContinuation(q, id)
+			blocked += time.Since(stage)
+			return errors.Join(retainedErr, blockedErr)
+		})
+		total := time.Since(started)
+		timings := []slog.Attr{slog.Int64("total_ns", total.Nanoseconds())}
+		if idle > 0 {
+			timings = append(timings, slog.Int64("settle_idle_task_ns", idle.Nanoseconds()))
+		}
+		if retained > 0 {
+			timings = append(timings, slog.Int64("wake_retained_task_delivery_ns", retained.Nanoseconds()),
+				slog.Int64("wake_blocked_continuation_ns", blocked.Nanoseconds()))
+		}
+		for _, timing := range timings {
+			span.Set("fleet.startup_settlement."+timing.Key, timing.Value.String())
+		}
+		span.End(err)
+		slog.LogAttrs(taskCtx, slog.LevelInfo, "startup task settlement timing", append(timings, slog.String("task_id", id))...)
+		if err != nil {
+			pass.Fail(obs.Classify(err))
+			log.Printf("startup task settlement: task %s: %v", id, err)
 		} else if asked {
 			n++
 		}
 	}
 	if n > 0 {
-		log.Printf("settle idle tasks: %d tasks settled", n)
+		log.Printf("startup task settlement: %d tasks settled", n)
 	}
+	return ctx.Err()
 }
 
 const idleFail, idleAccept, idleRetryResult = "fail task", "accept earlier result", "retry result"
