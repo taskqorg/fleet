@@ -62,3 +62,38 @@ ON CONFLICT (execution_id) DO UPDATE SET
   active_ms = coalesce(excluded.active_ms, execution_totals.active_ms),
   active_ms_basis = CASE WHEN coalesce(excluded.active_ms, execution_totals.active_ms) IS NOT NULL THEN 'measured' ELSE execution_totals.active_ms_basis END,
   computed_at = now();
+
+-- name: ExecutionLockBlockers :many
+-- PostgreSQL reports both hard and soft blockers. Match them against one lock
+-- snapshot and confirm the edge again after that snapshot for queue ordering.
+WITH blockers AS MATERIALIZED (
+  SELECT pg_catalog.pg_blocking_pids(@waiter_pid::int) AS pids
+), locks AS MATERIALIZED (
+  SELECT l.pid, l.database, l.classid, l.objid, l.objsubid, l.locktype, l.mode, l.granted
+  FROM blockers CROSS JOIN LATERAL (
+    SELECT * FROM pg_catalog.pg_locks
+    WHERE cardinality(blockers.pids) > 0
+    OFFSET 0
+  ) l
+), edges AS MATERIALIZED (
+  SELECT coalesce(b.pid, 0)::int AS blocker_pid,
+    CASE
+      WHEN NOT bool_or(b.granted) THEN 'queued'
+      WHEN EXISTS (SELECT 1 FROM locks chained WHERE chained.pid = b.pid AND NOT chained.granted) THEN 'held_chained'
+      ELSE 'held'
+    END::text AS kind
+  FROM blockers, locks w
+  JOIN locks b ON b.locktype = w.locktype AND b.database = w.database
+    AND b.classid = w.classid AND b.objid = w.objid AND b.objsubid = w.objsubid
+  WHERE w.pid = @waiter_pid::int AND NOT w.granted AND w.locktype = 'advisory'
+    AND w.objsubid = 1 AND w.mode = 'ExclusiveLock'
+    AND w.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+    AND coalesce(b.pid, 0) <> w.pid AND coalesce(b.pid, 0) = ANY(blockers.pids)
+  GROUP BY b.pid
+), confirmed AS MATERIALIZED (
+  SELECT pg_catalog.pg_blocking_pids(@waiter_pid::int) AS pids
+  WHERE EXISTS (SELECT 1 FROM edges)
+)
+SELECT edges.blocker_pid, edges.kind
+FROM edges, confirmed
+WHERE edges.blocker_pid = ANY(confirmed.pids);

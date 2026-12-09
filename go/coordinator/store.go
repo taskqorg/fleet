@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,7 @@ type Store struct {
 	authGeneration uint64
 	authPeople     map[string]*Person
 	authHosts      map[string]authHost
+	lockObserver   executionLockObserver
 }
 
 // Scope: nil is the coordinator's own '*' scope (the owner, hosts).
@@ -215,7 +217,13 @@ func acquireTxLocksMode(ctx context.Context, tx pgx.Tx, noWait bool, keys ...str
 			if timing != nil {
 				start = time.Now()
 			}
-			err := db.New(tx).AdvisoryXactLock(ctx, k)
+			lock := db.New(tx).AdvisoryXactLock
+			var err error
+			if timing != nil && timing.lockObserver != nil && strings.HasPrefix(k, "execution:") {
+				err = timing.observeExecutionLock(ctx, tx, k, start, lock)
+			} else {
+				err = lock(ctx, k)
+			}
 			if timing != nil {
 				timing.writeLock += time.Since(start)
 			}
@@ -336,7 +344,13 @@ func openStore(ctx context.Context, url string) (*Store, error) {
 		p.Close()
 		return nil, err
 	}
-	return &Store{pool: p, readPool: r}, nil
+	observerCfg := readCfg.ConnConfig.Copy()
+	observerCfg.Tracer = nil
+	observerCfg.RuntimeParams["default_transaction_read_only"] = "on"
+	observerCfg.RuntimeParams["statement_timeout"] = strconv.FormatInt(executionLockSampleTimeout.Milliseconds(), 10)
+	return &Store{pool: p, readPool: r, lockObserver: executionLockObserver{
+		config: observerCfg, wake: make(chan struct{}, 1),
+	}}, nil
 }
 
 func (s *Store) Close() {
@@ -360,6 +374,8 @@ type storeWriteTiming struct {
 	writeAdmission, writeLock, writeWork, writeSettlement          time.Duration
 	writeBackoff, endHooks                                         time.Duration
 	writeAttempts, writeBegun, writeCommitted, writeRetries, hooks int
+	lockObserver                                                   *executionLockObserver
+	lockObservations                                               []executionLockObservation
 }
 
 // txLocks runs fn in a transaction holding sorted locks. Every production write to person, person_grant,
@@ -426,6 +442,16 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		opts = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 	}
 	var t pgx.Tx
+	label := writeOperation(ctx)
+	var active *writeLockOperation
+	endOperation := func() {
+		if active != nil {
+			// The pool can reuse this backend as soon as pgx settles.
+			s.lockObserver.active.CompareAndDelete(active.pid, active)
+			active = nil
+		}
+	}
+	defer endOperation()
 	pool := s.pool
 	if !write && s.readPool != nil {
 		pool = s.readPool
@@ -458,6 +484,10 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		}
 		begin.End(nil)
 		t = tx
+		if write {
+			active = &writeLockOperation{pid: tx.Conn().PgConn().PID(), label: label}
+			s.lockObserver.active.Store(active.pid, active)
+		}
 		txLockStates.Store(tx, &txLockState{write: write, held: map[string]bool{}})
 		q := db.New(tx)
 		if a, _ := ctx.Value(actorKey{}).(string); a != "" {
@@ -495,6 +525,7 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		}
 		return fn(tx)
 	})
+	endOperation()
 	if timing != nil {
 		if workEnd.IsZero() {
 			timing.writeAdmission += time.Since(admissionStart)

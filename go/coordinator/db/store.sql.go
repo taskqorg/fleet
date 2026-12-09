@@ -91,6 +91,67 @@ func (q *Queries) ConnectionCostWrite(ctx context.Context, arg ConnectionCostWri
 	return err
 }
 
+const executionLockBlockers = `-- name: ExecutionLockBlockers :many
+WITH blockers AS MATERIALIZED (
+  SELECT pg_catalog.pg_blocking_pids($1::int) AS pids
+), locks AS MATERIALIZED (
+  SELECT l.pid, l.database, l.classid, l.objid, l.objsubid, l.locktype, l.mode, l.granted
+  FROM blockers CROSS JOIN LATERAL (
+    SELECT locktype, database, relation, page, tuple, virtualxid, transactionid, classid, objid, objsubid, virtualtransaction, pid, mode, granted, fastpath, waitstart FROM pg_catalog.pg_locks
+    WHERE cardinality(blockers.pids) > 0
+    OFFSET 0
+  ) l
+), edges AS MATERIALIZED (
+  SELECT coalesce(b.pid, 0)::int AS blocker_pid,
+    CASE
+      WHEN NOT bool_or(b.granted) THEN 'queued'
+      WHEN EXISTS (SELECT 1 FROM locks chained WHERE chained.pid = b.pid AND NOT chained.granted) THEN 'held_chained'
+      ELSE 'held'
+    END::text AS kind
+  FROM blockers, locks w
+  JOIN locks b ON b.locktype = w.locktype AND b.database = w.database
+    AND b.classid = w.classid AND b.objid = w.objid AND b.objsubid = w.objsubid
+  WHERE w.pid = $1::int AND NOT w.granted AND w.locktype = 'advisory'
+    AND w.objsubid = 1 AND w.mode = 'ExclusiveLock'
+    AND w.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+    AND coalesce(b.pid, 0) <> w.pid AND coalesce(b.pid, 0) = ANY(blockers.pids)
+  GROUP BY b.pid
+), confirmed AS MATERIALIZED (
+  SELECT pg_catalog.pg_blocking_pids($1::int) AS pids
+  WHERE EXISTS (SELECT 1 FROM edges)
+)
+SELECT edges.blocker_pid, edges.kind
+FROM edges, confirmed
+WHERE edges.blocker_pid = ANY(confirmed.pids)
+`
+
+type ExecutionLockBlockersRow struct {
+	BlockerPid int32
+	Kind       string
+}
+
+// PostgreSQL reports both hard and soft blockers. Match them against one lock
+// snapshot and confirm the edge again after that snapshot for queue ordering.
+func (q *Queries) ExecutionLockBlockers(ctx context.Context, waiterPid int32) ([]ExecutionLockBlockersRow, error) {
+	rows, err := q.db.Query(ctx, executionLockBlockers, waiterPid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ExecutionLockBlockersRow
+	for rows.Next() {
+		var i ExecutionLockBlockersRow
+		if err := rows.Scan(&i.BlockerPid, &i.Kind); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const questionAsk = `-- name: QuestionAsk :exec
 INSERT INTO question(id, kind, project_id, text, options, asked_by, data)
 VALUES ($1, $2::question_kind, $3, $4, $5, $6, $7)
