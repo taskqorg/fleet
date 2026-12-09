@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"fleet/contract"
@@ -1227,6 +1228,62 @@ func reviewRequestHash(q *Request, r *contract.SessionStartRequest) string {
 	return frameHash([]any{director(q), request})
 }
 
+// reviewBriefHash: the review start without its request identity and caller (matched on its own), so two wakes asking
+// for the same review match and a new brief (a new head) does not.
+func reviewBriefHash(q *Request, r *contract.SessionStartRequest) string {
+	request := *r
+	request.CallerExecutionId, request.CallerSessionId, request.RequestId = nil, nil, nil
+	return frameHash([]any{director(q), request})
+}
+
+// reuseWaitingReview finds the review conversation the same caller started for the same task with the same brief whose
+// run still waits to place, records this start's request on it (a retry answers the same run) and answers it as the
+// start instead of queueing another identical review. Starts outside a task keep their own runs.
+func reuseWaitingReview(q *Request, s *agentSession, key string) (contract.SessionStartReply, bool, error) {
+	var none contract.SessionStartReply
+	callerTask := ""
+	if s.TaskID == "" {
+		caller, err := sessionMaybe(q, s.CreatedBySessionID)
+		if err != nil {
+			return none, false, err
+		}
+		if caller != nil && caller.ProjectID == s.ProjectID {
+			callerTask = caller.TaskID
+		}
+	}
+	if s.TaskID == "" && callerTask == "" || s.ReviewBriefHash == "" {
+		return none, false, nil
+	}
+	// The subject lock's scope: taken before the session it may create, like a subject start.
+	if err := acquireTxLock(q, "session-subject:waiting:"+s.ProjectID+":"+s.DirectedBy+":"+s.CreatedBySessionID+":"+
+		firstString(s.TaskID, callerTask)); err != nil {
+		return none, false, err
+	}
+	profileID := agentView[agentProfile](rawObject(rawMap(s.AgentConfig))).ID
+	w, err := q.db().SessionWaitingDuplicate(q.ctx(), db.SessionWaitingDuplicateParams{
+		ProjectID: s.ProjectID, DirectedBy: s.DirectedBy, CallerSessionID: s.CreatedBySessionID, BriefHash: s.ReviewBriefHash,
+		ProfileID: strPtr(profileID), Role: s.Role, Access: s.Access, Branch: strconv.FormatBool(isTrue(s.Branch)),
+		SiteTargetID: s.SiteTargetID, ReviewChoice: s.ReviewChoice, Account: s.Account, HostID: s.HostID,
+		TaskID: s.TaskID, CallerTaskID: callerTask,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, false, nil
+	} else if err != nil {
+		return none, false, err
+	}
+	if err := q.db().SessionAddStartAlias(q.ctx(), db.SessionAddStartAliasParams{ID: w.ID, StartRequest: key}); err != nil {
+		return none, false, err
+	}
+	next := "The same review for this task is still waiting to place, so Fleet reuses it instead of starting another."
+	if w.WaitDetail != "" {
+		next += " It waits because: " + w.WaitDetail
+	}
+	return contract.SessionStartReply{SessionId: w.ID, ProjectId: agentNullText(s.ProjectID), TaskId: agentNullText(s.TaskID),
+		Role: agentNullText(s.Role), ProfileId: agentNullText(profileID), Account: agentNullText(s.Account), Access: jsonBytes(s.Access),
+		Branch: jsonBytes(isTrue(s.Branch)), ExecutionId: jsonBytes(w.ExecutionID), HostId: json.RawMessage("null"), Existing: ptr(true),
+		NextAction: &next}, true, nil
+}
+
 const sessionStartNoTurn = "This start queued no first turn. Check the task for existing work before sending a brief with message_send."
 
 func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.SessionStartReply, error) {
@@ -1291,7 +1348,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, err
 		}
 
-		if o.ReviewRequestHash != "" && o.ReviewRequestHash != reviewRequestHash(q, r) {
+		// A start reused for a waiting review (reuseWaitingReview) carries another request identity: compare its brief.
+		if o.ReviewRequestHash != "" && o.ReviewRequestHash != reviewRequestHash(q, r) &&
+			(o.ReviewBriefHash == "" || o.ReviewBriefHash != reviewBriefHash(q, r) || o.CreatedBySessionID != deref(r.CallerSessionId)) {
 			return none, fail(409, "requestId already started a different Fleet Review")
 		}
 		for _, c := range []struct {
@@ -1315,7 +1374,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		}
 		out := contract.SessionStartReply{SessionId: o.ID, ProjectId: agentNullText(pid), Role: agentNullText(o.Role), ProfileId: agentNullText(profile.ID), Account: agentNullText(o.Account),
 			Preset: agentNullText(o.Preset), Access: agentNullText(o.Access), Branch: jsonBytes(o.Branch), Existing: ptr(true)}
-		if o.TaskID != "" {
+		if o.TaskID != "" && o.StartRequest == key {
 			first, err := messagesBySession(q, o.ID, ptr("start:"+rid))
 			if err != nil {
 				return none, err
@@ -1551,7 +1610,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
 		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != ""}
 	if reviewer != "" || machineReview {
-		s.ReviewRequestHash = reviewRequestHash(q, r)
+		s.ReviewRequestHash, s.ReviewBriefHash = reviewRequestHash(q, r), reviewBriefHash(q, r)
 	}
 	ids, err := attachmentIDs(r.Attachments)
 	if err != nil {
@@ -1573,6 +1632,16 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		presetID, s.Preset = pre.ID, pre.ID
 		if pre.Starter != "" {
 			s.Starter = pre.Name + ": " + pre.Starter
+		}
+	}
+	// A task wake that repeats a review start while the same reviewer still waits to place reuses it: each wake started
+	// another reviewer that could not place (canary 2026-12-09, 13 at once). A subject already allows one open
+	// conversation of the agent.
+	if reviewer != "" && hasFirstTurn && pid != "" && s.CreatedBySessionID != "" && !given["subject"] {
+		reply, reused, err := reuseWaitingReview(q, &s, key)
+		if err != nil || reused {
+			reply.Preset = agentNullText(presetID)
+			return reply, err
 		}
 	}
 	if err := sessionPut(q, &s); err != nil {

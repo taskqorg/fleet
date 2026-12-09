@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -402,4 +403,69 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 		return RefusalPlacementHarness, cause
 	}
 	return "", ""
+}
+
+// eligibilityRefusal: the director or project may not use the route at all: no subscription of the director applies,
+// a subscription's take rule leaves the project out, the host's own login belongs to someone else, or no subscription
+// of the director is bound to the host. No pass clears it without a changed setting.
+func eligibilityRefusal(code RefusalCode) bool {
+	switch code {
+	case RefusalDirectorSubscription, RefusalSubscriptionNotTaken, RefusalHostHolder, RefusalHostSubscriptionHarness:
+		return true
+	}
+	return false
+}
+
+// eligibilityWait names the real cause when no route is allowed for the director and project: every candidate is
+// refused for eligibility, apart from subscriptions the director may use that are Paused. The first skip would name
+// such a paused subscription (canary 2026-12-09: "Subscription fleet-secondary is Paused" while no other Codex
+// subscription was allowed for site-agents in fleet-canary). It returns the cause sentence, the fix sentence (the wait
+// detail is both) and the stall cause
+// director:<director>:<project>:<harness> (the harness last, as the agent gap kind reads it), or empty strings when
+// some route can still start or clear by itself.
+func eligibilityWait(cs []*candidate, director, project string) (reason, fix, cause string) {
+	if director == "" || len(cs) == 0 {
+		return "", "", ""
+	}
+	var harnesses, paused []string
+	refused := false
+	for _, c := range cs {
+		if c.Skipped == "" {
+			return "", "", ""
+		}
+		code, _ := ClassifyCauseString(c.Cause)
+		switch {
+		case eligibilityRefusal(code):
+			refused = true
+		case code == RefusalSubscriptionPaused && c.Subscription != nil:
+			if name := firstString(deref(c.Subscription.Name), c.Subscription.ID); !slices.Contains(paused, name) {
+				paused = append(paused, name)
+			}
+		default:
+			return "", "", ""
+		}
+		if c.Harness != "" && !slices.Contains(harnesses, c.Harness) {
+			harnesses = append(harnesses, c.Harness)
+		}
+	}
+	if !refused || len(harnesses) == 0 {
+		return "", "", ""
+	}
+	labels := make([]string, len(harnesses))
+	for i, h := range harnesses {
+		labels[i] = strings.ToUpper(h[:1]) + h[1:]
+	}
+	harness := strings.Join(labels, " or ")
+	where, take := "", "the project"
+	if project != "" {
+		where, take = " in project "+project, project
+	}
+	reason = fmt.Sprintf("No %s subscription is allowed for %s%s", harness, director, where)
+	ways := []string{"add " + take + " to the take rule of a " + harness + " subscription", "give " + director + " a " + harness + " subscription of its own"}
+	if len(paused) > 0 {
+		reason += fmt.Sprintf(" except %s, which is Paused", strings.Join(paused, ", "))
+		ways = append(ways, "resume "+strings.Join(paused, ", "))
+	}
+	fix = "To let it start, " + strings.Join(ways[:len(ways)-1], ", ") + " or " + ways[len(ways)-1] + "."
+	return reason, fix, fmt.Sprintf("director:%s:%s:%s", director, project, strings.Join(harnesses, "+"))
 }

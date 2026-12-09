@@ -2146,6 +2146,12 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			return recordDecision(q, claimed, polling, cs, nil)
 		}
+		// Nothing the director and project may use can start: name that, not the first skipped subscription, and raise
+		// it as one stall Problem (the subscription digest would blame a paused subscription instead).
+		eligibility, eligibilityCause, eligibilityFix := false, "", ""
+		if r, fix, c := eligibilityWait(cs, deref(e.DirectedBy), deref(e.projectID())); c != "" {
+			reason, cause, eligibility, eligibilityCause, eligibilityFix = r+". "+fix, c, true, r, fix
+		}
 		cur := &e
 		// A wait for a home with an unmeasured capability keeps its start, also past the hold when no other route can
 		// take the run and while a stopped route is the wait reason. Only that wait keeps it: the wait text is the same
@@ -2207,12 +2213,17 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if held != nil {
 			blocked = []*candidate{held}
 		}
-		afterCommit(q, func() { st.addSubscriptions(blocked, cur.CreatedAt) })
-		if subscriptionCause(first) == "" && cause != contract.ForgePermissionDenied &&
+		if !eligibility {
+			afterCommit(q, func() { st.addSubscriptions(blocked, cur.CreatedAt) })
+		}
+		if (eligibility || subscriptionCause(first) == "") && cause != contract.ForgePermissionDenied &&
 			!strings.HasSuffix(cause, ":"+antigravitySandboxWrite) && !isBackpressureCause(cause) {
 			s := dispatchStall{reason: reason, director: deref(cur.DirectedBy), ask: holder, projectID: deref(cur.projectID())}
 			if first != nil && first.unprobedModel {
 				s.fix = unprobedModelFix
+			}
+			if eligibility {
+				s.reason, s.fix = eligibilityCause, eligibilityFix
 			}
 			afterCommit(q, func() { st.add(cause, s) })
 		}

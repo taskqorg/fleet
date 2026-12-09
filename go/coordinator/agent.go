@@ -262,6 +262,8 @@ type agentSession struct {
 	ReviewChoice            string                 `json:"reviewChoice,omitempty"`
 	ReviewPicker            bool                   `json:"reviewPicker,omitempty"`
 	ReviewRequestHash       string                 `json:"reviewRequestHash,omitempty"`
+	ReviewBriefHash         string                 `json:"reviewBriefHash,omitempty"`
+	StartAliases            []string               `json:"startAliases,omitempty"`
 	ReviewPending           bool                   `json:"reviewPending,omitempty"`
 	StartRequest            string                 `json:"startRequest,omitempty"`
 	Role                    string                 `json:"role,omitempty"`

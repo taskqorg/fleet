@@ -56,7 +56,8 @@ ORDER BY seq LIMIT @page_size;
 SELECT * FROM session WHERE id=$1 FOR UPDATE;
 
 -- name: SessionsByStartRequest :many
-SELECT * FROM session WHERE payload->>'startRequest' = @start_request::text ORDER BY seq;
+SELECT * FROM session WHERE payload->>'startRequest' = @start_request::text
+ OR payload->'startAliases' @> jsonb_build_array(@start_request::text) ORDER BY seq;
 
 -- name: SessionPut :exec
 INSERT INTO session(id, project_id, task_id, host_id, actor, directed_by, director_access_revoked_at,
@@ -120,6 +121,38 @@ WHERE subject = @subject::text AND bot_id IS NULL AND archived_at IS NULL AND to
 ORDER BY seq DESC
 LIMIT 1;
 
+
+-- name: SessionWaitingDuplicate :one
+-- The review conversation the same caller started with the same brief (director, profile, role, access, branch, site
+-- target, review choice, account and host included) for exactly the same task, whose run still waits to place (queued:
+-- no host, no stop). A task wake that would start an identical review reuses it.
+SELECT s.id, e.id AS execution_id, coalesce(e.data->>'waitDetail','')::text AS wait_detail
+FROM session s
+JOIN execution e ON e.session_id = s.id
+JOIN session c ON c.id = s.created_by_session_id
+WHERE s.project_id = @project_id::text AND s.archived_at IS NULL AND s.tombstoned_at IS NULL AND s.bot_id IS NULL
+ AND coalesce(s.directed_by,'') = @directed_by::text
+ AND s.created_by_session_id = @caller_session_id::text
+ AND @brief_hash::text <> '' AND s.payload->>'reviewBriefHash' = @brief_hash::text
+ AND s.payload->'agentConfig'->>'id' IS NOT DISTINCT FROM sqlc.narg(profile_id)::text
+ AND coalesce(s.payload->>'role','') = @role::text
+ AND coalesce(s.payload->>'access','') = @access::text
+ AND coalesce(s.payload->>'branch','false') = @branch::text
+ AND coalesce(s.payload->>'siteTargetId','') = @site_target_id::text
+ AND coalesce(s.payload->>'reviewChoice','') = @review_choice::text
+ AND coalesce(s.payload->>'account','') = @account::text AND coalesce(s.host_id,'') = @host_id::text
+ AND CASE WHEN @task_id::text <> '' THEN s.task_id = @task_id::text
+     ELSE s.task_id IS NULL AND @caller_task_id::text <> '' AND c.task_id = @caller_task_id::text END
+ AND e.kind = 'agent_run' AND e.state = 'preparing' AND e.host_id IS NULL AND e.tombstoned_at IS NULL
+ AND e.data->>'stopRequested' IS DISTINCT FROM 'true'
+ORDER BY e.seq DESC
+LIMIT 1;
+
+-- name: SessionAddStartAlias :exec
+-- A start reused for a waiting review: its request identity answers the same conversation on a retry.
+UPDATE session SET payload = jsonb_set(payload, '{startAliases}',
+  coalesce(payload->'startAliases', '[]'::jsonb) || jsonb_build_array(@start_request::text)), updated_at = now()
+WHERE id = @id;
 
 -- name: SessionReleasePending :one
 -- A turn waits for the working-area release and its observed result.
