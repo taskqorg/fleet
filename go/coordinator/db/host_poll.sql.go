@@ -77,7 +77,11 @@ SELECT id, kind, execution_id, status::text AS status, handed_out,
  coalesce(x.p->'projectId', 'null'::jsonb)::jsonb AS payload_project_id, coalesce(x.p->>'workspaceKey', '')::text AS workspace_key,
  coalesce(jsonb_typeof(x.p->'attachments') = 'array' AND jsonb_array_length(x.p->'attachments') > 0, false)::boolean AS has_attachments,
  coalesce(x.p->'retentionTeardown' = 'true'::jsonb, false)::boolean AS retention_teardown,
- coalesce(x.p->'releaseWorkspace' = 'true'::jsonb, false)::boolean AS release_workspace
+ coalesce(x.p->'releaseWorkspace' = 'true'::jsonb, false)::boolean AS release_workspace,
+ CASE WHEN kind = 'start' AND coalesce(x.p->>'harness', x.p #>> '{agentConfig,harness}') = 'antigravity'
+ THEN jsonb_build_object('settings', x.p #> '{agentConfig,settings}',
+   'harnessSettings', jsonb_build_object('antigravity', x.p #> '{agentConfig,harnessSettings,antigravity}'))
+ ELSE 'null'::jsonb END::jsonb AS antigravity_config
 FROM command CROSS JOIN LATERAL (SELECT payload->'payload' AS p) x
 WHERE host_id= $1::text AND status='pending' AND ($2::text IS NULL OR id=$2) ORDER BY seq
 `
@@ -100,6 +104,7 @@ type HostPollPendingRow struct {
 	HasAttachments    bool
 	RetentionTeardown bool
 	ReleaseWorkspace  bool
+	AntigravityConfig []byte
 }
 
 // A host's pending commands in order (one of them with id), without their payloads: only what the poll's gates read of
@@ -126,6 +131,7 @@ func (q *Queries) HostPollPending(ctx context.Context, arg HostPollPendingParams
 			&i.HasAttachments,
 			&i.RetentionTeardown,
 			&i.ReleaseWorkspace,
+			&i.AntigravityConfig,
 		); err != nil {
 			return nil, err
 		}

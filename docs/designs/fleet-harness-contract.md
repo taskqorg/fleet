@@ -16,6 +16,15 @@ Fleet owns placement, grants, task state, retry decisions and retained evidence.
 
 [Work allocation](../work-allocation.md#model-classes) fixes the harness and model at first start. A continuation uses the compatible native identity. A move that cannot use that identity follows [continuation and handoff](../execution-continuity.md#continuation-and-handoff), preserving the task, working materials, prior results and unresolved effects. An explicit move to another harness hands off retained context into a fresh native session. The Codex recovery path for a rejected or unestablished thread still follows its [existing recovery contract](../execution-continuity.md#codex-recovery). The current coordinator can also recover a remembered target identity during an explicit transition. That compatibility path remains in place until the owner reviews the inventory and approves the follow-up.
 
+### Antigravity sandbox write
+
+The 2026-12-09 owner decision and brief amendment for T-FLT-762 require measured proof before Fleet advertises Antigravity sandbox write access. The [executor readiness contract](../contracts/execution-and-dispatch.md#readiness-and-placement) defines the proof. This change leaves the following capability declarations in place:
+
+- Codex and Claude review depend on CLI version and lookup, plus Claude placement configuration.
+- The protocol feature list and review capability marker come from executor support declarations. Node, pnpm and Podman use executable lookup. FFmpeg uses its reported version.
+- Fleet's remote publishing source depends on a repository grant and Git lookup. The publisher and forge capabilities check login, then infer repository scope from configured grants or repository entries.
+- The browser capability uses the installed runtime and production observation or a readable binding file.
+
 ## Adapter source check
 
 The checks below describe paths in the executor, with the revision and production observations retained in the phase PR. They establish source coverage. Native acceptance, tool discovery and complete provider accounting require their own observations.

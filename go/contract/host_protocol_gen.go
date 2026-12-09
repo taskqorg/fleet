@@ -254,6 +254,17 @@ func (v *AgentToolsRequest) Validate() error {
 	return nil
 }
 
+type AntigravitySandboxProbe struct {
+	CheckedAt int64   `json:"checkedAt"`
+	Detail    *string `json:"detail,omitempty"`
+	Ok        bool    `json:"ok"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AntigravitySandboxProbe) Validate() error {
+	return nil
+}
+
 // ArtifactCommitRequest: POST /api/hosts/artifacts/commit: the uploaded parts with their etags.
 type ArtifactCommitRequest struct {
 	ArtifactId string         `json:"artifactId"`
@@ -2765,28 +2776,29 @@ func (v *PollReply) Validate() error {
 }
 
 type PollRequest struct {
-	ActiveAccountLogins    []AccountLoginAttempt      `json:"activeAccountLogins,omitempty"`
-	ActiveExecutions       []string                   `json:"activeExecutions"`
-	BrowserProductionReady *bool                      `json:"browserProductionReady,omitempty"`
-	BrowserTargets         []BrowserTargetObservation `json:"browserTargets,omitempty"`
-	Capabilities           []string                   `json:"capabilities"`
-	Diagnosis              *HostDiagnosis             `json:"diagnosis,omitempty"`
-	Drain                  *DrainReport               `json:"drain,omitempty"`
-	ForgeLogins            []ForgeLogin               `json:"forgeLogins,omitempty"`
-	GitConnections         []string                   `json:"gitConnections"`
-	HarnessVersions        []HarnessVersion           `json:"harnessVersions,omitempty"`
-	HostId                 string                     `json:"hostId"`
-	InventoryDiagnostic    json.RawMessage            `json:"inventoryDiagnostic,omitempty"`
-	Load                   *HostLoad                  `json:"load,omitempty"`
-	Outbox                 *OutboxSnapshot            `json:"outbox,omitempty"`
-	Platform               Platform                   `json:"platform"`
-	Problems               []EdgeProblem              `json:"problems"`
-	ProjectRoots           []string                   `json:"projectRoots"`
-	Stores                 []StoreReport              `json:"stores"`
-	ToolVersions           []ToolVersion              `json:"toolVersions,omitempty"`
-	Update                 *UpdateResult              `json:"update,omitempty"`
-	UtcOffsetMinutes       *int64                     `json:"utcOffsetMinutes,omitempty"`
-	Version                *string                    `json:"version,omitempty"`
+	ActiveAccountLogins     []AccountLoginAttempt      `json:"activeAccountLogins,omitempty"`
+	ActiveExecutions        []string                   `json:"activeExecutions"`
+	AntigravitySandboxProbe *AntigravitySandboxProbe   `json:"antigravitySandboxProbe,omitempty"`
+	BrowserProductionReady  *bool                      `json:"browserProductionReady,omitempty"`
+	BrowserTargets          []BrowserTargetObservation `json:"browserTargets,omitempty"`
+	Capabilities            []string                   `json:"capabilities"`
+	Diagnosis               *HostDiagnosis             `json:"diagnosis,omitempty"`
+	Drain                   *DrainReport               `json:"drain,omitempty"`
+	ForgeLogins             []ForgeLogin               `json:"forgeLogins,omitempty"`
+	GitConnections          []string                   `json:"gitConnections"`
+	HarnessVersions         []HarnessVersion           `json:"harnessVersions,omitempty"`
+	HostId                  string                     `json:"hostId"`
+	InventoryDiagnostic     json.RawMessage            `json:"inventoryDiagnostic,omitempty"`
+	Load                    *HostLoad                  `json:"load,omitempty"`
+	Outbox                  *OutboxSnapshot            `json:"outbox,omitempty"`
+	Platform                Platform                   `json:"platform"`
+	Problems                []EdgeProblem              `json:"problems"`
+	ProjectRoots            []string                   `json:"projectRoots"`
+	Stores                  []StoreReport              `json:"stores"`
+	ToolVersions            []ToolVersion              `json:"toolVersions,omitempty"`
+	Update                  *UpdateResult              `json:"update,omitempty"`
+	UtcOffsetMinutes        *int64                     `json:"utcOffsetMinutes,omitempty"`
+	Version                 *string                    `json:"version,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2798,6 +2810,11 @@ func (v *PollRequest) Validate() error {
 	}
 	if v.ActiveExecutions == nil {
 		return Missing("activeExecutions")
+	}
+	if v.AntigravitySandboxProbe != nil {
+		if err := Check(v.AntigravitySandboxProbe, "antigravitySandboxProbe"); err != nil {
+			return err
+		}
 	}
 	for i := range v.BrowserTargets {
 		if err := Check(&v.BrowserTargets[i], "browserTargets"); err != nil {

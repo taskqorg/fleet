@@ -230,6 +230,8 @@ type live struct {
 	trial     *[2]string
 	blocks    Blocks
 	metrics   *runMetrics
+
+	antigravityProofInvalidated bool
 	// Resources of the owned process tree (fleet-telemetry.md, Process readings): start, peak resident bytes, and each
 	// pid's last CPU seconds (a gone pid keeps its last reading).
 	started     time.Time
@@ -1101,6 +1103,9 @@ func (e *executor) tickOne(execution string, l *live) (bool, error) {
 			}
 			if h != nil {
 				event = h.Normalize(event)
+			}
+			if name == "antigravity" && !l.completed && !l.antigravityProofInvalidated {
+				l.antigravityProofInvalidated = e.observeAntigravityOpeningTool(l.command, event)
 			}
 			atMs := nowMs()
 			if l.metrics != nil {

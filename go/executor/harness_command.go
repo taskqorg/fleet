@@ -160,7 +160,7 @@ func (h harness) Command(dir, native string, p map[string]any) (*exec.Cmd, []byt
 	if registry == "" {
 		return nil, nil, errors.New("FLEET_NATIVE_ACCOUNTS required")
 	}
-	return commandRegistry(dir, native, p, registry)
+	return commandRegistry(dir, native, p, registry, false)
 }
 
 // nativeEnvAllow: the host variables every native harness process (run, probe) inherits; everything else is dropped.
@@ -251,7 +251,7 @@ func codexExec(dir, native, text, home, account, exe string, images bool) (*exec
 	return c, nil
 }
 
-func commandRegistry(dir, native string, p0 map[string]any, path string) (*exec.Cmd, []byte, error) {
+func commandRegistry(dir, native string, p0 map[string]any, path string, antigravityProbe bool) (*exec.Cmd, []byte, error) {
 	fail := func(s string) (*exec.Cmd, []byte, error) { return nil, nil, errors.New(s) }
 	p := jClone(p0).(M)
 	if profile, ok := p0["agentConfig"]; ok {
@@ -407,7 +407,7 @@ func commandRegistry(dir, native string, p0 map[string]any, path string) (*exec.
 		return fail("effort unsupported by selected native adapter")
 	}
 	model, _ := str(p["model"])
-	if model == "" || strings.HasPrefix(model, "-") {
+	if (model == "" && !(antigravityProbe && h == "antigravity")) || strings.HasPrefix(model, "-") {
 		return fail("explicit native model required")
 	}
 	c := newCmd(exe, dir)

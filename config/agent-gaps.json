@@ -43,6 +43,7 @@
     {"source": "agent", "match": "Permission denied \\(publickey|gh auth login|glab auth login|GH_TOKEN environment variable|could not read Username for|Authentication failed for|invalid_grant|(?i)please run /login|invalid api key", "class": "auth-unready"},
     {"source": "agent", "match": "(?m)^(?:Error: )?listen EPERM: operation not permitted(?:[ \\t]|$)", "class": "sandbox-network", "why": "the socket listen failed; the cause still needs confirmation"},
     {"source": "agent", "match": "(?i)operation not permitted|read-only file system|EROFS", "class": "sandbox-write"},
+    {"source": "agent", "match": "fatal: gitfile does not point to a valid repository", "class": "sandbox-write"},
     {"source": "agent", "match": "Could not resolve host|Temporary failure in name resolution|getaddrinfo (?:ENOTFOUND|EAI_AGAIN)|Network is unreachable|nodename nor servname", "class": "sandbox-network"},
     {"source": "agent", "match": "No such tool available: ([\\w-]+)", "class": "tool-unavailable:{1}"},
     {"source": "agent", "match": "user denied permission to run command", "class": "approval-denied"},

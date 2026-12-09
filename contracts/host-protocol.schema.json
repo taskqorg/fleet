@@ -490,6 +490,7 @@
       ],
       "properties": {
         "outbox": {"$ref": "#/$defs/OutboxSnapshot"},
+        "antigravitySandboxProbe": {"$ref": "#/$defs/AntigravitySandboxProbe"},
         "activeAccountLogins": {"type": "array", "items": {"$ref": "#/$defs/AccountLoginAttempt"}},
         "hostId": {
           "type": "string"
@@ -895,6 +896,15 @@
         "refused",
         "failed"
       ]
+    },
+    "AntigravitySandboxProbe": {
+      "type": "object",
+      "required": ["checkedAt", "ok"],
+      "properties": {
+        "checkedAt": {"type": "integer", "minimum": 1},
+        "ok": {"type": "boolean"},
+        "detail": {"type": "string"}
+      }
     },
     "EdgeProblem": {
       "type": "object",

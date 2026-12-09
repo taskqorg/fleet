@@ -62,6 +62,8 @@ type executor struct {
 	loadMemTotal  float64
 	loadMemOK     bool
 
+	antigravityWrite antigravityWriteCache
+
 	accountLogins  sync.Map             // AccountLoginAttempt -> *runningAccountLogin
 	loginStartedAt int64                // last login timestamp allocated by the process loop
 	nativeBun      nativeBunPreparation // owned by the command loop
@@ -503,6 +505,10 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	active := e.activeExecutions()
 	harnessVersions := managedVersions()
 	caps := capabilities(browserReady != nil && *browserReady, harnessVersions)
+	antigravityProof := e.antigravitySandboxProbe(harnessVersions)
+	if antigravityProof != nil && antigravityProof.Ok {
+		caps = append(caps, string(contract.CapabilityAntigravitySandboxWriteV1))
+	}
 	platformID := contract.Platform(platform())
 	if platformID == contract.PlatformLinux {
 		caps = append(caps, e.captureStageCapabilities(active, captureStageReady)...)
@@ -511,7 +517,7 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 		caps = append(caps, contract.DesignCaptureCapability)
 	}
 	body := contract.PollRequest{UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: e.projectSiteStatus(active), Stores: e.stores(),
-		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: harnessVersions, ToolVersions: toolVersions(),
+		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: harnessVersions, ToolVersions: toolVersions(), AntigravitySandboxProbe: antigravityProof,
 		GitConnections: gitConnections(connectionsDir()), ActiveExecutions: active, ActiveAccountLogins: e.activeAccountLogins(), Load: e.sampleHostLoad()}
 	if e.db != nil {
 		snapshot, err := outboxSnapshot(e.db)

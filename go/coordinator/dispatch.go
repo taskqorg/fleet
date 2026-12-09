@@ -2070,7 +2070,8 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			blocked = []*candidate{held}
 		}
 		afterCommit(q, func() { st.addSubscriptions(blocked, cur.CreatedAt) })
-		if subscriptionCause(first) == "" && cause != contract.ForgePermissionDenied && !isBackpressureCause(cause) {
+		if subscriptionCause(first) == "" && cause != contract.ForgePermissionDenied &&
+			!strings.HasSuffix(cause, ":antigravity-sandbox-write") && !isBackpressureCause(cause) {
 			s := dispatchStall{reason, deref(cur.DirectedBy), holder, deref(cur.projectID())}
 			afterCommit(q, func() { st.add(cause, s) })
 		}
@@ -2198,7 +2199,7 @@ func pinnedHostLacks(e *dispatchExecution, cs []*candidate) bool {
 }
 
 // dispatchStallCauses: the causes a dispatch pass raises and closes (problemsSet).
-const dispatchStallCauses = `^(subscription|placement|host|director|execution):|^budget:.*:reached$`
+const dispatchStallCauses = `^(subscription|placement|director|execution):|^host:(?![^:]+:antigravity-sandbox-write$)|^budget:.*:reached$`
 
 // claimRow locks an execution's row for this transaction and returns it while it is still claimable, nil otherwise.
 // executionStop takes the same row lock; every dispatch write of a queued execution goes through here.

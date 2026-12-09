@@ -44,24 +44,6 @@ func TestReviewHarnessCapabilities(t *testing.T) {
 	}
 }
 
-func TestAntigravitySandboxWriteCapable(t *testing.T) {
-	version := "1.5.18"
-	versions := []contract.HarnessVersion{{Harness: "antigravity", Expected: version, Observed: &version}}
-	if !antigravitySandboxWriteCapable("linux", versions) {
-		t.Fatal("linux with matching antigravity pin should advertise antigravity-sandbox-write-v1")
-	}
-	for _, goos := range []string{"windows", "darwin"} {
-		if antigravitySandboxWriteCapable(goos, versions) {
-			t.Fatalf("%s must not advertise antigravity-sandbox-write-v1", goos)
-		}
-	}
-	wrong := "1.5.10"
-	versions[0].Observed = &wrong
-	if antigravitySandboxWriteCapable("linux", versions) {
-		t.Fatal("linux with mismatched antigravity pin must not advertise antigravity-sandbox-write-v1")
-	}
-}
-
 func eq(t *testing.T, got any, want string) {
 	t.Helper()
 	var w any
