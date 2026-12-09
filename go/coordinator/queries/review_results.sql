@@ -10,9 +10,11 @@ ON CONFLICT (execution_id) DO UPDATE SET status=EXCLUDED.status
 WHERE review_result_work.delivered_at IS NULL AND review_result_work.status IS DISTINCT FROM EXCLUDED.status;
 
 -- name: ReviewResultsDue :many
-SELECT execution_id, attempts FROM review_result_work
-WHERE delivered_at IS NULL AND next_attempt_at <= sqlc.arg(due_at)
-ORDER BY next_attempt_at, execution_id LIMIT sqlc.arg(batch_size);
+SELECT w.execution_id, w.attempts FROM review_result_work w
+JOIN execution e ON e.id = w.execution_id
+WHERE w.delivered_at IS NULL AND w.next_attempt_at <= sqlc.arg(due_at)
+  AND NOT (e.state='waiting' AND e.data ? 'receiptRestoredAt')
+ORDER BY w.next_attempt_at, w.execution_id LIMIT sqlc.arg(batch_size);
 
 -- name: ReviewResultGet :one
 SELECT w.*, EXISTS (SELECT 1 FROM artifact a WHERE a.id=w.artifact_id AND a.state='stored') AS artifact_stored
@@ -48,3 +50,8 @@ SELECT COALESCE(native_reply,blocks)::text AS reply FROM messages
 WHERE btrim(COALESCE(native_reply,blocks)) <> ''
   AND (native_reply IS NOT NULL OR final_item OR sqlc.arg(completed)::bool)
 ORDER BY (native_reply IS NOT NULL OR final_item) DESC, event_seq DESC NULLS LAST, seq DESC LIMIT 1;
+
+-- name: ReviewResultReopen :execrows
+-- A confirmed receipt can correct a result already delivered provisionally.
+UPDATE review_result_work SET status=sqlc.arg(status), delivered_at=NULL
+WHERE execution_id=sqlc.arg(execution_id) AND delivered_at IS NOT NULL;

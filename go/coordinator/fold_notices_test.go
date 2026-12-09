@@ -246,3 +246,32 @@ func TestFoldCancelsTerminalJoinedWake(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The pipeline ends after dispatch has observed that its conversation is live.
+func TestPipelineEndCancelsQueuedReceiptCorrection(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const pipeline, session, correction = "ended-pipeline", "pipeline-session", "late-receipt-correction"
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state) VALUES($1,'pipeline_run','succeeded')`, pipeline)
+	lifecycleSQL(t, e, `INSERT INTO session(id,pipeline_run_id) VALUES($1,$2)`, session, pipeline)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		m := agentQueued{ID: correction, SessionID: session, RequestID: lateStartReceiptWake + "child",
+			Text: "Corrected receipt", State: "queued", SentBy: "Fleet", Source: "wake"}
+		if foldable(m) {
+			t.Fatal("a correction must keep its own request identity")
+		}
+		if err := queuedMessagePut(q, &m); err != nil {
+			return err
+		}
+		if _, err := q.db().BoardCancelQueuedBoardWakesForPipelineRun(q.ctx(), pipeline); err != nil {
+			return err
+		}
+		q.wakeTerminal = map[string]bool{correction: false}
+		return agentPromoteOnly(q, session)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var state string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM queued_message WHERE id=$1`, correction).Scan(&state); err != nil || state != "cancelled" {
+		t.Fatalf("pipeline termination left the correction in %q: %v", state, err)
+	}
+}

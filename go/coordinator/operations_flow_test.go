@@ -16,6 +16,10 @@ func TestFlowReceiptRatesContract(t *testing.T) {
 		('real-stop','agent_run','cancelled','confirmed','specq','mac','2026-12-07 23:00Z','2026-12-08 01:00Z',NULL,'{}'),
 		('lost','agent_run','failed','unconfirmed','specq','mac','2026-12-07 23:00Z','2026-12-08 01:10Z','unknown:abandoned',
 		 '{"error":"abandoned: reconciled (process_closed_no_receipt): lost"}'),
+		('restored','agent_run','succeeded','confirmed','specq','mac','2026-12-07 23:00Z',NULL,NULL,
+		 '{"receiptRestoredAt":1,"abandonedAt":"2026-12-08T01:12:00Z","abandonedWithoutReceipt":true}'),
+		('restored-other-day','agent_run','succeeded','confirmed','specq','mac','2026-12-07 23:00Z','2026-12-09 00:01Z',NULL,
+		 '{"receiptRestoredAt":1,"abandonedAt":"2026-12-08T01:14:00Z"}'),
 		('discarded','agent_run','cancelled','confirmed','specq','mac','2026-12-07 23:00Z','2026-12-08 01:20Z',NULL,
 		 '{"error":"mentions process_closed_no_receipt in another message"}'),
 		('no-start','agent_run','failed','confirmed','specq','mac',NULL,'2026-12-08 01:30Z',NULL,'{}'),
@@ -29,6 +33,8 @@ func TestFlowReceiptRatesContract(t *testing.T) {
 		('ok-stop','ok','mac','specq','stop','stopped',true,NULL),
 		('real-stop-receipt','real-stop','mac','specq','stop','stopped',true,NULL),
 		('lost-late-start','lost','mac','specq','start','completed',true,NULL),
+		('restored-start','restored','mac','specq','start','completed',true,NULL),
+		('restored-other-start','restored-other-day','mac','specq','start','completed',true,NULL),
 		('discarded-start','discarded','mac','specq','start','stopped',true,'cancelled by coordinator'),
 		('discarded-control','discarded','mac','specq','steer','completed',true,NULL),
 		('next-day-start','next-day','linux','specq','start','failed',true,NULL),
@@ -40,7 +46,7 @@ func TestFlowReceiptRatesContract(t *testing.T) {
 	args := doc{"from": "2026-12-07T19:00:00-05:00", "until": "2026-12-10T00:00:00Z", "projectId": "specq"}
 	path := "/api/ops/flow_receipt_rates"
 	code, body := e.callJSON(t, "POST", path, args, headers)
-	want := `{"rows":[{"confirmed":2,"day":"2026-12-08","ended":4,"hostId":"mac","rate":0.5,"relabelled":1},{"confirmed":1,"day":"2026-12-09","ended":1,"hostId":"linux","rate":1,"relabelled":0}]}`
+	want := `{"rows":[{"confirmed":2,"day":"2026-12-08","ended":6,"hostId":"mac","rate":0.3333333333333333,"relabelled":2,"restored":2},{"confirmed":1,"day":"2026-12-09","ended":1,"hostId":"linux","rate":1,"relabelled":0,"restored":0}]}`
 	if got := string(jsonBytes(body)); code != 200 || got != want {
 		t.Fatalf("project receipt rates: %d %s", code, got)
 	}
@@ -57,7 +63,7 @@ func TestFlowReceiptRatesContract(t *testing.T) {
 		t.Fatalf("empty time range: %d", code)
 	}
 	args["until"] = "2026-12-11T00:00:00Z"
-	if code, body := e.callJSON(t, "POST", path, args, e.ownerHeaders()); code != 200 || string(jsonBytes(body)) != `{"rows":[{"confirmed":0,"day":"2026-12-10","ended":1,"hostId":"linux","rate":0,"relabelled":0}]}` {
+	if code, body := e.callJSON(t, "POST", path, args, e.ownerHeaders()); code != 200 || string(jsonBytes(body)) != `{"rows":[{"confirmed":0,"day":"2026-12-10","ended":1,"hostId":"linux","rate":0,"relabelled":0,"restored":0}]}` {
 		t.Fatalf("system receipt rates: %d %v", code, body)
 	}
 	args["from"] = "2026-12-10T01:00:00Z"
@@ -74,8 +80,8 @@ func TestFlowReceiptSummary(t *testing.T) {
 		{operationsSignals{}, "receipts unknown"},
 		{operationsSignals{receiptsKnown: true}, "no ended runs for receipt rate"},
 		{operationsSignals{receiptsKnown: true, receipts: []db.RulesFlowReceiptRatesRow{
-			{Ended: 9, Confirmed: 8, Relabelled: 1}, {Ended: 1, Relabelled: 1},
-		}}, "receipts 8/10 (80.0%), 2 relabelled"},
+			{Ended: 9, Confirmed: 8, Relabelled: 1}, {Ended: 1, Relabelled: 1, Restored: 1},
+		}}, "receipts 8/10 (80.0%), 2 relabelled, 1 restored late"},
 	} {
 		if got := tc.signals.receiptSummary(); got != tc.want {
 			t.Errorf("receipt summary = %q, want %q", got, tc.want)

@@ -57,6 +57,7 @@ SELECT EXISTS(SELECT 1 FROM execution WHERE session_id = @session_id::text AND t
 -- queued or steering message.
 SELECT EXISTS (
  SELECT 1 FROM execution e WHERE e.state IN ('preparing','running','waiting')
+ AND NOT (e.data ? 'receiptHistoryOnly')
  AND (e.session_id = @session_id::text OR EXISTS (SELECT 1 FROM execution p WHERE p.session_id = @session_id::text AND (
   (e.delegation IS NOT NULL AND e.parent_execution_id=p.id) OR
   (p.kind='pipeline_run' AND e.data->>'pipelineRunId'=p.id)

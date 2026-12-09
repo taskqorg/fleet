@@ -957,7 +957,8 @@ const taskInactiveInProgress = `-- name: TaskInactiveInProgress :many
 SELECT t.id FROM task t
 WHERE t.state='in_progress' AND t.tombstoned_at IS NULL
  AND NOT EXISTS (SELECT 1 FROM execution e WHERE e.kind NOT IN ('child_agent','tool_run') AND e.tombstoned_at IS NULL
-  AND e.state IN ('preparing','running','waiting') AND (e.task_id=t.id OR (e.task_id IS NULL AND EXISTS (
+  AND e.state IN ('preparing','running','waiting') AND NOT (e.data ? 'receiptHistoryOnly')
+  AND (e.task_id=t.id OR (e.task_id IS NULL AND EXISTS (
    SELECT 1 FROM session s WHERE s.id=e.session_id AND s.task_id=t.id))))
  AND NOT EXISTS (SELECT 1 FROM queued_message m JOIN session s ON s.id=m.session_id
   WHERE coalesce(nullif(m.task_id,''),s.task_id)=t.id AND m.tombstoned_at IS NULL AND m.state IN ('queued','steering'))

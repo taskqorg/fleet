@@ -47,6 +47,15 @@ func reviewResultDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) 
 }
 
 func reviewResultStep(q *Request, _ time.Time, claim *kitClaim) error {
+	// The receipt and artifact settlement use the same execution fence.
+	// Select and deliver the status in one transaction under that fence.
+	locks, err := hostReceiptEntityLocks(q, claim.Key)
+	if err != nil {
+		return err
+	}
+	if err := kitLock(q, locks...); err != nil {
+		return err
+	}
 	work, err := q.db().ReviewResultGet(q.ctx(), claim.Key)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -60,6 +69,9 @@ func reviewResultStep(q *Request, _ time.Time, claim *kitClaim) error {
 	e, err := getExecution(q, claim.Key)
 	if err != nil {
 		return err
+	}
+	if e.State == "waiting" && e.rest["receiptRestoredAt"] != nil {
+		return errKitSkip
 	}
 	s, err := sessionByID(q, e.SessionID)
 	if err != nil {

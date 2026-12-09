@@ -14,7 +14,8 @@ import (
 )
 
 // executionTransitions: the states (schema.sql, execution_state) an execution may move each state to. The open states
-// move among each other (a host's receipt may re-accept a running execution); an end is final.
+// move among each other (a host's receipt may re-accept a running execution). A terminal receipt
+// can correct a provisional abandonment through the guarded RestoreReceipt move.
 var executionTransitions = map[string][]string{
 	"preparing": {"preparing", "waiting", "running", "succeeded", "failed", "cancelled"},
 	"waiting":   {"waiting", "preparing", "running", "succeeded", "failed", "cancelled"},
@@ -61,12 +62,13 @@ func executionInsert(q *Request, row db.ExecutionInsertParams) (bool, error) {
 // a known ended_at, else now; KeepEnd leaves ended_at as its writer set it. Correct lets a tool run's recorder replace
 // the provisional end of a transfer's started line (failed, unfinished) with the end its completed line reports.
 type executionEvent struct {
-	To          string
-	From        []string
-	Observation string
-	Problem     *string
-	KeepEnd     bool
-	Correct     bool
+	To             string
+	From           []string
+	Observation    string
+	Problem        *string
+	KeepEnd        bool
+	Correct        bool
+	RestoreReceipt bool // the owning start command confirmed a provisionally abandoned agent run
 }
 
 // executionTransition moves execution id to ev.To; true when the state changed. A move the table refuses fails (409);
@@ -84,10 +86,17 @@ func executionTransition(q *Request, id string, ev executionEvent) (bool, error)
 		return false, err
 	}
 	from := string(cur.State)
-	if ev.From != nil && !slices.Contains(ev.From, from) || from == ev.To {
+	if ev.From != nil && !slices.Contains(ev.From, from) || from == ev.To && !ev.RestoreReceipt {
 		return false, nil
 	}
 	correction := ev.Correct && cur.Kind == db.ExecutionKindToolRun && executionEnds(from) && executionEnds(ev.To)
+	if ev.RestoreReceipt {
+		if !abandonedAgentRun(cur.Kind, cur.State, cur.Observation, cur.Problem) ||
+			!executionEnds(ev.To) && ev.To != "waiting" {
+			return false, fail(409, "Receipt cannot restore this execution")
+		}
+		correction = true
+	}
 	table := executionTransitions
 	if cur.Kind == db.ExecutionKindPipelineStep {
 		table = pipelineStepTransitions
@@ -102,7 +111,7 @@ func executionTransition(q *Request, id string, ev executionEvent) (bool, error)
 	}
 	ends := executionEnds(ev.To)
 	if err := q.db().ExecutionMove(q.ctx(), db.ExecutionMoveParams{ID: id, State: db.ExecutionState(ev.To), Observation: obs,
-		SetProblem: ev.Problem != nil, Problem: ev.Problem, Ends: ends && !ev.KeepEnd, Reopens: executionEnds(from) && !ends}); err != nil {
+		SetProblem: ev.Problem != nil, Problem: ev.Problem, Ends: ends && !ev.KeepEnd, Reopens: executionEnds(from) && !ends && !ev.RestoreReceipt}); err != nil {
 		return false, err
 	}
 	if ends {
@@ -125,7 +134,7 @@ func executionTransition(q *Request, id string, ev executionEvent) (bool, error)
 		if err := writeEnded(q, id); err != nil {
 			return false, err
 		}
-		if cur.Kind != db.ExecutionKindToolRun && cur.Kind != db.ExecutionKindPipelineStep && cur.Kind != db.ExecutionKindPipelineRun {
+		if !ev.RestoreReceipt && cur.Kind != db.ExecutionKindToolRun && cur.Kind != db.ExecutionKindPipelineStep && cur.Kind != db.ExecutionKindPipelineRun {
 			if err := pipelineOnEnded(q, id); err != nil { // an agent or script step's run moves on
 				return false, err
 			}
@@ -135,4 +144,9 @@ func executionTransition(q *Request, id string, ev executionEvent) (bool, error)
 		return false, err
 	}
 	return true, nil
+}
+
+func abandonedAgentRun(kind db.ExecutionKind, state db.ExecutionState, observation db.Observation, problem *string) bool {
+	return kind == db.ExecutionKindAgentRun && state == db.ExecutionStateFailed &&
+		observation == db.ObservationUnconfirmed && deref(problem) == "unknown:abandoned"
 }

@@ -39,6 +39,7 @@ WITH roots AS (
 )
 SELECT e.id,e.kind FROM execution e
 WHERE e.state IN ('preparing','running','waiting')
+AND NOT (e.data ? 'receiptHistoryOnly')
 AND (e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
  (e.delegation IS NOT NULL AND e.parent_execution_id IN (SELECT id FROM roots)) OR
  e.data->>'pipelineRunId' IN (SELECT id FROM roots WHERE kind='pipeline_run')
@@ -60,6 +61,7 @@ WITH roots AS (
 SELECT EXISTS (
 SELECT 1 FROM execution e
 WHERE e.state IN ('preparing','running','waiting')
+AND NOT (e.data ? 'receiptHistoryOnly')
 AND (e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
  (e.delegation IS NOT NULL AND e.parent_execution_id IN (SELECT id FROM roots)) OR
  e.data->>'pipelineRunId' IN (SELECT id FROM roots WHERE kind='pipeline_run')
@@ -103,7 +105,7 @@ WHERE q.task_id=$1 AND q.kind='acceptance' AND q.state='open'
 -- name: TaskHasPendingWork :one
 SELECT (
  EXISTS (SELECT 1 FROM execution x WHERE x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
- AND x.state IN ('preparing','running','waiting') AND (x.task_id= @task_id OR (x.task_id IS NULL AND EXISTS (
+ AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly') AND (x.task_id= @task_id OR (x.task_id IS NULL AND EXISTS (
   SELECT 1 FROM session s WHERE s.id=x.session_id AND s.task_id= @task_id))))
  OR EXISTS (SELECT 1 FROM queued_message qm JOIN session ss ON ss.id=qm.session_id
  WHERE qm.state IN ('queued','steering') AND qm.tombstoned_at IS NULL AND coalesce(nullif(qm.task_id,''),ss.task_id)= @task_id)
@@ -626,3 +628,10 @@ LIMIT 1;
 
 -- name: TaskHasFailureTriage :one
 SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND data ? 'taskFailureTriage')::boolean;
+
+-- name: TaskHostLossContinuation :one
+SELECT e.id FROM message m JOIN execution e ON e.id=m.execution_id
+WHERE m.session_id=sqlc.arg(session_id)::text AND m.request_id='recover:host-loss:' || sqlc.arg(lost_execution_id)::text
+  AND m.source='wake' AND m.sent_by='Fleet' AND e.task_id=sqlc.arg(task_id)::text
+  AND e.state='preparing' AND e.tombstoned_at IS NULL
+ORDER BY e.seq DESC LIMIT 1;

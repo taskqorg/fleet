@@ -526,6 +526,10 @@ func executionPutRaw(q *Request, e rawObject) error {
 }
 
 func executionPutRawSettling(q *Request, e rawObject, settleIdle bool) error {
+	return writeExecutionRecord(q, e, settleIdle, false)
+}
+
+func writeExecutionRecord(q *Request, e rawObject, settleIdle, restoreReceipt bool) error {
 	id := e.text("id")
 	previous, err := q.db().ExecutionStateOf(q.ctx(), id)
 	if err != nil {
@@ -636,7 +640,11 @@ func executionPutRawSettling(q *Request, e rawObject, settleIdle bool) error {
 		}
 	}
 	if !inserted {
-		if err := q.db().ExecutionUpdate(q.ctx(), db.ExecutionUpdateParams{ID: id, Observation: db.Observation(observation), ProjectID: strPtr(project),
+		writeObservation := observation
+		if restoreReceipt {
+			writeObservation = previous.Observation // the checked transition confirms the receipt
+		}
+		if err := q.db().ExecutionUpdate(q.ctx(), db.ExecutionUpdateParams{ID: id, Observation: db.Observation(writeObservation), ProjectID: strPtr(project),
 			TaskID: strPtr(task), BotID: strPtr(botID), ExperimentID: strPtr(experiment), Variant: strPtr(variant), ParentExecutionID: strPtr(parent), SessionID: e.ptr("sessionId"),
 			AccountID: strPtr(account), HostID: e.ptr("hostId"), Harness: strPtr(harness), Model: e.ptr("model"), ConfigRef: cfg,
 			StartedAt: nullTime(e.val("startedAt")), EndedAt: nullTime(e.val("finishedAt")), Data: jsonBytes(data), ProfileID: strPtr(profileID),
@@ -651,11 +659,16 @@ func executionPutRawSettling(q *Request, e rawObject, settleIdle bool) error {
 		}
 	}
 	if !inserted {
-		if state != prev {
-			if _, err := executionTransition(q, id, executionEvent{To: state, KeepEnd: true}); err != nil {
+		if state != prev || restoreReceipt {
+			move := executionEvent{To: state, KeepEnd: true, RestoreReceipt: restoreReceipt}
+			if restoreReceipt {
+				detail := compactProblemDetail(e.text("error"), 180)
+				move.Problem, move.Observation = &detail, "confirmed"
+			}
+			if _, err := executionTransition(q, id, move); err != nil {
 				return err
 			}
-			if executionEnds(state) && e.text("automaticStop") == nativeInactivity {
+			if !restoreReceipt && executionEnds(state) && e.text("automaticStop") == nativeInactivity {
 				if err := settleInactivitySteers(q, id, sess.ID); err != nil {
 					return err
 				}
@@ -685,7 +698,7 @@ func executionPutRawSettling(q *Request, e rawObject, settleIdle bool) error {
 	if err != nil {
 		return err
 	}
-	if t != nil {
+	if t != nil && !e.has("receiptHistoryOnly") {
 		// This fact must survive a failure in the compatibility settlement savepoint.
 		if kind == "agent_run" && executionEnds(state) && (prev != state || observation != previous.Observation) {
 			if err := wakeTask(q, *t); err != nil {
@@ -981,6 +994,13 @@ func settleWaiting(ctx context.Context, a *App, id string) error {
 // settleWaitingAs: after the retry window, a still-pending artifact fails the execution.
 func settleWaitingAs(ctx context.Context, a *App, id, expired string) error {
 	err := a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		locks, err := hostReceiptEntityLocks(q, id)
+		if err != nil {
+			return err
+		}
+		if err := acquireTxLock(q, locks...); err != nil {
+			return err
+		}
 		if err := lockExecutionTask(q, id); err != nil {
 			return err
 		}
@@ -1033,7 +1053,11 @@ func settleWaitingAs(ctx context.Context, a *App, id, expired string) error {
 			if err != nil {
 				return err
 			}
-			if err := agentCommandReceipt(q, &cs[0], &ex, status); err != nil {
+			if ex.rest["receiptRestoredAt"] != nil {
+				if err := notifyLateStartReceipt(q, &ex, status); err != nil {
+					return err
+				}
+			} else if err := agentCommandReceipt(q, &cs[0], &ex, status); err != nil {
 				return err
 			}
 		}

@@ -259,6 +259,28 @@ func TestInventoryAndDeliveredTeardownRetention(t *testing.T) {
 		"capabilities": []string{string(contract.CapabilityWorkspaceReleaseV1)}}, h); code != 200 {
 		t.Fatalf("fixture poll returned %d", code)
 	}
+	t.Run("artifact settlement retains workspace release fence", func(t *testing.T) {
+		task, sid, run := newID(), newID(), newID()
+		lifecycleTask(t, e, task, sid, run, "waiting")
+		lifecycleSQL(t, e, "UPDATE task SET state='completed' WHERE id=$1", task)
+		lifecycleSQL(t, e, `UPDATE execution SET host_id=$2, data='{"waitReason":"artifacts","declaredArtifacts":["result.txt"]}'
+			WHERE id=$1`, run, host)
+		lifecycleSQL(t, e, `INSERT INTO artifact(id,execution_id,task_id,scope,content_hash,size,name,media_type,role,state)
+			VALUES ($1,$2,$3,'prod',$4,5,'result.txt','text/plain','original','stored')`,
+			newID(), run, task, sha256hex([]byte("bytes")))
+		if err := settleWaiting(e.ctx, e.app, run); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			pending, err := q.db().SessionReleasePending(q.ctx(), &sid)
+			if err == nil && !pending {
+				t.Error("settled session has no workspace release fence for promotion")
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	const store = "cleanup-store"
 	lifecycleSQL(t, e, "INSERT INTO store (id,host_id,bucket,endpoint,state) VALUES ($1,$2,'fleet','http://127.0.0.1','reachable')", store, host)
 	for _, tc := range []struct {

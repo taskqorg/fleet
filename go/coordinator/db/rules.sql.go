@@ -237,20 +237,26 @@ func (q *Queries) RulesFlow(ctx context.Context, arg RulesFlowParams) (RulesFlow
 }
 
 const rulesFlowReceiptRates = `-- name: RulesFlowReceiptRates :many
-SELECT to_char(e.ended_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')::text AS day, e.host_id,
+WITH settled AS (
+ SELECT e.id, e.host_id, e.observation, e.problem, e.data,
+  coalesce((e.data->>'abandonedAt')::timestamptz, e.ended_at) AS settled_at
+ FROM execution e
+ WHERE e.kind = 'agent_run' AND e.started_at IS NOT NULL AND e.tombstoned_at IS NULL
+  AND ($3::text IS NULL OR e.project_id = $3::text)
+)
+SELECT to_char(e.settled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')::text AS day, e.host_id,
  count(*) AS ended,
- count(*) FILTER (WHERE e.observation = 'confirmed' AND EXISTS (
+ count(*) FILTER (WHERE NOT (e.data ? 'receiptRestoredAt') AND e.observation = 'confirmed' AND EXISTS (
   SELECT 1 FROM command c
   WHERE c.execution_id = e.id AND c.host_id = e.host_id AND c.tombstoned_at IS NULL
   AND ((c.kind = 'start' AND c.status IN ('completed', 'failed'))
     OR (c.kind IN ('start', 'stop') AND c.status = 'stopped' AND c.handed_out AND c.stop_detail IS NULL))
  )) AS confirmed,
- count(*) FILTER (WHERE e.problem = 'unknown:abandoned' AND
-  starts_with(e.data->>'error', 'abandoned: reconciled (process_closed_no_receipt):')) AS relabelled
-FROM execution e
-WHERE e.kind = 'agent_run' AND e.started_at IS NOT NULL AND e.tombstoned_at IS NULL
- AND e.ended_at >= $1::timestamptz AND e.ended_at < $2::timestamptz
- AND ($3::text IS NULL OR e.project_id = $3::text)
+ count(*) FILTER (WHERE e.data ? 'receiptRestoredAt') AS restored,
+ count(*) FILTER (WHERE e.data ? 'abandonedWithoutReceipt' OR (e.problem = 'unknown:abandoned' AND
+  starts_with(e.data->>'error', 'abandoned: reconciled (process_closed_no_receipt):'))) AS relabelled
+FROM settled e
+WHERE e.settled_at >= $1::timestamptz AND e.settled_at < $2::timestamptz
 GROUP BY 1, 2
 ORDER BY 1, 2
 `
@@ -266,10 +272,11 @@ type RulesFlowReceiptRatesRow struct {
 	HostID     *string
 	Ended      int64
 	Confirmed  int64
+	Restored   int64
 	Relabelled int64
 }
 
-// A late command acknowledgement cannot confirm a run already settled as abandoned.
+// Measure the first settlement, retaining losses confirmed by a later receipt.
 func (q *Queries) RulesFlowReceiptRates(ctx context.Context, arg RulesFlowReceiptRatesParams) ([]RulesFlowReceiptRatesRow, error) {
 	rows, err := q.db.Query(ctx, rulesFlowReceiptRates, arg.WinFrom, arg.WinTo, arg.ProjectID)
 	if err != nil {
@@ -284,6 +291,7 @@ func (q *Queries) RulesFlowReceiptRates(ctx context.Context, arg RulesFlowReceip
 			&i.HostID,
 			&i.Ended,
 			&i.Confirmed,
+			&i.Restored,
 			&i.Relabelled,
 		); err != nil {
 			return nil, err

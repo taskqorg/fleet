@@ -355,8 +355,7 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 			return nil, "", err
 		}
 	}
-	c, err := commandOf(q, b.HostId, b.ExecutionId, b.CommandId, "Command rejected")
-	if err != nil {
+	if err := ownedBody(q, b.HostId, b.ExecutionId); err != nil {
 		return nil, "", err
 	}
 	if err := lockExecutionTask(q, b.ExecutionId); err != nil {
@@ -364,7 +363,8 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 	}
 	// Match executionStop's row lock so an overlapping started/accepted
 	// receipt cannot overwrite a durable stop request.
-	if err := q.db().HostReceiptLockExecution(q.ctx(), b.ExecutionId); err != nil {
+	locked, err := q.db().ExecutionLockState(q.ctx(), b.ExecutionId)
+	if err != nil {
 		return nil, "", err
 	}
 	if !txHasLock(q.tx, GLOBAL) && receiptLocks(b)[0] == GLOBAL {
@@ -377,11 +377,22 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 		}
 	}
 	status := string(b.Status) // an enum value: Validate refused any other
+	// Read the command under the execution fence. Abandonment may have
+	// changed its provisional status.
+	c, err := commandGet(q, b.CommandId)
+	if err != nil {
+		return nil, "", err
+	}
+	if c.ExecutionID != b.ExecutionId || c.HostID != b.HostId {
+		return nil, "", fail(403, "Command rejected")
+	}
 	cur := receiptRank[c.Status]
-	if receiptRank[status] < cur || (cur == 3 && status != c.Status) {
+	restore := lateStartReceiptCandidate(c, status) &&
+		abandonedAgentRun(locked.Kind, locked.State, locked.Observation, locked.Problem)
+	if !restore && (receiptRank[status] < cur || cur == 3 && status != c.Status) {
 		return nil, "", fail(409, "Receipt regression")
 	}
-	if cur == 3 { // a repeated terminal receipt (an outbox retry) changes nothing: the gate and onReceipt ran once
+	if cur == 3 && !restore { // a repeated terminal receipt (an outbox retry) changes nothing: the gate and onReceipt ran once
 		return contract.ReceiptReply{Ok: true}, "", nil
 	}
 	if ev := b.ProcessClosed; ev != nil {
@@ -433,17 +444,33 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 			return nil, "", fail(409, "Native identity conflict")
 		}
 	}
-	captureNative := !wasFinal && kind == "start" && native != "" && e.NativeSessionID == "" && (status == "started" || status == "completed")
+	captureNative := (!wasFinal || restore) && kind == "start" && native != "" && e.NativeSessionID == "" && (status == "started" || status == "completed")
 	if captureNative {
 		e.NativeSessionID = native
 	}
 	c.Status = status
-	if err := commandPut(q, &c); err != nil {
+	if restore && cur == 3 && c.StopDetail == "abandoned" {
+		err = restoreAbandonedStart(q, c)
+	} else {
+		err = commandPut(q, &c)
+	}
+	if err != nil {
 		return nil, "", err
+	}
+	if restore {
+		if locked.StartedAt != nil {
+			e.StartedAt = jsonBytes(locked.StartedAt.UnixMilli())
+		}
+		if locked.EndedAt != nil {
+			e.rest["abandonedAt"] = jsonBytes(locked.EndedAt)
+		}
+		if err := prepareLateStartReceipt(q, &e, &c); err != nil {
+			return nil, "", err
+		}
 	}
 	lost := false
 	confirmed := false
-	if !wasFinal && kind != "steer" && (kind != "stop" || status == "stopped") {
+	if (!wasFinal || restore) && kind != "steer" && (kind != "stop" || status == "stopped") {
 		if s, ok := receiptState[status]; ok {
 			e.State, e.Observation = s, "confirmed"
 			confirmed = true
@@ -459,7 +486,7 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 	if status == "started" && !jsonGiven(e.StartedAt) {
 		e.StartedAt = jsonBytes(e.UpdatedAt)
 	}
-	if kind != "steer" && (status == "completed" || status == "failed" || status == "stopped") && !jsonGiven(e.FinishedAt) {
+	if kind != "steer" && (status == "completed" || status == "failed" || status == "stopped") && !jsonGiven(e.FinishedAt) && !restore {
 		e.FinishedAt = jsonBytes(e.UpdatedAt)
 	}
 	if deref(b.Error) != "" {
@@ -470,7 +497,7 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 			return nil, "", err
 		}
 	}
-	if (kind == "start" || kind == "script") && status == "completed" && !wasFinal {
+	if (kind == "start" || kind == "script") && status == "completed" && (!wasFinal || restore) {
 		// Every declaration reaches the gate: a dropped one would let a required output go unwaited.
 		gate, err := artifactGate(q, e.ID, b.Artifacts)
 		if err != nil {
@@ -509,7 +536,15 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 			return nil, "", err
 		}
 	}
-	if err := executionPut(q, &e); err != nil {
+	if restore {
+		if err := writeExecutionRecord(q, recOf(e), true, true); err != nil {
+			return nil, "", err
+		}
+		if err := audit(q, "execution:"+e.ID, "terminalReceiptRestored", "unknown:abandoned", status,
+			auditExtra{ProjectID: strPtr(e.ProjectID), Reason: lateStartReceiptReason}); err != nil {
+			return nil, "", err
+		}
+	} else if err := executionPut(q, &e); err != nil {
 		return nil, "", err
 	}
 	// Once an execution is terminal, withheld pending work no longer owns
@@ -524,7 +559,11 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 			return nil, "", err
 		}
 	}
-	if captureNative {
+	if restore {
+		if err := restoreLateStartSession(q, &e, status, captureNative); err != nil {
+			return nil, "", err
+		}
+	} else if captureNative {
 		if err := agentCaptureNative(q, &e, native); err != nil {
 			return nil, "", err
 		}
@@ -545,7 +584,11 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 		if e.State == "failed" && status == "completed" {
 			reported = "failed"
 		}
-		if !replaced {
+		if restore {
+			if err := notifyLateStartReceipt(q, &e, reported); err != nil {
+				return nil, "", err
+			}
+		} else if !replaced {
 			if err := agentCommandReceipt(q, &c, &e, reported); err != nil {
 				return nil, "", err
 			}

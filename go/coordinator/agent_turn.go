@@ -1081,7 +1081,8 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 // other message joins them: a person's message, a trigger message (its readers match its text and trigger, watch.sql)
 // and a board wake, which carries a whole post, keep their own turns.
 func foldable(m agentQueued) bool {
-	return m.Source == "wake" && strings.HasPrefix(m.RequestID, "wake:") && len(m.AttachmentRequest) == 0
+	return m.Source == "wake" && strings.HasPrefix(m.RequestID, "wake:") &&
+		!strings.HasPrefix(m.RequestID, lateStartReceiptWake) && len(m.AttachmentRequest) == 0
 }
 
 // foldedText: the text of one turn for several waiting child wakes, oldest first. The finished turns of one child
@@ -1267,9 +1268,17 @@ func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, resul
 	if r := fresh.Report; r != nil {
 		report = fmt.Sprintf(" worker_done %s: %s", r.Outcome, deref(r.Summary))
 	}
-	_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &parentSid, RequestId: ptr("wake:" + e.ID),
-		Text: ptr(fmt.Sprintf(`Fleet: your session %s%s`+wakeResultOpen+`%s: %s.%s%s`+wakeResultClose+`{sessionId:"%s"}.`, s.ID, role, e.ID, status, report, result, s.ID))}, "wake")
-	if result == "" && pgCode(err) == "" {
+	reviewDelivery := result != ""
+	requestID := "wake:" + e.ID
+	prefix := "Fleet: your session"
+	if fresh.rest["receiptRestoredAt"] != nil {
+		requestID = lateStartReceiptWake + e.ID
+		prefix = "Fleet: a late terminal receipt corrected the outcome of your session"
+		result += " Use the retained result and check current task state before acting."
+	}
+	_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &parentSid, RequestId: &requestID,
+		Text: ptr(fmt.Sprintf(`%s %s%s`+wakeResultOpen+`%s: %s.%s%s`+wakeResultClose+`{sessionId:"%s"}.`, prefix, s.ID, role, e.ID, status, report, result, s.ID))}, "wake")
+	if !reviewDelivery && pgCode(err) == "" {
 		return nil
 	}
 	return err

@@ -1005,6 +1005,10 @@ func stopAutomaticTurn(q *Request, now time.Time, id string, deadline time.Time,
 	if !expired && !superseded {
 		return nil
 	}
+	return stopAutomaticTurnWithPolicy(q, id, expired)
+}
+
+func stopAutomaticTurnWithPolicy(q *Request, id string, expired bool) error {
 	if err := lockExecutionTask(q, id); err != nil {
 		return err
 	}
