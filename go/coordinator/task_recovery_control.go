@@ -720,7 +720,7 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 			return nil, err
 		}
 	}
-	if err := checkDeliveryRetry(q, t, latest.ID, operatorRetry); err != nil {
+	if err := checkDeliveryRetry(q, t, latest.ID, operatorRetry && kind == "delivery"); err != nil {
 		return nil, err
 	}
 	e, err := executionMaybe(q, latest.ID)
@@ -748,7 +748,7 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 	return s, nil
 }
 
-func checkDeliveryRetry(q *Request, t db.Task, latestID string, operatorRetry bool) error {
+func checkDeliveryRetry(q *Request, t db.Task, latestID string, operatorDeliveryRetry bool) error {
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -771,7 +771,7 @@ func checkDeliveryRetry(q *Request, t db.Task, latestID string, operatorRetry bo
 		}
 		return err
 	}
-	if operatorRetry {
+	if operatorDeliveryRetry {
 		return nil
 	}
 	_, installed := deliveryCheckInstallation(pr)

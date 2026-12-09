@@ -906,6 +906,9 @@ func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskReco
 }
 
 func recoveryDeliveryCheckInput(q *Request, t db.Task) (string, error) {
+	if registeredLiveCheck(t) != nil {
+		return "", nil
+	}
 	requirement, err := taskLiveCheck(t)
 	if err != nil || requirement == "" {
 		return "", nil
