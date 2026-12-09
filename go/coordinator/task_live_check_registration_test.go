@@ -344,10 +344,12 @@ func recheckRegisteredFixture(t *testing.T, e *testCoordEnv, taskID string, pr d
 		return body
 	}
 	agent := scopedRequest(e.ctx, e.app, &Person{Email: testOwnerEmail, Owner: true})
-	agent.agent = "execution:" + first.ExecutionId
-	var denied *HTTPError
-	if _, err := e.app.runOp(agent, "task_recheck_live_check", jsonBytes(input), nil); !asHTTP(err, &denied) || denied.Code != 403 {
-		t.Fatalf("unassigned caller admitted a fixture recheck: %v", err)
+	for _, executionID := range []string{first.ExecutionId, registration["publisherExecutionId"].(string)} {
+		agent.agent = "execution:" + executionID
+		var denied *HTTPError
+		if _, err := e.app.runOp(agent, "task_recheck_live_check", jsonBytes(input), nil); !asHTTP(err, &denied) || denied.Code != 403 {
+			t.Fatalf("caller admitted its own fixture recheck: %v", err)
+		}
 	}
 	input["originalLiveCheck"] = strings.Repeat("9", 64)
 	call(409, "does not match the registration")

@@ -44,6 +44,10 @@ func recheckLiveCheck(q *Request, r *contract.TaskRecheckLiveCheckRequest) (cont
 	if err := checkFixtureRecheckRegistration(registration, r.OriginalLiveCheck); err != nil {
 		return out, err
 	}
+	if q.agent == "execution:"+registration.Receipt.ExecutionId ||
+		q.agent == "execution:"+registration.Request.PublisherExecutionId {
+		return out, fail(403, "The publishing and original reporting executions cannot admit their own recheck")
+	}
 	evidence, err := loadFixtureRecheckEvidence(q, t, r, decision)
 	if err != nil {
 		return out, err
