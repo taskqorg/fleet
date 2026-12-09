@@ -124,15 +124,21 @@ if [[ -f $config/backup-age.env ]]; then
     plain=
 fi
 
-# Keep the same five newest days. Count retained trees first so du only charges
-# inodes that disappear from the dated backup trees to the pruned directories.
+# Keep the newest dated trees: 2 by default (owner, 2026-12-09: each tree is 45 to 53 GiB on pds18 and five
+# of them filled the root volume). FLEET_BACKUP_KEEP_DAYS in backup-garage.env overrides it. Count retained
+# trees first so du only charges inodes that disappear from the dated backup trees to the pruned directories.
+keep=${FLEET_BACKUP_KEEP_DAYS:-2}
+if [[ ! $keep =~ ^[1-9][0-9]*$ ]]; then
+    printf 'fleet_backup: FLEET_BACKUP_KEEP_DAYS must be a positive integer, got %q\n' "$keep" >&2
+    exit 1
+fi
 mapfile -t days < <(dated_backups)
 pruned_bytes=0
 pruned_count=0
-if (("${#days[@]}" > 5)); then
-    pruned_count=$(("${#days[@]}" - 5))
+if (("${#days[@]}" > keep)); then
+    pruned_count=$(("${#days[@]}" - keep))
     du -sx -B1 -- "${days[@]:pruned_count}" "${days[@]:0:pruned_count}" > "$work/allocated"
-    pruned_bytes=$(awk -F '\t' 'NR > 5 {bytes += $1} END {printf "%.0f\n", bytes}' "$work/allocated")
+    pruned_bytes=$(awk -F '\t' -v keep="$keep" 'NR > keep {bytes += $1} END {printf "%.0f\n", bytes}' "$work/allocated")
     disk_free >> "$work/free"
     rm -rf -- "${days[@]:0:pruned_count}"
 fi

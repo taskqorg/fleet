@@ -92,7 +92,7 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("backup: %v\n%s", err, out)
 	}
-	for _, field := range []string{"object=reused status=match", "object=new status=match", "free_lowest_sample_bytes=", "garage_additional_bytes=", "pruned_days=1", "pruned_allocated_bytes="} {
+	for _, field := range []string{"object=reused status=match", "object=new status=match", "free_lowest_sample_bytes=", "garage_additional_bytes=", "pruned_days=4", "pruned_allocated_bytes="} {
 		if !strings.Contains(string(out), field) {
 			t.Errorf("missing %q in %s", field, out)
 		}
@@ -104,12 +104,13 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 	read(filepath.Join(mirror(0), "changed"), "new")
 	read(filepath.Join(mirror(1), "removed"), "keep in yesterday")
 	read(filepath.Join(mirror(0), "nested", "added"), "new object")
-	for _, path := range []string{mirror(5), filepath.Join(mirror(0), "removed")} {
+	// Two dated trees stay by default; the four older ones go.
+	for _, path := range []string{mirror(5), mirror(4), mirror(3), mirror(2), filepath.Join(mirror(0), "removed")} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Errorf("expected removal of %s: %v", path, err)
 		}
 	}
-	for day := 0; day < 5; day++ {
+	for day := 0; day < 2; day++ {
 		stat(mirror(day))
 	}
 	read(unrelated, "other backup")
