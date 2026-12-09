@@ -49,14 +49,30 @@ func (d *dispatchSpec) selectHarness(harness string) {
 	}
 }
 
-// continuationHostWait bounds an offline or updating home hold (work allocation B12).
+// continuationHostWait bounds an offline, updating or unmeasured-capability home hold (work allocation B12).
 const continuationHostWait = int64(15 * time.Minute / time.Millisecond)
+
+// antigravitySandboxWrite names a host's absent Antigravity sandbox write capability: the skip cause in placement, the
+// host Problem and its rule (execution and dispatch contract, readiness and placement).
+const antigravitySandboxWrite = "antigravity-sandbox-write"
+
+func antigravitySandboxWriteCause(host string) string {
+	return "host:" + host + ":" + antigravitySandboxWrite
+}
+
+// probeWaits: the candidate set has a home whose capability is absent with no failed probe. The home need not be
+// the wait reason: a stopped route (budget) is reported ahead of it.
+func probeWaits(cs []*candidate) bool {
+	return slices.ContainsFunc(cs, func(c *candidate) bool { return c.probeWait })
+}
 
 type placementMove struct {
 	Host    string  `json:"fromHost"`
 	Account *string `json:"fromAccount,omitempty"`
 	Cause   string  `json:"cause"`
 	Reason  string  `json:"reason"`
+	// Note: what the move leaves on the home host. Dispatch has no observation that its worktree is clean and pushed.
+	Note string `json:"note,omitempty"`
 }
 
 func pausedHomeCanMove(q *Request, e *dispatchExecution, d dispatchSpec, routes []*candidate, environments []projectEnvironment) (bool, error) {
@@ -152,6 +168,12 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 			forced = e.HomeUpdateWaitSince != nil && now-*e.HomeUpdateWaitSince >= continuationHostWait
 		case home.Cause == "placement:home-login" || strings.HasPrefix(home.Cause, "placement:only:"):
 			forced = true
+		case home.Cause == antigravitySandboxWriteCause(host):
+			// The capability is also absent with no failure: after a restart, a version or login change or an
+			// invalidated proof. Only a failed probe in the host's last poll moves at once; absence alone holds the
+			// home for the wait.
+			home.probeWait = !k.sandboxRefused[host]
+			forced = !home.probeWait || e.HomeProbeWaitSince != nil && now-*e.HomeProbeWaitSince >= continuationHostWait
 		case strings.HasPrefix(home.Cause, "subscription:"):
 			for _, suffix := range []string{":not-ready", ":paused", ":refused", ":limit", ":not-taken"} {
 				forced = forced || strings.HasSuffix(home.Cause, suffix)
@@ -168,6 +190,9 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 	}
 	for _, c := range cs {
 		if c.Skipped == "" {
+			if readOnly := deref(x.Access) == "read" && x.Branch != nil && !*x.Branch; c.Host != host && !readOnly {
+				move.Note = "Uncommitted or unpushed work may remain on " + host + " in the session worktree. It is not carried over."
+			}
 			c.move = move
 			break
 		}

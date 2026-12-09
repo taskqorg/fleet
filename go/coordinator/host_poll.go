@@ -1271,8 +1271,8 @@ func reportsCaptureStage(b *contract.PollRequest) bool {
 }
 
 func observeAntigravitySandboxProblem(q *Request, host string, probe *contract.AntigravitySandboxProbe) error {
-	const kind = "antigravity-sandbox-write"
-	cause := "host:" + host + ":" + kind
+	const kind = antigravitySandboxWrite
+	cause := antigravitySandboxWriteCause(host)
 	if probe.Ok {
 		return problemClose(q, cause)
 	}
@@ -1300,6 +1300,9 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	obs := hostPollObservation{ID: host, Holder: q.host.Holder}
 	obs.Version, obs.Drain = b.Version, b.Drain
 	obs.AntigravitySandboxProbe = b.AntigravitySandboxProbe
+	// The executor sends its proof only while it matches the current CLI, login and sandbox flag and drops it on a
+	// restart, a changed key or an invalidation. The kept prior probe below is history, not the host's state.
+	obs.AntigravitySandboxProbeCurrent = b.AntigravitySandboxProbe != nil && b.AntigravitySandboxProbe.CheckedAt > 0
 	siteAccessSupported := contract.HasCapability(b.Capabilities, string(contract.CapabilityAgentSiteAccessV1))
 	if siteAccessSupported {
 		obs.BrowserTargets = sanitizeBrowserTargets(b.BrowserTargets, b.ActiveExecutions, now)
@@ -1676,6 +1679,8 @@ type hostPollObservationPayload struct {
 	PollError        json.RawMessage                     `json:"pollError,omitempty"`
 
 	AntigravitySandboxProbe *contract.AntigravitySandboxProbe `json:"antigravitySandboxProbe,omitempty"`
+	// AntigravitySandboxProbeCurrent: the host's last poll carried the probe.
+	AntigravitySandboxProbeCurrent bool `json:"antigravitySandboxProbeCurrent,omitempty"`
 }
 
 // hostPollObservation: what a poll observes of its host (the host-observation record): its platform, capabilities,

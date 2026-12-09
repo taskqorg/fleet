@@ -264,6 +264,218 @@ func TestDispatchContinuationHolds(t *testing.T) {
 	}
 }
 
+// Production 2026-12-09: a home whose Antigravity sandbox write probe failed held its continuations with an
+// eligible route on another host. A failed probe moves at once. Absence without a failed probe (restart,
+// version change, invalidated proof) holds the home for continuationHostWait. A version gap still holds.
+func TestDispatchContinuationSandboxWriteHome(t *testing.T) {
+	const host = "windows"
+	const now = int64(10_000_000)
+	absent := antigravitySandboxWriteCause(host)
+	const reason = host + " antigravity sandbox lacks write access to worktree and git directory"
+	d := dispatchSpec{Last: ptr(host), LastAccount: ptr("home-account"), Harness: "antigravity"}
+	for _, tc := range []struct {
+		name, cause, reason string
+		refused, alone      bool
+		waitSince           *int64
+		held                bool
+	}{
+		{name: "failed probe", cause: absent, reason: reason, refused: true},
+		{name: "failed probe without alternate", cause: absent, reason: reason, refused: true, alone: true},
+		{name: "probe pending", cause: absent, reason: reason, held: true},
+		{name: "probe pending within the hold", cause: absent, reason: reason, waitSince: ptr(now - continuationHostWait + 1), held: true},
+		{name: "probe never completed", cause: absent, reason: reason, waitSince: ptr(now - continuationHostWait)},
+		{name: "executor version gap", cause: "host:" + host + ":workspace-version",
+			reason: host + " executor lacks workspace-key-v1; update required", held: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := &dispatchContext{hosts: map[string]dispatchHost{host: {ID: host}}, sandboxRefused: map[string]bool{host: tc.refused}}
+			home := &candidate{Host: host, Subscription: &candidateSubscription{ID: "home-account"}, Cause: tc.cause, Skipped: tc.reason}
+			denied := &candidate{Host: "denied", Skipped: "missing grant"}
+			alternate := &candidate{Host: "pds18-native", Subscription: &candidateSubscription{ID: "fleet-antigravity-pds"}}
+			if tc.alone {
+				alternate.Skipped = "concurrency"
+			}
+			run := &dispatchExecution{CreatedAt: now, HomeProbeWaitSince: tc.waitSince}
+			routes := (&App{}).placeContinuation([]*candidate{denied, home, alternate}, k, d, nil, run, now, false)
+			best, wait, held := dispatchChoice(routes)
+			switch move := alternate.move; {
+			case tc.held:
+				if best != nil || wait != home || held != home || !home.HoldsHome || move != nil {
+					t.Fatalf("dispatch didn't hold the home: best=%+v wait=%+v held=%+v move=%+v", best, wait, held, move)
+				}
+			case tc.alone:
+				// Nothing can take the run: it waits with the home's refusal as its reason, and no route is marked moved.
+				if best != nil || wait != home || wait.Cause != absent || wait.Skipped != reason || held != nil || move != nil || denied.move != nil {
+					t.Fatalf("dispatch didn't wait on the refused home: best=%+v wait=%+v held=%+v move=%+v", best, wait, held, move)
+				}
+			default:
+				if best != alternate || held != nil || home.HoldsHome || denied.move != nil || move == nil ||
+					move.Host != host || deref(move.Account) != "home-account" || move.Cause != tc.cause || move.Reason != tc.reason ||
+					!strings.Contains(move.Note, "unpushed work may remain on "+host+" in the session worktree") {
+					t.Fatalf("alternate didn't take the run with the capability move: best=%+v held=%+v move=%+v", best, held, move)
+				}
+			}
+		})
+	}
+}
+
+// The hold of a home with no completed probe is timed per execution: later passes keep its start, a failed probe
+// ends the hold, a new hold starts a new time, and the start clears it. A failed probe then moves the continuation
+// and the route decision says what stays on the home.
+func TestDispatchSandboxWriteHomeHoldBookkeeping(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	h := e.ownerHeaders()
+	const home, other, project = "sandbox-home", "sandbox-other", "sandbox-hold"
+	var created projectWriteResult
+	e.opInto(t, "project_create", doc{"requestId": project, "id": project, "content": doc{
+		"settings":     doc{"id": project, "name": "Sandbox hold fixture", "roles": doc{"worker": "coding-worker"}, "contextFiles": []string{"rules.md"}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented placement fixture."}},
+	}}, h, &created)
+	write := string(contract.CapabilityAntigravitySandboxWriteV1)
+	headers := map[string]map[string]string{}
+	checked := int64(0)
+	poll := func(host string, probe *contract.AntigravitySandboxProbe, caps ...string) {
+		t.Helper()
+		if probe != nil {
+			checked++
+			probe.CheckedAt = checked
+		}
+		code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
+			HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(),
+			Capabilities: append([]string{string(contract.CapabilityStartAccessV1)}, caps...), AntigravitySandboxProbe: probe,
+		}, headers[host])
+		if code != 200 {
+			t.Fatalf("poll %s: %d %v", host, code, body)
+		}
+	}
+	bindings := []doc{}
+	for _, host := range []string{home, other} {
+		headers[host] = map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+		bindings = append(bindings, doc{"hostId": host, "binding": host + "-login", "readiness": "ready", "models": []string{"gemini-4-hydrogen-low"}})
+	}
+	poll(home, &contract.AntigravitySandboxProbe{Ok: true}, write)
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+	 VALUES ('sandbox-account','sandbox-account','antigravity',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{"bindings": bindings}))
+	dispatch := func() {
+		t.Helper()
+		if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := func(id string) (host string, since int64) {
+		t.Helper()
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(host_id,''), coalesce((data->>'homeProbeWaitSince')::bigint,0)
+		 FROM execution WHERE id=$1`, id).Scan(&host, &since); err != nil {
+			t.Fatal(err)
+		}
+		return host, since
+	}
+	var preference contract.BalanceSetReply
+	e.opInto(t, "balance_set", doc{"item": doc{"kind": "harness", "id": "antigravity"}, "field": "preference",
+		"value": "prefer", "until": nowMs() + time.Hour.Milliseconds(), "reason": "Invented routing fixture"}, h, &preference)
+	var task contract.TaskCreateReply
+	e.opInto(t, "task_create", doc{"projectId": project, "title": "Docs only: Update fixture", "held": false}, h, &task)
+	var session contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"taskId": task.Id, "projectId": project, "profileId": "coding-worker",
+		"requestId": "sandbox-first", "text": "Run the invented routine fixture."}, h, &session)
+	first, _ := jsonText(session.ExecutionId)
+	dispatch()
+	if host, _ := state(first); host != home {
+		t.Fatalf("first run placed on %q, want %s", host, home)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', started_at=now(), ended_at=now() WHERE id=$1`, first)
+	lifecycleSQL(t, e, `UPDATE session SET payload=payload || '{"nativeSessionId":"invented-native"}'::jsonb WHERE id=$1`, session.SessionId)
+	send := func(request string) string {
+		t.Helper()
+		var next struct {
+			ExecutionID string `json:"executionId"`
+		}
+		e.opInto(t, "message_send", doc{"sessionId": session.SessionId, "requestId": request, "text": "Continue the invented fixture."}, h, &next)
+		return next.ExecutionID
+	}
+
+	// A restarted home has no proof yet. The other host is ready, and the continuation still waits for its home.
+	poll(home, nil)
+	poll(other, &contract.AntigravitySandboxProbe{Ok: true}, write)
+	held := send("sandbox-held")
+	dispatch()
+	host, since := state(held)
+	if host != "" || since == 0 {
+		t.Fatalf("pending probe: host %q, hold start %d; want a held home with a start", host, since)
+	}
+	dispatch()
+	if host, second := state(held); host != "" || second != since {
+		t.Fatalf("second pass: host %q, hold start %d; want the first start %d kept", host, second, since)
+	}
+	// A failed probe is a refusal, not a timed wait: the wait text is the same and the hold start goes.
+	poll(other, nil)
+	poll(home, &contract.AntigravitySandboxProbe{Detail: ptr("Read-only file system")})
+	dispatch()
+	if host, since = state(held); host != "" || since != 0 {
+		t.Fatalf("failed probe without alternate: host %q, hold start %d; want a wait with no hold start", host, since)
+	}
+	// The proof is dropped again (new CLI version): a new hold with a new start, which the start then clears.
+	poll(home, nil)
+	dispatch()
+	if host, since = state(held); host != "" || since == 0 {
+		t.Fatalf("new hold: host %q, hold start %d; want a new start", host, since)
+	}
+	poll(home, &contract.AntigravitySandboxProbe{Ok: true}, write)
+	dispatch()
+	if host, since = state(held); host != home || since != 0 {
+		t.Fatalf("passed probe: host %q, hold start %d; want a start on %s with the hold cleared", host, since, home)
+	}
+
+	// A failed probe with a ready route elsewhere moves the next turn and records what stays on the home.
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', started_at=now(), ended_at=now() WHERE id=$1`, held)
+	poll(home, &contract.AntigravitySandboxProbe{Detail: ptr("Read-only file system")})
+	poll(other, &contract.AntigravitySandboxProbe{Ok: true}, write)
+	moved := send("sandbox-moved")
+	dispatch()
+	var winner json.RawMessage
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(winner,'null') FROM route_decision
+	 WHERE execution_id=$1 ORDER BY at DESC, id DESC LIMIT 1`, moved).Scan(&winner); err != nil {
+		t.Fatal(err)
+	}
+	got := agentView[struct {
+		Host string
+		Move *placementMove
+	}](winner)
+	if got.Host != other || got.Move == nil || got.Move.Host != home || got.Move.Cause != antigravitySandboxWriteCause(home) ||
+		!strings.Contains(got.Move.Note, "may remain on "+home+" in the session worktree") {
+		t.Fatalf("moved route = %s", winner)
+	}
+	var handoff string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT payload->>'text' FROM handoff WHERE session_id=$1 AND payload->>'strategy'='host_move'
+	 ORDER BY seq DESC LIMIT 1`, session.SessionId).Scan(&handoff); err != nil || !strings.Contains(handoff, "Uncommitted or unpushed work") {
+		t.Fatalf("host_move handoff = %q, %v", handoff, err)
+	}
+}
+
+// A budget stop is reported as the wait reason ahead of the held home. The timed wait must still be seen, or its
+// start is cleared on every pass and the hold never ends.
+func TestDispatchSandboxWriteHomeHoldBesideBudgetStop(t *testing.T) {
+	const host = "windows"
+	k := &dispatchContext{hosts: map[string]dispatchHost{host: {ID: host}}}
+	d := dispatchSpec{Last: ptr(host), LastAccount: ptr("home-account"), Harness: "antigravity"}
+	routes := func() (home, stopped *candidate, cs []*candidate) {
+		home = &candidate{Host: host, Subscription: &candidateSubscription{ID: "home-account"}, Cause: antigravitySandboxWriteCause(host), Skipped: "no proof"}
+		stopped = &candidate{Host: "pds18-native", Skipped: "budget reached", Cause: "budget:b1:reached", Stop: true}
+		return home, stopped, []*candidate{stopped, home}
+	}
+	home, stopped, cs := routes()
+	cs = (&App{}).placeContinuation(cs, k, d, nil, &dispatchExecution{}, 0, false)
+	if best, wait, held := dispatchChoice(cs); best != nil || wait != stopped || held != home || !probeWaits(cs) {
+		t.Fatalf("budget stop beside a pending probe: best=%+v wait=%+v held=%+v timed=%v", best, wait, held, probeWaits(cs))
+	}
+	// A failed probe is not a timed wait.
+	k.sandboxRefused = map[string]bool{host: true}
+	_, _, cs = routes()
+	if cs = (&App{}).placeContinuation(cs, k, d, nil, &dispatchExecution{}, 0, false); probeWaits(cs) {
+		t.Fatal("a failed probe must not keep the hold start")
+	}
+}
+
 func TestDispatchPausedHomeRoute(t *testing.T) {
 	const host = "owner-mac"
 	const cause = "host:" + host + ":paused"
