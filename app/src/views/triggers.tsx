@@ -1,7 +1,7 @@
 import { createMemo, createSignal, Show } from 'solid-js';
 import { Ago, DetailHead, duration, Empty, ErrorBanner, exact, Skeleton, timeOf, utcDayLabel, AutomationOverviewContent } from '../../../packages/ui/src/index.ts';
 import type { TriggerOverviewRow } from '../../../contracts/generated/ops.ts';
-import { useLocation } from '../router.ts';
+import { useLocation, useSearch } from '../router.ts';
 import { useView } from '../store.ts';
 import { useAlive, writeOnce } from '../api.ts';
 
@@ -12,17 +12,19 @@ function cadence(row: TriggerOverviewRow): string {
 }
 
 export function Triggers(p: { onClose: () => void }) {
-  const [location, go] = useLocation();
+  const [, go] = useLocation();
+  const search = useSearch();
   const today = new Date();
   const periods = Array.from({ length: 2 }, (_, daysAgo) => {
     const day = new Date(today);
     day.setUTCDate(day.getUTCDate() - daysAgo);
     return { id: day.toISOString().slice(0, 10), label: utcDayLabel(day) };
   });
-  const linkedDay = new URLSearchParams(location().split('?')[1]).get('period');
+  const linkedDay = new URLSearchParams(search()).get('period');
   const parsedDay = linkedDay && /^\d{4}-\d{2}-\d{2}$/.test(linkedDay) ? new Date(linkedDay) : null;
   if (parsedDay && Number.isFinite(parsedDay.valueOf()) && !periods.some(p => p.id === linkedDay)) {
-    periods.push({ id: parsedDay.toISOString().slice(0, 10), label: utcDayLabel(parsedDay) });
+    const id = parsedDay.toISOString().slice(0, 10);
+    if (id === linkedDay) periods.push({ id, label: utcDayLabel(parsedDay) });
   }
   periods.push({ id: '7d', label: 'Last 7 days' });
   const [period, setPeriod] = createSignal(periods.find(p => p.id === linkedDay)?.id ?? periods[0].id);
