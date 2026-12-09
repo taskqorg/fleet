@@ -90,7 +90,6 @@ func TestTechnicalBlockerProjectPMEligibility(t *testing.T) {
 // a project actor answers, then deliver one ordinary continuation even if the answer is replayed.
 func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	siteHeaders := siteAgentsTestHeaders(t, e)
 	const project, pm = "hello-world", "invented-project-pm"
 	const pmDirector, worker = "agents@trial.test", "fleet-machine-blocker-fixture"
 	const machineClient = "00000000000000000000000000000000.access"
@@ -202,15 +201,15 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 			if replay, err := askBlocker(); err != nil || replay.Id != reply.Id {
 				t.Fatalf("blocker replay = %q, %v, want %q", replay.Id, err, reply.Id)
 			}
-			holder, humanOnly := testOwnerEmail, tc.kind != "technical"
-			if !humanOnly {
+			holder, routesToPM := worker, tc.kind == "technical"
+			if routesToPM {
 				holder = "bot:" + pm
 			}
 			var storedHolder, storedTask string
 			var storedHumanOnly bool
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT addressed_to, task_id, (data->>'humanOnly')::boolean
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT addressed_to, task_id, data ? 'humanOnly'
 				FROM question WHERE id=$1`, reply.Id).Scan(&storedHolder, &storedTask, &storedHumanOnly); err != nil ||
-				storedHolder != holder || deref(reply.AddressedTo) != holder || storedTask != taskID || storedHumanOnly != humanOnly {
+				storedHolder != holder || deref(reply.AddressedTo) != holder || storedTask != taskID || storedHumanOnly {
 				t.Fatalf("stored route = (%q, %q, %t), reply = %q, error = %v", storedHolder, storedTask, storedHumanOnly, deref(reply.AddressedTo), err)
 			}
 			var pmWakes int
@@ -218,8 +217,8 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 				(SELECT session_id, request_id FROM message WHERE NOT $4
 				 UNION ALL SELECT session_id, request_id FROM queued_message WHERE $4 AND state='queued') m ON m.session_id=s.id
 				WHERE m.request_id=$1 AND s.bot_id=$2 AND s.subject=$3`, "blocker:"+reply.Id, pm, "task:"+taskID, tc.busy).Scan(&pmWakes); err != nil ||
-				(humanOnly && pmWakes != 0) || (!humanOnly && pmWakes != 1) {
-				t.Fatalf("direct PM wakes = %d, owner-only=%t, %v", pmWakes, humanOnly, err)
+				(!routesToPM && pmWakes != 0) || (routesToPM && pmWakes != 1) {
+				t.Fatalf("direct PM wakes = %d, routes to PM=%t, %v", pmWakes, routesToPM, err)
 			}
 			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
 				_, err := q.db().OpenQuestionTask(q.ctx(), db.OpenQuestionTaskParams{ID: reply.Id, BotTarget: true})
@@ -262,12 +261,12 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 					return err
 				})
 			}
-			if humanOnly {
-				e.opInto(t, "question_answer", answer, siteHeaders, &map[string]any{})
+			if !routesToPM {
 				if err := answerAsPM(); err != nil {
-					t.Fatalf("PM replay of a human-routed blocker: %v", err)
+					t.Fatalf("non-addressed PM execution failed to answer %s blocker: %v", tc.kind, err)
 				}
-			} else {
+			}
+			{
 				operation := "question_answer"
 				if tc.name == "technical_owner" {
 					// Model the stored route after the PM and director response windows expire.
@@ -280,11 +279,15 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 						t.Fatalf("machine answer to blocker addressed to %q = %d %v", holder, status, body)
 					}
 				}
+				wantActor := worker
+				if !routesToPM {
+					wantActor = "execution:" + pmRun
+				}
 				var answeredBy, retainedHolder string
 				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT answered_by, addressed_to FROM question
 					WHERE id=$1 AND state='answered'`, reply.Id).Scan(&answeredBy, &retainedHolder); err != nil ||
-					answeredBy != worker || retainedHolder != holder {
-					t.Fatalf("answer by %q addressed to %q, want %q and %q, %v", answeredBy, retainedHolder, worker, holder, err)
+					answeredBy != wantActor || retainedHolder != holder {
+					t.Fatalf("answer by %q addressed to %q, want %q and %q, %v", answeredBy, retainedHolder, wantActor, holder, err)
 				}
 				if tc.name == "technical" {
 					if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
@@ -432,7 +435,7 @@ func TestDeliveryTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 			holder := "bot:" + duty
 			var storedHolder, storedTask string
 			var storedHumanOnly bool
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT addressed_to, task_id, (data->>'humanOnly')::boolean
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT addressed_to, task_id, data ? 'humanOnly'
 				FROM question WHERE id=$1`, reply.Id).Scan(&storedHolder, &storedTask, &storedHumanOnly); err != nil ||
 				storedHolder != holder || deref(reply.AddressedTo) != holder || storedTask != taskID || storedHumanOnly {
 				t.Fatalf("stored route = (%q, %q, %t), reply = %q, error = %v", storedHolder, storedTask, storedHumanOnly, deref(reply.AddressedTo), err)

@@ -125,7 +125,7 @@ func TestProblemRecoverSupersede(t *testing.T) {
 		t.Fatalf("want supersede %s with reason %q, got %+v", status, reason, recovery)
 	}
 	caller := "execution:" + dutyRun
-	run(caller, doc{"action": "offer"}, 409, "waiting for the required verified delivery")
+	run(caller, doc{"action": "offer"}, 409, awaitingDeliveryProof)
 	run(caller, doc{"action": "unknown"}, 400, "Expected retry, offer, fail or supersede")
 	run("", input(), 403, "assigned duty bot")
 	run(caller, doc{"action": "supersede", "sourceTaskId": source}, 400, "requires sourceTaskId and prUrl")

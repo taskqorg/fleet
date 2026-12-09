@@ -42,7 +42,7 @@ func TestDesignReviewOwnerRoundTrip(t *testing.T) {
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented design publishing fixture."}},
 	}}, e.ownerHeaders(), &publicationSettings)
 	var task contract.TaskDetail
-	e.opInto(t, "task_create", doc{"title": "Compare a design", "projectId": project, "completionRequirements": doc{"requireHumanAcceptance": true, "visualImpact": "nonvisual"}}, e.ownerHeaders(), &task)
+	e.opInto(t, "task_create", doc{"title": "Compare a design", "projectId": project, "completionRequirements": doc{"acceptance": "human", "visualImpact": "nonvisual"}}, e.ownerHeaders(), &task)
 	e.opInto(t, "task_update", doc{"taskId": task.Id, "visualImpact": "unknown"}, e.ownerHeaders(), &task)
 	checkStage := func(want contract.TaskVisualStage) {
 		t.Helper()
@@ -53,7 +53,7 @@ func TestDesignReviewOwnerRoundTrip(t *testing.T) {
 		}
 	}
 	checkStage(contract.TaskVisualStageDesign)
-	if designImpactOf(task.CompletionRequirements) != "unknown" || !bytes.Contains(task.CompletionRequirements, []byte("requireHumanAcceptance")) {
+	if designImpactOf(task.CompletionRequirements) != "unknown" || jsonPathString(task.CompletionRequirements, "acceptance") != "human" {
 		t.Fatalf("enrollment did not preserve the existing task requirements: %s", task.CompletionRequirements)
 	}
 	if code, _ := e.callJSON(t, "POST", "/api/ops/task_update", doc{"taskId": task.Id, "visualImpact": "nonvisual"}, e.ownerHeaders()); code != 409 {
@@ -443,7 +443,7 @@ func TestMinorUIFastTrack(t *testing.T) {
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented minor UI fixture."}},
 	}}, e.ownerHeaders(), &project)
 	var task contract.TaskDetail
-	e.opInto(t, "task_create", doc{"projectId": "fleet", "title": "Fix a local label", "completionRequirements": doc{"visualImpact": "minor-ui", "requireHumanAcceptance": true}}, e.ownerHeaders(), &task)
+	e.opInto(t, "task_create", doc{"projectId": "fleet", "title": "Fix a local label", "completionRequirements": doc{"visualImpact": "minor-ui", "acceptance": "human"}}, e.ownerHeaders(), &task)
 	id, sid, designer := newID(), newID(), newID()
 	exec("INSERT INTO session (id,project_id,task_id,directed_by) VALUES ($1,'fleet',$2,$3)", sid, task.Id, testOwnerEmail)
 	addRun := func(id string, data doc) {
@@ -581,6 +581,14 @@ func TestMinorUIFastTrack(t *testing.T) {
 		_, err := reconcileTaskDelivery(q, task.Id, pr)
 		return err
 	}), 409)
+	// The observer rekeys retained evidence to the current check before verification.
+	assertStatus(write(func(q *Request) error {
+		t, err := taskLoad(q, task.Id)
+		if err != nil {
+			return err
+		}
+		return retainTaskDelivery(q, t, pr)
+	}), 0)
 	verify := newID()
 	addRun(verify, doc{"report": doc{"outcome": "succeeded", "liveCheck": deliveryCheckKey(task.Id, "Verify the corrected label", pr)}})
 	assertStatus(write(func(q *Request) error {
@@ -868,16 +876,16 @@ func TestVisualInstalledResultWithNativeVerification(t *testing.T) {
 		if err := json.Unmarshal(row.Data, &data); err != nil {
 			return err
 		}
-		if !data.HumanOnly || data.Delivery == nil || !sameDeliveryRef(data.Delivery, &pr) {
-			t.Fatalf("missing human-only exact delivery binding: %+v", data)
+		if jsonPathString(row.Data, "humanOnly") != "" || data.Delivery == nil || !sameDeliveryRef(data.Delivery, &pr) {
+			t.Fatalf("want exact delivery binding without legacy marker: %+v", data)
 		}
-		// Reconciliation reuses the human offer; it cannot auto-accept the task.
+		// Reconciliation reuses the explicit visual result offer.
 		if done, err := reconcileTaskDelivery(q, task.Id, pr); err != nil || !done {
 			t.Fatalf("existing native offer failed reconciliation: %t %v", done, err)
 		}
 		current, err := taskLoad(q, task.Id)
 		if err == nil && current.AcceptedAt != nil {
-			t.Fatal("reconciliation accepted a result that requires a person")
+			t.Fatal("reconciliation bypassed the visual result offer")
 		}
 		return err
 	}); err != nil {

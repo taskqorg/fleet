@@ -43,7 +43,8 @@ const (
 
 func taskCanReviewResult(t db.Task) bool {
 	reason := deref(t.WaitReason)
-	return t.State == db.TaskStateWaiting && (reason == awaitingResult || reason == awaitingRecovery || reason == awaitingImplementation)
+	return t.State == db.TaskStateWaiting && (reason == awaitingResult || reason == awaitingRecovery || reason == awaitingImplementation ||
+		reason == awaitingDeliveryProof || reason == awaitingLiveCheckProof || reason == awaitingAcceptancePolicy)
 }
 
 type taskRule struct {
@@ -623,7 +624,14 @@ func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 	if designStageExecution(latest) {
 		return awaitingImplementation, nil
 	}
-	return awaitingResult, nil
+	req, err := taskAcceptancePolicy(t)
+	if err == nil {
+		_, err = requestedAcceptanceDelivery(q, t, req, deliveryPolicyForProject(q, deref(t.ProjectID)))
+	}
+	if reason := acceptanceEvidenceWait(err); reason != "" {
+		return reason, nil
+	}
+	return awaitingResult, err
 }
 
 // questionAsk: a new question. ProjectID and TaskID "" are none (TaskID is then its execution's); Options is JSON or
@@ -769,11 +777,15 @@ func configureTaskBlocker(q *Request, blocker string, ask *questionAsk) (string,
 		}
 		holder = "bot:" + botID
 	case "product", "authority", "access":
-		holder = ownerEmail(q)
-		if holder == "" {
-			return "", fail(409, "Fleet owner unavailable")
+		if director := deref(task.DirectedBy); director != "" {
+			recipient, err := resolvePersonLive(q, director)
+			if err != nil {
+				return "", err
+			}
+			if mayAccessProjectID(recipient, ask.ProjectID) && !isViewer(recipient) {
+				holder = director
+			}
 		}
-		data.HumanOnly = true
 	default:
 		return "", fail(400, "Use technical, product, authority or access for blocker")
 	}
@@ -1140,7 +1152,6 @@ type taskAcceptanceResult struct {
 	required     []string
 	liveEvidence []Artifact
 	delivery     *deliveryMergedPR
-	humanOnly    bool
 }
 
 const retainedResultReconciliation = "The selected execution has no required original. Reconcile the earlier required file on this task before offering acceptance."
@@ -1309,7 +1320,6 @@ type acceptTask struct {
 	ID, Title     string
 	ProjectID     *string
 	EarlierResult bool
-	HumanOnly     bool
 	AutoAccept    bool
 }
 
@@ -1336,7 +1346,6 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	if selected.delivery != nil {
 		delivery = selected.delivery
 	}
-	t.HumanOnly = t.HumanOnly || selected.humanOnly
 	ids := append([]string{}, selected.artifacts...)
 	if artifactIDs != nil {
 		if !selected.matches(artifactIDs) {
@@ -1358,12 +1367,11 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	data := struct {
 		ArtifactIds   []string          `json:"artifactIds"`
 		EarlierResult bool              `json:"earlierResult,omitempty"`
-		HumanOnly     bool              `json:"humanOnly,omitempty"`
 		Delivery      *deliveryMergedPR `json:"delivery,omitempty"`
-	}{ArtifactIds: ids, EarlierResult: t.EarlierResult, HumanOnly: t.HumanOnly, Delivery: delivery}
+	}{ArtifactIds: ids, EarlierResult: t.EarlierResult, Delivery: delivery}
 	ask := questionAsk{Kind: "acceptance", TaskID: t.ID, ProjectID: deref(t.ProjectID), Text: body, Options: jsonBytes([]string{"accepted", "rejected"}),
 		AskedBy: &askedBy, ExecutionID: strPtr(selected.id), Data: jsonBytes(data)}
-	if t.AutoAccept && !t.HumanOnly {
+	if t.AutoAccept {
 		return autoAcceptRequestedResult(q, t, ask, ids, open)
 	}
 	for _, question := range open {
@@ -1372,7 +1380,7 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		if len(question.Data) > 0 {
 			decodeErr = json.Unmarshal(question.Data, &data)
 		}
-		if decodeErr == nil && deref(question.ExecutionID) == selected.id && data.EarlierResult == t.EarlierResult && (!t.HumanOnly || data.HumanOnly) {
+		if decodeErr == nil && deref(question.ExecutionID) == selected.id && data.EarlierResult == t.EarlierResult {
 			if delivery != nil && selected.matches(data.ArtifactIds) {
 				if data.Delivery == nil {
 					return question.ID, q.db().TaskAcceptanceRecordDelivery(q.ctx(), db.TaskAcceptanceRecordDeliveryParams{
@@ -1384,7 +1392,7 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 				}
 			}
 			if delivery == nil && slices.Equal(data.ArtifactIds, ids) {
-				if data.Delivery != nil || data.HumanOnly {
+				if data.Delivery != nil {
 					return question.ID, nil
 				}
 				return question.ID, q.db().TaskAcceptanceAskAgain(q.ctx(), db.TaskAcceptanceAskAgainParams{ID: question.ID, Text: body, ArtifactIds: jsonBytes(ids), AskedBy: &askedBy})
@@ -1399,7 +1407,7 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 
 func automaticOfferMaySupersede(raw json.RawMessage) error {
 	var data questionData
-	if json.Unmarshal(raw, &data) != nil || data.EarlierResult || data.HumanOnly {
+	if json.Unmarshal(raw, &data) != nil || data.EarlierResult {
 		return fail(409, "The outstanding acceptance offer requires an explicit answer")
 	}
 	return nil
@@ -1450,7 +1458,6 @@ type questionData struct {
 	Blocker             string             `json:"blocker,omitempty"`
 	SiteAccessKeys      []string           `json:"siteAccessKeys,omitempty"`
 	EarlierResult       bool               `json:"earlierResult"`
-	HumanOnly           bool               `json:"humanOnly"`
 	Idle                bool               `json:"idle"`
 	StallEscalation     bool               `json:"stallEscalation,omitempty"`
 	TaskRecovery        string             `json:"taskRecovery,omitempty"`
@@ -1463,11 +1470,7 @@ func sameDeliveryRef(a, b *deliveryMergedPR) bool {
 }
 
 func checkHumanAcceptance(q *Request, t db.Task, by string) error {
-	human, err := acceptanceRequiresHuman(q, t)
-	if err != nil {
-		return err
-	}
-	if human {
+	if taskRequiresHuman(t) {
 		p := q.person
 		if p == nil || q.agent != "" || by == deliveryActor || p.machine() {
 			return fail(403, "This result requires human acceptance")
@@ -1481,16 +1484,11 @@ func checkHumanAcceptance(q *Request, t db.Task, by string) error {
 
 // answerableOffer checks the current result and authority for both decision display and submission.
 func answerableOffer(q *Request, row db.Question, data questionData) (taskAcceptanceResult, error) {
-	var none taskAcceptanceResult
-	t, err := taskLoad(q, deref(row.TaskID))
-	if err != nil {
-		return none, err
-	}
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), row.TaskID)
 	if err != nil {
-		return none, err
+		return taskAcceptanceResult{}, err
 	}
-	selected, err := eligibleOfferedTaskResult(q, t.ID, row.ID, data, pending, deref(row.AskedBy))
+	selected, err := eligibleOfferedTaskResult(q, deref(row.TaskID), row.ID, data, pending, deref(row.AskedBy))
 	if err == nil && (selected.id != deref(row.ExecutionID) || !selected.matches(data.ArtifactIds)) {
 		err = fail(409, "The offer no longer matches the eligible result")
 	}
@@ -1543,6 +1541,9 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 	}
 	if row.Kind == db.QuestionKindAcceptance {
 		_, err = answerableOffer(q, row, data)
+		if acceptanceEvidenceWait(err) != "" {
+			return "unavailable", nil
+		}
 	}
 	if errors.Is(err, errRetiredRecoveryOffer) {
 		return "unavailable", nil
@@ -3080,16 +3081,13 @@ type deliveryProjectPolicy struct {
 }
 
 type taskCompletionReq struct {
-	RequireHumanAcceptance  *bool  `json:"requireHumanAcceptance"`
-	RequiresHumanAcceptance *bool  `json:"requiresHumanAcceptance"`
-	ManualAcceptance        *bool  `json:"manualAcceptance"`
-	AutoAccept              *bool  `json:"autoAccept"`
-	Acceptance              string `json:"acceptance"`
-	PrNumber                *int64 `json:"prNumber"`
-	PullRequest             any    `json:"pullRequest"`
-	PrURL                   string `json:"prUrl"`
-	Branch                  string `json:"branch"`
-	LiveCheck               any    `json:"liveCheck"`
+	AutoAccept  *bool  `json:"autoAccept"`
+	Acceptance  string `json:"acceptance"`
+	PrNumber    *int64 `json:"prNumber"`
+	PullRequest any    `json:"pullRequest"`
+	PrURL       string `json:"prUrl"`
+	Branch      string `json:"branch"`
+	LiveCheck   any    `json:"liveCheck"`
 }
 
 type taskDeliveryMatch struct {

@@ -19,8 +19,6 @@ const approveSiteAccess = "Approve site access"
 
 type siteAccessDecisionData struct {
 	ProblemID string   `json:"problemId"`
-	HumanOnly bool     `json:"humanOnly"`
-	Blocker   string   `json:"blocker"`
 	Keys      []string `json:"siteAccessKeys"`
 }
 
@@ -85,7 +83,7 @@ func askProblemSiteAccess(q *Request, p db.Problem, r *contract.ProblemEscalateR
 	by := actor(q, "fleet")
 	ask := questionAsk{Kind: "operator_decision", Text: text, Options: jsonBytes([]string{approveSiteAccess, declineOwnerAction}),
 		AskedBy: &by, TaskID: task.ID, ProjectID: project, SessionID: optStr(session), DirectToOwner: true,
-		Data: jsonBytes(siteAccessDecisionData{ProblemID: p.ID, HumanOnly: true, Blocker: "access", Keys: keys})}
+		Data: jsonBytes(siteAccessDecisionData{ProblemID: p.ID, Keys: keys})}
 	return createProblemDecision(q, p, ask, holder)
 }
 

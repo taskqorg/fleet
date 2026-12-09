@@ -55,7 +55,7 @@ func recordTaskFailure(q *Request, t db.Task, reason string) error {
 	return q.db().TaskQuestionInsert(q.ctx(), db.TaskQuestionInsertParams{
 		ID: newID(), Kind: db.QuestionKindOperatorDecision, ProjectID: t.ProjectID, TaskID: &t.ID, ExecutionID: optStr(last.ID),
 		Text: reason, Options: jsonBytes([]string{retryFailedTask, ackFailedTask}),
-		Data: jsonBytes(questionData{HumanOnly: true, TaskFailureTriage: &taskFailureTriage{
+		Data: jsonBytes(questionData{TaskFailureTriage: &taskFailureTriage{
 			Title: failureTaskTitle(t.Title), RoomSessionID: roomSession,
 		}}),
 	})

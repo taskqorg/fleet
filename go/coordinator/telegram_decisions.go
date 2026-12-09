@@ -73,7 +73,7 @@ func telegramDecisionPerson(q *Request, row db.TelegramPrivateDecisionsRow, data
 			}
 		}
 		if p == nil && (row.Kind != "operator_decision" || data.ProductChoice != nil || data.DesignOffer != nil ||
-			data.HumanOnly || data.Escalation == "only-you" || telegramOnlyAct(row.Kind, row.Options, data) ||
+			data.TaskFailureTriage != nil || data.HumanOnly || data.Escalation == "only-you" || telegramOnlyAct(row.Kind, row.Options, data) ||
 			data.Escalation == "product" || data.Escalation == "authority") {
 			p = people.person(ownerEmail(q))
 		}

@@ -402,7 +402,7 @@ func TestTerminalRecoveryDecisionWithdrawal(t *testing.T) {
 			}
 			_, err = askQuestionAs(q, questionAsk{ID: id, Kind: "operator_decision", ProjectID: "hello-world",
 				Text: "Diagnose the worker failure", AskedBy: ptr("fleet"), Data: jsonBytes(workStallDecision{
-					ProblemID: pid, StallEscalation: true, Escalation: "work-stall", HumanOnly: true,
+					ProblemID: pid, StallEscalation: true, Escalation: "work-stall",
 					Key: &workStallKey{TaskID: taskID}, Actions: []string{"diagnose"},
 				})})
 			return err

@@ -220,7 +220,7 @@ func TestTaskLivenessHAL0Replay(t *testing.T) {
 		t.Helper()
 		var human bool
 		var selected string
-		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT addressed_to IS NULL AND data->>'humanOnly'='true',execution_id
+		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT addressed_to IS NULL AND NOT (data ? 'humanOnly'),execution_id
 			FROM question WHERE id=$1 AND state='open'`, qid).Scan(&human, &selected)
 		if err != nil || !human || selected != run {
 			t.Fatalf("same offer should remain open for people with same result: %v, %q, %v", human, selected, err)

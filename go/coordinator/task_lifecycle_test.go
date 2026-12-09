@@ -57,6 +57,41 @@ func lifecycleTask(t *testing.T, e *testCoordEnv, taskID, sid, run, state string
 		CASE WHEN $2::execution_state='succeeded' THEN now() ELSE NULL END)`, run, state, taskID, sid, testOwnerEmail)
 }
 
+func TestAcceptanceWaitsForProofOrPolicyCorrection(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, tc := range []struct {
+		name, requirements, destination, wait string
+	}{
+		{"missing delivery and live check", `{"liveCheck":"Verify the installed result","acceptance":"human"}`, "", awaitingDeliveryProof},
+		{"missing PR delivery", "{}", "The reviewed pull request", awaitingDeliveryProof},
+		{"invalid policy", `{"acceptance":true}`, "", awaitingAcceptancePolicy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, session, run := newID(), newID(), newID()
+			lifecycleTask(t, e, task, session, run, "succeeded")
+			lifecycleSQL(t, e, `UPDATE task SET completion_requirements=$2,result_destination=$3 WHERE id=$1`,
+				task, tc.requirements, tc.destination)
+			lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, run)
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				return wakeTask(q, task)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runLifecycleWake(t, e, "task:"+task, time.Now().Add(time.Second))
+			var detail contract.TaskDetail
+			e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &detail)
+			if detail.State != "waiting" || deref(detail.WaitReason) != tc.wait || len(detail.Questions) != 0 {
+				t.Fatalf("task = %s (%q), %d questions; want waiting (%q), zero questions",
+					detail.State, deref(detail.WaitReason), len(detail.Questions), tc.wait)
+			}
+			code, body := e.callJSON(t, "POST", "/api/ops/task_request_acceptance", doc{"taskId": task}, e.ownerHeaders())
+			if code != 409 || body["message"] != tc.wait {
+				t.Fatalf("explicit offer returned %d %v; want 409 with %q", code, body, tc.wait)
+			}
+		})
+	}
+}
+
 func TestTaskLifecycleRepairsStaleInProgress(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	for _, tc := range []struct {
@@ -1362,7 +1397,7 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 				"text": jsonBytes(questionText), "requestId": jsonBytes(questionRequest), "blocker": jsonBytes("authority"),
 			}},
 	}, hostHeaders)
-	if status != 200 || nativeAsk["addressedTo"] != testOwnerEmail {
+	if status != 200 || nativeAsk["addressedTo"] != machine {
 		t.Fatalf("machine-directed native worker question: %d %v", status, nativeAsk)
 	}
 	if status, reply := toolCall(continuation.ID, command.ID, "question_ask", doc{
@@ -2903,7 +2938,7 @@ func assertRecoveryLeaseStall(t *testing.T, e *testCoordEnv, task, wantStage, wa
 		coalesce((SELECT stall_stage FROM problem WHERE cause=$2 AND state='open'),''),
 		coalesce((SELECT owner_bot_id FROM problem WHERE cause=$2 AND state='open'),''),
 		(SELECT count(*) FROM question q JOIN problem p ON p.id=q.data->>'problemId'
-		 WHERE q.state='open' AND q.data->>'humanOnly'='true' AND p.data->>'taskId'=$1
+		 WHERE q.state='open' AND q.data->>'stallEscalation'='true' AND p.data->>'taskId'=$1
 		 AND p.data->>'stallKind' IN ('recovery_deadline','recovery_exhausted'))`,
 		task, taskRecoveryCause(task, recoveryExhaustedStall)).Scan(&stage, &owner, &cards)
 	if err != nil || stage != wantStage || owner != wantOwner || cards != 0 {

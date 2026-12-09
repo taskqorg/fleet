@@ -267,7 +267,8 @@ WITH signals AS (
       p.data->>'reason' AS reason, p.stall_since AS since
     FROM task_recovery r JOIN problem p ON p.cause='problem:task-recovery:'||r.task_id||':recovery_exhausted'
     WHERE r.task_id=t.id AND r.deadline=p.stall_since AND r.deadline<=$1::timestamptz
-      AND p.state='open' AND t.state='waiting' AND t.wait_reason IN ('awaiting result','awaiting recovery')
+      AND p.state='open' AND t.state='waiting' AND t.wait_reason IN ('awaiting result','awaiting recovery',
+      'awaiting delivery proof (project delivery observer)','awaiting live-check proof (authorized verification execution)')
       AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
         AND qq.tombstoned_at IS NULL AND qq.id IS DISTINCT FROM p.question_id AND qq.kind <> 'rating')
       AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id

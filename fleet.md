@@ -58,7 +58,7 @@ Own work from task creation to an accepted result:
 - Task: identity, project, expected outcome, dependencies, completion requirements and result destination.
 - Execution: agent and environment assignment, state and execution history.
 - Questions retain work context, show addressee and wait reason, reach authorized actors, and return answers to the relevant execution ([communication](docs/system-operations.md#agent-communication)).
-  Apply the [same answer authority](docs/designs/fleet-people-access.md#question-answer-authority) to every question. Use `humanOnly` to route the question. Record the actual actor and preserve waiting work and audit history.
+  Apply the [same answer authority](docs/designs/fleet-people-access.md#question-answer-authority) to every question. Use the addressee and blocker kind to route the question. Record missing prerequisites in the task's wait reason or its existing Problem. Record the actual actor and preserve waiting work and audit history.
 - Results: retain accessible materials and checks linked to their task and execution. Projects choose repositories, file or object storage, or external systems as destinations; Fleet need not store every artifact itself.
 - Artifact delivery preserves stored bytes, access rules and verification evidence. See [result artifact handling](docs/contracts/task-lifecycle.md#result-artifact-handling).
 - Completion: distinguish creation, verification and publication; enforce the task's requirements under project rules.
