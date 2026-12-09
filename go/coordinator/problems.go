@@ -461,6 +461,12 @@ func botUnpaused(q *Request, id string) (bool, error) {
 	return err == nil && !b.Paused, err
 }
 
+// holdsProblemDuty: the bot is live (BotDuties skips tombstoned bots) and has a Problem duty, paused or not.
+func holdsProblemDuty(q *Request, id string) (bool, error) {
+	duties, err := problemDuties(q)
+	return slices.ContainsFunc(duties, func(d problemDuty) bool { return d.bot == id }), err
+}
+
 func projectProblemDuty(duties []problemDuty, projectID string) string {
 	if projectID != "" {
 		for _, d := range duties {

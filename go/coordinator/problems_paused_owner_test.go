@@ -94,6 +94,68 @@ func TestUnownedProblemsSkipPausedBots(t *testing.T) {
 		}
 	})
 
+	// A legacy stall row (no stage yet) keeps its owner only while that bot is live and holds a Problem duty.
+	for _, tc := range []struct {
+		name, owner string
+		tombstone   bool
+		keep        bool
+	}{
+		{"legacy-owner-holds-duty", "system", false, true},
+		{"legacy-owner-without-duty", "other", false, false},
+		{"legacy-owner-deleted", "system", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t, true)
+			owner := map[string]string{"system": f.system, "other": f.other}[tc.owner]
+			lifecycleSQL(t, f.e, `INSERT INTO problem (id,cause,source,text,data,owner_bot_id) VALUES ($1,$2,'work-stall','Invented legacy stall','{}',$3)`,
+				newID(), systemWorkStallCause, owner)
+			if tc.tombstone {
+				tx, err := f.e.ownerStore.pool.Begin(f.e.ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx.Exec(f.e.ctx, `SELECT set_config('fleet.deleted','on',true)`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx.Exec(f.e.ctx, `UPDATE bot SET tombstoned_at=now() WHERE id=$1`, owner); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(f.e.ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			now := time.Now()
+			write(t, f.e, func(q *Request) error {
+				return recordWorkStall(q, now, now.Add(-time.Hour), "", "", workStallEvidence{Kind: "system", Reason: "Invented system stall"})
+			})
+			want := ""
+			if tc.keep {
+				want = owner
+			}
+			if got := ownerOf(t, f.e, systemWorkStallCause); got != want {
+				t.Fatalf("legacy stall owner = %q, want %q", got, want)
+			}
+		})
+	}
+
+	// When the duty moves to another unpaused bot, the refresh moves the owned recovery Problem to it.
+	t.Run("recovery-refresh-follows-duty", func(t *testing.T) {
+		f := setup(t, false)
+		cause := "task-recovery:" + newID() + ":result"
+		lifecycleSQL(t, f.e, `INSERT INTO problem (id,cause,source,text,data,owner_bot_id) VALUES ($1,$2,'task-recovery','Run failed','{}',$3)`,
+			newID(), cause, f.other)
+		write(t, f.e, func(q *Request) error {
+			open, err := q.db().ProblemOpenGet(q.ctx(), cause)
+			if err != nil {
+				return err
+			}
+			return refreshTaskRecoveryProblem(q, open, Problem{Cause: cause, Text: "Run failed again", Data: map[string]string{"executionId": newID()}})
+		})
+		if got := ownerOf(t, f.e, cause); got != f.system {
+			t.Fatalf("recovery Problem owner after the duty moved = %q, want %q", got, f.system)
+		}
+	})
+
 	t.Run("telegram-delivery", func(t *testing.T) {
 		f := setup(t, true)
 		code := "Q-" + newID()[:8]

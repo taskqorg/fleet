@@ -234,8 +234,14 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		if legacy.Phase == "snoozed" {
 			return nil
 		}
-		if bot == nil && stage != "owner" {
-			bot = legacy.OwnerBotID // an owned Problem keeps its owner
+		if bot == nil && stage != "owner" && legacy.OwnerBotID != nil {
+			// An owner that is live and still holds a Problem duty keeps the Problem; otherwise
+			// it stays unowned and reaches the Home line.
+			if held, err := holdsProblemDuty(q, *legacy.OwnerBotID); err != nil {
+				return err
+			} else if held {
+				bot = legacy.OwnerBotID
+			}
 		}
 		return workStallStage(q, legacy.ID, project, bot, stage, since, now)
 	}
