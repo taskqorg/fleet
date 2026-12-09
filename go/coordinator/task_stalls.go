@@ -123,7 +123,8 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 	if evidence.TaskID != "" {
 		cause, source = taskRecoveryCause(evidence.TaskID, firstString(evidence.RecoveryKind, "stalled")), "task-recovery"
 	}
-	bot, err := problemOwner(q, "")
+	// The stage owner goes to a new or unowned Problem, so a paused duty bot is skipped (newProblemOwner).
+	bot, err := newProblemOwner(q, "")
 	if err != nil {
 		return err
 	}
@@ -134,7 +135,7 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 			return err
 		}
 		if manager == "" && bot == nil {
-			projectDuty, err := problemOwner(q, project)
+			projectDuty, err := newProblemOwner(q, project)
 			if err != nil {
 				return err
 			}
@@ -224,6 +225,9 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		}
 		if legacy.Phase == "snoozed" {
 			return nil
+		}
+		if bot == nil && stage != "owner" {
+			bot = legacy.OwnerBotID // an owned Problem keeps its owner
 		}
 		return workStallStage(q, legacy.ID, project, bot, stage, since, now)
 	}

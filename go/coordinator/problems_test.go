@@ -669,6 +669,26 @@ func TestProblemOwnerFollowsBotPause(t *testing.T) {
 	if got := ownerOf(fourth); got != "" {
 		t.Fatalf("with the project duty bot paused, its Problem is owned by %q", got)
 	}
+	// A task-recovery refresh after another failed run does not hand the unowned Problem to the paused bot.
+	recovery := "task-recovery:" + newID() + ":result"
+	write(func(q *Request) error {
+		p := Problem{Cause: recovery, ProjectID: project, Text: "Run failed", Data: map[string]string{"executionId": newID()}}
+		if _, err := problemRaiseID(q, "task-recovery", p); err != nil {
+			return err
+		}
+		open, err := q.db().ProblemOpenGet(q.ctx(), recovery)
+		if err != nil {
+			return err
+		}
+		p.Text, p.Data = "Run failed again", map[string]string{"executionId": newID()}
+		return refreshTaskRecoveryProblem(q, open, p)
+	})
+	var recoveryOwner *string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT owner_bot_id FROM problem WHERE cause=$1 AND state='open'", recovery).Scan(&recoveryOwner); err != nil {
+		t.Fatal(err)
+	} else if recoveryOwner != nil {
+		t.Fatalf("refreshed recovery Problem is owned by the paused bot %q", *recoveryOwner)
+	}
 	pause(projectBot, false)
 	if got := ownerOf(fourth); got != projectBot {
 		t.Fatalf("after resume the project Problem is owned by %q, want %s", got, projectBot)

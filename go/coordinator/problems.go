@@ -124,7 +124,12 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 
 // refreshTaskRecoveryProblem changes a duty item only when new evidence or ownership differs.
 func refreshTaskRecoveryProblem(q *Request, open db.Problem, p Problem) error {
-	owner, err := problemOwner(q, p.ProjectID)
+	// An owned Problem follows the current duty; an unowned one gets an owner as a new Problem would.
+	choose := problemOwner
+	if open.OwnerBotID == nil {
+		choose = newProblemOwner
+	}
+	owner, err := choose(q, p.ProjectID)
 	if err != nil {
 		return err
 	}
@@ -417,7 +422,8 @@ func problemOwner(q *Request, projectID string) (*string, error) {
 
 // newProblemOwner: the owner of a Problem being raised. A paused bot cannot act on it, so an unpaused bot of the
 // same duty takes it. When only a paused bot holds that duty, the Problem stays unowned for the owner and the bot
-// adopts it on resume; it never falls through to the system duty. Every other caller keeps problemOwner.
+// adopts it on resume; it never falls through to the system duty. Every path that gives an owner to a Problem without
+// one uses it; paths acting for an already-owned Problem keep problemOwner.
 func newProblemOwner(q *Request, projectID string) (*string, error) {
 	duties, err := problemDuties(q)
 	if err != nil {
