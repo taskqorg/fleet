@@ -1,0 +1,332 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"fleet/contract"
+)
+
+type deliveryGitHubCheck struct {
+	ID         int64
+	Name       string
+	Status     string
+	Conclusion string
+	Head       string `json:"head_sha"`
+	URL        string `json:"html_url"`
+	App        struct{ ID int64 }
+	Output     struct{ Summary string }
+}
+
+func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, read gitLabDeliveryRead) (deliveryRecoveryObservation, error) {
+	w := target.worker
+	o := deliveryRecoveryObservation{}
+	var pr ghPull
+	readAt := context.WithValue(ctx, forgeReadAtKey{}, &o.readAt)
+	if err := readGitLabDelivery(readAt, read, "pull_get", map[string]string{"number": w.Number}, &pr); err != nil {
+		return o, err
+	}
+
+	if strconv.FormatInt(pr.Number, 10) != w.Number || !strings.EqualFold(pr.Head.Repo.FullName, target.ref.Slug) ||
+		pr.Head.Ref != w.Branch || pr.Base.Ref != w.BaseBranch || !contract.ValidPublishingSHA(pr.Head.SHA) {
+		return o, errors.New("GitHub pull request no longer matches its managed repository, branch or target")
+	}
+	o.head, o.url, o.mergeState = pr.Head.SHA, pr.URL, pr.MergeState
+	o.closed, o.merged = pr.State == "closed", pr.MergedAt != nil
+	if o.closed {
+		return o, nil
+	}
+	if pr.State != "open" {
+		return o, errors.New("GitHub returned an unknown pull request state")
+	}
+	o.draft, o.rebase = pr.Draft, pr.MergeState == "dirty" || pr.MergeState == "behind" || pr.Mergeable != nil && !*pr.Mergeable
+	if o.draft || o.rebase {
+		return o, nil
+	}
+	checked, err := observeGitHubRecoveryChecks(ctx, target, read, o)
+	if err != nil && target.ref.Slug == githubPublicRepo && target.worker.BaseBranch == "main" {
+		return observeFleetWorkflowRecovery(ctx, target, read, o, err)
+	}
+	return checked, err
+}
+
+type deliveryRequiredCheck struct {
+	Context       string
+	IntegrationID int64 `json:"integration_id"`
+}
+
+func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTarget, read gitLabDeliveryRead, o deliveryRecoveryObservation) (deliveryRecoveryObservation, error) {
+	var rules []struct {
+		Type       string
+		Parameters struct {
+			Checks []deliveryRequiredCheck `json:"required_status_checks"`
+		}
+	}
+	var required []deliveryRequiredCheck
+	if target.ref.Slug == githubPublicRepo && target.worker.BaseBranch == "main" {
+		required = []deliveryRequiredCheck{{Context: "go"}, {Context: "app"}}
+	} else {
+		err := readGitLabDelivery(ctx, read, "delivery_required_checks", map[string]string{"ref": target.worker.BaseBranch}, &rules)
+		if err != nil {
+			return o, err
+		}
+		for _, rule := range rules {
+			if rule.Type == "required_status_checks" {
+				required = append(required, rule.Parameters.Checks...)
+			}
+		}
+		var branch struct {
+			Name       string
+			Protection struct {
+				StatusChecks struct{ Contexts []string } `json:"required_status_checks"`
+			}
+		}
+		if err := readGitLabDelivery(ctx, read, "delivery_required_branch", map[string]string{"ref": target.worker.BaseBranch}, &branch); err != nil {
+			return o, err
+		}
+		if branch.Name != target.worker.BaseBranch {
+			return o, errors.New("GitHub returned required checks for a different target branch")
+		}
+		for _, name := range branch.Protection.StatusChecks.Contexts {
+			if !slices.ContainsFunc(required, func(check deliveryRequiredCheck) bool { return check.Context == name }) {
+				required = append(required, deliveryRequiredCheck{Context: name})
+			}
+		}
+	}
+	if len(required) == 0 {
+		return o, nil
+	}
+	var checks struct {
+		Total *int                  `json:"total_count"`
+		Runs  []deliveryGitHubCheck `json:"check_runs"`
+	}
+	var checksAt time.Time
+	if err := readGitLabDelivery(context.WithValue(ctx, forgeReadAtKey{}, &checksAt), read, "delivery_check_runs",
+		map[string]string{"sha": o.head}, &checks); err != nil {
+		return o, err
+	}
+	if checks.Total == nil || *checks.Total != len(checks.Runs) {
+		return o, errors.New("GitHub exact-head check list is incomplete")
+	}
+	if !checksAt.IsZero() && checksAt.Before(o.readAt) {
+		o.readAt = checksAt
+	}
+	slices.SortFunc(required, func(a, b deliveryRequiredCheck) int { return strings.Compare(a.Context, b.Context) })
+	var missing []deliveryRequiredCheck
+	for _, name := range required {
+		if name.Context == "code-review" {
+			continue // Verified review has a separate custody and completion path.
+		}
+		var latest deliveryGitHubCheck
+		for _, check := range checks.Runs {
+			if check.Head == o.head && check.Name == name.Context && (name.IntegrationID == 0 || check.App.ID == name.IntegrationID) && check.ID > latest.ID {
+				latest = check
+			}
+		}
+		if latest.ID == 0 {
+			missing = append(missing, name)
+			continue
+		}
+		if latest.Status != "completed" {
+			o.running = true
+			continue
+		}
+		if !failedRequiredCI(latest.Conclusion) && latest.Conclusion != "cancelled" {
+			continue
+		}
+		var providerAnnotations []struct {
+			Level   string `json:"annotation_level"`
+			Message string
+		}
+		if err := readGitLabDelivery(ctx, read, "delivery_check_annotations",
+			map[string]string{"id": strconv.FormatInt(latest.ID, 10)}, &providerAnnotations); err != nil {
+			return o, err
+		}
+		o.check, o.checkURL = latest.Name, firstString(latest.URL, o.url+"/checks")
+		o.firstLine = deliveryFailureLine(latest.Output.Summary)
+		for _, annotation := range providerAnnotations {
+			if annotation.Level == "failure" && annotation.Message != "" {
+				o.firstLine = firstString(deliveryFailureLine(annotation.Message), strings.TrimSpace(strings.SplitN(annotation.Message, "\n", 2)[0]))
+				break
+			}
+		}
+		o.firstLine = firstString(o.firstLine, latest.Conclusion)
+		break
+	}
+	if o.check != "" || len(missing) == 0 {
+		return o, nil
+	}
+	// GitHub supports both Checks API runs and classic commit statuses.
+	var statuses struct {
+		SHA      string
+		Statuses []struct {
+			Context, State, Description string
+			URL                         string `json:"target_url"`
+		}
+	}
+	var statusAt time.Time
+	if err := readGitLabDelivery(context.WithValue(ctx, forgeReadAtKey{}, &statusAt), read, "commit_status",
+		map[string]string{"ref": o.head}, &statuses); err != nil {
+		return o, err
+	}
+	if statuses.SHA != o.head {
+		return o, errors.New("GitHub returned commit statuses for a different head")
+	}
+	if !statusAt.IsZero() && statusAt.Before(o.readAt) {
+		o.readAt = statusAt
+	}
+	for _, required := range missing {
+		for _, status := range statuses.Statuses {
+			if status.Context != required.Context {
+				continue
+			}
+			switch status.State {
+			case "pending":
+				o.running = true
+			case "failure", "error":
+				o.check, o.firstLine, o.checkURL = status.Context, firstString(status.Description, status.State), firstString(status.URL, o.url+"/checks")
+				return o, nil
+			}
+			break
+		}
+	}
+
+	return o, nil
+}
+
+// Fleet's existing Actions route remains usable when the connection has
+// Actions access and lacks Checks API access.
+func observeFleetWorkflowRecovery(ctx context.Context, target deliveryRecoveryTarget, read gitLabDeliveryRead, o deliveryRecoveryObservation, checksErr error) (deliveryRecoveryObservation, error) {
+	var latest ghRun
+	for _, event := range []string{"pull_request", "workflow_dispatch"} {
+		var runs struct {
+			Total *int    `json:"total_count"`
+			Runs  []ghRun `json:"workflow_runs"`
+		}
+		var at time.Time
+		if err := readGitLabDelivery(context.WithValue(ctx, forgeReadAtKey{}, &at), read, "workflow_runs_sha",
+			map[string]string{"workflow": deliveryWorkflow, "event": event, "sha": o.head}, &runs); err != nil {
+			return o, errors.Join(checksErr, err)
+		}
+		if runs.Total == nil || *runs.Total != len(runs.Runs) {
+			return o, errors.New("GitHub exact-head workflow list is incomplete")
+		}
+		if !at.IsZero() && at.Before(o.readAt) {
+			o.readAt = at
+		}
+		for _, run := range runs.Runs {
+			if run.HeadSHA == o.head && run.Branch == target.worker.Branch && run.Event == event &&
+				(run.ID > latest.ID || run.ID == latest.ID && run.Attempt > latest.Attempt) {
+				latest = run
+			}
+		}
+	}
+	if latest.ID != 0 {
+		var jobs struct{ Jobs []deliveryCIJob }
+		if err := readGitLabDelivery(ctx, read, "run_jobs", map[string]string{"run_id": strconv.FormatInt(latest.ID, 10)}, &jobs); err != nil {
+			return o, errors.Join(checksErr, err)
+		}
+		number, _ := strconv.ParseInt(target.worker.Number, 10, 64)
+		pr := ghPull{Number: number}
+		pr.Head.SHA, pr.Head.Repo.FullName, pr.Base.Ref = o.head, githubPublicRepo, target.worker.BaseBranch
+		if fail := deliveryCIObservation(pr, target.worker.ReadyAt, o.readAt, latest, jobs.Jobs); fail != nil {
+			o.check, o.checkURL = fail.Check, fail.URL
+		}
+		o.running = latest.Status != "completed"
+	}
+	return o, nil
+}
+
+func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, read gitLabDeliveryRead) (deliveryRecoveryObservation, error) {
+	w := target.worker
+	o := deliveryRecoveryObservation{}
+	var mr glMR
+	readAt := context.WithValue(ctx, forgeReadAtKey{}, &o.readAt)
+	if err := readGitLabDelivery(readAt, read, "delivery_mr", map[string]string{"mr_iid": w.Number}, &mr); err != nil {
+		return o, err
+	}
+
+	if strconv.FormatInt(mr.IID, 10) != w.Number || mr.SourceProjectID <= 0 || mr.SourceProjectID != mr.TargetProjectID ||
+		mr.SourceBranch != w.Branch || mr.TargetBranch != w.BaseBranch || !contract.ValidPublishingSHA(mr.SHA) {
+		return o, errors.New("GitLab merge request no longer matches its managed repository, branch or target")
+	}
+	o.head, o.url, o.mergeState = mr.SHA, mr.WebURL, mr.DetailedMergeStatus
+	o.closed, o.merged = mr.State == "closed", mr.State == "merged"
+	if o.closed || o.merged {
+		return o, nil
+	}
+	if mr.State != "opened" {
+		return o, errors.New("GitLab returned an unknown merge request state")
+	}
+	o.draft = mr.Draft || mr.WorkInProgress
+	o.rebase = mr.HasConflicts || mr.DetailedMergeStatus == "need_rebase" || mr.DetailedMergeStatus == "conflict"
+	if o.draft || o.rebase {
+		return o, nil
+	}
+	p := mr.HeadPipeline
+	if p == nil || p.ID <= 0 || p.SHA != mr.SHA {
+		return o, nil
+	}
+	switch p.Status {
+	case "created", "waiting_for_resource", "preparing", "pending", "running", "scheduled":
+		o.running = true
+	case "success":
+		o.queued = mr.MergeWhenPipelineSucceeds && mr.DetailedMergeStatus == "mergeable"
+	case "failed", "canceled":
+		return observeGitLabRecoveryFailedPipeline(ctx, read, o, p)
+	}
+	return o, nil
+}
+
+func observeGitLabRecoveryFailedPipeline(ctx context.Context, read gitLabDeliveryRead, o deliveryRecoveryObservation, p *glMRPipeline) (deliveryRecoveryObservation, error) {
+	type job struct {
+		ID            int64
+		Name          string
+		Status        string
+		AllowFailure  bool   `json:"allow_failure"`
+		URL           string `json:"web_url"`
+		FailureReason string `json:"failure_reason"`
+	}
+	var jobs []job
+	if err := readGitLabDelivery(ctx, read, "pipeline_jobs", map[string]string{"pipeline_id": strconv.FormatInt(p.ID, 10)}, &jobs); err != nil {
+		return o, err
+	}
+	slices.SortFunc(jobs, func(a, b job) int { return strings.Compare(a.Name, b.Name) })
+	o.check, o.firstLine, o.checkURL = "GitLab pipeline", p.Status, o.url
+	for _, job := range jobs {
+		if job.ID <= 0 || job.AllowFailure || job.Status != "failed" && job.Status != "canceled" {
+			continue
+		}
+		o.check, o.checkURL = job.Name, firstString(job.URL, o.url)
+		raw, err := read(ctx, "job_log", map[string]string{"job_id": strconv.FormatInt(job.ID, 10)})
+		if err != nil {
+			return o, err
+		}
+		var trace struct{ Text string }
+		if err := json.Unmarshal(raw, &trace); err != nil {
+			return o, fmt.Errorf("GitLab job log is unreadable: %w", err)
+		}
+		o.firstLine = firstString(deliveryFailureLine(trace.Text), job.FailureReason, job.Status)
+		break
+	}
+	return o, nil
+}
+
+// Only the hash of the diagnostic is retained by the recovery ledger. Raw
+// forge output stays in the scoped CI tool and is never added to a wake.
+func deliveryFailureLine(text string) string {
+	for line := range strings.Lines(text) {
+		line = strings.TrimSpace(line)
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "error:") || strings.Contains(lower, "failed:") || strings.HasPrefix(lower, "failure:") {
+			return line
+		}
+	}
+	return ""
+}

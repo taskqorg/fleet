@@ -1,29 +1,79 @@
 -- name: DeliveryCIWorkers :many
--- Use confirmed publishing receipts to bind a Fleet branch and its owning worker.
-SELECT DISTINCT ON (a.value->>'number') (a.value->>'number')::text AS number,
- (a.value->>'branch')::text AS branch, (a.value->>'headSha')::text AS head,
- a.project_id, e.task_id, e.session_id,
- a.at AS ready_at
+-- Bind open changes to the task that owns their managed publishing receipt.
+SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at
+FROM (
+SELECT DISTINCT ON (a.project_id, a.value->>'number')
+ (a.value->>'number')::text AS number, coalesce(a.value->>'branch', '')::text AS branch,
+ coalesce(a.value->>'headSha', '')::text AS head, coalesce(a.value->>'baseBranch', '')::text AS base_branch,
+ a.project_id, e.task_id, e.session_id, e.id AS execution_id, a.at AS ready_at,
+ lower(a.value->>'state') AS state
 FROM audit_log a
 JOIN execution e ON e.id = a.value->>'sourceExecutionId' AND e.project_id = a.project_id
 JOIN task t ON t.id = e.task_id AND t.project_id = e.project_id
-WHERE a.target = 'publishing:taskqorg/fleet' AND a.project_id = 'fleet'
- AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge')
- AND a.value->>'provider' = 'github' AND a.value->>'host' = 'github.com'
- AND a.value->>'kind' = 'pull_request' AND a.value->>'baseBranch' = 'main'
- AND a.value->>'state' = 'OPEN' AND a.value->>'isDraft' = 'false'
+WHERE a.target = 'publishing:' || sqlc.arg(repo)::text
+ AND a.project_id = ANY(sqlc.arg(projects)::text[])
+ AND a.value->>'provider' = sqlc.arg(provider)::text AND a.value->>'host' = sqlc.arg(host)::text
+ AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+ AND coalesce(a.value->>'state', '') <> ''
  AND coalesce(a.value->>'error', '') = ''
- AND ((a.value->>'number') || ':' || (a.value->>'headSha')) = ANY(sqlc.arg(revisions)::text[])
+ AND coalesce(a.value->>'number', '') <> ''
  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
  AND t.state IN ('in_progress', 'waiting') AND t.tombstoned_at IS NULL
- AND NOT EXISTS (
-  SELECT FROM audit_log w WHERE w.target = 'task:' || t.id AND w.field = 'pr-ci-wake'
-  AND w.value->>'head' = a.value->>'headSha'
- )
-ORDER BY a.value->>'number', a.at, a.seq;
+ORDER BY a.project_id, a.value->>'number', a.seq DESC
+) latest WHERE state IN ('open', 'opened');
 
--- name: DeliveryCIWakeSeen :one
+-- name: DeliveryRecoveryLast :one
+SELECT value FROM audit_log
+WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-recovery-admission'
+ AND value->>'change' = sqlc.arg(change)::text AND value->>'fingerprint' = sqlc.arg(fingerprint)::text
+ORDER BY seq DESC LIMIT 1;
+
+-- name: DeliveryRecoveryReviewed :one
 SELECT EXISTS (
- SELECT FROM audit_log WHERE target = sqlc.arg(task_target)::text AND field = 'pr-ci-wake'
- AND value->>'head' = sqlc.arg(head)::text
+ SELECT FROM audit_log WHERE target = sqlc.arg(forge_target)::text AND field = 'code-review'
+ AND project_id = sqlc.arg(project_id)::text AND value->>'headSha' = sqlc.arg(head)::text
+ AND value->>'branch' = sqlc.arg(branch)::text
+ AND value->>'host' = sqlc.arg(host)::text AND value->>'provider' = sqlc.arg(provider)::text
+)::boolean;
+
+-- name: DeliveryCompletionReceipt :one
+WITH receipts AS (
+ SELECT a.seq, a.value FROM audit_log a
+ JOIN execution source ON source.id = a.value->>'sourceExecutionId' AND source.project_id = a.project_id
+ JOIN execution caller ON caller.id = sqlc.arg(execution_id)::text
+ WHERE source.session_id = caller.session_id AND source.task_id = caller.task_id
+ AND a.target LIKE 'publishing:%'
+ AND coalesce(a.value->>'error', '') = ''
+ AND coalesce(a.value->>'number', '') <> ''
+ AND coalesce(a.value->>'state', '') <> ''
+ AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+), latest AS (
+ SELECT value FROM receipts ORDER BY seq DESC LIMIT 1
+)
+SELECT (latest.value || coalesce((
+ SELECT jsonb_build_object('result', checks.value->'result')
+ FROM receipts checks
+ WHERE checks.value->>'headSha' = latest.value->>'headSha'
+ AND checks.value->>'repo' = latest.value->>'repo'
+ AND checks.value->>'host' = latest.value->>'host'
+ AND checks.value->>'number' = latest.value->>'number'
+ AND (checks.value->'result' ? 'statusCheckRollup' OR checks.value->'result' ? 'headPipeline')
+ ORDER BY checks.seq DESC LIMIT 1
+), '{}'::jsonb))::jsonb AS value
+FROM latest;
+
+-- name: DeliveryReviewRequested :one
+SELECT EXISTS (
+ SELECT FROM execution worker
+ JOIN session review ON review.project_id = worker.project_id
+ LEFT JOIN execution parent ON parent.id = review.created_by_execution_id
+ JOIN execution run ON run.session_id = review.id AND run.kind = 'agent_run'
+ WHERE worker.id = sqlc.arg(execution_id)::text
+ AND (review.task_id = worker.task_id OR parent.session_id = worker.session_id)
+ AND review.archived_at IS NULL AND review.tombstoned_at IS NULL
+ AND run.tombstoned_at IS NULL AND run.state IN ('preparing', 'running', 'waiting')
+ AND coalesce(run.data->'dispatch'->>'access', review.payload->>'access') = 'read'
+ AND (review.payload->>'role' = 'reviewer' OR coalesce(run.data->'dispatch'->>'reviewer','') <> '')
+ AND sqlc.arg(head)::text ~ '^[a-f0-9]{40}$'
+ AND strpos(coalesce(run.data->'dispatch'->>'input',''), sqlc.arg(head)::text) > 0
 )::boolean;

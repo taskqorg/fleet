@@ -10,62 +10,57 @@ import (
 	"time"
 )
 
-const deliveryCIWakeSeen = `-- name: DeliveryCIWakeSeen :one
-SELECT EXISTS (
- SELECT FROM audit_log WHERE target = $1::text AND field = 'pr-ci-wake'
- AND value->>'head' = $2::text
-)::boolean
-`
-
-type DeliveryCIWakeSeenParams struct {
-	TaskTarget string
-	Head       string
-}
-
-func (q *Queries) DeliveryCIWakeSeen(ctx context.Context, arg DeliveryCIWakeSeenParams) (bool, error) {
-	row := q.db.QueryRow(ctx, deliveryCIWakeSeen, arg.TaskTarget, arg.Head)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const deliveryCIWorkers = `-- name: DeliveryCIWorkers :many
-SELECT DISTINCT ON (a.value->>'number') (a.value->>'number')::text AS number,
- (a.value->>'branch')::text AS branch, (a.value->>'headSha')::text AS head,
- a.project_id, e.task_id, e.session_id,
- a.at AS ready_at
+SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at
+FROM (
+SELECT DISTINCT ON (a.project_id, a.value->>'number')
+ (a.value->>'number')::text AS number, coalesce(a.value->>'branch', '')::text AS branch,
+ coalesce(a.value->>'headSha', '')::text AS head, coalesce(a.value->>'baseBranch', '')::text AS base_branch,
+ a.project_id, e.task_id, e.session_id, e.id AS execution_id, a.at AS ready_at,
+ lower(a.value->>'state') AS state
 FROM audit_log a
 JOIN execution e ON e.id = a.value->>'sourceExecutionId' AND e.project_id = a.project_id
 JOIN task t ON t.id = e.task_id AND t.project_id = e.project_id
-WHERE a.target = 'publishing:taskqorg/fleet' AND a.project_id = 'fleet'
- AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge')
- AND a.value->>'provider' = 'github' AND a.value->>'host' = 'github.com'
- AND a.value->>'kind' = 'pull_request' AND a.value->>'baseBranch' = 'main'
- AND a.value->>'state' = 'OPEN' AND a.value->>'isDraft' = 'false'
+WHERE a.target = 'publishing:' || $1::text
+ AND a.project_id = ANY($2::text[])
+ AND a.value->>'provider' = $3::text AND a.value->>'host' = $4::text
+ AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+ AND coalesce(a.value->>'state', '') <> ''
  AND coalesce(a.value->>'error', '') = ''
- AND ((a.value->>'number') || ':' || (a.value->>'headSha')) = ANY($1::text[])
+ AND coalesce(a.value->>'number', '') <> ''
  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
  AND t.state IN ('in_progress', 'waiting') AND t.tombstoned_at IS NULL
- AND NOT EXISTS (
-  SELECT FROM audit_log w WHERE w.target = 'task:' || t.id AND w.field = 'pr-ci-wake'
-  AND w.value->>'head' = a.value->>'headSha'
- )
-ORDER BY a.value->>'number', a.at, a.seq
+ORDER BY a.project_id, a.value->>'number', a.seq DESC
+) latest WHERE state IN ('open', 'opened')
 `
 
-type DeliveryCIWorkersRow struct {
-	Number    string
-	Branch    string
-	Head      string
-	ProjectID *string
-	TaskID    *string
-	SessionID *string
-	ReadyAt   time.Time
+type DeliveryCIWorkersParams struct {
+	Repo     string
+	Projects []string
+	Provider string
+	Host     string
 }
 
-// Use confirmed publishing receipts to bind a Fleet branch and its owning worker.
-func (q *Queries) DeliveryCIWorkers(ctx context.Context, revisions []string) ([]DeliveryCIWorkersRow, error) {
-	rows, err := q.db.Query(ctx, deliveryCIWorkers, revisions)
+type DeliveryCIWorkersRow struct {
+	Number      string
+	Branch      string
+	Head        string
+	BaseBranch  string
+	ProjectID   *string
+	TaskID      *string
+	SessionID   *string
+	ExecutionID string
+	ReadyAt     time.Time
+}
+
+// Bind open changes to the task that owns their managed publishing receipt.
+func (q *Queries) DeliveryCIWorkers(ctx context.Context, arg DeliveryCIWorkersParams) ([]DeliveryCIWorkersRow, error) {
+	rows, err := q.db.Query(ctx, deliveryCIWorkers,
+		arg.Repo,
+		arg.Projects,
+		arg.Provider,
+		arg.Host,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -77,9 +72,11 @@ func (q *Queries) DeliveryCIWorkers(ctx context.Context, revisions []string) ([]
 			&i.Number,
 			&i.Branch,
 			&i.Head,
+			&i.BaseBranch,
 			&i.ProjectID,
 			&i.TaskID,
 			&i.SessionID,
+			&i.ExecutionID,
 			&i.ReadyAt,
 		); err != nil {
 			return nil, err
@@ -90,4 +87,119 @@ func (q *Queries) DeliveryCIWorkers(ctx context.Context, revisions []string) ([]
 		return nil, err
 	}
 	return items, nil
+}
+
+const deliveryCompletionReceipt = `-- name: DeliveryCompletionReceipt :one
+WITH receipts AS (
+ SELECT a.seq, a.value FROM audit_log a
+ JOIN execution source ON source.id = a.value->>'sourceExecutionId' AND source.project_id = a.project_id
+ JOIN execution caller ON caller.id = $1::text
+ WHERE source.session_id = caller.session_id AND source.task_id = caller.task_id
+ AND a.target LIKE 'publishing:%'
+ AND coalesce(a.value->>'error', '') = ''
+ AND coalesce(a.value->>'number', '') <> ''
+ AND coalesce(a.value->>'state', '') <> ''
+ AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+), latest AS (
+ SELECT value FROM receipts ORDER BY seq DESC LIMIT 1
+)
+SELECT (latest.value || coalesce((
+ SELECT jsonb_build_object('result', checks.value->'result')
+ FROM receipts checks
+ WHERE checks.value->>'headSha' = latest.value->>'headSha'
+ AND checks.value->>'repo' = latest.value->>'repo'
+ AND checks.value->>'host' = latest.value->>'host'
+ AND checks.value->>'number' = latest.value->>'number'
+ AND (checks.value->'result' ? 'statusCheckRollup' OR checks.value->'result' ? 'headPipeline')
+ ORDER BY checks.seq DESC LIMIT 1
+), '{}'::jsonb))::jsonb AS value
+FROM latest
+`
+
+func (q *Queries) DeliveryCompletionReceipt(ctx context.Context, executionID string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, deliveryCompletionReceipt, executionID)
+	var value []byte
+	err := row.Scan(&value)
+	return value, err
+}
+
+const deliveryRecoveryLast = `-- name: DeliveryRecoveryLast :one
+SELECT value FROM audit_log
+WHERE target = $1::text AND field = 'delivery-recovery-admission'
+ AND value->>'change' = $2::text AND value->>'fingerprint' = $3::text
+ORDER BY seq DESC LIMIT 1
+`
+
+type DeliveryRecoveryLastParams struct {
+	TaskTarget  string
+	Change      string
+	Fingerprint string
+}
+
+func (q *Queries) DeliveryRecoveryLast(ctx context.Context, arg DeliveryRecoveryLastParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, deliveryRecoveryLast, arg.TaskTarget, arg.Change, arg.Fingerprint)
+	var value []byte
+	err := row.Scan(&value)
+	return value, err
+}
+
+const deliveryRecoveryReviewed = `-- name: DeliveryRecoveryReviewed :one
+SELECT EXISTS (
+ SELECT FROM audit_log WHERE target = $1::text AND field = 'code-review'
+ AND project_id = $2::text AND value->>'headSha' = $3::text
+ AND value->>'branch' = $4::text
+ AND value->>'host' = $5::text AND value->>'provider' = $6::text
+)::boolean
+`
+
+type DeliveryRecoveryReviewedParams struct {
+	ForgeTarget string
+	ProjectID   string
+	Head        string
+	Branch      string
+	Host        string
+	Provider    string
+}
+
+func (q *Queries) DeliveryRecoveryReviewed(ctx context.Context, arg DeliveryRecoveryReviewedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deliveryRecoveryReviewed,
+		arg.ForgeTarget,
+		arg.ProjectID,
+		arg.Head,
+		arg.Branch,
+		arg.Host,
+		arg.Provider,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const deliveryReviewRequested = `-- name: DeliveryReviewRequested :one
+SELECT EXISTS (
+ SELECT FROM execution worker
+ JOIN session review ON review.project_id = worker.project_id
+ LEFT JOIN execution parent ON parent.id = review.created_by_execution_id
+ JOIN execution run ON run.session_id = review.id AND run.kind = 'agent_run'
+ WHERE worker.id = $1::text
+ AND (review.task_id = worker.task_id OR parent.session_id = worker.session_id)
+ AND review.archived_at IS NULL AND review.tombstoned_at IS NULL
+ AND run.tombstoned_at IS NULL AND run.state IN ('preparing', 'running', 'waiting')
+ AND coalesce(run.data->'dispatch'->>'access', review.payload->>'access') = 'read'
+ AND (review.payload->>'role' = 'reviewer' OR coalesce(run.data->'dispatch'->>'reviewer','') <> '')
+ AND $2::text ~ '^[a-f0-9]{40}$'
+ AND strpos(coalesce(run.data->'dispatch'->>'input',''), $2::text) > 0
+)::boolean
+`
+
+type DeliveryReviewRequestedParams struct {
+	ExecutionID string
+	Head        string
+}
+
+func (q *Queries) DeliveryReviewRequested(ctx context.Context, arg DeliveryReviewRequestedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deliveryReviewRequested, arg.ExecutionID, arg.Head)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }

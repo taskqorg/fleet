@@ -179,22 +179,24 @@ type ghPullHead struct {
 	} `json:"repo"`
 }
 type ghPull struct {
-	Number    int64      `json:"number"`
-	NodeID    string     `json:"node_id"`
-	Title     string     `json:"title"`
-	Body      string     `json:"body"`
-	URL       string     `json:"html_url"`
-	Draft     bool       `json:"draft"`
-	State     string     `json:"state"`
-	Commits   int        `json:"commits"`
-	CreatedAt string     `json:"created_at"`
-	UpdatedAt string     `json:"updated_at"`
-	ClosedAt  string     `json:"closed_at"`
-	MergedAt  *string    `json:"merged_at"`
-	MergeSHA  string     `json:"merge_commit_sha"`
-	AutoMerge any        `json:"auto_merge"`
-	Head      ghPullHead `json:"head"`
-	Base      ghPullHead `json:"base"`
+	Number     int64      `json:"number"`
+	NodeID     string     `json:"node_id"`
+	Title      string     `json:"title"`
+	Body       string     `json:"body"`
+	URL        string     `json:"html_url"`
+	Draft      bool       `json:"draft"`
+	Mergeable  *bool      `json:"mergeable"`
+	MergeState string     `json:"mergeable_state"`
+	State      string     `json:"state"`
+	Commits    int        `json:"commits"`
+	CreatedAt  string     `json:"created_at"`
+	UpdatedAt  string     `json:"updated_at"`
+	ClosedAt   string     `json:"closed_at"`
+	MergedAt   *string    `json:"merged_at"`
+	MergeSHA   string     `json:"merge_commit_sha"`
+	AutoMerge  any        `json:"auto_merge"`
+	Head       ghPullHead `json:"head"`
+	Base       ghPullHead `json:"base"`
 }
 
 func ghPullAutoMergeMethod(v any) string {
@@ -327,21 +329,19 @@ func deliveryPass(ctx context.Context, a *App) error {
 					if err != nil {
 						return err
 					}
-					if deploy != nil || len(linked) > 0 {
-						params.BlockersOnly = true
-						blockers := linked
-						if deploy != nil {
-							blockers, err = q.db().TaskLinkedGitLabMRs(q.ctx(), params)
-							if err != nil {
-								return err
-							}
+					params.BlockersOnly = true
+					blockers := linked
+					if deploy != nil {
+						blockers, err = q.db().TaskLinkedGitLabMRs(q.ctx(), params)
+						if err != nil {
+							return err
 						}
-						scope := gitLabScope{deployment: deploy, connection: spec.Connection, linked: linked, blockers: blockers}
-						if deploy != nil {
-							scope.branch = firstString(deploy.Branch, spec.DefaultBranch, "main")
-						}
-						t.gitLabScopes[id] = scope
 					}
+					scope := gitLabScope{deployment: deploy, connection: spec.Connection, linked: linked, blockers: blockers}
+					if deploy != nil {
+						scope.branch = firstString(deploy.Branch, spec.DefaultBranch, "main")
+					}
+					t.gitLabScopes[id] = scope
 					continue
 				}
 				m := githubRemote.FindStringSubmatch(spec.Remote)
@@ -461,6 +461,11 @@ func deliveryPass(ctx context.Context, a *App) error {
 					break
 				}
 			}
+			deliveryCIWorkerPass(pollCtx, a, contract.RepoRef{Provider: t.provider, Host: t.host, Slug: t.slug}, t.projects, nil, func(ctx context.Context, project, tool string, args map[string]string) ([]byte, error) {
+				args["project_id"] = projParam
+				return gitlabRead(ctx, a, project, t.host, t.owner, t.gitLabScopes[project].connection, tool, args)
+			})
+
 			if err != nil {
 				return retain(err)
 			}
@@ -531,9 +536,16 @@ func deliveryPass(ctx context.Context, a *App) error {
 				break // the rest would be thrown away, and a rate limit only grows with more reads
 			}
 		}
+		readRecovery := func(ctx context.Context, project, tool string, args map[string]string) ([]byte, error) {
+			args["owner"], args["repo"] = t.owner, t.repo
+			return githubReadKeyed(ctx, a, project, tool, args)
+		}
+		recoveryRef := contract.RepoRef{Provider: t.provider, Host: t.host, Slug: t.slug}
+
 		name := t.owner + "/" + t.repo
 		if err != nil {
 			// The last good items of this repository stand; it records no sample this pass (a gap, not a dip).
+			deliveryCIWorkerPass(pollCtx, a, recoveryRef, t.projects, nil, readRecovery)
 			return retain(err)
 		}
 		// Failed checks: the latest finished pull_request runs, through the key only (never the keyless budget) and not
@@ -571,10 +583,15 @@ func deliveryPass(ctx context.Context, a *App) error {
 			pinsViewPass(pinsCtx, a, g.open, g.closed)
 			pins.End(pinsErr)
 		}
-		if keyedRepo[key] && strings.EqualFold(name, githubPublicRepo) && slices.Contains(t.projects, "fleet") {
-			deliveryCIWorkerPass(pollCtx, a, g.open, now)
-		}
 		its, l, merged := deliveryStagesWithMerged(t.projects[0], name, g, rollout, now)
+		var queue []int64
+		for _, item := range its {
+			if item.Stage == contract.DeliveryStageMqCi {
+				queue = append(queue, item.Number)
+			}
+		}
+		queue = append(queue, githubDeliveryFacts(g, observedAt).QueuedGroups...)
+		deliveryCIWorkerPass(pollCtx, a, recoveryRef, t.projects, queue, readRecovery)
 		if strings.EqualFold(name, githubPublicRepo) {
 			var err error
 			merged, err = supplementFleetTaskMerges(repoCtx, a, t.projects, merged, rollout)
@@ -1025,6 +1042,7 @@ type glMR struct {
 	TargetProjectID           int64         `json:"target_project_id"`
 	TargetBranch              string        `json:"target_branch"`
 	MergeWhenPipelineSucceeds bool          `json:"merge_when_pipeline_succeeds"`
+	HasConflicts              bool          `json:"has_conflicts"`
 	HeadPipeline              *glMRPipeline `json:"head_pipeline"`
 }
 type glPipeline struct {

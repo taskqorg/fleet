@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -143,4 +144,51 @@ func afterRollback(q *Request, fn func()) {
 			fn()
 		}
 	})
+}
+
+// withSavepoint keeps a refused admission from leaking session, message or
+// execution writes. Locks and commit effects belong to the outer transaction
+// only after the savepoint succeeds.
+func withSavepoint(q *Request, apply func(*Request) error) (err error) {
+	parent, ok := txLockStates.Load(q.tx)
+	if !ok {
+		return errors.New("savepoint requires a registered store transaction")
+	}
+	tx, err := q.tx.Begin(q.ctx())
+	if err != nil {
+		return err
+	}
+	locks := parent.(*txLockState)
+	local := &txLockState{write: locks.write, held: maps.Clone(locks.held), hasMax: locks.hasMax, maxRank: locks.maxRank, maxKey: locks.maxKey}
+	txLockStates.Store(tx, local)
+	sub := *q
+	sub.tx, sub.accessTx = tx, tx
+	committed := false
+	defer func() {
+		txLockStates.Delete(tx)
+		if !committed {
+			rollback := tx.Rollback(q.ctx())
+			if rollback != nil && !errors.Is(rollback, pgx.ErrTxClosed) {
+				err = rollback
+			}
+		}
+		if callbacks, ok := endHooks.LoadAndDelete(tx); ok {
+			for _, done := range *callbacks.(*[]func(bool)) {
+				if committed {
+					onEnd(q.tx, done)
+				} else {
+					done(false)
+				}
+			}
+		}
+	}()
+	if err := apply(&sub); err != nil {
+		return err
+	}
+	if err := tx.Commit(q.ctx()); err != nil {
+		return err
+	}
+	locks.held, locks.hasMax, locks.maxRank, locks.maxKey = local.held, local.hasMax, local.maxRank, local.maxKey
+	committed = true
+	return nil
 }

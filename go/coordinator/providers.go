@@ -1110,6 +1110,10 @@ const providersJSON = `
     "inputSchema": {"type": "object", "required": ["owner", "repo", "date"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "date": {"type": "string"}}},
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "date": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
    },
+   "delivery_required_branch": {"method": "GET", "path": "/repos/{owner}/{repo}/branches/{ref}", "coordinatorRequires": "pull_get", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "ref": "^[A-Za-z0-9_./-]+$"}, "pathSegmentFields": ["ref"]},
+   "delivery_required_checks": {"method": "GET", "path": "/repos/{owner}/{repo}/rules/branches/{ref}", "coordinatorRequires": "pull_get", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "ref": "^[A-Za-z0-9_./-]+$"}, "pathSegmentFields": ["ref"]},
+   "delivery_check_runs": {"method": "GET", "path": "/repos/{owner}/{repo}/commits/{sha}/check-runs?per_page=100", "coordinatorRequires": "run_jobs", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "sha": "^[a-f0-9]{40}$"}},
+   "delivery_check_annotations": {"method": "GET", "path": "/repos/{owner}/{repo}/check-runs/{id}/annotations?per_page=100", "coordinatorRequires": "run_jobs", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "id": "^[0-9]+$"}},
    "run_jobs": {
     "method": "GET",
     "path": "/repos/{owner}/{repo}/actions/runs/{run_id}/jobs?per_page=100",

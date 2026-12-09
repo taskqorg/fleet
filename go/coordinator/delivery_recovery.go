@@ -1,0 +1,429 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const deliveryRecoveryCause = "delivery-nonconvergence"
+
+type deliveryRecoveryCode string
+
+const (
+	deliveryDraft        deliveryRecoveryCode = "delivery-draft"
+	deliveryRebase       deliveryRecoveryCode = "delivery-rebase"
+	deliveryCheckFailed  deliveryRecoveryCode = "delivery-check-failed"
+	deliveryReview       deliveryRecoveryCode = "delivery-review-missing"
+	deliveryMerge        deliveryRecoveryCode = "delivery-merge-idle"
+	deliveryClosed       deliveryRecoveryCode = "delivery-closed-without-merge"
+	deliveryUnread       deliveryRecoveryCode = "delivery-observation-unavailable"
+	deliveryHeld         deliveryRecoveryCode = "delivery-task-held"
+	deliveryVeto         deliveryRecoveryCode = "delivery-merge-veto"
+	deliveryDecision     deliveryRecoveryCode = "delivery-decision-pending"
+	deliveryReplyPending deliveryRecoveryCode = "delivery-reply-pending"
+	deliveryAuthority    deliveryRecoveryCode = "delivery-authority"
+	deliveryCustody      deliveryRecoveryCode = "delivery-custody"
+	deliveryRoute        deliveryRecoveryCode = "delivery-route-unavailable"
+	deliveryExhausted    deliveryRecoveryCode = "delivery-no-progress"
+)
+
+type deliveryRecoveryRung int
+
+const (
+	deliverySameSession deliveryRecoveryRung = iota
+	deliveryOtherHost
+	deliveryStrongerClass
+	deliveryOtherAgent
+	deliveryPerson
+)
+
+type deliveryRecoveryAdmission struct {
+	Change      string               `json:"change"`
+	Fingerprint string               `json:"fingerprint"`
+	Rung        deliveryRecoveryRung `json:"rung"`
+	ExecutionID string               `json:"executionId"`
+}
+
+type deliveryRecoveryRefusal struct {
+	Change string               `json:"change"`
+	Rung   deliveryRecoveryRung `json:"rung"`
+	Reason string               `json:"reason"`
+}
+
+func nextDeliveryRung(previous deliveryRecoveryAdmission, fingerprint string) deliveryRecoveryRung {
+	if previous.Fingerprint != fingerprint {
+		return deliverySameSession
+	}
+	return min(previous.Rung+1, deliveryPerson)
+}
+
+type deliveryRecoveryTarget struct {
+	ref    contract.RepoRef
+	worker db.DeliveryCIWorkersRow
+}
+
+func (t deliveryRecoveryTarget) key() string {
+	return t.ref.Provider + ":" + t.ref.Host + "/" + t.ref.Slug + "#" + t.worker.Number
+}
+
+type deliveryRecoveryObservation struct {
+	head, url, mergeState string
+	draft, rebase         bool
+	closed, merged        bool
+	running, queued       bool
+	check, firstLine      string
+	checkURL              string
+	readAt                time.Time
+}
+
+type deliveryRecoveryWork struct {
+	code     deliveryRecoveryCode
+	evidence string
+}
+
+func (o deliveryRecoveryObservation) work(reviewed bool) deliveryRecoveryWork {
+	switch {
+	case o.draft:
+		return deliveryRecoveryWork{deliveryDraft, "The change is still a draft"}
+	case o.rebase:
+		return deliveryRecoveryWork{deliveryRebase, "The forge reports " + o.mergeState}
+	case o.check != "":
+		return deliveryRecoveryWork{deliveryCheckFailed, "Failed required check " + o.check + ". Details: " + o.checkURL}
+	case o.running || o.queued:
+		return deliveryRecoveryWork{}
+	case !reviewed:
+		return deliveryRecoveryWork{deliveryReview, "Arrange exact-head review through the project's review route and record the verified result"}
+	default:
+		return deliveryRecoveryWork{deliveryMerge, "No merge is in flight. Forge state: " + o.mergeState}
+	}
+}
+
+func (o deliveryRecoveryObservation) fingerprint(code deliveryRecoveryCode) string {
+	switch code {
+	case deliveryCheckFailed:
+		return sha256hex(jsonBytes([]string{string(code), o.check, o.firstLine}))
+	case deliveryMerge, deliveryRebase:
+		return sha256hex(jsonBytes([]string{string(code), o.mergeState}))
+	default:
+		return string(code)
+	}
+}
+
+type deliveryRecoveryRead func(context.Context, string, string, map[string]string) ([]byte, error)
+
+func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, projects []string, queue []int64, read deliveryRecoveryRead) {
+	var workers []db.DeliveryCIWorkersRow
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		workers, err = q.db().DeliveryCIWorkers(q.ctx(), db.DeliveryCIWorkersParams{
+			Repo: ref.Slug, Provider: ref.Provider, Host: ref.Host, Projects: projects,
+		})
+		return err
+	}); err != nil {
+		log.Printf("delivery recovery bindings for %s: %v", ref.Slug, err)
+		return
+	}
+	for _, worker := range workers {
+		target := deliveryRecoveryTarget{ref: ref, worker: worker}
+		if err := deliveryCIWorkerPoll(ctx, a, target, queue, read); err != nil {
+			log.Printf("delivery recovery %s: %v", target.key(), err)
+		}
+	}
+}
+
+func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTarget, queue []int64, read deliveryRecoveryRead) error {
+	id := deref(target.worker.TaskID)
+	var pending bool
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		pending, err = q.db().TaskHasPendingWork(q.ctx(), &id)
+		return err
+	}); err != nil || pending {
+		return err
+	}
+	readProject := func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
+		return read(ctx, deref(target.worker.ProjectID), tool, args)
+	}
+	var o deliveryRecoveryObservation
+	var err error
+	if target.ref.Provider == "github" {
+		o, err = observeGitHubRecovery(ctx, target, readProject)
+		number, _ := strconv.ParseInt(target.worker.Number, 10, 64)
+		o.queued = o.queued || slices.Contains(queue, number)
+	} else {
+		o, err = observeGitLabRecovery(ctx, target, readProject)
+	}
+	var deferred *providerPollDeferred
+	if errors.As(err, &deferred) {
+		return nil
+	}
+	return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		return admitDeliveryCIWorker(q, target, o, err)
+	})
+}
+
+func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o deliveryRecoveryObservation, readErr error) error {
+	w := target.worker
+	id := deref(w.TaskID)
+	if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+		return err
+	}
+	t, err := taskLoad(q, id)
+	if errors.Is(err, errNotFound) || err == nil && (t.State != db.TaskStateInProgress && t.State != db.TaskStateWaiting) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	problem := func(code deliveryRecoveryCode, reason string) error {
+		return deliveryRecoveryProblem(q, t, target, o.head, code, reason)
+	}
+	if deref(t.ProjectID) != deref(w.ProjectID) {
+		return nil // The binding no longer owns this task.
+	}
+	if o.merged {
+		return problemClose(q, taskRecoveryCause(id, deliveryRecoveryCause))
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return problem(deliveryCustody, "Fleet cannot find the task's primary worker for this published change")
+	}
+	if err != nil {
+		return err
+	}
+	if t.HeldBy != nil {
+		return problem(deliveryHeld, "The task is Held")
+	}
+	if o.work(true).code == "" && o.head != "" && !o.closed && readErr == nil {
+		return problemClose(q, taskRecoveryCause(id, deliveryRecoveryCause))
+	}
+	if err := recoveryControlReady(q, t, latest, prCIRecovery, "retry", true, false); err != nil {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code == 409 {
+			pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
+			if err != nil || pending {
+				return err // The active turn can advance delivery.
+			}
+			return problem(deliveryDecision, refusal.Msg)
+		}
+		return err
+	}
+	if blocked, err := taskRecoveryReplayBlocked(q, id, latest.SessionID); err != nil {
+		return err
+	} else if blocked {
+		return problem(deliveryReplyPending, "A prior reply needs reconciliation")
+	}
+	if _, err := q.db().TaskDeliveryProof(q.ctx(), id); err == nil {
+		return nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if readErr != nil {
+		return problem(deliveryUnread, readErr.Error())
+	}
+	if latest.EndedAt != nil && o.readAt.Before(*latest.EndedAt) {
+		return nil // Read before the last worker released custody.
+	}
+	if o.closed {
+		return problem(deliveryClosed, "The forge closed this published change without a merge")
+	}
+	if o.head == "" {
+		return problem(deliveryUnread, "Fleet could not establish the current published head")
+	}
+	reviewed, err := deliveryRecoveryReviewed(q, deref(t.ProjectID), target.ref, w.Branch, o.head)
+	if err != nil {
+		return err
+	}
+	work := o.work(reviewed)
+	if work.code == deliveryReview {
+		requested, err := q.db().DeliveryReviewRequested(q.ctx(), db.DeliveryReviewRequestedParams{ExecutionID: latest.ID, Head: o.head})
+		if err != nil {
+			return err
+		}
+		if requested {
+			return closeTaskRecoveryKind(q, id, deliveryRecoveryCause)
+		}
+	}
+	if work.code == "" {
+		return problemClose(q, taskRecoveryCause(id, deliveryRecoveryCause))
+	}
+	if target.ref.Provider == "github" && target.ref.Slug == githubPublicRepo {
+		veto, err := q.db().AuditFleetRepublishVeto(q.ctx(), db.AuditFleetRepublishVetoParams{Number: w.Number, Branch: w.Branch})
+		if err != nil {
+			return err
+		}
+		if veto {
+			return problem(deliveryVeto, "The orchestrator vetoed delivery")
+		}
+	}
+	if work.code == deliveryMerge {
+		code, err := openMergePermissionCode(q, deref(t.ProjectID), mergePermissionTarget(target.ref, w.BaseBranch))
+		if err != nil {
+			return err
+		}
+		if code != "" {
+			return closeTaskRecoveryKind(q, id, deliveryRecoveryCause) // Existing authority Problem owns this change.
+		}
+	}
+	if work.code == deliveryCheckFailed {
+		owned, err := publishingCIHandlesHead(q, target, o.head)
+		if err != nil || owned {
+			return err
+		}
+	}
+	if latest.Kind != db.ExecutionKindAgentRun || deref(latest.SessionID) != deref(w.SessionID) || designStageExecution(latest) {
+		return problem(deliveryCustody, "The last eligible worker does not own the published branch")
+	}
+	execution, err := executionMaybe(q, latest.ID)
+	if err != nil {
+		return err
+	}
+	if execution != nil {
+		execution.DirectedBy = deref(latest.DirectedBy)
+	}
+	session, err := taskContinuationSession(q, t, execution)
+	if err != nil {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code == 409 {
+			return problem(deliveryCustody, refusal.Msg)
+		}
+		return err
+	}
+	if allowed, err := deliveryRecoveryBinding(q, target, session); err != nil {
+		return err
+	} else if !allowed {
+		return problem(deliveryAuthority, "A project operator must restore the published branch's repository, target or publishing grant")
+	}
+	key, fingerprint := target.key(), o.fingerprint(work.code)
+	var previous deliveryRecoveryAdmission
+	raw, err := q.db().DeliveryRecoveryLast(q.ctx(), db.DeliveryRecoveryLastParams{TaskTarget: "task:" + id, Change: key, Fingerprint: fingerprint})
+	if err == nil {
+		if err := json.Unmarshal(raw, &previous); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	rung := nextDeliveryRung(previous, fingerprint)
+	input := fmt.Sprintf("Fleet delivery recovery for %s at %s targeting %s. %s.\nUse the existing task, published branch %s and managed publishing grants. Read current forge status before editing or publishing, and use the exact-head CI logs where a check failed. Preserve existing work, and verify the next exact head through the normal review and merge policy.",
+		o.url, o.head, w.BaseBranch, work.evidence, w.Branch)
+	var refusals []string
+	for ; rung < deliveryPerson; rung++ {
+		req := prCIRecovery + ":" + sha256hex(jsonBytes([]any{key, fingerprint, latest.ID, rung}))
+		run, refusal, err := submitDeliveryRecovery(q, session, execution, rung, req, input, o.head, w.Branch)
+		if err != nil {
+			return err
+		}
+		if refusal != "" {
+			refusals = append(refusals, refusal)
+			// Record why this route was skipped. One task Problem carries any final refusal.
+			if err := audit(q, "task:"+id, string(deliveryRoute), nil, deliveryRecoveryRefusal{Change: key, Rung: rung, Reason: refusal}, auditExtra{ProjectID: t.ProjectID}); err != nil {
+				return err
+			}
+			continue
+		}
+		admission := deliveryRecoveryAdmission{Change: key, Fingerprint: fingerprint, Rung: rung, ExecutionID: run.ID}
+		if err := audit(q, "task:"+id, "delivery-recovery-admission", nil, admission, auditExtra{ProjectID: t.ProjectID}); err != nil {
+			return err
+		}
+		if err := closeTaskRecoveryKind(q, id, "delivery"); err != nil {
+			return err
+		}
+		wakeDispatchAfter(q)
+		return closeTaskRecoveryKind(q, id, deliveryRecoveryCause)
+	}
+	code := deliveryExhausted
+	if rung != nextDeliveryRung(previous, fingerprint) {
+		code = deliveryRoute
+	}
+	reason := work.evidence + ". Fleet has no remaining eligible recovery route"
+	if len(refusals) > 0 {
+		reason += ". " + strings.Join(refusals, ". ")
+	}
+	return problem(code, reason)
+}
+
+func deliveryRecoveryBinding(q *Request, target deliveryRecoveryTarget, s *agentSession) (bool, error) {
+	settings, prefix, err := loadPublishingSettings(q, s.ProjectID)
+	if err != nil {
+		return false, err
+	}
+	w := target.worker
+	return settings.Execution != nil && settings.Execution.Forge && w.Branch == prefix+"/"+s.ID &&
+		s.Access == "write" && isTrue(s.Branch) && slices.ContainsFunc(settings.Repos, func(repo projectRepo) bool {
+		ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
+		return ok && ref.Provider == target.ref.Provider && ref.Host == target.ref.Host &&
+			strings.EqualFold(ref.Slug, target.ref.Slug) && firstString(repo.DefaultBranch, "main") == w.BaseBranch
+	}), nil
+}
+
+func deliveryRecoveryReviewed(q *Request, project string, ref contract.RepoRef, branch, head string) (bool, error) {
+	return q.db().DeliveryRecoveryReviewed(q.ctx(), db.DeliveryRecoveryReviewedParams{
+		ForgeTarget: "forge:" + ref.Slug + ":" + head, ProjectID: project, Branch: branch, Head: head, Host: ref.Host, Provider: ref.Provider,
+	})
+}
+
+type deliveryProblemRoute struct {
+	control string
+	person  bool
+}
+
+var deliveryProblemRoutes = map[deliveryRecoveryCode]deliveryProblemRoute{
+	deliveryHeld:         {"The task director can release the Hold", false},
+	deliveryVeto:         {"The orchestrator can resume delivery", false},
+	deliveryDecision:     {"An authorized task operator can resolve the existing decision or dependency", false},
+	deliveryReplyPending: {"Project duty can reconcile the existing reply", false},
+	deliveryClosed:       {"A project operator can inspect the closure and decide how to continue the task", true},
+	deliveryUnread:       {"A project operator can restore the forge observation and retry the task", true},
+	deliveryAuthority:    {"A project operator can restore publishing authority for this branch", true},
+	deliveryCustody:      {"A project operator can restore an authorized worker's custody of the branch", true},
+	deliveryRoute:        {"A project operator can restore an eligible worker route or take over the task", true},
+	deliveryExhausted:    {"A project operator can take over this delivery", true},
+}
+
+func deliveryRecoveryProblem(q *Request, t db.Task, target deliveryRecoveryTarget, head string, code deliveryRecoveryCode, reason string) error {
+	route, registered := deliveryProblemRoutes[code]
+	if !registered {
+		return fmt.Errorf("unregistered delivery recovery cause %q", code)
+	}
+	cause := taskRecoveryCause(t.ID, deliveryRecoveryCause)
+	w := target.worker
+	text := fmt.Sprintf("%s · %s. %s. %s.",
+		deref(t.Code), target.key(), strings.TrimSuffix(reason, "."), route.control)
+	p := Problem{Cause: cause, ProjectID: deref(t.ProjectID), Text: text, Data: map[string]string{
+		"taskId": t.ID, "executionId": w.ExecutionID, "sessionId": deref(w.SessionID),
+		"reason": reason, "code": string(code), "head": firstString(head, w.Head), "nextAction": route.control,
+	}}
+	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if err := problemRaise(q, "task-recovery", p); err != nil {
+			return err
+		}
+		open, err = q.db().ProblemOpenGet(q.ctx(), cause)
+	} else if err == nil && open.QuestionID == nil && open.Text != text {
+		err = refreshTaskRecoveryProblem(q, open, p)
+	}
+	if err != nil || !route.person || open.QuestionID != nil {
+		return err
+	}
+	owner := ownerEmail(q)
+	if owner == "" {
+		return nil // The open project Problem remains visible to operators.
+	}
+	by := "fleet"
+	_, err = createProblemDecision(q, open, questionAsk{Kind: "operator_decision", Text: text,
+		AskedBy: &by, TaskID: t.ID, ProjectID: deref(t.ProjectID), DirectToOwner: true,
+		Data: jsonBytes(workStallDecision{ProblemID: open.ID, Problem: problemCode(open.Seq), Escalation: "authority"}),
+	}, owner)
+	return err
+}

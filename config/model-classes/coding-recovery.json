@@ -1,0 +1,14 @@
+{
+  "candidates": [
+    {
+      "effort": "high",
+      "harness": "codex",
+      "model": "gpt-6.2-sol"
+    },
+    {
+      "harness": "claude",
+      "model": "opus"
+    }
+  ],
+  "id": "coding-recovery"
+}
