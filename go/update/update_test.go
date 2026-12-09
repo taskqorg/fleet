@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -770,17 +771,45 @@ func TestResumeRetriesSelfExecBeforeRestart(t *testing.T) {
 func TestAwaitPublisherMatch(t *testing.T) {
 	var calls int
 	var waited time.Duration
-	wait := func(d time.Duration) { waited += d }
-	if err := awaitPublisherMatch(func() (bool, error) { calls++; return calls > 2, nil }, wait); err != nil || calls != 3 {
+	wait := func(_ context.Context, d time.Duration) error { waited += d; return nil }
+	bg := context.Background()
+	if err := awaitPublisherMatch(bg, func() (bool, error) { calls++; return calls > 2, nil }, wait); err != nil || calls != 3 {
 		t.Fatalf("late exec: err %v after %d checks, want nil after 3", err, calls)
 	}
 	calls, waited = 0, 0
-	err := awaitPublisherMatch(func() (bool, error) { calls++; return false, nil }, wait)
+	err := awaitPublisherMatch(bg, func() (bool, error) { calls++; return false, nil }, wait)
 	if err == nil || !strings.Contains(err.Error(), "still differs") || waited != publisherMatchBound {
 		t.Fatalf("never matching: err %v after waiting %s (%d checks), want the difference after %s", err, waited, calls, publisherMatchBound)
 	}
 	calls = 0
-	if err := awaitPublisherMatch(func() (bool, error) { calls++; return false, os.ErrPermission }, wait); !errors.Is(err, os.ErrPermission) || calls != 1 {
+	if err := awaitPublisherMatch(bg, func() (bool, error) { calls++; return false, os.ErrPermission }, wait); !errors.Is(err, os.ErrPermission) || calls != 1 {
 		t.Fatalf("check error: %v after %d checks, want it at once", err, calls)
+	}
+}
+
+// Requirement: the publisher wait stays inside its caller's budget: a deadline shorter than the 5 s bound ends it
+// sooner, and a cancelled context ends it at once. Risk: the updater waits past the time its caller allowed.
+func TestAwaitPublisherMatchRespectsContext(t *testing.T) {
+	never := func() (bool, error) { return false, nil }
+	var waited time.Duration
+	count := func(_ context.Context, d time.Duration) error { waited += d; return nil }
+	short, cancelShort := context.WithTimeout(context.Background(), 700*time.Millisecond)
+	defer cancelShort()
+	err := awaitPublisherMatch(short, never, count)
+	if err == nil || !strings.Contains(err.Error(), "still differs") || waited > 700*time.Millisecond || waited < 500*time.Millisecond {
+		t.Fatalf("short deadline: err %v after waiting %s, want the difference within 700 ms", err, waited)
+	}
+	gone, cancelGone := context.WithCancel(context.Background())
+	cancelGone()
+	waited = 0
+	if err := awaitPublisherMatch(gone, never, count); !errors.Is(err, context.Canceled) || waited != 0 {
+		t.Fatalf("cancelled before the wait: err %v after waiting %s, want context.Canceled after one check", err, waited)
+	}
+	live, cancelLive := context.WithCancel(context.Background())
+	time.AfterFunc(50*time.Millisecond, cancelLive)
+	start := time.Now()
+	err = awaitPublisherMatch(live, never, sleepContext)
+	if !errors.Is(err, context.Canceled) || time.Since(start) > time.Second {
+		t.Fatalf("cancelled wait: err %v after %s, want context.Canceled well before the 5 s bound", err, time.Since(start))
 	}
 }

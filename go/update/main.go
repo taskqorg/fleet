@@ -7,6 +7,7 @@
 package main
 
 import (
+	"context"
 	"time"
 
 	"crypto/ed25519"
@@ -282,7 +283,7 @@ func (u *updater) runPDS18() error {
 			return err
 		}
 	}
-	return reconcilePublisher(execR)
+	return reconcilePublisher(context.Background(), execR)
 }
 
 type coordinatorRestartFailure contract.CoordinatorFailureStage
@@ -301,7 +302,7 @@ func restartPDS18Coordinator() error {
 
 // The systemd socket remains active across a publisher restart. A stopped service
 // will load the current binary on demand, including after an executor rollback.
-func reconcilePublisher(releases *os.Root) error {
+func reconcilePublisher(ctx context.Context, releases *os.Root) error {
 	if _, err := releases.Stat("current/healthy"); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
@@ -347,7 +348,7 @@ func reconcilePublisher(releases *os.Root) error {
 	if err := command("systemctl", "try-restart", service)(); err != nil {
 		return err
 	}
-	if err := awaitPublisherMatch(func() (bool, error) { return matches(false) }, time.Sleep); err != nil {
+	if err := awaitPublisherMatch(ctx, func() (bool, error) { return matches(false) }, sleepContext); err != nil {
 		return err
 	}
 	log.Print("publisher reconciled with the healthy executor release")
@@ -357,17 +358,41 @@ func reconcilePublisher(releases *os.Root) error {
 const publisherMatchStep, publisherMatchBound = 200 * time.Millisecond, 5 * time.Second
 
 // awaitPublisherMatch re-checks the restarted publisher for a bounded time: the unit is Type=simple, so try-restart
-// returns after the fork and /proc/<MainPID>/exe names the old program until the new binary is exec'd.
-func awaitPublisherMatch(matches func() (bool, error), wait func(time.Duration)) error {
-	for waited := time.Duration(0); ; waited += publisherMatchStep {
+// returns after the fork and /proc/<MainPID>/exe names the old program until the new binary is exec'd. The wait
+// ends at publisherMatchBound or at the caller's deadline, whichever comes first, and at once when ctx is cancelled.
+func awaitPublisherMatch(ctx context.Context, matches func() (bool, error), wait func(context.Context, time.Duration) error) error {
+	bound := publisherMatchBound
+	if d, ok := ctx.Deadline(); ok {
+		bound = min(bound, time.Until(d))
+	}
+	for waited := time.Duration(0); ; {
 		ok, err := matches()
 		if err != nil || ok {
 			return err
 		}
-		if waited >= publisherMatchBound {
+		if waited >= bound {
 			return errors.New("publisher running binary still differs from the healthy executor release")
 		}
-		wait(publisherMatchStep)
+		step := min(publisherMatchStep, bound-waited)
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("publisher running binary still differs from the healthy executor release: wait stopped: %w", err)
+		}
+		if err := wait(ctx, step); err != nil {
+			return fmt.Errorf("publisher running binary still differs from the healthy executor release: wait stopped: %w", err)
+		}
+		waited += step
+	}
+}
+
+// sleepContext pauses for d, or less when ctx ends first; it then returns ctx's error.
+func sleepContext(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
 	}
 }
 
