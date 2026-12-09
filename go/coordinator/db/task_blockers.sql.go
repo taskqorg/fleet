@@ -7,8 +7,6 @@ package db
 
 import (
 	"context"
-
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const taskBlockerAdmittedDeliveryPass = `-- name: TaskBlockerAdmittedDeliveryPass :one
@@ -107,29 +105,6 @@ type TaskBlockerPassRecordParams struct {
 
 func (q *Queries) TaskBlockerPassRecord(ctx context.Context, arg TaskBlockerPassRecordParams) error {
 	_, err := q.db.Exec(ctx, taskBlockerPassRecord, arg.Reason, arg.Execution, arg.ID)
-	return err
-}
-
-const taskBlockerRoute = `-- name: TaskBlockerRoute :exec
-UPDATE question SET addressed_to=$1, updated_at=now(),
- data=data||jsonb_build_object('blockerBot',$2::text,'blockerRoutedAt',$3::timestamptz)
-WHERE id=$4
-`
-
-type TaskBlockerRouteParams struct {
-	Holder   *string
-	Bot      string
-	RoutedAt pgtype.Timestamptz
-	ID       string
-}
-
-func (q *Queries) TaskBlockerRoute(ctx context.Context, arg TaskBlockerRouteParams) error {
-	_, err := q.db.Exec(ctx, taskBlockerRoute,
-		arg.Holder,
-		arg.Bot,
-		arg.RoutedAt,
-		arg.ID,
-	)
 	return err
 }
 

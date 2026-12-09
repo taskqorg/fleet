@@ -10,11 +10,6 @@ WHERE t.project_id=q.project_id AND t.tombstoned_at IS NULL
  )
 ORDER BY q.asked_at,q.id;
 
--- name: TaskBlockerRoute :exec
-UPDATE question SET addressed_to=sqlc.arg(holder), updated_at=now(),
- data=data||jsonb_build_object('blockerBot',sqlc.arg(bot)::text,'blockerRoutedAt',sqlc.arg(routed_at)::timestamptz)
-WHERE id=sqlc.arg(id);
-
 -- name: TaskBlockerLastPass :one
 SELECT e.id,e.state,coalesce(e.data->'report'->>'summary','')::text AS summary
 FROM session s JOIN message m ON m.session_id=s.id JOIN execution e ON e.id=m.execution_id
