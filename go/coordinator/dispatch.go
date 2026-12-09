@@ -728,6 +728,31 @@ func rawList(v any) []json.RawMessage {
 	return l
 }
 
+func antigravityNeedsSandboxWrite(agentConfig json.RawMessage) bool {
+	if len(agentConfig) == 0 {
+		return false
+	}
+	var cfg struct {
+		Settings struct {
+			Mode    string `json:"mode"`
+			Sandbox bool   `json:"sandbox"`
+		} `json:"settings"`
+		HarnessSettings struct {
+			Antigravity struct {
+				Mode    string `json:"mode"`
+				Sandbox bool   `json:"sandbox"`
+			} `json:"antigravity"`
+		} `json:"harnessSettings"`
+	}
+	if err := json.Unmarshal(agentConfig, &cfg); err != nil {
+		return false
+	}
+	if cfg.Settings.Mode == "accept-edits" && cfg.Settings.Sandbox {
+		return true
+	}
+	return cfg.HarnessSettings.Antigravity.Mode == "accept-edits" && cfg.HarnessSettings.Antigravity.Sandbox
+}
+
 // causeOf: a skip reason's stall cause key. ponytail: keyed on resolve's messages; structured codes if they start to change.
 func causeOf(a dispatchAccountRec, host, message string) string {
 	switch {
@@ -1147,12 +1172,15 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			// A read-only or branchless start (a preset), a workspace key or message attachments run only where the
 			// executor honours them (contract.MissingCapability, the same gate the poll applies).
 			if mc, missing := contract.MissingCapability(k.caps[id], contract.StartNeeds{ReadOnly: deref(x.Access) == "read", Branchless: design || x.Branch != nil && !*x.Branch && projectID != nil,
-				WorkspaceKey: deref(x.WorkspaceKey) != "", Attachments: len(dp.Attachments) > 0}); missing {
+				WorkspaceKey: deref(x.WorkspaceKey) != "", Attachments: len(dp.Attachments) > 0,
+				AntigravitySandboxWrite: harness == "antigravity" && deref(x.Access) != "read" && antigravityNeedsSandboxWrite(e.AgentConfig)}); missing {
 				switch mc {
 				case contract.CapabilityStartAccessV1:
 					skip(id+" executor lacks start-access-v1 for a read-only or branchless start; update required", "host:"+id+":start-access")
 				case contract.CapabilityWorkspaceKeyV1:
 					skip(id+" executor lacks workspace-key-v1; update required", "host:"+id+":workspace-version")
+				case contract.CapabilityAntigravitySandboxWriteV1:
+					skip(id+" antigravity sandbox lacks write access to worktree and git directory", "host:"+id+":antigravity-sandbox-write")
 				default:
 					skip(id+" executor lacks "+string(mc)+"; update required", "host:"+id+":"+string(mc)+"-version")
 				}

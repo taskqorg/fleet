@@ -49,7 +49,7 @@ func TestCodingModelClassPlacement(t *testing.T) {
 		host := harness + "-test-host"
 		secret := e.registerHost(t, host)
 		code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
-			HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(), Capabilities: []string{string(contract.CapabilityStartAccessV1)},
+			HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(), Capabilities: []string{string(contract.CapabilityStartAccessV1), string(contract.CapabilityAntigravitySandboxWriteV1)},
 		}, map[string]string{"Authorization": "Bearer " + secret})
 		if code != 200 {
 			t.Fatalf("poll %s: %d %v", host, code, body)
