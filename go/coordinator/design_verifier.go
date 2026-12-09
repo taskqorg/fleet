@@ -254,11 +254,13 @@ func verifyDesignWriter(q *Request, r *contract.DesignVerifierEvidenceRequest, t
 	}
 	if seal == nil || deref(row.ProjectID) != "fleet" || deref(row.TaskID) != task ||
 		seal.Request.Repository != fleetDesignRepository || row.State != db.QuestionStateAnswered ||
-		deref(row.AnsweredBy) == "" || deref(row.AnsweredBy) != deref(row.AddressedTo) || deref(row.Answer) == designRework {
-		return out, fail(409, "The Fleet owner has no current selection for this PR")
+		deref(row.AnsweredBy) == "" || deref(row.Answer) == designRework {
+		return out, fail(409, "This PR has no current design selection")
 	}
-	if owner := q.peopleSnapshot().person(deref(row.AnsweredBy)); owner == nil || !owner.Owner {
-		return out, fail(409, "The current Fleet owner did not make this selection")
+	if ok, err := designChosenWithAuthority(q, deref(row.AnsweredBy)); err != nil {
+		return out, err
+	} else if !ok {
+		return out, fail(409, "The current design selection was not made with Fleet owner authority")
 	}
 	writer, err := designWriter(row)
 	if err != nil {

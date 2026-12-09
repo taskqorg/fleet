@@ -126,8 +126,8 @@ func questionAnswerAuthority(q *Request, row db.Question) error {
 	if jsonGiven(data["siteAccessKeys"]) && !q.person.Owner {
 		return fail(403, "Installation in the owner-managed browser store requires Fleet owner consent")
 	}
-	if jsonGiven(data["designOffer"]) && !humanFleetOwner(q) {
-		return fail(403, "Fleet design approval requires the signed-in owner")
+	if jsonGiven(data["designOffer"]) && !designChoiceAuthority(q) {
+		return fail(403, "Fleet design approval requires Fleet owner authority")
 	}
 	if row.Kind == db.QuestionKindRating || jsonGiven(data["budget"]) {
 		rating := labQuestion{Kind: string(row.Kind)}

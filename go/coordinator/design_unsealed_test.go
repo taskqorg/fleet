@@ -67,6 +67,21 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 		})
 	}
 	first := writer()
+	// An agent's sealed answer is recorded as its execution. Its authority is the principal the run acted for, read
+	// even when the caller (the verifier, scoped to the fleet project) cannot see a projectless run.
+	projectless, stranger := newID(), newID()
+	exec("INSERT INTO execution (id,kind,state,host_id,directed_by,harness,started_at,data,observation,config_ref) VALUES ($1,'agent_run','running','unsealed-host',$2,'codex',now(),'{}','confirmed','{}')", projectless, testOwnerEmail)
+	exec("INSERT INTO execution (id,kind,state,host_id,directed_by,harness,started_at,data,observation,config_ref) VALUES ($1,'agent_run','running','unsealed-host','builder@example.com','codex',now(),'{}','confirmed','{}')", stranger)
+	scoped := &Person{Email: "verifier@example.com", Grants: []personGrant{{Kind: "project", ID: project}}}
+	for answeredBy, want := range map[string]bool{
+		testOwnerEmail: true, "execution:" + projectless: true, "execution:" + stranger: false,
+		"execution:" + newID(): false, "builder@example.com": false, "": false,
+	} {
+		var got bool
+		if err := as(scoped, "", func(q *Request) (err error) { got, err = designChosenWithAuthority(q, answeredBy); return err }); err != nil || got != want {
+			t.Fatalf("chooser %q: authority %v, want %v (%v)", answeredBy, got, want, err)
+		}
+	}
 	getSelection := func(taskID string, headers map[string]string) (int, doc) {
 		t.Helper()
 		return e.callJSON(t, "POST", "/api/ops/design_unsealed_get", doc{"taskId": taskID}, headers)
@@ -110,9 +125,8 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 		return as(person, agent, func(q *Request) (err error) { reply, err = selectUnsealedDesign(q, &r); return err })
 	}
 	for name, err := range map[string]error{
-		"an agent run directed by the owner": record(owner, "execution:"+first, request),
-		"a machine identity":                 record(&Person{Email: "site-agents", Owner: true}, "", request),
-		"a person who is not the owner":      record(&Person{Email: "builder@example.com", Roles: []string{"architect"}}, "", request),
+		"a run of the task itself":      record(owner, "execution:"+first, request),
+		"a person who is not the owner": record(&Person{Email: "builder@example.com", Roles: []string{"architect"}}, "", request),
 	} {
 		var refused *HTTPError
 		if !errors.As(err, &refused) || refused.Code != 403 {
@@ -320,4 +334,22 @@ func TestStandaloneDraftAcceptanceLeavesTaskForImplementation(t *testing.T) {
 	checkWake("reply:"+questionID, "ordinary message admitted")
 	checkWake("task:"+task.Id, "awaiting implementation")
 	checkAwaitingImplementation()
+}
+
+func TestDesignChoiceAuthorityFollowsTheGrant(t *testing.T) {
+	full := &Person{Email: "site-agents", Grants: []personGrant{{Kind: "*"}}}
+	for name, c := range map[string]struct {
+		q    *Request
+		want bool
+	}{
+		"the owner":                        {&Request{person: &Person{Email: "owner@example.com", Owner: true}}, true},
+		"a machine with a full grant":      {&Request{person: full}, true},
+		"an agent acting under that grant": {&Request{person: full, agent: "execution:x"}, true},
+		"an architect":                     {&Request{person: &Person{Email: "builder@example.com", Roles: []string{"architect"}}}, false},
+		"no authenticated person":          {&Request{}, false},
+	} {
+		if got := designChoiceAuthority(c.q); got != c.want {
+			t.Errorf("%s: authority %v, want %v", name, got, c.want)
+		}
+	}
 }
