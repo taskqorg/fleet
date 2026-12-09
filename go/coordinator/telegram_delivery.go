@@ -232,7 +232,7 @@ func telegramStallDeliveryProblem(q *Request, row db.TelegramPrivateDecisionsRow
 	if err != nil || open {
 		return err
 	}
-	bot, err := problemOwner(q, "")
+	bot, err := newProblemOwner(q, "")
 	if err != nil {
 		return err
 	}

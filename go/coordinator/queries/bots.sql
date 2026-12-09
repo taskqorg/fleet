@@ -345,7 +345,7 @@ SELECT EXISTS (SELECT 1 FROM queued_message qm JOIN session s ON s.id = qm.sessi
 
 -- name: BotDuties :many
 -- Live bots with a problem duty (problems.go problemOwner), oldest first so a tie keeps its owner.
-SELECT b.id, b.project_id, s.duty FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
+SELECT b.id, b.project_id, s.duty, b.paused FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 WHERE b.tombstoned_at IS NULL AND s.duty ? 'problems' ORDER BY b.id;
 
 -- name: BotTurnAutomation :one

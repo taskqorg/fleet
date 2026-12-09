@@ -123,7 +123,8 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 	if evidence.TaskID != "" {
 		cause, source = taskRecoveryCause(evidence.TaskID, firstString(evidence.RecoveryKind, "stalled")), "task-recovery"
 	}
-	bot, err := problemOwner(q, "")
+	// The stage owner goes to a new or unowned Problem, so a paused duty bot is skipped (newProblemOwner).
+	bot, err := newProblemOwner(q, "")
 	if err != nil {
 		return err
 	}
@@ -133,8 +134,16 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
+		if manager != "" {
+			// A paused managing bot cannot run the manager stage.
+			if ok, err := botUnpaused(q, manager); err != nil {
+				return err
+			} else if !ok {
+				manager = ""
+			}
+		}
 		if manager == "" && bot == nil {
-			projectDuty, err := problemOwner(q, project)
+			projectDuty, err := newProblemOwner(q, project)
 			if err != nil {
 				return err
 			}
@@ -224,6 +233,15 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		}
 		if legacy.Phase == "snoozed" {
 			return nil
+		}
+		if bot == nil && stage != "owner" && legacy.OwnerBotID != nil {
+			// An owner that is live and still holds a Problem duty keeps the Problem; otherwise
+			// it stays unowned and reaches the Home line.
+			if held, err := holdsProblemDuty(q, *legacy.OwnerBotID); err != nil {
+				return err
+			} else if held {
+				bot = legacy.OwnerBotID
+			}
 		}
 		return workStallStage(q, legacy.ID, project, bot, stage, since, now)
 	}
@@ -670,9 +688,18 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 	watching := p.Source == "work-stall" && *p.StallStage == "system" && p.Phase == "watching"
 	if deadlineElapsed || (passEnded && !watching) {
 		if *p.StallStage == "manager" {
-			bot, err := problemOwner(q, "")
+			// The system stage takes a new owner: never a paused bot. Without an unpaused
+			// system duty the current owner stays when unpaused; otherwise none.
+			bot, err := newProblemOwner(q, "")
 			if err != nil {
 				return err
+			}
+			if bot == nil && p.OwnerBotID != nil {
+				if ok, err := botUnpaused(q, *p.OwnerBotID); err != nil {
+					return err
+				} else if ok {
+					bot = p.OwnerBotID
+				}
 			}
 			if err := workStallStage(q, p.ID, deref(p.ProjectID), bot, "system", *p.StallSince, now); err != nil {
 				return err
@@ -683,7 +710,7 @@ func advanceWorkStall(q *Request, now time.Time, previous db.OpenWorkStallsRow, 
 			return nil
 		}
 		if p.OwnerBotID == nil {
-			p.OwnerBotID, err = problemOwner(q, deref(p.ProjectID))
+			p.OwnerBotID, err = newProblemOwner(q, deref(p.ProjectID))
 			if err != nil {
 				return err
 			}

@@ -834,6 +834,7 @@ func TestTechnicalBlockerStaysOnPublishingProblem(t *testing.T) {
 		lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul,duty)
 			VALUES ($1,1,$1,'Routing','pm','','',CASE WHEN $1=$2 THEN '{"problems":{"projects":["hello-world"]}}' ELSE '{}' END::jsonb)`, bot, duty)
 	}
+	// A paused duty bot gets no new Problem: it stays unowned for the owner.
 	lifecycleSQL(t, e, `UPDATE bot SET paused=true WHERE id=$1`, duty)
 	taskID, sid, run := newID(), newID(), newID()
 	lifecycleSQL(t, e, `INSERT INTO task (id,project_id,title,state) VALUES ($1,$2,'Invented rollout','in_progress')`, taskID, project)
@@ -848,7 +849,7 @@ func TestTechnicalBlockerStaysOnPublishingProblem(t *testing.T) {
 			Operation: "host_landing", Reason: "outcome_unconfirmed",
 		})
 		return err
-	}); err != nil || deref(p.OwnerBotID) != duty {
+	}); err != nil || p.OwnerBotID != nil {
 		t.Fatalf("publishing Problem owner = %q, %v", deref(p.OwnerBotID), err)
 	}
 
@@ -871,7 +872,7 @@ func TestTechnicalBlockerStaysOnPublishingProblem(t *testing.T) {
 		t.Fatal(err)
 	}
 	problem := out.(contract.ProblemGetReply).Problem
-	if deref(problem.OwnerBotId) != duty || problem.QuestionId != nil || problem.Phase != contract.ProblemPhase(p.Phase) || problem.Count != 1 ||
+	if problem.OwnerBotId != nil || problem.QuestionId != nil || problem.Phase != contract.ProblemPhase(p.Phase) || problem.Count != 1 ||
 		jsonPathString(problem.Data, "delivery.headSha") != head ||
 		jsonPathString(problem.Data, "technicalBlockers.invented-landing-wait.text") != reason ||
 		jsonPathString(problem.Data, "technicalBlockers.invented-landing-wait.routingReason") != blockerPMRoutingReason {

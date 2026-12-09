@@ -376,7 +376,7 @@ ORDER BY victims DESC, project COLLATE "C", source COLLATE "C", reason COLLATE "
 -- name: PublishingProblemsForTechnicalAsk :many
 SELECT * FROM problem
 WHERE project_id = sqlc.arg(project_id)::text AND source = 'publishing-blocker'
- AND state = 'open' AND tombstoned_at IS NULL AND owner_bot_id IS NOT NULL
+ AND state = 'open' AND tombstoned_at IS NULL
  AND data#>>'{delivery,taskId}' = sqlc.arg(task_id)::text
  AND data#>>'{delivery,sessionId}' = sqlc.arg(session_id)::text
  AND data#>>'{delivery,executionId}' = sqlc.arg(execution_id)::text

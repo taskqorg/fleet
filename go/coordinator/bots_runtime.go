@@ -913,6 +913,9 @@ func botPauseOp(q *Request, r *contract.BotPauseRequest) (contract.BotPauseReply
 			return out, err
 		}
 		if !r.Paused {
+			if err := problemsAdoptOnResume(q, b.Id); err != nil {
+				return out, err
+			}
 			cursor, err := head(q.ctx(), q.tx)
 			if err != nil {
 				return out, err

@@ -1516,7 +1516,7 @@ func (q *Queries) PublishingProblemByTechnicalRequest(ctx context.Context, arg P
 const publishingProblemsForTechnicalAsk = `-- name: PublishingProblemsForTechnicalAsk :many
 SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until FROM problem
 WHERE project_id = $1::text AND source = 'publishing-blocker'
- AND state = 'open' AND tombstoned_at IS NULL AND owner_bot_id IS NOT NULL
+ AND state = 'open' AND tombstoned_at IS NULL
  AND data#>>'{delivery,taskId}' = $2::text
  AND data#>>'{delivery,sessionId}' = $3::text
  AND data#>>'{delivery,executionId}' = $4::text
