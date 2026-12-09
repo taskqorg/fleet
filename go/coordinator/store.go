@@ -210,7 +210,7 @@ func acquireTxLocksMode(ctx context.Context, tx pgx.Tx, noWait bool, keys ...str
 				return advisoryBusyError(k)
 			}
 		} else {
-			timing, _ := ctx.Value(connIngestTimingKey{}).(*connIngestTiming)
+			timing, _ := ctx.Value(storeWriteTimingKey{}).(*storeWriteTiming)
 			var start time.Time
 			if timing != nil {
 				start = time.Now()
@@ -353,15 +353,24 @@ func retryable(err error) bool {
 	return errors.As(err, &pe) && (pe.Code == "40001" || pe.Code == "40P01")
 }
 
+// Callers opt in for synchronous writes and own the accumulated timings.
+type storeWriteTimingKey struct{}
+
+type storeWriteTiming struct {
+	writeAdmission, writeLock, writeWork, writeSettlement          time.Duration
+	writeBackoff, endHooks                                         time.Duration
+	writeAttempts, writeBegun, writeCommitted, writeRetries, hooks int
+}
+
 // txLocks runs fn in a transaction holding sorted locks. Every production write to person, person_grant,
 // project initial_member or host holds GLOBAL, so authWrites/authGeneration fencing and authPeople/authHosts
 // invalidation apply only to writes holding GLOBAL; scoped writes (host polls, messages, receipts, tasks) leave
 // the auth cache and shared stream generations untouched.
 func (s *Store) txLocks(ctx context.Context, sc *Scope, write bool, locks []string, retry bool, fn func(pgx.Tx) error) error {
 	var sorted []string
-	var timing *connIngestTiming
+	var timing *storeWriteTiming
 	if write {
-		timing, _ = ctx.Value(connIngestTimingKey{}).(*connIngestTiming)
+		timing, _ = ctx.Value(storeWriteTimingKey{}).(*storeWriteTiming)
 		var err error
 		sorted, err = sortLocks(locks)
 		if err != nil {
@@ -411,7 +420,7 @@ func (s *Store) txLocks(ctx context.Context, sc *Scope, write bool, locks []stri
 	}
 }
 
-func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []string, timing *connIngestTiming, fn func(pgx.Tx) error) error {
+func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []string, timing *storeWriteTiming, fn func(pgx.Tx) error) error {
 	opts := pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
 	if !write {
 		opts = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}

@@ -26,17 +26,13 @@ var ingestMu sync.Mutex
 
 // Only the periodic ingest span publishes these totals. Write timing is passed to Store
 // for individual call writes, excluding the dedup read and the deferred spend wake.
-type connIngestTimingKey struct{}
-
 type connIngestTiming struct {
-	mutexWait, spoolReadParse, spoolCleanup, spendWake             time.Duration
-	dedupRead, dedupQuery                                          time.Duration
-	writeAdmission, writeLock, writeWork, writeSettlement          time.Duration
-	writeBackoff, endHooks                                         time.Duration
-	files, fileReadErrors, lineBytes, candidates, duplicates       int
-	parseErrors, completed, retryLines, dedupReads                 int
-	writeAttempts, writeBegun, writeCommitted, writeRetries, hooks int
-	spoolScan, spendWakeOutcome                                    string
+	storeWriteTiming
+	mutexWait, spoolReadParse, spoolCleanup, spendWake       time.Duration
+	dedupRead, dedupQuery                                    time.Duration
+	files, fileReadErrors, lineBytes, candidates, duplicates int
+	parseErrors, completed, retryLines, dedupReads           int
+	spoolScan, spendWakeOutcome                              string
 }
 
 func (t *connIngestTiming) record(span *obs.Span, added int) {
@@ -134,7 +130,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 	writeCtx := ctx
 	if span := obs.From(ctx); span != nil && span.Name == "connections.ingest" {
 		defer func() { timing.record(span, added) }()
-		writeCtx = context.WithValue(ctx, connIngestTimingKey{}, &timing)
+		writeCtx = context.WithValue(ctx, storeWriteTimingKey{}, &timing.storeWriteTiming)
 	}
 	if gatewayDir() == "" {
 		return 0, nil
