@@ -452,3 +452,109 @@ func TestRendererDoesNotStartWithUnsyncedClaim(t *testing.T) {
 		t.Fatalf("uncertain claim was replayed: %+v %v", out, err)
 	}
 }
+
+// On PDS18 the updater builds the approval from the signed release, and that
+// approval names no release commit. Its stage is refused: the archive is
+// downloaded once, the refusal reported once, and no guest is started.
+func TestRendererBuiltApprovalIsRefusedOncePerRelease(t *testing.T) {
+	f := newFixture(t)
+	const version = "1.261129.1"
+	want, launch := f.rendererRelease(version)
+	at := "/download/v" + version + "/"
+	archive := at + want.archiveName()
+	body := f.files[archive]
+	f.override = func(path string, n int) []byte {
+		if path == archive && n == 1 {
+			return append([]byte("damaged in transit "), body...)
+		}
+		return nil
+	}
+	manifest := func() ([]byte, error) { return launch, nil }
+	probe := func(rendererApproval, [32]byte, func() error) (*contract.RendererWorkerChecks, error) {
+		t.Fatal("a built approval started a guest")
+		return nil, nil
+	}
+	var last contract.RendererQualification
+	pass := func(v string, launch []byte) error {
+		t.Helper()
+		result, err := f.u.qualifyRelease(f.root, contract.DesignCaptureHost, v, launch, last, manifest, probe)
+		if result.State != "refused" || str(result.ReleaseCommit) != "" {
+			t.Fatalf("built approval reached %+v %v", result, err)
+		}
+		last = result
+		return err
+	}
+	if err := pass(version, launch); err == nil || str(last.Reason) != "signed_stage_unavailable" || f.served[archive] != 1 {
+		t.Fatalf("damaged download was not left for retry: %+v %v", last, err)
+	}
+	reported := 0
+	for range 4 {
+		if pass(version, launch) != nil {
+			reported++
+		}
+		if str(last.Reason) != rendererStageRefused || str(last.ReleaseSha256) != want.ReleaseSHA {
+			t.Fatalf("refusal was not final: %+v", last)
+		}
+	}
+	if reported != 1 || f.served[archive] != 2 {
+		t.Fatalf("refusal reported %d times, archive downloaded %d times", reported, f.served[archive])
+	}
+	sig := f.files[at+"SHA256SUMS.sig"]
+	delete(f.files, at+"SHA256SUMS.sig")
+	if err := pass(version, launch); err == nil || str(last.Reason) != rendererStageRefused {
+		t.Fatalf("a failed signature fetch replaced the final receipt: %+v %v", last, err)
+	}
+	f.files[at+"SHA256SUMS.sig"] = sig
+	if err := pass(version, launch); err != nil || f.served[archive] != 2 {
+		t.Fatalf("download repeated after a signature outage: %v %d", err, f.served[archive])
+	}
+	if exists(filepath.Join(f.root, want.ReleaseSHA)) || exists(filepath.Join(f.root, rendererPendingStage)) ||
+		exists(filepath.Join(f.root, "request-release-1-261129-1.json")) {
+		t.Fatal("a refused stage was retained or bound")
+	}
+	if err := pass(version, append(launch[:len(launch):len(launch)], ' ')); err == nil || f.served[archive] != 3 {
+		t.Fatalf("a changed launch manifest reused the old refusal: %v %d", err, f.served[archive])
+	}
+	next, nextLaunch := f.rendererRelease("1.261129.2")
+	nextArchive := "/download/v1.261129.2/" + next.archiveName()
+	if err := pass("1.261129.2", nextLaunch); err == nil || str(last.ReleaseVersion) != "1.261129.2" || f.served[nextArchive] != 1 {
+		t.Fatalf("a new release reused the old refusal: %+v %v", last, err)
+	}
+}
+
+// What the signed bytes decide is final. A failed download is not.
+func TestRendererStageRefusalIsFinalOnlyForSignedBytes(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		archive      func(*fixture, string) []byte
+	}{
+		{"absent", "signed_stage_unavailable", func(*fixture, string) []byte { return nil }},
+		{"not gzip", rendererStageRefused, func(*fixture, string) []byte { return []byte("invented bytes, not an archive") }},
+		{"truncated", rendererStageRefused, func(f *fixture, path string) []byte { return f.files[path][:len(f.files[path])/2] }},
+		{"intact", "", func(f *fixture, path string) []byte { return f.files[path] }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			a, _ := f.rendererRelease("1.261129.1")
+			at := "/download/v" + a.ReleaseVersion + "/"
+			body := tc.archive(f, at+a.archiveName())
+			delete(f.files, at+a.archiveName())
+			if body != nil {
+				digest := sha256.Sum256(body)
+				a.ReleaseSHA = hex.EncodeToString(digest[:])
+				sums := []byte(a.ReleaseSHA + "  " + a.archiveName() + "\n")
+				f.files[at+a.archiveName()], f.files[at+"SHA256SUMS"], f.files[at+"SHA256SUMS.sig"] = body, sums, ed25519.Sign(f.priv, sums)
+			}
+			out, err := f.u.qualifyRenderer(f.root, a, func() ([]byte, error) { return nil, errors.New("invented absent launch") }, nil)
+			if tc.reason == "" {
+				if err != nil || out.State != "staged" {
+					t.Fatalf("intact signed archive was not staged: %+v %v", out, err)
+				}
+				return
+			}
+			if err == nil || out.State != "refused" || str(out.Reason) != tc.reason {
+				t.Fatalf("reached %+v %v, want %s", out, err, tc.reason)
+			}
+		})
+	}
+}
