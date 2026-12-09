@@ -320,6 +320,23 @@ func (q *Queries) ReceiptOf(ctx context.Context, id string) (ReceiptOfRow, error
 	return i, err
 }
 
+const sessionAddStartAlias = `-- name: SessionAddStartAlias :exec
+UPDATE session SET payload = jsonb_set(payload, '{startAliases}',
+  coalesce(payload->'startAliases', '[]'::jsonb) || jsonb_build_array($1::text)), updated_at = now()
+WHERE id = $2
+`
+
+type SessionAddStartAliasParams struct {
+	StartRequest string
+	ID           string
+}
+
+// A start reused for a waiting review: its request identity answers the same conversation on a retry.
+func (q *Queries) SessionAddStartAlias(ctx context.Context, arg SessionAddStartAliasParams) error {
+	_, err := q.db.Exec(ctx, sessionAddStartAlias, arg.StartRequest, arg.ID)
+	return err
+}
+
 const sessionByID = `-- name: SessionByID :one
 SELECT id, code, project_id, task_id, host_id, actor, directed_by, director_access_revoked_at, parent_execution_id, created_by_execution_id, created_by_session_id, source_session_id, pipeline_run_id, created_at, archived_at, title, title_by, title_call, title_attempt_at, title_attempts, title_unknown_call, payload, seq, updated_at, tombstoned_at, bot_id, subject FROM session WHERE id=$1
 `
@@ -581,8 +598,81 @@ func (q *Queries) SessionReleasePending(ctx context.Context, sessionID *string) 
 	return column_1, err
 }
 
+const sessionWaitingDuplicate = `-- name: SessionWaitingDuplicate :one
+SELECT s.id, e.id AS execution_id, coalesce(e.data->>'waitDetail','')::text AS wait_detail
+FROM session s
+JOIN execution e ON e.session_id = s.id
+JOIN session c ON c.id = s.created_by_session_id
+WHERE s.project_id = $1::text AND s.archived_at IS NULL AND s.tombstoned_at IS NULL AND s.bot_id IS NULL
+ AND coalesce(s.directed_by,'') = $2::text
+ AND s.created_by_session_id = $3::text
+ AND $4::text <> '' AND s.payload->>'reviewBriefHash' = $4::text
+ AND s.payload->'agentConfig'->>'id' IS NOT DISTINCT FROM $5::text
+ AND coalesce(s.payload->>'role','') = $6::text
+ AND coalesce(s.payload->>'access','') = $7::text
+ AND coalesce(s.payload->>'branch','false') = $8::text
+ AND coalesce(s.payload->>'siteTargetId','') = $9::text
+ AND coalesce(s.payload->>'reviewChoice','') = $10::text
+ AND coalesce(s.payload->>'account','') = $11::text AND coalesce(s.host_id,'') = $12::text
+ AND CASE WHEN $13::text <> '' THEN s.task_id = $13::text
+     ELSE s.task_id IS NULL AND $14::text <> '' AND c.task_id = $14::text END
+ AND e.kind = 'agent_run' AND e.state = 'preparing' AND e.host_id IS NULL AND e.tombstoned_at IS NULL
+ AND e.data->>'stopRequested' IS DISTINCT FROM 'true'
+ORDER BY e.seq DESC
+LIMIT 1
+`
+
+type SessionWaitingDuplicateParams struct {
+	ProjectID       string
+	DirectedBy      string
+	CallerSessionID string
+	BriefHash       string
+	ProfileID       *string
+	Role            string
+	Access          string
+	Branch          string
+	SiteTargetID    string
+	ReviewChoice    string
+	Account         string
+	HostID          string
+	TaskID          string
+	CallerTaskID    string
+}
+
+type SessionWaitingDuplicateRow struct {
+	ID          string
+	ExecutionID string
+	WaitDetail  string
+}
+
+// The review conversation the same caller started with the same brief (director, profile, role, access, branch, site
+// target, review choice, account and host included) for exactly the same task, whose run still waits to place (queued:
+// no host, no stop). A task wake that would start an identical review reuses it.
+func (q *Queries) SessionWaitingDuplicate(ctx context.Context, arg SessionWaitingDuplicateParams) (SessionWaitingDuplicateRow, error) {
+	row := q.db.QueryRow(ctx, sessionWaitingDuplicate,
+		arg.ProjectID,
+		arg.DirectedBy,
+		arg.CallerSessionID,
+		arg.BriefHash,
+		arg.ProfileID,
+		arg.Role,
+		arg.Access,
+		arg.Branch,
+		arg.SiteTargetID,
+		arg.ReviewChoice,
+		arg.Account,
+		arg.HostID,
+		arg.TaskID,
+		arg.CallerTaskID,
+	)
+	var i SessionWaitingDuplicateRow
+	err := row.Scan(&i.ID, &i.ExecutionID, &i.WaitDetail)
+	return i, err
+}
+
 const sessionsByStartRequest = `-- name: SessionsByStartRequest :many
-SELECT id, code, project_id, task_id, host_id, actor, directed_by, director_access_revoked_at, parent_execution_id, created_by_execution_id, created_by_session_id, source_session_id, pipeline_run_id, created_at, archived_at, title, title_by, title_call, title_attempt_at, title_attempts, title_unknown_call, payload, seq, updated_at, tombstoned_at, bot_id, subject FROM session WHERE payload->>'startRequest' = $1::text ORDER BY seq
+SELECT id, code, project_id, task_id, host_id, actor, directed_by, director_access_revoked_at, parent_execution_id, created_by_execution_id, created_by_session_id, source_session_id, pipeline_run_id, created_at, archived_at, title, title_by, title_call, title_attempt_at, title_attempts, title_unknown_call, payload, seq, updated_at, tombstoned_at, bot_id, subject FROM session WHERE payload->>'startRequest' = $1::text
+ OR payload->'startAliases' @> jsonb_build_array($1::text) ORDER BY seq
 `
 
 func (q *Queries) SessionsByStartRequest(ctx context.Context, startRequest string) ([]Session, error) {
