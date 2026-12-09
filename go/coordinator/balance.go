@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -306,7 +307,15 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 	if err != nil {
 		return out, err
 	}
-	stageOne := balanceStageOne(&out, settings, o.now)
+	coding, _, err := readModelClass(q, codingClass, 0)
+	if err != nil {
+		var he *HTTPError
+		if !asHTTP(err, &he) || (he.Code != 400 && he.Code != 404) {
+			return out, err
+		}
+		coding = contract.ModelClassDefinition{}
+	}
+	stageOne := balanceStageOne(&out, coding, settings, o.now)
 	out.StageOne = &stageOne
 	return out, nil
 }
@@ -620,7 +629,31 @@ func balancePreferenceView(setting contract.BalancePreferenceSetting, now int64)
 	return out
 }
 
-func balanceStageOne(out *contract.BalanceViewReply, settings contract.PersonSettings, now int64) contract.BalanceStageOne {
+// codingPreferencePreview compares each option with the current coding order.
+func codingPreferencePreview(class contract.ModelClassDefinition, settings contract.PersonSettings, harness string, now int64) *contract.BalanceStageOneAgentCodingPreferences {
+	settings.HarnessPreferences = maps.Clone(settings.HarnessPreferences)
+	if settings.HarnessPreferences == nil {
+		settings.HarnessPreferences = map[string]contract.BalancePreferenceSetting{}
+	}
+	base := orderedModelCandidates(class, settings, now)
+	if len(base) == 0 {
+		return nil
+	}
+	preview := func(value contract.BalancePreference) contract.BalanceCodingPreference {
+		settings.HarnessPreferences[harness] = contract.BalancePreferenceSetting{Value: value}
+		ordered := orderedModelCandidates(class, settings, now)
+		return contract.BalanceCodingPreference{
+			Harness: string(ordered[0].Harness), Model: ordered[0].Model,
+			ChangesOrder: !slices.Equal(base, ordered),
+		}
+	}
+	return &contract.BalanceStageOneAgentCodingPreferences{
+		Prefer: preview(contract.BalancePreferencePrefer), Default: preview(contract.BalancePreferenceDefault),
+		Avoid: preview(contract.BalancePreferenceAvoid),
+	}
+}
+
+func balanceStageOne(out *contract.BalanceViewReply, coding contract.ModelClassDefinition, settings contract.PersonSettings, now int64) contract.BalanceStageOne {
 	computers := make([]contract.BalanceStageOneComputer, 0, len(out.Hosts))
 	hostByID := make(map[string]contract.BalanceHost, len(out.Hosts))
 	for _, h := range out.Hosts {
@@ -680,37 +713,22 @@ func balanceStageOne(out *contract.BalanceViewReply, settings contract.PersonSet
 		{"antigravity", "Antigravity"},
 	}
 	agents := make([]contract.BalanceStageOneAgent, 0, len(harnessOrder))
-	bestHarness, bestHost := "", ""
-	bestScore := -1
+	next := "Ordinary coding model order is unavailable."
+	order := orderedModelCandidates(coding, settings, now)
+	if len(order) > 0 {
+		next = "First model for ordinary coding: " + order[0].Model + "."
+	}
 	preferredBlocked := ""
-
 	for _, h := range harnessOrder {
 		pref := effectivePreference(settings.HarnessPreferences[h.id], now)
-		avail, reason, candHost, candScore := stageOneHarnessAvailability(h.id, out.Subscriptions, hostByID, now)
-		if candHost != "" {
-			prefBoost := 0
-			if pref == "prefer" {
-				prefBoost = 2000
-			} else if pref == "default" {
-				prefBoost = 1000
-			}
-			score := prefBoost + candScore
-			if score > bestScore {
-				bestScore = score
-				bestHarness = h.name
-				bestHost = candHost
-			}
-		} else if pref == "prefer" && preferredBlocked == "" {
+		avail, reason := stageOneHarnessAvailability(h.id, out.Subscriptions, hostByID, now)
+		if len(order) > 0 && string(order[0].Harness) == h.id && reason != "" {
 			preferredBlocked = h.name + " cannot start. " + reason
 		}
 		agents = append(agents, contract.BalanceStageOneAgent{
 			Id: h.id, Name: h.name, Running: runningByHarness[h.id], Value: string(pref), Availability: avail,
+			CodingPreferences: codingPreferencePreview(coding, settings, h.id, now),
 		})
-	}
-
-	next := "No new task can start right now."
-	if bestHarness != "" && bestHost != "" {
-		next = "The next new task goes to " + bestHarness + " on " + bestHost + "."
 	}
 
 	queuedMap := map[string]int64{}
@@ -753,7 +771,7 @@ func balanceStageOne(out *contract.BalanceViewReply, settings contract.PersonSet
 	}
 }
 
-func stageOneHarnessAvailability(harness string, subs []contract.BalanceSubscription, hosts map[string]contract.BalanceHost, now int64) (avail, reason, bestHost string, bestScore int) {
+func stageOneHarnessAvailability(harness string, subs []contract.BalanceSubscription, hosts map[string]contract.BalanceHost, now int64) (avail, reason string) {
 	hasSub := false
 	hasIntakeSub := false
 	var pausedHost string
@@ -780,33 +798,23 @@ func stageOneHarnessAvailability(harness string, subs []contract.BalanceSubscrip
 				pausedUntil = h.IntakeChange.Until
 				continue
 			}
-			score := 100 - int(h.Running)
-			if h.Intake == "in" {
-				score += 500
-			}
-			if bestHost == "" || score > bestScore {
-				bestScore = score
-				bestHost = h.Id
-			}
+			return "Yes", ""
 		}
 	}
-	if bestHost != "" {
-		return "Yes", "", bestHost, bestScore
-	}
 	if !hasSub {
-		return "No · No account configured", "No account is configured.", "", 0
+		return "No · No account configured", "No account is configured."
 	}
 	if !hasIntakeSub {
-		return "No · All accounts are paused", "All accounts are paused.", "", 0
+		return "No · All accounts are paused", "All accounts are paused."
 	}
 	if pausedHost != "" {
 		if pausedUntil != nil && *pausedUntil > now {
 			t := time.UnixMilli(*pausedUntil).UTC().Format("15:04")
-			return "No · " + pausedHost + " is paused until " + t, "It is signed in only on " + pausedHost + ", which is paused until " + t + ".", "", 0
+			return "No · " + pausedHost + " is paused until " + t, "It is signed in only on " + pausedHost + ", which is paused until " + t + "."
 		}
-		return "No · " + pausedHost + " is paused", "It is signed in only on " + pausedHost + ", which is paused.", "", 0
+		return "No · " + pausedHost + " is paused", "It is signed in only on " + pausedHost + ", which is paused."
 	}
-	return "No · No ready login on an active computer", "No ready login on an active computer.", "", 0
+	return "No · No ready login on an active computer", "No ready login on an active computer."
 }
 
 func stageOneNowSplit(running map[string]int64) []int64 {
@@ -850,7 +858,7 @@ func stageOneSpendSplit(spend *contract.BalanceSpend, subHarness map[string]stri
 
 func balancePlacementOrder(order contract.DispatchOrder) []string {
 	lines := []string{
-		"A new run uses its fixed harness and model or its model class. Your active harness and model preferences order that class before dispatch applies the run's requirements.",
+		"A new run uses its fixed harness and model or its model class. Your active harness and model preferences order candidates within each model tier before dispatch applies the run's requirements.",
 		"Eligible subscriptions follow the director's accounts and then the project take rules, with the project's subscription list used within each group.",
 		"An explicit host or subscription choice constrains dispatch. Equally preferred routes use the least loaded eligible host, with spare hosts last.",
 		"A continuation first tries its home host and login for the selected harness.",

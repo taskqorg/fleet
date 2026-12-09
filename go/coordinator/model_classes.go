@@ -18,7 +18,20 @@ type modelClassBinding struct {
 	Routine *contract.DefinitionRef `json:"routine,omitempty"`
 }
 
-const codingRoutineClass = "coding-routine"
+const (
+	codingClass        = "coding"
+	codingRoutineClass = "coding-routine"
+)
+
+// These models are routine-only, including in coding revisions pinned before the tier split.
+func routineOnlyCodingModel(model string) bool {
+	switch model {
+	case "gemini-4-hydrogen-low", "gpt-6-luna", "claude-haiku-4-5-20251001":
+		return true
+	default:
+		return false
+	}
+}
 
 func routineTaskTitle(title string) bool {
 	scope, outcome, ok := strings.Cut(title, ":")
@@ -119,10 +132,11 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 		return []*candidate{{Skipped: "Model class revision is missing", Cause: "placement:model-class:" + p.ModelClass}}, nil
 	}
 	class, err := pinnedModelClass(q, *ref)
-	if routineRef := modelClassRefOf(refs, codingRoutineClass); err == nil && p.ModelClass == "coding" && routineRef != nil {
+	tiers := []contract.ModelClassDefinition{class}
+	if routineRef := modelClassRefOf(refs, codingRoutineClass); err == nil && p.ModelClass == codingClass && routineRef != nil {
 		var routine contract.ModelClassDefinition
 		routine, err = pinnedModelClass(q, *routineRef)
-		class.Candidates = append(routine.Candidates, class.Candidates...)
+		tiers = []contract.ModelClassDefinition{routine, class}
 	}
 	if err != nil {
 		var he *HTTPError
@@ -144,9 +158,27 @@ func (a *App) rankCandidates(q *Request, e *dispatchExecution, k *dispatchContex
 		}
 		parentHarness = harnessOfProfile(parent.AgentConfig)
 	}
-	for _, model := range orderedModelCandidates(class, ps, nowMs()) {
+	// Routine starts try their title-selected tier first, then fall back to standard coding.
+	// Keep each tier intact through both model and resource preference sorting.
+	now := nowMs()
+	for _, tier := range tiers {
+		ranked, err := a.rankModelTier(q, e, k, cfg, ref, tier, ps, now, parentHarness)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ranked...)
+	}
+	if len(out) == 0 {
+		return []*candidate{{Skipped: "No model belongs to the selected tier", Cause: "placement:model-class:" + class.Id}}, nil
+	}
+	return out, nil
+}
+
+func (a *App) rankModelTier(q *Request, e *dispatchExecution, k *dispatchContext, cfg contract.Profile, ref *contract.DefinitionRef, tier contract.ModelClassDefinition, settings contract.PersonSettings, now int64, parentHarness string) ([]*candidate, error) {
+	var out []*candidate
+	for _, model := range orderedModelCandidates(tier, settings, now) {
 		harness := string(model.Harness)
-		cause := "placement:model-class:" + class.Id + ":" + harness
+		cause := "placement:model-class:" + tier.Id + ":" + harness
 		if parentHarness != "" && harness != parentHarness {
 			out = append(out, &candidate{Harness: harness, Model: model.Model, Effort: model.Effort,
 				Skipped: "Child profile requires the parent harness " + parentHarness, Cause: cause})
@@ -219,7 +251,7 @@ func bindModelCandidate(q *Request, e *dispatchExecution, c *candidate) error {
 		return fail(409, "Source profile revision is missing")
 	}
 	s.ModelBinding = &modelClassBinding{Class: *c.modelClassRef, Profile: refs[index]}
-	if p.ModelClass == "coding" {
+	if p.ModelClass == codingClass {
 		s.ModelBinding.Routine = modelClassRefOf(refs, codingRoutineClass)
 	}
 	s.AgentConfig, e.AgentConfig = c.modelProfile, c.modelProfile

@@ -20,6 +20,17 @@ func (v *BalanceChange) Validate() error {
 	return nil
 }
 
+type BalanceCodingPreference struct {
+	ChangesOrder bool   `json:"changesOrder"`
+	Harness      string `json:"harness"`
+	Model        string `json:"model"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceCodingPreference) Validate() error {
+	return nil
+}
+
 type BalanceHost struct {
 	CanEdit        *bool           `json:"canEdit,omitempty"`
 	Cap            *int64          `json:"cap"`
@@ -589,15 +600,41 @@ func (v *BalanceStageOneAccount) Validate() error {
 }
 
 type BalanceStageOneAgent struct {
-	Availability string `json:"availability"`
-	Id           string `json:"id"`
-	Name         string `json:"name"`
-	Running      int64  `json:"running"`
-	Value        string `json:"value"`
+	Availability      string                                 `json:"availability"`
+	CodingPreferences *BalanceStageOneAgentCodingPreferences `json:"codingPreferences,omitempty"`
+	Id                string                                 `json:"id"`
+	Name              string                                 `json:"name"`
+	Running           int64                                  `json:"running"`
+	Value             string                                 `json:"value"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *BalanceStageOneAgent) Validate() error {
+	if v.CodingPreferences != nil {
+		if err := Check(v.CodingPreferences, "codingPreferences"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type BalanceStageOneAgentCodingPreferences struct {
+	Avoid   BalanceCodingPreference `json:"avoid"`
+	Default BalanceCodingPreference `json:"default"`
+	Prefer  BalanceCodingPreference `json:"prefer"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceStageOneAgentCodingPreferences) Validate() error {
+	if err := Check(&v.Avoid, "avoid"); err != nil {
+		return err
+	}
+	if err := Check(&v.Default, "default"); err != nil {
+		return err
+	}
+	if err := Check(&v.Prefer, "prefer"); err != nil {
+		return err
+	}
 	return nil
 }
 

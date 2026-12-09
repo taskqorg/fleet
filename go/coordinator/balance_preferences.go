@@ -374,9 +374,12 @@ func modelPreference(ps contract.PersonSettings, c contract.ModelClassCandidate,
 	}
 }
 
-// orderedModelCandidates is shared by dispatch and balance reads. Requirements are evaluated per candidate in dispatch.
+// orderedModelCandidates is shared by dispatch and balance reads. It ranks one tier at a time.
 func orderedModelCandidates(class contract.ModelClassDefinition, ps contract.PersonSettings, now int64) []contract.ModelClassCandidate {
 	out := slices.Clone(class.Candidates)
+	if class.Id == codingClass {
+		out = slices.DeleteFunc(out, func(c contract.ModelClassCandidate) bool { return routineOnlyCodingModel(c.Model) })
+	}
 	slices.SortStableFunc(out, func(a, b contract.ModelClassCandidate) int {
 		return modelPreference(ps, a, now) - modelPreference(ps, b, now)
 	})

@@ -1,3 +1,13 @@
+type CodingPreference = { model: string; changesOrder: boolean };
+type Agent = {
+  id: string;
+  name: string;
+  running: number;
+  value: string;
+  availability: string;
+  codingPreferences?: Record<'prefer' | 'default' | 'avoid', CodingPreference>;
+};
+
 export const clock = Date.parse('2026-12-09T14:00:00Z');
 export const hour = 3_600_000;
 export const initial = {
@@ -8,7 +18,7 @@ export const initial = {
     { id: 'codex', name: 'Codex', running: 6, value: 'default', availability: 'Yes' },
     { id: 'claude', name: 'Claude', running: 0, value: 'prefer', availability: 'No · Mac is paused until 18:00' },
     { id: 'antigravity', name: 'Antigravity', running: 3, value: 'default', availability: 'Yes' },
-  ],
+  ] as Agent[],
   accounts: [
     { id: 'codex-main', name: 'Codex · Main', running: 4, value: 'in', used: 62, reset: clock + 2 * hour, ready: ['pds18', 'Mac'], unfinished: [] },
     { id: 'codex-team', name: 'Codex · Team', running: 2, value: 'in', used: 28, reset: clock + 5 * hour, ready: ['pds18', 'pds19'], unfinished: [] },

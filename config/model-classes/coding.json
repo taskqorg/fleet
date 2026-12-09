@@ -6,10 +6,6 @@
       "model": "gpt-6.2-sol"
     },
     {
-      "harness": "antigravity",
-      "model": "gemini-4-hydrogen-low"
-    },
-    {
       "harness": "claude",
       "model": "sonnet"
     }
