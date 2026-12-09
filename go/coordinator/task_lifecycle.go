@@ -691,6 +691,16 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil || opened {
 		return "result or decision offered", time.Time{}, err
 	}
+	if state == "waiting" {
+		current, err := taskLoad(q, t.ID)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		switch reason := deref(current.WaitReason); reason {
+		case awaitingDeliveryProof, awaitingLiveCheckProof, awaitingAcceptancePolicy:
+			return reason, time.Time{}, nil
+		}
+	}
 	if e != nil && latest.AutomaticStop == "deadline" && deref(recovery.ExecutionID) == latest.ID && idleExecutionNeedsDecision(latest) {
 		if blocked, err := taskRecoveryReplayBlocked(q, t.ID, latest.SessionID); err != nil || blocked {
 			return "technical recovery blocked", time.Time{}, err

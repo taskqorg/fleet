@@ -34,7 +34,7 @@ func TestAgentRequestTaskAcceptance(t *testing.T) {
 		{name: "project-disabled", project: "accept-off"},
 		{name: "project-unset", project: "accept-unset"},
 		{name: "visual", requirements: `{"visualImpact":"visual"}`},
-		{name: "human-flag", requirements: `{"requireHumanAcceptance":true}`},
+		{name: "human-flag", requirements: `{"acceptance":"human"}`},
 		{name: "human-mode", requirements: `{"acceptance":"human"}`},
 		{name: "task-opt-out", requirements: `{"autoAccept":false}`},
 		{name: "operator-offer", person: true},
@@ -135,7 +135,7 @@ func TestNonPRBotDiagnosticAutoAcceptance(t *testing.T) {
 	}{
 		{name: "bot diagnostic", requirements: "{}", want: true},
 		{name: "human acceptance", requirements: `{"acceptance":"human"}`},
-		{name: "explicit human requirement", requirements: `{"visualImpact":"nonvisual","requireHumanAcceptance":true}`},
+		{name: "explicit human requirement", requirements: `{"visualImpact":"nonvisual","acceptance":"human"}`},
 		{name: "visual result", requirements: `{"visualImpact":"visual"}`},
 		{name: "unknown impact", requirements: `{"visualImpact":"unknown"}`},
 		{name: "minor UI result", requirements: `{"visualImpact":"minor-ui"}`},
@@ -192,7 +192,7 @@ func TestNonPRBotDiagnosticSettlementPostgres(t *testing.T) {
 		retained, autoAccept, needsReconcile bool
 	}{
 		{id: "diagnostic", requirements: `{"visualImpact":"nonvisual"}`, retained: true, autoAccept: true},
-		{id: "human", requirements: `{"visualImpact":"nonvisual","requireHumanAcceptance":true}`, retained: true},
+		{id: "human", requirements: `{"visualImpact":"nonvisual","acceptance":"human"}`, retained: true},
 		{id: "visual", requirements: `{"visualImpact":"visual"}`, retained: true},
 		{id: "no-artifact", requirements: `{"visualImpact":"nonvisual"}`},
 		{id: "follow-up", requirements: `{"visualImpact":"nonvisual"}`, needsReconcile: true},

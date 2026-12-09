@@ -74,16 +74,15 @@ func TestProblemRecoverOfferAcceptance(t *testing.T) {
 	}{
 		{name: "diagnostic", requirements: `{"requireHumanAcceptance":false}`, accepted: true},
 		{name: "merged", destination: prURL, delivered: true, accepted: true},
-		{name: "unverified-pr", destination: prURL, offerStatus: "needs_evidence", blockedReason: "Task is waiting for the required verified delivery"},
+		{name: "unverified-pr", destination: prURL, offerStatus: "needs_evidence", blockedReason: awaitingDeliveryProof},
 		{name: "missing-live-check", destination: prURL, delivered: true, requirements: string(jsonBytes(doc{"liveCheck": liveCheck})),
-			offerStatus: "needs_evidence", blockedReason: "Task is waiting for the required live check"},
+			offerStatus: "needs_evidence", blockedReason: awaitingLiveCheckProof},
 		{name: "closed", closeBeforeRead: true, recoveryState: "closed", blockedReason: "Expected an open task recovery Problem"},
 		{name: "closes-after-preview", closeAfterRead: true, blockedReason: "Expected an open task recovery Problem"},
 		{name: "stale", stale: true, recoveryState: "stale", blockedReason: "The Problem describes an earlier execution"},
 		{name: "project-disabled", project: "recovery-manual"},
 		{name: "project-unset", project: "recovery-unset"},
-		{name: "explicit-human", requirements: `{"requireHumanAcceptance":true}`},
-		{name: "manual-mode", requirements: `{"acceptance":"human"}`},
+		{name: "explicit-human", requirements: `{"acceptance":"human"}`},
 		{name: "task-opt-out", requirements: `{"autoAccept":false}`},
 		{name: "visual", requirements: `{"visualImpact":"visual"}`},
 		{name: "earlier-result", earlier: true},
@@ -233,11 +232,11 @@ func TestProblemRecoverOfferAcceptance(t *testing.T) {
 				return
 			}
 			var humanOnly bool
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (data->>'humanOnly')::boolean FROM question WHERE id=$1`, question.Id).Scan(&humanOnly); err != nil {
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data ? 'humanOnly' FROM question WHERE id=$1`, question.Id).Scan(&humanOnly); err != nil {
 				t.Fatal(err)
 			}
-			if !humanOnly || task.State == "completed" || len(open.Questions) != 1 || open.Questions[0].Id != question.Id {
-				t.Fatalf("want a human-only offer, got humanOnly=%t, task %s, offers %+v", humanOnly, task.State, open.Questions)
+			if humanOnly || task.State == "completed" || len(open.Questions) != 1 || open.Questions[0].Id != question.Id {
+				t.Fatalf("want an open offer, got humanOnly=%t, task %s, offers %+v", humanOnly, task.State, open.Questions)
 			}
 		})
 	}

@@ -60,7 +60,7 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 			}
 			item.Status, item.Reason = "blocked", &refusal.Msg
 			switch err {
-			case errRecoveryDeliveryPending, errRequiredRecoveryDelivery, errRequiredRecoveryDeliveryOrLiveCheck,
+			case errRecoveryDeliveryPending, errAcceptanceDeliveryProof, errAcceptanceLiveCheckProof,
 				errRequiredRecoveryLiveCheck, errRequiredRecoverySiblingProof, errRequiredRecoverySiblingLiveCheck, errRequiredRecoverySiblingRollout:
 				item.Status = "needs_evidence"
 			}

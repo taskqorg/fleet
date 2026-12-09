@@ -32,7 +32,7 @@ func workStallRecovery(q *Request, include, exclude []string) ([]contract.WorkSt
 			return nil, err
 		}
 		options := tgChoices(row.Options)
-		if !d.HumanOnly || !d.StallEscalation || d.Escalation != "work-stall" ||
+		if !d.StallEscalation || d.Escalation != "work-stall" ||
 			d.Key == nil || len(d.Actions) != len(options) {
 			continue
 		}
@@ -55,7 +55,7 @@ func workStallRecovery(q *Request, include, exclude []string) ([]contract.WorkSt
 func stallDecisionContext(q *Request, p db.Problem, exclude string, generated bool) (workStallEvidence, db.Task, workStallDecision, bool, error) {
 	var e workStallEvidence
 	var t db.Task
-	d := workStallDecision{ProblemID: p.ID, StallEscalation: true, HumanOnly: true}
+	d := workStallDecision{ProblemID: p.ID, StallEscalation: true}
 	if err := lenientDecode(p.Data, &e); err != nil {
 		return e, t, d, false, err
 	}

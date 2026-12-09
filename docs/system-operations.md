@@ -46,7 +46,7 @@ All publishing operations preserve repository, branch, host and profile authorit
 
 An independently delegated assignment is tracked as a task or step. Ordinary conversation and actions within an existing assignment do not require separate tasks; retain them in session and execution history.
 
-A question requires an answer and may block continuation. A notification reports an event without requiring an answer. Route questions through the [addressee roles](../fleet.md#work-management).
+A question requires an answer and may block continuation. A notification reports an event without requiring an answer. The [addressee](../fleet.md#work-management) determines who sees a question first. A missing prerequisite goes into the task's wait reason or its existing Problem.
 
 Agents use available requirements and decide within their assignment and authority. Route unresolved questions to a configured agent or person; technical versus product subject alone does not determine authority. Agent assistance may retrieve context, propose options or answer within delegated authority.
 

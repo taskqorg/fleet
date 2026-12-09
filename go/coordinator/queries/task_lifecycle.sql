@@ -638,8 +638,7 @@ WHERE e.id=$1 AND e.bot_id IS NOT NULL AND m.source='trigger'
  );
 
 -- name: TaskReturnBotAcceptance :execrows
-UPDATE question SET addressed_to=NULL,updated_at=now(),
- data=data||'{"humanOnly":true}'::jsonb
+UPDATE question SET addressed_to=NULL,updated_at=now()
 WHERE id=sqlc.arg(id) AND state='open' AND kind='acceptance' AND addressed_to=sqlc.narg(holder);
 
 -- name: TaskBotAcceptance :one

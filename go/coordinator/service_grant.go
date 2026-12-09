@@ -254,9 +254,8 @@ func serviceGrantAskFrom(q *Request, r *contract.ServiceGrantAskRequest, restore
 		AskedBy: ptr(actor(q, "operator")), RequestID: &scope.RequestID, DirectToOwner: true,
 		Options: options, Data: jsonBytes(struct {
 			Approval     approvalScope `json:"approval"`
-			HumanOnly    bool          `json:"humanOnly,omitempty"`
 			RestoredFrom string        `json:"restoredFrom,omitempty"`
-		}{scope, ids != nil, restoredFrom})}
+		}{scope, restoredFrom})}
 	if ids != nil {
 		ask.SessionID, err = machineGrantConversation(q, r.ProjectId)
 		if err != nil {

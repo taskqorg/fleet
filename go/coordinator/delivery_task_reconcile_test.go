@@ -128,7 +128,7 @@ func TestInstalledMinorUIWithMissingFixture(t *testing.T) {
 			policy := doc{"visualImpact": "minor-ui", "liveCheck": requirement}
 			switch name {
 			case "manual acceptance":
-				policy["requireHumanAcceptance"] = true
+				policy["acceptance"] = "human"
 			case "full design":
 				policy["visualImpact"] = "visual"
 			}
@@ -462,7 +462,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 		name, requirements                                                                                                        string
 		gapRecovery                                                                                                               string
 		projectManual, forgeLinked, liveCheck, failedCheck, rejected, missingReport, existingOffer, queuedRecovery, earlierReport bool
-		humanOffer, settledWake, changedSelection                                                                                 bool
+		humanOffer, settledWake, changedSelection, invalidPolicy                                                                  bool
 		displacedCheck                                                                                                            bool
 	}{
 		{name: "worker report", requirements: "{}"},
@@ -476,9 +476,9 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 		{name: "idle retry after exhausted check with malformed acceptance policy", requirements: `{"autoAccept":"invalid"}`, gapRecovery: "delivery", missingReport: true},
 		{name: "regression after a fixture gap and retry refusal", requirements: "{}", gapRecovery: recoveryRetryRefused, failedCheck: true},
 		{name: "project opt-out", requirements: "{}", projectManual: true, humanOffer: true},
-		{name: "human required", requirements: `{"requireHumanAcceptance":true}`, humanOffer: true},
-		{name: "explicit requiresHumanAcceptance flag", requirements: `{"requiresHumanAcceptance":true}`, missingReport: true, humanOffer: true},
-		{name: "human required with malformed unrelated metadata", requirements: `{"requireHumanAcceptance":true,"branch":[]}`, humanOffer: true},
+		{name: "human required", requirements: `{"acceptance":"human"}`, humanOffer: true},
+		{name: "explicit human acceptance", requirements: `{"acceptance":"human"}`, missingReport: true, humanOffer: true},
+		{name: "human required with malformed unrelated metadata", requirements: `{"acceptance":"human","branch":[]}`, invalidPolicy: true},
 
 		{name: "prior rejection", requirements: "{}", rejected: true},
 		{name: "verified delivery without work report", requirements: "{}", missingReport: true},
@@ -507,7 +507,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				expected += "\nLanding: wait — live check: verify on production."
 			}
 			destination := pr.URL
-			if tc.forgeLinked {
+			if tc.forgeLinked || tc.queuedRecovery {
 				destination = ""
 			}
 			exec(t, `INSERT INTO task (id,project_id,title,state,expected_outcome,completion_requirements,result_destination)
@@ -614,15 +614,16 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					retainedArtifact, sha256hex([]byte("proof")), "run-"+id, id, project, tc.gapRecovery != "")
 			}
 			var original contract.QuestionRow
+			assertPilotQCards(0)
+			if count := questionCount(); count != 0 {
+				t.Fatalf("worker report opened %d acceptance questions before delivery", count)
+			}
+			if tc.projectManual && deref(get().WaitReason) != awaitingDeliveryProof {
+				t.Fatal("manual acceptance must wait for delivery proof")
+			}
 			if tc.existingOffer || tc.rejected {
+				retain(pr)
 				original = offer()
-			} else if tc.projectManual {
-				original = open()
-			} else {
-				assertPilotQCards(0)
-				if count := questionCount(); count != 0 {
-					t.Fatalf("worker report opened %d acceptance questions before delivery", count)
-				}
 			}
 			if tc.rejected {
 				e.opInto(t, "questions_answer", doc{"questionId": original.Id, "answer": "rejected"}, e.ownerHeaders(), &contract.QuestionRow{})
@@ -643,6 +644,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT execution_id FROM task_recovery WHERE task_id=$1", id).Scan(&automaticExecution); err != nil {
 					t.Fatal(err)
 				}
+				exec(t, `UPDATE task SET result_destination=$2 WHERE id=$1`, id, pr.URL)
 			}
 			unknown := pr
 			unknown.Delivered, unknown.ReleaseCovered, unknown.InstalledOn = false, false, nil
@@ -658,6 +660,17 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 			}
 			retain(pr)
 			retain(unknown) // An observer gap cannot revoke the prior exact installation.
+			if tc.liveCheck {
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					_, err := settleTask(q, id, "")
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if got := get(); deref(got.WaitReason) != awaitingLiveCheckProof || questionCount() != 0 {
+					t.Fatalf("awaiting live proof: wait=%q questions=%d", deref(got.WaitReason), questionCount())
+				}
+			}
 			if tc.settledWake {
 				// The previous coordinator retained proof and finished the wake in recovery.
 				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -847,6 +860,13 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				}
 			}
 			runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+			if tc.invalidPolicy {
+				if got := get(); got.State != "waiting" || deref(got.WaitReason) != awaitingAcceptancePolicy || questionCount() != 0 {
+					t.Fatalf("malformed policy must wait for correction, got %s (%s), %d open questions",
+						got.State, deref(got.WaitReason), questionCount())
+				}
+				return
+			}
 			if tc.changedSelection {
 				if got := get(); got.State != "waiting" || questionCount() != 0 {
 					t.Fatalf("stale delivery moved task to %s with %d offers", got.State, questionCount())

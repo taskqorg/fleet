@@ -1018,13 +1018,13 @@ func planTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 		return offer, fail(409, "The retained result was already rejected")
 	}
 	var autoAccept bool
-	if !earlier && !result.humanOnly {
+	if !earlier {
 		autoAccept, offer.delivery, err = requestedAutoAcceptance(q, t)
 		if err != nil {
 			return offer, err
 		}
 	}
-	offer.task = acceptTask{ID: t.ID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: earlier, HumanOnly: !autoAccept, AutoAccept: autoAccept}
+	offer.task = acceptTask{ID: t.ID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: earlier, AutoAccept: autoAccept}
 	offer.result = result
 	return offer, nil
 }

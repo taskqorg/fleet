@@ -66,9 +66,8 @@ func configureOwnerQuestionAction(q *Request, action contract.QuestionOwnerActio
 	}
 	reason := ask.Text
 	ask.Data = jsonBytes(struct {
-		HumanOnly bool   `json:"humanOnly"`
-		Reason    string `json:"ownerActionReason"`
-	}{true, reason})
+		Reason string `json:"ownerActionReason"`
+	}{reason})
 	ask.Text = fmt.Sprintf("Promote %s to full visual design?\n\nApproval retires earlier implementation writers and requires a new design selection.", deref(task.Code))
 	if action.BlockerQuestionId != nil {
 		ask.Text += " Approval also closes the originating technical blocker."

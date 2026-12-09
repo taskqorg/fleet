@@ -65,7 +65,6 @@ type workStallDecision struct {
 	Problem         string        `json:"problem,omitempty"`
 	Escalation      string        `json:"escalation"`
 	StallEscalation bool          `json:"stallEscalation,omitempty"`
-	HumanOnly       bool          `json:"humanOnly,omitempty"`
 	TaskCode        string        `json:"stallTaskCode,omitempty"`
 	Key             *workStallKey `json:"stallKey,omitempty"`
 	Actions         []string      `json:"stallActions,omitempty"`

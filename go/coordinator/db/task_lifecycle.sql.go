@@ -1379,8 +1379,7 @@ func (q *Queries) TaskResumeReplaceVerification(ctx context.Context, arg TaskRes
 }
 
 const taskReturnBotAcceptance = `-- name: TaskReturnBotAcceptance :execrows
-UPDATE question SET addressed_to=NULL,updated_at=now(),
- data=data||'{"humanOnly":true}'::jsonb
+UPDATE question SET addressed_to=NULL,updated_at=now()
 WHERE id=$1 AND state='open' AND kind='acceptance' AND addressed_to=$2
 `
 

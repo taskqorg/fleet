@@ -882,6 +882,8 @@ func init() {
 			if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: holder, ID: ask.ID}); err != nil {
 				return v, err
 			}
+		}
+		if holder != "" || r.Blocker != nil {
 			row, err := q.db().TaskQuestion(q.ctx(), ask.ID)
 			if err != nil {
 				return v, err
@@ -1213,7 +1215,7 @@ func projectQuestionOf(x db.Question) contract.ProjectQuestion {
 	if json.Unmarshal(x.Data, &data) == nil && data.Choice != nil {
 		v.Code, v.Choice = x.Code, data.Choice
 	}
-	if x.AddressedTo != nil {
+	if x.AddressedTo != nil || jsonPathString(x.Data, "blocker") != "" {
 		v.Code = x.Code
 	}
 	if x.State == db.QuestionStateOpen {

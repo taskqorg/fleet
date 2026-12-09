@@ -868,16 +868,16 @@ func TestVisualInstalledResultWithNativeVerification(t *testing.T) {
 		if err := json.Unmarshal(row.Data, &data); err != nil {
 			return err
 		}
-		if !data.HumanOnly || data.Delivery == nil || !sameDeliveryRef(data.Delivery, &pr) {
-			t.Fatalf("missing human-only exact delivery binding: %+v", data)
+		if jsonPathString(row.Data, "humanOnly") != "" || data.Delivery == nil || !sameDeliveryRef(data.Delivery, &pr) {
+			t.Fatalf("want exact delivery binding without legacy marker: %+v", data)
 		}
-		// Reconciliation reuses the human offer; it cannot auto-accept the task.
+		// Reconciliation reuses the explicit visual result offer.
 		if done, err := reconcileTaskDelivery(q, task.Id, pr); err != nil || !done {
 			t.Fatalf("existing native offer failed reconciliation: %t %v", done, err)
 		}
 		current, err := taskLoad(q, task.Id)
 		if err == nil && current.AcceptedAt != nil {
-			t.Fatal("reconciliation accepted a result that requires a person")
+			t.Fatal("reconciliation bypassed the visual result offer")
 		}
 		return err
 	}); err != nil {

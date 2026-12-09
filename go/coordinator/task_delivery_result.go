@@ -192,7 +192,7 @@ func taskAcceptancePolicy(t db.Task) (taskCompletionReq, error) {
 	var req taskCompletionReq
 	if len(t.CompletionRequirements) > 0 {
 		if err := json.Unmarshal(t.CompletionRequirements, &req); err != nil {
-			return req, fail(409, "Task completion policy is invalid and needs correction.")
+			return req, errAcceptancePolicy
 		}
 	}
 	return req, nil
@@ -200,9 +200,7 @@ func taskAcceptancePolicy(t db.Task) (taskCompletionReq, error) {
 
 func taskRequiresHuman(t db.Task) bool {
 	req, err := taskAcceptancePolicy(t)
-	return err != nil || designImpactOf(t.CompletionRequirements) == "visual" ||
-		isTrue(req.RequireHumanAcceptance) || isTrue(req.RequiresHumanAcceptance) || isTrue(req.ManualAcceptance) ||
-		strings.EqualFold(strings.TrimSpace(req.Acceptance), "human") || strings.EqualFold(strings.TrimSpace(req.Acceptance), "manual")
+	return err == nil && req.Acceptance == "human"
 }
 
 // A destination can name a PR as a deliverable before there is a PR to link.
@@ -295,39 +293,58 @@ func recoveryRetirementClosedAt(q *Request, target db.ForgeRetirementClosedAtPar
 	return time.Parse(time.RFC3339Nano, closedAt)
 }
 
+const (
+	awaitingDeliveryProof    = "awaiting delivery proof (project delivery observer)"
+	awaitingLiveCheckProof   = "awaiting live-check proof (authorized verification execution)"
+	awaitingAcceptancePolicy = "awaiting completion policy correction (authorized task operator)"
+)
+
 var (
-	errRequiredRecoveryDelivery            = fail(409, "Task is waiting for the required verified delivery")
-	errRequiredRecoveryDeliveryOrLiveCheck = fail(409, "Task is waiting for the required verified delivery or live check")
-	errRequiredRecoveryLiveCheck           = fail(409, "Task is waiting for the required live check")
-	errRequiredRecoverySiblingProof        = fail(409, "The sibling task has no retained delivery proof")
-	errRequiredRecoverySiblingLiveCheck    = fail(409, "The sibling task's current delivery and live check are unverified")
-	errRequiredRecoverySiblingRollout      = fail(409, "The sibling delivery is not confirmed installed on the current rollout")
+	errAcceptancePolicy                 = fail(409, awaitingAcceptancePolicy)
+	errAcceptanceDeliveryProof          = fail(409, awaitingDeliveryProof)
+	errAcceptanceLiveCheckProof         = fail(409, awaitingLiveCheckProof)
+	errRequiredRecoveryLiveCheck        = fail(409, "Task is waiting for the required live check")
+	errRequiredRecoverySiblingProof     = fail(409, "The sibling task has no retained delivery proof")
+	errRequiredRecoverySiblingLiveCheck = fail(409, "The sibling task's current delivery and live check are unverified")
+	errRequiredRecoverySiblingRollout   = fail(409, "The sibling delivery is not confirmed installed on the current rollout")
 )
 
 func requestedAutoAcceptance(q *Request, t db.Task) (bool, *deliveryMergedPR, error) {
 	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
 	req, err := taskAcceptancePolicy(t)
 	if !policy.autoAccept || !policy.autoAcceptConfigured || err != nil ||
-		taskRequiresHuman(t) || needsDesignSelection(t) || minorUITask(t) || req.AutoAccept != nil && !*req.AutoAccept {
+		taskRequiresHuman(t) || designImpactOf(t.CompletionRequirements) == "visual" || minorUITask(t) || req.AutoAccept != nil && !*req.AutoAccept {
 		return false, nil, nil
 	}
 	delivery, err := requestedAcceptanceDelivery(q, t, req, policy)
 	return err == nil, delivery, err
 }
 
-// Explicit automatic acceptance waits for the same retained delivery and live evidence as the reducer.
+// Acceptance uses the same retained evidence regardless of who requests or answers it.
 func requestedAcceptanceDelivery(q *Request, t db.Task, req taskCompletionReq, policy deliveryProjectPolicy) (*deliveryMergedPR, error) {
 	liveCheck, err := taskLiveCheck(t)
 	if err != nil {
-		return nil, err
-	}
-	awaitsDelivery, err := taskAwaitsDelivery(q, t)
-	if err != nil || (!awaitsDelivery && liveCheck == "") {
-		return nil, err
+		return nil, errAcceptancePolicy
 	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, errRequiredRecoveryDelivery
+		awaitsDelivery, err := taskAwaitsDelivery(q, t)
+		if err != nil {
+			return nil, err
+		}
+		if awaitsDelivery || liveCheck != "" {
+			return nil, errAcceptanceDeliveryProof
+		}
+		if needsDesignSelection(t) || minorUITask(t) {
+			_, err := q.db().TaskLatestVisualPublication(q.ctx(), &t.ID)
+			if err == nil {
+				return nil, errAcceptanceDeliveryProof
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return nil, err
+			}
+		}
+		return nil, nil
 	}
 	if err != nil {
 		return nil, err
@@ -336,18 +353,34 @@ func requestedAcceptanceDelivery(q *Request, t db.Task, req taskCompletionReq, p
 	if err != nil {
 		return nil, err
 	}
-	if deref(proof.ProjectID) != deref(t.ProjectID) || !deliveryRepositoryAllowed(policy, pr) ||
-		!taskSelectsRetainedDelivery(t, req, pr, policy) || proof.VerificationKey != taskDeliveryCheckKey(t, liveCheck, pr) {
-		return nil, fail(409, "The selected delivery no longer matches the task requirements")
+	if !pr.Delivered || deref(proof.ProjectID) != deref(t.ProjectID) || !deliveryRepositoryAllowed(policy, pr) ||
+		!taskSelectsRetainedDelivery(t, req, pr, policy) {
+		return nil, errAcceptanceDeliveryProof
+	}
+	if liveCheck != "" && proof.VerificationKey != taskDeliveryCheckKey(t, liveCheck, pr) {
+		return nil, errAcceptanceLiveCheckProof
 	}
 	verified, err := taskDeliveryVerified(q, t, liveCheck, pr)
 	if err != nil {
 		return nil, err
 	}
 	if !verified {
-		return nil, errRequiredRecoveryDeliveryOrLiveCheck
+		return nil, errAcceptanceLiveCheckProof
 	}
 	return &pr, nil
+}
+
+func acceptanceEvidenceWait(err error) string {
+	switch err {
+	case errAcceptancePolicy:
+		return awaitingAcceptancePolicy
+	case errAcceptanceDeliveryProof:
+		return awaitingDeliveryProof
+	case errAcceptanceLiveCheckProof:
+		return awaitingLiveCheckProof
+	default:
+		return ""
+	}
 }
 
 func canAutoAcceptNonPRBotResult(t db.Task, run db.TaskAcceptanceExecutionRow, botID string, projectAutoAccept bool) bool {
@@ -380,7 +413,7 @@ func autoAcceptNonPRBotResult(q *Request, t db.Task, run db.TaskAcceptanceExecut
 	for _, offer := range open {
 		var data questionData
 		if deref(offer.AskedBy) != "fleet" || json.Unmarshal(offer.Data, &data) != nil ||
-			data.EarlierResult || data.HumanOnly || data.Delivery != nil {
+			data.EarlierResult || data.Delivery != nil {
 			return false, nil
 		}
 		legacy = append(legacy, offer.ID)
@@ -408,21 +441,6 @@ func autoAcceptNonPRBotResult(q *Request, t db.Task, run db.TaskAcceptanceExecut
 		return false, err
 	}
 	return true, audit(q, t.ID, "result_auto_accepted", nil, selected.id, auditExtra{ProjectID: t.ProjectID})
-}
-
-func acceptanceRequiresHuman(q *Request, t db.Task) (bool, error) {
-	if taskRequiresHuman(t) {
-		return true, nil
-	}
-	requirement, err := taskLiveCheck(t)
-	if err != nil || requirement == "" {
-		return false, err
-	}
-	_, err = q.db().TaskDeliveryProof(q.ctx(), t.ID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return true, nil
-	}
-	return false, err
 }
 
 func taskLiveCheck(t db.Task) (string, error) {
@@ -725,68 +743,20 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 		}
 		return taskAcceptanceResult{}, err
 	}
-	requirement, err := taskLiveCheck(t)
+	req, err := taskAcceptancePolicy(t)
 	if err != nil {
 		return taskAcceptanceResult{}, err
 	}
-	visual := needsDesignSelection(t) || minorUITask(t)
-	if requirement == "" && delivery == nil && !visual {
-		pendingDeploy, err := taskGitLabInstallationPending(q, taskID)
-		if err != nil {
-			return taskAcceptanceResult{}, err
-		}
-		if pendingDeploy {
-			return taskAcceptanceResult{}, errRequiredRecoveryDelivery
-		}
+	retained, err := requestedAcceptanceDelivery(q, t, req, deliveryPolicyForProject(q, deref(t.ProjectID)))
+	if err != nil {
+		return taskAcceptanceResult{}, err
 	}
-	if requirement != "" || delivery != nil || visual {
-		proof, err := q.db().TaskDeliveryProof(q.ctx(), taskID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			if visual {
-				_, publicationErr := q.db().TaskLatestVisualPublication(q.ctx(), &t.ID)
-				if publicationErr == nil {
-					return taskAcceptanceResult{}, fail(409, "Visual task is waiting for verified delivery of its published head")
-				}
-				if !errors.Is(publicationErr, pgx.ErrNoRows) {
-					return taskAcceptanceResult{}, publicationErr
-				}
-				if requirement == "" && delivery == nil {
-					return acceptanceResult(q, taskID, earlier, pending, requireReport)
-				}
-			}
-			if delivery == nil && !requireReport && landingCheckLine(deref(t.ExpectedOutcome)) == "" {
-				return acceptanceResult(q, taskID, earlier, pending, false)
-			}
-			if landingCheckLine(deref(t.ExpectedOutcome)) != "" {
-				err = errRequiredRecoveryDelivery
-			} else {
-				err = fail(409, "This live check requires an explicit acceptance offer")
-			}
-		}
-		if err != nil {
-			return taskAcceptanceResult{}, err
-		}
-		if deref(proof.ProjectID) != deref(t.ProjectID) {
-			return taskAcceptanceResult{}, fail(409, "The delivery evidence belongs to a different project")
-		}
-		pr, err := scopedRetainedDelivery(q, proof)
-		if err != nil {
-			return taskAcceptanceResult{}, err
-		}
-		if !pr.Delivered || !deliveryRepositoryAllowed(deliveryPolicyForProject(q, deref(t.ProjectID)), pr) ||
-			delivery != nil && !sameDeliveryRef(&pr, delivery) {
-			return taskAcceptanceResult{}, fail(409, "The selected delivery no longer matches the verified result")
-		}
-		if needsDesignSelection(t) && proof.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {
-			return taskAcceptanceResult{}, errRequiredRecoveryLiveCheck
-		}
-		verified, err := taskDeliveryVerified(q, t, requirement, pr)
-		if err != nil {
-			return taskAcceptanceResult{}, err
-		}
-		if !verified {
-			return taskAcceptanceResult{}, errRequiredRecoveryLiveCheck
-		}
+	if delivery != nil && (retained == nil || !sameDeliveryRef(retained, delivery)) {
+		return taskAcceptanceResult{}, errAcceptanceDeliveryProof
+	}
+	visual := needsDesignSelection(t) || minorUITask(t)
+	if retained != nil {
+		pr := *retained
 		if delivery != nil && !pending && taskDeliveryInstalled(pr) {
 			report, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{
 				TaskID: &t.ID, ImplementationReport: true,
@@ -1050,7 +1020,6 @@ func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireRe
 	result, err := acceptanceExecutionResult(q, t, run, requireReport && len(liveEvidence) == 0, pr.HeadSHA, liveEvidence...)
 	if err == nil {
 		result.delivery = &pr
-		result.humanOnly = len(liveEvidence) != 0
 	}
 	return result, err
 }
@@ -1140,7 +1109,7 @@ func deliveryRequirementsKnown(t db.Task) bool {
 	}
 	for key := range requirements {
 		switch key {
-		case "requireHumanAcceptance", "requiresHumanAcceptance", "manualAcceptance", "autoAccept", "acceptance", "prNumber",
+		case "autoAccept", "acceptance", "prNumber",
 			"pullRequest", "prUrl", "branch", "liveCheck", "liveCheckRegistration", "artifacts":
 		case "visualImpact":
 			if designImpactOf(t.CompletionRequirements) != "nonvisual" && !needsDesignSelection(t) && !minorUITask(t) {
@@ -1204,9 +1173,6 @@ func eligibleOfferedTaskResult(q *Request, taskID, offerID string, data question
 		return taskAcceptanceResult{}, err
 	}
 	selected, err := eligibleTaskResult(q, taskID, data.EarlierResult, pending, askedBy == "fleet", data.Delivery)
-	if err == nil && selected.humanOnly && !data.HumanOnly {
-		return taskAcceptanceResult{}, fail(409, "The offer requires an explicit human answer")
-	}
 	if err == nil && selected.delivery != nil && data.Delivery == nil {
 		return taskAcceptanceResult{}, fail(409, "The offer predates the task's verified delivery")
 	}
@@ -1250,7 +1216,7 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 	}
 	requirement, err := taskLiveCheck(t)
 	if err != nil {
-		return "completion policy decision", time.Time{}, deliveredTaskDecision(q, t, e, err.Error())
+		return awaitingAcceptancePolicy, time.Time{}, deliveredTaskDecision(q, t, e, awaitingAcceptancePolicy)
 	}
 	if needsDesignSelection(t) && proof.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {
 		return reconcileDeliveryCheck(q, now, t, e, proof, pr, requirement)
@@ -1479,7 +1445,8 @@ func admitFreshDeliveryCheck(q *Request, t db.Task, e *agentExecution, requestID
 
 func completeDeliveredWithGap(q *Request, t db.Task, latest *agentExecution, pr deliveryMergedPR, key string, policy deliveryProjectPolicy, attempts []db.TaskDeliveryVerification, requiredGap contract.LiveCheckGap) (bool, error) {
 	req, err := taskAcceptancePolicy(t)
-	if err != nil || taskRequiresHuman(t) || !policy.autoAccept || req.AutoAccept != nil && !*req.AutoAccept ||
+	if err != nil || taskRequiresHuman(t) || designImpactOf(t.CompletionRequirements) == "visual" ||
+		!policy.autoAccept || req.AutoAccept != nil && !*req.AutoAccept ||
 		t.HeldBy != nil || !taskSelectsRetainedDelivery(t, req, pr, policy) || len(attempts) == 0 ||
 		latest == nil || latest.ID != attempts[len(attempts)-1].ExecutionID {
 		return false, nil
@@ -1645,7 +1612,7 @@ func earlierDeliveryOffer(q *Request, t db.Task, pr deliveryMergedPR) (bool, err
 	}
 	for _, offer := range offers {
 		var data questionData
-		if json.Unmarshal(offer.Data, &data) != nil || !(data.EarlierResult || data.HumanOnly) {
+		if json.Unmarshal(offer.Data, &data) != nil || !(data.EarlierResult || taskRequiresHuman(t)) {
 			continue
 		}
 		if !deliveryRepositoryAllowed(deliveryPolicyForProject(q, deref(t.ProjectID)), pr) ||
@@ -1670,7 +1637,7 @@ func earlierDeliveryOffer(q *Request, t db.Task, pr deliveryMergedPR) (bool, err
 		if err != nil {
 			return false, err
 		}
-		if selected.id != deref(offer.ExecutionID) || selected.humanOnly && !data.HumanOnly || !selected.matches(data.ArtifactIds) {
+		if selected.id != deref(offer.ExecutionID) || !selected.matches(data.ArtifactIds) {
 			return false, fail(409, "The offer no longer matches the eligible result")
 		}
 		return true, nil
@@ -1715,8 +1682,8 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 		return false, err
 	}
 	req, policyErr := taskAcceptancePolicy(t)
-	if !earlier && !selected.humanOnly && policyErr == nil && deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept && !taskRequiresHuman(t) &&
-		(req.AutoAccept == nil || *req.AutoAccept) {
+	if !earlier && policyErr == nil && deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept && !taskRequiresHuman(t) &&
+		designImpactOf(t.CompletionRequirements) != "visual" && (req.AutoAccept == nil || *req.AutoAccept) {
 		open, err := q.db().TaskOpenAcceptances(q.ctx(), &taskID)
 		if err != nil {
 			return false, err

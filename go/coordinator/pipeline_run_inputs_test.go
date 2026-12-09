@@ -133,7 +133,7 @@ func TestPrimaryTaskPipelineHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	var task, other contract.TaskDetail
-	e.opInto(t, "task_create", doc{"projectId": project, "title": "Primary pipeline", "completionRequirements": doc{"artifacts": []string{"output.json"}, "requireHumanAcceptance": true}}, owner, &task)
+	e.opInto(t, "task_create", doc{"projectId": project, "title": "Primary pipeline", "completionRequirements": doc{"artifacts": []string{"output.json"}, "acceptance": "human"}}, owner, &task)
 	e.opInto(t, "task_create", doc{"projectId": project, "title": "Other task"}, owner, &other)
 	body := doc{"projectId": project, "taskId": task.Id, "pipelineId": definition, "requestId": "run-task-pipeline"}
 	var launch, replay contract.PipelineRunCreateReply

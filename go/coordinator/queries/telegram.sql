@@ -323,7 +323,7 @@ WHERE (q.state='open' OR @include_closed::boolean AND sqlc.narg(question_id)::te
       AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
       AND (q.kind IN ('acceptance','secret')
         OR q.data @> '{"humanOnly":true}'::jsonb
-        OR q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority']
+        OR q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority','taskFailureTriage','stallEscalation','siteAccessKeys']
         OR q.data->>'escalation' IN ('only-you','product','authority')
         OR (q.kind IN ('agent_question','operator_decision') AND nullif(q.addressed_to, '') IS NOT NULL)
         OR (q.kind='operator_decision' AND (q.project_id IS NULL OR q.task_id IS NULL) AND (t.id IS NOT NULL OR s.id IS NOT NULL))
