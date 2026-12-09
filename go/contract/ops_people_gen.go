@@ -516,6 +516,135 @@ func (v *BalanceSpend) Validate() error {
 	return nil
 }
 
+type BalanceStageOne struct {
+	Accounts         []BalanceStageOneAccount  `json:"accounts"`
+	Agents           []BalanceStageOneAgent    `json:"agents"`
+	Computers        []BalanceStageOneComputer `json:"computers"`
+	Next             string                    `json:"next"`
+	PreferredBlocked string                    `json:"preferredBlocked"`
+	Queued           []BalanceStageOneQueued   `json:"queued"`
+	Split            BalanceStageOneSplit      `json:"split"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceStageOne) Validate() error {
+	if v.Accounts == nil {
+		return Missing("accounts")
+	}
+	for i := range v.Accounts {
+		if err := Check(&v.Accounts[i], "accounts"); err != nil {
+			return err
+		}
+	}
+	if v.Agents == nil {
+		return Missing("agents")
+	}
+	for i := range v.Agents {
+		if err := Check(&v.Agents[i], "agents"); err != nil {
+			return err
+		}
+	}
+	if v.Computers == nil {
+		return Missing("computers")
+	}
+	for i := range v.Computers {
+		if err := Check(&v.Computers[i], "computers"); err != nil {
+			return err
+		}
+	}
+	if v.Queued == nil {
+		return Missing("queued")
+	}
+	for i := range v.Queued {
+		if err := Check(&v.Queued[i], "queued"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Split, "split"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type BalanceStageOneAccount struct {
+	Id         string   `json:"id"`
+	Name       string   `json:"name"`
+	Ready      []string `json:"ready"`
+	Reset      *int64   `json:"reset"`
+	Running    int64    `json:"running"`
+	Unfinished []string `json:"unfinished"`
+	Used       *int64   `json:"used"`
+	Value      string   `json:"value"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceStageOneAccount) Validate() error {
+	if v.Ready == nil {
+		return Missing("ready")
+	}
+	if v.Unfinished == nil {
+		return Missing("unfinished")
+	}
+	return nil
+}
+
+type BalanceStageOneAgent struct {
+	Availability string `json:"availability"`
+	Id           string `json:"id"`
+	Name         string `json:"name"`
+	Running      int64  `json:"running"`
+	Value        string `json:"value"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceStageOneAgent) Validate() error {
+	return nil
+}
+
+type BalanceStageOneComputer struct {
+	Id      string `json:"id"`
+	Name    string `json:"name"`
+	Running int64  `json:"running"`
+	Slots   *int64 `json:"slots"`
+	Until   *int64 `json:"until"`
+	Value   string `json:"value"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceStageOneComputer) Validate() error {
+	return nil
+}
+
+type BalanceStageOneQueued struct {
+	Count  int64  `json:"count"`
+	Reason string `json:"reason"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceStageOneQueued) Validate() error {
+	return nil
+}
+
+type BalanceStageOneSplit struct {
+	D7  []int64 `json:"d7"`
+	H24 []int64 `json:"h24"`
+	Now []int64 `json:"now"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceStageOneSplit) Validate() error {
+	if v.D7 == nil {
+		return Missing("d7")
+	}
+	if v.H24 == nil {
+		return Missing("h24")
+	}
+	if v.Now == nil {
+		return Missing("now")
+	}
+	return nil
+}
+
 type BalanceSubscription struct {
 	AccountIds           []string          `json:"accountIds"`
 	CallerMayUse         bool              `json:"callerMayUse"`
@@ -710,6 +839,7 @@ type BalanceViewReply struct {
 	RecentPicks        []BalancePick         `json:"recentPicks"`
 	ServerNow          int64                 `json:"serverNow"`
 	Spend              BalanceSpend          `json:"spend"`
+	StageOne           *BalanceStageOne      `json:"stageOne,omitempty"`
 	Subscriptions      []BalanceSubscription `json:"subscriptions"`
 	Suggestions        []BalanceSuggestion   `json:"suggestions"`
 	Window             BalanceWindow         `json:"window"`
@@ -767,6 +897,11 @@ func (v *BalanceViewReply) Validate() error {
 	}
 	if err := Check(&v.Spend, "spend"); err != nil {
 		return err
+	}
+	if v.StageOne != nil {
+		if err := Check(v.StageOne, "stageOne"); err != nil {
+			return err
+		}
 	}
 	if v.Subscriptions == nil {
 		return Missing("subscriptions")

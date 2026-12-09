@@ -176,16 +176,17 @@ export function DayChart(p: DayChartProps) {
 
 /* ---------- Share bar: one whole split into parts, with values on the parts (controls/share-bar.md) ---------- */
 
-export type SharePart = { label: string; v: number; tone: DataTone; tip?: string; pressed?: () => boolean; onSelect?: (opener: HTMLElement) => void };
+export type SharePart = { label: string; v: number; tone: DataTone; tip?: string; hatched?: boolean; pressed?: () => boolean; onSelect?: (opener: HTMLElement) => void };
 /** A part narrower than this share of the bar carries no inline value; the legend under the bar always names every part with its value. */
 const INLINE = 0.09;
 /** partial: not every part was measured; the segments are hollow outlines and the note says how many were (OR-59). */
-export function ShareBar(p: { label: string; title?: JSX.Element; parts: SharePart[]; value: (v: number) => string; note?: JSX.Element; partial?: boolean }) {
+export function ShareBar(p: { label: string; title?: JSX.Element; parts: SharePart[]; value: (v: number) => string; note?: JSX.Element; partial?: boolean; percentOnly?: boolean }) {
   const sum = createMemo(() => p.parts.reduce((s, x) => s + x.v, 0) || 1);
   const share = (v: number) => Math.round(v / sum() * 100);
   const positive = createMemo(() => p.parts.filter(x => x.v > 0));
   const interactive = () => positive().some(x => x.onSelect);
-  const description = (x: SharePart) => `${x.label}: ${p.value(x.v)}, ${share(x.v)}%`;
+  const display = (v: number) => p.percentOnly ? `${share(v)}%` : p.value(v);
+  const description = (x: SharePart) => `${x.label}: ${display(x.v)}${p.percentOnly ? '' : `, ${share(x.v)}%`}`;
   const activate = (x: SharePart, event: MouseEvent) => {
     event.stopPropagation();
     if (event.currentTarget instanceof HTMLElement) x.onSelect?.(event.currentTarget);
@@ -196,13 +197,13 @@ export function ShareBar(p: { label: string; title?: JSX.Element; parts: SharePa
       <div class="sb-bar" role={interactive() ? 'group' : 'img'} aria-label={`${p.label}${p.partial ? ', partly measured' : ''}: ${p.parts.map(description).join(', ')}`}>
         <For each={positive()}>
           {x => <Show when={x.onSelect} fallback={
-            <i class={x.tone} style={{ 'flex-grow': String(x.v) }} data-tip={x.tip ?? description(x)}>
-              <Show when={x.v / sum() >= INLINE}><span class="mono">{p.value(x.v)}</span></Show>
+            <i class={[x.tone, { hatched: x.hatched }]} style={{ 'flex-grow': String(x.v) }} data-tip={x.tip ?? description(x)}>
+              <Show when={x.v / sum() >= INLINE}><span class="mono">{display(x.v)}</span></Show>
             </i>
           }>
-            <button type="button" class={x.tone} style={{ 'flex-grow': String(x.v) }} aria-label={description(x)}
+            <button type="button" class={[x.tone, { hatched: x.hatched }]} style={{ 'flex-grow': String(x.v) }} aria-label={description(x)}
               aria-pressed={x.pressed ? (x.pressed() ? 'true' : 'false') : undefined} data-tip={x.tip ?? description(x)} onClick={e => activate(x, e)}>
-              <Show when={x.v / sum() >= INLINE}><span class="mono">{p.value(x.v)}</span></Show>
+              <Show when={x.v / sum() >= INLINE}><span class="mono">{display(x.v)}</span></Show>
             </button>
           </Show>}
         </For>
@@ -210,10 +211,10 @@ export function ShareBar(p: { label: string; title?: JSX.Element; parts: SharePa
       <ul class="sb-legend" aria-hidden={interactive() ? undefined : 'true'}>
         <For each={p.parts}>
           {x => <li>
-            <i class={['sb-key', x.tone]} />
-            <Show when={x.onSelect} fallback={<>{x.label} <span class="mono">{p.value(x.v)}</span> <span class="muted mono">{share(x.v)}%</span></>}>
+            <i class={['sb-key', x.tone, { hatched: x.hatched }]} />
+            <Show when={x.onSelect} fallback={<>{x.label} <span class="mono">{display(x.v)}</span> <Show when={!p.percentOnly}><span class="muted mono">{share(x.v)}%</span></Show></>}>
               <button type="button" aria-label={description(x)} aria-pressed={x.pressed ? (x.pressed() ? 'true' : 'false') : undefined} onClick={e => activate(x, e)}>
-                {x.label} <span class="mono">{p.value(x.v)}</span> <span class="muted mono">{share(x.v)}%</span>
+                {x.label} <span class="mono">{display(x.v)}</span> <Show when={!p.percentOnly}><span class="muted mono">{share(x.v)}%</span></Show>
               </button>
             </Show>
           </li>}

@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -302,7 +303,12 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 	}
 	out.PlacementOrder = balancePlacementOrder(settings.Order)
 	out.RecentPicks, err = balanceRecentPicks(q, r.Project, hostIDs, subscriptionIDs)
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	stageOne := balanceStageOne(&out, settings, o.now)
+	out.StageOne = &stageOne
+	return out, nil
 }
 
 func inBalanceProject(rowProject *string, project string) bool {
@@ -612,6 +618,234 @@ func balancePreferenceView(setting contract.BalancePreferenceSetting, now int64)
 		}
 	}
 	return out
+}
+
+func balanceStageOne(out *contract.BalanceViewReply, settings contract.PersonSettings, now int64) contract.BalanceStageOne {
+	computers := make([]contract.BalanceStageOneComputer, 0, len(out.Hosts))
+	hostByID := make(map[string]contract.BalanceHost, len(out.Hosts))
+	for _, h := range out.Hosts {
+		hostByID[h.Id] = h
+		computers = append(computers, contract.BalanceStageOneComputer{
+			Id: h.Id, Name: h.Id, Running: h.Running, Slots: h.Slots, Value: h.Intake, Until: h.IntakeChange.Until,
+		})
+	}
+
+	accounts := make([]contract.BalanceStageOneAccount, 0, len(out.Subscriptions))
+	runningByHarness := map[string]int64{}
+	subHarness := map[string]string{}
+	for _, s := range out.Subscriptions {
+		harness := deref(s.Harness)
+		subHarness[s.Id] = harness
+		subRunning := int64(0)
+		for _, w := range s.ProjectUsage {
+			subRunning += w.Runs
+		}
+		runningByHarness[harness] += subRunning
+		var used, reset *int64
+		if len(s.Periods) > 0 {
+			if s.Periods[0].Reading.Pct != nil {
+				v := int64(*s.Periods[0].Reading.Pct)
+				used = &v
+			}
+			if s.Periods[0].Reading.ResetsAt != nil {
+				v := int64(*s.Periods[0].Reading.ResetsAt)
+				reset = &v
+			}
+		}
+		ready, unfinished := []string{}, []string{}
+		for _, l := range s.Logins {
+			if l.State == "ready" || l.State == "ok" {
+				if !slices.Contains(ready, l.HostId) {
+					ready = append(ready, l.HostId)
+				}
+			} else {
+				if !slices.Contains(unfinished, l.HostId) {
+					unfinished = append(unfinished, l.HostId)
+				}
+			}
+		}
+		name := deref(s.Name)
+		if name == "" {
+			name = s.Id
+		}
+		accounts = append(accounts, contract.BalanceStageOneAccount{
+			Id: s.Id, Name: name, Running: subRunning, Value: s.Intake,
+			Used: used, Reset: reset, Ready: ready, Unfinished: unfinished,
+		})
+	}
+
+	harnessOrder := []struct{ id, name string }{
+		{"codex", "Codex"},
+		{"claude", "Claude"},
+		{"antigravity", "Antigravity"},
+	}
+	agents := make([]contract.BalanceStageOneAgent, 0, len(harnessOrder))
+	bestHarness, bestHost := "", ""
+	bestScore := -1
+	preferredBlocked := ""
+
+	for _, h := range harnessOrder {
+		pref := effectivePreference(settings.HarnessPreferences[h.id], now)
+		avail, reason, candHost, candScore := stageOneHarnessAvailability(h.id, out.Subscriptions, hostByID, now)
+		if candHost != "" {
+			prefBoost := 0
+			if pref == "prefer" {
+				prefBoost = 2000
+			} else if pref == "default" {
+				prefBoost = 1000
+			}
+			score := prefBoost + candScore
+			if score > bestScore {
+				bestScore = score
+				bestHarness = h.name
+				bestHost = candHost
+			}
+		} else if pref == "prefer" && preferredBlocked == "" {
+			preferredBlocked = h.name + " cannot start. " + reason
+		}
+		agents = append(agents, contract.BalanceStageOneAgent{
+			Id: h.id, Name: h.name, Running: runningByHarness[h.id], Value: string(pref), Availability: avail,
+		})
+	}
+
+	next := "No new task can start right now."
+	if bestHarness != "" && bestHost != "" {
+		next = "The next new task goes to " + bestHarness + " on " + bestHost + "."
+	}
+
+	queuedMap := map[string]int64{}
+	var queuedReasons []string
+	for _, q := range out.Queue {
+		reason := deref(q.Reason)
+		if reason == "" {
+			reason = "Waiting for an available slot"
+		}
+		if _, ok := queuedMap[reason]; !ok {
+			queuedReasons = append(queuedReasons, reason)
+		}
+		queuedMap[reason]++
+	}
+	queued := make([]contract.BalanceStageOneQueued, 0, len(queuedReasons))
+	for _, r := range queuedReasons {
+		queued = append(queued, contract.BalanceStageOneQueued{Count: queuedMap[r], Reason: r})
+	}
+
+	nowSplit := stageOneNowSplit(runningByHarness)
+	windowSplit := stageOneSpendSplit(&out.Spend, subHarness)
+	split := contract.BalanceStageOneSplit{
+		Now: nowSplit,
+		H24: windowSplit,
+		D7:  windowSplit,
+	}
+	if out.Window == contract.BalanceWindowNow {
+		split.H24 = nowSplit
+		split.D7 = nowSplit
+	}
+
+	return contract.BalanceStageOne{
+		Next:             next,
+		PreferredBlocked: preferredBlocked,
+		Queued:           queued,
+		Agents:           agents,
+		Accounts:         accounts,
+		Computers:        computers,
+		Split:            split,
+	}
+}
+
+func stageOneHarnessAvailability(harness string, subs []contract.BalanceSubscription, hosts map[string]contract.BalanceHost, now int64) (avail, reason, bestHost string, bestScore int) {
+	hasSub := false
+	hasIntakeSub := false
+	var pausedHost string
+	var pausedUntil *int64
+	for _, s := range subs {
+		if deref(s.Harness) != harness {
+			continue
+		}
+		hasSub = true
+		if s.Intake == "out" {
+			continue
+		}
+		hasIntakeSub = true
+		for _, l := range s.Logins {
+			if l.State != "ready" && l.State != "ok" {
+				continue
+			}
+			h, ok := hosts[l.HostId]
+			if !ok {
+				continue
+			}
+			if h.Intake == "out" {
+				pausedHost = h.Id
+				pausedUntil = h.IntakeChange.Until
+				continue
+			}
+			score := 100 - int(h.Running)
+			if h.Intake == "in" {
+				score += 500
+			}
+			if bestHost == "" || score > bestScore {
+				bestScore = score
+				bestHost = h.Id
+			}
+		}
+	}
+	if bestHost != "" {
+		return "Yes", "", bestHost, bestScore
+	}
+	if !hasSub {
+		return "No · No account configured", "No account is configured.", "", 0
+	}
+	if !hasIntakeSub {
+		return "No · All accounts are paused", "All accounts are paused.", "", 0
+	}
+	if pausedHost != "" {
+		if pausedUntil != nil && *pausedUntil > now {
+			t := time.UnixMilli(*pausedUntil).UTC().Format("15:04")
+			return "No · " + pausedHost + " is paused until " + t, "It is signed in only on " + pausedHost + ", which is paused until " + t + ".", "", 0
+		}
+		return "No · " + pausedHost + " is paused", "It is signed in only on " + pausedHost + ", which is paused.", "", 0
+	}
+	return "No · No ready login on an active computer", "No ready login on an active computer.", "", 0
+}
+
+func stageOneNowSplit(running map[string]int64) []int64 {
+	total := running["codex"] + running["claude"] + running["antigravity"]
+	if total == 0 {
+		return []int64{0, 0, 0, 0}
+	}
+	c := running["codex"] * 100 / total
+	cl := running["claude"] * 100 / total
+	a := 100 - c - cl
+	return []int64{c, cl, a, 0}
+}
+
+func stageOneSpendSplit(spend *contract.BalanceSpend, subHarness map[string]string) []int64 {
+	if spend == nil || len(spend.BySubscription) == 0 {
+		return []int64{0, 0, 0, 0}
+	}
+	vals := map[string]float64{}
+	var total float64
+	for _, row := range spend.BySubscription {
+		var sum float64
+		for _, f := range row.Cost {
+			if f.Value != nil && *f.Value > 0 {
+				sum += *f.Value
+			}
+		}
+		vals[subHarness[row.Key]] += sum
+		total += sum
+	}
+	if total <= 0 {
+		return []int64{0, 0, 0, 0}
+	}
+	c := int64(vals["codex"] * 100 / total)
+	cl := int64(vals["claude"] * 100 / total)
+	a := 100 - c - cl
+	if a < 0 {
+		a = 0
+	}
+	return []int64{c, cl, a, 0}
 }
 
 func balancePlacementOrder(order contract.DispatchOrder) []string {
