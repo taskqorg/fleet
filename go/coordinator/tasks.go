@@ -819,7 +819,7 @@ func wakeTaskBlockerPM(q *Request, botID string, row db.Question) error {
 	_, _, sent, err := admitBotWake(q, &bot, botWakeReq{
 		Cause: "needs_you", DedupKey: "blocker:" + row.ID, Thread: "task:" + deref(row.TaskID),
 		Text:   fmt.Sprintf("Fleet assigned technical blocker %s to you. Read the task question and answer through questions_answer when you can resolve it within your authority.", deref(row.Code)),
-		SentBy: "Fleet", Source: "trigger", CheckPause: true,
+		SentBy: "Fleet", Source: "trigger",
 	})
 	if err != nil {
 		return err

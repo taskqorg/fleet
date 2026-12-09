@@ -27,7 +27,7 @@ func askDecisionRecommendation(q *Request, row db.TelegramPrivateDecisionsRow, l
 	if err != nil {
 		return false, err
 	}
-	if bot.Paused || !mayAccessProjectID(q.peopleSnapshot().person(bot.Director), row.Project) {
+	if !mayAccessProjectID(q.peopleSnapshot().person(bot.Director), row.Project) {
 		return false, nil
 	}
 	marked, err := q.db().TelegramDecisionAskRecommendation(q.ctx(), db.TelegramDecisionAskRecommendationParams{ID: row.ID, BotID: bot.Id, Russian: lang == "ru"})
@@ -59,7 +59,7 @@ func askDecisionRecommendation(q *Request, row db.TelegramPrivateDecisionsRow, l
 			_, _, _, err = admitBotWake(bq, &current, botWakeReq{
 				Cause: "decision-recommendation", DedupKey: dedupKey,
 				Text:   instruction,
-				SentBy: "Fleet", Source: "trigger", CheckPause: true, Thread: "decision-recommendations",
+				SentBy: "Fleet", Source: "trigger", Thread: "decision-recommendations",
 			})
 			return err
 		})

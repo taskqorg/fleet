@@ -1,5 +1,5 @@
-import { createMemo, createSignal, Show } from 'solid-js';
-import { Ago, DetailHead, duration, Empty, ErrorBanner, exact, Skeleton, timeOf, utcDayLabel, AutomationOverviewContent } from '../../../packages/ui/src/index.ts';
+import { createMemo, createSignal, For, Show } from 'solid-js';
+import { Ago, DetailHead, DetailSection, duration, Empty, ErrorBanner, exact, Skeleton, timeOf, utcDayLabel, AutomationOverviewContent } from '../../../packages/ui/src/index.ts';
 import type { TriggerOverviewRow } from '../../../contracts/generated/ops.ts';
 import { useLocation, useSearch } from '../router.ts';
 import { useView } from '../store.ts';
@@ -88,6 +88,13 @@ export function Triggers(p: { onClose: () => void }) {
   return (
     <article ref={panel} class="detail" data-ui="detail" aria-label="Triggers" tabindex={-1}>
       <DetailHead title="Triggers" onClose={p.onClose} />
+      <Show when={read.data && !read.restored && !read.error && read.state !== 'offline'}>
+        <For each={read.data?.waitingBots}>{bot =>
+          <DetailSection title={`${bot.botName} · Requests waiting`} count={bot.requests.length}>
+            <ul><For each={bot.requests}>{request => <li>{request}</li>}</For></ul>
+          </DetailSection>
+        }</For>
+      </Show>
       <AutomationOverviewContent
         rows={read.data && !read.restored && !read.error && read.state !== 'offline' ? rows() : []}
         periods={periods} period={period()} onPeriod={setPeriod} onEnable={(id, enabled) => void enable(id, enabled)}

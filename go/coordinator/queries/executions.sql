@@ -61,6 +61,7 @@ ORDER BY e.seq;
 SELECT * FROM execution
 WHERE kind IN ('agent_run','host_job') AND session_id=$1 AND state IN ('preparing','running','waiting')
  AND NOT (data ? 'receiptHistoryOnly')
+ AND (state <> 'preparing' OR wait_reason IS DISTINCT FROM 'bot-paused')
 ORDER BY seq LIMIT 1;
 
 -- name: PMRolloverBoundary :one

@@ -91,6 +91,8 @@ func observedTrigger(q *Request, row db.TriggerOverviewRow, now time.Time, cover
 	switch {
 	case !t.Enabled:
 		return "paused", "The schedule is paused.", nil
+	case row.BotPaused:
+		return "paused", "The target bot is paused.", nil
 	case deref(t.LastError) == triggerPermissionWait:
 		return "overdue", triggerPermissionWait, nil
 	case t.WhenKind == "manual":
@@ -98,8 +100,6 @@ func observedTrigger(q *Request, row db.TriggerOverviewRow, now time.Time, cover
 			return "manual", "Runs on verified YouTrack activity.", nil
 		}
 		return "manual", "Runs only when requested.", nil
-	case row.BotPaused:
-		return "paused", "The target bot is paused.", nil
 	case coverage == nil || coverage.through.Before(t.EffectiveSince):
 		return "unknown", "Fleet has no recent scheduler observation for this trigger.", nil
 	}
@@ -182,7 +182,8 @@ func triggerOverview(q *Request, request *contract.TriggerOverviewRequest) (cont
 		}
 		out.Rows = append(out.Rows, row)
 	}
-	return out, nil
+	out.WaitingBots, err = pausedBotRequests(q, nil, false)
+	return out, err
 }
 
 func triggerEnableSetter(q *Request, setter, target string) *string {

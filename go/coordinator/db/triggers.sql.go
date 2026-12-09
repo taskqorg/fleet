@@ -377,7 +377,11 @@ WHERE NOT EXISTS (
   WHERE l.trigger_id = $1 AND l.request_id = $9
     AND l.bot_id = $8 AND l.project_id = $3
     AND l.at >= $10::timestamptz
-)
+) AND NOT ($4::text = 'paused' AND $5::text IS DISTINCT FROM 'schedule' AND EXISTS (
+  SELECT 1 FROM trigger_log l JOIN bot b ON b.id = l.bot_id
+  WHERE l.trigger_id = $1 AND l.bot_id = $8 AND l.state = 'skipped' AND l.reason = 'paused'
+    AND l.cause IS NOT DISTINCT FROM $5 AND l.at >= coalesce(b.paused_at, l.at)
+))
 ON CONFLICT (trigger_id, request_id) DO NOTHING
 `
 
@@ -396,6 +400,8 @@ type TriggerLogSkipParams struct {
 
 // A bot wake of this trigger that did not run (the bot paused): the trigger's log, not a run.
 // The request key includes the trigger instance. Match old-format retries only within the same instance.
+// A scheduled slot keeps its own row. A change wake of a paused bot recurs every pass while its cause stays, so it
+// gets one row per trigger and cause for each pause (T-FLT-771).
 func (q *Queries) TriggerLogSkip(ctx context.Context, arg TriggerLogSkipParams) error {
 	_, err := q.db.Exec(ctx, triggerLogSkip,
 		arg.TriggerID,
@@ -432,7 +438,7 @@ func (q *Queries) TriggerMonitorWake(ctx context.Context) error {
 
 const triggerOverview = `-- name: TriggerOverview :many
 SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_id, t.text, t.when_kind, t.every_ms, t.daily_time, t.daily_zone, t.if_changed, t.enabled, t.effective_since, t.change_cursor, t.next_at, t.last_slot, t.fires, t.last_fire_at, t.quiet_checks, t.quiet_since, t.last_error, t.limits_signaled, t.created_at, t.observed_schedule_day, t.scheduled_fires, t.delivery_watch, t.shadow, t.enabled_by,
-       coalesce(nullif(s.title, ''), nullif(s.code, ''), nullif(br.name, ''), nullif(b.code, ''), 'Conversation')::text AS target_name,
+       coalesce(nullif(br.name, ''), nullif(b.code, ''), nullif(s.title, ''), nullif(s.code, ''), 'Conversation')::text AS target_name,
        coalesce(b.paused, false)::boolean AS bot_paused,
        coalesce(p.overdue_seq, 0)::bigint AS overdue_seq,
        coalesce(p.runaway_seq, 0)::bigint AS runaway_seq,
@@ -440,7 +446,7 @@ SELECT t.id, t.session_id, t.bot_id, t.project_id, t.revision, t.name, t.preset_
        coalesce(p.runaway_owner, '')::text AS runaway_owner
 FROM trigger t
 LEFT JOIN session s ON s.id = t.session_id AND s.tombstoned_at IS NULL
-LEFT JOIN bot b ON b.id = t.bot_id AND b.tombstoned_at IS NULL
+LEFT JOIN bot b ON b.id = coalesce(t.bot_id, s.bot_id) AND b.tombstoned_at IS NULL
 LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
 LEFT JOIN LATERAL (
   SELECT max(p.seq) FILTER (WHERE p.rule = 'overdue') AS overdue_seq,

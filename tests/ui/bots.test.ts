@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   botStatusBadge, classifyBotTaskBucket,
-  filterBotRuns, filterBotTasks,
+  filterBotRuns, filterBotTasks, pausedLine,
 } from '../../app/src/bot-view.ts';
 import type { BotRunRecord, BotTaskRecord } from '../../contracts/generated/ops-bots.ts';
 
@@ -74,4 +74,12 @@ test('bots view exposes full Web controls without raw HTML controls or explicit 
   }
   assert.ok(!/:\s*any\b|\bas\s+any\b/.test(src), 'bots.tsx must have zero explicit any');
   assert.ok(!/<(button|input|select|textarea|table|form|dialog|details)\b/.test(src), 'bots.tsx must use packages/ui controls only');
+});
+
+// Owner decision, 2026-12-09 (T-FLT-771): the system does not go silent because of a pause; the bot's line says
+// since when and by whom.
+test('a paused bot says since when and by whom', () => {
+  const line = pausedLine({ pausedAt: '2026-12-09T10:00:00Z', pausedBy: 'owner@example.com' });
+  assert.match(line, /^Automations paused since 9 Dec 2026 \d\d:\d\d by owner@example\.com\./);
+  assert.match(pausedLine({ pausedAt: null, pausedBy: 'fleet:burst' }), /^Automations paused by Fleet after repeated failures\./);
 });

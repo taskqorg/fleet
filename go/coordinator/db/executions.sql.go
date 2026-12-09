@@ -14,6 +14,7 @@ const executionActiveOfSession = `-- name: ExecutionActiveOfSession :one
 SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id FROM execution
 WHERE kind IN ('agent_run','host_job') AND session_id=$1 AND state IN ('preparing','running','waiting')
  AND NOT (data ? 'receiptHistoryOnly')
+ AND (state <> 'preparing' OR wait_reason IS DISTINCT FROM 'bot-paused')
 ORDER BY seq LIMIT 1
 `
 

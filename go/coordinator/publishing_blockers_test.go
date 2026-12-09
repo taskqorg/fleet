@@ -301,11 +301,8 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 	p = report(nextSHA, 1, "ci_logs")
 	ask.Id = p.Code
 	third := escalate(ask)
+	// T-FLT-771 (owner decision, 2026-12-09): an answer remains accepted and visible while the bot is paused.
 	exec(`UPDATE bot SET paused=true WHERE id=$1`, bot)
-	if code := answer(third, choices[0]); code != 409 {
-		t.Fatalf("a paused bot silently accepted a decision: %d", code)
-	}
-	exec(`UPDATE bot SET paused=false WHERE id=$1`, bot)
 
 	var wg sync.WaitGroup
 	results := [2]int{}
@@ -324,6 +321,13 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 		if len(queued) != 1 || queued[0].RequestID != "reply:"+third || !strings.Contains(queued[0].Text, nextSHA) {
 			t.Fatalf("expected one scoped continuation, got %+v", queued)
 		}
+		if queued[0].State != "queued" || queued[0].Error != errBotAutomationsPaused.Error() {
+			t.Fatalf("the authorized answer did not wait for the paused bot: %+v", queued[0])
+		}
+		sent, err := messagesBySession(q, duty, ptr("reply:"+third))
+		if err != nil || len(sent) != 0 {
+			t.Fatalf("the paused bot received a turn: %+v, %v", sent, err)
+		}
 		p, err := q.db().ProblemGet(q.ctx(), p.Id)
 		if err != nil {
 			return err
@@ -333,6 +337,7 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 		}
 		return nil
 	})
+	exec(`UPDATE bot SET paused=false WHERE id=$1`, bot)
 	t.Run("ForgeMergePermission", func(t *testing.T) {
 		const host = "merge-fixture-host"
 		started := time.Now()

@@ -1,6 +1,9 @@
 package main
 
 import (
+	"errors"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -404,4 +407,361 @@ func TestBotQueuedMessageWaitsForProjectPermission(t *testing.T) {
 	promote()
 	check("permission-pending", "started", "")
 	check("permission-arrived", "queued", reason)
+}
+
+// A pause applies to both rule targets, preserves addressed requests, and still permits a person to start a turn.
+func TestBotPauseTurnRoutes(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	botID := newID()
+	var savedBot contract.BotSettingsSaveReply
+	e.opInto(t, "bot_settings_save", doc{"botId": botID, "projectId": "specq", "baseRevision": 0,
+		"settings": doc{"name": "Pause fixture", "purpose": "Verify bot turn admission", "profileId": "pm"}}, owner, &savedBot)
+	var sid string
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		bot, err := readBotFull(q, botID)
+		if err != nil {
+			return err
+		}
+		session, err := botConversation(q, &bot, "")
+		sid = session.ID
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var botRule string
+	for _, target := range []doc{{"botId": botID}, {"sessionId": sid}} {
+		target["id"], target["baseRevision"] = newID(), 0
+		target["settings"] = doc{"name": "Pause fixture rule", "when": "daily", "dailyTime": "00:01", "dailyZone": "UTC", "enabled": true}
+		var saved contract.TriggerSaveReply
+		e.opInto(t, "trigger_save", target, owner, &saved)
+		if target["botId"] != nil {
+			botRule = saved.Trigger.Id
+		}
+	}
+	var paused contract.BotPauseReply
+	e.opInto(t, "bot_pause", doc{"botId": botID, "paused": true}, owner, &paused)
+	now := time.Now().UTC().Truncate(24 * time.Hour).Add(36 * time.Hour)
+	if err := triggerPass(e.ctx, e.app, now); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, route := range []string{"wake:child-finished", "board:post", "ci-recovery:head", "reply:question"} {
+		t.Run(route, func(t *testing.T) {
+			if err := e.app.store.Write(e.ctx, nil, []string{"session:" + sid}, func(q *Request) error {
+				out, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: &route, Text: &route}, "wake")
+				if err != nil {
+					return err
+				}
+				if out.execution != nil || out.queued == nil || out.queued.Error != errBotAutomationsPaused.Error() {
+					t.Errorf("addressed request was not held: %+v", out)
+				}
+				return agentPromoteOnly(q, sid)
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+
+	for _, route := range []string{"child-result", "native-reset", "pipeline", "delegation"} {
+		t.Run(route, func(t *testing.T) {
+			if err := e.app.store.Write(e.ctx, nil, []string{"session:" + sid}, func(q *Request) error {
+				session, err := sessionLocked(q, sid)
+				if err != nil {
+					return err
+				}
+				// The provenance each production caller passes (delegation.go, pipeline_steps.go, task_native_resume.go).
+				prov := &agentProvenance{AutomationSource: route}
+				if route == "native-reset" {
+					prov = &agentProvenance{Source: "wake", AutomationSource: "native-resume"}
+				}
+				for _, p := range []*agentProvenance{nil, prov} {
+					if _, err = agentEnqueue(q, &session, route, route+":fixture", nil, nil, "", p); !errors.Is(err, errBotAutomationsPaused) {
+						t.Errorf("direct route escaped pause (provenance %+v): %v", p, err)
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+
+	lifecycleSQL(t, e, `INSERT INTO queued_message(id,session_id,request_id,project_id,state,text,payload)
+		VALUES ('legacy-agent-queued',$1,'legacy-agent-queued','specq','queued','Legacy agent request','{"traceActor":"execution:invented"}')`, sid)
+	if err := e.app.store.Write(e.ctx, nil, []string{"session:" + sid}, func(q *Request) error {
+		return agentPromoteOnly(q, sid)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var runs contract.BotRunsReply
+	e.opInto(t, "bot_runs", doc{"botId": botID}, owner, &runs)
+	if len(runs.Runs) != 2 {
+		t.Fatalf("expected one skip per rule target, got %+v", runs.Runs)
+	}
+	for _, run := range runs.Runs {
+		if run.ExecutionId != nil || run.State != contract.BotRunStateSkipped {
+			t.Fatalf("rule admitted a run while paused: %+v", run)
+		}
+	}
+
+	_, _, _, blocker := taskBlockerFixture(t, e, "specq", botID, testOwnerEmail, time.Now())
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		question, err := q.db().TaskQuestionForAnswer(q.ctx(), blocker)
+		if err != nil {
+			return err
+		}
+		return wakeTaskBlockerPM(q, botID, question)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `INSERT INTO problem(id, cause, source, rule, text, project_id, owner_bot_id, wake_reason)
+		VALUES ('paused-fixture-problem', 'paused-fixture', 'fixture', 'fixture', 'Review the fixture Problem', 'specq', $1, 'new')`, botID)
+
+	var bot contract.BotGetReply
+	e.opInto(t, "bot_get", doc{"botId": botID}, owner, &bot)
+	if bot.Waiting == nil || len(bot.Waiting.Requests) != 7 {
+		t.Fatalf("bot detail did not report the waiting requests: %+v", bot.Waiting)
+	}
+	var overview contract.TriggerOverviewReply
+	e.opInto(t, "trigger_overview", doc{}, owner, &overview)
+	if len(overview.WaitingBots) != 1 || len(overview.WaitingBots[0].Requests) != 7 {
+		t.Fatalf("trigger overview did not report the waiting requests: %+v", overview.WaitingBots)
+	}
+	for _, row := range overview.Rows {
+		if row.Target != savedBot.Bot.Settings.Name || row.State != "paused" {
+			t.Fatalf("trigger overview did not resolve bot pause: %+v", row)
+		}
+	}
+	var msg map[string]any
+	e.opInto(t, "message_send", doc{"sessionId": sid, "requestId": "human:fixture", "text": "Human message"}, owner, &msg)
+	if msg["id"] == nil || msg["queued"] == true {
+		t.Fatalf("human message did not start: %+v", msg)
+	}
+	var manual contract.BotRunReply
+	e.opInto(t, "bot_run", doc{"botId": botID, "automationId": botRule, "requestId": "manual-fixture"}, owner, &manual)
+	if !manual.Admitted || manual.Run == nil {
+		t.Fatalf("Run now did not start: %+v", manual)
+	}
+	e.opInto(t, "bot_pause", doc{"botId": botID, "paused": false}, owner, &paused)
+	var resumed int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM message WHERE request_id LIKE 'bot-resume:%'").Scan(&resumed); err != nil || resumed != 1 {
+		t.Fatalf("resume messages = %d, error = %v", resumed, err)
+	}
+}
+
+// Owner decision, 2026-12-09 (T-FLT-771): a paused bot starts no run on its own initiative. Risk: five paused PM bots
+// still started about three runs a minute (prod, 2026-12-09). A change wake recurs every pass while its Problem stays
+// pending, so its skip is recorded once for the pause, not once per pass, and the Problem stays visible as waiting.
+func TestPausedBotStartsNoAutomaticRun(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	botID, rule := newID(), newID()
+	var saved contract.BotSettingsSaveReply
+	e.opInto(t, "bot_settings_save", doc{"botId": botID, "projectId": "specq", "baseRevision": 0,
+		"settings": doc{"name": "Paused PM", "purpose": "Verify pause", "profileId": "pm"}}, owner, &saved)
+	var savedRule contract.TriggerSaveReply
+	e.opInto(t, "trigger_save", doc{"id": rule, "botId": botID, "baseRevision": 0,
+		"settings": doc{"name": "Problem duty", "when": "every", "everyMs": 15000, "enabled": true, "ifChanged": []string{"problem"}}}, owner, &savedRule)
+	var paused contract.BotPauseReply
+	e.opInto(t, "bot_pause", doc{"botId": botID, "paused": true}, owner, &paused)
+	if paused.Bot.PausedAt == nil || deref(paused.Bot.PausedBy) != testOwnerEmail {
+		t.Fatalf("the pause does not say since when and by whom: %+v", paused.Bot)
+	}
+	lifecycleSQL(t, e, `INSERT INTO problem(id, cause, source, rule, text, project_id, owner_bot_id, wake_reason)
+		VALUES ('paused-pm-problem', 'paused-pm', 'fixture', 'fixture', 'A Problem for the paused PM', 'specq', $1, 'new')`, botID)
+	now := time.Now()
+	for i := range 4 {
+		if err := triggerPass(e.ctx, e.app, now.Add(time.Duration(i+1)*20*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The built-in wakes, as their call sites send them (task_stalls.go, task_blockers.go, decision_recommendation.go).
+	wakes := []botWakeReq{
+		{Cause: "work-stall", DedupKey: "stall:paused-pm-problem:0:first", SentBy: "fleet", Source: "trigger", Thread: problemsSubject},
+		{Cause: "work-stall", DedupKey: "stall:paused-pm-problem:0:diagnosis", Text: "Diagnose", SentBy: "fleet", Source: "problem",
+			Thread: problemSubject("paused-pm-problem"), FocusedProblem: "paused-pm-problem"},
+		{Cause: "needs_you", DedupKey: "blocker-delivery:fixture:merged", Thread: "task:fixture", Text: "Delivery observed", SentBy: "Fleet", Source: "trigger"},
+		{Cause: "decision-recommendation", DedupKey: "decision:fixture", Text: "Recommend", SentBy: "Fleet", Source: "trigger", Thread: "decision-recommendations"},
+	}
+	for range 2 { // a repeated pass over the same cause
+		for _, wake := range wakes {
+			if err := e.app.store.Write(e.ctx, nil, []string{"bot:" + botID, botSubjectLock(botID, wake.Thread)}, func(q *Request) error {
+				b, err := readBotFull(q, botID)
+				if err != nil {
+					return err
+				}
+				run, _, _, err := admitBotWake(q, &b, wake)
+				if run != nil {
+					t.Errorf("%s started a run for a paused bot: %+v", wake.DedupKey, run)
+				}
+				return err
+			}); err != nil {
+				t.Fatalf("%s: %v", wake.DedupKey, err)
+			}
+		}
+	}
+	var runs, skips, held int
+	var wakeReason string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+		(SELECT count(*) FROM execution x JOIN session s ON s.id = x.session_id WHERE s.bot_id = $1),
+		(SELECT count(*) FROM trigger_log WHERE trigger_id = $2 AND state = 'skipped' AND reason = 'paused'),
+		(SELECT count(*) FROM queued_message m JOIN session s ON s.id = m.session_id WHERE s.bot_id = $1 AND m.state = 'queued'),
+		(SELECT coalesce(wake_reason, '') FROM problem WHERE id = 'paused-pm-problem')`, botID, rule).Scan(&runs, &skips, &held, &wakeReason); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 0 {
+		t.Fatalf("a paused bot started %d runs on its own initiative", runs)
+	}
+	if skips != 1 {
+		t.Fatalf("the dropped change wake was recorded %d times over four passes, want once for the pause", skips)
+	}
+	if held != len(wakes) || wakeReason != "new" {
+		t.Fatalf("held requests %d, Problem wake %q: a repeated pass must keep one request per cause and the Problem pending", held, wakeReason)
+	}
+	var bot contract.BotGetReply
+	e.opInto(t, "bot_get", doc{"botId": botID}, owner, &bot)
+	if bot.Waiting == nil || !slices.ContainsFunc(bot.Waiting.Requests, func(r string) bool { return strings.Contains(r, "A Problem for the paused PM") }) {
+		t.Fatalf("the pending Problem is hidden while its owner is paused: %+v", bot.Waiting)
+	}
+}
+
+// Preparing a command before Pause does not authorize its first handout after Pause.
+func TestBotPauseFencesPreparedStart(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	const host = "pause-fixture-host"
+	e.registerHost(t, host)
+	var saved contract.BotSettingsSaveReply
+	e.opInto(t, "bot_settings_save", doc{"botId": newID(), "projectId": "specq", "baseRevision": 0,
+		"settings": doc{"name": "Pause fixture", "purpose": "Verify prepared launch", "profileId": "pm"}}, owner, &saved)
+	sid := deref(saved.Bot.ConversationId)
+	var command dispatchStartCommand
+	if err := e.app.store.Write(e.ctx, nil, []string{DISPATCH, "session:" + sid}, func(q *Request) error {
+		s, err := sessionLocked(q, sid)
+		if err != nil {
+			return err
+		}
+		run, err := agentEnqueue(q, &s, "An addressed child result", "child-result:fixture", nil, nil, "", nil)
+		if err != nil {
+			return err
+		}
+		queued, err := executionGetAs[dispatchExecution](q, run.ID)
+		if err != nil {
+			return err
+		}
+		command, err = e.app.startCommand(q, &queued, host, nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	steer := agentCommand{ID: newID(), ExecutionID: command.ExecutionID, SessionID: sid, HostID: host,
+		Kind: "steer", Status: "pending", HandedOut: ptr(false), Payload: jsonBytes(doc{"text": "Agent steer"})}
+	if err := e.app.store.Write(e.ctx, nil, []string{"session:" + sid}, func(q *Request) error {
+		if err := commandPut(q, &steer); err != nil {
+			return err
+		}
+		return queuedMessagePut(q, &agentQueued{ID: newID(), SessionID: sid, ProjectID: "specq", RequestID: "steer:fixture",
+			State: "steering", Source: "agent", SteerCommandID: steer.ID, ExecutionID: command.ExecutionID, Text: "Agent steer"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	trigger := newID()
+	var savedRule contract.TriggerSaveReply
+	e.opInto(t, "trigger_save", doc{"id": trigger, "botId": saved.Bot.Id, "baseRevision": 0,
+		"settings": doc{"name": "Problem duty", "when": "every", "everyMs": 15000, "enabled": true, "ifChanged": []string{"problem"}}}, owner, &savedRule)
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,rule,text,project_id,owner_bot_id,phase,wake_reason)
+		VALUES ('working-problem','prepared-fixture','fixture','fixture','Working Problem','specq',$1,'working','changed')`, saved.Bot.Id)
+	var problemStart, youtrackStart dispatchStartCommand
+	if err := e.app.store.Write(e.ctx, nil, []string{DISPATCH, "bot:" + saved.Bot.Id, botSubjectLock(saved.Bot.Id, problemsSubject), botSubjectLock(saved.Bot.Id, "task:youtrack-fixture")}, func(q *Request) error {
+		b, err := readBotFull(q, saved.Bot.Id)
+		if err != nil {
+			return err
+		}
+		rule, err := q.db().TriggerGet(q.ctx(), trigger)
+		if err != nil {
+			return err
+		}
+		run, _, sent, err := admitBotWake(q, &b, botWakeReq{Cause: "needs_you", DedupKey: "problem-start:fixture",
+			Thread: problemsSubject, Trigger: &rule, Source: "trigger", SentBy: "Fleet"})
+		if err != nil {
+			return err
+		}
+		if !sent || run == nil || run.ExecutionId == nil {
+			t.Fatalf("fixture did not admit the Problem wake: %+v", run)
+		}
+		queued, err := executionGetAs[dispatchExecution](q, *run.ExecutionId)
+		if err != nil {
+			return err
+		}
+		problemStart, err = e.app.startCommand(q, &queued, host, nil)
+		if err != nil {
+			return err
+		}
+		taskConversation, err := botConversation(q, &b, "task:youtrack-fixture")
+		if err != nil {
+			return err
+		}
+		turn, err := agentEnqueue(q, &taskConversation, "A prepared YouTrack assignment", "youtrack:prepared-fixture", nil, nil, "",
+			&agentProvenance{Source: "trigger", TriggerID: trigger})
+		if err != nil {
+			return err
+		}
+		review, err := executionGetAs[dispatchExecution](q, turn.ID)
+		if err != nil {
+			return err
+		}
+		youtrackStart, err = e.app.startCommand(q, &review, host, nil)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var paused contract.BotPauseReply
+	e.opInto(t, "bot_pause", doc{"botId": saved.Bot.Id, "paused": true}, owner, &paused)
+	if err := e.app.store.Write(e.ctx, nil, []string{"host:" + host}, func(q *Request) error {
+		hostDoc, err := hostRecordByID(q, host)
+		if err != nil {
+			return err
+		}
+		for _, id := range []string{command.ID, steer.ID, problemStart.ID, youtrackStart.ID} {
+			rows, err := q.db().HostPollPending(q.ctx(), db.HostPollPendingParams{ID: &id, HostID: host})
+			if err != nil {
+				return err
+			}
+			if len(rows) != 1 {
+				t.Fatalf("fixture did not prepare the command: %+v", rows)
+			}
+			got, err := e.app.pollReadyCommand(q, *hostDoc, pollCommandOf(rows[0], host), nil, nil, false)
+			if err != nil {
+				return err
+			}
+			if got != nil {
+				t.Errorf("prepared command escaped pause: %+v", got)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var handed bool
+	var reason string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT c.handed_out, coalesce(e.wait_reason, '')
+		FROM command c JOIN execution e ON e.id = c.execution_id WHERE c.id = $1`, command.ID).Scan(&handed, &reason); err != nil || handed || reason != botPausedWaitReason {
+		t.Fatalf("handed out=%v, wait reason=%q, err=%v", handed, reason, err)
+	}
+	var queued, startState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+		(SELECT state FROM queued_message WHERE request_id='steer:fixture'),
+		(SELECT state FROM execution WHERE id=$1)`, problemStart.ExecutionID).Scan(&queued, &startState); err != nil ||
+		queued != "queued" || startState != "cancelled" {
+		t.Fatalf("steer=%q, prepared wake=%q, err=%v", queued, startState, err)
+	}
+
+	var waiting contract.BotGetReply
+	e.opInto(t, "bot_get", doc{"botId": saved.Bot.Id}, owner, &waiting)
+	if waiting.Waiting == nil || !slices.Contains(waiting.Waiting.Requests, "A prepared YouTrack assignment") {
+		t.Fatalf("the prepared assignment was not visible after Pause: %+v", waiting.Waiting)
+	}
+
 }

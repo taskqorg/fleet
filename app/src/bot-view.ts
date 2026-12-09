@@ -1,6 +1,7 @@
 import type { BotListItem, BotRunRecord, BotRunState, BotTaskRecord } from '../../contracts/generated/ops-bots.ts';
 import { states, type StateOf } from '../../packages/ui/src/states.ts';
 import type { AvatarPicture, AvatarState } from '../../packages/ui/src/controls/avatar.tsx';
+import { exact, timeOf } from '../../packages/ui/src/format.ts';
 
 export type BotTab = 'activity' | 'automations' | 'tasks' | 'runs' | 'settings';
 export type BotTaskBucket = 'all' | 'active' | 'waiting' | 'history';
@@ -89,4 +90,11 @@ export function botPicture(b: Pick<BotListItem, 'avatar'>): AvatarPicture | unde
     video: a.mediaType.startsWith('video/'),
     glow: a.glow || undefined,
   };
+}
+
+/** The pause in words (owner decision, 2026-12-09, T-FLT-771): since when and by whom, so a silent bot explains itself. */
+export function pausedLine(bot: { pausedAt?: string | null; pausedBy?: string | null }): string {
+  const at = timeOf(bot.pausedAt);
+  const by = bot.pausedBy === 'fleet:burst' ? 'Fleet after repeated failures' : bot.pausedBy;
+  return `Automations paused${at === null ? '' : ` since ${exact(at)}`}${by ? ` by ${by}` : ''}. It still answers a person and Run now.`;
 }

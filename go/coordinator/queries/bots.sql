@@ -347,3 +347,90 @@ SELECT EXISTS (SELECT 1 FROM queued_message qm JOIN session s ON s.id = qm.sessi
 -- Live bots with a problem duty (problems.go problemOwner), oldest first so a tie keeps its owner.
 SELECT b.id, b.project_id, s.duty FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 WHERE b.tombstoned_at IS NULL AND s.duty ? 'problems' ORDER BY b.id;
+
+-- name: BotTurnAutomation :one
+-- Share the pause row with concurrent admissions and host starts. A pause write fences both.
+SELECT b.paused, (sqlc.arg(trigger_id)::text = '' OR EXISTS (
+  SELECT 1 FROM trigger t WHERE t.id = sqlc.arg(trigger_id)::text AND t.enabled
+    AND (sqlc.arg(queued_at)::bigint = 0 OR b.resumed_at IS NULL OR b.resumed_at <= to_timestamp(sqlc.arg(queued_at)::bigint / 1000.0))
+))::boolean AS rule_enabled
+FROM bot b WHERE b.id = sqlc.arg(bot_id)::text AND b.tombstoned_at IS NULL
+FOR SHARE OF b;
+
+-- name: BotTurnMessage :one
+SELECT sqlc.embed(m), coalesce(e.data->>'traceActor', '')::text AS trace_actor
+FROM message m JOIN execution e ON e.id = m.execution_id
+WHERE m.execution_id = $1 ORDER BY m.seq LIMIT 1;
+
+-- name: BotResumeRules :exec
+-- Rebase both target kinds to current state and fence sends selected before resume.
+UPDATE trigger t SET change_cursor = @cursor::bigint, effective_since = now(),
+  scheduled_fires = '{}',
+  next_at = CASE WHEN t.when_kind = 'every' THEN now() + t.every_ms * interval '1 millisecond' ELSE t.next_at END,
+  last_error = NULL
+WHERE (t.bot_id = @bot_id::text OR EXISTS (
+  SELECT 1 FROM session s WHERE s.id = t.session_id AND s.bot_id = @bot_id::text
+)) AND t.enabled;
+
+-- name: PausedBotRequests :many
+-- Use the caller's normal bot, session, message and Problem visibility. Trigger activity is not a request.
+WITH paused AS (
+  SELECT b.id, b.code, r.name FROM bot b JOIN bot_revision r ON (r.bot_id, r.revision) = (b.id, b.revision)
+  WHERE (b.paused OR @resuming::boolean) AND b.tombstoned_at IS NULL
+    AND (sqlc.narg(bot_id)::text IS NULL OR b.id = sqlc.narg(bot_id))
+), requests AS (
+  SELECT s.bot_id, regexp_replace(coalesce(q.text, 'Conversation request'), '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', '[Fleet reference]', 'gi')::text AS summary, q.seq
+  FROM queued_message q JOIN session s ON s.id = q.session_id
+  JOIN paused b ON b.id = s.bot_id
+  WHERE s.tombstoned_at IS NULL AND (q.state = 'queued' OR q.state = 'steering' AND EXISTS (
+    SELECT 1 FROM command c WHERE c.id = q.steer_command_id AND c.handed_out = false AND c.status = 'pending'
+  ))
+    AND (q.source IN ('wake', 'trigger', 'agent', 'problem', 'transition')
+      OR coalesce(q.source, '') = '' AND q.payload->>'traceActor' LIKE 'execution:%') AND (NOT (q.payload ? 'triggerId') OR q.payload #>> '{botWake,addressed}' = 'true' OR q.request_id LIKE 'youtrack:%')
+    AND (q.payload #>> '{botWake,cause}') IS DISTINCT FROM 'manual'
+  UNION ALL
+  SELECT s.bot_id, regexp_replace(coalesce(m.text, 'Conversation request'), '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', '[Fleet reference]', 'gi')::text, m.seq
+  FROM message m JOIN execution e ON e.id = m.execution_id AND e.state = 'preparing'
+  JOIN session s ON s.id = e.session_id
+  JOIN paused b ON b.id = s.bot_id
+  WHERE s.tombstoned_at IS NULL AND (m.source IN ('wake', 'trigger', 'agent', 'problem', 'transition')
+      OR coalesce(m.source, '') = '' AND e.data->>'traceActor' LIKE 'execution:%')
+    AND (NOT (m.payload ? 'triggerId') OR m.payload #>> '{botWake,addressed}' = 'true' OR m.request_id LIKE 'youtrack:%') AND (m.payload #>> '{botWake,cause}') IS DISTINCT FROM 'manual'
+  UNION ALL
+  SELECT s.bot_id, ('Child result from ' || coalesce(nullif(cs.title, ''), nullif(cs.code, ''), 'a delegated conversation'))::text, e.seq
+  FROM execution e
+  JOIN session s ON s.id = e.delegation->>'parentSessionId'
+  JOIN paused b ON b.id = s.bot_id
+  LEFT JOIN session cs ON cs.id = e.session_id
+  WHERE e.delegation->>'state' = 'result-retained' AND s.tombstoned_at IS NULL
+  UNION ALL
+  SELECT p.owner_bot_id, ('P-' || p.seq || ' · ' || p.text)::text, p.seq
+  FROM problem p JOIN paused b ON b.id = p.owner_bot_id
+  WHERE p.state = 'open' AND p.phase <> 'snoozed'
+    AND (p.wake_reason IS NOT NULL OR p.phase = 'new' OR (p.stall_stage = 'diagnosis' AND p.stall_pass_id IS NULL))
+)
+SELECT b.id, b.code, b.name, r.summary FROM requests r JOIN paused b ON b.id = r.bot_id
+ORDER BY lower(b.name), b.id, r.seq;
+
+-- name: BotRequestChange :exec
+WITH published AS (
+  INSERT INTO change (kind, id, project_id, session_id, op)
+  SELECT 'bot', b.id, b.project_id, s.id, 'U'
+  FROM session s JOIN bot b ON b.id = s.bot_id WHERE s.id = $1
+  RETURNING id
+)
+SELECT fleet_enqueue_wake('fleet_change', '') WHERE EXISTS (SELECT 1 FROM published);
+
+-- name: BotTurnPlaced :one
+SELECT EXISTS (
+  SELECT 1 FROM execution
+  WHERE session_id = @session_id AND id <> @id AND kind IN ('agent_run','host_job')
+    AND (state IN ('running','waiting') OR (state = 'preparing' AND host_id IS NOT NULL AND wait_reason IS DISTINCT FROM 'bot-paused'))
+    AND tombstoned_at IS NULL AND NOT (data ? 'receiptHistoryOnly')
+);
+
+-- name: BotResumeTaskState :many
+SELECT coalesce(t.code, '')::text AS code, t.title, t.state
+FROM task t
+WHERE t.project_id = $1 AND t.tombstoned_at IS NULL AND t.state NOT IN ('completed','failed','cancelled')
+ORDER BY t.seq;

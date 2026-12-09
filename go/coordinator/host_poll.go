@@ -1001,6 +1001,56 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			return nil, err
 		}
 	}
+	if cv.Kind == "steer" && cv.HandedOut != nil && !*cv.HandedOut && row.BotID != nil {
+		messages, err := queuedMessages(wq, db.QueuedMessagesParams{SteerCommandID: &cv.ID})
+		if err != nil || len(messages) == 0 {
+			return nil, err
+		}
+		m := messages[0]
+		m.Source = recordedBotMessageSource(m.Source, m.TraceActor)
+		refusal := botTurnAutomation(wq, *row.BotID, m.TriggerID, m.Source, m.BotWake, m.CreatedAt)
+		if errors.Is(refusal, errBotAutomationsPaused) {
+			if err := stopPipelineCommand(wq, cv.gate(), refusal.Error()); err != nil {
+				return nil, err
+			}
+			m.State, m.SteerCommandID, m.ExecutionID, m.Error = "queued", "", "", refusal.Error()
+			return nil, queuedMessagePut(wq, &m)
+		}
+		if refusal != nil {
+			return nil, refusal
+		}
+	}
+	if cv.Kind == "start" && !isTrue(cv.HandedOut) && row.BotID != nil {
+		run := agentView[agentExecution](e)
+		refusal := botExecutionAutomation(wq, *row.BotID, run.ID, run.CreatedAt)
+		switch {
+		case discardBotTurn(refusal):
+			if err := stopPipelineCommand(wq, cv.gate(), refusal.Error()); err != nil {
+				return nil, err
+			}
+			run.State, run.StopDetail = "cancelled", refusal.Error()
+			wakeDispatchAfter(wq)
+			return nil, executionPut(wq, &run)
+		case errors.Is(refusal, errBotAutomationsPaused):
+			if deref(row.WaitReason) == botPausedWaitReason {
+				return nil, nil
+			}
+			wakeDispatchAfter(wq)
+			return nil, wq.db().DispWaitReason(wq.ctx(), db.DispWaitReasonParams{
+				ID: run.ID, WaitReason: ptr(botPausedWaitReason), WaitDetail: ptr(refusal.Error()),
+			})
+		case refusal != nil:
+			return nil, refusal
+		case deref(row.WaitReason) == botPausedWaitReason:
+			busy, err := wq.db().BotTurnPlaced(wq.ctx(), db.BotTurnPlacedParams{SessionID: row.SessionID, ID: row.ID})
+			if err != nil || busy {
+				return nil, err
+			}
+			if err := wq.db().DispWaitReason(wq.ctx(), db.DispWaitReasonParams{ID: run.ID, WaitDetail: ptr("")}); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if cv.HandedOut != nil && !*cv.HandedOut && (cv.Kind == "start" || cv.Kind == "steer") {
 		allowed, err := commandHandoutAuthority(wq, cv, agentView[agentExecution](e), string(row.Kind))
 		if err != nil {

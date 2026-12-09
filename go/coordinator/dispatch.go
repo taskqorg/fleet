@@ -1696,6 +1696,71 @@ func failDispatchExecution(q *Request, id, reason string) error {
 	})
 }
 
+const botPausedWaitReason = "bot-paused"
+
+var errPausedScheduledTurn = errors.New("Scheduled turn skipped while bot was paused")
+
+func discardBotTurn(err error) bool {
+	return errors.Is(err, errBotRuleDisabled) || errors.Is(err, errPausedScheduledTurn)
+}
+
+func botExecutionAutomation(q *Request, botID, executionID string, createdAt int64) error {
+	row, err := q.db().BotTurnMessage(q.ctx(), &executionID)
+	if err != nil {
+		return err
+	}
+	message, err := messageOf(row.Message)
+	if err != nil {
+		return err
+	}
+	message.Source = recordedBotMessageSource(message.Source, row.TraceActor)
+	if message.Source == "" && legacyAutomaticBotTurn(message.RequestID) {
+		message.Source = "wake"
+	}
+	addressed := addressedBotRequest(message.TriggerID, message.RequestID, message.BotWake)
+	if addressed {
+		createdAt = 0
+	}
+	err = botTurnAutomation(q, botID, message.TriggerID, message.Source, message.BotWake, createdAt)
+	if errors.Is(err, errBotAutomationsPaused) && !addressed {
+		return errPausedScheduledTurn
+	}
+	return err
+}
+
+// dispatchBotTurn fences work already admitted before Pause and preserves it without occupying the conversation.
+func dispatchBotTurn(q *Request, e *dispatchExecution) (bool, error) {
+	if e.SessionID == "" {
+		return false, nil
+	}
+	botID, err := q.db().SessionBotID(q.ctx(), e.SessionID)
+	if err != nil || botID == "" {
+		return false, err
+	}
+	refusal := botExecutionAutomation(q, botID, e.ID, e.CreatedAt)
+	if refusal == nil {
+		return q.db().BotTurnPlaced(q.ctx(), db.BotTurnPlacedParams{SessionID: &e.SessionID, ID: e.ID})
+	}
+	if !errors.Is(refusal, errBotAutomationsPaused) && !discardBotTurn(refusal) {
+		return false, refusal
+	}
+	claimed, err := claimRow(q, e.ID)
+	if err != nil || claimed == nil {
+		return true, err
+	}
+	if discardBotTurn(refusal) {
+		claimed.State, claimed.StopDetail = "cancelled", refusal.Error()
+		return true, executionPut(q, claimed)
+	}
+	if deref(claimed.WaitReason) == botPausedWaitReason {
+		return true, nil
+	}
+	wakeDispatchAfter(q)
+	return true, q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{
+		ID: e.ID, WaitReason: ptr(botPausedWaitReason), WaitDetail: ptr(refusal.Error()),
+	})
+}
+
 // dispatchOne places one queued execution, or records why it waits, in q's transaction (dispatchRun).
 func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling string, st *dispatchStalls) error {
 	{
@@ -1742,6 +1807,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			if err != nil || !claimable(&e) {
 				return err
 			}
+		}
+		if held, err := dispatchBotTurn(q, &e); err != nil || held {
+			return err
 		}
 		if allowed, _, err := taskAutomaticStartAllowed(q, id); err != nil || !allowed {
 			return err

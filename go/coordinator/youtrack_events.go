@@ -131,8 +131,8 @@ func youtrackEnabled(q *Request, b db.YoutrackBinding) (db.Trigger, botFull, err
 	if err != nil {
 		return t, bot, err
 	}
-	if bot.Paused || bot.ProjectId != b.ProjectID {
-		return t, bot, fail(409, "YouTrack bot is paused or unavailable")
+	if bot.ProjectId != b.ProjectID {
+		return t, bot, fail(409, "YouTrack bot is unavailable")
 	}
 	if err := youtrackGrant(q, b.ProjectID, len(b.IssueIds) == 0); err != nil {
 		return t, bot, err
@@ -709,6 +709,8 @@ type youtrackDeferred struct{ event youtrackActivity }
 
 func (*youtrackDeferred) Error() string { return errYoutrackWait.Error() }
 
+// A paused bot keeps the verified action as an addressed request in its task conversation (admitBotWake): the action is
+// consumed once here and starts its one turn after resume (T-FLT-771).
 func youtrackAdmit(q *Request, b db.YoutrackBinding, bot *botFull, trigger db.Trigger, issue youtrackIssue, link db.YoutrackTask, action youtrackActivity, events []youtrackActivity) (string, error) {
 	_, err := q.db().YoutrackReceiptGet(q.ctx(), db.YoutrackReceiptGetParams{BindingID: b.ID, IssueID: issue.ID, RemoteEvent: "event:" + action.ID})
 	if err == nil {
@@ -766,7 +768,7 @@ func youtrackAdmit(q *Request, b db.YoutrackBinding, bot *botFull, trigger db.Tr
 	}
 	msg := fmt.Sprintf("Fleet verified a YouTrack %s for %s (https://%s/issue/%s), correlated with Fleet task %s. Check current assignment and project policy before acting. Reuse the linked Fleet task and use youtrack_comment_sync for question and result notices. Fleet posts the link notice and closes the issue after result acceptance.", action.kind(), issue.Key, b.Instance, issue.Key, taskID)
 	_, _, sent, err := admitBotWake(q, bot, botWakeReq{Cause: "needs_you", DedupKey: "youtrack:" + b.ID + ":" + sha256hex([]byte(issue.ID+" "+action.ID)),
-		Text: msg, SentBy: "Fleet", Source: "trigger", CheckPause: true, Trigger: &trigger, Thread: "task:" + taskID})
+		Text: msg, SentBy: "Fleet", Source: "trigger", Trigger: &trigger, Addressed: true, Thread: "task:" + taskID})
 	if err != nil {
 		return "", err
 	}

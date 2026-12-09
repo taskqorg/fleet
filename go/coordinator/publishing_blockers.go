@@ -593,13 +593,6 @@ func continueDeliveryAuthority(q *Request, asked db.Question, data deliveryAutho
 	if s.BotID == "" || s.BotID != deref(p.OwnerBotID) || s.ArchivedAt != nil || s.DirectorAccessRevokedAt != nil {
 		return fail(409, "The duty conversation can no longer continue this decision")
 	}
-	b, err := readBot(q, s.BotID)
-	if err != nil {
-		return err
-	}
-	if b.Paused {
-		return fail(409, "The duty bot is paused")
-	}
 	person := q.peopleSnapshot().person(s.DirectedBy)
 	if person == nil || !mayAccessProjectID(person, deref(p.ProjectID)) {
 		return fail(409, "The duty bot lost access to this delivery project")

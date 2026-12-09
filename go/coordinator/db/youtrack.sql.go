@@ -163,9 +163,9 @@ func (q *Queries) YoutrackBindingInsert(ctx context.Context, arg YoutrackBinding
 const youtrackBindingsActive = `-- name: YoutrackBindingsActive :many
 SELECT b.id, b.project_id, b.bot_id, b.instance, b.remote_project_id, b.remote_project_key, b.issue_ids, b.bot_user_id, b.reviewer_user_id, b.reviewer_person, b.token_sha256, b.started_ms, b.cursor_ms, b.revision, b.disconnected, b.tombstoned_at, b.agent_handoff FROM youtrack_binding b
 JOIN trigger t ON t.id = b.id AND t.bot_id = b.bot_id
-JOIN bot ON bot.id = b.bot_id
+JOIN bot ON bot.id = b.bot_id AND bot.tombstoned_at IS NULL
 JOIN definition p ON p.kind='project' AND p.id=b.project_id AND p.retired_at IS NULL AND p.deleted_at IS NULL
-WHERE t.enabled AND t.preset_id = 'youtrack-project' AND NOT bot.paused AND NOT b.disconnected
+WHERE t.enabled AND t.preset_id = 'youtrack-project' AND NOT b.disconnected
   AND ($1::text IS NULL OR b.project_id = $1)
 ORDER BY b.id
 `
@@ -471,7 +471,7 @@ func (q *Queries) YoutrackInboxCarry(ctx context.Context, arg YoutrackInboxCarry
 const youtrackInboxDue = `-- name: YoutrackInboxDue :many
 SELECT i.id, i.attempts FROM youtrack_inbox i
 JOIN trigger t ON t.id = i.binding_id AND t.enabled AND t.preset_id = 'youtrack-project'
-JOIN bot b ON b.id = t.bot_id AND NOT b.paused
+JOIN bot b ON b.id = t.bot_id AND b.tombstoned_at IS NULL
 JOIN youtrack_binding binding ON binding.id = i.binding_id
 LEFT JOIN youtrack_task l ON l.binding_id = i.binding_id AND l.issue_id = i.issue_id
 LEFT JOIN task work ON work.id = l.task_id

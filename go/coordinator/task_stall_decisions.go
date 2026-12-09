@@ -278,7 +278,7 @@ func stallDiagnosticBot(q *Request, p db.Problem) (*botFull, error) {
 
 func readStallDutyBot(q *Request, id string) (*botFull, error) {
 	bot, err := readBotFull(q, id)
-	if errors.Is(err, errNotFound) || err == nil && bot.Paused {
+	if errors.Is(err, errNotFound) {
 		return nil, nil
 	}
 	if err != nil {
@@ -368,7 +368,7 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 		input := fmt.Sprintf("%s requested diagnosis and repair for %s. %s", actor(q, "Fleet"), problemCode(p.Seq), stallDiagnosisInstructions)
 		_, _, admitted, err := admitBotWake(q, bot, botWakeReq{
 			Cause: "work-stall", DedupKey: "stall-diagnose:" + row.ID, Text: input,
-			SentBy: director(q), Source: "problem", Thread: problemSubject(p.ID), CheckPause: true,
+			SentBy: director(q), Source: "problem", Thread: problemSubject(p.ID),
 		})
 		if err != nil {
 			return err
