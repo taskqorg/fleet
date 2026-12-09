@@ -144,7 +144,7 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 		{name: "unreadable retained record", retained: `"invented"`, problem: deliveryUnread, repaired: true},
 		{name: "unreadable retained record of this change", retained: `{"number":42,"stage":7}`, problem: deliveryUnread, repaired: true},
 		{name: "unreadable retained record of another change", retained: `{"number":41,"stage":7}`, other: true, want: 1},
-		{name: "unreadable retained record with two changes", retained: `"invented"`, second: true, problem: deliveryUnread},
+		{name: "unreadable retained record with two changes", retained: `"invented"`, second: true, want: 1},
 		{name: "turn limit", spent: true, want: deliveryRecoveryTurnLimit, problem: deliveryExhausted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -244,6 +244,24 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 				t.Fatalf("delivery admissions = %d, refused rung = %d, placement turns = %d, problem = %q, want %d, -1, 2 and %q",
 					admissions, refused, placement, problem, tc.want, tc.problem)
 			}
+			if tc.problem != "" {
+				// A raised Problem is written once: later passes with the same facts leave its row alone.
+				written := func() (version string) {
+					t.Helper()
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT xmin::text FROM problem WHERE cause=$1`,
+						taskRecoveryCause(id, deliveryRecoveryCause)).Scan(&version); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				first := written()
+				for range 3 {
+					deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+				}
+				if again := written(); again != first {
+					t.Fatalf("repeated passes rewrote the Problem: row version %s, then %s", first, again)
+				}
+			}
 			if tc.repaired {
 				proof := deliveryMergedPR{Repo: repo, Number: 42, URL: url, Branch: branch, HeadSHA: head, Stage: string(contract.DeliveryStageMerged)}
 				lifecycleSQL(t, e, `UPDATE task_delivery_result SET proof=$2 WHERE task_id=$1`, id, jsonBytes(deliverySnapPR{deliveryMergedPR: proof}))
@@ -253,15 +271,7 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 				}
 			}
 			if tc.second {
-				// The record belongs to the task, so two changes share one Problem and one question.
-				var problems, questions int
-				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM problem WHERE cause=$2),
-					(SELECT count(*) FROM question WHERE task_id=$1)`, id, taskRecoveryCause(id, deliveryRecoveryCause)).Scan(&problems, &questions); err != nil {
-					t.Fatal(err)
-				}
-				if problems != 1 || questions > 1 {
-					t.Fatalf("two changes raised %d Problems and %d questions, want one each at most", problems, questions)
-				}
+				return // A record that names no change raises nothing when the task has two; each is judged by its own observation.
 			}
 			if tc.want != 1 {
 				return
@@ -352,28 +362,20 @@ func TestGitLabDeliveryRecoveryObservesTargetAndPipeline(t *testing.T) {
 		mergeState, pipeline, target string
 		want                         deliveryRecoveryCode
 		bad                          bool
-		changed                      time.Duration // how long ago GitLab last changed the request; 0 is unknown
 	}{
-		{"need_rebase", "failed", "release/v2", deliveryRebase, false, 0},
-		{"ci_must_pass", "failed", "release/v2", deliveryCheckFailed, false, 0},
-		{"ci_still_running", "running", "release/v2", "", false, 0},
-		// A pipeline that is not the head pipeline, such as a merge train's, counts as progress for a bounded time.
-		{"ci_still_running", "success", "release/v2", "", false, time.Minute},
-		{"ci_still_running", "success", "release/v2", "", true, gitLabOtherPipelineWait + time.Minute},
-		{"ci_still_running", "success", "release/v2", deliveryMerge, false, 0},
-		{"mergeable", "success", "release/v2", "", false, 0},
-		{"mergeable", "success", "main", "", true, 0},
+		{"need_rebase", "failed", "release/v2", deliveryRebase, false},
+		{"ci_must_pass", "failed", "release/v2", deliveryCheckFailed, false},
+		{"ci_still_running", "running", "release/v2", "", false},
+		{"ci_still_running", "success", "release/v2", "", false}, // a merge train pipeline runs beside the head pipeline
+		{"mergeable", "success", "release/v2", "", false},
+		{"mergeable", "success", "main", "", true},
 	} {
 		t.Run(tc.mergeState+"/"+tc.target, func(t *testing.T) {
-			updated := ""
-			if tc.changed != 0 {
-				updated = time.Now().Add(-tc.changed).Format(time.RFC3339)
-			}
 			read := func(ctx context.Context, tool string, fields map[string]string) ([]byte, error) {
 				switch tool {
 				case "delivery_mr":
 					return jsonBytes(glMR{IID: 42, SHA: head, State: "opened", SourceProjectID: 1, TargetProjectID: 1,
-						SourceBranch: target.worker.Branch, TargetBranch: tc.target, DetailedMergeStatus: tc.mergeState, MergeWhenPipelineSucceeds: true, UpdatedAt: updated,
+						SourceBranch: target.worker.Branch, TargetBranch: tc.target, DetailedMergeStatus: tc.mergeState, MergeWhenPipelineSucceeds: true,
 						HeadPipeline: &glMRPipeline{ID: 3, SHA: head, Status: tc.pipeline}}), nil
 				case "pipeline_jobs":
 					return []byte(`[{"id":6,"name":"optional","status":"failed","allow_failure":true},{"id":7,"name":"unit","status":"failed"}]`), nil

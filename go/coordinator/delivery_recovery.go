@@ -79,6 +79,7 @@ func nextDeliveryRung(previous deliveryRecoveryAdmission, fingerprint string) de
 type deliveryRecoveryTarget struct {
 	ref    contract.RepoRef
 	worker db.DeliveryCIWorkersRow
+	sole   bool // the task's only open change in this repository
 }
 
 func (t deliveryRecoveryTarget) key() string {
@@ -141,8 +142,12 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 		log.Printf("delivery recovery bindings for %s: %v", ref.Slug, err)
 		return
 	}
+	changes := map[string]int{}
 	for _, worker := range workers {
-		target := deliveryRecoveryTarget{ref: ref, worker: worker}
+		changes[deref(worker.TaskID)]++
+	}
+	for _, worker := range workers {
+		target := deliveryRecoveryTarget{ref: ref, worker: worker, sole: changes[deref(worker.TaskID)] == 1}
 		if err := deliveryCIWorkerPoll(ctx, a, target, queue, read); err != nil {
 			log.Printf("delivery recovery %s: %v", target.key(), err)
 		}
@@ -248,8 +253,8 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	} else if blocked {
 		return problem(deliveryReplyPending, "A prior reply needs reconciliation")
 	}
-	if retainedErr != nil && (mine || retained.Number == 0 && retained.Branch == "") {
-		// A record that names no change is the task's only one and may be this change's.
+	if retainedErr != nil && (mine || target.sole && retained.Number == 0 && retained.Branch == "") {
+		// A record that names no change can only be this change's when the task has no other.
 		return problem(deliveryUnread, "Fleet cannot read the task's retained delivery record: "+retainedErr.Error())
 	}
 	if readErr != nil {
@@ -344,7 +349,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return err
 	}
 	if turns >= deliveryRecoveryTurnLimit {
-		return problem(deliveryExhausted, fmt.Sprintf("%s. Fleet has admitted %d recovery turns for this change, its limit", work.evidence, turns))
+		return problem(deliveryExhausted, fmt.Sprintf("%s. This change has had %d recovery turns, the most Fleet gives one change", work.evidence, turns))
 	}
 	rung := nextDeliveryRung(previous, fingerprint)
 	input := fmt.Sprintf("Fleet delivery recovery for %s at %s targeting %s. %s.\nUse the existing task, published branch %s and managed publishing grants. Read current forge status before editing or publishing, and use the exact-head CI logs where a check failed. Preserve existing work, and verify the next exact head through the normal review and merge policy.",
