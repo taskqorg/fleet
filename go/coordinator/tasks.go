@@ -637,13 +637,39 @@ func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 // questionAsk: a new question. ProjectID and TaskID "" are none (TaskID is then its execution's); Options is JSON or
 // nil; AskedAt nil is now; Data is a JSON object (nil: {}).
 type questionAsk struct {
-	ID, Kind, Text                             string
+	ID, Kind, Class, Text                      string
 	ProjectID, TaskID                          string
 	ExecutionID, SessionID, AskedBy, RequestID *string
 	Options, Data                              []byte
 	AskedAt                                    *time.Time
 	DirectToOwner                              bool
 	TaskLaunch                                 bool
+}
+
+// classifyQuestion assigns one of owner_action, owner_decision, or information
+// based on the question's kind, payload data, and text.
+func classifyQuestion(a questionAsk) string {
+	data, _ := recordMap(a.Data)
+	if a.Kind == "secret_request" {
+		return "owner_action"
+	}
+	for _, k := range []string{"accessGrant", "serviceGrant", "connectionKey", "ownerAction"} {
+		if _, ok := data[k]; ok {
+			return "owner_action"
+		}
+	}
+	if raw, ok := data["blocker"]; ok {
+		var b string
+		if json.Unmarshal(raw, &b) == nil && (b == "access" || b == "authority") {
+			return "owner_action"
+		}
+	}
+	for _, k := range []string{"choice", "productChoice", "designOffer", "taskFailureTriage"} {
+		if _, ok := data[k]; ok {
+			return "owner_decision"
+		}
+	}
+	return "information"
 }
 
 // Fresh asks check launch eligibility under their existing task lock.
@@ -857,7 +883,16 @@ func askQuestionAs(q *Request, a questionAsk) (string, error) {
 	if a.AskedAt != nil {
 		at = pgtype.Timestamptz{Time: *a.AskedAt, Valid: true}
 	}
-	if err := q.db().TaskQuestionInsert(q.ctx(), db.TaskQuestionInsertParams{ID: a.ID, Kind: db.QuestionKind(a.Kind), ProjectID: strPtr(a.ProjectID), TaskID: strPtr(a.TaskID),
+	class := a.Class
+	if class == "" {
+		class = classifyQuestion(a)
+	}
+	// owner-question-routing: technical blockers and information-class questions
+	// never route to the owner by default.
+	if class == "information" {
+		a.DirectToOwner = false
+	}
+	if err := q.db().TaskQuestionInsert(q.ctx(), db.TaskQuestionInsertParams{ID: a.ID, Kind: db.QuestionKind(a.Kind), Class: class, ProjectID: strPtr(a.ProjectID), TaskID: strPtr(a.TaskID),
 		ExecutionID: a.ExecutionID, SessionID: a.SessionID, Text: a.Text, Options: a.Options, AskedBy: a.AskedBy, AskedAt: at, RequestID: a.RequestID, Data: a.Data}); err != nil {
 		return "", err
 	}
@@ -1413,7 +1448,10 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 			return "", err
 		}
 	}
-	return askQuestionAs(q, ask)
+	if err := q.db().TaskMarkDelivered(q.ctx(), t.ID); err != nil {
+		return "", err
+	}
+	return "", nil
 }
 
 func automaticOfferMaySupersede(raw json.RawMessage) error {

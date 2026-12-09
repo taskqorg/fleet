@@ -84,8 +84,8 @@ UPDATE task SET directed_by= @directed_by,taken_from=sqlc.narg(taken_from),updat
 SELECT task_id,project_id,session_id FROM execution WHERE id=$1;
 
 -- name: TaskQuestionInsert :exec
-INSERT INTO question(id,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,request_id,data)
-VALUES( @id, @kind,sqlc.narg(project_id),sqlc.narg(task_id),sqlc.narg(execution_id),sqlc.narg(session_id), @text,sqlc.narg(options),
+INSERT INTO question(id,kind,class,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,request_id,data)
+VALUES( @id, @kind, @class,sqlc.narg(project_id),sqlc.narg(task_id),sqlc.narg(execution_id),sqlc.narg(session_id), @text,sqlc.narg(options),
  sqlc.narg(asked_by),coalesce(sqlc.narg(asked_at)::timestamptz,now()),sqlc.narg(request_id), @data);
 
 -- name: TaskOpenAcceptances :many

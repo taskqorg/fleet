@@ -1696,15 +1696,23 @@ func (q *Queries) TaskQuestionForAnswer(ctx context.Context, id string) (Questio
 	return i, err
 }
 
+func (q *Queries) TaskMarkDelivered(ctx context.Context, taskID string) error {
+	_, err := q.db.Exec(ctx,
+		`UPDATE task SET delivered_state = 'delivered', delivered_at = COALESCE(delivered_at, now()), updated_at = now() WHERE id = $1`,
+		taskID)
+	return err
+}
+
 const taskQuestionInsert = `-- name: TaskQuestionInsert :exec
-INSERT INTO question(id,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,request_id,data)
-VALUES( $1, $2,$3,$4,$5,$6, $7,$8,
- $9,coalesce($10::timestamptz,now()),$11, $12)
+INSERT INTO question(id,kind,class,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,request_id,data)
+VALUES( $1, $2, $3,$4,$5,$6,$7, $8,$9,
+ $10,coalesce($11::timestamptz,now()),$12, $13)
 `
 
 type TaskQuestionInsertParams struct {
 	ID          string
 	Kind        QuestionKind
+	Class       string
 	ProjectID   *string
 	TaskID      *string
 	ExecutionID *string
@@ -1718,9 +1726,13 @@ type TaskQuestionInsertParams struct {
 }
 
 func (q *Queries) TaskQuestionInsert(ctx context.Context, arg TaskQuestionInsertParams) error {
+	if arg.Class == "" {
+		arg.Class = "information"
+	}
 	_, err := q.db.Exec(ctx, taskQuestionInsert,
 		arg.ID,
 		arg.Kind,
+		arg.Class,
 		arg.ProjectID,
 		arg.TaskID,
 		arg.ExecutionID,
