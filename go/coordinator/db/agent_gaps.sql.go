@@ -637,17 +637,23 @@ func (q *Queries) AgentGapsRestoreOlderGatewayTimes(ctx context.Context, since p
 }
 
 const runHealthOpenHandoff = `-- name: RunHealthOpenHandoff :one
-SELECT EXISTS (
+SELECT (EXISTS (
  SELECT 1 FROM execution c
  WHERE c.tombstoned_at IS NULL AND c.state IN ('preparing','running','waiting')
-  AND (c.parent_execution_id=$1 OR c.session_id IN (
-   SELECT s.id FROM session s WHERE s.created_by_execution_id=$1 AND s.tombstoned_at IS NULL))
-)::boolean
+  AND (c.parent_execution_id= $1::text OR c.session_id IN (
+   SELECT s.id FROM session s WHERE s.created_by_execution_id= $1::text AND s.tombstoned_at IS NULL))
+) AND NOT coalesce((
+ SELECT (prev.data#>>'{runHealth,handoff}')::boolean FROM execution cur
+ JOIN execution prev ON prev.session_id=cur.session_id AND prev.task_id=cur.task_id AND prev.seq<cur.seq
+ WHERE cur.id= $1::text AND prev.tombstoned_at IS NULL AND task_primary_attempt(prev)
+ ORDER BY prev.seq DESC LIMIT 1
+), false))::boolean
 `
 
-// Work this run handed off and that is still active: its delegations and the conversations it started.
-func (q *Queries) RunHealthOpenHandoff(ctx context.Context, parentExecutionID *string) (bool, error) {
-	row := q.db.QueryRow(ctx, runHealthOpenHandoff, parentExecutionID)
+// Work this run handed off and that is still active: its delegations and the conversations it started. A run whose
+// previous run in the conversation already passed on a handoff gets no handoff credit, which bounds a helper chain.
+func (q *Queries) RunHealthOpenHandoff(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, runHealthOpenHandoff, id)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -695,36 +701,6 @@ SELECT name FROM artifact WHERE execution_id=$1 AND state='stored' AND role='ori
 
 func (q *Queries) RunHealthResultNames(ctx context.Context, executionID *string) ([]string, error) {
 	rows, err := q.db.Query(ctx, runHealthResultNames, executionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		items = append(items, name)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const runHealthSessionResultNames = `-- name: RunHealthSessionResultNames :many
-SELECT a.name FROM execution cur
-JOIN execution prior ON prior.session_id=cur.session_id AND prior.task_id=cur.task_id AND prior.seq<cur.seq
- AND prior.state='succeeded' AND prior.tombstoned_at IS NULL
-JOIN artifact a ON a.execution_id=prior.id AND (a.task_id IS NULL OR a.task_id=prior.task_id)
-WHERE cur.id=$1 AND a.state='stored' AND a.role='original' AND a.scope='prod'
- AND a.deleted_at IS NULL AND a.tombstoned_at IS NULL
-`
-
-// Results an earlier finished run of the same task conversation stored: a follow-up turn there adds to delivered work.
-func (q *Queries) RunHealthSessionResultNames(ctx context.Context, id string) ([]string, error) {
-	rows, err := q.db.Query(ctx, runHealthSessionResultNames, id)
 	if err != nil {
 		return nil, err
 	}

@@ -1271,6 +1271,15 @@ func acceptanceResult(q *Request, taskID string, earlier, pending, requireReport
 	if err != nil {
 		return result, err
 	}
+	if !earlier && !visual && e.Kind == db.ExecutionKindAgentRun {
+		delivered, ok, err := sessionDeliveredResult(q, task, e.ID)
+		if err != nil {
+			return result, err
+		}
+		if ok {
+			e = delivered
+		}
+	}
 	result, err = acceptanceExecutionResult(q, task, e, requireReport, "")
 	if err != nil || e.Kind != db.ExecutionKindAgentRun || visual || len(result.required) != 0 {
 		return result, err
@@ -1278,23 +1287,30 @@ func acceptanceResult(q *Request, taskID string, earlier, pending, requireReport
 	earlierRequired, err := q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
 		TaskID: &taskID, ExecutionID: e.ID,
 	})
-	if err != nil || !earlierRequired {
-		return result, err
-	}
-	// Follow-ups in the delivering conversation that stored nothing, such as wakes
-	// that acknowledged child results, leave that run's result as the task's result.
-	delivered, err := q.db().TaskSessionDeliveredRun(q.ctx(), db.TaskSessionDeliveredRunParams{TaskID: &taskID, ExecutionID: e.ID})
-	if errors.Is(err, pgx.ErrNoRows) {
+	if err == nil && earlierRequired {
 		return result, fail(409, retainedResultReconciliation)
 	}
-	if err != nil {
-		return result, err
+	return result, err
+}
+
+// sessionDeliveredResult: the run whose result stands after acknowledge-only
+// follow-ups in its conversation (TaskSessionDeliveredRun). Only for a task
+// that awaits no delivery: a PR, branch, landing or publication can carry
+// later changes that the stored report does not describe.
+func sessionDeliveredResult(q *Request, task db.Task, latestID string) (db.TaskAcceptanceExecutionRow, bool, error) {
+	var none db.TaskAcceptanceExecutionRow
+	if awaits, err := taskAwaitsDelivery(q, task); err != nil || awaits {
+		return none, false, err
 	}
-	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID, ExecutionID: &delivered})
-	if err != nil {
-		return taskAcceptanceResult{}, err
+	id, err := q.db().TaskSessionDeliveredRun(q.ctx(), db.TaskSessionDeliveredRunParams{TaskID: &task.ID, ExecutionID: latestID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, false, nil
 	}
-	return acceptanceExecutionResult(q, task, run, requireReport, "")
+	if err != nil {
+		return none, false, err
+	}
+	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &task.ID, ExecutionID: &id})
+	return run, err == nil, err
 }
 
 func acceptanceExecutionResult(q *Request, task db.Task, e db.TaskAcceptanceExecutionRow, requireReport bool, head string, liveEvidence ...Artifact) (taskAcceptanceResult, error) {

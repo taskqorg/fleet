@@ -1139,7 +1139,10 @@ const taskHasPendingWork = `-- name: TaskHasPendingWork :one
 SELECT (
  EXISTS (SELECT 1 FROM execution x WHERE x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
  AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly') AND (x.task_id= $1 OR (x.task_id IS NULL AND EXISTS (
-  SELECT 1 FROM session s WHERE s.id=x.session_id AND s.task_id= $1))))
+  SELECT 1 FROM session s WHERE s.id=x.session_id AND s.task_id= $1))
+  -- A helper conversation a task run started is the task's open handoff.
+  OR (x.task_id IS NULL AND EXISTS (SELECT 1 FROM session s JOIN execution p ON p.id=s.created_by_execution_id
+   WHERE s.id=x.session_id AND p.task_id= $1))))
  OR EXISTS (SELECT 1 FROM queued_message qm JOIN session ss ON ss.id=qm.session_id
  WHERE qm.state IN ('queued','steering') AND qm.tombstoned_at IS NULL AND coalesce(nullif(qm.task_id,''),ss.task_id)= $1)
 )::boolean
@@ -1988,13 +1991,18 @@ WHERE current_run.id= $1 AND current_run.task_id= $2
  AND prior.data->'report'->>'outcome'='succeeded'
  AND task_primary_attempt(prior)
  AND EXISTS (SELECT 1 FROM artifact a WHERE a.execution_id=prior.id AND (a.task_id IS NULL OR a.task_id=prior.task_id)
-  AND a.project_id IS NOT DISTINCT FROM prior.project_id
-  AND a.required AND a.role='original' AND a.state='stored' AND a.name NOT LIKE 'mcp-lifecycle-%'
-  AND a.deleted_at IS NULL AND a.tombstoned_at IS NULL)
- AND NOT EXISTS (SELECT 1 FROM execution later JOIN artifact b ON b.execution_id=later.id
+  AND a.project_id IS NOT DISTINCT FROM prior.project_id AND a.scope='prod'
+  AND a.role='original' AND a.state='stored' AND a.name NOT LIKE 'mcp-lifecycle-%'
+  AND a.name NOT LIKE 'code-review-%' AND a.name NOT LIKE 'ui-before-%' AND a.name NOT LIKE 'ui-after-%'
+  AND a.name NOT LIKE 'ui-regression-%' AND a.deleted_at IS NULL AND a.tombstoned_at IS NULL)
+ AND NOT EXISTS (SELECT 1 FROM question r WHERE r.task_id=prior.task_id AND r.execution_id=prior.id
+  AND r.kind='acceptance' AND r.state='answered' AND r.answer='rejected')
+ AND NOT EXISTS (SELECT 1 FROM execution later
   WHERE later.task_id=current_run.task_id AND later.seq>prior.seq AND later.seq<=current_run.seq
    AND later.tombstoned_at IS NULL AND task_primary_attempt(later)
-   AND b.role='original' AND b.name NOT LIKE 'mcp-lifecycle-%' AND b.tombstoned_at IS NULL)
+   AND (coalesce(later.data->>'automationSource','') NOT IN ('builtin:wake','builtin:child-result')
+    OR EXISTS (SELECT 1 FROM artifact b WHERE b.execution_id=later.id AND b.role='original'
+     AND b.name NOT LIKE 'mcp-lifecycle-%' AND b.tombstoned_at IS NULL)))
 ORDER BY prior.seq DESC LIMIT 1
 `
 
@@ -2003,8 +2011,9 @@ type TaskSessionDeliveredRunParams struct {
 	TaskID      *string
 }
 
-// The run of the current run's conversation that reported success and stored the task's required original, when
-// every later run, the current one included, stored no original: follow-ups that only acknowledged keep that result.
+// The run of the current run's conversation that reported success and stored a result original, when every later
+// primary run on the task, the current one included, is a wake or child-result turn that stored no original, and no
+// one rejected that result. Such acknowledge-only follow-ups keep the delivered result.
 func (q *Queries) TaskSessionDeliveredRun(ctx context.Context, arg TaskSessionDeliveredRunParams) (string, error) {
 	row := q.db.QueryRow(ctx, taskSessionDeliveredRun, arg.ExecutionID, arg.TaskID)
 	var id string
