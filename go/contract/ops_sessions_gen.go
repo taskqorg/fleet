@@ -2335,6 +2335,8 @@ type ToolBlock struct {
 	EndedAt     *int64          `json:"endedAt,omitempty"`
 	ErrorLine   *string         `json:"errorLine,omitempty"`
 	ExecutionId *string         `json:"executionId,omitempty"`
+	ExitCode    *int64          `json:"exitCode,omitempty"`
+	GapClass    *string         `json:"gapClass,omitempty"`
 	Input       json.RawMessage `json:"input,omitempty"`
 	Key         string          `json:"key"`
 	Kind        string          `json:"kind"`

@@ -8,7 +8,7 @@ import { displayToolText, toolChips, type ToolKind } from './tool-fold.ts';
 
 /** One call inside a line; repeats aggregate as ×N (OR-58). input and output are the harness's own values. */
 export type ToolCall = {
-  name: string; target: string; secs: number; n?: number; failed?: boolean; running?: boolean;
+  name: string; target: string; secs: number; n?: number; failed?: boolean; nonZero?: boolean; running?: boolean; gapClass?: string;
   kind?: ToolKind; error?: string; input?: unknown; output?: unknown;
   /** The call's id for tool_output: input and output load when the call opens. */
   callId?: string;
@@ -72,6 +72,7 @@ export function ToolLine(p: {
               <Icon name={c.icon} />
               <span class="tool-chip-label">{c.label}</span>
               <span class="num">{c.n}</span>
+              <Show when={c.nonZero}><span>{c.nonZero} non-zero</span></Show>
               <Show when={c.failed}><span class="tool-chip-failed">{c.failed} failed</span></Show>
               <Show when={c.secs >= 0.5}><span class="num tool-chip-time">{duration(c.secs).text}</span></Show>
             </button>

@@ -250,6 +250,7 @@ func decisiveLine(text string) string {
 
 // gapBlock: a tool block of fleetNormalized.blocks (contract.TranscriptTool as stored).
 type gapBlock struct {
+	Input  json.RawMessage `json:"input"`
 	Kind   string          `json:"kind"`
 	Name   string          `json:"name"`
 	State  string          `json:"state"`
@@ -264,7 +265,7 @@ func eventFailures(data rawObject) []indexedFailure {
 	json.Unmarshal(data.object("fleetNormalized")["blocks"], &blocks)
 	var out []indexedFailure
 	for i, b := range blocks {
-		if b.Kind != "tool" || b.State != "failed" {
+		if b.Kind != "tool" || (b.State != "failed" && b.State != "error") {
 			continue
 		}
 		tool, server := b.Name, ""
@@ -288,6 +289,26 @@ func eventFailures(data rawObject) []indexedFailure {
 			}
 		}
 		out = append(out, indexedFailure{i, gapFailure{Source: "agent", Tool: tool, Connection: server, Text: text}})
+	}
+	return out
+}
+
+// The same classifier serves both ingest and bounded transcript pages. The
+// latter also covers runs retained before the current rule revision.
+func threadToolGaps(v threadRow) map[int]string {
+	r, err := loadGapRules()
+	if err != nil {
+		return nil
+	}
+	data := rawObject{"fleetNormalized": jsonBytes(rawObject{"blocks": jsonBytes(v.Blocks)}), "item": v.ToolItem, "error": v.ToolError}
+	var out map[int]string
+	for _, f := range eventFailures(data) {
+		if class, _, ok := r.classify(f.gapFailure); ok && class != "other" {
+			if out == nil {
+				out = map[int]string{}
+			}
+			out[f.index] = class
+		}
 	}
 	return out
 }
@@ -387,7 +408,7 @@ func errorText(raw json.RawMessage) string {
 func gapTime(t time.Time) pgtype.Timestamptz { return pgtype.Timestamptz{Time: t, Valid: true} }
 
 // recordEventGaps writes the classified failures of one stored event (id eventID, data its data) of an agent run.
-func recordEventGaps(q *Request, r *gapRules, executionID string, projectID *string, eventID string, at time.Time, data rawObject) (int, int, error) {
+func recordEventGaps(q *Request, r *gapRules, executionID string, projectID *string, eventID string, at time.Time, data rawObject, touched map[string]struct{}) (int, int, error) {
 	fs := eventFailures(data)
 	n := 0
 	for _, f := range fs {
@@ -407,6 +428,9 @@ func recordEventGaps(q *Request, r *gapRules, executionID string, projectID *str
 		if err := q.db().AgentGapPut(q.ctx(), db.AgentGapPutParams{ID: id, ExecutionID: executionID, ProjectID: projectID,
 			Source: "agent", At: gapTime(at), Class: class, Family: gapFamilyOf(class), Tool: gapToolName(f.gapFailure), Line: line, Rules: r.digest}); err != nil {
 			return len(fs), n, err
+		}
+		if touched != nil && liveGapClass(class) {
+			touched[class] = struct{}{}
 		}
 		n++
 	}
@@ -430,6 +454,7 @@ func ingestGaps(q *Request, execution db.Execution, prepared []preparedEvent) er
 	if err != nil {
 		return nil
 	}
+	touched := map[string]struct{}{}
 	for _, p := range prepared {
 		v := p.value
 		c := eventColumnsOf(v)
@@ -440,11 +465,49 @@ func ingestGaps(q *Request, execution db.Execution, prepared []preparedEvent) er
 		if c.At != nil {
 			at = time.UnixMilli(int64(*c.At))
 		}
-		if _, _, err := recordEventGaps(q, r, execution.ID, execution.ProjectID, v.text("id"), at, v.object("data")); err != nil {
+		if _, _, err := recordEventGaps(q, r, execution.ID, execution.ProjectID, v.text("id"), at, v.object("data"), touched); err != nil {
 			return err
 		}
 	}
+	if execution.State != db.ExecutionStatePreparing && execution.State != db.ExecutionStateRunning {
+		return nil
+	}
+	for class := range touched {
+		gaps, err := q.db().AgentGapRunRepetition(q.ctx(), db.AgentGapRunRepetitionParams{ExecutionID: execution.ID, Class: class})
+		if err != nil {
+			return err
+		}
+		if liveGapRepeated(len(gaps)) {
+			label := r.Families[gapFamilyOf(class)].Title
+			if err := raiseRunGap(q, execution, class, label+" · repeated in this run", gaps[0]); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
+}
+
+func liveGapClass(class string) bool {
+	switch gapFamilyOf(class) {
+	case "fleet-refused", "fleet-unconfirmed", "fleet-read", "fleet-delegation":
+		return true
+	}
+	return false
+}
+
+func liveGapRepeated(count int) bool { return count >= 2 }
+
+func raiseRunGap(q *Request, e db.Execution, class, text, detail string) error {
+	cause := "gap:run:" + e.ID + ":" + class
+	exists, err := q.db().AgentGapRunProblemExists(q.ctx(), cause)
+	if err != nil || exists {
+		return err
+	}
+	return problemRaise(q, gapSource, Problem{
+		Cause: cause, ProjectID: deref(e.ProjectID), Text: text, Rule: "agent-run-gap",
+		Data: map[string]string{"executionId": e.ID, "taskId": deref(e.TaskID), "class": class, "hostId": deref(e.HostID),
+			"harness": deref(e.Harness), "accountId": deref(e.AccountID), "detail": detail},
+	})
 }
 
 // recordCallGap writes the gap of one failed gateway call (id its tool_run row): on the agent run that made it
@@ -586,7 +649,7 @@ func reclassifyGaps(ctx context.Context, a *App, q *Request, days int) (contract
 					return err
 				}
 				for _, e := range byRun[i] {
-					read, wrote, err := recordEventGaps(q, r, x.ID, x.ProjectID, e.id, e.at, e.data)
+					read, wrote, err := recordEventGaps(q, r, x.ID, x.ProjectID, e.id, e.at, e.data, nil)
 					if err != nil {
 						return err
 					}

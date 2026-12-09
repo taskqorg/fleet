@@ -87,6 +87,14 @@
   .lr-in:has(> .row-facts) > .lr-main { flex: 1 1 60%; }
   .lr-in > .row-facts { margin-left: auto; }
   .lr-in > .lr-age:last-child { margin-inline-start: auto; }
+  .lr-work-status {
+    flex: 1 1 100%;
+    min-inline-size: 0;
+    margin-inline-start: var(--space-6);
+    color: var(--fg-muted);
+    font-size: var(--font-size-sm);
+    overflow-wrap: anywhere;
+  }
   /* OR-64 at phone width: an event's age stays last on its first line; its facts (actor, ×N) wrap below, right-aligned. */
   @media (max-width: 760px) {
     .lrow[data-kind=event] .lr-in > .lr-main { flex: 1 1 calc(100% - 6rem); }

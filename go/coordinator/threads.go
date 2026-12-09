@@ -315,6 +315,8 @@ func questionBlock(raw []byte, seq int64) threadBlock {
 
 // threadRow: a message or event row (queries/threads.sql); type, text, deltaOf and at keep their JSON, which differs by row.
 type threadRow struct {
+	ToolError   json.RawMessage   `json:"toolError"`
+	ToolItem    json.RawMessage   `json:"toolItem"`
 	ID          string            `json:"id"`
 	ExecutionID *string           `json:"executionId"`
 	Type        json.RawMessage   `json:"type"`
@@ -432,12 +434,17 @@ func expand(q *Request, r trow, m map[string]member) ([]threadBlock, error) {
 		return []threadBlock{blockOf(b)}, nil
 	}
 	own := []threadBlock{}
+	gaps := threadToolGaps(v)
 	for i, x := range v.Blocks {
 		var src rawObject
 		json.Unmarshal(x, &src)
 		b := threadBlock{}
 		for k, y := range src {
 			b[k] = y
+		}
+		delete(b, "gapClass") // only the coordinator classifies a gap
+		if class := gaps[i]; class != "" {
+			b["gapClass"] = jsonBytes(class)
 		}
 		b["key"], b["executionId"], b["at"] = jsonBytes(at(i)), jsonBytes(v.ExecutionID), jsonBytes(tsMs(rawValue(v.At)))
 		if b.text("kind") == "text" {

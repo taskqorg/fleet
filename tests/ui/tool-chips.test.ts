@@ -20,7 +20,7 @@ test('a target names a code, never a bare UUID', () => {
 test('chips count calls and failures; a recovered failure leaves the line quiet', () => {
   const tool = (key: string, name: string, state: string, input: unknown = {}) => ({ kind: 'tool' as const, key, name, state, input, output: state === 'failed' ? { error: 'path must be inside' } : null, startedAt: 0, endedAt: 1000, executionId: 'e' });
   const rows = foldBlocks([
-    tool('1:0', 'artifact_save', 'failed', { path: '/tmp/a.png' }),
+    { ...tool('1:0', 'artifact_save', 'failed', { path: '/tmp/a.png' }), gapClass: 'sandbox-write' },
     tool('1:1', 'artifact_save', 'completed', { path: 'a.png' }),
     tool('1:2', 'commandExecution', 'completed', { command: 'ls' }),
     tool('1:3', 'artifact_save', 'completed', { path: 'b.md' }),
@@ -28,8 +28,13 @@ test('chips count calls and failures; a recovered failure leaves the line quiet'
   const line = rows[0] as Extract<(typeof rows)[number], { kind: 'tools' }>;
   assert.equal(line.state, 'done');
   assert.deepEqual(toolChips(line.calls).map(c => [c.label, c.n, c.failed]), [['Results', 3, 1], ['Shell', 1, 0]]);
-  const failedLine = foldBlocks([tool('2:0', 'commandExecution', 'failed', { command: 'git push' })] as never)[0] as typeof line;
-  assert.equal(failedLine.state, 'failed');
+  const normalExit = { ...tool('2:0', 'commandExecution', 'failed', { command: 'rg pattern' }), exitCode: 1 };
+  const failedLine = foldBlocks([normalExit] as never)[0] as typeof line;
+  assert.equal(failedLine.state, 'done');
+  assert.deepEqual(toolChips(failedLine.calls).map(c => [c.failed, c.nonZero]), [[0, 1]]);
+  const gapLine = foldBlocks([{ ...normalExit, gapClass: 'missing-command:rg', exitCode: 127 }] as never)[0] as typeof line;
+  assert.equal(gapLine.state, 'failed');
+  assert.deepEqual(toolChips(gapLine.calls).map(c => [c.failed, c.nonZero]), [[1, 0]]);
 });
 
 

@@ -2257,6 +2257,11 @@ func executionsPage(q *Request, f contract.ExecutionsListRequest) (contract.Exec
 				return empty, err
 			}
 		}
+		if len(r.RunWork) > 0 {
+			if err := json.Unmarshal(r.RunWork, &e.RunWork); err != nil {
+				return empty, err
+			}
+		}
 		es = append(es, e)
 	}
 	reply := contract.ExecutionsListReply{Executions: es}
@@ -2403,6 +2408,9 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	for _, ex := range execs {
 		if ex.Kind != "tool_run" {
 			d.Executions = append(d.Executions, ex)
+			if ex.Kind == "agent_run" {
+				d.RunWork = ex.RunWork
+			}
 		}
 	}
 	deps, err := q.db().TaskDependencies(q.ctx(), id)
@@ -2459,42 +2467,45 @@ func likePattern(s string) string {
 
 // taskListDBRow: a task_page and list_membership row (sqlTaskListCols) with its group and sort keys.
 type taskListDBRow struct {
-	ID                string  `db:"id"`
-	Code              *string `db:"code"`
-	ProjectID         *string `db:"project_id"`
-	Title             string  `db:"title"`
-	State             string  `db:"state"`
-	PauseReason       *string `db:"pause_reason"`
-	HeldBy            *string `db:"held_by"`
-	HeldByName        *string `db:"held_by_name"`
-	WaitReason        *string `db:"wait_reason"`
-	Priority          string  `db:"priority"`
-	CreatedAt         string  `db:"created_at"`
-	UpdatedAt         string  `db:"updated_at"`
-	Agent             *string `db:"agent"`
-	Host              *string `db:"host"`
-	StartedAt         *string `db:"started_at"`
-	OpenQuestions     int64   `db:"open_questions"`
-	StateAt           *string `db:"state_at"`
-	Executions        int64   `db:"executions"`
-	LastAgent         *string `db:"last_agent"`
-	LastStartedAt     *string `db:"last_started_at"`
-	ActiveState       *string `db:"active_state"`
-	ActiveStartedAt   *string `db:"active_started_at"`
-	ActiveObservation *string `db:"active_observation"`
-	ActiveLastSeenAt  *string `db:"active_last_seen_at"`
-	ActiveStalled     bool    `db:"active_stalled"`
-	G                 string  `db:"g"`
-	Sk                float64 `db:"sk"`
+	ID                string          `db:"id"`
+	Code              *string         `db:"code"`
+	ProjectID         *string         `db:"project_id"`
+	Title             string          `db:"title"`
+	State             string          `db:"state"`
+	PauseReason       *string         `db:"pause_reason"`
+	HeldBy            *string         `db:"held_by"`
+	HeldByName        *string         `db:"held_by_name"`
+	WaitReason        *string         `db:"wait_reason"`
+	Priority          string          `db:"priority"`
+	CreatedAt         string          `db:"created_at"`
+	UpdatedAt         string          `db:"updated_at"`
+	Agent             *string         `db:"agent"`
+	Host              *string         `db:"host"`
+	StartedAt         *string         `db:"started_at"`
+	OpenQuestions     int64           `db:"open_questions"`
+	StateAt           *string         `db:"state_at"`
+	Executions        int64           `db:"executions"`
+	LastAgent         *string         `db:"last_agent"`
+	LastStartedAt     *string         `db:"last_started_at"`
+	ActiveState       *string         `db:"active_state"`
+	ActiveStartedAt   *string         `db:"active_started_at"`
+	ActiveObservation *string         `db:"active_observation"`
+	ActiveLastSeenAt  *string         `db:"active_last_seen_at"`
+	ActiveStalled     bool            `db:"active_stalled"`
+	RunWork           json.RawMessage `db:"run_work"`
+	G                 string          `db:"g"`
+	Sk                float64         `db:"sk"`
 }
 
 func (x taskListDBRow) row() contract.TaskRow {
 	stalled := x.ActiveStalled
+	var runWork *contract.RunWork
+	_ = json.Unmarshal(x.RunWork, &runWork)
 	return contract.TaskRow{Id: x.ID, Code: x.Code, ProjectId: x.ProjectID, Title: x.Title, State: x.State, PauseReason: x.PauseReason,
 		HeldBy: x.HeldBy, HeldByName: x.HeldByName, WaitReason: x.WaitReason, Priority: x.Priority, Agent: x.Agent, Host: x.Host, StartedAt: x.StartedAt, CreatedAt: x.CreatedAt,
 		UpdatedAt: x.UpdatedAt, OpenQuestions: x.OpenQuestions, StateAt: x.StateAt, Executions: x.Executions, LastAgent: x.LastAgent, LastStartedAt: x.LastStartedAt,
 		ActiveState: x.ActiveState, ActiveStartedAt: x.ActiveStartedAt, ActiveObservation: x.ActiveObservation,
-		ActiveLastSeenAt: x.ActiveLastSeenAt, ActiveStalled: &stalled, SortKey: sortKey(x.G, x.Sk, x.ID)}
+		ActiveLastSeenAt: x.ActiveLastSeenAt, ActiveStalled: &stalled, RunWork: runWork, SortKey: sortKey(x.G, x.Sk, x.ID)}
 }
 
 // taskFilter: a task list's filter as sent (rowFilterOf).
@@ -3087,6 +3098,7 @@ type deliveryProjectPolicy struct {
 }
 
 type taskCompletionReq struct {
+	ResultOnly  bool   `json:"resultOnly"`
 	AutoAccept  *bool  `json:"autoAccept"`
 	Acceptance  string `json:"acceptance"`
 	PrNumber    *int64 `json:"prNumber"`

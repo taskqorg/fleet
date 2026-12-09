@@ -350,6 +350,7 @@ type ExecutionRow struct {
 	Problem           *string         `json:"problem"`
 	ProjectId         *string         `json:"projectId"`
 	Report            *WorkerReport   `json:"report,omitempty"`
+	RunWork           *RunWork        `json:"runWork,omitempty"`
 	SessionId         *string         `json:"sessionId"`
 	StartedAt         *string         `json:"startedAt"`
 	State             ExecutionState  `json:"state"`
@@ -378,6 +379,11 @@ func (v *ExecutionRow) Validate() error {
 	}
 	if v.Report != nil {
 		if err := Check(v.Report, "report"); err != nil {
+			return err
+		}
+	}
+	if v.RunWork != nil {
+		if err := Check(v.RunWork, "runWork"); err != nil {
 			return err
 		}
 	}
@@ -643,6 +649,22 @@ func (v *ResourceSummary) Validate() error {
 	return nil
 }
 
+// RunWork: Host-observed work since execution start. Times in milliseconds.
+type RunWork struct {
+	CheckedAt        int64   `json:"checkedAt"`
+	Ended            *bool   `json:"ended,omitempty"`
+	LastChange       *string `json:"lastChange,omitempty"`
+	LastChangeAt     *int64  `json:"lastChangeAt,omitempty"`
+	NothingDelivered *bool   `json:"nothingDelivered,omitempty"`
+	Since            int64   `json:"since"`
+	State            string  `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *RunWork) Validate() error {
+	return nil
+}
+
 type ScopedResourceRollup struct {
 	Delegated    ResourceSummary  `json:"delegated"`
 	Hidden       int64            `json:"hidden"`
@@ -826,6 +848,7 @@ type TaskRow struct {
 	PauseReason       *string        `json:"pauseReason"`
 	Priority          string         `json:"priority"`
 	ProjectId         *string        `json:"projectId"`
+	RunWork           *RunWork       `json:"runWork,omitempty"`
 	SortKey           []SortKeyPart  `json:"sortKey"`
 	Stage             *DeliveryStage `json:"stage,omitempty"`
 	StartedAt         *string        `json:"startedAt"`
@@ -838,6 +861,11 @@ type TaskRow struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *TaskRow) Validate() error {
+	if v.RunWork != nil {
+		if err := Check(v.RunWork, "runWork"); err != nil {
+			return err
+		}
+	}
 	if v.SortKey == nil {
 		return Missing("sortKey")
 	}

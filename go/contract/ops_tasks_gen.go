@@ -3147,6 +3147,7 @@ type TaskDetail struct {
 	RequestedBy             *string               `json:"requestedBy"`
 	Resources               *ScopedResourceRollup `json:"resources,omitempty"`
 	ResultDestination       *string               `json:"resultDestination"`
+	RunWork                 *RunWork              `json:"runWork,omitempty"`
 	Stall                   *WorkStallRow         `json:"stall,omitempty"`
 	State                   TaskState             `json:"state"`
 	TakenFrom               *string               `json:"takenFrom"`
@@ -3222,6 +3223,11 @@ func (v *TaskDetail) Validate() error {
 	}
 	if v.Resources != nil {
 		if err := Check(v.Resources, "resources"); err != nil {
+			return err
+		}
+	}
+	if v.RunWork != nil {
+		if err := Check(v.RunWork, "runWork"); err != nil {
 			return err
 		}
 	}

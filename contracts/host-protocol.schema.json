@@ -1096,7 +1096,7 @@
     "Capability": {
       "$comment": "A capability a host reports in its poll (PollRequest.capabilities, strings so older and newer names pass). Besides these: tool:<name> (a coding tool on PATH, tool:browser), forge:<owner>/<repo> (a forge connection), ffmpeg:<version>. contract.MissingCapability is the one gate on them.",
       "type": "string",
-      "enum": ["codex", "gpt-6.1-sol", "low", "static-output", "steer", "native-fork", "artifact-store", "script", "workspace-key-v1", "start-access-v1", "attachments", "publishing-ci-rerun-v1", "publishing-merge-admission-v1", "publishing-close-pr-v2", "agent-site-access-v1", "retention-teardown-v1", "workspace-release-v1"]
+      "enum": ["codex", "gpt-6.1-sol", "low", "static-output", "steer", "native-fork", "artifact-store", "script", "workspace-key-v1", "start-access-v1", "attachments", "publishing-ci-rerun-v1", "publishing-merge-admission-v1", "publishing-close-pr-v2", "agent-site-access-v1", "retention-teardown-v1", "workspace-release-v1", "worktree-observation-v1"]
     },
     "Receipt": {
       "$comment": "Execution status receipt; delegation and account envelopes have their own generated types.",
@@ -1883,6 +1883,7 @@
         "script.timeout",
         "script.personal-cleanup",
         "trial.removed",
+        "worktree.observation",
         "process.closed",
         "process.cleanup_unknown",
         "process.reconciled",
@@ -1971,6 +1972,19 @@
         "cleanupUnknown": {"type": "boolean", "description": "Whether process ownership cleanup or the terminal receipt remains unconfirmed."}
       }
     },
+    "WorktreeObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["phase", "state"],
+      "properties": {
+        "phase": {"type": "string", "enum": ["start", "turn", "exit"]},
+        "state": {"type": "string", "enum": ["observed", "unavailable", "no_worktree"]},
+        "head": {"type": "string"},
+        "changedFiles": {"type": "integer", "minimum": 0},
+        "worktreeDigest": {"type": "string"},
+        "pushed": {"type": "boolean", "description": "Whether the branch head matches the executor's local remote-tracking ref. Absent when unknown."}
+      }
+    },
     "ProcessClosed": {
       "type": "object",
       "additionalProperties": false,
@@ -1981,6 +1995,7 @@
             "null"
           ]
         },
+        "worktreeObservation": {"$ref": "#/$defs/WorktreeObservation"},
         "turnCompleted": {"type": "boolean"},
         "receiptJournalEpoch": {"type": "string", "description": "Executor process that observed the journaled receipt before legacy close delivery."},
         "receiptJournalPosition": {"type": "integer", "description": "Zero until the executor records its post-journal observation before legacy close delivery."},
@@ -2755,6 +2770,7 @@
         },
         "input": {},
         "output": {},
+        "exitCode": {"type": "integer"},
         "state": {
           "type": "string"
         },

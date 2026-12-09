@@ -1,0 +1,192 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+)
+
+func runWorkSample(phase, head, digest string) *contract.WorktreeObservation {
+	return &contract.WorktreeObservation{Phase: phase, State: "observed", Head: &head, WorktreeDigest: &digest, ChangedFiles: new(int64)}
+}
+
+// Retained production runs predate worktree sampling. Reconstruct the supplied
+// unchanged Windows state and use the recorded Fleet errors and ordinary exits.
+func TestRunWorkDecemberReplay(t *testing.T) {
+	rules := shippedGapRules(t)
+	const read = "Fleet read could not complete. Retry the read."
+	const delegation = "Coordinator rejected delegation: Director fleet-machine-tight is not a person of this project."
+	for _, tc := range []struct {
+		name, tool, output string
+		repeats            int
+		wantGap            bool
+	}{
+		{"T-FLT-764", "commandExecution", "FAIL tests/ui/example.test.ts\nAssertionError", 17, false},
+		{"Windows Codex at 10:46:16, 3 calls", "execution_status", read, 3, true},
+		{"Windows Codex at 10:46:16, 6 calls", "task_get", read, 5, true},
+		{"Windows Codex at 10:50:42", "execution_status", read, 7, true},
+		{"Windows Codex at 10:50:47", "execution_status", read, 6, true},
+		{"C-FLT-1465 at 02:17:45, failed", "session_view", read, 2, true},
+		{"C-FLT-592 at 02:17:43, failed", "session_view", read, 3, true},
+		{"Codex, repeated director rejection", "session_start", delegation, 2, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			class, _, ok := rules.classify(gapFailure{Source: "agent", Tool: tc.tool, Text: tc.output})
+			if got := ok && liveGapClass(class) && liveGapRepeated(tc.repeats); got != tc.wantGap {
+				t.Fatalf("gap %q repeated %d times: alert=%v", class, tc.repeats, got)
+			}
+		})
+	}
+	for _, name := range []string{"T-FLT-750", "T-FLT-754"} {
+		t.Run(name, func(t *testing.T) {
+			var h runHealth
+			head, digest := strings.Repeat("a", 40), strings.Repeat("b", 64)
+			h.observe(runWorkSample("start", head, digest), 1000)
+			h.CommitClaim = true
+			if got := h.observe(runWorkSample("turn", head, digest), 2000); got != "commit" {
+				t.Fatalf("no commit mismatch: %q", got)
+			}
+			h.observe(runWorkSample("exit", head, digest), 3000)
+			if !h.emptyExit() {
+				t.Fatal("unchanged worktree yielded a deliverable")
+			}
+		})
+	}
+}
+
+func TestRunWorkHostReceipt(t *testing.T) {
+	t.Setenv("FLEET_PROJECT_CONFIG_DIRECTORY", filepath.Join("..", "..", "config"))
+	e := openTestCoordinator(t, false)
+	host := "windows"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	head, digest := strings.Repeat("a", 40), strings.Repeat("b", 64)
+	for _, tc := range []struct{ name, expected string }{
+		{"empty", "failed"}, {"review-paper-only", "failed"}, {"open-question", "succeeded"}, {"answered-question", "failed"},
+		{"diagnostic-result", "succeeded"}, {"diagnostic-review-result", "succeeded"}, {"diagnostic-edit-only", "failed"}, {"host-edit", "succeeded"}, {"host-commit", "succeeded"},
+		{"host-unavailable", "failed"}, {"legacy-host", "succeeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, session, run := newID(), newID(), newID()
+			lifecycleTask(t, e, task, session, run, "running")
+			lifecycleSQL(t, e, `UPDATE execution SET host_id=$2,harness='codex' WHERE id=$1`, run, host)
+			command := "start-" + run
+			lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,kind,status)
+				VALUES($1,$2,$3,'start','started')`, command, run, host)
+			event := func(seq int64, kind string, data any) {
+				t.Helper()
+				b := contract.HostEvents{HostId: host, ExecutionId: run, Events: []contract.HostEvent{{
+					Id: fmt.Sprint(seq), Seq: seq, Type: kind, Timestamp: 1000 + seq, Data: jsonBytes(data),
+				}}}
+				if code, body := e.callJSON(t, "POST", contract.RouteEvents.Path, b, headers); code != 200 {
+					t.Fatalf("event %s: %d %v", kind, code, body)
+				}
+			}
+			var exit *contract.WorktreeObservation
+			if tc.name != "legacy-host" {
+				event(1, "worktree.observation", runWorkSample("start", head, digest))
+				exit = runWorkSample("exit", head, digest)
+			}
+			switch tc.name {
+			case "empty":
+				failed := json.RawMessage(`{"fleetNormalized":{"blocks":[{"kind":"tool","name":"mcp__fleet__execution_status","state":"failed","output":"Fleet read could not complete. Retry the read."}]}}`)
+				event(2, "item.completed", failed)
+				event(2, "item.completed", failed)
+				var count int
+				readProblems := func(class string) int {
+					t.Helper()
+					err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`, "gap:run:"+run+":"+class).Scan(&count)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return count
+				}
+				if readProblems("fleet-read") != 0 {
+					t.Fatal("transport retry opened a run Problem")
+				}
+				event(3, "item.completed", failed)
+				event(3, "item.completed", failed)
+				if readProblems("fleet-read") != 1 {
+					t.Fatal("distinct calls did not open exactly one Problem while running")
+				}
+				event(4, "item.completed", json.RawMessage(`{"fleetNormalized":{"blocks":[{"kind":"tool","name":"fileChange","state":"completed"}]}}`))
+				event(5, "worktree.observation", runWorkSample("turn", head, digest))
+				if readProblems("unobserved-edit") != 1 {
+					t.Fatal("claimed edit without a host effect did not open a Problem")
+				}
+			case "open-question", "answered-question":
+				state := "open"
+				if tc.name == "answered-question" {
+					state = "answered"
+				}
+				lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,execution_id,session_id,text,asked_by,state)
+					VALUES($1,'agent_question',$2,$3,$4,'Continue?','agent',$5)`, newID(), task, run, session, state)
+			case "diagnostic-result", "diagnostic-review-result", "review-paper-only":
+				name := "diagnosis.md"
+				if tc.name != "diagnostic-result" {
+					name = "code-review-T-FLT-754.md"
+				}
+				if tc.name == "diagnostic-review-result" {
+					lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"resultOnly":true}' WHERE id=$1`, task)
+				}
+				lifecycleSQL(t, e, `INSERT INTO artifact(id,execution_id,task_id,name,scope,state,role,content_hash,media_type,size)
+					VALUES($1,$2,$3,$5,'prod','stored','original',$4,'text/markdown',1)`, newID(), run, task, digest, name)
+			case "diagnostic-edit-only":
+				lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"resultOnly":true}' WHERE id=$1`, task)
+				fallthrough
+			case "host-edit":
+				exit.WorktreeDigest = new(strings.Repeat("c", 64))
+				exit.ChangedFiles = new(int64(1))
+			case "host-commit":
+				exit.Head = new(strings.Repeat("d", 40))
+			case "host-unavailable":
+				exit.State = "unavailable"
+			}
+			b := contract.Receipt{HostId: host, ExecutionId: run, CommandId: command, Status: "completed", Artifacts: []string{},
+				ProcessClosed: &contract.HostEvent{Id: command + "-6", Seq: 6, Type: "process.closed", Timestamp: 1006,
+					Data: jsonBytes(contract.ProcessClosed{ExitCode: new(int64), StdoutClosed: true, WorktreeObservation: exit})}}
+			if status, body := e.callJSON(t, "POST", contract.RouteReceipts.Path, b, headers); status != 200 {
+				t.Fatalf("finish: %d %v", status, body)
+			}
+			var state string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM execution WHERE id=$1", run).Scan(&state); err != nil || state != tc.expected {
+				t.Fatalf("state = %q, want %q (%v)", state, tc.expected, err)
+			}
+			var detail contract.TaskDetail
+			e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &detail)
+			if tc.name != "legacy-host" && (detail.RunWork == nil || !isTrue(detail.RunWork.Ended)) {
+				t.Fatalf("task detail lost worktree evidence: %+v", detail.RunWork)
+			}
+			var page contract.TaskPageReply
+			e.opInto(t, "task_page", doc{"limit": 100}, e.ownerHeaders(), &page)
+			found := false
+			for _, row := range page.Tasks {
+				if row.Id == task {
+					found = true
+					if !same(row.RunWork, detail.RunWork) {
+						t.Fatalf("Live and task detail disagree: %+v and %+v", row.RunWork, detail.RunWork)
+					}
+				}
+			}
+			if !found {
+				t.Fatal("task did not appear in task_page")
+			}
+			if state == "failed" && tc.name != "host-unavailable" {
+				if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+					signals, err := q.db().TaskStallSignals(q.ctx(), db.TaskStallSignalsParams{TaskID: &task, NowAt: tsOf(new(time.Now()))})
+					if err == nil && (len(signals) != 1 || signals[0].Blocker != nothingDelivered || signals[0].Reason != "Nothing delivered") {
+						return fmt.Errorf("wrong work-stall signal: %+v", signals)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}

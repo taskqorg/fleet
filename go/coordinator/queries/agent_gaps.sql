@@ -105,3 +105,34 @@ SELECT count(*)::int FROM execution WHERE kind = 'agent_run' AND started_at >= @
 -- name: AgentGapDispatchRows :many
 -- The dispatch rows of a window (a reclassification classifies their stored reason again).
 SELECT execution_id, project_id, at, tool, line FROM agent_gap WHERE source = 'dispatch' AND at >= @since::timestamptz;
+
+-- name: AgentGapRunRepetition :many
+SELECT line FROM agent_gap
+WHERE execution_id= @execution_id::text AND class= @class::text AND source='agent' AND tombstoned_at IS NULL
+ORDER BY at DESC, id DESC LIMIT 2;
+
+-- name: AgentGapRunProblemExists :one
+SELECT EXISTS(SELECT 1 FROM problem WHERE cause=$1 AND tombstoned_at IS NULL);
+
+-- name: RunHealthPut :exec
+UPDATE execution SET data=jsonb_set(data,'{runHealth}',@health::jsonb)
+WHERE id= @id::text;
+
+-- name: RunHealthTaskWorker :one
+SELECT EXISTS (
+ SELECT 1 FROM execution e JOIN session s ON s.id=e.session_id
+ WHERE e.id=$1 AND e.task_id IS NOT NULL AND task_primary_attempt(e)
+ AND NOT (s.payload @> '{"access":"read","branch":false}'
+    AND (s.payload->>'role'='reviewer' OR s.payload->>'preset'='review' OR coalesce(s.payload->>'reviewChoice','')<>''))
+);
+
+-- name: RunHealthResultNames :many
+SELECT name FROM artifact WHERE execution_id=$1 AND state='stored' AND role='original'
+ AND scope='prod' AND deleted_at IS NULL AND tombstoned_at IS NULL;
+
+-- name: RunHealthQuestionOrDelivery :one
+SELECT (
+ EXISTS (SELECT 1 FROM question WHERE task_id= @task_id::text AND state='open' AND tombstoned_at IS NULL
+  AND kind NOT IN ('rating','acceptance') AND NOT (data ? 'stallEscalation'))
+ OR (NOT @result_only::boolean AND EXISTS (SELECT 1 FROM task_delivery_result WHERE task_id= @task_id::text AND nullif(proof->>'url','') IS NOT NULL))
+)::boolean;

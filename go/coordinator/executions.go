@@ -1040,6 +1040,12 @@ func settleWaitingAs(ctx context.Context, a *App, id, expired string) error {
 				e["error"] = jsonBytes(re)
 			}
 		}
+		if err := qualifyRunWork(q, e, e.text("taskId")); err != nil {
+			return err
+		}
+		if e.text("state") == "failed" {
+			status = "failed"
+		}
 		if err := executionPut(q, &e); err != nil {
 			return err
 		}

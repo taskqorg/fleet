@@ -1102,6 +1102,7 @@ var sqlTaskListCols = "t.id,t.code,t.project_id,t.title,t.state::text AS state,t
 	sqlJSONTime("d.started_at") + " AS started_at,coalesce(d.open_questions,0)::bigint AS open_questions," + sqlJSONTime("t.state_at") +
 	" AS state_at,coalesce(d.executions,0)::bigint AS executions,d.last_agent," +
 	"(SELECT " + sqlJSONTime("le.started_at") + " FROM execution le WHERE le.task_id=t.id AND le.kind='agent_run' AND le.started_at IS NOT NULL ORDER BY le.seq DESC LIMIT 1) AS last_started_at," +
+	"(SELECT le.data#>'{runHealth,work}' FROM execution le WHERE le.task_id=t.id AND le.kind='agent_run' ORDER BY le.seq DESC LIMIT 1) AS run_work," +
 	"ae.active_state,ae.active_started_at,ae.active_observation,ae.active_last_seen_at,coalesce(ae.active_stalled,false) AS active_stalled"
 
 // sqlTaskPage: one task_page page of at most limit rows after the sort key after (nil: the first page).

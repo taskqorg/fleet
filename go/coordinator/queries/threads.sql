@@ -71,8 +71,8 @@ WITH pick AS (
 )
 SELECT p.seq, p.src, (CASE p.src
   WHEN 'message' THEN (SELECT jsonb_build_object('id',mm.id,'executionId',mm.execution_id,'type',NULL,'text',to_jsonb(mm.text),'blocks',NULL,'deltaOf',NULL,'closes',NULL,'at',mm.updated_at,'sentBy',mm.sent_by,'attachments',mm.payload->'attachments') FROM message mm WHERE mm.id=p.rid)
-  WHEN 'event' THEN (SELECT jsonb_build_object('id',ev.id,'executionId',ev.execution_id,'type',ev.type,'text',ev.payload->'text','blocks',ev.payload->'data'->'fleetNormalized'->'blocks','deltaOf',ev.payload->'data'->'fleetNormalized'->'deltaOf','closes',ev.payload->'data'->'fleetNormalized'->'closes','at',ev.updated_at,'sentBy',ev.payload->>'sentBy','attachments',ev.payload->'attachments') FROM event ev WHERE ev.id=p.rid)
-  WHEN 'event-delta' THEN (SELECT jsonb_build_object('id',ev.id,'executionId',ev.execution_id,'type',ev.type,'text',ev.payload->'text','blocks',ev.payload->'data'->'fleetNormalized'->'blocks','deltaOf',ev.payload->'data'->'fleetNormalized'->'deltaOf','closes',ev.payload->'data'->'fleetNormalized'->'closes','at',ev.updated_at,'sentBy',ev.payload->>'sentBy','attachments',ev.payload->'attachments') FROM event ev WHERE ev.id=p.rid)
+  WHEN 'event' THEN (SELECT jsonb_build_object('id',ev.id,'executionId',ev.execution_id,'type',ev.type,'text',ev.payload->'text','blocks',ev.payload->'data'->'fleetNormalized'->'blocks','toolError',ev.payload->'data'->'error','toolItem',jsonb_build_object('server',ev.payload#>'{data,item,server}','error',ev.payload#>'{data,item,error}'),'deltaOf',ev.payload->'data'->'fleetNormalized'->'deltaOf','closes',ev.payload->'data'->'fleetNormalized'->'closes','at',ev.updated_at,'sentBy',ev.payload->>'sentBy','attachments',ev.payload->'attachments') FROM event ev WHERE ev.id=p.rid)
+  WHEN 'event-delta' THEN (SELECT jsonb_build_object('id',ev.id,'executionId',ev.execution_id,'type',ev.type,'text',ev.payload->'text','blocks',ev.payload->'data'->'fleetNormalized'->'blocks','toolError',ev.payload->'data'->'error','toolItem',jsonb_build_object('server',ev.payload#>'{data,item,server}','error',ev.payload#>'{data,item,error}'),'deltaOf',ev.payload->'data'->'fleetNormalized'->'deltaOf','closes',ev.payload->'data'->'fleetNormalized'->'closes','at',ev.updated_at,'sentBy',ev.payload->>'sentBy','attachments',ev.payload->'attachments') FROM event ev WHERE ev.id=p.rid)
   WHEN 'question' THEN (SELECT to_jsonb(q)-'data' FROM question q WHERE q.id=p.rid)
   ELSE jsonb_build_object('id',p.rid) END)::jsonb AS v
 FROM pick p ORDER BY p.seq ASC;
@@ -102,8 +102,8 @@ WITH pick AS (
 )
 SELECT p.seq, p.src, (CASE p.src
   WHEN 'message' THEN (SELECT jsonb_build_object('id',mm.id,'executionId',mm.execution_id,'type',NULL,'text',to_jsonb(mm.text),'blocks',NULL,'deltaOf',NULL,'closes',NULL,'at',mm.updated_at,'sentBy',mm.sent_by,'attachments',mm.payload->'attachments') FROM message mm WHERE mm.id=p.rid)
-  WHEN 'event' THEN (SELECT jsonb_build_object('id',ev.id,'executionId',ev.execution_id,'type',ev.type,'text',ev.payload->'text','blocks',ev.payload->'data'->'fleetNormalized'->'blocks','deltaOf',ev.payload->'data'->'fleetNormalized'->'deltaOf','closes',ev.payload->'data'->'fleetNormalized'->'closes','at',ev.updated_at,'sentBy',ev.payload->>'sentBy','attachments',ev.payload->'attachments') FROM event ev WHERE ev.id=p.rid)
-  WHEN 'event-delta' THEN (SELECT jsonb_build_object('id',ev.id,'executionId',ev.execution_id,'type',ev.type,'text',ev.payload->'text','blocks',ev.payload->'data'->'fleetNormalized'->'blocks','deltaOf',ev.payload->'data'->'fleetNormalized'->'deltaOf','closes',ev.payload->'data'->'fleetNormalized'->'closes','at',ev.updated_at,'sentBy',ev.payload->>'sentBy','attachments',ev.payload->'attachments') FROM event ev WHERE ev.id=p.rid)
+  WHEN 'event' THEN (SELECT jsonb_build_object('id',ev.id,'executionId',ev.execution_id,'type',ev.type,'text',ev.payload->'text','blocks',ev.payload->'data'->'fleetNormalized'->'blocks','toolError',ev.payload->'data'->'error','toolItem',jsonb_build_object('server',ev.payload#>'{data,item,server}','error',ev.payload#>'{data,item,error}'),'deltaOf',ev.payload->'data'->'fleetNormalized'->'deltaOf','closes',ev.payload->'data'->'fleetNormalized'->'closes','at',ev.updated_at,'sentBy',ev.payload->>'sentBy','attachments',ev.payload->'attachments') FROM event ev WHERE ev.id=p.rid)
+  WHEN 'event-delta' THEN (SELECT jsonb_build_object('id',ev.id,'executionId',ev.execution_id,'type',ev.type,'text',ev.payload->'text','blocks',ev.payload->'data'->'fleetNormalized'->'blocks','toolError',ev.payload->'data'->'error','toolItem',jsonb_build_object('server',ev.payload#>'{data,item,server}','error',ev.payload#>'{data,item,error}'),'deltaOf',ev.payload->'data'->'fleetNormalized'->'deltaOf','closes',ev.payload->'data'->'fleetNormalized'->'closes','at',ev.updated_at,'sentBy',ev.payload->>'sentBy','attachments',ev.payload->'attachments') FROM event ev WHERE ev.id=p.rid)
   WHEN 'question' THEN (SELECT to_jsonb(q)-'data' FROM question q WHERE q.id=p.rid)
   ELSE jsonb_build_object('id',p.rid) END)::jsonb AS v
 FROM pick p ORDER BY p.seq DESC;
@@ -117,7 +117,7 @@ SELECT x.seq, x.src, x.v FROM (
   FROM message mm WHERE mm.execution_id=m.id AND mm.seq <= @from_seq::bigint AND mm.text ILIKE @pattern::text ORDER BY mm.seq DESC LIMIT @lim::int) d
  UNION ALL
  SELECT d.seq, d.src, d.v FROM unnest(@ids::text[]) AS m(id), LATERAL (
-  SELECT ev.seq, 'event'::text AS src, jsonb_build_object('id',ev.id,'executionId',ev.execution_id,'type',ev.type,'text',ev.payload->'text','blocks',ev.payload->'data'->'fleetNormalized'->'blocks','deltaOf',ev.payload->'data'->'fleetNormalized'->'deltaOf','closes',ev.payload->'data'->'fleetNormalized'->'closes','at',ev.updated_at,'sentBy',ev.payload->>'sentBy','attachments',ev.payload->'attachments') AS v
+  SELECT ev.seq, 'event'::text AS src, jsonb_build_object('id',ev.id,'executionId',ev.execution_id,'type',ev.type,'text',ev.payload->'text','blocks',ev.payload->'data'->'fleetNormalized'->'blocks','toolError',ev.payload->'data'->'error','toolItem',jsonb_build_object('server',ev.payload#>'{data,item,server}','error',ev.payload#>'{data,item,error}'),'deltaOf',ev.payload->'data'->'fleetNormalized'->'deltaOf','closes',ev.payload->'data'->'fleetNormalized'->'closes','at',ev.updated_at,'sentBy',ev.payload->>'sentBy','attachments',ev.payload->'attachments') AS v
   FROM event ev WHERE ev.execution_id=m.id AND ev.seq <= @from_seq::bigint AND NOT ev.delta
    AND (ev.type='execution.ended' OR jsonb_array_length(coalesce(ev.payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb))>0)
   AND (SELECT string_agg(concat_ws(' ',b->>'markdown',b->>'name',(b->'input')::text,(b->'output')::text),' ')
@@ -196,13 +196,13 @@ SELECT execution_id FROM artifact WHERE id=$1 OR legacy_id=$1 LIMIT 1;
 -- name: ThreadEventRows :many
 -- Event @id (not a delta) as a thread row.
 SELECT seq, CASE WHEN delta THEN 'event-delta' ELSE 'event' END::text AS src,
- jsonb_build_object('id',id,'executionId',execution_id,'type',type,'text',payload->'text','blocks',payload->'data'->'fleetNormalized'->'blocks','deltaOf',payload->'data'->'fleetNormalized'->'deltaOf','closes',payload->'data'->'fleetNormalized'->'closes','at',updated_at,'sentBy',payload->>'sentBy','attachments',payload->'attachments') AS v
+ jsonb_build_object('id',id,'executionId',execution_id,'type',type,'text',payload->'text','blocks',payload->'data'->'fleetNormalized'->'blocks','toolError',payload->'data'->'error','toolItem',jsonb_build_object('server',payload#>'{data,item,server}','error',payload#>'{data,item,error}'),'deltaOf',payload->'data'->'fleetNormalized'->'deltaOf','closes',payload->'data'->'fleetNormalized'->'closes','at',updated_at,'sentBy',payload->>'sentBy','attachments',payload->'attachments') AS v
 FROM event WHERE id= @id::text AND NOT delta;
 
 -- name: ThreadRowsByID :many
 -- Event or message @id of executions @ids as thread rows.
 SELECT seq, CASE WHEN delta THEN 'event-delta' ELSE 'event' END::text AS src,
- jsonb_build_object('id',id,'executionId',execution_id,'type',type,'text',payload->'text','blocks',payload->'data'->'fleetNormalized'->'blocks','deltaOf',payload->'data'->'fleetNormalized'->'deltaOf','closes',payload->'data'->'fleetNormalized'->'closes','at',updated_at,'sentBy',payload->>'sentBy','attachments',payload->'attachments') AS v
+ jsonb_build_object('id',id,'executionId',execution_id,'type',type,'text',payload->'text','blocks',payload->'data'->'fleetNormalized'->'blocks','toolError',payload->'data'->'error','toolItem',jsonb_build_object('server',payload#>'{data,item,server}','error',payload#>'{data,item,error}'),'deltaOf',payload->'data'->'fleetNormalized'->'deltaOf','closes',payload->'data'->'fleetNormalized'->'closes','at',updated_at,'sentBy',payload->>'sentBy','attachments',payload->'attachments') AS v
 FROM event WHERE id= @id::text AND execution_id = ANY (@ids::text[])
 UNION ALL
 SELECT seq, 'message'::text AS src,
@@ -212,7 +212,7 @@ FROM message WHERE id= @id::text AND execution_id = ANY (@ids::text[]);
 -- name: ThreadStreamOpenRows :many
 -- The delta that opened stream @delta_of of an execution, as a thread row.
 SELECT seq, 'event-delta'::text AS src,
- jsonb_build_object('id',id,'executionId',execution_id,'type',type,'text',payload->'text','blocks',payload->'data'->'fleetNormalized'->'blocks','deltaOf',payload->'data'->'fleetNormalized'->'deltaOf','closes',payload->'data'->'fleetNormalized'->'closes','at',updated_at,'sentBy',payload->>'sentBy','attachments',payload->'attachments') AS v
+ jsonb_build_object('id',id,'executionId',execution_id,'type',type,'text',payload->'text','blocks',payload->'data'->'fleetNormalized'->'blocks','toolError',payload->'data'->'error','toolItem',jsonb_build_object('server',payload#>'{data,item,server}','error',payload#>'{data,item,error}'),'deltaOf',payload->'data'->'fleetNormalized'->'deltaOf','closes',payload->'data'->'fleetNormalized'->'closes','at',updated_at,'sentBy',payload->>'sentBy','attachments',payload->'attachments') AS v
 FROM event WHERE delta AND execution_id= @execution_id::text AND payload->'data'->'fleetNormalized'->>'deltaOf'= @delta_of::text AND payload->'data'->'fleetNormalized'->>'opens'='true';
 
 -- name: ThreadPublishingResults :many

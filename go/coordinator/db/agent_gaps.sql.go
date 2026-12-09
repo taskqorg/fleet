@@ -509,6 +509,48 @@ func (q *Queries) AgentGapRunExists(ctx context.Context, id string) (bool, error
 	return column_1, err
 }
 
+const agentGapRunProblemExists = `-- name: AgentGapRunProblemExists :one
+SELECT EXISTS(SELECT 1 FROM problem WHERE cause=$1 AND tombstoned_at IS NULL)
+`
+
+func (q *Queries) AgentGapRunProblemExists(ctx context.Context, cause string) (bool, error) {
+	row := q.db.QueryRow(ctx, agentGapRunProblemExists, cause)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const agentGapRunRepetition = `-- name: AgentGapRunRepetition :many
+SELECT line FROM agent_gap
+WHERE execution_id= $1::text AND class= $2::text AND source='agent' AND tombstoned_at IS NULL
+ORDER BY at DESC, id DESC LIMIT 2
+`
+
+type AgentGapRunRepetitionParams struct {
+	ExecutionID string
+	Class       string
+}
+
+func (q *Queries) AgentGapRunRepetition(ctx context.Context, arg AgentGapRunRepetitionParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, agentGapRunRepetition, arg.ExecutionID, arg.Class)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return nil, err
+		}
+		items = append(items, line)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const agentGapRuns = `-- name: AgentGapRuns :many
 SELECT id, project_id, host_id, kind::text AS kind FROM execution
 WHERE kind = 'agent_run' AND coalesce(ended_at, updated_at) >= $1::timestamptz AND id > $2::text
@@ -592,4 +634,80 @@ WHERE g.source = 'gateway' AND g.at >= $1::timestamptz
 func (q *Queries) AgentGapsRestoreOlderGatewayTimes(ctx context.Context, since pgtype.Timestamptz) error {
 	_, err := q.db.Exec(ctx, agentGapsRestoreOlderGatewayTimes, since)
 	return err
+}
+
+const runHealthPut = `-- name: RunHealthPut :exec
+UPDATE execution SET data=jsonb_set(data,'{runHealth}',$1::jsonb)
+WHERE id= $2::text
+`
+
+type RunHealthPutParams struct {
+	Health []byte
+	ID     string
+}
+
+func (q *Queries) RunHealthPut(ctx context.Context, arg RunHealthPutParams) error {
+	_, err := q.db.Exec(ctx, runHealthPut, arg.Health, arg.ID)
+	return err
+}
+
+const runHealthQuestionOrDelivery = `-- name: RunHealthQuestionOrDelivery :one
+SELECT (
+ EXISTS (SELECT 1 FROM question WHERE task_id= $1::text AND state='open' AND tombstoned_at IS NULL
+  AND kind NOT IN ('rating','acceptance') AND NOT (data ? 'stallEscalation'))
+ OR (NOT $2::boolean AND EXISTS (SELECT 1 FROM task_delivery_result WHERE task_id= $1::text AND nullif(proof->>'url','') IS NOT NULL))
+)::boolean
+`
+
+type RunHealthQuestionOrDeliveryParams struct {
+	TaskID     string
+	ResultOnly bool
+}
+
+func (q *Queries) RunHealthQuestionOrDelivery(ctx context.Context, arg RunHealthQuestionOrDeliveryParams) (bool, error) {
+	row := q.db.QueryRow(ctx, runHealthQuestionOrDelivery, arg.TaskID, arg.ResultOnly)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const runHealthResultNames = `-- name: RunHealthResultNames :many
+SELECT name FROM artifact WHERE execution_id=$1 AND state='stored' AND role='original'
+ AND scope='prod' AND deleted_at IS NULL AND tombstoned_at IS NULL
+`
+
+func (q *Queries) RunHealthResultNames(ctx context.Context, executionID *string) ([]string, error) {
+	rows, err := q.db.Query(ctx, runHealthResultNames, executionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const runHealthTaskWorker = `-- name: RunHealthTaskWorker :one
+SELECT EXISTS (
+ SELECT 1 FROM execution e JOIN session s ON s.id=e.session_id
+ WHERE e.id=$1 AND e.task_id IS NOT NULL AND task_primary_attempt(e)
+ AND NOT (s.payload @> '{"access":"read","branch":false}'
+    AND (s.payload->>'role'='reviewer' OR s.payload->>'preset'='review' OR coalesce(s.payload->>'reviewChoice','')<>''))
+)
+`
+
+func (q *Queries) RunHealthTaskWorker(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, runHealthTaskWorker, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
