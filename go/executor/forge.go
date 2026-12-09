@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"net/http"
 	"net/url"
@@ -571,6 +572,34 @@ func forgeRunFor(cmd *exec.Cmd, wait time.Duration) ([]byte, string, error) {
 	return b, se.String(), err
 }
 
+// forgeProbeRetryWait: the pause before the one retry of a failed repository probe.
+var forgeProbeRetryWait = 2 * time.Second
+
+// repositoryProbe reads the repository once more after a failure, so one provider or network blip does not fail
+// run preparation. Each failure logs the exit code and the redacted end of stderr.
+func repositoryProbe(ctx forgeContext, name string, args ...string) ([]byte, error) {
+	for attempt := 1; ; attempt++ {
+		out, stderr, err := forgeRun(forgeCommand(ctx, name, args...))
+		if err == nil {
+			return out, nil
+		}
+		code := -1
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			code = exit.ExitCode()
+		}
+		tail := strings.Join(strings.Fields(redactLine(stderr)), " ") // redact before the cut: a cut token no longer matches
+		if len(tail) > 300 {
+			tail = tail[len(tail)-300:]
+		}
+		log.Printf("forge repository probe failed: %s attempt %d of 2, exit %d (%v), stderr: %s", name, attempt, code, err, tail)
+		if attempt == 2 {
+			return nil, err
+		}
+		time.Sleep(forgeProbeRetryWait)
+	}
+}
+
 func forgeSanitizeErr(prefix, stderr string, err error) error {
 	line, fallback := "", ""
 	for _, raw := range strings.Split(stderr, "\n") {
@@ -719,7 +748,7 @@ func (a githubAdapter) verifyActorAndPush(ctx forgeContext) (string, error) {
 	if strings.TrimSpace(ghUser.Login) == "" {
 		return "", errors.New("forge-actor-auth-unready")
 	}
-	repoBytes, err := boundedOutput(forgeCommand(ctx, "gh", "api", "--hostname", a.ghHost(), "repos/"+ctx.Repo), probeWait)
+	repoBytes, err := repositoryProbe(ctx, "gh", "api", "--hostname", a.ghHost(), "repos/"+ctx.Repo)
 	if err != nil {
 		return "", errors.New("forge-repository-auth-unready")
 	}
@@ -1053,7 +1082,7 @@ func (a gitlabAdapter) verifyActorAndPush(ctx forgeContext) (string, error) {
 	if strings.TrimSpace(glUser.Username) == "" {
 		return "", errors.New("forge-actor-auth-unready")
 	}
-	projBytes, err := boundedOutput(forgeCommand(ctx, "glab", "api", "--hostname", a.glHost(), "projects/"+a.projPath(ctx)), probeWait)
+	projBytes, err := repositoryProbe(ctx, "glab", "api", "--hostname", a.glHost(), "projects/"+a.projPath(ctx))
 	if err != nil {
 		return "", errors.New("forge-repository-auth-unready")
 	}

@@ -347,15 +347,28 @@ func reconcilePublisher(releases *os.Root) error {
 	if err := command("systemctl", "try-restart", service)(); err != nil {
 		return err
 	}
-	ok, err = matches(false)
-	if err != nil {
+	if err := awaitPublisherMatch(func() (bool, error) { return matches(false) }, time.Sleep); err != nil {
 		return err
-	}
-	if !ok {
-		return errors.New("publisher running binary still differs from the healthy executor release")
 	}
 	log.Print("publisher reconciled with the healthy executor release")
 	return nil
+}
+
+const publisherMatchStep, publisherMatchBound = 200 * time.Millisecond, 5 * time.Second
+
+// awaitPublisherMatch re-checks the restarted publisher for a bounded time: the unit is Type=simple, so try-restart
+// returns after the fork and /proc/<MainPID>/exe names the old program until the new binary is exec'd.
+func awaitPublisherMatch(matches func() (bool, error), wait func(time.Duration)) error {
+	for waited := time.Duration(0); ; waited += publisherMatchStep {
+		ok, err := matches()
+		if err != nil || ok {
+			return err
+		}
+		if waited >= publisherMatchBound {
+			return errors.New("publisher running binary still differs from the healthy executor release")
+		}
+		wait(publisherMatchStep)
+	}
 }
 
 func pruneStage(stage, keepVer string) {

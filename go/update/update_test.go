@@ -764,3 +764,23 @@ func TestResumeRetriesSelfExecBeforeRestart(t *testing.T) {
 		t.Fatalf("restarts = %d, want 0: the resumed release activates in place", f.restarts)
 	}
 }
+
+// Requirement: the publisher binary check after try-restart waits a bounded time for the exec (Type=simple returns
+// after the fork). Risk: every executor update fails fleet-update.service once although the publisher restarted.
+func TestAwaitPublisherMatch(t *testing.T) {
+	var calls int
+	var waited time.Duration
+	wait := func(d time.Duration) { waited += d }
+	if err := awaitPublisherMatch(func() (bool, error) { calls++; return calls > 2, nil }, wait); err != nil || calls != 3 {
+		t.Fatalf("late exec: err %v after %d checks, want nil after 3", err, calls)
+	}
+	calls, waited = 0, 0
+	err := awaitPublisherMatch(func() (bool, error) { calls++; return false, nil }, wait)
+	if err == nil || !strings.Contains(err.Error(), "still differs") || waited != publisherMatchBound {
+		t.Fatalf("never matching: err %v after waiting %s (%d checks), want the difference after %s", err, waited, calls, publisherMatchBound)
+	}
+	calls = 0
+	if err := awaitPublisherMatch(func() (bool, error) { calls++; return false, os.ErrPermission }, wait); !errors.Is(err, os.ErrPermission) || calls != 1 {
+		t.Fatalf("check error: %v after %d checks, want it at once", err, calls)
+	}
+}

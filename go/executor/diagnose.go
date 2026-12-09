@@ -129,7 +129,7 @@ func logStatus(db *sql.DB, host string) {
 }
 
 // secretText: credentials a log line may carry (a bearer token, Access headers, forge tokens, key=value secrets).
-var secretText = regexp.MustCompile(`(?i)(bearer\s+|cf-access-client-(?:id|secret)[:=]\s*|(?:token|secret|password|api[_-]?key)["']?\s*[:=]\s*["']?)[^\s"',;]+|\b(?:glpat|ghp|gho|ghs|github_pat|sk|xox[bp])[-_][A-Za-z0-9_\-]{8,}`)
+var secretText = regexp.MustCompile(`(?i)(bearer\s+|cf-access-client-(?:id|secret)[:=]\s*|(?:token|secret|password|api[_-]?key)["']?\s*[:=]\s*["']?)[^\s"',;]+|\b(?:glpat|gloas|glcbt|glrt|gldt|ghp|gho|ghs|ghr|ghu|github_pat|sk|xox[bp])[-_][A-Za-z0-9_\-]{8,}`)
 
 func redactLine(s string) string {
 	return secretText.ReplaceAllStringFunc(s, func(m string) string {

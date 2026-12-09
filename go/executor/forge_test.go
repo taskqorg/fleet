@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -733,5 +734,58 @@ printf '[{"iid":131,"web_url":"https://gitlab.ufobe.com/gradus/cyprusbz-next/-/m
 	args["expectedRemoteHeadSha"] = oldSHA
 	if _, err := publishingCall("publish_draft", args, ctx); err == nil || !strings.Contains(err.Error(), "Allowed to force push") {
 		t.Fatalf("expected GitLab protected branch setting error, got: %v", err)
+	}
+}
+
+// Requirement: run preparation retries the repository probe once and logs why it failed, on both forges.
+// Risk: one provider blip fails the run as forge-repository-auth-unready with no evidence (T-CBZ-148, 2026-12-09).
+func TestRepositoryProbeRetriesOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	oldWait := forgeProbeRetryWait
+	forgeProbeRetryWait = 0
+	var logged strings.Builder
+	log.SetOutput(&logged)
+	defer func() { forgeProbeRetryWait = oldWait; log.SetOutput(os.Stderr) }()
+	for _, provider := range []struct {
+		cli, user, repo string
+		adapter         publishingAdapter
+	}{
+		{"gh", `{"login":"fixture"}`, `{"full_name":"invented/project","permissions":{"push":true}}`, githubAdapter{host: "github.example.test"}},
+		{"glab", `{"username":"fixture"}`, `{"path_with_namespace":"invented/project","permissions":{"project_access":{"access_level":40}}}`, gitlabAdapter{host: "gitlab.example.test"}},
+	} {
+		for _, failures := range []int{1, 2} {
+			t.Run(fmt.Sprintf("%s-%d", provider.cli, failures), func(t *testing.T) {
+				bin := t.TempDir()
+				count := filepath.Join(bin, "count")
+				script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  api*user) echo '%s' ;;
+  api*invented*project)
+    echo x >> %q
+    [ "$(wc -l < %q)" -gt %d ] && { echo '%s'; exit 0; }
+    echo 'HTTP 502 Bad Gateway, sent Authorization: Bearer glpat-fixturesecret1234' >&2; exit 7 ;;
+esac
+`, provider.user, count, count, failures, provider.repo)
+				if err := os.WriteFile(filepath.Join(bin, provider.cli), []byte(script), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", bin+":/usr/bin:/bin")
+				logged.Reset()
+				name := map[string]string{"gh": "github", "glab": "gitlab"}[provider.cli]
+				actor, err := provider.adapter.verifyActorAndPush(forgeContext{Provider: name, Repo: "invented/project", Store: t.TempDir()})
+				if failures == 1 && (err != nil || actor != "fixture") {
+					t.Fatalf("one failed probe: actor %q, err %v, want ready", actor, err)
+				}
+				if failures == 2 && (err == nil || err.Error() != "forge-repository-auth-unready") {
+					t.Fatalf("two failed probes: err %v, want forge-repository-auth-unready", err)
+				}
+				text := logged.String()
+				if strings.Count(text, "exit 7") != failures || !strings.Contains(text, "HTTP 502") || strings.Contains(text, "fixturesecret") {
+					t.Fatalf("log lines %q: want %d with exit code and stderr, no token", text, failures)
+				}
+			})
+		}
 	}
 }
