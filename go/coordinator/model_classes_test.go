@@ -410,21 +410,23 @@ func TestCodingModelClassPlacement(t *testing.T) {
 
 		// A run only the unprobed login could take waits. Its stall names the missing probe and what clears it, not a
 		// setting, whether the login's skip is the run's wait reason (preferred) or ranks behind another skip (default).
+		// An open Problem keeps its text, so each case starts with the cause closed.
 		set("host", "codex-test-host", "intake", "out")
 		set("host", "claude-test-host", "intake", "out")
-		set("harness", "antigravity", "preference", "default")
+		unprobedCause := "subscription:antigravity-test-account:model:" + models["antigravity"]
 		var waiting contract.SessionStartReply
 		e.opInto(t, "session_start", doc{"projectId": "balance-fixture", "profileId": "coding-worker",
 			"requestId": "antigravity-unprobed-wait", "text": "Run the invented coding placement fixture."}, h, &waiting)
 		waitingID, _ := jsonText(waiting.ExecutionId)
 		stall := func(t *testing.T) (detail, text string) {
 			t.Helper()
+			lifecycleSQL(t, e, `UPDATE problem SET state='closed' WHERE cause=$1`, unprobedCause)
 			if err := e.app.dispatchRun(e.ctx, ""); err != nil {
 				t.Fatal(err)
 			}
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'waitDetail',''),
 			  coalesce((SELECT text FROM problem WHERE cause=$2 AND state='open'),'') FROM execution WHERE id=$1 AND host_id IS NULL`,
-				waitingID, "subscription:antigravity-test-account:model:"+models["antigravity"]).Scan(&detail, &text); err != nil {
+				waitingID, unprobedCause).Scan(&detail, &text); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(text, "has no probed model list") || !strings.Contains(text, unprobedModelFix) || strings.Contains(strings.ToLower(text), "change the setting") {
@@ -432,13 +434,15 @@ func TestCodingModelClassPlacement(t *testing.T) {
 			}
 			return detail, text
 		}
+		// Antigravity is still preferred here: the unprobed login is the wait reason.
+		if detail, _ := stall(t); !strings.Contains(detail, "has no probed model list, so Fleet cannot tell whether it offers "+models["antigravity"]) {
+			t.Fatalf("the preferred unprobed login is not the wait reason: %q", detail)
+		}
+		set("harness", "antigravity", "preference", "default")
 		if detail, _ := stall(t); detail == "" || strings.Contains(detail, "probed") {
 			t.Fatalf("the default order waits on another skip first: %q", detail)
 		}
 		set("harness", "antigravity", "preference", "prefer")
-		if detail, _ := stall(t); !strings.Contains(detail, "has no probed model list, so Fleet cannot tell whether it offers "+models["antigravity"]) {
-			t.Fatalf("the preferred unprobed login is not the wait reason: %q", detail)
-		}
 		set("host", "codex-test-host", "intake", "in")
 		set("host", "claude-test-host", "intake", "in")
 		lifecycleSQL(t, e, `UPDATE managed_account SET payload=jsonb_set(payload, '{bindings,0,models}', $2::jsonb) WHERE id=$1`,
