@@ -181,6 +181,8 @@ After the verification budget ends, a confirmed `missing_fixture` report for the
 
 Coding workers never ask the owner to provide, select or authorize a disposable live-check fixture. Use an already authorized fixture or verify what existing tests or read-only observations can establish. If the required live check still needs the fixture, report a `missing_fixture` gap with the exact verification key and the evidence still missing.
 
+An installed visual delivery with an explicitly registered check can receive one [fixture recheck](../contracts/task-lifecycle.md#registered-fixture-recheck) after its original execution confirms `missing_fixture`. The recheck requires a recorded operator decision and retained evidence of an already authorized isolated fixture for the exact signed release. It has its own key and installed-check deadline. The original gap remains in the task history. Independent fixture evidence supports admission. Verification requires the recheck execution's own affirmative report.
+
 Regressions, unclassified failures, manual acceptance and other completion requirements retain their normal controls. An installed delivery stays under delivery reconciliation after the recovery lease expires.
 
 **Duty.** A bot's settings carry `duty.problems`: `system` (true: owns every problem without a project and those of projects no other bot claims) and `projects` (ids it owns). HAL0 holds `system: true` and `projects: ["fleet"]` ([HAL0](../contracts/fleet-operations.md#hal0-operations-duty)). A bot trigger with `ifChanged: ["problem"]` wakes on a new problem it owns or a change of one (a raise of an open cause wakes nobody; the bot's own updates wake nobody); the `needs-you` preset includes `problem`.

@@ -304,6 +304,46 @@ VALUES ($1,$2,$3,$4,$5,$6);
 -- name: TaskDeliveryVerificationAttempts :many
 SELECT * FROM task_delivery_verification WHERE verification_key=$1 ORDER BY attempt;
 
+-- name: TaskFixtureRecheckDecision :one
+SELECT * FROM question WHERE id=sqlc.arg(id) AND task_id=sqlc.arg(task_id)
+ AND project_id=sqlc.arg(project_id) AND kind='operator_decision' AND state='answered'
+ AND tombstoned_at IS NULL AND answer='Allow one fixture recheck' AND data->>'escalation'='product';
+
+-- name: TaskFixtureRecheckConflictingWork :one
+SELECT EXISTS (
+ SELECT 1 FROM execution gap JOIN execution later ON later.task_id=gap.task_id AND later.seq>gap.seq
+ WHERE gap.id=$1 AND later.tombstoned_at IS NULL AND later.kind IN ('agent_run','pipeline_run')
+ AND (later.kind='agent_run' AND later.session_id=gap.session_id AND later.project_id=gap.project_id
+  AND later.state='succeeded' AND later.observation='confirmed' AND later.data->>'report' IS NULL
+  AND later.ended_at IS NOT NULL) IS NOT TRUE
+)::boolean;
+
+-- name: TaskFixtureRecheckSource :one
+SELECT t.code FROM execution e JOIN task t ON t.id=e.task_id AND t.project_id=e.project_id
+WHERE e.id=sqlc.arg(execution_id) AND t.id=sqlc.arg(task_id) AND t.project_id=sqlc.arg(project_id)
+ AND e.state='succeeded' AND e.observation='confirmed' AND e.kind='agent_run'
+ AND e.tombstoned_at IS NULL AND t.tombstoned_at IS NULL AND e.data->'report'->>'outcome'='succeeded'
+ AND e.ended_at>=sqlc.arg(artifact_created_at)
+ AND e.ended_at<sqlc.arg(decision_asked_at)::timestamptz
+ AND CASE WHEN jsonb_typeof(e.data->'report'->'at')='number'
+   THEN (e.data->'report'->>'at')::numeric<extract(epoch FROM sqlc.arg(decision_asked_at)::timestamptz)*1000
+   ELSE false END
+ AND ARRAY[sqlc.arg(binding_code)::text,sqlc.arg(report_code)::text] <@
+  regexp_split_to_array(e.data->'report'->>'summary', '[^A-Za-z0-9-]+');
+
+-- name: TaskRegisteredCheckReport :many
+-- Match a registered turn or a claimed registered key, including the original
+-- after a recheck becomes current.
+SELECT v.execution_id,v.verification_key,t.id AS task_id,
+ p.verification_key=v.verification_key AND p.proof->>'delivered'='true' AS current
+FROM task_delivery_verification v JOIN task t ON t.id=v.task_id
+JOIN task_delivery_result p ON p.task_id=t.id AND p.project_id IS NOT DISTINCT FROM v.project_id
+WHERE (v.execution_id=sqlc.arg(execution_id) OR v.verification_key=sqlc.arg(claimed_key))
+ AND v.execution_id IN (
+  t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId',
+  t.completion_requirements->'liveCheckRegistration'->'recheck'->'receipt'->>'executionId'
+ );
+
 -- name: TaskDeliveryVerificationOwnsExecution :one
 SELECT EXISTS (
  SELECT 1 FROM task_delivery_verification v
@@ -415,7 +455,9 @@ SELECT coalesce((a.deadline>clock_timestamp() AND t.state IN ('queued','in_progr
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
    WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IS DISTINCT FROM 'completed')
 ),false)::boolean AS allowed,a.deadline,
- CASE WHEN t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId'=sqlc.arg(execution_id)::text
+ CASE WHEN sqlc.arg(execution_id)::text IN (
+       t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId',
+       t.completion_requirements->'liveCheckRegistration'->'recheck'->'receipt'->>'executionId')
       THEN t.id ELSE '' END::text AS registered_task_id
 FROM (
  SELECT r.task_id,r.deadline,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=sqlc.arg(execution_id)::text

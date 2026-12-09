@@ -2,6 +2,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -184,7 +189,7 @@ func TestRegisterOmittedInstalledVisualCheck(t *testing.T) {
 				}
 				got, err := taskDeliveryVerified(q, tk, criterion, pr)
 				if err == nil && got != want {
-					t.Fatalf("verified = %v, expected %v", got, want)
+					t.Fatalf("verified = %v, expected %v, active receipt %+v", got, want, registeredLiveCheck(tk).activeReceipt())
 				}
 				return err
 			}
@@ -211,6 +216,10 @@ func TestRegisterOmittedInstalledVisualCheck(t *testing.T) {
 
 			sql(`UPDATE execution SET data=jsonb_set(data #- '{report,liveCheckGap}','{report,outcome}','"succeeded"') WHERE id=$1`, receipt.ExecutionId)
 			write(t, func(q *Request) error { return checkEvidence(q, true) })
+			sql(`UPDATE execution SET data=data||jsonb_build_object('report',jsonb_build_object(
+				'outcome','failed','summary','Invented fixture missing','liveCheck',$2::text,'liveCheckGap','missing_fixture'))
+				WHERE id=$1`, receipt.ExecutionId, receipt.LiveCheck)
+			recheckRegisteredFixture(t, e, task.Id, pr, selection, receipt, request, checkEvidence, write)
 			next := pr
 			next.ReleaseTarget = strings.Repeat("e", 40)
 			write(t, func(q *Request) error {
@@ -221,4 +230,242 @@ func TestRegisterOmittedInstalledVisualCheck(t *testing.T) {
 			})
 		})
 	}
+}
+
+func recheckRegisteredFixture(t *testing.T, e *testCoordEnv, taskID string, pr deliveryMergedPR, selection string,
+	first contract.TaskReconcileLiveCheckReply, registration doc, check func(*Request, bool) error,
+	write func(*testing.T, func(*Request) error)) {
+	t.Helper()
+	sql := func(s string, args ...any) { t.Helper(); lifecycleSQL(t, e, s, args...) }
+	var originalRecord string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->'report' FROM execution WHERE id=$1`, first.ExecutionId).Scan(&originalRecord); err != nil {
+		t.Fatal(err)
+	}
+	source, sourceTask, sourceSession, decision := newID(), newID(), newID(), newID()
+	artifact, staleArtifact, mismatchedArtifact := newID(), newID(), newID()
+	reportArtifact, misleadingReport, negativeReport := newID(), newID(), newID()
+	wrongKeyReport, wrongMatchReport, wrongTagReport := newID(), newID(), newID()
+	wrongTargetReport, alternateFormReport := newID(), newID()
+	gapEnd := time.Now().UTC().Add(-time.Minute)
+	sql("UPDATE execution SET started_at=$2,ended_at=$2 WHERE id=$1", first.ExecutionId, gapEnd)
+	sql("INSERT INTO task(id,project_id,title,state) VALUES ($1,'fleet','Invented fixture observations','completed')", sourceTask)
+	var sourceCode string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT code FROM task WHERE id=$1", sourceTask).Scan(&sourceCode); err != nil {
+		t.Fatal(err)
+	}
+	sql("INSERT INTO session(id,project_id,task_id,directed_by) VALUES ($1,'fleet',$2,$3)", sourceSession, sourceTask, testOwnerEmail)
+	sql(`INSERT INTO execution (id,kind,state,observation,project_id,session_id,task_id,directed_by,started_at,ended_at,data)
+		VALUES ($1,'agent_run','succeeded','confirmed','fleet',$2,$3,$4,$5,$5,'{"report":{"outcome":"succeeded"}}')`,
+		source, sourceSession, sourceTask, testOwnerEmail, gapEnd.Add(30*time.Second))
+	var problem string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM problem WHERE cause=$1 AND state='open'`,
+		taskRecoveryCause(taskID, "delivery")).Scan(&problem); err != nil {
+		t.Fatal(err)
+	}
+	sql(`INSERT INTO question (id,kind,project_id,task_id,text,options,state,answer,answered_by,asked_at,answered_at,addressed_to,data)
+		VALUES ($1,'operator_decision','fleet',$2,$5,'["Keep one attempt","Allow one fixture recheck"]',
+		'answered','Allow one fixture recheck',$3,date_trunc('milliseconds',now()),now(),$3,
+		jsonb_build_object('problemId',$4::text,'escalation','product'))`,
+		decision, taskID, testOwnerEmail, problem, "Invented fixture recheck using "+sourceCode)
+	digest := sha256hex([]byte("Invented signed release archive"))
+	fixture := func(commit, archiveHash string) []byte {
+		return jsonBytes(doc{"fixture": "Invented isolated release fixture", "archiveSHA256": archiveHash,
+			"manifest": doc{"version": releaseVersionOf(pr.Release), "commit": commit}})
+	}
+	objects := map[string][]byte{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if b := objects[r.URL.Path]; r.Method == "GET" && b != nil {
+			_, _ = w.Write(b)
+		} else {
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	dir := t.TempDir()
+	oldDir := storeSecretsDir
+	storeSecretsDir = dir
+	t.Cleanup(func() { storeSecretsDir = oldDir })
+	if err := os.WriteFile(filepath.Join(dir, "s-fixture.key"), []byte(`{"accessKeyId":"invented","secretAccessKey":"invented"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.registerHost(t, "h-fixture")
+	sql("INSERT INTO store(id,host_id,bucket,endpoint,state) VALUES ('s-fixture','h-fixture','fleet',$1,'reachable')", server.URL)
+	storeFixture := func(id, mediaType string, b []byte) string {
+		t.Helper()
+		hash := sha256hex(b)
+		objects["/fleet/fleet/prod/"+hash] = b
+		sql(`INSERT INTO artifact (id,project_id,scope,content_hash,size,media_type,name,task_id,execution_id,state,created_at)
+			VALUES ($1,'fleet','prod',$2,$3,$7,'Invented fixture evidence',$4,$5,'stored',$6)`,
+			id, hash, len(b), sourceTask, source, gapEnd.Add(time.Second), mediaType)
+		sql("INSERT INTO artifact_copy (artifact_id,store_id,project_id,state) VALUES ($1,'s-fixture','fleet','verified')", id)
+		var code string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT code FROM artifact WHERE id=$1", id).Scan(&code); err != nil {
+			t.Fatal(err)
+		}
+		return code
+	}
+	bindingCode := storeFixture(artifact, "application/json", fixture(pr.ReleaseTarget, digest))
+	staleCode := storeFixture(staleArtifact, "application/json", fixture(strings.Repeat("e", 40), digest))
+	mismatchedCode := storeFixture(mismatchedArtifact, "application/json", fixture(pr.ReleaseTarget, strings.Repeat("e", 64)))
+	reportText := func(tag, target, signature, archiveDigest string) []byte {
+		return []byte(fmt.Sprintf("Invented %s target %s. %s %s. Bindings %s %s.",
+			tag, target, signature, archiveDigest, bindingCode, mismatchedCode))
+	}
+	const affirmative = "SHA256SUMS verified with the pinned Fleet Ed25519 release key, and the archive matched the signed digest"
+	positive := strings.Replace(string(reportText(pr.Release, pr.ReleaseTarget, affirmative, digest)), ". Bindings", ".\r\nBindings", 1)
+	reportCode := storeFixture(reportArtifact, "text/markdown; charset=utf-8", []byte(positive))
+	disallowed := []struct {
+		id   string
+		text []byte
+	}{
+		{misleadingReport, reportText(pr.Release, pr.ReleaseTarget, affirmative, digest+".extra")},
+		{wrongTargetReport, reportText(pr.Release, pr.ReleaseTarget+"c", affirmative, digest)},
+		{negativeReport, reportText(pr.Release, pr.ReleaseTarget, strings.Replace(affirmative, "verified", "was not verified", 1), digest)},
+		{wrongKeyReport, reportText(pr.Release, pr.ReleaseTarget, strings.Replace(affirmative, "pinned Fleet", "different", 1), digest)},
+		{wrongMatchReport, reportText(pr.Release, pr.ReleaseTarget, strings.Replace(affirmative, "archive matched", "archive never matched", 1), digest)},
+		{wrongTagReport, reportText(pr.Release+"-other", pr.ReleaseTarget, affirmative, digest)},
+		{alternateFormReport, reportText(pr.Release, pr.ReleaseTarget, "SHA256SUMS verified with the pinned Fleet Ed25519 release key, and the Linux archive matched the signed digest", digest)},
+	}
+	codes := []string{reportCode, bindingCode, staleCode, mismatchedCode}
+	for _, report := range disallowed {
+		codes = append(codes, storeFixture(report.id, "text/markdown", report.text))
+	}
+	sql("UPDATE execution SET data=$2 WHERE id=$1", source, jsonBytes(doc{"report": doc{"outcome": "succeeded",
+		"at":      gapEnd.Add(20 * time.Second).UnixMilli(),
+		"summary": strings.Join(codes, " ")}}))
+	input := doc{"taskId": taskID, "originalLiveCheck": first.LiveCheck, "decisionId": decision,
+		"fixtureArtifactId": artifact, "fixtureReportArtifactId": reportArtifact}
+	call := func(want int, reason string) doc {
+		t.Helper()
+		status, body := e.callJSON(t, "POST", "/api/ops/task_recheck_live_check", input, e.ownerHeaders())
+		if status != want || !strings.Contains(string(jsonBytes(body)), reason) {
+			t.Fatalf("recheck = %d %v, want %d %s", status, body, want, reason)
+		}
+		return body
+	}
+	agent := scopedRequest(e.ctx, e.app, &Person{Email: testOwnerEmail, Owner: true})
+	for _, executionID := range []string{first.ExecutionId, registration["publisherExecutionId"].(string)} {
+		agent.agent = "execution:" + executionID
+		var denied *HTTPError
+		if _, err := e.app.runOp(agent, "task_recheck_live_check", jsonBytes(input), nil); !asHTTP(err, &denied) || denied.Code != 403 {
+			t.Fatalf("caller admitted its own fixture recheck: %v", err)
+		}
+	}
+	input["originalLiveCheck"] = strings.Repeat("9", 64)
+	call(409, "does not match the registration")
+	input["originalLiveCheck"] = first.LiveCheck
+	input["fixtureArtifactId"] = staleArtifact
+	call(409, "does not match the registered exact release")
+	input["fixtureArtifactId"] = mismatchedArtifact
+	call(409, "does not corroborate the binding and signed archive")
+	input["fixtureArtifactId"] = artifact
+	for _, report := range disallowed {
+		input["fixtureReportArtifactId"] = report.id
+		call(409, "does not corroborate the binding and signed archive")
+	}
+	input["fixtureReportArtifactId"] = reportArtifact
+	sql("UPDATE execution SET ended_at=(SELECT asked_at FROM question WHERE id=$2) WHERE id=$1", source, decision)
+	call(409, "approved fixture source did not confirm both originals")
+	sql(`UPDATE execution SET ended_at=$2,data=jsonb_set(data,'{report,at}',
+		(SELECT to_jsonb((extract(epoch FROM asked_at)*1000)::bigint) FROM question WHERE id=$3)) WHERE id=$1`,
+		source, gapEnd.Add(30*time.Second), decision)
+	call(409, "approved fixture source did not confirm both originals")
+	sql("UPDATE execution SET data=jsonb_set(data,'{report,at}',to_jsonb($2::bigint)) WHERE id=$1",
+		source, gapEnd.Add(20*time.Second).UnixMilli())
+	sql("UPDATE question SET addressed_to='invented@example.test' WHERE id=$1", decision)
+	call(409, "Expected the authorized fixture-recheck decision")
+	sql("UPDATE question SET addressed_to=$2 WHERE id=$1", decision, testOwnerEmail)
+	sql("UPDATE question SET answered_by='fleet' WHERE id=$1", decision)
+	call(409, "Expected the authorized fixture-recheck decision")
+	sql("UPDATE question SET answered_by=$2 WHERE id=$1", decision, testOwnerEmail)
+	sql("UPDATE execution SET state='running' WHERE id=$1", first.ExecutionId)
+	call(409, "original attempt lacks a confirmed missing_fixture report")
+	sql("UPDATE execution SET state='succeeded' WHERE id=$1", first.ExecutionId)
+	sql("INSERT INTO task_dependency(task_id,depends_on_task_id,kind) VALUES ($1,$2,'blocks')", taskID, sourceTask)
+	sql("UPDATE task SET state='waiting' WHERE id=$1", sourceTask)
+	call(409, "unresolved dependency")
+	sql("UPDATE task SET state='completed' WHERE id=$1", sourceTask)
+	sql("UPDATE question SET state='withdrawn' WHERE id=$1", selection)
+	call(409, "installation, publisher or selection changed")
+	sql("UPDATE question SET state='answered' WHERE id=$1", selection)
+	observer := newID()
+	sql(`INSERT INTO execution (id,kind,state,observation,project_id,session_id,task_id,directed_by,started_at,ended_at,data)
+		SELECT $1,kind,state,observation,project_id,session_id,task_id,directed_by,now(),now(),'{"report":{"outcome":"failed"}}'
+		FROM execution WHERE id=$2`, observer, first.ExecutionId)
+	call(409, "Newer task work conflicts")
+	sql("UPDATE execution SET data='{}' WHERE id=$1", observer)
+	if err := os.WriteFile(filepath.Join(dir, "healthy"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldReleaseDir, oldVersion := releaseDir, version
+	t.Cleanup(func() { releaseDir, version = oldReleaseDir, oldVersion })
+	releaseDir = func() string { return dir }
+	version = "1.261206.1"
+	call(409, "confirmed rollout downgrade")
+	version = "1.261209.1"
+
+	result := call(200, "")
+	second, key := result["executionId"].(string), result["liveCheck"].(string)
+	if second == first.ExecutionId || key == first.LiveCheck {
+		t.Fatalf("recheck reused original identity: %v", result)
+	}
+	call(409, "already has a fixture recheck")
+	status, replay := e.callJSON(t, "POST", "/api/ops/task_reconcile_live_check", registration, e.ownerHeaders())
+	if status != 200 || replay["executionId"] != first.ExecutionId || replay["liveCheck"] != first.LiveCheck {
+		t.Fatalf("recheck changed original registration receipt: %d %v", status, replay)
+	}
+	var attempts int
+	var retainedReport string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->'report',
+		(SELECT count(*) FROM task_delivery_verification WHERE task_id=$2)
+		FROM execution WHERE id=$1`, first.ExecutionId, taskID).Scan(&retainedReport, &attempts); err != nil ||
+		attempts != 2 || retainedReport != originalRecord {
+		t.Fatalf("original records not preserved: %d %q %v", attempts, retainedReport, err)
+	}
+	checkHandout := func(want bool) {
+		t.Helper()
+		write(t, func(q *Request) error {
+			allowed, _, err := taskAutomaticStartPreview(q, second)
+			if err == nil && allowed != want {
+				t.Fatalf("recheck handout allowed = %v, want %v", allowed, want)
+			}
+			return err
+		})
+	}
+	version = "1.261206.1"
+	checkHandout(false)
+	version = "1.261209.1"
+	checkHandout(true)
+	write(t, func(q *Request) error { return check(q, false) })
+	report := func(id, reportKey string) contract.WorkerDoneReply {
+		t.Helper()
+		agent.agent = "execution:" + id
+		got, err := e.app.runOp(agent, "worker_done", jsonBytes(doc{"executionId": id, "outcome": "succeeded",
+			"summary": "Invented affirmative observation", "liveCheck": reportKey}), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.(contract.WorkerDoneReply)
+	}
+	sql("UPDATE execution SET state='running',started_at=now() WHERE id=$1", second)
+	if got := report(first.ExecutionId, key); got.Action != "rejected" || deref(got.Code) != "stale_dispatch" {
+		t.Fatalf("earlier execution used the new key: %+v", got)
+	}
+	sql("UPDATE execution SET data='{}' WHERE id=$1", source)
+	if got := report(source, key); got.Action != "rejected" || deref(got.Code) != "invalid_live_check" {
+		t.Fatalf("sibling execution used the new key: %+v", got)
+	}
+	write(t, func(q *Request) error { return check(q, false) })
+	if got := report(second, first.LiveCheck); got.Action != "rejected" || deref(got.Code) != "invalid_live_check" {
+		t.Fatalf("recheck used the old key: %+v", got)
+	}
+	if got := report(second, key); got.Action != "accepted" {
+		t.Fatalf("admitted recheck report refused: %+v", got)
+	}
+	write(t, func(q *Request) error { return check(q, false) })
+	sql("UPDATE execution SET state='succeeded',observation='confirmed',started_at=coalesce(started_at,now()),ended_at=now() WHERE id=$1", second)
+	write(t, func(q *Request) error { return check(q, true) })
+	version = "1.261206.1"
+	write(t, func(q *Request) error { return check(q, false) })
+	version = "1.261209.1"
 }

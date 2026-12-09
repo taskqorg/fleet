@@ -505,7 +505,7 @@ func taskDeliveryVerified(q *Request, t db.Task, requirement string, pr delivery
 		if err != nil || !current {
 			return false, err
 		}
-		admittedExecution = &registration.Receipt.ExecutionId
+		admittedExecution = strPtr(registration.activeReceipt().ExecutionId)
 	}
 	if requirement == "" {
 		return true, nil
@@ -1039,6 +1039,12 @@ func visualInstalledEvidence(q *Request, t db.Task, pr deliveryMergedPR, run db.
 	requirement, err := taskLiveCheck(t)
 	if err != nil || requirement == "" {
 		return nil, err
+	}
+	if registeredLiveCheck(t) != nil {
+		verified, err := taskDeliveryVerified(q, t, requirement, pr)
+		if err != nil || !verified {
+			return nil, err
+		}
 	}
 	landed, err := time.Parse(time.RFC3339, pr.DeliveredAt)
 	if err != nil {
