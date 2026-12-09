@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -164,4 +165,81 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 	}
 	checkProblems(missing, 2)
 	checkWake(missing, "no final review reply")
+
+	for _, detached := range []bool{false, true} {
+		t.Run(fmt.Sprintf("late result detached=%t", detached), func(t *testing.T) {
+			run := newID()
+			command := seedReview(run, "read")
+			if !detached {
+				lifecycleSQL(t, e, `UPDATE session SET payload=jsonb_set(payload,'{branch}','true') WHERE id=$1`, run+"-session")
+			}
+			if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				_, err := executionAbandon(q, run, "fixture host offline")
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if detached {
+				if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+					err := reviewResultStep(q, time.Now(), &kitClaim{Key: run})
+					if !txHasLock(q.tx, "execution:"+run) {
+						t.Error("delivery must hold the same fence as terminal receipt settlement")
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkWake(run, "failed")
+			replayNativeEvent(t, e, hostAuth, host, run, "item.completed", 1,
+				fmt.Sprintf(`{"item":{"type":"agent_message","phase":"final_answer"},"fleetNormalized":{"blocks":[{"kind":"text","role":"agent","markdown":%q}]}}`, report))
+			for range 2 {
+				replayLaunchReceipt(t, e, hostAuth, host, command, run, contract.ReceiptStatusCompleted, "")
+				if detached {
+					if err := runResult(run, 0); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			var correction string
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM queued_message
+				WHERE session_id='requester' AND request_id=$1`, lateStartReceiptWake+run).Scan(&correction)
+			if err != nil || !strings.Contains(correction, run+": completed") {
+				t.Fatalf("creator correction = %q (%v)", correction, err)
+			}
+			checkWake(run, "failed")
+			if detached {
+				var artifactID string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT artifact_id FROM review_result_work
+					WHERE execution_id=$1 AND status='completed' AND delivered_at IS NOT NULL`, run).Scan(&artifactID); err != nil {
+					t.Fatal(err)
+				}
+				content, err := readArtifact(e.app, artifactID)
+				if err != nil || string(content) != report || !strings.Contains(correction, artifactID) {
+					t.Fatalf("corrected result = %q, artifact=%q, wake=%q (%v)", content, artifactID, correction, err)
+				}
+				checkProblems(run, 0)
+			}
+		})
+	}
+
+}
+
+func TestReviewResultDueSkipsRestoredArtifactWaits(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,data)
+		SELECT 'waiting-'||n,'agent_run','waiting','{"receiptRestoredAt":1}'::jsonb FROM generate_series(1,4) n;
+		INSERT INTO execution(id,kind,state) VALUES ('ready-review','agent_run','succeeded');
+		INSERT INTO review_result_work(execution_id,status,next_attempt_at)
+			SELECT id,'failed',now()-interval '1 hour' FROM execution WHERE id LIKE 'waiting-%';
+		INSERT INTO review_result_work(execution_id,status) VALUES ('ready-review','completed');`)
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		rows, err := reviewResultDue(q, time.Now(), 4)
+		if err == nil && (len(rows) != 1 || rows[0].Key != "ready-review") {
+			t.Errorf("waiting reviews displaced a ready result: %v", rows)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 }

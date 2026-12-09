@@ -34,7 +34,7 @@ func flowReceiptRates(q *Request, r *contract.FlowReceiptRatesRequest) (contract
 	for _, row := range rows {
 		reply.Rows = append(reply.Rows, contract.FlowReceiptRate{
 			Day: row.Day, HostId: row.HostID, Ended: row.Ended, Confirmed: row.Confirmed,
-			Relabelled: row.Relabelled, Rate: float64(row.Confirmed) / float64(row.Ended),
+			Relabelled: row.Relabelled, Restored: row.Restored, Rate: float64(row.Confirmed) / float64(row.Ended),
 		})
 	}
 	return reply, nil
@@ -50,17 +50,18 @@ func (s operationsSignals) receiptSummary() string {
 	if !s.receiptsKnown {
 		return "receipts unknown"
 	}
-	var ended, confirmed, relabelled int64
+	var ended, confirmed, relabelled, restored int64
 	for _, row := range s.receipts {
 		ended += row.Ended
 		confirmed += row.Confirmed
 		relabelled += row.Relabelled
+		restored += row.Restored
 	}
 	if ended == 0 {
 		return "no ended runs for receipt rate"
 	}
-	return fmt.Sprintf("receipts %d/%d (%.1f%%), %d relabelled", confirmed, ended,
-		100*float64(confirmed)/float64(ended), relabelled)
+	return fmt.Sprintf("receipts %d/%d (%.1f%%), %d relabelled, %d restored late", confirmed, ended,
+		100*float64(confirmed)/float64(ended), relabelled, restored)
 }
 
 // Flow rules (docs/designs/fleet-telemetry.md §6, Flow of work): whether work moves, from PostgreSQL state alone.

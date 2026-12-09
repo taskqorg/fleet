@@ -112,6 +112,25 @@ func (q *Queries) ReviewResultGet(ctx context.Context, executionID string) (Revi
 	return i, err
 }
 
+const reviewResultReopen = `-- name: ReviewResultReopen :execrows
+UPDATE review_result_work SET status=$1, delivered_at=NULL
+WHERE execution_id=$2 AND delivered_at IS NOT NULL
+`
+
+type ReviewResultReopenParams struct {
+	Status      string
+	ExecutionID string
+}
+
+// A confirmed receipt can correct a result already delivered provisionally.
+func (q *Queries) ReviewResultReopen(ctx context.Context, arg ReviewResultReopenParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reviewResultReopen, arg.Status, arg.ExecutionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const reviewResultReserveArtifact = `-- name: ReviewResultReserveArtifact :one
 UPDATE review_result_work SET artifact_id=COALESCE(artifact_id,$1)
 WHERE execution_id=$2
@@ -131,9 +150,11 @@ func (q *Queries) ReviewResultReserveArtifact(ctx context.Context, arg ReviewRes
 }
 
 const reviewResultsDue = `-- name: ReviewResultsDue :many
-SELECT execution_id, attempts FROM review_result_work
-WHERE delivered_at IS NULL AND next_attempt_at <= $1
-ORDER BY next_attempt_at, execution_id LIMIT $2
+SELECT w.execution_id, w.attempts FROM review_result_work w
+JOIN execution e ON e.id = w.execution_id
+WHERE w.delivered_at IS NULL AND w.next_attempt_at <= $1
+  AND NOT (e.state='waiting' AND e.data ? 'receiptRestoredAt')
+ORDER BY w.next_attempt_at, w.execution_id LIMIT $2
 `
 
 type ReviewResultsDueParams struct {

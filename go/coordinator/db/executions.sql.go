@@ -13,6 +13,7 @@ import (
 const executionActiveOfSession = `-- name: ExecutionActiveOfSession :one
 SELECT id, kind, state, observation, last_seen_at, project_id, task_id, experiment_id, variant, parent_execution_id, session_id, account_id, host_id, environment_id, harness, harness_version, model, config_ref, problem, started_at, ended_at, updated_at, delegation, data, seq, request_id, directed_by, wait_reason, definitions, profile_id, profile_revision, pipeline_id, pipeline_revision, step_id, tombstoned_at, system_actor, bot_id, app_id FROM execution
 WHERE kind IN ('agent_run','host_job') AND session_id=$1 AND state IN ('preparing','running','waiting')
+ AND NOT (data ? 'receiptHistoryOnly')
 ORDER BY seq LIMIT 1
 `
 
@@ -260,18 +261,29 @@ func (q *Queries) ExecutionLockKind(ctx context.Context, id string) (string, err
 }
 
 const executionLockState = `-- name: ExecutionLockState :one
-SELECT kind,state FROM execution WHERE id=$1 FOR UPDATE
+SELECT kind,state,observation,problem,started_at,ended_at FROM execution WHERE id=$1 FOR UPDATE
 `
 
 type ExecutionLockStateRow struct {
-	Kind  ExecutionKind
-	State ExecutionState
+	Kind        ExecutionKind
+	State       ExecutionState
+	Observation Observation
+	Problem     *string
+	StartedAt   *time.Time
+	EndedAt     *time.Time
 }
 
 func (q *Queries) ExecutionLockState(ctx context.Context, id string) (ExecutionLockStateRow, error) {
 	row := q.db.QueryRow(ctx, executionLockState, id)
 	var i ExecutionLockStateRow
-	err := row.Scan(&i.Kind, &i.State)
+	err := row.Scan(
+		&i.Kind,
+		&i.State,
+		&i.Observation,
+		&i.Problem,
+		&i.StartedAt,
+		&i.EndedAt,
+	)
 	return i, err
 }
 
@@ -279,8 +291,8 @@ const executionMove = `-- name: ExecutionMove :exec
 UPDATE execution SET state=$1,
  observation=coalesce($2::observation,observation),
  problem=CASE WHEN $1::execution_state='succeeded' THEN NULL
-  WHEN $1::execution_state='failed' THEN coalesce(CASE WHEN $3::boolean THEN $4::text ELSE problem END,'unknown:unreported')
-  WHEN $3::boolean THEN $4::text ELSE problem END,
+  WHEN $1::execution_state='failed' THEN coalesce(CASE WHEN $3::boolean THEN nullif($4::text,'') ELSE problem END,'unknown:unreported')
+  WHEN $3::boolean THEN nullif($4::text,'') ELSE problem END,
  ended_at=CASE WHEN $5::boolean THEN coalesce(ended_at,now()) WHEN $6::boolean THEN NULL ELSE ended_at END
 WHERE id=$7
 `
@@ -609,6 +621,42 @@ func (q *Queries) PMRolloverBoundary(ctx context.Context, arg PMRolloverBoundary
 	var seq int64
 	err := row.Scan(&seq)
 	return seq, err
+}
+
+const receiptHasNewerSessionTurn = `-- name: ReceiptHasNewerSessionTurn :one
+SELECT EXISTS (
+ SELECT 1 FROM execution old JOIN execution newer ON newer.session_id=old.session_id AND newer.seq>old.seq
+ WHERE old.id=$1 AND newer.kind='agent_run' AND newer.tombstoned_at IS NULL
+  AND NOT (newer.state='cancelled' AND newer.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded')
+)::boolean
+`
+
+// A cancelled automatic replacement that never reached a host owns no native session state.
+func (q *Queries) ReceiptHasNewerSessionTurn(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, receiptHasNewerSessionTurn, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const receiptProcessClosedAt = `-- name: ReceiptProcessClosedAt :one
+SELECT at FROM event
+WHERE execution_id = $1 AND type = 'process.closed' AND NOT delta AND tombstoned_at IS NULL
+  AND id = 'event:' || $1 || ':' || $2::text || '-' || event_seq::text
+ORDER BY seq DESC LIMIT 1
+`
+
+type ReceiptProcessClosedAtParams struct {
+	ExecutionID *string
+	CommandID   string
+}
+
+// Match the same start command, including legacy receipts that sent the close separately.
+func (q *Queries) ReceiptProcessClosedAt(ctx context.Context, arg ReceiptProcessClosedAtParams) (*time.Time, error) {
+	row := q.db.QueryRow(ctx, receiptProcessClosedAt, arg.ExecutionID, arg.CommandID)
+	var at *time.Time
+	err := row.Scan(&at)
+	return at, err
 }
 
 const sessionBotID = `-- name: SessionBotID :one

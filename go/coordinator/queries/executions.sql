@@ -13,15 +13,15 @@ VALUES(sqlc.arg(id),sqlc.arg(kind),sqlc.arg(state),coalesce(sqlc.narg(observatio
 ON CONFLICT DO NOTHING RETURNING id;
 
 -- name: ExecutionLockState :one
-SELECT kind,state FROM execution WHERE id=$1 FOR UPDATE;
+SELECT kind,state,observation,problem,started_at,ended_at FROM execution WHERE id=$1 FOR UPDATE;
 
 -- name: ExecutionMove :exec
 -- One move: a success clears the problem; a failure without one records unknown:unreported (a later cause replaces it); an end keeps a known end time, else now; a reopened step loses its end.
 UPDATE execution SET state=sqlc.arg(state),
  observation=coalesce(sqlc.narg(observation)::observation,observation),
  problem=CASE WHEN sqlc.arg(state)::execution_state='succeeded' THEN NULL
-  WHEN sqlc.arg(state)::execution_state='failed' THEN coalesce(CASE WHEN sqlc.arg(set_problem)::boolean THEN sqlc.narg(problem)::text ELSE problem END,'unknown:unreported')
-  WHEN sqlc.arg(set_problem)::boolean THEN sqlc.narg(problem)::text ELSE problem END,
+  WHEN sqlc.arg(state)::execution_state='failed' THEN coalesce(CASE WHEN sqlc.arg(set_problem)::boolean THEN nullif(sqlc.narg(problem)::text,'') ELSE problem END,'unknown:unreported')
+  WHEN sqlc.arg(set_problem)::boolean THEN nullif(sqlc.narg(problem)::text,'') ELSE problem END,
  ended_at=CASE WHEN sqlc.arg(ends)::boolean THEN coalesce(ended_at,now()) WHEN sqlc.arg(reopens)::boolean THEN NULL ELSE ended_at END
 WHERE id=sqlc.arg(id);
 
@@ -60,6 +60,7 @@ ORDER BY e.seq;
 -- Reading every run to find it cost 45 MB and 2.8 s per call on a bot session of 391 runs (2026-11-30).
 SELECT * FROM execution
 WHERE kind IN ('agent_run','host_job') AND session_id=$1 AND state IN ('preparing','running','waiting')
+ AND NOT (data ? 'receiptHistoryOnly')
 ORDER BY seq LIMIT 1;
 
 -- name: PMRolloverBoundary :one
@@ -238,3 +239,18 @@ FROM (SELECT p.id, p.state, p.data FROM execution p JOIN execution c ON c.id = @
 JOIN message m ON m.execution_id = prev.id
 WHERE prev.state = 'cancelled' AND prev.data->>'stopRequested' = 'true'
 ORDER BY m.seq LIMIT 1;
+
+-- name: ReceiptProcessClosedAt :one
+-- Match the same start command, including legacy receipts that sent the close separately.
+SELECT at FROM event
+WHERE execution_id = @execution_id AND type = 'process.closed' AND NOT delta AND tombstoned_at IS NULL
+  AND id = 'event:' || @execution_id || ':' || @command_id::text || '-' || event_seq::text
+ORDER BY seq DESC LIMIT 1;
+
+-- name: ReceiptHasNewerSessionTurn :one
+-- A cancelled automatic replacement that never reached a host owns no native session state.
+SELECT EXISTS (
+ SELECT 1 FROM execution old JOIN execution newer ON newer.session_id=old.session_id AND newer.seq>old.seq
+ WHERE old.id=$1 AND newer.kind='agent_run' AND newer.tombstoned_at IS NULL
+  AND NOT (newer.state='cancelled' AND newer.data->>'automaticStop' IS NOT DISTINCT FROM 'superseded')
+)::boolean;

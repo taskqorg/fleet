@@ -218,6 +218,13 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 	if q.agent != "execution:"+eid {
 		return none, fail(403, "Worker completion requires the reporting execution")
 	}
+	if err := lockExecutionTask(q, eid); err != nil {
+		return none, err
+	}
+	locked, err := q.db().ExecutionLockState(q.ctx(), eid)
+	if err != nil {
+		return none, err
+	}
 	e, err := getExecution(q, eid)
 	if err != nil {
 		return none, err
@@ -251,8 +258,11 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 	if err != nil {
 		return none, err
 	}
-	if latest := es[len(es)-1]; latest.ID != eid {
-		return reject("stale_dispatch", fmt.Sprintf("Execution %s is superseded by %s.", eid, latest.ID))
+	superseded := es[len(es)-1].ID != eid
+	abandoned := abandonedAgentRun(locked.Kind, locked.State, locked.Observation, locked.Problem)
+	lateReport := e.rest["receiptRestoredAt"] != nil || abandoned
+	if superseded && !lateReport {
+		return reject("stale_dispatch", fmt.Sprintf("Execution %s is superseded by %s.", eid, es[len(es)-1].ID))
 	}
 	if r := e.Report; r != nil {
 		if r.Outcome == outcome && (r.Summary == nil) == (summary == nil) && deref(r.Summary) == deref(summary) &&
@@ -315,10 +325,21 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 	if outcome == "failed" && q.app != nil {
 		afterCommit(q, q.app.wakeTaskStalls)
 	}
-	if e.terminal() {
+	if e.terminal() && !e.restoredHistoryOnly() && !(superseded && abandoned) {
 		link, err := q.db().AgentExecutionLink(q.ctx(), eid)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return none, err
+		}
+		if taskID := deref(link.TaskID); taskID != "" && superseded {
+			// A superseded, undispatched replacement is not the task's
+			// primary run. A real later turn retains task custody.
+			latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &taskID})
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return none, err
+			}
+			if latest.ID != eid {
+				link.TaskID = nil
+			}
 		}
 		if taskID := deref(link.TaskID); taskID != "" {
 			if err := wakeTask(q, taskID); err != nil {

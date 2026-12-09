@@ -227,6 +227,10 @@ func commandStatus(q *Request, id string) (string, error) {
 // commandTransition moves command id to status to (detail: the stop detail, nil keeps it). The same status is no move; a
 // move the table does not allow is a 409.
 func commandTransition(q *Request, id, to string, detail *string) error {
+	return moveCommand(q, id, to, detail, false)
+}
+
+func moveCommand(q *Request, id, to string, detail *string, restoreAbandoned bool) error {
 	from, err := commandStatus(q, id)
 	if err != nil {
 		return err
@@ -234,13 +238,18 @@ func commandTransition(q *Request, id, to string, detail *string) error {
 	if from == "" {
 		return errNotFound
 	}
-	if from == to {
+	if from == to && !restoreAbandoned {
 		return nil
 	}
-	if !slices.Contains(commandTransitions[from], to) {
+	if !slices.Contains(commandTransitions[from], to) && !(from == "stopped" && restoreAbandoned) {
 		return fail(409, fmt.Sprintf("command %s cannot move from %s to %s", id, from, to))
 	}
 	return q.db().CommandMove(q.ctx(), db.CommandMoveParams{ID: id, Status: db.CommandStatus(to), StopDetail: detail})
+}
+
+// restoreAbandonedStart records the actual receipt for a start that abandonment retired.
+func restoreAbandonedStart(q *Request, c agentCommand) error {
+	return moveCommand(q, c.ID, c.Status, ptr("terminal receipt received after abandonment"), true)
 }
 
 // commandDetail records a new stop detail of a command that keeps its status.
