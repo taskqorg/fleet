@@ -909,13 +909,13 @@ func botPauseOp(q *Request, r *contract.BotPauseRequest) (contract.BotPauseReply
 		if err := q.db().BotSetPaused(q.ctx(), db.BotSetPausedParams{ID: b.Id, Paused: r.Paused, PausedBy: &by}); err != nil {
 			return out, err
 		}
-		if err := problemsFollowPause(q, b.Id, r.Paused); err != nil {
-			return out, err
-		}
 		if err := audit(q, "bot:"+b.Id, "paused", prev, r.Paused, auditExtra{ProjectID: &b.ProjectId, Reason: deref(r.Reason)}); err != nil {
 			return out, err
 		}
 		if !r.Paused {
+			if err := problemsAdoptOnResume(q, b.Id); err != nil {
+				return out, err
+			}
 			cursor, err := head(q.ctx(), q.tx)
 			if err != nil {
 				return out, err

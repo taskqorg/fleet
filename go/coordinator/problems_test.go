@@ -571,9 +571,10 @@ func TestTaskCreateDuplicateProblem(t *testing.T) {
 	}
 }
 
-// A paused bot cannot act on a Problem. Its open Problems go to the duty that
-// still covers them, or stay unowned for the owner, and a resumed bot takes
-// back the unowned ones its duty names.
+// A paused bot cannot act on a Problem, so a new one goes to the duty that
+// still covers it, or stays unowned for the owner. The paused bot keeps the
+// Problems it already owns (T-FLT-771), and on resume it takes the unowned
+// ones its duty names.
 func TestProblemOwnerFollowsBotPause(t *testing.T) {
 	t.Setenv("FLEET_PROJECT_CONFIG_DIRECTORY", filepath.Join("..", "..", "config"))
 	e := openTestCoordinator(t, false)
@@ -617,20 +618,18 @@ func TestProblemOwnerFollowsBotPause(t *testing.T) {
 	}
 	pause(bots[0], true)
 	second := raise()
-	if ownerOf(first) != bots[1] || ownerOf(second) != bots[1] {
-		t.Fatalf("with %s paused: owners %q and %q, want %s", bots[0], ownerOf(first), ownerOf(second), bots[1])
+	if ownerOf(first) != bots[0] || ownerOf(second) != bots[1] {
+		t.Fatalf("with %s paused: owners %q and %q, want it to keep the first and %s to get the second",
+			bots[0], ownerOf(first), ownerOf(second), bots[1])
 	}
 	pause(bots[1], true)
 	third := raise()
-	for _, id := range []string{first, second, third} {
-		if got := ownerOf(id); got != "" {
-			t.Fatalf("with every duty bot paused, Problem %s is owned by %q", id, got)
-		}
+	if got := ownerOf(third); got != "" {
+		t.Fatalf("with every duty bot paused, a new Problem is owned by %q", got)
 	}
 	pause(bots[0], false)
-	for _, id := range []string{first, second, third} {
-		if got := ownerOf(id); got != bots[0] {
-			t.Fatalf("resumed duty bot did not take back Problem %s: %q", id, got)
-		}
+	if ownerOf(first) != bots[0] || ownerOf(second) != bots[1] || ownerOf(third) != bots[0] {
+		t.Fatalf("after resume: owners %q, %q, %q; want %s, %s, %s",
+			ownerOf(first), ownerOf(second), ownerOf(third), bots[0], bots[1], bots[0])
 	}
 }

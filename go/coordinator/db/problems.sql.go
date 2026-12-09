@@ -1353,16 +1353,6 @@ func (q *Queries) ProblemsOwnedIDs(ctx context.Context, bot string) ([]string, e
 	return items, nil
 }
 
-const problemsReleaseOwner = `-- name: ProblemsReleaseOwner :exec
-UPDATE problem SET owner_bot_id = NULL WHERE state = 'open' AND owner_bot_id = $1::text
-`
-
-// A paused bot's open Problems lose their owner, so the next duty bot or the owner sees them.
-func (q *Queries) ProblemsReleaseOwner(ctx context.Context, bot string) error {
-	_, err := q.db.Exec(ctx, problemsReleaseOwner, bot)
-	return err
-}
-
 const problemsSetOwner = `-- name: ProblemsSetOwner :exec
 UPDATE problem SET owner_bot_id = $1::text WHERE state = 'open' AND owner_bot_id IS NULL
  AND (CASE WHEN $2::bool THEN project_id IS NULL OR NOT (project_id = ANY($3::text[])) ELSE false END
