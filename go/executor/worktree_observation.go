@@ -16,25 +16,30 @@ import (
 
 // The commands only read local refs and the worktree. Disable optional index
 // writes and fsmonitor so observation neither locks nor modifies the checkout.
-func observeRunWorktree(dir string, worktree bool, phase string) *contract.WorktreeObservation {
+// git is the executable the executor resolved: the run worker's environment
+// carries no PATH, so a bare "git" never starts there.
+func observeRunWorktree(git, dir string, worktree bool, phase string) *contract.WorktreeObservation {
 	observation := &contract.WorktreeObservation{Phase: phase, State: "no_worktree"}
 	if !worktree {
 		return observation
 	}
 	observation.State = "unavailable"
+	if git == "" {
+		return observation
+	}
 	command := func(args ...string) *exec.Cmd {
-		cmd := cleanCmd("git", append([]string{"-c", "core.fsmonitor=false", "--no-optional-locks"}, args...)...)
+		cmd := cleanCmd(git, append([]string{"-c", "core.fsmonitor=false", "--no-optional-locks"}, args...)...)
 		cmd.Dir = dir
 		return cmd
 	}
-	git := func(args ...string) ([]byte, error) {
+	run := func(args ...string) ([]byte, error) {
 		return boundedOutput(command(args...), probeWait)
 	}
-	head, err := git("rev-parse", "--verify", "HEAD^{commit}")
+	head, err := run("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return observation
 	}
-	status, err := git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+	status, err := run("status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
 	if err != nil {
 		return observation
 	}
@@ -63,10 +68,10 @@ func observeRunWorktree(dir string, worktree bool, phase string) *contract.Workt
 	observation.ChangedFiles = &files
 	observation.WorktreeDigest = new(hex.EncodeToString(digest.Sum(nil)))
 	observation.State = "observed"
-	if branch, err := git("symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
-		tracking, err := git("rev-parse", "--verify", "--quiet", "@{upstream}^{commit}")
+	if branch, err := run("symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
+		tracking, err := run("rev-parse", "--verify", "--quiet", "@{upstream}^{commit}")
 		if err != nil {
-			tracking, err = git("rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+strings.TrimSpace(string(branch))+"^{commit}")
+			tracking, err = run("rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+strings.TrimSpace(string(branch))+"^{commit}")
 		}
 		if err == nil {
 			observation.Pushed = new(bytes.Equal(head, tracking))

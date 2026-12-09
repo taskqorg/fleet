@@ -38,6 +38,7 @@ type workerSpec struct {
 	ProjectID    string          `json:"projectId,omitempty"`
 	Work         string          `json:"work"`
 	Root         string          `json:"root"`
+	Git          string          `json:"git,omitempty"`
 	InputDir     string          `json:"inputDir"`
 	Harness      string          `json:"harness"`
 	ACP          bool            `json:"acp"`
@@ -643,7 +644,7 @@ func runWorker(args []string) error {
 	}
 	var worktreeAtStart *contract.WorktreeObservation
 	if spec.Kind == "harness" {
-		worktreeAtStart = observeRunWorktree(spec.Work, spec.Root != spec.Dir, "start")
+		worktreeAtStart = observeRunWorktree(spec.Git, spec.Work, spec.Root != spec.Dir, "start")
 	}
 
 	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd, KillLeftovers: protocol, Started: func(pid int) { ident, identErr = identity(pid) }})
@@ -904,7 +905,7 @@ func runWorker(args []string) error {
 		retained["fleetNormalized"] = projection
 		_ = lw.emit(workerRecord{Kind: "native_event", EventSeq: l.seq, EventType: kind, Data: json.RawMessage(enc(retained))})
 		if kind == "turn.completed" || kind == "turn.failed" || kind == "result" || ev.event() == "result" {
-			emitWorktree(observeRunWorktree(spec.Work, spec.Root != spec.Dir, "turn"))
+			emitWorktree(observeRunWorktree(spec.Git, spec.Work, spec.Root != spec.Dir, "turn"))
 		}
 		return protocol && (kind == "turn.completed" || kind == "turn.failed" || kind == string(contract.FleetEventTypeProtocolFailed))
 	}
@@ -1122,7 +1123,7 @@ func runWorker(args []string) error {
 		StderrTail:          stderrTail(spec.Dir, spec.Execution, code),
 	}
 	if spec.Kind == "harness" {
-		ex.WorktreeObservation = observeRunWorktree(spec.Work, spec.Root != spec.Dir, "exit")
+		ex.WorktreeObservation = observeRunWorktree(spec.Git, spec.Work, spec.Root != spec.Dir, "exit")
 	}
 	return writeWorkerExit(workerDir, ex)
 }
@@ -1158,6 +1159,12 @@ func (e *executor) spawnWorker(c contract.Command, spec workerSpec, authority *b
 
 func (e *executor) spawnWorkerWithCapture(c contract.Command, spec workerSpec, authority *browserAuthority, capture *captureUploadAuthority) (*live, error) {
 	spec.Scoped = e.scopeWorkers
+	if spec.Kind == "harness" {
+		// The worker's environment carries no PATH: hand it the Git the executor finds.
+		if git, err := exec.LookPath("git"); err == nil {
+			spec.Git = git
+		}
+	}
 	if has(spec.Servers, "project-browser") {
 		spec.BrowserTools = &browserToolTelemetry{
 			Root: e.root, Host: e.host, Traceparent: str0(c.Traceparent()), ExecutionID: spec.Execution, Run: c.Run(),
