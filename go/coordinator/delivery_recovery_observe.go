@@ -84,10 +84,7 @@ func observeGitHubRecoveryQueue(ctx context.Context, target deliveryRecoveryTarg
 		return o, nil
 	}
 	if err := readGitLabDelivery(ctx, read, "delivery_merge_queue_entry", map[string]string{"number": target.worker.Number}, &reply); err != nil {
-		var deferred *providerPollDeferred
-		if errors.As(err, &deferred) {
-			return o, err
-		}
+		// A deferred or suppressed read too: the REST observation decides this pass, as before the queue read.
 		return unread(err.Error())
 	}
 	if len(reply.Errors) > 0 {
@@ -111,6 +108,7 @@ func observeGitHubRecoveryQueue(ctx context.Context, target deliveryRecoveryTarg
 	}
 	if pr.HeadRefOid != o.head {
 		// A push between the REST and GraphQL reads: the next poll reads the new head.
+		log.Printf("delivery recovery %s: head moved from %s to %s between reads, pass deferred", target.key(), o.head, pr.HeadRefOid)
 		return o, &providerPollDeferred{until: time.Now()}
 	}
 	if e := pr.MergeQueueEntry; e != nil {

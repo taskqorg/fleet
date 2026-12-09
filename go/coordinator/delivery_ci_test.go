@@ -510,7 +510,9 @@ func TestGitHubDeliveryRecoveryObservesMergeQueue(t *testing.T) {
 		merged   bool
 		closed   bool
 		deferred bool // a push between the reads defers the pass
-		want     deliveryRecoveryCode
+		// suppressed: providerPoll defers or suppresses the queue read itself (repeated 403 or 504)
+		suppressed bool
+		want       deliveryRecoveryCode
 	}{
 		{name: "queued", reply: entry("OPEN", "QUEUED", head), queued: true},
 		{name: "awaiting the merge group", reply: entry("OPEN", "AWAITING_CHECKS", head), queued: true},
@@ -522,6 +524,8 @@ func TestGitHubDeliveryRecoveryObservesMergeQueue(t *testing.T) {
 		{name: "closed after the REST read", reply: entry("CLOSED", "", head), closed: true},
 		{name: "pushed between the reads", reply: entry("OPEN", "QUEUED", other), deferred: true},
 		{name: "transport failure", want: deliveryMerge},
+		{name: "suppressed read", suppressed: true, want: deliveryMerge},
+		{name: "suppressed read in a merge group run", suppressed: true, mqCI: true, queued: true},
 		{name: "transport failure in a merge group run", mqCI: true, queued: true},
 		{name: "GraphQL errors", reply: []byte(`{"data":null,"errors":[{"type":"RATE_LIMITED","message":"invented"}]}`), want: deliveryMerge},
 		{name: "GraphQL errors in a merge group run", reply: []byte(`{"errors":[{"type":"RATE_LIMITED"}]}`), mqCI: true, queued: true},
@@ -547,6 +551,10 @@ func TestGitHubDeliveryRecoveryObservesMergeQueue(t *testing.T) {
 					}}), nil
 				case "delivery_merge_queue_entry":
 					asked = append(asked, fields["number"])
+					if tc.suppressed {
+						return nil, errors.Join(errors.New("github delivery_merge_queue_entry: 403"),
+							&providerPollDeferred{providerPollReply{status: 403}, time.Now().Add(time.Hour)})
+					}
 					if tc.reply == nil {
 						return nil, fmt.Errorf("github delivery_merge_queue_entry: %w", errNotGranted)
 					}
@@ -594,5 +602,41 @@ func TestGitHubGraphQLReadSendsVariables(t *testing.T) {
 	b, _ := githubReadKey("delivery_merge_queue_entry", map[string]string{"owner": "invented", "repo": "delivery", "number": "43"})
 	if a == b {
 		t.Fatalf("pull requests 42 and 43 share the cache key %q", a)
+	}
+}
+
+func TestGitHubReadCachesGraphQLReadsByVariables(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	args := func(number string) map[string]string {
+		return map[string]string{"owner": "taskqorg", "repo": "fleet", "number": number}
+	}
+	var keys []string
+	for _, number := range []string{"42", "43"} {
+		key, err := githubReadKey("delivery_merge_queue_entry", args(number))
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, "public "+key)
+	}
+	githubMu.Lock()
+	for i, key := range keys {
+		githubCache[key] = githubCached{at: time.Now(), body: []byte(fmt.Sprint(42 + i))}
+	}
+	githubMu.Unlock()
+	t.Cleanup(func() {
+		githubMu.Lock()
+		defer githubMu.Unlock()
+		for _, key := range keys {
+			delete(githubCache, key)
+		}
+	})
+	// Unkeyed in the test coordinator: each read must be answered from its own pull request's cache entry.
+	ctx, cancel := context.WithTimeout(e.ctx, 5*time.Second)
+	defer cancel()
+	for i, number := range []string{"42", "43"} {
+		body, keyed, err := githubRead(ctx, e.app, "fleet", "delivery_merge_queue_entry", args(number))
+		if keyed || err != nil || string(body) != fmt.Sprint(42+i) {
+			t.Fatalf("read of %s = %q, keyed %v, error %v, want the cached %d", number, body, keyed, err, 42+i)
+		}
 	}
 }
