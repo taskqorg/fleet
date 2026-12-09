@@ -191,7 +191,25 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if deref(t.ProjectID) != deref(w.ProjectID) {
 		return nil // The binding no longer owns this task.
 	}
-	if o.merged {
+	// The retained row is per task and holds the change observed last. It silences recovery only as this change
+	// past merge; another change's row, or an open, closed or ambiguous one, leaves the target's own observation to decide.
+	var retained deliveryMergedPR
+	var retainedErr error
+	if proof, err := q.db().TaskDeliveryProof(q.ctx(), id); err == nil {
+		retained, retainedErr = scopedRetainedDelivery(q, proof)
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	mine := strconv.FormatInt(retained.Number, 10) == w.Number && retained.Branch == w.Branch
+	landed := o.merged
+	if retainedErr == nil && mine {
+		switch contract.DeliveryStage(retained.Stage) {
+		case contract.DeliveryStageMerged, contract.DeliveryStageReleasing,
+			contract.DeliveryStageInstalling, contract.DeliveryStageInstalled:
+			landed = true
+		}
+	}
+	if landed {
 		return problemClose(q, taskRecoveryCause(id, deliveryRecoveryCause))
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
@@ -223,22 +241,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	} else if blocked {
 		return problem(deliveryReplyPending, "A prior reply needs reconciliation")
 	}
-	// The retained row is per task and holds the change observed last. It silences recovery only as this change
-	// past merge; another change's row, or an open, closed or ambiguous one, leaves the target's own observation to decide.
-	if proof, err := q.db().TaskDeliveryProof(q.ctx(), id); err == nil {
-		pr, err := scopedRetainedDelivery(q, proof)
-		if err != nil {
-			return problem(deliveryUnread, "Fleet cannot read the task's retained delivery record: "+err.Error())
-		}
-		if strconv.FormatInt(pr.Number, 10) == w.Number && pr.Branch == w.Branch {
-			switch contract.DeliveryStage(pr.Stage) {
-			case contract.DeliveryStageMerged, contract.DeliveryStageReleasing,
-				contract.DeliveryStageInstalling, contract.DeliveryStageInstalled:
-				return nil
-			}
-		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return err
+	if retainedErr != nil && (mine || retained.Number == 0 && retained.Branch == "") {
+		// A record that names no change is the task's only one and may be this change's.
+		return problem(deliveryUnread, "Fleet cannot read the task's retained delivery record: "+retainedErr.Error())
 	}
 	if readErr != nil {
 		return problem(deliveryUnread, readErr.Error())

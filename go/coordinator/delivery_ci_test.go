@@ -114,8 +114,9 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 	e := openTestCoordinator(t, false)
 	// The retained row is per task: only the target change past merge silences recovery.
 	for _, tc := range []struct {
-		name, retained string // retained: a stage, or raw JSON when it starts with a quote
+		name, retained string // retained: a stage, or the raw record when it is JSON
 		other, closed  bool   // other: the row describes another change of the task; closed: the forge closed the target
+		repaired       bool   // the record then becomes readable as the target change past merge
 		want           int
 		problem        deliveryRecoveryCode
 	}{
@@ -128,7 +129,9 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 		{name: "retained open request of another change", retained: string(contract.DeliveryStagePrOpen), other: true, want: 1},
 		{name: "retained closed request", retained: "closed", closed: true, problem: deliveryClosed},
 		{name: "retained ambiguous match", retained: "ambiguous", want: 1},
-		{name: "unreadable retained record", retained: `"invented"`, problem: deliveryUnread},
+		{name: "unreadable retained record", retained: `"invented"`, problem: deliveryUnread, repaired: true},
+		{name: "unreadable retained record of this change", retained: `{"number":42,"stage":7}`, problem: deliveryUnread, repaired: true},
+		{name: "unreadable retained record of another change", retained: `{"number":41,"stage":7}`, other: true, want: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			slug := strings.ReplaceAll(tc.name, " ", "-")
@@ -154,8 +157,11 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 					proof.Number, proof.URL, proof.Branch = 41, "https://github.com/"+repo+"/pull/41", "fleet/"+newID()
 				}
 				raw := jsonBytes(deliverySnapPR{deliveryMergedPR: proof})
-				if strings.HasPrefix(tc.retained, `"`) {
+				if json.Valid([]byte(tc.retained)) {
 					raw = []byte(tc.retained)
+					if strings.HasPrefix(tc.retained, "{") {
+						raw = []byte(strings.Replace(tc.retained, "{", `{"branch":"`+proof.Branch+`",`, 1))
+					}
 				}
 				lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3,$4)`,
 					id, project, raw, deliveryCheckKey(id, "", proof))
@@ -181,13 +187,15 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 				*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
 				return jsonBytes(pr), nil
 			}
-			observed := func() (admissions, rungs, placement int, problem string) {
+			// refused: the lowest rung a later pass tried and could not route, or -1.
+			observed := func() (admissions, refused, placement int, problem string) {
 				t.Helper()
-				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), count(DISTINCT value->>'rung'),
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+					(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='delivery-recovery-admission'),
+					coalesce((SELECT min((value->>'rung')::int) FROM audit_log WHERE target='task:'||$1 AND field=$3),-1),
 					(SELECT turns FROM task_recovery WHERE task_id=$1),
-					coalesce((SELECT data->>'code' FROM problem WHERE cause=$2 AND state='open'),'')
-					FROM audit_log WHERE target='task:'||$1 AND field='delivery-recovery-admission'`,
-					id, taskRecoveryCause(id, deliveryRecoveryCause)).Scan(&admissions, &rungs, &placement, &problem); err != nil {
+					coalesce((SELECT data->>'code' FROM problem WHERE cause=$2 AND state='open'),'')`,
+					id, taskRecoveryCause(id, deliveryRecoveryCause), string(deliveryRoute)).Scan(&admissions, &refused, &placement, &problem); err != nil {
 					t.Fatal(err)
 				}
 				return
@@ -195,24 +203,33 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 			for range 2 {
 				deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
 			}
-			admissions, rungs, placement, problem := observed()
-			if admissions != tc.want || placement != 2 || problem != string(tc.problem) {
-				t.Fatalf("delivery admissions = %d, placement turns = %d, problem = %q, want %d, 2 and %q",
-					admissions, placement, problem, tc.want, tc.problem)
+			admissions, refused, placement, problem := observed()
+			if admissions != tc.want || refused != -1 || placement != 2 || problem != string(tc.problem) {
+				t.Fatalf("delivery admissions = %d, refused rung = %d, placement turns = %d, problem = %q, want %d, -1, 2 and %q",
+					admissions, refused, placement, problem, tc.want, tc.problem)
+			}
+			if tc.repaired {
+				proof := deliveryMergedPR{Repo: repo, Number: 42, URL: url, Branch: branch, HeadSHA: head, Stage: string(contract.DeliveryStageMerged)}
+				lifecycleSQL(t, e, `UPDATE task_delivery_result SET proof=$2 WHERE task_id=$1`, id, jsonBytes(deliverySnapPR{deliveryMergedPR: proof}))
+				deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+				if admissions, _, _, problem := observed(); admissions != 0 || problem != "" {
+					t.Fatalf("after the record became readable: admissions = %d, problem = %q, want none", admissions, problem)
+				}
 			}
 			if tc.want == 0 {
 				return
 			}
-			// The admitted turn ended and left the same diagnostic: no rung repeats, and this fixture has no other route.
+			// The admitted turn ended and left the same diagnostic: the same-session rung is not admitted again,
+			// and the later rungs have no route in this fixture.
 			lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now()
 				WHERE task_id=$1 AND ended_at IS NULL`, id)
 			for range 2 {
 				deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
 			}
-			admissions, rungs, placement, problem = observed()
-			if admissions != 1 || rungs != 1 || placement != 2 || problem != string(deliveryRoute) {
-				t.Fatalf("after the ended turn: admissions = %d on %d rungs, placement turns = %d, problem = %q, want 1, 1, 2 and %q",
-					admissions, rungs, placement, problem, deliveryRoute)
+			admissions, refused, placement, problem = observed()
+			if admissions != 1 || refused != int(deliveryOtherHost) || placement != 2 || problem != string(deliveryRoute) {
+				t.Fatalf("after the ended turn: admissions = %d, lowest refused rung = %d, placement turns = %d, problem = %q, want 1, %d, 2 and %q",
+					admissions, refused, placement, problem, deliveryOtherHost, deliveryRoute)
 			}
 		})
 	}
@@ -275,6 +292,7 @@ func TestGitLabDeliveryRecoveryObservesTargetAndPipeline(t *testing.T) {
 		{"need_rebase", "failed", "release/v2", deliveryRebase, false},
 		{"ci_must_pass", "failed", "release/v2", deliveryCheckFailed, false},
 		{"ci_still_running", "running", "release/v2", "", false},
+		{"ci_still_running", "success", "release/v2", "", false}, // a merge train pipeline runs beside the head pipeline
 		{"mergeable", "success", "release/v2", "", false},
 		{"mergeable", "success", "main", "", true},
 	} {
