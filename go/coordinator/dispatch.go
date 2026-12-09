@@ -337,6 +337,7 @@ type candidate struct {
 	move             *placementMove
 	HoldsHome        bool `json:"holdsHome,omitempty"`
 	isHome           bool
+	probeWait        bool // a home whose capability is absent with no failed probe: the execution times this wait
 	mergeProbe       *forgeMergeProbe
 }
 
@@ -348,6 +349,7 @@ type dispatchContext struct {
 	hosts                  map[string]dispatchHost // registered execution hosts (roles empty)
 	persistedSeen          map[string]float64      // database fallback for live liveness checks
 	caps                   map[string][]string
+	sandboxRefused         map[string]bool // hosts whose last poll carried a failed Antigravity sandbox write probe
 	reviewHarnesses        map[string][]string
 	roots                  map[string][]string
 	conns                  map[string][]string             // git connection names each host reported; absent: unknown
@@ -422,6 +424,9 @@ type hostSeen struct {
 	Version         *string                   `json:"version"`
 	Drain           *contract.DrainReport     `json:"drain"`
 	Update          mergedUpdate              `json:"update"`
+
+	AntigravitySandboxProbe        *contract.AntigravitySandboxProbe `json:"antigravitySandboxProbe"`
+	AntigravitySandboxProbeCurrent bool                              `json:"antigravitySandboxProbeCurrent"`
 }
 
 func (o hostSeen) reviewerHarnesses() []string {
@@ -496,6 +501,12 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 		k.caps[r.ID] = nonNilStrings(o.Capabilities)
 		k.reviewHarnesses[r.ID] = o.reviewerHarnesses()
 		k.persistedSeen[r.ID] = timeMs(r.LastSeenAt)
+		if o.AntigravitySandboxProbeCurrent && o.AntigravitySandboxProbe != nil && !o.AntigravitySandboxProbe.Ok {
+			if k.sandboxRefused == nil {
+				k.sandboxRefused = map[string]bool{}
+			}
+			k.sandboxRefused[r.ID] = true
+		}
 		if h, ok := k.hosts[r.ID]; ok {
 			h.Platform = o.Platform
 			h.ClaudeBestUsesOpus = slices.ContainsFunc(o.HarnessVersions, func(v contract.HarnessVersion) bool {
@@ -849,6 +860,7 @@ type dispatchAgentProfile struct {
 type dispatchExecution struct {
 	CreatedAt             int64                `json:"createdAt,omitempty"`
 	HomeUpdateWaitSince   *int64               `json:"homeUpdateWaitSince,omitempty"`
+	HomeProbeWaitSince    *int64               `json:"homeProbeWaitSince,omitempty"`
 	ID                    string               `json:"id"`
 	SessionID             string               `json:"sessionId,omitempty"`
 	ParentExecutionID     *string              `json:"parentExecutionId,omitempty"`
@@ -1188,7 +1200,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				case contract.CapabilityWorkspaceKeyV1:
 					skip(RefusalHostWorkspaceVersion, id+" executor lacks workspace-key-v1; update required", "host:"+id+":workspace-version")
 				case contract.CapabilityAntigravitySandboxWriteV1:
-					skip(RefusalHostAntigravitySandboxWrite, id+" antigravity sandbox lacks write access to worktree and git directory", "host:"+id+":antigravity-sandbox-write")
+					skip(RefusalHostAntigravitySandboxWrite, id+" antigravity sandbox lacks write access to worktree and git directory", antigravitySandboxWriteCause(id))
 				default:
 					skip(RefusalHostCapabilityVersion, id+" executor lacks "+string(mc)+"; update required", "host:"+id+":"+string(mc)+"-version")
 				}
@@ -1842,7 +1854,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			if claimed == nil {
 				return nil
 			}
-			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince = nil, nil, nil
+			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince, claimed.HomeProbeWaitSince = nil, nil, nil, nil
 			claimed.Dispatch = e.Dispatch
 			delete(claimed.rest, "waitReason")
 			delete(claimed.rest, "waitDetail")
@@ -2056,7 +2068,11 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			return recordDecision(q, claimed, polling, cs, nil)
 		}
 		cur := &e
-		if deref(cur.WaitDetail) != reason {
+		// A wait for a home with an unmeasured capability keeps its start, also past the hold when no other route can
+		// take the run and while a stopped route is the wait reason. Only that wait keeps it: the wait text is the same
+		// when the probe then fails.
+		probeHold := probeWaits(cs)
+		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) {
 			claimed, err := claimRow(q, id)
 			if err != nil {
 				return err
@@ -2066,10 +2082,15 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			cur = claimed
 		}
-		if deref(cur.WaitDetail) != reason {
+		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) {
 			kind := waitKindOf(cause)
 			cur.WaitReason, cur.WaitDetail = &kind, &reason
 			cur.Dispatch = e.Dispatch
+			if !probeHold {
+				cur.HomeProbeWaitSince = nil
+			} else if cur.HomeProbeWaitSince == nil {
+				cur.HomeProbeWaitSince = ptr(nowMs())
+			}
 			if held != nil && cause == "host:"+held.Host+":updating" {
 				if cur.HomeUpdateWaitSince == nil {
 					cur.HomeUpdateWaitSince = ptr(nowMs())
@@ -2109,7 +2130,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		}
 		afterCommit(q, func() { st.addSubscriptions(blocked, cur.CreatedAt) })
 		if subscriptionCause(first) == "" && cause != contract.ForgePermissionDenied &&
-			!strings.HasSuffix(cause, ":antigravity-sandbox-write") && !isBackpressureCause(cause) {
+			!strings.HasSuffix(cause, ":"+antigravitySandboxWrite) && !isBackpressureCause(cause) {
 			s := dispatchStall{reason, deref(cur.DirectedBy), holder, deref(cur.projectID())}
 			afterCommit(q, func() { st.add(cause, s) })
 		}
@@ -2237,7 +2258,7 @@ func pinnedHostLacks(e *dispatchExecution, cs []*candidate) bool {
 }
 
 // dispatchStallCauses: the causes a dispatch pass raises and closes (problemsSet).
-const dispatchStallCauses = `^(subscription|placement|director|execution):|^host:(?![^:]+:antigravity-sandbox-write$)|^budget:.*:reached$`
+const dispatchStallCauses = `^(subscription|placement|director|execution):|^host:(?![^:]+:` + antigravitySandboxWrite + `$)|^budget:.*:reached$`
 
 // claimRow locks an execution's row for this transaction and returns it while it is still claimable, nil otherwise.
 // executionStop takes the same row lock; every dispatch write of a queued execution goes through here.

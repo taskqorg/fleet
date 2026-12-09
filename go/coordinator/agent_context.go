@@ -563,7 +563,7 @@ func renderHandoff(turns []agentTurn, strategy, source string, inherited ...*age
 	bounded := strategy == "host_move" || strategy == "account_change" || strategy == "native_reset" ||
 		strategy == "bot_compatibility_handoff" || strategy == pmRolloverStrategy
 	if strategy == "host_move" {
-		parts = append(parts, "This run is on another host than the earlier turns. Their worktree and local commits are not here: only pushed branches and retained results (artifact_get) carry over.")
+		parts = append(parts, "This run is on another host than the earlier turns. Their worktree and local commits are not here: only pushed branches and retained results (artifact_get) carry over. Uncommitted or unpushed work of the earlier turns may remain on that host in the session worktree; say so in your reply if this work depended on it.")
 	}
 	if strategy == pmRolloverStrategy {
 		parts = append(parts, "Fleet opened a fresh native session for this conversation. Use the recent requests, outcomes and results below as a state handoff. Earlier history and linked work remain in Fleet. Read the current state of tasks, decisions and delivery before continuing work whose state is missing or uncertain.")

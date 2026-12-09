@@ -895,7 +895,11 @@ func balanceRecentPicks(q *Request, project *string, hosts, subscriptions []stri
 		}
 		if move := winner.Move; move != nil {
 			if slices.Contains(hosts, move.Host) && (move.Account == nil || slices.Contains(subscriptions, *move.Account)) {
-				pick.PreviousHostId, pick.PreviousSubscriptionId, pick.Reason = &move.Host, move.Account, &move.Reason
+				reason := move.Reason
+				if move.Note != "" {
+					reason += ". " + move.Note
+				}
+				pick.PreviousHostId, pick.PreviousSubscriptionId, pick.Reason = &move.Host, move.Account, &reason
 			}
 			out = append(out, pick)
 			continue

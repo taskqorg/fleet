@@ -40,12 +40,30 @@ func TestAntigravitySandboxProbeProblemThroughPoll(t *testing.T) {
 			t.Fatalf("problem = (%v, %d, %q, %v), want %q and %d", gotState, gotCount, text, err, state, count)
 		}
 	}
+	// Placement moves a continuation off its home at once only while the host's last poll carries a failed probe
+	// (placeContinuation). A poll without one (restart, new CLI version or login, invalidated proof) is not a refusal.
+	refused := func(want bool) {
+		t.Helper()
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			k, err := loadDispatchContext(q, q.ctx())
+			if err == nil && k.sandboxRefused[host] != want {
+				t.Fatalf("placement reads sandbox refused = %v, want %v", !want, want)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused(false)
 	failed := &contract.AntigravitySandboxProbe{CheckedAt: 1, Detail: ptr("fatal: gitfile does not point to a valid repository")}
 	poll(failed)
 	check("open", 1)
+	refused(true)
 	poll(nil)
+	refused(false)
 	poll(failed)
 	check("open", 1)
+	refused(true)
 	// A start already queued before proof was invalidated also stays pending.
 	runID, commandID := newID(), newID()
 	if err := e.app.store.Write(e.ctx, nil, []string{"host:" + host}, func(q *Request) error {
@@ -73,4 +91,5 @@ func TestAntigravitySandboxProbeProblemThroughPoll(t *testing.T) {
 	poll(&contract.AntigravitySandboxProbe{CheckedAt: 2, Ok: true}, string(contract.CapabilityAntigravitySandboxWriteV1))
 	handedOut(true)
 	check("closed", 1)
+	refused(false)
 }
