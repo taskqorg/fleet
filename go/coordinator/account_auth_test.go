@@ -145,3 +145,56 @@ func TestAccountAuthWatchdogEligibilityAndTransientBackoff(t *testing.T) {
 		t.Fatalf("newer proof did not recover the binding: %+v", fresh)
 	}
 }
+
+// Requirement: the harness's own message on protocol.failed (detail) is display only. It is stored on the run's problem,
+// redacted again, and never classified: a resume error that quotes a missing model or an expired login does not mark
+// the model rejected or the sign-in failed. The same words in a turn failure still do (control).
+// Risk: a Codex resume error text kept for diagnosis (PR #1833) marked a working binding rejected or signed out and
+// routed every run away from it.
+func TestProtocolFailureDetailIsNotClassified(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const id, mac, model = "detail-subscription", "owner-mac", "gpt-test"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, mac)}
+	at := nowMs() - time.Minute.Milliseconds()
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+	 VALUES ($1,$1,'codex',$2,'all',$3)`, id, testOwnerEmail, jsonBytes(doc{"bindings": []doc{
+		{"hostId": mac, "binding": "mac-native", "readiness": "ready", "authVerifiedAt": at, "authCheckedAt": at},
+	}}))
+	for _, run := range []string{"detail-run", "control-run"} {
+		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,model,started_at)
+		  VALUES ($1,'agent_run','running',$2,$3,$4,now())`, run, id, mac, model)
+		lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,kind,status,payload)
+		  VALUES ($1,$2,$3,'start','started','{"payload":{"account":"mac-native"}}')`, run+"-command", run, mac)
+	}
+	const words = "model_not_found: The model `gpt-test` does not exist; expired OAuth session"
+	post := func(run, typ string, data doc) {
+		t.Helper()
+		if code, reply := e.callJSON(t, "POST", contract.RouteEvents.Path, contract.HostEvents{HostId: mac, ExecutionId: run,
+			Events: []contract.HostEvent{{Id: run + "-event", Seq: 1, Timestamp: nowMs(), Type: typ, Data: jsonBytes(data)}},
+		}, headers); code != 200 {
+			t.Fatalf("%s event: %d %v", run, code, reply)
+		}
+	}
+	marked := func() (rejected, signedOut bool) {
+		t.Helper()
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT b ? 'rejectedModels', coalesce((b->>'authFailedAt')::bigint,0) > 0
+		 FROM managed_account, jsonb_array_elements(payload->'bindings') b WHERE id=$1`, id).Scan(&rejected, &signedOut); err != nil {
+			t.Fatal(err)
+		}
+		return rejected, signedOut
+	}
+	post("detail-run", "protocol.failed", doc{"error": "native resume failed before the turn started",
+		"reason": "thread/resume rejected by Codex (RPC -32603)", "resumeRejected": true, "detail": words + " token=abc123secret"})
+	if rejected, signedOut := marked(); rejected || signedOut {
+		t.Fatalf("display detail classified: model rejected=%t, sign-in failed=%t", rejected, signedOut)
+	}
+	var problem string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT problem FROM execution WHERE id='detail-run'`).Scan(&problem); err != nil ||
+		problem != "harness protocol failed: thread/resume rejected by Codex (RPC -32603): "+words+" [redacted]" {
+		t.Fatalf("stored problem = %q, %v", problem, err)
+	}
+	post("control-run", "turn.failed", doc{"error": doc{"message": words}})
+	if rejected, signedOut := marked(); !rejected || !signedOut {
+		t.Fatalf("control turn failure not classified: model rejected=%t, sign-in failed=%t", rejected, signedOut)
+	}
+}

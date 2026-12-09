@@ -701,7 +701,7 @@ func TestTaskResumeRejectionContinuesVerification(t *testing.T) {
 	replayLaunchReceipt(t, e, headers, host, initial.ID, initial.ExecutionID, contract.ReceiptStatusStarted, "")
 	rejected := contract.HostEvents{HostId: host, ExecutionId: initial.ExecutionID, Events: []contract.HostEvent{{
 		Id: initial.ID + "-1", Seq: 1, Type: "protocol.failed", Timestamp: nowMs(),
-		Data: json.RawMessage(`{"type":"protocol.failed","error":"native resume failed before the turn started","reason":"thread/resume rejected by Codex (RPC -32603)","resumeRejected":true}`),
+		Data: json.RawMessage(`{"type":"protocol.failed","error":"native resume failed before the turn started","reason":"thread/resume rejected by Codex (RPC -32603)","resumeRejected":true,"detail":"Internal error: rollout store busy"}`),
 	}}}
 	if code, body := e.callJSON(t, "POST", "/api/hosts/events", rejected, headers); code != 200 {
 		t.Fatalf("protocol event: HTTP %d %v", code, body)
@@ -711,8 +711,11 @@ func TestTaskResumeRejectionContinuesVerification(t *testing.T) {
 	 FROM execution WHERE task_id=$1`, taskID).Scan(&active, &history); err != nil || active != 1 || history != 2 {
 		t.Fatalf("before process close: active=%d history=%d error=%v", active, history, err)
 	}
+	// The close the executor really sends after a pre-turn refusal: its reader stops at protocol.failed, so stdout is not
+	// confirmed closed (go/executor TestWorkerReportsCodexPreTurnFailure). Risk: owner-mac run 7f07975f (2026-12-09)
+	// reported exactly this and the task dead-ended without the fresh-thread restart.
 	close := contract.HostEvent{Id: initial.ID + "-2", Seq: 2, Type: "process.closed", Timestamp: nowMs(),
-		Data: json.RawMessage(`{"exitCode":0,"stdoutClosed":true,"turnCompleted":false,"cleanupUnknown":false,"observedOwnedProcessesRemaining":false}`)}
+		Data: json.RawMessage(`{"exitCode":0,"stdoutClosed":false,"turnCompleted":false,"cleanupUnknown":false,"observedOwnedProcessesRemaining":false}`)}
 	r := contract.Receipt{HostId: host, CommandId: initial.ID, ExecutionId: initial.ExecutionID, Status: contract.ReceiptStatusFailed,
 		Error: ptr("native resume failed before the turn started"), Artifacts: []string{}, ProcessClosed: &close}
 	for range 2 {
@@ -733,6 +736,11 @@ func TestTaskResumeRejectionContinuesVerification(t *testing.T) {
 	}
 	if state != "in_progress" || next == initial.ExecutionID || attempt != 1 || attempts != 2 || viewCount != 2 || !retained || teardown {
 		t.Fatalf("task=%s verification=%s attempt=%d task attempts=%d view=%d retained=%t teardown=%t", state, next, attempt, attempts, viewCount, retained, teardown)
+	}
+	var problem string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT problem FROM execution WHERE id=$1`, initial.ExecutionID).Scan(&problem); err != nil ||
+		problem != "harness protocol failed: thread/resume rejected by Codex (RPC -32603): Internal error: rollout store busy" {
+		t.Fatalf("rejected run problem = %q, %v: want the code and Codex's message", problem, err)
 	}
 	var fresh dispatchStartCommand
 	write(func(q *Request) error {

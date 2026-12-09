@@ -468,9 +468,11 @@ func ingestIn(q *Request, wire json.RawMessage, b rawObject, batch *contract.Hos
 				return none, err
 			}
 		}
-		if problem := eventProblem(typ, d, execution.Kind == db.ExecutionKindHostJob); problem != "" {
+		if problem := eventCause(typ, d, execution.Kind == db.ExecutionKindHostJob); problem != "" {
+			// The stored problem carries the harness's message; the classifiers below read the cause alone.
+			stored := eventProblem(typ, d, execution.Kind == db.ExecutionKindHostJob)
 			// The first cause wins: a later process.closed does not hide the preparation failure that caused it.
-			if err := q.db().EventsExecutionProblem(q.ctx(), db.EventsExecutionProblemParams{ID: xid, Problem: &problem}); err != nil {
+			if err := q.db().EventsExecutionProblem(q.ctx(), db.EventsExecutionProblemParams{ID: xid, Problem: &stored}); err != nil {
 				return none, err
 			}
 			if typ == string(contract.FleetEventTypeProcessClosed) && hostID == contract.DesignCaptureHost && execution.Kind == db.ExecutionKindHostJob {
@@ -578,8 +580,29 @@ func eventErrorDetail(raw json.RawMessage) string {
 
 // eventProblem: the cause a failure records on its execution: a preparation that failed, a protocol failure, a harness
 // (or, for a script host job, the script) that exited non-zero with the last line of its stderr, or a failed native
-// turn/result. Empty for every other event.
+// turn/result, followed by the harness's display detail when it sent one. Empty for every other event.
 func eventProblem(kind string, data any, script bool) string {
+	cause := eventCause(kind, data, script)
+	if detail := eventProblemDetail(kind, data); cause != "" && detail != "" {
+		return cause + ": " + detail
+	}
+	return cause
+}
+
+// eventProblemDetail: the harness's own message on a protocol.failed event (Codex's error text for a rejected resume),
+// credential-like values redacted again, whitespace collapsed, capped at 180 characters. Display only: classifiers
+// (rejected model, account sign-in, native reset) read eventCause, never this text.
+func eventProblemDetail(kind string, data any) string {
+	if contract.FleetEventType(kind) != contract.FleetEventTypeProtocolFailed {
+		return ""
+	}
+	var d rawObject
+	jsonRoundTrip(data, &d)
+	return compactProblemDetail(secretShapes.ReplaceAllString(d.text("detail"), "[redacted]"), 180)
+}
+
+// eventCause: the classified cause an event records, without the harness's display detail.
+func eventCause(kind string, data any, script bool) string {
 	var d rawObject
 	jsonRoundTrip(data, &d)
 	switch contract.FleetEventType(kind) {

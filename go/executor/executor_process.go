@@ -76,6 +76,9 @@ func protocolFailed(msg, reason string, rejected error) string {
 	case errors.As(rejected, &resume):
 		resumeRejected := true
 		v.ResumeRejected = &resumeRejected
+		if resume.detail != "" {
+			v.Detail = &resume.detail
+		}
 	case errors.As(rejected, &start):
 		turnStartRejected := true
 		v.TurnStartRejected = &turnStartRejected

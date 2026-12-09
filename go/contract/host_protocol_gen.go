@@ -3455,6 +3455,7 @@ func (v *ProjectWorktree) Validate() error {
 }
 
 type ProtocolFailed struct {
+	Detail            *string `json:"detail,omitempty"`
 	Error             string  `json:"error"`
 	Reason            *string `json:"reason,omitempty"`
 	ResumeRejected    *bool   `json:"resumeRejected,omitempty"`

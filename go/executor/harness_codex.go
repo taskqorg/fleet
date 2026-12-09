@@ -325,9 +325,26 @@ func (s *codexSession) observeTurnStart(id string, frame M) M {
 	return M{"type": "turn.started", "thread_id": s.thread, "native": frame}
 }
 
-type codexResumeRejected string
+// codexResumeRejected: Codex refused thread/resume before any turn was sent. reason keeps the stable form the coordinator
+// classifies (the RPC code); detail is Codex's own error message, redacted and capped, for diagnosis only.
+type codexResumeRejected struct{ reason, detail string }
 
-func (e codexResumeRejected) Error() string { return string(e) }
+func (e codexResumeRejected) Error() string { return e.reason }
+
+// nativeErrorDetailRunes bounds a native error message kept on a protocol.failed event, as the coordinator bounds
+// the stored problem detail (compactProblemDetail, 180).
+const nativeErrorDetailRunes = 180
+
+// nativeErrorDetail: error.message of a native JSON-RPC error reply with credentials redacted, whitespace collapsed
+// and the text cut to nativeErrorDetailRunes runes. Redaction runs before the cut, so a cut token never escapes.
+func nativeErrorDetail(f rpcFrame) string {
+	msg, _ := str(jAt(f.Error.V, "message"))
+	msg = strings.Join(strings.Fields(redactLine(strings.ToValidUTF8(msg, ""))), " ")
+	if r := []rune(msg); len(r) > nativeErrorDetailRunes {
+		msg = string(r[:nativeErrorDetailRunes-3]) + "..."
+	}
+	return msg
+}
 
 type codexTurnStartRejected string
 
@@ -390,7 +407,7 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 	}
 	if f.Error.Set {
 		if f.isID(2) && s.stage == 1 && s.resume != "" {
-			return nil, nil, false, codexResumeRejected("thread/resume rejected by Codex (RPC " + f.errorCode() + ")")
+			return nil, nil, false, codexResumeRejected{reason: "thread/resume rejected by Codex (RPC " + f.errorCode() + ")", detail: nativeErrorDetail(f)}
 		}
 		if f.isID(3) && s.stage == 2 && s.turn == "" && f.errorCode() == "-32602" &&
 			jAt(f.Error.V, "data", "input_error_code") == "input_too_large" {
@@ -430,7 +447,7 @@ func (s *codexSession) Receive(v map[string]any) ([]map[string]any, map[string]a
 		}
 		thread := *r.Thread.ID
 		if s.resume != "" && s.resume != thread {
-			return nil, nil, false, codexResumeRejected("resumed thread identity mismatch")
+			return nil, nil, false, codexResumeRejected{reason: "resumed thread identity mismatch"}
 		}
 		s.thread, s.stage = thread, 2
 		next := []M{s.turnRequest()}

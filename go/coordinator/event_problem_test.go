@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Requirement: an agent failure records its cause on the execution: the preparation reason, a protocol failure, or a
 // non-zero exit with the last stderr line. Risk: Claude runs on owner-mac failed with no reason anywhere (2026-11-11,
@@ -13,6 +16,9 @@ func TestEventProblem(t *testing.T) {
 	}{
 		{"preparation.failed", doc{"reason": "connection-missing"}, "preparation failed: connection-missing"},
 		{"protocol.failed", doc{"error": "ACP EOF before terminal outcome; no replay"}, "harness protocol failed: ACP EOF before terminal outcome; no replay"},
+		{"protocol.failed", doc{"error": "native resume failed before the turn started", "reason": "thread/resume rejected by Codex (RPC -32603)", "resumeRejected": true,
+			"detail": "Internal  error:\n" + strings.Repeat("x", 300)},
+			"harness protocol failed: thread/resume rejected by Codex (RPC -32603): Internal error: " + strings.Repeat("x", 180-3-len("Internal error: ")) + "..."},
 		{"process.closed", doc{"exitCode": 1.0, "stderrTail": "warming up\nError: model not available\n"}, "harness exited 1: Error: model not available"},
 		{"process.closed", doc{"exitCode": 0.0}, ""},
 		{"setup", doc{"ok": true}, ""},
