@@ -107,13 +107,13 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalDirectorSubscription, Class: ClassIntendedSetting},
 
 	// Defects
-	{Code: RefusalForgePermissionDenied, Class: ClassDefect, Fixer: FixerPerson, Action: "Update the forge token or project access grant and recheck project readiness"},
+	{Code: RefusalForgePermissionDenied, Class: ClassDefect, Fixer: FixerPerson, Action: "Correct the forge token or project access grant and recheck project readiness"},
 	{Code: RefusalHostForge, Class: ClassDefect, Fixer: FixerPerson, Action: "Configure or repair the forge connection on the host"},
 	{Code: RefusalHostTool, Class: ClassDefect, Fixer: FixerDutyBot, Action: "Install or repair the missing coding tool on the host"},
-	{Code: RefusalHostStartAccess, Class: ClassDefect, Fixer: FixerFleet, Action: "Update the host executor to a version with start-access-v1"},
-	{Code: RefusalHostWorkspaceVersion, Class: ClassDefect, Fixer: FixerFleet, Action: "Update the host executor to a version with workspace-key-v1"},
+	{Code: RefusalHostStartAccess, Class: ClassDefect, Fixer: FixerFleet, Action: "Upgrade the host executor to a version with start-access-v1"},
+	{Code: RefusalHostWorkspaceVersion, Class: ClassDefect, Fixer: FixerFleet, Action: "Upgrade the host executor to a version with workspace-key-v1"},
 	{Code: RefusalHostAntigravitySandboxWrite, Class: ClassDefect, Fixer: FixerPerson, Action: "Grant antigravity sandbox write access to worktree and git directory on the host"},
-	{Code: RefusalHostCapabilityVersion, Class: ClassDefect, Fixer: FixerFleet, Action: "Update the host executor to support the required capability"},
+	{Code: RefusalHostCapabilityVersion, Class: ClassDefect, Fixer: FixerFleet, Action: "Upgrade the host executor to support the required capability"},
 	{Code: RefusalHostReviewHarness, Class: ClassDefect, Fixer: FixerDutyBot, Action: "Install or enable the review harness on the host"},
 	{Code: RefusalHostDesignCheckout, Class: ClassDefect, Fixer: FixerPerson, Action: "Configure one Fleet checkout on the host"},
 	{Code: RefusalHostReviewCheckout, Class: ClassDefect, Fixer: FixerDutyBot, Action: "Clone or configure a compatible repository checkout on the host"},
