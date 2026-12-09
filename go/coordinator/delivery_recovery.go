@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,6 +50,12 @@ const (
 	deliveryPerson
 )
 
+// deliveryRecoveryTurnLimit: recovery turns one published change may get in total, two full ladders.
+const deliveryRecoveryTurnLimit = 8
+
+// Run-specific text in a failure line: numbers and commit or object ids.
+var deliveryFailureVolatile = regexp.MustCompile(`\b[0-9a-f]{7,64}\b|[0-9]+`)
+
 type deliveryRecoveryAdmission struct {
 	Change      string               `json:"change"`
 	Fingerprint string               `json:"fingerprint"`
@@ -72,6 +79,7 @@ func nextDeliveryRung(previous deliveryRecoveryAdmission, fingerprint string) de
 type deliveryRecoveryTarget struct {
 	ref    contract.RepoRef
 	worker db.DeliveryCIWorkersRow
+	sole   bool // the task's only open change in this repository
 }
 
 func (t deliveryRecoveryTarget) key() string {
@@ -113,7 +121,7 @@ func (o deliveryRecoveryObservation) work(reviewed bool) deliveryRecoveryWork {
 func (o deliveryRecoveryObservation) fingerprint(code deliveryRecoveryCode) string {
 	switch code {
 	case deliveryCheckFailed:
-		return sha256hex(jsonBytes([]string{string(code), o.check, o.firstLine}))
+		return sha256hex(jsonBytes([]string{string(code), o.check, deliveryFailureVolatile.ReplaceAllString(o.firstLine, "#")}))
 	case deliveryMerge, deliveryRebase:
 		return sha256hex(jsonBytes([]string{string(code), o.mergeState}))
 	default:
@@ -134,8 +142,12 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 		log.Printf("delivery recovery bindings for %s: %v", ref.Slug, err)
 		return
 	}
+	changes := map[string]int{}
 	for _, worker := range workers {
-		target := deliveryRecoveryTarget{ref: ref, worker: worker}
+		changes[deref(worker.TaskID)]++
+	}
+	for _, worker := range workers {
+		target := deliveryRecoveryTarget{ref: ref, worker: worker, sole: changes[deref(worker.TaskID)] == 1}
 		if err := deliveryCIWorkerPoll(ctx, a, target, queue, read); err != nil {
 			log.Printf("delivery recovery %s: %v", target.key(), err)
 		}
@@ -191,7 +203,25 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if deref(t.ProjectID) != deref(w.ProjectID) {
 		return nil // The binding no longer owns this task.
 	}
-	if o.merged {
+	// The retained row is per task and holds the change observed last. It silences recovery only as this change
+	// past merge; another change's row, or an open, closed or ambiguous one, leaves the target's own observation to decide.
+	var retained deliveryMergedPR
+	var retainedErr error
+	if proof, err := q.db().TaskDeliveryProof(q.ctx(), id); err == nil {
+		retained, retainedErr = scopedRetainedDelivery(q, proof)
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	mine := strconv.FormatInt(retained.Number, 10) == w.Number && retained.Branch == w.Branch
+	landed := o.merged
+	if retainedErr == nil && mine {
+		switch contract.DeliveryStage(retained.Stage) {
+		case contract.DeliveryStageMerged, contract.DeliveryStageReleasing,
+			contract.DeliveryStageInstalling, contract.DeliveryStageInstalled:
+			landed = true
+		}
+	}
+	if landed {
 		return problemClose(q, taskRecoveryCause(id, deliveryRecoveryCause))
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
@@ -223,10 +253,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	} else if blocked {
 		return problem(deliveryReplyPending, "A prior reply needs reconciliation")
 	}
-	if _, err := q.db().TaskDeliveryProof(q.ctx(), id); err == nil {
-		return nil
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return err
+	if retainedErr != nil && (mine || target.sole && retained.Number == 0 && retained.Branch == "") {
+		// A record that names no change can only be this change's when the task has no other.
+		return problem(deliveryUnread, "Fleet cannot read the task's retained delivery record: "+retainedErr.Error())
 	}
 	if readErr != nil {
 		return problem(deliveryUnread, readErr.Error())
@@ -314,6 +343,14 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
+	// A diagnostic that keeps changing restarts the ladder, so the change itself carries the last bound.
+	turns, err := q.db().DeliveryRecoveryTurns(q.ctx(), db.DeliveryRecoveryTurnsParams{TaskTarget: "task:" + id, Change: key})
+	if err != nil {
+		return err
+	}
+	if turns >= deliveryRecoveryTurnLimit {
+		return problem(deliveryExhausted, fmt.Sprintf("%s. This change has had %d recovery turns, the most Fleet gives one change", work.evidence, turns))
+	}
 	rung := nextDeliveryRung(previous, fingerprint)
 	input := fmt.Sprintf("Fleet delivery recovery for %s at %s targeting %s. %s.\nUse the existing task, published branch %s and managed publishing grants. Read current forge status before editing or publishing, and use the exact-head CI logs where a check failed. Preserve existing work, and verify the next exact head through the normal review and merge policy.",
 		o.url, o.head, w.BaseBranch, work.evidence, w.Branch)
@@ -326,9 +363,17 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 		if refusal != "" {
 			refusals = append(refusals, refusal)
-			// Record why this route was skipped. One task Problem carries any final refusal.
-			if err := audit(q, "task:"+id, string(deliveryRoute), nil, deliveryRecoveryRefusal{Change: key, Rung: rung, Reason: refusal}, auditExtra{ProjectID: t.ProjectID}); err != nil {
+			// Record why this route was skipped, once per reason: a waiting change is refused again on every pass.
+			// One task Problem carries any final refusal.
+			recorded, err := q.db().DeliveryRecoveryRefused(q.ctx(), db.DeliveryRecoveryRefusedParams{
+				TaskTarget: "task:" + id, Change: key, Rung: strconv.Itoa(int(rung))})
+			if err != nil {
 				return err
+			}
+			if recorded != refusal {
+				if err := audit(q, "task:"+id, string(deliveryRoute), nil, deliveryRecoveryRefusal{Change: key, Rung: rung, Reason: refusal}, auditExtra{ProjectID: t.ProjectID}); err != nil {
+					return err
+				}
 			}
 			continue
 		}

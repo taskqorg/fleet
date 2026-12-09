@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -108,56 +111,201 @@ func TestDeliveryRecoveryProgress(t *testing.T) {
 	if got := nextDeliveryRung(history, o.fingerprint(deliveryCheckFailed)); got != deliverySameSession {
 		t.Fatalf("changed diagnostic landed on rung %d, want %d", got, deliverySameSession)
 	}
+	// Run-specific numbers and ids do not make a new diagnostic.
+	o.firstLine = "error: job 4107 failed after 93s at 0a1b2c3d4e"
+	first := o.fingerprint(deliveryCheckFailed)
+	o.firstLine = "error: job 4212 failed after 101s at 9f8e7d6c5b"
+	if o.fingerprint(deliveryCheckFailed) != first {
+		t.Fatal("run-specific text changed the diagnostic fingerprint")
+	}
 }
 
 func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	const project = "invented-delivery-recovery"
-	const repo = "invented/delivery"
-	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
-		"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
-			"repos":     []doc{{"remote": "https://github.com/" + repo + ".git", "defaultBranch": "release"}},
-			"execution": doc{"forge": true}, "integration": doc{"mode": "pr"}},
-		"contextFiles": []doc{{"path": "rules.md", "text": "Invented delivery fixture."}},
-	}}, e.ownerHeaders(), &doc{})
-	id, sid, run := newID(), newID(), newID()
-	lifecycleTask(t, e, id, sid, run, "succeeded")
-	lifecycleSQL(t, e, "UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting delivery proof' WHERE id=$1", id, project)
-	lifecycleSQL(t, e, `UPDATE session SET project_id=$2,payload='{"access":"write","branch":true}' WHERE id=$1`, sid, project)
-	lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", run, project)
-	lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns,execution_id)
-	 VALUES($1,$2,now()-interval '1 minute',2,$3)`, id, project, run)
-	head, branch := strings.Repeat("a", 40), "fleet/"+sid
-	ref := contract.RepoRef{Provider: "github", Host: "github.com", Slug: repo}
-	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		return audit(q, "publishing:"+repo, "publish_draft", nil, contract.PublishingHostRecord{
-			ProjectId: ptr(project), SourceExecutionId: &run, Number: 42, State: "OPEN", IsDraft: true,
-			Provider: ref.Provider, Host: ref.Host, Repo: repo, HeadSha: head, Branch: branch, BaseBranch: ptr("release"),
-		}, auditExtra{ProjectID: ptr(project)})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	read := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
-		if projectID != project || tool != "pull_get" || args["number"] != "42" {
-			t.Fatalf("unexpected forge read %s/%s: %v", projectID, tool, args)
-		}
-		pr := ghPull{Number: 42, Draft: true, State: "open", URL: "https://github.com/" + repo + "/pull/42"}
-		pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, branch, repo, "release"
-		*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
-		return jsonBytes(pr), nil
-	}
-	for range 2 {
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
-	}
-
-	var admissions, placement int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
-		(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='delivery-recovery-admission'),
-		(SELECT turns FROM task_recovery WHERE task_id=$1)`, id).Scan(&admissions, &placement); err != nil {
-		t.Fatal(err)
-	}
-	if admissions != 1 || placement != 2 {
-		t.Fatalf("delivery admissions = %d, placement turns = %d, want 1 and 2", admissions, placement)
+	// The retained row is per task: only the target change past merge silences recovery.
+	for _, tc := range []struct {
+		name, retained string // retained: a stage, or the raw record when it is JSON
+		other, closed  bool   // other: the row describes another change of the task; closed: the forge closed the target
+		repaired       bool   // the record then becomes readable as the target change past merge
+		second         bool   // the task has a second open change, number 43
+		spent          bool   // the change already had every recovery turn it may get
+		want           int
+		problem        deliveryRecoveryCode
+	}{
+		{name: "no retained delivery", want: 1},
+		{name: "retained open request", retained: string(contract.DeliveryStagePrOpen), want: 1},
+		{name: "retained failed request", retained: string(contract.DeliveryStagePrFailed), want: 1},
+		{name: "retained merge", retained: string(contract.DeliveryStageMerged)},
+		{name: "retained installation", retained: string(contract.DeliveryStageInstalled)},
+		{name: "retained merge of another change", retained: string(contract.DeliveryStageMerged), other: true, want: 1},
+		{name: "retained open request of another change", retained: string(contract.DeliveryStagePrOpen), other: true, want: 1},
+		{name: "retained closed request", retained: "closed", closed: true, problem: deliveryClosed},
+		{name: "retained ambiguous match", retained: "ambiguous", want: 1},
+		{name: "unreadable retained record", retained: `"invented"`, problem: deliveryUnread, repaired: true},
+		{name: "unreadable retained record of this change", retained: `{"number":42,"stage":7}`, problem: deliveryUnread, repaired: true},
+		{name: "unreadable retained record of another change", retained: `{"number":41,"stage":7}`, other: true, want: 1},
+		{name: "unreadable retained record with two changes", retained: `"invented"`, second: true, want: 1},
+		{name: "turn limit", spent: true, want: deliveryRecoveryTurnLimit, problem: deliveryExhausted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			slug := strings.ReplaceAll(tc.name, " ", "-")
+			project, repo := "invented-recovery-"+slug, "invented/"+slug
+			e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
+				"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
+					"repos":     []doc{{"remote": "https://github.com/" + repo + ".git", "defaultBranch": "release"}},
+					"execution": doc{"forge": true}, "integration": doc{"mode": "pr"}},
+				"contextFiles": []doc{{"path": "rules.md", "text": "Invented delivery fixture."}},
+			}}, e.ownerHeaders(), &doc{})
+			id, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, run, "succeeded")
+			lifecycleSQL(t, e, "UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting delivery proof' WHERE id=$1", id, project)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2,payload='{"access":"write","branch":true,"agentConfig":{"id":"coding-worker"}}' WHERE id=$1`, sid, project)
+			lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", run, project)
+			lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns,execution_id)
+			 VALUES($1,$2,now()-interval '1 minute',2,$3)`, id, project, run)
+			head, branch := strings.Repeat("a", 40), "fleet/"+sid
+			url := "https://github.com/" + repo + "/pull/42"
+			if tc.retained != "" {
+				proof := deliveryMergedPR{Repo: repo, Number: 42, URL: url, Branch: branch, HeadSHA: head, Stage: tc.retained}
+				if tc.other {
+					proof.Number, proof.URL, proof.Branch = 41, "https://github.com/"+repo+"/pull/41", "fleet/"+newID()
+				}
+				raw := jsonBytes(deliverySnapPR{deliveryMergedPR: proof})
+				if json.Valid([]byte(tc.retained)) {
+					raw = []byte(tc.retained)
+					if strings.HasPrefix(tc.retained, "{") {
+						raw = []byte(strings.Replace(tc.retained, "{", `{"branch":"`+proof.Branch+`",`, 1))
+					}
+				}
+				lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3,$4)`,
+					id, project, raw, deliveryCheckKey(id, "", proof))
+			}
+			ref := contract.RepoRef{Provider: "github", Host: "github.com", Slug: repo}
+			numbers := []int64{42}
+			if tc.second {
+				numbers = append(numbers, 43)
+			}
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				for _, number := range numbers {
+					if err := audit(q, "publishing:"+repo, "publish_draft", nil, contract.PublishingHostRecord{
+						ProjectId: ptr(project), SourceExecutionId: &run, Number: number, State: "OPEN", IsDraft: true,
+						Provider: ref.Provider, Host: ref.Host, Repo: repo, HeadSha: head, Branch: branch, BaseBranch: ptr("release"),
+					}, auditExtra{ProjectID: ptr(project)}); err != nil {
+						return err
+					}
+				}
+				for turn := range deliveryRecoveryTurnLimit {
+					if !tc.spent {
+						break
+					}
+					// Every earlier turn met a different diagnostic, so no ladder ever ran out.
+					if err := audit(q, "task:"+id, "delivery-recovery-admission", nil, deliveryRecoveryAdmission{
+						Change:      deliveryRecoveryTarget{ref: ref, worker: db.DeliveryCIWorkersRow{Number: "42"}}.key(),
+						Fingerprint: fmt.Sprint("invented-", turn),
+					}, auditExtra{ProjectID: ptr(project)}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			read := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+				number, _ := strconv.ParseInt(args["number"], 10, 64)
+				if projectID != project || tool != "pull_get" || !slices.Contains(numbers, number) {
+					t.Fatalf("unexpected forge read %s/%s: %v", projectID, tool, args)
+				}
+				pr := ghPull{Number: number, Draft: true, State: "open", URL: url}
+				if tc.closed {
+					pr.State = "closed"
+				}
+				pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, branch, repo, "release"
+				*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+				return jsonBytes(pr), nil
+			}
+			// refused: the lowest rung a later pass tried and could not route, or -1.
+			observed := func() (admissions, refused, placement int, problem string) {
+				t.Helper()
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+					(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='delivery-recovery-admission'),
+					coalesce((SELECT min((value->>'rung')::int) FROM audit_log WHERE target='task:'||$1 AND field=$3),-1),
+					(SELECT turns FROM task_recovery WHERE task_id=$1),
+					coalesce((SELECT data->>'code' FROM problem WHERE cause=$2 AND state='open'),'')`,
+					id, taskRecoveryCause(id, deliveryRecoveryCause), string(deliveryRoute)).Scan(&admissions, &refused, &placement, &problem); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			for range 2 {
+				deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+			}
+			admissions, refused, placement, problem := observed()
+			if admissions != tc.want || refused != -1 || placement != 2 || problem != string(tc.problem) {
+				t.Fatalf("delivery admissions = %d, refused rung = %d, placement turns = %d, problem = %q, want %d, -1, 2 and %q",
+					admissions, refused, placement, problem, tc.want, tc.problem)
+			}
+			if tc.problem != "" {
+				// A raised Problem is written once: later passes with the same facts leave its row alone.
+				written := func() (version string) {
+					t.Helper()
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT xmin::text FROM problem WHERE cause=$1`,
+						taskRecoveryCause(id, deliveryRecoveryCause)).Scan(&version); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				first := written()
+				for range 3 {
+					deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+				}
+				if again := written(); again != first {
+					t.Fatalf("repeated passes rewrote the Problem: row version %s, then %s", first, again)
+				}
+			}
+			if tc.repaired {
+				proof := deliveryMergedPR{Repo: repo, Number: 42, URL: url, Branch: branch, HeadSHA: head, Stage: string(contract.DeliveryStageMerged)}
+				lifecycleSQL(t, e, `UPDATE task_delivery_result SET proof=$2 WHERE task_id=$1`, id, jsonBytes(deliverySnapPR{deliveryMergedPR: proof}))
+				deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+				if admissions, _, _, problem := observed(); admissions != 0 || problem != "" {
+					t.Fatalf("after the record became readable: admissions = %d, problem = %q, want none", admissions, problem)
+				}
+			}
+			if tc.second {
+				return // A record that names no change raises nothing when the task has two; each is judged by its own observation.
+			}
+			if tc.want != 1 {
+				return
+			}
+			// The admitted turn ended and left the same diagnostic: the same-session rung is not admitted again,
+			// and the later rungs have no route in this fixture.
+			lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now()
+				WHERE task_id=$1 AND ended_at IS NULL`, id)
+			for range 2 {
+				deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+			}
+			admissions, refused, placement, problem = observed()
+			if admissions != 1 || refused != int(deliveryOtherHost) || placement != 2 || problem != string(deliveryRoute) {
+				t.Fatalf("after the ended turn: admissions = %d, lowest refused rung = %d, placement turns = %d, problem = %q, want 1, %d, 2 and %q",
+					admissions, refused, placement, problem, deliveryOtherHost, deliveryRoute)
+			}
+			// Later passes refuse the same rungs for the same reasons and record nothing more.
+			refusals := func() (n int) {
+				t.Helper()
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field=$2`,
+					id, string(deliveryRoute)).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			recorded := refusals()
+			for range 3 {
+				deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+			}
+			if again := refusals(); recorded != int(deliveryPerson-deliveryOtherHost) || again != recorded {
+				t.Fatalf("route refusals = %d, then %d after three more passes, want %d both times",
+					recorded, again, deliveryPerson-deliveryOtherHost)
+			}
+		})
 	}
 }
 
@@ -218,6 +366,7 @@ func TestGitLabDeliveryRecoveryObservesTargetAndPipeline(t *testing.T) {
 		{"need_rebase", "failed", "release/v2", deliveryRebase, false},
 		{"ci_must_pass", "failed", "release/v2", deliveryCheckFailed, false},
 		{"ci_still_running", "running", "release/v2", "", false},
+		{"ci_still_running", "success", "release/v2", "", false}, // a merge train pipeline runs beside the head pipeline
 		{"mergeable", "success", "release/v2", "", false},
 		{"mergeable", "success", "main", "", true},
 	} {

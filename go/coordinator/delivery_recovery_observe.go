@@ -269,6 +269,8 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	if o.draft || o.rebase {
 		return o, nil
 	}
+	// GitLab reports a running pipeline that is not the head pipeline, such as a merge train's.
+	o.running = mr.DetailedMergeStatus == "ci_still_running"
 	p := mr.HeadPipeline
 	if p == nil || p.ID <= 0 || p.SHA != mr.SHA {
 		return o, nil
