@@ -189,6 +189,9 @@ func (u *updater) runPDS18() error {
 	}
 	defer unlock()
 	installPostgresBackup()
+	if err := installFleetBackup("/home/fleet"); err != nil {
+		log.Print("refresh fleet-backup script: ", err)
+	}
 	u.cacheDir = s
 	stateFile := filepath.Join(s, "pds18-state.json")
 	var st contract.Pds18StateFile
