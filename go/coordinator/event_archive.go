@@ -179,7 +179,8 @@ func (s *payloadStorageWriteStage) add(elapsed time.Duration) {
 }
 
 func (t *payloadStorageTiming) writeTx(ctx context.Context, store *Store, locks []string, fn func(*Request) error) error {
-	var tx storeWriteTiming
+	tx := storeWriteTiming{lockObserver: &store.lockObserver}
+	ctx = withWriteOperation(ctx, obs.PayloadStoragePass)
 	ctx = context.WithValue(ctx, storeWriteTimingKey{}, &tx)
 	text, contentPut, verify, archiveLock := t.text, t.contentPut, t.verify, t.archiveLock
 	done := t.write.start()
@@ -199,6 +200,9 @@ func (t *payloadStorageTiming) writeTx(ctx context.Context, store *Store, locks 
 	t.begun += tx.writeBegun
 	t.committed += tx.writeCommitted
 	t.retries += tx.writeRetries
+	for _, observation := range tx.lockObservations {
+		observation.record(ctx)
+	}
 	return err
 }
 

@@ -92,8 +92,8 @@ func setCoalescedScope(ctx context.Context, bg *bgTracker) func() {
 	}
 }
 
-// every runs fn on a ticker until ctx ends, each run as the pass span pass.<name> in fn's ctx; single flight (a slow
-// pass never overlaps the next); d <= 0 turns it off.
+// every runs fn on a ticker until ctx ends, one invocation at a time; d <= 0 turns it off.
+// A named pass gets its own span. An unnamed diagnostic reports its result on the observed operation's trace.
 func every(ctx context.Context, name string, d time.Duration, fn func(context.Context) error) {
 	everyWake(ctx, name, d, nil, false, func(ctx context.Context, _ bool) error { return fn(ctx) })
 }
@@ -212,7 +212,9 @@ func everyWake(ctx context.Context, name string, d time.Duration, wake <-chan st
 	var tick <-chan time.Time
 	var t *time.Timer
 	if d > 0 {
-		passIntervals.Store(name, d)
+		if name != "" {
+			passIntervals.Store(name, d)
+		}
 		// The first run is at most a minute after start: a deploy more often than d restarts the timer, so a pass that
 		// waited a full interval first would never run (absence-pass, 2026-11-12: reconcile and delivery starved by
 		// deploys); the minute lets hosts poll before the rules judge them silent.
@@ -245,7 +247,11 @@ func everyWake(ctx context.Context, name string, d time.Duration, wake <-chan st
 			if ctx.Err() != nil {
 				return
 			}
-			obs.Pass(ctx, name, func(ctx context.Context) (int, error) { return 0, fn(ctx, woken) })
+			if name == "" {
+				_ = fn(ctx, woken)
+			} else {
+				obs.Pass(ctx, name, func(ctx context.Context) (int, error) { return 0, fn(ctx, woken) })
+			}
 			if ctx.Err() != nil {
 				return
 			}

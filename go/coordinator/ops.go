@@ -28,6 +28,9 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 	}
 	nameHTTPSpan(q.ctx(), name)
 	sub := *q
+	if q.r != nil {
+		sub.r = q.r.WithContext(withWriteOperation(q.baseCtx(), name))
+	}
 	sub.body = b
 	if name == "access_onboard" && recOf(b)["code"] != nil {
 		return typedOp(accessSubmitLoginCode)(&sub)
@@ -82,7 +85,7 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 				lock = v
 			}
 		}
-		err = a.store.Write(q.ctx(), &sub, []string{lock}, run)
+		err = a.store.Write(withWriteOperation(q.ctx(), name), &sub, []string{lock}, run)
 	}
 	if err == nil && !read {
 		a.wakeDispatch()
