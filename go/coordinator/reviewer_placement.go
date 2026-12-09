@@ -148,7 +148,7 @@ func reviewQuota(switchPct *float64, readings []Reading, now int64, interval tim
 		return label, latest, time.Time{}
 	}
 	if freshAt == 0 || expired >= freshAt {
-		return "", nil, time.UnixMilli(max(cutoff, expired))
+		return "Quota availability unknown. Waiting for a fresh reading.", nil, time.UnixMilli(max(cutoff, expired))
 	}
 	return "", nil, time.Time{}
 }

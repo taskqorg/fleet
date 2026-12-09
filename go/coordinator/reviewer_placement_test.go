@@ -525,8 +525,8 @@ func TestReviewQuotaSignals(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reason, _, probe := reviewQuota(tc.threshold, tc.reading, now, time.Minute, "sonnet")
-			if reason != "" || probe.IsZero() == tc.wait {
-				t.Fatalf("wait %q, probe %v, want empty wait and probe=%v", reason, probe, tc.wait)
+			if (reason != "") != tc.wait || probe.IsZero() == tc.wait {
+				t.Fatalf("wait %q, probe %v, want wait %v", reason, probe, tc.wait)
 			}
 		})
 	}
@@ -857,33 +857,36 @@ func TestFleetReviewPipelineRole(t *testing.T) {
 
 func TestAutoReviewerDiversityAndFallback(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	q := &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail)}
+	directed := &dispatchExecution{DirectedBy: ptr(testOwnerEmail)}
+	// Person settings are read and written inside a store transaction.
+	choices := func(writerKind string, prefs map[string]contract.BalancePreferenceSetting) []string {
+		t.Helper()
+		var got []string
+		q := &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail)}
+		if err := e.appStore.Write(e.ctx, q, nil, func(q *Request) error {
+			if err := putPersonSettings(q, contract.PersonSettings{Email: testOwnerEmail, HarnessPreferences: prefs}); err != nil {
+				return err
+			}
+			got = orderedAutoReviewChoices(q, directed, writerKind)
+			return nil
+		}); err != nil {
+			t.Fatalf("person settings: %v", err)
+		}
+		return got
+	}
+	codexPreferred := map[string]contract.BalancePreferenceSetting{reviewCodex: {Value: contract.BalancePreferencePrefer}}
 
 	// Writer Codex -> prefers Claude over Codex even if Codex is preferred in person settings.
-	if err := putPersonSettings(q, contract.PersonSettings{
-		Email:              testOwnerEmail,
-		HarnessPreferences: map[string]contract.BalancePreferenceSetting{reviewCodex: {Value: contract.BalancePreferencePrefer}},
-	}); err != nil {
-		t.Fatalf("putPersonSettings: %v", err)
+	if got := choices(reviewCodex, codexPreferred); !slices.Equal(got, []string{reviewClaude, reviewCodex}) {
+		t.Fatalf("writer codex choices = %v, want [claude codex]", got)
 	}
-	codexChoices := orderedAutoReviewChoices(q, &dispatchExecution{DirectedBy: ptr(testOwnerEmail)}, reviewCodex)
-	if !slices.Equal(codexChoices, []string{reviewClaude, reviewCodex}) {
-		t.Fatalf("writer codex choices = %v, want [claude codex]", codexChoices)
-	}
-
 	// Writer Antigravity -> both Claude and Codex are other kinds, ordered by installation preference.
-	agChoices := orderedAutoReviewChoices(q, &dispatchExecution{DirectedBy: ptr(testOwnerEmail)}, "antigravity")
-	if !slices.Equal(agChoices, []string{reviewCodex, reviewClaude}) {
-		t.Fatalf("writer antigravity choices with codex preferred = %v, want [codex claude]", agChoices)
+	if got := choices("antigravity", codexPreferred); !slices.Equal(got, []string{reviewCodex, reviewClaude}) {
+		t.Fatalf("writer antigravity choices with codex preferred = %v, want [codex claude]", got)
 	}
-
 	// Default preference -> existing order [claude codex].
-	if err := putPersonSettings(q, contract.PersonSettings{Email: testOwnerEmail}); err != nil {
-		t.Fatalf("putPersonSettings reset: %v", err)
-	}
-	defaultAgChoices := orderedAutoReviewChoices(q, &dispatchExecution{DirectedBy: ptr(testOwnerEmail)}, "antigravity")
-	if !slices.Equal(defaultAgChoices, []string{reviewClaude, reviewCodex}) {
-		t.Fatalf("writer antigravity default choices = %v, want [claude codex]", defaultAgChoices)
+	if got := choices("antigravity", nil); !slices.Equal(got, []string{reviewClaude, reviewCodex}) {
+		t.Fatalf("writer antigravity default choices = %v, want [claude codex]", got)
 	}
 
 	// Only-one-kind-ready: writer Codex, Claude unavailable -> falls back to Codex with SameKindAsWriter.
