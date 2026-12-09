@@ -126,6 +126,14 @@ journal state. The owner records the desired state. A work kit queue or an `ever
 that state with the external observation and keeps reconciling until they agree, including after
 restart or partial completion. A one-shot cleanup callback cannot satisfy this rule.
 
+### Actor-kind refusal ratchet
+
+Fleet supports, observes and guides authorized work. A refusal must use one of the four grounds under [Question answer authority](fleet-people-access.md#question-answer-authority). The same grounds apply to operation access. Person, service credential and agent run are actor kinds. They confer no independent permission or refusal.
+
+The [actor-kind inventory](actor-kind-inventory.md) records the coordinator's existing predicate sites and every operation declared `agent: no`. `TestActorKindRefusalRatchet` reconstructs the site and operation keys in the required Go gate. It checks direct uses of the inventoried predicates, including uses in routing and attribution, so an added use gets reviewed even when its effect is indirect. A site counts once per statement or field. The short digest on a branch key tracks changes to the code controlled by its predicate. The test reports refusal sites and contract declarations separately.
+
+Delete the corresponding row when removing a site or operation flag. When the check reports a new site, use the resource boundary directly if possible. Add a row for a necessary exception only with an applicable ground above, the named resource and the specific harm the check prevents. The inventory identifies existing violations as `legacy` and existing behavior that permits, routes or attributes work as `non-refusal`. Neither label authorizes adding a refusal. Review any change to the inventory along with its code or contract change.
+
 ## Engineering principles
 
 The owner's standing engineering principles. They bind every attempt, beside the standards above; briefs do not
