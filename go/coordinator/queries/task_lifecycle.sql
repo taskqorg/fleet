@@ -691,7 +691,8 @@ SELECT id,project_id,execution_id,data,asked_by,addressed_to FROM question WHERE
 
 -- name: TaskDeliveryGapHasNewerWork :one
 -- The selected result must be the last primary work apart from these exact
--- verification turns and pre-install observations of the same reviewed merge.
+-- verification turns, ordinary reportless continuations, and the exact
+-- pre-install merge observation for a minor UI publisher.
 SELECT EXISTS (
  SELECT 1 FROM execution x
  JOIN execution base ON base.id=sqlc.arg(result_id) AND x.seq>base.seq
@@ -703,16 +704,15 @@ SELECT EXISTS (
     AND up.task_id IS DISTINCT FROM x.task_id
   ))
  ))
- AND (sqlc.arg(allow_merge_followup)::boolean AND base.problem='unknown:abandoned'
-  AND base.state='failed' AND base.observation='unconfirmed'
-  AND x.kind='agent_run' AND x.state='succeeded' AND x.observation='confirmed' AND x.data->>'report' IS NULL
-  AND x.session_id=base.session_id AND x.project_id=base.project_id
-  AND x.ended_at>=sqlc.arg(merged_at)::timestamptz AND x.ended_at<sqlc.arg(installed_at)::timestamptz
+ AND (
+  x.kind='agent_run' AND x.state='succeeded' AND x.observation='confirmed' AND x.data->>'report' IS NULL
+  AND x.project_id=base.project_id
   AND coalesce(x.data->'refusedArtifacts','[]'::jsonb)='[]'::jsonb
   AND coalesce(x.data->'requiredArtifacts','[]'::jsonb) <@ coalesce(base.data->'requiredArtifacts','[]'::jsonb)
   AND NOT EXISTS (
    SELECT 1 FROM artifact a WHERE a.execution_id=x.id AND a.role='original'
     AND a.tombstoned_at IS NULL AND a.state<>'deleted'
+    AND (NOT sqlc.arg(allow_diagnostics)::boolean OR a.required)
     AND NOT EXISTS (
      SELECT 1 FROM artifact b WHERE b.execution_id=base.id AND b.role='original'
       AND b.tombstoned_at IS NULL AND b.state='stored' AND a.state='stored'
@@ -720,7 +720,20 @@ SELECT EXISTS (
       AND b.project_id=x.project_id AND (b.task_id IS NULL OR b.task_id=x.task_id)
     )
   )
-  AND EXISTS (
+  AND NOT EXISTS (
+   SELECT 1 FROM audit_log a
+   WHERE a.project_id=x.project_id AND split_part(a.target,':',1)='publishing'
+    AND a.field='publish_draft' AND a.value->>'sourceExecutionId'=x.id
+    AND coalesce(a.value->>'error','')=''
+    AND (a.value->>'branch' IS DISTINCT FROM sqlc.arg(branch)::text
+     OR a.value->>'headSha' IS DISTINCT FROM sqlc.arg(head)::text)
+  )
+  AND x.ended_at IS NOT NULL
+  AND (sqlc.arg(ordinary_followups)::boolean OR x.ended_at>=sqlc.arg(installed_at)::timestamptz OR (
+   sqlc.arg(allow_merge_followup)::boolean AND base.problem='unknown:abandoned'
+   AND base.state='failed' AND base.observation='unconfirmed' AND x.session_id=base.session_id
+   AND x.ended_at>=sqlc.arg(merged_at)::timestamptz
+   AND EXISTS (
    SELECT 1 FROM audit_log a
    WHERE a.project_id=x.project_id AND a.target='publishing:taskqorg/fleet' AND a.field='status'
     AND a.value->>'sourceExecutionId'=x.id AND a.value->>'commandId'<>''
@@ -729,7 +742,8 @@ SELECT EXISTS (
     AND a.value->>'kind'='pull_request' AND a.value->>'baseBranch'='main'
     AND a.value->>'number'=sqlc.arg(number)::text AND a.value->>'branch'=sqlc.arg(branch)::text
     AND a.value->>'headSha'=sqlc.arg(head)::text
-  )
+   )
+  ))
  ) IS NOT TRUE
 )::boolean;
 

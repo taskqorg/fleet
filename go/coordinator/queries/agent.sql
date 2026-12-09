@@ -137,3 +137,10 @@ INSERT INTO worker_done(id, execution_id, project_id, payload)
 VALUES (@id, sqlc.narg(execution_id), sqlc.narg(project_id), @payload)
 ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=now(),
  execution_id=excluded.execution_id, project_id=excluded.project_id;
+
+-- name: WorkerDoneAcceptedReport :one
+SELECT EXISTS (
+ SELECT 1 FROM worker_done
+ WHERE execution_id=sqlc.arg(execution_id) AND project_id IS NOT DISTINCT FROM sqlc.narg(project_id)
+  AND payload->>'action'='accepted' AND payload->'report'=sqlc.arg(report)::jsonb
+)::boolean;

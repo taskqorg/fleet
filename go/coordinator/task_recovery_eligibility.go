@@ -16,7 +16,7 @@ var errRecoveryDeliveryPending = fail(409, "The task's delivery is still pending
 // rechecks under its locks and performs the normal admission and transitions.
 func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGetRequest) (*contract.ProblemRecoveryEligibility, error) {
 	bot, _ := problemCaller(q)
-	actions := []string{"retry", "offer", "fail"}
+	actions := []string{"retry", "offer", "complete_with_gap", "fail"}
 	if assignedRecoveryBot(q, p, bot) {
 		if err := checkRecoveryDuty(q, p, bot); err != nil {
 			return recoveryEligibilityRefusal("unauthorized", err)
@@ -43,6 +43,8 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 				err = previewTaskRecoveryRetry(q, t, latest, kind)
 			case "offer":
 				err = previewTaskRecoveryOffer(q, t, latest)
+			case "complete_with_gap":
+				_, err = planRecoveryDeliveredGap(q, t)
 			case "supersede":
 				sourceID, prURL := strings.TrimSpace(deref(r.SourceTaskId)), strings.TrimSpace(deref(r.PrUrl))
 				if sourceID == "" || prURL == "" {

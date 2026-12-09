@@ -544,6 +544,8 @@ func TestMinorUIFastTrack(t *testing.T) {
 	gapID := newID()
 	gapKey := deliveryCheckKey(task.Id, "Verify the corrected label", pr)
 	addRun(gapID, doc{"report": doc{"outcome": "failed", "liveCheck": gapKey, "liveCheckGap": "missing_fixture", "summary": "Synthetic fixture was unavailable"}})
+	exec(`INSERT INTO task_delivery_verification (verification_key,task_id,project_id,execution_id,deadline,attempt)
+		VALUES ($1,$2,'fleet',$3,now(),1)`, gapKey, task.Id, gapID)
 	gapProbe := func(want bool) {
 		t.Helper()
 		rollback := errors.New("roll back successful recovery probe")
@@ -553,12 +555,13 @@ func TestMinorUIFastTrack(t *testing.T) {
 				return err
 			}
 			current.CompletionRequirements = jsonBytes(doc{"visualImpact": "minor-ui"})
-			latest, err := executionMaybe(q, gapID)
+			policy := deliveryPolicyForProject(q, deref(current.ProjectID))
+			policy.autoAccept = true
+			attempts, err := q.db().TaskDeliveryVerificationAttempts(q.ctx(), gapKey)
 			if err != nil {
 				return err
 			}
-			completed, err := completeDeliveredWithGap(q, current, latest, pr, gapKey,
-				deliveryProjectPolicy{autoAccept: true}, []db.TaskDeliveryVerification{{ExecutionID: gapID}}, "")
+			completed, err := autoCompleteDeliveredWithGap(q, current, pr, "Verify the corrected label", gapKey, policy, attempts)
 			if err != nil {
 				return err
 			}
