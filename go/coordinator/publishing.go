@@ -170,8 +170,12 @@ func hostCapsHaveLegacyRepo(caps []string, ref contract.RepoRef) bool {
 }
 
 func hostHasProjectPublishingCapability(caps []string, settings runSettings, hostID string, appReady bool) bool {
+	return hostProjectPublishingMissingReason(caps, settings, hostID, appReady) == ""
+}
+
+func hostProjectPublishingMissingReason(caps []string, settings runSettings, hostID string, appReady bool) string {
 	if len(settings.Repos) == 0 {
-		return false
+		return "project forge connection unavailable on " + hostID
 	}
 	var envRepo *string
 	for _, co := range settings.Environments {
@@ -185,12 +189,25 @@ func hostHasProjectPublishingCapability(caps []string, settings runSettings, hos
 			ref, ok := contract.ParseRepoRemote(r.Remote, r.Forge, r.Host)
 			if !ok {
 				legacy := strings.TrimSuffix(strings.TrimPrefix(r.Remote, "https://github.com/"), ".git")
-				return legacy != "" && contract.HasCapability(caps, contract.ForgeCapability(legacy))
+				if legacy != "" && contract.HasCapability(caps, contract.ForgeCapability(legacy)) {
+					return ""
+				}
+				return "project forge connection unavailable on " + hostID
 			}
-			return publishingHostHasRoute(caps, ref, hostID, appReady)
+			if publishingHostHasRoute(caps, ref, hostID, appReady) {
+				return ""
+			}
+			switch ref.Provider {
+			case "gitlab":
+				return "project forge connection unavailable on " + hostID + ": install " + ref.Host + " token in FLEET_FORGE_CONFIG_DIR/glab/config.yml (and ensure FLEET_FORGE_REPOSITORIES includes " + ref.Host + "/" + ref.Slug + ") and restart executor"
+			case "github":
+				return "project forge connection unavailable on " + hostID + ": install github.com token in FLEET_FORGE_CONFIG_DIR/hosts.yml (and ensure FLEET_FORGE_REPOSITORIES includes " + ref.Slug + ") and restart executor"
+			default:
+				return "project forge connection unavailable on " + hostID
+			}
 		}
 	}
-	return false
+	return "project forge connection unavailable on " + hostID
 }
 
 func publishingRemoteAppSource(hostID string, ref contract.RepoRef) bool {
