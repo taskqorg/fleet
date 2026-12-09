@@ -73,6 +73,8 @@ func TestRunWorkHostReceipt(t *testing.T) {
 		{"open-handoff", "succeeded"}, {"finished-handoff", "failed"},
 		{"session-delivered", "succeeded"}, {"other-session-delivered", "failed"}, {"session-rework", "failed"},
 		{"session-failed-report", "failed"}, {"session-rejected", "failed"}, {"handoff-chain", "failed"},
+		{"earlier-helper-open", "succeeded"}, {"earlier-helper-new-helper", "failed"},
+		{"session-delivered-pr-task", "failed"}, {"session-delivered-artifact-rules", "succeeded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task, session, run := newID(), newID(), newID()
@@ -167,7 +169,33 @@ func TestRunWorkHostReceipt(t *testing.T) {
 				lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,created_by_execution_id) VALUES($1,$2,$3)`, helper, testOwnerEmail, run)
 				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,directed_by,started_at)
 					VALUES($1,'agent_run',$2::execution_state,'confirmed',$3,$4,now())`, newID(), state, helper, testOwnerEmail)
-			case "session-delivered", "other-session-delivered", "session-rework", "session-failed-report", "session-rejected":
+			case "earlier-helper-open", "earlier-helper-new-helper":
+				// The worker passed on its helper conversation; this child-result wake
+				// acknowledges another helper while that one still works.
+				worker := newID()
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,started_at,ended_at,data)
+					VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now()-interval '1 hour',now()-interval '50 minutes',
+					'{"runHealth":{"handoff":true}}')`, worker, task, session, testOwnerEmail)
+				lifecycleSQL(t, e, `UPDATE execution SET seq=(SELECT max(seq)+1 FROM execution),
+					data=data||'{"automationSource":"builtin:child-result"}' WHERE id=$1`, run)
+				starters := []string{worker}
+				if tc.name == "earlier-helper-new-helper" {
+					starters = append(starters, run) // this wake starts yet another helper
+				}
+				for _, by := range starters {
+					helper := newID()
+					lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,created_by_execution_id) VALUES($1,$2,$3)`, helper, testOwnerEmail, by)
+					lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,directed_by,started_at)
+						VALUES($1,'agent_run','running','confirmed',$2,$3,now())`, newID(), helper, testOwnerEmail)
+				}
+			case "session-delivered", "other-session-delivered", "session-rework", "session-failed-report", "session-rejected",
+				"session-delivered-pr-task", "session-delivered-artifact-rules":
+				switch tc.name {
+				case "session-delivered-pr-task":
+					lifecycleSQL(t, e, `UPDATE task SET result_destination='The reviewed pull request' WHERE id=$1`, task)
+				case "session-delivered-artifact-rules":
+					lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"artifacts":["walkthrough*.md"]}' WHERE id=$1`, task)
+				}
 				// An earlier run stored the result; this follow-up turn only acknowledged.
 				where, outcome := session, "succeeded"
 				if tc.name == "other-session-delivered" {
@@ -391,6 +419,40 @@ func TestSessionDeliveredResultSelection(t *testing.T) {
 			}
 			if (got.id == report) != tc.selected {
 				t.Fatalf("selected %q; want the report run selected=%v", got.id, tc.selected)
+			}
+		})
+	}
+}
+
+// A helper conversation a task run started holds back the task's offer while
+// it works or awaits placement, but not once it has stayed unplaced past the
+// placement defect window: a reviewer that never places cannot block it.
+func TestHelperConversationPendingWork(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, tc := range []struct {
+		name, state string
+		age         time.Duration
+		pending     bool
+	}{
+		{"running", "running", time.Hour, true}, {"waiting", "waiting", time.Hour, true},
+		{"preparing-recent", "preparing", time.Minute, true}, {"preparing-unplaced", "preparing", 10 * time.Minute, false},
+		{"finished", "succeeded", time.Minute, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, session, run := newID(), newID(), newID()
+			lifecycleTask(t, e, task, session, run, "succeeded")
+			helper := newID()
+			lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,created_by_execution_id) VALUES($1,$2,$3)`, helper, testOwnerEmail, run)
+			created := time.Now().Add(-tc.age)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,directed_by,data)
+				VALUES($1,'agent_run',$2::execution_state,'confirmed',$3,$4,jsonb_build_object('createdAt',$5::bigint))`,
+				newID(), tc.state, helper, testOwnerEmail, created.UnixMilli())
+			var pending bool
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
+				pending, err = q.db().TaskHasPendingWork(q.ctx(), &task)
+				return err
+			}); err != nil || pending != tc.pending {
+				t.Fatalf("pending = %v, want %v (%v)", pending, tc.pending, err)
 			}
 		})
 	}

@@ -952,6 +952,9 @@ func artifactGate(q *Request, id string, declared []string) (rawObject, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := deliveredRunMeetsTaskRules(q, id, r); err != nil {
+		return nil, err
+	}
 	var gate any = struct{}{}
 	if re := r.refusedError(); re != nil {
 		gate = struct {
@@ -968,6 +971,29 @@ func artifactGate(q *Request, id string, declared []string) (rawObject, error) {
 	}
 	var out rawObject
 	return out, json.Unmarshal(jsonBytes(gate), &out)
+}
+
+// deliveredRunMeetsTaskRules: the task's artifact rules (completionRequirements.artifacts) are met by the run whose
+// result an acknowledge-only wake keeps (sessionDeliveredRun); that run passed this same check when it finished. The
+// wake itself stores nothing, so it is not failed for files it was never meant to produce. Its own declared and
+// required outputs are still checked.
+func deliveredRunMeetsTaskRules(q *Request, id string, r *ArtifactRequirement) error {
+	if len(r.Missing) == 0 {
+		return nil
+	}
+	e, err := execGet(withTx(q), q.app, id)
+	if err != nil || e.TaskID == nil {
+		return err
+	}
+	t, err := taskLoad(q, *e.TaskID)
+	if err != nil {
+		return err
+	}
+	delivered, err := sessionDeliveredRun(q, t, id)
+	if err == nil && delivered != "" {
+		r.Missing = nil
+	}
+	return err
 }
 
 // executionWait: the fields of an execution record that waits for its artifacts (artifactGate, settleWaitingAs).
@@ -1018,6 +1044,9 @@ func settleWaitingAs(ctx context.Context, a *App, id, expired string) error {
 		}
 		r, err := artifactRequirement(withTx(q), a, id, declaredNames(jsonStrings(w.DeclaredArtifacts)))
 		if err != nil {
+			return err
+		}
+		if err := deliveredRunMeetsTaskRules(q, id, r); err != nil {
 			return err
 		}
 		if expired == "" && r.stillUploading() {

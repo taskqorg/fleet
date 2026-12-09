@@ -131,19 +131,33 @@ SELECT name FROM artifact WHERE execution_id=$1 AND state='stored' AND role='ori
  AND scope='prod' AND deleted_at IS NULL AND tombstoned_at IS NULL;
 
 -- name: RunHealthOpenHandoff :one
--- Work this run handed off and that is still active: its delegations and the conversations it started. A run whose
--- previous run in the conversation already passed on a handoff gets no handoff credit, which bounds a helper chain.
-SELECT (EXISTS (
- SELECT 1 FROM execution c
- WHERE c.tombstoned_at IS NULL AND c.state IN ('preparing','running','waiting')
-  AND (c.parent_execution_id= @id::text OR c.session_id IN (
-   SELECT s.id FROM session s WHERE s.created_by_execution_id= @id::text AND s.tombstoned_at IS NULL))
-) AND NOT coalesce((
- SELECT (prev.data#>>'{runHealth,handoff}')::boolean FROM execution cur
- JOIN execution prev ON prev.session_id=cur.session_id AND prev.task_id=cur.task_id AND prev.seq<cur.seq
- WHERE cur.id= @id::text AND prev.tombstoned_at IS NULL AND task_primary_attempt(prev)
- ORDER BY prev.seq DESC LIMIT 1
-), false))::boolean;
+-- Work handed off and still active: delegations and conversations started by this run or by an earlier run of the
+-- same task conversation. Waiting on an earlier run's helpers is a handoff when this run started none itself, such as
+-- a child-result wake while another helper still works. A run that starts a helper gets the credit only when the
+-- previous run of the conversation did not already pass on a handoff, which bounds a helper chain.
+WITH cur AS (SELECT id, session_id, task_id, seq FROM execution WHERE id= @id::text),
+runs AS (
+ SELECT prev.id, prev.id = cur.id AS own FROM cur JOIN execution prev ON prev.session_id=cur.session_id
+  AND prev.task_id=cur.task_id AND prev.seq<=cur.seq AND prev.tombstoned_at IS NULL
+),
+open AS (
+ SELECT r.own FROM runs r JOIN execution c ON c.tombstoned_at IS NULL AND c.state IN ('preparing','running','waiting')
+  AND (c.parent_execution_id=r.id OR c.session_id IN (
+   SELECT s.id FROM session s WHERE s.created_by_execution_id=r.id AND s.tombstoned_at IS NULL))
+),
+started AS (
+ SELECT EXISTS (SELECT 1 FROM execution c WHERE c.parent_execution_id= @id::text)
+  OR EXISTS (SELECT 1 FROM session s WHERE s.created_by_execution_id= @id::text) AS started_any
+),
+previous AS (
+ SELECT coalesce((SELECT (prev.data#>>'{runHealth,handoff}')::boolean FROM cur
+  JOIN execution prev ON prev.session_id=cur.session_id AND prev.task_id=cur.task_id AND prev.seq<cur.seq
+  WHERE prev.tombstoned_at IS NULL AND task_primary_attempt(prev) ORDER BY prev.seq DESC LIMIT 1), false) AS handoff
+)
+SELECT (
+ (EXISTS (SELECT 1 FROM open WHERE own) AND NOT (SELECT handoff FROM previous))
+ OR (EXISTS (SELECT 1 FROM open WHERE NOT own) AND NOT (SELECT started_any FROM started))
+)::boolean;
 
 -- name: RunHealthQuestionOrDelivery :one
 SELECT (
