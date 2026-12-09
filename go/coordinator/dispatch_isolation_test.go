@@ -237,3 +237,54 @@ func TestDispatchRecordsDefectPlacementWait(t *testing.T) {
 		}
 	})
 }
+
+// A continuation's home holds the run: dispatch rebuilds the home from the
+// earlier turn of the conversation (loadDispatchHomes), and only that route
+// counts. A home refused for a defect is a defect wait even though another
+// host could take the run.
+func TestDispatchHeldHomeDefectWait(t *testing.T) {
+	t.Setenv("FLEET_DEFAULT_ACCOUNT_BINDING", "")
+	e := openTestCoordinator(t, false)
+	const home, other = "home-host", "good-host"
+	secrets := map[string]string{}
+	for _, host := range []string{home, other} {
+		secrets[host] = e.registerHost(t, host)
+		lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+			VALUES ($1,$1,'codex',$2,'all',$3)`, "account-"+host, testOwnerEmail,
+			jsonBytes(doc{"bindings": []doc{{"hostId": host, "binding": host + "-login", "readiness": "ready"}}}))
+	}
+	poll := func(host string, caps ...string) {
+		t.Helper()
+		if code, reply := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
+			HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(), Capabilities: caps,
+		}, map[string]string{"Authorization": "Bearer " + secrets[host]}); code != 200 {
+			t.Fatalf("poll %s: %d %v", host, code, reply)
+		}
+	}
+	poll(home, "codex") // no start-access-v1 for a read-only start: a defect-class refusal
+	var session contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"profileId": "codex-researcher", "requestId": newID(), "access": "read",
+		"text": "Run the invented dispatch fixture."}, e.ownerHeaders(), &session)
+	id, _ := jsonText(session.ExecutionId)
+	// An earlier turn of this conversation ran on the home host with its login.
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,host_id,harness,directed_by,started_at,ended_at,seq,data)
+		SELECT $1,'agent_run','succeeded','confirmed',session_id,$3,'codex',directed_by,now()-interval '1 hour',now()-interval '50 minutes',seq-1,
+		jsonb_build_object('effectiveAccount',jsonb_build_object('accountId','account-'||$3,'binding',$3||'-login'),'dispatch',jsonb_build_object('harness','codex'))
+		FROM execution WHERE id=$2`, newID(), id, home)
+	lifecycleSQL(t, e, `UPDATE execution SET data=jsonb_set(jsonb_set(jsonb_set(data,'{dispatch,last}',to_jsonb($2::text)),
+		'{dispatch,lastAccount}',to_jsonb('account-'||$2)),'{dispatch,lastBinding}',to_jsonb($2||'-login')) WHERE id=$1`, id, home)
+	poll(other, string(contract.CapabilityStartAccessV1), "codex")
+	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	var wait string
+	var defect bool
+	var starts int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(wait_reason,''), coalesce((data->>'placementDefect')::boolean,false),
+		(SELECT count(*) FROM command WHERE execution_id=$1 AND kind='start') FROM execution WHERE id=$1`, id).Scan(&wait, &defect, &starts); err != nil {
+		t.Fatal(err)
+	}
+	if wait == "" || starts != 0 || !defect {
+		t.Fatalf("held home: wait %q starts %d flag %v, want a flagged wait without a start", wait, starts, defect)
+	}
+}

@@ -95,7 +95,13 @@ func TestDispatchWaitsForForgeMergeReadiness(t *testing.T) {
 			t.Fatalf("got %d start commands and wait %q, want %d and %q", count, wait, want, detail)
 		}
 	}
+	// A stale defect flag from an earlier wait does not survive the merge-probe wait.
+	lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"placementDefect":true}' WHERE id=$1`, id)
 	check(0, "Waiting for forge merge permission check")
+	var stale bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce((data->>'placementDefect')::boolean,false) FROM execution WHERE id=$1`, id).Scan(&stale); err != nil || stale {
+		t.Fatalf("merge-probe wait kept the defect flag: %v %v", stale, err)
+	}
 	var probes int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM command WHERE project_id=$1 AND kind='readiness'`, project).Scan(&probes); err != nil || probes != 1 {
 		t.Fatalf("expected one initial readiness probe, got %d: %v", probes, err)
