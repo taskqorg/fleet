@@ -131,3 +131,42 @@ func TestProjectToolsMatchOperations(t *testing.T) {
 		t.Fatal("no project operation was compared")
 	}
 }
+
+// Requirement: session_start's inputSchema in mcp-tools.json (the only schema an agent sees) declares every property of
+// the contract's SessionStartRequest, with the same JSON kind, except the caller fields the coordinator binds
+// (agentArgs). Risk (2026-12-09 canary, fault 3): #1835 added reviewHeadSha and reviewBranch to the contract only;
+// Codex and Claude passed them anyway, Gemini followed the declared schema, so its reviewers checked out the base and
+// failed every review.
+func TestSessionStartToolDeclaresContract(t *testing.T) {
+	raw, err := os.ReadFile("../../contracts/ops-sessions.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Defs map[string]struct {
+			Properties map[string]map[string]any `json:"properties"`
+		} `json:"$defs"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	req, ok := doc.Defs["SessionStartRequest"]
+	if !ok || len(req.Properties) == 0 {
+		t.Fatal("contracts/ops-sessions.schema.json has no SessionStartRequest properties")
+	}
+	bound := []string{"callerSessionId", "callerExecutionId"} // set by the coordinator for an agent's call
+	tool := toolSchemas["session_start"]
+	for name, p := range req.Properties {
+		if slices.Contains(bound, name) {
+			continue
+		}
+		declared, ok := tool.Properties[name]
+		if !ok {
+			t.Errorf("session_start: the contract takes %s, mcp-tools.json does not declare it", name)
+			continue
+		}
+		if want, _ := p["type"].(string); want != "" && declared.Type != want {
+			t.Errorf("session_start: %s is %q in mcp-tools.json, %q in the contract", name, declared.Type, want)
+		}
+	}
+}
