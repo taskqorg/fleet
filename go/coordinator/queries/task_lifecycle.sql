@@ -200,7 +200,8 @@ WHERE t.state IN ('waiting','in_progress') AND t.tombstoned_at IS NULL
   OR (
    ((
     t.state='waiting' AND t.held_by IS NULL
-    AND t.wait_reason IN ('awaiting result','awaiting recovery')
+    AND t.wait_reason IN ('awaiting result','awaiting recovery',
+      'awaiting delivery proof (project delivery observer)','awaiting live-check proof (authorized verification execution)')
     AND coalesce(recovery.deadline,
       greatest(t.state_at,latest.ended_at) + sqlc.arg(recovery_window_seconds)::int * interval '1 second') <= now()
     AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
