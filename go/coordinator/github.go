@@ -184,6 +184,10 @@ func githubRead(ctx context.Context, a *App, project, tool string, args map[stri
 	if err != nil {
 		return nil, keyed, err
 	}
+	key, err := githubReadKey(tool, args)
+	if err != nil {
+		return nil, keyed, err
+	}
 	ttl := 30 * time.Second
 	if !keyed {
 		ttl = 5 * time.Minute
@@ -192,14 +196,14 @@ func githubRead(ctx context.Context, a *App, project, tool string, args map[stri
 		}
 	}
 	// A keyed reply is served only to the project its token was minted for; the public reply is the same for all.
-	cacheKey := "public " + path
+	cacheKey := "public " + key
 	if keyed {
-		cacheKey = "key " + connection + " " + project + " " + path
+		cacheKey = "key " + connection + " " + project + " " + key
 	}
 	public := func() ([]byte, error) {
 		// A failed public read is kept too (a rate-limited address must not ask again before the cache expires), but
 		// not a caller that left: its cancelled read says nothing about GitHub.
-		return githubOnce(ctx, "public "+path, 5*time.Minute, func() ([]byte, error) {
+		return githubOnce(ctx, "public "+key, 5*time.Minute, func() ([]byte, error) {
 			return forgePollRead(ctx, a, project, "github", "public", tool, func() ([]byte, providerPollReply, error) {
 				return githubPublic(ctx, path)
 			})

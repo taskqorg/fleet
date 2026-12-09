@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,6 +63,8 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 // A pull request waiting in GitHub's merge queue shows no running check on its head and no REST field: only the
 // GraphQL merge queue entry says a merge is in flight, as GitLab's merge-when-pipeline-succeeds does. An entry GitHub
 // marks UNMERGEABLE, or none (removed after a failed group or a conflict), leaves the observation as it was.
+// The read only adds evidence: when it fails the observation stays as the REST reads made it (logged, never a
+// recovery read error), and a push between the two reads defers the pass to the next poll.
 func observeGitHubRecoveryQueue(ctx context.Context, target deliveryRecoveryTarget, read gitLabDeliveryRead, o deliveryRecoveryObservation) (deliveryRecoveryObservation, error) {
 	var reply struct {
 		Data struct {
@@ -76,15 +79,26 @@ func observeGitHubRecoveryQueue(ctx context.Context, target deliveryRecoveryTarg
 		}
 		Errors []json.RawMessage
 	}
-	if err := readGitLabDelivery(ctx, read, "delivery_merge_queue_entry", map[string]string{"number": target.worker.Number}, &reply); err != nil {
-		return o, err
+	unread := func(reason string) (deliveryRecoveryObservation, error) {
+		log.Printf("delivery recovery %s: merge queue entry unread, kept the REST observation: %s", target.key(), reason)
+		return o, nil
 	}
-	if len(reply.Errors) > 0 || reply.Data.Repository == nil || reply.Data.Repository.PullRequest == nil {
-		return o, errors.New("GitHub merge queue entry is unreadable")
+	if err := readGitLabDelivery(ctx, read, "delivery_merge_queue_entry", map[string]string{"number": target.worker.Number}, &reply); err != nil {
+		var deferred *providerPollDeferred
+		if errors.As(err, &deferred) {
+			return o, err
+		}
+		return unread(err.Error())
+	}
+	if len(reply.Errors) > 0 {
+		return unread("GraphQL errors " + string(jsonBytes(reply.Errors)))
+	}
+	if reply.Data.Repository == nil || reply.Data.Repository.PullRequest == nil {
+		return unread("no repository or pull request in the reply")
 	}
 	pr := reply.Data.Repository.PullRequest
 	if strconv.FormatInt(pr.Number, 10) != target.worker.Number {
-		return o, errors.New("GitHub returned the merge queue entry of a different pull request")
+		return unread("the reply names pull request " + strconv.FormatInt(pr.Number, 10))
 	}
 	switch pr.State {
 	case "MERGED":
@@ -96,7 +110,8 @@ func observeGitHubRecoveryQueue(ctx context.Context, target deliveryRecoveryTarg
 		return o, nil
 	}
 	if pr.HeadRefOid != o.head {
-		return o, errors.New("GitHub returned the merge queue entry for a different head")
+		// A push between the REST and GraphQL reads: the next poll reads the new head.
+		return o, &providerPollDeferred{until: time.Now()}
 	}
 	if e := pr.MergeQueueEntry; e != nil {
 		switch e.State {

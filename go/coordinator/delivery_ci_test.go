@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"fleet/contract"
@@ -488,21 +489,44 @@ func TestGitHubDeliveryRecoveryReadsOnlyRequiredCurrentHead(t *testing.T) {
 }
 
 func TestGitHubDeliveryRecoveryObservesMergeQueue(t *testing.T) {
-	head := strings.Repeat("a", 40)
+	head, other := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	target := deliveryRecoveryTarget{
 		ref:    contract.RepoRef{Provider: "github", Slug: "invented/delivery"},
 		worker: db.DeliveryCIWorkersRow{Number: "42", Branch: "fleet/topic", BaseBranch: "release/v2"},
 	}
+	entry := func(state, entry, head string) []byte {
+		e := any(nil)
+		if entry != "" {
+			e = doc{"state": entry}
+		}
+		return jsonBytes(doc{"data": doc{"repository": doc{"pullRequest": doc{
+			"number": 42, "state": state, "headRefOid": head, "mergeQueueEntry": e}}}})
+	}
 	for _, tc := range []struct {
-		name, state, entry string // entry: the merge queue entry's state, "" for none
-		queued, merged     bool
-		want               deliveryRecoveryCode
+		name     string
+		reply    []byte // the merge queue read's reply; nil: the read fails
+		mqCI     bool   // the delivery pass saw the pull request in a merge group run
+		queued   bool
+		merged   bool
+		closed   bool
+		deferred bool // a push between the reads defers the pass
+		want     deliveryRecoveryCode
 	}{
-		{name: "queued", state: "OPEN", entry: "QUEUED", queued: true},
-		{name: "awaiting the merge group", state: "OPEN", entry: "AWAITING_CHECKS", queued: true},
-		{name: "dequeued after a failed group", state: "OPEN", want: deliveryMerge},
-		{name: "unmergeable entry", state: "OPEN", entry: "UNMERGEABLE", want: deliveryMerge},
-		{name: "merged by the queue", state: "MERGED", merged: true},
+		{name: "queued", reply: entry("OPEN", "QUEUED", head), queued: true},
+		{name: "awaiting the merge group", reply: entry("OPEN", "AWAITING_CHECKS", head), queued: true},
+		{name: "mergeable entry", reply: entry("OPEN", "MERGEABLE", head), queued: true},
+		{name: "locked entry", reply: entry("OPEN", "LOCKED", head), queued: true},
+		{name: "dequeued after a failed group", reply: entry("OPEN", "", head), want: deliveryMerge},
+		{name: "unmergeable entry", reply: entry("OPEN", "UNMERGEABLE", head), want: deliveryMerge},
+		{name: "merged by the queue", reply: entry("MERGED", "", head), merged: true, closed: true},
+		{name: "closed after the REST read", reply: entry("CLOSED", "", head), closed: true},
+		{name: "pushed between the reads", reply: entry("OPEN", "QUEUED", other), deferred: true},
+		{name: "transport failure", want: deliveryMerge},
+		{name: "transport failure in a merge group run", mqCI: true, queued: true},
+		{name: "GraphQL errors", reply: []byte(`{"data":null,"errors":[{"type":"RATE_LIMITED","message":"invented"}]}`), want: deliveryMerge},
+		{name: "GraphQL errors in a merge group run", reply: []byte(`{"errors":[{"type":"RATE_LIMITED"}]}`), mqCI: true, queued: true},
+		{name: "no pull request", reply: []byte(`{"data":{"repository":{"pullRequest":null}}}`), want: deliveryMerge},
+		{name: "dequeued in a merge group run", reply: entry("OPEN", "", head), mqCI: true, queued: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pr := ghPull{Number: 42, State: "open", MergeState: "clean"}
@@ -523,24 +547,31 @@ func TestGitHubDeliveryRecoveryObservesMergeQueue(t *testing.T) {
 					}}), nil
 				case "delivery_merge_queue_entry":
 					asked = append(asked, fields["number"])
-					entry := any(nil)
-					if tc.entry != "" {
-						entry = doc{"state": tc.entry}
+					if tc.reply == nil {
+						return nil, fmt.Errorf("github delivery_merge_queue_entry: %w", errNotGranted)
 					}
-					return jsonBytes(doc{"data": doc{"repository": doc{"pullRequest": doc{
-						"number": 42, "state": tc.state, "headRefOid": head, "mergeQueueEntry": entry}}}}), nil
+					return tc.reply, nil
 				default:
 					t.Fatalf("unexpected forge read %s", tool)
 					return nil, nil
 				}
 			}
-			o, err := observeGitHubRecovery(t.Context(), target, read)
-			if err != nil || !slices.Equal(asked, []string{"42"}) {
-				t.Fatalf("merge queue reads %v, error %v, want one read of pull request 42", asked, err)
+			var queue []int64
+			if tc.mqCI {
+				queue = []int64{41, 42}
 			}
-			// A merge closes recovery before any work is chosen (admitDeliveryCIWorker).
-			if o.queued != tc.queued || o.merged != tc.merged || !tc.merged && o.work(true).code != tc.want {
-				t.Fatalf("observation queued=%v merged=%v work %q, want %v, %v and %q", o.queued, o.merged, o.work(true).code, tc.queued, tc.merged, tc.want)
+			o, err := observeDeliveryRecovery(t.Context(), target, queue, read)
+			var deferred *providerPollDeferred
+			if !slices.Equal(asked, []string{"42"}) || errors.As(err, &deferred) != tc.deferred || err != nil && !tc.deferred {
+				t.Fatalf("merge queue reads %v, error %v, want one read of pull request 42 and deferred %v", asked, err, tc.deferred)
+			}
+			if tc.deferred {
+				return // deliveryCIWorkerPoll writes nothing for a deferred pass
+			}
+			// A merge or close is decided before any work (admitDeliveryCIWorker).
+			if o.queued != tc.queued || o.merged != tc.merged || o.closed != tc.closed || !tc.closed && o.work(true).code != tc.want {
+				t.Fatalf("observation queued=%v merged=%v closed=%v work %q, want %v, %v, %v and %q",
+					o.queued, o.merged, o.closed, o.work(true).code, tc.queued, tc.merged, tc.closed, tc.want)
 			}
 		})
 	}

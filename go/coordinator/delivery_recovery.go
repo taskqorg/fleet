@@ -166,15 +166,7 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 	readProject := func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
 		return read(ctx, deref(target.worker.ProjectID), tool, args)
 	}
-	var o deliveryRecoveryObservation
-	var err error
-	if target.ref.Provider == "github" {
-		o, err = observeGitHubRecovery(ctx, target, readProject)
-		number, _ := strconv.ParseInt(target.worker.Number, 10, 64)
-		o.queued = o.queued || slices.Contains(queue, number)
-	} else {
-		o, err = observeGitLabRecovery(ctx, target, readProject)
-	}
+	o, err := observeDeliveryRecovery(ctx, target, queue, readProject)
 	var deferred *providerPollDeferred
 	if errors.As(err, &deferred) {
 		return nil
@@ -182,6 +174,18 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 	return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		return admitDeliveryCIWorker(q, target, o, err)
 	})
+}
+
+// observeDeliveryRecovery reads the change on its forge. A GitHub pull request the delivery pass saw in a merge
+// group run (queue) stays queued whatever the merge queue entry read found.
+func observeDeliveryRecovery(ctx context.Context, target deliveryRecoveryTarget, queue []int64, read gitLabDeliveryRead) (deliveryRecoveryObservation, error) {
+	if target.ref.Provider != "github" {
+		return observeGitLabRecovery(ctx, target, read)
+	}
+	o, err := observeGitHubRecovery(ctx, target, read)
+	number, _ := strconv.ParseInt(target.worker.Number, 10, 64)
+	o.queued = o.queued || slices.Contains(queue, number)
+	return o, err
 }
 
 func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o deliveryRecoveryObservation, readErr error) error {
