@@ -695,6 +695,14 @@ type botWakeReq struct {
 	PMChange       *pmChangeWake
 }
 
+// wakeDropped is the journal record of a wake that was not sent and has no trigger log to hold it.
+type wakeDropped struct {
+	Cause  string `json:"cause"`
+	Thread string `json:"thread"`
+	Source string `json:"source"`
+	Reason string `json:"reason"`
+}
+
 // admitBotWake: a wake's turn in the bot's conversation for its subject (Run now, a trigger). A busy conversation
 // queues the message as its next turn (fleet-conversations.md#rules); a paused bot's trigger wake is logged in
 // trigger_log and not sent. Reply: the run (nil when queued or skipped), the conversation, and whether the wake was
@@ -718,11 +726,8 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	}
 	if req.CheckPause && b.Paused {
 		if req.Trigger == nil {
-			if err := audit(q, "bot:"+b.Id, "wake_dropped", nil, map[string]any{
-				"cause":  req.Cause,
-				"thread": req.Thread,
-				"source": req.Source,
-				"reason": "paused",
+			if err := audit(q, "bot:"+b.Id, "wake_dropped", nil, wakeDropped{
+				Cause: req.Cause, Thread: req.Thread, Source: req.Source, Reason: "paused",
 			}, auditExtra{ProjectID: &b.ProjectId, Note: req.DedupKey}); err != nil {
 				return nil, "", false, err
 			}

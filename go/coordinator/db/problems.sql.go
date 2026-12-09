@@ -282,6 +282,61 @@ func (q *Queries) OpenDeliveryProblems(ctx context.Context, arg OpenDeliveryProb
 	return items, nil
 }
 
+const problemBotReaders = `-- name: ProblemBotReaders :many
+SELECT p.id, p.seq, p.owner_bot_id::text AS bot_id, p.phase_at,
+ coalesce(b.paused, false)::bool AS paused,
+ (b.tombstoned_at IS NOT NULL)::bool AS stopped,
+ (SELECT count(*) FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed) AND coalesce(t.last_error, '') <> '')::int AS failing,
+ (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz AS last_run
+FROM problem p LEFT JOIN bot b ON b.id = p.owner_bot_id
+WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM question qu WHERE qu.id = p.question_id AND qu.state = 'open')
+ORDER BY p.seq
+`
+
+type ProblemBotReadersRow struct {
+	ID      string
+	Seq     int64
+	BotID   string
+	PhaseAt time.Time
+	Paused  bool
+	Stopped bool
+	Failing int32
+	LastRun pgtype.Timestamptz
+}
+
+// Open Problems owned by a bot and not waiting on an open question, with what the active-reader pass needs to tell
+// whether that bot can act: its pause, whether it was removed, its failing Problem triggers and its last run. An owner
+// with no bot row is not stopped: it has no run, so the pass moves its item once the escalation window has passed.
+func (q *Queries) ProblemBotReaders(ctx context.Context) ([]ProblemBotReadersRow, error) {
+	rows, err := q.db.Query(ctx, problemBotReaders)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProblemBotReadersRow
+	for rows.Next() {
+		var i ProblemBotReadersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Seq,
+			&i.BotID,
+			&i.PhaseAt,
+			&i.Paused,
+			&i.Stopped,
+			&i.Failing,
+			&i.LastRun,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const problemBySeq = `-- name: ProblemBySeq :one
 SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until FROM problem WHERE seq = $1
 `
@@ -676,6 +731,20 @@ func (q *Queries) ProblemOpenGet(ctx context.Context, cause string) (Problem, er
 		&i.SnoozedUntil,
 	)
 	return i, err
+}
+
+const problemOwnerMove = `-- name: ProblemOwnerMove :exec
+UPDATE problem SET owner_bot_id = $1::text WHERE id = $2::text
+`
+
+type ProblemOwnerMoveParams struct {
+	Bot *string
+	ID  string
+}
+
+func (q *Queries) ProblemOwnerMove(ctx context.Context, arg ProblemOwnerMoveParams) error {
+	_, err := q.db.Exec(ctx, problemOwnerMove, arg.Bot, arg.ID)
+	return err
 }
 
 const problemOwnerName = `-- name: ProblemOwnerName :one
@@ -1587,6 +1656,72 @@ func (q *Queries) PublishingProblemsForTechnicalAsk(ctx context.Context, arg Pub
 		return nil, err
 	}
 	return items, nil
+}
+
+const questionBotReaders = `-- name: QuestionBotReaders :many
+SELECT qu.id, coalesce(qu.code, qu.id)::text AS code, substring(qu.addressed_to FROM 5)::text AS bot_id, qu.asked_at,
+ coalesce(b.paused, false)::bool AS paused,
+ (b.tombstoned_at IS NOT NULL)::bool AS stopped,
+ (SELECT count(*) FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND coalesce(t.last_error, '') <> '')::int AS failing,
+ (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz AS last_run,
+ coalesce(b.director, '')::text AS director
+FROM question qu LEFT JOIN bot b ON b.id = substring(qu.addressed_to FROM 5)
+WHERE qu.state = 'open' AND qu.addressed_to LIKE 'bot:%'
+ORDER BY qu.asked_at
+`
+
+type QuestionBotReadersRow struct {
+	ID       string
+	Code     string
+	BotID    string
+	AskedAt  time.Time
+	Paused   bool
+	Stopped  bool
+	Failing  int32
+	LastRun  pgtype.Timestamptz
+	Director string
+}
+
+// Open questions addressed to a bot, with the same reader facts and the person who holds the bot.
+func (q *Queries) QuestionBotReaders(ctx context.Context) ([]QuestionBotReadersRow, error) {
+	rows, err := q.db.Query(ctx, questionBotReaders)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []QuestionBotReadersRow
+	for rows.Next() {
+		var i QuestionBotReadersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.BotID,
+			&i.AskedAt,
+			&i.Paused,
+			&i.Stopped,
+			&i.Failing,
+			&i.LastRun,
+			&i.Director,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const questionReaderNoticeOpen = `-- name: QuestionReaderNoticeOpen :one
+SELECT EXISTS(SELECT 1 FROM question WHERE state = 'open' AND data->>'escalationRootCause' = $1::text)
+`
+
+func (q *Queries) QuestionReaderNoticeOpen(ctx context.Context, cause string) (bool, error) {
+	row := q.db.QueryRow(ctx, questionReaderNoticeOpen, cause)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const taskHasOwnedOpenProblem = `-- name: TaskHasOwnedOpenProblem :one

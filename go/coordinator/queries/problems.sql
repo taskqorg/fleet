@@ -387,3 +387,35 @@ ORDER BY id LIMIT 2 FOR UPDATE;
 SELECT * FROM problem
 WHERE project_id = sqlc.arg(project_id)::text AND source = 'publishing-blocker'
  AND tombstoned_at IS NULL AND data->'technicalBlockers' ? sqlc.arg(request_id)::text;
+
+-- name: ProblemBotReaders :many
+-- Open Problems owned by a bot and not waiting on an open question, with what the active-reader pass needs to tell
+-- whether that bot can act: its pause, whether it was removed, its failing Problem triggers and its last run. An owner
+-- with no bot row is not stopped: it has no run, so the pass moves its item once the escalation window has passed.
+SELECT p.id, p.seq, p.owner_bot_id::text AS bot_id, p.phase_at,
+ coalesce(b.paused, false)::bool AS paused,
+ (b.tombstoned_at IS NOT NULL)::bool AS stopped,
+ (SELECT count(*) FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed) AND coalesce(t.last_error, '') <> '')::int AS failing,
+ (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz AS last_run
+FROM problem p LEFT JOIN bot b ON b.id = p.owner_bot_id
+WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM question qu WHERE qu.id = p.question_id AND qu.state = 'open')
+ORDER BY p.seq;
+
+-- name: ProblemOwnerMove :exec
+UPDATE problem SET owner_bot_id = sqlc.narg(bot)::text WHERE id = @id::text;
+
+-- name: QuestionBotReaders :many
+-- Open questions addressed to a bot, with the same reader facts and the person who holds the bot.
+SELECT qu.id, coalesce(qu.code, qu.id)::text AS code, substring(qu.addressed_to FROM 5)::text AS bot_id, qu.asked_at,
+ coalesce(b.paused, false)::bool AS paused,
+ (b.tombstoned_at IS NOT NULL)::bool AS stopped,
+ (SELECT count(*) FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND coalesce(t.last_error, '') <> '')::int AS failing,
+ (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz AS last_run,
+ coalesce(b.director, '')::text AS director
+FROM question qu LEFT JOIN bot b ON b.id = substring(qu.addressed_to FROM 5)
+WHERE qu.state = 'open' AND qu.addressed_to LIKE 'bot:%'
+ORDER BY qu.asked_at;
+
+-- name: QuestionReaderNoticeOpen :one
+SELECT EXISTS(SELECT 1 FROM question WHERE state = 'open' AND data->>'escalationRootCause' = @cause::text);

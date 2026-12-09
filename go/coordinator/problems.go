@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -1280,6 +1281,116 @@ func botFailures(q *Request) error {
 	return problemsSet(q, "bot-failures", "^run-failed:", current)
 }
 
+// readerNotice is the payload of a grouped owner notice of the active-reader pass.
+type readerNotice struct {
+	EscalationRootCause string   `json:"escalationRootCause"`
+	Kind                string   `json:"kind"`
+	Items               []string `json:"items"`
+}
+
+// ensureActiveReaders enforces the invariant that every open Problem and every open question
+// has an addressee able to act now. If the addressee is a bot that is paused, stopped, or silent
+// past the escalation window, the item moves to another running duty bot or to the owner,
+// grouped by root cause. Withdrawn grouped escalations are raised again while the condition holds.
+func ensureActiveReaders(q *Request, now time.Time, dutyBots []db.ProblemDutyHealthRow) error {
+	nextDutyBot := func(exclude string) *string {
+		for _, b := range dutyBots {
+			if b.ID != exclude && !b.Paused && b.Failing == 0 {
+				return &b.ID
+			}
+		}
+		return nil
+	}
+	classifyBot := func(paused, stopped bool, failing int32, lastRun pgtype.Timestamptz, since time.Time) string {
+		switch {
+		case paused:
+			return "paused"
+		case stopped || failing > 0:
+			return "stopped"
+		case !since.IsZero() && now.Sub(since) >= problemCriticalSLA && (!lastRun.Valid || lastRun.Time.Before(since)):
+			return "silent"
+		default:
+			return ""
+		}
+	}
+	grouped := map[string][]string{}
+
+	// 1. Open Problems owned by a bot.
+	problems, err := q.db().ProblemBotReaders(q.ctx())
+	if err != nil {
+		return err
+	}
+	for _, p := range problems {
+		cause := classifyBot(p.Paused, p.Stopped, p.Failing, p.LastRun, p.PhaseAt)
+		if cause == "" {
+			continue
+		}
+		next := nextDutyBot(p.BotID)
+		if err := q.db().ProblemOwnerMove(q.ctx(), db.ProblemOwnerMoveParams{ID: p.ID, Bot: next}); err != nil {
+			return err
+		}
+		if next == nil {
+			grouped[cause] = append(grouped[cause], problemCode(p.Seq))
+		}
+	}
+
+	// 2. Open questions addressed to a bot.
+	questions, err := q.db().QuestionBotReaders(q.ctx())
+	if err != nil {
+		return err
+	}
+	owner := ownerEmail(q)
+	for _, m := range questions {
+		cause := classifyBot(m.Paused, m.Stopped, m.Failing, m.LastRun, m.AskedAt)
+		if cause == "" {
+			continue
+		}
+		if next := nextDutyBot(m.BotID); next != nil {
+			if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: "bot:" + *next, ID: m.ID}); err != nil {
+				return err
+			}
+			continue
+		}
+		if holder := firstString(m.Director, owner); holder != "" {
+			if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: holder, ID: m.ID}); err != nil {
+				return err
+			}
+		}
+		grouped[cause] = append(grouped[cause], m.Code)
+	}
+
+	// 3. Raise one grouped owner notice per root cause when none is currently open.
+	for _, cause := range []string{"paused", "stopped", "silent"} {
+		items := grouped[cause]
+		if len(items) == 0 {
+			continue
+		}
+		open, err := q.db().QuestionReaderNoticeOpen(q.ctx(), cause)
+		if err != nil {
+			return err
+		}
+		if open {
+			continue
+		}
+		text := fmt.Sprintf("%d open items moved to you because their bot addressee is %s: %s",
+			len(items), cause, strings.Join(items, ", "))
+		qid, err := askQuestionAs(q, questionAsk{
+			Kind: "operator_decision", Text: text, AskedBy: ptr("fleet"),
+			Data:          jsonBytes(readerNotice{EscalationRootCause: cause, Kind: "unacted-items", Items: items}),
+			DirectToOwner: true,
+		})
+		if err != nil {
+			return err
+		}
+		if owner != "" {
+			if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: owner, ID: qid}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 const publishingTechnicalBlockersKey = "technicalBlockers"
 
 type publishingTechnicalAsk struct {
@@ -1308,186 +1419,4 @@ func retainPublishingTechnicalAsk(q *Request, p db.Problem, v contract.QuestionA
 	}
 	data[publishingTechnicalBlockersKey] = jsonBytes(requests)
 	return q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: p.ID, Data: jsonBytes(data)})
-}
-
-// ensureActiveReaders enforces the invariant that every open Problem and every open question
-// has an addressee able to act now. If the addressee is a bot that is paused, stopped, or silent
-// past the escalation window, the item moves to another running duty bot or to the owner,
-// grouped by root cause. Withdrawn grouped escalations are raised again while the condition holds.
-func ensureActiveReaders(q *Request, now time.Time, dutyBots []db.ProblemDutyHealthRow) error {
-	nextDutyBot := func(exclude string) string {
-		for _, b := range dutyBots {
-			if b.ID != exclude && !b.Paused && b.Failing == 0 {
-				return b.ID
-			}
-		}
-		return ""
-	}
-	classifyBot := func(paused, stopped bool, failing int32, lastRun *time.Time, since time.Time) string {
-		switch {
-		case paused:
-			return "paused"
-		case stopped || failing > 0:
-			return "stopped"
-		case !since.IsZero() && now.Sub(since) >= problemCriticalSLA && (lastRun == nil || lastRun.Before(since)):
-			return "silent"
-		default:
-			return ""
-		}
-	}
-
-	type groupedItems struct {
-		items []string
-		bots  map[string]bool
-	}
-	grouped := map[string]*groupedItems{}
-	addGrouped := func(cause, item, botID string) {
-		g := grouped[cause]
-		if g == nil {
-			g = &groupedItems{bots: map[string]bool{}}
-			grouped[cause] = g
-		}
-		g.items = append(g.items, item)
-		if botID != "" {
-			g.bots[botID] = true
-		}
-	}
-
-	// 1. Check open Problems owned by a bot.
-	pRows, err := q.tx.Query(q.ctx(), `
-		SELECT p.id, p.seq, p.owner_bot_id, p.phase_at,
-		       coalesce(b.paused, false), b.id IS NULL OR b.tombstoned_at IS NOT NULL,
-		       coalesce((SELECT count(*) FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed) AND coalesce(t.last_error, '') <> ''), 0)::int,
-		       (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz
-		FROM problem p
-		LEFT JOIN bot b ON b.id = p.owner_bot_id
-		WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL
-		  AND NOT EXISTS (SELECT 1 FROM question qu WHERE qu.id = p.question_id AND qu.state = 'open')
-		ORDER BY p.seq`)
-	if err != nil {
-		return err
-	}
-	type problemMove struct {
-		id, botID, cause string
-		seq              int64
-	}
-	var pMoves []problemMove
-	for pRows.Next() {
-		var id, botID string
-		var seq int64
-		var phaseAt time.Time
-		var paused, stopped bool
-		var failing int32
-		var lastRun *time.Time
-		if err := pRows.Scan(&id, &seq, &botID, &phaseAt, &paused, &stopped, &failing, &lastRun); err != nil {
-			pRows.Close()
-			return err
-		}
-		if cause := classifyBot(paused, stopped, failing, lastRun, phaseAt); cause != "" {
-			pMoves = append(pMoves, problemMove{id: id, botID: botID, cause: cause, seq: seq})
-		}
-	}
-	pRows.Close()
-	if err := pRows.Err(); err != nil {
-		return err
-	}
-	for _, m := range pMoves {
-		if next := nextDutyBot(m.botID); next != "" {
-			if _, err := q.tx.Exec(q.ctx(), `UPDATE problem SET owner_bot_id = $2 WHERE id = $1`, m.id, next); err != nil {
-				return err
-			}
-			continue
-		}
-		if _, err := q.tx.Exec(q.ctx(), `UPDATE problem SET owner_bot_id = NULL WHERE id = $1`, m.id); err != nil {
-			return err
-		}
-		addGrouped(m.cause, problemCode(m.seq), m.botID)
-	}
-
-	// 2. Check open Questions addressed to a bot.
-	qRows, err := q.tx.Query(q.ctx(), `
-		SELECT qu.id, coalesce(qu.code, qu.id), qu.addressed_to, qu.asked_at,
-		       coalesce(b.paused, false), b.id IS NULL OR b.tombstoned_at IS NOT NULL,
-		       coalesce((SELECT count(*) FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND coalesce(t.last_error, '') <> ''), 0)::int,
-		       (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz,
-		       coalesce(b.director, '')
-		FROM question qu
-		LEFT JOIN bot b ON b.id = substring(qu.addressed_to FROM 5)
-		WHERE qu.state = 'open' AND qu.addressed_to LIKE 'bot:%'
-		ORDER BY qu.asked_at`)
-	if err != nil {
-		return err
-	}
-	type questionMove struct {
-		id, code, botID, cause, director string
-	}
-	var qMoves []questionMove
-	for qRows.Next() {
-		var id, code, addr, director string
-		var createdAt time.Time
-		var paused, stopped bool
-		var failing int32
-		var lastRun *time.Time
-		if err := qRows.Scan(&id, &code, &addr, &createdAt, &paused, &stopped, &failing, &lastRun, &director); err != nil {
-			qRows.Close()
-			return err
-		}
-		botID := strings.TrimPrefix(addr, "bot:")
-		if cause := classifyBot(paused, stopped, failing, lastRun, createdAt); cause != "" {
-			qMoves = append(qMoves, questionMove{id: id, code: code, botID: botID, cause: cause, director: director})
-		}
-	}
-	qRows.Close()
-	if err := qRows.Err(); err != nil {
-		return err
-	}
-	owner := ownerEmail(q)
-	for _, m := range qMoves {
-		if next := nextDutyBot(m.botID); next != "" {
-			if _, err := q.tx.Exec(q.ctx(), `UPDATE question SET addressed_to = $2 WHERE id = $1`, m.id, "bot:"+next); err != nil {
-				return err
-			}
-			continue
-		}
-		holder := firstString(m.director, owner)
-		if holder != "" {
-			if _, err := q.tx.Exec(q.ctx(), `UPDATE question SET addressed_to = $2 WHERE id = $1`, m.id, holder); err != nil {
-				return err
-			}
-		}
-		addGrouped(m.cause, m.code, m.botID)
-	}
-
-	// 3. Raise one grouped owner notice per root cause when none is currently open.
-	for _, cause := range []string{"paused", "stopped", "silent"} {
-		g := grouped[cause]
-		if g == nil || len(g.items) == 0 {
-			continue
-		}
-		var openExists bool
-		if err := q.tx.QueryRow(q.ctx(),
-			`SELECT EXISTS(SELECT 1 FROM question WHERE state = 'open' AND data->>'escalationRootCause' = $1)`,
-			cause).Scan(&openExists); err != nil {
-			return err
-		}
-		if openExists {
-			continue
-		}
-		text := fmt.Sprintf("%d open items moved to you because their bot addressee is %s: %s",
-			len(g.items), cause, strings.Join(g.items, ", "))
-		qid, err := askQuestionAs(q, questionAsk{
-			Kind: "operator_decision", Text: text, AskedBy: ptr("fleet"),
-			Data:          jsonBytes(map[string]any{"escalationRootCause": cause, "kind": "unacted-items", "items": g.items}),
-			DirectToOwner: true,
-		})
-		if err != nil {
-			return err
-		}
-		if owner != "" {
-			if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: owner, ID: qid}); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
