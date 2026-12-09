@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -159,5 +160,44 @@ func TestWorktreeSetsAsideStaleDirectory(t *testing.T) {
 		if b, err := os.ReadFile(kept[0]); err != nil || string(b) != "only copy" {
 			t.Fatalf("unproven source was changed: %v", err)
 		}
+	}
+}
+
+// Requirement: a reviewer's checkout starts at the writer's pushed head, fetched by the host before the worktree exists.
+// Risk: the reviewer reviews the base it was checked out at, or an unpushed head, and attests a head it never saw.
+func TestWorktreeAtPushedReviewHead(t *testing.T) {
+	root := t.TempDir()
+	root, _ = filepath.EvalSymlinks(root)
+	remote, top, writer, dir := filepath.Join(root, "remote.git"), filepath.Join(root, "checkout"), filepath.Join(root, "writer"), t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-c", "user.email=t@t", "-c", "user.name=t"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatal(args, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q", "--bare", "-b", "main", remote)
+	git("clone", "-q", remote, top)
+	git("-C", top, "commit", "-q", "--allow-empty", "-m", "base")
+	git("-C", top, "push", "-q", "origin", "main")
+	git("clone", "-q", remote, writer)
+	git("-C", writer, "checkout", "-q", "-b", "fleet/writer-session")
+	git("-C", writer, "commit", "-q", "--allow-empty", "-m", "the change under review")
+	head := git("-C", writer, "rev-parse", "HEAD")
+	git("-C", writer, "push", "-q", "origin", "fleet/writer-session")
+
+	w, _, created, ok, err := worktree(dir, "reviewer", top, true, []string{root}, nil, proj(M{"worktree": M{"baseRef": head}}), true)
+	if err != nil || !ok || !created {
+		t.Fatalf("reviewer checkout at the pushed head failed: %v, ok %v, created %v", err, ok, created)
+	}
+	if got := git("-C", w, "rev-parse", "HEAD"); got != head {
+		t.Fatalf("reviewer checkout is at %s, want the pushed head %s", got, head)
+	}
+
+	unpushed := strings.Repeat("e", 40)
+	_, _, _, _, err = worktree(t.TempDir(), "reviewer-2", top, true, []string{root}, nil, proj(M{"worktree": M{"baseRef": unpushed}}), true)
+	if err == nil || !strings.Contains(err.Error(), "review-head-unreachable") || !strings.Contains(err.Error(), unpushed) {
+		t.Fatalf("an unpushed review head did not fail the preparation clearly: %v", err)
 	}
 }

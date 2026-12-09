@@ -1,9 +1,19 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+	"fleet/projectpublisher"
 )
 
 // Requirement: T-FLT-27 — forge review validation refuses malformed repository slugs, branches, descriptions, and GitHub actor names.
@@ -71,4 +81,345 @@ func TestForgeSourceUsesCurrentProjectGrants(t *testing.T) {
 	check("hello-world", false)
 	run.TakenFrom = "outsider@trial.test"
 	check(project, false)
+}
+
+// Requirement: the required code-review check comes from a reviewer other than the writer (owner rule, T-FLT-751).
+// Risk: the writer reviews its own branch and turns the required check green, so changes merge without independent review.
+func TestCodeReviewNeedsIndependentReviewer(t *testing.T) {
+	env := openTestCoordinator(t, false)
+	const host = projectpublisher.Executor
+	var project projectWriteResult
+	env.opInto(t, "project_create", doc{"requestId": "independent-review-project", "id": "fleet", "content": doc{
+		"settings": doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"},
+			"execution":   doc{"forge": true, "profiles": []string{"coding-worker"}},
+			"repos":       []doc{{"id": "main", "remote": "https://github.com/" + projectpublisher.Repo}},
+			"integration": doc{"mode": "pr", "autoMerge": true}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented review fixture."}},
+	}}, env.ownerHeaders(), &project)
+	var task contract.TaskDetail
+	env.opInto(t, "task_create", doc{"title": "Review an invented change", "projectId": "fleet", "completionRequirements": doc{"visualImpact": "nonvisual"}}, env.ownerHeaders(), &task)
+	q := &Request{app: env.app, host: &authHost{HostID: host, Holder: testOwnerEmail},
+		person: env.app.peopleSnapshot().person(testOwnerEmail)}
+	write := func(fn func(*Request) error) {
+		t.Helper()
+		if err := env.app.store.Write(env.ctx, q, []string{GLOBAL}, fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writer, source, command := newID(), newID(), newID()
+	profile := jsonBytes(agentProfile{ID: "coding-worker", Harness: "codex"})
+	now := time.Now()
+	write(func(q *Request) error {
+		if err := q.db().HostObservationPut(q.ctx(), db.HostObservationPutParams{ID: host, Holder: ptr(testOwnerEmail), LastSeenAt: &now,
+			Payload: jsonBytes(hostPollObservationPayload{Capabilities: &[]string{projectpublisher.Capability}})}); err != nil {
+			return err
+		}
+		if err := sessionPut(q, &agentSession{ID: writer, ProjectID: "fleet", TaskID: task.Id, Access: "write", Branch: ptr(true),
+			HostID: host, DirectedBy: testOwnerEmail, AgentConfig: profile}); err != nil {
+			return err
+		}
+		if err := executionWrite(q, &agentExecution{ID: source, SessionID: writer, ProjectID: "fleet", TaskID: task.Id, HostID: ptr(host),
+			State: "running", CreatedAt: now.UnixMilli(), DirectedBy: testOwnerEmail, AgentConfig: profile}); err != nil {
+			return err
+		}
+		return commandPut(q, &agentCommand{ID: command, ExecutionID: source, SessionID: writer, HostID: host, Kind: "start", Status: "accepted"})
+	})
+	// session adds a session of the task's project and one running execution in it.
+	session := func(s agentSession) string {
+		t.Helper()
+		s.ID, s.ProjectID = newID(), "fleet"
+		run := newID()
+		write(func(q *Request) error {
+			if err := sessionPut(q, &s); err != nil {
+				return err
+			}
+			return executionWrite(q, &agentExecution{ID: run, SessionID: s.ID, ProjectID: "fleet", TaskID: task.Id,
+				State: "running", CreatedAt: now.UnixMilli(), DirectedBy: testOwnerEmail})
+		})
+		return run
+	}
+
+	storeHost := "independent-review-store"
+	env.registerHost(t, storeHost)
+	objects := map[string][]byte{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, ok := objects[filepath.Base(r.URL.Path)]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write(b)
+	}))
+	t.Cleanup(srv.Close)
+	oldSecrets := storeSecretsDir
+	storeSecretsDir = t.TempDir()
+	t.Cleanup(func() { storeSecretsDir = oldSecrets })
+	if err := os.WriteFile(filepath.Join(storeSecretsDir, "review-store.key"), []byte(`{"accessKeyId":"invented","secretAccessKey":"invented"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, env, `INSERT INTO store (id,host_id,bucket,endpoint,state) VALUES ('review-store',$1,'fleet',$2,'reachable')`, storeHost, srv.URL)
+	head := strings.Repeat("c", 40)
+	// reportText stores an exact-head review report with the given text written by the execution.
+	reportText := func(execution, text string) string {
+		t.Helper()
+		id, b := newID(), []byte(text)
+		hash := sha256hex(b)
+		objects[hash] = b
+		lifecycleSQL(t, env, `INSERT INTO artifact (id,project_id,scope,content_hash,size,media_type,name,task_id,execution_id,state,role)
+			VALUES ($1,'fleet','prod',$2,$3,'text/markdown','code-review.md',$4,$5,'stored','original')`, id, hash, len(b), task.Id, execution)
+		lifecycleSQL(t, env, `INSERT INTO artifact_copy (artifact_id,store_id,project_id,state) VALUES ($1,'review-store','fleet','verified')`, id)
+		return id
+	}
+	// report stores a passing exact-head review report written by the execution.
+	report := func(execution string) string {
+		t.Helper()
+		return reportText(execution, "head_sha: "+head+"\n\n## Verdict\n\nPass\n")
+	}
+	record := func(artifact string) (contract.ForgeReviewReply, error) {
+		return verifyForgeReview(q, &contract.ForgeReviewRequest{HostId: host, ExecutionId: source, CommandId: command,
+			AgentToolKey: newID(), Repo: projectpublisher.Repo, Branch: "fleet/" + writer, HeadSha: head, ArtifactId: artifact,
+			Description: "medium, 0 findings fixed", GithubActor: projectpublisher.Actor}, true)
+	}
+	attestations := func() int {
+		t.Helper()
+		var n int
+		if err := env.ownerStore.pool.QueryRow(env.ctx, `SELECT count(*) FROM audit_log WHERE target=$1 AND field='code-review'`,
+			"forge:"+projectpublisher.Repo+":"+head).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	refusedWith := func(name, artifact string, says ...string) {
+		t.Helper()
+		before := attestations()
+		reply, err := record(artifact)
+		var httpErr *HTTPError
+		if !errors.As(err, &httpErr) || httpErr.Code != 409 || reply.Verified {
+			t.Fatalf("%s satisfied the code-review check: %+v, %v", name, reply, err)
+		}
+		if strings.Contains(err.Error(), "review pipeline") {
+			t.Fatalf("%s refusal sends the writer to a review pipeline no project has: %v", name, err)
+		}
+		for _, want := range says {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("%s refusal does not say %q: %v", name, want, err)
+			}
+		}
+		if attestations() != before {
+			t.Fatalf("%s left a code-review attestation", name)
+		}
+	}
+	startReviewer := `session_start (role "reviewer", reviewHeadSha "` + head + `", reviewBranch "fleet/` + writer + `")`
+	refused := func(name, artifact string) {
+		t.Helper()
+		refusedWith(name, artifact, "independent reviewer", startReviewer)
+	}
+	accepted := func(name, artifact, reviewRun string) {
+		t.Helper()
+		before := attestations()
+		reply, err := record(artifact)
+		if err != nil || !reply.Verified || !reply.Independent || deref(reply.ReviewExecutionId) != reviewRun {
+			t.Fatalf("%s did not satisfy the code-review check: %+v, %v", name, reply, err)
+		}
+		var independent bool
+		if err := env.ownerStore.pool.QueryRow(env.ctx, `SELECT (value->>'independent')::boolean FROM audit_log
+			WHERE target=$1 AND field='code-review' AND value->>'reviewExecutionId'=$2`,
+			"forge:"+projectpublisher.Repo+":"+head, reviewRun).Scan(&independent); err != nil || !independent || attestations() != before+1 {
+			t.Fatalf("%s attestation is not recorded as independent: %v, %v", name, independent, err)
+		}
+	}
+
+	refused("the writer's own review", report(source))
+	refused("another writing session", report(session(agentSession{TaskID: task.Id, Access: "write", Branch: ptr(true), DirectedBy: testOwnerEmail})))
+	refused("a reviewer that writes a branch", report(session(agentSession{CreatedBySessionID: writer, Role: "reviewer", Access: "write", Branch: ptr(true), AgentConfig: jsonBytes(doc{"id": codexReviewProfile})})))
+	reviewer := jsonBytes(doc{"id": codexReviewProfile})
+	refused("a branchless session that is no reviewer", report(session(agentSession{CreatedBySessionID: writer, Access: "read", Branch: ptr(false), AgentConfig: reviewer})))
+	refused("a writer profile labelled reviewer", report(session(agentSession{CreatedBySessionID: writer, Role: "reviewer", Access: "read", Branch: ptr(false), AgentConfig: profile, ReviewHead: head})))
+	refused("a reviewer without a profile", report(session(agentSession{CreatedBySessionID: writer, Role: "reviewer", Access: "read", Branch: ptr(false), ReviewHead: head})))
+	refusedWith("a reviewer checked out at the base", report(session(agentSession{CreatedBySessionID: writer, Role: "reviewer", Access: "read", Branch: ptr(false), AgentConfig: reviewer})),
+		"started without reviewHeadSha", "reviewHeadSha \""+head+"\"")
+	refusedWith("a reviewer checked out at another head", report(session(agentSession{CreatedBySessionID: writer, Role: "reviewer", Access: "read", Branch: ptr(false), AgentConfig: reviewer, ReviewHead: strings.Repeat("d", 40)})),
+		"checked out head "+strings.Repeat("d", 40), "not head "+head)
+	detached := session(agentSession{CreatedBySessionID: writer, CreatedByExecutionID: source, Role: "reviewer", Access: "read", Branch: ptr(false), AgentConfig: reviewer, ReviewHead: head})
+	for _, c := range []struct{ name, text, says string }{
+		{"a failing verdict", "head_sha: " + head + "\n\n## Verdict\n\nFail: the invented change drops a check.\n", "says Fail"},
+		{"a report without a verdict", "head_sha: " + head + "\n\n## Verdict\n\nLooks fine to me.\n", "verdict is unreadable"},
+		{"a passing verdict for another head", "head_sha: " + strings.Repeat("d", 40) + "\n\nAlso mentions " + head + ".\n\n## Verdict\n\nPass\n",
+			"no \"head_sha: " + head + "\" line"},
+	} {
+		refusedWith("a detached reviewer's report with "+c.name, reportText(detached, c.text), c.says)
+	}
+	accepted("a detached reviewer's inline verdict", reportText(detached, "**head_sha:** `"+head+"`\n\n## Verdict: **Pass** — no findings.\n"), detached)
+	accepted("a detached reviewer", report(detached), detached)
+
+	// pipelineStep starts the review step of a reviewed coding pipeline for the candidate head and returns its execution.
+	pipelineStep := func(candidate string) string {
+		t.Helper()
+		var pipelineReview string
+		write(func(q *Request) error {
+			if err := apiConnectionPut(q, apiConnection{ID: "connection:youtrack", Name: "youtrack", Provider: "youtrack",
+				Intake: "all", Tools: toolNames("youtrack"), Access: connAccess{Projects: []string{"fleet"}}}); err != nil {
+				return err
+			}
+			definition, err := loadPipelineDef(q, "coding-task-reviewed.json")
+			if err != nil {
+				return err
+			}
+			run, err := startRun(q, pipelineStartOptions{File: "coding-task-reviewed.json", ProjectID: ptr("fleet"), draft: definition,
+				Example: jsonBytes(doc{"prompt": "Review the invented change.", "reviewHeadSha": candidate})})
+			if err != nil {
+				return err
+			}
+			const reviewIndex = 1
+			if err := run.selectStep(q, reviewIndex); err != nil {
+				return err
+			}
+			pipelineReview, err = startAgentStep(q, run, run.def(reviewIndex), run.row(reviewIndex), "Review the invented candidate", nil)
+			if err != nil {
+				return err
+			}
+			run.Steps[reviewIndex].ExecutionID = pipelineReview
+			run.entry(reviewIndex).Dispatch.NativeExecutionId = &pipelineReview
+			if err := run.put(q); err != nil {
+				return err
+			}
+			e, err := getExecution(q, pipelineReview)
+			if err != nil {
+				return err
+			}
+			s, err := sessionByID(q, e.SessionID)
+			if err != nil {
+				return err
+			}
+			if detachedReview(&s) {
+				t.Fatal("the pipeline review step fixture is a detached review; it would not test the pipeline route")
+			}
+			return nil
+		})
+		return pipelineReview
+	}
+	refusedWith("a pipeline review of another candidate", report(pipelineStep(strings.Repeat("d", 40))),
+		"pipeline review was of candidate "+strings.Repeat("d", 40), startReviewer)
+	pipelineReview := pipelineStep(head)
+	accepted("a pipeline review step", report(pipelineReview), pipelineReview)
+}
+
+// Requirement: a reviewer started for the writer's own pushed head checks out that head (session_start reviewHeadSha).
+// Risk: the reviewer reviews the base it was checked out at, or a writer points its reviewer at another branch.
+func TestReviewerSessionStartsAtPushedHead(t *testing.T) {
+	env := openTestCoordinator(t, false)
+	const host, projectID = "review-checkout-host", "review-head"
+	hostHeaders := map[string]string{"Authorization": "Bearer " + env.registerHost(t, host)}
+	var project projectWriteResult
+	env.opInto(t, "project_create", doc{"requestId": "review-head-project", "id": projectID, "content": doc{
+		"settings": doc{"id": projectID, "name": "Review head", "contextFiles": []string{"rules.md"},
+			"roles": doc{"reviewer": codexReviewProfile}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented review fixture."}},
+	}}, env.ownerHeaders(), &project)
+	if code, body := env.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{HostId: host, Platform: contract.PlatformLinux,
+		Load: testPlacementLoad(), Capabilities: []string{string(contract.CapabilityStartAccessV1), contract.ReviewHarnessCapabilitiesV1, "codex"},
+	}, hostHeaders); code != 200 {
+		t.Fatalf("host observation: %d %v", code, body)
+	}
+	lifecycleSQL(t, env, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+		VALUES ('review-account','review-account','codex',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{
+		"bindings": []doc{{"hostId": host, "binding": "review-login", "readiness": "ready", "models": []string{"gpt-6.2-sol"}}},
+		"take":     doc{"projects": []string{projectID}},
+	}))
+	reading := newID()
+	lifecycleSQL(t, env, `INSERT INTO execution(id,kind,state,account_id,host_id,data) VALUES ($1,'agent_run','succeeded','review-account',$2,'{}')`, reading, host)
+	lifecycleSQL(t, env, `INSERT INTO event(id,execution_id,delta,type,event_seq,updated_at,payload) VALUES ($1,$2,false,'limit_reading',1,now(),$3)`,
+		newID(), reading, jsonBytes(doc{"data": doc{"readings": []doc{{"period": "weekly", "pct": 10, "resetsAt": nowMs() + 3600000}}}}))
+	var task contract.TaskDetail
+	env.opInto(t, "task_create", doc{"title": "Review an invented head", "projectId": projectID, "completionRequirements": doc{"visualImpact": "nonvisual"}}, env.ownerHeaders(), &task)
+	q := &Request{app: env.app, person: env.app.peopleSnapshot().person(testOwnerEmail)}
+	write := func(fn func(*Request) error) error {
+		return env.app.store.Write(env.ctx, q, []string{GLOBAL, DISPATCH}, fn)
+	}
+	profile := jsonBytes(agentProfile{ID: "coding-worker", Harness: "codex"})
+	writer, source, other, otherRun := newID(), newID(), newID(), newID()
+	head := strings.Repeat("c", 40)
+	if err := write(func(q *Request) error {
+		for _, s := range [][2]string{{writer, source}, {other, otherRun}} {
+			if err := sessionPut(q, &agentSession{ID: s[0], ProjectID: projectID, TaskID: task.Id, Access: "write", Branch: ptr(true),
+				DirectedBy: testOwnerEmail, AgentConfig: profile}); err != nil {
+				return err
+			}
+			if err := executionWrite(q, &agentExecution{ID: s[1], SessionID: s[0], ProjectID: projectID, TaskID: task.Id, State: "running",
+				CreatedAt: time.Now().UnixMilli(), DirectedBy: testOwnerEmail, AgentConfig: profile}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	start := func(requestID, branch, sha string) (contract.SessionStartReply, error) {
+		var reply contract.SessionStartReply
+		err := write(func(q *Request) error {
+			r := contract.SessionStartRequest{ProjectId: ptr(projectID), RequestId: &requestID, Role: ptr("reviewer"),
+				CallerSessionId: &writer, CallerExecutionId: &source, ReviewHeadSha: &sha, ReviewBranch: &branch}
+			q.body = jsonBytes(r)
+			var err error
+			reply, err = sessionStart(q, &r)
+			return err
+		})
+		return reply, err
+	}
+	refused := func(name string, code int, says, branch, sha string) {
+		t.Helper()
+		var httpErr *HTTPError
+		if _, err := start(newID(), branch, sha); !errors.As(err, &httpErr) || httpErr.Code != code || !strings.Contains(err.Error(), says) {
+			t.Fatalf("%s: got %v, want %d %q", name, err, code, says)
+		}
+	}
+	refused("a head that was never pushed", 409, "was not pushed with publish_draft", "fleet/"+writer, head)
+	if err := write(func(q *Request) error {
+		for _, s := range []string{writer, other} {
+			if err := audit(q, "publishing:invented/review-head", "publish_draft", nil, contract.PublishingHostRecord{
+				ProjectId: ptr(projectID), Branch: "fleet/" + s, HeadSha: head, Number: 7, State: "OPEN",
+			}, auditExtra{ProjectID: ptr(projectID)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refused("a head of another agent's branch", 403, "not the calling agent's own branch", "fleet/"+other, head)
+	refused("a short head", 400, "reviewHeadSha", "fleet/"+writer, "c0ffee")
+
+	reply, err := start("own-head", "fleet/"+writer, head)
+	if err != nil {
+		t.Fatalf("reviewer for the writer's own pushed head refused: %v", err)
+	}
+	var payload contract.StartPayload
+	if err := write(func(q *Request) error {
+		s, err := sessionByID(q, reply.SessionId)
+		if err != nil {
+			return err
+		}
+		if s.ReviewHead != head || !detachedReview(&s) {
+			t.Fatalf("reviewer session head %q, detached %v", s.ReviewHead, detachedReview(&s))
+		}
+		turn, err := agentEnqueue(q, &s, "Review the pushed head.", newID(), nil, nil, host, nil)
+		if err != nil {
+			return err
+		}
+		run, err := executionGetAs[dispatchExecution](q, turn.ID)
+		if err != nil {
+			return err
+		}
+		command, err := env.app.startCommand(q, &run, host, nil)
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(command.Payload, &payload)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var worktree contract.ProjectWorktree
+	if err := json.Unmarshal(payload.Project["worktree"], &worktree); err != nil || deref(worktree.BaseRef) != head {
+		t.Fatalf("reviewer start does not check out the reviewed head: %s, %v", payload.Project["worktree"], err)
+	}
 }

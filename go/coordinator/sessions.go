@@ -344,6 +344,7 @@ type sessionPayload struct {
 	TransitionCleanup    json.RawMessage        `json:"transitionCleanup,omitempty"`
 	Focus                *agentFocus            `json:"focus,omitempty"`
 	ReadinessOfSessionID string                 `json:"readinessOfSessionId,omitempty"`
+	ReviewHead           string                 `json:"reviewHead,omitempty"`
 
 	ModelBinding *modelClassBinding `json:"modelBinding,omitempty"`
 }
@@ -545,6 +546,7 @@ func sessionPut(q *Request, s *agentSession) error {
 		TransitionCleanup:    s.TransitionCleanup,
 		Focus:                s.Focus,
 		ReadinessOfSessionID: s.ReadinessOfSessionID,
+		ReviewHead:           s.ReviewHead,
 	}
 	payload, err := restEncode(p, s.rest)
 	if err != nil {

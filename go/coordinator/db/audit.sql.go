@@ -26,6 +26,28 @@ func (q *Queries) AuditAppPackResult(ctx context.Context, commandID string) ([]b
 	return value, err
 }
 
+const auditBranchHeadPublished = `-- name: AuditBranchHeadPublished :one
+SELECT EXISTS (
+ SELECT 1 FROM audit_log
+ WHERE project_id = $1::text AND target LIKE 'publishing:%' AND field IN ('publish_draft', 'republish_draft')
+   AND value->>'error' IS NULL AND value->>'branch' = $2::text AND value->>'headSha' = $3::text
+)
+`
+
+type AuditBranchHeadPublishedParams struct {
+	ProjectID string
+	Branch    string
+	HeadSha   string
+}
+
+// A publish_draft or republish_draft of the project pushed this branch at this head (a reviewer's checkout).
+func (q *Queries) AuditBranchHeadPublished(ctx context.Context, arg AuditBranchHeadPublishedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, auditBranchHeadPublished, arg.ProjectID, arg.Branch, arg.HeadSha)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const auditFleetRepublishOwned = `-- name: AuditFleetRepublishOwned :one
 SELECT EXISTS (
  SELECT 1 FROM audit_log a

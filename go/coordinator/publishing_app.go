@@ -902,25 +902,73 @@ func checkAppPublishingVeto(q *Request, op *projectpublisher.Operation) error {
 	return nil
 }
 
+// passingRepublishReview: the review report's header names head and its verdict is Pass (reviewVerdict).
 func passingRepublishReview(content, head string) bool {
 	if !utf8.ValidString(content) || strings.ContainsRune(content, 0) {
 		return false
 	}
-	// Match the report header and leading verdict instead of references in the findings.
-	bound, verdict := false, false
+	reviewed, verdict := reviewVerdict(content)
+	return reviewed == head && verdict == reviewPass
+}
+
+const (
+	reviewPass = "pass"
+	reviewFail = "fail"
+)
+
+// reviewVerdict reads a review report's header and verdict instead of references in its findings: the
+// head of its first "head_sha:" line, and the verdict of its first "## Verdict" section (heading in any case,
+// "## Verdict: Pass" inline too). The verdict is the first non-empty line of the section, without Markdown
+// emphasis, starting with Pass or Fail followed by its end, ".", ":" or a spaced dash; otherwise "" (unreadable).
+// Lines inside code fences are quoted material, never the header or the verdict.
+func reviewVerdict(content string) (head, verdict string) {
+	headed, inVerdict, fenced := false, false, false
 	for line := range strings.Lines(content) {
-		line = strings.TrimSpace(line)
+		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			fenced = !fenced
+			continue
+		}
+		if fenced {
+			continue
+		}
+		line = strings.TrimSpace(strings.Trim(strings.TrimSpace(line), "*_`"))
 		if line == "" {
 			continue
 		}
-		if verdict {
-			line = strings.ToLower(line)
-			return bound && (line == "pass" || line == "pass." || strings.HasPrefix(line, "pass. "))
+		lower := strings.ToLower(line)
+		if inVerdict {
+			return head, verdictWord(lower)
 		}
-		if sha, ok := strings.CutPrefix(line, "head_sha:"); ok {
-			bound = strings.TrimSpace(sha) == head
+		if sha, ok := strings.CutPrefix(lower, "head_sha:"); ok && !headed {
+			head, headed = strings.Trim(strings.TrimSpace(sha), "`*_ "), true
+			continue
 		}
-		verdict = line == "## Verdict"
+		heading := strings.NewReplacer("*", "", "_", "", "`", "").Replace(lower)
+		if rest, ok := strings.CutPrefix(heading, "## verdict"); ok && (rest == "" || rest[0] == ':') {
+			if rest = strings.TrimSpace(strings.TrimPrefix(rest, ":")); rest != "" {
+				return head, verdictWord(rest)
+			}
+			inVerdict = true
+		}
 	}
-	return false
+	return head, ""
+}
+
+// verdictWord: reviewPass or reviewFail when the lowercased verdict line starts with that word and the word
+// ends there, at ".", ":" or a dash after a space ("Pass-fail criteria" is no verdict).
+func verdictWord(line string) string {
+	line = strings.TrimSpace(strings.Trim(line, "*_`"))
+	for _, word := range []string{reviewPass, reviewFail} {
+		rest, ok := strings.CutPrefix(line, word)
+		if !ok {
+			continue
+		}
+		rest = strings.TrimLeft(rest, "*_`")
+		spaced := strings.TrimLeft(rest, " ")
+		dash := strings.HasPrefix(spaced, "-") || strings.HasPrefix(spaced, "\u2013") || strings.HasPrefix(spaced, "\u2014")
+		if spaced == "" || strings.HasPrefix(rest, ".") || strings.HasPrefix(rest, ":") || dash && spaced != rest {
+			return word
+		}
+	}
+	return ""
 }

@@ -169,6 +169,21 @@ func gitFetch(top string, project contract.ProjectContext) bool {
 	return c.Run() == nil
 }
 
+// fetchCommit makes the commit available in the checkout: fetch origin, then require the commit. A review of a head
+// that was never pushed fails here, before any agent turn, instead of reviewing the base.
+func fetchCommit(top string, project contract.ProjectContext, sha, ceiling string) error {
+	fetched := gitFetch(top, project)
+	c := hardenedGit("-C", top, "cat-file", "-e", sha+"^{commit}")
+	c.Env = append(c.Env, ceiling)
+	if c.Run() != nil {
+		if !fetched {
+			return errors.New("review-head-unreachable: fetching origin failed and commit " + sha + " is not in the checkout")
+		}
+		return errors.New("review-head-unreachable: commit " + sha + " is not on origin; push it before requesting the review")
+	}
+	return nil
+}
+
 func exists(p string) bool { _, err := os.Stat(p); return err == nil }
 
 // worktreeRegistrationBlock checks only the destination and the requested branch.
@@ -305,8 +320,14 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 		} else {
 			args = append(args, "--no-track", "-b", branch, w)
 		}
-		// Base: explicit baseRef, else fresh origin/<defaultBranch> when startFromOrigin, else HEAD.
-		if wt.BaseRef != nil {
+		// Base: explicit baseRef, else fresh origin/<defaultBranch> when startFromOrigin, else HEAD. A baseRef that is a
+		// full commit SHA (a reviewer's pushed head) is fetched first with the host's Git access, outside the sandbox.
+		if wt.BaseRef != nil && validForgeHex40(*wt.BaseRef) {
+			if err = fetchCommit(top, project, *wt.BaseRef, ceil); err != nil {
+				return
+			}
+			args = append(args, *wt.BaseRef)
+		} else if wt.BaseRef != nil {
 			args = append(args, *wt.BaseRef)
 		} else if wt.StartFromOrigin != nil && *wt.StartFromOrigin && gitFetch(top, project) {
 			def := "main"
