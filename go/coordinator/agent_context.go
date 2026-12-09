@@ -727,7 +727,11 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 			return none, err
 		}
 		for _, e := range es {
-			if e.TaskID != "" && e.dispatchProject() != p {
+			executionProject := e.ProjectID
+			if e.Dispatch != nil && e.Dispatch.ProjectID != nil {
+				executionProject = e.dispatchProject()
+			}
+			if e.TaskID != "" && executionProject != p {
 				return none, fail(409, "Task-bound session cannot change project")
 			}
 		}
