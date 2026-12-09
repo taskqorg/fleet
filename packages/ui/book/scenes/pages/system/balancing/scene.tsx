@@ -1,4 +1,4 @@
-import { createMemo, createSignal, createStore, For, onSettled, Show } from 'solid-js';
+import { createMemo, createSignal, createStore, createUniqueId, For, onSettled, Show } from 'solid-js';
 import { Button, Choice, DetailSection, Disclosure, ErrorBanner, FillBar, Icon, ShareBar, duration, zonedTime } from '../../../../../src/index.ts';
 import { clock, hour, initial, options, type Change, type Overview, type RowKind, type Window } from './fixture.ts';
 
@@ -36,6 +36,7 @@ export function BalancingStageOne(p: {
   const [error, setError] = createSignal('');
   const [undoRow, setUndoRow] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
+  const codingEffectId = createUniqueId();
   let editor: HTMLElement | undefined;
   let computers: HTMLDivElement | undefined;
   onSettled(() => {
@@ -105,10 +106,23 @@ export function BalancingStageOne(p: {
     </div>;
   }
 
+  function codingEffect(id: string, value: string) {
+    const preferences = p.data.agents.find(agent => agent.id === id)?.codingPreferences;
+    const effect = value === 'prefer' ? preferences?.prefer : value === 'avoid' ? preferences?.avoid : preferences?.default;
+    if (!effect) return 'Ordinary coding model order is unavailable.';
+    const first = 'First model for ordinary coding: ' + effect.model + '.';
+    return !effect.changesOrder
+      ? 'No effect on ordinary coding order. ' + first
+      : first;
+  }
+
   function editorFor(kind: RowKind, row: Row) {
     return <Show when={edit()?.kind === kind && edit()?.row.id === row.id && edit()}>{draft =>
-      <section class="bal-review" aria-label="Review change" tabindex={-1} ref={el => { editor = el; }} style={{ ...panel, ...column }}>
+      <section class="bal-review" aria-label="Review change" aria-describedby={kind === 'agents' ? codingEffectId : undefined} tabindex={-1} ref={el => { editor = el; }} style={{ ...panel, ...column }}>
         <strong>{draft().row.name} · {options[kind].find(x => x.id === draft().value)?.label}</strong>
+        <Show when={kind === 'agents'}>
+          <p id={codingEffectId} style={{ margin: 0 }}>{codingEffect(row.id, draft().value)}</p>
+        </Show>
         <Show when={!review()}>
           <div class="muted">Return to the previous setting</div>
           <Choice label="Return time" options={availablePresets()} value={preset()} onChange={setPreset} />

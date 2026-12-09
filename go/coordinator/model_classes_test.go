@@ -9,8 +9,26 @@ import (
 	"fleet/contract"
 )
 
-// B5/B6: the director can move a fresh coding start to eligible Antigravity capacity, while
-// a Codex requirement prevents the same preference from redirecting a different start.
+// A queued run can still reference the coding revision that contained Hydrogen Low.
+func TestCodingPreferenceSkipsRoutineModelInPinnedClass(t *testing.T) {
+	class, err := contract.ParseModelClass([]byte(`{"id":"coding","candidates":[
+		{"harness":"codex","model":"gpt-6.2-sol","effort":"medium"},
+		{"harness":"antigravity","model":"gemini-4-hydrogen-low"},
+		{"harness":"claude","model":"sonnet"}
+	]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := contract.PersonSettings{HarnessPreferences: map[string]contract.BalancePreferenceSetting{
+		"antigravity": {Value: contract.BalancePreferencePrefer},
+	}}
+	ordered := orderedModelCandidates(class, settings, 0)
+	if len(ordered) != 2 || ordered[0].Model != "gpt-6.2-sol" || ordered[1].Model != "sonnet" {
+		t.Fatalf("ordinary coding order: %+v", ordered)
+	}
+}
+
+// B5/B6: preferences can steer each coding tier and task scope controls access to routine models.
 func TestCodingModelClassPlacement(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	h := e.ownerHeaders()
@@ -43,7 +61,7 @@ func TestCodingModelClassPlacement(t *testing.T) {
 	}}, h, &project)
 
 	models := map[string]string{
-		"codex": "gpt-6.2-sol", "antigravity": "gemini-4-hydrogen-low",
+		"codex": "gpt-6.2-sol", "claude": "sonnet", "antigravity": "gemini-4-hydrogen-low",
 	}
 	for harness, model := range models {
 		host := harness + "-test-host"
@@ -119,13 +137,13 @@ func TestCodingModelClassPlacement(t *testing.T) {
 		return session, assertStart(t, id, want, "")
 	}
 
-	t.Run("Antigravity preference moves an eligible coding start", func(t *testing.T) {
+	t.Run("Antigravity preference only affects routine work", func(t *testing.T) {
 		var compatibility contract.AgentCompatibilityReply
 		e.opInto(t, "agent_compatibility", doc{"id": "coding-worker"}, h, &compatibility)
-		if !slices.ContainsFunc(compatibility.Rows, func(row contract.CompatibilityRow) bool {
-			return row.Harness == "antigravity" && row.Model == models["antigravity"]
+		if slices.ContainsFunc(compatibility.Rows, func(row contract.CompatibilityRow) bool {
+			return row.Harness == "antigravity"
 		}) {
-			t.Fatalf("the class-backed profile omits its Antigravity candidate: %+v", compatibility.Rows)
+			t.Fatalf("ordinary coding includes a routine harness: %+v", compatibility.Rows)
 		}
 		if code, body := e.callJSON(t, "POST", "/api/ops/balance_set", doc{
 			"item": doc{"kind": "host", "id": "antigravity-test-host"}, "field": "intake", "value": "prefer",
@@ -147,7 +165,25 @@ func TestCodingModelClassPlacement(t *testing.T) {
 		if p.Until == nil || *p.Until != until || effectivePreference(p, until) != contract.BalancePreferenceDefault {
 			t.Fatalf("temporary preference did not retain its expiry and fallback: %+v", p)
 		}
-		session, _ := start(t, "balance-preferred", "coding-worker", "antigravity")
+		start(t, "balance-preferred", "coding-worker", "codex")
+		var view contract.BalanceViewReply
+		e.opInto(t, "balance_view", doc{"project": "balance-fixture"}, h, &view)
+		if view.StageOne == nil || !slices.ContainsFunc(view.StageOne.Agents, func(agent contract.BalanceStageOneAgent) bool {
+			return agent.Id == "antigravity" && agent.CodingPreferences != nil &&
+				agent.CodingPreferences.Prefer.Model == models["codex"] && !agent.CodingPreferences.Prefer.ChangesOrder
+		}) || !slices.ContainsFunc(view.StageOne.Agents, func(agent contract.BalanceStageOneAgent) bool {
+			return agent.Id == "claude" && agent.CodingPreferences != nil &&
+				agent.CodingPreferences.Prefer.Model == models["claude"] && agent.CodingPreferences.Prefer.ChangesOrder
+		}) {
+			t.Fatalf("ordinary coding preference previews: %+v", view.StageOne)
+		}
+		var task contract.TaskCreateReply
+		e.opInto(t, "task_create", doc{"projectId": "balance-fixture", "title": "Docs only: Update fixture", "held": false}, h, &task)
+		var session contract.SessionStartReply
+		e.opInto(t, "session_start", doc{"taskId": task.Id, "projectId": "balance-fixture", "profileId": "coding-worker",
+			"requestId": "balance-routine", "text": "Run the invented routine fixture."}, h, &session)
+		routineID, _ := jsonText(session.ExecutionId)
+		assertStart(t, routineID, "antigravity", "")
 
 		item := doc{"kind": "harness", "id": "antigravity"}
 		e.opInto(t, "balance_set", doc{"item": item, "field": "preference", "value": "avoid"}, h, &preference)
@@ -161,7 +197,8 @@ func TestCodingModelClassPlacement(t *testing.T) {
 		e.opInto(t, "message_send", doc{"sessionId": session.SessionId, "requestId": "balance-continuation",
 			"text": "Continue the invented coding fixture."}, h, &next)
 		assertStart(t, next.ExecutionID, "antigravity", native)
-		e.opInto(t, "balance_set", doc{"item": item, "field": "preference", "value": "prefer"}, h, &preference)
+		e.opInto(t, "balance_set", doc{"item": doc{"kind": "harness", "id": "claude"}, "field": "preference", "value": "prefer"}, h, &preference)
+		start(t, "balance-standard-preferred", "coding-worker", "claude")
 	})
 
 	t.Run("preview leaves queue, settings and audit untouched", func(t *testing.T) {
@@ -169,19 +206,19 @@ func TestCodingModelClassPlacement(t *testing.T) {
 		e.opInto(t, "session_start", doc{"projectId": "balance-fixture", "profileId": "coding-worker",
 			"requestId": "balance-preview", "text": "Run the invented preview fixture."}, h, &run)
 		id, _ := jsonText(run.ExecutionId)
-		request := doc{"item": doc{"kind": "host", "id": "antigravity-test-host"}, "field": "intake",
+		request := doc{"item": doc{"kind": "host", "id": "claude-test-host"}, "field": "intake",
 			"value": "out", "until": nowMs() + hourMs, "reason": "Invented preview fixture", "dryRun": true}
 		gen := e.app.currentDispatchReqGen()
 		var preview contract.BalanceSetReply
 		e.opInto(t, "balance_set", request, h, &preview)
 		if preview.ChangeId != nil || len(preview.Preview) != 1 || preview.Preview[0].ExecutionId != id ||
-			deref(preview.Preview[0].Before.HostId) != "antigravity-test-host" || deref(preview.Preview[0].After.HostId) != "codex-test-host" {
+			deref(preview.Preview[0].Before.HostId) != "claude-test-host" || deref(preview.Preview[0].After.HostId) != "codex-test-host" {
 			t.Fatalf("unexpected preview: %+v", preview)
 		}
 		var hostID *string
 		var audit int
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT host_id,
-		 (SELECT count(*) FROM audit_log WHERE target='host:antigravity-test-host' AND field='intake')
+		 (SELECT count(*) FROM audit_log WHERE target='host:claude-test-host' AND field='intake')
 		 FROM execution WHERE id=$1`, id).Scan(&hostID, &audit); err != nil {
 			t.Fatal(err)
 		}
@@ -202,7 +239,7 @@ func TestCodingModelClassPlacement(t *testing.T) {
 			t.Fatalf("expected the queued run in the project balance view: %+v", view.Queue)
 		}
 		if !slices.ContainsFunc(view.Hosts, func(host contract.BalanceHost) bool {
-			return host.Id == "antigravity-test-host" && host.Intake == "out" && isTrue(host.CanEdit) &&
+			return host.Id == "claude-test-host" && host.Intake == "out" && isTrue(host.CanEdit) &&
 				host.IntakeChange.Until != nil && deref(host.IntakeChange.Reason) == "Invented preview fixture"
 		}) {
 			t.Fatalf("temporary host intake missing: %+v", view.Hosts)
@@ -211,7 +248,7 @@ func TestCodingModelClassPlacement(t *testing.T) {
 		if code, _ := e.callJSON(t, "POST", "/api/ops/balance_undo", doc{"change": *change.ChangeId}, h); code != 409 {
 			t.Fatalf("a stale undo returned %d", code)
 		}
-		assertStart(t, id, "antigravity", "")
+		assertStart(t, id, "claude", "")
 	})
 
 	t.Run("project only steers the queue and undo restores open placement", func(t *testing.T) {
@@ -297,7 +334,7 @@ func TestCodingModelClassPlacement(t *testing.T) {
 				"instructions": "Run the placement fixture.", "mcpServers": []doc{}}}}, h, &created)
 		_, candidates := start(t, "balance-required", profile, "codex")
 		if !slices.ContainsFunc(candidates, func(c candidate) bool {
-			return c.Harness == "antigravity" && c.Skipped == "profile requires codex"
+			return c.Harness == "claude" && c.Skipped == "profile requires codex"
 		}) {
 			t.Fatalf("the required harness skip was absent: %+v", candidates)
 		}
