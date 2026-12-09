@@ -269,20 +269,47 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	if o.draft || o.rebase {
 		return o, nil
 	}
-	// GitLab reports a running pipeline that is not the head pipeline, such as a merge train's.
-	o.running = mr.DetailedMergeStatus == "ci_still_running"
 	p := mr.HeadPipeline
 	if p == nil || p.ID <= 0 || p.SHA != mr.SHA {
-		return o, nil
+		return gitLabOtherPipeline(o, mr)
 	}
 	switch p.Status {
 	case "created", "waiting_for_resource", "preparing", "pending", "running", "scheduled":
 		o.running = true
 	case "success":
 		o.queued = mr.MergeWhenPipelineSucceeds && mr.DetailedMergeStatus == "mergeable"
+		if !o.queued {
+			return gitLabOtherPipeline(o, mr)
+		}
 	case "failed", "canceled":
 		return observeGitLabRecoveryFailedPipeline(ctx, read, o, p)
 	}
+	return o, nil
+}
+
+// gitLabOtherPipelineWait: how long GitLab may report a running pipeline that Fleet cannot see before a person looks.
+const gitLabOtherPipelineWait = 2 * time.Hour
+
+// GitLab reports a running pipeline that is not the head pipeline, such as a merge train's. Fleet cannot read
+// that pipeline, so the report counts as progress only while the request or its head pipeline changed recently.
+func gitLabOtherPipeline(o deliveryRecoveryObservation, mr glMR) (deliveryRecoveryObservation, error) {
+	if mr.DetailedMergeStatus != "ci_still_running" {
+		return o, nil
+	}
+	changed, _ := time.Parse(time.RFC3339Nano, mr.UpdatedAt)
+	if p := mr.HeadPipeline; p != nil {
+		if at, err := time.Parse(time.RFC3339Nano, p.UpdatedAt); err == nil && at.After(changed) {
+			changed = at
+		}
+	}
+	if changed.IsZero() {
+		return o, nil // No time to measure from: the request is judged without the report.
+	}
+	if time.Since(changed) > gitLabOtherPipelineWait {
+		return o, fmt.Errorf("GitLab has reported a running pipeline for this merge request with no change since %s",
+			changed.UTC().Format(time.RFC3339))
+	}
+	o.running = true
 	return o, nil
 }
 

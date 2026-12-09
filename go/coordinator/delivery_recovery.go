@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -48,6 +49,12 @@ const (
 	deliveryOtherAgent
 	deliveryPerson
 )
+
+// deliveryRecoveryTurnLimit: recovery turns one published change may get in total, two full ladders.
+const deliveryRecoveryTurnLimit = 8
+
+// Run-specific text in a failure line: numbers and commit or object ids.
+var deliveryFailureVolatile = regexp.MustCompile(`\b[0-9a-f]{7,64}\b|[0-9]+`)
 
 type deliveryRecoveryAdmission struct {
 	Change      string               `json:"change"`
@@ -113,7 +120,7 @@ func (o deliveryRecoveryObservation) work(reviewed bool) deliveryRecoveryWork {
 func (o deliveryRecoveryObservation) fingerprint(code deliveryRecoveryCode) string {
 	switch code {
 	case deliveryCheckFailed:
-		return sha256hex(jsonBytes([]string{string(code), o.check, o.firstLine}))
+		return sha256hex(jsonBytes([]string{string(code), o.check, deliveryFailureVolatile.ReplaceAllString(o.firstLine, "#")}))
 	case deliveryMerge, deliveryRebase:
 		return sha256hex(jsonBytes([]string{string(code), o.mergeState}))
 	default:
@@ -331,6 +338,14 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
+	// A diagnostic that keeps changing restarts the ladder, so the change itself carries the last bound.
+	turns, err := q.db().DeliveryRecoveryTurns(q.ctx(), db.DeliveryRecoveryTurnsParams{TaskTarget: "task:" + id, Change: key})
+	if err != nil {
+		return err
+	}
+	if turns >= deliveryRecoveryTurnLimit {
+		return problem(deliveryExhausted, fmt.Sprintf("%s. Fleet has admitted %d recovery turns for this change, its limit", work.evidence, turns))
+	}
 	rung := nextDeliveryRung(previous, fingerprint)
 	input := fmt.Sprintf("Fleet delivery recovery for %s at %s targeting %s. %s.\nUse the existing task, published branch %s and managed publishing grants. Read current forge status before editing or publishing, and use the exact-head CI logs where a check failed. Preserve existing work, and verify the next exact head through the normal review and merge policy.",
 		o.url, o.head, w.BaseBranch, work.evidence, w.Branch)
@@ -343,9 +358,17 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 		if refusal != "" {
 			refusals = append(refusals, refusal)
-			// Record why this route was skipped. One task Problem carries any final refusal.
-			if err := audit(q, "task:"+id, string(deliveryRoute), nil, deliveryRecoveryRefusal{Change: key, Rung: rung, Reason: refusal}, auditExtra{ProjectID: t.ProjectID}); err != nil {
+			// Record why this route was skipped, once per reason: a waiting change is refused again on every pass.
+			// One task Problem carries any final refusal.
+			recorded, err := q.db().DeliveryRecoveryRefused(q.ctx(), db.DeliveryRecoveryRefusedParams{
+				TaskTarget: "task:" + id, Change: key, Rung: strconv.Itoa(int(rung))})
+			if err != nil {
 				return err
+			}
+			if recorded != refusal {
+				if err := audit(q, "task:"+id, string(deliveryRoute), nil, deliveryRecoveryRefusal{Change: key, Rung: rung, Reason: refusal}, auditExtra{ProjectID: t.ProjectID}); err != nil {
+					return err
+				}
 			}
 			continue
 		}

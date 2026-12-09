@@ -28,6 +28,18 @@ WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-recovery-admiss
  AND value->>'change' = sqlc.arg(change)::text AND value->>'fingerprint' = sqlc.arg(fingerprint)::text
 ORDER BY seq DESC LIMIT 1;
 
+-- name: DeliveryRecoveryTurns :one
+SELECT count(*) FROM audit_log
+WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-recovery-admission'
+ AND value->>'change' = sqlc.arg(change)::text;
+
+-- name: DeliveryRecoveryRefused :one
+-- The reason last recorded for this rung of the change, or ''.
+SELECT coalesce((SELECT value->>'reason' FROM audit_log
+WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-route-unavailable'
+ AND value->>'change' = sqlc.arg(change)::text AND value->>'rung' = sqlc.arg(rung)::text
+ORDER BY seq DESC LIMIT 1), '')::text;
+
 -- name: DeliveryRecoveryReviewed :one
 SELECT EXISTS (
  SELECT FROM audit_log WHERE target = sqlc.arg(forge_target)::text AND field = 'code-review'

@@ -143,6 +143,27 @@ func (q *Queries) DeliveryRecoveryLast(ctx context.Context, arg DeliveryRecovery
 	return value, err
 }
 
+const deliveryRecoveryRefused = `-- name: DeliveryRecoveryRefused :one
+SELECT coalesce((SELECT value->>'reason' FROM audit_log
+WHERE target = $1::text AND field = 'delivery-route-unavailable'
+ AND value->>'change' = $2::text AND value->>'rung' = $3::text
+ORDER BY seq DESC LIMIT 1), '')::text
+`
+
+type DeliveryRecoveryRefusedParams struct {
+	TaskTarget string
+	Change     string
+	Rung       string
+}
+
+// The reason last recorded for this rung of the change, or ”.
+func (q *Queries) DeliveryRecoveryRefused(ctx context.Context, arg DeliveryRecoveryRefusedParams) (string, error) {
+	row := q.db.QueryRow(ctx, deliveryRecoveryRefused, arg.TaskTarget, arg.Change, arg.Rung)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deliveryRecoveryReviewed = `-- name: DeliveryRecoveryReviewed :one
 SELECT EXISTS (
  SELECT FROM audit_log WHERE target = $1::text AND field = 'code-review'
@@ -173,6 +194,24 @@ func (q *Queries) DeliveryRecoveryReviewed(ctx context.Context, arg DeliveryReco
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const deliveryRecoveryTurns = `-- name: DeliveryRecoveryTurns :one
+SELECT count(*) FROM audit_log
+WHERE target = $1::text AND field = 'delivery-recovery-admission'
+ AND value->>'change' = $2::text
+`
+
+type DeliveryRecoveryTurnsParams struct {
+	TaskTarget string
+	Change     string
+}
+
+func (q *Queries) DeliveryRecoveryTurns(ctx context.Context, arg DeliveryRecoveryTurnsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, deliveryRecoveryTurns, arg.TaskTarget, arg.Change)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
 }
 
 const deliveryReviewRequested = `-- name: DeliveryReviewRequested :one
