@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"path"
 	"regexp"
 	"slices"
@@ -10,8 +9,6 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
-
-	"github.com/jackc/pgx/v5"
 )
 
 const nothingDelivered = "nothing_delivered"
@@ -228,15 +225,15 @@ func qualifyRunWork(q *Request, e rawObject, taskID string) error {
 	}
 	// A wake or child-result turn of a conversation whose earlier run delivered
 	// an unrejected result keeps that delivery.
-	if _, err := q.db().TaskSessionDeliveredRun(q.ctx(), db.TaskSessionDeliveredRunParams{TaskID: &taskID, ExecutionID: id}); !errors.Is(err, pgx.ErrNoRows) {
+	if delivered, err := sessionDeliveredRun(q, t, id); err != nil || delivered != "" {
 		return err
 	}
 	waiting, err := q.db().RunHealthQuestionOrDelivery(q.ctx(), db.RunHealthQuestionOrDeliveryParams{TaskID: taskID, ResultOnly: req.ResultOnly})
 	if err != nil || waiting {
 		return err
 	}
-	// Delegations and conversations this run started that are still working are
-	// an outstanding handoff, once per conversation until a run delivers.
+	// Delegations and conversations this run or an earlier run of the conversation
+	// started that are still working are an outstanding handoff (RunHealthOpenHandoff).
 	handoff, err := q.db().RunHealthOpenHandoff(q.ctx(), id)
 	if err != nil {
 		return err

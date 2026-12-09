@@ -696,6 +696,28 @@ func accountHarness(a dispatchAccountRec) string {
 // (question), a login or subscription (auth). The others wait on Fleet itself.
 var waitReasons = []string{"permission", "question", "auth", "dependency", "artifacts", "placement", noWorkerRole, workerStartRefused}
 
+// placementDefectCode: a defect-class refusal (placement_causes.go) needs a fix rather than time. Passing causes
+// (offline, concurrency, overloaded, subscription limit, budget) and intended settings are not defects.
+func placementDefectCode(code RefusalCode) bool {
+	def, ok := LookupRefusalCause(code)
+	return ok && def.Class == ClassDefect
+}
+
+// placementDefectWait: every candidate was refused for a defect-class cause, so the run waits for a fix. Any
+// candidate refused for another class, or not refused, can still place it with time: no defect wait. No candidate
+// at all also needs a fix (as settingsRefuse and the no-candidate agent gap treat it).
+func placementDefectWait(cs []*candidate) bool {
+	for _, c := range cs {
+		if c.Skipped == "" {
+			return false
+		}
+		if code, _ := ClassifyCauseString(c.Cause); !placementDefectCode(code) {
+			return false
+		}
+	}
+	return true
+}
+
 // waitKindOf: the wait reason of a dispatch stall cause (dispatch causes, causeOf).
 func waitKindOf(cause string) string {
 	switch {
@@ -862,6 +884,7 @@ type dispatchExecution struct {
 	CreatedAt             int64                `json:"createdAt,omitempty"`
 	HomeUpdateWaitSince   *int64               `json:"homeUpdateWaitSince,omitempty"`
 	HomeProbeWaitSince    *int64               `json:"homeProbeWaitSince,omitempty"`
+	PlacementDefect       *bool                `json:"placementDefect,omitempty"` // the wait cause is defect-class
 	ID                    string               `json:"id"`
 	SessionID             string               `json:"sessionId,omitempty"`
 	ParentExecutionID     *string              `json:"parentExecutionId,omitempty"`
@@ -1917,6 +1940,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 						return nil
 					}
 					e.WaitReason, e.WaitDetail = &reason, &detail
+					e.PlacementDefect = nil
 					if err := executionPut(q, &e); err != nil {
 						return err
 					}
@@ -1934,6 +1958,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return nil
 			}
 			claimed.WaitReason, claimed.WaitDetail, claimed.HomeUpdateWaitSince, claimed.HomeProbeWaitSince = nil, nil, nil, nil
+			claimed.PlacementDefect = nil
 			claimed.Dispatch = e.Dispatch
 			delete(claimed.rest, "waitReason")
 			delete(claimed.rest, "waitDetail")
@@ -2157,7 +2182,8 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		// take the run and while a stopped route is the wait reason. Only that wait keeps it: the wait text is the same
 		// when the probe then fails.
 		probeHold := probeWaits(cs)
-		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) {
+		defect := placementDefectWait(stallCandidates(cs, held))
+		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect) {
 			claimed, err := claimRow(q, id)
 			if err != nil {
 				return err
@@ -2167,9 +2193,13 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			cur = claimed
 		}
-		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) {
+		if deref(cur.WaitDetail) != reason || probeHold != (cur.HomeProbeWaitSince != nil) || defect != isTrue(cur.PlacementDefect) {
 			kind := waitKindOf(cause)
 			cur.WaitReason, cur.WaitDetail = &kind, &reason
+			cur.PlacementDefect = nil
+			if defect {
+				cur.PlacementDefect = new(true)
+			}
 			cur.Dispatch = e.Dispatch
 			if !probeHold {
 				cur.HomeProbeWaitSince = nil
@@ -2209,10 +2239,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		} else if first != nil && first.Subscription != nil {
 			holder = deref(first.Subscription.Holder)
 		}
-		blocked := cs
-		if held != nil {
-			blocked = []*candidate{held}
-		}
+		blocked := stallCandidates(cs, held)
 		if !eligibility {
 			afterCommit(q, func() { st.addSubscriptions(blocked, cur.CreatedAt) })
 		}
@@ -3025,6 +3052,14 @@ func loadDispatchHomes(q *Request, e *dispatchExecution) error {
 		d.selectHarness(d.Harness)
 	}
 	return nil
+}
+
+// stallCandidates: the routes a waiting run is stalled on. A held continuation home is the only one (dispatchChoice).
+func stallCandidates(cs []*candidate, held *candidate) []*candidate {
+	if held != nil {
+		return []*candidate{held}
+	}
+	return cs
 }
 
 // dispatchChoice returns the first startable route or the reason dispatch would wait.

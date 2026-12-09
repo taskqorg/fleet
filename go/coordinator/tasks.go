@@ -1299,18 +1299,26 @@ func acceptanceResult(q *Request, taskID string, earlier, pending, requireReport
 // later changes that the stored report does not describe.
 func sessionDeliveredResult(q *Request, task db.Task, latestID string) (db.TaskAcceptanceExecutionRow, bool, error) {
 	var none db.TaskAcceptanceExecutionRow
-	if awaits, err := taskAwaitsDelivery(q, task); err != nil || awaits {
-		return none, false, err
-	}
-	id, err := q.db().TaskSessionDeliveredRun(q.ctx(), db.TaskSessionDeliveredRunParams{TaskID: &task.ID, ExecutionID: latestID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return none, false, nil
-	}
-	if err != nil {
+	id, err := sessionDeliveredRun(q, task, latestID)
+	if err != nil || id == "" {
 		return none, false, err
 	}
 	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &task.ID, ExecutionID: &id})
 	return run, err == nil, err
+}
+
+// sessionDeliveredRun: the id of the run whose result an acknowledge-only run
+// keeps (TaskSessionDeliveredRun), or "". One rule for qualification, the
+// per-run artifact check and acceptance: never for a task that awaits delivery.
+func sessionDeliveredRun(q *Request, task db.Task, executionID string) (string, error) {
+	if awaits, err := taskAwaitsDelivery(q, task); err != nil || awaits {
+		return "", err
+	}
+	id, err := q.db().TaskSessionDeliveredRun(q.ctx(), db.TaskSessionDeliveredRunParams{TaskID: &task.ID, ExecutionID: executionID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }
 
 func acceptanceExecutionResult(q *Request, task db.Task, e db.TaskAcceptanceExecutionRow, requireReport bool, head string, liveEvidence ...Artifact) (taskAcceptanceResult, error) {

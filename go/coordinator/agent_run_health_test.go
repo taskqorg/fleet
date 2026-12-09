@@ -73,6 +73,9 @@ func TestRunWorkHostReceipt(t *testing.T) {
 		{"open-handoff", "succeeded"}, {"finished-handoff", "failed"},
 		{"session-delivered", "succeeded"}, {"other-session-delivered", "failed"}, {"session-rework", "failed"},
 		{"session-failed-report", "failed"}, {"session-rejected", "failed"}, {"handoff-chain", "failed"},
+		{"earlier-helper-open", "succeeded"}, {"earlier-helper-new-helper", "failed"},
+		{"earlier-helper-owner-message", "failed"}, {"earlier-helper-defect", "failed"},
+		{"session-delivered-pr-task", "failed"}, {"session-delivered-artifact-rules", "succeeded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			task, session, run := newID(), newID(), newID()
@@ -167,7 +170,42 @@ func TestRunWorkHostReceipt(t *testing.T) {
 				lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,created_by_execution_id) VALUES($1,$2,$3)`, helper, testOwnerEmail, run)
 				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,directed_by,started_at)
 					VALUES($1,'agent_run',$2::execution_state,'confirmed',$3,$4,now())`, newID(), state, helper, testOwnerEmail)
-			case "session-delivered", "other-session-delivered", "session-rework", "session-failed-report", "session-rejected":
+			case "earlier-helper-open", "earlier-helper-new-helper", "earlier-helper-owner-message", "earlier-helper-defect":
+				// The worker passed on its helper conversation; this child-result wake
+				// acknowledges another helper while that one still works.
+				worker := newID()
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,started_at,ended_at,data)
+					VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now()-interval '1 hour',now()-interval '50 minutes',
+					'{"runHealth":{"handoff":true}}')`, worker, task, session, testOwnerEmail)
+				lifecycleSQL(t, e, `UPDATE execution SET seq=(SELECT max(seq)+1 FROM execution) WHERE id=$1`, run)
+				if tc.name != "earlier-helper-owner-message" {
+					// An owner's message answered with no change carries no automation source.
+					lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"automationSource":"builtin:child-result"}' WHERE id=$1`, run)
+				}
+				starters := []string{worker}
+				if tc.name == "earlier-helper-new-helper" {
+					starters = append(starters, run) // this wake starts yet another helper
+				}
+				helperState, helperWait, helperData := "running", "", `{}`
+				if tc.name == "earlier-helper-defect" {
+					// The other helper cannot place until someone repairs its host.
+					helperState, helperWait, helperData = "preparing", "placement", `{"placementDefect":true}`
+				}
+				for _, by := range starters {
+					helper := newID()
+					lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,created_by_execution_id) VALUES($1,$2,$3)`, helper, testOwnerEmail, by)
+					lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,directed_by,started_at,wait_reason,data)
+						VALUES($1,'agent_run',$2::execution_state,'confirmed',$3,$4,now(),nullif($5,''),$6::jsonb)`,
+						newID(), helperState, helper, testOwnerEmail, helperWait, helperData)
+				}
+			case "session-delivered", "other-session-delivered", "session-rework", "session-failed-report", "session-rejected",
+				"session-delivered-pr-task", "session-delivered-artifact-rules":
+				switch tc.name {
+				case "session-delivered-pr-task":
+					lifecycleSQL(t, e, `UPDATE task SET result_destination='The reviewed pull request' WHERE id=$1`, task)
+				case "session-delivered-artifact-rules":
+					lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"artifacts":["walkthrough*.md"]}' WHERE id=$1`, task)
+				}
 				// An earlier run stored the result; this follow-up turn only acknowledged.
 				where, outcome := session, "succeeded"
 				if tc.name == "other-session-delivered" {
@@ -393,5 +431,89 @@ func TestSessionDeliveredResultSelection(t *testing.T) {
 				t.Fatalf("selected %q; want the report run selected=%v", got.id, tc.selected)
 			}
 		})
+	}
+}
+
+// A helper conversation a task run started holds back the task's offer while
+// it is preparing, running or waiting, however long a passing placement wait
+// lasts. Only a run held by a defect-class placement cause releases it.
+func TestHelperConversationPendingWork(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, tc := range []struct {
+		name, state, wait string
+		defect            bool
+		pending           bool
+	}{
+		{"running", "running", "", false, true}, {"waiting", "waiting", "", false, true},
+		{"preparing-passing-wait", "preparing", "placement", false, true},
+		{"preparing-defect-wait", "preparing", "placement", true, false},
+		{"finished", "succeeded", "", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, session, run := newID(), newID(), newID()
+			lifecycleTask(t, e, task, session, run, "succeeded")
+			helper := newID()
+			lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,created_by_execution_id) VALUES($1,$2,$3)`, helper, testOwnerEmail, run)
+			data := `{}`
+			if tc.defect {
+				data = `{"placementDefect":true}`
+			}
+			// A passing wait can last for hours: the run was created long ago.
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,directed_by,wait_reason,data,started_at)
+				VALUES($1,'agent_run',$2::execution_state,'confirmed',$3,$4,nullif($5,''),$6::jsonb,now()-interval '3 hours')`,
+				newID(), tc.state, helper, testOwnerEmail, tc.wait, data)
+			var pending bool
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
+				pending, err = q.db().TaskHasPendingWork(q.ctx(), &task)
+				return err
+			}); err != nil || pending != tc.pending {
+				t.Fatalf("pending = %v, want %v (%v)", pending, tc.pending, err)
+			}
+		})
+	}
+}
+
+// Only a defect-class placement cause marks a wait as needing a fix: every
+// registered code, by its class.
+func TestPlacementDefectWait(t *testing.T) {
+	defects := 0
+	for _, def := range refusalRegistryList {
+		want := def.Class == ClassDefect
+		if want {
+			defects++
+		}
+		if got := placementDefectCode(def.Code); got != want {
+			t.Errorf("placementDefectCode(%s) = %v, want %v (class %s)", def.Code, got, want, def.Class)
+		}
+	}
+	if defects == 0 {
+		t.Fatal("no defect-class refusal codes registered")
+	}
+}
+
+// The defect rule reads the same routes as the stall: no route at all needs a
+// fix, and a held continuation home is the only route that counts. The held
+// case is tested here, not through dispatchRun: the fixture has no executor
+// that keeps a conversation home across turns, so dispatchChoice never holds one.
+func TestPlacementDefectWaitRoutes(t *testing.T) {
+	defect := func(host string) *candidate {
+		return &candidate{Host: host, Cause: "host:" + host + ":start-access", Skipped: host + " lacks start-access-v1"}
+	}
+	offline := &candidate{Host: "other", Cause: "host:other:offline", Skipped: "other is offline"}
+	if !placementDefectWait(nil) {
+		t.Error("no candidate is not a defect wait")
+	}
+	home := defect("home")
+	home.isHome = true
+	cs := []*candidate{offline, home}
+	_, _, held := dispatchChoice(cs)
+	if held != home {
+		t.Fatalf("dispatchChoice held %v, want the home", held)
+	}
+	if !placementDefectWait(stallCandidates(cs, held)) {
+		t.Error("a held home refused for a defect is not a defect wait")
+	}
+	if placementDefectWait(stallCandidates(cs, nil)) {
+		t.Error("an offline route counts as a defect wait")
 	}
 }

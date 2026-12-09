@@ -107,8 +107,12 @@ SELECT (
  EXISTS (SELECT 1 FROM execution x WHERE x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
  AND x.state IN ('preparing','running','waiting') AND NOT (x.data ? 'receiptHistoryOnly') AND (x.task_id= @task_id OR (x.task_id IS NULL AND EXISTS (
   SELECT 1 FROM session s WHERE s.id=x.session_id AND s.task_id= @task_id))
-  -- A helper conversation a task run started is the task's open handoff.
-  OR (x.task_id IS NULL AND EXISTS (SELECT 1 FROM session s JOIN execution p ON p.id=s.created_by_execution_id
+  -- A helper conversation a task run started is the task's open handoff while it is preparing, running or waiting,
+  -- however long a passing placement wait lasts. Only a run held by a defect-class placement cause (dispatch.go
+  -- placementDefectWait) stops holding back the offer: it needs a fix, not time.
+  OR (x.task_id IS NULL AND NOT (x.state='preparing' AND x.wait_reason IS NOT NULL
+   AND coalesce((x.data->>'placementDefect')::boolean, false))
+   AND EXISTS (SELECT 1 FROM session s JOIN execution p ON p.id=s.created_by_execution_id
    WHERE s.id=x.session_id AND p.task_id= @task_id))))
  OR EXISTS (SELECT 1 FROM queued_message qm JOIN session ss ON ss.id=qm.session_id
  WHERE qm.state IN ('queued','steering') AND qm.tombstoned_at IS NULL AND coalesce(nullif(qm.task_id,''),ss.task_id)= @task_id)
