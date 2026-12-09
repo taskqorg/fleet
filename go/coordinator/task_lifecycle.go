@@ -277,6 +277,12 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 		if err == nil && disposition != "" && disposition != "operator pause" {
 			err = clearSupersededTaskRecovery(q, w.SourceID)
 		}
+		if err == nil {
+			var look time.Time
+			if look, err = designPicturesDeadEnd(q, now, w.SourceID); !look.IsZero() && (due.IsZero() || look.Before(due)) {
+				due = look
+			}
+		}
 	}
 	if err != nil {
 		return err
@@ -564,8 +570,12 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if pending {
 		return "", now.Add(15 * time.Second), nil
 	}
-	if asked, err := askDesignerForPictures(q, t); err != nil || asked {
-		return "designer asked for pictures", time.Time{}, err
+	asked, err := askDesignerForPictures(q, t)
+	if err != nil {
+		return "", time.Time{}, err // The wake fails and retries the decision; it records no disposition.
+	}
+	if asked {
+		return "designer asked for pictures", time.Time{}, nil
 	}
 	// Idle state follows retained work even when a reply, delivery, or existing Problem owns the next action.
 	state, err := settleTask(q, t.ID, "")

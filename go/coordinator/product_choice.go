@@ -103,6 +103,12 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 		len(choice.UnsealedArtifacts) > 0 && !person.Owner {
 		return "", fail(400, "Set addressedTo to the email of an authorized Fleet person with access to this project. If omitted, Fleet uses the task director if set, otherwise the Fleet owner. Unsealed design choices always require and default to the Fleet owner.")
 	}
+	if len(choice.UnsealedArtifacts) > 0 {
+		// The designer's card has arrived: the problem of its absence closes with the card's transaction.
+		if err := problemClose(q, designPicturesCause(task.ID)); err != nil {
+			return "", err
+		}
+	}
 	ask.Options = jsonBytes(append(slices.Clone(choice.Options), designRework))
 	ask.Data = jsonBytes(productChoiceData{Choice: choice})
 	ask.DirectToOwner = true

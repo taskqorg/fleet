@@ -501,8 +501,9 @@ SELECT EXISTS (
 )::boolean;
 
 -- name: DispLatestDesignerRun :one
--- The designer run a request for draft pictures continues: the task's newest one, whatever ran after it.
-SELECT e.id FROM execution e WHERE e.task_id=sqlc.arg(task_id)::text
+-- The designer run a request for draft pictures continues: the task's newest one, whatever ran after it. Its end
+-- starts the bounded wait for the decision card (designPicturesDeadEnd).
+SELECT e.id, e.state, e.session_id, e.ended_at FROM execution e WHERE e.task_id=sqlc.arg(task_id)::text
  AND e.kind='agent_run' AND e.tombstoned_at IS NULL
  AND coalesce(e.profile_id,e.data->'agentConfig'->>'id')=sqlc.arg(designer_profile)::text
 ORDER BY e.seq DESC LIMIT 1;

@@ -219,6 +219,7 @@ Reconciliation preserves the current stall occurrence and its admitted passes wh
 | `problem:telemetry:clickhouse` | direct: span writer | 3 failed flushes | built |
 | `problem:bugsink:<issue>` | direct: the Bugsink alert webhook ([error tracking](fleet-error-tracking.md#5-alerts-become-problems)) | a new Bugsink issue, or one that regressed or passed its mute; closes when Bugsink reports it resolved | built |
 | `problem:delivery:<key>:<metric>` | delivery | a stage or job got slower than its baseline | built |
+| `problem:design:<task>:no-pictures` | direct: task lifecycle wake ([design first](../design-system/README.md#design-first)) | a visual Fleet task's designer run succeeded and no decision card or selection followed within 30 minutes, Fleet's one request for pictures included; closes when the card arrives, a selection exists or the task closes | built |
 | `gap:<class>` | agent gaps | a class above the finding threshold | built |
 | `grants:<connection>` | grants | a connection lacks catalogue tools its users call | built |
 | `duty:<bot>:down` | watchdog | a duty bot stopped working (rule 6) | built |
