@@ -223,8 +223,17 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	} else if blocked {
 		return problem(deliveryReplyPending, "A prior reply needs reconciliation")
 	}
-	if _, err := q.db().TaskDeliveryProof(q.ctx(), id); err == nil {
-		return nil
+	// The delivery observer retains a row for every open request it links to a task, so the row alone proves
+	// nothing: only a stage past open leaves this change to acceptance. Production, 2026-12-09: six stalled
+	// changes sat two hours with no admission because their own open-stage rows silenced recovery.
+	if proof, err := q.db().TaskDeliveryProof(q.ctx(), id); err == nil {
+		pr, err := scopedRetainedDelivery(q, proof)
+		if err != nil {
+			return err
+		}
+		if !openRecoveryDeliveryStage(contract.DeliveryStage(pr.Stage)) {
+			return nil
+		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}

@@ -112,52 +112,72 @@ func TestDeliveryRecoveryProgress(t *testing.T) {
 
 func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	const project = "invented-delivery-recovery"
-	const repo = "invented/delivery"
-	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
-		"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
-			"repos":     []doc{{"remote": "https://github.com/" + repo + ".git", "defaultBranch": "release"}},
-			"execution": doc{"forge": true}, "integration": doc{"mode": "pr"}},
-		"contextFiles": []doc{{"path": "rules.md", "text": "Invented delivery fixture."}},
-	}}, e.ownerHeaders(), &doc{})
-	id, sid, run := newID(), newID(), newID()
-	lifecycleTask(t, e, id, sid, run, "succeeded")
-	lifecycleSQL(t, e, "UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting delivery proof' WHERE id=$1", id, project)
-	lifecycleSQL(t, e, `UPDATE session SET project_id=$2,payload='{"access":"write","branch":true}' WHERE id=$1`, sid, project)
-	lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", run, project)
-	lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns,execution_id)
-	 VALUES($1,$2,now()-interval '1 minute',2,$3)`, id, project, run)
-	head, branch := strings.Repeat("a", 40), "fleet/"+sid
-	ref := contract.RepoRef{Provider: "github", Host: "github.com", Slug: repo}
-	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		return audit(q, "publishing:"+repo, "publish_draft", nil, contract.PublishingHostRecord{
-			ProjectId: ptr(project), SourceExecutionId: &run, Number: 42, State: "OPEN", IsDraft: true,
-			Provider: ref.Provider, Host: ref.Host, Repo: repo, HeadSha: head, Branch: branch, BaseBranch: ptr("release"),
-		}, auditExtra{ProjectID: ptr(project)})
-	}); err != nil {
-		t.Fatal(err)
-	}
-	read := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
-		if projectID != project || tool != "pull_get" || args["number"] != "42" {
-			t.Fatalf("unexpected forge read %s/%s: %v", projectID, tool, args)
-		}
-		pr := ghPull{Number: 42, Draft: true, State: "open", URL: "https://github.com/" + repo + "/pull/42"}
-		pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, branch, repo, "release"
-		*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
-		return jsonBytes(pr), nil
-	}
-	for range 2 {
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
-	}
+	// The delivery observer retains a row for every open request it links to a task; only a stage past open is proof.
+	for _, tc := range []struct {
+		name, retained string
+		want           int
+	}{
+		{"no retained delivery", "", 1},
+		{"retained open request", string(contract.DeliveryStagePrOpen), 1},
+		{"retained failed request", string(contract.DeliveryStagePrFailed), 1},
+		{"retained merge", string(contract.DeliveryStageMerged), 0},
+		{"retained installation", string(contract.DeliveryStageInstalled), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			slug := strings.ReplaceAll(tc.name, " ", "-")
+			project, repo := "invented-recovery-"+slug, "invented/"+slug
+			e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
+				"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
+					"repos":     []doc{{"remote": "https://github.com/" + repo + ".git", "defaultBranch": "release"}},
+					"execution": doc{"forge": true}, "integration": doc{"mode": "pr"}},
+				"contextFiles": []doc{{"path": "rules.md", "text": "Invented delivery fixture."}},
+			}}, e.ownerHeaders(), &doc{})
+			id, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, run, "succeeded")
+			lifecycleSQL(t, e, "UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting delivery proof' WHERE id=$1", id, project)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2,payload='{"access":"write","branch":true}' WHERE id=$1`, sid, project)
+			lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", run, project)
+			lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns,execution_id)
+			 VALUES($1,$2,now()-interval '1 minute',2,$3)`, id, project, run)
+			head, branch := strings.Repeat("a", 40), "fleet/"+sid
+			url := "https://github.com/" + repo + "/pull/42"
+			if tc.retained != "" {
+				proof := deliveryMergedPR{Repo: repo, Number: 42, URL: url, Branch: branch, HeadSHA: head, Stage: tc.retained}
+				lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3,$4)`,
+					id, project, jsonBytes(deliverySnapPR{deliveryMergedPR: proof}), deliveryCheckKey(id, "", proof))
+			}
+			ref := contract.RepoRef{Provider: "github", Host: "github.com", Slug: repo}
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				return audit(q, "publishing:"+repo, "publish_draft", nil, contract.PublishingHostRecord{
+					ProjectId: ptr(project), SourceExecutionId: &run, Number: 42, State: "OPEN", IsDraft: true,
+					Provider: ref.Provider, Host: ref.Host, Repo: repo, HeadSha: head, Branch: branch, BaseBranch: ptr("release"),
+				}, auditExtra{ProjectID: ptr(project)})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			read := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+				if projectID != project || tool != "pull_get" || args["number"] != "42" {
+					t.Fatalf("unexpected forge read %s/%s: %v", projectID, tool, args)
+				}
+				pr := ghPull{Number: 42, Draft: true, State: "open", URL: url}
+				pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, branch, repo, "release"
+				*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+				return jsonBytes(pr), nil
+			}
+			for range 2 {
+				deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+			}
 
-	var admissions, placement int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
-		(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='delivery-recovery-admission'),
-		(SELECT turns FROM task_recovery WHERE task_id=$1)`, id).Scan(&admissions, &placement); err != nil {
-		t.Fatal(err)
-	}
-	if admissions != 1 || placement != 2 {
-		t.Fatalf("delivery admissions = %d, placement turns = %d, want 1 and 2", admissions, placement)
+			var admissions, placement int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+				(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='delivery-recovery-admission'),
+				(SELECT turns FROM task_recovery WHERE task_id=$1)`, id).Scan(&admissions, &placement); err != nil {
+				t.Fatal(err)
+			}
+			if admissions != tc.want || placement != 2 {
+				t.Fatalf("delivery admissions = %d, placement turns = %d, want %d and 2", admissions, placement, tc.want)
+			}
+		})
 	}
 }
 
