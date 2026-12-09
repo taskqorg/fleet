@@ -212,6 +212,34 @@ func TestTelegramOnlyYouCards(t *testing.T) {
 				t.Errorf("missing numbered options or recommendation: %s, %s", body, markup)
 			}
 
+			if route == "qp:" {
+				restricted := data
+				restricted.answerEligibility = "eligible"
+				restricted.blockedAnswers = []string{"Provide redacted evidence"}
+				card, err := telegramDecisionSpec(nil, row, restricted, telegramDecisionKind(row, restricted), "en", nil, route, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, keys := renderTelegramCard(card)
+				markup := string(jsonBytes(keys))
+				if strings.Contains(markup, "qp:"+row.ID+":0") || !strings.Contains(markup, "qp:"+row.ID+":1") {
+					t.Fatalf("blocked option changed stored callback positions: %s", markup)
+				}
+				acknowledged := db.TelegramCardDeliveriesRow{ID: "qp:" + row.ID, Text: body, Payload: jsonBytes(keys)}
+				if !telegramActionableCard(acknowledged, row.ID, "choice", "en", 2, 0) ||
+					telegramActionableCard(acknowledged, row.ID, "choice", "en", 2) {
+					t.Fatal("delivery health failed to distinguish a masked option from a missing available option")
+				}
+				acknowledged.Text = "Earlier prompt\n" + say("en", "replyToAnswer", "")
+				acknowledged.Payload = jsonBytes(tgMarkup{InlineKeyboard: [][]map[string]string{{{"url": "https://fleet.example.test/live", "text": "Fleet"}}}})
+				for _, lang := range []string{"en", "ru"} {
+					if telegramActionableCard(acknowledged, row.ID, "act", lang, 0) {
+						t.Fatalf("stale free-text instruction passed the link-only check for %s", lang)
+					}
+				}
+
+			}
+
 			row.Options = jsonBytes([]string{})
 			spec, err = telegramDecisionSpec(nil, row, data, telegramDecisionKind(row, data), "en", nil, route, true)
 			if err != nil {

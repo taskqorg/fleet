@@ -51,6 +51,13 @@ func serviceGrantHumanOwner(q *Request) error {
 	return nil
 }
 
+func serviceGrantApprovalAuthority(q *Request) error {
+	if q.person == nil || !q.person.Owner {
+		return fail(403, "Cloudflare service grant approval requires Fleet owner authority")
+	}
+	return nil
+}
+
 func serviceGrantRead(q *Request, project, name string) (db.ServiceGrant, error) {
 	if !serviceGrantScopeValid(project, name) {
 		return db.ServiceGrant{}, fail(400, "Expected the grant’s approval project and a fleet-machine- name with 1 to 48 lowercase letters, digits or hyphens after the prefix, starting with a letter or digit. Use fleet-design-verifier only in project fleet.")
@@ -300,7 +307,7 @@ func serviceGrantQuestionEnded(q *Request, id string, ev questionEvent) error {
 	}
 	approved := ev.To == "answered" && deref(ev.Answer) == approvalYes
 	if name != "" && ev.To == "answered" {
-		if err := serviceGrantHumanOwner(q); err != nil {
+		if err := serviceGrantApprovalAuthority(q); err != nil {
 			return err
 		}
 		switch deref(ev.Answer) {

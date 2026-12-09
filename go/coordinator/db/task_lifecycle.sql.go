@@ -1412,7 +1412,6 @@ WHERE p.cause='problem:task-recovery:'||e.task_id||':reply' AND p.source='task-r
    AND qq.session_id=e.session_id AND qq.execution_id=p.data->>'executionId'
    AND qq.execution_id<>e.id AND qq.answered_at<e.started_at AND w.task_id=e.task_id
    AND w.disposition='asking turn ownership requires recovery'
-   AND qq.data->>'humanOnly' IS DISTINCT FROM 'true'
  )
 `
 
@@ -1422,7 +1421,7 @@ type TaskSupersededDeliveryReplyProblemsParams struct {
 }
 
 // A confirmed pre-install follow-up can supersede an old ownership refusal.
-// Conflicting receipts and owner-only answers keep their recovery route.
+// Conflicting receipts keep their recovery route.
 func (q *Queries) TaskSupersededDeliveryReplyProblems(ctx context.Context, arg TaskSupersededDeliveryReplyProblemsParams) ([]string, error) {
 	rows, err := q.db.Query(ctx, taskSupersededDeliveryReplyProblems, arg.Followup, arg.InstalledAt)
 	if err != nil {

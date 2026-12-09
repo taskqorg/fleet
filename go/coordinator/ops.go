@@ -180,9 +180,6 @@ func authorizeOp(q *Request, name string) error {
 	if q.caller != nil && !appOps[name] {
 		return fail(403, "An app may only run its pipelines")
 	}
-	if err := machineGrantOp(q, name); err != nil {
-		return err
-	}
 	if err := declaredAuth(q, name); err != nil {
 		return err
 	}
@@ -214,6 +211,10 @@ func declaredAuth(q *Request, name string) error {
 			return nil
 		}
 		return fail(403, "Person required for "+name)
+	}
+	// The protected verifier can submit observations bound to its own credential.
+	if isViewer(p) && !contract.Operations[name].Read && name != "design_verifier_observe" {
+		return fail(403, "A viewer may only read")
 	}
 	if fullAccess(p) {
 		return nil

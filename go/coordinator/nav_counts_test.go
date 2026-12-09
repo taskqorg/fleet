@@ -69,7 +69,7 @@ func TestNavQuestionsCountMatchesOpenInbox(t *testing.T) {
 		eligibility string
 	}{
 		{owner, "eligible"},
-		{member, "read-only"},
+		{member, "eligible"},
 	} {
 		var detail contract.QuestionsListReply
 		e.opInto(t, "questions_list", doc{"questionId": triageID}, actor.headers, &detail)
@@ -77,20 +77,6 @@ func TestNavQuestionsCountMatchesOpenInbox(t *testing.T) {
 			t.Fatalf("triage detail eligibility: got %+v, want %s", detail.Questions, actor.eligibility)
 		}
 	}
-	answer := doc{"questionId": triageID, "answer": ackFailedTask}
-	if status, _ := e.callJSON(t, "POST", "/api/ops/questions_answer", answer, member); status != 403 {
-		t.Fatalf("member without triage authority received %d", status)
-	}
-	err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
-		q.person, q.agent = &Person{Email: testOwnerEmail, Owner: true}, "execution:triage-fixture-agent"
-		_, err := e.app.runOp(q, "questions_answer", jsonBytes(answer), nil)
-		return err
-	})
-	var forbidden *HTTPError
-	if !asHTTP(err, &forbidden) || forbidden.Code != 403 {
-		t.Fatalf("agent acting for the owner received %v, want HTTP 403", err)
-	}
-
 	var settings contract.PersonSettings
 	e.opInto(t, "person_settings_set", doc{"focus": []string{"desiign"}, "ignored": []string{"hello-world"}}, owner, &settings)
 	check(owner, doc{"projectIds": []string{"desiign"}}, 2, 1, true)

@@ -90,6 +90,7 @@ func TestTechnicalBlockerProjectPMEligibility(t *testing.T) {
 // a project actor answers, then deliver one ordinary continuation even if the answer is replayed.
 func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 	e := openTestCoordinator(t, false)
+	siteHeaders := siteAgentsTestHeaders(t, e)
 	const project, pm = "hello-world", "invented-project-pm"
 	const pmDirector, worker = "agents@trial.test", "fleet-machine-blocker-fixture"
 	const machineClient = "00000000000000000000000000000000.access"
@@ -230,12 +231,10 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			answer := doc{"questionId": reply.Id, "answer": "Use the existing prerequisite"}
-			if !humanOnly {
-				_, err := e.app.runOp(req, "questions_answer", jsonBytes(answer), nil)
-				var refusal *HTTPError
-				if !asHTTP(err, &refusal) || refusal.Code != 403 {
-					t.Fatalf("answer by the asking run: got %v, want HTTP 403", err)
-				}
+			_, answerErr := e.app.runOp(req, "questions_answer", jsonBytes(answer), nil)
+			var refusal *HTTPError
+			if !asHTTP(answerErr, &refusal) || refusal.Code != 403 {
+				t.Fatalf("answer by the asking run: got %v, want HTTP 403", answerErr)
 			}
 			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 				ex, err := getExecution(q, run)
@@ -264,14 +263,10 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 				})
 			}
 			if humanOnly {
-				if err := answerAsPM(); err == nil {
-					t.Fatal("the PM bot answered an owner blocker")
+				e.opInto(t, "question_answer", answer, siteHeaders, &map[string]any{})
+				if err := answerAsPM(); err != nil {
+					t.Fatalf("PM replay of a human-routed blocker: %v", err)
 				}
-				if status, body := e.callJSON(t, "POST", "/api/ops/question_answer", answer, machineHeaders); status != 403 {
-					t.Fatalf("machine answer to human-only blocker = %d %v", status, body)
-				}
-				e.opInto(t, "question_answer", answer, e.ownerHeaders(), &map[string]any{})
-				e.opInto(t, "question_answer", answer, e.ownerHeaders(), &map[string]any{})
 			} else {
 				operation := "question_answer"
 				if tc.name == "technical_owner" {

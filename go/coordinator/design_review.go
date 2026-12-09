@@ -435,13 +435,6 @@ func designQuestion(q *Request, r *contract.DesignOfferRequest) (string, []strin
 	return b.String(), append(keys, designRework), nil
 }
 
-func designDecisionRecipient(q *Request, row db.Question) error {
-	if !humanFleetOwner(q) || deref(row.AddressedTo) != q.person.Email {
-		return fail(403, "Only the addressed Fleet owner can choose a design")
-	}
-	return nil
-}
-
 func checkCurrentDesignDecision(q *Request, row db.Question, answer string) error {
 	latest, err := q.db().LatestDesignOffer(q.ctx(), row.TaskID)
 	if err != nil {
@@ -457,9 +450,6 @@ func checkCurrentDesignDecision(q *Request, row db.Question, answer string) erro
 }
 
 func observeDesignDecision(q *Request, row db.Question) error {
-	if err := designDecisionRecipient(q, row); err != nil {
-		return err
-	}
 	if err := readActiveDesignTask(q, deref(row.TaskID), deref(row.ProjectID)); err != nil {
 		return err
 	}
@@ -478,9 +468,6 @@ func checkDesignEvidence(q *Request, row db.Question, s *designSeal, lock bool) 
 }
 
 func designMayAnswer(q *Request, row db.Question, s *designSeal, answer string) error {
-	if err := designDecisionRecipient(q, row); err != nil {
-		return err
-	}
 	if err := activeDesignTask(q, deref(row.TaskID), deref(row.ProjectID)); err != nil {
 		return err
 	}

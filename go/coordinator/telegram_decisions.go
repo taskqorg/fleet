@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +16,8 @@ import (
 )
 
 type telegramDecisionData struct {
+	answerEligibility     string
+	blockedAnswers        []string
 	TaskFailureTriage     *taskFailureTriage                     `json:"taskFailureTriage"`
 	HumanOnly             bool                                   `json:"humanOnly"`
 	StallEscalation       bool                                   `json:"stallEscalation"`
@@ -59,7 +62,7 @@ func telegramDecisionPerson(q *Request, row db.TelegramPrivateDecisionsRow, data
 	people := q.peopleSnapshot()
 	p := people.person(firstString(row.Holder, ownerEmail(q)))
 	if deref(row.AddressedTo) == "" && row.TaskDirector != "" && row.Holder == row.TaskDirector &&
-		p != nil && p.machine() && data.Approval == nil && (row.Kind == "acceptance" || row.Kind == "agent_question" || data.HumanOnly) {
+		p != nil && p.machine() && data.Approval == nil {
 		p = people.person(ownerEmail(q))
 	} else if (row.OutsideProject || row.TaskID == nil) && deref(row.AddressedTo) == "" && data.Approval == nil && data.DeliveryAuthority == nil {
 		p = nil
@@ -92,23 +95,48 @@ func telegramDecisionPerson(q *Request, row db.TelegramPrivateDecisionsRow, data
 	return p
 }
 
+func (d *telegramDecisionData) readAnswerEligibility(q *Request, id string, p *Person) error {
+	recipient := *q
+	recipient.person = p
+	state, err := exactQuestionEligibility(&recipient, id, &d.blockedAnswers)
+	d.answerEligibility = state
+	return err
+}
+
+func (d telegramDecisionData) answerButtons() bool {
+	return d.answerEligibility == "" || d.answerEligibility == "eligible" || d.answerEligibility == "rework-only"
+}
+
+func (d telegramDecisionData) blocksAnswer(kind, answer string) bool {
+	if !d.answerButtons() || slices.Contains(d.blockedAnswers, answer) {
+		return true
+	}
+	if d.answerEligibility != "rework-only" {
+		return false
+	}
+	if kind == "acceptance" {
+		return answer != "rejected"
+	}
+	return answer != designRework
+}
+
 func telegramPrivateRoute(row db.TelegramPrivateDecisionsRow, data telegramDecisionData) bool {
 	return !row.RoomBound || data.DeliveryAuthority != nil || data.StallEscalation
 }
 
 func telegramDecisionAccess(p *Person, row db.TelegramPrivateDecisionsRow) bool {
-	if p == nil || p.machine() {
+	if p == nil || isViewer(p) {
 		return false
 	}
 	if scope := databaseScopeOf(p); row.OutsideProject && scope != nil && scope.ProjectIDs != "*" &&
 		!slices.Contains(strings.Split(scope.ProjectIDs, ","), "") && deref(row.AddressedTo) != p.Email {
 		return false // The question row itself is outside the person's project grant.
 	}
-	return mayAccessProjectID(p, row.Project) || row.Project == "" && deref(row.AddressedTo) == p.Email
+	return mayAccessProjectID(p, row.Project)
 }
 
 func telegramCheckLinkedPerson(q *Request, email string, chat int64) error {
-	if q.person == nil || q.person.Email != email || q.person.machine() {
+	if q.person == nil || q.person.Email != email {
 		return fail(403, "The linked Fleet person is unavailable")
 	}
 	tp, err := q.db().TelegramPersonGet(q.ctx(), email)
@@ -174,6 +202,11 @@ func telegramPrivateDecisions(q *Request, now time.Time) error {
 			settings[p.Email] = n
 		}
 		kind := telegramDecisionKind(row, data)
+		if kind != "act" {
+			if err := data.readAnswerEligibility(q, row.ID, p); err != nil {
+				return err
+			}
+		}
 		if !telegramDecisionEnabled(n, kind, row.Project, now) {
 			continue
 		}
@@ -309,7 +342,7 @@ func telegramDecisionBody(q *Request, row db.TelegramPrivateDecisionsRow, data t
 
 func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, kind, lang string, waiting []string, route string, open bool) (telegramCardSpec, error) {
 	if triage := data.TaskFailureTriage; triage != nil {
-		return telegramTaskFailureCard(row, triage, lang, route, open), nil
+		return telegramTaskFailureCard(row, triage, lang, route, open && data.answerButtons()), nil
 	}
 	if data.StallEscalation && len(data.StallCardEvidence) > 0 {
 		row.Text = strings.TrimSuffix(row.Text, "\n\n"+strings.Join(data.StallCardEvidence, "\n\n"))
@@ -322,7 +355,7 @@ func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data t
 	}
 	spec := telegramCardSpec{
 		Code: deref(row.Code), Context: firstString(task, project, "Fleet"), Language: lang,
-		CallbackPrefix: route + row.ID + ":", Open: open, FleetURL: telegramDecisionLink(row, data),
+		CallbackPrefix: route + row.ID + ":", Open: open && data.answerButtons(), FleetURL: telegramDecisionLink(row, data),
 		Warning: data.StallEscalation || data.Escalation == "work-stall" || kind == "authority",
 	}
 	choices, labels, numbered := telegramDecisionChoices(row, data, lang, kind)
@@ -416,9 +449,9 @@ func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data t
 	if open {
 		spec.Wait = telegramCardText(wait, lang)
 		switch {
-		case card != nil && route == "q:":
+		case spec.Open && card != nil && route == "q:":
 			spec.Reply = say(lang, "decisionReply", "")
-		case kind != "act" && (len(choices) == 0 || route == "q:" && card == nil):
+		case spec.Open && kind != "act" && (len(choices) == 0 || route == "q:" && card == nil):
 			spec.Reply = say(lang, "replyToAnswer", "")
 		}
 	}
@@ -451,7 +484,7 @@ func telegramDecisionSpec(q *Request, row db.TelegramPrivateDecisionsRow, data t
 	for i, value := range choices {
 		option := telegramCardOption{
 			Value: value, Label: labels[i], Effect: telegramOptionEffect(data, card, value, kind, lang, i),
-			Frames: frames[value],
+			Frames: frames[value], Blocked: data.blocksAnswer(kind, value),
 		}
 		if len(numbered.options) > 0 {
 			label, effect, ok := strings.Cut(value, " — ")
@@ -674,14 +707,15 @@ func telegramPrivateDecisionEnd(q *Request, x db.TelegramQuestionsEndedRow) (_ s
 		return "", empty, err
 	}
 	lang := tp.Language
-	row, data, holder, err := telegramPrivateDecision(q, x.ID, true)
+	row, data, _, err := telegramPrivateDecision(q, x.ID, true)
 	if err != nil {
 		return "", empty, err
 	}
-	if holder == nil || holder.Email != tp.Email {
+	if row.ID == "" {
 		return say(lang, "decisionClosed", ""), empty, nil
 	}
-	person, err := resolveAccessTx(q.ctx(), q.tx, holder.Email)
+	// The closing edit belongs to the original delivery in this linked chat.
+	person, err := resolveAccessTx(q.ctx(), q.tx, tp.Email)
 	if err != nil {
 		return "", empty, err
 	}
@@ -735,6 +769,11 @@ func telegramRepairCollapsedCards(q *Request) error {
 			}
 		}
 		kind := telegramDecisionKind(row, data)
+		if kind != "act" {
+			if err := data.readAnswerEligibility(q, row.ID, holder); err != nil {
+				return err
+			}
+		}
 		waiting, err := telegramDecisionWaiting(row, holder)
 		if err != nil {
 			return err
@@ -842,6 +881,49 @@ func telegramPrivateSendAllowed(q *Request, o db.TelegramOutbox, id string, now 
 		}
 	}
 	return telegramDecisionEnabled(n, telegramDecisionKind(row, data), row.Project, now), nil
+}
+
+// Recheck callback-bearing payloads just before sending, preserving non-answer controls and photo metadata.
+func telegramCurrentPrivateMarkup(q *Request, id string, chat int64, payload json.RawMessage) (json.RawMessage, error) {
+	fields := recOf(payload)
+	var keys tgMarkup
+	if !jsonGiven(fields["inline_keyboard"]) || json.Unmarshal(payload, &keys) != nil {
+		return payload, nil
+	}
+	prefix := "qp:" + id + ":"
+	if !strings.Contains(string(fields["inline_keyboard"]), prefix) {
+		return payload, nil
+	}
+	row, data, _, err := telegramPrivateDecision(q, id, true)
+	if err != nil {
+		return nil, err
+	}
+	linked, err := q.db().TelegramPersonByUser(q.ctx(), chat)
+	if err != nil {
+		return nil, err
+	}
+	person, err := resolveAccessTx(q.ctx(), q.tx, linked.Email)
+	if err != nil {
+		return nil, err
+	}
+	if err := data.readAnswerEligibility(q, id, person); err != nil {
+		return nil, err
+	}
+	kind := telegramDecisionKind(row, data)
+	choices, _, _ := telegramDecisionChoices(row, data, linked.Language, kind)
+	for i, buttons := range keys.InlineKeyboard {
+		keys.InlineKeyboard[i] = slices.DeleteFunc(buttons, func(button map[string]string) bool {
+			suffix, answer := strings.CutPrefix(button["callback_data"], prefix)
+			if !answer {
+				return false
+			}
+			index, err := strconv.Atoi(suffix)
+			return err != nil || index < 0 || index >= len(choices) || data.blocksAnswer(kind, choices[index])
+		})
+	}
+	keys.InlineKeyboard = slices.DeleteFunc(keys.InlineKeyboard, func(buttons []map[string]string) bool { return len(buttons) == 0 })
+	fields["inline_keyboard"] = jsonBytes(keys.InlineKeyboard)
+	return jsonBytes(fields), nil
 }
 
 func init() {

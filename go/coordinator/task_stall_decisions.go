@@ -15,11 +15,12 @@ import (
 
 // Project the addressed card's typed options. The answer transaction still checks the live stall and its authority.
 func workStallRecovery(q *Request, include, exclude []string) ([]contract.WorkStallRecovery, error) {
-	if q.person == nil || !q.person.Owner || q.person.machine() || q.agent != "" || q.caller != nil {
+	if q.person == nil || isViewer(q.person) {
 		return nil, nil
 	}
 	rows, err := q.db().WorkStallRecoveryRows(q.ctx(), db.WorkStallRecoveryRowsParams{
-		AddressedPerson: q.person.Email, Include: append([]string{}, include...), Exclude: append([]string{}, exclude...),
+		AnsweringExecution: strings.TrimPrefix(q.agent, "execution:"),
+		Include:            append([]string{}, include...), Exclude: append([]string{}, exclude...),
 	})
 	if err != nil {
 		return nil, err
@@ -364,7 +365,7 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 		}); err != nil {
 			return err
 		}
-		input := fmt.Sprintf("The Fleet owner requested diagnosis and repair for %s. %s", problemCode(p.Seq), stallDiagnosisInstructions)
+		input := fmt.Sprintf("%s requested diagnosis and repair for %s. %s", actor(q, "Fleet"), problemCode(p.Seq), stallDiagnosisInstructions)
 		_, _, admitted, err := admitBotWake(q, bot, botWakeReq{
 			Cause: "work-stall", DedupKey: "stall-diagnose:" + row.ID, Text: input,
 			SentBy: director(q), Source: "problem", Thread: problemSubject(p.ID), CheckPause: true,

@@ -76,8 +76,7 @@ func approvalRisk(s approvalSettings, action string) string {
 }
 
 // approvers: who may approve an action of a project: the owner; the people settings.approvals names for it; else, for
-// all but keys and money, every person with a grant to the project. An agent identity (a {kind: "*"} grant without
-// the owner flag, such as site-agents) approves nothing unless named: an approval is a person's decision.
+// otherwise every writer with a project grant for actions without a dedicated owner grant.
 func approvers(q *Request, projectID, action string) []*Person {
 	s := approvalSettingsOf(q, projectID)
 	named, hasNamed := s.Approvals[action]
@@ -86,11 +85,11 @@ func approvers(q *Request, projectID, action string) []*Person {
 		switch {
 		case p.Owner:
 			out = append(out, p)
-		case action == serviceGrantApproval || p.MachineProjects != nil:
+		case action == serviceGrantApproval:
 		case hasNamed && slices.Contains(named, p.Email):
 			out = append(out, p)
-		case hasNamed || slices.Contains(approvalOwnerOnly, action) || fullAccess(p):
-		case mayAccessProjectID(p, projectID):
+		case hasNamed || slices.Contains(approvalOwnerOnly, action):
+		case mayAccessProjectID(p, projectID) && !isViewer(p):
 			out = append(out, p)
 		}
 	}
@@ -201,8 +200,7 @@ func approvalAsk(q *Request, r *contract.ApprovalAskRequest) (contract.ApprovalA
 	return out, nil
 }
 
-// approvalMayAnswer: nil unless the question is an approval card the caller may not answer: agents never, people only
-// when they are approvers of its action.
+// approvalMayAnswer checks the grant or setting for the underlying approval action.
 func approvalMayAnswer(q *Request, questionID string) error {
 	a, err := q.db().ApprovalOf(q.ctx(), questionID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -213,8 +211,11 @@ func approvalMayAnswer(q *Request, questionID string) error {
 	}
 	var scope approvalScope
 	_ = json.Unmarshal(a.Approval, &scope)
+	if scope.Action == serviceGrantApproval {
+		return serviceGrantApprovalAuthority(q)
+	}
 	ps := approvers(q, a.ProjectID, scope.Action)
-	if q.agent == "" && q.person != nil && slices.ContainsFunc(ps, func(p *Person) bool { return p.Email == q.person.Email }) {
+	if q.person != nil && slices.ContainsFunc(ps, func(p *Person) bool { return p.Email == q.person.Email }) {
 		return nil
 	}
 	return fail(403, "This approval waits for "+strings.Join(approverNames(ps), ", "))

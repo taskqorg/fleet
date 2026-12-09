@@ -266,7 +266,7 @@ WHERE q.state = 'open' AND (q.asked_at > clock_timestamp() - interval '2 days' O
 ORDER BY q.seq;
 
 -- name: TelegramPrivateDecisions :many
--- Candidates for the inbox, or one card being sent or answered. No Telegram room binding is needed.
+-- Delivery candidates and existing cards. humanOnly contributes to delivery routing.
 SELECT q.id, q.code, q.kind::text AS kind, q.text, q.options, q.data, q.task_id, q.session_id, t.code AS task_code,
   coalesce(t.title, '')::text AS task_title, coalesce(t.expected_outcome, '')::text AS task_outcome,
   coalesce(q.project_id, t.project_id, s.project_id, '')::text AS project,
@@ -317,7 +317,7 @@ WHERE (q.state='open' OR @include_closed::boolean AND sqlc.narg(question_id)::te
   AND (NOT sqlc.arg(stalls_only)::boolean OR q.data ? 'stallEscalation')
   AND (q.task_id IS NULL OR t.id IS NOT NULL)
   AND (
-    @include_closed::boolean AND sqlc.narg(question_id)::text IS NOT NULL AND push.state='sent'
+    sqlc.narg(question_id)::text IS NOT NULL AND push.state='sent'
     OR (
       coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
       AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
@@ -354,7 +354,8 @@ FROM telegram_outbox o
 LEFT JOIN LATERAL (
   SELECT edit.id, edit.text, edit.payload FROM telegram_outbox edit
   WHERE edit.chat_id=o.chat_id AND edit.kind='edit' AND edit.edit_message_id=o.telegram_message_id
-    AND edit.state='sent' AND edit.telegram_message_id=o.telegram_message_id AND NOT starts_with(edit.id, 'qframe:')
+    AND edit.state='sent' AND edit.telegram_message_id=o.telegram_message_id
+    AND (NOT starts_with(edit.id, 'qframe:') OR jsonb_typeof(edit.payload)='object')
   ORDER BY edit.sent_at DESC NULLS LAST, edit.created_at DESC, edit.id DESC LIMIT 1
 ) e ON true
 WHERE o.chat_id=sqlc.arg(chat_id)::bigint AND o.thread_id=0 AND (o.kind='text' OR o.kind='photo' AND starts_with(o.id, 'qp:'))

@@ -1270,6 +1270,22 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	var none contract.SessionStartReply
 	given := bodyKeys(q)
 	machineReview := machineReviewStart(q, given)
+	if machineReview {
+		for _, key := range []string{"siteTargetId", "account", "hostId", "projects"} {
+			if given[key] {
+				return none, fail(403, "A detached machine Review cannot set "+key)
+			}
+		}
+	} else if q.person != nil && q.person.MachineProjects != nil && q.agentRunProject == "" {
+		if deref(r.ProjectId) == "" || deref(r.TaskId) == "" {
+			return none, fail(400, "A machine operator starts conversations for a named project task")
+		}
+		for _, key := range []string{"siteTargetId", "account", "hostId", "callerSessionId", "callerExecutionId"} {
+			if given[key] {
+				return none, fail(403, "A machine operator cannot set "+key+" on a task conversation")
+			}
+		}
+	}
 	// A person with full access may start outside projects (no projectId); an agent's call always names its project (agentArgs).
 	pid := ""
 	if given["projectId"] || q.person == nil || q.agent != "" {

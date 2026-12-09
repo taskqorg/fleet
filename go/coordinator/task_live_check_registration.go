@@ -64,10 +64,6 @@ func (r liveCheckRegistration) key(taskID, requirement string, pr deliveryMerged
 
 func reconcileOmittedLiveCheck(q *Request, r *contract.TaskReconcileLiveCheckRequest) (contract.TaskReconcileLiveCheckReply, error) {
 	var out contract.TaskReconcileLiveCheckReply
-	if q.agent != "" || q.caller != nil || q.person == nil || q.person.machine() || isViewer(q.person) ||
-		(!fullAccess(q.person) && !hasRole(q.person, "operator")) {
-		return out, fail(403, "A direct task operator must register the omitted live check")
-	}
 	if !idOK(r.TaskId) || !idOK(r.BriefMessageId) || !idOK(r.PublisherExecutionId) || !idOK(r.DesignSelectionId) ||
 		r.Criterion == "" || strings.TrimSpace(r.Criterion) != r.Criterion || utf8.RuneCountInString(r.Criterion) > 4000 {
 		return out, fail(400, "Expected task, brief message, publisher, selection and a verbatim live criterion")
@@ -79,8 +75,11 @@ func reconcileOmittedLiveCheck(q *Request, r *contract.TaskReconcileLiveCheckReq
 	if err != nil {
 		return out, err
 	}
-	if !fullAccess(q.person) && deref(t.DirectedBy) != q.person.Email {
-		return out, fail(403, "Only an operator directing this task or a full-access operator can register its live check")
+	if isViewer(q.person) || !mayAccessProjectID(q.person, deref(t.ProjectID)) {
+		return out, fail(403, "Live-check registration requires project access with write permission")
+	}
+	if q.agent == "execution:"+r.PublisherExecutionId {
+		return out, fail(403, "The publishing execution cannot register its own live check")
 	}
 	if out, recorded, err := liveCheckRegistrationReceipt(t, *r); recorded {
 		return out, err
@@ -103,9 +102,6 @@ func reconcileOmittedLiveCheck(q *Request, r *contract.TaskReconcileLiveCheckReq
 	t, err = taskLoad(q, t.ID)
 	if err != nil {
 		return out, err
-	}
-	if !fullAccess(q.person) && deref(t.DirectedBy) != q.person.Email {
-		return out, fail(403, "Only an operator directing this task or a full-access operator can register its live check")
 	}
 	if out, recorded, err := liveCheckRegistrationReceipt(t, *r); recorded {
 		return out, err

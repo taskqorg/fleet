@@ -16,6 +16,18 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func reportAsFixtureWorker(t *testing.T, e *testCoordEnv, execution string, body doc) contract.WorkerDoneReply {
+	t.Helper()
+	q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+	q.agent = "execution:" + execution
+	body["executionId"] = execution
+	out, err := e.app.runOp(q, "worker_done", jsonBytes(body), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out.(contract.WorkerDoneReply)
+}
+
 // The bound receipt must retain the issued key and gap only on its admitted execution.
 func TestBoundWorkerDoneLiveCheckGap(t *testing.T) {
 	e := openTestCoordinator(t, false)
@@ -524,12 +536,11 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					}
 					return
 				}
-				var reply contract.WorkerDoneReply
-				body := map[string]any{"executionId": eid, "outcome": reportOutcome, "summary": "Confirmed task result"}
+				body := doc{"outcome": reportOutcome, "summary": "Confirmed task result"}
 				if liveKey != "" {
 					body["liveCheck"] = liveKey
 				}
-				e.opInto(t, "worker_done", body, headers, &reply)
+				reply := reportAsFixtureWorker(t, e, eid, body)
 				if reply.Action != "accepted" {
 					t.Fatalf("worker_done: %+v", reply)
 				}
@@ -614,12 +625,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				}
 			}
 			if tc.rejected {
-				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-					_, err := answerQuestion(q, original.Id, "rejected", testOwnerEmail, nil)
-					return err
-				}); err != nil {
-					t.Fatal(err)
-				}
+				e.opInto(t, "questions_answer", doc{"questionId": original.Id, "answer": "rejected"}, e.ownerHeaders(), &contract.QuestionRow{})
 			}
 			if tc.liveCheck {
 				// Generic success after the delivery timestamp cannot satisfy a named live check.
@@ -1051,7 +1057,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 		exec(t, `UPDATE execution SET data='{"requiredArtifacts":["verification.txt"]}' WHERE id=$1`, lastRun)
 		exec(t, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,task_id,project_id,state)
 			VALUES($1,'prod',$2,5,'text/plain','verification.txt',$3,$4,$5,'stored')`, artifact, sha256hex([]byte("proof")), lastRun, id, project)
-		e.opInto(t, "worker_done", doc{"executionId": lastRun, "outcome": "succeeded", "summary": "Verified the delivered result."}, headers, &contract.WorkerDoneReply{})
+		reportAsFixtureWorker(t, e, lastRun, doc{"outcome": "succeeded", "summary": "Verified the delivered result."})
 		get := func() contract.TaskDetail {
 			t.Helper()
 			var result contract.TaskDetail

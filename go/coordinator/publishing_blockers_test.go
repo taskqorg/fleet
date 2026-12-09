@@ -42,6 +42,7 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 		{"email": starEmail, "name": "Full access", "roles": []string{"operator"}, "grants": []doc{{"kind": "*", "id": "*"}}},
 		{"email": "architect@trial.test", "name": "All projects", "roles": []string{"architect"}, "grants": []doc{{"kind": "project", "id": "*"}}},
 	}}, h, &roster)
+	machine := siteAgentsTestHeaders(t, e)
 	var created projectWriteResult
 	e.opInto(t, "project_create", doc{"requestId": "ci-escalation", "id": project, "content": doc{
 		"settings": settings, "contextFiles": []doc{{"path": "rules.md", "text": "Fixture for CI escalation."}},
@@ -211,40 +212,18 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 		return nil
 	})
 	exec(`UPDATE telegram_outbox SET state='sent', telegram_message_id=1 WHERE id=$1`, "qp:"+first)
-	checkPrivateHistory := func(id string) {
-		t.Helper()
-		for _, email := range []string{memberEmail, starEmail, "architect@trial.test"} {
-			request := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(email))
-			data, err := e.app.runOp(request, "history_view", jsonBytes(contract.HistoryViewRequest{TaskId: ptr(task)}), nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if history := string(jsonBytes(data)); strings.Contains(history, "question:"+id) ||
-				strings.Contains(history, ask.Text) || strings.Contains(history, choices[0]) {
-				t.Fatalf("owner decision reached project history for %s", email)
-			}
-		}
-	}
-	checkPrivateHistory(first)
 	for _, email := range []string{memberEmail, starEmail, "architect@trial.test"} {
-		p := e.app.peopleSnapshot().person(email)
-		request := scopedRequest(e.ctx, e.app, p)
+		request := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(email))
 		if err := e.app.store.Read(e.ctx, request, func(q *Request) error {
-			if rows, err := questionRows(q, db.TaskQuestionsParams{ID: &first}, nil, nil); err != nil || len(rows) != 0 {
-				t.Fatalf("owner card visible to %s: %+v / %v", email, rows, err)
-			}
-			reason, err := waitReason(q, task)
-			if err == nil && reason != "question" {
-				t.Fatalf("owner card stopped blocking the task for %s: %s", email, reason)
+			rows, err := questionRows(q, db.TaskQuestionsParams{ID: &first}, nil, nil)
+			if err == nil && len(rows) != 1 {
+				t.Fatalf("project actor %s cannot read the delivery question", email)
 			}
 			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	scopedMember := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(memberEmail))
-	_, err = e.app.runOp(scopedMember, "questions_answer", jsonBytes(contract.QuestionsAnswerRequest{QuestionId: first, Answer: choices[0]}), nil)
-	expectCode(err, 404)
 	_, err = asAgent(botRun, "questions_answer", contract.QuestionsAnswerRequest{QuestionId: first, Answer: choices[0]})
 	expectCode(err, 403)
 
@@ -305,7 +284,7 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 	}
 
 	answer := func(id string, value string) int {
-		status, _ := e.callJSON(t, "POST", "/api/ops/questions_answer", contract.QuestionsAnswerRequest{QuestionId: id, Answer: value}, h)
+		status, _ := e.callJSON(t, "POST", "/api/ops/question_answer", contract.QuestionAnswerRequest{QuestionId: id, Answer: value}, machine)
 		return status
 	}
 	if code := answer(first, choices[0]); code != 409 {
@@ -337,7 +316,6 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 	if results != [2]int{200, 200} || answer(third, choices[1]) != 409 {
 		t.Fatalf("answer retry semantics failed: %+v", results)
 	}
-	checkPrivateHistory(third)
 	write(func(q *Request) error {
 		queued, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: ptr(duty)})
 		if err != nil {

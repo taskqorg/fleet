@@ -18,6 +18,7 @@ import (
 func TestTaskFailureTriage(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	h := e.ownerHeaders()
+	machine := siteAgentsTestHeaders(t, e)
 	const chat int64 = 918004 // invented
 	now := time.Now().UTC().Truncate(time.Minute)
 	oldOrigin := browserOrigin
@@ -208,14 +209,14 @@ func TestTaskFailureTriage(t *testing.T) {
 	}
 	var memberTask contract.TaskDetail
 	e.opInto(t, "task_get", doc{"taskId": tasks[4].Id}, member, &memberTask)
-	if len(memberTask.Questions) != 1 || deref(memberTask.Questions[0].AnswerEligibility) != "read-only" {
-		t.Fatalf("project member received actionable triage controls: %+v", memberTask.Questions)
-	}
-	if status, _ := e.callJSON(t, "POST", "/api/ops/questions_answer", doc{"questionId": ackID, "answer": ackFailedTask}, member); status != 403 {
-		t.Fatalf("project member without authority received %d", status)
+	if len(memberTask.Questions) != 1 || deref(memberTask.Questions[0].AnswerEligibility) != "eligible" {
+		t.Fatalf("project writer lacks triage controls: %+v", memberTask.Questions)
 	}
 	var ack contract.QuestionRow
-	e.opInto(t, "questions_answer", doc{"questionId": ackID, "answer": ackFailedTask}, h, &ack)
+	e.opInto(t, "question_answer", doc{"questionId": ackID, "answer": ackFailedTask}, machine, &ack)
+	if deref(ack.AnsweredBy) != siteAgentsTestActor {
+		t.Fatalf("triage answer attribution = %+v", ack.AnsweredBy)
+	}
 	if deref(ack.Answer) != ackFailedTask {
 		t.Fatal("Acknowledge did not record its outcome")
 	}

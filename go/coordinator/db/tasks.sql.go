@@ -1724,6 +1724,20 @@ func (q *Queries) TaskQuestionInsert(ctx context.Context, arg TaskQuestionInsert
 	return err
 }
 
+const taskQuestionProject = `-- name: TaskQuestionProject :one
+SELECT coalesce(q.project_id,t.project_id,s.project_id,'')::text AS project
+FROM question q LEFT JOIN task t ON t.id=q.task_id LEFT JOIN session s ON s.id=q.session_id
+WHERE q.id=$1
+`
+
+// Older linked questions may have no explicit project. The linked resource still follows RLS.
+func (q *Queries) TaskQuestionProject(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, taskQuestionProject, id)
+	var project string
+	err := row.Scan(&project)
+	return project, err
+}
+
 const taskQuestions = `-- name: TaskQuestions :many
 SELECT id,code,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,state::text AS state,
  (data->'artifactIds')::jsonb AS artifact_ids,(data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to,coalesce(data->>'unansweredReason','')::text AS unanswered_reason,

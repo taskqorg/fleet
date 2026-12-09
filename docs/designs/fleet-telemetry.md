@@ -374,7 +374,6 @@ connection. A client cancellation or a checkout timeout with unoccupied slots do
 | `work-stalled` | 1 | a work kit queue whose own selection or failure writes keep failing, at its maximum pause ([prepared resources](fleet-analytics.md#publication-contract)) | work kit | `problem:work:stalled` |
 | `process-cpu` | 2 | a process's CPU seconds per beat above 0.9 x the CPU count for 10 beats, or above 3 x its own 7-day median | process on host | `problem:process-cpu:<host>:<process>` |
 | `process-leak` | 2 | a process's RSS rises in at least 50 of the last 60 beats and is above 2 x its 7-day median | process on host | `problem:process-leak:<host>:<process>` |
-| `machine-tool-refusal` | 1 | at least two calls from authenticated agent executions refused by the machine operation allow-list within 24 hours | operation | `problem:machine-tool-refusal:<operation>` |
 | `error-burn` | 2 | 1-hour and 5-minute error ratios both above 14.4 x the operation's 7-day ratio | operation | `problem:error-burn:<service>:<name>` |
 | `latency` | 2 | 1-hour p95 above 2 x the preceding 7-day p95, at least 20 calls in the latest hour | coordinator HTTP operation or route | `problem:latency:coordinator:<name>` |
 | `cost` | 2 | tokens or credits per task, per experiment, per hour above 3 x the 7-day median; a subscription limit projected to run out before reset | project or subscription | `problem:cost:<subject>` |
@@ -400,7 +399,6 @@ The coordinator evaluates the digest rules from PostgreSQL without model calls. 
 
 The rule evaluates every open technical question and technical questions asked or closed since 2026-12-08 00:00 UTC. It evaluates unanswered withdrawals recorded from that same date, using the withdrawal update time. This starts duty work at the owner decision and includes older questions still reaching the owner. A question that matches both conditions gets one normal Problem with its question code and the reason as evidence. The usual Problems duty owns it, using the question's project when present. Once duty closes the Problem, later passes do not create another for the same question.
 
-The coordinator marks each machine operation allow-list refusal on its HTTP span with the operation, caller role and task when bound. Counts are queryable by those dimensions. The rule opens one Problem per operation across agent callers and links example traces. Direct service calls remain measurable and do not trigger this agent-rights Problem. A cleared condition follows the normal clean-pass rule. A missing telemetry observation leaves the result unknown.
 
 The system `indices-coverage-gap` Problem keeps two observations of its current occurrence in `problem_get` data. `indexCoverageFirst` is the first captured alert and `indexCoverage` is the latest. Clean passes preserve both, and reopening starts a new pair. An already active occurrence begins with the first pass that captures evidence. Full-access readers can read the observations. Scoped reads and bot wake text carry the existing summary. Evidence contains task codes and timestamps and omits titles, execution IDs and raw delivery or pricing payloads.
 

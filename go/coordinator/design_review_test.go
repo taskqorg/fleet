@@ -192,8 +192,8 @@ func TestDesignReviewOwnerRoundTrip(t *testing.T) {
 	if err := bad(e.app.peopleSnapshot().person(testOwnerEmail), "execution:"+eid, "A"); err == nil {
 		t.Fatal("designer selected an option")
 	}
-	if err := bad(&Person{Email: "site-agents", Owner: true}, "", "A"); err == nil {
-		t.Fatal("machine selected an option")
+	if err := bad(&Person{Email: "writer@trial.test", Grants: []personGrant{{"project", "elsewhere"}}}, "", "A"); err == nil {
+		t.Fatal("actor without a project grant selected an option")
 	}
 	if code, _ := e.callJSON(t, "POST", "/api/ops/questions_answer", doc{"questionId": id, "answer": "accepted"}, e.ownerHeaders()); code != 400 {
 		t.Fatalf("task acceptance %d", code)

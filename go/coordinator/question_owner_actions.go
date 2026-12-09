@@ -111,7 +111,7 @@ func applyOwnerQuestionAction(q *Request, row db.Question, action contract.Quest
 			return err
 		}
 	}
-	if err := declareDesignImpact(q, task, string(action.VisualImpact)); err != nil {
+	if err := declareDesignImpact(q, task, string(action.VisualImpact), true); err != nil {
 		return err
 	}
 	if blocker.ID != "" {
@@ -120,7 +120,7 @@ func applyOwnerQuestionAction(q *Request, row db.Question, action contract.Quest
 			Reason string `json:"reason"`
 			Actor  string `json:"actor"`
 			At     int64  `json:"at"`
-		}{reason, q.person.Email, nowMs()})
+		}{reason, actor(q, "operator"), nowMs()})
 		moved, err := questionTransition(q, blocker.ID, questionEvent{To: "withdrawn", Withdrawal: withdrawal})
 		if err != nil {
 			return err

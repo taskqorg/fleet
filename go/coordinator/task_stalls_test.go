@@ -289,18 +289,14 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	operator["X-Fleet-Person"] = "agents@trial.test"
 	live = contract.WorkStallsViewReply{}
 	e.opInto(t, "work_stalls_view", doc{"projectIds": []string{"specq"}}, operator, &live)
-	if len(live.Stalls) == 0 || len(live.Recovery) != 0 {
-		t.Fatalf("operator should see the stall without recovery authority: %+v", live)
-	}
-	status, _ := e.callJSON(t, "POST", "/api/ops/questions_answer", doc{"questionId": *owner.QuestionID, "answer": diagnose}, operator)
-	if status != 403 && status != 404 {
-		t.Fatalf("non-owner answer returned %d", status)
+	if len(live.Stalls) == 0 || len(live.Recovery) != 1 {
+		t.Fatalf("project writer should see the stall and its actions: %+v", live)
 	}
 	lifecycleSQL(t, e, `UPDATE question SET addressed_to=NULL WHERE id=$1`, *owner.QuestionID)
 	home = contract.HomeViewReply{}
 	e.opInto(t, "home_view", doc{"projectIds": []string{"specq"}}, headers, &home)
-	if len(home.Recovery) != 0 {
-		t.Fatalf("unaddressed decision leaked recovery actions: %+v", home.Recovery)
+	if len(home.Recovery) != 1 {
+		t.Fatalf("the routing addressee changed recovery eligibility: %+v", home.Recovery)
 	}
 	lifecycleSQL(t, e, `UPDATE question SET addressed_to=$2 WHERE id=$1`, *owner.QuestionID, testOwnerEmail)
 	// Verify the FLT-82 check against the private outbox, including the web
@@ -352,8 +348,9 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	checkDelivery()
 	checkDeliveryProblem("closed")
 	qid := *owner.QuestionID
-	for _, op := range []string{"questions_answer", "question_answer"} {
-		e.opInto(t, op, doc{"questionId": qid, "answer": diagnose}, headers, &doc{})
+	machine := siteAgentsTestHeaders(t, e)
+	for _, op := range []string{"question_answer", "questions_answer"} {
+		e.opInto(t, op, doc{"questionId": qid, "answer": diagnose}, machine, &doc{})
 	}
 	var diagnoses int
 	var manualDiagnosis *string
