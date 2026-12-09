@@ -525,8 +525,8 @@ func TestReviewQuotaSignals(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reason, _, probe := reviewQuota(tc.threshold, tc.reading, now, time.Minute, "sonnet")
-			if (reason != "") != tc.wait || probe.IsZero() == tc.wait {
-				t.Fatalf("wait %q, probe %v, want wait %v", reason, probe, tc.wait)
+			if reason != "" || probe.IsZero() == tc.wait {
+				t.Fatalf("wait %q, probe %v, want empty wait and probe=%v", reason, probe, tc.wait)
 			}
 		})
 	}
@@ -852,5 +852,55 @@ func TestFleetReviewPipelineRole(t *testing.T) {
 		if pipelineReviewerChoice(run, &step) != reviewAuto {
 			t.Fatalf("Fleet review step with fallback %s lost Auto placement", step.Profile)
 		}
+	}
+}
+
+func TestAutoReviewerDiversityAndFallback(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	q := &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail)}
+
+	// Writer Codex -> prefers Claude over Codex even if Codex is preferred in person settings.
+	if err := putPersonSettings(q, contract.PersonSettings{
+		Email:              testOwnerEmail,
+		HarnessPreferences: map[string]contract.BalancePreferenceSetting{reviewCodex: {Value: contract.BalancePreferencePrefer}},
+	}); err != nil {
+		t.Fatalf("putPersonSettings: %v", err)
+	}
+	codexChoices := orderedAutoReviewChoices(q, &dispatchExecution{DirectedBy: ptr(testOwnerEmail)}, reviewCodex)
+	if !slices.Equal(codexChoices, []string{reviewClaude, reviewCodex}) {
+		t.Fatalf("writer codex choices = %v, want [claude codex]", codexChoices)
+	}
+
+	// Writer Antigravity -> both Claude and Codex are other kinds, ordered by installation preference.
+	agChoices := orderedAutoReviewChoices(q, &dispatchExecution{DirectedBy: ptr(testOwnerEmail)}, "antigravity")
+	if !slices.Equal(agChoices, []string{reviewCodex, reviewClaude}) {
+		t.Fatalf("writer antigravity choices with codex preferred = %v, want [codex claude]", agChoices)
+	}
+
+	// Default preference -> existing order [claude codex].
+	if err := putPersonSettings(q, contract.PersonSettings{Email: testOwnerEmail}); err != nil {
+		t.Fatalf("putPersonSettings reset: %v", err)
+	}
+	defaultAgChoices := orderedAutoReviewChoices(q, &dispatchExecution{DirectedBy: ptr(testOwnerEmail)}, "antigravity")
+	if !slices.Equal(defaultAgChoices, []string{reviewClaude, reviewCodex}) {
+		t.Fatalf("writer antigravity default choices = %v, want [claude codex]", defaultAgChoices)
+	}
+
+	// Only-one-kind-ready: writer Codex, Claude unavailable -> falls back to Codex with SameKindAsWriter.
+	cs := []*candidate{
+		{Reviewer: reviewClaude, Skipped: "No compatible host and subscription"},
+		{Reviewer: reviewCodex, Skipped: "", SameKindAsWriter: true},
+	}
+	slices.SortStableFunc(cs, func(a, b *candidate) int {
+		if a.Skipped == "" && b.Skipped == "" && a.SameKindAsWriter != b.SameKindAsWriter {
+			if a.SameKindAsWriter {
+				return 1
+			}
+			return -1
+		}
+		return reviewPlacementRank(a, &dispatchContext{}) - reviewPlacementRank(b, &dispatchContext{})
+	})
+	if cs[0].Reviewer != reviewCodex || !cs[0].SameKindAsWriter {
+		t.Fatalf("expected fallback to codex with SameKindAsWriter=true, got %+v", cs[0])
 	}
 }

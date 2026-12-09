@@ -314,6 +314,7 @@ type candidateSubscription struct {
 
 type candidate struct {
 	Reviewer         string `json:"reviewer,omitempty"`
+	SameKindAsWriter bool   `json:"sameKindAsWriter,omitempty"`
 	reviewProfile    json.RawMessage
 	Harness          string  `json:"harness,omitempty"`
 	Model            string  `json:"model,omitempty"`
@@ -1828,11 +1829,22 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			if err := exec(q, "SAVEPOINT start_command"); err != nil {
 				return err
 			}
-			if e.Dispatch != nil && e.Dispatch.Reviewer == reviewAuto && best.Reviewer == reviewCodex {
+			if e.Dispatch != nil && e.Dispatch.Reviewer != "" && (best.SameKindAsWriter || e.Dispatch.Reviewer == reviewAuto && best.Reviewer == reviewCodex) {
 				if claimed.rest == nil {
 					claimed.rest = recordRest{}
 				}
-				claimed.rest["reviewNote"] = jsonBytes(autoCodexReviewNote(cs))
+				note := ""
+				if e.Dispatch.Reviewer == reviewAuto && best.Reviewer == reviewCodex {
+					note = autoCodexReviewNote(cs)
+				}
+				if best.SameKindAsWriter {
+					if note != "" {
+						note += " Same agent kind as the writer."
+					} else {
+						note = "Same agent kind as the writer."
+					}
+				}
+				claimed.rest["reviewNote"] = jsonBytes(note)
 			}
 			if _, err := a.startCandidate(q, claimed, best); err != nil {
 				var pending *designBuildWait

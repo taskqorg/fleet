@@ -148,7 +148,7 @@ func reviewQuota(switchPct *float64, readings []Reading, now int64, interval tim
 		return label, latest, time.Time{}
 	}
 	if freshAt == 0 || expired >= freshAt {
-		return "Quota availability unknown. Waiting for a fresh reading.", nil, time.UnixMilli(max(cutoff, expired))
+		return "", nil, time.UnixMilli(max(cutoff, expired))
 	}
 	return "", nil, time.Time{}
 }
@@ -442,9 +442,10 @@ func (a *App) reviewerCandidates(q *Request, e *dispatchExecution, k *dispatchCo
 		}
 	}
 	choice := e.Dispatch.Reviewer
+	writerKind := reviewWriterKind(q, e, pipeline, index)
 	choices := []string{choice}
 	if choice == reviewAuto {
-		choices = []string{reviewClaude, reviewCodex}
+		choices = orderedAutoReviewChoices(q, e, writerKind)
 	}
 	var candidates []*candidate
 	for _, reviewer := range choices {
@@ -488,11 +489,18 @@ func (a *App) reviewerCandidates(q *Request, e *dispatchExecution, k *dispatchCo
 			if item.Harness != "" {
 				item.Reviewer = item.Harness
 			}
+			item.SameKindAsWriter = writerKind != "" && item.Reviewer == writerKind
 		}
 		candidates = append(candidates, ranked...)
 	}
 	// Keep standby hosts behind all active hosts and pick the most useful explanation when no candidate can run.
 	slices.SortStableFunc(candidates, func(a, b *candidate) int {
+		if a.Skipped == "" && b.Skipped == "" && a.SameKindAsWriter != b.SameKindAsWriter {
+			if a.SameKindAsWriter {
+				return 1
+			}
+			return -1
+		}
 		return reviewPlacementRank(a, k) - reviewPlacementRank(b, k)
 	})
 	if pipeline != nil && settingsRefuse(candidates) {
@@ -527,6 +535,68 @@ func autoCodexReviewNote(cs []*candidate) string {
 		}
 	}
 	return note
+}
+
+func reviewWriterKind(q *Request, e *dispatchExecution, pipeline *runRecord, index int) string {
+	if pipeline != nil {
+		for i := index - 1; i >= 0; i-- {
+			if i >= len(pipeline.Steps) {
+				continue
+			}
+			step := pipeline.Steps[i]
+			if step.ExecutionID == "" || fleetReviewStep(pipeline, pipeline.def(i)) {
+				continue
+			}
+			exec, err := executionMaybe(q, step.ExecutionID)
+			if err == nil && exec != nil {
+				if h := harnessOfProfile(exec.AgentConfig); h != "" {
+					return h
+				}
+			}
+		}
+	}
+	if e != nil && e.ParentExecutionID != nil && *e.ParentExecutionID != "" {
+		parent, err := executionMaybe(q, *e.ParentExecutionID)
+		if err == nil && parent != nil {
+			if h := harnessOfProfile(parent.AgentConfig); h != "" {
+				return h
+			}
+		}
+	}
+	return ""
+}
+
+func orderedAutoReviewChoices(q *Request, e *dispatchExecution, writerKind string) []string {
+	base := []string{reviewClaude, reviewCodex}
+	var other, same []string
+	for _, kind := range base {
+		if writerKind != "" && kind == writerKind {
+			same = append(same, kind)
+		} else {
+			other = append(other, kind)
+		}
+	}
+	if e != nil && e.DirectedBy != nil && *e.DirectedBy != "" {
+		ps, err := personSettings(q, *e.DirectedBy)
+		if err == nil {
+			now := nowMs()
+			slices.SortStableFunc(other, func(a, b string) int {
+				return harnessPreferenceRank(ps, a, now) - harnessPreferenceRank(ps, b, now)
+			})
+		}
+	}
+	return append(other, same...)
+}
+
+func harnessPreferenceRank(ps contract.PersonSettings, harness string, now int64) int {
+	switch effectivePreference(ps.HarnessPreferences[harness], now) {
+	case contract.BalancePreferencePrefer:
+		return 0
+	case contract.BalancePreferenceAvoid:
+		return 2
+	default:
+		return 1
+	}
 }
 
 func reviewPlacementRank(c *candidate, k *dispatchContext) int {
