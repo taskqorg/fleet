@@ -2979,6 +2979,21 @@ func (v *ResourceUnchangedReply) Validate() error {
 	return nil
 }
 
+type SimilarOpenTask struct {
+	Code      *string   `json:"code"`
+	CreatedAt string    `json:"createdAt"`
+	CreatedBy *string   `json:"createdBy"`
+	State     TaskState `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SimilarOpenTask) Validate() error {
+	if err := Check(&v.State, "state"); err != nil {
+		return err
+	}
+	return nil
+}
+
 type TaskCancelReply = TaskDetail
 
 type TaskCancelRequest struct {
@@ -3038,6 +3053,7 @@ type TaskCreateRequest struct {
 	Held                   *bool           `json:"held,omitempty"`
 	Priority               *string         `json:"priority,omitempty"`
 	ProjectId              *string         `json:"projectId,omitempty"`
+	RequestId              *string         `json:"requestId,omitempty"`
 	ResultDestination      *string         `json:"resultDestination,omitempty"`
 	Title                  string          `json:"title"`
 	YoutrackIssue          *string         `json:"youtrackIssue,omitempty"`
@@ -3125,6 +3141,7 @@ type TaskDetail struct {
 	CompletionReportMissing *bool                 `json:"completionReportMissing,omitempty"`
 	CompletionRequirements  json.RawMessage       `json:"completionRequirements"`
 	Cost                    []CostFigure          `json:"cost"`
+	Created                 *bool                 `json:"created,omitempty"`
 	CreatedAt               string                `json:"createdAt"`
 	CreatedBy               *string               `json:"createdBy"`
 	DeliveryGapProblem      *string               `json:"deliveryGapProblem,omitempty"`
@@ -3149,6 +3166,7 @@ type TaskDetail struct {
 	Resources               *ScopedResourceRollup `json:"resources,omitempty"`
 	ResultDestination       *string               `json:"resultDestination"`
 	RunWork                 *RunWork              `json:"runWork,omitempty"`
+	SimilarOpenTasks        []SimilarOpenTask     `json:"similarOpenTasks,omitempty"`
 	Stall                   *WorkStallRow         `json:"stall,omitempty"`
 	State                   TaskState             `json:"state"`
 	TakenFrom               *string               `json:"takenFrom"`
@@ -3229,6 +3247,11 @@ func (v *TaskDetail) Validate() error {
 	}
 	if v.RunWork != nil {
 		if err := Check(v.RunWork, "runWork"); err != nil {
+			return err
+		}
+	}
+	for i := range v.SimilarOpenTasks {
+		if err := Check(&v.SimilarOpenTasks[i], "similarOpenTasks"); err != nil {
 			return err
 		}
 	}
@@ -3931,7 +3954,7 @@ func init() {
 		"questions_list":            {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Questions by id, project, task, state or kind. Pass questionId to read answerEligibility for one visible open question. Eligible is a current observation for this caller. Rework-only permits only the offered rework answer. Read-only or unavailable gives no permission to submit through this view. Unknown or omitted means eligibility is unverified. blockedAnswers lists choices currently barred. Answer tools apply their own authority and state checks.", Changes: []string{"question", "task", "artifact", "execution"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"botId\":{\"type\":\"string\"},\"excludeProjectIds\":{\"$comment\":\"leave out rows of these projects (the app passes the person's ignored projects while the view names no project, OR-34); '-' is no project (an empty id or null is a 400); applied after projectIds, so a project in both is left out. Agents see every project unless they pass it.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"forPeople\":{\"$comment\":\"only questions to people: leaves out those addressed to a bot (a question in a task a bot manages), as Home and Needs you count\",\"type\":\"boolean\"},\"includeFailureTriage\":{\"$comment\":\"include terminal task failure triage in forPeople results, as the Questions inbox and its badge do\",\"type\":\"boolean\"},\"kind\":{\"type\":\"string\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"},\"projectIds\":{\"$comment\":\"keep rows of these projects only (the app passes the person's focus, OR-34); '-' is no project\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"questionId\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"questions_withdraw":        {Read: false, Long: false, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "Withdraw eligible open questions with a reason. Full-access people may withdraw when acting directly. For agent questions and operator decisions, the recorded asker or an execution continuing the asking session in the same task and project may withdraw. For technical blockers, the assigned bot, the re-addressed director acting directly, or the PM execution admitted for that blocker's delivery wake may also withdraw. Project visibility or the director's full access alone does not authorize a delegated caller. If you get 403 Question withdrawal is outside the caller’s authority, stop retrying unless your authority for that question changes. Each withdrawal is audited and releases its question wait.", InputSchema: json.RawMessage("{\"$comment\":\"Withdraws open questions within the caller’s authority; one audit row per question.\",\"additionalProperties\":false,\"properties\":{\"ids\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"ids\",\"reason\"],\"type\":\"object\"}")},
 		"task_cancel":               {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Cancel a task (taskId): no further work starts and running work is asked to stop", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
-		"task_create":               {Read: false, Long: false, Errors: []int{400, 403, 404, 409, 503}, Auth: "person", Agent: "bound:focus", Description: "held: the task waits for task_release (always for an agent). youtrackIssue links a readable issue key or immutable issue ID in the project's active YouTrack binding. An existing link returns 409. Fleet tasks require completionRequirements.visualImpact: visual, unknown, minor-ui or nonvisual.", InputSchema: json.RawMessage("{\"$comment\":\"held: the task waits for task_release (always for an agent). Fleet tasks require completionRequirements.visualImpact: visual, unknown, minor-ui or nonvisual.\",\"additionalProperties\":true,\"properties\":{\"blocksTaskId\":{\"$comment\":\"Atomically make this task a prerequisite of the named open task in the same project.\",\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"completionRequirements\":{\"description\":\"Required for Fleet tasks. Include visualImpact: visual, unknown, minor-ui or nonvisual.\"},\"dependsOn\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"expectedOutcome\":{\"type\":\"string\"},\"held\":{\"type\":\"boolean\"},\"priority\":{\"type\":\"string\"},\"projectId\":{\"type\":[\"string\",\"null\"]},\"resultDestination\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"youtrackIssue\":{\"description\":\"Readable YouTrack issue key or immutable ID in the Fleet project’s active binding.\",\"type\":\"string\"}},\"required\":[\"title\"],\"type\":\"object\"}")},
+		"task_create":               {Read: false, Long: false, Errors: []int{400, 403, 404, 409, 503}, Auth: "person", Agent: "bound:focus", Description: "held: the task waits for task_release (always for an agent). youtrackIssue links a readable issue key or immutable issue ID in the project's active YouTrack binding. An existing visible open link returns its task. Pass `requestId`, a string you choose once per intended task. After a timeout, a cut reply or a 5xx, send the same body with the same `requestId`. Without `requestId`, every call creates a task. Fleet tasks require completionRequirements.visualImpact: visual, unknown, minor-ui or nonvisual.", InputSchema: json.RawMessage("{\"$comment\":\"held: the task waits for task_release (always for an agent). Fleet tasks require completionRequirements.visualImpact: visual, unknown, minor-ui or nonvisual.\",\"additionalProperties\":true,\"properties\":{\"blocksTaskId\":{\"$comment\":\"Atomically make this task a prerequisite of the named open task in the same project.\",\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"completionRequirements\":{\"description\":\"Required for Fleet tasks. Include visualImpact: visual, unknown, minor-ui or nonvisual.\"},\"dependsOn\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"expectedOutcome\":{\"type\":\"string\"},\"held\":{\"type\":\"boolean\"},\"priority\":{\"type\":\"string\"},\"projectId\":{\"type\":[\"string\",\"null\"]},\"requestId\":{\"maxLength\":200,\"type\":\"string\"},\"resultDestination\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"youtrackIssue\":{\"description\":\"Readable YouTrack issue key or immutable ID in the Fleet project’s active binding.\",\"type\":\"string\"}},\"required\":[\"title\"],\"type\":\"object\"}")},
 		"task_derived_check":        {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Check that stored task states match the states derived from their executions", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
 		"task_get":                  {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Read a task with its executions, questions, results and visualStage for declared Fleet visual work. Pass the task UUID (id from a search task hit or a task_page row) as taskId. If you have a task code such as T-FLT-42, look it up with search or task_page first.", Changes: []string{"task", "execution", "question", "artifact", "problem"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"$comment\":\"Task UUID from the id field of a search task hit or task_page row. Display codes such as T-FLT-42 are only for lookup.\",\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_hold":                 {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Hold a task (taskId): no new work starts until task_release", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},

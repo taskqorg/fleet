@@ -209,9 +209,17 @@ Reconciliation also refreshes resolution for existing links, including completed
 
 Fleet retains at most one task per YouTrack instance and immutable issue ID. Event receipts and task wake admission commit together. Integration messages and YouTrack comments use fixed wording and stable references. Issue prose, user details and attachments stay in YouTrack during intake. Tasks created in projects with automatic acceptance enabled follow project acceptance policy and any explicit task requirements. Other projects default to human acceptance.
 
-`task_create` accepts optional `youtrackIssue` as a readable key or immutable issue ID. Fleet verifies the issue within an active binding for the task's project before opening the write transaction. Task creation, correlation and the link notice commit together. An existing correlation returns 409. Task titles are free text.
+`task_create` accepts optional `youtrackIssue` as a readable key or immutable issue ID. Fleet verifies the issue within an active binding for the task's project before opening the write transaction. Task creation, correlation and the link notice commit together. Existing correlations follow the [task creation rules](#task-creation). Task titles are free text.
 
 Fleet owns closure for linked issues. Task acceptance and the final YouTrack notice are recorded in one transaction when the binding is connected. The coordinator posts the accepted task link with a durable marker and records the comment receipt before attempting closure. It checks the current binding and issue state, applies `State Done` if the issue is still open and confirms closure by reading back its resolved timestamp. A retry reuses the stored comment receipt and checks current issue state before applying the command again. Closure uses the binding's project grant for YouTrack commands.
+
+## Task creation
+
+Pass a `requestId` of up to 200 characters once per intended task. The same directing identity can retry the same body after a timeout, cut reply or 5xx. A replay reads the original task in the caller's current scope and returns `created: false`. Reusing the ID with a different body returns 409 with “Request identity conflict” and the original task code. A new task returns `created: true`. Omit the ID to create without retry protection.
+
+A `youtrackIssue` already linked to an open task the caller can see returns that task with `created: false`. If its task is closed or outside the caller's scope, the 409 names the task code.
+
+Every create reply includes up to three other visible open tasks in the same project created in the last 24 hours with the same title after trimming, collapsing whitespace and ignoring case. Each match includes its code, state, creator and creation time. Similarity never prevents or delays dispatch. A Problem keyed to the group's oldest task lists the codes, creators and whether agent runs started, and asks the operator to cancel the newer one if it is not needed. Further matches update that Problem and increase its count. The Problem clears when at most one member is open and stays closed after a person closes it.
 
 ## Task states
 

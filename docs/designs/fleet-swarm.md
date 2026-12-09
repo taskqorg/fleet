@@ -48,7 +48,7 @@ Use the same project throughout. Replace placeholders with your IDs. Generate a 
 
 The example defaults to a write workspace with a branch. The prompt asks the coordinator to leave repository files unchanged. To enforce read-only workspace access, add `"access":"read","branch":false` to the start arguments. A read-only coordinator can start only read-only child sessions.
 
-- **Uncertain create.** `task_create` has no idempotency key. Read `task_list {"projectId":"<project-id>"}` and reuse a task ID only if you can identify the task unambiguously by its marker and create details. Multiple matches or an empty read while the original request may be in flight leave the outcome unresolved. Resolve that ambiguity before releasing a task or repeating create. Repeat create only once you have confirmed the original request ended without creating a task.
+- **Uncertain create.** Choose one `requestId` per intended task. Retry an uncertain create with the same body and ID. Follow the [task creation rules](../contracts/task-lifecycle.md#task-creation).
 - **Uncertain release.** Read `task_get {"taskId":"<task-id>"}` and retry release only if the task still has `state: "paused"` and `pauseReason: "held"`.
 - **Uncertain start.** Retry `session_start` with the same project, request ID and payload. A replay returns the existing `sessionId` with `existing: true` and omits `executionId`. Call `session_get {"sessionId":"<session-id>"}` and use the `executionId` on the message whose `requestId` is `start:<start-request-id>`. Later turns in the same session have their own execution IDs.
 

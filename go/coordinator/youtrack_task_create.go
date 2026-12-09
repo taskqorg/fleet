@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"fleet/contract"
@@ -28,6 +29,11 @@ func prepareTaskYoutrackOp(q *Request, rc *toolReceipt) error {
 			}
 		}
 		_, err := typedOp(func(q *Request, r *contract.TaskCreateRequest) (struct{}, error) {
+			if r.RequestId != nil {
+				if id, err := lookupTaskCreate(q, r.RequestId); err != nil || id != "" {
+					return struct{}{}, err
+				}
+			}
 			ref = deref(r.YoutrackIssue)
 			var err error
 			bindings, err = taskYoutrackBindings(q, r, ref)
@@ -115,20 +121,52 @@ func taskYoutrackProject(q *Request, r *contract.TaskCreateRequest) (string, err
 	return s.ProjectID, nil
 }
 
+// existing serializes manual create with verified inbound YouTrack intake.
+func (l taskYoutrackLink) existing(q *Request) (string, error) {
+	if err := acquireTxLock(q, "bot:"+l.binding.BotID); err != nil {
+		return "", err
+	}
+	b, err := q.db().YoutrackBindingGet(q.ctx(), l.binding.ID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (b.Disconnected || b.Revision != l.binding.Revision) {
+		return "", fail(409, "YouTrack binding changed. Retry task creation with the same requestId")
+	}
+	if err != nil {
+		return "", err
+	}
+	if _, _, err := youtrackEnabled(q, b); err != nil {
+		return "", err
+	}
+	link, err := taskCreateIncludingDeleted(q, func() (db.YoutrackTask, error) {
+		return q.db().YoutrackTaskGet(q.ctx(), db.YoutrackTaskGetParams{Instance: b.Instance, IssueID: l.issue.ID})
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if link.TaskID == nil {
+		return "", fail(409, "YouTrack issue is already correlated")
+	}
+	t, err := taskLoad(q, *link.TaskID)
+	if err == nil && openTask[string(t.State)] {
+		return t.ID, nil
+	}
+	if err != nil && !errors.Is(err, errNotFound) {
+		return "", err
+	}
+	code, err := taskCreateConflictCode(q, *link.TaskID)
+	if err != nil {
+		return "", err
+	}
+	return "", fail(409, fmt.Sprintf("YouTrack issue is already correlated with task %s", code))
+}
+
 func (l taskYoutrackLink) adopt(q *Request, project, taskID string) error {
 	if project != l.binding.ProjectID {
 		return fail(409, "Task project changed during YouTrack verification")
 	}
-	b, err := q.db().YoutrackBindingGet(q.ctx(), l.binding.ID)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && (b.Disconnected || b.Revision != l.binding.Revision) {
-		return fail(409, "YouTrack binding changed. Retry task creation")
-	}
-	if err != nil {
-		return err
-	}
-	if _, _, err := youtrackEnabled(q, b); err != nil {
-		return err
-	}
+	b := l.binding
 	n, err := q.db().YoutrackTaskAdopt(q.ctx(), db.YoutrackTaskAdoptParams{Instance: b.Instance, IssueID: l.issue.ID,
 		BindingID: b.ID, ProjectID: b.ProjectID, TaskID: &taskID, IssueUpdatedMs: l.issue.Updated, IssueResolved: ptr(l.issue.Resolved != nil)})
 	if err != nil {

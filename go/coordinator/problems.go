@@ -982,6 +982,9 @@ const (
 // problemsWatch advances expired phases, records duty outages and escalates critical Problems that are due.
 // A down duty bot has one unowned critical Problem that closes when it runs again.
 func problemsWatch(q *Request) error {
+	if err := refreshTaskDuplicateProblems(q); err != nil {
+		return err
+	}
 	if err := q.db().ProblemsStale(q.ctx(), problemStuckHours); err != nil {
 		return err
 	}
@@ -1305,4 +1308,89 @@ func retainPublishingTechnicalAsk(q *Request, p db.Problem, v contract.QuestionA
 	}
 	data[publishingTechnicalBlockersKey] = jsonBytes(requests)
 	return q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: p.ID, Data: jsonBytes(data)})
+}
+
+const taskDuplicatesSource = "task-duplicates"
+const taskDuplicatesCause = "problem:task-duplicates:"
+
+func recordTaskDuplicates(q *Request, id, project string, matches []db.TaskSimilarOpenRow) error {
+	anchor := matches[0].ID
+	for _, task := range matches {
+		if task.DuplicateAnchor != nil {
+			anchor = *task.DuplicateAnchor
+			break
+		}
+	}
+	ids := []string{id}
+	for _, task := range matches {
+		ids = append(ids, task.ID)
+	}
+	if err := q.db().TaskDuplicateAttach(q.ctx(), db.TaskDuplicateAttachParams{Anchor: &anchor, Ids: ids}); err != nil {
+		return err
+	}
+	cause := taskDuplicatesCause + anchor
+	if closed, err := q.db().TaskDuplicateManuallyClosed(q.ctx(), cause); err != nil || closed {
+		return err
+	}
+	members, err := q.db().TaskDuplicateMembers(q.ctx(), &anchor)
+	if err != nil {
+		return err
+	}
+	return problemRaise(q, taskDuplicatesSource, Problem{
+		Cause: cause, ProjectID: project, Text: taskDuplicateText(members),
+		Count: int64(len(members)), RefreshText: true,
+	})
+}
+
+func taskDuplicateText(members []db.TaskDuplicateMembersRow) string {
+	lines := make([]string, 0, len(members))
+	for _, task := range members {
+		creator := deref(task.CreatedBy)
+		if creator == "" {
+			creator = "unknown"
+		}
+		started := "no agent run started"
+		if task.Started {
+			started = "agent run started"
+		}
+		lines = append(lines, fmt.Sprintf("%s (created by %s, %s)", taskReference(task.ID, task.Code), creator, started))
+	}
+	return fmt.Sprintf("Tasks with the same title: %s. Review them and cancel the newer one if it is not needed.", strings.Join(lines, ", "))
+}
+
+func refreshTaskDuplicateProblem(q *Request, anchor string) error {
+	p, err := q.db().ProblemOpenByCause(q.ctx(), taskDuplicatesCause+anchor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	members, err := q.db().TaskDuplicateMembers(q.ctx(), &anchor)
+	if err != nil {
+		return err
+	}
+	open := 0
+	for _, task := range members {
+		if task.IsOpen != nil && *task.IsOpen {
+			open++
+		}
+	}
+	if open <= 1 {
+		return problemsCloseIDs(q, []string{p.ID}, "cleared")
+	}
+	return q.db().TaskDuplicateProblemRefresh(q.ctx(), db.TaskDuplicateProblemRefreshParams{ID: p.ID, Text: taskDuplicateText(members)})
+}
+
+func refreshTaskDuplicateProblems(q *Request) error {
+	open, err := q.db().TaskDuplicateProblems(q.ctx())
+	if err != nil {
+		return err
+	}
+	for _, cause := range open {
+		if err := refreshTaskDuplicateProblem(q, strings.TrimPrefix(cause, taskDuplicatesCause)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

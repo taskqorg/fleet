@@ -35,6 +35,15 @@ func agentReceipt(q *Request, key *string, execution, operation string, payload 
 			return nil, fail(403, "Request already committed; current authority no longer permits its acknowledgment. Do not repeat the mutation")
 		}
 		span.Set("fleet.coordinator_receipt", "reused")
+		if operation == "task_create" {
+			var priorTask struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(prior.Result, &priorTask); err != nil {
+				return nil, err
+			}
+			return readTaskCreateReply(q, priorTask.ID, false)
+		}
 		return json.RawMessage(prior.Result), nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
