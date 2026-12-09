@@ -417,16 +417,15 @@ SELECT EXISTS (
     AND up.task_id IS DISTINCT FROM x.task_id
   ))
  ))
- AND ($4::boolean AND base.problem='unknown:abandoned'
-  AND base.state='failed' AND base.observation='unconfirmed'
-  AND x.kind='agent_run' AND x.state='succeeded' AND x.observation='confirmed' AND x.data->>'report' IS NULL
-  AND x.session_id=base.session_id AND x.project_id=base.project_id
-  AND x.ended_at>=$5::timestamptz AND x.ended_at<$6::timestamptz
+ AND (
+  x.kind='agent_run' AND x.state='succeeded' AND x.observation='confirmed' AND x.data->>'report' IS NULL
+  AND x.project_id=base.project_id
   AND coalesce(x.data->'refusedArtifacts','[]'::jsonb)='[]'::jsonb
   AND coalesce(x.data->'requiredArtifacts','[]'::jsonb) <@ coalesce(base.data->'requiredArtifacts','[]'::jsonb)
   AND NOT EXISTS (
    SELECT 1 FROM artifact a WHERE a.execution_id=x.id AND a.role='original'
     AND a.tombstoned_at IS NULL AND a.state<>'deleted'
+    AND (NOT $4::boolean OR a.required)
     AND NOT EXISTS (
      SELECT 1 FROM artifact b WHERE b.execution_id=base.id AND b.role='original'
       AND b.tombstoned_at IS NULL AND b.state='stored' AND a.state='stored'
@@ -434,16 +433,30 @@ SELECT EXISTS (
       AND b.project_id=x.project_id AND (b.task_id IS NULL OR b.task_id=x.task_id)
     )
   )
-  AND EXISTS (
+  AND NOT EXISTS (
+   SELECT 1 FROM audit_log a
+   WHERE a.project_id=x.project_id AND split_part(a.target,':',1)='publishing'
+    AND a.field='publish_draft' AND a.value->>'sourceExecutionId'=x.id
+    AND coalesce(a.value->>'error','')=''
+    AND (a.value->>'branch' IS DISTINCT FROM $5::text
+     OR a.value->>'headSha' IS DISTINCT FROM $6::text)
+  )
+  AND x.ended_at IS NOT NULL
+  AND ($7::boolean OR x.ended_at>=$8::timestamptz OR (
+   $9::boolean AND base.problem='unknown:abandoned'
+   AND base.state='failed' AND base.observation='unconfirmed' AND x.session_id=base.session_id
+   AND x.ended_at>=$10::timestamptz
+   AND EXISTS (
    SELECT 1 FROM audit_log a
    WHERE a.project_id=x.project_id AND a.target='publishing:taskqorg/fleet' AND a.field='status'
     AND a.value->>'sourceExecutionId'=x.id AND a.value->>'commandId'<>''
     AND coalesce(a.value->>'error','')='' AND a.value->>'state'='MERGED'
     AND a.value->>'provider'='github' AND a.value->>'host'='github.com'
     AND a.value->>'kind'='pull_request' AND a.value->>'baseBranch'='main'
-    AND a.value->>'number'=$7::text AND a.value->>'branch'=$8::text
-    AND a.value->>'headSha'=$9::text
-  )
+    AND a.value->>'number'=$11::text AND a.value->>'branch'=$5::text
+    AND a.value->>'headSha'=$6::text
+   )
+  ))
  ) IS NOT TRUE
 )::boolean
 `
@@ -452,27 +465,32 @@ type TaskDeliveryGapHasNewerWorkParams struct {
 	ResultID           string
 	TaskID             *string
 	AttemptIds         []string
-	AllowMergeFollowup bool
-	MergedAt           pgtype.Timestamptz
-	InstalledAt        pgtype.Timestamptz
-	Number             string
+	AllowDiagnostics   bool
 	Branch             string
 	Head               string
+	OrdinaryFollowups  bool
+	InstalledAt        pgtype.Timestamptz
+	AllowMergeFollowup bool
+	MergedAt           pgtype.Timestamptz
+	Number             string
 }
 
 // The selected result must be the last primary work apart from these exact
-// verification turns and pre-install observations of the same reviewed merge.
+// verification turns, ordinary reportless continuations, and the exact
+// pre-install merge observation for a minor UI publisher.
 func (q *Queries) TaskDeliveryGapHasNewerWork(ctx context.Context, arg TaskDeliveryGapHasNewerWorkParams) (bool, error) {
 	row := q.db.QueryRow(ctx, taskDeliveryGapHasNewerWork,
 		arg.ResultID,
 		arg.TaskID,
 		arg.AttemptIds,
-		arg.AllowMergeFollowup,
-		arg.MergedAt,
-		arg.InstalledAt,
-		arg.Number,
+		arg.AllowDiagnostics,
 		arg.Branch,
 		arg.Head,
+		arg.OrdinaryFollowups,
+		arg.InstalledAt,
+		arg.AllowMergeFollowup,
+		arg.MergedAt,
+		arg.Number,
 	)
 	var column_1 bool
 	err := row.Scan(&column_1)

@@ -127,12 +127,21 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		}
 	case "offer":
 		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest)
+	case "complete_with_gap":
+		var plan deliveredGap
+		plan, err = planRecoveryDeliveredGap(q, t)
+		if err == nil {
+			if plan.runID == "" {
+				plan.detail = "No live check was admitted. " + reason
+			}
+			err = completeDeliveredWithGap(q, t, plan)
+		}
 	case "fail":
 		err = failTaskRecovery(q, t, latest, kind, reason, authorityDecision != "")
 	case "supersede":
 		reason, err = supersedeTaskRecovery(q, t, latest, strings.TrimSpace(*r.SourceTaskId), strings.TrimSpace(*r.PrUrl), reason)
 	default:
-		return out, fail(400, "Expected retry, offer, fail or supersede")
+		return out, fail(400, "Expected retry, offer, complete_with_gap, fail or supersede")
 	}
 	if err != nil {
 		return out, err

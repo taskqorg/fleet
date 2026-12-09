@@ -157,8 +157,8 @@ func TestProblemRecoverOfferAcceptance(t *testing.T) {
 				t.Fatalf("unexpected recovery guidance: %+v", recovery)
 			}
 			if recovery.State == "current" {
-				if len(recovery.Actions) != 4 {
-					t.Fatalf("want four recovery actions, got %+v", recovery.Actions)
+				if len(recovery.Actions) != 5 {
+					t.Fatalf("want five recovery actions, got %+v", recovery.Actions)
 				}
 				actions := map[string]contract.ProblemRecoveryAction{}
 				for _, action := range recovery.Actions {
@@ -180,7 +180,7 @@ func TestProblemRecoverOfferAcceptance(t *testing.T) {
 					}
 					var direct contract.ProblemGetReply
 					e.opInto(t, "problem_get", doc{"id": problem}, headers, &direct)
-					if direct.Recovery == nil || direct.Recovery.State != "current" || len(direct.Recovery.Actions) != 3 ||
+					if direct.Recovery == nil || direct.Recovery.State != "current" || len(direct.Recovery.Actions) != 4 ||
 						slices.ContainsFunc(direct.Recovery.Actions, func(a contract.ProblemRecoveryAction) bool { return a.Action == "supersede" }) {
 						t.Fatalf("full-access operator did not receive the scoped recovery preview: %+v", direct.Recovery)
 					}

@@ -758,14 +758,8 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 	if retained != nil {
 		pr := *retained
 		if delivery != nil && !pending && taskDeliveryInstalled(pr) {
-			report, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{
-				TaskID: &t.ID, ImplementationReport: true,
-			})
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			if err := checkDeliveredImplementationReport(q, t, pr); err != nil {
 				return taskAcceptanceResult{}, err
-			}
-			if report.Outcome == "failed" && !deliverySupersedesExecution(pr, report.EndedAt, report.Outcome) {
-				return taskAcceptanceResult{}, fail(409, "The worker reported incomplete work at or after merge")
 			}
 			if !visual && !earlier && deliveryRequirementsKnown(t) {
 				result, supplied, err := installedTaskResult(q, t, pr)
@@ -1343,13 +1337,9 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	}
 	windowEnd, exhausted := deliveryCheckBudget(now, installed, attempts)
 	if exhausted && installed && nativeInstalled {
-		var requiredGap contract.LiveCheckGap
-		if recoveryBlocked != "" {
-			// A replay fence still prevents new turns. An exhausted fixture gap
-			// can settle using only the retained installation and reports.
-			requiredGap = contract.LiveCheckGapMissingFixture
-		}
-		completed, err := completeDeliveredWithGap(q, t, e, pr, key, policy, attempts, requiredGap)
+		// Replay fences still prevent new turns. Settlement uses only retained
+		// installation and check reports.
+		completed, err := autoCompleteDeliveredWithGap(q, t, pr, requirement, key, policy, attempts)
 		if err != nil || completed {
 			return "delivered with verification gap", time.Time{}, err
 		}
@@ -1360,7 +1350,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if exhausted || deliveryCheckRetryUnavailable(installed, attempts, latestID) {
 		return recover("The delivery verification window or retry budget ended without an affirmative live check for the delivered target.")
 	}
-	if len(attempts) == 1 && e.Report != nil && e.Report.Outcome == "failed" && !reportedDeliveryGap(e, key) {
+	if len(attempts) == 1 && e != nil && e.Report != nil && e.Report.Outcome == "failed" && !reportedDeliveryGap(e, key) {
 		return recover("The delivery verification reported a failure without an affirmative live check or a recorded evidence gap.")
 	}
 	deadline := windowEnd
@@ -1449,107 +1439,10 @@ func admitFreshDeliveryCheck(q *Request, t db.Task, e *agentExecution, requestID
 	return continued, err
 }
 
-func completeDeliveredWithGap(q *Request, t db.Task, latest *agentExecution, pr deliveryMergedPR, key string, policy deliveryProjectPolicy, attempts []db.TaskDeliveryVerification, requiredGap contract.LiveCheckGap) (bool, error) {
-	req, err := taskAcceptancePolicy(t)
-	if err != nil || taskRequiresHuman(t) || designImpactOf(t.CompletionRequirements) == "visual" ||
-		!policy.autoAccept || req.AutoAccept != nil && !*req.AutoAccept ||
-		t.HeldBy != nil || !taskSelectsRetainedDelivery(t, req, pr, policy) || len(attempts) == 0 ||
-		latest == nil || latest.ID != attempts[len(attempts)-1].ExecutionID {
-		return false, nil
-	}
-	var gap *agentExecution
-	ids := make([]string, 0, len(attempts))
-	for _, attempt := range attempts {
-		ids = append(ids, attempt.ExecutionID)
-		run := latest
-		if attempt.ExecutionID != latest.ID {
-			var err error
-			run, err = executionMaybe(q, attempt.ExecutionID)
-			if err != nil || run == nil {
-				return false, err
-			}
-		}
-		if reportedDeliveryGap(run, key) {
-			if requiredGap == "" || valueOr(run.Report.LiveCheckGap) == requiredGap {
-				gap = run
-			}
-		} else if !(run.Observation == "confirmed" && run.Report == nil && run.AutomaticStop == "deadline" && run.terminal()) {
-			return false, nil
-		}
-	}
-	if gap == nil {
-		return false, nil
-	}
-	if offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID); err != nil || len(offers) != 0 {
-		return false, err
-	}
-	var selected taskAcceptanceResult
-	allowAbandonedPublisher := minorUITask(t) && valueOr(gap.Report.LiveCheckGap) == contract.LiveCheckGapMissingFixture &&
-		deliverySuppliesResult(t, pr)
-	if needsDesignSelection(t) || minorUITask(t) {
-		selected, err = visualPublishedResult(q, t, pr, true, false, allowAbandonedPublisher)
-		selected, err = checkInstalledArtifactRefusals(q, t, &pr, selected, err)
-	} else {
-		selected, err = acceptanceResult(q, t.ID, true, false, true)
-	}
-	var conflict *HTTPError
-	if errors.As(err, &conflict) && conflict.Code == 409 {
-		return false, nil
-	}
-	if err != nil || slices.Contains(ids, selected.id) {
-		return false, err
-	}
-	rejected, err := deliveryRejectedEarlier(q, t.ID, selected.id, pr)
-	if err != nil || rejected {
-		return false, err
-	}
-	mergedAt, _ := time.Parse(time.RFC3339, pr.MergedAt)
-	installedAt, _ := time.Parse(time.RFC3339, pr.DeliveredAt)
-	newer, err := q.db().TaskDeliveryGapHasNewerWork(q.ctx(), db.TaskDeliveryGapHasNewerWorkParams{
-		TaskID: &t.ID, ResultID: selected.id, AttemptIds: ids,
-		AllowMergeFollowup: allowAbandonedPublisher, Number: fmt.Sprint(pr.Number), Branch: pr.Branch, Head: pr.HeadSHA,
-		InstalledAt: tsOf(&installedAt), MergedAt: tsOf(&mergedAt),
-	})
-	if err != nil || newer {
-		return false, err
-	}
-	if _, err := settleTask(q, t.ID, ""); err != nil {
-		return false, err
-	}
-	if err := acceptTaskResult(q, t.ID, deliveryActor, selected.artifacts); err != nil {
-		return false, err
-	}
-	problemID, err := problemRaiseID(q, "delivery-verification-gap", Problem{
-		Cause: deliveryGapCause(t.ID), ProjectID: deref(t.ProjectID),
-		Text: fmt.Sprintf("%s completed as delivered with a verification gap. PR #%d was installed in %s. %s",
-			firstString(deref(t.Code), t.Title), pr.Number, pr.Release, deref(gap.Report.Summary)),
-		Data: struct {
-			TaskID      string                `json:"taskId"`
-			TaskCode    string                `json:"taskCode"`
-			ExecutionID string                `json:"executionId"`
-			Delivery    deliveryMergedPR      `json:"delivery"`
-			LiveCheck   string                `json:"liveCheck"`
-			Gap         contract.LiveCheckGap `json:"liveCheckGap"`
-		}{t.ID, deref(t.Code), gap.ID, pr, key, *gap.Report.LiveCheckGap},
-	})
-	if err != nil {
-		return false, err
-	}
-	p, err := q.db().ProblemGet(q.ctx(), problemID)
-	if err != nil {
-		return false, err
-	}
-	return true, audit(q, t.ID, "delivery_reconciled", nil, pr, auditExtra{
-		ProjectID: t.ProjectID, Reason: "Delivered with verification gap · " + problemCode(p.Seq),
-	})
-}
-
 func deliveryGapCause(taskID string) string { return "delivery-verification-gap:" + taskID }
 
 func reportedDeliveryGap(e *agentExecution, key string) bool {
-	return e.Observation == "confirmed" && e.terminal() && e.Report != nil && e.Report.Outcome == "failed" &&
-		deref(e.Report.LiveCheck) == key && strings.TrimSpace(deref(e.Report.Summary)) != "" &&
-		valueOr(e.Report.LiveCheckGap).Valid()
+	return e.Observation == "confirmed" && e.terminal() && hasDeliveryGapReport(e, key)
 }
 
 func deliveredTaskDecision(q *Request, t db.Task, e *agentExecution, reason string) error {

@@ -83,7 +83,7 @@ A verified YouTrack handoff wakes the project PM bot in the correlated task conv
 | In progress | An agent, tool or pipeline is doing the work. |
 | Waiting | Continuation needs an answer, dependency result or external condition. |
 | Paused | The operator intentionally halted progression; resumption requires permission. |
-| Completed | The required result and completion conditions are satisfied. |
+| Completed | The required result is accepted. An installed delivery can complete with a separately recorded [live-check gap](docs/contracts/task-lifecycle.md#recovery-and-reconciliation). |
 | Failed | Execution ended without the required result; automatic continuation has stopped. |
 | Cancelled | A decision ended further work on the task. |
 

@@ -126,7 +126,7 @@ func TestProblemRecoverSupersede(t *testing.T) {
 	}
 	caller := "execution:" + dutyRun
 	run(caller, doc{"action": "offer"}, 409, awaitingDeliveryProof)
-	run(caller, doc{"action": "unknown"}, 400, "Expected retry, offer, fail or supersede")
+	run(caller, doc{"action": "unknown"}, 400, "Expected retry, offer, complete_with_gap, fail or supersede")
 	run("", input(), 403, "assigned duty bot")
 	run(caller, doc{"action": "supersede", "sourceTaskId": source}, 400, "requires sourceTaskId and prUrl")
 	run(caller, input(), 409, "no retained delivery proof")

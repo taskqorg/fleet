@@ -664,6 +664,27 @@ func (q *Queries) SessionTransitions(ctx context.Context, sessionID string) ([]S
 	return items, nil
 }
 
+const workerDoneAcceptedReport = `-- name: WorkerDoneAcceptedReport :one
+SELECT EXISTS (
+ SELECT 1 FROM worker_done
+ WHERE execution_id=$1 AND project_id IS NOT DISTINCT FROM $2
+  AND payload->>'action'='accepted' AND payload->'report'=$3::jsonb
+)::boolean
+`
+
+type WorkerDoneAcceptedReportParams struct {
+	ExecutionID *string
+	ProjectID   *string
+	Report      []byte
+}
+
+func (q *Queries) WorkerDoneAcceptedReport(ctx context.Context, arg WorkerDoneAcceptedReportParams) (bool, error) {
+	row := q.db.QueryRow(ctx, workerDoneAcceptedReport, arg.ExecutionID, arg.ProjectID, arg.Report)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const workerDonePut = `-- name: WorkerDonePut :exec
 INSERT INTO worker_done(id, execution_id, project_id, payload)
 VALUES ($1, $2, $3, $4)
