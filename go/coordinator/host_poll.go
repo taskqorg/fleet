@@ -637,7 +637,8 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 			readOnly, _ := jsonBool(row.ReadOnly)
 			branch, isBool := jsonBool(row.Branch)
 			if _, missing := contract.MissingCapability(caps, contract.StartNeeds{ReadOnly: cv.Kind == "start" && readOnly,
-				RetentionTeardown: row.RetentionTeardown, ReleaseWorkspace: row.ReleaseWorkspace, Branchless: isBool && !branch && !isNull(row.PayloadProjectID), WorkspaceKey: row.WorkspaceKey != "", Attachments: row.HasAttachments}); missing {
+				RetentionTeardown: row.RetentionTeardown, ReleaseWorkspace: row.ReleaseWorkspace, Branchless: isBool && !branch && !isNull(row.PayloadProjectID), WorkspaceKey: row.WorkspaceKey != "", Attachments: row.HasAttachments,
+				AntigravitySandboxWrite: cv.Kind == "start" && !readOnly && antigravityNeedsSandboxWrite(row.AntigravityConfig)}); missing {
 				continue
 			}
 			var permit *contract.DesignCapturePermit
@@ -1269,12 +1270,36 @@ func reportsCaptureStage(b *contract.PollRequest) bool {
 		})
 }
 
+func observeAntigravitySandboxProblem(q *Request, host string, probe *contract.AntigravitySandboxProbe) error {
+	const kind = "antigravity-sandbox-write"
+	cause := "host:" + host + ":" + kind
+	if probe.Ok {
+		return problemClose(q, cause)
+	}
+	detail := strings.TrimSpace(deref(probe.Detail))
+	if detail == "" {
+		detail = "The sandbox probe failed"
+	}
+	if chars := []rune(detail); len(chars) > 500 {
+		detail = string(chars[:500])
+	}
+	return problemRaise(q, kind, Problem{
+		Cause: cause, Rule: kind, RefreshText: true,
+		Text: host + " cannot complete the Antigravity sandbox write probe. " + detail,
+		Data: struct {
+			HostID    string `json:"hostId"`
+			CheckedAt int64  `json:"checkedAt"`
+		}{HostID: host, CheckedAt: probe.CheckedAt},
+	})
+}
+
 func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*string, uint64, error) {
 	host := hostOf(q)
 	open := q.obj() // the open parts (stores, update) as the host's plain JSON
 	stores := rawAny(open.Stores)
 	obs := hostPollObservation{ID: host, Holder: q.host.Holder}
 	obs.Version, obs.Drain = b.Version, b.Drain
+	obs.AntigravitySandboxProbe = b.AntigravitySandboxProbe
 	siteAccessSupported := contract.HasCapability(b.Capabilities, string(contract.CapabilityAgentSiteAccessV1))
 	if siteAccessSupported {
 		obs.BrowserTargets = sanitizeBrowserTargets(b.BrowserTargets, b.ActiveExecutions, now)
@@ -1371,21 +1396,20 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 		obs.LastSeenAt = now
 		if err := a.store.Write(ctx, nil, []string{"host:" + host}, func(wq *Request) error {
 			if flushObs {
-				var prev *struct {
+				type previousPoll struct {
 					Update         json.RawMessage                     `json:"update"`
 					PollError      json.RawMessage                     `json:"pollError"`
 					BrowserTargets []contract.BrowserTargetObservation `json:"browserTargets"`
+
+					AntigravitySandboxProbe *contract.AntigravitySandboxProbe `json:"antigravitySandboxProbe"`
 				}
+				var prev *previousPoll
 				if r, err := wq.db().HostObservationOf(wq.ctx(), host); err == nil {
 					if r.LastSeenAt != nil && r.LastSeenAt.UnixMilli() > now {
 						return nil // older polls cannot overwrite a newer observation
 					}
 					// For equal timestamps, the host lock orders the writes.
-					var p struct {
-						Update         json.RawMessage                     `json:"update"`
-						PollError      json.RawMessage                     `json:"pollError"`
-						BrowserTargets []contract.BrowserTargetObservation `json:"browserTargets"`
-					}
+					var p previousPoll
 					if err := lenientDecode(r.Payload, &p); err != nil {
 						return err
 					}
@@ -1400,7 +1424,9 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 				}
 				var prevUpdate any
 				row := obs
+				var priorProbe *contract.AntigravitySandboxProbe
 				if prev != nil {
+					priorProbe = prev.AntigravitySandboxProbe
 					if siteAccessSupported {
 						row.BrowserTargets = mergeBrowserTargets(prev.BrowserTargets, row.BrowserTargets, b.ActiveExecutions, now)
 					}
@@ -1409,6 +1435,12 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 					if !isNull(prev.PollError) {
 						row.PollError = prev.PollError
 					}
+				}
+				probe := row.AntigravitySandboxProbe
+				if probe == nil || probe.CheckedAt <= 0 || (priorProbe != nil && probe.CheckedAt <= priorProbe.CheckedAt) {
+					row.AntigravitySandboxProbe = priorProbe
+				} else if err := observeAntigravitySandboxProblem(wq, host, probe); err != nil {
+					return err
 				}
 				// Look at update question only when the update result changes.
 				if hasUpd && js(prevUpdate) != js(upd) {
@@ -1642,6 +1674,8 @@ type hostPollObservationPayload struct {
 	Drain            *contract.DrainReport               `json:"drain,omitempty"`
 	Pacing           *contract.HostUpdatePacing          `json:"pacing,omitempty"`
 	PollError        json.RawMessage                     `json:"pollError,omitempty"`
+
+	AntigravitySandboxProbe *contract.AntigravitySandboxProbe `json:"antigravitySandboxProbe,omitempty"`
 }
 
 // hostPollObservation: what a poll observes of its host (the host-observation record): its platform, capabilities,

@@ -19,6 +19,7 @@ type acpSession struct {
 	mode, primaryModeID     string
 	modelSelect, modeSelect string
 	legacyModeAvailable     bool
+	useDefaultModel         bool // local sandbox probe uses the login's default model
 	legacyModelMode         *acpConfigOption
 	profile                 M
 	servers                 M
@@ -154,13 +155,17 @@ func (s *acpSession) applyMode(result acpResult) (M, error) {
 	return acpRequest(4, "session/set_mode", M{"sessionId": s.session, "modeId": s.mode}), nil
 }
 
-// selectModel returns nil when the peer has not offered the exact model yet.
-func (s *acpSession) selectModel(result acpResult, model string) (M, error) {
+func (s *acpSession) observeLegacyMode(result acpResult) {
 	s.legacyModeAvailable = slices.ContainsFunc(result.Modes.AvailableModes, func(m struct {
 		ID *string `json:"id"`
 	}) bool {
 		return isStr(m.ID, s.mode)
 	})
+}
+
+// selectModel returns nil when the peer has not offered the exact model yet.
+func (s *acpSession) selectModel(result acpResult, model string) (M, error) {
+	s.observeLegacyMode(result)
 	if option := acpSelect(result, "model", model, ""); option != nil {
 		s.modelSelect = option.ID
 		if option.CurrentValue == model {
@@ -335,12 +340,17 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 		if s.resume != "" && s.resume != id {
 			return nil, nil, false, errors.New("ACP resumed identity mismatch")
 		}
+		s.session = id
+		s.selectMode(r)
+		if s.useDefaultModel {
+			s.observeLegacyMode(r)
+			next, err := s.applyMode(r)
+			return []M{next}, M{"type": "session.started", "conversation_id": id, "native": v}, false, err
+		}
 		model, ok := str(s.profile["model"])
 		if !ok {
 			return nil, nil, false, errors.New("model missing")
 		}
-		s.session = id
-		s.selectMode(r)
 		next, err := s.selectModel(r, model)
 		if err != nil {
 			return nil, nil, false, err
@@ -383,7 +393,7 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 		// A legacy setter may acknowledge with an empty result. Check any
 		// returned state, using the earlier exact selection for omitted fields.
 		model := launchOf(s.profile).Model
-		if observed := r.Models.CurrentModelID; observed != "" && observed != model {
+		if observed := r.Models.CurrentModelID; !s.useDefaultModel && observed != "" && observed != model {
 			return nil, nil, false, errors.New("ACP mode change did not retain the requested model")
 		}
 		if s.modelSelect != "" && (s.modeSelect != "" || r.ConfigOptions.Set) && !acpSelected(r, s.modelSelect, model) {

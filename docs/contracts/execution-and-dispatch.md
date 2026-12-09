@@ -4,6 +4,10 @@ Executor readiness, worker model preference, native handoff and closure, and ses
 
 ## Readiness and placement
 
+For sandboxed Antigravity in accept-edits mode, the executor advertises `antigravity-sandbox-write-v1` after a local ACP turn has written a file, run Git status and committed the file in an isolated linked worktree. Fleet checks the result on disk. The executor uses the normal launch flags, a ready local binding and the CLI's default model. The capability stays absent while evidence is missing or invalidated.
+
+The executor caches the result for the observed CLI version and sandbox flag and refreshes it in the background every 10 minutes. An early tool failure on the provisioned Git link or output directory invalidates the proof and requests a fresh probe. A failed probe opens the [host Problem](../designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner). A passed probe clears it. Both placement and command handout use the same capability.
+
 A Fleet writer that cannot start while a required design selection is absent can wait while a design offer is open or a designer is active. If both are absent, cancel the unplaced writer and wake the task for design and recovery. An unplaced execution waiting on permission past the task idle interval does not count as progress in the liveness audit.
 
 The candidate executor reports startup health after an authenticated poll during journal and worker recovery. Commands wait for recovery. Inventory runs independently. Follow [Self-update](../designs/fleet-self-update.md#34-health-and-rollback).

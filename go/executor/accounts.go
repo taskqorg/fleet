@@ -288,7 +288,13 @@ const probeWait = 60 * time.Second
 
 // rpcExchange starts cmd, writes frames (one JSON line each) and returns the first stdout object accept takes.
 func rpcExchange(cmd *exec.Cmd, frames []M, accept func(M) bool) (M, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), probeWait)
+	return rpcConversation(context.Background(), cmd, frames, func(v M) ([]M, bool, error) {
+		return nil, accept(v), nil
+	})
+}
+
+func rpcConversation(parent context.Context, cmd *exec.Cmd, frames []M, receive func(M) ([]M, bool, error)) (M, error) {
+	ctx, cancel := context.WithTimeout(parent, probeWait)
 	defer cancel()
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -307,7 +313,7 @@ func rpcExchange(cmd *exec.Cmd, frames []M, accept func(M) bool) (M, error) {
 	}
 	defer errOut.Close()
 	cmd.Stdout, cmd.Stderr = w, errW
-	p, err := supervise.Spawn(supervise.Spec{Cmd: cmd})
+	p, err := supervise.Spawn(supervise.Spec{Cmd: cmd, Deadline: probeWait, KillLeftovers: true})
 	w.Close()
 	errW.Close()
 	if err != nil {
@@ -320,23 +326,41 @@ func rpcExchange(cmd *exec.Cmd, frames []M, accept func(M) bool) (M, error) {
 			return nil, expectProbeAuth(ctx, auth, "the CLI closed its request stream")
 		}
 	}
-	found := make(chan M, 1)
+	type response struct {
+		frame M
+		err   error
+	}
+	found := make(chan response, 1)
 	errtrack.Go("rpc.read", func() {
+		defer close(found)
 		sc := bufio.NewScanner(out)
 		sc.Buffer(make([]byte, 1<<20), 64<<20)
 		for sc.Scan() {
-			if v, ok := decAny(sc.Text()).(M); ok && accept(v) {
-				found <- v
+			v, ok := decAny(sc.Text()).(M)
+			if !ok {
+				continue
+			}
+			next, done, err := receive(v)
+			if err != nil {
+				found <- response{v, err}
+				return
+			}
+			for _, f := range next {
+				if _, err = in.Write([]byte(enc(f) + "\n")); err != nil {
+					break
+				}
+			}
+			if done || err != nil {
+				found <- response{v, err}
 				return
 			}
 		}
-		close(found)
 	})
 	for {
 		select {
 		case v, ok := <-found:
 			if ok {
-				return v, nil
+				return v.frame, v.err
 			}
 			return nil, expectProbeAuth(ctx, auth, "the CLI ended without an answer")
 		case cause, ok := <-auth:

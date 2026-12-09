@@ -48,6 +48,7 @@ func TestAgentGapRules(t *testing.T) {
 		{gapFailure{Source: "agent", Tool: "commandExecution", Text: "zsh:4: no such file or directory: /private/tmp/x/pg.conf"}, "", ""},
 		{gapFailure{Source: "agent", Tool: "commandExecution", Text: "ModuleNotFoundError: No module named 'PIL'"}, "missing-module:PIL", "ModuleNotFoundError: No module named 'PIL'"},
 		{gapFailure{Source: "agent", Tool: "commandExecution", Text: "go: could not create module cache: mkdir /x/go: operation not permitted"}, "sandbox-write", "go: could not create module cache: mkdir /x/go: operation not permitted"},
+		{gapFailure{Source: "agent", Tool: "run_command", Text: "fatal: gitfile does not point to a valid repository"}, "sandbox-write", "fatal: gitfile does not point to a valid repository"},
 		{gapFailure{Source: "agent", Tool: "commandExecution", Text: "Error: listen EPERM: operation not permitted 127.0.0.1:4173"}, "sandbox-network", "Error: listen EPERM: operation not permitted 127.0.0.1:4173"},
 		{gapFailure{Source: "agent", Tool: "commandExecution", Text: "FATAL:  could not create shared memory segment: Operation not permitted"}, "sandbox-shm", "FATAL:  could not create shared memory segment: Operation not permitted"},
 		{gapFailure{Source: "agent", Tool: "commandExecution", Text: "zsh:kill:1: kill 82131 failed: operation not permitted"}, "", ""},
