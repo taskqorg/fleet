@@ -203,7 +203,11 @@ func (u *updater) runPDS18() error {
 		st.HostId, hostChanged = &sig.HostId, true // the coordinator shows these results on that host's row
 	}
 	defer func() {
-		if err := u.rendererPass(s, sig.HostId, rendererApprovalFile); err != nil {
+		ver := ""
+		if st.Coordinator.Last != nil && st.Coordinator.Last.State == "ok" {
+			ver = st.Coordinator.Last.Version
+		}
+		if err := u.rendererPass(s, sig.HostId, ver); err != nil {
 			log.Print("renderer qualification: ", err)
 		}
 	}()
