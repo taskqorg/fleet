@@ -1085,8 +1085,16 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	return true, taskRecoveryProblem(q, task, t.LatestID, deref(t.LatestSession), reason, cause)
 }
 
+// Settlement runs in the background: the coordinator must accept connections before it. Each idle task takes the
+// global lock in its own transaction, and with many idle tasks the pass outlasts the updater's health window, so
+// every release was refused as unhealthy (2026-12-09: 17 idle tasks, about three minutes, releases .28 to .30).
 func init() {
-	onStart(settleStartupTasks)
+	onStart(func(ctx context.Context, a *App) {
+		untilDone(ctx, "settle idle tasks", time.Minute, func(ctx context.Context) error {
+			settleStartupTasks(ctx, a)
+			return nil
+		})
+	})
 }
 
 // Each idle task gets its own transaction so a failure cannot roll back other settlements.
