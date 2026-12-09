@@ -2235,13 +2235,14 @@ type TaskDerived struct {
 }
 
 type TaskRecovery struct {
-	TaskID      string
-	ProjectID   *string
-	Deadline    time.Time
-	Generation  int32
-	Turns       int32
-	ExecutionID *string
-	Progress    []string
+	TaskID        string
+	ProjectID     *string
+	Deadline      time.Time
+	Generation    int32
+	Turns         int32
+	ExecutionID   *string
+	Progress      []string
+	ExplicitRetry bool
 }
 
 type TaskSiteRelease struct {

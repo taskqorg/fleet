@@ -1729,7 +1729,8 @@ CREATE TABLE task_recovery (
   "generation" integer NOT NULL,
   "turns" integer NOT NULL,
   "execution_id" text,
-  "progress" text[] NOT NULL
+  "progress" text[] NOT NULL,
+  "explicit_retry" boolean NOT NULL
 );
 CREATE TABLE task_site_release (
   "task_id" text NOT NULL,
