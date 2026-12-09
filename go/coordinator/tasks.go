@@ -362,6 +362,11 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		}
 	case "accepted", "operator_fail", "recovery_fail", "cancel":
 		// A closed task has no continuation left to unblock.
+		if t.DuplicateAnchor != nil {
+			if err := refreshTaskDuplicateProblem(q, *t.DuplicateAnchor); err != nil {
+				return "", err
+			}
+		}
 		if err := withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{TaskID: &id}); err != nil {
 			return "", err
 		}
@@ -2118,11 +2123,6 @@ func insertTask(q *Request, v newTask) (string, error) {
 			return "", err
 		}
 	}
-	if v.Youtrack != nil {
-		if err := acquireTxLock(q, "bot:"+v.Youtrack.binding.BotID); err != nil {
-			return "", err
-		}
-	}
 	if err := q.db().TaskInsert(q.ctx(), db.TaskInsertParams{ID: id, ProjectID: v.ProjectID, Title: v.Title, ExpectedOutcome: v.ExpectedOutcome, CompletionRequirements: cr,
 		ResultDestination: v.ResultDestination, CreatedBy: strPtr(v.CreatedBy), CreatedByExecutionID: createdByExec, CreatedBySessionID: createdBySess, Held: v.Held,
 		HeldBy: heldBy, HeldByName: heldByName,
@@ -2712,29 +2712,7 @@ func taskMembership(q *Request, f rowFilter, group, sort *string, ids []string) 
 }
 
 func init() {
-	op("task_create", func(q *Request, r *contract.TaskCreateRequest) (contract.TaskDetail, error) {
-		if r.Title == "" || len([]rune(r.Title)) > 500 {
-			return contract.TaskDetail{}, fail(400, "Expected title")
-		}
-		if r.YoutrackIssue != nil && q.taskYoutrack == nil {
-			return contract.TaskDetail{}, fail(409, "YouTrack issue verification is missing. Retry task creation")
-		}
-		deps := []string{}
-		for _, d := range r.DependsOn {
-			if d == "" || len(d) > 200 {
-				return contract.TaskDetail{}, fail(400, "Expected dependsOn")
-			}
-			deps = append(deps, d)
-		}
-		id, err := createTask(q, newTask{ProjectID: strPtr(r.ProjectId), BotID: strPtr(r.BotId), Title: r.Title, ExpectedOutcome: r.ExpectedOutcome, Priority: r.Priority,
-			CompletionRequirements: r.CompletionRequirements, ResultDestination: r.ResultDestination, CreatedBy: actor(q, "operator"), DirectedBy: director(q),
-			DependsOn: deps, BlocksTaskID: deref(r.BlocksTaskId), Held: q.agent != "" || (q.person != nil && q.person.MachineProjects != nil && r.Held == nil) || (r.Held != nil && *r.Held),
-			Youtrack: q.taskYoutrack, RequireVisualImpact: true})
-		if err != nil {
-			return contract.TaskDetail{}, err
-		}
-		return taskDetail(q, id)
-	})
+	op("task_create", taskCreateOp)
 	op("task_update", func(q *Request, r *contract.TaskUpdateRequest) (contract.TaskDetail, error) {
 		var none contract.TaskDetail
 		id := r.TaskId

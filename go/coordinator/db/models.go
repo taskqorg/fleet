@@ -2197,6 +2197,15 @@ type Task struct {
 	TombstonedAt           *time.Time
 	HeldBy                 *string
 	HeldByName             *string
+	DuplicateAnchor        *string
+	NormalizedTitle        *string
+}
+
+type TaskCreateRequest struct {
+	RequestedBy string
+	RequestID   []byte
+	RequestSha  string
+	TaskID      string
 }
 
 type TaskDeliveryResult struct {

@@ -1689,7 +1689,15 @@ CREATE TABLE task (
   "created_by_execution_id" text,
   "tombstoned_at" timestamp with time zone,
   "held_by" text,
-  "held_by_name" text
+  "held_by_name" text,
+  "duplicate_anchor" text,
+  "normalized_title" text
+);
+CREATE TABLE task_create_request (
+  "requested_by" text NOT NULL,
+  "request_id" bytea NOT NULL,
+  "request_sha" text NOT NULL,
+  "task_id" text NOT NULL
 );
 CREATE TABLE task_delivery_result (
   "task_id" text NOT NULL,

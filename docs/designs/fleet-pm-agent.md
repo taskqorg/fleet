@@ -135,7 +135,7 @@ Repository questions require inspection of the selected repository. Task search 
     *   `task_update`: an agent may pass `action` (pause, resume, cancel, fail) as its director could; field updates (`title`, `expectedOutcome`, `priority`, `resultDestination`) work as today.
     *   `task_hold`, `task_release`, `task_cancel`: new operations in `tasks.go`, calling `taskTransition()`; available to persons too.
 *   Context reads are whatever `tools/list` publishes for the director: `task_page`, `task_get`, `questions_list`, `executions_list`, `changes_since`, `project_context`, `pipeline_get`, `lab_*` reads, plus agent `execution_status` and `questions`.
-*   **Avoiding duplicates** is an instruction: the PM profile tells the model to call `task_page` before `task_create`. Fleet does not block similar titles.
+*   **Avoiding duplicates.** Check existing work before creation. Use one `requestId` per intended task and reuse it with the same body for retries. [Task creation](../contracts/task-lifecycle.md#task-creation) returns similar open tasks without holding dispatch.
 *   When a task brief stays within routine scope, name that scope in the title using the [model-class markers](../work-allocation.md#model-classes) so Fleet can route it at launch.
 
 ### 4. Held tasks: `paused` with reason `held`

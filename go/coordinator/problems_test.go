@@ -498,3 +498,74 @@ func TestProblemCriticalSLA(t *testing.T) {
 		t.Fatalf("cleared critical escalation = %q, err = %v", state, err)
 	}
 }
+
+func TestTaskCreateDuplicateProblem(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	headers := e.ownerHeaders()
+	create := func(title string) contract.TaskCreateReply {
+		t.Helper()
+		var task contract.TaskCreateReply
+		e.opInto(t, "task_create", doc{"projectId": "hello-world", "held": true, "title": title}, headers, &task)
+		if task.Created == nil || !*task.Created {
+			t.Fatalf("expected new held task: %+v", task)
+		}
+		return task
+	}
+	get := func(ref doc) contract.ProblemRow {
+		t.Helper()
+		var reply contract.ProblemGetReply
+		e.opInto(t, "problem_get", ref, headers, &reply)
+		return reply.Problem
+	}
+	cancel := func(id string) {
+		t.Helper()
+		var task contract.TaskDetail
+		e.opInto(t, "task_cancel", doc{"taskId": id}, headers, &task)
+		if task.State != contract.TaskStateCancelled {
+			t.Fatalf("cancelled task state %s", task.State)
+		}
+	}
+
+	old := create("Normalize this title")
+	lifecycleSQL(t, e, "UPDATE task SET created_at = now() - interval '25 hours' WHERE id = $1", old.Id)
+	first := create("Normalize this title")
+	if len(first.SimilarOpenTasks) != 0 {
+		t.Fatalf("old task matched: %+v", first.SimilarOpenTasks)
+	}
+	second := create("  NORMALIZE \t this   TITLE  ")
+	if len(second.SimilarOpenTasks) != 1 || deref(second.SimilarOpenTasks[0].Code) != deref(first.Code) ||
+		second.SimilarOpenTasks[0].State != contract.TaskStatePaused || deref(second.SimilarOpenTasks[0].CreatedBy) != testOwnerEmail ||
+		second.SimilarOpenTasks[0].CreatedAt != first.CreatedAt {
+		t.Fatalf("unexpected normalized title matches: %+v", second.SimilarOpenTasks)
+	}
+	cause := doc{"cause": taskDuplicatesCause + first.Id}
+	p := get(cause)
+	if p.Count != 2 || !strings.Contains(p.Text, "cancel the newer one if it is not needed") ||
+		!strings.Contains(p.Text, "no agent run started") {
+		t.Fatalf("first duplicate problem %+v", p)
+	}
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,task_id,project_id,started_at)
+		VALUES ($1,'agent_run','succeeded',$2,'hello-world',now())`, newID(), second.Id)
+	third := create("Normalize this title")
+	got := get(cause)
+	if got.Id != p.Id || got.Count != 3 ||
+		!strings.Contains(got.Text, deref(second.Code)+" (created by "+testOwnerEmail+", agent run started)") ||
+		!strings.Contains(got.Text, deref(third.Code)) {
+		t.Fatalf("expected the same problem with expanded evidence, got %+v", got)
+	}
+	cancel(first.Id)
+	cancel(second.Id)
+	if got := get(doc{"id": p.Id}); got.State != contract.ProblemStateClosed {
+		t.Fatalf("expected automatic closure, got %+v", got)
+	}
+	fourth := create("Normalize this title")
+	if len(fourth.SimilarOpenTasks) != 1 || deref(fourth.SimilarOpenTasks[0].Code) != deref(third.Code) {
+		t.Fatalf("cancelled task matched: %+v", fourth.SimilarOpenTasks)
+	}
+	var closed contract.ProblemUpdateReply
+	e.opInto(t, "problem_update", doc{"id": p.Id, "close": "fixed"}, headers, &closed)
+	create("normalize this title")
+	if got := get(doc{"id": p.Id}); got.State != contract.ProblemStateClosed || got.Count != 4 {
+		t.Fatalf("person's closure was ignored: %+v", got)
+	}
+}

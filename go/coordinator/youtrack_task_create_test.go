@@ -60,11 +60,19 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 	titleOnly := create("A title that mentions "+first.Key, nil)
 	task := create("A structured link", &first.Key)
 	alreadyResolved := create("An immutable link", &second.ID)
-	status, body := e.callJSON(t, "POST", "/api/ops/task_create", contract.TaskCreateRequest{
-		Title: "Duplicate should roll back", ProjectId: strPtr(project), YoutrackIssue: &first.ID,
-	}, memberHeaders)
-	if status != 409 {
-		t.Fatalf("duplicate status %d: %v", status, body)
+	reuse := contract.TaskCreateRequest{
+		Title: "Reuse the correlated task", ProjectId: strPtr(project), YoutrackIssue: &first.ID, RequestId: ptr("reuse-issue"),
+	}
+	var linked contract.TaskCreateReply
+	e.opInto(t, "task_create", reuse, memberHeaders, &linked)
+	if linked.Id != task || linked.Created == nil || *linked.Created {
+		t.Fatalf("linked task reply %+v", linked)
+	}
+	provider.outage = true
+	e.opInto(t, "task_create", reuse, memberHeaders, &linked)
+	provider.outage = false
+	if linked.Id != task || linked.Created == nil || *linked.Created {
+		t.Fatalf("linked replay during outage %+v", linked)
 	}
 
 	read := func(fn func(*Request) error) {
@@ -125,6 +133,12 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 		if err := accept(id, nil); err != nil {
 			t.Fatal(err)
 		}
+	}
+	matchingCode := deref(linked.Code)
+	reuse.RequestId = ptr("new-id-for-closed-issue")
+	status, body := e.callJSON(t, "POST", "/api/ops/task_create", reuse, memberHeaders)
+	if status != 409 || matchingCode == "" || !strings.Contains(body["message"].(string), matchingCode) {
+		t.Fatalf("closed link should name %s, got %d %v", matchingCode, status, body)
 	}
 	clock := time.Now().Add(time.Second)
 	kit := newWorkKit(e.app, func() time.Time { return clock }, 17)

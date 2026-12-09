@@ -80,8 +80,8 @@ export const unknownOutcome = (e: unknown) => e instanceof OpError && (e.message
 /**
  * A write that carries a requestId, sent again with the same body until its outcome is known: the coordinator returns the
  * first write's result for a known requestId (message_send, session_fork, session_start, project_create/update,
- * pipeline_run_create), and questions_answer and connections_key_add with a questionId answer a repeat of the same answer as
- * done, so a retry never duplicates a write (tests/go: B2, D8, PM10, pm-transport). onUnknown runs
+ * pipeline_run_create). task_create reads the original task fresh. questions_answer and connections_key_add with a
+ * questionId answer a repeat of the same answer as done (tests/go: B2, D8, PM10, pm-transport). onUnknown runs
  * before each wait. A definite error stops it, and so does `signal` (the caller unmounting): that rejects as aborted.
  */
 // ponytail: fixed wait and no attempt cap; the caller ends it with the signal.

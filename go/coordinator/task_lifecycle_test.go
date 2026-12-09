@@ -3219,3 +3219,50 @@ func assertRecoveryLeaseStall(t *testing.T, e *testCoordEnv, task, wantStage, wa
 		t.Fatalf("expiry stall stage %q owner %q cards %d, want %q/%q/0 (%v)", stage, owner, cards, wantStage, wantOwner, err)
 	}
 }
+
+func TestTaskCreateRequestIdentity(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	headers := e.ownerHeaders()
+	request := doc{"projectId": "hello-world", "title": "Retry fixture", "held": true, "requestId": "retry-fixture"}
+	type response struct {
+		status int
+		body   map[string]any
+	}
+	replies := make(chan response, 2)
+	start := make(chan struct{})
+	for range 2 {
+		go func() {
+			<-start
+			status, body := e.callJSON(t, "POST", "/api/ops/task_create", request, headers)
+			replies <- response{status, body}
+		}()
+	}
+	close(start)
+	a, b := <-replies, <-replies
+	if a.status != 200 || b.status != 200 || a.body["id"] != b.body["id"] || a.body["created"] == b.body["created"] {
+		t.Fatalf("concurrent replies %+v and %+v", a, b)
+	}
+	for _, r := range []response{a, b} {
+		if similar, ok := r.body["similarOpenTasks"].([]any); !ok || len(similar) != 0 {
+			t.Fatalf("expected empty match array, got %v", r.body["similarOpenTasks"])
+		}
+	}
+	id := a.body["id"].(string)
+	var updated contract.TaskDetail
+	e.opInto(t, "task_update", doc{"taskId": id, "title": "Updated after creation"}, headers, &updated)
+	var replay contract.TaskCreateReply
+	e.opInto(t, "task_create", request, headers, &replay)
+	if replay.Id != id || replay.Title != "Updated after creation" || replay.Created == nil || *replay.Created {
+		t.Fatalf("expected fresh replay, got %+v", replay)
+	}
+	request["title"] = "Changed intent"
+	status, body := e.callJSON(t, "POST", "/api/ops/task_create", request, headers)
+	if status != 409 || !strings.Contains(fmt.Sprint(body), "Request identity conflict") ||
+		!strings.Contains(fmt.Sprint(body), a.body["code"].(string)) {
+		t.Fatalf("conflicting replay %d %v", status, body)
+	}
+	request["requestId"] = strings.Repeat("å", 201)
+	if status, body := e.callJSON(t, "POST", "/api/ops/task_create", request, headers); status != 400 {
+		t.Fatalf("long request ID %d %v", status, body)
+	}
+}
