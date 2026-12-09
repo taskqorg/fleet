@@ -489,7 +489,10 @@ JOIN task t ON t.id=p.data->>'taskId'
 JOIN question q ON q.id=p.question_id AND q.project_id IS NOT DISTINCT FROM t.project_id
 WHERE p.stall_since IS NOT NULL AND p.state='open' AND p.source='task-recovery'
   AND t.state IN ('queued','waiting','in_progress') AND t.held_by IS NULL AND t.code IS NOT NULL
-  AND q.state='open' AND q.kind='operator_decision' AND q.addressed_to=$1::text
+  AND q.state='open' AND q.kind='operator_decision' AND fleet_visible(q.project_id)
+  AND ($1::text='' OR
+    (q.asked_by IS DISTINCT FROM 'execution:'||$1::text AND
+     (q.data #>> '{stallKey,ExecutionID}') IS DISTINCT FROM $1::text))
   AND q.data->>'problemId'=p.id AND q.data->'stallKey'=p.data->'stallKey'
   AND (cardinality($2::text[])=0 OR coalesce(t.project_id,'-')=ANY($2::text[]))
   AND NOT (coalesce(t.project_id,'-')=ANY($3::text[]))
@@ -497,9 +500,9 @@ ORDER BY p.stall_since,t.id
 `
 
 type WorkStallRecoveryRowsParams struct {
-	AddressedPerson string
-	Include         []string
-	Exclude         []string
+	AnsweringExecution string
+	Include            []string
+	Exclude            []string
 }
 
 type WorkStallRecoveryRowsRow struct {
@@ -510,9 +513,9 @@ type WorkStallRecoveryRowsRow struct {
 	Data       []byte
 }
 
-// Join the addressed answer to its recorded task and current Problem episode.
+// Join visible stall decisions to their recorded task and current Problem episode.
 func (q *Queries) WorkStallRecoveryRows(ctx context.Context, arg WorkStallRecoveryRowsParams) ([]WorkStallRecoveryRowsRow, error) {
-	rows, err := q.db.Query(ctx, workStallRecoveryRows, arg.AddressedPerson, arg.Include, arg.Exclude)
+	rows, err := q.db.Query(ctx, workStallRecoveryRows, arg.AnsweringExecution, arg.Include, arg.Exclude)
 	if err != nil {
 		return nil, err
 	}

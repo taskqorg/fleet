@@ -201,14 +201,23 @@ func telegramSendFrameEdit(q *Request, c *kitClaim, o db.TelegramOutbox, id stri
 			return err
 		}
 		caption := *visible.Presentation
+		caption.ReplyMarkup, err = telegramCurrentPrivateMarkup(q, id, o.ChatID, caption.ReplyMarkup)
+		if err != nil {
+			return err
+		}
 		caption.MessageID = deref64(o.EditMessageID)
+		if err := q.db().TelegramDecisionMediaPrepare(q.ctx(), db.TelegramDecisionMediaPrepareParams{
+			ID: o.ID, Text: card.Text, Payload: o.Payload,
+		}); err != nil {
+			return err
+		}
 		app := q.app
 		c.Call = func(ctx context.Context) any {
 			upload, frames := telegramCardPhoto(ctx, app, available)
 			if len(frames) != len(view) {
 				return telegramPhotoEditResult{line: contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: ptr("decision-frame-unavailable")}}
 			}
-			return telegramPhotoEditResult{line: telegramUploadCardPhoto(ctx, app, caption, upload)}
+			return telegramPhotoEditResult{line: telegramUploadCardPhoto(ctx, app, caption, upload), presentation: &caption}
 		}
 		return nil
 	}
@@ -245,7 +254,11 @@ func telegramSettlePhotoEdit(q *Request, now time.Time, o db.TelegramOutbox, res
 		reply, err := tgParse(result.line)
 		if err == nil || strings.Contains(reply.Description, "message is not modified") {
 			var payload telegramPhotoCardPayload
-			if len(o.Payload) > 0 {
+			if strings.HasPrefix(o.ID, "qframe:") {
+				if err := json.Unmarshal(result.presentation.ReplyMarkup, &payload.tgMarkup); err != nil {
+					return err
+				}
+			} else if len(o.Payload) > 0 {
 				if err := json.Unmarshal(o.Payload, &payload); err != nil {
 					return err
 				}

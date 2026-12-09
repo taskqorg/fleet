@@ -852,13 +852,19 @@ func labRatings(q *Request, experimentID, state *string) (contract.LabRatingsLis
 
 // labAnswerCheck and labAnswerAfter: the answer hook for questions_answer (questions_answer calls both inside its transaction:
 // check before recording the answer, after once it is recorded). question: the question row (snake_case columns).
-func labAnswerCheck(q *Request, question json.RawMessage, answer string) error {
-	x, _ := asT[labQuestion](question)
-	// Lab ratings are the owner's (scored as human:owner; a pass on a drafted example lets the coordinator run its checks)
-	// and budget asks move the owner's spend: owner only.
+func labAnswerAuthority(q *Request, x labQuestion) error {
+	// Lab ratings and changes to experiment spend use Fleet owner authority.
 	lab := x.Kind == "rating" && (x.Options.ExampleArtifactID != nil || x.Options.ExperimentID != nil) || x.budget()
 	if lab && q.person != nil && !fullAccess(q.person) {
 		return fail(403, "Only the owner answers Lab ratings and budget questions")
+	}
+	return nil
+}
+
+func labAnswerCheck(q *Request, question json.RawMessage, answer string) error {
+	x, _ := asT[labQuestion](question)
+	if err := labAnswerAuthority(q, x); err != nil {
+		return err
 	}
 	if x.Kind == "rating" {
 		_, _, err := parseRating(deref(x.Options.Form), answer, x.Options.TrialIDs)

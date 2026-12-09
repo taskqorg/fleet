@@ -91,7 +91,8 @@ FROM telegram_outbox o
 LEFT JOIN LATERAL (
   SELECT edit.id, edit.text, edit.payload FROM telegram_outbox edit
   WHERE edit.chat_id=o.chat_id AND edit.kind='edit' AND edit.edit_message_id=o.telegram_message_id
-    AND edit.state='sent' AND edit.telegram_message_id=o.telegram_message_id AND NOT starts_with(edit.id, 'qframe:')
+    AND edit.state='sent' AND edit.telegram_message_id=o.telegram_message_id
+    AND (NOT starts_with(edit.id, 'qframe:') OR jsonb_typeof(edit.payload)='object')
   ORDER BY edit.sent_at DESC NULLS LAST, edit.created_at DESC, edit.id DESC LIMIT 1
 ) e ON true
 WHERE o.chat_id=$1::bigint AND o.thread_id=0 AND (o.kind='text' OR o.kind='photo' AND starts_with(o.id, 'qp:'))
@@ -1207,7 +1208,7 @@ WHERE (q.state='open' OR $3::boolean AND $4::text IS NOT NULL)
   AND (NOT $5::boolean OR q.data ? 'stallEscalation')
   AND (q.task_id IS NULL OR t.id IS NOT NULL)
   AND (
-    $3::boolean AND $4::text IS NOT NULL AND push.state='sent'
+    $4::text IS NOT NULL AND push.state='sent'
     OR (
       coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
       AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
@@ -1277,7 +1278,7 @@ type TelegramPrivateDecisionsRow struct {
 	Waiting          []byte
 }
 
-// Candidates for the inbox, or one card being sent or answered. No Telegram room binding is needed.
+// Delivery candidates and existing cards. humanOnly contributes to delivery routing.
 func (q *Queries) TelegramPrivateDecisions(ctx context.Context, arg TelegramPrivateDecisionsParams) ([]TelegramPrivateDecisionsRow, error) {
 	rows, err := q.db.Query(ctx, telegramPrivateDecisions,
 		arg.CheckBefore,

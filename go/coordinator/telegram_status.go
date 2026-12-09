@@ -484,12 +484,12 @@ func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer strin
 				}
 				kind, err := unscoped(pq, func() (string, error) {
 					// Resolve inherited project context before restoring the person's scope for the answer.
-					decision, data, holder, err := telegramPrivateDecision(pq, questionID, false)
+					decision, data, _, err := telegramPrivateDecision(pq, questionID, false)
 					if err != nil {
 						return "", err
 					}
-					if holder == nil || holder.Email != pq.person.Email || !telegramDecisionAccess(pq.person, decision) {
-						return "", fail(403, "This decision waits for its Fleet addressee")
+					if decision.ID == "" {
+						return "", fail(409, "This decision is no longer available")
 					}
 					return telegramDecisionKind(decision, data), nil
 				})
@@ -888,11 +888,11 @@ func telegramQuestionTap(q *Request, c *kitClaim, row *db.TelegramUpdate, cb *tg
 		if err != nil {
 			return err
 		}
-		decision, data, holder, err := telegramPrivateDecision(q, questionID, false)
+		decision, data, _, err := telegramPrivateDecision(q, questionID, false)
 		if err != nil {
 			return err
 		}
-		if holder == nil || holder.Email != tp.Email || telegramDecisionKind(decision, data) == "act" {
+		if decision.ID == "" || telegramDecisionKind(decision, data) == "act" {
 			return telegramDone(q, row.ID, "tap-stale", "")
 		}
 		choices, _, _ = telegramDecisionChoices(decision, data, tp.Language, telegramDecisionKind(decision, data))

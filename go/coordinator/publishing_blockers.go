@@ -545,7 +545,15 @@ func deliveryDecisionLine(s string, size int) bool {
 		!strings.ContainsAny(s, "\r\n\t") && !deliveryMachineID.MatchString(s)
 }
 
-func checkDeliveryAuthorityAnswer(q *Request, id string, d deliveryAuthorityQuestion) error {
+func checkDeliveryAuthorityAnswer(q *Request, row db.Question, d deliveryAuthorityQuestion) error {
+	// The duty bot may belong to a different project. Check the stored target without widening the answerer's grant.
+	_, err := unscoped(q, func() (struct{}, error) {
+		return struct{}{}, checkDeliveryAuthorityTarget(q, row, d)
+	})
+	return err
+}
+
+func checkDeliveryAuthorityTarget(q *Request, row db.Question, d deliveryAuthorityQuestion) error {
 	p, err := q.db().ProblemGet(q.ctx(), d.ProblemID)
 	if err != nil {
 		return err
@@ -554,7 +562,7 @@ func checkDeliveryAuthorityAnswer(q *Request, id string, d deliveryAuthorityQues
 	if err != nil {
 		return err
 	}
-	if !current || deref(p.QuestionID) != id {
+	if !current || deref(p.QuestionID) != row.ID || deref(p.ProjectID) != deref(row.ProjectID) {
 		return fail(409, "This delivery authority decision is stale")
 	}
 	if d.Target.mergePermission() {
@@ -598,9 +606,9 @@ func continueDeliveryAuthority(q *Request, asked db.Question, data deliveryAutho
 	}
 	// Give the bot the exact recorded target privately. Any follow-up must read
 	// current provider state and use the original, fenced publishing operation.
-	body := fmt.Sprintf("Fleet owner decision for %s:\n%s\n\nAnswer: %s\n\nTarget evidence: %s\nRecheck the exact delivery and current grants before acting. This reply changes no grant and authorizes no action on a different head or run.",
-		data.Problem, asked.Text, answer, jsonBytes(data.Target))
-	if _, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: ptr("reply:" + asked.ID), Text: &body}, ""); err != nil {
+	body := fmt.Sprintf("Fleet delivery decision for %s:\n%s\n\nAnswer by %s: %s\n\nTarget evidence: %s\nRecheck the exact delivery and current grants before acting. This reply changes no grant and authorizes no action on a different head or run.",
+		data.Problem, asked.Text, actor(q, "fleet"), answer, jsonBytes(data.Target))
+	if _, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: ptr("reply:" + asked.ID), Text: &body}, "wake"); err != nil {
 		return err
 	}
 	wakeDispatchAfter(q)

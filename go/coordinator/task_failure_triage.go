@@ -53,22 +53,12 @@ func recordTaskFailure(q *Request, t db.Task, reason string) error {
 	// The guarded terminal transition and this insert commit together. The
 	// question ID is also the durable identity of its PilotQ card.
 	return q.db().TaskQuestionInsert(q.ctx(), db.TaskQuestionInsertParams{
-		ID: newID(), Kind: db.QuestionKindOperatorDecision, ProjectID: t.ProjectID, TaskID: &t.ID,
+		ID: newID(), Kind: db.QuestionKindOperatorDecision, ProjectID: t.ProjectID, TaskID: &t.ID, ExecutionID: optStr(last.ID),
 		Text: reason, Options: jsonBytes([]string{retryFailedTask, ackFailedTask}),
 		Data: jsonBytes(questionData{HumanOnly: true, TaskFailureTriage: &taskFailureTriage{
 			Title: failureTaskTitle(t.Title), RoomSessionID: roomSession,
 		}}),
 	})
-}
-
-func mayTriageTaskFailure(q *Request, task db.Task) bool {
-	p := q.person
-	if p == nil || p.machine() || isViewer(p) || q.agent != "" || q.caller != nil {
-		return false
-	}
-	person := q.peopleSnapshot().person(p.Email)
-	return person != nil && !person.machine() && mayAccessProjectID(p, deref(task.ProjectID)) &&
-		(fullAccess(p) || p.Email == deref(task.DirectedBy))
 }
 
 // answerTaskFailure runs with the decision row locked. The follow-up and answer
@@ -77,9 +67,6 @@ func answerTaskFailure(q *Request, row db.Question, data questionData, answer, b
 	task, err := taskLoad(q, deref(row.TaskID))
 	if err != nil {
 		return nil, err
-	}
-	if !mayTriageTaskFailure(q, task) || q.person.Email != by {
-		return nil, fail(403, "Only the task director or Fleet owner can triage this failure")
 	}
 	if row.State == db.QuestionStateAnswered && deref(row.Answer) == answer {
 		return questionRecord(q, row.ID)
@@ -91,7 +78,7 @@ func answerTaskFailure(q *Request, row db.Question, data questionData, answer, b
 	case retryFailedTask:
 		id, err := insertTask(q, newTask{ProjectID: task.ProjectID, Title: failureTaskTitle(task.Title), ExpectedOutcome: task.ExpectedOutcome,
 			Priority: &task.Priority, CompletionRequirements: task.CompletionRequirements, ResultDestination: task.ResultDestination,
-			CreatedBy: by, DirectedBy: firstString(deref(task.DirectedBy), by)})
+			CreatedBy: by, DirectedBy: firstString(deref(task.DirectedBy), q.person.Email)})
 		if err != nil {
 			return nil, err
 		}
@@ -110,7 +97,7 @@ func answerTaskFailure(q *Request, row db.Question, data questionData, answer, b
 	default:
 		return nil, fail(400, "Choose Retry or Acknowledge")
 	}
-	moved, err := questionTransition(q, row.ID, questionEvent{To: "answered", Answer: &answer, AnsweredBy: &by, AnsweredNow: true})
+	moved, err := recordQuestionAnswer(q, row, answer, by)
 	if err != nil {
 		return nil, err
 	}

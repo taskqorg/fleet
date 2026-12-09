@@ -51,7 +51,7 @@ func TestOwnerQuestionExecutesVisualPromotion(t *testing.T) {
 	_, err := asPM("questions_answer", args)
 	var refusal *HTTPError
 	if !asHTTP(err, &refusal) || refusal.Code != 403 {
-		t.Fatalf("agent answer to owner action: %v", err)
+		t.Fatalf("the asking execution answered its own action: %v", err)
 	}
 	check := func(wantImpact, wantCard, wantBlocker string, auditCount int) {
 		t.Helper()
@@ -59,7 +59,7 @@ func TestOwnerQuestionExecutesVisualPromotion(t *testing.T) {
 		var count int
 		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.completion_requirements->>'visualImpact', q.state::text, b.state::text,
 			(SELECT count(*) FROM audit_log WHERE target='question:'||q.id AND field='ownerAction' AND actor=$4)
-			FROM task t, question q, question b WHERE t.id=$1 AND q.id=$2 AND b.id=$3`, task, card.Id, blocker, testOwnerEmail).
+			FROM task t, question q, question b WHERE t.id=$1 AND q.id=$2 AND b.id=$3`, task, card.Id, blocker, siteAgentsTestActor).
 			Scan(&impact, &state, &sourceState, &count)
 		if err != nil || impact != wantImpact || state != wantCard || sourceState != wantBlocker || count != auditCount {
 			t.Fatalf("impact=%s, card=%s, blocker=%s, audit=%d, err=%v", impact, state, sourceState, count, err)
@@ -77,9 +77,16 @@ func TestOwnerQuestionExecutesVisualPromotion(t *testing.T) {
 
 	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', ended_at=now() WHERE id=$1`, run)
 	var answer contract.QuestionRow
-	e.opInto(t, "questions_answer", args, e.ownerHeaders(), &answer)
+	if _, err := asPM("questions_answer", args); !asHTTP(err, &refusal) || refusal.Code != 403 {
+		t.Fatalf("the asking execution passed the fence after the prior writer stopped: %v", err)
+	}
+	siteHeaders := siteAgentsTestHeaders(t, e)
+	e.opInto(t, "questions_answer", args, siteHeaders, &answer)
+	if deref(answer.AnsweredBy) != siteAgentsTestActor {
+		t.Fatalf("visual action has wrong answer actor: %v", answer.AnsweredBy)
+	}
 	check("visual", "answered", "withdrawn", 1)
-	e.opInto(t, "questions_answer", args, e.ownerHeaders(), &answer)
+	e.opInto(t, "questions_answer", args, siteHeaders, &answer)
 	check("visual", "answered", "withdrawn", 1)
 
 	var retired bool

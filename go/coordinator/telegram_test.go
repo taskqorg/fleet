@@ -637,6 +637,7 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 		}
 		return nil
 	})
+	exec(`UPDATE question SET addressed_to='agents@trial.test' WHERE id=$1`, id)
 	raw := jsonBytes(tgUpdate{UpdateID: 501, CallbackQuery: &tgCallback{
 		ID: "fixture-tap", From: tgUser{ID: chat}, Message: &tgMessage{MessageID: message, Chat: tgChat{ID: chat, Type: "private"}},
 		Data: "qp:" + id + ":1",
@@ -1655,17 +1656,17 @@ func TestTelegramMachineDirectedAgentQuestionRecipient(t *testing.T) {
 
 func TestTelegramMachineDirectedDecisions(t *testing.T) {
 	e := openTestCoordinator(t, false)
+	machine := siteAgentsTestHeaders(t, e)
+	var me contract.MeReply
+	e.opInto(t, "me", doc{}, machine, &me)
+	if deref(me.Email) != siteAgentsTestActor {
+		t.Fatalf("unexpected credential identity: %v", me.Email)
+	}
 	previousOrigin := browserOrigin
 	browserOrigin = "https://fleet.example.test"
 	t.Cleanup(func() { browserOrigin = previousOrigin })
 	const ownerChat, memberChat int64 = 918011, 918012 // invented
 	const member = "agents@trial.test"
-	people := make(map[string]*Person)
-	for _, person := range e.app.peopleSnapshot().list() {
-		people[person.Email] = person
-	}
-	people["site-agents"] = &Person{Email: "site-agents"}
-	e.app.publishPeople(people)
 	for _, target := range []struct {
 		email string
 		chat  int64
@@ -1698,9 +1699,26 @@ func TestTelegramMachineDirectedDecisions(t *testing.T) {
 			"machine-acceptance": ownerChat, "machine-human-only": ownerChat, "machine-addressed": memberChat, "machine-agent": ownerChat,
 		} {
 			card, err := q.db().TelegramOutboxGet(q.ctx(), "qp:"+id)
-			if err != nil || card.ChatID != chat || !strings.Contains(string(card.Payload), "qp:"+id+":0") {
+			button := "qp:" + id + ":0"
+			if id == "machine-acceptance" {
+				// This fixture has no eligible result, so the card only offers rejection.
+				if strings.Contains(string(card.Payload), button) {
+					t.Error("the machine-directed card offers acceptance without an eligible result")
+				}
+				button = "qp:" + id + ":1"
+			}
+			if err != nil || card.ChatID != chat || !strings.Contains(string(card.Payload), button) {
 				t.Errorf("%s: want actionable card in chat %d, got chat=%d, error=%v", id, chat, card.ChatID, err)
 			}
+		}
+		stale := jsonBytes(tgMarkup{InlineKeyboard: [][]map[string]string{{
+			{"text": "Accept", "callback_data": "qp:machine-acceptance:0"},
+			{"text": "Reject", "callback_data": "qp:machine-acceptance:1"},
+		}}})
+		filtered, err := telegramCurrentPrivateMarkup(q, "machine-acceptance", ownerChat, stale)
+		if err != nil || strings.Contains(string(filtered), "qp:machine-acceptance:0") ||
+			!strings.Contains(string(filtered), "qp:machine-acceptance:1") {
+			t.Fatalf("stale queued buttons survived the send check: %s, %v", filtered, err)
 		}
 		cards, err := q.db().TelegramCardDeliveries(q.ctx(), db.TelegramCardDeliveriesParams{QuestionID: "machine-overdue", ChatID: ownerChat})
 		if err != nil || len(cards) != 1 || cards[0].ID != "qp:machine-overdue:resend" ||
@@ -1716,6 +1734,12 @@ func TestTelegramMachineDirectedDecisions(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	var answer contract.QuestionRow
+	e.opInto(t, "question_answer", doc{"questionId": "machine-human-only", "answer": "A"}, machine, &answer)
+	if deref(answer.AnsweredBy) != siteAgentsTestActor || deref(answer.Answer) != "A" {
+		t.Fatalf("machine answer to the human-routed Telegram decision: %+v", answer)
+	}
+
 }
 
 func TestTelegramOutsideProjectDecisions(t *testing.T) {
@@ -1731,7 +1755,7 @@ func TestTelegramOutsideProjectDecisions(t *testing.T) {
 	}
 	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by) VALUES
 		('machine-conversation','hello-world','site-agents'), ('unscoped-conversation',NULL,'site-agents'),
-		('room-conversation',NULL,$1), ('person-conversation',NULL,$1)`, testOwnerEmail)
+		('room-conversation',NULL,$1), ('person-conversation',NULL,$1), ('legacy-project-conversation','desiign',$1)`, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO telegram_work(id,room_id,session_id,title,created_by)
 		VALUES ('bound',$1,'room-conversation','Bound conversation',$2)`, telegramRoomID(ownerChat, 0), testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,session_id,addressed_to,asked_by,data,options)
@@ -1740,6 +1764,7 @@ func TestTelegramOutsideProjectDecisions(t *testing.T) {
 		        ('director','operator_decision','Decide with the director','person-conversation',NULL,'fleet','{}','["A","B"]'),
 		        ('unclassified','operator_decision','Review an unclassified status','unscoped-conversation',NULL,'fleet','{}','["A","B"]'),
 		        ('addressed','operator_decision','Choose a product option',NULL,$1,'fleet','{}','["A","B"]'),
+		        ('legacy-project','operator_decision','Choose a project option','legacy-project-conversation',$1,'fleet','{}','["A","B"]'),
 		        ('protected','operator_decision','Private project context','machine-conversation',$1,'fleet','{}','["A","B"]'),
 		        ('recovery','operator_decision','Retry a failed technical step','unscoped-conversation',NULL,'fleet','{"idle":true,"taskRecovery":"run_failed"}','["Retry"]'),
 		        ('bot','operator_decision','Choose a product option','unscoped-conversation','bot:fixture','fleet','{"escalation":"product"}','["A","B"]'),
@@ -1756,7 +1781,7 @@ func TestTelegramOutsideProjectDecisions(t *testing.T) {
 					return err
 				}
 			}
-			for _, id := range []string{"inherited", "unscoped", "director", "unclassified", "addressed", "protected", "recovery", "bot", "room"} {
+			for _, id := range []string{"inherited", "unscoped", "director", "unclassified", "addressed", "legacy-project", "protected", "recovery", "bot", "room"} {
 				card, err := q.db().TelegramOutboxGet(q.ctx(), "qp:"+id)
 				chat := expected[id]
 				if chat == 0 && errors.Is(err, pgx.ErrNoRows) {
@@ -1773,11 +1798,11 @@ func TestTelegramOutsideProjectDecisions(t *testing.T) {
 		}
 	}
 	setOwner(doc{"choice": "off"})
-	read(map[string]int64{"addressed": memberChat})
+	read(map[string]int64{"legacy-project": memberChat})
 	setOwner(doc{"choice": "instant", "projects": []string{"-"}})
-	read(map[string]int64{"addressed": memberChat, "unscoped": ownerChat, "director": ownerChat})
+	read(map[string]int64{"unscoped": ownerChat, "director": ownerChat, "legacy-project": memberChat})
 	setOwner(doc{"projects": []string{}})
-	read(map[string]int64{"addressed": memberChat, "unscoped": ownerChat, "director": ownerChat, "inherited": ownerChat})
+	read(map[string]int64{"unscoped": ownerChat, "director": ownerChat, "inherited": ownerChat, "legacy-project": memberChat})
 
 	lifecycleSQL(t, e, `UPDATE question SET asked_at=now()-interval '10 minutes' WHERE id='room'`)
 	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
@@ -1805,16 +1830,22 @@ func TestTelegramOutsideProjectDecisions(t *testing.T) {
 
 	memberHeaders := e.ownerHeaders()
 	memberHeaders["X-Fleet-Person"] = member
+	var legacyAnswer contract.QuestionRow
+	e.opInto(t, "question_answer", doc{"questionId": "legacy-project", "answer": "A"}, memberHeaders, &legacyAnswer)
+	if deref(legacyAnswer.AnsweredBy) != member {
+		t.Fatalf("legacy linked question did not inherit project authority: %+v", legacyAnswer)
+	}
 	var linked contract.QuestionsListReply
 	e.opInto(t, "questions_list", doc{"questionId": "addressed"}, memberHeaders, &linked)
-	if len(linked.Questions) != 1 || linked.Questions[0].Id != "addressed" {
-		t.Fatal("the scoped exact link did not resolve the addressed question")
+	if len(linked.Questions) != 1 || linked.Questions[0].Id != "addressed" || deref(linked.Questions[0].AnswerEligibility) != "read-only" {
+		t.Fatal("the routed recipient should be able to read the ungranted projectless question")
 	}
 	e.opInto(t, "questions_list", doc{"questionId": "inherited"}, memberHeaders, &linked)
 	if len(linked.Questions) != 0 {
 		t.Fatal("an unrelated member could read the projectless decision")
 	}
-	lifecycleSQL(t, e, `UPDATE telegram_outbox SET state='sent',telegram_message_id=990,sent_at=now() WHERE id='qp:addressed'`)
+	lifecycleSQL(t, e, `INSERT INTO telegram_outbox(id,chat_id,kind,state,text,telegram_message_id,sent_at)
+		VALUES ('qp:addressed',$1,'text','sent','Earlier projectless card',990,now())`, memberChat)
 	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
 		_, err := q.db().TelegramUpdateAdd(q.ctx(), db.TelegramUpdateAddParams{ID: "tg:990", UpdateID: 990, Payload: jsonBytes(tgUpdate{
 			CallbackQuery: &tgCallback{ID: "invented-projectless-tap", From: tgUser{ID: memberChat}, Data: "qp:addressed:1",
@@ -1825,15 +1856,12 @@ func TestTelegramOutsideProjectDecisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.telegramPass(t, "telegram-intake")
-	var answer, actor string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT answer, answered_by FROM question WHERE id='addressed' AND state='answered'`).
-		Scan(&answer, &actor); err != nil || answer != "B" || actor != member {
-		update := e.telegramUpdate(t, "tg:990")
-
-		var notice string
-		_ = e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM telegram_outbox WHERE id LIKE '%fail:tg:990%'`).Scan(&notice)
-		t.Fatalf("projectless choice was not saved by the linked recipient: %v, outcome=%s, notice=%s", err, update.Outcome, notice)
+	var state string
+	err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id='addressed'`).Scan(&state)
+	if err != nil || state != "open" {
+		t.Fatalf("Telegram routing granted a projectless answer: state=%s, error=%v", state, err)
 	}
+
 }
 
 func TestTelegramActionDecisionContextAndHistory(t *testing.T) {

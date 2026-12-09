@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -76,14 +77,74 @@ func queuedTechnicalBlockerObsolete(q *Request, m agentQueued) (bool, error) {
 	return botID == "" || deref(row.AddressedTo) != "bot:"+botID, err
 }
 
-func technicalBlockerAnswerAuthority(q *Request, row db.Question) error {
-	if isViewer(q.person) || !mayAccessProjectID(q.person, deref(row.ProjectID)) {
-		return fail(403, "Answering a technical blocker requires project access with write permission")
+func questionAnswerAuthority(q *Request, row db.Question) error {
+	project := deref(row.ProjectID)
+	if project == "" && (row.TaskID != nil || row.SessionID != nil) && !fullAccess(q.person) {
+		var err error
+		project, err = q.db().TaskQuestionProject(q.ctx(), row.ID)
+		if err != nil {
+			return err
+		}
 	}
-	if row.ExecutionID != nil && q.agent == "execution:"+*row.ExecutionID {
-		return fail(403, "The asking execution cannot answer its own technical blocker")
+	if isViewer(q.person) || !mayAccessProjectID(q.person, project) {
+		return fail(403, "Answering a question requires project access with write permission")
 	}
-	return nil
+	data := recOf(row.Data)
+	if q.agent != "" {
+		if q.agent == deref(row.AskedBy) {
+			return fail(403, "The asking execution cannot answer its own question")
+		}
+		if q.agent == "execution:"+deref(row.ExecutionID) {
+			return fail(403, "The producing execution cannot answer this question")
+		}
+		var stall workStallDecision
+		if err := lenientDecode(row.Data, &stall); err != nil {
+			return err
+		}
+		delivery, isDelivery := deliveryAuthorityOf(row.Data)
+		if stall.Key != nil && q.agent == "execution:"+stall.Key.ExecutionID ||
+			isDelivery && q.agent == "execution:"+delivery.Target.Execution {
+			return fail(403, "The producing execution cannot answer this question")
+		}
+		// Older failure triage cards did not record their failed execution.
+		if row.ExecutionID == nil && jsonGiven(data["taskFailureTriage"]) {
+			run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: row.TaskID})
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if run.ID != "" && q.agent == "execution:"+run.ID {
+				return fail(403, "The producing execution cannot triage its own failure")
+			}
+		}
+	}
+	if row.Kind == db.QuestionKindSecret && !mayAnswerKeyRequest(q) {
+		return fail(403, "Only the owner answers a key request")
+	}
+	if ownerActionOf(row.Options) != nil && !fullAccess(q.person) {
+		return fail(403, "This action requires Fleet owner authority")
+	}
+	if jsonGiven(data["siteAccessKeys"]) && !q.person.Owner {
+		return fail(403, "Installation in the owner-managed browser store requires Fleet owner consent")
+	}
+	if jsonGiven(data["designOffer"]) && !humanFleetOwner(q) {
+		return fail(403, "Fleet design approval requires the signed-in owner")
+	}
+	if row.Kind == db.QuestionKindRating || jsonGiven(data["budget"]) {
+		rating := labQuestion{Kind: string(row.Kind)}
+		_ = json.Unmarshal(row.Options, &rating.Options)
+		_ = json.Unmarshal(row.Data, &rating.Data)
+		if err := labAnswerAuthority(q, rating); err != nil {
+			return err
+		}
+	}
+	if row.Kind == db.QuestionKindAcceptance {
+		t, err := taskLoad(q, deref(row.TaskID))
+		if err != nil {
+			return err
+		}
+		return checkHumanAcceptance(q, t, actor(q, "operator"))
+	}
+	return approvalMayAnswer(q, row.ID)
 }
 
 func technicalBlockerMayWithdrawOrEscalate(q *Request, row db.Question, data questionData) (bool, error) {
@@ -102,8 +163,7 @@ func technicalBlockerMayWithdrawOrEscalate(q *Request, row db.Question, data que
 		id, err := q.db().ExecutionBotID(q.ctx(), eid)
 		return id != "" && id == botID, err
 	}
-	return data.BlockerBot != "" && holder != "" && q.agent == "" && q.person.Email == holder &&
-		(q.person.MachineProjects == nil || machineGrantPermits(q.person, "questions_answer")), nil
+	return data.BlockerBot != "" && holder != "" && q.agent == "" && q.person.Email == holder, nil
 }
 
 func blockerQuestionTimeout() time.Duration {
@@ -203,8 +263,7 @@ func reconcileTaskBlocker(q *Request, row db.Question, now time.Time) error {
 		if err != nil && !(errors.As(err, &denied) && denied.Code == 403) {
 			return err
 		}
-		if err == nil && mayAccessProjectID(p, deref(row.ProjectID)) && !isViewer(p) &&
-			(p.MachineProjects == nil || machineGrantPermits(p, "questions_answer")) {
+		if err == nil && mayAccessProjectID(p, deref(row.ProjectID)) && !isViewer(p) {
 			holder = director
 		}
 	}

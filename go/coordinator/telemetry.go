@@ -141,28 +141,6 @@ func bindToolCallerSpan(q *Request, task, role string) {
 	}
 }
 
-func observeMachineToolRefusal(q *Request, operation string) {
-	s := obs.From(q.ctx())
-	if s == nil || s.Kind != obs.KindServer {
-		return
-	}
-	if _, known := contract.Operations[operation]; !known {
-		return
-	}
-	s.Set("fleet.operation", operation)
-	s.Set("fleet.authorization_refusal", "machine_operation")
-	if s.Attrs["fleet.caller_role"] == "" {
-		role := "viewer"
-		if hasRole(q.person, "operator") {
-			role = "operator"
-		}
-		if s.ExecutionID != nil {
-			role = "agent"
-		}
-		s.Set("fleet.caller_role", role)
-	}
-}
-
 func nameHTTPSpan(ctx context.Context, name string) {
 	if s := obs.From(ctx); s != nil && s.Kind == obs.KindServer {
 		s.Set("fleet.operation", name)

@@ -141,7 +141,7 @@ CASE
                FROM task t
               WHERE ((t.id = s.task_id) AND (t.project_id = change.project_id) AND (t.directed_by = current_setting('fleet.person'::text, true)))))))))) AND ((kind <> 'question'::text) OR (EXISTS ( SELECT 1
        FROM question q
-      WHERE ((q.id = change.id) AND (q.project_id = change.project_id) AND (q.kind = ANY (ARRAY['agent_question'::question_kind, 'acceptance'::question_kind])) AND ((q.data ->> 'humanOnly'::text) IS DISTINCT FROM 'true'::text) AND (NOT (q.data ? 'approval'::text)) AND ((COALESCE(q.addressed_to, ''::text) = ''::text) OR (lower(q.addressed_to) = current_setting('fleet.person'::text, true))))))))
+      WHERE ((q.id = change.id) AND (q.project_id = change.project_id))))))
     ELSE true
 END);
 DROP POLICY IF EXISTS project_scope ON change;
@@ -509,8 +509,6 @@ CREATE POLICY project_scope ON purged_hash FOR ALL TO public USING (fleet_visibl
 
 -- question
 ALTER TABLE question ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS delivery_authority ON question;
-CREATE POLICY delivery_authority ON question AS RESTRICTIVE FOR SELECT TO public USING (((NOT (data ? 'deliveryAuthority'::text)) OR ((current_setting('fleet.project_ids'::text, true) = '*'::text) AND (COALESCE(current_setting('fleet.person'::text, true), ''::text) = ''::text))));
 DROP POLICY IF EXISTS live ON question;
 CREATE POLICY live ON question AS RESTRICTIVE FOR SELECT TO public USING ((fleet_show_deleted() OR ((tombstoned_at IS NULL) AND ((project_id IS NULL) OR (NOT (project_id = ANY (( SELECT fleet_deleted_projects() AS fleet_deleted_projects)::text[])))))));
 DROP POLICY IF EXISTS project_scope ON question;

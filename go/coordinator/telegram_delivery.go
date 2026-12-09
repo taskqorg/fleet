@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -56,6 +57,11 @@ func telegramCheckDecisionDelivery(q *Request, now time.Time) error {
 			return err
 		}
 		kind := telegramDecisionKind(row, data)
+		if kind != "act" {
+			if err := data.readAnswerEligibility(q, row.ID, person); err != nil {
+				return err
+			}
+		}
 		settings, err := personSettings(q, person.Email)
 		if err != nil {
 			return err
@@ -98,6 +104,16 @@ func telegramRecoverDecisionDelivery(q *Request, row db.TelegramPrivateDecisions
 		return err
 	}
 	choices, _, numbered := telegramDecisionChoices(row, data, tp.Language, kind)
+	var blocked []int
+	for i, answer := range choices {
+		if data.blocksAnswer(kind, answer) {
+			blocked = append(blocked, i)
+		}
+	}
+	deliveryKind := kind
+	if !data.answerButtons() || len(choices) > 0 && len(blocked) == len(choices) {
+		deliveryKind = "act"
+	}
 	var collapsed, pending, unknown, failed bool
 	for _, card := range cards {
 		switch card.State {
@@ -106,12 +122,40 @@ func telegramRecoverDecisionDelivery(q *Request, row db.TelegramPrivateDecisions
 				unknown = true
 				continue
 			}
-			if telegramActionableCard(card, row.ID, kind, tp.Language, len(choices)) ||
-				len(numbered.options) > 0 && telegramActionableCard(card, row.ID, kind, tp.Language, 0) {
+			if telegramActionableCard(card, row.ID, deliveryKind, tp.Language, len(choices), blocked...) ||
+				len(numbered.options) > 0 && len(blocked) == 0 && data.answerButtons() && telegramActionableCard(card, row.ID, kind, tp.Language, 0) {
 				if data.StallEscalation && row.DeliveryReported {
 					return problemClose(q, "telegram-card:"+deref(row.Code))
 				}
 				return nil
+			}
+			// An acknowledged original can be refreshed in place as eligibility changes in either direction.
+			if telegramPrivateCardID(card.ID) && strings.HasPrefix(card.Text, deref(row.Code)+" · ") {
+				waiting, err := telegramDecisionWaiting(row, person)
+				if err != nil {
+					return err
+				}
+				body, keys, err := telegramDecisionContent(q, row, data, kind, tp.Language, waiting, true)
+				if err != nil {
+					return err
+				}
+				payload := jsonBytes(keys)
+				id := "qcopy:" + row.ID + ":eligibility:" + frameHash([]string{card.VisibleID, string(payload)})
+				repair, err := telegramWatchOutboxRead(q, q.db().TelegramOutboxGet, id)
+				switch {
+				case errors.Is(err, pgx.ErrNoRows):
+					return telegramOutbox(q, db.TelegramOutboxAddParams{ID: id, ChatID: tp.TelegramUserID,
+						Kind: "edit", EditMessageID: card.TelegramMessageID, Text: body, Payload: payload})
+				case err != nil:
+					return err
+				case repair.State == "pending":
+					pending = true
+				case repair.State == "unknown":
+					unknown = true
+				case repair.State == "failed":
+					failed = true
+					continue
+				}
 			}
 			collapsed = true
 		case "pending":
@@ -204,7 +248,7 @@ func telegramStallDeliveryProblem(q *Request, row db.TelegramPrivateDecisionsRow
 	return nil
 }
 
-func telegramActionableCard(card db.TelegramCardDeliveriesRow, id, kind, lang string, choices int) bool {
+func telegramActionableCard(card db.TelegramCardDeliveriesRow, id, kind, lang string, choices int, blocked ...int) bool {
 	if strings.TrimSpace(card.Text) == "" || strings.HasPrefix(card.VisibleID, "qclear:") ||
 		strings.HasPrefix(card.VisibleID, "qend:") || strings.HasPrefix(card.VisibleID, "qlog:") ||
 		card.Text == say(lang, "decisionArchive", "") {
@@ -227,18 +271,22 @@ func telegramActionableCard(card db.TelegramCardDeliveriesRow, id, kind, lang st
 			}
 			link = link || button["url"] != ""
 			if suffix, ok := strings.CutPrefix(button["callback_data"], prefix); ok {
-				if n, err := strconv.Atoi(suffix); err == nil && n >= 0 && n < choices {
-					answers[n] = true
+				n, err := strconv.Atoi(suffix)
+				if err != nil || n < 0 || n >= choices || slices.Contains(blocked, n) {
+					return false
 				}
+				answers[n] = true
 			}
 		}
 	}
+	replyPrompt := strings.Contains(card.Text, say("en", "replyToAnswer", "")) ||
+		strings.Contains(card.Text, say("ru", "replyToAnswer", ""))
 	switch {
 	case kind == "act":
-		return link
+		return link && len(answers) == 0 && !replyPrompt
 	case choices == 0:
-		return link && strings.Contains(card.Text, say(lang, "replyToAnswer", ""))
+		return link && replyPrompt
 	default:
-		return len(answers) == choices
+		return len(answers) == choices-len(blocked)
 	}
 }

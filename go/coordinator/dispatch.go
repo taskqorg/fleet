@@ -2478,23 +2478,6 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	var opsList []agentOperation
 	// Match hostAgentPerson: a subscription take keeps the original requester's grants.
 	toolPerson := q.peopleSnapshot().person(firstString(rawText(e.TakenFrom), deref(e.DirectedBy), deref(liveSession.row.DirectedBy)))
-	projectAgent := false
-	if toolPerson != nil && toolPerson.MachineProjects != nil {
-		run, err := q.db().ExecutionByID(q.ctx(), e.ID)
-		if err != nil {
-			return none, err
-		}
-		projectAgent = boundAgentProject(run, liveSession.TaskID, deref(liveSession.row.ProjectID)) != ""
-	}
-	machineDirector := machineDirectorCall(toolPerson, projectAgent)
-	hideQueueList := machineDirector && !machineGrantPermits(toolPerson, "queue_list")
-	hideSessionHandoffs := machineDirector && !machineGrantPermits(toolPerson, "session_handoffs")
-	if hideQueueList {
-		p.HideQueueList = ptr(true)
-	}
-	if hideSessionHandoffs {
-		p.HideSessionHandoffs = ptr(true)
-	}
 	if cfg != nil {
 		p.AgentConfig, p.Instructions = cfg, ptr("")
 		if e.ExperimentID == nil && e.PipelineRunID == nil && liveSession.PipelineRunID == nil &&
@@ -2503,20 +2486,20 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		}
 		if design {
 			if toolPerson != nil {
-				p.FleetOperations = rawList(fleetOperationsFor(toolPerson, true, projectAgent))
+				p.FleetOperations = rawList(fleetOperationsFor(toolPerson, true))
 			}
 		} else if prof.FleetOperations && toolPerson != nil {
-			opsDirector, opsList = toolPerson, fleetOperationsFor(toolPerson, false, projectAgent)
+			opsDirector, opsList = toolPerson, fleetOperationsFor(toolPerson, false)
 			p.FleetOperations = rawList(opsList)
 		} else if toolPerson != nil && balancingAgent(q, profile.ID, deref(liveSession.Role), e.BotContext) {
 			opsDirector = toolPerson
-			for _, operation := range fleetOperationsFor(toolPerson, false, projectAgent) {
+			for _, operation := range fleetOperationsFor(toolPerson, false) {
 				if slices.Contains(balancingOperations, operation.Name) {
 					opsList = append(opsList, operation)
 				}
 			}
 			p.FleetOperations = rawList(opsList)
-		} else if toolPerson != nil && !machineDirector && task != "" && deref(d.ProjectID) != "" {
+		} else if toolPerson != nil && task != "" && deref(d.ProjectID) != "" {
 			const name = "questions_withdraw"
 			op := contract.Operations[name]
 			p.FleetOperations = rawList([]agentOperation{{Name: name, Description: op.Description, InputSchema: op.AgentSchema()}})
@@ -2766,9 +2749,6 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + capabilityInstruction(opsDirector, opsList, runConns, gitConns)))
 	} else if cfg != nil && e.PipelineRunID == nil && e.ExperimentID == nil { // pipeline and Lab runs keep their exact instructions
 		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + sandboxInstruction + "\n\n" + readerInstruction))
-	}
-	if hideSessionHandoffs && !design && e.PipelineRunID == nil && e.ExperimentID == nil {
-		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + machineHandoffInstruction))
 	}
 	command := dispatchStartCommand{
 		ID:          commandID,

@@ -1463,19 +1463,29 @@ func sameDeliveryRef(a, b *deliveryMergedPR) bool {
 	return a.URL == b.URL && a.Repo == b.Repo && a.Number == b.Number && a.HeadSHA == b.HeadSHA && a.MergeSHA == b.MergeSHA && a.Release == b.Release && a.Stage == b.Stage
 }
 
+func checkHumanAcceptance(q *Request, t db.Task, by string) error {
+	human, err := acceptanceRequiresHuman(q, t)
+	if err != nil {
+		return err
+	}
+	if human {
+		p := q.person
+		if p == nil || q.agent != "" || by == deliveryActor || p.machine() {
+			return fail(403, "This result requires human acceptance")
+		}
+		if entry := q.peopleSnapshot().person(p.Email); entry != nil && entry.machine() {
+			return fail(403, "This result requires human acceptance")
+		}
+	}
+	return nil
+}
+
 // answerableOffer checks the current result and authority for both decision display and submission.
-func answerableOffer(q *Request, row db.Question, data questionData, by string) (taskAcceptanceResult, error) {
+func answerableOffer(q *Request, row db.Question, data questionData) (taskAcceptanceResult, error) {
 	var none taskAcceptanceResult
 	t, err := taskLoad(q, deref(row.TaskID))
 	if err != nil {
 		return none, err
-	}
-	human, err := acceptanceRequiresHuman(q, t)
-	if err != nil {
-		return none, err
-	}
-	if human && (q.agent != "" || q.person == nil || q.person.machine() || by == deliveryActor) {
-		return none, fail(403, "This result requires human acceptance")
 	}
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), row.TaskID)
 	if err != nil {
@@ -1494,59 +1504,30 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 	if err != nil {
 		return "", err
 	}
-	p := q.person
-	if row.State != db.QuestionStateOpen || p == nil || isViewer(p) || q.caller != nil {
+	if row.State != db.QuestionStateOpen {
 		return "read-only", nil
+	}
+	if err := questionAnswerAuthority(q, row); err != nil {
+		var denied *HTTPError
+		if errors.As(err, &denied) && denied.Code == 403 {
+			return "read-only", nil
+		}
+		return "", err
 	}
 	data, err := taskBlockerDataOf(row)
 	if err != nil {
 		return "", err
 	}
-	if data.Blocker == "technical" {
-		if !data.HumanOnly && ownerActionOf(row.Options) == nil && technicalBlockerAnswerAuthority(q, row) == nil {
-			return "eligible", nil
-		}
-		return "read-only", nil
-	}
-	if q.agent != "" {
-		return "read-only", nil
-	}
-	if (deref(row.AddressedTo) != "" && !strings.EqualFold(deref(row.AddressedTo), p.Email)) ||
-		p.MachineProjects != nil && (!machineGrantPermits(p, "questions_answer") ||
-			(row.Kind != db.QuestionKindAgentQuestion && row.Kind != db.QuestionKindAcceptance)) {
-		return "read-only", nil
-	}
-	if (ownerActionOf(row.Options) != nil && !humanFleetOwner(q)) || (data.HumanOnly && p.machine()) || (row.Kind == db.QuestionKindSecret && !fullAccess(p)) {
-		return "read-only", nil
-	}
-	if data.TaskFailureTriage != nil {
-		task, err := taskLoad(q, deref(row.TaskID))
-		if err != nil {
-			return "", err
-		}
-		if !mayTriageTaskFailure(q, task) {
-			return "read-only", nil
-		}
-		return "eligible", nil
-	}
 	decision, authority := deliveryAuthorityOf(row.Data)
-	if (data.StallEscalation || authority) && !p.Owner {
-		return "read-only", nil
-	}
 	design, err := designRecord(row)
 	if err != nil {
 		return "", err
 	}
-	// The rework option checks a product choice's recipient without recording a selection.
-	err = productChoiceMayAnswer(q, row, designRework)
-	if err == nil && design != nil {
+	if design != nil {
 		err = observeDesignDecision(q, row)
 	}
-	if err == nil {
-		err = approvalMayAnswer(q, id)
-	}
 	if err == nil && authority {
-		err = checkDeliveryAuthorityAnswer(q, id, decision)
+		err = checkDeliveryAuthorityAnswer(q, row, decision)
 	}
 	var denied *HTTPError
 	if errors.As(err, &denied) && denied.Code < 500 {
@@ -1562,7 +1543,7 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 		err = checkDesignEvidence(q, row, design, false)
 	}
 	if row.Kind == db.QuestionKindAcceptance {
-		_, err = answerableOffer(q, row, data, p.Email)
+		_, err = answerableOffer(q, row, data)
 	}
 	if errors.Is(err, errRetiredRecoveryOffer) {
 		return "unavailable", nil
@@ -1572,6 +1553,11 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 	}
 	if err != nil {
 		return "", err
+	}
+	if budget, err := budgetAskOf(recOf(row.Data)["budgetAsk"]); err != nil {
+		return "", err
+	} else if budget != nil && !fullAccess(q.person) {
+		*blocked = append(*blocked, "approve")
 	}
 	var choiceData productChoiceData
 	if json.Unmarshal(row.Data, &choiceData) == nil && choiceData.Choice != nil && len(choiceData.Choice.UnsealedArtifacts) > 0 {
@@ -1626,32 +1612,15 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	if len(cur.Data) > 0 {
 		decodeErr = json.Unmarshal(cur.Data, &data)
 	}
+	if err := questionAnswerAuthority(q, cur); err != nil {
+		return nil, err
+	}
 	ownerAction := ownerActionOf(cur.Options)
-	if ownerAction != nil {
-		if !humanFleetOwner(q) || by != q.person.Email || by != deref(cur.AddressedTo) {
-			return nil, fail(403, "Only the addressed Fleet owner can answer this action")
-		}
-		if answer != approveVisualPromotion && answer != declineOwnerAction {
-			return nil, fail(400, "Choose Promote to full design or Decline")
-		}
+	if ownerAction != nil && answer != approveVisualPromotion && answer != declineOwnerAction {
+		return nil, fail(400, "Choose Promote to full design or Decline")
 	}
 	if data.TaskFailureTriage != nil {
 		return answerTaskFailure(q, cur, data, answer, by)
-	}
-	if data.HumanOnly {
-		// The roster retains the Access service-token marker outside the database grant projection.
-		p := q.peopleSnapshot().person(by)
-		if q.agent != "" || q.caller != nil || q.person == nil || by != q.person.Email || p == nil || p.machine() {
-			return nil, fail(403, "This question requires a person. Answer in your own Fleet session or use the Telegram button.")
-		}
-		if data.Blocker != "" && (by != deref(cur.AddressedTo) || !humanFleetOwner(q)) {
-			return nil, fail(403, "Only the addressed Fleet owner can answer this blocker")
-		}
-	}
-	if data.Blocker == "technical" {
-		if err := technicalBlockerAnswerAuthority(q, cur); err != nil {
-			return nil, err
-		}
 	}
 	if len(data.SiteAccessKeys) > 0 && answer != approveSiteAccess && answer != declineOwnerAction {
 		return nil, fail(400, "Choose Approve site access or Decline")
@@ -1668,40 +1637,15 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 			return nil, err
 		}
 	}
-	// Keep project machine grants from applying operator decisions such as failing a task
-	// through a recovery card. Those decisions can change task state beyond recording a reply.
-	if q.person != nil && q.person.MachineProjects != nil &&
-		data.Blocker != "technical" && cur.Kind != db.QuestionKindAgentQuestion && cur.Kind != db.QuestionKindAcceptance {
-		return nil, fail(403, "A machine operator cannot apply this decision")
-	}
 	var stall workStallDecision
 	if err := lenientDecode(cur.Data, &stall); err != nil {
 		return nil, err
 	}
 	autoStall := stall.StallEscalation && stall.Escalation == "work-stall" && stall.Key != nil
-	if stall.StallEscalation && (q.agent != "" || q.person == nil || !q.person.Owner) {
-		return nil, fail(403, "Only the Fleet owner can answer a stall escalation")
-	}
 	delivery, authority := deliveryAuthorityOf(cur.Data)
-	if authority && (q.agent != "" || q.person == nil || !q.person.Owner) {
-		return nil, fail(403, "Only the Fleet owner can answer a delivery authority decision")
-	}
 	if cur.State == db.QuestionStateAnswered {
 		if deref(cur.Answer) != answer {
 			return nil, fail(409, "Question already answered differently")
-		}
-		// A replay (a client retry) keeps the owner-only rule of a key request; the answer itself was checked when given.
-		if cur.Kind == db.QuestionKindSecret && (q.agent != "" || q.person == nil || !fullAccess(q.person)) {
-			return nil, fail(403, "Only the owner answers a key request")
-		}
-		if cur.Kind == db.QuestionKindAcceptance && answer == "accepted" {
-			t, err := taskLoad(q, deref(cur.TaskID))
-			if err != nil {
-				return nil, err
-			}
-			if taskRequiresHuman(t) && (q.agent != "" || q.person == nil || q.person.machine()) && by != deliveryActor {
-				return nil, fail(403, "This result requires human acceptance")
-			}
 		}
 		if ownerAction == nil && !authority && !autoStall && !data.Idle && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
 			if err := wakeQuestionReply(q, cur); err != nil {
@@ -1724,12 +1668,12 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		}
 	}
 	if authority {
-		if err := checkDeliveryAuthorityAnswer(q, id, delivery); err != nil {
+		if !slices.Contains(tgChoices(cur.Options), answer) {
+			return nil, fail(400, "Choose one of the listed delivery actions")
+		}
+		if err := checkDeliveryAuthorityAnswer(q, cur, delivery); err != nil {
 			return nil, err
 		}
-	}
-	if err := approvalMayAnswer(q, id); err != nil { // every answer path: an approval card is its approvers' (approvals.go)
-		return nil, err
 	}
 	if cur.Kind == db.QuestionKindAcceptance && answer != "accepted" && answer != "rejected" {
 		return nil, fail(400, "Acceptance answer is accepted or rejected")
@@ -1738,7 +1682,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		if decodeErr != nil {
 			return nil, fail(409, "The offer has invalid result data")
 		}
-		selected, err := answerableOffer(q, cur, data, by)
+		selected, err := answerableOffer(q, cur, data)
 		if err != nil {
 			return nil, err
 		}
@@ -1785,7 +1729,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	if err := runAnswerChecks(q, qu, answer); err != nil { // Lab and budget answers
 		return nil, err
 	}
-	moved, err := questionTransition(q, id, questionEvent{To: "answered", Answer: &answer, AnsweredBy: &by, AnsweredNow: true})
+	moved, err := recordQuestionAnswer(q, cur, answer, by)
 	if err != nil {
 		return nil, err
 	}
@@ -1818,7 +1762,10 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		}
 	}
 	if authority {
-		if err := continueDeliveryAuthority(q, cur, delivery, answer); err != nil {
+		_, err := unscoped(q, func() (struct{}, error) {
+			return struct{}{}, continueDeliveryAuthority(q, cur, delivery, answer)
+		})
+		if err != nil {
 			return nil, err
 		}
 	} else if (ownerAction == nil || answer == declineOwnerAction) && !autoStall && !data.Idle && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
@@ -1958,6 +1905,8 @@ func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []stri
 			AnsweredAt: optTime(r.AnsweredAt), State: r.State, ArtifactIds: r.ArtifactIds, Acceptance: contexts[r.ID], Cause: r.Cause, ReworkNote: optStr(r.ReworkNote), UnansweredReason: optStr(r.UnansweredReason), AddressedTo: strPtr(r.AddressedTo)}
 		if r.RetiredRecoveryOffer {
 			row.AnswerEligibility = ptr("unavailable")
+		} else if row.State == "open" {
+			row.AnswerEligibility = observeQuestionEligibility(q, row.Id, &row.BlockedAnswers)
 		}
 		out = append(out, row)
 	}
@@ -2386,7 +2335,7 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		AcceptedBy: it.AcceptedBy, AcceptedAt: it.AcceptedAt, AcceptedArtifactIds: it.AcceptedArtifactIds, CreatedBy: it.CreatedBy, DirectedBy: it.DirectedBy,
 		RequestedBy: it.RequestedBy, TakenFrom: it.TakenFrom, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, PauseReason: it.PauseReason,
 		HeldBy: it.HeldBy, HeldByName: it.HeldByName,
-		CanControl: ptr(q.person != nil && !isViewer(q.person) && (q.person.MachineProjects == nil || machineGrantPermits(q.person, "task_update"))),
+		CanControl: ptr(q.person != nil && !isViewer(q.person)),
 		Progress:   it.Progress, OpenQuestions: it.OpenQuestions, LatestResult: rawJSON(v.LatestResult)}
 	d.VisualStage, err = taskVisualStage(q, t)
 	if err != nil {
@@ -2467,7 +2416,6 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 			if reason := deref(d.Questions[i].UnansweredReason); reason != "" {
 				d.Questions[i].Text += "\n\nBot pass ended without an answer. " + reason
 			}
-			d.Questions[i].AnswerEligibility = observeQuestionEligibility(q, d.Questions[i].Id, &d.Questions[i].BlockedAnswers)
 		}
 	}
 	d.NextAction, err = taskNextAction(q, t, d)
@@ -2770,7 +2718,7 @@ func init() {
 			}
 		}
 		if r.VisualImpact != nil {
-			if err := declareDesignImpact(q, id, string(*r.VisualImpact)); err != nil {
+			if err := declareDesignImpact(q, id, string(*r.VisualImpact), false); err != nil {
 				return none, err
 			}
 		}
@@ -2931,9 +2879,6 @@ func init() {
 		}
 		qs, err := questionRows(q, db.TaskQuestionsParams{ID: r.QuestionId, TaskID: strPtr(deref(r.TaskId)), BotID: strPtr(deref(r.BotId)), State: strPtr(deref(r.State)), Kind: strPtr(deref(r.Kind)), Lim: r.Limit,
 			PeopleOnly: r.ForPeople != nil && *r.ForPeople, IncludeFailureTriage: r.IncludeFailureTriage != nil && *r.IncludeFailureTriage}, r.ProjectIds, r.ExcludeProjectIds)
-		if err == nil && r.QuestionId != nil && len(qs) == 1 && qs[0].State == "open" {
-			qs[0].AnswerEligibility = observeQuestionEligibility(q, qs[0].Id, &qs[0].BlockedAnswers)
-		}
 		return contract.QuestionsListReply{Questions: qs}, err
 	})
 	// Withdrawals preserve the actor and reason and schedule normal task settlement.

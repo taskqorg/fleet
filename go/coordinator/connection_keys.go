@@ -240,6 +240,10 @@ func keyRequestOf(q *Request, qid, connection, replay string) error {
 	return nil
 }
 
+func mayAnswerKeyRequest(q *Request) bool {
+	return q.agent == "" && fullAccess(q.person)
+}
+
 // keyAnswerCheck: the answer hook of a key request (tasks area calls it with the question's row). Only the owner
 // settles it, with decline or with the fingerprint answer of a key added to its connection, so no answer path carries a
 // value.
@@ -253,7 +257,7 @@ func keyAnswerCheck(q *Request, question json.RawMessage, answer string) error {
 	if qn.Kind != "secret" {
 		return nil
 	}
-	if q.agent != "" || q.person == nil || !fullAccess(q.person) { // never the asking agent, even with the owner's rights
+	if !mayAnswerKeyRequest(q) {
 		return fail(403, "Only the owner answers a key request")
 	}
 	if answer == "decline" {

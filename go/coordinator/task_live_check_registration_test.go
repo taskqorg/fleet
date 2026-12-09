@@ -122,6 +122,22 @@ func TestRegisterOmittedInstalledVisualCheck(t *testing.T) {
 			call := func(input doc) (int, doc) {
 				return e.callJSON(t, "POST", "/api/ops/task_reconcile_live_check", input, e.ownerHeaders())
 			}
+			if scenario == "omitted" {
+				agent := scopedRequest(e.ctx, e.app, &Person{Email: testOwnerEmail, Owner: true})
+				agent.agent = "execution:" + publisher
+				var denied *HTTPError
+				if _, err := e.app.runOp(agent, "task_reconcile_live_check", jsonBytes(request), nil); !asHTTP(err, &denied) || denied.Code != 403 {
+					t.Fatalf("publisher registered its own live check: %v", err)
+				}
+				agent.agent = "execution:" + sideRun
+				call = func(input doc) (int, doc) {
+					result, err := e.app.runOp(agent, "task_reconcile_live_check", jsonBytes(input), nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return 200, agentView[doc](result)
+				}
+			}
 			status, body := call(request)
 			if scenario != "omitted" {
 				if status != 409 {

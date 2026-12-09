@@ -114,13 +114,6 @@ func productChoiceMayAnswer(q *Request, question db.Question, answer string) err
 	if json.Unmarshal(question.Data, &data) != nil || data.Choice == nil {
 		return nil
 	}
-	if len(data.Choice.UnsealedArtifacts) > 0 && !humanFleetOwner(q) {
-		return fail(403, "Only the Fleet owner can answer this unsealed design choice")
-	}
-	if q.agent != "" || q.caller != nil || q.person == nil || q.person.machine() || q.person.Email != deref(question.AddressedTo) ||
-		!mayAccessProjectID(q.person, deref(question.ProjectID)) {
-		return fail(403, "Only the addressed Fleet person can answer this choice")
-	}
 	if answer != designRework && !slices.Contains(data.Choice.Options, answer) {
 		return fail(400, "Choose an offered option or request rework")
 	}

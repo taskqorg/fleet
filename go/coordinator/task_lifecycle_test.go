@@ -130,36 +130,50 @@ func TestTaskLifecycleRepairsStaleInProgress(t *testing.T) {
 	}
 }
 
-func TestHumanOnlyQuestionAnswerAuthority(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	const machine = "fixture-agent@trial.test"
+const siteAgentsTestActor = "site-agents"
+
+func siteAgentsTestHeaders(t *testing.T, e *testCoordEnv) map[string]string {
+	t.Helper()
+	const machine = siteAgentsTestActor
 	const client = "invented-agent-client-id"
-	if err := os.WriteFile(e.app.peopleFile, jsonBytes([]doc{
-		{"email": testOwnerEmail, "roles": []string{"operator", "architect"}, "owner": true},
-		{"email": machine, "accessCommonName": client, "roles": []string{"operator"}, "grants": []doc{{"kind": "*"}}},
-	}), 0600); err != nil {
+	raw, err := os.ReadFile(e.app.peopleFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roster := agentView[[]doc](json.RawMessage(raw))
+	roster = append(roster,
+		doc{"email": machine, "accessCommonName": client, "roles": []string{"operator"}, "grants": []doc{{"kind": "*", "id": "*"}}},
+		doc{"email": "legacy-credential@trial.test", "accessCommonName": "invented-legacy-client-id", "roles": []string{"operator"}, "grants": []doc{{"kind": "*", "id": "*"}}},
+	)
+	if err := os.WriteFile(e.app.peopleFile, jsonBytes(roster), 0600); err != nil {
 		t.Fatal(err)
 	}
 	machineHeaders := e.ownerHeaders()
 	machineHeaders["X-Fleet-Person"] = client
-	const refusal = "This question requires a person. Answer in your own Fleet session or use the Telegram button."
+	return machineHeaders
+}
+
+func TestHumanOnlyQuestionAnswerAuthority(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	machineHeaders := siteAgentsTestHeaders(t, e)
+	const refusal = "The asking execution cannot answer its own question"
 	for _, tc := range []struct{ ingress, kind, answer string }{
 		{"question_answer", "operator_decision", "Use the existing target"},
 		{"questions_answer", "operator_decision", "Use the existing target"},
 		{"reply", "agent_question", "Use the existing target"},
-		{"questions_answer", "acceptance", "rejected"},
+		{"question_answer", "acceptance", "accepted"},
 	} {
 		t.Run(tc.ingress+"/"+tc.kind, func(t *testing.T) {
 			taskID, sid, run, qid := newID(), newID(), newID(), newID()
 			lifecycleTask(t, e, taskID, sid, run, "succeeded")
 			if tc.kind == "acceptance" {
-				lifecycleSQL(t, e, "UPDATE task SET state='waiting',wait_reason='question' WHERE id=$1", taskID)
+				lifecycleSQL(t, e, "UPDATE task SET state='waiting',wait_reason='awaiting result' WHERE id=$1", taskID)
 			}
-			ask := func(id string, humanOnly bool) {
+			ask := func(id string) {
 				t.Helper()
 				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 					_, err := askQuestionAs(q, questionAsk{ID: id, Kind: tc.kind, Text: "Fixture question", TaskID: taskID,
-						SessionID: &sid, ExecutionID: &run, AskedBy: ptr("execution:" + run), Data: jsonBytes(doc{"humanOnly": humanOnly})})
+						SessionID: &sid, ExecutionID: &run, AskedBy: ptr("execution:" + run), Data: jsonBytes(doc{"humanOnly": true})})
 					return err
 				}); err != nil {
 					t.Fatal(err)
@@ -185,13 +199,9 @@ func TestHumanOnlyQuestionAnswerAuthority(t *testing.T) {
 					t.Fatalf("answer = %q by %q, want %q by %q, %v", got, who, tc.answer, by, err)
 				}
 			}
-			ask(qid, true)
+			ask(qid)
 			before := observed()
 			args := doc{"questionId": qid, "answer": tc.answer}
-			path := "/api/ops/" + tc.ingress
-			if code, got := e.callJSON(t, "POST", path, args, machineHeaders); code != 403 || got["message"] != refusal {
-				t.Fatalf("machine answer = %d %v", code, got)
-			}
 			delegated := scopedRequest(e.ctx, e.app, &Person{Email: testOwnerEmail, Owner: true})
 			delegated.agent = "execution:" + run
 			_, err := e.app.runOp(delegated, tc.ingress, jsonBytes(args), nil)
@@ -201,17 +211,46 @@ func TestHumanOnlyQuestionAnswerAuthority(t *testing.T) {
 			if observed() != before {
 				t.Fatal("refusal changed the question, its waiting task, audit history or wakes")
 			}
-			e.opInto(t, tc.ingress, args, e.ownerHeaders(), &map[string]any{})
-			checkAnswer(qid, testOwnerEmail)
-			if code, got := e.callJSON(t, "POST", path, args, machineHeaders); code != 403 || got["message"] != refusal {
-				t.Fatalf("machine replay = %d %v", code, got)
+			if tc.kind == "acceptance" {
+				lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"acceptance":"human"}' WHERE id=$1`, taskID)
+				legacy := e.ownerHeaders()
+				legacy["X-Fleet-Person"] = "invented-legacy-client-id"
+				for _, credential := range []map[string]string{machineHeaders, legacy} {
+					if status, got := e.callJSON(t, "POST", "/api/ops/"+tc.ingress, args, credential); status != 403 || got["message"] != "This result requires human acceptance" {
+						t.Fatalf("machine answered a result subject to human acceptance: %d, %v", status, got)
+					}
+				}
+				lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{}' WHERE id=$1`, taskID)
 			}
-			ordinary := newID()
-			ask(ordinary, false)
-			e.opInto(t, tc.ingress, doc{"questionId": ordinary, "answer": tc.answer}, machineHeaders, &map[string]any{})
-			checkAnswer(ordinary, machine)
+			for range 2 {
+				e.opInto(t, tc.ingress, args, machineHeaders, &map[string]any{})
+			}
+			checkAnswer(qid, siteAgentsTestActor)
+			var count int
+			err = e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target='question:'||$1
+				AND field='state' AND actor=$2 AND on_behalf_of IS NULL AND value='"answered"'`, qid, siteAgentsTestActor).Scan(&count)
+			if err != nil || count != 1 {
+				t.Fatalf("answer audit count = %d, %v", count, err)
+			}
 		})
 	}
+	t.Run("key request", func(t *testing.T) {
+		id := newID()
+		lifecycleSQL(t, e, `INSERT INTO question (id, kind, project_id, text, options)
+			VALUES ($1,'secret','hello-world','An invented key request','{"connection":"invented"}')`, id)
+		args := doc{"questionId": id, "answer": "decline"}
+		delegated := scopedRequest(e.ctx, e.app, &Person{Email: testOwnerEmail, Owner: true})
+		delegated.agent = "execution:" + newID()
+		_, err := e.app.runOp(delegated, "question_answer", jsonBytes(args), nil)
+		if denied, ok := errors.AsType[*HTTPError](err); !ok || denied.Code != 403 || denied.Msg != "Only the owner answers a key request" {
+			t.Fatalf("agent key answer = %v", err)
+		}
+		args["answer"] = "invented-value-not-a-key"
+		if status, _ := e.callJSON(t, "POST", "/api/ops/question_answer", args, machineHeaders); status != 400 {
+			t.Fatalf("ordinary answer bypassed the dedicated key entry: %d", status)
+		}
+	})
+
 }
 
 func TestTaskQuestionWakeReplay(t *testing.T) {
@@ -1338,15 +1377,18 @@ func TestMachineSubscriptionTaskContinuation(t *testing.T) {
 	}
 	machineHeaders := e.ownerHeaders()
 	machineHeaders["X-Fleet-Person"] = client
-	for _, op := range []string{"execution_status", "queue_list", "session_handoffs", "question_ask", "worker_done", "publishing_report_blocker", "system_purge"} {
-		if status, result := e.callJSON(t, "POST", "/api/ops/"+op,
-			doc{"executionId": continuation.ID}, machineHeaders); status != 403 || result["message"] != "Machine access does not permit "+op {
-			t.Fatalf("direct machine credential %s: %d %v", op, status, result)
+	for op, want := range map[string]int{"queue_list": 200, "session_handoffs": 200, "system_purge": 403} {
+		if status, result := e.callJSON(t, "POST", "/api/ops/"+op, doc{"sessionId": workerSession}, machineHeaders); status != want {
+			t.Fatalf("direct machine credential %s: %d %v, want %d", op, status, result, want)
 		}
 	}
+	if status, result := e.callJSON(t, "POST", "/api/ops/worker_done",
+		doc{"executionId": continuation.ID, "outcome": "succeeded"}, machineHeaders); status != 403 {
+		t.Fatalf("direct service credential reported as an execution: %d %v", status, result)
+	}
 	lifecycleSQL(t, e, `UPDATE execution SET task_id=NULL WHERE id=$1`, continuation.ID)
-	if status, reply := toolCall(continuation.ID, command.ID, "queue_list", doc{}); status != 403 || reply["message"] != "Machine access does not permit queue_list" {
-		t.Fatalf("machine run without a matching task binding: %d %v", status, reply)
+	if status, reply := toolCall(continuation.ID, command.ID, "queue_list", doc{}); status != 403 {
+		t.Fatalf("mismatched project run binding returned %d: %v", status, reply)
 	}
 	lifecycleSQL(t, e, `UPDATE session SET task_id=NULL WHERE id=$1`, workerSession)
 	for _, operation := range []string{"execution_status", "queue_list", "session_handoffs"} {
@@ -2318,13 +2360,13 @@ func TestInstalledLiveCheckAfterCompletedReplyFollowup(t *testing.T) {
 	project := installedRecoveryTestProject(t, e)
 	for _, tc := range []struct {
 		name, followupState, disposition string
-		ownerDecision, ownerReply        bool
+		ownerDecision, humanRoute        bool
 		wantCheck                        bool
 	}{
 		{name: "stale reply and expired lease", followupState: "succeeded", disposition: "asking turn ownership requires recovery", wantCheck: true},
 		{name: "active followup", followupState: "running", disposition: "asking turn ownership requires recovery"},
 		{name: "genuine owner decision", followupState: "succeeded", disposition: "asking turn ownership requires recovery", ownerDecision: true},
-		{name: "retained owner-only answer", followupState: "succeeded", disposition: "asking turn ownership requires recovery", ownerReply: true},
+		{name: "completed human-routed reply", followupState: "succeeded", disposition: "asking turn ownership requires recovery", humanRoute: true, wantCheck: true},
 		{name: "conflicting receipt", followupState: "succeeded", disposition: "reply receipt needs recovery"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2345,7 +2387,7 @@ func TestInstalledLiveCheckAfterCompletedReplyFollowup(t *testing.T) {
 			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,session_id,execution_id,asked_by,text,state,answered_by,answered_at,answer,data)
 				VALUES($1,'operator_decision',$2,$3,$4,$5,'execution:'||$5,'Register the existing criterion?','answered',$6,$7,
 				'Criterion registered',jsonb_build_object('humanOnly',$8::bool))`,
-				question, project, id, sid, asker, testOwnerEmail, answeredAt, tc.ownerReply)
+				question, project, id, sid, asker, testOwnerEmail, answeredAt, tc.humanRoute)
 			lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,project_id,disposition)
 				VALUES('reply:'||$1,'reply',$1,$2,$3,$4)`, question, id, project, tc.disposition)
 			lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns,execution_id)

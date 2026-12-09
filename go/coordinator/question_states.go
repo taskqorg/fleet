@@ -68,6 +68,24 @@ func questionTransition(q *Request, id string, ev questionEvent) (bool, error) {
 	return err == nil, err
 }
 
+// recordQuestionAnswer records the winning answer and the authenticated actor in the same transaction.
+func recordQuestionAnswer(q *Request, row db.Question, answer, by string) (bool, error) {
+	project := row.ProjectID
+	if project == nil && (row.TaskID != nil || row.SessionID != nil) {
+		inherited, err := q.db().TaskQuestionProject(q.ctx(), row.ID)
+		if err != nil {
+			return false, err
+		}
+		project = optStr(inherited)
+	}
+	moved, err := questionTransition(q, row.ID, questionEvent{To: "answered", Answer: &answer, AnsweredBy: &by, AnsweredNow: true})
+	if err != nil || !moved {
+		return moved, err
+	}
+	return true, audit(q, "question:"+row.ID, "state", "open", "answered",
+		auditExtra{ProjectID: project, AskedBy: row.AskedBy, AnsweredBy: &by})
+}
+
 func wakeAfterQuestionWithdrawal(q *Request, id string) error {
 	taskID, err := q.db().TaskWakeQuestionTask(q.ctx(), id)
 	if errors.Is(err, pgx.ErrNoRows) {

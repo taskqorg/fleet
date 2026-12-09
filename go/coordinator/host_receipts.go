@@ -197,10 +197,12 @@ func projectReceiptCaller(q, sub *Request, operation, executionID string, sessio
 		return err
 	}
 	sub.agent = "execution:" + executionID
-	sub.agentRunProject = boundAgentProject(row, session.TaskID, session.ProjectID)
 	bindToolCallerSpan(sub, deref(row.TaskID), session.Role)
 	sub.person, err = hostAgentPerson(sub, firstString(deref(row.DirectedBy), session.DirectedBy), execution.TakenFrom, execution.EffectiveAccount)
 	if err != nil {
+		return err
+	}
+	if err := bindAgentProject(sub, row, session.TaskID, session.ProjectID); err != nil {
 		return err
 	}
 	// Resolve current access and scope the receipt transaction before performing the operation.

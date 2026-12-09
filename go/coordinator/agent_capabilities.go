@@ -83,8 +83,6 @@ const sandboxInstruction = "Your native shell is sandboxed and may have no netwo
 // readerInstruction: every agent's line about where its replies are read, so file references stay useful there.
 const readerInstruction = "People read your replies in the Fleet web app and Telegram, not on your host: a link to a local file path (an absolute path, file://, your worktree) does not open there. Name a file as `path:line` relative to the repository root, in code; link it only with the forge's https URL at a pushed commit or the default branch."
 
-const machineHandoffInstruction = "Machine access excludes session_handoffs, including for your own session. Fleet supplies any applicable handoff packet in the receiving turn. Where offered, use session_get with your own session ID for handoff metadata and delivery state. For your publishing branch, use project-publishing.status with the candidate head to read pull request, review, CI and merge evidence."
-
 // capabilityInstruction: the section for director dir, its tool list ops, the API connections of this run and the git
 // connections of each host. Text only: no key, token or path leaves the coordinator.
 func capabilityInstruction(dir *Person, ops []agentOperation, conns []connSpec, gitConns map[string][]string) string {

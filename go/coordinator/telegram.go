@@ -15,6 +15,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base32"
@@ -1540,9 +1541,6 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 			}
 			return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
 		}
-		if photoCard {
-			return telegramSendPhotoCard(q, now, c, o, id)
-		}
 		if frameEdit {
 			return telegramSendFrameEdit(q, c, o, id)
 		}
@@ -1559,6 +1557,19 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 			if !prepared {
 				return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
 			}
+		}
+		payload, err := telegramCurrentPrivateMarkup(q, id, o.ChatID, o.Payload)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(payload, o.Payload) {
+			o.Payload = payload
+			if err := q.db().TelegramDecisionMediaPrepare(q.ctx(), db.TelegramDecisionMediaPrepareParams{ID: o.ID, Text: o.Text, Payload: payload}); err != nil {
+				return err
+			}
+		}
+		if photoCard {
+			return telegramSendPhotoCard(q, now, c, o, id)
 		}
 	}
 	tool, args := "send_message", tgArgs{ChatID: o.ChatID}
@@ -1725,7 +1736,7 @@ type telegramCardSpec struct {
 
 type telegramCardOption struct {
 	Value, Label, Effect, Reason string
-	Recommended                  bool
+	Recommended, Blocked         bool
 	Frames                       []telegramDecisionFrame
 }
 
@@ -1772,7 +1783,7 @@ func renderTelegramCard(card telegramCardSpec) (string, tgMarkup) {
 			}
 		}
 		options = append(options, line)
-		if card.Open {
+		if card.Open && !option.Blocked {
 			buttons = append(buttons, map[string]string{"text": caption, "callback_data": card.CallbackPrefix + strconv.Itoa(i)})
 		}
 		if card.Answer != nil && option.Value == card.Answer.Value {

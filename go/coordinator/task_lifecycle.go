@@ -1300,9 +1300,8 @@ func taskRecoveryOperator(q *Request, id string) (db.Task, error) {
 	if err != nil {
 		return t, err
 	}
-	if q.person == nil || q.agent != "" || !mayAccessProjectID(q.person, deref(t.ProjectID)) ||
-		(!fullAccess(q.person) && q.person.Email != deref(t.DirectedBy)) {
-		return t, fail(403, "Only the task director or Fleet owner can authorize result recovery")
+	if isViewer(q.person) || !mayAccessProjectID(q.person, deref(t.ProjectID)) {
+		return t, fail(403, "Result recovery requires project access with write permission")
 	}
 	if t.State == db.TaskStatePaused || t.HeldBy != nil || !openTask[string(t.State)] {
 		return t, fail(409, "The task must be open and unpaused")

@@ -58,7 +58,7 @@ Own work from task creation to an accepted result:
 - Task: identity, project, expected outcome, dependencies, completion requirements and result destination.
 - Execution: agent and environment assignment, state and execution history.
 - Questions retain work context, show addressee and wait reason, reach authorized actors, and return answers to the relevant execution ([communication](docs/system-operations.md#agent-communication)).
-  Require and record the authorized person for `humanOnly`. Refuse even delegated agents, offering the person's Fleet session or linked Telegram button. Preserve the question, audit and waiting work. [Typed owner actions](docs/system-operations.md#owner-actions) apply their operation under the owner’s authority in the answer transaction.
+  Apply the [same answer authority](docs/designs/fleet-people-access.md#question-answer-authority) to every question. Use `humanOnly` to route the question. Record the actual actor and preserve waiting work and audit history.
 - Results: retain accessible materials and checks linked to their task and execution. Projects choose repositories, file or object storage, or external systems as destinations; Fleet need not store every artifact itself.
 - Artifact delivery preserves stored bytes, access rules and verification evidence. See [result artifact handling](docs/contracts/task-lifecycle.md#result-artifact-handling).
 - Completion: distinguish creation, verification and publication; enforce the task's requirements under project rules.
@@ -212,7 +212,7 @@ Observation confidence is separate from execution state. Lost contact means curr
 - Reliability: preserve accepted work and results. After failure, check the original operation's state and outcome before resuming, retrying safely or seeking a decision. Uncertain outcomes never authorize repeating external actions.
 - [Humans administration](docs/designs/fleet-people-access.md#humans-administration) is owner-only and synchronizes human email rules in the Cloudflare Access group. Personal Lab is independently grantable, and promotion to shared Fleet requires architect authority.
 - [Machine service access](docs/designs/fleet-project-access.md#machine-service-access) binds an approved machine person to the existing Fleet Access application.
-  An operator manages task work within named projects or all current and future projects, without human-only or administrative authority.
+  A machine operator acts within its resource grants and each operation’s declared authority.
   Fleet provisions, verifies and renews managed grants. The owner takes credentials once for the machine's secret store.
   Revocation removes Fleet authority immediately and queues edge cleanup. Existing manually enrolled viewer grants retain their lifecycle.
 - Authority: architects grant projects shared capabilities and connections. Operators act within their project grants. Execution permissions are the intersection of project grants, agent configuration and explicit task choices. Instructions define behavior and grant no permissions. A person may be both operator and architect.

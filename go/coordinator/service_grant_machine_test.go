@@ -194,7 +194,13 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 	mu.Unlock()
 	expect("service_grant_take", doc{"name": name}, owner, 409)
 	expect("questions_answer", doc{"questionId": first.QuestionId, "answer": "Approve enrollment"}, as("agents@trial.test"), 403)
-	approve(first)
+	agent := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
+	agent.agent = "execution:" + newID()
+	if _, err := e.app.runOp(agent, "questions_answer", jsonBytes(doc{
+		"questionId": first.QuestionId, "answer": "Approve enrollment",
+	}), nil); err != nil {
+		t.Fatalf("enrollment consent under the Fleet owner grant: %v", err)
+	}
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,session_id,state,text,options,asked_at)
         SELECT $1,kind,project_id,session_id,'withdrawn','Withdrawn enrollment',options,asked_at+interval '1 second'
         FROM question WHERE id=$2`, newID(), deref(first.QuestionId))
@@ -318,17 +324,20 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 		t.Fatal("eligible acceptance lost its machine attribution")
 	}
 
+	var cursor, feed contract.ChangesSinceReply
+	e.opInto(t, "changes_since", doc{}, machine, &cursor)
 	questions := map[string]string{}
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		for _, kind := range []string{"technical", "human", "product"} {
-			qkind, data := "agent_question", doc{}
+			qkind, taskID, data := "agent_question", "", doc{}
 			switch kind {
 			case "human":
+				qkind, taskID = "operator_decision", work.Id
 				data["humanOnly"] = true
 			case "product":
 				qkind, data = "operator_decision", doc{"productChoice": doc{"options": []string{"Choose"}}}
 			}
-			id, err := askQuestionAs(q, questionAsk{Kind: qkind, ProjectID: project, Text: "Invented question",
+			id, err := askQuestionAs(q, questionAsk{Kind: qkind, ProjectID: project, TaskID: taskID, Text: "Invented question",
 				AskedBy: ptr("fixture"), Data: jsonBytes(data)})
 			if err != nil {
 				return err
@@ -339,22 +348,28 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	e.opInto(t, "changes_since", doc{"cursor": cursor.Cursor}, machine, &feed)
+	if !slices.ContainsFunc(feed.Changes, func(change contract.Change) bool {
+		return change.Id == questions["human"]
+	}) {
+		t.Fatalf("machine feed omitted the human-routed task question: %v", feed.Changes)
+	}
 	expect("questions_list", doc{"projectId": project}, machine, 200)
 	tech := expect("questions_answer", doc{"questionId": questions["technical"], "answer": "Technical result"}, machine, 200)
 	if tech["answeredBy"] != name {
 		t.Fatal("technical answer lost machine attribution")
 	}
-	human := expect("questions_answer", doc{"questionId": questions["human"], "answer": "Human decision"}, machine, 403)
-	if !strings.Contains(fmt.Sprint(human["message"]), "requires a person") {
-		t.Fatal("human-only refusal did not explain its authority")
+	for kind, answer := range map[string]string{"human": "Human decision", "product": "Choose"} {
+		got := expect("questions_answer", doc{"questionId": questions[kind], "answer": answer}, machine, 200)
+		if got["answeredBy"] != name {
+			t.Fatalf("%s answer lost the credential's identity", kind)
+		}
 	}
-	expect("questions_answer", doc{"questionId": questions["product"], "answer": "Choose"}, machine, 403)
-
-	for _, op := range []string{"design_unsealed_select", "people_set", "people_update", "person_settings_set",
-		"project_update", "trigger_run", "trigger_save", "connections_create", "service_grant_revoke"} {
+	for _, op := range []string{"design_unsealed_select", "people_set", "people_update",
+		"connections_create", "service_grant_revoke"} {
 		expect(op, doc{}, machine, 403)
 	}
-	expect("task_create", doc{"title": "Projectless task"}, machine, 400)
+	expect("task_create", doc{"title": "Projectless task"}, machine, 403)
 
 	expect("service_grant_maintain", doc{"projectId": "desiign", "name": name, "action": "renew", "requestId": "managed-renewal"}, owner, 200)
 	apply()
