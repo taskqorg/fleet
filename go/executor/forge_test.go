@@ -909,14 +909,33 @@ echo 'HTTP 502 Bad Gateway, sent Authorization: Bearer glpat-fixturesecret1234' 
 	}
 }
 
-// Requirement: an executor stop during the repository probe's retry pause is no readiness verdict: the readiness
-// command gets no final receipt, with no readiness or readiness.failed event. Risk: every normal shutdown during a probe
-// reports forge-repository-auth-unready, the false failure #1829 removed.
-func TestRepositoryProbeStopDuringPauseIsNoVerdict(t *testing.T) {
+// Requirement: an executor stop during the repository probe's retry pause does not cut a readiness or start command:
+// run preparation passes a context without the stop's cancellation, so the retry runs and the command ends with its
+// normal verdict. Risk: a normal shutdown turns into forge-repository-auth-unready, or leaves the run lost.
+func TestRepositoryProbeStopDuringPauseKeepsVerdict(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
 	old := forgeProbeRetryWait
-	forgeProbeRetryWait = time.Minute
+	forgeProbeRetryWait = time.Second
 	defer func() { forgeProbeRetryWait = old }()
-	_, count, _ := repositoryProbeFixture(t, "echo 'HTTP 502' >&2; exit 7")
+	bin := t.TempDir()
+	count := filepath.Join(bin, "count")
+	script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *api*user) echo '{"login":"fixture"}' ;;
+  *repos/invented/project)
+    echo x >> %q
+    [ "$(wc -l < %q)" -gt 1 ] && { echo '{"full_name":"invented/project","permissions":{"push":true}}'; exit 0; }
+    echo 'HTTP 502' >&2; exit 7 ;;
+esac
+`, count, count)
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":/usr/bin:/bin")
+	log.SetOutput(io.Discard)
+	defer log.SetOutput(os.Stderr)
 	store := t.TempDir()
 	if err := os.WriteFile(filepath.Join(store, "hosts.yml"), []byte("github.example.test: {}\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -927,23 +946,38 @@ func TestRepositoryProbeStopDuringPauseIsNoVerdict(t *testing.T) {
 	stop, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	e.stopCtx = stop
-	time.AfterFunc(300*time.Millisecond, cancel)
+	time.AfterFunc(200*time.Millisecond, cancel)
 	project := M{"repos": []any{M{"remote": "https://github.example.test/invented/project.git", "forge": "github"}}, "execution": M{"forge": true}}
-	start := time.Now()
 	if err := e.run(M{"id": "stop-ready", "executionId": "stop-ready-x", "kind": "readiness", "payload": M{"project": project}}); err != nil {
 		t.Fatal(err)
 	}
-	if time.Since(start) > 10*time.Second || probeCount(t, count) != 1 {
-		t.Fatalf("stop during the pause: returned after %s with %d probes, want soon after the stop and no retry", time.Since(start), probeCount(t, count))
+	if stop.Err() == nil || probeCount(t, count) < 2 { // later merge-permission reads of the repository count too
+		t.Fatalf("stop during the pause: stop %v, %d probes, want the stop to land in the pause and the retry to run", stop.Err(), probeCount(t, count))
 	}
-	if r := lastReceipt(e, "stop-ready"); r == "failed" || r == "completed" {
-		t.Fatalf("final receipt %q after a stop, want the command left open", r)
+	if r := lastReceipt(e, "stop-ready"); r != "completed" && r != "failed" {
+		t.Fatalf("receipt %q after a stop during the pause, want the command finished", r)
 	}
-	var events int
-	if err := e.db.QueryRow("SELECT count(*) FROM outbox WHERE route='/api/hosts/events' AND body LIKE '%readiness%'").Scan(&events); err != nil {
+	rows, err := e.db.Query("SELECT body FROM outbox WHERE route='/api/hosts/events'")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if events != 0 {
-		t.Fatalf("%d readiness events after a stop, want none", events)
+	defer rows.Close()
+	forge := ""
+	for rows.Next() {
+		var raw string
+		rows.Scan(&raw)
+		for _, ev := range jArr(decM(raw), "events") {
+			if jStr(ev, "type") != "readiness" {
+				continue
+			}
+			for _, c := range jArr(ev, "data", "checks") {
+				if jStr(c, "check") == "forge" {
+					forge = jStr(c, "status")
+				}
+			}
+		}
+	}
+	if forge != "ok" {
+		t.Fatalf("forge check %q after a stop during the pause, want ok from the retry", forge)
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -159,9 +160,6 @@ func (e *executor) run(c M) error {
 		} else {
 			data = e.readiness(payload, os.Getenv("FLEET_NATIVE_ACCOUNTS"), e.forbidden())
 			e.recheckProjectSites(payload, project.AgentSiteAccess)
-		}
-		if e.baseCtx().Err() != nil {
-			return nil // stopping: checks cut by the stop are no verdict; the unreceipted command stays pending, as in runOrFail
 		}
 		ok := data.Ok
 		if err := e.event(cmd, 0, contract.FleetEventTypeReadiness, data); err != nil {
@@ -485,10 +483,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		if repo == nil {
 			repo = &contract.ProjectRepo{}
 		}
-		if reason := publishingReadiness(e.baseCtx(), str0(repo.Remote), str0(repo.Forge), str0(repo.Host)); reason != "" {
-			if e.baseCtx().Err() != nil {
-				return nil // stopping: a probe cut by the stop is no verdict; the unreceipted start stays pending, as in runOrFail
-			}
+		if reason := publishingReadiness(context.WithoutCancel(e.baseCtx()), str0(repo.Remote), str0(repo.Forge), str0(repo.Host)); reason != "" {
 			return fail(1, reason)
 		}
 		ref, refOK := contract.ParseRepoRemote(str0(repo.Remote), str0(repo.Forge), str0(repo.Host))
