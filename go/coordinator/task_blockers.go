@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -378,4 +379,52 @@ func taskBlockerDeliveryFact(pr deliveryMergedPR, ci deliveryEvidence) (string, 
 		}
 	}
 	return "", time.Time{}
+}
+
+func publishingTechnicalRoute(v contract.QuestionAskReply, p db.Problem) contract.QuestionAskReply {
+	v.Id, v.ProblemCode, v.State = p.ID, ptr(problemCode(p.Seq)), "routed"
+	v.Hint = ptr(blockerPMRoutingReason + " Follow the existing publishing Problem for delivery evidence.")
+	return v
+}
+
+func replayPublishingTechnicalAsk(q *Request, r *contract.QuestionAskRequest, v contract.QuestionAskReply, execution string) (contract.QuestionAskReply, error) {
+	p, err := q.db().PublishingProblemByTechnicalRequest(q.ctx(), db.PublishingProblemByTechnicalRequestParams{
+		ProjectID: r.ProjectId, RequestID: r.RequestId,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return contract.QuestionAskReply{}, nil
+	}
+	if err != nil {
+		return v, err
+	}
+	var data struct {
+		TechnicalBlockers map[string]publishingTechnicalAsk `json:"technicalBlockers"`
+	}
+	if err := json.Unmarshal(p.Data, &data); err != nil {
+		return v, err
+	}
+	prior := data.TechnicalBlockers[r.RequestId]
+	if deref(r.Blocker) != "technical" || isTrue(r.TaskLaunch) || prior.Execution != execution ||
+		prior.Text != r.Text || !slices.Equal(prior.Options, r.Options) {
+		return v, fail(409, "Question identity conflict")
+	}
+	v.CreatedAt, v.Reused = prior.AskedAt, ptr(true)
+	return publishingTechnicalRoute(v, p), nil
+}
+
+func routeTechnicalAskToPublishingProblem(q *Request, ask questionAsk, v contract.QuestionAskReply, options []string) (contract.QuestionAskReply, error) {
+	rows, err := q.db().PublishingProblemsForTechnicalAsk(q.ctx(), db.PublishingProblemsForTechnicalAskParams{
+		ProjectID: ask.ProjectID, TaskID: ask.TaskID, SessionID: deref(ask.SessionID), ExecutionID: deref(ask.ExecutionID),
+	})
+	if err != nil {
+		return v, err
+	}
+	if len(rows) != 1 {
+		return v, errTechnicalBlockerPM
+	}
+	p := rows[0]
+	if err := retainPublishingTechnicalAsk(q, p, v, deref(ask.ExecutionID), options); err != nil {
+		return v, err
+	}
+	return publishingTechnicalRoute(v, p), nil
 }

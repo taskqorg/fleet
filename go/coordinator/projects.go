@@ -825,6 +825,9 @@ func init() {
 			return replay(found[0])
 		}
 		v := contract.QuestionAskReply{Hint: productChoiceHint(r), Id: newID(), ProjectId: r.ProjectId, RequestId: r.RequestId, Text: r.Text, State: "waiting", CreatedAt: nowMs(), Actor: actor(q, "operator")}
+		if prior, err := replayPublishingTechnicalAsk(q, r, v, eid); prior.Id != "" || err != nil {
+			return prior, err
+		}
 		at := time.UnixMilli(v.CreatedAt).UTC()
 		ask := questionAsk{ID: v.Id, Kind: "operator_decision", Text: r.Text, ProjectID: r.ProjectId, AskedBy: &v.Actor, RequestID: &v.RequestId, AskedAt: &at, Options: options, TaskLaunch: taskLaunch}
 		var parentBotID string
@@ -855,6 +858,9 @@ func init() {
 			holder, err = configureProductChoice(q, r, &ask)
 		}
 		if err != nil {
+			if errors.Is(err, errTechnicalBlockerPM) && !taskLaunch && taskDecisionReference(r.Text) == "" {
+				return routeTechnicalAskToPublishingProblem(q, ask, v, r.Options)
+			}
 			return v, err
 		}
 		existing, err := reusableTaskDecision(q, ask, false)

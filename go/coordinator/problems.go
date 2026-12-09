@@ -89,7 +89,7 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 			return open.ID, problemTally(q, open.ID, p, text, data)
 		}
 		return open.ID, q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
-			ID: open.ID, IncrementCount: true, Text: text, Data: data, Severity: ptr(p.severity()),
+			ID: open.ID, IncrementCount: true, Text: text, Data: data, Severity: ptr(p.severity()), PreserveDataKey: p.PreserveDataKey,
 		})
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -109,7 +109,7 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 		if p.KeepClosed {
 			return id, nil
 		}
-		return id, q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: id, Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity()})
+		return id, q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: id, Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity(), PreserveDataKey: p.PreserveDataKey})
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
@@ -1275,4 +1275,34 @@ func botFailures(q *Request) error {
 		current = append(current, *agg[k])
 	}
 	return problemsSet(q, "bot-failures", "^run-failed:", current)
+}
+
+const publishingTechnicalBlockersKey = "technicalBlockers"
+
+type publishingTechnicalAsk struct {
+	Execution string   `json:"executionId"`
+	Text      string   `json:"text"`
+	Options   []string `json:"options,omitempty"`
+	Reason    string   `json:"routingReason"`
+	AskedAt   int64    `json:"askedAt"`
+}
+
+// Preserve the original delivery evidence and duty assignment. The task worker may
+// add evidence from its own execution without inheriting the Problem owner's controls.
+func retainPublishingTechnicalAsk(q *Request, p db.Problem, v contract.QuestionAskReply, execution string, options []string) error {
+	data, err := recordMap(p.Data)
+	if err != nil {
+		return err
+	}
+	requests := map[string]publishingTechnicalAsk{}
+	if raw := data[publishingTechnicalBlockersKey]; len(raw) > 0 {
+		if err := json.Unmarshal(raw, &requests); err != nil {
+			return err
+		}
+	}
+	requests[v.RequestId] = publishingTechnicalAsk{
+		Execution: execution, Text: v.Text, Options: options, Reason: blockerPMRoutingReason, AskedAt: v.CreatedAt,
+	}
+	data[publishingTechnicalBlockersKey] = jsonBytes(requests)
+	return q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: p.ID, Data: jsonBytes(data)})
 }

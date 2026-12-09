@@ -719,7 +719,10 @@ func questionOptions(options []string) ([]byte, error) {
 	return jsonBytes(options), nil
 }
 
-const blockerPMUnavailable = "No unambiguous project PM bot. Ask the Fleet owner to resolve the routing prerequisite."
+const blockerPMRoutingReason = "No unambiguous project PM bot."
+const blockerPMUnavailable = blockerPMRoutingReason + " Record the prerequisite through task recovery."
+
+var errTechnicalBlockerPM = fail(409, blockerPMUnavailable)
 
 func technicalBlockerPM(q *Request, ask *questionAsk) (string, error) {
 	profile := firstString(presetSettingsOf(projectSettingsOf(q, ask.ProjectID)).Roles["pm"], "pm")
@@ -751,7 +754,7 @@ func technicalBlockerPM(q *Request, ask *questionAsk) (string, error) {
 		selected = bot
 	}
 	if selected.ID == "" {
-		return "", fail(409, blockerPMUnavailable)
+		return "", errTechnicalBlockerPM
 	}
 	return selected.ID, nil
 }

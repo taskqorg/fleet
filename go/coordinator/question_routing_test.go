@@ -824,3 +824,87 @@ func TestTaskEscalationReusesAgentQuestion(t *testing.T) {
 		t.Fatalf("new decision after answer and replay = %+v, %+v", next, nextReplay)
 	}
 }
+
+// An unresolved PM route for a landing wait still has a delivery Problem with a duty owner.
+func TestTechnicalBlockerStaysOnPublishingProblem(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project, duty = "hello-world", "invented-publishing-duty"
+	for _, bot := range []string{"invented-pm-one", "invented-pm-two", duty} {
+		lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ($1,$2,$3,1)`, bot, project, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul,duty)
+			VALUES ($1,1,$1,'Routing','pm','','',CASE WHEN $1=$2 THEN '{"problems":{"projects":["hello-world"]}}' ELSE '{}' END::jsonb)`, bot, duty)
+	}
+	lifecycleSQL(t, e, `UPDATE bot SET paused=true WHERE id=$1`, duty)
+	taskID, sid, run := newID(), newID(), newID()
+	lifecycleSQL(t, e, `INSERT INTO task (id,project_id,title,state) VALUES ($1,$2,'Invented rollout','in_progress')`, taskID, project)
+	lifecycleSQL(t, e, `INSERT INTO session (id,project_id,task_id,directed_by) VALUES ($1,$2,$3,$4)`, sid, project, taskID, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,task_id,session_id,project_id,directed_by)
+		VALUES ($1,'agent_run','running','confirmed',$2,$3,$4,$5)`, run, taskID, sid, project, testOwnerEmail)
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	var p db.Problem
+	if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) (err error) {
+		p, err = raiseDeliveryBlocker(q, project, "", deliveryBlocker{
+			Task: taskID, Session: sid, Execution: run, Head: head, Branch: "fleet/" + sid,
+			Operation: "host_landing", Reason: "outcome_unconfirmed",
+		})
+		return err
+	}); err != nil || deref(p.OwnerBotID) != duty {
+		t.Fatalf("publishing Problem owner = %q, %v", deref(p.OwnerBotID), err)
+	}
+
+	req := scopedRequest(e.ctx, e.app, &Person{Email: testOwnerEmail, Owner: true})
+	req.agent, req.agentRunProject = "execution:"+run, project
+	const reason = "Confirm the installed release after the invented rollback."
+	args := doc{"projectId": project, "requestId": "invented-landing-wait", "blocker": "technical", "text": reason}
+	for i := range 2 {
+		out, err := e.app.runOp(req, "question_ask", jsonBytes(args), nil)
+		if err != nil {
+			t.Fatalf("question_ask failed to route to %s: %v", problemCode(p.Seq), err)
+		}
+		reply := out.(contract.QuestionAskReply)
+		if reply.Id != p.ID || reply.State != "routed" || deref(reply.ProblemCode) != problemCode(p.Seq) || isTrue(reply.Reused) != (i == 1) {
+			t.Fatalf("reply = %#v, want routed to %s", reply, problemCode(p.Seq))
+		}
+	}
+	out, err := e.app.runOp(req, "problem_get", jsonBytes(doc{"id": problemCode(p.Seq)}), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	problem := out.(contract.ProblemGetReply).Problem
+	if deref(problem.OwnerBotId) != duty || problem.QuestionId != nil || problem.Phase != contract.ProblemPhase(p.Phase) || problem.Count != 1 ||
+		jsonPathString(problem.Data, "delivery.headSha") != head ||
+		jsonPathString(problem.Data, "technicalBlockers.invented-landing-wait.text") != reason ||
+		jsonPathString(problem.Data, "technicalBlockers.invented-landing-wait.routingReason") != blockerPMRoutingReason {
+		t.Fatalf("retained Problem = %#v, data %s", problem, problem.Data)
+	}
+	var questions int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1`, taskID).Scan(&questions); err != nil || questions != 0 {
+		t.Fatalf("task questions = %d, %v", questions, err)
+	}
+
+	// The same route also handles the incident's zero eligible PMs. The hold
+	// and genuine human question must survive that attachment.
+	lifecycleSQL(t, e, `UPDATE bot SET paused=true WHERE project_id=$1`, project)
+	lifecycleSQL(t, e, `UPDATE task SET state='paused',state_before_pause='in_progress',pause_reason='held',
+		held_by=$2,directed_by=$2 WHERE id=$1`, taskID, testOwnerEmail)
+	humanAsk := doc{"projectId": project, "requestId": "invented-human-decision", "blocker": "authority",
+		"text": "May this task use the invented restricted resource?"}
+	out, err = e.app.runOp(req, "question_ask", jsonBytes(humanAsk), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply := out.(contract.QuestionAskReply); reply.State != "waiting" || deref(reply.AddressedTo) != testOwnerEmail || reply.ProblemCode != nil {
+		t.Fatalf("human ask = %#v", reply)
+	}
+	args["requestId"] = "invented-held-landing-wait"
+	out, err = e.app.runOp(req, "question_ask", jsonBytes(args), nil)
+	if err != nil || out.(contract.QuestionAskReply).Id != p.ID {
+		t.Fatalf("route on held task = %#v, %v", out, err)
+	}
+	var state, pause, questionState string
+	err = e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state, t.pause_reason, q.state FROM task t JOIN question q ON q.task_id=t.id
+		WHERE t.id=$1 AND q.request_id='invented-human-decision'`, taskID).Scan(&state, &pause, &questionState)
+	if err != nil || state != "paused" || pause != "held" || questionState != "open" {
+		t.Fatalf("task and question state = (%q, %q, %q), %v", state, pause, questionState, err)
+	}
+}
