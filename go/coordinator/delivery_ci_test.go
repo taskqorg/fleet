@@ -1,6 +1,11 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
 	"strings"
 	"testing"
 	"time"
@@ -59,5 +64,276 @@ func TestDeliveryCIObservation(t *testing.T) {
 	pr.Draft = true
 	if got := deliveryCIObservation(pr, ready, later, ghRun{}, nil); got != nil {
 		t.Fatalf("draft reported missing: %+v", got)
+	}
+}
+
+func TestDeliveryRecoveryProgress(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name        string
+		observation deliveryRecoveryObservation
+		reviewed    bool
+		want        deliveryRecoveryCode
+	}{
+		{"draft", deliveryRecoveryObservation{draft: true}, false, deliveryDraft},
+		{"rebase", deliveryRecoveryObservation{rebase: true, mergeState: "need_rebase"}, true, deliveryRebase},
+		{"required check failed", deliveryRecoveryObservation{check: "go", running: true}, false, deliveryCheckFailed},
+		{"pipeline failed", deliveryRecoveryObservation{check: "unit"}, true, deliveryCheckFailed},
+		{"checks running", deliveryRecoveryObservation{running: true}, false, ""},
+		{"merge queued", deliveryRecoveryObservation{queued: true}, true, ""},
+		{"missing exact-head review", deliveryRecoveryObservation{}, false, deliveryReview},
+		{"merge idle", deliveryRecoveryObservation{mergeState: "clean"}, true, deliveryMerge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.observation.head = head
+			if got := tc.observation.work(tc.reviewed).code; got != tc.want {
+				t.Fatalf("work = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	o := deliveryRecoveryObservation{head: head, check: "go", firstLine: "example.go: error: invented failure"}
+	fingerprint := o.fingerprint(deliveryCheckFailed)
+	var history deliveryRecoveryAdmission
+	for _, want := range []deliveryRecoveryRung{
+		deliverySameSession, deliveryOtherHost, deliveryStrongerClass, deliveryOtherAgent, deliveryPerson, deliveryPerson,
+	} {
+		o.head = strings.Repeat("b", 40)
+		got := nextDeliveryRung(history, o.fingerprint(deliveryCheckFailed))
+		if got != want {
+			t.Fatalf("unchanged diagnostic landed on rung %d, want %d", got, want)
+		}
+		history = deliveryRecoveryAdmission{Fingerprint: fingerprint, Rung: got}
+	}
+	o.firstLine = "example.go: error: different invented failure"
+	if got := nextDeliveryRung(history, o.fingerprint(deliveryCheckFailed)); got != deliverySameSession {
+		t.Fatalf("changed diagnostic landed on rung %d, want %d", got, deliverySameSession)
+	}
+}
+
+func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project = "invented-delivery-recovery"
+	const repo = "invented/delivery"
+	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
+		"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
+			"repos":     []doc{{"remote": "https://github.com/" + repo + ".git", "defaultBranch": "release"}},
+			"execution": doc{"forge": true}, "integration": doc{"mode": "pr"}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented delivery fixture."}},
+	}}, e.ownerHeaders(), &doc{})
+	id, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, id, sid, run, "succeeded")
+	lifecycleSQL(t, e, "UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting delivery proof' WHERE id=$1", id, project)
+	lifecycleSQL(t, e, `UPDATE session SET project_id=$2,payload='{"access":"write","branch":true}' WHERE id=$1`, sid, project)
+	lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", run, project)
+	lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns,execution_id)
+	 VALUES($1,$2,now()-interval '1 minute',2,$3)`, id, project, run)
+	head, branch := strings.Repeat("a", 40), "fleet/"+sid
+	ref := contract.RepoRef{Provider: "github", Host: "github.com", Slug: repo}
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return audit(q, "publishing:"+repo, "publish_draft", nil, contract.PublishingHostRecord{
+			ProjectId: ptr(project), SourceExecutionId: &run, Number: 42, State: "OPEN", IsDraft: true,
+			Provider: ref.Provider, Host: ref.Host, Repo: repo, HeadSha: head, Branch: branch, BaseBranch: ptr("release"),
+		}, auditExtra{ProjectID: ptr(project)})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	read := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+		if projectID != project || tool != "pull_get" || args["number"] != "42" {
+			t.Fatalf("unexpected forge read %s/%s: %v", projectID, tool, args)
+		}
+		pr := ghPull{Number: 42, Draft: true, State: "open", URL: "https://github.com/" + repo + "/pull/42"}
+		pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, branch, repo, "release"
+		*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+		return jsonBytes(pr), nil
+	}
+	for range 2 {
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+	}
+
+	var admissions, placement int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+		(SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='delivery-recovery-admission'),
+		(SELECT turns FROM task_recovery WHERE task_id=$1)`, id).Scan(&admissions, &placement); err != nil {
+		t.Fatal(err)
+	}
+	if admissions != 1 || placement != 2 {
+		t.Fatalf("delivery admissions = %d, placement turns = %d, want 1 and 2", admissions, placement)
+	}
+}
+
+func TestWorkerDoneRejectsIncompletePublishedChange(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	head := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name, provider, repo, facts string
+		draft                       bool
+		want                        deliveryRecoveryCode
+	}{
+		{"draft", "github", githubPublicRepo, "{}", true, deliveryDraft},
+		{"required check", "github", githubPublicRepo, `{"statusCheckRollup":[{"name":"go","status":"completed","conclusion":"failure"}]}`, false, deliveryCheckFailed},
+		{"failed pipeline", "gitlab", "invented/repo", `{"headPipeline":{"sha":"` + head + `","status":"failed"}}`, false, deliveryCheckFailed},
+		{"advisory failure leaves missing review", "github", githubPublicRepo, `{"statusCheckRollup":[{"name":"advisory","status":"completed","conclusion":"failure"}]}`, false, deliveryReview},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, run, "running")
+			for _, pair := range []struct{ table, id string }{{"task", id}, {"session", sid}, {"execution", run}} {
+				lifecycleSQL(t, e, "UPDATE "+pair.table+" SET project_id='specq' WHERE id=$1", pair.id)
+			}
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				record := contract.PublishingHostRecord{
+					ProjectId: ptr("specq"), SourceExecutionId: &run, Number: 42, State: "OPEN",
+					IsDraft: tc.draft, Provider: tc.provider, Repo: tc.repo, Branch: "fleet/" + sid,
+					HeadSha: head, Result: json.RawMessage(tc.facts),
+				}
+				if err := audit(q, "publishing:"+tc.repo, "status", nil, record, auditExtra{ProjectID: ptr("specq")}); err != nil {
+					return err
+				}
+				if tc.draft {
+					return nil
+				}
+				record.Result = json.RawMessage(`{}`)
+				return audit(q, "publishing:"+tc.repo, "request_merge", nil, record, auditExtra{ProjectID: ptr("specq")})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			got := reportAsFixtureWorker(t, e, run, doc{"outcome": "succeeded"})
+			if got.Action != "rejected" || deref(got.Code) != string(tc.want) {
+				t.Fatalf("worker_done = %+v, want rejection %s", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGitLabDeliveryRecoveryObservesTargetAndPipeline(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	target := deliveryRecoveryTarget{ref: contract.RepoRef{Provider: "gitlab"}, worker: db.DeliveryCIWorkersRow{
+		Number: "42", Branch: "fleet/topic", BaseBranch: "release/v2",
+	}}
+	for _, tc := range []struct {
+		mergeState, pipeline, target string
+		want                         deliveryRecoveryCode
+		bad                          bool
+	}{
+		{"need_rebase", "failed", "release/v2", deliveryRebase, false},
+		{"ci_must_pass", "failed", "release/v2", deliveryCheckFailed, false},
+		{"ci_still_running", "running", "release/v2", "", false},
+		{"mergeable", "success", "release/v2", "", false},
+		{"mergeable", "success", "main", "", true},
+	} {
+		t.Run(tc.mergeState+"/"+tc.target, func(t *testing.T) {
+			read := func(ctx context.Context, tool string, fields map[string]string) ([]byte, error) {
+				switch tool {
+				case "delivery_mr":
+					return jsonBytes(glMR{IID: 42, SHA: head, State: "opened", SourceProjectID: 1, TargetProjectID: 1,
+						SourceBranch: target.worker.Branch, TargetBranch: tc.target, DetailedMergeStatus: tc.mergeState, MergeWhenPipelineSucceeds: true,
+						HeadPipeline: &glMRPipeline{ID: 3, SHA: head, Status: tc.pipeline}}), nil
+				case "pipeline_jobs":
+					return []byte(`[{"id":6,"name":"optional","status":"failed","allow_failure":true},{"id":7,"name":"unit","status":"failed"}]`), nil
+				case "job_log":
+					if fields["job_id"] != "7" {
+						t.Fatalf("requested the advisory job: %v", fields)
+					}
+					return []byte(`{"text":"preamble\nerror: invented fixture\nERROR: Job failed"}`), nil
+				default:
+					t.Fatalf("unexpected read %s", tool)
+					return nil, nil
+				}
+			}
+			got, err := observeGitLabRecovery(t.Context(), target, read)
+			if (err != nil) != tc.bad || got.work(true).code != tc.want && !tc.bad {
+				t.Fatalf("observation %+v, error %v, want %s", got, err, tc.want)
+			}
+			if tc.want == deliveryCheckFailed && (got.check != "unit" || got.firstLine != "error: invented fixture") {
+				t.Fatalf("wrong failure fingerprint facts: %+v", got)
+			}
+		})
+	}
+}
+
+func TestDeliveryRecoveryRefusalsHaveAnAuthorizedControl(t *testing.T) {
+	for code, route := range deliveryProblemRoutes {
+		if route.control == "" {
+			t.Errorf("%s leaves no next action", code)
+		}
+		if !route.person {
+			switch code {
+			case deliveryHeld, deliveryVeto, deliveryDecision, deliveryReplyPending:
+				// An existing release, resume, decision or reply owns the task.
+			default:
+				t.Errorf("%s has neither an existing authorized control nor a person", code)
+			}
+		}
+	}
+}
+
+func TestDeliveryRecoveryExhaustionRoutesToPerson(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	id, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, id, sid, run, "succeeded")
+	lifecycleSQL(t, e, "UPDATE task SET project_id='specq' WHERE id=$1", id)
+	target := deliveryRecoveryTarget{ref: contract.RepoRef{Provider: "github", Host: "github.com", Slug: "invented/delivery"},
+		worker: db.DeliveryCIWorkersRow{TaskID: &id, SessionID: &sid, ExecutionID: run, Number: "42"}}
+	for range 2 {
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			task, err := taskLoad(q, id)
+			if err != nil {
+				return err
+			}
+			return deliveryRecoveryProblem(q, task, target, strings.Repeat("a", 40), deliveryExhausted,
+				"The same required check failed after every eligible recovery turn")
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	problem := assertTaskRecoveryProblem(t, e, id, deliveryRecoveryCause, "The same required check failed")
+	var questions, ownerQuestions int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+		(SELECT count(*) FROM question WHERE task_id=$1 AND state='open'),
+		(SELECT count(*) FROM question qq JOIN problem p ON p.question_id=qq.id
+		 WHERE p.id=$2 AND qq.state='open' AND qq.addressed_to=$3)`, id, problem, testOwnerEmail).Scan(&questions, &ownerQuestions); err != nil {
+		t.Fatal(err)
+	}
+	if questions != 1 || ownerQuestions != 1 {
+		t.Fatalf("open questions = %d, addressed to owner = %d", questions, ownerQuestions)
+	}
+}
+
+func TestGitHubDeliveryRecoveryReadsOnlyRequiredCurrentHead(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	target := deliveryRecoveryTarget{
+		ref:    contract.RepoRef{Provider: "github", Slug: "invented/delivery"},
+		worker: db.DeliveryCIWorkersRow{Number: "42", Branch: "fleet/topic", BaseBranch: "release/v2"},
+	}
+	pr := ghPull{Number: 42, State: "open", MergeState: "blocked"}
+	pr.Head.Repo.FullName, pr.Head.Ref, pr.Head.SHA = target.ref.Slug, target.worker.Branch, head
+	pr.Base.Ref = target.worker.BaseBranch
+	read := func(ctx context.Context, tool string, fields map[string]string) ([]byte, error) {
+		switch tool {
+		case "pull_get":
+			return jsonBytes(pr), nil
+		case "delivery_required_checks":
+			return []byte(`[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"lint","integration_id":19}]}}]`), nil
+		case "delivery_required_branch":
+			return []byte(`{"name":"release/v2"}`), nil
+		case "delivery_check_runs":
+			return jsonBytes(doc{"total_count": 3, "check_runs": []doc{
+				{"id": 4, "name": "lint", "head_sha": head, "status": "completed", "conclusion": "failure", "app": doc{"id": 19}},
+				{"id": 5, "name": "lint", "head_sha": head, "status": "completed", "conclusion": "success", "app": doc{"id": 12}},
+				{"id": 7, "name": "optional", "head_sha": head, "status": "completed", "conclusion": "failure"},
+			}}), nil
+		case "delivery_check_annotations":
+			if fields["id"] != "4" {
+				t.Fatalf("read annotation for unrequired check: %v", fields)
+			}
+			return []byte(`[{"annotation_level":"warning","message":"unused"},{"annotation_level":"failure","message":"error: invented fixture"}]`), nil
+		default:
+			t.Fatalf("unexpected forge read %s", tool)
+			return nil, nil
+		}
+	}
+	o, err := observeGitHubRecovery(t.Context(), target, read)
+	if err != nil || o.check != "lint" || o.firstLine != "error: invented fixture" || o.work(false).code != deliveryCheckFailed {
+		t.Fatalf("incorrect failure observation %+v, error %v", o, err)
 	}
 }

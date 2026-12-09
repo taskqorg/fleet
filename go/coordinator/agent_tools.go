@@ -306,6 +306,16 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 			return reject("invalid_live_check", "The registered live-check key is stale or belongs to another execution.")
 		}
 	}
+	if outcome == "succeeded" && b.LiveCheck == nil && !lateReport {
+		blocker, err := workerDeliveryCompletion(q, eid)
+		if err != nil {
+			return none, err
+		}
+		if blocker.code != "" {
+			return reject(string(blocker.code), blocker.evidence)
+		}
+	}
+
 	report := contract.WorkerReport{
 		Outcome: outcome, Summary: summary, At: nowMs(),
 		LiveCheck: b.LiveCheck, LiveCheckGap: b.LiveCheckGap, BlockedConnection: b.BlockedConnection,

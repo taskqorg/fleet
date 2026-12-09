@@ -830,12 +830,12 @@ func threadDeliveryStage(raw []byte) (*contract.ThreadDeliveryStage, error) {
 }
 
 type publishingStatusFacts struct {
-	MergeStateStatus  string                                       `json:"mergeStateStatus"`
-	Cancelled         bool                                         `json:"cancelled"`
-	AlreadyInactive   bool                                         `json:"alreadyInactive"`
-	MergeQueueEntry   *struct{ State string }                      `json:"mergeQueueEntry"`
-	HeadPipeline      *struct{ SHA, Status string }                `json:"headPipeline"`
-	StatusCheckRollup []struct{ Status, Conclusion, State string } `json:"statusCheckRollup"`
+	MergeStateStatus  string                                             `json:"mergeStateStatus"`
+	Cancelled         bool                                               `json:"cancelled"`
+	AlreadyInactive   bool                                               `json:"alreadyInactive"`
+	MergeQueueEntry   *struct{ State string }                            `json:"mergeQueueEntry"`
+	HeadPipeline      *struct{ SHA, Status string }                      `json:"headPipeline"`
+	StatusCheckRollup []struct{ Status, Conclusion, State, Name string } `json:"statusCheckRollup"`
 }
 
 func publishingFacts(b contract.PublishingHostRecord) publishingStatusFacts {
