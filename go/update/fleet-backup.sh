@@ -93,6 +93,13 @@ set -a
 . "$config/backup-garage.env"
 set +a
 
+# Checked before any work so a bad value fails at once, not after a whole backup.
+keep=${FLEET_BACKUP_KEEP_DAYS:-2}
+if [[ ! $keep =~ ^[1-9][0-9]{0,2}$ ]]; then
+    printf 'fleet_backup: FLEET_BACKUP_KEEP_DAYS must be an integer from 1 to 999, got %q\n' "$keep" >&2
+    exit 1
+fi
+
 # ClickHouse refuses an existing same-day destination. Pass credentials through stdin.
 mkdir -p -- "$dest/garage"
 printf 'X-ClickHouse-User: %s\nX-ClickHouse-Key: %s\n' "$CLICKHOUSE_USER" "$CLICKHOUSE_PASSWORD" |
@@ -109,7 +116,8 @@ rclone sync "$source_bucket" "$work/fleet" --checksum --backup-dir "$work/replac
 rm -rf -- "$work/replaced"
 mv -T -- "$work/fleet" "$mirror"
 mirror_bytes=$(du -sx -B1 -- ${previous:+"$previous"} "$mirror" | tail -n 1 | cut -f1)
-prove_restore
+proof=$(prove_restore)
+printf '%s\n' "$proof"
 
 # The age identity stays off this host. Remove plaintext even on failure.
 if [[ -f $config/backup-age.env ]]; then
@@ -127,15 +135,13 @@ fi
 # Keep the newest dated trees: 2 by default (owner, 2026-12-09: each tree is 45 to 53 GiB on pds18 and five
 # of them filled the root volume). FLEET_BACKUP_KEEP_DAYS in backup-garage.env overrides it. Count retained
 # trees first so du only charges inodes that disappear from the dated backup trees to the pruned directories.
-keep=${FLEET_BACKUP_KEEP_DAYS:-2}
-if [[ ! $keep =~ ^[1-9][0-9]*$ ]]; then
-    printf 'fleet_backup: FLEET_BACKUP_KEEP_DAYS must be a positive integer, got %q\n' "$keep" >&2
-    exit 1
-fi
 mapfile -t days < <(dated_backups)
 pruned_bytes=0
 pruned_count=0
-if (("${#days[@]}" > keep)); then
+# With few trees kept, never prune after a read-back of today's tree failed: the older trees may be the good ones.
+if [[ $proof == *reason=read_or_hash_failure* ]]; then
+    printf 'fleet_backup day=%s prune=skipped reason=restore_unverified\n' "$day"
+elif (("${#days[@]}" > keep)); then
     pruned_count=$(("${#days[@]}" - keep))
     du -sx -B1 -- "${days[@]:pruned_count}" "${days[@]:0:pruned_count}" > "$work/allocated"
     pruned_bytes=$(awk -F '\t' -v keep="$keep" 'NR > keep {bytes += $1} END {printf "%.0f\n", bytes}' "$work/allocated")
