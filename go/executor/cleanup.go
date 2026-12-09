@@ -148,7 +148,7 @@ type cleanupLedger struct {
 
 // record writes one host.cleanup span when the pass removed something.
 func (c cleanupLedger) record(trigger string) {
-	if c.processes == 0 && c.dirs == 0 && c.registrationsReleased == 0 && c.registrationsKept == 0 {
+	if c.processes == 0 && c.dirs == 0 && c.bytes == 0 && c.registrationsReleased == 0 && c.registrationsKept == 0 {
 		return
 	}
 	_, s := obs.Start(context.Background(), "host.cleanup", obs.KindCheck)
@@ -319,6 +319,7 @@ func (e *executor) sweepLocal(roots []string, tmp bool, diagnostic *inventoryDia
 		return quarantineSweepDir(path, st, gone)
 	})
 	c.add(e.sweepLegacyGoCaches(roots))
+	c.add(trimSharedGoCaches(e.root, time.Duration(setting("FLEET_GO_CACHE_TRIM_AGE_HOURS", 24))*time.Hour, now))
 	c.add(e.sweepWorktreeRegistrations(roots))
 	if tmp {
 		c.add(sweepTmp("/tmp", age, now))
@@ -360,6 +361,53 @@ func (e *executor) sweepLegacyGoCaches(roots []string) cleanupLedger {
 				e.cleanupMu.Unlock()
 			}
 		}
+	}
+	return c
+}
+
+// trimSharedGoCaches removes Go build-cache entries under <root>/go-cache/<hash>/build
+// whose modification time is older than maxAge. Deleting by age of last use avoids
+// disrupting active builds while bounding cache growth.
+func trimSharedGoCaches(root string, maxAge time.Duration, now time.Time) cleanupLedger {
+	var c cleanupLedger
+	if root == "" || maxAge <= 0 {
+		return c
+	}
+	parent := filepath.Join(root, "go-cache")
+	projects, err := os.ReadDir(parent)
+	if err != nil {
+		return c
+	}
+	for _, proj := range projects {
+		if !proj.IsDir() || proj.Type()&fs.ModeSymlink != 0 {
+			continue
+		}
+		buildDir := filepath.Join(parent, proj.Name(), "build")
+		if !realDirectory(buildDir) {
+			continue
+		}
+		_ = filepath.WalkDir(buildDir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.Type()&fs.ModeSymlink != 0 {
+				return nil
+			}
+			if d.IsDir() {
+				return nil
+			}
+			// Keep Go's top-level metadata files in build/ (README, trim.txt).
+			if filepath.Dir(path) == buildDir {
+				return nil
+			}
+			info, err := d.Info()
+			if err != nil {
+				return nil
+			}
+			if now.Sub(info.ModTime()) > maxAge {
+				if os.Remove(path) == nil {
+					c.bytes += info.Size()
+				}
+			}
+			return nil
+		})
 	}
 	return c
 }

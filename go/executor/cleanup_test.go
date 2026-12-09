@@ -183,3 +183,46 @@ func TestHostPressureReadings(t *testing.T) {
 		t.Fatal(a)
 	}
 }
+
+// Requirement: periodic trim removes shared Go build-cache entries older than maxAge while preserving recent entries,
+// top-level metadata files, and module caches. Risk: unbounded build cache fills host disk or breaks active builds.
+func TestTrimSharedGoCaches(t *testing.T) {
+	root := t.TempDir()
+	now := time.Now()
+	old := now.Add(-25 * time.Hour)
+	fresh := now.Add(-1 * time.Hour)
+
+	buildDir := filepath.Join(root, "go-cache", "projhash", "build")
+	modDir := filepath.Join(root, "go-cache", "projhash", "modules")
+	os.MkdirAll(filepath.Join(buildDir, "aa"), 0o700)
+	os.MkdirAll(filepath.Join(buildDir, "bb"), 0o700)
+	os.MkdirAll(modDir, 0o700)
+
+	oldEntry := filepath.Join(buildDir, "aa", "old-entry-d")
+	freshEntry := filepath.Join(buildDir, "bb", "fresh-entry-d")
+	readme := filepath.Join(buildDir, "README")
+	modEntry := filepath.Join(modDir, "mod.zip")
+
+	os.WriteFile(oldEntry, []byte("12345678"), 0o600)
+	os.WriteFile(freshEntry, []byte("1234"), 0o600)
+	os.WriteFile(readme, []byte("readme"), 0o600)
+	os.WriteFile(modEntry, []byte("module"), 0o600)
+
+	os.Chtimes(oldEntry, old, old)
+	os.Chtimes(readme, old, old)
+	os.Chtimes(modEntry, old, old)
+	os.Chtimes(freshEntry, fresh, fresh)
+
+	c := trimSharedGoCaches(root, 24*time.Hour, now)
+	if c.bytes != 8 {
+		t.Fatalf("trimmed bytes = %d, want 8", c.bytes)
+	}
+	if _, err := os.Stat(oldEntry); !os.IsNotExist(err) {
+		t.Fatalf("old entry still exists: %v", err)
+	}
+	for _, keep := range []string{freshEntry, readme, modEntry} {
+		if _, err := os.Stat(keep); err != nil {
+			t.Fatalf("expected %s to be kept: %v", keep, err)
+		}
+	}
+}
