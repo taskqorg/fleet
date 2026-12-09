@@ -201,6 +201,7 @@ Reconciliation preserves the current stall occurrence and its admitted passes wh
 | Cause | Source | Fires | Built |
 |---|---|---|---|
 | `host:<id>:{offline,trust,paused,holder}`, `subscription:<id>:not-taken`, `placement:<host>:<harness>`, `budget:<id>:reached` | dispatch | queued work has no candidate | built |
+| `placement-defect:<resource>:<code>` | placement defect producer | defect-class refusal persists 5 min on a resource while work is queued/refused; closes on successful start or readiness pass, not when demand stops; `only_person` defects are `critical` (owner decision, 2026-12-09) | built |
 | `problem:subscription:<id>:{limit,paused,not-ready,refused}` | [digest rule `subscription-stall`](fleet-telemetry.md#6-rules) | a subscription cause blocks queued work without a candidate | built |
 | `update:<host>:<version>` | direct: refused or failed update in a poll | at once | built |
 | `key:<fingerprint>:problem` | direct: an active key records a provider problem | at once. Clears on a newer healthy call, re-enable, disable or retirement | built |

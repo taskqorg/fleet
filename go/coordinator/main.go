@@ -73,6 +73,7 @@ type App struct {
 	balancePending      atomic.Int64
 	dispatchDoneGen     uint64
 	subscriptionStalls  atomic.Pointer[dispatchStalls]
+	defectProducer      *PlacementDefectProducer
 	lostCh              chan struct{}
 	artifactWaitsCh     chan struct{}
 	botWakeCh           chan struct{}

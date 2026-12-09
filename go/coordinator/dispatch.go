@@ -753,15 +753,15 @@ func antigravityNeedsSandboxWrite(agentConfig json.RawMessage) bool {
 	return cfg.HarnessSettings.Antigravity.Mode == "accept-edits" && cfg.HarnessSettings.Antigravity.Sandbox
 }
 
-// causeOf: a skip reason's stall cause key. ponytail: keyed on resolve's messages; structured codes if they start to change.
-func causeOf(a dispatchAccountRec, host, message string) string {
+// causeOf: a skip reason's stall cause key.
+func causeOf(a dispatchAccountRec, host, message string) (RefusalCode, string) {
 	switch {
 	case strings.Contains(message, "not allowed on host"):
-		return "placement:" + host + ":" + deref(a.Harness)
+		return RefusalPlacementHarness, "placement:" + host + ":" + deref(a.Harness)
 	case strings.Contains(message, "ready binding"):
-		return "subscription:" + a.ID + ":not-ready"
+		return RefusalSubscriptionNotReady, "subscription:" + a.ID + ":not-ready"
 	}
-	return "subscription:" + a.ID + ":refused"
+	return RefusalSubscriptionRefused, "subscription:" + a.ID + ":refused"
 }
 
 // bindingOn: the subscription's binding on host (the zero binding, which refuses nothing, when it has none).
@@ -1013,14 +1013,13 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			host = order[0]
 		}
 		c := &candidate{Harness: harness, Model: e.Model, Effort: optStr(effort), Host: host, Warnings: []string{},
-			Skipped: "Subscription " + *x.Account + " is unavailable", Cause: "subscription:" + *x.Account + ":not-ready",
 			subscriptionRank: subscriptionRank{tier: -1}}
+		skipCandidate(c, RefusalSubscriptionNotReady, "subscription:"+*x.Account+":not-ready", "Subscription "+*x.Account+" is unavailable")
 		if requested != nil {
 			c.Subscription = subOf(requested)
-			c.Skipped, c.Cause = "Selected account has no observed ready binding on this host", "subscription:"+requested.ID+":not-ready"
+			skipCandidate(c, RefusalSubscriptionNotReady, "subscription:"+requested.ID+":not-ready", "Selected account has no observed ready binding on this host")
 			if accountHarness(*requested) != harness {
-				c.Skipped = fmt.Sprintf("%s is a %s subscription, not %s", deref(requested.Name), accountHarness(*requested), harness)
-				c.Cause = "subscription:" + requested.ID + ":harness"
+				skipCandidate(c, RefusalSubscriptionHarness, "subscription:"+requested.ID+":harness", fmt.Sprintf("%s is a %s subscription, not %s", deref(requested.Name), accountHarness(*requested), harness))
 			}
 		}
 		out = append(out, c)
@@ -1109,38 +1108,38 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			c.subscriptionRank = ranks[s]
 			c.subscriptionRank.spare = k.spare(id)
 			out = append(out, c)
-			skip := func(reason, cause string) { c.Skipped, c.Cause = reason, cause }
+			skip := func(code RefusalCode, reason, cause string) { skipCandidate(c, code, cause, reason) }
 			if !placementHostAllowed(only, id) {
-				skip("Project placement excludes "+id, "placement:only:host")
+				skip(RefusalPlacementOnlyHost, "Project placement excludes "+id, "placement:only:host")
 				continue
 			}
 			if len(list) > 0 && (s == nil || position(s) == len(list)) || !placementSubscriptionAllowed(only, s, k.quotaAliases) {
-				skip("Project placement excludes this subscription", "placement:only:subscription")
+				skip(RefusalPlacementOnlySubscription, "Project placement excludes this subscription", "placement:only:subscription")
 				continue
 			}
 			if !ok {
-				skip(id+" is offline", "host:"+id+":offline")
+				skip(RefusalHostOffline, id+" is offline", "host:"+id+":offline")
 				continue
 			}
 			if design && hv.Platform != string(contract.PlatformLinux) {
-				skip("Fleet Design requires a Linux executor", "host:"+id+":design-platform")
+				skip(RefusalHostDesignPlatform, "Fleet Design requires a Linux executor", "host:"+id+":design-platform")
 				continue
 			}
 			if len(permissionProblems) > 0 {
 				if problem := mergePermissionBlock(permissionProblems, deref(projectID), settings, id); problem != "" {
-					skip(contract.ForgePermissionDenied+": see "+problem, contract.ForgePermissionDenied)
+					skip(RefusalForgePermissionDenied, contract.ForgePermissionDenied+": see "+problem, contract.ForgePermissionDenied)
 					continue
 				}
 			}
 			if len(mergeReadiness) > 0 {
 				if reason := mergeReadinessBlock(mergeReadiness, settings, id); reason != "" {
-					skip(reason+". Recheck project readiness after updating access", contract.ForgePermissionDenied)
+					skip(RefusalForgePermissionDenied, reason+". Recheck project readiness after updating access", contract.ForgePermissionDenied)
 					continue
 				}
 			}
 			if requirements != nil && requirements.Forge && publishes(e) {
 				if reason := hostProjectPublishingMissingReason(k.caps[id], settings, id, appReady); reason != "" {
-					skip(reason, "host:"+id+":forge")
+					skip(RefusalHostForge, reason, "host:"+id+":forge")
 					continue
 				}
 			}
@@ -1168,7 +1167,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 			}
 			if missingTool != "" {
-				skip("coding tool unavailable: "+missingTool+" on "+id, "host:"+id+":tool:"+missingTool)
+				skip(RefusalHostTool, "coding tool unavailable: "+missingTool+" on "+id, "host:"+id+":tool:"+missingTool)
 				continue
 			}
 			// A read-only or branchless start (a preset), a workspace key or message attachments run only where the
@@ -1178,13 +1177,13 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				AntigravitySandboxWrite: harness == "antigravity" && deref(x.Access) != "read" && antigravityNeedsSandboxWrite(e.AgentConfig)}); missing {
 				switch mc {
 				case contract.CapabilityStartAccessV1:
-					skip(id+" executor lacks start-access-v1 for a read-only or branchless start; update required", "host:"+id+":start-access")
+					skip(RefusalHostStartAccess, id+" executor lacks start-access-v1 for a read-only or branchless start; update required", "host:"+id+":start-access")
 				case contract.CapabilityWorkspaceKeyV1:
-					skip(id+" executor lacks workspace-key-v1; update required", "host:"+id+":workspace-version")
+					skip(RefusalHostWorkspaceVersion, id+" executor lacks workspace-key-v1; update required", "host:"+id+":workspace-version")
 				case contract.CapabilityAntigravitySandboxWriteV1:
-					skip(id+" antigravity sandbox lacks write access to worktree and git directory", "host:"+id+":antigravity-sandbox-write")
+					skip(RefusalHostAntigravitySandboxWrite, id+" antigravity sandbox lacks write access to worktree and git directory", "host:"+id+":antigravity-sandbox-write")
 				default:
-					skip(id+" executor lacks "+string(mc)+"; update required", "host:"+id+":"+string(mc)+"-version")
+					skip(RefusalHostCapabilityVersion, id+" executor lacks "+string(mc)+"; update required", "host:"+id+":"+string(mc)+"-version")
 				}
 				continue
 			}
@@ -1199,21 +1198,21 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				trusted[holder] = allowed
 			}
 			if !allowed {
-				skip(fmt.Sprintf("%s is held by %s, who has no grant on %v", id, deref(hv.Holder), jsText(projectID)), "host:"+id+":trust")
+				skip(RefusalHostTrust, fmt.Sprintf("%s is held by %s, who has no grant on %v", id, deref(hv.Holder), jsText(projectID)), "host:"+id+":trust")
 				continue
 			}
 			if x.Reviewer != "" {
 				if !contract.HasCapability(k.reviewHarnesses[id], harness) {
-					skip(id+" does not advertise the "+harness+" harness", "host:"+id+":review-harness")
+					skip(RefusalHostReviewHarness, id+" does not advertise the "+harness+" harness", "host:"+id+":review-harness")
 					continue
 				}
 				if !k.hostOnline(a, id, limitNow) {
-					skip(id+" is offline", "host:"+id+":offline")
+					skip(RefusalHostOffline, id+" is offline", "host:"+id+":offline")
 					continue
 				}
 			}
 			if x.Reviewer == "" && deref(hv.Intake) == "paused" {
-				skip(id+" is Paused", "host:"+id+":paused")
+				skip(RefusalHostPaused, id+" is Paused", "host:"+id+":paused")
 				continue
 			}
 			roots, haveRoots := k.roots[id]
@@ -1221,7 +1220,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			if design {
 				checkout = fleetDesignCheckout(settings, id)
 				if checkout == "" {
-					skip("Fleet Design requires one configured Fleet checkout on "+id, "host:"+id+":design-checkout")
+					skip(RefusalHostDesignCheckout, "Fleet Design requires one configured Fleet checkout on "+id, "host:"+id+":design-checkout")
 					continue
 				}
 			} else if checkout == "" {
@@ -1238,7 +1237,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 			}
 			if x.Reviewer != "" && len(settings.Repos) != 0 && checkout == "" {
-				skip("No compatible repository checkout on "+id, "host:"+id+":review-checkout")
+				skip(RefusalHostReviewCheckout, "No compatible repository checkout on "+id, "host:"+id+":review-checkout")
 				continue
 			}
 			if haveRoots && checkout != "" {
@@ -1260,21 +1259,21 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					if projectID != nil {
 						of = " of " + *projectID
 					}
-					skip(fmt.Sprintf("checkout %s%s is outside FLEET_PROJECT_ROOTS on %s", checkout, of, id), fmt.Sprintf("host:%s:roots:%v", id, jsText(projectID)))
+					skip(RefusalHostRoots, fmt.Sprintf("checkout %s%s is outside FLEET_PROJECT_ROOTS on %s", checkout, of, id), fmt.Sprintf("host:%s:roots:%v", id, jsText(projectID)))
 					continue
 				}
 			}
 			// The repository's git connection must be on the host, else the run fails after setup (2026-11-11).
 			if have, known := k.conns[id]; known && !design {
 				if need := repoConnection(settings.Repos, cos, id); need != "" && !slices.Contains(have, need) {
-					skip(fmt.Sprintf("%s has no git connection %s", id, need), fmt.Sprintf("host:%s:connection:%s", id, need))
+					skip(RefusalHostConnection, fmt.Sprintf("%s has no git connection %s", id, need), fmt.Sprintf("host:%s:connection:%s", id, need))
 					continue
 				}
 			}
 			if s != nil {
 				name := deref(s.Name)
 				if dir != "" && !sameText(s.Holder, e.DirectedBy) && !mayTakeAccount(q, dir, deref(projectID), s.takeProjects) {
-					skip("Subscription "+name+" does not take this project", "subscription:"+s.ID+":not-taken")
+					skip(RefusalSubscriptionNotTaken, "Subscription "+name+" does not take this project", "subscription:"+s.ID+":not-taken")
 					continue
 				}
 				b, err := resolveAccount(q, s.ID, harness, id, dir, k)
@@ -1283,21 +1282,22 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					if !asHTTP(err, &he) {
 						return nil, err
 					}
-					skip(he.Msg, causeOf(*s, id, he.Msg))
+					code, causeKey := causeOf(*s, id, he.Msg)
+					skip(code, he.Msg, causeKey)
 					continue
 				}
 				b.verifyQuotaIdentity = k.quotaMembers[b.AccountID] != ""
 				c.binding = b
 				if why := bindingOn(s, id).modelRefusal(e.Model); why != "" {
-					skip(fmt.Sprintf("%s on %s %s", name, id, why), "subscription:"+s.ID+":model:"+e.Model)
+					skip(RefusalSubscriptionModel, fmt.Sprintf("%s on %s %s", name, id, why), "subscription:"+s.ID+":model:"+e.Model)
 					continue
 				}
 				if b.paused {
-					skip("Subscription "+b.AccountName+" is Paused", "subscription:"+s.ID+":paused")
+					skip(RefusalSubscriptionPaused, "Subscription "+b.AccountName+" is Paused", "subscription:"+s.ID+":paused")
 					continue
 				}
 				if x.Reviewer != "" && deref(hv.Intake) == "paused" {
-					skip(id+" is Paused", "host:"+id+":paused")
+					skip(RefusalHostPaused, id+" is Paused", "host:"+id+":paused")
 					continue
 				}
 				quota := quotaAccountID(s.ID, k.quotaAliases)
@@ -1319,7 +1319,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					c.limitAccount, c.probeSince = s, since
 				}
 				if over != "" {
-					skip(over, "subscription:"+s.ID+":limit")
+					skip(RefusalSubscriptionLimit, over, "subscription:"+s.ID+":limit")
 					continue
 				}
 				if deref(s.Harness) == "claude" && !sameText(s.Holder, hv.Holder) {
@@ -1328,18 +1328,18 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			} else {
 				if harness != "codex" || x.Reviewer != "" {
 					if elsewhere := boundElsewhere(ranked, id); elsewhere != "" {
-						skip(fmt.Sprintf("no %s subscription of %v is bound to %s (%s); run it there or without a host", harness, jsText(e.DirectedBy), id, elsewhere), "host:"+id+":subscription:"+harness)
+						skip(RefusalHostSubscriptionHarness, fmt.Sprintf("no %s subscription of %v is bound to %s (%s); run it there or without a host", harness, jsText(e.DirectedBy), id, elsewhere), "host:"+id+":subscription:"+harness)
 						continue
 					}
-					skip(fmt.Sprintf("no %s subscription of %v applies", harness, jsText(e.DirectedBy)), fmt.Sprintf("director:%v:%s", jsText(e.DirectedBy), harness))
+					skip(RefusalDirectorSubscription, fmt.Sprintf("no %s subscription of %v applies", harness, jsText(e.DirectedBy)), fmt.Sprintf("director:%v:%s", jsText(e.DirectedBy), harness))
 					continue
 				}
 				if dir != "" && deref(hv.Holder) != dir {
-					skip(fmt.Sprintf("%s login belongs to %s", id, deref(hv.Holder)), "host:"+id+":holder")
+					skip(RefusalHostHolder, fmt.Sprintf("%s login belongs to %s", id, deref(hv.Holder)), "host:"+id+":holder")
 					continue
 				}
 				if hs := hv.Harnesses[harness]; hs.Allowed != nil && !*hs.Allowed {
-					skip(fmt.Sprintf("%s is not allowed on host %s", harness, id), "placement:"+id+":"+harness)
+					skip(RefusalPlacementHarness, fmt.Sprintf("%s is not allowed on host %s", harness, id), "placement:"+id+":"+harness)
 					continue
 				}
 			}
@@ -1348,19 +1348,19 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				c.RunningAgents, c.EffectiveSlots = ptr(k.runningAgents[id]), &slots
 			}
 			if !k.hostOnline(a, id, limitNow) {
-				skip(id+" is offline", "host:"+id+":offline")
+				skip(RefusalHostOffline, id+" is offline", "host:"+id+":offline")
 				continue
 			}
 			if version := k.updating[id]; version != "" {
-				skip(id+" is updating to "+version, "host:"+id+":updating")
+				skip(RefusalHostUpdating, id+" is updating to "+version, "host:"+id+":updating")
 				continue
 			}
 			if reason := k.memory.wait(id, k.loads[id], limitNow, deref(projectID), k.running[id], slots, true); reason != "" {
-				skip(reason, "host:"+id+":overloaded")
+				skip(RefusalHostOverloaded, reason, "host:"+id+":overloaded")
 				continue
 			}
 			if slots > 0 && k.running[id] >= slots {
-				skip(fmt.Sprintf("%s is at concurrency limit (%d/%d active)", id, k.running[id], slots), "host:"+id+":concurrency")
+				skip(RefusalHostConcurrency, fmt.Sprintf("%s is at concurrency limit (%d/%d active)", id, k.running[id], slots), "host:"+id+":concurrency")
 				continue
 			}
 			if weightHeadroom {
@@ -1760,6 +1760,21 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if err != nil {
 			return err
 		}
+		if a.defectProducer != nil {
+			now := time.Now().UTC()
+			for _, c := range cs {
+				if c.Skipped == "" {
+					continue
+				}
+				if code, res := ClassifyCauseString(c.Cause); code != "" {
+					if p := a.defectProducer.Observe(now, res, code, c.Skipped, deref(e.projectID())); p != nil {
+						if err := problemRaise(q, "placement-defect", *p); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
 		var reviewerRefusal string
 		if e.Dispatch != nil && e.Dispatch.Reviewer != "" && e.PipelineRunID == nil {
 			reviewerRefusal, err = reviewSessionRefusal(q, &e, reviewerSession.CreatedByExecutionID, k, cs)
@@ -1877,7 +1892,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 					return err
 				}
 				if best.modelClassRef != nil {
-					best.Skipped, best.Cause = queued.StopDetail, "placement:start-refused"
+					skipCandidate(best, RefusalPlacementStartRefused, "placement:start-refused", queued.StopDetail)
 					return recordDecision(q, &queued, polling, cs, nil)
 				}
 				return nil
@@ -1890,6 +1905,20 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				k.running[host]++
 				k.runningAgents[host]++
 			})
+			if a.defectProducer != nil {
+				for _, cause := range a.defectProducer.ClearResource("host:" + host) {
+					if err := problemClose(q, cause); err != nil {
+						return err
+					}
+				}
+				if best.Subscription != nil {
+					for _, cause := range a.defectProducer.ClearResource("subscription:" + best.Subscription.ID) {
+						if err := problemClose(q, cause); err != nil {
+							return err
+						}
+					}
+				}
+			}
 			if err := recordDecision(q, claimed, firstString(polling, best.Host), cs, best); err != nil {
 				return err
 			}
@@ -2163,9 +2192,9 @@ func withoutForge(project map[string]json.RawMessage) {
 // passingCause: a skip that clears without anyone changing a setting: the host comes back, finishes its update or
 // load, a subscription limit resets, a budget or a paused host or subscription is resumed.
 func passingCause(cause string) bool {
-	for _, s := range []string{":offline", ":updating", ":overloaded", ":concurrency", ":paused", ":limit", ":reached"} {
-		if strings.HasSuffix(cause, s) {
-			return true
+	if code, _ := ClassifyCauseString(cause); code != "" {
+		if def, ok := LookupRefusalCause(code); ok {
+			return def.Class == ClassPassing
 		}
 	}
 	return false
