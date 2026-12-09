@@ -447,7 +447,8 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 		s.PresetId = &p.Id
 	}
 	applyTriggerInput(&s, in.input)
-	if exists && q.agent != "" && !current.Enabled && current.EnabledBy != "" &&
+	setter := actor(q, "fleet")
+	if exists && strings.HasPrefix(setter, "execution:") && !current.Enabled && current.EnabledBy != "" &&
 		current.EnabledBy != "fleet" && !strings.HasPrefix(current.EnabledBy, "execution:") {
 		s.Enabled = false
 	}
@@ -501,9 +502,8 @@ func saveTrigger(q *Request, in triggerSaveIn) (db.Trigger, error) {
 		}
 	}
 	sessionID, botID := in.target.ref()
-	setter := current.EnabledBy
-	if !exists || current.Enabled != s.Enabled {
-		setter = actor(q, "fleet")
+	if exists && current.Enabled == s.Enabled {
+		setter = current.EnabledBy
 	}
 	var changed int64
 	if !exists {
@@ -738,7 +738,7 @@ func triggerOne(q *Request, id string, now time.Time) error {
 	return err
 }
 
-// A disabled or removed rule cannot start a queued automatic turn. Run now has
+// A disabled rule cannot start a queued automatic turn. Run now has
 // its own request key and may still run when the rule is disabled.
 func queuedTriggerDisabled(q *Request, m agentQueued) (bool, error) {
 	if m.Source != "trigger" || m.TriggerID == "" ||
@@ -750,7 +750,7 @@ func queuedTriggerDisabled(q *Request, m agentQueued) (bool, error) {
 		return q.db().TriggerGet(q.ctx(), m.TriggerID)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return true, nil
+		return false, nil // older queued wakes still follow their retained authority checks
 	}
 	if err != nil {
 		return false, err

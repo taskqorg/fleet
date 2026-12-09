@@ -151,8 +151,11 @@ func triggerOverview(q *Request, request *contract.TriggerOverviewRequest) (cont
 			LastFireAt: formatTimeOpt(t.LastFireAt), Revision: int64(t.Revision), Enabled: t.Enabled,
 			SetBy: triggerEnableSetter(q, t.EnabledBy, r.TargetName), Usage: usage[t.ID],
 		}
-		if q.agent == "" && q.person != nil && !isViewer(q.person) {
-			_, target, err := triggerManaged(q, t.ID)
+		if mayWriteProject(q.person) {
+			target, err := triggerTargetOfRow(q, t)
+			if err == nil {
+				err = target.manages(q)
+			}
 			if err == nil {
 				err = target.writable(q)
 			}
