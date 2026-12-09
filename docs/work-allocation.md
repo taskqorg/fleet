@@ -64,7 +64,7 @@ Placement picks a routing record and a ready login. Fleet groups records linked 
 
 ### Model classes
 
-A model class is a named, ordered list of candidates, each `{harness, model, effort?}`. The standard coding tier (`coding`) lists Codex `gpt-6.2-sol` and Claude `sonnet`. The routine tier (`coding-routine`) lists Codex `gpt-6-luna` with low effort, Claude `claude-haiku-4-5-20251001` and Antigravity `gemini-4-hydrogen-low`. Model classes are stored and edited like agent profiles using `config/model-classes/<id>.json`. See [definition editors](designs/fleet-definition-editors.md).
+A model class is a named, ordered list of candidates, each `{harness, model, effort?}`. The standard coding tier (`coding`) lists Codex `gpt-6.2-sol`, Claude `sonnet` and Antigravity `gemini-4-neon-medium`, in that order. The routine tier (`coding-routine`) lists Codex `gpt-6-luna` with low effort, Claude `claude-haiku-4-5-20251001` and Antigravity `gemini-4-hydrogen-low`. Model classes are stored and edited like agent profiles using `config/model-classes/<id>.json`. See [definition editors](designs/fleet-definition-editors.md).
 
 * A profile names `modelClass` instead of `harness` and `model`. A profile that still names one harness and model is a class of one; nothing changes for it.
 * A profile may still require a harness (`harness` with `required: true`); then only that harness's candidates count.
