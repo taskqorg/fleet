@@ -134,7 +134,7 @@ func TestProblemRecoverInstalledDeliveryGap(t *testing.T) {
 			}
 			problem := assertTaskRecoveryProblem(t, e, task, "delivery", reason)
 			if tc.automatic {
-				runLifecycleWake(t, e, "task:"+task, now.Add(time.Second))
+				runLifecycleWake(t, e, "task:"+task, time.Now().Add(time.Second))
 			} else {
 				var preview contract.ProblemGetReply
 				e.opInto(t, "problem_get", doc{"id": problem}, e.ownerHeaders(), &preview)
