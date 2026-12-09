@@ -356,9 +356,8 @@ SELECT EXISTS (
 SELECT v.execution_id, v.deadline, v.verification_key FROM task_delivery_verification v
 JOIN execution e ON e.id=v.execution_id WHERE v.task_id=$1 AND e.state IN ('preparing','running','waiting');
 
--- name: TaskDeliveryVerified :one
-SELECT EXISTS (
- SELECT 1 FROM execution e JOIN task t ON t.id=e.task_id
+-- name: TaskDeliveryVerifiedAt :one
+SELECT e.ended_at AS verified_at FROM execution e JOIN task t ON t.id=e.task_id
  WHERE e.task_id=sqlc.arg(task_id) AND e.kind='agent_run' AND e.tombstoned_at IS NULL
  AND e.project_id IS NOT DISTINCT FROM t.project_id
  AND e.state='succeeded' AND e.observation='confirmed'
@@ -371,7 +370,7 @@ SELECT EXISTS (
    WHERE v.execution_id=e.id AND v.task_id=e.task_id AND v.project_id IS NOT DISTINCT FROM e.project_id
     AND v.verification_key=sqlc.arg(verification_key)::text AND e.ended_at<=v.deadline)
  ))
-)::boolean;
+ ORDER BY e.ended_at LIMIT 1;
 
 -- name: TaskVisualInstalledEvidence :many
 -- The current native verification names the retained turn that supplied the live originals.

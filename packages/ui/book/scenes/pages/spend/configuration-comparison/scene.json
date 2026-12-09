@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/spend.md",
+  "route": "/spend",
+  "states": {
+    "default": "/spend/configurations",
+    "split": "/spend/configurations-split",
+    "empty": "/spend/configurations-empty"
+  },
+  "landmark": ".configuration-comparison"
+}

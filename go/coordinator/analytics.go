@@ -1672,5 +1672,11 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (contract.SpendSu
 		Hidden:    hiddenCnt,
 		Unknown:   unknownCnt,
 	}
+	if r.Configuration != nil {
+		out.ConfigurationComparison, err = spendScopedConfigurationComparison(q, r, from, to)
+		if err != nil {
+			return out, err
+		}
+	}
 	return out, nil
 }

@@ -21,3 +21,4 @@ export * from './patterns/access-ledger.tsx';
 export * from './controls/host-health.tsx';
 
 export { openResultImage } from './controls/overlays.tsx';
+export * from './patterns/configuration-comparison.tsx';

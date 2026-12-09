@@ -272,3 +272,12 @@
     .access-ledger-page > .dhead .btn { min-block-size: 44px; min-inline-size: 44px; }
   }
 }
+.configuration-comparison .limit-table thead th { white-space: normal; overflow-wrap: normal; }
+.configuration-comparison .comparison-low [data-ui="number"] { color: var(--fg-muted); }
+.configuration-comparison .comparison-controls { display: grid; gap: var(--space-2); justify-items: start; }
+.configuration-comparison .comparison-controls .row { flex-wrap: wrap; gap: var(--space-2); }
+.configuration-comparison .comparison-controls .row > .muted { white-space: nowrap; }
+@media (pointer: coarse), (width < 38rem) {
+  .configuration-comparison :is(button, summary, .lab-link) { min-block-size: 44px; min-inline-size: 44px; }
+  .configuration-comparison .lab-link { display: inline-flex; align-items: center; }
+}
