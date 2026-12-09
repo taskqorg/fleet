@@ -436,8 +436,8 @@ func designQuestion(q *Request, r *contract.DesignOfferRequest) (string, []strin
 }
 
 func designDecisionRecipient(q *Request, row db.Question) error {
-	if q.person == nil || !q.person.Owner || deref(row.AddressedTo) != q.person.Email {
-		return fail(403, "Only the addressed Fleet owner can choose a design")
+	if !designChoiceAuthority(q) {
+		return fail(403, "Choosing a design requires Fleet owner authority")
 	}
 	return requireIndependentJudge(q, q.agent, deref(row.ExecutionID), deref(row.SessionID))
 }

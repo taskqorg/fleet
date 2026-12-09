@@ -52,8 +52,10 @@ func (s *unsealedDesign) reply(row db.Question, inForce bool) contract.DesignUns
 		Repository: s.Repository, State: state, Unsealed: true, Owner: deref(row.AnsweredBy), Artifacts: s.Artifacts, Note: strPtr(s.Note)}
 }
 
-func humanFleetOwner(q *Request) bool {
-	return q.agent == "" && q.caller == nil && q.person != nil && q.person.Owner && !q.person.machine()
+// designChoiceAuthority: a design choice needs Fleet owner authority (the owner or a full-access grant). The addressee
+// of the card is routing: whoever holds the grant may answer, a person or an agent (fleet-standard.md, rails rule).
+func designChoiceAuthority(q *Request) bool {
+	return q.person != nil && fullAccess(q.person)
 }
 
 // unsealedDesignInForce answers the newest unsealed selection of task, and whether no sealed offer was answered after it.
@@ -147,9 +149,9 @@ func unsealedWriterActive(q *Request, task, except string) (bool, error) {
 
 // unsealedBuildSource rechecks the owner's unsealed selection at every claim and publication, as selectedBuildSource does for a seal.
 func unsealedBuildSource(q *Request, row db.Question, s *unsealedDesign, repo string) error {
-	owner := q.peopleSnapshot().person(deref(row.AnsweredBy))
+	chooser := q.peopleSnapshot().person(deref(row.AnsweredBy))
 	if !s.Unsealed || row.State != db.QuestionStateAnswered || deref(row.Answer) != designUnsealedAnswer || row.AnsweredBy == nil ||
-		deref(row.AnsweredBy) != deref(row.AddressedTo) || deref(row.AnsweredBy) != deref(row.AskedBy) || owner == nil || !owner.Owner || owner.machine() {
+		deref(row.AnsweredBy) != deref(row.AskedBy) || chooser == nil || !fullAccess(chooser) {
 		return &designBuildWait{"Waiting for the Fleet owner's design selection"}
 	}
 	if repo != s.Repository {
@@ -240,8 +242,8 @@ type unsealedChoicePlan struct {
 
 // planUnsealedChoice checks the same selection in a read snapshot or under the writer's locks.
 func planUnsealedChoice(q *Request, r *contract.DesignUnsealedSelectRequest, lock bool) (unsealedChoicePlan, error) {
-	if !humanFleetOwner(q) {
-		return unsealedChoicePlan{}, fail(403, "Only the Fleet owner can select an unsealed design draft")
+	if !designChoiceAuthority(q) {
+		return unsealedChoicePlan{}, fail(403, "Selecting an unsealed design draft requires Fleet owner authority")
 	}
 	note := strings.TrimSpace(deref(r.Note))
 	ids := slices.Clone(r.ArtifactIds)
@@ -255,6 +257,16 @@ func planUnsealedChoice(q *Request, r *contract.DesignUnsealedSelectRequest, loc
 	}
 	if deref(t.ProjectID) != "fleet" {
 		return unsealedChoicePlan{}, fail(400, "An unsealed design selection is a Fleet task decision")
+	}
+	// The party whose work is judged does not judge it: a run of this task cannot select its own draft.
+	if id, run := strings.CutPrefix(q.agent, "execution:"); run {
+		own, err := getExecution(q, id)
+		if err != nil {
+			return unsealedChoicePlan{}, err
+		}
+		if own.TaskID == t.ID {
+			return unsealedChoicePlan{}, fail(403, "A run of this task cannot select its own design draft")
+		}
 	}
 	var activeErr error
 	if lock {

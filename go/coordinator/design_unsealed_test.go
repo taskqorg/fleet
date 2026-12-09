@@ -110,9 +110,8 @@ func TestDesignUnsealedOwnerSelection(t *testing.T) {
 		return as(person, agent, func(q *Request) (err error) { reply, err = selectUnsealedDesign(q, &r); return err })
 	}
 	for name, err := range map[string]error{
-		"an agent run directed by the owner": record(owner, "execution:"+first, request),
-		"a machine identity":                 record(&Person{Email: "site-agents", Owner: true}, "", request),
-		"a person who is not the owner":      record(&Person{Email: "builder@example.com", Roles: []string{"architect"}}, "", request),
+		"a run of the task itself":      record(owner, "execution:"+first, request),
+		"a person who is not the owner": record(&Person{Email: "builder@example.com", Roles: []string{"architect"}}, "", request),
 	} {
 		var refused *HTTPError
 		if !errors.As(err, &refused) || refused.Code != 403 {
@@ -320,4 +319,22 @@ func TestStandaloneDraftAcceptanceLeavesTaskForImplementation(t *testing.T) {
 	checkWake("reply:"+questionID, "ordinary message admitted")
 	checkWake("task:"+task.Id, "awaiting implementation")
 	checkAwaitingImplementation()
+}
+
+func TestDesignChoiceAuthorityFollowsTheGrant(t *testing.T) {
+	full := &Person{Email: "site-agents", Grants: []personGrant{{Kind: "*"}}}
+	for name, c := range map[string]struct {
+		q    *Request
+		want bool
+	}{
+		"the owner":                        {&Request{person: &Person{Email: "owner@example.com", Owner: true}}, true},
+		"a machine with a full grant":      {&Request{person: full}, true},
+		"an agent acting under that grant": {&Request{person: full, agent: "execution:x"}, true},
+		"an architect":                     {&Request{person: &Person{Email: "builder@example.com", Roles: []string{"architect"}}}, false},
+		"no authenticated person":          {&Request{}, false},
+	} {
+		if got := designChoiceAuthority(c.q); got != c.want {
+			t.Errorf("%s: authority %v, want %v", name, got, c.want)
+		}
+	}
 }

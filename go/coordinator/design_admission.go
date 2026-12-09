@@ -238,7 +238,7 @@ func designSelection(q *Request, t db.Task) (db.Question, error) {
 
 func hasDesignSelection(row db.Question) bool {
 	return row.ID != "" && row.State == db.QuestionStateAnswered &&
-		deref(row.AnsweredBy) != "" && deref(row.AnsweredBy) == deref(row.AddressedTo) &&
+		deref(row.AnsweredBy) != "" &&
 		deref(row.Answer) != "" && deref(row.Answer) != designRework
 }
 
