@@ -373,6 +373,10 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		if err := closeUnescalatedTaskRecovery(q, id); err != nil {
 			return "", err
 		}
+		// Nothing wakes a closed task: its design-stage problem closes with it.
+		if err := problemClose(q, designPicturesCause(id)); err != nil {
+			return "", err
+		}
 		_, err = unscoped(q, func() (struct{}, error) {
 			return struct{}{}, wakeBlocker(q, id)
 		})

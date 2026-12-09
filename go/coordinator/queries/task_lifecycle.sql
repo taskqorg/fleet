@@ -783,3 +783,39 @@ UPDATE task_recovery SET execution_id= sqlc.arg(replacement)::text WHERE task_id
 
 -- name: TaskResumeReplaceVerification :exec
 UPDATE task_delivery_verification SET execution_id= sqlc.arg(replacement)::text WHERE task_id= sqlc.arg(task_id)::text AND execution_id= sqlc.arg(rejected)::text;
+
+-- name: DesignPicturesWaits :many
+-- Fleet's visual tasks whose design stage may be a dead end (designPicturesDeadEnd decides), one row each: the newest
+-- designer run and when the wait for its decision card started, the latest of the run's end, the task's last state
+-- change (a resume included), a card withdrawal and a request turn that has not started. A task with an open
+-- no-pictures problem is listed whatever its state, so that its problem can close.
+SELECT t.id AS task_id, coalesce(r.id,'')::text AS run_id, coalesce(r.state::text,'')::text AS run_state,
+ coalesce(r.session_id,'')::text AS session_id,
+ EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:design:'||t.id||':no-pictures' AND p.state='open')::boolean AS problem_open,
+ EXISTS (SELECT 1 FROM execution x WHERE x.session_id=r.session_id AND x.kind='agent_run' AND x.tombstoned_at IS NULL
+  AND x.state IN ('preparing','running','waiting') AND x.started_at IS NOT NULL)::boolean AS running,
+ greatest(r.ended_at, t.state_at,
+  (SELECT max(w.updated_at) FROM question w WHERE w.task_id=t.id AND w.state='withdrawn'
+   AND (w.data ? 'designOffer' OR w.data->'productChoice' ? 'unsealedArtifacts')),
+  (SELECT min(coalesce(to_timestamp((x.data->>'createdAt')::double precision / 1000), x.updated_at)) FROM execution x
+   WHERE x.session_id=r.session_id AND x.kind='agent_run' AND x.tombstoned_at IS NULL
+   AND x.state IN ('preparing','running','waiting') AND x.started_at IS NULL),
+  (SELECT min(coalesce(m.created_at, m.updated_at)) FROM queued_message m WHERE m.session_id=r.session_id
+   AND m.state IN ('queued','steering') AND m.tombstoned_at IS NULL))::timestamptz AS since
+FROM task t
+LEFT JOIN LATERAL (
+ SELECT e.id, e.state, e.session_id, e.ended_at FROM execution e WHERE e.task_id=t.id
+  AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+  AND coalesce(e.profile_id,e.data->'agentConfig'->>'id')=sqlc.arg(designer_profile)::text
+ ORDER BY e.seq DESC LIMIT 1
+) r ON true
+WHERE (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
+ AND (EXISTS (SELECT 1 FROM problem p WHERE p.cause='problem:design:'||t.id||':no-pictures' AND p.state='open')
+  OR t.project_id='fleet' AND t.tombstoned_at IS NULL AND t.held_by IS NULL
+   AND t.state IN ('queued','in_progress','waiting')
+   AND t.completion_requirements->>'visualImpact' IN ('visual','unknown')
+   AND r.state='succeeded'
+   AND NOT EXISTS (SELECT 1 FROM question c WHERE c.task_id=t.id AND c.tombstoned_at IS NULL
+    AND (c.data ? 'designOffer' OR c.data->'productChoice' ? 'unsealedArtifacts' OR c.data ? 'designUnsealedSelection')
+    AND (c.state='open' OR c.state='answered' AND c.answer IS DISTINCT FROM sqlc.arg(rework)::text)))
+ORDER BY t.id;

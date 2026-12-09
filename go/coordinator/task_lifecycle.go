@@ -41,7 +41,7 @@ func init() {
 	onStart(func(ctx context.Context, a *App) {
 		a.ensureRuntime()
 		everyWake(ctx, "task-lifecycle-audit", taskLifecycleAuditPeriod, a.taskStallWake, true, func(ctx context.Context, _ bool) error {
-			return errors.Join(auditTaskBlockers(ctx, a), auditAutomaticDeadlines(ctx, a), auditTaskLiveness(ctx, a, time.Now()), auditWorkStalls(ctx, a, time.Now()), auditTaskLifecycle(ctx, a), auditClosedConversations(ctx, a))
+			return errors.Join(auditTaskBlockers(ctx, a), auditAutomaticDeadlines(ctx, a), auditTaskLiveness(ctx, a, time.Now()), auditWorkStalls(ctx, a, time.Now()), auditTaskLifecycle(ctx, a), auditClosedConversations(ctx, a), auditDesignPictures(ctx, a, time.Now()))
 		})
 	})
 }
@@ -276,12 +276,6 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 		disposition, due, err = decideTaskAction(q, now, w)
 		if err == nil && disposition != "" && disposition != "operator pause" {
 			err = clearSupersededTaskRecovery(q, w.SourceID)
-		}
-		if err == nil {
-			var look time.Time
-			if look, err = designPicturesDeadEnd(q, now, w.SourceID); !look.IsZero() && (due.IsZero() || look.Before(due)) {
-				due = look
-			}
 		}
 	}
 	if err != nil {
@@ -570,12 +564,8 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if pending {
 		return "", now.Add(15 * time.Second), nil
 	}
-	asked, err := askDesignerForPictures(q, t)
-	if err != nil {
-		return "", time.Time{}, err // The wake fails and retries the decision; it records no disposition.
-	}
-	if asked {
-		return "designer asked for pictures", time.Time{}, nil
+	if asked, err := askDesignerForPictures(q, t); err != nil || asked {
+		return "designer asked for pictures", time.Time{}, err
 	}
 	// Idle state follows retained work even when a reply, delivery, or existing Problem owns the next action.
 	state, err := settleTask(q, t.ID, "")

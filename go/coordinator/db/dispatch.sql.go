@@ -654,7 +654,7 @@ func (q *Queries) DispLatestDesignWithdrawal(ctx context.Context, taskID *string
 }
 
 const dispLatestDesignerRun = `-- name: DispLatestDesignerRun :one
-SELECT e.id, e.state, e.session_id, e.ended_at FROM execution e WHERE e.task_id=$1::text
+SELECT e.id FROM execution e WHERE e.task_id=$1::text
  AND e.kind='agent_run' AND e.tombstoned_at IS NULL
  AND coalesce(e.profile_id,e.data->'agentConfig'->>'id')=$2::text
 ORDER BY e.seq DESC LIMIT 1
@@ -665,25 +665,12 @@ type DispLatestDesignerRunParams struct {
 	DesignerProfile string
 }
 
-type DispLatestDesignerRunRow struct {
-	ID        string
-	State     ExecutionState
-	SessionID *string
-	EndedAt   *time.Time
-}
-
-// The designer run a request for draft pictures continues: the task's newest one, whatever ran after it. Its end
-// starts the bounded wait for the decision card (designPicturesDeadEnd).
-func (q *Queries) DispLatestDesignerRun(ctx context.Context, arg DispLatestDesignerRunParams) (DispLatestDesignerRunRow, error) {
+// The designer run a request for draft pictures continues: the task's newest one, whatever ran after it.
+func (q *Queries) DispLatestDesignerRun(ctx context.Context, arg DispLatestDesignerRunParams) (string, error) {
 	row := q.db.QueryRow(ctx, dispLatestDesignerRun, arg.TaskID, arg.DesignerProfile)
-	var i DispLatestDesignerRunRow
-	err := row.Scan(
-		&i.ID,
-		&i.State,
-		&i.SessionID,
-		&i.EndedAt,
-	)
-	return i, err
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const dispLatestReconciliation = `-- name: DispLatestReconciliation :one

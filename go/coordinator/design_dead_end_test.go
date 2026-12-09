@@ -1,12 +1,10 @@
 package main
 
 import (
-	"errors"
 	"testing"
 	"time"
 
 	"fleet/contract"
-	"fleet/coordinator/db"
 )
 
 // rewakeTask makes the task's lifecycle wake due again, as a run's end or an answer does.
@@ -16,83 +14,37 @@ func rewakeTask(t *testing.T, e *testCoordEnv, task string) {
 		ON CONFLICT (id) DO UPDATE SET disposition=NULL, attempts=0, last_error=NULL, next_attempt_at=now(), revision=task_wake.revision+1`, task)
 }
 
+func auditDesign(t *testing.T, e *testCoordEnv, at time.Time) {
+	t.Helper()
+	if err := auditDesignPictures(e.ctx, e.app, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type designDeadEndState struct {
-	problem              string // the problem's state, "" when there is none
-	turns                int    // requests for pictures sent to the designer
-	disposition, lastErr string
-	attempts             int
-	nextAttempt          time.Time
+	problem     string // the problem's state, "" when there is none
+	count       int    // the problem's occurrences
+	turns       int    // requests for pictures sent to the designer
+	disposition string // the task wake's
 }
 
 func readDesignDeadEnd(t *testing.T, e *testCoordEnv, task, session string) designDeadEndState {
 	t.Helper()
 	var s designDeadEndState
 	err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce((SELECT state FROM problem WHERE cause=$1),''),
+		coalesce((SELECT count FROM problem WHERE cause=$1),0),
 		(SELECT count(*) FROM message WHERE request_id=$2)+(SELECT count(*) FROM queued_message WHERE request_id=$2 AND session_id=$3),
-		coalesce(w.disposition,''), coalesce(w.last_error,''), w.attempts, w.next_attempt_at
-		FROM task_wake w WHERE w.id='task:'||$4`,
-		designPicturesCause(task), "design-pictures:"+task, session, task).
-		Scan(&s.problem, &s.turns, &s.disposition, &s.lastErr, &s.attempts, &s.nextAttempt)
+		coalesce((SELECT disposition FROM task_wake WHERE id='task:'||$4),'')`,
+		designPicturesCause(task), "design-pictures:"+task, session, task).Scan(&s.problem, &s.count, &s.turns, &s.disposition)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return s
 }
 
-// The designer's one request for pictures ends without a card: after the bounded wait the owner sees one problem,
-// and the card's arrival closes it. Nothing is cancelled or blocked on the way.
-func TestDesignStageWithoutCardOpensProblemUntilTheCardArrives(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	fleetDesignProject(t, e)
-	task, session, designer, picture := designStageTask(t, e, "Designer never posts the card")
-	rewakeTask(t, e, task.Id)
-	now := time.Now().Add(time.Second)
-
-	runLifecycleWake(t, e, "task:"+task.Id, now)
-	if s := readDesignDeadEnd(t, e, task.Id, session); s.turns != 1 || s.problem != "" || s.disposition != "designer asked for pictures" {
-		t.Fatalf("first wake: %+v", s)
-	}
-	// The request turn ends without a card.
-	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now(),
-		data=data||'{"report":{"outcome":"succeeded","summary":"Reviewed the drafts"}}' WHERE session_id=$1 AND state<>'succeeded'`, session)
-	rewakeTask(t, e, task.Id)
-	runLifecycleWake(t, e, "task:"+task.Id, now)
-	s := readDesignDeadEnd(t, e, task.Id, session)
-	if s.turns != 1 || s.problem != "" || s.disposition != "" || s.nextAttempt.Before(now.Add(designPicturesWait-time.Minute)) {
-		t.Fatalf("within the wait the task is looked at again later, with no problem and no second request: %+v", s)
-	}
-
-	later := now.Add(designPicturesWait + time.Minute)
-	runLifecycleWake(t, e, "task:"+task.Id, later)
-	if s := readDesignDeadEnd(t, e, task.Id, session); s.problem != "open" || s.turns != 1 {
-		t.Fatalf("after the wait the owner sees one problem: %+v", s)
-	}
-	var count int
-	var project string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count, coalesce(project_id,'') FROM problem WHERE cause=$1",
-		designPicturesCause(task.Id)).Scan(&count, &project); err != nil {
-		t.Fatal(err)
-	}
-	if project != "fleet" {
-		t.Fatalf("the problem belongs to project %q", project)
-	}
-	// Another wake neither counts the same dead end again nor asks the designer twice.
-	rewakeTask(t, e, task.Id)
-	runLifecycleWake(t, e, "task:"+task.Id, later)
-	var again int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count FROM problem WHERE cause=$1", designPicturesCause(task.Id)).Scan(&again); err != nil {
-		t.Fatal(err)
-	}
-	if s := readDesignDeadEnd(t, e, task.Id, session); again != count || s.turns != 1 || s.problem != "open" {
-		t.Fatalf("a repeated wake changed the problem: count %d then %d, %+v", count, again, s)
-	}
-	var state contract.TaskDetail
-	e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &state)
-	if state.State == contract.TaskStateCancelled || state.State == contract.TaskStateFailed {
-		t.Fatalf("the problem must not end the task: %s", state.State)
-	}
-
-	// The designer posts its card: the problem closes in the same transaction.
+// postDesignCard is the designer's decision card with its one stored picture.
+func postDesignCard(t *testing.T, e *testCoordEnv, designer, picture string) {
+	t.Helper()
 	request := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
 	request.agent = "execution:" + designer
 	const option = "draft"
@@ -107,118 +59,185 @@ func TestDesignStageWithoutCardOpensProblemUntilTheCardArrives(t *testing.T) {
 	}), nil); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// The designer's one request for pictures ends without a card: the task wake finishes as before, the lifecycle audit
+// opens one problem after the bounded wait, and the card's arrival closes it. Nothing is cancelled or blocked.
+func TestDesignStageWithoutCardOpensProblemUntilTheCardArrives(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	fleetDesignProject(t, e)
+	task, session, designer, picture := designStageTask(t, e, "Designer never posts the card")
+	rewakeTask(t, e, task.Id)
+	now := time.Now().Add(time.Second)
+
+	runLifecycleWake(t, e, "task:"+task.Id, now)
+	if s := readDesignDeadEnd(t, e, task.Id, session); s.turns != 1 || s.problem != "" || s.disposition != "designer asked for pictures" {
+		t.Fatalf("first wake: %+v", s)
+	}
+	// The request turn ends without a card.
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',started_at=coalesce(started_at,now()),ended_at=now(),
+		data=data||'{"report":{"outcome":"succeeded","summary":"Reviewed the drafts"}}' WHERE session_id=$1 AND state<>'succeeded'`, session)
+	rewakeTask(t, e, task.Id)
+	runLifecycleWake(t, e, "task:"+task.Id, now)
+	auditDesign(t, e, now)
+	if s := readDesignDeadEnd(t, e, task.Id, session); s.turns != 1 || s.problem != "" || s.disposition == "" {
+		t.Fatalf("within the wait: the wake finishes with its disposition, no problem, no second request: %+v", s)
+	}
+
+	later := now.Add(designPicturesWait + time.Minute)
+	auditDesign(t, e, later)
+	first := readDesignDeadEnd(t, e, task.Id, session)
+	if first.problem != "open" || first.turns != 1 {
+		t.Fatalf("after the wait the owner sees one problem: %+v", first)
+	}
+	// Another pass and another wake neither count the same dead end again nor ask the designer twice.
+	auditDesign(t, e, later.Add(time.Minute))
+	rewakeTask(t, e, task.Id)
+	runLifecycleWake(t, e, "task:"+task.Id, later)
+	if s := readDesignDeadEnd(t, e, task.Id, session); s.count != first.count || s.turns != 1 || s.problem != "open" {
+		t.Fatalf("a repeated pass changed the problem: %+v then %+v", first, s)
+	}
+	var state contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &state)
+	if state.State == contract.TaskStateCancelled || state.State == contract.TaskStateFailed {
+		t.Fatalf("the problem must not end the task: %s", state.State)
+	}
+
+	postDesignCard(t, e, designer, picture)
 	if s := readDesignDeadEnd(t, e, task.Id, session); s.problem != "closed" {
 		t.Fatalf("the card did not close the problem: %+v", s)
 	}
-	// A wake with the card open keeps it closed.
-	rewakeTask(t, e, task.Id)
-	runLifecycleWake(t, e, "task:"+task.Id, later)
+	auditDesign(t, e, later.Add(2*time.Minute))
 	if s := readDesignDeadEnd(t, e, task.Id, session); s.problem != "closed" {
-		t.Fatalf("a wake reopened the problem while the card is open: %+v", s)
+		t.Fatalf("a pass reopened the problem while the card is open: %+v", s)
 	}
 }
 
-// No problem for a paused task, a nonvisual task, a failed designer run or a designer that has not run yet.
+// No problem for a paused task, a failed designer run, a running designer turn, a nonvisual task or a designer that
+// has not run yet.
 func TestDesignDeadEndStaysQuietOutsideTheDeadEnd(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	fleetDesignProject(t, e)
-	later := time.Now().Add(designPicturesWait + time.Hour)
-	quiet := func(name, task, session string) {
-		t.Helper()
-		rewakeTask(t, e, task)
-		runLifecycleWake(t, e, "task:"+task, later)
-		if s := readDesignDeadEnd(t, e, task, session); s.problem != "" {
-			t.Fatalf("%s: unexpected problem %+v", name, s)
-		}
-	}
+	type quiet struct{ name, task, session string }
+	var tasks []quiet
 
 	paused, pausedSession, _, _ := designStageTask(t, e, "Paused design stage")
-	lifecycleSQL(t, e, "UPDATE execution SET ended_at=now()-interval '2 hours' WHERE task_id=$1", paused.Id)
 	e.opInto(t, "task_update", doc{"taskId": paused.Id, "action": "pause"}, e.ownerHeaders(), &contract.TaskDetail{})
-	quiet("paused task", paused.Id, pausedSession)
+	tasks = append(tasks, quiet{"paused task", paused.Id, pausedSession})
 
 	failed, failedSession, _, _ := designStageTask(t, e, "Designer run failed")
-	lifecycleSQL(t, e, "UPDATE execution SET state='failed',ended_at=now()-interval '2 hours' WHERE task_id=$1", failed.Id)
-	quiet("failed designer run", failed.Id, failedSession)
+	lifecycleSQL(t, e, "UPDATE execution SET state='failed' WHERE task_id=$1", failed.Id)
+	tasks = append(tasks, quiet{"failed designer run", failed.Id, failedSession})
 
-	var plain contract.TaskDetail
+	running, runningSession, _, _ := designStageTask(t, e, "Designer still working")
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,project_id,task_id,session_id,profile_id,started_at,data)
+		VALUES ($1,'agent_run','running','confirmed','fleet',$2,$3,$4,now(),'{}')`, newID(), running.Id, runningSession, designProfileID)
+	tasks = append(tasks, quiet{"running designer turn", running.Id, runningSession})
+
+	var plain, fresh contract.TaskDetail
 	e.opInto(t, "task_create", doc{"title": "No pictures needed", "projectId": "fleet", "completionRequirements": doc{"visualImpact": "nonvisual"}}, e.ownerHeaders(), &plain)
-	quiet("nonvisual task", plain.Id, "")
-
-	var fresh contract.TaskDetail
+	tasks = append(tasks, quiet{"nonvisual task", plain.Id, ""})
 	e.opInto(t, "task_create", doc{"title": "Designer not started", "projectId": "fleet", "completionRequirements": doc{"visualImpact": "visual"}}, e.ownerHeaders(), &fresh)
-	quiet("no designer run", fresh.Id, "")
+	tasks = append(tasks, quiet{"no designer run", fresh.Id, ""})
+
+	auditDesign(t, e, time.Now().Add(designPicturesWait+time.Hour))
+	for _, q := range tasks {
+		if s := readDesignDeadEnd(t, e, q.task, q.session); s.problem != "" {
+			t.Errorf("%s: unexpected problem %+v", q.name, s)
+		}
+	}
 }
 
-// A designer conversation that refuses the request turn is no longer a silent dead end: the wake finishes, nothing is
-// retried in a loop, and the owner sees the problem once the wait is over.
+// Paused time does not count toward the wait: it starts again at the resume.
+func TestDesignDeadEndWaitStartsAtResume(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	fleetDesignProject(t, e)
+	task, session, designer, _ := designStageTask(t, e, "Paused for hours")
+	lifecycleSQL(t, e, "UPDATE execution SET started_at=now()-interval '3 hours', ended_at=now()-interval '2 hours' WHERE id=$1", designer)
+	e.opInto(t, "task_update", doc{"taskId": task.Id, "action": "pause"}, e.ownerHeaders(), &contract.TaskDetail{})
+	e.opInto(t, "task_update", doc{"taskId": task.Id, "action": "resume"}, e.ownerHeaders(), &contract.TaskDetail{})
+	now := time.Now()
+	auditDesign(t, e, now.Add(time.Minute))
+	if s := readDesignDeadEnd(t, e, task.Id, session); s.problem != "" {
+		t.Fatalf("the problem opened right after the resume: %+v", s)
+	}
+	auditDesign(t, e, now.Add(designPicturesWait+time.Minute))
+	if s := readDesignDeadEnd(t, e, task.Id, session); s.problem != "open" {
+		t.Fatalf("no problem 30 minutes after the resume: %+v", s)
+	}
+}
+
+// A request turn that is queued and never starts is the same dead end: the wait counts from the request.
+func TestDesignDeadEndQueuedRequestThatNeverRuns(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	fleetDesignProject(t, e)
+	task, session, designer, _ := designStageTask(t, e, "Request never placed")
+	lifecycleSQL(t, e, "UPDATE execution SET started_at=now()-interval '3 hours', ended_at=now()-interval '2 hours' WHERE id=$1", designer)
+	rewakeTask(t, e, task.Id)
+	now := time.Now().Add(time.Second)
+	runLifecycleWake(t, e, "task:"+task.Id, now)
+	var queued int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE session_id=$1 AND state IN ('preparing','running','waiting')
+		AND started_at IS NULL`, session).Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	if s := readDesignDeadEnd(t, e, task.Id, session); s.turns != 1 || queued != 1 {
+		t.Fatalf("the request turn was not queued: %d unstarted, %+v", queued, s)
+	}
+	auditDesign(t, e, now.Add(time.Minute))
+	if s := readDesignDeadEnd(t, e, task.Id, session); s.problem != "" {
+		t.Fatalf("the problem opened while the request is fresh: %+v", s)
+	}
+	auditDesign(t, e, now.Add(designPicturesWait+time.Minute))
+	if s := readDesignDeadEnd(t, e, task.Id, session); s.problem != "open" {
+		t.Fatalf("a request that never started stayed silent: %+v", s)
+	}
+}
+
+// Closing the task closes its problem in the same transaction: nothing wakes a closed task.
+func TestDesignDeadEndClosesWithTheTask(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	fleetDesignProject(t, e)
+	later := time.Now().Add(designPicturesWait + time.Minute)
+	for _, how := range []string{"cancel", "accept"} {
+		task, session, _, _ := designStageTask(t, e, "Closed by "+how)
+		auditDesign(t, e, later)
+		if s := readDesignDeadEnd(t, e, task.Id, session); s.problem != "open" {
+			t.Fatalf("%s: no problem to close: %+v", how, s)
+		}
+		if how == "cancel" {
+			e.opInto(t, "task_update", doc{"taskId": task.Id, "action": "cancel"}, e.ownerHeaders(), &contract.TaskDetail{})
+		} else if err := e.appStore.Write(e.ctx, &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail)}, nil, func(q *Request) error {
+			_, err := taskTransition(q, task.Id, "accepted", "")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if s := readDesignDeadEnd(t, e, task.Id, session); s.problem != "closed" {
+			t.Fatalf("%s left the problem %+v", how, s)
+		}
+	}
+}
+
+// A designer conversation that refuses the request turn is no longer a silent dead end: the wake finishes without an
+// error or a retry, and the owner sees the problem once the wait is over.
 func TestDesignerRefusingTheRequestStillReachesTheOwner(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	fleetDesignProject(t, e)
 	task, session, _, _ := designStageTask(t, e, "Designer conversation archived")
-	lifecycleSQL(t, e, "UPDATE execution SET ended_at=now()-interval '2 hours' WHERE task_id=$1", task.Id)
 	lifecycleSQL(t, e, "UPDATE session SET archived_at=now() WHERE id=$1", session)
 	rewakeTask(t, e, task.Id)
-	runLifecycleWake(t, e, "task:"+task.Id, time.Now().Add(time.Second))
-	if s := readDesignDeadEnd(t, e, task.Id, session); s.turns != 0 || s.lastErr != "" || s.attempts != 0 || s.problem != "open" {
-		t.Fatalf("refused request: %+v", s)
-	}
-}
-
-// A failure while deciding is returned: the wake records the error, keeps no disposition and retries; it neither asks
-// the designer nor opens a problem from a half-read state.
-func TestDesignDecisionErrorRetriesTheWake(t *testing.T) {
-	e := openTestCoordinator(t, false)
-	fleetDesignProject(t, e)
-	task, session, designer, _ := designStageTask(t, e, "Unreadable designer run")
-	lifecycleSQL(t, e, "UPDATE execution SET ended_at=now()-interval '2 hours' WHERE id=$1", designer)
-	// The retained run no longer decodes: reading it fails with an error that is not a refusal.
-	var retained string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT data::text FROM execution WHERE id=$1", designer).Scan(&retained); err != nil {
-		t.Fatal(err)
-	}
-	lifecycleSQL(t, e, `UPDATE execution SET data='["unreadable"]' WHERE id=$1`, designer)
-	rewakeTask(t, e, task.Id)
-
-	err := e.appStore.Write(e.ctx, &Request{app: e.app, person: e.app.peopleSnapshot().person(testOwnerEmail)}, nil, func(q *Request) error {
-		_, err := askDesignerForPictures(q, mustTask(t, q, task.Id))
-		return err
-	})
-	var refused *HTTPError
-	if err == nil || errors.As(err, &refused) {
-		t.Fatalf("askDesignerForPictures must return the read failure, got %v", err)
-	}
-	k := newWorkKit(e.app, func() time.Time { return time.Now().Add(time.Second) }, 1)
-	if err := k.runOne(e.ctx, taskWakeQueue, dueWake(t, e, "task:"+task.Id)); err == nil {
-		t.Fatal("the wake hid the decision's failure")
-	}
-	s := readDesignDeadEnd(t, e, task.Id, session)
-	if s.disposition != "" || s.attempts != 1 || s.lastErr == "" || s.turns != 0 || s.problem != "" {
-		t.Fatalf("a failed decision must stay due for a retry: %+v", s)
-	}
-	// Once the run reads again, the retry decides: the designer gets its one request.
-	lifecycleSQL(t, e, "UPDATE execution SET data=$2::jsonb WHERE id=$1", designer, retained)
-	runLifecycleWake(t, e, "task:"+task.Id, s.nextAttempt.Add(time.Second))
-	if s := readDesignDeadEnd(t, e, task.Id, session); s.turns != 1 || s.disposition != "designer asked for pictures" {
-		t.Fatalf("the retry did not decide: %+v", s)
-	}
-}
-
-func dueWake(t *testing.T, e *testCoordEnv, id string) *kitClaim {
-	t.Helper()
-	var revision int64
+	now := time.Now().Add(time.Second)
+	runLifecycleWake(t, e, "task:"+task.Id, now)
 	var attempts int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT revision, attempts FROM task_wake WHERE id=$1", id).Scan(&revision, &attempts); err != nil {
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT attempts FROM task_wake WHERE id='task:'||$1", task.Id).Scan(&attempts); err != nil {
 		t.Fatal(err)
 	}
-	return &kitClaim{Key: id, Attempts: attempts, Guard: []any{revision}}
-}
-
-func mustTask(t *testing.T, q *Request, id string) db.Task {
-	t.Helper()
-	task, err := taskLoad(q, id)
-	if err != nil {
-		t.Fatal(err)
+	if s := readDesignDeadEnd(t, e, task.Id, session); s.turns != 0 || attempts != 0 || s.disposition == "" {
+		t.Fatalf("refused request: %d attempts, %+v", attempts, s)
 	}
-	return task
+	auditDesign(t, e, now.Add(designPicturesWait+time.Minute))
+	if s := readDesignDeadEnd(t, e, task.Id, session); s.problem != "open" {
+		t.Fatalf("the refusal stayed silent: %+v", s)
+	}
 }

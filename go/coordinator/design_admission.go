@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -258,14 +259,14 @@ func askDesignerForPictures(q *Request, t db.Task) (bool, error) {
 	if _, err := q.db().DispLatestDesignWithdrawal(q.ctx(), &t.ID); !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
-	run, err := q.db().DispLatestDesignerRun(q.ctx(), db.DispLatestDesignerRunParams{TaskID: t.ID, DesignerProfile: designProfileID})
+	id, err := q.db().DispLatestDesignerRun(q.ctx(), db.DispLatestDesignerRunParams{TaskID: t.ID, DesignerProfile: designProfileID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	designer, err := executionMaybe(q, run.ID)
+	designer, err := executionMaybe(q, id)
 	if err != nil || designer == nil || designer.State != "succeeded" {
 		return false, err
 	}
@@ -280,10 +281,7 @@ func askDesignerForPictures(q *Request, t db.Task) (bool, error) {
 		// tells the owner once the bounded wait is over.
 		return false, nil
 	}
-	if err != nil {
-		return false, err // Any other failure fails the wake, which retries the decision.
-	}
-	return turn != nil && !turn.terminal(), nil
+	return err == nil && turn != nil && !turn.terminal(), err
 }
 
 // designPicturesWait bounds how long a design stage may sit with no decision card after the designer's last run.
@@ -291,71 +289,80 @@ const designPicturesWait = 30 * time.Minute
 
 func designPicturesCause(task string) string { return "problem:design:" + task + ":no-pictures" }
 
-// designPicturesDeadEnd opens one owner-visible problem when the designer's newest run ended without a decision card
-// and none arrived within designPicturesWait, Fleet's one request for pictures included. It never blocks or cancels
-// anything. The problem closes when a card or a selection exists or the task closes. It answers when to look again.
-func designPicturesDeadEnd(q *Request, now time.Time, id string) (time.Time, error) {
+// auditDesignPictures runs designPicturesDeadEnd for each listed task in the task lifecycle audit: the bounded wait
+// needs no wake of its own and never holds a task wake open.
+func auditDesignPictures(ctx context.Context, a *App, now time.Time) error {
+	var rows []db.DesignPicturesWaitsRow
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		rows, err = q.db().DesignPicturesWaits(q.ctx(), db.DesignPicturesWaitsParams{DesignerProfile: designProfileID, Rework: designRework})
+		return err
+	}); err != nil {
+		return err
+	}
+	var failed error
+	for _, r := range rows {
+		if !r.ProblemOpen && (r.Running || r.Since.Valid && now.Before(r.Since.Time.Add(designPicturesWait))) {
+			continue // Nothing to raise yet and nothing to close.
+		}
+		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			if err := q.db().TaskLifecycleLock(q.ctx(), r.TaskID); err != nil {
+				return err
+			}
+			return designPicturesDeadEnd(q, now, r.TaskID)
+		}))
+	}
+	return failed
+}
+
+// designPicturesDeadEnd opens one owner-visible problem when the designer's newest run succeeded without a decision
+// card and none arrived within designPicturesWait, Fleet's one request for pictures included. The wait starts at the
+// latest of the run's end, the task's last state change (so paused time does not count), a card withdrawal and a
+// request turn that has not started. It never blocks or cancels anything. The problem closes when a card or a
+// selection exists or the task closes; a new designer run without a card leaves it open.
+func designPicturesDeadEnd(q *Request, now time.Time, id string) error {
 	cause := designPicturesCause(id)
 	t, err := taskLoad(q, id)
 	if errors.Is(err, errNotFound) {
-		return time.Time{}, problemClose(q, cause)
+		return problemClose(q, cause)
 	}
 	if err != nil || deref(t.ProjectID) != "fleet" {
-		return time.Time{}, err // Only Fleet's own visual tasks have this design stage.
+		return err // Only Fleet's own visual tasks have this design stage.
 	}
 	if !openTask[string(t.State)] || !needsDesignSelection(t) {
-		return time.Time{}, problemClose(q, cause)
+		return problemClose(q, cause)
 	}
 	if t.State == db.TaskStatePaused || t.HeldBy != nil {
-		return time.Time{}, nil // The owner holds the task: the open problem, if any, stays as it is.
+		return nil // The owner holds the task: the open problem, if any, stays as it is.
 	}
 	choice, err := designSelection(q, t)
 	if err != nil {
-		return time.Time{}, err
+		return err
 	}
 	offered, err := q.db().TaskOpenUnsealedDesignOffer(q.ctx(), &t.ID)
 	if err != nil {
-		return time.Time{}, err
+		return err
 	}
 	if offered || hasDesignSelection(choice) || choice.State == db.QuestionStateOpen {
-		return time.Time{}, problemClose(q, cause)
+		return problemClose(q, cause)
 	}
-	run, err := q.db().DispLatestDesignerRun(q.ctx(), db.DispLatestDesignerRunParams{TaskID: t.ID, DesignerProfile: designProfileID})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, nil // No designer has run: placement and dispatch own that wait.
+	rows, err := q.db().DesignPicturesWaits(q.ctx(), db.DesignPicturesWaitsParams{DesignerProfile: designProfileID, Rework: designRework, TaskID: &t.ID})
+	if err != nil || len(rows) == 0 {
+		return err
 	}
-	if err != nil {
-		return time.Time{}, err
-	}
-	// A failed or cancelled designer run has its own recovery; a running one wakes the task when it ends.
-	if run.State != db.ExecutionStateSucceeded || run.EndedAt == nil {
-		return time.Time{}, nil
-	}
-	if run.SessionID != nil {
-		if busy, err := taskSessionBusy(q, *run.SessionID); err != nil || busy {
-			return time.Time{}, err // The request for pictures, or another turn, is still to run.
-		}
-	}
-	since := *run.EndedAt
-	// A withdrawn card restarts the design stage; the wait counts from the withdrawal.
-	withdrawal, err := q.db().DispLatestDesignWithdrawal(q.ctx(), &t.ID)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, err
-	}
-	if err == nil && withdrawal.UpdatedAt.After(since) {
-		since = withdrawal.UpdatedAt
-	}
-	if due := since.Add(designPicturesWait); now.Before(due) {
-		return due, nil
+	w := rows[0]
+	// No designer run yet: placement and dispatch own that wait. A failed or cancelled run has its own recovery, and a
+	// started turn is alive: the stall rules watch it.
+	if w.RunState != string(db.ExecutionStateSucceeded) || w.Running || !w.Since.Valid || now.Before(w.Since.Time.Add(designPicturesWait)) {
+		return nil
 	}
 	if open, err := q.db().ProblemIsOpen(q.ctx(), cause); err != nil || open {
-		return time.Time{}, err
+		return err
 	}
 	subject := firstString(deref(t.Code), t.Title)
-	return time.Time{}, problemRaise(q, "design", Problem{Cause: cause, ProjectID: deref(t.ProjectID),
+	return problemRaise(q, "design", Problem{Cause: cause, ProjectID: deref(t.ProjectID),
 		Text: subject + " · The designer's last run ended without design pictures for the owner to choose from, and no decision card arrived within " +
 			fmt.Sprintf("%d minutes", int(designPicturesWait.Minutes())) + ". Ask the designer in its conversation to post its drafts as a decision card, or cancel the task.",
-		Data: map[string]string{"taskId": t.ID, "taskCode": deref(t.Code), "executionId": run.ID, "sessionId": deref(run.SessionID)}})
+		Data: map[string]string{"taskId": t.ID, "taskCode": deref(t.Code), "executionId": w.RunID, "sessionId": w.SessionID}})
 }
 
 func designSelection(q *Request, t db.Task) (db.Question, error) {
