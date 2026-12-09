@@ -614,3 +614,124 @@ func TestPublishingAppMCPJournalResult(t *testing.T) {
 		t.Fatalf("MCP journal dropped provider status: result=%s err=%v", got.Result, err)
 	}
 }
+
+func TestGitLabRepublishDraftAfterRebase(t *testing.T) {
+	oldSHA := strings.Repeat("a", 40)
+	newSHA := strings.Repeat("b", 40)
+	wrongSHA := strings.Repeat("c", 40)
+	binDir := t.TempDir()
+	stateFile := filepath.Join(t.TempDir(), "remote_sha")
+	if err := os.WriteFile(stateFile, []byte(oldSHA), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pushModeFile := filepath.Join(t.TempDir(), "push_mode")
+	if err := os.WriteFile(pushModeFile, []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitScript := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "config" ]; then
+  exit 1
+fi
+if [ "$1" = "symbolic-ref" ] || ([ "$1" = "rev-parse" ] && [ "$2" = "--abbrev-ref" ]); then
+  echo "fleet/t-cbz-145"
+  exit 0
+fi
+if [ "$1" = "rev-parse" ]; then
+  echo "%s"
+  exit 0
+fi
+for arg in "$@"; do
+  if [ "$arg" = "push" ]; then
+    mode=$(cat "%s")
+    if [ "$mode" = "protected" ]; then
+      echo "remote: GitLab: You are not allowed to force push code to a protected branch on this project."
+      exit 1
+    fi
+    echo "%s" > "%s"
+    exit 0
+  fi
+done
+exit 0
+`, newSHA, pushModeFile, newSHA, stateFile)
+	glabScript := fmt.Sprintf(`#!/bin/sh
+if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
+  echo "Logged in to gitlab.ufobe.com as fleet-bot"
+  exit 0
+fi
+sha=$(cat "%s")
+printf '[{"iid":131,"web_url":"https://gitlab.ufobe.com/gradus/cyprusbz-next/-/merge_requests/131","state":"opened","source_branch":"fleet/t-cbz-145","target_branch":"main","sha":"%%s","draft":false}]\n' "$sha"
+`, stateFile)
+	if err := os.WriteFile(filepath.Join(binDir, "git"), []byte(gitScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "glab"), []byte(glabScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	t.Setenv("FLEET_FORGE_REPOSITORIES", "gitlab.ufobe.com/gradus/cyprusbz-next")
+
+	workDir := t.TempDir()
+	t.Chdir(workDir)
+	credDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(credDir, "glab-cli"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(credDir, "glab-cli", "config.yml"), []byte("hosts: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := forgeContext{
+		Repositories:   "gitlab.ufobe.com/gradus/cyprusbz-next",
+		CredentialHome: credDir,
+		Store:          credDir,
+		GlabStore:      filepath.Join(credDir, "glab-cli"),
+		Workdir:        workDir,
+		Repo:           "gradus/cyprusbz-next",
+		Provider:       "gitlab",
+		Host:           "gitlab.ufobe.com",
+		Remote:         "https://gitlab.ufobe.com/gradus/cyprusbz-next.git",
+		Branch:         "fleet/t-cbz-145",
+		SessionBranch:  "fleet/t-cbz-145",
+		Prefix:         "fleet",
+		Base:           "main",
+		MergeMethod:    "merge",
+	}
+	args := M{
+		"requestId":             "req-republish-1",
+		"title":                 "feat: rebased change",
+		"body":                  "Updated after rebase",
+		"expectedHeadSha":       newSHA,
+		"expectedRemoteHeadSha": oldSHA,
+		"number":                131,
+		"artifactId":            "art_123456",
+	}
+	res, err := publishingCall("publish_draft", args, ctx)
+	if err != nil {
+		t.Fatalf("expected GitLab rebase recovery to succeed, got: %v", err)
+	}
+	resMap, ok := res.(M)
+	if !ok {
+		t.Fatalf("expected map result, got %T", res)
+	}
+	content := resMap["content"].([]any)[0].(M)["text"].(string)
+	if !strings.Contains(content, newSHA) || !strings.Contains(content, `"number":131`) {
+		t.Fatalf("unexpected republish response: %s", content)
+	}
+
+	// Stale remote lease should be rejected.
+	args["expectedRemoteHeadSha"] = wrongSHA
+	if _, err := publishingCall("publish_draft", args, ctx); err == nil || !strings.Contains(err.Error(), "stale remote lease") {
+		t.Fatalf("expected stale remote lease error, got: %v", err)
+	}
+
+	// Protected branch rejection should name the missing GitLab project setting.
+	if err := os.WriteFile(stateFile, []byte(oldSHA), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pushModeFile, []byte("protected"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args["expectedRemoteHeadSha"] = oldSHA
+	if _, err := publishingCall("publish_draft", args, ctx); err == nil || !strings.Contains(err.Error(), "Allowed to force push") {
+		t.Fatalf("expected GitLab protected branch setting error, got: %v", err)
+	}
+}

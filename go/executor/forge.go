@@ -1081,6 +1081,24 @@ func (a gitlabAdapter) verifyActorAndPush(ctx forgeContext) (string, error) {
 	return glUser.Username, nil
 }
 
+func gitlabPushError(out []byte, err error, leaseSHA string) error {
+	if leaseSHA != "" {
+		stderr := ""
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			stderr = string(ee.Stderr)
+		}
+		msg := strings.ToLower(string(out) + " " + stderr + " " + err.Error())
+		if strings.Contains(msg, "protected branch") || strings.Contains(msg, "force push") || strings.Contains(msg, "pre-receive hook declined") {
+			return errors.New("project-push-failed: GitLab rejected the force-with-lease push because the branch is protected or force push is disabled; enable 'Allowed to force push' on the protected branch in GitLab project Settings -> Repository -> Protected branches")
+		}
+		if strings.Contains(msg, "stale info") {
+			return errors.New("project-push-failed: remote branch head changed before push (stale lease); read status before retry")
+		}
+	}
+	return errors.New("project-push-failed; inspect remote branch before retry")
+}
+
 func (a gitlabAdapter) pushBranch(ctx forgeContext, ref contract.RepoRef, leaseSHA string) error {
 	if err := checkCleanTransportConfig(ctx); err != nil {
 		return err
@@ -1092,16 +1110,16 @@ func (a gitlabAdapter) pushBranch(ctx forgeContext, ref contract.RepoRef, leaseS
 		if vars, err := gitEnv(proj, &repo, ctx.ConnectionsDir); err == nil {
 			c := forgeCommand(ctx, "git", forgePushArgs(ctx.Branch, ctx.Remote, leaseSHA)...)
 			gitApply(c, vars)
-			if _, err := boundedOutput(c, probeWait); err != nil {
-				return errors.New("project-push-failed; inspect remote branch before retry")
+			if out, err := boundedOutput(c, probeWait); err != nil {
+				return gitlabPushError(out, err, leaseSHA)
 			}
 			return nil
 		}
 	}
 	args := forgePushArgs(ctx.Branch, "https://"+a.glHost()+"/"+ref.Slug+".git", leaseSHA)
 	c := forgeCommand(ctx, "git", append([]string{"-c", "core.hooksPath=/dev/null", "-c", "credential.helper=", "-c", "credential.helper=!glab auth git-credential"}, args...)...)
-	if _, err := boundedOutput(c, probeWait); err != nil {
-		return errors.New("project-push-failed; inspect remote branch before retry")
+	if out, err := boundedOutput(c, probeWait); err != nil {
+		return gitlabPushError(out, err, leaseSHA)
 	}
 	return nil
 }
@@ -1757,6 +1775,67 @@ func checkExpectedHeadAndSource(ctx forgeContext, expectedHeadSha, sourceExecID 
 	return sha, src, nil
 }
 
+func executeRepublishDraft(ctx forgeContext, args publishingArgs) (M, error) {
+	ref, adapter, err := validatePublishingContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if ctx.ReadOnly {
+		return nil, errors.New("project-forge-read-only")
+	}
+	reqID := strings.TrimSpace(str0(args.RequestId))
+	expectedSha, srcExec, err := checkExpectedHeadAndSource(ctx, args.ExpectedHeadSha, args.SourceExecutionId)
+	if err != nil {
+		return nil, err
+	}
+	if !validForgeHex40(expectedSha) || !validForgeHex40(args.leaseSHA) || expectedSha == args.leaseSHA ||
+		args.Number == nil || *args.Number <= 0 || !validForgeArtifact(str0(args.ArtifactId)) || reqID == "" {
+		return nil, errors.New("rebase recovery requires the existing PR/MR number, distinct exact local and remote heads, a stored review artifact and requestId; read status and use the owning branch")
+	}
+	if ctx.SkipWorktreeHead || ctx.Branch == "main" || ctx.Branch == strings.TrimPrefix(ctx.Base, "refs/heads/") {
+		return nil, errors.New("publication authority unavailable")
+	}
+	if !strings.HasPrefix(ctx.Branch, "fleet/") || ctx.Branch != ctx.SessionBranch {
+		return nil, errors.New("force_with_lease requires the granted fleet/* branch")
+	}
+	if err := forgeVerifyBranchHead(ctx, expectedSha); err != nil {
+		return nil, err
+	}
+	existing, ok, err := adapter.findOpen(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errors.New("rebase recovery needs an open PR/MR; contact the orchestrator about the closed PR/MR")
+	}
+	if existing.Number != *args.Number {
+		return nil, errors.New("rebase recovery could not bind the existing PR/MR; read status or contact the orchestrator")
+	}
+	if existing.HeadRefOid != args.leaseSHA {
+		return nil, fmt.Errorf("stale remote lease: PR/MR #%d is on %s; read status and reconcile the branch before retrying", existing.Number, existing.HeadRefOid)
+	}
+	if existing.AutoMergeEnabled {
+		return nil, errors.New("rebase recovery requires an open PR/MR with no active merge request; contact the orchestrator")
+	}
+	if err := adapter.pushBranch(ctx, ref, args.leaseSHA); err != nil {
+		return nil, err
+	}
+	updated, ok, err := adapter.findOpen(ctx)
+	if err != nil || !ok || updated.HeadRefOid != expectedSha {
+		return nil, errors.New("rebase recovery readback unconfirmed; read the existing PR/MR status before retrying")
+	}
+	out := M{
+		"provider": ref.Provider, "host": ref.Host, "repo": ref.Slug, "branch": ctx.Branch, "baseBranch": ctx.Base,
+		"kind": adapter.kind(), "number": updated.Number, "url": updated.URL, "headSha": updated.HeadRefOid,
+		"isDraft": updated.IsDraft, "existing": true, "artifactId": *args.ArtifactId, "requestId": reqID,
+	}
+	if srcExec != "" {
+		out["sourceExecutionId"] = srcExec
+	}
+	recordPublishingToJournal(ctx, ref, adapter, projectpublisher.RepublishDraft, updated, reqID, out)
+	return out, nil
+}
+
 func executePublishingAction(ctx forgeContext, action string, args publishingArgs) (M, error) {
 	if ref, ok := ctx.resolvedRef(); ok && projectpublisher.Required(ref) {
 		return appPublishing(ctx, ref, action, args)
@@ -1765,7 +1844,7 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 		return nil, errors.New("publishing pack resume is only granted for the Fleet repository App")
 	}
 	if action == projectpublisher.RepublishDraft {
-		return nil, errors.New("managed rebase recovery is only granted for the Fleet repository App; report the blocked PR to the orchestrator")
+		return executeRepublishDraft(ctx, args)
 	}
 	ref, adapter, err := validatePublishingContext(ctx)
 	if err != nil {
