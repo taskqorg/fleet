@@ -252,11 +252,21 @@ func TestProblemLifecycle(t *testing.T) {
 	if burst.OwnerBotID != nil || burst.QuestionID != nil {
 		t.Fatalf("burst problem: %+v", burst)
 	}
+	// A Problem raised while the breaker holds the duty bot waits unowned and is taken back on probation.
+	if _, err := problemRaiseID(q, "direct", Problem{Cause: "problem:during-burst", Text: "Raised during the pause"}); err != nil {
+		t.Fatal(err)
+	}
+	if during := get("problem:during-burst"); during.OwnerBotID != nil {
+		t.Fatalf("Problem raised during the burst pause is owned by %q", *during.OwnerBotID)
+	}
 	if err := botBreaker(q, now.Add(31*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.QueryRow(ctx, "SELECT paused FROM bot WHERE id = 'hal'").Scan(&paused); err != nil || paused {
 		t.Fatalf("bot paused %v after the cool time (%v), want resumed on probation", paused, err)
+	}
+	if during := get("problem:during-burst"); deref(during.OwnerBotID) != "hal" {
+		t.Fatalf("after the probation resume the Problem is owned by %q, want hal", deref(during.OwnerBotID))
 	}
 	if err := tx.QueryRow(ctx, "SELECT count(*) FROM question WHERE state = 'open'").Scan(&questions); err != nil || questions != 0 {
 		t.Fatalf("the breaker asked %d questions (%v)", questions, err)
@@ -571,31 +581,43 @@ func TestTaskCreateDuplicateProblem(t *testing.T) {
 	}
 }
 
-// A paused bot cannot act on a Problem, so a new one goes to the duty that
-// still covers it, or stays unowned for the owner. The paused bot keeps the
-// Problems it already owns (T-FLT-771), and on resume it takes the unowned
-// ones its duty names.
+// A paused bot cannot act on a new Problem, so an unpaused bot of the same duty
+// takes it, or it stays unowned for the owner; it never falls through to the
+// system duty. The paused bot keeps its duty for everything else and the
+// Problems it already owns (T-FLT-771). On resume, by a person or by the
+// run-rate breaker, it takes the unowned ones its duty names.
 func TestProblemOwnerFollowsBotPause(t *testing.T) {
 	t.Setenv("FLEET_PROJECT_CONFIG_DIRECTORY", filepath.Join("..", "..", "config"))
 	e := openTestCoordinator(t, false)
 	owner := e.ownerHeaders()
 	bots := []string{newID(), newID()}
 	slices.Sort(bots) // the first duty by id owns a tie
-	for _, id := range bots {
+	project := newID()
+	save := func(id string, duty doc) {
+		t.Helper()
 		var saved contract.BotSettingsSaveReply
 		e.opInto(t, "bot_settings_save", doc{"botId": id, "projectId": "specq", "baseRevision": 0,
-			"settings": doc{"name": id, "purpose": "Problem duty", "profileId": "pm", "duty": doc{"problems": doc{"system": true}}}}, owner, &saved)
+			"settings": doc{"name": id, "purpose": "Problem duty", "profileId": "pm", "duty": doc{"problems": duty}}}, owner, &saved)
 	}
-	raise := func() string {
+	for _, id := range bots {
+		save(id, doc{"system": true})
+	}
+	projectBot := newID()
+	save(projectBot, doc{"projects": []string{project}})
+	write := func(f func(q *Request) error) {
 		t.Helper()
-		var id string
-		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			var err error
-			id, err = problemRaiseID(q, "direct", Problem{Cause: "problem:pause-routing:" + newID(), Text: "Needs an actor"})
-			return err
-		}); err != nil {
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, f); err != nil {
 			t.Fatal(err)
 		}
+	}
+	raise := func(projectID string) string {
+		t.Helper()
+		var id string
+		write(func(q *Request) error {
+			var err error
+			id, err = problemRaiseID(q, "direct", Problem{Cause: "problem:pause-routing:" + newID(), Text: "Needs an actor", ProjectID: projectID})
+			return err
+		})
 		return id
 	}
 	ownerOf := func(id string) string {
@@ -612,18 +634,26 @@ func TestProblemOwnerFollowsBotPause(t *testing.T) {
 		e.opInto(t, "bot_pause", doc{"botId": bot, "paused": paused}, owner, &reply)
 	}
 
-	first := raise()
+	first := raise("")
 	if got := ownerOf(first); got != bots[0] {
 		t.Fatalf("first duty bot does not own the Problem: %q", got)
 	}
 	pause(bots[0], true)
-	second := raise()
+	second := raise("")
 	if ownerOf(first) != bots[0] || ownerOf(second) != bots[1] {
 		t.Fatalf("with %s paused: owners %q and %q, want it to keep the first and %s to get the second",
 			bots[0], ownerOf(first), ownerOf(second), bots[1])
 	}
+	// Recovery checks, status and diagnostics still see the paused bot's duty.
+	write(func(q *Request) error {
+		duty, err := problemOwner(q, "")
+		if err == nil && deref(duty) != bots[0] {
+			t.Errorf("problemOwner while paused = %q, want %s", deref(duty), bots[0])
+		}
+		return err
+	})
 	pause(bots[1], true)
-	third := raise()
+	third := raise("")
 	if got := ownerOf(third); got != "" {
 		t.Fatalf("with every duty bot paused, a new Problem is owned by %q", got)
 	}
@@ -631,5 +661,27 @@ func TestProblemOwnerFollowsBotPause(t *testing.T) {
 	if ownerOf(first) != bots[0] || ownerOf(second) != bots[1] || ownerOf(third) != bots[0] {
 		t.Fatalf("after resume: owners %q, %q, %q; want %s, %s, %s",
 			ownerOf(first), ownerOf(second), ownerOf(third), bots[0], bots[1], bots[0])
+	}
+
+	// A paused project duty leaves its new Problem unowned; the system duty bot does not take it.
+	pause(projectBot, true)
+	fourth := raise(project)
+	if got := ownerOf(fourth); got != "" {
+		t.Fatalf("with the project duty bot paused, its Problem is owned by %q", got)
+	}
+	pause(projectBot, false)
+	if got := ownerOf(fourth); got != projectBot {
+		t.Fatalf("after resume the project Problem is owned by %q, want %s", got, projectBot)
+	}
+
+	// The breaker's own resume, once its burst Problem is gone, takes the unowned Problems back too.
+	lifecycleSQL(t, e, `UPDATE bot SET paused=true, paused_by='fleet:burst', paused_at=now() WHERE id=$1`, projectBot)
+	fifth := raise(project)
+	if got := ownerOf(fifth); got != "" {
+		t.Fatalf("with the project duty bot paused by the breaker, its Problem is owned by %q", got)
+	}
+	write(func(q *Request) error { return botBreaker(q, time.Now()) })
+	if got := ownerOf(fifth); got != projectBot {
+		t.Fatalf("after the breaker resume the Problem is owned by %q, want %s", got, projectBot)
 	}
 }

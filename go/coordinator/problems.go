@@ -99,7 +99,7 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 	if p.Owner != "" {
 		owner = &p.Owner
 	} else if !p.Unowned {
-		if owner, err = problemOwner(q, p.ProjectID); err != nil {
+		if owner, err = newProblemOwner(q, p.ProjectID); err != nil {
 			return "", err
 		}
 	}
@@ -373,9 +373,9 @@ func problemsSyncObserved(q *Request, source string, current []Problem, hold fun
 
 // problemDuty: one bot's problem duty.
 type problemDuty struct {
-	bot, project string
-	system       bool
-	projects     []string
+	bot, project   string
+	system, paused bool
+	projects       []string
 }
 
 func problemDuties(q *Request) ([]problemDuty, error) {
@@ -389,7 +389,7 @@ func problemDuties(q *Request) ([]problemDuty, error) {
 		if json.Unmarshal(r.Duty, &d) != nil || d.Problems == nil {
 			continue
 		}
-		pd := problemDuty{bot: r.ID, project: r.ProjectID, projects: d.Problems.Projects}
+		pd := problemDuty{bot: r.ID, project: r.ProjectID, projects: d.Problems.Projects, paused: r.Paused}
 		if d.Problems.System != nil {
 			pd.system = *d.Problems.System
 		}
@@ -409,6 +409,29 @@ func problemOwner(q *Request, projectID string) (*string, error) {
 	}
 	for _, d := range duties {
 		if d.system {
+			return &d.bot, nil
+		}
+	}
+	return nil, nil
+}
+
+// newProblemOwner: the owner of a Problem being raised. A paused bot cannot act on it, so an unpaused bot of the
+// same duty takes it. When only a paused bot holds that duty, the Problem stays unowned for the owner and the bot
+// adopts it on resume; it never falls through to the system duty. Every other caller keeps problemOwner.
+func newProblemOwner(q *Request, projectID string) (*string, error) {
+	duties, err := problemDuties(q)
+	if err != nil {
+		return nil, err
+	}
+	active := slices.DeleteFunc(slices.Clone(duties), func(d problemDuty) bool { return d.paused })
+	if projectProblemDuty(duties, projectID) != "" {
+		if bot := projectProblemDuty(active, projectID); bot != "" {
+			return &bot, nil
+		}
+		return nil, nil
+	}
+	for _, d := range duties {
+		if d.system && !d.paused {
 			return &d.bot, nil
 		}
 	}
@@ -447,8 +470,8 @@ func problemsAdopt(q *Request, botID string, d *contract.BotDuty) error {
 		Projects: append([]string{}, d.Problems.Projects...)})
 }
 
-// problemsAdoptOnResume: while a bot was paused, new Problems its duty names went to another duty or stayed
-// unowned. On resume it takes back the unowned ones. Problems it owned before the pause stay with it.
+// problemsAdoptOnResume: while a bot was paused, new Problems its duty names went to an unpaused bot of that duty or
+// stayed unowned. On resume it takes the open unowned ones, as when its duty is saved. Its own Problems stay with it.
 func problemsAdoptOnResume(q *Request, botID string) error {
 	b, err := readBotFull(q, botID)
 	if err != nil {

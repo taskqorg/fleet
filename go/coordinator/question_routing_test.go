@@ -834,7 +834,7 @@ func TestTechnicalBlockerStaysOnPublishingProblem(t *testing.T) {
 		lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul,duty)
 			VALUES ($1,1,$1,'Routing','pm','','',CASE WHEN $1=$2 THEN '{"problems":{"projects":["hello-world"]}}' ELSE '{}' END::jsonb)`, bot, duty)
 	}
-	// A paused bot holds no duty: the Problem stays unowned for the owner.
+	// A paused duty bot gets no new Problem: it stays unowned for the owner.
 	lifecycleSQL(t, e, `UPDATE bot SET paused=true WHERE id=$1`, duty)
 	taskID, sid, run := newID(), newID(), newID()
 	lifecycleSQL(t, e, `INSERT INTO task (id,project_id,title,state) VALUES ($1,$2,'Invented rollout','in_progress')`, taskID, project)

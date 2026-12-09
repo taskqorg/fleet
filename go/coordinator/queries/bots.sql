@@ -344,10 +344,9 @@ SELECT EXISTS (SELECT 1 FROM queued_message qm JOIN session s ON s.id = qm.sessi
  WHERE s.bot_id = $1 AND qm.state = 'queued' AND qm.payload->>'triggerId' = $2::text);
 
 -- name: BotDuties :many
--- Live, unpaused bots with a problem duty (problems.go problemOwner), oldest first so a tie keeps its owner.
--- A paused bot cannot act on a Problem, so it holds no duty until it resumes.
-SELECT b.id, b.project_id, s.duty FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
-WHERE b.tombstoned_at IS NULL AND NOT b.paused AND s.duty ? 'problems' ORDER BY b.id;
+-- Live bots with a problem duty (problems.go problemOwner), oldest first so a tie keeps its owner.
+SELECT b.id, b.project_id, s.duty, b.paused FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
+WHERE b.tombstoned_at IS NULL AND s.duty ? 'problems' ORDER BY b.id;
 
 -- name: BotTurnAutomation :one
 -- Share the pause row with concurrent admissions and host starts. A pause write fences both.

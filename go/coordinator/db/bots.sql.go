@@ -142,18 +142,18 @@ func (q *Queries) BotCreate(ctx context.Context, arg BotCreateParams) (int64, er
 }
 
 const botDuties = `-- name: BotDuties :many
-SELECT b.id, b.project_id, s.duty FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
-WHERE b.tombstoned_at IS NULL AND NOT b.paused AND s.duty ? 'problems' ORDER BY b.id
+SELECT b.id, b.project_id, s.duty, b.paused FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
+WHERE b.tombstoned_at IS NULL AND s.duty ? 'problems' ORDER BY b.id
 `
 
 type BotDutiesRow struct {
 	ID        string
 	ProjectID string
 	Duty      []byte
+	Paused    bool
 }
 
-// Live, unpaused bots with a problem duty (problems.go problemOwner), oldest first so a tie keeps its owner.
-// A paused bot cannot act on a Problem, so it holds no duty until it resumes.
+// Live bots with a problem duty (problems.go problemOwner), oldest first so a tie keeps its owner.
 func (q *Queries) BotDuties(ctx context.Context) ([]BotDutiesRow, error) {
 	rows, err := q.db.Query(ctx, botDuties)
 	if err != nil {
@@ -163,7 +163,12 @@ func (q *Queries) BotDuties(ctx context.Context) ([]BotDutiesRow, error) {
 	var items []BotDutiesRow
 	for rows.Next() {
 		var i BotDutiesRow
-		if err := rows.Scan(&i.ID, &i.ProjectID, &i.Duty); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Duty,
+			&i.Paused,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
