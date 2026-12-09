@@ -249,6 +249,14 @@ WITH signals AS (
         ) AS blocked
     FROM execution ex
     WHERE ex.task_id=t.id AND ex.kind='agent_run' AND ex.tombstoned_at IS NULL
+      AND task_primary_attempt(ex)
+      -- Legacy detached reviews may have no parent. Require recorded review purpose and checkout.
+      AND NOT EXISTS (
+        SELECT 1 FROM session s WHERE s.id=ex.session_id
+          AND s.payload @> '{"access":"read","branch":false}'
+          AND (s.payload->>'role'='reviewer' OR s.payload->>'preset'='review'
+            OR coalesce(s.payload->>'reviewChoice','')<>'')
+      )
     ORDER BY ex.seq DESC LIMIT 1
   ) e ON e.blocked
   LEFT JOIN LATERAL (

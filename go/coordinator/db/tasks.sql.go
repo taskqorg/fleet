@@ -161,14 +161,7 @@ SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed
  WHERE x.task_id= $1 AND x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND x.tombstoned_at IS NULL
  AND ($2::text IS NULL OR x.id = $2)
  AND ($3::text IS NULL OR x.session_id = $3)
- AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
-  SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id)))
- AND NOT (x.state='cancelled' AND (
-  coalesce(x.data->>'automaticStop','')='superseded'
-  OR (coalesce(x.data->>'automaticStop','')='deadline' AND EXISTS (
-   SELECT 1 FROM task_recovery r WHERE r.task_id=x.task_id AND r.generation>1 AND r.execution_id IS DISTINCT FROM x.id
-  ))
- ))
+ AND task_primary_attempt(x)
  AND (NOT $4::bool OR (
   x.kind='agent_run' AND (
    x.data->'report'->>'outcome'='failed'
@@ -1253,14 +1246,7 @@ const taskIdle = `-- name: TaskIdle :one
 SELECT t.id,t.title,t.project_id,coalesce(l.id,'')::text AS latest_id,coalesce(l.state::text,'')::text AS latest,l.session_id AS latest_session
 FROM task t LEFT JOIN LATERAL (SELECT x.id, x.state, x.session_id FROM execution x
  WHERE x.task_id=t.id AND x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND x.tombstoned_at IS NULL
- AND (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
-  SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id)))
- AND NOT (x.state='cancelled' AND (
-  coalesce(x.data->>'automaticStop','')='superseded'
-  OR (coalesce(x.data->>'automaticStop','')='deadline' AND EXISTS (
-   SELECT 1 FROM task_recovery r WHERE r.task_id=x.task_id AND r.generation>1 AND r.execution_id IS DISTINCT FROM x.id
-  ))
- )) ORDER BY x.seq DESC LIMIT 1) l ON true
+ AND task_primary_attempt(x) ORDER BY x.seq DESC LIMIT 1) l ON true
 WHERE t.id=$1 AND (t.state='in_progress' OR (t.state='waiting' AND t.wait_reason IN ('awaiting result','awaiting recovery')))
 AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
 AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.kind='acceptance'

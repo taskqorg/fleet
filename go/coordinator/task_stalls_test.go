@@ -11,6 +11,58 @@ import (
 	"fleet/coordinator/db"
 )
 
+// A newer review placement failure must neither create a worker stall nor hide a primary start failure.
+func TestWorkStallSelectsPrimaryAttempt(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, tc := range []struct {
+		name, primaryState, reviewPayload string
+		parented, directorStarted         bool
+	}{
+		{"managed review beside running writer", "running", `{"role":"reviewer","preset":"review","reviewChoice":"codex","access":"read","branch":false}`, true, false},
+		{"same-task child without review metadata", "running", `{}`, true, false},
+		{"legacy parentless role beside running writer", "running", `{"role":"reviewer","access":"read","branch":false}`, false, false},
+		{"legacy primary start failure beside parentless review preset", "failed", `{"preset":"review","access":"read","branch":false}`, false, false},
+		{"director-started primary failure beside newer review", "failed", `{"reviewChoice":"auto","access":"read","branch":false}`, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, session, primary := newID(), newID(), newID()
+			lifecycleTask(t, e, task, session, primary, tc.primaryState)
+			if tc.directorStarted {
+				director := newID()
+				lifecycleTask(t, e, newID(), newID(), director, "running")
+				lifecycleSQL(t, e, `UPDATE execution SET parent_execution_id=$2 WHERE id=$1`, primary, director)
+			}
+			if tc.primaryState == "failed" {
+				lifecycleSQL(t, e, `UPDATE execution SET started_at=NULL,ended_at=now() WHERE id=$1`, primary)
+			}
+			var parent *string
+			if tc.parented {
+				parent = &primary
+			}
+			reviewSession, review := newID(), newID()
+			lifecycleSQL(t, e, `INSERT INTO session(id,task_id,payload) VALUES($1,$2,$3)`, reviewSession, task, tc.reviewPayload)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,parent_execution_id,ended_at)
+				VALUES($1,'agent_run','failed','confirmed',$2,$3,$4,now())`, review, task, reviewSession, parent)
+
+			var signals []db.TaskStallSignalsRow
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
+				signals, err = q.db().TaskStallSignals(q.ctx(), db.TaskStallSignalsParams{TaskID: &task, NowAt: tsOf(new(time.Now()))})
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.primaryState == "running" {
+				if len(signals) != 0 {
+					t.Fatalf("running writer has a stall: %+v", signals)
+				}
+			} else if len(signals) != 1 || signals[0].ExecutionID != primary || signals[0].Blocker != "start" ||
+				signals[0].Reason != "The worker failed to start" || signals[0].RecoveryKind != "run_failed" {
+				t.Fatalf("want primary start failure for %s, got %+v", primary, signals)
+			}
+		})
+	}
+}
+
 func TestAwaitingRecoveryWorkStall(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const manager = "d1111111-2222-4333-8444-555555555555"

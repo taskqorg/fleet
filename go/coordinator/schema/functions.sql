@@ -2024,6 +2024,22 @@ CREATE OR REPLACE FUNCTION public.task_derived_values(p_task text)
 AS $function$ SELECT (SELECT t.project_id FROM task t WHERE t.id = p_task), (SELECT e.harness FROM execution e WHERE e.task_id = p_task AND e.state IN ('preparing', 'running') ORDER BY e.seq DESC LIMIT 1), (SELECT e.host_id FROM execution e WHERE e.task_id = p_task ORDER BY e.seq DESC LIMIT 1), (SELECT min(e.started_at) FROM execution e WHERE e.task_id = p_task), (SELECT count(*)::int FROM question q WHERE q.task_id = p_task AND q.state = 'open'), (SELECT count(*)::int FROM execution e WHERE e.task_id = p_task AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND NOT (e.data ? 'resumeReplacedBy')), (SELECT e.harness FROM execution e WHERE e.task_id = p_task ORDER BY e.seq DESC LIMIT 1) $function$;
 REVOKE ALL ON FUNCTION task_derived_values(p_task text) FROM PUBLIC;
 
+CREATE OR REPLACE FUNCTION public.task_primary_attempt(x execution)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE
+AS $function$
+ SELECT (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
+  SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id
+ )))
+ AND NOT (x.state='cancelled' AND (
+  coalesce(x.data->>'automaticStop','')='superseded'
+  OR (coalesce(x.data->>'automaticStop','')='deadline' AND EXISTS (
+   SELECT 1 FROM task_recovery r WHERE r.task_id=x.task_id AND r.generation>1 AND r.execution_id IS DISTINCT FROM x.id
+  ))
+ ))
+$function$;
+
 CREATE OR REPLACE FUNCTION public.task_recovery_offer_retired(offer_id text)
  RETURNS boolean
  LANGUAGE sql
