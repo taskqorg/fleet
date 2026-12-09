@@ -90,6 +90,8 @@ func observedTrigger(q *Request, row db.TriggerOverviewRow, now time.Time, cover
 	switch {
 	case !t.Enabled:
 		return "paused", "The schedule is paused.", nil
+	case deref(t.LastError) == triggerPermissionWait:
+		return "overdue", triggerPermissionWait, nil
 	case t.WhenKind == "manual":
 		if t.PresetID == youtrackPreset {
 			return "manual", "Runs on verified YouTrack activity.", nil
@@ -145,8 +147,9 @@ func triggerOverview(q *Request, _ *contract.TriggerOverviewRequest) (contract.T
 		}
 		switch state {
 		case "overdue":
-			due := triggerOverdueSlot(t, now)
-			row.NextAt = formatTimeOpt(&due)
+			if due := triggerOverdueSlot(t, now); !due.IsZero() {
+				row.NextAt = formatTimeOpt(&due)
+			}
 			if r.OverdueSeq > 0 {
 				row.ProblemCode, row.Owner = ptr(problemCode(r.OverdueSeq)), optStr(r.OverdueOwner)
 			}

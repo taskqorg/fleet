@@ -40,14 +40,18 @@ func agentActive(q *Request, sid string) (*agentExecution, error) {
 
 // agentProvenance: who sent a message and its trace (a queued message carries both to its turn).
 type agentProvenance struct {
-	SentBy      string `json:"sentBy,omitempty"`
-	Source      string `json:"source,omitempty"`
-	Traceparent string `json:"traceparent,omitempty"`
-	TraceActor  string `json:"traceActor,omitempty"`
+	AuthoritySender string
+	SenderProject   string
+	SentBy          string `json:"sentBy,omitempty"`
+	Source          string `json:"source,omitempty"`
+	Traceparent     string `json:"traceparent,omitempty"`
+	TraceActor      string `json:"traceActor,omitempty"`
 	// TriggerID: the trigger that sent the message (triggers.go), kept on the queued and sent message.
 	TriggerID string             `json:"triggerId,omitempty"`
 	BotWake   *botWakeProvenance `json:"botWake,omitempty"`
 }
+
+var errSessionTransitionPermission = errors.New("Waiting for current project authority to apply the session transition.")
 
 // agentEnqueue: a queued execution and its message. Late choice: host and subscription are picked at dispatch.
 // execution: a struct of the fields another area adds to the execution record (a pipeline step's); nil: none.
@@ -59,13 +63,35 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	if err := taskAllowsWork(q, firstString(extra.DeliveryID, s.DeliveryID, s.TaskID)); err != nil {
 		return none, err
 	}
-	if s.PendingTransition != nil {
-		priorPerson := q.person
-		q.person = q.peopleSnapshot().person(s.DirectedBy)
-		if q.person == nil {
-			q.person = priorPerson
-			return none, fail(403, "Session director unavailable")
+	if s.ProjectID == "" && s.DirectorAccessRevokedAt != nil {
+		return none, errTaskMessagePermission
+	}
+	if prov != nil && prov.AuthoritySender != "" && s.PendingTransition == nil {
+		if err := checkMessageGrant(q, *s, prov.AuthoritySender, prov.SenderProject); err != nil {
+			return none, err
 		}
+	}
+	if s.PendingTransition != nil {
+		person, err := resolvePersonLive(q, s.DirectedBy)
+		if err != nil {
+			return none, err
+		}
+		target, _ := jsonText(s.PendingTransition.ProjectID)
+		project := firstString(target, s.ProjectID)
+		if !mayWriteProject(person) || (project != "" && !mayAccessProjectID(person, project)) {
+			return none, errSessionTransitionPermission
+		}
+		if prov != nil && prov.AuthoritySender != "" {
+			effective, err := messageRunTarget(q, *s)
+			if err != nil {
+				return none, err
+			}
+			if err := checkMessageGrant(q, effective, prov.AuthoritySender, prov.SenderProject); err != nil {
+				return none, err
+			}
+		}
+		priorPerson := q.person
+		q.person = person
 		_, transitionErr := applySessionTransition(q, *s.PendingTransition, true)
 		q.person = priorPerson
 		if transitionErr != nil {
@@ -227,6 +253,7 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 	}
 	if prov != nil {
 		e.LaunchTriggerID = prov.TriggerID
+		e.MessageSender, e.MessageSenderProject = prov.AuthoritySender, prov.SenderProject
 	}
 	if s.BotID != "" && e.BotContext == nil {
 		if b, err := unscoped(q, func() (botFull, error) { return readBotFull(q, s.BotID) }); err == nil {
@@ -319,6 +346,194 @@ func agentSubmit(q *Request, r *contract.MessageSendRequest, source string) (age
 	return agentSubmitFrom(q, r, source, "", nil)
 }
 
+// messageRunTarget resolves the effective grant scope without updating the stored conversation.
+func messageRunTarget(q *Request, s agentSession) (agentSession, error) {
+	if pending := s.PendingTransition; pending != nil {
+		current, _ := s.profile()
+		profile, err := readTrustedProfile(q, firstString(pending.ProfileID, current.ID))
+		if err != nil {
+			return s, err
+		}
+		project, _ := jsonText(pending.ProjectID)
+		s.AgentConfig, s.ProjectID = jsonBytes(profile), firstString(project, s.ProjectID)
+		return s, nil
+	}
+	if s.ModelBinding != nil {
+		binding := *s.ModelBinding
+		s.ModelBinding = &binding
+	}
+	_, err := resolveCurrentProfile(q, &s)
+	return s, err
+}
+
+// taskRunScopeAllowed compares the parties' project and operation grants.
+func taskRunScopeAllowed(q *Request, sender *Person, email, project string) (bool, error) {
+	if sender != nil && fullAccess(sender) {
+		return true, nil
+	}
+	if !mayWriteProject(sender) {
+		return false, nil
+	}
+	if project == "" {
+		return sender.Email == email, nil // The projectless conversation's private grant belongs to its holder.
+	}
+	if !mayAccessProjectID(sender, project) {
+		return false, nil
+	}
+	target, err := resolvePersonLive(q, email)
+	if err != nil || !mayWriteProject(target) || !mayAccessProjectID(target, project) {
+		return false, err
+	}
+	if target.MachineProjects == nil && (!coversProjectGrants(sender, target) ||
+		hasRole(target, "architect") && !hasRole(sender, "architect") ||
+		hasPersonalLab(target) && sender.Email != target.Email) {
+		return false, nil
+	}
+	return true, nil
+}
+
+// mayDirectTaskRun checks the connections a proposed turn could receive.
+func mayDirectTaskRun(q *Request, sender *Person, email, project string, cfg json.RawMessage, holder *string) (bool, error) {
+	allowed, err := taskRunScopeAllowed(q, sender, email, project)
+	if err != nil || !allowed || fullAccess(sender) || sender.Email == email {
+		return allowed, err
+	}
+	return unscoped(q, func() (bool, error) {
+		requested := runConnections(jsonStrings(recOf(cfg)["connections"]))
+		return taskRunConnectionsCovered(q, sender.Email, email, project, cfg, requested, holder)
+	})
+}
+
+// A nil holder means placement has yet to choose an eligible subscription.
+func taskRunConnectionsCovered(q *Request, sender, target, project string, cfg json.RawMessage, requested []string, holder *string) (bool, error) {
+	source := mintRun{DirectedBy: &sender, ProjectID: strPtr(project)}
+	use := mintRun{DirectedBy: &target, ProjectID: strPtr(project), SubscriptionHolder: holder}
+	permitted, err := mintSpecs(q, source, requested)
+	if err != nil {
+		return false, err
+	}
+	covers := func() (bool, error) {
+		granted, err := mintSpecs(q, use, requested)
+		return err == nil && !slices.ContainsFunc(granted.names, func(name string) bool {
+			return !slices.Contains(permitted.names, name)
+		}), err
+	}
+	if ok, err := covers(); !ok || holder != nil {
+		return ok, err
+	}
+	subscriptions, err := accountRecs(q)
+	if err != nil {
+		return false, err
+	}
+	for _, subscription := range subscriptions {
+		if subscription.Harness != harnessOfProfile(cfg) || subscription.Intake == "paused" ||
+			subscription.Holder != target && !mayTakeAccount(q, target, project, takeProjectsOf(subscription.Take)) {
+			continue
+		}
+		use.SubscriptionHolder = strPtr(subscription.Holder)
+		if ok, err := covers(); !ok {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// The live token can retain grants from before a connection or profile changed.
+func activeTaskConnectionsCovered(q *Request, sender *Person, executionID, project string) (bool, error) {
+	if fullAccess(sender) {
+		return true, nil
+	}
+	return unscoped(q, func() (bool, error) {
+		names, err := q.db().ExecutionTokenConnections(q.ctx(), executionID)
+		if err != nil || len(names) == 0 {
+			return err == nil, err
+		}
+		for _, name := range names {
+			c, err := apiConnectionMaybe(q, "connection:"+name)
+			if err != nil {
+				return false, err
+			}
+			if c == nil || !runConnectionAllowed(q, *c, mintRun{DirectedBy: &sender.Email, ProjectID: &project}) {
+				return false, nil
+			}
+		}
+		return true, nil
+	})
+}
+
+// mayDirectIssuedRun uses the stored token for steers and prepared starts.
+func mayDirectIssuedRun(q *Request, sender *Person, run agentExecution) (bool, error) {
+	director := firstString(run.TakenFrom, run.DirectedBy)
+	allowed, err := taskRunScopeAllowed(q, sender, director, run.ProjectID)
+	if err != nil || !allowed || sender.Email == director {
+		return allowed, err
+	}
+	return activeTaskConnectionsCovered(q, sender, run.ID, run.ProjectID)
+}
+
+func taskMessageSender(q *Request, email, project string) (*Person, error) {
+	sender, err := resolvePersonLive(q, email)
+	if err != nil || project == "" {
+		return sender, err
+	}
+	if !mayWriteProject(sender) || !mayAccessProjectID(sender, project) {
+		return nil, nil
+	}
+	sender = copyPerson(sender)
+	sender.Grants, sender.MachineProjects = []personGrant{{"project", project}}, []string{project}
+	return sender, nil
+}
+
+var errTaskMessagePermission = errors.New("Waiting for current sender and conversation authority to start the queued task message.")
+
+func taskMessageAuthor(s agentSession, m agentQueued) string {
+	if m.AuthoritySender != "" {
+		return m.AuthoritySender
+	}
+	if s.TaskID != "" && m.BotWake == nil && m.SentBy != "Fleet" {
+		return m.SentBy
+	}
+	return ""
+}
+
+func checkMessageGrant(q *Request, s agentSession, email, boundProject string) error {
+	if email == "" {
+		return nil
+	}
+	if boundProject != "" && boundProject != s.ProjectID {
+		return errTaskMessagePermission
+	}
+	sender, err := taskMessageSender(q, email, boundProject)
+	if err != nil {
+		return err
+	}
+	allowed, err := mayDirectTaskRun(q, sender, s.DirectedBy, s.ProjectID, s.AgentConfig, nil)
+	if err == nil && !allowed {
+		return errTaskMessagePermission
+	}
+	return err
+}
+
+func checkNewTurnAccess(q *Request, s agentSession) error {
+	effective, err := messageRunTarget(q, s)
+	if err != nil {
+		return err
+	}
+	allowed, err := mayDirectTaskRun(q, q.person, effective.DirectedBy, effective.ProjectID, effective.AgentConfig, nil)
+	if err == nil && !allowed {
+		return fail(403, "This conversation can run with broader tool access. Start a task conversation within your grant.")
+	}
+	return err
+}
+
+func checkSteerReplayAccess(q *Request, s agentSession, run agentExecution) error {
+	allowed, err := mayDirectIssuedRun(q, q.person, run)
+	if err == nil && (!allowed || run.ProjectID != s.ProjectID || run.TaskID != s.TaskID) {
+		return fail(403, "The active task run requires additional authority")
+	}
+	return err
+}
+
 // agentSubmitFrom: agentSubmit for a message a trigger sends; triggerID marks the queued and the sent message.
 func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, triggerID string, wake *botWakeProvenance) (agentSubmitted, error) {
 	const changedComposerTarget = "Composer target changed. Review the new target and send again."
@@ -331,12 +546,22 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	if err != nil {
 		return none, err
 	}
+	if s.ProjectID == "" && s.DirectorAccessRevokedAt != nil {
+		return none, fail(403, "The private conversation grant was revoked")
+	}
 	// An addressed blocker is a coordinator wake. The bot's own authority is
 	// checked below, including when the wake queues behind an active turn.
 	botBlockerWake := s.BotID != "" && technicalBlockerWake(source, deref(r.RequestId), wake)
+	scopedTaskSender := source != "wake" && wake == nil && s.TaskID != "" && q.person != nil && !fullAccess(q.person)
+	checkSteerTarget := scopedTaskSender && deref(r.Delivery) == "steer"
 	if source != "wake" && wake == nil {
 		if err := machineTaskConversation(q, s); err != nil {
 			return none, err
+		}
+		if scopedTaskSender && !checkSteerTarget {
+			if err := checkNewTurnAccess(q, s); err != nil {
+				return none, err
+			}
 		}
 	}
 	var conversation agentSession
@@ -378,6 +603,9 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 			return none, fail(409, "Request identity conflict")
 		}
 		e, err := getExecution(q, sent[0].ExecutionID)
+		if err == nil && checkSteerTarget {
+			err = checkSteerReplayAccess(q, s, e)
+		}
 		return agentSubmitted{execution: &e}, err
 	}
 	if queued, err := queuedMessages(q, db.QueuedMessagesParams{SessionID: &sid, RequestID: &requestID}); err != nil {
@@ -385,6 +613,20 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	} else if len(queued) > 0 {
 		if queued[0].Text != text || strings.Join(queued[0].AttachmentRequest, ",") != strings.Join(ids, ",") {
 			return none, fail(409, "Request identity conflict")
+		}
+		if checkSteerTarget {
+			m := queued[0]
+			if m.ExecutionID != "" {
+				run, err := getExecution(q, m.ExecutionID)
+				if err != nil {
+					return none, err
+				}
+				if err := checkSteerReplayAccess(q, s, run); err != nil {
+					return none, err
+				}
+			} else if err := checkNewTurnAccess(q, s); err != nil {
+				return none, err
+			}
 		}
 		if queued[0].State == "started" && queued[0].ExecutionID != "" { // sent in a turn of several child wakes (agentPromoteOnly)
 			if e, err := executionMaybe(q, queued[0].ExecutionID); err != nil {
@@ -435,6 +677,14 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		return none, err
 	}
 	sender := director(q)
+	authoritySender, senderProject := "", ""
+	if q.person != nil && (source != "wake" && source != "transition") &&
+		(s.TaskID != "" || source == "trigger" && s.BotID == "") {
+		authoritySender = q.person.Email
+		if isManagedMachinePrincipal(q.person) {
+			senderProject = q.agentRunProject
+		}
+	}
 	if source == "trigger" || source == "wake" || source == "transition" {
 		sender = "Fleet"
 	}
@@ -447,16 +697,27 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		}
 		startNow = !releasePending
 	}
+	var queueReason string
 	if s.BotID != "" {
 		var blockerProject string
 		if botBlockerWake {
 			blockerProject = s.ProjectID
 		}
 		b, err := prepareBotSessionForTurn(q, &s, startNow, blockerProject)
-		if err != nil {
+		var wait *botPermissionWait
+		switch {
+		case err == nil:
+			botForHome = &b
+		case errors.As(err, &wait):
+			startNow, queueReason = false, wait.Error()
+		default:
 			return none, err
 		}
-		botForHome = &b
+	}
+	if startNow && checkSteerTarget {
+		if err := checkNewTurnAccess(q, s); err != nil {
+			return none, err
+		}
 	}
 	if startNow {
 		if s.PendingTransition == nil {
@@ -471,22 +732,37 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 				BotContext *botExecutionContext `json:"botContext,omitempty"`
 			}{botContextOf(botForHome, "")}
 		}
-		e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake})
-		if err != nil {
+		e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, AuthoritySender: authoritySender, SenderProject: senderProject})
+		switch {
+		case err == nil:
+			return agentSubmitted{execution: &e}, nil
+		case errors.Is(err, errSessionTransitionPermission), errors.Is(err, errTaskMessagePermission):
+			queueReason = err.Error()
+		default:
 			return none, err
 		}
-		return agentSubmitted{execution: &e}, nil
 	}
-	m := agentQueued{ID: newID(), SessionID: sid, ProjectID: s.ProjectID, TaskID: s.TaskID, RequestID: requestID, Text: text, State: "queued", CreatedAt: nowMs(), SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake}
+	m := agentQueued{ID: newID(), SessionID: sid, ProjectID: s.ProjectID, TaskID: s.TaskID, RequestID: requestID, Text: text, State: "queued",
+		CreatedAt: nowMs(), SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, Error: queueReason, AuthoritySender: authoritySender, SenderProject: senderProject}
 	if len(attachments) > 0 {
 		m.Attachments, m.AttachmentRequest = jsonBytes(attachments), ids
 	}
 	// A message with attachments is queued, never steered: its files are staged before a turn starts.
 	// A run asked to stop takes no steer: the message waits for the next turn (cancelWithStop).
-	if deref(r.Delivery) == "steer" && active != nil && active.State == "running" && !isTrue(active.StopRequested) && len(attachments) == 0 &&
-		(r.Composer == nil || r.Composer.ExecutionId != nil) {
+	steer := queueReason == "" && deref(r.Delivery) == "steer" && active != nil && active.State == "running" && !isTrue(active.StopRequested) &&
+		len(attachments) == 0 && (r.Composer == nil || r.Composer.ExecutionId != nil)
+	if steer && s.TaskID != "" && q.person != nil {
+		allowed, err := mayDirectIssuedRun(q, q.person, *active)
+		if err != nil {
+			return none, err
+		}
+		steer = allowed && active.ProjectID == s.ProjectID && active.TaskID == s.TaskID
+	}
+	if steer {
 		// The steer goes to the host running the turn, whoever sends it (composer, MCP or agent).
-		ok, err := capable(q, deref(active.HostID), "steer")
+		ok, err := unscoped(q, func() (bool, error) {
+			return capable(q, deref(active.HostID), "steer")
+		})
 		if err != nil {
 			return none, err
 		}
@@ -500,6 +776,11 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 				return none, err
 			}
 			m.State, m.SteerCommandID, m.ExecutionID = "steering", c.ID, active.ID
+		}
+	}
+	if checkSteerTarget && !startNow && m.State != "steering" {
+		if err := checkNewTurnAccess(q, s); err != nil {
+			return none, err
 		}
 	}
 	if err := queuedMessagePut(q, &m); err != nil {
@@ -630,16 +911,17 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			}
 		}
 		if earlier {
-			// An incompatible transition can hold older work in the queue. Settle
-			// an ineligible blocker without consuming the earlier message.
+			// An earlier ordinary message can wait on a transition or grant.
+			// Settle an ineligible technical blocker without consuming that message.
 			if technicalBlockerWake(m.Source, m.RequestID, m.BotWake) {
 				s, err := sessionLocked(q, sid)
 				if err != nil {
 					return err
 				}
-				if s.PendingTransition != nil && s.BotID != "" {
+				if s.BotID != "" && m.ProjectID != "" {
 					_, err := prepareBotSessionForTurn(q, &s, false, m.ProjectID)
-					if errors.Is(err, errBotPendingTransition) {
+					var denied *HTTPError
+					if errors.Is(err, errBotPendingTransition) || (asHTTP(err, &denied) && denied.Code == 403) {
 						m.State, queued[i].State, m.Error = "failed", "failed", err.Error()
 						if err := queuedMessagePut(q, &m); err != nil {
 							return err
@@ -753,14 +1035,16 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				}{botContextOf(promotedBot, "")}
 			}
 			_, call := obs.Start(enqueueCtx, "promote.agent-enqueue", obs.KindInternal)
-			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake})
+			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject})
 			call.End(err)
 			return e, err
 		}()
 		es.End(err)
 		if err != nil {
-			if errors.Is(err, errBotPendingTransition) && !technicalBlockerWake(m.Source, m.RequestID, m.BotWake) {
-				// Keep ordinary work in order until the director reconciles the transition.
+			var wait *botPermissionWait
+			if errors.Is(err, errSessionTransitionPermission) || errors.Is(err, errTaskMessagePermission) || errors.As(err, &wait) ||
+				(errors.Is(err, errBotPendingTransition) && !technicalBlockerWake(m.Source, m.RequestID, m.BotWake)) {
+				// Keep work queued while an ordinary turn waits for access or a transition.
 				if m.Error != err.Error() {
 					m.Error = err.Error()
 					if err := queuedMessagePut(q, &m); err != nil {

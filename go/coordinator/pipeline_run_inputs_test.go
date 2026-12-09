@@ -108,6 +108,10 @@ func TestPrimaryTaskPipelineHTTP(t *testing.T) {
 	t.Cleanup(func() { pipelineEvery = oldEvery })
 	const project, host, definition = "hello-world", "pipeline-task-host", "task-result-fixture"
 	owner := e.ownerHeaders()
+	const memberEmail = "member@trial.test"
+	lifecycleSQL(t, e, "INSERT INTO person_grant (email, object_kind, object_id) VALUES ($1, 'project', $2)", memberEmail, project)
+	member := e.ownerHeaders()
+	member["X-Fleet-Person"] = memberEmail
 	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodHead:
@@ -137,13 +141,13 @@ func TestPrimaryTaskPipelineHTTP(t *testing.T) {
 	e.opInto(t, "task_create", doc{"projectId": project, "title": "Other task"}, owner, &other)
 	body := doc{"projectId": project, "taskId": task.Id, "pipelineId": definition, "requestId": "run-task-pipeline"}
 	var launch, replay contract.PipelineRunCreateReply
-	e.opInto(t, "pipeline_run_create", body, owner, &launch)
-	e.opInto(t, "pipeline_run_create", body, owner, &replay)
+	e.opInto(t, "pipeline_run_create", body, member, &launch)
+	e.opInto(t, "pipeline_run_create", body, member, &replay)
 	if launch.RunId != replay.RunId {
 		t.Fatal("launch replay changed run identity")
 	}
 	body["taskId"] = other.Id
-	if status, reply := e.callJSON(t, "POST", "/api/ops/pipeline_run_create", body, owner); status != 409 {
+	if status, reply := e.callJSON(t, "POST", "/api/ops/pipeline_run_create", body, member); status != 409 {
 		t.Fatalf("the request identity allowed a different task: %d %v", status, reply)
 	}
 	body["requestId"], body["projectId"] = "wrong-task-project", "desiign"

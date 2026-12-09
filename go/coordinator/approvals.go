@@ -75,8 +75,8 @@ func approvalRisk(s approvalSettings, action string) string {
 	return "radical"
 }
 
-// approvers: who may approve an action of a project: the owner; the people settings.approvals names for it; else, for
-// otherwise every writer with a project grant for actions without a dedicated owner grant.
+// approvers resolves the owner and the project's configured approval grant.
+// When no list is set, a project operator may approve actions outside owner administration.
 func approvers(q *Request, projectID, action string) []*Person {
 	s := approvalSettingsOf(q, projectID)
 	named, hasNamed := s.Approvals[action]
@@ -215,8 +215,34 @@ func approvalMayAnswer(q *Request, questionID string) error {
 		return serviceGrantApprovalAuthority(q)
 	}
 	ps := approvers(q, a.ProjectID, scope.Action)
-	if q.person != nil && slices.ContainsFunc(ps, func(p *Person) bool { return p.Email == q.person.Email }) {
-		return nil
+	if q.person != nil && !isViewer(q.person) && (a.ProjectID == "" || mayAccessProjectID(q.person, a.ProjectID)) &&
+		slices.ContainsFunc(ps, func(p *Person) bool { return p.Email == q.person.Email }) {
+		return requireIndependentJudge(q, q.agent, deref(a.ExecutionID), deref(a.SessionID))
 	}
 	return fail(403, "This approval waits for "+strings.Join(approverNames(ps), ", "))
+}
+
+func requireIndependentJudge(q *Request, judge, originExecution, originSession string) error {
+	id, run := strings.CutPrefix(judge, "execution:")
+	if !run || originExecution == "" && originSession == "" {
+		return nil
+	}
+	if id == originExecution {
+		return fail(403, "The submitting conversation cannot judge its own work")
+	}
+	judgingRun, err := getExecution(q, id)
+	if err != nil {
+		return err
+	}
+	if originSession == "" {
+		origin, err := getExecution(q, originExecution)
+		if err != nil {
+			return err
+		}
+		originSession = origin.SessionID
+	}
+	if originSession != "" && judgingRun.SessionID == originSession {
+		return fail(403, "The submitting conversation cannot judge its own work")
+	}
+	return nil
 }

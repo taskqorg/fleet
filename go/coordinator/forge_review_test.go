@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
@@ -40,4 +41,34 @@ func TestForgeReviewInputValidation(t *testing.T) {
 	if !validForgeGithubActor("fleet-bot") {
 		t.Fatal("refused valid github actor")
 	}
+}
+
+// A source host and execution actor can have separate grants to the same repository's project.
+func TestForgeSourceUsesCurrentProjectGrants(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const holder, project = "member@trial.test", "desiign"
+	run := agentExecution{DirectedBy: testOwnerEmail, EffectiveAccount: jsonBytes(resolvedAccount{Holder: holder})}
+	check := func(target string, allowed bool) {
+		t.Helper()
+		if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+			person, err := forgeResolveActor(q, run, target, holder)
+			if allowed {
+				if err != nil || person == nil || person.Email != testOwnerEmail {
+					t.Fatalf("granted source returned person=%v, err=%v", person, err)
+				}
+			} else {
+				var denied *HTTPError
+				if person != nil || !errors.As(err, &denied) || denied.Code != 403 {
+					t.Fatalf("ungranted source returned person=%v, err=%v", person, err)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(project, true)
+	check("hello-world", false)
+	run.TakenFrom = "outsider@trial.test"
+	check(project, false)
 }

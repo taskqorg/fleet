@@ -268,30 +268,71 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 			t.Fatal("task CRUD started an execution or lost its update")
 		}
 	}
-	// A take moves task direction. Each principal keeps its own conversation and native context.
+	var sharedCursor, sharedFeed contract.ChangesSinceReply
+	e.opInto(t, "changes_since", doc{}, machine, &sharedCursor)
+	lifecycleSQL(t, e, "INSERT INTO access_server(id,address) VALUES('private-feed-fixture','192.0.2.1')")
+	var sharedTask, privateTask contract.TaskDetail
+	e.opInto(t, "task_create", doc{"projectId": "machine-future-one", "title": "Shared project work"}, owner, &sharedTask)
+	e.opInto(t, "task_create", doc{"title": "Private work"}, owner, &privateTask)
+	humanQuestion := newID()
+	lifecycleSQL(t, e, `INSERT INTO question (id,kind,text,task_id,project_id,data)
+		VALUES ($1,'agent_question','Invented human decision',$2,'machine-future-one','{"humanOnly":true}')`, humanQuestion, sharedTask.Id)
+	e.opInto(t, "changes_since", doc{"cursor": sharedCursor.Cursor}, machine, &sharedFeed)
+	sawShared, sawRouted := false, false
+	for _, change := range sharedFeed.Changes {
+		if change.Id == privateTask.Id || change.Kind == "access-server" {
+			t.Fatalf("machine feed included a private change: %+v", change)
+		}
+		sawShared = sawShared || change.Id == sharedTask.Id
+		sawRouted = sawRouted || change.Id == humanQuestion
+	}
+	if !sawShared {
+		t.Fatal("machine feed omitted a granted project task started by another operator")
+	}
+	if !sawRouted {
+		t.Fatal("the human notification route hid the project question change")
+	}
+
+	// Both project operators can start work on the task. Each principal keeps its native context.
 	var inherited contract.TaskDetail
 	e.opInto(t, "task_create", doc{"projectId": "machine-future-one", "title": "Invented takeover", "held": false}, owner, &inherited)
 	inheritedStart := expect("session_start", doc{"projectId": "machine-future-one", "taskId": inherited.Id,
 		"role": "worker", "requestId": "machine-takeover-base"}, owner, 200)
 	inheritedMessage := doc{"sessionId": inheritedStart["sessionId"], "text": "Continue the invented task.", "requestId": "machine-takeover-turn"}
 	expect("message_send", inheritedMessage, machine, 403)
+	lifecycleSQL(t, e, "INSERT INTO person_grant (email, object_kind, object_id) VALUES ('member@trial.test', 'project', 'machine-future-one')")
+	expect("message_send", inheritedMessage, as("member@trial.test"), 403)
 	nextStart := doc{"projectId": "machine-future-one", "taskId": inherited.Id, "role": "worker", "requestId": "machine-takeover-session"}
-	expect("session_start", nextStart, machine, 403)
+	next := expect("session_start", nextStart, machine, 200)
 	expect("task_take", doc{"taskId": inherited.Id}, machine, 200)
 	expect("message_send", inheritedMessage, machine, 403)
-	next := expect("session_start", nextStart, machine, 200)
 	if next["sessionId"] == inheritedStart["sessionId"] {
-		t.Fatal("taking task direction reused another principal's conversation")
+		t.Fatal("starting task work reused another principal's conversation")
 	}
 	inheritedMessage["sessionId"] = next["sessionId"]
 	if sent := expect("message_send", inheritedMessage, machine, 200); sent["directedBy"] != name {
 		t.Fatal("taken-over task ran under the previous director")
 	}
+	inheritedMessage["requestId"] = "member-project-turn"
+	if sent := expect("message_send", inheritedMessage, as("member@trial.test"), 200); sent["queued"] != true || sent["sentBy"] != "member@trial.test" {
+		t.Fatalf("project operator message was not queued and attributed: %v", sent)
+	}
 	expect("task_take", doc{"taskId": inherited.Id}, owner, 200)
 	inheritedMessage["requestId"] = "machine-takeover-reclaimed"
-	expect("message_send", inheritedMessage, machine, 403)
+	expect("message_send", inheritedMessage, machine, 200)
 
 	project := "machine-future-one"
+	const peer, peerClient = "fleet-machine-peer", "invented-peer.access"
+	lifecycleSQL(t, e, `INSERT INTO person(email,name,roles,owner,loaded_at) VALUES($1,$1,ARRAY['operator'],false,now())`, peer)
+	lifecycleSQL(t, e, `INSERT INTO service_grant(name,project_id,request_id,asked_by,role,project_ids,approved_at,adopted_at,expires_at,provider_check,binding_check,client_id,next_attempt_at)
+		VALUES($1,$2,'invented-peer',$3,'operator',ARRAY[$2],now(),now(),now()+interval '1 hour','','',$4,now()+interval '1 hour')`, peer, project, testOwnerEmail, peerClient)
+	if err := e.app.loadMachinePeople(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	peerMessage := doc{"sessionId": next["sessionId"], "text": "Continue the same project task.", "requestId": "machine-peer-message"}
+	if queued := expect("message_send", peerMessage, as(peerClient), 200); queued["queued"] != true || queued["sentBy"] != peer {
+		t.Fatalf("project peer message was not queued and attributed: %v", queued)
+	}
 	var work contract.TaskDetail
 	e.opInto(t, "task_create", doc{"projectId": project, "title": "Invented finished work", "held": false}, machine, &work)
 	start := doc{"projectId": project, "taskId": work.Id, "role": "worker", "requestId": "machine-task-session"}
@@ -502,11 +543,33 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 	}
 }
 
-func TestMachineProjectWildcardDoesNotApplyToHumanOperator(t *testing.T) {
-	p := &Person{Email: "operator@trial.test", Roles: []string{"operator"}, Grants: []personGrant{
-		{Kind: "project", ID: "*"}, {Kind: "project", ID: "named"},
-	}}
-	if hasAllProjects(p) || mayAccessProjectID(p, "other") || scopeOf(p).ProjectIDs != "named" {
-		t.Fatal("the human operator's explicit project grant was widened")
+func TestProjectWildcardOperatorScope(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const email = "member@trial.test"
+	lifecycleSQL(t, e, "INSERT INTO person_grant (email, object_kind, object_id) VALUES ($1, 'project', '*')", email)
+	p, err := e.app.resolveAccess(e.ctx, email)
+	if err != nil || !hasAllProjects(p) || !mayAccessProjectID(p, "hello-world") || mayAccessProjectID(p, "") || fullAccess(p) {
+		t.Fatalf("explicit wildcard must grant project access only: %v", err)
+	}
+	scope := strings.Split(databaseScopeOf(p).ProjectIDs, ",")
+	if !slices.Contains(scope, "hello-world") || slices.Contains(scope, "") || slices.Contains(scope, "*") {
+		t.Fatalf("wildcard scope escapes the project set: %q", scope)
+	}
+	member := e.ownerHeaders()
+	member["X-Fleet-Person"] = email
+	var shared, hidden contract.TaskDetail
+	e.opInto(t, "task_create", doc{"title": "Shared", "projectId": "hello-world"}, e.ownerHeaders(), &shared)
+	e.opInto(t, "task_create", doc{"title": "Private"}, e.ownerHeaders(), &hidden)
+	const get = "/api/ops/task_get"
+	if code, _ := e.callJSON(t, "POST", get, doc{"taskId": shared.Id}, member); code != 200 {
+		t.Fatalf("granted task read: %d", code)
+	}
+	for _, id := range []string{hidden.Id, newID()} {
+		if code, _ := e.callJSON(t, "POST", get, doc{"taskId": id}, member); code != 404 {
+			t.Fatalf("hidden or unknown task read: %d", code)
+		}
+	}
+	if code, _ := e.callJSON(t, "POST", "/api/ops/people_set", doc{}, member); code != 403 {
+		t.Fatalf("project wildcard authorized administration: %d", code)
 	}
 }

@@ -58,14 +58,6 @@ func (s *watchSession) taskOrEmpty() string {
 	return s.task()
 }
 
-// directs: as directs (agent.go) for a session record: the caller may act on the session.
-func (s *watchSession) directs(q *Request) error {
-	if q.agent != "" || q.person == nil || fullAccess(q.person) || deref(s.DirectedBy) == q.person.Email {
-		return nil
-	}
-	return fail(403, "Session is directed by someone else")
-}
-
 // focus: the projects of the session's focus, nil for every project (no focus, or projectIds "*"), as focusIDs (agent.go).
 func (s *watchSession) focus() []string {
 	raw := bytes.TrimSpace(s.Focus)

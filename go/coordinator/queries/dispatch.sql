@@ -71,8 +71,8 @@ UPDATE artifact_copy SET next_attempt_at=now(),attempts=0 WHERE artifact_id=$1 A
 -- Attachments (attachments.go).
 
 -- name: DispAttachmentJoin :execrows
--- A person's upload joins the session it is sent in (unattached or already its own); an agent's only when already its own.
-UPDATE artifact SET session_id= @session_id WHERE id= @id AND (session_id= @session_id OR (NOT @agent::boolean AND session_id IS NULL));
+-- An upload joins a conversation once. The caller checks the project's grant and the session in scope.
+UPDATE artifact SET session_id= @session_id WHERE id= @id AND (session_id= @session_id OR session_id IS NULL);
 
 -- Executions (executions.go).
 
@@ -387,7 +387,11 @@ INSERT INTO route_decision(execution_id,project_id,host_id,candidates,winner)
 VALUES(@execution_id,sqlc.narg(project_id),sqlc.narg(host_id),@candidates,sqlc.narg(winner));
 
 -- name: DispWaitReason :exec
-UPDATE execution SET wait_reason=sqlc.narg(wait_reason)::text WHERE id = @id;
+UPDATE execution
+SET wait_reason=sqlc.narg(wait_reason)::text,
+ data=CASE WHEN sqlc.narg(wait_detail)::text IS NULL THEN data
+      ELSE data || jsonb_build_object('waitReason', sqlc.narg(wait_reason)::text, 'waitDetail', sqlc.narg(wait_detail)::text) END
+WHERE id = @id;
 
 -- name: DispRunningByHost :many
 -- A host job counts once it runs: a script step handed to its host and queued in the executor takes no slot

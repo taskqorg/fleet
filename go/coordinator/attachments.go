@@ -23,7 +23,7 @@ type messageAttachment struct {
 // file under FLEET_INPUT_DIR/attachments/<execution>/<name> (startAttachments) and the executor lists them in the turn.
 
 // messageAttachments: the stored artifacts a message carries. Each must be readable in the caller's scope (the project
-// grant, RLS) and belong to the session's project; an operator upload must be unattached or this session's, and an
+// grant, RLS) and belong to the session's project; an upload must be unattached or this session's, and an
 // unattached one joins this session. Names are cleaned (attachmentName) before they reach a path or a turn.
 func messageAttachments(q *Request, ids []string, s *agentSession) ([]any, error) {
 	out, seen := []any{}, map[string]bool{}
@@ -47,8 +47,7 @@ func messageAttachments(q *Request, ids []string, s *agentSession) ([]any, error
 			return nil, fail(400, "Attachment "+id+" belongs to another project")
 		}
 		if a.Role == "attachment" {
-			// A person's upload joins the conversation it is sent in; an agent sends only uploads already in its session.
-			n, err := q.db().DispAttachmentJoin(q.ctx(), db.DispAttachmentJoinParams{ID: a.ID, SessionID: &sessionID, Agent: q.agent != ""})
+			n, err := q.db().DispAttachmentJoin(q.ctx(), db.DispAttachmentJoinParams{ID: a.ID, SessionID: &sessionID})
 			if err != nil {
 				return nil, err
 			}

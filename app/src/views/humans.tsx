@@ -311,7 +311,7 @@ function HumanEditor(props: {
     <Choice label="Roles" options={roles} value={selectedRoles()} onChange={id =>
       setRoles(current => current.includes(id) ? current.filter(r => r !== id) : [...current, id])} />
     <TextField label="Explicit project grants" value={projects()} onChange={setProjects}
-      help="Enter project IDs separated by commas. Architects can use * for all projects." />
+      help="Enter project IDs separated by commas, or * for all projects." />
     <Button label="Personal Lab" pressed={personalLab()} onClick={() => setPersonalLab(v => !v)} />
     <Show when={changed()}>
       <ErrorBanner text="Access changed. Close and reopen this identity to edit the current grants." />

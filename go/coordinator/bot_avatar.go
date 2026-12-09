@@ -16,7 +16,7 @@ func init() {
 	op("bot_identity_set", botIdentitySet)
 }
 
-// botIdentitySet: the bot's own identity colour and pattern (OR-72); '' returns to the automatic colour and a solid bar.
+// botIdentitySet: the bot's own identity colour and pattern (OR-72); ” returns to the automatic colour and a solid bar.
 func botIdentitySet(q *Request, r *contract.BotIdentitySetRequest) (contract.BotIdentitySetReply, error) {
 	var out contract.BotIdentitySetReply
 	b, err := botAvatarChanger(q, r.BotId)
@@ -46,15 +46,11 @@ func botIdentitySet(q *Request, r *contract.BotIdentitySetRequest) (contract.Bot
 
 var glowPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
-// botAvatarChanger: the bot's director or a full-access person; an agent acts within the bot's authority, as
-// bot_task_link does.
+// botAvatarChanger checks the grant on the bot's persistent configuration.
 func botAvatarChanger(q *Request, id string) (botFull, error) {
 	b, err := readBotFull(q, id)
 	if err != nil {
 		return b, err
-	}
-	if q.agent != "" {
-		return b, botAuthorityCheck(q, &b)
 	}
 	return b, botDirects(q, b.BotRecord)
 }

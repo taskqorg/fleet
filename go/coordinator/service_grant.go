@@ -44,8 +44,8 @@ func serviceGrantScopeValid(project, name string) bool {
 	return idPattern.MatchString(project) && serviceGrantName.MatchString(name)
 }
 
-func serviceGrantHumanOwner(q *Request) error {
-	if q.agent != "" || q.person == nil || !q.person.Owner || q.person.machine() {
+func serviceGrantOwner(q *Request) error {
+	if q.person == nil || !q.person.Owner {
 		return fail(403, "Only the Fleet owner may manage Cloudflare service grants")
 	}
 	return nil
@@ -334,7 +334,7 @@ func serviceGrantQuestionEnded(q *Request, id string, ev questionEvent) error {
 
 func serviceGrantEnroll(q *Request, r *contract.ServiceGrantEnrollRequest) (contract.ServiceGrantEnrollReply, error) {
 	var out contract.ServiceGrantEnrollReply
-	if err := serviceGrantHumanOwner(q); err != nil {
+	if err := serviceGrantOwner(q); err != nil {
 		return out, err
 	}
 	if !serviceGrantScopeValid(r.ProjectId, r.Name) || !serviceGrantUUID.MatchString(r.ApplicationId) ||
@@ -401,7 +401,7 @@ var serviceGrantReceipt = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199
 
 func serviceGrantMaintain(q *Request, r *contract.ServiceGrantMaintainRequest) (contract.ServiceGrantMaintainReply, error) {
 	var out contract.ServiceGrantMaintainReply
-	if err := serviceGrantHumanOwner(q); err != nil {
+	if err := serviceGrantOwner(q); err != nil {
 		return out, err
 	}
 	g, err := q.db().ServiceGrantLock(q.ctx(), r.Name)

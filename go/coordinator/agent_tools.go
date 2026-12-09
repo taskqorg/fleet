@@ -458,7 +458,7 @@ func init() {
 		}
 		if name := rpc.Params.Name; rpc.Method == "tools/call" && !agentTable(name) {
 			if agentDenied(name) {
-				return nil, fail(403, "Only a person may do this")
+				return nil, fail(403, "This operation is unavailable in model context")
 			}
 			if executionID == "" {
 				return nil, fail(403, "Execution rejected")
@@ -767,13 +767,36 @@ func focusProjectOf(q *Request, f *agentFocus, p string, settings bool) (string,
 	return p, nil
 }
 
-// sessionDirects: a person changes only sessions they direct (the owner any); an agent call is already bound to its own
-// session tree by boundArguments().
-func sessionDirects(q *Request, s *agentSession) error {
-	if q.agent != "" || q.person == nil || fullAccess(q.person) || s.DirectedBy == q.person.Email {
+// sessionSettingsAccess keeps projectless settings private. Agent calls reach their bound conversation.
+func sessionSettingsAccess(q *Request, s *agentSession) error {
+	if q.agent != "" || fullAccess(q.person) ||
+		(s.ProjectID != "" && mayAccessProjectID(q.person, s.ProjectID)) ||
+		(s.ProjectID == "" && s.DirectedBy == q.person.Email) {
 		return nil
 	}
-	return fail(403, "Session is directed by someone else")
+	return fail(403, "Conversation settings require access to the project or private conversation")
+}
+
+// coversProjectGrants bounds a wildcard to the project grants the operator can exercise.
+func coversProjectGrants(operator, target *Person) bool {
+	if target == nil {
+		return false
+	}
+	if fullAccess(operator) {
+		return true
+	}
+	if fullAccess(target) {
+		return false
+	}
+	if hasAllProjects(target) {
+		return hasAllProjects(operator)
+	}
+	for _, grant := range target.Grants {
+		if grant.Kind == "project" && !mayAccessProjectID(operator, grant.ID) {
+			return false
+		}
+	}
+	return true
 }
 
 // focusSet: a session's focus, a list of projects in the caller's grants or "*" (docs/designs/fleet-pm-agent.md §2).
@@ -787,7 +810,7 @@ func focusSet(q *Request, r *contract.FocusSetRequest) (contract.FocusSetReply, 
 	if err != nil {
 		return none, err
 	}
-	if err := sessionDirects(q, &s); err != nil {
+	if err := sessionSettingsAccess(q, &s); err != nil {
 		return none, err
 	}
 	v := json.RawMessage(`"*"`)
@@ -802,6 +825,14 @@ func focusSet(q *Request, r *contract.FocusSetRequest) (contract.FocusSetReply, 
 			return none, err
 		}
 		v = jsonBytes(ids)
+	} else if !fullAccess(q.person) {
+		target, err := resolvePersonLive(q, s.DirectedBy)
+		if err != nil {
+			return none, err
+		}
+		if !coversProjectGrants(q.person, target) {
+			return none, fail(403, "Choose projects within your grants for this conversation’s focus")
+		}
 	}
 	s.Focus = &agentFocus{ProjectIDs: v}
 	if err := sessionPut(q, &s); err != nil {
@@ -832,8 +863,7 @@ func sessionProjects(s *agentSession) []string {
 	return []string{}
 }
 
-// sessionUpdate: a conversation's project set (projectIds), by the rights of session_rename: a person who directs it,
-// the owner, or an agent bound to it. The set is the focus focus_set writes; the checkout project stays.
+// sessionUpdate changes a conversation’s project set without moving its checkout.
 func sessionUpdate(q *Request, r *contract.SessionUpdateRequest) (contract.SessionUpdateReply, error) {
 	var none contract.SessionUpdateReply
 	sid := deref(r.SessionId)
@@ -847,7 +877,7 @@ func sessionUpdate(q *Request, r *contract.SessionUpdateRequest) (contract.Sessi
 	if err != nil {
 		return none, err
 	}
-	if err := sessionDirects(q, &s); err != nil {
+	if err := sessionSettingsAccess(q, &s); err != nil {
 		return none, err
 	}
 	ids := orEmpty(r.ProjectIds)
@@ -865,8 +895,7 @@ func sessionUpdate(q *Request, r *contract.SessionUpdateRequest) (contract.Sessi
 	return contract.SessionUpdateReply{SessionId: sid, ProjectIds: sessionProjects(&s)}, nil
 }
 
-// agentDenied: operations only a person may call (agent: no; take, host secrets, key values); docs/designs/fleet-pm-agent.md
-// §1. Secrets never enter a model's context: the host secret and gateway token operations return one.
+// agentDenied protects operations that handle secret material outside model context.
 func agentDenied(name string) bool { return contract.Operations[name].Agent == "no" }
 
 // agentMay: an operation outside the agent table offered to the director: one whose declared auth is architect needs
@@ -1029,7 +1058,9 @@ func agentBoundArguments(q *Request, name string, a map[string]json.RawMessage, 
 		if s == nil && sessionArg != "" {
 			return nil, fail(404, "Session not found. Use a conversation ID for sessionId. For a readiness host job started from this session, pass executionId instead.")
 		}
-		if s == nil || s.ReadinessOfSessionID != own {
+		if s != nil && s.ProjectID != "" && s.ProjectID == e.ProjectID && mayAccessProjectID(q.person, s.ProjectID) {
+			recoveryProject = s.ProjectID
+		} else if s == nil || s.ReadinessOfSessionID != own {
 			if err := mine(sessionArg); err != nil {
 				return nil, err
 			}

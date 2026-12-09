@@ -111,3 +111,11 @@ SELECT field, at, value FROM audit_log
 WHERE target = @target::text AND project_id = @project_id::text
   AND field IN ('merge_admitted', 'merge_refused')
 ORDER BY seq DESC LIMIT 1;
+
+-- name: AuditTriggerAuthor :one
+-- Read the author of this trigger revision from its retained settings record.
+SELECT coalesce(on_behalf_of, actor)::text AS author, (on_behalf_of IS NOT NULL)::boolean AS delegated
+FROM audit_log
+WHERE target = 'trigger:' || @trigger_id::text AND field = 'revision' AND value = to_jsonb(@revision::int)
+  AND at >= @created_at::timestamptz
+ORDER BY seq DESC LIMIT 1;

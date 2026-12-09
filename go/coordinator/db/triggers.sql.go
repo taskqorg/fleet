@@ -559,9 +559,8 @@ func (q *Queries) TriggerSetError(ctx context.Context, arg TriggerSetErrorParams
 const triggerShareCursor = `-- name: TriggerShareCursor :exec
 UPDATE trigger AS target
 SET change_cursor = $1
-WHERE target.id <> $2 AND target.enabled AND NOT target.shadow
-  AND (($3::text IS NOT NULL AND target.session_id = $3)
-    OR ($4::text IS NOT NULL AND target.bot_id = $4))
+FROM (SELECT unnest($2::text[]) AS id, unnest($3::int[]) AS revision) AS checked
+WHERE target.id = checked.id AND target.revision = checked.revision AND target.enabled AND NOT target.shadow
   AND cardinality(target.if_changed) > 0 AND target.change_cursor <> $1
   AND NOT EXISTS (
     SELECT 1 FROM change current
@@ -572,19 +571,13 @@ WHERE target.id <> $2 AND target.enabled AND NOT target.shadow
 
 type TriggerShareCursorParams struct {
 	ChangeCursor int64
-	ID           string
-	SessionID    *string
-	BotID        *string
+	Ids          []string
+	Revisions    []int32
 }
 
 // After a fire the target has seen every change its change triggers watch up to the cursor: they all start from there.
 func (q *Queries) TriggerShareCursor(ctx context.Context, arg TriggerShareCursorParams) error {
-	_, err := q.db.Exec(ctx, triggerShareCursor,
-		arg.ChangeCursor,
-		arg.ID,
-		arg.SessionID,
-		arg.BotID,
-	)
+	_, err := q.db.Exec(ctx, triggerShareCursor, arg.ChangeCursor, arg.Ids, arg.Revisions)
 	return err
 }
 

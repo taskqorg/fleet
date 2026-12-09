@@ -669,6 +669,33 @@ func (q *Queries) AccountQuotaReadings(ctx context.Context, arg AccountQuotaRead
 	return items, nil
 }
 
+const accountRowForHandout = `-- name: AccountRowForHandout :one
+SELECT id, name, holder, intake, harness, provider, project_id, payload, seq, updated_at, tombstoned_at, quota_account_id, quota_identity_fingerprint FROM managed_account WHERE id = $1::text AND tombstoned_at IS NULL
+FOR SHARE NOWAIT
+`
+
+// Serialize first command delivery with a holder, intake or take-grant change.
+func (q *Queries) AccountRowForHandout(ctx context.Context, id string) (ManagedAccount, error) {
+	row := q.db.QueryRow(ctx, accountRowForHandout, id)
+	var i ManagedAccount
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Holder,
+		&i.Intake,
+		&i.Harness,
+		&i.Provider,
+		&i.ProjectID,
+		&i.Payload,
+		&i.Seq,
+		&i.UpdatedAt,
+		&i.TombstonedAt,
+		&i.QuotaAccountID,
+		&i.QuotaIdentityFingerprint,
+	)
+	return i, err
+}
+
 const accountRowOf = `-- name: AccountRowOf :one
 SELECT id, name, holder, intake, harness, provider, project_id, payload, seq, updated_at, tombstoned_at, quota_account_id, quota_identity_fingerprint FROM managed_account WHERE id=$1
 `
@@ -756,18 +783,6 @@ func (q *Queries) AccountRows(ctx context.Context) ([]ManagedAccount, error) {
 		return nil, err
 	}
 	return items, nil
-}
-
-const accountTakesWork = `-- name: AccountTakesWork :one
-SELECT EXISTS (SELECT 1 FROM managed_account WHERE intake='all' AND (id= $1::text OR name= $1::text))
-`
-
-// A subscription, by id or name, that takes new work (intake all).
-func (q *Queries) AccountTakesWork(ctx context.Context, account string) (bool, error) {
-	row := q.db.QueryRow(ctx, accountTakesWork, account)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
 }
 
 const limitReadingsSince = `-- name: LimitReadingsSince :many

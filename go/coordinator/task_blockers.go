@@ -18,7 +18,8 @@ func mayWithdrawQuestion(q *Request, row db.Question) (bool, error) {
 	if q.person == nil || isViewer(q.person) || !mayAccessProjectID(q.person, deref(row.ProjectID)) && row.ProjectID != nil {
 		return false, nil
 	}
-	if q.agent == "" && q.caller == nil && fullAccess(q.person) {
+	eid, bound := strings.CutPrefix(q.agent, "execution:")
+	if !bound && fullAccess(q.person) {
 		return true, nil
 	}
 	if row.Kind != db.QuestionKindAgentQuestion && row.Kind != db.QuestionKindOperatorDecision {
@@ -27,7 +28,7 @@ func mayWithdrawQuestion(q *Request, row db.Question) (bool, error) {
 	if row.AskedBy != nil && *row.AskedBy == actor(q, "") {
 		return true, nil
 	}
-	if eid, ok := strings.CutPrefix(q.agent, "execution:"); ok {
+	if bound {
 		if row.TaskID != nil && row.SessionID != nil && row.ExecutionID != nil && deref(row.AskedBy) == "execution:"+*row.ExecutionID {
 			link, err := q.db().TaskExecutionLink(q.ctx(), eid)
 			if err != nil {
@@ -46,8 +47,7 @@ func mayWithdrawQuestion(q *Request, row db.Question) (bool, error) {
 		return allowed, err
 	}
 	// An admitted delivery pass can withdraw an obsolete blocker routed under the earlier policy.
-	eid, ok := strings.CutPrefix(q.agent, "execution:")
-	if !ok || len(data.BlockerDelivery) == 0 || data.BlockerBot == "" {
+	if !bound || len(data.BlockerDelivery) == 0 || data.BlockerBot == "" {
 		return false, nil
 	}
 	return q.db().TaskBlockerAdmittedDeliveryPass(q.ctx(), db.TaskBlockerAdmittedDeliveryPassParams{
@@ -148,7 +148,8 @@ func questionAnswerAuthority(q *Request, row db.Question) error {
 }
 
 func technicalBlockerMayWithdrawOrEscalate(q *Request, row db.Question, data questionData) (bool, error) {
-	if humanFleetOwner(q) {
+	eid, bound := strings.CutPrefix(q.agent, "execution:")
+	if !bound && q.person != nil && q.person.Owner {
 		return true, nil
 	}
 	if q.person == nil || isViewer(q.person) || !mayAccessProjectID(q.person, deref(row.ProjectID)) {
@@ -156,14 +157,13 @@ func technicalBlockerMayWithdrawOrEscalate(q *Request, row db.Question, data que
 	}
 	holder := deref(row.AddressedTo)
 	if botID, bot := strings.CutPrefix(holder, "bot:"); bot {
-		eid, run := strings.CutPrefix(q.agent, "execution:")
-		if !run {
+		if !bound {
 			return false, nil
 		}
 		id, err := q.db().ExecutionBotID(q.ctx(), eid)
 		return id != "" && id == botID, err
 	}
-	return data.BlockerBot != "" && holder != "" && q.agent == "" && q.person.Email == holder, nil
+	return !bound && data.BlockerBot != "" && holder != "" && q.person.Email == holder, nil
 }
 
 func auditTaskBlockers(ctx context.Context, a *App) error {

@@ -242,7 +242,7 @@ func TestBotTriggerSeesAnsweredQuestionWithOpenBlocker(t *testing.T) {
 			target := triggerTarget{botID: targetID, bot: &botFull{}}
 			target.bot.ProjectId = "specq"
 			target.bot.Director = testOwnerEmail
-			parts, _, _, err := triggerChanges(q, db.Trigger{IfChanged: []string{"question"}}, target, time.Now())
+			parts, _, _, err := triggerChanges(q, db.Trigger{IfChanged: []string{"question"}}, target, q.peopleSnapshot().person(testOwnerEmail), time.Now())
 			if err != nil {
 				return err
 			}

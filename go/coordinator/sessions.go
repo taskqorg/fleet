@@ -730,6 +730,9 @@ func sessionProfile(q *Request, r *contract.SessionProfileRequest) (contract.Ses
 	if err != nil {
 		return none, err
 	}
+	if err := sessionRunSettingsAccess(q, s); err != nil {
+		return none, err
+	}
 	pid := r.ProfileId
 	if a, err := agentActive(q, sid); err != nil || a != nil {
 		if err == nil {
@@ -763,17 +766,8 @@ func sessionProfile(q *Request, r *contract.SessionProfileRequest) (contract.Ses
 	if err != nil {
 		return none, err
 	}
-	if err := checkConversationProfileChange(q, s, pid); err != nil {
-		return none, err
-	}
 	if bodyKeys(q)["account"] {
-		if err := checkConversationAccount(q, pid, deref(r.Account)); err != nil {
-			return none, err
-		}
 		s.Account = deref(r.Account)
-		delete(s.rest, "account")
-	} else if personChoosesConversationAccount(q) {
-		s.Account = ""
 		delete(s.rest, "account")
 	}
 	s.AgentConfig = jsonBytes(p)
@@ -782,6 +776,15 @@ func sessionProfile(q *Request, r *contract.SessionProfileRequest) (contract.Ses
 	}
 	profileID := p.text("id")
 	return contract.SessionProfileReply{SessionId: sid, ProfileId: profileID, Account: agentOpt(s.Account)}, nil
+}
+
+// The native tool binding already validates the session grant before a run can
+// reach these operations. Direct requests use the private configuration grant.
+func sessionRunSettingsAccess(q *Request, s agentSession) error {
+	if q.agent != "" || fullAccess(q.person) || s.DirectedBy == q.person.Email {
+		return nil
+	}
+	return fail(403, "Changing the run configuration requires the conversation's private configuration grant")
 }
 
 // teardownPending: a session's teardown commands no host has fetched yet.

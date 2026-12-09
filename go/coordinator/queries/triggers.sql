@@ -88,9 +88,8 @@ UPDATE trigger SET last_error = @error::text WHERE id = @id::text;
 -- After a fire the target has seen every change its change triggers watch up to the cursor: they all start from there.
 UPDATE trigger AS target
 SET change_cursor = @change_cursor
-WHERE target.id <> @id AND target.enabled AND NOT target.shadow
-  AND ((sqlc.narg(session_id)::text IS NOT NULL AND target.session_id = sqlc.narg(session_id))
-    OR (sqlc.narg(bot_id)::text IS NOT NULL AND target.bot_id = sqlc.narg(bot_id)))
+FROM (SELECT unnest(@ids::text[]) AS id, unnest(@revisions::int[]) AS revision) AS checked
+WHERE target.id = checked.id AND target.revision = checked.revision AND target.enabled AND NOT target.shadow
   AND cardinality(target.if_changed) > 0 AND target.change_cursor <> @change_cursor
   AND NOT EXISTS (
     SELECT 1 FROM change current

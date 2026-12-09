@@ -288,7 +288,11 @@ func TestTaskOperatorProblemRecovery(t *testing.T) {
 		{"fail_with_open_authority", "fail", "succeeded", "worker_incomplete"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			task, sid, problem := newProblem(t, project, machine, tc.state, tc.cause)
+			director := testOwnerEmail
+			if tc.action == "retry" {
+				director = machine
+			}
+			task, sid, problem := newProblem(t, project, director, tc.state, tc.cause)
 			args := doc{"id": problem, "action": tc.action, "reason": reason}
 			var authorityQuestion, authorityCode, partialReport string
 			if tc.action == "fail" {
@@ -412,7 +416,7 @@ func TestTaskOperatorProblemRecovery(t *testing.T) {
 			}
 		})
 	}
-	for _, tc := range []struct{ project, director string }{{project, testOwnerEmail}, {"fleet", machine}} {
+	for _, tc := range []struct{ project, director string }{{"fleet", testOwnerEmail}, {"fleet", machine}} {
 		_, _, problem := newProblem(t, tc.project, tc.director, "failed", "run_failed")
 		if status, _ := e.callJSON(t, "POST", "/api/ops/problem_get", doc{"id": problem}, h); status != 404 {
 			t.Fatalf("out-of-scope problem read returned %d", status)

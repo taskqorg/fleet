@@ -183,7 +183,18 @@ func forgeSelectedRepoSlug(settings runSettings, hostID string) string {
 func forgeResolveActor(q *Request, e agentExecution, projectID, holder string) (*Person, error) {
 	sub := *q
 	sub.host = &authHost{HostID: deref(e.HostID), Holder: holder}
-	person, err := hostAgentPerson(&sub, firstString(e.DirectedBy, holder), e.TakenFrom, e.EffectiveAccount)
+	actor, err := hostAgentPerson(&sub, firstString(e.DirectedBy, holder), e.TakenFrom, e.EffectiveAccount)
+	if err != nil {
+		return nil, err
+	}
+	hostPerson, err := resolvePersonLive(q, holder)
+	if err != nil {
+		return nil, err
+	}
+	if !mayAccessProjectID(hostPerson, projectID) {
+		return nil, fail(403, "Source host lacks access to the publishing project")
+	}
+	person, err := resolvePersonLive(q, actor.Email)
 	if err != nil {
 		return nil, err
 	}

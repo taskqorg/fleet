@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -144,9 +145,7 @@ func TestSessionListConversationFields(t *testing.T) {
 	}
 }
 
-// Requirement: session_update changes a conversation's project set by the rights of session_rename: its director or
-// the owner, within the caller's grants; an empty set is the checkout project alone. Risk: a person changes another
-// person's conversation, or puts it in a project they cannot see.
+// A project operator can change the focus of a shared conversation within the operator’s grants.
 func TestSessionUpdateProjectSet(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	for _, s := range [][2]string{{"su-member", "member@trial.test"}, {"su-other", "agents@trial.test"}} {
@@ -173,7 +172,7 @@ func TestSessionUpdateProjectSet(t *testing.T) {
 		project []string
 	}{
 		{"no field", member, doc{"sessionId": "su-member"}, 400, nil},
-		{"another's conversation", member, doc{"sessionId": "su-other", "projectIds": []string{"desiign"}}, 403, nil},
+		{"shared project conversation", member, doc{"sessionId": "su-other", "projectIds": []string{"desiign"}}, 200, []string{"desiign"}},
 		{"outside the grants", member, doc{"sessionId": "su-member", "projectIds": []string{"hello-world"}}, 404, nil},
 		{"own", member, doc{"sessionId": "su-member", "projectIds": []string{"desiign"}}, 200, []string{"desiign"}},
 		{"owner", e.ownerHeaders(), doc{"sessionId": "su-other", "projectIds": []string{"hello-world", "desiign"}}, 200, []string{"hello-world", "desiign"}},
@@ -183,4 +182,53 @@ func TestSessionUpdateProjectSet(t *testing.T) {
 			t.Errorf("%s: %d %v, want %d %v", c.name, code, ids, c.code, c.project)
 		}
 	}
+	if status, _ := e.callJSON(t, "POST", "/api/ops/focus_set", doc{"sessionId": "su-other", "projectIds": "*"}, member); status != 403 {
+		t.Fatalf("operator wildcard beyond granted projects returned %d", status)
+	}
+	trigger := doc{"id": newID(), "baseRevision": 0, "sessionId": "su-other", "presetId": "focus-changes"}
+	if status, _ := e.callJSON(t, "POST", "/api/ops/trigger_save", trigger, member); status != 403 {
+		t.Fatalf("operator could manage a wildcard trigger beyond their grants: %d", status)
+	}
+	e.opInto(t, "session_update", doc{"sessionId": "su-other", "projectIds": []string{"desiign"}}, member, &contract.SessionUpdateReply{})
+	if status, _ := e.callJSON(t, "POST", "/api/ops/trigger_save", trigger, member); status != 403 {
+		t.Fatalf("a narrower focus granted the director's broader run authority: %d", status)
+	}
+	lifecycleSQL(t, e, "INSERT INTO person_grant (email,object_kind,object_id) VALUES('outsider@trial.test','project','desiign')")
+	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by,payload)
+		VALUES('su-granted','desiign','outsider@trial.test','{"focus":{"projectIds":["desiign"]}}')`)
+	trigger["sessionId"] = "su-granted"
+	e.opInto(t, "trigger_save", trigger, member, &contract.TriggerSaveReply{})
+	lifecycleSQL(t, e, "INSERT INTO execution(id,kind,state,session_id,project_id) VALUES('su-agent','agent_run','running','su-member','desiign')")
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		target, err := triggerTargetOf(q, "su-other", "")
+		if err != nil {
+			return err
+		}
+		q.person = &Person{Email: "fleet-machine-fixture", Roles: []string{"operator"},
+			Grants: []personGrant{{"project", "desiign"}}, MachineProjects: []string{"desiign"}}
+		q.agent = "execution:su-agent"
+		var denied *HTTPError
+		if err := target.manages(q); !errors.As(err, &denied) || denied.Code != 403 {
+			t.Fatalf("unrelated project agent managed a trigger: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	bot := newID()
+	e.opInto(t, "bot_settings_save", doc{"botId": bot, "projectId": "desiign", "baseRevision": 0,
+		"settings": doc{"name": "Protected bot", "purpose": "Test trigger scope", "profileId": "pm", "instructions": "fixture", "soul": "fixture"}},
+		e.ownerHeaders(), &contract.BotSettingsSaveReply{})
+	lifecycleSQL(t, e, `INSERT INTO session (id,project_id,bot_id,directed_by,payload) VALUES
+		('su-bot','desiign',$1,$2,'{"focus":{"projectIds":["desiign"]}}')`, bot, testOwnerEmail)
+	trigger["id"], trigger["sessionId"] = newID(), "su-bot"
+	if status, _ := e.callJSON(t, "POST", "/api/ops/trigger_save", trigger, member); status != 403 {
+		t.Fatalf("session target bypassed bot trigger authority: %d", status)
+	}
+	var title contract.SessionRenameReply
+	e.opInto(t, "session_rename", doc{"sessionId": "su-other", "title": "Shared project work"}, member, &title)
+	if title.Title != "Shared project work" || title.TitleBy != "member@trial.test" {
+		t.Fatalf("project title update lost its author: %+v", title)
+	}
+
 }

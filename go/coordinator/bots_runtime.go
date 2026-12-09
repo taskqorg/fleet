@@ -151,13 +151,10 @@ func resolvePersonLive(q *Request, email string) (*Person, error) {
 }
 
 func verifyPersonProjectAccess(q *Request, email, projectID, missingMsg, revokedMsg string) error {
-	dir := q.peopleSnapshot().person(email)
-	if dir == nil {
-		return fail(403, missingMsg)
-	}
-	if projectID != "" && !mayAccessProjectID(dir, projectID) {
-		return fail(403, revokedMsg)
-	}
+	return verifyProjectActor(q, email, projectID, missingMsg, revokedMsg, false)
+}
+
+func verifyProjectActor(q *Request, email, projectID, missingMsg, revokedMsg string, write bool) error {
 	liveDir, err := resolvePersonLive(q, email)
 	if err != nil {
 		return err
@@ -165,16 +162,16 @@ func verifyPersonProjectAccess(q *Request, email, projectID, missingMsg, revoked
 	if liveDir == nil {
 		return fail(403, missingMsg)
 	}
-	if projectID != "" && !mayAccessProjectID(liveDir, projectID) {
+	if (write && !mayWriteProject(liveDir)) || (projectID != "" && !mayAccessProjectID(liveDir, projectID)) {
 		return fail(403, revokedMsg)
 	}
 	return nil
 }
 
 func botAuthorityCheck(q *Request, b *botFull) error {
-	if err := verifyPersonProjectAccess(q, b.Director, b.ProjectId,
+	if err := verifyProjectActor(q, b.Director, b.ProjectId,
 		"Bot director is no longer a person of this Fleet",
-		"Bot director no longer has access to project "+b.ProjectId,
+		"Bot director no longer has access to project "+b.ProjectId, true,
 	); err != nil {
 		return err
 	}
@@ -203,9 +200,9 @@ func verifyQueuedBotAuthority(q *Request, botID, projectID, directedBy string) e
 		}
 	}
 	if directedBy != "" {
-		if err := verifyPersonProjectAccess(q, directedBy, projectID,
+		if err := verifyProjectActor(q, directedBy, projectID,
 			"Bot director no longer has project access",
-			"Bot director no longer has project access",
+			"Bot director no longer has write access to the project", true,
 		); err != nil {
 			return err
 		}
@@ -340,6 +337,8 @@ func syncBotSessionCompatibility(q *Request, s *agentSession, b *botFull) error 
 	return refreshProfile(q, s)
 }
 
+type botPermissionWait struct{ *HTTPError }
+
 // prepareBotSessionForTurn rechecks bot authority. An existing transition is applied by agentEnqueue.
 func prepareBotSessionForTurn(q *Request, s *agentSession, starting bool, blockerProject string) (botFull, error) {
 	b, err := unscoped(q, func() (botFull, error) {
@@ -354,6 +353,10 @@ func prepareBotSessionForTurn(q *Request, s *agentSession, starting bool, blocke
 		}
 	}
 	if err := botAuthorityCheck(q, &b); err != nil {
+		var denied *HTTPError
+		if blockerProject == "" && asHTTP(err, &denied) && denied.Code == 403 {
+			return b, &botPermissionWait{denied}
+		}
 		return b, err
 	}
 	if !starting {

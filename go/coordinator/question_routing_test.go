@@ -293,7 +293,11 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 					if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
 						target := triggerTarget{botID: pm, bot: &botFull{}}
 						target.bot.Id, target.bot.ProjectId, target.bot.Director = pm, project, pmDirector
-						parts, _, _, err := triggerChanges(q, db.Trigger{IfChanged: []string{"question"}}, target, time.Now())
+						director, err := resolvePersonLive(q, pmDirector)
+						if err != nil {
+							return err
+						}
+						parts, _, _, err := triggerChanges(q, db.Trigger{IfChanged: []string{"question"}}, target, director, time.Now())
 						if err == nil && !slices.ContainsFunc(parts, func(part threadPart) bool {
 							return part.Text == "question "+reply.Id+" answered on task "+taskID
 						}) {

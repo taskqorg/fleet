@@ -47,8 +47,17 @@ func TestHumanGrantAndPromotionAuthority(t *testing.T) {
 		t.Fatal("redaction missed the case-insensitive machine mapping")
 	}
 	base.Roles = []string{"operator"}
-	if _, err := updateHuman(nil, raw, email, base); err == nil {
-		t.Fatal("accepted the wildcard project grant for an operator")
+	updated, err := updateHuman(nil, raw, email, base)
+	if err != nil {
+		t.Fatalf("operator wildcard could not be set: %v", err)
+	}
+	var saved []json.RawMessage
+	if err := json.Unmarshal(updated, &saved); err != nil {
+		t.Fatal(err)
+	}
+	operator, err := personRow(saved[len(saved)-1])
+	if err != nil || !hasAllProjects(operator) || fullAccess(operator) {
+		t.Fatalf("operator wildcard expanded past project authority: %v", err)
 	}
 	// Full access (site-agents) manages humans, never the owner's row.
 	ownerRow, _ := personRow(rows[0])

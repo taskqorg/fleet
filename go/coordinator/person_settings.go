@@ -34,18 +34,14 @@ func settingsEmail(q *Request, email *string) (string, error) {
 	if q.person != nil {
 		me = q.person.Email
 	}
-	if q.agent != "" && me == "" {
-		return "", fail(403, "An agent without a director has no settings")
+	if q.person == nil && q.agent != "" {
+		return "", fail(403, "No authenticated settings holder")
 	}
 	if email == nil || strings.ToLower(*email) == me {
 		if me == "" {
 			return ownerEmail(q), nil
 		}
 		return me, nil
-	}
-	// An agent acts for its director only, never on another person's settings, even with the owner's rights.
-	if q.agent != "" {
-		return "", fail(403, "An agent reads and sets only its director's settings")
 	}
 	if q.person != nil && !q.person.Owner {
 		return "", fail(403, "Only the owner reads or sets another person's settings")
@@ -192,10 +188,6 @@ func personSettingsSet(q *Request, r *contract.PersonSettingsSetRequest) (contra
 	prev, err := personSettings(q, email)
 	if err != nil {
 		return contract.PersonSettings{}, err
-	}
-	// section 8: an agent may propose order soonest_reset, never change it; the other preferences are open to agents (R7).
-	if r.Order != nil && *r.Order != prev.Order && q.agent != "" {
-		return contract.PersonSettings{}, fail(403, "Only a person may change the dispatch order")
 	}
 	// A newly named project (focus, a focus preset or an ignored one) must exist and be visible to the caller; one already
 	// stored may since be gone and stays.

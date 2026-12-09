@@ -402,10 +402,9 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 		v := accessServer{AccessServerGetRow: db.AccessServerGetRow(s)}
 		_ = json.Unmarshal(s.Payload, &v.accessServerPayload)
 		sv := v.view()
-		// A server to enroll (never enrolled, or running another fleet-provision) carries the enroll command for a
-		// full-access person, the same text access_server_add answers; nobody else sees it.
+		// A server that needs enrollment shows its public provisioning command to Fleet administrators.
 		// The read only loads the provisioner key (access_server_add makes it); without it the read answers without the command.
-		if accessNeedsEnroll(sv) && q.agent == "" && fullAccess(q.person) {
+		if accessNeedsEnroll(sv) && fullAccess(q.person) {
 			if enroll == "" {
 				if signer, err := accessKeyLoad("provisioner"); err == nil {
 					body, _ := accessPublic(signer)

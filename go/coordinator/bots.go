@@ -178,7 +178,7 @@ func botDirects(q *Request, bot contract.BotRecord) error {
 	if q.person != nil && (q.person.Email == bot.Director || fullAccess(q.person)) {
 		return nil
 	}
-	return fail(403, "Bot is directed by someone else")
+	return fail(403, "Bot controls require the bot’s configuration grant or Fleet administration access")
 }
 
 func validateBotSettings(q *Request, settings contract.BotSettings) error {
@@ -254,7 +254,7 @@ func botSettingsSave(q *Request, r *contract.BotSettingsSaveRequest) (contract.B
 		return out, err
 	}
 	// A duty decides who owns problems across projects: only the owner (a person with full access) changes it.
-	if string(botDutyJSON(prevDuty)) != string(botDutyJSON(r.Settings.Duty)) && (q.agent != "" || !fullAccess(q.person)) {
+	if string(botDutyJSON(prevDuty)) != string(botDutyJSON(r.Settings.Duty)) && !fullAccess(q.person) {
 		return out, fail(403, "Only the owner changes a bot's duty")
 	}
 	var changed int64

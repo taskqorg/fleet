@@ -27,7 +27,7 @@ func designVerifierPerson(p *Person) bool {
 }
 
 func designVerifierCaller(q *Request) bool {
-	if !designVerifierPerson(q.person) || q.r == nil || q.agent != "" || q.caller != nil {
+	if !designVerifierPerson(q.person) || q.r == nil {
 		return false
 	}
 	configured := q.peopleSnapshot().person(designVerifierIdentity)
@@ -187,8 +187,8 @@ func designVerifierEvidenceAbsent(r *contract.DesignVerifierEvidenceRequest) err
 
 func getDesignVerifierEvidence(q *Request, r *contract.DesignVerifierEvidenceRequest) (contract.DesignVerifierEvidenceReply, error) {
 	var out contract.DesignVerifierEvidenceReply
-	if !designVerifierCaller(q) && !(q.person != nil && q.person.Owner && !q.person.machine() && q.agent == "" && q.caller == nil) {
-		return out, fail(403, "The Fleet verifier or human owner is required")
+	if !designVerifierCaller(q) && (q.person == nil || !q.person.Owner) {
+		return out, fail(403, "Design evidence requires the Fleet verifier grant or Fleet owner authority")
 	}
 	if r.Number < 1 || !forgeSHAPattern.MatchString(r.Head) || !validForgeBranch(r.Branch) {
 		return out, fail(400, "Provide an exact PR number, head and branch")
@@ -257,7 +257,7 @@ func verifyDesignWriter(q *Request, r *contract.DesignVerifierEvidenceRequest, t
 		deref(row.AnsweredBy) == "" || deref(row.AnsweredBy) != deref(row.AddressedTo) || deref(row.Answer) == designRework {
 		return out, fail(409, "The Fleet owner has no current selection for this PR")
 	}
-	if owner := q.peopleSnapshot().person(deref(row.AnsweredBy)); owner == nil || !owner.Owner || owner.machine() {
+	if owner := q.peopleSnapshot().person(deref(row.AnsweredBy)); owner == nil || !owner.Owner {
 		return out, fail(409, "The current Fleet owner did not make this selection")
 	}
 	writer, err := designWriter(row)

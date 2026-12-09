@@ -72,3 +72,74 @@ func TestDispatchPassIsolatesExecutionInvariant(t *testing.T) {
 		t.Fatalf("dispatch Problems=%d err=%v", problems, err)
 	}
 }
+
+// A queued bot run with unavailable authority stays parked without a start command.
+func TestDispatchBotPermissionWait(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	var session contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"projectId": "desiign", "profileId": "codex-researcher",
+		"requestId": "bot-permission-wait", "text": "Invented queued bot work"}, e.ownerHeaders(), &session)
+	id, _ := jsonText(session.ExecutionId)
+	lifecycleSQL(t, e, `UPDATE execution SET data=data||'{"botContext":{"botId":"unavailable-bot"}}' WHERE id=$1`, id)
+	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	var state, reason string
+	var commands int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, coalesce(wait_reason,''),
+		(SELECT count(*) FROM command WHERE execution_id=$1) FROM execution WHERE id=$1`, id).
+		Scan(&state, &reason, &commands); err != nil {
+		t.Fatal(err)
+	}
+	if state != "preparing" || reason != "permission" || commands != 0 {
+		t.Fatalf("bot state %q, wait %q, commands %d", state, reason, commands)
+	}
+}
+
+func TestDispatchTaskWaitsForWriteGrant(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	t.Setenv("FLEET_DEFAULT_ACCOUNT_BINDING", "")
+	const member, project, host = "member@trial.test", "desiign", "permission-host"
+	var registered contract.HostWriteReply
+	e.opInto(t, "hosts_register", doc{"id": host, "holder": member}, e.ownerHeaders(), &registered)
+	headers := map[string]string{"Authorization": "Bearer " + deref(registered.Secret)}
+	poll := func() {
+		t.Helper()
+		if code, _ := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
+			HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(), ProjectRoots: []string{project},
+			Capabilities: []string{string(contract.CapabilityStartAccessV1), "codex"},
+		}, headers); code != 200 {
+			t.Fatalf("poll: %d", code)
+		}
+	}
+	poll()
+	asMember := e.ownerHeaders()
+	asMember["X-Fleet-Person"] = member
+	var task contract.TaskDetail
+	e.opInto(t, "task_create", doc{"title": "Dispatch grant fixture", "projectId": project}, asMember, &task)
+	var started contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"projectId": project, "taskId": task.Id, "hostId": host,
+		"profileId": "codex-researcher", "requestId": "dispatch-permission", "text": "Fixture work"}, asMember, &started)
+	id, _ := jsonText(started.ExecutionId)
+	lifecycleSQL(t, e, "UPDATE person SET roles=ARRAY['viewer'] WHERE email=$1", member)
+	if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+		t.Fatal(err)
+	}
+	count := func(want int, waiting bool) {
+		t.Helper()
+		var reason string
+		var commands int
+		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(wait_reason,''),
+			(SELECT count(*) FROM command WHERE execution_id=$1 AND kind='start') FROM execution WHERE id=$1`, id).
+			Scan(&reason, &commands)
+		if err != nil || commands != want || (reason == "permission") != waiting {
+			t.Fatalf("wait=%q start commands=%d error=%v", reason, commands, err)
+		}
+	}
+	count(0, true)
+	lifecycleSQL(t, e, "UPDATE person SET roles=ARRAY['operator'] WHERE email=$1", member)
+	poll()
+	count(1, false)
+	poll()
+	count(1, false)
+}

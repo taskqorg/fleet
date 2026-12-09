@@ -51,10 +51,6 @@ SELECT DISTINCT ON (c.host_id) c.host_id, c.execution_id, c.payload, c.seq,
       (x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started')))
  ORDER BY c.host_id, reuse DESC, c.seq DESC;
 
--- name: AccountTakesWork :one
--- A subscription, by id or name, that takes new work (intake all).
-SELECT EXISTS (SELECT 1 FROM managed_account WHERE intake='all' AND (id= @account::text OR name= @account::text));
-
 -- name: AccountQuotaAliases :many
 SELECT a.id, p.id AS quota_account_id, a.quota_identity_fingerprint
  FROM managed_account a JOIN managed_account p ON p.id=a.quota_account_id
@@ -217,3 +213,8 @@ SELECT kind, payload FROM command
 WHERE execution_id = @execution_id AND host_id = @host_id
   AND (kind='start' OR (kind='account-inspect' AND payload #>> '{payload,mode}'='limits'))
 ORDER BY seq DESC LIMIT 1;
+
+-- name: AccountRowForHandout :one
+-- Serialize first command delivery with a holder, intake or take-grant change.
+SELECT * FROM managed_account WHERE id = @id::text AND tombstoned_at IS NULL
+FOR SHARE NOWAIT;

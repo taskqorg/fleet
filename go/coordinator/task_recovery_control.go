@@ -85,9 +85,6 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if err != nil {
 		return out, err
 	}
-	if !duty && !directsProjectRecoveryTask(q, p, t) {
-		return out, recoveryAuthorityRefusal(action)
-	}
 	if action == "retry" && latest.ID != retrySource {
 		return out, fail(409, "The worker turn is no longer current")
 	}
@@ -179,8 +176,7 @@ func recoveryAuthorityRefusal(action string) error {
 }
 
 func recoveryOperatorAllowed(q *Request, p db.Problem) (bool, error) {
-	if q.agent != "" || q.person == nil || isViewer(q.person) ||
-		(!fullAccess(q.person) && !hasRole(q.person, "operator")) ||
+	if !mayEditProject(q) ||
 		deref(p.ProjectID) == "" || !mayAccessProjectID(q.person, *p.ProjectID) || p.Source != "task-recovery" {
 		return false, nil
 	}
@@ -194,12 +190,8 @@ func recoveryOperatorAllowed(q *Request, p db.Problem) (bool, error) {
 	if errors.Is(err, errNotFound) {
 		return false, nil
 	}
-	return err == nil && directsProjectRecoveryTask(q, p, task), err
-}
-
-func directsProjectRecoveryTask(q *Request, p db.Problem, task db.Task) bool {
-	return deref(task.ProjectID) == deref(p.ProjectID) && strings.HasPrefix(p.Cause, taskRecoveryCause(task.ID, "")) &&
-		(deref(task.DirectedBy) == q.person.Email || q.person.MachineProjects == nil && fullAccess(q.person))
+	return err == nil && deref(task.ProjectID) == deref(p.ProjectID) &&
+		strings.HasPrefix(p.Cause, taskRecoveryCause(task.ID, "")), err
 }
 
 func assignedRecoveryBot(q *Request, p db.Problem, bot string) bool {

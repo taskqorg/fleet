@@ -308,3 +308,237 @@ func replayNativeEvent(t *testing.T, e *testCoordEnv, headers map[string]string,
 		t.Fatalf("%s event for %s returned HTTP %d: %v", kind, run, code, body)
 	}
 }
+
+// A pending placement change with unavailable authority must keep the caller's message and native state.
+func TestSessionTransitionPermissionQueuesMessage(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	h := e.ownerHeaders()
+	session := newID()
+	lifecycleSQL(t, e, "UPDATE person SET roles=ARRAY['viewer'] WHERE email='member@trial.test'")
+	lifecycleSQL(t, e, `INSERT INTO session(id, project_id, directed_by, payload)
+		VALUES ($1,'desiign','member@trial.test',
+			jsonb_build_object('pendingTransition',jsonb_build_object('sessionId',$1::text,'projectId','desiign')))`, session)
+	var result contract.MessageSendReply
+	e.opInto(t, "message_send", doc{"sessionId": session, "requestId": "queued-transition-message",
+		"text": "Retain the invented turn."}, h, &result)
+	if got, _ := jsonText(result["error"]); got != errSessionTransitionPermission.Error() {
+		t.Fatalf("message wait reason = %q", got)
+	}
+	if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+		return agentPromoteOnly(q, session)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var state, reason string
+	var runs int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, payload->>'error',
+		(SELECT count(*) FROM execution WHERE session_id=$1)
+		FROM queued_message WHERE session_id=$1 AND request_id='queued-transition-message'`, session).
+		Scan(&state, &reason, &runs); err != nil || state != "queued" || reason != errSessionTransitionPermission.Error() || runs != 0 {
+		t.Fatalf("message state %q, reason %q, started %d runs (%v)", state, reason, runs, err)
+	}
+}
+
+func TestQueuedTaskMessageRechecksAuthority(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const sender, recipient, project = "outsider@trial.test", "member@trial.test", "desiign"
+	lifecycleSQL(t, e, "INSERT INTO person_grant (email,object_kind,object_id) VALUES($1,'project',$2)", sender, project)
+	recipientHeaders := e.ownerHeaders()
+	recipientHeaders["X-Fleet-Person"] = recipient
+	var task contract.TaskDetail
+	e.opInto(t, "task_create", doc{"title": "Queue grant fixture", "projectId": project}, recipientHeaders, &task)
+	var start contract.SessionStartReply
+	e.opInto(t, "session_start", doc{"projectId": project, "taskId": task.Id, "profileId": "codex-researcher",
+		"requestId": "initial-fixture-work", "text": "First fixture turn"}, recipientHeaders, &start)
+	session, first := start.SessionId, rawText(start.ExecutionId)
+	headers := e.ownerHeaders()
+	headers["X-Fleet-Person"] = sender
+	send := func(request string) int {
+		t.Helper()
+		code, _ := e.callJSON(t, "POST", "/api/ops/message_send",
+			doc{"sessionId": session, "requestId": request, "text": "Fixture message"}, headers)
+		return code
+	}
+	if code := send("grant-checked-message"); code != 200 {
+		t.Fatalf("matching grants did not admit the message: %d", code)
+	}
+	lifecycleSQL(t, e, `INSERT INTO api_connection(id,name,provider,holder,payload)
+		VALUES('connection:invented-private','invented-private','tavily',$1,'{"intake":"all"}')`, recipient)
+	lifecycleSQL(t, e, `INSERT INTO run_token(id,execution_id,project_id,payload)
+		VALUES('invented-steer-token',$1,$2,'{"connections":["invented-private"]}')`, first, project)
+	checkActive := func(want bool) {
+		t.Helper()
+		err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+			person, err := resolvePersonLive(q, sender)
+			if err != nil {
+				return err
+			}
+			got, err := activeTaskConnectionsCovered(q, person, first, project)
+			if err == nil && got != want {
+				t.Errorf("live token coverage = %t, want %t", got, want)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkActive(false)
+	lifecycleSQL(t, e, `UPDATE session SET payload=jsonb_set(payload,'{agentConfig,connections}','["invented-private"]') WHERE id=$1`, session)
+	if code := send("stale-profile"); code != 200 {
+		t.Fatalf("the old session snapshot refused a valid message: %d", code)
+	}
+	lifecycleSQL(t, e, "DELETE FROM queued_message WHERE session_id=$1 AND request_id='stale-profile'", session)
+	var definition string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT r.content FROM definition d JOIN definition_revision r
+		ON r.kind=d.kind AND r.id=d.id AND r.revision=d.head WHERE d.kind='agent' AND d.id='codex-researcher'`).Scan(&definition); err != nil {
+		t.Fatal(err)
+	}
+	profile, err := recordRaw([]byte(definition))
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile["connections"] = jsonBytes([]string{"invented-private"})
+	content := jsonBytes(profile)
+	lifecycleSQL(t, e, `UPDATE definition_revision r SET content=$1, content_sha=$2 FROM definition d
+		WHERE d.kind='agent' AND d.id='codex-researcher' AND r.kind=d.kind AND r.id=d.id AND r.revision=d.head`,
+		string(content), sha256Text(string(content)))
+	const steerHost = "windows"
+	steerHeaders := map[string]string{"Authorization": "Bearer " + e.registerHost(t, steerHost)}
+	lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES($1,now(),'{"capabilities":["steer"]}')
+		ON CONFLICT(id) DO UPDATE SET payload=excluded.payload`, steerHost)
+	// The active run requested a connection that was unavailable at mint. The holder
+	// grant now exists, but its issued token still has no connection.
+	lifecycleSQL(t, e, `UPDATE execution SET state='running',host_id=$2,
+		data=jsonb_set(data,'{agentConfig,connections}','["invented-private"]') WHERE id=$1`, first, steerHost)
+	lifecycleSQL(t, e, `UPDATE run_token SET payload='{"connections":[]}' WHERE id='invented-steer-token'`)
+	if code, body := e.callJSON(t, "POST", "/api/ops/message_send", doc{
+		"sessionId": session, "requestId": "active-steer", "text": "Invented steer", "delivery": "steer"}, headers); code != 200 {
+		t.Fatalf("the next-turn profile blocked a valid active steer: %d %v", code, body)
+	}
+	var state string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM queued_message WHERE session_id=$1 AND request_id='active-steer'", session).Scan(&state); err != nil || state != "steering" {
+		t.Fatalf("active delivery is %q (%v)", state, err)
+	}
+	if code, body := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms",
+		doc{"hostId": steerHost, "activeExecutions": []string{first}}, steerHeaders); code != 200 ||
+		!strings.Contains(js(body["commands"]), "Invented steer") {
+		t.Fatalf("the issued token did not allow the first steer handoff: %d %v", code, body)
+	}
+	lifecycleSQL(t, e, `UPDATE run_token SET payload='{"connections":["invented-private"]}' WHERE id='invented-steer-token'`)
+	if code := send("private-connection"); code != 403 {
+		t.Fatalf("a new message gained a private connection: %d", code)
+	}
+	lifecycleSQL(t, e, "UPDATE session SET payload=payload #- '{agentConfig,connections}' WHERE id=$1", session)
+	lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE id=$1", first)
+	check := func(wantState string, wantRuns int) {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error { return agentPromoteOnly(q, session) }); err != nil {
+			t.Fatal(err)
+		}
+		var state, reason string
+		var runs int
+		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,coalesce(payload->>'error',''),
+			(SELECT count(*) FROM execution WHERE session_id=$1)
+			FROM queued_message WHERE session_id=$1 AND request_id='grant-checked-message'`, session).
+			Scan(&state, &reason, &runs)
+		if err != nil || state != wantState || runs != wantRuns || (state == "queued" && reason != errTaskMessagePermission.Error()) {
+			t.Fatalf("state=%q reason=%q runs=%d error=%v", state, reason, runs, err)
+		}
+	}
+	check("queued", 1)
+	lifecycleSQL(t, e, `UPDATE api_connection SET payload=jsonb_set(payload,'{access}',jsonb_build_object('projects',ARRAY[$1::text]))
+		WHERE name='invented-private'`, project)
+	checkActive(true)
+	lifecycleSQL(t, e, "DELETE FROM person_grant WHERE email=$1 AND object_kind='project' AND object_id=$2", sender, project)
+	check("queued", 1)
+	lifecycleSQL(t, e, "INSERT INTO person_grant (email,object_kind,object_id) VALUES($1,'project',$2)", sender, project)
+	check("started", 2)
+	check("started", 2)
+}
+
+func TestHostHandoffRechecksMessageAndDirectorGrants(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host, project, author = "windows", "desiign", "member@trial.test"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by) VALUES('handoff-grant',$1,$2)`, project, author)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,session_id,project_id,host_id,directed_by,data) VALUES
+		('handoff-start','agent_run','preparing','handoff-grant',$1,$2,$3,'{}'),
+		('handoff-steer','agent_run','running','handoff-grant',$1,$2,$4,'{}')`, project, host, author, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,project_id,kind,status,handed_out,payload) VALUES
+		('handoff-start-command','handoff-start','handoff-grant',$1,$2,'start','pending',false,'{"payload":{"harness":"codex","text":"Invented start"}}'),
+		('handoff-steer-command','handoff-steer','handoff-grant',$1,$2,'steer','pending',false,'{"payload":{"text":"Invented steer"}}')`, host, project)
+	lifecycleSQL(t, e, `INSERT INTO queued_message(id,session_id,project_id,state,execution_id,steer_command_id,sent_by,created_at,payload)
+		VALUES('handoff-steer-message','handoff-grant',$1,'steering','handoff-steer','handoff-steer-command',$2,now(),
+			jsonb_build_object('authoritySender',$2::text))`, project, author)
+	lifecycleSQL(t, e, "UPDATE person SET roles=ARRAY['viewer'] WHERE email=$1", author)
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+		VALUES('handoff-subscription','Invented subscription','codex',$1,'all','{}')`, testOwnerEmail)
+	lifecycleSQL(t, e, `UPDATE execution SET data=jsonb_build_object('effectiveAccount',
+		jsonb_build_object('accountId','handoff-subscription','holder',$1::text,'hostId',$2::text))
+		WHERE id='handoff-start'`, testOwnerEmail, host)
+	lifecycleSQL(t, e, `INSERT INTO session(id,directed_by,director_access_revoked_at)
+		VALUES('handoff-private',$1,now())`, author)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,session_id,host_id,directed_by,data)
+		VALUES('handoff-private-start','agent_run','preparing','handoff-private',$1,$2,
+			jsonb_build_object('messageSender',$2::text))`, host, author)
+	lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,handed_out,payload)
+		VALUES('handoff-private-command','handoff-private-start','handoff-private',$1,'start','pending',false,
+			'{"payload":{"harness":"codex","text":"Invented private start"}}')`, host)
+	poll := func() doc {
+		t.Helper()
+		code, body := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{"hostId": host,
+			"activeExecutions": []string{"handoff-steer"}}, headers)
+		if code != 200 {
+			t.Fatalf("poll returned HTTP %d: %v", code, body)
+		}
+		return body
+	}
+	poll()
+	var reason string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT wait_reason FROM execution WHERE id='handoff-start'").Scan(&reason); err != nil || reason != "permission" {
+		t.Fatalf("first handout wait = %q (%v)", reason, err)
+	}
+	for _, id := range []string{"handoff-start-command", "handoff-steer-command"} {
+		var handed bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT handed_out FROM command WHERE id=$1", id).Scan(&handed); err != nil || handed {
+			t.Fatalf("command %s handed out without write authority: %t (%v)", id, handed, err)
+		}
+	}
+	lifecycleSQL(t, e, "UPDATE person SET roles=ARRAY['operator'] WHERE email=$1", author)
+	poll()
+	var handed bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT handed_out FROM command WHERE id='handoff-start-command'").Scan(&handed); err != nil || handed {
+		t.Fatalf("a withdrawn take grant left the subscription usable: %t (%v)", handed, err)
+	}
+	lifecycleSQL(t, e, `UPDATE managed_account SET payload=jsonb_build_object('take',jsonb_build_object('projects',ARRAY[$1::text]))
+		WHERE id='handoff-subscription'`, project)
+	revocation, err := e.ownerStore.pool.Begin(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer revocation.Rollback(e.ctx)
+	if _, err := revocation.Exec(e.ctx, "UPDATE managed_account SET payload='{}' WHERE id='handoff-subscription'"); err != nil {
+		t.Fatal(err)
+	}
+	poll()
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT handed_out FROM command WHERE id='handoff-start-command'").Scan(&handed); err != nil || handed {
+		t.Fatalf("a concurrent take-grant update did not fence handout: %t (%v)", handed, err)
+	}
+	if err := revocation.Commit(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `UPDATE managed_account SET payload=jsonb_build_object('take',jsonb_build_object('projects',ARRAY[$1::text]))
+		WHERE id='handoff-subscription'`, project)
+	poll()
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT handed_out FROM command WHERE id='handoff-start-command'").Scan(&handed); err != nil || !handed {
+		t.Fatalf("restoring the take grant did not release the start: %t (%v)", handed, err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT handed_out FROM command WHERE id='handoff-private-command'").Scan(&handed); err != nil || handed {
+		t.Fatalf("a live roster identity revived a revoked private grant: %t (%v)", handed, err)
+	}
+	lifecycleSQL(t, e, "UPDATE managed_account SET payload='{}' WHERE id='handoff-subscription'")
+	if body := poll(); !strings.Contains(js(body["commands"]), "handoff-start-command") {
+		t.Fatalf("the committed handout did not replay: %v", body)
+	}
+}

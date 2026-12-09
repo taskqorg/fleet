@@ -111,8 +111,8 @@ func TestAccessRecipeText(t *testing.T) {
 	}
 }
 
-// Requirement: a personal token reaches an access connection only when its minting person sees the connection's
-// project; an agent or a person without the project does not.
+// Requirement: personal-token configuration requires the connection's project grant.
+// Execution tokens cannot use the personal-token path.
 func TestAccessTokenAllowed(t *testing.T) {
 	c := apiConnection{Name: "fleet-postgres", Provider: "project-postgres", Access: connAccess{Projects: []string{"fleet"}}}
 	name := "mac-claude"
@@ -129,8 +129,12 @@ func TestAccessTokenAllowed(t *testing.T) {
 	if accessTokenAllowed(&Request{person: other}, c, run) {
 		t.Error("a person without project fleet got its database")
 	}
-	if accessTokenAllowed(&Request{person: owner, agent: "execution:1"}, c, run) || accessTokenAllowed(&Request{person: owner}, c, mintRun{}) {
-		t.Error("an agent or a run token passed the personal-token rule")
+	if !accessTokenAllowed(&Request{person: owner, agent: "execution:1"}, c, run) {
+		t.Error("the delegated grant was refused for existing personal-token configuration")
+	}
+	if accessTokenAllowed(&Request{person: other, agent: "execution:2"}, c, run) ||
+		accessTokenAllowed(&Request{person: owner}, c, mintRun{}) {
+		t.Error("an unrelated grant or an execution token passed the personal-token rule")
 	}
 	if accessTokenAllowed(&Request{person: owner}, apiConnection{Provider: "tavily", Access: c.Access}, run) {
 		t.Error("the rule reached a non-access connection")

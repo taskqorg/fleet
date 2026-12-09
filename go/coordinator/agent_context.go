@@ -41,42 +41,50 @@ func knownHost(q *Request, id string) (bool, error) {
 }
 
 func refreshProfile(q *Request, s *agentSession) error {
+	changed, err := resolveCurrentProfile(q, s)
+	if err != nil || !changed {
+		return err
+	}
+	return sessionPut(q, s)
+}
+
+func resolveCurrentProfile(q *Request, s *agentSession) (bool, error) {
 	p, ok := s.profile()
 	if !ok {
-		return nil
+		return false, nil
 	}
 	profile, err := readTrustedProfile(q, p.ID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	source := json.RawMessage(jsonBytes(profile))
 	target, _ := profileOf(source)
 	if s.ModelBinding != nil {
 		if target.ModelClass != s.ModelBinding.Class.Id {
 			// A changed class is a new placement and requires an explicit session transition.
-			return nil
+			return false, nil
 		}
 		previous := s.ModelBinding.Profile
 		oldConfig := s.AgentConfig
 		if err := retainSessionModel(q, s, source); err != nil {
-			return err
+			return false, err
 		}
 		if bytes.Equal(oldConfig, s.AgentConfig) && previous.ContentSha == s.ModelBinding.Profile.ContentSha &&
 			previous.Revision == s.ModelBinding.Profile.Revision {
-			return nil
+			return false, nil
 		}
-		return sessionPut(q, s)
+		return true, nil
 	}
 	if p.ModelClass == "" && target.ModelClass != "" {
 		// A legacy fixed session keeps its existing pair when the profile starts using a class.
-		return nil
+		return false, nil
 	}
 	if p.ModelClass != "" && !bytes.Equal(s.AgentConfig, source) {
 		s.AgentConfig = source
-		return sessionPut(q, s)
+		return true, nil
 	}
 	s.AgentConfig = source
-	return nil
+	return false, nil
 }
 
 // retainSessionModel reapplies a profile revision with the session's already selected pair.
@@ -640,47 +648,6 @@ func makeHandoff(q *Request, s *agentSession, turns []agentTurn, strategy, sourc
 
 var accountPattern = regexp.MustCompile(`^(?:[a-z][a-z0-9-]{0,79}|[a-f0-9-]{36})$`)
 
-func personChoosesConversationAccount(q *Request) bool {
-	return q.agent == "" && q.caller == nil && q.person != nil && !q.person.machine()
-}
-
-// The trusted profile id is the subscription-testing designation in fleet-people-access.md.
-func subscriptionTestingProfile(id string) bool {
-	switch id {
-	case "pins-qualify-codex", "pins-qualify-claude", "pins-qualify-antigravity":
-		return true
-	}
-	return false
-}
-
-func checkConversationAccount(q *Request, profileID, account string) error {
-	if personChoosesConversationAccount(q) {
-		return nil
-	}
-	if !subscriptionTestingProfile(profileID) {
-		return fail(403, "Only a person or a subscription-testing profile may change the conversation account")
-	}
-	if account == "" {
-		return nil
-	}
-	ok, err := q.db().AccountTakesWork(q.ctx(), account)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fail(403, "Account not available")
-	}
-	return nil
-}
-
-func checkConversationProfileChange(q *Request, s agentSession, profileID string) error {
-	current, _ := s.profile()
-	if s.Account != "" && subscriptionTestingProfile(current.ID) && !subscriptionTestingProfile(profileID) && !personChoosesConversationAccount(q) {
-		return fail(403, "Clear the subscription-testing account before switching to an ordinary profile")
-	}
-	return nil
-}
-
 // sideOf: a continuation side: its key, model, effort and the rest of its profile (canonical).
 func sideOf(key string, cfg json.RawMessage) [4]string {
 	p, ok := profileOf(cfg)
@@ -703,8 +670,7 @@ func agentTransition(q *Request, b agentTransitionArgs) (contract.SessionTransit
 	return applySessionTransition(q, b, false)
 }
 
-// A pending transition passed the account check when it was queued. The actor that
-// sends the next turn has no bearing on that already authorized choice.
+// A pending transition uses the conversation's recorded project authority.
 func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (contract.SessionTransitionReply, error) {
 	var none contract.SessionTransitionReply
 	sid := b.SessionID
@@ -715,7 +681,7 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 	if err != nil {
 		return none, err
 	}
-	if err := sessionDirects(q, &s); err != nil {
+	if err := sessionRunSettingsAccess(q, s); err != nil {
 		return none, err
 	}
 	if s.ReviewPending {
@@ -741,8 +707,14 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 			return none, err
 		}
 		project = p
-		if dir := q.peopleSnapshot().person(firstString(s.DirectedBy, director(q))); !mayAccessProjectID(dir, p) {
-			return none, fail(403, "Project outside director grants")
+		if !pending {
+			person, err := resolvePersonLive(q, firstString(s.DirectedBy, director(q)))
+			if err != nil {
+				return none, err
+			}
+			if !mayAccessProjectID(person, p) {
+				return none, fail(403, "The conversation lacks current access to the destination project")
+			}
 		}
 		if p != s.ProjectID && (fleetDesigner(s.ProjectID, current.ID) || fleetDesigner(p, pid)) {
 			return none, fail(409, "Start a separate Fleet design conversation in its project")
@@ -755,7 +727,11 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 			return none, err
 		}
 		for _, e := range es {
-			if e.TaskID != "" && e.dispatchProject() != p {
+			executionProject := e.ProjectID
+			if e.Dispatch != nil && e.Dispatch.ProjectID != nil {
+				executionProject = e.dispatchProject()
+			}
+			if e.TaskID != "" && executionProject != p {
 				return none, fail(409, "Task-bound session cannot change project")
 			}
 		}
@@ -774,16 +750,6 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 	}
 	profile := json.RawMessage(jsonBytes(profileDoc))
 	target, _ := profileOf(profile)
-	if !pending {
-		if err := checkConversationProfileChange(q, s, target.ID); err != nil {
-			return none, err
-		}
-		if hasAcct {
-			if err := checkConversationAccount(q, target.ID, acct); err != nil {
-				return none, err
-			}
-		}
-	}
 	if a, err := agentActive(q, sid); err != nil || a != nil {
 		if err != nil {
 			return none, err
@@ -961,9 +927,6 @@ func sessionFork(q *Request, r *contract.SessionForkRequest) (agentForkRecord, e
 		last = &es[len(es)-1]
 	}
 	account := source.Account
-	if !personChoosesConversationAccount(q) && !subscriptionTestingProfile(profile.ID) {
-		account = ""
-	}
 	native := source.NativeSessionID
 	strategy, reason := "context_transfer", "host_capability_missing"
 	switch {
@@ -1399,11 +1362,6 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	if err := machineRequestProfile(q, project, role, profileID, pre, r, machineReview); err != nil {
 		return none, err
 	}
-	if given["account"] {
-		if err := checkConversationAccount(q, profileID, deref(r.Account)); err != nil {
-			return none, err
-		}
-	}
 	mappedReviewer := pid != "" && (role == "" || role == "reviewer") &&
 		profileID != "" && presetSettingsOf(project).Roles["reviewer"] == profileID
 	fixedReview := standardReviewChoice(profileID)
@@ -1539,12 +1497,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		if taskID, err = taskFor(q, deref(r.TaskId), pid, true); err != nil {
 			return none, err
 		}
-		if err := machineTaskDirector(q, taskID); err != nil {
-			return none, err
-		}
 		if held, err := q.db().AgentTaskHeld(q.ctx(), taskID); err != nil {
 			return none, err
-		} else if held && q.agent != "" { // Held waits for the person (fleet-pm-agent.md §4)
+		} else if held {
 			return none, fail(409, "Task is Held: release it first")
 		}
 	}

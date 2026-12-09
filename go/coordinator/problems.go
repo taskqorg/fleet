@@ -596,9 +596,6 @@ func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGe
 	if p.Source == "task-recovery" {
 		out.Recovery, err = problemRecoveryEligibility(q, p, r)
 	}
-	if err == nil && out.Recovery == nil && q.person != nil && q.person.MachineProjects != nil {
-		return contract.ProblemGetReply{}, errNotFound
-	}
 	return out, err
 }
 
@@ -616,15 +613,15 @@ func problemCaller(q *Request) (bot, session string) {
 	return bot, e.SessionID
 }
 
-// problemMayAct: the owner bot (its run), or a person with full access (the owner).
+// problemMayAct checks the assigned bot's problem grant or Fleet administration access.
 func problemMayAct(q *Request, p db.Problem) error {
 	if bot, _ := problemCaller(q); bot != "" {
-		if p.OwnerBotID != nil && *p.OwnerBotID == bot {
+		if p.OwnerBotID != nil && *p.OwnerBotID == bot && (p.ProjectID == nil || mayAccessProjectID(q.person, *p.ProjectID)) {
 			return nil
 		}
 		return fail(403, "Only the problem's owner bot or the owner acts on it")
 	}
-	if q.agent == "" && fullAccess(q.person) {
+	if q.person != nil && fullAccess(q.person) {
 		return nil
 	}
 	return fail(403, "Only the problem's owner bot or the owner acts on it")

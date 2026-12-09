@@ -51,28 +51,15 @@ func machineTaskConversation(q *Request, s agentSession) error {
 		return nil
 	}
 	if s.TaskID == "" {
-		if s.DirectedBy == q.person.Email && s.ReviewRequestHash != "" && s.Preset == "review" &&
+		if s.ReviewRequestHash != "" && s.Preset == "review" &&
 			s.Role == "reviewer" && s.Access == "read" && s.Branch != nil && !*s.Branch {
 			return machineReviewCaller(q, s.ProjectID, s.CreatedBySessionID)
 		}
 		return fail(403, "A machine operator messages only task conversations")
 	}
-	if s.DirectedBy != q.person.Email {
-		return fail(403, "Start a task conversation as this machine identity to direct a new turn")
-	}
-	return machineTaskDirector(q, s.TaskID)
-}
-
-func machineTaskDirector(q *Request, id string) error {
-	if q.person == nil || q.person.MachineProjects == nil {
-		return nil
-	}
-	task, err := taskLoad(q, id)
-	if err != nil {
-		return err
-	}
-	if deref(task.DirectedBy) != q.person.Email {
-		return fail(403, "A machine operator must take direction of the task first")
+	if s.ProjectID == "" || !mayAccessProjectID(q.person, s.ProjectID) || s.DirectorAccessRevokedAt != nil ||
+		s.BotID != "" || s.PipelineRunID != "" || (s.DeliveryID != "" && s.DeliveryID != s.TaskID) {
+		return fail(403, "Machine messages require a granted, project-bound task conversation")
 	}
 	return nil
 }

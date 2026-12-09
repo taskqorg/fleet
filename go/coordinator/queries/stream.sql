@@ -45,7 +45,3 @@ SELECT seq FROM change WHERE seq = ANY(@seqs::bigint[]);
 -- name: StreamPruneChanges :exec
 -- Expire the reconnect log: up to 10000 changes older than 24 hours.
 DELETE FROM change WHERE seq IN (SELECT seq FROM change WHERE at < now()-interval '24 hours' ORDER BY at LIMIT 10000);
-
--- name: StreamSetMachineScope :exec
--- Apply the machine feed policy to every read in this poll, including cursor and horizon checks.
-SELECT set_config('fleet.machine_change_feed', 'on', true);

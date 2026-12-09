@@ -2050,8 +2050,7 @@ func insertTask(q *Request, v newTask) (string, error) {
 			return "", err
 		}
 		if deref(v.ProjectID) == "" || deref(dependent.ProjectID) != deref(v.ProjectID) ||
-			!mayAccessProjectID(q.person, deref(v.ProjectID)) ||
-			(!fullAccess(q.person) && deref(dependent.DirectedBy) != v.DirectedBy) {
+			!mayAccessProjectID(q.person, deref(v.ProjectID)) {
 			return "", fail(403, "An inverse dependency requires authority over both tasks in the same project")
 		}
 		if !openTask[string(dependent.State)] {
@@ -2122,9 +2121,8 @@ func resolveTaskDependency(q *Request, taskID, blocker, replacement string) erro
 	if err != nil {
 		return err
 	}
-	if q.person == nil || q.agent != "" || !mayAccessProjectID(q.person, deref(t.ProjectID)) ||
-		(!fullAccess(q.person) && q.person.Email != deref(t.DirectedBy)) {
-		return fail(403, "The task director or Fleet owner must resolve the dependency")
+	if !mayEditProject(q) || !mayAccessProjectID(q.person, deref(t.ProjectID)) {
+		return fail(403, "Resolving a dependency requires write access to the task project")
 	}
 	if !openTask[string(t.State)] {
 		return fail(409, "The dependent task is closed")

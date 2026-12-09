@@ -7,8 +7,8 @@ import (
 	"fleet/contract"
 )
 
-// A director's project grants must not let an ordinary agent add a subscription
-// requirement through any conversation operation. A person and qualification can.
+// A stored pin is a placement preference. The same authorized conversation operations
+// can set, retain and clear it regardless of the caller's credential.
 func TestConversationSubscriptionAuthority(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const project, account = "subscription-test", "invented-subscription"
@@ -45,24 +45,22 @@ func TestConversationSubscriptionAuthority(t *testing.T) {
 	}
 
 	start := doc{"projectId": project, "role": "worker", "requestId": "ordinary-start", "account": account}
-	call(true, "session_start", start, 403)
-	delete(start, "account")
 	ordinary := call(true, "session_start", start, 0).(contract.SessionStartReply)
-	checkAccount(ordinary.SessionId, "")
+	checkAccount(ordinary.SessionId, account)
 
 	transition := doc{"sessionId": ordinary.SessionId, "account": account}
-	call(true, "session_transition", transition, 403)
-	call(false, "session_transition", transition, 0)
+	call(true, "session_transition", transition, 0)
 	checkAccount(ordinary.SessionId, account)
-	call(true, "session_transition", doc{"sessionId": ordinary.SessionId, "account": nil}, 403)
+	call(true, "session_transition", doc{"sessionId": ordinary.SessionId, "account": nil}, 0)
+	checkAccount(ordinary.SessionId, "")
 	profile := doc{"sessionId": ordinary.SessionId, "profileId": "codex-researcher", "account": account}
-	call(true, "session_profile", profile, 403)
+	call(true, "session_profile", profile, 0)
 	delete(profile, "account")
 	call(true, "session_profile", profile, 0)
 	checkAccount(ordinary.SessionId, account)
 
 	fork := call(true, "session_fork", doc{"sessionId": ordinary.SessionId, "requestId": "ordinary-fork", "account": account}, 0).(contract.SessionForkReply)
-	checkAccount(fork.SessionId, "")
+	checkAccount(fork.SessionId, account)
 	fork = call(false, "session_fork", doc{"sessionId": ordinary.SessionId, "requestId": "person-fork"}, 0).(contract.SessionForkReply)
 	checkAccount(fork.SessionId, account)
 	call(false, "session_transition", doc{"sessionId": ordinary.SessionId, "account": nil}, 0)
@@ -75,7 +73,8 @@ func TestConversationSubscriptionAuthority(t *testing.T) {
 	start["role"], start["requestId"], start["account"] = "qualification", "qualification-start", account
 	qualification := call(true, "session_start", start, 0).(contract.SessionStartReply)
 	checkAccount(qualification.SessionId, account)
-	call(true, "session_transition", doc{"sessionId": qualification.SessionId, "profileId": "codex-researcher"}, 403)
+	call(true, "session_transition", doc{"sessionId": qualification.SessionId, "profileId": "codex-researcher"}, 0)
+	checkAccount(qualification.SessionId, account)
 	fork = call(true, "session_fork", doc{"sessionId": qualification.SessionId, "requestId": "qualification-fork"}, 0).(contract.SessionForkReply)
 	checkAccount(fork.SessionId, account)
 	call(true, "session_transition", doc{"sessionId": qualification.SessionId, "account": nil}, 0)

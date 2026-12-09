@@ -850,6 +850,8 @@ type dispatchExecution struct {
 	EffectiveAccount      json.RawMessage      `json:"effectiveAccount,omitempty"`
 	ConnectionsRefused    []string             `json:"connectionsRefused,omitempty"`
 	ContinuationKey       string               `json:"continuationKey,omitempty"`
+	MessageSender         string               `json:"messageSender,omitempty"`
+	MessageSenderProject  string               `json:"messageSenderProject,omitempty"`
 	LaunchTriggerID       string               `json:"launchTriggerId,omitempty"`
 	ForkOfNativeSessionID string               `json:"forkOfNativeSessionId,omitempty"`
 	HandoffID             string               `json:"handoffId,omitempty"`
@@ -1688,31 +1690,29 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if allowed, _, err := taskAutomaticStartAllowed(q, id); err != nil || !allowed {
 			return err
 		}
+		var permissionErr error
 		if e.BotContext != nil {
-			botErr := verifyQueuedBotAuthority(q, e.BotContext.BotID, deref(e.projectID()), deref(e.DirectedBy))
+			permissionErr = verifyQueuedBotAuthority(q, e.BotContext.BotID, deref(e.projectID()), deref(e.DirectedBy))
+		} else if project := deref(e.projectID()); project != "" {
+			principal := firstString(rawText(e.TakenFrom), deref(e.DirectedBy))
+			msg := "Queued work requires current write access to project " + project
+			permissionErr = verifyProjectActor(q, principal, project, msg, msg, true)
+		}
+		if permissionErr != nil {
 			var he *HTTPError
-			if botErr != nil && !asHTTP(botErr, &he) {
-				return botErr
+			if !asHTTP(permissionErr, &he) || he.Code != 403 {
+				return permissionErr
 			}
-			if he != nil {
-				claimed, err := claimRow(q, id)
-				if err != nil {
-					return err
-				}
-				if claimed != nil {
-					claimed.WaitReason, claimed.WaitDetail = nil, nil
-					delete(claimed.rest, "waitReason")
-					delete(claimed.rest, "waitDetail")
-					claimed.State, claimed.StopDetail = "cancelled", "start refused: "+he.Msg
-					if err := executionPut(q, claimed); err != nil {
-						return err
-					}
-					if err := q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{ID: id}); err != nil {
-						return err
-					}
-				}
+			claimed, err := claimRow(q, id)
+			if err != nil {
+				return err
+			}
+			if claimed == nil || (deref(claimed.WaitReason) == "permission" && deref(claimed.WaitDetail) == he.Msg) {
 				return nil
 			}
+			return q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{
+				ID: id, WaitReason: ptr("permission"), WaitDetail: &he.Msg,
+			})
 		}
 		if e.Dispatch != nil && e.Dispatch.Reviewer != "" && e.ParentExecutionID != nil {
 			if _, ready, err := delegationParentReady(q, *e.ParentExecutionID); err != nil || !ready {
@@ -1806,17 +1806,23 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			}
 			if _, err := a.startCandidate(q, claimed, best); err != nil {
 				var pending *designBuildWait
-				if errors.As(err, &pending) {
+				if errors.As(err, &pending) || errors.Is(err, errTaskMessagePermission) {
+					reason := err.Error()
+					if pending != nil {
+						reason = pending.reason
+					}
 					if err := exec(q, "ROLLBACK TO SAVEPOINT start_command"); err != nil {
 						return err
 					}
-					if retired, err := retireOrphanedDesignWriter(q, &queued, pending.reason); err != nil || retired {
-						return err
+					if pending != nil {
+						if retired, err := retireOrphanedDesignWriter(q, &queued, reason); err != nil || retired {
+							return err
+						}
 					}
-					if deref(e.WaitReason) == "permission" && deref(e.WaitDetail) == pending.reason {
+					if deref(e.WaitReason) == "permission" && deref(e.WaitDetail) == reason {
 						return nil
 					}
-					queued.WaitReason, queued.WaitDetail = ptr("permission"), &pending.reason
+					queued.WaitReason, queued.WaitDetail = ptr("permission"), &reason
 					if err := executionPut(q, &queued); err != nil {
 						return err
 					}
@@ -2727,6 +2733,27 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		subscriptionHolder = strPtr(binding.Holder)
 	}
 	granted := runConnections(jsonStrings(prof.Connections))
+	if deref(d.ProjectID) == "" && liveSession.row.DirectorAccessRevokedAt != nil {
+		return none, errTaskMessagePermission
+	}
+	if e.MessageSender != "" {
+		project := deref(d.ProjectID)
+		if e.MessageSenderProject != "" && e.MessageSenderProject != project {
+			return none, errTaskMessagePermission
+		}
+		sender, err := taskMessageSender(q, e.MessageSender, e.MessageSenderProject)
+		if err != nil {
+			return none, err
+		}
+		holder := deref(subscriptionHolder)
+		allowed, err := mayDirectTaskRun(q, sender, deref(e.DirectedBy), project, liveSession.AgentConfig, &holder)
+		if err != nil {
+			return none, err
+		}
+		if !allowed {
+			return none, errTaskMessagePermission
+		}
+	}
 	if !design && e.PipelineRunID == nil {
 		minted, err := mintGrantFor(q, mintRun{ExecutionID: &e.ID, DirectedBy: e.DirectedBy, SubscriptionHolder: subscriptionHolder, ProjectID: d.ProjectID,
 			ExperimentID: e.ExperimentID, PipelineRunID: liveSession.PipelineRunID}, granted)
