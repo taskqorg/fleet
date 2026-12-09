@@ -1,12 +1,14 @@
 package main
 
 import (
+	"database/sql"
 	"errors"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -49,9 +51,15 @@ func TestWorkerSettlementCause(t *testing.T) {
 
 // A proven pre-turn refusal fails after cleanup. An unclassified protocol
 // error keeps its outcome unknown. Neither creates a reusable fresh thread.
+// A rejected resume keeps Codex's own message, redacted and capped, beside the classified reason, and its close
+// reports stdoutClosed false: the reader stops at the refusal, so the coordinator must not wait for stdout EOF.
+// Risk: 2026-12-09 owner-mac run 7f07975f failed on thread/resume RPC -32603 with no message kept, and the
+// coordinator skipped the fresh-thread restart because the close said stdoutClosed false (52 such runs in 14 days).
 func TestWorkerReportsCodexPreTurnFailure(t *testing.T) {
 	for _, tc := range []struct{ name, native, reply, status, reason string }{
 		{"resume", "recorded-thread", `printf '%s\n' '{"id":2,"error":{"code":-32600}}'`, "failed", "thread/resume rejected by Codex (RPC -32600)"},
+		{"resume internal error", "recorded-thread", `printf '%s\n' '{"id":2,"error":{"code":-32603,"message":"rollout   store busy:\n token=abc123secret ` + strings.Repeat("x", 300) + `"}}'`,
+			"failed", "thread/resume rejected by Codex (RPC -32603)"},
 		{"input too large", "", `printf '%s\n' '{"id":2,"result":{"thread":{"id":"fresh"}}}'
 read -r line
 printf '%s\n' '{"id":3,"error":{"code":-32602,"data":{"input_error_code":"input_too_large"}}}'`, "failed", "turn/start rejected by Codex (RPC -32602, input_too_large)"},
@@ -110,6 +118,34 @@ read -r line
 	 WHERE route='/api/hosts/events' AND json_extract(event.value,'$.type')='protocol.failed'`).Scan(&reason)
 	if err != nil || reason != wantReason {
 		t.Fatalf("protocol failure = %q, err = %v", reason, err)
+	}
+	var detail sql.NullString
+	if err := e.db.QueryRow(`SELECT json_extract(event.value,'$.data.detail') FROM outbox, json_each(body,'$.events') AS event
+	 WHERE route='/api/hosts/events' AND json_extract(event.value,'$.type')='protocol.failed'`).Scan(&detail); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(wantReason, "-32603") {
+		want := "rollout store busy: token=[REDACTED] " + strings.Repeat("x", 180-3-len("rollout store busy: token=[REDACTED] ")) + "..."
+		if detail.String != want {
+			t.Fatalf("protocol failure detail = %q, want %q", detail.String, want)
+		}
+	} else if detail.Valid {
+		t.Fatalf("protocol failure without a native message has detail %q", detail.String)
+	}
+	if strings.HasPrefix(wantReason, "thread/resume") {
+		// The close the coordinator's fresh-thread restart reads (go/coordinator TestTaskResumeRejectionContinuesVerification).
+		var stdoutClosed, turnCompleted, cleanupUnknown, remaining, exitCode int
+		if err := e.db.QueryRow(`SELECT json_extract(body,'$.processClosed.data.stdoutClosed'),
+		 json_extract(body,'$.processClosed.data.turnCompleted'), json_extract(body,'$.processClosed.data.cleanupUnknown'),
+		 json_extract(body,'$.processClosed.data.observedOwnedProcessesRemaining'), json_extract(body,'$.processClosed.data.exitCode')
+		 FROM outbox WHERE route='/api/hosts/receipts' AND json_extract(body,'$.status')='failed'`).
+			Scan(&stdoutClosed, &turnCompleted, &cleanupUnknown, &remaining, &exitCode); err != nil {
+			t.Fatal(err)
+		}
+		if stdoutClosed != 0 || turnCompleted != 0 || cleanupUnknown != 0 || remaining != 0 || exitCode != 0 {
+			t.Fatalf("rejected resume close: stdoutClosed=%d turnCompleted=%d cleanupUnknown=%d remaining=%d exit=%d",
+				stdoutClosed, turnCompleted, cleanupUnknown, remaining, exitCode)
+		}
 	}
 	var captured int
 	if err := e.db.QueryRow("SELECT count(*) FROM sessions WHERE id=? AND native='fresh'", sid).Scan(&captured); err != nil || captured != 0 {

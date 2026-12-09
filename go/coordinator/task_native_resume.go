@@ -11,14 +11,18 @@ import (
 )
 
 // replaceRejectedTaskResume runs under the terminal receipt's task, session and execution locks.
-// The retained rejection proves the request never reached the turn. The bundled close proves that the old writer is gone.
+// The retained rejection proves the request never reached the turn: Codex refused thread/resume and Fleet wrote no
+// turn/start, so the app-server had nothing to run. The bundled close proves that the old writer is gone (no cleanup
+// doubt, no owned process left). It does not need stdout EOF: on a pre-turn refusal the executor stops reading stdout
+// right after protocol.failed and closes the harness input, so it reports stdoutClosed false (executor_process.go
+// readStdout, worker.go). Output Codex wrote after the refusal can hold no turn.
 func replaceRejectedTaskResume(q *Request, e *agentExecution, c *agentCommand, closeEvent *contract.HostEvent) (bool, error) {
 	if closeEvent == nil || e.Dispatch == nil || isTrue(e.StopRequested) || isTrue(e.TaskStopRequested) ||
 		deref(agentView[contract.StartPayload](c.Payload).NativeSessionId) == "" {
 		return false, nil
 	}
 	var closed contract.ProcessClosed
-	if err := json.Unmarshal(closeEvent.Data, &closed); err != nil || closed.CleanupUnknown || !closed.StdoutClosed ||
+	if err := json.Unmarshal(closeEvent.Data, &closed); err != nil || closed.CleanupUnknown ||
 		closed.TurnCompleted == nil || *closed.TurnCompleted ||
 		closed.ObservedOwnedProcessesRemaining == nil || *closed.ObservedOwnedProcessesRemaining {
 		return false, nil

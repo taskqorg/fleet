@@ -2086,6 +2086,10 @@
           "$comment": "The harness rejected native resume before any turn was sent.",
           "type": "boolean"
         },
+        "detail": {
+          "$comment": "The harness's own error message for the rejected request, credentials redacted, whitespace collapsed, at most 180 characters. Diagnostic only: classification reads reason.",
+          "type": "string"
+        },
         "turnStartRejected": {
           "$comment": "The harness explicitly refused turn input before accepting the turn.",
           "type": "boolean"
