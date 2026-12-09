@@ -553,6 +553,75 @@ func (q *Queries) BotRenameConversations(ctx context.Context, arg BotRenameConve
 	return err
 }
 
+const botRequestChange = `-- name: BotRequestChange :exec
+WITH published AS (
+  INSERT INTO change (kind, id, project_id, session_id, op)
+  SELECT 'bot', b.id, b.project_id, s.id, 'U'
+  FROM session s JOIN bot b ON b.id = s.bot_id WHERE s.id = $1
+  RETURNING id
+)
+SELECT fleet_enqueue_wake('fleet_change', '') WHERE EXISTS (SELECT 1 FROM published)
+`
+
+func (q *Queries) BotRequestChange(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, botRequestChange, id)
+	return err
+}
+
+const botResumeRules = `-- name: BotResumeRules :exec
+UPDATE trigger t SET change_cursor = $1::bigint, effective_since = now(),
+  scheduled_fires = '{}',
+  next_at = CASE WHEN t.when_kind = 'every' THEN now() + t.every_ms * interval '1 millisecond' ELSE t.next_at END,
+  last_error = NULL
+WHERE (t.bot_id = $2::text OR EXISTS (
+  SELECT 1 FROM session s WHERE s.id = t.session_id AND s.bot_id = $2::text
+)) AND t.enabled
+`
+
+type BotResumeRulesParams struct {
+	Cursor int64
+	BotID  string
+}
+
+// Rebase both target kinds to current state and fence sends selected before resume.
+func (q *Queries) BotResumeRules(ctx context.Context, arg BotResumeRulesParams) error {
+	_, err := q.db.Exec(ctx, botResumeRules, arg.Cursor, arg.BotID)
+	return err
+}
+
+const botResumeTaskState = `-- name: BotResumeTaskState :many
+SELECT coalesce(t.code, '')::text AS code, t.title, t.state
+FROM task t
+WHERE t.project_id = $1 AND t.tombstoned_at IS NULL AND t.state NOT IN ('completed','failed','cancelled')
+ORDER BY t.seq
+`
+
+type BotResumeTaskStateRow struct {
+	Code  string
+	Title string
+	State TaskState
+}
+
+func (q *Queries) BotResumeTaskState(ctx context.Context, projectID *string) ([]BotResumeTaskStateRow, error) {
+	rows, err := q.db.Query(ctx, botResumeTaskState, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []BotResumeTaskStateRow
+	for rows.Next() {
+		var i BotResumeTaskStateRow
+		if err := rows.Scan(&i.Code, &i.Title, &i.State); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const botRunActive = `-- name: BotRunActive :one
 SELECT e.id FROM execution e JOIN session s ON s.id = e.session_id AND s.bot_id = e.bot_id
 WHERE e.bot_id = $1 AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL AND e.state IN ('preparing', 'running', 'waiting')
@@ -1178,6 +1247,176 @@ func (q *Queries) BotTriggerWakeQueued(ctx context.Context, arg BotTriggerWakeQu
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const botTurnAutomation = `-- name: BotTurnAutomation :one
+SELECT b.paused, ($1::text = '' OR EXISTS (
+  SELECT 1 FROM trigger t WHERE t.id = $1::text AND t.enabled
+    AND ($2::bigint = 0 OR b.resumed_at IS NULL OR b.resumed_at <= to_timestamp($2::bigint / 1000.0))
+))::boolean AS rule_enabled
+FROM bot b WHERE b.id = $3::text AND b.tombstoned_at IS NULL
+FOR SHARE OF b
+`
+
+type BotTurnAutomationParams struct {
+	TriggerID string
+	QueuedAt  int64
+	BotID     string
+}
+
+type BotTurnAutomationRow struct {
+	Paused      bool
+	RuleEnabled bool
+}
+
+// Share the pause row with concurrent admissions and host starts. A pause write fences both.
+func (q *Queries) BotTurnAutomation(ctx context.Context, arg BotTurnAutomationParams) (BotTurnAutomationRow, error) {
+	row := q.db.QueryRow(ctx, botTurnAutomation, arg.TriggerID, arg.QueuedAt, arg.BotID)
+	var i BotTurnAutomationRow
+	err := row.Scan(&i.Paused, &i.RuleEnabled)
+	return i, err
+}
+
+const botTurnMessage = `-- name: BotTurnMessage :one
+SELECT m.id, m.session_id, m.execution_id, m.project_id, m.request_id, m.text, m.sent_by, m.source, m.payload, m.seq, m.updated_at, m.tombstoned_at, coalesce(e.data->>'traceActor', '')::text AS trace_actor
+FROM message m JOIN execution e ON e.id = m.execution_id
+WHERE m.execution_id = $1 ORDER BY m.seq LIMIT 1
+`
+
+type BotTurnMessageRow struct {
+	Message    Message
+	TraceActor string
+}
+
+func (q *Queries) BotTurnMessage(ctx context.Context, executionID *string) (BotTurnMessageRow, error) {
+	row := q.db.QueryRow(ctx, botTurnMessage, executionID)
+	var i BotTurnMessageRow
+	err := row.Scan(
+		&i.Message.ID,
+		&i.Message.SessionID,
+		&i.Message.ExecutionID,
+		&i.Message.ProjectID,
+		&i.Message.RequestID,
+		&i.Message.Text,
+		&i.Message.SentBy,
+		&i.Message.Source,
+		&i.Message.Payload,
+		&i.Message.Seq,
+		&i.Message.UpdatedAt,
+		&i.Message.TombstonedAt,
+		&i.TraceActor,
+	)
+	return i, err
+}
+
+const botTurnPlaced = `-- name: BotTurnPlaced :one
+SELECT EXISTS (
+  SELECT 1 FROM execution
+  WHERE session_id = $1 AND id <> $2 AND kind IN ('agent_run','host_job')
+    AND (state IN ('running','waiting') OR (state = 'preparing' AND host_id IS NOT NULL AND wait_reason IS DISTINCT FROM 'bot-paused'))
+    AND tombstoned_at IS NULL AND NOT (data ? 'receiptHistoryOnly')
+)
+`
+
+type BotTurnPlacedParams struct {
+	SessionID *string
+	ID        string
+}
+
+func (q *Queries) BotTurnPlaced(ctx context.Context, arg BotTurnPlacedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, botTurnPlaced, arg.SessionID, arg.ID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const pausedBotRequests = `-- name: PausedBotRequests :many
+WITH paused AS (
+  SELECT b.id, b.code, r.name FROM bot b JOIN bot_revision r ON (r.bot_id, r.revision) = (b.id, b.revision)
+  WHERE (b.paused OR $1::boolean) AND b.tombstoned_at IS NULL
+    AND ($2::text IS NULL OR b.id = $2)
+), requests AS (
+  SELECT s.bot_id, regexp_replace(coalesce(q.text, 'Conversation request'), '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', '[Fleet reference]', 'gi')::text AS summary, q.seq
+  FROM queued_message q JOIN session s ON s.id = q.session_id
+  JOIN paused b ON b.id = s.bot_id
+  WHERE s.tombstoned_at IS NULL AND (q.state = 'queued' OR q.state = 'steering' AND EXISTS (
+    SELECT 1 FROM command c WHERE c.id = q.steer_command_id AND c.handed_out = false AND c.status = 'pending'
+  ))
+    AND (q.source IN ('wake', 'trigger', 'agent', 'problem', 'transition')
+      OR coalesce(q.source, '') = '' AND q.payload->>'traceActor' LIKE 'execution:%') AND (NOT (q.payload ? 'triggerId') OR q.payload #>> '{botWake,addressed}' = 'true' OR q.request_id LIKE 'youtrack:%')
+    AND (q.payload #>> '{botWake,cause}') IS DISTINCT FROM 'manual'
+  UNION ALL
+  SELECT s.bot_id, regexp_replace(coalesce(m.text, 'Conversation request'), '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}', '[Fleet reference]', 'gi')::text, m.seq
+  FROM message m JOIN execution e ON e.id = m.execution_id AND e.state = 'preparing'
+  JOIN session s ON s.id = e.session_id
+  JOIN paused b ON b.id = s.bot_id
+  WHERE s.tombstoned_at IS NULL AND (m.source IN ('wake', 'trigger', 'agent', 'problem', 'transition')
+      OR coalesce(m.source, '') = '' AND e.data->>'traceActor' LIKE 'execution:%')
+    AND (NOT (m.payload ? 'triggerId') OR m.payload #>> '{botWake,addressed}' = 'true' OR m.request_id LIKE 'youtrack:%') AND (m.payload #>> '{botWake,cause}') IS DISTINCT FROM 'manual'
+  UNION ALL
+  SELECT s.bot_id, ('Child result from ' || coalesce(nullif(cs.title, ''), nullif(cs.code, ''), 'a delegated conversation'))::text, e.seq
+  FROM execution e
+  JOIN session s ON s.id = e.delegation->>'parentSessionId'
+  JOIN paused b ON b.id = s.bot_id
+  LEFT JOIN session cs ON cs.id = e.session_id
+  WHERE e.delegation->>'state' = 'result-retained' AND s.tombstoned_at IS NULL
+  UNION ALL
+  SELECT b.id, (coalesce(t.code || ' · ', '') || t.title)::text, t.seq
+  FROM youtrack_task y JOIN youtrack_binding binding ON binding.id = y.binding_id
+  JOIN paused b ON b.id = binding.bot_id
+  JOIN task t ON t.id = y.task_id
+  WHERE t.pause_reason = 'held' AND t.tombstoned_at IS NULL AND y.tombstoned_at IS NULL
+    AND y.assignment_authorized AND y.issue_resolved IS DISTINCT FROM true
+    AND EXISTS (
+      SELECT 1 FROM youtrack_receipt receipt WHERE receipt.binding_id = y.binding_id AND receipt.issue_id = y.issue_id
+        AND receipt.remote_event LIKE 'paused-handoff:%' AND receipt.tombstoned_at IS NULL
+    )
+  UNION ALL
+  SELECT p.owner_bot_id, ('P-' || p.seq || ' · ' || p.text)::text, p.seq
+  FROM problem p JOIN paused b ON b.id = p.owner_bot_id
+  WHERE p.state = 'open' AND p.phase <> 'snoozed'
+    AND (p.wake_reason IS NOT NULL OR p.phase = 'new' OR (p.stall_stage = 'diagnosis' AND p.stall_pass_id IS NULL))
+)
+SELECT b.id, b.code, b.name, r.summary FROM requests r JOIN paused b ON b.id = r.bot_id
+ORDER BY lower(b.name), b.id, r.seq
+`
+
+type PausedBotRequestsParams struct {
+	Resuming bool
+	BotID    *string
+}
+
+type PausedBotRequestsRow struct {
+	ID      string
+	Code    *string
+	Name    string
+	Summary string
+}
+
+// Use the caller's normal bot, session, message and Problem visibility. Trigger activity is not a request.
+func (q *Queries) PausedBotRequests(ctx context.Context, arg PausedBotRequestsParams) ([]PausedBotRequestsRow, error) {
+	rows, err := q.db.Query(ctx, pausedBotRequests, arg.Resuming, arg.BotID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PausedBotRequestsRow
+	for rows.Next() {
+		var i PausedBotRequestsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.Name,
+			&i.Summary,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const sessionSetSubject = `-- name: SessionSetSubject :exec

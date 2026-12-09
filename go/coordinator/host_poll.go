@@ -1001,6 +1001,58 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			return nil, err
 		}
 	}
+	if cv.Kind == "steer" && cv.HandedOut != nil && !*cv.HandedOut && row.BotID != nil {
+		messages, err := queuedMessages(wq, db.QueuedMessagesParams{SteerCommandID: &cv.ID})
+		if err != nil || len(messages) == 0 {
+			return nil, err
+		}
+		m := messages[0]
+		m.Source = recordedBotMessageSource(m.Source, m.TraceActor)
+		refusal := botTurnAutomation(wq, *row.BotID, m.TriggerID, m.Source, m.BotWake, m.CreatedAt)
+		if errors.Is(refusal, errBotAutomationsPaused) {
+			if err := stopPipelineCommand(wq, cv.gate(), refusal.Error()); err != nil {
+				return nil, err
+			}
+			m.State, m.SteerCommandID, m.ExecutionID, m.Error = "queued", "", "", refusal.Error()
+			return nil, queuedMessagePut(wq, &m)
+		}
+		if refusal != nil {
+			return nil, refusal
+		}
+	}
+	var botWake *botWakeProvenance
+	if cv.Kind == "start" && !isTrue(cv.HandedOut) && row.BotID != nil {
+		run := agentView[agentExecution](e)
+		wake, refusal := botExecutionAutomation(wq, *row.BotID, run.ID, run.CreatedAt)
+		botWake = wake
+		switch {
+		case discardBotTurn(refusal):
+			if err := stopPipelineCommand(wq, cv.gate(), refusal.Error()); err != nil {
+				return nil, err
+			}
+			run.State, run.StopDetail = "cancelled", refusal.Error()
+			wakeDispatchAfter(wq)
+			return nil, executionPut(wq, &run)
+		case errors.Is(refusal, errBotAutomationsPaused):
+			if deref(row.WaitReason) == botPausedWaitReason {
+				return nil, nil
+			}
+			wakeDispatchAfter(wq)
+			return nil, wq.db().DispWaitReason(wq.ctx(), db.DispWaitReasonParams{
+				ID: run.ID, WaitReason: ptr(botPausedWaitReason), WaitDetail: ptr(refusal.Error()),
+			})
+		case refusal != nil:
+			return nil, refusal
+		case deref(row.WaitReason) == botPausedWaitReason:
+			busy, err := wq.db().BotTurnPlaced(wq.ctx(), db.BotTurnPlacedParams{SessionID: row.SessionID, ID: row.ID})
+			if err != nil || busy {
+				return nil, err
+			}
+			if err := wq.db().DispWaitReason(wq.ctx(), db.DispWaitReasonParams{ID: run.ID, WaitDetail: ptr("")}); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if cv.HandedOut != nil && !*cv.HandedOut && (cv.Kind == "start" || cv.Kind == "steer") {
 		allowed, err := commandHandoutAuthority(wq, cv, agentView[agentExecution](e), string(row.Kind))
 		if err != nil {
@@ -1050,6 +1102,21 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			if person == nil || !fullAccess(person) || !mayAccessProjectID(person, p.ProjectId) {
 				return nil, fail(403, "Publishing close operator no longer has full access")
 			}
+		}
+	}
+	if botWake != nil && len(botWake.Problems) > 0 {
+		ids, versions := make([]string, 0, len(botWake.Problems)), make([]string, 0, len(botWake.Problems))
+		for _, p := range botWake.Problems {
+			ids, versions = append(ids, p.ID), append(versions, p.Version)
+		}
+		current, err := wq.db().ProblemWakeLockObserved(wq.ctx(), db.ProblemWakeLockObservedParams{
+			BotID: row.BotID, Ids: ids, Versions: versions,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := recordProblemWake(wq, current, row.ID, false); err != nil {
+			return nil, err
 		}
 	}
 	if cv.HandedOut != nil && !*cv.HandedOut {

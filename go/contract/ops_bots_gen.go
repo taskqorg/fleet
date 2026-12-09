@@ -134,14 +134,20 @@ func (v *BotDuty) Validate() error {
 }
 
 type BotGetReply struct {
-	Bot     BotRecord `json:"bot"`
-	CanEdit *bool     `json:"canEdit,omitempty"`
+	Bot     BotRecord          `json:"bot"`
+	CanEdit *bool              `json:"canEdit,omitempty"`
+	Waiting *PausedBotRequests `json:"waiting,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *BotGetReply) Validate() error {
 	if err := Check(&v.Bot, "bot"); err != nil {
 		return err
+	}
+	if v.Waiting != nil {
+		if err := Check(v.Waiting, "waiting"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -747,6 +753,20 @@ func (v *BotTasksRequest) Validate() error {
 	return nil
 }
 
+type PausedBotRequests struct {
+	BotCode  string   `json:"botCode"`
+	BotName  string   `json:"botName"`
+	Requests []string `json:"requests"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *PausedBotRequests) Validate() error {
+	if v.Requests == nil {
+		return Missing("requests")
+	}
+	return nil
+}
+
 type YoutrackCommentState string
 
 const (
@@ -922,7 +942,7 @@ func init() {
 	for n, o := range map[string]Operation{
 		"bot_avatar_clear":            {Read: false, Long: false, Errors: []int{403, 404}, Auth: "person", Agent: "tool", Description: "Clear a bot's avatar: the bot shows its letter again.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
 		"bot_avatar_set":              {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Set a bot's avatar to a stored image or video artifact of the bot's project: any still or animated picture (PNG, JPEG, WebP, AVIF, GIF, APNG, SVG) or a muted loop (WebM, MP4). stillArtifactId is an optional still frame that lists show in place of an animated file; glow (#RRGGBB) colours the activity light. Make one with the avatar-make pipeline or upload it (artifact_upload_begin).", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"artifactId\":{\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"glow\":{\"type\":\"string\"},\"stillArtifactId\":{\"type\":\"string\"}},\"required\":[\"botId\",\"artifactId\"],\"type\":\"object\"}")},
-		"bot_get":                     {Read: true, Long: false, Errors: []int{404}, Auth: "person", Agent: "tool", Description: "Read saved settings, scoped memory and runtime status by bot id. When editing bot.memory, use bot.memoryRevision as the baseRevision for bot_memory_save.", Changes: []string{"bot", "execution", "setting-change", "question"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
+		"bot_get":                     {Read: true, Long: false, Errors: []int{404}, Auth: "person", Agent: "tool", Description: "Read saved settings, scoped memory and runtime status by bot id. When editing bot.memory, use bot.memoryRevision as the baseRevision for bot_memory_save.", Changes: []string{"bot", "execution", "setting-change", "question", "task", "problem"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"}},\"required\":[\"botId\"],\"type\":\"object\"}")},
 		"bot_identity_set":            {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Set a bot's identity colour and pattern (OR-72): color one of rose, violet, sky, teal, lime, sand, coral, slate, or '' for the automatic one; pattern solid, hatch or '' (solid).", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"botId\":{\"type\":\"string\"},\"color\":{\"type\":\"string\"},\"pattern\":{\"type\":\"string\"}},\"required\":[\"botId\",\"color\",\"pattern\"],\"type\":\"object\"}")},
 		"bot_list":                    {Read: true, Long: false, Errors: []int{404}, Auth: "person", Agent: "tool", Description: "List bot settings and runtime status visible in granted projects, optionally for one project.", Changes: []string{"bot", "execution", "setting-change", "question"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[],\"type\":\"object\"}")},
 		"bot_memory_save":             {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "person", Agent: "tool", Description: "Save the full project-scoped bot memory text. Set baseRevision to bot.memoryRevision from the bot_get response whose memory you edited. On 409 Bot memory changed. Reload before saving, call bot_get again, reconcile your edits with the latest bot.memory, then save the reconciled text using the latest bot.memoryRevision.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"baseRevision\":{\"type\":\"integer\"},\"botId\":{\"type\":\"string\"},\"memory\":{\"type\":\"string\"}},\"required\":[\"botId\",\"baseRevision\",\"memory\"],\"type\":\"object\"}")},

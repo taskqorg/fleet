@@ -366,7 +366,7 @@ func prepareBotSessionForTurn(q *Request, s *agentSession, starting bool, blocke
 
 func checkTechnicalBlockerBot(q *Request, b *botFull, project string) error {
 	profileID := firstString(presetSettingsOf(projectSettingsOf(q, project)).Roles["pm"], "pm")
-	if b.ProjectId != project || b.Paused || b.Settings.ProfileId != profileID {
+	if b.ProjectId != project || b.Settings.ProfileId != profileID {
 		return fail(409, blockerPMUnavailable)
 	}
 	profile, err := readTrustedProfile(q, profileID)
@@ -668,11 +668,14 @@ func readBotRun(q *Request, id string) (contract.BotRunRecord, error) {
 
 // botWakeProvenance is captured on admission and carried through queued turns.
 type botWakeProvenance struct {
-	Cause    string        `json:"cause"`
-	Name     string        `json:"name,omitempty"`
-	Revision int32         `json:"revision,omitempty"`
-	Instance int64         `json:"instance,omitempty"`
-	PMChange *pmChangeWake `json:"pmChange,omitempty"`
+	Cause          string                `json:"cause"`
+	Name           string                `json:"name,omitempty"`
+	Revision       int32                 `json:"revision,omitempty"`
+	Instance       int64                 `json:"instance,omitempty"`
+	PMChange       *pmChangeWake         `json:"pmChange,omitempty"`
+	Problems       []observedProblemWake `json:"problems,omitempty"`
+	FocusedProblem string                `json:"focusedProblem,omitempty"`
+	Addressed      bool                  `json:"addressed,omitempty"`
 }
 
 func technicalBlockerWake(source, requestID string, wake *botWakeProvenance) bool {
@@ -686,12 +689,12 @@ type botWakeReq struct {
 	Text           string
 	SentBy         string
 	Source         string
-	CheckPause     bool
 	Trigger        *db.Trigger
 	At             time.Time
 	FocusedProblem string // an automatic diagnosis records a pass in its idle Problem conversation
 	Thread         string // the subject the wake belongs to (threads_bot.go changeThread); "" the bot's conversation without one
 	PMChange       *pmChangeWake
+	Addressed      bool
 }
 
 // admitBotWake: a wake's turn in the bot's conversation for its subject (Run now, a trigger). A busy conversation
@@ -710,20 +713,10 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		}
 	}
 	triggerID := ""
-	wake := &botWakeProvenance{Cause: req.Cause, PMChange: req.PMChange}
+	wake := &botWakeProvenance{Cause: req.Cause, PMChange: req.PMChange, FocusedProblem: req.FocusedProblem, Addressed: req.Addressed}
 	if t := req.Trigger; t != nil {
 		triggerID = t.ID
 		wake.Name, wake.Revision, wake.Instance = t.Name, t.Revision, t.CreatedAt.UnixMicro()
-	}
-	if req.CheckPause && b.Paused {
-		if req.Trigger == nil {
-			return nil, "", false, nil
-		}
-		requestID := firstString(req.LegacyKey, req.DedupKey, newID())
-		return nil, "", false, q.db().TriggerLogSkip(q.ctx(), db.TriggerLogSkipParams{TriggerID: triggerID,
-			RequestID: fmt.Sprintf("%d:%s", req.Trigger.CreatedAt.UnixMicro(), requestID), LegacyRequestID: requestID,
-			TriggerCreatedAt: tstz(req.Trigger.CreatedAt), ProjectID: &b.ProjectId, Reason: "paused", Cause: optStr(req.Cause),
-			TriggerName: &wake.Name, TriggerRevision: &wake.Revision, BotID: &b.Id})
 	}
 	s, err := botConversation(q, b, req.Thread)
 	if err != nil {
@@ -764,11 +757,18 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		if at.IsZero() {
 			at = time.Now()
 		}
-		lines, ids, err := problemWakeBatch(q, b.Id, at)
-		if err != nil || len(ids) == 0 {
+		lines, pending, err := problemWakeBatch(q, b.Id, at)
+		if err != nil || len(pending) == 0 {
 			return nil, s.ID, false, err
 		}
-		text, problems = triggerChangeText(b.ProjectId, lines), ids
+		text = triggerChangeText(b.ProjectId, lines)
+		if req.Trigger != nil {
+			wake.Problems = pending
+		} else {
+			for _, p := range pending {
+				problems = append(problems, p.ID)
+			}
+		}
 	}
 	if t := req.Trigger; t != nil {
 		text += fmt.Sprintf("\n\nTrigger %s (revision %d)", t.Name, t.Revision)
@@ -784,6 +784,9 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	blockerWake := technicalBlockerWake(req.Source, rid, wake)
 	if activeExec != nil || blockerWake {
 		submitted, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake)
+		if errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errBotRuleDisabled) {
+			return nil, s.ID, false, logBlockedTrigger(q, s, req.Trigger, firstString(req.LegacyKey, rid), req.Cause, err)
+		}
 		if err != nil || !blockerWake {
 			return nil, s.ID, err == nil, err
 		}
@@ -802,9 +805,17 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	if err := syncBotSessionCompatibility(q, &s, b); err != nil {
 		return nil, "", false, err
 	}
+	provenance := &agentProvenance{SentBy: req.SentBy, Source: req.Source, TriggerID: triggerID, BotWake: wake}
 	e, err := agentEnqueue(q, &s, text, rid, nil, struct {
 		BotContext *botExecutionContext `json:"botContext,omitempty"`
-	}{botContextOf(b, req.Cause)}, "", &agentProvenance{SentBy: req.SentBy, Source: req.Source, TriggerID: triggerID, BotWake: wake})
+	}{botContextOf(b, req.Cause)}, "", provenance)
+	if errors.Is(err, errBotAutomationsPaused) && addressedBotRequest(triggerID, rid, wake) {
+		_, err = agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake)
+		return nil, s.ID, err == nil, err
+	}
+	if errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errBotRuleDisabled) {
+		return nil, s.ID, false, logBlockedTrigger(q, s, req.Trigger, firstString(req.LegacyKey, rid), req.Cause, err)
+	}
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -892,6 +903,16 @@ func botPauseOp(q *Request, r *contract.BotPauseRequest) (contract.BotPauseReply
 	}
 	prev := b.Paused
 	if prev != r.Paused {
+		var resumeSession agentSession
+		if !r.Paused {
+			resumeSession, err = botConversation(q, &b, "bot-resume")
+			if err != nil {
+				return out, err
+			}
+			if err := acquireTxLock(q, "session:"+resumeSession.ID); err != nil {
+				return out, err
+			}
+		}
 		by := actor(q, "fleet")
 		if err := q.db().BotSetPaused(q.ctx(), db.BotSetPausedParams{ID: b.Id, Paused: r.Paused, PausedBy: &by}); err != nil {
 			return out, err
@@ -899,12 +920,54 @@ func botPauseOp(q *Request, r *contract.BotPauseRequest) (contract.BotPauseReply
 		if err := audit(q, "bot:"+b.Id, "paused", prev, r.Paused, auditExtra{ProjectID: &b.ProjectId, Reason: deref(r.Reason)}); err != nil {
 			return out, err
 		}
-		if !r.Paused && q.app != nil {
-			afterCommit(q, func() { q.app.wakeBots() })
+		if !r.Paused {
+			cursor, err := head(q.ctx(), q.tx)
+			if err != nil {
+				return out, err
+			}
+			if err := q.db().BotResumeRules(q.ctx(), db.BotResumeRulesParams{BotID: b.Id, Cursor: cursor}); err != nil {
+				return out, err
+			}
+			text, err := botResumeText(q, &b)
+			if err != nil {
+				return out, err
+			}
+			_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &resumeSession.ID,
+				RequestId: ptr("bot-resume:" + newID()), Text: &text}, "wake")
+			if err != nil {
+				return out, err
+			}
+			if q.app != nil {
+				afterCommit(q, func() { q.app.wakeBots() })
+			}
 		}
 	}
 	fresh, err := readBot(q, b.Id)
 	return contract.BotPauseReply{Bot: fresh}, err
+}
+
+func botResumeText(q *Request, b *botFull) (string, error) {
+	text := "Fleet: your automations resumed. Check current records before acting."
+	dir, err := resolvePersonLive(q, b.Director)
+	if err != nil || !mayAccessProjectID(dir, b.ProjectId) {
+		return text, err
+	}
+	tasks, err := q.db().BotResumeTaskState(q.ctx(), &b.ProjectId)
+	if err != nil {
+		return "", err
+	}
+	waiting, err := pausedBotRequests(q, &b.Id, true)
+	if err != nil {
+		return "", err
+	}
+	lines := []string{text, fmt.Sprintf("Open tasks in your project (%d)", len(tasks))}
+	for _, task := range tasks {
+		lines = append(lines, fmt.Sprintf("- %s %s (%s)", task.Code, task.Title, task.State))
+	}
+	if len(waiting) > 0 {
+		lines = append(lines, fmt.Sprintf("Addressed requests still waiting: %d. Read open questions and assigned Problems.", len(waiting[0].Requests)))
+	}
+	return strings.Join(lines, "\n"), nil
 }
 
 func botStopOp(q *Request, r *contract.BotStopRequest) (contract.BotStopReply, error) {

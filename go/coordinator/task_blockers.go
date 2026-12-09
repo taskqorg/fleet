@@ -280,7 +280,7 @@ func observeTaskBlockerDelivery(q *Request, taskID string, pr deliveryMergedPR, 
 			return err
 		}
 		b, err := readBotFull(q, botID)
-		if errors.Is(err, errNotFound) || err == nil && (b.ProjectId != deref(row.ProjectID) || b.Paused) {
+		if errors.Is(err, errNotFound) || err == nil && (b.ProjectId != deref(row.ProjectID)) {
 			continue
 		}
 		if err != nil {
@@ -297,7 +297,7 @@ func observeTaskBlockerDelivery(q *Request, taskID string, pr deliveryMergedPR, 
 		_, _, sent, err := admitBotWake(q, &b, botWakeReq{
 			Cause: "needs_you", DedupKey: "blocker-delivery:" + row.ID + ":" + key, Thread: "task:" + taskID,
 			Text:   fmt.Sprintf("Fleet observed %s for technical blocker %s. Check the current question and delivery. If the blocker is obsolete, use questions_withdraw with the question ID and a reason.", reason, deref(row.Code)),
-			SentBy: "Fleet", Source: "trigger", CheckPause: true,
+			SentBy: "Fleet", Source: "trigger",
 		})
 		if err != nil {
 			return err

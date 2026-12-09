@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -700,10 +701,11 @@ func TestYoutrackAgentHandoffPostgres(t *testing.T) {
 	at := func(sec int) int64 { return base.Add(time.Duration(sec) * time.Second).UnixMilli() }
 	provider.issues[ytTestFirst] = ytTestIssue(ytTestFirst, ytTestProject, ytTestReviewer, at(1))
 	provider.issues[ytTestMissed] = ytTestIssue(ytTestMissed, ytTestProject, ytTestReviewer, at(1))
+	provider.issues[ytTestRemoteOther] = ytTestIssue(ytTestRemoteOther, ytTestProject, ytTestReviewer, at(1))
 	bindingID := newID()
 	off := false
 	r := contract.YoutrackProjectConnectRequest{BindingId: bindingID, ProjectId: "yt-agent", YoutrackProjectId: ytTestProject,
-		IssueIds: []string{ytTestFirst, ytTestMissed}, ReviewerUserId: strPtr(ytTestReviewer), ReviewerPerson: testOwnerEmail,
+		IssueIds: []string{ytTestFirst, ytTestMissed, ytTestRemoteOther}, ReviewerUserId: strPtr(ytTestReviewer), ReviewerPerson: testOwnerEmail,
 		WebhookTokenSha256: sha256hex([]byte(ytTestSecret)), ZeroPii: true, AgentHandoff: &off}
 	connect := func(want int, revision int64, agentHandoff bool) {
 		t.Helper()
@@ -803,4 +805,25 @@ func TestYoutrackAgentHandoffPostgres(t *testing.T) {
 	// The reviewer's own actions still wake the task.
 	hook(add(ytTestFirst, ytTestBot, ytTestComment(ytTestFirst, "comment.human", "4-41", ytTestReviewer, at(12))), 3, "reviewer comment")
 	reconcile(13, 3, "replayed reviewer comment")
+	var botID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT bot_id FROM youtrack_binding WHERE id=$1", bindingID).Scan(&botID); err != nil {
+		t.Fatal(err)
+	}
+	var paused contract.BotPauseReply
+	e.opInto(t, "bot_pause", doc{"botId": botID, "paused": true}, e.ownerHeaders(), &paused)
+	add(ytTestFirst, ytTestBot, ytTestComment(ytTestFirst, "comment.paused", "4-42", ytTestReviewer, at(14)))
+	add(ytTestRemoteOther, ytTestBot, ytTestAssignment(ytTestRemoteOther, "assign.during-pause", ytTestReviewer, ytTestBot, at(14)))
+	lifecycleSQL(t, e, `INSERT INTO youtrack_receipt(binding_id, issue_id, remote_event, project_id, observed_ms, woke)
+		VALUES ($1, $2, 'event:assign.during-pause', 'yt-agent', $3, false)`, bindingID, ytTestRemoteOther, at(14))
+	reconcile(15, 3, "observed paused activity")
+	var waiting contract.BotGetReply
+	e.opInto(t, "bot_get", doc{"botId": botID}, e.ownerHeaders(), &waiting)
+	if waiting.Waiting == nil || !slices.Contains(waiting.Waiting.Requests, "T-YA-3 · YouTrack FLT-12") {
+		t.Fatalf("the first-time paused assignment did not become a visible waiting task: %+v", waiting.Waiting)
+	}
+	add(ytTestFirst, ytTestBot, ytTestComment(ytTestFirst, "comment.missed-during-pause", "4-43", ytTestReviewer, at(16)))
+	e.opInto(t, "bot_pause", doc{"botId": botID, "paused": false}, e.ownerHeaders(), &paused)
+	lifecycleSQL(t, e, "UPDATE bot SET resumed_at=$2 WHERE id=$1", botID, time.UnixMilli(at(17)))
+	reconcile(18, 3, "late activity from before resume")
+	hook(add(ytTestFirst, ytTestBot, ytTestComment(ytTestFirst, "comment.after-resume", "4-44", ytTestReviewer, at(19))), 4, "new activity after resume")
 }

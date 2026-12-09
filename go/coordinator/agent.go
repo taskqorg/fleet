@@ -727,6 +727,11 @@ func queuedMessagePut(q *Request, m *agentQueued) error {
 	}); err != nil {
 		return err
 	}
+	if m.Error == errBotAutomationsPaused.Error() {
+		if err := q.db().BotRequestChange(q.ctx(), m.SessionID); err != nil {
+			return err
+		}
+	}
 	if q.app != nil {
 		afterCommit(q, func() { q.app.wakeDispatch() })
 	}

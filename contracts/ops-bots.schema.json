@@ -51,7 +51,9 @@
         "bot",
         "execution",
         "setting-change",
-        "question"
+        "question",
+        "task",
+        "problem"
       ]
     },
     "bot_settings_save": {
@@ -521,6 +523,16 @@
         }
       }
     },
+    "PausedBotRequests": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["botCode", "botName", "requests"],
+      "properties": {
+        "botCode": { "type": "string" },
+        "botName": { "type": "string" },
+        "requests": { "type": "array", "items": { "type": "string" } }
+      }
+    },
     "BotGetReply": {
       "type": "object",
       "additionalProperties": false,
@@ -529,6 +541,7 @@
       ],
       "properties": {
         "canEdit": { "type": "boolean" },
+        "waiting": { "$ref": "#/$defs/PausedBotRequests" },
         "bot": {
           "$ref": "#/$defs/BotRecord"
         }

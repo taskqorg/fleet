@@ -64,6 +64,7 @@ export function BotCreateForm(props: {
 
 export function BotDetail(props: {
   bot: Bot;
+  waiting?: Ops['bot_get']['reply']['waiting'];
   canEdit?: boolean;
   botReadStale: boolean;
   projectNames: Map<string, string>;
@@ -251,7 +252,7 @@ export function BotDetail(props: {
           <Switch>
             <Match when={tab() === 'activity'}>
               <BotOverviewTab
-                bot={props.bot}
+                bot={props.bot} waiting={props.waiting}
                 projectNames={props.projectNames}
                 tasks={tasks()}
                 runs={runsOp.data?.runs ?? []}
@@ -324,6 +325,7 @@ export function BotDetail(props: {
 
 function BotOverviewTab(props: {
   bot: Bot;
+  waiting?: Ops['bot_get']['reply']['waiting'];
   projectNames: Map<string, string>;
   tasks: BotTask[];
   runs: BotRun[];
@@ -349,6 +351,11 @@ function BotOverviewTab(props: {
           <p style={{ margin: 0 }}>{props.bot.settings.purpose || 'No purpose set'}</p>
         </div>
       </div>
+      <Show when={props.waiting} keyed>{waiting =>
+        <DetailSection title="Requests waiting" count={waiting.requests.length}>
+          <ul><For each={waiting.requests}>{request => <li>{request}</li>}</For></ul>
+        </DetailSection>
+      }</Show>
       <DetailSection title="Status">
         <KvRow icon="bot" label="Purpose" value={<span>{props.bot.settings.purpose || 'No purpose set'}</span>} />
         <KvRow

@@ -1191,6 +1191,9 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 			wake = &botWakeProvenance{Cause: cause, Name: t.Name, Revision: t.Revision, Instance: t.CreatedAt.UnixMicro(), PMChange: pmChange}
 		}
 		_, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &target.sessionID, RequestId: &rid, Text: &text}, "trigger", t.ID, wake)
+		if errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errBotRuleDisabled) {
+			return false, logBlockedTrigger(q, agentSession{BotID: deref(target.session.BotID), ProjectID: deref(t.ProjectID)}, &t, legacyKey, cause, err)
+		}
 		return err == nil, err
 	}
 	b := target.bot
@@ -1207,8 +1210,7 @@ func triggerSendOne(q *Request, t db.Trigger, target triggerTarget, slot string,
 	if subject == "" {
 		subject = "trigger:" + t.ID // a timed wake or Run now: the trigger's own conversation
 	}
-	run, _, sent, err := admitBotWake(q, b, botWakeReq{Cause: cause, DedupKey: rid, LegacyKey: legacyKey, Text: head, SentBy: "Fleet", Source: "trigger",
-		CheckPause: !manual, Trigger: &t, Thread: subject, At: now, PMChange: pmChange})
+	run, _, sent, err := admitBotWake(q, b, botWakeReq{Cause: cause, DedupKey: rid, LegacyKey: legacyKey, Text: head, SentBy: "Fleet", Source: "trigger", Trigger: &t, Thread: subject, At: now, PMChange: pmChange})
 	// A retry of a partially committed slot can confirm a wake from its retained run.
 	return sent || run != nil, err
 }
@@ -1221,7 +1223,7 @@ type pmChangeWake struct {
 func (t triggerTarget) isPM(q *Request) bool {
 	if t.bot != nil {
 		profile := t.bot.Settings.ProfileId
-		return !t.bot.Paused && (profile == "pm" || profile != "" && profile == presetSettingsOf(projectSettingsOf(q, t.bot.ProjectId)).Roles["pm"])
+		return profile == "pm" || profile != "" && profile == presetSettingsOf(projectSettingsOf(q, t.bot.ProjectId)).Roles["pm"]
 	}
 	if t.session == nil {
 		return false
@@ -1428,7 +1430,7 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 			return nil, t.ChangeCursor, t.LimitsSignaled, err
 		}
 	}
-	if target.bot != nil && !target.bot.Paused && slices.Contains(t.IfChanged, "problem") { // a paused bot is woken by nothing
+	if target.bot != nil && slices.Contains(t.IfChanged, "problem") {
 		pending, err := q.db().ProblemsWakePending(q.ctx(), db.ProblemsWakePendingParams{Bot: target.bot.Id, BatchAt: tstz(now)})
 		if err != nil {
 			return nil, t.ChangeCursor, t.LimitsSignaled, err

@@ -710,7 +710,7 @@ func admitWorkStallPass(q *Request, owner *string, id string, reopened int32, st
 	}
 	_, _, _, err = admitBotWake(q, bot, botWakeReq{
 		Cause: "work-stall", DedupKey: fmt.Sprintf("stall:%s:%d:%s", id, reopened, stage),
-		SentBy: "fleet", Source: "trigger", CheckPause: true, Thread: problemsSubject,
+		SentBy: "fleet", Source: "trigger", Thread: problemsSubject,
 	})
 	return err
 }
@@ -735,7 +735,7 @@ func admitWorkStallDiagnosis(q *Request, p db.Problem) error {
 	_, _, _, err = admitBotWake(q, bot, botWakeReq{
 		Cause: "work-stall", DedupKey: fmt.Sprintf("stall:%s:%d:diagnosis", p.ID, p.Reopened),
 		Text:   fmt.Sprintf("Diagnose and repair the unresolved work stall in %s. %s", problemCode(p.Seq), stallDiagnosisInstructions),
-		SentBy: "fleet", Source: "problem", Thread: problemSubject(p.ID), CheckPause: true, FocusedProblem: p.ID,
+		SentBy: "fleet", Source: "problem", Thread: problemSubject(p.ID), FocusedProblem: p.ID,
 	})
 	return err
 }

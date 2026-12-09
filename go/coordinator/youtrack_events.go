@@ -131,8 +131,8 @@ func youtrackEnabled(q *Request, b db.YoutrackBinding) (db.Trigger, botFull, err
 	if err != nil {
 		return t, bot, err
 	}
-	if bot.Paused || bot.ProjectId != b.ProjectID {
-		return t, bot, fail(409, "YouTrack bot is paused or unavailable")
+	if bot.ProjectId != b.ProjectID {
+		return t, bot, fail(409, "YouTrack bot is unavailable")
 	}
 	if err := youtrackGrant(q, b.ProjectID, len(b.IssueIds) == 0); err != nil {
 		return t, bot, err
@@ -542,6 +542,11 @@ func youtrackApply(q *Request, b db.YoutrackBinding, issue youtrackIssue, events
 	if err != nil {
 		return err
 	}
+	policyErr := botTurnAutomation(q, bot.Id, t.ID, "trigger", nil, 0)
+	paused := errors.Is(policyErr, errBotAutomationsPaused)
+	if policyErr != nil && !paused {
+		return policyErr
+	}
 	link, err := q.db().YoutrackTaskGet(q.ctx(), db.YoutrackTaskGetParams{Instance: b.Instance, IssueID: issue.ID})
 	hasLink := err == nil
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -549,17 +554,25 @@ func youtrackApply(q *Request, b db.YoutrackBinding, issue youtrackIssue, events
 	}
 	assignment, ambiguous := youtrackLatestAssignment(b, events)
 	active := issue.Resolved == nil && issue.assignee() == b.BotUserID
-	var wokeEvent string
+	var observedAction, wokeEvent string
 	if !hasLink || link.BindingID == b.ID && link.TaskID != nil {
 		if issue.Updated < link.IssueUpdatedMs {
 			return fail(409, "YouTrack returned an older issue observation")
 		}
 		if active && !ambiguous {
-			action := youtrackChoose(b, link, assignment, events, hint)
-			if action != nil {
-				wokeEvent, err = youtrackAdmit(q, b, &bot, t, issue, link, *action, events)
-				if err != nil {
-					return err
+			// A webhook or reconciliation can deliver an older activity even when no scan ran during Pause.
+			choice := link
+			if hasLink && bot.ResumedAt != nil {
+				choice.DecisionMs = max(choice.DecisionMs, bot.ResumedAt.UnixMilli())
+			}
+			if action := youtrackChoose(b, choice, assignment, events, hint); action != nil {
+				observedAction = action.ID
+				held := paused || bot.ResumedAt != nil && action.At <= bot.ResumedAt.UnixMilli()
+				if !held || !hasLink {
+					wokeEvent, err = youtrackAdmit(q, b, &bot, t, issue, link, *action, events, held)
+					if err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -570,7 +583,7 @@ func youtrackApply(q *Request, b db.YoutrackBinding, issue youtrackIssue, events
 		}
 	}
 	for _, e := range events {
-		if hint != nil && !hint.matches(e) || hint == nil && e.Author.ID != b.ReviewerUserID && e.ID != wokeEvent {
+		if hint != nil && !hint.matches(e) || hint == nil && e.Author.ID != b.ReviewerUserID && e.ID != observedAction {
 			continue
 		}
 		if err := youtrackReceipt(q, b, issue.ID, "event:"+e.ID, e.At, e.ID == wokeEvent); err != nil {
@@ -709,12 +722,12 @@ type youtrackDeferred struct{ event youtrackActivity }
 
 func (*youtrackDeferred) Error() string { return errYoutrackWait.Error() }
 
-func youtrackAdmit(q *Request, b db.YoutrackBinding, bot *botFull, trigger db.Trigger, issue youtrackIssue, link db.YoutrackTask, action youtrackActivity, events []youtrackActivity) (string, error) {
-	_, err := q.db().YoutrackReceiptGet(q.ctx(), db.YoutrackReceiptGetParams{BindingID: b.ID, IssueID: issue.ID, RemoteEvent: "event:" + action.ID})
-	if err == nil {
+func youtrackAdmit(q *Request, b db.YoutrackBinding, bot *botFull, trigger db.Trigger, issue youtrackIssue, link db.YoutrackTask, action youtrackActivity, events []youtrackActivity, held bool) (string, error) {
+	woke, err := q.db().YoutrackReceiptGet(q.ctx(), db.YoutrackReceiptGetParams{BindingID: b.ID, IssueID: issue.ID, RemoteEvent: "event:" + action.ID})
+	if err == nil && (!held || link.TaskID != nil || woke) {
 		return "", nil
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
 	if err := youtrackReviewerAccess(q, b); err != nil {
@@ -764,9 +777,12 @@ func youtrackAdmit(q *Request, b db.YoutrackBinding, bot *botFull, trigger db.Tr
 			return "", err
 		}
 	}
+	if held {
+		return "", youtrackReceipt(q, b, issue.ID, "paused-handoff:"+action.ID, action.At, false)
+	}
 	msg := fmt.Sprintf("Fleet verified a YouTrack %s for %s (https://%s/issue/%s), correlated with Fleet task %s. Check current assignment and project policy before acting. Reuse the linked Fleet task and use youtrack_comment_sync for question and result notices. Fleet posts the link notice and closes the issue after result acceptance.", action.kind(), issue.Key, b.Instance, issue.Key, taskID)
 	_, _, sent, err := admitBotWake(q, bot, botWakeReq{Cause: "needs_you", DedupKey: "youtrack:" + b.ID + ":" + sha256hex([]byte(issue.ID+" "+action.ID)),
-		Text: msg, SentBy: "Fleet", Source: "trigger", CheckPause: true, Trigger: &trigger, Thread: "task:" + taskID})
+		Text: msg, SentBy: "Fleet", Source: "trigger", Trigger: &trigger, Addressed: true, Thread: "task:" + taskID})
 	if err != nil {
 		return "", err
 	}

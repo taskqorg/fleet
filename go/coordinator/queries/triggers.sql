@@ -141,7 +141,7 @@ SELECT task_id FROM bot_task WHERE session_id = $1 AND tombstoned_at IS NULL;
 -- name: TriggerOverview :many
 -- A visible trigger must also have a visible, live target. Do not return the trigger's message text to the client.
 SELECT sqlc.embed(t),
-       coalesce(nullif(s.title, ''), nullif(s.code, ''), nullif(br.name, ''), nullif(b.code, ''), 'Conversation')::text AS target_name,
+       coalesce(nullif(br.name, ''), nullif(b.code, ''), nullif(s.title, ''), nullif(s.code, ''), 'Conversation')::text AS target_name,
        coalesce(b.paused, false)::boolean AS bot_paused,
        coalesce(p.overdue_seq, 0)::bigint AS overdue_seq,
        coalesce(p.runaway_seq, 0)::bigint AS runaway_seq,
@@ -149,7 +149,7 @@ SELECT sqlc.embed(t),
        coalesce(p.runaway_owner, '')::text AS runaway_owner
 FROM trigger t
 LEFT JOIN session s ON s.id = t.session_id AND s.tombstoned_at IS NULL
-LEFT JOIN bot b ON b.id = t.bot_id AND b.tombstoned_at IS NULL
+LEFT JOIN bot b ON b.id = coalesce(t.bot_id, s.bot_id) AND b.tombstoned_at IS NULL
 LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
 LEFT JOIN LATERAL (
   SELECT max(p.seq) FILTER (WHERE p.rule = 'overdue') AS overdue_seq,

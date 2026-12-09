@@ -171,7 +171,31 @@ func readBot(q *Request, id string) (contract.BotRecord, error) {
 func botGet(q *Request, r *contract.BotGetRequest) (contract.BotGetReply, error) {
 	bot, err := readBot(q, r.BotId)
 	canEdit := botDirects(q, bot) == nil
-	return contract.BotGetReply{Bot: bot, CanEdit: &canEdit}, err
+	out := contract.BotGetReply{Bot: bot, CanEdit: &canEdit}
+	if err != nil || !bot.Paused {
+		return out, err
+	}
+	waiting, err := pausedBotRequests(q, &bot.Id, false)
+	if len(waiting) > 0 {
+		out.Waiting = &waiting[0]
+	}
+	return out, err
+}
+
+func pausedBotRequests(q *Request, botID *string, resuming bool) ([]contract.PausedBotRequests, error) {
+	rows, err := q.db().PausedBotRequests(q.ctx(), db.PausedBotRequestsParams{BotID: botID, Resuming: resuming})
+	if err != nil {
+		return nil, err
+	}
+	var out []contract.PausedBotRequests
+	for i, row := range rows {
+		if i == 0 || row.ID != rows[i-1].ID {
+			out = append(out, contract.PausedBotRequests{BotCode: deref(row.Code), BotName: row.Name})
+		}
+		bot := &out[len(out)-1]
+		bot.Requests = append(bot.Requests, row.Summary)
+	}
+	return out, nil
 }
 
 func botDirects(q *Request, bot contract.BotRecord) error {

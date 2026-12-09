@@ -19,6 +19,14 @@ The three mechanisms do the same thing: at a time or on a change, they put a mes
 
 Unchanged defaults: no limits (no minimum interval, no trigger count cap); the same rights as today; the "child session finished" notice (`wake:<execution>`, `agent_turn.go`) and board wakes stay built-in notices, not triggers.
 
+## Bot pause
+
+Owner decision, 2026-12-09 (T-FLT-771). Pause switches off every automation of the bot. This includes every saved rule targeting it or any of its conversations, including rules the bot saved itself, and every built-in automatic wake. A person can still write to the bot or use Run now. An already running turn finishes. Stop remains a separate control.
+
+Fleet keeps requests addressed to a paused bot by another agent or by Fleet, including blocker questions, child results and assigned Problems. The bot screen and System › Triggers show how many requests are waiting and identify them. The sender continues through the existing request flow.
+
+On resume, the bot receives one message about current state and waiting requests. Changes observed during the pause do not replay individually.
+
 ## Trigger
 
 | Field | Meaning |

@@ -9,9 +9,9 @@ AND (NOT b.disconnected OR EXISTS (SELECT 1 FROM youtrack_task l WHERE l.binding
 -- name: YoutrackBindingsActive :many
 SELECT sqlc.embed(b) FROM youtrack_binding b
 JOIN trigger t ON t.id = b.id AND t.bot_id = b.bot_id
-JOIN bot ON bot.id = b.bot_id
+JOIN bot ON bot.id = b.bot_id AND bot.tombstoned_at IS NULL
 JOIN definition p ON p.kind='project' AND p.id=b.project_id AND p.retired_at IS NULL AND p.deleted_at IS NULL
-WHERE t.enabled AND t.preset_id = 'youtrack-project' AND NOT bot.paused AND NOT b.disconnected
+WHERE t.enabled AND t.preset_id = 'youtrack-project' AND NOT b.disconnected
   AND (sqlc.narg(project_id)::text IS NULL OR b.project_id = sqlc.narg(project_id))
 ORDER BY b.id;
 
@@ -117,7 +117,7 @@ SELECT * FROM youtrack_inbox WHERE id = $1;
 -- name: YoutrackInboxDue :many
 SELECT i.id, i.attempts FROM youtrack_inbox i
 JOIN trigger t ON t.id = i.binding_id AND t.enabled AND t.preset_id = 'youtrack-project'
-JOIN bot b ON b.id = t.bot_id AND NOT b.paused
+JOIN bot b ON b.id = t.bot_id AND b.tombstoned_at IS NULL
 JOIN youtrack_binding binding ON binding.id = i.binding_id
 LEFT JOIN youtrack_task l ON l.binding_id = i.binding_id AND l.issue_id = i.issue_id
 LEFT JOIN task work ON work.id = l.task_id

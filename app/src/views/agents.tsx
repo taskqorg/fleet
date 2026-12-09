@@ -566,7 +566,7 @@ export function Library(props: { section?: LibrarySection; id?: string; suspende
           <Match when={detail() === 'bots'}>
             <Switch fallback={<Skeleton rows={4} />}>
               <Match when={chosenBot.data}>{d => (
-                <Show when={d().bot.id} keyed>{_id => <BotDetail bot={chosenBot.data!.bot} canEdit={chosenBot.data!.canEdit} botReadStale={chosenBot.stale || !!chosenBot.error || chosenBot.state !== 'current'} onClose={close} onReload={() => chosenBot.reload()} projectNames={projectNames()} projects={projectNodes()}
+                <Show when={d().bot.id} keyed>{_id => <BotDetail bot={chosenBot.data!.bot} waiting={chosenBot.data!.waiting} canEdit={chosenBot.data!.canEdit} botReadStale={chosenBot.stale || !!chosenBot.error || chosenBot.state !== 'current'} onClose={close} onReload={() => chosenBot.reload()} projectNames={projectNames()} projects={projectNodes()}
                   suspended={props.suspended} search={props.search} libraryQuery={q()} />}</Show>
               )}</Match>
               <Match when={chosenBot.error ?? resolvedCode.error}>{err => <ErrorBanner text={err()} onRetry={() => { void resolvedCode.reload(); void chosenBot.reload(); }} />}</Match>

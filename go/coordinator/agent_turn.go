@@ -48,16 +48,91 @@ type agentProvenance struct {
 	Traceparent      string `json:"traceparent,omitempty"`
 	TraceActor       string `json:"traceActor,omitempty"`
 	// TriggerID: the trigger that sent the message (triggers.go), kept on the queued and sent message.
-	TriggerID string             `json:"triggerId,omitempty"`
+	TriggerID string `json:"triggerId,omitempty"`
+	QueuedAt  int64
 	BotWake   *botWakeProvenance `json:"botWake,omitempty"`
 }
 
 var errSessionTransitionPermission = errors.New("Waiting for current project authority to apply the session transition.")
 
+var (
+	errBotAutomationsPaused = errors.New("Bot automations are paused")
+	errBotRuleDisabled      = errors.New("Bot automation rule is disabled")
+)
+
+// Older direct enqueues did not carry a message source.
+func legacyAutomaticBotTurn(requestID string) bool {
+	return strings.HasPrefix(requestID, "child-result:") || strings.HasPrefix(requestID, "pipeline:") ||
+		strings.HasPrefix(requestID, "native-reset:") || strings.HasPrefix(requestID, "delegation:")
+}
+
+func recordedBotMessageSource(source, traceActor string) string {
+	if source == "" && strings.HasPrefix(traceActor, "execution:") {
+		return "agent"
+	}
+	return source
+}
+
+// Older YouTrack wakes carry the addressed handoff identity in their request key.
+func addressedBotRequest(triggerID, requestID string, wake *botWakeProvenance) bool {
+	return triggerID == "" || wake != nil && wake.Addressed || strings.HasPrefix(requestID, "youtrack:")
+}
+
+func manualBotTurn(source string, wake *botWakeProvenance) bool {
+	return source == "" || source == "web" || source == "telegram" || (wake != nil && wake.Cause == "manual")
+}
+
+// botTurnAutomation is the policy for admitting or dispatching a bot turn.
+func botTurnAutomation(q *Request, botID, triggerID, source string, wake *botWakeProvenance, queuedAt int64) error {
+	if botID == "" || manualBotTurn(source, wake) {
+		return nil
+	}
+	state, err := unscoped(q, func() (db.BotTurnAutomationRow, error) {
+		return q.db().BotTurnAutomation(q.ctx(), db.BotTurnAutomationParams{BotID: botID, TriggerID: triggerID, QueuedAt: queuedAt})
+	})
+	if err != nil {
+		return err
+	}
+	if !state.RuleEnabled {
+		return errBotRuleDisabled
+	}
+	if state.Paused {
+		return errBotAutomationsPaused
+	}
+	return nil
+}
+
+func logBlockedTrigger(q *Request, s agentSession, t *db.Trigger, requestID, cause string, refusal error) error {
+	if t == nil {
+		return nil
+	}
+	reason := "paused"
+	if errors.Is(refusal, errBotRuleDisabled) {
+		reason = "disabled"
+	}
+	return q.db().TriggerLogSkip(q.ctx(), db.TriggerLogSkipParams{
+		TriggerID: t.ID, RequestID: fmt.Sprintf("%d:%s", t.CreatedAt.UnixMicro(), requestID), LegacyRequestID: requestID,
+		TriggerCreatedAt: tstz(t.CreatedAt), ProjectID: optStr(s.ProjectID), Reason: reason, Cause: optStr(cause),
+		TriggerName: &t.Name, TriggerRevision: &t.Revision, BotID: optStr(s.BotID),
+	})
+}
+
 // agentEnqueue: a queued execution and its message. Late choice: host and subscription are picked at dispatch.
 // execution: a struct of the fields another area adds to the execution record (a pipeline step's); nil: none.
 func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload map[string]json.RawMessage, execution any, host string, prov *agentProvenance) (agentExecution, error) {
 	var none agentExecution
+	if s.BotID != "" {
+		if prov == nil {
+			prov = &agentProvenance{Source: "wake", SentBy: "Fleet"}
+		}
+		queuedAt := prov.QueuedAt
+		if addressedBotRequest(prov.TriggerID, requestID, prov.BotWake) {
+			queuedAt = 0 // retain an addressed request from before resume
+		}
+		if err := botTurnAutomation(q, s.BotID, prov.TriggerID, prov.Source, prov.BotWake, queuedAt); err != nil {
+			return none, err
+		}
+	}
 	extra := agentView[struct {
 		DeliveryID string `json:"deliveryId"`
 	}](execution)
@@ -702,7 +777,20 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		sender = "Fleet"
 	}
 	var botForHome *botFull
-	startNow := active == nil && len(waiting) == 0
+	if s.BotID != "" && source == "" {
+		source = "web"
+		if q.agent != "" || q.caller != nil || (q.person != nil && (q.person.machine() || isManagedMachinePrincipal(q.person))) {
+			source = "agent"
+		}
+	}
+	// A person's message can pass automation requests held by Pause.
+	waitingAhead := len(waiting) != 0
+	if s.BotID != "" && manualBotTurn(source, wake) {
+		waitingAhead = slices.ContainsFunc(waiting, func(m agentQueued) bool {
+			return m.Error != errBotAutomationsPaused.Error()
+		})
+	}
+	startNow := active == nil && !waitingAhead
 	if startNow {
 		releasePending, err := q.db().SessionReleasePending(q.ctx(), &sid)
 		if err != nil {
@@ -723,6 +811,16 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 			botForHome = &b
 		case errors.As(err, &wait):
 			startNow, queueReason = false, wait.Error()
+		default:
+			return none, err
+		}
+	}
+	if s.BotID != "" && !startNow {
+		err := botTurnAutomation(q, s.BotID, triggerID, source, wake, 0)
+		switch {
+		case err == nil:
+		case errors.Is(err, errBotAutomationsPaused) && addressedBotRequest(triggerID, requestID, wake):
+			queueReason = err.Error()
 		default:
 			return none, err
 		}
@@ -749,6 +847,8 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		switch {
 		case err == nil:
 			return agentSubmitted{execution: &e}, nil
+		case errors.Is(err, errBotAutomationsPaused) && addressedBotRequest(triggerID, requestID, wake):
+			queueReason = err.Error()
 		case errors.Is(err, errSessionTransitionPermission), errors.Is(err, errTaskMessagePermission):
 			queueReason = err.Error()
 		default:
@@ -922,7 +1022,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		}
 		earlier := false
 		for _, x := range queued[:i] {
-			if x.SessionID == m.SessionID && x.State == "queued" && x.CreatedAt < m.CreatedAt {
+			if x.SessionID == m.SessionID && x.State == "queued" && x.Error != errBotAutomationsPaused.Error() && x.CreatedAt < m.CreatedAt {
 				earlier = true
 			}
 		}
@@ -1018,6 +1118,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			}
 			if s.BotID != "" {
 				isBotHome = true
+				m.Source = recordedBotMessageSource(m.Source, m.TraceActor)
 				b, err := prepareBotSessionForTurn(q, &s, true, blockerProject)
 				if err != nil {
 					return agentExecution{}, err
@@ -1051,14 +1152,24 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				}{botContextOf(promotedBot, "")}
 			}
 			_, call := obs.Start(enqueueCtx, "promote.agent-enqueue", obs.KindInternal)
-			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject})
+			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject})
 			call.End(err)
 			return e, err
 		}()
 		es.End(err)
 		if err != nil {
+			if errors.Is(err, errBotRuleDisabled) || (errors.Is(err, errBotAutomationsPaused) && !addressedBotRequest(m.TriggerID, m.RequestID, m.BotWake)) {
+				m.State, queued[i].State, m.Error = "cancelled", "cancelled", err.Error()
+				if err := queuedMessagePut(q, &m); err != nil {
+					return err
+				}
+				continue
+			}
+			if errors.Is(err, errBotAutomationsPaused) {
+				queued[i].Error = err.Error()
+			}
 			var wait *botPermissionWait
-			if errors.Is(err, errSessionTransitionPermission) || errors.Is(err, errTaskMessagePermission) || errors.As(err, &wait) ||
+			if errors.Is(err, errBotAutomationsPaused) || errors.Is(err, errSessionTransitionPermission) || errors.Is(err, errTaskMessagePermission) || errors.As(err, &wait) ||
 				(errors.Is(err, errBotPendingTransition) && !technicalBlockerWake(m.Source, m.RequestID, m.BotWake)) {
 				// Keep work queued while an ordinary turn waits for access or a transition.
 				if m.Error != err.Error() {
@@ -1081,6 +1192,11 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 				return err
 			}
 			continue
+		}
+		if m.BotWake != nil && m.BotWake.FocusedProblem != "" {
+			if err := recordProblemWake(q, []string{m.BotWake.FocusedProblem}, e.ID, true); err != nil {
+				return err
+			}
 		}
 		for _, j := range turn { // every wake of the turn is consumed by its one execution
 			x := queued[j]

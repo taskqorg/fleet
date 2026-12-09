@@ -874,12 +874,17 @@ func escalationWords(kind string) string {
 }
 
 // problemWakeBatch renders only the pending rows locked for this delivery.
-func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string, error) {
+type observedProblemWake struct {
+	ID      string `json:"id"`
+	Version string `json:"version"`
+}
+
+func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []observedProblemWake, error) {
 	rows, err := q.db().ProblemsLockWakeBatch(q.ctx(), db.ProblemsLockWakeBatchParams{Bot: bot, BatchAt: tstz(now)})
 	if err != nil || len(rows) == 0 {
 		return nil, nil, err
 	}
-	ids := make([]string, 0, len(rows))
+	pending := make([]observedProblemWake, 0, len(rows))
 	lines := make([]string, 0, len(rows)+1)
 	for _, p := range rows {
 		what := "problem " + p.Phase
@@ -897,10 +902,10 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 		}
 		lines = append(lines, fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
 			what, problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(p.Text, 300)))
-		ids = append(ids, p.ID)
+		pending = append(pending, observedProblemWake{ID: p.ID, Version: p.Version})
 	}
 	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. For a work stall, act in this pass. If only the Fleet owner can act, use problem_escalate with the evidence and recommendation. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation.")
-	return lines, ids, nil
+	return lines, pending, nil
 }
 
 func recordProblemWake(q *Request, ids []string, execution string, focused bool) error {
