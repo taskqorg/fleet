@@ -245,7 +245,9 @@ SELECT coalesce((a.deadline>clock_timestamp() AND t.state IN ('queued','in_progr
    AND qq.kind IN ('agent_question','operator_decision','secret'))
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
    WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IS DISTINCT FROM 'completed')
-),false)::boolean AS allowed,a.deadline
+),false)::boolean AS allowed,a.deadline,
+ CASE WHEN t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId'=$1::text
+      THEN t.id ELSE '' END::text AS registered_task_id
 FROM (
  SELECT r.task_id,r.deadline,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=$1::text
  UNION ALL
@@ -255,8 +257,9 @@ LEFT JOIN task_delivery_result dr ON dr.task_id=t.id
 `
 
 type TaskAutomaticStartAllowedRow struct {
-	Allowed  bool
-	Deadline time.Time
+	Allowed          bool
+	Deadline         time.Time
+	RegisteredTaskID string
 }
 
 // Absence means an ordinary (non-automatic) turn. Preview can read this
@@ -264,7 +267,7 @@ type TaskAutomaticStartAllowedRow struct {
 func (q *Queries) TaskAutomaticStartAllowed(ctx context.Context, executionID string) (TaskAutomaticStartAllowedRow, error) {
 	row := q.db.QueryRow(ctx, taskAutomaticStartAllowed, executionID)
 	var i TaskAutomaticStartAllowedRow
-	err := row.Scan(&i.Allowed, &i.Deadline)
+	err := row.Scan(&i.Allowed, &i.Deadline, &i.RegisteredTaskID)
 	return i, err
 }
 
@@ -553,6 +556,20 @@ func (q *Queries) TaskDeliveryProofPut(ctx context.Context, arg TaskDeliveryProo
 	return result.RowsAffected(), nil
 }
 
+const taskDeliveryProofRekey = `-- name: TaskDeliveryProofRekey :exec
+UPDATE task_delivery_result SET verification_key=$1 WHERE task_id=$2
+`
+
+type TaskDeliveryProofRekeyParams struct {
+	VerificationKey string
+	TaskID          string
+}
+
+func (q *Queries) TaskDeliveryProofRekey(ctx context.Context, arg TaskDeliveryProofRekeyParams) error {
+	_, err := q.db.Exec(ctx, taskDeliveryProofRekey, arg.VerificationKey, arg.TaskID)
+	return err
+}
+
 const taskDeliveryReviewPublisher = `-- name: TaskDeliveryReviewPublisher :one
 SELECT coalesce(nullif(value->>'sourceExecutionId',''),value->>'executionId','')::text AS execution_id
 FROM audit_log
@@ -667,17 +684,29 @@ SELECT EXISTS (
  AND e.data->'report'->>'outcome'='succeeded'
  AND e.data->'report'->>'liveCheck'=$2::text
  AND e.ended_at>=$3::timestamptz
+ AND ($4::text IS NULL OR (
+  e.id=$4::text AND e.started_at>=$3::timestamptz
+  AND EXISTS (SELECT 1 FROM task_delivery_verification v
+   WHERE v.execution_id=e.id AND v.task_id=e.task_id AND v.project_id IS NOT DISTINCT FROM e.project_id
+    AND v.verification_key=$2::text AND e.ended_at<=v.deadline)
+ ))
 )::boolean
 `
 
 type TaskDeliveryVerifiedParams struct {
-	TaskID          *string
-	VerificationKey string
-	DeliveredAt     pgtype.Timestamptz
+	TaskID            *string
+	VerificationKey   string
+	DeliveredAt       pgtype.Timestamptz
+	AdmittedExecution *string
 }
 
 func (q *Queries) TaskDeliveryVerified(ctx context.Context, arg TaskDeliveryVerifiedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskDeliveryVerified, arg.TaskID, arg.VerificationKey, arg.DeliveredAt)
+	row := q.db.QueryRow(ctx, taskDeliveryVerified,
+		arg.TaskID,
+		arg.VerificationKey,
+		arg.DeliveredAt,
+		arg.AdmittedExecution,
+	)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -787,6 +816,17 @@ func (q *Queries) TaskGeneratedRecoveryDecisions(ctx context.Context, taskID *st
 		return nil, err
 	}
 	return items, nil
+}
+
+const taskHasDeliveryVerification = `-- name: TaskHasDeliveryVerification :one
+SELECT EXISTS (SELECT 1 FROM task_delivery_verification WHERE task_id=$1)::boolean
+`
+
+func (q *Queries) TaskHasDeliveryVerification(ctx context.Context, taskID string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskHasDeliveryVerification, taskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const taskInactiveInProgress = `-- name: TaskInactiveInProgress :many
@@ -995,6 +1035,30 @@ SELECT (NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id='task:'||$1::text AND w
 func (q *Queries) TaskNeedsRecoveryWake(ctx context.Context, taskID string) (bool, error) {
 	row := q.db.QueryRow(ctx, taskNeedsRecoveryWake, taskID)
 	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const taskPreMergeBriefMessage = `-- name: TaskPreMergeBriefMessage :one
+SELECT coalesce(m.text,'')::text
+FROM task t JOIN session s ON s.task_id=t.id AND s.project_id=t.project_id
+JOIN message m ON m.session_id=s.id AND m.project_id=t.project_id
+JOIN execution e ON e.id=m.execution_id AND e.task_id=t.id AND e.project_id=t.project_id AND e.session_id=s.id
+WHERE t.id=$1 AND m.id=$2
+ AND m.tombstoned_at IS NULL AND e.tombstoned_at IS NULL AND s.tombstoned_at IS NULL
+ AND e.kind='agent_run' AND e.started_at<=$3::timestamptz AND m.updated_at<=$3::timestamptz
+ AND m.sent_by IN (t.directed_by,t.created_by,t.requested_by)
+`
+
+type TaskPreMergeBriefMessageParams struct {
+	TaskID    string
+	MessageID string
+	MergedAt  pgtype.Timestamptz
+}
+
+func (q *Queries) TaskPreMergeBriefMessage(ctx context.Context, arg TaskPreMergeBriefMessageParams) (string, error) {
+	row := q.db.QueryRow(ctx, taskPreMergeBriefMessage, arg.TaskID, arg.MessageID, arg.MergedAt)
+	var column_1 string
 	err := row.Scan(&column_1)
 	return column_1, err
 }
