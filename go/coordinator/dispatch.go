@@ -338,6 +338,7 @@ type candidate struct {
 	HoldsHome        bool `json:"holdsHome,omitempty"`
 	isHome           bool
 	probeWait        bool // a home whose capability is absent with no failed probe: the execution times this wait
+	unprobedModel    bool // skipped because its login reported no model list (classModelRefusal): a probe, not a setting, clears it
 	mergeProbe       *forgeMergeProbe
 }
 
@@ -895,8 +896,9 @@ type dispatchExecution struct {
 	NativeResumeOf        string               `json:"nativeResumeOf,omitempty"`
 	BotContext            *botExecutionContext `json:"botContext,omitempty"`
 	rest                  recordRest
-	// classCandidate marks a ranking trial of one model class candidate (rankModelTier); never stored.
-	classCandidate bool
+	// requireProbedModels marks a ranking trial of one standard coding tier candidate (rankModelTier), where an unprobed
+	// Antigravity login is skipped (classModelRefusal); never stored.
+	requireProbedModels bool
 }
 
 func (e *dispatchExecution) UnmarshalJSON(b []byte) error {
@@ -1309,12 +1311,14 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 				b.verifyQuotaIdentity = k.quotaMembers[b.AccountID] != ""
 				c.binding = b
-				why := bindingOn(s, id).modelRefusal(e.Model)
-				if e.classCandidate {
-					why = bindingOn(s, id).classModelRefusal(harness, e.Model)
+				onHost := bindingOn(s, id)
+				why := onHost.modelRefusal(e.Model)
+				if e.requireProbedModels {
+					why = onHost.classModelRefusal(harness, e.Model)
 				}
 				if why != "" {
 					skip(RefusalSubscriptionModel, fmt.Sprintf("%s on %s %s", name, id, why), "subscription:"+s.ID+":model:"+e.Model)
+					c.unprobedModel = e.requireProbedModels && onHost.modelUnprobed(harness, e.Model)
 					continue
 				}
 				if b.paused {
@@ -1533,8 +1537,9 @@ func recordDecision(q *Request, e *dispatchExecution, polling string, cs []*cand
 
 var causeHost = regexp.MustCompile(`^host:([^:]+)`)
 
-// dispatchStall: one stall cause a pass raises, with what its problem text names.
-type dispatchStall struct{ reason, director, ask, projectID string }
+// dispatchStall: one stall cause a pass raises, with what its problem text names. fix replaces the default "change the
+// setting" advice when something else clears the cause.
+type dispatchStall struct{ reason, director, ask, projectID, fix string }
 
 // dispatchStalls: the stall causes of one pass in the order it raised them.
 type dispatchStalls struct {
@@ -2205,8 +2210,21 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		afterCommit(q, func() { st.addSubscriptions(blocked, cur.CreatedAt) })
 		if subscriptionCause(first) == "" && cause != contract.ForgePermissionDenied &&
 			!strings.HasSuffix(cause, ":"+antigravitySandboxWrite) && !isBackpressureCause(cause) {
-			s := dispatchStall{reason, deref(cur.DirectedBy), holder, deref(cur.projectID())}
+			s := dispatchStall{reason: reason, director: deref(cur.DirectedBy), ask: holder, projectID: deref(cur.projectID())}
+			if first != nil && first.unprobedModel {
+				s.fix = unprobedModelFix
+			}
 			afterCommit(q, func() { st.add(cause, s) })
+		}
+		// A login that reported no model list keeps its candidate out of the work wherever it ranks: name it, with
+		// the probe that clears it, even when another candidate's skip is the run's wait reason.
+		for _, c := range blocked {
+			if c.unprobedModel && c.Subscription != nil {
+				s := dispatchStall{reason: c.Skipped, director: deref(cur.DirectedBy), ask: deref(c.Subscription.Holder),
+					projectID: deref(cur.projectID()), fix: unprobedModelFix}
+				key := c.Cause
+				afterCommit(q, func() { st.add(key, s) })
+			}
 		}
 	}
 	return nil
@@ -2219,7 +2237,12 @@ func dispatchStallsSet(q *Request, st *dispatchStalls) error {
 	for _, cause := range st.order {
 		c := st.causes[cause]
 		tail := " Change the setting to let it start."
-		if c.ask != "" && c.ask != c.director {
+		switch {
+		case c.fix != "" && c.ask != "" && c.ask != c.director:
+			tail = fmt.Sprintf(" %s Ask %v.", c.fix, c.ask)
+		case c.fix != "":
+			tail = " " + c.fix
+		case c.ask != "" && c.ask != c.director:
 			tail = fmt.Sprintf(" Ask %v, or change the setting.", c.ask)
 		}
 		stalls = append(stalls, Problem{Cause: cause, Text: fmt.Sprintf("Work is waiting: %v.%s", c.reason, tail), ProjectID: c.projectID})

@@ -378,7 +378,7 @@ func TestCodingModelClassPlacement(t *testing.T) {
 		set("host", "codex-test-host", "intake", "out")
 		set("host", "claude-test-host", "intake", "out")
 		_, fallback := start(t, "antigravity-fallback", "coding-worker", "antigravity")
-		if !skippedFor(fallback, "codex", "") || !skippedFor(fallback, "claude", "") ||
+		if !skippedFor(fallback, "codex", "codex-test-host is Paused") || !skippedFor(fallback, "claude", "claude-test-host is Paused") ||
 			slices.ContainsFunc(fallback, func(c candidate) bool { return c.Harness != "antigravity" && c.Skipped == "" }) {
 			t.Fatalf("Codex and Claude were expected to be skipped: %+v", fallback)
 		}
@@ -398,6 +398,49 @@ func TestCodingModelClassPlacement(t *testing.T) {
 		if !skippedFor(unprobed, "antigravity", "has no probed model list") {
 			t.Fatalf("a login without a probed model list was not skipped: %+v", unprobed)
 		}
+
+		// The rule is the standard tier's: routine work still starts on a login without a probed list.
+		var routineTask contract.TaskCreateReply
+		e.opInto(t, "task_create", doc{"projectId": "balance-fixture", "title": "Docs only: Unprobed routine fixture", "held": false}, h, &routineTask)
+		var routine contract.SessionStartReply
+		e.opInto(t, "session_start", doc{"taskId": routineTask.Id, "projectId": "balance-fixture", "profileId": "coding-worker",
+			"requestId": "antigravity-unprobed-routine", "text": "Run the invented routine fixture."}, h, &routine)
+		routineID, _ := jsonText(routine.ExecutionId)
+		assertStart(t, routineID, "antigravity", routineAntigravity, "")
+
+		// A run only the unprobed login could take waits. Its stall names the missing probe and what clears it, not a
+		// setting, whether the login's skip is the run's wait reason (preferred) or ranks behind another skip (default).
+		set("host", "codex-test-host", "intake", "out")
+		set("host", "claude-test-host", "intake", "out")
+		set("harness", "antigravity", "preference", "default")
+		var waiting contract.SessionStartReply
+		e.opInto(t, "session_start", doc{"projectId": "balance-fixture", "profileId": "coding-worker",
+			"requestId": "antigravity-unprobed-wait", "text": "Run the invented coding placement fixture."}, h, &waiting)
+		waitingID, _ := jsonText(waiting.ExecutionId)
+		stall := func(t *testing.T) (detail, text string) {
+			t.Helper()
+			if err := e.app.dispatchRun(e.ctx, ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'waitDetail',''),
+			  coalesce((SELECT text FROM problem WHERE cause=$2 AND state='open'),'') FROM execution WHERE id=$1 AND host_id IS NULL`,
+				waitingID, "subscription:antigravity-test-account:model:"+models["antigravity"]).Scan(&detail, &text); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(text, "has no probed model list") || !strings.Contains(text, unprobedModelFix) || strings.Contains(strings.ToLower(text), "change the setting") {
+				t.Fatalf("stall text does not name the missing probe: %q", text)
+			}
+			return detail, text
+		}
+		if detail, _ := stall(t); detail == "" || strings.Contains(detail, "probed") {
+			t.Fatalf("the default order waits on another skip first: %q", detail)
+		}
+		set("harness", "antigravity", "preference", "prefer")
+		if detail, _ := stall(t); !strings.Contains(detail, "has no probed model list, so Fleet cannot tell whether it offers "+models["antigravity"]) {
+			t.Fatalf("the preferred unprobed login is not the wait reason: %q", detail)
+		}
+		set("host", "codex-test-host", "intake", "in")
+		set("host", "claude-test-host", "intake", "in")
 		lifecycleSQL(t, e, `UPDATE managed_account SET payload=jsonb_set(payload, '{bindings,0,models}', $2::jsonb) WHERE id=$1`,
 			"antigravity-test-account", jsonBytes([]string{routineAntigravity, models["antigravity"]}))
 

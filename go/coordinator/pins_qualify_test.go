@@ -6,6 +6,7 @@ import (
 	"os"
 	osexec "os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 
 // TestPinsHostVariants: one trial per changed CLI, host with a ready binding and configured model; unchanged CLIs,
 // unready bindings, unknown platforms and models a login's probed list lacks run nothing; WSL (win32) runs the linux pin.
+// A host and changed CLI left with no model is named, never dropped silently.
 func TestPinsHostVariants(t *testing.T) {
 	asset := func(d string) harnessrelease.Asset { return harnessrelease.Asset{Version: "1.0.0", SHA256: d} }
 	current := pinsCandidate{"linux-amd64": {"codex": asset("a"), "claude": asset("c")}, "darwin-arm64": {"codex": asset("a")}}
@@ -26,8 +28,11 @@ func TestPinsHostVariants(t *testing.T) {
 		{ID: "y", Harness: "codex", accountPayload: accountPayload{Bindings: []json.RawMessage{binding("pds18", "linux", "ready"), binding("win", "win32", "ready")}}},
 		{ID: "w", Harness: "codex", accountPayload: accountPayload{Bindings: []json.RawMessage{[]byte(`{"hostId":"lim","platform":"linux","readiness":"ready","models":["m1"]}`)}}},
 		{ID: "z", Harness: "claude", accountPayload: accountPayload{Bindings: []json.RawMessage{binding("pds18", "linux", "ready")}}},
+		{ID: "n", Harness: "codex", accountPayload: accountPayload{Bindings: []json.RawMessage{[]byte(`{"hostId":"none","platform":"linux","readiness":"ready","models":["m9"]}`)}}},
+		// pds18 also has a login that offers nothing configured: the other login's trials cover the host, so it is not named.
+		{ID: "v", Harness: "codex", accountPayload: accountPayload{Bindings: []json.RawMessage{[]byte(`{"hostId":"pds18","platform":"linux","readiness":"ready","models":["m9"]}`)}}},
 	}
-	vs := pinsHostVariants(accounts, current, candidate, map[string][]string{"codex": {"m1", "m2"}, "claude": {"s"}})
+	vs, dropped := pinsHostVariants(accounts, current, candidate, map[string][]string{"codex": {"m1", "m2"}, "claude": {"s"}})
 	labels := []string{}
 	for _, v := range vs {
 		labels = append(labels, v.label())
@@ -35,6 +40,19 @@ func TestPinsHostVariants(t *testing.T) {
 	want := []string{"lim codex m1", "mac codex m1", "mac codex m2", "pds18 codex m1", "pds18 codex m2", "win codex m1", "win codex m2"}
 	if string(jsonBytes(labels)) != string(jsonBytes(want)) || vs[3].Account != "x" || vs[3].Asset.SHA256 != "b" {
 		t.Fatalf("%v %+v", labels, vs)
+	}
+	if want := []string{"none codex (login n offers none of the configured models m1, m2)"}; !slices.Equal(dropped, want) {
+		t.Fatalf("dropped %q, want %q", dropped, want)
+	}
+	if vs, dropped := pinsHostVariants(accounts[:3], current, candidate, map[string][]string{}); len(vs) != 0 ||
+		!slices.Equal(dropped, []string{"lim codex (no configured model)", "mac codex (no configured model)", "pds18 codex (no configured model)", "win codex (no configured model)"}) {
+		t.Fatalf("a CLI without configured models: %v %q", vs, dropped)
+	} else if st := pinsUnrunnable(vs, dropped); st == nil || !st.Done || st.Passed ||
+		!slices.Equal(st.Failures, []string{"no trial can run: " + strings.Join(dropped, ", ")}) {
+		t.Fatalf("no trial left must fail visibly: %+v", st)
+	}
+	if pinsUnrunnable(vs, dropped) != nil || pinsUnrunnable(nil, nil) != nil {
+		t.Fatal("a proposal with trials, or with nothing changed, failed")
 	}
 }
 
