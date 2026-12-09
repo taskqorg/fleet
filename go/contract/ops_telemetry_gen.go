@@ -152,6 +152,48 @@ func (v *Finding) Validate() error {
 	return nil
 }
 
+type FlowReceiptRate struct {
+	Confirmed  int64   `json:"confirmed"`
+	Day        string  `json:"day"`
+	Ended      int64   `json:"ended"`
+	HostId     *string `json:"hostId,omitempty"`
+	Rate       float64 `json:"rate"`
+	Relabelled int64   `json:"relabelled"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *FlowReceiptRate) Validate() error {
+	return nil
+}
+
+type FlowReceiptRatesReply struct {
+	Rows []FlowReceiptRate `json:"rows"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *FlowReceiptRatesReply) Validate() error {
+	if v.Rows == nil {
+		return Missing("rows")
+	}
+	for i := range v.Rows {
+		if err := Check(&v.Rows[i], "rows"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type FlowReceiptRatesRequest struct {
+	From      string  `json:"from"`
+	ProjectId *string `json:"projectId,omitempty"`
+	Until     string  `json:"until"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *FlowReceiptRatesRequest) Validate() error {
+	return nil
+}
+
 type GitlabCiJob struct {
 	EndedAt       *int64  `json:"endedAt,omitempty"`
 	FailureReason *string `json:"failureReason,omitempty"`
@@ -873,6 +915,7 @@ func init() {
 	for n, o := range map[string]Operation{
 		"ci_job_host_pressure":    {Read: false, Long: true, Errors: []int{400, 404, 503}, Auth: "person", Agent: "tool", Description: "Read pressure observed on the configured runner host of a visible CI job. Job ID alone reads the Fleet CI snapshot. Project, repository slug and forge host identify a configured GitLab repository.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"host\":{\"type\":\"string\"},\"jobId\":{\"type\":\"integer\"},\"projectId\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"}},\"required\":[\"jobId\"],\"type\":\"object\"}")},
 		"execution_host_pressure": {Read: false, Long: true, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read pressure observed on the recorded host during a visible execution. Reports the overlapping signals, intervals and derived failure classification when applicable. An unavailable observation includes a reason.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"executionId\":{\"type\":\"string\"}},\"required\":[\"executionId\"],\"type\":\"object\"}")},
+		"flow_receipt_rates":      {Read: true, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "tool", Description: "Read terminal receipt rates and process_closed_no_receipt counts per host and UTC day for started, ended agent runs. Supply RFC 3339 from (inclusive) and until (exclusive). System scope needs full access. Optional projectId limits the read to a granted project.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"from\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"until\":{\"type\":\"string\"}},\"required\":[\"from\",\"until\"],\"type\":\"object\"}")},
 		"gitlab_ci_jobs":          {Read: false, Long: true, Errors: []int{400, 404, 503}, Auth: "person", Agent: "tool", Description: "Page through jobs and their retry attempts of a visible GitLab pipeline for an exact commit in a configured project repository.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"headSha\":{\"type\":\"string\"},\"host\":{\"type\":\"string\"},\"page\":{\"minimum\":1,\"type\":\"integer\"},\"pipelineId\":{\"type\":\"integer\"},\"projectId\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"repo\",\"host\",\"pipelineId\",\"headSha\"],\"type\":\"object\"}")},
 		"gitlab_ci_pipeline":      {Read: false, Long: true, Errors: []int{400, 404, 409, 503}, Auth: "person", Agent: "tool", Description: "Resolve the current pipeline from an individual GitLab merge request in a configured repository, for the exact displayed head.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"headSha\":{\"type\":\"string\"},\"host\":{\"type\":\"string\"},\"number\":{\"type\":\"integer\"},\"projectId\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"repo\",\"host\",\"number\",\"headSha\"],\"type\":\"object\"}")},
 		"host_health":             {Read: false, Long: true, Errors: []int{400, 503}, Auth: "owner", Agent: "tool", Description: "Read retained host health and observed pressure windows for hostId between fromMs and toMs (Unix milliseconds, inclusive).", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"fromMs\":{\"type\":\"integer\"},\"hostId\":{\"type\":\"string\"},\"toMs\":{\"type\":\"integer\"}},\"required\":[\"hostId\",\"fromMs\",\"toMs\"],\"type\":\"object\"}")},
