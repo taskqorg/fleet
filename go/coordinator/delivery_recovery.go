@@ -223,16 +223,19 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	} else if blocked {
 		return problem(deliveryReplyPending, "A prior reply needs reconciliation")
 	}
-	// The delivery observer retains a row for every open request it links to a task, so the row alone proves
-	// nothing: only a stage past open leaves this change to acceptance. Production, 2026-12-09: six stalled
-	// changes sat two hours with no admission because their own open-stage rows silenced recovery.
+	// The retained row is per task and holds the change observed last. It silences recovery only as this change
+	// past merge; another change's row, or an open, closed or ambiguous one, leaves the target's own observation to decide.
 	if proof, err := q.db().TaskDeliveryProof(q.ctx(), id); err == nil {
 		pr, err := scopedRetainedDelivery(q, proof)
 		if err != nil {
-			return err
+			return problem(deliveryUnread, "Fleet cannot read the task's retained delivery record: "+err.Error())
 		}
-		if !openRecoveryDeliveryStage(contract.DeliveryStage(pr.Stage)) {
-			return nil
+		if strconv.FormatInt(pr.Number, 10) == w.Number && pr.Branch == w.Branch {
+			switch contract.DeliveryStage(pr.Stage) {
+			case contract.DeliveryStageMerged, contract.DeliveryStageReleasing,
+				contract.DeliveryStageInstalling, contract.DeliveryStageInstalled:
+				return nil
+			}
 		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err
