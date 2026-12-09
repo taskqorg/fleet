@@ -807,6 +807,11 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 		}
 
 		stall.Escalation, stall.Problem = data.Escalation, data.Problem
+		if r.Kind == "only-you" && len(r.Options) == 0 {
+			text = "Open this question in Questions and use its Answer field while signed in as the Fleet owner. " +
+				"Include the exact evidence or identify the specific Fleet post that contains it. " +
+				"A conversation post leaves this question open.\n\n" + text
+		}
 		text, err = addWorkStallCardEvidence(q, p, e, &stall, workStallCardText(e, t, "en")+"\n\n"+text, "en")
 		if err != nil {
 			return contract.ProblemEscalateReply{}, err
