@@ -28,7 +28,9 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 	}
 	nameHTTPSpan(q.ctx(), name)
 	sub := *q
-	sub.r = q.r.WithContext(withWriteOperation(q.baseCtx(), name))
+	if q.r != nil {
+		sub.r = q.r.WithContext(withWriteOperation(q.baseCtx(), name))
+	}
 	sub.body = b
 	if name == "access_onboard" && recOf(b)["code"] != nil {
 		return typedOp(accessSubmitLoginCode)(&sub)
