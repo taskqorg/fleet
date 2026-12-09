@@ -4,19 +4,12 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
-// Registered run outcome causes shared with the placement cause registry.
-const (
-	RunOutcomeSuccess            = "success"
-	RunOutcomePreparationFailed  = "preparation_failed"
-	RunOutcomeWorktreeUnwritable = "worktree_unwritable"
-	RunOutcomeForgeUnreachable   = "forge_unreachable"
-	RunOutcomeLoginRejected      = "login_rejected"
-	RunOutcomeQuotaRejected      = "quota_rejected"
-	RunOutcomeHarnessCrashed     = "harness_crashed"
-	RunOutcomeUnknown            = "unknown"
-)
+const RunOutcomeSuccess = "success"
 
 // WorksState represents the per-combination readiness state shown in balance_view.
 const (
@@ -27,7 +20,7 @@ const (
 
 const (
 	// maxPreparationRequeues bounds how many times a failed preparation check
-	// returns a task's run to the queue before failing the task.
+	// returns a task's run to the queue for another candidate before failing the task.
 	maxPreparationRequeues = 3
 
 	// consecutiveFailureThreshold is the number of consecutive deterministic
@@ -35,11 +28,21 @@ const (
 	consecutiveFailureThreshold = 2
 )
 
-// RunOutcomeKey identifies a (host, agentKind, account) combination.
+// RunOutcomeKey identifies a (host, agentKind, account, project) combination.
 type RunOutcomeKey struct {
 	Host      string `json:"host"`
 	AgentKind string `json:"agentKind"`
 	Account   string `json:"account"`
+	Project   string `json:"project"`
+}
+
+func normalizeOutcomeKey(host, agentKind, account, project string) RunOutcomeKey {
+	return RunOutcomeKey{
+		Host:      strings.TrimSpace(host),
+		AgentKind: strings.ToLower(strings.TrimSpace(agentKind)),
+		Account:   strings.TrimSpace(account),
+		Project:   strings.TrimSpace(project),
+	}
 }
 
 // RunOutcomeRecord classifies how a single run ended.
@@ -54,7 +57,7 @@ type RunOutcomeRecord struct {
 }
 
 // CombinationReadiness tracks the readiness and failure streak of one
-// (host, agentKind, account) combination.
+// (host, agentKind, account, project) combination.
 type CombinationReadiness struct {
 	Key                 RunOutcomeKey `json:"key"`
 	Works               string        `json:"works"` // "yes", "no", "unknown"
@@ -68,60 +71,39 @@ type CombinationReadiness struct {
 	LastCanaryAt        int64         `json:"lastCanaryAt,omitempty"`
 }
 
-// ClassifyRunOutcome maps a terminal run status and diagnostic message to a
-// registered cause and optional preparation check name.
+const readinessCheckPrefix = "preparation failed: readiness-check-failed: "
+
+// ClassifyRunOutcome maps a terminal run status and structured cause code
+// to a registered vocabulary.json cause ID and optional readiness check name.
 func ClassifyRunOutcome(status, detail string) (cause string, checkName string) {
 	if status == "succeeded" {
 		return RunOutcomeSuccess, ""
 	}
-	lower := strings.ToLower(detail)
-	switch {
-	case strings.Contains(lower, "preparation failed"):
-		check := strings.TrimSpace(strings.TrimPrefix(lower, "preparation failed:"))
-		if idx := strings.Index(check, ":"); idx > 0 {
-			check = strings.TrimSpace(check[:idx])
-		}
-		return RunOutcomePreparationFailed, check
-	case strings.Contains(lower, "read-only") ||
-		strings.Contains(lower, "unreachable git directory") ||
-		strings.Contains(lower, "cannot write") ||
-		strings.Contains(lower, "permission denied"):
-		return RunOutcomeWorktreeUnwritable, ""
-	case strings.Contains(lower, "forge") ||
-		strings.Contains(lower, "could not resolve host") ||
-		strings.Contains(lower, "connection refused") && strings.Contains(lower, "git"):
-		return RunOutcomeForgeUnreachable, ""
-	case strings.Contains(lower, "login") ||
-		strings.Contains(lower, "unauthorized") ||
-		strings.Contains(lower, "authentication") ||
-		strings.Contains(lower, "not logged in") ||
-		strings.Contains(lower, "expired"):
-		return RunOutcomeLoginRejected, ""
-	case strings.Contains(lower, "quota") ||
-		strings.Contains(lower, "rate limit") ||
-		strings.Contains(lower, "429") ||
-		strings.Contains(lower, "insufficient_quota"):
-		return RunOutcomeQuotaRejected, ""
-	case strings.Contains(lower, "exited ") ||
-		strings.Contains(lower, "crashed") ||
-		strings.Contains(lower, "signal:") ||
-		strings.Contains(lower, "panic:"):
-		return RunOutcomeHarnessCrashed, ""
-	default:
-		return RunOutcomeUnknown, ""
+	f := contract.PlainCause(detail, detail)
+	if f == nil {
+		return "other", ""
 	}
+	if strings.HasPrefix(detail, readinessCheckPrefix) {
+		rest := strings.TrimPrefix(detail, readinessCheckPrefix)
+		if idx := strings.Index(rest, ":"); idx > 0 {
+			checkName = strings.TrimSpace(rest[:idx])
+		} else {
+			checkName = strings.TrimSpace(rest)
+		}
+	}
+	return f.Cause, checkName
 }
 
-// IsDeterministicCause reports whether a cause is deterministic and should
-// count toward marking a (host, agentKind, account) combination not ready.
+// IsDeterministicCause reports whether a vocabulary.json cause ID is a
+// deterministic per-combination host/environment/login failure.
 func IsDeterministicCause(cause string) bool {
 	switch cause {
-	case RunOutcomePreparationFailed,
-		RunOutcomeWorktreeUnwritable,
-		RunOutcomeForgeUnreachable,
-		RunOutcomeLoginRejected,
-		RunOutcomeQuotaRejected,
-		RunOutcomeHarnessCrashed:
+	case "host-checkout",
+		"host-remote",
+		"host-not-ready",
+		"host-files",
+		"host-login",
+		"preparation":
 		return true
 	default:
 		return false
@@ -135,7 +117,7 @@ func RequiresCanaryProof(agentKind string) bool {
 	return strings.EqualFold(strings.TrimSpace(agentKind), "antigravity")
 }
 
-// CombinationTracker maintains in-memory readiness state for (host, agentKind, account)
+// CombinationTracker maintains readiness state for (host, agentKind, account, project)
 // combinations. Safe for concurrent use.
 type CombinationTracker struct {
 	mu    sync.RWMutex
@@ -150,11 +132,34 @@ func NewCombinationTracker() *CombinationTracker {
 
 var defaultCombinationTracker = NewCombinationTracker()
 
+// ingestRunOutcome records the terminal outcome of an agent run into defaultCombinationTracker.
+func ingestRunOutcome(e db.Execution) {
+	if e.Kind != db.ExecutionKindAgentRun {
+		return
+	}
+	if e.State != db.ExecutionStateSucceeded && e.State != db.ExecutionStateFailed {
+		return
+	}
+	status := "failed"
+	if e.State == db.ExecutionStateSucceeded {
+		status = "succeeded"
+	}
+	cause, check := ClassifyRunOutcome(status, deref(e.Problem))
+	defaultCombinationTracker.RecordOutcome(RunOutcomeRecord{
+		Host:      deref(e.HostID),
+		AgentKind: deref(e.Harness),
+		Account:   deref(e.AccountID),
+		Project:   deref(e.ProjectID),
+		Cause:     cause,
+		CheckName: check,
+	}, nowMs())
+}
+
 // RecordOutcome updates the combination's readiness state and returns:
 // - markedNotReady: true if this outcome caused the combination to become not ready
 // - problemTitle: non-empty when a Problem should be opened for this combination
 func (t *CombinationTracker) RecordOutcome(rec RunOutcomeRecord, now int64) (markedNotReady bool, problemTitle string) {
-	key := RunOutcomeKey{Host: rec.Host, AgentKind: rec.AgentKind, Account: rec.Account}
+	key := normalizeOutcomeKey(rec.Host, rec.AgentKind, rec.Account, rec.Project)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -167,15 +172,14 @@ func (t *CombinationTracker) RecordOutcome(rec RunOutcomeRecord, now int64) (mar
 		t.items[key] = c
 	}
 
-	if rec.IsCanary {
-		c.CanaryCount++
-		c.LastCanaryAt = now
-	}
-
 	if rec.Cause == RunOutcomeSuccess {
+		if rec.IsCanary {
+			c.CanaryCount++
+			c.LastCanaryAt = now
+		}
 		// For harnesses that grant write access inside the turn (Antigravity over ACP),
 		// only a canary run clears a not-ready mark.
-		if c.NotReady && RequiresCanaryProof(rec.AgentKind) && !rec.IsCanary {
+		if c.NotReady && RequiresCanaryProof(key.AgentKind) && !rec.IsCanary {
 			return false, ""
 		}
 		c.Works = WorksYes
@@ -189,6 +193,10 @@ func (t *CombinationTracker) RecordOutcome(rec RunOutcomeRecord, now int64) (mar
 	}
 
 	if !IsDeterministicCause(rec.Cause) {
+		// Non-deterministic outcomes reset the consecutive deterministic failure streak.
+		c.LastCause = ""
+		c.LastCheck = ""
+		c.ConsecutiveFailures = 0
 		return false, ""
 	}
 
@@ -207,7 +215,7 @@ func (t *CombinationTracker) RecordOutcome(rec RunOutcomeRecord, now int64) (mar
 		if rec.CheckName != "" {
 			c.Why = rec.Cause + ": " + rec.CheckName
 		}
-		title := fmt.Sprintf("%s on %s (%s/%s)", rec.Cause, rec.Host, rec.AgentKind, rec.Account)
+		title := fmt.Sprintf("%s on %s (%s/%s/%s)", rec.Cause, key.Host, key.AgentKind, key.Account, key.Project)
 		return true, title
 	}
 	return false, ""
@@ -215,19 +223,21 @@ func (t *CombinationTracker) RecordOutcome(rec RunOutcomeRecord, now int64) (mar
 
 // Get returns a copy of the readiness state for a combination.
 func (t *CombinationTracker) Get(key RunOutcomeKey) CombinationReadiness {
+	norm := normalizeOutcomeKey(key.Host, key.AgentKind, key.Account, key.Project)
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	if c, ok := t.items[key]; ok {
+	if c, ok := t.items[norm]; ok {
 		return *c
 	}
-	return CombinationReadiness{Key: key, Works: WorksUnknown}
+	return CombinationReadiness{Key: norm, Works: WorksUnknown}
 }
 
 // IsRefused reports whether placement should refuse this combination as not ready.
 func (t *CombinationTracker) IsRefused(key RunOutcomeKey) (bool, string) {
+	norm := normalizeOutcomeKey(key.Host, key.AgentKind, key.Account, key.Project)
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	if c, ok := t.items[key]; ok && c.NotReady {
+	if c, ok := t.items[norm]; ok && c.NotReady {
 		return true, "combination not ready: " + c.Why
 	}
 	return false, ""
