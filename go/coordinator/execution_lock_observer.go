@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"net"
+	"net/netip"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -30,21 +32,38 @@ func writeOperation(ctx context.Context) string {
 	return "unknown"
 }
 
-type writeLockOperation struct {
-	pid   uint32
-	label string
+type executionLockBackend struct {
+	network, address string
+	client           netip.AddrPort
+	pid              uint32
+}
+
+func executionLockBackendOf(conn *pgx.Conn) executionLockBackend {
+	pg := conn.PgConn()
+	socket := pg.Conn()
+	peer := socket.RemoteAddr()
+	if peer == nil {
+		return executionLockBackend{}
+	}
+	backend := executionLockBackend{network: peer.Network(), address: peer.String(), pid: pg.PID()}
+	if local, ok := socket.LocalAddr().(*net.TCPAddr); ok {
+		address := local.AddrPort()
+		backend.client = netip.AddrPortFrom(address.Addr().Unmap().WithZone(""), address.Port())
+	} else if backend.network != "unix" {
+		return executionLockBackend{}
+	}
+	return backend
 }
 
 type executionLockObserver struct {
 	config  *pgx.ConnConfig
-	active  sync.Map // backend PID -> *writeLockOperation, one identity per Store write attempt
+	active  sync.Map // executionLockBackend -> *string, one label identity per Store write attempt
 	pending atomic.Pointer[executionLockProbe]
-	wake    chan struct{}
 }
 
 type executionLockProbe struct {
 	ctx    context.Context
-	waiter uint32
+	waiter executionLockBackend
 	start  time.Time
 	result chan executionLockSample
 }
@@ -53,10 +72,10 @@ func init() { onStart(startExecutionLockObserver) }
 
 func startExecutionLockObserver(ctx context.Context, a *App) {
 	o := &a.store.lockObserver
-	everyWake(ctx, "execution-lock-observer", 0, o.wake, false, func(ctx context.Context, _ bool) error {
-		probe := o.pending.Swap(nil)
-		if probe != nil {
-			o.runProbe(ctx, probe)
+	every(ctx, "", executionLockSampleAfter, func(context.Context) error {
+		probe := o.pending.Load()
+		if probe != nil && time.Since(probe.start) >= executionLockSampleAfter && o.pending.CompareAndSwap(probe, nil) {
+			o.sample(probe)
 		}
 		return nil
 	})
@@ -85,14 +104,10 @@ func (t *storeWriteTiming) observeExecutionLock(ctx context.Context, tx pgx.Tx, 
 	sampleCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	probe := &executionLockProbe{
-		ctx: sampleCtx, waiter: tx.Conn().PgConn().PID(), start: start,
+		ctx: sampleCtx, waiter: executionLockBackendOf(tx.Conn()), start: start,
 		result: make(chan executionLockSample, 1),
 	}
-	if o := t.lockObserver; o.wake != nil && o.pending.CompareAndSwap(nil, probe) {
-		select {
-		case o.wake <- struct{}{}:
-		default:
-		}
+	if o := t.lockObserver; probe.waiter.address != "" && o.pending.CompareAndSwap(nil, probe) {
 		defer o.pending.CompareAndSwap(probe, nil)
 	}
 
@@ -112,58 +127,70 @@ func (t *storeWriteTiming) observeExecutionLock(ctx context.Context, tx pgx.Tx, 
 	return err
 }
 
-func (o *executionLockObserver) runProbe(ctx context.Context, probe *executionLockProbe) {
-	timer := time.NewTimer(time.Until(probe.start.Add(executionLockSampleAfter)))
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return
-	case <-probe.ctx.Done():
-		return
-	case <-timer.C:
-	}
-	if ctx.Err() != nil || probe.ctx.Err() != nil {
+func (o *executionLockObserver) sample(probe *executionLockProbe) {
+	if probe.ctx.Err() != nil || o.config == nil {
 		return
 	}
-	blockers := o.sample(probe.ctx, probe.waiter)
-	if len(blockers) != 0 {
-		probe.result <- executionLockSample{received: time.Since(probe.start), blockers: blockers}
-	}
-}
-
-func (o *executionLockObserver) sample(ctx context.Context, waiter uint32) []executionLockBlocker {
 	// Enforce the diagnostic's lifetime independently of the write. This
 	// connection never checks out a slot from either application pool.
-	ctx, cancel := context.WithTimeout(ctx, executionLockSampleTimeout)
+	ctx, cancel := context.WithTimeout(probe.ctx, executionLockSampleTimeout)
 	defer cancel()
 	conn, err := pgx.ConnectConfig(ctx, o.config.Copy())
 	if err != nil {
-		return nil
+		return
 	}
 	defer conn.Close(ctx)
+	peer := executionLockBackendOf(conn)
+	waiter := probe.waiter
+	// PIDs are local to a server, and a new connection can take a fallback route.
+	if peer.network != waiter.network || peer.address != waiter.address {
+		return
+	}
+	q := db.New(conn)
+	if err := q.ExecutionLockReadOnly(ctx); err != nil {
+		return
+	}
 
-	before := map[uint32]*writeLockOperation{}
-	o.active.Range(func(pid, operation any) bool {
-		before[pid.(uint32)] = operation.(*writeLockOperation)
+	before := map[executionLockBackend]*string{}
+	o.active.Range(func(backend, operation any) bool {
+		before[backend.(executionLockBackend)] = operation.(*string)
 		return true
 	})
 	if before[waiter] == nil {
-		return nil
+		return
 	}
-	edges, err := db.New(conn).ExecutionLockBlockers(ctx, int32(waiter))
+	args := db.ExecutionLockBlockersParams{WaiterPid: int32(waiter.pid), WaiterClientPort: -1}
+	if waiter.client.IsValid() {
+		args.WaiterClientAddr = waiter.client.Addr().String()
+		args.WaiterClientPort = int32(waiter.client.Port())
+	}
+	edges, err := q.ExecutionLockBlockers(ctx, args)
+	received := time.Since(probe.start)
 	if current, _ := o.active.Load(waiter); err != nil || current != before[waiter] {
-		return nil
+		return
 	}
 	blockers := make([]executionLockBlocker, 0, len(edges))
 	for _, edge := range edges {
-		pid := uint32(edge.BlockerPid)
+		blocker := waiter
+		blocker.pid = uint32(edge.BlockerPid)
+		if waiter.client.IsValid() {
+			address, err := netip.ParseAddr(edge.BlockerClientAddr)
+			if err == nil && edge.BlockerClientPort > 0 && edge.BlockerClientPort <= 65535 {
+				blocker.client = netip.AddrPortFrom(address.Unmap(), uint16(edge.BlockerClientPort))
+			} else {
+				blocker.client = netip.AddrPort{}
+			}
+		}
 		operation := "unknown"
-		if active, ok := o.active.Load(pid); ok && active == before[pid] {
-			operation = before[pid].label
+		direct := blocker.client.IsValid() || waiter.network == "unix" && edge.BlockerClientPort == -1
+		if active, ok := o.active.Load(blocker); direct && ok && active == before[blocker] {
+			operation = *before[blocker]
 		}
 		blockers = append(blockers, executionLockBlocker{kind: edge.Kind, operation: operation})
 	}
-	return blockers
+	if len(blockers) != 0 {
+		probe.result <- executionLockSample{received: received, blockers: blockers}
+	}
 }
 
 func (o executionLockObservation) record(ctx context.Context) {

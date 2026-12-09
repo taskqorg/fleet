@@ -94,6 +94,12 @@ func (q *Queries) ConnectionCostWrite(ctx context.Context, arg ConnectionCostWri
 const executionLockBlockers = `-- name: ExecutionLockBlockers :many
 WITH blockers AS MATERIALIZED (
   SELECT pg_catalog.pg_blocking_pids($1::int) AS pids
+  WHERE EXISTS (
+    SELECT 1 FROM pg_catalog.pg_stat_activity a
+    WHERE a.pid = $1::int
+      AND a.client_addr IS NOT DISTINCT FROM nullif($2::text, '')::inet
+      AND a.client_port = $3::int
+  )
 ), locks AS MATERIALIZED (
   SELECT l.pid, l.database, l.classid, l.objid, l.objsubid, l.locktype, l.mode, l.granted
   FROM blockers CROSS JOIN LATERAL (
@@ -120,20 +126,29 @@ WITH blockers AS MATERIALIZED (
   SELECT pg_catalog.pg_blocking_pids($1::int) AS pids
   WHERE EXISTS (SELECT 1 FROM edges)
 )
-SELECT edges.blocker_pid, edges.kind
-FROM edges, confirmed
-WHERE edges.blocker_pid = ANY(confirmed.pids)
+SELECT edges.blocker_pid, edges.kind, coalesce(host(a.client_addr), '')::text AS blocker_client_addr,
+  coalesce(a.client_port, 0)::int AS blocker_client_port
+FROM edges JOIN confirmed ON edges.blocker_pid = ANY(confirmed.pids)
+LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid = edges.blocker_pid
 `
 
+type ExecutionLockBlockersParams struct {
+	WaiterPid        int32
+	WaiterClientAddr string
+	WaiterClientPort int32
+}
+
 type ExecutionLockBlockersRow struct {
-	BlockerPid int32
-	Kind       string
+	BlockerPid        int32
+	Kind              string
+	BlockerClientAddr string
+	BlockerClientPort int32
 }
 
 // PostgreSQL reports both hard and soft blockers. Match them against one lock
 // snapshot and confirm the edge again after that snapshot for queue ordering.
-func (q *Queries) ExecutionLockBlockers(ctx context.Context, waiterPid int32) ([]ExecutionLockBlockersRow, error) {
-	rows, err := q.db.Query(ctx, executionLockBlockers, waiterPid)
+func (q *Queries) ExecutionLockBlockers(ctx context.Context, arg ExecutionLockBlockersParams) ([]ExecutionLockBlockersRow, error) {
+	rows, err := q.db.Query(ctx, executionLockBlockers, arg.WaiterPid, arg.WaiterClientAddr, arg.WaiterClientPort)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +156,12 @@ func (q *Queries) ExecutionLockBlockers(ctx context.Context, waiterPid int32) ([
 	var items []ExecutionLockBlockersRow
 	for rows.Next() {
 		var i ExecutionLockBlockersRow
-		if err := rows.Scan(&i.BlockerPid, &i.Kind); err != nil {
+		if err := rows.Scan(
+			&i.BlockerPid,
+			&i.Kind,
+			&i.BlockerClientAddr,
+			&i.BlockerClientPort,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -150,6 +170,15 @@ func (q *Queries) ExecutionLockBlockers(ctx context.Context, waiterPid int32) ([
 		return nil, err
 	}
 	return items, nil
+}
+
+const executionLockReadOnly = `-- name: ExecutionLockReadOnly :exec
+SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY
+`
+
+func (q *Queries) ExecutionLockReadOnly(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, executionLockReadOnly)
+	return err
 }
 
 const questionAsk = `-- name: QuestionAsk :exec

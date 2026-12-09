@@ -346,11 +346,8 @@ func openStore(ctx context.Context, url string) (*Store, error) {
 	}
 	observerCfg := readCfg.ConnConfig.Copy()
 	observerCfg.Tracer = nil
-	observerCfg.RuntimeParams["default_transaction_read_only"] = "on"
 	observerCfg.RuntimeParams["statement_timeout"] = strconv.FormatInt(executionLockSampleTimeout.Milliseconds(), 10)
-	return &Store{pool: p, readPool: r, lockObserver: executionLockObserver{
-		config: observerCfg, wake: make(chan struct{}, 1),
-	}}, nil
+	return &Store{pool: p, readPool: r, lockObserver: executionLockObserver{config: observerCfg}}, nil
 }
 
 func (s *Store) Close() {
@@ -443,11 +440,12 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 	}
 	var t pgx.Tx
 	label := writeOperation(ctx)
-	var active *writeLockOperation
+	var active *string
+	var backend executionLockBackend
 	endOperation := func() {
 		if active != nil {
 			// The pool can reuse this backend as soon as pgx settles.
-			s.lockObserver.active.CompareAndDelete(active.pid, active)
+			s.lockObserver.active.CompareAndDelete(backend, active)
 			active = nil
 		}
 	}
@@ -485,8 +483,11 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		begin.End(nil)
 		t = tx
 		if write {
-			active = &writeLockOperation{pid: tx.Conn().PgConn().PID(), label: label}
-			s.lockObserver.active.Store(active.pid, active)
+			backend = executionLockBackendOf(tx.Conn())
+			if backend.address != "" {
+				active = &label
+				s.lockObserver.active.Store(backend, active)
+			}
 		}
 		txLockStates.Store(tx, &txLockState{write: write, held: map[string]bool{}})
 		q := db.New(tx)

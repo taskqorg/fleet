@@ -68,6 +68,12 @@ ON CONFLICT (execution_id) DO UPDATE SET
 -- snapshot and confirm the edge again after that snapshot for queue ordering.
 WITH blockers AS MATERIALIZED (
   SELECT pg_catalog.pg_blocking_pids(@waiter_pid::int) AS pids
+  WHERE EXISTS (
+    SELECT 1 FROM pg_catalog.pg_stat_activity a
+    WHERE a.pid = @waiter_pid::int
+      AND a.client_addr IS NOT DISTINCT FROM nullif(@waiter_client_addr::text, '')::inet
+      AND a.client_port = @waiter_client_port::int
+  )
 ), locks AS MATERIALIZED (
   SELECT l.pid, l.database, l.classid, l.objid, l.objsubid, l.locktype, l.mode, l.granted
   FROM blockers CROSS JOIN LATERAL (
@@ -94,6 +100,10 @@ WITH blockers AS MATERIALIZED (
   SELECT pg_catalog.pg_blocking_pids(@waiter_pid::int) AS pids
   WHERE EXISTS (SELECT 1 FROM edges)
 )
-SELECT edges.blocker_pid, edges.kind
-FROM edges, confirmed
-WHERE edges.blocker_pid = ANY(confirmed.pids);
+SELECT edges.blocker_pid, edges.kind, coalesce(host(a.client_addr), '')::text AS blocker_client_addr,
+  coalesce(a.client_port, 0)::int AS blocker_client_port
+FROM edges JOIN confirmed ON edges.blocker_pid = ANY(confirmed.pids)
+LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid = edges.blocker_pid;
+
+-- name: ExecutionLockReadOnly :exec
+SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY;
