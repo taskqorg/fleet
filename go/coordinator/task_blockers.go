@@ -280,7 +280,7 @@ func observeTaskBlockerDelivery(q *Request, taskID string, pr deliveryMergedPR, 
 			return err
 		}
 		b, err := readBotFull(q, botID)
-		if errors.Is(err, errNotFound) || err == nil && (b.ProjectId != deref(row.ProjectID) || b.Paused) {
+		if errors.Is(err, errNotFound) || err == nil && b.ProjectId != deref(row.ProjectID) {
 			continue
 		}
 		if err != nil {

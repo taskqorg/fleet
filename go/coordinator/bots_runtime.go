@@ -718,6 +718,14 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 	}
 	if req.CheckPause && b.Paused {
 		if req.Trigger == nil {
+			if err := audit(q, "bot:"+b.Id, "wake_dropped", nil, map[string]any{
+				"cause":  req.Cause,
+				"thread": req.Thread,
+				"source": req.Source,
+				"reason": "paused",
+			}, auditExtra{ProjectID: &b.ProjectId, Note: req.DedupKey}); err != nil {
+				return nil, "", false, err
+			}
 			return nil, "", false, nil
 		}
 		requestID := firstString(req.LegacyKey, req.DedupKey, newID())

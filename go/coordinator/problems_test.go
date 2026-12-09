@@ -498,3 +498,63 @@ func TestProblemCriticalSLA(t *testing.T) {
 		t.Fatalf("cleared critical escalation = %q, err = %v", state, err)
 	}
 }
+
+func TestEnsureActiveReaders(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project = "hello-world"
+	pausedBot := "paused-duty-" + newID()[:6]
+	silentBot := "silent-duty-" + newID()[:6]
+	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision, paused) VALUES ($1,$2,$3,1,true)`, pausedBot, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, duty) VALUES ($1,1,'Paused Bot','test','claude','test','test','["problems"]'::jsonb)`, pausedBot)
+	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision, paused) VALUES ($1,$2,$3,1,false)`, silentBot, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, duty) VALUES ($1,1,'Silent Bot','test','claude','test','test','["problems"]'::jsonb)`, silentBot)
+
+	// 1. Paused addressee with another running duty bot -> moves to the running duty bot.
+	pPaused := newID()
+	qPaused := newID()
+	lifecycleSQL(t, e, `INSERT INTO problem (id, cause, source, rule, project_id, text, owner_bot_id) VALUES ($1,$1,'test','test',$2,'Paused problem',$3)`, pPaused, project, pausedBot)
+	lifecycleSQL(t, e, `INSERT INTO question (id, kind, state, text, addressed_to, project_id) VALUES ($1,'operator_decision','open','Paused question',$2,$3)`, qPaused, "bot:"+pausedBot, project)
+
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, problemsWatch); err != nil {
+		t.Fatal(err)
+	}
+	var movedOwner, movedAddr string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT owner_bot_id FROM problem WHERE id=$1`, pPaused).Scan(&movedOwner); err != nil || movedOwner != silentBot {
+		t.Fatalf("paused problem owner_bot_id = %q (err=%v), want %q", movedOwner, err, silentBot)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT addressed_to FROM question WHERE id=$1`, qPaused).Scan(&movedAddr); err != nil || movedAddr != "bot:"+silentBot {
+		t.Fatalf("paused question addressed_to = %q (err=%v), want %q", movedAddr, err, "bot:"+silentBot)
+	}
+
+	// 2. Silent addressee + no other running duty bot -> moves to owner as grouped notice.
+	lifecycleSQL(t, e, `UPDATE bot SET paused=true WHERE id=$1`, silentBot)
+	pSilent := newID()
+	lifecycleSQL(t, e, `INSERT INTO problem (id, cause, source, rule, project_id, text, owner_bot_id, phase_at) VALUES ($1,$1,'test','test',$2,'Silent problem',$3, now() - interval '20 minutes')`, pSilent, project, silentBot)
+
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, problemsWatch); err != nil {
+		t.Fatal(err)
+	}
+
+	var pausedNoticeID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE state='open' AND data->>'escalationRootCause'='paused'`).Scan(&pausedNoticeID); err != nil {
+		t.Fatalf("expected grouped paused notice: %v", err)
+	}
+
+	// Verify individual question moved to owner.
+	var addr string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT addressed_to FROM question WHERE id=$1`, qPaused).Scan(&addr); err != nil || addr != testOwnerEmail {
+		t.Fatalf("paused question addressed_to = %q (err=%v), want %q", addr, err, testOwnerEmail)
+	}
+
+	// 3. Withdrawn escalation with condition still true -> raised again on next pass.
+	lifecycleSQL(t, e, `UPDATE question SET state='withdrawn' WHERE id=$1`, pausedNoticeID)
+	pPaused2 := newID()
+	lifecycleSQL(t, e, `INSERT INTO problem (id, cause, source, rule, project_id, text, owner_bot_id) VALUES ($1,$1,'test','test',$2,'Second paused problem',$3)`, pPaused2, project, pausedBot)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, problemsWatch); err != nil {
+		t.Fatal(err)
+	}
+	var reRaisedID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE state='open' AND data->>'escalationRootCause'='paused'`).Scan(&reRaisedID); err != nil || reRaisedID == pausedNoticeID {
+		t.Fatalf("expected withdrawn escalation to be raised again, got %q (err=%v)", reRaisedID, err)
+	}
+}
