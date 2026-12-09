@@ -69,7 +69,54 @@ func TestTaskBlockerWithdrawalReleasesWait(t *testing.T) {
 	}
 }
 
-func TestTaskBlockerUnansweredPassEscalatesAndDeliveryWakesOnce(t *testing.T) {
+func TestTaskBlockerPrerequisiteWaitStaysWithPM(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const pm = "fixture-pm"
+	const watchReason = "Prerequisite installation is still unverified. The project PM is watching for proof."
+	const chat int64 = 918004 // invented
+	now := time.Now().UTC().Add(-62 * time.Minute)
+	task, _, _, question := taskBlockerFixture(t, e, blockerProject, pm, testOwnerEmail, now)
+	lifecycleSQL(t, e, `UPDATE question SET text='Wait for verified prerequisite installation',
+		data=data||jsonb_build_object('unansweredReason',$2::text) WHERE id=$1`, question, watchReason)
+	lifecycleSQL(t, e, `INSERT INTO telegram_person(email,telegram_user_id,language) VALUES ($1,$2,'ru')`, testOwnerEmail, chat)
+	lifecycleSQL(t, e, `INSERT INTO telegram_room(id,chat_id,kind) VALUES ($1,$2,'private')`, telegramRoomID(chat, 0), chat)
+	const decision = "invented-owner-decision"
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,options,addressed_to,asked_at,data)
+		VALUES($1,'operator_decision',$2,'Choose the product direction','["A","B"]',$3,$4,'{"humanOnly":true}')`,
+		decision, blockerProject, testOwnerEmail, now)
+
+	for _, elapsed := range []time.Duration{31 * time.Minute, 62 * time.Minute} {
+		at := now.Add(elapsed)
+		if err := auditTaskBlockers(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+			return telegramCheckDecisionDelivery(q, at)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var got contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &got)
+	if got.State != contract.TaskStateWaiting || deref(got.WaitReason) != "question" || len(got.Questions) != 1 ||
+		got.Questions[0].State != "open" || deref(got.Questions[0].AddressedTo) != "bot:"+pm ||
+		deref(got.Questions[0].UnansweredReason) != watchReason {
+		t.Fatalf("prerequisite wait = %s/%s, questions = %+v", got.State, deref(got.WaitReason), got.Questions)
+	}
+	var technicalCards, ownerCards int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+		count(*) FILTER (WHERE id IN ('q:'||$1,'qp:'||$1,'qp:'||$1||':resend')),
+		count(*) FILTER (WHERE id='qp:'||$2||':resend')
+		FROM telegram_outbox WHERE chat_id=$3`, question, decision, chat).Scan(&technicalCards, &ownerCards); err != nil {
+		t.Fatal(err)
+	}
+	if technicalCards != 0 || ownerCards != 1 {
+		t.Fatalf("Telegram cards: technical=%d owner=%d, want 0 and 1", technicalCards, ownerCards)
+	}
+}
+
+func TestTaskBlockerUnansweredPassAndDeliveryWake(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const project = "invented-blocker-project"
 	const repo = "group/project"
@@ -97,23 +144,20 @@ func TestTaskBlockerUnansweredPassEscalatesAndDeliveryWakesOnce(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO message(id,project_id,session_id,execution_id,request_id,source,text)
 		VALUES($1,$2,$3,$4,$5,'trigger','Invented blocker wake')`, newID(), project, botSession, botRun, "blocker:"+question)
 
-	read := func(at time.Time, holder string) {
-		t.Helper()
-		if err := auditTaskBlockers(e.ctx, e.app, at); err != nil {
-			t.Fatal(err)
-		}
-		var got contract.TaskDetail
-		e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &got)
-		if len(got.Questions) != 1 || deref(got.Questions[0].AddressedTo) != holder ||
-			deref(got.Questions[0].UnansweredReason) != reason || !strings.Contains(got.Questions[0].Text, reason) ||
-			got.Questions[0].State != "open" || deref(got.WaitReason) != "question" {
-			t.Fatalf("task blocker readback = %+v, wait = %q", got.Questions, deref(got.WaitReason))
-		}
+	if err := auditTaskBlockers(e.ctx, e.app); err != nil {
+		t.Fatal(err)
 	}
-	read(now.Add(blockerQuestionTimeout()-time.Second), "bot:"+pm)
-	read(now.Add(blockerQuestionTimeout()+time.Second), director)
+	var got contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &got)
+	if len(got.Questions) != 1 || deref(got.Questions[0].AddressedTo) != "bot:"+pm ||
+		deref(got.Questions[0].UnansweredReason) != reason || !strings.Contains(got.Questions[0].Text, reason) ||
+		got.Questions[0].State != "open" || deref(got.WaitReason) != "question" {
+		t.Fatalf("task blocker readback = %+v, wait = %q", got.Questions, deref(got.WaitReason))
+	}
 
-	// A confirmed GitLab merge wakes the original PM, even after re-addressing.
+	// A confirmed merge still wakes the original PM for questions routed under the previous policy.
+	lifecycleSQL(t, e, `UPDATE question SET addressed_to=$2,data=data||jsonb_build_object('blockerBot',$3::text)
+		WHERE id=$1`, question, director, pm)
 	head := strings.Repeat("b", 40)
 	pr := deliveryMergedPR{Repo: repo, Number: 116, HeadSHA: head, Branch: "fleet/" + askingSession,
 		URL:      "https://git.example.test/" + repo + "/-/merge_requests/116",
@@ -159,17 +203,15 @@ func TestTaskBlockerUnansweredPassEscalatesAndDeliveryWakesOnce(t *testing.T) {
 	}
 }
 
-func TestTaskBlockerEscalatedDirectorCanAnswerAndOwnerIsFallback(t *testing.T) {
+func TestTaskBlockerPreviouslyRoutedDirectorCanAnswer(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const director = "invented-director@trial.test"
 	lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) VALUES ($1,'Director',ARRAY['operator'])`, director)
 	lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2)`, director, blockerProject)
-	now := time.Now().UTC()
-	_, _, _, answered := taskBlockerFixture(t, e, blockerProject, "fixture-pm", director, now)
-	_, _, _, fallback := taskBlockerFixture(t, e, blockerProject, "fixture-pm", director, now)
-	_, _, _, missing := taskBlockerFixture(t, e, blockerProject, "fixture-pm", "invented-missing@trial.test", now)
-	expired := now.Add(blockerQuestionTimeout() + time.Second)
-	if err := auditTaskBlockers(e.ctx, e.app, expired); err != nil {
+	_, _, _, question := taskBlockerFixture(t, e, blockerProject, "fixture-pm", director, time.Now().Add(-time.Hour))
+	lifecycleSQL(t, e, `UPDATE question SET addressed_to=$2,data=data||'{"blockerBot":"fixture-pm"}'::jsonb
+		WHERE id=$1`, question, director)
+	if err := auditTaskBlockers(e.ctx, e.app); err != nil {
 		t.Fatal(err)
 	}
 	err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
@@ -178,22 +220,17 @@ func TestTaskBlockerEscalatedDirectorCanAnswerAndOwnerIsFallback(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		_, err = e.app.runOp(q, "questions_answer", jsonBytes(doc{"questionId": answered, "answer": "The merge is confirmed"}), nil)
+		_, err = e.app.runOp(q, "questions_answer", jsonBytes(doc{"questionId": question, "answer": "The merge is confirmed"}), nil)
 		return err
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := auditTaskBlockers(e.ctx, e.app, expired.Add(blockerQuestionTimeout())); err != nil {
-		t.Fatal(err)
-	}
-	for id, want := range map[string]db.QuestionState{answered: db.QuestionStateAnswered, fallback: db.QuestionStateOpen, missing: db.QuestionStateOpen} {
-		var state db.QuestionState
-		var holder string
-		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,addressed_to FROM question WHERE id=$1`, id).Scan(&state, &holder)
-		if err != nil || state != want || state == db.QuestionStateOpen && holder != testOwnerEmail {
-			t.Fatalf("question %s = %q addressed to %q, error = %v", id, state, holder, err)
-		}
+	var state db.QuestionState
+	var holder string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,addressed_to FROM question WHERE id=$1`, question).
+		Scan(&state, &holder); err != nil || state != db.QuestionStateAnswered || holder != director {
+		t.Fatalf("legacy blocker = %q addressed to %q, error = %v", state, holder, err)
 	}
 }
 

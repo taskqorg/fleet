@@ -1445,7 +1445,6 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 type questionData struct {
 	TaskFailureTriage   *taskFailureTriage `json:"taskFailureTriage,omitempty"`
 	BlockerBot          string             `json:"blockerBot,omitempty"`
-	BlockerRoutedAt     time.Time          `json:"blockerRoutedAt,omitempty"`
 	BlockerDelivery     map[string]string  `json:"blockerDelivery,omitempty"`
 	UnansweredExecution string             `json:"unansweredExecution,omitempty"`
 	Blocker             string             `json:"blocker,omitempty"`

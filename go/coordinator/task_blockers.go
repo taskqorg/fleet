@@ -45,7 +45,7 @@ func mayWithdrawQuestion(q *Request, row db.Question) (bool, error) {
 	if allowed, err := technicalBlockerMayWithdrawOrEscalate(q, row, data); err != nil || allowed {
 		return allowed, err
 	}
-	// An admitted delivery pass can withdraw the obsolete blocker even if its timeout handed it over.
+	// An admitted delivery pass can withdraw an obsolete blocker routed under the earlier policy.
 	eid, ok := strings.CutPrefix(q.agent, "execution:")
 	if !ok || len(data.BlockerDelivery) == 0 || data.BlockerBot == "" {
 		return false, nil
@@ -166,11 +166,7 @@ func technicalBlockerMayWithdrawOrEscalate(q *Request, row db.Question, data que
 	return data.BlockerBot != "" && holder != "" && q.agent == "" && q.person.Email == holder, nil
 }
 
-func blockerQuestionTimeout() time.Duration {
-	return max(time.Millisecond, envMs("FLEET_BLOCKER_QUESTION_TIMEOUT_MS", 30*60*1000))
-}
-
-func auditTaskBlockers(ctx context.Context, a *App, now time.Time) error {
+func auditTaskBlockers(ctx context.Context, a *App) error {
 	var rows []db.Question
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		rows, err = q.db().TaskOpenTechnicalBlockers(q.ctx(), nil)
@@ -188,13 +184,13 @@ func auditTaskBlockers(ctx context.Context, a *App, now time.Time) error {
 			if err != nil {
 				return err
 			}
-			return reconcileTaskBlocker(q, row, now)
+			return reconcileTaskBlocker(q, row)
 		}))
 	}
 	return failed
 }
 
-func reconcileTaskBlocker(q *Request, row db.Question, now time.Time) error {
+func reconcileTaskBlocker(q *Request, row db.Question) error {
 	data, err := taskBlockerDataOf(row)
 	if err != nil {
 		return err
@@ -240,42 +236,12 @@ func reconcileTaskBlocker(q *Request, row db.Question, now time.Time) error {
 			return err
 		}
 		fact, observed := taskBlockerDeliveryFact(pr, deliveryEvidence{})
-		if err := observeTaskBlockerDelivery(q, t.ID, pr, observed, fact); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return err
+		return observeTaskBlockerDelivery(q, t.ID, pr, observed, fact)
 	}
-	if now.Before(row.AskedAt.Add(blockerQuestionTimeout())) {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
-	owner := ownerEmail(q)
-	if owner == "" || owner == deref(row.AddressedTo) {
-		return nil
-	}
-	// RequestedBy retains the creating director when execution custody is taken by another operator.
-	director := firstString(deref(t.RequestedBy), deref(t.DirectedBy))
-	holder := owner
-	if director != "" && director != owner &&
-		(data.BlockerRoutedAt.IsZero() || now.Before(data.BlockerRoutedAt.Add(blockerQuestionTimeout()))) {
-		p, err := resolveAccessTx(q.ctx(), q.tx, director)
-		var denied *HTTPError
-		if err != nil && !(errors.As(err, &denied) && denied.Code == 403) {
-			return err
-		}
-		if err == nil && mayAccessProjectID(p, deref(row.ProjectID)) && !isViewer(p) {
-			holder = director
-		}
-	}
-	if holder == deref(row.AddressedTo) {
-		return nil
-	}
-	if err := q.db().TaskBlockerRoute(q.ctx(), db.TaskBlockerRouteParams{ID: row.ID, Holder: &holder, Bot: botID, RoutedAt: tstz(now)}); err != nil {
-		return err
-	}
-	return audit(q, "question:"+row.ID, "addressedTo", row.AddressedTo, holder, auditExtra{
-		ProjectID: row.ProjectID, Reason: "The technical blocker remained unanswered past the response deadline.",
-	})
+	return err
 }
 
 func observeTaskBlockerDelivery(q *Request, taskID string, pr deliveryMergedPR, observed time.Time, fact string) error {
