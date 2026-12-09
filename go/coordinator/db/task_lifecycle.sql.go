@@ -704,9 +704,8 @@ func (q *Queries) TaskDeliveryVerificationOwnsExecution(ctx context.Context, exe
 	return column_1, err
 }
 
-const taskDeliveryVerified = `-- name: TaskDeliveryVerified :one
-SELECT EXISTS (
- SELECT 1 FROM execution e JOIN task t ON t.id=e.task_id
+const taskDeliveryVerifiedAt = `-- name: TaskDeliveryVerifiedAt :one
+SELECT e.ended_at AS verified_at FROM execution e JOIN task t ON t.id=e.task_id
  WHERE e.task_id=$1 AND e.kind='agent_run' AND e.tombstoned_at IS NULL
  AND e.project_id IS NOT DISTINCT FROM t.project_id
  AND e.state='succeeded' AND e.observation='confirmed'
@@ -719,26 +718,26 @@ SELECT EXISTS (
    WHERE v.execution_id=e.id AND v.task_id=e.task_id AND v.project_id IS NOT DISTINCT FROM e.project_id
     AND v.verification_key=$2::text AND e.ended_at<=v.deadline)
  ))
-)::boolean
+ ORDER BY e.ended_at LIMIT 1
 `
 
-type TaskDeliveryVerifiedParams struct {
+type TaskDeliveryVerifiedAtParams struct {
 	TaskID            *string
 	VerificationKey   string
 	DeliveredAt       pgtype.Timestamptz
 	AdmittedExecution *string
 }
 
-func (q *Queries) TaskDeliveryVerified(ctx context.Context, arg TaskDeliveryVerifiedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskDeliveryVerified,
+func (q *Queries) TaskDeliveryVerifiedAt(ctx context.Context, arg TaskDeliveryVerifiedAtParams) (*time.Time, error) {
+	row := q.db.QueryRow(ctx, taskDeliveryVerifiedAt,
 		arg.TaskID,
 		arg.VerificationKey,
 		arg.DeliveredAt,
 		arg.AdmittedExecution,
 	)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
+	var verified_at *time.Time
+	err := row.Scan(&verified_at)
+	return verified_at, err
 }
 
 const taskDependencyPending = `-- name: TaskDependencyPending :one

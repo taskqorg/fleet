@@ -492,32 +492,45 @@ func retainedDelivery(row db.TaskDeliveryResult) (deliveryMergedPR, error) {
 }
 
 func taskDeliveryVerified(q *Request, t db.Task, requirement string, pr deliveryMergedPR) (bool, error) {
+	if requirement == "" && registeredLiveCheck(t) == nil {
+		return pr.Delivered, nil
+	}
+	at, err := taskDeliveryMilestone(q, t, requirement, pr)
+	return at != nil, err
+}
+
+// taskDeliveryMilestone returns the required delivery or live verification time.
+func taskDeliveryMilestone(q *Request, t db.Task, requirement string, pr deliveryMergedPR) (*time.Time, error) {
 	if !pr.Delivered {
-		return false, nil
+		return nil, nil
 	}
 	var admittedExecution *string
 	if registration := registeredLiveCheck(t); registration != nil {
 		proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 		if err != nil {
-			return false, err
+			return nil, err
 		}
 		current, err := registeredLiveCheckCurrent(q, t, *registration, proof, pr, requirement)
 		if err != nil || !current {
-			return false, err
+			return nil, err
 		}
 		admittedExecution = strPtr(registration.activeReceipt().ExecutionId)
 	}
-	if requirement == "" {
-		return true, nil
-	}
 	at, err := time.Parse(time.RFC3339, pr.DeliveredAt)
 	if err != nil {
-		return false, nil
+		return nil, nil
 	}
-	return q.db().TaskDeliveryVerified(q.ctx(), db.TaskDeliveryVerifiedParams{
+	if requirement == "" {
+		return &at, nil
+	}
+	verifiedAt, err := q.db().TaskDeliveryVerifiedAt(q.ctx(), db.TaskDeliveryVerifiedAtParams{
 		TaskID: &t.ID, VerificationKey: taskDeliveryCheckKey(t, requirement, pr), DeliveredAt: pgtype.Timestamptz{Time: at, Valid: true},
 		AdmittedExecution: admittedExecution,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	return verifiedAt, err
 }
 
 func taskDeliveryInstalled(pr deliveryMergedPR) bool {

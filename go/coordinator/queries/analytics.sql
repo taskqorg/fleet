@@ -421,6 +421,7 @@ WITH stale_ids AS MATERIALIZED (
  SELECT s.execution_id
  FROM execution_spend s
  WHERE s.stale
+   AND (sqlc.narg(execution_ids)::text[] IS NULL OR s.execution_id = ANY(sqlc.narg(execution_ids)::text[]))
    AND s.started_at >= sqlc.arg(win_from)::pg_catalog.timestamptz
    AND (sqlc.arg(group_by)::text <> 'balance-now' OR s.state IN ('preparing', 'running'))
    AND s.started_at < sqlc.arg(win_to)::pg_catalog.timestamptz
@@ -520,6 +521,7 @@ stale_cost_items AS (
  SELECT
   p.id,
   CASE sqlc.arg(group_by)::text
+   WHEN 'execution' THEN p.id
    WHEN 'purpose' THEN p.purpose
    WHEN 'project' THEN coalesce(nullif(p.project_id, ''), 'unknown')
    WHEN 'profile' THEN CASE WHEN p.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(p.profile_id, ''), 'unknown') END
@@ -573,6 +575,7 @@ cached_leaves AS NOT MATERIALIZED (
  FROM execution_spend s
  LEFT JOIN execution_totals t ON t.execution_id = s.execution_id
  WHERE NOT s.stale
+   AND (sqlc.narg(execution_ids)::text[] IS NULL OR s.execution_id = ANY(sqlc.narg(execution_ids)::text[]))
    AND (sqlc.arg(group_by)::text <> 'balance-now' OR s.state IN ('preparing', 'running'))
    AND s.started_at >= sqlc.arg(win_from)::pg_catalog.timestamptz
    AND s.started_at < sqlc.arg(win_to)::pg_catalog.timestamptz
@@ -589,6 +592,7 @@ cached_leaves AS NOT MATERIALIZED (
 cached_items AS NOT MATERIALIZED (
  SELECT l.*,
   CASE sqlc.arg(group_by)::text
+   WHEN 'execution' THEN l.execution_id
    WHEN 'purpose' THEN l.purpose
    WHEN 'project' THEN coalesce(nullif(l.project_id, ''), 'unknown')
    WHEN 'profile' THEN CASE WHEN l.unmetered_tool THEN '@coordinator' ELSE coalesce(nullif(l.profile_id, ''), 'unknown') END

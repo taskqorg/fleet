@@ -1,14 +1,16 @@
 // Spend breakdown and efficiency ("What it bought") screen (FLT-7, docs/designs/fleet-analytics.md).
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from 'solid-js';
 import {
-  Button, Choice, CostFigures, DataTable, DetailSection, Empty, EntityCode, ErrorBanner, FigureTile, GroupControl, KvRow, Num,
+  Button, Choice, ConfigurationComparison, CostFigures, DataTable, DetailSection, Empty, EntityCode, ErrorBanner, FigureTile, GroupControl, KvRow, Num,
   ShareBar, ShellStatus, OfflineMarker, Skeleton, SortColHead, count, measured, money, percent,
   type CostFigureLike, type DataTone,
 } from '../../../packages/ui/src/index.ts';
+import { accessGeneration } from '../access.ts';
 import { scopeIds, prefsRead } from '../prefs.ts';
 import { useOp } from '../store.ts';
+import { useLocation } from '../router.ts';
 import type { Ops } from '../api.ts';
-import type { SpendGroupBy, SpendRow } from '../../../contracts/generated/ops.ts';
+import type { SpendConfigurationSplit, SpendGroupBy, SpendRow } from '../../../contracts/generated/ops.ts';
 
 const WINDOWS = [
   { id: '1', label: 'UTC day' },
@@ -120,6 +122,11 @@ export function windowBounds(days: number): { from: string; to: string } {
   return { from: from.toISOString().slice(0, 10), to: to.toISOString().slice(0, 10) };
 }
 
+function includedDates(bounds: { from: string; to: string }): string {
+  const last = new Date(Date.parse(bounds.to) - 86_400_000).toISOString().slice(0, 10);
+  return bounds.from === last ? bounds.from : `${bounds.from} to ${last}`;
+}
+
 /** One value per UTC day of the last `days` days, oldest first, from a spend_summary by:'day' reply (row key YYYY-MM-DD):
  *  a covered day without runs is 0; no reply yet is an empty series (the tile shows no sparkline). */
 export function dailySeries(reply: Ops['spend_summary']['reply'] | null | undefined, days: number,
@@ -134,8 +141,8 @@ export function dailySeries(reply: Ops['spend_summary']['reply'] | null | undefi
   });
 }
 
-function measureNum(totals: Ops['spend_summary']['reply']['totals']['measures'], key: string): number {
-  const m = totals[key];
+function measureNum(totals: Ops['spend_summary']['reply']['totals']['measures'] | undefined, key: string): number {
+  const m = totals?.[key];
   return m && typeof m.value === 'number' ? m.value : 0;
 }
 
@@ -154,18 +161,20 @@ export function spendRequest(days: number, by: SpendGroupBy = 'purpose'): Ops['s
 }
 
 export function Spend() {
+  const [, go] = useLocation();
   const [days, setDays] = createSignal('30');
+  const [comparisonDays, setComparisonDays] = createSignal('7');
+  const [comparisonSplit, setComparisonSplit] = createSignal<SpendConfigurationSplit>('none');
+  const [selectedProject, setSelectedProject] = createSignal<string | null>();
+  const projects = useOp('project_list', {});
   const [by, setBy] = createSignal<SpendGroupBy>('purpose');
   const [sortCol, setSortCol] = createSignal<SortCol>('usd');
   const [sortDir, setSortDir] = createSignal<'ascending' | 'descending'>('descending');
   const [multiSupported, setMultiSupported] = createSignal(true, { ownedWrite: true });
 
   const bounds = createMemo(() => windowBounds(Number(days()) || 30));
-  const periodDates = createMemo(() => {
-    const b = bounds();
-    const lastDate = new Date(Date.parse(b.to) - 86_400_000).toISOString().slice(0, 10);
-    return b.from === lastDate ? b.from : `${b.from} to ${lastDate}`;
-  });
+  const periodDates = createMemo(() => includedDates(bounds()));
+  const comparisonBounds = createMemo(() => windowBounds(Number(comparisonDays())));
   const scope = createMemo(() => scopeIds());
   const singleProject = createMemo(() => {
     const sc = scope();
@@ -174,6 +183,19 @@ export function Spend() {
   const hasMultiScope = createMemo(() => {
     const sc = scope();
     return !singleProject() && !!(sc.projectIds?.length || sc.excludeProjectIds?.length);
+  });
+  const comparisonProjects = createMemo(() => {
+    const { projectIds, excludeProjectIds } = scope();
+    return (projects.data?.projects ?? [])
+      .map(p => ({ id: String(p.id), name: String(p.name ?? p.id) }))
+      .filter(p => (!projectIds?.length || projectIds.includes(p.id)) && !excludeProjectIds?.includes(p.id));
+  });
+  const comparisonProject = createMemo(() => {
+    const available = comparisonProjects();
+    const selected = selectedProject();
+    if (selected !== undefined) return available.some(p => p.id === selected) ? selected : null;
+    const preferred = singleProject() ?? 'fleet';
+    return available.find(p => p.id === preferred)?.id ?? null;
   });
   const req = createMemo<Ops['spend_summary']['request']>(() => {
     const sc = scope();
@@ -193,7 +215,26 @@ export function Spend() {
     };
   });
 
-  const summary = useOp('spend_summary', () => (prefsRead.value ? req() : null), { quiet: 30_000 });
+  const summary = useOp('spend_summary', () => {
+    if (!prefsRead.value) return null;
+    const projectId = comparisonProject();
+    return projectId ? {
+      ...req(),
+      configuration: { projectId, split: comparisonSplit(), window: comparisonBounds() },
+    } : req();
+  }, { quiet: 30_000 });
+  // The comparison controls update the same read. Keep the surrounding Spend
+  // figures mounted while that request is pending within the same scope.
+  const overview = createMemo((previous?: {
+    generation: number; request: Ops['spend_summary']['request']; data: Ops['spend_summary']['reply'] | null;
+  }) => {
+    const generation = accessGeneration();
+    const request = req();
+    return { generation, request,
+      data: summary.data ?? (previous?.generation === generation && previous.request === request ? previous.data : null),
+    };
+  });
+  const overviewData = () => overview().data;
 
   createEffect(
     () => [hasMultiScope(), multiSupported(), summary.status, summary.error] as const,
@@ -213,7 +254,7 @@ export function Spend() {
   };
 
   const sortedRows = createMemo<readonly SpendRow[]>(() => {
-    const rows = summary.data?.rows ?? [];
+    const rows = overviewData()?.rows ?? [];
     const dir = sortDir() === 'ascending' ? 1 : -1;
     const col = sortCol();
     return rows.toSorted((a, b) => {
@@ -226,10 +267,10 @@ export function Spend() {
     });
   });
 
-  const totalCost = createMemo(() => (summary.data?.totals.cost ?? []) as CostFigureLike[]);
+  const totalCost = createMemo(() => (overviewData()?.totals.cost ?? []) as CostFigureLike[]);
   const shareBases = createMemo(() => SHARE_BASES.map(basis => ({ ...basis, total: shareAmount(totalCost(), basis.id) })));
   const adjustedBases = createMemo(() => {
-    const d = summary.data;
+    const d = overviewData();
     if (!d) return [];
     return shareBases().filter(({ id, total }) =>
       total != null && total > 0 && Number.isFinite(total)
@@ -239,12 +280,11 @@ export function Spend() {
       })),
     );
   });
-  const totalRuns = createMemo(() => (summary.data ? measureNum(summary.data.totals.measures, 'executions') : 0));
-  const totalFailed = createMemo(() => (summary.data ? measureNum(summary.data.totals.measures, 'failed') : 0));
-  const totalTokens = createMemo(() =>
-    summary.data ? measureNum(summary.data.totals.measures, 'tokens_input') + measureNum(summary.data.totals.measures, 'tokens_output') : 0,
-  );
-  const totalUnpriced = createMemo(() => (summary.data ? summary.data.rows.reduce((s, r) => s + r.unpriced, 0) : 0));
+  const measures = () => overviewData()?.totals.measures;
+  const totalRuns = createMemo(() => measureNum(measures(), 'executions'));
+  const totalFailed = createMemo(() => measureNum(measures(), 'failed'));
+  const totalTokens = createMemo(() => measureNum(measures(), 'tokens_input') + measureNum(measures(), 'tokens_output'));
+  const totalUnpriced = createMemo(() => overviewData()?.rows.reduce((s, r) => s + r.unpriced, 0) ?? 0);
   // One bar per day of the period (spend_summary by day, canvas board/screens/system.bl state 3); Tasks done has no daily read.
   const daily = useOp('spend_summary', () => (prefsRead.value ? spendRequest(Number(days()) || 30, 'day') : null), { quiet: 30_000 });
   const n = () => Number(days()) || 30;
@@ -264,9 +304,9 @@ export function Spend() {
       </header>
 
       <Show when={summary.error}>{err => <ErrorBanner text={err()} onRetry={summary.reload} />}</Show>
-      <Show when={!summary.data && !summary.error}><Skeleton rows={6} /></Show>
+      <Show when={!overviewData() && !summary.error}><Skeleton rows={6} /></Show>
 
-      <Show when={summary.data} keyed>
+      <Show when={overviewData()} keyed>
         {data => (
           <DetailSection title="Total spend">
             {/* Period and total first (spend.md; canvas board/screens/system.bl state 3): figures, then the breakdown. */}
@@ -299,7 +339,7 @@ export function Spend() {
         <GroupControl value={by()} options={GROUP_OPTIONS} onChange={setBy} />
       </div>
 
-      <Show when={summary.data} keyed>
+      <Show when={overviewData()} keyed>
         {data => (
           <>
             <p class="small-note">Each share uses its own USD total for this period and scope. Billed USD includes measured charges and tariff estimates. Subscription value is a list-price estimate.</p>
@@ -425,7 +465,12 @@ export function Spend() {
               </DetailSection>
             </Show>
 
-            <DetailSection title="What it bought">
+          </>
+        )}
+      </Show>
+
+      <DetailSection title="What it bought">
+        <Show when={overviewData()} keyed>{data => <>
               <KvRow
                 icon="circle-check"
                 label="Completed tasks"
@@ -487,10 +532,17 @@ export function Spend() {
                   </For>
                 </DataTable>
               </Show>
-            </DetailSection>
-          </>
-        )}
-      </Show>
+        </>}</Show>
+        <ConfigurationComparison projects={comparisonProjects()} project={comparisonProject()} onProject={setSelectedProject}
+          periods={WINDOWS} period={comparisonDays()} onPeriod={setComparisonDays} dates={includedDates(comparisonBounds()) + ' UTC'}
+          split={comparisonSplit()} onSplit={setComparisonSplit} data={summary.data?.configurationComparison ?? null}
+          failed={!!summary.error}
+          labLink={<a href="/lab" class="lab-link" onClick={event => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            go('/lab', { retainSource: true, opener: event.currentTarget });
+          }}>Controlled comparisons in Lab</a>} />
+      </DetailSection>
     </article>
   );
 }

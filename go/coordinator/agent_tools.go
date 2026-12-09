@@ -624,6 +624,15 @@ func init() {
 							return nil, err
 						}
 					}
+					if jsonGiven(a["configuration"]) {
+						var comparison map[string]json.RawMessage
+						if err := json.Unmarshal(a["configuration"], &comparison); err != nil {
+							return nil, fail(400, "Invalid configuration comparison")
+						}
+						if err := checkBoundProjectID(bound, comparison["projectId"]); err != nil {
+							return nil, err
+						}
+					}
 					var pids []string
 					if jsonGiven(a["projectIds"]) {
 						var xs []json.RawMessage
