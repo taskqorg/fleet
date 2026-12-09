@@ -19,6 +19,15 @@ import (
 
 const rendererPendingStage = ".renderer-stage"
 
+var errRendererReleaseDiffers = errors.New("staged renderer release differs")
+
+// rendererStageRefusal marks a refusal decided by the downloaded archive whose
+// digest matched the signed one, together with the approval. Another download
+// of the same bytes gives the same answer, so it is not repeated.
+type rendererStageRefusal struct{ error }
+
+func (e rendererStageRefusal) Unwrap() error { return e.error }
+
 func syncRendererDir(path string) error {
 	dir, err := os.Open(path)
 	if err != nil {
@@ -134,6 +143,15 @@ func (u *updater) installRendererStage(root, pending, dir string, a rendererAppr
 	if err := errors.Join(f.Chmod(0o400), f.Sync(), f.Close()); err != nil {
 		return zero, err
 	}
+	// Read the verified archive through once without writing: what fails here
+	// (compression, tar entries, missing components) is in the signed bytes.
+	err = walkRendererMembers(archive, func(_ string, input io.Reader) error {
+		_, err := io.Copy(io.Discard, input)
+		return err
+	})
+	if err != nil {
+		return zero, rendererStageRefusal{err}
+	}
 	err = walkRendererMembers(archive, func(name string, input io.Reader) error {
 		return writeSyncedRendererFile(filepath.Join(pending, name), input, 0o400)
 	})
@@ -141,6 +159,9 @@ func (u *updater) installRendererStage(root, pending, dir string, a rendererAppr
 		return zero, err
 	}
 	digest, err := u.verifyRendererStage(pending, a)
+	if errors.Is(err, errRendererReleaseDiffers) {
+		return zero, rendererStageRefusal{err}
+	}
 	if err != nil {
 		return zero, err
 	}
@@ -201,7 +222,7 @@ func (u *updater) verifyRendererStage(dir string, a rendererApproval) ([32]byte,
 	var release rendererRelease
 	if !readJSON(filepath.Join(dir, "release.json"), &release) ||
 		release != (rendererRelease{Version: a.ReleaseVersion, Commit: a.ReleaseCommit, Target: "linux-amd64"}) {
-		return broker, errors.New("staged renderer release differs")
+		return broker, errRendererReleaseDiffers
 	}
 	err = walkRendererMembers(archive, func(name string, input io.Reader) error {
 		hash := sha256.New()

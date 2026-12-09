@@ -18,6 +18,8 @@ import (
 
 const (
 	rendererManifestFile = "/opt/fleet-render-vm/bin/launch.json"
+	// Receipt reason of a rendererStageRefusal: final for that release and launch.
+	rendererStageRefused = "signed_stage_refused"
 )
 
 var rendererComponents = []string{
@@ -161,6 +163,9 @@ func (u *updater) qualifyRenderer(root string, a rendererApproval, manifest func
 		return previous, err
 	}
 	brokerSHA, err := u.stageRenderer(root, a)
+	if errors.As(err, new(rendererStageRefusal)) {
+		return a.result(contract.RendererQualificationStateRefused, rendererStageRefused), err
+	}
 	if err != nil {
 		return a.result(contract.RendererQualificationStateRefused, "signed_stage_unavailable"), err
 	}
@@ -208,8 +213,13 @@ func (u *updater) qualifyRenderer(root string, a rendererApproval, manifest func
 }
 
 func (u *updater) rendererPass(stateDir, host, version string) error {
-	var result contract.RendererQualification
+	var result, last contract.RendererQualification
 	var err error
+	receipt := filepath.Join(stateDir, contract.RendererReadinessFilename)
+	known := readJSON(receipt, &last)
+	if !known {
+		last = contract.RendererQualification{}
+	}
 	switch {
 	case host != contract.DesignCaptureHost || u.target != "linux-amd64":
 		result = contract.RendererQualification{State: contract.RendererQualificationStateDormant, Reason: new("host_ineligible")}
@@ -223,27 +233,6 @@ func (u *updater) rendererPass(stateDir, host, version string) error {
 		case readErr != nil:
 			result = contract.RendererQualification{State: contract.RendererQualificationStateRefused, Reason: new("launch_unreadable")}
 		default:
-			at := u.base + "/download/v" + version + "/"
-			sums, sig, sigErr := u.releaseSignature(at)
-			if sigErr != nil {
-				result = contract.RendererQualification{State: contract.RendererQualificationStateRefused, Reason: new("signed_release_unavailable")}
-				err = sigErr
-				break
-			}
-			a := rendererApproval{
-				Project:        "fleet",
-				Host:           host,
-				RequestID:      "release-" + strings.ReplaceAll(version, ".", "-"),
-				ReleaseVersion: version,
-				LaunchSHA:      func() string { s := sha256.Sum256(raw); return hex.EncodeToString(s[:]) }(),
-			}
-			releaseSHA, verifyErr := verifySignedArchiveDigest(u.key, sums, sig, a.archiveName())
-			if verifyErr != nil {
-				result = contract.RendererQualification{State: contract.RendererQualificationStateRefused, Reason: new("signed_release_unavailable")}
-				err = verifyErr
-				break
-			}
-			a.ReleaseSHA = releaseSHA
 			root := filepath.Join(stateDir, "renderer")
 			if mkErr := os.Mkdir(root, 0o700); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
 				return mkErr
@@ -255,19 +244,51 @@ func (u *updater) rendererPass(stateDir, host, version string) error {
 			if syncErr := u.rendererSyncDir(stateDir); syncErr != nil {
 				return syncErr
 			}
-			result, err = u.qualifyRenderer(root, a, func() ([]byte, error) {
+			result, err = u.qualifyRelease(root, host, version, raw, last, func() ([]byte, error) {
 				return readRendererOperatorFile(rendererManifestFile)
 			}, probeRendererWorker)
 		}
 	}
-	receipt := filepath.Join(stateDir, contract.RendererReadinessFilename)
-	var last contract.RendererQualification
-	if !readJSON(receipt, &last) || !sameRendererReceipt(last, result) {
+	if !known || !sameRendererReceipt(last, result) {
 		if writeErr := writeJSON(receipt, result, 0o644); writeErr != nil {
 			return writeErr
 		}
 	}
 	return err
+}
+
+// qualifyRelease builds the approval of one signed release and qualifies it.
+// last is the receipt of the previous pass. The built approval names no release
+// commit, so its stage is refused and the probe is not reached: the refusal is
+// recorded once and returned on later passes without another download.
+func (u *updater) qualifyRelease(root, host, version string, launch []byte, last contract.RendererQualification,
+	manifest func() ([]byte, error),
+	probe func(rendererApproval, [32]byte, func() error) (*contract.RendererWorkerChecks, error),
+) (contract.RendererQualification, error) {
+	launchSHA := sha256.Sum256(launch)
+	a := rendererApproval{
+		Project:        "fleet",
+		Host:           host,
+		RequestID:      "release-" + strings.ReplaceAll(version, ".", "-"),
+		ReleaseVersion: version,
+		LaunchSHA:      hex.EncodeToString(launchSHA[:]),
+	}
+	final := last.State == contract.RendererQualificationStateRefused && str(last.Reason) == rendererStageRefused &&
+		str(last.RequestId) == a.RequestID && str(last.ReleaseVersion) == a.ReleaseVersion && str(last.LaunchSha256) == a.LaunchSHA
+	sums, sig, err := u.releaseSignature(u.base + "/download/v" + version + "/")
+	if err == nil {
+		a.ReleaseSHA, err = verifySignedArchiveDigest(u.key, sums, sig, a.archiveName())
+	}
+	if err != nil {
+		if final {
+			return last, err // An unreadable signature says nothing new about the refused archive.
+		}
+		return contract.RendererQualification{State: contract.RendererQualificationStateRefused, Reason: new("signed_release_unavailable")}, err
+	}
+	if final && str(last.ReleaseSha256) == a.ReleaseSHA {
+		return last, nil
+	}
+	return u.qualifyRenderer(root, a, manifest, probe)
 }
 
 func sameRendererReceipt(first, second contract.RendererQualification) bool {
