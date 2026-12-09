@@ -48,7 +48,9 @@ Every element opens its detail in the app: a host in System, a slot or event in 
 
 ## Balance
 
-Live links to [System › Balancing](system.md#balancing). Wall mode shows running, queued and out-host counts when the balance observation is current.
+**Target.** The shared line on Live and [Home](home.md#layout) shows the computed next placement and the reason the preferred agent kind cannot start, current runs by agent kind and account, and visible hosts and accounts that are out with their reason and return or reset time where known. An amber chip appears only for quota projected to run out before reset, unfinished sign-in, or work waiting because every eligible account is out. Known empty and unknown observations are distinct.
+
+The line opens [System › Balancing](system.md#balancing). Wall mode shows the same facts in passive form. Read `balance_summary` with the same visibility as `balance_view` and coalesce change-feed refreshes within two seconds. Use the same computed “now” sentence as Balancing. The owner approved the line on 2026-12-09. See the [decision](../decisions.md#2026-12-09-balance-at-a-glance-on-home-and-live) and the [Live balance scene](../../../packages/ui/book/scenes/pages/live/balance/scene.json).
 
 ## Behaviour
 

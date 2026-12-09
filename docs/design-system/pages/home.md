@@ -15,6 +15,7 @@ A full-width page right of the navigation ([OR-24](../owner-rules.md)). The shel
    * One pulse line, read left to right: working, queued, done today, the problems count with its stuck and down pills, then blockers. Counts follow OR-29 ([pulse line](../controls/pulse-line.md); board `drafts/anomaly-routing` frames A, C, D).
    * Each blocker is one chip in the danger tone, with its cause and `×N` ([OR-56](../owner-rules.md), [OR-58](../owner-rules.md)); a click opens [Live](live.md) at that host or cause.
    * The line ends with `Live ›` or `Problems ›` when there are open problems. The full link stays visible when the line wraps.
+   * The shared [Balance line](live.md#balance) sits directly under the pulse and opens System › Balancing. The line may show agent kinds and account names. The 2026-12-09 owner decision permits this display on Home. Cost belongs on Spend.
 2. **Composer.** Picks who to talk to and sends the first message; see **Composer** below.
 3. **Session groups.** Cards in this order, each group with its count; an empty group is hidden. A session's group is the word of its state (registry `life`, [OR-55](../controls/state-badge.md#dot-and-word)), the same word its view shows:
    1. **Waiting for you:** sessions with an open question to this person, oldest question first.
@@ -86,7 +87,7 @@ Behaviour:
 
 ## Data
 
-One read: `home_view` (a view operation, [data layer](../../designs/fleet-data-layer.md)) with the focus and the person's local midnight. The server counts; only the cards' rows travel.
+Home sessions use `home_view` (a view operation, [data layer](../../designs/fleet-data-layer.md)) with the focus and the person's local midnight. The server counts; only the cards' rows travel.
 
 | Part | Read or action |
 |---|---|
@@ -99,6 +100,7 @@ One read: `home_view` (a view operation, [data layer](../../designs/fleet-data-l
 | Composer | Project PMs from `project_list` (the shell's read) and their open `pm` sessions (`message_send`); a PM with none starts from the project's PM preset (`session_presets` when sent, `session_start`); bots from `home_view.bots`. The last target picked stays in this browser |
 | Failed cards by cause | `home_view.failures`: the plain cause of each failed session's newest failed run |
 | Pulse line | Working and queued sessions (by `life`) from the cards' rows; done today: `home_view.counts.doneToday`; blockers: `home_view.blockers`, failed runs that need a look grouped by plain cause and host, and `home_view.problems`: open count, count by owner, the stuck ones and those without an owner (a down duty bot's problem has none) |
+| Balance line | The shared view reads `balance_summary` with the same visibility as `balance_view` and coalesces matching change-feed updates within two seconds. |
 | Live updates | The change stream rereads `home_view` when sessions, executions, questions, tasks, problems, bots, bot runs or delivery change, at most once in 2 s |
 
 ## Open
@@ -128,3 +130,5 @@ One read: `home_view` (a view operation, [data layer](../../designs/fleet-data-l
 The rendered states are on the [design board](../README.md#design-board), canvas [screens/home.bl](../board/screens/home.bl): normal, picker, session open with context panel, no open questions, and phone. Every part is an instance of a block on [blocks.bl](../board/blocks.bl) (see Blocks above), so a block change reaches these states; the card anatomy and its states are on that canvas. Names are real; content is illustrative. An approved state is rebuilt from `packages/ui` and the book (OR-13).
 
 The [acceptance scene](../../../packages/ui/book/scenes/pages/home/acceptance/scene.json) shows Home question cards with evidence before the answer controls.
+
+The [Balance line scene](../../../packages/ui/book/scenes/pages/home/balance/scene.json) shows the shared line under the pulse, including attention, quiet and unknown states.

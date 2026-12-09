@@ -93,6 +93,43 @@ func (v BalanceIntakeValue) Valid() bool {
 	return false
 }
 
+type BalanceLine struct {
+	NeedsOwner []string         `json:"needsOwner"`
+	Now        string           `json:"now"`
+	Out        []string         `json:"out"`
+	Running    []BalanceLineRun `json:"running"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceLine) Validate() error {
+	if v.NeedsOwner == nil {
+		return Missing("needsOwner")
+	}
+	if v.Out == nil {
+		return Missing("out")
+	}
+	if v.Running == nil {
+		return Missing("running")
+	}
+	for i := range v.Running {
+		if err := Check(&v.Running[i], "running"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type BalanceLineRun struct {
+	Account *string `json:"account"`
+	Count   int64   `json:"count"`
+	Kind    string  `json:"kind"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *BalanceLineRun) Validate() error {
+	return nil
+}
+
 type BalanceLogin struct {
 	AccountId  string  `json:"accountId"`
 	Binding    *string `json:"binding"`
@@ -578,13 +615,17 @@ func (v *BalanceSuggestion) Validate() error {
 }
 
 type BalanceSummaryReply struct {
-	HostsOut int64 `json:"hostsOut"`
-	Queued   int64 `json:"queued"`
-	Running  int64 `json:"running"`
+	HostsOut int64       `json:"hostsOut"`
+	Line     BalanceLine `json:"line"`
+	Queued   int64       `json:"queued"`
+	Running  int64       `json:"running"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *BalanceSummaryReply) Validate() error {
+	if err := Check(&v.Line, "line"); err != nil {
+		return err
+	}
 	return nil
 }
 

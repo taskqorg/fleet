@@ -42,3 +42,4 @@ export * from './controls/matrix-cell.tsx';
 export * from './controls/pipeline-outline.tsx';
 
 export * from './controls/question-image-viewer.tsx';
+export * from './controls/balance-line.tsx';
