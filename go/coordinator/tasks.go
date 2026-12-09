@@ -1448,10 +1448,7 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 			return "", err
 		}
 	}
-	if err := q.db().TaskMarkDelivered(q.ctx(), t.ID); err != nil {
-		return "", err
-	}
-	return "", nil
+	return askQuestionAs(q, ask)
 }
 
 func automaticOfferMaySupersede(raw json.RawMessage) error {

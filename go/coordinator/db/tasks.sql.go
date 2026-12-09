@@ -988,7 +988,7 @@ func (q *Queries) TaskFailureRoomSession(ctx context.Context, arg TaskFailureRoo
 
 const taskGet = `-- name: TaskGet :one
 
-SELECT id, project_id, title, expected_outcome, state, state_before_pause, wait_reason, priority, completion_requirements, result_destination, delivery_method, accepted_by, accepted_at, accepted_artifact_ids, created_by, created_at, updated_at, seq, directed_by, requested_by, taken_from, pause_reason, code, state_at, created_by_session_id, created_by_execution_id, tombstoned_at, held_by, held_by_name FROM task WHERE id=$1
+SELECT id, project_id, title, expected_outcome, state, state_before_pause, wait_reason, priority, completion_requirements, result_destination, delivery_method, accepted_by, accepted_at, accepted_artifact_ids, created_by, created_at, updated_at, seq, directed_by, requested_by, taken_from, pause_reason, code, state_at, created_by_session_id, created_by_execution_id, tombstoned_at, held_by, held_by_name, delivered_state, delivered_at FROM task WHERE id=$1
 `
 
 // Tasks, their questions and acceptance (tasks.go), owner problems (problems.go) and execution trace origins
@@ -1026,6 +1026,8 @@ func (q *Queries) TaskGet(ctx context.Context, id string) (Task, error) {
 		&i.TombstonedAt,
 		&i.HeldBy,
 		&i.HeldByName,
+		&i.DeliveredState,
+		&i.DeliveredAt,
 	)
 	return i, err
 }
@@ -1341,7 +1343,7 @@ func (q *Queries) TaskInsert(ctx context.Context, arg TaskInsertParams) error {
 }
 
 const taskList = `-- name: TaskList :many
-SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name,v.execution_count,v.executions_by_state,v.open_questions FROM task t JOIN task_view v ON v.task_id=t.id
+SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.delivered_state, t.delivered_at,v.execution_count,v.executions_by_state,v.open_questions FROM task t JOIN task_view v ON v.task_id=t.id
 WHERE ($1::text IS NULL OR t.project_id = $1)
  AND ($2::text IS NULL OR (CASE WHEN t.state='paused' AND t.pause_reason='held' THEN 'held' ELSE t.state::text END) = $2)
 ORDER BY t.seq
@@ -1399,6 +1401,8 @@ func (q *Queries) TaskList(ctx context.Context, arg TaskListParams) ([]TaskListR
 			&i.Task.TombstonedAt,
 			&i.Task.HeldBy,
 			&i.Task.HeldByName,
+			&i.Task.DeliveredState,
+			&i.Task.DeliveredAt,
 			&i.ExecutionCount,
 			&i.ExecutionsByState,
 			&i.OpenQuestions,
@@ -1628,7 +1632,7 @@ func (q *Queries) TaskPriorDesignWriterSessions(ctx context.Context, taskID *str
 }
 
 const taskQuestion = `-- name: TaskQuestion :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE id=$1
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE id=$1
 `
 
 func (q *Queries) TaskQuestion(ctx context.Context, id string) (Question, error) {
@@ -1657,12 +1661,13 @@ func (q *Queries) TaskQuestion(ctx context.Context, id string) (Question, error)
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }
 
 const taskQuestionForAnswer = `-- name: TaskQuestionForAnswer :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE id=$1 FOR UPDATE
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE id=$1 FOR UPDATE
 `
 
 // Serialize acceptance authority checks with an in-place change of addressee.
@@ -1692,15 +1697,9 @@ func (q *Queries) TaskQuestionForAnswer(ctx context.Context, id string) (Questio
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
-}
-
-func (q *Queries) TaskMarkDelivered(ctx context.Context, taskID string) error {
-	_, err := q.db.Exec(ctx,
-		`UPDATE task SET delivered_state = 'delivered', delivered_at = COALESCE(delivered_at, now()), updated_at = now() WHERE id = $1`,
-		taskID)
-	return err
 }
 
 const taskQuestionInsert = `-- name: TaskQuestionInsert :exec
@@ -1726,9 +1725,6 @@ type TaskQuestionInsertParams struct {
 }
 
 func (q *Queries) TaskQuestionInsert(ctx context.Context, arg TaskQuestionInsertParams) error {
-	if arg.Class == "" {
-		arg.Class = "information"
-	}
 	_, err := q.db.Exec(ctx, taskQuestionInsert,
 		arg.ID,
 		arg.Kind,
@@ -1912,7 +1908,7 @@ func (q *Queries) TaskRegisterLiveCheck(ctx context.Context, arg TaskRegisterLiv
 }
 
 const taskReusableDecision = `-- name: TaskReusableDecision :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
 WHERE task_id = $1::text AND tombstoned_at IS NULL
  AND project_id IS NOT DISTINCT FROM $2::text
  AND kind IN ('agent_question', 'operator_decision')
@@ -1970,6 +1966,7 @@ func (q *Queries) TaskReusableDecision(ctx context.Context, arg TaskReusableDeci
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }

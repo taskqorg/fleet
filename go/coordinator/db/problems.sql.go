@@ -824,7 +824,7 @@ func (q *Queries) ProblemReopen(ctx context.Context, arg ProblemReopenParams) er
 }
 
 const problemSiteAccessDecision = `-- name: ProblemSiteAccessDecision :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
 WHERE project_id = $1::text AND kind = 'operator_decision'
   AND tombstoned_at IS NULL AND data ? 'siteAccessKeys'
   AND (
@@ -876,6 +876,7 @@ func (q *Queries) ProblemSiteAccessDecision(ctx context.Context, arg ProblemSite
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }

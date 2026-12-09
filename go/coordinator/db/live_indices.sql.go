@@ -442,7 +442,7 @@ WITH eligible_tasks AS MATERIALIZED (
                    FILTER (WHERE human_wait AND (wait_end IS NULL OR wait_end > q.asked_at)) AS during,
                bool_or(q.kind = 'acceptance' AND q.answer = 'rejected' AND q.answered_at < c.landed) AS rework
         FROM (
-            SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.text, q.options, q.asked_by, q.asked_at, q.answer, q.answered_by, q.answered_at, q.state, q.updated_at, q.data, q.seq, q.cause, q.addressed_to, q.request_id, q.code, q.tombstoned_at,
+            SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.text, q.options, q.asked_by, q.asked_at, q.answer, q.answered_by, q.answered_at, q.state, q.updated_at, q.data, q.seq, q.cause, q.addressed_to, q.request_id, q.code, q.tombstoned_at, q.class,
                    CASE WHEN q.state <> 'open' THEN coalesce(q.answered_at, q.updated_at) END AS wait_end,
                    ((q.kind IN ('acceptance','operator_decision') AND coalesce(q.addressed_to,'') NOT LIKE 'bot:%'
                      AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NULL)

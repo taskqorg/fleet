@@ -53,7 +53,7 @@ func recordTaskFailure(q *Request, t db.Task, reason string) error {
 	// The guarded terminal transition and this insert commit together. The
 	// question ID is also the durable identity of its PilotQ card.
 	return q.db().TaskQuestionInsert(q.ctx(), db.TaskQuestionInsertParams{
-		ID: newID(), Kind: db.QuestionKindOperatorDecision, ProjectID: t.ProjectID, TaskID: &t.ID, ExecutionID: optStr(last.ID),
+		ID: newID(), Kind: db.QuestionKindOperatorDecision, Class: "owner_decision", ProjectID: t.ProjectID, TaskID: &t.ID, ExecutionID: optStr(last.ID),
 		Text: reason, Options: jsonBytes([]string{retryFailedTask, ackFailedTask}),
 		Data: jsonBytes(questionData{TaskFailureTriage: &taskFailureTriage{
 			Title: failureTaskTitle(t.Title), RoomSessionID: roomSession,

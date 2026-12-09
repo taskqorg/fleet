@@ -1302,7 +1302,8 @@ CREATE TABLE question (
   "addressed_to" text,
   "request_id" text,
   "code" text,
-  "tombstoned_at" timestamp with time zone
+  "tombstoned_at" timestamp with time zone,
+  "class" text NOT NULL
 );
 CREATE TABLE queued_message (
   "id" text NOT NULL,
@@ -1689,7 +1690,9 @@ CREATE TABLE task (
   "created_by_execution_id" text,
   "tombstoned_at" timestamp with time zone,
   "held_by" text,
-  "held_by_name" text
+  "held_by_name" text,
+  "delivered_state" text,
+  "delivered_at" timestamp with time zone
 );
 CREATE TABLE task_delivery_result (
   "task_id" text NOT NULL,

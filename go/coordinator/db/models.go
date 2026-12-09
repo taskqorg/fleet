@@ -1779,6 +1779,7 @@ type Question struct {
 	RequestID    *string
 	Code         *string
 	TombstonedAt *time.Time
+	Class        string
 }
 
 type QueuedMessage struct {
@@ -2197,6 +2198,8 @@ type Task struct {
 	TombstonedAt           *time.Time
 	HeldBy                 *string
 	HeldByName             *string
+	DeliveredState         *string
+	DeliveredAt            *time.Time
 }
 
 type TaskDeliveryResult struct {
