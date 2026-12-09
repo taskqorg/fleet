@@ -2,7 +2,8 @@ package main
 
 // J5 account compatibility (docs/designs/fleet-ia-and-journeys.md section 3): each binding of a subscription carries the
 // models its host's vendor CLI offered at inspection (probe) and the models a run on it failed with as not found
-// (learned). The router skips a binding for a model it knows the binding does not serve; an unknown list never skips.
+// (learned). The router skips a binding for a model it knows the binding does not serve; an unknown list skips only an
+// Antigravity model class candidate (classModelRefusal).
 
 import (
 	"regexp"
@@ -48,6 +49,16 @@ func (b accountBinding) modelRefusal(model string) string {
 		return "does not offer " + model + " (probe)"
 	}
 	return ""
+}
+
+// classModelRefusal: modelRefusal for a model class candidate. A class has other candidates to fall to, so an
+// Antigravity login whose model list was never probed does not count as offering the model: its list depends on the
+// login and its ids change between CLI releases. Codex and Claude logins without a list keep starting as before.
+func (b accountBinding) classModelRefusal(harness, model string) string {
+	if why := b.modelRefusal(model); why != "" || model == "" || harness != "antigravity" || b.Models != nil {
+		return why
+	}
+	return "has no probed model list, so " + model + " is unknown (probe)"
 }
 
 // rejectedModelText: a run failure that says the vendor does not know the requested model.

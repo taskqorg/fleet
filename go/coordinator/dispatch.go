@@ -883,6 +883,8 @@ type dispatchExecution struct {
 	NativeResumeOf        string               `json:"nativeResumeOf,omitempty"`
 	BotContext            *botExecutionContext `json:"botContext,omitempty"`
 	rest                  recordRest
+	// classCandidate marks a ranking trial of one model class candidate (rankModelTier); never stored.
+	classCandidate bool
 }
 
 func (e *dispatchExecution) UnmarshalJSON(b []byte) error {
@@ -1295,7 +1297,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 				b.verifyQuotaIdentity = k.quotaMembers[b.AccountID] != ""
 				c.binding = b
-				if why := bindingOn(s, id).modelRefusal(e.Model); why != "" {
+				why := bindingOn(s, id).modelRefusal(e.Model)
+				if e.classCandidate {
+					why = bindingOn(s, id).classModelRefusal(harness, e.Model)
+				}
+				if why != "" {
 					skip(RefusalSubscriptionModel, fmt.Sprintf("%s on %s %s", name, id, why), "subscription:"+s.ID+":model:"+e.Model)
 					continue
 				}

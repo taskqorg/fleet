@@ -66,18 +66,25 @@ func TestCodingModelClassPlacement(t *testing.T) {
 	models := map[string]string{
 		"codex": "gpt-6.2-sol", "claude": "sonnet", "antigravity": "gemini-4-neon-medium",
 	}
+	secrets := map[string]string{}
+	poll := func(t *testing.T, host string, capabilities ...contract.Capability) {
+		t.Helper()
+		request := contract.PollRequest{HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad()}
+		for _, c := range capabilities {
+			request.Capabilities = append(request.Capabilities, string(c))
+		}
+		code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, request, map[string]string{"Authorization": "Bearer " + secrets[host]})
+		if code != 200 {
+			t.Fatalf("poll %s: %d %v", host, code, body)
+		}
+	}
 	for harness, model := range models {
 		if harness == "antigravity" {
 			model = routineAntigravity // the login does not offer the standard model until the subtest below adds it
 		}
 		host := harness + "-test-host"
-		secret := e.registerHost(t, host)
-		code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
-			HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(), Capabilities: []string{string(contract.CapabilityStartAccessV1), string(contract.CapabilityAntigravitySandboxWriteV1)},
-		}, map[string]string{"Authorization": "Bearer " + secret})
-		if code != 200 {
-			t.Fatalf("poll %s: %d %v", host, code, body)
-		}
+		secrets[host] = e.registerHost(t, host)
+		poll(t, host, contract.CapabilityStartAccessV1, contract.CapabilityAntigravitySandboxWriteV1)
 		binding := doc{"hostId": host, "binding": harness + "-test-login", "readiness": "ready", "models": []string{model}}
 		lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
 		 VALUES ($1,$1,$2,$3,'all',$4)`, harness+"-test-account", harness, testOwnerEmail, jsonBytes(doc{"bindings": []doc{binding}}))
@@ -347,6 +354,61 @@ func TestCodingModelClassPlacement(t *testing.T) {
 		}) {
 			t.Fatalf("expiry did not restore and audit the standing cap: %+v", view.Hosts)
 		}
+	})
+
+	t.Run("Antigravity placement in the standard tier", func(t *testing.T) {
+		set := func(kind, id, field, value string) {
+			t.Helper()
+			e.opInto(t, "balance_set", doc{"item": doc{"kind": kind, "id": id}, "field": field, "value": value}, h, &contract.BalanceSetReply{})
+		}
+		skippedFor := func(candidates []candidate, harness, text string) bool {
+			return slices.ContainsFunc(candidates, func(c candidate) bool {
+				return c.Harness == harness && strings.Contains(c.Skipped, text)
+			})
+		}
+		for _, harness := range []string{"codex", "claude", "antigravity"} {
+			set("harness", harness, "preference", "default")
+		}
+
+		// The Antigravity host runs Antigravity only, so pausing the other two hosts leaves Codex and Claude no route.
+		e.opInto(t, "hosts_update", doc{"id": "antigravity-test-host",
+			"harnesses": doc{"codex": doc{"allowed": false}, "claude": doc{"allowed": false}}}, h, &contract.HostsUpdateReply{})
+
+		// No preference: the third candidate takes the work when the first two cannot start.
+		set("host", "codex-test-host", "intake", "out")
+		set("host", "claude-test-host", "intake", "out")
+		_, fallback := start(t, "antigravity-fallback", "coding-worker", "antigravity")
+		if !skippedFor(fallback, "codex", "") || !skippedFor(fallback, "claude", "") ||
+			slices.ContainsFunc(fallback, func(c candidate) bool { return c.Harness != "antigravity" && c.Skipped == "" }) {
+			t.Fatalf("Codex and Claude were expected to be skipped: %+v", fallback)
+		}
+		set("host", "codex-test-host", "intake", "in")
+		set("host", "claude-test-host", "intake", "in")
+
+		// A preferred Antigravity still needs a host that can write in its sandbox and a login with a probed model list.
+		set("harness", "antigravity", "preference", "prefer")
+		poll(t, "antigravity-test-host", contract.CapabilityStartAccessV1)
+		_, noWrite := start(t, "antigravity-no-sandbox-write", "coding-worker", "codex")
+		if !skippedFor(noWrite, "antigravity", "antigravity sandbox lacks write access") {
+			t.Fatalf("a host without the sandbox write capability was not skipped: %+v", noWrite)
+		}
+		poll(t, "antigravity-test-host", contract.CapabilityStartAccessV1, contract.CapabilityAntigravitySandboxWriteV1)
+		lifecycleSQL(t, e, `UPDATE managed_account SET payload=payload #- '{bindings,0,models}' WHERE id=$1`, "antigravity-test-account")
+		_, unprobed := start(t, "antigravity-unprobed", "coding-worker", "codex")
+		if !skippedFor(unprobed, "antigravity", "has no probed model list") {
+			t.Fatalf("a login without a probed model list was not skipped: %+v", unprobed)
+		}
+		lifecycleSQL(t, e, `UPDATE managed_account SET payload=jsonb_set(payload, '{bindings,0,models}', $2::jsonb) WHERE id=$1`,
+			"antigravity-test-account", jsonBytes([]string{routineAntigravity, models["antigravity"]}))
+
+		// The harness preference decides between harnesses; a preferred Codex account orders Codex accounts only.
+		set("subscription", "codex-test-account", "preference", "prefer")
+		_, preferred := start(t, "antigravity-over-preferred-account", "coding-worker", "antigravity")
+		if !slices.ContainsFunc(preferred, func(c candidate) bool { return c.Harness == "codex" && c.Skipped == "" }) {
+			t.Fatalf("Codex was expected to stay eligible behind Antigravity: %+v", preferred)
+		}
+		set("subscription", "codex-test-account", "preference", "default")
+		set("harness", "antigravity", "preference", "default")
 	})
 
 	t.Run("Codex-required profile stays on Codex", func(t *testing.T) {

@@ -25,6 +25,26 @@ func TestModelRefusal(t *testing.T) {
 	}
 }
 
+func TestClassModelRefusal(t *testing.T) {
+	probed := accountBinding{Models: []string{"gemini-4-neon-medium"}}
+	for _, c := range []struct {
+		b              accountBinding
+		harness, model string
+		want           bool
+	}{
+		{accountBinding{}, "antigravity", "gemini-4-neon-medium", true}, // not probed: the class falls to its next candidate
+		{accountBinding{}, "codex", "gpt-6.2-sol", false},               // other harnesses start without a list, as before
+		{accountBinding{}, "claude", "sonnet", false},
+		{accountBinding{}, "antigravity", "", false},
+		{probed, "antigravity", "gemini-4-neon-medium", false},
+		{probed, "antigravity", "gemini-4-neon-high", true},
+	} {
+		if got := c.b.classModelRefusal(c.harness, c.model) != ""; got != c.want {
+			t.Errorf("%+v %s %q: refused %v, want %v", c.b, c.harness, c.model, got, c.want)
+		}
+	}
+}
+
 func TestRejectedModelText(t *testing.T) {
 	for p, want := range map[string]bool{
 		"turn.failed: model_not_found: The model `gpt-9` does not exist": true,
