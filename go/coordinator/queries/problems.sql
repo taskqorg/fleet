@@ -241,7 +241,7 @@ SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' 
 
 -- name: ProblemsLockWakeBatch :many
 -- Re-read at admission, including after a split trigger pass. Leave concurrent writers' rows for the next pass.
-SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason, xmin::text AS version FROM problem
+SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason FROM problem
 WHERE state = 'open' AND phase <> 'snoozed' AND owner_bot_id = @bot::text AND wake_reason IS NOT NULL
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= @batch_at::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
@@ -251,13 +251,6 @@ WHERE state = 'open' AND phase <> 'snoozed' AND owner_bot_id = @bot::text AND wa
    SELECT 1 FROM problem gate WHERE gate.cause = 'problem:bot-launch:' || @bot::text AND gate.state = 'open'
  ))
 ORDER BY seq FOR UPDATE SKIP LOCKED;
-
--- name: ProblemWakeLockObserved :many
--- Settle only the row version actually rendered in the prepared wake.
-SELECT p.id FROM problem p
-JOIN (SELECT unnest(@ids::text[]) AS id, unnest(@versions::text[]) AS version) observed ON p.id = observed.id
-WHERE p.owner_bot_id = @bot_id AND p.state = 'open' AND p.xmin::text = observed.version
-ORDER BY p.seq FOR UPDATE OF p;
 
 -- name: ProblemQuestionIDs :many
 -- Explicit human decisions linked to recovery retain their own authority.

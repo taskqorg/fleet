@@ -129,7 +129,11 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		if addressedBotRequest(prov.TriggerID, requestID, prov.BotWake) {
 			queuedAt = 0 // retain an addressed request from before resume
 		}
-		if err := botTurnAutomation(q, s.BotID, prov.TriggerID, prov.Source, prov.BotWake, queuedAt); err != nil {
+		source := prov.Source
+		if source == "" && prov.AutomationSource != "" {
+			source = "wake" // a built-in start (delegation, child result, pipeline step) names no message source
+		}
+		if err := botTurnAutomation(q, s.BotID, prov.TriggerID, source, prov.BotWake, queuedAt); err != nil {
 			return none, err
 		}
 	}

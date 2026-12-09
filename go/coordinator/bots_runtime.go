@@ -668,14 +668,13 @@ func readBotRun(q *Request, id string) (contract.BotRunRecord, error) {
 
 // botWakeProvenance is captured on admission and carried through queued turns.
 type botWakeProvenance struct {
-	Cause          string                `json:"cause"`
-	Name           string                `json:"name,omitempty"`
-	Revision       int32                 `json:"revision,omitempty"`
-	Instance       int64                 `json:"instance,omitempty"`
-	PMChange       *pmChangeWake         `json:"pmChange,omitempty"`
-	Problems       []observedProblemWake `json:"problems,omitempty"`
-	FocusedProblem string                `json:"focusedProblem,omitempty"`
-	Addressed      bool                  `json:"addressed,omitempty"`
+	Cause          string        `json:"cause"`
+	Name           string        `json:"name,omitempty"`
+	Revision       int32         `json:"revision,omitempty"`
+	Instance       int64         `json:"instance,omitempty"`
+	PMChange       *pmChangeWake `json:"pmChange,omitempty"`
+	FocusedProblem string        `json:"focusedProblem,omitempty"`
+	Addressed      bool          `json:"addressed,omitempty"`
 }
 
 func technicalBlockerWake(source, requestID string, wake *botWakeProvenance) bool {
@@ -757,18 +756,11 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		if at.IsZero() {
 			at = time.Now()
 		}
-		lines, pending, err := problemWakeBatch(q, b.Id, at)
-		if err != nil || len(pending) == 0 {
+		lines, ids, err := problemWakeBatch(q, b.Id, at)
+		if err != nil || len(ids) == 0 {
 			return nil, s.ID, false, err
 		}
-		text = triggerChangeText(b.ProjectId, lines)
-		if req.Trigger != nil {
-			wake.Problems = pending
-		} else {
-			for _, p := range pending {
-				problems = append(problems, p.ID)
-			}
-		}
+		text, problems = triggerChangeText(b.ProjectId, lines), ids
 	}
 	if t := req.Trigger; t != nil {
 		text += fmt.Sprintf("\n\nTrigger %s (revision %d)", t.Name, t.Revision)

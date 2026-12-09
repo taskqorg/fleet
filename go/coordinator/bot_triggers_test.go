@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -469,9 +470,15 @@ func TestBotPauseTurnRoutes(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				_, err = agentEnqueue(q, &session, route, route+":fixture", nil, nil, "", nil)
-				if !errors.Is(err, errBotAutomationsPaused) {
-					t.Errorf("direct route escaped pause: %v", err)
+				// The provenance each production caller passes (delegation.go, pipeline_steps.go, task_native_resume.go).
+				prov := &agentProvenance{AutomationSource: route}
+				if route == "native-reset" {
+					prov = &agentProvenance{Source: "wake", AutomationSource: "native-resume"}
+				}
+				for _, p := range []*agentProvenance{nil, prov} {
+					if _, err = agentEnqueue(q, &session, route, route+":fixture", nil, nil, "", p); !errors.Is(err, errBotAutomationsPaused) {
+						t.Errorf("direct route escaped pause (provenance %+v): %v", p, err)
+					}
 				}
 				return nil
 			}); err != nil {
@@ -541,6 +548,82 @@ func TestBotPauseTurnRoutes(t *testing.T) {
 	var resumed int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM message WHERE request_id LIKE 'bot-resume:%'").Scan(&resumed); err != nil || resumed != 1 {
 		t.Fatalf("resume messages = %d, error = %v", resumed, err)
+	}
+}
+
+// Owner decision, 2026-12-09 (T-FLT-771): a paused bot starts no run on its own initiative. Risk: five paused PM bots
+// still started about three runs a minute (prod, 2026-12-09). A change wake recurs every pass while its Problem stays
+// pending, so its skip is recorded once for the pause, not once per pass, and the Problem stays visible as waiting.
+func TestPausedBotStartsNoAutomaticRun(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	botID, rule := newID(), newID()
+	var saved contract.BotSettingsSaveReply
+	e.opInto(t, "bot_settings_save", doc{"botId": botID, "projectId": "specq", "baseRevision": 0,
+		"settings": doc{"name": "Paused PM", "purpose": "Verify pause", "profileId": "pm"}}, owner, &saved)
+	var savedRule contract.TriggerSaveReply
+	e.opInto(t, "trigger_save", doc{"id": rule, "botId": botID, "baseRevision": 0,
+		"settings": doc{"name": "Problem duty", "when": "every", "everyMs": 15000, "enabled": true, "ifChanged": []string{"problem"}}}, owner, &savedRule)
+	var paused contract.BotPauseReply
+	e.opInto(t, "bot_pause", doc{"botId": botID, "paused": true}, owner, &paused)
+	if paused.Bot.PausedAt == nil || deref(paused.Bot.PausedBy) != testOwnerEmail {
+		t.Fatalf("the pause does not say since when and by whom: %+v", paused.Bot)
+	}
+	lifecycleSQL(t, e, `INSERT INTO problem(id, cause, source, rule, text, project_id, owner_bot_id, wake_reason)
+		VALUES ('paused-pm-problem', 'paused-pm', 'fixture', 'fixture', 'A Problem for the paused PM', 'specq', $1, 'new')`, botID)
+	now := time.Now()
+	for i := range 4 {
+		if err := triggerPass(e.ctx, e.app, now.Add(time.Duration(i+1)*20*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The built-in wakes, as their call sites send them (task_stalls.go, task_blockers.go, decision_recommendation.go).
+	wakes := []botWakeReq{
+		{Cause: "work-stall", DedupKey: "stall:paused-pm-problem:0:first", SentBy: "fleet", Source: "trigger", Thread: problemsSubject},
+		{Cause: "work-stall", DedupKey: "stall:paused-pm-problem:0:diagnosis", Text: "Diagnose", SentBy: "fleet", Source: "problem",
+			Thread: problemSubject("paused-pm-problem"), FocusedProblem: "paused-pm-problem"},
+		{Cause: "needs_you", DedupKey: "blocker-delivery:fixture:merged", Thread: "task:fixture", Text: "Delivery observed", SentBy: "Fleet", Source: "trigger"},
+		{Cause: "decision-recommendation", DedupKey: "decision:fixture", Text: "Recommend", SentBy: "Fleet", Source: "trigger", Thread: "decision-recommendations"},
+	}
+	for range 2 { // a repeated pass over the same cause
+		for _, wake := range wakes {
+			if err := e.app.store.Write(e.ctx, nil, []string{"bot:" + botID, botSubjectLock(botID, wake.Thread)}, func(q *Request) error {
+				b, err := readBotFull(q, botID)
+				if err != nil {
+					return err
+				}
+				run, _, _, err := admitBotWake(q, &b, wake)
+				if run != nil {
+					t.Errorf("%s started a run for a paused bot: %+v", wake.DedupKey, run)
+				}
+				return err
+			}); err != nil {
+				t.Fatalf("%s: %v", wake.DedupKey, err)
+			}
+		}
+	}
+	var runs, skips, held int
+	var wakeReason string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+		(SELECT count(*) FROM execution x JOIN session s ON s.id = x.session_id WHERE s.bot_id = $1),
+		(SELECT count(*) FROM trigger_log WHERE trigger_id = $2 AND state = 'skipped' AND reason = 'paused'),
+		(SELECT count(*) FROM queued_message m JOIN session s ON s.id = m.session_id WHERE s.bot_id = $1 AND m.state = 'queued'),
+		(SELECT coalesce(wake_reason, '') FROM problem WHERE id = 'paused-pm-problem')`, botID, rule).Scan(&runs, &skips, &held, &wakeReason); err != nil {
+		t.Fatal(err)
+	}
+	if runs != 0 {
+		t.Fatalf("a paused bot started %d runs on its own initiative", runs)
+	}
+	if skips != 1 {
+		t.Fatalf("the dropped change wake was recorded %d times over four passes, want once for the pause", skips)
+	}
+	if held != len(wakes) || wakeReason != "new" {
+		t.Fatalf("held requests %d, Problem wake %q: a repeated pass must keep one request per cause and the Problem pending", held, wakeReason)
+	}
+	var bot contract.BotGetReply
+	e.opInto(t, "bot_get", doc{"botId": botID}, owner, &bot)
+	if bot.Waiting == nil || !slices.ContainsFunc(bot.Waiting.Requests, func(r string) bool { return strings.Contains(r, "A Problem for the paused PM") }) {
+		t.Fatalf("the pending Problem is hidden while its owner is paused: %+v", bot.Waiting)
 	}
 }
 
@@ -634,27 +717,6 @@ func TestBotPauseFencesPreparedStart(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	lifecycleSQL(t, e, "UPDATE problem SET text = 'A newer Problem observation' WHERE id = 'working-problem'")
-	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
-		row, err := q.db().BotTurnMessage(q.ctx(), &problemStart.ExecutionID)
-		if err != nil {
-			return err
-		}
-		message, err := messageOf(row.Message)
-		if err != nil {
-			return err
-		}
-		pending := message.BotWake.Problems[0]
-		ids, err := q.db().ProblemWakeLockObserved(q.ctx(), db.ProblemWakeLockObservedParams{
-			BotID: &saved.Bot.Id, Ids: []string{pending.ID}, Versions: []string{pending.Version},
-		})
-		if len(ids) > 0 {
-			t.Errorf("older prepared wake could consume the newer observation: %+v", ids)
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
 	var paused contract.BotPauseReply
 	e.opInto(t, "bot_pause", doc{"botId": saved.Bot.Id, "paused": true}, owner, &paused)
 	if err := e.app.store.Write(e.ctx, nil, []string{"host:" + host}, func(q *Request) error {
@@ -688,13 +750,12 @@ func TestBotPauseFencesPreparedStart(t *testing.T) {
 		FROM command c JOIN execution e ON e.id = c.execution_id WHERE c.id = $1`, command.ID).Scan(&handed, &reason); err != nil || handed || reason != botPausedWaitReason {
 		t.Fatalf("handed out=%v, wait reason=%q, err=%v", handed, reason, err)
 	}
-	var queued, wakeReason, startState string
+	var queued, startState string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
 		(SELECT state FROM queued_message WHERE request_id='steer:fixture'),
-		(SELECT coalesce(wake_reason, '') FROM problem WHERE id='working-problem'),
-		(SELECT state FROM execution WHERE id=$1)`, problemStart.ExecutionID).Scan(&queued, &wakeReason, &startState); err != nil ||
-		queued != "queued" || wakeReason != "changed" || startState != "cancelled" {
-		t.Fatalf("steer=%q, Problem wake=%q, prepared wake=%q, err=%v", queued, wakeReason, startState, err)
+		(SELECT state FROM execution WHERE id=$1)`, problemStart.ExecutionID).Scan(&queued, &startState); err != nil ||
+		queued != "queued" || startState != "cancelled" {
+		t.Fatalf("steer=%q, prepared wake=%q, err=%v", queued, startState, err)
 	}
 
 	var waiting contract.BotGetReply

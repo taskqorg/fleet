@@ -1020,11 +1020,9 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			return nil, refusal
 		}
 	}
-	var botWake *botWakeProvenance
 	if cv.Kind == "start" && !isTrue(cv.HandedOut) && row.BotID != nil {
 		run := agentView[agentExecution](e)
-		wake, refusal := botExecutionAutomation(wq, *row.BotID, run.ID, run.CreatedAt)
-		botWake = wake
+		refusal := botExecutionAutomation(wq, *row.BotID, run.ID, run.CreatedAt)
 		switch {
 		case discardBotTurn(refusal):
 			if err := stopPipelineCommand(wq, cv.gate(), refusal.Error()); err != nil {
@@ -1102,21 +1100,6 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 			if person == nil || !fullAccess(person) || !mayAccessProjectID(person, p.ProjectId) {
 				return nil, fail(403, "Publishing close operator no longer has full access")
 			}
-		}
-	}
-	if botWake != nil && len(botWake.Problems) > 0 {
-		ids, versions := make([]string, 0, len(botWake.Problems)), make([]string, 0, len(botWake.Problems))
-		for _, p := range botWake.Problems {
-			ids, versions = append(ids, p.ID), append(versions, p.Version)
-		}
-		current, err := wq.db().ProblemWakeLockObserved(wq.ctx(), db.ProblemWakeLockObservedParams{
-			BotID: row.BotID, Ids: ids, Versions: versions,
-		})
-		if err != nil {
-			return nil, err
-		}
-		if err := recordProblemWake(wq, current, row.ID, false); err != nil {
-			return nil, err
 		}
 	}
 	if cv.HandedOut != nil && !*cv.HandedOut {

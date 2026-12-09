@@ -12,6 +12,7 @@ import { OpError, writeOnce, useAlive, type Ops } from '../api.ts';
 import {
   BOT_TABS, botAvatarState, botPicture, botColor, botStatusBadge, classifyBotTaskBucket, filterBotRuns, filterBotTasks, reasonLabel, sourceLabel, wakeLabel,
   type BotRunFilter, type BotTab, type BotTaskBucket,
+  pausedLine,
 } from '../bot-view.ts';
 
 const VALID_BOT_RUN_STATES = new Set<string>(Object.keys(uiStates.botRun));
@@ -230,6 +231,9 @@ export function BotDetail(props: {
             <p class="muted" style={{ margin: 0 }}>
               {props.projectNames.get(props.bot.projectId) ?? 'Project unavailable'}
             </p>
+            <Show when={props.bot.paused}>
+              <p class="muted" style={{ margin: 0 }}>{pausedLine(props.bot)}</p>
+            </Show>
           </div>
           <div class="row" style={{ gap: 'var(--space-2)', 'flex-wrap': 'wrap', 'align-items': 'center' }}>
             <Show when={props.bot.conversationId}>

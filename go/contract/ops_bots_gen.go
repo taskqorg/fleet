@@ -314,6 +314,7 @@ type BotRecord struct {
 	Pattern        *string     `json:"pattern,omitempty"`
 	Paused         bool        `json:"paused"`
 	PausedAt       *string     `json:"pausedAt"`
+	PausedBy       *string     `json:"pausedBy,omitempty"`
 	ProjectId      string      `json:"projectId"`
 	Revision       int64       `json:"revision"`
 	Settings       BotSettings `json:"settings"`

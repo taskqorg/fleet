@@ -27,6 +27,8 @@ Fleet keeps requests addressed to a paused bot by another agent or by Fleet, inc
 
 On resume, the bot receives one message about current state and waiting requests. Changes observed during the pause do not replay individually.
 
+One policy decides it (`botTurnAutomation`), read where a turn is created (`agentEnqueue`) and again at dispatch and at the first host handout for a turn admitted before the pause. The bot's line says since when and by whom its automations are paused. A skipped scheduled slot keeps its own row in the rule's log; a change wake, which would recur every pass while its cause stays, is recorded once per rule and cause for the pause.
+
 ## Trigger
 
 | Field | Meaning |

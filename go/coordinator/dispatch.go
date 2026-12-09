@@ -1698,14 +1698,14 @@ func discardBotTurn(err error) bool {
 	return errors.Is(err, errBotRuleDisabled) || errors.Is(err, errPausedScheduledTurn)
 }
 
-func botExecutionAutomation(q *Request, botID, executionID string, createdAt int64) (*botWakeProvenance, error) {
+func botExecutionAutomation(q *Request, botID, executionID string, createdAt int64) error {
 	row, err := q.db().BotTurnMessage(q.ctx(), &executionID)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	message, err := messageOf(row.Message)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	message.Source = recordedBotMessageSource(message.Source, row.TraceActor)
 	if message.Source == "" && legacyAutomaticBotTurn(message.RequestID) {
@@ -1717,9 +1717,9 @@ func botExecutionAutomation(q *Request, botID, executionID string, createdAt int
 	}
 	err = botTurnAutomation(q, botID, message.TriggerID, message.Source, message.BotWake, createdAt)
 	if errors.Is(err, errBotAutomationsPaused) && !addressed {
-		return message.BotWake, errPausedScheduledTurn
+		return errPausedScheduledTurn
 	}
-	return message.BotWake, err
+	return err
 }
 
 // dispatchBotTurn fences work already admitted before Pause and preserves it without occupying the conversation.
@@ -1731,7 +1731,7 @@ func dispatchBotTurn(q *Request, e *dispatchExecution) (bool, error) {
 	if err != nil || botID == "" {
 		return false, err
 	}
-	_, refusal := botExecutionAutomation(q, botID, e.ID, e.CreatedAt)
+	refusal := botExecutionAutomation(q, botID, e.ID, e.CreatedAt)
 	if refusal == nil {
 		return q.db().BotTurnPlaced(q.ctx(), db.BotTurnPlacedParams{SessionID: &e.SessionID, ID: e.ID})
 	}

@@ -119,6 +119,8 @@ SELECT EXISTS (
 -- name: TriggerLogSkip :exec
 -- A bot wake of this trigger that did not run (the bot paused): the trigger's log, not a run.
 -- The request key includes the trigger instance. Match old-format retries only within the same instance.
+-- A scheduled slot keeps its own row. A change wake of a paused bot recurs every pass while its cause stays, so it
+-- gets one row per trigger and cause for each pause (T-FLT-771).
 INSERT INTO trigger_log(trigger_id, request_id, project_id, reason, cause, state, trigger_name, trigger_revision, bot_id)
 SELECT @trigger_id, @request_id, sqlc.narg(project_id), @reason, sqlc.narg(cause), 'skipped',
        sqlc.narg(trigger_name), sqlc.narg(trigger_revision), sqlc.narg(bot_id)
@@ -127,7 +129,11 @@ WHERE NOT EXISTS (
   WHERE l.trigger_id = @trigger_id AND l.request_id = @legacy_request_id
     AND l.bot_id = sqlc.narg(bot_id) AND l.project_id = sqlc.narg(project_id)
     AND l.at >= @trigger_created_at::timestamptz
-)
+) AND NOT (@reason::text = 'paused' AND sqlc.narg(cause)::text IS DISTINCT FROM 'schedule' AND EXISTS (
+  SELECT 1 FROM trigger_log l JOIN bot b ON b.id = l.bot_id
+  WHERE l.trigger_id = @trigger_id AND l.bot_id = sqlc.narg(bot_id) AND l.state = 'skipped' AND l.reason = 'paused'
+    AND l.cause IS NOT DISTINCT FROM sqlc.narg(cause) AND l.at >= coalesce(b.paused_at, l.at)
+))
 ON CONFLICT (trigger_id, request_id) DO NOTHING;
 
 -- name: TriggerSubjectScope :one

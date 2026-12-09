@@ -110,6 +110,10 @@ func readBotFull(q *Request, id string) (botFull, error) {
 	if err != nil {
 		return botFull{}, err
 	}
+	var pausedBy *string
+	if row.Paused { // paused_by keeps the last pauser after a resume
+		pausedBy = row.PausedBy
+	}
 	rec := contract.BotRecord{
 		Id:             row.ID,
 		Code:           row.Code,
@@ -121,6 +125,7 @@ func readBotFull(q *Request, id string) (botFull, error) {
 		Paused:         row.Paused,
 		ConversationId: row.ConversationID,
 		PausedAt:       formatTimePtr(row.PausedAt),
+		PausedBy:       pausedBy,
 		ActiveRunId:    row.ActiveRunID,
 		LastRunAt:      formatTimePtr(firstTime(row.LastRunStartedAt, row.LastRunAt)),
 		LastRunState:   botRunStateOf(row.LastRunState),

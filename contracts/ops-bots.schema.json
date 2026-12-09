@@ -331,6 +331,13 @@
             "null"
           ]
         },
+        "pausedBy": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "$comment": "who paused it: a person's email, an agent, or fleet:burst for the failure breaker"
+        },
         "activeRunId": {
           "type": [
             "string",
