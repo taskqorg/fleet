@@ -2706,7 +2706,7 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 						t.Errorf("task next action = %+v, want idle pull request explanation", next)
 					}
 					for _, action := range []string{"retry", "fail"} {
-						if got := recoveryControlReady(q, task, db.TaskAcceptanceExecutionRow{}, recoveryExhaustedStall, action, false); !errors.Is(got, errRecoveryDeliveryPending) {
+						if got := recoveryControlReady(q, task, db.TaskAcceptanceExecutionRow{}, recoveryExhaustedStall, action, false, false); !errors.Is(got, errRecoveryDeliveryPending) {
 							t.Errorf("%s = %v, want pending delivery refusal", action, got)
 						}
 					}
@@ -2817,41 +2817,152 @@ func TestExpiredRecoveryExplicitRetry(t *testing.T) {
 		}
 		return run
 	}
-	refuse := func(problemID, refusal string) {
-		t.Helper()
-		check(problemID, "blocked", refusal)
-		code, body := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problemID, "action": "retry", "reason": reason}, headers)
-		if code != 409 || body["message"] != refusal {
-			t.Fatalf("retry returned %d %v, want 409 %q", code, body, refusal)
-		}
-	}
 	finish := func(run string) {
 		t.Helper()
 		lifecycleSQL(t, e, "UPDATE execution SET state='failed',ended_at=now() WHERE id=$1", run)
 		wake()
 	}
-	progress := func() {
-		t.Helper()
-		dep := newID()
-		lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state) VALUES($1,$2,'Verified prerequisite','completed')", dep, project)
-		lifecycleSQL(t, e, "INSERT INTO task_dependency(task_id,depends_on_task_id,kind) VALUES($1,$2,'blocks')", id, dep)
-	}
-
 	first := retry(problem(), 1)
 	finish(first)
-	refuse(problem(), "The recovery turn ended without new verified progress.")
-	progress()
 	second := retry(problem(), 2)
 	finish(second)
-	progress()
-	refuse(problem(), "Fleet used both recovery turns without a complete result.")
-	assertRuns(3)
+	retry(problem(), 2)
+	assertRuns(4)
 	var recorded int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log
 		WHERE target='task:'||$1 AND field='recovery' AND value='"retry"' AND payload->>'note'=$2
 		AND position($3 IN payload->>'reason')>0`, id, recoveryExhaustedStall, reason).
-		Scan(&recorded); err != nil || recorded != 2 {
-		t.Fatalf("recorded retries from expired Problem = %d, want two (%v)", recorded, err)
+		Scan(&recorded); err != nil || recorded != 3 {
+		t.Fatalf("recorded retries from expired Problem = %d, want three (%v)", recorded, err)
+	}
+}
+
+func TestOperatorRetryFromAwaitingRecovery(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host, repo = "gitlab.example.com", "invented/project"
+	project := installedRecoveryTestProject(t, e, doc{"remote": "https://" + host + "/" + repo + ".git", "forge": "gitlab"})
+	for _, tc := range []struct {
+		name, cause, mergeStatus, pipeline string
+		installed, pending                 bool
+	}{
+		{name: "incomplete after spent budget", cause: "worker_incomplete"},
+		{name: "MR needs rebase", cause: "worker_incomplete", mergeStatus: "need_rebase"},
+		{name: "failed pipeline with auto-merge", cause: "delivery", pipeline: "failed"},
+		{name: "installed delivery after verification window", cause: "delivery", installed: true},
+		{name: "running pipeline still owns delivery", cause: "delivery", pipeline: "running", pending: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, prior := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, prior, "succeeded")
+			now := time.Now().UTC()
+			pr := installedRecoveryTestPR(sid, now.Add(-2*time.Hour))
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason=$3 WHERE id=$1`, id, project, awaitingRecovery)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sid, project)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,data='{"report":{"outcome":"failed"}}' WHERE id=$1`, prior, project)
+			lifecycleSQL(t, e, `INSERT INTO task_recovery(task_id,project_id,deadline,turns) VALUES($1,$2,$3,2)`, id, project, now.Add(-time.Minute))
+
+			if tc.mergeStatus != "" || tc.pipeline != "" {
+				mr := glMR{IID: 131, SHA: pr.HeadSHA, SourceBranch: pr.Branch, UpdatedAt: now.Format(time.RFC3339),
+					DetailedMergeStatus: tc.mergeStatus, MergeWhenPipelineSucceeds: true,
+					WebURL: "https://" + host + "/" + repo + "/-/merge_requests/131"}
+				if tc.pipeline != "" {
+					mr.HeadPipeline = &glMRPipeline{SHA: mr.SHA, Status: tc.pipeline}
+				}
+				items, _ := gitlabDeliveryStages(project, host, repo, glRepo{open: []glMR{mr}}, now)
+				deliveryMu.Lock()
+				previous := deliveryLast
+				deliveryLast = deliveryState{repos: map[string]*deliveryRepo{"gitlab:" + host + "/" + repo: {
+					projects: []string{project}, items: items, ci: deliveryEvidence{ReadAt: now, OpenListReadAt: now},
+				}}}
+				deliveryMu.Unlock()
+				t.Cleanup(func() {
+					deliveryMu.Lock()
+					deliveryLast = previous
+					deliveryMu.Unlock()
+				})
+				pr.Repo, pr.Number, pr.URL, pr.Stage, pr.Delivered = repo, mr.IID, mr.WebURL, string(items[0].Stage), false
+				pr.MergedAt, pr.MergeSHA = "", ""
+			}
+
+			check := ""
+			if tc.installed {
+				check = "Verify the installed task result"
+				lifecycleSQL(t, e, `UPDATE task SET completion_requirements=$2 WHERE id=$1`, id, jsonBytes(doc{"liveCheck": check}))
+			}
+			key := deliveryCheckKey(id, check, pr)
+			if tc.installed || tc.mergeStatus != "" || tc.pipeline != "" {
+				lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3,$4)`,
+					id, project, jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: pr.Delivered}), key)
+				if tc.installed {
+					lifecycleSQL(t, e, `INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
+						VALUES($1,$2,$3,$4,$5,1)`, key, id, project, prior, now.Add(-time.Hour))
+				}
+			}
+			const detail = "Inspect the retained delivery and worker report"
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				task, err := taskLoad(q, id)
+				if err != nil {
+					return err
+				}
+				return taskRecoveryProblem(q, task, prior, sid, detail, tc.cause)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			problem := assertTaskRecoveryProblem(t, e, id, tc.cause, detail)
+			headers := e.ownerHeaders()
+			var read contract.ProblemGetReply
+			e.opInto(t, "problem_get", doc{"id": problem}, headers, &read)
+			want := "eligible"
+			if tc.pending {
+				want = "needs_evidence"
+			}
+			if read.Recovery == nil || !slices.ContainsFunc(read.Recovery.Actions, func(a contract.ProblemRecoveryAction) bool {
+				return a.Action == "retry" && a.Status == want
+			}) {
+				t.Fatalf("want retry %s: %+v", want, read.Recovery)
+			}
+			const reason = "Confirmed the previous blocker requires one more turn"
+			request := doc{"id": problem, "action": "retry", "reason": reason}
+			if tc.pending {
+				code, body := e.callJSON(t, "POST", "/api/ops/problem_recover", request, headers)
+				if code != 409 || body["message"] != errRecoveryDeliveryPending.Error() {
+					t.Fatalf("active delivery retry = %d %v", code, body)
+				}
+				return
+			}
+			var reply contract.ProblemRecoverReply
+			e.opInto(t, "problem_recover", request, headers, &reply)
+			if reply.ExecutionId == nil || reply.Problem.State != "closed" || reply.Problem.Note != reason {
+				t.Fatalf("retry did not admit a turn and record its reason: %+v", reply)
+			}
+			run := *reply.ExecutionId
+			code, _ := e.callJSON(t, "POST", "/api/ops/problem_recover", request, headers)
+			if code != 409 {
+				t.Fatalf("repeat retry = %d, want 409", code)
+			}
+			var task contract.TaskDetail
+			e.opInto(t, "task_get", doc{"taskId": id}, headers, &task)
+			if task.State != "in_progress" {
+				t.Fatalf("task state after admission = %q (%v)", task.State, task.WaitReason)
+			}
+			assertStart := func(want bool) {
+				t.Helper()
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					allowed, _, err := taskAutomaticStartAllowed(q, run)
+					if err == nil && allowed != want {
+						t.Errorf("dispatch allowed = %t, want %t", allowed, want)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			assertStart(true)
+			if tc.installed || tc.mergeStatus != "" || tc.pipeline != "" {
+				lifecycleSQL(t, e, `UPDATE task_delivery_result SET verification_key='replacement-delivery' WHERE task_id=$1`, id)
+				assertStart(false)
+			}
+		})
 	}
 }
 
@@ -3055,7 +3166,7 @@ func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
 						if tc.wantPending && action != "offer" {
 							want = errRecoveryDeliveryPending
 						}
-						if got := recoveryControlReady(q, task, db.TaskAcceptanceExecutionRow{}, "delivery", action, lock); !errors.Is(got, want) {
+						if got := recoveryControlReady(q, task, db.TaskAcceptanceExecutionRow{}, "delivery", action, lock, false); !errors.Is(got, want) {
 							t.Errorf("%s (lock=%v) = %v, want %v", action, lock, got, want)
 						}
 					}

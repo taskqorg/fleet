@@ -44,6 +44,10 @@ func stageAfterDeliveryPollFailure(stage contract.DeliveryStage, recovery *recov
 	return ""
 }
 
+func failedRecoveryDeliveryStage(stage contract.DeliveryStage) bool {
+	return stage == contract.DeliveryStagePrFailed || stage == contract.DeliveryStageMqFailed
+}
+
 func openRecoveryDeliveryStage(stage contract.DeliveryStage) bool {
 	switch stage {
 	case contract.DeliveryStagePrOpen, contract.DeliveryStagePrCi, contract.DeliveryStageMqWait, contract.DeliveryStageMqCi,

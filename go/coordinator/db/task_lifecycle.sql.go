@@ -239,8 +239,11 @@ func (q *Queries) TaskAutomaticOverdue(ctx context.Context, limit int32) ([]stri
 
 const taskAutomaticStartAllowed = `-- name: TaskAutomaticStartAllowed :one
 SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state IN ('queued','in_progress','waiting')
- AND CASE WHEN a.verification_key IS NULL THEN dr.task_id IS NULL
-          ELSE dr.verification_key=a.verification_key AND dr.proof->>'delivered'='true' END
+ AND CASE WHEN a.verification_key IS NOT NULL
+          THEN dr.verification_key=a.verification_key AND dr.proof->>'delivered'='true'
+          WHEN a.explicit_retry AND EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'delivery:%')
+          THEN ('delivery:'||dr.verification_key)=ANY(a.progress)
+          ELSE dr.task_id IS NULL END
  AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
    AND qq.kind IN ('agent_question','operator_decision','secret'))
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
@@ -251,9 +254,9 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
        t.completion_requirements->'liveCheckRegistration'->'recheck'->'receipt'->>'executionId')
       THEN t.id ELSE '' END::text AS registered_task_id
 FROM (
- SELECT r.task_id,r.deadline,r.explicit_retry,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=$1::text
+ SELECT r.task_id,r.deadline,r.explicit_retry,r.progress,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=$1::text
  UNION ALL
- SELECT v.task_id,v.deadline,false,v.verification_key FROM task_delivery_verification v WHERE v.execution_id=$1::text
+ SELECT v.task_id,v.deadline,false,NULL::text[],v.verification_key FROM task_delivery_verification v WHERE v.execution_id=$1::text
 ) a JOIN task t ON t.id=a.task_id
 LEFT JOIN task_delivery_result dr ON dr.task_id=t.id
 `
@@ -1275,23 +1278,26 @@ func (q *Queries) TaskProblemWake(ctx context.Context, problemIds []string) ([]s
 }
 
 const taskRecoveryAdmit = `-- name: TaskRecoveryAdmit :exec
-UPDATE task_recovery SET turns=turns+1,execution_id=$2,progress=coalesce($3::text[],'{}'::text[]),
- explicit_retry=$4 WHERE task_id=$1
+UPDATE task_recovery SET
+ turns=CASE WHEN $3::boolean THEN least(turns+1,2) ELSE turns+1 END,
+ execution_id=$2,progress=coalesce($4::text[],'{}'::text[]),
+ explicit_retry=$3 WHERE task_id=$1
 `
 
 type TaskRecoveryAdmitParams struct {
 	TaskID        string
 	ExecutionID   *string
-	Progress      []string
 	ExplicitRetry bool
+	Progress      []string
 }
 
+// An explicit turn never restores spent automatic admissions.
 func (q *Queries) TaskRecoveryAdmit(ctx context.Context, arg TaskRecoveryAdmitParams) error {
 	_, err := q.db.Exec(ctx, taskRecoveryAdmit,
 		arg.TaskID,
 		arg.ExecutionID,
-		arg.Progress,
 		arg.ExplicitRetry,
+		arg.Progress,
 	)
 	return err
 }

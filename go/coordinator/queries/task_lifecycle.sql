@@ -418,7 +418,10 @@ INSERT INTO task_recovery(task_id,project_id,deadline) VALUES ($1,$2,$3) ON CONF
 SELECT * FROM task_recovery WHERE task_id=$1;
 
 -- name: TaskRecoveryAdmit :exec
-UPDATE task_recovery SET turns=turns+1,execution_id=$2,progress=coalesce(sqlc.arg(progress)::text[],'{}'::text[]),
+-- An explicit turn never restores spent automatic admissions.
+UPDATE task_recovery SET
+ turns=CASE WHEN sqlc.arg(explicit_retry)::boolean THEN least(turns+1,2) ELSE turns+1 END,
+ execution_id=$2,progress=coalesce(sqlc.arg(progress)::text[],'{}'::text[]),
  explicit_retry=sqlc.arg(explicit_retry) WHERE task_id=$1;
 
 -- name: TaskRecoveryProgress :many
@@ -450,8 +453,11 @@ FOR SHARE OF t;
 -- Absence means an ordinary (non-automatic) turn. Preview can read this
 -- predicate in its snapshot, while dispatch first locks the task row.
 SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state IN ('queued','in_progress','waiting')
- AND CASE WHEN a.verification_key IS NULL THEN dr.task_id IS NULL
-          ELSE dr.verification_key=a.verification_key AND dr.proof->>'delivered'='true' END
+ AND CASE WHEN a.verification_key IS NOT NULL
+          THEN dr.verification_key=a.verification_key AND dr.proof->>'delivered'='true'
+          WHEN a.explicit_retry AND EXISTS (SELECT 1 FROM unnest(a.progress) AS milestone WHERE milestone LIKE 'delivery:%')
+          THEN ('delivery:'||dr.verification_key)=ANY(a.progress)
+          ELSE dr.task_id IS NULL END
  AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
    AND qq.kind IN ('agent_question','operator_decision','secret'))
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
@@ -462,9 +468,9 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
        t.completion_requirements->'liveCheckRegistration'->'recheck'->'receipt'->>'executionId')
       THEN t.id ELSE '' END::text AS registered_task_id
 FROM (
- SELECT r.task_id,r.deadline,r.explicit_retry,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=sqlc.arg(execution_id)::text
+ SELECT r.task_id,r.deadline,r.explicit_retry,r.progress,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=sqlc.arg(execution_id)::text
  UNION ALL
- SELECT v.task_id,v.deadline,false,v.verification_key FROM task_delivery_verification v WHERE v.execution_id=sqlc.arg(execution_id)::text
+ SELECT v.task_id,v.deadline,false,NULL::text[],v.verification_key FROM task_delivery_verification v WHERE v.execution_id=sqlc.arg(execution_id)::text
 ) a JOIN task t ON t.id=a.task_id
 LEFT JOIN task_delivery_result dr ON dr.task_id=t.id;
 

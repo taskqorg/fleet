@@ -128,7 +128,7 @@ func reconcileOmittedLiveCheck(q *Request, r *contract.TaskReconcileLiveCheckReq
 	}
 	registration := liveCheckRegistration{Request: *r, Target: installedCheckTarget(pr)}
 	key := registration.key(t.ID, r.Criterion, pr)
-	input := deliveryCheckInput(t, pr, r.Criterion, key) +
+	input := deliveryCheckInput(t, pr, r.Criterion, key, true) +
 		fmt.Sprintf(" Preserve the retained publication and selected design. Use only an already authorized isolated fixture running the exact release target %s. Retain the live originals and name their result codes in your report.", pr.ReleaseTarget)
 	out, err = admitRegisteredLiveCheck(q, t, s, key, input)
 	if err != nil {

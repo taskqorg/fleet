@@ -846,7 +846,7 @@ func recoverMissingTaskResult(q *Request, now time.Time, t db.Task, e *agentExec
 		}
 		return "recovery problem", time.Time{}, taskRecoveryProblem(q, t, e.ID, e.SessionID, reason, "missing_result")
 	}
-	continued, err := admitTaskRecoveryTurn(q, t, s, r, progress, "")
+	continued, err := admitTaskRecoveryTurn(q, t, s, r, progress, "", "")
 	if err != nil {
 		return blockedResultContinuation(q, t, e, err)
 	}
@@ -883,13 +883,48 @@ func taskRecoveryBudget(q *Request, now time.Time, t db.Task, r db.TaskRecovery)
 	return r, progress, err
 }
 
-func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskRecovery, progress []string, reason string) (*agentExecution, error) {
-	input := fmt.Sprintf("Fleet recovery for task %s. Inspect the last execution and its report, resolve any transient blocker within current grants, and resume the existing task and worktree from retained work. Read back any uncertain external action. Leave it untouched if its outcome remains unknown. Finish outstanding acceptance checks and record the result with worker_done. Recovery turn %d of %d.",
-		firstString(deref(t.Code), t.Title), r.Turns+1, recoveryLimit)
+func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskRecovery, progress []string, reason, operatorRequestID string) (*agentExecution, error) {
+	input := fmt.Sprintf("Fleet recovery for task %s. Inspect the last execution and its report, resolve any transient blocker within current grants, and resume the existing task and worktree from retained work. Read back any uncertain external action. Leave it untouched if its outcome remains unknown. Finish outstanding acceptance checks and record the result with worker_done.",
+		firstString(deref(t.Code), t.Title))
+	requestID := fmt.Sprintf("recover:%s:%d:%d", t.ID, r.Generation, r.Turns+1)
+	if operatorRequestID != "" {
+		requestID = operatorRequestID
+		exactCheck, err := recoveryDeliveryCheckInput(q, t)
+		if err != nil {
+			return nil, err
+		}
+		if exactCheck != "" {
+			input += "\n\n" + exactCheck
+		}
+	} else {
+		input += fmt.Sprintf(" Recovery turn %d of %d.", r.Turns+1, recoveryLimit)
+	}
 	if reason != "" {
 		input += "\n\nRequested recovery reason:\n" + reason
 	}
-	return admitBudgetedTaskContinuation(q, t, s, fmt.Sprintf("recover:%s:%d:%d", t.ID, r.Generation, r.Turns+1), input, progress, reason != "")
+	return admitBudgetedTaskContinuation(q, t, s, requestID, input, progress, reason != "")
+}
+
+func recoveryDeliveryCheckInput(q *Request, t db.Task) (string, error) {
+	if registeredLiveCheck(t) != nil {
+		return "", nil
+	}
+	requirement, err := taskLiveCheck(t)
+	if err != nil || requirement == "" {
+		return "", nil
+	}
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil || deref(proof.ProjectID) != deref(t.ProjectID) {
+		return "", err
+	}
+	pr, err := scopedRetainedDelivery(q, proof)
+	if err != nil || !pr.Delivered || proof.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {
+		return "", err
+	}
+	return deliveryCheckInput(t, pr, requirement, proof.VerificationKey, false), nil
 }
 
 func admitBudgetedTaskContinuation(q *Request, t db.Task, s *agentSession, requestID, input string, progress []string, explicitRetry bool) (*agentExecution, error) {
@@ -984,7 +1019,13 @@ func reconcileAutomaticTurns(q *Request, now time.Time, t db.Task, r db.TaskReco
 			if r.ExplicitRetry {
 				deadline = time.Time{}
 			}
-			checks = append(checks, db.TaskDeliveryOwnedChecksRow{ExecutionID: e.ID, Deadline: deadline})
+			// An explicit turn can start with retained delivery. Preserve it while
+			// that delivery is current. A different delivery takes custody.
+			key := ""
+			if r.ExplicitRetry && proof.TaskID != "" && slices.Contains(r.Progress, "delivery:"+proof.VerificationKey) {
+				key = proof.VerificationKey
+			}
+			checks = append(checks, db.TaskDeliveryOwnedChecksRow{ExecutionID: e.ID, Deadline: deadline, VerificationKey: key})
 		}
 	}
 	var due time.Time

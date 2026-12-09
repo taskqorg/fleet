@@ -17,13 +17,21 @@ var errRecoveryDeliveryPending = fail(409, "The task's delivery is still pending
 func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGetRequest) (*contract.ProblemRecoveryEligibility, error) {
 	bot, _ := problemCaller(q)
 	actions := []string{"retry", "offer", "complete_with_gap", "fail"}
+	operator := false
 	if assignedRecoveryBot(q, p, bot) {
 		if err := checkRecoveryDuty(q, p, bot); err != nil {
 			return recoveryEligibilityRefusal("unauthorized", err)
 		}
 		actions = append(actions, "supersede")
-	} else if allowed, err := recoveryOperatorAllowed(q, p); err != nil || !allowed {
-		return nil, err
+	} else {
+		allowed, err := recoveryOperatorAllowed(q, p, true)
+		if err != nil || !allowed {
+			return nil, err
+		}
+		operator = bot == ""
+		if !mayEditProject(q) {
+			actions = []string{"retry"}
+		}
 	}
 	t, latest, kind, err := recoveryTarget(q, p, false)
 	if err != nil {
@@ -33,14 +41,15 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 		}
 		return recoveryEligibilityRefusal(state, err)
 	}
+	operatorRetry := operator && taskAwaitingRecovery(t)
 	out := &contract.ProblemRecoveryEligibility{State: "current"}
 	for _, action := range actions {
 		item := contract.ProblemRecoveryAction{Action: action, Status: "eligible"}
-		err := recoveryControlReady(q, t, latest, kind, action, false)
+		err := recoveryControlReady(q, t, latest, kind, action, false, operatorRetry)
 		if err == nil {
 			switch action {
 			case "retry":
-				err = previewTaskRecoveryRetry(q, t, latest, kind)
+				err = previewTaskRecoveryRetry(q, t, latest, kind, operatorRetry)
 			case "offer":
 				err = previewTaskRecoveryOffer(q, t, latest)
 			case "complete_with_gap":
@@ -79,22 +88,24 @@ func recoveryEligibilityRefusal(state string, err error) (*contract.ProblemRecov
 	return &contract.ProblemRecoveryEligibility{State: state, Reason: &refusal.Msg}, nil
 }
 
-func previewTaskRecoveryRetry(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string) error {
-	s, err := taskRecoveryRetrySession(q, t, latest, kind, false, true)
+func previewTaskRecoveryRetry(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, operatorRetry bool) error {
+	s, err := taskRecoveryRetrySession(q, t, latest, kind, false, true, operatorRetry)
 	if err != nil {
 		return err
 	}
-	r, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
-	if err == nil {
-		progress, err := q.db().TaskRecoveryProgress(q.ctx(), &t.ID)
-		if err != nil {
+	if !operatorRetry {
+		r, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
+		if err == nil {
+			progress, err := q.db().TaskRecoveryProgress(q.ctx(), &t.ID)
+			if err != nil {
+				return err
+			}
+			if stop := recoveryBudgetStopReason(r, progress); stop != "" {
+				return fail(409, stop)
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if stop := recoveryBudgetStopReason(r, progress); stop != "" {
-			return fail(409, stop)
-		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return err
 	}
 	if busy, err := taskSessionBusy(q, s.ID); err != nil {
 		return err
