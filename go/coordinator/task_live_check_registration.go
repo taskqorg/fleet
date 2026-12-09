@@ -24,6 +24,7 @@ type liveCheckRegistration struct {
 	Request contract.TaskReconcileLiveCheckRequest `json:"request"`
 	Target  string                                 `json:"target"`
 	Receipt contract.TaskReconcileLiveCheckReply   `json:"receipt"`
+	Recheck *liveCheckRecheck                      `json:"recheck,omitempty"`
 }
 
 type liveCheckRegistrationPolicy struct {
@@ -52,9 +53,20 @@ func installedCheckTarget(pr deliveryMergedPR) string {
 
 func taskDeliveryCheckKey(t db.Task, requirement string, pr deliveryMergedPR) string {
 	if registration := registeredLiveCheck(t); registration != nil {
-		return registration.key(t.ID, requirement, pr)
+		key := registration.key(t.ID, requirement, pr)
+		if registration.Recheck != nil {
+			return fixtureRecheckKey(key)
+		}
+		return key
 	}
 	return deliveryCheckKey(t.ID, requirement, pr)
+}
+
+func (r liveCheckRegistration) activeReceipt() contract.TaskReconcileLiveCheckReply {
+	if r.Recheck != nil {
+		return r.Recheck.Receipt
+	}
+	return r.Receipt
 }
 
 func (r liveCheckRegistration) key(taskID, requirement string, pr deliveryMergedPR) string {
@@ -115,12 +127,24 @@ func reconcileOmittedLiveCheck(q *Request, r *contract.TaskReconcileLiveCheckReq
 		return out, err
 	}
 	registration := liveCheckRegistration{Request: *r, Target: installedCheckTarget(pr)}
-	policy := liveCheckRegistrationPolicy{LiveCheck: r.Criterion, Registration: &registration}
 	key := registration.key(t.ID, r.Criterion, pr)
-	requestID := "verify-delivery:" + key
-	deadline := time.Now().Add(deliveryCheckWindow)
 	input := deliveryCheckInput(t, pr, r.Criterion, key) +
 		fmt.Sprintf(" Preserve the retained publication and selected design. Use only an already authorized isolated fixture running the exact release target %s. Retain the live originals and name their result codes in your report.", pr.ReleaseTarget)
+	out, err = admitRegisteredLiveCheck(q, t, s, key, input)
+	if err != nil {
+		return out, err
+	}
+	registration.Receipt = out
+	if err := audit(q, "task:"+t.ID, "live_check_registered", proof.VerificationKey, registration, auditExtra{ProjectID: t.ProjectID}); err != nil {
+		return out, err
+	}
+	return out, persistRegisteredLiveCheck(q, t, registration)
+}
+
+func admitRegisteredLiveCheck(q *Request, t db.Task, s *agentSession, key, input string) (contract.TaskReconcileLiveCheckReply, error) {
+	var out contract.TaskReconcileLiveCheckReply
+	requestID := "verify-delivery:" + key
+	deadline := time.Now().Add(deliveryCheckWindow)
 	receipt, conflicting, err := questionReplyReceipt(q, s.ID, requestID, input)
 	if err != nil {
 		return out, err
@@ -136,22 +160,22 @@ func reconcileOmittedLiveCheck(q *Request, r *contract.TaskReconcileLiveCheckReq
 		return out, fail(409, "The publisher's conversation is busy")
 	}
 	out = contract.TaskReconcileLiveCheckReply{ExecutionId: continued.ID, LiveCheck: key}
-	registration.Receipt = out
-	if err := q.db().TaskRegisterLiveCheck(q.ctx(), db.TaskRegisterLiveCheckParams{TaskID: t.ID, Registration: jsonBytes(policy)}); err != nil {
-		return out, err
-	}
-	if err := q.db().TaskDeliveryProofRekey(q.ctx(), db.TaskDeliveryProofRekeyParams{TaskID: t.ID, VerificationKey: key}); err != nil {
-		return out, err
-	}
-	if err := q.db().TaskDeliveryVerificationAdmit(q.ctx(), db.TaskDeliveryVerificationAdmitParams{
+	return out, q.db().TaskDeliveryVerificationAdmit(q.ctx(), db.TaskDeliveryVerificationAdmitParams{
 		TaskID: t.ID, ProjectID: t.ProjectID, VerificationKey: key, ExecutionID: continued.ID, Deadline: deadline, Attempt: 1,
+	})
+}
+
+func persistRegisteredLiveCheck(q *Request, t db.Task, registration liveCheckRegistration) error {
+	policy := liveCheckRegistrationPolicy{LiveCheck: registration.Request.Criterion, Registration: &registration}
+	if err := q.db().TaskRegisterLiveCheck(q.ctx(), db.TaskRegisterLiveCheckParams{TaskID: t.ID, Registration: jsonBytes(policy)}); err != nil {
+		return err
+	}
+	if err := q.db().TaskDeliveryProofRekey(q.ctx(), db.TaskDeliveryProofRekeyParams{
+		TaskID: t.ID, VerificationKey: registration.activeReceipt().LiveCheck,
 	}); err != nil {
-		return out, err
+		return err
 	}
-	if err := audit(q, "task:"+t.ID, "live_check_registered", proof.VerificationKey, registration, auditExtra{ProjectID: t.ProjectID}); err != nil {
-		return out, err
-	}
-	return out, wakeTask(q, t.ID)
+	return wakeTask(q, t.ID)
 }
 
 func liveCheckRegistrationReceipt(t db.Task, request contract.TaskReconcileLiveCheckRequest) (contract.TaskReconcileLiveCheckReply, bool, error) {
@@ -326,7 +350,8 @@ func registeredLiveCheckCurrent(q *Request, t db.Task, registration liveCheckReg
 	if r.TaskId != t.ID || requirement == "" || requirement != r.Criterion ||
 		!briefHasLiveCriterion(deref(t.ExpectedOutcome), requirement) || landingCheckLine(deref(t.ExpectedOutcome)) != "" ||
 		!pr.Delivered || pr.RollbackConfirmed || installedCheckTarget(pr) != registration.Target ||
-		deref(proof.ProjectID) != deref(t.ProjectID) || proof.VerificationKey != registration.Receipt.LiveCheck ||
+		registration.Receipt.LiveCheck != registration.key(t.ID, requirement, pr) ||
+		deref(proof.ProjectID) != deref(t.ProjectID) || proof.VerificationKey != registration.activeReceipt().LiveCheck ||
 		proof.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {
 		return false, nil
 	}
@@ -342,6 +367,9 @@ func registeredLiveCheckCurrent(q *Request, t db.Task, registration liveCheckReg
 	var conflict *HTTPError
 	if errors.As(err, &conflict) && conflict.Code == 409 {
 		return false, nil
+	}
+	if err == nil && registration.Recheck != nil {
+		return fixtureRecheckRolloutCurrent(q, pr)
 	}
 	return err == nil, err
 }

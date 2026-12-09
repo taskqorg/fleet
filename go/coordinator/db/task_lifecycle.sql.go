@@ -246,7 +246,9 @@ SELECT coalesce((a.deadline>clock_timestamp() AND t.state IN ('queued','in_progr
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
    WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IS DISTINCT FROM 'completed')
 ),false)::boolean AS allowed,a.deadline,
- CASE WHEN t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId'=$1::text
+ CASE WHEN $1::text IN (
+       t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId',
+       t.completion_requirements->'liveCheckRegistration'->'recheck'->'receipt'->>'executionId')
       THEN t.id ELSE '' END::text AS registered_task_id
 FROM (
  SELECT r.task_id,r.deadline,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=$1::text
@@ -787,6 +789,104 @@ func (q *Queries) TaskFirstPendingMessage(ctx context.Context, taskID *string) (
 	return id, err
 }
 
+const taskFixtureRecheckConflictingWork = `-- name: TaskFixtureRecheckConflictingWork :one
+SELECT EXISTS (
+ SELECT 1 FROM execution gap JOIN execution later ON later.task_id=gap.task_id AND later.seq>gap.seq
+ WHERE gap.id=$1 AND later.tombstoned_at IS NULL AND later.kind IN ('agent_run','pipeline_run')
+ AND (later.kind='agent_run' AND later.session_id=gap.session_id AND later.project_id=gap.project_id
+  AND later.state='succeeded' AND later.observation='confirmed' AND later.data->>'report' IS NULL
+  AND later.ended_at IS NOT NULL) IS NOT TRUE
+)::boolean
+`
+
+func (q *Queries) TaskFixtureRecheckConflictingWork(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskFixtureRecheckConflictingWork, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const taskFixtureRecheckDecision = `-- name: TaskFixtureRecheckDecision :one
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE id=$1 AND task_id=$2
+ AND project_id=$3 AND kind='operator_decision' AND state='answered'
+ AND tombstoned_at IS NULL AND answer='Allow one fixture recheck' AND data->>'escalation'='product'
+`
+
+type TaskFixtureRecheckDecisionParams struct {
+	ID        string
+	TaskID    *string
+	ProjectID *string
+}
+
+func (q *Queries) TaskFixtureRecheckDecision(ctx context.Context, arg TaskFixtureRecheckDecisionParams) (Question, error) {
+	row := q.db.QueryRow(ctx, taskFixtureRecheckDecision, arg.ID, arg.TaskID, arg.ProjectID)
+	var i Question
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.ProjectID,
+		&i.TaskID,
+		&i.ExecutionID,
+		&i.SessionID,
+		&i.Text,
+		&i.Options,
+		&i.AskedBy,
+		&i.AskedAt,
+		&i.Answer,
+		&i.AnsweredBy,
+		&i.AnsweredAt,
+		&i.State,
+		&i.UpdatedAt,
+		&i.Data,
+		&i.Seq,
+		&i.Cause,
+		&i.AddressedTo,
+		&i.RequestID,
+		&i.Code,
+		&i.TombstonedAt,
+	)
+	return i, err
+}
+
+const taskFixtureRecheckSource = `-- name: TaskFixtureRecheckSource :one
+SELECT t.code FROM execution e JOIN task t ON t.id=e.task_id AND t.project_id=e.project_id
+WHERE e.id=$1 AND t.id=$2 AND t.project_id=$3
+ AND e.state='succeeded' AND e.observation='confirmed' AND e.kind='agent_run'
+ AND e.tombstoned_at IS NULL AND t.tombstoned_at IS NULL AND e.data->'report'->>'outcome'='succeeded'
+ AND e.ended_at>=$4
+ AND e.ended_at<$5::timestamptz
+ AND CASE WHEN jsonb_typeof(e.data->'report'->'at')='number'
+   THEN (e.data->'report'->>'at')::numeric<extract(epoch FROM $5::timestamptz)*1000
+   ELSE false END
+ AND ARRAY[$6::text,$7::text] <@
+  regexp_split_to_array(e.data->'report'->>'summary', '[^A-Za-z0-9-]+')
+`
+
+type TaskFixtureRecheckSourceParams struct {
+	ExecutionID       string
+	TaskID            string
+	ProjectID         *string
+	ArtifactCreatedAt *time.Time
+	DecisionAskedAt   pgtype.Timestamptz
+	BindingCode       string
+	ReportCode        string
+}
+
+func (q *Queries) TaskFixtureRecheckSource(ctx context.Context, arg TaskFixtureRecheckSourceParams) (*string, error) {
+	row := q.db.QueryRow(ctx, taskFixtureRecheckSource,
+		arg.ExecutionID,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.ArtifactCreatedAt,
+		arg.DecisionAskedAt,
+		arg.BindingCode,
+		arg.ReportCode,
+	)
+	var code *string
+	err := row.Scan(&code)
+	return code, err
+}
+
 const taskGeneratedRecoveryDecisions = `-- name: TaskGeneratedRecoveryDecisions :many
 SELECT id,coalesce(data->>'taskRecovery','')::text AS cause FROM question
 WHERE task_id=$1 AND state='open' AND kind='operator_decision' AND asked_by='fleet' AND data ? 'taskRecovery'
@@ -1295,6 +1395,57 @@ func (q *Queries) TaskRecoveryTaskLock(ctx context.Context, id string) (string, 
 	var id_2 string
 	err := row.Scan(&id_2)
 	return id_2, err
+}
+
+const taskRegisteredCheckReport = `-- name: TaskRegisteredCheckReport :many
+SELECT v.execution_id,v.verification_key,t.id AS task_id,
+ p.verification_key=v.verification_key AND p.proof->>'delivered'='true' AS current
+FROM task_delivery_verification v JOIN task t ON t.id=v.task_id
+JOIN task_delivery_result p ON p.task_id=t.id AND p.project_id IS NOT DISTINCT FROM v.project_id
+WHERE (v.execution_id=$1 OR v.verification_key=$2)
+ AND v.execution_id IN (
+  t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId',
+  t.completion_requirements->'liveCheckRegistration'->'recheck'->'receipt'->>'executionId'
+ )
+`
+
+type TaskRegisteredCheckReportParams struct {
+	ExecutionID string
+	ClaimedKey  string
+}
+
+type TaskRegisteredCheckReportRow struct {
+	ExecutionID     string
+	VerificationKey string
+	TaskID          string
+	Current         *bool
+}
+
+// Match a registered turn or a claimed registered key, including the original
+// after a recheck becomes current.
+func (q *Queries) TaskRegisteredCheckReport(ctx context.Context, arg TaskRegisteredCheckReportParams) ([]TaskRegisteredCheckReportRow, error) {
+	rows, err := q.db.Query(ctx, taskRegisteredCheckReport, arg.ExecutionID, arg.ClaimedKey)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskRegisteredCheckReportRow
+	for rows.Next() {
+		var i TaskRegisteredCheckReportRow
+		if err := rows.Scan(
+			&i.ExecutionID,
+			&i.VerificationKey,
+			&i.TaskID,
+			&i.Current,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const taskReplyRecoveryBlocked = `-- name: TaskReplyRecoveryBlocked :one

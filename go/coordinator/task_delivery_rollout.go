@@ -141,6 +141,22 @@ func confirmedRolloutRollback(previous deliveryMergedPR, observed []taskDelivery
 	return false
 }
 
+func fixtureRecheckRolloutCurrent(q *Request, pr deliveryMergedPR) (bool, error) {
+	rollout, err := unscoped(q, func() (taskDeliveryRollout, error) { return observeFleetTaskRollout(q, uiServed()) })
+	return err == nil && !confirmedRolloutRollback(pr, rollout.observed()), err
+}
+
+func (r taskDeliveryRollout) observed() []taskDeliveryHostProof {
+	out := slices.Clone(r.hosts)
+	if r.coordinatorHealthy {
+		out = append(out, taskDeliveryHostProof{Target: "coordinator", Version: r.coordinator})
+	}
+	if r.site != "" {
+		out = append(out, taskDeliveryHostProof{Target: "site", Version: r.site})
+	}
+	return out
+}
+
 // supplementFleetTaskMerges fills gaps in the recent PR and release reads. History selects a
 // candidate target. Qualification still checks its ancestry and current installation.
 func supplementFleetTaskMerges(ctx context.Context, a *App, projects []string, recent []deliveryMergedPR, rollout taskDeliveryRollout) ([]deliveryMergedPR, error) {
@@ -229,13 +245,7 @@ func qualifyFleetTaskDeliveries(ctx context.Context, a *App, projects []string, 
 	for i := range prs {
 		pr := &prs[i]
 		if candidates[pr.Number] {
-			pr.ObservedOn = slices.Clone(rollout.hosts)
-			if rollout.coordinatorHealthy {
-				pr.ObservedOn = append(pr.ObservedOn, taskDeliveryHostProof{Target: "coordinator", Version: rollout.coordinator})
-			}
-			if rollout.site != "" {
-				pr.ObservedOn = append(pr.ObservedOn, taskDeliveryHostProof{Target: "site", Version: rollout.site})
-			}
+			pr.ObservedOn = rollout.observed()
 		}
 		if !pr.Delivered {
 			continue

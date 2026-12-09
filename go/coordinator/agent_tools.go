@@ -287,6 +287,15 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 	} else if b.LiveCheck != nil && (outcome != "succeeded" || deref(summary) == "" || !validDigest(*b.LiveCheck)) {
 		return reject("invalid_live_check", "A live check needs a successful outcome, evidence summary and exact check key.")
 	}
+	if b.LiveCheck != nil {
+		current, err := registeredCheckReportCurrent(q, eid, *b.LiveCheck)
+		if err != nil {
+			return none, err
+		}
+		if !current {
+			return reject("invalid_live_check", "The registered live-check key is stale or belongs to another execution.")
+		}
+	}
 	report := contract.WorkerReport{
 		Outcome: outcome, Summary: summary, At: nowMs(),
 		LiveCheck: b.LiveCheck, LiveCheckGap: b.LiveCheckGap, BlockedConnection: b.BlockedConnection,
