@@ -244,7 +244,7 @@ func stallRetryLatest(q *Request, t db.Task, key workStallKey, mode string) (db.
 }
 
 func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string) (*agentSession, error) {
-	if err := recoveryControlReady(q, t, latest, kind, "retry", true); err != nil {
+	if err := recoveryControlReady(q, t, latest, kind, "retry", true, false); err != nil {
 		return nil, err
 	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
@@ -254,7 +254,7 @@ func taskResultRetryReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 	if proof.TaskID != "" {
 		return nil, fail(409, "The task already has delivery evidence to reconcile")
 	}
-	s, err := taskRecoveryRetrySession(q, t, latest, kind, false, false)
+	s, err := taskRecoveryRetrySession(q, t, latest, kind, false, false, false)
 	if err != nil {
 		return nil, err
 	}
@@ -348,7 +348,7 @@ func applyWorkStallAnswer(q *Request, row db.Question, d workStallDecision, answ
 		if err := authorizeTaskResultRetry(q, t.ID); err != nil {
 			return err
 		}
-		if _, err := retryTaskRecovery(q, t, latest, d.Key.recoveryKind(), ""); err != nil {
+		if _, err := retryTaskRecovery(q, t, latest, d.Key.recoveryKind(), "", ""); err != nil {
 			return err
 		}
 		return recordStallRetry(q, t, ownerStallRetry, signature)

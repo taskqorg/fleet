@@ -344,6 +344,10 @@ func gitLabInstallationCandidates(ctx context.Context, a *App, project string, c
 	return out, err
 }
 
+func gitLabNeedsRebase(status string) bool {
+	return status == "need_rebase" || status == "conflict"
+}
+
 func taskGitLabInstallationPending(q *Request, taskID string) (bool, error) {
 	row, err := q.db().TaskDeliveryProof(q.ctx(), taskID)
 	if errors.Is(err, pgx.ErrNoRows) {

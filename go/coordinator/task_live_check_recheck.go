@@ -172,7 +172,7 @@ func fixtureRecheckAuthority(q *Request, t db.Task, decisionID string, locked bo
 	if assignedRecoveryBot(q, p, bot) {
 		return decision, problemCode(p.Seq), checkRecoveryDuty(q, p, bot)
 	}
-	allowed, err := recoveryOperatorAllowed(q, p)
+	allowed, err := recoveryOperatorAllowed(q, p, false)
 	if err != nil {
 		return decision, "", err
 	}

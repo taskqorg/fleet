@@ -1006,6 +1006,7 @@ type glMRPipeline struct {
 }
 type glMR struct {
 	State                     string        `json:"state"`
+	DetailedMergeStatus       string        `json:"detailed_merge_status"`
 	IID                       int64         `json:"iid"`
 	Title                     string        `json:"title"`
 	Description               string        `json:"description"`
@@ -1094,7 +1095,8 @@ func gitlabDeliveryStages(project, host, repo string, g glRepo, now time.Time) (
 		pSince := ""
 		if p, ok := pipeBySHA[m.SHA]; ok {
 			pStatus, pSince = p.Status, p.UpdatedAt
-		} else if m.HeadPipeline != nil {
+		}
+		if m.HeadPipeline != nil && m.HeadPipeline.SHA == m.SHA && m.HeadPipeline.UpdatedAt >= pSince {
 			pStatus, pSince = m.HeadPipeline.Status, m.HeadPipeline.UpdatedAt
 		}
 		switch pStatus {
@@ -1116,6 +1118,10 @@ func gitlabDeliveryStages(project, host, repo string, g glRepo, now time.Time) (
 			if m.MergeWhenPipelineSucceeds {
 				st = contract.DeliveryStageMqWait
 			}
+		}
+		if gitLabNeedsRebase(m.DetailedMergeStatus) {
+			st = contract.DeliveryStagePrFailed
+			since = firstString(m.UpdatedAt, since)
 		}
 		items = append(items, mkItem(m, st, since))
 	}

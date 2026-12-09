@@ -467,7 +467,7 @@ func tryWorkStallRecovery(q *Request, evidence workStallEvidence, since time.Tim
 	if err != nil {
 		return false, stallRetryRefusal(err)
 	}
-	_, err = retryTaskRecovery(q, t, latest, evidence.RecoveryKind, "")
+	_, err = retryTaskRecovery(q, t, latest, evidence.RecoveryKind, "", "")
 	if err != nil {
 		return false, stallRetryRefusal(err)
 	}

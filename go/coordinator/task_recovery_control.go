@@ -48,6 +48,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	}
 	bot, _ := problemCaller(q)
 	duty := assignedRecoveryBot(q, p, bot)
+	operator := false
 	if duty {
 		if err := kitLock(q, "bot:"+bot); err != nil {
 			return out, err
@@ -56,13 +57,14 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 			return out, err
 		}
 	} else {
-		allowed, err := recoveryOperatorAllowed(q, p)
+		allowed, err := recoveryOperatorAllowed(q, p, action == "retry")
 		if err != nil {
 			return out, err
 		}
 		if !allowed || action == "supersede" {
 			return out, recoveryAuthorityRefusal(action)
 		}
+		operator = bot == ""
 	}
 	var retrySource string
 	if action == "retry" {
@@ -85,10 +87,16 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if err != nil {
 		return out, err
 	}
-	if action == "retry" && latest.ID != retrySource {
-		return out, fail(409, "The worker turn is no longer current")
+	if action == "retry" {
+		if !duty && !mayEditProject(q) && !recoveryDirectorAllowed(q, t) {
+			return out, recoveryAuthorityRefusal(action)
+		}
+		if latest.ID != retrySource {
+			return out, fail(409, "The worker turn is no longer current")
+		}
 	}
-	if err := recoveryControlReady(q, t, latest, kind, action, true); err != nil {
+	operatorRetry := operator && taskAwaitingRecovery(t)
+	if err := recoveryControlReady(q, t, latest, kind, action, true, operatorRetry); err != nil {
 		return out, err
 	}
 	var authorityDecision, auditNote string
@@ -121,7 +129,11 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	}
 	switch action {
 	case "retry":
-		out.ExecutionId, err = retryTaskRecovery(q, t, latest, kind, reason)
+		var operatorRequestID string
+		if operatorRetry {
+			operatorRequestID = fmt.Sprintf("recover:operator:%s:%d", p.ID, p.Reopened)
+		}
+		out.ExecutionId, err = retryTaskRecovery(q, t, latest, kind, reason, operatorRequestID)
 		if kind == recoveryExhaustedStall {
 			auditNote = recoveryExhaustedStall
 		}
@@ -137,7 +149,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 			err = completeDeliveredWithGap(q, t, plan)
 		}
 	case "fail":
-		err = failTaskRecovery(q, t, latest, kind, reason, authorityDecision != "")
+		err = failTaskRecovery(q, t, latest, kind, reason, authorityDecision != "", operatorRetry)
 	case "supersede":
 		reason, err = supersedeTaskRecovery(q, t, latest, strings.TrimSpace(*r.SourceTaskId), strings.TrimSpace(*r.PrUrl), reason)
 	default:
@@ -163,10 +175,10 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	return out, err
 }
 
-func failTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, reason string, authorityBlocked bool) error {
+func failTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, reason string, authorityBlocked, operatorRetry bool) error {
 	// The fail control already checked shared recovery fences under the task lock.
 	// Check retry-specific eligibility while the task is still open.
-	retryErr := previewTaskRecoveryRetry(q, t, latest, kind)
+	retryErr := previewTaskRecoveryRetry(q, t, latest, kind, operatorRetry)
 	var refusal *HTTPError
 	if retryErr != nil && (!errors.As(retryErr, &refusal) || refusal.Code >= 500) {
 		return retryErr
@@ -184,11 +196,11 @@ func recoveryAuthorityRefusal(action string) error {
 	if action == "supersede" {
 		return fail(403, "Only the assigned duty bot with access to this project can supersede the task")
 	}
-	return fail(403, "Only the assigned duty bot or a task operator with authority in this project can recover the task")
+	return fail(403, "Only the assigned duty bot or a person with authority over the task can apply this recovery action")
 }
 
-func recoveryOperatorAllowed(q *Request, p db.Problem) (bool, error) {
-	if !mayEditProject(q) ||
+func recoveryOperatorAllowed(q *Request, p db.Problem, directorRetry bool) (bool, error) {
+	if q.person == nil ||
 		deref(p.ProjectID) == "" || !mayAccessProjectID(q.person, *p.ProjectID) || p.Source != "task-recovery" {
 		return false, nil
 	}
@@ -202,8 +214,18 @@ func recoveryOperatorAllowed(q *Request, p db.Problem) (bool, error) {
 	if errors.Is(err, errNotFound) {
 		return false, nil
 	}
-	return err == nil && deref(task.ProjectID) == deref(p.ProjectID) &&
+	allowed := mayEditProject(q) || directorRetry && recoveryDirectorAllowed(q, task)
+	return err == nil && allowed && deref(task.ProjectID) == deref(p.ProjectID) &&
 		strings.HasPrefix(p.Cause, taskRecoveryCause(task.ID, "")), err
+}
+
+func recoveryDirectorAllowed(q *Request, t db.Task) bool {
+	return q.person != nil && !isViewer(q.person) && taskAwaitingRecovery(t) &&
+		deref(t.DirectedBy) == q.person.Email && mayAccessProjectID(q.person, deref(t.ProjectID))
+}
+
+func taskAwaitingRecovery(t db.Task) bool {
+	return t.State == db.TaskStateWaiting && deref(t.WaitReason) == awaitingRecovery
 }
 
 func assignedRecoveryBot(q *Request, p db.Problem, bot string) bool {
@@ -315,7 +337,7 @@ func recoverySupersession(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 	return source, pr, err
 }
 
-func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock bool) error {
+func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool) error {
 	linked, err := q.db().TaskRecoveryProblems(q.ctx(), t.ID)
 	if err != nil {
 		return err
@@ -382,7 +404,9 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 		stage, err := retainedRecoveryActionStage(q, t, action)
 		if err != nil {
 			return err
-		} else if taskDeliveryPending(stage) || ((action == "retry" || action == "fail") && openRecoveryDeliveryStage(stage)) {
+		} else if taskDeliveryPending(stage) ||
+			((action == "retry" || action == "fail") && openRecoveryDeliveryStage(stage) &&
+				!(action == "retry" && operatorRetry && failedRecoveryDeliveryStage(stage))) {
 			return errRecoveryDeliveryPending
 		}
 	}
@@ -534,7 +558,7 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow, starts []age
 	}
 	// The existing retry checks protect retained replies, forge references,
 	// eligible results, current authority and linked work.
-	if err := recoveryControlReady(q, t, latest, "abandoned", "retry", false); err != nil {
+	if err := recoveryControlReady(q, t, latest, "abandoned", "retry", false, false); err != nil {
 		return fenced(err)
 	}
 	if err := protectRetainedRecoveryResult(q, t.ID, latest); err != nil {
@@ -550,7 +574,7 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow, starts []age
 	if untrackedForgeGrant(starts) {
 		return duty("The lost run could publish outside the Fleet App without a durable handout")
 	}
-	s, err := taskRecoveryRetrySession(q, t, latest, "abandoned", true, true)
+	s, err := taskRecoveryRetrySession(q, t, latest, "abandoned", true, true, false)
 	if err != nil {
 		return fenced(err)
 	}
@@ -637,22 +661,24 @@ func hostLossOutboxUncertain(loss db.DispLostCandidatesRow) bool {
 	return false
 }
 
-func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, lock, dutyRetry bool) (*agentSession, error) {
+func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, lock, dutyRetry, operatorRetry bool) (*agentSession, error) {
 	abandonedRetry := dutyRetry && kind == "abandoned" && latest.State == db.ExecutionStateFailed &&
 		deref(latest.Problem) == "unknown:abandoned"
-	switch kind {
-	case "missing_result", "run_failed", "worker_incomplete", "stalled", "problem_unblocked", recoveryContinuationBlocked:
-	case recoveryExhaustedStall:
-		if !dutyRetry {
-			return nil, fail(409, "This recovery cause requires an explicit retry")
-		}
-	case "result":
-		if !dutyRetry || t.State != db.TaskStateWaiting || deref(t.WaitReason) != awaitingResult {
-			return nil, fail(409, "This recovery cause does not authorize a retry")
-		}
-	default:
-		if !abandonedRetry {
-			return nil, fail(409, "This recovery cause does not authorize a retry")
+	if !operatorRetry {
+		switch kind {
+		case "missing_result", "run_failed", "worker_incomplete", "stalled", "problem_unblocked", recoveryContinuationBlocked:
+		case recoveryExhaustedStall:
+			if !dutyRetry {
+				return nil, fail(409, "This recovery cause requires an explicit retry")
+			}
+		case "result":
+			if !dutyRetry || t.State != db.TaskStateWaiting || deref(t.WaitReason) != awaitingResult {
+				return nil, fail(409, "This recovery cause does not authorize a retry")
+			}
+		default:
+			if !abandonedRetry {
+				return nil, fail(409, "This recovery cause does not authorize a retry")
+			}
 		}
 	}
 	if latest.Kind != db.ExecutionKindAgentRun ||
@@ -674,7 +700,7 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 			return nil, err
 		}
 	}
-	if dutyRetry {
+	if dutyRetry && !operatorRetry {
 		refused, err := taskRetryRefused(q, t.ID, latest.ID)
 		if err != nil {
 			return nil, err
@@ -694,7 +720,7 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 			return nil, err
 		}
 	}
-	if err := checkDeliveryRetry(q, t, latest.ID); err != nil {
+	if err := checkDeliveryRetry(q, t, latest.ID, operatorRetry); err != nil {
 		return nil, err
 	}
 	e, err := executionMaybe(q, latest.ID)
@@ -722,7 +748,7 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 	return s, nil
 }
 
-func checkDeliveryRetry(q *Request, t db.Task, latestID string) error {
+func checkDeliveryRetry(q *Request, t db.Task, latestID string, operatorRetry bool) error {
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -744,6 +770,9 @@ func checkDeliveryRetry(q *Request, t db.Task, latestID string) error {
 			return fail(409, "The registered live check has no remaining verification admission.")
 		}
 		return err
+	}
+	if operatorRetry {
+		return nil
 	}
 	_, installed := deliveryCheckInstallation(pr)
 	requirement, err := taskLiveCheck(t)
@@ -858,12 +887,12 @@ func taskRecoveryConnectionBlock(q *Request, taskID string, e *agentExecution, s
 	return "", nil
 }
 
-func retryTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, dutyReason string) (*string, error) {
-	s, err := taskRecoveryRetrySession(q, t, latest, kind, true, dutyReason != "")
+func retryTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, dutyReason, operatorRequestID string) (*string, error) {
+	s, err := taskRecoveryRetrySession(q, t, latest, kind, true, dutyReason != "", operatorRequestID != "")
 	if err != nil {
 		return nil, err
 	}
-	return retryTaskRecoveryInSession(q, t, latest, s, dutyReason)
+	return retryTaskRecoveryInSession(q, t, latest, s, dutyReason, operatorRequestID)
 }
 
 func legacyTaskResultRetry(row db.Question, data questionData) bool {
@@ -948,7 +977,7 @@ func applyLegacyTaskResultRetry(q *Request, t db.Task, decision db.Question, loc
 	if err := reauthorizeTaskRecovery(q, t); err != nil {
 		return err
 	}
-	if _, err := retryTaskRecoveryInSession(q, t, latest, s, ""); err != nil {
+	if _, err := retryTaskRecoveryInSession(q, t, latest, s, "", ""); err != nil {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code < 500 {
 			return fail(refusal.Code, refusal.Msg+" Inspect the retained task session and resolve this prerequisite before retrying.")
@@ -959,7 +988,7 @@ func applyLegacyTaskResultRetry(q *Request, t db.Task, decision db.Question, loc
 		closeTaskRecoveryKind(q, t.ID, recoveryContinuationBlocked), closeTaskRecoveryKind(q, t.ID, recoveryRetryRefused))
 }
 
-func retryTaskRecoveryInSession(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, s *agentSession, dutyReason string) (*string, error) {
+func retryTaskRecoveryInSession(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, s *agentSession, dutyReason, operatorRequestID string) (*string, error) {
 	r, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
@@ -977,10 +1006,10 @@ func retryTaskRecoveryInSession(q *Request, t db.Task, latest db.TaskAcceptanceE
 	if dutyReason == "" {
 		stop = recoveryStopReason(now, r, progress)
 	}
-	if stop != "" {
+	if operatorRequestID == "" && stop != "" {
 		return nil, fail(409, stop)
 	}
-	continued, err := admitTaskRecoveryTurn(q, t, s, r, progress, dutyReason)
+	continued, err := admitTaskRecoveryTurn(q, t, s, r, progress, dutyReason, operatorRequestID)
 	if err != nil {
 		return nil, err
 	}

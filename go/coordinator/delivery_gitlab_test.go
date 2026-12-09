@@ -149,7 +149,7 @@ func TestGitLabInstalledTaskReconciliation(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					if err := recoveryControlReady(q, task, db.TaskAcceptanceExecutionRow{}, "delivery", "fail", false); !errors.Is(err, errRecoveryDeliveryPending) {
+					if err := recoveryControlReady(q, task, db.TaskAcceptanceExecutionRow{}, "delivery", "fail", false, false); !errors.Is(err, errRecoveryDeliveryPending) {
 						return fmt.Errorf("recovery eligibility: %v", err)
 					}
 					return nil

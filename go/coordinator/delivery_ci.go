@@ -203,7 +203,7 @@ func admitDeliveryCIWorker(q *Request, now time.Time, worker db.DeliveryCIWorker
 	if err != nil {
 		return err
 	}
-	if err := recoveryControlReady(q, t, latest, prCIRecovery, "retry", true); err != nil {
+	if err := recoveryControlReady(q, t, latest, prCIRecovery, "retry", true, false); err != nil {
 		return deliveryCIAdmissionError(err)
 	}
 	if blocked, err := taskRecoveryReplayBlocked(q, t.ID, latest.SessionID); err != nil || blocked {
