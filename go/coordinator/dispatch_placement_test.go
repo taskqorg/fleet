@@ -294,3 +294,23 @@ func TestDispatchPausedHomeRoute(t *testing.T) {
 		})
 	}
 }
+
+func TestAntigravitySandboxWriteCapabilityCheck(t *testing.T) {
+	if !antigravityNeedsSandboxWrite(json.RawMessage(`{"settings":{"mode":"accept-edits","sandbox":true}}`)) {
+		t.Fatal("expected accept-edits + sandbox=true to require AntigravitySandboxWrite")
+	}
+	if antigravityNeedsSandboxWrite(json.RawMessage(`{"settings":{"mode":"plan","sandbox":true}}`)) {
+		t.Fatal("plan mode must not require AntigravitySandboxWrite")
+	}
+	if !contract.HasCapability([]string{string(contract.CapabilityAntigravitySandboxWriteV1)}, string(contract.CapabilityAntigravitySandboxWriteV1)) {
+		t.Fatal("expected CapabilityAntigravitySandboxWriteV1 to match")
+	}
+	mc, missing := contract.MissingCapability([]string{string(contract.CapabilityStartAccessV1)}, contract.StartNeeds{AntigravitySandboxWrite: true})
+	if !missing || mc != contract.CapabilityAntigravitySandboxWriteV1 {
+		t.Fatalf("MissingCapability = (%q, %v), want (%q, true)", mc, missing, contract.CapabilityAntigravitySandboxWriteV1)
+	}
+	_, missing = contract.MissingCapability([]string{string(contract.CapabilityStartAccessV1), string(contract.CapabilityAntigravitySandboxWriteV1)}, contract.StartNeeds{AntigravitySandboxWrite: true})
+	if missing {
+		t.Fatal("host with CapabilityAntigravitySandboxWriteV1 should not be missing capability")
+	}
+}

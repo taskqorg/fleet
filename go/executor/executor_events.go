@@ -257,6 +257,9 @@ func capabilities(productionBrowserReady bool, versions []contract.HarnessVersio
 	_, claudePlacementErr := claudePlacementHere()
 	c := reviewHarnessCapabilities(versions, claudePlacementErr == nil)
 	c = append(c, contract.ReviewHarnessCapabilitiesV1)
+	if antigravitySandboxWriteCapable(runtime.GOOS, versions) {
+		c = append(c, string(contract.CapabilityAntigravitySandboxWriteV1))
+	}
 	for _, x := range contract.CapabilityValues {
 		if x != contract.CapabilityCodex {
 			c = append(c, string(x))
@@ -364,6 +367,31 @@ func reviewHarnessCapabilities(versions []contract.HarnessVersion, claudeAllowed
 		}
 	}
 	return caps
+}
+
+// antigravitySandboxWriteCapable reports whether Antigravity's sandboxed accept-edits mode can write to the worktree
+// and its git directory on this host. On Windows and macOS, Antigravity's --sandbox=true blocks writes outside the
+// worktree (or makes the worktree read-only), so those hosts must not advertise the capability.
+func antigravitySandboxWriteCapable(goos string, versions []contract.HarnessVersion) bool {
+	if goos != "linux" {
+		return false
+	}
+	if i := slices.IndexFunc(versions, func(v contract.HarnessVersion) bool { return v.Harness == "antigravity" && v.Expected != "" }); i >= 0 {
+		v := versions[i]
+		return v.Observed != nil && *v.Observed == v.Expected
+	}
+	if releaseHarnesses().err != nil {
+		return false
+	}
+	legacy, _ := readRegistry()
+	for _, entry := range legacy {
+		if entry.Harness == "antigravity" && filepath.IsAbs(entry.Executable) {
+			if _, err := exec.LookPath(entry.Executable); err == nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (e *executor) stores() []contract.StoreReport {

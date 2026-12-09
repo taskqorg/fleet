@@ -205,13 +205,17 @@ func HostDiskLow(free, total *float64) bool {
 
 // StartNeeds: what a start or input asks of the executor that runs it.
 type StartNeeds struct {
-	ReadOnly          bool // read access: the executor must honour it
-	Branchless        bool // a project start without a branch
-	WorkspaceKey      bool // a workspace key (its own worktree)
-	Attachments       bool // message attachments
-	RetentionTeardown bool // verify output and preserve recoverable source
-	ReleaseWorkspace  bool // release the directory under the settled-work policy
+	ReadOnly                bool // read access: the executor must honour it
+	Branchless              bool // a project start without a branch
+	WorkspaceKey            bool // a workspace key (its own worktree)
+	Attachments             bool // message attachments
+	RetentionTeardown       bool // verify output and preserve recoverable source
+	ReleaseWorkspace        bool // release the directory under the settled-work policy
+	AntigravitySandboxWrite bool // antigravity sandboxed accept-edits needs write access to worktree and git directory
 }
+
+// CapabilityAntigravitySandboxWriteV1 marks hosts where Antigravity's sandboxed accept-edits mode can write to the worktree and its git directory.
+const CapabilityAntigravitySandboxWriteV1 Capability = "antigravity-sandbox-write-v1"
 
 // MissingCapability is the one capability gate (dispatch and poll): the first capability the host lacks for n, and
 // whether one is missing. caps is the host's last poll's list.
@@ -219,7 +223,7 @@ func MissingCapability(caps []string, n StartNeeds) (Capability, bool) {
 	for _, c := range []struct {
 		need bool
 		cap  Capability
-	}{{n.ReadOnly || n.Branchless, CapabilityStartAccessV1}, {n.WorkspaceKey, CapabilityWorkspaceKeyV1}, {n.Attachments, CapabilityAttachments}, {n.RetentionTeardown, CapabilityRetentionTeardownV1}, {n.ReleaseWorkspace, CapabilityWorkspaceReleaseV1}} {
+	}{{n.ReadOnly || n.Branchless, CapabilityStartAccessV1}, {n.WorkspaceKey, CapabilityWorkspaceKeyV1}, {n.Attachments, CapabilityAttachments}, {n.RetentionTeardown, CapabilityRetentionTeardownV1}, {n.ReleaseWorkspace, CapabilityWorkspaceReleaseV1}, {n.AntigravitySandboxWrite, CapabilityAntigravitySandboxWriteV1}} {
 		if c.need && !HasCapability(caps, string(c.cap)) {
 			return c.cap, true
 		}
