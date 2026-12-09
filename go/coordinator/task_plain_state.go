@@ -52,15 +52,46 @@ func deriveTaskPlainState(
 	return delivery, proof, proofReason, plainState
 }
 
-func populateTaskPlainStates(rows []contract.TaskRow) {
+func populateTaskPlainStates(q *Request, rows []contract.TaskRow) {
+	if len(rows) == 0 {
+		return
+	}
+	ids := make([]string, len(rows))
 	for i := range rows {
+		ids[i] = rows[i].Id
+	}
+	gaps := map[string]string{}
+	verified := map[string]bool{}
+	if q != nil && q.db() != nil {
+		if gapRows, err := typedRows[struct {
+			TaskID string `db:"task_id"`
+			Reason string `db:"reason"`
+		}](q, `SELECT split_part(cause, ':', 2) AS task_id, coalesce(nullif(note, ''), detail, '')::text AS reason
+			FROM problem WHERE state = 'open' AND cause LIKE 'delivery-verification-gap:%'
+			AND split_part(cause, ':', 2) = ANY($1::text[])`, []any{ids}); err == nil {
+			for _, g := range gapRows {
+				gaps[g.TaskID] = g.Reason
+			}
+		}
+		if verRows, err := typedRows[struct {
+			TaskID string `db:"task_id"`
+		}](q, `SELECT DISTINCT v.task_id FROM task_delivery_verification v
+			JOIN execution e ON e.id = v.execution_id
+			WHERE v.task_id = ANY($1::text[]) AND e.outcome = 'succeeded' AND e.tombstoned_at IS NULL`, []any{ids}); err == nil {
+			for _, v := range verRows {
+				verified[v.TaskID] = true
+			}
+		}
+	}
+	for i := range rows {
+		gapReason, hasGap := gaps[rows[i].Id]
 		d, p, r, ps := deriveTaskPlainState(
 			rows[i].State,
 			rows[i].OpenQuestions,
 			rows[i].Stage,
-			false,
-			"",
-			false,
+			hasGap,
+			gapReason,
+			verified[rows[i].Id],
 		)
 		rows[i].Delivery = &d
 		rows[i].Proof = &p

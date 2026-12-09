@@ -229,9 +229,9 @@ Lists and Home derive one of four plain states from `delivery`, `proof` and the 
 
 An unproven delivery is a debt: when a later run or check proves the path, the unproven mark clears automatically.
 
-Historical failed tasks whose change is verified as merged and installed are relabeled through `complete_with_gap` with their named gap, rather than editing rows directly. Synthetic test tasks are excluded from task lists.
+Historical failed tasks whose change is verified as merged and installed are relabeled through `complete_with_gap` with their named gap, rather than editing rows directly (planned). Synthetic test tasks are excluded from task lists (planned).
 
-One unmoving-work list feeds the daily summary (without creating another inbox): tasks that are failed with no delivered change and no triage, paused (with who paused and why), or waiting on a question whose addressee is stopped.
+One unmoving-work list feeds the daily summary (without creating another inbox): tasks that are failed with no delivered change and no triage, paused (with who paused and why), or waiting on a question whose addressee is stopped (planned).
 
 Show wait reasons and release conditions. Missing executors, environments, access or capacity keep unstarted tasks queued and show the prerequisite.
 

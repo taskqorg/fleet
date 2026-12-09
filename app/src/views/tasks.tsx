@@ -25,7 +25,7 @@ import { useListPage, ListPagePanel, type ListPage, type Frame } from '../list-p
 import { useItemId } from '../codes.ts';
 import { useOpPages } from '../op-pages.ts';
 import { SYSTEM_VIEWS } from '../system-views.ts';
-import { runWorkText, describeTaskFacts, isUnconfirmedActiveTask, parseMs as ms, TERMINAL_TASK_STATES as TERMINAL } from '../task-facts.ts';
+import { runWorkText, describeTaskFacts, isUnconfirmedActiveTask, parseMs as ms, plainTaskState, TERMINAL_TASK_STATES as TERMINAL } from '../task-facts.ts';
 import { RowSpend, useRowSpend, ScopedRollupBar, buildExecTree } from './resources.tsx';
 import { SwarmPanel, hasSwarmBoard, useSwarmBoard } from './swarm-panel.tsx';
 import { TaskQuestionContext, typedAnswer } from './task-question-context.tsx';
@@ -123,15 +123,19 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
         groupIcon={g => (g === 'priority' ? 'list-ordered' : 'folder-open')}
         state={t => {
           const unconfirmed = createMemo(() => isUnconfirmedActiveTask(t()));
+          const plain = createMemo(() => plainTaskState(t()));
           return (
-            <StateBadge
-              family="task"
-              state={t().pauseReason === 'held' ? 'held' : t().state}
-              reason={t().waitReason ?? undefined}
-              unconfirmed={unconfirmed()}
-              lastSeen={unconfirmed() ? (ms(t().activeLastSeenAt) ?? undefined) : undefined}
-              compact
-            />
+            <>
+              <StateBadge
+                family="task"
+                state={t().pauseReason === 'held' ? 'held' : t().state}
+                reason={plain().proofReason ?? t().waitReason ?? undefined}
+                unconfirmed={unconfirmed()}
+                lastSeen={unconfirmed() ? (ms(t().activeLastSeenAt) ?? undefined) : undefined}
+                compact
+              />
+              <span class="muted">{plain().label}</span>
+            </>
           );
         }}
         before={t => (page.rowsGroup !== 'priority' ? <PriorityChip p={t().priority} /> : undefined)}
@@ -539,6 +543,10 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
               }
             >
               <Button label={t()!.pauseReason === 'held' ? 'Release' : 'Continue'} icon="rotate-cw" busy={busy() === 'resume'} disabledReason={disabled()} onClick={() => act('resume')} />
+              <Show when={t()!.executions?.some(e => e.state === 'running' || e.state === 'preparing')}>
+                <span class="muted">Live run still active</span>
+                <Button label="Stop" icon="circle-slash" busy={busy() === 'cancel'} disabledReason={disabled()} onClick={() => setConfirming(true)} />
+              </Show>
             </Show></Show>
           </header>
           <Show when={confirming()}>
