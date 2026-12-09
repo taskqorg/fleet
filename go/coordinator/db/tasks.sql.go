@@ -820,7 +820,7 @@ SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,v
    AND trunc((data->>'finishedAt')::numeric)=(data->>'finishedAt')::numeric
   THEN to_timestamp(((data->>'finishedAt')::bigint/1000)::double precision)
    + ((data->>'finishedAt')::bigint%1000)*interval '1 millisecond' END END)::timestamptz AS end_at,
- definitions,(data->'report')::jsonb AS report,system_actor,seq,(CASE WHEN problem='unknown:abandoned' AND starts_with(data->>'error','abandoned: reconciled (process_closed_')
+ definitions,(data->'report')::jsonb AS report,(data#>'{runHealth,work}')::jsonb AS run_work,system_actor,seq,(CASE WHEN problem='unknown:abandoned' AND starts_with(data->>'error','abandoned: reconciled (process_closed_')
  THEN data->>'error' ELSE '' END)::text AS failure_detail
 FROM execution_observation execution
 WHERE ($1::text IS NULL OR id = $1)
@@ -888,6 +888,7 @@ type TaskExecutionsPageRow struct {
 	EndAt             pgtype.Timestamptz
 	Definitions       []byte
 	Report            []byte
+	RunWork           []byte
 	SystemActor       *string
 	Seq               *int64
 	FailureDetail     string
@@ -947,6 +948,7 @@ func (q *Queries) TaskExecutionsPage(ctx context.Context, arg TaskExecutionsPage
 			&i.EndAt,
 			&i.Definitions,
 			&i.Report,
+			&i.RunWork,
 			&i.SystemActor,
 			&i.Seq,
 			&i.FailureDetail,

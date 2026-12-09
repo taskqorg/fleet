@@ -13,6 +13,7 @@ import {
   statesOf, openStates,
   timeOf, usdOf,
 } from '../../../packages/ui/src/index.ts';
+import { runWorkText } from '../task-facts.ts';
 import { useOp, useView } from '../store.ts';
 import { prefs, prefsRead, scopeIds, noProject } from '../prefs.ts';
 import { BalanceSummary } from './balancing-summary.tsx';
@@ -502,7 +503,7 @@ export function Live(props: { wall: boolean }) {
                   const stall = () => row().stall;
                   const path = () => `/tasks/${encodeURIComponent(row().code ?? row().id)}`;
                   return <LiveRow kind="task" state={taskWorkLife(task() ?? { state: 'waiting' })} code={row().code ?? undefined}
-                    title={row().title} stale={stale()} returnKey={path()}
+                    title={row().title} workStatus={runWorkText(task()?.runWork, now())} stale={stale()} returnKey={path()}
                     stallReturnKey={props.wall ? undefined : 'row:' + (row().code ?? row().id)}
                     onOpen={props.wall ? undefined : opener => {
                       const id = row().code ?? row().id;

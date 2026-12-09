@@ -741,10 +741,11 @@ const (
 	CapabilityAgentSiteAccessV1          Capability = "agent-site-access-v1"
 	CapabilityRetentionTeardownV1        Capability = "retention-teardown-v1"
 	CapabilityWorkspaceReleaseV1         Capability = "workspace-release-v1"
+	CapabilityWorktreeObservationV1      Capability = "worktree-observation-v1"
 )
 
 // CapabilityValues lists every Capability in schema order.
-var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1}
+var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityWorktreeObservationV1}
 
 // Valid: v is one of the schema's values.
 func (v Capability) Valid() bool {
@@ -1691,6 +1692,7 @@ const (
 	FleetEventTypeScriptTimeout         FleetEventType = "script.timeout"
 	FleetEventTypeScriptPersonalCleanup FleetEventType = "script.personal-cleanup"
 	FleetEventTypeTrialRemoved          FleetEventType = "trial.removed"
+	FleetEventTypeWorktreeObservation   FleetEventType = "worktree.observation"
 	FleetEventTypeProcessClosed         FleetEventType = "process.closed"
 	FleetEventTypeProcessCleanupUnknown FleetEventType = "process.cleanup_unknown"
 	FleetEventTypeProcessReconciled     FleetEventType = "process.reconciled"
@@ -1704,7 +1706,7 @@ const (
 )
 
 // FleetEventTypeValues lists every FleetEventType in schema order.
-var FleetEventTypeValues = []FleetEventType{FleetEventTypePreparation, FleetEventTypePreparationFailed, FleetEventTypeHarness, FleetEventTypeSetup, FleetEventTypeReadiness, FleetEventTypeReadinessFailed, FleetEventTypeCheckoutSynced, FleetEventTypeSyncFailed, FleetEventTypeTeardown, FleetEventTypeScriptStarted, FleetEventTypeScriptTimeout, FleetEventTypeScriptPersonalCleanup, FleetEventTypeTrialRemoved, FleetEventTypeProcessClosed, FleetEventTypeProcessCleanupUnknown, FleetEventTypeProcessReconciled, FleetEventTypeResourceObservation, FleetEventTypeProtocolWrite, FleetEventTypeProtocolFailed, FleetEventTypeSteerResult, FleetEventTypeLimitReading, FleetEventTypeOutboxFailed, FleetEventTypeUnparsed}
+var FleetEventTypeValues = []FleetEventType{FleetEventTypePreparation, FleetEventTypePreparationFailed, FleetEventTypeHarness, FleetEventTypeSetup, FleetEventTypeReadiness, FleetEventTypeReadinessFailed, FleetEventTypeCheckoutSynced, FleetEventTypeSyncFailed, FleetEventTypeTeardown, FleetEventTypeScriptStarted, FleetEventTypeScriptTimeout, FleetEventTypeScriptPersonalCleanup, FleetEventTypeTrialRemoved, FleetEventTypeWorktreeObservation, FleetEventTypeProcessClosed, FleetEventTypeProcessCleanupUnknown, FleetEventTypeProcessReconciled, FleetEventTypeResourceObservation, FleetEventTypeProtocolWrite, FleetEventTypeProtocolFailed, FleetEventTypeSteerResult, FleetEventTypeLimitReading, FleetEventTypeOutboxFailed, FleetEventTypeUnparsed}
 
 // Valid: v is one of the schema's values.
 func (v FleetEventType) Valid() bool {
@@ -2924,12 +2926,18 @@ type ProcessClosed struct {
 	StderrTail                      *string                   `json:"stderrTail,omitempty"`
 	StdoutClosed                    bool                      `json:"stdoutClosed"`
 	TurnCompleted                   *bool                     `json:"turnCompleted,omitempty"`
+	WorktreeObservation             *WorktreeObservation      `json:"worktreeObservation,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ProcessClosed) Validate() error {
 	if v.Resources != nil {
 		if err := Check(v.Resources, "resources"); err != nil {
+			return err
+		}
+	}
+	if v.WorktreeObservation != nil {
+		if err := Check(v.WorktreeObservation, "worktreeObservation"); err != nil {
 			return err
 		}
 	}
@@ -4447,6 +4455,7 @@ func (v *TranscriptText) Validate() error {
 // TranscriptTool: a tool block of fleetNormalized.blocks (kind tool); input and output are the native values
 type TranscriptTool struct {
 	EndedAt   *int64          `json:"endedAt"`
+	ExitCode  *int64          `json:"exitCode,omitempty"`
 	Input     json.RawMessage `json:"input"`
 	Kind      string          `json:"kind"`
 	Name      string          `json:"name"`
@@ -4513,6 +4522,20 @@ func (v UpdateState) Valid() bool {
 		}
 	}
 	return false
+}
+
+type WorktreeObservation struct {
+	ChangedFiles   *int64  `json:"changedFiles,omitempty"`
+	Head           *string `json:"head,omitempty"`
+	Phase          string  `json:"phase"`
+	Pushed         *bool   `json:"pushed,omitempty"`
+	State          string  `json:"state"`
+	WorktreeDigest *string `json:"worktreeDigest,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *WorktreeObservation) Validate() error {
+	return nil
 }
 
 // Host routes (the routes map): request, reply (any: not described), long, and plain (decoded only, no required-key check).

@@ -1,6 +1,7 @@
 {
   "$comment": "Fixed words the app and the coordinator share (docs/designs/fleet-standard.md S9): harnesses (model: the model a start without a profile model records; none or an unknown harness takes codex's), the operator-app view grammar and the system presets of the lists with saved views (OR-33), identity (the colours and patterns a project or bot may name, OR-72; tokens id-<colour>), and the plain sentences of run failure causes (causes: the first entry with a match that the stored cause code starts with; the last matches everything). The app imports this file (packages/view-url, app/src/system-views.ts, packages/ui registry); go/gen copies it into go/contract/vocabulary_gen.go and go/contract/vocabulary.go decodes it. One source: edit here only.",
   "causes": [
+    {"id": "nothing_delivered", "match": ["nothing_delivered"], "text": "The run ended without delivering work."},
     {"id": "process_closed_no_receipt", "match": ["process_closed_no_receipt"], "text": "The turn completed and the process exited normally, but Fleet did not receive the terminal receipt."},
     {"id": "process_closed_host_offline", "match": ["process_closed_host_offline"], "text": "The process closed and its host stopped polling before Fleet received the terminal receipt."},
     {"id": "process_closed_host_missing", "match": ["process_closed_host_missing"], "text": "The process closed and its host reports neither an active execution nor a queued terminal receipt."},

@@ -100,6 +100,7 @@ type workerControlResp struct {
 }
 
 type workerExit struct {
+	WorktreeObservation *contract.WorktreeObservation      `json:"worktreeObservation,omitempty"`
 	Status              string                             `json:"status"`
 	OOMKilled           bool                               `json:"oomKilled,omitempty"`
 	ExitCode            *int64                             `json:"exitCode,omitempty"`
@@ -640,6 +641,11 @@ func runWorker(args []string) error {
 	if spec.ObserveSpawn {
 		generation = nativeLaunchGeneration(cmd, spec.Harness, releaseHarnesses(), version)
 	}
+	var worktreeAtStart *contract.WorktreeObservation
+	if spec.Kind == "harness" {
+		worktreeAtStart = observeRunWorktree(spec.Work, spec.Root != spec.Dir, "start")
+	}
+
 	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd, KillLeftovers: protocol, Started: func(pid int) { ident, identErr = identity(pid) }})
 	if err != nil {
 		if pw != nil {
@@ -674,6 +680,15 @@ func runWorker(args []string) error {
 		started:   time.Now(),
 		timeoutMs: spec.TimeoutMs,
 	}
+	emitWorktree := func(observation *contract.WorktreeObservation) {
+		l.seq++
+		_ = lw.emit(workerRecord{Kind: "fleet_event", EventSeq: l.seq, EventType: string(contract.FleetEventTypeWorktreeObservation),
+			Data: json.RawMessage(enc(observation))})
+	}
+	if worktreeAtStart != nil {
+		emitWorktree(worktreeAtStart)
+	}
+
 	if !protocol {
 		l.group = proc.Pid
 	}
@@ -888,6 +903,9 @@ func runWorker(args []string) error {
 		retained := maps.Clone(event)
 		retained["fleetNormalized"] = projection
 		_ = lw.emit(workerRecord{Kind: "native_event", EventSeq: l.seq, EventType: kind, Data: json.RawMessage(enc(retained))})
+		if kind == "turn.completed" || kind == "turn.failed" || kind == "result" || ev.event() == "result" {
+			emitWorktree(observeRunWorktree(spec.Work, spec.Root != spec.Dir, "turn"))
+		}
 		return protocol && (kind == "turn.completed" || kind == "turn.failed" || kind == string(contract.FleetEventTypeProtocolFailed))
 	}
 
@@ -1102,6 +1120,9 @@ func runWorker(args []string) error {
 		PeakRSS:             l.peakRSS,
 		Resources:           res,
 		StderrTail:          stderrTail(spec.Dir, spec.Execution, code),
+	}
+	if spec.Kind == "harness" {
+		ex.WorktreeObservation = observeRunWorktree(spec.Work, spec.Root != spec.Dir, "exit")
 	}
 	return writeWorkerExit(workerDir, ex)
 }
@@ -1582,6 +1603,7 @@ func (e *executor) finishWorkerRun(execution string, l *live, ex *workerExit) (b
 		ownedRemaining = new(bool)
 	}
 	closed := contract.ProcessClosed{
+		WorktreeObservation:             ex.WorktreeObservation,
 		ExitCode:                        ex.ExitCode,
 		TurnCompleted:                   &ex.Completed,
 		StdoutClosed:                    ex.StdoutClosed,

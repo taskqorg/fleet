@@ -369,7 +369,14 @@ func (b *blocks) own(h string, v M, e harnessEvent, at uint64) []any {
 			if kind == "error" {
 				state = "failed"
 			}
-			out = append(out, toolBlock(name, firstRaw(i.Arguments, i.Command, i.Changes), firstRaw(i.Result, i.AggregatedOutput, i.AggregatedOutputSnake, i.Output, i.Error, i.Message), state, started, ended))
+			block := toolBlock(name, firstRaw(i.Arguments, i.Command, i.Changes), firstRaw(i.Result, i.AggregatedOutput, i.AggregatedOutputSnake, i.Output, i.Error, i.Message), state, started, ended)
+			if kind == "command_execution" || kind == "commandExecution" {
+				block.ExitCode = msOf(firstRaw(i.ExitCode, i.ExitCodeSnake))
+				if block.ExitCode != nil && *block.ExitCode != 0 {
+					block.State = "failed"
+				}
+			}
+			out = append(out, block)
 		}
 	case h == "claude":
 		for _, c := range claudeContentOf(e) {

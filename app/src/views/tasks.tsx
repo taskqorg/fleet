@@ -25,7 +25,7 @@ import { useListPage, ListPagePanel, type ListPage, type Frame } from '../list-p
 import { useItemId } from '../codes.ts';
 import { useOpPages } from '../op-pages.ts';
 import { SYSTEM_VIEWS } from '../system-views.ts';
-import { describeTaskFacts, isUnconfirmedActiveTask, parseMs as ms, TERMINAL_TASK_STATES as TERMINAL } from '../task-facts.ts';
+import { runWorkText, describeTaskFacts, isUnconfirmedActiveTask, parseMs as ms, TERMINAL_TASK_STATES as TERMINAL } from '../task-facts.ts';
 import { RowSpend, useRowSpend, ScopedRollupBar, buildExecTree } from './resources.tsx';
 import { SwarmPanel, hasSwarmBoard, useSwarmBoard } from './swarm-panel.tsx';
 import { TaskQuestionContext, typedAnswer } from './task-question-context.tsx';
@@ -420,6 +420,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
     const task = () => t()!;
     return (
       <>
+        <Show when={runWorkText(task().runWork, now())}>{line => <p class="muted">{line()}</p>}</Show>
         <Show when={unconfirmed()}>
           <ProblemRow
             severity="warning"

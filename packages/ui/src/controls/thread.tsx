@@ -859,14 +859,9 @@ export function BoundaryRow(p: {
                 </span>
               </Show>
               <Show when={p.resources && p.resources.tools.totalCalls > 0}>
-                <span class="hc" data-tip={`${p.resources!.tools.totalCalls} tool invocations${p.resources!.tools.failedCalls ? `, ${p.resources!.tools.failedCalls} failed` : ''}`}>
+                <span class="hc" data-tip={`${p.resources!.tools.totalCalls} tool invocations`}>
                   <Icon name="terminal" label="Tools" />
                   <Num m={{ value: p.resources!.tools.totalCalls, basis: p.resources!.tools.basis === 'unavailable' ? 'measured' : p.resources!.tools.basis, partial: p.resources!.tools.basis === 'unavailable' ? 'incomplete telemetry' : undefined }} kind="count" />
-                </span>
-              </Show>
-              <Show when={p.resources && p.resources.tools.failedCalls > 0}>
-                <span class="chip t-danger" data-tip={`${p.resources!.tools.failedCalls} failed tool calls`}>
-                  <Icon name="octagon-x" label="Failed tools" />{p.resources!.tools.failedCalls}
                 </span>
               </Show>
               <Show when={p.resources?.cost?.length}>

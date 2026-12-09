@@ -20,7 +20,7 @@
 * The whole row opens its item ([OR-26](../patterns/app-shell.md#rules-kept-here)): a project in Projects, a pull request in its project's delivery facet, a runner in System, an event in its session. In wall mode nothing opens.
 * Each list shows its latest five; its heading, with the count, opens the full list ([OR-30](../patterns/infinite-list.md#rules-kept-here), [OR-65](../patterns/infinite-list.md#rules-kept-here)); in wall mode the heading is plain text. A new event enters at the top without moving a row being hovered ([OR-6](../owner-rules.md)).
 * Repeats aggregate ([OR-58](../owner-rules.md)): runs of one subject (a task, else a conversation) in one state are one event with `×N` and the newest time; failed and started runs also by host.
-* With work facts the title keeps at least 60% of the row; facts that do not fit wrap under it ([OR-60](../patterns/app-shell.md#rules-kept-here)).
+* With work facts the title keeps at least 60% of the row; facts that do not fit wrap under it ([OR-60](../patterns/app-shell.md#rules-kept-here)). A task’s worktree status uses a separate line below the title and work facts.
 
 **Board.** The task row and work facts are drawn in [screens/live.bl](../board/screens/live.bl), frame `Work facts · Live rows`; the master `Live row` in blocks.bl keeps its four earlier kinds.
 

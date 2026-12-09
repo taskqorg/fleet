@@ -68,16 +68,17 @@ const KINDS: Record<ToolKind, { label: string; icon: IconName }> = {
   other: { label: 'Tools', icon: 'layers-2' },
 };
 
-export type ToolChip = { kind: ToolKind; label: string; icon: IconName; n: number; failed: number; secs: number; running: boolean; calls: ToolCall[] };
+export type ToolChip = { kind: ToolKind; label: string; icon: IconName; n: number; failed: number; nonZero: number; secs: number; running: boolean; calls: ToolCall[] };
 
 /** The chips of a line: one per kind in the order the kinds first appear. */
 export function toolChips(calls: ToolCall[]): ToolChip[] {
   const by = new Map<ToolKind, ToolChip>();
   for (const c of calls) {
     const kind = c.kind ?? 'other', n = c.n ?? 1;
-    const chip = by.get(kind) ?? { kind, ...KINDS[kind], n: 0, failed: 0, secs: 0, running: false, calls: [] };
+    const chip = by.get(kind) ?? { kind, ...KINDS[kind], n: 0, failed: 0, nonZero: 0, secs: 0, running: false, calls: [] };
     chip.n += n; chip.secs += c.secs; chip.calls.push(c);
     if (c.failed) chip.failed += n;
+    if (c.nonZero) chip.nonZero += n;
     if (c.running) chip.running = true;
     by.set(kind, chip);
   }
@@ -116,11 +117,13 @@ function callsOf(tools: Of<'tool'>[]): ToolCall[] {
   const out: ToolCall[] = [];
   for (const t of tools) {
     // The server's summary (toolKind, target, errorLine, callId) wins; a full block (input present) is summarised here.
-    const name = toolName(t.name), target = t.target ?? callTarget(t.input), failed = FAILED.includes(t.state);
+    const name = toolName(t.name), target = t.target ?? callTarget(t.input), kind = t.toolKind ?? toolKind(t.name);
+    const failed = !!t.gapClass;
+    const nonZero = kind === 'shell' && !failed && (t.exitCode != null ? t.exitCode !== 0 : FAILED.includes(t.state));
     const secs = t.startedAt != null && t.endedAt != null ? Math.max(0, (t.endedAt - t.startedAt) / 1000) : 0;
     const prev = out.at(-1);
-    if (prev && prev.name === name && prev.target === target && !!prev.failed === failed) { prev.n = (prev.n ?? 1) + 1; prev.secs += secs; continue; }
-    out.push({ name, kind: t.toolKind ?? toolKind(t.name), target, error: failed ? t.errorLine || errorOf(t) || undefined : undefined, secs, failed,
+    if (prev && prev.name === name && prev.target === target && !!prev.failed === failed && !!prev.nonZero === nonZero && prev.gapClass === t.gapClass) { prev.n = (prev.n ?? 1) + 1; prev.secs += secs; continue; }
+    out.push({ name, kind, target, error: failed || nonZero ? t.errorLine || errorOf(t) || undefined : undefined, secs, failed, nonZero, gapClass: t.gapClass,
       input: t.input, output: t.output, callId: t.callId, running: RUNNING.includes(t.state) });
   }
   return out;
@@ -153,7 +156,7 @@ export function foldBlocks(blocks: Block[], executions: ReadonlyMap<string, stri
     const running = tools.some(t => RUNNING.includes(t.state));
     // A failure the agent recovered from (a later call of the same kind worked) stays quiet; its chip counts it.
     const kindOf = (t: Of<'tool'>) => t.toolKind ?? toolKind(t.name);
-    const failed = tools.some((t, i) => FAILED.includes(t.state) && !tools.slice(i + 1).some(u => kindOf(u) === kindOf(t) && !FAILED.includes(u.state)));
+    const failed = tools.some((t, i) => !!t.gapClass && !tools.slice(i + 1).some(u => kindOf(u) === kindOf(t) && !FAILED.includes(u.state)));
     const calls: ToolCall[] = [...notices.map(n => ({ name: 'Fleet', kind: 'notice' as const, target: noticeLine(n), secs: 0 })), ...callsOf(tools)];
     const failedCall = failed ? calls.findLast(c => c.failed) : undefined;
     const words = failedCall ? `${failedCall.name} failed${failedCall.error || failedCall.target ? `: ${failedCall.error || failedCall.target}` : ''}` : tools.length ? toolWords(tools.map(t => t.name)) : notices.length ? `Fleet: ${noticeLine(notices.at(-1)!)}` : 'Thought it over';

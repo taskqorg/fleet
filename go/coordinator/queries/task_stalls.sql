@@ -16,11 +16,12 @@ WITH signals AS (
     coalesce(q.asked_at + interval '30 minutes', lease.since, e.reported_at)::timestamptz AS since
   FROM task t
   LEFT JOIN LATERAL (
-    SELECT ex.id, coalesce(nullif(ex.data->'report'->>'summary',''),
+    SELECT ex.id, CASE WHEN ex.data#>>'{runHealth,work,nothingDelivered}'='true' THEN 'Nothing delivered' ELSE coalesce(nullif(ex.data->'report'->>'summary',''),
         CASE WHEN ex.state='failed' AND ex.started_at IS NULL THEN 'The worker failed to start'
              WHEN ex.state='failed' THEN 'The last worker execution failed'
-             ELSE 'The worker reported that the task is incomplete' END) AS summary,
-      CASE WHEN ex.state='failed' AND ex.started_at IS NULL THEN 'start'
+             ELSE 'The worker reported that the task is incomplete' END) END AS summary,
+      CASE WHEN ex.data#>>'{runHealth,work,nothingDelivered}'='true' THEN 'nothing_delivered'
+           WHEN ex.state='failed' AND ex.started_at IS NULL THEN 'start'
            WHEN ex.state='failed' THEN 'failed'
            ELSE 'incomplete' END::text AS blocker,
       CASE WHEN ex.data->'report'->>'outcome'='failed' THEN 'worker_incomplete' ELSE 'run_failed' END::text AS recovery_kind,

@@ -514,6 +514,17 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 			return nil, "", err
 		}
 	}
+	if kind == "start" && status == "completed" && (!wasFinal || restore) {
+		record := rawObject(recOf(e))
+		if err := qualifyRunWork(q, record, record.text("taskId")); err != nil {
+			return nil, "", err
+		}
+		if record.text("state") != e.State {
+			if e, err = asT[agentExecution](record); err != nil {
+				return nil, "", err
+			}
+		}
+	}
 	if (kind == "start" || kind == "account-inspect") && (status == "completed" || status == "failed") {
 		var payload rawObject
 		_ = lenientDecode(c.Payload, &payload)
