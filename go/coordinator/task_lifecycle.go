@@ -864,8 +864,12 @@ func recoverMissingTaskResult(q *Request, now time.Time, t db.Task, e *agentExec
 func taskRecoveryBudget(q *Request, now time.Time, t db.Task, r db.TaskRecovery) (db.TaskRecovery, []string, error) {
 	if r.TaskID == "" {
 		// The episode starts only after the task and continuation are eligible.
+		deadline := r.Deadline
+		if deadline.IsZero() {
+			deadline = now.Add(recoveryWindow)
+		}
 		if err := q.db().TaskRecoveryStart(q.ctx(), db.TaskRecoveryStartParams{
-			TaskID: t.ID, ProjectID: t.ProjectID, Deadline: now.Add(recoveryWindow),
+			TaskID: t.ID, ProjectID: t.ProjectID, Deadline: deadline,
 		}); err != nil {
 			return r, nil, err
 		}
@@ -879,21 +883,23 @@ func taskRecoveryBudget(q *Request, now time.Time, t db.Task, r db.TaskRecovery)
 	return r, progress, err
 }
 
-func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskRecovery, progress []string, dutyReason string) (*agentExecution, error) {
+func admitTaskRecoveryTurn(q *Request, t db.Task, s *agentSession, r db.TaskRecovery, progress []string, reason string) (*agentExecution, error) {
 	input := fmt.Sprintf("Fleet recovery for task %s. Inspect the last execution and its report, resolve any transient blocker within current grants, and resume the existing task and worktree from retained work. Read back any uncertain external action. Leave it untouched if its outcome remains unknown. Finish outstanding acceptance checks and record the result with worker_done. Recovery turn %d of %d.",
 		firstString(deref(t.Code), t.Title), r.Turns+1, recoveryLimit)
-	if dutyReason != "" {
-		input += "\n\nDuty bot's recovery reason:\n" + dutyReason
+	if reason != "" {
+		input += "\n\nRequested recovery reason:\n" + reason
 	}
-	return admitBudgetedTaskContinuation(q, t, s, fmt.Sprintf("recover:%s:%d:%d", t.ID, r.Generation, r.Turns+1), input, progress)
+	return admitBudgetedTaskContinuation(q, t, s, fmt.Sprintf("recover:%s:%d:%d", t.ID, r.Generation, r.Turns+1), input, progress, reason != "")
 }
 
-func admitBudgetedTaskContinuation(q *Request, t db.Task, s *agentSession, requestID, input string, progress []string) (*agentExecution, error) {
+func admitBudgetedTaskContinuation(q *Request, t db.Task, s *agentSession, requestID, input string, progress []string, explicitRetry bool) (*agentExecution, error) {
 	continued, err := submitTaskContinuation(q, s, requestID, input)
 	if err != nil || continued == nil {
 		return continued, err
 	}
-	err = q.db().TaskRecoveryAdmit(q.ctx(), db.TaskRecoveryAdmitParams{TaskID: t.ID, ExecutionID: &continued.ID, Progress: progress})
+	err = q.db().TaskRecoveryAdmit(q.ctx(), db.TaskRecoveryAdmitParams{
+		TaskID: t.ID, ExecutionID: &continued.ID, Progress: progress, ExplicitRetry: explicitRetry,
+	})
 	return continued, err
 }
 
@@ -907,13 +913,18 @@ func blockedResultContinuation(q *Request, t db.Task, e *agentExecution, err err
 }
 
 func recoveryStopReason(now time.Time, r db.TaskRecovery, progress []string) string {
-	switch {
-	case !now.Before(r.Deadline):
+	if !now.Before(r.Deadline) {
 		return "Fleet reached the 90-minute automatic recovery deadline."
+	}
+	return recoveryBudgetStopReason(r, progress)
+}
+
+func recoveryBudgetStopReason(r db.TaskRecovery, progress []string) string {
+	switch {
 	case r.Turns >= recoveryLimit:
-		return "Fleet used both automatic recovery turns without a complete result."
+		return "Fleet used both recovery turns without a complete result."
 	case r.Turns > 0 && !slices.ContainsFunc(progress, func(s string) bool { return !slices.Contains(r.Progress, s) }):
-		return "The automatic recovery turn ended without new verified progress."
+		return "The recovery turn ended without new verified progress."
 	}
 	return ""
 }
@@ -930,6 +941,9 @@ func taskAutomaticStartPreview(q *Request, executionID string) (bool, time.Time,
 	check, err := q.db().TaskAutomaticStartAllowed(q.ctx(), executionID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, time.Time{}, nil
+	}
+	if check.ExplicitRetry {
+		check.Deadline = time.Time{}
 	}
 	if err != nil || !check.Allowed || check.RegisteredTaskID == "" {
 		return check.Allowed, check.Deadline, err
@@ -966,7 +980,11 @@ func reconcileAutomaticTurns(q *Request, now time.Time, t db.Task, r db.TaskReco
 			return time.Time{}, err
 		}
 		if e != nil && !e.terminal() {
-			checks = append(checks, db.TaskDeliveryOwnedChecksRow{ExecutionID: e.ID, Deadline: r.Deadline})
+			deadline := r.Deadline
+			if r.ExplicitRetry {
+				deadline = time.Time{}
+			}
+			checks = append(checks, db.TaskDeliveryOwnedChecksRow{ExecutionID: e.ID, Deadline: deadline})
 		}
 	}
 	var due time.Time
@@ -983,7 +1001,7 @@ func reconcileAutomaticTurns(q *Request, now time.Time, t db.Task, r db.TaskReco
 }
 
 func stopAutomaticTurn(q *Request, now time.Time, id string, deadline time.Time, superseded bool) error {
-	expired := !now.Before(deadline)
+	expired := !deadline.IsZero() && !now.Before(deadline)
 	if !expired && !superseded {
 		return nil
 	}

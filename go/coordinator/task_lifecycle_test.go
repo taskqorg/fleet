@@ -603,23 +603,29 @@ func TestTaskMissingResultRecovery(t *testing.T) {
 func TestTaskRecoveryLimits(t *testing.T) {
 	now := time.Now()
 	for _, tc := range []struct {
-		name     string
-		turns    int32
-		progress []string
-		age      time.Duration
-		allowed  bool
+		name      string
+		turns     int32
+		progress  []string
+		age       time.Duration
+		automatic bool
+		explicit  bool
 	}{
-		{name: "first", allowed: true},
+		{name: "first", automatic: true, explicit: true},
 		{name: "same evidence", turns: 1, progress: []string{"artifact:a"}},
 		{name: "missing evidence", turns: 1},
-		{name: "verified milestone", turns: 1, progress: []string{"artifact:a", "review:b"}, allowed: true},
+		{name: "verified milestone", turns: 1, progress: []string{"artifact:a", "review:b"}, automatic: true, explicit: true},
 		{name: "hard ceiling", turns: 2, progress: []string{"artifact:a", "review:b"}},
-		{name: "deadline wins", turns: 1, progress: []string{"artifact:a", "review:b"}, age: recoveryWindow},
+		{name: "deadline stops automatic admission", turns: 1, progress: []string{"artifact:a", "review:b"}, age: recoveryWindow, explicit: true},
+		{name: "deadline does not restore missing progress", turns: 1, age: recoveryWindow},
+		{name: "deadline does not restore spent turns", turns: 2, progress: []string{"review:b"}, age: recoveryWindow},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := db.TaskRecovery{Turns: tc.turns, Deadline: now.Add(recoveryWindow), Progress: []string{"artifact:a"}}
-			if got := recoveryStopReason(now.Add(tc.age), r, tc.progress); (got == "") != tc.allowed {
-				t.Fatalf("disposition = %q, allowed=%t", got, tc.allowed)
+			if got := recoveryStopReason(now.Add(tc.age), r, tc.progress); (got == "") != tc.automatic {
+				t.Errorf("automatic disposition = %q, allowed=%t", got, tc.automatic)
+			}
+			if got := recoveryBudgetStopReason(r, tc.progress); (got == "") != tc.explicit {
+				t.Errorf("explicit disposition = %q, allowed=%t", got, tc.explicit)
 			}
 		})
 	}
@@ -1795,13 +1801,13 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT reopened FROM problem WHERE id=$1 AND state='open'", problem).Scan(&reopened); err != nil || reopened != 1 {
 			t.Fatalf("the new failure did not reopen the same Problem: %d, %v", reopened, err)
 		}
-		checkRetry("blocked", "The automatic recovery turn ended without new verified progress.")
+		checkRetry("blocked", "The recovery turn ended without new verified progress.")
 		recover(dutyRun, problem, "retry", 409) // second turn needs verified progress
 		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', observation='confirmed', ended_at=now(),
 			data='{"report":{"outcome":"failed"}}' WHERE id=$1`, *retried.ExecutionId)
 		settleStartupTasks(e.ctx, e.app)
 		problem = assertTaskRecoveryProblem(t, e, taskID, "worker_incomplete", "reported that the task is incomplete")
-		checkRetry("blocked", "The automatic recovery turn ended without new verified progress.")
+		checkRetry("blocked", "The recovery turn ended without new verified progress.")
 		recover(dutyRun, problem, "offer", 409)
 		stale := newID()
 		lifecycleSQL(t, e, `INSERT INTO question (id,kind,project_id,text,asked_by,data)
@@ -2700,7 +2706,7 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 						t.Errorf("task next action = %+v, want idle pull request explanation", next)
 					}
 					for _, action := range []string{"retry", "fail"} {
-						if got := recoveryControlReady(q, task, db.TaskAcceptanceExecutionRow{}, "delivery", action, false); !errors.Is(got, errRecoveryDeliveryPending) {
+						if got := recoveryControlReady(q, task, db.TaskAcceptanceExecutionRow{}, recoveryExhaustedStall, action, false); !errors.Is(got, errRecoveryDeliveryPending) {
 							t.Errorf("%s = %v, want pending delivery refusal", action, got)
 						}
 					}
@@ -2722,6 +2728,130 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 				t.Fatalf("phase = %q, want stuck (%v)", phase, err)
 			}
 		})
+	}
+}
+
+func TestExpiredRecoveryExplicitRetry(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	const reason = "Inspected the retained work and confirmed it can continue"
+	id, sid, original := newID(), newID(), newID()
+	lifecycleTask(t, e, id, sid, original, "failed")
+	lifecycleSQL(t, e, "UPDATE task SET project_id=$2 WHERE id=$1", id, project)
+	lifecycleSQL(t, e, "UPDATE session SET project_id=$2 WHERE id=$1", sid, project)
+	lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", original, project)
+	deadline := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Minute)
+	lifecycleSQL(t, e, "INSERT INTO task_recovery(task_id,project_id,deadline) VALUES($1,$2,$3)", id, project, deadline)
+	wake := func() {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return wakeTask(q, id)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
+	}
+	wake()
+	assertRuns := func(want int) {
+		t.Helper()
+		var count int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM execution WHERE task_id=$1", id).
+			Scan(&count); err != nil || count != want {
+			t.Fatalf("task executions = %d, want %d (%v)", count, want, err)
+		}
+	}
+	assertRuns(1)
+	problem := func() string {
+		t.Helper()
+		var problemID string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT id FROM problem WHERE cause=$1 AND state='open'",
+			taskRecoveryCause(id, recoveryExhaustedStall)).Scan(&problemID); err != nil {
+			t.Fatal(err)
+		}
+		return problemID
+	}
+	headers := e.ownerHeaders()
+	check := func(problemID, status, refusal string) {
+		t.Helper()
+		var detail contract.ProblemGetReply
+		e.opInto(t, "problem_get", doc{"id": problemID}, headers, &detail)
+		if detail.Recovery == nil || !slices.ContainsFunc(detail.Recovery.Actions, func(action contract.ProblemRecoveryAction) bool {
+			return action.Action == "retry" && action.Status == status && deref(action.Reason) == refusal
+		}) {
+			t.Fatalf("retry preview should be %s (%q): %+v", status, refusal, detail.Recovery)
+		}
+	}
+	retry := func(problemID string, turn int) string {
+		t.Helper()
+		check(problemID, "eligible", "")
+		var reply contract.ProblemRecoverReply
+		e.opInto(t, "problem_recover", doc{"id": problemID, "action": "retry", "reason": reason}, headers, &reply)
+		if reply.ExecutionId == nil || reply.Problem.State != "closed" || reply.Problem.Note != reason {
+			t.Fatalf("retry did not retain its reason and settle the Problem: %+v", reply)
+		}
+		run := *reply.ExecutionId
+		wake()
+		if err := auditAutomaticDeadlines(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			allowed, cutoff, err := taskAutomaticStartAllowed(q, run)
+			if err != nil || !allowed || !cutoff.IsZero() {
+				t.Errorf("host handout after expiry: allowed=%v cutoff=%v (%v)", allowed, cutoff, err)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var session, director, firstState, retryState string
+		var turns, generation int
+		var retained time.Time
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT x.session_id,x.directed_by,original.state,x.state,r.turns,r.generation,r.deadline
+			FROM execution x JOIN task_recovery r ON r.execution_id=x.id CROSS JOIN execution original
+			WHERE x.id=$1 AND original.id=$2`, run, original).
+			Scan(&session, &director, &firstState, &retryState, &turns, &generation, &retained); err != nil ||
+			session != sid || director != testOwnerEmail || firstState != "failed" || retryState != "preparing" ||
+			turns != turn || generation != 1 || !retained.Equal(deadline) {
+			t.Fatalf("retained work or budget changed: session=%s director=%s states=%s/%s turns=%d generation=%d deadline=%v (%v)",
+				session, director, firstState, retryState, turns, generation, retained, err)
+		}
+		return run
+	}
+	refuse := func(problemID, refusal string) {
+		t.Helper()
+		check(problemID, "blocked", refusal)
+		code, body := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{"id": problemID, "action": "retry", "reason": reason}, headers)
+		if code != 409 || body["message"] != refusal {
+			t.Fatalf("retry returned %d %v, want 409 %q", code, body, refusal)
+		}
+	}
+	finish := func(run string) {
+		t.Helper()
+		lifecycleSQL(t, e, "UPDATE execution SET state='failed',ended_at=now() WHERE id=$1", run)
+		wake()
+	}
+	progress := func() {
+		t.Helper()
+		dep := newID()
+		lifecycleSQL(t, e, "INSERT INTO task(id,project_id,title,state) VALUES($1,$2,'Verified prerequisite','completed')", dep, project)
+		lifecycleSQL(t, e, "INSERT INTO task_dependency(task_id,depends_on_task_id,kind) VALUES($1,$2,'blocks')", id, dep)
+	}
+
+	first := retry(problem(), 1)
+	finish(first)
+	refuse(problem(), "The recovery turn ended without new verified progress.")
+	progress()
+	second := retry(problem(), 2)
+	finish(second)
+	progress()
+	refuse(problem(), "Fleet used both recovery turns without a complete result.")
+	assertRuns(3)
+	var recorded int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log
+		WHERE target='task:'||$1 AND field='recovery' AND value='"retry"' AND payload->>'note'=$2
+		AND position($3 IN payload->>'reason')>0`, id, recoveryExhaustedStall, reason).
+		Scan(&recorded); err != nil || recorded != 2 {
+		t.Fatalf("recorded retries from expired Problem = %d, want two (%v)", recorded, err)
 	}
 }
 

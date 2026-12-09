@@ -417,7 +417,8 @@ INSERT INTO task_recovery(task_id,project_id,deadline) VALUES ($1,$2,$3) ON CONF
 SELECT * FROM task_recovery WHERE task_id=$1;
 
 -- name: TaskRecoveryAdmit :exec
-UPDATE task_recovery SET turns=turns+1,execution_id=$2,progress=coalesce(sqlc.arg(progress)::text[],'{}'::text[]) WHERE task_id=$1;
+UPDATE task_recovery SET turns=turns+1,execution_id=$2,progress=coalesce(sqlc.arg(progress)::text[],'{}'::text[]),
+ explicit_retry=sqlc.arg(explicit_retry) WHERE task_id=$1;
 
 -- name: TaskRecoveryProgress :many
 SELECT ('artifact:'||a.id)::text AS milestone FROM artifact a LEFT JOIN execution e ON e.id=a.execution_id
@@ -447,22 +448,22 @@ FOR SHARE OF t;
 -- name: TaskAutomaticStartAllowed :one
 -- Absence means an ordinary (non-automatic) turn. Preview can read this
 -- predicate in its snapshot, while dispatch first locks the task row.
-SELECT coalesce((a.deadline>clock_timestamp() AND t.state IN ('queued','in_progress','waiting')
+SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state IN ('queued','in_progress','waiting')
  AND CASE WHEN a.verification_key IS NULL THEN dr.task_id IS NULL
           ELSE dr.verification_key=a.verification_key AND dr.proof->>'delivered'='true' END
  AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
    AND qq.kind IN ('agent_question','operator_decision','secret'))
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
    WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IS DISTINCT FROM 'completed')
-),false)::boolean AS allowed,a.deadline,
+),false)::boolean AS allowed,a.deadline,a.explicit_retry,
  CASE WHEN sqlc.arg(execution_id)::text IN (
        t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId',
        t.completion_requirements->'liveCheckRegistration'->'recheck'->'receipt'->>'executionId')
       THEN t.id ELSE '' END::text AS registered_task_id
 FROM (
- SELECT r.task_id,r.deadline,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=sqlc.arg(execution_id)::text
+ SELECT r.task_id,r.deadline,r.explicit_retry,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=sqlc.arg(execution_id)::text
  UNION ALL
- SELECT v.task_id,v.deadline,v.verification_key FROM task_delivery_verification v WHERE v.execution_id=sqlc.arg(execution_id)::text
+ SELECT v.task_id,v.deadline,false,v.verification_key FROM task_delivery_verification v WHERE v.execution_id=sqlc.arg(execution_id)::text
 ) a JOIN task t ON t.id=a.task_id
 LEFT JOIN task_delivery_result dr ON dr.task_id=t.id;
 
@@ -509,7 +510,7 @@ SELECT (count(*) FILTER (WHERE disposition IS NULL))::bigint AS pending,
 FROM task_wake;
 
 -- name: TaskRecoveryReauthorize :exec
-UPDATE task_recovery SET generation=generation+1,turns=0,execution_id=NULL,progress='{}',deadline=$2 WHERE task_id=$1;
+UPDATE task_recovery SET generation=generation+1,turns=0,execution_id=NULL,progress='{}',deadline=$2,explicit_retry=false WHERE task_id=$1;
 
 -- name: TaskGeneratedRecoveryDecisions :many
 SELECT id,coalesce(data->>'taskRecovery','')::text AS cause FROM question
@@ -586,7 +587,7 @@ SELECT seq,owner_bot_id,text FROM problem WHERE state='open' AND source='task-re
 
 -- name: TaskAutomaticOverdue :many
 SELECT e.id FROM (
- SELECT execution_id,deadline FROM task_recovery WHERE execution_id IS NOT NULL AND deadline<=now()
+ SELECT execution_id,deadline FROM task_recovery WHERE execution_id IS NOT NULL AND NOT explicit_retry AND deadline<=now()
  UNION ALL
  SELECT execution_id,deadline FROM task_delivery_verification WHERE deadline<=now()
 ) automatic JOIN execution e ON e.id=automatic.execution_id

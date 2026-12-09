@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"strings"
-	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -89,7 +88,7 @@ func previewTaskRecoveryRetry(q *Request, t db.Task, latest db.TaskAcceptanceExe
 		if err != nil {
 			return err
 		}
-		if stop := recoveryStopReason(time.Now(), r, progress); stop != "" {
+		if stop := recoveryBudgetStopReason(r, progress); stop != "" {
 			return fail(409, stop)
 		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {

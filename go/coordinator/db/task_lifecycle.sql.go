@@ -209,7 +209,7 @@ func (q *Queries) TaskAskerQuestion(ctx context.Context, id string) (Question, e
 
 const taskAutomaticOverdue = `-- name: TaskAutomaticOverdue :many
 SELECT e.id FROM (
- SELECT execution_id,deadline FROM task_recovery WHERE execution_id IS NOT NULL AND deadline<=now()
+ SELECT execution_id,deadline FROM task_recovery WHERE execution_id IS NOT NULL AND NOT explicit_retry AND deadline<=now()
  UNION ALL
  SELECT execution_id,deadline FROM task_delivery_verification WHERE deadline<=now()
 ) automatic JOIN execution e ON e.id=automatic.execution_id
@@ -238,22 +238,22 @@ func (q *Queries) TaskAutomaticOverdue(ctx context.Context, limit int32) ([]stri
 }
 
 const taskAutomaticStartAllowed = `-- name: TaskAutomaticStartAllowed :one
-SELECT coalesce((a.deadline>clock_timestamp() AND t.state IN ('queued','in_progress','waiting')
+SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state IN ('queued','in_progress','waiting')
  AND CASE WHEN a.verification_key IS NULL THEN dr.task_id IS NULL
           ELSE dr.verification_key=a.verification_key AND dr.proof->>'delivered'='true' END
  AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
    AND qq.kind IN ('agent_question','operator_decision','secret'))
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
    WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IS DISTINCT FROM 'completed')
-),false)::boolean AS allowed,a.deadline,
+),false)::boolean AS allowed,a.deadline,a.explicit_retry,
  CASE WHEN $1::text IN (
        t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId',
        t.completion_requirements->'liveCheckRegistration'->'recheck'->'receipt'->>'executionId')
       THEN t.id ELSE '' END::text AS registered_task_id
 FROM (
- SELECT r.task_id,r.deadline,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=$1::text
+ SELECT r.task_id,r.deadline,r.explicit_retry,NULL::text AS verification_key FROM task_recovery r WHERE r.execution_id=$1::text
  UNION ALL
- SELECT v.task_id,v.deadline,v.verification_key FROM task_delivery_verification v WHERE v.execution_id=$1::text
+ SELECT v.task_id,v.deadline,false,v.verification_key FROM task_delivery_verification v WHERE v.execution_id=$1::text
 ) a JOIN task t ON t.id=a.task_id
 LEFT JOIN task_delivery_result dr ON dr.task_id=t.id
 `
@@ -261,6 +261,7 @@ LEFT JOIN task_delivery_result dr ON dr.task_id=t.id
 type TaskAutomaticStartAllowedRow struct {
 	Allowed          bool
 	Deadline         time.Time
+	ExplicitRetry    bool
 	RegisteredTaskID string
 }
 
@@ -269,7 +270,12 @@ type TaskAutomaticStartAllowedRow struct {
 func (q *Queries) TaskAutomaticStartAllowed(ctx context.Context, executionID string) (TaskAutomaticStartAllowedRow, error) {
 	row := q.db.QueryRow(ctx, taskAutomaticStartAllowed, executionID)
 	var i TaskAutomaticStartAllowedRow
-	err := row.Scan(&i.Allowed, &i.Deadline, &i.RegisteredTaskID)
+	err := row.Scan(
+		&i.Allowed,
+		&i.Deadline,
+		&i.ExplicitRetry,
+		&i.RegisteredTaskID,
+	)
 	return i, err
 }
 
@@ -1250,17 +1256,24 @@ func (q *Queries) TaskProblemWake(ctx context.Context, problemIds []string) ([]s
 }
 
 const taskRecoveryAdmit = `-- name: TaskRecoveryAdmit :exec
-UPDATE task_recovery SET turns=turns+1,execution_id=$2,progress=coalesce($3::text[],'{}'::text[]) WHERE task_id=$1
+UPDATE task_recovery SET turns=turns+1,execution_id=$2,progress=coalesce($3::text[],'{}'::text[]),
+ explicit_retry=$4 WHERE task_id=$1
 `
 
 type TaskRecoveryAdmitParams struct {
-	TaskID      string
-	ExecutionID *string
-	Progress    []string
+	TaskID        string
+	ExecutionID   *string
+	Progress      []string
+	ExplicitRetry bool
 }
 
 func (q *Queries) TaskRecoveryAdmit(ctx context.Context, arg TaskRecoveryAdmitParams) error {
-	_, err := q.db.Exec(ctx, taskRecoveryAdmit, arg.TaskID, arg.ExecutionID, arg.Progress)
+	_, err := q.db.Exec(ctx, taskRecoveryAdmit,
+		arg.TaskID,
+		arg.ExecutionID,
+		arg.Progress,
+		arg.ExplicitRetry,
+	)
 	return err
 }
 
@@ -1282,7 +1295,7 @@ func (q *Queries) TaskRecoveryDecision(ctx context.Context, arg TaskRecoveryDeci
 }
 
 const taskRecoveryGet = `-- name: TaskRecoveryGet :one
-SELECT task_id, project_id, deadline, generation, turns, execution_id, progress FROM task_recovery WHERE task_id=$1
+SELECT task_id, project_id, deadline, generation, turns, execution_id, progress, explicit_retry FROM task_recovery WHERE task_id=$1
 `
 
 func (q *Queries) TaskRecoveryGet(ctx context.Context, taskID string) (TaskRecovery, error) {
@@ -1296,6 +1309,7 @@ func (q *Queries) TaskRecoveryGet(ctx context.Context, taskID string) (TaskRecov
 		&i.Turns,
 		&i.ExecutionID,
 		&i.Progress,
+		&i.ExplicitRetry,
 	)
 	return i, err
 }
@@ -1357,7 +1371,7 @@ func (q *Queries) TaskRecoveryProgress(ctx context.Context, taskID *string) ([]s
 }
 
 const taskRecoveryReauthorize = `-- name: TaskRecoveryReauthorize :exec
-UPDATE task_recovery SET generation=generation+1,turns=0,execution_id=NULL,progress='{}',deadline=$2 WHERE task_id=$1
+UPDATE task_recovery SET generation=generation+1,turns=0,execution_id=NULL,progress='{}',deadline=$2,explicit_retry=false WHERE task_id=$1
 `
 
 type TaskRecoveryReauthorizeParams struct {
