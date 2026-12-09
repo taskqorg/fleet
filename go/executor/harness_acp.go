@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"fleet/contract"
 )
 
 type acpSession struct {
@@ -286,7 +288,8 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 		return []M{reply}, M{"type": "permission.refused", "native": v}, false, nil
 	}
 	if f.Error.Set {
-		return nil, nil, false, fmt.Errorf("ACP request failed (code %s); no replay", f.errorCode())
+		ev := acpQuotaRejection(f, v)
+		return nil, ev, false, fmt.Errorf("ACP request failed (code %s); no replay", f.errorCode())
 	}
 	if f.ID.Set && !f.resultObject() {
 		return nil, nil, false, errors.New("ACP response missing successful result")
@@ -409,4 +412,41 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 		}
 	}
 	return nil, nil, false, nil
+}
+
+// acpQuotaRejection emits a rejected limit_reading event when an ACP JSON-RPC error indicates a quota or rate-limit rejection.
+func acpQuotaRejection(f rpcFrame, raw M) M {
+	errObj, _ := f.Error.V.(map[string]any)
+	rawMsg, _ := errObj["message"].(string)
+	msg := strings.ToLower(rawMsg)
+	code := f.errorCode()
+	isQuota := code == "429" ||
+		strings.Contains(msg, "quota") ||
+		strings.Contains(msg, "rate limit") ||
+		strings.Contains(msg, "rate_limit") ||
+		strings.Contains(msg, "resource_exhausted") ||
+		strings.Contains(msg, "too many requests")
+	if !isQuota {
+		return nil
+	}
+	status := "rejected"
+	w := contract.LimitWindow{
+		Period: "weekly",
+		Status: &status,
+	}
+	if data, ok := errObj["data"].(map[string]any); ok {
+		if ms, ok := num(data["resetsAt"]); ok && ms > 0 {
+			v := int64(ms)
+			w.ResetsAt = &v
+		} else if sec, ok := num(data["retryAfter"]); ok && sec > 0 {
+			v := nowMs() + int64(sec*1000)
+			w.ResetsAt = &v
+		}
+	}
+	return M{
+		"type":     "limit_reading",
+		"source":   "run",
+		"readings": []contract.LimitWindow{w},
+		"native":   raw,
+	}
 }

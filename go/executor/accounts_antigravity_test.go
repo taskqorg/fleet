@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"fleet/contract"
+)
 
 // Requirement: agy /usage (agy 1.5.10, live answer of 2026-11-25) becomes limit windows: used percent, period, model
 // group and reset; an unstarted window (reset at the epoch) has no reset time; other lines are ignored.
@@ -25,5 +29,34 @@ func TestAntigravityUsageWindows(t *testing.T) {
 	}
 	if len(antigravityUsageWindows("Remaining credits\t0\n")) != 0 {
 		t.Fatal("a credits line is not a window")
+	}
+}
+
+// Requirement: an ACP quota/rate-limit error emits a rejected limit_reading event with resetsAt so placement fails over.
+// Risk: quota exhaustion causes repeated failures on the same account instead of failover.
+func TestAntigravityQuotaRejection(t *testing.T) {
+	s := &acpSession{stage: 5}
+	resetsAt := float64(1796085899000)
+	_, ev, _, err := s.Receive(M{
+		"jsonrpc": "2.0",
+		"id":      5,
+		"error": M{
+			"code":    429,
+			"message": "Resource exhausted: quota exceeded",
+			"data":    M{"resetsAt": resetsAt},
+		},
+	})
+	if err == nil {
+		t.Fatal("expected error for 429 ACP response")
+	}
+	if ev == nil || ev["type"] != "limit_reading" {
+		t.Fatalf("expected limit_reading event, got %+v", ev)
+	}
+	readings, ok := ev["readings"].([]contract.LimitWindow)
+	if !ok || len(readings) != 1 || readings[0].Status == nil || *readings[0].Status != "rejected" {
+		t.Fatalf("expected rejected reading, got %+v", ev["readings"])
+	}
+	if readings[0].ResetsAt == nil || *readings[0].ResetsAt != int64(resetsAt) {
+		t.Fatalf("expected resetsAt %d, got %v", int64(resetsAt), readings[0].ResetsAt)
 	}
 }
