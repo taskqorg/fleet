@@ -872,7 +872,7 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 	var parts []threadPart
 	if len(t.IfChanged) > 0 {
 		var err error
-		if parts, cursor, limits, err = triggerChanges(q, t, target, dir, now); err != nil {
+		if parts, cursor, limits, err = triggerChanges(q, t, target, dir, now, manual); err != nil {
 			return false, err
 		}
 	}
@@ -916,7 +916,7 @@ func triggerCheck(q *Request, t db.Trigger, target triggerTarget, now time.Time,
 		if all.IfChanged != nil {
 			sharedScan = true
 			shared = sources[1:]
-			if parts, cursor, st.LimitsSignaled, err = triggerChanges(q, all, target, dir, now, sources...); err != nil {
+			if parts, cursor, st.LimitsSignaled, err = triggerChanges(q, all, target, dir, now, manual, sources...); err != nil {
 				return false, err
 			}
 			if st.LimitsSignaled == nil {
@@ -1279,7 +1279,7 @@ func triggerChangeText(project string, parts []string) string {
 
 // triggerChanges: the changes after the trigger's cursor that its condition names, classified by trigger_focus.go,
 // and the cursor and sent limits keys after them.
-func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person, now time.Time, sources ...db.Trigger) ([]threadPart, int64, []string, error) {
+func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person, now time.Time, manual bool, sources ...db.Trigger) ([]threadPart, int64, []string, error) {
 	var focus []string
 	var self, botID string
 	if target.bot != nil {
@@ -1406,7 +1406,7 @@ func triggerChanges(q *Request, t db.Trigger, target triggerTarget, dir *Person,
 				}
 			}
 			// A task can make several transitions in one page; a superseded execution signal can precede a qualifying one.
-			s, err := classify(q, c, target)
+			s, err := classify(q, c, target, manual)
 			if err != nil {
 				return nil, t.ChangeCursor, t.LimitsSignaled, err
 			}

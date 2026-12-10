@@ -297,7 +297,7 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 						if err != nil {
 							return err
 						}
-						parts, _, _, err := triggerChanges(q, db.Trigger{IfChanged: []string{"question"}}, target, director, time.Now())
+						parts, _, _, err := triggerChanges(q, db.Trigger{IfChanged: []string{"question"}}, target, director, time.Now(), false)
 						if err == nil && !slices.ContainsFunc(parts, func(part threadPart) bool {
 							return part.Text == "question "+reply.Id+" answered on task "+taskID
 						}) {

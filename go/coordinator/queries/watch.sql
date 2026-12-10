@@ -20,6 +20,7 @@ SELECT coalesce(c.task_watch_state, CASE WHEN t.pause_reason = 'held' THEN 'held
                 AND earlier.id = c.id AND earlier.at = c.at)
             ELSE false END::bool AS state_changed,
        (c.task_watch_state IS NULL)::bool AS legacy, t.state_at,
+       (coalesce(c.task_watch_state = 'waiting', false) AND t.state IN ('completed', 'failed', 'cancelled'))::bool AS superseded_wait,
        -- Queued work Fleet does not start itself: its start failed (wait_reason), or its bot starts it (DispStartableTasks).
        (t.wait_reason IS NOT NULL OR EXISTS (
           SELECT 1 FROM bot_task bt WHERE bt.task_id = t.id AND bt.link_kind = 'managed'))::bool AS needs_start

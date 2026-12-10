@@ -92,14 +92,14 @@ func taskStateWakes(state string, needsStart bool) bool {
 }
 
 // classify: one scoped change; "" drops it (§5 table).
-func classify(q *Request, c change, target triggerTarget) (string, error) {
+func classify(q *Request, c change, target triggerTarget, manual bool) (string, error) {
 	switch c.Kind {
 	case "task":
 		t, err := q.db().TaskWatchState(q.ctx(), db.TaskWatchStateParams{Seq: c.Seq, ID: c.Id})
 		if errors.Is(err, pgx.ErrNoRows) || err == nil && !t.StateChanged {
 			return "", nil
 		}
-		if err != nil || !taskStateWakes(t.State, t.NeedsStart) {
+		if err != nil || !taskStateWakes(t.State, t.NeedsStart) || (!manual && t.SupersededWait) {
 			return "", err
 		}
 		line := "task " + c.Id + " now " + t.State
