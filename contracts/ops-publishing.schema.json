@@ -454,7 +454,8 @@
         "mergeable": {"type": "string"},
         "autoMergeEnabled": {"type": "boolean"},
         "mergeMethod": {"type": "string"},
-        "sourceExecutionId": {"type": "string"}
+        "sourceExecutionId": {"type": "string"},
+        "advice": {"type": "string"}
       }
     },
     "PublishingStatusReply": {
@@ -465,6 +466,7 @@
         "refreshedAt": {"type": ["string", "null"]},
         "source": {"$ref": "ops-executions.schema.json#/$defs/DeliverySource"},
         "error": {"type": "string"},
+        "advice": {"type": "string"},
         "items": {"type": "array", "items": {"$ref": "ops-executions.schema.json#/$defs/DeliveryItem"}},
         "records": {"type": "array", "items": {"$ref": "#/$defs/PublishingRecord"}},
         "capabilities": {"type": "array", "items": {"$ref": "#/$defs/PublishingCapability"}},
@@ -566,7 +568,8 @@
         "independentReview": {"type": "boolean"},
         "readbackVerified": {"type": "boolean"},
         "targetUrl": {"type": "string"},
-        "updatedAt": {"type": "string"}
+        "updatedAt": {"type": "string"},
+        "advice": {"type": "string"}
       }
     },
     "PublishingMarkReadyRequest": {

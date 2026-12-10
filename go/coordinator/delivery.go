@@ -1141,6 +1141,14 @@ func gitlabDeliveryStages(project, host, repo string, g glRepo, now time.Time) (
 			st = contract.DeliveryStagePrFailed
 			since = firstString(m.UpdatedAt, since)
 		}
+		if m.DetailedMergeStatus != "" || m.HasConflicts {
+			readAt := g.openReadAt
+			if readAt.IsZero() {
+				readAt = now
+			}
+			obs := forgeBaseState("gitlab", "", m.DetailedMergeStatus, m.HasConflicts, m.SHA, readAt)
+			recordDeliveryBaseObservation(project, "gitlab", host, repo, m.IID, m.SourceBranch, m.TargetBranch, obs)
+		}
 		items = append(items, mkItem(m, st, since))
 	}
 	for _, m := range g.merged {

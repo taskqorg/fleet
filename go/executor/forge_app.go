@@ -216,9 +216,15 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	pr := typed[forgePRView](out)
 	adapter := githubAdapter{host: ref.Host}
 	view := pubView{Number: pr.Number, URL: pr.URL, Title: pr.Title, IsDraft: pr.IsDraft, HeadRefOid: pr.HeadRefOid,
-		HeadRefName: pr.HeadRefName, BaseRefName: pr.BaseRefName, State: pr.State, AutoMergeEnabled: typed[bool](out["autoMergeEnabled"])}
+		HeadRefName: pr.HeadRefName, BaseRefName: pr.BaseRefName, State: pr.State, AutoMergeEnabled: typed[bool](out["autoMergeEnabled"]),
+		Mergeable: pr.Mergeable, MergeStateStatus: pr.MergeStateStatus}
 	if action != "status" {
 		view.State = "OPEN"
+	} else if strings.EqualFold(pr.State, "OPEN") {
+		obs := contract.ForgeBaseState(ref.Provider, pr.Mergeable, pr.MergeStateStatus, false, pr.HeadRefOid, time.Now().UTC())
+		if advice := contract.FormatBaseAdvice(obs, pr.BaseRefName, false); advice != "" {
+			out["advice"] = advice
+		}
 	}
 	journalResult := out
 	if action != "status" && !remotePush {

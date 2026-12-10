@@ -1750,6 +1750,7 @@ func (v *ForgeLogin) Validate() error {
 
 type ForgeReviewReply struct {
 	Actor             string  `json:"actor"`
+	Advice            *string `json:"advice,omitempty"`
 	ArtifactId        string  `json:"artifactId"`
 	ArtifactSha256    string  `json:"artifactSha256"`
 	ExecutionId       string  `json:"executionId"`

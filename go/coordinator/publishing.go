@@ -56,6 +56,7 @@ var (
 type cachedPublishingRecord struct {
 	contract.PublishingRecord
 	observedAt time.Time
+	base       baseStateObservation
 }
 
 func publishingRecordKey(projectID string, r contract.PublishingRecord) string {
@@ -580,7 +581,12 @@ func publishingStatus(q *Request, r *contract.PublishingStatusRequest) (contract
 	if err != nil {
 		return none, err
 	}
+	advice, err := publishingStatusAdvice(q, r, items, recs)
+	if err != nil {
+		return none, err
+	}
 	return contract.PublishingStatusReply{
+		Advice:       optStr(advice),
 		Capabilities: caps,
 		Error:        base.Error,
 		Items:        items,
@@ -831,6 +837,8 @@ func threadDeliveryStage(raw []byte) (*contract.ThreadDeliveryStage, error) {
 
 type publishingStatusFacts struct {
 	MergeStateStatus  string                                             `json:"mergeStateStatus"`
+	Mergeable         string                                             `json:"mergeable"`
+	HasConflicts      bool                                               `json:"has_conflicts"`
 	Cancelled         bool                                               `json:"cancelled"`
 	AlreadyInactive   bool                                               `json:"alreadyInactive"`
 	MergeQueueEntry   *struct{ State string }                            `json:"mergeQueueEntry"`
@@ -1004,13 +1012,19 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 			}
 		}
 		afterCommit(wq, func() {
+			facts := publishingFacts(*b)
+			hasBase := publishingHasBaseFields(*b, facts)
+			baseObs := baseStateFromPublishingRecord(*b, facts, observationTime)
 			pubMu.Lock()
 			if outcome == "completed" && rec.Number > 0 {
 				key := publishingRecordKey(rec.ProjectId, rec)
 				if action != projectpublisher.ClosePR {
 					old := pubRecords[key]
 					if old.observedAt.IsZero() || !observationTime.Before(old.observedAt) {
-						pubRecords[key] = cachedPublishingRecord{PublishingRecord: rec, observedAt: observationTime}
+						if !hasBase && old.base.Class != "" && old.base.Head == b.HeadSha {
+							baseObs = old.base
+						}
+						pubRecords[key] = cachedPublishingRecord{PublishingRecord: rec, observedAt: observationTime, base: baseObs}
 					}
 				} else if cached := pubRecords[key]; deref(cached.HeadSha) == b.HeadSha {
 					// The audit retains the close receipt. Delivery's open list comes from the forge.
@@ -1029,6 +1043,9 @@ func publishingRecordRoute(q *Request, b *contract.PublishingHostRecord) (contra
 				pubIdempotent[publishingIdempotencyKey(rec.ProjectId, action, *b.RequestId)] = b.Result
 			}
 			pubMu.Unlock()
+			if outcome == "completed" && action != projectpublisher.ClosePR && rec.Number > 0 && hasBase {
+				recordDeliveryBaseObservation(rec.ProjectId, string(rec.Provider), rec.Host, rec.Repo, rec.Number, deref(rec.Branch), firstString(deref(rec.BaseBranch), "main"), baseObs)
+			}
 			publishingWakeCommand(cmdID)
 		})
 		return nil

@@ -251,6 +251,7 @@ func verifyForgeReview(q *Request, b *contract.ForgeReviewRequest, appRoute bool
 		independent bool
 		targetURL   string
 		repoRef     contract.RepoRef
+		baseAdvice  string
 	)
 	err := q.app.store.Read(q.ctx(), q, func(rq *Request) error {
 		c, err := commandOf(rq, b.HostId, b.ExecutionId, b.CommandId, "Command rejected")
@@ -364,6 +365,10 @@ func verifyForgeReview(q *Request, b *contract.ForgeReviewRequest, appRoute bool
 		if !independent {
 			return fail(409, selfReviewRefusal(b.HeadSha, b.Branch))
 		}
+		baseAdvice, err = headBaseAdvice(rq, projectID, repoRef.Provider, repoRef.Host, b.Repo, b.Branch, "", b.HeadSha, false)
+		if err != nil {
+			return err
+		}
 		return nil
 	})
 	if err != nil {
@@ -463,6 +468,7 @@ func verifyForgeReview(q *Request, b *contract.ForgeReviewRequest, appRoute bool
 		Provider:          optStr(repoRef.Provider),
 		Host:              optStr(repoRef.Host),
 		ProviderActor:     optStr(providerActor),
+		Advice:            optStr(baseAdvice),
 	}, nil
 }
 

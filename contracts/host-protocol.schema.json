@@ -3296,6 +3296,9 @@
         },
         "providerActor": {
           "type": "string"
+        },
+        "advice": {
+          "type": "string"
         }
       }
     },

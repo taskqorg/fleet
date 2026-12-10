@@ -251,6 +251,64 @@ func TestCodeReviewNeedsIndependentReviewer(t *testing.T) {
 	}
 	accepted("a detached reviewer's inline verdict", reportText(detached, "**head_sha:** `"+head+"`\n\n## Verdict: **Pass** — no findings.\n"), detached)
 	accepted("a detached reviewer", report(detached), detached)
+	if err := env.ownerStore.Write(env.ctx, nil, []string{GLOBAL}, func(wq *Request) error {
+		otherBranch := contract.PublishingHostRecord{
+			ProjectId: ptr("fleet"), SourceExecutionId: &source, Number: 1855, State: "OPEN",
+			IsDraft: true, Provider: "github", Host: "github.com", Repo: projectpublisher.Repo,
+			Branch: "fleet/other-branch", BaseBranch: ptr("main"), HeadSha: head,
+			Mergeable: ptr("CONFLICTING"),
+			Result:    json.RawMessage(`{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY","observedAt":"2026-12-10T09:11:00Z"}`),
+		}
+		return audit(wq, "publishing:"+projectpublisher.Repo, "status", nil, otherBranch, auditExtra{ProjectID: ptr("fleet")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if reply, err := record(report(detached)); err != nil || !reply.Verified || !strings.Contains(deref(reply.Advice), "base: unknown") {
+		t.Fatalf("review without existing publishing record for this branch = %+v, %v, want verified with base: unknown advice", reply, err)
+	}
+	if err := env.ownerStore.Write(env.ctx, nil, []string{GLOBAL}, func(wq *Request) error {
+		rec := contract.PublishingHostRecord{
+			ProjectId: ptr("fleet"), SourceExecutionId: &source, Number: 1856, State: "OPEN",
+			IsDraft: true, Provider: "github", Host: "github.com", Repo: projectpublisher.Repo,
+			Branch: "fleet/" + writer, BaseBranch: ptr("main"), HeadSha: head,
+			Mergeable: ptr("CONFLICTING"),
+			Result:    json.RawMessage(`{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY","observedAt":"2026-12-10T09:12:00Z"}`),
+		}
+		return audit(wq, "publishing:"+projectpublisher.Repo, "status", nil, rec, auditExtra{ProjectID: ptr("fleet")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if reply, err := record(report(detached)); err != nil || !reply.Verified ||
+		!strings.Contains(deref(reply.Advice), "base: conflicts with main") ||
+		!strings.Contains(deref(reply.Advice), "Rebase before the next review request.") {
+		t.Fatalf("review with conflicting publishing record = %+v, %v, want verified with base-conflict advice", reply, err)
+	}
+	if err := env.ownerStore.Write(env.ctx, nil, []string{GLOBAL}, func(wq *Request) error {
+		rec := contract.PublishingHostRecord{
+			ProjectId: ptr("fleet"), SourceExecutionId: &source, Number: 1856, State: "OPEN",
+			IsDraft: false, Provider: "github", Host: "github.com", Repo: projectpublisher.Repo,
+			Branch: "fleet/" + writer, BaseBranch: ptr("main"), HeadSha: head,
+			Mergeable: ptr("MERGEABLE"),
+			Result:    json.RawMessage(`{"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN","observedAt":"2026-12-10T09:15:00Z"}`),
+		}
+		return audit(wq, "publishing:"+projectpublisher.Repo, "status", nil, rec, auditExtra{ProjectID: ptr("fleet")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if reply, err := record(report(detached)); err != nil || !reply.Verified || deref(reply.Advice) != "" {
+		t.Fatalf("review with clean publishing record = %+v, %v, want verified with no advice", reply, err)
+	}
+	// Cross-source ambiguity: a second PR number in deliveryBaseObs for the same branch and SHA forces base: unknown.
+	recordDeliveryBaseObservation("fleet", "github", "github.com", projectpublisher.Repo, 1857, "fleet/"+writer, "release",
+		forgeBaseState("github", "CONFLICTING", "DIRTY", false, head, time.Date(2026, 12, 10, 9, 16, 0, 0, time.UTC)))
+	t.Cleanup(func() {
+		deliveryBaseMu.Lock()
+		delete(deliveryBaseObs, deliveryBaseKey("fleet", "github", "github.com", projectpublisher.Repo, 1857))
+		deliveryBaseMu.Unlock()
+	})
+	if reply, err := record(report(detached)); err != nil || !reply.Verified || !strings.Contains(deref(reply.Advice), "base: unknown") {
+		t.Fatalf("review with ambiguous PR numbers across audit and cache = %+v, %v, want verified with base: unknown", reply, err)
+	}
 
 	// pipelineStep starts the review step of a reviewed coding pipeline for the candidate head and returns its execution.
 	pipelineStep := func(candidate string) string {

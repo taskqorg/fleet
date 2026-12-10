@@ -58,7 +58,15 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	if pr.State != "open" {
 		return o, errors.New("GitHub returned an unknown pull request state")
 	}
-	o.draft, o.rebase = pr.Draft, pr.MergeState == "dirty" || pr.MergeState == "behind" || pr.Mergeable != nil && !*pr.Mergeable
+	mergeable := ""
+	if pr.Mergeable != nil {
+		mergeable = strconv.FormatBool(*pr.Mergeable)
+	}
+	o.baseBranch = firstString(pr.Base.Ref, w.BaseBranch)
+	o.base = forgeBaseState("github", mergeable, pr.MergeState, false, o.head, o.readAt)
+	recordDeliveryBaseObservation(deref(w.ProjectID), target.ref.Provider, target.ref.Host, target.ref.Slug, pr.Number, w.Branch, o.baseBranch, o.base)
+	o.draft = pr.Draft
+	o.rebase = o.base.Class == baseStateConflict || o.base.Class == baseStateBehind
 	if o.draft || o.rebase {
 		return o, nil
 	}
@@ -352,8 +360,11 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	if mr.State != "opened" {
 		return o, errors.New("GitLab returned an unknown merge request state")
 	}
+	o.baseBranch = firstString(mr.TargetBranch, w.BaseBranch)
+	o.base = forgeBaseState("gitlab", "", mr.DetailedMergeStatus, mr.HasConflicts, o.head, o.readAt)
+	recordDeliveryBaseObservation(deref(w.ProjectID), target.ref.Provider, target.ref.Host, target.ref.Slug, mr.IID, w.Branch, o.baseBranch, o.base)
 	o.draft = mr.Draft || mr.WorkInProgress
-	o.rebase = mr.HasConflicts || mr.DetailedMergeStatus == "need_rebase" || mr.DetailedMergeStatus == "conflict"
+	o.rebase = o.base.Class == baseStateConflict || o.base.Class == baseStateBehind
 	if o.draft || o.rebase {
 		return o, nil
 	}

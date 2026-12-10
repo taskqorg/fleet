@@ -89,6 +89,8 @@ func (t deliveryRecoveryTarget) key() string {
 
 type deliveryRecoveryObservation struct {
 	head, url, mergeState string
+	baseBranch            string
+	base                  baseStateObservation
 	draft, rebase         bool
 	closed, merged        bool
 	branchPresent         bool
@@ -102,22 +104,32 @@ type deliveryRecoveryObservation struct {
 type deliveryRecoveryWork struct {
 	code     deliveryRecoveryCode
 	evidence string
+	advisory bool
 }
 
 func (o deliveryRecoveryObservation) work(reviewed bool) deliveryRecoveryWork {
 	switch {
+	case o.base.Class == baseStateConflict:
+		evidence := formatBaseAdvice(o.base, o.baseBranch, false)
+		if o.draft {
+			evidence = "draft; " + evidence
+		}
+		return deliveryRecoveryWork{code: deliveryRebase, evidence: evidence}
 	case o.draft:
-		return deliveryRecoveryWork{deliveryDraft, "The change is still a draft"}
-	case o.rebase:
-		return deliveryRecoveryWork{deliveryRebase, "The forge reports " + o.mergeState}
+		return deliveryRecoveryWork{code: deliveryDraft, evidence: "The change is still a draft"}
+	case o.rebase || o.base.Class == baseStateBehind:
+		if advice := formatBaseAdvice(o.base, o.baseBranch, forgeRequiresUpToDate(o.base)); advice != "" {
+			return deliveryRecoveryWork{code: deliveryRebase, evidence: advice}
+		}
+		return deliveryRecoveryWork{code: deliveryRebase, evidence: "The forge reports " + o.mergeState}
 	case o.check != "":
-		return deliveryRecoveryWork{deliveryCheckFailed, "Failed required check " + o.check + ". Details: " + o.checkURL}
+		return deliveryRecoveryWork{code: deliveryCheckFailed, evidence: "Failed required check " + o.check + ". Details: " + o.checkURL}
 	case o.running || o.queued:
 		return deliveryRecoveryWork{}
 	case !reviewed:
-		return deliveryRecoveryWork{deliveryReview, "Arrange exact-head review through the project's review route and record the verified result"}
+		return deliveryRecoveryWork{code: deliveryReview, evidence: "Arrange exact-head review through the project's review route and record the verified result"}
 	default:
-		return deliveryRecoveryWork{deliveryMerge, "No merge is in flight. Forge state: " + o.mergeState}
+		return deliveryRecoveryWork{code: deliveryMerge, evidence: "No merge is in flight. Forge state: " + o.mergeState}
 	}
 }
 
@@ -125,11 +137,26 @@ func (o deliveryRecoveryObservation) fingerprint(code deliveryRecoveryCode) stri
 	switch code {
 	case deliveryCheckFailed:
 		return sha256hex(jsonBytes([]string{string(code), o.check, deliveryFailureVolatile.ReplaceAllString(o.firstLine, "#")}))
-	case deliveryMerge, deliveryRebase:
+	case deliveryRebase:
+		return sha256hex(jsonBytes([]string{string(code), o.head}))
+	case deliveryMerge:
 		return sha256hex(jsonBytes([]string{string(code), o.mergeState}))
 	default:
 		return string(code)
 	}
+}
+
+func legacyRebaseFingerprint(mergeState string) string {
+	return sha256hex(jsonBytes([]string{string(deliveryRebase), mergeState}))
+}
+
+func matchesLegacyRebaseFingerprint(fp, currentMergeState string) bool {
+	for _, state := range []string{"dirty", "behind", "conflict", "need_rebase", currentMergeState} {
+		if state != "" && fp == legacyRebaseFingerprint(state) {
+			return true
+		}
+	}
+	return false
 }
 
 type deliveryRecoveryRead func(context.Context, string, string, map[string]string) ([]byte, error)
@@ -415,7 +442,25 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		if err := json.Unmarshal(raw, &previous); err != nil {
 			return err
 		}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
+	} else if errors.Is(err, pgx.ErrNoRows) {
+		if work.code == deliveryRebase {
+			latestRow, lerr := q.db().DeliveryRecoveryLatest(q.ctx(), db.DeliveryRecoveryLatestParams{
+				Repo: target.ref.Slug, Branch: w.Branch, Head: o.head, TaskTarget: "task:" + id, Change: key,
+			})
+			if lerr == nil && !latestRow.HeadChangedAfter {
+				var latestAdmission deliveryRecoveryAdmission
+				if err := json.Unmarshal(latestRow.Value, &latestAdmission); err != nil {
+					return err
+				}
+				if matchesLegacyRebaseFingerprint(latestAdmission.Fingerprint, o.mergeState) {
+					previous = latestAdmission
+					previous.Fingerprint = fingerprint
+				}
+			} else if lerr != nil && !errors.Is(lerr, pgx.ErrNoRows) {
+				return lerr
+			}
+		}
+	} else {
 		return err
 	}
 	// A diagnostic that keeps changing restarts the ladder, so the change itself carries the last bound.

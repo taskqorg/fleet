@@ -189,7 +189,7 @@ func (q *Queries) DeliveryClosedDecisionRecord(ctx context.Context, arg Delivery
 
 const deliveryCompletionReceipt = `-- name: DeliveryCompletionReceipt :one
 WITH receipts AS (
- SELECT a.seq, a.value FROM audit_log a
+ SELECT a.seq, a.at, a.value FROM audit_log a
  JOIN execution source ON source.id = a.value->>'sourceExecutionId' AND source.project_id = a.project_id
  JOIN execution caller ON caller.id = $1::text
  WHERE source.session_id = caller.session_id AND source.task_id = caller.task_id
@@ -199,26 +199,60 @@ WITH receipts AS (
  AND coalesce(a.value->>'state', '') <> ''
  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
 ), latest AS (
- SELECT value FROM receipts ORDER BY seq DESC LIMIT 1
-)
-SELECT (latest.value || coalesce((
- SELECT jsonb_build_object('result', checks.value->'result')
- FROM receipts checks
+ SELECT at, value FROM receipts ORDER BY seq DESC LIMIT 1
+), ci AS (
+ SELECT checks.value->'result' AS result
+ FROM receipts checks, latest
  WHERE checks.value->>'headSha' = latest.value->>'headSha'
  AND checks.value->>'repo' = latest.value->>'repo'
  AND checks.value->>'host' = latest.value->>'host'
  AND checks.value->>'number' = latest.value->>'number'
  AND (checks.value->'result' ? 'statusCheckRollup' OR checks.value->'result' ? 'headPipeline')
  ORDER BY checks.seq DESC LIMIT 1
-), '{}'::jsonb))::jsonb AS value
+), base AS (
+ SELECT b.at, b.value->>'mergeable' AS rec_mergeable, b.value->'result' AS result
+ FROM receipts b, latest
+ WHERE b.value->>'headSha' = latest.value->>'headSha'
+ AND b.value->>'repo' = latest.value->>'repo'
+ AND b.value->>'host' = latest.value->>'host'
+ AND b.value->>'number' = latest.value->>'number'
+ AND (
+  coalesce(b.value->>'mergeable', '') <> ''
+  OR b.value->'result' ? 'mergeStateStatus'
+  OR b.value->'result' ? 'mergeable'
+  OR b.value->'result' ? 'has_conflicts'
+ )
+ ORDER BY b.seq DESC LIMIT 1
+)
+SELECT coalesce((SELECT at FROM base), latest.at) AS at,
+ (latest.value
+  || coalesce((SELECT jsonb_build_object('mergeable', rec_mergeable) FROM base WHERE coalesce(rec_mergeable, '') <> ''), '{}'::jsonb)
+  || jsonb_build_object('result',
+      (coalesce(latest.value->'result', '{}'::jsonb) - 'mergeStateStatus' - 'mergeable' - 'has_conflicts' - 'observedAt')
+      || (coalesce((SELECT result FROM ci), '{}'::jsonb) - 'mergeStateStatus' - 'mergeable' - 'has_conflicts' - 'observedAt')
+      || coalesce((
+          SELECT jsonb_strip_nulls(jsonb_build_object(
+            'mergeStateStatus', result->'mergeStateStatus',
+            'mergeable', result->'mergeable',
+            'has_conflicts', result->'has_conflicts',
+            'observedAt', result->'observedAt'
+          )) FROM base
+      ), '{}'::jsonb)
+  )
+ )::jsonb AS value
 FROM latest
 `
 
-func (q *Queries) DeliveryCompletionReceipt(ctx context.Context, executionID string) ([]byte, error) {
+type DeliveryCompletionReceiptRow struct {
+	At    time.Time
+	Value []byte
+}
+
+func (q *Queries) DeliveryCompletionReceipt(ctx context.Context, executionID string) (DeliveryCompletionReceiptRow, error) {
 	row := q.db.QueryRow(ctx, deliveryCompletionReceipt, executionID)
-	var value []byte
-	err := row.Scan(&value)
-	return value, err
+	var i DeliveryCompletionReceiptRow
+	err := row.Scan(&i.At, &i.Value)
+	return i, err
 }
 
 const deliveryRecoveryLast = `-- name: DeliveryRecoveryLast :one
@@ -239,6 +273,56 @@ func (q *Queries) DeliveryRecoveryLast(ctx context.Context, arg DeliveryRecovery
 	var value []byte
 	err := row.Scan(&value)
 	return value, err
+}
+
+const deliveryRecoveryLatest = `-- name: DeliveryRecoveryLatest :one
+SELECT a.value,
+ CASE
+  WHEN coalesce(e.data->'dispatch'->>'input', '') ~ ' at [0-9a-f]{40} '
+   THEN (strpos(e.data->'dispatch'->>'input', ' at ' || $1::text || ' ') = 0)
+  ELSE coalesce((
+   SELECT prev.value->>'headSha' FROM audit_log prev
+   WHERE prev.target = 'publishing:' || $2::text
+    AND prev.project_id = a.project_id
+    AND prev.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+    AND prev.value->>'branch' = $3::text
+    AND coalesce(prev.value->>'error', '') = ''
+    AND prev.seq <= a.seq
+    AND coalesce(prev.value->>'headSha', '') <> ''
+   ORDER BY prev.seq DESC LIMIT 1
+  ), '') <> $1::text
+ END::boolean AS head_changed_after
+FROM audit_log a
+LEFT JOIN execution e ON e.id = a.value->>'executionId'
+WHERE a.target = $4::text AND a.field = 'delivery-recovery-admission'
+ AND a.value->>'change' = $5::text
+ORDER BY a.seq DESC LIMIT 1
+`
+
+type DeliveryRecoveryLatestParams struct {
+	Head       string
+	Repo       string
+	Branch     string
+	TaskTarget string
+	Change     string
+}
+
+type DeliveryRecoveryLatestRow struct {
+	Value            []byte
+	HeadChangedAfter bool
+}
+
+func (q *Queries) DeliveryRecoveryLatest(ctx context.Context, arg DeliveryRecoveryLatestParams) (DeliveryRecoveryLatestRow, error) {
+	row := q.db.QueryRow(ctx, deliveryRecoveryLatest,
+		arg.Head,
+		arg.Repo,
+		arg.Branch,
+		arg.TaskTarget,
+		arg.Change,
+	)
+	var i DeliveryRecoveryLatestRow
+	err := row.Scan(&i.Value, &i.HeadChangedAfter)
+	return i, err
 }
 
 const deliveryRecoveryRefused = `-- name: DeliveryRecoveryRefused :one
@@ -381,4 +465,74 @@ func (q *Queries) DeliveryTaskNewerChange(ctx context.Context, arg DeliveryTaskN
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const publishingHeadRecord = `-- name: PublishingHeadRecord :one
+WITH all_matching AS (
+ SELECT a.seq, a.at, a.value, a.value->>'number' AS pr_number FROM audit_log a
+ WHERE a.target = 'publishing:' || $1::text
+  AND a.project_id = $2::text
+  AND a.value->>'headSha' = $3::text
+  AND ($4::text = '' OR a.value->>'provider' = $4::text)
+  AND ($5::text = '' OR lower(a.value->>'host') = lower($5::text))
+  AND ($6::text = '' OR a.value->>'branch' = $6::text)
+  AND ($7::text = '' OR a.value->>'number' = $7::text)
+  AND coalesce(a.value->>'error', '') = ''
+  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+),
+with_base AS (
+ SELECT seq, at, value FROM all_matching
+ WHERE coalesce(value->>'mergeable', '') <> ''
+  OR value->'result' ? 'mergeStateStatus'
+  OR value->'result' ? 'mergeable'
+  OR value->'result' ? 'has_conflicts'
+ ORDER BY seq DESC LIMIT 1
+),
+summary AS (
+ SELECT
+  count(DISTINCT pr_number) FILTER (WHERE coalesce(pr_number, '') <> '')::bigint AS distinct_numbers,
+  coalesce(min(pr_number) FILTER (WHERE coalesce(pr_number, '') <> ''), '')::text AS only_number
+ FROM all_matching
+ HAVING count(*) > 0
+)
+SELECT wb.at, wb.value, s.distinct_numbers, s.only_number
+FROM summary s
+LEFT JOIN with_base wb ON true
+`
+
+type PublishingHeadRecordParams struct {
+	Repo      string
+	ProjectID string
+	HeadSha   string
+	Provider  string
+	Host      string
+	Branch    string
+	PrNumber  string
+}
+
+type PublishingHeadRecordRow struct {
+	At              *time.Time
+	Value           []byte
+	DistinctNumbers int64
+	OnlyNumber      string
+}
+
+func (q *Queries) PublishingHeadRecord(ctx context.Context, arg PublishingHeadRecordParams) (PublishingHeadRecordRow, error) {
+	row := q.db.QueryRow(ctx, publishingHeadRecord,
+		arg.Repo,
+		arg.ProjectID,
+		arg.HeadSha,
+		arg.Provider,
+		arg.Host,
+		arg.Branch,
+		arg.PrNumber,
+	)
+	var i PublishingHeadRecordRow
+	err := row.Scan(
+		&i.At,
+		&i.Value,
+		&i.DistinctNumbers,
+		&i.OnlyNumber,
+	)
+	return i, err
 }
