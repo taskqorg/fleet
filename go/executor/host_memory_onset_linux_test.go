@@ -200,6 +200,11 @@ func TestHostMemoryOnsetScopeOwnership(t *testing.T) {
 	}
 	pid := strconv.Itoa(os.Getpid())
 	otherPID := strconv.Itoa(os.Getpid() + 1)
+	writeBirth := func(pid, birth string) {
+		write(filepath.Join(source.proc, pid, "stat"), pid+" (invented) S "+strings.Repeat("0 ", 18)+birth+"\n")
+	}
+	writeBirth(pid, "100")
+	writeBirth(otherPID, "200")
 	fixtureGroup := func(path string) {
 		write(filepath.Join(path, "memory.current"), "100")
 		write(filepath.Join(path, "cgroup.procs"), pid+"\n")
@@ -256,6 +261,10 @@ func TestHostMemoryOnsetScopeOwnership(t *testing.T) {
 	check(first, changed, "")
 	write(filepath.Join(scope, "cgroup.procs"), otherPID+"\n"+pid+"\n")
 	check(changed, source.read(), id)
+	writeBirth(otherPID, "300") // PID list unchanged, but one member has been replaced.
+	check(changed, source.read(), "")
+	noErr(t, os.Remove(filepath.Join(source.proc, otherPID, "stat")))
+	check(changed, source.read(), "")
 	write(filepath.Join(scope, "cgroup.procs"), otherPID+"\n")
 	check(changed, source.read(), "")
 	fixtureGroup(scope)

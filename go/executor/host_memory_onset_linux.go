@@ -429,11 +429,11 @@ func (source memoryOnsetSource) readGroup(dest map[string]cgroupMemory, path, ex
 	if err == nil {
 		readMemoryValues(values, string(data), cgroupActivity[6:])
 	}
+	if _, ok := values["current"]; !ok || owner.execution != "" && owner.members != owner.binding.members(root, source.proc) {
+		owner = memoryScopeOwner{}
+	}
 	if current, err := os.Stat(path); err != nil || !os.SameFile(info, current) {
 		return false
-	}
-	if _, ok := values["current"]; !ok || owner.execution != "" && owner.members != owner.binding.members(root) {
-		owner = memoryScopeOwner{}
 	}
 	dest[id] = cgroupMemory{class: memoryGroupClass(filepath.Base(path)), values: values, owner: owner}
 	return true

@@ -38,7 +38,7 @@ func (source memoryOnsetSource) writeScopeBinding(dir, scope string) {
 		return
 	}
 	pid := os.Getpid()
-	birth, err := processIdentity(pid)
+	birth, err := linuxProcessIdentity(source.proc, pid)
 	if err != nil {
 		return
 	}
@@ -83,14 +83,14 @@ func (source memoryOnsetSource) readScopeOwner(root *os.Root, path, id, executio
 	if err != nil || json.Unmarshal(b, &binding) != nil || binding.Group != id || binding.PID <= 1 {
 		return memoryScopeOwner{}
 	}
-	members := binding.members(root)
+	members := binding.members(root, source.proc)
 	if members == "" {
 		return memoryScopeOwner{}
 	}
 	return memoryScopeOwner{execution: execution, binding: binding, members: members}
 }
 
-func (b workerMemoryScope) members(root *os.Root) string {
+func (b workerMemoryScope) members(root *os.Root, proc string) string {
 	pids, err := root.ReadFile("cgroup.procs")
 	if err != nil {
 		return ""
@@ -112,10 +112,21 @@ func (b workerMemoryScope) members(root *os.Root) string {
 	if !hasLive || !hasDying || live != 0 || dying != 0 {
 		return ""
 	}
-	birth, err := processIdentity(b.PID)
-	if err != nil || birth != b.Birth {
-		return ""
-	}
 	slices.Sort(members) // cgroup.procs does not specify an order.
-	return strings.Join(members, " ")
+	var identities strings.Builder
+	for i, member := range members {
+		pid, err := strconv.Atoi(member)
+		if err != nil || pid <= 0 || i > 0 && members[i-1] == member {
+			return ""
+		}
+		birth, err := linuxProcessIdentity(proc, pid)
+		if err != nil || pid == b.PID && birth != b.Birth {
+			return ""
+		}
+		identities.WriteString(member)
+		identities.WriteByte(':')
+		identities.WriteString(birth)
+		identities.WriteByte('\n')
+	}
+	return identities.String()
 }
