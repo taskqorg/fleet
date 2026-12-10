@@ -104,6 +104,13 @@ WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-closed-decision
  AND value->>'change' = sqlc.arg(change)::text
 ORDER BY seq DESC LIMIT 1), '')::text;
 
+-- name: DeliveryClosedDecisionRecord :one
+-- Latest full operator decision payload recorded for this closed change.
+SELECT value FROM audit_log
+WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-closed-decision'
+ AND value->>'change' = sqlc.arg(change)::text
+ORDER BY seq DESC LIMIT 1;
+
 -- name: DeliveryClosedAnswered :one
 -- Whether a closed-without-merge decision for this change was already answered.
 SELECT (EXISTS (

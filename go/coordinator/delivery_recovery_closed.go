@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +24,10 @@ const (
 	closedActionStartFresh = "start_fresh"
 	closedActionReopen     = "reopen"
 	closedActionCancel     = "cancel"
+
+	closedReopenPending  = "pending"
+	closedReopenReopened = "reopened"
+	closedReopenFailed   = "failed"
 )
 
 func closedChangeStartFreshLabel(baseBranch string) string {
@@ -43,14 +49,22 @@ type closedChangeDecision struct {
 }
 
 type closedChangeRecord struct {
-	Change     string `json:"change"`
-	Action     string `json:"action"`
-	Abandoned  bool   `json:"abandoned,omitempty"`
-	Reopened   bool   `json:"reopened,omitempty"`
-	QuestionID string `json:"questionId,omitempty"`
-	SessionID  string `json:"sessionId,omitempty"`
-	Branch     string `json:"branch,omitempty"`
-	Head       string `json:"head,omitempty"`
+	Change      string `json:"change"`
+	Provider    string `json:"provider,omitempty"`
+	Host        string `json:"host,omitempty"`
+	Repo        string `json:"repo,omitempty"`
+	Number      string `json:"number,omitempty"`
+	Action      string `json:"action"`
+	Abandoned   bool   `json:"abandoned,omitempty"`
+	Reopened    bool   `json:"reopened,omitempty"`
+	ReopenState string `json:"reopenState,omitempty"`
+	ReopenError string `json:"reopenError,omitempty"`
+	QuestionID  string `json:"questionId,omitempty"`
+	SessionID   string `json:"sessionId,omitempty"`
+	Branch      string `json:"branch,omitempty"`
+	BaseBranch  string `json:"baseBranch,omitempty"`
+	Head        string `json:"head,omitempty"`
+	URL         string `json:"url,omitempty"`
 }
 
 func deliveryCanReopen(q *Request, target deliveryRecoveryTarget, o deliveryRecoveryObservation) bool {
@@ -137,6 +151,17 @@ func isClosedChangeProblem(p db.Problem, kind string) bool {
 	return json.Unmarshal(p.Data, &evidence) == nil && evidence.Code == string(deliveryClosed)
 }
 
+func isLegacyClosedChangeQuestion(row db.Question) bool {
+	if row.State != db.QuestionStateOpen || row.Kind != db.QuestionKindOperatorDecision || deref(row.AskedBy) != "fleet" {
+		return false
+	}
+	if len(tgChoices(row.Options)) != 0 {
+		return false
+	}
+	var stall workStallDecision
+	return lenientDecode(row.Data, &stall) == nil && stall.ClosedChange == nil
+}
+
 func legacyClosedQuestionID(q *Request, taskID string) (string, error) {
 	open, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(taskID, deliveryRecoveryCause))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -146,14 +171,13 @@ func legacyClosedQuestionID(q *Request, taskID string) (string, error) {
 		return "", err
 	}
 	existing, err := q.db().TaskQuestion(q.ctx(), *open.QuestionID)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && existing.State != db.QuestionStateOpen {
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
 	}
-	var stall workStallDecision
-	if lenientDecode(existing.Data, &stall) == nil && stall.ClosedChange == nil {
+	if isLegacyClosedChangeQuestion(existing) {
 		return existing.ID, nil
 	}
 	return "", nil
@@ -204,20 +228,28 @@ func applyClosedChangeAnswer(q *Request, row db.Question, d workStallDecision, a
 	if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
 		return fail(409, "The task is no longer open for this closed-change decision")
 	}
+	if action == closedActionReopen {
+		if err := validateClosedChangeReopenSession(q, t, reopenSid); err != nil {
+			return err
+		}
+	}
 	record := closedChangeRecord{
 		Change:     cc.Change,
+		Provider:   cc.Provider,
+		Host:       cc.Host,
+		Repo:       cc.Repo,
+		Number:     cc.Number,
 		Action:     action,
 		Abandoned:  action == closedActionStartFresh,
-		Reopened:   action == closedActionReopen,
 		QuestionID: row.ID,
 		SessionID:  firstString(reopenSid, cc.SessionID),
 		Branch:     cc.Branch,
+		BaseBranch: firstString(cc.BaseBranch, "main"),
 		Head:       cc.Head,
+		URL:        cc.URL,
 	}
 	if action == closedActionReopen {
-		if err := reopenClosedChangeOnForge(q, deref(t.ProjectID), cc); err != nil {
-			return err
-		}
+		record.ReopenState = closedReopenPending
 	}
 	if err := audit(q, "task:"+t.ID, "delivery-closed-decision", nil, record,
 		auditExtra{ProjectID: t.ProjectID, Reason: answer}); err != nil {
@@ -230,9 +262,8 @@ func applyClosedChangeAnswer(q *Request, row db.Question, d workStallDecision, a
 		}
 		return problemClose(q, p.Cause)
 	case closedActionReopen:
-		if err := reopenClosedChangeTurn(q, t, row.ID, reopenSid, cc); err != nil {
-			return err
-		}
+		// Persist the reopen intent and close the Problem now; deliveryCIWorkerPoll
+		// executes and verifies the forge reopen outside any DB transaction.
 		return problemClose(q, p.Cause)
 	case closedActionCancel:
 		if err := cancelTask(q, t.ID); err != nil {
@@ -243,29 +274,150 @@ func applyClosedChangeAnswer(q *Request, row db.Question, d workStallDecision, a
 	return fail(409, "The closed-change action is unavailable")
 }
 
-func reopenClosedChangeOnForge(q *Request, project string, cc *closedChangeDecision) error {
-	if q.app != nil && q.app.closedChangeReopen != nil {
-		if err := q.app.closedChangeReopen(q.ctx(), project, *cc); err != nil {
-			return fail(409, "The forge refused to reopen the closed change: "+err.Error())
+func validateClosedChangeReopenSession(q *Request, t db.Task, sid string) error {
+	s, err := sessionLocked(q, sid)
+	if err != nil {
+		if errors.Is(err, errNotFound) {
+			return fail(409, "The closed change's task session is unavailable")
 		}
-		return nil
+		return err
 	}
-	if cc.Provider == "gitlab" {
-		raw, err := projectGitlabRead(q, q.ctx(), project, cc.Host, cc.Repo, "delivery_mr_reopen", map[string]string{"mr_iid": cc.Number})
+	if s.TaskID != t.ID || s.ProjectID != deref(t.ProjectID) || s.ArchivedAt != nil || s.DirectorAccessRevokedAt != nil {
+		return fail(409, "The closed change's task session can no longer continue")
+	}
+	if busy, err := taskSessionBusy(q, s.ID); err != nil {
+		return err
+	} else if busy {
+		return fail(409, "The task conversation already owns a turn")
+	}
+	return nil
+}
+
+// runPendingClosedChangeReopen executes and verifies a pending forge reopen outside any
+// database transaction, then commits the outcome and admits the continuation turn.
+func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRecoveryTarget, rec closedChangeRecord, o deliveryRecoveryObservation, readErr error) error {
+	id := deref(target.worker.TaskID)
+	project := deref(target.worker.ProjectID)
+	cc := closedChangeDecision{
+		Change:     rec.Change,
+		Provider:   firstString(rec.Provider, target.ref.Provider),
+		Host:       firstString(rec.Host, target.ref.Host),
+		Repo:       firstString(rec.Repo, target.ref.Slug),
+		Number:     firstString(rec.Number, target.worker.Number),
+		Branch:     firstString(rec.Branch, target.worker.Branch),
+		BaseBranch: firstString(rec.BaseBranch, target.worker.BaseBranch, "main"),
+		Head:       firstString(rec.Head, target.worker.Head),
+		URL:        firstString(rec.URL, o.url),
+		SessionID:  firstString(rec.SessionID, deref(target.worker.SessionID)),
+	}
+	var reopenErr error
+	alreadyOpen := false
+	switch {
+	case readErr != nil:
+		reopenErr = readErr
+	case o.merged:
+		return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			rec.ReopenState = closedReopenReopened
+			if err := audit(q, "task:"+id, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: &project}); err != nil {
+				return err
+			}
+			return problemClose(q, taskRecoveryCause(id, deliveryRecoveryCause))
+		})
+	case !o.closed:
+		alreadyOpen = true
+	case cc.Head != "" && o.head != cc.Head:
+		reopenErr = fmt.Errorf("closed change head moved from %s to %s before reopen", cc.Head, o.head)
+	case !o.branchPresent:
+		reopenErr = errors.New("source branch is no longer present on the forge")
+	default:
+		reopenErr = reopenClosedChangeOnForge(ctx, a, project, &cc)
+	}
+	return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		if cc.SessionID != "" && reopenErr == nil {
+			if err := kitLock(q, "session:"+cc.SessionID); err != nil {
+				return err
+			}
+		}
+		if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+			return err
+		}
+		t, err := taskLoad(q, id)
+		if errors.Is(err, errNotFound) || err == nil && (t.State != db.TaskStateInProgress && t.State != db.TaskStateWaiting) {
+			return nil
+		}
 		if err != nil {
-			return fail(409, "The forge refused to reopen the closed change: "+err.Error())
+			return err
 		}
-		var mr glMR
-		if err := json.Unmarshal(raw, &mr); err != nil {
-			return fail(409, "The forge returned an unreadable reopen response")
+		latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
 		}
-		if strconv.FormatInt(mr.IID, 10) != cc.Number || mr.State != "opened" ||
-			mr.SourceBranch != cc.Branch || mr.TargetBranch != cc.BaseBranch {
-			return fail(409, "The forge did not confirm that the closed merge request reopened")
+		if reopenErr != nil {
+			rec.ReopenState = closedReopenFailed
+			rec.ReopenError = reopenErr.Error()
+			if err := audit(q, "task:"+t.ID, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: t.ProjectID, Reason: reopenErr.Error()}); err != nil {
+				return err
+			}
+			return deliveryRecoveryProblemWith(q, t, target, latest, o, deliveryClosed, "The forge refused to reopen the closed change: "+reopenErr.Error())
 		}
-		return nil
+		rec.ReopenState = closedReopenReopened
+		rec.Reopened = true
+		if err := audit(q, "task:"+t.ID, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: t.ProjectID}); err != nil {
+			return err
+		}
+		if err := reopenClosedChangeTurn(q, t, rec.QuestionID, cc.SessionID, &cc); err != nil {
+			var refusal *HTTPError
+			if errors.As(err, &refusal) && refusal.Code < 500 {
+				return deliveryRecoveryProblemWith(q, t, target, latest, o, deliveryCustody, refusal.Msg)
+			}
+			return err
+		}
+		_ = alreadyOpen
+		return problemClose(q, taskRecoveryCause(t.ID, deliveryRecoveryCause))
+	})
+}
+
+func reopenClosedChangeOnForge(ctx context.Context, a *App, project string, cc *closedChangeDecision) error {
+	if a != nil && a.closedChangeReopen != nil {
+		return a.closedChangeReopen(ctx, project, *cc)
 	}
-	return fail(409, "This forge does not support reopening the closed change")
+	if cc.Provider != "gitlab" {
+		return errors.New("this forge does not support reopening the closed change")
+	}
+	origin, err := url.Parse(gatewayProviders["gitlab"].BaseUrl)
+	if err != nil || origin.Scheme != "https" || !strings.EqualFold(cc.Host, origin.Host) {
+		return errors.New("GitLab host does not match the configured gateway origin")
+	}
+	var connection string
+	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		for _, repo := range projectRepoSpecs(q, project) {
+			ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
+			if ok && ref.Provider == "gitlab" && strings.EqualFold(ref.Host, cc.Host) && strings.EqualFold(ref.Slug, cc.Repo) {
+				connection = repo.Connection
+				return nil
+			}
+		}
+		return errors.New("project has no matching GitLab repository binding")
+	}); err != nil {
+		return err
+	}
+	owner, _, _ := strings.Cut(cc.Repo, "/")
+	raw, err := readGitlab(ctx, a, project, cc.Host, owner, connection, "delivery_mr_reopen", map[string]string{
+		"project_id": url.PathEscape(cc.Repo),
+		"mr_iid":     cc.Number,
+	}, 0)
+	if err != nil {
+		return err
+	}
+	var mr glMR
+	if err := json.Unmarshal(raw, &mr); err != nil {
+		return errors.New("forge returned an unreadable reopen response")
+	}
+	if strconv.FormatInt(mr.IID, 10) != cc.Number || mr.State != "opened" ||
+		mr.SourceBranch != cc.Branch || mr.TargetBranch != cc.BaseBranch || (cc.Head != "" && mr.SHA != cc.Head) {
+		return errors.New("forge did not confirm that the closed merge request reopened on the expected head")
+	}
+	return nil
 }
 
 func startFreshClosedChangeTurn(q *Request, t db.Task, questionID string, cc *closedChangeDecision) error {

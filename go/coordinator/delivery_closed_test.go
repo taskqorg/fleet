@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -148,7 +147,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 	})
 
-	t.Run("reopen closed change verifies forge reopen and never repeats", func(t *testing.T) {
+	t.Run("reopen closed change verifies forge reopen outside tx and never repeats", func(t *testing.T) {
 		var reopenCalls int
 		var reopenErr error
 		e.app.closedChangeReopen = func(_ context.Context, _ string, cc closedChangeDecision) error {
@@ -176,37 +175,45 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatalf("options = %v, want %v", got, wantOptions)
 		}
 
-		// If the forge refuses reopen, the answer returns 409 and leaves the question and Problem open.
-		reopenErr = errors.New("branch deleted")
-		if code, _ := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
-			"questionId": qid, "answer": closedChangeReopen,
-		}, e.ownerHeaders()); code != 409 {
-			t.Fatalf("refused forge reopen status = %d, want 409", code)
-		}
-
-		// Once the forge accepts reopen, the answer acts at once and closes both question and Problem.
-		reopenErr = nil
+		// Answering "Reopen the closed change" validates the session, records pending reopen, and closes question & Problem without calling the forge inside the DB tx.
 		if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
 			"questionId": qid, "answer": closedChangeReopen,
 		}, e.ownerHeaders()); code != 200 {
 			t.Fatalf("question_answer reopen: %d %v", code, body)
 		}
-		if reopenCalls != 2 {
-			t.Fatalf("reopenCalls = %d, want 2", reopenCalls)
+		if reopenCalls != 0 {
+			t.Fatalf("forge reopen called inside answer tx: reopenCalls = %d, want 0", reopenCalls)
 		}
 
-		var qState, pState, tState string
-		var activeInSameSession int
+		var qState, pState, reopenState string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
 			(SELECT state FROM question WHERE id=$1),
 			(SELECT state FROM problem WHERE id=$2),
-			(SELECT state FROM task WHERE id=$3),
-			(SELECT count(*) FROM execution WHERE task_id=$3 AND session_id=$4 AND state IN ('preparing','running','waiting'))`,
-			qid, problemID, taskID, sid).Scan(&qState, &pState, &tState, &activeInSameSession); err != nil {
+			coalesce((SELECT value->>'reopenState' FROM audit_log WHERE target='task:'||$3 AND field='delivery-closed-decision' ORDER BY seq DESC LIMIT 1), '')`,
+			qid, problemID, taskID).Scan(&qState, &pState, &reopenState); err != nil {
 			t.Fatal(err)
 		}
-		if qState != "answered" || pState != "closed" || tState != "in_progress" || activeInSameSession != 1 {
-			t.Fatalf("after reopen: q=%s p=%s task=%s activeInSameSession=%d", qState, pState, tState, activeInSameSession)
+		if qState != "answered" || pState != "closed" || reopenState != closedReopenPending {
+			t.Fatalf("after reopen answer: q=%s p=%s reopenState=%q", qState, pState, reopenState)
+		}
+
+		// The delivery pass executes and verifies the forge reopen outside any DB tx, then admits the continuation turn.
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		if reopenCalls != 1 {
+			t.Fatalf("reopenCalls = %d, want 1", reopenCalls)
+		}
+
+		var tState string
+		var activeInSameSession int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT state FROM task WHERE id=$1),
+			(SELECT count(*) FROM execution WHERE task_id=$1 AND session_id=$2 AND state IN ('preparing','running','waiting')),
+			coalesce((SELECT value->>'reopenState' FROM audit_log WHERE target='task:'||$1 AND field='delivery-closed-decision' ORDER BY seq DESC LIMIT 1), '')`,
+			taskID, sid).Scan(&tState, &activeInSameSession, &reopenState); err != nil {
+			t.Fatal(err)
+		}
+		if tState != "in_progress" || activeInSameSession != 1 || reopenState != closedReopenReopened {
+			t.Fatalf("after delivery reopen pass: task=%s activeInSameSession=%d reopenState=%q", tState, activeInSameSession, reopenState)
 		}
 
 		// Even if the turn finishes and the forge still shows the PR closed, a new question must never be raised again for the same closed change.
@@ -220,6 +227,94 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 		if totalQuestions != 1 {
 			t.Fatalf("repeated passes raised a second question: totalQuestions=%d, want 1", totalQuestions)
+		}
+	})
+
+	t.Run("reopen refuses archived session before forge mutation", func(t *testing.T) {
+		var reopenCalls int
+		e.app.closedChangeReopen = func(_ context.Context, _ string, _ closedChangeDecision) error {
+			reopenCalls++
+			return nil
+		}
+		t.Cleanup(func() { e.app.closedChangeReopen = nil })
+
+		project, _, taskID, sid, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "reopen-archived", "main", true)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+
+		var qid string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, `UPDATE session SET archived_at=now() WHERE id=$1`, sid)
+		if code, _ := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
+			"questionId": qid, "answer": closedChangeReopen,
+		}, e.ownerHeaders()); code != 409 {
+			t.Fatalf("archived session reopen status = %d, want 409", code)
+		}
+		if reopenCalls != 0 {
+			t.Fatalf("forge reopen called on archived session: %d", reopenCalls)
+		}
+	})
+
+	t.Run("replacement PR after start fresh gets its own closed-change card", func(t *testing.T) {
+		project, repo, taskID, sid, _, head, _, _, ref, read := setupClosedChangeFixture(t, e, "replacement-pr", "main", false)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+
+		var firstQID string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&firstQID); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
+			"questionId": firstQID, "answer": closedChangeStartFresh,
+		}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("start fresh: %d %v", code, body)
+		}
+
+		// Finish the fresh writer's turn and publish a replacement PR #43 that also closes without merge.
+		var freshSid, freshRun string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT e.id, e.session_id FROM execution e WHERE e.task_id=$1 AND e.session_id <> $2 ORDER BY e.started_at DESC LIMIT 1`,
+			taskID, sid).Scan(&freshRun, &freshSid); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now()-interval '5 seconds' WHERE id=$1`, freshRun)
+		freshBranch := "fleet/" + freshSid
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return audit(q, "publishing:"+repo, "publish_draft", nil, contract.PublishingHostRecord{
+				ProjectId: ptr(project), SourceExecutionId: &freshRun, Number: 43, State: "OPEN", IsDraft: false,
+				Provider: ref.Provider, Host: ref.Host, Repo: repo, HeadSha: head, Branch: freshBranch, BaseBranch: ptr("main"),
+			}, auditExtra{ProjectID: ptr(project)})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		read43 := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			switch tool {
+			case "pull_get":
+				if args["number"] != "43" {
+					t.Fatalf("unexpected pull_get for %v (PR #42 should be abandoned)", args)
+				}
+				pr := ghPull{Number: 43, State: "closed", URL: "https://github.com/" + repo + "/pull/43"}
+				pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, freshBranch, repo, "main"
+				*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+				return jsonBytes(pr), nil
+			case "delivery_required_branch":
+				return nil, fail(404, "Branch not found")
+			default:
+				t.Fatalf("unexpected forge read %s", tool)
+				return nil, nil
+			}
+		}
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read43)
+
+		var secondQID string
+		var secondOptions []byte
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT p.question_id, q.options
+			FROM problem p JOIN question q ON q.id=p.question_id
+			WHERE p.cause=$1 AND p.state='open' AND q.state='open'`,
+			taskRecoveryCause(taskID, deliveryRecoveryCause)).Scan(&secondQID, &secondOptions); err != nil {
+			t.Fatalf("expected fresh closed-change question for replacement PR #43: %v", err)
+		}
+		if secondQID == firstQID || !slices.Equal(tgChoices(secondOptions), []string{closedChangeStartFresh, closedChangeCancel}) {
+			t.Fatalf("replacement PR question = %s (first %s), options = %v", secondQID, firstQID, tgChoices(secondOptions))
 		}
 	})
 
@@ -316,6 +411,45 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 		if legacyState != "withdrawn" || newQID == legacyQID || !slices.Equal(tgChoices(newOptions), []string{closedChangeStartFresh, closedChangeCancel}) {
 			t.Fatalf("legacyState=%s newQID=%s options=%v", legacyState, newQID, tgChoices(newOptions))
+		}
+	})
+
+	t.Run("non-legacy operator decision with explicit options is preserved", func(t *testing.T) {
+		project, _, taskID, sid, runID, head, _, _, ref, read := setupClosedChangeFixture(t, e, "preserve-decision", "main", false)
+		cause := taskRecoveryCause(taskID, deliveryRecoveryCause)
+		var customQID string
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			if err := problemRaise(q, "task-recovery", Problem{
+				Cause: cause, ProjectID: project, Text: "Custom escalation",
+				Data: map[string]string{"taskId": taskID, "executionId": runID, "sessionId": sid, "code": string(deliveryClosed), "head": head},
+			}); err != nil {
+				return err
+			}
+			open, err := q.db().ProblemOpenGet(q.ctx(), cause)
+			if err != nil {
+				return err
+			}
+			by := "bot-pm"
+			rep, err := createProblemDecision(q, open, questionAsk{
+				Kind: "operator_decision", Text: "Explicit product escalation", Options: jsonBytes([]string{"Keep", "Drop"}), AskedBy: &by,
+				TaskID: taskID, ProjectID: project, DirectToOwner: true,
+				Data: jsonBytes(workStallDecision{ProblemID: open.ID, Problem: problemCode(open.Seq), Escalation: "product"}),
+			}, testOwnerEmail)
+			customQID = rep.QuestionId
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+
+		var state, linkedQID string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.state, p.question_id
+			FROM question q JOIN problem p ON p.cause=$2 AND p.state='open'
+			WHERE q.id=$1`, customQID, cause).Scan(&state, &linkedQID); err != nil {
+			t.Fatal(err)
+		}
+		if state != "open" || linkedQID != customQID {
+			t.Fatalf("explicit operator decision was altered: state=%s linkedQID=%s (want open and %s)", state, linkedQID, customQID)
 		}
 	})
 }

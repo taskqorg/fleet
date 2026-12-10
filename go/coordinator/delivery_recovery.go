@@ -158,9 +158,26 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTarget, queue []int64, read deliveryRecoveryRead) error {
 	id := deref(target.worker.TaskID)
 	var pending bool
+	var pendingReopen *closedChangeRecord
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		pending, err = q.db().TaskHasPendingWork(q.ctx(), &id)
-		return err
+		if err != nil || pending {
+			return err
+		}
+		raw, rerr := q.db().DeliveryClosedDecisionRecord(q.ctx(), db.DeliveryClosedDecisionRecordParams{
+			TaskTarget: "task:" + id, Change: target.key(),
+		})
+		if rerr != nil {
+			if errors.Is(rerr, pgx.ErrNoRows) {
+				return nil
+			}
+			return rerr
+		}
+		var rec closedChangeRecord
+		if json.Unmarshal(raw, &rec) == nil && rec.Action == closedActionReopen && rec.ReopenState == closedReopenPending {
+			pendingReopen = &rec
+		}
+		return nil
 	}); err != nil || pending {
 		return err
 	}
@@ -171,6 +188,9 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 	var deferred *providerPollDeferred
 	if errors.As(err, &deferred) {
 		return nil
+	}
+	if pendingReopen != nil {
+		return runPendingClosedChangeReopen(ctx, a, target, *pendingReopen, o, err)
 	}
 	return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		return admitDeliveryCIWorker(q, target, o, err)
@@ -487,20 +507,21 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 	if err != nil || !route.person {
 		return err
 	}
-	if code == deliveryClosed && open.QuestionID != nil {
-		// Upgrade a legacy open optionless closed-change question to the typed choice card.
+	if open.QuestionID != nil {
 		existing, qerr := q.db().TaskQuestion(q.ctx(), *open.QuestionID)
-		if qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
+		if errors.Is(qerr, pgx.ErrNoRows) {
+			open.QuestionID = nil
+		} else if qerr != nil {
 			return qerr
-		}
-		if qerr == nil && existing.State == db.QuestionStateOpen {
-			var stall workStallDecision
-			if lenientDecode(existing.Data, &stall) == nil && stall.ClosedChange == nil {
-				if err := questionsWithdraw(q, []string{existing.ID}); err != nil {
-					return err
-				}
-				open.QuestionID = nil
+		} else if existing.State != db.QuestionStateOpen {
+			// A closed/reopened Problem can still point at an already answered or withdrawn card from a prior PR or retry.
+			open.QuestionID = nil
+		} else if code == deliveryClosed && isLegacyClosedChangeQuestion(existing) {
+			// Upgrade a legacy Fleet-generated optionless closed-change question to the typed choice card.
+			if err := questionsWithdraw(q, []string{existing.ID}); err != nil {
+				return err
 			}
+			open.QuestionID = nil
 		}
 	}
 	if open.QuestionID != nil {
