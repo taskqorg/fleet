@@ -1,8 +1,8 @@
 // System idle: the Problem ledger, remaining readiness checks, spend and hourly service errors.
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import {
-  AgeChip, Button, DetailSection, ErrorBanner, FigureTile, Icon, KvRow, Num, ProblemRow, Skeleton, SplitButton, cause, duration, money,
-  type CostFigureLike,
+  AgeChip, Button, DetailSection, ErrorBanner, FigureTile, Icon, KvRow, Num, ProblemRow, ReadinessFindings, Skeleton, SplitButton, cause, duration, money,
+  type CostFigureLike, type ReadinessFinding,
 } from '../../../packages/ui/src/index.ts';
 import type { HostProblem, HostRow, ProblemRow as LedgerProblem, RunnerRun } from '../../../contracts/generated/ops.ts';
 import { op, type Ops } from '../api.ts';
@@ -141,13 +141,43 @@ function AttentionRow(props: {
   </>;
 }
 
+const readinessFinding = (p: LedgerProblem): ReadinessFinding | undefined => {
+  const explicit = (p.data as { readiness?: ReadinessFinding } | undefined)?.readiness;
+  if (explicit) return explicit;
+  if (p.rule === 'placement-defect') {
+    const [first, rest] = firstSentence(p.text);
+    const dest = problemDestination(p);
+    const remedy = rest.replace(/^Action:\s*/i, '').trim() || 'Inspect in Problems.';
+    return {
+      id: p.id,
+      title: problemTitle(first),
+      scope: p.projectId ?? 'System',
+      actor: p.phase === 'escalated' || !p.ownerName || p.ownerPaused ? 'Operator' : p.ownerName,
+      remedy,
+      href: dest.href,
+      label: dest.label,
+    };
+  }
+  return undefined;
+};
+
+export function SystemReadiness(p: { previewCount?: number; onOpen: typeof navigate }) {
+  const ledger = useOp('problems_list', { state: 'open', includeSnoozed: false, minSeverity: 'normal', limit: 200 });
+  const findings = createMemo(() => needsAttention(ledger.data?.problems ?? []).flatMap(row => {
+    const finding = readinessFinding(row);
+    return finding ? [finding] : [];
+  }));
+  return <ReadinessFindings findings={findings()} previewCount={p.previewCount}
+    onOpen={(href, opener) => p.onOpen(href, { retainSource: true, opener })} />;
+}
+
 export function SystemIdle(props: {
   hosts: readonly HostRow[]; fresh: (h: HostRow) => boolean; clockOffsetMs: number; canSnooze: boolean;
   loading: boolean; error: string | null; onRetry: () => void; onOpen: typeof navigate;
 }) {
   const tele = useOp('telemetry_summary', { window: '1h' }, { every: 30000 });
   const problems = useOp('problems_list', { state: 'open', includeSnoozed: false, minSeverity: 'normal', limit: 200 });
-  const attention = createMemo(() => needsAttention(problems.data?.problems ?? []));
+  const attention = createMemo(() => needsAttention(problems.data?.problems ?? []).filter(p => !readinessFinding(p)));
   let panel: HTMLElement | undefined;
   const limits = useAccountLimits();
   const accounts = useOp('account_list', {});
@@ -178,6 +208,7 @@ export function SystemIdle(props: {
 
   return (
     <article class="detail" data-ui="detail" aria-label="System" tabindex={-1} ref={el => { panel = el; }}>
+      <SystemReadiness onOpen={props.onOpen} />
       <Show when={problems.error}>{error => <ErrorBanner text={error()} onRetry={problems.reload} />}</Show>
       <Show when={problems.data} fallback={<Show when={!problems.error}><Skeleton rows={4} /></Show>}>
         <DetailSection title="Needs a look" count={attention().length}>
@@ -191,7 +222,7 @@ export function SystemIdle(props: {
       </Show>
       <Show when={errorText()}>{e => <ErrorBanner text={e()} onRetry={() => { props.onRetry(); void limits.reload(); void accounts.reload(); }} />}</Show>
       <Show when={ready() && checks().length}>
-        <DetailSection title="Readiness" count={checks().length}>
+        <DetailSection title="Other observations" count={checks().length}>
           <div class="sys-problems">
             <For each={checks()}>{p => (
               <ProblemRow severity={p.severity} title={p.title} count={p.count}

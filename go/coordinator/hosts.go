@@ -529,18 +529,22 @@ var hostHarnessTargets = sync.OnceValue(func() map[string]map[string]harnessrele
 
 // hostObservationPayload: the parts of a host observation (host_poll.go) the host list shows.
 type hostObservationPayload struct {
-	Platform        *string                       `json:"platform"`
-	Version         *string                       `json:"version"`
-	Capabilities    []string                      `json:"capabilities"`
-	HarnessVersions []contract.HostHarnessVersion `json:"harnessVersions"`
-	ToolVersions    []contract.ToolVersion        `json:"toolVersions"`
-	Problems        []contract.HostProblem        `json:"problems"`
-	PollError       *contract.HostPollError       `json:"pollError"`
-	Stores          json.RawMessage               `json:"stores"`
-	Update          json.RawMessage               `json:"update"`
-	Load            *hostLoadObservation          `json:"load"`
-	Pacing          *contract.HostUpdatePacing    `json:"pacing"`
-	Inventory       *inventorySummary             `json:"inventory"` // host_inventory.go, kept by the poll's put
+	Platform                       *string                           `json:"platform"`
+	Version                        *string                           `json:"version"`
+	Capabilities                   []string                          `json:"capabilities"`
+	HarnessVersions                []contract.HostHarnessVersion     `json:"harnessVersions"`
+	ToolVersions                   []contract.ToolVersion            `json:"toolVersions"`
+	Problems                       []contract.HostProblem            `json:"problems"`
+	PollError                      *contract.HostPollError           `json:"pollError"`
+	Stores                         json.RawMessage                   `json:"stores"`
+	Update                         json.RawMessage                   `json:"update"`
+	Load                           *hostLoadObservation              `json:"load"`
+	Pacing                         *contract.HostUpdatePacing        `json:"pacing"`
+	Inventory                      *inventorySummary                 `json:"inventory"` // host_inventory.go, kept by the poll's put
+	AntigravitySandboxProbe        *contract.AntigravitySandboxProbe `json:"antigravitySandboxProbe"`
+	AntigravitySandboxProbeCurrent bool                              `json:"antigravitySandboxProbeCurrent"`
+	ForgeLogins                    []contract.ForgeLogin             `json:"forgeLogins"`
+	Readiness                      []contract.HostReadinessEntry     `json:"readiness"`
 }
 
 type hostObservation struct {
@@ -731,6 +735,9 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 			}
 			if polling {
 				h.Pacing = o.Pacing
+				if o.AntigravitySandboxProbeCurrent {
+					h.SandboxWriteProof = hostSandboxWriteProof(o.AntigravitySandboxProbe)
+				}
 			}
 			if l := q.app.effectiveHostLoad(id, o.Load); polling && l != nil && now-l.UpdatedAt < hostLoadStaleMs {
 				h.Load = &contract.HostLoadReading{Load1: l.Load1, Cpus: l.Cpus, MemFree: l.MemFree, MemTotal: l.MemTotal, SwapUsed: l.SwapUsed, SwapTotal: l.SwapTotal,

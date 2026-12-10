@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"sort"
 	"strings"
@@ -20,8 +21,16 @@ import (
 var forgeLogins = struct {
 	sync.Mutex
 	ok, busy map[string]bool
+	state    map[string]contract.ReadinessProbeState
 	at       map[string]time.Time
-}{ok: map[string]bool{}, busy: map[string]bool{}, at: map[string]time.Time{}}
+	since    map[string]time.Time
+}{
+	ok:    map[string]bool{},
+	busy:  map[string]bool{},
+	state: map[string]contract.ReadinessProbeState{},
+	at:    map[string]time.Time{},
+	since: map[string]time.Time{},
+}
 
 // forgeLoginRecheck: how old a forge login answer may be before it is checked again.
 const forgeLoginRecheck = 10 * time.Minute
@@ -31,48 +40,87 @@ const forgeLoginRetryRecheck = 30 * time.Second
 
 // forgeLoginVerified: the last answer for provider and host; a missing or stale one starts a background check.
 func forgeLoginVerified(provider, host string) bool {
+	state, _, _ := forgeLoginObserve(provider, host)
+	return state == contract.ReadinessProbeStatePassed
+}
+
+// forgeLoginObserve returns the probe state (passed, failed, not-measured, unknown) for provider and host,
+// starting a background check when absent or stale.
+func forgeLoginObserve(provider, host string) (contract.ReadinessProbeState, int64, int64) {
 	key := provider + "|" + strings.ToLower(host)
+	now := time.Now()
 	forgeLogins.Lock()
 	defer forgeLogins.Unlock()
 	recheck := forgeLoginRecheck
 	if provider == projectpublisher.Mode || !forgeLogins.ok[key] {
 		recheck = forgeLoginRetryRecheck
 	}
-	if at, seen := forgeLogins.at[key]; (!seen || time.Since(at) > recheck) && !forgeLogins.busy[key] {
+	at, seen := forgeLogins.at[key]
+	if !seen && forgeLogins.since[key].IsZero() {
+		forgeLogins.since[key] = now
+	}
+	if (!seen || now.Sub(at) > recheck) && !forgeLogins.busy[key] {
 		forgeLogins.busy[key] = true
 		errtrack.Go("forge-login", func() {
-			ok := forgeLoginCheck(provider, host)
+			st := forgeLoginCheckState(provider, host)
 			forgeLogins.Lock()
-			forgeLogins.ok[key], forgeLogins.at[key], forgeLogins.busy[key] = ok, time.Now(), false
+			forgeLogins.state[key] = st
+			forgeLogins.ok[key], forgeLogins.at[key], forgeLogins.busy[key] = st == contract.ReadinessProbeStatePassed, time.Now(), false
+			delete(forgeLogins.since, key)
 			forgeLogins.Unlock()
 		})
 	}
-	return forgeLogins.ok[key]
+	if !seen {
+		return contract.ReadinessProbeStateNotMeasured, 0, forgeLogins.since[key].UnixMilli()
+	}
+	if st := forgeLogins.state[key]; st != "" {
+		return st, at.UnixMilli(), 0
+	}
+	if forgeLogins.ok[key] {
+		return contract.ReadinessProbeStatePassed, at.UnixMilli(), 0
+	}
+	return contract.ReadinessProbeStateFailed, at.UnixMilli(), 0
 }
 
 // forgeLoginCheck: the forge CLI of provider answers its user endpoint on host from the forge store.
 func forgeLoginCheck(provider, host string) bool {
+	return forgeLoginCheckState(provider, host) == contract.ReadinessProbeStatePassed
+}
+
+func forgeLoginCheckState(provider, host string) contract.ReadinessProbeState {
 	if provider == projectpublisher.Mode {
-		return appProbe(20 * time.Second).Ready
+		if appProbe(20 * time.Second).Ready {
+			return contract.ReadinessProbeStatePassed
+		}
+		return contract.ReadinessProbeStateUnknown
 	}
 	store := os.Getenv("FLEET_FORGE_CONFIG_DIR")
 	ctx := forgeContext{Provider: provider, Host: host, Store: store, GlabStore: resolveGlabStore(store), Home: os.TempDir(),
 		CredentialHome: os.Getenv("HOME"), Workdir: os.TempDir()}
 	if !ctx.hasCredentialStore(provider) {
-		return false
+		return contract.ReadinessProbeStateFailed
 	}
 	name, field := "gh", "login"
 	if provider == "gitlab" {
 		name, field = "glab", "username"
 	}
-	out, err := boundedOutput(forgeCommand(ctx, name, "api", "--hostname", host, "user"), probeWait)
+	cmd := forgeCommand(ctx, name, "api", "--hostname", host, "user")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := boundedOutput(cmd, probeWait)
 	if err != nil {
-		return false
+		msg := strings.ToLower(err.Error() + " " + string(out) + " " + stderr.String())
+		if strings.Contains(msg, "401") || strings.Contains(msg, "unauthorized") ||
+			strings.Contains(msg, "not logged") || strings.Contains(msg, "no token") ||
+			strings.Contains(msg, "invalid token") || strings.Contains(msg, "authentication") {
+			return contract.ReadinessProbeStateFailed
+		}
+		return contract.ReadinessProbeStateUnknown
 	}
 	user := typedRaw[map[string]any](out)
 	v, _ := user[field].(string)
 	if strings.TrimSpace(v) == "" {
-		return false
+		return contract.ReadinessProbeStateFailed
 	}
 	if provider == "gitlab" {
 		if patOut, patErr := boundedOutput(forgeCommand(ctx, "glab", "api", "--hostname", host, "personal_access_tokens/self"), probeWait); patErr == nil {
@@ -81,7 +129,7 @@ func forgeLoginCheck(provider, host string) bool {
 				Scopes []string `json:"scopes"`
 			}](patOut)
 			if pat.Active != nil && !*pat.Active {
-				return false
+				return contract.ReadinessProbeStateFailed
 			}
 			if len(pat.Scopes) > 0 {
 				hasAPI := false
@@ -92,12 +140,12 @@ func forgeLoginCheck(provider, host string) bool {
 					}
 				}
 				if !hasAPI {
-					return false
+					return contract.ReadinessProbeStateFailed
 				}
 			}
 		}
 	}
-	return true
+	return contract.ReadinessProbeStatePassed
 }
 
 // forgeLoginReport: every answered forge login check, for the poll (System › Access shows a missing login).
@@ -106,6 +154,9 @@ func forgeLoginReport() []contract.ForgeLogin {
 	defer forgeLogins.Unlock()
 	out := []contract.ForgeLogin{}
 	for key, at := range forgeLogins.at {
+		if forgeLogins.state[key] == contract.ReadinessProbeStateUnknown {
+			continue
+		}
 		provider, host, _ := strings.Cut(key, "|")
 		ms := at.UnixMilli()
 		out = append(out, contract.ForgeLogin{Provider: provider, Host: host, Ok: forgeLogins.ok[key], CheckedAt: &ms})

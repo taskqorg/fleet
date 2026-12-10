@@ -35,25 +35,26 @@ type RefusalCode string
 
 const (
 	// Passing causes: transient conditions that clear on their own.
-	RefusalHostOffline        RefusalCode = "host_offline"
-	RefusalHostUpdating       RefusalCode = "host_updating"
-	RefusalHostOverloaded     RefusalCode = "host_overloaded"
-	RefusalHostConcurrency    RefusalCode = "host_concurrency"
-	RefusalHostPaused         RefusalCode = "host_paused"
-	RefusalSubscriptionPaused RefusalCode = "subscription_paused"
-	RefusalSubscriptionLimit  RefusalCode = "subscription_limit"
-	RefusalBudgetReached      RefusalCode = "budget_reached"
+	RefusalHostOffline                     RefusalCode = "host_offline"
+	RefusalHostUpdating                    RefusalCode = "host_updating"
+	RefusalHostOverloaded                  RefusalCode = "host_overloaded"
+	RefusalHostConcurrency                 RefusalCode = "host_concurrency"
+	RefusalHostPaused                      RefusalCode = "host_paused"
+	RefusalSubscriptionPaused              RefusalCode = "subscription_paused"
+	RefusalSubscriptionLimit               RefusalCode = "subscription_limit"
+	RefusalBudgetReached                   RefusalCode = "budget_reached"
+	RefusalHostAntigravitySandboxMeasuring RefusalCode = "host_antigravity_sandbox_measuring"
 
 	// Intended setting causes: explicit configuration or trust boundaries.
-	RefusalPlacementOnlyHost         RefusalCode = "placement_only_host"
-	RefusalPlacementOnlySubscription RefusalCode = "placement_only_subscription"
-	RefusalHostDesignPlatform        RefusalCode = "host_design_platform"
-	RefusalHostTrust                 RefusalCode = "host_trust"
-	RefusalHostHolder                RefusalCode = "host_holder"
-	RefusalSubscriptionNotTaken      RefusalCode = "subscription_not_taken"
-	RefusalSubscriptionModel         RefusalCode = "subscription_model"
-	RefusalSubscriptionHarness       RefusalCode = "subscription_harness"
-	RefusalPlacementHarness          RefusalCode = "placement_harness"
+	RefusalPlacementOnlyHost              RefusalCode = "placement_only_host"
+	RefusalPlacementOnlySubscription      RefusalCode = "placement_only_subscription"
+	RefusalHostDesignPlatform             RefusalCode = "host_design_platform"
+	RefusalHostTrust                      RefusalCode = "host_trust"
+	RefusalHostHolder                     RefusalCode = "host_holder"
+	RefusalSubscriptionNotTaken           RefusalCode = "subscription_not_taken"
+	RefusalSubscriptionModel              RefusalCode = "subscription_model"
+	RefusalSubscriptionHarness            RefusalCode = "subscription_harness"
+	RefusalPlacementHarness               RefusalCode = "placement_harness"
 	RefusalHostSubscriptionHarness        RefusalCode = "host_subscription_harness"
 	RefusalDirectorSubscription           RefusalCode = "director_subscription"
 	RefusalPlacementHomeLogin             RefusalCode = "placement_home_login"
@@ -63,23 +64,25 @@ const (
 	RefusalPlacementReviewAuthority       RefusalCode = "placement_review_authority"
 
 	// Defect causes: something is missing or broken on a resource.
-	RefusalForgePermissionDenied        RefusalCode = "forge_permission_denied"
-	RefusalHostForge                    RefusalCode = "host_forge"
-	RefusalHostTool                     RefusalCode = "host_tool"
-	RefusalHostStartAccess              RefusalCode = "host_start_access"
-	RefusalHostWorkspaceVersion         RefusalCode = "host_workspace_version"
-	RefusalHostAntigravitySandboxWrite  RefusalCode = "host_antigravity_sandbox_write"
-	RefusalHostCapabilityVersion        RefusalCode = "host_capability_version"
-	RefusalHostReviewHarness            RefusalCode = "host_review_harness"
-	RefusalHostDesignCheckout           RefusalCode = "host_design_checkout"
-	RefusalHostReviewCheckout           RefusalCode = "host_review_checkout"
-	RefusalHostRoots                    RefusalCode = "host_roots"
-	RefusalHostConnection               RefusalCode = "host_connection"
-	RefusalSubscriptionNotReady         RefusalCode = "subscription_not_ready"
-	RefusalSubscriptionRefused          RefusalCode = "subscription_refused"
-	RefusalPlacementStartRefused        RefusalCode = "placement_start_refused"
-	RefusalPlacementReviewProfile       RefusalCode = "placement_review_profile"
-	RefusalPlacementReviewBinding       RefusalCode = "placement_review_binding"
+	RefusalForgePermissionDenied       RefusalCode = "forge_permission_denied"
+	RefusalHostForge                   RefusalCode = "host_forge"
+	RefusalHostTool                    RefusalCode = "host_tool"
+	RefusalHostStartAccess             RefusalCode = "host_start_access"
+	RefusalHostWorkspaceVersion        RefusalCode = "host_workspace_version"
+	RefusalHostAntigravitySandboxWrite RefusalCode = "host_antigravity_sandbox_write"
+	RefusalHostWorktreeReadOnly        RefusalCode = "host_worktree_readonly"
+	RefusalReadinessSignInExpired      RefusalCode = "readiness_signin_expired"
+	RefusalHostCapabilityVersion       RefusalCode = "host_capability_version"
+	RefusalHostReviewHarness           RefusalCode = "host_review_harness"
+	RefusalHostDesignCheckout          RefusalCode = "host_design_checkout"
+	RefusalHostReviewCheckout          RefusalCode = "host_review_checkout"
+	RefusalHostRoots                   RefusalCode = "host_roots"
+	RefusalHostConnection              RefusalCode = "host_connection"
+	RefusalSubscriptionNotReady        RefusalCode = "subscription_not_ready"
+	RefusalSubscriptionRefused         RefusalCode = "subscription_refused"
+	RefusalPlacementStartRefused       RefusalCode = "placement_start_refused"
+	RefusalPlacementReviewProfile      RefusalCode = "placement_review_profile"
+	RefusalPlacementReviewBinding      RefusalCode = "placement_review_binding"
 )
 
 // RefusalCauseDef describes a registered placement refusal cause.
@@ -100,6 +103,7 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalSubscriptionPaused, Class: ClassPassing},
 	{Code: RefusalSubscriptionLimit, Class: ClassPassing},
 	{Code: RefusalBudgetReached, Class: ClassPassing},
+	{Code: RefusalHostAntigravitySandboxMeasuring, Class: ClassPassing},
 
 	// Intended settings
 	{Code: RefusalPlacementOnlyHost, Class: ClassIntendedSetting},
@@ -126,6 +130,8 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalHostStartAccess, Class: ClassDefect, Fixer: FixerFleet, Action: "Upgrade the host executor to a version with start-access-v1"},
 	{Code: RefusalHostWorkspaceVersion, Class: ClassDefect, Fixer: FixerFleet, Action: "Upgrade the host executor to a version with workspace-key-v1"},
 	{Code: RefusalHostAntigravitySandboxWrite, Class: ClassDefect, Fixer: FixerPerson, Action: "Grant antigravity sandbox write access to worktree and git directory on the host"},
+	{Code: RefusalHostWorktreeReadOnly, Class: ClassDefect, Fixer: FixerPerson, Action: "Grant worktree-root write access to the executor account"},
+	{Code: RefusalReadinessSignInExpired, Class: ClassDefect, Fixer: FixerPerson, Action: "Start a new sign-in on the host in System > Access"},
 	{Code: RefusalHostCapabilityVersion, Class: ClassDefect, Fixer: FixerFleet, Action: "Upgrade the host executor to support the required capability"},
 	{Code: RefusalHostReviewHarness, Class: ClassDefect, Fixer: FixerDutyBot, Action: "Install or enable the review harness on the host"},
 	{Code: RefusalHostDesignCheckout, Class: ClassDefect, Fixer: FixerPerson, Action: "Configure one Fleet checkout on the host"},
@@ -208,8 +214,8 @@ func defectProblemCause(resource string, code RefusalCode) string {
 // for at least the producer's window, it returns the Problem to raise. Call MarkOpened after
 // problemRaise succeeds so a failed raise does not suppress future attempts.
 func (p *PlacementDefectProducer) Observe(at time.Time, resource string, code RefusalCode, humanText, projectID string) *Problem {
-	if code == RefusalHostAntigravitySandboxWrite {
-		// Owned by the executor probe as a system-duty Problem (PR #1818).
+	if code == RefusalHostAntigravitySandboxWrite || code == RefusalHostWorktreeReadOnly || code == RefusalReadinessSignInExpired {
+		// Owned by the executor probe / measured readiness Problem producers.
 		return nil
 	}
 	def, ok := LookupRefusalCause(code)
@@ -352,6 +358,8 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 			return RefusalSubscriptionLimit, "subscription:" + subID
 		case rest == "not-ready":
 			return RefusalSubscriptionNotReady, "subscription:" + subID
+		case rest == "signin-expired":
+			return RefusalReadinessSignInExpired, "subscription:" + subID
 		case rest == "refused":
 			return RefusalSubscriptionRefused, "subscription:" + subID
 		case rest == "harness":
@@ -395,6 +403,10 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 			return RefusalHostWorkspaceVersion, res
 		case rest == "antigravity-sandbox-write":
 			return RefusalHostAntigravitySandboxWrite, res
+		case rest == "antigravity-sandbox-measuring":
+			return RefusalHostAntigravitySandboxMeasuring, res
+		case rest == "worktree-readonly":
+			return RefusalHostWorktreeReadOnly, res
 		case rest == "review-harness":
 			return RefusalHostReviewHarness, res
 		case rest == "design-checkout":

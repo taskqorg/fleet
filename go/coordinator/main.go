@@ -91,10 +91,11 @@ type App struct {
 	tokenCleanupCursor    passCursor
 	usageReconcileCursor  passCursor
 
-	envCacheGen  atomic.Uint64
-	envMu        sync.RWMutex
-	envCacheData map[string][]string
-	envCacheOK   bool
+	envCacheGen      atomic.Uint64
+	envMu            sync.RWMutex
+	envCacheData     map[string][]string
+	envCacheOK       bool
+	readinessTargets map[string][]contract.HostReadinessTarget
 
 	pollMu     sync.Mutex
 	hostWake   map[string]*hostWakeEntry

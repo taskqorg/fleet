@@ -1723,31 +1723,32 @@ func (v *HostRecord) Validate() error {
 
 // HostRow: One host as the Hosts screen shows it: configured, observed, or both; problems only while it polls; pollError only while its polls fail.
 type HostRow struct {
-	AutoUpdate       json.RawMessage      `json:"autoUpdate"`
-	Capabilities     []string             `json:"capabilities"`
-	Configured       bool                 `json:"configured"`
-	Disk             *HostDiskReading     `json:"disk,omitempty"`
-	DiskCapacity     *HostDiskCapacity    `json:"diskCapacity,omitempty"`
-	HarnessVersions  []HostHarnessVersion `json:"harnessVersions,omitempty"`
-	Id               string               `json:"id"`
-	LastSeenAt       *float64             `json:"lastSeenAt"`
-	Load             *HostLoadReading     `json:"load,omitempty"`
-	Pacing           *HostUpdatePacing    `json:"pacing,omitempty"`
-	Platform         *string              `json:"platform"`
-	PollError        *HostPollError       `json:"pollError,omitempty"`
-	Problems         []HostProblem        `json:"problems"`
-	Queued           int64                `json:"queued"`
-	RemovedAt        *float64             `json:"removedAt,omitempty"`
-	Running          int64                `json:"running"`
-	RunningByHarness map[string]int64     `json:"runningByHarness"`
-	Runs             []HostRun            `json:"runs,omitempty"`
-	SlotLimit        *int64               `json:"slotLimit,omitempty"`
-	Slots            json.RawMessage      `json:"slots"`
-	Stores           string               `json:"stores"`
-	StoresReason     *string              `json:"storesReason,omitempty"`
-	ToolVersions     []ToolVersion        `json:"toolVersions,omitempty"`
-	Update           json.RawMessage      `json:"update"`
-	Version          *string              `json:"version"`
+	AutoUpdate        json.RawMessage      `json:"autoUpdate"`
+	Capabilities      []string             `json:"capabilities"`
+	Configured        bool                 `json:"configured"`
+	Disk              *HostDiskReading     `json:"disk,omitempty"`
+	DiskCapacity      *HostDiskCapacity    `json:"diskCapacity,omitempty"`
+	HarnessVersions   []HostHarnessVersion `json:"harnessVersions,omitempty"`
+	Id                string               `json:"id"`
+	LastSeenAt        *float64             `json:"lastSeenAt"`
+	Load              *HostLoadReading     `json:"load,omitempty"`
+	Pacing            *HostUpdatePacing    `json:"pacing,omitempty"`
+	Platform          *string              `json:"platform"`
+	PollError         *HostPollError       `json:"pollError,omitempty"`
+	Problems          []HostProblem        `json:"problems"`
+	Queued            int64                `json:"queued"`
+	RemovedAt         *float64             `json:"removedAt,omitempty"`
+	Running           int64                `json:"running"`
+	RunningByHarness  map[string]int64     `json:"runningByHarness"`
+	Runs              []HostRun            `json:"runs,omitempty"`
+	SandboxWriteProof *SandboxWriteProof   `json:"sandboxWriteProof,omitempty"`
+	SlotLimit         *int64               `json:"slotLimit,omitempty"`
+	Slots             json.RawMessage      `json:"slots"`
+	Stores            string               `json:"stores"`
+	StoresReason      *string              `json:"storesReason,omitempty"`
+	ToolVersions      []ToolVersion        `json:"toolVersions,omitempty"`
+	Update            json.RawMessage      `json:"update"`
+	Version           *string              `json:"version"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1801,6 +1802,11 @@ func (v *HostRow) Validate() error {
 	}
 	for i := range v.Runs {
 		if err := Check(&v.Runs[i], "runs"); err != nil {
+			return err
+		}
+	}
+	if v.SandboxWriteProof != nil {
+		if err := Check(v.SandboxWriteProof, "sandboxWriteProof"); err != nil {
 			return err
 		}
 	}
@@ -3413,6 +3419,18 @@ func (v *SandboxGroup) Validate() error {
 	if v.Profiles == nil {
 		return Missing("profiles")
 	}
+	return nil
+}
+
+type SandboxWriteProof struct {
+	Detail     *string `json:"detail,omitempty"`
+	MeasuredAt *int64  `json:"measuredAt,omitempty"`
+	Since      *int64  `json:"since,omitempty"`
+	State      string  `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SandboxWriteProof) Validate() error {
 	return nil
 }
 

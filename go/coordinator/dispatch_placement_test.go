@@ -338,7 +338,8 @@ func TestDispatchSandboxWriteHomeHoldBookkeeping(t *testing.T) {
 		t.Helper()
 		if probe != nil {
 			checked++
-			probe.CheckedAt = checked
+			ts := checked
+			probe.CheckedAt = &ts
 		}
 		code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{
 			HostId: host, Platform: contract.PlatformLinux, Load: testPlacementLoad(),
@@ -353,7 +354,7 @@ func TestDispatchSandboxWriteHomeHoldBookkeeping(t *testing.T) {
 		headers[host] = map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
 		bindings = append(bindings, doc{"hostId": host, "binding": host + "-login", "readiness": "ready", "models": []string{"gemini-4-hydrogen-low"}})
 	}
-	poll(home, &contract.AntigravitySandboxProbe{Ok: true}, write)
+	poll(home, &contract.AntigravitySandboxProbe{Ok: ptr(true)}, write)
 	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
 	 VALUES ('sandbox-account','sandbox-account','antigravity',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{"bindings": bindings}))
 	dispatch := func() {
@@ -396,7 +397,7 @@ func TestDispatchSandboxWriteHomeHoldBookkeeping(t *testing.T) {
 
 	// A restarted home has no proof yet. The other host is ready, and the continuation still waits for its home.
 	poll(home, nil)
-	poll(other, &contract.AntigravitySandboxProbe{Ok: true}, write)
+	poll(other, &contract.AntigravitySandboxProbe{Ok: ptr(true)}, write)
 	held := send("sandbox-held")
 	dispatch()
 	host, since := state(held)
@@ -409,7 +410,7 @@ func TestDispatchSandboxWriteHomeHoldBookkeeping(t *testing.T) {
 	}
 	// A failed probe is a refusal, not a timed wait: the wait text is the same and the hold start goes.
 	poll(other, nil)
-	poll(home, &contract.AntigravitySandboxProbe{Detail: ptr("Read-only file system")})
+	poll(home, &contract.AntigravitySandboxProbe{Ok: ptr(false), Detail: ptr("Read-only file system")})
 	dispatch()
 	if host, since = state(held); host != "" || since != 0 {
 		t.Fatalf("failed probe without alternate: host %q, hold start %d; want a wait with no hold start", host, since)
@@ -420,7 +421,7 @@ func TestDispatchSandboxWriteHomeHoldBookkeeping(t *testing.T) {
 	if host, since = state(held); host != "" || since == 0 {
 		t.Fatalf("new hold: host %q, hold start %d; want a new start", host, since)
 	}
-	poll(home, &contract.AntigravitySandboxProbe{Ok: true}, write)
+	poll(home, &contract.AntigravitySandboxProbe{Ok: ptr(true)}, write)
 	dispatch()
 	if host, since = state(held); host != home || since != 0 {
 		t.Fatalf("passed probe: host %q, hold start %d; want a start on %s with the hold cleared", host, since, home)
@@ -428,8 +429,8 @@ func TestDispatchSandboxWriteHomeHoldBookkeeping(t *testing.T) {
 
 	// A failed probe with a ready route elsewhere moves the next turn and records what stays on the home.
 	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', started_at=now(), ended_at=now() WHERE id=$1`, held)
-	poll(home, &contract.AntigravitySandboxProbe{Detail: ptr("Read-only file system")})
-	poll(other, &contract.AntigravitySandboxProbe{Ok: true}, write)
+	poll(home, &contract.AntigravitySandboxProbe{Ok: ptr(false), Detail: ptr("Read-only file system")})
+	poll(other, &contract.AntigravitySandboxProbe{Ok: ptr(true)}, write)
 	moved := send("sandbox-moved")
 	dispatch()
 	var winner json.RawMessage

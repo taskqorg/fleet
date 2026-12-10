@@ -220,6 +220,12 @@ FOR SHARE OF p, q NOWAIT;
 -- A problem owner's display name (problemOut): one light read, not the bot page's.
 SELECT s.name FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision WHERE b.id = $1;
 
+-- name: ProblemOwnerInfo :one
+-- A problem owner's display name and availability (problemOut): one light read, not the bot page's.
+SELECT s.name, (b.paused OR b.tombstoned_at IS NOT NULL)::boolean AS unavailable
+FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
+WHERE b.id = $1;
+
 -- name: TaskRecoveryProblems :many
 SELECT id,coalesce(data->>'executionId','')::text AS execution_id,cause,question_id,coalesce(data->>'stallKind','')::text AS stall_kind
 FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=sqlc.arg(task_id)::text;

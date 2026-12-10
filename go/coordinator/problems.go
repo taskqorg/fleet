@@ -555,14 +555,19 @@ func problemFind(q *Request, id, cause string) (db.Problem, error) {
 	return p, err
 }
 
-func problemOut(q *Request, p db.Problem) contract.ProblemRow {
-	return problemOutNamed(q, p, map[string]*string{}, true)
+type problemOwnerCache struct {
+	name        *string
+	unavailable bool
 }
 
-// problemOutNamed: problemOut with the owners' names read once per call (names: bot id to name, nil when unknown);
+func problemOut(q *Request, p db.Problem) contract.ProblemRow {
+	return problemOutNamed(q, p, map[string]problemOwnerCache{}, true)
+}
+
+// problemOutNamed: problemOut with the owners' names and availability read once per call;
 // conversation: also look up the owner's problem conversation (one problem; a list leaves it out: the session read
 // under its row policies costs most of a second a row on prod).
-func problemOutNamed(q *Request, p db.Problem, names map[string]*string, conversation bool) contract.ProblemRow {
+func problemOutNamed(q *Request, p db.Problem, owners map[string]problemOwnerCache, conversation bool) contract.ProblemRow {
 	out := contract.ProblemRow{Id: p.ID, Code: problemCode(p.Seq), Cause: p.Cause, Source: p.Source, ProjectId: p.ProjectID,
 		Text: p.Text, Data: p.Data, State: contract.ProblemState(p.State), Phase: contract.ProblemPhase(p.Phase),
 		Severity: contract.ProblemSeverity(p.Severity), SnoozedUntil: formatTimePtr(p.SnoozedUntil),
@@ -581,14 +586,18 @@ func problemOutNamed(q *Request, p db.Problem, names map[string]*string, convers
 		out.Rule = &p.Rule
 	}
 	if p.OwnerBotID != nil {
-		name, ok := names[*p.OwnerBotID]
+		owner, ok := owners[*p.OwnerBotID]
 		if !ok {
-			if n, err := q.db().ProblemOwnerName(q.ctx(), *p.OwnerBotID); err == nil {
-				name = &n
+			if info, err := q.db().ProblemOwnerInfo(q.ctx(), *p.OwnerBotID); err == nil {
+				n := info.Name
+				owner = problemOwnerCache{name: &n, unavailable: info.Unavailable}
 			}
-			names[*p.OwnerBotID] = name
+			owners[*p.OwnerBotID] = owner
 		}
-		out.OwnerName = name
+		out.OwnerName = owner.name
+		if owner.unavailable {
+			out.OwnerPaused = ptr(true)
+		}
 		if !conversation {
 			return out
 		}
@@ -646,9 +655,9 @@ func problemsList(q *Request, r *contract.ProblemsListRequest) (contract.Problem
 	if len(rows) > lim {
 		rows, out.HasMore = rows[:lim], true
 	}
-	names := map[string]*string{}
+	owners := map[string]problemOwnerCache{}
 	for _, p := range rows {
-		out.Problems = append(out.Problems, problemOutNamed(q, p, names, false))
+		out.Problems = append(out.Problems, problemOutNamed(q, p, owners, false))
 	}
 	return out, nil
 }

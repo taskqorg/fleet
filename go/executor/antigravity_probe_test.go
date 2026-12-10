@@ -119,46 +119,165 @@ func TestAntigravitySandboxProofCache(t *testing.T) {
 			}
 		}
 	}
+	t0 := time.Now()
 	observe := func() *contract.AntigravitySandboxProbe {
-		return cache.observe(key, time.Now(), probe)
+		return cache.observe(key, t0, probe)
 	}
-	if observe() != nil {
-		t.Fatal("missing observation qualified")
+	first := observe()
+	if first == nil || !first.Measuring() || first.SinceMs() != t0.UnixMilli() {
+		t.Fatalf("initial observation should be not-measured with since=%d, got %+v", t0.UnixMilli(), first)
+	}
+	// A second poll while measuring keeps the original since timestamp.
+	second := cache.observe(key, t0.Add(15*time.Second), probe)
+	if second == nil || !second.Measuring() || second.SinceMs() != t0.UnixMilli() {
+		t.Fatalf("repeated poll changed measuring since: %+v", second)
+	}
+	// After 30 minutes without a result, status transitions to unknown while preserving since.
+	stale := cache.observe(key, t0.Add(antigravityMeasuringUnknown), probe)
+	if stale == nil || !stale.Unknown() || stale.SinceMs() != t0.UnixMilli() {
+		t.Fatalf("after 30m measuring should become unknown with since=%d, got %+v", t0.UnixMilli(), stale)
 	}
 	wait()
 	settle(nil)
-	if proof := observe(); proof == nil || !proof.Ok || len(started) != 0 {
+	if proof := observe(); !proof.Passed() || len(started) != 0 {
 		t.Fatalf("passed probe was not cached: %+v", proof)
 	}
-	if proof := cache.observe(key, time.Now().Add(antigravityWriteRecheck), probe); proof == nil || !proof.Ok {
+	if proof := cache.observe(key, time.Now().Add(antigravityWriteRecheck), probe); !proof.Passed() {
 		t.Fatal("freshening the cache discarded the last answer")
 	}
 	wait()
 	cache.invalidate()
-	if observe() != nil {
-		t.Fatal("invalidation left stale proof")
+	if proof := observe(); !proof.Measuring() {
+		t.Fatalf("invalidation left stale proof: %+v", proof)
 	}
 	settle(nil)
-	if observe() != nil {
-		t.Fatal("probe started before invalidation restored proof")
+	if proof := observe(); !proof.Measuring() {
+		t.Fatalf("probe started before invalidation restored proof: %+v", proof)
 	}
 	wait()
 	settle(errors.New(gitfileFailure))
-	if proof := observe(); proof == nil || proof.Ok || deref(proof.Detail) != gitfileFailure {
+	if proof := observe(); !proof.Failed() || deref(proof.Detail) != gitfileFailure {
 		t.Fatalf("failure was not cached: %+v", proof)
 	}
 	key.version = "1.0.1"
-	if observe() != nil {
-		t.Fatal("old-version failure was reused")
+	if proof := observe(); !proof.Measuring() {
+		t.Fatalf("old-version failure was reused: %+v", proof)
 	}
 	wait()
 	settle(nil)
 	key.sandbox = false
-	if observe() != nil {
-		t.Fatal("different sandbox flag reused proof")
+	if proof := observe(); !proof.Measuring() {
+		t.Fatalf("different sandbox flag reused proof: %+v", proof)
 	}
 	wait()
 	settle(nil)
+}
+
+func TestAntigravitySandboxProbeRestartPersistence(t *testing.T) {
+	storePath := filepath.Join(t.TempDir(), antigravityProofFile)
+	key := antigravityProbeKey{executable: "/bin/agy", version: "1.0.0", sandbox: true, account: "acct-1"}
+
+	waitIdle := func(c *antigravityWriteCache) {
+		t.Helper()
+		for range 200 {
+			c.mu.Lock()
+			busy := c.busy
+			c.mu.Unlock()
+			if !busy {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		t.Fatal("probe did not settle")
+	}
+
+	// First executor process runs and persists a passed proof.
+	var c1 antigravityWriteCache
+	c1.setStorePath(storePath)
+	done := make(chan struct{})
+	first := c1.observe(key, time.Now(), func() error {
+		defer close(done)
+		return nil
+	})
+	if !first.Measuring() {
+		t.Fatalf("cold start should be measuring, got %+v", first)
+	}
+	<-done
+	waitIdle(&c1)
+	saved := c1.observe(key, time.Now(), func() error { t.Fatal("unexpected re-probe"); return nil })
+	if !saved.Passed() || saved.CheckedAtMs() <= 0 {
+		t.Fatalf("expected passed proof, got %+v", saved)
+	}
+
+	// Warm restart with identical identity restores proof immediately with original checkedAt.
+	var c2 antigravityWriteCache
+	c2.setStorePath(storePath)
+	restored := c2.observe(key, time.Now(), func() error { t.Fatal("warm restart should not re-probe before recheck"); return nil })
+	if !restored.Passed() || restored.CheckedAtMs() != saved.CheckedAtMs() {
+		t.Fatalf("warm restart did not restore original proof: got %+v want checkedAt=%d", restored, saved.CheckedAtMs())
+	}
+
+	// Changed version, executable, or account starts a fresh measurement.
+	for _, mutated := range []antigravityProbeKey{
+		{executable: "/bin/agy", version: "1.0.1", sandbox: true, account: "acct-1"},
+		{executable: "/opt/agy", version: "1.0.0", sandbox: true, account: "acct-1"},
+		{executable: "/bin/agy", version: "1.0.0", sandbox: true, account: "acct-2"},
+		{executable: "/bin/agy", version: "1.0.0", sandbox: false, account: "acct-1"},
+	} {
+		var c3 antigravityWriteCache
+		c3.setStorePath(storePath)
+		ch := make(chan struct{})
+		got := c3.observe(mutated, time.Now(), func() error { close(ch); return nil })
+		if !got.Measuring() {
+			t.Fatalf("mutated key %+v reused persisted proof: %+v", mutated, got)
+		}
+		<-ch
+		waitIdle(&c3)
+	}
+
+	// Torn JSON file is rejected cleanly.
+	if err := os.WriteFile(storePath, []byte(`{"version": "1.0.0"`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var c4 antigravityWriteCache
+	c4.setStorePath(storePath)
+	ch := make(chan struct{})
+	if got := c4.observe(key, time.Now(), func() error { close(ch); return nil }); !got.Measuring() {
+		t.Fatalf("torn file was accepted: %+v", got)
+	}
+	<-ch
+	waitIdle(&c4)
+
+	// Invalidation removes the persisted file so a subsequent restart does not resurrect it.
+	c1.invalidate()
+	if _, err := os.Stat(storePath); !os.IsNotExist(err) {
+		t.Fatalf("invalidation did not remove persisted proof file: %v", err)
+	}
+
+	// An ACP timeout ("no answer from the CLI") is not a confirmed write failure:
+	// it stays not-measured, does not persist a failed proof, and becomes unknown after 30m.
+	var c5 antigravityWriteCache
+	c5.setStorePath(storePath)
+	tStart := time.Now()
+	timeoutDone := make(chan struct{})
+	if got := c5.observe(key, tStart, func() error {
+		defer close(timeoutDone)
+		return errors.New("no answer from the CLI")
+	}); !got.Measuring() {
+		t.Fatalf("initial timeout probe should be measuring, got %+v", got)
+	}
+	<-timeoutDone
+	waitIdle(&c5)
+	if got := c5.observe(key, tStart.Add(30*time.Second), func() error { t.Fatal("should not immediately re-probe before retry interval"); return nil }); !got.Measuring() || got.SinceMs() != tStart.UnixMilli() {
+		t.Fatalf("after CLI timeout should stay measuring with original since, got %+v", got)
+	}
+	if _, err := os.Stat(storePath); !os.IsNotExist(err) {
+		t.Fatalf("CLI timeout persisted a failed proof file: %v", err)
+	}
+	if got := c5.observe(key, tStart.Add(antigravityMeasuringUnknown), func() error { return errors.New("no answer from the CLI") }); !got.Unknown() || got.SinceMs() != tStart.UnixMilli() {
+		t.Fatalf("after 30m of CLI timeouts should transition to unknown, got %+v", got)
+	}
+	waitIdle(&c5)
 }
 
 func TestAntigravityOpeningToolProvisionedPath(t *testing.T) {

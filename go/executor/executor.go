@@ -63,6 +63,7 @@ type executor struct {
 	loadMemOK     bool
 
 	antigravityWrite antigravityWriteCache
+	readinessCache   hostReadinessCache
 
 	accountLogins  sync.Map             // AccountLoginAttempt -> *runningAccountLogin
 	loginStartedAt int64                // last login timestamp allocated by the process loop
@@ -506,7 +507,7 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	harnessVersions := managedVersions()
 	caps := capabilities(browserReady != nil && *browserReady, harnessVersions)
 	antigravityProof := e.antigravitySandboxProbe(harnessVersions)
-	if antigravityProof != nil && antigravityProof.Ok {
+	if antigravityProof.Passed() {
 		caps = append(caps, string(contract.CapabilityAntigravitySandboxWriteV1))
 	}
 	platformID := contract.Platform(platform())
@@ -517,7 +518,7 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 		caps = append(caps, contract.DesignCaptureCapability)
 	}
 	body := contract.PollRequest{UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: e.projectSiteStatus(active), Stores: e.stores(),
-		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: harnessVersions, ToolVersions: toolVersions(), AntigravitySandboxProbe: antigravityProof,
+		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: harnessVersions, ToolVersions: toolVersions(), AntigravitySandboxProbe: antigravityProof, Readiness: e.observeReadiness(harnessVersions),
 		GitConnections: gitConnections(connectionsDir()), ActiveExecutions: active, ActiveAccountLogins: e.activeAccountLogins(), Load: e.sampleHostLoad()}
 	if e.db != nil {
 		snapshot, err := outboxSnapshot(e.db)
@@ -610,6 +611,11 @@ func (e *executor) sendCommandPoll(ctx context.Context, route string, wait time.
 			}
 			if reply.AutoUpdate != nil {
 				sig.AutoUpdate = *reply.AutoUpdate
+			}
+			if reply.ReadinessTargetsSynced != nil && *reply.ReadinessTargetsSynced {
+				e.readinessCache.setTargets(reply.ReadinessTargets)
+			} else if len(reply.ReadinessTargets) > 0 {
+				e.readinessCache.setTargets(reply.ReadinessTargets)
 			}
 		}
 	}

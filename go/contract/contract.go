@@ -278,3 +278,51 @@ func WorkspaceDirectory(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:])
 }
+
+// ProbeState returns the normalized three-value state of an AntigravitySandboxProbe,
+// preserving backward compatibility with legacy executors that only send checkedAt and ok.
+func (p *AntigravitySandboxProbe) ProbeState() ReadinessProbeState {
+	if p == nil {
+		return ""
+	}
+	if p.State != nil && *p.State != "" {
+		return *p.State
+	}
+	if p.Ok != nil && *p.Ok {
+		return ReadinessProbeStatePassed
+	}
+	if p.CheckedAt != nil && *p.CheckedAt > 0 || p.Ok != nil {
+		return ReadinessProbeStateFailed
+	}
+	return ""
+}
+
+func (p *AntigravitySandboxProbe) Passed() bool {
+	return p.ProbeState() == ReadinessProbeStatePassed
+}
+
+func (p *AntigravitySandboxProbe) Failed() bool {
+	return p.ProbeState() == ReadinessProbeStateFailed
+}
+
+func (p *AntigravitySandboxProbe) Measuring() bool {
+	return p.ProbeState() == ReadinessProbeStateNotMeasured
+}
+
+func (p *AntigravitySandboxProbe) Unknown() bool {
+	return p.ProbeState() == ReadinessProbeStateUnknown
+}
+
+func (p *AntigravitySandboxProbe) CheckedAtMs() int64 {
+	if p == nil || p.CheckedAt == nil {
+		return 0
+	}
+	return *p.CheckedAt
+}
+
+func (p *AntigravitySandboxProbe) SinceMs() int64 {
+	if p == nil || p.Since == nil {
+		return 0
+	}
+	return *p.Since
+}

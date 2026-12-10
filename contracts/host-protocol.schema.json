@@ -491,6 +491,7 @@
       "properties": {
         "outbox": {"$ref": "#/$defs/OutboxSnapshot"},
         "antigravitySandboxProbe": {"$ref": "#/$defs/AntigravitySandboxProbe"},
+        "readiness": {"type": "array", "items": {"$ref": "#/$defs/HostReadinessEntry"}},
         "activeAccountLogins": {"type": "array", "items": {"$ref": "#/$defs/AccountLoginAttempt"}},
         "hostId": {
           "type": "string"
@@ -897,13 +898,44 @@
         "failed"
       ]
     },
+    "ReadinessProbeState": {
+      "type": "string",
+      "enum": ["passed", "failed", "not-measured", "unknown"]
+    },
     "AntigravitySandboxProbe": {
       "type": "object",
-      "required": ["checkedAt", "ok"],
       "properties": {
-        "checkedAt": {"type": "integer", "minimum": 1},
+        "state": {"$ref": "#/$defs/ReadinessProbeState"},
+        "checkedAt": {"type": "integer", "minimum": 0},
+        "since": {"type": "integer", "minimum": 1},
         "ok": {"type": "boolean"},
         "detail": {"type": "string"}
+      }
+    },
+    "HostReadinessEntry": {
+      "type": "object",
+      "required": ["check", "state"],
+      "properties": {
+        "project": {"type": "string"},
+        "harness": {"type": "string"},
+        "account": {"type": "string"},
+        "check": {"type": "string"},
+        "target": {"type": "string"},
+        "state": {"$ref": "#/$defs/ReadinessProbeState"},
+        "cause": {"type": "string"},
+        "detail": {"type": "string"},
+        "checkedAt": {"type": "integer", "minimum": 1},
+        "since": {"type": "integer", "minimum": 1}
+      }
+    },
+    "HostReadinessTarget": {
+      "type": "object",
+      "required": ["project"],
+      "properties": {
+        "project": {"type": "string"},
+        "checkoutPath": {"type": "string"},
+        "forge": {"type": "string"},
+        "forgeHost": {"type": "string"}
       }
     },
     "EdgeProblem": {
@@ -991,6 +1023,8 @@
           "type": "boolean"
         },
         "accountLoginCodes": {"type": "array", "items": {"$ref": "#/$defs/AccountLoginDelivery"}},
+        "readinessTargets": {"type": "array", "items": {"$ref": "#/$defs/HostReadinessTarget"}},
+        "readinessTargetsSynced": {"type": "boolean"},
         "inventoryDiagnosticAck": {"$comment": "Inventory timestamp consumed by this poll, including replays and superseded samples.", "type": "integer"}
       }
     },

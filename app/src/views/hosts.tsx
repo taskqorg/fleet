@@ -10,8 +10,8 @@ import { useLocation } from '../router.ts';
 import {
   AgeChip, Button, CatalogueTree, ContextMenu, DetailHead, DetailSection, Empty, EntityCode, ErrorBanner, Fact, FactCount, HostBand,
   KvRow, ListDetail, Num, OfflineMarker, ProblemRow, QuestionCard, RowFacts, SearchField, ShellActions, ShellStatus, Skeleton, StateBadge,
-  actions, copyText, duration, harnesses, matchSearch, money,
-  type CatalogueTreeNode, type CostFigureLike, type GaugeProps, type WorkerSlotProps, type VirtualListHandle,
+  actions, copyText, duration, harnesses, matchSearch, money, sandboxWriteText,
+  type CatalogueTreeNode, type CostFigureLike, type GaugeProps, type SandboxProof, type WorkerSlotProps, type VirtualListHandle,
   timeOf,
   useTick,
 } from '../../../packages/ui/src/index.ts';
@@ -31,7 +31,7 @@ import { AgentGaps } from './agent-gaps.tsx';
 import { Problems } from './problems.tsx';
 import { Triggers } from './triggers.tsx';
 import { restorePane } from '../route-return.ts';
-import { FINDING, SystemIdle, hostFailures, hostProblemTitle } from './system-idle.tsx';
+import { FINDING, SystemIdle, SystemReadiness, hostFailures, hostProblemTitle } from './system-idle.tsx';
 import { modelsText, useCompatProfiles } from './accounts.tsx';
 import { ConnectionAdd, HostAdd } from './system-add.tsx';
 import { HostUpdates } from './host-updates.tsx';
@@ -186,6 +186,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
       return {
         id: nodeId,
         label: h.id,
+        sub: isFresh && h.sandboxWriteProof ? sandboxWriteText(h.sandboxWriteProof as SandboxProof, now()) : undefined,
         state: {
           family: 'host',
           state: !isFresh ? 'offline' : h.pollError ? 'failing' : 'online',
@@ -354,6 +355,9 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
         </span>
       </header>
       <Show when={loadError()}>{err => <ErrorBanner text={err()} onRetry={() => { void hostsOp.reload(); void connsOp.reload(); }} />}</Show>
+      <Show when={section() === 'hosts' && !props.id}>
+        <div class="narrow-lead"><SystemReadiness previewCount={2} onOpen={go} /></div>
+      </Show>
       <section class="panel" ref={el => { treePanel = el; }}>
         <Show when={!initialLoading()} fallback={<Skeleton rows={8} />}>
           <CatalogueTree
@@ -587,6 +591,11 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
         </p>
       </DetailSection>
     </Show>
+    <Show when={props.live && h().sandboxWriteProof} keyed>{proof => (
+      <KvRow icon="shield" label="Antigravity"
+        meta={proof.state === 'failed' ? proof.detail : undefined}
+        value={<span role="status">{sandboxWriteText(proof as SandboxProof, props.now)}</span>} />
+    )}</Show>
     <HostDiagnosis hostId={h().id} clockOffsetMs={props.clockOffsetMs} />
     <HostUpdates hostId={h().id} />
     <Show when={hostAccounts().length}>
