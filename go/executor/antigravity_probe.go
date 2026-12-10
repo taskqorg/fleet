@@ -521,6 +521,12 @@ func antigravityProbeCommandDenial(output any, work string) string {
 				if strings.HasPrefix(lower, "fatal: unable to create '") && strings.HasSuffix(lower, ".lock': "+suffix) {
 					return diagnostic
 				}
+				scratchRef := "refs/heads/" + antigravityProbeBranch
+				refLock := strings.HasPrefix(lower, "fatal: cannot lock ref 'head': unable to create '") ||
+					strings.HasPrefix(lower, "fatal: cannot lock ref '"+scratchRef+"': unable to create '")
+				if refLock && strings.HasSuffix(lower, "/"+scratchRef+".lock': "+suffix) {
+					return diagnostic
+				}
 			}
 		}
 	case []any:
