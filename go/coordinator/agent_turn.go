@@ -1778,7 +1778,11 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 		toolsTotal         int64
 		toolsByName        = map[string]int64{}
 		lastToolAt         time.Time
-		acpToolNames       = map[string]string{}
+		acpToolNames       = map[string]struct {
+			name     string
+			eventSeq int64
+			at       time.Time
+		}{}
 	)
 
 	for _, row := range rows {
@@ -1799,7 +1803,14 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 			lastDeltaAt = at
 		}
 		if row.AcpToolCallID != "" && row.InFlightTool != "" {
-			acpToolNames[row.AcpToolCallID] = row.InFlightTool
+			prev, ok := acpToolNames[row.AcpToolCallID]
+			if !ok || row.EventSeq > prev.eventSeq || (row.EventSeq == prev.eventSeq && !at.Before(prev.at)) {
+				acpToolNames[row.AcpToolCallID] = struct {
+					name     string
+					eventSeq int64
+					at       time.Time
+				}{name: row.InFlightTool, eventSeq: row.EventSeq, at: at}
+			}
 		}
 		if !hasLastAction || row.EventSeq > lastActionEventSeq || (row.EventSeq == lastActionEventSeq && !at.Before(lastActionAt)) {
 			lastActionRow = row
@@ -1823,7 +1834,7 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 	if hasLastAction {
 		resolvedTool := lastActionRow.InFlightTool
 		if resolvedTool == "" && lastActionRow.AcpToolCallID != "" {
-			resolvedTool = acpToolNames[lastActionRow.AcpToolCallID]
+			resolvedTool = acpToolNames[lastActionRow.AcpToolCallID].name
 		}
 		lastAction = lastActionFromRow(lastActionRow, lastActionBlocks, resolvedTool)
 	}

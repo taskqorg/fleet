@@ -542,22 +542,26 @@ func TestExecutionStatusActivityQuietProblemAndHarnesses(t *testing.T) {
 		assertOOO("after compaction")
 	})
 
-	t.Run("out-of-order ACP status-only tool_call_update before tool_call resolves tool name", func(t *testing.T) {
+	t.Run("out-of-order ACP status-only tool_call_update before tool_call resolves highest-sequence tool name", func(t *testing.T) {
 		const sess, exec = "acp-ooo-tool-sess", "acp-ooo-tool-exec"
 		t1 := now.Add(-10 * time.Second)
-		t2 := now.Add(-5 * time.Second)
+		t2 := now.Add(-7 * time.Second)
+		t3 := now.Add(-5 * time.Second)
 		lifecycleSQL(t, e, `INSERT INTO session(id, project_id) VALUES ($1, 'specq')`, sess)
 		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, session_id, project_id, host_id, harness, started_at, last_seen_at, data)
 			VALUES ($1, 'agent_run', 'running', 'confirmed', $2, 'specq', $3, 'antigravity', $4, $5, '{}')`,
 			exec, sess, host, now.Add(-time.Minute), now)
-		// Insert status-only tool_call_update (event_seq=2) BEFORE named tool_call (event_seq=1).
+		// Insert status-only tool_call_update (event_seq=3) first, name correction (event_seq=2) second,
+		// and original named tool_call (event_seq=1) last; highest-sequence named record (seq=2) must win.
 		lifecycleSQL(t, e, `INSERT INTO event(id, execution_id, session_id, project_id, delta, type, event_seq, at, updated_at, payload)
 			VALUES
-			('ooo-upd-2', $1, $2, 'specq', false, 'acp.update', 2, $4, $4,
+			('ooo-upd-3', $1, $2, 'specq', false, 'acp.update', 3, $5, $5,
 				'{"data":{"fleetNormalized":{"blocks":[]},"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-ooo","status":"in_progress"}}}'::jsonb),
+			('ooo-upd-2', $1, $2, 'specq', false, 'acp.update', 2, $4, $4,
+				'{"data":{"fleetNormalized":{"blocks":[]},"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-ooo","title":"write_file_corrected","status":"in_progress"}}}'::jsonb),
 			('ooo-call-1', $1, $2, 'specq', false, 'acp.update', 1, $3, $3,
 				'{"data":{"fleetNormalized":{"blocks":[]},"update":{"sessionUpdate":"tool_call","toolCallId":"tc-ooo","title":"write_file"}}}'::jsonb)`,
-			exec, sess, t1, t2)
+			exec, sess, t1, t2, t3)
 
 		var reply contract.ExecutionStatusReply
 		e.opInto(t, "execution_status", doc{"executionId": exec}, e.ownerHeaders(), &reply)
@@ -566,8 +570,8 @@ func TestExecutionStatusActivityQuietProblemAndHarnesses(t *testing.T) {
 			t.Fatal("expected activity")
 		}
 		var action contract.ExecutionActivityAction
-		if err := json.Unmarshal(act.LastAction.Value, &action); err != nil || action.Type != "tool" || action.Name != "write_file" {
-			t.Fatalf("out-of-order ACP lastAction = %+v (%v), want {tool write_file}", act.LastAction, err)
+		if err := json.Unmarshal(act.LastAction.Value, &action); err != nil || action.Type != "tool" || action.Name != "write_file_corrected" {
+			t.Fatalf("out-of-order ACP lastAction = %+v (%v), want {tool write_file_corrected}", act.LastAction, err)
 		}
 	})
 
