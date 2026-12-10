@@ -52,6 +52,26 @@ WHERE d.project_id = ANY(sqlc.arg(projects)::text[]) AND t.state = 'waiting' AND
  AND lower(d.proof->>'repo') = lower(sqlc.arg(repo)::text)
  AND d.proof->>'stage' IN ('pr_open', 'pr_ci', 'pr_failed', 'mq_wait', 'mq_ci', 'mq_failed');
 
+-- name: DeliveryRecoveryClosedBetween :one
+-- Preserve a same-head reopen across a restart even if the observer missed the closure.
+SELECT EXISTS (
+ SELECT 1 FROM audit_log a
+ CROSS JOIN LATERAL (
+  SELECT CASE WHEN a.value->'result'->>'observedAt' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$'
+               AND pg_input_is_valid(a.value->'result'->>'observedAt', 'timestamp with time zone')
+         THEN least((a.value->'result'->>'observedAt')::timestamptz, a.at)
+         ELSE a.at END AS observed_at
+ ) receipt
+ WHERE a.target = 'publishing:' || sqlc.arg(repo)::text AND a.project_id = sqlc.arg(project_id)::text
+  AND a.value->>'provider' = sqlc.arg(provider)::text AND a.value->>'host' = sqlc.arg(host)::text
+  AND a.value->>'number' = sqlc.arg(number)::text AND a.value->>'branch' = sqlc.arg(branch)::text
+  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+  AND lower(a.value->>'state') = 'closed' AND coalesce(a.value->>'error', '') = ''
+  AND a.at > sqlc.arg(previous_at)::timestamptz
+  AND receipt.observed_at > sqlc.arg(previous_at)::timestamptz
+  AND receipt.observed_at <= sqlc.arg(open_at)::timestamptz
+)::boolean;
+
 -- name: DeliveryRecoveryLatest :one
 SELECT a.value,
  CASE

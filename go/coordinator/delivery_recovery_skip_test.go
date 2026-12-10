@@ -186,6 +186,21 @@ func TestDeliveryRecoverySkipPaths(t *testing.T) {
 			item := contract.DeliveryItem{Number: 42, Repo: ref.Slug, Branch: &branch, HeadSha: &head, Stage: contract.DeliveryStagePrOpen}
 			terminalReceipt := tc.name == "merged publishing receipt" || tc.name == "keyless closed publishing receipt"
 			reopenedReceipt := tc.name == "newer open proof after closed receipt"
+			retain := func(q *Request, seen time.Time) error {
+				current, err := taskLoad(q, task)
+				if err != nil {
+					return err
+				}
+				return retainTaskDelivery(q, current, deliveryMergedPR{Repo: ref.Slug, Number: 42, URL: publishingGCURL(ref, 42), Branch: branch,
+					HeadSHA: head, HeadObservedAt: seen, Stage: string(contract.DeliveryStagePrOpen)})
+			}
+			if reopenedReceipt {
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					return retain(q, time.Now().Add(-time.Minute))
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if terminalReceipt || reopenedReceipt || tc.name == "keyless managed binding" || tc.name == "provider deferral after confirmed closure" || tc.name == "reopened with older cached checks" || tc.name == "reopened in newer repository list" {
 				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 					state := "OPEN"
@@ -202,7 +217,7 @@ func TestDeliveryRecoverySkipPaths(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				if !terminalReceipt {
+				if !terminalReceipt && !reopenedReceipt {
 					head = strings.Repeat("c", 40)
 				}
 			}
@@ -230,10 +245,19 @@ func TestDeliveryRecoverySkipPaths(t *testing.T) {
 				}
 			}
 			if reopenedReceipt {
-				proof := deliveryMergedPR{Repo: ref.Slug, Number: 42, URL: publishingGCURL(ref, 42), Branch: branch,
-					HeadSHA: head, HeadObservedAt: time.Now().Add(time.Second), Stage: string(contract.DeliveryStagePrOpen)}
-				lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key)
-					VALUES($1,$2,$3,$4)`, task, project, jsonBytes(deliverySnapPR{deliveryMergedPR: proof}), deliveryCheckKey(task, "", proof))
+				reopenedAt := time.Now().UTC().Truncate(time.Microsecond).Add(time.Second)
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					if err := retain(q, reopenedAt); err != nil {
+						return err
+					}
+					return retain(q, reopenedAt.Add(time.Minute))
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var observed time.Time
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT (proof->>'headObservedAt')::timestamptz FROM task_delivery_result WHERE task_id=$1", task).Scan(&observed); err != nil || !observed.Equal(reopenedAt) {
+					t.Fatalf("stable open polls should keep the reopen timestamp %v, got %v (%v)", reopenedAt, observed, err)
+				}
 			}
 			for range 2 {
 				switch tc.name {
@@ -893,7 +917,7 @@ func TestDeliveryRecoveryControlsUseActivityAfterStageSelection(t *testing.T) {
 	open := deliveryRecoveryOpenList{Items: []contract.DeliveryItem{item}, ReadAt: listedAt, ActiveHeads: map[int64]string{42: head}}
 	repo := &deliveryRepo{recoveryList: &open}
 	for _, stage := range []contract.DeliveryStage{contract.DeliveryStagePrOpen, contract.DeliveryStagePrFailed} {
-		if got := recoveryForgeStage(repo, "invented", 42, branch, head, listedAt.Add(time.Second), listedAt, stage, false); got != contract.DeliveryStagePrCi {
+		if got := recoveryForgeStage(repo, "invented", 42, branch, head, listedAt.Add(time.Second), listedAt, stage, false, false); got != contract.DeliveryStagePrCi {
 			t.Fatalf("publishing stage %s overrode confirmed activity: %s", stage, got)
 		}
 	}
@@ -905,11 +929,11 @@ func TestDeliveryRecoveryControlsUseActivityAfterStageSelection(t *testing.T) {
 	if len(next.Items) != 1 || next.Items[0].Stage != contract.DeliveryStagePrCi {
 		t.Fatalf("the bounded poll changed the underlying sample: %+v", next.Items)
 	}
-	if got := recoveryForgeStage(repo, "invented", 42, branch, head, next.itemReadAt(42), listedAt, next.Items[0].Stage, false); got != contract.DeliveryStagePrOpen {
+	if got := recoveryForgeStage(repo, "invented", 42, branch, head, next.itemReadAt(42), listedAt, next.Items[0].Stage, false, false); got != contract.DeliveryStagePrOpen {
 		t.Fatalf("exact newer idle observation left Fail blocked: %s", got)
 	}
 	next.Exact = map[string]deliveryRecoveryHead{"invented:42": {Head: head, Branch: branch, IdleAt: listedAt.Add(2 * time.Second)}}
-	if got := recoveryForgeStage(repo, "invented", 42, branch, head, next.itemReadAt(42), listedAt, next.Items[0].Stage, true); got != contract.DeliveryStagePrOpen {
+	if got := recoveryForgeStage(repo, "invented", 42, branch, head, next.itemReadAt(42), listedAt, next.Items[0].Stage, true, true); got != contract.DeliveryStagePrOpen {
 		t.Fatalf("exact newer idle observation left Retry blocked: %s", got)
 	}
 	e := openTestCoordinator(t, false)

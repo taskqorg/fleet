@@ -114,23 +114,28 @@ func deliveryRecoveryPastMerge(stage contract.DeliveryStage) bool {
 // Apply confirmed terminal evidence even if a terminal publishing receipt already
 // removed the change from the open worker bindings.
 func settleTerminalDeliveryRecovery(q *Request, task db.Task, pr deliveryMergedPR) error {
-	if pr.Number <= 0 || pr.Stage != "closed" && !deliveryRecoveryPastMerge(contract.DeliveryStage(pr.Stage)) {
+	if pr.Stage != "closed" && !deliveryRecoveryPastMerge(contract.DeliveryStage(pr.Stage)) {
 		return nil
 	}
-	u, err := url.Parse(pr.URL)
-	if err != nil || u.Scheme != "https" {
-		return nil
-	}
-	ref := contract.RepoRef{Provider: "github", Host: u.Hostname(), Slug: pr.Repo}
-	if strings.Contains(u.Path, "/-/merge_requests/") {
-		ref.Provider = "gitlab"
-	}
-	if !strings.EqualFold(pr.URL, publishingGCURL(ref, pr.Number)) {
+	ref, ok := recoveryProofRef(pr)
+	if !ok {
 		return nil
 	}
 	return settleDeliveryRecoveryProblem(q, task, deliveryRecoveryTarget{
 		ref: ref, worker: db.DeliveryCIWorkersRow{Number: strconv.FormatInt(pr.Number, 10)},
 	}, true, deliveryRecoveryPastMerge(contract.DeliveryStage(pr.Stage)))
+}
+
+func recoveryProofRef(pr deliveryMergedPR) (contract.RepoRef, bool) {
+	u, err := url.Parse(pr.URL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || pr.Number <= 0 {
+		return contract.RepoRef{}, false
+	}
+	ref := contract.RepoRef{Provider: "github", Host: u.Hostname(), Slug: pr.Repo}
+	if strings.Contains(u.Path, "/-/merge_requests/") {
+		ref.Provider = "gitlab"
+	}
+	return ref, strings.EqualFold(pr.URL, publishingGCURL(ref, pr.Number))
 }
 
 type deliveryRecoveryObservation struct {
@@ -206,6 +211,12 @@ type deliveryRecoveryActivity struct {
 	workflowHeads map[string]bool
 	confirmIdle   func(context.Context, contract.DeliveryItem, bool) deliveryActivityEnd
 	observeBranch deliveryRecoveryRead
+}
+
+func (activity deliveryRecoveryActivity) active(item contract.DeliveryItem, head string) bool {
+	branch := deref(item.Branch)
+	return activity.mergeQueue[deliveryQueueHead{item.Number, head}] ||
+		activity.gitLabRunning(item.Number, branch, head) || activity.workflowHeads[branch+":"+head]
 }
 
 func gitLabPipelineRefs(number int64, branch string) [5]string {

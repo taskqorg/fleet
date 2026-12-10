@@ -120,7 +120,13 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 	}
 	pr.OpenedAt, pr.MergedAt = deliveryTimestamp(pr.OpenedAt), deliveryTimestamp(pr.MergedAt)
 	if pr.URL == old.URL && pr.Branch == old.Branch && pr.HeadSHA == old.HeadSHA && !old.HeadObservedAt.IsZero() {
-		pr.HeadObservedAt = old.HeadObservedAt // Same-head polls do not rewrite the retained observation.
+		reopened, err := sameHeadDeliveryReopened(q, t, old, pr)
+		if err != nil {
+			return err
+		}
+		if !reopened {
+			pr.HeadObservedAt = old.HeadObservedAt
+		}
 	}
 	landing := pr
 	if previous.TaskID != "" && pr.Stage != "ambiguous" &&
@@ -178,6 +184,26 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 		return nil
 	}
 	return wakeTask(q, t.ID)
+}
+
+// Stable same-head polls keep their first observation unless a closure intervened.
+func sameHeadDeliveryReopened(q *Request, task db.Task, old, next deliveryMergedPR) (bool, error) {
+	if !openRecoveryDeliveryStage(contract.DeliveryStage(next.Stage)) || !next.HeadObservedAt.After(old.HeadObservedAt) {
+		return false, nil
+	}
+	if old.Stage == "closed" {
+		return true, nil
+	}
+	ref, ok := recoveryProofRef(next)
+	if !ok || task.ProjectID == nil {
+		return false, nil
+	}
+	return q.db().DeliveryRecoveryClosedBetween(q.ctx(), db.DeliveryRecoveryClosedBetweenParams{
+		Repo: ref.Slug, ProjectID: *task.ProjectID, Provider: ref.Provider, Host: ref.Host,
+		Number: strconv.FormatInt(next.Number, 10), Branch: next.Branch,
+		PreviousAt: pgtype.Timestamptz{Time: old.HeadObservedAt, Valid: true},
+		OpenAt:     pgtype.Timestamptz{Time: next.HeadObservedAt, Valid: true},
+	})
 }
 
 // The rolling release read can lose the first covering release while still seeing its PR.

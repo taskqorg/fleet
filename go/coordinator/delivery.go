@@ -48,6 +48,8 @@ type deliveryRepo struct {
 	recoveryList   *deliveryRecoveryOpenList
 	ci             deliveryEvidence
 	checkedAt      time.Time
+	pollStartedAt  time.Time
+	partialActive  map[int64]string
 	landing        int64
 	problem        string
 	delivered      []deliveryMergedPR
@@ -458,6 +460,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 		keyless map[string]deliveryRecoveryOpenList
 	}
 	results, errs := parallel(len(targets), 3, func(i int) (collection, error) {
+		pollStartedAt := time.Now().UTC()
 		key := targets[i]
 		t := byKey[key]
 		pollCtx := forgePollContext(repoCtx, t.host, t.slug)
@@ -467,14 +470,24 @@ func deliveryPass(ctx context.Context, a *App) error {
 		if p := prev.repos[key]; p != nil {
 			open = p.recoveryOpenList()
 		}
-		retain := func(err error, freshOpen bool) (collection, error) {
-			r := &deliveryRepo{projects: t.projects, problem: t.slug + ": " + err.Error(), checkedAt: time.Now().UTC()}
+		retain := func(err error, freshOpen bool, activity deliveryRecoveryActivity) (collection, error) {
+			r := &deliveryRepo{projects: t.projects, problem: t.slug + ": " + err.Error(), checkedAt: time.Now().UTC(), pollStartedAt: pollStartedAt}
 			if p := prev.repos[key]; p != nil {
 				r.items, r.landing, r.delivered, r.ci, r.gitLabInstalls = p.items, p.landing, p.delivered, p.ci, p.gitLabInstalls
 				r.recoveryList = p.recoveryList
 			}
 			if freshOpen || len(open.Exact) > 0 || len(open.KeylessTasks) > 0 {
 				r.recoveryList = &open
+			}
+			for _, item := range open.Items {
+				head := deref(item.HeadSha)
+				if openRecoveryDeliveryStage(item.Stage) && validCommitSHA(head) &&
+					!open.supersededByClosure(item.Number, open.itemReadAt(item.Number)) && activity.active(item, head) {
+					if r.partialActive == nil {
+						r.partialActive = map[int64]string{}
+					}
+					r.partialActive[item.Number] = head
+				}
 			}
 			return collection{repo: r, keyless: restoredKeyless}, err
 		}
@@ -521,7 +534,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 				} else {
 					open, restoredKeyless = deliveryRecoveryWithoutOpenList(pollCtx, a, prev, recoveryRef, t.projects, open, readRecovery)
 				}
-				return retain(err, openListed)
+				return retain(err, openListed, activity)
 			}
 			observedAt := time.Now().UTC()
 			its, merged := gitlabDeliveryStages(t.projects[0], t.host, t.slug, gl, now)
@@ -627,7 +640,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 			} else {
 				open, restoredKeyless = deliveryRecoveryWithoutOpenList(pollCtx, a, prev, recoveryRef, t.projects, open, readRecovery)
 			}
-			return retain(err, openListed)
+			return retain(err, openListed, activity)
 		}
 		// Failed checks: the latest finished pull_request runs, through the key only (never the keyless budget) and not
 		// required: a connection that does not grant runs_completed_pr leaves failed checks unseen, not the repository.

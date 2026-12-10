@@ -382,7 +382,7 @@ func TestGitLabDeliveryRecoveryKeepsEmbeddedPipelineFromPartialPoll(t *testing.T
 	open := deliveryRecoveryOpenList{Items: []contract.DeliveryItem{item}, ReadAt: time.Now()}
 	open = open.withActivity(t.Context(), repo.recoveryActivity())
 	got := recoveryForgeStage(&deliveryRepo{recoveryList: &open}, "invented", 42, branch, head, open.ReadAt, open.ReadAt,
-		contract.DeliveryStagePrOpen, false)
+		contract.DeliveryStagePrOpen, false, false)
 	if got != contract.DeliveryStagePrCi {
 		t.Fatalf("a failed later read erased the embedded pipeline: %s", got)
 	}

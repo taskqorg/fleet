@@ -244,8 +244,7 @@ func (open deliveryRecoveryOpenList) withActivity(ctx context.Context, activity 
 		}
 		previous := open.ActiveHeads[item.Number] == head
 		queued := activity.mergeQueue[deliveryQueueHead{item.Number, head}]
-		active := queued || activity.gitLabRunning(item.Number, deref(item.Branch), head) || activity.workflowHeads[deref(item.Branch)+":"+head]
-		if !active {
+		if !activity.active(item, head) {
 			lastIdle := open.IdleHeads[item.Number]
 			if !lastIdle.At.IsZero() && lastIdle.Head == head {
 				idle[item.Number] = lastIdle

@@ -263,6 +263,54 @@ func (q *Queries) DeliveryCompletionReceipt(ctx context.Context, executionID str
 	return i, err
 }
 
+const deliveryRecoveryClosedBetween = `-- name: DeliveryRecoveryClosedBetween :one
+SELECT EXISTS (
+ SELECT 1 FROM audit_log a
+ CROSS JOIN LATERAL (
+  SELECT CASE WHEN a.value->'result'->>'observedAt' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$'
+               AND pg_input_is_valid(a.value->'result'->>'observedAt', 'timestamp with time zone')
+         THEN least((a.value->'result'->>'observedAt')::timestamptz, a.at)
+         ELSE a.at END AS observed_at
+ ) receipt
+ WHERE a.target = 'publishing:' || $1::text AND a.project_id = $2::text
+  AND a.value->>'provider' = $3::text AND a.value->>'host' = $4::text
+  AND a.value->>'number' = $5::text AND a.value->>'branch' = $6::text
+  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+  AND lower(a.value->>'state') = 'closed' AND coalesce(a.value->>'error', '') = ''
+  AND a.at > $7::timestamptz
+  AND receipt.observed_at > $7::timestamptz
+  AND receipt.observed_at <= $8::timestamptz
+)::boolean
+`
+
+type DeliveryRecoveryClosedBetweenParams struct {
+	Repo       string
+	ProjectID  string
+	Provider   string
+	Host       string
+	Number     string
+	Branch     string
+	PreviousAt pgtype.Timestamptz
+	OpenAt     pgtype.Timestamptz
+}
+
+// Preserve a same-head reopen across a restart even if the observer missed the closure.
+func (q *Queries) DeliveryRecoveryClosedBetween(ctx context.Context, arg DeliveryRecoveryClosedBetweenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deliveryRecoveryClosedBetween,
+		arg.Repo,
+		arg.ProjectID,
+		arg.Provider,
+		arg.Host,
+		arg.Number,
+		arg.Branch,
+		arg.PreviousAt,
+		arg.OpenAt,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deliveryRecoveryLast = `-- name: DeliveryRecoveryLast :one
 SELECT value FROM audit_log
 WHERE target = $1::text AND field = 'delivery-recovery-admission'

@@ -2552,6 +2552,8 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 		closedMR                                         bool
 		removedRetainedRepo                              bool
 		failedOpenPoll                                   bool
+		noRetainedProof                                  bool
+		partialActive                                    bool
 		wantStall                                        bool
 		wantOffers                                       int
 	}{
@@ -2564,6 +2566,8 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 		{name: "idle open PR after older retained failed PR", openPR: true, wantStall: true},
 		{name: "idle open PR with retained active CI from removed repo", openPR: true, removedRetainedRepo: true, wantStall: true},
 		{name: "failed poll takes retained active CI through idle duty", openPR: true, failedOpenPoll: true, wantStall: true},
+		{name: "failed poll takes cached active CI without proof through idle duty", openPR: true, failedOpenPoll: true, noRetainedProof: true, wantStall: true},
+		{name: "fresh CI from a partial poll keeps custody", openPR: true, failedOpenPoll: true, partialActive: true},
 		{name: "complete open list releases expired retained MR", closedMR: true, wantStall: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2597,14 +2601,25 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 				previous := deliveryLast
 				current := contract.DeliveryStagePrOpen
 				var problem string
+				var recoveryList *deliveryRecoveryOpenList
+				var partialActive map[int64]string
+				head := strings.Repeat("a", 40)
 				if tc.failedOpenPoll {
 					current, problem = contract.DeliveryStagePrCi, "invented forge error"
+					recoveryList = &deliveryRecoveryOpenList{
+						ActiveHeads: map[int64]string{42: head},
+						Exact:       map[string]deliveryRecoveryHead{id + ":42": {Branch: branch, Head: head, Open: true, Active: true, ReadAt: now.Add(-time.Minute)}},
+					}
+					if tc.partialActive {
+						partialActive = map[int64]string{42: head}
+					}
 				}
 				deliveryLast = deliveryState{repos: map[string]*deliveryRepo{
 					githubPublicRepo: {projects: []string{project}, problem: problem, checkedAt: now.Add(time.Second),
+						pollStartedAt: now, recoveryList: recoveryList, partialActive: partialActive,
 						ci: deliveryEvidence{OpenListReadAt: now.Add(-time.Minute), ReadAt: now.Add(-time.Minute)}, items: []contract.DeliveryItem{
 							{Repo: githubPublicRepo, Number: 41, Branch: &branch, Stage: contract.DeliveryStagePrFailed},
-							{Repo: githubPublicRepo, Number: 42, Branch: &branch, Stage: current, HeadSha: ptr(strings.Repeat("a", 40))},
+							{Repo: githubPublicRepo, Number: 42, Branch: &branch, Stage: current, HeadSha: &head},
 						}},
 					"invented/removed-repo": {projects: []string{project}, items: []contract.DeliveryItem{
 						{Repo: "invented/removed-repo", Number: 1, Branch: &branch, Stage: contract.DeliveryStagePrCi},
@@ -2630,7 +2645,7 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 					pr.Delivered, pr.Stage = false, "pr_ci"
 					return retainTaskDelivery(q, task, pr)
 				}
-				if tc.openPR {
+				if tc.openPR && !tc.noRetainedProof {
 					pr := installedRecoveryTestPR(sid, now.Add(-time.Hour))
 					pr.Number, pr.URL = 41, "https://github.com/taskqorg/fleet/pull/41"
 					pr.Delivered, pr.Stage = false, string(contract.DeliveryStagePrFailed)

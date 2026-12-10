@@ -55,18 +55,40 @@ func stageAfterDeliveryPollFailure(stage contract.DeliveryStage, recovery *recov
 	return ""
 }
 
-func recoveryForgeStage(repo *deliveryRepo, task string, number int64, branch, head string, listedAt, activityAt time.Time, stage contract.DeliveryStage, needsIdle bool) contract.DeliveryStage {
+func (repo *deliveryRepo) recoveryActiveHead(number int64, protectActive bool) string {
+	if repo.problem != "" && !protectActive {
+		return repo.partialActive[number]
+	}
+	if repo.recoveryList == nil {
+		return ""
+	}
+	return repo.recoveryList.ActiveHeads[number]
+}
+
+func recoveryForgeStage(repo *deliveryRepo, task string, number int64, branch, head string, listedAt, activityAt time.Time, stage contract.DeliveryStage, needsIdle, protectActive bool) contract.DeliveryStage {
 	if !openRecoveryDeliveryStage(stage) {
 		return stage
 	}
-	if repo == nil || repo.recoveryList == nil || head == "" {
+	if repo == nil || head == "" {
 		if needsIdle && !deliveryInFlight(stage) {
 			return contract.DeliveryStagePrCi
 		}
 		return stage
 	}
 	list := repo.recoveryList
+	if list == nil {
+		list = &deliveryRecoveryOpenList{}
+	}
 	exact := list.Exact[task+":"+strconv.FormatInt(number, 10)]
+	if repo.problem != "" && !protectActive {
+		pollStartedAt := repo.pollStartedAt
+		if pollStartedAt.IsZero() {
+			pollStartedAt = repo.checkedAt
+		}
+		if !exact.ReadAt.After(pollStartedAt) {
+			exact = deliveryRecoveryHead{}
+		}
+	}
 	if exact.replacesHead(branch, head, listedAt) {
 		if exact.Active || needsIdle && (exact.IdleAt.IsZero() || exact.IdleAt.Before(listedAt)) {
 			return contract.DeliveryStagePrCi
@@ -74,7 +96,8 @@ func recoveryForgeStage(repo *deliveryRepo, task string, number int64, branch, h
 		return contract.DeliveryStagePrOpen
 	}
 	matches := exact.Branch == branch && exact.Head == head
-	if list.ActiveHeads[number] == head || exact.Branch == branch && exact.Active && !exact.ReadAt.IsZero() && (matches || !exact.ReadAt.Before(listedAt)) {
+	if repo.recoveryActiveHead(number, protectActive) == head ||
+		exact.Branch == branch && exact.Active && !exact.ReadAt.IsZero() && (matches || !exact.ReadAt.Before(listedAt)) {
 		return contract.DeliveryStagePrCi
 	}
 	idleAfter := listedAt
@@ -272,8 +295,8 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 				if useCurrentObservations && r.problem != "" {
 					stage = stageAfterDeliveryPollFailure(stage, recovery)
 				}
-				if recovery != nil && r.recoveryList != nil && deref(it.HeadSha) != "" &&
-					r.recoveryList.ActiveHeads[it.Number] == deref(it.HeadSha) && openRecoveryDeliveryStage(stage) {
+				if recovery != nil && deref(it.HeadSha) != "" &&
+					r.recoveryActiveHead(it.Number, recovery.protectActive) == deref(it.HeadSha) && openRecoveryDeliveryStage(stage) {
 					stage = contract.DeliveryStagePrCi
 				}
 				observedAt := r.ci.ReadAt
@@ -408,7 +431,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 	if retainedKey != "" && openRecoveryDeliveryStage(retainedStage) &&
 		(closedAt.IsZero() || closedAt.Before(retainedOpenSince)) &&
 		(recovery.retainedClosedAt.IsZero() || recovery.retainedClosedAt.Before(retainedOpenSince)) {
-		retainedStage = recoveryForgeStage(providerRepos[recovery.retainedRepo], recovery.taskID, recovery.retainedNumber, recovery.retainedBranch, recovery.retainedHead, recovery.retainedHeadObservedAt, retainedActivityAt, retainedStage, recovery.needsIdle)
+		retainedStage = recoveryForgeStage(providerRepos[recovery.retainedRepo], recovery.taskID, recovery.retainedNumber, recovery.retainedBranch, recovery.retainedHead, recovery.retainedHeadObservedAt, retainedActivityAt, retainedStage, recovery.needsIdle, recovery.protectActive)
 		out[recovery.taskID] = retainedStage
 	}
 	if len(byKey) == 0 || len(taskIDs) == 0 {
@@ -474,7 +497,7 @@ func selectTaskDeliveryStages(q *Request, taskIDs []string, useCurrentObservatio
 			}
 		}
 		if recovery != nil {
-			p.stage = recoveryForgeStage(providerRepos[p.repoKey], t, p.number, p.branch, p.head, p.openObservedAt, p.activityAt, p.stage, recovery.needsIdle)
+			p.stage = recoveryForgeStage(providerRepos[p.repoKey], t, p.number, p.branch, p.head, p.openObservedAt, p.activityAt, p.stage, recovery.needsIdle, recovery.protectActive)
 		}
 		stage, seen := out[t]
 		preferred := useCurrentObservations && !deliveryInFlight(stage) && deliveryInFlight(p.stage) ||
