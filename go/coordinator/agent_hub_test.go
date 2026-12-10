@@ -1200,9 +1200,10 @@ func TestAgentAccessHubArtifactGet(t *testing.T) {
 		t.Fatalf("oversized artifact should be refused: %+v", gotBig)
 	}
 
-	// 5. Non-granted project and outsideAgents-off project are refused (both directly and cross-project).
+	// 5. Non-granted, nonexistent, and outsideAgents-off projects are refused (both directly and cross-project).
 	for i, tc := range []struct{ proj, art string }{
 		{"ungranted", ungrantedArtID},
+		{"no-such-project", ungrantedArtID},
 		{"secret-off", secretArtID},
 		{"cs-ok", ungrantedArtID},
 		{"cs-ok", secretArtID},
@@ -1242,7 +1243,17 @@ func TestAgentAccessHubArtifactGet(t *testing.T) {
 			errCount++
 		}
 	}
-	if okCount != 3 || errCount != 5 || errByProj["cs-ok"] != 3 || errByProj["ungranted"] != 1 || errByProj["secret-off"] != 1 {
-		t.Fatalf("recorded artifact_get tool_run counts: ok=%d err=%d byProj=%v, want ok=3 err=5 cs-ok=3 ungranted=1 secret-off=1", okCount, errCount, errByProj)
+	if okCount != 3 || errCount != 6 || errByProj["cs-ok"] != 3 || errByProj["ungranted"] != 1 || errByProj["no-such-project"] != 1 || errByProj["secret-off"] != 1 {
+		t.Fatalf("recorded artifact_get tool_run counts: ok=%d err=%d byProj=%v, want ok=3 err=6 cs-ok=3 ungranted=1 no-such-project=1 secret-off=1", okCount, errCount, errByProj)
+	}
+
+	// Caller-visible recent calls must treat ungranted and nonexistent project refusals identically (neither visible to Simon).
+	simonHeaders := map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": simonEmail}
+	var simonList contract.AgentConnectionsListReply
+	e.opInto(t, "agent_connections_list", map[string]any{"includeRecentCalls": true}, simonHeaders, &simonList)
+	for _, c := range simonList.RecentCalls {
+		if c.Tool == "artifact_get" && (deref(c.ProjectId) == "ungranted" || deref(c.ProjectId) == "no-such-project" || c.ProjectId == nil) {
+			t.Fatalf("caller-visible recent calls disclosed ungranted or nonexistent project refusal: %+v", c)
+		}
 	}
 }
