@@ -1724,14 +1724,14 @@ func isSyntheticDiagnosticToolEvent(row db.ExecutionActivityRowsRow) bool {
 	return row.Type == "item.completed" && row.ItemType == "error"
 }
 
-func lastActionFromRow(row db.ExecutionActivityRowsRow, blocks []activityBlockMeta) contract.ExecutionActivityAction {
+func lastActionFromRow(row db.ExecutionActivityRowsRow, blocks []activityBlockMeta, resolvedToolName string) contract.ExecutionActivityAction {
 	for i := len(blocks) - 1; i >= 0; i-- {
 		if blocks[i].Kind == "tool" && blocks[i].Name != "" {
 			return contract.ExecutionActivityAction{Type: "tool", Name: blocks[i].Name}
 		}
 	}
-	if row.InFlightTool != "" {
-		return contract.ExecutionActivityAction{Type: "tool", Name: row.InFlightTool}
+	if resolvedToolName != "" {
+		return contract.ExecutionActivityAction{Type: "tool", Name: resolvedToolName}
 	}
 	if row.AcpUpdate != "" {
 		return contract.ExecutionActivityAction{Type: row.Type, Name: row.AcpUpdate}
@@ -1775,6 +1775,7 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 		toolsTotal     int64
 		toolsByName    = map[string]int64{}
 		lastToolAt     time.Time
+		acpToolNames   = map[string]string{}
 	)
 
 	for _, row := range rows {
@@ -1794,7 +1795,15 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 			hasDelta = true
 			lastDeltaAt = at
 		}
-		lastAction = lastActionFromRow(row, blocks)
+		resolvedTool := row.InFlightTool
+		if row.AcpToolCallID != "" {
+			if resolvedTool != "" {
+				acpToolNames[row.AcpToolCallID] = resolvedTool
+			} else {
+				resolvedTool = acpToolNames[row.AcpToolCallID]
+			}
+		}
+		lastAction = lastActionFromRow(row, blocks, resolvedTool)
 		lastActionAt = at
 		hasLastAction = true
 		if !row.Delta && !isSyntheticDiagnosticToolEvent(row) {
@@ -1819,6 +1828,10 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 		if !hasDelta || t.After(lastDeltaAt) {
 			hasDelta = true
 			lastDeltaAt = t
+		}
+		if !hasActivity || t.After(lastActivityAt) {
+			hasActivity = true
+			lastActivityAt = t
 		}
 	}
 

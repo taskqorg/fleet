@@ -223,6 +223,7 @@ SELECT
  coalesce(ev.type, '')::text AS type,
  coalesce(ev.at, ev.updated_at)::timestamptz AS at,
  coalesce(ev.payload->'data'->'update'->>'sessionUpdate', '')::text AS acp_update,
+ coalesce(ev.payload->'data'->'update'->>'toolCallId', '')::text AS acp_tool_call_id,
  coalesce(ev.payload->'data'->'item'->>'type', '')::text AS item_type,
  coalesce(
   nullif(ev.payload->'data'->'update'->>'title', ''),
@@ -261,14 +262,15 @@ ORDER BY ev.seq ASC
 `
 
 type ExecutionActivityRowsRow struct {
-	Seq          int64
-	Delta        bool
-	Type         string
-	At           pgtype.Timestamptz
-	AcpUpdate    string
-	ItemType     string
-	InFlightTool string
-	Blocks       []byte
+	Seq           int64
+	Delta         bool
+	Type          string
+	At            pgtype.Timestamptz
+	AcpUpdate     string
+	AcpToolCallID string
+	ItemType      string
+	InFlightTool  string
+	Blocks        []byte
 }
 
 // Activity events of one execution over event_execution (reads event.at and lightweight block metadata, no archived payloads).
@@ -287,6 +289,7 @@ func (q *Queries) ExecutionActivityRows(ctx context.Context, executionID string)
 			&i.Type,
 			&i.At,
 			&i.AcpUpdate,
+			&i.AcpToolCallID,
 			&i.ItemType,
 			&i.InFlightTool,
 			&i.Blocks,

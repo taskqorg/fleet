@@ -319,10 +319,11 @@ func TestExecutionStatusActivityQuietProblemAndHarnesses(t *testing.T) {
 		}
 	})
 
-	t.Run("lastDeltaAt survives ACP stream compaction", func(t *testing.T) {
+	t.Run("lastDeltaAt survives ACP stream compaction and status-only tool_call_update resolves tool name", func(t *testing.T) {
 		const sess, exec = "acp-compact-sess", "acp-compact-exec"
 		deltaAt := now.Add(-12 * time.Second)
-		closeAt := now.Add(-4 * time.Second)
+		closeAt := now.Add(-6 * time.Second)
+		updateAt := now.Add(-3 * time.Second)
 		lifecycleSQL(t, e, `INSERT INTO session(id, project_id) VALUES ($1, 'specq')`, sess)
 		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, session_id, project_id, host_id, harness, started_at, last_seen_at, data)
 			VALUES ($1, 'agent_run', 'running', 'confirmed', $2, 'specq', $3, 'antigravity', $4, $5, '{}')`,
@@ -331,8 +332,10 @@ func TestExecutionStatusActivityQuietProblemAndHarnesses(t *testing.T) {
 			VALUES ('acp-c-delta-1', $1, $2, 'specq', true, 'acp.update', 1, $3, $3,
 				'{"data":{"fleetNormalized":{"deltaOf":"reasoning:1","blocks":[{"kind":"reasoning","markdown":"thinking"}]},"update":{"sessionUpdate":"agent_thought_chunk"}}}'::jsonb),
 				('acp-c-close-2', $1, $2, 'specq', false, 'acp.update', 2, $4, $4,
-				'{"data":{"fleetNormalized":{"closes":["reasoning:1"],"blocks":[{"kind":"reasoning","markdown":"thinking"}]},"update":{"sessionUpdate":"tool_call","toolCallId":"tc-1","title":"read_file"}}}'::jsonb)`,
-			exec, sess, deltaAt, closeAt)
+				'{"data":{"fleetNormalized":{"closes":["reasoning:1"],"blocks":[{"kind":"reasoning","markdown":"thinking"}]},"update":{"sessionUpdate":"tool_call","toolCallId":"tc-1","title":"read_file"}}}'::jsonb),
+				('acp-c-upd-3', $1, $2, 'specq', false, 'acp.update', 3, $5, $5,
+				'{"data":{"fleetNormalized":{"blocks":[]},"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-1","status":"in_progress"}}}'::jsonb)`,
+			exec, sess, deltaAt, closeAt, updateAt)
 		if err := e.app.store.Write(e.ctx, nil, []string{"execution:" + exec}, func(q *Request) error {
 			return cleanupClosedDeltas(q, exec)
 		}); err != nil {
@@ -356,7 +359,72 @@ func TestExecutionStatusActivityQuietProblemAndHarnesses(t *testing.T) {
 		}
 		var action contract.ExecutionActivityAction
 		if err := json.Unmarshal(act.LastAction.Value, &action); err != nil || action.Type != "tool" || action.Name != "read_file" {
-			t.Fatalf("in-flight ACP lastAction = %+v (%v), want {tool read_file}", act.LastAction, err)
+			t.Fatalf("in-flight ACP status-only update lastAction = %+v (%v), want {tool read_file}", act.LastAction, err)
+		}
+	})
+
+	t.Run("compacted delta closed by excluded protocol.write keeps activity and stall clocks fresh", func(t *testing.T) {
+		const sess, exec = "acp-excl-sess", "acp-excl-exec"
+		deltaAt := now.Add(-5 * time.Minute)
+		closeAt := now.Add(-4 * time.Minute)
+		lifecycleSQL(t, e, `INSERT INTO session(id, project_id) VALUES ($1, 'specq')`, sess)
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, session_id, project_id, host_id, harness, started_at, last_seen_at, data)
+			VALUES ($1, 'agent_run', 'running', 'confirmed', $2, 'specq', $3, 'antigravity', $4, $5, '{}')`,
+			exec, sess, host, old, now)
+		lifecycleSQL(t, e, `INSERT INTO host_observation(id, last_seen_at, payload)
+			VALUES ($1, $2, jsonb_build_object('activeExecutions', jsonb_build_array($3::text)))
+			ON CONFLICT (id) DO UPDATE SET last_seen_at = excluded.last_seen_at, payload = excluded.payload`,
+			host, now, exec)
+		lifecycleSQL(t, e, `INSERT INTO event(id, execution_id, session_id, project_id, delta, type, event_seq, at, updated_at, payload)
+			VALUES ('acp-ex-delta-1', $1, $2, 'specq', true, 'acp.update', 1, $3, $3,
+				'{"data":{"fleetNormalized":{"deltaOf":"reasoning:1","blocks":[{"kind":"reasoning","markdown":"thinking"}]},"update":{"sessionUpdate":"agent_thought_chunk"}}}'::jsonb),
+				('acp-ex-close-2', $1, $2, 'specq', false, 'protocol.write', 2, $4, $4,
+				'{"data":{"fleetNormalized":{"closes":["reasoning:1"]}}}'::jsonb)`,
+			exec, sess, deltaAt, closeAt)
+		if err := e.app.store.Write(e.ctx, nil, []string{"execution:" + exec}, func(q *Request) error {
+			return cleanupClosedDeltas(q, exec)
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var reply contract.ExecutionStatusReply
+		e.opInto(t, "execution_status", doc{"executionId": exec}, e.ownerHeaders(), &reply)
+		act := reply.Activity
+		if act == nil {
+			t.Fatal("expected activity")
+		}
+		var gotDelta, gotActivity string
+		if err := json.Unmarshal(act.LastDeltaAt.Value, &gotDelta); err != nil || gotDelta != deltaAt.Format(time.RFC3339) {
+			t.Fatalf("lastDeltaAt = %+v (%v), want %s", act.LastDeltaAt, err, deltaAt.Format(time.RFC3339))
+		}
+		if err := json.Unmarshal(act.LastAgentActivityAt.Value, &gotActivity); err != nil || gotActivity != deltaAt.Format(time.RFC3339) {
+			t.Fatalf("lastAgentActivityAt = %+v (%v), want %s", act.LastAgentActivityAt, err, deltaAt.Format(time.RFC3339))
+		}
+		if act.QuietMs.Missing != nil {
+			t.Fatalf("quietMs missing after excluded close: %+v", act.QuietMs)
+		}
+
+		cutoff := now.Add(-time.Hour)
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			silent, err := q.db().SilentNativeTurns(q.ctx(), db.SilentNativeTurnsParams{Cutoff: tsOf(&cutoff), ID: ptr(exec)})
+			if err != nil {
+				return err
+			}
+			if len(silent) != 0 {
+				t.Fatalf("SilentNativeTurns flagged compacted-delta run: %+v", silent)
+			}
+			stuck, err := q.db().RulesStuckExecutions(q.ctx(), (30 * time.Minute).Seconds())
+			if err != nil {
+				return err
+			}
+			for _, s := range stuck {
+				if s.ID == exec && s.Idle >= (30*time.Minute).Seconds() {
+					t.Fatalf("RulesStuckExecutions flagged compacted-delta run: idle=%v", s.Idle)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
 	})
 
@@ -549,9 +617,44 @@ func TestExecutionActivityQueryUsesEventExecutionIndex(t *testing.T) {
 	lifecycleSQL(t, e, `ANALYZE event`)
 
 	rows, err := e.ownerStore.pool.Query(e.ctx, `EXPLAIN (FORMAT TEXT)
-		SELECT ev.seq, ev.delta, coalesce(ev.type, '')::text, coalesce(ev.at, ev.updated_at)::timestamptz,
-			coalesce(ev.payload->'data'->'update'->>'sessionUpdate', '')::text,
-			coalesce(ev.payload->'data'->'item'->>'type', '')::text
+		SELECT
+			ev.seq,
+			ev.delta,
+			coalesce(ev.type, '')::text AS type,
+			coalesce(ev.at, ev.updated_at)::timestamptz AS at,
+			coalesce(ev.payload->'data'->'update'->>'sessionUpdate', '')::text AS acp_update,
+			coalesce(ev.payload->'data'->'update'->>'toolCallId', '')::text AS acp_tool_call_id,
+			coalesce(ev.payload->'data'->'item'->>'type', '')::text AS item_type,
+			coalesce(
+				nullif(ev.payload->'data'->'update'->>'title', ''),
+				nullif(ev.payload->'data'->'update'->>'name', ''),
+				(
+					SELECT c->>'name'
+					FROM jsonb_array_elements(
+						CASE
+							WHEN jsonb_typeof(ev.payload->'data'->'message'->'content') = 'array' THEN ev.payload->'data'->'message'->'content'
+							WHEN jsonb_typeof(ev.payload->'data'->'content') = 'array' THEN ev.payload->'data'->'content'
+							ELSE '[]'::jsonb
+						END
+					) WITH ORDINALITY AS t(c, ord)
+					WHERE c->>'type' = 'tool_use' AND coalesce(c->>'name', '') <> ''
+					ORDER BY ord DESC
+					LIMIT 1
+				),
+				''
+			)::text AS in_flight_tool,
+			coalesce((
+				SELECT jsonb_agg(jsonb_build_object(
+					'kind', coalesce(b->>'kind', ''),
+					'name', coalesce(b->>'name', ''),
+					'state', coalesce(b->>'state', '')
+				))
+				FROM jsonb_array_elements(
+					CASE WHEN jsonb_typeof(ev.payload->'data'->'fleetNormalized'->'blocks') = 'array'
+						THEN ev.payload->'data'->'fleetNormalized'->'blocks'
+						ELSE '[]'::jsonb END
+				) AS b
+			), '[]'::jsonb)::jsonb AS blocks
 		FROM event ev
 		WHERE ev.execution_id = $1 AND fleet_run_activity(ev.type, ev.delta, ev.payload)
 		ORDER BY ev.seq ASC`, "target-exec")

@@ -154,6 +154,7 @@ SELECT
  coalesce(ev.type, '')::text AS type,
  coalesce(ev.at, ev.updated_at)::timestamptz AS at,
  coalesce(ev.payload->'data'->'update'->>'sessionUpdate', '')::text AS acp_update,
+ coalesce(ev.payload->'data'->'update'->>'toolCallId', '')::text AS acp_tool_call_id,
  coalesce(ev.payload->'data'->'item'->>'type', '')::text AS item_type,
  coalesce(
   nullif(ev.payload->'data'->'update'->>'title', ''),

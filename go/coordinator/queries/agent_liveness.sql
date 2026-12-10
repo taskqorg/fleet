@@ -14,6 +14,10 @@ WHERE e.kind = 'agent_run' AND e.state = 'running' AND e.observation = 'confirme
     SELECT 1 FROM event ev WHERE ev.execution_id = e.id AND ev.updated_at >= @cutoff::timestamptz
       AND fleet_run_activity(ev.type, ev.delta, ev.payload)
   )
+  AND NOT EXISTS (
+    SELECT 1 FROM closed_delta_identity cd WHERE cd.execution_id = e.id AND cd.event_at >= @cutoff::timestamptz
+      AND cd.event_type NOT IN ('protocol.write', 'limit_reading', 'steer.result', 'resource.observation')
+  )
 ORDER BY e.seq;
 
 -- name: BotLaunchOwner :one
