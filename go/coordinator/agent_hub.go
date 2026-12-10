@@ -661,10 +661,14 @@ func (a *App) agentHubAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 	}
 	csrf := a.signAuthorizeCSRF(person.Email, params, time.Now().Add(10*time.Minute).Unix())
 	cancelURL := redirectWithQuery(params.RedirectURI, url.Values{"error": {"access_denied"}, "state": {params.State}})
+	formAction := "'self'"
+	if origin := redirectURIOrigin(params.RedirectURI); origin != "" {
+		formAction += " " + origin
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action "+formAction)
 	fmt.Fprintf(w, `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -779,6 +783,17 @@ func (a *App) agentHubAuthorizePost(w http.ResponseWriter, r *http.Request) {
 		vals.Set("state", params.State)
 	}
 	http.Redirect(w, r, redirectWithQuery(params.RedirectURI, vals), http.StatusFound)
+}
+
+func redirectURIOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	if strings.ContainsAny(u.Host, " \t\r\n;,") {
+		return ""
+	}
+	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
 }
 
 func redirectWithQuery(base string, extra url.Values) string {
