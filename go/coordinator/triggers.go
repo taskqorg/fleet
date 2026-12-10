@@ -143,9 +143,18 @@ func (t triggerTarget) manages(q *Request) error {
 }
 
 // writable: a session target whose task is cancelled takes no new triggers (taskAllowsWork).
+// writable holds the bound task against cancellation for a write. Reads use shownWritable.
 func (t triggerTarget) writable(q *Request) error {
 	if t.session != nil {
 		return taskAllowsWork(q, t.session.task())
+	}
+	return nil
+}
+
+// shownWritable is writable for a read-only request: it takes no row lock.
+func (t triggerTarget) shownWritable(q *Request) error {
+	if t.session != nil {
+		return taskShowsWork(q, t.session.task())
 	}
 	return nil
 }

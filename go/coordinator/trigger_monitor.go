@@ -157,7 +157,7 @@ func triggerOverview(q *Request, request *contract.TriggerOverviewRequest) (cont
 				err = target.manages(q)
 			}
 			if err == nil {
-				err = target.writable(q)
+				err = target.shownWritable(q)
 			}
 			var denied *HTTPError
 			if err != nil && !errors.Is(err, errNotFound) && (!errors.As(err, &denied) || denied.Code >= 500) {
