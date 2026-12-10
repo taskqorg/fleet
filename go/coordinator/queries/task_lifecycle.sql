@@ -728,8 +728,19 @@ SELECT EXISTS (
   AND (
    x.state='succeeded' AND x.data->>'report' IS NULL
    OR (sqlc.arg(allow_failed_checks)::boolean
-    AND (x.state='failed' OR x.state='succeeded' AND x.data->'report'->>'outcome'='failed')
-    AND base.ended_at IS NOT NULL AND (x.started_at IS NULL OR x.started_at>=base.ended_at))
+    AND base.ended_at IS NOT NULL AND (x.started_at IS NULL OR x.started_at>=base.ended_at)
+    AND (
+     x.state='failed'
+     OR x.state='succeeded' AND x.data->'report'->>'outcome'='failed'
+     OR x.state='cancelled' AND x.data->>'report' IS NULL AND EXISTS (
+      SELECT 1 FROM audit_log a
+      WHERE a.project_id=x.project_id AND split_part(a.target,':',1)='publishing' AND a.field='status'
+       AND a.value->>'sourceExecutionId'=x.id AND a.value->>'commandId'<>''
+       AND coalesce(a.value->>'error','')='' AND a.value->>'state'='MERGED'
+       AND a.value->>'number'=sqlc.arg(number)::text AND a.value->>'branch'=sqlc.arg(branch)::text
+       AND a.value->>'headSha'=sqlc.arg(head)::text
+     )
+    ))
   )
   AND x.project_id=base.project_id
   AND coalesce(x.data->'refusedArtifacts','[]'::jsonb)='[]'::jsonb
@@ -755,18 +766,29 @@ SELECT EXISTS (
   )
   AND x.ended_at IS NOT NULL
   AND (sqlc.arg(ordinary_followups)::boolean OR x.ended_at>=sqlc.arg(installed_at)::timestamptz OR (
-   sqlc.arg(allow_merge_followup)::boolean AND base.problem='unknown:abandoned'
-   AND base.state='failed' AND base.observation='unconfirmed' AND x.session_id=base.session_id
-   AND x.ended_at>=sqlc.arg(merged_at)::timestamptz
-   AND EXISTS (
-   SELECT 1 FROM audit_log a
-   WHERE a.project_id=x.project_id AND a.target='publishing:taskqorg/fleet' AND a.field='status'
-    AND a.value->>'sourceExecutionId'=x.id AND a.value->>'commandId'<>''
-    AND coalesce(a.value->>'error','')='' AND a.value->>'state'='MERGED'
-    AND a.value->>'provider'='github' AND a.value->>'host'='github.com'
-    AND a.value->>'kind'='pull_request' AND a.value->>'baseBranch'='main'
-    AND a.value->>'number'=sqlc.arg(number)::text AND a.value->>'branch'=sqlc.arg(branch)::text
-    AND a.value->>'headSha'=sqlc.arg(head)::text
+   x.ended_at>=sqlc.arg(merged_at)::timestamptz
+   AND (
+    sqlc.arg(allow_merge_followup)::boolean AND base.problem='unknown:abandoned'
+    AND base.state='failed' AND base.observation='unconfirmed' AND x.session_id=base.session_id
+    AND EXISTS (
+     SELECT 1 FROM audit_log a
+     WHERE a.project_id=x.project_id AND a.target='publishing:taskqorg/fleet' AND a.field='status'
+      AND a.value->>'sourceExecutionId'=x.id AND a.value->>'commandId'<>''
+      AND coalesce(a.value->>'error','')='' AND a.value->>'state'='MERGED'
+      AND a.value->>'provider'='github' AND a.value->>'host'='github.com'
+      AND a.value->>'kind'='pull_request' AND a.value->>'baseBranch'='main'
+      AND a.value->>'number'=sqlc.arg(number)::text AND a.value->>'branch'=sqlc.arg(branch)::text
+      AND a.value->>'headSha'=sqlc.arg(head)::text
+    )
+    OR sqlc.arg(allow_failed_checks)::boolean AND x.state='cancelled' AND x.data->>'report' IS NULL
+    AND EXISTS (
+     SELECT 1 FROM audit_log a
+     WHERE a.project_id=x.project_id AND split_part(a.target,':',1)='publishing' AND a.field='status'
+      AND a.value->>'sourceExecutionId'=x.id AND a.value->>'commandId'<>''
+      AND coalesce(a.value->>'error','')='' AND a.value->>'state'='MERGED'
+      AND a.value->>'number'=sqlc.arg(number)::text AND a.value->>'branch'=sqlc.arg(branch)::text
+      AND a.value->>'headSha'=sqlc.arg(head)::text
+    )
    )
   ))
  ) IS NOT TRUE

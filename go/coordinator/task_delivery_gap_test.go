@@ -242,12 +242,14 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 		reviewByOtherRun      bool
 		newerRequiredOriginal bool
 		newerRepublish        bool
+		cancelledMergeObs     bool
 		hostlessPublish       bool
 		expectOffer           bool
 		expectDutyRefused     bool
 		verifySecondFailed    bool
 	}{
 		{name: "prose-only visual", visual: true, expectOffer: true, expectDutyRefused: true, verifySecondFailed: true},
+		{name: "prose-only visual with cancelled merge observation", visual: true, cancelledMergeObs: true, expectOffer: true},
 		{name: "prose-only non-visual", reviewByOtherRun: true, expectOffer: true, expectDutyRefused: true},
 		{name: "prose-only non-visual with publisher report", publisherReport: true, expectOffer: true, expectDutyRefused: true},
 		{name: "prose-only non-visual with long summary", publisherReport: true, longSummary: true, expectOffer: true},
@@ -319,6 +321,13 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 					VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,'{}')`,
 					republishRun, task, session, project, testOwnerEmail, merged.Add(10*time.Second), merged.Add(30*time.Second))
 			}
+			var mergeObsRun string
+			if tc.cancelledMergeObs {
+				mergeObsRun = newID()
+				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+					VALUES ($1,'agent_run',$2,$3,$4,'cancelled','confirmed',$5,$6,$7,'{}')`,
+					mergeObsRun, task, session, project, testOwnerEmail, merged.Add(10*time.Second), merged.Add(30*time.Second))
+			}
 			tailStart := merged.Add(time.Minute)
 			if tc.tailStartedBefore {
 				tailStart = merged.Add(-2 * time.Minute)
@@ -360,6 +369,15 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 						"sourceExecutionId": republishRun, "commandId": "invented-republish", "baseBranch": "main",
 						"provider": "github", "host": "github.com", "kind": "pull_request", "state": "OPEN",
 						"branch": pr.Branch, "number": pr.Number, "headSha": strings.Repeat("d", 40),
+					}, extra); err != nil {
+						return err
+					}
+				}
+				if mergeObsRun != "" {
+					if err := audit(q, "publishing:"+pr.Repo, "status", nil, doc{
+						"sourceExecutionId": mergeObsRun, "commandId": "invented-merge-obs", "baseBranch": "main",
+						"provider": "github", "host": "github.com", "kind": "pull_request", "state": "MERGED",
+						"branch": pr.Branch, "number": pr.Number, "headSha": pr.HeadSHA,
 					}, extra); err != nil {
 						return err
 					}
