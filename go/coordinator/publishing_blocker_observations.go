@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -29,23 +28,28 @@ type deliveryRevision struct {
 	Branch   string        `json:"branch"`
 	Head     string        `json:"head"`
 	Closed   bool          `json:"closed,omitempty"`
+	ClosedAt time.Time     `json:"closedAt,omitzero"`
 	Pipeline *glMRPipeline `json:"pipeline,omitempty"`
 }
 
 func githubDeliveryFacts(g ghRepo, readAt time.Time) deliveryEvidence {
-	e := deliveryEvidence{ReadAt: readAt, Changes: make(map[int64]deliveryRevision, len(g.open)+len(g.closed))}
-	for _, p := range g.closed {
-		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA, Closed: true}
-	}
+	e := deliveryEvidence{ReadAt: readAt, OpenListReadAt: g.openReadAt, Changes: make(map[int64]deliveryRevision, len(g.open)+len(g.closed))}
 	for _, p := range g.open {
 		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA}
 	}
+	for _, p := range g.closed {
+		if _, open := e.Changes[p.Number]; !open || g.closedReadAt.After(g.openReadAt) {
+			e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA, Closed: true, ClosedAt: g.closedReadAt}
+		}
+	}
 	for _, r := range g.runs {
-		if m := queueBranch.FindStringSubmatch(r.Branch); r.Event == "merge_group" && r.Status != "in_progress" && m != nil {
-			n, err := strconv.ParseInt(m[1], 10, 64)
-			if err == nil && !slices.Contains(e.QueuedGroups, n) {
-				e.QueuedGroups = append(e.QueuedGroups, n)
-			}
+		if r.Event != "merge_group" || r.Status == "in_progress" {
+			continue
+		}
+		key, ok := githubQueueHead(r)
+		change := e.Changes[key.number]
+		if ok && !change.Closed && change.Head == key.head && !slices.Contains(e.QueuedGroups, key.number) {
+			e.QueuedGroups = append(e.QueuedGroups, key.number)
 		}
 	}
 	for _, list := range [][]ghRun{g.runs, g.finished} {
@@ -62,11 +66,13 @@ func gitLabDeliveryFacts(g glRepo, readAt time.Time) deliveryEvidence {
 	// The configured mrs_open read returns up to 30 entries; a full page is incomplete.
 	e := deliveryEvidence{ReadAt: readAt, OpenListReadAt: g.openReadAt, OpenListComplete: g.open != nil && len(g.open) < 30,
 		Changes: make(map[int64]deliveryRevision, len(g.open)+len(g.merged))}
-	for _, m := range g.merged {
-		e.Changes[m.IID] = deliveryRevision{Branch: m.SourceBranch, Head: m.SHA, Closed: true}
-	}
 	for _, m := range g.open {
 		e.Changes[m.IID] = deliveryRevision{Branch: m.SourceBranch, Head: m.SHA, Pipeline: m.HeadPipeline}
+	}
+	for _, m := range g.merged {
+		if _, open := e.Changes[m.IID]; !open || g.mergedReadAt.After(g.openReadAt) {
+			e.Changes[m.IID] = deliveryRevision{Branch: m.SourceBranch, Head: m.SHA, Closed: true, ClosedAt: g.mergedReadAt}
+		}
 	}
 	return e
 }

@@ -96,7 +96,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		}
 	}
 	closedProblem := isClosedChangeProblem(p, kind)
-	operatorRetry := operator && (taskAwaitingRecovery(t) || closedProblem)
+	operatorRetry := operator && (operatorMayExtendRecovery(t, kind) || closedProblem)
 	ignoreQuestionID := ""
 	if action == "retry" && closedProblem {
 		var qerr error
@@ -105,7 +105,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 			return out, qerr
 		}
 	}
-	if err := recoveryControlReadyFor(q, t, latest, kind, action, true, operatorRetry, ignoreQuestionID); err != nil {
+	if err := recoveryControlReadyFor(q, t, latest, kind, action, true, operator, ignoreQuestionID); err != nil {
 		return out, err
 	}
 	var authorityDecision, auditNote string
@@ -238,6 +238,11 @@ func taskAwaitingRecovery(t db.Task) bool {
 	return t.State == db.TaskStateWaiting && deref(t.WaitReason) == awaitingRecovery
 }
 
+func operatorMayExtendRecovery(t db.Task, kind string) bool {
+	return taskAwaitingRecovery(t) || kind == deliveryRecoveryCause && t.State == db.TaskStateWaiting &&
+		deref(t.WaitReason) == awaitingDeliveryProof
+}
+
 func assignedRecoveryBot(q *Request, p db.Problem, bot string) bool {
 	return bot != "" && bot == deref(p.OwnerBotID) && mayAccessProjectID(q.person, deref(p.ProjectID))
 }
@@ -358,8 +363,8 @@ func recoverySupersession(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 	return source, pr, err
 }
 
-func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool) error {
-	return recoveryControlReadyFor(q, t, latest, kind, action, lock, operatorRetry, "")
+func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operator bool) error {
+	return recoveryControlReadyFor(q, t, latest, kind, action, lock, operator, "")
 }
 
 type recoveryReadinessCache struct {
@@ -404,11 +409,11 @@ func (c *recoveryReadinessCache) loadProof(q *Request, t db.Task) (db.TaskDelive
 	return proof, pr, true, nil
 }
 
-func recoveryControlReadyFor(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool, ignoreQuestionID string) error {
-	return recoveryControlReadyWithCache(q, t, latest, kind, action, lock, operatorRetry, ignoreQuestionID, nil)
+func recoveryControlReadyFor(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operator bool, ignoreQuestionID string) error {
+	return recoveryControlReadyWithCache(q, t, latest, kind, action, lock, operator, ignoreQuestionID, nil)
 }
 
-func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool, ignoreQuestionID string, cache *recoveryReadinessCache) error {
+func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operator bool, ignoreQuestionID string, cache *recoveryReadinessCache) error {
 	if cache != nil && cache.linkedChecked {
 		for qid := range cache.openQuestions {
 			if ignoreQuestionID != "" && qid == ignoreQuestionID {
@@ -526,10 +531,21 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 		stage, err := retainedRecoveryActionStageWithCache(q, t, action, cache)
 		if err != nil {
 			return err
-		} else if taskDeliveryPending(stage) ||
-			((action == "retry" || action == "fail") && openRecoveryDeliveryStage(stage) &&
-				!(action == "retry" && operatorRetry && failedRecoveryDeliveryStage(stage))) {
+		}
+		taskControl := action == "retry" || action == "fail"
+		operatorOpenControl := operator && taskControl && openRecoveryDeliveryStage(stage) && !deliveryInFlight(stage)
+		if (taskDeliveryPending(stage) || taskControl && openRecoveryDeliveryStage(stage)) &&
+			!operatorOpenControl {
 			return errRecoveryDeliveryPending
+		}
+		if operator && taskControl {
+			pending, err := recoveryDeliveryActionPending(q, t, action == "retry")
+			if err != nil {
+				return err
+			}
+			if pending {
+				return errRecoveryDeliveryPending
+			}
 		}
 	}
 	var blocked string
@@ -538,7 +554,7 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 			blocked = cached
 		} else {
 			var err error
-			blocked, err = waitReasonIgnoring(q, t.ID, ignoreQuestionID)
+			blocked, err = waitReasonExcept(q, t.ID, ignoreQuestionID)
 			if err != nil {
 				return err
 			}
@@ -546,7 +562,7 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 		}
 	} else {
 		var err error
-		blocked, err = waitReasonIgnoring(q, t.ID, ignoreQuestionID)
+		blocked, err = waitReasonExcept(q, t.ID, ignoreQuestionID)
 		if err != nil {
 			return err
 		}
@@ -602,6 +618,76 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 	return nil
 }
 
+func recoveryDeliveryActionPending(q *Request, task db.Task, retry bool) (bool, error) {
+	project := deref(task.ProjectID)
+	var keylessBranches []string
+	deliveryMu.Lock()
+	for key, open := range deliveryLast.keyless {
+		if !strings.HasPrefix(key, project+":") {
+			continue
+		}
+		if retry && slices.Contains(open.KeylessTasks, task.ID) {
+			deliveryMu.Unlock()
+			return true, nil
+		}
+		for key, observation := range open.Exact {
+			if observation.TaskID == task.ID && observation.Active && !open.exactSuperseded(key, observation) {
+				deliveryMu.Unlock()
+				return true, nil
+			}
+		}
+		for _, item := range open.Items {
+			if open.supersededByClosure(item.Number, open.itemReadAt(item.Number)) || open.newerExactHead(item) {
+				continue
+			}
+			head := deref(item.HeadSha)
+			idle := open.IdleHeads[item.Number]
+			listedBusy := deliveryInFlight(item.Stage) && (idle.Head != head || idle.At.IsZero() || idle.At.Before(open.itemReadAt(item.Number)))
+			if openRecoveryDeliveryStage(item.Stage) && (retry || listedBusy || head != "" && open.ActiveHeads[item.Number] == head) {
+				keylessBranches = append(keylessBranches, deref(item.Branch))
+			}
+		}
+	}
+	for _, repo := range deliveryLast.repos {
+		if repo.recoveryList == nil || !slices.Contains(repo.projects, project) {
+			continue
+		}
+		if retry && slices.Contains(repo.recoveryList.KeylessTasks, task.ID) {
+			deliveryMu.Unlock()
+			return true, nil
+		}
+		for key, observation := range repo.recoveryList.Exact {
+			if observation.TaskID == task.ID && (observation.Active || retry && observation.Busy) && !repo.recoveryList.exactSuperseded(key, observation) {
+				deliveryMu.Unlock()
+				return true, nil
+			}
+		}
+	}
+	deliveryMu.Unlock()
+	bySession, err := branchTasks(q, keylessBranches)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range bySession {
+		if id == task.ID {
+			return true, nil
+		}
+	}
+	if !retry {
+		return false, nil
+	}
+	p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(task.ID, deliveryRecoveryCause))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var evidence struct{ Code deliveryRecoveryCode }
+	err = json.Unmarshal(p.Data, &evidence)
+	return evidence.Code == deliveryUnread, err
+}
+
 func retainedRecoveryActionStage(q *Request, t db.Task, action string) (contract.DeliveryStage, error) {
 	return retainedRecoveryActionStageWithCache(q, t, action, nil)
 }
@@ -615,7 +701,13 @@ func retainedRecoveryActionStageWithCache(q *Request, t db.Task, action string, 
 		if !hasProof || deref(proof.ProjectID) != deref(t.ProjectID) {
 			pr = deliveryMergedPR{}
 		}
-		return taskRecoveryDeliveryStage(q, t, proof, pr)
+		if action == "retry" && taskAwaitingRecovery(t) {
+			stage, err := taskRecoveryDeliveryStageFor(q, t, proof, pr, false)
+			if err != nil || stage == contract.DeliveryStagePrFailed || stage == contract.DeliveryStageMqFailed {
+				return stage, err
+			}
+		}
+		return taskRecoveryDeliveryStageFor(q, t, proof, pr, action == "retry")
 	}
 	stages, err := taskDeliveryActivity(q, []string{t.ID})
 	if err != nil {
@@ -635,6 +727,10 @@ func retainedRecoveryActionStageWithCache(q *Request, t db.Task, action string, 
 }
 
 func pendingRecoveryDeliveryStage(q *Request, t db.Task) (contract.DeliveryStage, error) {
+	return pendingRecoveryDeliveryStageFor(q, t, false)
+}
+
+func pendingRecoveryDeliveryStageFor(q *Request, t db.Task, needsIdle bool) (contract.DeliveryStage, error) {
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
@@ -646,7 +742,7 @@ func pendingRecoveryDeliveryStage(q *Request, t db.Task) (contract.DeliveryStage
 			return "", err
 		}
 	}
-	return taskRecoveryDeliveryStage(q, t, proof, pr)
+	return taskRecoveryDeliveryStageFor(q, t, proof, pr, needsIdle)
 }
 
 func protectRetainedRecoveryResult(q *Request, taskID string, latest db.TaskAcceptanceExecutionRow) error {

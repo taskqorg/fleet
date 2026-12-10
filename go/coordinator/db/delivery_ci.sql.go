@@ -8,10 +8,12 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const deliveryCIWorkers = `-- name: DeliveryCIWorkers :many
-SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at, state::text AS state,
+SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at, observed_at, state::text AS state,
  EXISTS (
   SELECT 1 FROM audit_log d
   WHERE d.target = 'task:' || latest.task_id
@@ -24,6 +26,10 @@ SELECT DISTINCT ON (a.project_id, a.value->>'number')
  (a.value->>'number')::text AS number, coalesce(a.value->>'branch', '')::text AS branch,
  coalesce(a.value->>'headSha', '')::text AS head, coalesce(a.value->>'baseBranch', '')::text AS base_branch,
  a.project_id, e.task_id, e.session_id, e.id AS execution_id, a.at AS ready_at,
+ (CASE WHEN a.value->'result'->>'observedAt' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$'
+           AND pg_input_is_valid(a.value->'result'->>'observedAt', 'timestamp with time zone')
+      THEN least((a.value->'result'->>'observedAt')::timestamptz, a.at)
+      ELSE a.at END)::timestamptz AS observed_at,
  lower(a.value->>'state') AS state
 FROM audit_log a
 JOIN execution e ON e.id = a.value->>'sourceExecutionId' AND e.project_id = a.project_id
@@ -37,7 +43,7 @@ WHERE a.target = 'publishing:' || $3::text
  AND coalesce(a.value->>'number', '') <> ''
  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
  AND t.state IN ('in_progress', 'waiting') AND t.tombstoned_at IS NULL
-ORDER BY a.project_id, a.value->>'number', a.seq DESC
+ORDER BY a.project_id, a.value->>'number', observed_at DESC, a.seq DESC
 ) latest WHERE state IN ('open', 'opened', 'closed', 'merged')
 `
 
@@ -58,6 +64,7 @@ type DeliveryCIWorkersRow struct {
 	SessionID   *string
 	ExecutionID string
 	ReadyAt     time.Time
+	ObservedAt  pgtype.Timestamptz
 	State       string
 	Abandoned   bool
 }
@@ -87,6 +94,7 @@ func (q *Queries) DeliveryCIWorkers(ctx context.Context, arg DeliveryCIWorkersPa
 			&i.SessionID,
 			&i.ExecutionID,
 			&i.ReadyAt,
+			&i.ObservedAt,
 			&i.State,
 			&i.Abandoned,
 		); err != nil {
@@ -275,6 +283,31 @@ func (q *Queries) DeliveryRecoveryLast(ctx context.Context, arg DeliveryRecovery
 	return value, err
 }
 
+const deliveryRecoveryLastSkip = `-- name: DeliveryRecoveryLastSkip :one
+SELECT value, at FROM audit_log
+WHERE target = $1::text AND project_id = $2::text
+ AND field = 'delivery-recovery-skip' AND value->>'change' = $3::text
+ORDER BY seq DESC LIMIT 1
+`
+
+type DeliveryRecoveryLastSkipParams struct {
+	TaskTarget string
+	ProjectID  string
+	Change     string
+}
+
+type DeliveryRecoveryLastSkipRow struct {
+	Value []byte
+	At    time.Time
+}
+
+func (q *Queries) DeliveryRecoveryLastSkip(ctx context.Context, arg DeliveryRecoveryLastSkipParams) (DeliveryRecoveryLastSkipRow, error) {
+	row := q.db.QueryRow(ctx, deliveryRecoveryLastSkip, arg.TaskTarget, arg.ProjectID, arg.Change)
+	var i DeliveryRecoveryLastSkipRow
+	err := row.Scan(&i.Value, &i.At)
+	return i, err
+}
+
 const deliveryRecoveryLatest = `-- name: DeliveryRecoveryLatest :one
 SELECT a.value,
  CASE
@@ -323,6 +356,45 @@ func (q *Queries) DeliveryRecoveryLatest(ctx context.Context, arg DeliveryRecove
 	var i DeliveryRecoveryLatestRow
 	err := row.Scan(&i.Value, &i.HeadChangedAfter)
 	return i, err
+}
+
+const deliveryRecoveryOpenProofs = `-- name: DeliveryRecoveryOpenProofs :many
+SELECT d.task_id, d.project_id, d.proof, d.verification_key, d.stage_since FROM task_delivery_result d
+JOIN task t ON t.id = d.task_id AND t.project_id = d.project_id
+WHERE d.project_id = ANY($1::text[]) AND t.state = 'waiting' AND t.tombstoned_at IS NULL
+ AND lower(d.proof->>'repo') = lower($2::text)
+ AND d.proof->>'stage' IN ('pr_open', 'pr_ci', 'pr_failed', 'mq_wait', 'mq_ci', 'mq_failed')
+`
+
+type DeliveryRecoveryOpenProofsParams struct {
+	Projects []string
+	Repo     string
+}
+
+func (q *Queries) DeliveryRecoveryOpenProofs(ctx context.Context, arg DeliveryRecoveryOpenProofsParams) ([]TaskDeliveryResult, error) {
+	rows, err := q.db.Query(ctx, deliveryRecoveryOpenProofs, arg.Projects, arg.Repo)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskDeliveryResult
+	for rows.Next() {
+		var i TaskDeliveryResult
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.ProjectID,
+			&i.Proof,
+			&i.VerificationKey,
+			&i.StageSince,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const deliveryRecoveryRefused = `-- name: DeliveryRecoveryRefused :one

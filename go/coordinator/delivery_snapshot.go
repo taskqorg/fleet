@@ -18,15 +18,17 @@ import (
 // and Changes answer the last known pull requests (with their age, refreshedAt) instead of none until its first pass.
 
 type deliverySnapshot struct {
-	RefreshedAt *string                     `json:"refreshedAt"`
-	Source      contract.DeliverySource     `json:"source"`
-	Repos       map[string]deliverySnapRepo `json:"repos"`
-	Samples     []contract.DeliverySample   `json:"samples"`
+	RefreshedAt *string                             `json:"refreshedAt"`
+	Source      contract.DeliverySource             `json:"source"`
+	Repos       map[string]deliverySnapRepo         `json:"repos"`
+	Samples     []contract.DeliverySample           `json:"samples"`
+	Keyless     map[string]deliveryRecoveryOpenList `json:"keylessRecovery,omitempty"`
 }
 
 type deliverySnapRepo struct {
 	Projects       []string                                  `json:"projects"`
 	Items          []contract.DeliveryItem                   `json:"items"`
+	RecoveryList   *deliveryRecoveryOpenList                 `json:"recoveryList,omitempty"`
 	CI             deliveryEvidence                          `json:"ci,omitzero"`
 	CheckedAt      time.Time                                 `json:"checkedAt,omitzero"`
 	Landing        int64                                     `json:"landing"`
@@ -54,7 +56,7 @@ func (p deliverySnapPR) deliveryMerge() deliveryMergedPR {
 }
 
 func snapshotOf(s deliveryState) deliverySnapshot {
-	out := deliverySnapshot{RefreshedAt: s.refreshedAt, Source: s.source, Repos: map[string]deliverySnapRepo{}, Samples: s.samples}
+	out := deliverySnapshot{RefreshedAt: s.refreshedAt, Source: s.source, Repos: map[string]deliverySnapRepo{}, Samples: s.samples, Keyless: s.keyless}
 	for key, r := range s.repos {
 		prs := []deliverySnapPR{}
 		for _, pr := range r.delivered {
@@ -65,13 +67,13 @@ func snapshotOf(s deliveryState) deliverySnapshot {
 			}
 			prs = append(prs, p)
 		}
-		out.Repos[key] = deliverySnapRepo{Projects: r.projects, Items: r.items, CI: r.ci, CheckedAt: r.checkedAt, Landing: r.landing, Problem: r.problem, Delivered: prs, GitLabInstalls: r.gitLabInstalls}
+		out.Repos[key] = deliverySnapRepo{Projects: r.projects, Items: r.items, RecoveryList: r.recoveryList, CI: r.ci, CheckedAt: r.checkedAt, Landing: r.landing, Problem: r.problem, Delivered: prs, GitLabInstalls: r.gitLabInstalls}
 	}
 	return out
 }
 
 func (s deliverySnapshot) state() deliveryState {
-	out := deliveryState{refreshedAt: s.RefreshedAt, source: s.Source, repos: map[string]*deliveryRepo{}, samples: s.Samples}
+	out := deliveryState{refreshedAt: s.RefreshedAt, source: s.Source, repos: map[string]*deliveryRepo{}, samples: s.Samples, keyless: s.Keyless}
 	for key, r := range s.Repos {
 		prs := []deliveryMergedPR{}
 		for _, p := range r.Delivered {
@@ -80,7 +82,7 @@ func (s deliverySnapshot) state() deliveryState {
 			pr.gitLabTarget, pr.gitLabSource = p.SnapGitLabTarget, p.SnapGitLabSource
 			prs = append(prs, pr)
 		}
-		out.repos[key] = &deliveryRepo{projects: r.Projects, items: r.Items, ci: r.CI, checkedAt: r.CheckedAt, landing: r.Landing, problem: r.Problem, delivered: prs, gitLabInstalls: r.GitLabInstalls}
+		out.repos[key] = &deliveryRepo{projects: r.Projects, items: r.Items, recoveryList: r.RecoveryList, ci: r.CI, checkedAt: r.CheckedAt, landing: r.Landing, problem: r.Problem, delivered: prs, gitLabInstalls: r.GitLabInstalls}
 	}
 	return out
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -77,14 +78,58 @@ func nextDeliveryRung(previous deliveryRecoveryAdmission, fingerprint string) de
 }
 
 type deliveryRecoveryTarget struct {
-	ref          contract.RepoRef
-	worker       db.DeliveryCIWorkersRow
-	sole         bool // the task's only open change in this repository
-	latestChange bool // the task's newest published change in this repository
+	ref               contract.RepoRef
+	worker            db.DeliveryCIWorkersRow
+	listedHead        string
+	listedAt          time.Time
+	openAt            time.Time
+	closedAt          time.Time
+	exactAt           time.Time
+	proofHead         string
+	proofAt           time.Time
+	activeHead        string
+	sole              bool // the task's only open change in this repository
+	latestChange      bool // the task's newest published change in this repository
+	checkSourceBranch bool
 }
 
 func (t deliveryRecoveryTarget) key() string {
 	return t.ref.Provider + ":" + t.ref.Host + "/" + t.ref.Slug + "#" + t.worker.Number
+}
+
+func (t deliveryRecoveryTarget) supersedes(o deliveryRecoveryObservation) bool {
+	return !o.stateReadAt.IsZero() && o.stateReadAt.Before(t.openAt) &&
+		(o.closed || o.merged || o.head != t.listedHead)
+}
+
+func deliveryRecoveryPastMerge(stage contract.DeliveryStage) bool {
+	switch stage {
+	case contract.DeliveryStageMerged, contract.DeliveryStageReleasing, contract.DeliveryStageInstalling, contract.DeliveryStageInstalled:
+		return true
+	}
+	return false
+}
+
+// Apply confirmed terminal evidence even if a terminal publishing receipt already
+// removed the change from the open worker bindings.
+func settleTerminalDeliveryRecovery(q *Request, task db.Task, pr deliveryMergedPR) error {
+	if pr.Number <= 0 || pr.Stage != "closed" && !deliveryRecoveryPastMerge(contract.DeliveryStage(pr.Stage)) {
+		return nil
+	}
+	u, err := url.Parse(pr.URL)
+	if err != nil || u.Scheme != "https" {
+		return nil
+	}
+	ref := contract.RepoRef{Provider: "github", Host: u.Hostname(), Slug: pr.Repo}
+	if strings.Contains(u.Path, "/-/merge_requests/") {
+		ref.Provider = "gitlab"
+	}
+	if !strings.EqualFold(pr.URL, publishingGCURL(ref, pr.Number)) {
+		return nil
+	}
+	return closeDeliveryRecoveryProblem(q, task, deliveryRecoveryTarget{
+		ref: ref, worker: db.DeliveryCIWorkersRow{Number: strconv.FormatInt(pr.Number, 10)},
+	}, true)
 }
 
 type deliveryRecoveryObservation struct {
@@ -92,13 +137,104 @@ type deliveryRecoveryObservation struct {
 	baseBranch            string
 	base                  baseStateObservation
 	draft, rebase         bool
-	closed, merged        bool
+	open, closed, merged  bool
+	headMoved             bool
 	branchPresent         bool
 	branchErr             error
 	running, queued       bool
+	activityUnknown       bool
 	check, firstLine      string
 	checkURL              string
-	readAt                time.Time
+	readAt, idleReadAt    time.Time
+	stateReadAt           time.Time
+}
+
+func (o deliveryRecoveryObservation) revisionReadAt() time.Time {
+	if !o.stateReadAt.IsZero() {
+		return o.stateReadAt
+	}
+	return o.readAt
+}
+
+type deliveryQueueHead struct {
+	number int64
+	head   string
+}
+
+// A queue ref identifies the request. Its generated merge commit's second
+// parent identifies the source head, as in the queue's CI reuse check.
+func githubQueueHead(run ghRun) (deliveryQueueHead, bool) {
+	if run.Event != "merge_group" || !validCommitSHA(run.QueueSourceHead) {
+		return deliveryQueueHead{}, false
+	}
+	match := queueBranch.FindStringSubmatch(run.Branch)
+	if match == nil {
+		return deliveryQueueHead{}, false
+	}
+	number := workerNumber(match[1])
+	return deliveryQueueHead{number, run.QueueSourceHead}, number > 0
+}
+
+func githubResolveQueueHeads(ctx context.Context, runs []ghRun, read gitLabDeliveryRead) {
+	heads := map[string]string{}
+	for i := range runs {
+		run := &runs[i]
+		if run.Event != "merge_group" || !validCommitSHA(run.HeadSHA) || !queueBranch.MatchString(run.Branch) {
+			continue
+		}
+		head, readBefore := heads[run.HeadSHA]
+		if !readBefore {
+			var commit struct {
+				SHA     string
+				Parents []struct{ SHA string }
+			}
+			err := readGitLabDelivery(ctx, read, "delivery_queue_commit", map[string]string{"sha": run.HeadSHA}, &commit)
+			if err == nil && commit.SHA == run.HeadSHA && len(commit.Parents) == 2 && validCommitSHA(commit.Parents[1].SHA) {
+				head = commit.Parents[1].SHA
+			}
+			heads[run.HeadSHA] = head
+		}
+		run.QueueSourceHead = head
+	}
+}
+
+type deliveryRecoveryActivity struct {
+	mergeQueue    map[deliveryQueueHead]bool
+	pipelineHeads map[deliveryQueueHead]bool
+	pipelineRefs  map[string]bool
+	workflowHeads map[string]bool
+	confirmIdle   func(context.Context, contract.DeliveryItem, bool) deliveryActivityEnd
+	observeBranch deliveryRecoveryRead
+}
+
+func gitLabPipelineRefs(number int64, branch string) [5]string {
+	mr := "refs/merge-requests/" + strconv.FormatInt(number, 10) + "/"
+	return [5]string{branch, "refs/heads/" + branch, mr + "head", mr + "merge", mr + "train"}
+}
+
+func (activity deliveryRecoveryActivity) gitLabRunning(number int64, branch, head string) bool {
+	if activity.pipelineHeads[deliveryQueueHead{number, head}] {
+		return true
+	}
+	for _, ref := range gitLabPipelineRefs(number, branch) {
+		if activity.pipelineRefs[ref+":"+head] {
+			return true
+		}
+	}
+	return false
+}
+
+func githubRecoveryActivity(runs []ghRun) deliveryRecoveryActivity {
+	activity := deliveryRecoveryActivity{mergeQueue: map[deliveryQueueHead]bool{}, workflowHeads: map[string]bool{}}
+	for _, run := range runs {
+		if run.HeadSHA != "" && (run.Event == "pull_request" || run.Event == "workflow_dispatch") {
+			activity.workflowHeads[run.Branch+":"+run.HeadSHA] = true
+		}
+		if key, ok := githubQueueHead(run); ok {
+			activity.mergeQueue[key] = true
+		}
+	}
+	return activity
 }
 
 type deliveryRecoveryWork struct {
@@ -161,8 +297,10 @@ func matchesLegacyRebaseFingerprint(fp, currentMergeState string) bool {
 
 type deliveryRecoveryRead func(context.Context, string, string, map[string]string) ([]byte, error)
 
-func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, projects []string, queue []int64, read deliveryRecoveryRead) {
+func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, projects []string, activity deliveryRecoveryActivity, open deliveryRecoveryOpenList, read deliveryRecoveryRead) deliveryRecoveryOpenList {
+	open = open.withActivity(ctx, activity)
 	var workers []db.DeliveryCIWorkersRow
+	cause := "missing-binding"
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		workers, err = q.db().DeliveryCIWorkers(q.ctx(), db.DeliveryCIWorkersParams{
 			Repo: ref.Slug, Provider: ref.Provider, Host: ref.Host, Projects: projects,
@@ -170,7 +308,35 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 		return err
 	}); err != nil {
 		log.Printf("delivery recovery bindings for %s: %v", ref.Slug, err)
-		return
+		workers = nil
+		cause = "binding-read-error"
+	}
+	open = open.withExactFacts(deliveryRecoveryBranchFacts(ctx, a, ref, projects, open, workers, activity))
+	if (read == nil || cause == "binding-read-error") && len(open.ClosedHeads) > 0 {
+		if err := deliveryRecoveryBranchSkips(ctx, a, ref, projects, open, workers, ""); err != nil {
+			log.Printf("delivery recovery %s audit closed branch: %v", ref.Slug, err)
+		}
+	}
+	if read == nil {
+		tasks, err := deliveryRecoveryUnavailableSkips(ctx, a, ref, projects, open, workers, "missing-recovery-key")
+		if err != nil {
+			log.Printf("keyless delivery recovery %s: %v", ref.Slug, err)
+		}
+		if err == nil || len(tasks) > 0 {
+			open.KeylessTasks = tasks
+		}
+		return open
+	}
+	if cause == "binding-read-error" {
+		if _, err := deliveryRecoveryUnavailableSkips(ctx, a, ref, projects, open, nil, cause); err != nil {
+			log.Printf("delivery recovery %s audit after failed binding read: %v", ref.Slug, err)
+		}
+		return open
+	}
+	if len(open.Items) > 0 {
+		if err := deliveryRecoveryBranchSkips(ctx, a, ref, projects, open, workers, cause); err != nil {
+			log.Printf("delivery recovery branch skips for %s: %v", ref.Slug, err)
+		}
 	}
 	changes := map[string]int{}
 	newestChange := map[string]db.DeliveryCIWorkersRow{}
@@ -184,21 +350,44 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 			changes[tid]++
 		}
 	}
+	// Bounded samples and failed reads preserve the last exact observation.
+	exact := open.Exact
 	for _, worker := range workers {
-		if worker.State == "merged" || worker.Abandoned {
-			continue // Retained only so merged and abandoned replacements supersede older closed changes.
-		}
 		tid := deref(worker.TaskID)
 		latestChange := worker.Number == newestChange[tid].Number
-		if worker.State == "closed" && !latestChange {
-			closeSupersededClosedChangeProblem(ctx, a, deliveryRecoveryTarget{ref: ref, worker: worker})
-			continue // A newer published change for this task supersedes this earlier closed one.
+		target := open.target(ref, worker)
+		target.sole = changes[tid] == 1
+		target.latestChange = latestChange
+		target.checkSourceBranch = a.closedChangeReopen != nil
+		if worker.State == "merged" {
+			continue // Retained to supersede older closed changes.
 		}
-		target := deliveryRecoveryTarget{ref: ref, worker: worker, sole: changes[tid] == 1, latestChange: latestChange}
-		if err := deliveryCIWorkerPoll(ctx, a, target, queue, read); err != nil {
+		if worker.Abandoned {
+			if err := target.skipPass(ctx, a, "", "closed-change-abandoned"); err != nil {
+				log.Printf("delivery recovery %s: %v", target.key(), err)
+			}
+			continue
+		}
+		if worker.State == "closed" && !latestChange {
+			closeSupersededClosedChangeProblem(ctx, a, target)
+			if err := target.skipPass(ctx, a, "", "closed-change-superseded"); err != nil {
+				log.Printf("delivery recovery %s: %v", target.key(), err)
+			}
+			continue
+		}
+		key := deliveryRecoveryHeadKey(worker)
+		previous := open.Exact[key]
+		if previous.TaskID != "" && previous.Branch == worker.Branch {
+			exact[key] = previous
+		}
+		observe := func(o deliveryRecoveryObservation, readErr error) {
+			exact[key] = exact[key].observed(worker, o, readErr)
+		}
+		if err := deliveryCIWorkerPoll(ctx, a, target, activity, read, observe); err != nil {
 			log.Printf("delivery recovery %s: %v", target.key(), err)
 		}
 	}
+	return open.withExactFacts(exact)
 }
 
 func workerNumber(s string) int64 {
@@ -206,7 +395,38 @@ func workerNumber(s string) int64 {
 	return n
 }
 
-func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTarget, queue []int64, read deliveryRecoveryRead) error {
+func (fact deliveryRecoveryHead) observed(worker db.DeliveryCIWorkersRow, o deliveryRecoveryObservation, readErr error) deliveryRecoveryHead {
+	fact.Branch, fact.TaskID = worker.Branch, deref(worker.TaskID)
+	fact.ProjectID = deref(worker.ProjectID)
+	fact.Busy = readErr != nil || o.running || o.queued || o.activityUnknown
+	revisionAt := o.revisionReadAt()
+	currentHead := o.head != "" && !revisionAt.IsZero() && !revisionAt.Before(fact.ReadAt)
+	fact.IdleAt = time.Time{}
+	if currentHead {
+		changedHead := fact.Head != o.head
+		fact.Head, fact.ReadAt = o.head, revisionAt
+		if changedHead || o.open || o.closed || o.merged {
+			fact.Open = o.open && !o.closed && !o.merged
+			fact.Closed = o.closed || o.merged
+		}
+		if fact.Closed {
+			fact.Busy = false
+		}
+		if changedHead || !fact.Open || !o.idleReadAt.IsZero() {
+			fact.Active = false
+		}
+		fact.Active = fact.Open && (fact.Active || o.running || o.queued)
+		if !o.idleReadAt.IsZero() && !fact.Busy && !o.closed && !o.merged {
+			fact.IdleAt = o.readAt
+			if o.idleReadAt.Before(fact.IdleAt) {
+				fact.IdleAt = o.idleReadAt
+			}
+		}
+	}
+	return fact
+}
+
+func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTarget, activity deliveryRecoveryActivity, read deliveryRecoveryRead, observe func(deliveryRecoveryObservation, error)) error {
 	id := deref(target.worker.TaskID)
 	var pending bool
 	var pendingReopen *closedChangeRecord
@@ -230,46 +450,84 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 			pendingReopen = &rec
 		}
 		return nil
-	}); err != nil || pending {
-		return err
+	}); err != nil {
+		return errors.Join(err, target.skipPass(ctx, a, "", "recovery-error"))
+	}
+	if pending {
+		return target.skipPass(ctx, a, "", "task-work-pending")
 	}
 	readProject := func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
 		return read(ctx, deref(target.worker.ProjectID), tool, args)
 	}
-	o, err := observeDeliveryRecovery(ctx, target, queue, readProject)
+	o, err := observeDeliveryRecovery(ctx, target, activity, readProject)
+	// A newer exact state read can establish open custody again. Cached
+	// check times and failed reads cannot override terminal state evidence.
+	if pendingReopen == nil && !target.closedAt.IsZero() && o.stateReadAt.Before(target.closedAt) {
+		if observe != nil {
+			observe(deliveryRecoveryObservation{head: target.listedHead, closed: true, stateReadAt: target.closedAt}, nil)
+		}
+		return target.skipPass(ctx, a, "", "forge-closed")
+	}
+	// The exact cache can predate a newer open-list or exact open observation.
+	// A superseded closure or head cannot authorize a decision or turn.
+	if target.supersedes(o) {
+		return target.skipPass(ctx, a, "", "forge-observation-superseded")
+	}
+	if observe != nil {
+		observe(o, err)
+	}
+	target.exactAt = o.revisionReadAt()
 	var deferred *providerPollDeferred
 	if errors.As(err, &deferred) && pendingReopen == nil {
-		return nil
+		return target.skipPass(ctx, a, o.head, "forge-read-deferred")
 	}
 	if pendingReopen != nil {
-		return runPendingClosedChangeReopen(ctx, a, target, *pendingReopen, o, err)
+		if reopenErr := runPendingClosedChangeReopen(ctx, a, target, *pendingReopen, o, err); reopenErr != nil {
+			return errors.Join(reopenErr, target.skipPass(ctx, a, o.head, "recovery-error"))
+		}
+		return nil
 	}
-	return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+	admitErr := a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		return admitDeliveryCIWorker(q, target, o, err)
 	})
+	if admitErr != nil {
+		return errors.Join(admitErr, target.skipPass(ctx, a, o.head, "recovery-error"))
+	}
+	return nil
 }
 
-// observeDeliveryRecovery reads the change on its forge. A GitHub pull request the delivery pass saw in a merge
-// group run (queue) stays queued whatever the merge queue entry read found.
-func observeDeliveryRecovery(ctx context.Context, target deliveryRecoveryTarget, queue []int64, read gitLabDeliveryRead) (deliveryRecoveryObservation, error) {
+// A running pipeline or merge group seen by the repository pass remains
+// active evidence alongside the individual request read.
+func observeDeliveryRecovery(ctx context.Context, target deliveryRecoveryTarget, activity deliveryRecoveryActivity, read gitLabDeliveryRead) (deliveryRecoveryObservation, error) {
+	var o deliveryRecoveryObservation
+	var err error
 	if target.ref.Provider != "github" {
-		return observeGitLabRecovery(ctx, target, read)
+		o, err = observeGitLabRecovery(ctx, target, read)
+		o.running = o.running || activity.gitLabRunning(workerNumber(target.worker.Number), target.worker.Branch, o.head)
+	} else {
+		o, err = observeGitHubRecovery(ctx, target, read)
+		o.running = o.running || activity.workflowHeads[target.worker.Branch+":"+o.head]
 	}
-	o, err := observeGitHubRecovery(ctx, target, read)
-	number, _ := strconv.ParseInt(target.worker.Number, 10, 64)
-	o.queued = o.queued || slices.Contains(queue, number)
+	o.queued = o.queued || activity.mergeQueue[deliveryQueueHead{workerNumber(target.worker.Number), o.head}]
+	if o.head != "" && o.head == target.activeHead {
+		o.running = true
+	}
+	if o.running || o.queued || o.activityUnknown {
+		o.idleReadAt = time.Time{}
+	}
 	return o, err
 }
 
 func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o deliveryRecoveryObservation, readErr error) error {
+	target.exactAt = o.revisionReadAt()
 	w := target.worker
 	id := deref(w.TaskID)
 	if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
 		return err
 	}
 	t, err := taskLoad(q, id)
-	if errors.Is(err, errNotFound) || err == nil && (t.State != db.TaskStateInProgress && t.State != db.TaskStateWaiting) {
-		return nil
+	if errors.Is(err, errNotFound) {
+		return target.skip(q, o.head, "task-missing")
 	}
 	if err != nil {
 		return err
@@ -279,7 +537,19 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return deliveryRecoveryProblemWith(q, t, target, latest, o, code, reason)
 	}
 	if deref(t.ProjectID) != deref(w.ProjectID) {
-		return nil // The binding no longer owns this task.
+		return target.skip(q, o.head, "binding-project-changed")
+	}
+	if t.State != db.TaskStateInProgress && t.State != db.TaskStateWaiting {
+		return target.skip(q, o.head, "task-ineligible-state")
+	}
+	closeWithSkip := func(cause string) error {
+		if err := closeDeliveryRecoveryProblem(q, t, target, true); err != nil {
+			return err
+		}
+		return target.skip(q, o.head, cause)
+	}
+	if o.merged {
+		return closeWithSkip("forge-merged")
 	}
 	// The retained row is per task and holds the change observed last. It silences recovery only as this change
 	// past merge; another change's row, or an open, closed or ambiguous one, leaves the target's own observation to decide.
@@ -290,27 +560,22 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	mine := strconv.FormatInt(retained.Number, 10) == w.Number && retained.Branch == w.Branch
-	landed := o.merged
-	if retainedErr == nil && mine {
-		switch contract.DeliveryStage(retained.Stage) {
-		case contract.DeliveryStageMerged, contract.DeliveryStageReleasing,
-			contract.DeliveryStageInstalling, contract.DeliveryStageInstalled:
-			landed = true
-		}
-	}
-	if landed {
-		return closeDeliveryProblemForChange(q, id, target.key())
+	retainedURLMatches := strings.EqualFold(retained.URL, publishingGCURL(target.ref, retained.Number))
+	mine := strconv.FormatInt(retained.Number, 10) == w.Number && retained.Branch == w.Branch &&
+		(retained.URL == "" || retainedURLMatches)
+	if retainedErr == nil && mine && retainedURLMatches && strings.EqualFold(retained.Repo, target.ref.Slug) &&
+		deliveryRecoveryPastMerge(contract.DeliveryStage(retained.Stage)) {
+		return closeWithSkip("retained-past-merge")
 	}
 	if decision, err := q.db().DeliveryClosedDecision(q.ctx(), db.DeliveryClosedDecisionParams{
 		TaskTarget: "task:" + id, Change: target.key(),
 	}); err != nil {
 		return err
 	} else if decision == closedActionStartFresh {
-		return nil // The closed change was recorded as abandoned.
+		return target.skip(q, o.head, "closed-change-abandoned")
 	} else if !target.latestChange && decision != "" {
 		// A superseded change that already went through closed-change handling never re-enters recovery.
-		return closeSupersededClosedChangeProblemInTx(q, id, target.key())
+		return errors.Join(closeSupersededClosedChangeProblemInTx(q, id, target.key()), target.skip(q, o.head, "closed-change-superseded"))
 	}
 	latest, err = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -322,11 +587,11 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if t.HeldBy != nil {
 		return problem(deliveryHeld, "The task is Held")
 	}
-	if o.work(true).code == "" && o.head != "" && !o.closed && readErr == nil {
-		return closeDeliveryProblemForChange(q, id, target.key())
+	if (o.running || o.queued) && o.head != "" && !o.closed && readErr == nil {
+		return closeWithSkip("forge-work-in-progress")
 	}
 	if o.closed && readErr == nil && !target.latestChange {
-		return closeSupersededClosedChangeProblemInTx(q, id, target.key())
+		return errors.Join(closeSupersededClosedChangeProblemInTx(q, id, target.key()), target.skip(q, o.head, "closed-change-superseded"))
 	}
 	var ignoreLegacyClosedQID string
 	if o.closed && readErr == nil {
@@ -340,8 +605,11 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code == 409 {
 			pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
-			if err != nil || pending {
-				return err // The active turn can advance delivery.
+			if err != nil {
+				return err
+			}
+			if pending {
+				return target.skip(q, o.head, "task-work-pending")
 			}
 			return problem(deliveryDecision, refusal.Msg)
 		}
@@ -360,16 +628,16 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return problem(deliveryUnread, readErr.Error())
 	}
 	if latest.EndedAt != nil && o.readAt.Before(*latest.EndedAt) {
-		return nil // Read before the last worker released custody.
+		return target.skip(q, o.head, "observation-before-worker-ended")
 	}
 	if o.closed {
-		if !target.latestChange {
-			return nil // A newer published change for this task supersedes this earlier closed change.
-		}
 		return problem(deliveryClosed, "The forge closed this published change without a merge")
 	}
 	if o.head == "" {
 		return problem(deliveryUnread, "Fleet could not establish the current published head")
+	}
+	if o.activityUnknown && !o.draft && !o.rebase {
+		return target.skip(q, o.head, "forge-activity-unknown")
 	}
 	reviewed, err := deliveryRecoveryReviewed(q, deref(t.ProjectID), target.ref, w.Branch, o.head)
 	if err != nil {
@@ -382,11 +650,11 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			return err
 		}
 		if requested {
-			return closeTaskRecoveryKind(q, id, deliveryRecoveryCause)
+			if err := target.skip(q, o.head, "exact-head-review-in-progress"); err != nil {
+				return err
+			}
+			return closeDeliveryRecoveryProblem(q, t, target, false)
 		}
-	}
-	if work.code == "" {
-		return problemClose(q, taskRecoveryCause(id, deliveryRecoveryCause))
 	}
 	if target.ref.Provider == "github" && target.ref.Slug == githubPublicRepo {
 		veto, err := q.db().AuditFleetRepublishVeto(q.ctx(), db.AuditFleetRepublishVetoParams{Number: w.Number, Branch: w.Branch})
@@ -403,13 +671,19 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			return err
 		}
 		if code != "" {
-			return closeTaskRecoveryKind(q, id, deliveryRecoveryCause) // Existing authority Problem owns this change.
+			if err := target.skip(q, o.head, "merge-authority-problem"); err != nil {
+				return err
+			}
+			return closeDeliveryRecoveryProblem(q, t, target, false)
 		}
 	}
 	if work.code == deliveryCheckFailed {
 		owned, err := publishingCIHandlesHead(q, target, o.head)
-		if err != nil || owned {
+		if err != nil {
 			return err
+		}
+		if owned {
+			return target.skip(q, o.head, "publishing-ci-owns-head")
 		}
 	}
 	if latest.Kind != db.ExecutionKindAgentRun || deref(latest.SessionID) != deref(w.SessionID) || designStageExecution(latest) {
@@ -505,7 +779,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			return err
 		}
 		wakeDispatchAfter(q)
-		return closeTaskRecoveryKind(q, id, deliveryRecoveryCause)
+		return closeDeliveryRecoveryProblem(q, t, target, false)
 	}
 	code := deliveryExhausted
 	if rung != nextDeliveryRung(previous, fingerprint) {
@@ -538,22 +812,93 @@ func deliveryRecoveryReviewed(q *Request, project string, ref contract.RepoRef, 
 	})
 }
 
-type deliveryProblemRoute struct {
-	control string
-	person  bool
+var deliveryProblemRoutes = map[deliveryRecoveryCode]string{
+	deliveryHeld:         "The task director can release the Hold",
+	deliveryVeto:         "The orchestrator can resume delivery",
+	deliveryDecision:     "An authorized task operator can resolve the existing decision or dependency",
+	deliveryReplyPending: "Project duty can reconcile the existing reply",
+	deliveryClosed:       "A project operator can inspect the closure and decide how to continue the task",
+	deliveryUnread:       "A project operator can restore the forge observation and retry the task",
+	deliveryAuthority:    "A project operator can restore publishing authority for this branch",
+	deliveryCustody:      "A project operator can restore an authorized worker's custody of the branch",
+	deliveryRoute:        "A project operator can restore an eligible worker route or take over the task",
+	deliveryExhausted:    "A project operator can take over this delivery",
 }
 
-var deliveryProblemRoutes = map[deliveryRecoveryCode]deliveryProblemRoute{
-	deliveryHeld:         {"The task director can release the Hold", false},
-	deliveryVeto:         {"The orchestrator can resume delivery", false},
-	deliveryDecision:     {"An authorized task operator can resolve the existing decision or dependency", false},
-	deliveryReplyPending: {"Project duty can reconcile the existing reply", false},
-	deliveryClosed:       {"A project operator can inspect the closure and decide how to continue the task", true},
-	deliveryUnread:       {"A project operator can restore the forge observation and retry the task", true},
-	deliveryAuthority:    {"A project operator can restore publishing authority for this branch", true},
-	deliveryCustody:      {"A project operator can restore an authorized worker's custody of the branch", true},
-	deliveryRoute:        {"A project operator can restore an eligible worker route or take over the task", true},
-	deliveryExhausted:    {"A project operator can take over this delivery", true},
+type deliveryRecoveryDecision struct {
+	workStallDecision
+	DeliveryRecovery bool `json:"deliveryRecovery"`
+}
+
+func deliveryRecoveryProblemMatches(p db.Problem, target deliveryRecoveryTarget) bool {
+	var data struct{ Change string }
+	if json.Unmarshal(p.Data, &data) == nil && data.Change != "" {
+		return data.Change == target.key()
+	}
+	// Existing delivery Problems named their change in the first line.
+	_, text, ok := strings.Cut(p.Text, " · ")
+	return ok && strings.HasPrefix(text, target.key()+". ")
+}
+
+func closeDeliveryRecoveryProblem(q *Request, task db.Task, target deliveryRecoveryTarget, withdraw bool) error {
+	p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(task.ID, deliveryRecoveryCause))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || !deliveryRecoveryProblemMatches(p, target) || !withdraw && p.QuestionID != nil {
+		return err
+	}
+	decision, err := deliveryRecoveryOwnedDecision(q, task.ID, p)
+	if err != nil {
+		return err
+	}
+	if p.QuestionID != nil && decision.ID == "" {
+		return nil
+	}
+	if decision.ID != "" {
+		if err := withdrawDeliveryRecoveryDecision(q, task, decision, "The change no longer needs delivery recovery"); err != nil {
+			return err
+		}
+	}
+	return problemsCloseIDs(q, []string{p.ID}, "cleared")
+}
+
+func deliveryRecoveryOwnedDecision(q *Request, taskID string, p db.Problem) (db.Question, error) {
+	var none db.Question
+	if p.QuestionID == nil {
+		return none, nil
+	}
+	row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, nil
+	}
+	if err != nil {
+		return none, err
+	}
+	var data deliveryRecoveryDecision
+	if deref(row.AskedBy) != "fleet" || deref(row.TaskID) != taskID || row.State != db.QuestionStateOpen ||
+		json.Unmarshal(row.Data, &data) != nil || data.ProblemID != p.ID || data.Problem != problemCode(p.Seq) {
+		return none, nil
+	}
+	legacy := data.Escalation == "authority" && !data.StallEscalation && row.SessionID == nil && row.ExecutionID == nil
+	if !data.DeliveryRecovery && !legacy {
+		return none, nil
+	}
+	return row, nil
+}
+
+func withdrawDeliveryRecoveryDecision(q *Request, t db.Task, decision db.Question, reason string) error {
+	question, err := q.db().TaskQuestionForAnswer(q.ctx(), decision.ID)
+	if err != nil || question.State != db.QuestionStateOpen {
+		return err
+	}
+	if err := questionsWithdraw(q, []string{decision.ID}); err != nil {
+		return err
+	}
+	if err := problemAnswerAfter(q, decision.ID, decision.Data, true); err != nil {
+		return err
+	}
+	return audit(q, "question:"+decision.ID, "state", "open", "withdrawn", auditExtra{ProjectID: t.ProjectID, Reason: reason})
 }
 
 func deliveryRecoveryProblem(q *Request, t db.Task, target deliveryRecoveryTarget, head string, code deliveryRecoveryCode, reason string) error {
@@ -564,57 +909,111 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 	if t.State == db.TaskStateCancelled {
 		return nil
 	}
-	route, registered := deliveryProblemRoutes[code]
+	head := firstString(o.head, target.worker.Head)
+	control, registered := deliveryProblemRoutes[code]
 	if !registered {
 		return fmt.Errorf("unregistered delivery recovery cause %q", code)
 	}
 	cause := taskRecoveryCause(t.ID, deliveryRecoveryCause)
-	w := target.worker
-	head := firstString(o.head, w.Head)
-	text := fmt.Sprintf("%s · %s. %s. %s.",
-		deref(t.Code), target.key(), strings.TrimSuffix(reason, "."), route.control)
-	p := Problem{Cause: cause, ProjectID: deref(t.ProjectID), Text: text, Data: map[string]string{
-		"taskId": t.ID, "executionId": firstString(latest.ID, w.ExecutionID), "sessionId": firstString(deref(latest.SessionID), deref(w.SessionID)),
-		"change": target.key(), "reason": reason, "code": string(code), "head": head, "nextAction": route.control,
-	}}
 	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
-	if errors.Is(err, pgx.ErrNoRows) {
-		if err := problemRaise(q, "task-recovery", p); err != nil {
-			return err
-		}
-		open, err = q.db().ProblemOpenGet(q.ctx(), cause)
-	} else if err == nil && open.QuestionID == nil && open.Text != text {
-		err = refreshTaskRecoveryProblem(q, open, p)
-	}
-	if err != nil || !route.person {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	if open.QuestionID != nil {
-		existing, qerr := q.db().TaskQuestion(q.ctx(), *open.QuestionID)
-		if errors.Is(qerr, pgx.ErrNoRows) {
+	if open.ID != "" && !deliveryRecoveryProblemMatches(open, target) &&
+		!(code == deliveryClosed && legacyDeliveryClosedProblem(open)) {
+		return target.skip(q, head, "another-change-problem")
+	}
+	ownDecision, ownErr := deliveryRecoveryOwnedDecision(q, t.ID, open)
+	if ownErr != nil {
+		return ownErr
+	}
+	if open.QuestionID != nil && ownDecision.ID == "" {
+		existing, readErr := q.db().TaskQuestion(q.ctx(), *open.QuestionID)
+		switch {
+		case readErr != nil && !errors.Is(readErr, pgx.ErrNoRows):
+			return readErr
+		case errors.Is(readErr, pgx.ErrNoRows) || existing.State != db.QuestionStateOpen:
 			open.QuestionID = nil
-		} else if qerr != nil {
-			return qerr
-		} else if existing.State != db.QuestionStateOpen {
-			// A closed/reopened Problem can still point at an already answered or withdrawn card from a prior PR or retry.
-			// Refresh the Problem's persisted data before attaching a replacement card so stale codes (e.g. delivery-held) are cleared.
-			open.QuestionID = nil
-			if err := refreshTaskRecoveryProblem(q, open, p); err != nil {
-				return err
-			}
-		} else if code == deliveryClosed && isLegacyClosedChangeQuestion(existing) {
-			// Upgrade a legacy Fleet-generated optionless closed-change question to the typed choice card.
+		case code == deliveryClosed && isLegacyClosedChangeQuestion(existing):
 			if err := questionsWithdraw(q, []string{existing.ID}); err != nil {
 				return err
 			}
 			open.QuestionID = nil
-			if err := refreshTaskRecoveryProblem(q, open, p); err != nil {
-				return err
-			}
+		default:
+			return target.skip(q, head, "independent-decision-pending")
 		}
 	}
+	owner := ownerEmail(q)
+	if latest.ID == "" {
+		var latestErr error
+		latest, latestErr = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+		if latestErr != nil && !errors.Is(latestErr, pgx.ErrNoRows) {
+			return latestErr
+		}
+	}
+	blocked, evalErr := deliveryRecoveryOperatorBlock(q, t, latest, owner, ownDecision.ID, code == deliveryUnread)
+	if evalErr != nil {
+		if ownDecision.ID != "" {
+			return target.skip(q, head, "owner-decision-pending")
+		}
+		log.Printf("delivery recovery %s operator eligibility: %v", target.key(), evalErr)
+		blocked = "Fleet could not establish an eligible operator recovery control"
+	}
+	// An owner decision fences the recovery controls, so ask only when none is eligible.
+	if ownDecision.ID != "" {
+		if blocked != "" && code != deliveryClosed {
+			return target.skip(q, head, "owner-decision-pending")
+		}
+		if err := withdrawDeliveryRecoveryDecision(q, t, ownDecision, "A delivery recovery control is now eligible"); err != nil {
+			return err
+		}
+		open.QuestionID = nil
+		if code == deliveryDecision {
+			reason = "The recovery prerequisite has cleared"
+			control = "An authorized operator can act on this Problem"
+		}
+	}
+	if blocked != "" {
+		control = blocked + ". " + control
+	}
+	text := fmt.Sprintf("%s · %s. %s. %s.",
+		deref(t.Code), target.key(), strings.TrimSuffix(reason, "."), control)
+	p := Problem{Cause: cause, ProjectID: deref(t.ProjectID), Text: text, Data: map[string]string{
+		"taskId": t.ID, "executionId": firstString(latest.ID, target.worker.ExecutionID), "sessionId": firstString(deref(latest.SessionID), deref(target.worker.SessionID)),
+		"reason": reason, "code": string(code), "change": target.key(),
+		"head": firstString(head, target.listedHead, target.worker.Head), "nextAction": control,
+	}}
+	if open.ID == "" {
+		if err := problemRaise(q, "task-recovery", p); err != nil {
+			return err
+		}
+		open, err = q.db().ProblemOpenGet(q.ctx(), cause)
+	} else {
+		err = refreshTaskRecoveryProblem(q, open, p)
+	}
+	if err != nil || (blocked == "" && code != deliveryClosed) {
+		return err
+	}
 	if open.QuestionID != nil {
-		return nil
+		existing, err := q.db().TaskQuestion(q.ctx(), *open.QuestionID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if existing.State == db.QuestionStateOpen {
+			return target.skip(q, head, "owner-decision-pending")
+		}
+	}
+	if owner == "" {
+		return nil // The open project Problem remains visible to operators.
+	}
+	by := "fleet"
+	ask := questionAsk{Kind: "operator_decision", Text: text,
+		AskedBy: &by, TaskID: t.ID, ProjectID: deref(t.ProjectID), DirectToOwner: true,
+		PreserveTaskState: t.HeldBy != nil,
+		Data: jsonBytes(deliveryRecoveryDecision{
+			workStallDecision: workStallDecision{ProblemID: open.ID, Problem: problemCode(open.Seq), Escalation: "authority"},
+			DeliveryRecovery:  true,
+		}),
 	}
 	if code == deliveryClosed {
 		answered, err := q.db().DeliveryClosedAnswered(q.ctx(), db.DeliveryClosedAnsweredParams{
@@ -623,17 +1022,6 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 		if err != nil || answered {
 			return err
 		}
-	}
-	owner := ownerEmail(q)
-	if owner == "" {
-		return nil // The open project Problem remains visible to operators.
-	}
-	by := "fleet"
-	ask := questionAsk{Kind: "operator_decision", Text: text,
-		AskedBy: &by, TaskID: t.ID, ProjectID: deref(t.ProjectID), DirectToOwner: true,
-		Data: jsonBytes(workStallDecision{ProblemID: open.ID, Problem: problemCode(open.Seq), Escalation: "authority"}),
-	}
-	if code == deliveryClosed {
 		canReopen := deliveryCanReopen(q, target, o)
 		options, decision := closedChangeQuestionSpec(open, target, o, head, canReopen)
 		ask.Options = jsonBytes(options)
@@ -641,4 +1029,30 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 	}
 	_, err = createProblemDecision(q, open, ask, owner)
 	return err
+}
+
+func deliveryRecoveryOperatorBlock(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, owner, ignoreQuestion string, unread bool) (string, error) {
+	if t.HeldBy != nil {
+		return "No operator recovery control is eligible while the task is Held", nil
+	}
+	operator := *q
+	operator.person = q.peopleSnapshot().person(owner)
+	controls := []string{"retry", "offer", "complete_with_gap", "fail"}
+	var reasons []string
+	if unread {
+		controls = controls[1:]
+		reasons = append(reasons, "retry (The exact delivery observation is unavailable)")
+	}
+	actions, err := evaluateRecoveryActions(&operator, db.Problem{}, t, latest, deliveryRecoveryCause,
+		controls, true, operatorMayExtendRecovery(t, deliveryRecoveryCause), "", "", ignoreQuestion, nil)
+	if err != nil {
+		return "", err
+	}
+	for _, action := range actions {
+		if action.Status == "eligible" {
+			return "", nil
+		}
+		reasons = append(reasons, action.Action+" ("+strings.TrimSuffix(deref(action.Reason), ".")+")")
+	}
+	return "No operator recovery control is eligible. " + strings.Join(reasons, ", "), nil
 }

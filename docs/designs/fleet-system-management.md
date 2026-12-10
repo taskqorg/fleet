@@ -174,7 +174,7 @@ For an idle duplicate with no scoped delivery, use `action: "supersede"` with `s
 
 Supersession cancels the duplicate and closes its recovery Problem. The Problem note and task audit retain the source task and exact PR. Task acceptance and blocking dependency requirements keep their usual rules.
 
-Skip retry and fail while linked delivery is in `pr_open` (including drafts), `pr_ci`, `mq_wait`, `mq_ci`, `releasing` or `installing`. An offer follows the retained-result eligibility and human acceptance rules. Retry also requires remaining recovery budget and no blocking unreconciled receipt. Wait for the blocking condition to change before repeating a deterministically refused action. Repeating retry cannot restore an exhausted budget.
+Follow the [task lifecycle recovery controls](../contracts/task-lifecycle.md#recovery-and-reconciliation) for open changes. Linked releases and installations keep their existing recovery protections. An offer follows the retained-result eligibility and human acceptance rules. Retry requires a recovery allowance and no blocking unreconciled receipt. Wait for the blocking condition to change before repeating a deterministically refused action. Repeating retry cannot restore an exhausted budget.
 
 <a id="post-release-verification"></a>
 

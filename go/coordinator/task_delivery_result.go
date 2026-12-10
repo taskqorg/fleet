@@ -57,7 +57,7 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 			case contract.DeliveryStagePrOpen, contract.DeliveryStagePrCi, contract.DeliveryStagePrFailed,
 				contract.DeliveryStageMqWait, contract.DeliveryStageMqCi, contract.DeliveryStageMqFailed:
 				candidates = append(candidates, deliveryMergedPR{Repo: it.Repo, Number: it.Number, URL: it.Url,
-					Branch: deref(it.Branch), HeadSHA: deref(it.HeadSha), Stage: string(it.Stage)})
+					Branch: deref(it.Branch), HeadSHA: deref(it.HeadSha), HeadObservedAt: repo.ci.OpenListReadAt, Stage: string(it.Stage)})
 				reposByURL[it.Url] = repo
 			}
 		}
@@ -119,6 +119,9 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 		pr.Delivered = false
 	}
 	pr.OpenedAt, pr.MergedAt = deliveryTimestamp(pr.OpenedAt), deliveryTimestamp(pr.MergedAt)
+	if pr.URL == old.URL && pr.Branch == old.Branch && pr.HeadSHA == old.HeadSHA && !old.HeadObservedAt.IsZero() {
+		pr.HeadObservedAt = old.HeadObservedAt // Same-head polls do not rewrite the retained observation.
+	}
 	landing := pr
 	if previous.TaskID != "" && pr.Stage != "ambiguous" &&
 		(!pr.Delivered || pr.GitLab != nil || strings.EqualFold(pr.Repo, githubPublicRepo)) {
@@ -157,6 +160,9 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 		VerificationKey: key,
 	})
 	if err != nil {
+		return err
+	}
+	if err := settleTerminalDeliveryRecovery(q, t, pr); err != nil {
 		return err
 	}
 	if pr.Delivered && t.Code != nil && t.ProjectID != nil {
@@ -247,9 +253,13 @@ func retainedTaskDeliveryStage(q *Request, taskID string, projectID *string) (co
 }
 
 func taskRecoveryDeliveryStage(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR) (contract.DeliveryStage, error) {
+	return taskRecoveryDeliveryStageFor(q, t, proof, pr, false)
+}
+
+func taskRecoveryDeliveryStageFor(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR, needsIdle bool) (contract.DeliveryStage, error) {
 	project := deref(t.ProjectID)
 	policy := deliveryPolicyForProject(q, project)
-	scope := recoveryDeliveryScope{project: project, taskID: t.ID, repositories: policy.repos}
+	scope := recoveryDeliveryScope{project: project, taskID: t.ID, repositories: policy.repos, needsIdle: needsIdle}
 	stage := contract.DeliveryStage(pr.Stage)
 	retainedInScope := deref(proof.ProjectID) == scope.project && deliveryRepositoryAllowed(policy, pr)
 	if retainedInScope && deliveryInFlight(stage) && !openRecoveryDeliveryStage(stage) {
@@ -268,11 +278,15 @@ func taskRecoveryDeliveryStage(q *Request, t db.Task, proof db.TaskDeliveryResul
 		if repo != "" {
 			scope.retainedRepo, scope.retainedNumber = repo, pr.Number
 			scope.retainedBranch, scope.retainedHead = pr.Branch, pr.HeadSHA
+			scope.retainedHeadObservedAt = pr.HeadObservedAt
 			scope.retainedOpenSince = proof.StageSince
 			if pr.Stage == "closed" {
 				scope.retainedForgeClosedAt = proof.StageSince
 			} else {
 				scope.retainedStage = stage
+				if !pr.HeadObservedAt.IsZero() {
+					scope.retainedOpenSince = pr.HeadObservedAt
+				}
 			}
 			scope.retainedClosedAt, err = recoveryRetirementClosedAt(q, db.ForgeRetirementClosedAtParams{
 				ProjectID: scope.project, ForgeHost: ref.Hostname(), Repo: pr.Repo,

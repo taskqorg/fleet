@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
@@ -38,11 +39,13 @@ type deliveryState struct {
 	source      contract.DeliverySource
 	repos       map[string]*deliveryRepo
 	samples     []contract.DeliverySample
+	keyless     map[string]deliveryRecoveryOpenList
 }
 
 type deliveryRepo struct {
 	projects       []string
 	items          []contract.DeliveryItem
+	recoveryList   *deliveryRecoveryOpenList
 	ci             deliveryEvidence
 	checkedAt      time.Time
 	landing        int64
@@ -61,6 +64,7 @@ type deliveryMergedPR struct {
 	URL               string                  `json:"url"`
 	Branch            string                  `json:"branch,omitempty"`
 	HeadSHA           string                  `json:"headSha,omitempty"`
+	HeadObservedAt    time.Time               `json:"headObservedAt,omitzero"`
 	MergeSHA          string                  `json:"mergeSha,omitempty"`
 	OpenedAt          string                  `json:"openedAt,omitempty"`
 	ClosedAt          string                  `json:"closedAt,omitempty"`
@@ -85,7 +89,7 @@ var (
 	deliveryKeylessAt time.Time // when keyless repositories were last read: they keep FLEET_DELIVERY_KEYLESS_MS apart
 	deliveryMu        sync.Mutex
 	deliveryLast      = deliveryState{source: contract.DeliverySourceNone}
-	queueBranch       = regexp.MustCompile(`^gh-readonly-queue/[^/]+/pr-(\d+)-`)
+	queueBranch       = regexp.MustCompile(`^gh-readonly-queue/.+/pr-(\d+)-`)
 	githubRemote      = regexp.MustCompile(`github\.com[:/]([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(\.git)?/?$`)
 )
 
@@ -214,17 +218,18 @@ func ghPullAutoMergeMethod(v any) string {
 }
 
 type ghRun struct {
-	ID         int64  `json:"id,omitempty"`
-	Attempt    int64  `json:"run_attempt,omitempty"`
-	Event      string `json:"event"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-	HeadSHA    string `json:"head_sha"`
-	Branch     string `json:"head_branch"`
-	CreatedAt  string `json:"created_at"`
-	UpdatedAt  string `json:"updated_at"`
-	Workflow   int64  `json:"workflow_id"`
-	Path       string `json:"path,omitempty"`
+	ID              int64  `json:"id,omitempty"`
+	Attempt         int64  `json:"run_attempt,omitempty"`
+	Event           string `json:"event"`
+	Status          string `json:"status"`
+	Conclusion      string `json:"conclusion"`
+	HeadSHA         string `json:"head_sha"`
+	Branch          string `json:"head_branch"`
+	CreatedAt       string `json:"created_at"`
+	UpdatedAt       string `json:"updated_at"`
+	Workflow        int64  `json:"workflow_id"`
+	Path            string `json:"path,omitempty"`
+	QueueSourceHead string `json:"-"`
 }
 type ghRelease struct {
 	Tag       string `json:"tag_name"`
@@ -236,11 +241,12 @@ type ghRelease struct {
 	} `json:"author"`
 }
 type ghRepo struct {
-	open, closed []ghPull
-	runs         []ghRun
-	finished     []ghRun // the latest finished pull_request runs (keyed reads only)
-	queueDone    []ghRun // the latest finished merge_group runs (keyed reads only)
-	releases     []ghRelease
+	open, closed             []ghPull
+	openReadAt, closedReadAt time.Time
+	runs                     []ghRun
+	finished                 []ghRun // the latest finished pull_request runs (keyed reads only)
+	queueDone                []ghRun // the latest finished merge_group runs (keyed reads only)
+	releases                 []ghRelease
 }
 
 // deliverySpan traces only the periodic delivery pass and its descendants. The
@@ -257,6 +263,34 @@ type deliveryGatewayTimingKey struct{}
 
 func deliverySpanParent(span *obs.Span) bool {
 	return span != nil && (span.Name == "pass.delivery" || strings.HasPrefix(span.Name, "delivery."))
+}
+
+type deliveryRepoRead struct {
+	tool string
+	into any
+}
+
+// The open list is the first read. A later failure leaves that observation
+// available to recovery even when the complete repository sample fails.
+func pollDeliveryRepo(ctx context.Context, reads []deliveryRepoRead, read func(context.Context, string) ([]byte, error)) (openReadAt time.Time, openListed bool, err error) {
+	for i, r := range reads {
+		readCtx := ctx
+		if i == 0 {
+			readCtx = context.WithValue(ctx, forgeReadAtKey{}, &openReadAt)
+		}
+		body, err := read(readCtx, r.tool)
+		if err != nil {
+			return openReadAt, openListed, err
+		}
+		if err := json.Unmarshal(body, r.into); err != nil {
+			return openReadAt, openListed, err
+		}
+		if i == 0 && openReadAt.IsZero() {
+			openReadAt = time.Now()
+		}
+		openListed = true
+	}
+	return openReadAt, openListed, nil
 }
 
 func deliveryPass(ctx context.Context, a *App) error {
@@ -279,6 +313,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 	var targets []string // keys of byKey in project order
 	byKey := map[string]*target{}
 	keyedRepo := map[string]bool{}
+	keylessRecovery := map[contract.RepoRef][]string{}
 	keyed := false // any repository read with a key
 	var rollout taskDeliveryRollout
 	var recordedUI []ghRelease
@@ -304,10 +339,8 @@ func deliveryPass(ctx context.Context, a *App) error {
 					if cerr != nil {
 						return cerr
 					}
-					if !k {
-						continue
-					}
-					if grant, ok := connGrantOf(conn); !(ok && connAllowedFor(grant, mintRun{ProjectID: &id})) {
+					if grant, ok := connGrantOf(conn); !k || !ok || !connAllowedFor(grant, mintRun{ProjectID: &id}) {
+						keylessRecovery[ref] = append(keylessRecovery[ref], id)
 						continue
 					}
 					keyed = true
@@ -354,7 +387,10 @@ func deliveryPass(ctx context.Context, a *App) error {
 				}
 				// A keyed read is shown only to projects its connection is granted to: a project that merely lists a
 				// private repository must not see what another project's grant read. Keyless, only the public repository.
-				if grant, ok := connGrantOf(conn); k && !(ok && connAllowedFor(grant, mintRun{ProjectID: &id})) || !k && !strings.EqualFold(m[1]+"/"+m[2], githubPublicRepo) {
+				ref := contract.RepoRef{Provider: "github", Host: "github.com", Slug: m[1] + "/" + m[2]}
+				if grant, ok := connGrantOf(conn); k && !(ok && connAllowedFor(grant, mintRun{ProjectID: &id})) ||
+					!k && !strings.EqualFold(ref.Slug, githubPublicRepo) {
+					keylessRecovery[ref] = append(keylessRecovery[ref], id)
 					continue
 				}
 				keyed = keyed || k
@@ -410,68 +446,88 @@ func deliveryPass(ctx context.Context, a *App) error {
 		deliveryKeylessAt = now
 	}
 	deliveryMu.Unlock()
+	keyless := deliveryKeylessRecoveryPass(ctx, a, prev, keylessRecovery)
 	preflight.End(err)
 	repos, counts, failed := map[string]*deliveryRepo{}, map[string]map[string]int64{}, 0
 	repoCtx, repositories := deliverySpan(ctx, "repositories")
 	var repoErr error
 	// Repository reads are independent. Keep each repository's requests serial so a refusal still stops its reads.
 	type collection struct {
-		repo  *deliveryRepo
-		fresh bool
+		repo    *deliveryRepo
+		fresh   bool
+		keyless map[string]deliveryRecoveryOpenList
 	}
 	results, errs := parallel(len(targets), 3, func(i int) (collection, error) {
 		key := targets[i]
 		t := byKey[key]
-		var replyAt, openReadAt time.Time
 		pollCtx := forgePollContext(repoCtx, t.host, t.slug)
-		retain := func(err error) (collection, error) {
+		recoveryRef := contract.RepoRef{Provider: t.provider, Host: t.host, Slug: t.slug}
+		var open deliveryRecoveryOpenList
+		var restoredKeyless map[string]deliveryRecoveryOpenList
+		if p := prev.repos[key]; p != nil {
+			open = p.recoveryOpenList()
+		}
+		retain := func(err error, freshOpen bool) (collection, error) {
 			r := &deliveryRepo{projects: t.projects, problem: t.slug + ": " + err.Error(), checkedAt: time.Now().UTC()}
 			if p := prev.repos[key]; p != nil {
 				r.items, r.landing, r.delivered, r.ci, r.gitLabInstalls = p.items, p.landing, p.delivered, p.ci, p.gitLabInstalls
+				r.recoveryList = p.recoveryList
 			}
-			return collection{repo: r}, err
+			if freshOpen || len(open.Exact) > 0 || len(open.KeylessTasks) > 0 {
+				r.recoveryList = &open
+			}
+			return collection{repo: r, keyless: restoredKeyless}, err
 		}
 		if t.provider == "gitlab" {
 			var gl glRepo
-			var err error
 			projParam := url.PathEscape(t.slug)
-			for _, r := range []struct {
-				tool string
-				into any
-			}{
+			openReadAt, openListed, err := pollDeliveryRepo(pollCtx, []deliveryRepoRead{
 				{"mrs_open", &gl.open},
 				{"mrs_merged", &gl.merged},
 				{"pipelines_running", &gl.running},
 				{"pipelines_pending", &gl.pending},
 				{"pipelines_failed", &gl.failed},
 				{"releases", &gl.releases},
-			} {
-				var body []byte
-				readCtx := pollCtx
-				if r.tool == "mrs_open" {
-					readCtx = context.WithValue(readCtx, forgeReadAtKey{}, &replyAt)
+			}, func(ctx context.Context, tool string) ([]byte, error) {
+				if tool == "mrs_merged" {
+					ctx = context.WithValue(ctx, forgeReadAtKey{}, &gl.mergedReadAt)
 				}
-				if body, err = gitlabRead(readCtx, a, t.projects[0], t.host, t.owner, t.repoConn, r.tool, map[string]string{"project_id": projParam}); err == nil {
-					if r.tool == "mrs_open" {
-						gl.openReadAt = replyAt
-					}
-					err = json.Unmarshal(body, r.into)
-				}
-				if err != nil {
-					break
-				}
-			}
-			deliveryCIWorkerPass(pollCtx, a, contract.RepoRef{Provider: t.provider, Host: t.host, Slug: t.slug}, t.projects, nil, func(ctx context.Context, project, tool string, args map[string]string) ([]byte, error) {
+				return gitlabRead(ctx, a, t.projects[0], t.host, t.owner, t.repoConn, tool, map[string]string{"project_id": projParam})
+			})
+			gl.openReadAt = openReadAt
+			readRecovery := func(ctx context.Context, project, tool string, args map[string]string) ([]byte, error) {
 				args["project_id"] = projParam
 				return gitlabRead(ctx, a, project, t.host, t.owner, t.gitLabScopes[project].connection, tool, args)
-			})
+			}
+			activity := gl.recoveryActivity()
+			activity.observeBranch = readRecovery
+			activity.confirmIdle = func(ctx context.Context, item contract.DeliveryItem, wasQueued bool) deliveryActivityEnd {
+				readItem := func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
+					return readRecovery(ctx, t.projects[0], tool, args)
+				}
+				if wasQueued {
+					return gitLabRecoveryQueueEnd(ctx, recoveryRef, item, readItem)
+				}
+				target := deliveryRecoveryTarget{worker: db.DeliveryCIWorkersRow{Number: strconv.FormatInt(item.Number, 10), Branch: deref(item.Branch)}}
+				observed := observeGitLabRecoveryActivity(ctx, target, readItem, deliveryRecoveryObservation{head: deref(item.HeadSha), idleReadAt: time.Now()})
+				return deliveryActivityEnd{idleAt: observed.idleReadAt}
+			}
 
 			if err != nil {
-				return retain(err)
+				if openListed {
+					items, _ := gitlabDeliveryStages(t.projects[0], t.host, t.slug, glRepo{open: gl.open}, now)
+					open = deliveryRecoveryWithOpenList(prev, recoveryRef, t.projects, open, items, openReadAt, gl.open != nil && len(gl.open) < 30, gitLabDeliveryFacts(gl, openReadAt).Changes)
+					open = deliveryCIWorkerPass(pollCtx, a, recoveryRef, t.projects, activity, open, readRecovery)
+				} else {
+					open, restoredKeyless = deliveryRecoveryWithoutOpenList(pollCtx, a, prev, recoveryRef, t.projects, open, readRecovery)
+				}
+				return retain(err, openListed)
 			}
 			observedAt := time.Now().UTC()
 			its, merged := gitlabDeliveryStages(t.projects[0], t.host, t.slug, gl, now)
-			r := &deliveryRepo{projects: t.projects, items: its, delivered: merged, ci: gitLabDeliveryFacts(gl, observedAt), checkedAt: observedAt}
+			facts := gitLabDeliveryFacts(gl, observedAt)
+			open = deliveryCIWorkerPass(pollCtx, a, recoveryRef, t.projects, activity, deliveryRecoveryWithOpenList(prev, recoveryRef, t.projects, open, its, openReadAt, facts.OpenListComplete, facts.Changes), readRecovery)
+			r := &deliveryRepo{projects: t.projects, items: its, delivered: merged, ci: facts, checkedAt: observedAt, recoveryList: open.metadata()}
 			for _, mr := range gl.open {
 				r.gcOpen = append(r.gcOpen, publishingGCObserveGitLab(contract.RepoRef{Provider: t.provider, Host: t.host, Slug: t.slug}, mr, gl))
 			}
@@ -505,7 +561,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 		}
 		if !keyedRepo[key] && !readKeyless {
 			if p := prev.repos[key]; p != nil {
+				open = deliveryCIWorkerPass(pollCtx, a, recoveryRef, t.projects, deliveryRecoveryActivity{}, open, nil)
 				r := *p
+				r.recoveryList = &open
 				r.projects = t.projects
 				r.gcOpen = nil
 				return collection{repo: &r}, nil
@@ -515,38 +573,61 @@ func deliveryPass(ctx context.Context, a *App) error {
 		var active, queued, finished, queueDone struct {
 			Runs []ghRun `json:"workflow_runs"`
 		}
-		var err error
-		for _, r := range []struct {
-			tool string
-			into any
-		}{{"pulls_open", &g.open}, {"pulls_closed", &g.closed}, {"runs_in_progress", &active}, {"runs_queued", &queued}, {"releases", &g.releases}} {
-			var body []byte
-			readCtx := pollCtx
-			if r.tool == "pulls_open" {
-				readCtx = context.WithValue(readCtx, forgeReadAtKey{}, &replyAt)
+		openReadAt, openListed, err := pollDeliveryRepo(pollCtx, []deliveryRepoRead{
+			{"pulls_open", &g.open}, {"pulls_closed", &g.closed}, {"runs_in_progress", &active}, {"runs_queued", &queued}, {"releases", &g.releases},
+		}, func(ctx context.Context, tool string) ([]byte, error) {
+			if tool == "pulls_closed" {
+				ctx = context.WithValue(ctx, forgeReadAtKey{}, &g.closedReadAt)
 			}
 			// The read is made for the first project listing the repository (its token's access check).
-			if body, _, err = githubRead(readCtx, a, t.projects[0], r.tool, map[string]string{"owner": t.owner, "repo": t.repo}); err == nil {
-				if r.tool == "pulls_open" {
-					openReadAt = replyAt
-				}
-				err = json.Unmarshal(body, r.into)
-			}
-			if err != nil {
-				break // the rest would be thrown away, and a rate limit only grows with more reads
+			body, _, err := githubRead(ctx, a, t.projects[0], tool, map[string]string{"owner": t.owner, "repo": t.repo})
+			return body, err
+		})
+		g.openReadAt = openReadAt
+		var readRecovery deliveryRecoveryRead
+		if keyedRepo[key] {
+			readRecovery = func(ctx context.Context, project, tool string, args map[string]string) ([]byte, error) {
+				args["owner"], args["repo"] = t.owner, t.repo
+				return githubReadKeyed(ctx, a, project, tool, args)
 			}
 		}
-		readRecovery := func(ctx context.Context, project, tool string, args map[string]string) ([]byte, error) {
-			args["owner"], args["repo"] = t.owner, t.repo
-			return githubReadKeyed(ctx, a, project, tool, args)
-		}
-		recoveryRef := contract.RepoRef{Provider: t.provider, Host: t.host, Slug: t.slug}
 
 		name := t.owner + "/" + t.repo
+		g.runs = append(active.Runs, queued.Runs...)
+		readBranch := func(ctx context.Context, project, tool string, args map[string]string) ([]byte, error) {
+			if readRecovery != nil {
+				return readRecovery(ctx, project, tool, args)
+			}
+			if gatewayProviders["github"].Tools[tool].Method != http.MethodGet {
+				return nil, errNotGranted
+			}
+			args["owner"], args["repo"] = t.owner, t.repo
+			body, _, err := githubRead(ctx, a, project, tool, args)
+			return body, err
+		}
+		githubResolveQueueHeads(pollCtx, g.runs, func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
+			return readBranch(ctx, t.projects[0], tool, args)
+		})
+		activity := githubRecoveryActivity(g.runs)
+		activity.observeBranch = readBranch
+		activity.confirmIdle = func(ctx context.Context, item contract.DeliveryItem, wasQueued bool) deliveryActivityEnd {
+			if wasQueued && readRecovery == nil {
+				return deliveryActivityEnd{}
+			}
+			return githubRecoveryConfirmedIdle(ctx, recoveryRef, item, wasQueued, func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
+				return activity.observeBranch(ctx, t.projects[0], tool, args)
+			})
+		}
 		if err != nil {
 			// The last good items of this repository stand; it records no sample this pass (a gap, not a dip).
-			deliveryCIWorkerPass(pollCtx, a, recoveryRef, t.projects, nil, readRecovery)
-			return retain(err)
+			if openListed {
+				items, _, _ := deliveryStagesWithMerged(t.projects[0], name, ghRepo{open: g.open}, rollout, now)
+				open = deliveryRecoveryWithOpenList(prev, recoveryRef, t.projects, open, items, openReadAt, g.open != nil && len(g.open) < 100, githubDeliveryFacts(g, openReadAt).Changes)
+				open = deliveryCIWorkerPass(pollCtx, a, recoveryRef, t.projects, activity, open, readRecovery)
+			} else {
+				open, restoredKeyless = deliveryRecoveryWithoutOpenList(pollCtx, a, prev, recoveryRef, t.projects, open, readRecovery)
+			}
+			return retain(err, openListed)
 		}
 		// Failed checks: the latest finished pull_request runs, through the key only (never the keyless budget) and not
 		// required: a connection that does not grant runs_completed_pr leaves failed checks unseen, not the repository.
@@ -567,7 +648,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 				log.Printf("delivery %s: failed queue checks unread: %v", name, ferr)
 			}
 		}
-		g.runs, g.finished, g.queueDone = append(active.Runs, queued.Runs...), finished.Runs, queueDone.Runs
+		g.finished, g.queueDone = finished.Runs, queueDone.Runs
 		observedAt := time.Now().UTC()
 		if strings.EqualFold(name, githubPublicRepo) {
 			g.releases = withReleases(g.releases, recordedUI)
@@ -584,14 +665,8 @@ func deliveryPass(ctx context.Context, a *App) error {
 			pins.End(pinsErr)
 		}
 		its, l, merged := deliveryStagesWithMerged(t.projects[0], name, g, rollout, now)
-		var queue []int64
-		for _, item := range its {
-			if item.Stage == contract.DeliveryStageMqCi {
-				queue = append(queue, item.Number)
-			}
-		}
-		queue = append(queue, githubDeliveryFacts(g, observedAt).QueuedGroups...)
-		deliveryCIWorkerPass(pollCtx, a, recoveryRef, t.projects, queue, readRecovery)
+		facts := githubDeliveryFacts(g, observedAt)
+		open = deliveryCIWorkerPass(pollCtx, a, recoveryRef, t.projects, activity, deliveryRecoveryWithOpenList(prev, recoveryRef, t.projects, open, its, openReadAt, g.open != nil && len(g.open) < 100, facts.Changes), readRecovery)
 		if strings.EqualFold(name, githubPublicRepo) {
 			var err error
 			merged, err = supplementFleetTaskMerges(repoCtx, a, t.projects, merged, rollout)
@@ -602,9 +677,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 				log.Printf("delivery %s task qualification: %v", name, err)
 			}
 		}
-		facts := githubDeliveryFacts(g, observedAt)
-		facts.OpenListReadAt = openReadAt
-		r := &deliveryRepo{projects: t.projects, items: its, landing: l, delivered: merged, ci: facts, checkedAt: observedAt}
+		r := &deliveryRepo{projects: t.projects, items: its, landing: l, delivered: merged, ci: facts, checkedAt: observedAt, recoveryList: open.metadata()}
 		for _, pr := range g.open {
 			r.gcOpen = append(r.gcOpen, publishingGCObserveGitHub(contract.RepoRef{Provider: t.provider, Host: t.host, Slug: t.slug}, pr, g))
 		}
@@ -613,6 +686,9 @@ func deliveryPass(ctx context.Context, a *App) error {
 	for i, result := range results {
 		key := targets[i]
 		repos[key] = result.repo
+		for cacheKey, observation := range result.keyless {
+			keyless[cacheKey] = observation
+		}
 		if err := errs[i]; err != nil {
 			failed++
 			repoErr = err
@@ -637,7 +713,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 	if err != nil {
 		log.Printf("delivery samples: %v", err)
 	}
-	next := deliveryState{source: contract.DeliverySourcePublic, repos: repos, samples: samples, refreshedAt: ptr(now.Format(time.RFC3339))}
+	next := deliveryState{source: contract.DeliverySourcePublic, repos: repos, keyless: keyless, samples: samples, refreshedAt: ptr(now.Format(time.RFC3339))}
 	if keyed {
 		next.source = contract.DeliverySourceKey
 	}
@@ -815,26 +891,25 @@ func deliveryStagesWithMerged(project, repo string, g ghRepo, rollout taskDelive
 	}
 	// The earliest active run per pull request: pull_request runs by head commit, merge_group runs by queue branch.
 	type run struct{ at, status string }
-	prRun, mqRun := map[string]run{}, map[int64]run{}
+	prRun, mqRun := map[string]run{}, map[deliveryQueueHead]run{}
 	for _, r := range g.runs {
 		if r.Event == "pull_request" {
 			if o, ok := prRun[r.HeadSHA]; !ok || r.CreatedAt < o.at {
 				prRun[r.HeadSHA] = run{r.CreatedAt, r.Status}
 			}
 		}
-		if m := queueBranch.FindStringSubmatch(r.Branch); r.Event == "merge_group" && m != nil {
-			n, _ := strconv.ParseInt(m[1], 10, 64)
-			o, ok := mqRun[n]
+		if key, found := githubQueueHead(r); found {
+			o, ok := mqRun[key]
 			// One running run makes the entry "in merge-queue CI"; only queued runs leave it waiting for a runner.
 			if !ok || r.Status == "in_progress" && o.status != "in_progress" || r.Status == o.status && r.CreatedAt < o.at {
-				mqRun[n] = run{r.CreatedAt, r.Status}
+				mqRun[key] = run{r.CreatedAt, r.Status}
 			}
 		}
 	}
 	var out []contract.DeliveryItem
 	var landing int64
 	for _, p := range g.open {
-		if r, ok := mqRun[p.Number]; ok {
+		if r, ok := mqRun[deliveryQueueHead{p.Number, p.Head.SHA}]; ok {
 			landing++
 			if r.status == "in_progress" {
 				out = append(out, item(p, contract.DeliveryStageMqCi, r.at))
@@ -1058,9 +1133,31 @@ type glRelease struct {
 }
 type glRepo struct {
 	open, merged             []glMR
-	openReadAt               time.Time
+	openReadAt, mergedReadAt time.Time
 	running, pending, failed []glPipeline
 	releases                 []glRelease
+}
+
+func (g glRepo) recoveryActivity() deliveryRecoveryActivity {
+	heads := map[deliveryQueueHead]bool{}
+	refs := map[string]bool{}
+	mergeQueue := map[deliveryQueueHead]bool{}
+	for _, mr := range g.open {
+		if p := mr.HeadPipeline; p != nil && p.SHA == mr.SHA && p.SHA != "" && gitLabPipelineActive(p.Status) {
+			heads[deliveryQueueHead{mr.IID, mr.SHA}] = true
+		}
+		if mr.SHA != "" && mr.DetailedMergeStatus == "ci_still_running" {
+			mergeQueue[deliveryQueueHead{mr.IID, mr.SHA}] = true
+		}
+	}
+	for _, list := range [][]glPipeline{g.running, g.pending} {
+		for _, pipeline := range list {
+			if pipeline.SHA != "" && pipeline.Ref != "" {
+				refs[pipeline.Ref+":"+pipeline.SHA] = true
+			}
+		}
+	}
+	return deliveryRecoveryActivity{pipelineHeads: heads, pipelineRefs: refs, mergeQueue: mergeQueue}
 }
 
 // gitlabDeliveryStages records forge stages. A task in a project with GitLab
@@ -1095,11 +1192,12 @@ func gitlabDeliveryStages(project, host, repo string, g glRepo, now time.Time) (
 		it.Merged = m.MergedAt
 		return it
 	}
-	pipeBySHA := map[string]glPipeline{}
+	pipeByRef := map[string]glPipeline{}
 	for _, list := range [][]glPipeline{g.failed, g.pending, g.running} {
 		for _, p := range list {
-			if prev, ok := pipeBySHA[p.SHA]; !ok || p.UpdatedAt > prev.UpdatedAt {
-				pipeBySHA[p.SHA] = p
+			key := p.Ref + ":" + p.SHA
+			if p.Ref != "" && p.UpdatedAt >= pipeByRef[key].UpdatedAt {
+				pipeByRef[key] = p
 			}
 		}
 	}
@@ -1111,8 +1209,10 @@ func gitlabDeliveryStages(project, host, repo string, g glRepo, now time.Time) (
 		}
 		pStatus := ""
 		pSince := ""
-		if p, ok := pipeBySHA[m.SHA]; ok {
-			pStatus, pSince = p.Status, p.UpdatedAt
+		for _, ref := range gitLabPipelineRefs(m.IID, m.SourceBranch) {
+			if p, ok := pipeByRef[ref+":"+m.SHA]; ok && p.UpdatedAt >= pSince {
+				pStatus, pSince = p.Status, p.UpdatedAt
+			}
 		}
 		if m.HeadPipeline != nil && m.HeadPipeline.SHA == m.SHA && m.HeadPipeline.UpdatedAt >= pSince {
 			pStatus, pSince = m.HeadPipeline.Status, m.HeadPipeline.UpdatedAt

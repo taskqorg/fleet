@@ -155,6 +155,11 @@ func textMentionsChangeKey(text, changeKey string) bool {
 	return false
 }
 
+func legacyDeliveryClosedProblem(problem db.Problem) bool {
+	var data struct{ Code, Change string }
+	return json.Unmarshal(problem.Data, &data) == nil && data.Code == string(deliveryClosed) && data.Change == ""
+}
+
 func problemMatchesClosedChange(q *Request, open db.Problem, changeKey string) bool {
 	var d map[string]string
 	_ = json.Unmarshal(open.Data, &d)
@@ -621,7 +626,7 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 	}
 	superseded, deferred, reopenErr := checkClosedChangeReopenReady(ctx, a, id, &cc, target.latestChange)
 	if deferred {
-		return nil
+		return target.skipPass(ctx, a, o.head, "closed-change-reopen-deferred")
 	}
 	if superseded {
 		return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
@@ -633,7 +638,7 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 			if err := audit(q, "task:"+id, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: &project, Reason: rec.ReopenError}); err != nil {
 				return err
 			}
-			return closeSupersededClosedChangeProblemInTx(q, id, target.key())
+			return errors.Join(closeSupersededClosedChangeProblemInTx(q, id, target.key()), target.skip(q, o.head, "closed-change-superseded"))
 		})
 	}
 	keepPending := false
@@ -655,7 +660,7 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 				if err := audit(q, "task:"+id, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: &project}); err != nil {
 					return err
 				}
-				return closeDeliveryProblemForChange(q, id, target.key())
+				return errors.Join(closeDeliveryProblemForChange(q, id, target.key()), target.skip(q, o.head, "forge-merged"))
 			})
 		case cc.Head != "" && o.head != cc.Head:
 			reopenErr = fmt.Errorf("closed change head moved from %s to %s before reopen", cc.Head, o.head)
@@ -674,7 +679,7 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 		default:
 			reopenErr = reopenClosedChangeOnForge(ctx, a, project, id, &cc, target.latestChange)
 			if errors.Is(reopenErr, errClosedReopenDeferred) {
-				return nil
+				return target.skipPass(ctx, a, o.head, "closed-change-reopen-deferred")
 			}
 			if errors.Is(reopenErr, errClosedReopenSuperseded) {
 				return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
@@ -686,7 +691,7 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 					if err := audit(q, "task:"+id, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: &project, Reason: rec.ReopenError}); err != nil {
 						return err
 					}
-					return closeSupersededClosedChangeProblemInTx(q, id, target.key())
+					return errors.Join(closeSupersededClosedChangeProblemInTx(q, id, target.key()), target.skip(q, o.head, "closed-change-superseded"))
 				})
 			}
 			var unc closedReopenUnconfirmedErr
@@ -708,8 +713,11 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 			return err
 		}
 		t, err := taskLoad(q, id)
-		if errors.Is(err, errNotFound) || err == nil && (t.State != db.TaskStateInProgress && t.State != db.TaskStateWaiting) {
-			return nil
+		if errors.Is(err, errNotFound) {
+			return target.skip(q, o.head, "task-missing")
+		}
+		if err == nil && t.State != db.TaskStateInProgress && t.State != db.TaskStateWaiting {
+			return target.skip(q, o.head, "task-ineligible-state")
 		}
 		if err != nil {
 			return err
@@ -722,12 +730,12 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 			if keepPending {
 				rec.ReopenState = closedReopenPending
 				rec.ReopenError = reopenErr.Error()
-				return audit(q, "task:"+t.ID, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: t.ProjectID, Reason: reopenErr.Error()})
+				return errors.Join(audit(q, "task:"+t.ID, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: t.ProjectID, Reason: reopenErr.Error()}), target.skip(q, o.head, "closed-change-reopen-pending"))
 			}
 			if unconfirmed {
 				rec.ReopenState = closedReopenUnconfirmed
 				rec.ReopenError = reopenErr.Error()
-				return audit(q, "task:"+t.ID, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: t.ProjectID, Reason: reopenErr.Error()})
+				return errors.Join(audit(q, "task:"+t.ID, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: t.ProjectID, Reason: reopenErr.Error()}), target.skip(q, o.head, "closed-change-reopen-unconfirmed"))
 			}
 			rec.ReopenState = closedReopenFailed
 			rec.ReopenError = reopenErr.Error()
@@ -750,7 +758,7 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 				if err := audit(q, "task:"+t.ID, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: t.ProjectID, Reason: rec.ReopenError}); err != nil {
 					return err
 				}
-				return closeSupersededClosedChangeProblemInTx(q, t.ID, target.key())
+				return errors.Join(closeSupersededClosedChangeProblemInTx(q, t.ID, target.key()), target.skip(q, o.head, "closed-change-superseded"))
 			}
 		}
 		if err := recoveryControlReadyFor(q, t, latest, prCIRecovery, "retry", true, false, ""); err != nil {
@@ -760,7 +768,7 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 				// reconciles the already-open change once the blocker clears without replaying PUT.
 				rec.ReopenState = closedReopenUnconfirmed
 				rec.ReopenError = he.Msg
-				return audit(q, "task:"+t.ID, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: t.ProjectID, Reason: he.Msg})
+				return errors.Join(audit(q, "task:"+t.ID, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: t.ProjectID, Reason: he.Msg}), target.skip(q, o.head, "closed-change-reopen-unconfirmed"))
 			}
 			return err
 		}

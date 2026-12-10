@@ -1113,6 +1113,7 @@ const providersJSON = `
    "delivery_required_branch": {"method": "GET", "path": "/repos/{owner}/{repo}/branches/{ref}", "coordinatorRequires": "pull_get", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "ref": "^[A-Za-z0-9_./-]+$"}, "pathSegmentFields": ["ref"]},
    "delivery_required_checks": {"method": "GET", "path": "/repos/{owner}/{repo}/rules/branches/{ref}", "coordinatorRequires": "pull_get", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "ref": "^[A-Za-z0-9_./-]+$"}, "pathSegmentFields": ["ref"]},
    "delivery_check_runs": {"method": "GET", "path": "/repos/{owner}/{repo}/commits/{sha}/check-runs?per_page=100", "coordinatorRequires": "run_jobs", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "sha": "^[a-f0-9]{40}$"}},
+   "delivery_queue_commit": {"method": "GET", "path": "/repos/{owner}/{repo}/git/commits/{sha}", "coordinatorRequires": "pull_get", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "sha": "^[a-f0-9]{40}$"}},
    "delivery_merge_queue_entry": {"method": "POST", "path": "/graphql", "coordinatorRequires": "pull_get", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "inject": {"query": "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){number state headRefOid mergeQueueEntry{state}}}}"}},
    "delivery_check_annotations": {"method": "GET", "path": "/repos/{owner}/{repo}/check-runs/{id}/annotations?per_page=100", "coordinatorRequires": "run_jobs", "serviceActor": "coordinator", "unit": "requests", "idempotent": true, "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"}, "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "id": "^[0-9]+$"}},
    "run_jobs": {
@@ -1268,6 +1269,16 @@ const providersJSON = `
     "description": "Workflow runs in progress.",
     "inputSchema": {"type": "object", "required": ["owner", "repo"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}}},
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$"}
+   },
+   "delivery_head_workflows": {
+    "coordinatorRequires": "runs_in_progress",
+    "serviceActor": "coordinator",
+    "method": "GET",
+    "path": "/repos/{owner}/{repo}/actions/runs?head_sha={sha}&per_page=100",
+    "unit": "requests",
+    "idempotent": true,
+    "headers": {"Accept": "application/vnd.github+json", "User-Agent": "fleet-gateway"},
+    "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "sha": "^[a-f0-9]{40}$"}
    },
    "runs_completed_pr": {
     "method": "GET",
@@ -1692,6 +1703,26 @@ const providersJSON = `
     "description": "Successful pipelines for an exact deploy branch and commit.",
     "inputSchema": {"type": "object", "required": ["project_id", "ref", "sha"], "properties": {"project_id": {"type": "string"}, "ref": {"type": "string"}, "sha": {"type": "string"}}},
     "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "ref": "^[A-Za-z0-9_.%/-]{1,600}$", "sha": "^[a-f0-9]{40}$"}
+   },
+   "delivery_head_pipelines": {
+    "coordinatorRequires": "pipelines_running",
+    "serviceActor": "coordinator",
+    "method": "GET",
+    "path": "/api/v4/projects/{project_id}/pipelines?sha={sha}&per_page=100",
+    "unit": "requests",
+    "idempotent": true,
+    "headers": {"Accept": "application/json"},
+    "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "sha": "^[a-f0-9]{40}$"}
+   },
+   "delivery_head_child_pipelines": {
+    "coordinatorRequires": "pipelines_running",
+    "serviceActor": "coordinator",
+    "method": "GET",
+    "path": "/api/v4/projects/{project_id}/pipelines?sha={sha}&source=parent_pipeline&per_page=100",
+    "unit": "requests",
+    "idempotent": true,
+    "headers": {"Accept": "application/json"},
+    "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "sha": "^[a-f0-9]{40}$"}
    },
    "delivery_merge_base": {
     "coordinatorRequires": "mrs_merged",

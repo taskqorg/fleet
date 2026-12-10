@@ -127,6 +127,7 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 	for _, tc := range []struct {
 		name, retained string // retained: a stage, or the raw record when it is JSON
 		other, closed  bool   // other: the row describes another change of the task; closed: the forge closed the target
+		otherRepo      bool   // another repository with the same request number and source branch
 		repaired       bool   // the record then becomes readable as the target change past merge
 		second         bool   // the task has a second open change, number 43
 		spent          bool   // the change already had every recovery turn it may get
@@ -139,6 +140,7 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 		{name: "retained merge", retained: string(contract.DeliveryStageMerged)},
 		{name: "retained installation", retained: string(contract.DeliveryStageInstalled)},
 		{name: "retained merge of another change", retained: string(contract.DeliveryStageMerged), other: true, want: 1},
+		{name: "retained merge of another repository", retained: string(contract.DeliveryStageMerged), otherRepo: true, want: 1},
 		{name: "retained open request of another change", retained: string(contract.DeliveryStagePrOpen), other: true, want: 1},
 		{name: "retained closed request", retained: "closed", closed: true, problem: deliveryClosed},
 		{name: "retained ambiguous match", retained: "ambiguous", want: 1},
@@ -170,6 +172,10 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 				proof := deliveryMergedPR{Repo: repo, Number: 42, URL: url, Branch: branch, HeadSHA: head, Stage: tc.retained}
 				if tc.other {
 					proof.Number, proof.URL, proof.Branch = 41, "https://github.com/"+repo+"/pull/41", "fleet/"+newID()
+				}
+				if tc.otherRepo {
+					proof.Repo = "invented/other-repository"
+					proof.URL = "https://github.com/" + proof.Repo + "/pull/42"
 				}
 				raw := jsonBytes(deliverySnapPR{deliveryMergedPR: proof})
 				if json.Valid([]byte(tc.retained)) {
@@ -212,8 +218,20 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 				t.Fatal(err)
 			}
 			read := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
-				if projectID == project && tool == "delivery_required_branch" && tc.closed {
-					return jsonBytes(doc{"name": branch}), nil
+				switch tool {
+				case "delivery_required_checks":
+					return []byte(`[]`), nil
+				case "delivery_required_branch":
+					return jsonBytes(doc{"name": args["ref"]}), nil
+				case "delivery_check_runs":
+					return []byte(`{"total_count":0,"check_runs":[]}`), nil
+				case "commit_status":
+					return jsonBytes(doc{"sha": head, "total_count": 0, "statuses": []doc{}}), nil
+				case "delivery_merge_queue_entry":
+					*ctx.Value(forgeReadAtKey{}).(*time.Time) = time.Now()
+					number, _ := strconv.ParseInt(args["number"], 10, 64)
+					return jsonBytes(doc{"data": doc{"repository": doc{"pullRequest": doc{
+						"number": number, "state": "OPEN", "headRefOid": head, "mergeQueueEntry": nil}}}}), nil
 				}
 				number, _ := strconv.ParseInt(args["number"], 10, 64)
 				if projectID != project || tool != "pull_get" || !slices.Contains(numbers, number) {
@@ -241,7 +259,7 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 				return
 			}
 			for range 2 {
-				deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+				deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 			}
 			admissions, refused, placement, problem := observed()
 			if admissions != tc.want || refused != -1 || placement != 2 || problem != string(tc.problem) {
@@ -260,7 +278,7 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 				}
 				first := written()
 				for range 3 {
-					deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+					deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 				}
 				if again := written(); again != first {
 					t.Fatalf("repeated passes rewrote the Problem: row version %s, then %s", first, again)
@@ -269,7 +287,7 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 			if tc.repaired {
 				proof := deliveryMergedPR{Repo: repo, Number: 42, URL: url, Branch: branch, HeadSHA: head, Stage: string(contract.DeliveryStageMerged)}
 				lifecycleSQL(t, e, `UPDATE task_delivery_result SET proof=$2 WHERE task_id=$1`, id, jsonBytes(deliverySnapPR{deliveryMergedPR: proof}))
-				deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+				deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 				if admissions, _, _, problem := observed(); admissions != 0 || problem != "" {
 					t.Fatalf("after the record became readable: admissions = %d, problem = %q, want none", admissions, problem)
 				}
@@ -285,7 +303,7 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 			lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now()
 				WHERE task_id=$1 AND ended_at IS NULL`, id)
 			for range 2 {
-				deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+				deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 			}
 			admissions, refused, placement, problem = observed()
 			if admissions != 1 || refused != int(deliveryOtherHost) || placement != 2 || problem != string(deliveryRoute) {
@@ -303,7 +321,7 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 			}
 			recorded := refusals()
 			for range 3 {
-				deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+				deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 			}
 			if again := refusals(); recorded != int(deliveryPerson-deliveryOtherHost) || again != recorded {
 				t.Fatalf("route refusals = %d, then %d after three more passes, want %d both times",
@@ -357,6 +375,19 @@ func TestWorkerDoneRejectsIncompletePublishedChange(t *testing.T) {
 	}
 }
 
+func TestGitLabDeliveryRecoveryKeepsEmbeddedPipelineFromPartialPoll(t *testing.T) {
+	head, branch := strings.Repeat("a", 40), "fleet/topic"
+	item := contract.DeliveryItem{Number: 42, Branch: &branch, HeadSha: &head, Stage: contract.DeliveryStagePrCi}
+	repo := glRepo{open: []glMR{{IID: 42, SHA: head, HeadPipeline: &glMRPipeline{SHA: head, Status: "running"}}}}
+	open := deliveryRecoveryOpenList{Items: []contract.DeliveryItem{item}, ReadAt: time.Now()}
+	open = open.withActivity(t.Context(), repo.recoveryActivity())
+	got := recoveryForgeStage(&deliveryRepo{recoveryList: &open}, "invented", 42, branch, head, open.ReadAt, open.ReadAt,
+		contract.DeliveryStagePrOpen, false)
+	if got != contract.DeliveryStagePrCi {
+		t.Fatalf("a failed later read erased the embedded pipeline: %s", got)
+	}
+}
+
 func TestGitLabDeliveryRecoveryObservesTargetAndPipeline(t *testing.T) {
 	head := strings.Repeat("a", 40)
 	target := deliveryRecoveryTarget{ref: contract.RepoRef{Provider: "gitlab"}, worker: db.DeliveryCIWorkersRow{
@@ -366,21 +397,57 @@ func TestGitLabDeliveryRecoveryObservesTargetAndPipeline(t *testing.T) {
 		mergeState, pipeline, target string
 		want                         deliveryRecoveryCode
 		bad                          bool
+		active                       bool
+		repoPipelineActive           bool
+		listMergeTrain               bool
+		otherExactPipeline           string
+		childPipeline                string
+		partialPipelines             bool
+		autoMerge                    bool
+		idle                         bool
 	}{
-		{"need_rebase", "failed", "release/v2", deliveryRebase, false},
-		{"ci_must_pass", "failed", "release/v2", deliveryCheckFailed, false},
-		{"ci_still_running", "running", "release/v2", "", false},
-		{"ci_still_running", "success", "release/v2", "", false}, // a merge train pipeline runs beside the head pipeline
-		{"mergeable", "success", "release/v2", "", false},
-		{"mergeable", "success", "main", "", true},
+		{mergeState: "need_rebase", pipeline: "failed", target: "release/v2", want: deliveryRebase, idle: true},
+		{mergeState: "need_rebase", pipeline: "running", target: "release/v2", want: deliveryRebase, active: true},
+		{mergeState: "need_rebase", pipeline: "success", target: "release/v2", want: deliveryRebase, active: true, repoPipelineActive: true},
+		{mergeState: "need_rebase", pipeline: "success", target: "release/v2", want: deliveryRebase, active: true, listMergeTrain: true},
+		{mergeState: "need_rebase", pipeline: "success", target: "release/v2", want: deliveryRebase, active: true, otherExactPipeline: "waiting_for_resource"},
+		{mergeState: "need_rebase", pipeline: "success", target: "release/v2", want: deliveryRebase, active: true, childPipeline: "running"},
+		{mergeState: "checking", pipeline: "success", target: "release/v2", active: true, childPipeline: "running"},
+		{mergeState: "need_rebase", pipeline: "success", target: "release/v2", want: deliveryRebase, partialPipelines: true},
+		{mergeState: "ci_must_pass", pipeline: "failed", target: "release/v2", want: deliveryCheckFailed, idle: true},
+		{mergeState: "ci_still_running", pipeline: "running", target: "release/v2", active: true},
+		{mergeState: "ci_still_running", pipeline: "success", target: "release/v2", active: true}, // a merge train pipeline runs beside the head pipeline
+		{mergeState: "mergeable", pipeline: "success", target: "release/v2", autoMerge: true},
+		{mergeState: "mergeable", pipeline: "success", target: "main", bad: true},
 	} {
-		t.Run(tc.mergeState+"/"+tc.target, func(t *testing.T) {
+		t.Run(tc.mergeState+"/"+tc.pipeline+"/"+tc.target, func(t *testing.T) {
 			read := func(ctx context.Context, tool string, fields map[string]string) ([]byte, error) {
 				switch tool {
 				case "delivery_mr":
+					*ctx.Value(forgeReadAtKey{}).(*time.Time) = time.Now()
 					return jsonBytes(glMR{IID: 42, SHA: head, State: "opened", SourceProjectID: 1, TargetProjectID: 1,
-						SourceBranch: target.worker.Branch, TargetBranch: tc.target, DetailedMergeStatus: tc.mergeState, MergeWhenPipelineSucceeds: true,
+						SourceBranch: target.worker.Branch, TargetBranch: tc.target, DetailedMergeStatus: tc.mergeState, MergeWhenPipelineSucceeds: tc.autoMerge,
 						HeadPipeline: &glMRPipeline{ID: 3, SHA: head, Status: tc.pipeline}}), nil
+				case "delivery_head_pipelines":
+					*ctx.Value(forgeReadAtKey{}).(*time.Time) = time.Now()
+					if tc.partialPipelines {
+						page := make([]glPipeline, 100)
+						for i := range page {
+							page[i] = glPipeline{SHA: head, Ref: target.worker.Branch, Status: "success"}
+						}
+						return jsonBytes(page), nil
+					}
+					pipelines := []glPipeline{{SHA: head, Ref: target.worker.Branch, Status: tc.pipeline}}
+					if tc.otherExactPipeline != "" {
+						pipelines = append(pipelines, glPipeline{SHA: head, Ref: target.worker.Branch, Status: tc.otherExactPipeline})
+					}
+					return jsonBytes(pipelines), nil
+				case "delivery_head_child_pipelines":
+					*ctx.Value(forgeReadAtKey{}).(*time.Time) = time.Now()
+					if tc.childPipeline != "" {
+						return jsonBytes([]glPipeline{{SHA: head, Ref: target.worker.Branch, Status: tc.childPipeline}}), nil
+					}
+					return []byte(`[]`), nil
 				case "pipeline_jobs":
 					return []byte(`[{"id":6,"name":"optional","status":"failed","allow_failure":true},{"id":7,"name":"unit","status":"failed"}]`), nil
 				case "job_log":
@@ -393,12 +460,85 @@ func TestGitLabDeliveryRecoveryObservesTargetAndPipeline(t *testing.T) {
 					return nil, nil
 				}
 			}
-			got, err := observeGitLabRecovery(t.Context(), target, read)
+			repo := glRepo{running: []glPipeline{}, pending: []glPipeline{}}
+			if tc.repoPipelineActive {
+				// The request is absent from the open page. The exact read still has its head.
+				repo.pending = []glPipeline{{SHA: head, Ref: target.worker.Branch, Status: "pending"}}
+			}
+			if tc.listMergeTrain {
+				repo.open = []glMR{{IID: 42, SHA: head, DetailedMergeStatus: "ci_still_running"}}
+				otherRequest := contract.DeliveryItem{Number: 43, HeadSha: &head, Stage: contract.DeliveryStagePrOpen}
+				otherList := deliveryRecoveryOpenList{Items: []contract.DeliveryItem{otherRequest}}.withActivity(t.Context(), repo.recoveryActivity())
+				if otherList.ActiveHeads[43] != "" {
+					t.Fatalf("train activity leaked to an unrelated MR: %+v", otherList)
+				}
+				otherTarget := target
+				otherTarget.worker.Number = "43"
+				other, err := observeDeliveryRecovery(t.Context(), otherTarget, repo.recoveryActivity(), func(ctx context.Context, tool string, fields map[string]string) ([]byte, error) {
+					*ctx.Value(forgeReadAtKey{}).(*time.Time) = time.Now()
+					switch tool {
+					case "delivery_mr":
+						return jsonBytes(glMR{IID: 43, SHA: head, State: "opened", SourceProjectID: 1, TargetProjectID: 1,
+							SourceBranch: target.worker.Branch, TargetBranch: tc.target, DetailedMergeStatus: "mergeable"}), nil
+					case "delivery_head_pipelines":
+						return jsonBytes([]glPipeline{{SHA: head, Ref: "refs/merge-requests/42/train", Status: "running"}}), nil
+					case "delivery_head_child_pipelines":
+						return []byte(`[]`), nil
+					default:
+						t.Fatalf("unexpected forge read %s: %v", tool, fields)
+						return nil, nil
+					}
+				})
+				if err != nil || other.running || other.queued || other.idleReadAt.IsZero() {
+					t.Fatalf("unrelated MR lost idle evidence: %+v (%v)", other, err)
+				}
+				item := contract.DeliveryItem{Number: 42, Branch: &target.worker.Branch, BaseBranch: &target.worker.BaseBranch, HeadSha: &head, Stage: contract.DeliveryStagePrOpen}
+				previous := deliveryRecoveryOpenList{Items: []contract.DeliveryItem{item}, ReadAt: time.Now()}
+				previous = previous.withActivity(t.Context(), repo.recoveryActivity())
+				omitted := previous.withItems(nil, time.Now(), false, nil).withActivity(t.Context(), deliveryRecoveryActivity{
+					confirmIdle: func(_ context.Context, _ contract.DeliveryItem, wasQueued bool) deliveryActivityEnd {
+						if !wasQueued {
+							t.Fatal("an omitted merge train lost its MR-level activity")
+						}
+						return deliveryActivityEnd{}
+					},
+				})
+				if omitted.ActiveHeads[42] != head || !omitted.ActiveQueue[42] {
+					t.Fatalf("omitted merge train lost active proof: %+v", omitted)
+				}
+				closed := omitted.withActivity(t.Context(), deliveryRecoveryActivity{confirmIdle: func(ctx context.Context, item contract.DeliveryItem, _ bool) deliveryActivityEnd {
+					return gitLabRecoveryQueueEnd(ctx, target.ref, item, func(ctx context.Context, tool string, _ map[string]string) ([]byte, error) {
+						if tool != "delivery_mr" {
+							t.Fatalf("closed merge request should not read %s", tool)
+						}
+						*ctx.Value(forgeReadAtKey{}).(*time.Time) = time.Now()
+						return jsonBytes(glMR{IID: 42, SHA: strings.Repeat("b", 40), State: "closed", SourceProjectID: 1, TargetProjectID: 1,
+							SourceBranch: target.worker.Branch, TargetBranch: target.worker.BaseBranch}), nil
+					})
+				}})
+				if len(closed.ActiveHeads) != 0 || len(closed.ActiveQueue) != 0 || !closed.supersededByClosure(42, previous.ReadAt) ||
+					closed.ClosedHeads[42].Head != strings.Repeat("b", 40) {
+					t.Fatalf("confirmed closure left a stale active merge train: %+v", closed)
+				}
+			}
+			got, err := observeDeliveryRecovery(t.Context(), target, repo.recoveryActivity(), read)
 			if (err != nil) != tc.bad || got.work(true).code != tc.want && !tc.bad {
 				t.Fatalf("observation %+v, error %v, want %s", got, err, tc.want)
 			}
+			if (got.running || tc.listMergeTrain && got.queued) != tc.active || !got.idleReadAt.IsZero() != tc.idle {
+				t.Fatalf("activity mismatch: %+v", got)
+			}
+			if tc.partialPipelines && !got.activityUnknown {
+				t.Fatal("a full exact-head pipeline page reported complete activity")
+			}
 			if tc.want == deliveryCheckFailed && (got.check != "unit" || got.firstLine != "error: invented fixture") {
 				t.Fatalf("wrong failure fingerprint facts: %+v", got)
+			}
+			if tc.autoMerge || tc.idle {
+				item := contract.DeliveryItem{Number: 42, Branch: &target.worker.Branch, BaseBranch: &target.worker.BaseBranch, HeadSha: &head}
+				if idle := !gitLabRecoveryQueueEnd(t.Context(), target.ref, item, read).idleAt.IsZero(); idle != tc.idle {
+					t.Fatalf("queue idle = %v, want %v", idle, tc.idle)
+				}
 			}
 		})
 	}
@@ -406,16 +546,8 @@ func TestGitLabDeliveryRecoveryObservesTargetAndPipeline(t *testing.T) {
 
 func TestDeliveryRecoveryRefusalsHaveAnAuthorizedControl(t *testing.T) {
 	for code, route := range deliveryProblemRoutes {
-		if route.control == "" {
+		if route == "" {
 			t.Errorf("%s leaves no next action", code)
-		}
-		if !route.person {
-			switch code {
-			case deliveryHeld, deliveryVeto, deliveryDecision, deliveryReplyPending:
-				// An existing release, resume, decision or reply owns the task.
-			default:
-				t.Errorf("%s has neither an existing authorized control nor a person", code)
-			}
 		}
 	}
 }
@@ -424,7 +556,7 @@ func TestDeliveryRecoveryExhaustionRoutesToPerson(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	id, sid, run := newID(), newID(), newID()
 	lifecycleTask(t, e, id, sid, run, "succeeded")
-	lifecycleSQL(t, e, "UPDATE task SET project_id='specq' WHERE id=$1", id)
+	lifecycleSQL(t, e, "UPDATE task SET project_id='specq', held_by=$2 WHERE id=$1", id, testOwnerEmail)
 	target := deliveryRecoveryTarget{ref: contract.RepoRef{Provider: "github", Host: "github.com", Slug: "invented/delivery"},
 		worker: db.DeliveryCIWorkersRow{TaskID: &id, SessionID: &sid, ExecutionID: run, Number: "42"}}
 	for range 2 {
@@ -480,14 +612,94 @@ func TestGitHubDeliveryRecoveryReadsOnlyRequiredCurrentHead(t *testing.T) {
 				t.Fatalf("read annotation for unrequired check: %v", fields)
 			}
 			return []byte(`[{"annotation_level":"warning","message":"unused"},{"annotation_level":"failure","message":"error: invented fixture"}]`), nil
+		case "commit_status":
+			return jsonBytes(doc{"sha": head, "total_count": 0, "statuses": []doc{}}), nil
+		case "delivery_merge_queue_entry":
+			*ctx.Value(forgeReadAtKey{}).(*time.Time) = time.Now()
+			return jsonBytes(doc{"data": doc{"repository": doc{"pullRequest": doc{
+				"number": 42, "state": "OPEN", "headRefOid": head, "mergeQueueEntry": nil}}}}), nil
 		default:
 			t.Fatalf("unexpected forge read %s", tool)
 			return nil, nil
 		}
 	}
 	o, err := observeGitHubRecovery(t.Context(), target, read)
-	if err != nil || o.check != "lint" || o.firstLine != "error: invented fixture" || o.work(false).code != deliveryCheckFailed {
+	if err != nil || o.check != "lint" || o.firstLine != "error: invented fixture" || o.work(false).code != deliveryCheckFailed || o.idleReadAt.IsZero() {
 		t.Fatalf("incorrect failure observation %+v, error %v", o, err)
+	}
+	withoutRequiredApp := func(ctx context.Context, tool string, fields map[string]string) ([]byte, error) {
+		switch tool {
+		case "delivery_check_runs":
+			return []byte(`{"total_count":0,"check_runs":[]}`), nil
+		case "commit_status":
+			return jsonBytes(doc{"sha": head, "total_count": 1, "statuses": []doc{{"context": "lint", "state": "success"}}}), nil
+		}
+		return read(ctx, tool, fields)
+	}
+	o, err = observeGitHubRecovery(t.Context(), target, withoutRequiredApp)
+	if err != nil || !o.activityUnknown || !o.idleReadAt.IsZero() {
+		t.Fatalf("unattributed status established app-pinned evidence: %+v, error %v", o, err)
+	}
+}
+
+func TestGitHubDeliveryRecoveryRetainsPartialDraftActivity(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	target := deliveryRecoveryTarget{ref: contract.RepoRef{Provider: "github", Slug: "invented/delivery"},
+		worker: db.DeliveryCIWorkersRow{Number: "42", Branch: "fleet/topic", BaseBranch: "main"}}
+	pr := ghPull{Number: 42, State: "open", Draft: true}
+	pr.Head.Repo.FullName, pr.Head.Ref, pr.Head.SHA, pr.Base.Ref = target.ref.Slug, target.worker.Branch, head, "main"
+	read := func(_ context.Context, tool string, _ map[string]string) ([]byte, error) {
+		switch tool {
+		case "pull_get":
+			return jsonBytes(pr), nil
+		case "delivery_required_checks":
+			return []byte(`[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"app"},{"context":"go"}]}}]`), nil
+		case "delivery_required_branch":
+			return []byte(`{"name":"main"}`), nil
+		case "delivery_check_runs":
+			return jsonBytes(doc{"total_count": 2, "check_runs": []doc{
+				{"id": 1, "name": "app", "head_sha": head, "status": "completed", "conclusion": "failure"},
+				{"id": 2, "name": "go", "head_sha": head, "status": "in_progress"},
+			}}), nil
+		case "commit_status":
+			return jsonBytes(doc{"sha": head, "total_count": 0, "statuses": []doc{}}), nil
+		case "delivery_check_annotations":
+			return nil, errors.New("invented annotation read failure")
+		default:
+			t.Fatalf("unexpected forge read %s", tool)
+			return nil, nil
+		}
+	}
+	o, err := observeGitHubRecovery(t.Context(), target, read)
+	if err != nil || !o.running || !o.draft || !o.activityUnknown {
+		t.Fatalf("draft activity lost after a failed check read: %+v, error %v", o, err)
+	}
+}
+
+func TestGitHubDeliveryRecoveryResolvesSourceFromQueueCommit(t *testing.T) {
+	source := strings.Repeat("a", 40)
+	enqueuedBase := strings.Repeat("b", 40)
+	group := strings.Repeat("c", 40)
+	other := strings.Repeat("d", 40)
+	runs := []ghRun{
+		{Event: "merge_group", HeadSHA: group, Branch: "gh-readonly-queue/main/pr-42-" + enqueuedBase},
+		{Event: "merge_group", HeadSHA: group, Branch: "gh-readonly-queue/main/pr-42-" + enqueuedBase},
+		{Event: "merge_group", HeadSHA: other, Branch: "gh-readonly-queue/main/pr-43-" + enqueuedBase},
+	}
+	calls := 0
+	githubResolveQueueHeads(t.Context(), runs, func(_ context.Context, tool string, args map[string]string) ([]byte, error) {
+		calls++
+		if tool != "delivery_queue_commit" {
+			t.Fatalf("unexpected forge read %s", tool)
+		}
+		if args["sha"] == other {
+			return nil, errors.New("invented unavailable commit")
+		}
+		return jsonBytes(doc{"sha": group, "parents": []doc{{"sha": enqueuedBase}, {"sha": source}}}), nil
+	})
+	activity := githubRecoveryActivity(runs)
+	if calls != 2 || len(activity.mergeQueue) != 1 || !activity.mergeQueue[deliveryQueueHead{42, source}] {
+		t.Fatalf("queue request/head binding = %+v after %d reads", activity.mergeQueue, calls)
 	}
 }
 
@@ -514,31 +726,51 @@ func TestGitHubDeliveryRecoveryObservesMergeQueue(t *testing.T) {
 		closed   bool
 		deferred bool // a push between the reads defers the pass
 		// suppressed: providerPoll defers or suppresses the queue read itself (repeated 403 or 504)
-		suppressed bool
-		want       deliveryRecoveryCode
+		suppressed      bool
+		unknown         bool
+		draft           bool
+		rebase          bool
+		workflow        bool
+		terminalNewHead bool
+		afterPush       bool
+		want            deliveryRecoveryCode
 	}{
 		{name: "queued", reply: entry("OPEN", "QUEUED", head), queued: true},
 		{name: "awaiting the merge group", reply: entry("OPEN", "AWAITING_CHECKS", head), queued: true},
 		{name: "mergeable entry", reply: entry("OPEN", "MERGEABLE", head), queued: true},
 		{name: "locked entry", reply: entry("OPEN", "LOCKED", head), queued: true},
 		{name: "dequeued after a failed group", reply: entry("OPEN", "", head), want: deliveryMerge},
+		{name: "idle draft", reply: entry("OPEN", "", head), draft: true, want: deliveryDraft},
+		{name: "idle request needing rebase", reply: entry("OPEN", "", head), rebase: true, want: deliveryRebase},
+		{name: "workflow from the partial repository poll", reply: entry("OPEN", "", head), workflow: true},
 		{name: "unmergeable entry", reply: entry("OPEN", "UNMERGEABLE", head), want: deliveryMerge},
+		{name: "unknown merge queue entry", reply: entry("OPEN", "UNKNOWN", head), unknown: true, want: deliveryMerge},
 		{name: "merged by the queue", reply: entry("MERGED", "", head), merged: true, closed: true},
+		{name: "newer head merged between reads", reply: entry("MERGED", "", other), merged: true, closed: true, terminalNewHead: true},
 		{name: "closed after the REST read", reply: entry("CLOSED", "", head), closed: true},
-		{name: "pushed between the reads", reply: entry("OPEN", "QUEUED", other), deferred: true},
-		{name: "transport failure", want: deliveryMerge},
-		{name: "suppressed read", suppressed: true, want: deliveryMerge},
-		{name: "suppressed read in a merge group run", suppressed: true, mqCI: true, queued: true},
-		{name: "transport failure in a merge group run", mqCI: true, queued: true},
-		{name: "GraphQL errors", reply: []byte(`{"data":null,"errors":[{"type":"RATE_LIMITED","message":"invented"}]}`), want: deliveryMerge},
-		{name: "GraphQL errors in a merge group run", reply: []byte(`{"errors":[{"type":"RATE_LIMITED"}]}`), mqCI: true, queued: true},
-		{name: "no pull request", reply: []byte(`{"data":{"repository":{"pullRequest":null}}}`), want: deliveryMerge},
+		{name: "pushed between the reads", reply: entry("OPEN", "QUEUED", other), deferred: true, queued: true},
+		{name: "pushed and removed from the queue", reply: entry("OPEN", "", other), mqCI: true, deferred: true},
+		{name: "already pushed and removed from the queue", reply: entry("OPEN", "", other), mqCI: true, afterPush: true, want: deliveryMerge},
+		{name: "transport failure", unknown: true, want: deliveryMerge},
+		{name: "suppressed read", suppressed: true, unknown: true, want: deliveryMerge},
+		{name: "suppressed read in a merge group run", suppressed: true, mqCI: true, queued: true, unknown: true},
+		{name: "transport failure in a merge group run", mqCI: true, queued: true, unknown: true},
+		{name: "GraphQL errors", reply: []byte(`{"data":null,"errors":[{"type":"RATE_LIMITED","message":"invented"}]}`), unknown: true, want: deliveryMerge},
+		{name: "GraphQL errors in a merge group run", reply: []byte(`{"errors":[{"type":"RATE_LIMITED"}]}`), mqCI: true, queued: true, unknown: true},
+		{name: "no pull request", reply: []byte(`{"data":{"repository":{"pullRequest":null}}}`), unknown: true, want: deliveryMerge},
+		{name: "missing entry field", reply: jsonBytes(doc{"data": doc{"repository": doc{"pullRequest": doc{"number": 42, "state": "OPEN", "headRefOid": head}}}}), unknown: true, want: deliveryMerge},
 		{name: "dequeued in a merge group run", reply: entry("OPEN", "", head), mqCI: true, queued: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pr := ghPull{Number: 42, State: "open", MergeState: "clean"}
+			pr := ghPull{Number: 42, State: "open", MergeState: "clean", Draft: tc.draft}
+			if tc.rebase {
+				pr.MergeState = "behind"
+			}
 			pr.Head.Repo.FullName, pr.Head.Ref, pr.Head.SHA = target.ref.Slug, target.worker.Branch, head
 			pr.Base.Ref = target.worker.BaseBranch
+			if tc.afterPush {
+				pr.Head.SHA = other
+			}
 			var asked []string
 			read := func(ctx context.Context, tool string, fields map[string]string) ([]byte, error) {
 				switch tool {
@@ -550,8 +782,10 @@ func TestGitHubDeliveryRecoveryObservesMergeQueue(t *testing.T) {
 					return []byte(`{"name":"release/v2"}`), nil
 				case "delivery_check_runs":
 					return jsonBytes(doc{"total_count": 1, "check_runs": []doc{
-						{"id": 4, "name": "lint", "head_sha": head, "status": "completed", "conclusion": "success"},
+						{"id": 4, "name": "lint", "head_sha": pr.Head.SHA, "status": "completed", "conclusion": "success"},
 					}}), nil
+				case "commit_status":
+					return jsonBytes(doc{"sha": pr.Head.SHA, "total_count": 0, "statuses": []doc{}}), nil
 				case "delivery_merge_queue_entry":
 					asked = append(asked, fields["number"])
 					if tc.suppressed {
@@ -561,23 +795,52 @@ func TestGitHubDeliveryRecoveryObservesMergeQueue(t *testing.T) {
 					if tc.reply == nil {
 						return nil, fmt.Errorf("github delivery_merge_queue_entry: %w", errNotGranted)
 					}
+					*ctx.Value(forgeReadAtKey{}).(*time.Time) = time.Now()
 					return tc.reply, nil
 				default:
 					t.Fatalf("unexpected forge read %s", tool)
 					return nil, nil
 				}
 			}
-			var queue []int64
+			var runs []ghRun
 			if tc.mqCI {
-				queue = []int64{41, 42}
+				runs = append(runs, ghRun{Branch: "gh-readonly-queue/release/v2/pr-42-base", QueueSourceHead: head, Event: "merge_group", Status: "in_progress"})
 			}
-			o, err := observeDeliveryRecovery(t.Context(), target, queue, read)
+			if tc.workflow {
+				runs = append(runs, ghRun{Branch: target.worker.Branch, HeadSHA: head, Event: "workflow_dispatch", Status: "queued"})
+			}
+			activity := githubRecoveryActivity(runs)
+			if tc.afterPush {
+				const taskID = "invented-task"
+				branch := target.worker.Branch
+				previous := deliveryRecoveryOpenList{Exact: map[string]deliveryRecoveryHead{
+					taskID + ":42": {TaskID: taskID, Branch: branch, Head: head, Active: true, Busy: true, ReadAt: time.Now().Add(-time.Minute)},
+				}}
+				item := contract.DeliveryItem{Number: 42, Branch: &branch, HeadSha: &pr.Head.SHA, Stage: contract.DeliveryStagePrOpen}
+				listed := previous.withItems([]contract.DeliveryItem{item}, time.Now(), false, nil).withActivity(t.Context(), activity)
+				if listed.ActiveHeads[42] != "" || !listed.exactSuperseded(taskID+":42", listed.Exact[taskID+":42"]) {
+					t.Fatalf("stale queue evidence remained active after a newer listed head: %+v", listed)
+				}
+			}
+			o, err := observeDeliveryRecovery(t.Context(), target, activity, read)
 			var deferred *providerPollDeferred
 			if !slices.Equal(asked, []string{"42"}) || errors.As(err, &deferred) != tc.deferred || err != nil && !tc.deferred {
 				t.Fatalf("merge queue reads %v, error %v, want one read of pull request 42 and deferred %v", asked, err, tc.deferred)
 			}
 			if tc.deferred {
-				return // deliveryCIWorkerPoll writes nothing for a deferred pass
+				if o.head != other || o.queued != tc.queued {
+					t.Fatalf("moved head = %q, queued=%v, want new head with queued=%v", o.head, o.queued, tc.queued)
+				}
+				return // The poll records a deferred skip and never admits on the stale read.
+			}
+			if tc.terminalNewHead && o.head != other {
+				t.Fatalf("terminal exact read kept the preceding head %s", o.head)
+			}
+			if o.activityUnknown != tc.unknown {
+				t.Fatalf("merge queue unknown = %v, want %v", o.activityUnknown, tc.unknown)
+			}
+			if o.idleReadAt.IsZero() != (tc.unknown || tc.closed || tc.queued || tc.workflow) {
+				t.Fatalf("open merge queue read time = %v", o.idleReadAt)
 			}
 			// A merge or close is decided before any work (admitDeliveryCIWorker).
 			if o.queued != tc.queued || o.merged != tc.merged || o.closed != tc.closed || !tc.closed && o.work(true).code != tc.want {
@@ -585,6 +848,136 @@ func TestGitHubDeliveryRecoveryObservesMergeQueue(t *testing.T) {
 					o.queued, o.merged, o.closed, o.work(true).code, tc.queued, tc.merged, tc.closed, tc.want)
 			}
 		})
+	}
+}
+
+func TestGitHubDeliveryRecoveryRequiresCompleteClassicStatuses(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	target := deliveryRecoveryTarget{ref: contract.RepoRef{Provider: "github", Slug: githubPublicRepo},
+		worker: db.DeliveryCIWorkersRow{Number: "42", Branch: "fleet/topic", BaseBranch: "main"}}
+	pr := ghPull{Number: 42, State: "open"}
+	pr.Head.Repo.FullName, pr.Head.Ref, pr.Head.SHA, pr.Base.Ref = githubPublicRepo, target.worker.Branch, head, "main"
+	for _, tc := range []struct {
+		name, statusContext, statusState string
+		total                            int
+		wantUnknown, wantRunning         bool
+	}{
+		{name: "complete", total: 1, statusContext: "unrelated", statusState: "success"},
+		{name: "incomplete", total: 2, statusContext: "unrelated", statusState: "success", wantUnknown: true},
+		{name: "same context is pending", total: 1, statusContext: "app", statusState: "pending", wantRunning: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(ctx context.Context, tool string, _ map[string]string) ([]byte, error) {
+				switch tool {
+				case "pull_get":
+					return jsonBytes(pr), nil
+				case "delivery_check_runs":
+					return jsonBytes(doc{"total_count": 2, "check_runs": []doc{
+						{"id": 1, "name": "app", "head_sha": head, "status": "completed", "conclusion": "failure"},
+						{"id": 2, "name": "go", "head_sha": head, "status": "completed", "conclusion": "success"},
+					}}), nil
+				case "delivery_check_annotations":
+					return []byte(`[]`), nil
+				case "commit_status":
+					return jsonBytes(doc{"sha": head, "total_count": tc.total, "statuses": []doc{{"context": tc.statusContext, "state": tc.statusState}}}), nil
+				case "delivery_merge_queue_entry":
+					*ctx.Value(forgeReadAtKey{}).(*time.Time) = time.Now()
+					return jsonBytes(doc{"data": doc{"repository": doc{"pullRequest": doc{"number": 42, "state": "OPEN", "headRefOid": head, "mergeQueueEntry": nil}}}}), nil
+				default:
+					t.Fatalf("unexpected forge read %s", tool)
+					return nil, nil
+				}
+			}
+			got, err := observeGitHubRecovery(t.Context(), target, read)
+			if err != nil || got.check != "app" || got.activityUnknown != tc.wantUnknown || got.running != tc.wantRunning ||
+				got.idleReadAt.IsZero() != (tc.wantUnknown || tc.wantRunning) {
+				t.Fatalf("observation %+v, error %v", got, err)
+			}
+		})
+	}
+}
+
+func TestGitHubDeliveryRecoveryCollectsPositiveActivityIndependently(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	target := deliveryRecoveryTarget{ref: contract.RepoRef{Provider: "github", Slug: githubPublicRepo}, worker: db.DeliveryCIWorkersRow{BaseBranch: "main"}}
+	for _, tc := range []struct {
+		name, checkStatus, commitState string
+		checkTotal                     int
+		incomplete                     bool
+	}{
+		{name: "pending classic with incomplete check list", checkStatus: "completed", commitState: "pending", checkTotal: 2, incomplete: true},
+		{name: "running optional integration", checkStatus: "in_progress", commitState: "success", checkTotal: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(_ context.Context, tool string, _ map[string]string) ([]byte, error) {
+				switch tool {
+				case "delivery_check_runs":
+					return jsonBytes(doc{"total_count": tc.checkTotal, "check_runs": []doc{{"id": 1, "name": "external", "head_sha": head, "status": tc.checkStatus}}}), nil
+				case "commit_status":
+					return jsonBytes(doc{"sha": head, "total_count": 1, "statuses": []doc{{"context": "go", "state": tc.commitState}}}), nil
+				default:
+					t.Fatalf("unexpected forge read %s", tool)
+					return nil, nil
+				}
+			}
+			got, err := observeGitHubRecoveryChecks(t.Context(), target, read, deliveryRecoveryObservation{head: head})
+			if !got.running || (err != nil) != tc.incomplete {
+				t.Fatalf("activity %+v, error %v", got, err)
+			}
+		})
+	}
+}
+
+func TestGitHubDeliveryRecoveryClearsActivityOnlyFromExactRuns(t *testing.T) {
+	head, branch := strings.Repeat("a", 40), "fleet/topic"
+	item := contract.DeliveryItem{Number: 42, Branch: &branch, HeadSha: &head}
+	ref := contract.RepoRef{Provider: "github", Slug: githubPublicRepo}
+	for _, tc := range []struct {
+		state string
+		total int
+		idle  bool
+	}{
+		{state: "completed", total: 1, idle: true},
+		{state: "pending", total: 1},
+		{state: "completed", total: 2},
+	} {
+		read := func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
+			if tool != "delivery_head_workflows" || args["sha"] != head {
+				t.Fatalf("unexpected activity read: %s %v", tool, args)
+			}
+			*ctx.Value(forgeReadAtKey{}).(*time.Time) = time.Now()
+			return jsonBytes(doc{"total_count": tc.total, "workflow_runs": []ghRun{{HeadSHA: head, Branch: branch, Status: tc.state}}}), nil
+		}
+		if idle := !githubRecoveryConfirmedIdle(t.Context(), ref, item, false, read).idleAt.IsZero(); idle != tc.idle {
+			t.Fatalf("activity with status %q and total %d: idle=%v, want %v", tc.state, tc.total, idle, tc.idle)
+		}
+	}
+}
+
+func TestGitHubDeliveryRecoveryKeepsTerminalQueueEvidence(t *testing.T) {
+	old, closedHead, branch := strings.Repeat("a", 40), strings.Repeat("b", 40), "fleet/topic"
+	item := contract.DeliveryItem{Number: 42, Branch: &branch, HeadSha: &old}
+	ref := contract.RepoRef{Provider: "github", Slug: githubPublicRepo}
+	now := time.Now()
+	read := func(ctx context.Context, tool string, _ map[string]string) ([]byte, error) {
+		at := ctx.Value(forgeReadAtKey{}).(*time.Time)
+		switch tool {
+		case "delivery_head_workflows":
+			*at = now.Add(-time.Second)
+			return []byte(`{"total_count":0,"workflow_runs":[]}`), nil
+		case "delivery_merge_queue_entry":
+			*at = now
+			return jsonBytes(doc{"data": doc{"repository": doc{"pullRequest": doc{
+				"number": 42, "state": "CLOSED", "headRefOid": closedHead, "mergeQueueEntry": nil,
+			}}}}), nil
+		default:
+			t.Fatalf("unexpected forge read %s", tool)
+			return nil, nil
+		}
+	}
+	got := githubRecoveryConfirmedIdle(t.Context(), ref, item, true, read)
+	if got.closedHead != closedHead || !got.closedAt.Equal(now) || !got.idleAt.IsZero() {
+		t.Fatalf("queue closure lost exact evidence: %+v", got)
 	}
 }
 
@@ -654,6 +1047,9 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 	cancelID, cancelSID, cancelRun := newID(), newID(), newID()
 	lifecycleTask(t, e, cancelID, cancelSID, cancelRun, "succeeded")
 	lifecycleSQL(t, e, "UPDATE task SET project_id='specq' WHERE id=$1", cancelID)
+	prerequisite := newID()
+	lifecycleSQL(t, e, "INSERT INTO task(id, title, state, project_id) VALUES($1,'Invented prerequisite','waiting','specq')", prerequisite)
+	lifecycleSQL(t, e, "INSERT INTO task_dependency(task_id, depends_on_task_id, kind, project_id) VALUES($1,$2,'blocks','specq')", cancelID, prerequisite)
 
 	heldID, heldSID, heldRun := newID(), newID(), newID()
 	lifecycleTask(t, e, heldID, heldSID, heldRun, "succeeded")
@@ -781,6 +1177,7 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 	orphanTaskID, orphanSID, orphanRun := newID(), newID(), newID()
 	lifecycleTask(t, e, orphanTaskID, orphanSID, orphanRun, "succeeded")
 	lifecycleSQL(t, e, "UPDATE task SET project_id='specq' WHERE id=$1", orphanTaskID)
+	lifecycleSQL(t, e, "INSERT INTO task_dependency(task_id, depends_on_task_id, kind, project_id) VALUES($1,$2,'blocks','specq')", orphanTaskID, prerequisite)
 	orphanTarget := targetOf(orphanTaskID, orphanSID, orphanRun, "44")
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		task, err := taskLoad(q, orphanTaskID)
@@ -1136,7 +1533,7 @@ func TestDeliveryRecoveryDraftConflictAndFingerprint(t *testing.T) {
 	}
 	ghRead := func(ctx context.Context, tool string, fields map[string]string) ([]byte, error) {
 		if tool != "pull_get" {
-			t.Fatalf("unexpected forge read %s", tool)
+			return nil, errors.New("unavailable auxiliary forge read")
 		}
 		if at, ok := ctx.Value(forgeReadAtKey{}).(*time.Time); ok && at != nil {
 			*at = readAt
@@ -1164,7 +1561,7 @@ func TestDeliveryRecoveryDraftConflictAndFingerprint(t *testing.T) {
 	}
 	glRead := func(ctx context.Context, tool string, fields map[string]string) ([]byte, error) {
 		if tool != "delivery_mr" {
-			t.Fatalf("unexpected forge read %s", tool)
+			return nil, errors.New("unavailable auxiliary forge read")
 		}
 		if at, ok := ctx.Value(forgeReadAtKey{}).(*time.Time); ok && at != nil {
 			*at = readAt
@@ -1584,7 +1981,7 @@ func TestPR1856TimelineReplay(t *testing.T) {
 	}
 	pollRead := func(ctx context.Context, project, tool string, fields map[string]string) ([]byte, error) {
 		if tool != "pull_get" {
-			t.Fatalf("unexpected forge read %s", tool)
+			return nil, errors.New("unavailable auxiliary forge read")
 		}
 		if at, ok := ctx.Value(forgeReadAtKey{}).(*time.Time); ok && at != nil {
 			*at = readAt
@@ -1594,7 +1991,7 @@ func TestPR1856TimelineReplay(t *testing.T) {
 		pr.Base.Ref = "main"
 		return jsonBytes(pr), nil
 	}
-	if err := deliveryCIWorkerPoll(e.ctx, e.app, ghTarget, nil, pollRead); err != nil {
+	if err := deliveryCIWorkerPoll(e.ctx, e.app, ghTarget, deliveryRecoveryActivity{}, pollRead, nil); err != nil {
 		t.Fatalf("deliveryCIWorkerPoll: %v", err)
 	}
 

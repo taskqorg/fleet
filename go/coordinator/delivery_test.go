@@ -2,6 +2,7 @@ package main
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,12 +14,13 @@ import (
 func TestDeliveryStages(t *testing.T) {
 	s := func(v string) *string { return &v }
 	now, _ := time.Parse(time.RFC3339, "2026-11-12T12:00:00Z")
+	queuedHead := strings.Repeat("c", 40)
 	g := ghRepo{
 		open: []ghPull{
 			{Number: 1, CreatedAt: "2026-11-12T10:00:00Z"},
 			{Number: 2, CreatedAt: "2026-11-12T10:00:00Z", Head: ghPullHead{SHA: "h2"}},
-			{Number: 3, CreatedAt: "2026-11-12T10:00:00Z"},
-			{Number: 4, CreatedAt: "2026-11-12T10:00:00Z"},
+			{Number: 3, CreatedAt: "2026-11-12T10:00:00Z", Head: ghPullHead{SHA: queuedHead}},
+			{Number: 4, CreatedAt: "2026-11-12T10:00:00Z", Head: ghPullHead{SHA: queuedHead}},
 			{Number: 5, CreatedAt: "2026-11-12T10:00:00Z", AutoMerge: map[string]any{}},
 			{Number: 6, CreatedAt: "2026-11-12T10:00:00Z", Head: ghPullHead{SHA: "h6"}},
 			{Number: 7, CreatedAt: "2026-11-12T10:00:00Z", Head: ghPullHead{SHA: "h7"}},
@@ -66,9 +68,9 @@ func TestDeliveryStages(t *testing.T) {
 		},
 		runs: []ghRun{
 			{Event: "pull_request", Status: "in_progress", HeadSHA: "h2", CreatedAt: "2026-11-12T11:00:00Z"},
-			{Event: "merge_group", Status: "queued", Branch: "gh-readonly-queue/main/pr-3-abc", CreatedAt: "2026-11-12T11:10:00Z"},
-			{Event: "merge_group", Status: "queued", Branch: "gh-readonly-queue/main/pr-4-abc", CreatedAt: "2026-11-12T11:10:00Z"},
-			{Event: "merge_group", Status: "in_progress", Branch: "gh-readonly-queue/main/pr-4-abc", CreatedAt: "2026-11-12T11:20:00Z"},
+			{Event: "merge_group", Status: "queued", Branch: "gh-readonly-queue/main/pr-3-base", QueueSourceHead: queuedHead, CreatedAt: "2026-11-12T11:10:00Z"},
+			{Event: "merge_group", Status: "queued", Branch: "gh-readonly-queue/main/pr-4-base", QueueSourceHead: queuedHead, CreatedAt: "2026-11-12T11:10:00Z"},
+			{Event: "merge_group", Status: "in_progress", Branch: "gh-readonly-queue/main/pr-4-base", QueueSourceHead: queuedHead, CreatedAt: "2026-11-12T11:20:00Z"},
 		},
 		closed: []ghPull{
 			{Number: 10, MergedAt: s("2026-11-12T09:00:00Z"), MergeSHA: "m10"},

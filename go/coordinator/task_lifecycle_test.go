@@ -3058,9 +3058,11 @@ func TestLinkedDeliveryFencesRecoveryActions(t *testing.T) {
 					ci:       deliveryEvidence{ReadAt: now.Add(3 * time.Second), OpenListReadAt: openReadAt},
 				}
 				if tc.snapshot == contract.DeliveryStageMqWait && tc.published != "" {
-					observed.ci = githubDeliveryFacts(ghRepo{runs: []ghRun{{
-						Event: "merge_group", Status: "queued", Branch: "gh-readonly-queue/main/pr-42-invented",
-					}}}, observed.ci.ReadAt)
+					head := strings.Repeat("a", 40)
+					observed.ci = githubDeliveryFacts(ghRepo{
+						open: []ghPull{{Number: 42, Head: ghPullHead{Ref: branch, SHA: head}}},
+						runs: []ghRun{{Event: "merge_group", Status: "queued", Branch: "gh-readonly-queue/main/pr-42-base", QueueSourceHead: head}},
+					}, observed.ci.ReadAt)
 					observed.ci.OpenListReadAt = openReadAt
 				}
 				if tc.snapshot != "" {

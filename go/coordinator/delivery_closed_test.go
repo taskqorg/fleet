@@ -61,8 +61,7 @@ func setupClosedChangeFixture(t *testing.T, e *testCoordEnv, slug, baseBranch st
 			}
 			return jsonBytes(doc{"name": branch}), nil
 		default:
-			t.Fatalf("unexpected forge read %s/%s: %v", projectID, tool, args)
-			return nil, nil
+			return nil, fail(404, "Forge observation unavailable")
 		}
 	}
 	return
@@ -82,7 +81,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var qid, problemID string
 		var rawOptions []byte
@@ -136,7 +135,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		// Finish the fresh turn and run delivery passes again: the abandoned closed PR must never reopen the Problem or raise another question.
 		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now() WHERE task_id=$1 AND ended_at IS NULL`, taskID)
 		for range 3 {
-			deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+			deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 		}
 		var openProblems, totalQuestions int
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
@@ -163,7 +162,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		t.Cleanup(func() { e.app.closedChangeReopen = nil })
 
 		project, _, taskID, sid, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "reopen", "main", true)
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var qid, problemID string
 		var rawOptions []byte
@@ -201,7 +200,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 
 		// The delivery pass executes and verifies the forge reopen outside any DB tx, then admits the continuation turn.
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 		if reopenCalls != 1 {
 			t.Fatalf("reopenCalls = %d, want 1", reopenCalls)
 		}
@@ -222,7 +221,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		// Even if the turn finishes and the forge still shows the PR closed, a new question must never be raised again for the same closed change.
 		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now() WHERE task_id=$1 AND ended_at IS NULL`, taskID)
 		for range 3 {
-			deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+			deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 		}
 		var totalQuestions int
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1`, taskID).Scan(&totalQuestions); err != nil {
@@ -242,7 +241,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		t.Cleanup(func() { e.app.closedChangeReopen = nil })
 
 		project, _, taskID, sid, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "reopen-archived", "main", true)
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var qid string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
@@ -269,7 +268,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 
 		// Case A: session archived between answer and poll.
 		projectA, _, taskA, sidA, _, _, _, _, refA, readA := setupClosedChangeFixture(t, e, "reopen-archive-later", "main", true)
-		deliveryCIWorkerPass(e.ctx, e.app, refA, []string{projectA}, nil, readA)
+		deliveryCIWorkerPass(e.ctx, e.app, refA, []string{projectA}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, readA)
 		var qidA string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskA).Scan(&qidA); err != nil {
 			t.Fatal(err)
@@ -280,7 +279,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatalf("answer reopen A: %d %v", code, body)
 		}
 		lifecycleSQL(t, e, `UPDATE session SET archived_at=now() WHERE id=$1`, sidA)
-		deliveryCIWorkerPass(e.ctx, e.app, refA, []string{projectA}, nil, readA)
+		deliveryCIWorkerPass(e.ctx, e.app, refA, []string{projectA}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, readA)
 		if reopenCalls != 0 {
 			t.Fatalf("forge reopen called after session archived between answer and poll: %d", reopenCalls)
 		}
@@ -294,7 +293,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 
 		// Case B: PR already reopened on forge at a DIFFERENT head SHA than approved.
 		projectB, repoB, taskB, _, _, _, branchB, urlB, refB, readB := setupClosedChangeFixture(t, e, "reopen-moved-head", "main", true)
-		deliveryCIWorkerPass(e.ctx, e.app, refB, []string{projectB}, nil, readB)
+		deliveryCIWorkerPass(e.ctx, e.app, refB, []string{projectB}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, readB)
 		var qidB string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskB).Scan(&qidB); err != nil {
 			t.Fatal(err)
@@ -314,7 +313,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			}
 			return readB(ctx, projectID, tool, args)
 		}
-		deliveryCIWorkerPass(e.ctx, e.app, refB, []string{projectB}, nil, readMovedOpen)
+		deliveryCIWorkerPass(e.ctx, e.app, refB, []string{projectB}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, readMovedOpen)
 		if reopenCalls != 0 {
 			t.Fatalf("forge reopen called on moved head: %d", reopenCalls)
 		}
@@ -339,7 +338,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		t.Cleanup(func() { e.app.closedChangeReopen = nil })
 
 		project, repo, taskID, sid, _, head, branch, url, ref, read := setupClosedChangeFixture(t, e, "reopen-unconfirmed", "main", true)
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 		var qid string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
 			t.Fatal(err)
@@ -351,7 +350,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 
 		// First pass gets an unconfirmed transport error -> recorded as unconfirmed.
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 		var state string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT value->>'reopenState' FROM audit_log WHERE target='task:'||$1 AND field='delivery-closed-decision' ORDER BY seq DESC LIMIT 1`, taskID).Scan(&state); err != nil {
 			t.Fatal(err)
@@ -370,7 +369,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			}
 			return read(ctx, projectID, tool, args)
 		}
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, readReopened)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, readReopened)
 		var active int
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
 			(SELECT value->>'reopenState' FROM audit_log WHERE target='task:'||$1 AND field='delivery-closed-decision' ORDER BY seq DESC LIMIT 1),
@@ -384,7 +383,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 
 	t.Run("replacement PR after start fresh gets its own closed-change card", func(t *testing.T) {
 		project, repo, taskID, sid, _, head, _, _, ref, read := setupClosedChangeFixture(t, e, "replacement-pr", "main", false)
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var firstQID string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&firstQID); err != nil {
@@ -429,7 +428,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 				return nil, nil
 			}
 		}
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read43)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read43)
 
 		var secondQID string
 		var secondOptions []byte
@@ -446,7 +445,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 
 	t.Run("cancel the task", func(t *testing.T) {
 		project, _, taskID, _, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "cancel", "main", false)
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var qid, problemID string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.id, p.id
@@ -480,7 +479,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		t.Cleanup(func() { e.app.closedChangeReopen = nil })
 
 		project, _, taskID, _, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "no-reopen", "release", false)
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var qid string
 		var rawOptions []byte
@@ -524,7 +523,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var legacyState, newQID string
 		var newOptions []byte
@@ -566,7 +565,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var state, linkedQID string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.state, p.question_id
@@ -592,7 +591,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var qCount, pCount int
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
@@ -608,7 +607,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 
 	t.Run("existing closed-change card is refused on answer and withdrawn on poll after replacement merges", func(t *testing.T) {
 		project, _, taskID, _, runID, head, _, _, ref, read := setupClosedChangeFixture(t, e, "withdraw-superseded", "main", false)
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var qid, problemID string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.id, p.id
@@ -644,7 +643,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 
 		// The next poll proactively closes the superseded Problem and withdraws the stale card.
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var qState, pState string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
@@ -659,7 +658,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 
 	t.Run("start fresh pins worktree baseRef to approved non-main base branch", func(t *testing.T) {
 		project, _, taskID, sid, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "start-fresh-base", "release/v2", false)
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var qid string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
@@ -716,7 +715,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		t.Cleanup(func() { e.app.closedChangeReopen = nil })
 
 		project, _, taskID, sid, _, head, _, _, ref, read := setupClosedChangeFixture(t, e, "reopen-transient", "main", true)
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var qid string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
@@ -735,7 +734,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			}
 			return read(ctx, projectID, tool, args)
 		}
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, flakyRead)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, flakyRead)
 
 		var reopenState string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT value->>'reopenState' FROM audit_log
@@ -747,7 +746,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 
 		// Next poll with healthy branch read completes the reopen and admits the continuation turn.
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var runCount int
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
@@ -770,7 +769,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		t.Cleanup(func() { e.app.closedChangeReopen = nil })
 
 		project, _, taskID, sid, runID, head, _, _, ref, read := setupClosedChangeFixture(t, e, "reopen-superseded", "main", true)
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var qid string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
@@ -793,7 +792,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var reopenState string
 		var runCount int
@@ -825,7 +824,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 		t.Cleanup(func() { e.app.closedChangeReopen = nil })
 
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 		var qid string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
 			t.Fatal(err)
@@ -836,7 +835,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatalf("question_answer reopen: %d %v", code, body)
 		}
 
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var reopenState string
 		var runCount int
@@ -870,7 +869,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			}
 			return read(ctx, projectID, tool, args)
 		}
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, reopenedRead)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, reopenedRead)
 
 		var nextRuns, openProblems int
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
@@ -893,7 +892,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		t.Cleanup(func() { e.app.closedChangeReopen = nil })
 
 		project, _, taskID, sid, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "reopen-blocked", "main", true)
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 		var qid string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
 			t.Fatal(err)
@@ -909,7 +908,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			VALUES($1,$2,$3,'operator_decision','open','Hold for product sign-off','["Proceed","Stop"]'::jsonb,'bot-pm')`,
 			newID(), project, taskID)
 
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var reopenState string
 		var runCount int
@@ -929,7 +928,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		t.Cleanup(func() { e.app.closedChangeReopen = nil })
 
 		project, _, taskID, _, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "reopen-branch-403", "main", true)
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 		var qid string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
 			t.Fatal(err)
@@ -945,7 +944,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			}
 			return read(ctx, projectID, tool, args)
 		}
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, forbiddenBranchRead)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, forbiddenBranchRead)
 
 		var reopenState string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT value->>'reopenState' FROM audit_log
@@ -972,7 +971,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 		var qid string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
 			t.Fatal(err)
@@ -992,7 +991,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var reopenState string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT value->>'reopenState' FROM audit_log
@@ -1009,7 +1008,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		t.Cleanup(func() { e.app.closedChangeReopen = nil })
 
 		project, _, taskID, _, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "reopen-404", "main", true)
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var qid string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
@@ -1024,7 +1023,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		notFoundRead := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
 			return nil, fail(404, "Not Found")
 		}
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, notFoundRead)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, notFoundRead)
 
 		var reopenState, pState string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
@@ -1064,7 +1063,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var detail contract.ProblemGetReply
 		e.opInto(t, "problem_get", doc{"id": problemID}, e.ownerHeaders(), &detail)
@@ -1082,7 +1081,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			VALUES($1,$2,$3,'operator_decision','answered',$4,'fleet','start fresh')`,
 			newID(), project, taskID, "T-TEST · "+changeKey+". The forge closed this published change without a merge.")
 
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var openQ int
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&openQ); err != nil {
@@ -1101,7 +1100,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			VALUES($1,$2,$3,'operator_decision','answered',$4,'fleet','granted')`,
 			newID(), project, taskID, "T-TEST · "+changeKey+". Merge queue check closed with access error; grant repository access.")
 
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var openQ int
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&openQ); err != nil {
@@ -1130,7 +1129,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 		var openQ, openP int
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
@@ -1176,14 +1175,14 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			}
 		}
 
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, readBoth)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, readBoth)
 		var origQID, origPID string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id, question_id FROM problem WHERE cause=$1 AND state='open'`,
 			taskRecoveryCause(taskID, deliveryRecoveryCause)).Scan(&origPID, &origQID); err != nil {
 			t.Fatalf("expected open Problem with linked question after first pass: %v", err)
 		}
 		// Second pass: polling older merged #42 must not close #43's Problem or withdraw and recreate #43's question.
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, readBoth)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, readBoth)
 
 		var qState, pState, linkedQID string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
@@ -1242,7 +1241,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 
 		// Observing #42 merged before #43 is upgraded must NOT close #43's legacy Problem or withdraw its question.
-		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read42Merged)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read42Merged)
 
 		var qState, pState string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
@@ -1291,7 +1290,7 @@ func TestDeliveryClosedProblemRecoverRetryEligibility(t *testing.T) {
 		VALUES($1,$2,$3,$4,'agent_run','succeeded','confirmed',now()-interval '10 seconds',now()-interval '5 seconds','{"outcome":"succeeded"}')`,
 		secondRun, project, taskID, sid)
 
-	deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+	deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 
 	var problemID, qid string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT p.id, p.question_id
@@ -1302,6 +1301,31 @@ func TestDeliveryClosedProblemRecoverRetryEligibility(t *testing.T) {
 
 	// Simulate an existing closed-PR Problem whose data still names the earlier publishing execution.
 	lifecycleSQL(t, e, `UPDATE problem SET data = jsonb_set(data, '{executionId}', to_jsonb($2::text)) WHERE id=$1`, problemID, firstRun)
+
+	// A partial repository poll can know the change is closed while the exact
+	// read is deferred. Keep the typed choice and its operator Retry usable.
+	closeAt := time.Now().Add(time.Second)
+	partial := deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{
+		ClosedHeads: map[int64]deliveryRecoveryIdle{42: {Head: strings.Repeat("a", 40), At: closeAt}},
+	}, func(ctx context.Context, _ string, _ string, _ map[string]string) ([]byte, error) {
+		*ctx.Value(forgeReadAtKey{}).(*time.Time) = closeAt.Add(time.Second)
+		return nil, &providerPollDeferred{until: closeAt.Add(time.Minute)}
+	})
+	key := taskID + ":42"
+	if fact := partial.Exact[key]; fact.Busy || !fact.Closed {
+		t.Fatalf("deferred read displaced confirmed closure: %+v", fact)
+	}
+	deliveryMu.Lock()
+	previous := deliveryLast
+	deliveryLast = deliveryState{repos: map[string]*deliveryRepo{
+		ref.Slug: {projects: []string{project}, recoveryList: &partial},
+	}}
+	deliveryMu.Unlock()
+	t.Cleanup(func() {
+		deliveryMu.Lock()
+		deliveryLast = previous
+		deliveryMu.Unlock()
+	})
 
 	// Check problem_get recovery eligibility: must be current and retry eligible (not stale / earlier execution).
 	var detail contract.ProblemGetReply
@@ -1375,7 +1399,7 @@ func TestDeliveryClosedProblemRecoverRetryEligibility(t *testing.T) {
 		}
 		return read(ctx, projectID, tool, args)
 	}
-	deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, readBoth)
+	deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, readBoth)
 	var openQuestions int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&openQuestions); err != nil {
 		t.Fatal(err)
@@ -1409,7 +1433,7 @@ func TestDeliveryClosedProblemRecoverRetryEligibility(t *testing.T) {
 		}
 		return read(ctx, projectID, tool, args)
 	}
-	deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, readBothClosed)
+	deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, readBothClosed)
 	var closed43QID string
 	var closed43Change string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.id, coalesce(q.data->'closedChange'->>'number', '')

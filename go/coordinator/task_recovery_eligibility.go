@@ -42,27 +42,27 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 		return recoveryEligibilityRefusal(state, err)
 	}
 	closedProblem := isClosedChangeProblem(p, kind)
-	operatorRetry := operator && (taskAwaitingRecovery(t) || closedProblem)
+	operatorRetry := operator && (operatorMayExtendRecovery(t, kind) || closedProblem)
 	evaluated, err := evaluateRecoveryActions(q, p, t, latest, kind, actions, operator, operatorRetry,
-		strings.TrimSpace(deref(r.SourceTaskId)), strings.TrimSpace(deref(r.PrUrl)), &recoveryReadinessCache{})
+		strings.TrimSpace(deref(r.SourceTaskId)), strings.TrimSpace(deref(r.PrUrl)), "", &recoveryReadinessCache{})
 	if err != nil {
 		return nil, err
 	}
 	return &contract.ProblemRecoveryEligibility{State: "current", Actions: evaluated}, nil
 }
 
-func evaluateRecoveryActions(q *Request, p db.Problem, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, actions []string, operator, operatorRetry bool, sourceID, prURL string, cache *recoveryReadinessCache) ([]contract.ProblemRecoveryAction, error) {
+func evaluateRecoveryActions(q *Request, p db.Problem, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, actions []string, operator, operatorRetry bool, sourceID, prURL, ignoreQuestion string, cache *recoveryReadinessCache) ([]contract.ProblemRecoveryAction, error) {
 	closedProblem := isClosedChangeProblem(p, kind)
 	out := make([]contract.ProblemRecoveryAction, 0, len(actions))
 	for _, action := range actions {
 		item := contract.ProblemRecoveryAction{Action: action, Status: "eligible"}
-		ignoreQuestionID := ""
+		ignoreQuestionID := ignoreQuestion
 		if action == "retry" && closedProblem {
 			if qid, qerr := closedChangeProblemQuestionID(q, p); qerr == nil {
 				ignoreQuestionID = qid
 			}
 		}
-		err := recoveryControlReadyWithCache(q, t, latest, kind, action, false, operatorRetry, ignoreQuestionID, cache)
+		err := recoveryControlReadyWithCache(q, t, latest, kind, action, false, operator, ignoreQuestionID, cache)
 		if err == nil {
 			switch action {
 			case "retry":
@@ -111,7 +111,7 @@ func evaluateTaskRecoveryAllBlocked(q *Request, p db.Problem) ([]contract.Proble
 		}
 		return nil, false, err
 	}
-	actions, err := evaluateRecoveryActions(q, p, t, latest, kind, []string{"retry", "offer", "complete_with_gap", "fail"}, false, false, "", "", nil)
+	actions, err := evaluateRecoveryActions(q, p, t, latest, kind, []string{"retry", "offer", "complete_with_gap", "fail"}, false, false, "", "", "", nil)
 	if err != nil {
 		return nil, false, err
 	}
@@ -139,8 +139,8 @@ func problemRecoveryRetryEligible(q *Request, p db.Problem) bool {
 		return false
 	}
 	closedProblem := isClosedChangeProblem(p, kind)
-	operatorRetry := taskAwaitingRecovery(t) || closedProblem
-	actions, err := evaluateRecoveryActions(q, p, t, latest, kind, []string{"retry"}, true, operatorRetry, "", "", nil)
+	operatorRetry := operatorMayExtendRecovery(t, kind) || closedProblem
+	actions, err := evaluateRecoveryActions(q, p, t, latest, kind, []string{"retry"}, true, operatorRetry, "", "", "", nil)
 	return err == nil && len(actions) == 1 && actions[0].Status == "eligible"
 }
 

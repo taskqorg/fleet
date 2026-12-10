@@ -251,18 +251,13 @@ func questionRecord(q *Request, id string) (json.RawMessage, error) {
 }
 
 func waitReason(q *Request, id string) (string, error) {
-	return waitReasonIgnoring(q, id, "")
+	return waitReasonExcept(q, id, "")
 }
 
-func waitReasonIgnoring(q *Request, id, ignoreQuestionID string) (string, error) {
+func waitReasonExcept(q *Request, id, ignoreQuestion string) (string, error) {
 	// An owner-only decision still blocks the task for its other operators.
 	ok, err := unscoped(q, func() (bool, error) {
-		if ignoreQuestionID != "" {
-			return q.db().TaskHasOpenBlockingQuestionExcept(q.ctx(), db.TaskHasOpenBlockingQuestionExceptParams{
-				TaskID: &id, ID: ignoreQuestionID,
-			})
-		}
-		return q.db().TaskHasOpenBlockingQuestion(q.ctx(), &id)
+		return q.db().TaskHasOpenBlockingQuestion(q.ctx(), db.TaskHasOpenBlockingQuestionParams{TaskID: id, IgnoreQuestion: ignoreQuestion})
 	})
 	if err != nil || ok {
 		return "question", err
@@ -681,6 +676,7 @@ type questionAsk struct {
 	Options, Data                              []byte
 	AskedAt                                    *time.Time
 	DirectToOwner                              bool
+	PreserveTaskState                          bool
 	TaskLaunch                                 bool
 }
 
@@ -904,7 +900,7 @@ func askQuestionAs(q *Request, a questionAsk) (string, error) {
 			return "", err
 		}
 	}
-	if a.TaskID != "" && a.Kind != "acceptance" {
+	if a.TaskID != "" && a.Kind != "acceptance" && !a.PreserveTaskState {
 		if _, err := settleTask(q, a.TaskID, ""); err != nil {
 			return "", err
 		}

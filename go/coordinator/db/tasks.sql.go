@@ -1135,27 +1135,17 @@ func (q *Queries) TaskHasLinkedExecution(ctx context.Context, taskID *string) (b
 }
 
 const taskHasOpenBlockingQuestion = `-- name: TaskHasOpenBlockingQuestion :one
-SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND kind IN ('operator_decision','agent_question','secret'))::boolean
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1::text AND state='open'
+ AND kind IN ('operator_decision','agent_question','secret') AND id <> $2::text)::boolean
 `
 
-func (q *Queries) TaskHasOpenBlockingQuestion(ctx context.Context, taskID *string) (bool, error) {
-	row := q.db.QueryRow(ctx, taskHasOpenBlockingQuestion, taskID)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
+type TaskHasOpenBlockingQuestionParams struct {
+	TaskID         string
+	IgnoreQuestion string
 }
 
-const taskHasOpenBlockingQuestionExcept = `-- name: TaskHasOpenBlockingQuestionExcept :one
-SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND id <> $2 AND kind IN ('operator_decision','agent_question','secret'))::boolean
-`
-
-type TaskHasOpenBlockingQuestionExceptParams struct {
-	TaskID *string
-	ID     string
-}
-
-func (q *Queries) TaskHasOpenBlockingQuestionExcept(ctx context.Context, arg TaskHasOpenBlockingQuestionExceptParams) (bool, error) {
-	row := q.db.QueryRow(ctx, taskHasOpenBlockingQuestionExcept, arg.TaskID, arg.ID)
+func (q *Queries) TaskHasOpenBlockingQuestion(ctx context.Context, arg TaskHasOpenBlockingQuestionParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskHasOpenBlockingQuestion, arg.TaskID, arg.IgnoreQuestion)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

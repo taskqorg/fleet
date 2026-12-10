@@ -1,6 +1,6 @@
 -- name: DeliveryCIWorkers :many
 -- Bind open, un-abandoned closed, abandoned, and merged changes to the task that owns their managed publishing receipt.
-SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at, state::text AS state,
+SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at, observed_at, state::text AS state,
  EXISTS (
   SELECT 1 FROM audit_log d
   WHERE d.target = 'task:' || latest.task_id
@@ -13,6 +13,10 @@ SELECT DISTINCT ON (a.project_id, a.value->>'number')
  (a.value->>'number')::text AS number, coalesce(a.value->>'branch', '')::text AS branch,
  coalesce(a.value->>'headSha', '')::text AS head, coalesce(a.value->>'baseBranch', '')::text AS base_branch,
  a.project_id, e.task_id, e.session_id, e.id AS execution_id, a.at AS ready_at,
+ (CASE WHEN a.value->'result'->>'observedAt' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$'
+           AND pg_input_is_valid(a.value->'result'->>'observedAt', 'timestamp with time zone')
+      THEN least((a.value->'result'->>'observedAt')::timestamptz, a.at)
+      ELSE a.at END)::timestamptz AS observed_at,
  lower(a.value->>'state') AS state
 FROM audit_log a
 JOIN execution e ON e.id = a.value->>'sourceExecutionId' AND e.project_id = a.project_id
@@ -26,7 +30,7 @@ WHERE a.target = 'publishing:' || sqlc.arg(repo)::text
  AND coalesce(a.value->>'number', '') <> ''
  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
  AND t.state IN ('in_progress', 'waiting') AND t.tombstoned_at IS NULL
-ORDER BY a.project_id, a.value->>'number', a.seq DESC
+ORDER BY a.project_id, a.value->>'number', observed_at DESC, a.seq DESC
 ) latest WHERE state IN ('open', 'opened', 'closed', 'merged');
 
 -- name: DeliveryRecoveryLast :one
@@ -34,6 +38,19 @@ SELECT value FROM audit_log
 WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-recovery-admission'
  AND value->>'change' = sqlc.arg(change)::text AND value->>'fingerprint' = sqlc.arg(fingerprint)::text
 ORDER BY seq DESC LIMIT 1;
+
+-- name: DeliveryRecoveryLastSkip :one
+SELECT value, at FROM audit_log
+WHERE target = sqlc.arg(task_target)::text AND project_id = sqlc.arg(project_id)::text
+ AND field = 'delivery-recovery-skip' AND value->>'change' = sqlc.arg(change)::text
+ORDER BY seq DESC LIMIT 1;
+
+-- name: DeliveryRecoveryOpenProofs :many
+SELECT d.* FROM task_delivery_result d
+JOIN task t ON t.id = d.task_id AND t.project_id = d.project_id
+WHERE d.project_id = ANY(sqlc.arg(projects)::text[]) AND t.state = 'waiting' AND t.tombstoned_at IS NULL
+ AND lower(d.proof->>'repo') = lower(sqlc.arg(repo)::text)
+ AND d.proof->>'stage' IN ('pr_open', 'pr_ci', 'pr_failed', 'mq_wait', 'mq_ci', 'mq_failed');
 
 -- name: DeliveryRecoveryLatest :one
 SELECT a.value,
