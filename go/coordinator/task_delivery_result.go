@@ -788,7 +788,7 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 			return checkInstalledArtifactRefusals(q, t, &pr, selected, err)
 		}
 	}
-	if delivery != nil && !deliverySuppliesResult(t, *delivery) {
+	if delivery != nil {
 		if !earlier && !pending && taskRequiresHuman(t) && deliveryRequirementsKnown(t) &&
 			prDestinationPattern.MatchString(optionalPRDestinationPattern.ReplaceAllString(deref(t.ResultDestination), "")) {
 			selected, err := humanDeliveredPublisherResult(q, t, *delivery)
@@ -796,7 +796,9 @@ func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireRepo
 				return checkInstalledArtifactRefusals(q, t, delivery, selected, err)
 			}
 		}
-		requireReport = true
+		if !deliverySuppliesResult(t, *delivery) {
+			requireReport = true
+		}
 	}
 	requireReport = requireReport && (delivery == nil || !deliverySuppliesResult(t, *delivery))
 	result, err := acceptanceResult(q, taskID, earlier, pending, requireReport)

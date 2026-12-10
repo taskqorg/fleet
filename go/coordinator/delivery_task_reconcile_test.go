@@ -292,9 +292,11 @@ func TestArchivedTaskDeliveryAfterWorkerExit(t *testing.T) {
 		{"automatic", `{"visualImpact":"nonvisual"}`, "", false, false, true, false},
 		{"human", `{"acceptance":"human","visualImpact":"nonvisual"}`, "Fleet task and its reviewed Fleet PR", true, false, true, false},
 		{"human with succeeded tail report", `{"acceptance":"human","visualImpact":"nonvisual"}`, "PR and retained evidence", true, false, true, true},
+		{"human plain PR reportless tail", `{"acceptance":"human","visualImpact":"nonvisual"}`, "The reviewed pull request", true, false, true, false},
+		{"human plain PR succeeded tail", `{"acceptance":"human","visualImpact":"nonvisual"}`, "The reviewed pull request", true, false, true, true},
 		{"delayed first live check", `{"liveCheck":"Read the installed status"}`, "", false, true, true, false},
 		{"missing release target", `{}`, "", false, false, false, false},
-		{"explicit PR without a review audit", `{"pullRequest":"taskqorg/fleet#90006"}`, "", false, false, true, false},
+		{"explicit PR without a review audit", `{"pullRequest":"taskqorg/fleet#90008"}`, "", false, false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, sid, run := newID(), newID(), newID()
