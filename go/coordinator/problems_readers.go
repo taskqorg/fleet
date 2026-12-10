@@ -302,7 +302,7 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 			QuestionCodes []string       `json:"questionCodes,omitempty"`
 			ProblemCount  int            `json:"problemCount"`
 			QuestionCount int            `json:"questionCount"`
-			ProjectCounts map[string]int `json:"projectCounts,omitempty"`
+			ProjectCounts map[string]int `json:"projectCounts"`
 			Details       []string       `json:"details,omitempty"`
 		}{
 			Reason:        causeKey,

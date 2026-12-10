@@ -119,12 +119,15 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 		}
 		if p.Cause == ownerQuestionCause {
 			// Recheck coverage under the FOR UPDATE row lock acquired by ProblemRecentClosed so a
-			// concurrent problem_update close cannot be reopened by stale question IDs.
-			if covered, cerr := ownerQuestionAllCoveredByRow(q, id, data); cerr != nil {
+			// concurrent problem_update close cannot reopen with already-covered question IDs.
+			filtered, filteredData, anyLeft, cerr := filterCoveredOwnerQuestions(q, source, id, p)
+			if cerr != nil {
 				return "", cerr
-			} else if covered {
+			}
+			if !anyLeft {
 				return id, nil
 			}
+			p, data = filtered, filteredData
 		}
 		if err := q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: id, Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity(), PreserveDataKey: p.PreserveDataKey}); err != nil {
 			return id, err
@@ -158,16 +161,15 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 	return id, nil
 }
 
-func ownerQuestionAllCoveredByRow(q *Request, problemID string, incomingData []byte) (bool, error) {
-	var incoming struct {
-		QuestionIDs []string `json:"questionIds"`
-	}
-	if err := json.Unmarshal(incomingData, &incoming); err != nil || len(incoming.QuestionIDs) == 0 {
-		return false, nil
+func filterCoveredOwnerQuestions(q *Request, source, problemID string, p Problem) (Problem, []byte, bool, error) {
+	rd, ok := p.Data.(ruleProblemData)
+	if !ok || len(rd.QuestionIDs) == 0 {
+		raw, err := problemData(source, p)
+		return p, raw, true, err
 	}
 	row, err := q.db().ProblemGet(q.ctx(), problemID)
 	if err != nil {
-		return false, err
+		return p, nil, false, err
 	}
 	var stored struct {
 		QuestionIDs        []string `json:"questionIds"`
@@ -181,12 +183,46 @@ func ownerQuestionAllCoveredByRow(q *Request, problemID string, incomingData []b
 	for _, qid := range stored.CoveredQuestionIDs {
 		covered[qid] = true
 	}
-	for _, qid := range incoming.QuestionIDs {
-		if !covered[qid] {
-			return false, nil
+	var ids, codes []string
+	var instances []ownerQuestionInstance
+	if len(rd.Questions) > 0 {
+		for _, inst := range rd.Questions {
+			if covered[inst.ID] {
+				continue
+			}
+			ids = append(ids, inst.ID)
+			codes = append(codes, inst.Code)
+			instances = append(instances, inst)
+		}
+	} else {
+		for i, qid := range rd.QuestionIDs {
+			if covered[qid] {
+				continue
+			}
+			ids = append(ids, qid)
+			if i < len(rd.QuestionCodes) {
+				codes = append(codes, rd.QuestionCodes[i])
+			} else {
+				codes = append(codes, qid)
+			}
 		}
 	}
-	return true, nil
+	if len(ids) == 0 {
+		return p, nil, false, nil
+	}
+	val := float64(len(ids))
+	rd.Value = &val
+	rd.QuestionIDs = ids
+	rd.QuestionCodes = codes
+	rd.Exemplars = slices.Clone(codes)
+	rd.Questions = instances
+	p.Data = rd
+	if len(instances) > 0 {
+		finding := ownerQuestionDefectFinding(instances, codes)
+		p.Text = deref(finding.Text)
+	}
+	raw, err := problemData(source, p)
+	return p, raw, true, err
 }
 
 func linkAutoHeldTask(q *Request, problemID string, p Problem) error {

@@ -52,15 +52,15 @@ type Person struct {
 }
 
 type App struct {
-	store          *Store
-	people         atomic.Pointer[peopleSnapshot]
-	machinePeople  atomic.Pointer[peopleSnapshot]
+	store         *Store
+	people        atomic.Pointer[peopleSnapshot]
+	machinePeople atomic.Pointer[peopleSnapshot]
 	peopleFile     string
 	browserSecret  string
 	agentHubOrigin string
 	agentHub       *agentHubState
 	hostID         string
-	stream         *Broadcast
+	stream        *Broadcast
 
 	peopleCloudflare            *peopleCloudflare
 	peopleCloudflareConfigError error
@@ -89,12 +89,12 @@ type App struct {
 	// Each cursor belongs to its single-flight pass.
 	staleDecisionCursor        passCursor
 	staleDeliveryProblemCursor passCursor
-	archiveCursor              passCursor
-	lostCursor                 passCursor
-	stalledTurnCursor          passCursor
-	strandedReceiptCursor      passCursor
-	tokenCleanupCursor         passCursor
-	usageReconcileCursor       passCursor
+	archiveCursor         passCursor
+	lostCursor            passCursor
+	stalledTurnCursor     passCursor
+	strandedReceiptCursor passCursor
+	tokenCleanupCursor    passCursor
+	usageReconcileCursor  passCursor
 
 	envCacheGen      atomic.Uint64
 	envMu            sync.RWMutex

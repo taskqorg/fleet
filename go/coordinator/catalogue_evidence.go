@@ -58,8 +58,8 @@ func evidenceExperiments(rows []db.CatalogueExperimentsRow) ([]evidenceExperimen
 type catalogueEvidence struct {
 	project   string
 	pipelines []string // the pipelines of the catalogue's methods
-	exps      []evidenceExperiment
-	usage     map[string]contract.Window // nil until a method needs it
+	exps    []evidenceExperiment
+	usage   map[string]contract.Window // nil until a method needs it
 }
 
 func newCatalogueEvidence(q *Request, project string) (*catalogueEvidence, error) {
