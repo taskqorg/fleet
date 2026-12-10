@@ -128,16 +128,30 @@ func TestProjectContextUsesPreparedResources(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Soft-deleted (tombstoned) execution still represented in resource_contribution: falls back to legacy query even with zero resource_work rows.
+	// Soft-deleted (tombstoned) execution still represented in resource_contribution with zero resource_work rows
+	// (simulating a soft delete under the prior functions.sql definition): falls back to legacy, then re-upgrade via
+	// applySchemaFiles(functions.sql) queues removal, resourceProcessorPass removes the contribution, and
+	// project_context resumes prepared reads with the corrected execution total (100 -> 99).
 	if _, err := e.ownerStore.pool.Exec(e.ctx, `
-		INSERT INTO execution(id, kind, state, project_id, tombstoned_at) VALUES('tombstoned-exec', 'agent_run', 'succeeded', $1, now())
+		INSERT INTO execution(id, kind, state, project_id) VALUES('tombstoned-exec', 'agent_run', 'succeeded', $1)
 	`, project); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.ownerStore.pool.Exec(e.ctx, `
-		INSERT INTO resource_contribution(execution_id, project_id, source_sha, included, facts, method, method_sha, updated_at)
-		VALUES('tombstoned-exec', $1, 'sha', true, '{}'::jsonb, '{}'::jsonb, 'msha', now())
-	`, project); err != nil {
+	if err := resourceProcessorPass(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	var withLiveExec contract.ProjectContextReply
+	e.opInto(t, "project_context", doc{"projectId": project}, owner, &withLiveExec)
+	if withLiveExec.Resources == nil || withLiveExec.Resources.Executions != 100 {
+		t.Fatalf("expected prepared executions=100 after adding live execution, got %+v", withLiveExec.Resources)
+	}
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		if err := q.db().TxShowDeleted(q.ctx(), "on"); err != nil {
+			return err
+		}
+		_, err := q.tx.Exec(q.ctx(), `UPDATE execution SET tombstoned_at = now() WHERE id = 'tombstoned-exec'`)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.ownerStore.pool.Exec(e.ctx, `DELETE FROM resource_work WHERE execution_id = 'tombstoned-exec'`); err != nil {
@@ -155,23 +169,45 @@ func TestProjectContextUsesPreparedResources(t *testing.T) {
 	if tombstoned.Resources == nil || tombstoned.Resources.Executions != 0 {
 		t.Fatalf("expected legacy fallback when a tombstoned execution still has a contribution with no pending work, got %+v", tombstoned.Resources)
 	}
-	// Reconciling tombstones (as applySchemaFiles does as the owner role when installing functions.sql) queues removal,
-	// and processing removes the stale contribution so project_context resumes prepared reads.
-	if err := e.ownerStore.Write(e.ctx, nil, nil, func(q *Request) error {
-		if err := q.db().MigrationScope(q.ctx()); err != nil {
-			return err
-		}
-		return q.db().ResourceReconcileTombstones(q.ctx())
-	}); err != nil {
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `UPDATE schema_file SET sha256 = 'prior-functions-hash' WHERE name = 'functions.sql'`); err != nil {
 		t.Fatal(err)
+	}
+	files, err := schemaFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := e.ownerStore.pool.Acquire(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = applySchemaFiles(e.ctx, conn.Conn(), files)
+	conn.Release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `
+		SELECT count(*) FROM resource_work_scope ws JOIN resource_work w USING(work_id)
+		WHERE ws.project_id = $1 AND w.execution_id = 'tombstoned-exec'
+	`, project).Scan(&pendingScopes); err != nil {
+		t.Fatal(err)
+	}
+	if pendingScopes == 0 {
+		t.Fatal("expected applySchemaFiles(functions.sql) to enqueue removal work for retained tombstoned contribution")
 	}
 	if err := resourceProcessorPass(e.ctx, e.app); err != nil {
 		t.Fatal(err)
 	}
+	var remainingContrib int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM resource_contribution WHERE execution_id = 'tombstoned-exec'`).Scan(&remainingContrib); err != nil {
+		t.Fatal(err)
+	}
+	if remainingContrib != 0 {
+		t.Fatalf("expected resource processor to remove tombstoned contribution, found %d", remainingContrib)
+	}
 	var resumed contract.ProjectContextReply
 	e.opInto(t, "project_context", doc{"projectId": project}, owner, &resumed)
-	if resumed.Resources == nil || resumed.Resources.Executions == 0 {
-		t.Fatalf("expected project_context to resume prepared reads after tombstone reconciliation, got %+v", resumed.Resources)
+	if resumed.Resources == nil || resumed.Resources.Executions != 99 {
+		t.Fatalf("expected project_context to resume prepared reads with corrected executions=99, got %+v", resumed.Resources)
 	}
 
 	// Pending execution departure: falls back to legacy source-ownership query.
