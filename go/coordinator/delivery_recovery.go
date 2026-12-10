@@ -516,6 +516,9 @@ func deliveryRecoveryProblem(q *Request, t db.Task, target deliveryRecoveryTarge
 }
 
 func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryTarget, latest db.TaskAcceptanceExecutionRow, o deliveryRecoveryObservation, code deliveryRecoveryCode, reason string) error {
+	if t.State == db.TaskStateCancelled {
+		return nil
+	}
 	route, registered := deliveryProblemRoutes[code]
 	if !registered {
 		return fmt.Errorf("unregistered delivery recovery cause %q", code)

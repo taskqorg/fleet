@@ -542,9 +542,16 @@ SELECT coalesce(max(seq),0)::bigint FROM question;
 -- name: StaleLifecycleDecisions :many
 -- A generated stall card can have only a problemId and stall key, without question.task_id.
 -- The original Fleet-generated stall card used only-you. Explicit escalations have an asking actor.
-SELECT decision.id,decision.seq,decision.project_id,decision.reason FROM (
+SELECT decision.id,decision.seq,decision.project_id,decision.reason,decision.close_problem_id FROM (
 SELECT q.id, q.project_id, q.seq, (CASE WHEN p.state='closed' THEN 'Recovery Problem closed: P-' || p.seq
-  ELSE 'Task reached a terminal state: ' || t.state::text END)::text AS reason
+  ELSE 'Task reached a terminal state: ' || t.state::text END)::text AS reason,
+ (CASE WHEN t.id=q.task_id AND t.state='cancelled'
+   AND q.session_id IS NULL AND q.execution_id IS NULL
+   AND q.data->>'escalation' IN ('authority','closed-change')
+   AND p.state='open' AND p.source='task-recovery'
+   AND p.cause='problem:task-recovery:' || t.id || ':delivery-nonconvergence'
+   AND p.question_id=q.id
+  THEN p.id ELSE '' END)::text AS close_problem_id
 FROM question q
 LEFT JOIN problem p ON p.id=q.data->>'problemId' AND p.project_id IS NOT DISTINCT FROM q.project_id
 LEFT JOIN task t ON t.id=coalesce(nullif(q.data->'stallKey'->>'TaskID',''),p.data->>'taskId',q.task_id)
@@ -556,12 +563,17 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' 
   OR (t.id=q.task_id AND t.state IN ('completed','failed','cancelled')
     AND coalesce(q.data->>'escalation','') NOT IN ('product','authority','only-you')
     AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NOT NULL)
+  OR (t.id=q.task_id AND t.state='cancelled'
+    AND q.session_id IS NULL AND q.execution_id IS NULL
+    AND q.data->>'escalation' IN ('authority','closed-change')
+    AND p.source='task-recovery'
+    AND p.cause='problem:task-recovery:' || t.id || ':delivery-nonconvergence')
  )
  AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
  AND (sqlc.narg(problem_ids)::text[] IS NULL OR p.id=ANY(sqlc.narg(problem_ids)::text[]))
 UNION ALL
 -- The validated question target stays fixed when the asking conversation attaches to another task.
-SELECT q.id,q.project_id,q.seq,'Requested launch withdrawn because the task was cancelled'::text AS reason
+SELECT q.id,q.project_id,q.seq,'Requested launch withdrawn because the task was cancelled'::text AS reason,''::text AS close_problem_id
 FROM question q JOIN task t ON t.id=q.task_id
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled'
  AND q.kind IN ('agent_question','operator_decision') AND q.data @> '{"taskLaunch":true}'::jsonb
@@ -570,7 +582,7 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled'
  AND sqlc.narg(problem_ids)::text[] IS NULL
 UNION ALL
 -- Retired acceptance offers are withdrawn without scheduling work, including on paused and terminal tasks.
-SELECT q.id,q.project_id,q.seq,'The automatic recovery offer needs a successful work report.'::text AS reason
+SELECT q.id,q.project_id,q.seq,'The automatic recovery offer needs a successful work report.'::text AS reason,''::text AS close_problem_id
 FROM question q
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='acceptance' AND q.asked_by='fleet:recovery'
  AND task_recovery_offer_retired(q.id)

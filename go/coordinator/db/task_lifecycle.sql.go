@@ -162,9 +162,16 @@ func (q *Queries) LostRunPublishingUnconfirmed(ctx context.Context, executionID 
 }
 
 const staleLifecycleDecisions = `-- name: StaleLifecycleDecisions :many
-SELECT decision.id,decision.seq,decision.project_id,decision.reason FROM (
+SELECT decision.id,decision.seq,decision.project_id,decision.reason,decision.close_problem_id FROM (
 SELECT q.id, q.project_id, q.seq, (CASE WHEN p.state='closed' THEN 'Recovery Problem closed: P-' || p.seq
-  ELSE 'Task reached a terminal state: ' || t.state::text END)::text AS reason
+  ELSE 'Task reached a terminal state: ' || t.state::text END)::text AS reason,
+ (CASE WHEN t.id=q.task_id AND t.state='cancelled'
+   AND q.session_id IS NULL AND q.execution_id IS NULL
+   AND q.data->>'escalation' IN ('authority','closed-change')
+   AND p.state='open' AND p.source='task-recovery'
+   AND p.cause='problem:task-recovery:' || t.id || ':delivery-nonconvergence'
+   AND p.question_id=q.id
+  THEN p.id ELSE '' END)::text AS close_problem_id
 FROM question q
 LEFT JOIN problem p ON p.id=q.data->>'problemId' AND p.project_id IS NOT DISTINCT FROM q.project_id
 LEFT JOIN task t ON t.id=coalesce(nullif(q.data->'stallKey'->>'TaskID',''),p.data->>'taskId',q.task_id)
@@ -176,11 +183,16 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' 
   OR (t.id=q.task_id AND t.state IN ('completed','failed','cancelled')
     AND coalesce(q.data->>'escalation','') NOT IN ('product','authority','only-you')
     AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NOT NULL)
+  OR (t.id=q.task_id AND t.state='cancelled'
+    AND q.session_id IS NULL AND q.execution_id IS NULL
+    AND q.data->>'escalation' IN ('authority','closed-change')
+    AND p.source='task-recovery'
+    AND p.cause='problem:task-recovery:' || t.id || ':delivery-nonconvergence')
  )
  AND ($1::text IS NULL OR t.id=$1::text)
  AND ($2::text[] IS NULL OR p.id=ANY($2::text[]))
 UNION ALL
-SELECT q.id,q.project_id,q.seq,'Requested launch withdrawn because the task was cancelled'::text AS reason
+SELECT q.id,q.project_id,q.seq,'Requested launch withdrawn because the task was cancelled'::text AS reason,''::text AS close_problem_id
 FROM question q JOIN task t ON t.id=q.task_id
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled'
  AND q.kind IN ('agent_question','operator_decision') AND q.data @> '{"taskLaunch":true}'::jsonb
@@ -188,7 +200,7 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled'
  AND ($1::text IS NULL OR t.id=$1::text)
  AND $2::text[] IS NULL
 UNION ALL
-SELECT q.id,q.project_id,q.seq,'The automatic recovery offer needs a successful work report.'::text AS reason
+SELECT q.id,q.project_id,q.seq,'The automatic recovery offer needs a successful work report.'::text AS reason,''::text AS close_problem_id
 FROM question q
 WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='acceptance' AND q.asked_by='fleet:recovery'
  AND task_recovery_offer_retired(q.id)
@@ -211,10 +223,11 @@ type StaleLifecycleDecisionsParams struct {
 }
 
 type StaleLifecycleDecisionsRow struct {
-	ID        string
-	Seq       int64
-	ProjectID *string
-	Reason    string
+	ID             string
+	Seq            int64
+	ProjectID      *string
+	Reason         string
+	CloseProblemID string
 }
 
 // A generated stall card can have only a problemId and stall key, without question.task_id.
@@ -242,6 +255,7 @@ func (q *Queries) StaleLifecycleDecisions(ctx context.Context, arg StaleLifecycl
 			&i.Seq,
 			&i.ProjectID,
 			&i.Reason,
+			&i.CloseProblemID,
 		); err != nil {
 			return nil, err
 		}

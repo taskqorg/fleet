@@ -189,6 +189,18 @@ func closeUnescalatedTaskRecovery(q *Request, taskID string) error {
 	return problemsCloseIDs(q, ids, "cleared")
 }
 
+func closeCancelledDeliveryRecoveryProblems(q *Request, taskID *string) error {
+	rows, err := q.db().CancelledDeliveryRecoveryProblems(q.ctx(), db.CancelledDeliveryRecoveryProblemsParams{TaskID: taskID})
+	if err != nil {
+		return err
+	}
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+	}
+	return problemsCloseIDs(q, ids, "cleared")
+}
+
 func closeTaskRecoveryKind(q *Request, taskID, kind string) error {
 	p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(taskID, kind))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1154,7 +1166,38 @@ const stuckClusterSource = "stuck-cluster"
 // escalateCriticalProblem links the addressed decision in the same transaction as its admission.
 // When re-raising a withdrawn decision on an open Problem, preserve the original decision's text,
 // options and task/session linkage.
+func deliveryRecoveryTaskFence(q *Request, source, cause string, rawData []byte) (cancelled, busy bool, err error) {
+	if source != "task-recovery" {
+		return false, false, nil
+	}
+	var data struct {
+		TaskID string `json:"taskId"`
+	}
+	_ = json.Unmarshal(rawData, &data)
+	if data.TaskID == "" || cause != taskRecoveryCause(data.TaskID, deliveryRecoveryCause) {
+		return false, false, nil
+	}
+	var state db.TaskState
+	err = withSavepoint(q, func(sub *Request) (err error) {
+		state, err = sub.db().TaskStateShareNowait(sub.ctx(), data.TaskID)
+		return err
+	})
+	if pgCode(err) == "55P03" {
+		return false, true, nil
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return state == db.TaskStateCancelled, false, nil
+}
+
 func escalateCriticalProblem(q *Request, p db.Problem) error {
+	if cancelled, busy, err := deliveryRecoveryTaskFence(q, p.Source, p.Cause, p.Data); err != nil || cancelled || busy {
+		return err
+	}
 	if p.QuestionID != nil && p.Source != readerWatchSource && p.Source != "watchdog" {
 		if prev, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID); err == nil && prev.State == db.QuestionStateWithdrawn {
 			holder := firstString(deref(prev.AddressedTo), ownerEmail(q))

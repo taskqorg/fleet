@@ -85,7 +85,8 @@ type App struct {
 	closedChangeReopen func(context.Context, string, closedChangeDecision) error
 
 	// Each cursor belongs to its single-flight pass.
-	staleDecisionCursor   passCursor
+	staleDecisionCursor        passCursor
+	staleDeliveryProblemCursor passCursor
 	archiveCursor         passCursor
 	lostCursor            passCursor
 	stalledTurnCursor     passCursor

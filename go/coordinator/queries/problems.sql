@@ -196,6 +196,14 @@ WHERE p.state = 'open' AND p.phase <> 'snoozed'
    SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND (b.paused OR b.tombstoned_at IS NOT NULL)
  )
  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
+ AND NOT (
+   p.source = 'task-recovery'
+   AND EXISTS (
+     SELECT 1 FROM task t
+     WHERE t.id = p.data->>'taskId' AND t.state = 'cancelled'
+       AND p.cause = 'problem:task-recovery:' || t.id || ':delivery-nonconvergence'
+   )
+ )
 ORDER BY p.id FOR UPDATE OF p SKIP LOCKED;
 
 -- name: ProblemsBotAddressees :many
@@ -221,6 +229,14 @@ LEFT JOIN bot b ON b.id = p.owner_bot_id
 LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
 WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
+  AND NOT (
+    p.source = 'task-recovery'
+    AND EXISTS (
+      SELECT 1 FROM task t
+      WHERE t.id = p.data->>'taskId' AND t.state = 'cancelled'
+        AND p.cause = 'problem:task-recovery:' || t.id || ':delivery-nonconvergence'
+    )
+  )
 ORDER BY p.seq;
 
 -- name: QuestionsBotAddressees :many
@@ -322,6 +338,35 @@ WHERE b.id = $1;
 -- name: TaskRecoveryProblems :many
 SELECT id,coalesce(data->>'executionId','')::text AS execution_id,cause,question_id,coalesce(data->>'stallKind','')::text AS stall_kind
 FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=sqlc.arg(task_id)::text;
+
+-- name: CancelledDeliveryRecoveryProblemSweepEnd :one
+SELECT coalesce(max(seq),0)::bigint FROM problem;
+
+-- name: CancelledDeliveryRecoveryProblems :many
+SELECT p.id, p.seq FROM problem p
+JOIN task t ON t.id = p.data->>'taskId'
+LEFT JOIN question q ON q.id = p.question_id
+WHERE p.state = 'open' AND p.tombstoned_at IS NULL
+ AND p.source = 'task-recovery'
+ AND p.cause = 'problem:task-recovery:' || t.id || ':delivery-nonconvergence'
+ AND t.state = 'cancelled'
+ AND (sqlc.narg(task_id)::text IS NULL OR t.id = sqlc.narg(task_id)::text)
+ AND (sqlc.narg(problem_id)::text IS NULL OR p.id = sqlc.narg(problem_id)::text)
+ AND p.seq > sqlc.arg(after_seq)::bigint
+ AND (sqlc.narg(through_seq)::bigint IS NULL OR p.seq <= sqlc.narg(through_seq)::bigint)
+ AND (
+   p.question_id IS NULL
+   OR q.id IS NULL
+   OR (q.state <> 'open'
+     AND q.kind = 'operator_decision' AND q.asked_by = 'fleet'
+     AND q.session_id IS NULL AND q.execution_id IS NULL
+     AND q.data->>'escalation' IN ('authority','closed-change'))
+ )
+ORDER BY p.seq
+LIMIT sqlc.narg(lim)::int;
+
+-- name: TaskStateShareNowait :one
+SELECT state FROM task WHERE id = $1 FOR SHARE NOWAIT;
 
 -- name: ProblemRefreshRecovery :exec
 UPDATE problem SET text = @text,
