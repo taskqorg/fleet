@@ -25,6 +25,7 @@ type readerUnavailableGroup struct {
 	problemCodes      []string
 	questionCodes     []string
 	details           []string
+	projectCounts     map[string]int
 	hasNonPersonPause bool
 }
 
@@ -67,23 +68,30 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 	type activeReader struct {
 		botName   string
 		problemID string
+		projectID string
 		busy      bool
 	}
 	activeSilent := map[string]activeReader{}
-	addGroup := func(cause, botName, probCode, qCode, detail string, nonPersonPause bool) {
+	addGroup := func(cause, botName, probCode, qCode, projectID, detail string, nonPersonPause bool) {
 		g := groups[cause]
 		if g == nil {
-			g = &readerUnavailableGroup{}
+			g = &readerUnavailableGroup{projectCounts: map[string]int{}}
 			groups[cause] = g
 		}
 		if botName != "" && !slices.Contains(g.bots, botName) {
 			g.bots = append(g.bots, botName)
 		}
+		added := false
 		if probCode != "" && !slices.Contains(g.problemCodes, probCode) {
 			g.problemCodes = append(g.problemCodes, probCode)
+			added = true
 		}
 		if qCode != "" && !slices.Contains(g.questionCodes, qCode) {
 			g.questionCodes = append(g.questionCodes, qCode)
+			added = true
+		}
+		if added && projectID != "" {
+			g.projectCounts[projectID]++
 		}
 		if detail != "" {
 			g.details = append(g.details, detail)
@@ -121,7 +129,7 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		}
 		if reason == "silent" && p.OwnerActive {
 			activeSilent[problemCode(p.Seq)] = activeReader{
-				botName: firstString(p.OwnerName, deref(p.OwnerBotID)), problemID: p.ID, busy: busy,
+				botName: firstString(p.OwnerName, deref(p.OwnerBotID)), problemID: p.ID, projectID: deref(p.ProjectID), busy: busy,
 			}
 			continue
 		}
@@ -188,12 +196,12 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 						return nil, err
 					}
 				}
-				addGroup("recovery-blocked", botName, code, "", fmt.Sprintf("%s (%s): %s", code, botName, note), !personPaused)
+				addGroup("recovery-blocked", botName, code, "", deref(p.ProjectID), fmt.Sprintf("%s (%s): %s", code, botName, note), !personPaused)
 				continue
 			}
 		}
 		// D4: a miss where a counting action was eligible stays with the duty bot (never asks the owner).
-		addGroup(reason, botName, code, "", "", reason == "paused" && !personPaused)
+		addGroup(reason, botName, code, "", deref(p.ProjectID), "", reason == "paused" && !personPaused)
 	}
 
 	for _, row := range questions {
@@ -202,7 +210,7 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 			continue
 		}
 		if reason == "silent" && row.BotActive {
-			activeSilent[firstString(row.Code, row.ID)] = activeReader{botName: firstString(row.BotName, row.BotID)}
+			activeSilent[firstString(row.Code, row.ID)] = activeReader{botName: firstString(row.BotName, row.BotID), projectID: deref(row.EffectiveProjectID)}
 			continue
 		}
 		if nextBot := nextRunningDutyBot(q, duties, deref(row.EffectiveProjectID), row.BotID); nextBot != "" {
@@ -218,7 +226,7 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 			continue
 		}
 		personPaused := reason == "paused" && botPausedByPerson(row.BotPaused, row.BotPausedBy)
-		addGroup(reason, firstString(row.BotName, row.BotID), "", firstString(row.Code, row.ID), "", reason == "paused" && !personPaused)
+		addGroup(reason, firstString(row.BotName, row.BotID), "", firstString(row.Code, row.ID), deref(row.EffectiveProjectID), "", reason == "paused" && !personPaused)
 	}
 
 	if wokeBots && q.app != nil {
@@ -252,14 +260,14 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		onlyActive := groups["silent"] == nil
 		for _, code := range previous.ProblemCodes {
 			if reader, ok := activeSilent[code]; ok {
-				addGroup("silent", reader.botName, code, "", "", false)
+				addGroup("silent", reader.botName, code, "", reader.projectID, "", false)
 				groupedIDs[reader.problemID] = true
 				deferredCauses["silent"] = deferredCauses["silent"] || reader.busy
 			}
 		}
 		for _, code := range previous.QuestionCodes {
 			if reader, ok := activeSilent[code]; ok {
-				addGroup("silent", reader.botName, "", code, "", false)
+				addGroup("silent", reader.botName, "", code, reader.projectID, "", false)
 			}
 		}
 		if onlyActive && groups["silent"] != nil {
@@ -287,14 +295,15 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		// D4: reader-watch is never routed to HAL0 and never creates an owner question.
 		severity := contract.ProblemSeverityNormal
 		payload := struct {
-			Reason        string   `json:"reason"`
-			Bots          []string `json:"bots"`
-			NonPersonBots []string `json:"nonPersonBots,omitempty"`
-			ProblemCodes  []string `json:"problemCodes,omitempty"`
-			QuestionCodes []string `json:"questionCodes,omitempty"`
-			ProblemCount  int      `json:"problemCount"`
-			QuestionCount int      `json:"questionCount"`
-			Details       []string `json:"details,omitempty"`
+			Reason        string         `json:"reason"`
+			Bots          []string       `json:"bots"`
+			NonPersonBots []string       `json:"nonPersonBots,omitempty"`
+			ProblemCodes  []string       `json:"problemCodes,omitempty"`
+			QuestionCodes []string       `json:"questionCodes,omitempty"`
+			ProblemCount  int            `json:"problemCount"`
+			QuestionCount int            `json:"questionCount"`
+			ProjectCounts map[string]int `json:"projectCounts,omitempty"`
+			Details       []string       `json:"details,omitempty"`
 		}{
 			Reason:        causeKey,
 			Bots:          g.bots,
@@ -303,6 +312,7 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 			QuestionCodes: g.questionCodes,
 			ProblemCount:  len(g.problemCodes),
 			QuestionCount: len(g.questionCodes),
+			ProjectCounts: g.projectCounts,
 			Details:       g.details,
 		}
 		prob := Problem{

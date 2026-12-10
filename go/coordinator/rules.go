@@ -291,7 +291,38 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 	err = a.store.Write(ctx, nil, []string{"problems:rules"}, func(q *Request) error {
 		dispatch := a.subscriptionStalls.Load()
 		stalls := dispatch.subscriptionFindings()
-		observed := current
+		observed := make([]Problem, 0, len(current)+len(stalls))
+		questionsKnown := signals.questions.known
+		// Recheck owner-question coverage inside the write transaction so a concurrent close
+		// between the read snapshot and sync cannot be reopened by stale question IDs.
+		freshQuestions, err := readOwnerQuestionSignals(q, at, nil)
+		if err != nil {
+			return err
+		}
+		questionsKnown = freshQuestions.known
+		for _, p := range current {
+			if p.Rule == ownerQuestionRule {
+				continue
+			}
+			observed = append(observed, p)
+		}
+		if len(freshQuestions.findings) > 0 {
+			f := freshQuestions.findings[0]
+			f.Since = firstString(since[f.Cause], at.UTC().Format(time.RFC3339))
+			data := ruleProblemData{
+				Exemplars:     f.Exemplars,
+				Value:         &f.Value,
+				QuestionIDs:   freshQuestions.questionIDs,
+				QuestionCodes: freshQuestions.questionCodes,
+				Questions:     freshQuestions.instances,
+			}
+			observed = append(observed, Problem{
+				Cause: f.Cause, Rule: f.Rule, Text: *f.Text, ProjectID: deref(f.ProjectId),
+				Severity: ruleProblemSeverity(f.Rule, contract.HostDiskCapacity{}),
+				RefreshText: true, RefreshData: true, AutoHeldTask: true,
+				PreserveDataKey: ptr("coveredQuestionIds"), Data: data,
+			})
+		}
 		legacy := make([]string, 0, len(stalls))
 		for i := range stalls {
 			f := &stalls[i]
@@ -304,7 +335,7 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 			return err
 		}
 		afterCommit(q, func() { findings = append(findings, stalls...) })
-		return digestProblemsSync(q, observed, signals.flowKnown, signals.questions.known, dispatch != nil && !dispatch.skipped)
+		return digestProblemsSync(q, observed, signals.flowKnown, questionsKnown, dispatch != nil && !dispatch.skipped)
 	})
 	return findings, err
 }

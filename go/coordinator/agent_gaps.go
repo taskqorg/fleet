@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -494,7 +495,7 @@ func ingestGaps(q *Request, execution db.Execution, prepared []preparedEvent) er
 	if execution.State != db.ExecutionStatePreparing && execution.State != db.ExecutionStateRunning {
 		return nil
 	}
-	for class := range touched {
+	for _, class := range slices.Sorted(maps.Keys(touched)) {
 		gaps, err := q.db().AgentGapRunRepetition(q.ctx(), db.AgentGapRunRepetitionParams{ExecutionID: execution.ID, Class: class})
 		if err != nil {
 			return err

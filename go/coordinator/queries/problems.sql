@@ -45,8 +45,9 @@ UPDATE problem SET
    ELSE @data::jsonb END,
  severity = @severity,
  snoozed_until = CASE WHEN trim(work) <> '' THEN snoozed_until ELSE NULL END,
- owner_bot_id = coalesce(owner_bot_id, sqlc.narg(owner_bot_id)),
+ owner_bot_id = CASE WHEN source = 'reader-watch' THEN NULL ELSE coalesce(owner_bot_id, sqlc.narg(owner_bot_id)) END,
  wake_reason = CASE
+   WHEN source = 'reader-watch' THEN NULL
    WHEN trim(work) = '' THEN 'back'
    WHEN (severity = 'info' AND @severity::text IN ('normal', 'critical'))
      OR (severity = 'normal' AND @severity::text = 'critical')
@@ -242,9 +243,15 @@ UPDATE problem SET owner_bot_id = @bot::text WHERE state = 'open' AND owner_bot_
   OR project_id = ANY(@projects::text[]));
 
 -- name: RulesReaderWatch :many
-SELECT cause, count, coalesce(data->>'reason', '')::text AS reason
+SELECT cause,
+ CASE
+   WHEN sqlc.narg(project_id)::text IS NULL THEN count
+   ELSE coalesce((data->'projectCounts'->>sqlc.narg(project_id)::text)::int, 0)
+ END::int AS count,
+ coalesce(data->>'reason', '')::text AS reason
 FROM problem
 WHERE state = 'open' AND tombstoned_at IS NULL AND source = 'reader-watch'
+  AND (sqlc.narg(project_id)::text IS NULL OR coalesce((data->'projectCounts'->>sqlc.narg(project_id)::text)::int, 0) > 0)
 ORDER BY cause;
 
 -- name: ProblemQuietWake :exec
@@ -462,9 +469,11 @@ SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
      CASE WHEN p.source = 'stuck-cluster' AND p.reopened > 0 THEN p.phase_at ELSE p.opened_at END,
      coalesce((p.data->>'readerMovedAt')::timestamptz, p.opened_at)
    )) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new'
+   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::timestamptz AS oldest_new,
  (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz AS last_run,
  (SELECT count(*) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open'
+   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::int AS waiting
 FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 WHERE b.tombstoned_at IS NULL AND s.duty ? 'problems' ORDER BY b.id;

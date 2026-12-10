@@ -174,6 +174,25 @@ func agentGapFindingsPass(q *Request, rules *gapRules, now time.Time, rollouts m
 	for _, f := range stored {
 		findings[f.Class] = gapFinding(f)
 	}
+	// Pre-acquire per-tool fleet-read locks in strict lexicographical order before processing classes.
+	var fleetReadLocks []string
+	for _, c := range reply.Classes {
+		if above(c) && gapFamilyOf(c.Class) == "fleet-read" {
+			fleetReadLocks = append(fleetReadLocks, "problems:"+gapCause(c.Class))
+		}
+	}
+	for _, f := range findings {
+		if f.State == "watching" && gapFamilyOf(f.Class) == "fleet-read" {
+			fleetReadLocks = append(fleetReadLocks, "problems:"+gapCause(f.Class))
+		}
+	}
+	slices.Sort(fleetReadLocks)
+	fleetReadLocks = slices.Compact(fleetReadLocks)
+	for _, lockKey := range fleetReadLocks {
+		if err := acquireTxLock(q, lockKey); err != nil {
+			return err
+		}
+	}
 	// New classes above the threshold, and fixed classes that came back.
 	for _, c := range reply.Classes {
 		if !above(c) {

@@ -112,7 +112,7 @@ func readOperationsSignals(q *Request, at time.Time, project *string) (operation
 		return out, err
 	}
 	out.readerWatch, out.readerWatchKnown, err = readDigestSignal(q, "reader watch", func() ([]db.RulesReaderWatchRow, error) {
-		return d.RulesReaderWatch(ctx)
+		return d.RulesReaderWatch(ctx, project)
 	})
 	if err != nil {
 		return out, err

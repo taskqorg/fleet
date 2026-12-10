@@ -995,20 +995,33 @@ func TestReaderWatchD4Rules(t *testing.T) {
 		t.Fatalf("eligible miss owner = %q, want %q (%v)", itemOwner, botID, err)
 	}
 
-	// 2. Daily reconciliation / operations digest includes the Reader watch line.
-	var digest string
+	// 2. Daily reconciliation / operations digest includes the Reader watch line scoped to the conversation's project.
+	var sysDigest, fleetDigest, otherDigest string
 	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
 		s, err := readOperationsSignals(q, time.Now(), nil)
 		if err != nil {
 			return err
 		}
-		digest = s.digest()
+		sysDigest = s.digest()
+		fProj, oProj := "fleet", "other"
+		sf, err := readOperationsSignals(q, time.Now(), &fProj)
+		if err != nil {
+			return err
+		}
+		fleetDigest = sf.digest()
+		so, err := readOperationsSignals(q, time.Now(), &oProj)
+		if err != nil {
+			return err
+		}
+		otherDigest = so.digest()
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(digest, "Reader watch: 1 waiting (silent ×1)") {
-		t.Fatalf("digest missing Reader watch line: %s", digest)
+	if !strings.Contains(sysDigest, "Reader watch: 1 waiting (silent ×1)") ||
+		!strings.Contains(fleetDigest, "Reader watch: 1 waiting (silent ×1)") ||
+		!strings.Contains(otherDigest, "Reader watch: 0 misses") {
+		t.Fatalf("digest Reader watch scoping: sys=%q fleet=%q other=%q", sysDigest, fleetDigest, otherDigest)
 	}
 
 	// 3. A D2 counting action (phase=working) clears the silent miss.
