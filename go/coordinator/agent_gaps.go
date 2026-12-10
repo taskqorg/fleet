@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -64,11 +65,12 @@ type gapFamily struct {
 }
 
 type gapRule struct {
-	Source string `json:"source"`
-	Shell  *bool  `json:"shell"`
-	Match  string `json:"match"`
-	Class  string `json:"class"`
-	Why    string `json:"why"`
+	Source string   `json:"source"`
+	Shell  *bool    `json:"shell"`
+	Tools  []string `json:"tools"`
+	Match  string   `json:"match"`
+	Class  string   `json:"class"`
+	Why    string   `json:"why"`
 	re     *regexp.Regexp
 }
 
@@ -155,7 +157,7 @@ func (r *gapRules) classify(f gapFailure) (class, line string, ok bool) {
 	}
 	shell := f.Source == "agent" && r.shell.MatchString(f.Tool)
 	for _, x := range r.Rules {
-		if x.Source != f.Source || (x.Shell != nil && *x.Shell != shell) {
+		if x.Source != f.Source || (x.Shell != nil && *x.Shell != shell) || (len(x.Tools) > 0 && !slices.Contains(x.Tools, f.Tool)) {
 			continue
 		}
 		m := x.re.FindStringSubmatchIndex(f.Text)
@@ -288,6 +290,11 @@ func eventFailures(data rawObject) []indexedFailure {
 				tool, server, text = inner, "fleet", result
 			}
 		}
+		if (server == "fleet" || server == "") && tool == "agent_tool_result" {
+			if inner := settledDelegationTool(text); inner != "" {
+				tool = inner
+			}
+		}
 		out = append(out, indexedFailure{i, gapFailure{Source: "agent", Tool: tool, Connection: server, Text: text}})
 	}
 	return out
@@ -341,6 +348,19 @@ func codeFleetDeliveryFailure(text string) (tool, result string) {
 		return "", ""
 	}
 	return e.Tool, string(jsonBytes(e.Output))
+}
+
+// settledDelegationTool reads the original delegated operation preserved on a settled
+// rejection returned through agent_tool_result.
+func settledDelegationTool(text string) string {
+	var body struct {
+		Error string `json:"error"`
+		Tool  string `json:"tool"`
+	}
+	if json.Unmarshal([]byte(text), &body) != nil || body.Error != "Coordinator rejected delegation" {
+		return ""
+	}
+	return body.Tool
 }
 
 type indexedFailure struct {

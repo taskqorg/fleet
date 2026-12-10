@@ -35,6 +35,9 @@ func TestRunWorkDecemberReplay(t *testing.T) {
 		{"C-FLT-1465 at 02:17:45, failed", "session_view", read, 2, true},
 		{"C-FLT-592 at 02:17:43, failed", "session_view", read, 3, true},
 		{"Codex, repeated director rejection", "session_start", delegation, 2, true},
+		{"P-1920 closed problem_update race", "problem_update", `{"error":"Coordinator rejected delegation","message":"The problem is closed","statusCode":409}`, 2, false},
+		{"problem_update owner refusal", "problem_update", `{"error":"Coordinator rejected delegation","message":"Only the problem's owner bot or the owner acts on it","statusCode":403}`, 2, true},
+		{"problem_update unrelated 409", "problem_update", `{"error":"Coordinator rejected delegation","message":"Resolve the task blocker. Fleet clears the stall when it observes recovery.","statusCode":409}`, 2, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			class, _, ok := rules.classify(gapFailure{Source: "agent", Tool: tc.tool, Text: tc.output})
@@ -120,8 +123,23 @@ func TestRunWorkHostReceipt(t *testing.T) {
 				if readProblems("fleet-read") != 1 {
 					t.Fatal("distinct calls did not open exactly one Problem while running")
 				}
-				event(4, "item.completed", json.RawMessage(`{"fleetNormalized":{"blocks":[{"kind":"tool","name":"fileChange","state":"completed"}]}}`))
-				event(5, "worktree.observation", runWorkSample("turn", head, digest))
+				closedUpdate := json.RawMessage(`{"fleetNormalized":{"blocks":[{"kind":"tool","name":"mcp__fleet__problem_update","state":"failed","output":{"content":[{"type":"text","text":"{\"error\":\"Coordinator rejected delegation\",\"message\":\"The problem is closed\",\"statusCode\":409}"}]}}]}}`)
+				event(4, "item.completed", closedUpdate)
+				event(5, "item.completed", closedUpdate)
+				closedLookup := json.RawMessage(`{"fleetNormalized":{"blocks":[{"kind":"tool","name":"mcp__fleet__agent_tool_result","state":"failed","output":{"content":[{"type":"text","text":"{\"error\":\"Coordinator rejected delegation\",\"message\":\"The problem is closed\",\"statusCode\":409,\"tool\":\"problem_update\"}"}]}}]}}`)
+				event(6, "item.completed", closedLookup)
+				event(7, "item.completed", closedLookup)
+				if readProblems("fleet-refused:problem_update") != 0 || readProblems("fleet-refused:agent_tool_result") != 0 {
+					t.Fatal("closed problem_update conflict opened a run Problem")
+				}
+				forbiddenUpdate := json.RawMessage(`{"fleetNormalized":{"blocks":[{"kind":"tool","name":"mcp__fleet__problem_update","state":"failed","output":{"content":[{"type":"text","text":"{\"error\":\"Coordinator rejected delegation\",\"message\":\"Only the problem's owner bot or the owner acts on it\",\"statusCode\":403}"}]}}]}}`)
+				event(8, "item.completed", forbiddenUpdate)
+				event(9, "item.completed", forbiddenUpdate)
+				if readProblems("fleet-refused:problem_update") != 1 {
+					t.Fatal("repeated owner refusal on problem_update did not open a run Problem")
+				}
+				event(10, "item.completed", json.RawMessage(`{"fleetNormalized":{"blocks":[{"kind":"tool","name":"fileChange","state":"completed"}]}}`))
+				event(11, "worktree.observation", runWorkSample("turn", head, digest))
 				if readProblems("unobserved-edit") != 1 {
 					t.Fatal("claimed edit without a host effect did not open a Problem")
 				}
@@ -232,7 +250,7 @@ func TestRunWorkHostReceipt(t *testing.T) {
 				}
 			}
 			b := contract.Receipt{HostId: host, ExecutionId: run, CommandId: command, Status: "completed", Artifacts: []string{},
-				ProcessClosed: &contract.HostEvent{Id: command + "-6", Seq: 6, Type: "process.closed", Timestamp: 1006,
+				ProcessClosed: &contract.HostEvent{Id: command + "-12", Seq: 12, Type: "process.closed", Timestamp: 1012,
 					Data: jsonBytes(contract.ProcessClosed{ExitCode: new(int64), StdoutClosed: true, WorktreeObservation: exit})}}
 			if status, body := e.callJSON(t, "POST", contract.RouteReceipts.Path, b, headers); status != 200 {
 				t.Fatalf("finish: %d %v", status, body)

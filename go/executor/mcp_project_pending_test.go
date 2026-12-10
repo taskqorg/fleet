@@ -194,6 +194,29 @@ func TestProjectToolPendingRecovery(t *testing.T) {
 			if jAt(refused, "isError") != true || !strings.Contains(enc(refused), "Project grant rejected") {
 				t.Fatal("late refusal hidden", refused)
 			}
+			for _, tc := range []struct {
+				status  json.Number
+				message string
+			}{
+				{"409", "The problem is closed"},
+				{"403", "Only the problem's owner bot or the owner acts on it"},
+			} {
+				if _, err := db.Exec("UPDATE delegation_requests SET response=? WHERE id=?",
+					enc(M{"error": "Coordinator rejected delegation", "statusCode": tc.status, "message": tc.message}), key); err != nil {
+					t.Fatal(err)
+				}
+				settled := call("agent_tool_result", M{"requestKey": key}, ctx)
+				if jAt(settled, "isError") != true {
+					t.Fatalf("settled %s refusal not marked isError: %v", tc.status, settled)
+				}
+				body, err := dec(jStr(jArr(settled, "content")[0], "text"))
+				if err != nil {
+					t.Fatalf("settled %s body decode: %v", tc.status, err)
+				}
+				if jStr(body, "tool") != name || jStr(body, "message") != tc.message || jAt(body, "statusCode") != tc.status {
+					t.Fatalf("settled %s payload lost operation or refusal fields: %v", tc.status, body)
+				}
+			}
 			for _, foreign := range []M{
 				{"commandId": "other", "executionId": "execution"},
 				{"commandId": "command", "executionId": "other"},

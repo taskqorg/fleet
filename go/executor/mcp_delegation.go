@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -471,6 +472,19 @@ func retryableReadError() M {
 	return mcpText(M{"error": "Fleet read could not complete. Retry the read.", "retryable": true}, &yes)
 }
 
+func settledToolError(value any, op string) any {
+	m, ok := value.(M)
+	if !ok || op == "" || m["error"] != "Coordinator rejected delegation" {
+		return value
+	}
+	if _, exists := m["tool"]; exists {
+		return value
+	}
+	out := maps.Clone(m)
+	out["tool"] = op
+	return out
+}
+
 func pendingToolReply(name, key string, lookup bool) M {
 	// Agent-gap reporting uses these prefixes to distinguish original calls from local lookups.
 	instruction := "Outcome unknown; use agent_tool_result with this requestKey."
@@ -551,10 +565,14 @@ func delegationCallRaw(name string, q, ctx any, db *sql.DB) (any, error) {
 			if result.Keys.Result.Set {
 				return result.Keys.Result.V, nil
 			}
-			return mcpText(result.Value, &yes), nil
+			return mcpText(settledToolError(result.Value, stored.operation()), &yes), nil
 		}
 		isErr := result.Keys.Error.Set
-		return mcpText(result.Value, &isErr), nil
+		value := result.Value
+		if isErr {
+			value = settledToolError(value, stored.operation())
+		}
+		return mcpText(value, &isErr), nil
 	}
 	if slices.Contains(artifactTools, name) && str0(c.Workdir) != "" {
 		return artifactCall(c, name, q, dbExec{db})

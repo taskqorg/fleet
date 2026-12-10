@@ -64,6 +64,12 @@ func TestAgentGapRules(t *testing.T) {
 		{gapFailure{Source: "agent", Tool: "read", Connection: "project-browser", Text: "Mcp error: -32602: Browser operation failed [page-not-open]. Action refused before dispatch."}, "", ""},
 		{gapFailure{Source: "agent", Tool: "evaluate", Connection: "project-browser", Text: "Mcp error: -32602: Browser operation failed [page-evaluation-failed]. Outcome unknown. No replay performed."}, "other", "Mcp error: -32602: Browser operation failed [page-evaluation-failed]. Outcome unknown. No replay performed."},
 		{gapFailure{Source: "agent", Tool: "task_page", Connection: "fleet", Text: `{"error":"Coordinator rejected delegation","message":"Unknown filter field archived","statusCode":400}`}, "fleet-refused:task_page", `{"error":"Coordinator rejected delegation","message":"Unknown filter field archived","statusCode":400}`},
+		{gapFailure{Source: "agent", Tool: "problem_update", Connection: "fleet", Text: `{"error":"Coordinator rejected delegation","message":"The problem is closed","statusCode":409}`}, "", ""},
+		{gapFailure{Source: "agent", Tool: "problem_update", Connection: "fleet", Text: `{"error":"Coordinator rejected delegation","statusCode":409,"message":"The problem is closed"}`}, "", ""},
+		{gapFailure{Source: "agent", Tool: "problem_update", Connection: "fleet", Text: `{"error":"Coordinator rejected delegation","message":"Only the problem's owner bot or the owner acts on it","statusCode":403}`}, "fleet-refused:problem_update", `{"error":"Coordinator rejected delegation","message":"Only the problem's owner bot or the owner acts on it","statusCode":403}`},
+		{gapFailure{Source: "agent", Tool: "problem_update", Connection: "fleet", Text: `{"error":"Coordinator rejected delegation","message":"Resolve the task blocker. Fleet clears the stall when it observes recovery.","statusCode":409}`}, "fleet-refused:problem_update", `{"error":"Coordinator rejected delegation","message":"Resolve the task blocker. Fleet clears the stall when it observes recovery.","statusCode":409}`},
+		{gapFailure{Source: "agent", Tool: "problem_update", Connection: "fleet", Text: `{"error":"Coordinator rejected delegation","message":"Task recovery Problems cannot use watching. Follow problem_recover or problem_escalate.","statusCode":409}`}, "fleet-refused:problem_update", `{"error":"Coordinator rejected delegation","message":"Task recovery Problems cannot use watching. Follow problem_recover or problem_escalate.","statusCode":409}`},
+		{gapFailure{Source: "agent", Tool: "problem_escalate", Connection: "fleet", Text: `{"error":"Coordinator rejected delegation","message":"The problem is closed","statusCode":409}`}, "fleet-refused:problem_escalate", `{"error":"Coordinator rejected delegation","message":"The problem is closed","statusCode":409}`},
 		{gapFailure{Source: "agent", Tool: "board_read", Text: `{"instruction":"Outcome unknown; use agent_tool_result with this requestKey."}`}, "fleet-unconfirmed:board_read", `{"instruction":"Outcome unknown; use agent_tool_result with this requestKey."}`},
 		// A shell command that prints a refusal it read from a file is still only a failed command.
 		{gapFailure{Source: "agent", Tool: "commandExecution", Text: `rg: "Coordinator rejected delegation"`}, "", ""},
@@ -132,6 +138,12 @@ func TestAgentGapEventFailures(t *testing.T) {
 	const telemetryLookup = `{"status":"pending","requestKey":"invented-request","instruction":"Outcome unknown; inspect this request again. The original telemetry read is still pending."}`
 	const rejected = `{"error":"Coordinator rejected delegation","statusCode":403}`
 	const notFound = `{"error":"Coordinator rejected delegation","statusCode":404,"message":"Not found"}`
+	const problemClosed = `{"error":"Coordinator rejected delegation","message":"The problem is closed","statusCode":409}`
+	const problemClosedSettled = `{"error":"Coordinator rejected delegation","message":"The problem is closed","statusCode":409,"tool":"problem_update"}`
+	const problemForbidden = `{"error":"Coordinator rejected delegation","message":"Only the problem's owner bot or the owner acts on it","statusCode":403}`
+	const problemForbiddenSettled = `{"error":"Coordinator rejected delegation","message":"Only the problem's owner bot or the owner acts on it","statusCode":403,"tool":"problem_update"}`
+	const problemOther409 = `{"error":"Coordinator rejected delegation","message":"Resolve the task blocker. Fleet clears the stall when it observes recovery.","statusCode":409}`
+	const escalateClosedSettled = `{"error":"Coordinator rejected delegation","message":"The problem is closed","statusCode":409,"tool":"problem_escalate"}`
 	// Confirmed absence is a completed read. Generic 404s still count on both agent paths.
 	for _, tool := range []string{"design_unsealed_get", "design_review_get"} {
 		var absent rawObject
@@ -158,6 +170,17 @@ func TestAgentGapEventFailures(t *testing.T) {
 		{"mcp__code__poll", "design_unsealed_get", "tool-error", "error", notFound, "fleet-refused:design_unsealed_get"},
 		{"mcp__fleet__design_review_get", "", "", "", notFound, "fleet-refused:design_review_get"},
 		{"mcp__code__poll", "design_review_get", "tool-error", "error", notFound, "fleet-refused:design_review_get"},
+		{"mcp__fleet__problem_update", "", "", "", problemClosed, ""},
+		{"mcp__code__code", "problem_update", "tool-error", "error", problemClosed, ""},
+		{"mcp__code__poll", "problem_update", "tool-error", "error", problemClosed, ""},
+		{"mcp__fleet__agent_tool_result", "", "", "", problemClosedSettled, ""},
+		{"mcp__code__poll", "agent_tool_result", "tool-error", "error", problemClosedSettled, ""},
+		{"mcp__fleet__problem_update", "", "", "", problemForbidden, "fleet-refused:problem_update"},
+		{"mcp__fleet__agent_tool_result", "", "", "", problemForbiddenSettled, "fleet-refused:problem_update"},
+		{"mcp__code__poll", "agent_tool_result", "tool-error", "error", problemForbiddenSettled, "fleet-refused:problem_update"},
+		{"mcp__code__poll", "problem_update", "tool-error", "error", problemOther409, "fleet-refused:problem_update"},
+		{"mcp__fleet__problem_escalate", "", "", "", problemClosed, "fleet-refused:problem_escalate"},
+		{"mcp__fleet__agent_tool_result", "", "", "", escalateClosedSettled, "fleet-refused:problem_escalate"},
 		{"mcp__fleet__agent_tool_result", "", "", "", `{"error":"Request belongs to another command"}`, "fleet-refused:agent_tool_result"},
 	} {
 		reply := tc.reply
