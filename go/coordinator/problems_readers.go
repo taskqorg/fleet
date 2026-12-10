@@ -183,6 +183,9 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 	for _, causeKey := range []string{"paused", "stopped", "silent", "recovery-blocked"} {
 		cause := readerUnavailablePrefix + causeKey
 		if deferredCauses[causeKey] {
+			if id, ok := openByCause[cause]; ok {
+				groupedIDs[id] = true
+			}
 			delete(openByCause, cause)
 		}
 		g := groups[causeKey]

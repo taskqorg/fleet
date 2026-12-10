@@ -907,11 +907,26 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 		_ = busyTx.Rollback(e.ctx)
 		t.Fatal(err)
 	}
-	_ = busyTx.Rollback(e.ctx)
 	var alertState, alertQState string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT p.state, q.state::text FROM problem p JOIN question q ON q.id=p.question_id WHERE p.id=$1`, alertID).
 		Scan(&alertState, &alertQState); err != nil || alertState != "open" || alertQState != "open" {
+		_ = busyTx.Rollback(e.ctx)
 		t.Fatalf("busy active task closed or withdrew valid reader-watch alert: problem=%q question=%q err=%v", alertState, alertQState, err)
+	}
+	// If the deferred reader-watch alert's previous question was withdrawn while the task lock is held,
+	// problemsWatch must also skip re-escalating the deferred alert until lock contention clears.
+	lifecycleSQL(t, e, `UPDATE question SET state='withdrawn' WHERE id=$1`, alertQuestionID)
+	if err := e.appStore.Write(e.ctx, nil, []string{"problems:watch"}, problemsWatch); err != nil {
+		_ = busyTx.Rollback(e.ctx)
+		t.Fatal(err)
+	}
+	_ = busyTx.Rollback(e.ctx)
+	var deferredOpenQuestions int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+		(SELECT state FROM problem WHERE id=$1),
+		(SELECT count(*) FROM question WHERE state='open' AND task_id IS NULL AND data->>'problemId'=$1)`, alertID).
+		Scan(&alertState, &deferredOpenQuestions); err != nil || alertState != "open" || deferredOpenQuestions != 0 {
+		t.Fatalf("deferred reader-watch alert closed or re-escalated while task locked: state=%q openQ=%d err=%v", alertState, deferredOpenQuestions, err)
 	}
 
 	// 2b. Live task_cancel also closes a delivery-nonconvergence Problem whose Fleet card was withdrawn earlier.
