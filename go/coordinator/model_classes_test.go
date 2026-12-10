@@ -389,7 +389,7 @@ func TestCodingModelClassPlacement(t *testing.T) {
 		set("harness", "antigravity", "preference", "prefer")
 		poll(t, "antigravity-test-host", contract.CapabilityStartAccessV1)
 		_, noWrite := start(t, "antigravity-no-sandbox-write", "coding-worker", "codex")
-		if !skippedFor(noWrite, "antigravity", "antigravity sandbox lacks write access") {
+		if !skippedFor(noWrite, "antigravity", "sandbox write: unknown") {
 			t.Fatalf("a host without the sandbox write capability was not skipped: %+v", noWrite)
 		}
 		poll(t, "antigravity-test-host", contract.CapabilityStartAccessV1, contract.CapabilityAntigravitySandboxWriteV1)
