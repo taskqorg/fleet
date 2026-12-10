@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -26,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/net/idna"
 
 	"fleet/coordinator/db"
 )
@@ -452,14 +454,17 @@ func validOAuthRedirectURI(raw string) bool {
 		return false
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Fragment != "" || u.Host == "" {
+	if err != nil || u.Fragment != "" || u.Host == "" || u.User != nil {
+		return false
+	}
+	host := u.Hostname()
+	if host == "" || strings.ContainsAny(host, "* \t\r\n;,") {
 		return false
 	}
 	if u.Scheme == "https" {
 		return true
 	}
 	if u.Scheme == "http" {
-		host := u.Hostname()
 		if host == "localhost" {
 			return true
 		}
@@ -661,10 +666,14 @@ func (a *App) agentHubAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 	}
 	csrf := a.signAuthorizeCSRF(person.Email, params, time.Now().Add(10*time.Minute).Unix())
 	cancelURL := redirectWithQuery(params.RedirectURI, url.Values{"error": {"access_denied"}, "state": {params.State}})
+	formAction := "'self'"
+	if origin := redirectURIOrigin(params.RedirectURI); origin != "" {
+		formAction += " " + origin
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action "+formAction)
 	fmt.Fprintf(w, `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -778,7 +787,105 @@ func (a *App) agentHubAuthorizePost(w http.ResponseWriter, r *http.Request) {
 	if params.State != "" {
 		vals.Set("state", params.State)
 	}
-	http.Redirect(w, r, redirectWithQuery(params.RedirectURI, vals), http.StatusFound)
+	target := redirectWithQuery(params.RedirectURI, vals)
+	if redirectURIOrigin(params.RedirectURI) == "" {
+		// CSP3 form-action cannot express IPv6 literals (e.g. http://[::1]:port); finish the
+		// form POST on 'self' and navigate via meta refresh to the exact validated redirect_uri.
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'")
+		escaped := html.EscapeString(target)
+		fmt.Fprintf(w, `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=%s"><title>Redirecting</title></head><body><p>Redirecting to client… <a href="%s">Continue</a></p></body></html>`, escaped, escaped)
+		return
+	}
+	http.Redirect(w, r, target, http.StatusFound)
+}
+
+func isNumericHostLabel(label string) bool {
+	if label == "" {
+		return false
+	}
+	if strings.HasPrefix(label, "0x") {
+		for i := 2; i < len(label); i++ {
+			c := label[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+		return true
+	}
+	for i := 0; i < len(label); i++ {
+		if label[i] < '0' || label[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isLiteralCSPHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if label == "" {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
+	}
+	// WHATWG URL treats a host ending in a numeric label (e.g. 127.1, 0x7f000001) as a
+	// shortened IPv4 address whose canonical form differs from the raw CSP host spelling.
+	return !isNumericHostLabel(labels[len(labels)-1])
+}
+
+func redirectURIOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ""
+	}
+	host := u.Hostname()
+	if host == "" || strings.ContainsAny(host, "*:") {
+		return ""
+	}
+	port := u.Port()
+	if port != "" {
+		p, err := strconv.Atoi(port)
+		if err != nil || p < 1 || p > 65535 {
+			return ""
+		}
+		port = strconv.Itoa(p)
+	}
+	var cspHost string
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if !addr.Is4() {
+			return ""
+		}
+		cspHost = addr.String()
+	} else {
+		ascii, err := idna.Lookup.ToASCII(host)
+		if err != nil {
+			return ""
+		}
+		ascii = strings.ToLower(ascii)
+		if !isLiteralCSPHost(ascii) {
+			return ""
+		}
+		cspHost = ascii
+	}
+	if port != "" {
+		return scheme + "://" + cspHost + ":" + port
+	}
+	return scheme + "://" + cspHost
 }
 
 func redirectWithQuery(base string, extra url.Values) string {

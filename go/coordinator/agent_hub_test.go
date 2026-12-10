@@ -160,6 +160,10 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("GET /oauth/authorize: got %d (%s)", resp.StatusCode, string(htmlBytes))
 	}
+	wantCSP := "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' http://127.0.0.1:54321"
+	if got := resp.Header.Get("Content-Security-Policy"); got != wantCSP {
+		t.Fatalf("GET /oauth/authorize CSP = %q, want %q", got, wantCSP)
+	}
 	csrfMatch := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindSubmatch(htmlBytes)
 	if len(csrfMatch) != 2 {
 		t.Fatalf("missing csrf token in authorize form: %s", string(htmlBytes))
@@ -762,5 +766,165 @@ func TestAgentAccessHubDisconnectAndReuse(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("revoked-all token: %d, want 401", resp.StatusCode)
+	}
+}
+
+// Requirement: OAuth consent page CSP form-action must allow 'self' plus the exact origin of the
+// validated, registered redirect_uri so Chrome allows the 302 callback redirect after form POST.
+// Risk: Chrome silently blocks the post-submit redirect to loopback or https client callbacks.
+func TestAgentHubAuthorizeCSPFormAction(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.app.agentHubOrigin = "https://mcp.fleet.example"
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	cases := []struct {
+		name        string
+		redirectURI string
+		wantOrigin  string
+	}{
+		{
+			name:        "loopback localhost with port",
+			redirectURI: "http://localhost:54321/callback",
+			wantOrigin:  "http://localhost:54321",
+		},
+		{
+			name:        "loopback ipv4 with port",
+			redirectURI: "http://127.0.0.1:54322/oauth/cb",
+			wantOrigin:  "http://127.0.0.1:54322",
+		},
+		{
+			name:        "https default port",
+			redirectURI: "https://client.example/oauth/callback",
+			wantOrigin:  "https://client.example",
+		},
+		{
+			name:        "https explicit port",
+			redirectURI: "https://client.example:8443/oauth/callback",
+			wantOrigin:  "https://client.example:8443",
+		},
+		{
+			name:        "https unicode host as punycode",
+			redirectURI: "https://bücher.example/oauth/callback",
+			wantOrigin:  "https://xn--bcher-kva.example",
+		},
+		{
+			name:        "loopback ipv6 keeps self only",
+			redirectURI: "http://[::1]:54323/callback",
+			wantOrigin:  "",
+		},
+		{
+			name:        "loopback ipv4-mapped ipv6 uses fallback",
+			redirectURI: "http://[::ffff:127.0.0.1]:54324/callback",
+			wantOrigin:  "",
+		},
+		{
+			name:        "https shortened ipv4 uses fallback",
+			redirectURI: "https://127.1/callback",
+			wantOrigin:  "",
+		},
+	}
+
+	// Wildcard hosts must never be accepted at registration or serialized into CSP form-action.
+	if got := redirectURIOrigin("https://*.example.com/callback"); got != "" {
+		t.Fatalf("redirectURIOrigin(wildcard) = %q, want empty", got)
+	}
+	wildResp, err := client.Post(e.server.URL+"/oauth/register", "application/json", bytes.NewReader(jsonBytes(map[string]any{
+		"client_name":                "Wildcard Client",
+		"redirect_uris":              []string{"https://*.example.com/callback"},
+		"token_endpoint_auth_method": "none",
+	})))
+	if err != nil {
+		t.Fatalf("wildcard DCR: %v", err)
+	}
+	wildResp.Body.Close()
+	if wildResp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("wildcard DCR status = %d, want 400", wildResp.StatusCode)
+	}
+
+	uris := make([]string, 0, len(cases))
+	for _, tc := range cases {
+		uris = append(uris, tc.redirectURI)
+	}
+	resp, err := client.Post(e.server.URL+"/oauth/register", "application/json", bytes.NewReader(jsonBytes(map[string]any{
+		"client_name":                "CSP Test Client",
+		"redirect_uris":              uris,
+		"token_endpoint_auth_method": "none",
+	})))
+	if err != nil {
+		t.Fatalf("DCR: %v", err)
+	}
+	var reg oauthRegisterReply
+	_ = json.NewDecoder(resp.Body).Decode(&reg)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated || reg.ClientID == "" {
+		t.Fatalf("DCR failed (%d): %+v", resp.StatusCode, reg)
+	}
+
+	sum := sha256.Sum256([]byte("test-pkce-verifier-for-csp-header-check-0123456789"))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			q := url.Values{
+				"response_type":         {"code"},
+				"client_id":             {reg.ClientID},
+				"redirect_uri":          {tc.redirectURI},
+				"code_challenge":        {challenge},
+				"code_challenge_method": {"S256"},
+				"state":                 {"st-csp"},
+			}
+			req, _ := http.NewRequest("GET", e.server.URL+"/oauth/authorize?"+q.Encode(), nil)
+			req.Header.Set("Authorization", "Bearer "+e.browserSecret)
+			req.Header.Set("X-Fleet-Person", testOwnerEmail)
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("GET /oauth/authorize: %v", err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("GET /oauth/authorize: got %d (%s)", resp.StatusCode, string(body))
+			}
+			wantCSP := "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
+			if tc.wantOrigin != "" {
+				wantCSP += " " + tc.wantOrigin
+			}
+			if got := resp.Header.Get("Content-Security-Policy"); got != wantCSP {
+				t.Fatalf("Content-Security-Policy = %q, want %q", got, wantCSP)
+			}
+			if tc.wantOrigin == "" {
+				csrfMatch := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindSubmatch(body)
+				if len(csrfMatch) != 2 {
+					t.Fatalf("missing csrf token in authorize form")
+				}
+				form := url.Values{
+					"csrf":                  {string(csrfMatch[1])},
+					"response_type":         {"code"},
+					"client_id":             {reg.ClientID},
+					"redirect_uri":          {tc.redirectURI},
+					"code_challenge":        {challenge},
+					"code_challenge_method": {"S256"},
+					"state":                 {"st-csp"},
+					"label":                 {"IPv6 loopback"},
+				}
+				postReq, _ := http.NewRequest("POST", e.server.URL+"/oauth/authorize", strings.NewReader(form.Encode()))
+				postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				postReq.Header.Set("Authorization", "Bearer "+e.browserSecret)
+				postReq.Header.Set("X-Fleet-Person", testOwnerEmail)
+				postResp, err := client.Do(postReq)
+				if err != nil {
+					t.Fatalf("POST /oauth/authorize (ipv6): %v", err)
+				}
+				postBody, _ := io.ReadAll(postResp.Body)
+				postResp.Body.Close()
+				if postResp.StatusCode != http.StatusOK {
+					t.Fatalf("POST /oauth/authorize (ipv6): got %d, want 200", postResp.StatusCode)
+				}
+				wantPrefix := `http-equiv="refresh" content="0;url=` + tc.redirectURI + `?code=fac_`
+				if !strings.Contains(string(postBody), wantPrefix) || !strings.Contains(string(postBody), `state=st-csp`) {
+					t.Fatalf("POST /oauth/authorize (fallback) missing meta refresh %q: %s", wantPrefix, string(postBody))
+				}
+			}
+		})
 	}
 }
