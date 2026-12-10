@@ -39,6 +39,7 @@ func TestDeliveryRecoverySkipPaths(t *testing.T) {
 		{"task moved", "binding-project-changed"},
 		{"task paused", "task-ineligible-state"},
 		{"forge merged", "forge-merged"},
+		{"merged publishing receipt", "forge-merged"},
 		{"proof past merge", "retained-past-merge"},
 		{"checks running", "forge-work-in-progress"},
 		{"failed check with another still running", "forge-work-in-progress"},
@@ -181,16 +182,22 @@ func TestDeliveryRecoverySkipPaths(t *testing.T) {
 					ciRecoveryRoundKey(ref.Host, ref.Slug, "42", head), ref.Slug, head, run)
 			}
 			item := contract.DeliveryItem{Number: 42, Repo: ref.Slug, Branch: &branch, HeadSha: &head, Stage: contract.DeliveryStagePrOpen}
-			if tc.name == "keyless managed binding" || tc.name == "provider deferral after confirmed closure" || tc.name == "reopened with older cached checks" || tc.name == "reopened in newer repository list" {
+			if tc.name == "keyless managed binding" || tc.name == "provider deferral after confirmed closure" || tc.name == "reopened with older cached checks" || tc.name == "reopened in newer repository list" || tc.name == "merged publishing receipt" {
 				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					state := "OPEN"
+					if tc.name == "merged publishing receipt" {
+						state = "MERGED"
+					}
 					return audit(q, "publishing:"+ref.Slug, "publish_draft", nil, contract.PublishingHostRecord{
-						ProjectId: ptr(project), SourceExecutionId: &run, Number: 42, State: "OPEN",
+						ProjectId: ptr(project), SourceExecutionId: &run, Number: 42, State: state,
 						Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug, HeadSha: head, Branch: branch, BaseBranch: ptr("main"),
 					}, auditExtra{ProjectID: ptr(project)})
 				}); err != nil {
 					t.Fatal(err)
 				}
-				head = strings.Repeat("c", 40)
+				if tc.name != "merged publishing receipt" {
+					head = strings.Repeat("c", 40)
+				}
 			}
 			if tc.name == "pending after read" {
 				read = func(ctx context.Context, _ string, tool string, _ map[string]string) ([]byte, error) {
@@ -208,7 +215,7 @@ func TestDeliveryRecoverySkipPaths(t *testing.T) {
 				switch tc.name {
 				case "no managed binding", "binding query fails":
 					deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{Items: []contract.DeliveryItem{item}, ReadAt: time.Now()}, read)
-				case "binding query fails with retained proof":
+				case "binding query fails with retained proof", "merged publishing receipt":
 					deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 				case "binding query fails with retained exact head":
 					open := deliveryRecoveryOpenList{Exact: map[string]deliveryRecoveryHead{
@@ -248,7 +255,7 @@ func TestDeliveryRecoverySkipPaths(t *testing.T) {
 				count = 2
 			}
 			assertDeliveryRecoverySkip(t, e, task, target.key(), head, tc.cause, count)
-			if tc.name == "keyless managed binding" {
+			if tc.name == "keyless managed binding" || tc.name == "merged publishing receipt" {
 				deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, nil)
 				assertDeliveryRecoverySkip(t, e, task, target.key(), head, tc.cause, 1)
 			}
@@ -1054,11 +1061,19 @@ func TestDeliveryRecoveryClearsOnlyItsObsoleteOwnerDecision(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	lifecycleSQL(t, e, "UPDATE task SET held_by=$2 WHERE id=$1", id, testOwnerEmail)
 	pass(false)
 	problem := assertTaskRecoveryProblem(t, e, id, deliveryRecoveryCause, "No operator recovery control is eligible")
 	var ownerDecision string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT question_id FROM problem WHERE id=$1", problem).Scan(&ownerDecision); err != nil {
 		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, "UPDATE task SET held_by=NULL WHERE id=$1", id)
+	pass(false)
+	var updatedText, retainedDecision string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT text, question_id FROM problem WHERE id=$1", problem).Scan(&updatedText, &retainedDecision); err != nil ||
+		!strings.Contains(updatedText, "unresolved dependency") || retainedDecision != ownerDecision {
+		t.Fatalf("Problem did not refresh its blocker and keep the owner decision: %q, %s (%v)", updatedText, retainedDecision, err)
 	}
 	other := newID()
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,state,asked_by,addressed_to,data)

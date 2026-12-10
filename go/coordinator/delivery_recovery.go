@@ -311,6 +311,14 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 		workers = nil
 		cause = "binding-read-error"
 	}
+	for _, worker := range workers {
+		if worker.State == "merged" {
+			target := open.target(ref, worker)
+			if err := target.skipPass(ctx, a, "", "forge-merged"); err != nil {
+				log.Printf("delivery recovery %s: %v", target.key(), err)
+			}
+		}
+	}
 	open = open.withExactFacts(deliveryRecoveryBranchFacts(ctx, a, ref, projects, open, workers, activity))
 	if (read == nil || cause == "binding-read-error") && len(open.ClosedHeads) > 0 {
 		if err := deliveryRecoveryBranchSkips(ctx, a, ref, projects, open, workers, ""); err != nil {
@@ -360,7 +368,7 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 		target.latestChange = latestChange
 		target.checkSourceBranch = a.closedChangeReopen != nil
 		if worker.State == "merged" {
-			continue // Retained to supersede older closed changes.
+			continue // The terminal receipt was audited before polling the open bindings.
 		}
 		if worker.Abandoned {
 			if err := target.skipPass(ctx, a, "", "closed-change-abandoned"); err != nil {
@@ -960,10 +968,7 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 		blocked = "Fleet could not establish an eligible operator recovery control"
 	}
 	// An owner decision fences the recovery controls, so ask only when none is eligible.
-	if ownDecision.ID != "" {
-		if blocked != "" && code != deliveryClosed {
-			return target.skip(q, head, "owner-decision-pending")
-		}
+	if ownDecision.ID != "" && (blocked == "" || code == deliveryClosed) {
 		if err := withdrawDeliveryRecoveryDecision(q, t, ownDecision, "A delivery recovery control is now eligible"); err != nil {
 			return err
 		}
@@ -983,6 +988,7 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 		"reason": reason, "code": string(code), "change": target.key(),
 		"head": firstString(head, target.listedHead, target.worker.Head), "nextAction": control,
 	}}
+	unchangedDecision := ownDecision.ID != "" && open.QuestionID != nil && open.Text == text
 	if open.ID == "" {
 		if err := problemRaise(q, "task-recovery", p); err != nil {
 			return err
@@ -1000,7 +1006,10 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 			return err
 		}
 		if existing.State == db.QuestionStateOpen {
-			return target.skip(q, head, "owner-decision-pending")
+			if unchangedDecision {
+				return target.skip(q, head, "owner-decision-pending")
+			}
+			return nil
 		}
 	}
 	if owner == "" {

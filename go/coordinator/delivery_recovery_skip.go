@@ -491,7 +491,7 @@ func (target deliveryRecoveryTarget) skipPass(ctx context.Context, a *App, head,
 		if err := q.db().TaskLifecycleLock(q.ctx(), deref(target.worker.TaskID)); err != nil {
 			return err
 		}
-		if cause == "forge-closed" {
+		if cause == "forge-closed" || cause == "forge-merged" {
 			task := db.Task{ID: deref(target.worker.TaskID), ProjectID: target.worker.ProjectID}
 			if err := closeDeliveryRecoveryProblem(q, task, target, true); err != nil {
 				return err
@@ -523,6 +523,9 @@ func deliveryRecoveryBranchSkips(ctx context.Context, a *App, ref contract.RepoR
 	}
 	if cause == "" {
 		for _, w := range workers {
+			if w.State == "merged" {
+				continue // The pass already recorded this terminal receipt.
+			}
 			target := open.target(ref, w)
 			if !target.closedAt.IsZero() {
 				closedTargets = append(closedTargets, target)
