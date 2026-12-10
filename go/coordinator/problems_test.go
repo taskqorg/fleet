@@ -734,3 +734,172 @@ func TestProblemOwnerFollowsBotPause(t *testing.T) {
 		t.Fatalf("after the breaker resume the Problem is owned by %q, want %s", got, projectBot)
 	}
 }
+
+func TestProblemDutyActionsCount(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project, bot, dutySession = "fleet", "duty-actions-bot", "duty-actions-session"
+	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ($1,$2,$3,1)`, bot, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you, created_at, duty)
+		VALUES ($1,1,'HAL0','','pm','','','','',false,now(),'{"problems":{"system":true,"projects":["fleet"]}}')`, bot)
+	lifecycleSQL(t, e, `INSERT INTO session (id, project_id, bot_id) VALUES ($1,$2,$3)`, dutySession, project, bot)
+
+	newBotRun := func() string {
+		t.Helper()
+		id := newID()
+		lifecycleSQL(t, e, `INSERT INTO execution (id, project_id, kind, state, session_id, bot_id, data)
+			VALUES ($1,$2,'agent_run','running',$3,$4,'{"botContext":{"cause":"needs_you"}}'::jsonb)`, id, project, dutySession, bot)
+		return id
+	}
+	settle := func(runID string) bool {
+		t.Helper()
+		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE id=$1`, runID)
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return settleBotRun(q, runID)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var quiet bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (data->>'automationQuiet')::boolean FROM execution WHERE id=$1`, runID).Scan(&quiet); err != nil {
+			t.Fatal(err)
+		}
+		return quiet
+	}
+	dutyReq := func(runID string) *Request {
+		req := scopedRequest(e.ctx, e.app, &Person{Email: testOwnerEmail, Owner: true})
+		req.agent = "execution:" + runID
+		return req
+	}
+	raiseDigest := func(cause string) db.Problem {
+		t.Helper()
+		var p db.Problem
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			id, err := problemRaiseID(q, "digest-rules", Problem{Cause: cause, ProjectID: project, Text: "Digest rule fired"})
+			if err != nil {
+				return err
+			}
+			p, err = q.db().ProblemGet(q.ctx(), id)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+
+	// Digest wake text includes the problem:digest:* guidance line.
+	pDigest := raiseDigest("problem:digest:flow-stall")
+	var wakeLines []string
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		var err error
+		wakeLines, _, err = problemWakeBatch(q, bot, time.Now())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const wantDigestLine = "For problem:digest:* causes: link an existing task or create a held task in the Fleet project, then set watching or snooze with a reason."
+	if !slices.Contains(wakeLines, wantDigestLine) {
+		t.Fatalf("digest wake text missing guidance line: %q", wakeLines)
+	}
+
+	// 1. A run that only links work writes an audit row on problem:P-n and is not quiet.
+	workRun := newBotRun()
+	if _, err := e.app.runOp(dutyReq(workRun), "problem_update", jsonBytes(doc{"id": pDigest.ID, "work": "T-FLT-901"}), nil); err != nil {
+		t.Fatal(err)
+	}
+	var auditCount int
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT count(*) FROM audit_log WHERE target=$1 AND field='work' AND actor=$2`,
+		"problem:"+problemCode(pDigest.Seq), "execution:"+workRun).Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatalf("work audit rows = %d (%v), want 1", auditCount, err)
+	}
+	if settle(workRun) {
+		t.Fatal("run that linked work was marked quiet")
+	}
+
+	// A phase change also writes an audit row and is not quiet.
+	phaseRun := newBotRun()
+	if _, err := e.app.runOp(dutyReq(phaseRun), "problem_update", jsonBytes(doc{"id": pDigest.ID, "phase": "working"}), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT count(*) FROM audit_log WHERE target=$1 AND field='phase' AND actor=$2`,
+		"problem:"+problemCode(pDigest.Seq), "execution:"+phaseRun).Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatalf("phase audit rows = %d (%v), want 1", auditCount, err)
+	}
+	if settle(phaseRun) {
+		t.Fatal("run that changed phase was marked quiet")
+	}
+
+	// 2. A note-only run writes no audit row and is quiet.
+	noteRun := newBotRun()
+	if _, err := e.app.runOp(dutyReq(noteRun), "problem_update", jsonBytes(doc{"id": pDigest.ID, "note": "still observing"}), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT count(*) FROM audit_log WHERE actor=$1`, "execution:"+noteRun).Scan(&auditCount); err != nil || auditCount != 0 {
+		t.Fatalf("note-only audit rows = %d (%v), want 0", auditCount, err)
+	}
+	if !settle(noteRun) {
+		t.Fatal("note-only run was not marked quiet")
+	}
+
+	// 3. A snooze without a note on a digest Problem gives 400; with a note it succeeds.
+	snoozeRun := newBotRun()
+	for _, body := range []doc{
+		{"id": pDigest.ID, "phase": "snoozed"},
+		{"id": pDigest.ID, "phase": "snoozed", "note": "   "},
+	} {
+		_, err := e.app.runOp(dutyReq(snoozeRun), "problem_update", jsonBytes(body), nil)
+		if refusal, ok := errors.AsType[*HTTPError](err); !ok || refusal.Code != 400 {
+			t.Fatalf("bot snooze without note (%v): got %v, want 400", body, err)
+		}
+	}
+	if _, err := e.app.runOp(dutyReq(snoozeRun), "problem_update", jsonBytes(doc{
+		"id": pDigest.ID, "phase": "snoozed", "note": "held task T-FLT-901 tracks this",
+	}), nil); err != nil {
+		t.Fatalf("bot snooze with note failed: %v", err)
+	}
+
+	// 4. A digest Problem with work set shows as handled (not flagged silent by reader-watch).
+	pHandled := raiseDigest("problem:digest:handled-work")
+	handleRun := newBotRun()
+	if _, err := e.app.runOp(dutyReq(handleRun), "problem_update", jsonBytes(doc{"id": pHandled.ID, "work": "T-FLT-902"}), nil); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE id=$1`, handleRun)
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded' WHERE id=$1`, snoozeRun)
+	lifecycleSQL(t, e, `UPDATE problem SET opened_at=now()-interval '2 hours', phase_at=now()-interval '2 hours' WHERE id=$1`, pHandled.ID)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		_, err := reconcileUnavailableReaders(q, time.Now())
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var silentCount int
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`, readerUnavailablePrefix+"silent").Scan(&silentCount); err != nil || silentCount != 0 {
+		t.Fatalf("digest Problem with work set was flagged silent (%d, %v)", silentCount, err)
+	}
+
+	// 5. Three quiet wakes still give stuck.
+	pStuck := raiseDigest("problem:digest:three-quiet-wakes")
+	wakeRun := newBotRun()
+	for i := 1; i <= problemStuckWakes; i++ {
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return recordProblemWake(q, []string{pStuck.ID}, wakeRun, false)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var phase string
+		var wakes int32
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT phase, quiet_wakes FROM problem WHERE id=$1`, pStuck.ID).Scan(&phase, &wakes); err != nil {
+			t.Fatal(err)
+		}
+		wantPhase := "new"
+		if i == problemStuckWakes {
+			wantPhase = "stuck"
+		}
+		if phase != wantPhase || int(wakes) != i {
+			t.Fatalf("after wake %d: phase=%q quiet_wakes=%d, want phase=%q quiet_wakes=%d", i, phase, wakes, wantPhase, i)
+		}
+	}
+}
