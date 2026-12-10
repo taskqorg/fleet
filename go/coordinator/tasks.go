@@ -1427,7 +1427,7 @@ type acceptTask struct {
 	ProjectID              *string
 	EarlierResult          bool
 	AutoAccept             bool
-	InstalledDeliveryOffer bool
+	FailedCheckExecutionID string
 }
 
 // requestAcceptance asks the task's acceptance question with the given artifacts (default: its stored originals). An open
@@ -1447,7 +1447,7 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		resultDelivery = nil
 	}
 	var selected taskAcceptanceResult
-	if t.InstalledDeliveryOffer && delivery != nil {
+	if t.FailedCheckExecutionID != "" && delivery != nil {
 		row, err := taskLoad(q, t.ID)
 		if err != nil {
 			return "", err
@@ -1455,6 +1455,9 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &row.ID})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return "", err
+		}
+		if latest.ID != t.FailedCheckExecutionID {
+			return "", fail(409, "The installed delivery is not eligible for an operator offer")
 		}
 		var ok bool
 		selected, ok, err = installedDeliveryFailedCheckResult(q, row, latest, pending, delivery)
@@ -1495,8 +1498,8 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		ArtifactIds            []string          `json:"artifactIds"`
 		EarlierResult          bool              `json:"earlierResult,omitempty"`
 		Delivery               *deliveryMergedPR `json:"delivery,omitempty"`
-		InstalledDeliveryOffer bool              `json:"installedDeliveryOffer,omitempty"`
-	}{ArtifactIds: ids, EarlierResult: t.EarlierResult, Delivery: delivery, InstalledDeliveryOffer: t.InstalledDeliveryOffer}
+		FailedCheckExecutionID string            `json:"failedCheckExecutionId,omitempty"`
+	}{ArtifactIds: ids, EarlierResult: t.EarlierResult, Delivery: delivery, FailedCheckExecutionID: t.FailedCheckExecutionID}
 	ask := questionAsk{Kind: "acceptance", TaskID: t.ID, ProjectID: deref(t.ProjectID), Text: body, Options: jsonBytes([]string{"accepted", "rejected"}),
 		AskedBy: &askedBy, ExecutionID: strPtr(selected.id), Data: jsonBytes(data)}
 	if t.AutoAccept {
@@ -1509,7 +1512,7 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 			decodeErr = json.Unmarshal(question.Data, &data)
 		}
 		if decodeErr == nil && deref(question.ExecutionID) == selected.id && data.EarlierResult == t.EarlierResult &&
-			data.InstalledDeliveryOffer == t.InstalledDeliveryOffer {
+			data.FailedCheckExecutionID == t.FailedCheckExecutionID {
 			if delivery != nil && selected.matches(data.ArtifactIds) {
 				if data.Delivery == nil {
 					return question.ID, q.db().TaskAcceptanceRecordDelivery(q.ctx(), db.TaskAcceptanceRecordDeliveryParams{
@@ -1592,7 +1595,7 @@ type questionData struct {
 	TaskRecovery           string             `json:"taskRecovery,omitempty"`
 	ArtifactIds            []string           `json:"artifactIds"`
 	Delivery               *deliveryMergedPR  `json:"delivery,omitempty"`
-	InstalledDeliveryOffer bool               `json:"installedDeliveryOffer,omitempty"`
+	FailedCheckExecutionID string             `json:"failedCheckExecutionId,omitempty"`
 }
 
 func sameDeliveryRef(a, b *deliveryMergedPR) bool {

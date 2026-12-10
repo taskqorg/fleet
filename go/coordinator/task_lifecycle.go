@@ -791,7 +791,7 @@ func settleExpiredRecovery(q *Request, now, deadline time.Time, t db.Task, lates
 		return "", time.Time{}, err
 	}
 	if botOffer.ID != "" {
-		if _, err := offerTaskRecoveryResult(q, current, latest); err == nil {
+		if _, err := offerTaskRecoveryResult(q, current, latest, false); err == nil {
 			return "acceptance pending", time.Time{}, nil
 		} else if conflict := (*HTTPError)(nil); !errors.As(err, &conflict) || conflict.Code != 409 {
 			return "", time.Time{}, err

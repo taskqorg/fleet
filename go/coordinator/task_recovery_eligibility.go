@@ -51,7 +51,7 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 			case "retry":
 				err = previewTaskRecoveryRetry(q, t, latest, kind, operatorRetry)
 			case "offer":
-				err = previewTaskRecoveryOffer(q, t, latest)
+				err = previewTaskRecoveryOffer(q, t, latest, operator)
 			case "complete_with_gap":
 				_, err = planRecoveryDeliveredGap(q, t)
 			case "supersede":
@@ -115,8 +115,8 @@ func previewTaskRecoveryRetry(q *Request, t db.Task, latest db.TaskAcceptanceExe
 	return nil
 }
 
-func previewTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) error {
-	offer, err := planTaskRecoveryOffer(q, t, latest)
+func previewTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, operator bool) error {
+	offer, err := planTaskRecoveryOffer(q, t, latest, operator)
 	if err != nil || offer.existing.ID != "" || !offer.task.AutoAccept {
 		return err
 	}

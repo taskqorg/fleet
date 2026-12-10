@@ -212,24 +212,34 @@ func TestProblemRecoverInstalledDeliveryGap(t *testing.T) {
 func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const project = "fleet"
+	const bot, dutyRun = "failed-check-offer-duty", "failed-check-offer-duty-run"
 	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
 		"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
 			"repos": []doc{{"remote": "https://github.com/taskqorg/fleet.git"}}, "integration": doc{"autoAccept": true}},
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented delivery fixture."}},
 	}}, e.ownerHeaders(), &doc{})
+	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ($1,$2,$3,1)`, bot, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+		VALUES ($1,1,'Duty','Recovery','pm','','','','UTC',true,'{"problems":{"system":true}}')`, bot)
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,bot_id,directed_by)
+		VALUES ($1,'agent_run','running','confirmed',$2,$3)`, dutyRun, bot, testOwnerEmail)
 	const failedSummary = "Managed Chromium returned HTTP 500 on System > Triggers."
 
 	for _, tc := range []struct {
-		name            string
-		visual          bool
-		publisherReport bool
-		typedCheck      string
-		registeredCheck bool
-		expectOffer     bool
+		name               string
+		visual             bool
+		publisherReport    bool
+		typedCheck         string
+		registeredCheck    bool
+		tailStartedBefore  bool
+		expectOffer        bool
+		expectDutyRefused  bool
+		verifySecondFailed bool
 	}{
-		{name: "prose-only visual", visual: true, expectOffer: true},
-		{name: "prose-only non-visual", expectOffer: true},
+		{name: "prose-only visual", visual: true, expectOffer: true, expectDutyRefused: true, verifySecondFailed: true},
+		{name: "prose-only non-visual", expectOffer: true, expectDutyRefused: true},
 		{name: "prose-only non-visual with publisher report", publisherReport: true, expectOffer: true},
+		{name: "failed turn started before publisher ended", visual: true, tailStartedBefore: true, expectOffer: false},
 		{name: "typed live check", typedCheck: "Verify the installed route on prod", expectOffer: false},
 		{name: "registered live check", visual: true, registeredCheck: true, expectOffer: false},
 	} {
@@ -269,9 +279,13 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 			sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
 				VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,
 				publisher, task, session, project, testOwnerEmail, merged.Add(-5*time.Minute), merged.Add(-time.Minute), jsonBytes(pubData))
+			tailStart := merged.Add(time.Minute)
+			if tc.tailStartedBefore {
+				tailStart = merged.Add(-2 * time.Minute)
+			}
 			sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
 				VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,
-				tail, task, session, project, testOwnerEmail, merged.Add(time.Minute), now.Add(-time.Minute),
+				tail, task, session, project, testOwnerEmail, tailStart, now.Add(-time.Minute),
 				jsonBytes(doc{"report": doc{"outcome": "failed", "summary": failedSummary}}))
 			if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
 				extra := auditExtra{ProjectID: ptr(project)}
@@ -367,6 +381,19 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 				t.Fatalf("unexpected complete_with_gap response: %d %v", gapStatus, gapBody)
 			}
 
+			// Assigned duty bot must not use the operator-only installed-delivery offer.
+			if tc.expectDutyRefused {
+				err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+					q.person = &Person{Email: testOwnerEmail, Owner: true}
+					q.agent = "execution:" + dutyRun
+					_, err := e.app.runOp(q, "problem_recover", jsonBytes(doc{"id": problem, "action": "offer", "reason": "Duty offer attempt"}), nil)
+					return err
+				})
+				if err == nil {
+					t.Fatal("expected duty bot offer to be refused")
+				}
+			}
+
 			if offerAction.Status != "eligible" {
 				t.Fatalf("expected offer eligible, preview=%+v reason=%q", offerAction, deref(offerAction.Reason))
 			}
@@ -398,6 +425,47 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 			}
 			if qState != "open" {
 				t.Fatalf("lifecycle wake withdrew operator offer: state=%s", qState)
+			}
+
+			if tc.verifySecondFailed {
+				secondFailed := newID()
+				const secondSummary = "Second failed verification turn."
+				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+					VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,
+					secondFailed, task, session, project, testOwnerEmail, now.Add(-30*time.Second), now,
+					jsonBytes(doc{"report": doc{"outcome": "failed", "summary": secondSummary}}))
+				if code, _ := e.callJSON(t, "POST", "/api/ops/questions_answer",
+					doc{"questionId": *recoverReply.QuestionId, "answer": "accepted"}, e.ownerHeaders()); code != 409 {
+					t.Fatalf("expected 409 answering stale offer after second failed turn, got %d", code)
+				}
+				if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+					row, err := taskLoad(q, task)
+					if err != nil {
+						return err
+					}
+					return taskRecoveryProblem(q, row, secondFailed, session, secondSummary, "delivery")
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var secondReply contract.ProblemRecoverReply
+				e.opInto(t, "problem_recover",
+					doc{"id": problem, "action": "offer", "reason": "Re-offer after second failed turn"}, e.ownerHeaders(), &secondReply)
+				if deref(secondReply.QuestionId) == "" || *secondReply.QuestionId == *recoverReply.QuestionId {
+					t.Fatalf("expected fresh acceptance question after second failed turn, got %+v", secondReply)
+				}
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id=$1`, *recoverReply.QuestionId).Scan(&qState); err != nil {
+					t.Fatal(err)
+				}
+				if qState != "withdrawn" {
+					t.Fatalf("expected stale offer withdrawn when re-offered after second failed turn, got %s", qState)
+				}
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM question WHERE id=$1`, *secondReply.QuestionId).Scan(&qText); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(qText, "not checked: "+secondSummary) {
+					t.Fatalf("expected refreshed summary in new offer, got %q", qText)
+				}
+				recoverReply = secondReply
 			}
 
 			// Human operator can accept the offer and complete the task.

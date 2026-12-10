@@ -138,7 +138,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 			auditNote = recoveryExhaustedStall
 		}
 	case "offer":
-		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest)
+		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest, operator)
 	case "complete_with_gap":
 		var plan deliveredGap
 		plan, err = planRecoveryDeliveredGap(q, t)
@@ -1027,7 +1027,7 @@ type taskRecoveryOffer struct {
 	text     *string
 }
 
-func planTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (taskRecoveryOffer, error) {
+func planTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, operator bool) (taskRecoveryOffer, error) {
 	var offer taskRecoveryOffer
 	existing, err := q.db().TaskBotAcceptance(q.ctx(), &t.ID)
 	if err == nil {
@@ -1048,23 +1048,25 @@ func planTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return offer, err
 	}
-	if result, ok, err := installedDeliveryFailedCheckResult(q, t, latest, false, nil); err != nil {
-		return offer, err
-	} else if ok {
-		summary, err := failedTurnSummary(q, latest)
-		if err != nil {
+	if operator {
+		if result, ok, err := installedDeliveryFailedCheckResult(q, t, latest, false, nil); err != nil {
 			return offer, err
+		} else if ok {
+			summary, err := failedTurnSummary(q, latest)
+			if err != nil {
+				return offer, err
+			}
+			pr := *result.delivery
+			offerText := fmt.Sprintf("PR #%d (%s) merged and delivered. Accept the result of: %s\n\nnot checked: %s", pr.Number, pr.Repo, t.Title, summary)
+			if pr.Release != "" {
+				offerText = fmt.Sprintf("PR #%d (%s) merged and delivered (%s). Accept the result of: %s\n\nnot checked: %s", pr.Number, pr.Repo, pr.Release, t.Title, summary)
+			}
+			offer.task = acceptTask{ID: t.ID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: true, FailedCheckExecutionID: latest.ID}
+			offer.result = result
+			offer.delivery = result.delivery
+			offer.text = &offerText
+			return offer, nil
 		}
-		pr := *result.delivery
-		offerText := fmt.Sprintf("PR #%d (%s) merged and delivered. Accept the result of: %s\n\nnot checked: %s", pr.Number, pr.Repo, t.Title, summary)
-		if pr.Release != "" {
-			offerText = fmt.Sprintf("PR #%d (%s) merged and delivered (%s). Accept the result of: %s\n\nnot checked: %s", pr.Number, pr.Repo, pr.Release, t.Title, summary)
-		}
-		offer.task = acceptTask{ID: t.ID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: true, InstalledDeliveryOffer: true}
-		offer.result = result
-		offer.delivery = result.delivery
-		offer.text = &offerText
-		return offer, nil
 	}
 	earlier := idleExecutionNeedsDecision(latest)
 	result, err := eligibleTaskResult(q, t.ID, earlier, false, false, nil)
@@ -1093,8 +1095,8 @@ func planTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 	return offer, nil
 }
 
-func offerTaskRecoveryResult(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (*string, error) {
-	offer, err := planTaskRecoveryOffer(q, t, latest)
+func offerTaskRecoveryResult(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, operator bool) (*string, error) {
+	offer, err := planTaskRecoveryOffer(q, t, latest, operator)
 	if err != nil {
 		return nil, err
 	}

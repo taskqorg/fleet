@@ -1032,15 +1032,26 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 	if !taskDeliveryInstalled(pr) || !deliveryRepositoryAllowed(policy, pr) || !taskSelectsRetainedDelivery(t, req, pr, policy) {
 		return none, false, nil
 	}
+	if deliverySupersedesExecution(pr, latest.EndedAt, "failed") {
+		return none, false, nil
+	}
 	if expected != nil && !sameDeliveryRef(&pr, expected) {
 		return none, false, errAcceptanceDeliveryProof
 	}
 	var result taskAcceptanceResult
+	var pubEndedAt *time.Time
 	if needsDesignSelection(t) || minorUITask(t) {
 		result, err = visualPublishedResult(q, t, pr, !deliverySuppliesResult(t, pr), false, false)
 		result, err = checkInstalledArtifactRefusals(q, t, &pr, result, err)
 		if err != nil {
 			return none, false, err
+		}
+		if result.id != "" {
+			pubRun, findErr := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &result.id})
+			if findErr != nil && !errors.Is(findErr, pgx.ErrNoRows) {
+				return none, false, findErr
+			}
+			pubEndedAt = pubRun.EndedAt
 		}
 	} else {
 		ref, parseErr := url.Parse(pr.URL)
@@ -1087,8 +1098,10 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 		if err != nil {
 			return none, false, err
 		}
+		pubEndedAt = run.EndedAt
 	}
-	if result.id == "" || result.id == latest.ID {
+	if result.id == "" || result.id == latest.ID || pubEndedAt == nil || !latest.EndedAt.After(*pubEndedAt) ||
+		latest.StartedAt != nil && latest.StartedAt.Before(*pubEndedAt) {
 		return none, false, nil
 	}
 	rejected, err := deliveryRejectedEarlier(q, t.ID, result.id, pr)
@@ -1310,7 +1323,7 @@ func checkRetiredRecoveryOffer(q *Request, offerID, askedBy string) error {
 }
 
 func eligibleOfferedTaskResult(q *Request, taskID, offerID string, data questionData, pending bool, askedBy string) (taskAcceptanceResult, error) {
-	if data.InstalledDeliveryOffer && data.Delivery != nil {
+	if data.FailedCheckExecutionID != "" && data.Delivery != nil {
 		t, err := taskLoad(q, taskID)
 		if err != nil {
 			return taskAcceptanceResult{}, err
@@ -1318,6 +1331,9 @@ func eligibleOfferedTaskResult(q *Request, taskID, offerID string, data question
 		latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return taskAcceptanceResult{}, err
+		}
+		if latest.ID != data.FailedCheckExecutionID {
+			return taskAcceptanceResult{}, fail(409, "The offer no longer matches the eligible result")
 		}
 		selected, ok, err := installedDeliveryFailedCheckResult(q, t, latest, pending, data.Delivery)
 		if err != nil {
@@ -1697,7 +1713,7 @@ func earlierDeliveryOffer(q *Request, t db.Task, pr deliveryMergedPR) (bool, err
 			return false, err
 		}
 		var selected taskAcceptanceResult
-		if data.InstalledDeliveryOffer && data.Delivery != nil {
+		if data.FailedCheckExecutionID != "" && data.Delivery != nil {
 			selected, err = eligibleOfferedTaskResult(q, t.ID, offer.ID, data, pending, deref(offer.AskedBy))
 		} else if needsDesignSelection(t) || minorUITask(t) {
 			if data.Delivery == nil {
