@@ -31,7 +31,7 @@ WHERE a.target = 'publishing:' || $1::text
  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
  AND t.state IN ('in_progress', 'waiting') AND t.tombstoned_at IS NULL
 ORDER BY a.project_id, a.value->>'number', a.seq DESC
-) latest WHERE state IN ('open', 'opened', 'closed')
+) latest WHERE state IN ('open', 'opened', 'closed', 'merged')
  AND NOT EXISTS (
   SELECT 1 FROM audit_log d
   WHERE d.target = 'task:' || latest.task_id
@@ -61,7 +61,7 @@ type DeliveryCIWorkersRow struct {
 	State       string
 }
 
-// Bind open and un-abandoned closed changes to the task that owns their managed publishing receipt.
+// Bind open, un-abandoned closed, and merged changes to the task that owns their managed publishing receipt.
 func (q *Queries) DeliveryCIWorkers(ctx context.Context, arg DeliveryCIWorkersParams) ([]DeliveryCIWorkersRow, error) {
 	rows, err := q.db.Query(ctx, deliveryCIWorkers,
 		arg.Repo,

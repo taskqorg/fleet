@@ -362,8 +362,9 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 		if live, err := readLiveGitLabMR(ctx, a, project, &cc); err != nil {
 			reopenErr = err
 			unconfirmed = true
+		} else if err := applyLiveGitLabMR(&o, live, &cc); err != nil {
+			reopenErr = err
 		} else {
-			o.head, o.closed, o.merged = live.SHA, live.State == "closed", live.State == "merged"
 			readErr = nil
 		}
 	}
@@ -479,6 +480,47 @@ func readLiveGitLabMR(ctx context.Context, a *App, project string, cc *closedCha
 	return mr, nil
 }
 
+func gitlabMRIdentityMatches(mr glMR, cc *closedChangeDecision) bool {
+	return strconv.FormatInt(mr.IID, 10) == cc.Number &&
+		mr.SourceProjectID > 0 && mr.SourceProjectID == mr.TargetProjectID &&
+		mr.SourceBranch == cc.Branch &&
+		mr.TargetBranch == cc.BaseBranch &&
+		contract.ValidPublishingSHA(mr.SHA)
+}
+
+func applyLiveGitLabMR(o *deliveryRecoveryObservation, live glMR, cc *closedChangeDecision) error {
+	if !gitlabMRIdentityMatches(live, cc) {
+		return errors.New("GitLab merge request no longer matches its managed repository, branch or target")
+	}
+	switch live.State {
+	case "merged":
+		o.head, o.closed, o.merged = live.SHA, false, true
+		return nil
+	case "closed":
+		o.head, o.closed, o.merged = live.SHA, true, false
+		return nil
+	case "opened":
+		o.head, o.closed, o.merged = live.SHA, false, false
+		return nil
+	default:
+		return fmt.Errorf("GitLab returned an unexpected merge request state %q", live.State)
+	}
+}
+
+func verifyGitLabReopenResponse(raw []byte, cc *closedChangeDecision) error {
+	var mr glMR
+	if err := json.Unmarshal(raw, &mr); err != nil ||
+		mr.IID == 0 || mr.State == "" ||
+		mr.SourceProjectID <= 0 || mr.TargetProjectID <= 0 ||
+		mr.SourceBranch == "" || mr.TargetBranch == "" || mr.SHA == "" {
+		return closedReopenUnconfirmedErr{err: errors.New("forge returned an incomplete reopen response")}
+	}
+	if !gitlabMRIdentityMatches(mr, cc) || mr.State != "opened" || (cc.Head != "" && mr.SHA != cc.Head) {
+		return errors.New("forge did not confirm that the closed merge request reopened on the expected head")
+	}
+	return nil
+}
+
 func reopenClosedChangeOnForge(ctx context.Context, a *App, project string, cc *closedChangeDecision) error {
 	if a != nil && a.closedChangeReopen != nil {
 		return a.closedChangeReopen(ctx, project, *cc)
@@ -490,8 +532,7 @@ func reopenClosedChangeOnForge(ctx context.Context, a *App, project string, cc *
 	if err != nil {
 		return err
 	}
-	if strconv.FormatInt(liveMR.IID, 10) != cc.Number || liveMR.SourceBranch != cc.Branch ||
-		liveMR.TargetBranch != cc.BaseBranch || (cc.Head != "" && liveMR.SHA != cc.Head) {
+	if !gitlabMRIdentityMatches(liveMR, cc) || (cc.Head != "" && liveMR.SHA != cc.Head) {
 		return errors.New("live merge request no longer matches the approved head or branch")
 	}
 	if liveMR.State == "opened" {
@@ -525,15 +566,7 @@ func reopenClosedChangeOnForge(ctx context.Context, a *App, project string, cc *
 		}
 		return closedReopenUnconfirmedErr{err: err}
 	}
-	var mr glMR
-	if err := json.Unmarshal(raw, &mr); err != nil || mr.IID == 0 || mr.State == "" {
-		return closedReopenUnconfirmedErr{err: errors.New("forge returned an incomplete reopen response")}
-	}
-	if strconv.FormatInt(mr.IID, 10) != cc.Number || mr.State != "opened" ||
-		mr.SourceBranch != cc.Branch || mr.TargetBranch != cc.BaseBranch || (cc.Head != "" && mr.SHA != cc.Head) {
-		return errors.New("forge did not confirm that the closed merge request reopened on the expected head")
-	}
-	return nil
+	return verifyGitLabReopenResponse(raw, cc)
 }
 
 func startFreshClosedChangeTurn(q *Request, t db.Task, questionID string, cc *closedChangeDecision) error {

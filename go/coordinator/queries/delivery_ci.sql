@@ -1,5 +1,5 @@
 -- name: DeliveryCIWorkers :many
--- Bind open and un-abandoned closed changes to the task that owns their managed publishing receipt.
+-- Bind open, un-abandoned closed, and merged changes to the task that owns their managed publishing receipt.
 SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at, state::text AS state
 FROM (
 SELECT DISTINCT ON (a.project_id, a.value->>'number')
@@ -20,7 +20,7 @@ WHERE a.target = 'publishing:' || sqlc.arg(repo)::text
  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
  AND t.state IN ('in_progress', 'waiting') AND t.tombstoned_at IS NULL
 ORDER BY a.project_id, a.value->>'number', a.seq DESC
-) latest WHERE state IN ('open', 'opened', 'closed')
+) latest WHERE state IN ('open', 'opened', 'closed', 'merged')
  AND NOT EXISTS (
   SELECT 1 FROM audit_log d
   WHERE d.target = 'task:' || latest.task_id

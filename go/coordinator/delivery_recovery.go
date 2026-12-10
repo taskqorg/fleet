@@ -148,13 +148,18 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 	newestChange := map[string]db.DeliveryCIWorkersRow{}
 	for _, worker := range workers {
 		tid := deref(worker.TaskID)
-		changes[tid]++
 		cur, ok := newestChange[tid]
 		if !ok || workerNumber(worker.Number) > workerNumber(cur.Number) {
 			newestChange[tid] = worker
 		}
+		if worker.State != "merged" {
+			changes[tid]++
+		}
 	}
 	for _, worker := range workers {
+		if worker.State == "merged" {
+			continue // Retained only so merged replacements supersede older closed changes.
+		}
 		tid := deref(worker.TaskID)
 		latestChange := worker.Number == newestChange[tid].Number
 		if worker.State == "closed" && !latestChange {
