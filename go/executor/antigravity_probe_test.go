@@ -18,13 +18,17 @@ func TestAntigravitySandboxProbeChecksGitEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name, action, want string
 		unavailable        bool
+		failGitRead        bool
 	}{
-		{"pass", antigravityProbeCommand, "", false},
-		{"claimed pass without write", ":", "did not create one commit", true},
-		{"provider quota rejection", `printf '%s\n' '{"jsonrpc":"2.0","id":5,"error":{"code":429,"message":"Individual quota reached"}}'`, "provider rejected", true},
-		{"failed tool without a diagnostic", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed"}}}'`, "reported a failed tool", true},
-		{"commit with wrong file", strings.Replace(antigravityProbeCommand, "fleet-probe\\n", "wrong\\n", 1), "did not contain the expected file", false},
-		{"gitfile failure", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"fatal: gitfile does not point to a valid repository"}}}'`, gitfileFailure, false},
+		{"pass", antigravityProbeCommand, "", false, false},
+		{"claimed pass without write", ":", "did not create one commit", true, false},
+		{"provider quota rejection", `printf '%s\n' '{"jsonrpc":"2.0","id":5,"error":{"code":429,"message":"Individual quota reached"}}'`, "provider rejected", true, false},
+		{"failed tool without a diagnostic", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","title":"run_command git add fleet-probe.txt","rawOutput":"Permission denied by provider"}}}'`, "reported a failed tool", true, false},
+		{"unreadable status in a commit", antigravityProbeCommand, "could not read the Git status evidence", true, true},
+		{"commit without status", strings.Replace(antigravityProbeCommand, "git add -- fleet-probe.txt output/status", "git add -- fleet-probe.txt", 1), "did not contain Git status evidence", false, false},
+		{"commit with wrong file", strings.Replace(antigravityProbeCommand, "fleet-probe\\n", "wrong\\n", 1), "did not contain the expected file", false, false},
+		{"gitfile failure", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"fatal: gitfile does not point to a valid repository"}}}'`, gitfileFailure, false, false},
+		{"git object write denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"error: insufficient permission for adding an object to repository database"}}}'`, gitObjectWriteFailure, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -67,6 +71,16 @@ printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}'
 				t.Fatal(err)
 			}
 			t.Setenv("FLEET_NATIVE_ACCOUNTS", registry)
+			if tc.failGitRead {
+				git := `#!/bin/sh
+case " $* " in *" show HEAD:output/status "*) exit 1 ;; esac
+PATH="${PATH#*:}" exec git "$@"
+`
+				if err := os.WriteFile(filepath.Join(root, "git"), []byte(git), 0700); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+			}
 			sessions := t.TempDir()
 			key := antigravityProbeKey{executable: exe, account: "test", version: "1.0.0", sandbox: true}
 			err := runAntigravitySandboxProbe(t.Context(), root, sessions, key)
@@ -273,6 +287,16 @@ func TestAntigravitySandboxProbeRestartPersistence(t *testing.T) {
 	if _, err := os.Stat(storePath); !os.IsNotExist(err) {
 		t.Fatalf("inconclusive recheck left a proof to restore: %v", err)
 	}
+
+	// A file left behind after a failed removal is past its restore window.
+	savePersistedAntigravityProof(storePath, key, saved)
+	var stale antigravityWriteCache
+	stale.setStorePath(storePath)
+	if got := stale.observe(key, recheckAt, func() error { return unavailable }); !got.Measuring() {
+		t.Fatalf("restart restored an expired proof: %+v", got)
+	}
+	waitIdle(&stale)
+
 	// Torn JSON file is rejected cleanly.
 	if err := os.WriteFile(storePath, []byte(`{"version": "1.0.0"`), 0600); err != nil {
 		t.Fatal(err)
@@ -308,6 +332,8 @@ func TestAntigravitySandboxProbeRestartPersistence(t *testing.T) {
 	waitIdle(&c5)
 	if got := c5.observe(key, tStart.Add(30*time.Second), func() error { t.Fatal("should not immediately re-probe before retry interval"); return nil }); !got.Measuring() || got.SinceMs() != tStart.UnixMilli() {
 		t.Fatalf("after CLI timeout should stay measuring with original since, got %+v", got)
+	} else if !strings.Contains(deref(got.Detail), "before its deadline") {
+		t.Fatalf("timeout reason missing: %+v", got)
 	}
 	if _, err := os.Stat(storePath); !os.IsNotExist(err) {
 		t.Fatalf("CLI timeout persisted a failed proof file: %v", err)
