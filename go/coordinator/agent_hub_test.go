@@ -384,7 +384,13 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 	if res.StatusCode != 200 || !strings.Contains(string(raw), `"isError":true`) {
 		t.Fatalf("cross-project session_get should be refused: status=%d body=%s", res.StatusCode, string(raw))
 	}
-	// Move secretSess from secret-personal to cs-personal while its old message retains project_id = secret-personal.
+	// Add a question in secret-personal addressed directly to simon, then move secretSess to cs-personal.
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `
+		INSERT INTO question (id, kind, state, text, project_id, session_id, asked_by, addressed_to, data)
+		VALUES ('q-secret-moved-1', 'operator_decision', 'open', 'Confidential secret-personal question', 'secret-personal', $1, $2, $3, '{}'::jsonb)
+	`, secretSess.SessionID, testOwnerEmail, simonEmail); err != nil {
+		t.Fatalf("insert prior-project question: %v", err)
+	}
 	if _, err := e.ownerStore.pool.Exec(e.ctx, `UPDATE session SET project_id = 'cs-personal' WHERE id = $1`, secretSess.SessionID); err != nil {
 		t.Fatalf("move session to cs-personal: %v", err)
 	}
@@ -395,8 +401,8 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 	if res.StatusCode != 200 || strings.Contains(string(raw), `"isError":true`) {
 		t.Fatalf("moved session_get on allowed current project failed: status=%d body=%s", res.StatusCode, string(raw))
 	}
-	if strings.Contains(string(raw), "Confidential secret-personal message") {
-		t.Fatalf("moved session_get leaked prior disallowed project history: %s", string(raw))
+	if strings.Contains(string(raw), "Confidential secret-personal message") || strings.Contains(string(raw), "Confidential secret-personal question") {
+		t.Fatalf("moved session_get leaked prior disallowed project history or question: %s", string(raw))
 	}
 
 	// MCP session binding and Origin validation (POST and GET).

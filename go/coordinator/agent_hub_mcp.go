@@ -879,17 +879,36 @@ func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubA
 	}
 	// Verify single-object reads belong to the authorized project (runOp refreshes roster access).
 	// Both TaskGetReply and SessionGetReply return projectId at the top level.
+	// For session_get, also strip any prior-project questions admitted by the addressed_to RLS clause.
 	switch tool {
-	case "task_get", "session_get":
+	case "task_get":
 		var pr struct {
 			ProjectID *string `json:"projectId"`
 		}
 		if json.Unmarshal(jsonBytes(res), &pr) != nil || deref(pr.ProjectID) != pid {
-			if tool == "task_get" {
-				return hubToolOutcome{projectID: &pid}, fail(404, "Unknown task")
-			}
+			return hubToolOutcome{projectID: &pid}, fail(404, "Unknown task")
+		}
+	case "session_get":
+		obj, err := openObject(jsonBytes(res))
+		if err != nil || obj.text("projectId") != pid {
 			return hubToolOutcome{projectID: &pid}, fail(404, "Unknown session")
 		}
+		if rawQs, ok := obj["questions"]; ok && !isNull(rawQs) {
+			var qs []json.RawMessage
+			if json.Unmarshal(rawQs, &qs) == nil {
+				kept := make([]json.RawMessage, 0, len(qs))
+				for _, rq := range qs {
+					var qp struct {
+						ProjectID *string `json:"projectId"`
+					}
+					if json.Unmarshal(rq, &qp) == nil && deref(qp.ProjectID) == pid {
+						kept = append(kept, rq)
+					}
+				}
+				obj["questions"] = jsonBytes(kept)
+			}
+		}
+		res = obj
 	}
 	return hubToolOutcome{projectID: &pid, result: res}, nil
 }
