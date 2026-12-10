@@ -903,7 +903,7 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 				if prev, qerr := q.db().TaskQuestion(q.ctx(), *p.QuestionID); qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
 					return contract.ProblemEscalateReply{}, qerr
 				} else if qerr == nil && prev.State == db.QuestionStateOpen {
-					if string(prev.Options) != string(options) {
+					if !sameQuestionOptions(prev.Options, options) {
 						return contract.ProblemEscalateReply{}, fail(409, "The stall already has an escalation with different answer options")
 					}
 					compatibleOpen = true
@@ -943,6 +943,22 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 
 const supersededSameCauseReason = "superseded-same-cause"
 
+// sameQuestionOptions compares stored jsonb options and newly marshaled options semantically,
+// ignoring PostgreSQL jsonb spacing differences (e.g. ["A", "B"] vs ["A","B"]).
+func sameQuestionOptions(a, b []byte) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	var av, bv any
+	if json.Unmarshal(a, &av) != nil || json.Unmarshal(b, &bv) != nil {
+		return string(a) == string(b)
+	}
+	return string(jsonBytes(av)) == string(jsonBytes(bv))
+}
+
 func askProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string) (contract.ProblemEscalateReply, error) {
 	existing, err := reusableTaskDecision(q, ask, false)
 	if err != nil {
@@ -969,6 +985,9 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 			return contract.ProblemEscalateReply{}, err
 		}
 		if err == nil {
+			if len(existing.Options) > 0 && !sameQuestionOptions(existing.Options, ask.Options) {
+				return contract.ProblemEscalateReply{}, fail(409, "The open escalation has different answer options")
+			}
 			if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
 				ID: existing.ID, Text: ask.Text, Options: ask.Options, Data: data,
 			}); err != nil {
@@ -992,6 +1011,9 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 		}
 		if len(openRows) > 0 {
 			kept := openRows[0]
+			if len(kept.Options) > 0 && !sameQuestionOptions(kept.Options, ask.Options) {
+				return contract.ProblemEscalateReply{}, fail(409, "The open escalation has different answer options")
+			}
 			if err := q.db().QuestionSetCause(q.ctx(), db.QuestionSetCauseParams{ID: kept.ID, Cause: p.Cause}); err != nil {
 				return contract.ProblemEscalateReply{}, err
 			}
@@ -1435,8 +1457,12 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 			}
 			data["suppressTelegram"] = jsonBytes(true)
 			restoredText := prev.Text
-			if deref(prev.AskedBy) == "fleet" && len(prev.Options) == 0 {
-				// Use the stable SLA wording when restoring a legacy Fleet SLA card so old counts do not return.
+			var prevMeta struct {
+				Escalation string `json:"escalation"`
+			}
+			_ = json.Unmarshal(prev.Data, &prevMeta)
+			if p.Severity == string(contract.ProblemSeverityCritical) && deref(prev.AskedBy) == "fleet" && len(prev.Options) == 0 && prevMeta.Escalation == "only-you" {
+				// Use the stable SLA wording when restoring a legacy Fleet critical SLA card so old counts do not return.
 				restoredText = fmt.Sprintf("Critical problem %s needs your attention. Check %s for current details.", code, code)
 			}
 			_, err := createProblemDecision(q, p, questionAsk{
