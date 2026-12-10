@@ -20,6 +20,9 @@ SELECT state FROM task WHERE id=$1 FOR SHARE;
 -- name: TaskHasOpenBlockingQuestion :one
 SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND kind IN ('operator_decision','agent_question','secret'))::boolean;
 
+-- name: TaskHasOpenBlockingQuestionExcept :one
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND id <> $2 AND kind IN ('operator_decision','agent_question','secret'))::boolean;
+
 -- name: TaskHasOpenDependency :one
 SELECT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1 AND d.kind='blocks' AND t.state IS DISTINCT FROM 'completed')::boolean;
 

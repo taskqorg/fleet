@@ -251,8 +251,17 @@ func questionRecord(q *Request, id string) (json.RawMessage, error) {
 }
 
 func waitReason(q *Request, id string) (string, error) {
+	return waitReasonIgnoring(q, id, "")
+}
+
+func waitReasonIgnoring(q *Request, id, ignoreQuestionID string) (string, error) {
 	// An owner-only decision still blocks the task for its other operators.
 	ok, err := unscoped(q, func() (bool, error) {
+		if ignoreQuestionID != "" {
+			return q.db().TaskHasOpenBlockingQuestionExcept(q.ctx(), db.TaskHasOpenBlockingQuestionExceptParams{
+				TaskID: &id, ID: ignoreQuestionID,
+			})
+		}
 		return q.db().TaskHasOpenBlockingQuestion(q.ctx(), &id)
 	})
 	if err != nil || ok {
@@ -1810,12 +1819,13 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		return nil, err
 	}
 	autoStall := stall.StallEscalation && stall.Escalation == "work-stall" && stall.Key != nil
+	closedChange := stall.ClosedChange != nil
 	delivery, authority := deliveryAuthorityOf(cur.Data)
 	if cur.State == db.QuestionStateAnswered {
 		if deref(cur.Answer) != answer {
 			return nil, fail(409, "Question already answered differently")
 		}
-		if ownerAction == nil && !authority && !autoStall && !data.Idle && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
+		if ownerAction == nil && !authority && !autoStall && !closedChange && !data.Idle && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
 			if err := wakeQuestionReply(q, cur); err != nil {
 				return nil, err
 			}
@@ -1830,8 +1840,13 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 			return nil, err
 		}
 	}
-	if autoStall {
+	if autoStall || closedChange {
 		if err := kitLock(q, DISPATCH); err != nil {
+			return nil, err
+		}
+	}
+	if closedChange {
+		if _, err := closedChangeAction(cur, stall.ClosedChange, answer); err != nil {
 			return nil, err
 		}
 	}
@@ -1921,6 +1936,11 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 			return nil, err
 		}
 	}
+	if closedChange {
+		if err := applyClosedChangeAnswer(q, cur, stall, answer); err != nil {
+			return nil, err
+		}
+	}
 	if err := runAnswerAfter(q, id); err != nil {
 		return nil, err
 	}
@@ -1936,7 +1956,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		if err != nil {
 			return nil, err
 		}
-	} else if (ownerAction == nil || answer == declineOwnerAction) && !autoStall && !data.Idle && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
+	} else if (ownerAction == nil || answer == declineOwnerAction) && !autoStall && !closedChange && !data.Idle && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
 		if err := wakeQuestionReply(q, cur); err != nil {
 			return nil, err
 		}

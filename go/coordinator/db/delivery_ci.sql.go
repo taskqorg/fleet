@@ -89,6 +89,52 @@ func (q *Queries) DeliveryCIWorkers(ctx context.Context, arg DeliveryCIWorkersPa
 	return items, nil
 }
 
+const deliveryClosedAnswered = `-- name: DeliveryClosedAnswered :one
+SELECT (EXISTS (
+ SELECT FROM audit_log
+ WHERE target = $1::text AND field = 'delivery-closed-decision'
+  AND value->>'change' = $2::text
+) OR EXISTS (
+ SELECT FROM question
+ WHERE task_id = $3::text AND state = 'answered'
+  AND data->'closedChange'->>'change' = $2::text
+))::boolean
+`
+
+type DeliveryClosedAnsweredParams struct {
+	TaskTarget string
+	Change     string
+	TaskID     string
+}
+
+// Whether a closed-without-merge decision for this change was already answered.
+func (q *Queries) DeliveryClosedAnswered(ctx context.Context, arg DeliveryClosedAnsweredParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deliveryClosedAnswered, arg.TaskTarget, arg.Change, arg.TaskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const deliveryClosedDecision = `-- name: DeliveryClosedDecision :one
+SELECT coalesce((SELECT value->>'action' FROM audit_log
+WHERE target = $1::text AND field = 'delivery-closed-decision'
+ AND value->>'change' = $2::text
+ORDER BY seq DESC LIMIT 1), '')::text
+`
+
+type DeliveryClosedDecisionParams struct {
+	TaskTarget string
+	Change     string
+}
+
+// Latest operator decision recorded for this closed change, or ”.
+func (q *Queries) DeliveryClosedDecision(ctx context.Context, arg DeliveryClosedDecisionParams) (string, error) {
+	row := q.db.QueryRow(ctx, deliveryClosedDecision, arg.TaskTarget, arg.Change)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deliveryCompletionReceipt = `-- name: DeliveryCompletionReceipt :one
 WITH receipts AS (
  SELECT a.seq, a.value FROM audit_log a

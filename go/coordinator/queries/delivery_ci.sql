@@ -89,3 +89,22 @@ SELECT EXISTS (
  AND sqlc.arg(head)::text ~ '^[a-f0-9]{40}$'
  AND strpos(coalesce(run.data->'dispatch'->>'input',''), sqlc.arg(head)::text) > 0
 )::boolean;
+
+-- name: DeliveryClosedDecision :one
+-- Latest operator decision recorded for this closed change, or ''.
+SELECT coalesce((SELECT value->>'action' FROM audit_log
+WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-closed-decision'
+ AND value->>'change' = sqlc.arg(change)::text
+ORDER BY seq DESC LIMIT 1), '')::text;
+
+-- name: DeliveryClosedAnswered :one
+-- Whether a closed-without-merge decision for this change was already answered.
+SELECT (EXISTS (
+ SELECT FROM audit_log
+ WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-closed-decision'
+  AND value->>'change' = sqlc.arg(change)::text
+) OR EXISTS (
+ SELECT FROM question
+ WHERE task_id = sqlc.arg(task_id)::text AND state = 'answered'
+  AND data->'closedChange'->>'change' = sqlc.arg(change)::text
+))::boolean;

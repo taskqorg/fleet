@@ -41,8 +41,9 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 		}
 		return recoveryEligibilityRefusal(state, err)
 	}
-	operatorRetry := operator && taskAwaitingRecovery(t)
-	evaluated, err := evaluateRecoveryActions(q, t, latest, kind, actions, operator, operatorRetry,
+	closedProblem := isClosedChangeProblem(p, kind)
+	operatorRetry := operator && (taskAwaitingRecovery(t) || closedProblem)
+	evaluated, err := evaluateRecoveryActions(q, p, t, latest, kind, actions, operator, operatorRetry,
 		strings.TrimSpace(deref(r.SourceTaskId)), strings.TrimSpace(deref(r.PrUrl)))
 	if err != nil {
 		return nil, err
@@ -50,11 +51,16 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 	return &contract.ProblemRecoveryEligibility{State: "current", Actions: evaluated}, nil
 }
 
-func evaluateRecoveryActions(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, actions []string, operator, operatorRetry bool, sourceID, prURL string) ([]contract.ProblemRecoveryAction, error) {
+func evaluateRecoveryActions(q *Request, p db.Problem, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, actions []string, operator, operatorRetry bool, sourceID, prURL string) ([]contract.ProblemRecoveryAction, error) {
+	closedProblem := isClosedChangeProblem(p, kind)
 	out := make([]contract.ProblemRecoveryAction, 0, len(actions))
 	for _, action := range actions {
 		item := contract.ProblemRecoveryAction{Action: action, Status: "eligible"}
-		err := recoveryControlReady(q, t, latest, kind, action, false, operatorRetry)
+		ignoreQuestionID := ""
+		if action == "retry" && closedProblem && p.QuestionID != nil {
+			ignoreQuestionID = *p.QuestionID
+		}
+		err := recoveryControlReadyFor(q, t, latest, kind, action, false, operatorRetry, ignoreQuestionID)
 		if err == nil {
 			switch action {
 			case "retry":
@@ -103,7 +109,7 @@ func evaluateTaskRecoveryAllBlocked(q *Request, p db.Problem) ([]contract.Proble
 		}
 		return nil, false, err
 	}
-	actions, err := evaluateRecoveryActions(q, t, latest, kind, []string{"retry", "offer", "complete_with_gap", "fail"}, false, false, "", "")
+	actions, err := evaluateRecoveryActions(q, p, t, latest, kind, []string{"retry", "offer", "complete_with_gap", "fail"}, false, false, "", "")
 	if err != nil {
 		return nil, false, err
 	}

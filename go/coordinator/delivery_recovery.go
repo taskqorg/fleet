@@ -90,6 +90,7 @@ type deliveryRecoveryObservation struct {
 	head, url, mergeState string
 	draft, rebase         bool
 	closed, merged        bool
+	canReopen             bool
 	running, queued       bool
 	check, firstLine      string
 	checkURL              string
@@ -201,8 +202,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if err != nil {
 		return err
 	}
+	var latest db.TaskAcceptanceExecutionRow
 	problem := func(code deliveryRecoveryCode, reason string) error {
-		return deliveryRecoveryProblem(q, t, target, o.head, code, reason)
+		return deliveryRecoveryProblemWith(q, t, target, latest, o, code, reason)
 	}
 	if deref(t.ProjectID) != deref(w.ProjectID) {
 		return nil // The binding no longer owns this task.
@@ -228,7 +230,14 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if landed {
 		return problemClose(q, taskRecoveryCause(id, deliveryRecoveryCause))
 	}
-	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
+	if decision, err := q.db().DeliveryClosedDecision(q.ctx(), db.DeliveryClosedDecisionParams{
+		TaskTarget: "task:" + id, Change: target.key(),
+	}); err != nil {
+		return err
+	} else if decision == closedActionStartFresh {
+		return nil // The closed change was recorded as abandoned.
+	}
+	latest, err = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return problem(deliveryCustody, "Fleet cannot find the task's primary worker for this published change")
 	}
@@ -441,17 +450,22 @@ var deliveryProblemRoutes = map[deliveryRecoveryCode]deliveryProblemRoute{
 }
 
 func deliveryRecoveryProblem(q *Request, t db.Task, target deliveryRecoveryTarget, head string, code deliveryRecoveryCode, reason string) error {
+	return deliveryRecoveryProblemWith(q, t, target, db.TaskAcceptanceExecutionRow{}, deliveryRecoveryObservation{head: head}, code, reason)
+}
+
+func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryTarget, latest db.TaskAcceptanceExecutionRow, o deliveryRecoveryObservation, code deliveryRecoveryCode, reason string) error {
 	route, registered := deliveryProblemRoutes[code]
 	if !registered {
 		return fmt.Errorf("unregistered delivery recovery cause %q", code)
 	}
 	cause := taskRecoveryCause(t.ID, deliveryRecoveryCause)
 	w := target.worker
+	head := firstString(o.head, w.Head)
 	text := fmt.Sprintf("%s · %s. %s. %s.",
 		deref(t.Code), target.key(), strings.TrimSuffix(reason, "."), route.control)
 	p := Problem{Cause: cause, ProjectID: deref(t.ProjectID), Text: text, Data: map[string]string{
-		"taskId": t.ID, "executionId": w.ExecutionID, "sessionId": deref(w.SessionID),
-		"reason": reason, "code": string(code), "head": firstString(head, w.Head), "nextAction": route.control,
+		"taskId": t.ID, "executionId": firstString(latest.ID, w.ExecutionID), "sessionId": firstString(deref(latest.SessionID), deref(w.SessionID)),
+		"change": target.key(), "reason": reason, "code": string(code), "head": head, "nextAction": route.control,
 	}}
 	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -465,14 +479,28 @@ func deliveryRecoveryProblem(q *Request, t db.Task, target deliveryRecoveryTarge
 	if err != nil || !route.person || open.QuestionID != nil {
 		return err
 	}
+	if code == deliveryClosed {
+		answered, err := q.db().DeliveryClosedAnswered(q.ctx(), db.DeliveryClosedAnsweredParams{
+			TaskTarget: "task:" + t.ID, TaskID: t.ID, Change: target.key(),
+		})
+		if err != nil || answered {
+			return err
+		}
+	}
 	owner := ownerEmail(q)
 	if owner == "" {
 		return nil // The open project Problem remains visible to operators.
 	}
 	by := "fleet"
-	_, err = createProblemDecision(q, open, questionAsk{Kind: "operator_decision", Text: text,
+	ask := questionAsk{Kind: "operator_decision", Text: text,
 		AskedBy: &by, TaskID: t.ID, ProjectID: deref(t.ProjectID), DirectToOwner: true,
 		Data: jsonBytes(workStallDecision{ProblemID: open.ID, Problem: problemCode(open.Seq), Escalation: "authority"}),
-	}, owner)
+	}
+	if code == deliveryClosed {
+		options, decision := closedChangeQuestionSpec(open, target, o, head)
+		ask.Options = jsonBytes(options)
+		ask.Data = jsonBytes(decision)
+	}
+	_, err = createProblemDecision(q, open, ask, owner)
 	return err
 }

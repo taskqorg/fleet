@@ -1145,6 +1145,22 @@ func (q *Queries) TaskHasOpenBlockingQuestion(ctx context.Context, taskID *strin
 	return column_1, err
 }
 
+const taskHasOpenBlockingQuestionExcept = `-- name: TaskHasOpenBlockingQuestionExcept :one
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND id <> $2 AND kind IN ('operator_decision','agent_question','secret'))::boolean
+`
+
+type TaskHasOpenBlockingQuestionExceptParams struct {
+	TaskID *string
+	ID     string
+}
+
+func (q *Queries) TaskHasOpenBlockingQuestionExcept(ctx context.Context, arg TaskHasOpenBlockingQuestionExceptParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskHasOpenBlockingQuestionExcept, arg.TaskID, arg.ID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskHasOpenDependency = `-- name: TaskHasOpenDependency :one
 SELECT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1 AND d.kind='blocks' AND t.state IS DISTINCT FROM 'completed')::boolean
 `

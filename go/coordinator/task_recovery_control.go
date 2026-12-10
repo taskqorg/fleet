@@ -95,8 +95,13 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 			return out, fail(409, "The worker turn is no longer current")
 		}
 	}
-	operatorRetry := operator && taskAwaitingRecovery(t)
-	if err := recoveryControlReady(q, t, latest, kind, action, true, operatorRetry); err != nil {
+	closedProblem := isClosedChangeProblem(p, kind)
+	operatorRetry := operator && (taskAwaitingRecovery(t) || closedProblem)
+	ignoreQuestionID := ""
+	if action == "retry" && closedProblem && p.QuestionID != nil {
+		ignoreQuestionID = *p.QuestionID
+	}
+	if err := recoveryControlReadyFor(q, t, latest, kind, action, true, operatorRetry, ignoreQuestionID); err != nil {
 		return out, err
 	}
 	var authorityDecision, auditNote string
@@ -289,7 +294,7 @@ func recoveryTarget(q *Request, p db.Problem, lock bool) (db.Task, db.TaskAccept
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return t, latest, "", err
 	}
-	if evidence.ExecutionID != "" && latest.ID != evidence.ExecutionID {
+	if evidence.ExecutionID != "" && latest.ID != evidence.ExecutionID && !isClosedChangeProblem(p, kind) {
 		return t, latest, "", fail(409, "The Problem describes an earlier execution")
 	}
 	return t, latest, kind, nil
@@ -350,12 +355,16 @@ func recoverySupersession(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 }
 
 func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool) error {
+	return recoveryControlReadyFor(q, t, latest, kind, action, lock, operatorRetry, "")
+}
+
+func recoveryControlReadyFor(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool, ignoreQuestionID string) error {
 	linked, err := q.db().TaskRecoveryProblems(q.ctx(), t.ID)
 	if err != nil {
 		return err
 	}
 	for _, item := range linked {
-		if item.QuestionID == nil {
+		if item.QuestionID == nil || (ignoreQuestionID != "" && *item.QuestionID == ignoreQuestionID) {
 			continue
 		}
 		open, err := q.db().ProblemQuestionOpen(q.ctx(), *item.QuestionID)
@@ -422,7 +431,7 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 			return errRecoveryDeliveryPending
 		}
 	}
-	blocked, err := waitReason(q, t.ID)
+	blocked, err := waitReasonIgnoring(q, t.ID, ignoreQuestionID)
 	if err != nil {
 		return err
 	}
@@ -686,6 +695,10 @@ func taskRecoveryRetrySession(q *Request, t db.Task, latest db.TaskAcceptanceExe
 		case "result":
 			if !dutyRetry || t.State != db.TaskStateWaiting || deref(t.WaitReason) != awaitingResult {
 				return nil, fail(409, "This recovery cause does not authorize a retry")
+			}
+		case deliveryRecoveryCause:
+			if !dutyRetry {
+				return nil, fail(409, "This recovery cause requires an explicit retry")
 			}
 		default:
 			if !abandonedRetry {
