@@ -802,6 +802,9 @@ func admitBotWake(q *Request, b *botFull, req botWakeReq) (*contract.BotRunRecor
 		BotContext *botExecutionContext `json:"botContext,omitempty"`
 	}{botContextOf(b, req.Cause)}, "", provenance)
 	if errors.Is(err, errBotAutomationsPaused) && addressedBotRequest(triggerID, rid, wake) {
+		if logErr := logBlockedTrigger(q, s, req.Trigger, firstString(req.LegacyKey, rid), req.Cause, err); logErr != nil {
+			return nil, s.ID, false, logErr
+		}
 		_, err = agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &rid, Text: &text}, req.Source, triggerID, wake)
 		return nil, s.ID, err == nil, err
 	}

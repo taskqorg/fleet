@@ -124,39 +124,45 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 
 // refreshTaskRecoveryProblem changes a duty item only when new evidence or ownership differs.
 func refreshTaskRecoveryProblem(q *Request, open db.Problem, p Problem) error {
-	// An owned Problem follows the current duty, but never moves to a paused bot;
-	// an unowned one gets an owner as a new Problem would.
-	choose := problemOwner
-	if open.OwnerBotID == nil {
-		choose = newProblemOwner
-	}
-	owner, err := choose(q, p.ProjectID)
-	if err != nil {
-		return err
-	}
-	if open.OwnerBotID != nil && owner != nil && *owner != *open.OwnerBotID {
-		if ok, err := botUnpaused(q, *owner); err != nil {
+	// Keep the current owner while it still holds a live duty for the project (including a
+	// fallback bot assigned by reconcileUnavailableReaders); otherwise pick an unpaused duty bot.
+	owner := open.OwnerBotID
+	if owner == nil {
+		var err error
+		if owner, err = newProblemOwner(q, p.ProjectID); err != nil {
 			return err
-		} else if !ok {
-			owner = open.OwnerBotID
+		}
+	} else if err := checkRecoveryDuty(q, open, *owner); err != nil {
+		var refusal *HTTPError
+		if !errors.As(err, &refusal) || refusal.Code >= 500 {
+			return err
+		}
+		if next, err := newProblemOwner(q, p.ProjectID); err != nil {
+			return err
+		} else if next != nil {
+			owner = next
 		}
 	}
 	data, err := problemData("task-recovery", p)
 	if err != nil {
 		return err
 	}
-	var previous map[string]string
-	var current map[string]string
 	sameOwner := deref(open.OwnerBotID) == deref(owner)
-	comparable := json.Unmarshal(open.Data, &previous) == nil && json.Unmarshal(data, &current) == nil
-	if comparable && open.Text == p.Text && sameOwner && maps.Equal(previous, current) {
+	prevObj, prevErr := openObject(open.Data)
+	currObj, currErr := openObject(data)
+	delete(prevObj, "recoveryBlocked")
+	delete(prevObj, "readerMovedAt")
+	comparable := prevErr == nil && currErr == nil
+	if comparable && open.Text == p.Text && sameOwner && maps.EqualFunc(prevObj, currObj, func(a, b json.RawMessage) bool {
+		return string(a) == string(b)
+	}) {
 		return nil
 	}
 	wake := true
 	if comparable && sameOwner && strings.HasSuffix(p.Cause, ":missing_result") {
 		// The same exhausted continuation can be described by both its
 		// deadline and its result check. Neither changes the bot's controls.
-		wake = previous["executionId"] != current["executionId"] || previous["sessionId"] != current["sessionId"]
+		wake = string(prevObj["executionId"]) != string(currObj["executionId"]) || string(prevObj["sessionId"]) != string(currObj["sessionId"])
 	}
 	if err := q.db().ProblemRefreshRecovery(q.ctx(), db.ProblemRefreshRecoveryParams{
 		ID: open.ID, Text: p.Text, Data: data, OwnerBotID: owner, Wake: wake,
@@ -386,9 +392,9 @@ func problemsSyncObserved(q *Request, source string, current []Problem, hold fun
 
 // problemDuty: one bot's problem duty.
 type problemDuty struct {
-	bot, project   string
-	system, paused bool
-	projects       []string
+	bot, project, director string
+	system, paused         bool
+	projects               []string
 }
 
 func problemDuties(q *Request) ([]problemDuty, error) {
@@ -402,7 +408,7 @@ func problemDuties(q *Request) ([]problemDuty, error) {
 		if json.Unmarshal(r.Duty, &d) != nil || d.Problems == nil {
 			continue
 		}
-		pd := problemDuty{bot: r.ID, project: r.ProjectID, projects: d.Problems.Projects, paused: r.Paused}
+		pd := problemDuty{bot: r.ID, project: r.ProjectID, director: r.Director, projects: d.Problems.Projects, paused: r.Paused}
 		if d.Problems.System != nil {
 			pd.system = *d.Problems.System
 		}
@@ -1123,12 +1129,16 @@ func problemsWatch(q *Request) error {
 			return err
 		}
 	}
+	groupedIDs, err := reconcileUnavailableReaders(q, now)
+	if err != nil {
+		return err
+	}
 	due, err := q.db().ProblemsCriticalDue(q.ctx(), tstz(now.Add(-problemCriticalSLA)))
 	if err != nil {
 		return err
 	}
 	for _, p := range due {
-		if p.Rule == subscriptionStallRule {
+		if p.Rule == subscriptionStallRule || groupedIDs[p.ID] {
 			continue
 		}
 		if err := escalateCriticalProblem(q, p); err != nil {
@@ -1142,10 +1152,27 @@ const stuckClusterSource = "stuck-cluster"
 
 // Reconcile one durable wake per cluster through the regular Problems trigger.
 // escalateCriticalProblem links the addressed decision in the same transaction as its admission.
+// When re-raising a withdrawn decision on an open Problem, preserve the original decision's text,
+// options and task/session linkage.
 func escalateCriticalProblem(q *Request, p db.Problem) error {
+	if p.QuestionID != nil && p.Source != readerWatchSource && p.Source != "watchdog" {
+		if prev, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID); err == nil && prev.State == db.QuestionStateWithdrawn {
+			holder := firstString(deref(prev.AddressedTo), ownerEmail(q))
+			if strings.HasPrefix(holder, "bot:") {
+				holder = ownerEmail(q)
+			}
+			_, err := createProblemDecision(q, p, questionAsk{
+				Kind: string(prev.Kind), Text: prev.Text, Options: prev.Options,
+				AskedBy: prev.AskedBy, TaskID: deref(prev.TaskID),
+				ProjectID: firstString(deref(prev.ProjectID), deref(p.ProjectID)),
+				SessionID: prev.SessionID, Data: prev.Data, DirectToOwner: true,
+			}, holder)
+			return err
+		}
+	}
 	code := problemCode(p.Seq)
 	text := fmt.Sprintf("Critical problem %s needs your attention. %s", code, p.Text)
-	if p.Source == "watchdog" {
+	if p.Source == "watchdog" || p.Source == readerWatchSource {
 		text = fmt.Sprintf("%s (%s, only you can do this)", p.Text, code)
 	}
 	data := workStallDecision{ProblemID: p.ID, Problem: code, Escalation: "only-you"}

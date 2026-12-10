@@ -12,7 +12,7 @@ import { accountHosts, accountName, nearLimit, readinessText, tightest, useAccou
 import { dailySeries, spendRequest, usdOf } from './spend.tsx';
 import { profileGaps, type CompatAccount, type CompatProfile } from '../compat.ts';
 import type { navigate } from '../router.ts';
-import { needsAttention, problemDestination, snoozeRequest } from './problem-signals.ts';
+import { needsAttention, problemDestination, problemPausedOwnerLabel, snoozeRequest } from './problem-signals.ts';
 import { phaseOf, problemTitle, useProblemPhaseUpdate } from './problems.tsx';
 
 const HOUR = 36e5;
@@ -126,7 +126,7 @@ function AttentionRow(props: {
   return <>
     <ProblemRow severity={p().severity === 'critical' ? 'failure' : 'warning'} title={problemTitle(p().text)} count={p().count}
       facts={<>{p().severity === 'critical' ? 'Critical' : 'Normal'} · {phaseOf(p(), false).text}
-        {' · '}{p().ownerName ?? (p().ownerBotId ? 'Owner name unavailable' : 'No owner')}{' '}
+        {' · '}{problemPausedOwnerLabel(p()) ?? p().ownerName ?? (p().ownerBotId ? 'Owner name unavailable' : 'No owner')}{' '}
         <AgeChip t={Date.parse(p().seenAt)} clockOffsetMs={props.clockOffsetMs} /></>}
       actions={[]} link={{ ...destination(), onOpen: opener => props.onOpen(destination().href, { retainSource: true, opener }) }}
       extraAction={<Show when={props.canSnooze}>

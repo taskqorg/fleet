@@ -329,7 +329,10 @@ func (q *Queries) ProblemBySeq(ctx context.Context, seq int64) (Problem, error) 
 const problemDutyHealth = `-- name: ProblemDutyHealth :many
 SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
  (SELECT count(*) FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed) AND coalesce(t.last_error, '') <> '')::int AS failing,
- (SELECT min(CASE WHEN p.source = 'stuck-cluster' AND p.reopened > 0 THEN p.phase_at ELSE p.opened_at END) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new'
+ (SELECT min(GREATEST(
+     CASE WHEN p.source = 'stuck-cluster' AND p.reopened > 0 THEN p.phase_at ELSE p.opened_at END,
+     coalesce((p.data->>'readerMovedAt')::timestamptz, p.opened_at)
+   )) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new'
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::timestamptz AS oldest_new,
  (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz AS last_run,
  (SELECT count(*) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open'
@@ -574,9 +577,18 @@ UPDATE problem SET
  text = coalesce($4::text, text),
  data = CASE
    WHEN $5::bool AND phase <> 'snoozed' THEN data
-   WHEN data ? $6::text AND $7::jsonb IS NOT NULL
-     THEN jsonb_set($7::jsonb, ARRAY[$6::text], data->$6::text)
-   ELSE coalesce($7::jsonb, data) END,
+   WHEN $6::jsonb IS NULL THEN data
+   ELSE
+     CASE WHEN data ? 'readerMovedAt' AND NOT ($6::jsonb ? 'readerMovedAt')
+       THEN jsonb_set(
+         CASE WHEN data ? $7::text
+           THEN jsonb_set($6::jsonb, ARRAY[$7::text], data->$7::text)
+           ELSE $6::jsonb END,
+         '{readerMovedAt}', data->'readerMovedAt', true)
+       WHEN data ? $7::text
+         THEN jsonb_set($6::jsonb, ARRAY[$7::text], data->$7::text)
+       ELSE $6::jsonb END
+   END,
  severity = coalesce($8::text, severity),
  phase = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $8::text = 'critical' THEN 'new' ELSE phase END,
  phase_at = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $8::text = 'critical' THEN now() ELSE phase_at END,
@@ -592,8 +604,8 @@ type ProblemObserveParams struct {
 	ObservedAt          pgtype.Timestamptz
 	Text                *string
 	DataOnlyWhenSnoozed bool
-	PreserveDataKey     *string
 	Data                []byte
+	PreserveDataKey     *string
 	Severity            *string
 	ID                  string
 }
@@ -607,8 +619,8 @@ func (q *Queries) ProblemObserve(ctx context.Context, arg ProblemObserveParams) 
 		arg.ObservedAt,
 		arg.Text,
 		arg.DataOnlyWhenSnoozed,
-		arg.PreserveDataKey,
 		arg.Data,
+		arg.PreserveDataKey,
 		arg.Severity,
 		arg.ID,
 	)
@@ -767,6 +779,23 @@ func (q *Queries) ProblemQuietWake(ctx context.Context, arg ProblemQuietWakePara
 	return err
 }
 
+const problemReassignOwner = `-- name: ProblemReassignOwner :exec
+UPDATE problem SET owner_bot_id = $1::text, woken_at = NULL,
+ data = jsonb_set(coalesce(data, '{}'::jsonb), '{readerMovedAt}', to_jsonb(now()), true),
+ wake_reason = CASE WHEN phase <> 'snoozed' THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
+WHERE id = $2 AND state = 'open'
+`
+
+type ProblemReassignOwnerParams struct {
+	OwnerBotID string
+	ID         string
+}
+
+func (q *Queries) ProblemReassignOwner(ctx context.Context, arg ProblemReassignOwnerParams) error {
+	_, err := q.db.Exec(ctx, problemReassignOwner, arg.OwnerBotID, arg.ID)
+	return err
+}
+
 const problemRecentClosed = `-- name: ProblemRecentClosed :one
 SELECT id FROM problem WHERE cause = $1 AND state = 'closed' AND closed_at > $2::timestamptz
 ORDER BY closed_at DESC LIMIT 1 FOR UPDATE
@@ -785,16 +814,52 @@ func (q *Queries) ProblemRecentClosed(ctx context.Context, arg ProblemRecentClos
 	return id, err
 }
 
+const problemRecordRecoveryBlocked = `-- name: ProblemRecordRecoveryBlocked :exec
+UPDATE problem SET note = $1::text,
+ data = jsonb_set(coalesce(data, '{}'::jsonb), '{recoveryBlocked}', $2::jsonb, true)
+WHERE id = $3 AND state = 'open'
+  AND (note IS DISTINCT FROM $1::text OR data->'recoveryBlocked' IS DISTINCT FROM $2::jsonb)
+`
+
+type ProblemRecordRecoveryBlockedParams struct {
+	Note            string
+	RecoveryBlocked []byte
+	ID              string
+}
+
+func (q *Queries) ProblemRecordRecoveryBlocked(ctx context.Context, arg ProblemRecordRecoveryBlockedParams) error {
+	_, err := q.db.Exec(ctx, problemRecordRecoveryBlocked, arg.Note, arg.RecoveryBlocked, arg.ID)
+	return err
+}
+
 const problemRefreshRecovery = `-- name: ProblemRefreshRecovery :exec
-UPDATE problem SET text = $1,data = $2::jsonb,owner_bot_id = $3::text,seen_at=now(),
- wake_reason=CASE WHEN $4::boolean AND phase <> 'snoozed' AND question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
- quiet_wakes=CASE WHEN $4::boolean THEN 0 ELSE quiet_wakes END WHERE id = $5 AND state='open'
+UPDATE problem SET text = $1,
+ data = (
+   CASE WHEN owner_bot_id IS DISTINCT FROM $2::text AND $2::text IS NOT NULL
+     THEN jsonb_set(
+       CASE WHEN data ? 'recoveryBlocked'
+         THEN jsonb_set($3::jsonb, '{recoveryBlocked}', data->'recoveryBlocked', true)
+         ELSE $3::jsonb END,
+       '{readerMovedAt}', to_jsonb(now()), true)
+     WHEN data ? 'readerMovedAt'
+     THEN jsonb_set(
+       CASE WHEN data ? 'recoveryBlocked'
+         THEN jsonb_set($3::jsonb, '{recoveryBlocked}', data->'recoveryBlocked', true)
+         ELSE $3::jsonb END,
+       '{readerMovedAt}', data->'readerMovedAt', true)
+     WHEN data ? 'recoveryBlocked'
+       THEN jsonb_set($3::jsonb, '{recoveryBlocked}', data->'recoveryBlocked', true)
+     ELSE $3::jsonb END
+ ),
+ owner_bot_id = $2::text, seen_at = now(),
+ wake_reason = CASE WHEN $4::boolean AND phase <> 'snoozed' AND question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
+ quiet_wakes = CASE WHEN $4::boolean THEN 0 ELSE quiet_wakes END WHERE id = $5 AND state='open'
 `
 
 type ProblemRefreshRecoveryParams struct {
 	Text       string
-	Data       []byte
 	OwnerBotID *string
+	Data       []byte
 	Wake       bool
 	ID         string
 }
@@ -802,8 +867,8 @@ type ProblemRefreshRecoveryParams struct {
 func (q *Queries) ProblemRefreshRecovery(ctx context.Context, arg ProblemRefreshRecoveryParams) error {
 	_, err := q.db.Exec(ctx, problemRefreshRecovery,
 		arg.Text,
-		arg.Data,
 		arg.OwnerBotID,
+		arg.Data,
 		arg.Wake,
 		arg.ID,
 	)
@@ -1018,6 +1083,136 @@ func (q *Queries) ProblemUpdate(ctx context.Context, arg ProblemUpdateParams) er
 	return err
 }
 
+const problemsBotAddressees = `-- name: ProblemsBotAddressees :many
+SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until,
+ GREATEST(p.opened_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.opened_at))::timestamptz AS reader_since,
+ coalesce(br.name, '')::text AS owner_name,
+ coalesce(b.director, '')::text AS owner_director,
+ (b.id IS NULL)::boolean AS owner_missing,
+ (b.id IS NULL OR b.tombstoned_at IS NOT NULL)::boolean AS owner_stopped,
+ coalesce(b.paused, false)::boolean AS owner_paused,
+ EXISTS (
+   SELECT 1 FROM execution e JOIN session s ON s.id = e.session_id
+   WHERE e.bot_id = p.owner_bot_id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+     AND e.state IN ('preparing', 'running', 'waiting')
+     AND s.subject IN ('problems', 'problem:' || p.id)
+ )::boolean AS owner_active,
+ EXISTS (
+   SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open'
+ )::boolean AS has_open_escalation
+FROM problem p
+LEFT JOIN bot b ON b.id = p.owner_bot_id
+LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
+WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL
+  AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
+ORDER BY p.seq
+`
+
+type ProblemsBotAddresseesRow struct {
+	ID                string
+	Seq               int64
+	Cause             string
+	Source            string
+	Rule              string
+	ProjectID         *string
+	Text              string
+	Data              []byte
+	State             string
+	Phase             string
+	OwnerBotID        *string
+	Note              string
+	Work              string
+	QuestionID        *string
+	Count             int32
+	Misses            int32
+	QuietWakes        int32
+	Reopened          int32
+	OpenedAt          time.Time
+	SeenAt            time.Time
+	PhaseAt           time.Time
+	ClosedAt          *time.Time
+	CloseReason       *string
+	TombstonedAt      *time.Time
+	WokenAt           *time.Time
+	WakeReason        *string
+	StallSince        *time.Time
+	StallStage        *string
+	StallDeadline     *time.Time
+	StallPassID       *string
+	Severity          string
+	SnoozedUntil      *time.Time
+	ReaderSince       pgtype.Timestamptz
+	OwnerName         string
+	OwnerDirector     string
+	OwnerMissing      bool
+	OwnerStopped      bool
+	OwnerPaused       bool
+	OwnerActive       bool
+	HasOpenEscalation bool
+}
+
+// Open non-snoozed Problems owned by a bot, with the bot's availability for reader-availability checks.
+func (q *Queries) ProblemsBotAddressees(ctx context.Context) ([]ProblemsBotAddresseesRow, error) {
+	rows, err := q.db.Query(ctx, problemsBotAddressees)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProblemsBotAddresseesRow
+	for rows.Next() {
+		var i ProblemsBotAddresseesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Seq,
+			&i.Cause,
+			&i.Source,
+			&i.Rule,
+			&i.ProjectID,
+			&i.Text,
+			&i.Data,
+			&i.State,
+			&i.Phase,
+			&i.OwnerBotID,
+			&i.Note,
+			&i.Work,
+			&i.QuestionID,
+			&i.Count,
+			&i.Misses,
+			&i.QuietWakes,
+			&i.Reopened,
+			&i.OpenedAt,
+			&i.SeenAt,
+			&i.PhaseAt,
+			&i.ClosedAt,
+			&i.CloseReason,
+			&i.TombstonedAt,
+			&i.WokenAt,
+			&i.WakeReason,
+			&i.StallSince,
+			&i.StallStage,
+			&i.StallDeadline,
+			&i.StallPassID,
+			&i.Severity,
+			&i.SnoozedUntil,
+			&i.ReaderSince,
+			&i.OwnerName,
+			&i.OwnerDirector,
+			&i.OwnerMissing,
+			&i.OwnerStopped,
+			&i.OwnerPaused,
+			&i.OwnerActive,
+			&i.HasOpenEscalation,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const problemsClose = `-- name: ProblemsClose :many
 UPDATE problem SET state = 'closed', closed_at = now(), close_reason = $1::text
 WHERE id = ANY($2::text[]) AND state = 'open' RETURNING id
@@ -1050,8 +1245,22 @@ func (q *Queries) ProblemsClose(ctx context.Context, arg ProblemsCloseParams) ([
 
 const problemsCriticalDue = `-- name: ProblemsCriticalDue :many
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until FROM problem p
-WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.severity = 'critical'
- AND (p.owner_bot_id IS NULL OR p.phase_at <= $1::timestamptz)
+WHERE p.state = 'open' AND p.phase <> 'snoozed'
+ AND (
+   (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= $1::timestamptz))
+   OR EXISTS (
+     SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn'
+       AND NOT (
+         coalesce(q.asked_by, '') = 'fleet'
+         AND coalesce(q.data->>'escalation', '') = 'only-you'
+         AND p.source NOT IN ('watchdog', 'reader-watch')
+         AND coalesce((p.data->>'readerMovedAt')::timestamptz > q.asked_at, false)
+       )
+   )
+ )
+ AND NOT EXISTS (
+   SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND (b.paused OR b.tombstoned_at IS NOT NULL)
+ )
  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
 ORDER BY p.id FOR UPDATE OF p SKIP LOCKED
 `
@@ -1597,6 +1806,100 @@ func (q *Queries) PublishingProblemsForTechnicalAsk(ctx context.Context, arg Pub
 			&i.StallPassID,
 			&i.Severity,
 			&i.SnoozedUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const questionReassignBot = `-- name: QuestionReassignBot :exec
+UPDATE question SET addressed_to = $1::text,
+ data = jsonb_set(coalesce(data, '{}'::jsonb), '{readerMovedAt}', to_jsonb(now()), true)
+WHERE id = $2 AND state = 'open' AND tombstoned_at IS NULL
+`
+
+type QuestionReassignBotParams struct {
+	Holder string
+	ID     string
+}
+
+func (q *Queries) QuestionReassignBot(ctx context.Context, arg QuestionReassignBotParams) error {
+	_, err := q.db.Exec(ctx, questionReassignBot, arg.Holder, arg.ID)
+	return err
+}
+
+const questionsBotAddressees = `-- name: QuestionsBotAddressees :many
+SELECT q.id, coalesce(q.code, '')::text AS code, q.project_id,
+ coalesce(q.project_id, t.project_id, s.project_id) AS effective_project_id,
+ q.task_id, q.text, q.asked_at,
+ GREATEST(q.asked_at, coalesce((q.data->>'readerMovedAt')::timestamptz, q.asked_at))::timestamptz AS reader_since,
+ substr(q.addressed_to, 5)::text AS bot_id,
+ coalesce(br.name, '')::text AS bot_name,
+ coalesce(b.director, '')::text AS bot_director,
+ (b.id IS NULL OR b.tombstoned_at IS NOT NULL)::boolean AS bot_stopped,
+ coalesce(b.paused, false)::boolean AS bot_paused,
+ EXISTS (
+   SELECT 1 FROM execution e JOIN session s ON s.id = e.session_id
+   WHERE e.bot_id = substr(q.addressed_to, 5) AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+     AND e.state IN ('preparing', 'running', 'waiting')
+     AND (s.subject = 'question:' || q.id OR (q.task_id IS NOT NULL AND s.subject = 'task:' || q.task_id))
+ )::boolean AS bot_active
+FROM question q
+LEFT JOIN task t ON t.id = q.task_id
+LEFT JOIN session s ON s.id = q.session_id
+LEFT JOIN bot b ON b.id = substr(q.addressed_to, 5)
+LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
+WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.addressed_to LIKE 'bot:%'
+ORDER BY q.asked_at, q.seq
+`
+
+type QuestionsBotAddresseesRow struct {
+	ID                 string
+	Code               string
+	ProjectID          *string
+	EffectiveProjectID *string
+	TaskID             *string
+	Text               string
+	AskedAt            time.Time
+	ReaderSince        pgtype.Timestamptz
+	BotID              string
+	BotName            string
+	BotDirector        string
+	BotStopped         bool
+	BotPaused          bool
+	BotActive          bool
+}
+
+// Open questions addressed to a bot, with the bot's availability for reader-availability checks.
+func (q *Queries) QuestionsBotAddressees(ctx context.Context) ([]QuestionsBotAddresseesRow, error) {
+	rows, err := q.db.Query(ctx, questionsBotAddressees)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []QuestionsBotAddresseesRow
+	for rows.Next() {
+		var i QuestionsBotAddresseesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.ProjectID,
+			&i.EffectiveProjectID,
+			&i.TaskID,
+			&i.Text,
+			&i.AskedAt,
+			&i.ReaderSince,
+			&i.BotID,
+			&i.BotName,
+			&i.BotDirector,
+			&i.BotStopped,
+			&i.BotPaused,
+			&i.BotActive,
 		); err != nil {
 			return nil, err
 		}

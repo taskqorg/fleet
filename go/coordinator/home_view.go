@@ -342,7 +342,7 @@ func homeDone(q *Request, f rowFilter, today, since time.Time) (int64, int64, er
 	return rs[0].Today, rs[0].Since, nil
 }
 
-// homeProblems: the pulse line's escalated or unowned open problems.
+// homeProblems: the pulse line's escalated, unowned, or paused/tombstoned-owner open problems.
 func homeProblems(q *Request) (*contract.HomeProblems, error) {
 	rows, err := q.db().HomeProblemsSummary(q.ctx())
 	if err != nil {
@@ -350,6 +350,8 @@ func homeProblems(q *Request) (*contract.HomeProblems, error) {
 	}
 	out := &contract.HomeProblems{Owners: []contract.HomeProblemOwner{}}
 	by := map[string]int64{}
+	pausedBy := map[string]bool{}
+	anyPaused := false
 	for _, r := range rows {
 		out.Open += int64(r.N)
 		if r.Phase == "stuck" {
@@ -360,13 +362,23 @@ func homeProblems(q *Request) (*contract.HomeProblems, error) {
 			continue
 		}
 		by[r.Owner] += int64(r.N)
+		if r.OwnerPaused {
+			pausedBy[r.Owner] = true
+			anyPaused = true
+		}
 	}
+	names := map[string]string{}
 	for id, n := range by {
 		name := id
-		if n, err := q.db().ProblemOwnerName(q.ctx(), id); err == nil {
-			name = n
+		if nm, err := q.db().ProblemOwnerName(q.ctx(), id); err == nil {
+			name = nm
 		}
-		out.Owners = append(out.Owners, contract.HomeProblemOwner{BotId: id, Name: name, N: n})
+		names[id] = name
+		owner := contract.HomeProblemOwner{BotId: id, Name: name, N: n}
+		if pausedBy[id] {
+			owner.Paused = ptr(true)
+		}
+		out.Owners = append(out.Owners, owner)
 	}
 	sort.Slice(out.Owners, func(i, j int) bool {
 		if out.Owners[i].N != out.Owners[j].N {
@@ -374,15 +386,37 @@ func homeProblems(q *Request) (*contract.HomeProblems, error) {
 		}
 		return out.Owners[i].Name < out.Owners[j].Name
 	})
-	if out.Stuck > 0 {
+	if out.Stuck > 0 || anyPaused {
 		ps, err := q.db().HomeProblemsList(q.ctx(), 200)
 		if err != nil {
 			return nil, err
 		}
+		resumable := map[string]bool{}
 		for _, p := range ps {
-			if p.Phase == "stuck" {
+			if out.Stuck > 0 && out.FirstStuck == nil && p.Phase == "stuck" {
 				out.FirstStuck = &contract.HomeProblemFirst{Code: problemCode(p.Seq), Text: p.Text}
-				break
+			}
+			if p.OwnerBotID != nil && pausedBy[*p.OwnerBotID] {
+				botID := *p.OwnerBotID
+				canResume, checked := resumable[botID]
+				if !checked {
+					canResume = isBotResumableByCaller(q, botID)
+					resumable[botID] = canResume
+				}
+				item := contract.HomePausedProblem{
+					Id:         p.ID,
+					Code:       problemCode(p.Seq),
+					Text:       p.Text,
+					OwnerBotId: botID,
+					OwnerName:  firstString(names[botID], botID),
+				}
+				if canResume {
+					item.CanResume = ptr(true)
+				}
+				if problemRecoveryRetryEligible(q, p) {
+					item.CanRetry = ptr(true)
+				}
+				out.PausedItems = append(out.PausedItems, item)
 			}
 		}
 	}

@@ -1737,6 +1737,7 @@ type HostRow struct {
 	PollError         *HostPollError       `json:"pollError,omitempty"`
 	Problems          []HostProblem        `json:"problems"`
 	Queued            int64                `json:"queued"`
+	Readiness         []HostReadinessEntry `json:"readiness,omitempty"`
 	RemovedAt         *float64             `json:"removedAt,omitempty"`
 	Running           int64                `json:"running"`
 	RunningByHarness  map[string]int64     `json:"runningByHarness"`
@@ -1794,6 +1795,11 @@ func (v *HostRow) Validate() error {
 	}
 	for i := range v.Problems {
 		if err := Check(&v.Problems[i], "problems"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Readiness {
+		if err := Check(&v.Readiness[i], "readiness"); err != nil {
 			return err
 		}
 	}

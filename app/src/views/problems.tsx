@@ -10,7 +10,7 @@ import { op } from '../api.ts';
 import { useOp } from '../store.ts';
 import { SessionView } from './session.tsx';
 import type { ProblemRow, ProblemUpdateRequest } from '../../../contracts/generated/ops.ts';
-import { problemPath as path } from './problem-signals.ts';
+import { problemPath as path, problemPausedOwnerLabel } from './problem-signals.ts';
 
 const t = (s?: string | null) => (s ? Date.parse(s) : NaN);
 
@@ -114,7 +114,7 @@ export function Problems(p: { id?: string; canSnooze: boolean; onOpen: (path: st
                     <For each={g.rows}>{x => (
                       <GapRow name={x.count > 1 ? `${problemTitle(x.text)} ×${x.count}` : problemTitle(x.text)} detail={x.note || subjectOf(x)}
                         chip={phaseOf(x)}
-                        fact={[x.ownerName, x.phase === 'snoozed'
+                        fact={[problemPausedOwnerLabel(x) ?? x.ownerName, x.phase === 'snoozed'
                           ? (x.snoozedUntil ? `Until ${when(x.snoozedUntil)}` : 'Until cleared')
                           : when(x.phaseAt)].filter(Boolean).join(' · ')}
                         factTip={x.phase === 'snoozed' && x.snoozedUntil ? moment(t(x.snoozedUntil), now()) : `changed ${moment(t(x.phaseAt), now())}`}

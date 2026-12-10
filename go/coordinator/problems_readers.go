@@ -1,0 +1,358 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	readerWatchSource       = "reader-watch"
+	readerUnavailablePrefix = "problem:reader-unavailable:"
+)
+
+type readerUnavailableGroup struct {
+	bots          []string
+	problemCodes  []string
+	questionCodes []string
+	details       []string
+}
+
+type recoveryBlockedRecord struct {
+	PausedBot  string                           `json:"pausedBot"`
+	ObservedAt string                           `json:"observedAt"`
+	Actions    []contract.ProblemRecoveryAction `json:"actions"`
+}
+
+// reconcileUnavailableReaders enforces the reader-availability invariant (owner decision, 2026-12-09):
+// every open Problem and every open question has an addressee able to act now.
+// When a bot addressee is paused, stopped, or silent past its escalation time, the item moves to
+// another running bot with the same duty if one exists, otherwise to the owner via one grouped
+// unowned critical Problem per root cause (reusing the existing critical SLA escalation path).
+func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, error) {
+	duties, err := problemDuties(q)
+	if err != nil {
+		return nil, err
+	}
+	// Read bot availability with deleted rows visible so tombstoned (stopped) bots are detected
+	// accurately by tombstoned_at IS NOT NULL with their real name and director.
+	if err := q.db().TxShowDeleted(q.ctx(), "on"); err != nil {
+		return nil, err
+	}
+	problems, err := q.db().ProblemsBotAddressees(q.ctx())
+	var questions []db.QuestionsBotAddresseesRow
+	if err == nil {
+		questions, err = q.db().QuestionsBotAddressees(q.ctx())
+	}
+	if resetErr := q.db().TxShowDeleted(q.ctx(), "off"); resetErr != nil && err == nil {
+		err = resetErr
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	groupedIDs := map[string]bool{}
+	groups := map[string]*readerUnavailableGroup{}
+	addGroup := func(cause, botName, probCode, qCode, detail string) {
+		g := groups[cause]
+		if g == nil {
+			g = &readerUnavailableGroup{}
+			groups[cause] = g
+		}
+		if botName != "" && !slices.Contains(g.bots, botName) {
+			g.bots = append(g.bots, botName)
+		}
+		if probCode != "" && !slices.Contains(g.problemCodes, probCode) {
+			g.problemCodes = append(g.problemCodes, probCode)
+		}
+		if qCode != "" && !slices.Contains(g.questionCodes, qCode) {
+			g.questionCodes = append(g.questionCodes, qCode)
+		}
+		if detail != "" {
+			g.details = append(g.details, detail)
+		}
+	}
+
+	wokeBots := false
+	for _, p := range problems {
+		if p.HasOpenEscalation {
+			continue
+		}
+		threshold := dutyNewMinutes * time.Minute
+		if p.Severity == string(contract.ProblemSeverityCritical) {
+			threshold = problemCriticalSLA
+		}
+		hasAction := p.Phase != "new" || strings.TrimSpace(p.Note) != "" || strings.TrimSpace(p.Work) != ""
+		reason := readerUnavailableReason(p.OwnerPaused, p.OwnerStopped, p.OwnerActive, hasAction, p.ReaderSince.Time, now, threshold)
+		if reason == "" {
+			continue
+		}
+		ownerID := deref(p.OwnerBotID)
+		if nextBot := nextRunningDutyBot(q, duties, deref(p.ProjectID), ownerID); nextBot != "" {
+			if err := q.db().ProblemReassignOwner(q.ctx(), db.ProblemReassignOwnerParams{ID: p.ID, OwnerBotID: nextBot}); err != nil {
+				return nil, err
+			}
+			if err := audit(q, "problem:"+problemCode(p.Seq), "owner_bot_id", ownerID, nextBot, auditExtra{
+				ProjectID: p.ProjectID, Reason: "reader " + reason,
+			}); err != nil {
+				return nil, err
+			}
+			wokeBots = true
+			continue
+		}
+		botName := firstString(p.OwnerName, ownerID)
+		code := problemCode(p.Seq)
+		groupedIDs[p.ID] = true
+		if reason == "paused" && p.Source == "task-recovery" {
+			actions, allBlocked, err := evaluateTaskRecoveryAllBlocked(q, dbProblemFromAddressee(p))
+			if err != nil {
+				return nil, err
+			}
+			if allBlocked {
+				note := formatRecoveryBlockedNote(botName, actions)
+				rec := recoveryBlockedRecord{
+					PausedBot:  botName,
+					ObservedAt: now.UTC().Format(time.RFC3339),
+					Actions:    actions,
+				}
+				if err := q.db().ProblemRecordRecoveryBlocked(q.ctx(), db.ProblemRecordRecoveryBlockedParams{
+					ID: p.ID, Note: note, RecoveryBlocked: jsonBytes(rec),
+				}); err != nil {
+					return nil, err
+				}
+				addGroup("recovery-blocked", botName, code, "", fmt.Sprintf("%s (%s): %s", code, botName, note))
+				continue
+			}
+		}
+		addGroup(reason, botName, code, "", "")
+	}
+
+	for _, row := range questions {
+		reason := readerUnavailableReason(row.BotPaused, row.BotStopped, row.BotActive, false, row.ReaderSince.Time, now, dutyNewMinutes*time.Minute)
+		if reason == "" {
+			continue
+		}
+		if nextBot := nextRunningDutyBot(q, duties, deref(row.EffectiveProjectID), row.BotID); nextBot != "" {
+			if err := q.db().QuestionReassignBot(q.ctx(), db.QuestionReassignBotParams{Holder: "bot:" + nextBot, ID: row.ID}); err != nil {
+				return nil, err
+			}
+			if err := audit(q, "question:"+row.ID, "addressed_to", "bot:"+row.BotID, "bot:"+nextBot, auditExtra{
+				ProjectID: row.EffectiveProjectID, Reason: "reader " + reason,
+			}); err != nil {
+				return nil, err
+			}
+			wokeBots = true
+			continue
+		}
+		addGroup(reason, firstString(row.BotName, row.BotID), "", firstString(row.Code, row.ID), "")
+	}
+
+	if wokeBots && q.app != nil {
+		afterCommit(q, q.app.wakeBots)
+	}
+
+	held, err := q.db().ProblemsOpenOf(q.ctx(), db.ProblemsOpenOfParams{Prefix: ptr(readerUnavailablePrefix)})
+	if err != nil {
+		return nil, err
+	}
+	openByCause := make(map[string]string, len(held))
+	for _, h := range held {
+		openByCause[h.Cause] = h.ID
+	}
+
+	for _, causeKey := range []string{"paused", "stopped", "silent", "recovery-blocked"} {
+		g := groups[causeKey]
+		if g == nil || (len(g.problemCodes) == 0 && len(g.questionCodes) == 0) {
+			continue
+		}
+		cause := readerUnavailablePrefix + causeKey
+		text := formatReaderUnavailableText(causeKey, g)
+		payload := struct {
+			Reason        string   `json:"reason"`
+			Bots          []string `json:"bots"`
+			ProblemCodes  []string `json:"problemCodes,omitempty"`
+			QuestionCodes []string `json:"questionCodes,omitempty"`
+			ProblemCount  int      `json:"problemCount"`
+			QuestionCount int      `json:"questionCount"`
+			Details       []string `json:"details,omitempty"`
+		}{
+			Reason:        causeKey,
+			Bots:          g.bots,
+			ProblemCodes:  g.problemCodes,
+			QuestionCodes: g.questionCodes,
+			ProblemCount:  len(g.problemCodes),
+			QuestionCount: len(g.questionCodes),
+			Details:       g.details,
+		}
+		prob := Problem{
+			Cause:       cause,
+			Text:        text,
+			Severity:    contract.ProblemSeverityCritical,
+			Unowned:     true,
+			RefreshText: true,
+			RefreshData: true,
+			Data:        payload,
+		}
+		if id, ok := openByCause[cause]; ok {
+			existing, err := q.db().ProblemGet(q.ctx(), id)
+			if err != nil {
+				return nil, err
+			}
+			data, err := problemData(readerWatchSource, prob)
+			if err != nil {
+				return nil, err
+			}
+			if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
+				ID: id, Text: &text, Data: data, Severity: ptr(string(contract.ProblemSeverityCritical)),
+			}); err != nil {
+				return nil, err
+			}
+			// If the grouped notice changed while an older escalation is still open, withdraw the stale card
+			// so ProblemsCriticalDue raises an updated grouped card in the same pass.
+			if existing.Text != text && existing.QuestionID != nil {
+				if err := questionsWithdraw(q, []string{*existing.QuestionID}); err != nil {
+					return nil, err
+				}
+			}
+			delete(openByCause, cause)
+			continue
+		}
+		if err := problemRaise(q, readerWatchSource, prob); err != nil {
+			return nil, err
+		}
+	}
+
+	if len(openByCause) > 0 {
+		gone := make([]string, 0, len(openByCause))
+		for _, id := range openByCause {
+			gone = append(gone, id)
+		}
+		slices.Sort(gone)
+		if err := problemsCloseIDs(q, gone, "cleared"); err != nil {
+			return nil, err
+		}
+	}
+	return groupedIDs, nil
+}
+
+func readerUnavailableReason(paused, stopped, active, hasAction bool, since, now time.Time, threshold time.Duration) string {
+	switch {
+	case stopped:
+		return "stopped"
+	case paused:
+		return "paused"
+	case !active && !hasAction && !since.IsZero() && !now.Before(since.Add(threshold)):
+		return "silent"
+	default:
+		return ""
+	}
+}
+
+func nextRunningDutyBot(q *Request, duties []problemDuty, projectID, excludeBotID string) string {
+	active := make([]problemDuty, 0, len(duties))
+	for _, d := range duties {
+		if d.paused || d.bot == excludeBotID {
+			continue
+		}
+		if q.app != nil {
+			p := q.peopleSnapshot().person(d.director)
+			if p == nil || isViewer(p) || (d.project != "" && !mayAccessProjectID(p, d.project)) || (projectID != "" && !mayAccessProjectID(p, projectID)) {
+				continue
+			}
+		}
+		active = append(active, d)
+	}
+	if projectProblemDuty(duties, projectID) != "" {
+		return projectProblemDuty(active, projectID)
+	}
+	for _, d := range active {
+		if d.system {
+			return d.bot
+		}
+	}
+	return ""
+}
+
+func dbProblemFromAddressee(p db.ProblemsBotAddresseesRow) db.Problem {
+	return db.Problem{
+		ID: p.ID, Seq: p.Seq, Cause: p.Cause, Source: p.Source, Rule: p.Rule, ProjectID: p.ProjectID,
+		Text: p.Text, Data: p.Data, State: p.State, Phase: p.Phase, OwnerBotID: p.OwnerBotID,
+		Note: p.Note, Work: p.Work, QuestionID: p.QuestionID, Count: p.Count, Misses: p.Misses,
+		OpenedAt: p.OpenedAt, SeenAt: p.SeenAt, PhaseAt: p.PhaseAt, ClosedAt: p.ClosedAt,
+		CloseReason: p.CloseReason, Reopened: p.Reopened, WokenAt: p.WokenAt, WakeReason: p.WakeReason,
+		QuietWakes: p.QuietWakes, StallSince: p.StallSince, StallStage: p.StallStage,
+		StallDeadline: p.StallDeadline, StallPassID: p.StallPassID, Severity: p.Severity,
+		SnoozedUntil: p.SnoozedUntil, TombstonedAt: p.TombstonedAt,
+	}
+}
+
+func formatRecoveryBlockedNote(botName string, actions []contract.ProblemRecoveryAction) string {
+	parts := make([]string, 0, len(actions))
+	for _, a := range actions {
+		reason := strings.TrimSpace(deref(a.Reason))
+		if reason != "" {
+			parts = append(parts, fmt.Sprintf("%s (%s: %s)", a.Action, a.Status, reason))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s (%s)", a.Action, a.Status))
+		}
+	}
+	return fmt.Sprintf("Owner %s is paused and every recovery action is blocked or needs evidence: %s", botName, strings.Join(parts, "; "))
+}
+
+func formatReaderUnavailableText(causeKey string, g *readerUnavailableGroup) string {
+	bots := strings.Join(g.bots, ", ")
+	if bots == "" {
+		bots = "bot"
+	}
+	var counts []string
+	if n := len(g.problemCodes); n > 0 {
+		counts = append(counts, fmt.Sprintf("%d %s (%s)", n, pluralWord(n, "Problem", "Problems"), previewCodes(g.problemCodes, 6)))
+	}
+	if n := len(g.questionCodes); n > 0 {
+		counts = append(counts, fmt.Sprintf("%d %s (%s)", n, pluralWord(n, "question", "questions"), previewCodes(g.questionCodes, 6)))
+	}
+	items := strings.Join(counts, " and ")
+	switch causeKey {
+	case "paused":
+		return fmt.Sprintf("Waiting on you: %s paused with no running fallback duty. %s need attention. Resume the bot or act on the items.", bots, items)
+	case "stopped":
+		return fmt.Sprintf("Waiting on you: %s stopped with no running fallback duty. %s need attention.", bots, items)
+	case "silent":
+		return fmt.Sprintf("Waiting on you: %s took no recorded action within the escalation window. %s need attention.", bots, items)
+	case "recovery-blocked":
+		summary := strings.Join(g.details, " | ")
+		return fmt.Sprintf("Waiting on you: task recovery blocked while %s is paused (%s). %s", bots, items, cutRunes(summary, 600))
+	default:
+		return fmt.Sprintf("Waiting on you: %s unavailable (%s).", bots, items)
+	}
+}
+
+func previewCodes(codes []string, limit int) string {
+	if len(codes) <= limit {
+		return strings.Join(codes, ", ")
+	}
+	return fmt.Sprintf("%s +%d more", strings.Join(codes[:limit], ", "), len(codes)-limit)
+}
+
+func pluralWord(n int, singular, plural string) string {
+	if n == 1 {
+		return singular
+	}
+	return plural
+}
+
+// isBotResumableByCaller checks whether botID is paused (not tombstoned) and the caller may direct it.
+func isBotResumableByCaller(q *Request, botID string) bool {
+	b, err := readBotFull(q, botID)
+	if errors.Is(err, errNotFound) || errors.Is(err, pgx.ErrNoRows) || err != nil {
+		return false
+	}
+	return b.Paused && botDirects(q, b.BotRecord) == nil
+}

@@ -7,7 +7,7 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, lazy,
 import type { JSX } from '@solidjs/web';
 import {
   PulseLine, Composer, TargetPicker, SessionCard, SessionCardSkeleton, QuestionCard, OpenQuestion, BotTile, GroupHeader, Ago,
-  OfflineMarker, ErrorBanner, Button, ShellStatus, FailedTasks, actor, life, statesOf, states, dayStart, causeOf, linkCodes,
+  OfflineMarker, ErrorBanner, Button, ShellStatus, FailedTasks, ProblemRow, actor, life, statesOf, states, dayStart, causeOf, linkCodes,
   type Blocker, type PulseProblems, type Target, type Life, type AvatarMark,
   timeOf, WorkFacts, peerFence, Fact,
 } from '../../../packages/ui/src/index.ts';
@@ -20,9 +20,10 @@ import { useAnswers } from '../answers.ts';
 import { RecoveryPanel, useRecoveryPage, useStallReturn } from '../stall-recovery.tsx';
 import { useOp, useView } from '../store.ts';
 import { scopeIds, noProject, prefsRead, prefs } from '../prefs.ts';
-import type { SessionRow, QuestionRow, HomeBlocker } from '../../../contracts/generated/ops.ts';
+import type { SessionRow, QuestionRow, HomeBlocker, HomePausedProblem } from '../../../contracts/generated/ops.ts';
 import type { BotListItem } from '../../../contracts/generated/ops-bots.ts';
 import { botPicture, botColor, reasonLabel } from '../bot-view.ts';
+import { problemPath, problemPausedOwnerLabel } from './problem-signals.ts';
 
 /** Chromium's deferred fetch (Fetch spec, deferred fetching): the browser sends it when the page goes away. Not in TypeScript's DOM lib yet. */
 declare function fetchLater(input: string, init?: RequestInit & { activateAfter?: number }): { readonly activated: boolean };
@@ -249,9 +250,32 @@ function HomePage() {
     if (!p) return undefined;
     const pills: PulseProblems['pills'] = [];
     if (p.unowned > 0) pills.push({ text: `${p.unowned} ${p.unowned === 1 ? 'problem' : 'problems'} without an owner`, tone: 'danger', href: '/system/problems' });
+    const pausedOwners = p.owners.filter(o => o.paused);
+    if (pausedOwners.length > 0) {
+      const label = pausedOwners.length === 1
+        ? `waiting on you: owner ${pausedOwners[0].name} is paused`
+        : `waiting on you: ${pausedOwners.map(o => o.name).join(', ')} paused`;
+      pills.push({ text: label, tone: 'attention', href: '/system/problems' });
+    }
     if (p.stuck > 0) pills.push({ text: `${p.stuck} stuck${p.firstStuck ? `: ${headline(p.firstStuck.text)}` : ''}`, tone: 'attention', href: p.firstStuck ? `/system/problems/${p.firstStuck.code}` : '/system/problems' });
     return { n: p.open, owner: p.owners.length === 1 ? p.owners[0].name : undefined, href: '/system/problems', pills };
   });
+  const pausedItems = createMemo<HomePausedProblem[]>(() => view.data?.problems?.pausedItems ?? []);
+  const [pausedBusy, setPausedBusy] = createSignal<Record<string, boolean>>({});
+  const [pausedErr, setPausedErr] = createSignal<string | null>(null);
+  const runPausedAction = async (key: string, fn: () => Promise<unknown>) => {
+    if (pausedBusy()[key]) return;
+    setPausedErr(null);
+    setPausedBusy(m => ({ ...m, [key]: true }));
+    try {
+      await fn();
+      await view.reload();
+    } catch (e) {
+      setPausedErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setPausedBusy(m => ({ ...m, [key]: false }));
+    }
+  };
   const stateHref = (l: Life) => formatView({ view: 'conversations', state: GROUPS.find(g => g.id === l)?.states ?? statesOf('session', [l]) });
 
   // Answers in place (OR-53, OpenQuestion): the chosen label is busy until the write returns; then the card shows the
@@ -466,15 +490,46 @@ function HomePage() {
                   taskHref={task => targetUrl(formatView({ view: 'tasks', focus: task.code }))}
                   onOpen={(href, opener) => go(href, { retainSource: true, opener })} />
               )}</Show>
-              <Show when={g().cards.length > 0 || (g().id === 'waiting' && recovery.state().value.open)}>
+              <Show when={g().cards.length > 0 || (g().id === 'waiting' && (recovery.state().value.open || pausedItems().length > 0))}>
                 <section class="home-group" aria-label={g().label}>
-                  <GroupHeader icon={g().icon} tone={g().tone} label={g().label} count={g().cards.length} open={!closed().includes(g().id)}
+                  <GroupHeader icon={g().icon} tone={g().tone} label={g().label} count={g().cards.length + (g().id === 'waiting' ? pausedItems().length : 0)} open={!closed().includes(g().id)}
                     onToggle={() => setClosed(c => (c.includes(g().id) ? c.filter(x => x !== g().id) : [...c, g().id]))} />
                   <Show when={!closed().includes(g().id)}>
                     <Show when={g().id === 'waiting'}>
                       <RecoveryPanel rows={(view.data?.recovery ?? []).filter(item => !answers.answered(item.decisionId))}
                         ready={view.state === 'current' && !view.error && !view.restored} reload={view.reload}
                         page={recovery} />
+                      <Show when={pausedErr()}>{e => <ErrorBanner text={e()} />}</Show>
+                      <Show when={pausedItems().length > 0}>
+                        <div class="sys-problems">
+                          <For each={pausedItems()}>{item => {
+                            const actions = () => {
+                              const xs: { label: string; primary?: boolean; onClick: () => void }[] = [];
+                              if (item.canRetry) {
+                                xs.push({
+                                  label: pausedBusy()[`retry:${item.id}`] ? 'Retrying…' : 'Retry',
+                                  primary: true,
+                                  onClick: () => void runPausedAction(`retry:${item.id}`, () => op('problem_recover', { id: item.id, action: 'retry', reason: 'Operator retried while owner bot is paused' }, { signal: alive })),
+                                });
+                              }
+                              if (item.canResume) {
+                                xs.push({
+                                  label: pausedBusy()[`resume:${item.ownerBotId}`] ? 'Resuming…' : `Resume ${item.ownerName}`,
+                                  primary: !item.canRetry,
+                                  onClick: () => void runPausedAction(`resume:${item.ownerBotId}`, () => op('bot_pause', { botId: item.ownerBotId, paused: false }, { signal: alive })),
+                                });
+                              }
+                              return xs;
+                            };
+                            return (
+                              <ProblemRow severity="warning" title={headline(item.text)}
+                                facts={<>{item.code} · {problemPausedOwnerLabel({ ownerPaused: true, ownerName: item.ownerName, ownerBotId: item.ownerBotId })}</>}
+                                actions={actions()}
+                                link={{ label: 'Open problem', href: problemPath(item.code), onOpen: opener => go(problemPath(item.code), { retainSource: true, opener }) }} />
+                            );
+                          }}</For>
+                        </div>
+                      </Show>
                     </Show>
                     <div class="home-cards">
                       <For each={shown(g())} keyed={c => c.key}>{c => renderCard(c)}</For>

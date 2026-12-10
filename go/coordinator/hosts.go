@@ -738,6 +738,9 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 				if o.AntigravitySandboxProbeCurrent {
 					h.SandboxWriteProof = hostSandboxWriteProof(o.AntigravitySandboxProbe)
 				}
+				if len(o.Readiness) > 0 {
+					h.Readiness = visibleHostReadiness(q, o.Readiness)
+				}
 			}
 			if l := q.app.effectiveHostLoad(id, o.Load); polling && l != nil && now-l.UpdatedAt < hostLoadStaleMs {
 				h.Load = &contract.HostLoadReading{Load1: l.Load1, Cpus: l.Cpus, MemFree: l.MemFree, MemTotal: l.MemTotal, SwapUsed: l.SwapUsed, SwapTotal: l.SwapTotal,
@@ -771,6 +774,20 @@ func hostRuns(q *Request) (map[string][]contract.HostRun, error) {
 		out[r.HostID] = append(out[r.HostID], contract.HostRun{Id: r.ID, State: r.State, StartedAt: optTime(r.StartedAt)})
 	}
 	return out, err
+}
+
+// visibleHostReadiness filters readiness probe entries to projects the caller may access.
+func visibleHostReadiness(q *Request, entries []contract.HostReadinessEntry) []contract.HostReadinessEntry {
+	if q.person != nil && fullAccess(q.person) {
+		return entries
+	}
+	var out []contract.HostReadinessEntry
+	for _, e := range entries {
+		if proj := deref(e.Project); proj == "" || mayAccessProjectID(q.person, proj) {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // hostSlotLimit: how many runs the host takes at once, as dispatch counts it (hostConcurrencyLimit): the host's

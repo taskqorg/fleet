@@ -47,6 +47,7 @@ type readinessProblemData struct {
 	Harness   string           `json:"harness,omitempty"`
 	AccountID string           `json:"accountId,omitempty"`
 	Check     string           `json:"check,omitempty"`
+	Target    string           `json:"target,omitempty"`
 	Readiness readinessFinding `json:"readiness"`
 }
 
@@ -531,6 +532,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 						Harness:   harness,
 						AccountID: acctID,
 						Check:     readinessCheckWorktreeWrite,
+						Target:    deref(entry.Target),
 						Readiness: finding,
 					},
 				})
@@ -619,6 +621,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 						HostID:    hostID,
 						ProjectID: proj,
 						Check:     readinessCheckForgeLogin,
+						Target:    target,
 						Readiness: finding,
 					},
 				})

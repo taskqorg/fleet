@@ -42,7 +42,16 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 		return recoveryEligibilityRefusal(state, err)
 	}
 	operatorRetry := operator && taskAwaitingRecovery(t)
-	out := &contract.ProblemRecoveryEligibility{State: "current"}
+	evaluated, err := evaluateRecoveryActions(q, t, latest, kind, actions, operator, operatorRetry,
+		strings.TrimSpace(deref(r.SourceTaskId)), strings.TrimSpace(deref(r.PrUrl)))
+	if err != nil {
+		return nil, err
+	}
+	return &contract.ProblemRecoveryEligibility{State: "current", Actions: evaluated}, nil
+}
+
+func evaluateRecoveryActions(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, actions []string, operator, operatorRetry bool, sourceID, prURL string) ([]contract.ProblemRecoveryAction, error) {
+	out := make([]contract.ProblemRecoveryAction, 0, len(actions))
 	for _, action := range actions {
 		item := contract.ProblemRecoveryAction{Action: action, Status: "eligible"}
 		err := recoveryControlReady(q, t, latest, kind, action, false, operatorRetry)
@@ -56,7 +65,6 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 			case "complete_with_gap":
 				_, err = planRecoveryDeliveredGap(q, t)
 			case "supersede":
-				sourceID, prURL := strings.TrimSpace(deref(r.SourceTaskId)), strings.TrimSpace(deref(r.PrUrl))
 				if sourceID == "" || prURL == "" {
 					item.Status, item.Reason = "needs_input", ptr(recoverySupersedeInputs)
 				} else {
@@ -76,9 +84,55 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 				item.Status = "needs_evidence"
 			}
 		}
-		out.Actions = append(out.Actions, item)
+		out = append(out, item)
 	}
 	return out, nil
+}
+
+// evaluateTaskRecoveryAllBlocked checks a current task-recovery Problem (under system scope) and returns
+// its evaluated actions when every action is blocked or needs_evidence (zero eligible actions).
+func evaluateTaskRecoveryAllBlocked(q *Request, p db.Problem) ([]contract.ProblemRecoveryAction, bool, error) {
+	if p.Source != "task-recovery" || p.State != "open" {
+		return nil, false, nil
+	}
+	t, latest, kind, err := recoveryTarget(q, p, false)
+	if err != nil {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code < 500 {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	actions, err := evaluateRecoveryActions(q, t, latest, kind, []string{"retry", "offer", "complete_with_gap", "fail"}, false, false, "", "")
+	if err != nil {
+		return nil, false, err
+	}
+	if len(actions) == 0 {
+		return nil, false, nil
+	}
+	for _, a := range actions {
+		if a.Status != "blocked" && a.Status != "needs_evidence" {
+			return nil, false, nil
+		}
+	}
+	return actions, true, nil
+}
+
+func problemRecoveryRetryEligible(q *Request, p db.Problem) bool {
+	if p.Source != "task-recovery" || p.State != "open" {
+		return false
+	}
+	allowed, err := recoveryOperatorAllowed(q, p, true)
+	if err != nil || !allowed {
+		return false
+	}
+	t, latest, kind, err := recoveryTarget(q, p, false)
+	if err != nil {
+		return false
+	}
+	operatorRetry := taskAwaitingRecovery(t)
+	actions, err := evaluateRecoveryActions(q, t, latest, kind, []string{"retry"}, true, operatorRetry, "", "")
+	return err == nil && len(actions) == 1 && actions[0].Status == "eligible"
 }
 
 func recoveryEligibilityRefusal(state string, err error) (*contract.ProblemRecoveryEligibility, error) {

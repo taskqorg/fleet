@@ -237,14 +237,25 @@ func checkRecoveryDuty(q *Request, p db.Problem, bot string) error {
 	if p.StallStage != nil {
 		return nil
 	}
-	duty, err := problemOwner(q, deref(p.ProjectID))
+	duties, err := problemDuties(q)
 	if err != nil {
 		return err
 	}
-	if bot != deref(duty) {
+	projectID := deref(p.ProjectID)
+	if projectProblemDuty(duties, projectID) != "" {
+		for _, d := range duties {
+			if d.bot == bot && slices.Contains(d.projects, projectID) {
+				return nil
+			}
+		}
 		return fail(403, "The bot no longer holds recovery duty for this project")
 	}
-	return nil
+	for _, d := range duties {
+		if d.bot == bot && d.system {
+			return nil
+		}
+	}
+	return fail(403, "The bot no longer holds recovery duty for this project")
 }
 
 func recoveryTarget(q *Request, p db.Problem, lock bool) (db.Task, db.TaskAcceptanceExecutionRow, string, error) {

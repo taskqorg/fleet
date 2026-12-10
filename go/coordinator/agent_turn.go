@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -125,12 +126,21 @@ func botTurnAutomation(q *Request, botID, triggerID, source string, wake *botWak
 }
 
 func logBlockedTrigger(q *Request, s agentSession, t *db.Trigger, requestID, cause string, refusal error) error {
-	if t == nil {
-		return nil
-	}
 	reason := "paused"
 	if errors.Is(refusal, errBotRuleDisabled) {
 		reason = "disabled"
+	}
+	if t == nil {
+		if s.BotID == "" {
+			return nil
+		}
+		trigID := "wake:" + firstString(cause, "direct")
+		name := firstString(cause, "direct")
+		return q.db().TriggerLogSkip(q.ctx(), db.TriggerLogSkipParams{
+			TriggerID: trigID, RequestID: requestID, LegacyRequestID: requestID,
+			TriggerCreatedAt: tstz(time.Time{}), ProjectID: optStr(s.ProjectID), Reason: reason, Cause: optStr(cause),
+			TriggerName: &name, BotID: optStr(s.BotID),
+		})
 	}
 	return q.db().TriggerLogSkip(q.ctx(), db.TriggerLogSkipParams{
 		TriggerID: t.ID, RequestID: fmt.Sprintf("%d:%s", t.CreatedAt.UnixMicro(), requestID), LegacyRequestID: requestID,
