@@ -2,8 +2,8 @@
 // own: the browser tunnel POST /api/errors (a signed-in person's Sentry envelope for the configured web DSN, forwarded
 // to Bugsink with the person's actor as the event user), the alert webhook POST /api/bugsink/alert/{secret} (a new or
 // returning issue opens the owner's needs-you problem with fixed text), and the pass that closes problems for resolved,
-// muted, dormant or missing issues and reopens problems closed as fixed or duplicate whose issue still fails. Agents
-// read issues and events through the bugsink connection (providers.go).
+// muted, dormant or missing issues, and the pass that reopens problems closed as fixed or duplicate whose issue still
+// fails. Agents read issues and events through the bugsink connection (providers.go).
 // Each part is off while its configuration is unset.
 package main
 
@@ -51,6 +51,9 @@ func init() {
 	onStart(func(ctx context.Context, a *App) {
 		every(ctx, "bugsink-resolved", envMs("FLEET_BUGSINK_RESOLVE_TICK_MS", 300_000), func(ctx context.Context) error {
 			return bugsinkResolvedPass(ctx, a)
+		})
+		every(ctx, "bugsink-reopen", envMs("FLEET_BUGSINK_REOPEN_TICK_MS", 1_800_000), func(ctx context.Context) error {
+			return bugsinkReopenPass(ctx, a)
 		})
 	})
 }
@@ -437,38 +440,23 @@ func bugsinkFleetProject(q *Request, name string) (string, error) {
 	return id, err
 }
 
-// bugsinkResolvedPass closes problems for resolved, muted, dormant or missing Bugsink issues, and reopens a problem
-// people closed as fixed or duplicate while its issue still fails: Bugsink alerts again only after a resolve or a mute,
-// so the later events of an unresolved issue send nothing. Without the bugsink connection (a gateway, intake, an
-// active key) problems close through their answers and nothing reopens. It only reads Bugsink.
+// bugsinkResolvedPass closes problems for resolved, muted, dormant or missing Bugsink issues. Without the bugsink
+// connection (a gateway, intake, an active key) problems close through their answers.
 func bugsinkResolvedPass(ctx context.Context, a *App) error {
 	var held []db.BugsinkHeldProblemsRow
-	var closed []db.BugsinkClosedProblemsRow
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		if held, err = q.db().BugsinkHeldProblems(q.ctx(), bugsinkCause); err != nil {
-			return err
-		}
-		closed, err = q.db().BugsinkClosedProblems(q.ctx(), db.BugsinkClosedProblemsParams{
-			Prefix: bugsinkCause, Since: tsOf(new(time.Now().Add(-bugsinkQuiet)))})
+		held, err = q.db().BugsinkHeldProblems(q.ctx(), bugsinkCause)
 		return err
-	}); err != nil || len(held)+len(closed) == 0 {
+	}); err != nil || len(held) == 0 {
 		return err
 	}
 	if ok, err := bugsinkKeyed(ctx, a); err != nil || !ok {
 		return err
 	}
 	var failed error
-	read := func(project, cause string) (bugsinkIssue, bool) {
-		is, err := bugsinkIssueRead(ctx, a, project, strings.TrimPrefix(cause, bugsinkCause))
-		// A project the connection is not granted to: its problems close through their answers only.
-		if err != nil && !strings.Contains(err.Error(), "connection-unavailable") {
-			failed = errors.Join(failed, err)
-		}
-		return is, err == nil
-	}
 	for _, h := range held {
 		cause := h.Cause
-		is, ok := read(h.Project, cause)
+		is, ok := bugsinkPassRead(ctx, a, h.Project, cause, &failed)
 		if !ok || !is.closed() {
 			continue
 		}
@@ -486,8 +474,28 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 			failed = errors.Join(failed, err)
 		}
 	}
+	return failed
+}
+
+// bugsinkReopenPass reopens a problem people closed as fixed or duplicate while its issue still fails: Bugsink alerts
+// again only after a resolve or a mute, so the later events of an unresolved issue send nothing. It runs every 30
+// minutes, apart from the 5-minute pass over open problems, so closed rows of quiet issues are read no more often.
+// Without the bugsink connection nothing reopens. It only reads Bugsink.
+func bugsinkReopenPass(ctx context.Context, a *App) error {
+	var closed []db.BugsinkClosedProblemsRow
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		closed, err = q.db().BugsinkClosedProblems(q.ctx(), db.BugsinkClosedProblemsParams{
+			Prefix: bugsinkCause, Since: tsOf(new(time.Now().Add(-bugsinkQuiet)))})
+		return err
+	}); err != nil || len(closed) == 0 {
+		return err
+	}
+	if ok, err := bugsinkKeyed(ctx, a); err != nil || !ok {
+		return err
+	}
+	var failed error
 	for _, c := range closed {
-		is, ok := read(c.Project, c.Cause)
+		is, ok := bugsinkPassRead(ctx, a, c.Project, c.Cause, &failed)
 		if !ok || !is.failsSince(c.ClosedAt.Time) {
 			continue
 		}
@@ -500,8 +508,19 @@ func bugsinkResolvedPass(ctx context.Context, a *App) error {
 	return failed
 }
 
-// bugsinkReopen reopens the closed row c of a still failing issue through the common reopen, unless an alert, a raise
-// or a close moved its cause since the read, or the issue's title now matches the project's errors.ignore.
+// bugsinkPassRead reads a cause's issue for a pass; an error joins failed, except for a project the connection is not
+// granted to, whose problems close through their answers only.
+func bugsinkPassRead(ctx context.Context, a *App, project, cause string, failed *error) (bugsinkIssue, bool) {
+	is, err := bugsinkIssueRead(ctx, a, project, strings.TrimPrefix(cause, bugsinkCause))
+	if err != nil && !strings.Contains(err.Error(), "connection-unavailable") {
+		*failed = errors.Join(*failed, err)
+	}
+	return is, err == nil
+}
+
+// bugsinkReopen reopens the closed row c of a still failing issue through the common reopen, which keeps its owner,
+// unless an alert, a raise or a close moved its cause (or a duplicate's canonical problem reopened) since the read,
+// or the issue's title now matches the project's errors.ignore.
 func bugsinkReopen(q *Request, c db.BugsinkClosedProblemsRow, is bugsinkIssue) error {
 	if _, err := q.db().BugsinkClosedProblemLock(q.ctx(), db.BugsinkClosedProblemLockParams{ID: c.ID, ClosedAt: c.ClosedAt}); errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -511,7 +530,7 @@ func bugsinkReopen(q *Request, c db.BugsinkClosedProblemsRow, is bugsinkIssue) e
 	if ignored, err := bugsinkIgnored(q, c.Project, is.Title); err != nil || ignored {
 		return err
 	}
-	owner, err := newProblemOwner(q, c.Project)
+	owner, err := newProblemOwner(q, c.Project) // only for a row without an owner; ProblemReopen keeps a prior one
 	if err != nil {
 		return err
 	}

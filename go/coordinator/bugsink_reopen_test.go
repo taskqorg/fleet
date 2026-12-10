@@ -7,10 +7,11 @@ import (
 	"time"
 )
 
-// Requirement: fleet-error-tracking.md, Alerts become problems: the bugsink-resolved pass reopens a problem closed as
-// fixed or duplicate while Bugsink reports its issue unresolved with an event after the close, once per close, and a
-// muted, resolved, missing or quiet issue reopens nothing. Risk: Bugsink alerts only after a resolve or a mute, so an
-// issue closed in Fleet but never resolved in Bugsink fails unseen (P-1678, FLEET-COORDINATOR-59).
+// Requirement: fleet-error-tracking.md, Alerts become problems: the bugsink-reopen pass reopens a problem closed as
+// fixed, or as a duplicate of a closed problem, while Bugsink reports its issue unresolved with an event after the
+// close, once per close; a muted, resolved, missing or quiet issue reopens nothing, and a reopen keeps its owner,
+// paused or not. Risk: Bugsink alerts only after a resolve or a mute, so an issue closed in Fleet but never resolved
+// in Bugsink fails unseen (P-1678, FLEET-COORDINATOR-59).
 func TestBugsinkPassReopensUnresolvedIssue(t *testing.T) {
 	type fixture struct {
 		e       *testCoordEnv
@@ -70,6 +71,9 @@ func TestBugsinkPassReopensUnresolvedIssue(t *testing.T) {
 		if err := bugsinkResolvedPass(f.e.ctx, f.e.app); err != nil {
 			t.Fatal(err)
 		}
+		if err := bugsinkReopenPass(f.e.ctx, f.e.app); err != nil {
+			t.Fatal(err)
+		}
 	}
 	at := func(d time.Duration) *time.Time { return new(time.Now().Add(d)) }
 
@@ -98,8 +102,21 @@ func TestBugsinkPassReopensUnresolvedIssue(t *testing.T) {
 		}
 	})
 
-	t.Run("duplicate reopens", func(t *testing.T) {
+	// duplicate closes f's problem as a duplicate of an invented canonical problem in state canonical.
+	duplicate := func(t *testing.T, f *fixture, canonical string) {
+		t.Helper()
+		var seq int64
+		if err := f.e.ownerStore.pool.QueryRow(f.e.ctx, `INSERT INTO problem (id,cause,source,text,state,closed_at,close_reason)
+			VALUES ($1,'problem:invented-canonical','direct','Invented canonical',$2,CASE WHEN $2='closed' THEN now() END,
+			CASE WHEN $2='closed' THEN 'fixed' END) RETURNING seq`, newID(), canonical).Scan(&seq); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, f.e, `UPDATE problem SET note=$2 WHERE id=$1`, f.id, "Duplicate of "+problemCode(seq))
+	}
+
+	t.Run("duplicate of a closed problem reopens", func(t *testing.T) {
 		f := setup(t, "duplicate")
+		duplicate(t, f, "closed")
 		f.answer = &bugsinkIssue{LastSeen: at(-time.Minute)}
 		pass(t, f)
 		if state, text, _ := f.ownerOf(); state != "open|invented-duty" || !strings.Contains(text, "as duplicate") {
@@ -107,13 +124,23 @@ func TestBugsinkPassReopensUnresolvedIssue(t *testing.T) {
 		}
 	})
 
-	t.Run("paused owner is replaced", func(t *testing.T) {
+	t.Run("duplicate of an open problem stays closed", func(t *testing.T) {
+		f := setup(t, "duplicate")
+		duplicate(t, f, "open")
+		f.answer = &bugsinkIssue{LastSeen: at(-time.Minute)}
+		pass(t, f)
+		if state, _, reopened := f.ownerOf(); state != "closed|invented-duty" || reopened != 0 {
+			t.Fatalf("duplicate of an open problem: %s reopened=%d", state, reopened)
+		}
+	})
+
+	t.Run("paused owner is kept", func(t *testing.T) {
 		f := setup(t, "fixed")
 		lifecycleSQL(t, f.e, `UPDATE bot SET paused=true WHERE id='invented-duty'`)
 		f.answer = &bugsinkIssue{LastSeen: at(-time.Minute)}
 		pass(t, f)
-		if state, _, _ := f.ownerOf(); state != "open|" {
-			t.Fatalf("paused owner kept: %s", state)
+		if state, _, _ := f.ownerOf(); state != "open|invented-duty" {
+			t.Fatalf("paused owner: %s", state)
 		}
 	})
 

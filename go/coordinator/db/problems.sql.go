@@ -798,10 +798,8 @@ UPDATE problem SET state = 'open', phase = 'new', phase_at = now(), closed_at = 
    THEN jsonb_set($3::jsonb, ARRAY[$2::text], data->$2::text)
    ELSE $3::jsonb END,
  severity = $4, snoozed_until = NULL,
- owner_bot_id = CASE WHEN owner_bot_id IS NULL OR EXISTS (SELECT 1 FROM bot b WHERE b.id = problem.owner_bot_id AND b.paused)
-   THEN $5 ELSE owner_bot_id END,
- wake_reason = 'back'
-WHERE problem.id = $6
+ owner_bot_id = coalesce(owner_bot_id, $5), wake_reason = 'back'
+WHERE id = $6
 `
 
 type ProblemReopenParams struct {
@@ -813,7 +811,6 @@ type ProblemReopenParams struct {
 	ID              string
 }
 
-// A paused owner cannot act on the problem, so it takes the new owner (newProblemOwner), as a new problem would.
 func (q *Queries) ProblemReopen(ctx context.Context, arg ProblemReopenParams) error {
 	_, err := q.db.Exec(ctx, problemReopen,
 		arg.Text,
