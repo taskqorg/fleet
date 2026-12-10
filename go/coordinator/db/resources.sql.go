@@ -652,6 +652,20 @@ func (q *Queries) ResourcePublish(ctx context.Context, arg ResourcePublishParams
 	return i, err
 }
 
+const resourceReconcileTombstones = `-- name: ResourceReconcileTombstones :exec
+SELECT resource_enqueue_source(rc.execution_id, rc.project_id, rc.project_id)
+FROM resource_contribution rc
+JOIN execution e ON e.id = rc.execution_id
+WHERE rc.project_id IS NOT NULL AND e.tombstoned_at IS NOT NULL
+`
+
+// Run under MigrationScope right after installing functions.sql so any tombstoned execution still present in
+// resource_contribution (including after a rollback and re-upgrade) is queued for removal in the same transaction.
+func (q *Queries) ResourceReconcileTombstones(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, resourceReconcileTombstones)
+	return err
+}
+
 const resourceRepairsDue = `-- name: ResourceRepairsDue :many
 SELECT repair_id::text AS repair_id,attempts,after_execution_id,done FROM resource_metadata_repair r WHERE next_attempt_at<=$1::pg_catalog.timestamptz
  AND (NOT done OR NOT EXISTS(SELECT 1 FROM resource_work w WHERE w.repair_id=r.repair_id)) ORDER BY next_attempt_at,created_at LIMIT $2::int

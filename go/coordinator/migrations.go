@@ -330,6 +330,14 @@ func applySchemaFiles(ctx context.Context, conn *pgx.Conn, files []schemaFile) e
 			if _, err := tx.Exec(ctx, file.body, pgx.QueryExecModeSimpleProtocol); err != nil {
 				return err
 			}
+			if file.name == "functions.sql" {
+				if err := q.MigrationScope(ctx); err != nil {
+					return err
+				}
+				if err := q.ResourceReconcileTombstones(ctx); err != nil {
+					return err
+				}
+			}
 			return q.SchemaFileRecord(ctx, db.SchemaFileRecordParams{Name: file.name, Sha256: file.hash})
 		})
 		if err != nil {

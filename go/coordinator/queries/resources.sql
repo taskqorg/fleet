@@ -397,6 +397,14 @@ GROUP BY execution_id ORDER BY min(next_attempt_at),min(first_pending_at),execut
 SELECT s.header,s.epoch::text AS epoch,s.revision::text AS revision,s.ready,transaction_timestamp()::pg_catalog.timestamptz AS validated_at,s.published_at,b.last_error
 FROM resource_project_summary s JOIN resource_build b USING(project_id) WHERE s.project_id=$1;
 
+-- name: ResourceReconcileTombstones :exec
+-- Run under MigrationScope right after installing functions.sql so any tombstoned execution still present in
+-- resource_contribution (including after a rollback and re-upgrade) is queued for removal in the same transaction.
+SELECT resource_enqueue_source(rc.execution_id, rc.project_id, rc.project_id)
+FROM resource_contribution rc
+JOIN execution e ON e.id = rc.execution_id
+WHERE rc.project_id IS NOT NULL AND e.tombstoned_at IS NOT NULL;
+
 -- name: ResourcePreparedHasPendingDeparture :one
 -- Maintenance check (called unscoped after authorized ResourcePrepared): true when an execution that left or was
 -- deleted from project_id still has unprocessed removal work in resource_work_scope, or when a soft-deleted

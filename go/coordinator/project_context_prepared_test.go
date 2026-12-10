@@ -155,8 +155,23 @@ func TestProjectContextUsesPreparedResources(t *testing.T) {
 	if tombstoned.Resources == nil || tombstoned.Resources.Executions != 0 {
 		t.Fatalf("expected legacy fallback when a tombstoned execution still has a contribution with no pending work, got %+v", tombstoned.Resources)
 	}
-	if _, err := e.ownerStore.pool.Exec(e.ctx, `DELETE FROM resource_contribution WHERE execution_id = 'tombstoned-exec'`); err != nil {
+	// Reconciling tombstones (as applySchemaFiles does as the owner role when installing functions.sql) queues removal,
+	// and processing removes the stale contribution so project_context resumes prepared reads.
+	if err := e.ownerStore.Write(e.ctx, nil, nil, func(q *Request) error {
+		if err := q.db().MigrationScope(q.ctx()); err != nil {
+			return err
+		}
+		return q.db().ResourceReconcileTombstones(q.ctx())
+	}); err != nil {
 		t.Fatal(err)
+	}
+	if err := resourceProcessorPass(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	var resumed contract.ProjectContextReply
+	e.opInto(t, "project_context", doc{"projectId": project}, owner, &resumed)
+	if resumed.Resources == nil || resumed.Resources.Executions == 0 {
+		t.Fatalf("expected project_context to resume prepared reads after tombstone reconciliation, got %+v", resumed.Resources)
 	}
 
 	// Pending execution departure: falls back to legacy source-ownership query.
