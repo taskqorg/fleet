@@ -193,19 +193,21 @@ type workKit struct {
 }
 
 type kitHealthState struct {
-	failures  int
-	until     time.Time
-	busySince time.Time
-	busyLock  string
+	failures    int
+	until       time.Time
+	busySince   time.Time
+	busyLock    string
+	busyFromDue bool
 }
 
 // kitQueueHealth: a queue whose own bookkeeping (selection, a failure write) keeps failing backs off as a whole,
 // or whose steps keep skipping on a busy lock.
 type kitQueueHealth struct {
-	Queue     string
-	Failures  int
-	BusySince time.Time
-	BusyLock  string
+	Queue       string
+	Failures    int
+	BusySince   time.Time
+	BusyLock    string
+	BusyFromDue bool
 }
 
 func newWorkKit(a *App, now func() time.Time, seed uint64) *workKit {
@@ -248,7 +250,7 @@ func (k *workKit) kitHealth() []kitQueueHealth {
 	var out []kitQueueHealth
 	for _, q := range k.queues {
 		if h := k.health[q.Name]; h.failures > 0 || !h.busySince.IsZero() {
-			out = append(out, kitQueueHealth{Queue: q.Name, Failures: h.failures, BusySince: h.busySince, BusyLock: h.busyLock})
+			out = append(out, kitQueueHealth{Queue: q.Name, Failures: h.failures, BusySince: h.busySince, BusyLock: h.busyLock, BusyFromDue: h.busyFromDue})
 		}
 	}
 	return out
@@ -350,6 +352,12 @@ func (k *workKit) finishPassBusy(ctx context.Context, q *kitQueue, now time.Time
 			still, err = q.Due(r, now, q.Limit)
 			return err
 		}); err != nil {
+			k.mu.Lock()
+			h := k.health[q.Name]
+			h.busySince = time.Time{}
+			h.busyLock = ""
+			h.busyFromDue = false
+			k.mu.Unlock()
 			return fmt.Errorf("work %s busy recheck: %w", q.Name, err)
 		}
 		matched := false
@@ -380,16 +388,19 @@ func (k *workKit) finishPassBusy(ctx context.Context, q *kitQueue, now time.Time
 	if !hadSkip {
 		h.busySince = time.Time{}
 		h.busyLock = ""
+		h.busyFromDue = false
 		return nil
 	}
 	if !oldestDue.IsZero() {
 		h.busySince = oldestDue
 		h.busyLock = lock
+		h.busyFromDue = true
 		return nil
 	}
 	if h.busySince.IsZero() {
 		h.busySince = now
 		h.busyLock = lock
+		h.busyFromDue = false
 	}
 	return nil
 }
@@ -402,10 +413,12 @@ func (k *workKit) noteBusySkip(q *kitQueue, lock string, dueAt time.Time) {
 		if h.busySince.IsZero() || dueAt.Before(h.busySince) {
 			h.busySince = dueAt
 			h.busyLock = lock
+			h.busyFromDue = true
 		}
 	} else if h.busySince.IsZero() {
 		h.busySince = now
 		h.busyLock = lock
+		h.busyFromDue = false
 	}
 	k.mu.Unlock()
 }
@@ -964,7 +977,11 @@ func workStalled(a *App) (contract.Finding, bool) {
 			if lock == "" {
 				lock = "unknown"
 			}
-			busy = append(busy, fmt.Sprintf("%s (overdue %s, lock %s)", h.Queue, age, lock))
+			if h.BusyFromDue {
+				busy = append(busy, fmt.Sprintf("%s (overdue %s, lock %s)", h.Queue, age, lock))
+			} else {
+				busy = append(busy, fmt.Sprintf("%s (skipped on lock %s for %s)", h.Queue, lock, age))
+			}
 			qStalled = true
 		}
 		if qStalled {

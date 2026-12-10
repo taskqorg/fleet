@@ -4299,7 +4299,11 @@ func TestWorkStalledPartialStarvation(t *testing.T) {
 		t.Fatalf("stale resolved claim raised false work-stalled finding (misattributed to unattempted wake): %+v", f)
 	}
 
-	// A failed busy recheck must propagate through queue bookkeeping without raising a false work-stalled finding.
+	// A failed busy recheck must clear prior busy state and propagate through queue bookkeeping so a previously
+	// confirmed 4m59s wake cannot keep aging into a false work-stalled finding after its recheck fails.
+	nowVal := t0
+	k.now = func() time.Time { return nowVal }
+	priorDue := t0.Add(-(4*time.Minute + 59*time.Second))
 	recheckCalls := 0
 	errRecheckQ := &kitQueue{
 		Name:   "recheck-error-test",
@@ -4307,10 +4311,10 @@ func TestWorkStalledPartialStarvation(t *testing.T) {
 		Limit:  1,
 		Due: func(r *Request, now time.Time, limit int) ([]*kitClaim, error) {
 			recheckCalls++
-			if recheckCalls == 2 {
+			if recheckCalls == 4 {
 				return nil, errors.New("recheck read failed")
 			}
-			return []*kitClaim{{Key: "task:" + staleTask, Guard: []any{int32(0)}, DueAt: oldDue}}, nil
+			return []*kitClaim{{Key: "task:" + staleTask, Guard: []any{int32(0)}, DueAt: priorDue}}, nil
 		},
 		Step: func(*Request, time.Time, *kitClaim) error {
 			return fmt.Errorf("%w: %w", errKitSkip, advisoryBusyError(DISPATCH))
@@ -4319,11 +4323,20 @@ func TestWorkStalledPartialStarvation(t *testing.T) {
 	}
 	k.queues = append(k.queues, errRecheckQ)
 	k.health[errRecheckQ.Name] = &kitHealthState{}
+	// Pass 1 confirms the busy wake at 4m59s overdue (not yet stalled).
+	if err := k.passQueue(ctx, errRecheckQ); err != nil {
+		t.Fatal(err)
+	}
+	if f, ok := workStalled(e.app); ok {
+		t.Fatalf("workStalled fired before 5 minutes: %+v", f)
+	}
+	// Pass 2 runs past 5 minutes and its busy recheck fails: prior busy state must clear.
+	nowVal = t0.Add(5 * time.Second)
 	if err := k.passQueue(ctx, errRecheckQ); err == nil {
 		t.Fatal("expected passQueue error when busy recheck fails")
 	}
 	if f, ok := workStalled(e.app); ok {
-		t.Fatalf("failed busy recheck raised false work-stalled finding: %+v", f)
+		t.Fatalf("failed busy recheck aged prior busy state into false work-stalled finding: %+v", f)
 	}
 }
 
