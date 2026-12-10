@@ -1031,6 +1031,8 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 	}
 	checkQuestion(staleCardID, "withdrawn", 1)
 	checkQuestion(heldCardID, "open", 0)
+}
+
 func TestForgeBaseState(t *testing.T) {
 	head := strings.Repeat("a", 40)
 	readAt := time.Date(2026, 12, 10, 9, 12, 0, 0, time.UTC)
@@ -1287,6 +1289,27 @@ func TestDeliveryRecoveryDraftConflictAndFingerprint(t *testing.T) {
 	}
 	if got := resolveMixedRung(head2, fpNewHead, "dirty"); got != deliverySameSession {
 		t.Fatalf("mixed deploy after new head push rung = %d, want %d (must reset)", got, deliverySameSession)
+	}
+	// Delayed-receipt case: if the legacy recovery turn's dispatch input already recorded head2 before head2's
+	// publishing receipt arrived, observing head2 again preserves the rung instead of resetting.
+	delayedRun := newID()
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,session_id,directed_by,started_at,data)
+		VALUES($1,'agent_run','succeeded','confirmed','specq',$2,$3,$4,now(),$5)`,
+		delayedRun, taskID, sid, testOwnerEmail, jsonBytes(doc{"dispatch": doc{
+			"input": fmt.Sprintf("Fleet delivery recovery for https://github.com/invented/repo/pull/99 at %s targeting main.", head2),
+		}}))
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return audit(q, "task:"+taskID, "delivery-recovery-admission", nil, deliveryRecoveryAdmission{
+			Change: changeKey, Fingerprint: legacyFP, Rung: deliveryOtherHost, ExecutionID: delayedRun,
+		}, auditExtra{ProjectID: ptr("specq")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveMixedRung(head2, fpNewHead, "dirty"); got != deliveryStrongerClass {
+		t.Fatalf("mixed deploy delayed-receipt same observed head rung = %d, want %d (must not reset)", got, deliveryStrongerClass)
+	}
+	if got := resolveMixedRung(head1, fpDirty, "dirty"); got != deliverySameSession {
+		t.Fatalf("mixed deploy delayed-receipt different head rung = %d, want %d (must reset)", got, deliverySameSession)
 	}
 }
 

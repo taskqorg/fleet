@@ -37,18 +37,23 @@ ORDER BY seq DESC LIMIT 1;
 
 -- name: DeliveryRecoveryLatest :one
 SELECT a.value,
- (coalesce((
-  SELECT prev.value->>'headSha' FROM audit_log prev
-  WHERE prev.target = 'publishing:' || sqlc.arg(repo)::text
-   AND prev.project_id = a.project_id
-   AND prev.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
-   AND prev.value->>'branch' = sqlc.arg(branch)::text
-   AND coalesce(prev.value->>'error', '') = ''
-   AND prev.seq <= a.seq
-   AND coalesce(prev.value->>'headSha', '') <> ''
-  ORDER BY prev.seq DESC LIMIT 1
- ), '') <> sqlc.arg(head)::text)::boolean AS head_changed_after
+ CASE
+  WHEN coalesce(e.data->'dispatch'->>'input', '') ~ ' at [0-9a-f]{40} '
+   THEN (strpos(e.data->'dispatch'->>'input', ' at ' || sqlc.arg(head)::text || ' ') = 0)
+  ELSE coalesce((
+   SELECT prev.value->>'headSha' FROM audit_log prev
+   WHERE prev.target = 'publishing:' || sqlc.arg(repo)::text
+    AND prev.project_id = a.project_id
+    AND prev.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+    AND prev.value->>'branch' = sqlc.arg(branch)::text
+    AND coalesce(prev.value->>'error', '') = ''
+    AND prev.seq <= a.seq
+    AND coalesce(prev.value->>'headSha', '') <> ''
+   ORDER BY prev.seq DESC LIMIT 1
+  ), '') <> sqlc.arg(head)::text
+ END::boolean AS head_changed_after
 FROM audit_log a
+LEFT JOIN execution e ON e.id = a.value->>'executionId'
 WHERE a.target = sqlc.arg(task_target)::text AND a.field = 'delivery-recovery-admission'
  AND a.value->>'change' = sqlc.arg(change)::text
 ORDER BY a.seq DESC LIMIT 1;

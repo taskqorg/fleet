@@ -74,6 +74,7 @@ type cachedBaseObservation struct {
 	obs        baseStateObservation
 	baseBranch string
 	branch     string
+	number     int64
 }
 
 func deliveryBaseKey(projectID, provider, host, repo string, number int64) string {
@@ -92,7 +93,7 @@ func recordDeliveryBaseObservation(projectID, provider, host, repo string, numbe
 	if ok && !prev.obs.ReadAt.IsZero() && !obs.ReadAt.IsZero() && obs.ReadAt.Before(prev.obs.ReadAt) {
 		return
 	}
-	deliveryBaseObs[key] = cachedBaseObservation{obs: obs, baseBranch: baseBranch, branch: branch}
+	deliveryBaseObs[key] = cachedBaseObservation{obs: obs, baseBranch: baseBranch, branch: branch, number: number}
 }
 
 func lookupDeliveryBaseObservation(projectID, provider, host, repo string, number int64, head string) (cachedBaseObservation, bool) {
@@ -157,6 +158,7 @@ func headBaseAdvice(q *Request, projectID, provider, host, repo, branch, prNumbe
 	var best baseStateObservation
 	bestBranch := "main"
 	hasBest := false
+	var sqlNumber int64
 	if err == nil {
 		if prNumber == "" && row.DistinctNumbers > 1 {
 			return formatBaseUnknown(headSha), nil
@@ -167,9 +169,7 @@ func headBaseAdvice(q *Request, projectID, provider, host, repo, branch, prNumbe
 			best = baseStateFromPublishingRecord(record, facts, publishingRecordReadAt(record, row.At))
 			bestBranch = firstString(deref(record.BaseBranch), "main")
 			hasBest = true
-			if prNumber == "" && record.Number > 0 {
-				prNumber = strconv.FormatInt(record.Number, 10)
-			}
+			sqlNumber = record.Number
 		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
@@ -186,7 +186,7 @@ func headBaseAdvice(q *Request, projectID, provider, host, repo, branch, prNumbe
 		}
 	} else {
 		cached, ok, ambiguous := lookupDeliveryBaseByHead(projectID, provider, host, repo, branch, headSha)
-		if ambiguous {
+		if ambiguous || (sqlNumber > 0 && ok && cached.number > 0 && sqlNumber != cached.number) {
 			return formatBaseUnknown(headSha), nil
 		}
 		if ok && (!hasBest || cached.obs.ReadAt.After(best.ReadAt)) {

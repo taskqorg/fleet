@@ -277,27 +277,32 @@ func (q *Queries) DeliveryRecoveryLast(ctx context.Context, arg DeliveryRecovery
 
 const deliveryRecoveryLatest = `-- name: DeliveryRecoveryLatest :one
 SELECT a.value,
- (coalesce((
-  SELECT prev.value->>'headSha' FROM audit_log prev
-  WHERE prev.target = 'publishing:' || $1::text
-   AND prev.project_id = a.project_id
-   AND prev.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
-   AND prev.value->>'branch' = $2::text
-   AND coalesce(prev.value->>'error', '') = ''
-   AND prev.seq <= a.seq
-   AND coalesce(prev.value->>'headSha', '') <> ''
-  ORDER BY prev.seq DESC LIMIT 1
- ), '') <> $3::text)::boolean AS head_changed_after
+ CASE
+  WHEN coalesce(e.data->'dispatch'->>'input', '') ~ ' at [0-9a-f]{40} '
+   THEN (strpos(e.data->'dispatch'->>'input', ' at ' || $1::text || ' ') = 0)
+  ELSE coalesce((
+   SELECT prev.value->>'headSha' FROM audit_log prev
+   WHERE prev.target = 'publishing:' || $2::text
+    AND prev.project_id = a.project_id
+    AND prev.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+    AND prev.value->>'branch' = $3::text
+    AND coalesce(prev.value->>'error', '') = ''
+    AND prev.seq <= a.seq
+    AND coalesce(prev.value->>'headSha', '') <> ''
+   ORDER BY prev.seq DESC LIMIT 1
+  ), '') <> $1::text
+ END::boolean AS head_changed_after
 FROM audit_log a
+LEFT JOIN execution e ON e.id = a.value->>'executionId'
 WHERE a.target = $4::text AND a.field = 'delivery-recovery-admission'
  AND a.value->>'change' = $5::text
 ORDER BY a.seq DESC LIMIT 1
 `
 
 type DeliveryRecoveryLatestParams struct {
+	Head       string
 	Repo       string
 	Branch     string
-	Head       string
 	TaskTarget string
 	Change     string
 }
@@ -309,9 +314,9 @@ type DeliveryRecoveryLatestRow struct {
 
 func (q *Queries) DeliveryRecoveryLatest(ctx context.Context, arg DeliveryRecoveryLatestParams) (DeliveryRecoveryLatestRow, error) {
 	row := q.db.QueryRow(ctx, deliveryRecoveryLatest,
+		arg.Head,
 		arg.Repo,
 		arg.Branch,
-		arg.Head,
 		arg.TaskTarget,
 		arg.Change,
 	)

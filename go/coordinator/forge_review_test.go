@@ -298,6 +298,17 @@ func TestCodeReviewNeedsIndependentReviewer(t *testing.T) {
 	if reply, err := record(report(detached)); err != nil || !reply.Verified || deref(reply.Advice) != "" {
 		t.Fatalf("review with clean publishing record = %+v, %v, want verified with no advice", reply, err)
 	}
+	// Cross-source ambiguity: a second PR number in deliveryBaseObs for the same branch and SHA forces base: unknown.
+	recordDeliveryBaseObservation("fleet", "github", "github.com", projectpublisher.Repo, 1857, "fleet/"+writer, "release",
+		forgeBaseState("github", "CONFLICTING", "DIRTY", false, head, time.Date(2026, 12, 10, 9, 16, 0, 0, time.UTC)))
+	t.Cleanup(func() {
+		deliveryBaseMu.Lock()
+		delete(deliveryBaseObs, deliveryBaseKey("fleet", "github", "github.com", projectpublisher.Repo, 1857))
+		deliveryBaseMu.Unlock()
+	})
+	if reply, err := record(report(detached)); err != nil || !reply.Verified || !strings.Contains(deref(reply.Advice), "base: unknown") {
+		t.Fatalf("review with ambiguous PR numbers across audit and cache = %+v, %v, want verified with base: unknown", reply, err)
+	}
 
 	// pipelineStep starts the review step of a reviewed coding pipeline for the candidate head and returns its execution.
 	pipelineStep := func(candidate string) string {
