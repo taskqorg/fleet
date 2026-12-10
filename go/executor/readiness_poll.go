@@ -260,9 +260,8 @@ func (c *hostReadinessCache) observeAll(
 	}
 	c.mu.Unlock()
 
-	// 2. Forge login readiness for configured project targets and confirmed host-level forge logins.
+	// 2. Forge login readiness for configured project targets (aligned with Access forge rows).
 	seenForge := map[string]bool{}
-	seenHostForge := map[string]bool{}
 	for _, t := range targets {
 		if t.Forge == nil || *t.Forge == "" || t.ForgeHost == nil || *t.ForgeHost == "" {
 			continue
@@ -274,7 +273,6 @@ func (c *hostReadinessCache) observeAll(
 			continue
 		}
 		seenForge[dedup] = true
-		seenHostForge[provider+"|"+forgeHost] = true
 		state, checkedAt, since := forgeLoginObserve(provider, forgeHost)
 		proj := t.Project
 		target := provider + ":" + forgeHost
@@ -283,43 +281,6 @@ func (c *hostReadinessCache) observeAll(
 			Check:   readinessCheckForgeLogin,
 			Target:  &target,
 			State:   state,
-		}
-		if state == contract.ReadinessProbeStateNotMeasured && since > 0 {
-			entry.Since = &since
-		} else if checkedAt > 0 {
-			entry.CheckedAt = &checkedAt
-		}
-		if state == contract.ReadinessProbeStateFailed {
-			cause := readinessCauseForgeMissing
-			entry.Cause = &cause
-		}
-		out = append(out, entry)
-	}
-	// Also emit host-level forge login observations for forges configured in this host's own
-	// FLEET_FORGE_CONFIG_DIR / FLEET_FORGE_REPOSITORIES (excluding retired project targets).
-	// Emitting not-measured/unknown here lets coordinator reconciliation hold open Problems during
-	// transient errors while closing them once a forge is removed from local config or gains a project target.
-	localForges := localConfiguredForgeHosts()
-	localKeys := make([]string, 0, len(localForges))
-	for k := range localForges {
-		localKeys = append(localKeys, k)
-	}
-	sort.Strings(localKeys)
-	for _, k := range localKeys {
-		if seenHostForge[k] {
-			continue
-		}
-		provider, forgeHost, ok := strings.Cut(k, "|")
-		if !ok || provider == "" || forgeHost == "" {
-			continue
-		}
-		seenHostForge[k] = true
-		state, checkedAt, since := forgeLoginObserve(provider, forgeHost)
-		target := provider + ":" + forgeHost
-		entry := contract.HostReadinessEntry{
-			Check:  readinessCheckForgeLogin,
-			Target: &target,
-			State:  state,
 		}
 		if state == contract.ReadinessProbeStateNotMeasured && since > 0 {
 			entry.Since = &since
@@ -360,33 +321,5 @@ func (c *hostReadinessCache) observeAll(
 		}
 	}
 
-	return out
-}
-
-func localConfiguredForgeHosts() map[string]bool {
-	out := map[string]bool{}
-	store := os.Getenv("FLEET_FORGE_CONFIG_DIR")
-	if filepath.IsAbs(store) {
-		if isFile(filepath.Join(store, "hosts.yml")) {
-			out["github|github.com"] = true
-		}
-		for _, h := range glabConfiguredHosts(store) {
-			if h != "" {
-				out["gitlab|"+strings.ToLower(h)] = true
-			}
-		}
-	}
-	for _, raw := range strings.Split(os.Getenv("FLEET_FORGE_REPOSITORIES"), ",") {
-		h, _, ok := contract.ParseForgeRepoEntry(raw)
-		if !ok || h == "" {
-			continue
-		}
-		h = strings.ToLower(h)
-		if h == "github.com" {
-			out["github|github.com"] = true
-		} else {
-			out["gitlab|"+h] = true
-		}
-	}
 	return out
 }

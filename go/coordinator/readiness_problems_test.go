@@ -366,7 +366,6 @@ func TestReadinessRetirementAndPausedOwnerAvailability(t *testing.T) {
 	acct := "claude-work"
 	checkoutTarget := checkoutPath
 	forgeTarget := "gitlab:gitlab.ufobe.com"
-	hostOnlyTarget := "gitlab:gitlab.local.test"
 	causeRO := "worktree-root-readonly"
 	causeForge := "forge-credentials-missing"
 	code, reply := e.callJSON(t, "POST", "/api/hosts/poll", contract.PollRequest{
@@ -376,7 +375,6 @@ func TestReadinessRetirementAndPausedOwnerAvailability(t *testing.T) {
 		Readiness: []contract.HostReadinessEntry{
 			{Project: &proj, Check: readinessCheckForgeLogin, Target: &forgeTarget, State: contract.ReadinessProbeStateFailed, Cause: &causeForge, CheckedAt: &now},
 			{Project: &proj, Target: &checkoutTarget, Harness: &harness, Account: &acct, Check: readinessCheckWorktreeWrite, State: contract.ReadinessProbeStateFailed, Cause: &causeRO, CheckedAt: &now},
-			{Check: readinessCheckForgeLogin, Target: &hostOnlyTarget, State: contract.ReadinessProbeStateFailed, Cause: &causeForge, CheckedAt: &now},
 		},
 	}, headers)
 	if code != 200 {
@@ -388,7 +386,32 @@ func TestReadinessRetirementAndPausedOwnerAvailability(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Remove tight's last environment on windows without a fresh poll yet: both project Problems must close immediately.
+	// An omitted readiness report on an online host (e.g., transient error or older executor rollback) must HOLD open Problems for active targets.
+	code, reply = e.callJSON(t, "POST", "/api/hosts/poll", contract.PollRequest{
+		HostId: host, Platform: contract.PlatformWin32,
+		Capabilities: []string{}, Stores: []contract.StoreReport{}, Problems: []contract.EdgeProblem{},
+		ProjectRoots: []string{}, GitConnections: []string{}, ActiveExecutions: []string{},
+		Readiness: []contract.HostReadinessEntry{},
+	}, headers)
+	if code != 200 {
+		t.Fatalf("omitted poll %d: %v", code, reply)
+	}
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return syncReadinessProblems(q, now+250)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, cause := range []string{
+		"problem:readiness:forge-credentials:windows:tight:gitlab:gitlab.ufobe.com",
+		"problem:readiness:worktree-readonly:windows:tight:claude:claude-work:" + worktreeCheckoutKey(checkoutPath),
+	} {
+		var state string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM problem WHERE cause=$1", cause).Scan(&state); err != nil || state != "open" {
+			t.Fatalf("active project problem %s should stay open on omitted poll, got state=%q err=%v", cause, state, err)
+		}
+	}
+
+	// Remove tight's last environment on windows: both project Problems must close immediately.
 	var updated projectWriteResult
 	e.opInto(t, "project_update", doc{"requestId": "readiness-retire-update", "projectId": "tight", "baseRevision": 1, "content": doc{
 		"settings": doc{
@@ -415,46 +438,6 @@ func TestReadinessRetirementAndPausedOwnerAvailability(t *testing.T) {
 		if state != "closed" {
 			t.Fatalf("retired project problem %s state = %q, want closed", cause, state)
 		}
-	}
-
-	// Host-level forge Problem stays open while reported as unknown, then closes once omitted from local config.
-	code, reply = e.callJSON(t, "POST", "/api/hosts/poll", contract.PollRequest{
-		HostId: host, Platform: contract.PlatformWin32,
-		Capabilities: []string{}, Stores: []contract.StoreReport{}, Problems: []contract.EdgeProblem{},
-		ProjectRoots: []string{}, GitConnections: []string{}, ActiveExecutions: []string{},
-		Readiness: []contract.HostReadinessEntry{
-			{Check: readinessCheckForgeLogin, Target: &hostOnlyTarget, State: contract.ReadinessProbeStateUnknown, CheckedAt: &now},
-		},
-	}, headers)
-	if code != 200 {
-		t.Fatalf("unknown poll %d: %v", code, reply)
-	}
-	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
-		return syncReadinessProblems(q, now+1000)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	hostCause := "problem:readiness:forge-credentials:windows::gitlab:gitlab.local.test"
-	var state string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM problem WHERE cause=$1", hostCause).Scan(&state); err != nil || state != "open" {
-		t.Fatalf("host-level forge problem should stay open during unknown, got state=%q err=%v", state, err)
-	}
-	code, reply = e.callJSON(t, "POST", "/api/hosts/poll", contract.PollRequest{
-		HostId: host, Platform: contract.PlatformWin32,
-		Capabilities: []string{}, Stores: []contract.StoreReport{}, Problems: []contract.EdgeProblem{},
-		ProjectRoots: []string{}, GitConnections: []string{}, ActiveExecutions: []string{},
-		Readiness: []contract.HostReadinessEntry{},
-	}, headers)
-	if code != 200 {
-		t.Fatalf("omitted poll %d: %v", code, reply)
-	}
-	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
-		return syncReadinessProblems(q, now+1500)
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM problem WHERE cause=$1", hostCause).Scan(&state); err != nil || state != "closed" {
-		t.Fatalf("retired host-level forge problem state = %q, want closed (err=%v)", state, err)
 	}
 
 	// Verify problems_list marks OwnerPaused when the assigned owner bot is paused.

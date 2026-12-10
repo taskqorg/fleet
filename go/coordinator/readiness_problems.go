@@ -10,6 +10,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/projectpublisher"
 )
 
 const (
@@ -184,30 +185,6 @@ func readinessRepoForEnv(cfg runSettings, env projectEnvironment) *projectRepo {
 	return &cfg.Repos[0]
 }
 
-func repoForgeHost(repo projectRepo) (provider, host string) {
-	provider = strings.ToLower(strings.TrimSpace(repo.Forge))
-	host = strings.ToLower(strings.TrimSpace(repo.Host))
-	if host == "" && repo.Remote != "" {
-		if u, err := url.Parse(repo.Remote); err == nil && u.Hostname() != "" {
-			host = strings.ToLower(u.Hostname())
-		} else if at := strings.Index(repo.Remote, "@"); at >= 0 {
-			rest := repo.Remote[at+1:]
-			if colon := strings.Index(rest, ":"); colon > 0 {
-				host = strings.ToLower(rest[:colon])
-			}
-		}
-	}
-	if provider == "" && host != "" {
-		switch {
-		case host == "github.com" || strings.Contains(host, "github"):
-			provider = "github"
-		case strings.Contains(host, "gitlab"):
-			provider = "gitlab"
-		}
-	}
-	return provider, host
-}
-
 func readinessHarnessLabel(h string) string {
 	switch strings.ToLower(h) {
 	case "claude":
@@ -338,12 +315,13 @@ func syncReadinessProblems(q *Request, now int64) error {
 					cp := env.CheckoutPath
 					t.CheckoutPath = &cp
 				}
-				repo := readinessRepoForEnv(cfg, env)
-				if repo != nil {
-					provider, fhost := repoForgeHost(*repo)
-					if provider != "" && fhost != "" {
-						t.Forge = &provider
-						t.ForgeHost = &fhost
+				if cfg.Execution != nil && cfg.Execution.Forge {
+					if repo := readinessRepoForEnv(cfg, env); repo != nil {
+						if ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host); ok && !projectpublisher.Required(ref) {
+							provider, fhost := ref.Provider, ref.Host
+							t.Forge = &provider
+							t.ForgeHost = &fhost
+						}
 					}
 				}
 				targetsByHost[env.HostID] = append(targetsByHost[env.HostID], t)
@@ -471,14 +449,12 @@ func syncReadinessProblems(q *Request, now int64) error {
 	sort.Strings(onlineIDs)
 
 	activeHostForge := map[string]bool{}
-	activeHostForgeAnyProject := map[string]bool{}
 	activeHostCheckout := map[string]bool{}
 	for h, ts := range targetsByHost {
 		for _, t := range ts {
 			if t.Forge != nil && t.ForgeHost != nil && *t.Forge != "" && *t.ForgeHost != "" {
 				prov, fh := strings.ToLower(*t.Forge), strings.ToLower(*t.ForgeHost)
 				activeHostForge[h+"|"+t.Project+"|"+prov+"|"+fh] = true
-				activeHostForgeAnyProject[h+"|"+prov+"|"+fh] = true
 			}
 			activeHostCheckout[h+"|"+t.Project+"|"+worktreeCheckoutKey(deref(t.CheckoutPath))] = true
 		}
@@ -593,11 +569,8 @@ func syncReadinessProblems(q *Request, now int64) error {
 				target := strings.ToLower(deref(entry.Target))
 				provider, fhost, _ := strings.Cut(target, ":")
 				proj := deref(entry.Project)
-				if proj != "" && !activeHostForge[hostID+"|"+proj+"|"+provider+"|"+fhost] {
-					continue // skip stale poll entry for a removed or replaced project/forge target
-				}
-				if proj == "" && activeHostForgeAnyProject[hostID+"|"+provider+"|"+fhost] {
-					continue // forge gained a project target; host-level problem is superseded
+				if proj == "" || !activeHostForge[hostID+"|"+proj+"|"+provider+"|"+fhost] {
+					continue // only track forge targets configured on active project environments (matches Access)
 				}
 				cause := fmt.Sprintf("problem:readiness:forge-credentials:%s:%s:%s:%s", hostID, proj, provider, fhost)
 				confirmedStates[cause] = entry.State
@@ -649,17 +622,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 			}
 			// If a project-scoped target (exact forge host or checkout) was removed or replaced, allow closure.
 			if kind == "forge-credentials" && len(parts) >= 7 {
-				if parts[4] != "" {
-					if !activeHostForge[hostID+"|"+parts[4]+"|"+parts[5]+"|"+parts[6]] {
-						if _, seen := confirmedStates[open.Cause]; !seen {
-							return nil, false, nil
-						}
-					}
-				} else {
-					// Host-level forge target: close if promoted to a project target or removed from the host's local config.
-					if activeHostForgeAnyProject[hostID+"|"+parts[5]+"|"+parts[6]] {
-						return nil, false, nil
-					}
+				if parts[4] == "" || !activeHostForge[hostID+"|"+parts[4]+"|"+parts[5]+"|"+parts[6]] {
 					if _, seen := confirmedStates[open.Cause]; !seen {
 						return nil, false, nil
 					}
