@@ -553,6 +553,9 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 				return err
 			}
 			open.QuestionID = nil
+			if err := refreshTaskRecoveryProblem(q, open, p); err != nil {
+				return err
+			}
 		}
 	}
 	if open.QuestionID != nil {

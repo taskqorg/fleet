@@ -55,6 +55,48 @@ func startFreshCheckoutAt(p *contract.StartPayload, baseBranch string) {
 	p.Project["worktree"] = jsonBytes(wt)
 }
 
+// closedChangeProblemQuestionID returns p.QuestionID only when it points to a Fleet-generated
+// closed-change card (or legacy optionless closed-change card), never a separate human decision.
+func closedChangeProblemQuestionID(q *Request, p db.Problem) (string, error) {
+	if p.QuestionID == nil {
+		return "", nil
+	}
+	row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var d workStallDecision
+	_ = json.Unmarshal(row.Data, &d)
+	if d.ClosedChange != nil || isLegacyClosedChangeQuestion(row) {
+		return row.ID, nil
+	}
+	return "", nil
+}
+
+func problemMatchesClosedChange(q *Request, open db.Problem, changeKey string) bool {
+	var d map[string]string
+	_ = json.Unmarshal(open.Data, &d)
+	if d["code"] != string(deliveryClosed) {
+		return false
+	}
+	if d["change"] == changeKey {
+		return true
+	}
+	if d["change"] == "" && open.QuestionID != nil {
+		if row, err := q.db().TaskQuestion(q.ctx(), *open.QuestionID); err == nil {
+			var qd workStallDecision
+			_ = json.Unmarshal(row.Data, &qd)
+			if qd.ClosedChange != nil && qd.ClosedChange.Change == changeKey {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func closeSupersededClosedChangeProblemInTx(q *Request, taskID, changeKey string) error {
 	cause := taskRecoveryCause(taskID, deliveryRecoveryCause)
 	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
@@ -64,9 +106,7 @@ func closeSupersededClosedChangeProblemInTx(q *Request, taskID, changeKey string
 	if err != nil {
 		return err
 	}
-	var d map[string]string
-	_ = json.Unmarshal(open.Data, &d)
-	if d["code"] != string(deliveryClosed) || d["change"] != changeKey {
+	if !problemMatchesClosedChange(q, open, changeKey) {
 		return nil
 	}
 	return problemClose(q, cause)
@@ -87,9 +127,7 @@ func closeSupersededClosedChangeProblem(ctx context.Context, a *App, target deli
 		if err != nil {
 			return err
 		}
-		var d map[string]string
-		_ = json.Unmarshal(open.Data, &d)
-		stale = d["code"] == string(deliveryClosed) && d["change"] == target.key()
+		stale = problemMatchesClosedChange(q, open, target.key())
 		return nil
 	}); err != nil || !stale {
 		return
@@ -402,37 +440,66 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 		SessionID:  firstString(rec.SessionID, deref(target.worker.SessionID)),
 	}
 	var reopenErr error
-	// Revalidate task and session custody and current director project access before any forge mutation.
-	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		t, err := taskLoad(q, id)
-		if err != nil {
-			return err
+	superseded := !target.latestChange
+	// Revalidate task, supersession, session custody, and director project access before any forge mutation.
+	if !superseded {
+		if err := a.store.Read(ctx, nil, func(q *Request) error {
+			t, err := taskLoad(q, id)
+			if err != nil {
+				return err
+			}
+			if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
+				return fail(409, "The task is no longer open for reopen")
+			}
+			if cc.Repo != "" && cc.Provider != "" && cc.Host != "" && workerNumber(cc.Number) > 0 {
+				newer, err := q.db().DeliveryTaskNewerChange(q.ctx(), db.DeliveryTaskNewerChangeParams{
+					Repo: cc.Repo, ProjectID: deref(t.ProjectID), TaskID: t.ID,
+					Provider: cc.Provider, Host: cc.Host, Number: workerNumber(cc.Number),
+				})
+				if err != nil {
+					return err
+				}
+				if newer {
+					superseded = true
+					return nil
+				}
+			}
+			s, err := sessionMaybe(q, cc.SessionID)
+			if err != nil {
+				return err
+			}
+			if s == nil || s.TaskID != t.ID || s.ProjectID != deref(t.ProjectID) {
+				return fail(409, "The closed change's task session can no longer continue")
+			}
+			ok, err := taskSessionAuthorized(q, s)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fail(409, "The closed change's task session director lost project access")
+			}
+			if busy, err := taskSessionBusy(q, s.ID); err != nil {
+				return err
+			} else if busy {
+				return fail(409, "The task conversation already owns a turn")
+			}
+			return nil
+		}); err != nil {
+			reopenErr = err
 		}
-		if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
-			return fail(409, "The task is no longer open for reopen")
-		}
-		s, err := sessionMaybe(q, cc.SessionID)
-		if err != nil {
-			return err
-		}
-		if s == nil || s.TaskID != t.ID || s.ProjectID != deref(t.ProjectID) {
-			return fail(409, "The closed change's task session can no longer continue")
-		}
-		ok, err := taskSessionAuthorized(q, s)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return fail(409, "The closed change's task session director lost project access")
-		}
-		if busy, err := taskSessionBusy(q, s.ID); err != nil {
-			return err
-		} else if busy {
-			return fail(409, "The task conversation already owns a turn")
-		}
-		return nil
-	}); err != nil {
-		reopenErr = err
+	}
+	if superseded {
+		return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+				return err
+			}
+			rec.ReopenState = closedReopenFailed
+			rec.ReopenError = "A newer published change has superseded this closed change"
+			if err := audit(q, "task:"+id, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: &project, Reason: rec.ReopenError}); err != nil {
+				return err
+			}
+			return closeSupersededClosedChangeProblemInTx(q, id, target.key())
+		})
 	}
 	keepPending := false
 	unconfirmed := false
@@ -454,7 +521,10 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 		switch {
 		case readErr != nil:
 			reopenErr = readErr
-			if rec.ReopenState == closedReopenUnconfirmed {
+			var he *HTTPError
+			if errors.As(readErr, &he) && he.Code >= 400 && he.Code < 500 {
+				// Definite 4xx (such as 404 MR deleted): terminal refusal, not transient.
+			} else if rec.ReopenState == closedReopenUnconfirmed {
 				unconfirmed = true
 			} else {
 				keepPending = true

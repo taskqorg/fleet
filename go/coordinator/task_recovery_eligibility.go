@@ -57,8 +57,10 @@ func evaluateRecoveryActions(q *Request, p db.Problem, t db.Task, latest db.Task
 	for _, action := range actions {
 		item := contract.ProblemRecoveryAction{Action: action, Status: "eligible"}
 		ignoreQuestionID := ""
-		if action == "retry" && closedProblem && p.QuestionID != nil {
-			ignoreQuestionID = *p.QuestionID
+		if action == "retry" && closedProblem {
+			if qid, qerr := closedChangeProblemQuestionID(q, p); qerr == nil {
+				ignoreQuestionID = qid
+			}
 		}
 		err := recoveryControlReadyFor(q, t, latest, kind, action, false, operatorRetry, ignoreQuestionID)
 		if err == nil {

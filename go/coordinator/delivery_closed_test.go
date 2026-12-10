@@ -742,6 +742,123 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatalf("after retry: reopenState=%q calls=%d runs=%d, want reopened/1/1 (head=%s)", reopenState, calls, runCount, head)
 		}
 	})
+
+	t.Run("pending reopen does not reopen superseded change when replacement publishes after approval", func(t *testing.T) {
+		var calls int
+		e.app.closedChangeReopen = func(context.Context, string, closedChangeDecision) error {
+			calls++
+			return nil
+		}
+		t.Cleanup(func() { e.app.closedChangeReopen = nil })
+
+		project, _, taskID, sid, runID, head, _, _, ref, read := setupClosedChangeFixture(t, e, "reopen-superseded", "main", true)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+
+		var qid string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
+			"questionId": qid, "answer": closedChangeReopen,
+		}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("question_answer reopen: %d %v", code, body)
+		}
+
+		// Replacement PR #43 is published before the pending reopen runs.
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return audit(q, "publishing:"+ref.Slug, "publish_draft", nil, map[string]any{
+				"provider": "github", "host": "github.com", "repo": ref.Slug, "number": "43",
+				"branch": "fleet/topic-v2", "baseBranch": "main", "headSha": head,
+				"state": "merged", "sourceExecutionId": runID,
+			}, auditExtra{ProjectID: &project})
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+
+		var reopenState string
+		var runCount int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT value->>'reopenState' FROM audit_log WHERE target=$1 AND field='delivery-closed-decision' ORDER BY seq DESC LIMIT 1),
+			(SELECT count(*) FROM execution WHERE task_id=$2 AND session_id=$3 AND state='preparing')`,
+			"task:"+taskID, taskID, sid).Scan(&reopenState, &runCount); err != nil {
+			t.Fatal(err)
+		}
+		if reopenState != closedReopenFailed || calls != 0 || runCount != 0 {
+			t.Fatalf("superseded pending reopen: state=%q calls=%d runs=%d, want failed/0/0", reopenState, calls, runCount)
+		}
+	})
+
+	t.Run("confirmed 404 read during pending reopen records terminal failure and raises problem", func(t *testing.T) {
+		e.app.closedChangeReopen = func(context.Context, string, closedChangeDecision) error { return nil }
+		t.Cleanup(func() { e.app.closedChangeReopen = nil })
+
+		project, _, taskID, _, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "reopen-404", "main", true)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+
+		var qid string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
+			"questionId": qid, "answer": closedChangeReopen,
+		}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("question_answer reopen: %d %v", code, body)
+		}
+
+		notFoundRead := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			return nil, fail(404, "Not Found")
+		}
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, notFoundRead)
+
+		var reopenState, pState string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT value->>'reopenState' FROM audit_log WHERE target=$1 AND field='delivery-closed-decision' ORDER BY seq DESC LIMIT 1),
+			(SELECT state FROM problem WHERE cause=$2 ORDER BY seq DESC LIMIT 1)`,
+			"task:"+taskID, taskRecoveryCause(taskID, deliveryRecoveryCause)).Scan(&reopenState, &pState); err != nil {
+			t.Fatal(err)
+		}
+		if reopenState != closedReopenFailed || pState != "open" {
+			t.Fatalf("404 pending reopen: state=%q problem=%q, want failed/open", reopenState, pState)
+		}
+	})
+
+	t.Run("problem_recover retry does not bypass a separate human product decision on a closed-change problem", func(t *testing.T) {
+		project, _, taskID, sid, runID, head, _, _, ref, read := setupClosedChangeFixture(t, e, "retry-no-bypass", "main", false)
+		cause := taskRecoveryCause(taskID, deliveryRecoveryCause)
+		var problemID string
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			if err := problemRaise(q, "task-recovery", Problem{
+				Cause: cause, ProjectID: project, Text: "Custom product escalation",
+				Data: map[string]string{"taskId": taskID, "executionId": runID, "sessionId": sid, "code": string(deliveryClosed), "head": head},
+			}); err != nil {
+				return err
+			}
+			open, err := q.db().ProblemOpenGet(q.ctx(), cause)
+			if err != nil {
+				return err
+			}
+			problemID = open.ID
+			by := "bot-pm"
+			_, err = createProblemDecision(q, open, questionAsk{
+				Kind: "operator_decision", Text: "Explicit product escalation", Options: jsonBytes([]string{"Keep", "Drop"}), AskedBy: &by,
+				TaskID: taskID, ProjectID: project, DirectToOwner: true,
+				Data: jsonBytes(workStallDecision{ProblemID: open.ID, Problem: problemCode(open.Seq), Escalation: "product"}),
+			}, testOwnerEmail)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+
+		var detail contract.ProblemGetReply
+		e.opInto(t, "problem_get", doc{"id": problemID}, e.ownerHeaders(), &detail)
+		retryIdx := slices.IndexFunc(detail.Recovery.Actions, func(a contract.ProblemRecoveryAction) bool { return a.Action == "retry" })
+		if retryIdx < 0 || detail.Recovery.Actions[retryIdx].Status == "eligible" {
+			t.Fatalf("retry unexpectedly bypassed explicit product decision: %+v", detail.Recovery.Actions)
+		}
+	})
 }
 
 func TestDeliveryClosedGitLabReopenVerification(t *testing.T) {

@@ -98,8 +98,12 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	closedProblem := isClosedChangeProblem(p, kind)
 	operatorRetry := operator && (taskAwaitingRecovery(t) || closedProblem)
 	ignoreQuestionID := ""
-	if action == "retry" && closedProblem && p.QuestionID != nil {
-		ignoreQuestionID = *p.QuestionID
+	if action == "retry" && closedProblem {
+		var qerr error
+		ignoreQuestionID, qerr = closedChangeProblemQuestionID(q, p)
+		if qerr != nil {
+			return out, qerr
+		}
 	}
 	if err := recoveryControlReadyFor(q, t, latest, kind, action, true, operatorRetry, ignoreQuestionID); err != nil {
 		return out, err

@@ -169,6 +169,22 @@ func gitFetch(top string, project contract.ProjectContext) bool {
 	return c.Run() == nil
 }
 
+// fetchOriginBranch fetches one exact remote branch head into refs/remotes/origin/<branch>,
+// failing when the branch does not exist on origin rather than reusing a stale tracking ref.
+func fetchOriginBranch(top string, project contract.ProjectContext, branch string) error {
+	access, err := gitEnv(project, gitRepo(project, nil), connectionsDir())
+	if err != nil {
+		return err
+	}
+	refspec := "+refs/heads/" + branch + ":refs/remotes/origin/" + branch
+	c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-C", top, "fetch", "--quiet", "--no-tags", "origin", refspec)
+	gitApply(c, access)
+	if c.Run() != nil {
+		return errors.New("git fetch failed for origin/" + branch)
+	}
+	return nil
+}
+
 // fetchCommit makes the commit available in the checkout: fetch origin, then require the commit. A review of a head
 // that was never pushed fails here, before any agent turn, instead of reviewing the base.
 func fetchCommit(top string, project contract.ProjectContext, sha, ceiling string) error {
@@ -329,8 +345,7 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 			args = append(args, *wt.BaseRef)
 		} else if wt.BaseRef != nil {
 			if wt.StartFromOrigin != nil && *wt.StartFromOrigin && strings.HasPrefix(*wt.BaseRef, "origin/") {
-				if !gitFetch(top, project) {
-					err = errors.New("git fetch failed for base ref " + *wt.BaseRef)
+				if err = fetchOriginBranch(top, project, strings.TrimPrefix(*wt.BaseRef, "origin/")); err != nil {
 					return
 				}
 			}
