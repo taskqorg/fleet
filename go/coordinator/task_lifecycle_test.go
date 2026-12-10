@@ -3336,14 +3336,29 @@ func TestTaskWakeOverdueWaitsOnGlobalLock(t *testing.T) {
 	// Stream of other writers waiting for GLOBAL while the holder holds it.
 	var stopWriters atomic.Bool
 	var writersWG sync.WaitGroup
+	var holderJoined, passStarted, passJoined bool
+	passDone := make(chan error, 1)
 	t.Cleanup(func() {
 		stopWriters.Store(true)
 		release()
 		cancel()
 		writersWG.Wait()
-		<-holderDone
+		if passStarted && !passJoined {
+			<-passDone
+		}
+		if !holderJoined {
+			<-holderDone
+		}
 	})
-	holderPID := <-holderReady
+	var holderPID int32
+	select {
+	case holderPID = <-holderReady:
+	case err := <-holderDone:
+		holderJoined = true
+		t.Fatalf("GLOBAL holder exited before readiness: %v", err)
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for GLOBAL holder readiness: %v", ctx.Err())
+	}
 
 	for range 3 {
 		writersWG.Add(1)
@@ -3361,7 +3376,7 @@ func TestTaskWakeOverdueWaitsOnGlobalLock(t *testing.T) {
 
 	// Start pass 1 while GLOBAL is held and 3 writers are queued; the oldest overdue wake must join the wait queue.
 	k := newWorkKit(e.app, time.Now, 1)
-	passDone := make(chan error, 1)
+	passStarted = true
 	go func() {
 		passDone <- k.passQueue(ctx, k.queue(taskWakeQueue))
 	}()
@@ -3369,9 +3384,16 @@ func TestTaskWakeOverdueWaitsOnGlobalLock(t *testing.T) {
 
 	// Release the initial holder while the stream of other writers continues contending for GLOBAL.
 	release()
-	if err := <-passDone; err != nil {
+	if err := <-holderDone; err != nil {
+		holderJoined = true
 		t.Fatal(err)
 	}
+	holderJoined = true
+	if err := <-passDone; err != nil {
+		passJoined = true
+		t.Fatal(err)
+	}
+	passJoined = true
 
 	var oldDisp *string
 	var oldAttempts int
