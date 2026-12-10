@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 func setupClosedChangeFixture(t *testing.T, e *testCoordEnv, slug, baseBranch string, branchPresent bool) (project, repo, taskID, sid, runID, head, branch, url string, ref contract.RepoRef, read deliveryRecoveryRead) {
@@ -1142,93 +1143,78 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatalf("older closed PR #42 was revived after PR #43 was abandoned: questions=%d problems=%d", openQ, openP)
 		}
 	})
+
+	t.Run("older merged PR #42 does not withdraw current closed PR #43 decision", func(t *testing.T) {
+		project, _, taskID, _, runID, head, _, _, ref, _ := setupClosedChangeFixture(t, e, "older-merged-no-withdraw", "main", false)
+		// Publish newer closed PR #43 while PR #42's receipt still says open.
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return audit(q, "publishing:"+ref.Slug, "status", nil, map[string]any{
+				"provider": "github", "host": "github.com", "repo": ref.Slug, "number": "43",
+				"branch": "fleet/topic-v2", "baseBranch": "main", "headSha": head,
+				"state": "closed", "sourceExecutionId": runID,
+			}, auditExtra{ProjectID: &project})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		readBoth := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			switch tool {
+			case "pull_get":
+				*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+				if args["number"] == "42" {
+					pr := ghPull{Number: 42, State: "closed", MergedAt: ptr("2026-12-10T09:00:00Z"), URL: "https://github.com/" + ref.Slug + "/pull/42"}
+					pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, "fleet/topic", ref.Slug, "main"
+					return jsonBytes(pr), nil
+				}
+				pr := ghPull{Number: 43, State: "closed", URL: "https://github.com/" + ref.Slug + "/pull/43"}
+				pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, "fleet/topic-v2", ref.Slug, "main"
+				return jsonBytes(pr), nil
+			case "delivery_required_branch":
+				return nil, fail(404, "Branch not found")
+			default:
+				t.Fatalf("unexpected forge read %s/%s: %v", projectID, tool, args)
+				return nil, nil
+			}
+		}
+
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, readBoth)
+		// Second pass: polling older merged #42 must not close #43's Problem or withdraw #43's question.
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, readBoth)
+
+		var openQ, openP int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT count(*) FROM question WHERE task_id=$1 AND state='open'),
+			(SELECT count(*) FROM problem WHERE cause=$2 AND state='open')`,
+			taskID, taskRecoveryCause(taskID, deliveryRecoveryCause)).Scan(&openQ, &openP); err != nil {
+			t.Fatal(err)
+		}
+		if openQ != 1 || openP != 1 {
+			t.Fatalf("older merged PR #42 cleared newer closed PR #43 decision: openQ=%d openP=%d, want 1 and 1", openQ, openP)
+		}
+	})
 }
 
-func TestDeliveryClosedGitLabReopenVerification(t *testing.T) {
-	head := strings.Repeat("a", 40)
-	cc := &closedChangeDecision{
-		Provider: "gitlab", Host: "gitlab.example.com", Repo: "group/app",
-		Number: "42", Branch: "fleet/topic", BaseBranch: "main", Head: head,
+func TestDeliveryClosedGitLabOmitsUnfencedReopen(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	// Without a conditional head-fenced reopen provider, GitLab closed MRs must not offer Reopen.
+	var canReopen bool
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		target := deliveryRecoveryTarget{
+			ref:    contract.RepoRef{Provider: "gitlab", Host: "gitlab.example.com", Slug: "group/app"},
+			worker: db.DeliveryCIWorkersRow{ProjectID: ptr("proj")},
+		}
+		canReopen = deliveryCanReopen(q, target, deliveryRecoveryObservation{branchPresent: true})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
-	validMR := glMR{
-		IID: 42, State: "opened", SourceProjectID: 7, TargetProjectID: 7,
-		SourceBranch: "fleet/topic", TargetBranch: "main", SHA: head,
+	if canReopen {
+		t.Fatal("deliveryCanReopen = true for GitLab without conditional head-fenced reopen, want false")
 	}
-
-	t.Run("applyLiveGitLabMR accepts matching opened, closed, and merged states", func(t *testing.T) {
-		var o deliveryRecoveryObservation
-		if err := applyLiveGitLabMR(&o, validMR, cc); err != nil || o.closed || o.merged || o.head != head {
-			t.Fatalf("opened: err=%v o=%+v", err, o)
-		}
-		closedMR := validMR
-		closedMR.State = "closed"
-		if err := applyLiveGitLabMR(&o, closedMR, cc); err != nil || !o.closed || o.merged {
-			t.Fatalf("closed: err=%v o=%+v", err, o)
-		}
-		mergedMR := validMR
-		mergedMR.State = "merged"
-		if err := applyLiveGitLabMR(&o, mergedMR, cc); err != nil || o.closed || !o.merged {
-			t.Fatalf("merged: err=%v o=%+v", err, o)
-		}
-	})
-
-	t.Run("applyLiveGitLabMR rejects retargeted MR, mismatched project, and unexpected state", func(t *testing.T) {
-		cases := []struct {
-			name string
-			mod  func(*glMR)
-		}{
-			{"retargeted base branch", func(m *glMR) { m.TargetBranch = "release" }},
-			{"different source branch", func(m *glMR) { m.SourceBranch = "fleet/other" }},
-			{"cross-project fork", func(m *glMR) { m.SourceProjectID = 8 }},
-			{"wrong IID", func(m *glMR) { m.IID = 99 }},
-			{"unexpected locked state", func(m *glMR) { m.State = "locked" }},
-		}
-		for _, tc := range cases {
-			mr := validMR
-			tc.mod(&mr)
-			var o deliveryRecoveryObservation
-			if err := applyLiveGitLabMR(&o, mr, cc); err == nil {
-				t.Fatalf("%s: expected error, got nil", tc.name)
-			}
-		}
-	})
-
-	t.Run("verifyGitLabReopenResponse treats missing confirmation fields as unconfirmed", func(t *testing.T) {
-		incomplete := []string{
-			`{"iid":42,"state":"opened"}`,
-			`{"iid":42,"state":"opened","source_project_id":7,"target_project_id":7,"source_branch":"fleet/topic","target_branch":"main"}`,
-			`{"iid":42,"state":"opened","source_project_id":7,"target_project_id":7,"source_branch":"fleet/topic","sha":"` + head + `"}`,
-		}
-		for _, raw := range incomplete {
-			err := verifyGitLabReopenResponse([]byte(raw), cc)
-			var unc closedReopenUnconfirmedErr
-			if !errors.As(err, &unc) {
-				t.Fatalf("raw=%s: err=%v, want closedReopenUnconfirmedErr", raw, err)
-			}
-		}
-		// Conflicting target branch is a hard refusal, not unconfirmed.
-		retargeted := `{"iid":42,"state":"opened","source_project_id":7,"target_project_id":7,"source_branch":"fleet/topic","target_branch":"release","sha":"` + head + `"}`
-		err := verifyGitLabReopenResponse([]byte(retargeted), cc)
-		var unc closedReopenUnconfirmedErr
-		if err == nil || errors.As(err, &unc) {
-			t.Fatalf("retargeted: err=%v, want hard error", err)
-		}
-		// Complete matching response succeeds.
-		complete := `{"iid":42,"state":"opened","source_project_id":7,"target_project_id":7,"source_branch":"fleet/topic","target_branch":"main","sha":"` + head + `"}`
-		if err := verifyGitLabReopenResponse([]byte(complete), cc); err != nil {
-			t.Fatalf("complete: err=%v, want nil", err)
-		}
-	})
-
-	t.Run("GitLab delivery_branch gateway tool accepts raw slash branch names", func(t *testing.T) {
-		spec := gatewayProviders["gitlab"].Tools["delivery_branch"]
-		if _, err := forgeGatewayBody("gitlab", spec, map[string]string{
-			"project_id": "group%2Fapp",
-			"branch":     "fleet/topic",
-		}); err != nil {
-			t.Fatalf("raw slash branch rejected by gateway spec: %v", err)
-		}
-	})
+	if err := reopenClosedChangeOnForge(e.ctx, e.app, "proj", "task-1", &closedChangeDecision{
+		Provider: "gitlab", Host: "gitlab.example.com", Repo: "group/app", Number: "42",
+	}, true); err == nil {
+		t.Fatal("reopenClosedChangeOnForge succeeded for GitLab without conditional head fence, want error")
+	}
 }
 
 func TestDeliveryClosedProblemRecoverRetryEligibility(t *testing.T) {

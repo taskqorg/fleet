@@ -131,6 +131,51 @@ func hostEnvironment(project contract.ProjectContext, host string) (*contract.Pr
 	return hostEnvironmentFor(project, host, false)
 }
 
+// hostEnvironmentForCheckout binds git credentials and publishing to the actual checkout directory
+// when one is active (such as an explicit workingDirectory targeting a secondary repository),
+// falling back to hostEnvironment for the primary repository.
+func hostEnvironmentForCheckout(project contract.ProjectContext, host, checkoutPath string) (*contract.ProjectEnvironment, *contract.ProjectRepo) {
+	if checkoutPath != "" {
+		for i := range project.Environments {
+			en := &project.Environments[i]
+			if str0(en.HostId) == host && en.CheckoutPath != nil && *en.CheckoutPath != "" && sameCheckoutPath(checkoutPath, *en.CheckoutPath) {
+				return en, gitRepo(project, en.Repo)
+			}
+		}
+		if out, err := exec.Command("git", "-C", checkoutPath, "remote", "get-url", "origin").Output(); err == nil {
+			if actual, ok := contract.ParseRepoRemote(strings.TrimSpace(string(out)), "", ""); ok {
+				for i := range project.Repos {
+					r := &project.Repos[i]
+					want, ok := contract.ParseRepoRemote(str0(r.Remote), str0(r.Forge), str0(r.Host))
+					if !ok || !strings.EqualFold(actual.Provider, want.Provider) || !strings.EqualFold(actual.Host, want.Host) || !strings.EqualFold(actual.Slug, want.Slug) {
+						continue
+					}
+					if r.Id != nil {
+						for j := range project.Environments {
+							en := &project.Environments[j]
+							if str0(en.HostId) == host && en.Repo != nil && *en.Repo == *r.Id {
+								return en, r
+							}
+						}
+					}
+					return nil, r
+				}
+			}
+		}
+	}
+	return hostEnvironment(project, host)
+}
+
+func sameCheckoutPath(a, b string) bool {
+	ca, cb := filepath.Clean(a), filepath.Clean(b)
+	if ca == cb {
+		return true
+	}
+	ra, errA := filepath.EvalSymlinks(ca)
+	rb, errB := filepath.EvalSymlinks(cb)
+	return errA == nil && errB == nil && ra == rb
+}
+
 func hostEnvironmentFor(project contract.ProjectContext, host string, requireCheckout bool) (*contract.ProjectEnvironment, *contract.ProjectRepo) {
 	primary := gitRepo(project, nil)
 	hasPath := func(en *contract.ProjectEnvironment) bool {

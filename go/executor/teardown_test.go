@@ -223,6 +223,12 @@ func TestWorktreeRepoPathPrefersLabelledPrimaryRepo(t *testing.T) {
 		t.Fatalf("hostEnvironment = (%+v, %+v), want secondary checkout and repo", en, repo)
 	}
 
+	// An explicit working directory in another configured repository binds credentials and publishing to that checkout.
+	enExplicit, repoExplicit := hostEnvironmentForCheckout(project, "h1", "/srv/primary")
+	if enExplicit == nil || str0(enExplicit.CheckoutPath) != "/srv/primary" || repoExplicit == nil || str0(repoExplicit.Id) != "primary" {
+		t.Fatalf("hostEnvironmentForCheckout(/srv/primary) = (%+v, %+v), want primary checkout and repo", enExplicit, repoExplicit)
+	}
+
 	// fetchOriginBranch refuses a checkout whose origin points to a different repository.
 	top := t.TempDir()
 	for _, args := range [][]string{
@@ -235,5 +241,10 @@ func TestWorktreeRepoPathPrefersLabelledPrimaryRepo(t *testing.T) {
 	}
 	if err := fetchOriginBranch(top, project, "main"); err == nil || !strings.Contains(err.Error(), "does not match requested repository") {
 		t.Fatalf("fetchOriginBranch wrong origin err = %v, want mismatch error", err)
+	}
+	// A custom checkout directory not listed in environments still resolves its repository via git origin.
+	_, repoByOrigin := hostEnvironmentForCheckout(project, "h1", top)
+	if repoByOrigin == nil || str0(repoByOrigin.Id) != "primary" {
+		t.Fatalf("hostEnvironmentForCheckout(origin) = %+v, want primary repo", repoByOrigin)
 	}
 }

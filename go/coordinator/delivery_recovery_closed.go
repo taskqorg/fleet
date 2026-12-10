@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 
 	"fleet/contract"
@@ -179,6 +177,15 @@ func closeDeliveryProblemForChange(q *Request, taskID, changeKey string) error {
 	if d["change"] != "" && d["change"] != changeKey {
 		return nil
 	}
+	if d["change"] == "" && open.QuestionID != nil {
+		if row, qerr := q.db().TaskQuestion(q.ctx(), *open.QuestionID); qerr == nil {
+			var qd workStallDecision
+			_ = json.Unmarshal(row.Data, &qd)
+			if qd.ClosedChange != nil && qd.ClosedChange.Change != "" && qd.ClosedChange.Change != changeKey {
+				return nil
+			}
+		}
+	}
 	return problemClose(q, cause)
 }
 
@@ -284,38 +291,10 @@ func deliveryCanReopen(q *Request, target deliveryRecoveryTarget, o deliveryReco
 	if !o.branchPresent {
 		return false
 	}
-	if q.app != nil && q.app.closedChangeReopen != nil {
-		return true
-	}
-	if target.ref.Provider != "gitlab" {
-		return false
-	}
-	return gitlabProjectCanReopen(q, deref(target.worker.ProjectID), target.ref)
-}
-
-func gitlabProjectCanReopen(q *Request, project string, ref contract.RepoRef) bool {
-	if project == "" || ref.Provider != "gitlab" {
-		return false
-	}
-	var repoConn string
-	found := false
-	for _, repo := range projectRepoSpecs(q, project) {
-		parsed, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
-		if ok && parsed.Provider == "gitlab" && strings.EqualFold(parsed.Host, ref.Host) && strings.EqualFold(parsed.Slug, ref.Slug) {
-			repoConn = repo.Connection
-			found = true
-			break
-		}
-	}
-	if !found {
-		return false
-	}
-	owner, _, _ := strings.Cut(ref.Slug, "/")
-	_, conn, keyed, err := gitlabConnectionOf(q, ref.Host, owner, repoConn)
-	if err != nil || !keyed || conn == nil {
-		return false
-	}
-	return slices.Contains(conn.Tools, gatewayGrantTool("gitlab", "delivery_mr_reopen"))
+	// GitHub and GitLab reopen endpoints do not support a conditional head SHA fence
+	// (see docs/contracts/project-publishing.md), so Fleet leaves automated forge reopen
+	// unavailable until a provider supports conditional head-fenced reopen.
+	return q.app != nil && q.app.closedChangeReopen != nil
 }
 
 func closedChangeQuestionSpec(open db.Problem, target deliveryRecoveryTarget, o deliveryRecoveryObservation, head string, canReopen bool) ([]string, workStallDecision) {
@@ -625,28 +604,6 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 	}
 	keepPending := false
 	unconfirmed := false
-	if reopenErr == nil && cc.Provider == "gitlab" && (a == nil || a.closedChangeReopen == nil) {
-		// Always verify GitLab MR identity, state, and head with a fresh uncached read before acting or admitting.
-		if live, err := readLiveGitLabMR(ctx, a, project, &cc); err != nil {
-			reopenErr = err
-			if !isDefinitiveForge4xx(err) {
-				if rec.ReopenState == closedReopenUnconfirmed {
-					unconfirmed = true
-				} else {
-					keepPending = true
-				}
-			}
-		} else if err := applyLiveGitLabMR(&o, live, &cc); err != nil {
-			reopenErr = err
-		} else {
-			readErr = nil
-			if o.closed && !o.merged && rec.ReopenState == closedReopenPending {
-				// Refresh source-branch existence live as well; the cached poll may have skipped it or staled.
-				present, berr := readLiveGitLabBranch(ctx, a, project, &cc)
-				o.branchPresent, o.branchErr = present, berr
-			}
-		}
-	}
 	if reopenErr == nil {
 		switch {
 		case readErr != nil:
@@ -664,7 +621,7 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 				if err := audit(q, "task:"+id, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: &project}); err != nil {
 					return err
 				}
-				return problemClose(q, taskRecoveryCause(id, deliveryRecoveryCause))
+				return closeDeliveryProblemForChange(q, id, target.key())
 			})
 		case cc.Head != "" && o.head != cc.Head:
 			reopenErr = fmt.Errorf("closed change head moved from %s to %s before reopen", cc.Head, o.head)
@@ -785,121 +742,8 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 			}
 			return err
 		}
-		return problemClose(q, taskRecoveryCause(t.ID, deliveryRecoveryCause))
+		return closeDeliveryProblemForChange(q, t.ID, target.key())
 	})
-}
-
-func readLiveGitLabMR(ctx context.Context, a *App, project string, cc *closedChangeDecision) (glMR, error) {
-	var mr glMR
-	origin, err := url.Parse(gatewayProviders["gitlab"].BaseUrl)
-	if err != nil || origin.Scheme != "https" || !strings.EqualFold(cc.Host, origin.Host) {
-		return mr, errors.New("GitLab host does not match the configured gateway origin")
-	}
-	var connection string
-	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		for _, repo := range projectRepoSpecs(q, project) {
-			ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
-			if ok && ref.Provider == "gitlab" && strings.EqualFold(ref.Host, cc.Host) && strings.EqualFold(ref.Slug, cc.Repo) {
-				connection = repo.Connection
-				return nil
-			}
-		}
-		return errors.New("project has no matching GitLab repository binding")
-	}); err != nil {
-		return mr, err
-	}
-	owner, _, _ := strings.Cut(cc.Repo, "/")
-	liveCtx := context.WithValue(ctx, forgePollRepoKey{}, nil)
-	raw, err := readGitlab(liveCtx, a, project, cc.Host, owner, connection, "delivery_mr", map[string]string{
-		"project_id": url.PathEscape(cc.Repo),
-		"mr_iid":     cc.Number,
-	}, 0)
-	if err != nil {
-		return mr, err
-	}
-	if err := json.Unmarshal(raw, &mr); err != nil || mr.IID == 0 || mr.State == "" {
-		return mr, errors.New("forge returned an unreadable merge request")
-	}
-	return mr, nil
-}
-
-func readLiveGitLabBranch(ctx context.Context, a *App, project string, cc *closedChangeDecision) (bool, error) {
-	origin, err := url.Parse(gatewayProviders["gitlab"].BaseUrl)
-	if err != nil || origin.Scheme != "https" || !strings.EqualFold(cc.Host, origin.Host) {
-		return false, errors.New("GitLab host does not match the configured gateway origin")
-	}
-	var connection string
-	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		for _, repo := range projectRepoSpecs(q, project) {
-			ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
-			if ok && ref.Provider == "gitlab" && strings.EqualFold(ref.Host, cc.Host) && strings.EqualFold(ref.Slug, cc.Repo) {
-				connection = repo.Connection
-				return nil
-			}
-		}
-		return errors.New("project has no matching GitLab repository binding")
-	}); err != nil {
-		return false, err
-	}
-	owner, _, _ := strings.Cut(cc.Repo, "/")
-	liveCtx := context.WithValue(ctx, forgePollRepoKey{}, nil)
-	raw, err := readGitlab(liveCtx, a, project, cc.Host, owner, connection, "delivery_branch", map[string]string{
-		"project_id": url.PathEscape(cc.Repo),
-		"branch":     cc.Branch,
-	}, 0)
-	if err != nil {
-		var he *HTTPError
-		if errors.As(err, &he) && he.Code == http.StatusNotFound {
-			return false, nil
-		}
-		return false, err
-	}
-	var branch struct{ Name string }
-	if err := json.Unmarshal(raw, &branch); err != nil || branch.Name != cc.Branch {
-		return false, nil
-	}
-	return true, nil
-}
-
-func gitlabMRIdentityMatches(mr glMR, cc *closedChangeDecision) bool {
-	return strconv.FormatInt(mr.IID, 10) == cc.Number &&
-		mr.SourceProjectID > 0 && mr.SourceProjectID == mr.TargetProjectID &&
-		mr.SourceBranch == cc.Branch &&
-		mr.TargetBranch == cc.BaseBranch &&
-		contract.ValidPublishingSHA(mr.SHA)
-}
-
-func applyLiveGitLabMR(o *deliveryRecoveryObservation, live glMR, cc *closedChangeDecision) error {
-	if !gitlabMRIdentityMatches(live, cc) {
-		return errors.New("GitLab merge request no longer matches its managed repository, branch or target")
-	}
-	switch live.State {
-	case "merged":
-		o.head, o.closed, o.merged = live.SHA, false, true
-		return nil
-	case "closed":
-		o.head, o.closed, o.merged = live.SHA, true, false
-		return nil
-	case "opened":
-		o.head, o.closed, o.merged = live.SHA, false, false
-		return nil
-	default:
-		return fmt.Errorf("GitLab returned an unexpected merge request state %q", live.State)
-	}
-}
-
-func verifyGitLabReopenResponse(raw []byte, cc *closedChangeDecision) error {
-	var mr glMR
-	if err := json.Unmarshal(raw, &mr); err != nil ||
-		mr.IID == 0 || mr.State == "" ||
-		mr.SourceProjectID <= 0 || mr.TargetProjectID <= 0 ||
-		mr.SourceBranch == "" || mr.TargetBranch == "" || mr.SHA == "" {
-		return closedReopenUnconfirmedErr{err: errors.New("forge returned an incomplete reopen response")}
-	}
-	if !gitlabMRIdentityMatches(mr, cc) || mr.State != "opened" || (cc.Head != "" && mr.SHA != cc.Head) {
-		return errors.New("forge did not confirm that the closed merge request reopened on the expected head")
-	}
-	return nil
 }
 
 var (
@@ -921,75 +765,7 @@ func reopenClosedChangeOnForge(ctx context.Context, a *App, project, taskID stri
 		}
 		return a.closedChangeReopen(ctx, project, *cc)
 	}
-	if cc.Provider != "gitlab" {
-		return errors.New("this forge does not support reopening the closed change")
-	}
-	if gatewayURL() == "" {
-		return closedReopenPendingErr{err: errors.New("gitlab delivery_mr_reopen: connection-unavailable")}
-	}
-	owner, _, _ := strings.Cut(cc.Repo, "/")
-	var connName string
-	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		var repoConn string
-		found := false
-		for _, repo := range projectRepoSpecs(q, project) {
-			ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
-			if ok && ref.Provider == "gitlab" && strings.EqualFold(ref.Host, cc.Host) && strings.EqualFold(ref.Slug, cc.Repo) {
-				repoConn = repo.Connection
-				found = true
-				break
-			}
-		}
-		if !found {
-			return errors.New("project has no matching GitLab repository binding")
-		}
-		name, conn, keyed, err := gitlabConnectionOf(q, cc.Host, owner, repoConn)
-		if err != nil {
-			return err
-		}
-		if !keyed || conn == nil {
-			return errors.New("project has no active GitLab gateway connection")
-		}
-		if !slices.Contains(conn.Tools, gatewayGrantTool("gitlab", "delivery_mr_reopen")) {
-			return errors.New("GitLab connection lacks delivery_mr_reopen grant")
-		}
-		connName = name
-		return nil
-	}); err != nil {
-		return err
-	}
-	token, release, err := readTokenFor(ctx, a, connName, project)
-	if err != nil {
-		return closedReopenPendingErr{err: err}
-	}
-	defer release()
-	spec := gatewayProviders["gitlab"].Tools["delivery_mr_reopen"]
-	body, err := forgeGatewayBody("gitlab", spec, map[string]string{
-		"project_id": url.PathEscape(cc.Repo),
-		"mr_iid":     cc.Number,
-	})
-	if err != nil {
-		return err
-	}
-	// Final lifecycle fence immediately before the external PUT: no token mint, binding lookup, or backoff sits after this.
-	sup, def, err := checkClosedChangeReopenReady(ctx, a, taskID, cc, latestChange)
-	if def {
-		return errClosedReopenDeferred
-	}
-	if sup {
-		return errClosedReopenSuperseded
-	}
-	if err != nil {
-		return err
-	}
-	line := gatewayCall(ctx, token, connName, "delivery_mr_reopen", body, false)
-	if line.Outcome != contract.CallOutcomeOk {
-		if line.Status >= 400 && line.Status < 500 && line.Status != http.StatusRequestTimeout && line.Status != http.StatusTooManyRequests {
-			return fail(int(line.Status), fmt.Sprintf("GitLab delivery_mr_reopen: HTTP %d", line.Status))
-		}
-		return closedReopenUnconfirmedErr{err: fmt.Errorf("gitlab delivery_mr_reopen: %s %d", deref(line.ErrorCode), line.Status)}
-	}
-	return verifyGitLabReopenResponse(line.Output, cc)
+	return errors.New("this forge does not support conditional head-fenced reopening of a closed change")
 }
 
 func startFreshClosedChangeTurn(q *Request, t db.Task, questionID string, cc *closedChangeDecision) error {

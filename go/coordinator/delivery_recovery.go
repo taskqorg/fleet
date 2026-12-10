@@ -273,7 +273,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 	}
 	if landed {
-		return problemClose(q, taskRecoveryCause(id, deliveryRecoveryCause))
+		return closeDeliveryProblemForChange(q, id, target.key())
 	}
 	if decision, err := q.db().DeliveryClosedDecision(q.ctx(), db.DeliveryClosedDecisionParams{
 		TaskTarget: "task:" + id, Change: target.key(),
