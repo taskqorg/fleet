@@ -144,10 +144,8 @@ func questionAnswerAuthority(q *Request, row db.Question) error {
 			return err
 		}
 		var offer questionData
-		if json.Unmarshal(row.Data, &offer) == nil && offer.FailedCheckExecutionID != "" {
-			return requireHumanAcceptance(q, actor(q, "operator"))
-		}
-		return checkHumanAcceptance(q, t, actor(q, "operator"))
+		forceHuman := json.Unmarshal(row.Data, &offer) == nil && offer.FailedCheckExecutionID != ""
+		return checkHumanAcceptance(q, t, actor(q, "operator"), forceHuman)
 	}
 	return approvalMayAnswer(q, row.ID)
 }
