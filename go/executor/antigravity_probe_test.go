@@ -17,10 +17,14 @@ import (
 func TestAntigravitySandboxProbeChecksGitEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name, action, want string
+		unavailable        bool
 	}{
-		{"pass", antigravityProbeCommand, ""},
-		{"claimed pass without write", ":", "did not create one commit"},
-		{"gitfile failure", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"fatal: gitfile does not point to a valid repository"}}}'`, gitfileFailure},
+		{"pass", antigravityProbeCommand, "", false},
+		{"claimed pass without write", ":", "did not create one commit", true},
+		{"provider quota rejection", `printf '%s\n' '{"jsonrpc":"2.0","id":5,"error":{"code":429,"message":"Individual quota reached"}}'`, "provider rejected", true},
+		{"failed tool without a diagnostic", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed"}}}'`, "reported a failed tool", true},
+		{"commit with wrong file", strings.Replace(antigravityProbeCommand, "fleet-probe\\n", "wrong\\n", 1), "did not contain the expected file", false},
+		{"gitfile failure", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"fatal: gitfile does not point to a valid repository"}}}'`, gitfileFailure, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -68,6 +72,28 @@ printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}'
 			err := runAntigravitySandboxProbe(t.Context(), root, sessions, key)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("probe returned %v, want %q", err, tc.want)
+			}
+			cache := antigravityWriteCache{}
+			now := time.Now()
+			cache.observe(key, now, func() error { return err })
+			for deadline := time.Now().Add(time.Second); ; {
+				cache.mu.Lock()
+				busy := cache.busy
+				cache.mu.Unlock()
+				if !busy {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("probe observation did not settle")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			got := cache.observe(key, now, func() error { t.Error("unexpected re-probe"); return nil })
+			if got.Measuring() != tc.unavailable || got.Passed() != (tc.want == "") {
+				t.Fatalf("cache classified %v as %s", err, got.ProbeState())
+			}
+			if tc.unavailable && !strings.Contains(deref(got.Detail), tc.want) {
+				t.Fatalf("unavailable observation lost the reason: %+v", got)
 			}
 			if files, err := os.ReadDir(sessions); err != nil || len(files) != 0 {
 				t.Fatalf("scratch session leaked: %v, %v", files, err)
@@ -235,6 +261,18 @@ func TestAntigravitySandboxProbeRestartPersistence(t *testing.T) {
 		waitIdle(&c3)
 	}
 
+	// An inconclusive result retires the previous proof in memory and on disk.
+	unavailable := antigravityProbeUnavailable("the probe turn did not create one commit on the scratch branch")
+	recheckAt := time.Now().Add(antigravityWriteRecheck)
+	c2.observe(key, recheckAt, func() error { return unavailable })
+	waitIdle(&c2)
+	got := c2.observe(key, time.Now(), func() error { t.Error("unexpected re-probe"); return nil })
+	if !got.Measuring() || deref(got.Detail) != unavailable.Error() {
+		t.Fatalf("inconclusive recheck retained the old proof: %+v", got)
+	}
+	if _, err := os.Stat(storePath); !os.IsNotExist(err) {
+		t.Fatalf("inconclusive recheck left a proof to restore: %v", err)
+	}
 	// Torn JSON file is rejected cleanly.
 	if err := os.WriteFile(storePath, []byte(`{"version": "1.0.0"`), 0600); err != nil {
 		t.Fatal(err)
