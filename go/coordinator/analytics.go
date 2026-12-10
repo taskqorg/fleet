@@ -1218,7 +1218,18 @@ func preparedProjectResources(q *Request, projectID string) (contract.ResourceSu
 		return emptyResourceSummary(), false, nil
 	}
 	hasDeparture, err := unscoped(q, func() (bool, error) {
-		return d.ResourcePreparedHasPendingDeparture(q.ctx(), projectID)
+		vis, err := d.TxVisibility(q.ctx())
+		if err != nil {
+			return false, err
+		}
+		if err := d.TxShowDeleted(q.ctx(), "on"); err != nil {
+			return false, err
+		}
+		dep, qerr := d.ResourcePreparedHasPendingDeparture(q.ctx(), projectID)
+		if rerr := d.TxShowDeleted(q.ctx(), vis.Deleted); rerr != nil && qerr == nil {
+			qerr = rerr
+		}
+		return dep, qerr
 	})
 	if err != nil {
 		return emptyResourceSummary(), false, err

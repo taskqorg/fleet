@@ -96,7 +96,7 @@ func TestProjectContextUsesPreparedResources(t *testing.T) {
 		t.Fatalf("unexpected cost figures: %+v", prepared.Resources.Cost)
 	}
 
-	// Soft-deleted (tombstoned) execution still represented in resource_contribution: falls back to legacy query even without resource_work.
+	// Soft-deleted (tombstoned) execution still represented in resource_contribution: falls back to legacy query even with zero resource_work rows.
 	if _, err := e.ownerStore.pool.Exec(e.ctx, `
 		INSERT INTO execution(id, kind, state, project_id, tombstoned_at) VALUES('tombstoned-exec', 'agent_run', 'succeeded', $1, now())
 	`, project); err != nil {
@@ -108,10 +108,20 @@ func TestProjectContextUsesPreparedResources(t *testing.T) {
 	`, project); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `DELETE FROM resource_work WHERE execution_id = 'tombstoned-exec'`); err != nil {
+		t.Fatal(err)
+	}
+	var pendingScopes int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM resource_work_scope WHERE project_id = $1`, project).Scan(&pendingScopes); err != nil {
+		t.Fatal(err)
+	}
+	if pendingScopes != 0 {
+		t.Fatalf("expected 0 pending resource_work_scope rows before tombstone check, got %d", pendingScopes)
+	}
 	var tombstoned contract.ProjectContextReply
 	e.opInto(t, "project_context", doc{"projectId": project}, owner, &tombstoned)
 	if tombstoned.Resources == nil || tombstoned.Resources.Executions != 0 {
-		t.Fatalf("expected legacy fallback when a tombstoned execution still has a contribution, got %+v", tombstoned.Resources)
+		t.Fatalf("expected legacy fallback when a tombstoned execution still has a contribution with no pending work, got %+v", tombstoned.Resources)
 	}
 	if _, err := e.ownerStore.pool.Exec(e.ctx, `DELETE FROM resource_contribution WHERE execution_id = 'tombstoned-exec'`); err != nil {
 		t.Fatal(err)
