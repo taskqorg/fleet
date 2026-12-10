@@ -1208,7 +1208,8 @@ WHERE (q.state='open' OR $3::boolean AND $4::text IS NOT NULL)
   AND (NOT $5::boolean OR q.data ? 'stallEscalation')
   AND (q.task_id IS NULL OR t.id IS NOT NULL)
   AND (
-    push.id IS NOT NULL
+    $4::text IS NOT NULL
+    OR push.id IS NOT NULL
     OR NOT EXISTS (
       SELECT 1 FROM question prev
       JOIN telegram_outbox o ON o.id IN ('q:' || prev.id, 'qp:' || prev.id, 'qp:' || prev.id || ':resend')
@@ -1873,6 +1874,41 @@ SELECT coalesce(title, '')::text FROM session WHERE id = $1
 // A conversation's own short title (set as it works); a work item shows it once there is one.
 func (q *Queries) TelegramSessionTitle(ctx context.Context, id string) (string, error) {
 	row := q.db.QueryRow(ctx, telegramSessionTitle, id)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const telegramSiblingAlertState = `-- name: TelegramSiblingAlertState :one
+SELECT coalesce((
+  SELECT CASE WHEN o.state IN ('sent', 'unknown') THEN 'settled' ELSE 'in_flight' END
+  FROM question q
+  JOIN question prev ON prev.id <> q.id
+    AND prev.data->>'problemId' = q.data->>'problemId'
+    AND coalesce((prev.data->>'notifyCycle')::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
+    AND (
+      coalesce(q.data->>'notifySeverity', '') <> 'critical'
+      OR (
+        coalesce(prev.data->>'notifySeverity', '') = 'critical'
+        AND coalesce((prev.data->>'notifyRiseSeq')::int, 0) >= coalesce((q.data->>'notifyRiseSeq')::int, 0)
+      )
+    )
+  JOIN telegram_outbox o ON o.id IN ('q:' || prev.id, 'qp:' || prev.id, 'qp:' || prev.id || ':resend')
+  WHERE q.id = $1::text
+    AND q.data ? 'problemId'
+    AND (
+      o.state IN ('sent', 'unknown')
+      OR (o.state = 'pending' AND coalesce(o.error, '') LIKE 'send-in-flight:%')
+    )
+  ORDER BY (o.state IN ('sent', 'unknown')) DESC
+  LIMIT 1
+), '')::text
+`
+
+// Reports whether a same-cycle sibling Problem question already settled as sent/unknown ('settled')
+// or is currently fenced send-in-flight ('in_flight'), else ”.
+func (q *Queries) TelegramSiblingAlertState(ctx context.Context, questionID string) (string, error) {
+	row := q.db.QueryRow(ctx, telegramSiblingAlertState, questionID)
 	var column_1 string
 	err := row.Scan(&column_1)
 	return column_1, err

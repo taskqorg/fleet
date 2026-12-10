@@ -1516,12 +1516,22 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 			return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
 		}
 		if !triage && !strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
-			qu, qerr := q.db().TaskQuestion(q.ctx(), questionID)
+			qu, qerr := q.db().TaskQuestionForAnswer(q.ctx(), questionID)
 			if errors.Is(qerr, pgx.ErrNoRows) || (qerr == nil && qu.State != db.QuestionStateOpen) {
 				return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
 			}
 			if qerr != nil {
 				return qerr
+			}
+			sibling, serr := q.db().TelegramSiblingAlertState(q.ctx(), questionID)
+			if serr != nil {
+				return serr
+			}
+			switch sibling {
+			case "settled":
+				return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
+			case "in_flight":
+				return nil
 			}
 		}
 		fence = true

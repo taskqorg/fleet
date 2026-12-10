@@ -910,19 +910,35 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 		}
 		return nil
 	})
-	// Unconfirmed send settled as 'unknown' must count as notified in cycle (preventing duplicate alerts).
+	// Unconfirmed send settled as 'unknown' must count as notified in cycle (preventing duplicate alerts),
+	// AND explicit question_id lookup in TelegramPrivateDecisions must STILL return the replacement so
+	// Telegram tap/reply answer handlers can answer it, while room dispatch drops a queued replacement.
 	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state, error)
 	 VALUES ('q:q-undelivered-1', 1001, 'text', 'Unconfirmed room card', 'unknown', 'interrupted')`)
+	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state)
+	 VALUES ('q:' || $1, 1001, 'text', 'Queued replacement room card', 'pending')`, undeliveredReplacementID)
 	var unknownNotified bool
 	write(func(q *Request) error {
 		var err error
 		unknownNotified, err = q.db().ProblemNotifiedInCycle(q.ctx(), db.ProblemNotifiedInCycleParams{
 			ProblemID: "p-undelivered", Reopened: 0, Severity: string(contract.ProblemSeverityNormal),
 		})
-		return err
+		if err != nil {
+			return err
+		}
+		// Explicit question_id lookup must still find the replacement for Telegram answer handling.
+		rows, err := q.db().TelegramPrivateDecisions(q.ctx(), db.TelegramPrivateDecisionsParams{QuestionID: &undeliveredReplacementID})
+		if err != nil || len(rows) != 1 || rows[0].ID != undeliveredReplacementID {
+			t.Fatalf("expected explicit TelegramPrivateDecisions lookup to return replacement %s, got %+v (%v)", undeliveredReplacementID, rows, err)
+		}
+		// Room dispatch must drop the queued replacement once the sibling settled as unknown/sent.
+		return telegramSendStep(q, time.Now().UTC(), &kitClaim{Key: "q:" + undeliveredReplacementID})
 	})
 	if !unknownNotified {
 		t.Fatalf("expected unconfirmed 'unknown' outbox row to count as notified in cycle")
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE id = 'q:' || $1`, undeliveredReplacementID).Scan(&droppedCount); err != nil || droppedCount != 0 {
+		t.Fatalf("expected queued replacement room card to be dropped on dispatch after sibling settled, count=%d (%v)", droppedCount, err)
 	}
 	// Site-access approval with different siteAccessKeys must NOT redirect an answer from a withdrawn card.
 	exec(`INSERT INTO question (id, kind, project_id, text, options, asked_by, addressed_to, state, cause, data)
