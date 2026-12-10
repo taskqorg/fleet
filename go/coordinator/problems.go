@@ -989,45 +989,31 @@ func sameDeliveryAuthorityTerms(existingData, nextData []byte) bool {
 		string(jsonBytes(prev.Target)) == string(jsonBytes(next.Target))
 }
 
-func problemCriticalRisenAt(rawData []byte) *time.Time {
+func problemCriticalRiseSeq(rawData []byte) int32 {
 	var pMeta struct {
-		CriticalRisenAt string `json:"criticalRisenAt"`
+		CriticalRiseSeq int32 `json:"criticalRiseSeq"`
 	}
 	_ = json.Unmarshal(rawData, &pMeta)
-	if pMeta.CriticalRisenAt == "" {
-		return nil
-	}
-	risen, err := time.Parse(time.RFC3339Nano, pMeta.CriticalRisenAt)
-	if err != nil {
-		return nil
-	}
-	return &risen
+	return pMeta.CriticalRiseSeq
 }
 
 // questionNeedsCriticalNotification is true when a Problem has risen to critical while its open
-// question was created at a non-critical severity (info/normal) or prior to criticalRisenAt,
+// question was created at a non-critical severity (info/normal) or at an older criticalRiseSeq,
 // so one fresh critical alert is due.
-func questionNeedsCriticalNotification(p db.Problem, rawData []byte, askedAt time.Time) bool {
+func questionNeedsCriticalNotification(p db.Problem, rawData []byte) bool {
 	if p.Severity != string(contract.ProblemSeverityCritical) {
 		return false
 	}
 	var meta struct {
 		NotifySeverity string `json:"notifySeverity"`
+		NotifyRiseSeq  int32  `json:"notifyRiseSeq"`
 	}
 	_ = json.Unmarshal(rawData, &meta)
-	if meta.NotifySeverity == string(contract.ProblemSeverityCritical) {
-		if risen := problemCriticalRisenAt(p.Data); risen != nil && !askedAt.IsZero() && !askedAt.After(*risen) {
-			return true
-		}
-		return false
-	}
 	if meta.NotifySeverity == string(contract.ProblemSeverityInfo) || meta.NotifySeverity == string(contract.ProblemSeverityNormal) {
 		return true
 	}
-	if risen := problemCriticalRisenAt(p.Data); risen != nil && !askedAt.IsZero() {
-		return !askedAt.After(*risen)
-	}
-	return false
+	riseSeq := problemCriticalRiseSeq(p.Data)
+	return riseSeq > 0 && meta.NotifyRiseSeq < riseSeq
 }
 
 func askProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string) (contract.ProblemEscalateReply, error) {
@@ -1068,7 +1054,7 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 			if !sameDeliveryAuthorityTerms(existing.Data, data) {
 				return contract.ProblemEscalateReply{}, fail(409, "The open authority decision has different terms")
 			}
-			if questionNeedsCriticalNotification(p, existing.Data, existing.AskedAt) {
+			if questionNeedsCriticalNotification(p, existing.Data) {
 				if err := questionsWithdrawReason(q, []string{existing.ID}, supersededSameCauseReason); err != nil {
 					return contract.ProblemEscalateReply{}, err
 				}
@@ -1106,7 +1092,7 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 				if !sameDeliveryAuthorityTerms(kept.Data, data) {
 					return contract.ProblemEscalateReply{}, fail(409, "The open authority decision has different terms")
 				}
-				if questionNeedsCriticalNotification(p, kept.Data, kept.AskedAt) {
+				if questionNeedsCriticalNotification(p, kept.Data) {
 					ids := make([]string, 0, len(openRows))
 					for _, row := range openRows {
 						ids = append(ids, row.ID)
@@ -1142,9 +1128,10 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 			}
 		}
 	}
+	riseSeq := problemCriticalRiseSeq(p.Data)
 	notified, err := q.db().ProblemNotifiedInCycle(q.ctx(), db.ProblemNotifiedInCycleParams{
 		ProblemID: p.ID, Reopened: p.Reopened, Severity: p.Severity,
-		CriticalRisenAt: tsOf(problemCriticalRisenAt(p.Data)),
+		CriticalRiseSeq: riseSeq,
 	})
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err
@@ -1158,6 +1145,7 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 	}
 	dm["notifyCycle"] = jsonBytes(p.Reopened)
 	dm["notifySeverity"] = jsonBytes(p.Severity)
+	dm["notifyRiseSeq"] = jsonBytes(riseSeq)
 	if notified {
 		dm["suppressTelegram"] = jsonBytes(true)
 	}
@@ -1579,7 +1567,7 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 	}
 	code := problemCode(p.Seq)
 	if p.QuestionID != nil && p.Source != readerWatchSource && p.Source != "watchdog" {
-		if prev, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID); err == nil && (prev.State == db.QuestionStateWithdrawn || (prev.State == db.QuestionStateOpen && questionNeedsCriticalNotification(p, prev.Data, prev.AskedAt))) {
+		if prev, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID); err == nil && (prev.State == db.QuestionStateWithdrawn || (prev.State == db.QuestionStateOpen && questionNeedsCriticalNotification(p, prev.Data))) {
 			holder := firstString(deref(prev.AddressedTo), ownerEmail(q))
 			if strings.HasPrefix(holder, "bot:") {
 				holder = ownerEmail(q)

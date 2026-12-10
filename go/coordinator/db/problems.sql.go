@@ -662,7 +662,7 @@ SELECT EXISTS (
    $3::text <> 'critical'
    OR (
     coalesce(q.data->>'notifySeverity', '') = 'critical'
-    AND ($4::timestamptz IS NULL OR q.asked_at > $4::timestamptz)
+    AND coalesce((q.data->>'notifyRiseSeq')::int, 0) >= $4::int
    )
   )
 )
@@ -672,7 +672,7 @@ type ProblemNotifiedInCycleParams struct {
 	ProblemID       string
 	Reopened        int32
 	Severity        string
-	CriticalRisenAt pgtype.Timestamptz
+	CriticalRiseSeq int32
 }
 
 // True when this open/reopen cycle of the Problem already delivered (or had answered) a non-suppressed
@@ -684,7 +684,7 @@ func (q *Queries) ProblemNotifiedInCycle(ctx context.Context, arg ProblemNotifie
 		arg.ProblemID,
 		arg.Reopened,
 		arg.Severity,
-		arg.CriticalRisenAt,
+		arg.CriticalRiseSeq,
 	)
 	var exists bool
 	err := row.Scan(&exists)
@@ -712,7 +712,7 @@ UPDATE problem SET
            THEN jsonb_set($7::jsonb, ARRAY[$8::text], data->$8::text)
          ELSE $7::jsonb
        END,
-       '{criticalRisenAt}', to_jsonb(now()), true)
+       '{criticalRiseSeq}', to_jsonb(coalesce((data->>'criticalRiseSeq')::int, 0) + 1), true)
    WHEN $6::bool AND phase <> 'snoozed' THEN data
    WHEN $7::jsonb IS NULL THEN data
    ELSE
@@ -726,8 +726,8 @@ UPDATE problem SET
          WHEN data ? $8::text
            THEN jsonb_set($7::jsonb, ARRAY[$8::text], data->$8::text)
          ELSE $7::jsonb END
-     ) || CASE WHEN data ? 'criticalRisenAt' AND NOT ($7::jsonb ? 'criticalRisenAt')
-       THEN jsonb_build_object('criticalRisenAt', data->'criticalRisenAt')
+     ) || CASE WHEN data ? 'criticalRiseSeq' AND NOT ($7::jsonb ? 'criticalRiseSeq')
+       THEN jsonb_build_object('criticalRiseSeq', data->'criticalRiseSeq')
        ELSE '{}'::jsonb END
    END,
  severity = coalesce($5::text, severity),
@@ -1490,10 +1490,12 @@ WHERE p.state = 'open' AND p.phase <> 'snoozed'
        q.state = 'answered'
        OR (q.state = 'open' AND NOT (
          p.severity = 'critical'
-         AND coalesce(q.data->>'notifySeverity', '') <> 'critical'
          AND (
            coalesce(q.data->>'notifySeverity', '') IN ('info', 'normal')
-           OR (p.data ? 'criticalRisenAt' AND q.asked_at <= (p.data->>'criticalRisenAt')::timestamptz)
+           OR (
+             coalesce((p.data->>'criticalRiseSeq')::int, 0) > 0
+             AND coalesce((q.data->>'notifyRiseSeq')::int, 0) < coalesce((p.data->>'criticalRiseSeq')::int, 0)
+           )
          )
        ))
      )
@@ -2139,6 +2141,9 @@ WITH merged AS (
            ELSE '{}'::jsonb END
       || CASE WHEN data ? 'notifySeverity' AND NOT (coalesce($3::jsonb, '{}'::jsonb) ? 'notifySeverity')
            THEN jsonb_build_object('notifySeverity', data->'notifySeverity')
+           ELSE '{}'::jsonb END
+      || CASE WHEN data ? 'notifyRiseSeq' AND NOT (coalesce($3::jsonb, '{}'::jsonb) ? 'notifyRiseSeq')
+           THEN jsonb_build_object('notifyRiseSeq', data->'notifyRiseSeq')
            ELSE '{}'::jsonb END
     ) AS next_data
   FROM question

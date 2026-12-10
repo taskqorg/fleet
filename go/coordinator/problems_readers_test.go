@@ -823,40 +823,46 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'suppressTelegram', '') FROM question WHERE id = $1`, undeliveredReplacementID).Scan(&suppressed); err != nil || suppressed == "true" {
 		t.Fatalf("expected replacement after pending-outbox withdrawal to allow Telegram alert, got suppressed=%q (%v)", suppressed, err)
 	}
-	// A second rise to critical in the same open cycle (after dropping to normal) must fire a fresh alert.
+	// A second rise to critical in the same open cycle (after dropping to normal) while the first critical
+	// card is STILL OPEN must be picked up by problemsWatch, fire one fresh alert, and stay stable on the next pass.
 	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state)
-	 VALUES ('qp:' || $1, 1001, 'text', 'First critical card', 'sent')`, criticalRiseQID)
+	 VALUES ('qp:' || $1, 1001, 'text', 'First critical card', 'sent')`, legacyNewQID)
 	write(func(q *Request) error {
 		if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
-			ID: "p-normal-guard", Severity: ptr(string(contract.ProblemSeverityNormal)),
+			ID: "p-legacy-rise", Severity: ptr(string(contract.ProblemSeverityNormal)),
 		}); err != nil {
 			return err
 		}
-		if err := questionsWithdrawReason(q, []string{criticalRiseQID}, "paused-by-person"); err != nil {
-			return err
-		}
 		return q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
-			ID: "p-normal-guard", Severity: ptr(string(contract.ProblemSeverityCritical)),
+			ID: "p-legacy-rise", Severity: ptr(string(contract.ProblemSeverityCritical)),
 		})
 	})
+	write(problemsWatch)
 	var secondRiseQID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT q.id, coalesce(q.data->>'suppressTelegram', '')
+		 FROM problem p JOIN question q ON q.id = p.question_id
+		 WHERE p.id = 'p-legacy-rise' AND q.state = 'open'`,
+	).Scan(&secondRiseQID, &suppressed); err != nil || secondRiseQID == legacyNewQID || suppressed == "true" {
+		t.Fatalf("expected problemsWatch to replace still-open first critical card on second rise with fresh alert, got id=%q suppressed=%q (%v)", secondRiseQID, suppressed, err)
+	}
+	// Next watchdog pass must keep the new card without churning it.
+	write(problemsWatch)
+	var stableSecondRiseQID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT q.id FROM problem p JOIN question q ON q.id = p.question_id WHERE p.id = 'p-legacy-rise' AND q.state = 'open'`,
+	).Scan(&stableSecondRiseQID); err != nil || stableSecondRiseQID != secondRiseQID {
+		t.Fatalf("expected next watchdog pass to keep %q, got %q (%v)", secondRiseQID, stableSecondRiseQID, err)
+	}
+	// A pending room card (q:<id>) whose question was withdrawn before send must be dropped at send time.
+	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state)
+	 VALUES ('q:q-undelivered-1', 1001, 'text', 'Withdrawn room card', 'pending')`)
 	write(func(q *Request) error {
-		p, err := q.db().ProblemGet(q.ctx(), "p-normal-guard")
-		if err != nil {
-			return err
-		}
-		reply, err := createProblemDecision(q, p, questionAsk{
-			Kind: "operator_decision", Text: "Critical again", AskedBy: ptr("fleet"), ProjectID: "fleet",
-			Data: jsonBytes(map[string]any{"problemId": p.ID}),
-		}, testOwnerEmail)
-		if err != nil {
-			return err
-		}
-		secondRiseQID = reply.QuestionId
-		return nil
+		return telegramSendStep(q, time.Now().UTC(), &kitClaim{Key: "q:q-undelivered-1"})
 	})
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'suppressTelegram', '') FROM question WHERE id = $1`, secondRiseQID).Scan(&suppressed); err != nil || suppressed == "true" {
-		t.Fatalf("expected second rise to critical in same open cycle to allow fresh Telegram alert, got suppressed=%q (%v)", suppressed, err)
+	var droppedCount int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE id = 'q:q-undelivered-1'`).Scan(&droppedCount); err != nil || droppedCount != 0 {
+		t.Fatalf("expected withdrawn room card outbox row to be dropped at send time, count=%d (%v)", droppedCount, err)
 	}
 	// Site-access approval with different siteAccessKeys must NOT redirect an answer from a withdrawn card.
 	exec(`INSERT INTO question (id, kind, project_id, text, options, asked_by, addressed_to, state, cause, data)

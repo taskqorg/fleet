@@ -46,7 +46,7 @@ UPDATE problem SET
            THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
          ELSE sqlc.narg(data)::jsonb
        END,
-       '{criticalRisenAt}', to_jsonb(now()), true)
+       '{criticalRiseSeq}', to_jsonb(coalesce((data->>'criticalRiseSeq')::int, 0) + 1), true)
    WHEN @data_only_when_snoozed::bool AND phase <> 'snoozed' THEN data
    WHEN sqlc.narg(data)::jsonb IS NULL THEN data
    ELSE
@@ -60,8 +60,8 @@ UPDATE problem SET
          WHEN data ? sqlc.narg(preserve_data_key)::text
            THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
          ELSE sqlc.narg(data)::jsonb END
-     ) || CASE WHEN data ? 'criticalRisenAt' AND NOT (sqlc.narg(data)::jsonb ? 'criticalRisenAt')
-       THEN jsonb_build_object('criticalRisenAt', data->'criticalRisenAt')
+     ) || CASE WHEN data ? 'criticalRiseSeq' AND NOT (sqlc.narg(data)::jsonb ? 'criticalRiseSeq')
+       THEN jsonb_build_object('criticalRiseSeq', data->'criticalRiseSeq')
        ELSE '{}'::jsonb END
    END,
  severity = coalesce(sqlc.narg(severity)::text, severity),
@@ -235,10 +235,12 @@ WHERE p.state = 'open' AND p.phase <> 'snoozed'
        q.state = 'answered'
        OR (q.state = 'open' AND NOT (
          p.severity = 'critical'
-         AND coalesce(q.data->>'notifySeverity', '') <> 'critical'
          AND (
            coalesce(q.data->>'notifySeverity', '') IN ('info', 'normal')
-           OR (p.data ? 'criticalRisenAt' AND q.asked_at <= (p.data->>'criticalRisenAt')::timestamptz)
+           OR (
+             coalesce((p.data->>'criticalRiseSeq')::int, 0) > 0
+             AND coalesce((q.data->>'notifyRiseSeq')::int, 0) < coalesce((p.data->>'criticalRiseSeq')::int, 0)
+           )
          )
        ))
      )
@@ -335,6 +337,9 @@ WITH merged AS (
            ELSE '{}'::jsonb END
       || CASE WHEN data ? 'notifySeverity' AND NOT (coalesce(@data::jsonb, '{}'::jsonb) ? 'notifySeverity')
            THEN jsonb_build_object('notifySeverity', data->'notifySeverity')
+           ELSE '{}'::jsonb END
+      || CASE WHEN data ? 'notifyRiseSeq' AND NOT (coalesce(@data::jsonb, '{}'::jsonb) ? 'notifyRiseSeq')
+           THEN jsonb_build_object('notifyRiseSeq', data->'notifyRiseSeq')
            ELSE '{}'::jsonb END
     ) AS next_data
   FROM question
@@ -666,7 +671,7 @@ SELECT EXISTS (
    @severity::text <> 'critical'
    OR (
     coalesce(q.data->>'notifySeverity', '') = 'critical'
-    AND (sqlc.narg(critical_risen_at)::timestamptz IS NULL OR q.asked_at > sqlc.narg(critical_risen_at)::timestamptz)
+    AND coalesce((q.data->>'notifyRiseSeq')::int, 0) >= @critical_rise_seq::int
    )
   )
 );
