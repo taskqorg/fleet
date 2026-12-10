@@ -377,13 +377,14 @@ func TestReplacementBotGetsFreshReaderWindow(t *testing.T) {
 	 VALUES ('p-same-owner-crit', 'problem:test:same-owner-crit', 'readiness', 'fleet', 'Same owner critical', 'critical', 'bot-rep', 'working',
 	         now() - interval '30 minutes', now(), 'q-same-owner-sla')`)
 
-	// 4. Withdrawn Fleet-authored question with NO escalation field on a normal-severity Problem re-raises immediately.
-	exec(`INSERT INTO question (id, project_id, kind, text, asked_by, addressed_to, state, data)
+	// 4. Withdrawn Fleet-authored question with NO escalation field on a normal-severity Problem
+	// after a reader handoff (readerMovedAt > asked_at) still re-raises immediately (NULL-safe escalation check).
+	exec(`INSERT INTO question (id, project_id, kind, text, asked_by, addressed_to, state, asked_at, data)
 	 VALUES ('q-no-esc', 'fleet', 'operator_decision', 'Ordinary fleet decision without escalation metadata.', 'fleet', $1, 'withdrawn',
-	         '{"problemId":"p-no-esc"}')`, testOwnerEmail)
-	exec(`INSERT INTO problem (id, cause, source, project_id, text, severity, owner_bot_id, phase, opened_at, phase_at, question_id)
+	         now() - interval '5 minutes', '{"problemId":"p-no-esc"}')`, testOwnerEmail)
+	exec(`INSERT INTO problem (id, cause, source, project_id, text, severity, owner_bot_id, phase, opened_at, phase_at, question_id, data)
 	 VALUES ('p-no-esc', 'problem:test:no-esc', 'readiness', 'fleet', 'Ordinary decision problem', 'normal', 'bot-rep', 'working',
-	         now(), now(), 'q-no-esc')`)
+	         now() - interval '10 minutes', now(), 'q-no-esc', jsonb_build_object('readerMovedAt', now()))`)
 
 	write(problemsWatch)
 	var reRaisedSameOwner, reRaisedNoEsc *string
