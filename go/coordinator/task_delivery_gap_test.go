@@ -239,6 +239,7 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 		tailStartedBefore     bool
 		tailAbandoned         bool
 		tailRequiredOriginal  bool
+		tailRuleArtifact      bool
 		reviewByOtherRun      bool
 		newerRequiredOriginal bool
 		newerRepublish        bool
@@ -256,6 +257,7 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 		{name: "failed turn started before publisher ended", visual: true, tailStartedBefore: true, expectOffer: false},
 		{name: "abandoned verification turn", visual: true, tailAbandoned: true, expectOffer: false},
 		{name: "failed turn stored required original", tailRequiredOriginal: true, expectOffer: false},
+		{name: "failed turn stored task-rule artifact", tailRuleArtifact: true, expectOffer: false},
 		{name: "newer primary run with required original", newerRequiredOriginal: true, expectOffer: false},
 		{name: "intervening republish of different head", newerRepublish: true, expectOffer: false},
 		{name: "hostless publish_draft receipt", publisherReport: true, hostlessPublish: true, expectOffer: false},
@@ -279,6 +281,9 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 					"request": doc{"taskId": task},
 					"receipt": doc{"executionId": tail},
 				}
+			}
+			if tc.tailRuleArtifact {
+				req["artifacts"] = []string{"report.json"}
 			}
 			sql := func(query string, args ...any) { lifecycleSQL(t, e, query, args...) }
 			sql(`INSERT INTO task (id,title,project_id,state,wait_reason,directed_by,expected_outcome,completion_requirements)
@@ -349,6 +354,14 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 			if tc.tailRequiredOriginal {
 				sql(`INSERT INTO artifact (id,project_id,execution_id,task_id,scope,name,media_type,size,content_hash,state,role,required)
 					VALUES ($1,$2,$3,$4,'prod','tail-report.json','application/json',2,'sha256:tail','stored','original',true)`,
+					newID(), project, tail, task)
+			}
+			if tc.tailRuleArtifact {
+				sql(`INSERT INTO artifact (id,project_id,execution_id,task_id,scope,name,media_type,size,content_hash,state,role,required)
+					VALUES ($1,$2,$3,$4,'prod','report.json','application/json',2,'sha256:pub','stored','original',false)`,
+					newID(), project, publisher, task)
+				sql(`INSERT INTO artifact (id,project_id,execution_id,task_id,scope,name,media_type,size,content_hash,state,role,required)
+					VALUES ($1,$2,$3,$4,'prod','report.json','application/json',3,'sha256:tail-new','stored','original',false)`,
 					newID(), project, tail, task)
 			}
 			if tc.cancelledMergeObs {

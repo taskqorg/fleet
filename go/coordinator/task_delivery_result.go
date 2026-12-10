@@ -1131,9 +1131,13 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 	if parseErr != nil || ref.Hostname() == "" {
 		return none, false, fail(409, "No verified publisher execution matches the installed delivery")
 	}
+	rules, err := q.db().ArtTaskArtifactRules(q.ctx(), t.ID)
+	if err != nil {
+		return none, false, err
+	}
 	newer, err := q.db().TaskDeliveryGapHasNewerWork(q.ctx(), db.TaskDeliveryGapHasNewerWorkParams{
 		TaskID: &t.ID, ResultID: result.id, AttemptIds: []string{},
-		AllowDiagnostics:   true,
+		AllowDiagnostics:   len(jsonStrings(rules)) == 0,
 		OrdinaryFollowups:  !minorUITask(t) && !needsDesignSelection(t),
 		AllowFailedChecks:  true,
 		AllowMergeFollowup: false, Repo: pr.Repo, Host: ref.Hostname(), Number: fmt.Sprint(pr.Number), Branch: pr.Branch, Head: pr.HeadSHA,
