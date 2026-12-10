@@ -117,7 +117,15 @@ func reviewResultStep(q *Request, _ time.Time, claim *kitClaim) error {
 		// A reserved ID can exist while the store is unavailable. Only pass through a stored ID.
 		work.ArtifactID = nil
 	}
-	return deliverReviewResult(q, &s, &e, work.Status, work.ArtifactID, "the review ended without a final reply")
+	missingReason := firstString(confirmedReviewStopReason(&e), "the review ended without a final reply")
+	return deliverReviewResult(q, &s, &e, work.Status, work.ArtifactID, missingReason)
+}
+
+func confirmedReviewStopReason(e *agentExecution) string {
+	if e.State == "cancelled" && e.Observation == "confirmed" && isTrue(e.StopRequested) && e.StopDetail == stoppedBeforeDispatch {
+		return "the review was " + e.StopDetail
+	}
+	return ""
 }
 
 func deliverReviewResult(q *Request, s *agentSession, e *agentExecution, status string, artifactID *string, missingReason string) error {
@@ -183,6 +191,9 @@ func reviewResultFailed(q *Request, claim *kitClaim, _ error) error {
 	reason := "the requester wake failed and Fleet will retry"
 	if !work.ArtifactStored {
 		reason = "artifact storage failed and Fleet will retry"
+		if stopped := confirmedReviewStopReason(&e); stopped != "" {
+			reason = stopped + ". Fleet will retry reporting the outcome"
+		}
 	} else if err := problemClose(q, reviewResultCause(e.ID)); err != nil {
 		return err
 	}

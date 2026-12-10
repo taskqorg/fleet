@@ -834,6 +834,8 @@ type executionArtifactError struct {
 	Pending *[]string `json:"pending,omitempty"` // only a settled wait names what was still pending
 }
 
+const stoppedBeforeDispatch = "stopped before dispatch"
+
 // executionStop: one stop command; an execution no host can confirm is settled here.
 func executionStop(q *Request, id string) (contract.ExecutionStopReply, error) {
 	return requestExecutionStop(q, id, false)
@@ -905,7 +907,7 @@ func requestExecutionStopWithPolicy(q *Request, id string, taskCancellation bool
 				return rep, err
 			}
 		}
-		e.State, e.StopDetail = "cancelled", "stopped before dispatch"
+		e.State, e.StopDetail = "cancelled", stoppedBeforeDispatch
 		if !known && e.HostID != nil {
 			e.StopDetail = "host never registered"
 		}
