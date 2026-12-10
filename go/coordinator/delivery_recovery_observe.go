@@ -43,8 +43,14 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	if o.closed {
 		if !o.merged && pr.Head.Repo.FullName != "" && pr.Head.Ref != "" {
 			var branch struct{ Name string }
-			if err := readGitLabDelivery(ctx, read, "delivery_required_branch", map[string]string{"ref": w.Branch}, &branch); err == nil && branch.Name == w.Branch {
+			err := readGitLabDelivery(ctx, read, "delivery_required_branch", map[string]string{"ref": w.Branch}, &branch)
+			if err == nil && branch.Name == w.Branch {
 				o.branchPresent = true
+			} else if err != nil {
+				var he *HTTPError
+				if !errors.As(err, &he) || he.Code != 404 {
+					o.branchErr = err
+				}
 			}
 		}
 		return o, nil
@@ -331,8 +337,14 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	if o.closed || o.merged {
 		if o.closed && !o.merged && mr.SourceBranch != "" {
 			var branch struct{ Name string }
-			if err := readGitLabDelivery(ctx, read, "delivery_branch", map[string]string{"branch": w.Branch}, &branch); err == nil && branch.Name == w.Branch {
+			err := readGitLabDelivery(ctx, read, "delivery_branch", map[string]string{"branch": w.Branch}, &branch)
+			if err == nil && branch.Name == w.Branch {
 				o.branchPresent = true
+			} else if err != nil {
+				var he *HTTPError
+				if !errors.As(err, &he) || he.Code != 404 {
+					o.branchErr = err
+				}
 			}
 		}
 		return o, nil

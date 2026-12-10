@@ -122,3 +122,21 @@ SELECT (EXISTS (
  WHERE task_id = sqlc.arg(task_id)::text AND state = 'answered'
   AND data->'closedChange'->>'change' = sqlc.arg(change)::text
 ))::boolean;
+
+-- name: DeliveryTaskNewerChange :one
+-- Whether a newer published change number exists for this task in the same repository.
+SELECT EXISTS (
+ SELECT 1 FROM audit_log a
+ JOIN execution e ON e.id = a.value->>'sourceExecutionId' AND e.project_id = a.project_id
+ WHERE a.target = 'publishing:' || sqlc.arg(repo)::text
+  AND a.project_id = sqlc.arg(project_id)::text
+  AND e.task_id = sqlc.arg(task_id)::text
+  AND a.value->>'provider' = sqlc.arg(provider)::text
+  AND a.value->>'host' = sqlc.arg(host)::text
+  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+  AND coalesce(a.value->>'state', '') <> ''
+  AND coalesce(a.value->>'error', '') = ''
+  AND (a.value->>'number') ~ '^[0-9]+$'
+  AND (a.value->>'number')::bigint > sqlc.arg(number)::bigint
+  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+)::boolean;

@@ -2494,6 +2494,7 @@ type dispatchSession struct {
 	Starter             string                     `json:"starter,omitempty"`
 	WorkspaceSnapshots  map[string]json.RawMessage `json:"workspaceSnapshots,omitempty"`
 	ReviewHead          string                     `json:"reviewHead,omitempty"`
+	StartBaseBranch     string                     `json:"startBaseBranch,omitempty"`
 	BotID               *string                    `json:"-"`
 	row                 db.Session                 `json:"-"`
 	rest                recordRest
@@ -2516,6 +2517,7 @@ type dispatchSessionPayload struct {
 	Starter             string                     `json:"starter,omitempty"`
 	WorkspaceSnapshots  map[string]json.RawMessage `json:"workspaceSnapshots,omitempty"`
 	ReviewHead          string                     `json:"reviewHead,omitempty"`
+	StartBaseBranch     string                     `json:"startBaseBranch,omitempty"`
 
 	ModelBinding *modelClassBinding `json:"modelBinding,omitempty"`
 }
@@ -2572,6 +2574,7 @@ func dispatchSessionPut(q *Request, s *dispatchSession) error {
 		Starter:             s.Starter,
 		WorkspaceSnapshots:  s.WorkspaceSnapshots,
 		ReviewHead:          s.ReviewHead,
+		StartBaseBranch:     s.StartBaseBranch,
 	}
 	payload, err := restEncode(p, s.rest)
 	if err != nil {
@@ -2756,6 +2759,8 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		}
 		if liveSession.ReviewHead != "" {
 			reviewCheckoutAt(p, liveSession.ReviewHead)
+		} else if liveSession.StartBaseBranch != "" {
+			startFreshCheckoutAt(p, liveSession.StartBaseBranch)
 		}
 	}
 	var snapSettings json.RawMessage

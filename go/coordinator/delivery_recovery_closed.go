@@ -36,6 +36,72 @@ type closedReopenUnconfirmedErr struct{ err error }
 func (e closedReopenUnconfirmedErr) Error() string { return e.err.Error() }
 func (e closedReopenUnconfirmedErr) Unwrap() error { return e.err }
 
+// closedReopenPendingErr marks an inconclusive preflight read before any forge write.
+type closedReopenPendingErr struct{ err error }
+
+func (e closedReopenPendingErr) Error() string { return e.err.Error() }
+func (e closedReopenPendingErr) Unwrap() error { return e.err }
+
+// startFreshCheckoutAt pins a start-fresh worker's worktree to origin/<baseBranch>.
+func startFreshCheckoutAt(p *contract.StartPayload, baseBranch string) {
+	if p.Project == nil || baseBranch == "" {
+		return
+	}
+	var wt contract.ProjectWorktree
+	_ = json.Unmarshal(p.Project["worktree"], &wt)
+	ref := "origin/" + baseBranch
+	wt.BaseRef = &ref
+	wt.StartFromOrigin = ptr(true)
+	p.Project["worktree"] = jsonBytes(wt)
+}
+
+func closeSupersededClosedChangeProblemInTx(q *Request, taskID, changeKey string) error {
+	cause := taskRecoveryCause(taskID, deliveryRecoveryCause)
+	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var d map[string]string
+	_ = json.Unmarshal(open.Data, &d)
+	if d["code"] != string(deliveryClosed) || d["change"] != changeKey {
+		return nil
+	}
+	return problemClose(q, cause)
+}
+
+func closeSupersededClosedChangeProblem(ctx context.Context, a *App, target deliveryRecoveryTarget) {
+	id := deref(target.worker.TaskID)
+	if id == "" {
+		return
+	}
+	cause := taskRecoveryCause(id, deliveryRecoveryCause)
+	var stale bool
+	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		open, err := q.db().ProblemOpenGet(q.ctx(), cause)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var d map[string]string
+		_ = json.Unmarshal(open.Data, &d)
+		stale = d["code"] == string(deliveryClosed) && d["change"] == target.key()
+		return nil
+	}); err != nil || !stale {
+		return
+	}
+	_ = a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+			return err
+		}
+		return closeSupersededClosedChangeProblemInTx(q, id, target.key())
+	})
+}
+
 func closedChangeStartFreshLabel(baseBranch string) string {
 	return "Start fresh from " + firstString(baseBranch, "main")
 }
@@ -234,6 +300,18 @@ func applyClosedChangeAnswer(q *Request, row db.Question, d workStallDecision, a
 	if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
 		return fail(409, "The task is no longer open for this closed-change decision")
 	}
+	if cc.Repo != "" && cc.Provider != "" && cc.Host != "" && workerNumber(cc.Number) > 0 {
+		newer, err := q.db().DeliveryTaskNewerChange(q.ctx(), db.DeliveryTaskNewerChangeParams{
+			Repo: cc.Repo, ProjectID: deref(t.ProjectID), TaskID: t.ID,
+			Provider: cc.Provider, Host: cc.Host, Number: workerNumber(cc.Number),
+		})
+		if err != nil {
+			return err
+		}
+		if newer {
+			return fail(409, "A newer published change has superseded this closed change")
+		}
+	}
 	if action == closedActionReopen {
 		if err := validateClosedChangeReopenSession(q, t, reopenSid); err != nil {
 			return err
@@ -356,12 +434,16 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 	}); err != nil {
 		reopenErr = err
 	}
+	keepPending := false
 	unconfirmed := false
 	if reopenErr == nil && rec.ReopenState == closedReopenUnconfirmed && cc.Provider == "gitlab" && (a == nil || a.closedChangeReopen == nil) {
 		// Settle an unconfirmed GitLab reopen using a fresh uncached MR read, never the 30s poll cache.
 		if live, err := readLiveGitLabMR(ctx, a, project, &cc); err != nil {
 			reopenErr = err
-			unconfirmed = true
+			var he *HTTPError
+			if !errors.As(err, &he) || he.Code < 400 || he.Code >= 500 {
+				unconfirmed = true
+			}
 		} else if err := applyLiveGitLabMR(&o, live, &cc); err != nil {
 			reopenErr = err
 		} else {
@@ -372,7 +454,11 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 		switch {
 		case readErr != nil:
 			reopenErr = readErr
-			unconfirmed = rec.ReopenState == closedReopenUnconfirmed
+			if rec.ReopenState == closedReopenUnconfirmed {
+				unconfirmed = true
+			} else {
+				keepPending = true
+			}
 		case o.merged:
 			return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 				rec.ReopenState = closedReopenReopened
@@ -388,13 +474,20 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 		case rec.ReopenState == closedReopenUnconfirmed:
 			// Fresh read confirms the change is still closed; do not replay the mutation blindly.
 			reopenErr = errors.New("forge did not reopen the closed change after an unconfirmed write")
+		case !o.branchPresent && o.branchErr != nil:
+			// Transient branch read failure; keep pending so the next pass retries preflight.
+			reopenErr = o.branchErr
+			keepPending = true
 		case !o.branchPresent:
 			reopenErr = errors.New("source branch is no longer present on the forge")
 		default:
 			reopenErr = reopenClosedChangeOnForge(ctx, a, project, &cc)
 			var unc closedReopenUnconfirmedErr
+			var pend closedReopenPendingErr
 			if errors.As(reopenErr, &unc) {
 				unconfirmed = true
+			} else if errors.As(reopenErr, &pend) {
+				keepPending = true
 			}
 		}
 	}
@@ -419,6 +512,11 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 			return err
 		}
 		if reopenErr != nil {
+			if keepPending {
+				rec.ReopenState = closedReopenPending
+				rec.ReopenError = reopenErr.Error()
+				return audit(q, "task:"+t.ID, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: t.ProjectID, Reason: reopenErr.Error()})
+			}
 			if unconfirmed {
 				rec.ReopenState = closedReopenUnconfirmed
 				rec.ReopenError = reopenErr.Error()
@@ -530,7 +628,11 @@ func reopenClosedChangeOnForge(ctx context.Context, a *App, project string, cc *
 	}
 	liveMR, err := readLiveGitLabMR(ctx, a, project, cc)
 	if err != nil {
-		return err
+		var he *HTTPError
+		if errors.As(err, &he) && he.Code >= 400 && he.Code < 500 {
+			return err
+		}
+		return closedReopenPendingErr{err: err}
 	}
 	if !gitlabMRIdentityMatches(liveMR, cc) || (cc.Head != "" && liveMR.SHA != cc.Head) {
 		return errors.New("live merge request no longer matches the approved head or branch")
@@ -632,6 +734,14 @@ func startFreshClosedChangeTurn(q *Request, t db.Task, questionID string, cc *cl
 	}
 	if out.NextAction != nil {
 		return fail(409, *out.NextAction)
+	}
+	if s, err := sessionLocked(q, out.SessionId); err != nil {
+		return err
+	} else {
+		s.StartBaseBranch = base
+		if err := sessionPut(q, &s); err != nil {
+			return err
+		}
 	}
 	if deref(t.WaitReason) != "" {
 		if err := q.db().DispTaskSetWaitReason(q.ctx(), db.DispTaskSetWaitReasonParams{ID: t.ID}); err != nil {

@@ -328,6 +328,12 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 			}
 			args = append(args, *wt.BaseRef)
 		} else if wt.BaseRef != nil {
+			if wt.StartFromOrigin != nil && *wt.StartFromOrigin && strings.HasPrefix(*wt.BaseRef, "origin/") {
+				if !gitFetch(top, project) {
+					err = errors.New("git fetch failed for base ref " + *wt.BaseRef)
+					return
+				}
+			}
 			args = append(args, *wt.BaseRef)
 		} else if wt.StartFromOrigin != nil && *wt.StartFromOrigin && gitFetch(top, project) {
 			def := "main"

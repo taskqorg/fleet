@@ -92,6 +92,7 @@ type deliveryRecoveryObservation struct {
 	draft, rebase         bool
 	closed, merged        bool
 	branchPresent         bool
+	branchErr             error
 	running, queued       bool
 	check, firstLine      string
 	checkURL              string
@@ -163,6 +164,7 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 		tid := deref(worker.TaskID)
 		latestChange := worker.Number == newestChange[tid].Number
 		if worker.State == "closed" && !latestChange {
+			closeSupersededClosedChangeProblem(ctx, a, deliveryRecoveryTarget{ref: ref, worker: worker})
 			continue // A newer published change for this task supersedes this earlier closed one.
 		}
 		target := deliveryRecoveryTarget{ref: ref, worker: worker, sole: changes[tid] == 1, latestChange: latestChange}
@@ -292,6 +294,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	}
 	if o.work(true).code == "" && o.head != "" && !o.closed && readErr == nil {
 		return problemClose(q, taskRecoveryCause(id, deliveryRecoveryCause))
+	}
+	if o.closed && readErr == nil && !target.latestChange {
+		return closeSupersededClosedChangeProblemInTx(q, id, target.key())
 	}
 	var ignoreLegacyClosedQID string
 	if o.closed && readErr == nil {

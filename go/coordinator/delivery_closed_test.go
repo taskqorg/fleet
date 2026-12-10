@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -601,6 +602,144 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 		if qCount != 0 || pCount != 0 {
 			t.Fatalf("older closed PR raised stale decision despite merged replacement: questions=%d problems=%d", qCount, pCount)
+		}
+	})
+
+	t.Run("existing closed-change card is refused on answer and withdrawn on poll after replacement merges", func(t *testing.T) {
+		project, _, taskID, _, runID, head, _, _, ref, read := setupClosedChangeFixture(t, e, "withdraw-superseded", "main", false)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+
+		var qid, problemID string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.id, p.id
+			FROM question q JOIN problem p ON p.question_id=q.id
+			WHERE q.task_id=$1 AND q.state='open' AND p.cause=$2 AND p.state='open'`,
+			taskID, taskRecoveryCause(taskID, deliveryRecoveryCause)).Scan(&qid, &problemID); err != nil {
+			t.Fatalf("expected open closed-change question: %v", err)
+		}
+
+		// Replacement PR #43 merges while PR #42's closed-change card is still open.
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return audit(q, "publishing:"+ref.Slug, "status", nil, map[string]any{
+				"provider": "github", "host": "github.com", "repo": ref.Slug, "number": "43",
+				"branch": "fleet/topic-v2", "baseBranch": "main", "headSha": head,
+				"state": "merged", "sourceExecutionId": runID,
+			}, auditExtra{ProjectID: &project})
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Even before the next poll, answering Cancel on the superseded card is refused and leaves the task open.
+		if code, _ := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
+			"questionId": qid, "answer": closedChangeCancel,
+		}, e.ownerHeaders()); code != 409 {
+			t.Fatalf("superseded cancel status = %d, want 409", code)
+		}
+		var taskState string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM task WHERE id=$1`, taskID).Scan(&taskState); err != nil {
+			t.Fatal(err)
+		}
+		if taskState == "cancelled" {
+			t.Fatal("superseded card cancelled the task")
+		}
+
+		// The next poll proactively closes the superseded Problem and withdraws the stale card.
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+
+		var qState, pState string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT state FROM question WHERE id=$1),
+			(SELECT state FROM problem WHERE id=$2)`, qid, problemID).Scan(&qState, &pState); err != nil {
+			t.Fatal(err)
+		}
+		if qState != "withdrawn" || pState != "closed" {
+			t.Fatalf("after superseding poll: q=%s p=%s, want withdrawn/closed", qState, pState)
+		}
+	})
+
+	t.Run("start fresh pins worktree baseRef to approved non-main base branch", func(t *testing.T) {
+		project, _, taskID, sid, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "start-fresh-base", "release/v2", false)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+
+		var qid string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
+			"questionId": qid, "answer": "Start fresh from release/v2",
+		}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("question_answer start fresh: %d %v", code, body)
+		}
+
+		var newBase string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(payload->>'startBaseBranch', '')
+			FROM session WHERE task_id=$1 AND id<>$2`, taskID, sid).Scan(&newBase); err != nil {
+			t.Fatal(err)
+		}
+		if newBase != "release/v2" {
+			t.Fatalf("new session startBaseBranch = %q, want release/v2", newBase)
+		}
+		p := &contract.StartPayload{Project: map[string]json.RawMessage{"worktree": jsonBytes(contract.ProjectWorktree{})}}
+		startFreshCheckoutAt(p, newBase)
+		var wt contract.ProjectWorktree
+		if err := json.Unmarshal(p.Project["worktree"], &wt); err != nil {
+			t.Fatal(err)
+		}
+		if deref(wt.BaseRef) != "origin/release/v2" || wt.StartFromOrigin == nil || !*wt.StartFromOrigin {
+			t.Fatalf("worktree = %+v, want baseRef=origin/release/v2 startFromOrigin=true", wt)
+		}
+	})
+
+	t.Run("transient preflight branch read keeps approved reopen pending until retry succeeds", func(t *testing.T) {
+		var calls int
+		e.app.closedChangeReopen = func(context.Context, string, closedChangeDecision) error {
+			calls++
+			return nil
+		}
+		t.Cleanup(func() { e.app.closedChangeReopen = nil })
+
+		project, _, taskID, sid, _, head, _, _, ref, read := setupClosedChangeFixture(t, e, "reopen-transient", "main", true)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+
+		var qid string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
+			"questionId": qid, "answer": closedChangeReopen,
+		}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("question_answer reopen: %d %v", code, body)
+		}
+
+		// First poll after approval hits a transient 502 on the branch check: must stay pending, not failed.
+		flakyRead := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			if tool == "delivery_required_branch" {
+				return nil, fail(502, "upstream gateway timeout")
+			}
+			return read(ctx, projectID, tool, args)
+		}
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, flakyRead)
+
+		var reopenState string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT value->>'reopenState' FROM audit_log
+			WHERE target=$1 AND field='delivery-closed-decision' ORDER BY seq DESC LIMIT 1`, "task:"+taskID).Scan(&reopenState); err != nil {
+			t.Fatal(err)
+		}
+		if reopenState != closedReopenPending || calls != 0 {
+			t.Fatalf("after transient branch error: reopenState=%q calls=%d, want pending and 0", reopenState, calls)
+		}
+
+		// Next poll with healthy branch read completes the reopen and admits the continuation turn.
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+
+		var runCount int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT value->>'reopenState' FROM audit_log WHERE target=$1 AND field='delivery-closed-decision' ORDER BY seq DESC LIMIT 1),
+			(SELECT count(*) FROM execution WHERE task_id=$2 AND session_id=$3 AND state='preparing')`,
+			"task:"+taskID, taskID, sid).Scan(&reopenState, &runCount); err != nil {
+			t.Fatal(err)
+		}
+		if reopenState != closedReopenReopened || calls != 1 || runCount != 1 {
+			t.Fatalf("after retry: reopenState=%q calls=%d runs=%d, want reopened/1/1 (head=%s)", reopenState, calls, runCount, head)
 		}
 	})
 }

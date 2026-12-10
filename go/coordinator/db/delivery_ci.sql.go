@@ -317,3 +317,45 @@ func (q *Queries) DeliveryReviewRequested(ctx context.Context, arg DeliveryRevie
 	err := row.Scan(&column_1)
 	return column_1, err
 }
+
+const deliveryTaskNewerChange = `-- name: DeliveryTaskNewerChange :one
+SELECT EXISTS (
+ SELECT 1 FROM audit_log a
+ JOIN execution e ON e.id = a.value->>'sourceExecutionId' AND e.project_id = a.project_id
+ WHERE a.target = 'publishing:' || $1::text
+  AND a.project_id = $2::text
+  AND e.task_id = $3::text
+  AND a.value->>'provider' = $4::text
+  AND a.value->>'host' = $5::text
+  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+  AND coalesce(a.value->>'state', '') <> ''
+  AND coalesce(a.value->>'error', '') = ''
+  AND (a.value->>'number') ~ '^[0-9]+$'
+  AND (a.value->>'number')::bigint > $6::bigint
+  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+)::boolean
+`
+
+type DeliveryTaskNewerChangeParams struct {
+	Repo      string
+	ProjectID string
+	TaskID    string
+	Provider  string
+	Host      string
+	Number    int64
+}
+
+// Whether a newer published change number exists for this task in the same repository.
+func (q *Queries) DeliveryTaskNewerChange(ctx context.Context, arg DeliveryTaskNewerChangeParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deliveryTaskNewerChange,
+		arg.Repo,
+		arg.ProjectID,
+		arg.TaskID,
+		arg.Provider,
+		arg.Host,
+		arg.Number,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
