@@ -362,71 +362,168 @@ func recoveryControlReady(q *Request, t db.Task, latest db.TaskAcceptanceExecuti
 	return recoveryControlReadyFor(q, t, latest, kind, action, lock, operatorRetry, "")
 }
 
-func recoveryControlReadyFor(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool, ignoreQuestionID string) error {
-	linked, err := q.db().TaskRecoveryProblems(q.ctx(), t.ID)
-	if err != nil {
-		return err
+type recoveryReadinessCache struct {
+	linkedChecked   bool
+	openQuestions   map[string]bool
+	pendingChecked  bool
+	pendingWork     bool
+	livenessChecked [2]bool
+	livenessPending [2]bool
+	proofChecked    bool
+	hasProof        bool
+	proof           db.TaskDeliveryResult
+	pr              deliveryMergedPR
+	waitReasons     map[string]string
+	depChecked      bool
+	depFailed       bool
+	offersChecked   bool
+	hasOffers       bool
+}
+
+func (c *recoveryReadinessCache) loadProof(q *Request, t db.Task) (db.TaskDeliveryResult, deliveryMergedPR, bool, error) {
+	if c != nil && c.proofChecked {
+		return c.proof, c.pr, c.hasProof, nil
 	}
-	for _, item := range linked {
-		if item.QuestionID == nil || (ignoreQuestionID != "" && *item.QuestionID == ignoreQuestionID) {
-			continue
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if c != nil {
+			c.proofChecked = true
 		}
-		open, err := q.db().ProblemQuestionOpen(q.ctx(), *item.QuestionID)
+		return db.TaskDeliveryResult{}, deliveryMergedPR{}, false, nil
+	}
+	if err != nil {
+		return db.TaskDeliveryResult{}, deliveryMergedPR{}, false, err
+	}
+	pr, err := scopedRetainedDelivery(q, proof)
+	if err != nil {
+		return db.TaskDeliveryResult{}, deliveryMergedPR{}, false, err
+	}
+	if c != nil {
+		c.proofChecked, c.hasProof, c.proof, c.pr = true, true, proof, pr
+	}
+	return proof, pr, true, nil
+}
+
+func recoveryControlReadyFor(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool, ignoreQuestionID string) error {
+	return recoveryControlReadyWithCache(q, t, latest, kind, action, lock, operatorRetry, ignoreQuestionID, nil)
+}
+
+func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, lock, operatorRetry bool, ignoreQuestionID string, cache *recoveryReadinessCache) error {
+	if cache != nil && cache.linkedChecked {
+		for qid := range cache.openQuestions {
+			if ignoreQuestionID != "" && qid == ignoreQuestionID {
+				continue
+			}
+			return fail(409, "A human decision is pending on this task's recovery")
+		}
+	} else {
+		linked, err := q.db().TaskRecoveryProblems(q.ctx(), t.ID)
 		if err != nil {
 			return err
 		}
-		if open {
-			return fail(409, "A human decision is pending on this task's recovery")
+		openQuestions := map[string]bool{}
+		for _, item := range linked {
+			if item.QuestionID == nil {
+				continue
+			}
+			qid := *item.QuestionID
+			if cache == nil && ignoreQuestionID != "" && qid == ignoreQuestionID {
+				continue
+			}
+			if openQuestions[qid] {
+				continue
+			}
+			open, err := q.db().ProblemQuestionOpen(q.ctx(), qid)
+			if err != nil {
+				return err
+			}
+			if open {
+				if cache == nil {
+					return fail(409, "A human decision is pending on this task's recovery")
+				}
+				openQuestions[qid] = true
+			}
+		}
+		if cache != nil {
+			cache.linkedChecked, cache.openQuestions = true, openQuestions
+			for qid := range openQuestions {
+				if ignoreQuestionID != "" && qid == ignoreQuestionID {
+					continue
+				}
+				return fail(409, "A human decision is pending on this task's recovery")
+			}
 		}
 	}
-	pending, err := unscoped(q, func() (bool, error) {
-		if pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID); err != nil || pending {
-			return pending, err
+	var pendingWork bool
+	if cache != nil && !lock && cache.pendingChecked {
+		pendingWork = cache.pendingWork
+	} else {
+		pending, err := unscoped(q, func() (bool, error) {
+			if pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID); err != nil || pending {
+				return pending, err
+			}
+			if !lock {
+				return q.db().TaskHasActiveLinkedExecutions(q.ctx(), &t.ID)
+			}
+			active, err := q.db().TaskCancelLinkedExecutions(q.ctx(), db.TaskCancelLinkedExecutionsParams{TaskID: &t.ID})
+			return len(active) != 0, err
+		})
+		if err != nil {
+			return err
 		}
-		if !lock {
-			return q.db().TaskHasActiveLinkedExecutions(q.ctx(), &t.ID)
+		reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: latest.SessionID})
+		if err != nil {
+			return err
 		}
-		active, err := q.db().TaskCancelLinkedExecutions(q.ctx(), db.TaskCancelLinkedExecutionsParams{TaskID: &t.ID})
-		return len(active) != 0, err
-	})
-	if err != nil {
-		return err
+		pendingWork = pending || reply
+		if cache != nil && !lock {
+			cache.pendingChecked, cache.pendingWork = true, pendingWork
+		}
 	}
-	reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: latest.SessionID})
-	if err != nil {
-		return err
-	}
-	if pending || reply {
+	if pendingWork {
 		return fail(409, "Task work or an answer continuation is pending")
 	}
 	if kind == "stalled" || kind == "result" {
-		offering := false
+		slot := 0
 		if action == "offer" {
-			_, err := q.db().TaskBotAcceptance(q.ctx(), &t.ID)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			slot = 1
+		}
+		var livenessPending bool
+		if cache != nil && cache.livenessChecked[slot] {
+			livenessPending = cache.livenessPending[slot]
+		} else {
+			offering := false
+			if action == "offer" {
+				_, err := q.db().TaskBotAcceptance(q.ctx(), &t.ID)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					return err
+				}
+				offering = err == nil
+			}
+			var err error
+			livenessPending, err = q.db().TaskLivenessWakePending(q.ctx(), db.TaskLivenessWakePendingParams{TaskID: t.ID, Offering: offering})
+			if err != nil {
 				return err
 			}
-			offering = err == nil
+			if cache != nil {
+				cache.livenessChecked[slot], cache.livenessPending[slot] = true, livenessPending
+			}
 		}
-		pending, err := q.db().TaskLivenessWakePending(q.ctx(), db.TaskLivenessWakePendingParams{TaskID: t.ID, Offering: offering})
-		if err != nil {
-			return err
-		}
-		if pending {
+		if livenessPending {
 			return fail(409, "A task lifecycle wake is pending")
 		}
 	}
 	if kind != prCIRecovery {
-		pending, err := taskGitLabInstallationPending(q, t.ID)
+		_, pr, hasProof, err := cache.loadProof(q, t)
 		if err != nil {
 			return err
 		}
-		if pending {
+		if hasProof && gitLabMerge(pr) && pr.Stage == string(contract.DeliveryStageInstalling) {
 			return errRecoveryDeliveryPending
 		}
 	}
 	if action != "offer" && kind != prCIRecovery {
-		stage, err := retainedRecoveryActionStage(q, t, action)
+		stage, err := retainedRecoveryActionStageWithCache(q, t, action, cache)
 		if err != nil {
 			return err
 		} else if taskDeliveryPending(stage) ||
@@ -435,27 +532,63 @@ func recoveryControlReadyFor(q *Request, t db.Task, latest db.TaskAcceptanceExec
 			return errRecoveryDeliveryPending
 		}
 	}
-	blocked, err := waitReasonIgnoring(q, t.ID, ignoreQuestionID)
-	if err != nil {
-		return err
+	var blocked string
+	if cache != nil && cache.waitReasons != nil {
+		if cached, ok := cache.waitReasons[ignoreQuestionID]; ok {
+			blocked = cached
+		} else {
+			var err error
+			blocked, err = waitReasonIgnoring(q, t.ID, ignoreQuestionID)
+			if err != nil {
+				return err
+			}
+			cache.waitReasons[ignoreQuestionID] = blocked
+		}
+	} else {
+		var err error
+		blocked, err = waitReasonIgnoring(q, t.ID, ignoreQuestionID)
+		if err != nil {
+			return err
+		}
+		if cache != nil {
+			cache.waitReasons = map[string]string{ignoreQuestionID: blocked}
+		}
 	}
 	if blocked != "" && !(blocked == "dependency" && kind == "dependency" && action == "fail") {
 		return fail(409, "The task has an unresolved "+blocked)
 	}
 	if kind == "dependency" {
-		failed, err := unscoped(q, func() (bool, error) { return q.db().TaskUnresolvableDependency(q.ctx(), t.ID) })
-		if err != nil {
-			return err
+		var failed bool
+		if cache != nil && cache.depChecked {
+			failed = cache.depFailed
+		} else {
+			var err error
+			failed, err = unscoped(q, func() (bool, error) { return q.db().TaskUnresolvableDependency(q.ctx(), t.ID) })
+			if err != nil {
+				return err
+			}
+			if cache != nil {
+				cache.depChecked, cache.depFailed = true, failed
+			}
 		}
 		if !failed {
 			return fail(409, "The failed dependency is no longer current")
 		}
 	}
-	offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
-	if err != nil {
-		return err
+	var hasOffers bool
+	if cache != nil && cache.offersChecked {
+		hasOffers = cache.hasOffers
+	} else {
+		offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
+		if err != nil {
+			return err
+		}
+		hasOffers = len(offers) > 0
+		if cache != nil {
+			cache.offersChecked, cache.hasOffers = true, hasOffers
+		}
 	}
-	if len(offers) > 0 && action != "offer" {
+	if hasOffers && action != "offer" {
 		return fail(409, "A result is already awaiting acceptance")
 	}
 	if (action == "retry" || action == "fail") && t.State == db.TaskStateWaiting && deref(t.WaitReason) == awaitingResult {
@@ -470,18 +603,35 @@ func recoveryControlReadyFor(q *Request, t db.Task, latest db.TaskAcceptanceExec
 }
 
 func retainedRecoveryActionStage(q *Request, t db.Task, action string) (contract.DeliveryStage, error) {
+	return retainedRecoveryActionStageWithCache(q, t, action, nil)
+}
+
+func retainedRecoveryActionStageWithCache(q *Request, t db.Task, action string, cache *recoveryReadinessCache) (contract.DeliveryStage, error) {
 	if action == "retry" || action == "fail" {
-		return pendingRecoveryDeliveryStage(q, t)
+		proof, pr, hasProof, err := cache.loadProof(q, t)
+		if err != nil {
+			return "", err
+		}
+		if !hasProof || deref(proof.ProjectID) != deref(t.ProjectID) {
+			pr = deliveryMergedPR{}
+		}
+		return taskRecoveryDeliveryStage(q, t, proof, pr)
 	}
 	stages, err := taskDeliveryActivity(q, []string{t.ID})
-	if err != nil || deliveryInFlight(stages[t.ID]) {
-		return stages[t.ID], err
+	if err != nil {
+		return "", err
 	}
-	stage, err := retainedTaskDeliveryStage(q, t.ID, t.ProjectID)
-	if deliveryInFlight(stage) {
-		return stage, err
+	if deliveryInFlight(stages[t.ID]) {
+		return stages[t.ID], nil
 	}
-	return "", err
+	proof, pr, hasProof, err := cache.loadProof(q, t)
+	if err != nil {
+		return "", err
+	}
+	if hasProof && deref(proof.ProjectID) == deref(t.ProjectID) && deliveryInFlight(contract.DeliveryStage(pr.Stage)) {
+		return contract.DeliveryStage(pr.Stage), nil
+	}
+	return "", nil
 }
 
 func pendingRecoveryDeliveryStage(q *Request, t db.Task) (contract.DeliveryStage, error) {

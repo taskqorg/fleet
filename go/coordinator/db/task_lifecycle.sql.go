@@ -731,16 +731,20 @@ func (q *Queries) TaskDeliveryProofRekey(ctx context.Context, arg TaskDeliveryPr
 }
 
 const taskDeliveryPublisher = `-- name: TaskDeliveryPublisher :one
-SELECT coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')::text AS execution_id
+WITH sources AS MATERIALIZED (
+ SELECT e.id FROM execution e
+ WHERE e.task_id=$7::text AND e.project_id=$1::text
+  AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+)
+SELECT sources.id::text AS execution_id
 FROM audit_log a
-JOIN execution e ON e.id = coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
-WHERE a.project_id=$1::text AND lower(a.target)=lower('publishing:' || $2::text)
+JOIN sources ON sources.id = coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
+WHERE a.project_id=$1::text AND split_part(a.target,':',1)='publishing'
+ AND lower(a.target)=lower('publishing:' || $2::text)
  AND a.field IN ('publish_draft','republish_draft') AND coalesce(a.value->>'error','')=''
  AND lower(coalesce(a.value->>'host',''))=lower($3::text)
  AND a.value->>'branch'=$4::text AND a.value->>'headSha'=$5::text
  AND a.value->>'number'=$6::text
- AND e.task_id=$7::text AND e.project_id=$1::text
- AND e.kind='agent_run' AND e.tombstoned_at IS NULL
 ORDER BY a.seq DESC LIMIT 1
 `
 
@@ -754,6 +758,8 @@ type TaskDeliveryPublisherParams struct {
 	TaskID    string
 }
 
+// Scope task agent runs before checking publishing audit JSON so RLS cannot
+// scan unrelated executions, and filter by target prefix to use audit_log_target_kind.
 func (q *Queries) TaskDeliveryPublisher(ctx context.Context, arg TaskDeliveryPublisherParams) (string, error) {
 	row := q.db.QueryRow(ctx, taskDeliveryPublisher,
 		arg.ProjectID,
@@ -1528,12 +1534,16 @@ func (q *Queries) TaskRecoveryProblemFind(ctx context.Context, taskID string) (T
 }
 
 const taskRecoveryProgress = `-- name: TaskRecoveryProgress :many
-SELECT ('artifact:'||a.id)::text AS milestone FROM artifact a LEFT JOIN execution e ON e.id=a.execution_id
-WHERE coalesce(a.task_id,e.task_id)=$1 AND a.state='stored' AND a.role='original'
+SELECT ('artifact:'||a.id)::text AS milestone FROM artifact a
+WHERE a.task_id=$1 AND a.state='stored' AND a.role='original'
+ AND a.required AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
+UNION
+SELECT ('artifact:'||a.id)::text AS milestone FROM execution e JOIN artifact a ON a.execution_id=e.id
+WHERE e.task_id=$1 AND a.task_id IS NULL AND a.state='stored' AND a.role='original'
  AND a.required AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
 UNION
 SELECT 'review:'||(value->>'headSha') FROM audit_log
-WHERE field='code-review' AND value->>'taskId'=$1 AND value->>'headSha'<>''
+WHERE split_part(target,':',1)='forge' AND field='code-review' AND value->>'taskId'=$1 AND value->>'headSha'<>''
 UNION
 SELECT 'delivery:'||verification_key FROM task_delivery_result WHERE task_id=$1
 UNION
@@ -1544,6 +1554,8 @@ SELECT 'dependency:'||b.id FROM task_dependency d JOIN task b ON b.id=d.depends_
 WHERE d.task_id=$1 AND d.kind='blocks' AND b.state='completed'
 `
 
+// Split direct and execution-linked required originals and scope code-review
+// audit rows by target prefix so PostgreSQL uses task, execution and forge indexes.
 func (q *Queries) TaskRecoveryProgress(ctx context.Context, taskID *string) ([]string, error) {
 	rows, err := q.db.Query(ctx, taskRecoveryProgress, taskID)
 	if err != nil {
