@@ -142,13 +142,14 @@ func (q *Queries) BotCreate(ctx context.Context, arg BotCreateParams) (int64, er
 }
 
 const botDuties = `-- name: BotDuties :many
-SELECT b.id, b.project_id, s.duty, b.paused FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
+SELECT b.id, b.project_id, b.director, s.duty, b.paused FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 WHERE b.tombstoned_at IS NULL AND s.duty ? 'problems' ORDER BY b.id
 `
 
 type BotDutiesRow struct {
 	ID        string
 	ProjectID string
+	Director  string
 	Duty      []byte
 	Paused    bool
 }
@@ -166,6 +167,7 @@ func (q *Queries) BotDuties(ctx context.Context) ([]BotDutiesRow, error) {
 		if err := rows.Scan(
 			&i.ID,
 			&i.ProjectID,
+			&i.Director,
 			&i.Duty,
 			&i.Paused,
 		); err != nil {

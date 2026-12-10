@@ -137,8 +137,9 @@ func TestReaderAvailabilityPausedSilentAndWithdrawn(t *testing.T) {
 	}
 
 	// 5. Silent addressee: bot-b is running, bot-a is paused; age p-paused-2 and q-paused-1 past 30 min with no action.
+	// Reset readerMovedAt on q-paused-1 and phase_at on p-paused-2 to simulate 45 minutes of silence by bot-b.
 	exec(`UPDATE problem SET opened_at = now() - interval '45 minutes', phase_at = now() - interval '45 minutes' WHERE id = 'p-paused-2'`)
-	exec(`UPDATE question SET asked_at = now() - interval '45 minutes' WHERE id = 'q-paused-1'`)
+	exec(`UPDATE question SET asked_at = now() - interval '45 minutes', data = data - 'readerMovedAt' WHERE id = 'q-paused-1'`)
 	write(problemsWatch)
 
 	var silentText string
@@ -153,6 +154,25 @@ func TestReaderAvailabilityPausedSilentAndWithdrawn(t *testing.T) {
 	}
 	if !strings.Contains(silentText, "Backup") || !strings.Contains(silentText, qCode) {
 		t.Fatalf("expected silent Problem text to name Backup and %s, got %q", qCode, silentText)
+	}
+
+	// 6. Resume bot-a so both bots are running: silent items on bot-b move to bot-a once, and do NOT bounce back on the next pass.
+	exec(`UPDATE bot SET paused = false, paused_at = NULL, paused_by = NULL WHERE id = 'bot-a'`)
+	write(problemsWatch)
+	var afterMoveOwner, afterMoveAddr string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT owner_bot_id FROM problem WHERE id = 'p-paused-2'`).Scan(&afterMoveOwner); err != nil || afterMoveOwner != "bot-a" {
+		t.Fatalf("expected silent p-paused-2 to move to bot-a, got %q (%v)", afterMoveOwner, err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT addressed_to FROM question WHERE id = 'q-paused-1'`).Scan(&afterMoveAddr); err != nil || afterMoveAddr != "bot:bot-a" {
+		t.Fatalf("expected silent q-paused-1 to move to bot:bot-a, got %q (%v)", afterMoveAddr, err)
+	}
+	// Immediate next pass must NOT bounce them back to bot-b.
+	write(problemsWatch)
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT owner_bot_id FROM problem WHERE id = 'p-paused-2'`).Scan(&afterMoveOwner); err != nil || afterMoveOwner != "bot-a" {
+		t.Fatalf("p-paused-2 bounced back to %q on next pass", afterMoveOwner)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT addressed_to FROM question WHERE id = 'q-paused-1'`).Scan(&afterMoveAddr); err != nil || afterMoveAddr != "bot:bot-a" {
+		t.Fatalf("q-paused-1 bounced back to %q on next pass", afterMoveAddr)
 	}
 }
 

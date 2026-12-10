@@ -170,15 +170,21 @@ WHERE state = 'open' AND phase = 'snoozed' AND snoozed_until <= now();
 
 -- name: ProblemsCriticalDue :many
 SELECT p.* FROM problem p
-WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.severity = 'critical'
- AND (p.owner_bot_id IS NULL OR p.phase_at <= @before::timestamptz
-      OR EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn'))
+WHERE p.state = 'open' AND p.phase <> 'snoozed'
+ AND (
+   (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR p.phase_at <= @before::timestamptz))
+   OR EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn')
+ )
+ AND NOT EXISTS (
+   SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND (b.paused OR b.tombstoned_at IS NOT NULL)
+ )
  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
 ORDER BY p.id FOR UPDATE OF p SKIP LOCKED;
 
 -- name: ProblemsBotAddressees :many
 -- Open non-snoozed Problems owned by a bot, with the bot's availability for reader-availability checks.
 SELECT p.*,
+ GREATEST(p.opened_at, p.phase_at)::timestamptz AS reader_since,
  coalesce(br.name, '')::text AS owner_name,
  coalesce(b.director, '')::text AS owner_director,
  (b.id IS NULL OR b.tombstoned_at IS NOT NULL)::boolean AS owner_stopped,
@@ -202,6 +208,7 @@ ORDER BY p.seq;
 -- name: QuestionsBotAddressees :many
 -- Open questions addressed to a bot, with the bot's availability for reader-availability checks.
 SELECT q.id, coalesce(q.code, '')::text AS code, q.project_id, q.task_id, q.text, q.asked_at,
+ GREATEST(q.asked_at, coalesce((q.data->>'readerMovedAt')::timestamptz, q.asked_at))::timestamptz AS reader_since,
  substr(q.addressed_to, 5)::text AS bot_id,
  coalesce(br.name, '')::text AS bot_name,
  coalesce(b.director, '')::text AS bot_director,
@@ -220,9 +227,14 @@ WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.addressed_to LIKE 'bot:
 ORDER BY q.asked_at, q.seq;
 
 -- name: ProblemReassignOwner :exec
-UPDATE problem SET owner_bot_id = @owner_bot_id::text,
+UPDATE problem SET owner_bot_id = @owner_bot_id::text, phase_at = now(), woken_at = NULL,
  wake_reason = CASE WHEN phase <> 'snoozed' THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
 WHERE id = @id AND state = 'open';
+
+-- name: QuestionReassignBot :exec
+UPDATE question SET addressed_to = @holder::text,
+ data = jsonb_set(coalesce(data, '{}'::jsonb), '{readerMovedAt}', to_jsonb(now()), true)
+WHERE id = @id AND state = 'open' AND tombstoned_at IS NULL;
 
 -- name: ProblemRecordRecoveryBlocked :exec
 UPDATE problem SET note = @note::text,
@@ -286,9 +298,13 @@ SELECT id,coalesce(data->>'executionId','')::text AS execution_id,cause,question
 FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=sqlc.arg(task_id)::text;
 
 -- name: ProblemRefreshRecovery :exec
-UPDATE problem SET text = @text,data = @data::jsonb,owner_bot_id = sqlc.narg(owner_bot_id)::text,seen_at=now(),
- wake_reason=CASE WHEN @wake::boolean AND phase <> 'snoozed' AND question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
- quiet_wakes=CASE WHEN @wake::boolean THEN 0 ELSE quiet_wakes END WHERE id = @id AND state='open';
+UPDATE problem SET text = @text,
+ data = CASE WHEN data ? 'recoveryBlocked'
+   THEN jsonb_set(@data::jsonb, '{recoveryBlocked}', data->'recoveryBlocked', true)
+   ELSE @data::jsonb END,
+ owner_bot_id = sqlc.narg(owner_bot_id)::text, seen_at = now(),
+ wake_reason = CASE WHEN @wake::boolean AND phase <> 'snoozed' AND question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
+ quiet_wakes = CASE WHEN @wake::boolean THEN 0 ELSE quiet_wakes END WHERE id = @id AND state='open';
 
 -- name: ProblemsWakePending :one
 SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND owner_bot_id = @bot::text AND wake_reason IS NOT NULL

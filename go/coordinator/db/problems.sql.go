@@ -768,7 +768,7 @@ func (q *Queries) ProblemQuietWake(ctx context.Context, arg ProblemQuietWakePara
 }
 
 const problemReassignOwner = `-- name: ProblemReassignOwner :exec
-UPDATE problem SET owner_bot_id = $1::text,
+UPDATE problem SET owner_bot_id = $1::text, phase_at = now(), woken_at = NULL,
  wake_reason = CASE WHEN phase <> 'snoozed' THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
 WHERE id = $2 AND state = 'open'
 `
@@ -820,9 +820,13 @@ func (q *Queries) ProblemRecordRecoveryBlocked(ctx context.Context, arg ProblemR
 }
 
 const problemRefreshRecovery = `-- name: ProblemRefreshRecovery :exec
-UPDATE problem SET text = $1,data = $2::jsonb,owner_bot_id = $3::text,seen_at=now(),
- wake_reason=CASE WHEN $4::boolean AND phase <> 'snoozed' AND question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
- quiet_wakes=CASE WHEN $4::boolean THEN 0 ELSE quiet_wakes END WHERE id = $5 AND state='open'
+UPDATE problem SET text = $1,
+ data = CASE WHEN data ? 'recoveryBlocked'
+   THEN jsonb_set($2::jsonb, '{recoveryBlocked}', data->'recoveryBlocked', true)
+   ELSE $2::jsonb END,
+ owner_bot_id = $3::text, seen_at = now(),
+ wake_reason = CASE WHEN $4::boolean AND phase <> 'snoozed' AND question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
+ quiet_wakes = CASE WHEN $4::boolean THEN 0 ELSE quiet_wakes END WHERE id = $5 AND state='open'
 `
 
 type ProblemRefreshRecoveryParams struct {
@@ -1054,6 +1058,7 @@ func (q *Queries) ProblemUpdate(ctx context.Context, arg ProblemUpdateParams) er
 
 const problemsBotAddressees = `-- name: ProblemsBotAddressees :many
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until,
+ GREATEST(p.opened_at, p.phase_at)::timestamptz AS reader_since,
  coalesce(br.name, '')::text AS owner_name,
  coalesce(b.director, '')::text AS owner_director,
  (b.id IS NULL OR b.tombstoned_at IS NOT NULL)::boolean AS owner_stopped,
@@ -1108,6 +1113,7 @@ type ProblemsBotAddresseesRow struct {
 	StallPassID       *string
 	Severity          string
 	SnoozedUntil      *time.Time
+	ReaderSince       pgtype.Timestamptz
 	OwnerName         string
 	OwnerDirector     string
 	OwnerStopped      bool
@@ -1159,6 +1165,7 @@ func (q *Queries) ProblemsBotAddressees(ctx context.Context) ([]ProblemsBotAddre
 			&i.StallPassID,
 			&i.Severity,
 			&i.SnoozedUntil,
+			&i.ReaderSince,
 			&i.OwnerName,
 			&i.OwnerDirector,
 			&i.OwnerStopped,
@@ -1208,9 +1215,14 @@ func (q *Queries) ProblemsClose(ctx context.Context, arg ProblemsCloseParams) ([
 
 const problemsCriticalDue = `-- name: ProblemsCriticalDue :many
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until FROM problem p
-WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.severity = 'critical'
- AND (p.owner_bot_id IS NULL OR p.phase_at <= $1::timestamptz
-      OR EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn'))
+WHERE p.state = 'open' AND p.phase <> 'snoozed'
+ AND (
+   (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR p.phase_at <= $1::timestamptz))
+   OR EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn')
+ )
+ AND NOT EXISTS (
+   SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND (b.paused OR b.tombstoned_at IS NOT NULL)
+ )
  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
 ORDER BY p.id FOR UPDATE OF p SKIP LOCKED
 `
@@ -1767,8 +1779,25 @@ func (q *Queries) PublishingProblemsForTechnicalAsk(ctx context.Context, arg Pub
 	return items, nil
 }
 
+const questionReassignBot = `-- name: QuestionReassignBot :exec
+UPDATE question SET addressed_to = $1::text,
+ data = jsonb_set(coalesce(data, '{}'::jsonb), '{readerMovedAt}', to_jsonb(now()), true)
+WHERE id = $2 AND state = 'open' AND tombstoned_at IS NULL
+`
+
+type QuestionReassignBotParams struct {
+	Holder string
+	ID     string
+}
+
+func (q *Queries) QuestionReassignBot(ctx context.Context, arg QuestionReassignBotParams) error {
+	_, err := q.db.Exec(ctx, questionReassignBot, arg.Holder, arg.ID)
+	return err
+}
+
 const questionsBotAddressees = `-- name: QuestionsBotAddressees :many
 SELECT q.id, coalesce(q.code, '')::text AS code, q.project_id, q.task_id, q.text, q.asked_at,
+ GREATEST(q.asked_at, coalesce((q.data->>'readerMovedAt')::timestamptz, q.asked_at))::timestamptz AS reader_since,
  substr(q.addressed_to, 5)::text AS bot_id,
  coalesce(br.name, '')::text AS bot_name,
  coalesce(b.director, '')::text AS bot_director,
@@ -1794,6 +1823,7 @@ type QuestionsBotAddresseesRow struct {
 	TaskID      *string
 	Text        string
 	AskedAt     time.Time
+	ReaderSince pgtype.Timestamptz
 	BotID       string
 	BotName     string
 	BotDirector string
@@ -1819,6 +1849,7 @@ func (q *Queries) QuestionsBotAddressees(ctx context.Context) ([]QuestionsBotAdd
 			&i.TaskID,
 			&i.Text,
 			&i.AskedAt,
+			&i.ReaderSince,
 			&i.BotID,
 			&i.BotName,
 			&i.BotDirector,

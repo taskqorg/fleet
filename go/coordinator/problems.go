@@ -386,9 +386,9 @@ func problemsSyncObserved(q *Request, source string, current []Problem, hold fun
 
 // problemDuty: one bot's problem duty.
 type problemDuty struct {
-	bot, project   string
-	system, paused bool
-	projects       []string
+	bot, project, director string
+	system, paused         bool
+	projects               []string
 }
 
 func problemDuties(q *Request) ([]problemDuty, error) {
@@ -402,7 +402,7 @@ func problemDuties(q *Request) ([]problemDuty, error) {
 		if json.Unmarshal(r.Duty, &d) != nil || d.Problems == nil {
 			continue
 		}
-		pd := problemDuty{bot: r.ID, project: r.ProjectID, projects: d.Problems.Projects, paused: r.Paused}
+		pd := problemDuty{bot: r.ID, project: r.ProjectID, director: r.Director, projects: d.Problems.Projects, paused: r.Paused}
 		if d.Problems.System != nil {
 			pd.system = *d.Problems.System
 		}

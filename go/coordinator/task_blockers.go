@@ -283,6 +283,19 @@ func observeTaskBlockerDelivery(q *Request, taskID string, pr deliveryMergedPR, 
 		}
 		b, err := readBotFull(q, botID)
 		if errors.Is(err, errNotFound) || err == nil && (b.ProjectId != deref(row.ProjectID)) {
+			dropReason := "stopped"
+			if err == nil {
+				dropReason = "project-mismatch"
+			}
+			name := "blocker-delivery"
+			if logErr := q.db().TriggerLogSkip(q.ctx(), db.TriggerLogSkipParams{
+				TriggerID: "wake:blocker-delivery", RequestID: "blocker-delivery:" + row.ID + ":" + key,
+				LegacyRequestID: "blocker-delivery:" + row.ID + ":" + key, TriggerCreatedAt: tstz(time.Time{}),
+				ProjectID: row.ProjectID, Reason: dropReason, Cause: ptr("needs_you"),
+				TriggerName: &name, BotID: &botID,
+			}); logErr != nil {
+				return logErr
+			}
 			continue
 		}
 		if err != nil {
