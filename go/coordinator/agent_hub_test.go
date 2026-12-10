@@ -321,8 +321,26 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 		t.Fatalf("sessions_list(cs-personal) failed: status=%d body=%s", res.StatusCode, string(raw))
 	}
 
-	// Cross-project object isolation: create a task in secret-personal (Simon has Fleet access to it,
-	// but outsideAgents is off) and verify task_get(projectId="cs-personal", taskId=secretTaskID) is refused.
+	// Cross-project object isolation & same-project point read:
+	// - task_get on a task in cs-personal succeeds
+	// - task_get on a task in secret-personal (outsideAgents off) via cs-personal is refused.
+	var okTask struct {
+		ID string `json:"id"`
+	}
+	e.opInto(t, "task_create", map[string]any{
+		"projectId":       "cs-personal",
+		"title":           "CS personal task",
+		"expectedOutcome": "Readable via cs-personal",
+		"requestId":       "req-cs-task-1",
+	}, e.ownerHeaders(), &okTask)
+	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 411, "method": "tools/call",
+		"params": map[string]any{"name": "task_get", "arguments": map[string]any{"projectId": "cs-personal", "taskId": okTask.ID}},
+	})
+	if res.StatusCode != 200 || strings.Contains(string(raw), `"isError":true`) || !strings.Contains(string(raw), "CS personal task") {
+		t.Fatalf("same-project task_get failed: status=%d body=%s", res.StatusCode, string(raw))
+	}
+
 	var secretTask struct {
 		ID string `json:"id"`
 	}
@@ -340,14 +358,25 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 		t.Fatalf("cross-project task_get should be refused: status=%d body=%s", res.StatusCode, string(raw))
 	}
 
-	// MCP session binding and Origin validation.
+	// MCP session binding and Origin validation (POST and GET).
 	badOriginReq, _ := http.NewRequest("POST", e.server.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":43,"method":"ping"}`))
 	badOriginReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
 	badOriginReq.Header.Set("Origin", "https://evil.example")
 	badOriginResp, _ := client.Do(badOriginReq)
 	badOriginResp.Body.Close()
 	if badOriginResp.StatusCode != http.StatusForbidden {
-		t.Fatalf("disallowed Origin on /mcp: got %d, want 403", badOriginResp.StatusCode)
+		t.Fatalf("disallowed Origin on POST /mcp: got %d, want 403", badOriginResp.StatusCode)
+	}
+	badGetOriginReq, _ := http.NewRequest("GET", e.server.URL+"/mcp", nil)
+	badGetOriginReq.Header.Set("Origin", "https://evil.example")
+	badGetOriginResp, _ := client.Do(badGetOriginReq)
+	badGetOriginResp.Body.Close()
+	if badGetOriginResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("disallowed Origin on GET /mcp: got %d, want 403", badGetOriginResp.StatusCode)
+	}
+	res, _ = mcpCall(tok.AccessToken, "", map[string]any{"jsonrpc": "2.0", "id": 431, "method": "ping"})
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("missing Mcp-Session-Id on non-initialize POST /mcp: got %d, want 400", res.StatusCode)
 	}
 	res, _ = mcpCall(tok.AccessToken, "ms_unknown_session", map[string]any{"jsonrpc": "2.0", "id": 44, "method": "ping"})
 	if res.StatusCode != http.StatusNotFound {

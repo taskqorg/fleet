@@ -34,6 +34,10 @@ func (a *App) agentHubMCPMethodNotAllowed(w http.ResponseWriter, r *http.Request
 		http.NotFound(w, r)
 		return
 	}
+	if !a.validHubOrigin(r) {
+		http.Error(w, "Origin rejected", http.StatusForbidden)
+		return
+	}
 	w.Header().Set("Allow", "POST, DELETE")
 	http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 }
@@ -277,13 +281,19 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionID := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
-	if sessionID != "" {
-		if !a.hub().validSession(sessionID, auth.connID) {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Mcp-Session-Id", sessionID)
+	if sessionID == "" {
+		writeHubJSON(w, http.StatusBadRequest, hubRPCReply{
+			JSONRPC: "2.0",
+			ID:      rpc.ID,
+			Error:   &hubRPCError{Code: -32600, Message: "Mcp-Session-Id header required; call initialize first"},
+		})
+		return
 	}
+	if !a.hub().validSession(sessionID, auth.connID) {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Mcp-Session-Id", sessionID)
 	// JSON-RPC notifications (notifications/initialized, notifications/*, or any request without id): 202 Accepted.
 	if strings.HasPrefix(rpc.Method, "notifications/") || len(rpc.ID) == 0 || string(rpc.ID) == "null" {
 		w.WriteHeader(http.StatusAccepted)
@@ -625,7 +635,9 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 			out.status = 200
 		}
 	}
-	a.recordHubToolRun(ctx, auth, sessionID, tool, out, started.UnixMilli(), elapsedMs)
+	if err := a.recordHubToolRun(ctx, auth, sessionID, tool, out, started.UnixMilli(), elapsedMs); err != nil {
+		return hubCallResult{}, &hubRPCError{Code: -32603, Message: "Could not record tool call"}
+	}
 	if callErr != nil {
 		return hubCallResult{
 			Content: []hubTextContent{{Type: "text", Text: callErr.Error()}},
@@ -642,7 +654,7 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	}, nil
 }
 
-func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessionID, tool string, out hubToolOutcome, startedAtMs, ms int64) {
+func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessionID, tool string, out hubToolOutcome, startedAtMs, ms int64) error {
 	id := "call:hub:" + randomToken()[:20]
 	state := "failed"
 	if out.outcome == contract.CallOutcomeOk {
@@ -670,8 +682,10 @@ func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessio
 		McpSessionID:      mcpSess,
 		ClientClaim:       claim,
 	}
-	_ = a.store.Write(ctx, nil, []string{"agent-conn:" + auth.connID}, func(q *Request) error {
-		_ = q.db().AgentConnectionTouch(q.ctx(), auth.connID)
+	return a.store.Write(ctx, nil, []string{"agent-conn:" + auth.connID}, func(q *Request) error {
+		if err := q.db().AgentConnectionTouch(q.ctx(), auth.connID); err != nil {
+			return err
+		}
 		_, err := insertExecution(q, callExecution{
 			ID:         id,
 			Kind:       "tool_run",
@@ -863,23 +877,16 @@ func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubA
 		return hubToolOutcome{projectID: &pid}, err
 	}
 	// Verify single-object reads belong to the authorized project (runOp refreshes roster access).
+	// Both TaskGetReply and SessionGetReply return projectId at the top level.
 	switch tool {
-	case "task_get":
-		var tr struct {
-			Task struct {
-				ProjectID *string `json:"projectId"`
-			} `json:"task"`
+	case "task_get", "session_get":
+		var pr struct {
+			ProjectID *string `json:"projectId"`
 		}
-		if json.Unmarshal(jsonBytes(res), &tr) != nil || deref(tr.Task.ProjectID) != pid {
-			return hubToolOutcome{projectID: &pid}, fail(404, "Unknown task")
-		}
-	case "session_get":
-		var sr struct {
-			Session struct {
-				ProjectID *string `json:"projectId"`
-			} `json:"session"`
-		}
-		if json.Unmarshal(jsonBytes(res), &sr) != nil || deref(sr.Session.ProjectID) != pid {
+		if json.Unmarshal(jsonBytes(res), &pr) != nil || deref(pr.ProjectID) != pid {
+			if tool == "task_get" {
+				return hubToolOutcome{projectID: &pid}, fail(404, "Unknown task")
+			}
 			return hubToolOutcome{projectID: &pid}, fail(404, "Unknown session")
 		}
 	}
