@@ -162,3 +162,116 @@ func TestTelegramWatchTimingsOmitRowsOnQueryError(t *testing.T) {
 		t.Errorf("missing.telegram_watch_tx_commit_us = %q, want not_reached", got)
 	}
 }
+
+func TestTelegramWatchQueryEquivalenceAndScope(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `
+		INSERT INTO definition (kind, id, path, head)
+		VALUES ('project', 'proj-a', 'projects/proj-a', 1),
+		       ('project', 'proj-b', 'projects/proj-b', 1);
+
+		INSERT INTO session (id, project_id, title)
+		VALUES ('sess-a', 'proj-a', 'Session A'),
+		       ('sess-b', 'proj-b', 'Session B');
+
+		INSERT INTO telegram_person (email, telegram_user_id, username, language)
+		VALUES ('ru@example.com', 200001, 'ruuser', 'ru'),
+		       ('en@example.com', 200002, 'enuser', 'en');
+
+		-- Answered acceptance with both qp: and qp:...:resend sent to ru user -> deduplicated to 1 localize candidate.
+		INSERT INTO question (id, project_id, kind, text, state, answer, answered_by, answered_at, data)
+		VALUES
+		  ('q-loc-dedup', 'proj-a', 'acceptance', 'Accept A', 'answered', 'accepted', 'ru@example.com', now(), '{}'::jsonb),
+		  ('q-loc-done', 'proj-a', 'acceptance', 'Already localized', 'answered', 'accepted', 'ru@example.com', now(), '{"inboxPresentation":{"summary":"x"}}'::jsonb),
+		  ('q-loc-en', 'proj-a', 'acceptance', 'English user', 'answered', 'accepted', 'en@example.com', now(), '{}'::jsonb),
+		  ('q-loc-b', 'proj-b', 'operator_decision', 'Product choice B', 'answered', 'A', 'ru@example.com', now(), '{"productChoice":{}}'::jsonb),
+		  ('q-room', 'proj-a', 'operator_decision', 'Room Q', 'answered', 'Yes', 'ru@example.com', now(), '{}'::jsonb),
+		  ('q-needs', 'proj-a', 'agent_question', 'Needs Q', 'withdrawn', '', 'ru@example.com', now(), '{}'::jsonb),
+		  ('q-ctx', 'proj-a', 'secret', 'Secret Q', 'answered', 'done', 'ru@example.com', now(), '{}'::jsonb),
+		  ('q-rec', 'proj-a', 'acceptance', 'Rec Q', 'answered', 'accepted', 'ru@example.com', now(), '{"inboxPresentation":{"summary":"x"},"inboxRecommendation":{"option":"accepted","reason":"ok"}}'::jsonb),
+		  ('q-suppressed', 'proj-a', 'operator_decision', 'Already logged', 'answered', 'Yes', 'ru@example.com', now(), '{}'::jsonb),
+		  ('q-open', 'proj-a', 'operator_decision', 'Still open', 'open', NULL, NULL, NULL, '{}'::jsonb);
+
+		INSERT INTO telegram_outbox (id, chat_id, kind, text, state, telegram_message_id, sent_at, session_id)
+		VALUES
+		  ('qp:q-loc-dedup', 200001, 'text', 'Card 1', 'sent', 101, now(), 'sess-a'),
+		  ('qp:q-loc-dedup:resend', 200001, 'text', 'Card 1 resend', 'sent', 102, now(), 'sess-a'),
+		  ('qlog:q-loc-dedup', 200001, 'edit', 'Closed', 'sent', 101, now(), 'sess-a'),
+		  ('qlog:q-loc-dedup:resend', 200001, 'edit', 'Closed', 'sent', 102, now(), 'sess-a'),
+		  ('qp:q-loc-done', 200001, 'text', 'Card 2', 'sent', 103, now(), 'sess-a'),
+		  ('qlog:q-loc-done:ru', 200001, 'edit', 'Closed ru', 'sent', 103, now(), 'sess-a'),
+		  ('qp:q-loc-en', 200002, 'text', 'Card 3', 'sent', 104, now(), 'sess-a'),
+		  ('qlog:q-loc-en', 200002, 'edit', 'Closed en', 'sent', 104, now(), 'sess-a'),
+		  ('qp:q-loc-b', 200001, 'text', 'Card B', 'sent', 105, now(), 'sess-b'),
+		  ('qlog:q-loc-b', 200001, 'edit', 'Closed B', 'sent', 105, now(), 'sess-b'),
+		  ('q:q-room', -1001, 'text', 'Room card', 'sent', 201, now(), 'sess-a'),
+		  ('q:q-room:extra', -1001, 'text', 'Ignored extra', 'sent', 202, now(), 'sess-a'),
+		  ('qn:q-needs:1', -1001, 'text', 'Needs card', 'sent', 203, now(), 'sess-a'),
+		  ('qp:q-ctx', 200001, 'text', 'Secret card', 'sent', 204, now(), 'sess-a'),
+		  ('qlog:q-ctx', 200001, 'edit', 'Can you complete the requested action in Fleet?', 'sent', 204, now(), 'sess-a'),
+		  ('qp:q-rec', 200001, 'text', 'Rec card', 'sent', 205, now(), 'sess-a'),
+		  ('qlog:q-rec:ru', 200001, 'edit', 'Closed without star', 'sent', 205, now(), 'sess-a'),
+		  ('qp:q-suppressed', 200001, 'text', 'Suppressed card', 'sent', 206, now(), 'sess-a'),
+		  ('qlog:q-suppressed:ru', 200001, 'edit', 'Already closed in ru', 'sent', 206, now(), 'sess-a'),
+		  ('qp:q-open', 200001, 'text', 'Open card', 'sent', 207, now(), 'sess-a');
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Coordinator scope (*): verify localization deduplication and ended-card edit selection.
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		loc, err := q.db().TelegramAnsweredPrivateCardsToLocalize(q.ctx())
+		if err != nil {
+			return err
+		}
+		var gotLoc []string
+		for _, r := range loc {
+			gotLoc = append(gotLoc, r.ID)
+		}
+		wantLoc := []string{"q-loc-b", "q-loc-dedup"}
+		if !slices.Equal(gotLoc, wantLoc) {
+			t.Errorf("localize candidates = %v, want %v", gotLoc, wantLoc)
+		}
+
+		ended, err := q.db().TelegramQuestionsEnded(q.ctx())
+		if err != nil {
+			return err
+		}
+		var gotEdits []string
+		for _, r := range ended {
+			gotEdits = append(gotEdits, r.EditID)
+		}
+		slices.Sort(gotEdits)
+		wantEdits := []string{
+			"qend:q-room",
+			"qend:qn:q-needs:1",
+			"qlog:q-ctx:context",
+			"qlog:q-rec:recommendation:ru",
+		}
+		if !slices.Equal(gotEdits, wantEdits) {
+			t.Errorf("ended edits = %v, want %v", gotEdits, wantEdits)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Restricted project scope (proj-a only): proj-b rows must remain invisible under RLS.
+	reqA := &Request{app: e.app, person: &Person{Email: "ru@example.com", MachineProjects: []string{"proj-a"}}}
+	if err := e.app.store.Read(e.ctx, reqA, func(q *Request) error {
+		loc, err := q.db().TelegramAnsweredPrivateCardsToLocalize(q.ctx())
+		if err != nil {
+			return err
+		}
+		var gotLoc []string
+		for _, r := range loc {
+			gotLoc = append(gotLoc, r.ID)
+		}
+		if !slices.Equal(gotLoc, []string{"q-loc-dedup"}) {
+			t.Errorf("scoped localize candidates = %v, want [q-loc-dedup]", gotLoc)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

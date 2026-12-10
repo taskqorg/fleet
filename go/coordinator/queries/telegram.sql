@@ -369,13 +369,20 @@ DELETE FROM telegram_outbox WHERE id=$1 AND state='pending';
 
 -- name: TelegramAnsweredPrivateCardsToLocalize :many
 -- A Russian history edit reuses a card that was actually sent.
-SELECT DISTINCT q.id, o.chat_id
-FROM question q
-JOIN telegram_outbox o ON o.id IN ('qp:' || q.id, 'qp:' || q.id || ':resend') AND o.state='sent' AND o.telegram_message_id IS NOT NULL
-JOIN telegram_person tp ON tp.telegram_user_id=o.chat_id AND tp.language='ru'
-WHERE q.state='answered' AND q.tombstoned_at IS NULL
-  AND (q.kind='acceptance' OR q.data ?| ARRAY['designOffer','productChoice'])
+WITH ru_cards AS MATERIALIZED (
+  SELECT o.id, o.chat_id,
+    CASE WHEN o.id LIKE 'qp:%:resend' THEN substr(o.id, 4, length(o.id) - 10) ELSE substr(o.id, 4) END AS question_id
+  FROM telegram_outbox o
+  JOIN telegram_person tp ON tp.telegram_user_id = o.chat_id AND tp.language = 'ru'
+  WHERE o.state = 'sent' AND o.telegram_message_id IS NOT NULL AND starts_with(o.id, 'qp:')
+)
+SELECT DISTINCT q.id, c.chat_id
+FROM ru_cards c
+JOIN question q ON q.id = c.question_id
+WHERE q.state = 'answered' AND q.tombstoned_at IS NULL
+  AND (q.kind = 'acceptance' OR q.data ?| ARRAY['designOffer','productChoice'])
   AND NOT (q.data ?| ARRAY['inboxPresentation','inboxRussianRequested'])
+  AND c.id IN ('qp:' || q.id, 'qp:' || q.id || ':resend')
 ORDER BY q.id;
 
 -- name: TelegramDecisionAskRecommendation :execrows
@@ -393,19 +400,32 @@ WHERE question.id = @id AND (question.state='open' OR @localize_answered::boolea
 
 -- name: TelegramQuestionsEnded :many
 -- Questions sent to Telegram that were answered or withdrawn since, whose message does not say so yet.
+WITH sent_cards AS MATERIALIZED (
+  SELECT o.id, o.chat_id, o.telegram_message_id, split_part(o.id, ':', 2) AS question_id
+  FROM telegram_outbox o
+  WHERE o.state = 'sent' AND o.telegram_message_id IS NOT NULL
+    AND (starts_with(o.id, 'q:') OR starts_with(o.id, 'qp:') OR starts_with(o.id, 'qn:'))
+),
+history_outbox AS MATERIALIZED (
+  SELECT id, state, telegram_message_id, text
+  FROM telegram_outbox
+  WHERE starts_with(id, 'qend:') OR starts_with(id, 'qlog:')
+)
 SELECT q.id, q.kind::text AS kind, q.state::text AS state, coalesce(q.answer, '')::text AS answer, coalesce(q.answered_by, '')::text AS answered_by, q.text, q.options, q.answered_at,
   o.id AS card_id, o.chat_id, o.telegram_message_id,
   edit.id::text AS edit_id
-FROM telegram_outbox o JOIN question q ON q.id = split_part(o.id, ':', 2)
-LEFT JOIN telegram_person tp ON tp.telegram_user_id=o.chat_id AND o.id LIKE 'qp:%'
+FROM sent_cards o
+JOIN question q ON q.id = o.question_id AND q.state <> 'open'
+  AND (o.id = 'q:' || q.id OR starts_with(o.id, 'qp:') OR starts_with(o.id, 'qn:'))
+LEFT JOIN telegram_person tp ON tp.telegram_user_id = o.chat_id AND starts_with(o.id, 'qp:')
 CROSS JOIN LATERAL (VALUES (CASE
-  WHEN o.id LIKE 'q:%' THEN 'qend:' || q.id
-  WHEN o.id LIKE 'qp:%' THEN 'qlog:' || substr(o.id, 4)
+  WHEN starts_with(o.id, 'q:') THEN 'qend:' || q.id
+  WHEN starts_with(o.id, 'qp:') THEN 'qlog:' || substr(o.id, 4)
   ELSE 'qend:' || o.id END
   || CASE WHEN tp.language='ru' AND q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END)) history(id)
-LEFT JOIN telegram_outbox prior_history ON prior_history.id=history.id
+LEFT JOIN history_outbox prior_history ON prior_history.id = history.id
 -- Keep the original message ID when repairing acknowledged private history.
-CROSS JOIN LATERAL (VALUES (CASE WHEN o.id LIKE 'qp:%' AND prior_history.state='sent'
+CROSS JOIN LATERAL (VALUES (CASE WHEN starts_with(o.id, 'qp:') AND prior_history.state='sent'
     AND prior_history.telegram_message_id=o.telegram_message_id AND (
       (q.kind='secret' OR q.data ?| ARRAY['access','budgetAsk'] OR q.data->>'escalation'='only-you')
         AND (position('Can you complete the requested action in Fleet?' in prior_history.text)>0
@@ -416,18 +436,18 @@ CROSS JOIN LATERAL (VALUES (CASE WHEN o.id LIKE 'qp:%' AND prior_history.state='
     )
   THEN 'qlog:' || substr(o.id, 4) || ':context' ||
     CASE WHEN tp.language='ru' AND q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END
-  WHEN q.kind='acceptance' AND q.state='answered' AND o.id LIKE 'qp:%'
+  WHEN q.kind='acceptance' AND q.state='answered' AND starts_with(o.id, 'qp:')
     AND tp.language='ru' AND q.data ?& ARRAY['inboxPresentation','inboxRecommendation']
     AND q.data->'inboxRecommendation'->>'option' IN ('accepted','rejected')
     AND prior_history.state='sent' AND prior_history.telegram_message_id=o.telegram_message_id
     AND position('**Рекомендация:' in prior_history.text)=0 AND position('★' in prior_history.text)=0
   THEN 'qlog:' || substr(o.id, 4) || ':recommendation:ru'
   ELSE history.id END)) edit(id)
-WHERE (o.id = 'q:' || q.id OR o.id LIKE 'qp:%' OR o.id LIKE 'qn:%')
-  AND o.state = 'sent' AND o.telegram_message_id IS NOT NULL AND q.state <> 'open'
-  AND NOT EXISTS (SELECT 1 FROM telegram_outbox e WHERE e.id=edit.id)
-  AND (o.id NOT LIKE 'qp:%' OR edit.id LIKE '%:ru' OR edit.id LIKE '%:context' OR NOT EXISTS (
-    SELECT 1 FROM telegram_outbox prior WHERE prior.id IN ('qlog:' || substr(o.id, 4), 'qlog:' || substr(o.id, 4) || ':ru')))
+LEFT JOIN history_outbox e ON e.id = edit.id
+WHERE e.id IS NULL
+  AND (NOT starts_with(o.id, 'qp:') OR edit.id LIKE '%:ru' OR edit.id LIKE '%:context'
+    OR (NOT (('qlog:' || substr(o.id, 4)) = ANY (SELECT id FROM history_outbox))
+        AND NOT (('qlog:' || substr(o.id, 4) || ':ru') = ANY (SELECT id FROM history_outbox))))
 LIMIT 50;
 
 -- name: TelegramLegacyDecisionNotices :many
