@@ -526,8 +526,40 @@ func isTransientForgeGatewayFailure(code string, status int) bool {
 		"draining", "all-keys-cooling-down", "spool-failed":
 		return true
 	}
-	if code == fmt.Sprintf("http-%d", status) || code == fmt.Sprintf("provider-%d", status) {
+	if code == fmt.Sprintf("http-%d", status) || code == fmt.Sprintf("provider-%d", status) || code == fmt.Sprintf("edge-%d", status) {
 		return isTransientForgeHTTPStatus(status)
+	}
+	return false
+}
+
+func isTransientDeliveryObservationReason(reason string) bool {
+	if reason == "" {
+		return false
+	}
+	lower := strings.ToLower(reason)
+	for _, authority := range []string{
+		"no-usable-key", "key-disabled-", "unknown-tool", "not-granted", "access-missing",
+		"http-401", "http-403", "http-404", "provider-401", "provider-403", "provider-404",
+		"http 401", "http 403", "http 404", "no github key", "no gitlab key",
+	} {
+		if strings.Contains(lower, authority) {
+			return false
+		}
+	}
+	for _, token := range []string{
+		"provider-timeout", "provider-unreachable", "provider-stalled", "provider-body",
+		"client-timeout", "connection-lost", "draining", "all-keys-cooling-down", "spool-failed",
+	} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	for _, status := range []int{408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524} {
+		for _, prefix := range []string{"http-", "provider-", "edge-"} {
+			if strings.Contains(lower, fmt.Sprintf("%s%d", prefix, status)) {
+				return true
+			}
+		}
 	}
 	return false
 }

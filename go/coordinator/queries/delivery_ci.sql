@@ -249,7 +249,8 @@ SELECT EXISTS (
 -- name: DeliveryStaleObservationCards :many
 -- Open Fleet-generated delivery-observation-unavailable questions for one task and change,
 -- whether their recovery Problem is still open or was already closed.
-SELECT q.id AS question_id, p.id AS problem_id, p.state::text AS problem_state
+SELECT q.id AS question_id, p.id AS problem_id, p.state::text AS problem_state,
+  coalesce(nullif(p.data->>'reason', ''), p.text, '')::text AS reason
 FROM question q
 JOIN problem p ON p.id = coalesce(nullif(q.data->>'problemId', ''), '')
   AND p.project_id IS NOT DISTINCT FROM q.project_id

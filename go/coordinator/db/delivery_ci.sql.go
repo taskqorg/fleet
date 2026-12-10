@@ -426,7 +426,8 @@ func (q *Queries) DeliveryReviewRequested(ctx context.Context, arg DeliveryRevie
 }
 
 const deliveryStaleObservationCards = `-- name: DeliveryStaleObservationCards :many
-SELECT q.id AS question_id, p.id AS problem_id, p.state::text AS problem_state
+SELECT q.id AS question_id, p.id AS problem_id, p.state::text AS problem_state,
+  coalesce(nullif(p.data->>'reason', ''), p.text, '')::text AS reason
 FROM question q
 JOIN problem p ON p.id = coalesce(nullif(q.data->>'problemId', ''), '')
   AND p.project_id IS NOT DISTINCT FROM q.project_id
@@ -456,6 +457,7 @@ type DeliveryStaleObservationCardsRow struct {
 	QuestionID   string
 	ProblemID    string
 	ProblemState string
+	Reason       string
 }
 
 // Open Fleet-generated delivery-observation-unavailable questions for one task and change,
@@ -469,7 +471,12 @@ func (q *Queries) DeliveryStaleObservationCards(ctx context.Context, arg Deliver
 	var items []DeliveryStaleObservationCardsRow
 	for rows.Next() {
 		var i DeliveryStaleObservationCardsRow
-		if err := rows.Scan(&i.QuestionID, &i.ProblemID, &i.ProblemState); err != nil {
+		if err := rows.Scan(
+			&i.QuestionID,
+			&i.ProblemID,
+			&i.ProblemState,
+			&i.Reason,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
