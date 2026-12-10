@@ -112,7 +112,7 @@ WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-closed-decision
 ORDER BY seq DESC LIMIT 1;
 
 -- name: DeliveryClosedAnswered :one
--- Whether a closed-without-merge decision for this change was already answered.
+-- Whether a closed-without-merge decision for this change was already answered (typed or legacy).
 SELECT (EXISTS (
  SELECT FROM audit_log
  WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-closed-decision'
@@ -121,6 +121,25 @@ SELECT (EXISTS (
  SELECT FROM question
  WHERE task_id = sqlc.arg(task_id)::text AND state = 'answered'
   AND data->'closedChange'->>'change' = sqlc.arg(change)::text
+) OR EXISTS (
+ SELECT FROM question q
+ WHERE q.task_id = sqlc.arg(task_id)::text AND q.state = 'answered'
+  AND q.asked_by = 'fleet'
+  AND q.data->'closedChange' IS NULL
+  AND (
+   (strpos(q.text, sqlc.arg(change)::text) > 0
+    AND substring(q.text FROM strpos(q.text, sqlc.arg(change)::text) + length(sqlc.arg(change)::text) FOR 1) !~ '^[0-9]$')
+   OR EXISTS (
+    SELECT FROM problem p
+    WHERE p.question_id = q.id
+     AND p.data->>'code' = 'delivery-closed-without-merge'
+     AND (
+      p.data->>'change' = sqlc.arg(change)::text
+      OR (strpos(p.text, sqlc.arg(change)::text) > 0
+       AND substring(p.text FROM strpos(p.text, sqlc.arg(change)::text) + length(sqlc.arg(change)::text) FOR 1) !~ '^[0-9]$')
+     )
+   )
+  )
 ))::boolean;
 
 -- name: DeliveryTaskNewerChange :one

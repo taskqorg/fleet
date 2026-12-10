@@ -61,15 +61,18 @@ func startFreshCheckoutAt(p *contract.StartPayload, baseBranch, startRepo string
 				if json.Unmarshal(raw, &spec) != nil {
 					continue
 				}
-				if ref, ok := contract.ParseRepoRemote(spec.Remote, spec.Forge, spec.Host); ok && strings.EqualFold(ref.Slug, startRepo) {
-					if i > 0 {
-						reordered := make([]json.RawMessage, 0, len(rawRepos))
-						reordered = append(reordered, rawRepos[i])
-						reordered = append(reordered, rawRepos[:i]...)
-						reordered = append(reordered, rawRepos[i+1:]...)
-						p.Project["repos"] = jsonBytes(reordered)
+				if ref, ok := contract.ParseRepoRemote(spec.Remote, spec.Forge, spec.Host); ok {
+					full := ref.Provider + ":" + ref.Host + "/" + ref.Slug
+					if strings.EqualFold(full, startRepo) || (!strings.Contains(startRepo, ":") && strings.EqualFold(ref.Slug, startRepo)) {
+						if i > 0 {
+							reordered := make([]json.RawMessage, 0, len(rawRepos))
+							reordered = append(reordered, rawRepos[i])
+							reordered = append(reordered, rawRepos[:i]...)
+							reordered = append(reordered, rawRepos[i+1:]...)
+							p.Project["repos"] = jsonBytes(reordered)
+						}
+						break
 					}
-					break
 				}
 			}
 		}
@@ -590,6 +593,11 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 			reopenErr = err
 		} else {
 			readErr = nil
+			if o.closed && !o.merged && rec.ReopenState == closedReopenPending {
+				// Refresh source-branch existence live as well; the cached poll may have skipped it or staled.
+				present, berr := readLiveGitLabBranch(ctx, a, project, &cc)
+				o.branchPresent, o.branchErr = present, berr
+			}
 		}
 	}
 	if reopenErr == nil {
@@ -751,6 +759,43 @@ func readLiveGitLabMR(ctx context.Context, a *App, project string, cc *closedCha
 	return mr, nil
 }
 
+func readLiveGitLabBranch(ctx context.Context, a *App, project string, cc *closedChangeDecision) (bool, error) {
+	origin, err := url.Parse(gatewayProviders["gitlab"].BaseUrl)
+	if err != nil || origin.Scheme != "https" || !strings.EqualFold(cc.Host, origin.Host) {
+		return false, errors.New("GitLab host does not match the configured gateway origin")
+	}
+	var connection string
+	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		for _, repo := range projectRepoSpecs(q, project) {
+			ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
+			if ok && ref.Provider == "gitlab" && strings.EqualFold(ref.Host, cc.Host) && strings.EqualFold(ref.Slug, cc.Repo) {
+				connection = repo.Connection
+				return nil
+			}
+		}
+		return errors.New("project has no matching GitLab repository binding")
+	}); err != nil {
+		return false, err
+	}
+	owner, _, _ := strings.Cut(cc.Repo, "/")
+	raw, err := readGitlab(ctx, a, project, cc.Host, owner, connection, "delivery_branch", map[string]string{
+		"project_id": url.PathEscape(cc.Repo),
+		"branch":     url.PathEscape(cc.Branch),
+	}, 0)
+	if err != nil {
+		var he *HTTPError
+		if errors.As(err, &he) && he.Code == http.StatusNotFound {
+			return false, nil
+		}
+		return false, err
+	}
+	var branch struct{ Name string }
+	if err := json.Unmarshal(raw, &branch); err != nil || branch.Name != cc.Branch {
+		return false, nil
+	}
+	return true, nil
+}
+
 func gitlabMRIdentityMatches(mr glMR, cc *closedChangeDecision) bool {
 	return strconv.FormatInt(mr.IID, 10) == cc.Number &&
 		mr.SourceProjectID > 0 && mr.SourceProjectID == mr.TargetProjectID &&
@@ -910,7 +955,11 @@ func startFreshClosedChangeTurn(q *Request, t db.Task, questionID string, cc *cl
 		return err
 	} else {
 		s.StartBaseBranch = base
-		s.StartRepo = cc.Repo
+		if cc.Provider != "" && cc.Host != "" && cc.Repo != "" {
+			s.StartRepo = cc.Provider + ":" + cc.Host + "/" + cc.Repo
+		} else {
+			s.StartRepo = cc.Repo
+		}
 		if err := sessionPut(q, &s); err != nil {
 			return err
 		}

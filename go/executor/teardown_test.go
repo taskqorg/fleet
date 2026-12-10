@@ -201,3 +201,17 @@ func TestWorktreeAtPushedReviewHead(t *testing.T) {
 		t.Fatalf("an unpushed review head did not fail the preparation clearly: %v", err)
 	}
 }
+
+func TestWorktreeRepoPathPrefersLabelledPrimaryRepo(t *testing.T) {
+	project := proj(M{
+		"repos": []M{{"id": "secondary", "remote": "https://github.com/invented/secondary.git"}},
+		"environments": []M{
+			{"hostId": "h1", "checkoutPath": "/srv/unlabelled"},
+			{"hostId": "h1", "repo": "secondary", "checkoutPath": "/srv/secondary"},
+		},
+	})
+	got, ok := repoPath(nil, project, "h1")
+	if !ok || got != "/srv/secondary" {
+		t.Fatalf("repoPath = (%q, %v), want (/srv/secondary, true)", got, ok)
+	}
+}

@@ -675,14 +675,16 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			FROM session WHERE task_id=$1 AND id<>$2`, taskID, sid).Scan(&newBase, &newRepo); err != nil {
 			t.Fatal(err)
 		}
-		if newBase != "release/v2" || newRepo != ref.Slug {
-			t.Fatalf("new session startBaseBranch=%q startRepo=%q, want release/v2 and %q", newBase, newRepo, ref.Slug)
+		wantRepo := "github:github.com/" + ref.Slug
+		if newBase != "release/v2" || newRepo != wantRepo {
+			t.Fatalf("new session startBaseBranch=%q startRepo=%q, want release/v2 and %q", newBase, newRepo, wantRepo)
 		}
+		// Even when two repos share the same slug on different forges, full repo identity selects the exact one.
 		p := &contract.StartPayload{Project: map[string]json.RawMessage{
 			"worktree": jsonBytes(contract.ProjectWorktree{}),
 			"repos": jsonBytes([]doc{
-				{"id": "primary", "remote": "https://github.com/invented/other-repo.git", "defaultBranch": "main"},
-				{"id": "secondary", "remote": "https://github.com/" + ref.Slug + ".git", "defaultBranch": "release/v2"},
+				{"id": "gitlab-mirror", "forge": "gitlab", "host": "gitlab.example.com", "remote": "https://gitlab.example.com/" + ref.Slug + ".git", "defaultBranch": "main"},
+				{"id": "github-origin", "remote": "https://github.com/" + ref.Slug + ".git", "defaultBranch": "release/v2"},
 			}),
 		}}
 		startFreshCheckoutAt(p, newBase, newRepo)
@@ -694,8 +696,8 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		if err := json.Unmarshal(p.Project["repos"], &repos); err != nil {
 			t.Fatal(err)
 		}
-		if deref(wt.BaseRef) != "origin/release/v2" || wt.StartFromOrigin == nil || !*wt.StartFromOrigin || len(repos) != 2 || repos[0].ID != "secondary" {
-			t.Fatalf("worktree=%+v repos=%+v, want baseRef=origin/release/v2 startFromOrigin=true repos[0]=secondary", wt, repos)
+		if deref(wt.BaseRef) != "origin/release/v2" || wt.StartFromOrigin == nil || !*wt.StartFromOrigin || len(repos) != 2 || repos[0].ID != "github-origin" {
+			t.Fatalf("worktree=%+v repos=%+v, want baseRef=origin/release/v2 startFromOrigin=true repos[0]=github-origin", wt, repos)
 		}
 	})
 
@@ -1063,6 +1065,25 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		retryIdx := slices.IndexFunc(detail.Recovery.Actions, func(a contract.ProblemRecoveryAction) bool { return a.Action == "retry" })
 		if retryIdx < 0 || detail.Recovery.Actions[retryIdx].Status == "eligible" {
 			t.Fatalf("retry unexpectedly bypassed explicit product decision: %+v", detail.Recovery.Actions)
+		}
+	})
+
+	t.Run("legacy answered closed-change question without typed binding suppresses repeat", func(t *testing.T) {
+		project, _, taskID, _, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "legacy-answered-no-repeat", "main", false)
+		changeKey := "github:github.com/" + ref.Slug + "#42"
+		// Simulate a legacy answered card (like Q-FLT-1382 for PR #1811) with no typed data.closedChange binding.
+		lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,asked_by,answer)
+			VALUES($1,$2,$3,'operator_decision','answered',$4,'fleet','start fresh')`,
+			newID(), project, taskID, "T-TEST · "+changeKey+". The forge closed this published change without a merge.")
+
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+
+		var openQ int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&openQ); err != nil {
+			t.Fatal(err)
+		}
+		if openQ != 0 {
+			t.Fatalf("open questions after legacy answered card = %d, want 0", openQ)
 		}
 	})
 }

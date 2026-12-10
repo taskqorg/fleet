@@ -107,6 +107,25 @@ SELECT (EXISTS (
  SELECT FROM question
  WHERE task_id = $3::text AND state = 'answered'
   AND data->'closedChange'->>'change' = $2::text
+) OR EXISTS (
+ SELECT FROM question q
+ WHERE q.task_id = $3::text AND q.state = 'answered'
+  AND q.asked_by = 'fleet'
+  AND q.data->'closedChange' IS NULL
+  AND (
+   (strpos(q.text, $2::text) > 0
+    AND substring(q.text FROM strpos(q.text, $2::text) + length($2::text) FOR 1) !~ '^[0-9]$')
+   OR EXISTS (
+    SELECT FROM problem p
+    WHERE p.question_id = q.id
+     AND p.data->>'code' = 'delivery-closed-without-merge'
+     AND (
+      p.data->>'change' = $2::text
+      OR (strpos(p.text, $2::text) > 0
+       AND substring(p.text FROM strpos(p.text, $2::text) + length($2::text) FOR 1) !~ '^[0-9]$')
+     )
+   )
+  )
 ))::boolean
 `
 
@@ -116,7 +135,7 @@ type DeliveryClosedAnsweredParams struct {
 	TaskID     string
 }
 
-// Whether a closed-without-merge decision for this change was already answered.
+// Whether a closed-without-merge decision for this change was already answered (typed or legacy).
 func (q *Queries) DeliveryClosedAnswered(ctx context.Context, arg DeliveryClosedAnsweredParams) (bool, error) {
 	row := q.db.QueryRow(ctx, deliveryClosedAnswered, arg.TaskTarget, arg.Change, arg.TaskID)
 	var column_1 bool

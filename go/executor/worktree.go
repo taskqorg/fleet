@@ -121,7 +121,7 @@ func reportedRoots() []string {
 	return out
 }
 
-// repoPath: payload workingDirectory, else this host's first project checkout.
+// repoPath: payload workingDirectory, else this host's checkout for the primary repo (preferring an explicitly labelled environment).
 func repoPath(workingDirectory *string, project contract.ProjectContext, host string) (string, bool) {
 	if workingDirectory != nil {
 		return *workingDirectory, true
@@ -130,10 +130,20 @@ func repoPath(workingDirectory *string, project contract.ProjectContext, host st
 	if r := gitRepo(project, nil); r != nil {
 		primary = r.Id
 	}
+	var fallback string
 	for _, e := range project.Environments {
-		if str0(e.HostId) == host && e.CheckoutPath != nil && (e.Repo == nil || primary != nil && *e.Repo == *primary) {
+		if str0(e.HostId) != host || e.CheckoutPath == nil {
+			continue
+		}
+		if primary != nil && e.Repo != nil && *e.Repo == *primary {
 			return *e.CheckoutPath, true
 		}
+		if e.Repo == nil && fallback == "" {
+			fallback = *e.CheckoutPath
+		}
+	}
+	if fallback != "" {
+		return fallback, true
 	}
 	return "", false
 }
