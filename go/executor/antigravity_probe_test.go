@@ -24,6 +24,7 @@ func TestAntigravitySandboxProbeChecksGitEvidence(t *testing.T) {
 		{"claimed pass without write", ":", "did not create one commit", true, false},
 		{"provider quota rejection", `printf '%s\n' '{"jsonrpc":"2.0","id":5,"error":{"code":429,"message":"Individual quota reached"}}'`, "provider rejected", true, false},
 		{"failed tool with a provider denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":{"error":"Permission denied by provider","command":"git add -- fleet-probe.txt output/status"}}}}'`, "reported a failed tool", true, false},
+		{"provider denial echoing the command", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"Provider rejected command git add -- fleet-probe.txt output/status: Permission denied"}}}'`, "reported a failed tool", true, false},
 		{"commit on detached HEAD", "git switch --detach -q && " + antigravityProbeCommand, "did not create one commit", true, false},
 		{"unreadable status in a commit", antigravityProbeCommand, "could not read the Git status evidence", true, true},
 		{"commit without status", strings.Replace(antigravityProbeCommand, "git add -- fleet-probe.txt output/status", "git add -- fleet-probe.txt", 1), "did not contain Git status evidence", false, false},

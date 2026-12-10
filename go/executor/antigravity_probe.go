@@ -510,7 +510,14 @@ func antigravityProbeCommandDenial(output any, work string) string {
 			lower, suffix := strings.ToLower(strings.TrimSpace(line)), strings.ToLower(diagnostic)
 			if (strings.HasSuffix(lower, ": "+suffix) || strings.Contains(lower, ": "+suffix+": ")) &&
 				(antigravityProvisionedFailure(line, work) || strings.Contains(line, "fleet-probe.txt")) {
-				return diagnostic
+				source, _, _ := strings.Cut(lower, ":")
+				switch filepath.Base(source) {
+				case "sh", "bash", "dash", "zsh":
+					return diagnostic
+				}
+				if strings.HasPrefix(lower, "fatal: unable to create ") || strings.HasPrefix(lower, "error: unable to create ") {
+					return diagnostic
+				}
 			}
 		}
 	case []any:
@@ -520,7 +527,7 @@ func antigravityProbeCommandDenial(output any, work string) string {
 			}
 		}
 	case map[string]any:
-		for _, field := range []string{"stderr", "output", "error", "content", "text"} {
+		for _, field := range []string{"stderr", "output", "content", "text"} {
 			if denial := antigravityProbeCommandDenial(value[field], work); denial != "" {
 				return denial
 			}
