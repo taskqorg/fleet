@@ -191,13 +191,18 @@ WHERE ev.execution_id = @execution_id::text
  AND fleet_run_activity(ev.type, ev.delta, ev.payload)
 ORDER BY ev.seq ASC;
 
--- name: ExecutionLastClosedDeltaAt :one
--- Latest timestamp of compacted stream delta chunks for an execution (preserves lastDeltaAt after cleanupClosedDeltas).
-SELECT max(event_at)::timestamptz AS at
+-- name: ExecutionLastClosedDelta :one
+-- Latest compacted stream delta chunk for an execution (preserves lastDeltaAt, lastAgentActivityAt and lastAction after cleanupClosedDeltas).
+SELECT
+ event_type::text AS event_type,
+ coalesce(action_name, event_type)::text AS action_name,
+ event_at::timestamptz AS at
 FROM closed_delta_identity
 WHERE execution_id = @execution_id::text
  AND event_at IS NOT NULL
- AND event_type NOT IN ('protocol.write', 'limit_reading', 'steer.result', 'resource.observation');
+ AND event_type NOT IN ('protocol.write', 'limit_reading', 'steer.result', 'resource.observation')
+ORDER BY event_at DESC, event_seq DESC
+LIMIT 1;
 
 -- name: ExecutionHostObservation :one
 -- Host liveness observation for an execution's assigned host.

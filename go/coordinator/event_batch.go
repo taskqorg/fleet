@@ -225,8 +225,8 @@ func cleanupClosedDeltas(q *Request, executionID string) error {
 	if len(chunks) == 0 {
 		return nil
 	}
-	ids, seqs, hashes, types := []string{}, []int64{}, []string{}, []string{}
-	ats := []pgtype.Timestamptz{}
+	ids, seqs, hashes, types, actionNames := []string{}, []int64{}, []string{}, []string{}, []string{}
+	ats, updatedAts := []pgtype.Timestamptz{}, []pgtype.Timestamptz{}
 	for _, e := range chunks {
 		ids = append(ids, e.ID)
 		var seq int64
@@ -235,14 +235,31 @@ func cleanupClosedDeltas(q *Request, executionID string) error {
 		}
 		seqs = append(seqs, seq)
 		hashes = append(hashes, frameHash(eventFrameOf(e).value()))
-		types = append(types, deref(e.Type))
+		evType := deref(e.Type)
+		types = append(types, evType)
 		at := e.UpdatedAt
 		if e.At != nil {
 			at = *e.At
 		}
 		ats = append(ats, tstz(at))
+		updatedAts = append(updatedAts, tstz(e.UpdatedAt))
+		actionName := evType
+		var p struct {
+			Data struct {
+				Update struct {
+					SessionUpdate string `json:"sessionUpdate"`
+				} `json:"update"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(e.Payload, &p) == nil && p.Data.Update.SessionUpdate != "" {
+			actionName = p.Data.Update.SessionUpdate
+		}
+		actionNames = append(actionNames, actionName)
 	}
-	if err := q.db().EventsClosedIdentityInsert(q.ctx(), db.EventsClosedIdentityInsertParams{Ids: ids, ExecutionID: executionID, Seqs: seqs, Digests: hashes, Types: types, Ats: ats}); err != nil {
+	if err := q.db().EventsClosedIdentityInsert(q.ctx(), db.EventsClosedIdentityInsertParams{
+		Ids: ids, ExecutionID: executionID, Seqs: seqs, Digests: hashes, Types: types,
+		Ats: ats, UpdatedAts: updatedAts, ActionNames: actionNames,
+	}); err != nil {
 		return err
 	}
 	return q.db().EventsDeltasDelete(q.ctx(), ids)

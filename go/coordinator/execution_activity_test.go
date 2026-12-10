@@ -363,9 +363,11 @@ func TestExecutionStatusActivityQuietProblemAndHarnesses(t *testing.T) {
 		}
 	})
 
-	t.Run("compacted delta closed by excluded protocol.write keeps activity and stall clocks fresh", func(t *testing.T) {
+	t.Run("compacted delta closed by excluded protocol.write keeps activity, lastAction and stall clocks fresh", func(t *testing.T) {
 		const sess, exec = "acp-excl-sess", "acp-excl-exec"
-		deltaAt := now.Add(-5 * time.Minute)
+		// Put host event.at (65m old) and coordinator updated_at (5m ago) on opposite sides of the 1h/30m cutoffs.
+		deltaHostAt := now.Add(-65 * time.Minute)
+		deltaUpdatedAt := now.Add(-5 * time.Minute)
 		closeAt := now.Add(-4 * time.Minute)
 		lifecycleSQL(t, e, `INSERT INTO session(id, project_id) VALUES ($1, 'specq')`, sess)
 		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, session_id, project_id, host_id, harness, started_at, last_seen_at, data)
@@ -376,56 +378,66 @@ func TestExecutionStatusActivityQuietProblemAndHarnesses(t *testing.T) {
 			ON CONFLICT (id) DO UPDATE SET last_seen_at = excluded.last_seen_at, payload = excluded.payload`,
 			host, now, exec)
 		lifecycleSQL(t, e, `INSERT INTO event(id, execution_id, session_id, project_id, delta, type, event_seq, at, updated_at, payload)
-			VALUES ('acp-ex-delta-1', $1, $2, 'specq', true, 'acp.update', 1, $3, $3,
+			VALUES ('acp-ex-delta-1', $1, $2, 'specq', true, 'acp.update', 1, $3, $4,
 				'{"data":{"fleetNormalized":{"deltaOf":"reasoning:1","blocks":[{"kind":"reasoning","markdown":"thinking"}]},"update":{"sessionUpdate":"agent_thought_chunk"}}}'::jsonb),
-				('acp-ex-close-2', $1, $2, 'specq', false, 'protocol.write', 2, $4, $4,
+				('acp-ex-close-2', $1, $2, 'specq', false, 'protocol.write', 2, $5, $5,
 				'{"data":{"fleetNormalized":{"closes":["reasoning:1"]}}}'::jsonb)`,
-			exec, sess, deltaAt, closeAt)
+			exec, sess, deltaHostAt, deltaUpdatedAt, closeAt)
+
+		assertConsistent := func(stage string) {
+			t.Helper()
+			var reply contract.ExecutionStatusReply
+			e.opInto(t, "execution_status", doc{"executionId": exec}, e.ownerHeaders(), &reply)
+			act := reply.Activity
+			if act == nil {
+				t.Fatalf("%s: expected activity", stage)
+			}
+			var gotDelta, gotActivity string
+			if err := json.Unmarshal(act.LastDeltaAt.Value, &gotDelta); err != nil || gotDelta != deltaHostAt.Format(time.RFC3339) {
+				t.Fatalf("%s: lastDeltaAt = %+v (%v), want %s", stage, act.LastDeltaAt, err, deltaHostAt.Format(time.RFC3339))
+			}
+			if err := json.Unmarshal(act.LastAgentActivityAt.Value, &gotActivity); err != nil || gotActivity != deltaHostAt.Format(time.RFC3339) {
+				t.Fatalf("%s: lastAgentActivityAt = %+v (%v), want %s", stage, act.LastAgentActivityAt, err, deltaHostAt.Format(time.RFC3339))
+			}
+			if act.QuietMs.Missing != nil {
+				t.Fatalf("%s: quietMs missing: %+v", stage, act.QuietMs)
+			}
+			var action contract.ExecutionActivityAction
+			if err := json.Unmarshal(act.LastAction.Value, &action); err != nil || action.Type != "acp.update" || action.Name != "agent_thought_chunk" {
+				t.Fatalf("%s: lastAction = %+v (%v), want {acp.update agent_thought_chunk}", stage, act.LastAction, err)
+			}
+
+			cutoff := now.Add(-time.Hour)
+			if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+				silent, err := q.db().SilentNativeTurns(q.ctx(), db.SilentNativeTurnsParams{Cutoff: tsOf(&cutoff), ID: ptr(exec)})
+				if err != nil {
+					return err
+				}
+				if len(silent) != 0 {
+					t.Fatalf("%s: SilentNativeTurns flagged run despite recent updated_at: %+v", stage, silent)
+				}
+				stuck, err := q.db().RulesStuckExecutions(q.ctx(), (30 * time.Minute).Seconds())
+				if err != nil {
+					return err
+				}
+				for _, s := range stuck {
+					if s.ID == exec && s.Idle >= (30*time.Minute).Seconds() {
+						t.Fatalf("%s: RulesStuckExecutions flagged run despite recent updated_at: idle=%v", stage, s.Idle)
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		assertConsistent("before compaction")
 		if err := e.app.store.Write(e.ctx, nil, []string{"execution:" + exec}, func(q *Request) error {
 			return cleanupClosedDeltas(q, exec)
 		}); err != nil {
 			t.Fatal(err)
 		}
-
-		var reply contract.ExecutionStatusReply
-		e.opInto(t, "execution_status", doc{"executionId": exec}, e.ownerHeaders(), &reply)
-		act := reply.Activity
-		if act == nil {
-			t.Fatal("expected activity")
-		}
-		var gotDelta, gotActivity string
-		if err := json.Unmarshal(act.LastDeltaAt.Value, &gotDelta); err != nil || gotDelta != deltaAt.Format(time.RFC3339) {
-			t.Fatalf("lastDeltaAt = %+v (%v), want %s", act.LastDeltaAt, err, deltaAt.Format(time.RFC3339))
-		}
-		if err := json.Unmarshal(act.LastAgentActivityAt.Value, &gotActivity); err != nil || gotActivity != deltaAt.Format(time.RFC3339) {
-			t.Fatalf("lastAgentActivityAt = %+v (%v), want %s", act.LastAgentActivityAt, err, deltaAt.Format(time.RFC3339))
-		}
-		if act.QuietMs.Missing != nil {
-			t.Fatalf("quietMs missing after excluded close: %+v", act.QuietMs)
-		}
-
-		cutoff := now.Add(-time.Hour)
-		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
-			silent, err := q.db().SilentNativeTurns(q.ctx(), db.SilentNativeTurnsParams{Cutoff: tsOf(&cutoff), ID: ptr(exec)})
-			if err != nil {
-				return err
-			}
-			if len(silent) != 0 {
-				t.Fatalf("SilentNativeTurns flagged compacted-delta run: %+v", silent)
-			}
-			stuck, err := q.db().RulesStuckExecutions(q.ctx(), (30 * time.Minute).Seconds())
-			if err != nil {
-				return err
-			}
-			for _, s := range stuck {
-				if s.ID == exec && s.Idle >= (30*time.Minute).Seconds() {
-					t.Fatalf("RulesStuckExecutions flagged compacted-delta run: idle=%v", s.Idle)
-				}
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
+		assertConsistent("after compaction")
 	})
 
 	t.Run("in-flight Claude tool_use and diagnostic block exclusion", func(t *testing.T) {

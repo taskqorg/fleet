@@ -15,8 +15,8 @@ SELECT e.id,e.project_id,e.host_id,extract(epoch FROM now()-greatest(
     ELSE NOT d.delta AND d.type <> 'resource.observation'
    END),
   CASE WHEN e.kind='agent_run' THEN (
-   SELECT max(cd.event_at) FROM closed_delta_identity cd
-   WHERE cd.execution_id=e.id AND cd.event_at IS NOT NULL
+   SELECT max(coalesce(cd.updated_at, cd.event_at)) FROM closed_delta_identity cd
+   WHERE cd.execution_id=e.id AND coalesce(cd.updated_at, cd.event_at) IS NOT NULL
     AND cd.event_type NOT IN ('protocol.write', 'limit_reading', 'steer.result', 'resource.observation')
   ) END
  ), e.started_at),

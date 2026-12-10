@@ -1819,12 +1819,12 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 		}
 	}
 
-	closedDeltaAt, err := q.db().ExecutionLastClosedDeltaAt(q.ctx(), e.ID)
-	if err != nil {
+	closedDelta, err := q.db().ExecutionLastClosedDelta(q.ctx(), e.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return contract.ExecutionActivity{}, err
 	}
-	if closedDeltaAt.Valid {
-		t := closedDeltaAt.Time.UTC()
+	if err == nil && closedDelta.At.Valid {
+		t := closedDelta.At.Time.UTC()
 		if !hasDelta || t.After(lastDeltaAt) {
 			hasDelta = true
 			lastDeltaAt = t
@@ -1832,6 +1832,14 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 		if !hasActivity || t.After(lastActivityAt) {
 			hasActivity = true
 			lastActivityAt = t
+		}
+		if !hasLastAction || t.After(lastActionAt) {
+			lastAction = contract.ExecutionActivityAction{
+				Type: closedDelta.EventType,
+				Name: closedDelta.ActionName,
+			}
+			lastActionAt = t
+			hasLastAction = true
 		}
 	}
 

@@ -18,8 +18,8 @@ SELECT d.* FROM event d WHERE d.delta AND d.execution_id= @execution_id AND EXIS
   AND c.payload->'data'->'fleetNormalized'->'closes' ? (d.payload->'data'->'fleetNormalized'->>'deltaOf'));
 
 -- name: EventsClosedIdentityInsert :exec
-INSERT INTO closed_delta_identity(id, execution_id, event_seq, digest, event_type, event_at)
-SELECT unnest(@ids::text[]), @execution_id::text, unnest(@seqs::bigint[]), unnest(@digests::text[]), unnest(@types::text[]), unnest(@ats::timestamptz[])
+INSERT INTO closed_delta_identity(id, execution_id, event_seq, digest, event_type, event_at, updated_at, action_name)
+SELECT unnest(@ids::text[]), @execution_id::text, unnest(@seqs::bigint[]), unnest(@digests::text[]), unnest(@types::text[]), unnest(@ats::timestamptz[]), unnest(@updated_ats::timestamptz[]), unnest(@action_names::text[])
 ON CONFLICT (id) DO NOTHING;
 
 -- name: EventsDeltasDelete :exec

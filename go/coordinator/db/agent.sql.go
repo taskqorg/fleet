@@ -332,20 +332,31 @@ func (q *Queries) ExecutionHostObservation(ctx context.Context, arg ExecutionHos
 	return i, err
 }
 
-const executionLastClosedDeltaAt = `-- name: ExecutionLastClosedDeltaAt :one
-SELECT max(event_at)::timestamptz AS at
+const executionLastClosedDelta = `-- name: ExecutionLastClosedDelta :one
+SELECT
+ event_type::text AS event_type,
+ coalesce(action_name, event_type)::text AS action_name,
+ event_at::timestamptz AS at
 FROM closed_delta_identity
 WHERE execution_id = $1::text
  AND event_at IS NOT NULL
  AND event_type NOT IN ('protocol.write', 'limit_reading', 'steer.result', 'resource.observation')
+ORDER BY event_at DESC, event_seq DESC
+LIMIT 1
 `
 
-// Latest timestamp of compacted stream delta chunks for an execution (preserves lastDeltaAt after cleanupClosedDeltas).
-func (q *Queries) ExecutionLastClosedDeltaAt(ctx context.Context, executionID string) (pgtype.Timestamptz, error) {
-	row := q.db.QueryRow(ctx, executionLastClosedDeltaAt, executionID)
-	var at pgtype.Timestamptz
-	err := row.Scan(&at)
-	return at, err
+type ExecutionLastClosedDeltaRow struct {
+	EventType  string
+	ActionName string
+	At         pgtype.Timestamptz
+}
+
+// Latest compacted stream delta chunk for an execution (preserves lastDeltaAt, lastAgentActivityAt and lastAction after cleanupClosedDeltas).
+func (q *Queries) ExecutionLastClosedDelta(ctx context.Context, executionID string) (ExecutionLastClosedDeltaRow, error) {
+	row := q.db.QueryRow(ctx, executionLastClosedDelta, executionID)
+	var i ExecutionLastClosedDeltaRow
+	err := row.Scan(&i.EventType, &i.ActionName, &i.At)
+	return i, err
 }
 
 const executionSessions = `-- name: ExecutionSessions :many

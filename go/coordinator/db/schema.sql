@@ -406,7 +406,9 @@ CREATE TABLE closed_delta_identity (
   "event_seq" bigint NOT NULL,
   "digest" text NOT NULL,
   "event_type" text NOT NULL,
-  "event_at" timestamp with time zone
+  "event_at" timestamp with time zone,
+  "updated_at" timestamp with time zone,
+  "action_name" text
 );
 CREATE TABLE code_counter (
   "scope" text NOT NULL,
