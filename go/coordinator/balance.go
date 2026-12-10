@@ -245,7 +245,12 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 		if len(group) > 1 {
 			sub.QuotaAccountId = &id
 		}
-		for _, reading := range k.readings[quotaID] {
+		readings := k.readings[quotaID]
+		grouped := deref(sub.Harness) == "antigravity" && slices.ContainsFunc(readings, Reading.antigravityGrouped)
+		for _, reading := range readings {
+			if grouped && !reading.antigravityGrouped() {
+				continue
+			}
 			if !slices.Contains(hostIDs, deref(reading.HostID)) {
 				reading.HostID = nil
 			}
@@ -394,6 +399,11 @@ func balancePeriod(r Reading, hist []limitObs, o limitOptions) contract.BalanceP
 		p.UnknownReason = ptr("The reported reset time is out of range")
 		return p
 	}
+	if limitReadingStale(r.At, o.now) {
+		p.Reading.State = "stale"
+		p.UnknownReason = ptr(r.ageLabel(o.now))
+		return p
+	}
 	if r.ResetsAt != nil && *r.ResetsAt <= float64(o.now) {
 		p.Reading.State = "unknown"
 		p.UnknownReason = ptr("The reported window has reset")
@@ -436,11 +446,12 @@ type balanceEligibleRun struct {
 }
 
 func (b balanceQueue) eligibleRuns(account, period string) []string {
-	model, scoped := strings.CutPrefix(period, "weekly-")
+	reading := Reading{Period: period}
+	scoped := strings.HasPrefix(period, "weekly-") || strings.HasPrefix(period, "5h-")
 	var ids []string
 	for _, run := range b.eligible[account] {
 		if !scoped || slices.ContainsFunc(run.models, func(candidate string) bool {
-			return candidate != "" && modelOffered([]string{model}, candidate)
+			return (candidate != "" || reading.antigravityGrouped()) && reading.appliesToModel(candidate)
 		}) {
 			ids = append(ids, run.id)
 		}

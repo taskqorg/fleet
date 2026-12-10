@@ -290,10 +290,10 @@ const probeWait = 60 * time.Second
 func rpcExchange(cmd *exec.Cmd, frames []M, accept func(M) bool) (M, error) {
 	return rpcConversation(context.Background(), cmd, frames, func(v M) ([]M, bool, error) {
 		return nil, accept(v), nil
-	})
+	}, nil)
 }
 
-func rpcConversation(parent context.Context, cmd *exec.Cmd, frames []M, receive func(M) ([]M, bool, error)) (M, error) {
+func rpcConversation(parent context.Context, cmd *exec.Cmd, frames []M, receive func(M) ([]M, bool, error), sendPrompt func(context.Context, func() error) error) (M, error) {
 	ctx, cancel := context.WithTimeout(parent, probeWait)
 	defer cancel()
 	in, err := cmd.StdinPipe()
@@ -346,7 +346,16 @@ func rpcConversation(parent context.Context, cmd *exec.Cmd, frames []M, receive 
 				return
 			}
 			for _, f := range next {
-				if _, err = in.Write([]byte(enc(f) + "\n")); err != nil {
+				write := func() error {
+					_, err := in.Write([]byte(enc(f) + "\n"))
+					return err
+				}
+				if sendPrompt != nil && f["method"] == "session/prompt" {
+					err = sendPrompt(ctx, write)
+				} else {
+					err = write()
+				}
+				if err != nil {
 					break
 				}
 			}
@@ -534,12 +543,12 @@ func antigravityUsageWindows(text string) []contract.LimitWindow {
 		}
 		period := map[string]string{"weekly limit remaining": "weekly", "five hour limit remaining": "5h"}[strings.ToLower(f[1])]
 		left, err := strconv.ParseFloat(strings.TrimSuffix(f[2], "%"), 64)
-		if period == "" || err != nil || left < 0 || left > 100 {
+		if period == "" || err != nil || math.IsNaN(left) || left < 0 || left > 100 {
 			continue
 		}
 		used := math.Round((100-left)*100) / 100
 		model := strings.ToLower(strings.Join(strings.Fields(f[0]), "-"))
-		w := contract.LimitWindow{Period: period, Pct: &used, Model: &model}
+		w := contract.LimitWindow{Period: period + "-" + model, Pct: &used, Model: &model}
 		if len(f) > 3 {
 			if at, err := time.Parse(time.RFC3339, f[3]); err == nil && at.Unix() > 0 {
 				v := at.UnixMilli()

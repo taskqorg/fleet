@@ -325,12 +325,40 @@ func TestPlacementReadingsRetainLocalBlockingSignal(t *testing.T) {
 		t.Fatalf("local full reading should block and request a native probe: %q, %v", blocked, due)
 	}
 	shared.eventSeq = 12
-	if blocked, due := read(shared, local); blocked != "" || !due.IsZero() {
-		t.Fatalf("an older local signal survived a newer verified reading: %q, %v", blocked, due)
+	if blocked, due := read(shared, local); blocked != "" || due.IsZero() {
+		t.Fatalf("the newer verified reading should allow placement and request refresh: %q, %v", blocked, due)
 	}
 	shared.Pct = ptr(100.0)
 	local.eventSeq, local.ResetsAt, local.State = 13, &expired, "unknown"
 	if blocked, _ := read(shared, local); blocked == "" {
 		t.Fatal("an expired local signal removed a current verified block")
+	}
+}
+
+// Requirement: stale nonblocking readings refresh, while a rejected group is blocked until reset.
+func TestAntigravityPlacementQuota(t *testing.T) {
+	now := int64(1_000_000)
+	reading := currentLimitReading(json.RawMessage(`{"period":"5h-gemini-models","pct":9}`), nil,
+		time.UnixMilli(now-6*60_000-1), 1, now)
+	if periodMs(reading.Period) != 5*hourMs {
+		t.Fatalf("stale five-hour reading: %+v", reading)
+	}
+	p := balancePeriod(reading, nil, limitOptions{now: now})
+	if p.Reading.State != "stale" || deref(p.UnknownReason) != "read 6 min ago" || p.ExpectedUnused != nil {
+		t.Fatalf("stale balancing period: %+v", p)
+	}
+	if reason, _, due := placementLimit(nil, []Reading{reading}, now, 5*time.Minute); reason != "" || due.IsZero() {
+		t.Fatalf("stale 9%% reading: reason=%q due=%v", reason, due)
+	}
+	rejected := reading
+	rejected.Pct, rejected.Status, rejected.ResetsAt = nil, ptr("rejected"), ptr(float64(now+1))
+	if !rejected.appliesToModel("gemini-example") || rejected.appliesToModel("gpt-example") || !rejected.appliesToModel("") {
+		t.Fatal("five-hour rejection routed to the wrong models")
+	}
+	if reason, block, _ := placementLimit(nil, []Reading{rejected}, now, 5*time.Minute); block == nil || block.State != "stale" || !strings.Contains(reason, "quota reached") || !strings.Contains(reason, "read 6 min ago") {
+		t.Fatalf("quota refusal: %q", reason)
+	}
+	if reason, _, _ := placementLimit(nil, []Reading{rejected}, now+1, 5*time.Minute); reason != "" {
+		t.Fatalf("quota refusal continued after reset: %q", reason)
 	}
 }

@@ -619,14 +619,15 @@ func resultPreview(q *Request) (any, error) {
 // ---- provider limit readings ----
 
 type Reading struct {
-	Period   string   `json:"period"`
-	Pct      *float64 `json:"pct"`
-	Status   *string  `json:"status"`
-	ResetsAt *float64 `json:"resetsAt"`
-	At       int64    `json:"at"`
-	HostID   *string  `json:"hostId"`
-	State    string   `json:"state"`
-	eventSeq int64
+	Period          string   `json:"period"`
+	Pct             *float64 `json:"pct"`
+	Status          *string  `json:"status"`
+	ResetsAt        *float64 `json:"resetsAt"`
+	At              int64    `json:"at"`
+	HostID          *string  `json:"hostId"`
+	State           string   `json:"state"`
+	eventSeq        int64
+	activeRejection *Reading
 }
 
 func quotaReadings(ctx context.Context, a *App, links quotaLinks, since time.Time, traceCtx context.Context) ([]db.AccountQuotaReadingsRow, error) {
@@ -690,6 +691,10 @@ func latestReadingsWithTrace(ctx context.Context, a *App, links quotaLinks, trac
 	now := nowMs()
 	for _, row := range rows {
 		r := currentLimitReading(row.Reading, row.HostID, row.UpdatedAt, row.EventSeq, now)
+		if row.RejectedAt != nil && row.RejectionSeq != nil {
+			rejected := currentLimitReading(row.Rejection, row.RejectedOn, *row.RejectedAt, *row.RejectionSeq, now)
+			r.activeRejection = &rejected
+		}
 		if links.members[row.AccountID] != "" {
 			local[row.AccountID] = append(local[row.AccountID], r)
 		} else {
@@ -751,7 +756,33 @@ func placementReadings(shared, local []Reading, switchPct *float64) []Reading {
 // appliesToModel uses the window period, which is retained for both legacy run events and native usage reads.
 func (r Reading) appliesToModel(model string) bool {
 	scoped, ok := strings.CutPrefix(r.Period, "weekly-")
-	return !ok || modelOffered([]string{scoped}, model)
+	if !ok {
+		scoped, ok = strings.CutPrefix(r.Period, "5h-")
+	}
+	switch scoped {
+	case contract.AntigravityGeminiGroup, contract.AntigravityClaudeGPTGroup:
+		group := contract.AntigravityQuotaGroup(model)
+		return group == "" || group == scoped
+	default:
+		return !ok || modelOffered([]string{scoped}, model)
+	}
+}
+
+func (r Reading) antigravityGrouped() bool {
+	return strings.HasSuffix(r.Period, "-"+contract.AntigravityGeminiGroup) ||
+		strings.HasSuffix(r.Period, "-"+contract.AntigravityClaudeGPTGroup)
+}
+
+func limitReadingStale(at, now int64) bool {
+	return at > 0 && now-at > (6*time.Minute).Milliseconds()
+}
+
+func (r Reading) ageLabel(now int64) string {
+	return "read " + strconv.FormatInt(max(0, (now-r.At)/60000), 10) + " min ago"
+}
+
+func (r Reading) staleLabel(now int64) string {
+	return "stale " + r.Period + " quota reading, " + r.ageLabel(now)
 }
 
 func (r Reading) appliesToClaudeModel(model string) bool {
@@ -770,7 +801,12 @@ func (r Reading) appliesToClaudeModel(model string) bool {
 // placementLimit returns the quota skip, its reading, and the oldest probe attempt that can satisfy a refresh.
 // An expired reading can request a probe while remaining unknown to placement.
 func placementLimit(switchPct *float64, list []Reading, now int64, interval time.Duration) (string, *Reading, time.Time) {
-	old := func(r Reading) string { return strconv.FormatInt(max(0, (now-r.At+30000)/60000), 10) + " min old" }
+	age := func(r *Reading) string {
+		if limitReadingStale(r.At, now) {
+			return r.staleLabel(now)
+		}
+		return r.ageLabel(now)
+	}
 	var rejected, best, latest *Reading
 	var probeSince time.Time
 	sw := 100.0
@@ -780,16 +816,8 @@ func placementLimit(switchPct *float64, list []Reading, now int64, interval time
 	cutoff := now - interval.Milliseconds()
 	for i := range list {
 		r := &list[i]
-		if r.ResetsAt == nil {
-			continue
-		}
-		denied := r.Status != nil && *r.Status == "rejected"
-		over := r.Pct != nil && *r.Pct >= sw
-		if !denied && !over {
-			continue
-		}
-		expired := *r.ResetsAt <= float64(now)
-		if expired || r.State == "known" && r.At <= cutoff {
+		expired := r.ResetsAt != nil && *r.ResetsAt <= float64(now)
+		if expired || r.At > 0 && r.At <= cutoff {
 			since := cutoff
 			if expired {
 				since = max(since, int64(*r.ResetsAt))
@@ -798,8 +826,21 @@ func placementLimit(switchPct *float64, list []Reading, now int64, interval time
 				probeSince = at
 			}
 		}
-		if expired || r.State != "known" {
+		// A usage observation determines refresh timing. A separately retained
+		// provider rejection remains authoritative for admission until reset.
+		if stop := r.activeRejection; stop != nil && stop.ResetsAt != nil && *stop.ResetsAt > float64(now) {
+			r = stop
+			expired = false
+		}
+		denied := deref(r.Status) == "rejected"
+		over := r.Pct != nil && *r.Pct >= sw
+		if expired || r.ResetsAt == nil || r.State != "known" || !denied && !over {
 			continue
+		}
+		if limitReadingStale(r.At, now) {
+			stale := *r
+			stale.State = "stale"
+			r = &stale
 		}
 		latest = newerBlockingReading(latest, r)
 		if denied && rejected == nil {
@@ -810,16 +851,20 @@ func placementLimit(switchPct *float64, list []Reading, now int64, interval time
 		}
 	}
 	if rejected != nil {
-		return "provider limit reached (" + rejected.Period + "), " + old(*rejected), latest, probeSince
+		label := "provider limit reached"
+		if rejected.antigravityGrouped() {
+			label = "provider quota reached"
+		}
+		return label + " (" + rejected.Period + "), " + age(rejected), latest, probeSince
 	}
 	if best == nil {
 		return "", nil, probeSince
 	}
 	f := func(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
 	if switchPct == nil {
-		return "subscription full; reading " + f(*best.Pct) + " % (" + best.Period + "), " + old(*best), latest, probeSince
+		return "subscription full; reading " + f(*best.Pct) + " % (" + best.Period + "), " + age(best), latest, probeSince
 	}
-	return "switch point " + f(sw) + " %; reading " + f(*best.Pct) + " % (" + best.Period + "), " + old(*best), latest, probeSince
+	return "switch point " + f(sw) + " %; reading " + f(*best.Pct) + " % (" + best.Period + "), " + age(best), latest, probeSince
 }
 
 // ---- the built app (FLEET_APP_DIR, default dist/app): hashed assets immutable, entry files revalidated ----

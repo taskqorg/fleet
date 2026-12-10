@@ -12,6 +12,34 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const accountAntigravityQuotaDeferral = `-- name: AccountAntigravityQuotaDeferral :one
+SELECT (count(a.id) > 0)::boolean AS registered,
+ coalesce(max(CASE WHEN jsonb_typeof(l.payload->'resetsAt') = 'number'
+        THEN least((l.payload->>'resetsAt')::numeric, 9223372036854775807) END), 0)::bigint AS resets_at
+FROM managed_account a LEFT JOIN limit_reading_latest l ON l.account_id = a.id
+ AND l.period IN ('5h-gemini-models', '5h-claude-and-gpt-models') AND l.payload->>'status' = 'rejected'
+WHERE a.harness = 'antigravity' AND a.tombstoned_at IS NULL
+ AND a.payload->'bindings' @> jsonb_build_array(jsonb_build_object('hostId', $1::text, 'binding', $2::text))
+`
+
+type AccountAntigravityQuotaDeferralParams struct {
+	HostID  string
+	Binding string
+}
+
+type AccountAntigravityQuotaDeferralRow struct {
+	Registered bool
+	ResetsAt   int64
+}
+
+// A host may only see the active reset of the Antigravity binding registered on that host.
+func (q *Queries) AccountAntigravityQuotaDeferral(ctx context.Context, arg AccountAntigravityQuotaDeferralParams) (AccountAntigravityQuotaDeferralRow, error) {
+	row := q.db.QueryRow(ctx, accountAntigravityQuotaDeferral, arg.HostID, arg.Binding)
+	var i AccountAntigravityQuotaDeferralRow
+	err := row.Scan(&i.Registered, &i.ResetsAt)
+	return i, err
+}
+
 const accountAuthCommand = `-- name: AccountAuthCommand :one
 SELECT kind, payload FROM command
 WHERE execution_id = $1 AND host_id = $2
@@ -489,6 +517,25 @@ func (q *Queries) AccountLimitProbes(ctx context.Context, arg AccountLimitProbes
 		return nil, err
 	}
 	return items, nil
+}
+
+const accountLimitRefreshFailures = `-- name: AccountLimitRefreshFailures :one
+SELECT count(*) FILTER (WHERE status = 'failed')::int AS failures
+FROM (
+ SELECT c.status FROM execution x JOIN command c ON c.execution_id = x.id
+ WHERE x.account_id = $1 AND x.kind IN ('host_job','tool_run')
+   AND c.kind = 'account-inspect' AND c.payload #>> '{payload,mode}' = 'limits'
+   AND c.status IN ('completed','failed')
+ ORDER BY c.updated_at DESC, c.seq DESC LIMIT 3
+) latest
+`
+
+// Read settled refresh outcomes in receipt order. Three failures are enough to open the account Problem.
+func (q *Queries) AccountLimitRefreshFailures(ctx context.Context, accountID *string) (int32, error) {
+	row := q.db.QueryRow(ctx, accountLimitRefreshFailures, accountID)
+	var failures int32
+	err := row.Scan(&failures)
+	return failures, err
 }
 
 const accountNameTaken = `-- name: AccountNameTaken :one

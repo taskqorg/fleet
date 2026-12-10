@@ -592,11 +592,14 @@ func candidateResetAt(c *candidate, readings map[string][]Reading, aliases map[s
 	}
 	list := readings[quotaAccountID(id, aliases)]
 	for _, r := range list {
-		if r.Period == "weekly" && r.State == "known" && r.Pct != nil && *r.Pct >= 100 {
+		if c.Harness != "antigravity" && r.Period == "weekly" && r.State == "known" && r.Pct != nil && *r.Pct >= 100 {
 			return -1 // the overall weekly limit is used up: a per-model window does not make it soon
 		}
 	}
 	for _, r := range list {
+		if c.Harness == "antigravity" && (!r.antigravityGrouped() || !r.appliesToModel(c.Model)) {
+			continue
+		}
 		if r.State != "known" || r.ResetsAt == nil || r.Pct == nil || *r.Pct >= 100 || !(r.Period == "weekly" || strings.HasPrefix(r.Period, "weekly-")) {
 			continue
 		}

@@ -55,14 +55,15 @@ type antigravityProbeKey struct {
 }
 
 type persistedAntigravityProof struct {
-	Executable string                       `json:"executable"`
-	Version    string                       `json:"version"`
-	Account    string                       `json:"account"`
-	Sandbox    bool                         `json:"sandbox"`
-	State      contract.ReadinessProbeState `json:"state"`
-	CheckedAt  int64                        `json:"checkedAt"`
-	Ok         bool                         `json:"ok"`
-	Detail     string                       `json:"detail,omitempty"`
+	Executable   string                       `json:"executable"`
+	Version      string                       `json:"version"`
+	Account      string                       `json:"account"`
+	Sandbox      bool                         `json:"sandbox"`
+	State        contract.ReadinessProbeState `json:"state"`
+	CheckedAt    int64                        `json:"checkedAt"`
+	Ok           bool                         `json:"ok"`
+	Detail       string                       `json:"detail,omitempty"`
+	QuotaChecked bool                         `json:"quotaChecked,omitempty"`
 }
 
 type antigravityWriteCache struct {
@@ -71,11 +72,13 @@ type antigravityWriteCache struct {
 	epoch          uint64
 	busy           bool
 	loaded         bool
+	legacyFailure  bool
 	storePath      string
 	checked        time.Time
 	measuringSince time.Time
 	unavailable    *string
 	proof          *contract.AntigravitySandboxProbe
+	quotaUntil     map[string]int64
 }
 
 func (c *antigravityWriteCache) setStorePath(path string) {
@@ -95,6 +98,7 @@ func (c *antigravityWriteCache) invalidate() {
 	c.measuringSince = time.Time{}
 	c.unavailable = nil
 	c.loaded = true
+	c.legacyFailure = false
 	if c.storePath != "" {
 		_ = os.Remove(c.storePath)
 	}
@@ -112,10 +116,6 @@ func loadPersistedAntigravityProof(path string, key antigravityProbeKey) (*contr
 	if err := json.Unmarshal(raw, &saved); err != nil {
 		return nil, time.Time{}, false
 	}
-	if saved.Executable != key.executable || saved.Version != key.version ||
-		saved.Account != key.account || saved.Sandbox != key.sandbox {
-		return nil, time.Time{}, false
-	}
 	if saved.CheckedAt <= 0 {
 		return nil, time.Time{}, false
 	}
@@ -123,6 +123,16 @@ func loadPersistedAntigravityProof(path string, key antigravityProbeKey) (*contr
 		return nil, time.Time{}, false
 	}
 	if saved.Ok != (saved.State == contract.ReadinessProbeStatePassed) {
+		return nil, time.Time{}, false
+	}
+	if saved.State == contract.ReadinessProbeStateFailed && !saved.QuotaChecked {
+		// Pre-quota versions could persist a provider refusal as a write failure.
+		state := contract.ReadinessProbeStateUnknown
+		detail := contract.AntigravityLegacySandboxFailure
+		return &contract.AntigravitySandboxProbe{State: &state, Detail: &detail}, time.Time{}, true
+	}
+	if saved.Executable != key.executable || saved.Version != key.version ||
+		saved.Account != key.account || saved.Sandbox != key.sandbox {
 		return nil, time.Time{}, false
 	}
 	state := saved.State
@@ -149,13 +159,14 @@ func savePersistedAntigravityProof(path string, key antigravityProbeKey, p *cont
 		return
 	}
 	rec := persistedAntigravityProof{
-		Executable: key.executable,
-		Version:    key.version,
-		Account:    key.account,
-		Sandbox:    key.sandbox,
-		State:      state,
-		CheckedAt:  *p.CheckedAt,
-		Ok:         state == contract.ReadinessProbeStatePassed,
+		Executable:   key.executable,
+		Version:      key.version,
+		Account:      key.account,
+		Sandbox:      key.sandbox,
+		State:        state,
+		CheckedAt:    *p.CheckedAt,
+		Ok:           state == contract.ReadinessProbeStatePassed,
+		QuotaChecked: true,
 	}
 	if p.Detail != nil {
 		rec.Detail = *p.Detail
@@ -172,24 +183,76 @@ func savePersistedAntigravityProof(path string, key antigravityProbeKey, p *cont
 	if err != nil {
 		return
 	}
-	tmpPath := tmp.Name()
+	defer os.Remove(tmp.Name())
 	if _, err := tmp.Write(raw); err != nil {
 		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return
-	}
-	if err := tmp.Chmod(0600); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
 		return
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
 		return
 	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
+	_ = os.Rename(tmp.Name(), path)
+}
+
+func (c *antigravityWriteCache) rememberQuotaLocked(account string, reset int64) {
+	if c.quotaUntil == nil {
+		c.quotaUntil = map[string]int64{}
 	}
+	c.quotaUntil[account] = max(c.quotaUntil[account], reset)
+}
+
+func putAntigravityQuota(journal execer, binding string, reset int64) error {
+	_, err := journal.Exec(`INSERT INTO antigravity_quota(binding,resets_at) VALUES(?,?)
+ ON CONFLICT(binding) DO UPDATE SET resets_at=max(antigravity_quota.resets_at,excluded.resets_at)`, binding, reset)
+	return err
+}
+
+func (e *executor) localAntigravityQuota(binding string) (int64, error) {
+	if e.db == nil {
+		return 0, errAntigravityQuotaUnknown
+	}
+	var reset int64
+	err := e.db.QueryRow(`SELECT coalesce((SELECT resets_at FROM antigravity_quota WHERE binding=?), 0)`, binding).Scan(&reset)
+	return reset, err
+}
+
+// Each probe asks the coordinator for the current stop on this registered
+// binding. A host never receives quota state for an unbound account.
+func (e *executor) coordinatorAntigravityQuota(ctx context.Context, binding string) error {
+	route := contract.RouteAccountsAntigravityQuota.Path
+	response := sendWithClient(ctx, outboxClient, e.url, e.token, route, route, contract.AntigravityQuotaRequest{HostId: e.host, Binding: binding})
+	var reply contract.AntigravityQuotaReply
+	if response.kind != answerOK || !has(decM(string(response.value)), "resetsAt") || json.Unmarshal(response.value, &reply) != nil {
+		return errAntigravityQuotaUnknown
+	}
+	if reply.ResetsAt != nil && *reply.ResetsAt > nowMs() {
+		return antigravityQuotaError{reply.ResetsAt}
+	}
+	return nil
+}
+
+func (e *executor) antigravitySandboxPrompt(ctx context.Context, binding string, write func() error) error {
+	if err := e.coordinatorAntigravityQuota(ctx, binding); err != nil {
+		return err
+	}
+	// Serialize the actual write with the worker's durable quota observation.
+	e.antigravityQuotaMu.Lock()
+	defer e.antigravityQuotaMu.Unlock()
+	if err := e.localAntigravityQuotaAdmission(binding); err != nil {
+		return err
+	}
+	return write()
+}
+
+func (e *executor) localAntigravityQuotaAdmission(binding string) error {
+	reset, err := e.localAntigravityQuota(binding)
+	if err != nil {
+		return errAntigravityQuotaUnknown
+	}
+	if reset > nowMs() {
+		return antigravityQuotaError{&reset}
+	}
+	return nil
 }
 
 func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, probe func() error) *contract.AntigravitySandboxProbe {
@@ -203,21 +266,26 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 		c.measuringSince = time.Time{}
 		c.unavailable = nil
 		c.loaded = false
+		c.legacyFailure = false
 	}
 	if key.version == "" {
 		return nil
 	}
 	if c.proof == nil && !c.loaded {
 		c.loaded = true
-		if saved, checkedAt, ok := loadPersistedAntigravityProof(c.storePath, key); ok && now.Sub(checkedAt) < antigravityWriteRecheck {
-			c.proof = saved
-			c.checked = checkedAt
+		if saved, checkedAt, ok := loadPersistedAntigravityProof(c.storePath, key); ok {
+			if saved.Unknown() {
+				c.legacyFailure = true
+			} else if now.Sub(checkedAt) < antigravityWriteRecheck {
+				c.proof = saved
+				c.checked = checkedAt
+			}
 		}
 	}
 	if c.proof == nil && c.measuringSince.IsZero() {
 		c.measuringSince = now
 	}
-	if !c.busy && ((c.proof == nil && (c.checked.IsZero() || now.Sub(c.checked) >= antigravityTimeoutRetry)) || (c.proof != nil && now.Sub(c.checked) >= antigravityWriteRecheck)) {
+	if !c.busy && now.UnixMilli() >= c.quotaUntil[key.account] && ((c.proof == nil && (c.checked.IsZero() || now.Sub(c.checked) >= antigravityTimeoutRetry)) || (c.proof != nil && now.Sub(c.checked) >= antigravityWriteRecheck)) {
 		c.busy = true
 		epoch := c.epoch
 		storePath := c.storePath
@@ -230,9 +298,16 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 			if c.epoch != epoch {
 				return
 			}
+			var quota antigravityQuotaError
+			if errors.As(err, &quota) {
+				if quota.reset != nil {
+					c.rememberQuotaLocked(probeKey.account, *quota.reset)
+					return
+				}
+				err = antigravityProbeUnavailable(quota.Error())
+			}
 			c.checked = time.Now()
-			// A timeout / no-answer from the CLI is not a confirmed write failure: keep measuring
-			// (transitioning to unknown after 30m) and retry after antigravityTimeoutRetry.
+			// A timeout keeps the previous proof and retries on the existing schedule.
 			if isAntigravityProbeTimeout(err) {
 				detail := "Antigravity did not answer the sandbox probe before its deadline"
 				if c.proof == nil {
@@ -257,6 +332,7 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 			}
 			c.unavailable = nil
 			c.measuringSince = time.Time{}
+			c.legacyFailure = false
 			state := contract.ReadinessProbeStatePassed
 			ok := true
 			if err != nil {
@@ -278,30 +354,125 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 			savePersistedAntigravityProof(storePath, probeKey, p)
 		})
 	}
-	if c.proof != nil {
+	quotaDeferred := now.UnixMilli() < c.quotaUntil[key.account]
+	if c.proof != nil && (!quotaDeferred || c.proof.Passed()) {
 		return c.proof
 	}
 	state := contract.ReadinessProbeStateNotMeasured
-	if now.Sub(c.measuringSince) >= antigravityMeasuringUnknown {
+	detail := c.unavailable
+	switch {
+	case c.legacyFailure:
+		reason := contract.AntigravityLegacySandboxFailure
+		detail = &reason
+	case quotaDeferred:
+		reason := antigravityQuotaStop
+		detail = &reason
+	}
+	if c.legacyFailure || quotaDeferred || now.Sub(c.measuringSince) >= antigravityMeasuringUnknown {
 		state = contract.ReadinessProbeStateUnknown
 	}
 	since := c.measuringSince.UnixMilli()
-	return &contract.AntigravitySandboxProbe{
-		State:  &state,
-		Since:  &since,
-		Detail: c.unavailable,
-	}
+	return &contract.AntigravitySandboxProbe{State: &state, Since: &since, Detail: detail}
 }
 
 func (e *executor) antigravitySandboxProbe(versions []contract.HarnessVersion) *contract.AntigravitySandboxProbe {
-	var key antigravityProbeKey
-	if e.root != "" && e.sessions != "" {
-		e.antigravityWrite.setStorePath(filepath.Join(e.root, antigravityProofFile))
-		key = localAntigravityProbeKey(versions)
+	if e.root == "" || e.sessions == "" {
+		return nil
+	}
+	e.antigravityWrite.setStorePath(filepath.Join(e.root, antigravityProofFile))
+	key := localAntigravityProbeKey(versions)
+	if key.version == "" {
+		return nil
+	}
+	reset, err := e.localAntigravityQuota(key.account)
+	if err != nil {
+		state := contract.ReadinessProbeStateUnknown
+		detail := errAntigravityQuotaUnknown.Error()
+		return &contract.AntigravitySandboxProbe{State: &state, Detail: &detail}
+	}
+	if reset > nowMs() {
+		e.antigravityWrite.mu.Lock()
+		e.antigravityWrite.rememberQuotaLocked(key.account, reset)
+		e.antigravityWrite.mu.Unlock()
 	}
 	return e.antigravityWrite.observe(key, time.Now(), func() error {
-		return runAntigravitySandboxProbe(e.baseCtx(), e.root, e.sessions, key)
+		if err := e.coordinatorAntigravityQuota(e.baseCtx(), key.account); err != nil {
+			return err
+		}
+		registry, err := readRegistry()
+		if err != nil {
+			return errAntigravityQuotaUnknown
+		}
+		binding, ok := registry[key.account]
+		if !ok {
+			return errAntigravityQuotaUnknown
+		}
+		binding.Executable = key.executable
+		return withAntigravityProbeQuota(func() (M, error) {
+			return antigravityReadLimits(binding)
+		}, func() error {
+			if err := e.localAntigravityQuotaAdmission(key.account); err != nil {
+				return err
+			}
+			return runAntigravitySandboxProbe(e.baseCtx(), e.root, e.sessions, key, func(ctx context.Context, write func() error) error {
+				return e.antigravitySandboxPrompt(ctx, key.account, write)
+			})
+		})
 	})
+}
+
+const errAntigravityQuotaUnknown = antigravityProbeUnavailable("Antigravity quota is unknown before the sandbox probe")
+
+func withAntigravityProbeQuota(read func() (M, error), probe func() error) error {
+	reading, err := read()
+	if err != nil {
+		return errAntigravityQuotaUnknown
+	}
+	windows := typed[contract.LimitReading](reading).Readings
+	if len(windows) == 0 {
+		return errAntigravityQuotaUnknown
+	}
+	now := nowMs()
+	var reset int64
+	var resetUnknown bool
+	for _, w := range windows {
+		if (w.Pct == nil || *w.Pct < 100) && str0(w.Status) != "rejected" {
+			continue
+		}
+		if w.ResetsAt == nil {
+			resetUnknown = true
+			continue
+		}
+		reset = max(reset, *w.ResetsAt)
+	}
+	if reset > now {
+		return antigravityQuotaError{&reset}
+	}
+	if resetUnknown {
+		return antigravityQuotaError{}
+	}
+	return probe()
+}
+
+func antigravityRunQuota(command contract.Command, data json.RawMessage) (string, int64) {
+	var reading contract.LimitReading
+	if json.Unmarshal(data, &reading) != nil || reading.Harness != "antigravity" {
+		return "", 0
+	}
+	var reset int64
+	for _, window := range reading.Readings {
+		if str0(window.Status) == "rejected" && window.ResetsAt != nil {
+			reset = max(reset, *window.ResetsAt)
+		}
+	}
+	if reset <= nowMs() {
+		return "", 0
+	}
+	start, err := payloadOf[contract.StartPayload](command)
+	if err != nil {
+		return "", 0
+	}
+	return str0(start.Account), reset
 }
 
 func localAntigravityProbeKey(versions []contract.HarnessVersion) antigravityProbeKey {
@@ -344,7 +515,7 @@ const antigravityProbeCommand = "printf 'fleet-probe\\n' > fleet-probe.txt && " 
 	"git add -- fleet-probe.txt output/status && " +
 	"git -c user.name=Fleet -c user.email=fleet@localhost -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -m fleet-sandbox-probe"
 
-func runAntigravitySandboxProbe(ctx context.Context, root, sessions string, key antigravityProbeKey) error {
+func runAntigravitySandboxProbe(ctx context.Context, root, sessions string, key antigravityProbeKey, sendPrompt func(context.Context, func() error) error) error {
 	repo, err := os.MkdirTemp(root, ".antigravity-probe-repo-")
 	if err != nil {
 		return antigravityProbeUnavailable("could not create the probe repository")
@@ -390,7 +561,7 @@ func runAntigravitySandboxProbe(ctx context.Context, root, sessions string, key 
 	setEnv(cmd, "FLEET_OUTPUT_DIR", filepath.Join(work, "output"))
 	protocol := newACPSession(work, "", profile, nil)
 	protocol.useDefaultModel = true
-	if err := antigravityProbeTurn(ctx, cmd, protocol); err != nil {
+	if err := antigravityProbeTurn(ctx, cmd, protocol, sendPrompt); err != nil {
 		return err
 	}
 	history, err := antigravityProbeGit(work, "rev-list", "--first-parent", "--max-count=2", "refs/heads/"+antigravityProbeBranch)
@@ -440,10 +611,14 @@ func antigravityProbeGit(dir string, args ...string) (string, error) {
 	return string(out), nil
 }
 
-func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSession) error {
+func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSession, sendPrompt func(context.Context, func() error) error) error {
 	_, err := rpcConversation(ctx, cmd, []M{session.Initialize()}, func(frame M) ([]M, bool, error) {
 		next, event, done, err := session.Receive(frame)
 		if err != nil {
+			var quota antigravityQuotaError
+			if errors.As(err, &quota) {
+				return nil, false, err
+			}
 			if event["type"] == "limit_reading" {
 				return nil, false, antigravityProbeUnavailable("the provider rejected the probe turn for quota or rate limits")
 			}
@@ -467,9 +642,9 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 			return nil, false, antigravityProbeUnavailable("Antigravity did not complete the sandbox probe turn")
 		}
 		return next, done, nil
-	})
+	}, sendPrompt)
 	switch err.(type) {
-	case nil, antigravityProbeUnavailable, antigravityProbeDenial:
+	case nil, antigravityProbeUnavailable, antigravityProbeDenial, antigravityQuotaError:
 		return err
 	}
 	if isAntigravityProbeTimeout(err) {

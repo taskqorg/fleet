@@ -218,7 +218,7 @@ Observation confidence is separate from execution state. Lost contact means curr
 - An authority refusal may depend only on the actor’s grant on the resource, a setting of the resource that its owner set, the actor being the party whose work is judged, or secret material entering a model’s context.
 - People, service credentials and agent runs use the grants and settings that apply to the operation. Execution permissions are the intersection of project grants, agent configuration and explicit task choices. Instructions define behavior and grant no permissions. See the [authority audit](docs/designs/fleet-people-access.md#actor-refusal-audit).
 - History access: execution history is project data. Operators read it within their project grants. Architects can read it all for evaluation.
-- Resources: account for CPU, memory, disk, provider quotas and budgets in concurrent work, lab runs and preparation. [Balance work](docs/work-allocation.md) by eligible host load and retain a separate home per harness. Explain choices and waits. Operators steer placement, harness use and concurrency via interfaces or authorized agents. Refresh blocking quota readings.
+- Resources: account for CPU, memory, disk, provider quotas and budgets in concurrent work, lab runs and preparation. [Balance work](docs/work-allocation.md) by eligible host load and retain a separate home per harness. Explain choices and waits. Operators steer placement, harness use and concurrency via interfaces or authorized agents. Refresh quota readings used during placement.
 
 Routine work advances automatically. People resolve substantive decisions and exceptions beyond the system's authority; project acceptance rules still apply.
 

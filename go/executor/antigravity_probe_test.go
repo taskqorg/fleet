@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,7 +92,7 @@ PATH="${PATH#*:}" exec git "$@"
 			}
 			sessions := t.TempDir()
 			key := antigravityProbeKey{executable: exe, account: "test", version: "1.0.0", sandbox: true}
-			err := runAntigravitySandboxProbe(t.Context(), root, sessions, key)
+			err := runAntigravitySandboxProbe(t.Context(), root, sessions, key, nil)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("probe returned %v, want %q", err, tc.want)
 			}
@@ -365,5 +367,106 @@ func TestAntigravityOpeningToolProvisionedPath(t *testing.T) {
 		if got := antigravityProvisionedFailure(tc.detail, work); got != tc.want {
 			t.Errorf("%q: got %t, want %t", tc.detail, got, tc.want)
 		}
+	}
+}
+
+// Requirement: a quota stop prevents a quota-spending write probe until reset.
+// Risk: an unavailable model is reported as a host filesystem defect.
+func TestAntigravityProbeSkipsQuota(t *testing.T) {
+	reset := time.Now().Add(time.Hour).UnixMilli()
+	full := 100.0
+	ran := false
+	probe := func() error { ran = true; return nil }
+	read := func() (M, error) {
+		return limitReading("antigravity", []contract.LimitWindow{{Period: "5h-gemini-models", Pct: &full, ResetsAt: &reset}}, nil), nil
+	}
+	var quota antigravityQuotaError
+	if err := withAntigravityProbeQuota(read, probe); !errors.As(err, &quota) || *quota.reset != reset || ran {
+		t.Fatalf("quota preflight should skip the turn, got %v, ran=%t", err, ran)
+	}
+	reset = time.Now().Add(-time.Second).UnixMilli()
+	if err := withAntigravityProbeQuota(read, probe); err != nil || !ran {
+		t.Fatalf("expired quota should allow the probe, got %v, ran=%t", err, ran)
+	}
+
+}
+
+// Requirement: a previous release's failure remains unverified while quota
+// prevents a new measurement, even when the CLI version and binding match.
+func TestAntigravityQuotaDeferralInvalidatesLegacyFailure(t *testing.T) {
+	var cache antigravityWriteCache
+	key := antigravityProbeKey{executable: "/bin/agy", account: "acct", version: "1.0.0", sandbox: true}
+	now := time.Now()
+	cache.setStorePath(filepath.Join(t.TempDir(), antigravityProofFile))
+	old := persistedAntigravityProof{Executable: key.executable, Version: key.version, Account: key.account,
+		Sandbox: key.sandbox, State: contract.ReadinessProbeStateFailed, CheckedAt: now.UnixMilli(), Detail: "no scratch commit"}
+	if err := os.WriteFile(cache.storePath, []byte(enc(old)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cache.rememberQuotaLocked(key.account, now.Add(time.Minute).UnixMilli())
+	proof := cache.observe(key, now, func() error {
+		t.Error("quota-deferred sandbox probe ran")
+		return nil
+	})
+	if !proof.Unknown() || deref(proof.Detail) != contract.AntigravityLegacySandboxFailure {
+		t.Fatalf("legacy failure: %+v", proof)
+	}
+}
+
+// Requirement: inspect the local journal at the prompt boundary after the
+// coordinator read, then keep quota updates serialized with the pipe write.
+func TestAntigravitySandboxPromptChecksQuotaAtWrite(t *testing.T) {
+	e, _ := scriptExecutor(t)
+	defer e.db.Close()
+	const binding = "test-antigravity"
+	started, proceed := make(chan struct{}, 1), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		started <- struct{}{}
+		select {
+		case <-proceed:
+		case <-req.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"resetsAt":null}`))
+	}))
+	defer server.Close()
+	e.url = server.URL
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	sent, done := make(chan struct{}, 1), make(chan error, 1)
+	write := func() error {
+		sent <- struct{}{}
+		if e.antigravityQuotaMu.TryLock() {
+			e.antigravityQuotaMu.Unlock()
+			return errors.New("prompt write ran outside quota serialization")
+		}
+		return nil
+	}
+	go func() { done <- e.antigravitySandboxPrompt(ctx, binding, write) }()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("coordinator admission read did not start")
+	}
+	reset := time.Now().Add(time.Minute).UnixMilli()
+	if err := putAntigravityQuota(e.db, binding, reset); err != nil {
+		t.Fatal(err)
+	}
+	close(proceed)
+	var quota antigravityQuotaError
+	select {
+	case err := <-done:
+		if !errors.As(err, &quota) || quota.reset == nil || *quota.reset != reset || len(sent) != 0 {
+			t.Fatalf("quota update during admission = %v, sent=%t", err, len(sent) != 0)
+		}
+	case <-ctx.Done():
+		t.Fatal("sandbox admission did not finish")
+	}
+	if _, err := e.db.Exec("DELETE FROM antigravity_quota WHERE binding=?", binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.antigravitySandboxPrompt(ctx, binding, write); err != nil || len(sent) != 1 {
+		t.Fatalf("clear quota should send the serialized prompt: %v", err)
 	}
 }

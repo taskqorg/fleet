@@ -62,8 +62,9 @@ type executor struct {
 	loadMemTotal  float64
 	loadMemOK     bool
 
-	antigravityWrite antigravityWriteCache
-	readinessCache   hostReadinessCache
+	antigravityWrite   antigravityWriteCache
+	antigravityQuotaMu sync.Mutex
+	readinessCache     hostReadinessCache
 
 	accountLogins  sync.Map             // AccountLoginAttempt -> *runningAccountLogin
 	loginStartedAt int64                // last login timestamp allocated by the process loop

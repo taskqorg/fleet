@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"fleet/contract"
 )
@@ -24,6 +26,7 @@ type acpSession struct {
 	profile                 M
 	servers                 M
 	promptStartedAtMs       int64
+	quotaText               strings.Builder
 	// readRoots: the run's staged inputs and, with a browser grant, staged captures. A read_file request for a path
 	// inside one is granted once, any other path is refused.
 	readRoots []string
@@ -294,6 +297,17 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 	}
 	if f.Error.Set {
 		ev := acpQuotaRejection(f, v)
+		if ev != nil && pharness(s.profile) == "antigravity" {
+			window := ev["readings"].([]contract.LimitWindow)[0]
+			if window.ResetsAt == nil {
+				message, _ := str(jAt(v, "error", "message"))
+				window.ResetsAt = antigravityQuotaReset(message, nowMs())
+				if window.ResetsAt == nil {
+					window.ResetsAt = antigravityQuotaReset(s.quotaText.String(), nowMs())
+				}
+			}
+			return s.rejectQuota(window.ResetsAt, v)
+		}
 		return nil, ev, false, fmt.Errorf("ACP request failed (code %s); no replay", f.errorCode())
 	}
 	if f.ID.Set && !f.resultObject() {
@@ -401,6 +415,9 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 		}
 		return []M{s.prompt()}, M{"type": "configuration.applied", "native": v}, false, nil
 	case f.isID(5) && s.stage == 5:
+		if reset := antigravityQuotaReset(s.quotaText.String(), nowMs()); reset != nil {
+			return s.rejectQuota(reset, v)
+		}
 		s.stage = 6
 		if r.StopReason == nil {
 			return nil, nil, false, errors.New("ACP stop reason missing")
@@ -418,10 +435,54 @@ func (s *acpSession) Receive(v map[string]any) ([]map[string]any, map[string]any
 		return nil, ev, true, nil
 	case f.method() == "session/update" && s.session != "":
 		if p := typed[acpParams](f.Params); p.SessionID == s.session {
+			if pharness(s.profile) == "antigravity" && s.stage == 5 {
+				update := typed[acpUpdate](p.Update)
+				if update.SessionUpdate == "agent_message_chunk" {
+					s.quotaText.WriteString(textOf(update.Content.V))
+				}
+			}
 			return nil, M{"type": "acp.update", "update": p.Update.V, "native": v}, false, nil
 		}
 	}
 	return nil, nil, false, nil
+}
+
+// agy can finish with end_turn and put the provider's rejection in message chunks.
+var antigravityQuotaAnswer = regexp.MustCompile(`(?ims)^\s*Individual quota reached\b.*?\bResets in[ \t]+((?:[0-9]+[ \t]*[hms][ \t]*)+)[.!]?\s*\z`)
+
+const antigravityQuotaStop = "provider quota reached"
+
+type antigravityQuotaError struct{ reset *int64 }
+
+func (antigravityQuotaError) Error() string {
+	return "provider rejected the turn because quota was reached"
+}
+
+func antigravityQuotaReset(text string, now int64) *int64 {
+	match := antigravityQuotaAnswer.FindStringSubmatch(text)
+	if match == nil {
+		return nil
+	}
+	duration, err := time.ParseDuration(strings.ToLower(strings.Join(strings.Fields(match[1]), "")))
+	if err != nil || duration <= 0 {
+		return nil
+	}
+	reset := now + duration.Milliseconds()
+	return &reset
+}
+
+func (s *acpSession) rejectQuota(reset *int64, raw M) ([]M, M, bool, error) {
+	s.stage = 6
+	groups := []string{contract.AntigravityGeminiGroup, contract.AntigravityClaudeGPTGroup}
+	if group := contract.AntigravityQuotaGroup(launchOf(s.profile).Model); group != "" {
+		groups = []string{group}
+	}
+	status := "rejected"
+	windows := make([]contract.LimitWindow, 0, len(groups))
+	for _, group := range groups {
+		windows = append(windows, contract.LimitWindow{Period: "5h-" + group, Model: &group, ResetsAt: reset, Status: &status})
+	}
+	return nil, M{"type": "limit_reading", "harness": "antigravity", "source": "run", "readings": windows, "native": raw}, false, antigravityQuotaError{reset}
 }
 
 // acpQuotaRejection emits a rejected limit_reading event when an ACP JSON-RPC error indicates a quota or rate-limit rejection.

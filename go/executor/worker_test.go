@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -649,5 +650,137 @@ func TestWorkerSteerResultDoesNotDeadlock(t *testing.T) {
 	var seq int
 	if err := db.QueryRow("SELECT worker_seq FROM launches WHERE execution='exec-1'").Scan(&seq); err != nil || seq != 1 {
 		t.Fatalf("launches.worker_seq = %d (err=%v), want 1", seq, err)
+	}
+}
+
+// Requirement: a quota stop with ACP end_turn writes a rejected limit reading
+// and finishes as a failed execution with a quota reason.
+func TestWorkerReportsAntigravityQuotaStop(t *testing.T) {
+	e, root := scriptExecutor(t)
+	defer e.db.Close()
+	const execution, cid, sid = "quota-stop", "quota-cmd", "session"
+	dir := e.commandDir(sid, "")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	harness := filepath.Join(root, "fake-agy")
+	const fixture = `#!/bin/sh
+set -eu
+read -r line
+printf '%s\n' '{"id":1,"result":{"protocolVersion":1}}'
+read -r line
+printf '%s\n' '{"id":2,"result":{"sessionId":"s","models":{"availableModels":[{"modelId":"gemini-example"}]}}}'
+read -r line
+printf '%s\n' '{"id":3,"result":{}}'
+read -r line
+case "$line" in *session/prompt*) ;; *) exit 1 ;; esac
+printf '%s\n' '{"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Individual quota reached. Resets in 36m22s."}}}}'
+printf '%s\n' '{"id":5,"result":{"stopReason":"end_turn"}}'
+if read -r line; then exit 1; fi
+`
+	if err := os.WriteFile(harness, []byte(fixture), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	profile := M{"harness": "antigravity", "model": "gemini-example"}
+	command := typedCommand(M{"id": cid, "executionId": execution, "sessionId": sid, "kind": "start", "payload": profile})
+	if err := e.launch(execution, cid, sid); err != nil {
+		t.Fatal(err)
+	}
+	l, err := e.spawnWorker(command, workerSpec{Kind: "harness", Execution: execution, CommandId: cid, Session: sid,
+		DataDir: root, Dir: dir, Work: dir, Root: dir, Harness: "antigravity",
+		CmdPath: harness, CmdArgs: []string{harness}, CmdDir: dir, Profile: profile}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.live[execution] = l
+	t.Cleanup(func() { _ = workerStop(l.worker.sock, "") })
+	settle(t, e, execution)
+	var reason string
+	err = e.db.QueryRow(`SELECT json_extract(body,'$.error') FROM outbox
+	 WHERE route='/api/hosts/receipts' AND json_extract(body,'$.status')='failed' AND json_extract(body,'$.commandId')=?`, cid).Scan(&reason)
+	if err != nil || reason != antigravityQuotaStop {
+		t.Fatalf("failed receipt reason = %q, err = %v", reason, err)
+	}
+	var period string
+	err = e.db.QueryRow(`SELECT json_extract(event.value,'$.data.readings[0].period') FROM outbox, json_each(body,'$.events') AS event
+	 WHERE route='/api/hosts/events' AND json_extract(event.value,'$.type')='limit_reading'`).Scan(&period)
+	if err != nil || period != "5h-gemini-models" {
+		t.Fatalf("quota reading period = %q, err = %v", period, err)
+	}
+}
+
+// Requirement: a delayed worker record keeps its observation time, and a
+// restart restores its provider reset before the sandbox can spend quota.
+func TestWorkerRetainsAntigravityQuotaObservationAcrossRestart(t *testing.T) {
+	e, _ := scriptExecutor(t)
+	defer e.db.Close()
+	const execution, cid, sid, account = "quota-journal-run", "quota-journal-cmd", "session", "test-antigravity"
+	command := typedCommand(M{"id": cid, "executionId": execution, "sessionId": sid, "kind": "start",
+		"payload": M{"harness": "antigravity", "account": account}})
+	if err := e.launch(execution, cid, sid); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	at := now.Add(-7 * time.Minute).UnixMilli()
+	reset := now.Add(time.Hour).UnixMilli()
+	oldReset := now.Add(time.Minute).UnixMilli()
+	if err := putAntigravityQuota(e.db, account, oldReset); err != nil {
+		t.Fatal(err)
+	}
+	status := "rejected"
+	reading := limitReading("antigravity", []contract.LimitWindow{
+		{Period: "5h-gemini-models", ResetsAt: &reset, Status: &status},
+	}, nil)
+	record := workerRecord{Seq: 1, Kind: "native_event", EventSeq: 1, ObservedAt: at,
+		EventType: string(contract.FleetEventTypeLimitReading), Data: []byte(enc(reading))}
+	// If the outbox cannot commit, neither the checkpoint nor the new reset can commit.
+	if _, err := e.db.Exec(`CREATE TRIGGER fail_quota_event BEFORE INSERT ON outbox BEGIN SELECT raise(ABORT, 'invented storage failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.applyWorkerRecord(execution, &live{command: command}, record); err == nil {
+		t.Fatal("journal accepted a failed outbox write")
+	}
+	var checkpoint int
+	if err := e.db.QueryRow(`SELECT worker_seq FROM launches WHERE execution=?`, execution).Scan(&checkpoint); err != nil || checkpoint != 0 {
+		t.Fatalf("checkpoint after failed commit = %d: %v", checkpoint, err)
+	}
+	if got, err := e.localAntigravityQuota(account); err != nil || got != oldReset {
+		t.Fatalf("quota after failed commit = %d, want %d: %v", got, oldReset, err)
+	}
+	if _, err := e.db.Exec("DROP TRIGGER fail_quota_event"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.applyWorkerRecord(execution, &live{command: command}, record); err != nil {
+		t.Fatal(err)
+	}
+	var gotAt int64
+	if err := e.db.QueryRow(`SELECT json_extract(body,'$.events[0].timestamp') FROM outbox WHERE route='/api/hosts/events'`).Scan(&gotAt); err != nil || gotAt != at {
+		t.Fatalf("quota timestamp = %d, want %d: %v", gotAt, at, err)
+	}
+	var path string
+	if err := e.db.QueryRow("SELECT file FROM pragma_database_list WHERE name='main'").Scan(&path); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := openJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"resetsAt":null}`))
+	}))
+	defer server.Close()
+	restarted := &executor{db: db, url: server.URL, host: "fake"}
+	var quota antigravityQuotaError
+	err = restarted.antigravitySandboxPrompt(t.Context(), account, func() error {
+		t.Error("restarted executor sent a sandbox prompt before reset")
+		return nil
+	})
+	if !errors.As(err, &quota) || quota.reset == nil || *quota.reset != reset {
+		t.Fatalf("restored quota admission = %v", err)
 	}
 }

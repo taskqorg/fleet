@@ -4,6 +4,8 @@ Executor readiness, worker model preference, native handoff and closure, and ses
 
 ## Readiness and placement
 
+The Antigravity sandbox write probe checks native usage and the coordinator’s active quota rejection for the host binding before sending its prompt. The coordinator check is the admission point for quota reports from other hosts. The executor journals a run’s quota stop with the worker checkpoint and serializes local quota updates with the prompt write. The stop defers the probe through its reset, including across executor restarts and hosts sharing the subscription. Failed proofs from before quota checking are unverified and can no longer open a write Problem.
+
 Owner decision (2026-12-09): every run outcome is classified by `(host, agent kind, account, project)` and a registered cause from `vocabulary.json` (`host-checkout`, `host-remote`, `host-not-ready`, `host-files`, `host-login`, `preparation`, `agent-crashed`, `provider-limit`, `other`), and tracked per combination.
 
 Planned (not yet wired): two consecutive deterministic failures with the same cause on one `(host, agent kind, account, project)` combination, with no success or non-deterministic outcome between, open one Problem naming the cause and mark the combination not ready, which placement reads as a registered refusal; a failed preparation check returns the task's run to the queue for another candidate instead of failing the task, bounded so it cannot loop; a combination clears its not-ready mark on the next successful real run, or on one small canary run started by Fleet after the fix is claimed (checkout, write, commit, push, delete on a scratch branch, required for Antigravity over ACP), counted apart from real work.

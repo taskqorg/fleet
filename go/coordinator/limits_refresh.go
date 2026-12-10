@@ -17,6 +17,7 @@ import (
 
 func init() {
 	op("subscription_limits_refresh", subscriptionLimitsRefresh)
+	hostRoute(contract.RouteAccountsAntigravityQuota, hostAntigravityQuota)
 }
 
 const defaultLimitRefreshMs = 300_000
@@ -198,4 +199,46 @@ func requestLimitProbe(q *Request, id, harness string, bindings []quotaProbeBind
 		}
 	}
 	return sent, reason, nil
+}
+
+// The terminal account-inspect receipt settles under the same dispatch lock as probe admission.
+func observeLimitRefreshOutcome(q *Request, command agentCommand) error {
+	var p contract.AccountInspectPayload
+	if err := json.Unmarshal(command.Payload, &p); err != nil || p.Harness != "antigravity" || deref(p.Mode) != "limits" || p.AccountId == "" {
+		return nil
+	}
+	const rule = "account-limit-refresh"
+	cause := rule + ":" + p.AccountId
+	if command.Status == "completed" {
+		return problemClose(q, cause)
+	}
+	failures, err := q.db().AccountLimitRefreshFailures(q.ctx(), &p.AccountId)
+	if err != nil || failures < 3 {
+		return err
+	}
+	return problemRaise(q, rule, Problem{
+		Cause: cause, Rule: rule,
+		Text: "Quota refresh failed at least three times in a row for " + p.AccountId,
+		Data: struct {
+			AccountID string `json:"accountId"`
+		}{p.AccountId},
+	})
+}
+
+func hostAntigravityQuota(q *Request, req *contract.AntigravityQuotaRequest) (contract.AntigravityQuotaReply, error) {
+	var reply contract.AntigravityQuotaReply
+	if req.HostId != hostOf(q) || req.Binding == "" {
+		return reply, fail(403, "Host or binding rejected")
+	}
+	row, err := q.db().AccountAntigravityQuotaDeferral(q.ctx(), db.AccountAntigravityQuotaDeferralParams{HostID: req.HostId, Binding: req.Binding})
+	if err != nil {
+		return reply, err
+	}
+	if !row.Registered {
+		return reply, fail(404, "Antigravity binding is not registered on this host")
+	}
+	if row.ResetsAt > nowMs() {
+		reply.ResetsAt = &row.ResetsAt
+	}
+	return reply, nil
 }
