@@ -1290,13 +1290,16 @@ func TestDeliveryRecoveryDraftConflictAndFingerprint(t *testing.T) {
 	if got := resolveMixedRung(head2, fpNewHead, "dirty"); got != deliverySameSession {
 		t.Fatalf("mixed deploy after new head push rung = %d, want %d (must reset)", got, deliverySameSession)
 	}
-	// Delayed-receipt case: if the legacy recovery turn's dispatch input already recorded head2 before head2's
-	// publishing receipt arrived, observing head2 again preserves the rung instead of resetting.
+	// Delayed-receipt case: latest publishing receipt is still head2, while the legacy recovery turn's
+	// dispatch input already recorded an isolated head3 before any head3 publishing receipt arrived.
+	// Observing head3 again preserves the rung; observing head2 resets it.
+	head3 := strings.Repeat("5", 40)
+	fpHead3 := (deliveryRecoveryObservation{head: head3, mergeState: "dirty", base: forgeBaseState("github", "false", "dirty", false, head3, readAt)}).fingerprint(deliveryRebase)
 	delayedRun := newID()
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,session_id,directed_by,started_at,data)
 		VALUES($1,'agent_run','succeeded','confirmed','specq',$2,$3,$4,now(),$5)`,
 		delayedRun, taskID, sid, testOwnerEmail, jsonBytes(doc{"dispatch": doc{
-			"input": fmt.Sprintf("Fleet delivery recovery for https://github.com/invented/repo/pull/99 at %s targeting main.", head2),
+			"input": fmt.Sprintf("Fleet delivery recovery for https://github.com/invented/repo/pull/99 at %s targeting main.", head3),
 		}}))
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		return audit(q, "task:"+taskID, "delivery-recovery-admission", nil, deliveryRecoveryAdmission{
@@ -1305,10 +1308,10 @@ func TestDeliveryRecoveryDraftConflictAndFingerprint(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got := resolveMixedRung(head2, fpNewHead, "dirty"); got != deliveryStrongerClass {
+	if got := resolveMixedRung(head3, fpHead3, "dirty"); got != deliveryStrongerClass {
 		t.Fatalf("mixed deploy delayed-receipt same observed head rung = %d, want %d (must not reset)", got, deliveryStrongerClass)
 	}
-	if got := resolveMixedRung(head1, fpDirty, "dirty"); got != deliverySameSession {
+	if got := resolveMixedRung(head2, fpNewHead, "dirty"); got != deliverySameSession {
 		t.Fatalf("mixed deploy delayed-receipt different head rung = %d, want %d (must reset)", got, deliverySameSession)
 	}
 }
@@ -1645,5 +1648,44 @@ func TestPR1856TimelineReplay(t *testing.T) {
 	e.opInto(t, "publishing_status", doc{"projectId": "fleet", "branch": branch}, e.ownerHeaders(), &unknownReply)
 	if !strings.Contains(deref(unknownReply.Advice), "base: unknown") {
 		t.Fatalf("publishing_status advice without base record = %q, want base: unknown", deref(unknownReply.Advice))
+	}
+
+	// Step 7: PR #1856 has a draft receipt without mergeability fields for unknownHead; if the cache
+	// (or another SQL receipt) reports a conflict for PR #1857 on the same branch and head,
+	// headBaseAdvice without a PR number MUST return base: unknown instead of PR #1857's conflict.
+	recordDeliveryBaseObservation("fleet", "github", "github.com", githubPublicRepo, 1857, branch, "main",
+		forgeBaseState("github", "CONFLICTING", "DIRTY", false, unknownHead, readAt.Add(2*time.Minute)))
+	var ambigAdvice string
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		var err error
+		ambigAdvice, err = headBaseAdvice(q, "fleet", "github", "github.com", githubPublicRepo, branch, "", unknownHead, false)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ambigAdvice, "base: unknown") || strings.Contains(ambigAdvice, "base: conflicts") {
+		t.Fatalf("headBaseAdvice with receipt for #1856 (no base fields) + cache conflict for #1857 = %q, want base: unknown", ambigAdvice)
+	}
+	// Also verify SQL-only ambiguity: #1856 has a receipt without base fields, #1857 has a receipt with conflict.
+	if _, err := publishingRecordRoute(hostReq, &contract.PublishingHostRecord{
+		HostId: host, ExecutionId: &admittedID, Action: ptr("status"), ProjectId: ptr("fleet"),
+		SourceExecutionId: &admittedID, Number: 1857, State: "OPEN", IsDraft: true,
+		Provider: "github", Host: "github.com", Repo: githubPublicRepo, Kind: "pull_request",
+		Title: "PR 1857", Url: "https://github.com/taskqorg/fleet/pull/1857",
+		Branch: branch, BaseBranch: ptr("main"), HeadSha: unknownHead,
+		Mergeable: ptr("CONFLICTING"),
+		Result:    json.RawMessage(`{"mergeStateStatus":"DIRTY","observedAt":"2026-12-10T08:05:00Z"}`),
+	}); err != nil {
+		t.Fatalf("publishingRecordRoute(#1857 conflict): %v", err)
+	}
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		var err error
+		ambigAdvice, err = headBaseAdvice(q, "fleet", "github", "github.com", githubPublicRepo, branch, "", unknownHead, false)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ambigAdvice, "base: unknown") || strings.Contains(ambigAdvice, "base: conflicts") {
+		t.Fatalf("headBaseAdvice with SQL receipt for #1856 (no base fields) + SQL conflict for #1857 = %q, want base: unknown", ambigAdvice)
 	}
 }

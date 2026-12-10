@@ -468,7 +468,7 @@ func (q *Queries) DeliveryTaskNewerChange(ctx context.Context, arg DeliveryTaskN
 }
 
 const publishingHeadRecord = `-- name: PublishingHeadRecord :one
-WITH matching AS (
+WITH all_matching AS (
  SELECT a.seq, a.at, a.value, a.value->>'number' AS pr_number FROM audit_log a
  WHERE a.target = 'publishing:' || $1::text
   AND a.project_id = $2::text
@@ -479,17 +479,25 @@ WITH matching AS (
   AND ($7::text = '' OR a.value->>'number' = $7::text)
   AND coalesce(a.value->>'error', '') = ''
   AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
-  AND (
-   coalesce(a.value->>'mergeable', '') <> ''
-   OR a.value->'result' ? 'mergeStateStatus'
-   OR a.value->'result' ? 'mergeable'
-   OR a.value->'result' ? 'has_conflicts'
-  )
+),
+with_base AS (
+ SELECT seq, at, value FROM all_matching
+ WHERE coalesce(value->>'mergeable', '') <> ''
+  OR value->'result' ? 'mergeStateStatus'
+  OR value->'result' ? 'mergeable'
+  OR value->'result' ? 'has_conflicts'
+ ORDER BY seq DESC LIMIT 1
+),
+summary AS (
+ SELECT
+  count(DISTINCT pr_number) FILTER (WHERE coalesce(pr_number, '') <> '')::bigint AS distinct_numbers,
+  coalesce(min(pr_number) FILTER (WHERE coalesce(pr_number, '') <> ''), '')::text AS only_number
+ FROM all_matching
+ HAVING count(*) > 0
 )
-SELECT m.at, m.value,
- (SELECT count(DISTINCT pr_number) FROM matching WHERE coalesce(pr_number, '') <> '')::bigint AS distinct_numbers
-FROM matching m
-ORDER BY m.seq DESC LIMIT 1
+SELECT wb.at, wb.value, s.distinct_numbers, s.only_number
+FROM summary s
+LEFT JOIN with_base wb ON true
 `
 
 type PublishingHeadRecordParams struct {
@@ -503,9 +511,10 @@ type PublishingHeadRecordParams struct {
 }
 
 type PublishingHeadRecordRow struct {
-	At              time.Time
+	At              *time.Time
 	Value           []byte
 	DistinctNumbers int64
+	OnlyNumber      string
 }
 
 func (q *Queries) PublishingHeadRecord(ctx context.Context, arg PublishingHeadRecordParams) (PublishingHeadRecordRow, error) {
@@ -519,6 +528,11 @@ func (q *Queries) PublishingHeadRecord(ctx context.Context, arg PublishingHeadRe
 		arg.PrNumber,
 	)
 	var i PublishingHeadRecordRow
-	err := row.Scan(&i.At, &i.Value, &i.DistinctNumbers)
+	err := row.Scan(
+		&i.At,
+		&i.Value,
+		&i.DistinctNumbers,
+		&i.OnlyNumber,
+	)
 	return i, err
 }

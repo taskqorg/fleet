@@ -163,13 +163,24 @@ func headBaseAdvice(q *Request, projectID, provider, host, repo, branch, prNumbe
 		if prNumber == "" && row.DistinctNumbers > 1 {
 			return formatBaseUnknown(headSha), nil
 		}
-		var record contract.PublishingHostRecord
-		if json.Unmarshal(row.Value, &record) == nil {
-			facts := publishingFacts(record)
-			best = baseStateFromPublishingRecord(record, facts, publishingRecordReadAt(record, row.At))
-			bestBranch = firstString(deref(record.BaseBranch), "main")
-			hasBest = true
-			sqlNumber = record.Number
+		if n, perr := strconv.ParseInt(row.OnlyNumber, 10, 64); perr == nil && n > 0 {
+			sqlNumber = n
+		}
+		if len(row.Value) > 0 {
+			var record contract.PublishingHostRecord
+			if json.Unmarshal(row.Value, &record) == nil {
+				facts := publishingFacts(record)
+				var fallbackAt time.Time
+				if row.At != nil {
+					fallbackAt = *row.At
+				}
+				best = baseStateFromPublishingRecord(record, facts, publishingRecordReadAt(record, fallbackAt))
+				bestBranch = firstString(deref(record.BaseBranch), "main")
+				hasBest = true
+				if record.Number > 0 {
+					sqlNumber = record.Number
+				}
+			}
 		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
