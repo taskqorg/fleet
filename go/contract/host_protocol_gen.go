@@ -2795,6 +2795,7 @@ type PollReply struct {
 	Diagnose               *bool                  `json:"diagnose,omitempty"`
 	InventoryDiagnosticAck *int64                 `json:"inventoryDiagnosticAck,omitempty"`
 	ReadinessTargets       []HostReadinessTarget  `json:"readinessTargets,omitempty"`
+	ReadinessTargetsSynced *bool                  `json:"readinessTargetsSynced,omitempty"`
 	Target                 *string                `json:"target,omitempty"`
 }
 

@@ -128,22 +128,22 @@ func bindingSignInExpired(b accountBinding, now int64) bool {
 	}
 }
 
-// cachedReadinessTargets returns the cached readiness targets for host with zero DB queries during polls.
-// Once initialized, returns a non-nil empty slice when a host has no targets so removed targets clear on the executor.
-func (a *App) cachedReadinessTargets(host string) []contract.HostReadinessTarget {
+// cachedReadinessTargets returns the cached readiness targets for host with zero DB queries during polls,
+// plus whether targets have been initialized so the executor can distinguish an empty target list from unset.
+func (a *App) cachedReadinessTargets(host string) ([]contract.HostReadinessTarget, bool) {
 	if a == nil || host == "" {
-		return nil
+		return nil, false
 	}
 	a.envMu.RLock()
 	initialized := a.readinessTargets != nil
 	xs := a.readinessTargets[host]
 	a.envMu.RUnlock()
 	if !initialized {
-		return nil
+		return nil, false
 	}
 	out := make([]contract.HostReadinessTarget, len(xs))
 	copy(out, xs)
-	return out
+	return out, true
 }
 
 func (a *App) setReadinessTargets(targets map[string][]contract.HostReadinessTarget) {
@@ -617,14 +617,16 @@ func syncReadinessProblems(q *Request, now int64) error {
 			}
 		}
 
-		// Also inspect forgeLogins for projects configured on this host (covers hosts whose forgeLoginReport
-		// already observed ok=false even before ReadinessTargets round-trips).
+		// Also inspect forgeLogins for projects configured on this host AND any host-reported failed forge login
+		// (e.g. windows reporting a failed gitlab.ufobe.com check even when checkouts are GitHub-only).
 		forgeLoginOK := map[string]bool{}
+		coveredHostForge := map[string]bool{}
 		for _, fl := range o.ForgeLogins {
 			forgeLoginOK[strings.ToLower(fl.Provider)+"|"+strings.ToLower(fl.Host)] = fl.Ok
 		}
 		for _, fp := range forgesByHost[hostID] {
 			rKey := fp.project + "|" + fp.provider + "|" + fp.forgeHost
+			coveredHostForge[fp.provider+"|"+fp.forgeHost] = true
 			cause := fmt.Sprintf("problem:readiness:forge-credentials:%s:%s:%s:%s", hostID, fp.project, fp.provider, fp.forgeHost)
 			if state, seen := forgeReported[rKey]; seen {
 				if state == contract.ReadinessProbeStateNotMeasured || state == contract.ReadinessProbeStateUnknown || state == contract.ReadinessProbeStatePassed {
@@ -673,14 +675,68 @@ func syncReadinessProblems(q *Request, now int64) error {
 				})
 			}
 		}
+		for _, fl := range o.ForgeLogins {
+			provider := strings.ToLower(fl.Provider)
+			fhost := strings.ToLower(fl.Host)
+			if provider == "" || fhost == "" || coveredHostForge[provider+"|"+fhost] {
+				continue
+			}
+			cause := fmt.Sprintf("problem:readiness:forge-credentials:%s::%s:%s", hostID, provider, fhost)
+			if fl.Ok {
+				confirmedStates[cause] = contract.ReadinessProbeStatePassed
+				continue
+			}
+			confirmedStates[cause] = contract.ReadinessProbeStateFailed
+			pLabel := readinessProviderLabel(provider)
+			title := pLabel + " credentials missing"
+			remedy := fmt.Sprintf("Sign in to %s on %s.", pLabel, hostID)
+			scope := readinessScope(hostID, fhost)
+			finding := readinessFinding{
+				ID:     cause,
+				Title:  title,
+				Scope:  scope,
+				Remedy: remedy,
+				Actor:  admin,
+				Href:   "/access",
+				Label:  "Open " + pLabel + " access",
+			}
+			add(Problem{
+				Cause:       cause,
+				Rule:        "readiness-forge-credentials",
+				Severity:    contract.ProblemSeverityNormal,
+				RefreshText: true,
+				RefreshData: true,
+				Text:        fmt.Sprintf("%s (%s). %s · %s", title, scope, admin, remedy),
+				Data: readinessProblemData{
+					HostID:    hostID,
+					Check:     readinessCheckForgeLogin,
+					Readiness: finding,
+				},
+			})
+		}
+	}
+
+	activeHostProject := map[string]bool{}
+	for h, ts := range targetsByHost {
+		for _, t := range ts {
+			activeHostProject[h+"|"+t.Project] = true
+		}
 	}
 
 	hold := func(open db.ProblemsOpenOfSourceRow) (*Problem, bool, error) {
-		parts := strings.SplitN(open.Cause, ":", 5)
+		parts := strings.SplitN(open.Cause, ":", 6)
 		if len(parts) >= 4 && parts[0] == "problem" && parts[1] == "readiness" && parts[3] != "" {
 			kind, hostID := parts[2], parts[3]
 			if _, online := onlineHosts[hostID]; !online {
 				return nil, true, nil // hold while the host is offline
+			}
+			// If a project-scoped target was removed from this host, allow the Problem to close.
+			if (kind == "worktree-readonly" || kind == "forge-credentials") && len(parts) >= 5 && parts[4] != "" {
+				if !activeHostProject[hostID+"|"+parts[4]] {
+					if _, seen := confirmedStates[open.Cause]; !seen {
+						return nil, false, nil
+					}
+				}
 			}
 			// For executor-reported checks, hold during remeasurement/unknown or omitted reports
 			// rather than closing without a confirmed passing observation.

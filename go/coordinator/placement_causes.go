@@ -341,6 +341,8 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 			return RefusalSubscriptionLimit, "subscription:" + subID
 		case rest == "not-ready":
 			return RefusalSubscriptionNotReady, "subscription:" + subID
+		case rest == "signin-expired":
+			return RefusalReadinessSignInExpired, "subscription:" + subID
 		case rest == "refused":
 			return RefusalSubscriptionRefused, "subscription:" + subID
 		case rest == "harness":
@@ -384,6 +386,8 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 			return RefusalHostWorkspaceVersion, res
 		case rest == "antigravity-sandbox-write":
 			return RefusalHostAntigravitySandboxWrite, res
+		case rest == "antigravity-sandbox-measuring":
+			return RefusalHostAntigravitySandboxMeasuring, res
 		case rest == "worktree-readonly":
 			return RefusalHostWorktreeReadOnly, res
 		case rest == "review-harness":

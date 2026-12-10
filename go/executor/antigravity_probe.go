@@ -20,11 +20,23 @@ import (
 
 const (
 	antigravityWriteRecheck     = 10 * time.Minute
+	antigravityTimeoutRetry     = 2 * time.Minute
 	antigravityMeasuringUnknown = 30 * time.Minute
 	antigravityProbeSandbox     = true
 	gitfileFailure              = "fatal: gitfile does not point to a valid repository"
 	antigravityProofFile        = "antigravity-sandbox-probe.json"
 )
+
+func isAntigravityProbeTimeout(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no answer from the cli") || strings.Contains(msg, "timed out") || strings.Contains(msg, "deadline exceeded")
+}
 
 type antigravityProbeKey struct {
 	executable, version, account string
@@ -191,7 +203,7 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 	if c.proof == nil && c.measuringSince.IsZero() {
 		c.measuringSince = now
 	}
-	if !c.busy && (c.proof == nil || now.Sub(c.checked) >= antigravityWriteRecheck) {
+	if !c.busy && ((c.proof == nil && (c.checked.IsZero() || now.Sub(c.checked) >= antigravityTimeoutRetry)) || (c.proof != nil && now.Sub(c.checked) >= antigravityWriteRecheck)) {
 		c.busy = true
 		epoch := c.epoch
 		storePath := c.storePath
@@ -202,6 +214,12 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 			defer c.mu.Unlock()
 			c.busy = false
 			if c.epoch != epoch {
+				return
+			}
+			// A timeout / no-answer from the CLI is not a confirmed write failure: keep measuring
+			// (transitioning to unknown after 30m) and retry after antigravityTimeoutRetry.
+			if isAntigravityProbeTimeout(err) {
+				c.checked = time.Now()
 				return
 			}
 			c.checked = time.Now()

@@ -27,7 +27,7 @@ const (
 )
 
 type worktreeProbeKey struct {
-	project, harness, account string
+	project, checkout, harness, account string
 }
 
 type worktreeProbeSlot struct {
@@ -48,10 +48,10 @@ type hostReadinessCache struct {
 }
 
 func (c *hostReadinessCache) setTargets(targets []contract.HostReadinessTarget) {
-	if targets == nil {
-		return
-	}
 	cp := slices.Clone(targets)
+	if cp == nil {
+		cp = []contract.HostReadinessTarget{}
+	}
 	c.mu.Lock()
 	c.targets = cp
 	c.mu.Unlock()
@@ -241,7 +241,7 @@ func (c *hostReadinessCache) observeAll(
 			if t.CheckoutPath != nil {
 				checkout = *t.CheckoutPath
 			}
-			key := worktreeProbeKey{project: t.Project, harness: b.Harness, account: name}
+			key := worktreeProbeKey{project: t.Project, checkout: checkout, harness: b.Harness, account: name}
 			activeKeys[key] = true
 			sig := sessions + "|" + checkout + "|" + b.Executable + "|" + ver
 			out = append(out, c.observeWorktreeWrite(key, sig, sessions, checkout, now))

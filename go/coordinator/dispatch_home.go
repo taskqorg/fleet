@@ -52,12 +52,19 @@ func (d *dispatchSpec) selectHarness(harness string) {
 // continuationHostWait bounds an offline, updating or unmeasured-capability home hold (work allocation B12).
 const continuationHostWait = int64(15 * time.Minute / time.Millisecond)
 
-// antigravitySandboxWrite names a host's absent Antigravity sandbox write capability: the skip cause in placement, the
-// host Problem and its rule (execution and dispatch contract, readiness and placement).
-const antigravitySandboxWrite = "antigravity-sandbox-write"
+// antigravitySandboxWrite names a host's confirmed failed Antigravity sandbox write capability;
+// antigravitySandboxMeasuring names a pending (not-measured/unknown) probe so ClassifyCauseString keeps it passing.
+const (
+	antigravitySandboxWrite     = "antigravity-sandbox-write"
+	antigravitySandboxMeasuring = "antigravity-sandbox-measuring"
+)
 
 func antigravitySandboxWriteCause(host string) string {
 	return "host:" + host + ":" + antigravitySandboxWrite
+}
+
+func antigravitySandboxMeasuringCause(host string) string {
+	return "host:" + host + ":" + antigravitySandboxMeasuring
 }
 
 // probeWaits: the candidate set has a home whose capability is absent with no failed probe. The home need not be
@@ -168,14 +175,14 @@ func (a *App) placeContinuation(cs []*candidate, k *dispatchContext, x dispatchS
 			forced = e.HomeUpdateWaitSince != nil && now-*e.HomeUpdateWaitSince >= continuationHostWait
 		case home.Cause == "placement:home-login" || strings.HasPrefix(home.Cause, "placement:only:"):
 			forced = true
-		case home.Cause == antigravitySandboxWriteCause(host):
+		case home.Cause == antigravitySandboxWriteCause(host) || home.Cause == antigravitySandboxMeasuringCause(host):
 			// The capability is also absent with no failure: after a restart, a version or login change or an
 			// invalidated proof. Only a failed probe in the host's last poll moves at once; absence alone holds the
 			// home for the wait.
 			home.probeWait = !k.sandboxRefused[host]
 			forced = !home.probeWait || e.HomeProbeWaitSince != nil && now-*e.HomeProbeWaitSince >= continuationHostWait
 		case strings.HasPrefix(home.Cause, "subscription:"):
-			for _, suffix := range []string{":not-ready", ":paused", ":refused", ":limit", ":not-taken"} {
+			for _, suffix := range []string{":not-ready", ":signin-expired", ":paused", ":refused", ":limit", ":not-taken"} {
 				forced = forced || strings.HasSuffix(home.Cause, suffix)
 			}
 			forced = forced || strings.HasPrefix(home.Cause, "subscription:"+account+":model:")

@@ -1247,11 +1247,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				case contract.CapabilityAntigravitySandboxWriteV1:
 					if since := k.sandboxMeasuring[id]; since > 0 {
 						hhmm := time.UnixMilli(since).UTC().Format("15:04")
-						skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: measuring since "+hhmm, antigravitySandboxWriteCause(id))
+						skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: measuring since "+hhmm, antigravitySandboxMeasuringCause(id))
 					} else if k.sandboxRefused[id] {
 						skip(RefusalHostAntigravitySandboxWrite, id+" antigravity sandbox lacks write access to worktree and git directory", antigravitySandboxWriteCause(id))
 					} else {
-						skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: unknown", antigravitySandboxWriteCause(id))
+						skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: unknown", antigravitySandboxMeasuringCause(id))
 					}
 				default:
 					skip(RefusalHostCapabilityVersion, id+" executor lacks "+string(mc)+"; update required", "host:"+id+":"+string(mc)+"-version")
@@ -2279,7 +2279,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			afterCommit(q, func() { st.addSubscriptions(blocked, cur.CreatedAt) })
 		}
 		if (eligibility || subscriptionCause(first) == "") && cause != contract.ForgePermissionDenied &&
-			!strings.HasSuffix(cause, ":"+antigravitySandboxWrite) && !isBackpressureCause(cause) {
+			!strings.HasSuffix(cause, ":"+antigravitySandboxWrite) && !strings.HasSuffix(cause, ":"+antigravitySandboxMeasuring) && !isBackpressureCause(cause) {
 			s := dispatchStall{reason: reason, director: deref(cur.DirectedBy), ask: holder, projectID: deref(cur.projectID())}
 			if first != nil && first.unprobedModel {
 				s.fix = unprobedModelFix
@@ -2428,7 +2428,7 @@ func pinnedHostLacks(e *dispatchExecution, cs []*candidate) bool {
 }
 
 // dispatchStallCauses: the causes a dispatch pass raises and closes (problemsSet).
-const dispatchStallCauses = `^(subscription|placement|director|execution):|^host:(?![^:]+:` + antigravitySandboxWrite + `$)|^budget:.*:reached$`
+const dispatchStallCauses = `^(subscription|placement|director|execution):|^host:(?![^:]+:(` + antigravitySandboxWrite + `|` + antigravitySandboxMeasuring + `)$)|^budget:.*:reached$`
 
 // claimRow locks an execution's row for this transaction and returns it while it is still claimable, nil otherwise.
 // executionStop takes the same row lock; every dispatch write of a queued execution goes through here.

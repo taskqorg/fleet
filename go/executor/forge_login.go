@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"sort"
 	"strings"
@@ -103,9 +104,12 @@ func forgeLoginCheckState(provider, host string) contract.ReadinessProbeState {
 	if provider == "gitlab" {
 		name, field = "glab", "username"
 	}
-	out, err := boundedOutput(forgeCommand(ctx, name, "api", "--hostname", host, "user"), probeWait)
+	cmd := forgeCommand(ctx, name, "api", "--hostname", host, "user")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := boundedOutput(cmd, probeWait)
 	if err != nil {
-		msg := strings.ToLower(err.Error() + " " + string(out))
+		msg := strings.ToLower(err.Error() + " " + string(out) + " " + stderr.String())
 		if strings.Contains(msg, "401") || strings.Contains(msg, "unauthorized") ||
 			strings.Contains(msg, "not logged") || strings.Contains(msg, "no token") ||
 			strings.Contains(msg, "invalid token") || strings.Contains(msg, "authentication") {
@@ -150,6 +154,9 @@ func forgeLoginReport() []contract.ForgeLogin {
 	defer forgeLogins.Unlock()
 	out := []contract.ForgeLogin{}
 	for key, at := range forgeLogins.at {
+		if forgeLogins.state[key] == contract.ReadinessProbeStateUnknown {
+			continue
+		}
 		provider, host, _ := strings.Cut(key, "|")
 		ms := at.UnixMilli()
 		out = append(out, contract.ForgeLogin{Provider: provider, Host: host, Ok: forgeLogins.ok[key], CheckedAt: &ms})

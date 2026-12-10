@@ -1629,7 +1629,11 @@ replyNow:
 	if len(loginCodes) == 0 && ctx.Err() == nil {
 		loginCodes = a.takeLoginCodes(host, b.ActiveAccountLogins)
 	}
-	reply := contract.PollReply{Commands: out, AccountLoginCodes: loginCodes, ReadinessTargets: a.cachedReadinessTargets(host), Target: target, AutoUpdate: ptr(autoUpdateOf(q.host)), InventoryDiagnosticAck: inventoryDiagnosticAck}
+	readinessTargets, readinessSynced := a.cachedReadinessTargets(host)
+	reply := contract.PollReply{Commands: out, AccountLoginCodes: loginCodes, ReadinessTargets: readinessTargets, Target: target, AutoUpdate: ptr(autoUpdateOf(q.host)), InventoryDiagnosticAck: inventoryDiagnosticAck}
+	if readinessSynced {
+		reply.ReadinessTargetsSynced = ptr(true)
+	}
 	if pollWantsDiagnosis(q, host) {
 		reply.Diagnose = ptr(true)
 	}

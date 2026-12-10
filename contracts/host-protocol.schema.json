@@ -1024,6 +1024,7 @@
         },
         "accountLoginCodes": {"type": "array", "items": {"$ref": "#/$defs/AccountLoginDelivery"}},
         "readinessTargets": {"type": "array", "items": {"$ref": "#/$defs/HostReadinessTarget"}},
+        "readinessTargetsSynced": {"type": "boolean"},
         "inventoryDiagnosticAck": {"$comment": "Inventory timestamp consumed by this poll, including replays and superseded samples.", "type": "integer"}
       }
     },

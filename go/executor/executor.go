@@ -612,7 +612,9 @@ func (e *executor) sendCommandPoll(ctx context.Context, route string, wait time.
 			if reply.AutoUpdate != nil {
 				sig.AutoUpdate = *reply.AutoUpdate
 			}
-			if reply.ReadinessTargets != nil {
+			if reply.ReadinessTargetsSynced != nil && *reply.ReadinessTargetsSynced {
+				e.readinessCache.setTargets(reply.ReadinessTargets)
+			} else if len(reply.ReadinessTargets) > 0 {
 				e.readinessCache.setTargets(reply.ReadinessTargets)
 			}
 		}

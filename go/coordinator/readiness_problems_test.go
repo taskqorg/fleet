@@ -235,6 +235,15 @@ func TestSyncReadinessProblemsAllFourStatesAndRecovery(t *testing.T) {
 	}, now) {
 		t.Fatal("failed timeout login should remain expired")
 	}
+	if code, _ := ClassifyCauseString(antigravitySandboxMeasuringCause(host)); code != RefusalHostAntigravitySandboxMeasuring {
+		t.Fatalf("ClassifyCauseString(measuring) = %q, want %q", code, RefusalHostAntigravitySandboxMeasuring)
+	}
+	if def, ok := LookupRefusalCause(RefusalHostAntigravitySandboxMeasuring); !ok || def.Class != ClassPassing {
+		t.Fatalf("RefusalHostAntigravitySandboxMeasuring class = %+v, want ClassPassing", def)
+	}
+	if code, _ := ClassifyCauseString("subscription:claude-work:signin-expired"); code != RefusalReadinessSignInExpired {
+		t.Fatalf("ClassifyCauseString(signin-expired) = %q, want %q", code, RefusalReadinessSignInExpired)
+	}
 
 	// Verify an omitted/not-measured poll holds open readiness Problems instead of clearing them.
 	code, reply = e.callJSON(t, "POST", "/api/hosts/poll", contract.PollRequest{

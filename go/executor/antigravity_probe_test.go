@@ -253,6 +253,31 @@ func TestAntigravitySandboxProbeRestartPersistence(t *testing.T) {
 	if _, err := os.Stat(storePath); !os.IsNotExist(err) {
 		t.Fatalf("invalidation did not remove persisted proof file: %v", err)
 	}
+
+	// An ACP timeout ("no answer from the CLI") is not a confirmed write failure:
+	// it stays not-measured, does not persist a failed proof, and becomes unknown after 30m.
+	var c5 antigravityWriteCache
+	c5.setStorePath(storePath)
+	tStart := time.Now()
+	timeoutDone := make(chan struct{})
+	if got := c5.observe(key, tStart, func() error {
+		defer close(timeoutDone)
+		return errors.New("no answer from the CLI")
+	}); !got.Measuring() {
+		t.Fatalf("initial timeout probe should be measuring, got %+v", got)
+	}
+	<-timeoutDone
+	waitIdle(&c5)
+	if got := c5.observe(key, tStart.Add(30*time.Second), func() error { t.Fatal("should not immediately re-probe before retry interval"); return nil }); !got.Measuring() || got.SinceMs() != tStart.UnixMilli() {
+		t.Fatalf("after CLI timeout should stay measuring with original since, got %+v", got)
+	}
+	if _, err := os.Stat(storePath); !os.IsNotExist(err) {
+		t.Fatalf("CLI timeout persisted a failed proof file: %v", err)
+	}
+	if got := c5.observe(key, tStart.Add(antigravityMeasuringUnknown), func() error { return errors.New("no answer from the CLI") }); !got.Unknown() || got.SinceMs() != tStart.UnixMilli() {
+		t.Fatalf("after 30m of CLI timeouts should transition to unknown, got %+v", got)
+	}
+	waitIdle(&c5)
 }
 
 func TestAntigravityOpeningToolProvisionedPath(t *testing.T) {
