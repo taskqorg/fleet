@@ -204,8 +204,12 @@ func TestWorktreeAtPushedReviewHead(t *testing.T) {
 
 func TestWorktreeRepoPathPrefersLabelledPrimaryRepo(t *testing.T) {
 	project := proj(M{
-		"repos": []M{{"id": "secondary", "remote": "https://github.com/invented/secondary.git"}},
+		"repos": []M{
+			{"id": "secondary", "remote": "https://github.com/invented/secondary.git"},
+			{"id": "primary", "remote": "https://github.com/invented/primary.git"},
+		},
 		"environments": []M{
+			{"hostId": "h1", "repo": "primary", "checkoutPath": "/srv/primary"},
 			{"hostId": "h1", "checkoutPath": "/srv/unlabelled"},
 			{"hostId": "h1", "repo": "secondary", "checkoutPath": "/srv/secondary"},
 		},
@@ -213,5 +217,23 @@ func TestWorktreeRepoPathPrefersLabelledPrimaryRepo(t *testing.T) {
 	got, ok := repoPath(nil, project, "h1")
 	if !ok || got != "/srv/secondary" {
 		t.Fatalf("repoPath = (%q, %v), want (/srv/secondary, true)", got, ok)
+	}
+	en, repo := hostEnvironment(project, "h1")
+	if en == nil || str0(en.CheckoutPath) != "/srv/secondary" || repo == nil || str0(repo.Id) != "secondary" {
+		t.Fatalf("hostEnvironment = (%+v, %+v), want secondary checkout and repo", en, repo)
+	}
+
+	// fetchOriginBranch refuses a checkout whose origin points to a different repository.
+	top := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-q", top},
+		{"-C", top, "remote", "add", "origin", "https://github.com/invented/primary.git"},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, string(out))
+		}
+	}
+	if err := fetchOriginBranch(top, project, "main"); err == nil || !strings.Contains(err.Error(), "does not match requested repository") {
+		t.Fatalf("fetchOriginBranch wrong origin err = %v, want mismatch error", err)
 	}
 }

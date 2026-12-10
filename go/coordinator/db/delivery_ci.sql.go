@@ -114,7 +114,9 @@ SELECT (EXISTS (
   AND q.data->'closedChange' IS NULL
   AND (
    (strpos(q.text, $2::text) > 0
-    AND substring(q.text FROM strpos(q.text, $2::text) + length($2::text) FOR 1) !~ '^[0-9]$')
+    AND substring(q.text FROM strpos(q.text, $2::text) + length($2::text) FOR 1) !~ '^[0-9]$'
+    AND strpos(lower(q.text), 'closed') > 0
+    AND strpos(lower(q.text), 'merge') > 0)
    OR EXISTS (
     SELECT FROM problem p
     WHERE p.question_id = q.id

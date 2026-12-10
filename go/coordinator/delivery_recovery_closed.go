@@ -780,7 +780,7 @@ func readLiveGitLabBranch(ctx context.Context, a *App, project string, cc *close
 	owner, _, _ := strings.Cut(cc.Repo, "/")
 	raw, err := readGitlab(ctx, a, project, cc.Host, owner, connection, "delivery_branch", map[string]string{
 		"project_id": url.PathEscape(cc.Repo),
-		"branch":     url.PathEscape(cc.Branch),
+		"branch":     cc.Branch,
 	}, 0)
 	if err != nil {
 		var he *HTTPError

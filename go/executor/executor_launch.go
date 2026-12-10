@@ -396,15 +396,9 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	}
 	var gitAccess []string
 	if sp.Project != nil {
-		// Repo of this host's environment (env.repo), else the project's single/first repo.
-		var envRepo *string
-		for _, en := range project.Environments {
-			if str0(en.HostId) == e.host {
-				envRepo = en.Repo
-				break
-			}
-		}
-		access, err := gitEnv(project, gitRepo(project, envRepo), connectionsDir())
+		// Use the same host environment/repo binding selected for checkout.
+		_, repo := hostEnvironment(project, e.host)
+		access, err := gitEnv(project, repo, connectionsDir())
 		if err != nil {
 			return fail(1, err.Error())
 		}
@@ -472,14 +466,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		servers["project-env"] = projectEnvServer(str0(sp.ProjectId), env, workspaceSession(session, key), w)
 	}
 	if requirements.Forge != nil && *requirements.Forge {
-		var repoID *string
-		for _, env := range project.Environments {
-			if str0(env.HostId) == e.host {
-				repoID = env.Repo
-				break
-			}
-		}
-		repo := gitRepo(project, repoID)
+		_, repo := hostEnvironment(project, e.host)
 		if repo == nil {
 			repo = &contract.ProjectRepo{}
 		}

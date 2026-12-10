@@ -121,29 +121,42 @@ func reportedRoots() []string {
 	return out
 }
 
+// hostEnvironment selects this host's environment for the primary repository, preferring an
+// explicitly labelled repo match over an unlabelled fallback so checkout, credentials, and publishing agree.
+func hostEnvironment(project contract.ProjectContext, host string) (*contract.ProjectEnvironment, *contract.ProjectRepo) {
+	primary := gitRepo(project, nil)
+	var fallback *contract.ProjectEnvironment
+	for i := range project.Environments {
+		en := &project.Environments[i]
+		if str0(en.HostId) != host {
+			continue
+		}
+		if primary != nil && primary.Id != nil && en.Repo != nil && *en.Repo == *primary.Id {
+			return en, primary
+		}
+		if en.Repo == nil && fallback == nil {
+			fallback = en
+		}
+	}
+	if fallback != nil {
+		return fallback, gitRepo(project, fallback.Repo)
+	}
+	for i := range project.Environments {
+		en := &project.Environments[i]
+		if str0(en.HostId) == host {
+			return en, gitRepo(project, en.Repo)
+		}
+	}
+	return nil, primary
+}
+
 // repoPath: payload workingDirectory, else this host's checkout for the primary repo (preferring an explicitly labelled environment).
 func repoPath(workingDirectory *string, project contract.ProjectContext, host string) (string, bool) {
 	if workingDirectory != nil {
 		return *workingDirectory, true
 	}
-	var primary *string
-	if r := gitRepo(project, nil); r != nil {
-		primary = r.Id
-	}
-	var fallback string
-	for _, e := range project.Environments {
-		if str0(e.HostId) != host || e.CheckoutPath == nil {
-			continue
-		}
-		if primary != nil && e.Repo != nil && *e.Repo == *primary {
-			return *e.CheckoutPath, true
-		}
-		if e.Repo == nil && fallback == "" {
-			fallback = *e.CheckoutPath
-		}
-	}
-	if fallback != "" {
-		return fallback, true
+	if en, _ := hostEnvironment(project, host); en != nil && en.CheckoutPath != nil {
+		return *en.CheckoutPath, true
 	}
 	return "", false
 }
@@ -179,10 +192,24 @@ func gitFetch(top string, project contract.ProjectContext) bool {
 	return c.Run() == nil
 }
 
-// fetchOriginBranch fetches one exact remote branch head into refs/remotes/origin/<branch>,
-// failing when the branch does not exist on origin rather than reusing a stale tracking ref.
+// fetchOriginBranch verifies the checkout's origin matches the primary repo (when configured)
+// and fetches one exact remote branch head into refs/remotes/origin/<branch>, failing if absent.
 func fetchOriginBranch(top string, project contract.ProjectContext, branch string) error {
-	access, err := gitEnv(project, gitRepo(project, nil), connectionsDir())
+	primary := gitRepo(project, nil)
+	if primary != nil && str0(primary.Remote) != "" {
+		if want, ok := contract.ParseRepoRemote(*primary.Remote, str0(primary.Forge), str0(primary.Host)); ok {
+			out, err := hardenedGit("-C", top, "remote", "get-url", "origin").Output()
+			if err != nil {
+				return errors.New("could not read checkout origin remote")
+			}
+			originURL := strings.TrimSpace(string(out))
+			got, ok2 := contract.ParseRepoRemote(originURL, str0(primary.Forge), str0(primary.Host))
+			if !ok2 || got.Provider != want.Provider || !strings.EqualFold(got.Host, want.Host) || !strings.EqualFold(got.Slug, want.Slug) {
+				return errors.New("checkout origin does not match requested repository " + want.Provider + ":" + want.Host + "/" + want.Slug)
+			}
+		}
+	}
+	access, err := gitEnv(project, primary, connectionsDir())
 	if err != nil {
 		return err
 	}

@@ -1086,6 +1086,25 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatalf("open questions after legacy answered card = %d, want 0", openQ)
 		}
 	})
+
+	t.Run("unrelated answered Fleet question for the same change does not suppress first closure card", func(t *testing.T) {
+		project, _, taskID, _, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "unrelated-answered-allows-card", "main", false)
+		changeKey := "github:github.com/" + ref.Slug + "#42"
+		// Prior answered Fleet question for the same change key, but about forge-read access rather than closure.
+		lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,asked_by,answer)
+			VALUES($1,$2,$3,'operator_decision','answered',$4,'fleet','granted')`,
+			newID(), project, taskID, "T-TEST · "+changeKey+". Forge read failed with 403; grant repository access.")
+
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+
+		var openQ int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&openQ); err != nil {
+			t.Fatal(err)
+		}
+		if openQ != 1 {
+			t.Fatalf("open questions after unrelated answered card = %d, want 1", openQ)
+		}
+	})
 }
 
 func TestDeliveryClosedGitLabReopenVerification(t *testing.T) {
@@ -1161,6 +1180,16 @@ func TestDeliveryClosedGitLabReopenVerification(t *testing.T) {
 		complete := `{"iid":42,"state":"opened","source_project_id":7,"target_project_id":7,"source_branch":"fleet/topic","target_branch":"main","sha":"` + head + `"}`
 		if err := verifyGitLabReopenResponse([]byte(complete), cc); err != nil {
 			t.Fatalf("complete: err=%v, want nil", err)
+		}
+	})
+
+	t.Run("GitLab delivery_branch gateway tool accepts raw slash branch names", func(t *testing.T) {
+		spec := gatewayProviders["gitlab"].Tools["delivery_branch"]
+		if _, err := forgeGatewayBody("gitlab", spec, map[string]string{
+			"project_id": "group%2Fapp",
+			"branch":     "fleet/topic",
+		}); err != nil {
+			t.Fatalf("raw slash branch rejected by gateway spec: %v", err)
 		}
 	})
 }
