@@ -959,13 +959,48 @@ func sameQuestionOptions(a, b []byte) bool {
 	return string(jsonBytes(av)) == string(jsonBytes(bv))
 }
 
+// sameDeliveryAuthorityTerms ensures in-place reuse never changes the consequences, policy binding,
+// or target of an already-delivered delivery authority decision under the same question ID.
+func sameDeliveryAuthorityTerms(existingData, nextData []byte) bool {
+	prev, prevOK := deliveryAuthorityOf(existingData)
+	next, nextOK := deliveryAuthorityOf(nextData)
+	if !prevOK && !nextOK {
+		return true
+	}
+	if prevOK != nextOK {
+		return false
+	}
+	return string(jsonBytes(prev.Decision)) == string(jsonBytes(next.Decision)) &&
+		string(jsonBytes(prev.Policy)) == string(jsonBytes(next.Policy)) &&
+		string(jsonBytes(prev.Target)) == string(jsonBytes(next.Target))
+}
+
+// questionNeedsCriticalNotification is true when a Problem has risen to critical while its open
+// question was created at a non-critical severity (low or normal), so one fresh critical alert is due.
+func questionNeedsCriticalNotification(p db.Problem, rawData []byte) bool {
+	if p.Severity != string(contract.ProblemSeverityCritical) {
+		return false
+	}
+	var meta struct {
+		NotifySeverity string `json:"notifySeverity"`
+	}
+	_ = json.Unmarshal(rawData, &meta)
+	return meta.NotifySeverity == string(contract.ProblemSeverityInfo) || meta.NotifySeverity == string(contract.ProblemSeverityNormal)
+}
+
 func askProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string) (contract.ProblemEscalateReply, error) {
 	existing, err := reusableTaskDecision(q, ask, false)
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err
 	}
 	if existing.ID != "" {
-		return contract.ProblemEscalateReply{Problem: problemOut(q, p), QuestionId: existing.ID, Reused: ptr(true)}, nil
+		sameProblem := (p.Cause != "" && deref(existing.Cause) == p.Cause) || (p.QuestionID != nil && *p.QuestionID == existing.ID)
+		if !sameProblem {
+			if !sameDeliveryAuthorityTerms(existing.Data, ask.Data) {
+				return contract.ProblemEscalateReply{}, fail(409, "The open authority decision has different terms")
+			}
+			return contract.ProblemEscalateReply{Problem: problemOut(q, p), QuestionId: existing.ID, Reused: ptr(true)}, nil
+		}
 	}
 	return createProblemDecision(q, p, ask, holder)
 }
@@ -988,55 +1023,81 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 			if !sameQuestionOptions(existing.Options, ask.Options) {
 				return contract.ProblemEscalateReply{}, fail(409, "The open escalation has different answer options")
 			}
-			if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
-				ID: existing.ID, Text: ask.Text, Options: ask.Options, Data: data,
-			}); err != nil {
-				return contract.ProblemEscalateReply{}, err
+			if !sameDeliveryAuthorityTerms(existing.Data, data) {
+				return contract.ProblemEscalateReply{}, fail(409, "The open authority decision has different terms")
 			}
-			if err := withdrawDuplicateProblemQuestions(q, p, existing.ID); err != nil {
-				return contract.ProblemEscalateReply{}, err
-			}
-			reply, err := ensureProblemEscalationLink(q, p, existing.ID)
-			if err != nil {
-				return contract.ProblemEscalateReply{}, err
-			}
-			reply.Reused = ptr(true)
-			return reply, nil
-		}
-		openRows, err := q.db().ProblemOpenQuestions(q.ctx(), db.ProblemOpenQuestionsParams{
-			ProblemID: p.ID, QuestionID: p.QuestionID,
-		})
-		if err != nil {
-			return contract.ProblemEscalateReply{}, err
-		}
-		if len(openRows) > 0 {
-			kept := openRows[0]
-			if !sameQuestionOptions(kept.Options, ask.Options) {
-				return contract.ProblemEscalateReply{}, fail(409, "The open escalation has different answer options")
-			}
-			if err := q.db().QuestionSetCause(q.ctx(), db.QuestionSetCauseParams{ID: kept.ID, Cause: p.Cause}); err != nil {
-				return contract.ProblemEscalateReply{}, err
-			}
-			if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
-				ID: kept.ID, Text: ask.Text, Options: ask.Options, Data: data,
-			}); err != nil {
-				return contract.ProblemEscalateReply{}, err
-			}
-			if len(openRows) > 1 {
-				dups := make([]string, 0, len(openRows)-1)
-				for _, dup := range openRows[1:] {
-					dups = append(dups, dup.ID)
-				}
-				if err := questionsWithdrawReason(q, dups, supersededSameCauseReason); err != nil {
+			if questionNeedsCriticalNotification(p, existing.Data) {
+				if err := questionsWithdrawReason(q, []string{existing.ID}, supersededSameCauseReason); err != nil {
 					return contract.ProblemEscalateReply{}, err
 				}
+				if err := withdrawDuplicateProblemQuestions(q, p, ""); err != nil {
+					return contract.ProblemEscalateReply{}, err
+				}
+			} else {
+				if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
+					ID: existing.ID, Text: ask.Text, Options: ask.Options, Data: data,
+				}); err != nil {
+					return contract.ProblemEscalateReply{}, err
+				}
+				if err := withdrawDuplicateProblemQuestions(q, p, existing.ID); err != nil {
+					return contract.ProblemEscalateReply{}, err
+				}
+				reply, err := ensureProblemEscalationLink(q, p, existing.ID)
+				if err != nil {
+					return contract.ProblemEscalateReply{}, err
+				}
+				reply.Reused = ptr(true)
+				return reply, nil
 			}
-			reply, err := ensureProblemEscalationLink(q, p, kept.ID)
+		} else {
+			openRows, err := q.db().ProblemOpenQuestions(q.ctx(), db.ProblemOpenQuestionsParams{
+				ProblemID: p.ID, QuestionID: p.QuestionID,
+			})
 			if err != nil {
 				return contract.ProblemEscalateReply{}, err
 			}
-			reply.Reused = ptr(true)
-			return reply, nil
+			if len(openRows) > 0 {
+				kept := openRows[0]
+				if !sameQuestionOptions(kept.Options, ask.Options) {
+					return contract.ProblemEscalateReply{}, fail(409, "The open escalation has different answer options")
+				}
+				if !sameDeliveryAuthorityTerms(kept.Data, data) {
+					return contract.ProblemEscalateReply{}, fail(409, "The open authority decision has different terms")
+				}
+				if questionNeedsCriticalNotification(p, kept.Data) {
+					ids := make([]string, 0, len(openRows))
+					for _, row := range openRows {
+						ids = append(ids, row.ID)
+					}
+					if err := questionsWithdrawReason(q, ids, supersededSameCauseReason); err != nil {
+						return contract.ProblemEscalateReply{}, err
+					}
+				} else {
+					if err := q.db().QuestionSetCause(q.ctx(), db.QuestionSetCauseParams{ID: kept.ID, Cause: p.Cause}); err != nil {
+						return contract.ProblemEscalateReply{}, err
+					}
+					if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
+						ID: kept.ID, Text: ask.Text, Options: ask.Options, Data: data,
+					}); err != nil {
+						return contract.ProblemEscalateReply{}, err
+					}
+					if len(openRows) > 1 {
+						dups := make([]string, 0, len(openRows)-1)
+						for _, dup := range openRows[1:] {
+							dups = append(dups, dup.ID)
+						}
+						if err := questionsWithdrawReason(q, dups, supersededSameCauseReason); err != nil {
+							return contract.ProblemEscalateReply{}, err
+						}
+					}
+					reply, err := ensureProblemEscalationLink(q, p, kept.ID)
+					if err != nil {
+						return contract.ProblemEscalateReply{}, err
+					}
+					reply.Reused = ptr(true)
+					return reply, nil
+				}
+			}
 		}
 	}
 	notified, err := q.db().ProblemNotifiedInCycle(q.ctx(), db.ProblemNotifiedInCycleParams{
@@ -1475,17 +1536,22 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 	}
 	code := problemCode(p.Seq)
 	if p.QuestionID != nil && p.Source != readerWatchSource && p.Source != "watchdog" {
-		if prev, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID); err == nil && prev.State == db.QuestionStateWithdrawn {
+		if prev, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID); err == nil && (prev.State == db.QuestionStateWithdrawn || (prev.State == db.QuestionStateOpen && questionNeedsCriticalNotification(p, prev.Data))) {
 			holder := firstString(deref(prev.AddressedTo), ownerEmail(q))
 			if strings.HasPrefix(holder, "bot:") {
 				holder = ownerEmail(q)
 			}
-			// Restoring a withdrawn card while the same cause stays open suppresses a second outbound Telegram notification.
 			data, _ := recordMap(prev.Data)
 			if data == nil {
 				data = map[string]json.RawMessage{}
 			}
-			data["suppressTelegram"] = jsonBytes(true)
+			if prev.State == db.QuestionStateWithdrawn {
+				// Restoring a withdrawn card while the same cause stays open suppresses a second outbound Telegram notification.
+				data["suppressTelegram"] = jsonBytes(true)
+			} else {
+				// Rising from non-critical to critical gets one fresh outbound notification.
+				delete(data, "suppressTelegram")
+			}
 			restoredText := prev.Text
 			if isCriticalSLAQuestion(p, prev.AskedBy, prev.Options, prev.Data) {
 				// Use the stable SLA wording when restoring a legacy Fleet critical SLA card so old counts do not return.

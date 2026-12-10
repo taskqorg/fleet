@@ -209,7 +209,13 @@ WHERE p.state = 'open' AND p.phase <> 'snoozed'
        ))
      )
  )
- AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state IN ('open', 'answered'))
+ AND NOT EXISTS (
+   SELECT 1 FROM question q WHERE q.id = p.question_id
+     AND (
+       q.state = 'answered'
+       OR (q.state = 'open' AND NOT (p.severity = 'critical' AND coalesce(q.data->>'notifySeverity', '') IN ('info', 'normal')))
+     )
+ )
  AND NOT (
    p.source = 'task-recovery'
    AND EXISTS (
@@ -288,20 +294,35 @@ UPDATE question SET cause = @cause::text WHERE id = @id::text AND state = 'open'
 
 -- name: QuestionUpdateInPlace :exec
 -- Never overwrite existing non-null options so delivered Telegram button indices stay bound to their original labels.
--- Preserve suppressTelegram delivery state when updating decision data in place.
-UPDATE question SET
+-- Preserve suppressTelegram, notifyCycle, and notifySeverity delivery state when updating decision data in place.
+WITH merged AS (
+  SELECT
+    id,
+    (
+      coalesce(@data::jsonb, '{}'::jsonb)
+      || CASE WHEN coalesce((data->>'suppressTelegram')::boolean, false)
+           THEN jsonb_build_object('suppressTelegram', true)
+           ELSE '{}'::jsonb END
+      || CASE WHEN data ? 'notifyCycle' AND NOT (coalesce(@data::jsonb, '{}'::jsonb) ? 'notifyCycle')
+           THEN jsonb_build_object('notifyCycle', data->'notifyCycle')
+           ELSE '{}'::jsonb END
+      || CASE WHEN data ? 'notifySeverity' AND NOT (coalesce(@data::jsonb, '{}'::jsonb) ? 'notifySeverity')
+           THEN jsonb_build_object('notifySeverity', data->'notifySeverity')
+           ELSE '{}'::jsonb END
+    ) AS next_data
+  FROM question
+  WHERE id = @id::text AND state = 'open'
+)
+UPDATE question q SET
   text = @text::text,
-  options = coalesce(options, sqlc.narg(options)::jsonb),
-  data = CASE WHEN coalesce((data->>'suppressTelegram')::boolean, false)
-    THEN jsonb_set(@data::jsonb, '{suppressTelegram}', 'true'::jsonb, true)
-    ELSE @data::jsonb END
-WHERE id = @id::text AND state = 'open'
+  options = coalesce(q.options, sqlc.narg(options)::jsonb),
+  data = m.next_data
+FROM merged m
+WHERE q.id = m.id
   AND (
-    text IS DISTINCT FROM @text::text
-    OR (options IS NULL AND sqlc.narg(options)::jsonb IS NOT NULL)
-    OR data IS DISTINCT FROM (CASE WHEN coalesce((data->>'suppressTelegram')::boolean, false)
-      THEN jsonb_set(@data::jsonb, '{suppressTelegram}', 'true'::jsonb, true)
-      ELSE @data::jsonb END)
+    q.text IS DISTINCT FROM @text::text
+    OR (q.options IS NULL AND sqlc.narg(options)::jsonb IS NOT NULL)
+    OR q.data IS DISTINCT FROM m.next_data
   );
 
 -- name: ProblemOpenQuestions :many

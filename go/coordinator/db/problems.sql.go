@@ -1445,7 +1445,13 @@ WHERE p.state = 'open' AND p.phase <> 'snoozed'
        ))
      )
  )
- AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state IN ('open', 'answered'))
+ AND NOT EXISTS (
+   SELECT 1 FROM question q WHERE q.id = p.question_id
+     AND (
+       q.state = 'answered'
+       OR (q.state = 'open' AND NOT (p.severity = 'critical' AND coalesce(q.data->>'notifySeverity', '') IN ('info', 'normal')))
+     )
+ )
  AND NOT (
    p.source = 'task-recovery'
    AND EXISTS (
@@ -2074,19 +2080,34 @@ func (q *Queries) QuestionSetCause(ctx context.Context, arg QuestionSetCausePara
 }
 
 const questionUpdateInPlace = `-- name: QuestionUpdateInPlace :exec
-UPDATE question SET
+WITH merged AS (
+  SELECT
+    id,
+    (
+      coalesce($3::jsonb, '{}'::jsonb)
+      || CASE WHEN coalesce((data->>'suppressTelegram')::boolean, false)
+           THEN jsonb_build_object('suppressTelegram', true)
+           ELSE '{}'::jsonb END
+      || CASE WHEN data ? 'notifyCycle' AND NOT (coalesce($3::jsonb, '{}'::jsonb) ? 'notifyCycle')
+           THEN jsonb_build_object('notifyCycle', data->'notifyCycle')
+           ELSE '{}'::jsonb END
+      || CASE WHEN data ? 'notifySeverity' AND NOT (coalesce($3::jsonb, '{}'::jsonb) ? 'notifySeverity')
+           THEN jsonb_build_object('notifySeverity', data->'notifySeverity')
+           ELSE '{}'::jsonb END
+    ) AS next_data
+  FROM question
+  WHERE id = $4::text AND state = 'open'
+)
+UPDATE question q SET
   text = $1::text,
-  options = coalesce(options, $2::jsonb),
-  data = CASE WHEN coalesce((data->>'suppressTelegram')::boolean, false)
-    THEN jsonb_set($3::jsonb, '{suppressTelegram}', 'true'::jsonb, true)
-    ELSE $3::jsonb END
-WHERE id = $4::text AND state = 'open'
+  options = coalesce(q.options, $2::jsonb),
+  data = m.next_data
+FROM merged m
+WHERE q.id = m.id
   AND (
-    text IS DISTINCT FROM $1::text
-    OR (options IS NULL AND $2::jsonb IS NOT NULL)
-    OR data IS DISTINCT FROM (CASE WHEN coalesce((data->>'suppressTelegram')::boolean, false)
-      THEN jsonb_set($3::jsonb, '{suppressTelegram}', 'true'::jsonb, true)
-      ELSE $3::jsonb END)
+    q.text IS DISTINCT FROM $1::text
+    OR (q.options IS NULL AND $2::jsonb IS NOT NULL)
+    OR q.data IS DISTINCT FROM m.next_data
   )
 `
 
@@ -2098,7 +2119,7 @@ type QuestionUpdateInPlaceParams struct {
 }
 
 // Never overwrite existing non-null options so delivered Telegram button indices stay bound to their original labels.
-// Preserve suppressTelegram delivery state when updating decision data in place.
+// Preserve suppressTelegram, notifyCycle, and notifySeverity delivery state when updating decision data in place.
 func (q *Queries) QuestionUpdateInPlace(ctx context.Context, arg QuestionUpdateInPlaceParams) error {
 	_, err := q.db.Exec(ctx, questionUpdateInPlace,
 		arg.Text,

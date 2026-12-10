@@ -704,4 +704,76 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'suppressTelegram', '') FROM question WHERE id = $1`, secondNormalQID).Scan(&suppressed); err != nil || suppressed != "true" {
 		t.Fatalf("expected repeat escalation on still-open normal problem to set suppressTelegram=true, got %q (%v)", suppressed, err)
 	}
+	// Successful in-place update on a reopened Problem must preserve notifyCycle/notifySeverity,
+	// so answering and re-escalating in that reopened cycle still suppresses Telegram.
+	exec(`UPDATE problem SET reopened = 1, question_id = NULL WHERE id = 'p-normal-guard'`)
+	exec(`UPDATE question SET state = 'withdrawn' WHERE id = $1`, secondNormalQID)
+	var reopenedNormalQID string
+	write(func(q *Request) error {
+		p, err := q.db().ProblemGet(q.ctx(), "p-normal-guard")
+		if err != nil {
+			return err
+		}
+		reply, err := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", Text: "Reopened prompt v1", AskedBy: ptr("fleet"), ProjectID: "fleet",
+			Data: jsonBytes(map[string]any{"problemId": p.ID}),
+		}, testOwnerEmail)
+		if err != nil {
+			return err
+		}
+		reopenedNormalQID = reply.QuestionId
+		// Update in place with fresh data lacking notifyCycle/notifySeverity.
+		p, _ = q.db().ProblemGet(q.ctx(), "p-normal-guard")
+		if _, err := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", Text: "Reopened prompt v2", AskedBy: ptr("fleet"), ProjectID: "fleet",
+			Data: jsonBytes(map[string]any{"problemId": p.ID}),
+		}, testOwnerEmail); err != nil {
+			return err
+		}
+		return nil
+	})
+	e.opInto(t, "questions_answer", doc{"questionId": reopenedNormalQID, "answer": "Noted again"}, e.ownerHeaders(), &answered)
+	var reopenedRepeatQID string
+	write(func(q *Request) error {
+		p, err := q.db().ProblemGet(q.ctx(), "p-normal-guard")
+		if err != nil {
+			return err
+		}
+		reply, err := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", Text: "Reopened follow-up", AskedBy: ptr("fleet"), ProjectID: "fleet",
+			Data: jsonBytes(map[string]any{"problemId": p.ID}),
+		}, testOwnerEmail)
+		if err != nil {
+			return err
+		}
+		reopenedRepeatQID = reply.QuestionId
+		return nil
+	})
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'suppressTelegram', '') FROM question WHERE id = $1`, reopenedRepeatQID).Scan(&suppressed); err != nil || suppressed != "true" {
+		t.Fatalf("expected in-place update on reopened problem to preserve notifyCycle and suppress repeat alert, got %q (%v)", suppressed, err)
+	}
+	// Rising from normal to critical while an open normal-severity question exists must fire one fresh critical alert.
+	exec(`UPDATE problem SET severity = 'critical' WHERE id = 'p-normal-guard'`)
+	var criticalRiseQID string
+	write(func(q *Request) error {
+		p, err := q.db().ProblemGet(q.ctx(), "p-normal-guard")
+		if err != nil {
+			return err
+		}
+		reply, err := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", Text: "Now critical", AskedBy: ptr("fleet"), ProjectID: "fleet",
+			Data: jsonBytes(map[string]any{"problemId": p.ID}),
+		}, testOwnerEmail)
+		if err != nil {
+			return err
+		}
+		criticalRiseQID = reply.QuestionId
+		return nil
+	})
+	var riseSuppressed, riseSeverity string
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT coalesce(data->>'suppressTelegram', ''), coalesce(data->>'notifySeverity', '') FROM question WHERE id = $1`, criticalRiseQID,
+	).Scan(&riseSuppressed, &riseSeverity); err != nil || riseSuppressed == "true" || riseSeverity != "critical" {
+		t.Fatalf("expected rise to critical to create a non-suppressed critical question, got suppressed=%q severity=%q (%v)", riseSuppressed, riseSeverity, err)
+	}
 }

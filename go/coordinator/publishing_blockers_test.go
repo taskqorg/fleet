@@ -164,6 +164,13 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 	if r := reusedReply.(contract.ProblemEscalateReply); r.QuestionId != first || r.Reused == nil || !*r.Reused {
 		t.Fatalf("repeat escalation on same problem: got %+v, want reused %s", r, first)
 	}
+	changedTerms := ask
+	changedAuth := *ask.DeliveryAuthority
+	changedAuth.Choices = append([]contract.DeliveryAuthorityChoice(nil), ask.DeliveryAuthority.Choices...)
+	changedAuth.Choices[0].Consequence = "Different consequence text for the same label."
+	changedTerms.DeliveryAuthority = &changedAuth
+	_, err = asAgent(botRun, "problem_escalate", changedTerms)
+	expectCode(err, 409)
 	other := report(sha, 1, "status")
 	otherAsk := ask
 	otherAsk.Id = other.Code
