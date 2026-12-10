@@ -182,7 +182,10 @@ SELECT p.* FROM problem p
 WHERE p.state = 'open' AND p.phase <> 'snoozed'
  AND (
    (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= @before::timestamptz))
-   OR EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn')
+   OR EXISTS (
+     SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn'
+       AND NOT (q.asked_by = 'fleet' AND q.data->>'escalation' = 'only-you' AND p.source NOT IN ('watchdog', 'reader-watch'))
+   )
  )
  AND NOT EXISTS (
    SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND (b.paused OR b.tombstoned_at IS NOT NULL)
@@ -265,7 +268,10 @@ SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND cause ~ @pattern::t
 -- oldest new problem, and its last run.
 SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
  (SELECT count(*) FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed) AND coalesce(t.last_error, '') <> '')::int AS failing,
- (SELECT min(CASE WHEN p.source = 'stuck-cluster' AND p.reopened > 0 THEN p.phase_at ELSE p.opened_at END) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new'
+ (SELECT min(GREATEST(
+     CASE WHEN p.source = 'stuck-cluster' AND p.reopened > 0 THEN p.phase_at ELSE p.opened_at END,
+     coalesce((p.data->>'readerMovedAt')::timestamptz, p.opened_at)
+   )) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new'
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::timestamptz AS oldest_new,
  (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz AS last_run,
  (SELECT count(*) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open'
@@ -315,7 +321,13 @@ FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=s
 -- name: ProblemRefreshRecovery :exec
 UPDATE problem SET text = @text,
  data = (
-   CASE WHEN data ? 'readerMovedAt'
+   CASE WHEN owner_bot_id IS DISTINCT FROM sqlc.narg(owner_bot_id)::text AND sqlc.narg(owner_bot_id)::text IS NOT NULL
+     THEN jsonb_set(
+       CASE WHEN data ? 'recoveryBlocked'
+         THEN jsonb_set(@data::jsonb, '{recoveryBlocked}', data->'recoveryBlocked', true)
+         ELSE @data::jsonb END,
+       '{readerMovedAt}', to_jsonb(now()), true)
+     WHEN data ? 'readerMovedAt'
      THEN jsonb_set(
        CASE WHEN data ? 'recoveryBlocked'
          THEN jsonb_set(@data::jsonb, '{recoveryBlocked}', data->'recoveryBlocked', true)

@@ -284,5 +284,88 @@ func TestHostsListExposesReadinessProbes(t *testing.T) {
 	if len(found.Readiness) != 3 || found.Readiness[0].Check != "worktree-write" || found.Readiness[0].State != contract.ReadinessProbeStateFailed {
 		t.Fatalf("expected 3 readiness probe entries starting with failed worktree-write, got %+v", found.Readiness)
 	}
-	_ = db.Problem{}
+}
+
+// Replacement bots get a fresh reader window across critical SLA, duty health, and recovery refresh.
+func TestReplacementBotGetsFreshReaderWindow(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := e.ownerStore.pool.Exec(e.ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	write := func(fn func(*Request) error) {
+		t.Helper()
+		if err := e.app.store.Write(e.ctx, nil, []string{"problems:watch"}, fn); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	// Stopped owner bot + live replacement bot that has never run yet.
+	exec(`INSERT INTO bot (id, project_id, director, revision) VALUES ('bot-old', 'fleet', $1, 1)`, testOwnerEmail)
+	exec(`INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you, duty)
+	 VALUES ('bot-old', 1, 'OldBot', 'Ops', 'pm', '', '', '', 'UTC', true, '{"problems":{"system":true,"projects":["fleet"]}}')`)
+	exec(`DO $$ BEGIN PERFORM set_config('fleet.deleted', 'on', true); UPDATE bot SET tombstoned_at = now() WHERE id = 'bot-old'; END $$`)
+
+	exec(`INSERT INTO bot (id, project_id, director, revision) VALUES ('bot-rep', 'fleet', $1, 1)`, testOwnerEmail)
+	exec(`INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you, duty)
+	 VALUES ('bot-rep', 1, 'RepBot', 'Ops', 'pm', '', '', '', 'UTC', true, '{"problems":{"system":true,"projects":["fleet"]}}')`)
+
+	// 1. Aged critical Problem with a withdrawn critical-SLA question owned by tombstoned bot-old.
+	exec(`INSERT INTO question (id, project_id, kind, text, asked_by, addressed_to, state, data)
+	 VALUES ('q-old-sla', 'fleet', 'operator_decision', 'Critical problem needs your attention.', 'fleet', $1, 'withdrawn',
+	         '{"problemId":"p-aged-crit","escalation":"only-you"}')`, testOwnerEmail)
+	exec(`INSERT INTO problem (id, cause, source, project_id, text, severity, owner_bot_id, phase, opened_at, phase_at, question_id)
+	 VALUES ('p-aged-crit', 'problem:test:aged-crit', 'readiness', 'fleet', 'Aged critical failure', 'critical', 'bot-old', 'new',
+	         now() - interval '45 minutes', now() - interval '45 minutes', 'q-old-sla')`)
+
+	write(problemsWatch)
+	write(problemsWatch)
+
+	var owner string
+	var qid *string
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT owner_bot_id, question_id FROM problem WHERE id = 'p-aged-crit'`,
+	).Scan(&owner, &qid); err != nil {
+		t.Fatalf("read p-aged-crit: %v", err)
+	}
+	if owner != "bot-rep" {
+		t.Fatalf("expected p-aged-crit reassigned to bot-rep, got %q", owner)
+	}
+	if deref(qid) != "q-old-sla" {
+		t.Fatalf("expected withdrawn critical-SLA question NOT re-raised immediately on reassignment, got question_id=%q", deref(qid))
+	}
+	// Watchdog duty-health must NOT declare bot-rep down on the aged Problem that just moved to it.
+	var watchdogCount int
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT count(*) FROM problem WHERE source = 'watchdog' AND state = 'open'`,
+	).Scan(&watchdogCount); err != nil || watchdogCount != 0 {
+		t.Fatalf("expected 0 watchdog duty-outage Problems for fresh replacement bot-rep, got %d (%v)", watchdogCount, err)
+	}
+
+	// 2. ProblemRefreshRecovery changing owner records readerMovedAt so replacement gets a fresh window.
+	exec(`INSERT INTO problem (id, cause, source, project_id, text, data, owner_bot_id, phase, opened_at, phase_at)
+	 VALUES ('p-rec-move', 'problem:task-recovery:t-move:missing_result', 'task-recovery', 'fleet', 'Old recovery',
+	         '{"taskId":"t-move"}', 'bot-old', 'new', now() - interval '45 minutes', now() - interval '45 minutes')`)
+	write(func(q *Request) error {
+		return q.db().ProblemRefreshRecovery(q.ctx(), db.ProblemRefreshRecoveryParams{
+			ID: "p-rec-move", Text: "Refreshed recovery", Data: jsonBytes(map[string]any{"taskId": "t-move"}),
+			OwnerBotID: ptr("bot-rep"), Wake: true,
+		})
+	})
+	var movedAt *string
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT data->>'readerMovedAt' FROM problem WHERE id = 'p-rec-move'`,
+	).Scan(&movedAt); err != nil || deref(movedAt) == "" {
+		t.Fatalf("expected ProblemRefreshRecovery owner change to record readerMovedAt, got %v (%v)", movedAt, err)
+	}
+	// Next problemsWatch must NOT treat bot-rep as silent on p-rec-move.
+	write(problemsWatch)
+	var silentCount int
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT count(*) FROM problem WHERE cause = 'problem:reader-unavailable:silent' AND state = 'open'`,
+	).Scan(&silentCount); err != nil || silentCount != 0 {
+		t.Fatalf("expected 0 silent-reader escalations right after recovery refresh owner change, got %d (%v)", silentCount, err)
+	}
 }

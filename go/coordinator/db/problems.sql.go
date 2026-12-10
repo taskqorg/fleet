@@ -329,7 +329,10 @@ func (q *Queries) ProblemBySeq(ctx context.Context, seq int64) (Problem, error) 
 const problemDutyHealth = `-- name: ProblemDutyHealth :many
 SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
  (SELECT count(*) FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed) AND coalesce(t.last_error, '') <> '')::int AS failing,
- (SELECT min(CASE WHEN p.source = 'stuck-cluster' AND p.reopened > 0 THEN p.phase_at ELSE p.opened_at END) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new'
+ (SELECT min(GREATEST(
+     CASE WHEN p.source = 'stuck-cluster' AND p.reopened > 0 THEN p.phase_at ELSE p.opened_at END,
+     coalesce((p.data->>'readerMovedAt')::timestamptz, p.opened_at)
+   )) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new'
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::timestamptz AS oldest_new,
  (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz AS last_run,
  (SELECT count(*) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open'
@@ -832,25 +835,31 @@ func (q *Queries) ProblemRecordRecoveryBlocked(ctx context.Context, arg ProblemR
 const problemRefreshRecovery = `-- name: ProblemRefreshRecovery :exec
 UPDATE problem SET text = $1,
  data = (
-   CASE WHEN data ? 'readerMovedAt'
+   CASE WHEN owner_bot_id IS DISTINCT FROM $2::text AND $2::text IS NOT NULL
      THEN jsonb_set(
        CASE WHEN data ? 'recoveryBlocked'
-         THEN jsonb_set($2::jsonb, '{recoveryBlocked}', data->'recoveryBlocked', true)
-         ELSE $2::jsonb END,
+         THEN jsonb_set($3::jsonb, '{recoveryBlocked}', data->'recoveryBlocked', true)
+         ELSE $3::jsonb END,
+       '{readerMovedAt}', to_jsonb(now()), true)
+     WHEN data ? 'readerMovedAt'
+     THEN jsonb_set(
+       CASE WHEN data ? 'recoveryBlocked'
+         THEN jsonb_set($3::jsonb, '{recoveryBlocked}', data->'recoveryBlocked', true)
+         ELSE $3::jsonb END,
        '{readerMovedAt}', data->'readerMovedAt', true)
      WHEN data ? 'recoveryBlocked'
-       THEN jsonb_set($2::jsonb, '{recoveryBlocked}', data->'recoveryBlocked', true)
-     ELSE $2::jsonb END
+       THEN jsonb_set($3::jsonb, '{recoveryBlocked}', data->'recoveryBlocked', true)
+     ELSE $3::jsonb END
  ),
- owner_bot_id = $3::text, seen_at = now(),
+ owner_bot_id = $2::text, seen_at = now(),
  wake_reason = CASE WHEN $4::boolean AND phase <> 'snoozed' AND question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
  quiet_wakes = CASE WHEN $4::boolean THEN 0 ELSE quiet_wakes END WHERE id = $5 AND state='open'
 `
 
 type ProblemRefreshRecoveryParams struct {
 	Text       string
-	Data       []byte
 	OwnerBotID *string
+	Data       []byte
 	Wake       bool
 	ID         string
 }
@@ -858,8 +867,8 @@ type ProblemRefreshRecoveryParams struct {
 func (q *Queries) ProblemRefreshRecovery(ctx context.Context, arg ProblemRefreshRecoveryParams) error {
 	_, err := q.db.Exec(ctx, problemRefreshRecovery,
 		arg.Text,
-		arg.Data,
 		arg.OwnerBotID,
+		arg.Data,
 		arg.Wake,
 		arg.ID,
 	)
@@ -1239,7 +1248,10 @@ SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.s
 WHERE p.state = 'open' AND p.phase <> 'snoozed'
  AND (
    (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= $1::timestamptz))
-   OR EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn')
+   OR EXISTS (
+     SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn'
+       AND NOT (q.asked_by = 'fleet' AND q.data->>'escalation' = 'only-you' AND p.source NOT IN ('watchdog', 'reader-watch'))
+   )
  )
  AND NOT EXISTS (
    SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND (b.paused OR b.tombstoned_at IS NOT NULL)
