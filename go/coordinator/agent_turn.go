@@ -1725,6 +1725,9 @@ func isSyntheticDiagnosticToolEvent(row db.ExecutionActivityRowsRow) bool {
 }
 
 func lastActionFromRow(row db.ExecutionActivityRowsRow, blocks []activityBlockMeta, resolvedToolName string) contract.ExecutionActivityAction {
+	if row.AcpToolCallID != "" && resolvedToolName != "" {
+		return contract.ExecutionActivityAction{Type: "tool", Name: resolvedToolName}
+	}
 	for i := len(blocks) - 1; i >= 0; i-- {
 		if blocks[i].Kind == "tool" && blocks[i].Name != "" {
 			return contract.ExecutionActivityAction{Type: "tool", Name: blocks[i].Name}
@@ -1786,6 +1789,24 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 	)
 
 	for _, row := range rows {
+		if row.AcpToolCallID == "" || row.InFlightTool == "" {
+			continue
+		}
+		at := now
+		if row.At.Valid {
+			at = row.At.Time.UTC()
+		}
+		prev, ok := acpToolNames[row.AcpToolCallID]
+		if !ok || row.EventSeq > prev.eventSeq || (row.EventSeq == prev.eventSeq && !at.Before(prev.at)) {
+			acpToolNames[row.AcpToolCallID] = struct {
+				name     string
+				eventSeq int64
+				at       time.Time
+			}{name: row.InFlightTool, eventSeq: row.EventSeq, at: at}
+		}
+	}
+
+	for _, row := range rows {
 		var blocks []activityBlockMeta
 		if len(row.Blocks) > 0 {
 			_ = json.Unmarshal(row.Blocks, &blocks)
@@ -1802,16 +1823,6 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 			hasDelta = true
 			lastDeltaAt = at
 		}
-		if row.AcpToolCallID != "" && row.InFlightTool != "" {
-			prev, ok := acpToolNames[row.AcpToolCallID]
-			if !ok || row.EventSeq > prev.eventSeq || (row.EventSeq == prev.eventSeq && !at.Before(prev.at)) {
-				acpToolNames[row.AcpToolCallID] = struct {
-					name     string
-					eventSeq int64
-					at       time.Time
-				}{name: row.InFlightTool, eventSeq: row.EventSeq, at: at}
-			}
-		}
 		if !hasLastAction || row.EventSeq > lastActionEventSeq || (row.EventSeq == lastActionEventSeq && !at.Before(lastActionAt)) {
 			lastActionRow = row
 			lastActionBlocks = blocks
@@ -1822,8 +1833,14 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 		if !row.Delta && !isSyntheticDiagnosticToolEvent(row) {
 			for _, b := range blocks {
 				if b.Kind == "tool" && (b.State == "completed" || b.State == "failed") && b.Name != "" {
+					toolName := b.Name
+					if row.AcpToolCallID != "" {
+						if resolved := acpToolNames[row.AcpToolCallID].name; resolved != "" {
+							toolName = resolved
+						}
+					}
 					toolsTotal++
-					toolsByName[b.Name]++
+					toolsByName[toolName]++
 					if at.After(lastToolAt) {
 						lastToolAt = at
 					}
@@ -1833,8 +1850,10 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 	}
 	if hasLastAction {
 		resolvedTool := lastActionRow.InFlightTool
-		if resolvedTool == "" && lastActionRow.AcpToolCallID != "" {
-			resolvedTool = acpToolNames[lastActionRow.AcpToolCallID].name
+		if lastActionRow.AcpToolCallID != "" {
+			if resolved := acpToolNames[lastActionRow.AcpToolCallID].name; resolved != "" {
+				resolvedTool = resolved
+			}
 		}
 		lastAction = lastActionFromRow(lastActionRow, lastActionBlocks, resolvedTool)
 	}

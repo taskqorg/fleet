@@ -551,12 +551,13 @@ func TestExecutionStatusActivityQuietProblemAndHarnesses(t *testing.T) {
 		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, session_id, project_id, host_id, harness, started_at, last_seen_at, data)
 			VALUES ($1, 'agent_run', 'running', 'confirmed', $2, 'specq', $3, 'antigravity', $4, $5, '{}')`,
 			exec, sess, host, now.Add(-time.Minute), now)
-		// Insert status-only tool_call_update (event_seq=3) first, name correction (event_seq=2) second,
-		// and original named tool_call (event_seq=1) last; highest-sequence named record (seq=2) must win.
+		// Insert terminal tool_call_update (event_seq=3) carrying an executor-shaped block with the original name first,
+		// name correction (event_seq=2) second, and original named tool_call (event_seq=1) last;
+		// both lastAction and toolsCompletedThisRun must use the highest-sequence corrected name (seq=2).
 		lifecycleSQL(t, e, `INSERT INTO event(id, execution_id, session_id, project_id, delta, type, event_seq, at, updated_at, payload)
 			VALUES
 			('ooo-upd-3', $1, $2, 'specq', false, 'acp.update', 3, $5, $5,
-				'{"data":{"fleetNormalized":{"blocks":[]},"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-ooo","status":"in_progress"}}}'::jsonb),
+				'{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"write_file","state":"completed"}]},"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-ooo","status":"completed"}}}'::jsonb),
 			('ooo-upd-2', $1, $2, 'specq', false, 'acp.update', 2, $4, $4,
 				'{"data":{"fleetNormalized":{"blocks":[]},"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-ooo","title":"write_file_corrected","status":"in_progress"}}}'::jsonb),
 			('ooo-call-1', $1, $2, 'specq', false, 'acp.update', 1, $3, $3,
@@ -572,6 +573,13 @@ func TestExecutionStatusActivityQuietProblemAndHarnesses(t *testing.T) {
 		var action contract.ExecutionActivityAction
 		if err := json.Unmarshal(act.LastAction.Value, &action); err != nil || action.Type != "tool" || action.Name != "write_file_corrected" {
 			t.Fatalf("out-of-order ACP lastAction = %+v (%v), want {tool write_file_corrected}", act.LastAction, err)
+		}
+		var tools contract.ExecutionActivityTools
+		if err := json.Unmarshal(act.ToolsCompletedThisRun.Value, &tools); err != nil {
+			t.Fatal(err)
+		}
+		if tools.Total != 1 || tools.ByName["write_file_corrected"] != 1 || tools.ByName["write_file"] != 0 {
+			t.Fatalf("out-of-order ACP toolsCompletedThisRun = %+v, want write_file_corrected=1", tools)
 		}
 	})
 
