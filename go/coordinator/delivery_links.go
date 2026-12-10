@@ -23,6 +23,7 @@ type recoveryDeliveryScope struct {
 	retainedClosedAt             time.Time
 	retainedForgeClosedAt        time.Time
 	needsIdle                    bool
+	protectActive                bool
 }
 
 func (s *recoveryDeliveryScope) matchesRetained(repo string, number int64, branch, head string) bool {
@@ -41,7 +42,7 @@ func (s *recoveryDeliveryScope) includesRepository(key string, repo *deliveryRep
 // A failed read cannot establish continued progress or contradict an observed open request.
 func stageAfterDeliveryPollFailure(stage contract.DeliveryStage, recovery *recoveryDeliveryScope) contract.DeliveryStage {
 	if recovery != nil && openRecoveryDeliveryStage(stage) {
-		if deliveryInFlight(stage) {
+		if recovery.protectActive && deliveryInFlight(stage) {
 			return stage
 		}
 		if recovery.needsIdle {

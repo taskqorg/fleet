@@ -253,13 +253,13 @@ func retainedTaskDeliveryStage(q *Request, taskID string, projectID *string) (co
 }
 
 func taskRecoveryDeliveryStage(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR) (contract.DeliveryStage, error) {
-	return taskRecoveryDeliveryStageFor(q, t, proof, pr, false)
+	return taskRecoveryDeliveryStageFor(q, t, proof, pr, false, false)
 }
 
-func taskRecoveryDeliveryStageFor(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR, needsIdle bool) (contract.DeliveryStage, error) {
+func taskRecoveryDeliveryStageFor(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR, needsIdle, protectActive bool) (contract.DeliveryStage, error) {
 	project := deref(t.ProjectID)
 	policy := deliveryPolicyForProject(q, project)
-	scope := recoveryDeliveryScope{project: project, taskID: t.ID, repositories: policy.repos, needsIdle: needsIdle}
+	scope := recoveryDeliveryScope{project: project, taskID: t.ID, repositories: policy.repos, needsIdle: needsIdle, protectActive: protectActive}
 	stage := contract.DeliveryStage(pr.Stage)
 	retainedInScope := deref(proof.ProjectID) == scope.project && deliveryRepositoryAllowed(policy, pr)
 	if retainedInScope && deliveryInFlight(stage) && !openRecoveryDeliveryStage(stage) {

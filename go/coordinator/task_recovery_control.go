@@ -702,12 +702,12 @@ func retainedRecoveryActionStageWithCache(q *Request, t db.Task, action string, 
 			pr = deliveryMergedPR{}
 		}
 		if action == "retry" && taskAwaitingRecovery(t) {
-			stage, err := taskRecoveryDeliveryStageFor(q, t, proof, pr, false)
+			stage, err := taskRecoveryDeliveryStageFor(q, t, proof, pr, false, true)
 			if err != nil || stage == contract.DeliveryStagePrFailed || stage == contract.DeliveryStageMqFailed {
 				return stage, err
 			}
 		}
-		return taskRecoveryDeliveryStageFor(q, t, proof, pr, action == "retry")
+		return taskRecoveryDeliveryStageFor(q, t, proof, pr, action == "retry", true)
 	}
 	stages, err := taskDeliveryActivity(q, []string{t.ID})
 	if err != nil {
@@ -742,7 +742,7 @@ func pendingRecoveryDeliveryStageFor(q *Request, t db.Task, needsIdle bool) (con
 			return "", err
 		}
 	}
-	return taskRecoveryDeliveryStageFor(q, t, proof, pr, needsIdle)
+	return taskRecoveryDeliveryStageFor(q, t, proof, pr, needsIdle, needsIdle)
 }
 
 func protectRetainedRecoveryResult(q *Request, taskID string, latest db.TaskAcceptanceExecutionRow) error {

@@ -409,7 +409,7 @@ func deliveryKeylessRecoveryPass(ctx context.Context, a *App, prev deliveryState
 				last = p.recoveryOpenList()
 			}
 			last = deliveryCIWorkerPass(ctx, a, ref, []string{project}, deliveryRecoveryActivity{}, last, nil)
-			if !last.ReadAt.IsZero() || len(last.Exact) > 0 || len(last.KeylessTasks) > 0 {
+			if !last.ReadAt.IsZero() || len(last.Exact) > 0 || len(last.KeylessTasks) > 0 || len(last.ClosedHeads) > 0 {
 				keyless[cacheKey] = last
 			}
 		}
@@ -493,7 +493,7 @@ func (target deliveryRecoveryTarget) skipPass(ctx context.Context, a *App, head,
 		}
 		if cause == "forge-closed" || cause == "forge-merged" {
 			task := db.Task{ID: deref(target.worker.TaskID), ProjectID: target.worker.ProjectID}
-			if err := closeDeliveryRecoveryProblem(q, task, target, true); err != nil {
+			if err := settleDeliveryRecoveryProblem(q, task, target, true, cause == "forge-merged"); err != nil {
 				return err
 			}
 		}
@@ -502,7 +502,7 @@ func (target deliveryRecoveryTarget) skipPass(ctx context.Context, a *App, head,
 }
 
 // The open list also knows about changes opened outside managed publishing.
-func deliveryRecoveryBranchSkips(ctx context.Context, a *App, ref contract.RepoRef, projects []string, open deliveryRecoveryOpenList, workers []db.DeliveryCIWorkersRow, cause string) error {
+func deliveryRecoveryBranchSkips(ctx context.Context, a *App, ref contract.RepoRef, projects []string, open deliveryRecoveryOpenList, workers []db.DeliveryCIWorkersRow, proofs map[string]recoveryOpenProof, cause string) error {
 	var targets []deliveryRecoveryTarget
 	listed := open
 	listed.ClosedHeads = nil
@@ -513,21 +513,22 @@ func deliveryRecoveryBranchSkips(ctx context.Context, a *App, ref contract.RepoR
 		return err
 	}
 	var openTargets, closedTargets []deliveryRecoveryTarget
-	for _, target := range targets {
-		number, _ := strconv.ParseInt(target.worker.Number, 10, 64)
-		if open.supersededByClosure(number, open.itemReadAt(number)) {
-			closedTargets = append(closedTargets, open.target(ref, target.worker))
+	for _, matched := range targets {
+		target := open.target(ref, matched.worker).withOpenProof(proofs[deliveryRecoveryHeadKey(matched.worker)])
+		number := workerNumber(target.worker.Number)
+		if open.supersededByClosure(number, open.itemReadAt(number)) && !target.proofAt.After(target.closedAt) {
+			closedTargets = append(closedTargets, target)
 		} else if cause != "" {
 			openTargets = append(openTargets, target)
 		}
 	}
 	if cause == "" {
 		for _, w := range workers {
-			target := open.target(ref, w)
-			if w.State == "merged" || w.Abandoned || target.knownClosed() {
+			target := open.target(ref, w).withOpenProof(proofs[deliveryRecoveryHeadKey(w)])
+			if w.State == "merged" || w.State == "closed" || w.Abandoned {
 				continue // The pass already recorded this terminal receipt.
 			}
-			if !target.closedAt.IsZero() {
+			if !target.closedAt.IsZero() && !target.proofAt.After(target.closedAt) {
 				closedTargets = append(closedTargets, target)
 			}
 		}
@@ -609,11 +610,47 @@ func deliveryRecoveryBranchTargets(q *Request, ref contract.RepoRef, projects []
 	return targets, nil
 }
 
-func deliveryRecoveryUnavailableSkips(ctx context.Context, a *App, ref contract.RepoRef, projects []string, open deliveryRecoveryOpenList, workers []db.DeliveryCIWorkersRow, cause string) ([]string, error) {
+type recoveryOpenProof struct {
+	taskID    string
+	projectID *string
+	change    deliveryMergedPR
+}
+
+func deliveryRecoveryOpenProofs(ctx context.Context, a *App, ref contract.RepoRef, projects []string) (map[string]recoveryOpenProof, error) {
+	proofs := map[string]recoveryOpenProof{}
+	err := a.store.Read(ctx, nil, func(q *Request) error {
+		rows, err := q.db().DeliveryRecoveryOpenProofs(q.ctx(), db.DeliveryRecoveryOpenProofsParams{Projects: projects, Repo: ref.Slug})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			pr, err := retainedDelivery(row)
+			if err == nil && pr.Number > 0 && strings.EqualFold(pr.URL, publishingGCURL(ref, pr.Number)) {
+				key := row.TaskID + ":" + strconv.FormatInt(pr.Number, 10)
+				proofs[key] = recoveryOpenProof{taskID: row.TaskID, projectID: row.ProjectID, change: pr}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return proofs, nil
+}
+
+func (target deliveryRecoveryTarget) withOpenProof(proof recoveryOpenProof) deliveryRecoveryTarget {
+	if proof.taskID != "" && target.worker.Branch == proof.change.Branch &&
+		deref(target.worker.ProjectID) == deref(proof.projectID) {
+		target.proofHead, target.proofAt = proof.change.HeadSHA, proof.change.HeadObservedAt
+	}
+	return target
+}
+
+func deliveryRecoveryUnavailableSkips(ctx context.Context, a *App, ref contract.RepoRef, projects []string, open deliveryRecoveryOpenList, workers []db.DeliveryCIWorkersRow, proofs map[string]recoveryOpenProof, cause string) ([]string, error) {
 	var targets []deliveryRecoveryTarget
 	terminal := map[string]bool{}
 	for _, worker := range workers {
-		if worker.State == "merged" || worker.Abandoned || open.target(ref, worker).knownClosed() {
+		if worker.State == "merged" || worker.Abandoned || open.target(ref, worker).withOpenProof(proofs[deliveryRecoveryHeadKey(worker)]).knownClosed() {
 			terminal[deliveryRecoveryHeadKey(worker)] = true
 		}
 	}
@@ -653,33 +690,23 @@ func deliveryRecoveryUnavailableSkips(ctx context.Context, a *App, ref contract.
 				}))
 			}
 		}
-		// The repository may have disappeared from the last poll after it lost its key.
-		// Its scoped retained proof still identifies waiting work without a publication receipt.
-		proofs, err := q.db().DeliveryRecoveryOpenProofs(q.ctx(), db.DeliveryRecoveryOpenProofsParams{Projects: projects, Repo: ref.Slug})
-		if err != nil {
-			return err
-		}
-		for _, proof := range proofs {
-			pr, err := retainedDelivery(proof)
-			if err != nil || pr.Number <= 0 || !strings.EqualFold(pr.URL, publishingGCURL(ref, pr.Number)) || open.supersededByClosure(pr.Number, pr.HeadObservedAt) {
+		// Scoped retained proof can identify waiting work even when the repository disappeared.
+		for key, proof := range proofs {
+			pr := proof.change
+			if terminal[key] || open.supersededByClosure(pr.Number, pr.HeadObservedAt) {
 				continue
 			}
 			number := strconv.FormatInt(pr.Number, 10)
-			if terminal[proof.TaskID+":"+number] {
-				continue
-			}
 			i := slices.IndexFunc(targets, func(target deliveryRecoveryTarget) bool {
-				return deref(target.worker.TaskID) == proof.TaskID && target.worker.Number == number
+				return deref(target.worker.TaskID) == proof.taskID && target.worker.Number == number
 			})
 			if i < 0 {
 				i = len(targets)
 				targets = append(targets, open.target(ref, db.DeliveryCIWorkersRow{
-					TaskID: &proof.TaskID, ProjectID: proof.ProjectID, Number: number, Branch: pr.Branch,
+					TaskID: &proof.taskID, ProjectID: proof.projectID, Number: number, Branch: pr.Branch,
 				}))
 			}
-			if targets[i].worker.Branch == pr.Branch {
-				targets[i].proofHead, targets[i].proofAt = pr.HeadSHA, pr.HeadObservedAt
-			}
+			targets[i] = targets[i].withOpenProof(proof)
 		}
 		return nil
 	})
@@ -720,7 +747,8 @@ func (open deliveryRecoveryOpenList) target(ref contract.RepoRef, w db.DeliveryC
 }
 
 func (target deliveryRecoveryTarget) knownClosed() bool {
-	return target.worker.State == "closed" && !target.openAt.After(recoveryBindingObservedAt(target.worker))
+	bindingAt := recoveryBindingObservedAt(target.worker)
+	return target.worker.State == "closed" && !target.openAt.After(bindingAt) && !target.proofAt.After(bindingAt)
 }
 
 func writeDeliveryRecoverySkips(ctx context.Context, a *App, targets []deliveryRecoveryTarget, cause string) error {

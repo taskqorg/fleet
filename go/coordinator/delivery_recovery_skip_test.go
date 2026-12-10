@@ -41,6 +41,7 @@ func TestDeliveryRecoverySkipPaths(t *testing.T) {
 		{"forge merged", "forge-merged"},
 		{"merged publishing receipt", "forge-merged"},
 		{"keyless closed publishing receipt", "forge-closed"},
+		{"newer open proof after closed receipt", "missing-recovery-key"},
 		{"proof past merge", "retained-past-merge"},
 		{"checks running", "forge-work-in-progress"},
 		{"failed check with another still running", "forge-work-in-progress"},
@@ -184,13 +185,14 @@ func TestDeliveryRecoverySkipPaths(t *testing.T) {
 			}
 			item := contract.DeliveryItem{Number: 42, Repo: ref.Slug, Branch: &branch, HeadSha: &head, Stage: contract.DeliveryStagePrOpen}
 			terminalReceipt := tc.name == "merged publishing receipt" || tc.name == "keyless closed publishing receipt"
-			if terminalReceipt || tc.name == "keyless managed binding" || tc.name == "provider deferral after confirmed closure" || tc.name == "reopened with older cached checks" || tc.name == "reopened in newer repository list" {
+			reopenedReceipt := tc.name == "newer open proof after closed receipt"
+			if terminalReceipt || reopenedReceipt || tc.name == "keyless managed binding" || tc.name == "provider deferral after confirmed closure" || tc.name == "reopened with older cached checks" || tc.name == "reopened in newer repository list" {
 				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 					state := "OPEN"
 					switch tc.name {
 					case "merged publishing receipt":
 						state = "MERGED"
-					case "keyless closed publishing receipt":
+					case "keyless closed publishing receipt", "newer open proof after closed receipt":
 						state = "CLOSED"
 					}
 					return audit(q, "publishing:"+ref.Slug, "publish_draft", nil, contract.PublishingHostRecord{
@@ -227,12 +229,26 @@ func TestDeliveryRecoverySkipPaths(t *testing.T) {
 					deliveryRecoveryHeadKey(target.worker): {TaskID: task, ProjectID: project, Branch: branch, Head: oldHead, Open: true, Active: true, ReadAt: oldAt},
 				}
 			}
+			if reopenedReceipt {
+				proof := deliveryMergedPR{Repo: ref.Slug, Number: 42, URL: publishingGCURL(ref, 42), Branch: branch,
+					HeadSHA: head, HeadObservedAt: time.Now().Add(time.Second), Stage: string(contract.DeliveryStagePrOpen)}
+				lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key)
+					VALUES($1,$2,$3,$4)`, task, project, jsonBytes(deliverySnapPR{deliveryMergedPR: proof}), deliveryCheckKey(task, "", proof))
+			}
 			for range 2 {
 				switch tc.name {
 				case "no managed binding", "binding query fails":
 					deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{Items: []contract.DeliveryItem{item}, ReadAt: time.Now()}, read)
 				case "keyless closed publishing receipt":
-					deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, retainedOpen, nil)
+					retained := deliveryKeylessRecoveryPass(e.ctx, e.app, deliveryState{}, map[contract.RepoRef][]string{ref: {project}})
+					if retained[project+":"+mergePermissionTarget(ref, "").repositoryKey()].ClosedHeads[42].At.IsZero() {
+						t.Fatal("the keyless pass did not retain its only closure evidence")
+					}
+				case "newer open proof after closed receipt":
+					observed := deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, nil)
+					if !slices.Contains(observed.KeylessTasks, task) {
+						t.Fatal("an older closed receipt displaced newer durable open proof")
+					}
 				case "binding query fails with retained proof", "merged publishing receipt":
 					deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 				case "binding query fails with retained exact head":

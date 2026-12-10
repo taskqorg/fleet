@@ -70,6 +70,29 @@ func setupClosedChangeFixture(t *testing.T, e *testCoordEnv, slug, baseBranch st
 func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 	e := openTestCoordinator(t, false)
 
+	t.Run("same change merge withdraws its typed decision", func(t *testing.T) {
+		project, _, taskID, _, _, head, branch, url, ref, read := setupClosedChangeFixture(t, e, "same-change-merged", "main", false)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
+		var qid string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			task, err := taskLoad(q, taskID)
+			if err != nil {
+				return err
+			}
+			return retainTaskDelivery(q, task, deliveryMergedPR{Repo: ref.Slug, Number: 42, URL: url, Branch: branch,
+				HeadSHA: head, Stage: string(contract.DeliveryStageMerged)})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var qState string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id=$1`, qid).Scan(&qState); err != nil || qState != "withdrawn" {
+			t.Fatalf("typed decision after its change merged = %q (%v), want withdrawn", qState, err)
+		}
+	})
+
 	t.Run("start fresh from main after closed status receipt", func(t *testing.T) {
 		project, repo, taskID, sid, runID, head, branch, _, ref, read := setupClosedChangeFixture(t, e, "start-fresh", "main", true)
 		// Even if the worker recorded a CLOSED status receipt before the recovery poll, the decision still appears.
@@ -1253,6 +1276,39 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatalf("older merged PR #42 withdrew legacy PR #43 card: question=%q problem=%q, want open/open", qState, pState)
 		}
 	})
+}
+
+func TestDeliveryClosedReopenSkipPaths(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	for _, tc := range []struct {
+		name, state, cause string
+		blocked            bool
+		readErr            error
+	}{
+		{"deferred", closedReopenPending, "closed-change-reopen-deferred", true, nil},
+		{"pending", closedReopenPending, "closed-change-reopen-pending", false, errors.New("invented unavailable forge read")},
+		{"unconfirmed", closedReopenUnconfirmed, "closed-change-reopen-unconfirmed", false, errors.New("invented unavailable forge read")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			project, _, taskID, sid, runID, head, branch, _, ref, _ := setupClosedChangeFixture(t, e, "skip-"+tc.name, "main", true)
+			if tc.blocked {
+				prerequisite := newID()
+				lifecycleSQL(t, e, `INSERT INTO task(id,title,state,project_id) VALUES($1,'Invented prerequisite','waiting',$2)`, prerequisite, project)
+				lifecycleSQL(t, e, `INSERT INTO task_dependency(task_id,depends_on_task_id,kind,project_id) VALUES($1,$2,'blocks',$3)`, taskID, prerequisite, project)
+			}
+			target := deliveryRecoveryTarget{ref: ref, latestChange: true, exactAt: time.Now(), worker: db.DeliveryCIWorkersRow{
+				TaskID: &taskID, ProjectID: &project, Number: "42", Branch: branch, Head: head, SessionID: &sid, ExecutionID: runID,
+			}}
+			record := closedChangeRecord{Change: target.key(), ReopenState: tc.state}
+			observation := deliveryRecoveryObservation{head: head, closed: true}
+			for range 2 {
+				if err := runPendingClosedChangeReopen(e.ctx, e.app, target, record, observation, tc.readErr); err != nil {
+					t.Fatal(err)
+				}
+			}
+			assertDeliveryRecoverySkip(t, e, taskID, target.key(), head, tc.cause, 1)
+		})
+	}
 }
 
 func TestDeliveryClosedGitLabOmitsUnfencedReopen(t *testing.T) {

@@ -128,9 +128,9 @@ func settleTerminalDeliveryRecovery(q *Request, task db.Task, pr deliveryMergedP
 	if !strings.EqualFold(pr.URL, publishingGCURL(ref, pr.Number)) {
 		return nil
 	}
-	return closeDeliveryRecoveryProblem(q, task, deliveryRecoveryTarget{
+	return settleDeliveryRecoveryProblem(q, task, deliveryRecoveryTarget{
 		ref: ref, worker: db.DeliveryCIWorkersRow{Number: strconv.FormatInt(pr.Number, 10)},
-	}, true)
+	}, true, deliveryRecoveryPastMerge(contract.DeliveryStage(pr.Stage)))
 }
 
 type deliveryRecoveryObservation struct {
@@ -312,12 +312,20 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 		workers = nil
 		cause = "binding-read-error"
 	}
+	var proofs map[string]recoveryOpenProof
+	if read == nil || cause == "binding-read-error" {
+		var err error
+		proofs, err = deliveryRecoveryOpenProofs(ctx, a, ref, projects)
+		if err != nil {
+			log.Printf("delivery recovery %s retained proof: %v", ref.Slug, err)
+		}
+	}
 	var terminalHeads map[int64]deliveryRecoveryIdle
 	for _, worker := range workers {
 		if worker.State != "merged" && (read != nil || worker.State != "closed" && !worker.Abandoned) {
 			continue
 		}
-		target := open.target(ref, worker)
+		target := open.target(ref, worker).withOpenProof(proofs[deliveryRecoveryHeadKey(worker)])
 		var terminalCause string
 		switch {
 		case worker.State == "merged":
@@ -326,6 +334,9 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 			terminalCause = "closed-change-abandoned"
 		case read == nil && target.knownClosed():
 			terminalCause = "forge-closed"
+			if proofs == nil {
+				terminalCause = "recovery-error"
+			}
 		}
 		if terminalCause != "" {
 			if err := target.skipPass(ctx, a, "", terminalCause); err != nil {
@@ -352,12 +363,12 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 	}
 	open = open.withExactFacts(deliveryRecoveryBranchFacts(ctx, a, ref, projects, open, workers, activity))
 	if (read == nil || cause == "binding-read-error") && len(open.ClosedHeads) > 0 {
-		if err := deliveryRecoveryBranchSkips(ctx, a, ref, projects, open, workers, ""); err != nil {
+		if err := deliveryRecoveryBranchSkips(ctx, a, ref, projects, open, workers, proofs, ""); err != nil {
 			log.Printf("delivery recovery %s audit closed branch: %v", ref.Slug, err)
 		}
 	}
 	if read == nil {
-		tasks, err := deliveryRecoveryUnavailableSkips(ctx, a, ref, projects, open, workers, "missing-recovery-key")
+		tasks, err := deliveryRecoveryUnavailableSkips(ctx, a, ref, projects, open, workers, proofs, "missing-recovery-key")
 		if err != nil {
 			log.Printf("keyless delivery recovery %s: %v", ref.Slug, err)
 		}
@@ -367,13 +378,13 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 		return open
 	}
 	if cause == "binding-read-error" {
-		if _, err := deliveryRecoveryUnavailableSkips(ctx, a, ref, projects, open, nil, cause); err != nil {
+		if _, err := deliveryRecoveryUnavailableSkips(ctx, a, ref, projects, open, nil, proofs, cause); err != nil {
 			log.Printf("delivery recovery %s audit after failed binding read: %v", ref.Slug, err)
 		}
 		return open
 	}
 	if len(open.Items) > 0 {
-		if err := deliveryRecoveryBranchSkips(ctx, a, ref, projects, open, workers, cause); err != nil {
+		if err := deliveryRecoveryBranchSkips(ctx, a, ref, projects, open, workers, proofs, cause); err != nil {
 			log.Printf("delivery recovery branch skips for %s: %v", ref.Slug, err)
 		}
 	}
@@ -582,7 +593,8 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return target.skip(q, o.head, "task-ineligible-state")
 	}
 	closeWithSkip := func(cause string) error {
-		if err := closeDeliveryRecoveryProblem(q, t, target, true); err != nil {
+		landed := cause == "forge-merged" || cause == "retained-past-merge"
+		if err := settleDeliveryRecoveryProblem(q, t, target, true, landed); err != nil {
 			return err
 		}
 		return target.skip(q, o.head, cause)
@@ -880,6 +892,10 @@ func deliveryRecoveryProblemMatches(p db.Problem, target deliveryRecoveryTarget)
 }
 
 func closeDeliveryRecoveryProblem(q *Request, task db.Task, target deliveryRecoveryTarget, withdraw bool) error {
+	return settleDeliveryRecoveryProblem(q, task, target, withdraw, false)
+}
+
+func settleDeliveryRecoveryProblem(q *Request, task db.Task, target deliveryRecoveryTarget, withdraw, merged bool) error {
 	p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(task.ID, deliveryRecoveryCause))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -887,7 +903,11 @@ func closeDeliveryRecoveryProblem(q *Request, task db.Task, target deliveryRecov
 	if err != nil || !deliveryRecoveryProblemMatches(p, target) || !withdraw && p.QuestionID != nil {
 		return err
 	}
-	decision, err := deliveryRecoveryOwnedDecision(q, task.ID, p)
+	mergedChange := ""
+	if merged {
+		mergedChange = target.key()
+	}
+	decision, err := deliveryRecoveryOwnedDecision(q, task.ID, p, mergedChange)
 	if err != nil {
 		return err
 	}
@@ -902,7 +922,7 @@ func closeDeliveryRecoveryProblem(q *Request, task db.Task, target deliveryRecov
 	return problemsCloseIDs(q, []string{p.ID}, "cleared")
 }
 
-func deliveryRecoveryOwnedDecision(q *Request, taskID string, p db.Problem) (db.Question, error) {
+func deliveryRecoveryOwnedDecision(q *Request, taskID string, p db.Problem, mergedChange string) (db.Question, error) {
 	var none db.Question
 	if p.QuestionID == nil {
 		return none, nil
@@ -920,7 +940,9 @@ func deliveryRecoveryOwnedDecision(q *Request, taskID string, p db.Problem) (db.
 		return none, nil
 	}
 	legacy := data.Escalation == "authority" && !data.StallEscalation && row.SessionID == nil && row.ExecutionID == nil
-	if !data.DeliveryRecovery && !legacy {
+	obsoleteClosedChoice := mergedChange != "" && data.Escalation == "closed-change" &&
+		data.ClosedChange != nil && data.ClosedChange.Change == mergedChange
+	if !data.DeliveryRecovery && !legacy && !obsoleteClosedChoice {
 		return none, nil
 	}
 	return row, nil
@@ -962,7 +984,7 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 		!(code == deliveryClosed && legacyDeliveryClosedProblem(open)) {
 		return target.skip(q, head, "another-change-problem")
 	}
-	ownDecision, ownErr := deliveryRecoveryOwnedDecision(q, t.ID, open)
+	ownDecision, ownErr := deliveryRecoveryOwnedDecision(q, t.ID, open, "")
 	if ownErr != nil {
 		return ownErr
 	}
