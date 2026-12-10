@@ -341,48 +341,43 @@ func (q *Queries) EntCountResults(ctx context.Context, arg EntCountResultsParams
 }
 
 const entCountSessions = `-- name: EntCountSessions :one
-WITH x AS (SELECT d.id, d.code, d.project_id, nullif(d.title,'') AS title, d.archived_at, d.actor, d.host_id,
- d.payload->'agentConfig'->>'harness' AS agent_harness,
- (SELECT state FROM fleet_conversation_state(d.id))::text AS state,
- (SELECT e.harness FROM execution e WHERE e.session_id=d.id AND e.kind='agent_run' ORDER BY e.seq DESC LIMIT 1) AS harness,
- (SELECT m.text FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1) AS first_message
- FROM session d)
-SELECT count(*) FROM x
- WHERE x.archived_at IS NULL AND coalesce(x.actor,'')<>'program-worker'
- AND NOT EXISTS (SELECT 1 FROM unnest($1::text[]) AS w(p) WHERE NOT (lower(coalesce(x.title,'')) LIKE w.p OR lower(coalesce(x.first_message,'')) LIKE w.p
-  OR lower(x.id) LIKE w.p OR lower(coalesce(x.code,'')) LIKE w.p))
- AND ($2::text IS NULL OR lower(coalesce(x.harness,x.agent_harness,'')) LIKE $2::text)
- AND ($3::text IS NULL OR lower(coalesce((SELECT e.host_id FROM execution e WHERE e.session_id=x.id ORDER BY e.seq DESC LIMIT 1),x.host_id,'')) LIKE $3::text)
- AND ($4::text IS NULL OR lower(coalesce(x.project_id,'')) LIKE $4::text)
- AND ($5::text IS NULL OR x.state=$5::text)
- AND (NOT $6::boolean OR x.project_id=ANY($7::text[]) OR ('-'=ANY($7::text[]) AND x.project_id IS NULL))
- AND NOT coalesce(x.project_id=ANY($8::text[]),false) AND (NOT $9::boolean OR x.project_id IS NOT NULL)
+SELECT count(*) FROM session d
+ WHERE d.archived_at IS NULL AND coalesce(d.actor,'')<>'program-worker'
+  AND ($1::text IS NULL OR lower(coalesce(d.project_id,'')) LIKE $1::text)
+  AND (NOT $2::boolean OR d.project_id=ANY($3::text[]) OR ('-'=ANY($3::text[]) AND d.project_id IS NULL))
+  AND NOT coalesce(d.project_id=ANY($4::text[]),false) AND (NOT $5::boolean OR d.project_id IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM unnest($6::text[]) AS w(p) WHERE NOT (lower(coalesce(d.title,'')) LIKE w.p
+   OR lower(coalesce((SELECT m.text FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1),'')) LIKE w.p
+   OR lower(d.id) LIKE w.p OR lower(coalesce(d.code,'')) LIKE w.p))
+  AND ($7::text IS NULL OR lower(coalesce((SELECT e.harness FROM execution e WHERE e.session_id=d.id AND e.kind='agent_run' ORDER BY e.seq DESC LIMIT 1),d.payload->'agentConfig'->>'harness','')) LIKE $7::text)
+  AND ($8::text IS NULL OR lower(coalesce((SELECT e.host_id FROM execution e WHERE e.session_id=d.id ORDER BY e.seq DESC LIMIT 1),d.host_id,'')) LIKE $8::text)
+  AND ($9::text IS NULL OR (SELECT state FROM fleet_conversation_state(d.id))::text=$9::text)
 `
 
 type EntCountSessionsParams struct {
-	Words      []string
-	Agent      *string
-	Host       *string
 	Project    *string
-	State      *string
 	Focused    bool
 	Focus      []string
 	Ignored    []string
 	IgnoreNone bool
+	Words      []string
+	Agent      *string
+	Host       *string
+	State      *string
 }
 
 // sessions_list's count for the search in the focus, ignored left out.
 func (q *Queries) EntCountSessions(ctx context.Context, arg EntCountSessionsParams) (int64, error) {
 	row := q.db.QueryRow(ctx, entCountSessions,
-		arg.Words,
-		arg.Agent,
-		arg.Host,
 		arg.Project,
-		arg.State,
 		arg.Focused,
 		arg.Focus,
 		arg.Ignored,
 		arg.IgnoreNone,
+		arg.Words,
+		arg.Agent,
+		arg.Host,
+		arg.State,
 	)
 	var count int64
 	err := row.Scan(&count)
@@ -756,40 +751,47 @@ func (q *Queries) EntSearchResults(ctx context.Context, arg EntSearchResultsPara
 }
 
 const entSearchSessions = `-- name: EntSearchSessions :many
-WITH x AS (SELECT d.id, d.code, d.project_id, d.seq, nullif(d.title,'') AS title, d.archived_at, d.actor, d.host_id,
- d.payload->'agentConfig'->>'harness' AS agent_harness,
- (SELECT state FROM fleet_conversation_state(d.id))::text AS state,
- (SELECT e.harness FROM execution e WHERE e.session_id=d.id AND e.kind='agent_run' ORDER BY e.seq DESC LIMIT 1) AS harness,
- (SELECT m.text FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1) AS first_message,
- greatest(d.updated_at,ex.last_at,(SELECT max(m.updated_at) FROM message m WHERE m.session_id=d.id),(SELECT max(v.updated_at) FROM event v WHERE v.session_id=d.id AND NOT v.delta)) AS activity_at
+WITH matched AS MATERIALIZED (
+ SELECT d.id, d.code, d.project_id, d.updated_at, nullif(d.title,'') AS title,
+  d.payload->'agentConfig'->>'harness' AS agent_harness,
+  fm.first_message
  FROM session d
- LEFT JOIN LATERAL (SELECT max(greatest(e.started_at,e.ended_at)) AS last_at FROM execution e WHERE e.session_id=d.id) ex ON true)
-SELECT x.id, x.code, coalesce(x.title,'')::text AS title, coalesce(x.first_message,'')::text AS first_message, x.state::text AS state, x.project_id,
- coalesce(x.harness,x.agent_harness,'')::text AS agent, x.activity_at::timestamptz AS at FROM x
- WHERE ($1::text[] IS NULL OR x.id=ANY($1::text[])) AND ($1::text[] IS NOT NULL OR x.archived_at IS NULL)
- AND coalesce(x.actor,'')<>'program-worker'
- AND NOT EXISTS (SELECT 1 FROM unnest($2::text[]) AS w(p) WHERE NOT (lower(coalesce(x.title,'')) LIKE w.p OR lower(coalesce(x.first_message,'')) LIKE w.p
-  OR lower(x.id) LIKE w.p OR lower(coalesce(x.code,'')) LIKE w.p))
- AND ($3::text IS NULL OR lower(coalesce(x.harness,x.agent_harness,'')) LIKE $3::text)
- AND ($4::text IS NULL OR lower(coalesce((SELECT e.host_id FROM execution e WHERE e.session_id=x.id ORDER BY e.seq DESC LIMIT 1),x.host_id,'')) LIKE $4::text)
- AND ($5::text IS NULL OR lower(coalesce(x.project_id,'')) LIKE $5::text)
- AND ($6::text IS NULL OR x.state=$6::text)
- AND NOT coalesce(x.project_id=ANY($7::text[]),false) AND (NOT $8::boolean OR x.project_id IS NOT NULL)
- ORDER BY coalesce(x.project_id,'-')=ANY($9::text[]) DESC, x.activity_at DESC, x.id
- LIMIT $10
+ LEFT JOIN LATERAL (SELECT m.text AS first_message FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1) fm ON true
+ WHERE ($3::text[] IS NULL OR d.id=ANY($3::text[]))
+  AND ($3::text[] IS NOT NULL OR d.archived_at IS NULL)
+  AND coalesce(d.actor,'')<>'program-worker'
+  AND ($4::text IS NULL OR lower(coalesce(d.project_id,'')) LIKE $4::text)
+  AND NOT coalesce(d.project_id=ANY($5::text[]),false) AND (NOT $6::boolean OR d.project_id IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM unnest($7::text[]) AS w(p) WHERE NOT (lower(coalesce(d.title,'')) LIKE w.p OR lower(coalesce(fm.first_message,'')) LIKE w.p
+   OR lower(d.id) LIKE w.p OR lower(coalesce(d.code,'')) LIKE w.p))
+  AND ($8::text IS NULL OR lower(coalesce((SELECT e.harness FROM execution e WHERE e.session_id=d.id AND e.kind='agent_run' ORDER BY e.seq DESC LIMIT 1),d.payload->'agentConfig'->>'harness','')) LIKE $8::text)
+  AND ($9::text IS NULL OR lower(coalesce((SELECT e.host_id FROM execution e WHERE e.session_id=d.id ORDER BY e.seq DESC LIMIT 1),d.host_id,'')) LIKE $9::text)
+  AND ($10::text IS NULL OR (SELECT state FROM fleet_conversation_state(d.id))::text=$10::text)
+)
+SELECT x.id, x.code, coalesce(x.title,'')::text AS title, coalesce(x.first_message,'')::text AS first_message,
+ (SELECT state FROM fleet_conversation_state(x.id))::text AS state, x.project_id,
+ coalesce((SELECT e.harness FROM execution e WHERE e.session_id=x.id AND e.kind='agent_run' ORDER BY e.seq DESC LIMIT 1),x.agent_harness,'')::text AS agent,
+ greatest(x.updated_at,
+  (SELECT max(greatest(e.started_at,e.ended_at)) FROM execution e WHERE e.session_id=x.id),
+  (SELECT max(m.updated_at) FROM message m WHERE m.session_id=x.id),
+  (SELECT max(v.updated_at) FROM event v WHERE v.session_id=x.id AND NOT v.delta)
+ )::timestamptz AS at
+FROM matched x
+ORDER BY coalesce(x.project_id,'-')=ANY($1::text[]) DESC, at DESC, x.id
+LIMIT $2
 `
 
 type EntSearchSessionsParams struct {
+	Focus      []string
+	Lim        int32
 	Ids        []string
+	Project    *string
+	Ignored    []string
+	IgnoreNone bool
 	Words      []string
 	Agent      *string
 	Host       *string
-	Project    *string
 	State      *string
-	Ignored    []string
-	IgnoreNone bool
-	Focus      []string
-	Lim        int32
 }
 
 type EntSearchSessionsRow struct {
@@ -807,16 +809,16 @@ type EntSearchSessionsRow struct {
 // (archived ones left out); host command sessions (program-worker) are no conversations. The focus first, then activity.
 func (q *Queries) EntSearchSessions(ctx context.Context, arg EntSearchSessionsParams) ([]EntSearchSessionsRow, error) {
 	rows, err := q.db.Query(ctx, entSearchSessions,
+		arg.Focus,
+		arg.Lim,
 		arg.Ids,
+		arg.Project,
+		arg.Ignored,
+		arg.IgnoreNone,
 		arg.Words,
 		arg.Agent,
 		arg.Host,
-		arg.Project,
 		arg.State,
-		arg.Ignored,
-		arg.IgnoreNone,
-		arg.Focus,
-		arg.Lim,
 	)
 	if err != nil {
 		return nil, err

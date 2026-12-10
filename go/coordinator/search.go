@@ -352,17 +352,23 @@ func searchCodes(q *Request, s searchQuery, limit int) ([]contract.Found, error)
 		}
 	}
 	none := []string{}
-	ts, err := q.db().EntSearchTasks(q.ctx(), db.EntSearchTasksParams{Ids: tasks, Words: none, Ignored: none, Focus: none, Lim: noLimit})
-	if err != nil {
-		return nil, err
+	var ts []db.EntSearchTasksRow
+	if len(tasks) > 0 {
+		if ts, err = q.db().EntSearchTasks(q.ctx(), db.EntSearchTasksParams{Ids: tasks, Words: none, Ignored: none, Focus: none, Lim: noLimit}); err != nil {
+			return nil, err
+		}
 	}
-	qs, err := q.db().EntSearchQuestions(q.ctx(), db.EntSearchQuestionsParams{Ids: questions, Words: none, Ignored: none, Focus: none, Lim: noLimit})
-	if err != nil {
-		return nil, err
+	var qs []db.EntSearchQuestionsRow
+	if len(questions) > 0 {
+		if qs, err = q.db().EntSearchQuestions(q.ctx(), db.EntSearchQuestionsParams{Ids: questions, Words: none, Ignored: none, Focus: none, Lim: noLimit}); err != nil {
+			return nil, err
+		}
 	}
-	cs, err := q.db().EntSearchSessions(q.ctx(), db.EntSearchSessionsParams{Ids: sessions, Words: none, Ignored: none, Focus: none, Lim: noLimit}) // host command sessions are no conversations
-	if err != nil {
-		return nil, err
+	var cs []db.EntSearchSessionsRow
+	if len(sessions) > 0 {
+		if cs, err = q.db().EntSearchSessions(q.ctx(), db.EntSearchSessionsParams{Ids: sessions, Words: none, Ignored: none, Focus: none, Lim: noLimit}); err != nil { // host command sessions are no conversations
+			return nil, err
+		}
 	}
 	hits := append(append(taskHits(ts), questionHits(qs)...), sessionHits(cs, s.text)...)
 	byID := map[string]contract.Found{}
