@@ -1204,9 +1204,8 @@ func TestAgentAccessHubArtifactGet(t *testing.T) {
 		t.Fatalf("oversized artifact should be refused: %+v", gotBig)
 	}
 
-	// 5. Non-granted, nonexistent, malformed, and outsideAgents-off projects are refused (both directly and cross-project).
-	malformedProj := "bad\x00" + strings.Repeat("é", 130)
-	wantMalformed := string([]rune("bad" + strings.Repeat("é", 130))[:128])
+	// 5. Non-granted, nonexistent, malformed (including a NUL collision with cs-ok), and outsideAgents-off projects are refused.
+	malformedProj := "cs-\x00ok"
 	for i, tc := range []struct{ proj, art string }{
 		{"ungranted", ungrantedArtID},
 		{"no-such-project", ungrantedArtID},
@@ -1250,8 +1249,8 @@ func TestAgentAccessHubArtifactGet(t *testing.T) {
 			errCount++
 		}
 	}
-	if okCount != 3 || errCount != 7 || errByProj["cs-ok"] != 3 || errByProj["ungranted"] != 1 || errByProj["no-such-project"] != 1 || errByProj[wantMalformed] != 1 || errByProj["secret-off"] != 1 {
-		t.Fatalf("recorded artifact_get tool_run counts: ok=%d err=%d byProj=%v, want ok=3 err=7 cs-ok=3 ungranted=1 no-such-project=1 malformed=1 secret-off=1", okCount, errCount, errByProj)
+	if okCount != 3 || errCount != 7 || errByProj["cs-ok"] != 3 || errByProj["ungranted"] != 1 || errByProj["no-such-project"] != 1 || errByProj["(malformed)"] != 1 || errByProj["secret-off"] != 1 {
+		t.Fatalf("recorded artifact_get tool_run counts: ok=%d err=%d byProj=%v, want ok=3 err=7 cs-ok=3 ungranted=1 no-such-project=1 (malformed)=1 secret-off=1", okCount, errCount, errByProj)
 	}
 
 	// Caller-visible recent calls must include Simon's cs-ok calls while treating ungranted, nonexistent and malformed project refusals identically (all hidden).
@@ -1266,7 +1265,7 @@ func TestAgentAccessHubArtifactGet(t *testing.T) {
 		if deref(c.ProjectId) == "cs-ok" {
 			simonCSOk++
 		}
-		if deref(c.ProjectId) == "ungranted" || deref(c.ProjectId) == "no-such-project" || deref(c.ProjectId) == wantMalformed || c.ProjectId == nil {
+		if deref(c.ProjectId) == "ungranted" || deref(c.ProjectId) == "no-such-project" || deref(c.ProjectId) == "(malformed)" || c.ProjectId == nil {
 			t.Fatalf("caller-visible recent calls disclosed ungranted, nonexistent or malformed project refusal: %+v", c)
 		}
 	}

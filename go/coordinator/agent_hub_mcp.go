@@ -6,6 +6,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -947,7 +948,7 @@ type hubArtifactGetReply struct {
 }
 
 func hubArtifactIsText(mediaType string, data []byte) bool {
-	if !utf8.Valid(data) {
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
 		return false
 	}
 	mt, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(mediaType)), ";")
@@ -969,21 +970,18 @@ func hubArtifactIsText(mediaType string, data []byte) bool {
 
 // hubRequestedProjectID retains a PostgreSQL-safe requested projectId on refused tool_run rows without checking
 // whether the project exists, so privileged audits keep the target while RLS hides ungranted, nonexistent and
-// malformed project IDs identically from the caller.
+// malformed project IDs identically from the caller. Malformed values map to "(malformed)" so they can never
+// collide with a real project ID.
 func hubRequestedProjectID(projectID string) *string {
 	raw := strings.TrimSpace(projectID)
 	if raw == "" {
 		return nil
 	}
-	clean := strings.ReplaceAll(strings.ToValidUTF8(raw, ""), "\x00", "")
-	if rs := []rune(clean); len(rs) > 128 {
-		clean = string(rs[:128])
+	if !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) || utf8.RuneCountInString(raw) > 128 {
+		malformed := "(malformed)"
+		return &malformed
 	}
-	clean = strings.TrimSpace(clean)
-	if clean == "" {
-		clean = "(malformed)"
-	}
-	return &clean
+	return &raw
 }
 
 func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth *hubAuthContext, rawArgs json.RawMessage) (hubToolOutcome, error) {
