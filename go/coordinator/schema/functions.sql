@@ -1972,7 +1972,7 @@ CREATE OR REPLACE FUNCTION public.resource_execution_facts(r execution)
 AS $function$
  SELECT jsonb_build_array(r.kind,r.project_id,r.state,r.account_id,r.harness,r.model,r.started_at,r.ended_at,
  CASE WHEN r.started_at IS NULL AND NOT (coalesce(r.data->>'startedAt','') ~ '^[0-9]{1,15}$') AND r.ended_at IS NULL THEN r.last_seen_at END,
- r.data->'provider',r.data->'connection',r.data->'tool',r.data->'outcome',r.data->'startedAt')
+ r.data->'provider',r.data->'connection',r.data->'tool',r.data->'outcome',r.data->'startedAt',r.tombstoned_at IS NOT NULL)
 $function$;
 
 CREATE OR REPLACE FUNCTION public.resource_metadata_class(p_kind text, p_id text, p_provider jsonb)

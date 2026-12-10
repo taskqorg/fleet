@@ -96,6 +96,38 @@ func TestProjectContextUsesPreparedResources(t *testing.T) {
 		t.Fatalf("unexpected cost figures: %+v", prepared.Resources.Cost)
 	}
 
+	// Soft-deleting a completed execution via tombstoned_at must enqueue resource_work via resource_capture_execution.
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `
+		INSERT INTO execution(id, kind, state, project_id) VALUES('tombstone-trigger-exec', 'agent_run', 'succeeded', $1)
+	`, project); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `DELETE FROM resource_work WHERE execution_id = 'tombstone-trigger-exec'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		if err := q.db().TxShowDeleted(q.ctx(), "on"); err != nil {
+			return err
+		}
+		_, err := q.tx.Exec(q.ctx(), `UPDATE execution SET tombstoned_at = now() WHERE id = 'tombstone-trigger-exec'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var tombstoneWork int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `
+		SELECT count(*) FROM resource_work_scope ws JOIN resource_work w USING(work_id)
+		WHERE ws.project_id = $1 AND w.execution_id = 'tombstone-trigger-exec'
+	`, project).Scan(&tombstoneWork); err != nil {
+		t.Fatal(err)
+	}
+	if tombstoneWork == 0 {
+		t.Fatal("expected tombstoned_at update to enqueue resource_work_scope for removal")
+	}
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `DELETE FROM resource_work WHERE execution_id = 'tombstone-trigger-exec'`); err != nil {
+		t.Fatal(err)
+	}
+
 	// Soft-deleted (tombstoned) execution still represented in resource_contribution: falls back to legacy query even with zero resource_work rows.
 	if _, err := e.ownerStore.pool.Exec(e.ctx, `
 		INSERT INTO execution(id, kind, state, project_id, tombstoned_at) VALUES('tombstoned-exec', 'agent_run', 'succeeded', $1, now())
