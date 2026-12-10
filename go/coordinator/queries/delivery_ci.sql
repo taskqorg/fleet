@@ -245,3 +245,26 @@ SELECT EXISTS (
   AND (a.value->>'number')::bigint > sqlc.arg(number)::bigint
   AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
 )::boolean;
+
+-- name: DeliveryStaleObservationCards :many
+-- Open Fleet-generated delivery-observation-unavailable questions for one task and change,
+-- whether their recovery Problem is still open or was already closed.
+SELECT q.id AS question_id, p.id AS problem_id, p.state::text AS problem_state
+FROM question q
+JOIN problem p ON p.id = coalesce(nullif(q.data->>'problemId', ''), '')
+  AND p.project_id IS NOT DISTINCT FROM q.project_id
+WHERE q.state = 'open'
+  AND q.tombstoned_at IS NULL
+  AND q.task_id = sqlc.arg(task_id)::text
+  AND q.kind = 'operator_decision'
+  AND q.asked_by = 'fleet'
+  AND q.session_id IS NULL
+  AND q.execution_id IS NULL
+  AND NOT (q.data ? 'taskFailureTriage')
+  AND q.data->'closedChange' IS NULL
+  AND p.source = 'task-recovery'
+  AND p.cause = 'problem:task-recovery:' || sqlc.arg(task_id)::text || ':delivery-nonconvergence'
+  AND p.question_id = q.id
+  AND p.data->>'code' = 'delivery-observation-unavailable'
+  AND p.data->>'change' = sqlc.arg(change)::text
+ORDER BY q.seq;

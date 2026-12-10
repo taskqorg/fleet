@@ -500,6 +500,50 @@ func forgePollRead(ctx context.Context, a *App, project, provider, route, tool s
 	return body, err
 }
 
+type forgeTransientError struct {
+	provider, tool, code string
+	status               int
+}
+
+func (e *forgeTransientError) Error() string {
+	return fmt.Sprintf("%s %s: %s %d", e.provider, e.tool, e.code, e.status)
+}
+
+func isTransientForgeHTTPStatus(status int) bool {
+	switch status {
+	case http.StatusRequestTimeout, http.StatusTooManyRequests,
+		http.StatusInternalServerError, http.StatusBadGateway,
+		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return status >= 520 && status <= 524
+}
+
+func isTransientForgeGatewayFailure(code string, status int) bool {
+	switch code {
+	case "provider-timeout", "provider-unreachable", "provider-stalled", "provider-body",
+		"client-timeout", "unreachable", "connection-lost",
+		"draining", "all-keys-cooling-down", "spool-failed":
+		return true
+	}
+	if code == fmt.Sprintf("http-%d", status) || code == fmt.Sprintf("provider-%d", status) {
+		return isTransientForgeHTTPStatus(status)
+	}
+	return false
+}
+
+func isTransientForgeReadError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var transient *forgeTransientError
+	if errors.As(err, &transient) {
+		return true
+	}
+	var he *HTTPError
+	return errors.As(err, &he) && isTransientForgeHTTPStatus(he.Code)
+}
+
 // readForgeGateway makes one provider call with the shared read token, recorded as a tool_run.
 func readForgeGateway(ctx context.Context, a *App, provider, connection, project, tool string, args map[string]string) ([]byte, error) {
 	return forgePollRead(ctx, a, project, provider, connection, tool, func() (_ []byte, _ providerPollReply, err error) {
@@ -532,14 +576,18 @@ func readForgeGateway(ctx context.Context, a *App, provider, connection, project
 			if tool == "publishing_gc_request" && reply.status == http.StatusNotFound {
 				return nil, reply, errPublishingGCRequestMissing
 			}
-			if provider == "github" && deref(line.ErrorCode) == "unknown-tool" {
+			code := deref(line.ErrorCode)
+			if provider == "github" && code == "unknown-tool" {
 				return nil, reply, fmt.Errorf("github %s: %w: connection %s lacks it (connections_set_tools)", tool, errNotGranted, connection)
+			}
+			if isTransientForgeGatewayFailure(code, int(line.Status)) {
+				return nil, reply, &forgeTransientError{provider: provider, tool: tool, code: code, status: int(line.Status)}
 			}
 			if provider == "gitlab" && (gitlabJobAccessLost(int(line.Status)) ||
 				(line.Status >= 400 && line.Status < 500 && line.Status != http.StatusRequestTimeout && line.Status != http.StatusTooManyRequests)) {
 				return nil, reply, fail(int(line.Status), fmt.Sprintf("GitLab %s: HTTP %d", tool, line.Status))
 			}
-			return nil, reply, fmt.Errorf("%s %s: %s %d", provider, tool, deref(line.ErrorCode), line.Status)
+			return nil, reply, fmt.Errorf("%s %s: %s %d", provider, tool, code, line.Status)
 		}
 		return line.Output, reply, nil
 	})

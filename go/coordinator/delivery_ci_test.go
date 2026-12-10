@@ -1689,3 +1689,305 @@ func TestPR1856TimelineReplay(t *testing.T) {
 		t.Fatalf("headBaseAdvice with SQL receipt for #1856 (no base fields) + SQL conflict for #1857 = %q, want base: unknown", ambigAdvice)
 	}
 }
+
+func TestDeliveryRecoveryTransient503AndStaleCardRetirement(t *testing.T) {
+	t.Run("classifies transient availability vs real authority failures", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			code      string
+			status    int
+			transient bool
+		}{
+			{"http-503", "http-503", 503, true},
+			{"provider-503", "provider-503", 503, true},
+			{"http-502", "http-502", 502, true},
+			{"provider-500", "provider-500", 500, true},
+			{"http-504", "http-504", 504, true},
+			{"http-429", "http-429", 429, true},
+			{"http-408", "http-408", 408, true},
+			{"http-522", "http-522", 522, true},
+			{"provider-timeout", "provider-timeout", 504, true},
+			{"provider-unreachable", "provider-unreachable", 502, true},
+			{"draining", "draining", 503, true},
+			{"all-keys-cooling-down", "all-keys-cooling-down", 503, true},
+			{"no-usable-key 503 is authority", "no-usable-key", 503, false},
+			{"key-disabled-401 502 is authority", "key-disabled-401", 502, false},
+			{"unknown-tool is authority", "unknown-tool", 403, false},
+			{"http-401 is authority", "http-401", 401, false},
+			{"http-403 is authority", "http-403", 403, false},
+			{"provider-403 is authority", "provider-403", 403, false},
+			{"http-404 is authority", "http-404", 404, false},
+			{"http-400 is permanent", "http-400", 400, false},
+			{"access-missing 503 is authority", "access-missing", 503, false},
+		} {
+			if got := isTransientForgeGatewayFailure(tc.code, tc.status); got != tc.transient {
+				t.Errorf("%s (%s/%d): got transient=%v, want %v", tc.name, tc.code, tc.status, got, tc.transient)
+			}
+		}
+		if !isTransientForgeReadError(&forgeTransientError{provider: "github", tool: "pull_get", code: "http-503", status: 503}) {
+			t.Fatal("forgeTransientError must be classified transient")
+		}
+		if !isTransientForgeReadError(fail(503, "service unavailable")) {
+			t.Fatal("HTTPError 503 must be classified transient")
+		}
+		if isTransientForgeReadError(fail(403, "forbidden")) {
+			t.Fatal("HTTPError 403 must not be classified transient")
+		}
+		if isTransientForgeReadError(errors.New("github pull_get: no-usable-key 503")) {
+			t.Fatal("plain no-usable-key error must not be classified transient")
+		}
+	})
+
+	e := openTestCoordinator(t, false)
+	setupFixture := func(t *testing.T, slug string, number int64) (project, repo, taskID, sid, run, branch, head string, ref contract.RepoRef) {
+		t.Helper()
+		project, repo = "invented-503-"+slug, "invented/"+slug
+		e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
+			"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
+				"repos":     []doc{{"remote": "https://github.com/" + repo + ".git", "defaultBranch": "main"}},
+				"execution": doc{"forge": true}, "integration": doc{"mode": "pr"}},
+			"contextFiles": []doc{{"path": "rules.md", "text": "Invented transient-503 fixture."}},
+		}}, e.ownerHeaders(), &doc{})
+		taskID, sid, run = newID(), newID(), newID()
+		lifecycleTask(t, e, taskID, sid, run, "succeeded")
+		lifecycleSQL(t, e, "UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting delivery proof' WHERE id=$1", taskID, project)
+		lifecycleSQL(t, e, `UPDATE session SET project_id=$2,payload='{"access":"write","branch":true,"agentConfig":{"id":"coding-worker"}}' WHERE id=$1`, sid, project)
+		lifecycleSQL(t, e, "UPDATE execution SET project_id=$2,ended_at=now()-interval '2 minutes' WHERE id=$1", run, project)
+		head, branch = strings.Repeat("b", 40), "fleet/"+sid
+		ref = contract.RepoRef{Provider: "github", Host: "github.com", Slug: repo}
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return audit(q, "publishing:"+repo, "publish_draft", nil, contract.PublishingHostRecord{
+				ProjectId: ptr(project), SourceExecutionId: &run, Number: number, State: "OPEN", IsDraft: true,
+				Provider: ref.Provider, Host: ref.Host, Repo: repo, HeadSha: head, Branch: branch, BaseBranch: ptr("main"),
+			}, auditExtra{ProjectID: ptr(project)})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	t.Run("transient 503 then healthy read for open PR", func(t *testing.T) {
+		project, repo, taskID, _, _, branch, head, ref := setupFixture(t, "open-pr", 1862)
+		healthy := false
+		read := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			if tool != "pull_get" {
+				t.Fatalf("unexpected tool %s", tool)
+			}
+			if !healthy {
+				return nil, &forgeTransientError{provider: "github", tool: "pull_get", code: "http-503", status: 503}
+			}
+			pr := ghPull{Number: 1862, Draft: true, State: "open", URL: "https://github.com/" + repo + "/pull/1862"}
+			pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, branch, repo, "main"
+			*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+			return jsonBytes(pr), nil
+		}
+
+		// Pass 1: transient 503 must defer without opening a Problem or owner decision card.
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		var openProblems, openQuestions, admissions int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT count(*) FROM problem WHERE cause=$1 AND state='open'),
+			(SELECT count(*) FROM question WHERE task_id=$2 AND state='open'),
+			(SELECT count(*) FROM audit_log WHERE target='task:'||$2 AND field='delivery-recovery-admission')`,
+			taskRecoveryCause(taskID, deliveryRecoveryCause), taskID).Scan(&openProblems, &openQuestions, &admissions); err != nil {
+			t.Fatal(err)
+		}
+		if openProblems != 0 || openQuestions != 0 || admissions != 0 {
+			t.Fatalf("after transient 503: openProblems=%d openQuestions=%d admissions=%d, want 0/0/0", openProblems, openQuestions, admissions)
+		}
+
+		// Pass 2: healthy read resumes normal open-PR recovery.
+		healthy = true
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT count(*) FROM problem WHERE cause=$1 AND state='open'),
+			(SELECT count(*) FROM question WHERE task_id=$2 AND state='open'),
+			(SELECT count(*) FROM audit_log WHERE target='task:'||$2 AND field='delivery-recovery-admission')`,
+			taskRecoveryCause(taskID, deliveryRecoveryCause), taskID).Scan(&openProblems, &openQuestions, &admissions); err != nil {
+			t.Fatal(err)
+		}
+		if openProblems != 0 || openQuestions != 0 || admissions != 1 {
+			t.Fatalf("after healthy open PR read: openProblems=%d openQuestions=%d admissions=%d, want 0/0/1", openProblems, openQuestions, admissions)
+		}
+	})
+
+	t.Run("transient 503 then healthy read for merged PR", func(t *testing.T) {
+		project, repo, taskID, _, _, branch, head, ref := setupFixture(t, "merged-pr", 1866)
+		healthy := false
+		read := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			if tool != "pull_get" {
+				t.Fatalf("unexpected tool %s", tool)
+			}
+			if !healthy {
+				return nil, &forgeTransientError{provider: "github", tool: "pull_get", code: "provider-503", status: 503}
+			}
+			pr := ghPull{Number: 1866, State: "closed", MergedAt: ptr("2026-12-10T13:39:01Z"), URL: "https://github.com/" + repo + "/pull/1866"}
+			pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, branch, repo, "main"
+			*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+			return jsonBytes(pr), nil
+		}
+
+		// Pass 1: transient 503 must defer without opening a Problem or owner decision card.
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		var openProblems, openQuestions, admissions int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT count(*) FROM problem WHERE cause=$1 AND state='open'),
+			(SELECT count(*) FROM question WHERE task_id=$2 AND state='open'),
+			(SELECT count(*) FROM audit_log WHERE target='task:'||$2 AND field='delivery-recovery-admission')`,
+			taskRecoveryCause(taskID, deliveryRecoveryCause), taskID).Scan(&openProblems, &openQuestions, &admissions); err != nil {
+			t.Fatal(err)
+		}
+		if openProblems != 0 || openQuestions != 0 || admissions != 0 {
+			t.Fatalf("after transient 503 on merged PR: openProblems=%d openQuestions=%d admissions=%d, want 0/0/0", openProblems, openQuestions, admissions)
+		}
+
+		// Pass 2: healthy merged read leaves no problem, no question, and no recovery admission.
+		healthy = true
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT count(*) FROM problem WHERE cause=$1 AND state='open'),
+			(SELECT count(*) FROM question WHERE task_id=$2 AND state='open'),
+			(SELECT count(*) FROM audit_log WHERE target='task:'||$2 AND field='delivery-recovery-admission')`,
+			taskRecoveryCause(taskID, deliveryRecoveryCause), taskID).Scan(&openProblems, &openQuestions, &admissions); err != nil {
+			t.Fatal(err)
+		}
+		if openProblems != 0 || openQuestions != 0 || admissions != 0 {
+			t.Fatalf("after healthy merged PR read: openProblems=%d openQuestions=%d admissions=%d, want 0/0/0", openProblems, openQuestions, admissions)
+		}
+	})
+
+	t.Run("retires stale observation card on healthy open PR and already-closed Problem on merged PR", func(t *testing.T) {
+		seedStaleCard := func(t *testing.T, project, taskID, changeKey, problemState string) (pid, qid string) {
+			t.Helper()
+			pid, qid = newID(), newID()
+			lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,asked_by,addressed_to,data)
+				VALUES($1,$2,$3,'operator_decision','open',$4,'fleet',$5,$6)`,
+				qid, project, taskID,
+				"T-TEST · "+changeKey+". github pull_get: http-503 503. A project operator can restore the forge observation and retry the task.",
+				testOwnerEmail, `{"problemId":"`+pid+`","escalation":"authority"}`)
+			lifecycleSQL(t, e, `INSERT INTO problem(id,cause,project_id,source,state,text,data,question_id)
+				VALUES($1,$2,$3,'task-recovery',$4,$5,$6,$7)`,
+				pid, taskRecoveryCause(taskID, deliveryRecoveryCause), project, problemState,
+				"T-TEST · "+changeKey+". github pull_get: http-503 503.",
+				`{"code":"delivery-observation-unavailable","change":"`+changeKey+`","taskId":"`+taskID+`"}`, qid)
+			lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason='question' WHERE id=$1`, taskID)
+			return
+		}
+
+		// Open PR with open stale Problem + open Question (matches T-FLT-789 / Q-FLT-1385).
+		projectOpen, repoOpen, taskOpen, _, _, branchOpen, headOpen, refOpen := setupFixture(t, "stale-open", 1862)
+		changeOpen := "github:github.com/" + repoOpen + "#1862"
+		pidOpen, qidOpen := seedStaleCard(t, projectOpen, taskOpen, changeOpen, "open")
+		readOpen := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			pr := ghPull{Number: 1862, Draft: true, State: "open", URL: "https://github.com/" + repoOpen + "/pull/1862"}
+			pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = headOpen, branchOpen, repoOpen, "main"
+			*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+			return jsonBytes(pr), nil
+		}
+		deliveryCIWorkerPass(e.ctx, e.app, refOpen, []string{projectOpen}, nil, readOpen)
+		var qState, pState, auditReason string
+		var admissions int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT state::text FROM question WHERE id=$1),
+			(SELECT state::text FROM problem WHERE id=$2),
+			coalesce((SELECT payload->>'reason' FROM audit_log WHERE target='question:'||$1 AND field='state' ORDER BY seq DESC LIMIT 1),''),
+			(SELECT count(*) FROM audit_log WHERE target='task:'||$3 AND field='delivery-recovery-admission')`,
+			qidOpen, pidOpen, taskOpen).Scan(&qState, &pState, &auditReason, &admissions); err != nil {
+			t.Fatal(err)
+		}
+		if qState != "withdrawn" || pState != "closed" || auditReason == "" || admissions != 1 {
+			t.Fatalf("stale open-PR card: qState=%q pState=%q auditReason=%q admissions=%d, want withdrawn/closed/non-empty/1",
+				qState, pState, auditReason, admissions)
+		}
+
+		// Merged PR with ALREADY-CLOSED Problem + orphaned open Question (matches T-FLT-797 / P-1926 / Q-FLT-1386).
+		projectMerged, repoMerged, taskMerged, _, _, branchMerged, headMerged, refMerged := setupFixture(t, "stale-merged", 1866)
+		changeMerged := "github:github.com/" + repoMerged + "#1866"
+		_, qidMerged := seedStaleCard(t, projectMerged, taskMerged, changeMerged, "closed")
+		readMerged := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			pr := ghPull{Number: 1866, State: "closed", MergedAt: ptr("2026-12-10T13:39:01Z"), URL: "https://github.com/" + repoMerged + "/pull/1866"}
+			pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = headMerged, branchMerged, repoMerged, "main"
+			*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+			return jsonBytes(pr), nil
+		}
+		deliveryCIWorkerPass(e.ctx, e.app, refMerged, []string{projectMerged}, nil, readMerged)
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT state::text FROM question WHERE id=$1),
+			coalesce((SELECT payload->>'reason' FROM audit_log WHERE target='question:'||$1 AND field='state' ORDER BY seq DESC LIMIT 1),'')`,
+			qidMerged).Scan(&qState, &auditReason); err != nil {
+			t.Fatal(err)
+		}
+		if qState != "withdrawn" || auditReason == "" {
+			t.Fatalf("stale merged-PR orphaned card: qState=%q auditReason=%q, want withdrawn/non-empty", qState, auditReason)
+		}
+	})
+
+	t.Run("preserves real forge authority failures, holds, and non-observation cards", func(t *testing.T) {
+		// 1. Real 403 authority failure still opens delivery-observation-unavailable Problem + Question.
+		projectAuth, _, taskAuth, _, _, _, _, refAuth := setupFixture(t, "real-403", 1871)
+		read403 := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			return nil, fmt.Errorf("github pull_get: http-403 403")
+		}
+		deliveryCIWorkerPass(e.ctx, e.app, refAuth, []string{projectAuth}, nil, read403)
+		var code, qState string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			coalesce((SELECT data->>'code' FROM problem WHERE cause=$1 AND state='open'),''),
+			coalesce((SELECT state::text FROM question WHERE task_id=$2 AND state='open' LIMIT 1),'')`,
+			taskRecoveryCause(taskAuth, deliveryRecoveryCause), taskAuth).Scan(&code, &qState); err != nil {
+			t.Fatal(err)
+		}
+		if code != string(deliveryUnread) || qState != "open" {
+			t.Fatalf("real 403 failure: problem code=%q question=%q, want %q/open", code, qState, deliveryUnread)
+		}
+
+		// 2. Held task preserves hold and does not retire/admit on open PR read.
+		projectHeld, repoHeld, taskHeld, _, _, branchHeld, headHeld, refHeld := setupFixture(t, "held-task", 1872)
+		lifecycleSQL(t, e, `UPDATE task SET held_by=$2 WHERE id=$1`, taskHeld, testOwnerEmail)
+		readHeld := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			pr := ghPull{Number: 1872, Draft: true, State: "open", URL: "https://github.com/" + repoHeld + "/pull/1872"}
+			pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = headHeld, branchHeld, repoHeld, "main"
+			*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+			return jsonBytes(pr), nil
+		}
+		deliveryCIWorkerPass(e.ctx, e.app, refHeld, []string{projectHeld}, nil, readHeld)
+		var heldCode string
+		var heldAdmissions int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			coalesce((SELECT data->>'code' FROM problem WHERE cause=$1 AND state='open'),''),
+			(SELECT count(*) FROM audit_log WHERE target='task:'||$2 AND field='delivery-recovery-admission')`,
+			taskRecoveryCause(taskHeld, deliveryRecoveryCause), taskHeld).Scan(&heldCode, &heldAdmissions); err != nil {
+			t.Fatal(err)
+		}
+		if heldCode != string(deliveryHeld) || heldAdmissions != 0 {
+			t.Fatalf("held task: problem code=%q admissions=%d, want %q/0", heldCode, heldAdmissions, deliveryHeld)
+		}
+
+		// 3. Unrelated delivery-authority decision card is NOT retired by a healthy open PR read.
+		projectUnrel, repoUnrel, taskUnrel, _, _, branchUnrel, headUnrel, refUnrel := setupFixture(t, "unrelated-card", 1873)
+		changeUnrel := "github:github.com/" + repoUnrel + "#1873"
+		pidUnrel, qidUnrel := newID(), newID()
+		lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,asked_by,addressed_to,data)
+			VALUES($1,$2,$3,'operator_decision','open','Authority decision','fleet',$4,$5)`,
+			qidUnrel, projectUnrel, taskUnrel, testOwnerEmail, `{"problemId":"`+pidUnrel+`","escalation":"authority"}`)
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,project_id,source,state,text,data,question_id)
+			VALUES($1,$2,$3,'task-recovery','open','Authority problem',$4,$5)`,
+			pidUnrel, taskRecoveryCause(taskUnrel, deliveryRecoveryCause), projectUnrel,
+			`{"code":"delivery-authority","change":"`+changeUnrel+`","taskId":"`+taskUnrel+`"}`, qidUnrel)
+		readUnrel := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			pr := ghPull{Number: 1873, Draft: true, State: "open", URL: "https://github.com/" + repoUnrel + "/pull/1873"}
+			pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = headUnrel, branchUnrel, repoUnrel, "main"
+			*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+			return jsonBytes(pr), nil
+		}
+		deliveryCIWorkerPass(e.ctx, e.app, refUnrel, []string{projectUnrel}, nil, readUnrel)
+		var unrelQState, unrelPState string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT state::text FROM question WHERE id=$1),
+			(SELECT state::text FROM problem WHERE id=$2)`, qidUnrel, pidUnrel).Scan(&unrelQState, &unrelPState); err != nil {
+			t.Fatal(err)
+		}
+		if unrelQState != "open" || unrelPState != "open" {
+			t.Fatalf("unrelated delivery-authority card: qState=%q pState=%q, want open/open", unrelQState, unrelPState)
+		}
+	})
+}
