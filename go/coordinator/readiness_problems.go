@@ -171,18 +171,19 @@ func (a *App) setReadinessTargets(targets map[string][]contract.HostReadinessTar
 	a.envMu.Unlock()
 }
 
-func readinessRepoForEnv(cfg runSettings, env projectEnvironment) *projectRepo {
+func readinessReposForEnv(cfg runSettings, env projectEnvironment) []projectRepo {
 	if len(cfg.Repos) == 0 {
 		return nil
 	}
 	if env.Repo != nil && *env.Repo != "" {
-		for i := range cfg.Repos {
-			if cfg.Repos[i].ID == *env.Repo {
-				return &cfg.Repos[i]
+		for _, r := range cfg.Repos {
+			if r.ID == *env.Repo {
+				return []projectRepo{r}
 			}
 		}
+		return nil
 	}
-	return &cfg.Repos[0]
+	return cfg.Repos
 }
 
 func readinessHarnessLabel(h string) string {
@@ -310,21 +311,32 @@ func syncReadinessProblems(q *Request, now int64) error {
 				if env.HostID == "" {
 					continue
 				}
-				t := contract.HostReadinessTarget{Project: p}
+				var cp *string
 				if env.CheckoutPath != "" {
-					cp := env.CheckoutPath
-					t.CheckoutPath = &cp
+					v := env.CheckoutPath
+					cp = &v
 				}
+				added := false
 				if cfg.Execution != nil && cfg.Execution.Forge {
-					if repo := readinessRepoForEnv(cfg, env); repo != nil {
+					for _, repo := range readinessReposForEnv(cfg, env) {
 						if ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host); ok && !projectpublisher.Required(ref) {
 							provider, fhost := ref.Provider, ref.Host
-							t.Forge = &provider
-							t.ForgeHost = &fhost
+							targetsByHost[env.HostID] = append(targetsByHost[env.HostID], contract.HostReadinessTarget{
+								Project:      p,
+								CheckoutPath: cp,
+								Forge:        &provider,
+								ForgeHost:    &fhost,
+							})
+							added = true
 						}
 					}
 				}
-				targetsByHost[env.HostID] = append(targetsByHost[env.HostID], t)
+				if !added {
+					targetsByHost[env.HostID] = append(targetsByHost[env.HostID], contract.HostReadinessTarget{
+						Project:      p,
+						CheckoutPath: cp,
+					})
+				}
 			}
 		}
 	}
@@ -622,7 +634,8 @@ func syncReadinessProblems(q *Request, now int64) error {
 			}
 			// If a project-scoped target (exact forge host or checkout) was removed or replaced, allow closure.
 			if kind == "forge-credentials" && len(parts) >= 7 {
-				if parts[4] == "" || !activeHostForge[hostID+"|"+parts[4]+"|"+parts[5]+"|"+parts[6]] {
+				fhost := strings.Join(parts[6:], ":")
+				if parts[4] == "" || !activeHostForge[hostID+"|"+parts[4]+"|"+parts[5]+"|"+fhost] {
 					if _, seen := confirmedStates[open.Cause]; !seen {
 						return nil, false, nil
 					}

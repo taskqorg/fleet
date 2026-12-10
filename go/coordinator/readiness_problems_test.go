@@ -353,7 +353,10 @@ func TestReadinessRetirementAndPausedOwnerAvailability(t *testing.T) {
 	e.opInto(t, "project_create", doc{"requestId": "readiness-retire-create", "id": "tight", "content": doc{
 		"settings": doc{
 			"id": "tight", "name": "Tight", "contextFiles": []string{"rules.md"},
-			"repos":        []doc{{"id": "main", "remote": "https://gitlab.ufobe.com/team/tight", "forge": "gitlab", "defaultBranch": "main"}},
+			"repos": []doc{
+				{"id": "app", "remote": "https://github.com/taskqorg/fleet", "forge": "github", "defaultBranch": "main"},
+				{"id": "secondary", "remote": "https://gitlab.ufobe.com:8443/team/tight", "forge": "gitlab", "defaultBranch": "main"},
+			},
 			"environments": []doc{{"hostId": host, "checkoutPath": checkoutPath}},
 			"execution":    doc{"forge": true},
 		},
@@ -365,7 +368,7 @@ func TestReadinessRetirementAndPausedOwnerAvailability(t *testing.T) {
 	harness := "claude"
 	acct := "claude-work"
 	checkoutTarget := checkoutPath
-	forgeTarget := "gitlab:gitlab.ufobe.com"
+	forgeTarget := "gitlab:gitlab.ufobe.com:8443"
 	causeRO := "worktree-root-readonly"
 	causeForge := "forge-credentials-missing"
 	code, reply := e.callJSON(t, "POST", "/api/hosts/poll", contract.PollRequest{
@@ -386,7 +389,7 @@ func TestReadinessRetirementAndPausedOwnerAvailability(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// An omitted readiness report on an online host (e.g., transient error or older executor rollback) must HOLD open Problems for active targets.
+	// An omitted readiness report on an online host (e.g., transient error or older executor rollback) must HOLD open Problems for active targets, including custom-port forges.
 	code, reply = e.callJSON(t, "POST", "/api/hosts/poll", contract.PollRequest{
 		HostId: host, Platform: contract.PlatformWin32,
 		Capabilities: []string{}, Stores: []contract.StoreReport{}, Problems: []contract.EdgeProblem{},
@@ -402,7 +405,7 @@ func TestReadinessRetirementAndPausedOwnerAvailability(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, cause := range []string{
-		"problem:readiness:forge-credentials:windows:tight:gitlab:gitlab.ufobe.com",
+		"problem:readiness:forge-credentials:windows:tight:gitlab:gitlab.ufobe.com:8443",
 		"problem:readiness:worktree-readonly:windows:tight:claude:claude-work:" + worktreeCheckoutKey(checkoutPath),
 	} {
 		var state string
@@ -416,7 +419,10 @@ func TestReadinessRetirementAndPausedOwnerAvailability(t *testing.T) {
 	e.opInto(t, "project_update", doc{"requestId": "readiness-retire-update", "projectId": "tight", "baseRevision": 1, "content": doc{
 		"settings": doc{
 			"id": "tight", "name": "Tight", "contextFiles": []string{"rules.md"},
-			"repos":        []doc{{"id": "main", "remote": "https://gitlab.ufobe.com/team/tight", "forge": "gitlab", "defaultBranch": "main"}},
+			"repos": []doc{
+				{"id": "app", "remote": "https://github.com/taskqorg/fleet", "forge": "github", "defaultBranch": "main"},
+				{"id": "secondary", "remote": "https://gitlab.ufobe.com:8443/team/tight", "forge": "gitlab", "defaultBranch": "main"},
+			},
 			"environments": []doc{},
 			"execution":    doc{"forge": true},
 		},
@@ -428,7 +434,7 @@ func TestReadinessRetirementAndPausedOwnerAvailability(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, cause := range []string{
-		"problem:readiness:forge-credentials:windows:tight:gitlab:gitlab.ufobe.com",
+		"problem:readiness:forge-credentials:windows:tight:gitlab:gitlab.ufobe.com:8443",
 		"problem:readiness:worktree-readonly:windows:tight:claude:claude-work:" + worktreeCheckoutKey(checkoutPath),
 	} {
 		var state string
