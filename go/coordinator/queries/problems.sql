@@ -287,9 +287,10 @@ SELECT * FROM question WHERE cause = @cause::text AND state = 'open' AND tombsto
 UPDATE question SET cause = @cause::text WHERE id = @id::text AND state = 'open';
 
 -- name: QuestionUpdateInPlace :exec
-UPDATE question SET text = @text::text, options = sqlc.narg(options)::jsonb, data = @data::jsonb
+-- Never overwrite existing non-null options so delivered Telegram button indices stay bound to their original labels.
+UPDATE question SET text = @text::text, options = coalesce(options, sqlc.narg(options)::jsonb), data = @data::jsonb
 WHERE id = @id::text AND state = 'open'
-  AND (text IS DISTINCT FROM @text::text OR options IS DISTINCT FROM sqlc.narg(options)::jsonb OR data IS DISTINCT FROM @data::jsonb);
+  AND (text IS DISTINCT FROM @text::text OR (options IS NULL AND sqlc.narg(options)::jsonb IS NOT NULL) OR data IS DISTINCT FROM @data::jsonb);
 
 -- name: ProblemOpenQuestions :many
 SELECT * FROM question

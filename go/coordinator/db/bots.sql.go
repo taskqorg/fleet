@@ -1380,7 +1380,10 @@ WITH paused AS (
     AND NOT EXISTS (
       SELECT 1 FROM queued_message qm JOIN session s ON s.id = qm.session_id
       WHERE s.bot_id = b.id AND s.tombstoned_at IS NULL
-        AND qm.state IN ('queued', 'steering') AND qm.request_id = 'blocker:' || q.id
+        AND qm.request_id = 'blocker:' || q.id
+        AND (qm.state = 'queued' OR qm.state = 'steering' AND EXISTS (
+          SELECT 1 FROM command c WHERE c.id = qm.steer_command_id AND c.handed_out = false AND c.status = 'pending'
+        ))
     )
 )
 SELECT b.id, b.code, b.name, r.summary FROM requests r JOIN paused b ON b.id = r.bot_id

@@ -1205,18 +1205,20 @@ func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wak
 	if p.Phase != "snoozed" {
 		phase = ptr("working")
 	}
-	// Keep the answered question link on unowned Problems and critical Problems owned by a paused bot so
-	// the watchdog does not re-ask while the same cause remains open; ProblemReopen clears it on reopen.
-	keepAnswered := p.OwnerBotID == nil
-	if !keepAnswered && p.Severity == string(contract.ProblemSeverityCritical) {
+	// Keep the answered question link on unowned Problems and critical Problems so the watchdog
+	// does not re-ask while the same cause remains open; ProblemReopen clears it on reopen.
+	// Active duty bots are still woken to act on the owner's answer.
+	keepAnswered := p.OwnerBotID == nil || p.Severity == string(contract.ProblemSeverityCritical)
+	activeOwner := false
+	if p.OwnerBotID != nil {
 		ok, err := botUnpaused(q, *p.OwnerBotID)
 		if err != nil {
 			return err
 		}
-		keepAnswered = !ok
+		activeOwner = ok
 	}
 	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
-		ID: p.ID, Phase: phase, ClearQuestion: !keepAnswered, WakeOwner: wakeOwner && !keepAnswered,
+		ID: p.ID, Phase: phase, ClearQuestion: !keepAnswered, WakeOwner: wakeOwner && activeOwner,
 	})
 }
 

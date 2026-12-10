@@ -2044,9 +2044,9 @@ func (q *Queries) QuestionSetCause(ctx context.Context, arg QuestionSetCausePara
 }
 
 const questionUpdateInPlace = `-- name: QuestionUpdateInPlace :exec
-UPDATE question SET text = $1::text, options = $2::jsonb, data = $3::jsonb
+UPDATE question SET text = $1::text, options = coalesce(options, $2::jsonb), data = $3::jsonb
 WHERE id = $4::text AND state = 'open'
-  AND (text IS DISTINCT FROM $1::text OR options IS DISTINCT FROM $2::jsonb OR data IS DISTINCT FROM $3::jsonb)
+  AND (text IS DISTINCT FROM $1::text OR (options IS NULL AND $2::jsonb IS NOT NULL) OR data IS DISTINCT FROM $3::jsonb)
 `
 
 type QuestionUpdateInPlaceParams struct {
@@ -2056,6 +2056,7 @@ type QuestionUpdateInPlaceParams struct {
 	ID      string
 }
 
+// Never overwrite existing non-null options so delivered Telegram button indices stay bound to their original labels.
 func (q *Queries) QuestionUpdateInPlace(ctx context.Context, arg QuestionUpdateInPlaceParams) error {
 	_, err := q.db.Exec(ctx, questionUpdateInPlace,
 		arg.Text,
