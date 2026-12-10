@@ -1177,18 +1177,24 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 
 		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, readBoth)
-		// Second pass: polling older merged #42 must not close #43's Problem or withdraw #43's question.
+		var origQID, origPID string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id, question_id FROM problem WHERE cause=$1 AND state='open'`,
+			taskRecoveryCause(taskID, deliveryRecoveryCause)).Scan(&origPID, &origQID); err != nil {
+			t.Fatalf("expected open Problem with linked question after first pass: %v", err)
+		}
+		// Second pass: polling older merged #42 must not close #43's Problem or withdraw and recreate #43's question.
 		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, readBoth)
 
-		var openQ, openP int
+		var qState, pState, linkedQID string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
-			(SELECT count(*) FROM question WHERE task_id=$1 AND state='open'),
-			(SELECT count(*) FROM problem WHERE cause=$2 AND state='open')`,
-			taskID, taskRecoveryCause(taskID, deliveryRecoveryCause)).Scan(&openQ, &openP); err != nil {
+			(SELECT state FROM question WHERE id=$1),
+			(SELECT state FROM problem WHERE id=$2),
+			(SELECT coalesce(question_id, '') FROM problem WHERE id=$2)`,
+			origQID, origPID).Scan(&qState, &pState, &linkedQID); err != nil {
 			t.Fatal(err)
 		}
-		if openQ != 1 || openP != 1 {
-			t.Fatalf("older merged PR #42 cleared newer closed PR #43 decision: openQ=%d openP=%d, want 1 and 1", openQ, openP)
+		if qState != "open" || pState != "open" || linkedQID != origQID {
+			t.Fatalf("older merged PR #42 disturbed PR #43 decision: question=%q problem=%q linkedQID=%q (want open/open/%s)", qState, pState, linkedQID, origQID)
 		}
 	})
 

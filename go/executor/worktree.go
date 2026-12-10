@@ -137,7 +137,7 @@ func hostEnvironment(project contract.ProjectContext, host string) (*contract.Pr
 // primary repository.
 func hostEnvironmentForCheckout(project contract.ProjectContext, host, checkoutPath string, explicit bool) (*contract.ProjectEnvironment, *contract.ProjectRepo) {
 	if checkoutPath != "" {
-		if out, err := exec.Command("git", "-C", checkoutPath, "remote", "get-url", "origin").Output(); err == nil {
+		if out, err := hardenedGit("-C", checkoutPath, "remote", "get-url", "origin").Output(); err == nil {
 			origin := strings.TrimSpace(string(out))
 			if origin != "" {
 				for i := range project.Repos {

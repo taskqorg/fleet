@@ -275,11 +275,14 @@ func TestWorktreeRepoPathPrefersLabelledPrimaryRepo(t *testing.T) {
 		t.Fatalf("hostEnvironmentForCheckout(self-hosted) = %+v, want svc repo", repoSelfHosted)
 	}
 
-	// An explicit checkout pointing to an unconfigured repository returns (nil, nil) rather than primary repo A.
+	// An explicit checkout pointing to an unconfigured repository returns (nil, nil) and never fetches.
+	// Back the unknown checkout with a real local bare remote so a real git fetch would succeed if invoked.
+	unknownBare := filepath.Join(t.TempDir(), "unrelated.git")
 	unknown := t.TempDir()
 	for _, args := range [][]string{
+		{"init", "-q", "--bare", unknownBare},
 		{"init", "-q", unknown},
-		{"-C", unknown, "remote", "add", "origin", "https://github.com/invented/unrelated.git"},
+		{"-C", unknown, "remote", "add", "origin", unknownBare},
 	} {
 		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v %s", args, err, string(out))
@@ -289,7 +292,7 @@ func TestWorktreeRepoPathPrefersLabelledPrimaryRepo(t *testing.T) {
 		t.Fatalf("hostEnvironmentForCheckout(unknown explicit) = (%+v, %+v), want (nil, nil)", enUnknown, repoUnknown)
 	}
 	if gitFetch(unknown, project, nil, true) {
-		t.Fatal("gitFetch succeeded for unbound explicit checkout, want false")
+		t.Fatal("gitFetch invoked fetch for unbound explicit checkout, want false")
 	}
 
 	// fetchOriginBranch refuses a checkout whose origin points to a different repository.
