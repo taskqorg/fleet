@@ -910,9 +910,26 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 		}
 		return nil
 	})
-	// Unconfirmed send settled as 'unknown' must count as notified in cycle (preventing duplicate alerts),
-	// AND explicit question_id lookup in TelegramPrivateDecisions must STILL return the replacement so
-	// Telegram tap/reply answer handlers can answer it, while room dispatch drops a queued replacement.
+	// Link owner to chat 1001 so qp: private dispatch is otherwise eligible (control before sibling settlement).
+	exec(`INSERT INTO telegram_person (email, telegram_user_id, username, language)
+	 VALUES ($1, 1001, 'owner', 'en') ON CONFLICT (email) DO UPDATE SET telegram_user_id = 1001`, testOwnerEmail)
+	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state)
+	 VALUES ('qp:' || $1, 1001, 'text', 'Eligible replacement private card', 'pending')`, undeliveredReplacementID)
+	write(func(q *Request) error {
+		c := &kitClaim{Key: "qp:" + undeliveredReplacementID}
+		if err := telegramSendStep(q, time.Now().UTC(), c); err != nil {
+			return err
+		}
+		if c.Call == nil {
+			t.Fatalf("control failed: eligible private card %s did not reach send fence before sibling settled", undeliveredReplacementID)
+		}
+		return nil
+	})
+	// Reset qp: row to unfenced pending, then settle the sibling as 'unknown':
+	// 1) ProblemNotifiedInCycle reports true (preventing duplicates).
+	// 2) Explicit question_id lookup in TelegramPrivateDecisions STILL returns the replacement for tap/reply handling.
+	// 3) Both q: room dispatch and qp: private dispatch drop the replacement without invoking Telegram.
+	exec(`UPDATE telegram_outbox SET error = NULL WHERE id = 'qp:' || $1`, undeliveredReplacementID)
 	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state, error)
 	 VALUES ('q:q-undelivered-1', 1001, 'text', 'Unconfirmed room card', 'unknown', 'interrupted')`)
 	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state)
@@ -931,23 +948,28 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 		if err != nil || len(rows) != 1 || rows[0].ID != undeliveredReplacementID {
 			t.Fatalf("expected explicit TelegramPrivateDecisions lookup to return replacement %s, got %+v (%v)", undeliveredReplacementID, rows, err)
 		}
-		// Room dispatch must drop the queued replacement once the sibling settled as unknown/sent.
-		return telegramSendStep(q, time.Now().UTC(), &kitClaim{Key: "q:" + undeliveredReplacementID})
+		// Room dispatch and private dispatch must both drop the queued replacement without calling Telegram.
+		rc := &kitClaim{Key: "q:" + undeliveredReplacementID}
+		if err := telegramSendStep(q, time.Now().UTC(), rc); err != nil {
+			return err
+		}
+		if rc.Call != nil {
+			t.Fatalf("expected room dispatch to drop replacement without calling provider")
+		}
+		pc := &kitClaim{Key: "qp:" + undeliveredReplacementID}
+		if err := telegramSendStep(q, time.Now().UTC(), pc); err != nil {
+			return err
+		}
+		if pc.Call != nil {
+			t.Fatalf("expected private dispatch to drop replacement without calling provider")
+		}
+		return nil
 	})
 	if !unknownNotified {
 		t.Fatalf("expected unconfirmed 'unknown' outbox row to count as notified in cycle")
 	}
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE id = 'q:' || $1`, undeliveredReplacementID).Scan(&droppedCount); err != nil || droppedCount != 0 {
-		t.Fatalf("expected queued replacement room card to be dropped on dispatch after sibling settled, count=%d (%v)", droppedCount, err)
-	}
-	// Private card dispatch (qp:<id>) must likewise drop when a sibling settled as unknown/sent.
-	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state)
-	 VALUES ('qp:' || $1, 1001, 'text', 'Queued replacement private card', 'pending')`, undeliveredReplacementID)
-	write(func(q *Request) error {
-		return telegramSendStep(q, time.Now().UTC(), &kitClaim{Key: "qp:" + undeliveredReplacementID})
-	})
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE id = 'qp:' || $1`, undeliveredReplacementID).Scan(&droppedCount); err != nil || droppedCount != 0 {
-		t.Fatalf("expected queued replacement private card to be dropped on dispatch after sibling settled, count=%d (%v)", droppedCount, err)
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE id IN ('q:' || $1, 'qp:' || $1)`, undeliveredReplacementID).Scan(&droppedCount); err != nil || droppedCount != 0 {
+		t.Fatalf("expected queued replacement room and private cards to be dropped on dispatch after sibling settled, count=%d (%v)", droppedCount, err)
 	}
 	// Site-access approval with different siteAccessKeys must NOT redirect an answer from a withdrawn card.
 	exec(`INSERT INTO question (id, kind, project_id, text, options, asked_by, addressed_to, state, cause, data)
