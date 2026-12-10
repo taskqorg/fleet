@@ -1100,31 +1100,63 @@ func (q *Queries) ProblemRefreshRecovery(ctx context.Context, arg ProblemRefresh
 }
 
 const problemReopen = `-- name: ProblemReopen :exec
-UPDATE problem SET state = 'open', phase = 'new', phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
- count = count + 1, seen_at = now(), reopened = reopened + 1, text = $1, question_id = NULL,
- data = CASE WHEN data ? $2::text
-   THEN jsonb_set($3::jsonb, ARRAY[$2::text], data->$2::text)
-   ELSE $3::jsonb END,
- severity = $4, snoozed_until = NULL,
- owner_bot_id = coalesce(owner_bot_id, $5), wake_reason = 'back'
-WHERE id = $6
+UPDATE problem SET
+ state = 'open',
+ phase = CASE
+   WHEN trim(work) = '' THEN 'new'
+   WHEN (severity = 'info' AND $1::text IN ('normal', 'critical'))
+     OR (severity = 'normal' AND $1::text = 'critical')
+     OR EXISTS (
+       SELECT 1 FROM task t
+       LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
+       WHERE (t.code = problem.work OR c.code = problem.work OR t.id = problem.work)
+         AND (t.state IN ('completed', 'failed', 'cancelled') OR t.tombstoned_at IS NOT NULL)
+     )
+     THEN 'new'
+   WHEN phase IN ('working', 'review', 'watching', 'snoozed') THEN phase
+   ELSE 'watching'
+ END,
+ phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
+ count = count + 1, seen_at = now(), reopened = reopened + 1, text = $2, question_id = NULL,
+ data = CASE WHEN data ? $3::text
+   THEN jsonb_set($4::jsonb, ARRAY[$3::text], data->$3::text)
+   ELSE $4::jsonb END,
+ severity = $1,
+ snoozed_until = CASE WHEN trim(work) <> '' THEN snoozed_until ELSE NULL END,
+ owner_bot_id = coalesce(owner_bot_id, $5),
+ wake_reason = CASE
+   WHEN trim(work) = '' THEN 'back'
+   WHEN (severity = 'info' AND $1::text IN ('normal', 'critical'))
+     OR (severity = 'normal' AND $1::text = 'critical')
+     OR EXISTS (
+       SELECT 1 FROM task t
+       LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
+       WHERE (t.code = problem.work OR c.code = problem.work OR t.id = problem.work)
+         AND (t.state IN ('completed', 'failed', 'cancelled') OR t.tombstoned_at IS NOT NULL)
+     )
+     THEN 'back'
+   ELSE NULL
+ END
+WHERE problem.id = $6
 `
 
 type ProblemReopenParams struct {
+	Severity        string
 	Text            string
 	PreserveDataKey *string
 	Data            []byte
-	Severity        string
 	OwnerBotID      *string
 	ID              string
 }
 
+// Reopen a recently closed Problem. When work is set, keep work and snoozed_until and wake the bot
+// only if severity gets worse or the linked task closed (D3).
 func (q *Queries) ProblemReopen(ctx context.Context, arg ProblemReopenParams) error {
 	_, err := q.db.Exec(ctx, problemReopen,
+		arg.Severity,
 		arg.Text,
 		arg.PreserveDataKey,
 		arg.Data,
-		arg.Severity,
 		arg.OwnerBotID,
 		arg.ID,
 	)
@@ -1278,7 +1310,7 @@ UPDATE problem SET phase = coalesce($1::text, phase),
   (coalesce($1::text, phase) <> phase OR coalesce($3::text, note) <> note
    OR coalesce($4::text, work) <> work OR ($5::bool AND question_id IS NOT NULL)))
   THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
-WHERE id = $9
+WHERE problem.id = $9
 `
 
 type ProblemUpdateParams struct {

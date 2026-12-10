@@ -19,14 +19,46 @@ UPDATE problem SET work = @work::text, phase = 'watching', phase_at = now(), wak
 WHERE id = @id AND state = 'open' AND trim(work) = '';
 
 -- name: ProblemReopen :exec
-UPDATE problem SET state = 'open', phase = 'new', phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
+-- Reopen a recently closed Problem. When work is set, keep work and snoozed_until and wake the bot
+-- only if severity gets worse or the linked task closed (D3).
+UPDATE problem SET
+ state = 'open',
+ phase = CASE
+   WHEN trim(work) = '' THEN 'new'
+   WHEN (severity = 'info' AND @severity::text IN ('normal', 'critical'))
+     OR (severity = 'normal' AND @severity::text = 'critical')
+     OR EXISTS (
+       SELECT 1 FROM task t
+       LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
+       WHERE (t.code = problem.work OR c.code = problem.work OR t.id = problem.work)
+         AND (t.state IN ('completed', 'failed', 'cancelled') OR t.tombstoned_at IS NOT NULL)
+     )
+     THEN 'new'
+   WHEN phase IN ('working', 'review', 'watching', 'snoozed') THEN phase
+   ELSE 'watching'
+ END,
+ phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
  count = count + 1, seen_at = now(), reopened = reopened + 1, text = @text, question_id = NULL,
  data = CASE WHEN data ? sqlc.narg(preserve_data_key)::text
    THEN jsonb_set(@data::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
    ELSE @data::jsonb END,
- severity = @severity, snoozed_until = NULL,
- owner_bot_id = coalesce(owner_bot_id, sqlc.narg(owner_bot_id)), wake_reason = 'back'
-WHERE id = @id;
+ severity = @severity,
+ snoozed_until = CASE WHEN trim(work) <> '' THEN snoozed_until ELSE NULL END,
+ owner_bot_id = coalesce(owner_bot_id, sqlc.narg(owner_bot_id)),
+ wake_reason = CASE
+   WHEN trim(work) = '' THEN 'back'
+   WHEN (severity = 'info' AND @severity::text IN ('normal', 'critical'))
+     OR (severity = 'normal' AND @severity::text = 'critical')
+     OR EXISTS (
+       SELECT 1 FROM task t
+       LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
+       WHERE (t.code = problem.work OR c.code = problem.work OR t.id = problem.work)
+         AND (t.state IN ('completed', 'failed', 'cancelled') OR t.tombstoned_at IS NOT NULL)
+     )
+     THEN 'back'
+   ELSE NULL
+ END
+WHERE problem.id = @id;
 
 -- name: ProblemObserve :exec
 -- A raise increments the count, a tally replaces it, and a sync leaves it unchanged.
@@ -149,7 +181,7 @@ UPDATE problem SET phase = coalesce(sqlc.narg(phase)::text, phase),
   (coalesce(sqlc.narg(phase)::text, phase) <> phase OR coalesce(sqlc.narg(note)::text, note) <> note
    OR coalesce(sqlc.narg(work)::text, work) <> work OR (@clear_question::bool AND question_id IS NOT NULL)))
   THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
-WHERE id = @id;
+WHERE problem.id = @id;
 
 -- name: ProblemsSummary :many
 -- Open problems by owner and phase, for Home's pulse line.

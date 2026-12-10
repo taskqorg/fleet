@@ -862,6 +862,15 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			return contract.ProblemUpdateReply{}, fail(400, "Snoozing a digest problem requires a note explaining the reason")
 		}
 	}
+	if r.Close != nil && *r.Close == contract.ProblemCloseTracked {
+		effectiveWork := strings.TrimSpace(p.Work)
+		if r.Work != nil {
+			effectiveWork = strings.TrimSpace(*r.Work)
+		}
+		if effectiveWork == "" {
+			return contract.ProblemUpdateReply{}, fail(400, "Closing a problem as tracked requires work to be set")
+		}
+	}
 	if phase != nil || r.Note != nil || r.Work != nil {
 		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
 			ID: p.ID, Phase: phase, SnoozedUntil: tsOf(deadline), Note: r.Note, Work: r.Work, WakeOwner: q.agent == "",

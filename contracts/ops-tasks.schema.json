@@ -254,7 +254,7 @@
     "ProblemState": {"type": "string", "enum": ["open", "closed"]},
     "ProblemListState": {"type": "string", "enum": ["open", "closed", "all"]},
     "ProblemSetPhase": {"type": "string", "enum": ["working", "review", "watching", "stuck", "snoozed", "new"]},
-    "ProblemClose": {"type": "string", "enum": ["fixed", "duplicate"]},
+    "ProblemClose": {"type": "string", "enum": ["fixed", "duplicate", "tracked"]},
     "ProblemEscalationKind": {"type": "string", "enum": ["only-you", "product", "authority"]},
     "ProblemPhase": {"type": "string", "enum": ["new", "working", "review", "watching", "stuck", "escalated", "snoozed"]},
     "ProblemSeverity": {"type": "string", "enum": ["info", "normal", "critical"]},
