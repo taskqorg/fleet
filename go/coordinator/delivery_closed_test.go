@@ -11,6 +11,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 func setupClosedChangeFixture(t *testing.T, e *testCoordEnv, slug, baseBranch string, branchPresent bool) (project, repo, taskID, sid, runID, head, branch, url string, ref contract.RepoRef, read deliveryRecoveryRead) {
@@ -1291,13 +1292,27 @@ func TestDeliveryClosedProblemRecoverRetryEligibility(t *testing.T) {
 		VALUES($1,$2,$3,$4,'agent_run','succeeded','confirmed',now()-interval '10 seconds',now()-interval '5 seconds','{"outcome":"succeeded"}')`,
 		secondRun, project, taskID, sid)
 
+	var deadEnds int
+	obs.SetSink(func(s *obs.Span) {
+		if s.Name == "problem.recovery.dead_end" && s.Kind == obs.KindCheck && deref(s.TaskID) == taskID {
+			deadEnds++
+		}
+	})
+	defer obs.SetSink(nil)
+
 	deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
 
-	var problemID, qid string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT p.id, p.question_id
+	var problemID, qid, problemText string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT p.id, p.question_id, p.text
 		FROM problem p WHERE p.cause=$1 AND p.state='open'`,
-		taskRecoveryCause(taskID, deliveryRecoveryCause)).Scan(&problemID, &qid); err != nil {
+		taskRecoveryCause(taskID, deliveryRecoveryCause)).Scan(&problemID, &qid, &problemText); err != nil {
 		t.Fatalf("expected open closed-PR problem: %v", err)
+	}
+	if !strings.Contains(problemText, "Eligible controls: retry.") {
+		t.Fatalf("closed-PR Problem text should list retry as eligible, got: %s", problemText)
+	}
+	if deadEnds != 0 {
+		t.Fatalf("closed-PR Problem with eligible retry must not emit problem.recovery.dead_end, got %d", deadEnds)
 	}
 
 	// Simulate an existing closed-PR Problem whose data still names the earlier publishing execution.

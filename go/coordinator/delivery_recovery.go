@@ -664,8 +664,13 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 	if _, err = createProblemDecision(q, open, ask, owner); err != nil {
 		return err
 	}
-	// Recompute eligibility after linking the human decision so the stored Problem text and dead-end telemetry match problem_get.
-	postSummary, postDeadEnd, err := taskRecoveryProblemSummary(q, t, cause, eid, deliveryRecoveryCause, data)
+	// Reload the persisted Problem after linking the decision so both its QuestionID (needed by
+	// closed-change retry eligibility) and its current Text (after any pre-link refresh) are exact.
+	open, err = q.db().ProblemOpenGet(q.ctx(), cause)
+	if err != nil {
+		return err
+	}
+	postSummary, postDeadEnd, err := taskRecoveryProblemSummaryFor(q, t, open, eid, deliveryRecoveryCause)
 	if err != nil {
 		return err
 	}

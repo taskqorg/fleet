@@ -1372,6 +1372,16 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 }
 
 func taskRecoveryProblemSummary(q *Request, t db.Task, cause, eid, kind string, data any) (string, []contract.ProblemRecoveryAction, error) {
+	return taskRecoveryProblemSummaryFor(q, t, db.Problem{
+		Source:    "task-recovery",
+		State:     "open",
+		Cause:     cause,
+		ProjectID: t.ProjectID,
+		Data:      jsonBytes(data),
+	}, eid, kind)
+}
+
+func taskRecoveryProblemSummaryFor(q *Request, t db.Task, candidate db.Problem, eid, kind string) (string, []contract.ProblemRecoveryAction, error) {
 	if t.ID == "" {
 		return "", nil, nil
 	}
@@ -1400,13 +1410,7 @@ func taskRecoveryProblemSummary(q *Request, t db.Task, cause, eid, kind string, 
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", nil, err
 	}
-	candidate := db.Problem{
-		Source:    "task-recovery",
-		State:     "open",
-		Cause:     cause,
-		ProjectID: cur.ProjectID,
-		Data:      jsonBytes(data),
-	}
+	candidate.ProjectID = cur.ProjectID
 	if eid != "" && latest.ID != eid && !isClosedChangeProblem(candidate, kind) {
 		return b.String(), nil, nil
 	}
