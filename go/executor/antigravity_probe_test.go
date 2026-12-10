@@ -23,12 +23,14 @@ func TestAntigravitySandboxProbeChecksGitEvidence(t *testing.T) {
 		{"pass", antigravityProbeCommand, "", false, false},
 		{"claimed pass without write", ":", "did not create one commit", true, false},
 		{"provider quota rejection", `printf '%s\n' '{"jsonrpc":"2.0","id":5,"error":{"code":429,"message":"Individual quota reached"}}'`, "provider rejected", true, false},
-		{"failed tool without a diagnostic", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","title":"run_command git add fleet-probe.txt","rawOutput":"Permission denied by provider"}}}'`, "reported a failed tool", true, false},
+		{"failed tool with a provider denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":{"error":"Permission denied by provider","command":"git add -- fleet-probe.txt output/status"}}}}'`, "reported a failed tool", true, false},
+		{"commit on detached HEAD", "git switch --detach -q && " + antigravityProbeCommand, "did not create one commit", true, false},
 		{"unreadable status in a commit", antigravityProbeCommand, "could not read the Git status evidence", true, true},
 		{"commit without status", strings.Replace(antigravityProbeCommand, "git add -- fleet-probe.txt output/status", "git add -- fleet-probe.txt", 1), "did not contain Git status evidence", false, false},
 		{"commit with wrong file", strings.Replace(antigravityProbeCommand, "fleet-probe\\n", "wrong\\n", 1), "did not contain the expected file", false, false},
 		{"gitfile failure", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"fatal: gitfile does not point to a valid repository"}}}'`, gitfileFailure, false, false},
 		{"git object write denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"failed","rawOutput":"error: insufficient permission for adding an object to repository database"}}}'`, gitObjectWriteFailure, false, false},
+		{"probe file write denial", `printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","status":"completed","rawOutput":{"stderr":"bash: fleet-probe.txt: Permission denied"}}}}'`, "Permission denied", false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -73,7 +75,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}'
 			t.Setenv("FLEET_NATIVE_ACCOUNTS", registry)
 			if tc.failGitRead {
 				git := `#!/bin/sh
-case " $* " in *" show HEAD:output/status "*) exit 1 ;; esac
+case " $* " in *" show "*":output/status "*) exit 1 ;; esac
 PATH="${PATH#*:}" exec git "$@"
 `
 				if err := os.WriteFile(filepath.Join(root, "git"), []byte(git), 0700); err != nil {

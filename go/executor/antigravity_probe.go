@@ -23,6 +23,7 @@ const (
 	antigravityTimeoutRetry     = 2 * time.Minute
 	antigravityMeasuringUnknown = 30 * time.Minute
 	antigravityProbeSandbox     = true
+	antigravityProbeBranch      = "fleet/antigravity-probe"
 	gitfileFailure              = "fatal: gitfile does not point to a valid repository"
 	gitObjectWriteFailure       = "insufficient permission for adding an object to repository database"
 	antigravityProofFile        = "antigravity-sandbox-probe.json"
@@ -233,9 +234,11 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 			// A timeout / no-answer from the CLI is not a confirmed write failure: keep measuring
 			// (transitioning to unknown after 30m) and retry after antigravityTimeoutRetry.
 			if isAntigravityProbeTimeout(err) {
+				detail := "Antigravity did not answer the sandbox probe before its deadline"
 				if c.proof == nil {
-					detail := "Antigravity did not answer the sandbox probe before its deadline"
 					c.unavailable = &detail
+				} else {
+					fmt.Fprintln(os.Stderr, detail)
 				}
 				return
 			}
@@ -359,7 +362,7 @@ func runAntigravitySandboxProbe(ctx context.Context, root, sessions string, key 
 	for _, args := range [][]string{
 		{"init", "--template=", "-q"},
 		{"-c", "user.name=Fleet", "-c", "user.email=fleet@localhost", "-c", "commit.gpgSign=false", "commit", "-q", "--allow-empty", "-m", "base"},
-		{"worktree", "add", "-q", "-b", "fleet/antigravity-probe", work},
+		{"worktree", "add", "-q", "-b", antigravityProbeBranch, work},
 	} {
 		if _, err := antigravityProbeGit(repo, args...); err != nil {
 			return antigravityProbeUnavailable("could not prepare the probe Git worktree")
@@ -390,17 +393,18 @@ func runAntigravitySandboxProbe(ctx context.Context, root, sessions string, key 
 	if err := antigravityProbeTurn(ctx, cmd, protocol); err != nil {
 		return err
 	}
-	history, err := antigravityProbeGit(work, "rev-list", "--first-parent", "--max-count=2", "HEAD")
+	history, err := antigravityProbeGit(work, "rev-list", "--first-parent", "--max-count=2", "refs/heads/"+antigravityProbeBranch)
 	if err != nil {
 		return antigravityProbeUnavailable("could not read the scratch branch after the probe")
 	}
 	if history == base {
 		return antigravityProbeUnavailable("the probe turn did not create one commit on the scratch branch")
 	}
-	if _, parent, found := strings.Cut(history, "\n"); !found || parent != base {
+	commit, parent, found := strings.Cut(history, "\n")
+	if !found || parent != base {
 		return errors.New("the scratch branch did not contain exactly one probe commit")
 	}
-	tree, err := antigravityProbeGit(work, "ls-tree", "-r", "--name-only", "HEAD", "--", "fleet-probe.txt", "output/status")
+	tree, err := antigravityProbeGit(work, "ls-tree", "-r", "--name-only", commit, "--", "fleet-probe.txt", "output/status")
 	if err != nil {
 		return antigravityProbeUnavailable("could not inspect the files in the probe commit")
 	}
@@ -411,14 +415,14 @@ func runAntigravitySandboxProbe(ctx context.Context, root, sessions string, key 
 	if !slices.Contains(paths, "output/status") {
 		return errors.New("the probe commit did not contain Git status evidence")
 	}
-	written, err := antigravityProbeGit(work, "show", "HEAD:fleet-probe.txt")
+	written, err := antigravityProbeGit(work, "show", commit+":fleet-probe.txt")
 	if err != nil {
 		return antigravityProbeUnavailable("could not read the file in the probe commit")
 	}
 	if written != "fleet-probe\n" {
 		return errors.New("the probe commit did not contain the expected file")
 	}
-	status, err := antigravityProbeGit(work, "show", "HEAD:output/status")
+	status, err := antigravityProbeGit(work, "show", commit+":output/status")
 	if err != nil {
 		return antigravityProbeUnavailable("could not read the Git status evidence in the probe commit")
 	}
@@ -451,13 +455,9 @@ func antigravityProbeTurn(ctx context.Context, cmd *exec.Cmd, session *acpSessio
 			}
 			return nil, false, antigravityProbeUnavailable("ACP sandbox probe request failed")
 		}
-		if status, _, detail := antigravityToolResult(event); status == "failed" || status == "completed" {
-			if strings.Contains(strings.ToLower(detail), gitObjectWriteFailure) {
-				return nil, false, antigravityProbeDenial(gitObjectWriteFailure)
-			}
-			line := antigravityFailureLine(detail)
-			if line != antigravityToolFailure && (antigravityProvisionedFailure(detail, session.root) || strings.Contains(detail, "fleet-probe.txt")) {
-				return nil, false, antigravityProbeDenial(line)
+		if status, update := antigravityToolResult(event); status == "failed" || status == "completed" {
+			if denial := antigravityProbeCommandDenial([]any{update.RawOutput, update.Content.V}, session.root); denial != "" {
+				return nil, false, antigravityProbeDenial(denial)
 			}
 			if status == "failed" {
 				return nil, false, antigravityProbeUnavailable(antigravityToolFailure)
@@ -493,17 +493,53 @@ func antigravityFailureLine(detail string) string {
 	return antigravityToolFailure
 }
 
-func antigravityToolResult(event M) (status, title, detail string) {
+func antigravityProbeCommandDenial(output any, work string) string {
+	switch value := output.(type) {
+	case string:
+		for _, line := range strings.Split(value, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), gitfileFailure) {
+				return gitfileFailure
+			}
+			if strings.HasPrefix(strings.TrimSpace(line), "error: "+gitObjectWriteFailure) {
+				return gitObjectWriteFailure
+			}
+			diagnostic := antigravityFailureLine(line)
+			if diagnostic == antigravityToolFailure || diagnostic == gitfileFailure {
+				continue
+			}
+			lower, suffix := strings.ToLower(strings.TrimSpace(line)), strings.ToLower(diagnostic)
+			if (strings.HasSuffix(lower, ": "+suffix) || strings.Contains(lower, ": "+suffix+": ")) &&
+				(antigravityProvisionedFailure(line, work) || strings.Contains(line, "fleet-probe.txt")) {
+				return diagnostic
+			}
+		}
+	case []any:
+		for _, item := range value {
+			if denial := antigravityProbeCommandDenial(item, work); denial != "" {
+				return denial
+			}
+		}
+	case map[string]any:
+		for _, field := range []string{"stderr", "output", "error", "content", "text"} {
+			if denial := antigravityProbeCommandDenial(value[field], work); denial != "" {
+				return denial
+			}
+		}
+	}
+	return ""
+}
+
+func antigravityToolResult(event M) (status string, update acpUpdate) {
 	ev := typed[harnessEvent](event)
 	if kind, _ := valStr(ev.Type); kind != "acp.update" {
-		return "", "", ""
+		return "", acpUpdate{}
 	}
 	u := typed[acpUpdate](ev.Update)
 	if u.SessionUpdate != "tool_call" && u.SessionUpdate != "tool_call_update" {
-		return "", "", ""
+		return "", acpUpdate{}
 	}
 	status, _ = u.Status.(string)
-	return status, enc(u.Title.V), enc([]any{u.RawOutput, u.Content.V})
+	return status, u
 }
 
 func antigravityProvisionedFailure(detail, work string) bool {
@@ -523,7 +559,7 @@ func antigravityProvisionedFailure(detail, work string) bool {
 }
 
 func (e *executor) observeAntigravityOpeningTool(command contract.Command, event M) bool {
-	status, title, detail := antigravityToolResult(event)
+	status, update := antigravityToolResult(event)
 	if status != "completed" && status != "failed" {
 		return false
 	}
@@ -532,7 +568,8 @@ func (e *executor) observeAntigravityOpeningTool(command contract.Command, event
 		return false
 	}
 	work := filepath.Join(e.commandDir(session, workspaceKey(command)), "worktree")
-	if !isFile(filepath.Join(work, ".git")) || !antigravityProvisionedFailure(title+detail, work) {
+	detail := enc([]any{update.Title.V, update.RawOutput, update.Content.V})
+	if !isFile(filepath.Join(work, ".git")) || !antigravityProvisionedFailure(detail, work) {
 		return false
 	}
 	// A shell command can fail even when ACP marks the tool call completed.
