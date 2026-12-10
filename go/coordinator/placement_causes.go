@@ -269,6 +269,23 @@ func (p *PlacementDefectProducer) MarkOpened(cause string) {
 	}
 }
 
+// OpenedCauses lists the open Problem causes of a resource without clearing it.
+func (p *PlacementDefectProducer) OpenedCauses(resource string) []string {
+	if resource == "" {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var opened []string
+	for key, o := range p.obs {
+		if o.resource == resource && o.opened {
+			opened = append(opened, key)
+		}
+	}
+	sort.Strings(opened)
+	return opened
+}
+
 // ClearResource marks a resource healthy (e.g. a start succeeded or readiness check passed)
 // and returns the Problem causes to close.
 func (p *PlacementDefectProducer) ClearResource(resource string) []string {

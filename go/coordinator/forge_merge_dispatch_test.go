@@ -1,8 +1,10 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -111,5 +113,42 @@ func TestDispatchWaitsForForgeMergeReadiness(t *testing.T) {
 	observe(contract.CheckStatusUnknown, "unknown: credential permissions unavailable")
 	check(0, contract.ForgePermissionDenied)
 	observe(contract.CheckStatusOk, "allowed: actor has Maintainer (40)")
+
+	// An open forge defect Problem whose resource now passes. balance_view ranks
+	// the same candidates inside a read-only transaction: it must answer without
+	// closing the Problem and keep the observation for the write-side pass.
+	producer := NewPlacementDefectProducer(time.Minute)
+	e.app.defectProducer = producer
+	seen := time.Now().UTC()
+	producer.Observe(seen, "forge", RefusalForgePermissionDenied, "Forge merge permission denied", project)
+	defect := producer.Observe(seen.Add(time.Minute), "forge", RefusalForgePermissionDenied, "Forge merge permission denied", project)
+	if defect == nil {
+		t.Fatal("expected the forge defect to open")
+	}
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return problemRaise(q, "placement-defect", *defect)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	producer.MarkOpened(defect.Cause)
+	problemOpen := func() bool {
+		t.Helper()
+		var open bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS(SELECT 1 FROM problem WHERE cause=$1 AND state='open')`, defect.Cause).Scan(&open); err != nil {
+			t.Fatal(err)
+		}
+		return open
+	}
+	if !problemOpen() {
+		t.Fatal("forge defect Problem was not raised")
+	}
+	var balance contract.BalanceViewReply
+	e.opInto(t, "balance_view", doc{}, h, &balance)
+	if !problemOpen() || !slices.Equal(producer.OpenedCauses("forge"), []string{defect.Cause}) {
+		t.Fatalf("balance_view changed the defect: open %v, observed %v", problemOpen(), producer.OpenedCauses("forge"))
+	}
 	check(1, "")
+	if problemOpen() || len(producer.OpenedCauses("forge")) != 0 {
+		t.Fatalf("the write-side pass left the defect: open %v, observed %v", problemOpen(), producer.OpenedCauses("forge"))
+	}
 }
