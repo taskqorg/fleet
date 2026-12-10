@@ -287,12 +287,16 @@ func TestArchivedTaskDeliveryAfterWorkerExit(t *testing.T) {
 	for i, tc := range []struct {
 		name, policy, destination string
 		human, liveCheck, covered bool
+		tailReport                bool
 	}{
-		{"automatic", `{"visualImpact":"nonvisual"}`, "", false, false, true},
-		{"human", `{"acceptance":"human","visualImpact":"nonvisual"}`, "Fleet task and its reviewed Fleet PR", true, false, true},
-		{"delayed first live check", `{"liveCheck":"Read the installed status"}`, "", false, true, true},
-		{"missing release target", `{}`, "", false, false, false},
-		{"explicit PR without a review audit", `{"pullRequest":"taskqorg/fleet#90005"}`, "", false, false, true},
+		{"automatic", `{"visualImpact":"nonvisual"}`, "", false, false, true, false},
+		{"human", `{"acceptance":"human","visualImpact":"nonvisual"}`, "Fleet task and its reviewed Fleet PR", true, false, true, false},
+		{"human with succeeded tail report", `{"acceptance":"human","visualImpact":"nonvisual"}`, "PR and retained evidence", true, false, true, true},
+		{"human plain PR reportless tail", `{"acceptance":"human","visualImpact":"nonvisual"}`, "The reviewed pull request", true, false, true, false},
+		{"human plain PR succeeded tail", `{"acceptance":"human","visualImpact":"nonvisual"}`, "The reviewed pull request", true, false, true, true},
+		{"delayed first live check", `{"liveCheck":"Read the installed status"}`, "", false, true, true, false},
+		{"missing release target", `{}`, "", false, false, false, false},
+		{"explicit PR without a review audit", `{"pullRequest":"taskqorg/fleet#90008"}`, "", false, false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id, sid, run := newID(), newID(), newID()
@@ -304,9 +308,13 @@ func TestArchivedTaskDeliveryAfterWorkerExit(t *testing.T) {
 			lifecycleSQL(t, e, "UPDATE execution SET project_id=$3,ended_at=$2 WHERE id=$1", run, merged.Add(-time.Second), project)
 			required := newID()
 			if tc.human {
-				lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,project_id,task_id,session_id,ended_at,directed_by)
-					VALUES ($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6)`,
-					newID(), project, id, sid, published.Add(time.Minute), testOwnerEmail)
+				tailData := `{}`
+				if tc.tailReport {
+					tailData = `{"report":{"outcome":"succeeded"}}`
+				}
+				lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,project_id,task_id,session_id,ended_at,directed_by,data)
+					VALUES ($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6,$7::jsonb)`,
+					newID(), project, id, sid, published.Add(time.Minute), testOwnerEmail, tailData)
 				lifecycleSQL(t, e, `INSERT INTO artifact (id,scope,content_hash,size,media_type,name,execution_id,task_id,project_id,state,required)
 					VALUES ($1,'prod',$2,5,'text/plain','required.txt',$3,$4,$5,'stored',true)`,
 					required, sha256hex([]byte("proof")), run, id, project)
