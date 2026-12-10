@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -41,6 +42,7 @@ type memoryValues map[string]uint64
 type cgroupMemory struct {
 	class  string
 	values memoryValues
+	owner  memoryScopeOwner
 }
 
 type memoryEndpoint struct {
@@ -61,9 +63,10 @@ type hostMemoryOnset struct {
 	next, seen, retained int64
 }
 
-func (m *hostMemoryOnset) start() {
+func (m *hostMemoryOnset) start(root string, db *sql.DB) {
 	errtrack.Go("telemetry.memory", func() {
 		source := linuxMemoryOnsetSource()
+		source.root, source.db = root, db
 		var previous memoryEndpoint
 		tick := time.NewTicker(memoryCadence)
 		defer tick.Stop()
@@ -255,6 +258,10 @@ func (f memoryInterval) record(ctx context.Context) {
 			before = f.before.groups[id].values
 		}
 		recordCgroupMemory(s, id, group, before)
+		if comparable && f.after.bootTag != "" && f.after.bootTag == f.before.bootTag &&
+			group.owner.execution != "" && group.owner == f.before.groups[id].owner {
+			s.Set("fleet.memory.cgroup."+id+".execution_id", group.owner.execution)
+		}
 	}
 	for id := range f.before.groups {
 		if _, ok := f.after.groups[id]; !ok {
@@ -311,6 +318,8 @@ func counterDelta(before, after memoryValues, key string) any {
 
 type memoryOnsetSource struct {
 	proc, cgroups, boot string
+	root                string
+	db                  *sql.DB
 }
 
 func linuxMemoryOnsetSource() memoryOnsetSource {
@@ -362,13 +371,13 @@ func (source memoryOnsetSource) sampleGroups(current *memoryEndpoint) {
 		current.cgroupGap = "kernel boot identity unavailable"
 		return
 	}
-	source.readGroups(current, source.cgroups)
+	source.readGroups(current, source.cgroups, source.scopeLaunches())
 	if len(current.groups) == 0 && current.cgroupGap == "" {
 		current.cgroupGap = "no visible memory groups in the cgroup cut"
 	}
 }
 
-func (source memoryOnsetSource) readGroups(current *memoryEndpoint, path string) {
+func (source memoryOnsetSource) readGroups(current *memoryEndpoint, path string, launches map[string]string) {
 	entries, err := os.ReadDir(path)
 	if err != nil {
 		current.cgroupGap = "cgroup tree partially unreadable"
@@ -381,16 +390,16 @@ func (source memoryOnsetSource) readGroups(current *memoryEndpoint, path string)
 		child := filepath.Join(path, entry.Name())
 		if strings.HasSuffix(entry.Name(), ".slice") ||
 			strings.HasPrefix(entry.Name(), "user@") && strings.HasSuffix(entry.Name(), ".service") {
-			source.readGroups(current, child)
+			source.readGroups(current, child, launches)
 			continue
 		}
-		if !source.readGroup(current.groups, child, entry.Name()) {
+		if !source.readGroup(current.groups, child, launches[entry.Name()]) {
 			current.cgroupGap = "cgroup tree partially unreadable"
 		}
 	}
 }
 
-func (source memoryOnsetSource) readGroup(dest map[string]cgroupMemory, path, name string) bool {
+func (source memoryOnsetSource) readGroup(dest map[string]cgroupMemory, path, execution string) bool {
 	root, err := os.OpenRoot(path)
 	if err != nil {
 		return false
@@ -400,10 +409,8 @@ func (source memoryOnsetSource) readGroup(dest map[string]cgroupMemory, path, na
 	if err != nil {
 		return false
 	}
-	stat := info.Sys().(*syscall.Stat_t)
-	hash := hmac.New(sha256.New, []byte(source.boot))
-	fmt.Fprintf(hash, "%d:%d:%s", stat.Dev, stat.Ino, path)
-	id := hex.EncodeToString(hash.Sum(nil)[:16])
+	id := memoryGroupID(source.boot, path, info)
+	owner := source.readScopeOwner(root, path, id, execution)
 
 	values := memoryValues{}
 	for _, key := range []string{"current", "swap_current"} {
@@ -425,8 +432,18 @@ func (source memoryOnsetSource) readGroup(dest map[string]cgroupMemory, path, na
 	if current, err := os.Stat(path); err != nil || !os.SameFile(info, current) {
 		return false
 	}
-	dest[id] = cgroupMemory{class: memoryGroupClass(name), values: values}
+	if _, ok := values["current"]; !ok || owner.execution != "" && owner.members != owner.binding.members(root) {
+		owner = memoryScopeOwner{}
+	}
+	dest[id] = cgroupMemory{class: memoryGroupClass(filepath.Base(path)), values: values, owner: owner}
 	return true
+}
+
+func memoryGroupID(boot, path string, info os.FileInfo) string {
+	stat := info.Sys().(*syscall.Stat_t)
+	hash := hmac.New(sha256.New, []byte(boot))
+	fmt.Fprintf(hash, "%d:%d:%s", stat.Dev, stat.Ino, path)
+	return hex.EncodeToString(hash.Sum(nil)[:16])
 }
 
 func readMemoryValues(dest memoryValues, data string, keys []string) {

@@ -31,24 +31,25 @@ func scopeWorkerCommand(cmd *exec.Cmd, dir string) {
 	systemdUserEnv(cmd)
 }
 
-func verifyWorkerScope(dir string) error {
+func verifyWorkerScope(dir string) (string, error) {
 	const cgroupRoot = "/sys/fs/cgroup"
 	b, err := os.ReadFile("/proc/self/cgroup")
 	if err != nil {
-		return fmt.Errorf("read worker cgroup: %w", err)
+		return "", fmt.Errorf("read worker cgroup: %w", err)
 	}
 	for _, line := range strings.Split(string(b), "\n") {
 		path, ok := strings.CutPrefix(line, "0::")
 		if !ok || !strings.HasSuffix(path, "/"+workerSlice+"/"+workerScope(dir)) {
 			continue
 		}
-		group, err := os.ReadFile(filepath.Join(cgroupRoot, path, "memory.oom.group"))
+		scope := filepath.Join(cgroupRoot, path)
+		group, err := os.ReadFile(filepath.Join(scope, "memory.oom.group"))
 		if err == nil && strings.TrimSpace(string(group)) == "1" {
-			return nil
+			return scope, nil
 		}
 		break
 	}
-	return fmt.Errorf("worker scope %s requires cgroup v2 group OOM killing", workerScope(dir))
+	return "", fmt.Errorf("worker scope %s requires cgroup v2 group OOM killing", workerScope(dir))
 }
 
 func workerSystemctl(ctx context.Context, dir string, args ...string) (string, error) {

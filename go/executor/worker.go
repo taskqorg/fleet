@@ -418,8 +418,10 @@ func runWorker(args []string) error {
 		sendReply(workerStartReply{Ok: false, FailReason: err.Error()})
 		return err
 	}
+	var scope string
 	if spec.Scoped {
-		if err := verifyWorkerScope(workerDir); err != nil {
+		scope, err = verifyWorkerScope(workerDir)
+		if err != nil {
 			sendReply(workerStartReply{Ok: false, FailReason: err.Error()})
 			return err
 		}
@@ -449,6 +451,9 @@ func runWorker(args []string) error {
 		return err
 	}
 	defer wlock.Close()
+	if scope != "" {
+		writeWorkerMemoryScope(workerDir, scope)
+	}
 	// A poller that replaced itself in place reaps this worker by pid (reapReattachedWorker).
 	_ = os.WriteFile(filepath.Join(workerDir, "worker.pid"), []byte(strconv.Itoa(os.Getpid())), 0o600)
 
