@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -636,5 +637,71 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	var afterPersonPauseState string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id = $1`, mixedQID).Scan(&afterPersonPauseState); err != nil || afterPersonPauseState != "withdrawn" {
 		t.Fatalf("expected lingering open question %s to be withdrawn when all paused bots are person-paused, got %q (%v)", mixedQID, afterPersonPauseState, err)
+	}
+
+	// Part G: Regression checks for optionless->options 409, repeat-escalation Telegram suppression,
+	// and routine refresh preserving ordinary Fleet-authored normal-severity questions.
+	exec(`INSERT INTO problem (id, cause, source, text, project_id, owner_bot_id, phase, severity)
+	 VALUES ('p-normal-guard', 'problem:test:normal-guard', 'rules', 'Normal problem v1', 'fleet', 'hal1', 'working', 'normal')`)
+	var normalQID string
+	write(func(q *Request) error {
+		p, err := q.db().ProblemGet(q.ctx(), "p-normal-guard")
+		if err != nil {
+			return err
+		}
+		reply, err := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", Text: "Ordinary prompt", AskedBy: ptr("fleet"), ProjectID: "fleet",
+			Data: jsonBytes(map[string]any{"problemId": p.ID}),
+		}, testOwnerEmail)
+		if err != nil {
+			return err
+		}
+		normalQID = reply.QuestionId
+		// Adding options onto an optionless open question must fail with 409.
+		p, _ = q.db().ProblemGet(q.ctx(), "p-normal-guard")
+		_, optErr := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", Text: "Now with options", AskedBy: ptr("fleet"), ProjectID: "fleet",
+			Options: jsonBytes([]string{"A", "B"}),
+			Data:    jsonBytes(map[string]any{"problemId": p.ID}),
+		}, testOwnerEmail)
+		var he *HTTPError
+		if !errors.As(optErr, &he) || he.Code != 409 {
+			t.Fatalf("expected 409 when adding options to optionless open question, got %v", optErr)
+		}
+		// Routine refresh on a normal Problem must not overwrite an ordinary Fleet-authored prompt.
+		if err := syncGenericProblemQuestionText(q, p.ID, true); err != nil {
+			return err
+		}
+		qu, err := q.db().TaskQuestion(q.ctx(), normalQID)
+		if err != nil {
+			return err
+		}
+		if qu.Text != "Ordinary prompt" {
+			t.Fatalf("expected routine refresh to preserve ordinary prompt, got %q", qu.Text)
+		}
+		return nil
+	})
+	// Answer the normal Problem question (clears problem.question_id), then escalate the same open Problem again:
+	// the new question must set suppressTelegram=true so no second outbound notification fires.
+	e.opInto(t, "questions_answer", doc{"questionId": normalQID, "answer": "Noted"}, e.ownerHeaders(), &answered)
+	var secondNormalQID string
+	write(func(q *Request) error {
+		p, err := q.db().ProblemGet(q.ctx(), "p-normal-guard")
+		if err != nil {
+			return err
+		}
+		reply, err := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", Text: "Follow-up prompt", AskedBy: ptr("fleet"), ProjectID: "fleet",
+			Data: jsonBytes(map[string]any{"problemId": p.ID}),
+		}, testOwnerEmail)
+		if err != nil {
+			return err
+		}
+		secondNormalQID = reply.QuestionId
+		return nil
+	})
+	var suppressed string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'suppressTelegram', '') FROM question WHERE id = $1`, secondNormalQID).Scan(&suppressed); err != nil || suppressed != "true" {
+		t.Fatalf("expected repeat escalation on still-open normal problem to set suppressTelegram=true, got %q (%v)", suppressed, err)
 	}
 }

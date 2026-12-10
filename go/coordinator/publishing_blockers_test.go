@@ -157,8 +157,13 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 		return x.(contract.ProblemEscalateReply).QuestionId
 	}
 	first := escalate(ask)
-	_, err = asAgent(botRun, "problem_escalate", ask)
-	expectCode(err, 409)
+	reusedReply, err := asAgent(botRun, "problem_escalate", ask)
+	if err != nil {
+		t.Fatalf("repeat escalation on same problem failed: %v", err)
+	}
+	if r := reusedReply.(contract.ProblemEscalateReply); r.QuestionId != first || r.Reused == nil || !*r.Reused {
+		t.Fatalf("repeat escalation on same problem: got %+v, want reused %s", r, first)
+	}
 	other := report(sha, 1, "status")
 	otherAsk := ask
 	otherAsk.Id = other.Code
@@ -481,8 +486,12 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 			if question == unrelated {
 				t.Fatal("merge permission reused an unrelated task question")
 			}
-			if _, err := asAgent(botRun, "problem_escalate", ask); err == nil {
-				t.Fatal("duplicate owner question accepted")
+			dupReply, err := asAgent(botRun, "problem_escalate", ask)
+			if err != nil {
+				t.Fatalf("repeat merge permission escalation on same problem failed: %v", err)
+			}
+			if r := dupReply.(contract.ProblemEscalateReply); r.QuestionId != question || r.Reused == nil || !*r.Reused {
+				t.Fatalf("repeat merge permission escalation: got %+v, want reused %s", r, question)
 			}
 			write(func(q *Request) error {
 				cards, err := q.db().TelegramPrivateDecisions(q.ctx(), db.TelegramPrivateDecisionsParams{})

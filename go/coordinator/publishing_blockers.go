@@ -411,7 +411,7 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 		return contract.ProblemEscalateReply{}, err
 	}
 	for _, other := range rows {
-		if other.QuestionID == nil {
+		if other.ID == p.ID || other.QuestionID == nil {
 			continue
 		}
 		var otherData publishingBlockerData

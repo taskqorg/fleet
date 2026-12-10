@@ -985,7 +985,7 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 			return contract.ProblemEscalateReply{}, err
 		}
 		if err == nil {
-			if len(existing.Options) > 0 && !sameQuestionOptions(existing.Options, ask.Options) {
+			if !sameQuestionOptions(existing.Options, ask.Options) {
 				return contract.ProblemEscalateReply{}, fail(409, "The open escalation has different answer options")
 			}
 			if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
@@ -1011,7 +1011,7 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 		}
 		if len(openRows) > 0 {
 			kept := openRows[0]
-			if len(kept.Options) > 0 && !sameQuestionOptions(kept.Options, ask.Options) {
+			if !sameQuestionOptions(kept.Options, ask.Options) {
 				return contract.ProblemEscalateReply{}, fail(409, "The open escalation has different answer options")
 			}
 			if err := q.db().QuestionSetCause(q.ctx(), db.QuestionSetCauseParams{ID: kept.ID, Cause: p.Cause}); err != nil {
@@ -1039,6 +1039,25 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 			return reply, nil
 		}
 	}
+	notified, err := q.db().ProblemNotifiedInCycle(q.ctx(), db.ProblemNotifiedInCycleParams{
+		ProblemID: p.ID, Reopened: p.Reopened, Severity: p.Severity,
+	})
+	if err != nil {
+		return contract.ProblemEscalateReply{}, err
+	}
+	dm, _ := recordMap(data)
+	if dm == nil {
+		dm = map[string]json.RawMessage{}
+	}
+	if _, ok := dm["problemId"]; !ok {
+		dm["problemId"] = jsonBytes(p.ID)
+	}
+	dm["notifyCycle"] = jsonBytes(p.Reopened)
+	dm["notifySeverity"] = jsonBytes(p.Severity)
+	if notified {
+		dm["suppressTelegram"] = jsonBytes(true)
+	}
+	ask.Data = jsonBytes(dm)
 	qid, err := askQuestionAs(q, ask)
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err
@@ -1192,6 +1211,17 @@ func recordProblemWake(q *Request, ids []string, execution string, focused bool)
 	return q.db().ProblemQuietWake(q.ctx(), db.ProblemQuietWakeParams{Ids: ids, StuckWakes: problemStuckWakes})
 }
 
+func isCriticalSLAQuestion(p db.Problem, askedBy *string, options, rawData []byte) bool {
+	if p.Severity != string(contract.ProblemSeverityCritical) || deref(askedBy) != "fleet" || len(options) > 0 {
+		return false
+	}
+	var meta struct {
+		Escalation string `json:"escalation"`
+	}
+	_ = json.Unmarshal(rawData, &meta)
+	return meta.Escalation == "only-you"
+}
+
 // syncGenericProblemQuestionText refreshes a Fleet-generated critical SLA question in place
 // when its underlying Problem text refreshes, without touching custom bot escalations or option cards.
 func syncGenericProblemQuestionText(q *Request, problemID string, refreshText bool) error {
@@ -1206,7 +1236,7 @@ func syncGenericProblemQuestionText(q *Request, problemID string, refreshText bo
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
-	if err != nil || qu.State != db.QuestionStateOpen || deref(qu.AskedBy) != "fleet" || len(qu.Options) > 0 {
+	if err != nil || qu.State != db.QuestionStateOpen || !isCriticalSLAQuestion(fresh, qu.AskedBy, qu.Options, qu.Data) {
 		return err
 	}
 	code := problemCode(fresh.Seq)
@@ -1457,11 +1487,7 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 			}
 			data["suppressTelegram"] = jsonBytes(true)
 			restoredText := prev.Text
-			var prevMeta struct {
-				Escalation string `json:"escalation"`
-			}
-			_ = json.Unmarshal(prev.Data, &prevMeta)
-			if p.Severity == string(contract.ProblemSeverityCritical) && deref(prev.AskedBy) == "fleet" && len(prev.Options) == 0 && prevMeta.Escalation == "only-you" {
+			if isCriticalSLAQuestion(p, prev.AskedBy, prev.Options, prev.Data) {
 				// Use the stable SLA wording when restoring a legacy Fleet critical SLA card so old counts do not return.
 				restoredText = fmt.Sprintf("Critical problem %s needs your attention. Check %s for current details.", code, code)
 			}

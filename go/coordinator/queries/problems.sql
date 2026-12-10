@@ -595,3 +595,17 @@ ORDER BY id LIMIT 2 FOR UPDATE;
 SELECT * FROM problem
 WHERE project_id = sqlc.arg(project_id)::text AND source = 'publishing-blocker'
  AND tombstoned_at IS NULL AND data->'technicalBlockers' ? sqlc.arg(request_id)::text;
+
+-- name: ProblemNotifiedInCycle :one
+-- True when this open/reopen cycle of the Problem already sent a non-suppressed notification
+-- at the current severity (or higher); a rise to critical is allowed one fresh notification.
+SELECT EXISTS (
+ SELECT 1 FROM question q
+ WHERE q.data->>'problemId' = @problem_id::text
+  AND coalesce(q.data->>'suppressTelegram', 'false') <> 'true'
+  AND coalesce((q.data->>'notifyCycle')::int, 0) = @reopened::int
+  AND (
+   @severity::text <> 'critical'
+   OR coalesce(q.data->>'notifySeverity', '') = 'critical'
+  )
+);

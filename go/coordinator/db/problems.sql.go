@@ -644,6 +644,34 @@ func (q *Queries) ProblemMissed(ctx context.Context, arg ProblemMissedParams) er
 	return err
 }
 
+const problemNotifiedInCycle = `-- name: ProblemNotifiedInCycle :one
+SELECT EXISTS (
+ SELECT 1 FROM question q
+ WHERE q.data->>'problemId' = $1::text
+  AND coalesce(q.data->>'suppressTelegram', 'false') <> 'true'
+  AND coalesce((q.data->>'notifyCycle')::int, 0) = $2::int
+  AND (
+   $3::text <> 'critical'
+   OR coalesce(q.data->>'notifySeverity', '') = 'critical'
+  )
+)
+`
+
+type ProblemNotifiedInCycleParams struct {
+	ProblemID string
+	Reopened  int32
+	Severity  string
+}
+
+// True when this open/reopen cycle of the Problem already sent a non-suppressed notification
+// at the current severity (or higher); a rise to critical is allowed one fresh notification.
+func (q *Queries) ProblemNotifiedInCycle(ctx context.Context, arg ProblemNotifiedInCycleParams) (bool, error) {
+	row := q.db.QueryRow(ctx, problemNotifiedInCycle, arg.ProblemID, arg.Reopened, arg.Severity)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const problemObserve = `-- name: ProblemObserve :exec
 UPDATE problem SET
  count = coalesce($1::int, count + CASE WHEN $2::bool THEN 1 ELSE 0 END),
