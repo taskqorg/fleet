@@ -55,6 +55,7 @@
     {"source": "agent", "shell": false, "match": "Outcome unknown; (?:use agent_tool_result|inspect this request)|-delivery-unconfirmed", "class": "fleet-unconfirmed:{tool}"},
     {"source": "agent", "shell": false, "match": "Fleet read could not complete", "class": "fleet-read"},
     {"source": "agent", "shell": false, "match": "Coordinator rejected delegation[^\\n]*Director ", "class": "fleet-delegation"},
+    {"source": "agent", "shell": false, "tools": ["problem_update"], "match": "\"error\":\"Coordinator rejected delegation\"(?:,\"message\":\"The problem is closed\",\"statusCode\":409|,\"statusCode\":409,\"message\":\"The problem is closed\")", "class": "skip", "why": "the problem closed between read and update: expected concurrency conflict, not a gap"},
     {"source": "agent", "shell": false, "match": "Coordinator rejected delegation|Request belongs to another command|artifact tool refused", "class": "fleet-refused:{tool}"},
     {"source": "gateway", "match": "^unknown-tool", "class": "gateway-unknown-tool"},
     {"source": "gateway", "match": "^provider-(?:429|432)$|^rate-limited|^quota|^budget-reached$", "class": "gateway-quota"},

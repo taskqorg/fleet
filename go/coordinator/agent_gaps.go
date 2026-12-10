@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -64,11 +65,12 @@ type gapFamily struct {
 }
 
 type gapRule struct {
-	Source string `json:"source"`
-	Shell  *bool  `json:"shell"`
-	Match  string `json:"match"`
-	Class  string `json:"class"`
-	Why    string `json:"why"`
+	Source string   `json:"source"`
+	Shell  *bool    `json:"shell"`
+	Tools  []string `json:"tools"`
+	Match  string   `json:"match"`
+	Class  string   `json:"class"`
+	Why    string   `json:"why"`
 	re     *regexp.Regexp
 }
 
@@ -155,7 +157,7 @@ func (r *gapRules) classify(f gapFailure) (class, line string, ok bool) {
 	}
 	shell := f.Source == "agent" && r.shell.MatchString(f.Tool)
 	for _, x := range r.Rules {
-		if x.Source != f.Source || (x.Shell != nil && *x.Shell != shell) {
+		if x.Source != f.Source || (x.Shell != nil && *x.Shell != shell) || (len(x.Tools) > 0 && !slices.Contains(x.Tools, f.Tool)) {
 			continue
 		}
 		m := x.re.FindStringSubmatchIndex(f.Text)
