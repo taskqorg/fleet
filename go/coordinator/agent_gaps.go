@@ -263,8 +263,8 @@ type gapBlock struct {
 }
 
 // eventFailures: the failed tool calls of one stored event's data, with their block index. The tool's server is the
-// MCP name prefix (mcp__<server>__<tool>) or, for Codex, the item's server; an empty output falls back to the
-// item's error message (Codex keeps an MCP tool error there).
+// MCP name prefix (mcp__<server>__<tool>), Antigravity's Fleet MCP label ([Run ]mcp_fleet_<tool>), or, for Codex,
+// the item's server; an empty output falls back to the item's error message (Codex keeps an MCP tool error there).
 func eventFailures(data rawObject) []indexedFailure {
 	var blocks []gapBlock
 	json.Unmarshal(data.object("fleetNormalized")["blocks"], &blocks)
@@ -276,6 +276,8 @@ func eventFailures(data rawObject) []indexedFailure {
 		tool, server := b.Name, ""
 		if srv, t, ok := strings.Cut(strings.TrimPrefix(tool, "mcp__"), "__"); ok && strings.HasPrefix(tool, "mcp__") {
 			server, tool = srv, t
+		} else if t, ok := strings.CutPrefix(strings.TrimPrefix(tool, "Run "), "mcp_fleet_"); ok && t != "" {
+			server, tool = "fleet", t
 		}
 		item := data.object("item")
 		if s := item.text("server"); s != "" && server == "" {
