@@ -64,7 +64,11 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 	groupedIDs := map[string]bool{}
 	deferredCauses := map[string]bool{}
 	groups := map[string]*readerUnavailableGroup{}
-	activeSilent := map[string]string{}
+	type activeReader struct {
+		botName string
+		busy    bool
+	}
+	activeSilent := map[string]activeReader{}
 	addGroup := func(cause, botName, probCode, qCode, detail string, nonPersonPause bool) {
 		g := groups[cause]
 		if g == nil {
@@ -105,15 +109,18 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		if reason == "" {
 			continue
 		}
-		if reason == "silent" && p.OwnerActive {
-			activeSilent[problemCode(p.Seq)] = firstString(p.OwnerName, deref(p.OwnerBotID))
+		cancelled, busy, err := deliveryRecoveryTaskFence(q, p.Source, p.Cause, p.Data)
+		if err != nil {
+			return nil, err
+		}
+		if cancelled {
 			continue
 		}
-		if cancelled, busy, err := deliveryRecoveryTaskFence(q, p.Source, p.Cause, p.Data); err != nil {
-			return nil, err
-		} else if cancelled {
+		if reason == "silent" && p.OwnerActive {
+			activeSilent[problemCode(p.Seq)] = activeReader{botName: firstString(p.OwnerName, deref(p.OwnerBotID)), busy: busy}
 			continue
-		} else if busy {
+		}
+		if busy {
 			groupedIDs[p.ID] = true
 			deferredCauses[reason] = true
 			if reason == "paused" {
@@ -174,7 +181,7 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 			continue
 		}
 		if reason == "silent" && row.BotActive {
-			activeSilent[firstString(row.Code, row.ID)] = firstString(row.BotName, row.BotID)
+			activeSilent[firstString(row.Code, row.ID)] = activeReader{botName: firstString(row.BotName, row.BotID)}
 			continue
 		}
 		if nextBot := nextRunningDutyBot(q, duties, deref(row.EffectiveProjectID), row.BotID); nextBot != "" {
@@ -222,13 +229,14 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		}
 		onlyActive := groups["silent"] == nil
 		for _, code := range previous.ProblemCodes {
-			if bot, ok := activeSilent[code]; ok {
-				addGroup("silent", bot, code, "", "", false)
+			if reader, ok := activeSilent[code]; ok {
+				addGroup("silent", reader.botName, code, "", "", false)
+				deferredCauses["silent"] = deferredCauses["silent"] || reader.busy
 			}
 		}
 		for _, code := range previous.QuestionCodes {
-			if bot, ok := activeSilent[code]; ok {
-				addGroup("silent", bot, "", code, "", false)
+			if reader, ok := activeSilent[code]; ok {
+				addGroup("silent", reader.botName, "", code, "", false)
 			}
 		}
 		if onlyActive && groups["silent"] != nil {
