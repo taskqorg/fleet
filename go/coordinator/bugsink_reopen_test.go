@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"fleet/contract"
 )
 
 // Requirement: fleet-error-tracking.md, Alerts become problems: the bugsink-reopen pass reopens a problem closed as
@@ -39,12 +41,17 @@ func TestBugsinkPassReopensUnresolvedIssue(t *testing.T) {
 				return err
 			}
 			f.id = p.ID
+			if reason == "" {
+				return nil // the subtest closes it
+			}
 			return problemsCloseIDs(q, []string{p.ID}, reason)
 		}); err != nil {
 			t.Fatal(err)
 		}
-		f.closed = time.Now().Add(-time.Hour).Truncate(time.Microsecond)
-		lifecycleSQL(t, e, `UPDATE problem SET closed_at=$2 WHERE id=$1`, f.id, f.closed)
+		if reason != "" {
+			f.closed = time.Now().Add(-time.Hour).Truncate(time.Microsecond)
+			lifecycleSQL(t, e, `UPDATE problem SET closed_at=$2 WHERE id=$1`, f.id, f.closed)
+		}
 		f.ownerOf = func() (string, string, int) {
 			t.Helper()
 			var state, text string
@@ -131,6 +138,31 @@ func TestBugsinkPassReopensUnresolvedIssue(t *testing.T) {
 		pass(t, f)
 		if state, _, reopened := f.ownerOf(); state != "closed|invented-duty" || reopened != 0 {
 			t.Fatalf("duplicate of an open problem: %s reopened=%d", state, reopened)
+		}
+	})
+
+	// The duplicate rule reads the note problem_update writes; closing through the op ties it to problemCode and that
+	// note, so a change to either fails here instead of silently ending duplicate reopens.
+	t.Run("duplicate closed through problem_update reopens", func(t *testing.T) {
+		f := setup(t, "")
+		h := f.e.ownerHeaders()
+		if err := f.e.appStore.Write(f.e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return problemRaise(q, "direct", Problem{Cause: "problem:invented-canonical", Text: "Invented canonical"})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var canonical contract.ProblemGetReply
+		f.e.opInto(t, "problem_get", doc{"cause": "problem:invented-canonical"}, h, &canonical)
+		var out contract.ProblemUpdateReply
+		f.e.opInto(t, "problem_update", doc{"id": canonical.Problem.Id, "close": "fixed"}, h, &out)
+		f.e.opInto(t, "problem_update", doc{"id": f.id, "close": "duplicate", "duplicateOf": canonical.Problem.Code}, h, &out)
+		if deref(out.Problem.CloseReason) != "duplicate" {
+			t.Fatalf("close: %+v", out.Problem)
+		}
+		f.answer = &bugsinkIssue{LastSeen: at(time.Minute)} // an event after the op's close
+		pass(t, f)
+		if state, text, reopened := f.ownerOf(); state != "open|invented-duty" || reopened != 1 || !strings.Contains(text, "as duplicate") {
+			t.Fatalf("duplicate via problem_update: %s %q reopened=%d", state, text, reopened)
 		}
 	})
 
