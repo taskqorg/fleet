@@ -35,7 +35,7 @@ func TestProblemRecoverInstalledDeliveryGap(t *testing.T) {
 		{name: "explicit human acceptance", attempt: "human", blocked: "requires human acceptance"},
 		{name: "later required original", attempt: "required", blocked: "Newer work needs its own result evidence"},
 		{name: "later draft with a different head", attempt: "draft", blocked: "Newer work needs its own result evidence"},
-		{name: "no required check", attempt: "no requirement", blocked: "no required delivery live check"},
+		{name: "no required check", attempt: "no requirement", blocked: "This task has no typed live check; installation already counts as verified. Use offer."},
 		{name: "independent result destination", attempt: "independent", publisherOnly: true, blocked: "No successful earlier work result"},
 		{name: "rollback", attempt: "rollback", blocked: "delivery proof"},
 	} {
@@ -204,6 +204,217 @@ func TestProblemRecoverInstalledDeliveryGap(t *testing.T) {
 				return err
 			}); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project = "fleet"
+	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
+		"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
+			"repos": []doc{{"remote": "https://github.com/taskqorg/fleet.git"}}, "integration": doc{"autoAccept": true}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented delivery fixture."}},
+	}}, e.ownerHeaders(), &doc{})
+	const failedSummary = "Managed Chromium returned HTTP 500 on System > Triggers."
+
+	for _, tc := range []struct {
+		name            string
+		visual          bool
+		publisherReport bool
+		typedCheck      string
+		registeredCheck bool
+		expectOffer     bool
+	}{
+		{name: "prose-only visual", visual: true, expectOffer: true},
+		{name: "prose-only non-visual", expectOffer: true},
+		{name: "prose-only non-visual with publisher report", publisherReport: true, expectOffer: true},
+		{name: "typed live check", typedCheck: "Verify the installed route on prod", expectOffer: false},
+		{name: "registered live check", visual: true, registeredCheck: true, expectOffer: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, session, publisher, tail := newID(), newID(), newID(), newID()
+			now := time.Now().UTC().Truncate(time.Second)
+			merged := now.Add(-2 * time.Hour)
+			pr := installedRecoveryTestPR(session, merged)
+			req := doc{"visualImpact": "nonvisual"}
+			if tc.visual {
+				req["visualImpact"] = "visual"
+			}
+			if tc.typedCheck != "" {
+				req["liveCheck"] = tc.typedCheck
+			}
+			if tc.registeredCheck {
+				req["liveCheckRegistration"] = doc{
+					"request": doc{"taskId": task},
+					"receipt": doc{"executionId": tail},
+				}
+			}
+			sql := func(query string, args ...any) { lifecycleSQL(t, e, query, args...) }
+			sql(`INSERT INTO task (id,title,project_id,state,wait_reason,directed_by,expected_outcome,completion_requirements)
+				VALUES ($1,'Invented installed prose-check task',$2,'waiting',$3,$4,'Check System > Triggers after deploy.',$5)`,
+				task, project, awaitingResult, testOwnerEmail, jsonBytes(req))
+			sql(`INSERT INTO session (id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)`, session, task, project, testOwnerEmail)
+			if tc.visual {
+				sql(`INSERT INTO question (id,kind,project_id,task_id,text,state,answer,answered_by,answered_at,data)
+					VALUES ($1,'operator_decision',$2,$3,'Select design option','answered','A',$4,$5,$6)`,
+					newID(), project, task, testOwnerEmail, merged.Add(-10*time.Minute),
+					jsonBytes(doc{"designOffer": doc{"revision": 1}, "designBuildExecution": publisher}))
+			}
+			pubData := doc{}
+			if tc.publisherReport {
+				pubData["report"] = doc{"outcome": "succeeded", "summary": "Published and merged PR"}
+			}
+			sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+				VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,
+				publisher, task, session, project, testOwnerEmail, merged.Add(-5*time.Minute), merged.Add(-time.Minute), jsonBytes(pubData))
+			sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+				VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,
+				tail, task, session, project, testOwnerEmail, merged.Add(time.Minute), now.Add(-time.Minute),
+				jsonBytes(doc{"report": doc{"outcome": "failed", "summary": failedSummary}}))
+			if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+				extra := auditExtra{ProjectID: ptr(project)}
+				if tc.visual {
+					if err := audit(q, "publishing:"+pr.Repo, "publish_draft", nil, doc{
+						"sourceExecutionId": publisher, "commandId": "invented", "baseBranch": "main",
+						"provider": "github", "host": "github.com", "kind": "pull_request", "state": "OPEN",
+						"branch": pr.Branch, "number": pr.Number, "headSha": pr.HeadSHA,
+					}, extra); err != nil {
+						return err
+					}
+				} else {
+					if err := audit(q, "forge:"+pr.Repo, "code-review", nil, doc{
+						"taskId": task, "repo": pr.Repo, "host": "github.com",
+						"branch": pr.Branch, "headSha": pr.HeadSHA, "sourceExecutionId": publisher,
+					}, extra); err != nil {
+						return err
+					}
+				}
+				row, err := taskLoad(q, task)
+				if err != nil {
+					return err
+				}
+				if err := retainTaskDelivery(q, row, pr); err != nil {
+					return err
+				}
+				return taskRecoveryProblem(q, row, tail, session, failedSummary, "delivery")
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			if tc.typedCheck != "" {
+				key := deliveryCheckKey(task, tc.typedCheck, pr)
+				sql(`INSERT INTO task_delivery_verification (verification_key,task_id,project_id,execution_id,deadline,attempt)
+					VALUES ($1,$2,$3,$4,$5,1)`, key, task, project, tail, merged.Add(deliveryCheckWindow))
+			}
+
+			var beforeKey string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT verification_key FROM task_delivery_result WHERE task_id=$1`, task).Scan(&beforeKey); err != nil {
+				t.Fatal(err)
+			}
+
+			// With no operator, the automatic wake path still refuses to settle or offer.
+			runLifecycleWake(t, e, "task:"+task, time.Now().UTC().Add(time.Second))
+			var state string
+			var openOffers int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state,
+				(SELECT count(*) FROM question q WHERE q.task_id=t.id AND q.kind='acceptance' AND q.state='open')
+				FROM task t WHERE t.id=$1`, task).Scan(&state, &openOffers); err != nil {
+				t.Fatal(err)
+			}
+			if state != "waiting" || openOffers != 0 {
+				t.Fatalf("automatic wake settled without operator: state=%s openOffers=%d", state, openOffers)
+			}
+
+			problem := assertTaskRecoveryProblem(t, e, task, "delivery", "")
+			var preview contract.ProblemGetReply
+			e.opInto(t, "problem_get", doc{"id": problem}, e.ownerHeaders(), &preview)
+			if preview.Recovery == nil {
+				t.Fatal("missing recovery eligibility")
+			}
+			offerIdx := slices.IndexFunc(preview.Recovery.Actions, func(a contract.ProblemRecoveryAction) bool {
+				return a.Action == "offer"
+			})
+			if offerIdx < 0 {
+				t.Fatal("missing offer action")
+			}
+			offerAction := preview.Recovery.Actions[offerIdx]
+
+			if !tc.expectOffer {
+				if offerAction.Status == "eligible" {
+					t.Fatalf("expected offer refused, preview=%+v", offerAction)
+				}
+				status, body := e.callJSON(t, "POST", "/api/ops/problem_recover",
+					doc{"id": problem, "action": "offer", "reason": "Operator offer attempt"}, e.ownerHeaders())
+				if status != 409 {
+					t.Fatalf("expected 409 for refused offer, got %d %v", status, body)
+				}
+				var afterKey string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT verification_key FROM task_delivery_result WHERE task_id=$1`, task).Scan(&afterKey); err != nil {
+					t.Fatal(err)
+				}
+				if afterKey != beforeKey {
+					t.Fatalf("verification_key changed: %q -> %q", beforeKey, afterKey)
+				}
+				return
+			}
+
+			// complete_with_gap must direct the operator to use offer.
+			gapStatus, gapBody := e.callJSON(t, "POST", "/api/ops/problem_recover",
+				doc{"id": problem, "action": "complete_with_gap", "reason": "Check gap refusal"}, e.ownerHeaders())
+			if gapStatus != 409 || gapBody["message"] != "This task has no typed live check; installation already counts as verified. Use offer." {
+				t.Fatalf("unexpected complete_with_gap response: %d %v", gapStatus, gapBody)
+			}
+
+			if offerAction.Status != "eligible" {
+				t.Fatalf("expected offer eligible, preview=%+v reason=%q", offerAction, deref(offerAction.Reason))
+			}
+			var recoverReply contract.ProblemRecoverReply
+			e.opInto(t, "problem_recover",
+				doc{"id": problem, "action": "offer", "reason": "Offer installed publisher result"}, e.ownerHeaders(), &recoverReply)
+			if deref(recoverReply.QuestionId) == "" {
+				t.Fatalf("expected acceptance questionId, got %+v", recoverReply)
+			}
+
+			var qText, qExec, qState string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text, coalesce(execution_id,''), state FROM question WHERE id=$1`,
+				*recoverReply.QuestionId).Scan(&qText, &qExec, &qState); err != nil {
+				t.Fatal(err)
+			}
+			if qState != "open" || qExec != publisher || !strings.Contains(qText, "not checked: "+failedSummary) {
+				t.Fatalf("unexpected acceptance question: state=%s exec=%s (want %s) text=%q", qState, qExec, publisher, qText)
+			}
+
+			// Subsequent lifecycle wake keeps the operator's open offer intact.
+			if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+				return wakeTask(q, task)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runLifecycleWake(t, e, "task:"+task, time.Now().UTC().Add(2*time.Second))
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id=$1`, *recoverReply.QuestionId).Scan(&qState); err != nil {
+				t.Fatal(err)
+			}
+			if qState != "open" {
+				t.Fatalf("lifecycle wake withdrew operator offer: state=%s", qState)
+			}
+
+			// Human operator can accept the offer and complete the task.
+			if code, body := e.callJSON(t, "POST", "/api/ops/questions_answer",
+				doc{"questionId": *recoverReply.QuestionId, "answer": "accepted"}, e.ownerHeaders()); code != 200 {
+				t.Fatalf("accepting operator offer failed: %d %v", code, body)
+			}
+			var finalState, afterKey string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state, r.verification_key
+				FROM task t JOIN task_delivery_result r ON r.task_id=t.id WHERE t.id=$1`, task).Scan(&finalState, &afterKey); err != nil {
+				t.Fatal(err)
+			}
+			if finalState != "completed" {
+				t.Fatalf("expected completed after accepting offer, got %s", finalState)
+			}
+			if afterKey != beforeKey {
+				t.Fatalf("verification_key changed: %q -> %q", beforeKey, afterKey)
 			}
 		})
 	}

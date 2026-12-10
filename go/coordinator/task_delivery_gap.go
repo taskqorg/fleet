@@ -56,7 +56,7 @@ func planRecoveryDeliveredGap(q *Request, t db.Task) (deliveredGap, error) {
 		return deliveredGap{}, err
 	}
 	if check == "" {
-		return deliveredGap{}, fail(409, "The task has no required delivery live check")
+		return deliveredGap{}, fail(409, "This task has no typed live check; installation already counts as verified. Use offer.")
 	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if errors.Is(err, pgx.ErrNoRows) {

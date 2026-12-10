@@ -981,6 +981,145 @@ func visualDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 	return visualPublishedResult(q, t, pr, !deliverySuppliesResult(t, pr), true, false)
 }
 
+func latestEndedFailed(latest db.TaskAcceptanceExecutionRow) bool {
+	return latest.Kind == db.ExecutionKindAgentRun && !designStageExecution(latest) && latest.EndedAt != nil &&
+		(latest.State == db.ExecutionStateFailed ||
+			latest.State == db.ExecutionStateSucceeded && latest.Observation == db.ObservationConfirmed && latest.Outcome == "failed")
+}
+
+// Operator recovery offer on an installed delivery with no typed or registered
+// live check when the latest turn ended failed after the exact head's publisher.
+func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, pending bool, expected *deliveryMergedPR) (taskAcceptanceResult, bool, error) {
+	var none taskAcceptanceResult
+	if !latestEndedFailed(latest) || registeredLiveCheck(t) != nil {
+		return none, false, nil
+	}
+	liveCheck, err := taskLiveCheck(t)
+	if err != nil || liveCheck != "" {
+		return none, false, nil
+	}
+	if !openTask[string(t.State)] || t.State == db.TaskStatePaused {
+		return none, false, fail(409, "Task does not allow acceptance in its current state")
+	}
+	if pending {
+		return none, false, fail(409, "Task work or a queued continuation is still pending")
+	}
+	if reason, err := waitReason(q, t.ID); err != nil || reason != "" {
+		if err == nil {
+			err = fail(409, "Task has an unresolved "+reason)
+		}
+		return none, false, err
+	}
+	req, err := taskAcceptancePolicy(t)
+	if err != nil {
+		return none, false, err
+	}
+	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, false, nil
+	}
+	if err != nil {
+		return none, false, err
+	}
+	if deref(proof.ProjectID) != deref(t.ProjectID) {
+		return none, false, nil
+	}
+	pr, err := scopedRetainedDelivery(q, proof)
+	if err != nil {
+		return none, false, err
+	}
+	if !taskDeliveryInstalled(pr) || !deliveryRepositoryAllowed(policy, pr) || !taskSelectsRetainedDelivery(t, req, pr, policy) {
+		return none, false, nil
+	}
+	if expected != nil && !sameDeliveryRef(&pr, expected) {
+		return none, false, errAcceptanceDeliveryProof
+	}
+	var result taskAcceptanceResult
+	if needsDesignSelection(t) || minorUITask(t) {
+		result, err = visualPublishedResult(q, t, pr, !deliverySuppliesResult(t, pr), false, false)
+		result, err = checkInstalledArtifactRefusals(q, t, &pr, result, err)
+		if err != nil {
+			return none, false, err
+		}
+	} else {
+		ref, parseErr := url.Parse(pr.URL)
+		if parseErr != nil || ref.Hostname() == "" || pr.Branch == "" {
+			return none, false, nil
+		}
+		publisher, findErr := q.db().TaskDeliveryReviewPublisher(q.ctx(), db.TaskDeliveryReviewPublisherParams{
+			ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo,
+			Host: ref.Hostname(), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+		})
+		if errors.Is(findErr, pgx.ErrNoRows) || findErr == nil && publisher == "" {
+			return none, false, nil
+		}
+		if findErr != nil {
+			return none, false, findErr
+		}
+		run, findErr := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publisher})
+		if errors.Is(findErr, pgx.ErrNoRows) {
+			return none, false, nil
+		}
+		if findErr != nil {
+			return none, false, findErr
+		}
+		if run.Kind != db.ExecutionKindAgentRun || designStageExecution(run) || deref(run.ProjectID) != deref(t.ProjectID) {
+			return none, false, nil
+		}
+		result, err = acceptanceExecutionResult(q, t, run, !deliverySuppliesResult(t, pr), "")
+		if err != nil {
+			return none, false, err
+		}
+		if len(result.required) == 0 {
+			earlierRequired, err := q.db().TaskHasEarlierRequiredOriginal(q.ctx(), db.TaskHasEarlierRequiredOriginalParams{
+				TaskID: &t.ID, ExecutionID: run.ID,
+			})
+			if err != nil {
+				return none, false, err
+			}
+			if earlierRequired {
+				return none, false, fail(409, retainedResultReconciliation)
+			}
+		}
+		result.delivery = &pr
+		result, err = checkInstalledArtifactRefusals(q, t, &pr, result, nil)
+		if err != nil {
+			return none, false, err
+		}
+	}
+	if result.id == "" || result.id == latest.ID {
+		return none, false, nil
+	}
+	rejected, err := deliveryRejectedEarlier(q, t.ID, result.id, pr)
+	if err != nil {
+		return none, false, err
+	}
+	if rejected {
+		return none, false, fail(409, "The delivered result was previously rejected.")
+	}
+	return result, true, nil
+}
+
+func failedTurnSummary(q *Request, latest db.TaskAcceptanceExecutionRow) (string, error) {
+	e, err := executionMaybe(q, latest.ID)
+	if err != nil {
+		return "", err
+	}
+	if e != nil && e.Report != nil {
+		if summary := strings.TrimSpace(deref(e.Report.Summary)); summary != "" {
+			return summary, nil
+		}
+	}
+	if problem := strings.TrimSpace(deref(latest.Problem)); problem != "" {
+		if failure := contract.PlainCause(problem, ""); failure != nil {
+			return failure.Text, nil
+		}
+		return problem, nil
+	}
+	return "The latest turn ended failed without a summary.", nil
+}
+
 func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireReport, allowLiveEvidence, allowAbandonedPublisher bool) (taskAcceptanceResult, error) {
 	var none taskAcceptanceResult
 	if !strings.EqualFold(pr.Repo, githubPublicRepo) || pr.Branch == "" || !validCommitSHA(pr.HeadSHA) {
@@ -1171,6 +1310,24 @@ func checkRetiredRecoveryOffer(q *Request, offerID, askedBy string) error {
 }
 
 func eligibleOfferedTaskResult(q *Request, taskID, offerID string, data questionData, pending bool, askedBy string) (taskAcceptanceResult, error) {
+	if data.InstalledDeliveryOffer && data.Delivery != nil {
+		t, err := taskLoad(q, taskID)
+		if err != nil {
+			return taskAcceptanceResult{}, err
+		}
+		latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return taskAcceptanceResult{}, err
+		}
+		selected, ok, err := installedDeliveryFailedCheckResult(q, t, latest, pending, data.Delivery)
+		if err != nil {
+			return taskAcceptanceResult{}, err
+		}
+		if !ok {
+			return taskAcceptanceResult{}, fail(409, "The offer no longer matches the eligible result")
+		}
+		return selected, nil
+	}
 	if data.EarlierResult && data.Delivery != nil && askedBy == deliveryActor {
 		t, err := taskLoad(q, taskID)
 		if err != nil {
@@ -1540,7 +1697,9 @@ func earlierDeliveryOffer(q *Request, t db.Task, pr deliveryMergedPR) (bool, err
 			return false, err
 		}
 		var selected taskAcceptanceResult
-		if needsDesignSelection(t) || minorUITask(t) {
+		if data.InstalledDeliveryOffer && data.Delivery != nil {
+			selected, err = eligibleOfferedTaskResult(q, t.ID, offer.ID, data, pending, deref(offer.AskedBy))
+		} else if needsDesignSelection(t) || minorUITask(t) {
 			if data.Delivery == nil {
 				continue
 			}

@@ -1423,10 +1423,11 @@ func (r taskAcceptanceResult) matches(selected []string) bool {
 
 // acceptTask: the task an acceptance is asked for; EarlierResult selects its latest successful run over its latest.
 type acceptTask struct {
-	ID, Title     string
-	ProjectID     *string
-	EarlierResult bool
-	AutoAccept    bool
+	ID, Title              string
+	ProjectID              *string
+	EarlierResult          bool
+	AutoAccept             bool
+	InstalledDeliveryOffer bool
 }
 
 // requestAcceptance asks the task's acceptance question with the given artifacts (default: its stored originals). An open
@@ -1445,9 +1446,29 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		// An explicit offer selects its own result. Verified delivery is a gate and provenance for that result.
 		resultDelivery = nil
 	}
-	selected, err := eligibleTaskResult(q, t.ID, t.EarlierResult, pending, askedBy == "fleet", resultDelivery)
-	if err != nil {
-		return "", err
+	var selected taskAcceptanceResult
+	if t.InstalledDeliveryOffer && delivery != nil {
+		row, err := taskLoad(q, t.ID)
+		if err != nil {
+			return "", err
+		}
+		latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &row.ID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
+		var ok bool
+		selected, ok, err = installedDeliveryFailedCheckResult(q, row, latest, pending, delivery)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			return "", fail(409, "The installed delivery is not eligible for an operator offer")
+		}
+	} else {
+		selected, err = eligibleTaskResult(q, t.ID, t.EarlierResult, pending, askedBy == "fleet", resultDelivery)
+		if err != nil {
+			return "", err
+		}
 	}
 	if selected.delivery != nil {
 		delivery = selected.delivery
@@ -1471,10 +1492,11 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		return "", err
 	}
 	data := struct {
-		ArtifactIds   []string          `json:"artifactIds"`
-		EarlierResult bool              `json:"earlierResult,omitempty"`
-		Delivery      *deliveryMergedPR `json:"delivery,omitempty"`
-	}{ArtifactIds: ids, EarlierResult: t.EarlierResult, Delivery: delivery}
+		ArtifactIds            []string          `json:"artifactIds"`
+		EarlierResult          bool              `json:"earlierResult,omitempty"`
+		Delivery               *deliveryMergedPR `json:"delivery,omitempty"`
+		InstalledDeliveryOffer bool              `json:"installedDeliveryOffer,omitempty"`
+	}{ArtifactIds: ids, EarlierResult: t.EarlierResult, Delivery: delivery, InstalledDeliveryOffer: t.InstalledDeliveryOffer}
 	ask := questionAsk{Kind: "acceptance", TaskID: t.ID, ProjectID: deref(t.ProjectID), Text: body, Options: jsonBytes([]string{"accepted", "rejected"}),
 		AskedBy: &askedBy, ExecutionID: strPtr(selected.id), Data: jsonBytes(data)}
 	if t.AutoAccept {
@@ -1486,7 +1508,8 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		if len(question.Data) > 0 {
 			decodeErr = json.Unmarshal(question.Data, &data)
 		}
-		if decodeErr == nil && deref(question.ExecutionID) == selected.id && data.EarlierResult == t.EarlierResult {
+		if decodeErr == nil && deref(question.ExecutionID) == selected.id && data.EarlierResult == t.EarlierResult &&
+			data.InstalledDeliveryOffer == t.InstalledDeliveryOffer {
 			if delivery != nil && selected.matches(data.ArtifactIds) {
 				if data.Delivery == nil {
 					return question.ID, q.db().TaskAcceptanceRecordDelivery(q.ctx(), db.TaskAcceptanceRecordDeliveryParams{
@@ -1557,18 +1580,19 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 
 // questionData: the fields of a question's data the answer path reads.
 type questionData struct {
-	TaskFailureTriage   *taskFailureTriage `json:"taskFailureTriage,omitempty"`
-	BlockerBot          string             `json:"blockerBot,omitempty"`
-	BlockerDelivery     map[string]string  `json:"blockerDelivery,omitempty"`
-	UnansweredExecution string             `json:"unansweredExecution,omitempty"`
-	Blocker             string             `json:"blocker,omitempty"`
-	SiteAccessKeys      []string           `json:"siteAccessKeys,omitempty"`
-	EarlierResult       bool               `json:"earlierResult"`
-	Idle                bool               `json:"idle"`
-	StallEscalation     bool               `json:"stallEscalation,omitempty"`
-	TaskRecovery        string             `json:"taskRecovery,omitempty"`
-	ArtifactIds         []string           `json:"artifactIds"`
-	Delivery            *deliveryMergedPR  `json:"delivery,omitempty"`
+	TaskFailureTriage      *taskFailureTriage `json:"taskFailureTriage,omitempty"`
+	BlockerBot             string             `json:"blockerBot,omitempty"`
+	BlockerDelivery        map[string]string  `json:"blockerDelivery,omitempty"`
+	UnansweredExecution    string             `json:"unansweredExecution,omitempty"`
+	Blocker                string             `json:"blocker,omitempty"`
+	SiteAccessKeys         []string           `json:"siteAccessKeys,omitempty"`
+	EarlierResult          bool               `json:"earlierResult"`
+	Idle                   bool               `json:"idle"`
+	StallEscalation        bool               `json:"stallEscalation,omitempty"`
+	TaskRecovery           string             `json:"taskRecovery,omitempty"`
+	ArtifactIds            []string           `json:"artifactIds"`
+	Delivery               *deliveryMergedPR  `json:"delivery,omitempty"`
+	InstalledDeliveryOffer bool               `json:"installedDeliveryOffer,omitempty"`
 }
 
 func sameDeliveryRef(a, b *deliveryMergedPR) bool {

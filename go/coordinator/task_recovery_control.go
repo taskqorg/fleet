@@ -1024,6 +1024,7 @@ type taskRecoveryOffer struct {
 	task     acceptTask
 	result   taskAcceptanceResult
 	delivery *deliveryMergedPR
+	text     *string
 }
 
 func planTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow) (taskRecoveryOffer, error) {
@@ -1046,6 +1047,24 @@ func planTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return offer, err
+	}
+	if result, ok, err := installedDeliveryFailedCheckResult(q, t, latest, false, nil); err != nil {
+		return offer, err
+	} else if ok {
+		summary, err := failedTurnSummary(q, latest)
+		if err != nil {
+			return offer, err
+		}
+		pr := *result.delivery
+		offerText := fmt.Sprintf("PR #%d (%s) merged and delivered. Accept the result of: %s\n\nnot checked: %s", pr.Number, pr.Repo, t.Title, summary)
+		if pr.Release != "" {
+			offerText = fmt.Sprintf("PR #%d (%s) merged and delivered (%s). Accept the result of: %s\n\nnot checked: %s", pr.Number, pr.Repo, pr.Release, t.Title, summary)
+		}
+		offer.task = acceptTask{ID: t.ID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: true, InstalledDeliveryOffer: true}
+		offer.result = result
+		offer.delivery = result.delivery
+		offer.text = &offerText
+		return offer, nil
 	}
 	earlier := idleExecutionNeedsDecision(latest)
 	result, err := eligibleTaskResult(q, t.ID, earlier, false, false, nil)
@@ -1089,6 +1108,6 @@ func offerTaskRecoveryResult(q *Request, t db.Task, latest db.TaskAcceptanceExec
 		}
 		return &existing.ID, nil
 	}
-	id, err := requestAcceptanceWithDelivery(q, offer.task, offer.result.artifacts, nil, actor(q, "fleet"), offer.delivery)
+	id, err := requestAcceptanceWithDelivery(q, offer.task, offer.result.artifacts, offer.text, actor(q, "fleet"), offer.delivery)
 	return &id, err
 }
