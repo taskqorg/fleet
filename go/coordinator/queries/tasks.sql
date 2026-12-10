@@ -655,3 +655,11 @@ WHERE m.session_id=sqlc.arg(session_id)::text AND m.request_id='recover:host-los
   AND m.source='wake' AND m.sent_by='Fleet' AND e.task_id=sqlc.arg(task_id)::text
   AND e.state='preparing' AND e.tombstoned_at IS NULL
 ORDER BY e.seq DESC LIMIT 1;
+
+-- name: TaskAcceptanceRefusalAudited :one
+SELECT EXISTS (
+  SELECT 1 FROM audit_log
+  WHERE target = 'task:' || @task_id::text
+    AND field = 'acceptance_refused'
+    AND value->>'executionId' = @execution_id::text
+)::boolean;

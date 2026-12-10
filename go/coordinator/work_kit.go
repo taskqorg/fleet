@@ -32,8 +32,9 @@ type kitClaim struct {
 	// I/O). The kit runs it and then the step again at once with its Result, which that next transaction records. A crash
 	// or a failed record between the two loses Result: the queue's step reads what it committed before the call as an
 	// outcome it cannot know, and never repeats an effect it cannot repeat safely.
-	Call   func(ctx context.Context) any
-	Result any
+	Call     func(ctx context.Context) any
+	Result   any
+	WaitLock time.Duration // when > 0, the step may wait up to WaitLock for its advisory locks instead of try-locking
 }
 
 // kitRetry: how one failure of an item of a queue is written: attempts, next_attempt_at and last_error in Table's
@@ -99,6 +100,16 @@ func kitLock(q *Request, keys ...string) error {
 	return err
 }
 
+// kitLockWait takes the advisory locks of a step by waiting up to timeout (SET LOCAL lock_timeout, reset once held).
+// A lock timeout (55P03) is converted to errKitSkip so it is never recorded as a failed attempt.
+func kitLockWait(q *Request, timeout time.Duration, keys ...string) error {
+	err := acquireTxLocksTimeout(q.ctx(), q.tx, timeout, keys...)
+	if errors.Is(err, errAdvisoryBusy) {
+		return fmt.Errorf("%w: %w", errKitSkip, err)
+	}
+	return err
+}
+
 // Retry pause: base*2^attempts plus up to half a step of jitter, never above the maximum (there, up to a quarter below
 // it), as client-go's workqueue limiter with wait.Jitter. Success resets attempts.
 var (
@@ -138,14 +149,19 @@ type workKit struct {
 }
 
 type kitHealthState struct {
-	failures int
-	until    time.Time
+	failures  int
+	until     time.Time
+	busySince time.Time
+	busyLock  string
 }
 
-// kitQueueHealth: a queue whose own bookkeeping (selection, a failure write) keeps failing backs off as a whole.
+// kitQueueHealth: a queue whose own bookkeeping (selection, a failure write) keeps failing backs off as a whole,
+// or whose steps keep skipping on a busy lock.
 type kitQueueHealth struct {
-	Queue    string
-	Failures int
+	Queue     string
+	Failures  int
+	BusySince time.Time
+	BusyLock  string
 }
 
 func newWorkKit(a *App, now func() time.Time, seed uint64) *workKit {
@@ -181,17 +197,37 @@ func (k *workKit) backoff(attempts int) time.Duration {
 	return time.Duration(limit * (1 - r/4))
 }
 
-// kitHealth: the queues whose bookkeeping is failing, for the work-stalled rule.
+// kitHealth: the queues whose bookkeeping is failing or that are skipping on busy locks, for the work-stalled rule.
 func (k *workKit) kitHealth() []kitQueueHealth {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	var out []kitQueueHealth
 	for _, q := range k.queues {
-		if h := k.health[q.Name]; h.failures > 0 {
-			out = append(out, kitQueueHealth{q.Name, h.failures})
+		if h := k.health[q.Name]; h.failures > 0 || !h.busySince.IsZero() {
+			out = append(out, kitQueueHealth{Queue: q.Name, Failures: h.failures, BusySince: h.busySince, BusyLock: h.busyLock})
 		}
 	}
 	return out
+}
+
+func (k *workKit) noteBusySkip(q *kitQueue, now time.Time, lock string) {
+	k.mu.Lock()
+	h := k.health[q.Name]
+	if h.busySince.IsZero() {
+		h.busySince = now
+	}
+	if lock != "" {
+		h.busyLock = lock
+	}
+	k.mu.Unlock()
+}
+
+func (k *workKit) noteCommitted(q *kitQueue) {
+	k.mu.Lock()
+	h := k.health[q.Name]
+	h.busySince = time.Time{}
+	h.busyLock = ""
+	k.mu.Unlock()
 }
 
 func (k *workKit) sick(q *kitQueue, now time.Time) {
@@ -246,6 +282,9 @@ func (k *workKit) pass(ctx context.Context) error {
 // passQueue runs q once: select its due items, run them, write their failures.
 func (k *workKit) passQueue(ctx context.Context, q *kitQueue) error {
 	ctx = context.WithValue(ctx, kitPassKey{}, true)
+	if ctx.Value(writeOperationKey{}) == nil {
+		ctx = withWriteOperation(ctx, "work:"+q.Name)
+	}
 	now := k.now()
 	k.mu.Lock()
 	waiting := now.Before(k.health[q.Name].until)
@@ -307,7 +346,16 @@ func (k *workKit) run(ctx context.Context, q *kitQueue, now time.Time, claims []
 		return errors.Join(stepErr, ctx.Err()), bookErr
 	}
 	batch := func(cs []*kitClaim) error {
-		return k.tx(ctx, func(r *Request) error { return q.Batch(r, now, cs) })
+		err := k.tx(ctx, func(r *Request) error { return q.Batch(r, now, cs) })
+		if err == nil {
+			k.noteCommitted(q)
+		} else {
+			var busy advisoryBusyError
+			if errors.As(err, &busy) {
+				k.noteBusySkip(q, now, string(busy))
+			}
+		}
+		return err
 	}
 	for _, cohort := range kitCohorts(claims, k.cohort) {
 		if ctx.Err() != nil {
@@ -379,7 +427,17 @@ func (k *workKit) one(ctx context.Context, q *kitQueue, now time.Time, c *kitCla
 		defer k.a.updateDrain.Leave()
 	}
 	err := k.step(ctx, q, now, c)
-	if err == nil || errors.Is(err, errKitSkip) || ctx.Err() != nil {
+	if err == nil {
+		return nil, nil
+	}
+	if errors.Is(err, errKitSkip) {
+		var busy advisoryBusyError
+		if errors.As(err, &busy) {
+			k.noteBusySkip(q, now, string(busy))
+		}
+		return nil, nil
+	}
+	if ctx.Err() != nil {
 		return nil, nil
 	}
 	return err, k.fail(ctx, q, now, c, err)
@@ -409,6 +467,9 @@ func (k *workKit) step(ctx context.Context, q *kitQueue, now time.Time, c *kitCl
 			return kitReset(r, q.Retry, c.Key, now)
 		})
 		c.Result = nil
+		if err == nil {
+			k.noteCommitted(q)
+		}
 		if err == nil && c.Call != nil && calls < kitCalls && ctx.Err() == nil {
 			calls++
 			c.Result = c.Call(ctx)
@@ -651,22 +712,50 @@ func kitListen(ctx context.Context, url string, wake chan<- string) {
 	}
 }
 
-// workStalled: the work-stalled finding of a's kit, when the bookkeeping of one of its queues keeps failing.
+const kitBusyStallAfter = 5 * time.Minute
+
+// workStalled: the work-stalled finding of a's kit, when the bookkeeping of one of its queues keeps failing
+// or a queue has been skipped on a busy lock for more than 5 minutes without committing a step.
 func workStalled(a *App) (contract.Finding, bool) {
 	v, ok := kitDefault.Load(a)
 	if !ok {
 		return contract.Finding{}, false
 	}
-	var queues []string
-	for _, h := range v.(*workKit).kitHealth() {
+	k := v.(*workKit)
+	now := k.now()
+	var failing []string
+	var busy []string
+	stalled := 0
+	for _, h := range k.kitHealth() {
+		qStalled := false
 		if h.Failures >= kitFailingAttempts() {
-			queues = append(queues, h.Queue)
+			failing = append(failing, h.Queue)
+			qStalled = true
+		}
+		if !h.BusySince.IsZero() && now.Sub(h.BusySince) > kitBusyStallAfter {
+			age := now.Sub(h.BusySince).Round(time.Second)
+			lock := h.BusyLock
+			if lock == "" {
+				lock = "unknown"
+			}
+			busy = append(busy, fmt.Sprintf("%s (lock %s for %s)", h.Queue, lock, age))
+			qStalled = true
+		}
+		if qStalled {
+			stalled++
 		}
 	}
-	if len(queues) == 0 {
+	if stalled == 0 {
 		return contract.Finding{}, false
 	}
-	f := contract.Finding{Rule: "work-stalled", Subject: "work kit", Value: float64(len(queues)), Cause: "problem:work:stalled", Exemplars: []string{}}
-	text(&f, fmt.Sprintf("The work kit keeps failing to select or record the work of %s. Retry pauses are up to %s.", strings.Join(queues, ", "), kitRetryEvery()))
+	var parts []string
+	if len(failing) > 0 {
+		parts = append(parts, fmt.Sprintf("The work kit keeps failing to select or record the work of %s. Retry pauses are up to %s.", strings.Join(failing, ", "), kitRetryEvery()))
+	}
+	if len(busy) > 0 {
+		parts = append(parts, fmt.Sprintf("Work kit queues skipped on busy locks: %s.", strings.Join(busy, ", ")))
+	}
+	f := contract.Finding{Rule: "work-stalled", Subject: "work kit", Value: float64(stalled), Cause: "problem:work:stalled", Exemplars: []string{}}
+	text(&f, strings.Join(parts, " "))
 	return f, true
 }

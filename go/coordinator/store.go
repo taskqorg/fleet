@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"math/rand/v2"
 	"net/http"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -144,12 +146,67 @@ func sortLocks(keys []string) ([]string, error) {
 }
 
 type txLockState struct {
-	mu      sync.Mutex
-	write   bool
-	held    map[string]bool
-	hasMax  bool
-	maxRank int
-	maxKey  string
+	mu           sync.Mutex
+	write        bool
+	held         map[string]bool
+	hasMax       bool
+	maxRank      int
+	maxKey       string
+	globalHeldAt time.Time
+	globalCaller string
+}
+
+var (
+	globalHoldLogThreshold = time.Second
+	logGlobalHold          = func(caller string, held time.Duration, err error) {
+		if err != nil {
+			log.Printf("store: GLOBAL lock held %s by %s (err=%v)", held.Round(time.Millisecond), caller, err)
+			return
+		}
+		log.Printf("store: GLOBAL lock held %s by %s", held.Round(time.Millisecond), caller)
+	}
+)
+
+func globalLockCaller(ctx context.Context) string {
+	if label := writeOperation(ctx); label != "" && label != "unknown" {
+		return label
+	}
+	var pcs [16]uintptr
+	n := runtime.Callers(3, pcs[:])
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		f, more := frames.Next()
+		if f.Function != "" && !isStoreLockFrame(f.Function) {
+			name := f.Function
+			if idx := strings.LastIndex(name, "/"); idx >= 0 {
+				name = name[idx+1:]
+			}
+			return name
+		}
+		if !more {
+			break
+		}
+	}
+	return "unknown"
+}
+
+func isStoreLockFrame(fn string) bool {
+	if strings.HasPrefix(fn, "github.com/jackc/pgx/") {
+		return true
+	}
+	if idx := strings.LastIndex(fn, "/"); idx >= 0 {
+		fn = fn[idx+1:]
+	}
+	if _, sym, ok := strings.Cut(fn, "."); ok {
+		fn = sym
+	}
+	return strings.HasPrefix(fn, "acquireTxLocks") ||
+		strings.HasPrefix(fn, "(*Store).once") ||
+		strings.HasPrefix(fn, "(*Store).txLocks") ||
+		strings.HasPrefix(fn, "(*Store).run") ||
+		strings.HasPrefix(fn, "(*Store).write") ||
+		strings.HasPrefix(fn, "(*Store).Write") ||
+		strings.HasPrefix(fn, "kitLock")
 }
 
 var txLockStates sync.Map // pgx.Tx -> *txLockState
@@ -157,7 +214,7 @@ var txLockStates sync.Map // pgx.Tx -> *txLockState
 // acquireTxLocks acquires keys in canonical sorted order within tx using 64-bit hashtextextended($1, 0),
 // skipping already-held keys and failing explicitly on any out-of-order re-locking attempt.
 func acquireTxLocks(ctx context.Context, tx pgx.Tx, keys ...string) error {
-	return acquireTxLocksMode(ctx, tx, false, keys...)
+	return acquireTxLocksWait(ctx, tx, false, 0, keys...)
 }
 
 var errAdvisoryBusy = errors.New("advisory lock busy")
@@ -172,6 +229,14 @@ func tryAdvisoryLock(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 }
 
 func acquireTxLocksMode(ctx context.Context, tx pgx.Tx, noWait bool, keys ...string) error {
+	return acquireTxLocksWait(ctx, tx, noWait, 0, keys...)
+}
+
+func acquireTxLocksTimeout(ctx context.Context, tx pgx.Tx, timeout time.Duration, keys ...string) error {
+	return acquireTxLocksWait(ctx, tx, false, timeout, keys...)
+}
+
+func acquireTxLocksWait(ctx context.Context, tx pgx.Tx, noWait bool, timeout time.Duration, keys ...string) error {
 	sorted, err := sortLocks(keys)
 	if err != nil {
 		return err
@@ -202,6 +267,12 @@ func acquireTxLocksMode(ctx context.Context, tx pgx.Tx, noWait bool, keys ...str
 	if st.hasMax && (firstRank < st.maxRank || (firstRank == st.maxRank && pending[0] <= st.maxKey)) {
 		return fmt.Errorf("advisory lock order violation: cannot acquire %q after %q", pending[0], st.maxKey)
 	}
+	if !noWait && timeout > 0 {
+		ms := max(timeout.Milliseconds(), 1)
+		if err := db.New(tx).TxSetLockTimeout(ctx, fmt.Sprintf("%dms", ms)); err != nil {
+			return err
+		}
+	}
 	for _, k := range pending {
 		if noWait {
 			held, err := tryAdvisoryLock(ctx, tx, k)
@@ -228,14 +299,26 @@ func acquireTxLocksMode(ctx context.Context, tx pgx.Tx, noWait bool, keys ...str
 				timing.writeLock += time.Since(start)
 			}
 			if err != nil {
+				if timeout > 0 && pgCode(err) == "55P03" {
+					return advisoryBusyError(k)
+				}
 				return err
 			}
 		}
 		r, _ := lockRank(k)
 		st.held[k] = true
+		if k == GLOBAL && st.globalHeldAt.IsZero() {
+			st.globalHeldAt = time.Now()
+			st.globalCaller = globalLockCaller(ctx)
+		}
 		st.maxRank = r
 		st.maxKey = k
 		st.hasMax = true
+	}
+	if !noWait && timeout > 0 {
+		if err := db.New(tx).TxResetLockTimeout(ctx); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -542,7 +625,17 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 	begin.End(err)
 	deliveryDB.End(err)
 	if t != nil {
-		txLockStates.Delete(t)
+		if v, ok := txLockStates.LoadAndDelete(t); ok {
+			st := v.(*txLockState)
+			st.mu.Lock()
+			heldAt, caller := st.globalHeldAt, st.globalCaller
+			st.mu.Unlock()
+			if !heldAt.IsZero() {
+				if held := time.Since(heldAt); held > globalHoldLogThreshold {
+					logGlobalHold(caller, held, err)
+				}
+			}
+		}
 	}
 	if hooks, _ := endHooks.LoadAndDelete(t); hooks != nil {
 		callbacks := *hooks.(*[]func(bool))

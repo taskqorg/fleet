@@ -220,6 +220,15 @@ func (q *Queries) TryAdvisoryXactLock(ctx context.Context, lock string) (bool, e
 	return pg_try_advisory_xact_lock, err
 }
 
+const txResetLockTimeout = `-- name: TxResetLockTimeout :exec
+SET LOCAL lock_timeout = DEFAULT
+`
+
+func (q *Queries) TxResetLockTimeout(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, txResetLockTimeout)
+	return err
+}
+
 const txScope = `-- name: TxScope :one
 SELECT coalesce(current_setting('fleet.project_ids', true), '')::text AS project_ids,
   coalesce(current_setting('fleet.person', true), '')::text AS person
@@ -243,6 +252,15 @@ SELECT set_config('fleet.actor', $1::text, true)
 
 func (q *Queries) TxSetActor(ctx context.Context, actor string) error {
 	_, err := q.db.Exec(ctx, txSetActor, actor)
+	return err
+}
+
+const txSetLockTimeout = `-- name: TxSetLockTimeout :exec
+SELECT set_config('lock_timeout', $1::text, true)
+`
+
+func (q *Queries) TxSetLockTimeout(ctx context.Context, timeout string) error {
+	_, err := q.db.Exec(ctx, txSetLockTimeout, timeout)
 	return err
 }
 

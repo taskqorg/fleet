@@ -5,14 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -3264,5 +3270,610 @@ func TestTaskCreateRequestIdentity(t *testing.T) {
 	request["requestId"] = strings.Repeat("å", 201)
 	if status, body := e.callJSON(t, "POST", "/api/ops/task_create", request, headers); status != 400 {
 		t.Fatalf("long request ID %d %v", status, body)
+	}
+}
+
+func waitForBlockingPIDCount(t *testing.T, e *testCoordEnv, ctx context.Context, holderPID int32, minWaiters int) {
+	t.Helper()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var count int
+		if err := e.ownerStore.pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))`, holderPID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count >= minWaiters {
+			return
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for %d waiters on pid %d (got %d)", minWaiters, holderPID, count)
+		}
+	}
+}
+
+// Requirement: in each task-lifecycle pass, the oldest wake >60s overdue waits for GLOBAL+DISPATCH
+// (SET LOCAL lock_timeout='5s', reset once held) while other wakes and other queues keep try-lock.
+// Risk: steady GLOBAL contention starves task wakes indefinitely on try-lock.
+func TestTaskWakeOverdueWaitsOnGlobalLock(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
+	defer cancel()
+
+	// Create two succeeded tasks with wakes: oldest is >60s overdue, newer is <=60s overdue.
+	oldTask, oldSid, oldRun := newID(), newID(), newID()
+	newTask, newSid, newRun := newID(), newID(), newID()
+	lifecycleTask(t, e, oldTask, oldSid, oldRun, "succeeded")
+	lifecycleTask(t, e, newTask, newSid, newRun, "succeeded")
+	lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id IN ($1,$2)`, oldRun, newRun)
+	lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,next_attempt_at) VALUES
+		($1,'task',$2,$2,now()-interval '2 minutes'),
+		($3,'task',$4,$4,now()-interval '5 seconds')`,
+		"task:"+oldTask, oldTask, "task:"+newTask, newTask)
+
+	holderReady := make(chan int32, 1)
+	releaseHolder := make(chan struct{})
+	holderDone := make(chan error, 1)
+	go func() {
+		holderDone <- e.appStore.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			var pid int32
+			if err := q.tx.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+				return err
+			}
+			holderReady <- pid
+			<-releaseHolder
+			return nil
+		})
+	}()
+	holderPID := <-holderReady
+
+	// Stream of other writers waiting for GLOBAL while the holder holds it.
+	var stopWriters atomic.Bool
+	var writersWG sync.WaitGroup
+	for range 3 {
+		writersWG.Add(1)
+		go func() {
+			defer writersWG.Done()
+			for !stopWriters.Load() && ctx.Err() == nil {
+				_ = e.appStore.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					time.Sleep(5 * time.Millisecond)
+					return nil
+				})
+			}
+		}()
+	}
+	waitForBlockingPIDCount(t, e, ctx, holderPID, 3)
+
+	// Start pass 1 while GLOBAL is held and 3 writers are queued; the oldest overdue wake must join the wait queue.
+	k := newWorkKit(e.app, time.Now, 1)
+	passDone := make(chan error, 1)
+	go func() {
+		passDone <- k.passQueue(ctx, k.queue(taskWakeQueue))
+	}()
+	waitForBlockingPIDCount(t, e, ctx, holderPID, 4)
+
+	// Release the initial holder while the stream of other writers continues contending for GLOBAL.
+	close(releaseHolder)
+	if err := <-holderDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-passDone; err != nil {
+		t.Fatal(err)
+	}
+
+	var oldDisp *string
+	var oldAttempts int
+	if err := e.ownerStore.pool.QueryRow(ctx, `SELECT disposition, attempts FROM task_wake WHERE id=$1`, "task:"+oldTask).Scan(&oldDisp, &oldAttempts); err != nil {
+		t.Fatal(err)
+	}
+	if oldDisp == nil {
+		// Allow a second pass if the first hit a transient contention edge.
+		if err := k.passQueue(ctx, k.queue(taskWakeQueue)); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.ownerStore.pool.QueryRow(ctx, `SELECT disposition, attempts FROM task_wake WHERE id=$1`, "task:"+oldTask).Scan(&oldDisp, &oldAttempts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stopWriters.Store(true)
+	writersWG.Wait()
+
+	if oldDisp == nil || oldAttempts != 0 {
+		t.Fatalf("oldest overdue wake did not commit within two passes: disposition=%v attempts=%d", oldDisp, oldAttempts)
+	}
+
+	// Verify lock_timeout is reset to the connection default after kitLockWait acquires GLOBAL+DISPATCH.
+	var defaultTimeout, afterWaitTimeout string
+	if err := e.appStore.Write(ctx, nil, nil, func(q *Request) error {
+		if err := q.tx.QueryRow(ctx, "SHOW lock_timeout").Scan(&defaultTimeout); err != nil {
+			return err
+		}
+		if err := kitLockWait(q, 5*time.Second, GLOBAL, DISPATCH); err != nil {
+			return err
+		}
+		return q.tx.QueryRow(ctx, "SHOW lock_timeout").Scan(&afterWaitTimeout)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if afterWaitTimeout != defaultTimeout {
+		t.Fatalf("lock_timeout after kitLockWait = %q, want default %q", afterWaitTimeout, defaultTimeout)
+	}
+}
+
+// Requirement: a lock timeout (55P03) on an overdue wake is errKitSkip and leaves attempts unchanged.
+// Risk: lock timeouts burn retry attempts and escalate a healthy wake into reconciliation exhausted.
+func TestTaskWakeLockTimeoutKeepsAttemptsUnchanged(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+	defer cancel()
+
+	prevTimeout := taskWakeLockTimeout
+	taskWakeLockTimeout = 80 * time.Millisecond
+	t.Cleanup(func() { taskWakeLockTimeout = prevTimeout })
+
+	task, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, run, "succeeded")
+	lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, run)
+	lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,next_attempt_at) VALUES($1,'task',$2,$2,now()-interval '2 minutes')`,
+		"task:"+task, task)
+
+	holderReady := make(chan struct{})
+	releaseHolder := make(chan struct{})
+	holderDone := make(chan error, 1)
+	go func() {
+		holderDone <- e.appStore.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			close(holderReady)
+			<-releaseHolder
+			return nil
+		})
+	}()
+	<-holderReady
+
+	k := newWorkKit(e.app, time.Now, 1)
+	err := k.passQueue(ctx, k.queue(taskWakeQueue))
+	close(releaseHolder)
+	if herr := <-holderDone; herr != nil {
+		t.Fatal(herr)
+	}
+	if err != nil {
+		t.Fatalf("passQueue returned error on 55P03 lock timeout: %v", err)
+	}
+
+	var attempts int
+	var lastErr, disp *string
+	if err := e.ownerStore.pool.QueryRow(ctx, `SELECT attempts, last_error, disposition FROM task_wake WHERE id=$1`, "task:"+task).Scan(&attempts, &lastErr, &disp); err != nil {
+		t.Fatal(err)
+	}
+	if attempts != 0 || lastErr != nil || disp != nil {
+		t.Fatalf("wake after lock timeout: attempts=%d last_error=%v disposition=%v; want 0, nil, nil", attempts, lastErr, disp)
+	}
+}
+
+// Requirement: other kit queues still do not wait on busy locks.
+// Risk: accidentally enabling lock waits on all queues blocks unrelated lanes.
+func TestOtherKitQueuesDoNotWaitOnBusyLock(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+	defer cancel()
+
+	holderReady := make(chan struct{})
+	releaseHolder := make(chan struct{})
+	holderDone := make(chan error, 1)
+	go func() {
+		holderDone <- e.appStore.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			close(holderReady)
+			<-releaseHolder
+			return nil
+		})
+	}()
+	<-holderReady
+
+	var skipped bool
+	other := &kitQueue{
+		Name:   "other-try-lock-test",
+		Period: time.Minute,
+		Limit:  1,
+		Due: func(*Request, time.Time, int) ([]*kitClaim, error) {
+			return []*kitClaim{{Key: "item-1", Guard: []any{int32(0)}}}, nil
+		},
+		Step: func(q *Request, _ time.Time, _ *kitClaim) error {
+			err := kitLock(q, GLOBAL)
+			if errors.Is(err, errKitSkip) {
+				skipped = true
+			}
+			return err
+		},
+		Retry: kitRetry{Table: "task_wake", Key: "id", Guard: "false", Class: func(error) string { return "err" }},
+	}
+	k := newWorkKit(e.app, time.Now, 1)
+	k.queues = append(slices.Clone(k.queues), other)
+	k.health[other.Name] = &kitHealthState{}
+
+	start := time.Now()
+	err := k.passQueue(ctx, other)
+	elapsed := time.Since(start)
+
+	close(releaseHolder)
+	if herr := <-holderDone; herr != nil {
+		t.Fatal(herr)
+	}
+	if err != nil || !skipped {
+		t.Fatalf("other queue: err=%v skipped=%v; want nil, true", err, skipped)
+	}
+	if elapsed > time.Second {
+		t.Fatalf("other queue waited %s on busy GLOBAL lock; want immediate try-lock skip", elapsed)
+	}
+}
+
+// Requirement: busy-lock skips lasting >5 minutes raise one work-stalled finding naming the queue, lock and age,
+// and clear when the queue commits a step.
+// Risk: persistent lock starvation goes unseen by Problems duty.
+func TestWorkKitBusyLockSkipStallFinding(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+	defer cancel()
+
+	task, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, run, "succeeded")
+	lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, run)
+	// Keep next_attempt_at within 60s of t0 so passQueue uses try-lock and skips immediately.
+	t0 := time.Now()
+	lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,next_attempt_at) VALUES($1,'task',$2,$2,$3)`,
+		"task:"+task, task, t0.Add(-10*time.Second))
+
+	prevTimeout := taskWakeLockTimeout
+	taskWakeLockTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { taskWakeLockTimeout = prevTimeout })
+
+	var nowMu sync.Mutex
+	fakeNow := t0
+	clock := func() time.Time {
+		nowMu.Lock()
+		defer nowMu.Unlock()
+		return fakeNow
+	}
+	setNow := func(ts time.Time) {
+		nowMu.Lock()
+		fakeNow = ts
+		nowMu.Unlock()
+	}
+
+	k := newWorkKit(e.app, clock, 1)
+	prevKit, hadPrev := kitDefault.Load(e.app)
+	kitDefault.Store(e.app, k)
+	t.Cleanup(func() {
+		if hadPrev {
+			kitDefault.Store(e.app, prevKit)
+		} else {
+			kitDefault.Delete(e.app)
+		}
+	})
+
+	holderReady := make(chan struct{})
+	releaseHolder := make(chan struct{})
+	holderDone := make(chan error, 1)
+	go func() {
+		holderDone <- e.appStore.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			close(holderReady)
+			<-releaseHolder
+			return nil
+		})
+	}()
+	<-holderReady
+
+	// First busy-lock skip at t0.
+	if err := k.passQueue(ctx, k.queue(taskWakeQueue)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := workStalled(e.app); ok {
+		t.Fatal("workStalled fired immediately after first skip")
+	}
+
+	// Still under 5 minutes: no finding.
+	setNow(t0.Add(4*time.Minute + 59*time.Second))
+	if err := k.passQueue(ctx, k.queue(taskWakeQueue)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := workStalled(e.app); ok {
+		t.Fatal("workStalled fired before 5 minutes")
+	}
+
+	// Past 5 minutes: exactly one work-stalled finding naming task-lifecycle, lock and age.
+	setNow(t0.Add(5*time.Minute + 2*time.Second))
+	if err := k.passQueue(ctx, k.queue(taskWakeQueue)); err != nil {
+		t.Fatal(err)
+	}
+	finding, ok := workStalled(e.app)
+	if !ok {
+		t.Fatal("expected workStalled finding after >5 minutes of busy-lock skips")
+	}
+	if finding.Rule != "work-stalled" || finding.Cause != "problem:work:stalled" || finding.Value != 1 {
+		t.Fatalf("unexpected finding header: %+v", finding)
+	}
+	msg := deref(finding.Text)
+	for _, want := range []string{taskWakeQueue, GLOBAL, "5m2s"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("work-stalled text %q missing %q", msg, want)
+		}
+	}
+
+	// Release GLOBAL and commit a step: the finding must clear.
+	close(releaseHolder)
+	if err := <-holderDone; err != nil {
+		t.Fatal(err)
+	}
+	if err := k.passQueue(ctx, k.queue(taskWakeQueue)); err != nil {
+		t.Fatal(err)
+	}
+	if f, ok := workStalled(e.app); ok {
+		t.Fatalf("workStalled did not clear after committing a step: %+v", f)
+	}
+}
+
+// Requirement: when settleIdleTask's acceptance request is refused with 409, the refusal reason is
+// written to the task's audit once per execution and never dropped.
+// Risk: missing automatic offers leave no audit trail explaining why acceptance was refused.
+func TestSettleIdleTaskAudits409RefusalOncePerExecution(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	task, sid, run1 := newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, run1, "succeeded")
+	// Leave execution.data empty so requestAcceptance refuses with 409 ("The agent process finished without a successful work report").
+	const wantReason = "The agent process finished without a successful work report"
+
+	wakeAndRun := func() {
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return wakeTask(q, task)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		runLifecycleWake(t, e, "task:"+task, time.Now().Add(time.Second))
+	}
+
+	wakeAndRun()
+	wakeAndRun()
+
+	var count int
+	var reason string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), coalesce(max(value->>'reason'),'')
+		FROM audit_log WHERE target='task:'||$1 AND field='acceptance_refused' AND value->>'executionId'=$2`,
+		task, run1).Scan(&count, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 || reason != wantReason {
+		t.Fatalf("first execution refusal audit: count=%d reason=%q; want 1, %q", count, reason, wantReason)
+	}
+
+	// A second execution on the same task records its own refusal audit once.
+	run2 := newID()
+	lifecycleSQL(t, e, `DELETE FROM queued_message WHERE session_id=$1`, sid)
+	lifecycleSQL(t, e, `DELETE FROM execution WHERE task_id=$1 AND state='preparing'`, task)
+	lifecycleSQL(t, e, `UPDATE task SET state='in_progress',wait_reason=NULL WHERE id=$1`, task)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,started_at,ended_at)
+		VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now()-interval '10 seconds',now())`,
+		run2, task, sid, testOwnerEmail)
+	wakeAndRun()
+	wakeAndRun()
+
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='acceptance_refused'`, task).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("total refusal audit rows across two executions = %d, want 2", count)
+	}
+}
+
+// Requirement: GLOBAL holds longer than 1s are logged with the caller.
+// Risk: long GLOBAL holders remain invisible during lock-contention diagnosis.
+func TestGlobalLockHoldLogging(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	prevThresh, prevLog := globalHoldLogThreshold, logGlobalHold
+	globalHoldLogThreshold = 30 * time.Millisecond
+	type holdEntry struct {
+		caller string
+		held   time.Duration
+	}
+	var mu sync.Mutex
+	var logged []holdEntry
+	logGlobalHold = func(caller string, held time.Duration, _ error) {
+		mu.Lock()
+		logged = append(logged, holdEntry{caller: caller, held: held})
+		mu.Unlock()
+	}
+	t.Cleanup(func() {
+		globalHoldLogThreshold = prevThresh
+		logGlobalHold = prevLog
+	})
+
+	// Short hold: not logged.
+	if err := e.appStore.Write(withWriteOperation(e.ctx, "short_global_op"), nil, []string{GLOBAL}, func(*Request) error {
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Long hold with explicit operation label.
+	if err := e.appStore.Write(withWriteOperation(e.ctx, "slow_global_op"), nil, []string{GLOBAL}, func(*Request) error {
+		time.Sleep(45 * time.Millisecond)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Long hold without operation label falls back to Go caller name.
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(*Request) error {
+		time.Sleep(45 * time.Millisecond)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(logged) != 2 {
+		t.Fatalf("logged %d GLOBAL holds (%+v), want 2", len(logged), logged)
+	}
+	if logged[0].caller != "slow_global_op" || logged[0].held <= globalHoldLogThreshold {
+		t.Fatalf("first logged hold = %+v, want caller slow_global_op and held > %s", logged[0], globalHoldLogThreshold)
+	}
+	if !strings.Contains(logged[1].caller, "TestGlobalLockHoldLogging") || logged[1].held <= globalHoldLogThreshold {
+		t.Fatalf("second logged hold = %+v, want caller naming TestGlobalLockHoldLogging", logged[1])
+	}
+}
+
+// Requirement: promote.enqueue and promote.agent-enqueue end OK on pause/hold errors so a paused bot
+// with queued wakes raises no error-spike Problem, while a real enqueue failure still does.
+// Risk: pausing a bot with queued wakes keeps 100% failure error-spike Problems open.
+func TestPausedBotQueuedWakesRaiseNoErrorSpike(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner := e.ownerHeaders()
+	botID := newID()
+	var savedBot contract.BotSettingsSaveReply
+	e.opInto(t, "bot_settings_save", doc{"botId": botID, "projectId": "specq", "baseRevision": 0,
+		"settings": doc{"name": "Paused spike fixture", "purpose": "Verify hold spans", "profileId": "pm"}}, owner, &savedBot)
+	var sid string
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		bot, err := readBotFull(q, botID)
+		if err != nil {
+			return err
+		}
+		session, err := botConversation(q, &bot, "")
+		sid = session.ID
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var paused contract.BotPauseReply
+	e.opInto(t, "bot_pause", doc{"botId": botID, "paused": true}, owner, &paused)
+
+	// Queue an addressed wake while paused.
+	if err := e.app.store.Write(e.ctx, nil, []string{"session:" + sid}, func(q *Request) error {
+		_, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: ptr("wake:paused-1"), Text: ptr("Hold me")}, "wake")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var spanMu sync.Mutex
+	var captured []*obs.Span
+	obs.SetSink(func(s *obs.Span) {
+		spanMu.Lock()
+		captured = append(captured, s)
+		spanMu.Unlock()
+	})
+	t.Cleanup(func() { obs.SetSink(nil) })
+
+	// Mock ClickHouse error-spike query over captured spans.
+	ch := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(body), "countIf(outcome = 'error')") {
+			return
+		}
+		type agg struct {
+			calls, errs uint64
+			exemplars   []string
+		}
+		byName := map[string]*agg{}
+		spanMu.Lock()
+		for _, s := range captured {
+			if s.Kind != obs.KindInternal {
+				continue
+			}
+			a := byName[s.Name]
+			if a == nil {
+				a = &agg{}
+				byName[s.Name] = a
+			}
+			a.calls++
+			if s.Outcome == "error" {
+				a.errs++
+				if len(a.exemplars) < 5 {
+					a.exemplars = append(a.exemplars, s.TraceID)
+				}
+			}
+		}
+		spanMu.Unlock()
+		for name, a := range byName {
+			if a.calls >= uint64(ruleSpikeCalls) && float64(a.errs)/float64(a.calls) > ruleSpikeRatio {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"Service": "coordinator", "Name": name, "HostID": "",
+					"Calls": a.calls, "Errors": a.errs, "CoordinatorHTTP": 0, "Exemplars": a.exemplars,
+				})
+			}
+		}
+	}))
+	t.Cleanup(ch.Close)
+	oldStore := spanStore
+	spanStore = &obs.ClickHouse{URL: ch.URL}
+	t.Cleanup(func() { spanStore = oldStore })
+
+	// Promote 12 times while the bot is paused (exceeding ruleSpikeCalls=10).
+	for range 12 {
+		if err := e.app.store.Write(e.ctx, nil, []string{"session:" + sid}, func(q *Request) error {
+			return agentPromoteOnly(q, sid)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var sawEnqueue, sawAgentEnqueue int
+	spanMu.Lock()
+	for _, s := range captured {
+		if s.Name == "promote.enqueue" {
+			sawEnqueue++
+			if s.Outcome != "ok" {
+				t.Errorf("paused promote.enqueue outcome = %q, want ok", s.Outcome)
+			}
+		}
+		if s.Name == "promote.agent-enqueue" {
+			sawAgentEnqueue++
+			if s.Outcome != "ok" {
+				t.Errorf("paused promote.agent-enqueue outcome = %q, want ok", s.Outcome)
+			}
+		}
+	}
+	spanMu.Unlock()
+	if sawEnqueue < 12 || sawAgentEnqueue < 12 {
+		t.Fatalf("expected >=12 promote.enqueue (%d) and promote.agent-enqueue (%d) spans", sawEnqueue, sawAgentEnqueue)
+	}
+	findings, err := spanRules(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range findings {
+		if f.Rule == "error-spike" {
+			t.Fatalf("paused bot wakes raised unexpected error-spike finding: %+v", f)
+		}
+	}
+
+	// Now verify a real enqueue failure still ends the span as error and raises an error-spike finding.
+	spanMu.Lock()
+	captured = nil
+	spanMu.Unlock()
+
+	brokenSid := newID()
+	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by,payload) VALUES($1,'specq',$2,'{"agentConfig":{"id":"missing-profile-fixture"}}')`,
+		brokenSid, testOwnerEmail)
+	for i := range 12 {
+		reqID := fmt.Sprintf("real-fail-%d", i)
+		lifecycleSQL(t, e, `INSERT INTO queued_message(id,session_id,request_id,project_id,state,text,payload)
+			VALUES($1,$2,$3,'specq','queued','Trigger real enqueue failure','{}')`, newID(), brokenSid, reqID)
+		if err := e.app.store.Write(e.ctx, nil, []string{"session:" + brokenSid}, func(q *Request) error {
+			return agentPromoteOnly(q, brokenSid)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	findings, err = spanRules(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawSpike bool
+	for _, f := range findings {
+		if f.Rule == "error-spike" && strings.Contains(f.Cause, "promote.enqueue") {
+			sawSpike = true
+		}
+	}
+	if !sawSpike {
+		t.Fatalf("real enqueue failures did not raise error-spike finding: %+v", findings)
 	}
 }

@@ -1061,6 +1061,9 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		_, err = requestAcceptance(q, acceptTask{ID: t.ID, Title: t.Title, ProjectID: t.ProjectID}, nil, nil, "fleet")
 		var ineligible *HTTPError
 		if errors.As(err, &ineligible) && ineligible.Code == 409 {
+			if err := recordAcceptanceRefusalAudit(q, task, latest.ID, ineligible.Msg); err != nil {
+				return false, err
+			}
 			if ineligible.Msg == retainedResultReconciliation {
 				return true, taskRecoveryProblem(q, task, latest.ID, deref(latest.SessionID), ineligible.Msg, "result")
 			}
@@ -1110,6 +1113,28 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		return true, recordTaskStallSignal(q, task.ID, time.Now(), false)
 	}
 	return true, taskRecoveryProblem(q, task, t.LatestID, deref(t.LatestSession), reason, cause)
+}
+
+type acceptanceRefusalAudit struct {
+	ExecutionID string `json:"executionId"`
+	Reason      string `json:"reason"`
+}
+
+func recordAcceptanceRefusalAudit(q *Request, task db.Task, executionID, reason string) error {
+	if executionID == "" || reason == "" {
+		return nil
+	}
+	recorded, err := q.db().TaskAcceptanceRefusalAudited(q.ctx(), db.TaskAcceptanceRefusalAuditedParams{
+		TaskID:      task.ID,
+		ExecutionID: executionID,
+	})
+	if err != nil || recorded {
+		return err
+	}
+	return audit(q, "task:"+task.ID, "acceptance_refused", nil, acceptanceRefusalAudit{
+		ExecutionID: executionID,
+		Reason:      reason,
+	}, auditExtra{ProjectID: task.ProjectID, Reason: reason})
 }
 
 // Startup task settlement runs in the background so it cannot delay serving health requests.

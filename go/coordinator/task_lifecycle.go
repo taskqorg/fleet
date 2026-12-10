@@ -29,6 +29,11 @@ const (
 	legacyRecoveryDeadline      = "recovery_deadline"
 )
 
+var (
+	taskWakeOverdueAfter = time.Minute
+	taskWakeLockTimeout  = 5 * time.Second
+)
+
 func init() {
 	kitRegister(&kitQueue{
 		Name: taskWakeQueue, Period: 5 * time.Second, Limit: taskWakeCohort,
@@ -49,8 +54,12 @@ func init() {
 func taskWakesDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) {
 	rows, err := q.db().TaskWakeDue(q.ctx(), db.TaskWakeDueParams{DueAt: now, Limit: int32(limit)})
 	var claims []*kitClaim
-	for _, r := range rows {
-		claims = append(claims, &kitClaim{Key: r.ID, Attempts: int(r.Attempts), Guard: []any{r.Revision}})
+	for i, r := range rows {
+		c := &kitClaim{Key: r.ID, Attempts: int(r.Attempts), Guard: []any{r.Revision}}
+		if i == 0 && now.Sub(r.NextAttemptAt) > taskWakeOverdueAfter {
+			c.WaitLock = taskWakeLockTimeout
+		}
+		claims = append(claims, c)
 	}
 	return claims, err
 }
@@ -233,7 +242,13 @@ func withdrawLifecycleDecision(q *Request, id string, projectID *string, reason 
 }
 
 func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
-	if err := kitLock(q, GLOBAL, DISPATCH); err != nil {
+	var err error
+	if c.WaitLock > 0 {
+		err = kitLockWait(q, c.WaitLock, GLOBAL, DISPATCH)
+	} else {
+		err = kitLock(q, GLOBAL, DISPATCH)
+	}
+	if err != nil {
 		return err
 	}
 	w, err := q.db().TaskWakeGet(q.ctx(), c.Key)
