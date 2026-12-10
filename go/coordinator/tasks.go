@@ -1124,6 +1124,9 @@ func recordAcceptanceRefusalAudit(q *Request, task db.Task, executionID, reason 
 	if executionID == "" || reason == "" {
 		return nil
 	}
+	if err := q.db().TaskLifecycleLock(q.ctx(), task.ID); err != nil {
+		return err
+	}
 	recorded, err := q.db().TaskAcceptanceRefusalAudited(q.ctx(), db.TaskAcceptanceRefusalAuditedParams{
 		TaskID:      task.ID,
 		ExecutionID: executionID,

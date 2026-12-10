@@ -210,13 +210,12 @@ func (k *workKit) kitHealth() []kitQueueHealth {
 	return out
 }
 
-func (k *workKit) noteBusySkip(q *kitQueue, now time.Time, lock string) {
+func (k *workKit) noteBusySkip(q *kitQueue, lock string) {
+	now := k.now()
 	k.mu.Lock()
 	h := k.health[q.Name]
 	if h.busySince.IsZero() {
 		h.busySince = now
-	}
-	if lock != "" {
 		h.busyLock = lock
 	}
 	k.mu.Unlock()
@@ -352,7 +351,7 @@ func (k *workKit) run(ctx context.Context, q *kitQueue, now time.Time, claims []
 		} else {
 			var busy advisoryBusyError
 			if errors.As(err, &busy) {
-				k.noteBusySkip(q, now, string(busy))
+				k.noteBusySkip(q, string(busy))
 			}
 		}
 		return err
@@ -433,7 +432,7 @@ func (k *workKit) one(ctx context.Context, q *kitQueue, now time.Time, c *kitCla
 	if errors.Is(err, errKitSkip) {
 		var busy advisoryBusyError
 		if errors.As(err, &busy) {
-			k.noteBusySkip(q, now, string(busy))
+			k.noteBusySkip(q, string(busy))
 		}
 		return nil, nil
 	}

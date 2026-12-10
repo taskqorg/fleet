@@ -3315,6 +3315,8 @@ func TestTaskWakeOverdueWaitsOnGlobalLock(t *testing.T) {
 
 	holderReady := make(chan int32, 1)
 	releaseHolder := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseHolder) }) }
 	holderDone := make(chan error, 1)
 	go func() {
 		holderDone <- e.appStore.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -3323,15 +3325,26 @@ func TestTaskWakeOverdueWaitsOnGlobalLock(t *testing.T) {
 				return err
 			}
 			holderReady <- pid
-			<-releaseHolder
+			select {
+			case <-releaseHolder:
+			case <-ctx.Done():
+			}
 			return nil
 		})
 	}()
-	holderPID := <-holderReady
 
 	// Stream of other writers waiting for GLOBAL while the holder holds it.
 	var stopWriters atomic.Bool
 	var writersWG sync.WaitGroup
+	t.Cleanup(func() {
+		stopWriters.Store(true)
+		release()
+		cancel()
+		writersWG.Wait()
+		<-holderDone
+	})
+	holderPID := <-holderReady
+
 	for range 3 {
 		writersWG.Add(1)
 		go func() {
@@ -3355,10 +3368,7 @@ func TestTaskWakeOverdueWaitsOnGlobalLock(t *testing.T) {
 	waitForBlockingPIDCount(t, e, ctx, holderPID, 4)
 
 	// Release the initial holder while the stream of other writers continues contending for GLOBAL.
-	close(releaseHolder)
-	if err := <-holderDone; err != nil {
-		t.Fatal(err)
-	}
+	release()
 	if err := <-passDone; err != nil {
 		t.Fatal(err)
 	}
@@ -3845,14 +3855,16 @@ func TestPausedBotQueuedWakesRaiseNoErrorSpike(t *testing.T) {
 		}
 	}
 
-	// Now verify a real enqueue failure still ends the span as error and raises an error-spike finding.
+	// Now verify a real enqueue failure inside agentEnqueue still ends both spans as error and raises error-spike findings.
 	spanMu.Lock()
 	captured = nil
 	spanMu.Unlock()
 
-	brokenSid := newID()
-	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by,payload) VALUES($1,'specq',$2,'{"agentConfig":{"id":"missing-profile-fixture"}}')`,
-		brokenSid, testOwnerEmail)
+	cancelledTask, brokenSid := newID(), newID()
+	lifecycleSQL(t, e, `INSERT INTO task(id,title,state,project_id,directed_by) VALUES($1,'Cancelled spike fixture','cancelled','specq',$2)`,
+		cancelledTask, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO session(id,task_id,project_id,directed_by,payload) VALUES($1,$2,'specq',$3,'{"agentConfig":{"id":"pm"}}')`,
+		brokenSid, cancelledTask, testOwnerEmail)
 	for i := range 12 {
 		reqID := fmt.Sprintf("real-fail-%d", i)
 		lifecycleSQL(t, e, `INSERT INTO queued_message(id,session_id,request_id,project_id,state,text,payload)
@@ -3867,13 +3879,16 @@ func TestPausedBotQueuedWakesRaiseNoErrorSpike(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var sawSpike bool
+	var sawOuterSpike, sawInnerSpike bool
 	for _, f := range findings {
 		if f.Rule == "error-spike" && strings.Contains(f.Cause, "promote.enqueue") {
-			sawSpike = true
+			sawOuterSpike = true
+		}
+		if f.Rule == "error-spike" && strings.Contains(f.Cause, "promote.agent-enqueue") {
+			sawInnerSpike = true
 		}
 	}
-	if !sawSpike {
-		t.Fatalf("real enqueue failures did not raise error-spike finding: %+v", findings)
+	if !sawOuterSpike || !sawInnerSpike {
+		t.Fatalf("real enqueue failures did not raise both error-spike findings (outer=%v inner=%v): %+v", sawOuterSpike, sawInnerSpike, findings)
 	}
 }
