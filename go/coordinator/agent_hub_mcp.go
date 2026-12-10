@@ -38,12 +38,33 @@ func (a *App) agentHubMCPMethodNotAllowed(w http.ResponseWriter, r *http.Request
 	http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 }
 
+func (a *App) validHubOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	if origin == a.hubOrigin() {
+		return true
+	}
+	return validOAuthRedirectURI(origin) && strings.HasPrefix(origin, "http://")
+}
+
 func (a *App) agentHubMCPDelete(w http.ResponseWriter, r *http.Request) {
 	if !a.hubEnabled() {
 		http.NotFound(w, r)
 		return
 	}
-	if _, ok := a.authenticateHubBearer(w, r); !ok {
+	if !a.validHubOrigin(r) {
+		http.Error(w, "Origin rejected", http.StatusForbidden)
+		return
+	}
+	auth, ok := a.authenticateHubBearer(w, r)
+	if !ok {
+		return
+	}
+	sid := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+	if sid == "" || !a.hub().deleteSession(sid, auth.connID) {
+		http.NotFound(w, r)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -187,6 +208,10 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if !a.validHubOrigin(r) {
+		http.Error(w, "Origin rejected", http.StatusForbidden)
+		return
+	}
 	auth, ok := a.authenticateHubBearer(w, r)
 	if !ok {
 		return
@@ -215,11 +240,8 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	sessionID := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
 	if rpc.Method == "initialize" {
-		if sessionID == "" {
-			sessionID = "ms_" + randomToken()[:20]
-		}
+		sessionID := a.hub().createSession(auth.connID)
 		w.Header().Set("Mcp-Session-Id", sessionID)
 		var ip hubInitParams
 		_ = json.Unmarshal(rpc.Params, &ip)
@@ -254,7 +276,12 @@ func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	sessionID := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
 	if sessionID != "" {
+		if !a.hub().validSession(sessionID, auth.connID) {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Mcp-Session-Id", sessionID)
 	}
 	// JSON-RPC notifications (notifications/initialized, notifications/*, or any request without id): 202 Accepted.
@@ -617,9 +644,6 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 
 func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessionID, tool string, out hubToolOutcome, startedAtMs, ms int64) {
 	id := "call:hub:" + randomToken()[:20]
-	if out.callID != "" {
-		id = "call:" + out.callID
-	}
 	state := "failed"
 	if out.outcome == contract.CallOutcomeOk {
 		state = "succeeded"
@@ -795,13 +819,13 @@ func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubA
 		opName = "sessions_list"
 		opBody = jsonBytes(struct {
 			Filter struct {
-				Project []string `json:"project"`
+				ProjectID []string `json:"projectId"`
 			} `json:"filter"`
 			Limit int `json:"limit"`
 		}{
 			Filter: struct {
-				Project []string `json:"project"`
-			}{Project: []string{pid}},
+				ProjectID []string `json:"projectId"`
+			}{ProjectID: []string{pid}},
 			Limit: limit,
 		})
 	case "session_get":
@@ -837,6 +861,27 @@ func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubA
 	res, err := a.runOp(q, opName, opBody, nil)
 	if err != nil {
 		return hubToolOutcome{projectID: &pid}, err
+	}
+	// Verify single-object reads belong to the authorized project (runOp refreshes roster access).
+	switch tool {
+	case "task_get":
+		var tr struct {
+			Task struct {
+				ProjectID *string `json:"projectId"`
+			} `json:"task"`
+		}
+		if json.Unmarshal(jsonBytes(res), &tr) != nil || deref(tr.Task.ProjectID) != pid {
+			return hubToolOutcome{projectID: &pid}, fail(404, "Unknown task")
+		}
+	case "session_get":
+		var sr struct {
+			Session struct {
+				ProjectID *string `json:"projectId"`
+			} `json:"session"`
+		}
+		if json.Unmarshal(jsonBytes(res), &sr) != nil || deref(sr.Session.ProjectID) != pid {
+			return hubToolOutcome{projectID: &pid}, fail(404, "Unknown session")
+		}
 	}
 	return hubToolOutcome{projectID: &pid, result: res}, nil
 }

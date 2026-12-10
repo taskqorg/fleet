@@ -55,13 +55,14 @@ func init() {
 	rawRoute("POST /oauth/token", (*App).agentHubToken)
 }
 
-// agentHubState holds in-memory rate limits, DB concurrency counters and cached plaintext run tokens.
+// agentHubState holds in-memory rate limits, DB concurrency counters, MCP session bindings and cached plaintext run tokens.
 type agentHubState struct {
-	mu          sync.Mutex
-	buckets     map[string]*hubRateBucket
-	regBucket   *hubRateBucket
-	dbInFlight  map[string]int
-	runTokens   map[string]string
+	mu         sync.Mutex
+	buckets    map[string]*hubRateBucket
+	regBucket  *hubRateBucket
+	dbInFlight map[string]int
+	runTokens  map[string]string
+	sessions   map[string]string // mcpSessionID -> agentConnectionID
 }
 
 type hubRateBucket struct {
@@ -74,6 +75,7 @@ func newAgentHubState() *agentHubState {
 		buckets:    map[string]*hubRateBucket{},
 		dbInFlight: map[string]int{},
 		runTokens:  map[string]string{},
+		sessions:   map[string]string{},
 	}
 }
 
@@ -194,10 +196,42 @@ func (h *agentHubState) deleteRunToken(connID string) {
 	h.mu.Lock()
 	delete(h.runTokens, connID)
 	delete(h.buckets, connID)
+	for sid, cid := range h.sessions {
+		if cid == connID {
+			delete(h.sessions, sid)
+		}
+	}
 	h.mu.Unlock()
 	if p := agentHubSecretPath(connID); p != "" {
 		_ = os.Remove(p)
 	}
+}
+
+func (h *agentHubState) createSession(connID string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.sessions) >= 8192 {
+		h.sessions = map[string]string{}
+	}
+	sid := "ms_" + randomToken()[:20]
+	h.sessions[sid] = connID
+	return sid
+}
+
+func (h *agentHubState) validSession(sid, connID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.sessions[sid] == connID
+}
+
+func (h *agentHubState) deleteSession(sid, connID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.sessions[sid] != connID {
+		return false
+	}
+	delete(h.sessions, sid)
+	return true
 }
 
 // outsideAgentsAllowed implements H1: explicit project setting outsideAgents (boolean), default off for projects
@@ -238,6 +272,10 @@ func agentHubAllowedProjects(q *Request, p *Person) ([]agentHubProject, error) {
 	dbByProject := map[string][]string{}
 	for _, c := range conns {
 		if c.Intake != "all" || (c.Provider != "project-mysql" && c.Provider != "project-postgres") {
+			continue
+		}
+		ga, err := accessGatewayAccess(q, c.Name)
+		if err != nil || ga == nil || ga.Level != "read" {
 			continue
 		}
 		for _, pid := range c.Access.Projects {
@@ -1071,7 +1109,7 @@ func (a *App) agentHubNotifyOwner(q *Request, person *Person, connID, label, cli
 	return telegramOutbox(q, db.TelegramOutboxAddParams{
 		ID:      "notice:agent-conn:" + connID,
 		ChatID:  tp.TelegramUserID,
-		Kind:    "send",
+		Kind:    "text",
 		Text:    text,
 		Payload: jsonBytes(struct{}{}),
 	})

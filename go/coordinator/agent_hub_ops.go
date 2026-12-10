@@ -119,10 +119,10 @@ func agentConnectionDisconnect(q *Request, r *contract.AgentConnectionDisconnect
 	if err := q.db().OAuthTokensRevokeConnection(q.ctx(), id); err != nil {
 		return no, err
 	}
-	if err := revokeRunTokenByID(q, conn.RunTokenID); err != nil {
+	if _, err := unscoped(q, func() (struct{}, error) { return struct{}{}, revokeRunTokenByID(q, conn.RunTokenID) }); err != nil {
 		return no, err
 	}
-	if err := audit(q, "agent-connection:"+id, "revoked", conn.Label, true, auditExtra{}); err != nil {
+	if err := audit(q, "agent-connection:"+id, "revoked", conn.Label, true, auditExtra{Holder: conn.PersonEmail}); err != nil {
 		return no, err
 	}
 	publish(q)
@@ -150,14 +150,19 @@ func agentConnectionsRevokePerson(q *Request, r *contract.AgentConnectionsRevoke
 		return no, err
 	}
 	ids := make([]string, 0, len(revoked))
-	for _, row := range revoked {
-		ids = append(ids, row.ID)
-		if err := revokeRunTokenByID(q, row.RunTokenID); err != nil {
-			return no, err
+	if _, err := unscoped(q, func() (struct{}, error) {
+		for _, row := range revoked {
+			ids = append(ids, row.ID)
+			if err := revokeRunTokenByID(q, row.RunTokenID); err != nil {
+				return struct{}{}, err
+			}
 		}
+		return struct{}{}, nil
+	}); err != nil {
+		return no, err
 	}
 	if len(ids) > 0 {
-		if err := audit(q, "person:"+email, "agentConnectionsRevoked", nil, len(ids), auditExtra{}); err != nil {
+		if err := audit(q, "person:"+email, "agentConnectionsRevoked", nil, len(ids), auditExtra{Holder: email}); err != nil {
 			return no, err
 		}
 		publish(q)

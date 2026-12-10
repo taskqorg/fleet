@@ -387,6 +387,15 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	if err != nil || t == nil {
 		return false, err
 	}
+	// Outside agent hub calls write their own single complete tool_run row (with projectId, agentConnectionId,
+	// mcpSessionId and clientClaim) synchronously on /mcp; skip duplicate execution insertion here while keeping
+	// key observation and token last-call bookkeeping.
+	if strings.HasPrefix(deref(t.Personal), agentHubTokenPrefix) {
+		if err := tokenCallNote(q, t.ID, l); err != nil {
+			return false, err
+		}
+		return true, connObserveKey(q, l)
+	}
 	id := "call:" + l.CallId
 	state := "failed"
 	if l.Outcome == contract.CallOutcomeOk {
@@ -395,14 +404,6 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	data := callData{Tool: l.Tool, Connection: l.Connection, Outcome: l.Outcome, ErrorCode: l.ErrorCode, Status: l.Status, RetriedAfterStatus: l.RetriedAfterStatus,
 		KeyFingerprint: l.KeyFingerprint, Usage: l.Usage, DirectedBy: t.DirectedBy, StartedAt: l.StartedAt, Ms: l.Ms, Transfer: l.Transfer,
 		Phase: l.Phase, TokenName: t.Personal, PipelineRunID: t.PipelineRunID, Detail: l.Detail}
-	if strings.HasPrefix(deref(t.Personal), agentHubTokenPrefix) {
-		if ac, acErr := q.db().AgentConnectionByRunToken(q.ctx(), t.ID); acErr == nil {
-			data.AgentConnectionID = new(ac.ID)
-			if ac.ClientClaim != "" {
-				data.ClientClaim = new(ac.ClientClaim)
-			}
-		}
-	}
 	if l.Phase != nil && *l.Phase == contract.CallPhaseCompleted && isUpload(l) {
 		data.UploadAccounted = true
 	}

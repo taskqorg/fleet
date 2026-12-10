@@ -72,6 +72,15 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 	createProj("cs-personal", "CS Personal", "personal", &allowTrue)
 	createProj("ungranted", "Ungranted", "internal", nil)
 
+	// Link Telegram for the owner so token exchange exercises the owner notice outbox (kind = "text").
+	var tgLink map[string]any
+	e.opInto(t, "telegram_person_set", map[string]any{
+		"email":          testOwnerEmail,
+		"telegramUserId": 123456789,
+		"username":       "owner",
+		"language":       "en",
+	}, e.ownerHeaders(), &tgLink)
+
 	// Add Simon to the roster with grants for alpha, secret-personal, and cs-personal.
 	simonEmail := "simon@trial.test"
 	var addReply contract.PeopleUpdateReply
@@ -296,13 +305,53 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 		}
 	}
 
-	// tools/call project_detail on cs-personal -> succeeds and writes attributed tool_run.
+	// tools/call project_detail and sessions_list on cs-personal -> succeed and write attributed tool_run.
 	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
 		"jsonrpc": "2.0", "id": 4, "method": "tools/call",
 		"params": map[string]any{"name": "project_detail", "arguments": map[string]any{"projectId": "cs-personal"}},
 	})
 	if res.StatusCode != 200 || strings.Contains(string(raw), `"isError":true`) || !strings.Contains(string(raw), "CS Personal") {
 		t.Fatalf("project_detail(cs-personal) failed: status=%d body=%s", res.StatusCode, string(raw))
+	}
+	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 41, "method": "tools/call",
+		"params": map[string]any{"name": "sessions_list", "arguments": map[string]any{"projectId": "cs-personal"}},
+	})
+	if res.StatusCode != 200 || strings.Contains(string(raw), `"isError":true`) {
+		t.Fatalf("sessions_list(cs-personal) failed: status=%d body=%s", res.StatusCode, string(raw))
+	}
+
+	// Cross-project object isolation: create a task in secret-personal (Simon has Fleet access to it,
+	// but outsideAgents is off) and verify task_get(projectId="cs-personal", taskId=secretTaskID) is refused.
+	var secretTask struct {
+		ID string `json:"id"`
+	}
+	e.opInto(t, "task_create", map[string]any{
+		"projectId":       "secret-personal",
+		"title":           "Secret personal task",
+		"expectedOutcome": "Must not leak via cs-personal",
+		"requestId":       "req-secret-task-1",
+	}, e.ownerHeaders(), &secretTask)
+	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 42, "method": "tools/call",
+		"params": map[string]any{"name": "task_get", "arguments": map[string]any{"projectId": "cs-personal", "taskId": secretTask.ID}},
+	})
+	if res.StatusCode != 200 || !strings.Contains(string(raw), `"isError":true`) {
+		t.Fatalf("cross-project task_get should be refused: status=%d body=%s", res.StatusCode, string(raw))
+	}
+
+	// MCP session binding and Origin validation.
+	badOriginReq, _ := http.NewRequest("POST", e.server.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":43,"method":"ping"}`))
+	badOriginReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+	badOriginReq.Header.Set("Origin", "https://evil.example")
+	badOriginResp, _ := client.Do(badOriginReq)
+	badOriginResp.Body.Close()
+	if badOriginResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("disallowed Origin on /mcp: got %d, want 403", badOriginResp.StatusCode)
+	}
+	res, _ = mcpCall(tok.AccessToken, "ms_unknown_session", map[string]any{"jsonrpc": "2.0", "id": 44, "method": "ping"})
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown Mcp-Session-Id: got %d, want 404", res.StatusCode)
 	}
 
 	// tools/call project_detail on secret-personal and ungranted -> refused (isError: true).
@@ -511,18 +560,88 @@ func TestAgentAccessHubDisconnectAndReuse(t *testing.T) {
 		t.Fatalf("rotated access token after reuse detection: %d, want 401", resp.StatusCode)
 	}
 
-	// 2. agent_connection_disconnect and agent_connections_revoke_person.
-	_, tok2 := connect("Disconnect one")
-	_, tok3 := connect("Revoke all")
+	// 2. Project-scoped person self-revocation (agent_connection_disconnect and agent_connections_revoke_person)
+	// plus DELETE /mcp session teardown.
+	simonEmail := "simon-self@trial.test"
+	var addReply contract.PeopleUpdateReply
+	e.opInto(t, "people_update", map[string]any{
+		"email": simonEmail, "baseVersion": "", "name": "Simon Self",
+		"roles": []string{"operator"}, "projects": []string{"fleet"},
+	}, e.ownerHeaders(), &addReply)
+	simonHeaders := map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": simonEmail}
+
+	connectAs := func(email, label string) oauthTokenReply {
+		t.Helper()
+		redirectURI := "http://127.0.0.1:54323/cb"
+		resp, _ := client.Post(e.server.URL+"/oauth/register", "application/json", bytes.NewReader(jsonBytes(map[string]any{
+			"client_name": "Claude Code", "redirect_uris": []string{redirectURI}, "token_endpoint_auth_method": "none",
+		})))
+		var reg oauthRegisterReply
+		_ = json.NewDecoder(resp.Body).Decode(&reg)
+		resp.Body.Close()
+		verifier := "pkce-verifier-third-test-with-more-than-43-characters-abcdefg"
+		sum := sha256.Sum256([]byte(verifier))
+		challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+		q := url.Values{"response_type": {"code"}, "client_id": {reg.ClientID}, "redirect_uri": {redirectURI}, "code_challenge": {challenge}, "code_challenge_method": {"S256"}}
+		req, _ := http.NewRequest("GET", e.server.URL+"/oauth/authorize?"+q.Encode(), nil)
+		req.Header.Set("Authorization", "Bearer "+e.browserSecret)
+		req.Header.Set("X-Fleet-Person", email)
+		resp, _ = client.Do(req)
+		htmlBytes, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		csrf := string(regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindSubmatch(htmlBytes)[1])
+		form := url.Values{"csrf": {csrf}, "response_type": {"code"}, "client_id": {reg.ClientID}, "redirect_uri": {redirectURI}, "code_challenge": {challenge}, "code_challenge_method": {"S256"}, "label": {label}}
+		req, _ = http.NewRequest("POST", e.server.URL+"/oauth/authorize", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Authorization", "Bearer "+e.browserSecret)
+		req.Header.Set("X-Fleet-Person", email)
+		resp, _ = client.Do(req)
+		resp.Body.Close()
+		loc, _ := url.Parse(resp.Header.Get("Location"))
+		resp, _ = client.PostForm(e.server.URL+"/oauth/token", url.Values{
+			"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")}, "redirect_uri": {redirectURI}, "client_id": {reg.ClientID}, "code_verifier": {verifier},
+		})
+		var tok oauthTokenReply
+		_ = json.NewDecoder(resp.Body).Decode(&tok)
+		resp.Body.Close()
+		return tok
+	}
+
+	tok2 := connectAs(simonEmail, "Disconnect one")
+	tok3 := connectAs(simonEmail, "Revoke all")
+
+	// Initialize session on tok2, then DELETE /mcp and confirm session is gone.
+	initReq, _ := http.NewRequest("POST", e.server.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`))
+	initReq.Header.Set("Authorization", "Bearer "+tok2.AccessToken)
+	initResp, _ := client.Do(initReq)
+	sid2 := initResp.Header.Get("Mcp-Session-Id")
+	initResp.Body.Close()
+	delReq, _ := http.NewRequest(http.MethodDelete, e.server.URL+"/mcp", nil)
+	delReq.Header.Set("Authorization", "Bearer "+tok2.AccessToken)
+	delReq.Header.Set("Mcp-Session-Id", sid2)
+	delResp, _ := client.Do(delReq)
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE /mcp: got %d, want 204", delResp.StatusCode)
+	}
+	afterDelReq, _ := http.NewRequest("POST", e.server.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"ping"}`))
+	afterDelReq.Header.Set("Authorization", "Bearer "+tok2.AccessToken)
+	afterDelReq.Header.Set("Mcp-Session-Id", sid2)
+	afterDelResp, _ := client.Do(afterDelReq)
+	afterDelResp.Body.Close()
+	if afterDelResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("POST /mcp after DELETE session: got %d, want 404", afterDelResp.StatusCode)
+	}
+
 	var listed contract.AgentConnectionsListReply
-	e.opInto(t, "agent_connections_list", map[string]any{}, e.ownerHeaders(), &listed)
+	e.opInto(t, "agent_connections_list", map[string]any{}, simonHeaders, &listed)
 	if len(listed.Connections) != 2 {
-		t.Fatalf("expected 2 active connections, got %d", len(listed.Connections))
+		t.Fatalf("expected 2 active connections for simon, got %d", len(listed.Connections))
 	}
 	var disc contract.AgentConnectionDisconnectReply
-	e.opInto(t, "agent_connection_disconnect", map[string]any{"id": listed.Connections[1].Id}, e.ownerHeaders(), &disc)
+	e.opInto(t, "agent_connection_disconnect", map[string]any{"id": listed.Connections[1].Id}, simonHeaders, &disc)
 	if !disc.Revoked {
-		t.Fatalf("disconnect failed: %+v", disc)
+		t.Fatalf("self-disconnect failed: %+v", disc)
 	}
 	req, _ = http.NewRequest("POST", e.server.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 	req.Header.Set("Authorization", "Bearer "+tok2.AccessToken)
@@ -533,9 +652,9 @@ func TestAgentAccessHubDisconnectAndReuse(t *testing.T) {
 	}
 
 	var revAll contract.AgentConnectionsRevokePersonReply
-	e.opInto(t, "agent_connections_revoke_person", map[string]any{"email": testOwnerEmail}, e.ownerHeaders(), &revAll)
+	e.opInto(t, "agent_connections_revoke_person", map[string]any{"email": simonEmail}, simonHeaders, &revAll)
 	if revAll.Revoked != 1 {
-		t.Fatalf("revoke person: got %d, want 1", revAll.Revoked)
+		t.Fatalf("self-revoke person: got %d, want 1", revAll.Revoked)
 	}
 	req, _ = http.NewRequest("POST", e.server.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 	req.Header.Set("Authorization", "Bearer "+tok3.AccessToken)
