@@ -37,11 +37,18 @@ type providerPollReply struct {
 type providerPollDeferred struct {
 	providerPollReply
 	until time.Time
+	cause error
 }
 
 func (d *providerPollDeferred) Error() string {
-	return fmt.Sprintf("%s. Next poll is eligible at %s.", providerPollFailure(d.status), d.until.UTC().Format(time.RFC3339))
+	msg := fmt.Sprintf("%s. Next poll is eligible at %s.", providerPollFailure(d.status), d.until.UTC().Format(time.RFC3339))
+	if d.cause != nil {
+		return d.cause.Error() + "\n" + msg
+	}
+	return msg
 }
+
+func (d *providerPollDeferred) Unwrap() error { return d.cause }
 
 func providerPollFailure(status int16) string {
 	if status == http.StatusGatewayTimeout {
@@ -104,7 +111,7 @@ func providerPoll[T any](ctx context.Context, a *App, target providerPollTarget,
 		span.Set("fleet.provider.poll.reason", providerPollFailure(previous.Status))
 		span.Set("fleet.provider.poll.retry_at", previous.RetryAt.UTC().Format(time.RFC3339))
 		span.End(nil)
-		return zero, &providerPollDeferred{providerPollReply{previous.Status, previous.SkipReason}, *previous.RetryAt}
+		return zero, &providerPollDeferred{providerPollReply: providerPollReply{previous.Status, previous.SkipReason}, until: *previous.RetryAt}
 	}
 	value, reply, fetchErr := fetch()
 	if reply.status == 0 {
@@ -115,7 +122,7 @@ func providerPoll[T any](ctx context.Context, a *App, target providerPollTarget,
 		return value, errors.Join(fetchErr, fmt.Errorf("record provider poll backoff: %w", err))
 	}
 	if retryAt != nil {
-		return value, errors.Join(fetchErr, &providerPollDeferred{reply, *retryAt})
+		return value, &providerPollDeferred{providerPollReply: reply, until: *retryAt, cause: fetchErr}
 	}
 	return value, fetchErr
 }

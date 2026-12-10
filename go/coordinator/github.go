@@ -618,39 +618,31 @@ func isTransientForgeReadError(err error) bool {
 	return errors.As(err, &he) && isTransientForgeHTTPStatus(he.Code)
 }
 
-// isDeferredDeliveryReadError reports whether err is a providerPollDeferred cooldown
-// (either directly or as providerPoll's direct errors.Join(fetchErr, *providerPollDeferred)),
-// or a joined error whose every sub-error is individually deferred or transient.
-// A joined error combining a non-deferred authority refusal (e.g. Checks API 403) with a
-// cooled-down fallback returns false so the authority refusal is never hidden.
+// isDeferredDeliveryReadError reports whether err is a single providerPollDeferred cooldown
+// or a joined error across multiple reads where every sub-error is individually deferred or
+// transient. A joined error combining a non-deferred authority refusal (e.g. Checks API 403)
+// with a bare or newly-entered fallback cooldown returns false so the authority refusal is
+// never hidden.
 func isDeferredDeliveryReadError(err error) bool {
 	if err == nil {
 		return false
 	}
-	var direct *providerPollDeferred
-	if errors.As(err, &direct) {
-		if joined, ok := err.(interface{ Unwrap() []error }); ok {
-			errs := joined.Unwrap()
-			for _, sub := range errs {
-				if _, ok := sub.(*providerPollDeferred); ok {
-					return true // Single providerPoll call: errors.Join(fetchErr, *providerPollDeferred).
-				}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		errs := joined.Unwrap()
+		found := false
+		for _, sub := range errs {
+			if sub == nil {
+				continue
 			}
-			found := false
-			for _, sub := range errs {
-				if sub == nil {
-					continue
-				}
-				if !isDeferredDeliveryReadError(sub) && !isTransientForgeReadError(sub) {
-					return false
-				}
-				found = true
+			if !isDeferredDeliveryReadError(sub) && !isTransientForgeReadError(sub) {
+				return false
 			}
-			return found
+			found = true
 		}
-		return true
+		return found
 	}
-	return false
+	var direct *providerPollDeferred
+	return errors.As(err, &direct)
 }
 
 // readForgeGateway makes one provider call with the shared read token, recorded as a tool_run.

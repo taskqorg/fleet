@@ -558,7 +558,7 @@ func TestGitHubDeliveryRecoveryObservesMergeQueue(t *testing.T) {
 					asked = append(asked, fields["number"])
 					if tc.suppressed {
 						return nil, errors.Join(errors.New("github delivery_merge_queue_entry: 403"),
-							&providerPollDeferred{providerPollReply{status: 403}, time.Now().Add(time.Hour)})
+							&providerPollDeferred{providerPollReply: providerPollReply{status: 403}, until: time.Now().Add(time.Hour)})
 					}
 					if tc.reply == nil {
 						return nil, fmt.Errorf("github delivery_merge_queue_entry: %w", errNotGranted)
@@ -1759,14 +1759,21 @@ func TestDeliveryRecoveryTransient503AndStaleCardRetirement(t *testing.T) {
 		}
 		if isDeferredDeliveryReadError(errors.Join(
 			fmt.Errorf("github delivery_check_runs: http-403 403"),
-			errors.Join(errors.New("github workflow_runs_sha: http-504 504"), &providerPollDeferred{providerPollReply{status: 504}, time.Now().Add(time.Minute)}),
+			&providerPollDeferred{providerPollReply: providerPollReply{status: 504}, until: time.Now().Add(time.Minute), cause: errors.New("github workflow_runs_sha: http-504 504")},
 		)) {
-			t.Fatal("joined error with http-403 + fallback cooldown must not be deferred")
+			t.Fatal("joined error with http-403 + newly-entered fallback cooldown must not be deferred")
 		}
-		if !isDeferredDeliveryReadError(errors.Join(
-			errors.New("github pull_get: http-504 504"),
-			&providerPollDeferred{providerPollReply{status: 504}, time.Now().Add(time.Minute)},
+		if isDeferredDeliveryReadError(errors.Join(
+			fmt.Errorf("github delivery_check_runs: http-403 403"),
+			&providerPollDeferred{providerPollReply: providerPollReply{status: 504}, until: time.Now().Add(time.Minute)},
 		)) {
+			t.Fatal("joined error with http-403 + bare active fallback cooldown must not be deferred")
+		}
+		if !isDeferredDeliveryReadError(&providerPollDeferred{
+			providerPollReply: providerPollReply{status: 504},
+			until:             time.Now().Add(time.Minute),
+			cause:             errors.New("github pull_get: http-504 504"),
+		}) {
 			t.Fatal("single providerPollDeferred error must be deferred")
 		}
 		if !isTransientForgeReadError(errors.Join(
