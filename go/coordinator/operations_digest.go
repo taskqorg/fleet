@@ -358,7 +358,7 @@ func digestProblemsSync(q *Request, current []Problem, flowKnown, questionsKnown
 			return unknownSubscriptionStall(open), true, nil
 		}
 		return nil, !flowKnown && strings.HasPrefix(p.Cause, digestCausePrefix+"flow-") ||
-			!questionsKnown && strings.HasPrefix(p.Cause, ownerQuestionCause), nil
+			!questionsKnown && (p.Cause == ownerQuestionCause || strings.HasPrefix(p.Cause, ownerQuestionCause+":")), nil
 	}, isSubscription)
 }
 

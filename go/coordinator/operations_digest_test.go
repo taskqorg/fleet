@@ -302,12 +302,12 @@ func TestOperationsOwnerQuestions(t *testing.T) {
 				continue
 			}
 			count++
-			if len(f.Exemplars) != 1 || !strings.HasPrefix(f.Exemplars[0], "Q-") || deref(f.ProjectId) != "specq" {
+			if f.Cause != ownerQuestionCause || len(f.Exemplars) != 3 || f.Value != 3 {
 				t.Errorf("question finding evidence and scope: %+v", f)
 			}
 		}
-		if count != 3 {
-			t.Fatalf("routing findings = %d, want 3", count)
+		if count != 1 {
+			t.Fatalf("routing findings = %d, want 1", count)
 		}
 	}
 	want := "Owner questions 2026-12-09 UTC: 3 asked (1 technical), 2 withdrawn unanswered, 2 open (oldest 48h0m0s), access/unclassified 1, product/unclassified 1, technical/authority 1"
@@ -318,17 +318,29 @@ func TestOperationsOwnerQuestions(t *testing.T) {
 	if !strings.Contains(digest, want) {
 		t.Fatalf("owner-question line = %q, want %q", digest, want)
 	}
-	var count, occurrences int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), sum(p.count)
-	  FROM problem p JOIN question q ON p.cause = $1 || q.id
-	  WHERE p.rule = $2 AND p.state = 'open' AND p.severity = 'normal' AND p.owner_bot_id = $3
-	    AND p.project_id = q.project_id AND p.data->'exemplars'->>0 = q.code AND position(q.code IN p.text) > 0`,
-		ownerQuestionCause, ownerQuestionRule, digestTestBot).Scan(&count, &occurrences); err != nil || count != 3 || occurrences != 3 {
-		t.Fatalf("duty-owned Problems = %d, occurrences = %d (%v)", count, occurrences, err)
+	var id, phase, work string
+	var wakeReason *string
+	var rawData []byte
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id, phase, work, wake_reason, data
+	  FROM problem
+	  WHERE cause = $1 AND rule = $2 AND state = 'open' AND severity = 'normal' AND owner_bot_id = $3`,
+		ownerQuestionCause, ownerQuestionRule, digestTestBot).Scan(&id, &phase, &work, &wakeReason, &rawData); err != nil {
+		t.Fatalf("defect-level owner-question-routing Problem: %v", err)
 	}
-	var id string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM problem WHERE cause = $1`, ownerQuestionCause+"both").Scan(&id); err != nil {
-		t.Fatal(err)
+	if phase != "watching" || !strings.HasPrefix(work, "T-") || wakeReason != nil {
+		t.Fatalf("digest Problem should open with auto-linked held task and no wake: phase=%q work=%q wake=%v", phase, work, wakeReason)
+	}
+	var heldState, heldReason, heldProject string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text, coalesce(pause_reason,''), project_id FROM task WHERE code = $1`, work).
+		Scan(&heldState, &heldReason, &heldProject); err != nil || heldState != "paused" || heldReason != "held" || heldProject != ciProject {
+		t.Fatalf("auto-linked held task: state=%q reason=%q project=%q (%v)", heldState, heldReason, heldProject, err)
+	}
+	var pdata struct {
+		QuestionIDs   []string `json:"questionIds"`
+		QuestionCodes []string `json:"questionCodes"`
+	}
+	if err := json.Unmarshal(rawData, &pdata); err != nil || len(pdata.QuestionIDs) != 3 || !slices.Contains(pdata.QuestionIDs, "both") {
+		t.Fatalf("instance questionIds missing from problem.data: %s (%v)", string(rawData), err)
 	}
 	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
 		return problemsCloseIDs(q, []string{id}, "fixed")
@@ -336,8 +348,15 @@ func TestOperationsOwnerQuestions(t *testing.T) {
 		t.Fatal(err)
 	}
 	findings, err := digestStateRules(e.ctx, e.app, at)
-	if err != nil || slices.ContainsFunc(findings, func(f contract.Finding) bool { return f.Cause == ownerQuestionCause+"both" }) {
-		t.Fatalf("closed Problem should stay closed: %v (%v)", findings, err)
+	if err != nil || slices.ContainsFunc(findings, func(f contract.Finding) bool { return f.Cause == ownerQuestionCause }) {
+		t.Fatalf("closed Problem should suppress already-covered questions: %v (%v)", findings, err)
+	}
+	// A new misrouted question still triggers the defect-level Problem.
+	lifecycleSQL(t, e, `INSERT INTO question (id, project_id, kind, text, addressed_to, state, asked_at, updated_at, data)
+	  VALUES ('tech-new', 'specq', 'operator_decision', 'New technical routing defect', $2, 'open', $1::timestamptz - interval '1 minute', $1::timestamptz - interval '1 minute', '{"blocker":"technical"}'::jsonb)`, at, testOwnerEmail)
+	findings, err = digestStateRules(e.ctx, e.app, at)
+	if err != nil || !slices.ContainsFunc(findings, func(f contract.Finding) bool { return f.Cause == ownerQuestionCause && f.Value == 1 }) {
+		t.Fatalf("new misrouted question should trigger defect Problem: %v (%v)", findings, err)
 	}
 }
 

@@ -13,6 +13,11 @@ ORDER BY closed_at DESC LIMIT 1 FOR UPDATE;
 INSERT INTO problem(id, cause, source, rule, project_id, text, data, owner_bot_id, severity)
 VALUES (@id, @cause, @source, @rule, sqlc.narg(project_id), @text, @data::jsonb, sqlc.narg(owner_bot_id), @severity);
 
+-- name: ProblemLinkAutoWork :exec
+UPDATE problem SET work = @work::text, phase = 'watching', phase_at = now(), wake_reason = NULL,
+ note = CASE WHEN note = '' THEN @note::text ELSE note END
+WHERE id = @id AND state = 'open' AND trim(work) = '';
+
 -- name: ProblemReopen :exec
 UPDATE problem SET state = 'open', phase = 'new', phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
  count = count + 1, seen_at = now(), reopened = reopened + 1, text = @text, question_id = NULL,

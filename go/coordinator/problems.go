@@ -39,8 +39,9 @@ type Problem struct {
 	ProjectID         string     // "" for a system cause
 	RefreshText       bool       // Refresh the text while this problem is open.
 	RefreshData       bool       // Refresh evidence on a sync without counting another occurrence.
-	KeepClosed        bool       // Respect a closure since the observation, even when the cause is still present.
-	PreserveDataKey   *string    // Keep the first captured value of this evidence field through syncs.
+	KeepClosed      bool       // Respect a closure since the observation, even when the cause is still present.
+	AutoHeldTask    bool       // Create and link a held task in the Fleet project on open without a model call (D1).
+	PreserveDataKey *string    // Keep the first captured value of this evidence field through syncs.
 	Unowned           bool       // No duty owns it (the watchdog's: the duty bot itself is down).
 	Count             int64      // >0: the source's own tally of occurrences (agent gaps), not one per raise
 	SeenAt            *time.Time // with Count: the last occurrence
@@ -116,20 +117,56 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 		if p.KeepClosed {
 			return id, nil
 		}
-		if err := q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: id, Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity(), PreserveDataKey: p.PreserveDataKey}); err != nil || p.Count <= 0 {
+		if err := q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: id, Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity(), PreserveDataKey: p.PreserveDataKey}); err != nil {
 			return id, err
 		}
-		return id, problemTally(q, id, p, nil, nil)
+		if p.Count > 0 {
+			if err := problemTally(q, id, p, nil, nil); err != nil {
+				return id, err
+			}
+		}
+		if p.AutoHeldTask {
+			return id, linkAutoHeldTask(q, id, p)
+		}
+		return id, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
 	id = newID()
 	if err := q.db().ProblemInsert(q.ctx(), db.ProblemInsertParams{ID: id, Cause: p.Cause, Source: source, Rule: p.Rule,
-		ProjectID: optStr(p.ProjectID), Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity()}); err != nil || p.Count <= 0 {
+		ProjectID: optStr(p.ProjectID), Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity()}); err != nil {
 		return id, err
 	}
-	return id, problemTally(q, id, p, nil, nil)
+	if p.Count > 0 {
+		if err := problemTally(q, id, p, nil, nil); err != nil {
+			return id, err
+		}
+	}
+	if p.AutoHeldTask {
+		return id, linkAutoHeldTask(q, id, p)
+	}
+	return id, nil
+}
+
+func linkAutoHeldTask(q *Request, problemID string, p Problem) error {
+	fresh, err := q.db().ProblemGet(q.ctx(), problemID)
+	if err != nil || strings.TrimSpace(fresh.Work) != "" {
+		return err
+	}
+	rule := firstString(p.Rule, p.Cause)
+	title := "Digest rule: " + rule
+	outcome := fmt.Sprintf("Investigate and resolve %s (%s): %s", problemCode(fresh.Seq), p.Cause, p.Text)
+	code, err := ensureProblemHeldTask(q, title, outcome)
+	if err != nil {
+		return err
+	}
+	if err := q.db().ProblemLinkAutoWork(q.ctx(), db.ProblemLinkAutoWorkParams{
+		ID: problemID, Work: code, Note: "Tracked by held task " + code,
+	}); err != nil {
+		return err
+	}
+	return audit(q, "problem:"+problemCode(fresh.Seq), "work", "", code, auditExtra{ProjectID: fresh.ProjectID})
 }
 
 // refreshTaskRecoveryProblem changes a duty item only when new evidence or ownership differs.

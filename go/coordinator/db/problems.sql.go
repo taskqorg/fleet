@@ -553,6 +553,23 @@ func (q *Queries) ProblemLatestSeqForCause(ctx context.Context, cause string) (i
 	return seq, err
 }
 
+const problemLinkAutoWork = `-- name: ProblemLinkAutoWork :exec
+UPDATE problem SET work = $1::text, phase = 'watching', phase_at = now(), wake_reason = NULL,
+ note = CASE WHEN note = '' THEN $2::text ELSE note END
+WHERE id = $3 AND state = 'open' AND trim(work) = ''
+`
+
+type ProblemLinkAutoWorkParams struct {
+	Work string
+	Note string
+	ID   string
+}
+
+func (q *Queries) ProblemLinkAutoWork(ctx context.Context, arg ProblemLinkAutoWorkParams) error {
+	_, err := q.db.Exec(ctx, problemLinkAutoWork, arg.Work, arg.Note, arg.ID)
+	return err
+}
+
 const problemLinkedTask = `-- name: ProblemLinkedTask :one
 SELECT t.id, t.project_id
 FROM problem p

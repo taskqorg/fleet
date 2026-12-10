@@ -366,7 +366,11 @@ SELECT id, code, project_id, asked_at, is_open, blocker, escalation, asked_today
              OR (withdrawn AND closed_since_decision))
         AND NOT EXISTS (
           SELECT 1 FROM problem p
-          WHERE p.cause = $2::text || questions.id AND p.state = 'closed'
+          WHERE p.state = 'closed'
+            AND (
+              p.cause = $2::text || ':' || questions.id
+              OR (p.cause = $2::text AND coalesce(p.data->'questionIds', '[]'::jsonb) ? questions.id)
+            )
         )) AS finding
 FROM questions
 `

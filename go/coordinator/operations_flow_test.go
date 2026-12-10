@@ -174,7 +174,8 @@ func TestOperationsFlowRules(t *testing.T) {
 		t.Fatalf("another project's flow: %+v", got.flow)
 	}
 
-	// The findings become Problems; an idle fleet is critical.
+	// Non-trend findings become Problems with auto-linked held tasks; trend rules (flow-slowdown, flow-wait-share)
+	// stay in the digest line and findings without opening Problems (D1).
 	findings, err := digestStateRules(e.ctx, e.app, at)
 	if err != nil {
 		t.Fatal(err)
@@ -186,12 +187,17 @@ func TestOperationsFlowRules(t *testing.T) {
 		}
 	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("problem rules = %v, want %v", got, want)
+		t.Fatalf("finding rules = %v, want %v", got, want)
 	}
-	var critical, normal int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FILTER (WHERE severity='critical'), count(*) FILTER (WHERE severity='normal')
-		FROM problem WHERE state='open' AND source='digest-rules' AND rule LIKE 'flow-%'`).Scan(&critical, &normal); err != nil || critical != 1 || normal != 4 {
-		t.Fatalf("severity: %d critical, %d normal (%v)", critical, normal, err)
+	var critical, normal, trendProblems, linkedHeld int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+		count(*) FILTER (WHERE severity='critical'),
+		count(*) FILTER (WHERE severity='normal'),
+		count(*) FILTER (WHERE rule IN ('flow-slowdown','flow-wait-share')),
+		count(*) FILTER (WHERE work <> '' AND phase = 'watching' AND wake_reason IS NULL)
+		FROM problem WHERE state='open' AND source='digest-rules' AND rule LIKE 'flow-%'`).
+		Scan(&critical, &normal, &trendProblems, &linkedHeld); err != nil || critical != 1 || normal != 2 || trendProblems != 0 || linkedHeld != 3 {
+		t.Fatalf("flow Problems: critical=%d normal=%d trend=%d linkedHeld=%d (%v)", critical, normal, trendProblems, linkedHeld, err)
 	}
 	// An unknown flow keeps the flow Problems open however many passes miss them; a known clean flow closes them.
 	sync := func(flowKnown bool, want int) {
@@ -209,7 +215,7 @@ func TestOperationsFlowRules(t *testing.T) {
 			t.Fatalf("flow known %v: %d open flow Problems, want %d (%v)", flowKnown, open, want, err)
 		}
 	}
-	sync(false, 5)
+	sync(false, 3)
 	sync(true, 0)
 
 	// A run in the last 3 hours ends the idle finding; thresholds are strict.

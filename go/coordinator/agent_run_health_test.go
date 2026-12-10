@@ -115,13 +115,28 @@ func TestRunWorkHostReceipt(t *testing.T) {
 					}
 					return count
 				}
-				if readProblems("fleet-read") != 0 {
-					t.Fatal("transport retry opened a run Problem")
+				readDefectProblems := func(cause string) int {
+					t.Helper()
+					err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`, cause).Scan(&count)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return count
+				}
+				if readDefectProblems("gap:fleet-read:execution_status") != 0 {
+					t.Fatal("transport retry opened a fleet-read Problem")
 				}
 				event(3, "item.completed", failed)
 				event(3, "item.completed", failed)
-				if readProblems("fleet-read") != 1 {
-					t.Fatal("distinct calls did not open exactly one Problem while running")
+				if readDefectProblems("gap:fleet-read:execution_status") != 1 {
+					t.Fatal("distinct calls did not open exactly one per-tool gap:fleet-read Problem")
+				}
+				var fleetReadData []byte
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data FROM problem WHERE cause='gap:fleet-read:execution_status' AND state='open'`).Scan(&fleetReadData); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(fleetReadData), run) {
+					t.Fatalf("execution id missing from gap:fleet-read data: %s", string(fleetReadData))
 				}
 				closedUpdate := json.RawMessage(`{"fleetNormalized":{"blocks":[{"kind":"tool","name":"mcp__fleet__problem_update","state":"failed","output":{"content":[{"type":"text","text":"{\"error\":\"Coordinator rejected delegation\",\"message\":\"The problem is closed\",\"statusCode\":409}"}]}}]}}`)
 				event(4, "item.completed", closedUpdate)
