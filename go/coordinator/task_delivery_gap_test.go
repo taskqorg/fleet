@@ -226,7 +226,7 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 		VALUES ($1,1,'Duty','Recovery','pm','','','','UTC',true,'{"problems":{"system":true}}')`, bot)
 	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,bot_id,directed_by)
 		VALUES ($1,'agent_run','running','confirmed',$2,$3)`, dutyRun, bot, testOwnerEmail)
-	const failedSummary = "Managed Chromium returned HTTP 500 on System > Triggers."
+	const failedSummary = "Managed Chromium returned HTTP 500 on System > Triggers.\nAll eight dark/light checks failed."
 
 	for _, tc := range []struct {
 		name               string
@@ -277,7 +277,7 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 			}
 			pubData := doc{}
 			if tc.publisherReport {
-				pubData["report"] = doc{"outcome": "succeeded", "summary": "Published and merged PR"}
+				pubData["report"] = doc{"outcome": "succeeded", "summary": "Published and merged PR. Not checked: mobile layout"}
 			}
 			sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
 				VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,

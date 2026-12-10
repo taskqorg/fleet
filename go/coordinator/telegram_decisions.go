@@ -39,6 +39,7 @@ type telegramDecisionData struct {
 	ArtifactIDs            []string                               `json:"artifactIds"`
 	Delivery               *deliveryMergedPR                      `json:"delivery"`
 	FailedCheckExecutionID string                                 `json:"failedCheckExecutionId"`
+	FailedCheckSummary     string                                 `json:"failedCheckSummary"`
 }
 
 func telegramDecisionKind(row db.TelegramPrivateDecisionsRow, data telegramDecisionData) string {

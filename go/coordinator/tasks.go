@@ -1428,6 +1428,7 @@ type acceptTask struct {
 	EarlierResult          bool
 	AutoAccept             bool
 	FailedCheckExecutionID string
+	FailedCheckSummary     string
 }
 
 // requestAcceptance asks the task's acceptance question with the given artifacts (default: its stored originals). An open
@@ -1499,7 +1500,8 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		EarlierResult          bool              `json:"earlierResult,omitempty"`
 		Delivery               *deliveryMergedPR `json:"delivery,omitempty"`
 		FailedCheckExecutionID string            `json:"failedCheckExecutionId,omitempty"`
-	}{ArtifactIds: ids, EarlierResult: t.EarlierResult, Delivery: delivery, FailedCheckExecutionID: t.FailedCheckExecutionID}
+		FailedCheckSummary     string            `json:"failedCheckSummary,omitempty"`
+	}{ArtifactIds: ids, EarlierResult: t.EarlierResult, Delivery: delivery, FailedCheckExecutionID: t.FailedCheckExecutionID, FailedCheckSummary: t.FailedCheckSummary}
 	ask := questionAsk{Kind: "acceptance", TaskID: t.ID, ProjectID: deref(t.ProjectID), Text: body, Options: jsonBytes([]string{"accepted", "rejected"}),
 		AskedBy: &askedBy, ExecutionID: strPtr(selected.id), Data: jsonBytes(data)}
 	if t.AutoAccept {
@@ -1596,6 +1598,7 @@ type questionData struct {
 	ArtifactIds            []string           `json:"artifactIds"`
 	Delivery               *deliveryMergedPR  `json:"delivery,omitempty"`
 	FailedCheckExecutionID string             `json:"failedCheckExecutionId,omitempty"`
+	FailedCheckSummary     string             `json:"failedCheckSummary,omitempty"`
 }
 
 func sameDeliveryRef(a, b *deliveryMergedPR) bool {

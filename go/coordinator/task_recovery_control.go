@@ -1061,7 +1061,7 @@ func planTaskRecoveryOffer(q *Request, t db.Task, latest db.TaskAcceptanceExecut
 			if pr.Release != "" {
 				offerText = fmt.Sprintf("PR #%d (%s) merged and delivered (%s). Accept the result of: %s\n\nnot checked: %s", pr.Number, pr.Repo, pr.Release, t.Title, summary)
 			}
-			offer.task = acceptTask{ID: t.ID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: true, FailedCheckExecutionID: latest.ID}
+			offer.task = acceptTask{ID: t.ID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: true, FailedCheckExecutionID: latest.ID, FailedCheckSummary: summary}
 			offer.result = result
 			offer.delivery = result.delivery
 			offer.text = &offerText

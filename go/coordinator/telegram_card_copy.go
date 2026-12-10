@@ -306,23 +306,17 @@ func telegramMaterialWait(text, lang string) string {
 	}
 }
 
-func telegramFailedCheckNotice(text string) string {
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(strings.ToLower(line), "not checked:") {
-			return line
-		}
-	}
-	return ""
-}
-
 func telegramAcceptanceSummary(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, lang string) (string, error) {
 	withNotice := func(summary string) string {
 		if data.FailedCheckExecutionID == "" {
 			return summary
 		}
-		notice := telegramFailedCheckNotice(row.Text)
-		if notice == "" || strings.Contains(strings.ToLower(summary), "not checked:") {
+		failed := strings.TrimSpace(data.FailedCheckSummary)
+		if failed == "" {
+			return summary
+		}
+		notice := "not checked: " + failed
+		if strings.Contains(summary, notice) {
 			return summary
 		}
 		if summary == "" {
