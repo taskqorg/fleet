@@ -833,20 +833,28 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("escalateCriticalProblem after task cancelled: %v", err)
 	}
-	var groupedBefore int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE state='open' AND task_id IS NULL`).Scan(&groupedBefore); err != nil {
+	// Assign a stopped bot owner (no bot row, no fallback duty bot) and aged opened_at so reconcileUnavailableReaders
+	// would emit a grouped reader-watch owner alert if the cancelled delivery-nonconvergence Problem were not filtered.
+	lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id='stopped-duty-bot', opened_at=now()-interval '2 hours' WHERE id=$1`, orphanProblemID)
+	var groupedBefore, readerWatchBefore int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+		(SELECT count(*) FROM question WHERE state='open' AND task_id IS NULL),
+		(SELECT count(*) FROM problem WHERE state='open' AND source='reader-watch')`).
+		Scan(&groupedBefore, &readerWatchBefore); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.appStore.Write(e.ctx, nil, []string{"problems:watch"}, problemsWatch); err != nil {
 		t.Fatal(err)
 	}
-	var orphanOpenQuestions, groupedAfter int
+	var orphanOpenQuestions, groupedAfter, readerWatchAfter int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
 		(SELECT count(*) FROM question WHERE task_id=$1 AND state='open'),
-		(SELECT count(*) FROM question WHERE state='open' AND task_id IS NULL)`, orphanTaskID).
-		Scan(&orphanOpenQuestions, &groupedAfter); err != nil || orphanOpenQuestions != 0 || groupedAfter != groupedBefore {
-		t.Fatalf("problemsWatch recreated card or grouped alert on cancelled task: taskOpen=%d grouped=%d->%d err=%v",
-			orphanOpenQuestions, groupedBefore, groupedAfter, err)
+		(SELECT count(*) FROM question WHERE state='open' AND task_id IS NULL),
+		(SELECT count(*) FROM problem WHERE state='open' AND source='reader-watch')`, orphanTaskID).
+		Scan(&orphanOpenQuestions, &groupedAfter, &readerWatchAfter); err != nil ||
+		orphanOpenQuestions != 0 || groupedAfter != groupedBefore || readerWatchAfter != readerWatchBefore {
+		t.Fatalf("problemsWatch recreated card or grouped alert on cancelled task: taskOpen=%d grouped=%d->%d readerWatch=%d->%d err=%v",
+			orphanOpenQuestions, groupedBefore, groupedAfter, readerWatchBefore, readerWatchAfter, err)
 	}
 
 	// 2b. Live task_cancel also closes a delivery-nonconvergence Problem whose Fleet card was withdrawn earlier.

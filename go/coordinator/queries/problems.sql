@@ -229,6 +229,14 @@ LEFT JOIN bot b ON b.id = p.owner_bot_id
 LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
 WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
+  AND NOT (
+    p.source = 'task-recovery'
+    AND EXISTS (
+      SELECT 1 FROM task t
+      WHERE t.id = p.data->>'taskId' AND t.state = 'cancelled'
+        AND p.cause = 'problem:task-recovery:' || t.id || ':delivery-nonconvergence'
+    )
+  )
 ORDER BY p.seq;
 
 -- name: QuestionsBotAddressees :many
