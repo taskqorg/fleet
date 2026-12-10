@@ -511,11 +511,14 @@ func antigravityProbeCommandDenial(output any, work string) string {
 			if (strings.HasSuffix(lower, ": "+suffix) || strings.Contains(lower, ": "+suffix+": ")) &&
 				(antigravityProvisionedFailure(line, work) || strings.Contains(line, "fleet-probe.txt")) {
 				source, _, _ := strings.Cut(lower, ":")
-				switch filepath.Base(source) {
+				shell := filepath.Base(source)
+				switch shell {
 				case "sh", "bash", "dash", "zsh":
-					return diagnostic
+					if source == shell || (strings.HasPrefix(source, "/") && !strings.ContainsAny(source, " \t\r")) {
+						return diagnostic
+					}
 				}
-				if strings.HasPrefix(lower, "fatal: unable to create ") || strings.HasPrefix(lower, "error: unable to create ") {
+				if strings.HasPrefix(lower, "fatal: unable to create '") && strings.HasSuffix(lower, ".lock': "+suffix) {
 					return diagnostic
 				}
 			}
