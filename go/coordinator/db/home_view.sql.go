@@ -178,11 +178,14 @@ func (q *Queries) HomeFailedTasks(ctx context.Context, arg HomeFailedTasksParams
 }
 
 const homeProblemsList = `-- name: HomeProblemsList :many
-SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until FROM problem WHERE state = 'open' AND (owner_bot_id IS NULL OR phase = 'escalated')
-ORDER BY seq DESC LIMIT $1
+SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until FROM problem p
+LEFT JOIN bot b ON b.id = p.owner_bot_id
+WHERE p.state = 'open'
+ AND (p.owner_bot_id IS NULL OR p.phase = 'escalated' OR b.id IS NULL OR b.paused OR b.tombstoned_at IS NOT NULL)
+ORDER BY p.seq DESC LIMIT $1
 `
 
-// Open escalated or unowned problems for Home's pulse line and blockers.
+// Open escalated, unowned, or paused/tombstoned-owner problems for Home's pulse line and blockers.
 func (q *Queries) HomeProblemsList(ctx context.Context, lim int32) ([]Problem, error) {
 	rows, err := q.db.Query(ctx, homeProblemsList, lim)
 	if err != nil {
@@ -237,18 +240,25 @@ func (q *Queries) HomeProblemsList(ctx context.Context, lim int32) ([]Problem, e
 }
 
 const homeProblemsSummary = `-- name: HomeProblemsSummary :many
-SELECT coalesce(owner_bot_id, '')::text AS owner, phase, count(*)::int AS n, max(seq)::bigint AS newest
-FROM problem WHERE state = 'open' AND (owner_bot_id IS NULL OR phase = 'escalated') GROUP BY 1, 2
+SELECT coalesce(p.owner_bot_id, '')::text AS owner, p.phase,
+ coalesce(b.id IS NULL AND p.owner_bot_id IS NOT NULL OR b.paused OR b.tombstoned_at IS NOT NULL, false)::boolean AS owner_paused,
+ count(*)::int AS n, max(p.seq)::bigint AS newest
+FROM problem p
+LEFT JOIN bot b ON b.id = p.owner_bot_id
+WHERE p.state = 'open'
+ AND (p.owner_bot_id IS NULL OR p.phase = 'escalated' OR b.id IS NULL OR b.paused OR b.tombstoned_at IS NOT NULL)
+GROUP BY 1, 2, 3
 `
 
 type HomeProblemsSummaryRow struct {
-	Owner  string
-	Phase  string
-	N      int32
-	Newest int64
+	Owner       string
+	Phase       string
+	OwnerPaused bool
+	N           int32
+	Newest      int64
 }
 
-// Open escalated or unowned problems by owner and phase, for Home's pulse line.
+// Open escalated, unowned, or paused/tombstoned-owner problems by owner and phase, for Home's pulse line.
 func (q *Queries) HomeProblemsSummary(ctx context.Context) ([]HomeProblemsSummaryRow, error) {
 	rows, err := q.db.Query(ctx, homeProblemsSummary)
 	if err != nil {
@@ -261,6 +271,7 @@ func (q *Queries) HomeProblemsSummary(ctx context.Context) ([]HomeProblemsSummar
 		if err := rows.Scan(
 			&i.Owner,
 			&i.Phase,
+			&i.OwnerPaused,
 			&i.N,
 			&i.Newest,
 		); err != nil {

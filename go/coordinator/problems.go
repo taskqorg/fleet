@@ -1123,6 +1123,9 @@ func problemsWatch(q *Request) error {
 			return err
 		}
 	}
+	if err := reconcileUnavailableReaders(q, now); err != nil {
+		return err
+	}
 	due, err := q.db().ProblemsCriticalDue(q.ctx(), tstz(now.Add(-problemCriticalSLA)))
 	if err != nil {
 		return err

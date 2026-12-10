@@ -48,14 +48,23 @@ WHERE e.id = ANY(@ids::text[])
  );
 
 -- name: HomeProblemsSummary :many
--- Open escalated or unowned problems by owner and phase, for Home's pulse line.
-SELECT coalesce(owner_bot_id, '')::text AS owner, phase, count(*)::int AS n, max(seq)::bigint AS newest
-FROM problem WHERE state = 'open' AND (owner_bot_id IS NULL OR phase = 'escalated') GROUP BY 1, 2;
+-- Open escalated, unowned, or paused/tombstoned-owner problems by owner and phase, for Home's pulse line.
+SELECT coalesce(p.owner_bot_id, '')::text AS owner, p.phase,
+ coalesce(b.id IS NULL AND p.owner_bot_id IS NOT NULL OR b.paused OR b.tombstoned_at IS NOT NULL, false)::boolean AS owner_paused,
+ count(*)::int AS n, max(p.seq)::bigint AS newest
+FROM problem p
+LEFT JOIN bot b ON b.id = p.owner_bot_id
+WHERE p.state = 'open'
+ AND (p.owner_bot_id IS NULL OR p.phase = 'escalated' OR b.id IS NULL OR b.paused OR b.tombstoned_at IS NOT NULL)
+GROUP BY 1, 2, 3;
 
 -- name: HomeProblemsList :many
--- Open escalated or unowned problems for Home's pulse line and blockers.
-SELECT * FROM problem WHERE state = 'open' AND (owner_bot_id IS NULL OR phase = 'escalated')
-ORDER BY seq DESC LIMIT @lim;
+-- Open escalated, unowned, or paused/tombstoned-owner problems for Home's pulse line and blockers.
+SELECT p.* FROM problem p
+LEFT JOIN bot b ON b.id = p.owner_bot_id
+WHERE p.state = 'open'
+ AND (p.owner_bot_id IS NULL OR p.phase = 'escalated' OR b.id IS NULL OR b.paused OR b.tombstoned_at IS NOT NULL)
+ORDER BY p.seq DESC LIMIT @lim;
 
 -- name: HomeSupersededExecutions :many
 -- Failed executions in ids whose session later succeeded or whose task reached a terminal state.

@@ -198,3 +198,71 @@ func TestHomeViewHidesHal0AndInfraNoise(t *testing.T) {
 		t.Fatalf("blockers: unexpected causes %v", causes)
 	}
 }
+
+// Requirement (owner batch 2026-12-10, item 8): Home's Problem summary and list also count open Problems
+// whose owner bot is paused or tombstoned, without reassigning ownership, so ownership returns on resume.
+func TestHomeViewCountsPausedAndTombstonedOwnerProblems(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := e.ownerStore.pool.Exec(e.ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	now := time.Now().UTC()
+	exec(`INSERT INTO bot (id, project_id, director, revision, paused, paused_at, paused_by)
+	 VALUES ('bot-paused', 'fleet', $1, 1, true, $2, $1)`, testOwnerEmail, now)
+	exec(`INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you)
+	 VALUES ('bot-paused', 1, 'HAL0', 'Ops', 'hal0', '', '', '', 'UTC', true)`)
+	exec(`INSERT INTO bot (id, project_id, director, revision)
+	 VALUES ('bot-gone', 'fleet', $1, 1)`, testOwnerEmail)
+	exec(`INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you)
+	 VALUES ('bot-gone', 1, 'OldBot', 'Ops', 'hal0', '', '', '', 'UTC', true)`)
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		if _, err := q.tx.Exec(q.ctx(), `SELECT set_config('fleet.deleted', 'on', true)`); err != nil {
+			return err
+		}
+		_, err := q.tx.Exec(q.ctx(), `UPDATE bot SET tombstoned_at = $1 WHERE id = 'bot-gone'`, now)
+		return err
+	}); err != nil {
+		t.Fatalf("tombstone bot-gone: %v", err)
+	}
+
+	exec(`INSERT INTO problem (id, cause, source, project_id, text, owner_bot_id, phase)
+	 VALUES ('p-own-paused', 'problem:test:own-paused', 'rules', 'fleet', 'Paused owner issue', 'bot-paused', 'new'),
+	        ('p-own-gone', 'problem:test:own-gone', 'rules', 'fleet', 'Tombstoned owner issue', 'bot-gone', 'working')`)
+
+	var got contract.HomeViewReply
+	e.opInto(t, "home_view", map[string]any{"dayStart": now.Add(-12 * time.Hour).UnixMilli()}, e.ownerHeaders(), &got)
+
+	if got.Problems == nil || got.Problems.Open != 2 {
+		t.Fatalf("expected 2 open problems counted on Home (paused + tombstoned owners), got %+v", got.Problems)
+	}
+	if len(got.Problems.PausedItems) != 2 {
+		t.Fatalf("expected 2 pausedItems, got %+v", got.Problems.PausedItems)
+	}
+	var sawHAL0 bool
+	for _, item := range got.Problems.PausedItems {
+		if item.OwnerBotId == "bot-paused" {
+			sawHAL0 = true
+			if item.OwnerName != "HAL0" || item.CanResume == nil || !*item.CanResume {
+				t.Fatalf("expected HAL0 paused item with CanResume=true, got %+v", item)
+			}
+		}
+	}
+	if !sawHAL0 {
+		t.Fatalf("expected HAL0 in pausedItems, got %+v", got.Problems.PausedItems)
+	}
+
+	// Ownership is NOT reassigned; resuming the bot returns the Problem to normal bot ownership and clears it from Home.
+	exec(`UPDATE bot SET paused = false, paused_at = NULL, paused_by = NULL WHERE id = 'bot-paused'`)
+	var ownerAfter string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT owner_bot_id FROM problem WHERE id = 'p-own-paused'`).Scan(&ownerAfter); err != nil || ownerAfter != "bot-paused" {
+		t.Fatalf("expected p-own-paused to retain owner bot-paused, got %q (%v)", ownerAfter, err)
+	}
+	var after contract.HomeViewReply
+	e.opInto(t, "home_view", map[string]any{"dayStart": now.Add(-12 * time.Hour).UnixMilli()}, e.ownerHeaders(), &after)
+	if after.Problems == nil || after.Problems.Open != 1 || len(after.Problems.PausedItems) != 1 {
+		t.Fatalf("after resume, expected only tombstoned-owner problem on Home, got %+v", after.Problems)
+	}
+}

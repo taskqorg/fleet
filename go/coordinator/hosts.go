@@ -738,6 +738,9 @@ func hostsListReply(q *Request, includeRemoved bool) (contract.HostsListReply, e
 				if o.AntigravitySandboxProbeCurrent {
 					h.SandboxWriteProof = hostSandboxWriteProof(o.AntigravitySandboxProbe)
 				}
+				if len(o.Readiness) > 0 {
+					h.Readiness = o.Readiness
+				}
 			}
 			if l := q.app.effectiveHostLoad(id, o.Load); polling && l != nil && now-l.UpdatedAt < hostLoadStaleMs {
 				h.Load = &contract.HostLoadReading{Load1: l.Load1, Cpus: l.Cpus, MemFree: l.MemFree, MemTotal: l.MemTotal, SwapUsed: l.SwapUsed, SwapTotal: l.SwapTotal,

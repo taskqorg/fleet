@@ -19,7 +19,8 @@ import { op, type Ops } from '../api.ts';
 import { closedGroups, flipGroup } from '../lists.ts';
 import { listGroups, setListGroups, usePins, prefsRead } from '../prefs.ts';
 import { useOp } from '../store.ts';
-import type { HostRow, HostReading, ProcessReading, RunnerRun } from '../../../contracts/generated/ops.ts';
+import type { HostRow, HostReading, ProblemRow as ProblemRecord, ProcessReading, RunnerRun } from '../../../contracts/generated/ops.ts';
+import { problemPausedOwnerLabel, problemWaitingOnYou } from './problem-signals.ts';
 import { Limits } from './limits.tsx';
 import { AccountDetail, accountHarness, accountName, nearLimit, tightest, useAccountLimits } from './accounts.tsx';
 import { KeyDetail, KeysIdle, connectionScope, normalizeConnections, person } from './keys.tsx';
@@ -80,6 +81,36 @@ const rawNodeId = (nodeId: string): string => {
   const idx = nodeId.indexOf(':');
   return idx >= 0 ? nodeId.slice(idx + 1) : nodeId;
 };
+
+type ReadinessProbe = NonNullable<HostRow['readiness']>[number];
+
+function readinessCheckLabel(entry: ReadinessProbe): string {
+  const base = entry.check === 'claude-login' ? 'harness sign-in' : entry.check;
+  const scope = [entry.project, entry.harness, entry.account].filter(Boolean).join(' · ');
+  return scope ? `${base} (${scope})` : base;
+}
+
+function readinessWaitingLabel(hostId: string, entry: ReadinessProbe, problems: readonly ProblemRecord[]): string | undefined {
+  if (entry.state !== 'failed') return undefined;
+  const match = problems.find(p => {
+    if (!problemWaitingOnYou(p) || !p.ownerPaused) return false;
+    const data = p.data as { hostId?: unknown; check?: unknown } | null | undefined;
+    if (data?.hostId === hostId && (!data.check || data.check === entry.check)) return true;
+    return p.cause.includes(hostId) && p.cause.includes(entry.check);
+  });
+  return match ? problemPausedOwnerLabel(match) : undefined;
+}
+
+function hostReadinessSub(h: HostRow, problems: readonly ProblemRecord[]): string | undefined {
+  const entries = h.readiness ?? [];
+  if (!entries.length) return undefined;
+  const parts = entries.slice(0, 3).map(e => {
+    const waiting = readinessWaitingLabel(h.id, e, problems);
+    const label = e.check === 'claude-login' ? 'harness sign-in' : e.check;
+    return waiting ? `${label}: ${e.state} (${waiting})` : `${label}: ${e.state}`;
+  });
+  return entries.length > 3 ? `${parts.join(' · ')} +${entries.length - 3}` : parts.join(' · ');
+}
 
 /** Percent of cores busy and of memory used, from the host's latest load reading. */
 const cpuPct = (l: HostRow['load']) => l?.load1 != null && l.cpus ? Math.min(100, 100 * l.load1 / l.cpus) : null;
@@ -155,6 +186,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
   const me = useOp('me', {});
   const fullAccess = () => !!(me.data?.owner || me.data?.managesPeople);
   const hostsOp = useOp('hosts_list', {}, { every: 5000 });
+  const problemsOp = useOp('problems_list', { state: 'open', includeSnoozed: false, minSeverity: 'normal', limit: 200 });
   const connsOp = useOp('connections_list', {});
   const limits = useAccountLimits();
   const people = useOp('people_list', () => (me.data?.owner || me.data?.managesPeople ? { manage: true } : null));
@@ -179,14 +211,20 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
     const holder = mainHolder();
     // A host leaf (system.md): state icon, name, and on the right running of slots and last seen; a failing host names
     // its failure instead of its slots.
+    const openProblems = problemsOp.data?.problems ?? [];
     const hostLeaves: CatalogueTreeNode[] = hostRows().map(h => {
       const isFresh = fresh(h);
       const limit = h.slotLimit ?? (typeof h.slots === 'number' ? h.slots : null);
       const nodeId = `host:${h.id}`;
+      const subParts = isFresh ? [
+        h.sandboxWriteProof ? sandboxWriteText(h.sandboxWriteProof as SandboxProof, now()) : undefined,
+        hostReadinessSub(h, openProblems),
+      ].filter((x): x is string => !!x) : [];
+      const hasReadinessFailure = isFresh && (h.readiness ?? []).some(e => e.state === 'failed');
       return {
         id: nodeId,
         label: h.id,
-        sub: isFresh && h.sandboxWriteProof ? sandboxWriteText(h.sandboxWriteProof as SandboxProof, now()) : undefined,
+        sub: subParts.length ? subParts.join(' · ') : undefined,
         state: {
           family: 'host',
           state: !isFresh ? 'offline' : h.pollError ? 'failing' : 'online',
@@ -205,7 +243,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
         ),
         pinned: pins.has(nodeId),
         href: `/hosts/${encodeURIComponent(h.id)}`,
-        problem: !isFresh || !!h.pollError || h.problems.length > 0,
+        problem: !isFresh || !!h.pollError || h.problems.length > 0 || hasReadinessFailure,
         searchText: [h.id, h.platform, h.version, ...h.capabilities].filter(Boolean).join(' '),
       };
     });
@@ -495,6 +533,7 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
   const tele = useOp('telemetry_summary', { window: '1h' }, { every: 30000 });
   const found = useOp('telemetry_findings', {}, { every: 30000 });
   const runners = useOp('executions_runners', {}, { every: 15000 });
+  const hostProblems = useOp('problems_list', { state: 'open', includeSnoozed: false, minSeverity: 'normal', limit: 200 });
   const [confirm, setConfirm] = createSignal<Ops['hosts_remove']['reply'] | null>(null);
   const [removing, setRemoving] = createSignal<string | undefined>();
   const [err, setErr] = createSignal('');
@@ -596,6 +635,17 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
         meta={proof.state === 'failed' ? proof.detail : undefined}
         value={<span role="status">{sandboxWriteText(proof as SandboxProof, props.now)}</span>} />
     )}</Show>
+    <Show when={props.live && (h().readiness?.length ?? 0) > 0}>
+      <For each={h().readiness ?? []}>{entry => {
+        const waiting = () => readinessWaitingLabel(h().id, entry, hostProblems.data?.problems ?? []);
+        const metaText = () => [entry.state === 'failed' ? entry.detail : undefined, waiting()].filter(Boolean).join(' · ') || undefined;
+        return (
+          <KvRow icon="shield" label={readinessCheckLabel(entry)}
+            meta={metaText()}
+            value={<span role="status">{entry.state}</span>} />
+        );
+      }}</For>
+    </Show>
     <HostDiagnosis hostId={h().id} clockOffsetMs={props.clockOffsetMs} />
     <HostUpdates hostId={h().id} />
     <Show when={hostAccounts().length}>

@@ -1463,6 +1463,21 @@ func (v *HomeFailure) Validate() error {
 	return nil
 }
 
+type HomePausedProblem struct {
+	CanResume  *bool  `json:"canResume,omitempty"`
+	CanRetry   *bool  `json:"canRetry,omitempty"`
+	Code       string `json:"code"`
+	Id         string `json:"id"`
+	OwnerBotId string `json:"ownerBotId"`
+	OwnerName  string `json:"ownerName"`
+	Text       string `json:"text"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HomePausedProblem) Validate() error {
+	return nil
+}
+
 type HomeProblemFirst struct {
 	Code string `json:"code"`
 	Text string `json:"text"`
@@ -1474,9 +1489,10 @@ func (v *HomeProblemFirst) Validate() error {
 }
 
 type HomeProblemOwner struct {
-	BotId string `json:"botId"`
-	N     int64  `json:"n"`
-	Name  string `json:"name"`
+	BotId  string `json:"botId"`
+	N      int64  `json:"n"`
+	Name   string `json:"name"`
+	Paused *bool  `json:"paused,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1486,11 +1502,12 @@ func (v *HomeProblemOwner) Validate() error {
 
 // HomeProblems: The pulse line's problems (docs/design-system/controls/pulse-line.md).
 type HomeProblems struct {
-	FirstStuck *HomeProblemFirst  `json:"firstStuck,omitempty"`
-	Open       int64              `json:"open"`
-	Owners     []HomeProblemOwner `json:"owners"`
-	Stuck      int64              `json:"stuck"`
-	Unowned    int64              `json:"unowned"`
+	FirstStuck  *HomeProblemFirst   `json:"firstStuck,omitempty"`
+	Open        int64               `json:"open"`
+	Owners      []HomeProblemOwner  `json:"owners"`
+	PausedItems []HomePausedProblem `json:"pausedItems,omitempty"`
+	Stuck       int64               `json:"stuck"`
+	Unowned     int64               `json:"unowned"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1505,6 +1522,11 @@ func (v *HomeProblems) Validate() error {
 	}
 	for i := range v.Owners {
 		if err := Check(&v.Owners[i], "owners"); err != nil {
+			return err
+		}
+	}
+	for i := range v.PausedItems {
+		if err := Check(&v.PausedItems[i], "pausedItems"); err != nil {
 			return err
 		}
 	}

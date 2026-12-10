@@ -767,6 +767,22 @@ func (q *Queries) ProblemQuietWake(ctx context.Context, arg ProblemQuietWakePara
 	return err
 }
 
+const problemReassignOwner = `-- name: ProblemReassignOwner :exec
+UPDATE problem SET owner_bot_id = $1::text,
+ wake_reason = CASE WHEN phase <> 'snoozed' THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
+WHERE id = $2 AND state = 'open'
+`
+
+type ProblemReassignOwnerParams struct {
+	OwnerBotID string
+	ID         string
+}
+
+func (q *Queries) ProblemReassignOwner(ctx context.Context, arg ProblemReassignOwnerParams) error {
+	_, err := q.db.Exec(ctx, problemReassignOwner, arg.OwnerBotID, arg.ID)
+	return err
+}
+
 const problemRecentClosed = `-- name: ProblemRecentClosed :one
 SELECT id FROM problem WHERE cause = $1 AND state = 'closed' AND closed_at > $2::timestamptz
 ORDER BY closed_at DESC LIMIT 1 FOR UPDATE
@@ -783,6 +799,24 @@ func (q *Queries) ProblemRecentClosed(ctx context.Context, arg ProblemRecentClos
 	var id string
 	err := row.Scan(&id)
 	return id, err
+}
+
+const problemRecordRecoveryBlocked = `-- name: ProblemRecordRecoveryBlocked :exec
+UPDATE problem SET note = $1::text,
+ data = jsonb_set(coalesce(data, '{}'::jsonb), '{recoveryBlocked}', $2::jsonb, true)
+WHERE id = $3 AND state = 'open'
+  AND (note IS DISTINCT FROM $1::text OR data->'recoveryBlocked' IS DISTINCT FROM $2::jsonb)
+`
+
+type ProblemRecordRecoveryBlockedParams struct {
+	Note            string
+	RecoveryBlocked []byte
+	ID              string
+}
+
+func (q *Queries) ProblemRecordRecoveryBlocked(ctx context.Context, arg ProblemRecordRecoveryBlockedParams) error {
+	_, err := q.db.Exec(ctx, problemRecordRecoveryBlocked, arg.Note, arg.RecoveryBlocked, arg.ID)
+	return err
 }
 
 const problemRefreshRecovery = `-- name: ProblemRefreshRecovery :exec
@@ -1018,6 +1052,130 @@ func (q *Queries) ProblemUpdate(ctx context.Context, arg ProblemUpdateParams) er
 	return err
 }
 
+const problemsBotAddressees = `-- name: ProblemsBotAddressees :many
+SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until,
+ coalesce(br.name, '')::text AS owner_name,
+ coalesce(b.director, '')::text AS owner_director,
+ (b.id IS NULL OR b.tombstoned_at IS NOT NULL)::boolean AS owner_stopped,
+ coalesce(b.paused, false)::boolean AS owner_paused,
+ EXISTS (
+   SELECT 1 FROM execution e JOIN session s ON s.id = e.session_id
+   WHERE e.bot_id = p.owner_bot_id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+     AND e.state IN ('preparing', 'running', 'waiting')
+     AND s.subject IN ('problems', 'problem:' || p.id)
+ )::boolean AS owner_active,
+ EXISTS (
+   SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open'
+ )::boolean AS has_open_escalation
+FROM problem p
+LEFT JOIN bot b ON b.id = p.owner_bot_id
+LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
+WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL
+  AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
+ORDER BY p.seq
+`
+
+type ProblemsBotAddresseesRow struct {
+	ID                string
+	Seq               int64
+	Cause             string
+	Source            string
+	Rule              string
+	ProjectID         *string
+	Text              string
+	Data              []byte
+	State             string
+	Phase             string
+	OwnerBotID        *string
+	Note              string
+	Work              string
+	QuestionID        *string
+	Count             int32
+	Misses            int32
+	QuietWakes        int32
+	Reopened          int32
+	OpenedAt          time.Time
+	SeenAt            time.Time
+	PhaseAt           time.Time
+	ClosedAt          *time.Time
+	CloseReason       *string
+	TombstonedAt      *time.Time
+	WokenAt           *time.Time
+	WakeReason        *string
+	StallSince        *time.Time
+	StallStage        *string
+	StallDeadline     *time.Time
+	StallPassID       *string
+	Severity          string
+	SnoozedUntil      *time.Time
+	OwnerName         string
+	OwnerDirector     string
+	OwnerStopped      bool
+	OwnerPaused       bool
+	OwnerActive       bool
+	HasOpenEscalation bool
+}
+
+// Open non-snoozed Problems owned by a bot, with the bot's availability for reader-availability checks.
+func (q *Queries) ProblemsBotAddressees(ctx context.Context) ([]ProblemsBotAddresseesRow, error) {
+	rows, err := q.db.Query(ctx, problemsBotAddressees)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ProblemsBotAddresseesRow
+	for rows.Next() {
+		var i ProblemsBotAddresseesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Seq,
+			&i.Cause,
+			&i.Source,
+			&i.Rule,
+			&i.ProjectID,
+			&i.Text,
+			&i.Data,
+			&i.State,
+			&i.Phase,
+			&i.OwnerBotID,
+			&i.Note,
+			&i.Work,
+			&i.QuestionID,
+			&i.Count,
+			&i.Misses,
+			&i.QuietWakes,
+			&i.Reopened,
+			&i.OpenedAt,
+			&i.SeenAt,
+			&i.PhaseAt,
+			&i.ClosedAt,
+			&i.CloseReason,
+			&i.TombstonedAt,
+			&i.WokenAt,
+			&i.WakeReason,
+			&i.StallSince,
+			&i.StallStage,
+			&i.StallDeadline,
+			&i.StallPassID,
+			&i.Severity,
+			&i.SnoozedUntil,
+			&i.OwnerName,
+			&i.OwnerDirector,
+			&i.OwnerStopped,
+			&i.OwnerPaused,
+			&i.OwnerActive,
+			&i.HasOpenEscalation,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const problemsClose = `-- name: ProblemsClose :many
 UPDATE problem SET state = 'closed', closed_at = now(), close_reason = $1::text
 WHERE id = ANY($2::text[]) AND state = 'open' RETURNING id
@@ -1051,7 +1209,8 @@ func (q *Queries) ProblemsClose(ctx context.Context, arg ProblemsCloseParams) ([
 const problemsCriticalDue = `-- name: ProblemsCriticalDue :many
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until FROM problem p
 WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.severity = 'critical'
- AND (p.owner_bot_id IS NULL OR p.phase_at <= $1::timestamptz)
+ AND (p.owner_bot_id IS NULL OR p.phase_at <= $1::timestamptz
+      OR EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn'))
  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
 ORDER BY p.id FOR UPDATE OF p SKIP LOCKED
 `
@@ -1597,6 +1756,75 @@ func (q *Queries) PublishingProblemsForTechnicalAsk(ctx context.Context, arg Pub
 			&i.StallPassID,
 			&i.Severity,
 			&i.SnoozedUntil,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const questionsBotAddressees = `-- name: QuestionsBotAddressees :many
+SELECT q.id, coalesce(q.code, '')::text AS code, q.project_id, q.task_id, q.text, q.asked_at,
+ substr(q.addressed_to, 5)::text AS bot_id,
+ coalesce(br.name, '')::text AS bot_name,
+ coalesce(b.director, '')::text AS bot_director,
+ (b.id IS NULL OR b.tombstoned_at IS NOT NULL)::boolean AS bot_stopped,
+ coalesce(b.paused, false)::boolean AS bot_paused,
+ EXISTS (
+   SELECT 1 FROM execution e JOIN session s ON s.id = e.session_id
+   WHERE e.bot_id = substr(q.addressed_to, 5) AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+     AND e.state IN ('preparing', 'running', 'waiting')
+     AND (s.subject = 'question:' || q.id OR (q.task_id IS NOT NULL AND s.subject = 'task:' || q.task_id))
+ )::boolean AS bot_active
+FROM question q
+LEFT JOIN bot b ON b.id = substr(q.addressed_to, 5)
+LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
+WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.addressed_to LIKE 'bot:%'
+ORDER BY q.asked_at, q.seq
+`
+
+type QuestionsBotAddresseesRow struct {
+	ID          string
+	Code        string
+	ProjectID   *string
+	TaskID      *string
+	Text        string
+	AskedAt     time.Time
+	BotID       string
+	BotName     string
+	BotDirector string
+	BotStopped  bool
+	BotPaused   bool
+	BotActive   bool
+}
+
+// Open questions addressed to a bot, with the bot's availability for reader-availability checks.
+func (q *Queries) QuestionsBotAddressees(ctx context.Context) ([]QuestionsBotAddresseesRow, error) {
+	rows, err := q.db.Query(ctx, questionsBotAddressees)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []QuestionsBotAddresseesRow
+	for rows.Next() {
+		var i QuestionsBotAddresseesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.ProjectID,
+			&i.TaskID,
+			&i.Text,
+			&i.AskedAt,
+			&i.BotID,
+			&i.BotName,
+			&i.BotDirector,
+			&i.BotStopped,
+			&i.BotPaused,
+			&i.BotActive,
 		); err != nil {
 			return nil, err
 		}

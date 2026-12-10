@@ -171,9 +171,64 @@ WHERE state = 'open' AND phase = 'snoozed' AND snoozed_until <= now();
 -- name: ProblemsCriticalDue :many
 SELECT p.* FROM problem p
 WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.severity = 'critical'
- AND (p.owner_bot_id IS NULL OR p.phase_at <= @before::timestamptz)
+ AND (p.owner_bot_id IS NULL OR p.phase_at <= @before::timestamptz
+      OR EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn'))
  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
 ORDER BY p.id FOR UPDATE OF p SKIP LOCKED;
+
+-- name: ProblemsBotAddressees :many
+-- Open non-snoozed Problems owned by a bot, with the bot's availability for reader-availability checks.
+SELECT p.*,
+ coalesce(br.name, '')::text AS owner_name,
+ coalesce(b.director, '')::text AS owner_director,
+ (b.id IS NULL OR b.tombstoned_at IS NOT NULL)::boolean AS owner_stopped,
+ coalesce(b.paused, false)::boolean AS owner_paused,
+ EXISTS (
+   SELECT 1 FROM execution e JOIN session s ON s.id = e.session_id
+   WHERE e.bot_id = p.owner_bot_id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+     AND e.state IN ('preparing', 'running', 'waiting')
+     AND s.subject IN ('problems', 'problem:' || p.id)
+ )::boolean AS owner_active,
+ EXISTS (
+   SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open'
+ )::boolean AS has_open_escalation
+FROM problem p
+LEFT JOIN bot b ON b.id = p.owner_bot_id
+LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
+WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL
+  AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
+ORDER BY p.seq;
+
+-- name: QuestionsBotAddressees :many
+-- Open questions addressed to a bot, with the bot's availability for reader-availability checks.
+SELECT q.id, coalesce(q.code, '')::text AS code, q.project_id, q.task_id, q.text, q.asked_at,
+ substr(q.addressed_to, 5)::text AS bot_id,
+ coalesce(br.name, '')::text AS bot_name,
+ coalesce(b.director, '')::text AS bot_director,
+ (b.id IS NULL OR b.tombstoned_at IS NOT NULL)::boolean AS bot_stopped,
+ coalesce(b.paused, false)::boolean AS bot_paused,
+ EXISTS (
+   SELECT 1 FROM execution e JOIN session s ON s.id = e.session_id
+   WHERE e.bot_id = substr(q.addressed_to, 5) AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+     AND e.state IN ('preparing', 'running', 'waiting')
+     AND (s.subject = 'question:' || q.id OR (q.task_id IS NOT NULL AND s.subject = 'task:' || q.task_id))
+ )::boolean AS bot_active
+FROM question q
+LEFT JOIN bot b ON b.id = substr(q.addressed_to, 5)
+LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
+WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.addressed_to LIKE 'bot:%'
+ORDER BY q.asked_at, q.seq;
+
+-- name: ProblemReassignOwner :exec
+UPDATE problem SET owner_bot_id = @owner_bot_id::text,
+ wake_reason = CASE WHEN phase <> 'snoozed' THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
+WHERE id = @id AND state = 'open';
+
+-- name: ProblemRecordRecoveryBlocked :exec
+UPDATE problem SET note = @note::text,
+ data = jsonb_set(coalesce(data, '{}'::jsonb), '{recoveryBlocked}', @recovery_blocked::jsonb, true)
+WHERE id = @id AND state = 'open'
+  AND (note IS DISTINCT FROM @note::text OR data->'recoveryBlocked' IS DISTINCT FROM @recovery_blocked::jsonb);
 
 -- name: ProblemStallExists :one
 SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND cause ~ @pattern::text);

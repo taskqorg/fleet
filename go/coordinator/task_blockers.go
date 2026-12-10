@@ -291,6 +291,15 @@ func observeTaskBlockerDelivery(q *Request, taskID string, pr deliveryMergedPR, 
 		if err := botAuthorityCheck(q, &b); err != nil {
 			var denied *HTTPError
 			if errors.As(err, &denied) && denied.Code < 500 {
+				name := "blocker-delivery"
+				if logErr := q.db().TriggerLogSkip(q.ctx(), db.TriggerLogSkipParams{
+					TriggerID: "wake:blocker-delivery", RequestID: "blocker-delivery:" + row.ID + ":" + key,
+					LegacyRequestID: "blocker-delivery:" + row.ID + ":" + key, TriggerCreatedAt: tstz(time.Time{}),
+					ProjectID: row.ProjectID, Reason: "authority", Cause: ptr("needs_you"),
+					TriggerName: &name, BotID: &botID,
+				}); logErr != nil {
+					return logErr
+				}
 				continue
 			}
 			return err

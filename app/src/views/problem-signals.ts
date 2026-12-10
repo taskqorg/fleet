@@ -13,8 +13,17 @@ export function problemDestination(p: Pick<ProblemRow, 'code' | 'data'>) {
   return { label: 'Open problem', href: problemPath(p.code) };
 }
 
+export function problemWaitingOnYou(p: Pick<ProblemRow, 'state' | 'ownerBotId' | 'ownerPaused' | 'phase'>): boolean {
+  return p.state === 'open' && (!p.ownerBotId || p.phase === 'escalated' || !!p.ownerPaused);
+}
+
+export function problemPausedOwnerLabel(p: Pick<ProblemRow, 'ownerPaused' | 'ownerName' | 'ownerBotId'>): string | undefined {
+  if (!p.ownerPaused) return undefined;
+  return `waiting on you: owner ${p.ownerName ?? p.ownerBotId ?? 'bot'} is paused`;
+}
+
 export function needsAttention(rows: readonly ProblemRow[]): ProblemRow[] {
-  const urgent = (p: ProblemRow) => p.phase === 'stuck' || !p.ownerBotId;
+  const urgent = (p: ProblemRow) => p.phase === 'stuck' || !p.ownerBotId || !!p.ownerPaused;
   return rows.filter(p => p.state === 'open' && p.phase !== 'snoozed' && p.severity !== 'info')
     .sort((a, b) => Number(b.severity === 'critical') - Number(a.severity === 'critical')
       || Number(urgent(b)) - Number(urgent(a)));
