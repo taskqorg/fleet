@@ -833,6 +833,12 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 		}); err != nil {
 			return err
 		}
+		// Intervening ProblemMissed data replacement must preserve criticalRiseSeq.
+		if err := q.db().ProblemMissed(q.ctx(), db.ProblemMissedParams{
+			ID: "p-legacy-rise", Misses: 1, Data: jsonBytes(map[string]any{"telemetry": "missing"}),
+		}); err != nil {
+			return err
+		}
 		return q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
 			ID: "p-legacy-rise", Severity: ptr(string(contract.ProblemSeverityCritical)),
 		})
@@ -863,6 +869,20 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	var droppedCount int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE id = 'q:q-undelivered-1'`).Scan(&droppedCount); err != nil || droppedCount != 0 {
 		t.Fatalf("expected withdrawn room card outbox row to be dropped at send time, count=%d (%v)", droppedCount, err)
+	}
+	// If a room card is already fenced send-in-flight when withdrawn, its replacement must suppress a second alert.
+	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state, error)
+	 VALUES ('q:q-undelivered-1', 1001, 'text', 'In-flight room card', 'pending', 'send-in-flight:')`)
+	var inFlightNotified bool
+	write(func(q *Request) error {
+		var err error
+		inFlightNotified, err = q.db().ProblemNotifiedInCycle(q.ctx(), db.ProblemNotifiedInCycleParams{
+			ProblemID: "p-undelivered", Reopened: 0, Severity: string(contract.ProblemSeverityNormal),
+		})
+		return err
+	})
+	if !inFlightNotified {
+		t.Fatalf("expected fenced send-in-flight room card to count as notified in cycle")
 	}
 	// Site-access approval with different siteAccessKeys must NOT redirect an answer from a withdrawn card.
 	exec(`INSERT INTO question (id, kind, project_id, text, options, asked_by, addressed_to, state, cause, data)

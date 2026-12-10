@@ -623,7 +623,14 @@ func (q *Queries) ProblemLock(ctx context.Context, id string) (Problem, error) {
 }
 
 const problemMissed = `-- name: ProblemMissed :exec
-UPDATE problem SET misses = $1, text = coalesce($2, text), data = coalesce($3::jsonb, data)
+UPDATE problem SET misses = $1, text = coalesce($2, text),
+ data = CASE WHEN $3::jsonb IS NULL THEN data
+   ELSE $3::jsonb
+     || CASE WHEN data ? 'criticalRiseSeq' AND NOT ($3::jsonb ? 'criticalRiseSeq')
+          THEN jsonb_build_object('criticalRiseSeq', data->'criticalRiseSeq') ELSE '{}'::jsonb END
+     || CASE WHEN data ? 'readerMovedAt' AND NOT ($3::jsonb ? 'readerMovedAt')
+          THEN jsonb_build_object('readerMovedAt', data->'readerMovedAt') ELSE '{}'::jsonb END
+   END
 WHERE id = $4 AND (misses <> $1 OR text <> $2::text OR data <> $3::jsonb)
 `
 
@@ -654,7 +661,7 @@ SELECT EXISTS (
    OR EXISTS (
     SELECT 1 FROM telegram_outbox o
     WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend')
-     AND o.state = 'sent'
+     AND (o.state = 'sent' OR (o.state = 'pending' AND coalesce(o.error, '') LIKE 'send-in-flight:%'))
    )
   )
   AND coalesce((q.data->>'notifyCycle')::int, 0) = $2::int

@@ -1524,7 +1524,7 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 				return qerr
 			}
 		}
-		fence = fence || triage
+		fence = true
 	}
 	if fence && strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
 		return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{

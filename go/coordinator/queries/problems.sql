@@ -76,7 +76,14 @@ UPDATE problem SET
 WHERE problem.id = @id AND problem.state = 'open';
 
 -- name: ProblemMissed :exec
-UPDATE problem SET misses = @misses, text = coalesce(sqlc.narg(text), text), data = coalesce(sqlc.narg(data)::jsonb, data)
+UPDATE problem SET misses = @misses, text = coalesce(sqlc.narg(text), text),
+ data = CASE WHEN sqlc.narg(data)::jsonb IS NULL THEN data
+   ELSE sqlc.narg(data)::jsonb
+     || CASE WHEN data ? 'criticalRiseSeq' AND NOT (sqlc.narg(data)::jsonb ? 'criticalRiseSeq')
+          THEN jsonb_build_object('criticalRiseSeq', data->'criticalRiseSeq') ELSE '{}'::jsonb END
+     || CASE WHEN data ? 'readerMovedAt' AND NOT (sqlc.narg(data)::jsonb ? 'readerMovedAt')
+          THEN jsonb_build_object('readerMovedAt', data->'readerMovedAt') ELSE '{}'::jsonb END
+   END
 WHERE id = @id AND (misses <> @misses OR text <> sqlc.narg(text)::text OR data <> sqlc.narg(data)::jsonb);
 
 -- name: ProblemsClose :many
@@ -663,7 +670,7 @@ SELECT EXISTS (
    OR EXISTS (
     SELECT 1 FROM telegram_outbox o
     WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend')
-     AND o.state = 'sent'
+     AND (o.state = 'sent' OR (o.state = 'pending' AND coalesce(o.error, '') LIKE 'send-in-flight:%'))
    )
   )
   AND coalesce((q.data->>'notifyCycle')::int, 0) = @reopened::int
