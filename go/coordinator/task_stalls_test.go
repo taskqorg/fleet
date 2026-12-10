@@ -281,7 +281,7 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	owner := problem("owner", "")
 	legacyWait := deref(owner.QuestionID)
 	const wait = "Продолжить ждать"
-	lifecycleSQL(t, e, `UPDATE question SET options=jsonb_build_array($2::text), data=data||'{"stallActions":["wait"]}',
+	lifecycleSQL(t, e, `UPDATE question SET options=jsonb_build_array($2::text, 'Отменить задачу'), data=data||'{"stallActions":["wait","cancel"]}',
 		state='answered',answer=$2,answered_at=now(),answered_by=$3 WHERE id=$1`, legacyWait, wait, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO telegram_outbox (id, chat_id, kind, text, state, sent_at)
 		VALUES ('qp:' || $1, $2, 'text', 'Legacy wait card', 'sent', now())`, legacyWait, chat)

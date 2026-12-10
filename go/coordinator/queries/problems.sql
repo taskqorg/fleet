@@ -665,7 +665,7 @@ SELECT EXISTS (
  SELECT 1 FROM question q
  WHERE q.data->>'problemId' = @problem_id::text
   AND coalesce(q.data->>'suppressTelegram', 'false') <> 'true'
-  AND coalesce(q.data->'stallActions', 'null'::jsonb) <> '["wait"]'::jsonb
+  AND coalesce(q.data->'stallActions'->>0, '') <> 'wait'
   AND (
    q.state = 'answered'
    OR EXISTS (
