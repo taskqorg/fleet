@@ -1765,18 +1765,20 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 	}
 
 	var (
-		hasActivity    bool
-		lastActivityAt time.Time
-		hasDelta       bool
-		lastDeltaAt    time.Time
+		hasActivity        bool
+		lastActivityAt     time.Time
+		hasDelta           bool
+		lastDeltaAt        time.Time
 		hasLastAction      bool
 		lastAction         contract.ExecutionActivityAction
+		lastActionRow      db.ExecutionActivityRowsRow
+		lastActionBlocks   []activityBlockMeta
 		lastActionAt       time.Time
 		lastActionEventSeq int64
 		toolsTotal         int64
-		toolsByName    = map[string]int64{}
-		lastToolAt     time.Time
-		acpToolNames   = map[string]string{}
+		toolsByName        = map[string]int64{}
+		lastToolAt         time.Time
+		acpToolNames       = map[string]string{}
 	)
 
 	for _, row := range rows {
@@ -1796,16 +1798,12 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 			hasDelta = true
 			lastDeltaAt = at
 		}
-		resolvedTool := row.InFlightTool
-		if row.AcpToolCallID != "" {
-			if resolvedTool != "" {
-				acpToolNames[row.AcpToolCallID] = resolvedTool
-			} else {
-				resolvedTool = acpToolNames[row.AcpToolCallID]
-			}
+		if row.AcpToolCallID != "" && row.InFlightTool != "" {
+			acpToolNames[row.AcpToolCallID] = row.InFlightTool
 		}
 		if !hasLastAction || row.EventSeq > lastActionEventSeq || (row.EventSeq == lastActionEventSeq && !at.Before(lastActionAt)) {
-			lastAction = lastActionFromRow(row, blocks, resolvedTool)
+			lastActionRow = row
+			lastActionBlocks = blocks
 			lastActionAt = at
 			lastActionEventSeq = row.EventSeq
 			hasLastAction = true
@@ -1821,6 +1819,13 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 				}
 			}
 		}
+	}
+	if hasLastAction {
+		resolvedTool := lastActionRow.InFlightTool
+		if resolvedTool == "" && lastActionRow.AcpToolCallID != "" {
+			resolvedTool = acpToolNames[lastActionRow.AcpToolCallID]
+		}
+		lastAction = lastActionFromRow(lastActionRow, lastActionBlocks, resolvedTool)
 	}
 
 	closedDelta, err := q.db().ExecutionLastClosedDelta(q.ctx(), e.ID)

@@ -542,6 +542,35 @@ func TestExecutionStatusActivityQuietProblemAndHarnesses(t *testing.T) {
 		assertOOO("after compaction")
 	})
 
+	t.Run("out-of-order ACP status-only tool_call_update before tool_call resolves tool name", func(t *testing.T) {
+		const sess, exec = "acp-ooo-tool-sess", "acp-ooo-tool-exec"
+		t1 := now.Add(-10 * time.Second)
+		t2 := now.Add(-5 * time.Second)
+		lifecycleSQL(t, e, `INSERT INTO session(id, project_id) VALUES ($1, 'specq')`, sess)
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, session_id, project_id, host_id, harness, started_at, last_seen_at, data)
+			VALUES ($1, 'agent_run', 'running', 'confirmed', $2, 'specq', $3, 'antigravity', $4, $5, '{}')`,
+			exec, sess, host, now.Add(-time.Minute), now)
+		// Insert status-only tool_call_update (event_seq=2) BEFORE named tool_call (event_seq=1).
+		lifecycleSQL(t, e, `INSERT INTO event(id, execution_id, session_id, project_id, delta, type, event_seq, at, updated_at, payload)
+			VALUES
+			('ooo-upd-2', $1, $2, 'specq', false, 'acp.update', 2, $4, $4,
+				'{"data":{"fleetNormalized":{"blocks":[]},"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-ooo","status":"in_progress"}}}'::jsonb),
+			('ooo-call-1', $1, $2, 'specq', false, 'acp.update', 1, $3, $3,
+				'{"data":{"fleetNormalized":{"blocks":[]},"update":{"sessionUpdate":"tool_call","toolCallId":"tc-ooo","title":"write_file"}}}'::jsonb)`,
+			exec, sess, t1, t2)
+
+		var reply contract.ExecutionStatusReply
+		e.opInto(t, "execution_status", doc{"executionId": exec}, e.ownerHeaders(), &reply)
+		act := reply.Activity
+		if act == nil {
+			t.Fatal("expected activity")
+		}
+		var action contract.ExecutionActivityAction
+		if err := json.Unmarshal(act.LastAction.Value, &action); err != nil || action.Type != "tool" || action.Name != "write_file" {
+			t.Fatalf("out-of-order ACP lastAction = %+v (%v), want {tool write_file}", act.LastAction, err)
+		}
+	})
+
 	t.Run("in-flight Claude tool_use and diagnostic block exclusion", func(t *testing.T) {
 		const sess, exec = "claude-inflight-sess", "claude-inflight-exec"
 		lifecycleSQL(t, e, `INSERT INTO session(id, project_id) VALUES ($1, 'specq')`, sess)
@@ -606,57 +635,57 @@ func TestFleetRunActivitySharedStallRules(t *testing.T) {
 	}{
 		{
 			id: "recent-item", kind: "agent_run", delta: false, eventType: "item.completed", eventAt: recent,
-			payload: `{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"evaluate","state":"completed"}]}}}`,
+			payload:    `{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"evaluate","state":"completed"}]}}}`,
 			wantSilent: false, wantStuck: false,
 		},
 		{
 			id: "old-item", kind: "agent_run", delta: false, eventType: "item.completed", eventAt: old,
-			payload: `{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"evaluate","state":"completed"}]}}}`,
+			payload:    `{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"evaluate","state":"completed"}]}}}`,
 			wantSilent: true, wantStuck: true,
 		},
 		{
 			id: "recent-limit-reading", kind: "agent_run", delta: false, eventType: "limit_reading", eventAt: recent,
-			payload: `{"data":{"fleetNormalized":{}}}`,
+			payload:    `{"data":{"fleetNormalized":{}}}`,
 			wantSilent: true, wantStuck: true,
 		},
 		{
 			id: "recent-steer-result", kind: "agent_run", delta: false, eventType: "steer.result", eventAt: recent,
-			payload: `{"data":{"fleetNormalized":{}}}`,
+			payload:    `{"data":{"fleetNormalized":{}}}`,
 			wantSilent: true, wantStuck: true,
 		},
 		{
 			id: "recent-protocol-write", kind: "agent_run", delta: false, eventType: "protocol.write", eventAt: recent,
-			payload: `{"data":{"fleetNormalized":{}}}`,
+			payload:    `{"data":{"fleetNormalized":{}}}`,
 			wantSilent: true, wantStuck: true,
 		},
 		{
 			id: "recent-resource-obs", kind: "agent_run", delta: false, eventType: "resource.observation", eventAt: recent,
-			payload: `{"data":{"fleetNormalized":{}}}`,
+			payload:    `{"data":{"fleetNormalized":{}}}`,
 			wantSilent: true, wantStuck: true,
 		},
 		{
 			id: "recent-worktree-obs", kind: "agent_run", delta: false, eventType: "worktree.observation", eventAt: recent,
-			payload: `{"data":{"dirty":true}}`,
+			payload:    `{"data":{"dirty":true}}`,
 			wantSilent: true, wantStuck: true,
 		},
 		{
 			id: "recent-acp-thought-delta", kind: "agent_run", delta: true, eventType: "acp.update", eventAt: recent,
-			payload: `{"data":{"fleetNormalized":{"deltaOf":"reasoning:1"},"update":{"sessionUpdate":"agent_thought_chunk"}}}`,
+			payload:    `{"data":{"fleetNormalized":{"deltaOf":"reasoning:1"},"update":{"sessionUpdate":"agent_thought_chunk"}}}`,
 			wantSilent: false, wantStuck: false,
 		},
 		{
 			id: "old-open-action-no-delay", kind: "agent_run", delta: false, eventType: "acp.update", eventAt: old,
-			payload: `{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"Bash","state":"running"}]},"update":{"sessionUpdate":"tool_call"}}}`,
+			payload:    `{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"Bash","state":"running"}]},"update":{"sessionUpdate":"tool_call"}}}`,
 			wantSilent: true, wantStuck: true,
 		},
 		{
 			id: "host-job-recent-readiness", kind: "host_job", delta: false, eventType: "readiness", eventAt: recent,
-			payload: `{"data":{"checks":[]}}`,
+			payload:    `{"data":{"checks":[]}}`,
 			wantSilent: false, wantStuck: false,
 		},
 		{
 			id: "host-job-only-resource-obs", kind: "host_job", delta: false, eventType: "resource.observation", eventAt: recent,
-			payload: `{"data":{}}`,
+			payload:    `{"data":{}}`,
 			wantSilent: false, wantStuck: true,
 		},
 	}
