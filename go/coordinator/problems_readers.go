@@ -59,6 +59,7 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 	}
 
 	groupedIDs := map[string]bool{}
+	deferredCauses := map[string]bool{}
 	groups := map[string]*readerUnavailableGroup{}
 	addGroup := func(cause, botName, probCode, qCode, detail string) {
 		g := groups[cause]
@@ -94,9 +95,16 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		if reason == "" {
 			continue
 		}
-		if skip, err := deliveryRecoveryTaskCancelledOrBusy(q, p.Source, p.Cause, p.Data); err != nil {
+		if cancelled, busy, err := deliveryRecoveryTaskFence(q, p.Source, p.Cause, p.Data); err != nil {
 			return nil, err
-		} else if skip {
+		} else if cancelled {
+			continue
+		} else if busy {
+			groupedIDs[p.ID] = true
+			deferredCauses[reason] = true
+			if reason == "paused" {
+				deferredCauses["recovery-blocked"] = true
+			}
 			continue
 		}
 		ownerID := deref(p.OwnerBotID)
@@ -173,11 +181,17 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 	}
 
 	for _, causeKey := range []string{"paused", "stopped", "silent", "recovery-blocked"} {
+		cause := readerUnavailablePrefix + causeKey
+		if deferredCauses[causeKey] {
+			delete(openByCause, cause)
+		}
 		g := groups[causeKey]
 		if g == nil || (len(g.problemCodes) == 0 && len(g.questionCodes) == 0) {
 			continue
 		}
-		cause := readerUnavailablePrefix + causeKey
+		if deferredCauses[causeKey] {
+			continue
+		}
 		text := formatReaderUnavailableText(causeKey, g)
 		payload := struct {
 			Reason        string   `json:"reason"`

@@ -816,6 +816,19 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 		Scan(&groupedBefore, &readerWatchBefore); err != nil {
 		t.Fatal(err)
 	}
+	assertWatchdogQuiet := func(phase string) {
+		t.Helper()
+		var orphanOpenQuestions, groupedAfter, readerWatchAfter int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT count(*) FROM question WHERE task_id=$1 AND state='open'),
+			(SELECT count(*) FROM question WHERE state='open' AND task_id IS NULL),
+			(SELECT count(*) FROM problem WHERE state='open' AND source='reader-watch')`, orphanTaskID).
+			Scan(&orphanOpenQuestions, &groupedAfter, &readerWatchAfter); err != nil ||
+			orphanOpenQuestions != 0 || groupedAfter != groupedBefore || readerWatchAfter != readerWatchBefore {
+			t.Fatalf("%s: recreated card or grouped alert on cancelled task: taskOpen=%d grouped=%d->%d readerWatch=%d->%d err=%v",
+				phase, orphanOpenQuestions, groupedBefore, groupedAfter, readerWatchBefore, readerWatchAfter, err)
+		}
+	}
 	tx, err := e.ownerStore.pool.Begin(e.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -833,6 +846,8 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 		_ = tx.Rollback(e.ctx)
 		t.Fatalf("watchdog under concurrent task lock: %v", err)
 	}
+	// Check immediately after the locked pass, before cancellation commits or any later cleanup pass runs.
+	assertWatchdogQuiet("under concurrent task lock")
 	if _, err := tx.Exec(e.ctx, `UPDATE task SET state='cancelled' WHERE id=$1`, orphanTaskID); err != nil {
 		_ = tx.Rollback(e.ctx)
 		t.Fatal(err)
@@ -845,18 +860,58 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("escalateCriticalProblem after task cancelled: %v", err)
 	}
+	assertWatchdogQuiet("after cancellation commit")
 	if err := e.appStore.Write(e.ctx, nil, []string{"problems:watch"}, problemsWatch); err != nil {
 		t.Fatal(err)
 	}
-	var orphanOpenQuestions, groupedAfter, readerWatchAfter int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
-		(SELECT count(*) FROM question WHERE task_id=$1 AND state='open'),
-		(SELECT count(*) FROM question WHERE state='open' AND task_id IS NULL),
-		(SELECT count(*) FROM problem WHERE state='open' AND source='reader-watch')`, orphanTaskID).
-		Scan(&orphanOpenQuestions, &groupedAfter, &readerWatchAfter); err != nil ||
-		orphanOpenQuestions != 0 || groupedAfter != groupedBefore || readerWatchAfter != readerWatchBefore {
-		t.Fatalf("problemsWatch recreated card or grouped alert on cancelled task: taskOpen=%d grouped=%d->%d readerWatch=%d->%d err=%v",
-			orphanOpenQuestions, groupedBefore, groupedAfter, readerWatchBefore, readerWatchAfter, err)
+	assertWatchdogQuiet("after problemsWatch")
+
+	// 2a-ii. Busy active task must not cause reconcileUnavailableReaders to close an existing reader-watch alert.
+	busyID, busySID, busyRun := newID(), newID(), newID()
+	lifecycleTask(t, e, busyID, busySID, busyRun, "succeeded")
+	lifecycleSQL(t, e, "UPDATE task SET project_id='specq' WHERE id=$1", busyID)
+	busyTarget := targetOf(busyID, busySID, busyRun, "47")
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		task, err := taskLoad(q, busyID)
+		if err != nil {
+			return err
+		}
+		return deliveryRecoveryProblem(q, task, busyTarget, head, deliveryRoute, "No eligible route")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var busyProblemID, busyCardID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id, question_id FROM problem WHERE cause=$1 AND state='open'`,
+		taskRecoveryCause(busyID, deliveryRecoveryCause)).Scan(&busyProblemID, &busyCardID); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `UPDATE question SET state='withdrawn' WHERE id=$1`, busyCardID)
+	lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id='stopped-duty-bot', opened_at=now()-interval '2 hours' WHERE id=$1`, busyProblemID)
+	if err := e.appStore.Write(e.ctx, nil, []string{"problems:watch"}, problemsWatch); err != nil {
+		t.Fatal(err)
+	}
+	var alertID, alertQuestionID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id, coalesce(question_id,'') FROM problem WHERE cause='problem:reader-unavailable:stopped' AND state='open'`).
+		Scan(&alertID, &alertQuestionID); err != nil || alertQuestionID == "" {
+		t.Fatalf("expected open reader-watch alert with question for active task: id=%q q=%q err=%v", alertID, alertQuestionID, err)
+	}
+	busyTx, err := e.ownerStore.pool.Begin(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := busyTx.Exec(e.ctx, `SELECT 1 FROM task WHERE id=$1 FOR UPDATE`, busyID); err != nil {
+		_ = busyTx.Rollback(e.ctx)
+		t.Fatal(err)
+	}
+	if err := e.appStore.Write(e.ctx, nil, []string{"problems:watch"}, problemsWatch); err != nil {
+		_ = busyTx.Rollback(e.ctx)
+		t.Fatal(err)
+	}
+	_ = busyTx.Rollback(e.ctx)
+	var alertState, alertQState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT p.state, q.state::text FROM problem p JOIN question q ON q.id=p.question_id WHERE p.id=$1`, alertID).
+		Scan(&alertState, &alertQState); err != nil || alertState != "open" || alertQState != "open" {
+		t.Fatalf("busy active task closed or withdrew valid reader-watch alert: problem=%q question=%q err=%v", alertState, alertQState, err)
 	}
 
 	// 2b. Live task_cancel also closes a delivery-nonconvergence Problem whose Fleet card was withdrawn earlier.
