@@ -883,7 +883,7 @@ func TestProblemDutyActionsCount(t *testing.T) {
 	// 5. Three quiet wakes still give stuck.
 	pStuck := raiseDigest("problem:digest:three-quiet-wakes")
 	wakeRun := newBotRun()
-	for i := 1; i <= problemStuckWakes; i++ {
+	for i := 1; i <= 3; i++ {
 		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			return recordProblemWake(q, []string{pStuck.ID}, wakeRun, false)
 		}); err != nil {
@@ -895,7 +895,7 @@ func TestProblemDutyActionsCount(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantPhase := "new"
-		if i == problemStuckWakes {
+		if i == 3 {
 			wantPhase = "stuck"
 		}
 		if phase != wantPhase || int(wakes) != i {
