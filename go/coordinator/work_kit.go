@@ -331,7 +331,7 @@ func oldestDueOf(cs []*kitClaim) time.Time {
 	return oldest
 }
 
-func (k *workKit) finishPassBusy(ctx context.Context, q *kitQueue, now time.Time, pb *kitPassBusy) {
+func (k *workKit) finishPassBusy(ctx context.Context, q *kitQueue, now time.Time, pb *kitPassBusy) error {
 	pb.mu.Lock()
 	hadSkip, fallbackLock := pb.hadSkip, pb.lock
 	skipped := pb.skipped
@@ -342,41 +342,36 @@ func (k *workKit) finishPassBusy(ctx context.Context, q *kitQueue, now time.Time
 	if hadSkip && len(skipped) > 0 {
 		// Revalidate the identity and revision of skipped claims so a wake that was
 		// concurrently resolved or rescheduled cannot raise a false stall or be
-		// misattributed to another unattempted wake.
+		// misattributed to another unattempted wake. On read failure, keep current
+		// stall state unchanged and report the error through queue bookkeeping.
 		var still []*kitClaim
 		if err := k.read(ctx, func(r *Request) error {
 			var err error
 			still, err = q.Due(r, now, q.Limit)
 			return err
-		}); err == nil {
-			matched := false
-			for _, c := range still {
-				sc, ok := skipped[c.Key]
-				if !ok || !kitGuardEqual(c.Guard, sc.guard) {
-					continue
-				}
-				matched = true
-				due := c.DueAt
-				if due.IsZero() {
-					due = sc.dueAt
-				}
-				if oldestDue.IsZero() || due.Before(oldestDue) {
-					oldestDue = due
-					lock = sc.lock
-				}
+		}); err != nil {
+			return fmt.Errorf("work %s busy recheck: %w", q.Name, err)
+		}
+		matched := false
+		for _, c := range still {
+			sc, ok := skipped[c.Key]
+			if !ok || !kitGuardEqual(c.Guard, sc.guard) {
+				continue
 			}
-			if !matched {
-				hadSkip = false
-				oldestDue = time.Time{}
-				lock = ""
+			matched = true
+			due := c.DueAt
+			if due.IsZero() {
+				due = sc.dueAt
 			}
-		} else {
-			for _, sc := range skipped {
-				if oldestDue.IsZero() || sc.dueAt.Before(oldestDue) {
-					oldestDue = sc.dueAt
-					lock = sc.lock
-				}
+			if oldestDue.IsZero() || due.Before(oldestDue) {
+				oldestDue = due
+				lock = sc.lock
 			}
+		}
+		if !matched {
+			hadSkip = false
+			oldestDue = time.Time{}
+			lock = ""
 		}
 	}
 	k.mu.Lock()
@@ -385,17 +380,18 @@ func (k *workKit) finishPassBusy(ctx context.Context, q *kitQueue, now time.Time
 	if !hadSkip {
 		h.busySince = time.Time{}
 		h.busyLock = ""
-		return
+		return nil
 	}
 	if !oldestDue.IsZero() {
 		h.busySince = oldestDue
 		h.busyLock = lock
-		return
+		return nil
 	}
 	if h.busySince.IsZero() {
 		h.busySince = now
 		h.busyLock = lock
 	}
+	return nil
 }
 
 func (k *workKit) noteBusySkip(q *kitQueue, lock string, dueAt time.Time) {
@@ -492,7 +488,7 @@ func (k *workKit) passQueue(ctx context.Context, q *kitQueue) error {
 	pb := &kitPassBusy{}
 	stepErr, bookErr := k.run(context.WithValue(ctx, kitPassBusyKey{}, pb), q, now, claims)
 	if ctx.Err() == nil {
-		k.finishPassBusy(ctx, q, now, pb)
+		bookErr = errors.Join(bookErr, k.finishPassBusy(ctx, q, now, pb))
 	}
 	if bookErr != nil {
 		k.sick(q, now)
@@ -968,7 +964,7 @@ func workStalled(a *App) (contract.Finding, bool) {
 			if lock == "" {
 				lock = "unknown"
 			}
-			busy = append(busy, fmt.Sprintf("%s (lock %s for %s)", h.Queue, lock, age))
+			busy = append(busy, fmt.Sprintf("%s (overdue %s, lock %s)", h.Queue, age, lock))
 			qStalled = true
 		}
 		if qStalled {

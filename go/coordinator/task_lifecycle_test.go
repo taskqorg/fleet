@@ -4298,6 +4298,33 @@ func TestWorkStalledPartialStarvation(t *testing.T) {
 	if f, ok := workStalled(e.app); ok {
 		t.Fatalf("stale resolved claim raised false work-stalled finding (misattributed to unattempted wake): %+v", f)
 	}
+
+	// A failed busy recheck must propagate through queue bookkeeping without raising a false work-stalled finding.
+	recheckCalls := 0
+	errRecheckQ := &kitQueue{
+		Name:   "recheck-error-test",
+		Period: 5 * time.Second,
+		Limit:  1,
+		Due: func(r *Request, now time.Time, limit int) ([]*kitClaim, error) {
+			recheckCalls++
+			if recheckCalls == 2 {
+				return nil, errors.New("recheck read failed")
+			}
+			return []*kitClaim{{Key: "task:" + staleTask, Guard: []any{int32(0)}, DueAt: oldDue}}, nil
+		},
+		Step: func(*Request, time.Time, *kitClaim) error {
+			return fmt.Errorf("%w: %w", errKitSkip, advisoryBusyError(DISPATCH))
+		},
+		Retry: kitRetry{Table: "task_wake", Key: "id", Guard: "false", Class: func(error) string { return "err" }},
+	}
+	k.queues = append(k.queues, errRecheckQ)
+	k.health[errRecheckQ.Name] = &kitHealthState{}
+	if err := k.passQueue(ctx, errRecheckQ); err == nil {
+		t.Fatal("expected passQueue error when busy recheck fails")
+	}
+	if f, ok := workStalled(e.app); ok {
+		t.Fatalf("failed busy recheck raised false work-stalled finding: %+v", f)
+	}
 }
 
 // Requirement: under mixed GLOBAL, DISPATCH, and GLOBAL+DISPATCH contention, an overdue wake commits within two passes
