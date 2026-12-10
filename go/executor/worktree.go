@@ -122,13 +122,24 @@ func reportedRoots() []string {
 }
 
 // hostEnvironment selects this host's environment for the primary repository, preferring an
-// explicitly labelled repo match over an unlabelled fallback so checkout, credentials, and publishing agree.
+// explicitly labelled repo match with a checkout path over an unlabelled fallback so checkout,
+// credentials, and publishing agree.
 func hostEnvironment(project contract.ProjectContext, host string) (*contract.ProjectEnvironment, *contract.ProjectRepo) {
+	if en, repo := hostEnvironmentFor(project, host, true); en != nil {
+		return en, repo
+	}
+	return hostEnvironmentFor(project, host, false)
+}
+
+func hostEnvironmentFor(project contract.ProjectContext, host string, requireCheckout bool) (*contract.ProjectEnvironment, *contract.ProjectRepo) {
 	primary := gitRepo(project, nil)
+	hasPath := func(en *contract.ProjectEnvironment) bool {
+		return !requireCheckout || (en.CheckoutPath != nil && *en.CheckoutPath != "")
+	}
 	var fallback *contract.ProjectEnvironment
 	for i := range project.Environments {
 		en := &project.Environments[i]
-		if str0(en.HostId) != host {
+		if str0(en.HostId) != host || !hasPath(en) {
 			continue
 		}
 		if primary != nil && primary.Id != nil && en.Repo != nil && *en.Repo == *primary.Id {
@@ -143,7 +154,7 @@ func hostEnvironment(project contract.ProjectContext, host string) (*contract.Pr
 	}
 	for i := range project.Environments {
 		en := &project.Environments[i]
-		if str0(en.HostId) == host {
+		if str0(en.HostId) == host && hasPath(en) {
 			return en, gitRepo(project, en.Repo)
 		}
 	}
@@ -155,7 +166,7 @@ func repoPath(workingDirectory *string, project contract.ProjectContext, host st
 	if workingDirectory != nil {
 		return *workingDirectory, true
 	}
-	if en, _ := hostEnvironment(project, host); en != nil && en.CheckoutPath != nil {
+	if en, _ := hostEnvironmentFor(project, host, true); en != nil && en.CheckoutPath != nil && *en.CheckoutPath != "" {
 		return *en.CheckoutPath, true
 	}
 	return "", false

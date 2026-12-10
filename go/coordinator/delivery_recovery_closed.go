@@ -163,6 +163,25 @@ func problemMatchesClosedChange(q *Request, open db.Problem, changeKey string) b
 	return false
 }
 
+// closeDeliveryProblemForChange closes the task's delivery Problem only when it belongs to changeKey
+// (or carries no change key), so an older in-flight PR cannot clear a newer PR's open decision.
+func closeDeliveryProblemForChange(q *Request, taskID, changeKey string) error {
+	cause := taskRecoveryCause(taskID, deliveryRecoveryCause)
+	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var d map[string]string
+	_ = json.Unmarshal(open.Data, &d)
+	if d["change"] != "" && d["change"] != changeKey {
+		return nil
+	}
+	return problemClose(q, cause)
+}
+
 func closeSupersededClosedChangeProblemInTx(q *Request, taskID, changeKey string) error {
 	cause := taskRecoveryCause(taskID, deliveryRecoveryCause)
 	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
@@ -790,7 +809,8 @@ func readLiveGitLabMR(ctx context.Context, a *App, project string, cc *closedCha
 		return mr, err
 	}
 	owner, _, _ := strings.Cut(cc.Repo, "/")
-	raw, err := readGitlab(ctx, a, project, cc.Host, owner, connection, "delivery_mr", map[string]string{
+	liveCtx := context.WithValue(ctx, forgePollRepoKey{}, nil)
+	raw, err := readGitlab(liveCtx, a, project, cc.Host, owner, connection, "delivery_mr", map[string]string{
 		"project_id": url.PathEscape(cc.Repo),
 		"mr_iid":     cc.Number,
 	}, 0)
@@ -822,7 +842,8 @@ func readLiveGitLabBranch(ctx context.Context, a *App, project string, cc *close
 		return false, err
 	}
 	owner, _, _ := strings.Cut(cc.Repo, "/")
-	raw, err := readGitlab(ctx, a, project, cc.Host, owner, connection, "delivery_branch", map[string]string{
+	liveCtx := context.WithValue(ctx, forgePollRepoKey{}, nil)
+	raw, err := readGitlab(liveCtx, a, project, cc.Host, owner, connection, "delivery_branch", map[string]string{
 		"project_id": url.PathEscape(cc.Repo),
 		"branch":     cc.Branch,
 	}, 0)

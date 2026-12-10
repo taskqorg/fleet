@@ -296,7 +296,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return problem(deliveryHeld, "The task is Held")
 	}
 	if o.work(true).code == "" && o.head != "" && !o.closed && readErr == nil {
-		return problemClose(q, taskRecoveryCause(id, deliveryRecoveryCause))
+		return closeDeliveryProblemForChange(q, id, target.key())
 	}
 	if o.closed && readErr == nil && !target.latestChange {
 		return closeSupersededClosedChangeProblemInTx(q, id, target.key())

@@ -1074,12 +1074,20 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		}
 	}
 	if startRepo != "" {
-		// Pin placement to the closed change's exact repository so host checkout, git connection, and forge checks agree.
+		// Pin placement to the closed change's exact repository and compatible environments so host checkout,
+		// git connection, and forge checks all evaluate the same repository.
 		for _, r := range settings.Repos {
 			if ref, ok := contract.ParseRepoRemote(r.Remote, r.Forge, r.Host); ok {
 				full := ref.Provider + ":" + ref.Host + "/" + ref.Slug
 				if strings.EqualFold(full, startRepo) || (!strings.Contains(startRepo, ":") && strings.EqualFold(ref.Slug, startRepo)) {
 					settings.Repos = []projectRepo{r}
+					filtered := settings.Environments[:0:0]
+					for _, en := range settings.Environments {
+						if en.Repo == nil || *en.Repo == r.ID {
+							filtered = append(filtered, en)
+						}
+					}
+					settings.Environments = filtered
 					break
 				}
 			}
