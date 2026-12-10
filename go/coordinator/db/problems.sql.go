@@ -661,7 +661,7 @@ SELECT EXISTS (
    OR EXISTS (
     SELECT 1 FROM telegram_outbox o
     WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend')
-     AND (o.state = 'sent' OR (o.state = 'pending' AND coalesce(o.error, '') LIKE 'send-in-flight:%'))
+     AND o.state IN ('sent', 'unknown')
    )
   )
   AND coalesce((q.data->>'notifyCycle')::int, 0) = $2::int

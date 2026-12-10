@@ -1208,6 +1208,28 @@ WHERE (q.state='open' OR $3::boolean AND $4::text IS NOT NULL)
   AND (NOT $5::boolean OR q.data ? 'stallEscalation')
   AND (q.task_id IS NULL OR t.id IS NOT NULL)
   AND (
+    push.id IS NOT NULL
+    OR NOT EXISTS (
+      SELECT 1 FROM question prev
+      JOIN telegram_outbox o ON o.id IN ('q:' || prev.id, 'qp:' || prev.id, 'qp:' || prev.id || ':resend')
+      WHERE q.data ? 'problemId'
+        AND prev.id <> q.id
+        AND prev.data->>'problemId' = q.data->>'problemId'
+        AND coalesce((prev.data->>'notifyCycle')::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
+        AND (
+          coalesce(q.data->>'notifySeverity', '') <> 'critical'
+          OR (
+            coalesce(prev.data->>'notifySeverity', '') = 'critical'
+            AND coalesce((prev.data->>'notifyRiseSeq')::int, 0) >= coalesce((q.data->>'notifyRiseSeq')::int, 0)
+          )
+        )
+        AND (
+          o.state IN ('sent', 'unknown')
+          OR (o.state = 'pending' AND coalesce(o.error, '') LIKE 'send-in-flight:%')
+        )
+    )
+  )
+  AND (
     $4::text IS NOT NULL AND push.state='sent'
     OR (
       coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
@@ -1522,6 +1544,25 @@ WHERE q.state = 'open' AND (q.asked_at > clock_timestamp() - interval '2 days' O
   AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
   AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend'))
+  AND NOT EXISTS (
+    SELECT 1 FROM question prev
+    JOIN telegram_outbox o ON o.id IN ('q:' || prev.id, 'qp:' || prev.id, 'qp:' || prev.id || ':resend')
+    WHERE q.data ? 'problemId'
+      AND prev.id <> q.id
+      AND prev.data->>'problemId' = q.data->>'problemId'
+      AND coalesce((prev.data->>'notifyCycle')::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
+      AND (
+        coalesce(q.data->>'notifySeverity', '') <> 'critical'
+        OR (
+          coalesce(prev.data->>'notifySeverity', '') = 'critical'
+          AND coalesce((prev.data->>'notifyRiseSeq')::int, 0) >= coalesce((q.data->>'notifyRiseSeq')::int, 0)
+        )
+      )
+      AND (
+        o.state IN ('sent', 'unknown')
+        OR (o.state = 'pending' AND coalesce(o.error, '') LIKE 'send-in-flight:%')
+      )
+  )
 ORDER BY q.seq
 `
 

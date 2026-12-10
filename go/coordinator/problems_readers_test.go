@@ -870,19 +870,59 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE id = 'q:q-undelivered-1'`).Scan(&droppedCount); err != nil || droppedCount != 0 {
 		t.Fatalf("expected withdrawn room card outbox row to be dropped at send time, count=%d (%v)", droppedCount, err)
 	}
-	// If a room card is already fenced send-in-flight when withdrawn, its replacement must suppress a second alert.
+	// Overlap settlement checks for an in-flight room card (q:q-undelivered-1):
+	// 1) While send-in-flight is active, the replacement is NOT permanently muted (suppressTelegram != true)
+	//    but is deferred by TelegramPrivateDecisions until the old attempt settles.
+	// 2) After a definite refusal (fence cleared, retry drops withdrawn row), the replacement becomes eligible.
+	// 3) After an unconfirmed send (state = 'unknown'), ProblemNotifiedInCycle suppresses any duplicate.
 	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state, error)
 	 VALUES ('q:q-undelivered-1', 1001, 'text', 'In-flight room card', 'pending', 'send-in-flight:')`)
-	var inFlightNotified bool
+	write(func(q *Request) error {
+		cards, err := q.db().TelegramPrivateDecisions(q.ctx(), db.TelegramPrivateDecisionsParams{})
+		if err != nil {
+			return err
+		}
+		for _, c := range cards {
+			if c.ID == undeliveredReplacementID {
+				t.Fatalf("expected replacement %s to be deferred while sibling q: card is send-in-flight", undeliveredReplacementID)
+			}
+		}
+		return nil
+	})
+	// Definite refusal clears send-in-flight; retry drops withdrawn row -> replacement becomes eligible.
+	exec(`UPDATE telegram_outbox SET error = '429 retry' WHERE id = 'q:q-undelivered-1'`)
+	write(func(q *Request) error {
+		if err := telegramSendStep(q, time.Now().UTC(), &kitClaim{Key: "q:q-undelivered-1"}); err != nil {
+			return err
+		}
+		cards, err := q.db().TelegramPrivateDecisions(q.ctx(), db.TelegramPrivateDecisionsParams{})
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, c := range cards {
+			if c.ID == undeliveredReplacementID {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected replacement %s to become eligible after definite refusal dropped withdrawn sibling", undeliveredReplacementID)
+		}
+		return nil
+	})
+	// Unconfirmed send settled as 'unknown' must count as notified in cycle (preventing duplicate alerts).
+	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state, error)
+	 VALUES ('q:q-undelivered-1', 1001, 'text', 'Unconfirmed room card', 'unknown', 'interrupted')`)
+	var unknownNotified bool
 	write(func(q *Request) error {
 		var err error
-		inFlightNotified, err = q.db().ProblemNotifiedInCycle(q.ctx(), db.ProblemNotifiedInCycleParams{
+		unknownNotified, err = q.db().ProblemNotifiedInCycle(q.ctx(), db.ProblemNotifiedInCycleParams{
 			ProblemID: "p-undelivered", Reopened: 0, Severity: string(contract.ProblemSeverityNormal),
 		})
 		return err
 	})
-	if !inFlightNotified {
-		t.Fatalf("expected fenced send-in-flight room card to count as notified in cycle")
+	if !unknownNotified {
+		t.Fatalf("expected unconfirmed 'unknown' outbox row to count as notified in cycle")
 	}
 	// Site-access approval with different siteAccessKeys must NOT redirect an answer from a withdrawn card.
 	exec(`INSERT INTO question (id, kind, project_id, text, options, asked_by, addressed_to, state, cause, data)
