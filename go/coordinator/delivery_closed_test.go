@@ -1301,6 +1301,8 @@ func TestDeliveryClosedProblemRecoverRetryEligibility(t *testing.T) {
 	defer obs.SetSink(nil)
 
 	deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+	// Repeat poll on the same closed change must evaluate the persisted linked Problem and not emit a false dead end.
+	deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
 
 	var problemID, qid, problemText string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT p.id, p.question_id, p.text
