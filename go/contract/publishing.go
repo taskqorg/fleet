@@ -1,10 +1,12 @@
 package contract
 
 import (
+	"fmt"
 	"net"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 )
 
 // PublishingMergeRefused prefixes a confirmed provider refusal in a publishing host receipt.
@@ -238,4 +240,141 @@ func ValidPublishingSHA(s string) bool {
 // CIRerunProvider marks the provider for which the PR and attempt fences are implemented.
 func CIRerunProvider(ref RepoRef) bool {
 	return ref.Provider == "github" && ref.Host == "github.com"
+}
+
+// BaseStateClass classifies a pull/merge request's position relative to its target branch.
+type BaseStateClass string
+
+const (
+	BaseStateCurrent  BaseStateClass = "current"
+	BaseStateBehind   BaseStateClass = "behind"
+	BaseStateConflict BaseStateClass = "conflict"
+	BaseStateUnknown  BaseStateClass = "unknown"
+)
+
+// BaseStateObservation records the classified base state together with the exact head and read time.
+type BaseStateObservation struct {
+	Class  BaseStateClass
+	Raw    string
+	Head   string
+	ReadAt time.Time
+}
+
+// ForgeBaseState classifies forge mergeability fields into current, behind, conflict or unknown.
+// Unknown is never reported as conflict or current.
+func ForgeBaseState(provider, mergeable, mergeState string, hasConflicts bool, head string, readAt time.Time) BaseStateObservation {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	mRaw := strings.TrimSpace(mergeable)
+	sRaw := strings.TrimSpace(mergeState)
+	m := strings.ToLower(mRaw)
+	s := strings.ToLower(sRaw)
+	switch p {
+	case "github":
+		if hasConflicts || m == "false" || m == "conflicting" || s == "dirty" {
+			raw := sRaw
+			if s != "dirty" {
+				if m == "conflicting" {
+					raw = mRaw
+				} else if m == "false" {
+					raw = "CONFLICTING"
+				} else {
+					raw = "DIRTY"
+				}
+			}
+			return BaseStateObservation{Class: BaseStateConflict, Raw: raw, Head: head, ReadAt: readAt}
+		}
+		if s == "behind" {
+			return BaseStateObservation{Class: BaseStateBehind, Raw: sRaw, Head: head, ReadAt: readAt}
+		}
+		if m == "" || m == "unknown" || s == "" || s == "unknown" {
+			raw := sRaw
+			if raw == "" {
+				raw = mRaw
+			}
+			return BaseStateObservation{Class: BaseStateUnknown, Raw: raw, Head: head, ReadAt: readAt}
+		}
+		if (m == "true" || m == "mergeable") && (s == "clean" || s == "unstable" || s == "blocked" || s == "has_hooks" || s == "draft") {
+			return BaseStateObservation{Class: BaseStateCurrent, Raw: sRaw, Head: head, ReadAt: readAt}
+		}
+		return BaseStateObservation{Class: BaseStateUnknown, Raw: sRaw, Head: head, ReadAt: readAt}
+	case "gitlab":
+		if hasConflicts || s == "conflict" {
+			raw := sRaw
+			if s != "conflict" {
+				raw = "has_conflicts"
+			}
+			return BaseStateObservation{Class: BaseStateConflict, Raw: raw, Head: head, ReadAt: readAt}
+		}
+		if s == "need_rebase" {
+			return BaseStateObservation{Class: BaseStateBehind, Raw: sRaw, Head: head, ReadAt: readAt}
+		}
+		switch s {
+		case "", "checking", "unchecked", "preparing", "cannot_be_merged_recheck", "approvals_syncing":
+			return BaseStateObservation{Class: BaseStateUnknown, Raw: sRaw, Head: head, ReadAt: readAt}
+		}
+		switch m {
+		case "checking", "unchecked", "preparing", "cannot_be_merged_recheck":
+			return BaseStateObservation{Class: BaseStateUnknown, Raw: mRaw, Head: head, ReadAt: readAt}
+		}
+		switch s {
+		case "mergeable", "can_be_merged", "ci_must_pass", "ci_still_running", "draft_status",
+			"not_approved", "discussions_not_resolved", "blocked_status", "requested_changes",
+			"status_checks_must_pass", "external_status_checks", "policies_denied", "not_open":
+			return BaseStateObservation{Class: BaseStateCurrent, Raw: sRaw, Head: head, ReadAt: readAt}
+		}
+		return BaseStateObservation{Class: BaseStateUnknown, Raw: sRaw, Head: head, ReadAt: readAt}
+	default:
+		return BaseStateObservation{Class: BaseStateUnknown, Raw: sRaw, Head: head, ReadAt: readAt}
+	}
+}
+
+func shortBaseHead(head string) string {
+	head = strings.TrimSpace(head)
+	if len(head) > 7 {
+		return head[:7]
+	}
+	if head == "" {
+		return "unknown"
+	}
+	return head
+}
+
+// FormatBaseAdvice formats the single advisory line for base drift, stating cost and timing.
+// Returns empty when no advice applies (current, unknown, or behind without an up-to-date requirement).
+func FormatBaseAdvice(obs BaseStateObservation, baseBranch string, upToDateRequired bool) string {
+	base := strings.TrimSpace(baseBranch)
+	if base == "" {
+		base = "main"
+	}
+	when := "time unknown"
+	if !obs.ReadAt.IsZero() {
+		when = obs.ReadAt.UTC().Format("15:04") + " UTC"
+	}
+	head := shortBaseHead(obs.Head)
+	switch obs.Class {
+	case BaseStateConflict:
+		raw := strings.TrimSpace(obs.Raw)
+		if raw == "" {
+			raw = "conflict"
+		}
+		return fmt.Sprintf("base: conflicts with %s (forge: %s, read %s for head %s). A review of this head will be invalidated by the rebase you need. Rebase before the next review request. Fleet will not rebase this; you decide.",
+			base, raw, when, head)
+	case BaseStateBehind:
+		if !upToDateRequired {
+			return ""
+		}
+		raw := strings.TrimSpace(obs.Raw)
+		if raw == "" {
+			raw = "behind"
+		}
+		return fmt.Sprintf("base: behind %s (forge: %s, read %s for head %s). Rebase before mark_ready. Fleet will not rebase this; you decide.",
+			base, raw, when, head)
+	default:
+		return ""
+	}
+}
+
+// FormatBaseUnknown formats the advisory line when no base-state record exists for a head.
+func FormatBaseUnknown(head string) string {
+	return fmt.Sprintf("base: unknown (no forge base state recorded for head %s).", shortBaseHead(head))
 }

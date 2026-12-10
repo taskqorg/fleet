@@ -177,7 +177,7 @@ func deliveryAlternateRoute(q *Request, s *agentSession, previous *agentExecutio
 }
 
 func workerDeliveryCompletion(q *Request, eid string) (deliveryRecoveryWork, error) {
-	raw, err := q.db().DeliveryCompletionReceipt(q.ctx(), eid)
+	row, err := q.db().DeliveryCompletionReceipt(q.ctx(), eid)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return deliveryRecoveryWork{}, nil
 	}
@@ -185,7 +185,7 @@ func workerDeliveryCompletion(q *Request, eid string) (deliveryRecoveryWork, err
 		return deliveryRecoveryWork{}, err
 	}
 	var record contract.PublishingHostRecord
-	if err := json.Unmarshal(raw, &record); err != nil {
+	if err := json.Unmarshal(row.Value, &record); err != nil {
 		return deliveryRecoveryWork{}, err
 	}
 	switch record.State {
@@ -193,10 +193,29 @@ func workerDeliveryCompletion(q *Request, eid string) (deliveryRecoveryWork, err
 	default:
 		return deliveryRecoveryWork{}, nil
 	}
-	if record.IsDraft {
-		return deliveryRecoveryWork{deliveryDraft, "The published change is still a draft. Mark it ready using project publishing."}, nil
-	}
 	facts := publishingFacts(record)
+	base := baseStateFromPublishingRecord(record, facts, publishingRecordReadAt(record, row.At))
+	baseBranch := firstString(deref(record.BaseBranch), "main")
+	if cached, ok := lookupDeliveryBaseObservation(deref(record.ProjectId), record.Provider, record.Host, record.Repo, record.Number, record.HeadSha); ok {
+		if !publishingHasBaseFields(record, facts) || cached.obs.ReadAt.After(base.ReadAt) {
+			base = cached.obs
+			baseBranch = firstString(cached.baseBranch, baseBranch)
+		}
+	}
+	if base.Class == baseStateConflict {
+		return deliveryRecoveryWork{
+			code:     deliveryRebase,
+			evidence: formatBaseAdvice(base, baseBranch, false),
+			advisory: true,
+		}, nil
+	}
+	if record.IsDraft {
+		msg := "The published change is still a draft. Mark it ready using project publishing."
+		if advice := formatBaseAdvice(base, baseBranch, forgeRequiresUpToDate(base)); advice != "" {
+			msg = advice + "\n" + msg
+		}
+		return deliveryRecoveryWork{code: deliveryDraft, evidence: msg}, nil
+	}
 	checks, _ := publishingChecks(record, facts)
 	if record.Provider == "github" && record.Repo == githubPublicRepo {
 		checks = contract.ThreadDeliveryStageUnknown
@@ -209,7 +228,7 @@ func workerDeliveryCompletion(q *Request, eid string) (deliveryRecoveryWork, err
 		}
 	}
 	if checks == contract.ThreadDeliveryStageChecksFailed {
-		return deliveryRecoveryWork{deliveryCheckFailed, "The published change has a failed required check or pipeline. Read its current publishing status and resolve the failing check."}, nil
+		return deliveryRecoveryWork{code: deliveryCheckFailed, evidence: "The published change has a failed required check or pipeline. Read its current publishing status and resolve the failing check."}, nil
 	}
 	ref := contract.RepoRef{Provider: record.Provider, Host: record.Host, Slug: record.Repo}
 	reviewed, err := deliveryRecoveryReviewed(q, deref(record.ProjectId), ref, record.Branch, record.HeadSha)
@@ -220,5 +239,5 @@ func workerDeliveryCompletion(q *Request, eid string) (deliveryRecoveryWork, err
 	if err != nil || requested {
 		return deliveryRecoveryWork{}, err
 	}
-	return deliveryRecoveryWork{deliveryReview, "Request the project's review for the published change's current head before reporting success."}, nil
+	return deliveryRecoveryWork{code: deliveryReview, evidence: "Request the project's review for the published change's current head before reporting success."}, nil
 }

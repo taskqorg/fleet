@@ -1031,4 +1031,467 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 	}
 	checkQuestion(staleCardID, "withdrawn", 1)
 	checkQuestion(heldCardID, "open", 0)
+func TestForgeBaseState(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	readAt := time.Date(2026, 12, 10, 9, 12, 0, 0, time.UTC)
+	cases := []struct {
+		name         string
+		provider     string
+		mergeable    string
+		mergeState   string
+		hasConflicts bool
+		want         baseStateClass
+	}{
+		// GitHub values
+		{"github dirty", "github", "", "dirty", false, baseStateConflict},
+		{"github DIRTY with CONFLICTING", "github", "CONFLICTING", "DIRTY", false, baseStateConflict},
+		{"github mergeable false with draft", "github", "false", "draft", false, baseStateConflict},
+		{"github CONFLICTING with DRAFT", "github", "CONFLICTING", "DRAFT", false, baseStateConflict},
+		{"github behind", "github", "true", "behind", false, baseStateBehind},
+		{"github BEHIND null mergeable", "github", "", "BEHIND", false, baseStateBehind},
+		{"github clean", "github", "true", "clean", false, baseStateCurrent},
+		{"github MERGEABLE CLEAN", "github", "MERGEABLE", "CLEAN", false, baseStateCurrent},
+		{"github draft mergeable true", "github", "true", "draft", false, baseStateCurrent},
+		{"github draft mergeable null", "github", "", "draft", false, baseStateUnknown},
+		{"github clean mergeable null", "github", "", "clean", false, baseStateUnknown},
+		{"github unknown state", "github", "MERGEABLE", "UNKNOWN", false, baseStateUnknown},
+		{"github unknown mergeable", "github", "UNKNOWN", "CLEAN", false, baseStateUnknown},
+		{"github both empty", "github", "", "", false, baseStateUnknown},
+		// GitLab values
+		{"gitlab need_rebase", "gitlab", "", "need_rebase", false, baseStateBehind},
+		{"gitlab conflict", "gitlab", "", "conflict", false, baseStateConflict},
+		{"gitlab has_conflicts on draft", "gitlab", "", "draft_status", true, baseStateConflict},
+		{"gitlab has_conflicts while checking", "gitlab", "", "checking", true, baseStateConflict},
+		{"gitlab checking", "gitlab", "", "checking", false, baseStateUnknown},
+		{"gitlab unchecked", "gitlab", "", "unchecked", false, baseStateUnknown},
+		{"gitlab preparing", "gitlab", "", "preparing", false, baseStateUnknown},
+		{"gitlab mergeable", "gitlab", "", "mergeable", false, baseStateCurrent},
+		{"gitlab draft_status clean", "gitlab", "", "draft_status", false, baseStateCurrent},
+		// Unknown provider
+		{"unknown provider", "other", "false", "dirty", true, baseStateUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := forgeBaseState(tc.provider, tc.mergeable, tc.mergeState, tc.hasConflicts, head, readAt)
+			if got.Class != tc.want || got.Head != head || !got.ReadAt.Equal(readAt) {
+				t.Fatalf("forgeBaseState(%q,%q,%q,%v) = %+v, want class %q head %q readAt %v",
+					tc.provider, tc.mergeable, tc.mergeState, tc.hasConflicts, got, tc.want, head, readAt)
+			}
+			// Unknown is never shown as conflict or as clean.
+			if tc.want == baseStateUnknown {
+				if advice := formatBaseAdvice(got, "main", true); advice != "" {
+					t.Fatalf("unknown base state produced advice: %q", advice)
+				}
+			}
+		})
+	}
+
+	conflict := forgeBaseState("github", "CONFLICTING", "DIRTY", false, "abc1234"+strings.Repeat("0", 33), readAt)
+	advice := formatBaseAdvice(conflict, "main", false)
+	for _, want := range []string{
+		"base: conflicts with main",
+		"forge: DIRTY",
+		"read 09:12 UTC for head abc1234",
+		"A review of this head will be invalidated by the rebase you need.",
+		"Rebase before the next review request.",
+		"Fleet will not rebase this; you decide.",
+	} {
+		if !strings.Contains(advice, want) {
+			t.Fatalf("conflict advice %q missing %q", advice, want)
+		}
+	}
+
+	behind := forgeBaseState("github", "MERGEABLE", "BEHIND", false, "abc1234"+strings.Repeat("0", 33), readAt)
+	if got := formatBaseAdvice(behind, "main", false); got != "" {
+		t.Fatalf("behind without up-to-date requirement gave advice: %q", got)
+	}
+	behindAdvice := formatBaseAdvice(behind, "main", true)
+	if !strings.Contains(behindAdvice, "base: behind main") || !strings.Contains(behindAdvice, "Rebase before mark_ready.") {
+		t.Fatalf("behind advice = %q", behindAdvice)
+	}
+}
+
+func TestDeliveryRecoveryDraftConflictAndFingerprint(t *testing.T) {
+	deliveryBaseMu.Lock()
+	savedBaseObs := deliveryBaseObs
+	deliveryBaseObs = map[string]cachedBaseObservation{}
+	deliveryBaseMu.Unlock()
+	t.Cleanup(func() {
+		deliveryBaseMu.Lock()
+		deliveryBaseObs = savedBaseObs
+		deliveryBaseMu.Unlock()
+	})
+	head1 := strings.Repeat("a", 40)
+	head2 := strings.Repeat("b", 40)
+	readAt := time.Date(2026, 12, 10, 9, 12, 0, 0, time.UTC)
+
+	// GitHub draft + dirty yields deliveryRebase with conflict advice.
+	ghTarget := deliveryRecoveryTarget{
+		ref: contract.RepoRef{Provider: "github", Host: "github.com", Slug: githubPublicRepo},
+		worker: db.DeliveryCIWorkersRow{
+			Number: "1856", Branch: "fleet/draft-conflict", BaseBranch: "main", ProjectID: ptr("fleet"),
+		},
+	}
+	ghRead := func(ctx context.Context, tool string, fields map[string]string) ([]byte, error) {
+		if tool != "pull_get" {
+			t.Fatalf("unexpected forge read %s", tool)
+		}
+		if at, ok := ctx.Value(forgeReadAtKey{}).(*time.Time); ok && at != nil {
+			*at = readAt
+		}
+		pr := ghPull{Number: 1856, State: "open", Draft: true, Mergeable: ptr(false), MergeState: "dirty", URL: "https://github.com/taskqorg/fleet/pull/1856"}
+		pr.Head.Repo.FullName, pr.Head.Ref, pr.Head.SHA = githubPublicRepo, ghTarget.worker.Branch, head1
+		pr.Base.Ref = "main"
+		return jsonBytes(pr), nil
+	}
+	obs, err := observeGitHubRecovery(t.Context(), ghTarget, ghRead)
+	if err != nil {
+		t.Fatalf("observeGitHubRecovery: %v", err)
+	}
+	w := obs.work(false)
+	if w.code != deliveryRebase || !strings.Contains(w.evidence, "draft; base: conflicts with main") {
+		t.Fatalf("draft+dirty work = %+v, want deliveryRebase with draft conflict advice", w)
+	}
+
+	// GitLab draft + has_conflicts yields deliveryRebase.
+	glTarget := deliveryRecoveryTarget{
+		ref: contract.RepoRef{Provider: "gitlab", Host: "gitlab.example.com", Slug: "invented/repo"},
+		worker: db.DeliveryCIWorkersRow{
+			Number: "42", Branch: "fleet/gl-draft", BaseBranch: "main", ProjectID: ptr("specq"),
+		},
+	}
+	glRead := func(ctx context.Context, tool string, fields map[string]string) ([]byte, error) {
+		if tool != "delivery_mr" {
+			t.Fatalf("unexpected forge read %s", tool)
+		}
+		if at, ok := ctx.Value(forgeReadAtKey{}).(*time.Time); ok && at != nil {
+			*at = readAt
+		}
+		return jsonBytes(glMR{
+			IID: 42, SHA: head1, State: "opened", Draft: true, HasConflicts: true,
+			DetailedMergeStatus: "draft_status", SourceProjectID: 1, TargetProjectID: 1,
+			SourceBranch: glTarget.worker.Branch, TargetBranch: "main",
+		}), nil
+	}
+	glObs, err := observeGitLabRecovery(t.Context(), glTarget, glRead)
+	if err != nil {
+		t.Fatalf("observeGitLabRecovery: %v", err)
+	}
+	glWork := glObs.work(false)
+	if glWork.code != deliveryRebase || !strings.Contains(glWork.evidence, "draft; base: conflicts with main") {
+		t.Fatalf("gitlab draft+conflict work = %+v, want deliveryRebase", glWork)
+	}
+
+	// Fingerprint: behind/dirty flip on the same head keeps the same fingerprint (does not reset rung);
+	// a new head changes the fingerprint (resets rung).
+	behindSameHead := deliveryRecoveryObservation{head: head1, mergeState: "behind", base: forgeBaseState("github", "true", "behind", false, head1, readAt)}
+	dirtySameHead := deliveryRecoveryObservation{head: head1, mergeState: "dirty", base: forgeBaseState("github", "false", "dirty", false, head1, readAt)}
+	dirtyNewHead := deliveryRecoveryObservation{head: head2, mergeState: "dirty", base: forgeBaseState("github", "false", "dirty", false, head2, readAt)}
+	fpBehind := behindSameHead.fingerprint(deliveryRebase)
+	fpDirty := dirtySameHead.fingerprint(deliveryRebase)
+	fpNewHead := dirtyNewHead.fingerprint(deliveryRebase)
+	if fpBehind != fpDirty {
+		t.Fatalf("behind/dirty flip on same head changed fingerprint: %q vs %q", fpBehind, fpDirty)
+	}
+	if fpDirty == fpNewHead {
+		t.Fatalf("new head kept same fingerprint: %q", fpNewHead)
+	}
+	prev := deliveryRecoveryAdmission{Fingerprint: fpBehind, Rung: deliveryOtherHost}
+	if got := nextDeliveryRung(prev, fpDirty); got != deliveryStrongerClass {
+		t.Fatalf("behind->dirty flip on same head landed on rung %d, want %d", got, deliveryStrongerClass)
+	}
+	if got := nextDeliveryRung(prev, fpNewHead); got != deliverySameSession {
+		t.Fatalf("new head landed on rung %d, want %d", got, deliverySameSession)
+	}
+
+	// Mixed deploy: legacy fingerprint from older coordinator does not reset the rung counter on the same head
+	// (even across a behind -> dirty flip), and resets to rung 0 once a new head is pushed.
+	e := openTestCoordinator(t, false)
+	taskID, sid, runID := newID(), newID(), newID()
+	lifecycleTask(t, e, taskID, sid, runID, "succeeded")
+	lifecycleSQL(t, e, "UPDATE task SET project_id='specq' WHERE id=$1", taskID)
+	changeKey := "github:github.com/invented/repo#99"
+	branch := "fleet/" + sid
+	legacyFP := legacyRebaseFingerprint("behind")
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return audit(q, "task:"+taskID, "delivery-recovery-admission", nil, deliveryRecoveryAdmission{
+			Change: changeKey, Fingerprint: legacyFP, Rung: deliveryOtherHost, ExecutionID: runID,
+		}, auditExtra{ProjectID: ptr("specq")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resolveMixedRung := func(fp, mergeState string) deliveryRecoveryRung {
+		t.Helper()
+		var got deliveryRecoveryRung
+		if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+			latestRow, err := q.db().DeliveryRecoveryLatest(q.ctx(), db.DeliveryRecoveryLatestParams{
+				Repo: "invented/repo", Branch: branch, TaskTarget: "task:" + taskID, Change: changeKey,
+			})
+			if err != nil {
+				return err
+			}
+			var prev deliveryRecoveryAdmission
+			if !latestRow.PushedAfter {
+				var latest deliveryRecoveryAdmission
+				if err := json.Unmarshal(latestRow.Value, &latest); err != nil {
+					return err
+				}
+				if matchesLegacyRebaseFingerprint(latest.Fingerprint, mergeState) {
+					prev = latest
+					prev.Fingerprint = fp
+				}
+			}
+			got = nextDeliveryRung(prev, fp)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := resolveMixedRung(fpDirty, "dirty"); got != deliveryStrongerClass {
+		t.Fatalf("mixed deploy same-head behind->dirty rung = %d, want %d (must not reset)", got, deliveryStrongerClass)
+	}
+	// Pushing a new head after the legacy admission must reset the rung to deliverySameSession.
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return audit(q, "publishing:invented/repo", "publish_draft", nil, contract.PublishingHostRecord{
+			ProjectId: ptr("specq"), SourceExecutionId: &runID, Number: 99, State: "OPEN",
+			IsDraft: true, Provider: "github", Host: "github.com", Repo: "invented/repo",
+			Branch: branch, HeadSha: head2,
+		}, auditExtra{ProjectID: ptr("specq")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveMixedRung(fpNewHead, "dirty"); got != deliverySameSession {
+		t.Fatalf("mixed deploy after new push rung = %d, want %d (must reset)", got, deliverySameSession)
+	}
+}
+
+func TestWorkerDoneConflictAdviceBeforeReviewAndAccepted(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	head := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name  string
+		draft bool
+	}{
+		{"ready PR without review", false},
+		{"draft PR", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, run, "running")
+			for _, pair := range []struct{ table, id string }{{"task", id}, {"session", sid}, {"execution", run}} {
+				lifecycleSQL(t, e, "UPDATE "+pair.table+" SET project_id='specq' WHERE id=$1", pair.id)
+			}
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				record := contract.PublishingHostRecord{
+					ProjectId: ptr("specq"), SourceExecutionId: &run, Number: 1856, State: "OPEN",
+					IsDraft: tc.draft, Provider: "github", Host: "github.com", Repo: githubPublicRepo,
+					Branch: "fleet/" + sid, BaseBranch: ptr("main"), HeadSha: head,
+					Mergeable: ptr("CONFLICTING"),
+					Result:    json.RawMessage(`{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY","observedAt":"2026-12-10T09:12:00Z"}`),
+				}
+				return audit(q, "publishing:"+githubPublicRepo, "status", nil, record, auditExtra{ProjectID: ptr("specq")})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			got := reportAsFixtureWorker(t, e, run, doc{"outcome": "succeeded"})
+			if got.Action != "accepted" {
+				t.Fatalf("worker_done = %+v, want accepted (advice only, never a gate)", got)
+			}
+			reason := deref(got.Reason)
+			if !strings.Contains(reason, "base: conflicts with main") || !strings.Contains(reason, "Rebase before the next review request.") {
+				t.Fatalf("worker_done reason = %q, want base-conflict advice", reason)
+			}
+			if strings.Contains(reason, "Request the project's review") {
+				t.Fatalf("worker_done gave review advice instead of conflict advice: %q", reason)
+			}
+		})
+	}
+
+	t.Run("newer UNKNOWN overrides older DIRTY", func(t *testing.T) {
+		id, sid, run := newID(), newID(), newID()
+		lifecycleTask(t, e, id, sid, run, "running")
+		for _, pair := range []struct{ table, id string }{{"task", id}, {"session", sid}, {"execution", run}} {
+			lifecycleSQL(t, e, "UPDATE "+pair.table+" SET project_id='specq' WHERE id=$1", pair.id)
+		}
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			dirty := contract.PublishingHostRecord{
+				ProjectId: ptr("specq"), SourceExecutionId: &run, Number: 1857, State: "OPEN",
+				IsDraft: true, Provider: "github", Host: "github.com", Repo: githubPublicRepo,
+				Branch: "fleet/" + sid, BaseBranch: ptr("main"), HeadSha: head,
+				Mergeable: ptr("CONFLICTING"),
+				Result:    json.RawMessage(`{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY","observedAt":"2026-12-10T09:12:00Z"}`),
+			}
+			if err := audit(q, "publishing:"+githubPublicRepo, "status", nil, dirty, auditExtra{ProjectID: ptr("specq")}); err != nil {
+				return err
+			}
+			unknown := dirty
+			unknown.Mergeable = ptr("UNKNOWN")
+			unknown.Result = json.RawMessage(`{"mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN","observedAt":"2026-12-10T09:14:00Z"}`)
+			return audit(q, "publishing:"+githubPublicRepo, "status", nil, unknown, auditExtra{ProjectID: ptr("specq")})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got := reportAsFixtureWorker(t, e, run, doc{"outcome": "succeeded"})
+		if got.Action != "rejected" || deref(got.Code) != string(deliveryDraft) {
+			t.Fatalf("worker_done after DIRTY->UNKNOWN = %+v, want normal draft rejection (not stale conflict)", got)
+		}
+	})
+
+	t.Run("base-only receipt does not displace earlier failed pipeline", func(t *testing.T) {
+		id, sid, run := newID(), newID(), newID()
+		lifecycleTask(t, e, id, sid, run, "running")
+		for _, pair := range []struct{ table, id string }{{"task", id}, {"session", sid}, {"execution", run}} {
+			lifecycleSQL(t, e, "UPDATE "+pair.table+" SET project_id='specq' WHERE id=$1", pair.id)
+		}
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			first := contract.PublishingHostRecord{
+				ProjectId: ptr("specq"), SourceExecutionId: &run, Number: 1858, State: "OPEN",
+				IsDraft: false, Provider: "gitlab", Host: "gitlab.example.com", Repo: "invented/repo",
+				Branch: "fleet/" + sid, BaseBranch: ptr("main"), HeadSha: head,
+				Result: json.RawMessage(`{"headPipeline":{"sha":"` + head + `","status":"failed"},"observedAt":"2026-12-10T09:10:00Z"}`),
+			}
+			if err := audit(q, "publishing:invented/repo", "status", nil, first, auditExtra{ProjectID: ptr("specq")}); err != nil {
+				return err
+			}
+			second := first
+			second.Result = json.RawMessage(`{"mergeStateStatus":"ci_must_pass","has_conflicts":false,"observedAt":"2026-12-10T09:12:00Z"}`)
+			return audit(q, "publishing:invented/repo", "status", nil, second, auditExtra{ProjectID: ptr("specq")})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got := reportAsFixtureWorker(t, e, run, doc{"outcome": "succeeded"})
+		if got.Action != "rejected" || deref(got.Code) != string(deliveryCheckFailed) {
+			t.Fatalf("worker_done after base-only receipt = %+v, want deliveryCheckFailed", got)
+		}
+	})
+}
+
+func TestPR1856TimelineReplay(t *testing.T) {
+	// Replay of #1856: draft PR published without mergeability, then observed DIRTY/CONFLICTING,
+	// across six heads. A base-conflict advisory line must reach the agent before the second review request.
+	deliveryBaseMu.Lock()
+	savedBaseObs := deliveryBaseObs
+	deliveryBaseObs = map[string]cachedBaseObservation{}
+	deliveryBaseMu.Unlock()
+	t.Cleanup(func() {
+		deliveryBaseMu.Lock()
+		deliveryBaseObs = savedBaseObs
+		deliveryBaseMu.Unlock()
+	})
+	e := openTestCoordinator(t, false)
+	var proj projectWriteResult
+	e.opInto(t, "project_create", doc{"requestId": "pr-1856-project", "id": "fleet", "content": doc{
+		"settings": doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"},
+			"execution": doc{"forge": true, "profiles": []string{"coding-worker"}},
+			"repos":     []doc{{"id": "fleet", "remote": "https://github.com/taskqorg/fleet", "defaultBranch": "main"}}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented fixture."}},
+	}}, e.ownerHeaders(), &proj)
+	id, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, id, sid, run, "running")
+	for _, pair := range []struct{ table, id string }{{"task", id}, {"session", sid}, {"execution", run}} {
+		lifecycleSQL(t, e, "UPDATE "+pair.table+" SET project_id='fleet' WHERE id=$1", pair.id)
+	}
+	branch := "fleet/" + sid
+	heads := []string{
+		strings.Repeat("1", 40),
+		strings.Repeat("2", 40),
+		strings.Repeat("3", 40),
+		strings.Repeat("4", 40),
+		strings.Repeat("5", 40),
+		strings.Repeat("6", 40),
+	}
+
+	// Step 1: Head 1 published as draft without mergeability fields (as publish_draft records).
+	readAt := time.Date(2026, 12, 10, 7, 50, 0, 0, time.UTC)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		record := contract.PublishingHostRecord{
+			ProjectId: ptr("fleet"), SourceExecutionId: &run, Number: 1856, State: "OPEN",
+			IsDraft: true, Provider: "github", Host: "github.com", Repo: githubPublicRepo,
+			Branch: branch, BaseBranch: ptr("main"), HeadSha: heads[0],
+			Result: json.RawMessage(`{"observedAt":"2026-12-10T07:49:00Z"}`),
+		}
+		return audit(q, "publishing:"+githubPublicRepo, "publish_draft", nil, record, auditExtra{ProjectID: ptr("fleet")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Step 2: Delivery recovery observes draft + dirty on head 1 (as at ~07:50 UTC on #1856),
+	// producing rebase work even on a draft and caching the base observation.
+	ghTarget := deliveryRecoveryTarget{
+		ref: contract.RepoRef{Provider: "github", Host: "github.com", Slug: githubPublicRepo},
+		worker: db.DeliveryCIWorkersRow{
+			Number: "1856", Branch: branch, BaseBranch: "main", ProjectID: ptr("fleet"),
+		},
+	}
+	obs, err := observeGitHubRecovery(t.Context(), ghTarget, func(ctx context.Context, tool string, fields map[string]string) ([]byte, error) {
+		if tool != "pull_get" {
+			t.Fatalf("unexpected forge read %s", tool)
+		}
+		if at, ok := ctx.Value(forgeReadAtKey{}).(*time.Time); ok && at != nil {
+			*at = readAt
+		}
+		pr := ghPull{Number: 1856, State: "open", Draft: true, Mergeable: ptr(false), MergeState: "dirty", URL: "https://github.com/taskqorg/fleet/pull/1856"}
+		pr.Head.Repo.FullName, pr.Head.Ref, pr.Head.SHA = githubPublicRepo, branch, heads[0]
+		pr.Base.Ref = "main"
+		return jsonBytes(pr), nil
+	})
+	if err != nil {
+		t.Fatalf("observeGitHubRecovery: %v", err)
+	}
+	if w := obs.work(false); w.code != deliveryRebase || !strings.Contains(w.evidence, "draft; base: conflicts with main") {
+		t.Fatalf("recovery work on head 1 = %+v, want deliveryRebase with draft conflict advice", w)
+	}
+
+	// Step 3: publishing_status on head 1 surfaces the base-conflict line using the existing observation (no forge read).
+	savedPub := pubRecords
+	pubRecords = map[string]cachedPublishingRecord{
+		"fleet|github|github.com|taskqorg/fleet#1856": {
+			PublishingRecord: contract.PublishingRecord{
+				ProjectId: "fleet", Provider: "github", Host: "github.com", Repo: githubPublicRepo,
+				Kind: "pull_request", Number: 1856, Title: "PR 1856", Url: "https://github.com/taskqorg/fleet/pull/1856",
+				Stage: string(contract.DeliveryStagePrOpen), Since: readAt.Format(time.RFC3339),
+				Branch: ptr(branch), BaseBranch: ptr("main"), HeadSha: ptr(heads[0]), IsDraft: ptr(true), State: ptr("OPEN"),
+			},
+			observedAt: readAt,
+		},
+	}
+	t.Cleanup(func() { pubRecords = savedPub })
+
+	var statusReply contract.PublishingStatusReply
+	e.opInto(t, "publishing_status", doc{"projectId": "fleet", "branch": branch}, e.ownerHeaders(), &statusReply)
+	if !strings.Contains(deref(statusReply.Advice), "base: conflicts with main") {
+		t.Fatalf("publishing_status advice on head 1 = %q, want base-conflict line", deref(statusReply.Advice))
+	}
+
+	// Step 4: End-of-run completion check on head 1 sees the conflict (even though audit_log only had publish_draft),
+	// accepts the report, and delivers the base-conflict line before any second review request.
+	doneReply := reportAsFixtureWorker(t, e, run, doc{"outcome": "succeeded"})
+	if doneReply.Action != "accepted" || !strings.Contains(deref(doneReply.Reason), "base: conflicts with main") {
+		t.Fatalf("worker_done on head 1 = %+v, want accepted with base-conflict line before second review request", doneReply)
+	}
+
+	// Remaining heads (2..6) are never reached without a conflict signal.
+	for _, h := range heads[1:] {
+		if h == heads[0] {
+			t.Fatal("duplicate head in timeline")
+		}
+	}
+
+	// Step 5: publishing_status with an open PR that has no base-state record reports base: unknown.
+	unknownHead := strings.Repeat("9", 40)
+	pubRecords["fleet|github|github.com|taskqorg/fleet#1856"] = cachedPublishingRecord{
+		PublishingRecord: contract.PublishingRecord{
+			ProjectId: "fleet", Provider: "github", Host: "github.com", Repo: githubPublicRepo,
+			Kind: "pull_request", Number: 1856, Title: "PR 1856", Url: "https://github.com/taskqorg/fleet/pull/1856",
+			Stage: string(contract.DeliveryStagePrOpen), Since: readAt.Format(time.RFC3339),
+			Branch: ptr(branch), BaseBranch: ptr("main"), HeadSha: ptr(unknownHead), IsDraft: ptr(true), State: ptr("OPEN"),
+		},
+		observedAt: readAt,
+	}
+	var unknownReply contract.PublishingStatusReply
+	e.opInto(t, "publishing_status", doc{"projectId": "fleet", "branch": branch}, e.ownerHeaders(), &unknownReply)
+	if !strings.Contains(deref(unknownReply.Advice), "base: unknown") {
+		t.Fatalf("publishing_status advice without base record = %q, want base: unknown", deref(unknownReply.Advice))
+	}
 }

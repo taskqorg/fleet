@@ -35,6 +35,22 @@ WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-recovery-admiss
  AND value->>'change' = sqlc.arg(change)::text AND value->>'fingerprint' = sqlc.arg(fingerprint)::text
 ORDER BY seq DESC LIMIT 1;
 
+-- name: DeliveryRecoveryLatest :one
+SELECT a.value,
+ EXISTS (
+  SELECT 1 FROM audit_log p
+  WHERE p.target = 'publishing:' || sqlc.arg(repo)::text
+   AND p.project_id = a.project_id
+   AND p.field IN ('publish_draft', 'republish_draft')
+   AND p.value->>'branch' = sqlc.arg(branch)::text
+   AND coalesce(p.value->>'error', '') = ''
+   AND p.seq > a.seq
+ )::boolean AS pushed_after
+FROM audit_log a
+WHERE a.target = sqlc.arg(task_target)::text AND a.field = 'delivery-recovery-admission'
+ AND a.value->>'change' = sqlc.arg(change)::text
+ORDER BY a.seq DESC LIMIT 1;
+
 -- name: DeliveryRecoveryTurns :one
 SELECT count(*) FROM audit_log
 WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-recovery-admission'
@@ -57,7 +73,7 @@ SELECT EXISTS (
 
 -- name: DeliveryCompletionReceipt :one
 WITH receipts AS (
- SELECT a.seq, a.value FROM audit_log a
+ SELECT a.seq, a.at, a.value FROM audit_log a
  JOIN execution source ON source.id = a.value->>'sourceExecutionId' AND source.project_id = a.project_id
  JOIN execution caller ON caller.id = sqlc.arg(execution_id)::text
  WHERE source.session_id = caller.session_id AND source.task_id = caller.task_id
@@ -67,19 +83,67 @@ WITH receipts AS (
  AND coalesce(a.value->>'state', '') <> ''
  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
 ), latest AS (
- SELECT value FROM receipts ORDER BY seq DESC LIMIT 1
-)
-SELECT (latest.value || coalesce((
- SELECT jsonb_build_object('result', checks.value->'result')
- FROM receipts checks
+ SELECT at, value FROM receipts ORDER BY seq DESC LIMIT 1
+), ci AS (
+ SELECT checks.value->'result' AS result
+ FROM receipts checks, latest
  WHERE checks.value->>'headSha' = latest.value->>'headSha'
  AND checks.value->>'repo' = latest.value->>'repo'
  AND checks.value->>'host' = latest.value->>'host'
  AND checks.value->>'number' = latest.value->>'number'
  AND (checks.value->'result' ? 'statusCheckRollup' OR checks.value->'result' ? 'headPipeline')
  ORDER BY checks.seq DESC LIMIT 1
-), '{}'::jsonb))::jsonb AS value
+), base AS (
+ SELECT b.at, b.value->>'mergeable' AS rec_mergeable, b.value->'result' AS result
+ FROM receipts b, latest
+ WHERE b.value->>'headSha' = latest.value->>'headSha'
+ AND b.value->>'repo' = latest.value->>'repo'
+ AND b.value->>'host' = latest.value->>'host'
+ AND b.value->>'number' = latest.value->>'number'
+ AND (
+  coalesce(b.value->>'mergeable', '') <> ''
+  OR b.value->'result' ? 'mergeStateStatus'
+  OR b.value->'result' ? 'mergeable'
+  OR b.value->'result' ? 'has_conflicts'
+ )
+ ORDER BY b.seq DESC LIMIT 1
+)
+SELECT coalesce((SELECT at FROM base), latest.at) AS at,
+ (latest.value
+  || coalesce((SELECT jsonb_build_object('mergeable', rec_mergeable) FROM base WHERE coalesce(rec_mergeable, '') <> ''), '{}'::jsonb)
+  || jsonb_build_object('result',
+      coalesce(latest.value->'result', '{}'::jsonb)
+      || coalesce((SELECT result FROM ci), '{}'::jsonb)
+      || coalesce((
+          SELECT jsonb_strip_nulls(jsonb_build_object(
+            'mergeStateStatus', result->'mergeStateStatus',
+            'mergeable', result->'mergeable',
+            'has_conflicts', result->'has_conflicts',
+            'observedAt', result->'observedAt'
+          )) FROM base
+      ), '{}'::jsonb)
+  )
+ )::jsonb AS value
 FROM latest;
+
+-- name: PublishingHeadRecord :one
+SELECT a.at, a.value FROM audit_log a
+WHERE a.target = 'publishing:' || sqlc.arg(repo)::text
+ AND a.project_id = sqlc.arg(project_id)::text
+ AND a.value->>'headSha' = sqlc.arg(head_sha)::text
+ AND (sqlc.arg(provider)::text = '' OR a.value->>'provider' = sqlc.arg(provider)::text)
+ AND (sqlc.arg(host)::text = '' OR lower(a.value->>'host') = lower(sqlc.arg(host)::text))
+ AND (sqlc.arg(branch)::text = '' OR a.value->>'branch' = sqlc.arg(branch)::text)
+ AND (sqlc.arg(pr_number)::text = '' OR a.value->>'number' = sqlc.arg(pr_number)::text)
+ AND coalesce(a.value->>'error', '') = ''
+ AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+ AND (
+  coalesce(a.value->>'mergeable', '') <> ''
+  OR a.value->'result' ? 'mergeStateStatus'
+  OR a.value->'result' ? 'mergeable'
+  OR a.value->'result' ? 'has_conflicts'
+ )
+ORDER BY a.seq DESC LIMIT 1;
 
 -- name: DeliveryReviewRequested :one
 SELECT EXISTS (

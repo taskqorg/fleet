@@ -503,6 +503,7 @@ type gitlabMRView struct {
 	SHA                       string   `json:"sha"`
 	MergeStatus               string   `json:"merge_status"`
 	DetailedMergeStatus       string   `json:"detailed_merge_status"`
+	HasConflicts              bool     `json:"has_conflicts"`
 	Labels                    []string `json:"labels"`
 	MergeWhenPipelineSucceeds bool     `json:"merge_when_pipeline_succeeds"`
 	HeadPipeline              *struct {
@@ -1336,6 +1337,7 @@ func (a gitlabAdapter) liveStatus(ctx forgeContext, allowUnpublished bool) (pubV
 		"headRefName":      view.HeadRefName,
 		"mergeable":        view.Mergeable,
 		"mergeStateStatus": view.MergeStateStatus,
+		"has_conflicts":    mr.HasConflicts,
 	}
 	if view.AutoMergeEnabled || view.MergeQueued {
 		out["autoMergeRequest"] = M{"enabled": true}
@@ -1725,6 +1727,9 @@ func verifyCodeReviewEvidence(ctx forgeContext, ref contract.RepoRef, adapter pu
 	if targetURL != "" {
 		out["targetUrl"] = targetURL
 	}
+	if reply.Advice != nil && *reply.Advice != "" {
+		out["advice"] = *reply.Advice
+	}
 	return out, nil
 }
 
@@ -1763,6 +1768,7 @@ func journalPublishingRecord(ctx forgeContext, ref contract.RepoRef, adapter pub
 		State:             pr.State,
 		AutoMergeEnabled:  &autoMergeEnabled,
 		MergeMethod:       optStr(ctx.MergeMethod),
+		Mergeable:         optStr(pr.Mergeable),
 		SourceExecutionId: optStr(ctx.ExecutionId),
 		Result:            json.RawMessage(enc(journalResult)),
 		Error:             failure,
@@ -1950,6 +1956,14 @@ func executePublishingAction(ctx forgeContext, action string, args publishingArg
 		if expectedSha != "" {
 			rawMap["expectedHeadSha"] = expectedSha
 			rawMap["headMatchesExpected"] = view.HeadRefOid == expectedSha
+		}
+		if strings.EqualFold(view.State, "OPEN") || strings.EqualFold(view.State, "OPENED") {
+			hasConflicts, _ := rawMap["has_conflicts"].(bool)
+			obs := contract.ForgeBaseState(ref.Provider, view.Mergeable, view.MergeStateStatus, hasConflicts, view.HeadRefOid, time.Now().UTC())
+			upToDateRequired := strings.EqualFold(strings.TrimSpace(obs.Raw), "need_rebase")
+			if advice := contract.FormatBaseAdvice(obs, view.BaseRefName, upToDateRequired); advice != "" {
+				rawMap["advice"] = advice
+			}
 		}
 		recordPublishingToJournal(ctx, ref, adapter, action, view, reqID, rawMap)
 		return rawMap, nil

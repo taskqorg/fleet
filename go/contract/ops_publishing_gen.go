@@ -865,6 +865,7 @@ func (v *PublishingPublishDraftRequest) Validate() error {
 func (*PublishingPublishDraftRequest) Closed() bool { return true }
 
 type PublishingRecord struct {
+	Advice            *string            `json:"advice,omitempty"`
 	AutoMergeEnabled  *bool              `json:"autoMergeEnabled,omitempty"`
 	BaseBranch        *string            `json:"baseBranch,omitempty"`
 	Branch            *string            `json:"branch,omitempty"`
@@ -904,6 +905,7 @@ func (v *PublishingRecord) Validate() error {
 }
 
 type PublishingRecordCodeReviewReply struct {
+	Advice            *string            `json:"advice,omitempty"`
 	ArtifactId        string             `json:"artifactId"`
 	ArtifactSha256    string             `json:"artifactSha256"`
 	Branch            string             `json:"branch"`
@@ -1081,6 +1083,7 @@ func (v *PublishingRerunFailedRequest) Validate() error {
 }
 
 type PublishingStatusReply struct {
+	Advice       *string                `json:"advice,omitempty"`
 	Capabilities []PublishingCapability `json:"capabilities"`
 	Error        *string                `json:"error,omitempty"`
 	Items        []DeliveryItem         `json:"items"`

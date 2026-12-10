@@ -306,13 +306,18 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 			return reject("invalid_live_check", "The registered live-check key is stale or belongs to another execution.")
 		}
 	}
+	var completionAdvice string
 	if outcome == "succeeded" && b.LiveCheck == nil && !lateReport {
 		blocker, err := workerDeliveryCompletion(q, eid)
 		if err != nil {
 			return none, err
 		}
 		if blocker.code != "" {
-			return reject(string(blocker.code), blocker.evidence)
+			if blocker.advisory {
+				completionAdvice = blocker.evidence
+			} else {
+				return reject(string(blocker.code), blocker.evidence)
+			}
 		}
 	}
 
@@ -361,7 +366,7 @@ func workerDone(q *Request, b *contract.WorkerDoneRequest) (contract.WorkerDoneR
 		}
 	}
 	id, at := newID(), nowMs()
-	return record(contract.WorkerDoneReply{Id: &id, ExecutionId: eid, Action: "accepted", Report: &report, At: &at})
+	return record(contract.WorkerDoneReply{Id: &id, ExecutionId: eid, Action: "accepted", Reason: optStr(completionAdvice), Report: &report, At: &at})
 }
 
 func sameBlockedConnection(a, b *contract.WorkerBlockedConnection) bool {

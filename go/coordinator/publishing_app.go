@@ -198,6 +198,9 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 		m["artifactId"], m["artifactSha256"], m["fleetActor"] = jsonBytes(evidence.ArtifactId), jsonBytes(evidence.ArtifactSha256), jsonBytes(evidence.Actor)
 		m["githubActor"], m["independentReview"] = jsonBytes(projectpublisher.Actor), jsonBytes(evidence.Independent)
 		m["reviewExecutionId"], m["onBehalfOf"] = jsonBytes(evidence.ReviewExecutionId), jsonBytes(evidence.OnBehalfOf)
+		if deref(evidence.Advice) != "" {
+			m["advice"] = jsonBytes(*evidence.Advice)
+		}
 	}
 	reply.Result = jsonBytes(m)
 	return reply, nil
