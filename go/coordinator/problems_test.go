@@ -1015,4 +1015,32 @@ func TestProblemReopenKeepsWorkAndTrackedClose(t *testing.T) {
 	if phase != "new" || work != taskCode || deref(wakeReason) != "back" {
 		t.Fatalf("reopen after linked task closed: phase=%q work=%q wake=%v", phase, work, wakeReason)
 	}
+
+	// 5. Reopen after close_reason='fixed' with work set (e.g. a PR URL): keeps work and wakes bot because the fix regressed.
+	var pFixedID string
+	const fixPR = "https://github.com/taskqorg/fleet/pull/1412"
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		var err error
+		pFixedID, err = problemRaiseID(q, "direct", Problem{Cause: "problem:test:reopen-fixed", Text: "Broken"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var closedFixed contract.ProblemUpdateReply
+	e.opInto(t, "problem_update", doc{"id": pFixedID, "work": fixPR, "phase": "watching"}, e.ownerHeaders(), &closedFixed)
+	e.opInto(t, "problem_update", doc{"id": pFixedID, "close": "fixed"}, e.ownerHeaders(), &closedFixed)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		_, err := problemRaiseID(q, "direct", Problem{Cause: "problem:test:reopen-fixed", Text: "Regressed"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT phase, work, wake_reason FROM problem WHERE id = $1`, pFixedID).
+		Scan(&phase, &work, &wakeReason); err != nil {
+		t.Fatal(err)
+	}
+	if phase != "new" || work != fixPR || deref(wakeReason) != "back" {
+		t.Fatalf("reopen after fixed regression: phase=%q work=%q wake=%v", phase, work, wakeReason)
+	}
 }

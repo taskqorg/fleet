@@ -20,12 +20,13 @@ WHERE id = @id AND state = 'open' AND trim(work) = '';
 
 -- name: ProblemReopen :exec
 -- Reopen a recently closed Problem. When work is set, keep work and snoozed_until and wake the bot
--- only if severity gets worse or the linked task closed (D3).
+-- only if closed as fixed (regression), severity gets worse, or the linked task closed (D3).
 UPDATE problem SET
  state = 'open',
  phase = CASE
    WHEN trim(work) = '' THEN 'new'
-   WHEN (severity = 'info' AND @severity::text IN ('normal', 'critical'))
+   WHEN close_reason = 'fixed'
+     OR (severity = 'info' AND @severity::text IN ('normal', 'critical'))
      OR (severity = 'normal' AND @severity::text = 'critical')
      OR EXISTS (
        SELECT 1 FROM task t
@@ -49,7 +50,8 @@ UPDATE problem SET
  wake_reason = CASE
    WHEN source = 'reader-watch' THEN NULL
    WHEN trim(work) = '' THEN 'back'
-   WHEN (severity = 'info' AND @severity::text IN ('normal', 'critical'))
+   WHEN close_reason = 'fixed'
+     OR (severity = 'info' AND @severity::text IN ('normal', 'critical'))
      OR (severity = 'normal' AND @severity::text = 'critical')
      OR EXISTS (
        SELECT 1 FROM task t
