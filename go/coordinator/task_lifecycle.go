@@ -175,29 +175,30 @@ func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
 		func(q *Request, row db.StaleLifecycleDecisionsRow) error {
 			return withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{DecisionID: &row.ID})
 		})
-	var closeIDs []string
-	readErr := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		closeIDs, err = q.db().CancelledDeliveryRecoveryProblems(q.ctx(), db.CancelledDeliveryRecoveryProblemsParams{
-			Lim: ptr(int32(taskWakeCohort)),
-		})
-		return err
-	})
-	if readErr != nil || len(closeIDs) == 0 {
-		return errors.Join(err, readErr)
-	}
-	failed := err
-	for _, pid := range closeIDs {
-		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			ids, err := q.db().CancelledDeliveryRecoveryProblems(q.ctx(), db.CancelledDeliveryRecoveryProblemsParams{
-				ProblemID: &pid, Lim: ptr(int32(1)),
+	closeErr := runPassItems(ctx, a, "cancelled-delivery-problems", &a.staleDeliveryProblemCursor, taskWakeCohort, []string{GLOBAL},
+		func(q *Request, page *passCursor) ([]db.CancelledDeliveryRecoveryProblemsRow, error) {
+			if page.after == 0 {
+				through, err := q.db().CancelledDeliveryRecoveryProblemSweepEnd(q.ctx())
+				if err != nil {
+					return nil, err
+				}
+				page.through = through
+			}
+			return q.db().CancelledDeliveryRecoveryProblems(q.ctx(), db.CancelledDeliveryRecoveryProblemsParams{
+				AfterSeq: page.after, ThroughSeq: &page.through, Lim: ptr(int32(taskWakeCohort)),
 			})
-			if err != nil {
+		},
+		func(row db.CancelledDeliveryRecoveryProblemsRow) (int64, string) { return row.Seq, row.ID },
+		func(q *Request, row db.CancelledDeliveryRecoveryProblemsRow) error {
+			rows, err := q.db().CancelledDeliveryRecoveryProblems(q.ctx(), db.CancelledDeliveryRecoveryProblemsParams{
+				ProblemID: &row.ID, Lim: ptr(int32(1)),
+			})
+			if err != nil || len(rows) == 0 {
 				return err
 			}
-			return problemsCloseIDs(q, ids, "cleared")
-		}))
-	}
-	return failed
+			return problemsCloseIDs(q, []string{rows[0].ID}, "cleared")
+		})
+	return errors.Join(err, closeErr)
 }
 
 // A host inventory cannot name a conversation whose worktree is already gone.

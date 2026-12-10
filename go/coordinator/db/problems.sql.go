@@ -155,8 +155,19 @@ func (q *Queries) BotRunsSince(ctx context.Context, arg BotRunsSinceParams) (int
 	return column_1, err
 }
 
+const cancelledDeliveryRecoveryProblemSweepEnd = `-- name: CancelledDeliveryRecoveryProblemSweepEnd :one
+SELECT coalesce(max(seq),0)::bigint FROM problem
+`
+
+func (q *Queries) CancelledDeliveryRecoveryProblemSweepEnd(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, cancelledDeliveryRecoveryProblemSweepEnd)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const cancelledDeliveryRecoveryProblems = `-- name: CancelledDeliveryRecoveryProblems :many
-SELECT p.id FROM problem p
+SELECT p.id, p.seq FROM problem p
 JOIN task t ON t.id = p.data->>'taskId'
 LEFT JOIN question q ON q.id = p.question_id
 WHERE p.state = 'open' AND p.tombstoned_at IS NULL
@@ -165,6 +176,8 @@ WHERE p.state = 'open' AND p.tombstoned_at IS NULL
  AND t.state = 'cancelled'
  AND ($1::text IS NULL OR t.id = $1::text)
  AND ($2::text IS NULL OR p.id = $2::text)
+ AND p.seq > $3::bigint
+ AND ($4::bigint IS NULL OR p.seq <= $4::bigint)
  AND (
    p.question_id IS NULL
    OR q.id IS NULL
@@ -174,28 +187,41 @@ WHERE p.state = 'open' AND p.tombstoned_at IS NULL
      AND q.data->>'escalation' IN ('authority','closed-change'))
  )
 ORDER BY p.seq
-LIMIT $3::int
+LIMIT $5::int
 `
 
 type CancelledDeliveryRecoveryProblemsParams struct {
-	TaskID    *string
-	ProblemID *string
-	Lim       *int32
+	TaskID     *string
+	ProblemID  *string
+	AfterSeq   int64
+	ThroughSeq *int64
+	Lim        *int32
 }
 
-func (q *Queries) CancelledDeliveryRecoveryProblems(ctx context.Context, arg CancelledDeliveryRecoveryProblemsParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, cancelledDeliveryRecoveryProblems, arg.TaskID, arg.ProblemID, arg.Lim)
+type CancelledDeliveryRecoveryProblemsRow struct {
+	ID  string
+	Seq int64
+}
+
+func (q *Queries) CancelledDeliveryRecoveryProblems(ctx context.Context, arg CancelledDeliveryRecoveryProblemsParams) ([]CancelledDeliveryRecoveryProblemsRow, error) {
+	rows, err := q.db.Query(ctx, cancelledDeliveryRecoveryProblems,
+		arg.TaskID,
+		arg.ProblemID,
+		arg.AfterSeq,
+		arg.ThroughSeq,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []CancelledDeliveryRecoveryProblemsRow
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var i CancelledDeliveryRecoveryProblemsRow
+		if err := rows.Scan(&i.ID, &i.Seq); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

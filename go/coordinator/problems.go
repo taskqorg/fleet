@@ -190,9 +190,13 @@ func closeUnescalatedTaskRecovery(q *Request, taskID string) error {
 }
 
 func closeCancelledDeliveryRecoveryProblems(q *Request, taskID *string) error {
-	ids, err := q.db().CancelledDeliveryRecoveryProblems(q.ctx(), db.CancelledDeliveryRecoveryProblemsParams{TaskID: taskID})
+	rows, err := q.db().CancelledDeliveryRecoveryProblems(q.ctx(), db.CancelledDeliveryRecoveryProblemsParams{TaskID: taskID})
 	if err != nil {
 		return err
+	}
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
 	}
 	return problemsCloseIDs(q, ids, "cleared")
 }

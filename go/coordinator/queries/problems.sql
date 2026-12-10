@@ -339,8 +339,11 @@ WHERE b.id = $1;
 SELECT id,coalesce(data->>'executionId','')::text AS execution_id,cause,question_id,coalesce(data->>'stallKind','')::text AS stall_kind
 FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=sqlc.arg(task_id)::text;
 
+-- name: CancelledDeliveryRecoveryProblemSweepEnd :one
+SELECT coalesce(max(seq),0)::bigint FROM problem;
+
 -- name: CancelledDeliveryRecoveryProblems :many
-SELECT p.id FROM problem p
+SELECT p.id, p.seq FROM problem p
 JOIN task t ON t.id = p.data->>'taskId'
 LEFT JOIN question q ON q.id = p.question_id
 WHERE p.state = 'open' AND p.tombstoned_at IS NULL
@@ -349,6 +352,8 @@ WHERE p.state = 'open' AND p.tombstoned_at IS NULL
  AND t.state = 'cancelled'
  AND (sqlc.narg(task_id)::text IS NULL OR t.id = sqlc.narg(task_id)::text)
  AND (sqlc.narg(problem_id)::text IS NULL OR p.id = sqlc.narg(problem_id)::text)
+ AND p.seq > sqlc.arg(after_seq)::bigint
+ AND (sqlc.narg(through_seq)::bigint IS NULL OR p.seq <= sqlc.narg(through_seq)::bigint)
  AND (
    p.question_id IS NULL
    OR q.id IS NULL
