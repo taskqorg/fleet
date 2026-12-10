@@ -1262,6 +1262,14 @@ WHERE p.state = 'open' AND p.phase <> 'snoozed'
    SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND (b.paused OR b.tombstoned_at IS NOT NULL)
  )
  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
+ AND NOT (
+   p.source = 'task-recovery'
+   AND EXISTS (
+     SELECT 1 FROM task t
+     WHERE t.id = p.data->>'taskId' AND t.state = 'cancelled'
+       AND p.cause = 'problem:task-recovery:' || t.id || ':delivery-nonconvergence'
+   )
+ )
 ORDER BY p.id FOR UPDATE OF p SKIP LOCKED
 `
 

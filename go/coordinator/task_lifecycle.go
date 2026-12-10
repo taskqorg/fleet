@@ -220,12 +220,16 @@ func withdrawStaleLifecycleDecisions(q *Request, filter db.StaleLifecycleDecisio
 	if err != nil {
 		return err
 	}
+	var closeProblems []string
 	for _, row := range rows {
 		if err := withdrawLifecycleDecision(q, row.ID, row.ProjectID, row.Reason); err != nil {
 			return err
 		}
+		if row.CloseProblemID != "" && !slices.Contains(closeProblems, row.CloseProblemID) {
+			closeProblems = append(closeProblems, row.CloseProblemID)
+		}
 	}
-	return nil
+	return problemsCloseIDs(q, closeProblems, "cleared")
 }
 
 func withdrawLifecycleDecision(q *Request, id string, projectID *string, reason string) error {

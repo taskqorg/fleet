@@ -643,3 +643,206 @@ func TestGitHubReadCachesGraphQLReadsByVariables(t *testing.T) {
 		}
 	}
 }
+
+func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	h := e.ownerHeaders()
+	head := strings.Repeat("a", 40)
+
+	// 1. Live cancellation path: Fleet-generated delivery recovery card on an active task,
+	// alongside genuine owner choices and a held task's delivery recovery card.
+	cancelID, cancelSID, cancelRun := newID(), newID(), newID()
+	lifecycleTask(t, e, cancelID, cancelSID, cancelRun, "succeeded")
+	lifecycleSQL(t, e, "UPDATE task SET project_id='specq' WHERE id=$1", cancelID)
+
+	heldID, heldSID, heldRun := newID(), newID(), newID()
+	lifecycleTask(t, e, heldID, heldSID, heldRun, "succeeded")
+	lifecycleSQL(t, e, "UPDATE task SET project_id='specq', state='paused', held_by=$2, held_by_name='Owner' WHERE id=$1", heldID, testOwnerEmail)
+
+	targetOf := func(taskID, sid, run, num string) deliveryRecoveryTarget {
+		return deliveryRecoveryTarget{
+			ref: contract.RepoRef{Provider: "github", Host: "github.com", Slug: "invented/delivery"},
+			worker: db.DeliveryCIWorkersRow{
+				TaskID: &taskID, SessionID: &sid, ExecutionID: run, ProjectID: ptr("specq"),
+				Number: num, Branch: "fleet/" + sid, BaseBranch: "main",
+			},
+		}
+	}
+	cancelTarget := targetOf(cancelID, cancelSID, cancelRun, "42")
+	heldTarget := targetOf(heldID, heldSID, heldRun, "43")
+
+	for _, tc := range []struct {
+		id     string
+		target deliveryRecoveryTarget
+	}{{cancelID, cancelTarget}, {heldID, heldTarget}} {
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			task, err := taskLoad(q, tc.id)
+			if err != nil {
+				return err
+			}
+			return deliveryRecoveryProblem(q, task, tc.target, head, deliveryRoute, "The change is still a draft. Fleet has no remaining eligible recovery route")
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var cancelProblemID, cancelCardID, heldCardID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id, question_id FROM problem WHERE cause=$1 AND state='open'`,
+		taskRecoveryCause(cancelID, deliveryRecoveryCause)).Scan(&cancelProblemID, &cancelCardID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT question_id FROM problem WHERE cause=$1 AND state='open'`,
+		taskRecoveryCause(heldID, deliveryRecoveryCause)).Scan(&heldCardID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Genuine owner choices and a bot-escalated decision on the task being cancelled must stay open.
+	lifecycleSQL(t, e, `INSERT INTO question (id,kind,task_id,session_id,project_id,text,asked_by,data) VALUES
+		('delivery-cancel-product','operator_decision',$1,NULL,'specq','Choose product direction','fleet','{"escalation":"product"}'),
+		('delivery-cancel-authority','operator_decision',$1,NULL,'specq','Approve unrelated authority grant','fleet','{"escalation":"authority"}'),
+		('delivery-cancel-bot-escalated','operator_decision',$1,$2,'specq','Bot escalated delivery issue','execution:bot-run',jsonb_build_object('problemId',$3::text,'escalation','only-you')),
+		('delivery-cancel-acceptance','acceptance',$1,NULL,'specq','Review retained work','fleet','{}')`,
+		cancelID, cancelSID, cancelProblemID)
+
+	var detail contract.TaskDetail
+	e.opInto(t, "task_cancel", doc{"taskId": cancelID}, h, &detail)
+	if detail.State != "cancelled" {
+		t.Fatalf("cancelled task state = %q, want cancelled", detail.State)
+	}
+
+	checkQuestion := func(id, wantState string, wantAudit int) {
+		t.Helper()
+		var state string
+		var withdrawalReason string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text, coalesce(data->'withdrawal'->>'reason','') FROM question WHERE id=$1`, id).
+			Scan(&state, &withdrawalReason); err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		if state != wantState {
+			t.Fatalf("%s: state = %q, want %q", id, state, wantState)
+		}
+		var n int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log a JOIN question q ON a.target='question:'||q.id
+			WHERE q.id=$1 AND a.field='state' AND a.value='"withdrawn"'
+			  AND a.payload->>'reason'=q.data->'withdrawal'->>'reason' AND q.data->'withdrawal'->>'actor'=a.actor`, id).Scan(&n); err != nil {
+			t.Fatalf("%s audit query: %v", id, err)
+		}
+		if n != wantAudit {
+			t.Fatalf("%s: withdrawal audit count = %d, want %d", id, n, wantAudit)
+		}
+		if wantAudit > 0 && withdrawalReason != "Task reached a terminal state: cancelled" {
+			t.Fatalf("%s: withdrawal reason = %q", id, withdrawalReason)
+		}
+	}
+
+	checkQuestion(cancelCardID, "withdrawn", 1)
+	checkQuestion(heldCardID, "open", 0)
+	for _, preserved := range []string{
+		"delivery-cancel-product",
+		"delivery-cancel-authority",
+		"delivery-cancel-bot-escalated",
+		"delivery-cancel-acceptance",
+	} {
+		checkQuestion(preserved, "open", 0)
+	}
+
+	var cancelProblemState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM problem WHERE id=$1`, cancelProblemID).Scan(&cancelProblemState); err != nil {
+		t.Fatal(err)
+	}
+	if cancelProblemState != "closed" {
+		t.Fatalf("cancelled task delivery recovery problem state = %q, want closed", cancelProblemState)
+	}
+
+	// 2. Re-creation is prevented for cancelled tasks across delivery recovery and problem watchdog.
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		task, err := taskLoad(q, cancelID)
+		if err != nil {
+			return err
+		}
+		if err := deliveryRecoveryProblem(q, task, cancelTarget, head, deliveryRoute, "Still draft"); err != nil {
+			return err
+		}
+		return admitDeliveryCIWorker(q, cancelTarget, deliveryRecoveryObservation{
+			head: head, url: "https://github.com/invented/delivery/pull/42", draft: true, readAt: time.Now(),
+		}, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var recreated int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`,
+		taskRecoveryCause(cancelID, deliveryRecoveryCause)).Scan(&recreated); err != nil || recreated != 0 {
+		t.Fatalf("delivery recovery problem recreated on cancelled task: count=%d err=%v", recreated, err)
+	}
+
+	// Even if a delivery-nonconvergence problem on a cancelled task remained open with a withdrawn question,
+	// problemsWatch must not re-create the delivery recovery card.
+	orphanTaskID, orphanSID, orphanRun := newID(), newID(), newID()
+	lifecycleTask(t, e, orphanTaskID, orphanSID, orphanRun, "succeeded")
+	lifecycleSQL(t, e, "UPDATE task SET project_id='specq' WHERE id=$1", orphanTaskID)
+	orphanTarget := targetOf(orphanTaskID, orphanSID, orphanRun, "44")
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		task, err := taskLoad(q, orphanTaskID)
+		if err != nil {
+			return err
+		}
+		return deliveryRecoveryProblem(q, task, orphanTarget, head, deliveryRoute, "No eligible route")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var orphanProblemID, orphanCardID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id, question_id FROM problem WHERE cause=$1 AND state='open'`,
+		taskRecoveryCause(orphanTaskID, deliveryRecoveryCause)).Scan(&orphanProblemID, &orphanCardID); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `UPDATE task SET state='cancelled' WHERE id=$1`, orphanTaskID)
+	lifecycleSQL(t, e, `UPDATE question SET state='withdrawn' WHERE id=$1`, orphanCardID)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, problemsWatch); err != nil {
+		t.Fatal(err)
+	}
+	var orphanOpenQuestions int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND state='open'`, orphanTaskID).Scan(&orphanOpenQuestions); err != nil || orphanOpenQuestions != 0 {
+		t.Fatalf("problemsWatch recreated delivery recovery card on cancelled task: open=%d err=%v", orphanOpenQuestions, err)
+	}
+
+	// 3. Existing stale cards on already-cancelled tasks are reconciled by auditTaskLifecycle (Canary shape).
+	staleID, staleSID, staleRun := newID(), newID(), newID()
+	lifecycleTask(t, e, staleID, staleSID, staleRun, "succeeded")
+	lifecycleSQL(t, e, "UPDATE task SET project_id='specq' WHERE id=$1", staleID)
+	staleTarget := targetOf(staleID, staleSID, staleRun, "45")
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		task, err := taskLoad(q, staleID)
+		if err != nil {
+			return err
+		}
+		return deliveryRecoveryProblem(q, task, staleTarget, head, deliveryRoute, "The change is still a draft. Fleet has no remaining eligible recovery route")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var staleProblemID, staleCardID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id, question_id FROM problem WHERE cause=$1 AND state='open'`,
+		taskRecoveryCause(staleID, deliveryRecoveryCause)).Scan(&staleProblemID, &staleCardID); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate pre-existing cancelled task with open delivery recovery card (exact Canary fixture shape).
+	lifecycleSQL(t, e, `UPDATE task SET state='cancelled' WHERE id=$1`, staleID)
+
+	for range 2 {
+		if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkQuestion(staleCardID, "withdrawn", 1)
+	var staleProblemState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM problem WHERE id=$1`, staleProblemID).Scan(&staleProblemState); err != nil {
+		t.Fatal(err)
+	}
+	if staleProblemState != "closed" {
+		t.Fatalf("reconciled stale delivery recovery problem state = %q, want closed", staleProblemState)
+	}
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, problemsWatch); err != nil {
+		t.Fatal(err)
+	}
+	checkQuestion(staleCardID, "withdrawn", 1)
+	checkQuestion(heldCardID, "open", 0)
+}
