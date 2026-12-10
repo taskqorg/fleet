@@ -83,17 +83,21 @@ func hostSandboxWriteProof(p *contract.AntigravitySandboxProbe) *contract.Sandbo
 }
 
 // hostWorktreeReadOnly reports whether the host's latest measured readiness marks the worktree root
-// read-only for the requested (project, harness, bindingName) tuple.
-// An account-scoped entry (ea != "") only matches when bindingName matches it explicitly (never wildcarded by empty bindingName).
-func hostWorktreeReadOnly(entries []contract.HostReadinessEntry, project, harness, bindingName string) bool {
+// read-only for the requested (project, checkout, harness, bindingName) tuple.
+// Account-scoped and checkout-scoped entries match only explicitly (never wildcarded by empty values).
+func hostWorktreeReadOnly(entries []contract.HostReadinessEntry, project, checkout, harness, bindingName string) bool {
 	for _, e := range entries {
 		if e.Check != readinessCheckWorktreeWrite || e.State != contract.ReadinessProbeStateFailed {
 			continue
 		}
 		ep := deref(e.Project)
+		et := deref(e.Target)
 		eh := deref(e.Harness)
 		ea := deref(e.Account)
 		if ep != "" && ep != project {
+			continue
+		}
+		if et != "" && et != checkout {
 			continue
 		}
 		if eh != "" && eh != harness {
@@ -105,6 +109,17 @@ func hostWorktreeReadOnly(entries []contract.HostReadinessEntry, project, harnes
 		return true
 	}
 	return false
+}
+
+func worktreeCheckoutKey(checkout string) string {
+	if checkout == "" {
+		return ""
+	}
+	h := sha256Text(checkout)
+	if len(h) > 12 {
+		return h[:12]
+	}
+	return h
 }
 
 // bindingSignInExpired reports whether a non-ready binding has an unfinished sign-in past the 15-minute
@@ -485,9 +500,13 @@ func syncReadinessProblems(q *Request, now int64) error {
 			switch entry.Check {
 			case readinessCheckWorktreeWrite:
 				proj := deref(entry.Project)
+				checkoutKey := worktreeCheckoutKey(deref(entry.Target))
 				harness := deref(entry.Harness)
 				acctID := deref(entry.Account)
 				cause := fmt.Sprintf("problem:readiness:worktree-readonly:%s:%s:%s:%s", hostID, proj, harness, acctID)
+				if checkoutKey != "" {
+					cause += ":" + checkoutKey
+				}
 				confirmedStates[cause] = entry.State
 				if entry.State != contract.ReadinessProbeStateFailed {
 					continue
@@ -617,16 +636,14 @@ func syncReadinessProblems(q *Request, now int64) error {
 			}
 		}
 
-		// Also inspect forgeLogins for projects configured on this host AND any host-reported failed forge login
-		// (e.g. windows reporting a failed gitlab.ufobe.com check even when checkouts are GitHub-only).
+		// Legacy forgeLogins fallback applies only to project-configured forges when the executor has not yet
+		// sent readiness entries for that target. Confirmed host-level forge failures arrive via o.Readiness.
 		forgeLoginOK := map[string]bool{}
-		coveredHostForge := map[string]bool{}
 		for _, fl := range o.ForgeLogins {
 			forgeLoginOK[strings.ToLower(fl.Provider)+"|"+strings.ToLower(fl.Host)] = fl.Ok
 		}
 		for _, fp := range forgesByHost[hostID] {
 			rKey := fp.project + "|" + fp.provider + "|" + fp.forgeHost
-			coveredHostForge[fp.provider+"|"+fp.forgeHost] = true
 			cause := fmt.Sprintf("problem:readiness:forge-credentials:%s:%s:%s:%s", hostID, fp.project, fp.provider, fp.forgeHost)
 			if state, seen := forgeReported[rKey]; seen {
 				if state == contract.ReadinessProbeStateNotMeasured || state == contract.ReadinessProbeStateUnknown || state == contract.ReadinessProbeStatePassed {
@@ -675,64 +692,40 @@ func syncReadinessProblems(q *Request, now int64) error {
 				})
 			}
 		}
-		for _, fl := range o.ForgeLogins {
-			provider := strings.ToLower(fl.Provider)
-			fhost := strings.ToLower(fl.Host)
-			if provider == "" || fhost == "" || coveredHostForge[provider+"|"+fhost] {
-				continue
-			}
-			cause := fmt.Sprintf("problem:readiness:forge-credentials:%s::%s:%s", hostID, provider, fhost)
-			if fl.Ok {
-				confirmedStates[cause] = contract.ReadinessProbeStatePassed
-				continue
-			}
-			confirmedStates[cause] = contract.ReadinessProbeStateFailed
-			pLabel := readinessProviderLabel(provider)
-			title := pLabel + " credentials missing"
-			remedy := fmt.Sprintf("Sign in to %s on %s.", pLabel, hostID)
-			scope := readinessScope(hostID, fhost)
-			finding := readinessFinding{
-				ID:     cause,
-				Title:  title,
-				Scope:  scope,
-				Remedy: remedy,
-				Actor:  admin,
-				Href:   "/access",
-				Label:  "Open " + pLabel + " access",
-			}
-			add(Problem{
-				Cause:       cause,
-				Rule:        "readiness-forge-credentials",
-				Severity:    contract.ProblemSeverityNormal,
-				RefreshText: true,
-				RefreshData: true,
-				Text:        fmt.Sprintf("%s (%s). %s · %s", title, scope, admin, remedy),
-				Data: readinessProblemData{
-					HostID:    hostID,
-					Check:     readinessCheckForgeLogin,
-					Readiness: finding,
-				},
-			})
-		}
 	}
 
-	activeHostProject := map[string]bool{}
+	activeHostForge := map[string]bool{}
+	activeHostCheckout := map[string]bool{}
 	for h, ts := range targetsByHost {
 		for _, t := range ts {
-			activeHostProject[h+"|"+t.Project] = true
+			if t.Forge != nil && t.ForgeHost != nil && *t.Forge != "" && *t.ForgeHost != "" {
+				activeHostForge[h+"|"+t.Project+"|"+strings.ToLower(*t.Forge)+"|"+strings.ToLower(*t.ForgeHost)] = true
+			}
+			activeHostCheckout[h+"|"+t.Project+"|"+worktreeCheckoutKey(deref(t.CheckoutPath))] = true
 		}
 	}
 
 	hold := func(open db.ProblemsOpenOfSourceRow) (*Problem, bool, error) {
-		parts := strings.SplitN(open.Cause, ":", 6)
+		parts := strings.Split(open.Cause, ":")
 		if len(parts) >= 4 && parts[0] == "problem" && parts[1] == "readiness" && parts[3] != "" {
 			kind, hostID := parts[2], parts[3]
 			if _, online := onlineHosts[hostID]; !online {
 				return nil, true, nil // hold while the host is offline
 			}
-			// If a project-scoped target was removed from this host, allow the Problem to close.
-			if (kind == "worktree-readonly" || kind == "forge-credentials") && len(parts) >= 5 && parts[4] != "" {
-				if !activeHostProject[hostID+"|"+parts[4]] {
+			// If a project-scoped target (exact forge host or checkout) was removed or replaced, allow closure.
+			if kind == "forge-credentials" && len(parts) >= 7 && parts[4] != "" {
+				if !activeHostForge[hostID+"|"+parts[4]+"|"+parts[5]+"|"+parts[6]] {
+					if _, seen := confirmedStates[open.Cause]; !seen {
+						return nil, false, nil
+					}
+				}
+			}
+			if kind == "worktree-readonly" && len(parts) >= 7 && parts[4] != "" {
+				ck := ""
+				if len(parts) >= 8 {
+					ck = parts[7]
+				}
+				if !activeHostCheckout[hostID+"|"+parts[4]+"|"+ck] {
 					if _, seen := confirmedStates[open.Cause]; !seen {
 						return nil, false, nil
 					}

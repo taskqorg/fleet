@@ -160,6 +160,10 @@ func (c *hostReadinessCache) observeWorktreeWrite(key worktreeProbeKey, sig, ses
 		p := key.project
 		entry.Project = &p
 	}
+	if key.checkout != "" {
+		t := key.checkout
+		entry.Target = &t
+	}
 	if key.harness != "" {
 		h := key.harness
 		entry.Harness = &h
@@ -256,8 +260,9 @@ func (c *hostReadinessCache) observeAll(
 	}
 	c.mu.Unlock()
 
-	// 2. Forge login readiness for configured project targets.
+	// 2. Forge login readiness for configured project targets and confirmed host-level forge logins.
 	seenForge := map[string]bool{}
+	seenHostForge := map[string]bool{}
 	for _, t := range targets {
 		if t.Forge == nil || *t.Forge == "" || t.ForgeHost == nil || *t.ForgeHost == "" {
 			continue
@@ -269,6 +274,7 @@ func (c *hostReadinessCache) observeAll(
 			continue
 		}
 		seenForge[dedup] = true
+		seenHostForge[provider+"|"+forgeHost] = true
 		state, checkedAt, since := forgeLoginObserve(provider, forgeHost)
 		proj := t.Project
 		target := provider + ":" + forgeHost
@@ -284,6 +290,32 @@ func (c *hostReadinessCache) observeAll(
 			entry.CheckedAt = &checkedAt
 		}
 		if state == contract.ReadinessProbeStateFailed {
+			cause := readinessCauseForgeMissing
+			entry.Cause = &cause
+		}
+		out = append(out, entry)
+	}
+	// Also emit confirmed host-level forge login verdicts (e.g. windows reporting a failed GitLab login
+	// even when local checkouts are GitHub-only; unknown transient errors are already excluded by forgeLoginReport).
+	for _, fl := range forgeLoginReport() {
+		provider := strings.ToLower(fl.Provider)
+		forgeHost := strings.ToLower(fl.Host)
+		if provider == "" || forgeHost == "" || seenHostForge[provider+"|"+forgeHost] {
+			continue
+		}
+		seenHostForge[provider+"|"+forgeHost] = true
+		target := provider + ":" + forgeHost
+		state := contract.ReadinessProbeStateFailed
+		if fl.Ok {
+			state = contract.ReadinessProbeStatePassed
+		}
+		entry := contract.HostReadinessEntry{
+			Check:     readinessCheckForgeLogin,
+			Target:    &target,
+			State:     state,
+			CheckedAt: fl.CheckedAt,
+		}
+		if !fl.Ok {
 			cause := readinessCauseForgeMissing
 			entry.Cause = &cause
 		}

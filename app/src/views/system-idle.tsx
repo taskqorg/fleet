@@ -141,7 +141,27 @@ function AttentionRow(props: {
   </>;
 }
 
-const readinessFinding = (p: LedgerProblem) => (p.data as { readiness?: ReadinessFinding } | undefined)?.readiness;
+const readinessFinding = (p: LedgerProblem): ReadinessFinding | undefined => {
+  const explicit = (p.data as { readiness?: ReadinessFinding } | undefined)?.readiness;
+  if (explicit) {
+    const actor = p.ownerName ? `${p.ownerName} · ${explicit.actor}` : explicit.actor;
+    return { ...explicit, actor };
+  }
+  if (p.rule === 'placement-defect') {
+    const [title, rest] = firstSentence(problemTitle(p.text));
+    const dest = problemDestination(p);
+    return {
+      id: p.id,
+      title,
+      scope: p.projectId ?? 'System',
+      actor: p.ownerName ?? 'Operator',
+      remedy: rest || 'Inspect in Problems.',
+      href: dest.href,
+      label: dest.label,
+    };
+  }
+  return undefined;
+};
 
 export function SystemReadiness(p: { previewCount?: number; onOpen: typeof navigate }) {
   const ledger = useOp('problems_list', { state: 'open', includeSnoozed: false, minSeverity: 'normal', limit: 200 });

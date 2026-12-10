@@ -1258,16 +1258,6 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				}
 				continue
 			}
-			if deref(x.Access) != "read" && (harness == "codex" || harness == "claude") {
-				bindingName := ""
-				if s != nil {
-					bindingName = deref(bindingOn(s, id).Binding)
-				}
-				if hostWorktreeReadOnly(k.readiness[id], deref(projectID), harness, bindingName) {
-					skip(RefusalHostWorktreeReadOnly, id+" worktree root is read-only for "+harness, "host:"+id+":worktree-readonly")
-					continue
-				}
-			}
 			holder := deref(hv.Holder)
 			allowed, checked := trusted[holder]
 			if !checked {
@@ -1320,6 +1310,16 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			if x.Reviewer != "" && len(settings.Repos) != 0 && checkout == "" {
 				skip(RefusalHostReviewCheckout, "No compatible repository checkout on "+id, "host:"+id+":review-checkout")
 				continue
+			}
+			if deref(x.Access) != "read" && (harness == "codex" || harness == "claude") {
+				bindingName := ""
+				if s != nil {
+					bindingName = deref(bindingOn(s, id).Binding)
+				}
+				if hostWorktreeReadOnly(k.readiness[id], deref(projectID), checkout, harness, bindingName) {
+					skip(RefusalHostWorktreeReadOnly, id+" worktree root is read-only for "+harness, "host:"+id+":worktree-readonly")
+					continue
+				}
 			}
 			if haveRoots && checkout != "" {
 				// The project's environments for this host are an allow-list of their own (the executor's

@@ -212,20 +212,24 @@ func TestSyncReadinessProblemsAllFourStatesAndRecovery(t *testing.T) {
 		}
 	}
 
-	// Verify hostWorktreeReadOnly scopes strictly to (project, harness, bindingName) and never wildcards empty bindingName.
+	// Verify hostWorktreeReadOnly scopes strictly to (project, checkout, harness, bindingName) and never wildcards empty bindingName.
+	roCheckout := "/repos/tight-ro"
 	entries := []contract.HostReadinessEntry{
-		{Project: &proj, Harness: &harness, Account: &acct, Check: readinessCheckWorktreeWrite, State: contract.ReadinessProbeStateFailed},
+		{Project: &proj, Target: &roCheckout, Harness: &harness, Account: &acct, Check: readinessCheckWorktreeWrite, State: contract.ReadinessProbeStateFailed},
 	}
-	if !hostWorktreeReadOnly(entries, "tight", "claude", "claude-work") {
+	if !hostWorktreeReadOnly(entries, "tight", roCheckout, "claude", "claude-work") {
 		t.Fatal("expected worktree read-only refusal for matching tuple")
 	}
-	if hostWorktreeReadOnly(entries, "tight", "claude", "") {
+	if hostWorktreeReadOnly(entries, "tight", "/repos/tight-rw", "claude", "claude-work") {
+		t.Fatal("sibling writable checkout on same host/project was refused")
+	}
+	if hostWorktreeReadOnly(entries, "tight", roCheckout, "claude", "") {
 		t.Fatal("unmanaged empty binding wildcard-matched account-scoped failure")
 	}
-	if hostWorktreeReadOnly(entries, "fleet", "claude", "claude-work") {
+	if hostWorktreeReadOnly(entries, "fleet", roCheckout, "claude", "claude-work") {
 		t.Fatal("unrelated project was refused")
 	}
-	if hostWorktreeReadOnly(entries, "tight", "codex", "codex-work") {
+	if hostWorktreeReadOnly(entries, "tight", roCheckout, "codex", "codex-work") {
 		t.Fatal("unrelated harness/account was refused")
 	}
 	// Verify bindingSignInExpired remains true after executor reports a failed 15-minute timeout.
