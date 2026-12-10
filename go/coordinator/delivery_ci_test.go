@@ -1740,11 +1740,26 @@ func TestDeliveryRecoveryTransient503AndStaleCardRetirement(t *testing.T) {
 		if isTransientForgeReadError(errors.New("github pull_get: no-usable-key 503")) {
 			t.Fatal("plain no-usable-key error must not be classified transient")
 		}
-		if !isTransientDeliveryObservationReason("github pull_get: http-503 503") || !isTransientDeliveryObservationReason("github pull_get: edge-503 503") {
-			t.Fatal("transient 503 observation reasons must be recognized")
+		if !isTransientDeliveryObservationReason("github pull_get: http-503 503") ||
+			!isTransientDeliveryObservationReason("github pull_get: edge-503 503") ||
+			!isTransientDeliveryObservationReason("github pull_get: unreachable 0") {
+			t.Fatal("transient 503 and unreachable observation reasons must be recognized")
 		}
 		if isTransientDeliveryObservationReason("github delivery_check_runs: http-403 403") || isTransientDeliveryObservationReason("github pull_get: no-usable-key 503") {
 			t.Fatal("real authority observation reasons must not be classified transient")
+		}
+		// A joined error containing an authority refusal must not be masked by a transient fallback failure.
+		if isTransientForgeReadError(errors.Join(
+			fmt.Errorf("github delivery_check_runs: http-403 403"),
+			&forgeTransientError{provider: "github", tool: "workflow_runs_sha", code: "edge-503", status: 503},
+		)) {
+			t.Fatal("joined error with http-403 must not be classified transient")
+		}
+		if !isTransientForgeReadError(errors.Join(
+			&forgeTransientError{provider: "github", tool: "delivery_check_runs", code: "http-503", status: 503},
+			&forgeTransientError{provider: "github", tool: "workflow_runs_sha", code: "edge-503", status: 503},
+		)) {
+			t.Fatal("joined error with only transient failures must be classified transient")
 		}
 		// Exercise real GatewayCall wire classification for both gateway-edge 503 (no X-Fleet-Call-Id -> edge-503)
 		// and gateway-proxied 503 (with X-Fleet-Call-Id -> http-503), plus authority 503 (no-usable-key).
@@ -2056,7 +2071,7 @@ func TestDeliveryRecoveryTransient503AndStaleCardRetirement(t *testing.T) {
 			t.Fatalf("real 403 delivery-observation-unavailable card retired by draft read: qState=%q pState=%q, want open/open", c403QState, c403PState)
 		}
 
-		// 5. Retained merge proof + failed current read (403) does NOT retire a stale observation card with a fresh-observation claim.
+		// 5. Retained merge proof + failed current read (403) leaves BOTH the open Problem and Question open.
 		projectRetainedFail, repoRetainedFail, taskRetainedFail, _, _, branchRetainedFail, headRetainedFail, refRetainedFail := setupFixture(t, "retained-fail", 1875)
 		changeRetainedFail := "github:github.com/" + repoRetainedFail + "#1875"
 		pidRetainedFail, qidRetainedFail := newID(), newID()
@@ -2065,33 +2080,35 @@ func TestDeliveryRecoveryTransient503AndStaleCardRetirement(t *testing.T) {
 			VALUES($1,$2,$3,'operator_decision','open',$4,'fleet',$5,$6)`,
 			qidRetainedFail, projectRetainedFail, taskRetainedFail, textRetainedFail, testOwnerEmail, `{"problemId":"`+pidRetainedFail+`","escalation":"authority"}`)
 		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,project_id,source,state,text,data,question_id)
-			VALUES($1,$2,$3,'task-recovery','closed',$4,$5,$6)`,
+			VALUES($1,$2,$3,'task-recovery','open',$4,$5,$6)`,
 			pidRetainedFail, taskRecoveryCause(taskRetainedFail, deliveryRecoveryCause), projectRetainedFail, textRetainedFail,
 			`{"code":"delivery-observation-unavailable","change":"`+changeRetainedFail+`","reason":"github pull_get: http-503 503","taskId":"`+taskRetainedFail+`"}`, qidRetainedFail)
 		retainedProof := deliveryMergedPR{Repo: repoRetainedFail, Number: 1875, URL: "https://github.com/" + repoRetainedFail + "/pull/1875", Branch: branchRetainedFail, HeadSHA: headRetainedFail, Stage: string(contract.DeliveryStageMerged)}
 		lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key) VALUES($1,$2,$3,$4)`,
 			taskRetainedFail, projectRetainedFail, jsonBytes(deliverySnapPR{deliveryMergedPR: retainedProof}), deliveryCheckKey(taskRetainedFail, "", retainedProof))
 		deliveryCIWorkerPass(e.ctx, e.app, refRetainedFail, []string{projectRetainedFail}, nil, read403)
-		var rfQState string
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text FROM question WHERE id=$1`, qidRetainedFail).Scan(&rfQState); err != nil {
+		var rfQState, rfPState string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT state::text FROM question WHERE id=$1),
+			(SELECT state::text FROM problem WHERE id=$2)`, qidRetainedFail, pidRetainedFail).Scan(&rfQState, &rfPState); err != nil {
 			t.Fatal(err)
 		}
-		if rfQState != "open" {
-			t.Fatalf("retained merge proof with failing 403 read withdrew card: qState=%q, want open", rfQState)
+		if rfQState != "open" || rfPState != "open" {
+			t.Fatalf("retained merge proof with failing 403 read mutated card/problem: qState=%q pState=%q, want open/open", rfQState, rfPState)
 		}
 
-		// 6. Change whose latest publishing receipt already recorded MERGED still retires its orphaned transient observation card.
+		// 6. Change whose latest publishing receipt already recorded MERGED retires its orphaned transient observation card (including legacy unreachable).
 		projectRecMerged, repoRecMerged, taskRecMerged, _, runRecMerged, branchRecMerged, headRecMerged, refRecMerged := setupFixture(t, "recorded-merged", 1876)
 		changeRecMerged := "github:github.com/" + repoRecMerged + "#1876"
 		pidRecMerged, qidRecMerged := newID(), newID()
-		textRecMerged := "T-TEST · " + changeRecMerged + ". github pull_get: http-503 503."
+		textRecMerged := "T-TEST · " + changeRecMerged + ". github pull_get: unreachable 0."
 		lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,asked_by,addressed_to,data)
 			VALUES($1,$2,$3,'operator_decision','open',$4,'fleet',$5,$6)`,
 			qidRecMerged, projectRecMerged, taskRecMerged, textRecMerged, testOwnerEmail, `{"problemId":"`+pidRecMerged+`","escalation":"authority"}`)
 		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,project_id,source,state,text,data,question_id)
 			VALUES($1,$2,$3,'task-recovery','closed',$4,$5,$6)`,
 			pidRecMerged, taskRecoveryCause(taskRecMerged, deliveryRecoveryCause), projectRecMerged, textRecMerged,
-			`{"code":"delivery-observation-unavailable","change":"`+changeRecMerged+`","reason":"github pull_get: http-503 503","taskId":"`+taskRecMerged+`"}`, qidRecMerged)
+			`{"code":"delivery-observation-unavailable","change":"`+changeRecMerged+`","reason":"github pull_get: unreachable 0","taskId":"`+taskRecMerged+`"}`, qidRecMerged)
 		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			return audit(q, "publishing:"+repoRecMerged, "status", nil, contract.PublishingHostRecord{
 				ProjectId: ptr(projectRecMerged), SourceExecutionId: &runRecMerged, Number: 1876, State: "MERGED",

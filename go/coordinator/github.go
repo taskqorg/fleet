@@ -549,10 +549,14 @@ func isTransientDeliveryObservationReason(reason string) bool {
 	for _, token := range []string{
 		"provider-timeout", "provider-unreachable", "provider-stalled", "provider-body",
 		"client-timeout", "connection-lost", "draining", "all-keys-cooling-down", "spool-failed",
+		": unreachable ",
 	} {
 		if strings.Contains(lower, token) {
 			return true
 		}
+	}
+	if strings.HasSuffix(lower, ": unreachable") {
+		return true
 	}
 	for _, status := range []int{408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524} {
 		for _, prefix := range []string{"http-", "provider-", "edge-"} {
@@ -567,6 +571,20 @@ func isTransientDeliveryObservationReason(reason string) bool {
 func isTransientForgeReadError(err error) bool {
 	if err == nil {
 		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		errs := joined.Unwrap()
+		found := false
+		for _, sub := range errs {
+			if sub == nil {
+				continue
+			}
+			if !isTransientForgeReadError(sub) {
+				return false
+			}
+			found = true
+		}
+		return found
 	}
 	var transient *forgeTransientError
 	if errors.As(err, &transient) {

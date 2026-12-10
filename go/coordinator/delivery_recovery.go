@@ -308,14 +308,15 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 	}
 	if landed {
-		if readErr == nil {
-			reason := "Retained merge proof confirmed " + target.key() + " merged"
-			if o.merged {
-				reason = "Fresh forge observation confirmed " + target.key() + " merged"
-			}
-			if err := retireStaleDeliveryObservationCard(q, id, t.ProjectID, target.key(), reason); err != nil {
-				return err
-			}
+		if readErr != nil {
+			return nil
+		}
+		reason := "Retained merge proof confirmed " + target.key() + " merged"
+		if o.merged {
+			reason = "Fresh forge observation confirmed " + target.key() + " merged"
+		}
+		if err := retireStaleDeliveryObservationCard(q, id, t.ProjectID, target.key(), reason); err != nil {
+			return err
 		}
 		return closeDeliveryProblemForChange(q, id, target.key())
 	}
@@ -748,9 +749,6 @@ func reconcileMergedWorkerObservationCard(ctx context.Context, a *App, target de
 		if err != nil || deref(t.ProjectID) != deref(target.worker.ProjectID) {
 			return err
 		}
-		if err := retireStaleDeliveryObservationCard(q, id, t.ProjectID, target.key(), "Recorded merge receipt confirmed "+target.key()+" merged"); err != nil {
-			return err
-		}
-		return closeDeliveryProblemForChange(q, id, target.key())
+		return retireStaleDeliveryObservationCard(q, id, t.ProjectID, target.key(), "Recorded merge receipt confirmed "+target.key()+" merged")
 	})
 }
