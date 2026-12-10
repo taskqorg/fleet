@@ -270,7 +270,7 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 		data := ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value}
 		p := Problem{
 			Cause: f.Cause, Rule: f.Rule, Text: message, ProjectID: deref(f.ProjectId),
-			Severity: ruleProblemSeverity(f.Rule, contract.HostDiskCapacity{}),
+			Severity:    ruleProblemSeverity(f.Rule, contract.HostDiskCapacity{}),
 			RefreshText: true, RefreshData: true,
 			AutoHeldTask: strings.HasPrefix(f.Cause, digestCausePrefix),
 		}
@@ -318,7 +318,7 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 			}
 			observed = append(observed, Problem{
 				Cause: f.Cause, Rule: f.Rule, Text: *f.Text, ProjectID: deref(f.ProjectId),
-				Severity: ruleProblemSeverity(f.Rule, contract.HostDiskCapacity{}),
+				Severity:    ruleProblemSeverity(f.Rule, contract.HostDiskCapacity{}),
 				RefreshText: true, RefreshData: true, AutoHeldTask: true,
 				PreserveDataKey: ptr("coveredQuestionIds"), Data: data,
 			})

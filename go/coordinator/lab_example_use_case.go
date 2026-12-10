@@ -20,7 +20,7 @@ func init() {
 }
 
 // labExampleUseCaseBackfill records the use case of every stored example that has none recorded, a page at a time:
-// the reads of a page run side by side outside any transaction, then one write records what they found ('' for an
+// the reads of a page run side by side outside any transaction, then one write records what they found (” for an
 // example without one). An example that cannot be read stays unrecorded; the step goes on and then fails, to be tried
 // again.
 func labExampleUseCaseBackfill(ctx context.Context, a *App) error {

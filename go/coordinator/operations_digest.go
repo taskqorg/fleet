@@ -25,7 +25,7 @@ type operationsSignals struct {
 	indices  digestIndices
 	flow     db.RulesFlowRow
 	// flowKnown is false when the flow read failed: the other digest rules still run.
-	flowKnown     bool
+	flowKnown        bool
 	receipts         []db.RulesFlowReceiptRatesRow
 	receiptsKnown    bool
 	readerWatch      []db.RulesReaderWatchRow
@@ -116,6 +116,14 @@ func readOperationsSignals(q *Request, at time.Time, project *string) (operation
 	})
 	if err != nil {
 		return out, err
+	}
+	if project != nil && out.readerWatchKnown {
+		for _, row := range out.readerWatch {
+			if !row.HasProjectCounts {
+				out.readerWatchKnown = false
+				break
+			}
+		}
 	}
 	out.indices, err = readDigestIndices(q, at, project)
 	return out, err

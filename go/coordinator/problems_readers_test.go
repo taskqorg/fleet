@@ -400,14 +400,14 @@ func TestReplacementBotGetsFreshReaderWindow(t *testing.T) {
 }
 
 // Requirement (T-FLT-789, owner decision 2026-12-10):
-// 1. A bot paused by a person raises no owner question about its backlog; its Problem updates in place
-//    (count, items, first and last seen). A critical item past its deadline may still be asked naming that item.
-// 2. One open owner question per cause (via question.cause): a count/text change updates in place, keeps the
-//    same code and sends no new notification; question text holds no volatile numbers. A new cause creates a
-//    new question; a reopen after clear notifies once.
-// 3. An answer to a withdrawn or replaced question for the same cause redirects to the current open question.
-// 4. HAL0 replay (counts 64, 65, 66, 67, 65): zero questions while paused by a person, one question when
-//    paused by the system (fleet:burst).
+//  1. A bot paused by a person raises no owner question about its backlog; its Problem updates in place
+//     (count, items, first and last seen). A critical item past its deadline may still be asked naming that item.
+//  2. One open owner question per cause (via question.cause): a count/text change updates in place, keeps the
+//     same code and sends no new notification; question text holds no volatile numbers. A new cause creates a
+//     new question; a reopen after clear notifies once.
+//  3. An answer to a withdrawn or replaced question for the same cause redirects to the current open question.
+//  4. HAL0 replay (counts 64, 65, 66, 67, 65): zero questions while paused by a person, one question when
+//     paused by the system (fleet:burst).
 func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	exec := func(sql string, args ...any) {

@@ -248,10 +248,15 @@ SELECT cause,
    WHEN sqlc.narg(project_id)::text IS NULL THEN count
    ELSE coalesce((data->'projectCounts'->>sqlc.narg(project_id)::text)::int, 0)
  END::int AS count,
- coalesce(data->>'reason', '')::text AS reason
+ coalesce(data->>'reason', '')::text AS reason,
+ (data ? 'projectCounts')::bool AS has_project_counts
 FROM problem
 WHERE state = 'open' AND tombstoned_at IS NULL AND source = 'reader-watch'
-  AND (sqlc.narg(project_id)::text IS NULL OR coalesce((data->'projectCounts'->>sqlc.narg(project_id)::text)::int, 0) > 0)
+  AND (
+    sqlc.narg(project_id)::text IS NULL
+    OR NOT (data ? 'projectCounts')
+    OR coalesce((data->'projectCounts'->>sqlc.narg(project_id)::text)::int, 0) > 0
+  )
 ORDER BY cause;
 
 -- name: ProblemQuietWake :exec

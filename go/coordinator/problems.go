@@ -39,9 +39,9 @@ type Problem struct {
 	ProjectID         string     // "" for a system cause
 	RefreshText       bool       // Refresh the text while this problem is open.
 	RefreshData       bool       // Refresh evidence on a sync without counting another occurrence.
-	KeepClosed      bool       // Respect a closure since the observation, even when the cause is still present.
-	AutoHeldTask    bool       // Create and link a held task in the Fleet project on open without a model call (D1).
-	PreserveDataKey *string    // Keep the first captured value of this evidence field through syncs.
+	KeepClosed        bool       // Respect a closure since the observation, even when the cause is still present.
+	AutoHeldTask      bool       // Create and link a held task in the Fleet project on open without a model call (D1).
+	PreserveDataKey   *string    // Keep the first captured value of this evidence field through syncs.
 	Unowned           bool       // No duty owns it (the watchdog's: the duty bot itself is down).
 	Count             int64      // >0: the source's own tally of occurrences (agent gaps), not one per raise
 	SeenAt            *time.Time // with Count: the last occurrence
@@ -117,6 +117,15 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 		if p.KeepClosed {
 			return id, nil
 		}
+		if p.Cause == ownerQuestionCause {
+			// Recheck coverage under the FOR UPDATE row lock acquired by ProblemRecentClosed so a
+			// concurrent problem_update close cannot be reopened by stale question IDs.
+			if covered, cerr := ownerQuestionAllCoveredByRow(q, id, data); cerr != nil {
+				return "", cerr
+			} else if covered {
+				return id, nil
+			}
+		}
 		if err := q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: id, Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity(), PreserveDataKey: p.PreserveDataKey}); err != nil {
 			return id, err
 		}
@@ -147,6 +156,37 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 		return id, linkAutoHeldTask(q, id, p)
 	}
 	return id, nil
+}
+
+func ownerQuestionAllCoveredByRow(q *Request, problemID string, incomingData []byte) (bool, error) {
+	var incoming struct {
+		QuestionIDs []string `json:"questionIds"`
+	}
+	if err := json.Unmarshal(incomingData, &incoming); err != nil || len(incoming.QuestionIDs) == 0 {
+		return false, nil
+	}
+	row, err := q.db().ProblemGet(q.ctx(), problemID)
+	if err != nil {
+		return false, err
+	}
+	var stored struct {
+		QuestionIDs        []string `json:"questionIds"`
+		CoveredQuestionIDs []string `json:"coveredQuestionIds"`
+	}
+	_ = json.Unmarshal(row.Data, &stored)
+	covered := make(map[string]bool, len(stored.QuestionIDs)+len(stored.CoveredQuestionIDs))
+	for _, qid := range stored.QuestionIDs {
+		covered[qid] = true
+	}
+	for _, qid := range stored.CoveredQuestionIDs {
+		covered[qid] = true
+	}
+	for _, qid := range incoming.QuestionIDs {
+		if !covered[qid] {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func linkAutoHeldTask(q *Request, problemID string, p Problem) error {
@@ -945,6 +985,9 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	}
 	if p.Phase == "snoozed" {
 		return contract.ProblemEscalateReply{}, fail(409, "The problem is snoozed")
+	}
+	if p.Source == readerWatchSource {
+		return contract.ProblemEscalateReply{}, fail(409, "Reader-watch problems never escalate to an owner question")
 	}
 	if r.SiteAccessTargets != nil {
 		return askProblemSiteAccess(q, p, r, session)

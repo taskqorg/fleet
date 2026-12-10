@@ -2354,17 +2354,23 @@ SELECT cause,
    WHEN $1::text IS NULL THEN count
    ELSE coalesce((data->'projectCounts'->>$1::text)::int, 0)
  END::int AS count,
- coalesce(data->>'reason', '')::text AS reason
+ coalesce(data->>'reason', '')::text AS reason,
+ (data ? 'projectCounts')::bool AS has_project_counts
 FROM problem
 WHERE state = 'open' AND tombstoned_at IS NULL AND source = 'reader-watch'
-  AND ($1::text IS NULL OR coalesce((data->'projectCounts'->>$1::text)::int, 0) > 0)
+  AND (
+    $1::text IS NULL
+    OR NOT (data ? 'projectCounts')
+    OR coalesce((data->'projectCounts'->>$1::text)::int, 0) > 0
+  )
 ORDER BY cause
 `
 
 type RulesReaderWatchRow struct {
-	Cause  string
-	Count  int32
-	Reason string
+	Cause            string
+	Count            int32
+	Reason           string
+	HasProjectCounts bool
 }
 
 func (q *Queries) RulesReaderWatch(ctx context.Context, projectID *string) ([]RulesReaderWatchRow, error) {
@@ -2376,7 +2382,12 @@ func (q *Queries) RulesReaderWatch(ctx context.Context, projectID *string) ([]Ru
 	var items []RulesReaderWatchRow
 	for rows.Next() {
 		var i RulesReaderWatchRow
-		if err := rows.Scan(&i.Cause, &i.Count, &i.Reason); err != nil {
+		if err := rows.Scan(
+			&i.Cause,
+			&i.Count,
+			&i.Reason,
+			&i.HasProjectCounts,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
