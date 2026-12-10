@@ -295,28 +295,38 @@ func (c *hostReadinessCache) observeAll(
 		}
 		out = append(out, entry)
 	}
-	// Also emit confirmed host-level forge login verdicts for forges configured in this host's own
-	// FLEET_FORGE_CONFIG_DIR / FLEET_FORGE_REPOSITORIES (excluding retired project targets and unknown errors).
+	// Also emit host-level forge login observations for forges configured in this host's own
+	// FLEET_FORGE_CONFIG_DIR / FLEET_FORGE_REPOSITORIES (excluding retired project targets).
+	// Emitting not-measured/unknown here lets coordinator reconciliation hold open Problems during
+	// transient errors while closing them once a forge is removed from local config or gains a project target.
 	localForges := localConfiguredForgeHosts()
-	for _, fl := range forgeLoginReport() {
-		provider := strings.ToLower(fl.Provider)
-		forgeHost := strings.ToLower(fl.Host)
-		if provider == "" || forgeHost == "" || seenHostForge[provider+"|"+forgeHost] || !localForges[provider+"|"+forgeHost] {
+	localKeys := make([]string, 0, len(localForges))
+	for k := range localForges {
+		localKeys = append(localKeys, k)
+	}
+	sort.Strings(localKeys)
+	for _, k := range localKeys {
+		if seenHostForge[k] {
 			continue
 		}
-		seenHostForge[provider+"|"+forgeHost] = true
+		provider, forgeHost, ok := strings.Cut(k, "|")
+		if !ok || provider == "" || forgeHost == "" {
+			continue
+		}
+		seenHostForge[k] = true
+		state, checkedAt, since := forgeLoginObserve(provider, forgeHost)
 		target := provider + ":" + forgeHost
-		state := contract.ReadinessProbeStateFailed
-		if fl.Ok {
-			state = contract.ReadinessProbeStatePassed
-		}
 		entry := contract.HostReadinessEntry{
-			Check:     readinessCheckForgeLogin,
-			Target:    &target,
-			State:     state,
-			CheckedAt: fl.CheckedAt,
+			Check:  readinessCheckForgeLogin,
+			Target: &target,
+			State:  state,
 		}
-		if !fl.Ok {
+		if state == contract.ReadinessProbeStateNotMeasured && since > 0 {
+			entry.Since = &since
+		} else if checkedAt > 0 {
+			entry.CheckedAt = &checkedAt
+		}
+		if state == contract.ReadinessProbeStateFailed {
 			cause := readinessCauseForgeMissing
 			entry.Cause = &cause
 		}

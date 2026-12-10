@@ -108,6 +108,19 @@ func TestSyncReadinessProblemsAllFourStatesAndRecovery(t *testing.T) {
 	const host = "windows"
 	secret := e.registerHost(t, host)
 	headers := map[string]string{"Authorization": "Bearer " + secret}
+	ownerHeaders := e.ownerHeaders()
+
+	const checkoutPath = "/repos/tight"
+	var created projectWriteResult
+	e.opInto(t, "project_create", doc{"requestId": "readiness-tight-create", "id": "tight", "content": doc{
+		"settings": doc{
+			"id": "tight", "name": "Tight", "contextFiles": []string{"rules.md"},
+			"repos":        []doc{{"id": "main", "remote": "https://gitlab.ufobe.com/team/tight", "forge": "gitlab", "defaultBranch": "main"}},
+			"environments": []doc{{"hostId": host, "checkoutPath": checkoutPath}},
+			"execution":    doc{"forge": true},
+		},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Tight readiness test."}},
+	}}, ownerHeaders, &created)
 
 	now := nowMs()
 	expiredStart := now - int64(20*time.Minute/time.Millisecond)
@@ -164,13 +177,14 @@ func TestSyncReadinessProblemsAllFourStatesAndRecovery(t *testing.T) {
 	forgeTarget := "gitlab:gitlab.ufobe.com"
 	causeRO := "worktree-root-readonly"
 	causeForge := "forge-credentials-missing"
+	checkoutTarget := checkoutPath
 	code, reply := e.callJSON(t, "POST", "/api/hosts/poll", contract.PollRequest{
 		HostId: host, Platform: contract.PlatformWin32,
 		Capabilities: []string{}, Stores: []contract.StoreReport{}, Problems: []contract.EdgeProblem{},
 		ProjectRoots: []string{}, GitConnections: []string{}, ActiveExecutions: []string{},
 		Readiness: []contract.HostReadinessEntry{
 			{Project: &proj, Check: readinessCheckForgeLogin, Target: &forgeTarget, State: contract.ReadinessProbeStateFailed, Cause: &causeForge, CheckedAt: &checkedAt},
-			{Project: &proj, Harness: &harness, Account: &acct, Check: readinessCheckWorktreeWrite, State: contract.ReadinessProbeStateFailed, Cause: &causeRO, CheckedAt: &checkedAt},
+			{Project: &proj, Target: &checkoutTarget, Harness: &harness, Account: &acct, Check: readinessCheckWorktreeWrite, State: contract.ReadinessProbeStateFailed, Cause: &causeRO, CheckedAt: &checkedAt},
 		},
 	}, headers)
 	if code != 200 {
@@ -186,11 +200,12 @@ func TestSyncReadinessProblemsAllFourStatesAndRecovery(t *testing.T) {
 		}
 	}
 
+	worktreeCause := "problem:readiness:worktree-readonly:windows:tight:claude:claude-work:" + worktreeCheckoutKey(checkoutPath)
 	wantCauses := map[string]string{
 		"problem:readiness:signin-expired:windows:claude:claude-work":               "Claude sign-in expired",
 		"problem:readiness:forge-credentials:windows:tight:gitlab:gitlab.ufobe.com": "GitLab credentials missing",
 		"problem:readiness:no-quota-reading:windows:codex:codex-work":               "No quota reading yet",
-		"problem:readiness:worktree-readonly:windows:tight:claude:claude-work":      "Worktree root is read-only",
+		worktreeCause: "Worktree root is read-only",
 	}
 	for cause, wantTitle := range wantCauses {
 		var state sql.NullString
@@ -209,6 +224,9 @@ func TestSyncReadinessProblemsAllFourStatesAndRecovery(t *testing.T) {
 		}
 		if data.Readiness.Title != wantTitle || data.Readiness.Actor == "" || data.Readiness.Remedy == "" || data.Readiness.Href == "" {
 			t.Fatalf("problem %s readiness payload incomplete: %+v", cause, data.Readiness)
+		}
+		if cause == "problem:readiness:forge-credentials:windows:tight:gitlab:gitlab.ufobe.com" && data.Readiness.Href != "/access?item=forge%3Agitlab%7Cgitlab.ufobe.com" {
+			t.Fatalf("forge finding href = %q, want forge instance link", data.Readiness.Href)
 		}
 	}
 
@@ -255,7 +273,7 @@ func TestSyncReadinessProblemsAllFourStatesAndRecovery(t *testing.T) {
 		Capabilities: []string{}, Stores: []contract.StoreReport{}, Problems: []contract.EdgeProblem{},
 		ProjectRoots: []string{}, GitConnections: []string{}, ActiveExecutions: []string{},
 		Readiness: []contract.HostReadinessEntry{
-			{Project: &proj, Harness: &harness, Account: &acct, Check: readinessCheckWorktreeWrite, State: contract.ReadinessProbeStateNotMeasured, Since: &now},
+			{Project: &proj, Target: &checkoutTarget, Harness: &harness, Account: &acct, Check: readinessCheckWorktreeWrite, State: contract.ReadinessProbeStateNotMeasured, Since: &now},
 		},
 	}, headers)
 	if code != 200 {
@@ -267,7 +285,7 @@ func TestSyncReadinessProblemsAllFourStatesAndRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	var heldState string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM problem WHERE cause=$1", "problem:readiness:worktree-readonly:windows:tight:claude:claude-work").Scan(&heldState); err != nil || heldState != "open" {
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM problem WHERE cause=$1", worktreeCause).Scan(&heldState); err != nil || heldState != "open" {
 		t.Fatalf("worktree-readonly should stay open while remeasuring, got state=%q err=%v", heldState, err)
 	}
 
@@ -297,7 +315,7 @@ func TestSyncReadinessProblemsAllFourStatesAndRecovery(t *testing.T) {
 		ProjectRoots: []string{}, GitConnections: []string{}, ActiveExecutions: []string{},
 		Readiness: []contract.HostReadinessEntry{
 			{Project: &proj, Check: readinessCheckForgeLogin, Target: &forgeTarget, State: contract.ReadinessProbeStatePassed, CheckedAt: &now},
-			{Project: &proj, Harness: &harness, Account: &acct, Check: readinessCheckWorktreeWrite, State: contract.ReadinessProbeStatePassed, CheckedAt: &now},
+			{Project: &proj, Target: &checkoutTarget, Harness: &harness, Account: &acct, Check: readinessCheckWorktreeWrite, State: contract.ReadinessProbeStatePassed, CheckedAt: &now},
 		},
 	}, headers)
 	if code != 200 {
@@ -311,7 +329,7 @@ func TestSyncReadinessProblemsAllFourStatesAndRecovery(t *testing.T) {
 	for _, cause := range []string{
 		"problem:readiness:signin-expired:windows:claude:claude-work",
 		"problem:readiness:forge-credentials:windows:tight:gitlab:gitlab.ufobe.com",
-		"problem:readiness:worktree-readonly:windows:tight:claude:claude-work",
+		worktreeCause,
 	} {
 		var state string
 		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM problem WHERE cause=$1", cause).Scan(&state); err != nil {
@@ -320,5 +338,157 @@ func TestSyncReadinessProblemsAllFourStatesAndRecovery(t *testing.T) {
 		if !strings.EqualFold(state, "closed") {
 			t.Fatalf("recovered problem %s state = %q, want closed", cause, state)
 		}
+	}
+}
+
+func TestReadinessRetirementAndPausedOwnerAvailability(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "windows"
+	secret := e.registerHost(t, host)
+	headers := map[string]string{"Authorization": "Bearer " + secret}
+	ownerHeaders := e.ownerHeaders()
+
+	const checkoutPath = "/repos/tight"
+	var created projectWriteResult
+	e.opInto(t, "project_create", doc{"requestId": "readiness-retire-create", "id": "tight", "content": doc{
+		"settings": doc{
+			"id": "tight", "name": "Tight", "contextFiles": []string{"rules.md"},
+			"repos":        []doc{{"id": "main", "remote": "https://gitlab.ufobe.com/team/tight", "forge": "gitlab", "defaultBranch": "main"}},
+			"environments": []doc{{"hostId": host, "checkoutPath": checkoutPath}},
+			"execution":    doc{"forge": true},
+		},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Tight readiness test."}},
+	}}, ownerHeaders, &created)
+
+	now := nowMs()
+	proj := "tight"
+	harness := "claude"
+	acct := "claude-work"
+	checkoutTarget := checkoutPath
+	forgeTarget := "gitlab:gitlab.ufobe.com"
+	hostOnlyTarget := "gitlab:gitlab.local.test"
+	causeRO := "worktree-root-readonly"
+	causeForge := "forge-credentials-missing"
+	code, reply := e.callJSON(t, "POST", "/api/hosts/poll", contract.PollRequest{
+		HostId: host, Platform: contract.PlatformWin32,
+		Capabilities: []string{}, Stores: []contract.StoreReport{}, Problems: []contract.EdgeProblem{},
+		ProjectRoots: []string{}, GitConnections: []string{}, ActiveExecutions: []string{},
+		Readiness: []contract.HostReadinessEntry{
+			{Project: &proj, Check: readinessCheckForgeLogin, Target: &forgeTarget, State: contract.ReadinessProbeStateFailed, Cause: &causeForge, CheckedAt: &now},
+			{Project: &proj, Target: &checkoutTarget, Harness: &harness, Account: &acct, Check: readinessCheckWorktreeWrite, State: contract.ReadinessProbeStateFailed, Cause: &causeRO, CheckedAt: &now},
+			{Check: readinessCheckForgeLogin, Target: &hostOnlyTarget, State: contract.ReadinessProbeStateFailed, Cause: &causeForge, CheckedAt: &now},
+		},
+	}, headers)
+	if code != 200 {
+		t.Fatalf("poll %d: %v", code, reply)
+	}
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return syncReadinessProblems(q, now)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Remove tight's last environment on windows without a fresh poll yet: both project Problems must close immediately.
+	var updated projectWriteResult
+	e.opInto(t, "project_update", doc{"requestId": "readiness-retire-update", "projectId": "tight", "baseRevision": 1, "content": doc{
+		"settings": doc{
+			"id": "tight", "name": "Tight", "contextFiles": []string{"rules.md"},
+			"repos":        []doc{{"id": "main", "remote": "https://gitlab.ufobe.com/team/tight", "forge": "gitlab", "defaultBranch": "main"}},
+			"environments": []doc{},
+			"execution":    doc{"forge": true},
+		},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Tight readiness test."}},
+	}}, ownerHeaders, &updated)
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return syncReadinessProblems(q, now+500)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, cause := range []string{
+		"problem:readiness:forge-credentials:windows:tight:gitlab:gitlab.ufobe.com",
+		"problem:readiness:worktree-readonly:windows:tight:claude:claude-work:" + worktreeCheckoutKey(checkoutPath),
+	} {
+		var state string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM problem WHERE cause=$1", cause).Scan(&state); err != nil {
+			t.Fatalf("problem %s scan: %v", cause, err)
+		}
+		if state != "closed" {
+			t.Fatalf("retired project problem %s state = %q, want closed", cause, state)
+		}
+	}
+
+	// Host-level forge Problem stays open while reported as unknown, then closes once omitted from local config.
+	code, reply = e.callJSON(t, "POST", "/api/hosts/poll", contract.PollRequest{
+		HostId: host, Platform: contract.PlatformWin32,
+		Capabilities: []string{}, Stores: []contract.StoreReport{}, Problems: []contract.EdgeProblem{},
+		ProjectRoots: []string{}, GitConnections: []string{}, ActiveExecutions: []string{},
+		Readiness: []contract.HostReadinessEntry{
+			{Check: readinessCheckForgeLogin, Target: &hostOnlyTarget, State: contract.ReadinessProbeStateUnknown, CheckedAt: &now},
+		},
+	}, headers)
+	if code != 200 {
+		t.Fatalf("unknown poll %d: %v", code, reply)
+	}
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return syncReadinessProblems(q, now+1000)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hostCause := "problem:readiness:forge-credentials:windows::gitlab:gitlab.local.test"
+	var state string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM problem WHERE cause=$1", hostCause).Scan(&state); err != nil || state != "open" {
+		t.Fatalf("host-level forge problem should stay open during unknown, got state=%q err=%v", state, err)
+	}
+	code, reply = e.callJSON(t, "POST", "/api/hosts/poll", contract.PollRequest{
+		HostId: host, Platform: contract.PlatformWin32,
+		Capabilities: []string{}, Stores: []contract.StoreReport{}, Problems: []contract.EdgeProblem{},
+		ProjectRoots: []string{}, GitConnections: []string{}, ActiveExecutions: []string{},
+		Readiness: []contract.HostReadinessEntry{},
+	}, headers)
+	if code != 200 {
+		t.Fatalf("omitted poll %d: %v", code, reply)
+	}
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return syncReadinessProblems(q, now+1500)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM problem WHERE cause=$1", hostCause).Scan(&state); err != nil || state != "closed" {
+		t.Fatalf("retired host-level forge problem state = %q, want closed (err=%v)", state, err)
+	}
+
+	// Verify problems_list marks OwnerPaused when the assigned owner bot is paused.
+	botID := newID()
+	var botSaved contract.BotSettingsSaveReply
+	e.opInto(t, "bot_settings_save", doc{
+		"botId": botID, "projectId": "tight", "baseRevision": 0,
+		"settings": doc{"name": "Duty Bot", "purpose": "Test duty", "profileId": "pm", "duty": doc{"problems": doc{"projects": []string{"tight"}}}},
+	}, ownerHeaders, &botSaved)
+	var raisedID string
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		var err error
+		raisedID, err = problemRaiseID(q, "direct", Problem{
+			Cause: "problem:readiness:paused-owner-test", Rule: "placement-defect",
+			ProjectID: "tight", Text: "Placement blocked. Action: Check host.",
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var pauseReply contract.BotPauseReply
+	e.opInto(t, "bot_pause", doc{"botId": botID, "paused": true}, ownerHeaders, &pauseReply)
+	var listed contract.ProblemsListReply
+	e.opInto(t, "problems_list", doc{"state": "open", "limit": 50}, ownerHeaders, &listed)
+	found := false
+	for _, row := range listed.Problems {
+		if row.Id == raisedID {
+			found = true
+			if row.OwnerPaused == nil || !*row.OwnerPaused {
+				t.Fatalf("expected OwnerPaused=true for paused bot owner, got %+v", row)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("raised problem %s not returned by problems_list", raisedID)
 	}
 }

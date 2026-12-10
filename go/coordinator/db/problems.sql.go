@@ -678,6 +678,25 @@ func (q *Queries) ProblemOpenGet(ctx context.Context, cause string) (Problem, er
 	return i, err
 }
 
+const problemOwnerInfo = `-- name: ProblemOwnerInfo :one
+SELECT s.name, (b.paused OR b.tombstoned_at IS NOT NULL)::boolean AS unavailable
+FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
+WHERE b.id = $1
+`
+
+type ProblemOwnerInfoRow struct {
+	Name        string
+	Unavailable bool
+}
+
+// A problem owner's display name and availability (problemOut): one light read, not the bot page's.
+func (q *Queries) ProblemOwnerInfo(ctx context.Context, id string) (ProblemOwnerInfoRow, error) {
+	row := q.db.QueryRow(ctx, problemOwnerInfo, id)
+	var i ProblemOwnerInfoRow
+	err := row.Scan(&i.Name, &i.Unavailable)
+	return i, err
+}
+
 const problemOwnerName = `-- name: ProblemOwnerName :one
 SELECT s.name FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision WHERE b.id = $1
 `

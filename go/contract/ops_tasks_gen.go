@@ -692,6 +692,7 @@ type ProblemRow struct {
 	OpenedAt       string          `json:"openedAt"`
 	OwnerBotId     *string         `json:"ownerBotId"`
 	OwnerName      *string         `json:"ownerName"`
+	OwnerPaused    *bool           `json:"ownerPaused,omitempty"`
 	Phase          ProblemPhase    `json:"phase"`
 	PhaseAt        string          `json:"phaseAt"`
 	ProjectId      *string         `json:"projectId"`

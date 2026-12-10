@@ -471,13 +471,14 @@ func syncReadinessProblems(q *Request, now int64) error {
 	sort.Strings(onlineIDs)
 
 	activeHostForge := map[string]bool{}
+	activeHostForgeAnyProject := map[string]bool{}
 	activeHostCheckout := map[string]bool{}
-	activeHostProject := map[string]bool{}
 	for h, ts := range targetsByHost {
 		for _, t := range ts {
-			activeHostProject[h+"|"+t.Project] = true
 			if t.Forge != nil && t.ForgeHost != nil && *t.Forge != "" && *t.ForgeHost != "" {
-				activeHostForge[h+"|"+t.Project+"|"+strings.ToLower(*t.Forge)+"|"+strings.ToLower(*t.ForgeHost)] = true
+				prov, fh := strings.ToLower(*t.Forge), strings.ToLower(*t.ForgeHost)
+				activeHostForge[h+"|"+t.Project+"|"+prov+"|"+fh] = true
+				activeHostForgeAnyProject[h+"|"+prov+"|"+fh] = true
 			}
 			activeHostCheckout[h+"|"+t.Project+"|"+worktreeCheckoutKey(deref(t.CheckoutPath))] = true
 		}
@@ -495,8 +496,8 @@ func syncReadinessProblems(q *Request, now int64) error {
 			case readinessCheckWorktreeWrite:
 				proj := deref(entry.Project)
 				checkoutKey := worktreeCheckoutKey(deref(entry.Target))
-				if proj != "" && activeHostProject[hostID+"|"+proj] && !activeHostCheckout[hostID+"|"+proj+"|"+checkoutKey] {
-					continue // skip stale poll entry for a replaced checkout target
+				if proj != "" && !activeHostCheckout[hostID+"|"+proj+"|"+checkoutKey] {
+					continue // skip stale poll entry for a removed or replaced project/checkout target
 				}
 				harness := deref(entry.Harness)
 				acctID := deref(entry.Account)
@@ -592,8 +593,11 @@ func syncReadinessProblems(q *Request, now int64) error {
 				target := strings.ToLower(deref(entry.Target))
 				provider, fhost, _ := strings.Cut(target, ":")
 				proj := deref(entry.Project)
-				if proj != "" && activeHostProject[hostID+"|"+proj] && !activeHostForge[hostID+"|"+proj+"|"+provider+"|"+fhost] {
-					continue // skip stale poll entry for a replaced forge target
+				if proj != "" && !activeHostForge[hostID+"|"+proj+"|"+provider+"|"+fhost] {
+					continue // skip stale poll entry for a removed or replaced project/forge target
+				}
+				if proj == "" && activeHostForgeAnyProject[hostID+"|"+provider+"|"+fhost] {
+					continue // forge gained a project target; host-level problem is superseded
 				}
 				cause := fmt.Sprintf("problem:readiness:forge-credentials:%s:%s:%s:%s", hostID, proj, provider, fhost)
 				confirmedStates[cause] = entry.State
@@ -604,13 +608,17 @@ func syncReadinessProblems(q *Request, now int64) error {
 				title := pLabel + " credentials missing"
 				remedy := fmt.Sprintf("Sign in to %s on %s.", pLabel, hostID)
 				scope := readinessScope(hostID, proj, fhost)
+				href := "/access"
+				if provider != "" && fhost != "" {
+					href = "/access?item=" + url.QueryEscape("forge:"+provider+"|"+fhost)
+				}
 				finding := readinessFinding{
 					ID:     cause,
 					Title:  title,
 					Scope:  scope,
 					Remedy: remedy,
 					Actor:  admin,
-					Href:   "/access",
+					Href:   href,
 					Label:  "Open " + pLabel + " access",
 				}
 				add(Problem{
@@ -640,8 +648,18 @@ func syncReadinessProblems(q *Request, now int64) error {
 				return nil, true, nil // hold while the host is offline
 			}
 			// If a project-scoped target (exact forge host or checkout) was removed or replaced, allow closure.
-			if kind == "forge-credentials" && len(parts) >= 7 && parts[4] != "" {
-				if !activeHostForge[hostID+"|"+parts[4]+"|"+parts[5]+"|"+parts[6]] {
+			if kind == "forge-credentials" && len(parts) >= 7 {
+				if parts[4] != "" {
+					if !activeHostForge[hostID+"|"+parts[4]+"|"+parts[5]+"|"+parts[6]] {
+						if _, seen := confirmedStates[open.Cause]; !seen {
+							return nil, false, nil
+						}
+					}
+				} else {
+					// Host-level forge target: close if promoted to a project target or removed from the host's local config.
+					if activeHostForgeAnyProject[hostID+"|"+parts[5]+"|"+parts[6]] {
+						return nil, false, nil
+					}
 					if _, seen := confirmedStates[open.Cause]; !seen {
 						return nil, false, nil
 					}

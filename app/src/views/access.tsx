@@ -6,6 +6,7 @@ import {
 } from '../../../packages/ui/src/index.ts';
 import { op, OpError, type Ops } from '../api.ts';
 import { capturePane, restorePane, type PaneSnapshot } from '../route-return.ts';
+import { useSearch } from '../router.ts';
 import { useOp } from '../store.ts';
 import { AccessServers, useAccessGrants } from './access-grants.tsx';
 import { MachineAccess } from './machine-access.tsx';
@@ -34,7 +35,11 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
   // The Servers group's read starts with access_status, not after it: the group renders below the others, but its read
   // is the same doc and is already on its way (or answered) when the group mounts.
   useAccessGrants(() => undefined);
+  const search = useSearch();
   const [selected, setSelected] = createSignal<AccessSelection>();
+  createEffect(() => new URLSearchParams(search()).get('item'), item => {
+    if (item) setSelected({ id: item });
+  });
   const [flow, setFlow] = createSignal<Flow | null>(null);
   const [checking, setChecking] = createSignal<string | null>(null);
   const [err, setErr] = createSignal('');

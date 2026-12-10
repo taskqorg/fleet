@@ -152,7 +152,7 @@ const readinessFinding = (p: LedgerProblem): ReadinessFinding | undefined => {
       id: p.id,
       title: problemTitle(first),
       scope: p.projectId ?? 'System',
-      actor: p.phase === 'escalated' || !p.ownerName ? 'Operator' : p.ownerName,
+      actor: p.phase === 'escalated' || !p.ownerName || p.ownerPaused ? 'Operator' : p.ownerName,
       remedy,
       href: dest.href,
       label: dest.label,
