@@ -958,6 +958,35 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 		t.Fatalf("task_cancel left delivery-nonconvergence problem with previously withdrawn card %q, want closed", preProblemState)
 	}
 
+	// 2c. Live task_cancel also retires an open Fleet-generated closed-change delivery recovery card.
+	closedTaskID, closedSID, closedRun := newID(), newID(), newID()
+	lifecycleTask(t, e, closedTaskID, closedSID, closedRun, "succeeded")
+	lifecycleSQL(t, e, "UPDATE task SET project_id='specq' WHERE id=$1", closedTaskID)
+	closedTarget := targetOf(closedTaskID, closedSID, closedRun, "48")
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		task, err := taskLoad(q, closedTaskID)
+		if err != nil {
+			return err
+		}
+		return deliveryRecoveryProblem(q, task, closedTarget, head, deliveryClosed, "The forge closed this published change without a merge")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var closedProblemID, closedCardID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id, question_id FROM problem WHERE cause=$1 AND state='open'`,
+		taskRecoveryCause(closedTaskID, deliveryRecoveryCause)).Scan(&closedProblemID, &closedCardID); err != nil {
+		t.Fatal(err)
+	}
+	e.opInto(t, "task_cancel", doc{"taskId": closedTaskID}, h, &detail)
+	checkQuestion(closedCardID, "withdrawn", 1)
+	var closedProblemState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM problem WHERE id=$1`, closedProblemID).Scan(&closedProblemState); err != nil {
+		t.Fatal(err)
+	}
+	if closedProblemState != "closed" {
+		t.Fatalf("task_cancel left closed-change delivery recovery problem %q, want closed", closedProblemState)
+	}
+
 	// 3. Existing stale cards on already-cancelled tasks are reconciled by auditTaskLifecycle (Canary shape),
 	// and pre-existing cancelled-task Problems with previously withdrawn Fleet cards are also closed.
 	staleID, staleSID, staleRun := newID(), newID(), newID()

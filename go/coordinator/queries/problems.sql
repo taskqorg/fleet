@@ -348,6 +348,7 @@ WHERE p.state = 'open' AND p.tombstoned_at IS NULL
  AND p.cause = 'problem:task-recovery:' || t.id || ':delivery-nonconvergence'
  AND t.state = 'cancelled'
  AND (sqlc.narg(task_id)::text IS NULL OR t.id = sqlc.narg(task_id)::text)
+ AND (sqlc.narg(problem_id)::text IS NULL OR p.id = sqlc.narg(problem_id)::text)
  AND (
    p.question_id IS NULL
    OR q.id IS NULL
@@ -356,7 +357,8 @@ WHERE p.state = 'open' AND p.tombstoned_at IS NULL
      AND q.session_id IS NULL AND q.execution_id IS NULL
      AND q.data->>'escalation' IN ('authority','closed-change'))
  )
-ORDER BY p.seq;
+ORDER BY p.seq
+LIMIT sqlc.narg(lim)::int;
 
 -- name: TaskStateShareNowait :one
 SELECT state FROM task WHERE id = $1 FOR SHARE NOWAIT;

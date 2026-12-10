@@ -177,16 +177,27 @@ func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
 		})
 	var closeIDs []string
 	readErr := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		closeIDs, err = q.db().CancelledDeliveryRecoveryProblems(q.ctx(), nil)
+		closeIDs, err = q.db().CancelledDeliveryRecoveryProblems(q.ctx(), db.CancelledDeliveryRecoveryProblemsParams{
+			Lim: ptr(int32(taskWakeCohort)),
+		})
 		return err
 	})
 	if readErr != nil || len(closeIDs) == 0 {
 		return errors.Join(err, readErr)
 	}
-	closeErr := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		return closeCancelledDeliveryRecoveryProblems(q, nil)
-	})
-	return errors.Join(err, closeErr)
+	failed := err
+	for _, pid := range closeIDs {
+		failed = errors.Join(failed, a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			ids, err := q.db().CancelledDeliveryRecoveryProblems(q.ctx(), db.CancelledDeliveryRecoveryProblemsParams{
+				ProblemID: &pid, Lim: ptr(int32(1)),
+			})
+			if err != nil {
+				return err
+			}
+			return problemsCloseIDs(q, ids, "cleared")
+		}))
+	}
+	return failed
 }
 
 // A host inventory cannot name a conversation whose worktree is already gone.

@@ -164,6 +164,7 @@ WHERE p.state = 'open' AND p.tombstoned_at IS NULL
  AND p.cause = 'problem:task-recovery:' || t.id || ':delivery-nonconvergence'
  AND t.state = 'cancelled'
  AND ($1::text IS NULL OR t.id = $1::text)
+ AND ($2::text IS NULL OR p.id = $2::text)
  AND (
    p.question_id IS NULL
    OR q.id IS NULL
@@ -173,10 +174,17 @@ WHERE p.state = 'open' AND p.tombstoned_at IS NULL
      AND q.data->>'escalation' IN ('authority','closed-change'))
  )
 ORDER BY p.seq
+LIMIT $3::int
 `
 
-func (q *Queries) CancelledDeliveryRecoveryProblems(ctx context.Context, taskID *string) ([]string, error) {
-	rows, err := q.db.Query(ctx, cancelledDeliveryRecoveryProblems, taskID)
+type CancelledDeliveryRecoveryProblemsParams struct {
+	TaskID    *string
+	ProblemID *string
+	Lim       *int32
+}
+
+func (q *Queries) CancelledDeliveryRecoveryProblems(ctx context.Context, arg CancelledDeliveryRecoveryProblemsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, cancelledDeliveryRecoveryProblems, arg.TaskID, arg.ProblemID, arg.Lim)
 	if err != nil {
 		return nil, err
 	}

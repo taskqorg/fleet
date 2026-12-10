@@ -190,7 +190,7 @@ func closeUnescalatedTaskRecovery(q *Request, taskID string) error {
 }
 
 func closeCancelledDeliveryRecoveryProblems(q *Request, taskID *string) error {
-	ids, err := q.db().CancelledDeliveryRecoveryProblems(q.ctx(), taskID)
+	ids, err := q.db().CancelledDeliveryRecoveryProblems(q.ctx(), db.CancelledDeliveryRecoveryProblemsParams{TaskID: taskID})
 	if err != nil {
 		return err
 	}
