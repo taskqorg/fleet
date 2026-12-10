@@ -211,6 +211,17 @@ func TestDeliveryRecoverySkipPaths(t *testing.T) {
 					return jsonBytes(pr), nil
 				}
 			}
+			var retainedOpen deliveryRecoveryOpenList
+			if tc.name == "merged publishing receipt" {
+				oldHead, oldAt := strings.Repeat("d", 40), time.Now().Add(-time.Minute)
+				proof := deliveryMergedPR{Repo: ref.Slug, Number: 42, URL: publishingGCURL(ref, 42), Branch: branch,
+					HeadSHA: oldHead, HeadObservedAt: oldAt, Stage: string(contract.DeliveryStagePrOpen)}
+				lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key)
+					VALUES($1,$2,$3,$4)`, task, project, jsonBytes(deliverySnapPR{deliveryMergedPR: proof}), deliveryCheckKey(task, "", proof))
+				retainedOpen.Exact = map[string]deliveryRecoveryHead{
+					deliveryRecoveryHeadKey(target.worker): {TaskID: task, ProjectID: project, Branch: branch, Head: oldHead, Open: true, ReadAt: oldAt},
+				}
+			}
 			for range 2 {
 				switch tc.name {
 				case "no managed binding", "binding query fails":
@@ -255,7 +266,13 @@ func TestDeliveryRecoverySkipPaths(t *testing.T) {
 				count = 2
 			}
 			assertDeliveryRecoverySkip(t, e, task, target.key(), head, tc.cause, count)
-			if tc.name == "keyless managed binding" || tc.name == "merged publishing receipt" {
+			if tc.name == "merged publishing receipt" {
+				for range 2 {
+					deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, retainedOpen, nil)
+				}
+				assertDeliveryRecoverySkip(t, e, task, target.key(), head, tc.cause, 1)
+			}
+			if tc.name == "keyless managed binding" {
 				deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, nil)
 				assertDeliveryRecoverySkip(t, e, task, target.key(), head, tc.cause, 1)
 			}

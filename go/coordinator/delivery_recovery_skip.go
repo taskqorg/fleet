@@ -611,6 +611,12 @@ func deliveryRecoveryBranchTargets(q *Request, ref contract.RepoRef, projects []
 
 func deliveryRecoveryUnavailableSkips(ctx context.Context, a *App, ref contract.RepoRef, projects []string, open deliveryRecoveryOpenList, workers []db.DeliveryCIWorkersRow, cause string) ([]string, error) {
 	var targets []deliveryRecoveryTarget
+	merged := map[string]bool{}
+	for _, worker := range workers {
+		if worker.State == "merged" {
+			merged[deliveryRecoveryHeadKey(worker)] = true
+		}
+	}
 	err := a.store.Read(ctx, nil, func(q *Request) error {
 		var err error
 		targets, err = deliveryRecoveryBranchTargets(q, ref, projects, open, workers)
@@ -629,7 +635,7 @@ func deliveryRecoveryUnavailableSkips(ctx context.Context, a *App, ref contract.
 		}
 		for key, fact := range open.Exact {
 			number, ok := strings.CutPrefix(key, fact.TaskID+":")
-			if !ok || !fact.Open || !slices.Contains(projects, fact.ProjectID) || slices.ContainsFunc(targets, func(target deliveryRecoveryTarget) bool {
+			if !ok || merged[key] || !fact.Open || !slices.Contains(projects, fact.ProjectID) || slices.ContainsFunc(targets, func(target deliveryRecoveryTarget) bool {
 				return deref(target.worker.TaskID) == fact.TaskID && target.worker.Number == number
 			}) {
 				continue
@@ -659,6 +665,9 @@ func deliveryRecoveryUnavailableSkips(ctx context.Context, a *App, ref contract.
 				continue
 			}
 			number := strconv.FormatInt(pr.Number, 10)
+			if merged[proof.TaskID+":"+number] {
+				continue
+			}
 			i := slices.IndexFunc(targets, func(target deliveryRecoveryTarget) bool {
 				return deref(target.worker.TaskID) == proof.TaskID && target.worker.Number == number
 			})
