@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -327,6 +328,58 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 	})
 
+	t.Run("unconfirmed forge reopen reconciles on next pass without repeating write", func(t *testing.T) {
+		var reopenCalls int
+		e.app.closedChangeReopen = func(_ context.Context, _ string, _ closedChangeDecision) error {
+			reopenCalls++
+			return closedReopenUnconfirmedErr{err: errors.New("gateway timeout")}
+		}
+		t.Cleanup(func() { e.app.closedChangeReopen = nil })
+
+		project, repo, taskID, sid, _, head, branch, url, ref, read := setupClosedChangeFixture(t, e, "reopen-unconfirmed", "main", true)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		var qid string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
+			"questionId": qid, "answer": closedChangeReopen,
+		}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("answer reopen: %d %v", code, body)
+		}
+
+		// First pass gets an unconfirmed transport error -> recorded as unconfirmed.
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		var state string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT value->>'reopenState' FROM audit_log WHERE target='task:'||$1 AND field='delivery-closed-decision' ORDER BY seq DESC LIMIT 1`, taskID).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		if reopenCalls != 1 || state != closedReopenUnconfirmed {
+			t.Fatalf("after timeout: reopenCalls=%d state=%q, want 1 and unconfirmed", reopenCalls, state)
+		}
+
+		// Next pass sees the forge actually applied the reopen on the exact approved head -> settles as reopened and admits the turn without re-mutating.
+		readReopened := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			if tool == "pull_get" {
+				pr := ghPull{Number: 42, State: "open", Draft: true, URL: url}
+				pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, branch, repo, "main"
+				*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+				return jsonBytes(pr), nil
+			}
+			return read(ctx, projectID, tool, args)
+		}
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, readReopened)
+		var active int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT value->>'reopenState' FROM audit_log WHERE target='task:'||$1 AND field='delivery-closed-decision' ORDER BY seq DESC LIMIT 1),
+			(SELECT count(*) FROM execution WHERE task_id=$1 AND session_id=$2 AND state IN ('preparing','running','waiting'))`, taskID, sid).Scan(&state, &active); err != nil {
+			t.Fatal(err)
+		}
+		if reopenCalls != 1 || state != closedReopenReopened || active != 1 {
+			t.Fatalf("after reconciliation: reopenCalls=%d state=%q active=%d, want 1, reopened and 1", reopenCalls, state, active)
+		}
+	})
+
 	t.Run("replacement PR after start fresh gets its own closed-change card", func(t *testing.T) {
 		project, repo, taskID, sid, _, head, _, _, ref, read := setupClosedChangeFixture(t, e, "replacement-pr", "main", false)
 		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
@@ -628,6 +681,39 @@ func TestDeliveryClosedProblemRecoverRetryEligibility(t *testing.T) {
 	if openQuestions != 0 {
 		t.Fatalf("old closed PR raised a blocking question despite replacement PR #43: openQuestions=%d", openQuestions)
 	}
+
+	// If replacement PR #43 later closes without merge too, PR #43 still receives its own typed closed-change card (not suppressed by old closed PR #42).
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now()-interval '1 second' WHERE task_id=$1 AND ended_at IS NULL`, taskID)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return audit(q, "publishing:"+ref.Slug, "status", nil, contract.PublishingHostRecord{
+			ProjectId: ptr(project), SourceExecutionId: &retryRun, Number: 43, State: "CLOSED", IsDraft: false,
+			Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug, HeadSha: head, Branch: branch, BaseBranch: ptr("main"),
+		}, auditExtra{ProjectID: ptr(project)})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	readBothClosed := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+		if tool == "pull_get" && args["number"] == "43" {
+			pr := ghPull{Number: 43, State: "closed", URL: "https://github.com/" + ref.Slug + "/pull/43"}
+			pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, branch, ref.Slug, "main"
+			*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+			return jsonBytes(pr), nil
+		}
+		return read(ctx, projectID, tool, args)
+	}
+	deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, readBothClosed)
+	var closed43QID string
+	var closed43Change string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.id, coalesce(q.data->'closedChange'->>'number', '')
+		FROM question q WHERE q.task_id=$1 AND q.state='open'`, taskID).Scan(&closed43QID, &closed43Change); err != nil {
+		t.Fatalf("expected closed-change card for closed replacement PR #43: %v", err)
+	}
+	if closed43Change != "43" {
+		t.Fatalf("closed-change card number = %q, want 43", closed43Change)
+	}
+	// Close the replacement PR #43 problem/question cleanly before testing veto below.
+	lifecycleSQL(t, e, `UPDATE question SET state='withdrawn' WHERE id=$1`, closed43QID)
+	lifecycleSQL(t, e, `UPDATE problem SET state='closed' WHERE cause=$1`, taskRecoveryCause(taskID, deliveryRecoveryCause))
 
 	// A non-closed delivery-nonconvergence Problem (such as delivery-merge-veto) does not gain retry eligibility.
 	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now() WHERE task_id=$1 AND ended_at IS NULL`, taskID)

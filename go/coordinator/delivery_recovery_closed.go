@@ -25,10 +25,16 @@ const (
 	closedActionReopen     = "reopen"
 	closedActionCancel     = "cancel"
 
-	closedReopenPending  = "pending"
-	closedReopenReopened = "reopened"
-	closedReopenFailed   = "failed"
+	closedReopenPending     = "pending"
+	closedReopenUnconfirmed = "unconfirmed"
+	closedReopenReopened    = "reopened"
+	closedReopenFailed      = "failed"
 )
+
+type closedReopenUnconfirmedErr struct{ err error }
+
+func (e closedReopenUnconfirmedErr) Error() string { return e.err.Error() }
+func (e closedReopenUnconfirmedErr) Unwrap() error { return e.err }
 
 func closedChangeStartFreshLabel(baseBranch string) string {
 	return "Start fresh from " + firstString(baseBranch, "main")
@@ -282,7 +288,14 @@ func validateClosedChangeReopenSession(q *Request, t db.Task, sid string) error 
 		}
 		return err
 	}
-	if s.TaskID != t.ID || s.ProjectID != deref(t.ProjectID) || s.ArchivedAt != nil || s.DirectorAccessRevokedAt != nil {
+	if s.TaskID != t.ID || s.ProjectID != deref(t.ProjectID) {
+		return fail(409, "The closed change's task session can no longer continue")
+	}
+	ok, err := taskSessionAuthorized(q, &s)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return fail(409, "The closed change's task session can no longer continue")
 	}
 	if busy, err := taskSessionBusy(q, s.ID); err != nil {
@@ -311,7 +324,7 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 		SessionID:  firstString(rec.SessionID, deref(target.worker.SessionID)),
 	}
 	var reopenErr error
-	// Revalidate task and session custody before any forge mutation.
+	// Revalidate task and session custody and current director project access before any forge mutation.
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
 		t, err := taskLoad(q, id)
 		if err != nil {
@@ -324,8 +337,15 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 		if err != nil {
 			return err
 		}
-		if s == nil || s.TaskID != t.ID || s.ProjectID != deref(t.ProjectID) || s.ArchivedAt != nil || s.DirectorAccessRevokedAt != nil {
+		if s == nil || s.TaskID != t.ID || s.ProjectID != deref(t.ProjectID) {
 			return fail(409, "The closed change's task session can no longer continue")
+		}
+		ok, err := taskSessionAuthorized(q, s)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fail(409, "The closed change's task session director lost project access")
 		}
 		if busy, err := taskSessionBusy(q, s.ID); err != nil {
 			return err
@@ -336,11 +356,12 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 	}); err != nil {
 		reopenErr = err
 	}
-	alreadyOpen := false
+	unconfirmed := false
 	if reopenErr == nil {
 		switch {
 		case readErr != nil:
 			reopenErr = readErr
+			unconfirmed = rec.ReopenState == closedReopenUnconfirmed
 		case o.merged:
 			return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 				rec.ReopenState = closedReopenReopened
@@ -352,11 +373,18 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 		case cc.Head != "" && o.head != cc.Head:
 			reopenErr = fmt.Errorf("closed change head moved from %s to %s before reopen", cc.Head, o.head)
 		case !o.closed:
-			alreadyOpen = true
+			// Already open on the approved head (including after an unconfirmed reopen write).
+		case rec.ReopenState == closedReopenUnconfirmed:
+			// Fresh read confirms the change is still closed; do not replay the mutation blindly.
+			reopenErr = errors.New("forge did not reopen the closed change after an unconfirmed write")
 		case !o.branchPresent:
 			reopenErr = errors.New("source branch is no longer present on the forge")
 		default:
 			reopenErr = reopenClosedChangeOnForge(ctx, a, project, &cc)
+			var unc closedReopenUnconfirmedErr
+			if errors.As(reopenErr, &unc) {
+				unconfirmed = true
+			}
 		}
 	}
 	return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
@@ -380,6 +408,11 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 			return err
 		}
 		if reopenErr != nil {
+			if unconfirmed {
+				rec.ReopenState = closedReopenUnconfirmed
+				rec.ReopenError = reopenErr.Error()
+				return audit(q, "task:"+t.ID, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: t.ProjectID, Reason: reopenErr.Error()})
+			}
 			rec.ReopenState = closedReopenFailed
 			rec.ReopenError = reopenErr.Error()
 			if err := audit(q, "task:"+t.ID, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: t.ProjectID, Reason: reopenErr.Error()}); err != nil {
@@ -399,7 +432,6 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 			}
 			return err
 		}
-		_ = alreadyOpen
 		return problemClose(q, taskRecoveryCause(t.ID, deliveryRecoveryCause))
 	})
 }
@@ -454,11 +486,15 @@ func reopenClosedChangeOnForge(ctx context.Context, a *App, project string, cc *
 	}
 	raw, err := readGitlab(ctx, a, project, cc.Host, owner, connection, "delivery_mr_reopen", args, 0)
 	if err != nil {
-		return err
+		var he *HTTPError
+		if errors.As(err, &he) && he.Code >= 400 && he.Code < 500 {
+			return err
+		}
+		return closedReopenUnconfirmedErr{err: err}
 	}
 	var mr glMR
 	if err := json.Unmarshal(raw, &mr); err != nil {
-		return errors.New("forge returned an unreadable reopen response")
+		return closedReopenUnconfirmedErr{err: errors.New("forge returned an unreadable reopen response")}
 	}
 	if strconv.FormatInt(mr.IID, 10) != cc.Number || mr.State != "opened" ||
 		mr.SourceBranch != cc.Branch || mr.TargetBranch != cc.BaseBranch || (cc.Head != "" && mr.SHA != cc.Head) {

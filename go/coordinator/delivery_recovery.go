@@ -77,9 +77,10 @@ func nextDeliveryRung(previous deliveryRecoveryAdmission, fingerprint string) de
 }
 
 type deliveryRecoveryTarget struct {
-	ref    contract.RepoRef
-	worker db.DeliveryCIWorkersRow
-	sole   bool // the task's only open change in this repository
+	ref          contract.RepoRef
+	worker       db.DeliveryCIWorkersRow
+	sole         bool // the task's only open change in this repository
+	latestChange bool // the task's newest published change in this repository
 }
 
 func (t deliveryRecoveryTarget) key() string {
@@ -144,24 +145,31 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 		return
 	}
 	changes := map[string]int{}
-	hasOpen := map[string]bool{}
+	newestChange := map[string]db.DeliveryCIWorkersRow{}
 	for _, worker := range workers {
 		tid := deref(worker.TaskID)
 		changes[tid]++
-		if worker.State != "closed" {
-			hasOpen[tid] = true
+		cur, ok := newestChange[tid]
+		if !ok || worker.ReadyAt.After(cur.ReadyAt) || (worker.ReadyAt.Equal(cur.ReadyAt) && workerNumber(worker.Number) > workerNumber(cur.Number)) {
+			newestChange[tid] = worker
 		}
 	}
 	for _, worker := range workers {
 		tid := deref(worker.TaskID)
-		if worker.State == "closed" && hasOpen[tid] {
-			continue // A newer open change for this task supersedes an earlier closed one.
+		latestChange := worker.Number == newestChange[tid].Number
+		if worker.State == "closed" && !latestChange {
+			continue // A newer published change for this task supersedes this earlier closed one.
 		}
-		target := deliveryRecoveryTarget{ref: ref, worker: worker, sole: changes[tid] == 1}
+		target := deliveryRecoveryTarget{ref: ref, worker: worker, sole: changes[tid] == 1, latestChange: latestChange}
 		if err := deliveryCIWorkerPoll(ctx, a, target, queue, read); err != nil {
 			log.Printf("delivery recovery %s: %v", target.key(), err)
 		}
 	}
+}
+
+func workerNumber(s string) int64 {
+	n, _ := strconv.ParseInt(s, 10, 64)
+	return n
 }
 
 func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTarget, queue []int64, read deliveryRecoveryRead) error {
@@ -183,7 +191,8 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 			return rerr
 		}
 		var rec closedChangeRecord
-		if json.Unmarshal(raw, &rec) == nil && rec.Action == closedActionReopen && rec.ReopenState == closedReopenPending {
+		if json.Unmarshal(raw, &rec) == nil && rec.Action == closedActionReopen &&
+			(rec.ReopenState == closedReopenPending || rec.ReopenState == closedReopenUnconfirmed) {
 			pendingReopen = &rec
 		}
 		return nil
@@ -314,8 +323,8 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return nil // Read before the last worker released custody.
 	}
 	if o.closed {
-		if !target.sole {
-			return nil // Another open change on this task supersedes the closed change.
+		if !target.latestChange {
+			return nil // A newer published change for this task supersedes this earlier closed change.
 		}
 		return problem(deliveryClosed, "The forge closed this published change without a merge")
 	}
