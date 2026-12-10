@@ -942,6 +942,24 @@ func (e *dispatchExecution) projectID() *string {
 }
 
 // rankFixedCandidates applies subscription and host placement for one resolved harness and model.
+// clearPlacementDefects closes the placement-defect Problems of a resource that
+// now passes. Candidate ranking also runs inside read-only views (balance_view),
+// which cannot close a Problem: they keep the observation so the next
+// write-side dispatch pass closes it. The observation is dropped only after the
+// close commits, so a rolled-back pass leaves it for the next one.
+func (a *App) clearPlacementDefects(q *Request, resource string) {
+	if a.defectProducer == nil || !txWrites(q.tx) {
+		return
+	}
+	for _, cause := range a.defectProducer.OpenedCauses(resource) {
+		if err := problemClose(q, cause); err != nil {
+			log.Printf("placement defect close %s: %v", cause, err)
+			return
+		}
+	}
+	afterCommit(q, func() { a.defectProducer.ClearResource(resource) })
+}
+
 func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchContext) ([]*candidate, error) {
 	var x dispatchSpec
 	if e.Dispatch != nil {
@@ -1175,13 +1193,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					skip(RefusalForgePermissionDenied, reason+". Recheck project readiness after updating access", contract.ForgePermissionDenied)
 					continue
 				}
-				if a.defectProducer != nil {
-					for _, cause := range a.defectProducer.ClearResource("forge") {
-						if err := problemClose(q, cause); err != nil {
-							log.Printf("placement defect close %s: %v", cause, err)
-						}
-					}
-				}
+				a.clearPlacementDefects(q, "forge")
 			}
 			if requirements != nil && requirements.Forge && publishes(e) {
 				if reason := hostProjectPublishingMissingReason(k.caps[id], settings, id, appReady); reason != "" {
@@ -2037,11 +2049,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 					resources = append(resources, "subscription:"+best.Subscription.ID)
 				}
 				for _, res := range resources {
-					for _, cause := range a.defectProducer.ClearResource(res) {
-						if err := problemClose(q, cause); err != nil {
-							log.Printf("placement defect close %s: %v", cause, err)
-						}
-					}
+					a.clearPlacementDefects(q, res)
 				}
 			}
 			if err := recordDecision(q, claimed, firstString(polling, best.Host), cs, best); err != nil {

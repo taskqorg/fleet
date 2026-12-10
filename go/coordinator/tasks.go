@@ -437,7 +437,6 @@ func taskHolder(q *Request) (*string, *string, error) {
 	return nil, nil, nil
 }
 
-// taskAllowsWork fences a new task-bound turn against a concurrent cancellation.
 // taskAllowsWork holds the task row against a concurrent cancellation until
 // the caller commits. Only a write may call it: a read-only transaction cannot
 // take a row lock. Reads use taskShowsWork.
