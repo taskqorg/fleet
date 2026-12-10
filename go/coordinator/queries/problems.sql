@@ -20,19 +20,28 @@ WHERE id = @id AND state = 'open' AND trim(work) = '';
 
 -- name: ProblemReopen :exec
 -- Reopen a recently closed Problem. When work is set, keep work and snoozed_until and wake the bot
--- only if closed as fixed (regression), severity gets worse, or the linked task closed (D3).
+-- only if severity gets worse, the linked task closed, or a non-task fix closed as fixed regresses (D3).
 UPDATE problem SET
  state = 'open',
  phase = CASE
    WHEN trim(work) = '' THEN 'new'
-   WHEN close_reason = 'fixed'
-     OR (severity = 'info' AND @severity::text IN ('normal', 'critical'))
+   WHEN (severity = 'info' AND @severity::text IN ('normal', 'critical'))
      OR (severity = 'normal' AND @severity::text = 'critical')
      OR EXISTS (
        SELECT 1 FROM task t
        LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
        WHERE (t.code = problem.work OR c.code = problem.work OR t.id = problem.work)
          AND (t.state IN ('completed', 'failed', 'cancelled') OR t.tombstoned_at IS NOT NULL)
+     )
+     OR (
+       close_reason = 'fixed'
+       AND NOT EXISTS (
+         SELECT 1 FROM task t
+         LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
+         WHERE (t.code = problem.work OR c.code = problem.work OR t.id = problem.work)
+           AND t.state NOT IN ('completed', 'failed', 'cancelled')
+           AND t.tombstoned_at IS NULL
+       )
      )
      THEN 'new'
    WHEN phase IN ('working', 'review', 'watching', 'snoozed') THEN phase
@@ -50,14 +59,23 @@ UPDATE problem SET
  wake_reason = CASE
    WHEN source = 'reader-watch' THEN NULL
    WHEN trim(work) = '' THEN 'back'
-   WHEN close_reason = 'fixed'
-     OR (severity = 'info' AND @severity::text IN ('normal', 'critical'))
+   WHEN (severity = 'info' AND @severity::text IN ('normal', 'critical'))
      OR (severity = 'normal' AND @severity::text = 'critical')
      OR EXISTS (
        SELECT 1 FROM task t
        LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
        WHERE (t.code = problem.work OR c.code = problem.work OR t.id = problem.work)
          AND (t.state IN ('completed', 'failed', 'cancelled') OR t.tombstoned_at IS NOT NULL)
+     )
+     OR (
+       close_reason = 'fixed'
+       AND NOT EXISTS (
+         SELECT 1 FROM task t
+         LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
+         WHERE (t.code = problem.work OR c.code = problem.work OR t.id = problem.work)
+           AND t.state NOT IN ('completed', 'failed', 'cancelled')
+           AND t.tombstoned_at IS NULL
+       )
      )
      THEN 'back'
    ELSE NULL

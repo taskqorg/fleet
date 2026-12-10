@@ -1016,7 +1016,40 @@ func TestProblemReopenKeepsWorkAndTrackedClose(t *testing.T) {
 		t.Fatalf("reopen after linked task closed: phase=%q work=%q wake=%v", phase, work, wakeReason)
 	}
 
-	// 5. Reopen after close_reason='fixed' with work set (e.g. a PR URL): keeps work and wakes bot because the fix regressed.
+	// 5. Reopen after close_reason='fixed' with an open linked task: stays quiet while the linked task is open.
+	lifecycleSQL(t, e, `INSERT INTO task (id, project_id, title, state, directed_by)
+		VALUES ('t-stage3-open', 'fleet', 'Open work', 'paused', $1)`, testOwnerEmail)
+	var openTaskCode string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM task WHERE id = 't-stage3-open'`).Scan(&openTaskCode); err != nil || openTaskCode == "" {
+		t.Fatalf("read open task code: %q (%v)", openTaskCode, err)
+	}
+	var pFixedOpenTaskID string
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		var err error
+		pFixedOpenTaskID, err = problemRaiseID(q, "direct", Problem{Cause: "problem:test:reopen-fixed-open-task", Text: "Broken"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var closedFixedOpen contract.ProblemUpdateReply
+	e.opInto(t, "problem_update", doc{"id": pFixedOpenTaskID, "work": openTaskCode, "phase": "watching"}, e.ownerHeaders(), &closedFixedOpen)
+	e.opInto(t, "problem_update", doc{"id": pFixedOpenTaskID, "close": "fixed"}, e.ownerHeaders(), &closedFixedOpen)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		_, err := problemRaiseID(q, "direct", Problem{Cause: "problem:test:reopen-fixed-open-task", Text: "Returned while task open"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT phase, work, wake_reason FROM problem WHERE id = $1`, pFixedOpenTaskID).
+		Scan(&phase, &work, &wakeReason); err != nil {
+		t.Fatal(err)
+	}
+	if phase != "watching" || work != openTaskCode || wakeReason != nil {
+		t.Fatalf("reopen after fixed with open task: phase=%q work=%q wake=%v want watching/%s/nil", phase, work, wakeReason, openTaskCode)
+	}
+
+	// 6. Reopen after close_reason='fixed' with non-task work (e.g. a landed PR URL): keeps work and wakes bot.
 	var pFixedID string
 	const fixPR = "https://github.com/taskqorg/fleet/pull/1412"
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
