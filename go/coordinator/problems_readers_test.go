@@ -940,6 +940,15 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE id = 'q:' || $1`, undeliveredReplacementID).Scan(&droppedCount); err != nil || droppedCount != 0 {
 		t.Fatalf("expected queued replacement room card to be dropped on dispatch after sibling settled, count=%d (%v)", droppedCount, err)
 	}
+	// Private card dispatch (qp:<id>) must likewise drop when a sibling settled as unknown/sent.
+	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state)
+	 VALUES ('qp:' || $1, 1001, 'text', 'Queued replacement private card', 'pending')`, undeliveredReplacementID)
+	write(func(q *Request) error {
+		return telegramSendStep(q, time.Now().UTC(), &kitClaim{Key: "qp:" + undeliveredReplacementID})
+	})
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE id = 'qp:' || $1`, undeliveredReplacementID).Scan(&droppedCount); err != nil || droppedCount != 0 {
+		t.Fatalf("expected queued replacement private card to be dropped on dispatch after sibling settled, count=%d (%v)", droppedCount, err)
+	}
 	// Site-access approval with different siteAccessKeys must NOT redirect an answer from a withdrawn card.
 	exec(`INSERT INTO question (id, kind, project_id, text, options, asked_by, addressed_to, state, cause, data)
 	 VALUES ('q-site-old', 'operator_decision', 'fleet', 'Approve target A', '["Approve site access","Decline"]', 'fleet', $1, 'withdrawn', 'problem:test:site-scope', '{"problemId":"p-undelivered","siteAccessKeys":["key-a"]}'),
