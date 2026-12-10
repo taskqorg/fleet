@@ -526,7 +526,7 @@ SELECT EXISTS (
   AND NOT EXISTS (
    SELECT 1 FROM audit_log a
    WHERE a.project_id=x.project_id AND split_part(a.target,':',1)='publishing'
-    AND a.field IN ('publish_draft','republish_draft') AND a.value->>'sourceExecutionId'=x.id
+    AND (a.field='publish_draft' OR $4::boolean AND a.field='republish_draft') AND a.value->>'sourceExecutionId'=x.id
     AND coalesce(a.value->>'error','')=''
     AND (a.value->>'branch' IS DISTINCT FROM $6::text
      OR a.value->>'headSha' IS DISTINCT FROM $7::text)

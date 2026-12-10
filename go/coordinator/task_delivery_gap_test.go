@@ -256,7 +256,7 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 		{name: "failed turn stored required original", tailRequiredOriginal: true, expectOffer: false},
 		{name: "newer primary run with required original", newerRequiredOriginal: true, expectOffer: false},
 		{name: "intervening republish of different head", newerRepublish: true, expectOffer: false},
-		{name: "hostless publish_draft receipt", hostlessPublish: true, expectOffer: false},
+		{name: "hostless publish_draft receipt", publisherReport: true, hostlessPublish: true, expectOffer: false},
 		{name: "typed live check", typedCheck: "Verify the installed route on prod", expectOffer: false},
 		{name: "registered live check", visual: true, registeredCheck: true, expectOffer: false},
 	} {
@@ -430,6 +430,23 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 					doc{"id": problem, "action": "offer", "reason": "Operator offer attempt"}, e.ownerHeaders())
 				if status != 409 {
 					t.Fatalf("expected 409 for refused offer, got %d %v", status, body)
+				}
+				if tc.hostlessPublish {
+					if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+						q.person = &Person{Email: testOwnerEmail, Owner: true}
+						q.agent = "execution:" + dutyRun
+						_, err := e.app.runOp(q, "problem_recover", jsonBytes(doc{"id": problem, "action": "offer", "reason": "Duty offer attempt"}), nil)
+						return err
+					}); err == nil {
+						t.Fatal("expected duty bot offer on hostless publish receipt to be refused")
+					}
+				}
+				if tc.registeredCheck {
+					gapStatus, gapBody := e.callJSON(t, "POST", "/api/ops/problem_recover",
+						doc{"id": problem, "action": "complete_with_gap", "reason": "Check registered gap refusal"}, e.ownerHeaders())
+					if gapStatus != 409 || gapBody["message"] != "Expected a delivery live check governed by the ordinary verification policy" {
+						t.Fatalf("unexpected complete_with_gap response for registered live check: %d %v", gapStatus, gapBody)
+					}
 				}
 				var afterKey string
 				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT verification_key FROM task_delivery_result WHERE task_id=$1`, task).Scan(&afterKey); err != nil {

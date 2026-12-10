@@ -1062,14 +1062,14 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 	} else {
 		ref, parseErr := url.Parse(pr.URL)
 		if parseErr != nil || ref.Hostname() == "" || pr.Branch == "" {
-			return none, false, nil
+			return none, false, fail(409, "No verified publisher execution matches the installed delivery")
 		}
 		publisher, findErr := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
 			ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo,
 			Host: ref.Hostname(), Branch: pr.Branch, HeadSha: pr.HeadSHA, Number: fmt.Sprint(pr.Number),
 		})
 		if errors.Is(findErr, pgx.ErrNoRows) || findErr == nil && publisher == "" {
-			return none, false, nil
+			return none, false, fail(409, "No verified publisher execution matches the installed delivery")
 		}
 		if findErr != nil {
 			return none, false, findErr
@@ -1079,20 +1079,20 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 			Host: ref.Hostname(), Branch: pr.Branch, HeadSha: pr.HeadSHA,
 		})
 		if errors.Is(revErr, pgx.ErrNoRows) || revErr == nil && reviewed == "" {
-			return none, false, nil
+			return none, false, fail(409, "No verified publisher execution matches the installed delivery")
 		}
 		if revErr != nil {
 			return none, false, revErr
 		}
 		run, findErr := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publisher})
 		if errors.Is(findErr, pgx.ErrNoRows) {
-			return none, false, nil
+			return none, false, fail(409, "No verified publisher execution matches the installed delivery")
 		}
 		if findErr != nil {
 			return none, false, findErr
 		}
 		if run.Kind != db.ExecutionKindAgentRun || designStageExecution(run) || deref(run.ProjectID) != deref(t.ProjectID) {
-			return none, false, nil
+			return none, false, fail(409, "No verified publisher execution matches the installed delivery")
 		}
 		result, err = acceptanceExecutionResult(q, t, run, !deliverySuppliesResult(t, pr), "")
 		if err != nil {
@@ -1118,7 +1118,7 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 	}
 	if result.id == "" || result.id == latest.ID || pubEndedAt == nil || !latest.EndedAt.After(*pubEndedAt) ||
 		latest.StartedAt != nil && latest.StartedAt.Before(*pubEndedAt) {
-		return none, false, nil
+		return none, false, fail(409, "No verified publisher execution matches the installed delivery")
 	}
 	rejected, err := deliveryRejectedEarlier(q, t.ID, result.id, pr)
 	if err != nil {

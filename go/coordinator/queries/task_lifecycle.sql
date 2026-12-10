@@ -748,7 +748,7 @@ SELECT EXISTS (
   AND NOT EXISTS (
    SELECT 1 FROM audit_log a
    WHERE a.project_id=x.project_id AND split_part(a.target,':',1)='publishing'
-    AND a.field IN ('publish_draft','republish_draft') AND a.value->>'sourceExecutionId'=x.id
+    AND (a.field='publish_draft' OR sqlc.arg(allow_failed_checks)::boolean AND a.field='republish_draft') AND a.value->>'sourceExecutionId'=x.id
     AND coalesce(a.value->>'error','')=''
     AND (a.value->>'branch' IS DISTINCT FROM sqlc.arg(branch)::text
      OR a.value->>'headSha' IS DISTINCT FROM sqlc.arg(head)::text)

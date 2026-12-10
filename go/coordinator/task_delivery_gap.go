@@ -70,6 +70,9 @@ func planRecoveryDeliveredGap(q *Request, t db.Task) (deliveredGap, error) {
 		return deliveredGap{}, err
 	}
 	if check == "" {
+		if registeredLiveCheck(t) != nil {
+			return deliveredGap{}, fail(409, "Expected a delivery live check governed by the ordinary verification policy")
+		}
 		if !taskDeliveryInstalled(pr) {
 			return deliveredGap{}, errAcceptanceDeliveryProof
 		}
