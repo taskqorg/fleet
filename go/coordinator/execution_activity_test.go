@@ -1,0 +1,451 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+)
+
+// Requirement: execution_status reports harness-agnostic run activity from event rows and host_observation,
+// replaying the eca68325 mid-run event shape (182 evaluate, 54 navigate, 40 artifact_save).
+// Risk: coordinators mistake an active tool-calling run for '0 tool calls' or 'stalled'.
+func TestExecutionStatusActivityReplayECA68325(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	now := time.Now().UTC().Truncate(time.Second)
+	started := now.Add(-20 * time.Minute)
+	lastToolAt := now.Add(-15 * time.Second)
+	noiseAt := now.Add(-2 * time.Second)
+
+	const (
+		host = "windows"
+		sess = "eca68325-sess"
+		exec = "eca68325-replay"
+	)
+	e.registerHost(t, host)
+	lifecycleSQL(t, e, `INSERT INTO session(id, project_id) VALUES ($1, 'specq')`, sess)
+	lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, session_id, project_id, host_id, harness, started_at, last_seen_at, data)
+		VALUES ($1, 'agent_run', 'running', 'confirmed', $2, 'specq', $3, 'codex', $4, $5, '{}')`,
+		exec, sess, host, started, now)
+	lifecycleSQL(t, e, `INSERT INTO host_observation(id, last_seen_at, payload)
+		VALUES ($1, $2, jsonb_build_object('activeExecutions', jsonb_build_array($3::text)))
+		ON CONFLICT (id) DO UPDATE SET last_seen_at = excluded.last_seen_at, payload = excluded.payload`,
+		host, now, exec)
+
+	// Replay eca68325 tool events: 166 completed + 16 failed evaluate (182), 54 navigate, 40 artifact_save.
+	seq := 1
+	insertTool := func(name, state string, count int, base time.Time) {
+		for i := range count {
+			at := base.Add(time.Duration(i) * time.Millisecond)
+			payload := fmt.Sprintf(`{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":%q,"state":%q}]},"item":{"type":"mcpToolCall"}}}`, name, state)
+			lifecycleSQL(t, e, `INSERT INTO event(id, execution_id, session_id, project_id, delta, type, event_seq, at, updated_at, payload)
+				VALUES ($1, $2, $3, 'specq', false, 'item.completed', $4, $5, $5, $6::jsonb)`,
+				fmt.Sprintf("%s-ev-%d", exec, seq), exec, sess, seq, at, payload)
+			seq++
+		}
+	}
+	insertTool("evaluate", "completed", 166, started.Add(time.Minute))
+	insertTool("evaluate", "failed", 16, started.Add(5*time.Minute))
+	insertTool("navigate", "completed", 54, started.Add(10*time.Minute))
+	insertTool("artifact_save", "completed", 40, lastToolAt.Add(-39*time.Millisecond))
+
+	// Excluded noise events AFTER lastToolAt must not move lastAgentActivityAt or lastAction.
+	for _, noise := range []struct {
+		typ     string
+		payload string
+	}{
+		{"protocol.write", `{"data":{"fleetNormalized":{}}}`},
+		{"limit_reading", `{"data":{"fleetNormalized":{}}}`},
+		{"steer.result", `{"data":{"fleetNormalized":{}}}`},
+		{"resource.observation", `{"data":{"fleetNormalized":{}}}`},
+		{"worktree.observation", `{"data":{"dirty":true}}`},
+	} {
+		lifecycleSQL(t, e, `INSERT INTO event(id, execution_id, session_id, project_id, delta, type, event_seq, at, updated_at, payload)
+			VALUES ($1, $2, $3, 'specq', false, $4, $5, $6, $6, $7::jsonb)`,
+			fmt.Sprintf("%s-ev-%d", exec, seq), exec, sess, noise.typ, seq, noiseAt, noise.payload)
+		seq++
+	}
+
+	var reply contract.ExecutionStatusReply
+	e.opInto(t, "execution_status", doc{"executionId": exec}, e.ownerHeaders(), &reply)
+
+	raw, err := json.Marshal(reply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawStr := string(raw)
+	for _, forbidden := range []string{"0 tool calls", "toolCalls", "stalled", "wait_or_steer"} {
+		if strings.Contains(rawStr, forbidden) {
+			t.Fatalf("execution_status reply must not contain %q; got %s", forbidden, rawStr)
+		}
+	}
+
+	if reply.Next != "execution_status" {
+		t.Fatalf("next = %q, want execution_status", reply.Next)
+	}
+	if reply.RecheckAfter == nil {
+		t.Fatal("expected absolute recheckAfter for running execution")
+	}
+	if _, err := time.Parse(time.RFC3339, *reply.RecheckAfter); err != nil {
+		t.Fatalf("recheckAfter %q is not RFC 3339: %v", *reply.RecheckAfter, err)
+	}
+	if reply.StalledProblem != nil {
+		t.Fatalf("stalledProblem = %+v, want nil", reply.StalledProblem)
+	}
+	if reply.Activity == nil {
+		t.Fatal("expected activity object")
+	}
+	act := reply.Activity
+
+	// lastAgentActivityAt matches lastToolAt (not noiseAt).
+	if act.LastAgentActivityAt.Missing != nil || deref(act.LastAgentActivityAt.Source) != "event rows" {
+		t.Fatalf("lastAgentActivityAt = %+v", act.LastAgentActivityAt)
+	}
+	var gotActivityTS string
+	if err := json.Unmarshal(act.LastAgentActivityAt.Value, &gotActivityTS); err != nil {
+		t.Fatal(err)
+	}
+	if gotActivityTS != lastToolAt.Format(time.RFC3339) {
+		t.Fatalf("lastAgentActivityAt.value = %q, want %q (noise events must be excluded)", gotActivityTS, lastToolAt.Format(time.RFC3339))
+	}
+
+	// lastDeltaAt is missing with a reason on codex.
+	if act.LastDeltaAt.Missing == nil || *act.LastDeltaAt.Missing == "" {
+		t.Fatalf("codex lastDeltaAt should report missing with reason, got %+v", act.LastDeltaAt)
+	}
+
+	// quietMs is wrapped in {value, at, source} and reflects ~15s since lastToolAt (not ~2s since noiseAt).
+	if act.QuietMs.Missing != nil || deref(act.QuietMs.Source) != "event rows" {
+		t.Fatalf("quietMs = %+v", act.QuietMs)
+	}
+	var quietMs int64
+	if err := json.Unmarshal(act.QuietMs.Value, &quietMs); err != nil {
+		t.Fatal(err)
+	}
+	if quietMs < 10_000 {
+		t.Fatalf("quietMs = %d, want >= 10000 (computed from agent activity, not excluded noise)", quietMs)
+	}
+
+	// lastAction is tool artifact_save.
+	if act.LastAction.Missing != nil {
+		t.Fatalf("lastAction missing: %+v", act.LastAction)
+	}
+	var lastAction contract.ExecutionActivityAction
+	if err := json.Unmarshal(act.LastAction.Value, &lastAction); err != nil {
+		t.Fatal(err)
+	}
+	if lastAction.Type != "tool" || lastAction.Name != "artifact_save" {
+		t.Fatalf("lastAction = %+v, want {tool artifact_save}", lastAction)
+	}
+
+	// toolsCompletedThisRun has 182 evaluate, 54 navigate, 40 artifact_save and source "event rows".
+	if act.ToolsCompletedThisRun.Missing != nil || deref(act.ToolsCompletedThisRun.Source) != "event rows" {
+		t.Fatalf("toolsCompletedThisRun = %+v", act.ToolsCompletedThisRun)
+	}
+	var tools contract.ExecutionActivityTools
+	if err := json.Unmarshal(act.ToolsCompletedThisRun.Value, &tools); err != nil {
+		t.Fatal(err)
+	}
+	if tools.Total != 276 || tools.ByName["evaluate"] != 182 || tools.ByName["navigate"] != 54 || tools.ByName["artifact_save"] != 40 {
+		t.Fatalf("toolsCompletedThisRun = %+v, want total=276 evaluate=182 navigate=54 artifact_save=40", tools)
+	}
+
+	// processAlive is true from host_observation.
+	if act.ProcessAlive.Missing != nil || deref(act.ProcessAlive.Source) != "host_observation" {
+		t.Fatalf("processAlive = %+v", act.ProcessAlive)
+	}
+	var alive bool
+	if err := json.Unmarshal(act.ProcessAlive.Value, &alive); err != nil || !alive {
+		t.Fatalf("processAlive.value = %s (%v), want true", string(act.ProcessAlive.Value), err)
+	}
+
+	// coverage matches codex static table entry.
+	var cov contract.ExecutionActivityCoverage
+	if err := json.Unmarshal(act.Coverage.Value, &cov); err != nil {
+		t.Fatal(err)
+	}
+	if cov.Harness != "codex" || cov.InFlightActions || cov.ModelStream || cov.Summary != "completed items only" {
+		t.Fatalf("coverage = %+v", cov)
+	}
+}
+
+// Requirement: quiet runs with an open inactivity/stuck Problem cite it; ACP thought deltas populate lastDeltaAt;
+// missing host observations or unknown harnesses report {missing: reason}, never a bare 0.
+func TestExecutionStatusActivityQuietProblemAndHarnesses(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	now := time.Now().UTC().Truncate(time.Second)
+	old := now.Add(-90 * time.Minute)
+	const host = "pds18-native"
+	e.registerHost(t, host)
+
+	t.Run("quiet run with open inactivity problem cites it", func(t *testing.T) {
+		const sess, exec = "quiet-sess", "quiet-exec"
+		lifecycleSQL(t, e, `INSERT INTO session(id, project_id) VALUES ($1, 'specq')`, sess)
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, session_id, project_id, host_id, harness, started_at, last_seen_at, data)
+			VALUES ($1, 'agent_run', 'running', 'confirmed', $2, 'specq', $3, 'claude', $4, $5, '{}')`,
+			exec, sess, host, old, now)
+		lifecycleSQL(t, e, `INSERT INTO host_observation(id, last_seen_at, payload)
+			VALUES ($1, $2, jsonb_build_object('activeExecutions', jsonb_build_array($3::text)))
+			ON CONFLICT (id) DO UPDATE SET last_seen_at = excluded.last_seen_at, payload = excluded.payload`,
+			host, now, exec)
+		lifecycleSQL(t, e, `INSERT INTO problem(id, cause, source, rule, project_id, text, data, state, phase, note, work, opened_at, seen_at, phase_at)
+			VALUES ('prob-quiet-1', $1, 'agent-liveness', 'native_inactivity', 'specq', 'Agent run quiet-exec had no native event for 1h0m0s.', '{}', 'open', 'new', '', '', $2, $2, $2)`,
+			"problem:agent-inactivity:"+exec, now)
+
+		var reply contract.ExecutionStatusReply
+		e.opInto(t, "execution_status", doc{"executionId": exec}, e.ownerHeaders(), &reply)
+
+		if reply.Next != "problem_get" {
+			t.Fatalf("next = %q, want problem_get", reply.Next)
+		}
+		if reply.RecheckAfter == nil {
+			t.Fatal("expected recheckAfter on running execution with problem")
+		}
+		if reply.StalledProblem == nil || reply.StalledProblem.Id != "prob-quiet-1" || reply.StalledProblem.Cause != "problem:agent-inactivity:"+exec {
+			t.Fatalf("stalledProblem = %+v, want prob-quiet-1", reply.StalledProblem)
+		}
+		act := reply.Activity
+		if act == nil {
+			t.Fatal("expected activity")
+		}
+		if act.LastAgentActivityAt.Missing == nil || act.QuietMs.Missing == nil || act.LastAction.Missing == nil {
+			t.Fatalf("expected missing signals for run with no activity events: %+v", act)
+		}
+		if act.LastDeltaAt.Missing == nil || !strings.Contains(*act.LastDeltaAt.Missing, "model stream") {
+			t.Fatalf("claude lastDeltaAt = %+v, want missing reason about model stream", act.LastDeltaAt)
+		}
+		var cov contract.ExecutionActivityCoverage
+		if err := json.Unmarshal(act.Coverage.Value, &cov); err != nil {
+			t.Fatal(err)
+		}
+		if cov.Harness != "claude" || !cov.InFlightActions || cov.ModelStream {
+			t.Fatalf("claude coverage = %+v", cov)
+		}
+	})
+
+	t.Run("ACP thought delta updates lastDeltaAt and lastAgentActivityAt", func(t *testing.T) {
+		const sess, exec = "acp-sess", "acp-exec"
+		deltaAt := now.Add(-5 * time.Second)
+		lifecycleSQL(t, e, `INSERT INTO session(id, project_id) VALUES ($1, 'specq')`, sess)
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, session_id, project_id, host_id, harness, started_at, last_seen_at, data)
+			VALUES ($1, 'agent_run', 'running', 'confirmed', $2, 'specq', $3, 'antigravity', $4, $5, '{}')`,
+			exec, sess, host, now.Add(-time.Minute), now)
+		lifecycleSQL(t, e, `INSERT INTO event(id, execution_id, session_id, project_id, delta, type, event_seq, at, updated_at, payload)
+			VALUES ('acp-delta-1', $1, $2, 'specq', true, 'acp.update', 1, $3, $3,
+				'{"data":{"fleetNormalized":{"deltaOf":"reasoning:1","blocks":[{"kind":"reasoning","markdown":"checking"}]},"update":{"sessionUpdate":"agent_thought_chunk"}}}'::jsonb)`,
+			exec, sess, deltaAt)
+
+		var reply contract.ExecutionStatusReply
+		e.opInto(t, "execution_status", doc{"executionId": exec}, e.ownerHeaders(), &reply)
+
+		act := reply.Activity
+		if act == nil {
+			t.Fatal("expected activity")
+		}
+		var gotDelta, gotActivity string
+		if err := json.Unmarshal(act.LastDeltaAt.Value, &gotDelta); err != nil || gotDelta != deltaAt.Format(time.RFC3339) {
+			t.Fatalf("lastDeltaAt = %+v (%v), want %s", act.LastDeltaAt, err, deltaAt.Format(time.RFC3339))
+		}
+		if err := json.Unmarshal(act.LastAgentActivityAt.Value, &gotActivity); err != nil || gotActivity != deltaAt.Format(time.RFC3339) {
+			t.Fatalf("lastAgentActivityAt = %+v (%v), want %s", act.LastAgentActivityAt, err, deltaAt.Format(time.RFC3339))
+		}
+		var action contract.ExecutionActivityAction
+		if err := json.Unmarshal(act.LastAction.Value, &action); err != nil || action.Type != "acp.update" || action.Name != "agent_thought_chunk" {
+			t.Fatalf("lastAction = %+v (%v)", act.LastAction, err)
+		}
+		var cov contract.ExecutionActivityCoverage
+		if err := json.Unmarshal(act.Coverage.Value, &cov); err != nil || !cov.InFlightActions || !cov.ModelStream {
+			t.Fatalf("antigravity coverage = %+v (%v)", cov, err)
+		}
+	})
+
+	t.Run("missing host observation and unknown harness report missing with reason", func(t *testing.T) {
+		const sess, exec = "miss-sess", "miss-exec"
+		lifecycleSQL(t, e, `INSERT INTO session(id, project_id) VALUES ($1, 'specq')`, sess)
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, session_id, project_id, host_id, harness, started_at, data)
+			VALUES ($1, 'agent_run', 'running', 'confirmed', $2, 'specq', 'unobserved-host', 'future-harness', $3, '{}')`,
+			exec, sess, now.Add(-time.Minute))
+
+		var reply contract.ExecutionStatusReply
+		e.opInto(t, "execution_status", doc{"executionId": exec}, e.ownerHeaders(), &reply)
+
+		act := reply.Activity
+		if act == nil {
+			t.Fatal("expected activity")
+		}
+		if act.ProcessAlive.Missing == nil || *act.ProcessAlive.Missing == "" {
+			t.Fatalf("processAlive = %+v, want missing with reason", act.ProcessAlive)
+		}
+		if act.Coverage.Missing == nil || !strings.Contains(*act.Coverage.Missing, "future-harness") {
+			t.Fatalf("coverage = %+v, want missing with unknown harness reason", act.Coverage)
+		}
+	})
+}
+
+// Requirement: SilentNativeTurns (1h stop) and RulesStuckExecutions (30m stuck rule) share fleet_run_activity,
+// keep identical clocks for old cases, count ACP thought deltas, exclude protocol.write/limit_reading/steer.result/resource.observation,
+// and an open action does not delay the 1-hour stop.
+func TestFleetRunActivitySharedStallRules(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	now := time.Now().UTC()
+	old := now.Add(-2 * time.Hour)
+	recent := now.Add(-5 * time.Minute)
+	const host = "windows"
+	e.registerHost(t, host)
+
+	cases := []struct {
+		id         string
+		delta      bool
+		eventType  string
+		eventAt    time.Time
+		payload    string
+		wantSilent bool
+		wantStuck  bool
+	}{
+		{
+			id: "recent-item", delta: false, eventType: "item.completed", eventAt: recent,
+			payload: `{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"evaluate","state":"completed"}]}}}`,
+			wantSilent: false, wantStuck: false,
+		},
+		{
+			id: "old-item", delta: false, eventType: "item.completed", eventAt: old,
+			payload: `{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"evaluate","state":"completed"}]}}}`,
+			wantSilent: true, wantStuck: true,
+		},
+		{
+			id: "recent-limit-reading", delta: false, eventType: "limit_reading", eventAt: recent,
+			payload: `{"data":{"fleetNormalized":{}}}`,
+			wantSilent: true, wantStuck: true,
+		},
+		{
+			id: "recent-steer-result", delta: false, eventType: "steer.result", eventAt: recent,
+			payload: `{"data":{"fleetNormalized":{}}}`,
+			wantSilent: true, wantStuck: true,
+		},
+		{
+			id: "recent-protocol-write", delta: false, eventType: "protocol.write", eventAt: recent,
+			payload: `{"data":{"fleetNormalized":{}}}`,
+			wantSilent: true, wantStuck: true,
+		},
+		{
+			id: "recent-resource-obs", delta: false, eventType: "resource.observation", eventAt: recent,
+			payload: `{"data":{"fleetNormalized":{}}}`,
+			wantSilent: true, wantStuck: true,
+		},
+		{
+			id: "recent-worktree-obs", delta: false, eventType: "worktree.observation", eventAt: recent,
+			payload: `{"data":{"dirty":true}}`,
+			wantSilent: true, wantStuck: true,
+		},
+		{
+			id: "recent-acp-thought-delta", delta: true, eventType: "acp.update", eventAt: recent,
+			payload: `{"data":{"fleetNormalized":{"deltaOf":"reasoning:1"},"update":{"sessionUpdate":"agent_thought_chunk"}}}`,
+			wantSilent: false, wantStuck: false,
+		},
+		{
+			id: "old-open-action-no-delay", delta: false, eventType: "acp.update", eventAt: old,
+			payload: `{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"Bash","state":"running"}]},"update":{"sessionUpdate":"tool_call"}}}`,
+			wantSilent: true, wantStuck: true,
+		},
+	}
+
+	activeIDs := make([]string, 0, len(cases))
+	for _, tc := range cases {
+		activeIDs = append(activeIDs, tc.id)
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, project_id, host_id, harness, started_at, last_seen_at, data)
+			VALUES ($1, 'agent_run', 'running', 'confirmed', 'specq', $2, 'codex', $3, $4, '{}')`,
+			tc.id, host, old, now)
+		lifecycleSQL(t, e, `INSERT INTO event(id, execution_id, project_id, delta, type, event_seq, at, updated_at, payload)
+			VALUES ($1, $2, 'specq', $3, $4, 1, $5, $5, $6::jsonb)`,
+			"ev-"+tc.id, tc.id, tc.delta, tc.eventType, tc.eventAt, tc.payload)
+	}
+	lifecycleSQL(t, e, `INSERT INTO host_observation(id, last_seen_at, payload)
+		VALUES ($1, $2, jsonb_build_object('activeExecutions', $3::jsonb))
+		ON CONFLICT (id) DO UPDATE SET last_seen_at = excluded.last_seen_at, payload = excluded.payload`,
+		host, now, string(jsonBytes(activeIDs)))
+
+	cutoff := now.Add(-time.Hour)
+	silentSet := map[string]bool{}
+	stuckSet := map[string]bool{}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		silent, err := q.db().SilentNativeTurns(q.ctx(), db.SilentNativeTurnsParams{Cutoff: tsOf(&cutoff)})
+		if err != nil {
+			return err
+		}
+		for _, r := range silent {
+			silentSet[r.ID] = true
+		}
+		stuck, err := q.db().RulesStuckExecutions(q.ctx(), (30 * time.Minute).Seconds())
+		if err != nil {
+			return err
+		}
+		for _, r := range stuck {
+			if r.Idle >= (30 * time.Minute).Seconds() {
+				stuckSet[r.ID] = true
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range cases {
+		if silentSet[tc.id] != tc.wantSilent {
+			t.Errorf("%s: SilentNativeTurns = %v, want %v", tc.id, silentSet[tc.id], tc.wantSilent)
+		}
+		if stuckSet[tc.id] != tc.wantStuck {
+			t.Errorf("%s: RulesStuckExecutions = %v, want %v", tc.id, stuckSet[tc.id], tc.wantStuck)
+		}
+	}
+}
+
+// Requirement: the activity read query uses the event_execution index.
+func TestExecutionActivityQueryUsesEventExecutionIndex(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	now := time.Now().UTC()
+	lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, project_id, started_at, data)
+		VALUES ('target-exec', 'agent_run', 'running', 'confirmed', 'specq', $1, '{}')`, now)
+	// Populate enough events across other executions so the planner chooses the event_execution index over a seq scan.
+	lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, project_id, started_at, data)
+		SELECT 'other-exec-' || g, 'agent_run', 'succeeded', 'confirmed', 'specq', $1, '{}'
+		FROM generate_series(0, 49) g`, now)
+	lifecycleSQL(t, e, `INSERT INTO event(id, execution_id, project_id, delta, type, event_seq, at, updated_at, payload)
+		SELECT 'filler-' || g, 'other-exec-' || (g % 50), 'specq', false, 'item.completed', g, $1, $1,
+			'{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"read","state":"completed"}]}}}'::jsonb
+		FROM generate_series(1, 500) g`, now)
+	lifecycleSQL(t, e, `INSERT INTO event(id, execution_id, project_id, delta, type, event_seq, at, updated_at, payload)
+		VALUES ('target-ev-1', 'target-exec', 'specq', false, 'item.completed', 1, $1, $1,
+			'{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"evaluate","state":"completed"}]}}}'::jsonb)`, now)
+	lifecycleSQL(t, e, `ANALYZE event`)
+
+	rows, err := e.ownerStore.pool.Query(e.ctx, `EXPLAIN (FORMAT TEXT)
+		SELECT ev.seq, ev.delta, coalesce(ev.type, '')::text, coalesce(ev.at, ev.updated_at)::timestamptz,
+			coalesce(ev.payload->'data'->'update'->>'sessionUpdate', '')::text,
+			coalesce(ev.payload->'data'->'item'->>'type', '')::text
+		FROM event ev
+		WHERE ev.execution_id = $1 AND fleet_run_activity(ev.type, ev.delta, ev.payload)
+		ORDER BY ev.seq ASC`, "target-exec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(line)
+		plan.WriteByte('\n')
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan.String(), "event_execution") {
+		t.Fatalf("expected query plan to use event_execution index, got:\n%s", plan.String())
+	}
+}

@@ -1661,6 +1661,216 @@ func agentStopOutcome(q *Request, e *agentExecution) (contract.StopOutcome, erro
 	return o, nil
 }
 
+const (
+	activitySourceEventRows        = "event rows"
+	activitySourceHostObservation  = "host_observation"
+	activitySourceCoverageTable    = "harness coverage table"
+	activityHostObservationMaxAge  = 5 * time.Minute
+	executionStatusRecheckActive   = 60 * time.Second
+	executionStatusRecheckStopping = 30 * time.Second
+)
+
+type activityBlockMeta struct {
+	Kind  string `json:"kind"`
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
+func harnessActivityCoverage(harness string) (contract.ExecutionActivityCoverage, bool) {
+	switch strings.ToLower(strings.TrimSpace(harness)) {
+	case "codex":
+		return contract.ExecutionActivityCoverage{
+			Harness:         "codex",
+			InFlightActions: false,
+			ModelStream:     false,
+			Summary:         "completed items only",
+		}, true
+	case "claude":
+		return contract.ExecutionActivityCoverage{
+			Harness:         "claude",
+			InFlightActions: true,
+			ModelStream:     false,
+			Summary:         "in-flight actions, no model stream",
+		}, true
+	case "antigravity", "acp":
+		h := strings.ToLower(strings.TrimSpace(harness))
+		return contract.ExecutionActivityCoverage{
+			Harness:         h,
+			InFlightActions: true,
+			ModelStream:     true,
+			Summary:         "in-flight actions and model stream",
+		}, true
+	default:
+		return contract.ExecutionActivityCoverage{}, false
+	}
+}
+
+func signalValue(v any, at time.Time, source string) contract.ActivitySignal {
+	return contract.ActivitySignal{
+		Value:  jsonBytes(v),
+		At:     ptr(at.UTC().Format(time.RFC3339)),
+		Source: ptr(source),
+	}
+}
+
+func signalMissing(reason string) contract.ActivitySignal {
+	return contract.ActivitySignal{Missing: ptr(reason)}
+}
+
+func lastActionFromRow(row db.ExecutionActivityRowsRow, blocks []activityBlockMeta) contract.ExecutionActivityAction {
+	for i := len(blocks) - 1; i >= 0; i-- {
+		if blocks[i].Kind == "tool" && blocks[i].Name != "" {
+			return contract.ExecutionActivityAction{Type: "tool", Name: blocks[i].Name}
+		}
+	}
+	if row.AcpUpdate != "" {
+		return contract.ExecutionActivityAction{Type: row.Type, Name: row.AcpUpdate}
+	}
+	if row.ItemType != "" {
+		return contract.ExecutionActivityAction{Type: row.Type, Name: row.ItemType}
+	}
+	for i := len(blocks) - 1; i >= 0; i-- {
+		if blocks[i].Kind != "" {
+			return contract.ExecutionActivityAction{Type: row.Type, Name: blocks[i].Kind}
+		}
+	}
+	return contract.ExecutionActivityAction{Type: row.Type, Name: row.Type}
+}
+
+func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contract.ExecutionActivity, error) {
+	rows, err := q.db().ExecutionActivityRows(q.ctx(), e.ID)
+	if err != nil {
+		return contract.ExecutionActivity{}, err
+	}
+
+	var covSignal contract.ActivitySignal
+	cov, hasCov := harnessActivityCoverage(e.Harness)
+	switch {
+	case strings.TrimSpace(e.Harness) == "":
+		covSignal = signalMissing("execution has no harness")
+	case hasCov:
+		covSignal = signalValue(cov, now, activitySourceCoverageTable)
+	default:
+		covSignal = signalMissing(fmt.Sprintf("unknown harness %q", e.Harness))
+	}
+
+	var (
+		hasActivity    bool
+		lastActivityAt time.Time
+		hasDelta       bool
+		lastDeltaAt    time.Time
+		hasLastAction  bool
+		lastAction     contract.ExecutionActivityAction
+		lastActionAt   time.Time
+		toolsTotal     int64
+		toolsByName    = map[string]int64{}
+		lastToolAt     time.Time
+	)
+
+	for _, row := range rows {
+		var blocks []activityBlockMeta
+		if len(row.Blocks) > 0 {
+			_ = json.Unmarshal(row.Blocks, &blocks)
+		}
+		at := now
+		if row.At.Valid {
+			at = row.At.Time.UTC()
+		}
+		if !hasActivity || at.After(lastActivityAt) {
+			hasActivity = true
+			lastActivityAt = at
+		}
+		if row.Delta && (!hasDelta || at.After(lastDeltaAt)) {
+			hasDelta = true
+			lastDeltaAt = at
+		}
+		lastAction = lastActionFromRow(row, blocks)
+		lastActionAt = at
+		hasLastAction = true
+		if !row.Delta {
+			for _, b := range blocks {
+				if b.Kind == "tool" && (b.State == "completed" || b.State == "failed") && b.Name != "" {
+					toolsTotal++
+					toolsByName[b.Name]++
+					if at.After(lastToolAt) {
+						lastToolAt = at
+					}
+				}
+			}
+		}
+	}
+
+	var lastActivitySig, lastDeltaSig, quietSig, lastActionSig contract.ActivitySignal
+	if hasActivity {
+		ts := lastActivityAt.UTC().Format(time.RFC3339)
+		lastActivitySig = signalValue(ts, lastActivityAt, activitySourceEventRows)
+		quiet := max(int64(0), now.Sub(lastActivityAt).Milliseconds())
+		quietSig = signalValue(quiet, now, activitySourceEventRows)
+	} else {
+		lastActivitySig = signalMissing("no activity events recorded")
+		quietSig = signalMissing("no activity events recorded")
+	}
+	if hasDelta {
+		ts := lastDeltaAt.UTC().Format(time.RFC3339)
+		lastDeltaSig = signalValue(ts, lastDeltaAt, activitySourceEventRows)
+	} else if hasCov && !cov.ModelStream {
+		lastDeltaSig = signalMissing("harness does not emit model stream deltas")
+	} else {
+		lastDeltaSig = signalMissing("no model stream deltas recorded")
+	}
+	if hasLastAction {
+		lastActionSig = signalValue(lastAction, lastActionAt, activitySourceEventRows)
+	} else {
+		lastActionSig = signalMissing("no activity events recorded")
+	}
+
+	toolsAt := now
+	if !lastToolAt.IsZero() {
+		toolsAt = lastToolAt
+	}
+	toolsSig := signalValue(contract.ExecutionActivityTools{
+		Total:  toolsTotal,
+		ByName: toolsByName,
+	}, toolsAt, activitySourceEventRows)
+
+	var processSig contract.ActivitySignal
+	hostID := deref(e.HostID)
+	if hostID == "" {
+		processSig = signalMissing("execution has no assigned host")
+	} else {
+		obs, err := unscoped(q, func() (db.ExecutionHostObservationRow, error) {
+			return q.db().ExecutionHostObservation(q.ctx(), db.ExecutionHostObservationParams{
+				ExecutionID: e.ID,
+				HostID:      hostID,
+			})
+		})
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			processSig = signalMissing("no host observation recorded")
+		case err != nil:
+			return contract.ExecutionActivity{}, err
+		case obs.LastSeenAt == nil:
+			processSig = signalMissing("no host observation timestamp recorded")
+		case now.Sub(*obs.LastSeenAt) > activityHostObservationMaxAge:
+			processSig = signalMissing("host observation stale")
+		case !obs.HasActiveExecutions:
+			processSig = signalMissing("host poll does not report activeExecutions")
+		default:
+			processSig = signalValue(obs.ExecutionActive, *obs.LastSeenAt, activitySourceHostObservation)
+		}
+	}
+
+	return contract.ExecutionActivity{
+		LastAgentActivityAt:   lastActivitySig,
+		LastDeltaAt:           lastDeltaSig,
+		QuietMs:               quietSig,
+		LastAction:            lastActionSig,
+		ToolsCompletedThisRun: toolsSig,
+		ProcessAlive:          processSig,
+		Coverage:              covSignal,
+	}, nil
+}
+
 func executionStatus(q *Request, r *contract.ExecutionStatusRequest) (contract.ExecutionStatusReply, error) {
 	var rep contract.ExecutionStatusReply
 	eid := r.ExecutionId
@@ -1671,7 +1881,30 @@ func executionStatus(q *Request, r *contract.ExecutionStatusRequest) (contract.E
 	if err != nil {
 		return rep, err
 	}
-	next := "wait_or_steer"
+	now := time.Now().UTC()
+	activity, err := buildExecutionActivity(q, &e, now)
+	if err != nil {
+		return rep, err
+	}
+	var stalledProblem *contract.ExecutionStallProblem
+	prob, err := unscoped(q, func() (db.ExecutionStallProblemRow, error) {
+		return q.db().ExecutionStallProblem(q.ctx(), eid)
+	})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return rep, err
+	}
+	if err == nil {
+		stalledProblem = &contract.ExecutionStallProblem{
+			Id:       prob.ID,
+			Code:     optStr(prob.Code),
+			Cause:    prob.Cause,
+			Rule:     prob.Rule,
+			Text:     prob.Text,
+			OpenedAt: prob.OpenedAt.UTC().Format(time.RFC3339),
+		}
+	}
+	next := "execution_status"
+	var recheckAfter *string
 	switch {
 	case e.terminal():
 		next = "message"
@@ -1679,6 +1912,13 @@ func executionStatus(q *Request, r *contract.ExecutionStatusRequest) (contract.E
 		next = "session_fork"
 	case isTrue(e.StopRequested):
 		next = "execution_status"
+		recheckAfter = ptr(now.Add(executionStatusRecheckStopping).UTC().Format(time.RFC3339))
+	case stalledProblem != nil:
+		next = "problem_get"
+		recheckAfter = ptr(now.Add(executionStatusRecheckActive).UTC().Format(time.RFC3339))
+	default:
+		next = "execution_status"
+		recheckAfter = ptr(now.Add(executionStatusRecheckActive).UTC().Format(time.RFC3339))
 	}
 	// Host events carry no project: read them unscoped, the execution itself was read in the person's scope above.
 	readiness, err := unscoped(q, func() ([][]byte, error) {
@@ -1696,7 +1936,18 @@ func executionStatus(q *Request, r *contract.ExecutionStatusRequest) (contract.E
 	} else if e.State == "failed" && e.Dispatch != nil && e.Dispatch.Reviewer != "" {
 		reason = optStr(e.StopDetail)
 	}
-	rep = contract.ExecutionStatusReply{ExecutionId: eid, SessionId: agentOpt(e.SessionID), State: e.State, Observation: observation, Reason: reason, Report: jsonBytes(e.Report), Next: next}
+	rep = contract.ExecutionStatusReply{
+		ExecutionId:    eid,
+		SessionId:      agentOpt(e.SessionID),
+		State:          e.State,
+		Observation:    observation,
+		Reason:         reason,
+		Report:         jsonBytes(e.Report),
+		Next:           next,
+		RecheckAfter:   recheckAfter,
+		StalledProblem: stalledProblem,
+		Activity:       &activity,
+	}
 	if isTrue(e.StopRequested) {
 		stop, err := agentStopOutcome(q, &e)
 		if err != nil {

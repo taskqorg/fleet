@@ -152,8 +152,7 @@ WHERE e.kind = 'agent_run' AND e.state = 'running' AND e.observation = 'confirme
   AND ($2::text IS NULL OR e.id = $2::text)
   AND NOT EXISTS (
     SELECT 1 FROM event ev WHERE ev.execution_id = e.id AND ev.updated_at >= $1::timestamptz
-      AND ev.payload->'data' ? 'fleetNormalized'
-      AND ev.type NOT IN ('limit_reading', 'steer.result')
+      AND fleet_run_activity(ev.type, ev.delta, ev.payload)
   )
 ORDER BY e.seq
 `

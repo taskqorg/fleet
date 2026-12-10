@@ -344,6 +344,7 @@ type agentExecution struct {
 	ExecutionID          string          `json:"executionId,omitempty"`
 	SessionID            string          `json:"sessionId,omitempty"`
 	HostID               *string         `json:"hostId"`
+	Harness              string          `json:"harness,omitempty"`
 	EffectiveAccount     json.RawMessage `json:"effectiveAccount,omitempty"`
 	State                string          `json:"state,omitempty"`
 	Observation          string          `json:"observation,omitempty"`

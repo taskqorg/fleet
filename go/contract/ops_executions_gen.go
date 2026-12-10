@@ -6,6 +6,19 @@ import "encoding/json"
 
 var _ json.RawMessage
 
+// ActivitySignal: One observed signal ({value, at, source}) or an explicit absence ({missing: reason}); never a bare 0.
+type ActivitySignal struct {
+	At      *string         `json:"at,omitempty"`
+	Missing *string         `json:"missing,omitempty"`
+	Source  *string         `json:"source,omitempty"`
+	Value   json.RawMessage `json:"value,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ActivitySignal) Validate() error {
+	return nil
+}
+
 // AgentEnvironment: What every future agent gets (Changes › Agent environment): connection grants and key pools, the sandbox by profile, the profile count. Host tools and profile drift are the components and definitions of the same reply.
 type AgentEnvironment struct {
 	Grants   ConnectionsDriftReply `json:"grants"`
@@ -883,6 +896,78 @@ func (v *DiffFile) Validate() error {
 	return nil
 }
 
+// ExecutionActivity: Harness-agnostic run activity summary derived from event rows and host_observation.
+type ExecutionActivity struct {
+	Coverage              ActivitySignal `json:"coverage"`
+	LastAction            ActivitySignal `json:"lastAction"`
+	LastAgentActivityAt   ActivitySignal `json:"lastAgentActivityAt"`
+	LastDeltaAt           ActivitySignal `json:"lastDeltaAt"`
+	ProcessAlive          ActivitySignal `json:"processAlive"`
+	QuietMs               ActivitySignal `json:"quietMs"`
+	ToolsCompletedThisRun ActivitySignal `json:"toolsCompletedThisRun"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ExecutionActivity) Validate() error {
+	if err := Check(&v.Coverage, "coverage"); err != nil {
+		return err
+	}
+	if err := Check(&v.LastAction, "lastAction"); err != nil {
+		return err
+	}
+	if err := Check(&v.LastAgentActivityAt, "lastAgentActivityAt"); err != nil {
+		return err
+	}
+	if err := Check(&v.LastDeltaAt, "lastDeltaAt"); err != nil {
+		return err
+	}
+	if err := Check(&v.ProcessAlive, "processAlive"); err != nil {
+		return err
+	}
+	if err := Check(&v.QuietMs, "quietMs"); err != nil {
+		return err
+	}
+	if err := Check(&v.ToolsCompletedThisRun, "toolsCompletedThisRun"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type ExecutionActivityAction struct {
+	Name string `json:"name"`
+	Type string `json:"type"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ExecutionActivityAction) Validate() error {
+	return nil
+}
+
+type ExecutionActivityCoverage struct {
+	Harness         string `json:"harness"`
+	InFlightActions bool   `json:"inFlightActions"`
+	ModelStream     bool   `json:"modelStream"`
+	Summary         string `json:"summary"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ExecutionActivityCoverage) Validate() error {
+	return nil
+}
+
+type ExecutionActivityTools struct {
+	ByName map[string]int64 `json:"byName"`
+	Total  int64            `json:"total"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ExecutionActivityTools) Validate() error {
+	if v.ByName == nil {
+		return Missing("byName")
+	}
+	return nil
+}
+
 type ExecutionDifferencesReply struct {
 	ExecutionId         string     `json:"executionId"`
 	Files               []DiffFile `json:"files"`
@@ -980,6 +1065,20 @@ func (v *ExecutionSkipped) Validate() error {
 	return nil
 }
 
+type ExecutionStallProblem struct {
+	Cause    string  `json:"cause"`
+	Code     *string `json:"code,omitempty"`
+	Id       string  `json:"id"`
+	OpenedAt string  `json:"openedAt"`
+	Rule     string  `json:"rule"`
+	Text     string  `json:"text"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ExecutionStallProblem) Validate() error {
+	return nil
+}
+
 type ExecutionStatusAgentRequest struct {
 	ExecutionId *string `json:"executionId,omitempty"`
 	SessionId   *string `json:"sessionId,omitempty"`
@@ -1007,27 +1106,40 @@ func (v *ExecutionStatusAgentRequest) Validate() error {
 	return nil
 }
 
-// ExecutionStatusReply: next: the suggested operation (message, session_fork, execution_status or wait_or_steer). stop only after a stop request.
+// ExecutionStatusReply: next: the suggested operation (message, session_fork, execution_status or problem_get). stop only after a stop request.
 type ExecutionStatusReply struct {
-	ExecutionId string                     `json:"executionId"`
-	Next        string                     `json:"next"`
-	Observation string                     `json:"observation"`
-	Readiness   []json.RawMessage          `json:"readiness,omitempty"`
-	Reason      *string                    `json:"reason"`
-	Report      json.RawMessage            `json:"report"`
-	Resume      map[string]json.RawMessage `json:"resume"`
-	SessionId   *string                    `json:"sessionId"`
-	State       string                     `json:"state"`
-	Stop        *StopOutcome               `json:"stop,omitempty"`
+	Activity       *ExecutionActivity         `json:"activity,omitempty"`
+	ExecutionId    string                     `json:"executionId"`
+	Next           string                     `json:"next"`
+	Observation    string                     `json:"observation"`
+	Readiness      []json.RawMessage          `json:"readiness,omitempty"`
+	Reason         *string                    `json:"reason"`
+	RecheckAfter   *string                    `json:"recheckAfter,omitempty"`
+	Report         json.RawMessage            `json:"report"`
+	Resume         map[string]json.RawMessage `json:"resume"`
+	SessionId      *string                    `json:"sessionId"`
+	StalledProblem *ExecutionStallProblem     `json:"stalledProblem,omitempty"`
+	State          string                     `json:"state"`
+	Stop           *StopOutcome               `json:"stop,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *ExecutionStatusReply) Validate() error {
+	if v.Activity != nil {
+		if err := Check(v.Activity, "activity"); err != nil {
+			return err
+		}
+	}
 	if v.Report == nil {
 		return Missing("report")
 	}
 	if v.Resume == nil {
 		return Missing("resume")
+	}
+	if v.StalledProblem != nil {
+		if err := Check(v.StalledProblem, "stalledProblem"); err != nil {
+			return err
+		}
 	}
 	if v.Stop != nil {
 		if err := Check(v.Stop, "stop"); err != nil {

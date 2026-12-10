@@ -145,3 +145,53 @@ SELECT EXISTS (
  WHERE execution_id=sqlc.arg(execution_id) AND project_id IS NOT DISTINCT FROM sqlc.narg(project_id)
   AND payload->>'action'='accepted' AND payload->'report'=sqlc.arg(report)::jsonb
 )::boolean;
+
+-- name: ExecutionActivityRows :many
+-- Activity events of one execution over event_execution (reads event.at and lightweight block metadata, no archived payloads).
+SELECT
+ ev.seq,
+ ev.delta,
+ coalesce(ev.type, '')::text AS type,
+ coalesce(ev.at, ev.updated_at)::timestamptz AS at,
+ coalesce(ev.payload->'data'->'update'->>'sessionUpdate', '')::text AS acp_update,
+ coalesce(ev.payload->'data'->'item'->>'type', '')::text AS item_type,
+ coalesce((
+  SELECT jsonb_agg(jsonb_build_object(
+   'kind', coalesce(b->>'kind', ''),
+   'name', coalesce(b->>'name', ''),
+   'state', coalesce(b->>'state', '')
+  ))
+  FROM jsonb_array_elements(
+   CASE WHEN jsonb_typeof(ev.payload->'data'->'fleetNormalized'->'blocks') = 'array'
+        THEN ev.payload->'data'->'fleetNormalized'->'blocks'
+        ELSE '[]'::jsonb END
+  ) AS b
+ ), '[]'::jsonb)::jsonb AS blocks
+FROM event ev
+WHERE ev.execution_id = @execution_id::text
+ AND fleet_run_activity(ev.type, ev.delta, ev.payload)
+ORDER BY ev.seq ASC;
+
+-- name: ExecutionHostObservation :one
+-- Host liveness observation for an execution's assigned host.
+SELECT
+ h.last_seen_at,
+ (h.payload ? 'activeExecutions')::boolean AS has_active_executions,
+ coalesce(h.payload->'activeExecutions' ? @execution_id::text, false)::boolean AS execution_active
+FROM host_observation h
+WHERE h.id = @host_id::text;
+
+-- name: ExecutionStallProblem :one
+-- Open agent-inactivity or stuck Problem for one execution, if any.
+SELECT
+ p.id,
+ p.cause,
+ p.rule,
+ p.text,
+ p.opened_at,
+ coalesce((SELECT c.code FROM entity_code c WHERE c.entity_id = p.id AND c.superseded_by IS NULL ORDER BY c.issued_at DESC LIMIT 1), '')::text AS code
+FROM problem p
+WHERE p.cause IN ('problem:agent-inactivity:' || @execution_id::text, 'problem:execution:' || @execution_id::text || ':stuck')
+ AND p.state = 'open'
+ORDER BY p.opened_at DESC
+LIMIT 1;

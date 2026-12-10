@@ -329,6 +329,9 @@ func executionRawOf(r db.Execution) (rawObject, error) {
 		out["directedBy"] = jsonBytes(r.DirectedBy)
 	}
 	out["hostId"] = jsonBytes(r.HostID)
+	if r.Harness != nil {
+		out["harness"] = jsonBytes(r.Harness)
+	}
 	out["state"] = jsonBytes(string(r.State))
 	out["observation"] = jsonBytes(string(r.Observation))
 	if r.LastSeenAt != nil {

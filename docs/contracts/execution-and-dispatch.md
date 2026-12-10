@@ -66,6 +66,8 @@ Fleet omits `session_handoffs` from direct MCP and Code Mode discovery when the 
 
 Fleet includes the applicable handoff packet in the receiving turn. Where offered, `session_get` for the worker's own session shows handoff metadata and delivery state. For a publishing run, use `project-publishing.status` with the candidate head to read pull request, review, CI and merge evidence. See [continuation and handoff](../execution-continuity.md#continuation-and-handoff) and [project publishing](project-publishing.md).
 
+`execution_status` reports harness-agnostic run activity in `activity` (`lastAgentActivityAt`, `lastDeltaAt`, `quietMs`, `lastAction`, `toolsCompletedThisRun` from event rows, `processAlive` from host observations, and static per-harness `coverage`) using the shared `fleet_run_activity` predicate over `event_execution` without hydrating archived payloads. Every signal uses `{value, at, source}` or `{missing: reason}`. Running executions return a real `next` operation (`execution_status`, or `problem_get` with `stalledProblem` when an open agent-inactivity or stuck Problem exists) and an absolute `recheckAfter`. Both `SilentNativeTurns` (1-hour stop) and the 30-minute stuck telemetry rule share `fleet_run_activity`; an open action does not delay the 1-hour stop.
+
 ## Placement diagnostics
 
 - [E2BIG shadow](../work-allocation.md#e2big) leaves placement intact.
