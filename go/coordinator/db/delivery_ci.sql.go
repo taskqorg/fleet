@@ -31,7 +31,14 @@ WHERE a.target = 'publishing:' || $1::text
  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
  AND t.state IN ('in_progress', 'waiting') AND t.tombstoned_at IS NULL
 ORDER BY a.project_id, a.value->>'number', a.seq DESC
-) latest WHERE state IN ('open', 'opened')
+) latest WHERE state IN ('open', 'opened', 'closed')
+ AND NOT EXISTS (
+  SELECT 1 FROM audit_log d
+  WHERE d.target = 'task:' || latest.task_id
+   AND d.field = 'delivery-closed-decision'
+   AND d.value->>'change' = $3::text || ':' || $4::text || '/' || $1::text || '#' || latest.number
+   AND d.value->>'action' = 'start_fresh'
+ )
 `
 
 type DeliveryCIWorkersParams struct {

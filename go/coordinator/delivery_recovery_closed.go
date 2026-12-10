@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"fleet/contract"
@@ -22,6 +23,10 @@ const (
 	closedActionReopen     = "reopen"
 	closedActionCancel     = "cancel"
 )
+
+func closedChangeStartFreshLabel(baseBranch string) string {
+	return "Start fresh from " + firstString(baseBranch, "main")
+}
 
 type closedChangeDecision struct {
 	Change     string   `json:"change"`
@@ -41,17 +46,54 @@ type closedChangeRecord struct {
 	Change     string `json:"change"`
 	Action     string `json:"action"`
 	Abandoned  bool   `json:"abandoned,omitempty"`
+	Reopened   bool   `json:"reopened,omitempty"`
 	QuestionID string `json:"questionId,omitempty"`
 	SessionID  string `json:"sessionId,omitempty"`
 	Branch     string `json:"branch,omitempty"`
 	Head       string `json:"head,omitempty"`
 }
 
-func closedChangeQuestionSpec(open db.Problem, target deliveryRecoveryTarget, o deliveryRecoveryObservation, head string) ([]string, workStallDecision) {
+func deliveryCanReopen(q *Request, target deliveryRecoveryTarget, o deliveryRecoveryObservation) bool {
+	if !o.branchPresent {
+		return false
+	}
+	if q.app != nil && q.app.closedChangeReopen != nil {
+		return true
+	}
+	if target.ref.Provider != "gitlab" {
+		return false
+	}
+	return gitlabProjectCanReopen(q, deref(target.worker.ProjectID), target.ref)
+}
+
+func gitlabProjectCanReopen(q *Request, project string, ref contract.RepoRef) bool {
+	if project == "" || ref.Provider != "gitlab" {
+		return false
+	}
+	var connName string
+	for _, repo := range projectRepoSpecs(q, project) {
+		parsed, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
+		if ok && parsed.Provider == "gitlab" && strings.EqualFold(parsed.Host, ref.Host) && strings.EqualFold(parsed.Slug, ref.Slug) {
+			connName = repo.Connection
+			break
+		}
+	}
+	if connName == "" {
+		return false
+	}
+	conn, err := apiConnectionMaybe(q, "connection:"+connName)
+	if err != nil || conn == nil || conn.Provider != "gitlab" || conn.Intake != "all" {
+		return false
+	}
+	return slices.Contains(conn.Tools, gatewayGrantTool("gitlab", "delivery_mr_reopen"))
+}
+
+func closedChangeQuestionSpec(open db.Problem, target deliveryRecoveryTarget, o deliveryRecoveryObservation, head string, canReopen bool) ([]string, workStallDecision) {
 	w := target.worker
-	options := []string{closedChangeStartFresh}
+	base := firstString(w.BaseBranch, "main")
+	options := []string{closedChangeStartFreshLabel(base)}
 	actions := []string{closedActionStartFresh}
-	if o.canReopen && (target.ref.Provider == "github" || target.ref.Provider == "gitlab") {
+	if canReopen {
 		options = append(options, closedChangeReopen)
 		actions = append(actions, closedActionReopen)
 	}
@@ -68,7 +110,7 @@ func closedChangeQuestionSpec(open db.Problem, target deliveryRecoveryTarget, o 
 			Repo:       target.ref.Slug,
 			Number:     w.Number,
 			Branch:     w.Branch,
-			BaseBranch: firstString(w.BaseBranch, "main"),
+			BaseBranch: base,
 			Head:       head,
 			URL:        o.url,
 			SessionID:  deref(w.SessionID),
@@ -93,6 +135,28 @@ func isClosedChangeProblem(p db.Problem, kind string) bool {
 		Code string `json:"code"`
 	}
 	return json.Unmarshal(p.Data, &evidence) == nil && evidence.Code == string(deliveryClosed)
+}
+
+func legacyClosedQuestionID(q *Request, taskID string) (string, error) {
+	open, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(taskID, deliveryRecoveryCause))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil || open.QuestionID == nil || !isClosedChangeProblem(open, deliveryRecoveryCause) {
+		return "", err
+	}
+	existing, err := q.db().TaskQuestion(q.ctx(), *open.QuestionID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && existing.State != db.QuestionStateOpen {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var stall workStallDecision
+	if lenientDecode(existing.Data, &stall) == nil && stall.ClosedChange == nil {
+		return existing.ID, nil
+	}
+	return "", nil
 }
 
 func applyClosedChangeAnswer(q *Request, row db.Question, d workStallDecision, answer string) error {
@@ -144,10 +208,16 @@ func applyClosedChangeAnswer(q *Request, row db.Question, d workStallDecision, a
 		Change:     cc.Change,
 		Action:     action,
 		Abandoned:  action == closedActionStartFresh,
+		Reopened:   action == closedActionReopen,
 		QuestionID: row.ID,
 		SessionID:  firstString(reopenSid, cc.SessionID),
 		Branch:     cc.Branch,
 		Head:       cc.Head,
+	}
+	if action == closedActionReopen {
+		if err := reopenClosedChangeOnForge(q, deref(t.ProjectID), cc); err != nil {
+			return err
+		}
 	}
 	if err := audit(q, "task:"+t.ID, "delivery-closed-decision", nil, record,
 		auditExtra{ProjectID: t.ProjectID, Reason: answer}); err != nil {
@@ -171,6 +241,31 @@ func applyClosedChangeAnswer(q *Request, row db.Question, d workStallDecision, a
 		return problemClose(q, p.Cause)
 	}
 	return fail(409, "The closed-change action is unavailable")
+}
+
+func reopenClosedChangeOnForge(q *Request, project string, cc *closedChangeDecision) error {
+	if q.app != nil && q.app.closedChangeReopen != nil {
+		if err := q.app.closedChangeReopen(q.ctx(), project, *cc); err != nil {
+			return fail(409, "The forge refused to reopen the closed change: "+err.Error())
+		}
+		return nil
+	}
+	if cc.Provider == "gitlab" {
+		raw, err := projectGitlabRead(q, q.ctx(), project, cc.Host, cc.Repo, "delivery_mr_reopen", map[string]string{"mr_iid": cc.Number})
+		if err != nil {
+			return fail(409, "The forge refused to reopen the closed change: "+err.Error())
+		}
+		var mr glMR
+		if err := json.Unmarshal(raw, &mr); err != nil {
+			return fail(409, "The forge returned an unreadable reopen response")
+		}
+		if strconv.FormatInt(mr.IID, 10) != cc.Number || mr.State != "opened" ||
+			mr.SourceBranch != cc.Branch || mr.TargetBranch != cc.BaseBranch {
+			return fail(409, "The forge did not confirm that the closed merge request reopened")
+		}
+		return nil
+	}
+	return fail(409, "This forge does not support reopening the closed change")
 }
 
 func startFreshClosedChangeTurn(q *Request, t db.Task, questionID string, cc *closedChangeDecision) error {
@@ -279,7 +374,7 @@ func reopenClosedChangeTurn(q *Request, t db.Task, questionID, sid string, cc *c
 	}
 	base := firstString(cc.BaseBranch, "main")
 	changeLabel := firstString(cc.URL, cc.Change)
-	input := fmt.Sprintf("Operator chose to reopen the closed change %s on branch %s targeting %s. Reopen the closed change on the forge when allowed, read current forge status, preserve existing work, and complete review and merge under the project publishing policy.",
+	input := fmt.Sprintf("Operator reopened the closed change %s on branch %s targeting %s. Read current forge status, preserve existing work, and complete review and merge under the project publishing policy.",
 		changeLabel, cc.Branch, base)
 	run, err := submitTaskContinuation(q, &s, "delivery-closed:reopen:"+questionID, input)
 	if err != nil {

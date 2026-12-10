@@ -41,7 +41,12 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	o.head, o.url, o.mergeState = pr.Head.SHA, pr.URL, pr.MergeState
 	o.closed, o.merged = pr.State == "closed", pr.MergedAt != nil
 	if o.closed {
-		o.canReopen = !o.merged && pr.Head.Repo.FullName != "" && pr.Head.Ref != ""
+		if !o.merged && pr.Head.Repo.FullName != "" && pr.Head.Ref != "" {
+			var branch struct{ Name string }
+			if err := readGitLabDelivery(ctx, read, "delivery_required_branch", map[string]string{"ref": w.Branch}, &branch); err == nil && branch.Name == w.Branch {
+				o.branchPresent = true
+			}
+		}
 		return o, nil
 	}
 	if pr.State != "open" {
@@ -104,7 +109,7 @@ func observeGitHubRecoveryQueue(ctx context.Context, target deliveryRecoveryTarg
 		o.closed, o.merged = true, true
 		return o, nil
 	case "CLOSED":
-		o.closed, o.canReopen = true, true
+		o.closed = true
 		return o, nil
 	}
 	if pr.HeadRefOid != o.head {
@@ -324,7 +329,12 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	o.head, o.url, o.mergeState = mr.SHA, mr.WebURL, mr.DetailedMergeStatus
 	o.closed, o.merged = mr.State == "closed", mr.State == "merged"
 	if o.closed || o.merged {
-		o.canReopen = o.closed && !o.merged && mr.SourceBranch != ""
+		if o.closed && !o.merged && mr.SourceBranch != "" {
+			var branch struct{ Name string }
+			if err := readGitLabDelivery(ctx, read, "delivery_branch", map[string]string{"branch": w.Branch}, &branch); err == nil && branch.Name == w.Branch {
+				o.branchPresent = true
+			}
+		}
 		return o, nil
 	}
 	if mr.State != "opened" {

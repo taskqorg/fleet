@@ -90,7 +90,7 @@ type deliveryRecoveryObservation struct {
 	head, url, mergeState string
 	draft, rebase         bool
 	closed, merged        bool
-	canReopen             bool
+	branchPresent         bool
 	running, queued       bool
 	check, firstLine      string
 	checkURL              string
@@ -250,7 +250,15 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if o.work(true).code == "" && o.head != "" && !o.closed && readErr == nil {
 		return problemClose(q, taskRecoveryCause(id, deliveryRecoveryCause))
 	}
-	if err := recoveryControlReady(q, t, latest, prCIRecovery, "retry", true, false); err != nil {
+	var ignoreLegacyClosedQID string
+	if o.closed && readErr == nil {
+		if qid, err := legacyClosedQuestionID(q, id); err != nil {
+			return err
+		} else {
+			ignoreLegacyClosedQID = qid
+		}
+	}
+	if err := recoveryControlReadyFor(q, t, latest, prCIRecovery, "retry", true, false, ignoreLegacyClosedQID); err != nil {
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code == 409 {
 			pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
@@ -476,8 +484,27 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 	} else if err == nil && open.QuestionID == nil && open.Text != text {
 		err = refreshTaskRecoveryProblem(q, open, p)
 	}
-	if err != nil || !route.person || open.QuestionID != nil {
+	if err != nil || !route.person {
 		return err
+	}
+	if code == deliveryClosed && open.QuestionID != nil {
+		// Upgrade a legacy open optionless closed-change question to the typed choice card.
+		existing, qerr := q.db().TaskQuestion(q.ctx(), *open.QuestionID)
+		if qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
+			return qerr
+		}
+		if qerr == nil && existing.State == db.QuestionStateOpen {
+			var stall workStallDecision
+			if lenientDecode(existing.Data, &stall) == nil && stall.ClosedChange == nil {
+				if err := questionsWithdraw(q, []string{existing.ID}); err != nil {
+					return err
+				}
+				open.QuestionID = nil
+			}
+		}
+	}
+	if open.QuestionID != nil {
+		return nil
 	}
 	if code == deliveryClosed {
 		answered, err := q.db().DeliveryClosedAnswered(q.ctx(), db.DeliveryClosedAnsweredParams{
@@ -497,7 +524,8 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 		Data: jsonBytes(workStallDecision{ProblemID: open.ID, Problem: problemCode(open.Seq), Escalation: "authority"}),
 	}
 	if code == deliveryClosed {
-		options, decision := closedChangeQuestionSpec(open, target, o, head)
+		canReopen := deliveryCanReopen(q, target, o)
+		options, decision := closedChangeQuestionSpec(open, target, o, head, canReopen)
 		ask.Options = jsonBytes(options)
 		ask.Data = jsonBytes(decision)
 	}

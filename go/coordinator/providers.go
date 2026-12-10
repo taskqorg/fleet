@@ -1715,6 +1715,19 @@ const providersJSON = `
     "inputSchema": {"type": "object", "required": ["project_id", "mr_iid"], "properties": {"project_id": {"type": "string"}, "mr_iid": {"type": "string"}}},
     "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "mr_iid": "^[0-9]{1,12}$"}
    },
+   "delivery_mr_reopen": {
+    "coordinatorRequires": "mr_merge",
+    "serviceActor": "coordinator",
+    "method": "PUT",
+    "path": "/api/v4/projects/{project_id}/merge_requests/{mr_iid}",
+    "unit": "requests",
+    "idempotent": true,
+    "headers": {"Accept": "application/json"},
+    "inject": {"state_event": "reopen"},
+    "description": "Reopen a closed GitLab merge request after an operator closed-change decision.",
+    "inputSchema": {"type": "object", "required": ["project_id", "mr_iid"], "properties": {"project_id": {"type": "string"}, "mr_iid": {"type": "string"}}},
+    "pathPatterns": {"project_id": "^[A-Za-z0-9_.%-]{1,200}$", "mr_iid": "^[0-9]{1,12}$"}
+   },
    "pipelines_recent": {
     "method": "GET",
     "path": "/api/v4/projects/{project_id}/pipelines?ref={ref}&per_page=20",

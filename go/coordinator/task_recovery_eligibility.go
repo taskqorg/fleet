@@ -64,7 +64,7 @@ func evaluateRecoveryActions(q *Request, p db.Problem, t db.Task, latest db.Task
 		if err == nil {
 			switch action {
 			case "retry":
-				err = previewTaskRecoveryRetry(q, t, latest, kind, operatorRetry)
+				err = previewTaskRecoveryRetryFor(q, t, latest, kind, operatorRetry, closedProblem)
 			case "offer":
 				humanOperator := operator && checkHumanAcceptance(q, t, "", true) == nil
 				err = previewTaskRecoveryOffer(q, t, latest, humanOperator)
@@ -150,7 +150,11 @@ func recoveryEligibilityRefusal(state string, err error) (*contract.ProblemRecov
 }
 
 func previewTaskRecoveryRetry(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, operatorRetry bool) error {
-	s, err := taskRecoveryRetrySession(q, t, latest, kind, false, true, operatorRetry)
+	return previewTaskRecoveryRetryFor(q, t, latest, kind, operatorRetry, false)
+}
+
+func previewTaskRecoveryRetryFor(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, operatorRetry, closedProblem bool) error {
+	s, err := taskRecoveryRetrySessionFor(q, t, latest, kind, false, true, operatorRetry, closedProblem)
 	if err != nil {
 		return err
 	}

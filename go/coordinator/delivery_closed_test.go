@@ -2,22 +2,22 @@ package main
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"fleet/contract"
-	"fleet/coordinator/db"
 )
 
-func setupClosedChangeFixture(t *testing.T, e *testCoordEnv, slug string) (project, repo, taskID, sid, runID, head, branch, url string, ref contract.RepoRef, read deliveryRecoveryRead) {
+func setupClosedChangeFixture(t *testing.T, e *testCoordEnv, slug, baseBranch string, branchPresent bool) (project, repo, taskID, sid, runID, head, branch, url string, ref contract.RepoRef, read deliveryRecoveryRead) {
 	t.Helper()
 	project, repo = "invented-closed-"+slug, "invented/"+slug
 	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
 		"settings": doc{
 			"id": project, "name": project, "contextFiles": []string{"rules.md"},
-			"repos":     []doc{{"remote": "https://github.com/" + repo + ".git", "defaultBranch": "main"}},
+			"repos":     []doc{{"remote": "https://github.com/" + repo + ".git", "defaultBranch": baseBranch}},
 			"roles":     doc{"worker": "coding-worker"},
 			"execution": doc{"forge": true}, "integration": doc{"mode": "pr"},
 		},
@@ -26,7 +26,7 @@ func setupClosedChangeFixture(t *testing.T, e *testCoordEnv, slug string) (proje
 	taskID, sid, runID = newID(), newID(), newID()
 	lifecycleTask(t, e, taskID, sid, runID, "succeeded")
 	lifecycleSQL(t, e, "UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting delivery proof',expected_outcome=$3 WHERE id=$1",
-		taskID, project, "Deliver the updated feature cleanly from main.")
+		taskID, project, "Deliver the updated feature cleanly from "+baseBranch+".")
 	lifecycleSQL(t, e, `UPDATE session SET project_id=$2,payload='{"access":"write","branch":true,"agentConfig":{"id":"coding-worker"}}' WHERE id=$1`, sid, project)
 	lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", runID, project)
 	head, branch = strings.Repeat("a", 40), "fleet/"+sid
@@ -35,19 +35,33 @@ func setupClosedChangeFixture(t *testing.T, e *testCoordEnv, slug string) (proje
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		return audit(q, "publishing:"+repo, "publish_draft", nil, contract.PublishingHostRecord{
 			ProjectId: ptr(project), SourceExecutionId: &runID, Number: 42, State: "OPEN", IsDraft: false,
-			Provider: ref.Provider, Host: ref.Host, Repo: repo, HeadSha: head, Branch: branch, BaseBranch: ptr("main"),
+			Provider: ref.Provider, Host: ref.Host, Repo: repo, HeadSha: head, Branch: branch, BaseBranch: ptr(baseBranch),
 		}, auditExtra{ProjectID: ptr(project)})
 	}); err != nil {
 		t.Fatal(err)
 	}
 	read = func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
-		if projectID != project || tool != "pull_get" || args["number"] != "42" {
-			t.Fatalf("unexpected forge read %s/%s: %v", projectID, tool, args)
+		if projectID != project {
+			t.Fatalf("unexpected project %s", projectID)
 		}
-		pr := ghPull{Number: 42, State: "closed", URL: url}
-		pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, branch, repo, "main"
-		*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
-		return jsonBytes(pr), nil
+		switch tool {
+		case "pull_get":
+			if args["number"] != "42" {
+				t.Fatalf("unexpected pull_get args: %v", args)
+			}
+			pr := ghPull{Number: 42, State: "closed", URL: url}
+			pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, branch, repo, baseBranch
+			*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+			return jsonBytes(pr), nil
+		case "delivery_required_branch":
+			if !branchPresent {
+				return nil, fail(404, "Branch not found")
+			}
+			return jsonBytes(doc{"name": branch}), nil
+		default:
+			t.Fatalf("unexpected forge read %s/%s: %v", projectID, tool, args)
+			return nil, nil
+		}
 	}
 	return
 }
@@ -55,8 +69,17 @@ func setupClosedChangeFixture(t *testing.T, e *testCoordEnv, slug string) (proje
 func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 	e := openTestCoordinator(t, false)
 
-	t.Run("start fresh from main", func(t *testing.T) {
-		project, _, taskID, sid, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "start-fresh")
+	t.Run("start fresh from main after closed status receipt", func(t *testing.T) {
+		project, repo, taskID, sid, runID, head, branch, _, ref, read := setupClosedChangeFixture(t, e, "start-fresh", "main", true)
+		// Even if the worker recorded a CLOSED status receipt before the recovery poll, the decision still appears.
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return audit(q, "publishing:"+repo, "status", nil, contract.PublishingHostRecord{
+				ProjectId: ptr(project), SourceExecutionId: &runID, Number: 42, State: "CLOSED", IsDraft: false,
+				Provider: ref.Provider, Host: ref.Host, Repo: repo, HeadSha: head, Branch: branch, BaseBranch: ptr("main"),
+			}, auditExtra{ProjectID: ptr(project)})
+		}); err != nil {
+			t.Fatal(err)
+		}
 		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
 
 		var qid, problemID string
@@ -67,7 +90,8 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			taskID, taskRecoveryCause(taskID, deliveryRecoveryCause)).Scan(&qid, &rawOptions, &problemID); err != nil {
 			t.Fatalf("expected open closed-change question and problem: %v", err)
 		}
-		wantOptions := []string{closedChangeStartFresh, closedChangeReopen, closedChangeCancel}
+		// Without a supported forge reopen operation on GitHub, reopen is omitted.
+		wantOptions := []string{closedChangeStartFresh, closedChangeCancel}
 		if got := tgChoices(rawOptions); !slices.Equal(got, wantOptions) {
 			t.Fatalf("options = %v, want %v", got, wantOptions)
 		}
@@ -83,7 +107,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
 			"questionId": qid, "answer": closedChangeStartFresh,
 		}, e.ownerHeaders()); code != 200 {
-			t.Fatalf("question_answer start fresh: %d %s", code, body)
+			t.Fatalf("question_answer start fresh: %d %v", code, body)
 		}
 
 		var qState, pState, tState, waitReason, newSid, newInput string
@@ -124,22 +148,51 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 	})
 
-	t.Run("reopen closed change and no-repeat", func(t *testing.T) {
-		project, _, taskID, sid, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "reopen")
+	t.Run("reopen closed change verifies forge reopen and never repeats", func(t *testing.T) {
+		var reopenCalls int
+		var reopenErr error
+		e.app.closedChangeReopen = func(_ context.Context, _ string, cc closedChangeDecision) error {
+			reopenCalls++
+			if cc.Number != "42" {
+				t.Fatalf("unexpected reopen number %q", cc.Number)
+			}
+			return reopenErr
+		}
+		t.Cleanup(func() { e.app.closedChangeReopen = nil })
+
+		project, _, taskID, sid, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "reopen", "main", true)
 		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
 
 		var qid, problemID string
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.id, p.id
+		var rawOptions []byte
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.id, q.options, p.id
 			FROM question q JOIN problem p ON p.question_id=q.id
 			WHERE q.task_id=$1 AND q.state='open' AND p.cause=$2 AND p.state='open'`,
-			taskID, taskRecoveryCause(taskID, deliveryRecoveryCause)).Scan(&qid, &problemID); err != nil {
+			taskID, taskRecoveryCause(taskID, deliveryRecoveryCause)).Scan(&qid, &rawOptions, &problemID); err != nil {
 			t.Fatalf("expected open closed-change question: %v", err)
 		}
+		wantOptions := []string{closedChangeStartFresh, closedChangeReopen, closedChangeCancel}
+		if got := tgChoices(rawOptions); !slices.Equal(got, wantOptions) {
+			t.Fatalf("options = %v, want %v", got, wantOptions)
+		}
 
+		// If the forge refuses reopen, the answer returns 409 and leaves the question and Problem open.
+		reopenErr = errors.New("branch deleted")
+		if code, _ := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
+			"questionId": qid, "answer": closedChangeReopen,
+		}, e.ownerHeaders()); code != 409 {
+			t.Fatalf("refused forge reopen status = %d, want 409", code)
+		}
+
+		// Once the forge accepts reopen, the answer acts at once and closes both question and Problem.
+		reopenErr = nil
 		if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
 			"questionId": qid, "answer": closedChangeReopen,
 		}, e.ownerHeaders()); code != 200 {
-			t.Fatalf("question_answer reopen: %d %s", code, body)
+			t.Fatalf("question_answer reopen: %d %v", code, body)
+		}
+		if reopenCalls != 2 {
+			t.Fatalf("reopenCalls = %d, want 2", reopenCalls)
 		}
 
 		var qState, pState, tState string
@@ -171,7 +224,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 	})
 
 	t.Run("cancel the task", func(t *testing.T) {
-		project, _, taskID, _, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "cancel")
+		project, _, taskID, _, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "cancel", "main", false)
 		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
 
 		var qid, problemID string
@@ -185,7 +238,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
 			"questionId": qid, "answer": closedChangeCancel,
 		}, e.ownerHeaders()); code != 200 {
-			t.Fatalf("question_answer cancel: %d %s", code, body)
+			t.Fatalf("question_answer cancel: %d %v", code, body)
 		}
 
 		var qState, pState, tState string
@@ -201,34 +254,21 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 	})
 
-	t.Run("reopen omitted when forge disallows", func(t *testing.T) {
-		project, repo, taskID, sid, runID, head, branch, url, ref, _ := setupClosedChangeFixture(t, e, "no-reopen")
-		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			task, err := taskLoad(q, taskID)
-			if err != nil {
-				return err
-			}
-			target := deliveryRecoveryTarget{
-				ref: ref,
-				worker: db.DeliveryCIWorkersRow{
-					Number: "42", Branch: branch, BaseBranch: "main", ProjectID: &project,
-					TaskID: &taskID, SessionID: &sid, ExecutionID: runID, Head: head,
-				},
-			}
-			o := deliveryRecoveryObservation{head: head, url: url, closed: true, canReopen: false}
-			return deliveryRecoveryProblemWith(q, task, target, db.TaskAcceptanceExecutionRow{ID: runID, SessionID: &sid}, o,
-				deliveryClosed, "The forge closed this published change without a merge")
-		}); err != nil {
-			t.Fatal(err)
-		}
+	t.Run("reopen omitted when source branch is gone and label matches non-main base", func(t *testing.T) {
+		e.app.closedChangeReopen = func(context.Context, string, closedChangeDecision) error { return nil }
+		t.Cleanup(func() { e.app.closedChangeReopen = nil })
+
+		project, _, taskID, _, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "no-reopen", "release", false)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+
 		var qid string
 		var rawOptions []byte
 		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id, options FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid, &rawOptions); err != nil {
 			t.Fatal(err)
 		}
-		wantOptions := []string{closedChangeStartFresh, closedChangeCancel}
+		wantOptions := []string{"Start fresh from release", closedChangeCancel}
 		if got := tgChoices(rawOptions); !slices.Equal(got, wantOptions) {
-			t.Fatalf("options without reopen = %v, want %v (repo %s)", got, wantOptions, repo)
+			t.Fatalf("options = %v, want %v", got, wantOptions)
 		}
 		if code, _ := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
 			"questionId": qid, "answer": closedChangeReopen,
@@ -236,11 +276,53 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatalf("disallowed reopen choice status = %d, want 400", code)
 		}
 	})
+
+	t.Run("legacy open optionless closed-change question is upgraded", func(t *testing.T) {
+		project, _, taskID, sid, runID, head, _, _, ref, read := setupClosedChangeFixture(t, e, "upgrade-legacy", "main", false)
+		cause := taskRecoveryCause(taskID, deliveryRecoveryCause)
+		var legacyQID string
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			if err := problemRaise(q, "task-recovery", Problem{
+				Cause: cause, ProjectID: project, Text: "Legacy closed PR problem",
+				Data: map[string]string{"taskId": taskID, "executionId": runID, "sessionId": sid, "code": string(deliveryClosed), "head": head},
+			}); err != nil {
+				return err
+			}
+			open, err := q.db().ProblemOpenGet(q.ctx(), cause)
+			if err != nil {
+				return err
+			}
+			by := "fleet"
+			rep, err := createProblemDecision(q, open, questionAsk{
+				Kind: "operator_decision", Text: "Legacy optionless question", AskedBy: &by,
+				TaskID: taskID, ProjectID: project, DirectToOwner: true,
+				Data: jsonBytes(workStallDecision{ProblemID: open.ID, Problem: problemCode(open.Seq), Escalation: "authority"}),
+			}, testOwnerEmail)
+			legacyQID = rep.QuestionId
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+
+		var legacyState, newQID string
+		var newOptions []byte
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT state FROM question WHERE id=$1),
+			p.question_id, q.options
+			FROM problem p JOIN question q ON q.id=p.question_id
+			WHERE p.cause=$2 AND p.state='open'`, legacyQID, cause).Scan(&legacyState, &newQID, &newOptions); err != nil {
+			t.Fatal(err)
+		}
+		if legacyState != "withdrawn" || newQID == legacyQID || !slices.Equal(tgChoices(newOptions), []string{closedChangeStartFresh, closedChangeCancel}) {
+			t.Fatalf("legacyState=%s newQID=%s options=%v", legacyState, newQID, tgChoices(newOptions))
+		}
+	})
 }
 
 func TestDeliveryClosedProblemRecoverRetryEligibility(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	project, _, taskID, sid, firstRun, _, _, _, ref, read := setupClosedChangeFixture(t, e, "retry-latest")
+	project, _, taskID, sid, firstRun, _, _, _, ref, read := setupClosedChangeFixture(t, e, "retry-latest", "main", false)
 
 	// Add a newer execution on the same task/session so latest != firstRun (the publishing execution).
 	secondRun := newID()
@@ -306,5 +388,31 @@ func TestDeliveryClosedProblemRecoverRetryEligibility(t *testing.T) {
 	}
 	if qState != "withdrawn" {
 		t.Fatalf("closed-change question state after problem_recover retry = %q, want withdrawn", qState)
+	}
+
+	// A non-closed delivery-nonconvergence Problem (such as delivery-merge-veto) does not gain retry eligibility.
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now() WHERE task_id=$1 AND ended_at IS NULL`, taskID)
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason='awaiting delivery proof' WHERE id=$1`, taskID)
+	var latestID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM execution WHERE task_id=$1 ORDER BY started_at DESC LIMIT 1`, taskID).Scan(&latestID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return problemRaise(q, "task-recovery", Problem{
+			Cause: taskRecoveryCause(taskID, deliveryRecoveryCause), ProjectID: project, Text: "Vetoed delivery",
+			Data: map[string]string{"taskId": taskID, "executionId": latestID, "sessionId": sid, "code": string(deliveryVeto)},
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var vetoProblemID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM problem WHERE cause=$1 AND state='open'`,
+		taskRecoveryCause(taskID, deliveryRecoveryCause)).Scan(&vetoProblemID); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{
+		"id": vetoProblemID, "action": "retry", "reason": "Try retrying vetoed delivery",
+	}, e.ownerHeaders()); code != 409 || !strings.Contains(string(jsonBytes(body)), "This recovery cause does not authorize a retry") {
+		t.Fatalf("veto delivery problem retry = %d %v, want 409 unauthorized retry cause", code, body)
 	}
 }
