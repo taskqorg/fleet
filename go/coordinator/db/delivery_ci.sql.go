@@ -425,6 +425,68 @@ func (q *Queries) DeliveryReviewRequested(ctx context.Context, arg DeliveryRevie
 	return column_1, err
 }
 
+const deliveryStaleObservationCards = `-- name: DeliveryStaleObservationCards :many
+SELECT q.id AS question_id, p.id AS problem_id, p.state::text AS problem_state,
+  coalesce(nullif(p.data->>'reason', ''), p.text, '')::text AS reason
+FROM question q
+JOIN problem p ON p.id = coalesce(nullif(q.data->>'problemId', ''), '')
+  AND p.project_id IS NOT DISTINCT FROM q.project_id
+WHERE q.state = 'open'
+  AND q.tombstoned_at IS NULL
+  AND q.task_id = $1::text
+  AND q.kind = 'operator_decision'
+  AND q.asked_by = 'fleet'
+  AND q.session_id IS NULL
+  AND q.execution_id IS NULL
+  AND NOT (q.data ? 'taskFailureTriage')
+  AND q.data->'closedChange' IS NULL
+  AND p.source = 'task-recovery'
+  AND p.cause = 'problem:task-recovery:' || $1::text || ':delivery-nonconvergence'
+  AND p.question_id = q.id
+  AND p.data->>'code' = 'delivery-observation-unavailable'
+  AND p.data->>'change' = $2::text
+ORDER BY q.seq
+`
+
+type DeliveryStaleObservationCardsParams struct {
+	TaskID string
+	Change string
+}
+
+type DeliveryStaleObservationCardsRow struct {
+	QuestionID   string
+	ProblemID    string
+	ProblemState string
+	Reason       string
+}
+
+// Open Fleet-generated delivery-observation-unavailable questions for one task and change,
+// whether their recovery Problem is still open or was already closed.
+func (q *Queries) DeliveryStaleObservationCards(ctx context.Context, arg DeliveryStaleObservationCardsParams) ([]DeliveryStaleObservationCardsRow, error) {
+	rows, err := q.db.Query(ctx, deliveryStaleObservationCards, arg.TaskID, arg.Change)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []DeliveryStaleObservationCardsRow
+	for rows.Next() {
+		var i DeliveryStaleObservationCardsRow
+		if err := rows.Scan(
+			&i.QuestionID,
+			&i.ProblemID,
+			&i.ProblemState,
+			&i.Reason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deliveryTaskNewerChange = `-- name: DeliveryTaskNewerChange :one
 SELECT EXISTS (
  SELECT 1 FROM audit_log a

@@ -500,6 +500,151 @@ func forgePollRead(ctx context.Context, a *App, project, provider, route, tool s
 	return body, err
 }
 
+type forgeTransientError struct {
+	provider, tool, code string
+	status               int
+}
+
+func (e *forgeTransientError) Error() string {
+	return fmt.Sprintf("%s %s: %s %d", e.provider, e.tool, e.code, e.status)
+}
+
+func isTransientForgeHTTPStatus(status int) bool {
+	switch status {
+	case http.StatusRequestTimeout, http.StatusTooManyRequests,
+		http.StatusInternalServerError, http.StatusBadGateway,
+		http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	}
+	return status >= 520 && status <= 524
+}
+
+func isTransientForgeGatewayFailure(code string, status int) bool {
+	switch code {
+	case "provider-timeout", "provider-unreachable", "provider-stalled", "provider-body",
+		"client-timeout", "unreachable", "connection-lost",
+		"draining", "all-keys-cooling-down", "spool-failed":
+		return true
+	}
+	if code == fmt.Sprintf("http-%d", status) || code == fmt.Sprintf("provider-%d", status) || code == fmt.Sprintf("edge-%d", status) {
+		return isTransientForgeHTTPStatus(status)
+	}
+	return false
+}
+
+func isForgeAuthorityObservationReason(reason string) bool {
+	lower := strings.ToLower(reason)
+	for _, authority := range []string{
+		"no-usable-key", "key-disabled-", "unknown-tool", "not-granted", "not granted",
+		"connections_set_tools", "access-missing",
+		"http-401", "http-403", "http-404", "provider-401", "provider-403", "provider-404",
+		"http 401", "http 403", "http 404", "no github key", "no gitlab key",
+	} {
+		if strings.Contains(lower, authority) {
+			return true
+		}
+	}
+	return false
+}
+
+func isTransientObservationCause(cause string) bool {
+	if cause == "" || isForgeAuthorityObservationReason(cause) {
+		return false
+	}
+	lower := strings.ToLower(cause)
+	for _, token := range []string{
+		"provider-timeout", "provider-unreachable", "provider-stalled", "provider-body",
+		"client-timeout", "connection-lost", "draining", "all-keys-cooling-down", "spool-failed",
+		": unreachable ",
+	} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	if strings.HasSuffix(lower, ": unreachable") {
+		return true
+	}
+	for _, status := range []int{408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524} {
+		for _, prefix := range []string{"http-", "provider-", "edge-"} {
+			if strings.Contains(lower, fmt.Sprintf("%s%d", prefix, status)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isTransientDeliveryObservationReason(reason string) bool {
+	if reason == "" || isForgeAuthorityObservationReason(reason) {
+		return false
+	}
+	found := false
+	for line := range strings.Lines(reason) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !isTransientObservationCause(line) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+func isTransientForgeReadError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		errs := joined.Unwrap()
+		found := false
+		for _, sub := range errs {
+			if sub == nil {
+				continue
+			}
+			if !isTransientForgeReadError(sub) {
+				return false
+			}
+			found = true
+		}
+		return found
+	}
+	var transient *forgeTransientError
+	if errors.As(err, &transient) {
+		return true
+	}
+	var he *HTTPError
+	return errors.As(err, &he) && isTransientForgeHTTPStatus(he.Code)
+}
+
+// isDeferredDeliveryReadError reports whether err is a single providerPollDeferred cooldown
+// or a joined error across multiple reads where every sub-error is individually deferred or
+// transient. A joined error combining a non-deferred authority refusal (e.g. Checks API 403)
+// with a bare or newly-entered fallback cooldown returns false so the authority refusal is
+// never hidden.
+func isDeferredDeliveryReadError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		errs := joined.Unwrap()
+		found := false
+		for _, sub := range errs {
+			if sub == nil {
+				continue
+			}
+			if !isDeferredDeliveryReadError(sub) && !isTransientForgeReadError(sub) {
+				return false
+			}
+			found = true
+		}
+		return found
+	}
+	var direct *providerPollDeferred
+	return errors.As(err, &direct)
+}
+
 // readForgeGateway makes one provider call with the shared read token, recorded as a tool_run.
 func readForgeGateway(ctx context.Context, a *App, provider, connection, project, tool string, args map[string]string) ([]byte, error) {
 	return forgePollRead(ctx, a, project, provider, connection, tool, func() (_ []byte, _ providerPollReply, err error) {
@@ -532,14 +677,18 @@ func readForgeGateway(ctx context.Context, a *App, provider, connection, project
 			if tool == "publishing_gc_request" && reply.status == http.StatusNotFound {
 				return nil, reply, errPublishingGCRequestMissing
 			}
-			if provider == "github" && deref(line.ErrorCode) == "unknown-tool" {
+			code := deref(line.ErrorCode)
+			if provider == "github" && code == "unknown-tool" {
 				return nil, reply, fmt.Errorf("github %s: %w: connection %s lacks it (connections_set_tools)", tool, errNotGranted, connection)
+			}
+			if isTransientForgeGatewayFailure(code, int(line.Status)) {
+				return nil, reply, &forgeTransientError{provider: provider, tool: tool, code: code, status: int(line.Status)}
 			}
 			if provider == "gitlab" && (gitlabJobAccessLost(int(line.Status)) ||
 				(line.Status >= 400 && line.Status < 500 && line.Status != http.StatusRequestTimeout && line.Status != http.StatusTooManyRequests)) {
 				return nil, reply, fail(int(line.Status), fmt.Sprintf("GitLab %s: HTTP %d", tool, line.Status))
 			}
-			return nil, reply, fmt.Errorf("%s %s: %s %d", provider, tool, deref(line.ErrorCode), line.Status)
+			return nil, reply, fmt.Errorf("%s %s: %s %d", provider, tool, code, line.Status)
 		}
 		return line.Output, reply, nil
 	})

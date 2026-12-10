@@ -193,6 +193,14 @@ func closeDeliveryProblemForChange(q *Request, taskID, changeKey string) error {
 	}
 	var d map[string]string
 	_ = json.Unmarshal(open.Data, &d)
+	if d["code"] == string(deliveryUnread) && open.QuestionID != nil &&
+		isForgeAuthorityObservationReason(firstString(d["reason"], open.Text)) {
+		if qOpen, qerr := q.db().ProblemQuestionOpen(q.ctx(), *open.QuestionID); qerr != nil {
+			return qerr
+		} else if qOpen {
+			return nil // Preserve an unresolved forge authority Problem so its open Question is not orphaned.
+		}
+	}
 	if d["change"] != "" {
 		if d["change"] != changeKey {
 			return nil

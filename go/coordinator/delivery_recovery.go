@@ -186,6 +186,9 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 	}
 	for _, worker := range workers {
 		if worker.State == "merged" || worker.Abandoned {
+			if worker.State == "merged" && !worker.Abandoned {
+				reconcileMergedWorkerObservationCard(ctx, a, deliveryRecoveryTarget{ref: ref, worker: worker})
+			}
 			continue // Retained only so merged and abandoned replacements supersede older closed changes.
 		}
 		tid := deref(worker.TaskID)
@@ -237,8 +240,11 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 		return read(ctx, deref(target.worker.ProjectID), tool, args)
 	}
 	o, err := observeDeliveryRecovery(ctx, target, queue, readProject)
-	var deferred *providerPollDeferred
-	if errors.As(err, &deferred) && pendingReopen == nil {
+	if isDeferredDeliveryReadError(err) && pendingReopen == nil {
+		return nil
+	}
+	if isTransientForgeReadError(err) && pendingReopen == nil {
+		log.Printf("delivery recovery %s: transient forge read failure, deferring to next pass: %v", target.key(), err)
 		return nil
 	}
 	if pendingReopen != nil {
@@ -291,6 +297,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return err
 	}
 	mine := strconv.FormatInt(retained.Number, 10) == w.Number && retained.Branch == w.Branch
+	retainedUnread := retainedErr != nil && (mine || target.sole && retained.Number == 0 && retained.Branch == "")
 	landed := o.merged
 	if retainedErr == nil && mine {
 		switch contract.DeliveryStage(retained.Stage) {
@@ -300,6 +307,16 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 	}
 	if landed {
+		if readErr != nil {
+			return nil
+		}
+		reason := "Retained merge proof confirmed " + target.key() + " merged"
+		if o.merged {
+			reason = "Fresh forge observation confirmed " + target.key() + " merged"
+		}
+		if err := retireStaleDeliveryObservationCard(q, id, t.ProjectID, target.key(), reason); err != nil {
+			return err
+		}
 		return closeDeliveryProblemForChange(q, id, target.key())
 	}
 	if decision, err := q.db().DeliveryClosedDecision(q.ctx(), db.DeliveryClosedDecisionParams{
@@ -321,6 +338,12 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	}
 	if t.HeldBy != nil {
 		return problem(deliveryHeld, "The task is Held")
+	}
+	freshObserved := readErr == nil && !retainedUnread && o.head != "" && (o.readAt.IsZero() || latest.EndedAt == nil || !o.readAt.Before(*latest.EndedAt))
+	if freshObserved {
+		if err := retireStaleDeliveryObservationCard(q, id, t.ProjectID, target.key(), "Fresh forge observation succeeded for "+target.key()); err != nil {
+			return err
+		}
 	}
 	if o.work(true).code == "" && o.head != "" && !o.closed && readErr == nil {
 		return closeDeliveryProblemForChange(q, id, target.key())
@@ -352,7 +375,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	} else if blocked {
 		return problem(deliveryReplyPending, "A prior reply needs reconciliation")
 	}
-	if retainedErr != nil && (mine || target.sole && retained.Number == 0 && retained.Branch == "") {
+	if retainedUnread {
 		// A record that names no change can only be this change's when the task has no other.
 		return problem(deliveryUnread, "Fleet cannot read the task's retained delivery record: "+retainedErr.Error())
 	}
@@ -641,4 +664,90 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 	}
 	_, err = createProblemDecision(q, open, ask, owner)
 	return err
+}
+
+// retireStaleDeliveryObservationCard withdraws open Fleet-generated delivery-observation-unavailable
+// cards whose recorded reason is a transient availability failure for one task and change (even if
+// their recovery Problem was already closed) and closes any still-open transient observation Problem
+// for that change, preserving genuine forge authority failures, closed-change cards, unrelated human
+// decisions and holds.
+func retireStaleDeliveryObservationCard(q *Request, taskID string, projectID *string, changeKey, reason string) error {
+	cards, err := q.db().DeliveryStaleObservationCards(q.ctx(), db.DeliveryStaleObservationCardsParams{
+		TaskID: taskID, Change: changeKey,
+	})
+	if err != nil {
+		return err
+	}
+	var openProblemIDs []string
+	for _, card := range cards {
+		if !isTransientDeliveryObservationReason(card.Reason) {
+			continue
+		}
+		if err := withdrawLifecycleDecision(q, card.QuestionID, projectID, reason); err != nil {
+			return err
+		}
+		if card.ProblemState == "open" && !slices.Contains(openProblemIDs, card.ProblemID) {
+			openProblemIDs = append(openProblemIDs, card.ProblemID)
+		}
+	}
+	if len(openProblemIDs) > 0 {
+		if err := problemsCloseIDs(q, openProblemIDs, "cleared"); err != nil {
+			return err
+		}
+	}
+	cause := taskRecoveryCause(taskID, deliveryRecoveryCause)
+	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var d map[string]string
+	_ = json.Unmarshal(open.Data, &d)
+	if d["code"] == string(deliveryUnread) && d["change"] == changeKey &&
+		isTransientDeliveryObservationReason(firstString(d["reason"], open.Text)) {
+		return problemClose(q, cause)
+	}
+	return nil
+}
+
+// reconcileMergedWorkerObservationCard retires an orphaned transient delivery-observation-unavailable
+// card when the latest publishing receipt for the change already recorded state "merged".
+func reconcileMergedWorkerObservationCard(ctx context.Context, a *App, target deliveryRecoveryTarget) {
+	id := deref(target.worker.TaskID)
+	if id == "" {
+		return
+	}
+	var hasStale bool
+	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		cards, err := q.db().DeliveryStaleObservationCards(q.ctx(), db.DeliveryStaleObservationCardsParams{
+			TaskID: id, Change: target.key(),
+		})
+		if err != nil {
+			return err
+		}
+		for _, card := range cards {
+			if isTransientDeliveryObservationReason(card.Reason) {
+				hasStale = true
+				return nil
+			}
+		}
+		return nil
+	}); err != nil || !hasStale {
+		return
+	}
+	_ = a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+			return err
+		}
+		t, err := taskLoad(q, id)
+		if errors.Is(err, errNotFound) || err == nil && (t.State != db.TaskStateInProgress && t.State != db.TaskStateWaiting) {
+			return nil
+		}
+		if err != nil || deref(t.ProjectID) != deref(target.worker.ProjectID) {
+			return err
+		}
+		return retireStaleDeliveryObservationCard(q, id, t.ProjectID, target.key(), "Recorded merge receipt confirmed "+target.key()+" merged")
+	})
 }
