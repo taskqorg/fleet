@@ -1,6 +1,13 @@
 -- name: DeliveryCIWorkers :many
--- Bind open changes to the task that owns their managed publishing receipt.
-SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at
+-- Bind open, un-abandoned closed, abandoned, and merged changes to the task that owns their managed publishing receipt.
+SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at, state::text AS state,
+ EXISTS (
+  SELECT 1 FROM audit_log d
+  WHERE d.target = 'task:' || latest.task_id
+   AND d.field = 'delivery-closed-decision'
+   AND d.value->>'change' = sqlc.arg(provider)::text || ':' || sqlc.arg(host)::text || '/' || sqlc.arg(repo)::text || '#' || latest.number
+   AND d.value->>'action' = 'start_fresh'
+ )::boolean AS abandoned
 FROM (
 SELECT DISTINCT ON (a.project_id, a.value->>'number')
  (a.value->>'number')::text AS number, coalesce(a.value->>'branch', '')::text AS branch,
@@ -20,7 +27,7 @@ WHERE a.target = 'publishing:' || sqlc.arg(repo)::text
  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
  AND t.state IN ('in_progress', 'waiting') AND t.tombstoned_at IS NULL
 ORDER BY a.project_id, a.value->>'number', a.seq DESC
-) latest WHERE state IN ('open', 'opened');
+) latest WHERE state IN ('open', 'opened', 'closed', 'merged');
 
 -- name: DeliveryRecoveryLast :one
 SELECT value FROM audit_log
@@ -88,4 +95,69 @@ SELECT EXISTS (
  AND (review.payload->>'role' = 'reviewer' OR coalesce(run.data->'dispatch'->>'reviewer','') <> '')
  AND sqlc.arg(head)::text ~ '^[a-f0-9]{40}$'
  AND strpos(coalesce(run.data->'dispatch'->>'input',''), sqlc.arg(head)::text) > 0
+)::boolean;
+
+-- name: DeliveryClosedDecision :one
+-- Latest operator decision recorded for this closed change, or ''.
+SELECT coalesce((SELECT value->>'action' FROM audit_log
+WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-closed-decision'
+ AND value->>'change' = sqlc.arg(change)::text
+ORDER BY seq DESC LIMIT 1), '')::text;
+
+-- name: DeliveryClosedDecisionRecord :one
+-- Latest full operator decision payload recorded for this closed change.
+SELECT value FROM audit_log
+WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-closed-decision'
+ AND value->>'change' = sqlc.arg(change)::text
+ORDER BY seq DESC LIMIT 1;
+
+-- name: DeliveryClosedAnswered :one
+-- Whether a closed-without-merge decision for this change was already answered (typed or legacy).
+SELECT (EXISTS (
+ SELECT FROM audit_log
+ WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-closed-decision'
+  AND value->>'change' = sqlc.arg(change)::text
+) OR EXISTS (
+ SELECT FROM question
+ WHERE task_id = sqlc.arg(task_id)::text AND state = 'answered'
+  AND data->'closedChange'->>'change' = sqlc.arg(change)::text
+) OR EXISTS (
+ SELECT FROM question q
+ WHERE q.task_id = sqlc.arg(task_id)::text AND q.state = 'answered'
+  AND q.asked_by = 'fleet'
+  AND q.data->'closedChange' IS NULL
+  AND (
+   (strpos(q.text, sqlc.arg(change)::text) > 0
+    AND substring(q.text FROM strpos(q.text, sqlc.arg(change)::text) + length(sqlc.arg(change)::text) FOR 1) !~ '^[0-9]$'
+    AND (strpos(lower(q.text), 'closed this published change without a merge') > 0
+     OR strpos(lower(q.text), 'closed without merge') > 0))
+   OR EXISTS (
+    SELECT FROM problem p
+    WHERE p.question_id = q.id
+     AND p.data->>'code' = 'delivery-closed-without-merge'
+     AND (
+      p.data->>'change' = sqlc.arg(change)::text
+      OR (strpos(p.text, sqlc.arg(change)::text) > 0
+       AND substring(p.text FROM strpos(p.text, sqlc.arg(change)::text) + length(sqlc.arg(change)::text) FOR 1) !~ '^[0-9]$')
+     )
+   )
+  )
+))::boolean;
+
+-- name: DeliveryTaskNewerChange :one
+-- Whether a newer published change number exists for this task in the same repository.
+SELECT EXISTS (
+ SELECT 1 FROM audit_log a
+ JOIN execution e ON e.id = a.value->>'sourceExecutionId' AND e.project_id = a.project_id
+ WHERE a.target = 'publishing:' || sqlc.arg(repo)::text
+  AND a.project_id = sqlc.arg(project_id)::text
+  AND e.task_id = sqlc.arg(task_id)::text
+  AND a.value->>'provider' = sqlc.arg(provider)::text
+  AND a.value->>'host' = sqlc.arg(host)::text
+  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+  AND coalesce(a.value->>'state', '') <> ''
+  AND coalesce(a.value->>'error', '') = ''
+  AND (a.value->>'number') ~ '^[0-9]+$'
+  AND (a.value->>'number')::bigint > sqlc.arg(number)::bigint
+  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
 )::boolean;

@@ -1067,6 +1067,32 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	} else if projectID != nil {
 		_ = lenientDecode(jsonBytes(projectSettingsOf(q, *projectID)), &settings)
 	}
+	startRepo := ""
+	if e.SessionID != "" {
+		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
+			startRepo = liveSess.StartRepo
+		}
+	}
+	if startRepo != "" {
+		// Pin placement to the closed change's exact repository and compatible environments so host checkout,
+		// git connection, and forge checks all evaluate the same repository.
+		for _, r := range settings.Repos {
+			if ref, ok := contract.ParseRepoRemote(r.Remote, r.Forge, r.Host); ok {
+				full := ref.Provider + ":" + ref.Host + "/" + ref.Slug
+				if strings.EqualFold(full, startRepo) || (!strings.Contains(startRepo, ":") && strings.EqualFold(ref.Slug, startRepo)) {
+					settings.Repos = []projectRepo{r}
+					filtered := settings.Environments[:0:0]
+					for _, en := range settings.Environments {
+						if en.Repo == nil || *en.Repo == r.ID {
+							filtered = append(filtered, en)
+						}
+					}
+					settings.Environments = filtered
+					break
+				}
+			}
+		}
+	}
 	only, err := k.projectOnly(q, deref(projectID))
 	if err != nil {
 		return nil, err
@@ -1339,19 +1365,28 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					continue
 				}
 			} else if checkout == "" {
+				var fallbackCheckout string
 				for _, co := range cos {
 					if co.HostID != id {
 						continue
 					}
-					if x.Reviewer != "" && (co.CheckoutPath == "" || co.Repo != nil &&
+					if (x.Reviewer != "" || startRepo != "") && (co.CheckoutPath == "" || co.Repo != nil &&
 						(len(settings.Repos) == 0 || settings.Repos[0].ID != *co.Repo)) {
 						continue
 					}
-					checkout = co.CheckoutPath
-					break
+					if startRepo != "" && co.Repo != nil && len(settings.Repos) > 0 && settings.Repos[0].ID == *co.Repo {
+						checkout = co.CheckoutPath
+						break
+					}
+					if fallbackCheckout == "" {
+						fallbackCheckout = co.CheckoutPath
+					}
+				}
+				if checkout == "" {
+					checkout = fallbackCheckout
 				}
 			}
-			if x.Reviewer != "" && len(settings.Repos) != 0 && checkout == "" {
+			if (x.Reviewer != "" || startRepo != "") && len(settings.Repos) != 0 && checkout == "" {
 				skip(RefusalHostReviewCheckout, "No compatible repository checkout on "+id, "host:"+id+":review-checkout")
 				continue
 			}
@@ -2494,6 +2529,8 @@ type dispatchSession struct {
 	Starter             string                     `json:"starter,omitempty"`
 	WorkspaceSnapshots  map[string]json.RawMessage `json:"workspaceSnapshots,omitempty"`
 	ReviewHead          string                     `json:"reviewHead,omitempty"`
+	StartBaseBranch     string                     `json:"startBaseBranch,omitempty"`
+	StartRepo           string                     `json:"startRepo,omitempty"`
 	BotID               *string                    `json:"-"`
 	row                 db.Session                 `json:"-"`
 	rest                recordRest
@@ -2516,6 +2553,8 @@ type dispatchSessionPayload struct {
 	Starter             string                     `json:"starter,omitempty"`
 	WorkspaceSnapshots  map[string]json.RawMessage `json:"workspaceSnapshots,omitempty"`
 	ReviewHead          string                     `json:"reviewHead,omitempty"`
+	StartBaseBranch     string                     `json:"startBaseBranch,omitempty"`
+	StartRepo           string                     `json:"startRepo,omitempty"`
 
 	ModelBinding *modelClassBinding `json:"modelBinding,omitempty"`
 }
@@ -2572,6 +2611,8 @@ func dispatchSessionPut(q *Request, s *dispatchSession) error {
 		Starter:             s.Starter,
 		WorkspaceSnapshots:  s.WorkspaceSnapshots,
 		ReviewHead:          s.ReviewHead,
+		StartBaseBranch:     s.StartBaseBranch,
+		StartRepo:           s.StartRepo,
 	}
 	payload, err := restEncode(p, s.rest)
 	if err != nil {
@@ -2756,6 +2797,10 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		}
 		if liveSession.ReviewHead != "" {
 			reviewCheckoutAt(p, liveSession.ReviewHead)
+		} else if liveSession.StartBaseBranch != "" || liveSession.StartRepo != "" {
+			if err := startFreshCheckoutAt(q, pid, p, liveSession.StartBaseBranch, liveSession.StartRepo); err != nil {
+				return none, err
+			}
 		}
 	}
 	var snapSettings json.RawMessage

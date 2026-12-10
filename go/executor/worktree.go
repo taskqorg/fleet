@@ -121,19 +121,126 @@ func reportedRoots() []string {
 	return out
 }
 
-// repoPath: payload workingDirectory, else this host's first project checkout.
+// hostEnvironment selects this host's environment for the primary repository, preferring an
+// explicitly labelled repo match with a checkout path over an unlabelled fallback so checkout,
+// credentials, and publishing agree.
+func hostEnvironment(project contract.ProjectContext, host string) (*contract.ProjectEnvironment, *contract.ProjectRepo) {
+	if en, repo := hostEnvironmentFor(project, host, true); en != nil {
+		return en, repo
+	}
+	return hostEnvironmentFor(project, host, false)
+}
+
+// hostEnvironmentForCheckout binds git credentials and publishing to the actual checkout directory
+// when one is active (such as an explicit workingDirectory targeting a secondary repository).
+// When explicit is true, an unbindable checkout returns (nil, nil) rather than falling back to the
+// primary repository.
+func hostEnvironmentForCheckout(project contract.ProjectContext, host, checkoutPath string, explicit bool) (*contract.ProjectEnvironment, *contract.ProjectRepo) {
+	if checkoutPath != "" {
+		if out, err := hardenedGit("-C", checkoutPath, "remote", "get-url", "origin").Output(); err == nil {
+			origin := strings.TrimSpace(string(out))
+			if origin != "" {
+				for i := range project.Repos {
+					r := &project.Repos[i]
+					want, ok := contract.ParseRepoRemote(str0(r.Remote), str0(r.Forge), str0(r.Host))
+					if !ok {
+						continue
+					}
+					actual, ok2 := contract.ParseRepoRemote(origin, str0(r.Forge), str0(r.Host))
+					if !ok2 {
+						actual, ok2 = contract.ParseRepoRemote(origin, "", "")
+					}
+					if !ok2 || !strings.EqualFold(actual.Provider, want.Provider) || !strings.EqualFold(actual.Host, want.Host) || !strings.EqualFold(actual.Slug, want.Slug) {
+						continue
+					}
+					for j := range project.Environments {
+						en := &project.Environments[j]
+						if str0(en.HostId) == host && en.CheckoutPath != nil && *en.CheckoutPath != "" && sameCheckoutPath(checkoutPath, *en.CheckoutPath) {
+							return en, r
+						}
+					}
+					if r.Id != nil {
+						for j := range project.Environments {
+							en := &project.Environments[j]
+							if str0(en.HostId) == host && en.Repo != nil && *en.Repo == *r.Id {
+								return en, r
+							}
+						}
+					}
+					return nil, r
+				}
+				if explicit {
+					return nil, nil
+				}
+			}
+		}
+		for i := range project.Environments {
+			en := &project.Environments[i]
+			if str0(en.HostId) != host || en.CheckoutPath == nil || *en.CheckoutPath == "" || !sameCheckoutPath(checkoutPath, *en.CheckoutPath) {
+				continue
+			}
+			if en.Repo != nil {
+				return en, gitRepo(project, en.Repo)
+			}
+			if !explicit || len(project.Repos) <= 1 {
+				return en, gitRepo(project, nil)
+			}
+			return nil, nil
+		}
+		if explicit {
+			return nil, nil
+		}
+	}
+	return hostEnvironment(project, host)
+}
+
+func sameCheckoutPath(a, b string) bool {
+	ca, cb := filepath.Clean(a), filepath.Clean(b)
+	if ca == cb {
+		return true
+	}
+	ra, errA := filepath.EvalSymlinks(ca)
+	rb, errB := filepath.EvalSymlinks(cb)
+	return errA == nil && errB == nil && ra == rb
+}
+
+func hostEnvironmentFor(project contract.ProjectContext, host string, requireCheckout bool) (*contract.ProjectEnvironment, *contract.ProjectRepo) {
+	primary := gitRepo(project, nil)
+	hasPath := func(en *contract.ProjectEnvironment) bool {
+		return !requireCheckout || (en.CheckoutPath != nil && *en.CheckoutPath != "")
+	}
+	var fallback *contract.ProjectEnvironment
+	for i := range project.Environments {
+		en := &project.Environments[i]
+		if str0(en.HostId) != host || !hasPath(en) {
+			continue
+		}
+		if primary != nil && primary.Id != nil && en.Repo != nil && *en.Repo == *primary.Id {
+			return en, primary
+		}
+		if en.Repo == nil && fallback == nil {
+			fallback = en
+		}
+	}
+	if fallback != nil {
+		return fallback, gitRepo(project, fallback.Repo)
+	}
+	for i := range project.Environments {
+		en := &project.Environments[i]
+		if str0(en.HostId) == host && hasPath(en) {
+			return en, gitRepo(project, en.Repo)
+		}
+	}
+	return nil, primary
+}
+
+// repoPath: payload workingDirectory, else this host's checkout for the primary repo (preferring an explicitly labelled environment).
 func repoPath(workingDirectory *string, project contract.ProjectContext, host string) (string, bool) {
 	if workingDirectory != nil {
 		return *workingDirectory, true
 	}
-	var primary *string
-	if r := gitRepo(project, nil); r != nil {
-		primary = r.Id
-	}
-	for _, e := range project.Environments {
-		if str0(e.HostId) == host && e.CheckoutPath != nil && (e.Repo == nil || primary != nil && *e.Repo == *primary) {
-			return *e.CheckoutPath, true
-		}
+	if en, _ := hostEnvironmentFor(project, host, true); en != nil && en.CheckoutPath != nil && *en.CheckoutPath != "" {
+		return *en.CheckoutPath, true
 	}
 	return "", false
 }
@@ -159,8 +266,17 @@ func overlaps(p string, forbidden []string) bool {
 	return false
 }
 
-func gitFetch(top string, project contract.ProjectContext) bool {
-	access, err := gitEnv(project, gitRepo(project, nil), connectionsDir())
+func gitFetch(top string, project contract.ProjectContext, boundRepo *contract.ProjectRepo, explicit bool) bool {
+	fetchRepo := boundRepo
+	if fetchRepo == nil {
+		if explicit && len(project.Repos) > 0 {
+			// An explicit checkout that did not bind to any configured repository must never fetch
+			// using the primary repository's credentials.
+			return false
+		}
+		fetchRepo = gitRepo(project, nil)
+	}
+	access, err := gitEnv(project, fetchRepo, connectionsDir())
 	if err != nil {
 		return false
 	}
@@ -169,10 +285,40 @@ func gitFetch(top string, project contract.ProjectContext) bool {
 	return c.Run() == nil
 }
 
+// fetchOriginBranch verifies the checkout's origin matches the primary repo (when configured)
+// and fetches one exact remote branch head into refs/remotes/origin/<branch>, failing if absent.
+func fetchOriginBranch(top string, project contract.ProjectContext, branch string) error {
+	primary := gitRepo(project, nil)
+	if primary != nil && str0(primary.Remote) != "" {
+		if want, ok := contract.ParseRepoRemote(*primary.Remote, str0(primary.Forge), str0(primary.Host)); ok {
+			out, err := hardenedGit("-C", top, "remote", "get-url", "origin").Output()
+			if err != nil {
+				return errors.New("could not read checkout origin remote")
+			}
+			originURL := strings.TrimSpace(string(out))
+			got, ok2 := contract.ParseRepoRemote(originURL, str0(primary.Forge), str0(primary.Host))
+			if !ok2 || got.Provider != want.Provider || !strings.EqualFold(got.Host, want.Host) || !strings.EqualFold(got.Slug, want.Slug) {
+				return errors.New("checkout origin does not match requested repository " + want.Provider + ":" + want.Host + "/" + want.Slug)
+			}
+		}
+	}
+	access, err := gitEnv(project, primary, connectionsDir())
+	if err != nil {
+		return err
+	}
+	refspec := "+refs/heads/" + branch + ":refs/remotes/origin/" + branch
+	c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-C", top, "fetch", "--quiet", "--no-tags", "origin", refspec)
+	gitApply(c, access)
+	if c.Run() != nil {
+		return errors.New("git fetch failed for origin/" + branch)
+	}
+	return nil
+}
+
 // fetchCommit makes the commit available in the checkout: fetch origin, then require the commit. A review of a head
 // that was never pushed fails here, before any agent turn, instead of reviewing the base.
-func fetchCommit(top string, project contract.ProjectContext, sha, ceiling string) error {
-	fetched := gitFetch(top, project)
+func fetchCommit(top string, project contract.ProjectContext, boundRepo *contract.ProjectRepo, explicit bool, sha, ceiling string) error {
+	fetched := gitFetch(top, project, boundRepo, explicit)
 	c := hardenedGit("-C", top, "cat-file", "-e", sha+"^{commit}")
 	c.Env = append(c.Env, ceiling)
 	if c.Run() != nil {
@@ -238,7 +384,7 @@ func worktreeRegistrationBlock(top, target, branchRef, ceiling string) error {
 // <prefix>/<session>, or detached at the same base when the start says branch false: a session with no branch). The
 // payload path is untrusted: it must resolve under a configured project root and outside the executor and session dirs.
 // Returns (worktree, checkout toplevel, created); ok false means no worktree.
-func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string, project contract.ProjectContext, detached bool) (w, top string, created, ok bool, err error) {
+func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string, project contract.ProjectContext, host string, explicit, detached bool) (w, top string, created, ok bool, err error) {
 	if !hasRepo {
 		return
 	}
@@ -322,16 +468,27 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 		}
 		// Base: explicit baseRef, else fresh origin/<defaultBranch> when startFromOrigin, else HEAD. A baseRef that is a
 		// full commit SHA (a reviewer's pushed head) is fetched first with the host's Git access, outside the sandbox.
+		_, boundRepo := hostEnvironmentForCheckout(project, host, top, explicit)
 		if wt.BaseRef != nil && validForgeHex40(*wt.BaseRef) {
-			if err = fetchCommit(top, project, *wt.BaseRef, ceil); err != nil {
+			if err = fetchCommit(top, project, boundRepo, explicit, *wt.BaseRef, ceil); err != nil {
 				return
 			}
 			args = append(args, *wt.BaseRef)
 		} else if wt.BaseRef != nil {
-			args = append(args, *wt.BaseRef)
-		} else if wt.StartFromOrigin != nil && *wt.StartFromOrigin && gitFetch(top, project) {
+			baseRef := *wt.BaseRef
+			if wt.StartFromOrigin != nil && *wt.StartFromOrigin && strings.HasPrefix(baseRef, "origin/") {
+				branch := strings.TrimPrefix(baseRef, "origin/")
+				if err = fetchOriginBranch(top, project, branch); err != nil {
+					return
+				}
+				baseRef = "refs/remotes/origin/" + branch
+			}
+			args = append(args, baseRef)
+		} else if wt.StartFromOrigin != nil && *wt.StartFromOrigin && gitFetch(top, project, boundRepo, explicit) {
 			def := "main"
-			if repos := project.Repos; len(repos) > 0 && repos[0].DefaultBranch != nil {
+			if boundRepo != nil && boundRepo.DefaultBranch != nil {
+				def = *boundRepo.DefaultBranch
+			} else if repos := project.Repos; len(repos) > 0 && repos[0].DefaultBranch != nil {
 				def = *repos[0].DefaultBranch
 			}
 			args = append(args, "origin/"+def)

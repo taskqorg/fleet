@@ -335,11 +335,16 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if bunDir != "" {
 		applyNativeToolPath(cmd, bunDir)
 	}
+	explicitCheckout := sp.WorkingDirectory != nil && *sp.WorkingDirectory != ""
 	repo, hasRepo := repoPath(sp.WorkingDirectory, project, e.host)
 	checkoutTop := ""
-	w, top, created, hasW, err := worktree(dir, workspaceSession(session, key), repo, hasRepo, projectRootsFor(project, e.host), e.forbidden(), project, sp.Branch != nil && !*sp.Branch)
+	w, top, created, hasW, err := worktree(dir, workspaceSession(session, key), repo, hasRepo, projectRootsFor(project, e.host), e.forbidden(), project, e.host, explicitCheckout, sp.Branch != nil && !*sp.Branch)
 	if err != nil {
 		return fail(1, err.Error())
+	}
+	if !hasW && project.Worktree != nil && project.Worktree.StartFromOrigin != nil && *project.Worktree.StartFromOrigin &&
+		project.Worktree.BaseRef != nil && strings.HasPrefix(*project.Worktree.BaseRef, "origin/") {
+		return fail(1, "start-fresh-checkout-unavailable: no verified Git worktree for requested base "+*project.Worktree.BaseRef)
 	}
 	if hasW {
 		checkoutTop = top
@@ -394,17 +399,15 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if err := e.event(c, 0, contract.FleetEventTypePreparation, evidence); err != nil {
 		return err
 	}
+	checkoutRef := checkoutTop
+	if checkoutRef == "" {
+		checkoutRef = str0(sp.WorkingDirectory)
+	}
 	var gitAccess []string
 	if sp.Project != nil {
-		// Repo of this host's environment (env.repo), else the project's single/first repo.
-		var envRepo *string
-		for _, en := range project.Environments {
-			if str0(en.HostId) == e.host {
-				envRepo = en.Repo
-				break
-			}
-		}
-		access, err := gitEnv(project, gitRepo(project, envRepo), connectionsDir())
+		// Bind git credentials to the actual checkout directory when present, else the primary repo.
+		_, repo := hostEnvironmentForCheckout(project, e.host, checkoutRef, explicitCheckout)
+		access, err := gitEnv(project, repo, connectionsDir())
 		if err != nil {
 			return fail(1, err.Error())
 		}
@@ -472,14 +475,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		servers["project-env"] = projectEnvServer(str0(sp.ProjectId), env, workspaceSession(session, key), w)
 	}
 	if requirements.Forge != nil && *requirements.Forge {
-		var repoID *string
-		for _, env := range project.Environments {
-			if str0(env.HostId) == e.host {
-				repoID = env.Repo
-				break
-			}
-		}
-		repo := gitRepo(project, repoID)
+		_, repo := hostEnvironmentForCheckout(project, e.host, checkoutRef, explicitCheckout)
 		if repo == nil {
 			repo = &contract.ProjectRepo{}
 		}

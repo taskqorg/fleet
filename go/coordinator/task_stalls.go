@@ -61,14 +61,15 @@ type workStallKey struct {
 }
 
 type workStallDecision struct {
-	ProblemID       string        `json:"problemId"`
-	Problem         string        `json:"problem,omitempty"`
-	Escalation      string        `json:"escalation"`
-	StallEscalation bool          `json:"stallEscalation,omitempty"`
-	TaskCode        string        `json:"stallTaskCode,omitempty"`
-	Key             *workStallKey `json:"stallKey,omitempty"`
-	Actions         []string      `json:"stallActions,omitempty"`
-	CardEvidence    []string      `json:"stallCardEvidence,omitempty"`
+	ProblemID       string                `json:"problemId"`
+	Problem         string                `json:"problem,omitempty"`
+	Escalation      string                `json:"escalation"`
+	StallEscalation bool                  `json:"stallEscalation,omitempty"`
+	TaskCode        string                `json:"stallTaskCode,omitempty"`
+	Key             *workStallKey         `json:"stallKey,omitempty"`
+	Actions         []string              `json:"stallActions,omitempty"`
+	CardEvidence    []string              `json:"stallCardEvidence,omitempty"`
+	ClosedChange    *closedChangeDecision `json:"closedChange,omitempty"`
 }
 
 func (e workStallEvidence) stallKey(t db.Task, since time.Time) workStallKey {

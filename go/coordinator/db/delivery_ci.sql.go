@@ -11,7 +11,14 @@ import (
 )
 
 const deliveryCIWorkers = `-- name: DeliveryCIWorkers :many
-SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at
+SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at, state::text AS state,
+ EXISTS (
+  SELECT 1 FROM audit_log d
+  WHERE d.target = 'task:' || latest.task_id
+   AND d.field = 'delivery-closed-decision'
+   AND d.value->>'change' = $1::text || ':' || $2::text || '/' || $3::text || '#' || latest.number
+   AND d.value->>'action' = 'start_fresh'
+ )::boolean AS abandoned
 FROM (
 SELECT DISTINCT ON (a.project_id, a.value->>'number')
  (a.value->>'number')::text AS number, coalesce(a.value->>'branch', '')::text AS branch,
@@ -21,9 +28,9 @@ SELECT DISTINCT ON (a.project_id, a.value->>'number')
 FROM audit_log a
 JOIN execution e ON e.id = a.value->>'sourceExecutionId' AND e.project_id = a.project_id
 JOIN task t ON t.id = e.task_id AND t.project_id = e.project_id
-WHERE a.target = 'publishing:' || $1::text
- AND a.project_id = ANY($2::text[])
- AND a.value->>'provider' = $3::text AND a.value->>'host' = $4::text
+WHERE a.target = 'publishing:' || $3::text
+ AND a.project_id = ANY($4::text[])
+ AND a.value->>'provider' = $1::text AND a.value->>'host' = $2::text
  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
  AND coalesce(a.value->>'state', '') <> ''
  AND coalesce(a.value->>'error', '') = ''
@@ -31,14 +38,14 @@ WHERE a.target = 'publishing:' || $1::text
  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
  AND t.state IN ('in_progress', 'waiting') AND t.tombstoned_at IS NULL
 ORDER BY a.project_id, a.value->>'number', a.seq DESC
-) latest WHERE state IN ('open', 'opened')
+) latest WHERE state IN ('open', 'opened', 'closed', 'merged')
 `
 
 type DeliveryCIWorkersParams struct {
-	Repo     string
-	Projects []string
 	Provider string
 	Host     string
+	Repo     string
+	Projects []string
 }
 
 type DeliveryCIWorkersRow struct {
@@ -51,15 +58,17 @@ type DeliveryCIWorkersRow struct {
 	SessionID   *string
 	ExecutionID string
 	ReadyAt     time.Time
+	State       string
+	Abandoned   bool
 }
 
-// Bind open changes to the task that owns their managed publishing receipt.
+// Bind open, un-abandoned closed, abandoned, and merged changes to the task that owns their managed publishing receipt.
 func (q *Queries) DeliveryCIWorkers(ctx context.Context, arg DeliveryCIWorkersParams) ([]DeliveryCIWorkersRow, error) {
 	rows, err := q.db.Query(ctx, deliveryCIWorkers,
-		arg.Repo,
-		arg.Projects,
 		arg.Provider,
 		arg.Host,
+		arg.Repo,
+		arg.Projects,
 	)
 	if err != nil {
 		return nil, err
@@ -78,6 +87,8 @@ func (q *Queries) DeliveryCIWorkers(ctx context.Context, arg DeliveryCIWorkersPa
 			&i.SessionID,
 			&i.ExecutionID,
 			&i.ReadyAt,
+			&i.State,
+			&i.Abandoned,
 		); err != nil {
 			return nil, err
 		}
@@ -87,6 +98,93 @@ func (q *Queries) DeliveryCIWorkers(ctx context.Context, arg DeliveryCIWorkersPa
 		return nil, err
 	}
 	return items, nil
+}
+
+const deliveryClosedAnswered = `-- name: DeliveryClosedAnswered :one
+SELECT (EXISTS (
+ SELECT FROM audit_log
+ WHERE target = $1::text AND field = 'delivery-closed-decision'
+  AND value->>'change' = $2::text
+) OR EXISTS (
+ SELECT FROM question
+ WHERE task_id = $3::text AND state = 'answered'
+  AND data->'closedChange'->>'change' = $2::text
+) OR EXISTS (
+ SELECT FROM question q
+ WHERE q.task_id = $3::text AND q.state = 'answered'
+  AND q.asked_by = 'fleet'
+  AND q.data->'closedChange' IS NULL
+  AND (
+   (strpos(q.text, $2::text) > 0
+    AND substring(q.text FROM strpos(q.text, $2::text) + length($2::text) FOR 1) !~ '^[0-9]$'
+    AND (strpos(lower(q.text), 'closed this published change without a merge') > 0
+     OR strpos(lower(q.text), 'closed without merge') > 0))
+   OR EXISTS (
+    SELECT FROM problem p
+    WHERE p.question_id = q.id
+     AND p.data->>'code' = 'delivery-closed-without-merge'
+     AND (
+      p.data->>'change' = $2::text
+      OR (strpos(p.text, $2::text) > 0
+       AND substring(p.text FROM strpos(p.text, $2::text) + length($2::text) FOR 1) !~ '^[0-9]$')
+     )
+   )
+  )
+))::boolean
+`
+
+type DeliveryClosedAnsweredParams struct {
+	TaskTarget string
+	Change     string
+	TaskID     string
+}
+
+// Whether a closed-without-merge decision for this change was already answered (typed or legacy).
+func (q *Queries) DeliveryClosedAnswered(ctx context.Context, arg DeliveryClosedAnsweredParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deliveryClosedAnswered, arg.TaskTarget, arg.Change, arg.TaskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const deliveryClosedDecision = `-- name: DeliveryClosedDecision :one
+SELECT coalesce((SELECT value->>'action' FROM audit_log
+WHERE target = $1::text AND field = 'delivery-closed-decision'
+ AND value->>'change' = $2::text
+ORDER BY seq DESC LIMIT 1), '')::text
+`
+
+type DeliveryClosedDecisionParams struct {
+	TaskTarget string
+	Change     string
+}
+
+// Latest operator decision recorded for this closed change, or ”.
+func (q *Queries) DeliveryClosedDecision(ctx context.Context, arg DeliveryClosedDecisionParams) (string, error) {
+	row := q.db.QueryRow(ctx, deliveryClosedDecision, arg.TaskTarget, arg.Change)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const deliveryClosedDecisionRecord = `-- name: DeliveryClosedDecisionRecord :one
+SELECT value FROM audit_log
+WHERE target = $1::text AND field = 'delivery-closed-decision'
+ AND value->>'change' = $2::text
+ORDER BY seq DESC LIMIT 1
+`
+
+type DeliveryClosedDecisionRecordParams struct {
+	TaskTarget string
+	Change     string
+}
+
+// Latest full operator decision payload recorded for this closed change.
+func (q *Queries) DeliveryClosedDecisionRecord(ctx context.Context, arg DeliveryClosedDecisionRecordParams) ([]byte, error) {
+	row := q.db.QueryRow(ctx, deliveryClosedDecisionRecord, arg.TaskTarget, arg.Change)
+	var value []byte
+	err := row.Scan(&value)
+	return value, err
 }
 
 const deliveryCompletionReceipt = `-- name: DeliveryCompletionReceipt :one
@@ -238,6 +336,48 @@ type DeliveryReviewRequestedParams struct {
 
 func (q *Queries) DeliveryReviewRequested(ctx context.Context, arg DeliveryReviewRequestedParams) (bool, error) {
 	row := q.db.QueryRow(ctx, deliveryReviewRequested, arg.ExecutionID, arg.Head)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const deliveryTaskNewerChange = `-- name: DeliveryTaskNewerChange :one
+SELECT EXISTS (
+ SELECT 1 FROM audit_log a
+ JOIN execution e ON e.id = a.value->>'sourceExecutionId' AND e.project_id = a.project_id
+ WHERE a.target = 'publishing:' || $1::text
+  AND a.project_id = $2::text
+  AND e.task_id = $3::text
+  AND a.value->>'provider' = $4::text
+  AND a.value->>'host' = $5::text
+  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+  AND coalesce(a.value->>'state', '') <> ''
+  AND coalesce(a.value->>'error', '') = ''
+  AND (a.value->>'number') ~ '^[0-9]+$'
+  AND (a.value->>'number')::bigint > $6::bigint
+  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+)::boolean
+`
+
+type DeliveryTaskNewerChangeParams struct {
+	Repo      string
+	ProjectID string
+	TaskID    string
+	Provider  string
+	Host      string
+	Number    int64
+}
+
+// Whether a newer published change number exists for this task in the same repository.
+func (q *Queries) DeliveryTaskNewerChange(ctx context.Context, arg DeliveryTaskNewerChangeParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deliveryTaskNewerChange,
+		arg.Repo,
+		arg.ProjectID,
+		arg.TaskID,
+		arg.Provider,
+		arg.Host,
+		arg.Number,
+	)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

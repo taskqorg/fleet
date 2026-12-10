@@ -212,6 +212,9 @@ func TestDeliveryRecoveryQueuesOneTurnWithoutSpendingPlacementBudget(t *testing.
 				t.Fatal(err)
 			}
 			read := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+				if projectID == project && tool == "delivery_required_branch" && tc.closed {
+					return jsonBytes(doc{"name": branch}), nil
+				}
 				number, _ := strconv.ParseInt(args["number"], 10, 64)
 				if projectID != project || tool != "pull_get" || !slices.Contains(numbers, number) {
 					t.Fatalf("unexpected forge read %s/%s: %v", projectID, tool, args)
