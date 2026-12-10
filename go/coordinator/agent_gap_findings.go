@@ -135,8 +135,16 @@ func gapProblem(q *Request, c contract.AgentGapClass, text string) (*string, err
 			last = &t
 		}
 	}
-	id, err := problemRaiseID(q, gapSource, Problem{Cause: gapCause(c.Class), Text: text, Rule: "agent-gap", RefreshText: true,
-		Data: gapProblemData{c.Class, c.Count, ex}, Count: max(c.Count, 1), SeenAt: last})
+	cause := gapCause(c.Class)
+	p := Problem{Cause: cause, Text: text, Rule: "agent-gap", RefreshText: true,
+		Data: gapProblemData{c.Class, c.Count, ex}, Count: max(c.Count, 1), SeenAt: last}
+	if gapFamilyOf(c.Class) == "fleet-read" {
+		if err := acquireTxLock(q, "problems:"+cause); err != nil {
+			return nil, err
+		}
+		p.PreserveDataKey = ptr("executionIds")
+	}
+	id, err := problemRaiseID(q, gapSource, p)
 	if err != nil {
 		return nil, err
 	}
@@ -165,6 +173,25 @@ func agentGapFindingsPass(q *Request, rules *gapRules, now time.Time, rollouts m
 	findings := map[string]gapFinding{}
 	for _, f := range stored {
 		findings[f.Class] = gapFinding(f)
+	}
+	// Pre-acquire per-tool fleet-read locks in strict lexicographical order before processing classes.
+	var fleetReadLocks []string
+	for _, c := range reply.Classes {
+		if above(c) && gapFamilyOf(c.Class) == "fleet-read" {
+			fleetReadLocks = append(fleetReadLocks, "problems:"+gapCause(c.Class))
+		}
+	}
+	for _, f := range findings {
+		if f.State == "watching" && gapFamilyOf(f.Class) == "fleet-read" {
+			fleetReadLocks = append(fleetReadLocks, "problems:"+gapCause(f.Class))
+		}
+	}
+	slices.Sort(fleetReadLocks)
+	fleetReadLocks = slices.Compact(fleetReadLocks)
+	for _, lockKey := range fleetReadLocks {
+		if err := acquireTxLock(q, lockKey); err != nil {
+			return err
+		}
 	}
 	// New classes above the threshold, and fixed classes that came back.
 	for _, c := range reply.Classes {

@@ -152,8 +152,8 @@ func TestProblemLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	p = get("problem:bugsink:1")
-	if again != id || p.Reopened != 1 || p.Work != "T-FLT-9" || p.Phase != "new" || p.Text != "It regressed" {
-		t.Fatalf("reopened: %+v", p)
+	if again != id || p.Reopened != 1 || p.Work != "T-FLT-9" || p.Phase != "working" || p.WakeReason != nil || p.Text != "It regressed" {
+		t.Fatalf("reopened with work kept phase and skipped wake: %+v", p)
 	}
 
 	// A sync source: a cause absent for problemCleanRuns passes closes.
@@ -184,7 +184,7 @@ func TestProblemLifecycle(t *testing.T) {
 
 	// The watchdog: HAL0 owns a new problem an hour old and has not run since: one problem without an owner and one
 	// only-you question; a run of HAL0 closes both.
-	if _, err := tx.Exec(ctx, "UPDATE problem SET opened_at = now() - interval '1 hour' WHERE cause = 'problem:bugsink:1'"); err != nil {
+	if _, err := tx.Exec(ctx, "UPDATE problem SET phase = 'new', opened_at = now() - interval '1 hour' WHERE cause = 'problem:bugsink:1'"); err != nil {
 		t.Fatal(err)
 	}
 	if err := problemsWatch(q); err != nil {
@@ -901,5 +901,180 @@ func TestProblemDutyActionsCount(t *testing.T) {
 		if phase != wantPhase || int(wakes) != i {
 			t.Fatalf("after wake %d: phase=%q quiet_wakes=%d, want phase=%q quiet_wakes=%d", i, phase, wakes, wantPhase, i)
 		}
+	}
+}
+
+func TestProblemReopenKeepsWorkAndTrackedClose(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.appStore.app = e.app
+	const botID = "hal0-stage3"
+	lifecycleSQL(t, e, `INSERT INTO bot (id, project_id, director, revision) VALUES ($1, 'fleet', $2, 1)`, botID, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you, duty)
+		VALUES ($1, 1, 'HAL0', 'Ops', 'hal0', '', '', '', 'UTC', true, '{"problems":{"system":true,"projects":["fleet"]}}')`, botID)
+
+	// Create an open task in fleet to link as work and read its trigger-assigned code.
+	lifecycleSQL(t, e, `INSERT INTO task (id, project_id, title, state, directed_by)
+		VALUES ('t-stage3', 'fleet', 'Tracked work', 'paused', $1)`, testOwnerEmail)
+	var taskCode string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM task WHERE id = 't-stage3'`).Scan(&taskCode); err != nil || taskCode == "" {
+		t.Fatalf("read task code: %q (%v)", taskCode, err)
+	}
+
+	// 1. close: "tracked" is rejected without work, and succeeds when work is set.
+	var pNoWorkID string
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		var err error
+		pNoWorkID, err = problemRaiseID(q, "direct", Problem{Cause: "problem:test:tracked-no-work", Text: "Needs work"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := e.callJSON(t, "POST", "/api/ops/problem_update", doc{"id": pNoWorkID, "close": "tracked"}, e.ownerHeaders()); status != 400 {
+		t.Fatalf("close=tracked without work: status=%d want 400 (%v)", status, body)
+	}
+	var closedTracked contract.ProblemUpdateReply
+	e.opInto(t, "problem_update", doc{"id": pNoWorkID, "work": taskCode, "close": "tracked"}, e.ownerHeaders(), &closedTracked)
+	if closedTracked.Problem.State != contract.ProblemStateClosed || deref(closedTracked.Problem.CloseReason) != "tracked" || closedTracked.Problem.Work != taskCode {
+		t.Fatalf("close=tracked with work: %+v", closedTracked.Problem)
+	}
+
+	// 2. Reopen with work + snoozed_until set (same severity, open task): keeps work, snoozed_until, phase=snoozed, and does NOT wake.
+	snoozeUntil := time.Now().Add(6 * time.Hour).UTC().Truncate(time.Second)
+	var pID string
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		var err error
+		pID, err = problemRaiseID(q, "direct", Problem{Cause: "problem:test:reopen-d3", Text: "Initial", Severity: contract.ProblemSeverityNormal})
+		if err != nil {
+			return err
+		}
+		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
+			ID: pID, Phase: ptr("snoozed"), SnoozedUntil: tsOf(&snoozeUntil), Work: ptr(taskCode),
+		}); err != nil {
+			return err
+		}
+		return problemClose(q, "problem:test:reopen-d3")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		_, err := problemRaiseID(q, "direct", Problem{Cause: "problem:test:reopen-d3", Text: "Returned same severity", Severity: contract.ProblemSeverityNormal})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var phase, work string
+	var wakeReason *string
+	var gotSnooze *time.Time
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT phase, work, wake_reason, snoozed_until FROM problem WHERE id = $1`, pID).
+		Scan(&phase, &work, &wakeReason, &gotSnooze); err != nil {
+		t.Fatal(err)
+	}
+	if phase != "snoozed" || work != taskCode || wakeReason != nil || gotSnooze == nil || !gotSnooze.Equal(snoozeUntil) {
+		t.Fatalf("reopen same severity: phase=%q work=%q wake=%v snooze=%v want snoozed/%s/nil/%v", phase, work, wakeReason, gotSnooze, taskCode, snoozeUntil)
+	}
+
+	// 3. Reopen when severity gets worse (normal -> critical): keeps work and snoozed_until, wakes bot.
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		if err := problemClose(q, "problem:test:reopen-d3"); err != nil {
+			return err
+		}
+		_, err := problemRaiseID(q, "direct", Problem{Cause: "problem:test:reopen-d3", Text: "Escalated", Severity: contract.ProblemSeverityCritical})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT phase, work, wake_reason, snoozed_until FROM problem WHERE id = $1`, pID).
+		Scan(&phase, &work, &wakeReason, &gotSnooze); err != nil {
+		t.Fatal(err)
+	}
+	if phase != "new" || work != taskCode || deref(wakeReason) != "back" || gotSnooze == nil {
+		t.Fatalf("reopen worse severity: phase=%q work=%q wake=%v snooze=%v", phase, work, wakeReason, gotSnooze)
+	}
+
+	// 4. Reopen when linked task closes: wakes bot even at same severity.
+	lifecycleSQL(t, e, `UPDATE task SET state = 'completed', state_at = now() WHERE id = 't-stage3'`)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: pID, Phase: ptr("watching")}); err != nil {
+			return err
+		}
+		if err := problemClose(q, "problem:test:reopen-d3"); err != nil {
+			return err
+		}
+		_, err := problemRaiseID(q, "direct", Problem{Cause: "problem:test:reopen-d3", Text: "Back after task closed", Severity: contract.ProblemSeverityCritical})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT phase, work, wake_reason FROM problem WHERE id = $1`, pID).
+		Scan(&phase, &work, &wakeReason); err != nil {
+		t.Fatal(err)
+	}
+	if phase != "new" || work != taskCode || deref(wakeReason) != "back" {
+		t.Fatalf("reopen after linked task closed: phase=%q work=%q wake=%v", phase, work, wakeReason)
+	}
+
+	// 5. Reopen after close_reason='fixed' with an open linked task (case-insensitive task code): stays quiet while the linked task is open.
+	lifecycleSQL(t, e, `INSERT INTO task (id, project_id, title, state, directed_by)
+		VALUES ('t-stage3-open', 'fleet', 'Open work', 'paused', $1)`, testOwnerEmail)
+	var openTaskCode string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM task WHERE id = 't-stage3-open'`).Scan(&openTaskCode); err != nil || openTaskCode == "" {
+		t.Fatalf("read open task code: %q (%v)", openTaskCode, err)
+	}
+	lowerOpenTaskCode := strings.ToLower(openTaskCode)
+	var pFixedOpenTaskID string
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		var err error
+		pFixedOpenTaskID, err = problemRaiseID(q, "direct", Problem{Cause: "problem:test:reopen-fixed-open-task", Text: "Broken"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var closedFixedOpen contract.ProblemUpdateReply
+	e.opInto(t, "problem_update", doc{"id": pFixedOpenTaskID, "work": lowerOpenTaskCode, "phase": "watching"}, e.ownerHeaders(), &closedFixedOpen)
+	e.opInto(t, "problem_update", doc{"id": pFixedOpenTaskID, "close": "fixed"}, e.ownerHeaders(), &closedFixedOpen)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		_, err := problemRaiseID(q, "direct", Problem{Cause: "problem:test:reopen-fixed-open-task", Text: "Returned while task open"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT phase, work, wake_reason FROM problem WHERE id = $1`, pFixedOpenTaskID).
+		Scan(&phase, &work, &wakeReason); err != nil {
+		t.Fatal(err)
+	}
+	if phase != "watching" || work != lowerOpenTaskCode || wakeReason != nil {
+		t.Fatalf("reopen after fixed with open task: phase=%q work=%q wake=%v want watching/%s/nil", phase, work, wakeReason, lowerOpenTaskCode)
+	}
+
+	// 6. Reopen after close_reason='fixed' with non-task work (e.g. a landed PR URL): keeps work and wakes bot.
+	var pFixedID string
+	const fixPR = "https://github.com/taskqorg/fleet/pull/1412"
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		var err error
+		pFixedID, err = problemRaiseID(q, "direct", Problem{Cause: "problem:test:reopen-fixed", Text: "Broken"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var closedFixed contract.ProblemUpdateReply
+	e.opInto(t, "problem_update", doc{"id": pFixedID, "work": fixPR, "phase": "watching"}, e.ownerHeaders(), &closedFixed)
+	e.opInto(t, "problem_update", doc{"id": pFixedID, "close": "fixed"}, e.ownerHeaders(), &closedFixed)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		_, err := problemRaiseID(q, "direct", Problem{Cause: "problem:test:reopen-fixed", Text: "Regressed"})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT phase, work, wake_reason FROM problem WHERE id = $1`, pFixedID).
+		Scan(&phase, &work, &wakeReason); err != nil {
+		t.Fatal(err)
+	}
+	if phase != "new" || work != fixPR || deref(wakeReason) != "back" {
+		t.Fatalf("reopen after fixed regression: phase=%q work=%q wake=%v", phase, work, wakeReason)
 	}
 }

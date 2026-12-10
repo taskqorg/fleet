@@ -400,6 +400,17 @@ func (q *Queries) ProblemBySeq(ctx context.Context, seq int64) (Problem, error) 
 	return i, err
 }
 
+const problemClearReaderWatchOwner = `-- name: ProblemClearReaderWatchOwner :exec
+UPDATE problem SET owner_bot_id = NULL, wake_reason = NULL
+WHERE id = $1 AND state = 'open' AND source = 'reader-watch'
+  AND (owner_bot_id IS NOT NULL OR wake_reason IS NOT NULL)
+`
+
+func (q *Queries) ProblemClearReaderWatchOwner(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, problemClearReaderWatchOwner, id)
+	return err
+}
+
 const problemDutyHealth = `-- name: ProblemDutyHealth :many
 SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
  (SELECT count(*) FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed) AND coalesce(t.last_error, '') <> '')::int AS failing,
@@ -407,9 +418,11 @@ SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
      CASE WHEN p.source = 'stuck-cluster' AND p.reopened > 0 THEN p.phase_at ELSE p.opened_at END,
      coalesce((p.data->>'readerMovedAt')::timestamptz, p.opened_at)
    )) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open' AND p.phase = 'new'
+   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::timestamptz AS oldest_new,
  (SELECT max(e.started_at) FROM execution e WHERE e.bot_id = b.id AND e.kind = 'agent_run')::timestamptz AS last_run,
  (SELECT count(*) FROM problem p WHERE p.owner_bot_id = b.id AND p.state = 'open'
+   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
    AND (p.data->>'affectedBotId') IS DISTINCT FROM b.id)::int AS waiting
 FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 WHERE b.tombstoned_at IS NULL AND s.duty ? 'problems' ORDER BY b.id
@@ -551,6 +564,23 @@ func (q *Queries) ProblemLatestSeqForCause(ctx context.Context, cause string) (i
 	var seq int64
 	err := row.Scan(&seq)
 	return seq, err
+}
+
+const problemLinkAutoWork = `-- name: ProblemLinkAutoWork :exec
+UPDATE problem SET work = $1::text, phase = 'watching', phase_at = now(), wake_reason = NULL,
+ note = CASE WHEN note = '' THEN $2::text ELSE note END
+WHERE id = $3 AND state = 'open' AND trim(work) = ''
+`
+
+type ProblemLinkAutoWorkParams struct {
+	Work string
+	Note string
+	ID   string
+}
+
+func (q *Queries) ProblemLinkAutoWork(ctx context.Context, arg ProblemLinkAutoWorkParams) error {
+	_, err := q.db.Exec(ctx, problemLinkAutoWork, arg.Work, arg.Note, arg.ID)
+	return err
 }
 
 const problemLinkedTask = `-- name: ProblemLinkedTask :one
@@ -1083,31 +1113,85 @@ func (q *Queries) ProblemRefreshRecovery(ctx context.Context, arg ProblemRefresh
 }
 
 const problemReopen = `-- name: ProblemReopen :exec
-UPDATE problem SET state = 'open', phase = 'new', phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
- count = count + 1, seen_at = now(), reopened = reopened + 1, text = $1, question_id = NULL,
- data = CASE WHEN data ? $2::text
-   THEN jsonb_set($3::jsonb, ARRAY[$2::text], data->$2::text)
-   ELSE $3::jsonb END,
- severity = $4, snoozed_until = NULL,
- owner_bot_id = coalesce(owner_bot_id, $5), wake_reason = 'back'
-WHERE id = $6
+UPDATE problem SET
+ state = 'open',
+ phase = CASE
+   WHEN trim(work) = '' THEN 'new'
+   WHEN (severity = 'info' AND $1::text IN ('normal', 'critical'))
+     OR (severity = 'normal' AND $1::text = 'critical')
+     OR EXISTS (
+       SELECT 1 FROM task t
+       LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
+       WHERE (upper(t.code) = upper(trim(problem.work)) OR upper(c.code) = upper(trim(problem.work)) OR t.id = trim(problem.work))
+         AND (t.state IN ('completed', 'failed', 'cancelled') OR t.tombstoned_at IS NOT NULL)
+     )
+     OR (
+       close_reason = 'fixed'
+       AND NOT EXISTS (
+         SELECT 1 FROM task t
+         LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
+         WHERE (upper(t.code) = upper(trim(problem.work)) OR upper(c.code) = upper(trim(problem.work)) OR t.id = trim(problem.work))
+           AND t.state NOT IN ('completed', 'failed', 'cancelled')
+           AND t.tombstoned_at IS NULL
+       )
+     )
+     THEN 'new'
+   WHEN phase IN ('working', 'review', 'watching', 'snoozed') THEN phase
+   WHEN source = 'task-recovery' THEN 'working'
+   ELSE 'watching'
+ END,
+ phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
+ count = count + 1, seen_at = now(), reopened = reopened + 1, text = $2, question_id = NULL,
+ data = CASE WHEN data ? $3::text
+   THEN jsonb_set($4::jsonb, ARRAY[$3::text], data->$3::text)
+   ELSE $4::jsonb END,
+ severity = $1,
+ snoozed_until = CASE WHEN trim(work) <> '' THEN snoozed_until ELSE NULL END,
+ owner_bot_id = CASE WHEN source = 'reader-watch' THEN NULL ELSE coalesce(owner_bot_id, $5) END,
+ wake_reason = CASE
+   WHEN source = 'reader-watch' THEN NULL
+   WHEN trim(work) = '' THEN 'back'
+   WHEN (severity = 'info' AND $1::text IN ('normal', 'critical'))
+     OR (severity = 'normal' AND $1::text = 'critical')
+     OR EXISTS (
+       SELECT 1 FROM task t
+       LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
+       WHERE (upper(t.code) = upper(trim(problem.work)) OR upper(c.code) = upper(trim(problem.work)) OR t.id = trim(problem.work))
+         AND (t.state IN ('completed', 'failed', 'cancelled') OR t.tombstoned_at IS NOT NULL)
+     )
+     OR (
+       close_reason = 'fixed'
+       AND NOT EXISTS (
+         SELECT 1 FROM task t
+         LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
+         WHERE (upper(t.code) = upper(trim(problem.work)) OR upper(c.code) = upper(trim(problem.work)) OR t.id = trim(problem.work))
+           AND t.state NOT IN ('completed', 'failed', 'cancelled')
+           AND t.tombstoned_at IS NULL
+       )
+     )
+     THEN 'back'
+   ELSE NULL
+ END
+WHERE problem.id = $6
 `
 
 type ProblemReopenParams struct {
+	Severity        string
 	Text            string
 	PreserveDataKey *string
 	Data            []byte
-	Severity        string
 	OwnerBotID      *string
 	ID              string
 }
 
+// Reopen a recently closed Problem. When work is set, keep work and snoozed_until and wake the bot
+// only if severity gets worse, the linked task closed, or a non-task fix closed as fixed regresses (D3).
 func (q *Queries) ProblemReopen(ctx context.Context, arg ProblemReopenParams) error {
 	_, err := q.db.Exec(ctx, problemReopen,
+		arg.Severity,
 		arg.Text,
 		arg.PreserveDataKey,
 		arg.Data,
-		arg.Severity,
 		arg.OwnerBotID,
 		arg.ID,
 	)
@@ -1261,7 +1345,7 @@ UPDATE problem SET phase = coalesce($1::text, phase),
   (coalesce($1::text, phase) <> phase OR coalesce($3::text, note) <> note
    OR coalesce($4::text, work) <> work OR ($5::bool AND question_id IS NOT NULL)))
   THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
-WHERE id = $9
+WHERE problem.id = $9
 `
 
 type ProblemUpdateParams struct {
@@ -1434,7 +1518,19 @@ func (q *Queries) ProblemsBotAddressees(ctx context.Context) ([]ProblemsBotAddre
 }
 
 const problemsClose = `-- name: ProblemsClose :many
-UPDATE problem SET state = 'closed', closed_at = now(), close_reason = $1::text
+UPDATE problem SET state = 'closed', closed_at = now(), close_reason = $1::text,
+ data = CASE
+   WHEN cause = 'problem:digest:owner-question-routing' AND data ? 'questionIds' THEN
+     jsonb_set(data, '{coveredQuestionIds}', (
+       SELECT coalesce(jsonb_agg(DISTINCT qid), '[]'::jsonb)
+       FROM (
+         SELECT jsonb_array_elements_text(coalesce(data->'coveredQuestionIds', '[]'::jsonb)) AS qid
+         UNION
+         SELECT jsonb_array_elements_text(coalesce(data->'questionIds', '[]'::jsonb)) AS qid
+       ) u
+     ), true)
+   ELSE data
+ END
 WHERE id = ANY($2::text[]) AND state = 'open' RETURNING id
 `
 
@@ -1465,7 +1561,7 @@ func (q *Queries) ProblemsClose(ctx context.Context, arg ProblemsCloseParams) ([
 
 const problemsCriticalDue = `-- name: ProblemsCriticalDue :many
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until FROM problem p
-WHERE p.state = 'open' AND p.phase <> 'snoozed'
+WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.source <> 'reader-watch'
  AND (
    (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= $1::timestamptz))
    OR (
@@ -1688,7 +1784,7 @@ func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]P
 
 const problemsLockWakeBatch = `-- name: ProblemsLockWakeBatch :many
 SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason FROM problem
-WHERE state = 'open' AND phase <> 'snoozed' AND owner_bot_id = $1::text AND wake_reason IS NOT NULL
+WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND wake_reason IS NOT NULL
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= $2::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
       OR (stall_stage IN ('manager', 'system') AND stall_pass_id IS NULL))
@@ -1837,6 +1933,7 @@ func (q *Queries) ProblemsOwnedIDs(ctx context.Context, bot string) ([]string, e
 
 const problemsSetOwner = `-- name: ProblemsSetOwner :exec
 UPDATE problem SET owner_bot_id = $1::text WHERE state = 'open' AND owner_bot_id IS NULL
+ AND source NOT IN ('reader-watch', 'watchdog', 'breaker')
  AND (CASE WHEN $2::bool THEN project_id IS NULL OR NOT (project_id = ANY($3::text[])) ELSE false END
   OR project_id = ANY($4::text[]))
 `
@@ -1849,6 +1946,7 @@ type ProblemsSetOwnerParams struct {
 }
 
 // Problems without an owner get one (a duty saved after they opened).
+// Watchdog, breaker and reader-watch Problems are never routed to a duty bot (D4).
 func (q *Queries) ProblemsSetOwner(ctx context.Context, arg ProblemsSetOwnerParams) error {
 	_, err := q.db.Exec(ctx, problemsSetOwner,
 		arg.Bot,
@@ -1912,7 +2010,7 @@ func (q *Queries) ProblemsSummary(ctx context.Context) ([]ProblemsSummaryRow, er
 }
 
 const problemsWakePending = `-- name: ProblemsWakePending :one
-SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND owner_bot_id = $1::text AND wake_reason IS NOT NULL
+SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND wake_reason IS NOT NULL
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= $2::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
       OR (stall_stage IN ('manager', 'system') AND stall_pass_id IS NULL))
@@ -2259,6 +2357,56 @@ func (q *Queries) QuestionsBotAddressees(ctx context.Context) ([]QuestionsBotAdd
 			&i.BotPaused,
 			&i.BotPausedBy,
 			&i.BotActive,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const rulesReaderWatch = `-- name: RulesReaderWatch :many
+SELECT cause,
+ CASE
+   WHEN $1::text IS NULL THEN count
+   ELSE coalesce((data->'projectCounts'->>$1::text)::int, 0)
+ END::int AS count,
+ coalesce(data->>'reason', '')::text AS reason,
+ (data ? 'projectCounts')::bool AS has_project_counts
+FROM problem
+WHERE state = 'open' AND tombstoned_at IS NULL AND source = 'reader-watch'
+  AND (
+    $1::text IS NULL
+    OR NOT (data ? 'projectCounts')
+    OR coalesce((data->'projectCounts'->>$1::text)::int, 0) > 0
+  )
+ORDER BY cause
+`
+
+type RulesReaderWatchRow struct {
+	Cause            string
+	Count            int32
+	Reason           string
+	HasProjectCounts bool
+}
+
+func (q *Queries) RulesReaderWatch(ctx context.Context, projectID *string) ([]RulesReaderWatchRow, error) {
+	rows, err := q.db.Query(ctx, rulesReaderWatch, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RulesReaderWatchRow
+	for rows.Next() {
+		var i RulesReaderWatchRow
+		if err := rows.Scan(
+			&i.Cause,
+			&i.Count,
+			&i.Reason,
+			&i.HasProjectCounts,
 		); err != nil {
 			return nil, err
 		}

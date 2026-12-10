@@ -11,7 +11,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,6 +28,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -492,7 +495,7 @@ func ingestGaps(q *Request, execution db.Execution, prepared []preparedEvent) er
 	if execution.State != db.ExecutionStatePreparing && execution.State != db.ExecutionStateRunning {
 		return nil
 	}
-	for class := range touched {
+	for _, class := range slices.Sorted(maps.Keys(touched)) {
 		gaps, err := q.db().AgentGapRunRepetition(q.ctx(), db.AgentGapRunRepetitionParams{ExecutionID: execution.ID, Class: class})
 		if err != nil {
 			return err
@@ -517,7 +520,53 @@ func liveGapClass(class string) bool {
 
 func liveGapRepeated(count int) bool { return count >= 2 }
 
+type fleetReadGapData struct {
+	Class        string   `json:"class"`
+	Tool         string   `json:"tool,omitempty"`
+	ExecutionID  string   `json:"executionId"`
+	ExecutionIDs []string `json:"executionIds"`
+	TaskID       string   `json:"taskId,omitempty"`
+	HostID       string   `json:"hostId,omitempty"`
+	Harness      string   `json:"harness,omitempty"`
+	AccountID    string   `json:"accountId,omitempty"`
+	Detail       string   `json:"detail,omitempty"`
+}
+
 func raiseRunGap(q *Request, e db.Execution, class, text, detail string) error {
+	if gapFamilyOf(class) == "fleet-read" {
+		cause := gapCause(class)
+		if err := acquireTxLock(q, "problems:"+cause); err != nil {
+			return err
+		}
+		tool := strings.TrimPrefix(class, "fleet-read:")
+		if tool == class {
+			tool = ""
+		}
+		execIDs := []string{e.ID}
+		if open, err := q.db().ProblemOpenGet(q.ctx(), cause); err == nil {
+			var prev struct {
+				ExecutionIDs []string `json:"executionIds"`
+			}
+			_ = json.Unmarshal(open.Data, &prev)
+			if slices.Contains(prev.ExecutionIDs, e.ID) {
+				return nil
+			}
+			execIDs = append(prev.ExecutionIDs, e.ID)
+			if len(execIDs) > 20 {
+				execIDs = execIDs[len(execIDs)-20:]
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return problemRaise(q, gapSource, Problem{
+			Cause: cause, Text: text, Rule: "agent-run-gap", RefreshData: true,
+			Data: fleetReadGapData{
+				Class: class, Tool: tool, ExecutionID: e.ID, ExecutionIDs: execIDs,
+				TaskID: deref(e.TaskID), HostID: deref(e.HostID), Harness: deref(e.Harness),
+				AccountID: deref(e.AccountID), Detail: detail,
+			},
+		})
+	}
 	cause := "gap:run:" + e.ID + ":" + class
 	exists, err := q.db().AgentGapRunProblemExists(q.ctx(), cause)
 	if err != nil || exists {

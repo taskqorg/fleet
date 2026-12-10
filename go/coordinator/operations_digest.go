@@ -25,10 +25,12 @@ type operationsSignals struct {
 	indices  digestIndices
 	flow     db.RulesFlowRow
 	// flowKnown is false when the flow read failed: the other digest rules still run.
-	flowKnown     bool
-	receipts      []db.RulesFlowReceiptRatesRow
-	receiptsKnown bool
-	questions     ownerQuestionSignals
+	flowKnown        bool
+	receipts         []db.RulesFlowReceiptRatesRow
+	receiptsKnown    bool
+	readerWatch      []db.RulesReaderWatchRow
+	readerWatchKnown bool
+	questions        ownerQuestionSignals
 }
 
 type digestIndices struct {
@@ -108,6 +110,20 @@ func readOperationsSignals(q *Request, at time.Time, project *string) (operation
 	out.questions, err = readOwnerQuestionSignals(q, at, project)
 	if err != nil {
 		return out, err
+	}
+	out.readerWatch, out.readerWatchKnown, err = readDigestSignal(q, "reader watch", func() ([]db.RulesReaderWatchRow, error) {
+		return d.RulesReaderWatch(ctx, project)
+	})
+	if err != nil {
+		return out, err
+	}
+	if project != nil && out.readerWatchKnown {
+		for _, row := range out.readerWatch {
+			if !row.HasProjectCounts {
+				out.readerWatchKnown = false
+				break
+			}
+		}
 	}
 	out.indices, err = readDigestIndices(q, at, project)
 	return out, err
@@ -333,7 +349,9 @@ func (s operationsSignals) digest() string {
 	}
 	digest := fmt.Sprintf("Fleet operations digest\nActivity 3h: %s\nIndices 6h: %s\nFlow 24h: %s, %s\nStale YouTrack: %d\nStuck: %d clusters, %d victims",
 		firstString(strings.Join(activity, ", "), "no activity"), s.indices.summary(), s.flowSummary(), s.receiptSummary(), s.youtrack, len(s.clusters), victims)
-	digest += "\n" + s.questions.summary(950-len(digest)-1)
+	rw := s.readerWatchSummary()
+	qBudget := max(950-len(digest)-1-(len(rw)+1), 0)
+	digest += "\n" + s.questions.summary(qBudget) + "\n" + rw
 	for idx, cluster := range s.clusters {
 		line := fmt.Sprintf("\n%s %s: %s ×%d (%s)", digestLabel(firstString(cluster.Project, "system"), 24),
 			digestLabel(cluster.Source, 24), digestLabel(cluster.Reason, 64), cluster.Victims, clusterExamples(cluster.Examples))
@@ -344,6 +362,23 @@ func (s operationsSignals) digest() string {
 		digest += line
 	}
 	return digest
+}
+
+func (s operationsSignals) readerWatchSummary() string {
+	if !s.readerWatchKnown {
+		return "Reader watch: unknown"
+	}
+	if len(s.readerWatch) == 0 {
+		return "Reader watch: 0 misses"
+	}
+	var total int32
+	parts := make([]string, 0, len(s.readerWatch))
+	for _, row := range s.readerWatch {
+		total += row.Count
+		reason := firstString(row.Reason, strings.TrimPrefix(row.Cause, readerUnavailablePrefix))
+		parts = append(parts, fmt.Sprintf("%s ×%d", reason, row.Count))
+	}
+	return fmt.Sprintf("Reader watch: %d waiting (%s)", total, strings.Join(parts, ", "))
 }
 
 // Unknown observations keep their open Problems and break the sequence of clean passes.
@@ -358,7 +393,7 @@ func digestProblemsSync(q *Request, current []Problem, flowKnown, questionsKnown
 			return unknownSubscriptionStall(open), true, nil
 		}
 		return nil, !flowKnown && strings.HasPrefix(p.Cause, digestCausePrefix+"flow-") ||
-			!questionsKnown && strings.HasPrefix(p.Cause, ownerQuestionCause), nil
+			!questionsKnown && (p.Cause == ownerQuestionCause || strings.HasPrefix(p.Cause, ownerQuestionCause+":")), nil
 	}, isSubscription)
 }
 

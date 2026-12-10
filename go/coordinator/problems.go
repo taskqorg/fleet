@@ -40,6 +40,7 @@ type Problem struct {
 	RefreshText       bool       // Refresh the text while this problem is open.
 	RefreshData       bool       // Refresh evidence on a sync without counting another occurrence.
 	KeepClosed        bool       // Respect a closure since the observation, even when the cause is still present.
+	AutoHeldTask      bool       // Create and link a held task in the Fleet project on open without a model call (D1).
 	PreserveDataKey   *string    // Keep the first captured value of this evidence field through syncs.
 	Unowned           bool       // No duty owns it (the watchdog's: the duty bot itself is down).
 	Count             int64      // >0: the source's own tally of occurrences (agent gaps), not one per raise
@@ -116,20 +117,132 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 		if p.KeepClosed {
 			return id, nil
 		}
-		if err := q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: id, Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity(), PreserveDataKey: p.PreserveDataKey}); err != nil || p.Count <= 0 {
+		if p.Cause == ownerQuestionCause {
+			// Recheck coverage under the FOR UPDATE row lock acquired by ProblemRecentClosed so a
+			// concurrent problem_update close cannot reopen with already-covered question IDs.
+			filtered, filteredData, anyLeft, cerr := filterCoveredOwnerQuestions(q, source, id, p)
+			if cerr != nil {
+				return "", cerr
+			}
+			if !anyLeft {
+				return id, nil
+			}
+			p, data = filtered, filteredData
+		}
+		if err := q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: id, Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity(), PreserveDataKey: p.PreserveDataKey}); err != nil {
 			return id, err
 		}
-		return id, problemTally(q, id, p, nil, nil)
+		if p.Count > 0 {
+			if err := problemTally(q, id, p, nil, nil); err != nil {
+				return id, err
+			}
+		}
+		if p.AutoHeldTask {
+			return id, linkAutoHeldTask(q, id, p)
+		}
+		return id, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
 	id = newID()
 	if err := q.db().ProblemInsert(q.ctx(), db.ProblemInsertParams{ID: id, Cause: p.Cause, Source: source, Rule: p.Rule,
-		ProjectID: optStr(p.ProjectID), Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity()}); err != nil || p.Count <= 0 {
+		ProjectID: optStr(p.ProjectID), Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity()}); err != nil {
 		return id, err
 	}
-	return id, problemTally(q, id, p, nil, nil)
+	if p.Count > 0 {
+		if err := problemTally(q, id, p, nil, nil); err != nil {
+			return id, err
+		}
+	}
+	if p.AutoHeldTask {
+		return id, linkAutoHeldTask(q, id, p)
+	}
+	return id, nil
+}
+
+func filterCoveredOwnerQuestions(q *Request, source, problemID string, p Problem) (Problem, []byte, bool, error) {
+	rd, ok := p.Data.(ruleProblemData)
+	if !ok || len(rd.QuestionIDs) == 0 {
+		raw, err := problemData(source, p)
+		return p, raw, true, err
+	}
+	row, err := q.db().ProblemGet(q.ctx(), problemID)
+	if err != nil {
+		return p, nil, false, err
+	}
+	var stored struct {
+		QuestionIDs        []string `json:"questionIds"`
+		CoveredQuestionIDs []string `json:"coveredQuestionIds"`
+	}
+	_ = json.Unmarshal(row.Data, &stored)
+	covered := make(map[string]bool, len(stored.QuestionIDs)+len(stored.CoveredQuestionIDs))
+	for _, qid := range stored.QuestionIDs {
+		covered[qid] = true
+	}
+	for _, qid := range stored.CoveredQuestionIDs {
+		covered[qid] = true
+	}
+	var ids, codes []string
+	var instances []ownerQuestionInstance
+	if len(rd.Questions) > 0 {
+		for _, inst := range rd.Questions {
+			if covered[inst.ID] {
+				continue
+			}
+			ids = append(ids, inst.ID)
+			codes = append(codes, inst.Code)
+			instances = append(instances, inst)
+		}
+	} else {
+		for i, qid := range rd.QuestionIDs {
+			if covered[qid] {
+				continue
+			}
+			ids = append(ids, qid)
+			if i < len(rd.QuestionCodes) {
+				codes = append(codes, rd.QuestionCodes[i])
+			} else {
+				codes = append(codes, qid)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return p, nil, false, nil
+	}
+	val := float64(len(ids))
+	rd.Value = &val
+	rd.QuestionIDs = ids
+	rd.QuestionCodes = codes
+	rd.Exemplars = slices.Clone(codes)
+	rd.Questions = instances
+	p.Data = rd
+	if len(instances) > 0 {
+		finding := ownerQuestionDefectFinding(instances, codes)
+		p.Text = deref(finding.Text)
+	}
+	raw, err := problemData(source, p)
+	return p, raw, true, err
+}
+
+func linkAutoHeldTask(q *Request, problemID string, p Problem) error {
+	fresh, err := q.db().ProblemGet(q.ctx(), problemID)
+	if err != nil || strings.TrimSpace(fresh.Work) != "" {
+		return err
+	}
+	rule := firstString(p.Rule, p.Cause)
+	title := "Digest rule: " + rule
+	outcome := fmt.Sprintf("Investigate and resolve %s (%s): %s", problemCode(fresh.Seq), p.Cause, p.Text)
+	code, err := ensureProblemHeldTask(q, title, outcome)
+	if err != nil {
+		return err
+	}
+	if err := q.db().ProblemLinkAutoWork(q.ctx(), db.ProblemLinkAutoWorkParams{
+		ID: problemID, Work: code, Note: "Tracked by held task " + code,
+	}); err != nil {
+		return err
+	}
+	return audit(q, "problem:"+problemCode(fresh.Seq), "work", "", code, auditExtra{ProjectID: fresh.ProjectID})
 }
 
 // refreshTaskRecoveryProblem changes a duty item only when new evidence or ownership differs.
@@ -825,6 +938,15 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 			return contract.ProblemUpdateReply{}, fail(400, "Snoozing a digest problem requires a note explaining the reason")
 		}
 	}
+	if r.Close != nil && *r.Close == contract.ProblemCloseTracked {
+		effectiveWork := strings.TrimSpace(p.Work)
+		if r.Work != nil {
+			effectiveWork = strings.TrimSpace(*r.Work)
+		}
+		if effectiveWork == "" {
+			return contract.ProblemUpdateReply{}, fail(400, "Closing a problem as tracked requires work to be set")
+		}
+	}
 	if phase != nil || r.Note != nil || r.Work != nil {
 		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
 			ID: p.ID, Phase: phase, SnoozedUntil: tsOf(deadline), Note: r.Note, Work: r.Work, WakeOwner: q.agent == "",
@@ -899,6 +1021,9 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	}
 	if p.Phase == "snoozed" {
 		return contract.ProblemEscalateReply{}, fail(409, "The problem is snoozed")
+	}
+	if p.Source == readerWatchSource {
+		return contract.ProblemEscalateReply{}, fail(409, "Reader-watch problems never escalate to an owner question")
 	}
 	if r.SiteAccessTargets != nil {
 		return askProblemSiteAccess(q, p, r, session)
@@ -1548,7 +1673,7 @@ func problemsWatch(q *Request) error {
 		return err
 	}
 	for _, p := range due {
-		if p.Rule == subscriptionStallRule || groupedIDs[p.ID] {
+		if p.Rule == subscriptionStallRule || p.Source == readerWatchSource || groupedIDs[p.ID] {
 			continue
 		}
 		if err := escalateCriticalProblem(q, p); err != nil {

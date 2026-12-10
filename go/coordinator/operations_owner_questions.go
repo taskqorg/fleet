@@ -13,8 +13,15 @@ import (
 
 const (
 	ownerQuestionRule  = "owner-question-routing"
-	ownerQuestionCause = digestCausePrefix + ownerQuestionRule + ":"
+	ownerQuestionCause = digestCausePrefix + ownerQuestionRule
 )
+
+type ownerQuestionInstance struct {
+	ID        string  `json:"id"`
+	Code      string  `json:"code"`
+	ProjectID *string `json:"projectId,omitempty"`
+	Reason    string  `json:"reason"`
+}
 
 type ownerQuestionSignals struct {
 	known                             bool
@@ -22,6 +29,9 @@ type ownerQuestionSignals struct {
 	asked, technical, withdrawn, open int
 	oldest                            time.Duration
 	classes                           map[string]int
+	questionIDs                       []string
+	questionCodes                     []string
+	instances                         []ownerQuestionInstance
 	findings                          []contract.Finding
 }
 
@@ -53,25 +63,37 @@ func readOwnerQuestionSignals(q *Request, at time.Time, project *string) (ownerQ
 			signals.oldest = max(signals.oldest, at.Sub(row.AskedAt))
 		}
 		if isTrue(row.Finding) {
-			signals.findings = append(signals.findings, ownerQuestionFinding(row, technical))
+			code := firstString(deref(row.Code), row.ID)
+			reason := ownerQuestionReason(row, technical)
+			signals.questionIDs = append(signals.questionIDs, row.ID)
+			signals.questionCodes = append(signals.questionCodes, code)
+			signals.instances = append(signals.instances, ownerQuestionInstance{
+				ID: row.ID, Code: code, ProjectID: row.ProjectID, Reason: reason,
+			})
 		}
+	}
+	if len(signals.instances) > 0 {
+		signals.findings = append(signals.findings, ownerQuestionDefectFinding(signals.instances, signals.questionCodes))
 	}
 	return signals, err
 }
 
-func ownerQuestionFinding(row db.RulesOwnerQuestionsRow, technical bool) contract.Finding {
-	code := firstString(deref(row.Code), row.ID)
-	reason := "was withdrawn unanswered"
-	if technical {
-		reason = "has a technical blocker"
-		if isTrue(row.Withdrawn) {
-			reason += " and was withdrawn unanswered"
-		}
+func ownerQuestionReason(row db.RulesOwnerQuestionsRow, technical bool) string {
+	if !technical {
+		return "was withdrawn unanswered"
 	}
-	message := fmt.Sprintf("Owner-addressed question %s %s. Investigate the routing and track the fix.", code, reason)
+	if isTrue(row.Withdrawn) {
+		return "has a technical blocker and was withdrawn unanswered"
+	}
+	return "has a technical blocker"
+}
+
+func ownerQuestionDefectFinding(instances []ownerQuestionInstance, codes []string) contract.Finding {
+	message := fmt.Sprintf("Owner-addressed %s (%s) routed with a technical blocker or withdrawn unanswered. Investigate the routing and track the fix.",
+		pluralWord(len(instances), "question", fmt.Sprintf("%d questions", len(instances))), previewCodes(codes, 6))
 	return contract.Finding{
-		Rule: ownerQuestionRule, Subject: code, Cause: ownerQuestionCause + row.ID,
-		ProjectId: row.ProjectID, Text: &message, Value: 1, Exemplars: []string{code},
+		Rule: ownerQuestionRule, Subject: ownerQuestionRule, Cause: ownerQuestionCause,
+		Text: &message, Value: float64(len(instances)), Exemplars: slices.Clone(codes),
 	}
 }
 

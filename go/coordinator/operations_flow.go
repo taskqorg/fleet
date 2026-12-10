@@ -86,6 +86,11 @@ type flowFinding struct {
 	value      float64
 }
 
+// Trend digest rules stay in the digest line and daily summary without opening Problems (D1).
+func isTrendDigestRule(rule string) bool {
+	return rule == flowSlowdownRule || rule == flowWaitShareRule
+}
+
 func flowFindings(f db.RulesFlowRow) []flowFinding {
 	var out []flowFinding
 	day, week, recent := f.RunSecsDay/3600, f.RunSecsWeek/3600/7, f.RunSecs3h/3600

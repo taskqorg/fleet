@@ -1552,6 +1552,31 @@ func (q *Queries) TaskOpenAcceptances(ctx context.Context, taskID *string) ([]Ta
 	return items, nil
 }
 
+const taskOpenHeldByTitle = `-- name: TaskOpenHeldByTitle :one
+SELECT id, coalesce(code, id)::text AS code FROM task
+WHERE project_id = $1::text AND tombstoned_at IS NULL
+  AND state = 'paused' AND pause_reason = 'held' AND held_by IS NOT NULL
+  AND normalized_title = lower(btrim(regexp_replace($2::text, '[[:space:]]+', ' ', 'g')))
+ORDER BY created_at, seq LIMIT 1
+`
+
+type TaskOpenHeldByTitleParams struct {
+	ProjectID string
+	Title     string
+}
+
+type TaskOpenHeldByTitleRow struct {
+	ID   string
+	Code string
+}
+
+func (q *Queries) TaskOpenHeldByTitle(ctx context.Context, arg TaskOpenHeldByTitleParams) (TaskOpenHeldByTitleRow, error) {
+	row := q.db.QueryRow(ctx, taskOpenHeldByTitle, arg.ProjectID, arg.Title)
+	var i TaskOpenHeldByTitleRow
+	err := row.Scan(&i.ID, &i.Code)
+	return i, err
+}
+
 const taskPipelineRerunIdleDecisions = `-- name: TaskPipelineRerunIdleDecisions :many
 SELECT id FROM question WHERE task_id= $1 AND execution_id= $2 AND state='open'
  AND kind='operator_decision' AND asked_by='fleet' AND data->>'idle'='true' AND NOT (data ? 'taskRecovery')

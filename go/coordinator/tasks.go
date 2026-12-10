@@ -2343,6 +2343,40 @@ func insertTask(q *Request, v newTask) (string, error) {
 	return id, nil
 }
 
+// ensureProblemHeldTask returns an existing open task in the Fleet project with the same normalized title,
+// or creates a new held task in the Fleet project without a model call (D1, D4).
+func ensureProblemHeldTask(q *Request, title, expectedOutcome string) (string, error) {
+	title = strings.TrimSpace(title)
+	if existing, err := q.db().TaskOpenHeldByTitle(q.ctx(), db.TaskOpenHeldByTitleParams{
+		ProjectID: ciProject, Title: title,
+	}); err == nil {
+		return existing.Code, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	id := newID()
+	if err := q.db().TaskInsert(q.ctx(), db.TaskInsertParams{
+		ID:                     id,
+		ProjectID:              ptr(ciProject),
+		Title:                  title,
+		ExpectedOutcome:        optStr(expectedOutcome),
+		CompletionRequirements: []byte("[]"),
+		CreatedBy:              ptr("fleet"),
+		Held:                   true,
+		HeldBy:                 ptr("fleet"),
+		HeldByName:             ptr("Fleet"),
+		DirectedBy:             optStr(ownerEmail(q)),
+		Priority:               "normal",
+	}); err != nil {
+		return "", err
+	}
+	code, err := q.db().TaskCodeByID(q.ctx(), id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	return firstString(deref(code), id), nil
+}
+
 func resolveTaskDependency(q *Request, taskID, blocker, replacement string) error {
 	if !idOK(blocker) || (replacement != "" && (!idOK(replacement) || blocker == replacement)) {
 		return fail(400, "Supply a dependency to waive and, if needed, a different replacement")
