@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -311,13 +312,43 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 		workers = nil
 		cause = "binding-read-error"
 	}
+	var terminalHeads map[int64]deliveryRecoveryIdle
 	for _, worker := range workers {
-		if worker.State == "merged" {
-			target := open.target(ref, worker)
-			if err := target.skipPass(ctx, a, "", "forge-merged"); err != nil {
+		if worker.State != "merged" && (read != nil || worker.State != "closed" && !worker.Abandoned) {
+			continue
+		}
+		target := open.target(ref, worker)
+		var terminalCause string
+		switch {
+		case worker.State == "merged":
+			terminalCause = "forge-merged"
+		case read == nil && worker.Abandoned:
+			terminalCause = "closed-change-abandoned"
+		case read == nil && target.knownClosed():
+			terminalCause = "forge-closed"
+		}
+		if terminalCause != "" {
+			if err := target.skipPass(ctx, a, "", terminalCause); err != nil {
 				log.Printf("delivery recovery %s: %v", target.key(), err)
 			}
 		}
+		if terminalCause == "forge-merged" || terminalCause == "forge-closed" {
+			number, at := workerNumber(worker.Number), recoveryBindingObservedAt(worker)
+			if number > 0 && at.After(open.ClosedHeads[number].At) {
+				if terminalHeads == nil {
+					terminalHeads = maps.Clone(open.ClosedHeads)
+					if terminalHeads == nil {
+						terminalHeads = make(map[int64]deliveryRecoveryIdle)
+					}
+				}
+				if at.After(terminalHeads[number].At) {
+					terminalHeads[number] = deliveryRecoveryIdle{Head: worker.Head, At: at}
+				}
+			}
+		}
+	}
+	if terminalHeads != nil {
+		open.ClosedHeads = terminalHeads
 	}
 	open = open.withExactFacts(deliveryRecoveryBranchFacts(ctx, a, ref, projects, open, workers, activity))
 	if (read == nil || cause == "binding-read-error") && len(open.ClosedHeads) > 0 {

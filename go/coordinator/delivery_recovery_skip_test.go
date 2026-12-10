@@ -40,6 +40,7 @@ func TestDeliveryRecoverySkipPaths(t *testing.T) {
 		{"task paused", "task-ineligible-state"},
 		{"forge merged", "forge-merged"},
 		{"merged publishing receipt", "forge-merged"},
+		{"keyless closed publishing receipt", "forge-closed"},
 		{"proof past merge", "retained-past-merge"},
 		{"checks running", "forge-work-in-progress"},
 		{"failed check with another still running", "forge-work-in-progress"},
@@ -182,11 +183,15 @@ func TestDeliveryRecoverySkipPaths(t *testing.T) {
 					ciRecoveryRoundKey(ref.Host, ref.Slug, "42", head), ref.Slug, head, run)
 			}
 			item := contract.DeliveryItem{Number: 42, Repo: ref.Slug, Branch: &branch, HeadSha: &head, Stage: contract.DeliveryStagePrOpen}
-			if tc.name == "keyless managed binding" || tc.name == "provider deferral after confirmed closure" || tc.name == "reopened with older cached checks" || tc.name == "reopened in newer repository list" || tc.name == "merged publishing receipt" {
+			terminalReceipt := tc.name == "merged publishing receipt" || tc.name == "keyless closed publishing receipt"
+			if terminalReceipt || tc.name == "keyless managed binding" || tc.name == "provider deferral after confirmed closure" || tc.name == "reopened with older cached checks" || tc.name == "reopened in newer repository list" {
 				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 					state := "OPEN"
-					if tc.name == "merged publishing receipt" {
+					switch tc.name {
+					case "merged publishing receipt":
 						state = "MERGED"
+					case "keyless closed publishing receipt":
+						state = "CLOSED"
 					}
 					return audit(q, "publishing:"+ref.Slug, "publish_draft", nil, contract.PublishingHostRecord{
 						ProjectId: ptr(project), SourceExecutionId: &run, Number: 42, State: state,
@@ -195,7 +200,7 @@ func TestDeliveryRecoverySkipPaths(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				if tc.name != "merged publishing receipt" {
+				if !terminalReceipt {
 					head = strings.Repeat("c", 40)
 				}
 			}
@@ -212,20 +217,22 @@ func TestDeliveryRecoverySkipPaths(t *testing.T) {
 				}
 			}
 			var retainedOpen deliveryRecoveryOpenList
-			if tc.name == "merged publishing receipt" {
+			if terminalReceipt {
 				oldHead, oldAt := strings.Repeat("d", 40), time.Now().Add(-time.Minute)
 				proof := deliveryMergedPR{Repo: ref.Slug, Number: 42, URL: publishingGCURL(ref, 42), Branch: branch,
 					HeadSHA: oldHead, HeadObservedAt: oldAt, Stage: string(contract.DeliveryStagePrOpen)}
 				lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key)
 					VALUES($1,$2,$3,$4)`, task, project, jsonBytes(deliverySnapPR{deliveryMergedPR: proof}), deliveryCheckKey(task, "", proof))
 				retainedOpen.Exact = map[string]deliveryRecoveryHead{
-					deliveryRecoveryHeadKey(target.worker): {TaskID: task, ProjectID: project, Branch: branch, Head: oldHead, Open: true, ReadAt: oldAt},
+					deliveryRecoveryHeadKey(target.worker): {TaskID: task, ProjectID: project, Branch: branch, Head: oldHead, Open: true, Active: true, ReadAt: oldAt},
 				}
 			}
 			for range 2 {
 				switch tc.name {
 				case "no managed binding", "binding query fails":
 					deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{Items: []contract.DeliveryItem{item}, ReadAt: time.Now()}, read)
+				case "keyless closed publishing receipt":
+					deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, retainedOpen, nil)
 				case "binding query fails with retained proof", "merged publishing receipt":
 					deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, deliveryRecoveryOpenList{}, read)
 				case "binding query fails with retained exact head":
@@ -266,9 +273,13 @@ func TestDeliveryRecoverySkipPaths(t *testing.T) {
 				count = 2
 			}
 			assertDeliveryRecoverySkip(t, e, task, target.key(), head, tc.cause, count)
-			if tc.name == "merged publishing receipt" {
+			if terminalReceipt {
 				for range 2 {
-					deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, retainedOpen, nil)
+					observed := deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, deliveryRecoveryActivity{}, retainedOpen, nil)
+					key := deliveryRecoveryHeadKey(target.worker)
+					if slices.Contains(observed.KeylessTasks, task) || !observed.exactSuperseded(key, retainedOpen.Exact[key]) {
+						t.Fatalf("terminal receipt retained stale open activity: %+v", observed)
+					}
 				}
 				assertDeliveryRecoverySkip(t, e, task, target.key(), head, tc.cause, 1)
 			}
@@ -586,7 +597,7 @@ func TestDeliveryRecoveryOperatorControl(t *testing.T) {
 		{name: "fail idle open request", stage: contract.DeliveryStagePrOpen, action: "fail"},
 		{name: "retry idle open request", stage: contract.DeliveryStagePrOpen, action: "retry"},
 		{name: "open request with pending work", stage: contract.DeliveryStagePrOpen, pending: true},
-		{name: "unreadable forge after active CI", stage: contract.DeliveryStagePrCi, action: "fail", failedRead: true},
+		{name: "unreadable forge after active CI", stage: contract.DeliveryStagePrCi, failedRead: true},
 		{name: "unreadable exact CI after idle list", stage: contract.DeliveryStagePrOpen, action: "fail", exactFailed: true},
 		{name: "running exact CI after idle list", stage: contract.DeliveryStagePrOpen, exactBusy: true},
 		{name: "running exact CI on newer head", stage: contract.DeliveryStagePrOpen, exactBusy: true, newerBusy: true},
@@ -782,6 +793,11 @@ func TestDeliveryRecoveryOperatorControl(t *testing.T) {
 						t.Fatalf("duty fail = %v, want refusal", duty)
 					}
 				}
+				if tc.failedRead {
+					if err := recoveryControlReady(q, task, db.TaskAcceptanceExecutionRow{}, deliveryRecoveryCause, "fail", false, true); !errors.Is(err, errRecoveryDeliveryPending) {
+						t.Fatalf("operator Fail during a forge outage with last-known active CI = %v, want delivery refusal", err)
+					}
+				}
 				return deliveryRecoveryProblem(q, task, target, pr.HeadSHA, deliveryExhausted, "Invented stalled change")
 			})
 			if err != nil {
@@ -794,7 +810,7 @@ func TestDeliveryRecoveryOperatorControl(t *testing.T) {
 				wantText = "invented forge refusal"
 			}
 			problem := assertTaskRecoveryProblem(t, e, id, deliveryRecoveryCause, wantText)
-			if tc.pending || tc.held || tc.exactBusy || tc.stage == contract.DeliveryStageMqWait || tc.stage == contract.DeliveryStageInstalling {
+			if tc.pending || tc.held || tc.exactBusy || tc.failedRead || tc.stage == contract.DeliveryStageMqWait || tc.stage == contract.DeliveryStageInstalling {
 				var text, holder string
 				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT p.text, q.addressed_to FROM problem p
 					JOIN question q ON q.id=p.question_id AND q.state='open' WHERE p.id=$1`, problem).Scan(&text, &holder)
@@ -827,7 +843,7 @@ func TestDeliveryRecoveryOperatorControl(t *testing.T) {
 				}
 				return
 			}
-			if tc.failedRead || tc.exactFailed || tc.exactBusy || tc.keyless || tc.keylessList || tc.partial || tc.unmanaged {
+			if tc.exactFailed || tc.exactBusy || tc.keyless || tc.keylessList || tc.partial || tc.unmanaged {
 				for _, action := range view.Recovery.Actions {
 					if action.Action == "retry" && action.Status != "needs_evidence" {
 						t.Fatalf("retry with unreadable forge = %+v, want needs_evidence", action)

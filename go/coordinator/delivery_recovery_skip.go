@@ -523,10 +523,10 @@ func deliveryRecoveryBranchSkips(ctx context.Context, a *App, ref contract.RepoR
 	}
 	if cause == "" {
 		for _, w := range workers {
-			if w.State == "merged" {
+			target := open.target(ref, w)
+			if w.State == "merged" || w.Abandoned || target.knownClosed() {
 				continue // The pass already recorded this terminal receipt.
 			}
-			target := open.target(ref, w)
 			if !target.closedAt.IsZero() {
 				closedTargets = append(closedTargets, target)
 			}
@@ -611,10 +611,10 @@ func deliveryRecoveryBranchTargets(q *Request, ref contract.RepoRef, projects []
 
 func deliveryRecoveryUnavailableSkips(ctx context.Context, a *App, ref contract.RepoRef, projects []string, open deliveryRecoveryOpenList, workers []db.DeliveryCIWorkersRow, cause string) ([]string, error) {
 	var targets []deliveryRecoveryTarget
-	merged := map[string]bool{}
+	terminal := map[string]bool{}
 	for _, worker := range workers {
-		if worker.State == "merged" {
-			merged[deliveryRecoveryHeadKey(worker)] = true
+		if worker.State == "merged" || worker.Abandoned || open.target(ref, worker).knownClosed() {
+			terminal[deliveryRecoveryHeadKey(worker)] = true
 		}
 	}
 	err := a.store.Read(ctx, nil, func(q *Request) error {
@@ -624,7 +624,7 @@ func deliveryRecoveryUnavailableSkips(ctx context.Context, a *App, ref contract.
 			return err
 		}
 		for _, w := range workers {
-			if w.State == "closed" || w.State == "merged" || w.Abandoned {
+			if terminal[deliveryRecoveryHeadKey(w)] {
 				continue
 			}
 			number, err := strconv.ParseInt(w.Number, 10, 64)
@@ -635,7 +635,7 @@ func deliveryRecoveryUnavailableSkips(ctx context.Context, a *App, ref contract.
 		}
 		for key, fact := range open.Exact {
 			number, ok := strings.CutPrefix(key, fact.TaskID+":")
-			if !ok || merged[key] || !fact.Open || !slices.Contains(projects, fact.ProjectID) || slices.ContainsFunc(targets, func(target deliveryRecoveryTarget) bool {
+			if !ok || terminal[key] || !fact.Open || !slices.Contains(projects, fact.ProjectID) || slices.ContainsFunc(targets, func(target deliveryRecoveryTarget) bool {
 				return deref(target.worker.TaskID) == fact.TaskID && target.worker.Number == number
 			}) {
 				continue
@@ -665,7 +665,7 @@ func deliveryRecoveryUnavailableSkips(ctx context.Context, a *App, ref contract.
 				continue
 			}
 			number := strconv.FormatInt(pr.Number, 10)
-			if merged[proof.TaskID+":"+number] {
+			if terminal[proof.TaskID+":"+number] {
 				continue
 			}
 			i := slices.IndexFunc(targets, func(target deliveryRecoveryTarget) bool {
@@ -717,6 +717,10 @@ func (open deliveryRecoveryOpenList) target(ref contract.RepoRef, w db.DeliveryC
 		target.listedHead, target.listedAt = firstString(closure.Head, target.listedHead, w.Head), closure.At
 	}
 	return target
+}
+
+func (target deliveryRecoveryTarget) knownClosed() bool {
+	return target.worker.State == "closed" && !target.openAt.After(recoveryBindingObservedAt(target.worker))
 }
 
 func writeDeliveryRecoverySkips(ctx context.Context, a *App, targets []deliveryRecoveryTarget, cause string) error {

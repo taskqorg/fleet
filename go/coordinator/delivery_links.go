@@ -41,6 +41,9 @@ func (s *recoveryDeliveryScope) includesRepository(key string, repo *deliveryRep
 // A failed read cannot establish continued progress or contradict an observed open request.
 func stageAfterDeliveryPollFailure(stage contract.DeliveryStage, recovery *recoveryDeliveryScope) contract.DeliveryStage {
 	if recovery != nil && openRecoveryDeliveryStage(stage) {
+		if deliveryInFlight(stage) {
+			return stage
+		}
 		if recovery.needsIdle {
 			// Retry needs known idle forge work. Unreadable open delivery is
 			// still pending for this gate, even if it was previously idle.
