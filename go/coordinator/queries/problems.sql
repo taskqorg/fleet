@@ -14,14 +14,17 @@ INSERT INTO problem(id, cause, source, rule, project_id, text, data, owner_bot_i
 VALUES (@id, @cause, @source, @rule, sqlc.narg(project_id), @text, @data::jsonb, sqlc.narg(owner_bot_id), @severity);
 
 -- name: ProblemReopen :exec
+-- A paused owner cannot act on the problem, so it takes the new owner (newProblemOwner), as a new problem would.
 UPDATE problem SET state = 'open', phase = 'new', phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
  count = count + 1, seen_at = now(), reopened = reopened + 1, text = @text,
  data = CASE WHEN data ? sqlc.narg(preserve_data_key)::text
    THEN jsonb_set(@data::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
    ELSE @data::jsonb END,
  severity = @severity, snoozed_until = NULL,
- owner_bot_id = coalesce(owner_bot_id, sqlc.narg(owner_bot_id)), wake_reason = 'back'
-WHERE id = @id;
+ owner_bot_id = CASE WHEN owner_bot_id IS NULL OR EXISTS (SELECT 1 FROM bot b WHERE b.id = problem.owner_bot_id AND b.paused)
+   THEN sqlc.narg(owner_bot_id) ELSE owner_bot_id END,
+ wake_reason = 'back'
+WHERE problem.id = sqlc.arg(id);
 
 -- name: ProblemObserve :exec
 -- A raise increments the count, a tally replaces it, and a sync leaves it unchanged.

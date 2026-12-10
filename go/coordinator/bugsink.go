@@ -2,7 +2,8 @@
 // own: the browser tunnel POST /api/errors (a signed-in person's Sentry envelope for the configured web DSN, forwarded
 // to Bugsink with the person's actor as the event user), the alert webhook POST /api/bugsink/alert/{secret} (a new or
 // returning issue opens the owner's needs-you problem with fixed text), and the pass that closes problems for resolved,
-// muted, dormant or missing issues. Agents read issues and events through the bugsink connection (providers.go).
+// muted, dormant or missing issues and reopens problems closed as fixed or duplicate whose issue still fails. Agents
+// read issues and events through the bugsink connection (providers.go).
 // Each part is off while its configuration is unset.
 package main
 
@@ -33,6 +34,8 @@ const (
 	bugsinkCause   = "problem:bugsink:"
 	bugsinkConn    = "bugsink"
 	bugsinkQuiet   = 7 * 24 * time.Hour
+	// bugsinkUnresolved: the data alertReason of a problem the pass reopened (not a Bugsink alert reason).
+	bugsinkUnresolved = "UNRESOLVED"
 )
 
 var (
@@ -434,94 +437,179 @@ func bugsinkFleetProject(q *Request, name string) (string, error) {
 	return id, err
 }
 
-// bugsinkResolvedPass closes problems for resolved, muted, dormant or missing Bugsink issues. Without the bugsink
-// connection (a gateway, intake, an active key) problems close through their answers.
+// bugsinkResolvedPass closes problems for resolved, muted, dormant or missing Bugsink issues, and reopens a problem
+// people closed as fixed or duplicate while its issue still fails: Bugsink alerts again only after a resolve or a mute,
+// so the later events of an unresolved issue send nothing. Without the bugsink connection (a gateway, intake, an
+// active key) problems close through their answers and nothing reopens. It only reads Bugsink.
 func bugsinkResolvedPass(ctx context.Context, a *App) error {
 	var held []db.BugsinkHeldProblemsRow
+	var closed []db.BugsinkClosedProblemsRow
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		held, err = q.db().BugsinkHeldProblems(q.ctx(), bugsinkCause)
+		if held, err = q.db().BugsinkHeldProblems(q.ctx(), bugsinkCause); err != nil {
+			return err
+		}
+		closed, err = q.db().BugsinkClosedProblems(q.ctx(), db.BugsinkClosedProblemsParams{
+			Prefix: bugsinkCause, Since: tsOf(new(time.Now().Add(-bugsinkQuiet)))})
 		return err
-	}); err != nil || len(held) == 0 {
+	}); err != nil || len(held)+len(closed) == 0 {
 		return err
 	}
 	if ok, err := bugsinkKeyed(ctx, a); err != nil || !ok {
 		return err
 	}
 	var failed error
+	read := func(project, cause string) (bugsinkIssue, bool) {
+		is, err := bugsinkIssueRead(ctx, a, project, strings.TrimPrefix(cause, bugsinkCause))
+		// A project the connection is not granted to: its problems close through their answers only.
+		if err != nil && !strings.Contains(err.Error(), "connection-unavailable") {
+			failed = errors.Join(failed, err)
+		}
+		return is, err == nil
+	}
 	for _, h := range held {
 		cause := h.Cause
-		closed, err := bugsinkIssueClosed(ctx, a, h.Project, strings.TrimPrefix(cause, bugsinkCause))
-		if err != nil {
-			// A project the connection is not granted to: its problems close through their answers only.
-			if !strings.Contains(err.Error(), "connection-unavailable") {
-				failed = errors.Join(failed, err)
-			}
+		is, ok := read(h.Project, cause)
+		if !ok || !is.closed() {
 			continue
 		}
-		if closed {
-			if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
-				// A regression or unmute may have reopened or replaced the problem during issue_get.
-				current, err := q.db().ProblemOpenGet(q.ctx(), cause)
-				if errors.Is(err, pgx.ErrNoRows) {
-					return nil
-				}
-				if err != nil || current.ID != h.ID || current.Reopened != h.Reopened {
-					return err
-				}
-				return problemsCloseIDs(q, []string{current.ID}, "cleared")
-			}); err != nil {
-				failed = errors.Join(failed, err)
+		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			// A regression or unmute may have reopened or replaced the problem during issue_get.
+			current, err := q.db().ProblemOpenGet(q.ctx(), cause)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
 			}
+			if err != nil || current.ID != h.ID || current.Reopened != h.Reopened {
+				return err
+			}
+			return problemsCloseIDs(q, []string{current.ID}, "cleared")
+		}); err != nil {
+			failed = errors.Join(failed, err)
+		}
+	}
+	for _, c := range closed {
+		is, ok := read(c.Project, c.Cause)
+		if !ok || !is.failsSince(c.ClosedAt.Time) {
+			continue
+		}
+		if err := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return bugsinkReopen(q, c, is)
+		}); err != nil {
+			failed = errors.Join(failed, err)
 		}
 	}
 	return failed
 }
 
-// bugsinkIssueClosed reads issue_get as the project and decides whether to close its Fleet problem.
-// A variable so tests answer without a gateway.
-var bugsinkIssueClosed = func(ctx context.Context, a *App, project, issue string) (bool, error) {
-	token, release, err := readTokenFor(ctx, a, bugsinkConn, project)
-	if err != nil {
-		return false, err
+// bugsinkReopen reopens the closed row c of a still failing issue through the common reopen, unless an alert, a raise
+// or a close moved its cause since the read, or the issue's title now matches the project's errors.ignore.
+func bugsinkReopen(q *Request, c db.BugsinkClosedProblemsRow, is bugsinkIssue) error {
+	if _, err := q.db().BugsinkClosedProblemLock(q.ctx(), db.BugsinkClosedProblemLockParams{ID: c.ID, ClosedAt: c.ClosedAt}); errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
 	}
-	defer release()
-	return issueClosed(gatewayCall(ctx, token, bugsinkConn, "issue_get", map[string]string{"issue": issue}, gatewayProviders[bugsinkConn].Tools["issue_get"].Idempotent), issue)
+	if ignored, err := bugsinkIgnored(q, c.Project, is.Title); err != nil || ignored {
+		return err
+	}
+	owner, err := newProblemOwner(q, c.Project)
+	if err != nil {
+		return err
+	}
+	issue := strings.TrimPrefix(c.Cause, bugsinkCause)
+	project := c.BugsinkProject
+	if !bugsinkProjectName.MatchString(project) {
+		project = ""
+	}
+	p := Problem{Cause: c.Cause, Data: bugsinkProblemData{AlertReason: bugsinkUnresolved, BugsinkProject: project, IssueID: issue,
+		URL: bugsinkURL() + "/issues/issue/" + issue + "/"}}
+	data, err := problemData("direct", p)
+	if err != nil {
+		return err
+	}
+	return q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: c.ID, Text: bugsinkReopenText(issue, project, c.CloseReason),
+		Data: data, OwnerBotID: owner, Severity: p.severity()})
 }
 
-// issueClosed accepts resolved, muted or dormant issues and Bugsink's own 404 ({"detail": ...}).
-// A 404 of another shape (a gateway refusal, a moved API) is an error.
+// bugsinkReopenText: bugsinkText's fixed wording for a problem the pass reopened, with the reason it was closed.
+func bugsinkReopenText(issue, project, closeReason string) string {
+	where := ""
+	if project != "" {
+		where = " in Bugsink project " + project
+	}
+	return "Reopened: this error issue was closed here as " + closeReason + ", but it is still unresolved" + where +
+		" and had new events after the close (issue " + issue[:min(8, len(issue))] + ")."
+}
+
+// bugsinkIssue: what the pass needs of issue_get. Title joins the reported title, type and value as the alert does;
+// it is untrusted and only matched against errors.ignore.
+type bugsinkIssue struct {
+	Missing, Resolved, Muted bool
+	LastSeen                 *time.Time
+	Title                    string
+}
+
+// closed: the held problem of the issue closes: missing, resolved, muted or quiet past bugsinkQuiet.
+func (is bugsinkIssue) closed() bool {
+	return is.Missing || is.Resolved || is.Muted || (is.LastSeen != nil && time.Since(*is.LastSeen) > bugsinkQuiet)
+}
+
+// failsSince: the issue is neither resolved nor muted in Bugsink and had an event after t.
+func (is bugsinkIssue) failsSince(t time.Time) bool {
+	return !is.Missing && !is.Resolved && !is.Muted && is.LastSeen != nil && is.LastSeen.After(t)
+}
+
+// bugsinkIssueRead reads issue_get as the project. A variable so tests answer without a gateway.
+var bugsinkIssueRead = func(ctx context.Context, a *App, project, issue string) (bugsinkIssue, error) {
+	token, release, err := readTokenFor(ctx, a, bugsinkConn, project)
+	if err != nil {
+		return bugsinkIssue{}, err
+	}
+	defer release()
+	return issueState(gatewayCall(ctx, token, bugsinkConn, "issue_get", map[string]string{"issue": issue}, gatewayProviders[bugsinkConn].Tools["issue_get"].Idempotent), issue)
+}
+
+// issueClosed: issueState decides whether to close the issue's Fleet problem.
 func issueClosed(line contract.CallLine, issue string) (bool, error) {
+	is, err := issueState(line, issue)
+	return err == nil && is.closed(), err
+}
+
+// issueState accepts an issue_get answer and Bugsink's own 404 ({"detail": ...}) as a missing issue.
+// A 404 of another shape (a gateway refusal, a moved API) is an error.
+func issueState(line contract.CallLine, issue string) (bugsinkIssue, error) {
 	if line.Outcome != contract.CallOutcomeOk {
 		var nf struct {
 			Detail *string `json:"detail"`
 		}
 		if deref(line.ErrorCode) == "http-404" && json.Unmarshal(line.Output, &nf) == nil && nf.Detail != nil {
-			return true, nil
+			return bugsinkIssue{Missing: true}, nil
 		}
-		return false, errors.New("bugsink issue_get " + issue + ": " + deref(line.ErrorCode))
+		return bugsinkIssue{}, errors.New("bugsink issue_get " + issue + ": " + deref(line.ErrorCode))
 	}
-	var is struct {
-		IsResolved *bool  `json:"is_resolved"`
-		IsMuted    bool   `json:"is_muted"`
-		LastSeen   string `json:"last_seen"`
+	var raw struct {
+		IsResolved      *bool  `json:"is_resolved"`
+		IsMuted         bool   `json:"is_muted"`
+		LastSeen        string `json:"last_seen"`
+		Title           string `json:"title"`
+		CalculatedType  string `json:"calculated_type"`
+		CalculatedValue string `json:"calculated_value"`
 	}
-	if err := json.Unmarshal(line.Output, &is); err != nil {
-		return false, errors.New("bugsink issue_get " + issue + ": invalid response")
+	if err := json.Unmarshal(line.Output, &raw); err != nil {
+		return bugsinkIssue{}, errors.New("bugsink issue_get " + issue + ": invalid response")
 	}
-	if is.IsResolved == nil {
-		return false, errors.New("bugsink issue_get " + issue + ": no is_resolved")
+	if raw.IsResolved == nil {
+		return bugsinkIssue{}, errors.New("bugsink issue_get " + issue + ": no is_resolved")
 	}
-	if *is.IsResolved || is.IsMuted {
-		return true, nil
+	is := bugsinkIssue{Resolved: *raw.IsResolved, Muted: raw.IsMuted, Title: raw.Title + "\n" + raw.CalculatedType + ": " + raw.CalculatedValue}
+	if is.Resolved || is.Muted || raw.LastSeen == "" {
+		return is, nil
 	}
-	if is.LastSeen == "" {
-		return false, nil
-	}
-	lastSeen, err := time.Parse(time.RFC3339Nano, is.LastSeen)
+	lastSeen, err := time.Parse(time.RFC3339Nano, raw.LastSeen)
 	if err != nil {
-		return false, errors.New("bugsink issue_get " + issue + ": invalid last_seen")
+		return bugsinkIssue{}, errors.New("bugsink issue_get " + issue + ": invalid last_seen")
 	}
-	return time.Since(lastSeen) > bugsinkQuiet, nil
+	is.LastSeen = &lastSeen
+	return is, nil
 }
 
 // bugsinkKeyed: the gateway is configured and the bugsink connection takes calls with an active key. A variable so

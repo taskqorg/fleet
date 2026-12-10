@@ -16,3 +16,19 @@ SELECT coalesce(r.content::jsonb #> '{settings,errors,ignore}', '[]'::jsonb)::js
 -- The open problems of Bugsink issues, with their project ('' for none).
 SELECT id, reopened, cause::text AS cause, coalesce(project_id,'')::text AS project
  FROM problem WHERE cause LIKE @prefix::text || '%' AND state = 'open' ORDER BY seq;
+
+-- name: BugsinkClosedProblems :many
+-- The newest closed row of each Bugsink cause without an open row, closed as fixed or duplicate after since: the
+-- reopen check of the bugsink-resolved pass.
+SELECT id, cause::text AS cause, coalesce(project_id,'')::text AS project, closed_at::timestamptz AS closed_at,
+ close_reason::text AS close_reason, coalesce(data->>'bugsinkProject','')::text AS bugsink_project
+ FROM (SELECT DISTINCT ON (cause) * FROM problem WHERE cause LIKE @prefix::text || '%' AND state = 'closed'
+  ORDER BY cause, closed_at DESC) p
+ WHERE close_reason IN ('fixed','duplicate') AND closed_at > @since::timestamptz
+ AND NOT EXISTS (SELECT 1 FROM problem o WHERE o.cause = p.cause AND o.state = 'open') ORDER BY seq;
+
+-- name: BugsinkClosedProblemLock :one
+-- The checked closed row, still the newest of its cause and closed at the same time; no row when anything moved.
+SELECT p.id FROM problem p WHERE p.id = @id AND p.state = 'closed' AND p.closed_at = @closed_at::timestamptz
+ AND NOT EXISTS (SELECT 1 FROM problem o WHERE o.cause = p.cause AND o.id <> p.id AND (o.state = 'open' OR o.closed_at > p.closed_at))
+ FOR UPDATE OF p;
