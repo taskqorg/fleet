@@ -970,14 +970,14 @@ func hubArtifactIsText(mediaType string, data []byte) bool {
 
 // hubRequestedProjectID retains a PostgreSQL-safe requested projectId on refused tool_run rows without checking
 // whether the project exists, so privileged audits keep the target while RLS hides ungranted, nonexistent and
-// malformed project IDs identically from the caller. Malformed values map to "(malformed)" so they can never
-// collide with a real project ID.
+// malformed project IDs identically from the caller. Anything outside Fleet's project ID grammar (idPattern)
+// maps to "(malformed)" so it can never collide with a real project ID.
 func hubRequestedProjectID(projectID string) *string {
 	raw := strings.TrimSpace(projectID)
 	if raw == "" {
 		return nil
 	}
-	if !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) || utf8.RuneCountInString(raw) > 128 {
+	if !idPattern.MatchString(raw) {
 		malformed := "(malformed)"
 		return &malformed
 	}

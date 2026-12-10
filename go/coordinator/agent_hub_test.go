@@ -1039,6 +1039,10 @@ func TestAgentAccessHubArtifactGet(t *testing.T) {
 	binPayload := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00, 0x01, 0x80, 0x90}
 	binArtID, binHash, _, _ := seedArtifact("cs-ok", "shot.png", "image/png", binPayload)
 
+	// Valid UTF-8 text/plain artifact containing an embedded NUL byte (must fall back to base64 so JSON serialization preserves bytes).
+	nulTextPayload := []byte("line1\x00line2")
+	nulTextArtID, nulTextHash, _, _ := seedArtifact("cs-ok", "nul.txt", "text/plain", nulTextPayload)
+
 	// Oversized artifact (> agentHubMaxArtifactBytes).
 	bigPayload := bytes.Repeat([]byte("A"), agentHubMaxArtifactBytes+1)
 	bigArtID, _, _, _ := seedArtifact("cs-ok", "too-big.txt", "text/plain", bigPayload)
@@ -1198,6 +1202,23 @@ func TestAgentAccessHubArtifactGet(t *testing.T) {
 		t.Fatalf("binary decode/sha256 mismatch: err=%v got=%s want=%s", err, sha256hex(decoded), binHash)
 	}
 
+	// 3b. Valid UTF-8 text/plain containing NUL: falls back to base64 and preserves exact bytes.
+	gotNulText, _ := callArtifact(55, "cs-ok", nulTextArtID)
+	if gotNulText.IsError || len(gotNulText.Content) != 1 {
+		t.Fatalf("NUL text artifact_get failed: %+v", gotNulText)
+	}
+	var nulTextReply hubArtifactGetReply
+	if err := json.Unmarshal([]byte(gotNulText.Content[0].Text), &nulTextReply); err != nil {
+		t.Fatalf("decode NUL text artifact reply: %v", err)
+	}
+	if nulTextReply.Encoding != "base64" || nulTextReply.Sha256 != nulTextHash {
+		t.Fatalf("unexpected NUL text artifact reply: encoding=%s sha256=%s", nulTextReply.Encoding, nulTextReply.Sha256)
+	}
+	nulDecoded, err := base64.StdEncoding.DecodeString(nulTextReply.Content)
+	if err != nil || !bytes.Equal(nulDecoded, nulTextPayload) || sha256hex(nulDecoded) != nulTextHash {
+		t.Fatalf("NUL text decode/sha256 mismatch: err=%v got=%x want=%x", err, nulDecoded, nulTextPayload)
+	}
+
 	// 4. Oversized artifact (> 1 MiB) is refused with a clear size limit error.
 	gotBig, _ := callArtifact(6, "cs-ok", bigArtID)
 	if !gotBig.IsError || len(gotBig.Content) != 1 || !strings.Contains(gotBig.Content[0].Text, "exceeding") {
@@ -1249,8 +1270,8 @@ func TestAgentAccessHubArtifactGet(t *testing.T) {
 			errCount++
 		}
 	}
-	if okCount != 3 || errCount != 7 || errByProj["cs-ok"] != 3 || errByProj["ungranted"] != 1 || errByProj["no-such-project"] != 1 || errByProj["(malformed)"] != 1 || errByProj["secret-off"] != 1 {
-		t.Fatalf("recorded artifact_get tool_run counts: ok=%d err=%d byProj=%v, want ok=3 err=7 cs-ok=3 ungranted=1 no-such-project=1 (malformed)=1 secret-off=1", okCount, errCount, errByProj)
+	if okCount != 4 || errCount != 7 || errByProj["cs-ok"] != 3 || errByProj["ungranted"] != 1 || errByProj["no-such-project"] != 1 || errByProj["(malformed)"] != 1 || errByProj["secret-off"] != 1 {
+		t.Fatalf("recorded artifact_get tool_run counts: ok=%d err=%d byProj=%v, want ok=4 err=7 cs-ok=3 ungranted=1 no-such-project=1 (malformed)=1 secret-off=1", okCount, errCount, errByProj)
 	}
 
 	// Caller-visible recent calls must include Simon's cs-ok calls while treating ungranted, nonexistent and malformed project refusals identically (all hidden).
@@ -1269,7 +1290,7 @@ func TestAgentAccessHubArtifactGet(t *testing.T) {
 			t.Fatalf("caller-visible recent calls disclosed ungranted, nonexistent or malformed project refusal: %+v", c)
 		}
 	}
-	if simonCSOk != 6 {
-		t.Fatalf("caller-visible cs-ok artifact_get count = %d, want 6", simonCSOk)
+	if simonCSOk != 7 {
+		t.Fatalf("caller-visible cs-ok artifact_get count = %d, want 7", simonCSOk)
 	}
 }
