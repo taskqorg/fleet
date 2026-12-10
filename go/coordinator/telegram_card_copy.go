@@ -307,9 +307,26 @@ func telegramMaterialWait(text, lang string) string {
 }
 
 func telegramAcceptanceSummary(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, lang string) (string, error) {
+	withNotice := func(summary string) string {
+		if data.FailedCheckExecutionID == "" {
+			return summary
+		}
+		failed := telegramCardExcerpt(strings.TrimSpace(data.FailedCheckSummary), 400)
+		if failed == "" {
+			return summary
+		}
+		notice := "not checked: " + failed
+		if strings.Contains(summary, notice) {
+			return summary
+		}
+		if summary == "" {
+			return notice
+		}
+		return summary + "\n" + notice
+	}
 	if p := data.presentation(lang); p != nil {
 		if summary := telegramAcceptanceOutcome(p.Summary); summary != "" {
-			return telegramCardSubstance(summary), nil
+			return withNotice(telegramCardSubstance(summary)), nil
 		}
 	}
 	offered, err := q.db().TaskAcceptanceContext(q.ctx(), []string{row.ID})
@@ -340,12 +357,12 @@ func telegramAcceptanceSummary(q *Request, row db.TelegramPrivateDecisionsRow, d
 	summary = telegramCardSubstance(firstString(summary, source))
 	if summary == "" {
 		if row.TaskOutcome == "" {
-			return say(lang, "decisionNoOutcome", ""), nil
+			return withNotice(say(lang, "decisionNoOutcome", "")), nil
 		}
 		summary = say(lang, "decisionExpected", telegramCardSubstance(row.TaskOutcome))
 	}
 	if lang == "ru" {
 		summary += " (" + say(lang, "decisionSourceLanguage", "") + ")"
 	}
-	return summary, nil
+	return withNotice(summary), nil
 }

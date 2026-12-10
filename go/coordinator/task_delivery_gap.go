@@ -55,9 +55,6 @@ func planRecoveryDeliveredGap(q *Request, t db.Task) (deliveredGap, error) {
 	if err != nil {
 		return deliveredGap{}, err
 	}
-	if check == "" {
-		return deliveredGap{}, fail(409, "The task has no required delivery live check")
-	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return deliveredGap{}, errAcceptanceDeliveryProof
@@ -71,6 +68,15 @@ func planRecoveryDeliveredGap(q *Request, t db.Task) (deliveredGap, error) {
 	pr, err := scopedRetainedDelivery(q, proof)
 	if err != nil {
 		return deliveredGap{}, err
+	}
+	if check == "" {
+		if registeredLiveCheck(t) != nil {
+			return deliveredGap{}, fail(409, "Expected a delivery live check governed by the ordinary verification policy")
+		}
+		if !taskDeliveryInstalled(pr) {
+			return deliveredGap{}, errAcceptanceDeliveryProof
+		}
+		return deliveredGap{}, fail(409, "This task has no typed live check; installation already counts as verified. Use offer.")
 	}
 	key := taskDeliveryCheckKey(t, check, pr)
 	if proof.VerificationKey != key {

@@ -1,12 +1,16 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // Exercise the recovery preview and apply against the same retained delivery.
@@ -35,7 +39,7 @@ func TestProblemRecoverInstalledDeliveryGap(t *testing.T) {
 		{name: "explicit human acceptance", attempt: "human", blocked: "requires human acceptance"},
 		{name: "later required original", attempt: "required", blocked: "Newer work needs its own result evidence"},
 		{name: "later draft with a different head", attempt: "draft", blocked: "Newer work needs its own result evidence"},
-		{name: "no required check", attempt: "no requirement", blocked: "no required delivery live check"},
+		{name: "no required check", attempt: "no requirement", blocked: "This task has no typed live check; installation already counts as verified. Use offer."},
 		{name: "independent result destination", attempt: "independent", publisherOnly: true, blocked: "No successful earlier work result"},
 		{name: "rollback", attempt: "rollback", blocked: "delivery proof"},
 	} {
@@ -204,6 +208,460 @@ func TestProblemRecoverInstalledDeliveryGap(t *testing.T) {
 				return err
 			}); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project = "fleet"
+	const bot, dutyRun = "failed-check-offer-duty", "failed-check-offer-duty-run"
+	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
+		"settings": doc{"id": project, "name": project, "contextFiles": []string{"rules.md"},
+			"repos": []doc{{"remote": "https://github.com/taskqorg/fleet.git"}}, "integration": doc{"autoAccept": true}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented delivery fixture."}},
+	}}, e.ownerHeaders(), &doc{})
+	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ($1,$2,$3,1)`, bot, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+		VALUES ($1,1,'Duty','Recovery','pm','','','','UTC',true,'{"problems":{"system":true}}')`, bot)
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,bot_id,directed_by)
+		VALUES ($1,'agent_run','running','confirmed',$2,$3)`, dutyRun, bot, testOwnerEmail)
+	const failedSummary = "Managed Chromium returned HTTP 500 on System > Triggers.\nAll eight dark/light checks failed."
+
+	for _, tc := range []struct {
+		name                  string
+		visual                bool
+		publisherReport       bool
+		longSummary           bool
+		typedCheck            string
+		registeredCheck       bool
+		tailStartedBefore     bool
+		tailAbandoned         bool
+		tailRequiredOriginal  bool
+		tailRuleArtifact      bool
+		reviewByOtherRun      bool
+		newerRequiredOriginal bool
+		newerRepublish        bool
+		cancelledMergeObs     bool
+		hostlessPublish       bool
+		expectOffer           bool
+		expectDutyRefused     bool
+		verifySecondFailed    bool
+	}{
+		{name: "prose-only visual", visual: true, expectOffer: true, expectDutyRefused: true, verifySecondFailed: true},
+		{name: "prose-only visual with cancelled merge observation", visual: true, cancelledMergeObs: true, expectOffer: true},
+		{name: "prose-only non-visual", reviewByOtherRun: true, expectOffer: true, expectDutyRefused: true},
+		{name: "prose-only non-visual with publisher report", publisherReport: true, expectOffer: true, expectDutyRefused: true},
+		{name: "prose-only non-visual with long summary", publisherReport: true, longSummary: true, expectOffer: true},
+		{name: "failed turn started before publisher ended", visual: true, tailStartedBefore: true, expectOffer: false},
+		{name: "abandoned verification turn", visual: true, tailAbandoned: true, expectOffer: false},
+		{name: "failed turn stored required original", tailRequiredOriginal: true, expectOffer: false},
+		{name: "failed turn stored task-rule artifact", tailRuleArtifact: true, expectOffer: false},
+		{name: "newer primary run with required original", newerRequiredOriginal: true, expectOffer: false},
+		{name: "intervening republish of different head", newerRepublish: true, expectOffer: false},
+		{name: "hostless publish_draft receipt", publisherReport: true, hostlessPublish: true, expectOffer: false},
+		{name: "typed live check", typedCheck: "Verify the installed route on prod", expectOffer: false},
+		{name: "registered live check", visual: true, registeredCheck: true, expectOffer: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, session, publisher, tail := newID(), newID(), newID(), newID()
+			now := time.Now().UTC().Truncate(time.Second)
+			merged := now.Add(-2 * time.Hour)
+			pr := installedRecoveryTestPR(session, merged)
+			req := doc{"visualImpact": "nonvisual"}
+			if tc.visual {
+				req["visualImpact"] = "visual"
+			}
+			if tc.typedCheck != "" {
+				req["liveCheck"] = tc.typedCheck
+			}
+			if tc.registeredCheck {
+				req["liveCheckRegistration"] = doc{
+					"request": doc{"taskId": task},
+					"receipt": doc{"executionId": tail},
+				}
+			}
+			if tc.tailRuleArtifact {
+				req["artifacts"] = []string{"report.json"}
+			}
+			sql := func(query string, args ...any) { lifecycleSQL(t, e, query, args...) }
+			sql(`INSERT INTO task (id,title,project_id,state,wait_reason,directed_by,expected_outcome,completion_requirements)
+				VALUES ($1,'Invented installed prose-check task',$2,'waiting',$3,$4,'Check System > Triggers after deploy.',$5)`,
+				task, project, awaitingResult, testOwnerEmail, jsonBytes(req))
+			sql(`INSERT INTO session (id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)`, session, task, project, testOwnerEmail)
+			if tc.visual {
+				sql(`INSERT INTO question (id,kind,project_id,task_id,text,state,answer,answered_by,answered_at,data)
+					VALUES ($1,'operator_decision',$2,$3,'Select design option','answered','A',$4,$5,$6)`,
+					newID(), project, task, testOwnerEmail, merged.Add(-10*time.Minute),
+					jsonBytes(doc{"designOffer": doc{"revision": 1}, "designBuildExecution": publisher}))
+			}
+			pubData := doc{}
+			if tc.publisherReport {
+				pubData["report"] = doc{"outcome": "succeeded", "summary": "Published and merged PR. Not checked: mobile layout"}
+			}
+			sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+				VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,
+				publisher, task, session, project, testOwnerEmail, merged.Add(-5*time.Minute), merged.Add(-time.Minute), jsonBytes(pubData))
+			reviewSource := publisher
+			if tc.reviewByOtherRun {
+				reviewSource = newID()
+				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+					VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,'{}')`,
+					reviewSource, task, session, project, testOwnerEmail, merged.Add(-45*time.Second), merged.Add(-30*time.Second))
+			}
+			if tc.newerRequiredOriginal {
+				newerRun := newID()
+				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+					VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,'{}')`,
+					newerRun, task, session, project, testOwnerEmail, merged.Add(10*time.Second), merged.Add(30*time.Second))
+				sql(`INSERT INTO artifact (id,project_id,execution_id,task_id,scope,name,media_type,size,content_hash,state,role,required)
+					VALUES ($1,$2,$3,$4,'prod','report.json','application/json',2,'sha256:newer','stored','original',true)`,
+					newID(), project, newerRun, task)
+			}
+			var republishRun string
+			if tc.newerRepublish {
+				republishRun = newID()
+				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+					VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,'{}')`,
+					republishRun, task, session, project, testOwnerEmail, merged.Add(10*time.Second), merged.Add(30*time.Second))
+			}
+			var mergeObsRun string
+			if tc.cancelledMergeObs {
+				mergeObsRun = newID()
+				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+					VALUES ($1,'agent_run',$2,$3,$4,'cancelled','confirmed',$5,$6,$7,'{}')`,
+					mergeObsRun, task, session, project, testOwnerEmail, merged.Add(10*time.Second), merged.Add(30*time.Second))
+			}
+			tailStart := merged.Add(time.Minute)
+			if tc.tailStartedBefore {
+				tailStart = merged.Add(-2 * time.Minute)
+			}
+			summaryText := failedSummary
+			if tc.longSummary {
+				summaryText = strings.Repeat("Check failed on line.\n", 240) + "Final failure detail at end of report."
+			}
+			if tc.tailAbandoned {
+				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,problem,directed_by,started_at,ended_at,data)
+					VALUES ($1,'agent_run',$2,$3,$4,'failed','unconfirmed','unknown:abandoned',$5,$6,$7,'{}')`,
+					tail, task, session, project, testOwnerEmail, tailStart, now.Add(-time.Minute))
+			} else {
+				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+					VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,
+					tail, task, session, project, testOwnerEmail, tailStart, now.Add(-time.Minute),
+					jsonBytes(doc{"report": doc{"outcome": "failed", "summary": summaryText}}))
+			}
+			if tc.tailRequiredOriginal {
+				sql(`INSERT INTO artifact (id,project_id,execution_id,task_id,scope,name,media_type,size,content_hash,state,role,required)
+					VALUES ($1,$2,$3,$4,'prod','tail-report.json','application/json',2,'sha256:tail','stored','original',true)`,
+					newID(), project, tail, task)
+			}
+			if tc.tailRuleArtifact {
+				sql(`INSERT INTO artifact (id,project_id,execution_id,task_id,scope,name,media_type,size,content_hash,state,role,required)
+					VALUES ($1,$2,$3,$4,'prod','report.json','application/json',2,'sha256:pub','stored','original',false)`,
+					newID(), project, publisher, task)
+				sql(`INSERT INTO artifact (id,project_id,execution_id,task_id,scope,name,media_type,size,content_hash,state,role,required)
+					VALUES ($1,$2,$3,$4,'prod','report.json','application/json',3,'sha256:tail-new','stored','original',false)`,
+					newID(), project, tail, task)
+			}
+			if tc.cancelledMergeObs {
+				sql(`INSERT INTO artifact (id,project_id,execution_id,task_id,scope,name,media_type,size,content_hash,state,role,required)
+					VALUES ($1,$2,$3,$4,'prod','verify-diag.png','image/png',4,'sha256:diag','stored','original',false)`,
+					newID(), project, tail, task)
+			}
+			if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+				extra := auditExtra{ProjectID: ptr(project)}
+				pubReceipt := doc{
+					"sourceExecutionId": publisher, "commandId": "invented", "baseBranch": "main",
+					"provider": "github", "host": "github.com", "kind": "pull_request", "state": "OPEN",
+					"branch": pr.Branch, "number": pr.Number, "headSha": pr.HeadSHA,
+				}
+				if tc.hostlessPublish {
+					delete(pubReceipt, "host")
+				}
+				if err := audit(q, "publishing:"+pr.Repo, "publish_draft", nil, pubReceipt, extra); err != nil {
+					return err
+				}
+				if republishRun != "" {
+					if err := audit(q, "publishing:"+pr.Repo, "republish_draft", nil, doc{
+						"sourceExecutionId": republishRun, "commandId": "invented-republish", "baseBranch": "main",
+						"provider": "github", "host": "github.com", "kind": "pull_request", "state": "OPEN",
+						"branch": pr.Branch, "number": pr.Number, "headSha": strings.Repeat("d", 40),
+					}, extra); err != nil {
+						return err
+					}
+				}
+				if mergeObsRun != "" {
+					if err := audit(q, "publishing:"+pr.Repo, "status", nil, doc{
+						"sourceExecutionId": mergeObsRun, "commandId": "invented-merge-obs", "baseBranch": "main",
+						"provider": "github", "host": "github.com", "kind": "pull_request", "state": "MERGED",
+						"branch": pr.Branch, "number": pr.Number, "headSha": pr.HeadSHA,
+					}, extra); err != nil {
+						return err
+					}
+				}
+				if !tc.visual {
+					if err := audit(q, "forge:"+pr.Repo, "code-review", nil, doc{
+						"taskId": task, "repo": pr.Repo, "host": "github.com",
+						"branch": pr.Branch, "headSha": pr.HeadSHA, "sourceExecutionId": reviewSource,
+					}, extra); err != nil {
+						return err
+					}
+				}
+				row, err := taskLoad(q, task)
+				if err != nil {
+					return err
+				}
+				if err := retainTaskDelivery(q, row, pr); err != nil {
+					return err
+				}
+				return taskRecoveryProblem(q, row, tail, session, failedSummary, "delivery")
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			if tc.typedCheck != "" {
+				key := deliveryCheckKey(task, tc.typedCheck, pr)
+				sql(`INSERT INTO task_delivery_verification (verification_key,task_id,project_id,execution_id,deadline,attempt)
+					VALUES ($1,$2,$3,$4,$5,1)`, key, task, project, tail, merged.Add(deliveryCheckWindow))
+			}
+
+			var beforeKey string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT verification_key FROM task_delivery_result WHERE task_id=$1`, task).Scan(&beforeKey); err != nil {
+				t.Fatal(err)
+			}
+
+			// With no operator, the automatic wake path still refuses to settle or offer.
+			runLifecycleWake(t, e, "task:"+task, time.Now().UTC().Add(time.Second))
+			var state string
+			var openOffers int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state,
+				(SELECT count(*) FROM question q WHERE q.task_id=t.id AND q.kind='acceptance' AND q.state='open')
+				FROM task t WHERE t.id=$1`, task).Scan(&state, &openOffers); err != nil {
+				t.Fatal(err)
+			}
+			if state != "waiting" || openOffers != 0 {
+				t.Fatalf("automatic wake settled without operator: state=%s openOffers=%d", state, openOffers)
+			}
+
+			problem := assertTaskRecoveryProblem(t, e, task, "delivery", "")
+			var preview contract.ProblemGetReply
+			e.opInto(t, "problem_get", doc{"id": problem}, e.ownerHeaders(), &preview)
+			if preview.Recovery == nil {
+				t.Fatal("missing recovery eligibility")
+			}
+			offerIdx := slices.IndexFunc(preview.Recovery.Actions, func(a contract.ProblemRecoveryAction) bool {
+				return a.Action == "offer"
+			})
+			if offerIdx < 0 {
+				t.Fatal("missing offer action")
+			}
+			offerAction := preview.Recovery.Actions[offerIdx]
+
+			if !tc.expectOffer {
+				if offerAction.Status == "eligible" {
+					t.Fatalf("expected offer refused, preview=%+v", offerAction)
+				}
+				status, body := e.callJSON(t, "POST", "/api/ops/problem_recover",
+					doc{"id": problem, "action": "offer", "reason": "Operator offer attempt"}, e.ownerHeaders())
+				if status != 409 {
+					t.Fatalf("expected 409 for refused offer, got %d %v", status, body)
+				}
+				if tc.hostlessPublish {
+					if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+						q.person = &Person{Email: testOwnerEmail, Owner: true}
+						q.agent = "execution:" + dutyRun
+						_, err := e.app.runOp(q, "problem_recover", jsonBytes(doc{"id": problem, "action": "offer", "reason": "Duty offer attempt"}), nil)
+						return err
+					}); err == nil {
+						t.Fatal("expected duty bot offer on hostless publish receipt to be refused")
+					}
+				}
+				if tc.registeredCheck {
+					gapStatus, gapBody := e.callJSON(t, "POST", "/api/ops/problem_recover",
+						doc{"id": problem, "action": "complete_with_gap", "reason": "Check registered gap refusal"}, e.ownerHeaders())
+					if gapStatus != 409 || gapBody["message"] != "Expected a delivery live check governed by the ordinary verification policy" {
+						t.Fatalf("unexpected complete_with_gap response for registered live check: %d %v", gapStatus, gapBody)
+					}
+				}
+				var afterKey string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT verification_key FROM task_delivery_result WHERE task_id=$1`, task).Scan(&afterKey); err != nil {
+					t.Fatal(err)
+				}
+				if afterKey != beforeKey {
+					t.Fatalf("verification_key changed: %q -> %q", beforeKey, afterKey)
+				}
+				return
+			}
+
+			// complete_with_gap must direct the operator to use offer.
+			gapStatus, gapBody := e.callJSON(t, "POST", "/api/ops/problem_recover",
+				doc{"id": problem, "action": "complete_with_gap", "reason": "Check gap refusal"}, e.ownerHeaders())
+			if gapStatus != 409 || gapBody["message"] != "This task has no typed live check; installation already counts as verified. Use offer." {
+				t.Fatalf("unexpected complete_with_gap response: %d %v", gapStatus, gapBody)
+			}
+
+			// Assigned duty bot and operator-directed non-bot agent runs must not use the operator-only offer.
+			if tc.expectDutyRefused {
+				for _, callerRun := range []string{dutyRun, publisher} {
+					if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+						q.person = &Person{Email: testOwnerEmail, Owner: true}
+						q.agent = "execution:" + callerRun
+						raw, err := e.app.runOp(q, "problem_get", jsonBytes(doc{"id": problem}), nil)
+						if err != nil {
+							return err
+						}
+						var agentPreview contract.ProblemGetReply
+						if err := json.Unmarshal(jsonBytes(raw), &agentPreview); err != nil {
+							return err
+						}
+						if agentPreview.Recovery != nil {
+							for _, a := range agentPreview.Recovery.Actions {
+								if a.Action == "offer" && a.Status == "eligible" {
+									return fmt.Errorf("agent run %s saw offer as eligible", callerRun)
+								}
+							}
+						}
+						if _, err := e.app.runOp(q, "problem_recover", jsonBytes(doc{"id": problem, "action": "offer", "reason": "Agent offer attempt"}), nil); err == nil {
+							return fmt.Errorf("agent run %s offer unexpectedly succeeded", callerRun)
+						}
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+
+			if offerAction.Status != "eligible" {
+				t.Fatalf("expected offer eligible, preview=%+v reason=%q", offerAction, deref(offerAction.Reason))
+			}
+			var recoverReply contract.ProblemRecoverReply
+			e.opInto(t, "problem_recover",
+				doc{"id": problem, "action": "offer", "reason": "Offer installed publisher result"}, e.ownerHeaders(), &recoverReply)
+			if deref(recoverReply.QuestionId) == "" {
+				t.Fatalf("expected acceptance questionId, got %+v", recoverReply)
+			}
+
+			var qText, qExec, qState string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text, coalesce(execution_id,''), state FROM question WHERE id=$1`,
+				*recoverReply.QuestionId).Scan(&qText, &qExec, &qState); err != nil {
+				t.Fatal(err)
+			}
+			if qState != "open" || qExec != publisher || !strings.Contains(qText, "not checked: "+summaryText) {
+				t.Fatalf("unexpected acceptance question: state=%s exec=%s (want %s) textLen=%d", qState, qExec, publisher, len(qText))
+			}
+
+			// Subsequent lifecycle wake keeps the operator's open offer intact.
+			if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+				return wakeTask(q, task)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runLifecycleWake(t, e, "task:"+task, time.Now().UTC().Add(2*time.Second))
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id=$1`, *recoverReply.QuestionId).Scan(&qState); err != nil {
+				t.Fatal(err)
+			}
+			if qState != "open" {
+				t.Fatalf("lifecycle wake withdrew operator offer: state=%s", qState)
+			}
+
+			if tc.verifySecondFailed {
+				secondFailed := newID()
+				const secondSummary = "Second failed verification turn."
+				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+					VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,
+					secondFailed, task, session, project, testOwnerEmail, now.Add(-30*time.Second), now,
+					jsonBytes(doc{"report": doc{"outcome": "failed", "summary": secondSummary}}))
+				if code, _ := e.callJSON(t, "POST", "/api/ops/questions_answer",
+					doc{"questionId": *recoverReply.QuestionId, "answer": "accepted"}, e.ownerHeaders()); code != 409 {
+					t.Fatalf("expected 409 answering stale offer after second failed turn, got %d", code)
+				}
+				if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+					row, err := taskLoad(q, task)
+					if err != nil {
+						return err
+					}
+					return taskRecoveryProblem(q, row, secondFailed, session, secondSummary, "delivery")
+				}); err != nil {
+					t.Fatal(err)
+				}
+				var secondReply contract.ProblemRecoverReply
+				e.opInto(t, "problem_recover",
+					doc{"id": problem, "action": "offer", "reason": "Re-offer after second failed turn"}, e.ownerHeaders(), &secondReply)
+				if deref(secondReply.QuestionId) == "" || *secondReply.QuestionId == *recoverReply.QuestionId {
+					t.Fatalf("expected fresh acceptance question after second failed turn, got %+v", secondReply)
+				}
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id=$1`, *recoverReply.QuestionId).Scan(&qState); err != nil {
+					t.Fatal(err)
+				}
+				if qState != "withdrawn" {
+					t.Fatalf("expected stale offer withdrawn when re-offered after second failed turn, got %s", qState)
+				}
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM question WHERE id=$1`, *secondReply.QuestionId).Scan(&qText); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(qText, "not checked: "+secondSummary) {
+					t.Fatalf("expected refreshed summary in new offer, got %q", qText)
+				}
+				recoverReply = secondReply
+			}
+
+			// An agent cannot accept the failed-check offer; human acceptance is required.
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				q.person = &Person{Email: testOwnerEmail, Owner: true}
+				q.agent = "execution:" + dutyRun
+				_, err := e.app.runOp(q, "questions_answer", jsonBytes(doc{"questionId": *recoverReply.QuestionId, "answer": "accepted"}), nil)
+				return err
+			}); err == nil {
+				t.Fatal("expected agent acceptance of failed-check offer to be refused")
+			} else if denied := (*HTTPError)(nil); !errors.As(err, &denied) || denied.Code != 403 {
+				t.Fatalf("expected 403 refusing agent acceptance, got %v", err)
+			}
+
+			// Telegram decision card summary must retain the not-checked warning even when the publisher reported success.
+			if tc.publisherReport {
+				var qData []byte
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data FROM question WHERE id=$1`, *recoverReply.QuestionId).Scan(&qData); err != nil {
+					t.Fatal(err)
+				}
+				var tgData telegramDecisionData
+				if err := json.Unmarshal(qData, &tgData); err != nil {
+					t.Fatal(err)
+				}
+				var tgSummary string
+				if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+					var err error
+					tgSummary, err = telegramAcceptanceSummary(q, db.TelegramPrivateDecisionsRow{
+						ID: *recoverReply.QuestionId, Text: qText,
+					}, tgData, "en")
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if tc.longSummary {
+					if !strings.Contains(tgSummary, "not checked: Check failed on line.") || len([]rune(tgSummary)) > 1000 {
+						t.Fatalf("telegram acceptance summary was not bounded: len=%d", len([]rune(tgSummary)))
+					}
+				} else if !strings.Contains(tgSummary, "not checked: "+summaryText) {
+					t.Fatalf("telegram acceptance summary omitted failed-check warning: %q", tgSummary)
+				}
+			}
+
+			// Human operator can accept the offer and complete the task.
+			if code, body := e.callJSON(t, "POST", "/api/ops/questions_answer",
+				doc{"questionId": *recoverReply.QuestionId, "answer": "accepted"}, e.ownerHeaders()); code != 200 {
+				t.Fatalf("accepting operator offer failed: %d %v", code, body)
+			}
+			var finalState, afterKey string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state, r.verification_key
+				FROM task t JOIN task_delivery_result r ON r.task_id=t.id WHERE t.id=$1`, task).Scan(&finalState, &afterKey); err != nil {
+				t.Fatal(err)
+			}
+			if finalState != "completed" {
+				t.Fatalf("expected completed after accepting offer, got %s", finalState)
+			}
+			if afterKey != beforeKey {
+				t.Fatalf("verification_key changed: %q -> %q", beforeKey, afterKey)
 			}
 		})
 	}

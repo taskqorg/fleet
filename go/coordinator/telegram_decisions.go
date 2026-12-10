@@ -16,28 +16,30 @@ import (
 )
 
 type telegramDecisionData struct {
-	answerEligibility     string
-	blockedAnswers        []string
-	TaskFailureTriage     *taskFailureTriage                     `json:"taskFailureTriage"`
-	HumanOnly             bool                                   `json:"humanOnly"`
-	StallEscalation       bool                                   `json:"stallEscalation"`
-	StallActions          []string                               `json:"stallActions"`
-	StallTaskCode         string                                 `json:"stallTaskCode"`
-	StallCardEvidence     []string                               `json:"stallCardEvidence"`
-	InboxRussianRequested bool                                   `json:"inboxRussianRequested"`
-	RecommendationBot     string                                 `json:"recommendationBot"`
-	InboxPresentation     *contract.TelegramDecisionPresentation `json:"inboxPresentation"`
-	InboxRecommendation   *contract.QuestionRecommendation       `json:"inboxRecommendation"`
-	DesignOffer           *designSeal                            `json:"designOffer"`
-	ProductChoice         *contract.ProductChoice                `json:"productChoice"`
-	Approval              *approvalScope                         `json:"approval"`
-	DeliveryAuthority     *contract.DeliveryAuthorityDecision    `json:"deliveryAuthority"`
-	Access                json.RawMessage                        `json:"access"`
-	SiteAccessKeys        []string                               `json:"siteAccessKeys"`
-	BudgetAsk             json.RawMessage                        `json:"budgetAsk"`
-	Escalation            string                                 `json:"escalation"`
-	ArtifactIDs           []string                               `json:"artifactIds"`
-	Delivery              *deliveryMergedPR                      `json:"delivery"`
+	answerEligibility      string
+	blockedAnswers         []string
+	TaskFailureTriage      *taskFailureTriage                     `json:"taskFailureTriage"`
+	HumanOnly              bool                                   `json:"humanOnly"`
+	StallEscalation        bool                                   `json:"stallEscalation"`
+	StallActions           []string                               `json:"stallActions"`
+	StallTaskCode          string                                 `json:"stallTaskCode"`
+	StallCardEvidence      []string                               `json:"stallCardEvidence"`
+	InboxRussianRequested  bool                                   `json:"inboxRussianRequested"`
+	RecommendationBot      string                                 `json:"recommendationBot"`
+	InboxPresentation      *contract.TelegramDecisionPresentation `json:"inboxPresentation"`
+	InboxRecommendation    *contract.QuestionRecommendation       `json:"inboxRecommendation"`
+	DesignOffer            *designSeal                            `json:"designOffer"`
+	ProductChoice          *contract.ProductChoice                `json:"productChoice"`
+	Approval               *approvalScope                         `json:"approval"`
+	DeliveryAuthority      *contract.DeliveryAuthorityDecision    `json:"deliveryAuthority"`
+	Access                 json.RawMessage                        `json:"access"`
+	SiteAccessKeys         []string                               `json:"siteAccessKeys"`
+	BudgetAsk              json.RawMessage                        `json:"budgetAsk"`
+	Escalation             string                                 `json:"escalation"`
+	ArtifactIDs            []string                               `json:"artifactIds"`
+	Delivery               *deliveryMergedPR                      `json:"delivery"`
+	FailedCheckExecutionID string                                 `json:"failedCheckExecutionId"`
+	FailedCheckSummary     string                                 `json:"failedCheckSummary"`
 }
 
 func telegramDecisionKind(row db.TelegramPrivateDecisionsRow, data telegramDecisionData) string {

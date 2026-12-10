@@ -502,14 +502,32 @@ SELECT EXISTS (
   ))
  ))
  AND (
-  x.kind='agent_run' AND x.state='succeeded' AND x.observation='confirmed' AND x.data->>'report' IS NULL
+  x.kind='agent_run' AND x.observation='confirmed'
+  AND (
+   x.state='succeeded' AND x.data->>'report' IS NULL
+   OR ($4::boolean
+    AND base.ended_at IS NOT NULL AND (x.started_at IS NULL OR x.started_at>=base.ended_at)
+    AND (
+     x.state='failed'
+     OR x.state='succeeded' AND x.data->'report'->>'outcome'='failed'
+     OR x.state='cancelled' AND x.data->>'report' IS NULL AND EXISTS (
+      SELECT 1 FROM audit_log a
+      WHERE a.project_id=x.project_id AND lower(a.target)=lower('publishing:' || $5::text) AND a.field='status'
+       AND lower(coalesce(a.value->>'host',''))=lower($6::text)
+       AND a.value->>'sourceExecutionId'=x.id AND a.value->>'commandId'<>''
+       AND coalesce(a.value->>'error','')='' AND a.value->>'state'='MERGED'
+       AND a.value->>'number'=$7::text AND a.value->>'branch'=$8::text
+       AND a.value->>'headSha'=$9::text
+     )
+    ))
+  )
   AND x.project_id=base.project_id
   AND coalesce(x.data->'refusedArtifacts','[]'::jsonb)='[]'::jsonb
   AND coalesce(x.data->'requiredArtifacts','[]'::jsonb) <@ coalesce(base.data->'requiredArtifacts','[]'::jsonb)
   AND NOT EXISTS (
    SELECT 1 FROM artifact a WHERE a.execution_id=x.id AND a.role='original'
     AND a.tombstoned_at IS NULL AND a.state<>'deleted'
-    AND (NOT $4::boolean OR a.required)
+    AND (NOT $10::boolean OR a.required)
     AND NOT EXISTS (
      SELECT 1 FROM artifact b WHERE b.execution_id=base.id AND b.role='original'
       AND b.tombstoned_at IS NULL AND b.state='stored' AND a.state='stored'
@@ -520,25 +538,37 @@ SELECT EXISTS (
   AND NOT EXISTS (
    SELECT 1 FROM audit_log a
    WHERE a.project_id=x.project_id AND split_part(a.target,':',1)='publishing'
-    AND a.field='publish_draft' AND a.value->>'sourceExecutionId'=x.id
+    AND (a.field='publish_draft' OR $4::boolean AND a.field='republish_draft') AND a.value->>'sourceExecutionId'=x.id
     AND coalesce(a.value->>'error','')=''
-    AND (a.value->>'branch' IS DISTINCT FROM $5::text
-     OR a.value->>'headSha' IS DISTINCT FROM $6::text)
+    AND (a.value->>'branch' IS DISTINCT FROM $8::text
+     OR a.value->>'headSha' IS DISTINCT FROM $9::text)
   )
   AND x.ended_at IS NOT NULL
-  AND ($7::boolean OR x.ended_at>=$8::timestamptz OR (
-   $9::boolean AND base.problem='unknown:abandoned'
-   AND base.state='failed' AND base.observation='unconfirmed' AND x.session_id=base.session_id
-   AND x.ended_at>=$10::timestamptz
-   AND EXISTS (
-   SELECT 1 FROM audit_log a
-   WHERE a.project_id=x.project_id AND a.target='publishing:taskqorg/fleet' AND a.field='status'
-    AND a.value->>'sourceExecutionId'=x.id AND a.value->>'commandId'<>''
-    AND coalesce(a.value->>'error','')='' AND a.value->>'state'='MERGED'
-    AND a.value->>'provider'='github' AND a.value->>'host'='github.com'
-    AND a.value->>'kind'='pull_request' AND a.value->>'baseBranch'='main'
-    AND a.value->>'number'=$11::text AND a.value->>'branch'=$5::text
-    AND a.value->>'headSha'=$6::text
+  AND ($11::boolean OR x.ended_at>=$12::timestamptz OR (
+   x.ended_at>=$13::timestamptz
+   AND (
+    $14::boolean AND base.problem='unknown:abandoned'
+    AND base.state='failed' AND base.observation='unconfirmed' AND x.session_id=base.session_id
+    AND EXISTS (
+     SELECT 1 FROM audit_log a
+     WHERE a.project_id=x.project_id AND a.target='publishing:taskqorg/fleet' AND a.field='status'
+      AND a.value->>'sourceExecutionId'=x.id AND a.value->>'commandId'<>''
+      AND coalesce(a.value->>'error','')='' AND a.value->>'state'='MERGED'
+      AND a.value->>'provider'='github' AND a.value->>'host'='github.com'
+      AND a.value->>'kind'='pull_request' AND a.value->>'baseBranch'='main'
+      AND a.value->>'number'=$7::text AND a.value->>'branch'=$8::text
+      AND a.value->>'headSha'=$9::text
+    )
+    OR $4::boolean AND x.state='cancelled' AND x.data->>'report' IS NULL
+    AND EXISTS (
+     SELECT 1 FROM audit_log a
+     WHERE a.project_id=x.project_id AND lower(a.target)=lower('publishing:' || $5::text) AND a.field='status'
+      AND lower(coalesce(a.value->>'host',''))=lower($6::text)
+      AND a.value->>'sourceExecutionId'=x.id AND a.value->>'commandId'<>''
+      AND coalesce(a.value->>'error','')='' AND a.value->>'state'='MERGED'
+      AND a.value->>'number'=$7::text AND a.value->>'branch'=$8::text
+      AND a.value->>'headSha'=$9::text
+    )
    )
   ))
  ) IS NOT TRUE
@@ -549,14 +579,17 @@ type TaskDeliveryGapHasNewerWorkParams struct {
 	ResultID           string
 	TaskID             *string
 	AttemptIds         []string
-	AllowDiagnostics   bool
+	AllowFailedChecks  bool
+	Repo               string
+	Host               string
+	Number             string
 	Branch             string
 	Head               string
+	AllowDiagnostics   bool
 	OrdinaryFollowups  bool
 	InstalledAt        pgtype.Timestamptz
-	AllowMergeFollowup bool
 	MergedAt           pgtype.Timestamptz
-	Number             string
+	AllowMergeFollowup bool
 }
 
 // The selected result must be the last primary work apart from these exact
@@ -567,14 +600,17 @@ func (q *Queries) TaskDeliveryGapHasNewerWork(ctx context.Context, arg TaskDeliv
 		arg.ResultID,
 		arg.TaskID,
 		arg.AttemptIds,
-		arg.AllowDiagnostics,
+		arg.AllowFailedChecks,
+		arg.Repo,
+		arg.Host,
+		arg.Number,
 		arg.Branch,
 		arg.Head,
+		arg.AllowDiagnostics,
 		arg.OrdinaryFollowups,
 		arg.InstalledAt,
-		arg.AllowMergeFollowup,
 		arg.MergedAt,
-		arg.Number,
+		arg.AllowMergeFollowup,
 	)
 	var column_1 bool
 	err := row.Scan(&column_1)
@@ -678,6 +714,45 @@ type TaskDeliveryProofRekeyParams struct {
 func (q *Queries) TaskDeliveryProofRekey(ctx context.Context, arg TaskDeliveryProofRekeyParams) error {
 	_, err := q.db.Exec(ctx, taskDeliveryProofRekey, arg.VerificationKey, arg.TaskID)
 	return err
+}
+
+const taskDeliveryPublisher = `-- name: TaskDeliveryPublisher :one
+SELECT coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')::text AS execution_id
+FROM audit_log a
+JOIN execution e ON e.id = coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
+WHERE a.project_id=$1::text AND lower(a.target)=lower('publishing:' || $2::text)
+ AND a.field IN ('publish_draft','republish_draft') AND coalesce(a.value->>'error','')=''
+ AND lower(coalesce(a.value->>'host',''))=lower($3::text)
+ AND a.value->>'branch'=$4::text AND a.value->>'headSha'=$5::text
+ AND a.value->>'number'=$6::text
+ AND e.task_id=$7::text AND e.project_id=$1::text
+ AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+ORDER BY a.seq DESC LIMIT 1
+`
+
+type TaskDeliveryPublisherParams struct {
+	ProjectID string
+	Repo      string
+	Host      string
+	Branch    string
+	HeadSha   string
+	Number    string
+	TaskID    string
+}
+
+func (q *Queries) TaskDeliveryPublisher(ctx context.Context, arg TaskDeliveryPublisherParams) (string, error) {
+	row := q.db.QueryRow(ctx, taskDeliveryPublisher,
+		arg.ProjectID,
+		arg.Repo,
+		arg.Host,
+		arg.Branch,
+		arg.HeadSha,
+		arg.Number,
+		arg.TaskID,
+	)
+	var execution_id string
+	err := row.Scan(&execution_id)
+	return execution_id, err
 }
 
 const taskDeliveryReviewPublisher = `-- name: TaskDeliveryReviewPublisher :one
