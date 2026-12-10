@@ -278,6 +278,7 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 			data.QuestionIDs = signals.questions.questionIDs
 			data.QuestionCodes = signals.questions.questionCodes
 			data.Questions = signals.questions.instances
+			p.PreserveDataKey = ptr("coveredQuestionIds")
 		}
 		if f.Rule == indexCoverageRule {
 			data.IndexCoverageFirst = signals.indices.evidence

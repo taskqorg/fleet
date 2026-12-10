@@ -1021,7 +1021,14 @@ func TestReaderWatchD4Rules(t *testing.T) {
 		t.Fatalf("counting action should clear silent reader-watch, got %d (%v)", silentOpen, err)
 	}
 
-	// 4. Two silent task-recovery Problems with NO eligible action share ONE held task against their rule.
+	// 4. Two silent task-recovery Problems with NO eligible action share ONE held task against their rule,
+	//    ignoring a same-title non-held queued task, and legacy reader-watch ownership is cleared on refresh.
+	exec(`INSERT INTO task (id, project_id, title, state, directed_by)
+		VALUES ('t-unheld-same-title', 'fleet', 'Reader watch: no eligible action for task-recovery:missing_result', 'queued', $1)`, testOwnerEmail)
+	var unheldCode string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM task WHERE id = 't-unheld-same-title'`).Scan(&unheldCode); err != nil {
+		t.Fatal(err)
+	}
 	for _, id := range []string{"t-noact-1", "t-noact-2"} {
 		exec(`INSERT INTO task (id, project_id, title, state, directed_by) VALUES ($1, 'fleet', 'Blocked task', 'in_progress', $2)`, id, testOwnerEmail)
 		exec(`INSERT INTO session (id, project_id, task_id, directed_by) VALUES ('s-'||$1, 'fleet', $1, $2)`, id, testOwnerEmail)
@@ -1040,8 +1047,33 @@ func TestReaderWatchD4Rules(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT work FROM problem WHERE id = 'p-t-noact-2'`).Scan(&work2); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(work1, "T-") || work1 != work2 {
-		t.Fatalf("expected both blocked Problems of same rule to share one held task, got %q and %q", work1, work2)
+	if !strings.HasPrefix(work1, "T-") || work1 != work2 || work1 == unheldCode {
+		t.Fatalf("expected both blocked Problems of same rule to share one NEW held task (not unheld %q), got %q and %q", unheldCode, work1, work2)
+	}
+	// Legacy HAL0 ownership on a reader-watch Problem is cleared on refresh.
+	exec(`UPDATE problem SET owner_bot_id = $1, wake_reason = 'changed' WHERE cause = 'problem:reader-unavailable:recovery-blocked' AND state = 'open'`, botID)
+	exec(`UPDATE problem SET work = '' WHERE id = 'p-t-noact-1'`)
+	write(problemsWatch)
+	var rwOwner, rwWake *string
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT owner_bot_id, wake_reason FROM problem WHERE cause = 'problem:reader-unavailable:recovery-blocked' AND state = 'open'`,
+	).Scan(&rwOwner, &rwWake); err != nil || rwOwner != nil || rwWake != nil {
+		t.Fatalf("legacy reader-watch owner/wake not cleared on refresh: owner=%v wake=%v (%v)", rwOwner, rwWake, err)
+	}
+	// Reopening a linked task-recovery Problem at same severity must fall back to working, never watching.
+	write(func(q *Request) error {
+		if err := problemClose(q, "problem:task-recovery:t-noact-1:missing_result"); err != nil {
+			return err
+		}
+		_, err := problemRaiseID(q, "task-recovery", Problem{
+			Cause: "problem:task-recovery:t-noact-1:missing_result", Text: "Returned",
+			Data: map[string]string{"taskId": "t-noact-1", "executionId": "e-t-noact-1"},
+		})
+		return err
+	})
+	var recPhase string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT phase FROM problem WHERE id = 'p-t-noact-1'`).Scan(&recPhase); err != nil || recPhase != "working" {
+		t.Fatalf("reopened linked task-recovery phase = %q, want working (%v)", recPhase, err)
 	}
 	var ownerQ int
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE state = 'open' AND addressed_to = $1`, testOwnerEmail).Scan(&ownerQ); err != nil || ownerQ != 0 {

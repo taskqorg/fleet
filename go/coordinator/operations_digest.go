@@ -341,10 +341,9 @@ func (s operationsSignals) digest() string {
 	}
 	digest := fmt.Sprintf("Fleet operations digest\nActivity 3h: %s\nIndices 6h: %s\nFlow 24h: %s, %s\nStale YouTrack: %d\nStuck: %d clusters, %d victims",
 		firstString(strings.Join(activity, ", "), "no activity"), s.indices.summary(), s.flowSummary(), s.receiptSummary(), s.youtrack, len(s.clusters), victims)
-	digest += "\n" + s.questions.summary(950-len(digest)-1)
-	if rw := s.readerWatchSummary(); len(digest)+1+len(rw) < 950 {
-		digest += "\n" + rw
-	}
+	rw := s.readerWatchSummary()
+	qBudget := max(950-len(digest)-1-(len(rw)+1), 0)
+	digest += "\n" + s.questions.summary(qBudget) + "\n" + rw
 	for idx, cluster := range s.clusters {
 		line := fmt.Sprintf("\n%s %s: %s ×%d (%s)", digestLabel(firstString(cluster.Project, "system"), 24),
 			digestLabel(cluster.Source, 24), digestLabel(cluster.Reason, 64), cluster.Victims, clusterExamples(cluster.Examples))

@@ -327,6 +327,9 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 			}); err != nil {
 				return nil, err
 			}
+			if err := q.db().ProblemClearReaderWatchOwner(q.ctx(), id); err != nil {
+				return nil, err
+			}
 			fresh, err := q.db().ProblemGet(q.ctx(), id)
 			if err != nil {
 				return nil, err
@@ -371,8 +374,8 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 func readerWatchNoActionRuleKey(p db.ProblemsBotAddresseesRow) string {
 	if strings.HasPrefix(p.Cause, "problem:task-recovery:") {
 		parts := strings.Split(p.Cause, ":")
-		if len(parts) >= 4 && parts[3] != "" {
-			return "task-recovery:" + parts[3]
+		if len(parts) >= 4 && parts[len(parts)-1] != "" {
+			return "task-recovery:" + parts[len(parts)-1]
 		}
 	}
 	return firstString(p.Rule, p.Source)

@@ -135,8 +135,16 @@ func gapProblem(q *Request, c contract.AgentGapClass, text string) (*string, err
 			last = &t
 		}
 	}
-	id, err := problemRaiseID(q, gapSource, Problem{Cause: gapCause(c.Class), Text: text, Rule: "agent-gap", RefreshText: true,
-		Data: gapProblemData{c.Class, c.Count, ex}, Count: max(c.Count, 1), SeenAt: last})
+	cause := gapCause(c.Class)
+	p := Problem{Cause: cause, Text: text, Rule: "agent-gap", RefreshText: true,
+		Data: gapProblemData{c.Class, c.Count, ex}, Count: max(c.Count, 1), SeenAt: last}
+	if gapFamilyOf(c.Class) == "fleet-read" {
+		if err := acquireTxLock(q, "problems:"+cause); err != nil {
+			return nil, err
+		}
+		p.PreserveDataKey = ptr("executionIds")
+	}
+	id, err := problemRaiseID(q, gapSource, p)
 	if err != nil {
 		return nil, err
 	}

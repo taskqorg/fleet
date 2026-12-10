@@ -534,6 +534,9 @@ type fleetReadGapData struct {
 func raiseRunGap(q *Request, e db.Execution, class, text, detail string) error {
 	if gapFamilyOf(class) == "fleet-read" {
 		cause := gapCause(class)
+		if err := acquireTxLock(q, "problems:"+cause); err != nil {
+			return err
+		}
 		tool := strings.TrimPrefix(class, "fleet-read:")
 		if tool == class {
 			tool = ""

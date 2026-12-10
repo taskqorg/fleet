@@ -521,7 +521,7 @@ SELECT count(*)::bigint FROM task;
 -- name: TaskOpenHeldByTitle :one
 SELECT id, coalesce(code, id)::text AS code FROM task
 WHERE project_id = @project_id::text AND tombstoned_at IS NULL
-  AND state IN ('queued', 'in_progress', 'waiting', 'paused')
+  AND state = 'paused' AND pause_reason = 'held' AND held_by IS NOT NULL
   AND normalized_title = lower(btrim(regexp_replace(@title::text, '[[:space:]]+', ' ', 'g')))
 ORDER BY created_at, seq LIMIT 1;
 

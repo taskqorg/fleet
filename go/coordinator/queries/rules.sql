@@ -231,10 +231,10 @@ SELECT id, code, project_id, asked_at, is_open, blocker, escalation, asked_today
              OR (withdrawn AND closed_since_decision))
         AND NOT EXISTS (
           SELECT 1 FROM problem p
-          WHERE p.state = 'closed'
-            AND (
-              p.cause = sqlc.arg(cause_prefix)::text || ':' || questions.id
-              OR (p.cause = sqlc.arg(cause_prefix)::text AND coalesce(p.data->'questionIds', '[]'::jsonb) ? questions.id)
-            )
+          WHERE (p.cause = sqlc.arg(cause_prefix)::text AND coalesce(p.data->'coveredQuestionIds', '[]'::jsonb) ? questions.id)
+             OR (p.state = 'closed' AND (
+                  p.cause = sqlc.arg(cause_prefix)::text || ':' || questions.id
+                  OR (p.cause = sqlc.arg(cause_prefix)::text AND coalesce(p.data->'questionIds', '[]'::jsonb) ? questions.id)
+                ))
         )) AS finding
 FROM questions;

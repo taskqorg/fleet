@@ -35,6 +35,7 @@ UPDATE problem SET
      )
      THEN 'new'
    WHEN phase IN ('working', 'review', 'watching', 'snoozed') THEN phase
+   WHEN source = 'task-recovery' THEN 'working'
    ELSE 'watching'
  END,
  phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
@@ -124,8 +125,25 @@ UPDATE problem SET misses = @misses, text = coalesce(sqlc.narg(text), text),
 WHERE id = @id AND (misses <> @misses OR text <> sqlc.narg(text)::text OR data <> sqlc.narg(data)::jsonb);
 
 -- name: ProblemsClose :many
-UPDATE problem SET state = 'closed', closed_at = now(), close_reason = @reason::text
+UPDATE problem SET state = 'closed', closed_at = now(), close_reason = @reason::text,
+ data = CASE
+   WHEN cause = 'problem:digest:owner-question-routing' AND data ? 'questionIds' THEN
+     jsonb_set(data, '{coveredQuestionIds}', (
+       SELECT coalesce(jsonb_agg(DISTINCT qid), '[]'::jsonb)
+       FROM (
+         SELECT jsonb_array_elements_text(coalesce(data->'coveredQuestionIds', '[]'::jsonb)) AS qid
+         UNION
+         SELECT jsonb_array_elements_text(coalesce(data->'questionIds', '[]'::jsonb)) AS qid
+       ) u
+     ), true)
+   ELSE data
+ END
 WHERE id = ANY(@ids::text[]) AND state = 'open' RETURNING id;
+
+-- name: ProblemClearReaderWatchOwner :exec
+UPDATE problem SET owner_bot_id = NULL, wake_reason = NULL
+WHERE id = @id AND state = 'open' AND source = 'reader-watch'
+  AND (owner_bot_id IS NOT NULL OR wake_reason IS NOT NULL);
 
 -- name: ProblemsOpenOf :many
 -- Open problems holding one of causes, a cause starting with prefix, or a cause matching pattern.
@@ -543,7 +561,7 @@ UPDATE problem SET text = @text,
  quiet_wakes = CASE WHEN @wake::boolean THEN 0 ELSE quiet_wakes END WHERE id = @id AND state='open';
 
 -- name: ProblemsWakePending :one
-SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND owner_bot_id = @bot::text AND wake_reason IS NOT NULL
+SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = @bot::text AND wake_reason IS NOT NULL
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= @batch_at::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
       OR (stall_stage IN ('manager', 'system') AND stall_pass_id IS NULL))
@@ -555,7 +573,7 @@ SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' 
 -- name: ProblemsLockWakeBatch :many
 -- Re-read at admission, including after a split trigger pass. Leave concurrent writers' rows for the next pass.
 SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason FROM problem
-WHERE state = 'open' AND phase <> 'snoozed' AND owner_bot_id = @bot::text AND wake_reason IS NOT NULL
+WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = @bot::text AND wake_reason IS NOT NULL
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= @batch_at::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
       OR (stall_stage IN ('manager', 'system') AND stall_pass_id IS NULL))

@@ -400,6 +400,17 @@ func (q *Queries) ProblemBySeq(ctx context.Context, seq int64) (Problem, error) 
 	return i, err
 }
 
+const problemClearReaderWatchOwner = `-- name: ProblemClearReaderWatchOwner :exec
+UPDATE problem SET owner_bot_id = NULL, wake_reason = NULL
+WHERE id = $1 AND state = 'open' AND source = 'reader-watch'
+  AND (owner_bot_id IS NOT NULL OR wake_reason IS NOT NULL)
+`
+
+func (q *Queries) ProblemClearReaderWatchOwner(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, problemClearReaderWatchOwner, id)
+	return err
+}
+
 const problemDutyHealth = `-- name: ProblemDutyHealth :many
 SELECT b.id, coalesce(s.name, '')::text AS name, b.paused,
  (SELECT count(*) FROM trigger t WHERE t.bot_id = b.id AND t.enabled AND 'problem' = ANY(t.if_changed) AND coalesce(t.last_error, '') <> '')::int AS failing,
@@ -1114,6 +1125,7 @@ UPDATE problem SET
      )
      THEN 'new'
    WHEN phase IN ('working', 'review', 'watching', 'snoozed') THEN phase
+   WHEN source = 'task-recovery' THEN 'working'
    ELSE 'watching'
  END,
  phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
@@ -1483,7 +1495,19 @@ func (q *Queries) ProblemsBotAddressees(ctx context.Context) ([]ProblemsBotAddre
 }
 
 const problemsClose = `-- name: ProblemsClose :many
-UPDATE problem SET state = 'closed', closed_at = now(), close_reason = $1::text
+UPDATE problem SET state = 'closed', closed_at = now(), close_reason = $1::text,
+ data = CASE
+   WHEN cause = 'problem:digest:owner-question-routing' AND data ? 'questionIds' THEN
+     jsonb_set(data, '{coveredQuestionIds}', (
+       SELECT coalesce(jsonb_agg(DISTINCT qid), '[]'::jsonb)
+       FROM (
+         SELECT jsonb_array_elements_text(coalesce(data->'coveredQuestionIds', '[]'::jsonb)) AS qid
+         UNION
+         SELECT jsonb_array_elements_text(coalesce(data->'questionIds', '[]'::jsonb)) AS qid
+       ) u
+     ), true)
+   ELSE data
+ END
 WHERE id = ANY($2::text[]) AND state = 'open' RETURNING id
 `
 
@@ -1737,7 +1761,7 @@ func (q *Queries) ProblemsList(ctx context.Context, arg ProblemsListParams) ([]P
 
 const problemsLockWakeBatch = `-- name: ProblemsLockWakeBatch :many
 SELECT id, seq, phase, count, cause, text, coalesce(wake_reason, '')::text AS reason FROM problem
-WHERE state = 'open' AND phase <> 'snoozed' AND owner_bot_id = $1::text AND wake_reason IS NOT NULL
+WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND wake_reason IS NOT NULL
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= $2::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
       OR (stall_stage IN ('manager', 'system') AND stall_pass_id IS NULL))
@@ -1963,7 +1987,7 @@ func (q *Queries) ProblemsSummary(ctx context.Context) ([]ProblemsSummaryRow, er
 }
 
 const problemsWakePending = `-- name: ProblemsWakePending :one
-SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND owner_bot_id = $1::text AND wake_reason IS NOT NULL
+SELECT EXISTS(SELECT 1 FROM problem WHERE state = 'open' AND phase <> 'snoozed' AND source <> 'reader-watch' AND owner_bot_id = $1::text AND wake_reason IS NOT NULL
  AND (wake_reason <> 'changed' OR woken_at IS NULL OR woken_at + interval '30 seconds' <= $2::timestamptz
       OR source = 'bot-failures' OR question_id IS NOT NULL
       OR (stall_stage IN ('manager', 'system') AND stall_pass_id IS NULL))
