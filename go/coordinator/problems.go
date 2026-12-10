@@ -820,23 +820,31 @@ func problemUpdateOp(q *Request, r *contract.ProblemUpdateRequest) (contract.Pro
 		}
 		phase, deadline = ptr("snoozed"), &until
 	}
+	if phase != nil && *phase == "snoozed" && p.Source == "digest-rules" {
+		if bot, _ := problemCaller(q); bot != "" && (r.Note == nil || strings.TrimSpace(*r.Note) == "") {
+			return contract.ProblemUpdateReply{}, fail(400, "Snoozing a digest problem requires a note explaining the reason")
+		}
+	}
 	if phase != nil || r.Note != nil || r.Work != nil {
 		if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
 			ID: p.ID, Phase: phase, SnoozedUntil: tsOf(deadline), Note: r.Note, Work: r.Work, WakeOwner: q.agent == "",
 		}); err != nil {
 			return contract.ProblemUpdateReply{}, err
 		}
-		if phase != nil && (p.Phase == "snoozed" || *phase == "snoozed") {
-			target, extra := "problem:"+problemCode(p.Seq), auditExtra{ProjectID: p.ProjectID}
-			if p.Phase != *phase {
-				if err := audit(q, target, "phase", p.Phase, *phase, extra); err != nil {
-					return contract.ProblemUpdateReply{}, err
-				}
+		target, extra := "problem:"+problemCode(p.Seq), auditExtra{ProjectID: p.ProjectID}
+		if phase != nil && p.Phase != *phase {
+			if err := audit(q, target, "phase", p.Phase, *phase, extra); err != nil {
+				return contract.ProblemUpdateReply{}, err
 			}
-			if deref(formatTimePtr(p.SnoozedUntil)) != deref(formatTimePtr(deadline)) {
-				if err := audit(q, target, "snoozedUntil", formatTimePtr(p.SnoozedUntil), formatTimePtr(deadline), extra); err != nil {
-					return contract.ProblemUpdateReply{}, err
-				}
+		}
+		if phase != nil && (p.Phase == "snoozed" || *phase == "snoozed") && deref(formatTimePtr(p.SnoozedUntil)) != deref(formatTimePtr(deadline)) {
+			if err := audit(q, target, "snoozedUntil", formatTimePtr(p.SnoozedUntil), formatTimePtr(deadline), extra); err != nil {
+				return contract.ProblemUpdateReply{}, err
+			}
+		}
+		if r.Work != nil && p.Work != *r.Work {
+			if err := audit(q, target, "work", p.Work, *r.Work, extra); err != nil {
+				return contract.ProblemUpdateReply{}, err
 			}
 		}
 	}
@@ -1295,7 +1303,8 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 		return nil, nil, err
 	}
 	ids := make([]string, 0, len(rows))
-	lines := make([]string, 0, len(rows)+1)
+	lines := make([]string, 0, len(rows)+2)
+	hasDigest := false
 	for _, p := range rows {
 		what := "problem " + p.Phase
 		switch p.Reason {
@@ -1313,8 +1322,14 @@ func problemWakeBatch(q *Request, bot string, now time.Time) ([]string, []string
 		lines = append(lines, fmt.Sprintf("%s %s ×%d (cause %s, phase %s): %s",
 			what, problemCode(p.Seq), p.Count, p.Cause, p.Phase, cutRunes(p.Text, 300)))
 		ids = append(ids, p.ID)
+		if strings.HasPrefix(p.Cause, digestCausePrefix) {
+			hasDigest = true
+		}
 	}
 	lines = append(lines, "Work these here: problem_get for the evidence, then problem_update (phase, note, work) or problem_escalate. For a work stall, act in this pass. If only the Fleet owner can act, use problem_escalate with the evidence and recommendation. Fleet routes the linked escalation to Needs you and checks Telegram delivery. For task recovery, read the recovery eligibility in problem_get and check the task, execution and scoped publishing status before applying a control with problem_recover. For CI or delivery, investigate the evidence yourself and escalate only with deliveryAuthority for an owner-only choice; open a problem's own conversation only for a long investigation.")
+	if hasDigest {
+		lines = append(lines, "For problem:digest:* causes: link an existing task or create a held task in the Fleet project, then set watching or snooze with a reason.")
+	}
 	return lines, ids, nil
 }
 
