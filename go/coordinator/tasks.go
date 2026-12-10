@@ -1486,7 +1486,11 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	}
 	body := "Accept the result of: " + t.Title
 	if text != nil {
-		body = string([]rune(*text)[:min(len([]rune(*text)), 2000)])
+		if t.FailedCheckExecutionID != "" {
+			body = *text
+		} else {
+			body = string([]rune(*text)[:min(len([]rune(*text)), 2000)])
+		}
 	}
 	if err := withdrawUnsupportedAcceptanceOffers(q, t.ID); err != nil {
 		return "", err

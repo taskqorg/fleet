@@ -232,6 +232,7 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 		name               string
 		visual             bool
 		publisherReport    bool
+		longSummary        bool
 		typedCheck         string
 		registeredCheck    bool
 		tailStartedBefore  bool
@@ -242,6 +243,7 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 		{name: "prose-only visual", visual: true, expectOffer: true, expectDutyRefused: true, verifySecondFailed: true},
 		{name: "prose-only non-visual", expectOffer: true, expectDutyRefused: true},
 		{name: "prose-only non-visual with publisher report", publisherReport: true, expectOffer: true},
+		{name: "prose-only non-visual with long summary", publisherReport: true, longSummary: true, expectOffer: true},
 		{name: "failed turn started before publisher ended", visual: true, tailStartedBefore: true, expectOffer: false},
 		{name: "typed live check", typedCheck: "Verify the installed route on prod", expectOffer: false},
 		{name: "registered live check", visual: true, registeredCheck: true, expectOffer: false},
@@ -286,10 +288,14 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 			if tc.tailStartedBefore {
 				tailStart = merged.Add(-2 * time.Minute)
 			}
+			summaryText := failedSummary
+			if tc.longSummary {
+				summaryText = strings.Repeat("Check failed on line.\n", 240) + "Final failure detail at end of report."
+			}
 			sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
 				VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,
 				tail, task, session, project, testOwnerEmail, tailStart, now.Add(-time.Minute),
-				jsonBytes(doc{"report": doc{"outcome": "failed", "summary": failedSummary}}))
+				jsonBytes(doc{"report": doc{"outcome": "failed", "summary": summaryText}}))
 			if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
 				extra := auditExtra{ProjectID: ptr(project)}
 				if tc.visual {
@@ -412,8 +418,8 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 				*recoverReply.QuestionId).Scan(&qText, &qExec, &qState); err != nil {
 				t.Fatal(err)
 			}
-			if qState != "open" || qExec != publisher || !strings.Contains(qText, "not checked: "+failedSummary) {
-				t.Fatalf("unexpected acceptance question: state=%s exec=%s (want %s) text=%q", qState, qExec, publisher, qText)
+			if qState != "open" || qExec != publisher || !strings.Contains(qText, "not checked: "+summaryText) {
+				t.Fatalf("unexpected acceptance question: state=%s exec=%s (want %s) textLen=%d", qState, qExec, publisher, len(qText))
 			}
 
 			// Subsequent lifecycle wake keeps the operator's open offer intact.
@@ -503,22 +509,12 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 				}); err != nil {
 					t.Fatal(err)
 				}
-				if !strings.Contains(tgSummary, "not checked: "+failedSummary) {
+				if tc.longSummary {
+					if !strings.Contains(tgSummary, "not checked: Check failed on line.") || len([]rune(tgSummary)) > 1000 {
+						t.Fatalf("telegram acceptance summary was not bounded: len=%d", len([]rune(tgSummary)))
+					}
+				} else if !strings.Contains(tgSummary, "not checked: "+summaryText) {
 					t.Fatalf("telegram acceptance summary omitted failed-check warning: %q", tgSummary)
-				}
-				// A 5,000-char multiline failed summary stays bounded for Telegram closing edits.
-				tgData.FailedCheckSummary = strings.Repeat("Check failed on line.\n", 250)
-				if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
-					var err error
-					tgSummary, err = telegramAcceptanceSummary(q, db.TelegramPrivateDecisionsRow{
-						ID: *recoverReply.QuestionId, Text: qText,
-					}, tgData, "en")
-					return err
-				}); err != nil {
-					t.Fatal(err)
-				}
-				if !strings.Contains(tgSummary, "not checked: Check failed on line.") || len([]rune(tgSummary)) > 1000 {
-					t.Fatalf("telegram acceptance summary was not bounded: len=%d", len([]rune(tgSummary)))
 				}
 			}
 
