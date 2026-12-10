@@ -202,6 +202,24 @@ func workerDeliveryCompletion(q *Request, eid string) (deliveryRecoveryWork, err
 			baseBranch = firstString(cached.baseBranch, baseBranch)
 		}
 	}
+	checks, _ := publishingChecks(record, facts)
+	if record.Provider == "github" && record.Repo == githubPublicRepo {
+		checks = contract.ThreadDeliveryStageUnknown
+		for _, check := range facts.StatusCheckRollup {
+			stage, _ := observedPublishingCheck(firstString(check.Conclusion, check.State, check.Status))
+			if (check.Name == "go" || check.Name == "app") && stage == contract.ThreadDeliveryStageChecksFailed {
+				checks = stage
+				break
+			}
+		}
+	}
+	if !record.IsDraft && checks == contract.ThreadDeliveryStageChecksFailed {
+		msg := "The published change has a failed required check or pipeline. Read its current publishing status and resolve the failing check."
+		if base.Class == baseStateConflict {
+			msg = formatBaseAdvice(base, baseBranch, false) + "\n" + msg
+		}
+		return deliveryRecoveryWork{code: deliveryCheckFailed, evidence: msg}, nil
+	}
 	if base.Class == baseStateConflict {
 		return deliveryRecoveryWork{
 			code:     deliveryRebase,
@@ -215,20 +233,6 @@ func workerDeliveryCompletion(q *Request, eid string) (deliveryRecoveryWork, err
 			msg = advice + "\n" + msg
 		}
 		return deliveryRecoveryWork{code: deliveryDraft, evidence: msg}, nil
-	}
-	checks, _ := publishingChecks(record, facts)
-	if record.Provider == "github" && record.Repo == githubPublicRepo {
-		checks = contract.ThreadDeliveryStageUnknown
-		for _, check := range facts.StatusCheckRollup {
-			stage, _ := observedPublishingCheck(firstString(check.Conclusion, check.State, check.Status))
-			if (check.Name == "go" || check.Name == "app") && stage == contract.ThreadDeliveryStageChecksFailed {
-				checks = stage
-				break
-			}
-		}
-	}
-	if checks == contract.ThreadDeliveryStageChecksFailed {
-		return deliveryRecoveryWork{code: deliveryCheckFailed, evidence: "The published change has a failed required check or pipeline. Read its current publishing status and resolve the failing check."}, nil
 	}
 	ref := contract.RepoRef{Provider: record.Provider, Host: record.Host, Slug: record.Repo}
 	reviewed, err := deliveryRecoveryReviewed(q, deref(record.ProjectId), ref, record.Branch, record.HeadSha)

@@ -118,8 +118,8 @@ func (o deliveryRecoveryObservation) work(reviewed bool) deliveryRecoveryWork {
 	case o.draft:
 		return deliveryRecoveryWork{code: deliveryDraft, evidence: "The change is still a draft"}
 	case o.rebase || o.base.Class == baseStateBehind:
-		if o.base.Class == baseStateBehind {
-			return deliveryRecoveryWork{code: deliveryRebase, evidence: formatBaseAdvice(o.base, o.baseBranch, true)}
+		if advice := formatBaseAdvice(o.base, o.baseBranch, forgeRequiresUpToDate(o.base)); advice != "" {
+			return deliveryRecoveryWork{code: deliveryRebase, evidence: advice}
 		}
 		return deliveryRecoveryWork{code: deliveryRebase, evidence: "The forge reports " + o.mergeState}
 	case o.check != "":
@@ -447,7 +447,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			latestRow, lerr := q.db().DeliveryRecoveryLatest(q.ctx(), db.DeliveryRecoveryLatestParams{
 				Repo: target.ref.Slug, Branch: w.Branch, TaskTarget: "task:" + id, Change: key,
 			})
-			if lerr == nil && !latestRow.PushedAfter {
+			if lerr == nil && !latestRow.HeadChangedAfter {
 				var latestAdmission deliveryRecoveryAdmission
 				if err := json.Unmarshal(latestRow.Value, &latestAdmission); err != nil {
 					return err

@@ -112,15 +112,16 @@ func lookupDeliveryBaseObservation(projectID, provider, host, repo string, numbe
 	return cached, true
 }
 
-func lookupDeliveryBaseByHead(projectID, provider, host, repo, branch, head string) (cachedBaseObservation, bool) {
+func lookupDeliveryBaseByHead(projectID, provider, host, repo, branch, head string) (cachedBaseObservation, bool, bool) {
 	if projectID == "" || repo == "" || head == "" {
-		return cachedBaseObservation{}, false
+		return cachedBaseObservation{}, false, false
 	}
 	prefix := projectID + "|" + strings.ToLower(provider) + "|" + strings.ToLower(host) + "|" + strings.ToLower(repo) + "#"
 	deliveryBaseMu.Lock()
 	defer deliveryBaseMu.Unlock()
 	var best cachedBaseObservation
 	found := false
+	matchedKeys := 0
 	for k, v := range deliveryBaseObs {
 		if !strings.HasPrefix(k, prefix) || v.obs.Head != head {
 			continue
@@ -128,12 +129,16 @@ func lookupDeliveryBaseByHead(projectID, provider, host, repo, branch, head stri
 		if branch != "" && v.branch != "" && v.branch != branch {
 			continue
 		}
+		matchedKeys++
 		if !found || v.obs.ReadAt.After(best.obs.ReadAt) {
 			best = v
 			found = true
 		}
 	}
-	return best, found
+	if matchedKeys > 1 {
+		return cachedBaseObservation{}, false, true
+	}
+	return best, found, false
 }
 
 // headBaseAdvice reads the latest existing publishing or delivery observation for one PR/MR head
@@ -159,12 +164,29 @@ func headBaseAdvice(q *Request, projectID, provider, host, repo, branch, prNumbe
 			best = baseStateFromPublishingRecord(record, facts, publishingRecordReadAt(record, row.At))
 			bestBranch = firstString(deref(record.BaseBranch), "main")
 			hasBest = true
+			if prNumber == "" && record.Number > 0 {
+				prNumber = strconv.FormatInt(record.Number, 10)
+			}
 		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
-	if cached, ok := lookupDeliveryBaseByHead(projectID, provider, host, repo, branch, headSha); ok {
-		if !hasBest || cached.obs.ReadAt.After(best.ReadAt) {
+	if prNumber != "" {
+		if n, perr := strconv.ParseInt(prNumber, 10, 64); perr == nil && n > 0 {
+			if cached, ok := lookupDeliveryBaseObservation(projectID, provider, host, repo, n, headSha); ok {
+				if !hasBest || cached.obs.ReadAt.After(best.ReadAt) {
+					best = cached.obs
+					bestBranch = firstString(cached.baseBranch, bestBranch)
+					hasBest = true
+				}
+			}
+		}
+	} else {
+		cached, ok, ambiguous := lookupDeliveryBaseByHead(projectID, provider, host, repo, branch, headSha)
+		if ambiguous {
+			return formatBaseUnknown(headSha), nil
+		}
+		if ok && (!hasBest || cached.obs.ReadAt.After(best.ReadAt)) {
 			best = cached.obs
 			bestBranch = firstString(cached.baseBranch, bestBranch)
 			hasBest = true

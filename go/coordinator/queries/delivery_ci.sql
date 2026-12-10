@@ -45,7 +45,18 @@ SELECT a.value,
    AND p.value->>'branch' = sqlc.arg(branch)::text
    AND coalesce(p.value->>'error', '') = ''
    AND p.seq > a.seq
- )::boolean AS pushed_after
+   AND coalesce(p.value->>'headSha', '') <> ''
+   AND p.value->>'headSha' <> coalesce((
+    SELECT prev.value->>'headSha' FROM audit_log prev
+    WHERE prev.target = 'publishing:' || sqlc.arg(repo)::text
+     AND prev.project_id = a.project_id
+     AND prev.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+     AND prev.value->>'branch' = sqlc.arg(branch)::text
+     AND coalesce(prev.value->>'error', '') = ''
+     AND prev.seq <= a.seq
+    ORDER BY prev.seq DESC LIMIT 1
+   ), '')
+ )::boolean AS head_changed_after
 FROM audit_log a
 WHERE a.target = sqlc.arg(task_target)::text AND a.field = 'delivery-recovery-admission'
  AND a.value->>'change' = sqlc.arg(change)::text
@@ -112,8 +123,8 @@ SELECT coalesce((SELECT at FROM base), latest.at) AS at,
  (latest.value
   || coalesce((SELECT jsonb_build_object('mergeable', rec_mergeable) FROM base WHERE coalesce(rec_mergeable, '') <> ''), '{}'::jsonb)
   || jsonb_build_object('result',
-      coalesce(latest.value->'result', '{}'::jsonb)
-      || coalesce((SELECT result FROM ci), '{}'::jsonb)
+      (coalesce(latest.value->'result', '{}'::jsonb) - 'mergeStateStatus' - 'mergeable' - 'has_conflicts' - 'observedAt')
+      || (coalesce((SELECT result FROM ci), '{}'::jsonb) - 'mergeStateStatus' - 'mergeable' - 'has_conflicts' - 'observedAt')
       || coalesce((
           SELECT jsonb_strip_nulls(jsonb_build_object(
             'mergeStateStatus', result->'mergeStateStatus',

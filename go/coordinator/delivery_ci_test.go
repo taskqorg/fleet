@@ -1205,7 +1205,7 @@ func TestDeliveryRecoveryDraftConflictAndFingerprint(t *testing.T) {
 	}
 
 	// Mixed deploy: legacy fingerprint from older coordinator does not reset the rung counter on the same head
-	// (even across a behind -> dirty flip), and resets to rung 0 once a new head is pushed.
+	// (even across a behind -> dirty flip or a same-head republish), and resets to rung 0 once a new head is pushed.
 	e := openTestCoordinator(t, false)
 	taskID, sid, runID := newID(), newID(), newID()
 	lifecycleTask(t, e, taskID, sid, runID, "succeeded")
@@ -1214,6 +1214,13 @@ func TestDeliveryRecoveryDraftConflictAndFingerprint(t *testing.T) {
 	branch := "fleet/" + sid
 	legacyFP := legacyRebaseFingerprint("behind")
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		if err := audit(q, "publishing:invented/repo", "publish_draft", nil, contract.PublishingHostRecord{
+			ProjectId: ptr("specq"), SourceExecutionId: &runID, Number: 99, State: "OPEN",
+			IsDraft: true, Provider: "github", Host: "github.com", Repo: "invented/repo",
+			Branch: branch, HeadSha: head1,
+		}, auditExtra{ProjectID: ptr("specq")}); err != nil {
+			return err
+		}
 		return audit(q, "task:"+taskID, "delivery-recovery-admission", nil, deliveryRecoveryAdmission{
 			Change: changeKey, Fingerprint: legacyFP, Rung: deliveryOtherHost, ExecutionID: runID,
 		}, auditExtra{ProjectID: ptr("specq")})
@@ -1231,7 +1238,7 @@ func TestDeliveryRecoveryDraftConflictAndFingerprint(t *testing.T) {
 				return err
 			}
 			var prev deliveryRecoveryAdmission
-			if !latestRow.PushedAfter {
+			if !latestRow.HeadChangedAfter {
 				var latest deliveryRecoveryAdmission
 				if err := json.Unmarshal(latestRow.Value, &latest); err != nil {
 					return err
@@ -1251,7 +1258,20 @@ func TestDeliveryRecoveryDraftConflictAndFingerprint(t *testing.T) {
 	if got := resolveMixedRung(fpDirty, "dirty"); got != deliveryStrongerClass {
 		t.Fatalf("mixed deploy same-head behind->dirty rung = %d, want %d (must not reset)", got, deliveryStrongerClass)
 	}
-	// Pushing a new head after the legacy admission must reset the rung to deliverySameSession.
+	// A same-head publish_draft after the legacy admission must NOT reset the rung.
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return audit(q, "publishing:invented/repo", "publish_draft", nil, contract.PublishingHostRecord{
+			ProjectId: ptr("specq"), SourceExecutionId: &runID, Number: 99, State: "OPEN",
+			IsDraft: true, Provider: "github", Host: "github.com", Repo: "invented/repo",
+			Branch: branch, HeadSha: head1,
+		}, auditExtra{ProjectID: ptr("specq")})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveMixedRung(fpDirty, "dirty"); got != deliveryStrongerClass {
+		t.Fatalf("mixed deploy after same-head publish_draft rung = %d, want %d (must not reset)", got, deliveryStrongerClass)
+	}
+	// Pushing a new head after the legacy admission MUST reset the rung to deliverySameSession.
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		return audit(q, "publishing:invented/repo", "publish_draft", nil, contract.PublishingHostRecord{
 			ProjectId: ptr("specq"), SourceExecutionId: &runID, Number: 99, State: "OPEN",
@@ -1262,7 +1282,7 @@ func TestDeliveryRecoveryDraftConflictAndFingerprint(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := resolveMixedRung(fpNewHead, "dirty"); got != deliverySameSession {
-		t.Fatalf("mixed deploy after new push rung = %d, want %d (must reset)", got, deliverySameSession)
+		t.Fatalf("mixed deploy after new head push rung = %d, want %d (must reset)", got, deliverySameSession)
 	}
 }
 
@@ -1365,6 +1385,59 @@ func TestWorkerDoneConflictAdviceBeforeReviewAndAccepted(t *testing.T) {
 			t.Fatalf("worker_done after base-only receipt = %+v, want deliveryCheckFailed", got)
 		}
 	})
+
+	t.Run("conflict does not bypass failed required check", func(t *testing.T) {
+		id, sid, run := newID(), newID(), newID()
+		lifecycleTask(t, e, id, sid, run, "running")
+		for _, pair := range []struct{ table, id string }{{"task", id}, {"session", sid}, {"execution", run}} {
+			lifecycleSQL(t, e, "UPDATE "+pair.table+" SET project_id='specq' WHERE id=$1", pair.id)
+		}
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			rec := contract.PublishingHostRecord{
+				ProjectId: ptr("specq"), SourceExecutionId: &run, Number: 1859, State: "OPEN",
+				IsDraft: false, Provider: "github", Host: "github.com", Repo: githubPublicRepo,
+				Branch: "fleet/" + sid, BaseBranch: ptr("main"), HeadSha: head,
+				Mergeable: ptr("CONFLICTING"),
+				Result:    json.RawMessage(`{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY","statusCheckRollup":[{"name":"go","status":"completed","conclusion":"failure"}],"observedAt":"2026-12-10T09:12:00Z"}`),
+			}
+			return audit(q, "publishing:"+githubPublicRepo, "status", nil, rec, auditExtra{ProjectID: ptr("specq")})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got := reportAsFixtureWorker(t, e, run, doc{"outcome": "succeeded"})
+		if got.Action != "rejected" || deref(got.Code) != string(deliveryCheckFailed) ||
+			!strings.Contains(deref(got.Reason), "base: conflicts with main") {
+			t.Fatalf("worker_done with conflict+failed CI = %+v, want deliveryCheckFailed with base-conflict line", got)
+		}
+	})
+
+	t.Run("newer checking without has_conflicts clears older conflict while keeping failed pipeline", func(t *testing.T) {
+		id, sid, run := newID(), newID(), newID()
+		lifecycleTask(t, e, id, sid, run, "running")
+		for _, pair := range []struct{ table, id string }{{"task", id}, {"session", sid}, {"execution", run}} {
+			lifecycleSQL(t, e, "UPDATE "+pair.table+" SET project_id='specq' WHERE id=$1", pair.id)
+		}
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			first := contract.PublishingHostRecord{
+				ProjectId: ptr("specq"), SourceExecutionId: &run, Number: 1860, State: "OPEN",
+				IsDraft: true, Provider: "gitlab", Host: "gitlab.example.com", Repo: "invented/repo",
+				Branch: "fleet/" + sid, BaseBranch: ptr("main"), HeadSha: head,
+				Result: json.RawMessage(`{"has_conflicts":true,"mergeStateStatus":"conflict","headPipeline":{"sha":"` + head + `","status":"failed"},"observedAt":"2026-12-10T09:10:00Z"}`),
+			}
+			if err := audit(q, "publishing:invented/repo", "status", nil, first, auditExtra{ProjectID: ptr("specq")}); err != nil {
+				return err
+			}
+			second := first
+			second.Result = json.RawMessage(`{"mergeStateStatus":"checking","observedAt":"2026-12-10T09:12:00Z"}`)
+			return audit(q, "publishing:invented/repo", "status", nil, second, auditExtra{ProjectID: ptr("specq")})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got := reportAsFixtureWorker(t, e, run, doc{"outcome": "succeeded"})
+		if got.Action != "rejected" || deref(got.Code) != string(deliveryDraft) {
+			t.Fatalf("worker_done after conflict->checking(no has_conflicts) = %+v, want normal draft rejection (not stale conflict)", got)
+		}
+	})
 }
 
 func TestPR1856TimelineReplay(t *testing.T) {
@@ -1402,7 +1475,8 @@ func TestPR1856TimelineReplay(t *testing.T) {
 		strings.Repeat("6", 40),
 	}
 
-	// Step 1: Head 1 published as draft without mergeability fields (as publish_draft records).
+	// Step 1: Head 1 published as draft without mergeability fields (as publish_draft records),
+	// and Run 1 requests Review #1 for head 1 and finishes its turn (pending becomes false).
 	readAt := time.Date(2026, 12, 10, 7, 50, 0, 0, time.UTC)
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		record := contract.PublishingHostRecord{
@@ -1415,16 +1489,20 @@ func TestPR1856TimelineReplay(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// Run 1 finishes; deliveryCIWorkerPoll now runs when the task has no pending work.
+	lifecycleSQL(t, e, "UPDATE execution SET state='succeeded', ended_at=$2 WHERE id=$1", run, readAt.Add(-time.Minute))
 
-	// Step 2: Delivery recovery observes draft + dirty on head 1 (as at ~07:50 UTC on #1856),
-	// producing rebase work even on a draft and caching the base observation.
+	// Step 2: deliveryCIWorkerPoll runs the real poll path (observeGitHubRecovery + admitDeliveryCIWorker)
+	// on draft + dirty head 1 (as at ~07:50 UTC on #1856).
 	ghTarget := deliveryRecoveryTarget{
 		ref: contract.RepoRef{Provider: "github", Host: "github.com", Slug: githubPublicRepo},
 		worker: db.DeliveryCIWorkersRow{
 			Number: "1856", Branch: branch, BaseBranch: "main", ProjectID: ptr("fleet"),
+			TaskID: &id, SessionID: &sid, ExecutionID: run,
 		},
+		sole: true,
 	}
-	obs, err := observeGitHubRecovery(t.Context(), ghTarget, func(ctx context.Context, tool string, fields map[string]string) ([]byte, error) {
+	pollRead := func(ctx context.Context, project, tool string, fields map[string]string) ([]byte, error) {
 		if tool != "pull_get" {
 			t.Fatalf("unexpected forge read %s", tool)
 		}
@@ -1435,15 +1513,12 @@ func TestPR1856TimelineReplay(t *testing.T) {
 		pr.Head.Repo.FullName, pr.Head.Ref, pr.Head.SHA = githubPublicRepo, branch, heads[0]
 		pr.Base.Ref = "main"
 		return jsonBytes(pr), nil
-	})
-	if err != nil {
-		t.Fatalf("observeGitHubRecovery: %v", err)
 	}
-	if w := obs.work(false); w.code != deliveryRebase || !strings.Contains(w.evidence, "draft; base: conflicts with main") {
-		t.Fatalf("recovery work on head 1 = %+v, want deliveryRebase with draft conflict advice", w)
+	if err := deliveryCIWorkerPoll(e.ctx, e.app, ghTarget, nil, pollRead); err != nil {
+		t.Fatalf("deliveryCIWorkerPoll: %v", err)
 	}
 
-	// Step 3: publishing_status on head 1 surfaces the base-conflict line using the existing observation (no forge read).
+	// Step 3: publishing_status on head 1 surfaces the base-conflict line from the poll observation (no forge read).
 	savedPub := pubRecords
 	pubRecords = map[string]cachedPublishingRecord{
 		"fleet|github|github.com|taskqorg/fleet#1856": {
@@ -1464,9 +1539,12 @@ func TestPR1856TimelineReplay(t *testing.T) {
 		t.Fatalf("publishing_status advice on head 1 = %q, want base-conflict line", deref(statusReply.Advice))
 	}
 
-	// Step 4: End-of-run completion check on head 1 sees the conflict (even though audit_log only had publish_draft),
-	// accepts the report, and delivers the base-conflict line before any second review request.
-	doneReply := reportAsFixtureWorker(t, e, run, doc{"outcome": "succeeded"})
+	// Step 4: Next worker turn on head 1 calling worker_done receives the base-conflict line (and report is accepted)
+	// before any second review request is made.
+	run2 := newID()
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,session_id,directed_by,started_at)
+		VALUES($1,'agent_run','running','confirmed','fleet',$2,$3,$4,now())`, run2, id, sid, testOwnerEmail)
+	doneReply := reportAsFixtureWorker(t, e, run2, doc{"outcome": "succeeded"})
 	if doneReply.Action != "accepted" || !strings.Contains(deref(doneReply.Reason), "base: conflicts with main") {
 		t.Fatalf("worker_done on head 1 = %+v, want accepted with base-conflict line before second review request", doneReply)
 	}
