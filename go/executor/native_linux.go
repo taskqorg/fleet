@@ -93,7 +93,11 @@ func execSceneChromium(args []string) error {
 
 // processIdentity is /proc/<pid>/stat field 22 (start time in clock ticks).
 func processIdentity(pid int) (string, error) {
-	s, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	return linuxProcessIdentity("/proc", pid)
+}
+
+func linuxProcessIdentity(proc string, pid int) (string, error) {
+	s, err := os.ReadFile(fmt.Sprintf("%s/%d/stat", proc, pid))
 	if err != nil {
 		return "", err
 	}

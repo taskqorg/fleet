@@ -70,7 +70,7 @@ func startTelemetry(root string, db *sql.DB, host string) {
 	}
 	obs.SetSink(appendSpan)
 	var memoryOnset hostMemoryOnset
-	memoryOnset.start()
+	memoryOnset.start(root, db)
 	maxBatches := spanOutboxMaxBatches()
 	errtrack.Go("telemetry.minute", func() {
 		prev := map[int]float64{}

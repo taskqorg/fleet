@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +21,7 @@ import (
 // must stay private and hierarchically charged descendants must count only once.
 func TestHostMemoryOnsetHeartbeat(t *testing.T) {
 	base := t.TempDir()
-	source := memoryOnsetSource{filepath.Join(base, "proc"), filepath.Join(base, "cgroup"), "invented-boot-id"}
+	source := memoryOnsetSource{proc: filepath.Join(base, "proc"), cgroups: filepath.Join(base, "cgroup"), boot: "invented-boot-id"}
 	write := func(path, value string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -177,4 +178,136 @@ func TestHostMemoryOnsetUnknown(t *testing.T) {
 	if hb.Attrs["missing.memory_onset"] != "no fresh synchronized sample" {
 		t.Fatalf("stale heartbeat status: %v", hb.Attrs)
 	}
+}
+
+// Exercise the join from an open launch and worker binding through the
+// collector to the retained sample, including gaps that could misattribute it.
+func TestHostMemoryOnsetScopeOwnership(t *testing.T) {
+	e, base := scriptExecutor(t)
+	source := memoryOnsetSource{
+		proc: filepath.Join(base, "proc"), cgroups: filepath.Join(base, "cgroup"),
+		boot: "invented-boot", root: base, db: e.db,
+	}
+	const execution = "d28a41eb-9139-44db-9e2c-c61c2910e51c"
+	dir := workerDirFor(base, execution)
+	unit := workerScope(dir)
+	slice := filepath.Join(source.cgroups, "user.slice", "user@invented.service", workerSlice)
+	scope := filepath.Join(slice, unit)
+	write := func(path, value string) {
+		t.Helper()
+		noErr(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		noErr(t, os.WriteFile(path, []byte(value), 0o600))
+	}
+	pid := strconv.Itoa(os.Getpid())
+	otherPID := strconv.Itoa(os.Getpid() + 1)
+	writeBirth := func(pid, birth string) {
+		write(filepath.Join(source.proc, pid, "stat"), pid+" (invented) S "+strings.Repeat("0 ", 18)+birth+"\n")
+	}
+	writeBirth(pid, "100")
+	writeBirth(otherPID, "200")
+	fixtureGroup := func(path string) {
+		write(filepath.Join(path, "memory.current"), "100")
+		write(filepath.Join(path, "cgroup.procs"), pid+"\n")
+		write(filepath.Join(path, "cgroup.stat"), "nr_descendants 0\nnr_dying_descendants 0\n")
+	}
+	write(filepath.Join(source.cgroups, "cgroup.controllers"), "memory")
+	fixtureGroup(scope)
+	// A matching leaf name elsewhere cannot claim the launch.
+	fixtureGroup(filepath.Join(source.cgroups, "user.slice", "user@other.service", workerSlice, unit))
+	fixtureGroup(filepath.Join(source.cgroups, "system.slice", "fleet-ci-vm.service"))
+	noErr(t, os.MkdirAll(dir, 0o700))
+	source.writeScopeBinding(dir, scope)
+	_, err := e.db.Exec("INSERT INTO commands(id,body) VALUES(?,?)", "cmd", "{}")
+	noErr(t, err)
+	noErr(t, e.launch(execution, "cmd", "session"))
+
+	info, err := os.Stat(scope)
+	noErr(t, err)
+	id := memoryGroupID(source.boot, scope, info)
+	first := source.read()
+	var sample *obs.Span
+	obs.SetSink(func(s *obs.Span) { sample = s })
+	defer obs.SetSink(nil)
+	check := func(before, after memoryEndpoint, want string) {
+		t.Helper()
+		memoryInterval{before, after}.record(context.Background())
+		owners := map[string]string{}
+		for k, v := range sample.Attrs {
+			if strings.HasSuffix(k, ".execution_id") {
+				owners[k] = v
+			}
+			if strings.Contains(k+" "+v, base) || strings.Contains(k+" "+v, unit) ||
+				strings.Contains(k+" "+v, "invented") {
+				t.Fatalf("private scope data escaped: %s", k)
+			}
+		}
+		switch {
+		case want != "" && len(owners) == 1 && owners["fleet.memory.cgroup."+want+".execution_id"] == execution:
+		case want == "" && len(owners) == 0:
+		default:
+			t.Fatalf("ownership attributes: %v, want execution on group %q", owners, want)
+		}
+	}
+
+	stable := source.read()
+	check(first, stable, id)
+	check(memoryEndpoint{}, first, "")
+	stale := stable
+	stale.start, stale.end = stale.start.Add(2*memoryCadence), stale.end.Add(2*memoryCadence)
+	check(first, stale, "")
+
+	write(filepath.Join(scope, "cgroup.procs"), pid+"\n"+otherPID+"\n")
+	changed := source.read()
+	check(first, changed, "")
+	write(filepath.Join(scope, "cgroup.procs"), otherPID+"\n"+pid+"\n")
+	check(changed, source.read(), id)
+	writeBirth(otherPID, "300") // PID list unchanged, but one member has been replaced.
+	check(changed, source.read(), "")
+	noErr(t, os.Remove(filepath.Join(source.proc, otherPID, "stat")))
+	check(changed, source.read(), "")
+	write(filepath.Join(scope, "cgroup.procs"), otherPID+"\n")
+	check(changed, source.read(), "")
+	fixtureGroup(scope)
+	noErr(t, os.Remove(filepath.Join(scope, "memory.current")))
+	check(first, source.read(), "")
+	fixtureGroup(scope)
+	write(filepath.Join(scope, "cgroup.stat"), "nr_descendants 1\nnr_dying_descendants 0\n")
+	fixtureGroup(filepath.Join(scope, "child.scope"))
+	nested := source.read()
+	check(first, nested, "")
+	if len(nested.groups) != len(first.groups) {
+		t.Fatal("hierarchical cut counted a child scope twice")
+	}
+	noErr(t, os.RemoveAll(filepath.Join(scope, "child.scope")))
+	write(filepath.Join(scope, "cgroup.stat"), "nr_descendants 0\nnr_dying_descendants 1\n")
+	check(first, source.read(), "")
+	fixtureGroup(scope)
+
+	reboot := source
+	reboot.boot = "another-invented-boot"
+	check(first, reboot.read(), "")
+	check(reboot.read(), reboot.read(), "") // A stale record remains unknown on the new boot.
+
+	// Keep the old directory allocated so the replacement must have a
+	// different kernel identity, despite using the same scope name and PID.
+	noErr(t, os.Rename(scope, filepath.Join(base, "retired-scope")))
+	fixtureGroup(scope)
+	replaced := source.read()
+	check(first, replaced, "")
+	check(replaced, source.read(), "")
+
+	source.writeScopeBinding(dir, scope)
+	bound := source.read()
+	info, err = os.Stat(scope)
+	noErr(t, err)
+	replacementID := memoryGroupID(source.boot, scope, info)
+	check(replaced, bound, "")
+	check(bound, source.read(), replacementID)
+	write(filepath.Join(dir, workerMemoryScopeFile), enc(workerMemoryScope{Group: replacementID, PID: os.Getpid(), Birth: "0"}))
+	check(bound, source.read(), "")
+	source.writeScopeBinding(dir, scope)
+	_, err = e.db.Exec("UPDATE commands SET terminal=1 WHERE id='cmd'")
+	noErr(t, err)
+	check(bound, source.read(), "")
+	check(first, stable, id)
 }
