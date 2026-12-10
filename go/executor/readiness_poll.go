@@ -295,12 +295,13 @@ func (c *hostReadinessCache) observeAll(
 		}
 		out = append(out, entry)
 	}
-	// Also emit confirmed host-level forge login verdicts (e.g. windows reporting a failed GitLab login
-	// even when local checkouts are GitHub-only; unknown transient errors are already excluded by forgeLoginReport).
+	// Also emit confirmed host-level forge login verdicts for forges configured in this host's own
+	// FLEET_FORGE_CONFIG_DIR / FLEET_FORGE_REPOSITORIES (excluding retired project targets and unknown errors).
+	localForges := localConfiguredForgeHosts()
 	for _, fl := range forgeLoginReport() {
 		provider := strings.ToLower(fl.Provider)
 		forgeHost := strings.ToLower(fl.Host)
-		if provider == "" || forgeHost == "" || seenHostForge[provider+"|"+forgeHost] {
+		if provider == "" || forgeHost == "" || seenHostForge[provider+"|"+forgeHost] || !localForges[provider+"|"+forgeHost] {
 			continue
 		}
 		seenHostForge[provider+"|"+forgeHost] = true
@@ -349,5 +350,33 @@ func (c *hostReadinessCache) observeAll(
 		}
 	}
 
+	return out
+}
+
+func localConfiguredForgeHosts() map[string]bool {
+	out := map[string]bool{}
+	store := os.Getenv("FLEET_FORGE_CONFIG_DIR")
+	if filepath.IsAbs(store) {
+		if isFile(filepath.Join(store, "hosts.yml")) {
+			out["github|github.com"] = true
+		}
+		for _, h := range glabConfiguredHosts(store) {
+			if h != "" {
+				out["gitlab|"+strings.ToLower(h)] = true
+			}
+		}
+	}
+	for _, raw := range strings.Split(os.Getenv("FLEET_FORGE_REPOSITORIES"), ",") {
+		h, _, ok := contract.ParseForgeRepoEntry(raw)
+		if !ok || h == "" {
+			continue
+		}
+		h = strings.ToLower(h)
+		if h == "github.com" {
+			out["github|github.com"] = true
+		} else {
+			out["gitlab|"+h] = true
+		}
+	}
 	return out
 }

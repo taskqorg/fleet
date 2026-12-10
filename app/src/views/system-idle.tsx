@@ -143,19 +143,17 @@ function AttentionRow(props: {
 
 const readinessFinding = (p: LedgerProblem): ReadinessFinding | undefined => {
   const explicit = (p.data as { readiness?: ReadinessFinding } | undefined)?.readiness;
-  if (explicit) {
-    const actor = p.ownerName ? `${p.ownerName} · ${explicit.actor}` : explicit.actor;
-    return { ...explicit, actor };
-  }
+  if (explicit) return explicit;
   if (p.rule === 'placement-defect') {
-    const [title, rest] = firstSentence(problemTitle(p.text));
+    const [first, rest] = firstSentence(p.text);
     const dest = problemDestination(p);
+    const remedy = rest.replace(/^Action:\s*/i, '').trim() || 'Inspect in Problems.';
     return {
       id: p.id,
-      title,
+      title: problemTitle(first),
       scope: p.projectId ?? 'System',
-      actor: p.ownerName ?? 'Operator',
-      remedy: rest || 'Inspect in Problems.',
+      actor: p.phase === 'escalated' || !p.ownerName ? 'Operator' : p.ownerName,
+      remedy,
       href: dest.href,
       label: dest.label,
     };

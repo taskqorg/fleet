@@ -290,7 +290,6 @@ func syncReadinessProblems(q *Request, now int64) error {
 	}
 	accountNameByID := map[string]string{}
 	bindingAccountName := map[string]string{} // host|binding -> account display name
-	hostPrimaryAccount := map[string]struct{ harness, name string }{}
 	for _, a := range accounts {
 		name := deref(a.Name)
 		if name == "" {
@@ -305,11 +304,6 @@ func syncReadinessProblems(q *Request, now int64) error {
 			if bn := deref(b.Binding); bn != "" {
 				bindingAccountName[h+"|"+bn] = name
 			}
-			if deref(b.Readiness) == "ready" {
-				if _, exists := hostPrimaryAccount[h]; !exists {
-					hostPrimaryAccount[h] = struct{ harness, name string }{harness: deref(a.Harness), name: name}
-				}
-			}
 		}
 	}
 
@@ -322,13 +316,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 		return err
 	}
 
-	// Collect projects configured per host for scope labeling and forge checks.
-	type hostProjectForge struct {
-		project   string
-		provider  string
-		forgeHost string
-	}
-	forgesByHost := map[string][]hostProjectForge{}
+	// Collect project targets configured per host so the executor can probe them without a second registry.
 	targetsByHost := map[string][]contract.HostReadinessTarget{}
 	if ids, err := projectIDs(q); err == nil {
 		for _, p := range ids {
@@ -341,7 +329,6 @@ func syncReadinessProblems(q *Request, now int64) error {
 				continue
 			}
 			cfg := agentView[runSettings](st)
-			needsForge := cfg.Execution != nil && cfg.Execution.Forge
 			for _, env := range cfg.Environments {
 				if env.HostID == "" {
 					continue
@@ -357,11 +344,6 @@ func syncReadinessProblems(q *Request, now int64) error {
 					if provider != "" && fhost != "" {
 						t.Forge = &provider
 						t.ForgeHost = &fhost
-						if needsForge || provider == "gitlab" {
-							forgesByHost[env.HostID] = append(forgesByHost[env.HostID], hostProjectForge{
-								project: p, provider: provider, forgeHost: fhost,
-							})
-						}
 					}
 				}
 				targetsByHost[env.HostID] = append(targetsByHost[env.HostID], t)
@@ -488,6 +470,19 @@ func syncReadinessProblems(q *Request, now int64) error {
 	}
 	sort.Strings(onlineIDs)
 
+	activeHostForge := map[string]bool{}
+	activeHostCheckout := map[string]bool{}
+	activeHostProject := map[string]bool{}
+	for h, ts := range targetsByHost {
+		for _, t := range ts {
+			activeHostProject[h+"|"+t.Project] = true
+			if t.Forge != nil && t.ForgeHost != nil && *t.Forge != "" && *t.ForgeHost != "" {
+				activeHostForge[h+"|"+t.Project+"|"+strings.ToLower(*t.Forge)+"|"+strings.ToLower(*t.ForgeHost)] = true
+			}
+			activeHostCheckout[h+"|"+t.Project+"|"+worktreeCheckoutKey(deref(t.CheckoutPath))] = true
+		}
+	}
+
 	confirmedStates := map[string]contract.ReadinessProbeState{}
 	for _, hostID := range onlineIDs {
 		o := onlineHosts[hostID]
@@ -495,12 +490,14 @@ func syncReadinessProblems(q *Request, now int64) error {
 		admin := readinessHostAdmin(platform)
 
 		// Track confirmed states per cause so hold() preserves Problems during remeasurement or omitted reports.
-		forgeReported := map[string]contract.ReadinessProbeState{}
 		for _, entry := range o.Readiness {
 			switch entry.Check {
 			case readinessCheckWorktreeWrite:
 				proj := deref(entry.Project)
 				checkoutKey := worktreeCheckoutKey(deref(entry.Target))
+				if proj != "" && activeHostProject[hostID+"|"+proj] && !activeHostCheckout[hostID+"|"+proj+"|"+checkoutKey] {
+					continue // skip stale poll entry for a replaced checkout target
+				}
 				harness := deref(entry.Harness)
 				acctID := deref(entry.Account)
 				cause := fmt.Sprintf("problem:readiness:worktree-readonly:%s:%s:%s:%s", hostID, proj, harness, acctID)
@@ -595,7 +592,9 @@ func syncReadinessProblems(q *Request, now int64) error {
 				target := strings.ToLower(deref(entry.Target))
 				provider, fhost, _ := strings.Cut(target, ":")
 				proj := deref(entry.Project)
-				forgeReported[proj+"|"+provider+"|"+fhost] = entry.State
+				if proj != "" && activeHostProject[hostID+"|"+proj] && !activeHostForge[hostID+"|"+proj+"|"+provider+"|"+fhost] {
+					continue // skip stale poll entry for a replaced forge target
+				}
 				cause := fmt.Sprintf("problem:readiness:forge-credentials:%s:%s:%s:%s", hostID, proj, provider, fhost)
 				confirmedStates[cause] = entry.State
 				if entry.State != contract.ReadinessProbeStateFailed {
@@ -604,11 +603,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 				pLabel := readinessProviderLabel(provider)
 				title := pLabel + " credentials missing"
 				remedy := fmt.Sprintf("Sign in to %s on %s.", pLabel, hostID)
-				primary := hostPrimaryAccount[hostID]
-				scope := readinessScope(hostID, proj, readinessHarnessLabel(primary.harness), primary.name, fhost)
-				if primary.name == "" {
-					scope = readinessScope(hostID, proj, fhost)
-				}
+				scope := readinessScope(hostID, proj, fhost)
 				finding := readinessFinding{
 					ID:     cause,
 					Title:  title,
@@ -634,74 +629,6 @@ func syncReadinessProblems(q *Request, now int64) error {
 					},
 				})
 			}
-		}
-
-		// Legacy forgeLogins fallback applies only to project-configured forges when the executor has not yet
-		// sent readiness entries for that target. Confirmed host-level forge failures arrive via o.Readiness.
-		forgeLoginOK := map[string]bool{}
-		for _, fl := range o.ForgeLogins {
-			forgeLoginOK[strings.ToLower(fl.Provider)+"|"+strings.ToLower(fl.Host)] = fl.Ok
-		}
-		for _, fp := range forgesByHost[hostID] {
-			rKey := fp.project + "|" + fp.provider + "|" + fp.forgeHost
-			cause := fmt.Sprintf("problem:readiness:forge-credentials:%s:%s:%s:%s", hostID, fp.project, fp.provider, fp.forgeHost)
-			if state, seen := forgeReported[rKey]; seen {
-				if state == contract.ReadinessProbeStateNotMeasured || state == contract.ReadinessProbeStateUnknown || state == contract.ReadinessProbeStatePassed {
-					continue
-				}
-			}
-			if ok, seen := forgeLoginOK[fp.provider+"|"+fp.forgeHost]; seen {
-				if ok {
-					if _, has := confirmedStates[cause]; !has {
-						confirmedStates[cause] = contract.ReadinessProbeStatePassed
-					}
-					continue
-				}
-				confirmedStates[cause] = contract.ReadinessProbeStateFailed
-				pLabel := readinessProviderLabel(fp.provider)
-				title := pLabel + " credentials missing"
-				remedy := fmt.Sprintf("Sign in to %s on %s.", pLabel, hostID)
-				primary := hostPrimaryAccount[hostID]
-				scope := readinessScope(hostID, fp.project, readinessHarnessLabel(primary.harness), primary.name, fp.forgeHost)
-				if primary.name == "" {
-					scope = readinessScope(hostID, fp.project, fp.forgeHost)
-				}
-				finding := readinessFinding{
-					ID:     cause,
-					Title:  title,
-					Scope:  scope,
-					Remedy: remedy,
-					Actor:  admin,
-					Href:   "/access",
-					Label:  "Open " + pLabel + " access",
-				}
-				add(Problem{
-					Cause:       cause,
-					Rule:        "readiness-forge-credentials",
-					ProjectID:   fp.project,
-					Severity:    contract.ProblemSeverityNormal,
-					RefreshText: true,
-					RefreshData: true,
-					Text:        fmt.Sprintf("%s (%s). %s · %s", title, scope, admin, remedy),
-					Data: readinessProblemData{
-						HostID:    hostID,
-						ProjectID: fp.project,
-						Check:     readinessCheckForgeLogin,
-						Readiness: finding,
-					},
-				})
-			}
-		}
-	}
-
-	activeHostForge := map[string]bool{}
-	activeHostCheckout := map[string]bool{}
-	for h, ts := range targetsByHost {
-		for _, t := range ts {
-			if t.Forge != nil && t.ForgeHost != nil && *t.Forge != "" && *t.ForgeHost != "" {
-				activeHostForge[h+"|"+t.Project+"|"+strings.ToLower(*t.Forge)+"|"+strings.ToLower(*t.ForgeHost)] = true
-			}
-			activeHostCheckout[h+"|"+t.Project+"|"+worktreeCheckoutKey(deref(t.CheckoutPath))] = true
 		}
 	}
 
