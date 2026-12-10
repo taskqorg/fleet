@@ -256,6 +256,77 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 	})
 
+	t.Run("reopen revalidates session and approved head before forge mutation", func(t *testing.T) {
+		var reopenCalls int
+		e.app.closedChangeReopen = func(_ context.Context, _ string, _ closedChangeDecision) error {
+			reopenCalls++
+			return nil
+		}
+		t.Cleanup(func() { e.app.closedChangeReopen = nil })
+
+		// Case A: session archived between answer and poll.
+		projectA, _, taskA, sidA, _, _, _, _, refA, readA := setupClosedChangeFixture(t, e, "reopen-archive-later", "main", true)
+		deliveryCIWorkerPass(e.ctx, e.app, refA, []string{projectA}, nil, readA)
+		var qidA string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskA).Scan(&qidA); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
+			"questionId": qidA, "answer": closedChangeReopen,
+		}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("answer reopen A: %d %v", code, body)
+		}
+		lifecycleSQL(t, e, `UPDATE session SET archived_at=now() WHERE id=$1`, sidA)
+		deliveryCIWorkerPass(e.ctx, e.app, refA, []string{projectA}, nil, readA)
+		if reopenCalls != 0 {
+			t.Fatalf("forge reopen called after session archived between answer and poll: %d", reopenCalls)
+		}
+		var stateA string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT value->>'reopenState' FROM audit_log WHERE target='task:'||$1 AND field='delivery-closed-decision' ORDER BY seq DESC LIMIT 1`, taskA).Scan(&stateA); err != nil {
+			t.Fatal(err)
+		}
+		if stateA != closedReopenFailed {
+			t.Fatalf("reopenState after late archive = %q, want failed", stateA)
+		}
+
+		// Case B: PR already reopened on forge at a DIFFERENT head SHA than approved.
+		projectB, repoB, taskB, _, _, _, branchB, urlB, refB, readB := setupClosedChangeFixture(t, e, "reopen-moved-head", "main", true)
+		deliveryCIWorkerPass(e.ctx, e.app, refB, []string{projectB}, nil, readB)
+		var qidB string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskB).Scan(&qidB); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
+			"questionId": qidB, "answer": closedChangeReopen,
+		}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("answer reopen B: %d %v", code, body)
+		}
+		otherHead := strings.Repeat("b", 40)
+		readMovedOpen := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			if tool == "pull_get" {
+				pr := ghPull{Number: 42, State: "open", Draft: true, URL: urlB}
+				pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = otherHead, branchB, repoB, "main"
+				*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+				return jsonBytes(pr), nil
+			}
+			return readB(ctx, projectID, tool, args)
+		}
+		deliveryCIWorkerPass(e.ctx, e.app, refB, []string{projectB}, nil, readMovedOpen)
+		if reopenCalls != 0 {
+			t.Fatalf("forge reopen called on moved head: %d", reopenCalls)
+		}
+		var stateB string
+		var activeB int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT value->>'reopenState' FROM audit_log WHERE target='task:'||$1 AND field='delivery-closed-decision' ORDER BY seq DESC LIMIT 1),
+			(SELECT count(*) FROM execution WHERE task_id=$1 AND state IN ('preparing','running','waiting'))`, taskB).Scan(&stateB, &activeB); err != nil {
+			t.Fatal(err)
+		}
+		if stateB != closedReopenFailed || activeB != 0 {
+			t.Fatalf("moved head: reopenState=%q active=%d, want failed and 0", stateB, activeB)
+		}
+	})
+
 	t.Run("replacement PR after start fresh gets its own closed-change card", func(t *testing.T) {
 		project, repo, taskID, sid, _, head, _, _, ref, read := setupClosedChangeFixture(t, e, "replacement-pr", "main", false)
 		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
@@ -522,6 +593,40 @@ func TestDeliveryClosedProblemRecoverRetryEligibility(t *testing.T) {
 	}
 	if qState != "withdrawn" {
 		t.Fatalf("closed-change question state after problem_recover retry = %q, want withdrawn", qState)
+	}
+
+	// If the retried turn opens a replacement PR #43 while old PR #42 stays closed, PR #42 does not re-raise a blocking card.
+	var retryRun string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM execution WHERE task_id=$1 ORDER BY started_at DESC LIMIT 1`, taskID).Scan(&retryRun); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now()-interval '5 seconds' WHERE id=$1`, retryRun)
+	head := strings.Repeat("a", 40)
+	branch := "fleet/" + sid
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return audit(q, "publishing:"+ref.Slug, "publish_draft", nil, contract.PublishingHostRecord{
+			ProjectId: ptr(project), SourceExecutionId: &retryRun, Number: 43, State: "OPEN", IsDraft: true,
+			Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug, HeadSha: head, Branch: branch, BaseBranch: ptr("main"),
+		}, auditExtra{ProjectID: ptr(project)})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	readBoth := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+		if tool == "pull_get" && args["number"] == "43" {
+			pr := ghPull{Number: 43, State: "open", Draft: true, URL: "https://github.com/" + ref.Slug + "/pull/43"}
+			pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, branch, ref.Slug, "main"
+			*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+			return jsonBytes(pr), nil
+		}
+		return read(ctx, projectID, tool, args)
+	}
+	deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, readBoth)
+	var openQuestions int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&openQuestions); err != nil {
+		t.Fatal(err)
+	}
+	if openQuestions != 0 {
+		t.Fatalf("old closed PR raised a blocking question despite replacement PR #43: openQuestions=%d", openQuestions)
 	}
 
 	// A non-closed delivery-nonconvergence Problem (such as delivery-merge-veto) does not gain retry eligibility.

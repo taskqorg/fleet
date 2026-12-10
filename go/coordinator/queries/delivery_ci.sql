@@ -1,6 +1,6 @@
 -- name: DeliveryCIWorkers :many
--- Bind open changes to the task that owns their managed publishing receipt.
-SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at
+-- Bind open and un-abandoned closed changes to the task that owns their managed publishing receipt.
+SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at, state::text AS state
 FROM (
 SELECT DISTINCT ON (a.project_id, a.value->>'number')
  (a.value->>'number')::text AS number, coalesce(a.value->>'branch', '')::text AS branch,

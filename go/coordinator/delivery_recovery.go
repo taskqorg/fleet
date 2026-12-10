@@ -144,11 +144,20 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 		return
 	}
 	changes := map[string]int{}
+	hasOpen := map[string]bool{}
 	for _, worker := range workers {
-		changes[deref(worker.TaskID)]++
+		tid := deref(worker.TaskID)
+		changes[tid]++
+		if worker.State != "closed" {
+			hasOpen[tid] = true
+		}
 	}
 	for _, worker := range workers {
-		target := deliveryRecoveryTarget{ref: ref, worker: worker, sole: changes[deref(worker.TaskID)] == 1}
+		tid := deref(worker.TaskID)
+		if worker.State == "closed" && hasOpen[tid] {
+			continue // A newer open change for this task supersedes an earlier closed one.
+		}
+		target := deliveryRecoveryTarget{ref: ref, worker: worker, sole: changes[tid] == 1}
 		if err := deliveryCIWorkerPoll(ctx, a, target, queue, read); err != nil {
 			log.Printf("delivery recovery %s: %v", target.key(), err)
 		}
@@ -305,6 +314,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return nil // Read before the last worker released custody.
 	}
 	if o.closed {
+		if !target.sole {
+			return nil // Another open change on this task supersedes the closed change.
+		}
 		return problem(deliveryClosed, "The forge closed this published change without a merge")
 	}
 	if o.head == "" {

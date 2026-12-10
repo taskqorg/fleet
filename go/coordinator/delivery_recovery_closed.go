@@ -311,26 +311,53 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 		SessionID:  firstString(rec.SessionID, deref(target.worker.SessionID)),
 	}
 	var reopenErr error
+	// Revalidate task and session custody before any forge mutation.
+	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		t, err := taskLoad(q, id)
+		if err != nil {
+			return err
+		}
+		if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
+			return fail(409, "The task is no longer open for reopen")
+		}
+		s, err := sessionMaybe(q, cc.SessionID)
+		if err != nil {
+			return err
+		}
+		if s == nil || s.TaskID != t.ID || s.ProjectID != deref(t.ProjectID) || s.ArchivedAt != nil || s.DirectorAccessRevokedAt != nil {
+			return fail(409, "The closed change's task session can no longer continue")
+		}
+		if busy, err := taskSessionBusy(q, s.ID); err != nil {
+			return err
+		} else if busy {
+			return fail(409, "The task conversation already owns a turn")
+		}
+		return nil
+	}); err != nil {
+		reopenErr = err
+	}
 	alreadyOpen := false
-	switch {
-	case readErr != nil:
-		reopenErr = readErr
-	case o.merged:
-		return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-			rec.ReopenState = closedReopenReopened
-			if err := audit(q, "task:"+id, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: &project}); err != nil {
-				return err
-			}
-			return problemClose(q, taskRecoveryCause(id, deliveryRecoveryCause))
-		})
-	case !o.closed:
-		alreadyOpen = true
-	case cc.Head != "" && o.head != cc.Head:
-		reopenErr = fmt.Errorf("closed change head moved from %s to %s before reopen", cc.Head, o.head)
-	case !o.branchPresent:
-		reopenErr = errors.New("source branch is no longer present on the forge")
-	default:
-		reopenErr = reopenClosedChangeOnForge(ctx, a, project, &cc)
+	if reopenErr == nil {
+		switch {
+		case readErr != nil:
+			reopenErr = readErr
+		case o.merged:
+			return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+				rec.ReopenState = closedReopenReopened
+				if err := audit(q, "task:"+id, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: &project}); err != nil {
+					return err
+				}
+				return problemClose(q, taskRecoveryCause(id, deliveryRecoveryCause))
+			})
+		case cc.Head != "" && o.head != cc.Head:
+			reopenErr = fmt.Errorf("closed change head moved from %s to %s before reopen", cc.Head, o.head)
+		case !o.closed:
+			alreadyOpen = true
+		case !o.branchPresent:
+			reopenErr = errors.New("source branch is no longer present on the forge")
+		default:
+			reopenErr = reopenClosedChangeOnForge(ctx, a, project, &cc)
+		}
 	}
 	return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		if cc.SessionID != "" && reopenErr == nil {
@@ -402,10 +429,30 @@ func reopenClosedChangeOnForge(ctx context.Context, a *App, project string, cc *
 		return err
 	}
 	owner, _, _ := strings.Cut(cc.Repo, "/")
-	raw, err := readGitlab(ctx, a, project, cc.Host, owner, connection, "delivery_mr_reopen", map[string]string{
+	args := map[string]string{
 		"project_id": url.PathEscape(cc.Repo),
 		"mr_iid":     cc.Number,
-	}, 0)
+	}
+	// Recheck live uncached MR state and head immediately before mutating.
+	liveRaw, err := readGitlab(ctx, a, project, cc.Host, owner, connection, "delivery_mr", args, 0)
+	if err != nil {
+		return err
+	}
+	var liveMR glMR
+	if err := json.Unmarshal(liveRaw, &liveMR); err != nil {
+		return errors.New("forge returned an unreadable merge request before reopen")
+	}
+	if strconv.FormatInt(liveMR.IID, 10) != cc.Number || liveMR.SourceBranch != cc.Branch ||
+		liveMR.TargetBranch != cc.BaseBranch || (cc.Head != "" && liveMR.SHA != cc.Head) {
+		return errors.New("live merge request no longer matches the approved head or branch")
+	}
+	if liveMR.State == "opened" {
+		return nil
+	}
+	if liveMR.State != "closed" {
+		return fmt.Errorf("live merge request state is %q, not closed", liveMR.State)
+	}
+	raw, err := readGitlab(ctx, a, project, cc.Host, owner, connection, "delivery_mr_reopen", args, 0)
 	if err != nil {
 		return err
 	}

@@ -11,7 +11,7 @@ import (
 )
 
 const deliveryCIWorkers = `-- name: DeliveryCIWorkers :many
-SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at
+SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at, state::text AS state
 FROM (
 SELECT DISTINCT ON (a.project_id, a.value->>'number')
  (a.value->>'number')::text AS number, coalesce(a.value->>'branch', '')::text AS branch,
@@ -58,9 +58,10 @@ type DeliveryCIWorkersRow struct {
 	SessionID   *string
 	ExecutionID string
 	ReadyAt     time.Time
+	State       string
 }
 
-// Bind open changes to the task that owns their managed publishing receipt.
+// Bind open and un-abandoned closed changes to the task that owns their managed publishing receipt.
 func (q *Queries) DeliveryCIWorkers(ctx context.Context, arg DeliveryCIWorkersParams) ([]DeliveryCIWorkersRow, error) {
 	rows, err := q.db.Query(ctx, deliveryCIWorkers,
 		arg.Repo,
@@ -85,6 +86,7 @@ func (q *Queries) DeliveryCIWorkers(ctx context.Context, arg DeliveryCIWorkersPa
 			&i.SessionID,
 			&i.ExecutionID,
 			&i.ReadyAt,
+			&i.State,
 		); err != nil {
 			return nil, err
 		}
