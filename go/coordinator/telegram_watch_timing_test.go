@@ -178,14 +178,18 @@ func TestTelegramWatchQueryEquivalenceAndScope(t *testing.T) {
 		VALUES ('ru@example.com', 200001, 'ruuser', 'ru'),
 		       ('en@example.com', 200002, 'enuser', 'en');
 
-		-- Answered acceptance with both qp: and qp:...:resend sent to ru user -> deduplicated to 1 localize candidate.
+		-- Answered acceptance with both qp: and qp:...:resend sent to ru user -> deduplicated to 1 localize candidate;
+		-- also cover resend-only card, literal :resend question ID, and project-B closure visibility.
 		INSERT INTO question (id, project_id, kind, text, state, answer, answered_by, answered_at, data)
 		VALUES
 		  ('q-loc-dedup', 'proj-a', 'acceptance', 'Accept A', 'answered', 'accepted', 'ru@example.com', now(), '{}'::jsonb),
+		  ('q-loc-resend-only', 'proj-a', 'acceptance', 'Resend only', 'answered', 'accepted', 'ru@example.com', now(), '{}'::jsonb),
+		  ('q-loc-lit:resend', 'proj-a', 'acceptance', 'Literal resend id', 'answered', 'accepted', 'ru@example.com', now(), '{}'::jsonb),
 		  ('q-loc-done', 'proj-a', 'acceptance', 'Already localized', 'answered', 'accepted', 'ru@example.com', now(), '{"inboxPresentation":{"summary":"x"}}'::jsonb),
 		  ('q-loc-en', 'proj-a', 'acceptance', 'English user', 'answered', 'accepted', 'en@example.com', now(), '{}'::jsonb),
 		  ('q-loc-b', 'proj-b', 'operator_decision', 'Product choice B', 'answered', 'A', 'ru@example.com', now(), '{"productChoice":{}}'::jsonb),
 		  ('q-room', 'proj-a', 'operator_decision', 'Room Q', 'answered', 'Yes', 'ru@example.com', now(), '{}'::jsonb),
+		  ('q-room-b', 'proj-b', 'operator_decision', 'Room Q B', 'answered', 'Yes', 'ru@example.com', now(), '{}'::jsonb),
 		  ('q-needs', 'proj-a', 'agent_question', 'Needs Q', 'withdrawn', '', 'ru@example.com', now(), '{}'::jsonb),
 		  ('q-ctx', 'proj-a', 'secret', 'Secret Q', 'answered', 'done', 'ru@example.com', now(), '{}'::jsonb),
 		  ('q-rec', 'proj-a', 'acceptance', 'Rec Q', 'answered', 'accepted', 'ru@example.com', now(), '{"inboxPresentation":{"summary":"x"},"inboxRecommendation":{"option":"accepted","reason":"ok"}}'::jsonb),
@@ -198,6 +202,10 @@ func TestTelegramWatchQueryEquivalenceAndScope(t *testing.T) {
 		  ('qp:q-loc-dedup:resend', 200001, 'text', 'Card 1 resend', 'sent', 102, now(), 'sess-a'),
 		  ('qlog:q-loc-dedup', 200001, 'edit', 'Closed', 'sent', 101, now(), 'sess-a'),
 		  ('qlog:q-loc-dedup:resend', 200001, 'edit', 'Closed', 'sent', 102, now(), 'sess-a'),
+		  ('qp:q-loc-resend-only:resend', 200001, 'text', 'Resend only card', 'sent', 108, now(), 'sess-a'),
+		  ('qlog:q-loc-resend-only:resend', 200001, 'edit', 'Closed resend only', 'sent', 108, now(), 'sess-a'),
+		  ('qp:q-loc-lit:resend', 200001, 'text', 'Literal resend id card', 'sent', 109, now(), 'sess-a'),
+		  ('qlog:q-loc-lit:resend', 200001, 'edit', 'Closed literal resend', 'sent', 109, now(), 'sess-a'),
 		  ('qp:q-loc-done', 200001, 'text', 'Card 2', 'sent', 103, now(), 'sess-a'),
 		  ('qlog:q-loc-done:ru', 200001, 'edit', 'Closed ru', 'sent', 103, now(), 'sess-a'),
 		  ('qp:q-loc-en', 200002, 'text', 'Card 3', 'sent', 104, now(), 'sess-a'),
@@ -206,6 +214,7 @@ func TestTelegramWatchQueryEquivalenceAndScope(t *testing.T) {
 		  ('qlog:q-loc-b', 200001, 'edit', 'Closed B', 'sent', 105, now(), 'sess-b'),
 		  ('q:q-room', -1001, 'text', 'Room card', 'sent', 201, now(), 'sess-a'),
 		  ('q:q-room:extra', -1001, 'text', 'Ignored extra', 'sent', 202, now(), 'sess-a'),
+		  ('q:q-room-b', -1002, 'text', 'Room card B', 'sent', 208, now(), 'sess-b'),
 		  ('qn:q-needs:1', -1001, 'text', 'Needs card', 'sent', 203, now(), 'sess-a'),
 		  ('qp:q-ctx', 200001, 'text', 'Secret card', 'sent', 204, now(), 'sess-a'),
 		  ('qlog:q-ctx', 200001, 'edit', 'Can you complete the requested action in Fleet?', 'sent', 204, now(), 'sess-a'),
@@ -218,59 +227,85 @@ func TestTelegramWatchQueryEquivalenceAndScope(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Coordinator scope (*): verify localization deduplication and ended-card edit selection.
-	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+	type locWant struct {
+		id     string
+		chatID int64
+	}
+	type editWant struct {
+		editID string
+		chatID int64
+		msgID  int64
+	}
+	checkLoc := func(t *testing.T, label string, q *Request, want []locWant) error {
+		t.Helper()
 		loc, err := q.db().TelegramAnsweredPrivateCardsToLocalize(q.ctx())
 		if err != nil {
 			return err
 		}
-		var gotLoc []string
+		var got []locWant
 		for _, r := range loc {
-			gotLoc = append(gotLoc, r.ID)
+			got = append(got, locWant{id: r.ID, chatID: r.ChatID})
 		}
-		wantLoc := []string{"q-loc-b", "q-loc-dedup"}
-		if !slices.Equal(gotLoc, wantLoc) {
-			t.Errorf("localize candidates = %v, want %v", gotLoc, wantLoc)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s localize = %+v, want %+v", label, got, want)
 		}
-
+		return nil
+	}
+	checkEnded := func(t *testing.T, label string, q *Request, want []editWant) error {
+		t.Helper()
 		ended, err := q.db().TelegramQuestionsEnded(q.ctx())
 		if err != nil {
 			return err
 		}
-		var gotEdits []string
+		var got []editWant
 		for _, r := range ended {
-			gotEdits = append(gotEdits, r.EditID)
+			got = append(got, editWant{editID: r.EditID, chatID: r.ChatID, msgID: deref64(r.TelegramMessageID)})
 		}
-		slices.Sort(gotEdits)
-		wantEdits := []string{
-			"qend:q-room",
-			"qend:qn:q-needs:1",
-			"qlog:q-ctx:context",
-			"qlog:q-rec:recommendation:ru",
-		}
-		if !slices.Equal(gotEdits, wantEdits) {
-			t.Errorf("ended edits = %v, want %v", gotEdits, wantEdits)
+		slices.SortFunc(got, func(a, b editWant) int { return strings.Compare(a.editID, b.editID) })
+		if !slices.Equal(got, want) {
+			t.Errorf("%s ended = %+v, want %+v", label, got, want)
 		}
 		return nil
+	}
+
+	// Coordinator scope (*): verify localization deduplication, resend-only and literal :resend IDs,
+	// and ended-card edit selection including chat and original message IDs.
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		if err := checkLoc(t, "global", q, []locWant{
+			{id: "q-loc-b", chatID: 200001},
+			{id: "q-loc-dedup", chatID: 200001},
+			{id: "q-loc-lit:resend", chatID: 200001},
+			{id: "q-loc-resend-only", chatID: 200001},
+		}); err != nil {
+			return err
+		}
+		return checkEnded(t, "global", q, []editWant{
+			{editID: "qend:q-room", chatID: -1001, msgID: 201},
+			{editID: "qend:q-room-b", chatID: -1002, msgID: 208},
+			{editID: "qend:qn:q-needs:1", chatID: -1001, msgID: 203},
+			{editID: "qlog:q-ctx:context", chatID: 200001, msgID: 204},
+			{editID: "qlog:q-rec:recommendation:ru", chatID: 200001, msgID: 205},
+		})
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	// Restricted project scope (proj-a only): proj-b rows must remain invisible under RLS.
+	// Restricted project scope (proj-a only): proj-b localization and closure rows must remain invisible under RLS.
 	reqA := &Request{app: e.app, person: &Person{Email: "ru@example.com", MachineProjects: []string{"proj-a"}}}
 	if err := e.app.store.Read(e.ctx, reqA, func(q *Request) error {
-		loc, err := q.db().TelegramAnsweredPrivateCardsToLocalize(q.ctx())
-		if err != nil {
+		if err := checkLoc(t, "scoped", q, []locWant{
+			{id: "q-loc-dedup", chatID: 200001},
+			{id: "q-loc-lit:resend", chatID: 200001},
+			{id: "q-loc-resend-only", chatID: 200001},
+		}); err != nil {
 			return err
 		}
-		var gotLoc []string
-		for _, r := range loc {
-			gotLoc = append(gotLoc, r.ID)
-		}
-		if !slices.Equal(gotLoc, []string{"q-loc-dedup"}) {
-			t.Errorf("scoped localize candidates = %v, want [q-loc-dedup]", gotLoc)
-		}
-		return nil
+		return checkEnded(t, "scoped", q, []editWant{
+			{editID: "qend:q-room", chatID: -1001, msgID: 201},
+			{editID: "qend:qn:q-needs:1", chatID: -1001, msgID: 203},
+			{editID: "qlog:q-ctx:context", chatID: 200001, msgID: 204},
+			{editID: "qlog:q-rec:recommendation:ru", chatID: 200001, msgID: 205},
+		})
 	}); err != nil {
 		t.Fatal(err)
 	}

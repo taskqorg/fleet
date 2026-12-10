@@ -371,13 +371,19 @@ DELETE FROM telegram_outbox WHERE id=$1 AND state='pending';
 -- A Russian history edit reuses a card that was actually sent.
 WITH ru_cards AS MATERIALIZED (
   SELECT o.id, o.chat_id,
-    CASE WHEN o.id LIKE 'qp:%:resend' THEN substr(o.id, 4, length(o.id) - 10) ELSE substr(o.id, 4) END AS question_id
+    substr(o.id, 4) AS full_id,
+    CASE WHEN o.id LIKE 'qp:%:resend' THEN substr(o.id, 4, length(o.id) - 10) END AS base_id
   FROM telegram_outbox o
   JOIN telegram_person tp ON tp.telegram_user_id = o.chat_id AND tp.language = 'ru'
   WHERE o.state = 'sent' AND o.telegram_message_id IS NOT NULL AND starts_with(o.id, 'qp:')
+),
+ru_candidates AS (
+  SELECT id, chat_id, full_id AS question_id FROM ru_cards
+  UNION ALL
+  SELECT id, chat_id, base_id AS question_id FROM ru_cards WHERE base_id IS NOT NULL
 )
 SELECT DISTINCT q.id, c.chat_id
-FROM ru_cards c
+FROM ru_candidates c
 JOIN question q ON q.id = c.question_id
 WHERE q.state = 'answered' AND q.tombstoned_at IS NULL
   AND (q.kind = 'acceptance' OR q.data ?| ARRAY['designOffer','productChoice'])
