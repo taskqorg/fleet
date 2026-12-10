@@ -6,12 +6,17 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"fleet/contract"
@@ -926,5 +931,313 @@ func TestAgentHubAuthorizeCSPFormAction(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Requirement: Agent hub artifact_get (T-FLT-819) returns metadata and contents (inline UTF-8 text or base64 binary,
+// matching stored sha256, not truncated at the 64 KiB general reply cap), refuses artifacts over the size limit,
+// refuses artifacts of non-granted projects or outsideAgents-off projects (both directly and cross-project), and
+// records every call (success and refusal) as tool_run with person, agentConnectionId, mcpSessionId and clientClaim.
+// Risk: outside agents cannot verify task evidence, bytes are corrupted/truncated, or cross-project artifacts leak.
+func TestAgentAccessHubArtifactGet(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.app.agentHubOrigin = "https://mcp.fleet.example"
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	// Local in-memory S3 store for artifact bytes.
+	const host = "hub-art-host"
+	e.registerHost(t, host)
+	var objects sync.Map
+	storeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPut:
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			objects.Store(r.URL.Path, body)
+		case http.MethodHead, http.MethodGet:
+			v, ok := objects.Load(r.URL.Path)
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			b := v.([]byte)
+			w.Header().Set("Content-Length", fmt.Sprint(len(b)))
+			if r.Method == http.MethodGet {
+				_, _ = w.Write(b)
+			}
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(storeSrv.Close)
+	oldSecrets, oldLocations := storeSecretsDir, defaultLocations
+	storeSecretsDir, defaultLocations = t.TempDir(), []string{host}
+	t.Cleanup(func() { storeSecretsDir, defaultLocations = oldSecrets, oldLocations })
+	if err := os.WriteFile(filepath.Join(storeSecretsDir, "hub-art-store.key"), []byte(`{"accessKeyId":"invented","secretAccessKey":"invented"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `INSERT INTO store (id, host_id, bucket, endpoint, state) VALUES ('hub-art-store', $1, 'fleet', $2, 'reachable')`, host, storeSrv.URL); err != nil {
+		t.Fatalf("insert store: %v", err)
+	}
+
+	// Create projects: cs-ok (personal + outsideAgents=true), secret-off (personal, default off), ungranted (not granted).
+	createProj := func(id, name, dataClass string, outsideAgents *bool) {
+		t.Helper()
+		settings := map[string]any{"id": id, "name": name, "data": dataClass, "contextFiles": []string{}}
+		if outsideAgents != nil {
+			settings["outsideAgents"] = *outsideAgents
+		}
+		var out map[string]any
+		e.opInto(t, "project_create", map[string]any{
+			"id": id, "requestId": "req-art-" + id,
+			"content": map[string]any{"settings": settings, "contextFiles": []any{}},
+		}, e.ownerHeaders(), &out)
+	}
+	allowTrue := true
+	createProj("cs-ok", "CS OK", "personal", &allowTrue)
+	createProj("secret-off", "Secret Off", "personal", nil)
+	createProj("ungranted", "Ungranted", "internal", nil)
+
+	simonEmail := "simon-art@trial.test"
+	var addReply contract.PeopleUpdateReply
+	e.opInto(t, "people_update", map[string]any{
+		"email": simonEmail, "baseVersion": "", "name": "Simon Art",
+		"roles": []string{"operator"}, "projects": []string{"cs-ok", "secret-off"},
+	}, e.ownerHeaders(), &addReply)
+
+	// Create tasks, executions, and stored artifacts in each project.
+	seedArtifact := func(projectID, name, mediaType string, data []byte) (string, string, string, string) {
+		t.Helper()
+		var task struct {
+			ID string `json:"id"`
+		}
+		e.opInto(t, "task_create", map[string]any{
+			"projectId": projectID, "title": "Task " + name, "requestId": "req-t-" + projectID + "-" + name,
+		}, e.ownerHeaders(), &task)
+		execID := "exec-" + projectID + "-" + name
+		if _, err := e.ownerStore.pool.Exec(e.ctx, `
+			INSERT INTO execution (id, kind, state, host_id, project_id, task_id, started_at, data, observation, config_ref)
+			VALUES ($1, 'agent_run', 'succeeded', $2, $3, $4, now(), '{}', 'confirmed', '{}')
+		`, execID, host, projectID, task.ID); err != nil {
+			t.Fatalf("insert execution: %v", err)
+		}
+		artID, hash, err := saveTaskObject(e.ctx, e.app, &projectID, &task.ID, "prod", execID, name, data, mediaType)
+		if err != nil {
+			t.Fatalf("saveTaskObject(%s): %v", name, err)
+		}
+		return artID, hash, task.ID, execID
+	}
+
+	// Text JSON artifact > 64 KiB (70 KiB) to verify no silent truncation at agentHubMaxReplyBytes.
+	textPayload := []byte(`{"report":"` + strings.Repeat("evidence-line-0123456789\n", 2800) + `"}`)
+	textArtID, textHash, textTaskID, textExecID := seedArtifact("cs-ok", "report.json", "application/json", textPayload)
+
+	// Binary PNG artifact (non-UTF-8 bytes).
+	binPayload := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00, 0x01, 0x80, 0x90}
+	binArtID, binHash, _, _ := seedArtifact("cs-ok", "shot.png", "image/png", binPayload)
+
+	// Oversized artifact (> agentHubMaxArtifactBytes).
+	bigPayload := bytes.Repeat([]byte("A"), agentHubMaxArtifactBytes+1)
+	bigArtID, _, _, _ := seedArtifact("cs-ok", "too-big.txt", "text/plain", bigPayload)
+
+	// Disallowed projects' artifacts.
+	secretArtID, _, _, _ := seedArtifact("secret-off", "secret.txt", "text/plain", []byte("secret-off-bytes"))
+	ungrantedArtID, _, _, _ := seedArtifact("ungranted", "ungranted.txt", "text/plain", []byte("ungranted-bytes"))
+
+	// Look up R-code for textArtID.
+	var textArtCode string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT code FROM artifact WHERE id = $1`, textArtID).Scan(&textArtCode); err != nil || textArtCode == "" {
+		t.Fatalf("artifact code lookup: code=%q err=%v", textArtCode, err)
+	}
+
+	// OAuth connect as Simon.
+	redirectURI := "http://127.0.0.1:54329/cb"
+	resp, err := client.Post(e.server.URL+"/oauth/register", "application/json", bytes.NewReader(jsonBytes(map[string]any{
+		"client_name": "Claude Code", "redirect_uris": []string{redirectURI}, "token_endpoint_auth_method": "none",
+	})))
+	if err != nil {
+		t.Fatalf("DCR: %v", err)
+	}
+	var reg oauthRegisterReply
+	_ = json.NewDecoder(resp.Body).Decode(&reg)
+	resp.Body.Close()
+
+	verifier := "pkce-verifier-artifact-test-with-more-than-43-characters-123456"
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+	q := url.Values{"response_type": {"code"}, "client_id": {reg.ClientID}, "redirect_uri": {redirectURI}, "code_challenge": {challenge}, "code_challenge_method": {"S256"}}
+	req, _ := http.NewRequest("GET", e.server.URL+"/oauth/authorize?"+q.Encode(), nil)
+	req.Header.Set("Authorization", "Bearer "+e.browserSecret)
+	req.Header.Set("X-Fleet-Person", simonEmail)
+	resp, _ = client.Do(req)
+	htmlBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	csrf := string(regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindSubmatch(htmlBytes)[1])
+
+	form := url.Values{"csrf": {csrf}, "response_type": {"code"}, "client_id": {reg.ClientID}, "redirect_uri": {redirectURI}, "code_challenge": {challenge}, "code_challenge_method": {"S256"}, "label": {"Simon CC"}}
+	req, _ = http.NewRequest("POST", e.server.URL+"/oauth/authorize", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Authorization", "Bearer "+e.browserSecret)
+	req.Header.Set("X-Fleet-Person", simonEmail)
+	resp, _ = client.Do(req)
+	resp.Body.Close()
+	loc, _ := url.Parse(resp.Header.Get("Location"))
+	resp, _ = client.PostForm(e.server.URL+"/oauth/token", url.Values{
+		"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")}, "redirect_uri": {redirectURI}, "client_id": {reg.ClientID}, "code_verifier": {verifier},
+	})
+	var tok oauthTokenReply
+	_ = json.NewDecoder(resp.Body).Decode(&tok)
+	resp.Body.Close()
+
+	mcpCall := func(sessionID string, payload any) (*http.Response, []byte) {
+		t.Helper()
+		r, _ := http.NewRequest("POST", e.server.URL+"/mcp", bytes.NewReader(jsonBytes(payload)))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+		if sessionID != "" {
+			r.Header.Set("Mcp-Session-Id", sessionID)
+		}
+		res, err := client.Do(r)
+		if err != nil {
+			t.Fatalf("POST /mcp: %v", err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		return res, b
+	}
+
+	// Initialize MCP session.
+	res, _ := mcpCall("", map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "initialize",
+		"params": map[string]any{"protocolVersion": "2025-06-18", "clientInfo": map[string]any{"name": "claude-code", "version": "2.2.0"}},
+	})
+	sessionID := res.Header.Get("Mcp-Session-Id")
+	if res.StatusCode != 200 || sessionID == "" {
+		t.Fatalf("initialize failed: status=%d session=%q", res.StatusCode, sessionID)
+	}
+
+	// tools/list advertises artifact_get.
+	res, raw := mcpCall(sessionID, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+	if res.StatusCode != 200 || !strings.Contains(string(raw), `"artifact_get"`) {
+		t.Fatalf("tools/list missing artifact_get: %s", string(raw))
+	}
+
+	callArtifact := func(id int, projectID, artifactID string) (hubCallResult, []byte) {
+		t.Helper()
+		r, b := mcpCall(sessionID, map[string]any{
+			"jsonrpc": "2.0", "id": id, "method": "tools/call",
+			"params": map[string]any{"name": "artifact_get", "arguments": map[string]any{"projectId": projectID, "artifactId": artifactID}},
+		})
+		if r.StatusCode != 200 {
+			t.Fatalf("artifact_get(%s, %s) HTTP %d: %s", projectID, artifactID, r.StatusCode, string(b))
+		}
+		var env struct {
+			Result hubCallResult `json:"result"`
+			Error  *hubRPCError  `json:"error"`
+		}
+		if err := json.Unmarshal(b, &env); err != nil || env.Error != nil {
+			t.Fatalf("artifact_get(%s, %s) RPC error: err=%v rpc=%+v body=%s", projectID, artifactID, err, env.Error, string(b))
+		}
+		return env.Result, b
+	}
+
+	// 1. Text artifact (> 64 KiB) by UUID: inline UTF-8, metadata present, sha256 matches exact bytes.
+	gotText, _ := callArtifact(3, "cs-ok", textArtID)
+	if gotText.IsError || len(gotText.Content) != 1 {
+		t.Fatalf("text artifact_get failed: %+v", gotText)
+	}
+	var textReply hubArtifactGetReply
+	if err := json.Unmarshal([]byte(gotText.Content[0].Text), &textReply); err != nil {
+		t.Fatalf("decode text artifact reply: %v", err)
+	}
+	if textReply.ID != textArtID || textReply.ProjectID != "cs-ok" || textReply.Name != "report.json" ||
+		textReply.MediaType != "application/json" || textReply.Size != int64(len(textPayload)) ||
+		textReply.Sha256 != textHash || deref(textReply.TaskID) != textTaskID ||
+		deref(textReply.ExecutionID) != textExecID || deref(textReply.Code) != textArtCode ||
+		textReply.TaskCode == nil || textReply.Encoding != "utf-8" {
+		t.Fatalf("unexpected text artifact metadata: %+v", textReply)
+	}
+	if gotHash := sha256hex([]byte(textReply.Content)); gotHash != textHash {
+		t.Fatalf("text artifact sha256 mismatch: got %s, want %s", gotHash, textHash)
+	}
+
+	// 2. Lookup by R-code returns the same artifact and exact bytes.
+	gotByCode, _ := callArtifact(4, "cs-ok", textArtCode)
+	if gotByCode.IsError || len(gotByCode.Content) != 1 {
+		t.Fatalf("R-code artifact_get failed: %+v", gotByCode)
+	}
+	var codeReply hubArtifactGetReply
+	if err := json.Unmarshal([]byte(gotByCode.Content[0].Text), &codeReply); err != nil {
+		t.Fatalf("decode R-code artifact reply: %v", err)
+	}
+	if codeReply.ID != textArtID || sha256hex([]byte(codeReply.Content)) != textHash {
+		t.Fatalf("R-code artifact mismatch: id=%s sha256=%s", codeReply.ID, sha256hex([]byte(codeReply.Content)))
+	}
+
+	// 3. Binary artifact: base64 encoding, decoded sha256 equals stored sha256.
+	gotBin, _ := callArtifact(5, "cs-ok", binArtID)
+	if gotBin.IsError || len(gotBin.Content) != 1 {
+		t.Fatalf("binary artifact_get failed: %+v", gotBin)
+	}
+	var binReply hubArtifactGetReply
+	if err := json.Unmarshal([]byte(gotBin.Content[0].Text), &binReply); err != nil {
+		t.Fatalf("decode binary artifact reply: %v", err)
+	}
+	if binReply.Encoding != "base64" || binReply.Sha256 != binHash {
+		t.Fatalf("unexpected binary artifact reply: encoding=%s sha256=%s", binReply.Encoding, binReply.Sha256)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(binReply.Content)
+	if err != nil || sha256hex(decoded) != binHash {
+		t.Fatalf("binary decode/sha256 mismatch: err=%v got=%s want=%s", err, sha256hex(decoded), binHash)
+	}
+
+	// 4. Oversized artifact (> 1 MiB) is refused with a clear size limit error.
+	gotBig, _ := callArtifact(6, "cs-ok", bigArtID)
+	if !gotBig.IsError || len(gotBig.Content) != 1 || !strings.Contains(gotBig.Content[0].Text, "exceeding") {
+		t.Fatalf("oversized artifact should be refused: %+v", gotBig)
+	}
+
+	// 5. Non-granted project and outsideAgents-off project are refused (both directly and cross-project).
+	for i, tc := range []struct{ proj, art string }{
+		{"ungranted", ungrantedArtID},
+		{"secret-off", secretArtID},
+		{"cs-ok", ungrantedArtID},
+		{"cs-ok", secretArtID},
+	} {
+		denied, _ := callArtifact(10+i, tc.proj, tc.art)
+		if !denied.IsError {
+			t.Fatalf("artifact_get(%s, %s) should be refused: %+v", tc.proj, tc.art, denied)
+		}
+		if len(denied.Content) > 0 && (strings.Contains(denied.Content[0].Text, "secret-off-bytes") || strings.Contains(denied.Content[0].Text, "ungranted-bytes")) {
+			t.Fatalf("refused artifact_get leaked content: %+v", denied)
+		}
+	}
+
+	// 6. Every call (success and refusal) is recorded as tool_run with person, agentConnectionId, mcpSessionId, clientClaim.
+	var listReply contract.AgentConnectionsListReply
+	e.opInto(t, "agent_connections_list", map[string]any{"email": simonEmail, "includeRecentCalls": true}, e.ownerHeaders(), &listReply)
+	if len(listReply.Connections) != 1 {
+		t.Fatalf("expected 1 connection, got %d", len(listReply.Connections))
+	}
+	connID := listReply.Connections[0].Id
+	var okCount, errCount int
+	for _, c := range listReply.RecentCalls {
+		if c.Tool != "artifact_get" {
+			continue
+		}
+		if c.AgentConnectionId != connID || deref(c.McpSessionId) != sessionID || deref(c.ClientClaim) != "claude-code 2.2.0" {
+			t.Fatalf("artifact_get tool_run attribution mismatch: %+v", c)
+		}
+		if c.Outcome == string(contract.CallOutcomeOk) {
+			okCount++
+		} else {
+			errCount++
+		}
+	}
+	if okCount != 3 || errCount != 5 {
+		t.Fatalf("recorded artifact_get tool_run counts: ok=%d err=%d, want ok=3 err=5", okCount, errCount)
 	}
 }

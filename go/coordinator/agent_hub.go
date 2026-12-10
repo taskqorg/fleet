@@ -44,6 +44,7 @@ const (
 	agentHubRegRatePerMin      = 20
 	agentHubMaxDBConcurrent    = 2
 	agentHubMaxReplyBytes      = 64 * 1024
+	agentHubMaxArtifactBytes   = 1 << 20
 	agentHubMaxRequestBodySize = 256 * 1024
 )
 
