@@ -340,38 +340,28 @@ func problemCriticalSince(p db.ProblemsBotAddresseesRow) time.Time {
 	return since
 }
 
-// formatReaderUnavailableQuestionText formats a stable owner question without volatile counts or item lists.
+// formatReaderUnavailableQuestionText formats a stable owner question without volatile counts, bot lists, or item lists.
 func formatReaderUnavailableQuestionText(p db.Problem) string {
 	code := problemCode(p.Seq)
 	var d struct {
-		Reason        string   `json:"reason"`
-		Bots          []string `json:"bots"`
-		NonPersonBots []string `json:"nonPersonBots"`
+		Reason string `json:"reason"`
 	}
 	_ = json.Unmarshal(p.Data, &d)
 	reason := d.Reason
 	if reason == "" {
 		reason = strings.TrimPrefix(p.Cause, readerUnavailablePrefix)
 	}
-	botList := d.Bots
-	if (reason == "paused" || reason == "recovery-blocked") && len(d.NonPersonBots) > 0 {
-		botList = d.NonPersonBots
-	}
-	bots := strings.Join(botList, ", ")
-	if bots == "" {
-		bots = "bot"
-	}
 	switch reason {
 	case "paused":
-		return fmt.Sprintf("Waiting on you: %s paused with no running fallback duty. Resume the bot or act on the waiting items in %s. (%s, only you can do this)", bots, code, code)
+		return fmt.Sprintf("Waiting on you: a duty bot was paused by Fleet with no running fallback duty. Check %s to resume the bot or act on waiting items. (%s, only you can do this)", code, code)
 	case "stopped":
-		return fmt.Sprintf("Waiting on you: %s stopped with no running fallback duty. Reassign or act on the waiting items in %s. (%s, only you can do this)", bots, code, code)
+		return fmt.Sprintf("Waiting on you: a duty bot is stopped with no running fallback duty. Check %s to reassign or act on waiting items. (%s, only you can do this)", code, code)
 	case "silent":
-		return fmt.Sprintf("Waiting on you: %s took no recorded action within the escalation window. Check the waiting items in %s. (%s, only you can do this)", bots, code, code)
+		return fmt.Sprintf("Waiting on you: a duty bot took no recorded action within the escalation window. Check %s for waiting items. (%s, only you can do this)", code, code)
 	case "recovery-blocked":
-		return fmt.Sprintf("Waiting on you: task recovery blocked while %s is paused. Check the blocked actions in %s. (%s, only you can do this)", bots, code, code)
+		return fmt.Sprintf("Waiting on you: task recovery is blocked while a duty bot is paused. Check %s for blocked actions. (%s, only you can do this)", code, code)
 	default:
-		return fmt.Sprintf("Waiting on you: %s unavailable. Check %s. (%s, only you can do this)", bots, code, code)
+		return fmt.Sprintf("Waiting on you: a duty bot is unavailable. Check %s. (%s, only you can do this)", code, code)
 	}
 }
 

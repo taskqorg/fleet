@@ -113,9 +113,9 @@ UPDATE problem SET phase = coalesce(sqlc.narg(phase)::text, phase),
  quiet_wakes = CASE WHEN sqlc.narg(phase)::text IS NOT NULL OR sqlc.narg(note)::text IS NOT NULL OR sqlc.narg(work)::text IS NOT NULL THEN 0 ELSE quiet_wakes END,
  question_id = CASE WHEN @clear_question::bool THEN NULL ELSE coalesce(sqlc.narg(question_id)::text, question_id) END,
  wake_reason = CASE WHEN coalesce(sqlc.narg(phase)::text, phase) = 'snoozed' THEN NULL
- WHEN @wake_owner::bool AND
+ WHEN @answer_received::bool OR (@wake_owner::bool AND
   (coalesce(sqlc.narg(phase)::text, phase) <> phase OR coalesce(sqlc.narg(note)::text, note) <> note
-   OR coalesce(sqlc.narg(work)::text, work) <> work OR (@clear_question::bool AND question_id IS NOT NULL))
+   OR coalesce(sqlc.narg(work)::text, work) <> work OR (@clear_question::bool AND question_id IS NOT NULL)))
   THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
 WHERE id = @id;
 

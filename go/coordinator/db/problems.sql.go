@@ -1182,22 +1182,23 @@ UPDATE problem SET phase = coalesce($1::text, phase),
  quiet_wakes = CASE WHEN $1::text IS NOT NULL OR $3::text IS NOT NULL OR $4::text IS NOT NULL THEN 0 ELSE quiet_wakes END,
  question_id = CASE WHEN $5::bool THEN NULL ELSE coalesce($6::text, question_id) END,
  wake_reason = CASE WHEN coalesce($1::text, phase) = 'snoozed' THEN NULL
- WHEN $7::bool AND
+ WHEN $7::bool OR ($8::bool AND
   (coalesce($1::text, phase) <> phase OR coalesce($3::text, note) <> note
-   OR coalesce($4::text, work) <> work OR ($5::bool AND question_id IS NOT NULL))
+   OR coalesce($4::text, work) <> work OR ($5::bool AND question_id IS NOT NULL)))
   THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
-WHERE id = $8
+WHERE id = $9
 `
 
 type ProblemUpdateParams struct {
-	Phase         *string
-	SnoozedUntil  pgtype.Timestamptz
-	Note          *string
-	Work          *string
-	ClearQuestion bool
-	QuestionID    *string
-	WakeOwner     bool
-	ID            string
+	Phase          *string
+	SnoozedUntil   pgtype.Timestamptz
+	Note           *string
+	Work           *string
+	ClearQuestion  bool
+	QuestionID     *string
+	AnswerReceived bool
+	WakeOwner      bool
+	ID             string
 }
 
 // An update counts as activity. Only changes from outside the owner bot request a wake.
@@ -1209,6 +1210,7 @@ func (q *Queries) ProblemUpdate(ctx context.Context, arg ProblemUpdateParams) er
 		arg.Work,
 		arg.ClearQuestion,
 		arg.QuestionID,
+		arg.AnswerReceived,
 		arg.WakeOwner,
 		arg.ID,
 	)

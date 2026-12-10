@@ -420,6 +420,12 @@ WITH paused AS (
           SELECT 1 FROM command c WHERE c.id = qm.steer_command_id AND c.handed_out = false AND c.status = 'pending'
         ))
     )
+    AND NOT EXISTS (
+      SELECT 1 FROM message m JOIN execution e ON e.id = m.execution_id AND e.state = 'preparing'
+      JOIN session s ON s.id = e.session_id
+      WHERE s.bot_id = b.id AND s.tombstoned_at IS NULL
+        AND m.request_id = 'blocker:' || q.id
+    )
 )
 SELECT b.id, b.code, b.name, r.summary FROM requests r JOIN paused b ON b.id = r.bot_id
 ORDER BY lower(b.name), b.id, r.seq;

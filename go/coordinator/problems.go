@@ -874,13 +874,6 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 			return reusedSiteAccessDecision(q, p, covered), nil
 		}
 	}
-	if p.QuestionID != nil {
-		if open, err := q.db().ProblemQuestionOpen(q.ctx(), *p.QuestionID); err != nil {
-			return contract.ProblemEscalateReply{}, err
-		} else if open {
-			return contract.ProblemEscalateReply{}, fail(409, "The problem already has an open escalation")
-		}
-	}
 	if p.Source == publishingBlockerSource {
 		return unscoped(q, func() (contract.ProblemEscalateReply, error) {
 			return askDeliveryAuthority(q, p, r, session, bot)
@@ -1218,7 +1211,7 @@ func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wak
 		activeOwner = ok
 	}
 	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
-		ID: p.ID, Phase: phase, ClearQuestion: !keepAnswered, WakeOwner: wakeOwner && activeOwner,
+		ID: p.ID, Phase: phase, ClearQuestion: !keepAnswered, WakeOwner: wakeOwner && activeOwner, AnswerReceived: wakeOwner && activeOwner,
 	})
 }
 
@@ -1420,11 +1413,17 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 			if strings.HasPrefix(holder, "bot:") {
 				holder = ownerEmail(q)
 			}
+			// Restoring a withdrawn card while the same cause stays open suppresses a second outbound Telegram notification.
+			data, _ := recordMap(prev.Data)
+			if data == nil {
+				data = map[string]json.RawMessage{}
+			}
+			data["suppressTelegram"] = jsonBytes(true)
 			_, err := createProblemDecision(q, p, questionAsk{
 				Kind: string(prev.Kind), Text: prev.Text, Options: prev.Options,
 				AskedBy: prev.AskedBy, TaskID: deref(prev.TaskID),
 				ProjectID: firstString(deref(prev.ProjectID), deref(p.ProjectID)),
-				SessionID: prev.SessionID, Data: prev.Data, DirectToOwner: true,
+				SessionID: prev.SessionID, Data: jsonBytes(data), DirectToOwner: true,
 			}, holder)
 			return err
 		}
@@ -1437,10 +1436,14 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 	case "watchdog":
 		text = formatWatchdogQuestionText(p)
 	}
-	data := workStallDecision{ProblemID: p.ID, Problem: code, Escalation: "only-you"}
+	dataMap, _ := recordMap(jsonBytes(workStallDecision{ProblemID: p.ID, Problem: code, Escalation: "only-you"}))
+	if p.QuestionID != nil {
+		// Re-raising after a withdrawal on the same open occurrence restores Needs you without a second notification.
+		dataMap["suppressTelegram"] = jsonBytes(true)
+	}
 	_, err := askProblemDecision(q, p, questionAsk{
 		Kind: "operator_decision", Text: text, AskedBy: ptr("fleet"), ProjectID: deref(p.ProjectID),
-		Data: jsonBytes(data), DirectToOwner: true,
+		Data: jsonBytes(dataMap), DirectToOwner: true,
 	}, ownerEmail(q))
 	return err
 }

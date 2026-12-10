@@ -609,8 +609,8 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	).Scan(&mixedQID, &mixedText); err != nil {
 		t.Fatalf("expected mixed-group question: %v", err)
 	}
-	if !strings.Contains(mixedText, "HAL0") || strings.Contains(mixedText, "PersonBot") {
-		t.Fatalf("expected mixed-group question to name only Fleet-paused HAL0, got %q", mixedText)
+	if strings.Contains(mixedText, "PersonBot") || strings.Contains(mixedText, "HAL0") {
+		t.Fatalf("expected mixed-group question text to hold no volatile bot list, got %q", mixedText)
 	}
 	// Routine refresh withdraws open duplicates on the same Problem with reason superseded-same-cause.
 	exec(`INSERT INTO question (id, kind, project_id, text, asked_by, addressed_to, state, data)
