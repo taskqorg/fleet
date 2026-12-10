@@ -333,6 +333,15 @@ func oldestDueOf(cs []*kitClaim) time.Time {
 	return oldest
 }
 
+func (k *workKit) clearBusy(q *kitQueue) {
+	k.mu.Lock()
+	h := k.health[q.Name]
+	h.busySince = time.Time{}
+	h.busyLock = ""
+	h.busyFromDue = false
+	k.mu.Unlock()
+}
+
 func (k *workKit) finishPassBusy(ctx context.Context, q *kitQueue, now time.Time, pb *kitPassBusy) error {
 	pb.mu.Lock()
 	hadSkip, fallbackLock := pb.hadSkip, pb.lock
@@ -344,20 +353,15 @@ func (k *workKit) finishPassBusy(ctx context.Context, q *kitQueue, now time.Time
 	if hadSkip && len(skipped) > 0 {
 		// Revalidate the identity and revision of skipped claims so a wake that was
 		// concurrently resolved or rescheduled cannot raise a false stall or be
-		// misattributed to another unattempted wake. On read failure, keep current
-		// stall state unchanged and report the error through queue bookkeeping.
+		// misattributed to another unattempted wake. On read failure, clear prior
+		// busy state and report the error through queue bookkeeping.
 		var still []*kitClaim
 		if err := k.read(ctx, func(r *Request) error {
 			var err error
 			still, err = q.Due(r, now, q.Limit)
 			return err
 		}); err != nil {
-			k.mu.Lock()
-			h := k.health[q.Name]
-			h.busySince = time.Time{}
-			h.busyLock = ""
-			h.busyFromDue = false
-			k.mu.Unlock()
+			k.clearBusy(q)
 			return fmt.Errorf("work %s busy recheck: %w", q.Name, err)
 		}
 		matched := false
@@ -495,6 +499,7 @@ func (k *workKit) passQueue(ctx context.Context, q *kitQueue) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		k.clearBusy(q)
 		k.sick(q, now)
 		return fmt.Errorf("work %s selection: %w", q.Name, err)
 	}

@@ -4338,6 +4338,38 @@ func TestWorkStalledPartialStarvation(t *testing.T) {
 	if f, ok := workStalled(e.app); ok {
 		t.Fatalf("failed busy recheck aged prior busy state into false work-stalled finding: %+v", f)
 	}
+
+	// Same invariant for an initial q.Due selection failure after a previously confirmed 4m59s busy wake.
+	nowVal = t0
+	selectCalls := 0
+	errSelectQ := &kitQueue{
+		Name:   "select-error-test",
+		Period: 5 * time.Second,
+		Limit:  1,
+		Due: func(r *Request, now time.Time, limit int) ([]*kitClaim, error) {
+			selectCalls++
+			if selectCalls == 3 {
+				return nil, errors.New("selection read failed")
+			}
+			return []*kitClaim{{Key: "task:" + staleTask, Guard: []any{int32(0)}, DueAt: priorDue}}, nil
+		},
+		Step: func(*Request, time.Time, *kitClaim) error {
+			return fmt.Errorf("%w: %w", errKitSkip, advisoryBusyError(DISPATCH))
+		},
+		Retry: kitRetry{Table: "task_wake", Key: "id", Guard: "false", Class: func(error) string { return "err" }},
+	}
+	k.queues = append(k.queues, errSelectQ)
+	k.health[errSelectQ.Name] = &kitHealthState{}
+	if err := k.passQueue(ctx, errSelectQ); err != nil {
+		t.Fatal(err)
+	}
+	nowVal = t0.Add(5 * time.Second)
+	if err := k.passQueue(ctx, errSelectQ); err == nil {
+		t.Fatal("expected passQueue error when initial selection fails")
+	}
+	if f, ok := workStalled(e.app); ok {
+		t.Fatalf("failed initial selection aged prior busy state into false work-stalled finding: %+v", f)
+	}
 }
 
 // Requirement: under mixed GLOBAL, DISPATCH, and GLOBAL+DISPATCH contention, an overdue wake commits within two passes
