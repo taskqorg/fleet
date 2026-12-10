@@ -440,6 +440,49 @@ func TestExecutionStatusActivityQuietProblemAndHarnesses(t *testing.T) {
 		assertConsistent("after compaction")
 	})
 
+	t.Run("step_update text delta and same-millisecond tool-then-delta keep lastAction across compaction", func(t *testing.T) {
+		const sess, exec = "acp-step-sess", "acp-step-exec"
+		sameAt := now.Add(-10 * time.Second)
+		closeAt := now.Add(-5 * time.Second)
+		lifecycleSQL(t, e, `INSERT INTO session(id, project_id) VALUES ($1, 'specq')`, sess)
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, session_id, project_id, host_id, harness, started_at, last_seen_at, data)
+			VALUES ($1, 'agent_run', 'running', 'confirmed', $2, 'specq', $3, 'antigravity', $4, $5, '{}')`,
+			exec, sess, host, now.Add(-time.Minute), now)
+		// Event 1: tool event at sameAt. Event 2: step_update.text_delta (type "unknown", no sessionUpdate, normalized text block) at the exact same millisecond.
+		// Event 3: excluded protocol.write closing the text stream.
+		lifecycleSQL(t, e, `INSERT INTO event(id, execution_id, session_id, project_id, delta, type, event_seq, at, updated_at, payload)
+			VALUES
+			('step-tool-1', $1, $2, 'specq', false, 'acp.update', 1, $3, $3,
+				'{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"Read","state":"completed"}]},"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-1","status":"completed"}}}'::jsonb),
+			('step-delta-2', $1, $2, 'specq', true, 'unknown', 2, $3, $3,
+				'{"data":{"fleetNormalized":{"deltaOf":"text:1","blocks":[{"kind":"text","markdown":"done"}]},"stepUpdate":{"textDelta":"done"}}}'::jsonb),
+			('step-close-3', $1, $2, 'specq', false, 'protocol.write', 3, $4, $4,
+				'{"data":{"fleetNormalized":{"closes":["text:1"]}}}'::jsonb)`,
+			exec, sess, sameAt, closeAt)
+
+		assertStep := func(stage string) {
+			t.Helper()
+			var reply contract.ExecutionStatusReply
+			e.opInto(t, "execution_status", doc{"executionId": exec}, e.ownerHeaders(), &reply)
+			act := reply.Activity
+			if act == nil {
+				t.Fatalf("%s: expected activity", stage)
+			}
+			var action contract.ExecutionActivityAction
+			if err := json.Unmarshal(act.LastAction.Value, &action); err != nil || action.Type != "unknown" || action.Name != "text" {
+				t.Fatalf("%s: lastAction = %+v (%v), want {unknown text}", stage, act.LastAction, err)
+			}
+		}
+
+		assertStep("before compaction")
+		if err := e.app.store.Write(e.ctx, nil, []string{"execution:" + exec}, func(q *Request) error {
+			return cleanupClosedDeltas(q, exec)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		assertStep("after compaction")
+	})
+
 	t.Run("in-flight Claude tool_use and diagnostic block exclusion", func(t *testing.T) {
 		const sess, exec = "claude-inflight-sess", "claude-inflight-exec"
 		lifecycleSQL(t, e, `INSERT INTO session(id, project_id) VALUES ($1, 'specq')`, sess)
@@ -631,6 +674,7 @@ func TestExecutionActivityQueryUsesEventExecutionIndex(t *testing.T) {
 	rows, err := e.ownerStore.pool.Query(e.ctx, `EXPLAIN (FORMAT TEXT)
 		SELECT
 			ev.seq,
+			coalesce(ev.event_seq, 0)::bigint AS event_seq,
 			ev.delta,
 			coalesce(ev.type, '')::text AS type,
 			coalesce(ev.at, ev.updated_at)::timestamptz AS at,

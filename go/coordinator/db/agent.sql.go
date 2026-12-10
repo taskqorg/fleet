@@ -219,6 +219,7 @@ func (q *Queries) AgentTranscriptArtifacts(ctx context.Context, sessionID string
 const executionActivityRows = `-- name: ExecutionActivityRows :many
 SELECT
  ev.seq,
+ coalesce(ev.event_seq, 0)::bigint AS event_seq,
  ev.delta,
  coalesce(ev.type, '')::text AS type,
  coalesce(ev.at, ev.updated_at)::timestamptz AS at,
@@ -263,6 +264,7 @@ ORDER BY ev.seq ASC
 
 type ExecutionActivityRowsRow struct {
 	Seq           int64
+	EventSeq      int64
 	Delta         bool
 	Type          string
 	At            pgtype.Timestamptz
@@ -285,6 +287,7 @@ func (q *Queries) ExecutionActivityRows(ctx context.Context, executionID string)
 		var i ExecutionActivityRowsRow
 		if err := rows.Scan(
 			&i.Seq,
+			&i.EventSeq,
 			&i.Delta,
 			&i.Type,
 			&i.At,
@@ -334,6 +337,7 @@ func (q *Queries) ExecutionHostObservation(ctx context.Context, arg ExecutionHos
 
 const executionLastClosedDelta = `-- name: ExecutionLastClosedDelta :one
 SELECT
+ event_seq,
  event_type::text AS event_type,
  coalesce(action_name, event_type)::text AS action_name,
  event_at::timestamptz AS at
@@ -341,11 +345,12 @@ FROM closed_delta_identity
 WHERE execution_id = $1::text
  AND event_at IS NOT NULL
  AND event_type NOT IN ('protocol.write', 'limit_reading', 'steer.result', 'resource.observation')
-ORDER BY event_at DESC, event_seq DESC
+ORDER BY event_seq DESC, event_at DESC
 LIMIT 1
 `
 
 type ExecutionLastClosedDeltaRow struct {
+	EventSeq   int64
 	EventType  string
 	ActionName string
 	At         pgtype.Timestamptz
@@ -355,7 +360,12 @@ type ExecutionLastClosedDeltaRow struct {
 func (q *Queries) ExecutionLastClosedDelta(ctx context.Context, executionID string) (ExecutionLastClosedDeltaRow, error) {
 	row := q.db.QueryRow(ctx, executionLastClosedDelta, executionID)
 	var i ExecutionLastClosedDeltaRow
-	err := row.Scan(&i.EventType, &i.ActionName, &i.At)
+	err := row.Scan(
+		&i.EventSeq,
+		&i.EventType,
+		&i.ActionName,
+		&i.At,
+	)
 	return i, err
 }
 

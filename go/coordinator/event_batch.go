@@ -249,10 +249,30 @@ func cleanupClosedDeltas(q *Request, executionID string) error {
 				Update struct {
 					SessionUpdate string `json:"sessionUpdate"`
 				} `json:"update"`
+				Item struct {
+					Type string `json:"type"`
+				} `json:"item"`
+				FleetNormalized struct {
+					Blocks []struct {
+						Kind string `json:"kind"`
+					} `json:"blocks"`
+				} `json:"fleetNormalized"`
 			} `json:"data"`
 		}
-		if json.Unmarshal(e.Payload, &p) == nil && p.Data.Update.SessionUpdate != "" {
-			actionName = p.Data.Update.SessionUpdate
+		if json.Unmarshal(e.Payload, &p) == nil {
+			switch {
+			case p.Data.Update.SessionUpdate != "":
+				actionName = p.Data.Update.SessionUpdate
+			case p.Data.Item.Type != "":
+				actionName = p.Data.Item.Type
+			default:
+				for i := len(p.Data.FleetNormalized.Blocks) - 1; i >= 0; i-- {
+					if k := p.Data.FleetNormalized.Blocks[i].Kind; k != "" {
+						actionName = k
+						break
+					}
+				}
+			}
 		}
 		actionNames = append(actionNames, actionName)
 	}

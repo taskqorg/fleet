@@ -150,6 +150,7 @@ SELECT EXISTS (
 -- Activity events of one execution over event_execution (reads event.at and lightweight block metadata, no archived payloads).
 SELECT
  ev.seq,
+ coalesce(ev.event_seq, 0)::bigint AS event_seq,
  ev.delta,
  coalesce(ev.type, '')::text AS type,
  coalesce(ev.at, ev.updated_at)::timestamptz AS at,
@@ -194,6 +195,7 @@ ORDER BY ev.seq ASC;
 -- name: ExecutionLastClosedDelta :one
 -- Latest compacted stream delta chunk for an execution (preserves lastDeltaAt, lastAgentActivityAt and lastAction after cleanupClosedDeltas).
 SELECT
+ event_seq,
  event_type::text AS event_type,
  coalesce(action_name, event_type)::text AS action_name,
  event_at::timestamptz AS at
@@ -201,7 +203,7 @@ FROM closed_delta_identity
 WHERE execution_id = @execution_id::text
  AND event_at IS NOT NULL
  AND event_type NOT IN ('protocol.write', 'limit_reading', 'steer.result', 'resource.observation')
-ORDER BY event_at DESC, event_seq DESC
+ORDER BY event_seq DESC, event_at DESC
 LIMIT 1;
 
 -- name: ExecutionHostObservation :one

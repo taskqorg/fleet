@@ -1769,10 +1769,11 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 		lastActivityAt time.Time
 		hasDelta       bool
 		lastDeltaAt    time.Time
-		hasLastAction  bool
-		lastAction     contract.ExecutionActivityAction
-		lastActionAt   time.Time
-		toolsTotal     int64
+		hasLastAction      bool
+		lastAction         contract.ExecutionActivityAction
+		lastActionAt       time.Time
+		lastActionEventSeq int64
+		toolsTotal         int64
 		toolsByName    = map[string]int64{}
 		lastToolAt     time.Time
 		acpToolNames   = map[string]string{}
@@ -1805,6 +1806,7 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 		}
 		lastAction = lastActionFromRow(row, blocks, resolvedTool)
 		lastActionAt = at
+		lastActionEventSeq = row.EventSeq
 		hasLastAction = true
 		if !row.Delta && !isSyntheticDiagnosticToolEvent(row) {
 			for _, b := range blocks {
@@ -1833,12 +1835,13 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 			hasActivity = true
 			lastActivityAt = t
 		}
-		if !hasLastAction || t.After(lastActionAt) {
+		if !hasLastAction || closedDelta.EventSeq > lastActionEventSeq || (closedDelta.EventSeq == lastActionEventSeq && t.After(lastActionAt)) {
 			lastAction = contract.ExecutionActivityAction{
 				Type: closedDelta.EventType,
 				Name: closedDelta.ActionName,
 			}
 			lastActionAt = t
+			lastActionEventSeq = closedDelta.EventSeq
 			hasLastAction = true
 		}
 	}
