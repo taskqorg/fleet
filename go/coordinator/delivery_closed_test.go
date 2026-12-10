@@ -687,7 +687,9 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 				{"id": "github-origin", "remote": "https://github.com/" + ref.Slug + ".git", "defaultBranch": "release/v2"},
 			}),
 		}}
-		startFreshCheckoutAt(p, newBase, newRepo)
+		if err := startFreshCheckoutAt(p, newBase, newRepo); err != nil {
+			t.Fatalf("startFreshCheckoutAt: %v", err)
+		}
 		var wt contract.ProjectWorktree
 		if err := json.Unmarshal(p.Project["worktree"], &wt); err != nil {
 			t.Fatal(err)
@@ -698,6 +700,9 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 		if deref(wt.BaseRef) != "origin/release/v2" || wt.StartFromOrigin == nil || !*wt.StartFromOrigin || len(repos) != 2 || repos[0].ID != "github-origin" {
 			t.Fatalf("worktree=%+v repos=%+v, want baseRef=origin/release/v2 startFromOrigin=true repos[0]=github-origin", wt, repos)
+		}
+		if err := startFreshCheckoutAt(p, newBase, "github:github.com/invented/removed-repo"); err == nil {
+			t.Fatal("startFreshCheckoutAt succeeded for a removed repository, want error")
 		}
 	})
 
@@ -1090,10 +1095,10 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 	t.Run("unrelated answered Fleet question for the same change does not suppress first closure card", func(t *testing.T) {
 		project, _, taskID, _, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "unrelated-answered-allows-card", "main", false)
 		changeKey := "github:github.com/" + ref.Slug + "#42"
-		// Prior answered Fleet question for the same change key, but about forge-read access rather than closure.
+		// Prior answered Fleet question for the same change key containing "closed" and "merge" in another context.
 		lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,asked_by,answer)
 			VALUES($1,$2,$3,'operator_decision','answered',$4,'fleet','granted')`,
-			newID(), project, taskID, "T-TEST · "+changeKey+". Forge read failed with 403; grant repository access.")
+			newID(), project, taskID, "T-TEST · "+changeKey+". Merge queue check closed with access error; grant repository access.")
 
 		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
 
@@ -1103,6 +1108,38 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 		if openQ != 1 {
 			t.Fatalf("open questions after unrelated answered card = %d, want 1", openQ)
+		}
+	})
+
+	t.Run("abandoning replacement PR #43 does not revive older closed PR #42", func(t *testing.T) {
+		project, _, taskID, _, runID, head, _, _, ref, read := setupClosedChangeFixture(t, e, "abandoned-supersedes", "main", false)
+		// Publish closed replacement PR #43 and record it as abandoned (start_fresh).
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			if err := audit(q, "publishing:"+ref.Slug, "status", nil, map[string]any{
+				"provider": "github", "host": "github.com", "repo": ref.Slug, "number": "43",
+				"branch": "fleet/topic-v2", "baseBranch": "main", "headSha": head,
+				"state": "closed", "sourceExecutionId": runID,
+			}, auditExtra{ProjectID: &project}); err != nil {
+				return err
+			}
+			return audit(q, "task:"+taskID, "delivery-closed-decision", nil, closedChangeRecord{
+				Change: "github:github.com/" + ref.Slug + "#43", Action: closedActionStartFresh, Abandoned: true,
+			}, auditExtra{ProjectID: &project})
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+
+		var openQ, openP int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT count(*) FROM question WHERE task_id=$1 AND state='open'),
+			(SELECT count(*) FROM problem WHERE cause=$2 AND state='open')`,
+			taskID, taskRecoveryCause(taskID, deliveryRecoveryCause)).Scan(&openQ, &openP); err != nil {
+			t.Fatal(err)
+		}
+		if openQ != 0 || openP != 0 {
+			t.Fatalf("older closed PR #42 was revived after PR #43 was abandoned: questions=%d problems=%d", openQ, openP)
 		}
 	})
 }

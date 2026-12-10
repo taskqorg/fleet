@@ -43,38 +43,47 @@ type closedReopenPendingErr struct{ err error }
 func (e closedReopenPendingErr) Error() string { return e.err.Error() }
 func (e closedReopenPendingErr) Unwrap() error { return e.err }
 
-// startFreshCheckoutAt pins a start-fresh worker's repository (when multiple repos exist)
+// startFreshCheckoutAt pins a start-fresh worker's repository (failing if the requested repo is no longer configured)
 // and worktree base ref to origin/<baseBranch>.
-func startFreshCheckoutAt(p *contract.StartPayload, baseBranch, startRepo string) {
+func startFreshCheckoutAt(p *contract.StartPayload, baseBranch, startRepo string) error {
 	if p.Project == nil {
-		return
+		if startRepo != "" {
+			return fail(409, "The closed change's repository is no longer configured on this project")
+		}
+		return nil
 	}
-	if startRepo != "" && len(p.Project["repos"]) > 0 {
+	if startRepo != "" {
 		var rawRepos []json.RawMessage
-		if json.Unmarshal(p.Project["repos"], &rawRepos) == nil && len(rawRepos) > 1 {
-			for i, raw := range rawRepos {
-				var spec struct {
-					Remote string `json:"remote"`
-					Forge  string `json:"forge"`
-					Host   string `json:"host"`
-				}
-				if json.Unmarshal(raw, &spec) != nil {
-					continue
-				}
-				if ref, ok := contract.ParseRepoRemote(spec.Remote, spec.Forge, spec.Host); ok {
-					full := ref.Provider + ":" + ref.Host + "/" + ref.Slug
-					if strings.EqualFold(full, startRepo) || (!strings.Contains(startRepo, ":") && strings.EqualFold(ref.Slug, startRepo)) {
-						if i > 0 {
-							reordered := make([]json.RawMessage, 0, len(rawRepos))
-							reordered = append(reordered, rawRepos[i])
-							reordered = append(reordered, rawRepos[:i]...)
-							reordered = append(reordered, rawRepos[i+1:]...)
-							p.Project["repos"] = jsonBytes(reordered)
-						}
-						break
+		if err := json.Unmarshal(p.Project["repos"], &rawRepos); err != nil || len(rawRepos) == 0 {
+			return fail(409, "The closed change's repository is no longer configured on this project")
+		}
+		matched := false
+		for i, raw := range rawRepos {
+			var spec struct {
+				Remote string `json:"remote"`
+				Forge  string `json:"forge"`
+				Host   string `json:"host"`
+			}
+			if json.Unmarshal(raw, &spec) != nil {
+				continue
+			}
+			if ref, ok := contract.ParseRepoRemote(spec.Remote, spec.Forge, spec.Host); ok {
+				full := ref.Provider + ":" + ref.Host + "/" + ref.Slug
+				if strings.EqualFold(full, startRepo) || (!strings.Contains(startRepo, ":") && strings.EqualFold(ref.Slug, startRepo)) {
+					matched = true
+					if i > 0 {
+						reordered := make([]json.RawMessage, 0, len(rawRepos))
+						reordered = append(reordered, rawRepos[i])
+						reordered = append(reordered, rawRepos[:i]...)
+						reordered = append(reordered, rawRepos[i+1:]...)
+						p.Project["repos"] = jsonBytes(reordered)
 					}
+					break
 				}
 			}
+		}
+		if !matched {
+			return fail(409, "The closed change's repository is no longer configured on this project")
 		}
 	}
 	if baseBranch != "" {
@@ -85,6 +94,7 @@ func startFreshCheckoutAt(p *contract.StartPayload, baseBranch, startRepo string
 		wt.StartFromOrigin = ptr(true)
 		p.Project["worktree"] = jsonBytes(wt)
 	}
+	return nil
 }
 
 // closedChangeProblemQuestionID returns p.QuestionID only when it points to a Fleet-generated
@@ -481,6 +491,67 @@ func validateClosedChangeReopenSession(q *Request, t db.Task, sid string) error 
 	return nil
 }
 
+func checkClosedChangeReopenReady(ctx context.Context, a *App, id string, cc *closedChangeDecision, latestChange bool) (superseded, deferred bool, err error) {
+	if !latestChange {
+		return true, false, nil
+	}
+	err = a.store.Read(ctx, nil, func(q *Request) error {
+		t, err := taskLoad(q, id)
+		if err != nil {
+			return err
+		}
+		if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
+			return fail(409, "The task is no longer open for reopen")
+		}
+		if cc.Repo != "" && cc.Provider != "" && cc.Host != "" && workerNumber(cc.Number) > 0 {
+			newer, err := q.db().DeliveryTaskNewerChange(q.ctx(), db.DeliveryTaskNewerChangeParams{
+				Repo: cc.Repo, ProjectID: deref(t.ProjectID), TaskID: t.ID,
+				Provider: cc.Provider, Host: cc.Host, Number: workerNumber(cc.Number),
+			})
+			if err != nil {
+				return err
+			}
+			if newer {
+				superseded = true
+				return nil
+			}
+		}
+		latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if err := recoveryControlReadyFor(q, t, latest, prCIRecovery, "retry", false, false, ""); err != nil {
+			var he *HTTPError
+			if errors.As(err, &he) && he.Code == 409 {
+				deferred = true
+				return nil
+			}
+			return err
+		}
+		s, err := sessionMaybe(q, cc.SessionID)
+		if err != nil {
+			return err
+		}
+		if s == nil || s.TaskID != t.ID || s.ProjectID != deref(t.ProjectID) {
+			return fail(409, "The closed change's task session can no longer continue")
+		}
+		ok, err := taskSessionAuthorized(q, s)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fail(409, "The closed change's task session director lost project access")
+		}
+		if busy, err := taskSessionBusy(q, s.ID); err != nil {
+			return err
+		} else if busy {
+			return fail(409, "The task conversation already owns a turn")
+		}
+		return nil
+	})
+	return superseded, deferred, err
+}
+
 // runPendingClosedChangeReopen executes and verifies a pending forge reopen outside any
 // database transaction, then commits the outcome and admits the continuation turn.
 func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRecoveryTarget, rec closedChangeRecord, o deliveryRecoveryObservation, readErr error) error {
@@ -498,68 +569,7 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 		URL:        firstString(rec.URL, o.url),
 		SessionID:  firstString(rec.SessionID, deref(target.worker.SessionID)),
 	}
-	var reopenErr error
-	superseded := !target.latestChange
-	deferred := false
-	// Revalidate task, supersession, task recovery fences, session custody, and director project access before any forge mutation.
-	if !superseded {
-		if err := a.store.Read(ctx, nil, func(q *Request) error {
-			t, err := taskLoad(q, id)
-			if err != nil {
-				return err
-			}
-			if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
-				return fail(409, "The task is no longer open for reopen")
-			}
-			if cc.Repo != "" && cc.Provider != "" && cc.Host != "" && workerNumber(cc.Number) > 0 {
-				newer, err := q.db().DeliveryTaskNewerChange(q.ctx(), db.DeliveryTaskNewerChangeParams{
-					Repo: cc.Repo, ProjectID: deref(t.ProjectID), TaskID: t.ID,
-					Provider: cc.Provider, Host: cc.Host, Number: workerNumber(cc.Number),
-				})
-				if err != nil {
-					return err
-				}
-				if newer {
-					superseded = true
-					return nil
-				}
-			}
-			latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-			if err := recoveryControlReadyFor(q, t, latest, prCIRecovery, "retry", false, false, ""); err != nil {
-				var he *HTTPError
-				if errors.As(err, &he) && he.Code == 409 {
-					deferred = true
-					return nil
-				}
-				return err
-			}
-			s, err := sessionMaybe(q, cc.SessionID)
-			if err != nil {
-				return err
-			}
-			if s == nil || s.TaskID != t.ID || s.ProjectID != deref(t.ProjectID) {
-				return fail(409, "The closed change's task session can no longer continue")
-			}
-			ok, err := taskSessionAuthorized(q, s)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return fail(409, "The closed change's task session director lost project access")
-			}
-			if busy, err := taskSessionBusy(q, s.ID); err != nil {
-				return err
-			} else if busy {
-				return fail(409, "The task conversation already owns a turn")
-			}
-			return nil
-		}); err != nil {
-			reopenErr = err
-		}
-	}
+	superseded, deferred, reopenErr := checkClosedChangeReopenReady(ctx, a, id, &cc, target.latestChange)
 	if deferred {
 		return nil
 	}
@@ -634,6 +644,28 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 		case !o.branchPresent:
 			reopenErr = errors.New("source branch is no longer present on the forge")
 		default:
+			// Recheck task state, supersession, and recovery fences after live reads and right before mutating the forge.
+			sup, def, chkErr := checkClosedChangeReopenReady(ctx, a, id, &cc, target.latestChange)
+			if def {
+				return nil
+			}
+			if sup {
+				return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+						return err
+					}
+					rec.ReopenState = closedReopenFailed
+					rec.ReopenError = "A newer published change has superseded this closed change"
+					if err := audit(q, "task:"+id, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: &project, Reason: rec.ReopenError}); err != nil {
+						return err
+					}
+					return closeSupersededClosedChangeProblemInTx(q, id, target.key())
+				})
+			}
+			if chkErr != nil {
+				reopenErr = chkErr
+				break
+			}
 			reopenErr = reopenClosedChangeOnForge(ctx, a, project, &cc)
 			var unc closedReopenUnconfirmedErr
 			var pend closedReopenPendingErr
@@ -891,6 +923,21 @@ func startFreshClosedChangeTurn(q *Request, t db.Task, questionID string, cc *cl
 	pid := deref(t.ProjectID)
 	if pid == "" {
 		return fail(409, "The task has no project")
+	}
+	if cc.Repo != "" {
+		foundRepo := false
+		for _, repo := range projectRepoSpecs(q, pid) {
+			if ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host); ok &&
+				(cc.Provider == "" || ref.Provider == cc.Provider) &&
+				(cc.Host == "" || strings.EqualFold(ref.Host, cc.Host)) &&
+				strings.EqualFold(ref.Slug, cc.Repo) {
+				foundRepo = true
+				break
+			}
+		}
+		if !foundRepo {
+			return fail(409, "The closed change's repository is no longer configured on this project")
+		}
 	}
 	director, err := resolveClosedChangeDirector(q, t, pid)
 	if err != nil {

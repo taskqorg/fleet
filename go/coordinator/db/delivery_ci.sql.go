@@ -11,7 +11,14 @@ import (
 )
 
 const deliveryCIWorkers = `-- name: DeliveryCIWorkers :many
-SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at, state::text AS state
+SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at, state::text AS state,
+ EXISTS (
+  SELECT 1 FROM audit_log d
+  WHERE d.target = 'task:' || latest.task_id
+   AND d.field = 'delivery-closed-decision'
+   AND d.value->>'change' = $1::text || ':' || $2::text || '/' || $3::text || '#' || latest.number
+   AND d.value->>'action' = 'start_fresh'
+ )::boolean AS abandoned
 FROM (
 SELECT DISTINCT ON (a.project_id, a.value->>'number')
  (a.value->>'number')::text AS number, coalesce(a.value->>'branch', '')::text AS branch,
@@ -21,9 +28,9 @@ SELECT DISTINCT ON (a.project_id, a.value->>'number')
 FROM audit_log a
 JOIN execution e ON e.id = a.value->>'sourceExecutionId' AND e.project_id = a.project_id
 JOIN task t ON t.id = e.task_id AND t.project_id = e.project_id
-WHERE a.target = 'publishing:' || $1::text
- AND a.project_id = ANY($2::text[])
- AND a.value->>'provider' = $3::text AND a.value->>'host' = $4::text
+WHERE a.target = 'publishing:' || $3::text
+ AND a.project_id = ANY($4::text[])
+ AND a.value->>'provider' = $1::text AND a.value->>'host' = $2::text
  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
  AND coalesce(a.value->>'state', '') <> ''
  AND coalesce(a.value->>'error', '') = ''
@@ -32,20 +39,13 @@ WHERE a.target = 'publishing:' || $1::text
  AND t.state IN ('in_progress', 'waiting') AND t.tombstoned_at IS NULL
 ORDER BY a.project_id, a.value->>'number', a.seq DESC
 ) latest WHERE state IN ('open', 'opened', 'closed', 'merged')
- AND NOT EXISTS (
-  SELECT 1 FROM audit_log d
-  WHERE d.target = 'task:' || latest.task_id
-   AND d.field = 'delivery-closed-decision'
-   AND d.value->>'change' = $3::text || ':' || $4::text || '/' || $1::text || '#' || latest.number
-   AND d.value->>'action' = 'start_fresh'
- )
 `
 
 type DeliveryCIWorkersParams struct {
-	Repo     string
-	Projects []string
 	Provider string
 	Host     string
+	Repo     string
+	Projects []string
 }
 
 type DeliveryCIWorkersRow struct {
@@ -59,15 +59,16 @@ type DeliveryCIWorkersRow struct {
 	ExecutionID string
 	ReadyAt     time.Time
 	State       string
+	Abandoned   bool
 }
 
-// Bind open, un-abandoned closed, and merged changes to the task that owns their managed publishing receipt.
+// Bind open, un-abandoned closed, abandoned, and merged changes to the task that owns their managed publishing receipt.
 func (q *Queries) DeliveryCIWorkers(ctx context.Context, arg DeliveryCIWorkersParams) ([]DeliveryCIWorkersRow, error) {
 	rows, err := q.db.Query(ctx, deliveryCIWorkers,
-		arg.Repo,
-		arg.Projects,
 		arg.Provider,
 		arg.Host,
+		arg.Repo,
+		arg.Projects,
 	)
 	if err != nil {
 		return nil, err
@@ -87,6 +88,7 @@ func (q *Queries) DeliveryCIWorkers(ctx context.Context, arg DeliveryCIWorkersPa
 			&i.ExecutionID,
 			&i.ReadyAt,
 			&i.State,
+			&i.Abandoned,
 		); err != nil {
 			return nil, err
 		}
@@ -115,8 +117,8 @@ SELECT (EXISTS (
   AND (
    (strpos(q.text, $2::text) > 0
     AND substring(q.text FROM strpos(q.text, $2::text) + length($2::text) FOR 1) !~ '^[0-9]$'
-    AND strpos(lower(q.text), 'closed') > 0
-    AND strpos(lower(q.text), 'merge') > 0)
+    AND (strpos(lower(q.text), 'closed this published change without a merge') > 0
+     OR strpos(lower(q.text), 'closed without merge') > 0))
    OR EXISTS (
     SELECT FROM problem p
     WHERE p.question_id = q.id

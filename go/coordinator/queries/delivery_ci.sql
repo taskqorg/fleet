@@ -1,6 +1,13 @@
 -- name: DeliveryCIWorkers :many
--- Bind open, un-abandoned closed, and merged changes to the task that owns their managed publishing receipt.
-SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at, state::text AS state
+-- Bind open, un-abandoned closed, abandoned, and merged changes to the task that owns their managed publishing receipt.
+SELECT number, branch, head, base_branch, project_id, task_id, session_id, execution_id, ready_at, state::text AS state,
+ EXISTS (
+  SELECT 1 FROM audit_log d
+  WHERE d.target = 'task:' || latest.task_id
+   AND d.field = 'delivery-closed-decision'
+   AND d.value->>'change' = sqlc.arg(provider)::text || ':' || sqlc.arg(host)::text || '/' || sqlc.arg(repo)::text || '#' || latest.number
+   AND d.value->>'action' = 'start_fresh'
+ )::boolean AS abandoned
 FROM (
 SELECT DISTINCT ON (a.project_id, a.value->>'number')
  (a.value->>'number')::text AS number, coalesce(a.value->>'branch', '')::text AS branch,
@@ -20,14 +27,7 @@ WHERE a.target = 'publishing:' || sqlc.arg(repo)::text
  AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
  AND t.state IN ('in_progress', 'waiting') AND t.tombstoned_at IS NULL
 ORDER BY a.project_id, a.value->>'number', a.seq DESC
-) latest WHERE state IN ('open', 'opened', 'closed', 'merged')
- AND NOT EXISTS (
-  SELECT 1 FROM audit_log d
-  WHERE d.target = 'task:' || latest.task_id
-   AND d.field = 'delivery-closed-decision'
-   AND d.value->>'change' = sqlc.arg(provider)::text || ':' || sqlc.arg(host)::text || '/' || sqlc.arg(repo)::text || '#' || latest.number
-   AND d.value->>'action' = 'start_fresh'
- );
+) latest WHERE state IN ('open', 'opened', 'closed', 'merged');
 
 -- name: DeliveryRecoveryLast :one
 SELECT value FROM audit_log
@@ -129,8 +129,8 @@ SELECT (EXISTS (
   AND (
    (strpos(q.text, sqlc.arg(change)::text) > 0
     AND substring(q.text FROM strpos(q.text, sqlc.arg(change)::text) + length(sqlc.arg(change)::text) FOR 1) !~ '^[0-9]$'
-    AND strpos(lower(q.text), 'closed') > 0
-    AND strpos(lower(q.text), 'merge') > 0)
+    AND (strpos(lower(q.text), 'closed this published change without a merge') > 0
+     OR strpos(lower(q.text), 'closed without merge') > 0))
    OR EXISTS (
     SELECT FROM problem p
     WHERE p.question_id = q.id
