@@ -3889,10 +3889,11 @@ const (
 	ReadinessProbeStatePassed      ReadinessProbeState = "passed"
 	ReadinessProbeStateFailed      ReadinessProbeState = "failed"
 	ReadinessProbeStateNotMeasured ReadinessProbeState = "not-measured"
+	ReadinessProbeStateUnknown     ReadinessProbeState = "unknown"
 )
 
 // ReadinessProbeStateValues lists every ReadinessProbeState in schema order.
-var ReadinessProbeStateValues = []ReadinessProbeState{ReadinessProbeStatePassed, ReadinessProbeStateFailed, ReadinessProbeStateNotMeasured}
+var ReadinessProbeStateValues = []ReadinessProbeState{ReadinessProbeStatePassed, ReadinessProbeStateFailed, ReadinessProbeStateNotMeasured, ReadinessProbeStateUnknown}
 
 // Valid: v is one of the schema's values.
 func (v ReadinessProbeState) Valid() bool {

@@ -1337,12 +1337,25 @@ func observeAntigravitySandboxProblem(q *Request, host string, probe *contract.A
 		detail = string(chars[:500])
 	}
 	return problemRaise(q, kind, Problem{
-		Cause: cause, Rule: kind, RefreshText: true,
+		Cause: cause, Rule: kind, RefreshText: true, RefreshData: true,
 		Text: host + " cannot complete the Antigravity sandbox write probe. " + detail,
 		Data: struct {
-			HostID    string `json:"hostId"`
-			CheckedAt int64  `json:"checkedAt"`
-		}{HostID: host, CheckedAt: probe.CheckedAtMs()},
+			HostID    string           `json:"hostId"`
+			CheckedAt int64            `json:"checkedAt"`
+			Readiness readinessFinding `json:"readiness"`
+		}{
+			HostID:    host,
+			CheckedAt: probe.CheckedAtMs(),
+			Readiness: readinessFinding{
+				ID:     cause,
+				Title:  "Antigravity sandbox write failed",
+				Scope:  host + " · Antigravity",
+				Actor:  "Host administrator",
+				Remedy: detail,
+				Href:   "/hosts/" + host,
+				Label:  "Open " + host,
+			},
+		},
 	})
 }
 
@@ -1357,8 +1370,8 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 		obs.Readiness = &b.Readiness
 	}
 	// The executor sends its proof only while it matches the current CLI, login and sandbox flag, or reports
-	// not-measured while probing. The kept prior probe below is history, not the host's current state.
-	obs.AntigravitySandboxProbeCurrent = b.AntigravitySandboxProbe != nil && (b.AntigravitySandboxProbe.CheckedAtMs() > 0 || b.AntigravitySandboxProbe.Measuring())
+	// not-measured/unknown while probing. The kept prior probe below is history, not the host's current state.
+	obs.AntigravitySandboxProbeCurrent = b.AntigravitySandboxProbe != nil && (b.AntigravitySandboxProbe.CheckedAtMs() > 0 || b.AntigravitySandboxProbe.Measuring() || b.AntigravitySandboxProbe.Unknown())
 	siteAccessSupported := contract.HasCapability(b.Capabilities, string(contract.CapabilityAgentSiteAccessV1))
 	if siteAccessSupported {
 		obs.BrowserTargets = sanitizeBrowserTargets(b.BrowserTargets, b.ActiveExecutions, now)
@@ -1499,16 +1512,16 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 				switch {
 				case probe == nil:
 					row.AntigravitySandboxProbe = priorProbe
-				case probe.Measuring():
-					// Measuring raises no Problem and does not clear a prior confirmed failure Problem.
-					if priorProbe != nil && priorProbe.Measuring() && priorProbe.SinceMs() > 0 && (probe.SinceMs() == 0 || priorProbe.SinceMs() < probe.SinceMs()) {
+				case probe.Measuring() || probe.Unknown():
+					// Measuring/unknown raises no Problem and does not clear a prior confirmed failure Problem.
+					if priorProbe != nil && (priorProbe.Measuring() || priorProbe.Unknown()) && priorProbe.SinceMs() > 0 && (probe.SinceMs() == 0 || priorProbe.SinceMs() < probe.SinceMs()) {
 						since := priorProbe.SinceMs()
 						cp := *probe
 						cp.Since = &since
 						row.AntigravitySandboxProbe = &cp
 					}
-				case probe.CheckedAtMs() <= 0 || (priorProbe != nil && !priorProbe.Measuring() && probe.CheckedAtMs() <= priorProbe.CheckedAtMs()):
-					if priorProbe != nil && !priorProbe.Measuring() {
+				case probe.CheckedAtMs() <= 0 || (priorProbe != nil && !priorProbe.Measuring() && !priorProbe.Unknown() && probe.CheckedAtMs() <= priorProbe.CheckedAtMs()):
+					if priorProbe != nil && !priorProbe.Measuring() && !priorProbe.Unknown() {
 						row.AntigravitySandboxProbe = priorProbe
 					}
 				default:
@@ -1752,7 +1765,7 @@ type hostPollObservationPayload struct {
 
 	AntigravitySandboxProbe *contract.AntigravitySandboxProbe `json:"antigravitySandboxProbe,omitempty"`
 	// AntigravitySandboxProbeCurrent: the host's last poll carried the probe.
-	AntigravitySandboxProbeCurrent bool                          `json:"antigravitySandboxProbeCurrent,omitempty"`
+	AntigravitySandboxProbeCurrent bool                           `json:"antigravitySandboxProbeCurrent,omitempty"`
 	Readiness                      *[]contract.HostReadinessEntry `json:"readiness,omitempty"`
 }
 

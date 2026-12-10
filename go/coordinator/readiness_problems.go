@@ -17,6 +17,7 @@ const (
 
 	readinessCheckWorktreeWrite = "worktree-write"
 	readinessCheckForgeLogin    = "forge-login"
+	readinessCheckClaudeLogin   = "claude-login"
 )
 
 func init() {
@@ -53,12 +54,15 @@ func hostSandboxWriteProof(p *contract.AntigravitySandboxProbe) *contract.Sandbo
 		return nil
 	}
 	switch p.ProbeState() {
-	case contract.ReadinessProbeStateNotMeasured:
-		if p.SinceMs() <= 0 {
+	case contract.ReadinessProbeStateNotMeasured, contract.ReadinessProbeStateUnknown:
+		out := &contract.SandboxWriteProof{State: string(p.ProbeState())}
+		if p.SinceMs() > 0 {
+			since := p.SinceMs()
+			out.Since = &since
+		} else if p.ProbeState() == contract.ReadinessProbeStateNotMeasured {
 			return nil
 		}
-		since := p.SinceMs()
-		return &contract.SandboxWriteProof{State: string(contract.ReadinessProbeStateNotMeasured), Since: &since}
+		return out
 	case contract.ReadinessProbeStatePassed:
 		out := &contract.SandboxWriteProof{State: string(contract.ReadinessProbeStatePassed)}
 		if p.CheckedAtMs() > 0 {
@@ -79,8 +83,9 @@ func hostSandboxWriteProof(p *contract.AntigravitySandboxProbe) *contract.Sandbo
 }
 
 // hostWorktreeReadOnly reports whether the host's latest measured readiness marks the worktree root
-// read-only for the requested (project, harness, account) tuple.
-func hostWorktreeReadOnly(entries []contract.HostReadinessEntry, project, harness, account string) bool {
+// read-only for the requested (project, harness, bindingName) tuple.
+// An account-scoped entry (ea != "") only matches when bindingName matches it explicitly (never wildcarded by empty bindingName).
+func hostWorktreeReadOnly(entries []contract.HostReadinessEntry, project, harness, bindingName string) bool {
 	for _, e := range entries {
 		if e.Check != readinessCheckWorktreeWrite || e.State != contract.ReadinessProbeStateFailed {
 			continue
@@ -88,13 +93,13 @@ func hostWorktreeReadOnly(entries []contract.HostReadinessEntry, project, harnes
 		ep := deref(e.Project)
 		eh := deref(e.Harness)
 		ea := deref(e.Account)
-		if ep != "" && project != "" && ep != project {
+		if ep != "" && ep != project {
 			continue
 		}
-		if eh != "" && harness != "" && eh != harness {
+		if eh != "" && eh != harness {
 			continue
 		}
-		if ea != "" && account != "" && ea != account {
+		if ea != "" && ea != bindingName {
 			continue
 		}
 		return true
@@ -102,15 +107,38 @@ func hostWorktreeReadOnly(entries []contract.HostReadinessEntry, project, harnes
 	return false
 }
 
+// bindingSignInExpired reports whether a non-ready binding has an unfinished sign-in past the 15-minute
+// login window, including after the executor's 15-minute login attempt reports failed/timed out.
+func bindingSignInExpired(b accountBinding, now int64) bool {
+	if deref(b.Readiness) == "ready" || b.Login == nil || b.Login.StartedAt <= 0 {
+		return false
+	}
+	loginWindowMs := int64(contract.AccountLoginWindow / time.Millisecond)
+	switch b.Login.State {
+	case "waiting":
+		return now-b.Login.StartedAt >= loginWindowMs
+	case "failed":
+		if now-b.Login.StartedAt >= loginWindowMs {
+			return true
+		}
+		msg := strings.ToLower(deref(b.Login.Text))
+		return strings.Contains(msg, "timed out") || strings.Contains(msg, "timeout") || strings.Contains(msg, "expired")
+	default:
+		return false
+	}
+}
+
 // cachedReadinessTargets returns the cached readiness targets for host with zero DB queries during polls.
+// Once initialized, returns a non-nil empty slice when a host has no targets so removed targets clear on the executor.
 func (a *App) cachedReadinessTargets(host string) []contract.HostReadinessTarget {
 	if a == nil || host == "" {
 		return nil
 	}
 	a.envMu.RLock()
+	initialized := a.readinessTargets != nil
 	xs := a.readinessTargets[host]
 	a.envMu.RUnlock()
-	if len(xs) == 0 {
+	if !initialized {
 		return nil
 	}
 	out := make([]contract.HostReadinessTarget, len(xs))
@@ -246,12 +274,28 @@ func syncReadinessProblems(q *Request, now int64) error {
 		return err
 	}
 	accountNameByID := map[string]string{}
+	bindingAccountName := map[string]string{} // host|binding -> account display name
+	hostPrimaryAccount := map[string]struct{ harness, name string }{}
 	for _, a := range accounts {
 		name := deref(a.Name)
 		if name == "" {
 			name = a.ID
 		}
 		accountNameByID[a.ID] = name
+		for _, b := range a.Bindings {
+			h := deref(b.HostID)
+			if h == "" {
+				continue
+			}
+			if bn := deref(b.Binding); bn != "" {
+				bindingAccountName[h+"|"+bn] = name
+			}
+			if deref(b.Readiness) == "ready" {
+				if _, exists := hostPrimaryAccount[h]; !exists {
+					hostPrimaryAccount[h] = struct{ harness, name string }{harness: deref(a.Harness), name: name}
+				}
+			}
+		}
 	}
 
 	links, err := activeQuotaLinks(q)
@@ -323,9 +367,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 		current = append(current, p)
 	}
 
-	loginWindowMs := int64(contract.AccountLoginWindow / time.Millisecond)
-
-	// 1. Overdue unfinished sign-in (> 15m) & 3. Account has never produced a quota reading.
+	// 1. Overdue unfinished sign-in (> 15m, waiting or failed timeout) & 3. Account has never produced a quota reading.
 	for _, a := range accounts {
 		if deref(a.Intake) == "paused" {
 			continue
@@ -351,7 +393,7 @@ func syncReadinessProblems(q *Request, now int64) error {
 				}
 				continue
 			}
-			if b.Login != nil && b.Login.State == "waiting" && b.Login.StartedAt > 0 && now-b.Login.StartedAt >= loginWindowMs {
+			if bindingSignInExpired(b, now) {
 				cause := fmt.Sprintf("problem:readiness:signin-expired:%s:%s:%s", hostID, harness, a.ID)
 				title := hLabel + " sign-in expired"
 				remedy := "Start a new sign-in on " + hostID + "."
@@ -431,27 +473,32 @@ func syncReadinessProblems(q *Request, now int64) error {
 	}
 	sort.Strings(onlineIDs)
 
+	confirmedStates := map[string]contract.ReadinessProbeState{}
 	for _, hostID := range onlineIDs {
 		o := onlineHosts[hostID]
 		platform := deref(o.Platform)
 		admin := readinessHostAdmin(platform)
 
-		// Check executor-reported readiness entries.
+		// Track confirmed states per cause so hold() preserves Problems during remeasurement or omitted reports.
 		forgeReported := map[string]contract.ReadinessProbeState{}
 		for _, entry := range o.Readiness {
 			switch entry.Check {
 			case readinessCheckWorktreeWrite:
-				if entry.State != contract.ReadinessProbeStateFailed {
-					continue
-				}
 				proj := deref(entry.Project)
 				harness := deref(entry.Harness)
 				acctID := deref(entry.Account)
-				aName := accountNameByID[acctID]
+				cause := fmt.Sprintf("problem:readiness:worktree-readonly:%s:%s:%s:%s", hostID, proj, harness, acctID)
+				confirmedStates[cause] = entry.State
+				if entry.State != contract.ReadinessProbeStateFailed {
+					continue
+				}
+				aName := bindingAccountName[hostID+"|"+acctID]
+				if aName == "" {
+					aName = accountNameByID[acctID]
+				}
 				if aName == "" {
 					aName = acctID
 				}
-				cause := fmt.Sprintf("problem:readiness:worktree-readonly:%s:%s:%s:%s", hostID, proj, harness, acctID)
 				title := "Worktree root is read-only"
 				remedy := "Grant worktree-root write access to the executor account."
 				scope := readinessScope(hostID, proj, readinessHarnessLabel(harness), aName)
@@ -482,19 +529,67 @@ func syncReadinessProblems(q *Request, now int64) error {
 					},
 				})
 
+			case readinessCheckClaudeLogin:
+				acctID := deref(entry.Account)
+				cause := fmt.Sprintf("problem:readiness:claude-login:%s:claude:%s", hostID, acctID)
+				confirmedStates[cause] = entry.State
+				if entry.State != contract.ReadinessProbeStateFailed {
+					continue
+				}
+				aName := bindingAccountName[hostID+"|"+acctID]
+				if aName == "" {
+					aName = accountNameByID[acctID]
+				}
+				if aName == "" {
+					aName = acctID
+				}
+				title := "Claude credentials missing"
+				remedy := "Sign in to Claude on " + hostID + "."
+				actor := "Subscription holder or Fleet owner"
+				scope := readinessScope(hostID, "Claude", aName)
+				finding := readinessFinding{
+					ID:     cause,
+					Title:  title,
+					Scope:  scope,
+					Remedy: remedy,
+					Actor:  actor,
+					Href:   "/access",
+					Label:  "Open Claude access",
+				}
+				add(Problem{
+					Cause:       cause,
+					Rule:        "readiness-claude-login",
+					Severity:    contract.ProblemSeverityNormal,
+					RefreshText: true,
+					RefreshData: true,
+					Text:        fmt.Sprintf("%s (%s). %s · %s", title, scope, actor, remedy),
+					Data: readinessProblemData{
+						HostID:    hostID,
+						Harness:   "claude",
+						AccountID: acctID,
+						Check:     readinessCheckClaudeLogin,
+						Readiness: finding,
+					},
+				})
+
 			case readinessCheckForgeLogin:
 				target := strings.ToLower(deref(entry.Target))
 				provider, fhost, _ := strings.Cut(target, ":")
 				proj := deref(entry.Project)
 				forgeReported[proj+"|"+provider+"|"+fhost] = entry.State
+				cause := fmt.Sprintf("problem:readiness:forge-credentials:%s:%s:%s:%s", hostID, proj, provider, fhost)
+				confirmedStates[cause] = entry.State
 				if entry.State != contract.ReadinessProbeStateFailed {
 					continue
 				}
 				pLabel := readinessProviderLabel(provider)
-				cause := fmt.Sprintf("problem:readiness:forge-credentials:%s:%s:%s:%s", hostID, proj, provider, fhost)
 				title := pLabel + " credentials missing"
 				remedy := fmt.Sprintf("Sign in to %s on %s.", pLabel, hostID)
-				scope := readinessScope(hostID, proj, fhost)
+				primary := hostPrimaryAccount[hostID]
+				scope := readinessScope(hostID, proj, readinessHarnessLabel(primary.harness), primary.name, fhost)
+				if primary.name == "" {
+					scope = readinessScope(hostID, proj, fhost)
+				}
 				finding := readinessFinding{
 					ID:     cause,
 					Title:  title,
@@ -530,17 +625,28 @@ func syncReadinessProblems(q *Request, now int64) error {
 		}
 		for _, fp := range forgesByHost[hostID] {
 			rKey := fp.project + "|" + fp.provider + "|" + fp.forgeHost
+			cause := fmt.Sprintf("problem:readiness:forge-credentials:%s:%s:%s:%s", hostID, fp.project, fp.provider, fp.forgeHost)
 			if state, seen := forgeReported[rKey]; seen {
-				if state == contract.ReadinessProbeStateNotMeasured || state == contract.ReadinessProbeStatePassed {
+				if state == contract.ReadinessProbeStateNotMeasured || state == contract.ReadinessProbeStateUnknown || state == contract.ReadinessProbeStatePassed {
 					continue
 				}
 			}
-			if ok, seen := forgeLoginOK[fp.provider+"|"+fp.forgeHost]; seen && !ok {
+			if ok, seen := forgeLoginOK[fp.provider+"|"+fp.forgeHost]; seen {
+				if ok {
+					if _, has := confirmedStates[cause]; !has {
+						confirmedStates[cause] = contract.ReadinessProbeStatePassed
+					}
+					continue
+				}
+				confirmedStates[cause] = contract.ReadinessProbeStateFailed
 				pLabel := readinessProviderLabel(fp.provider)
-				cause := fmt.Sprintf("problem:readiness:forge-credentials:%s:%s:%s:%s", hostID, fp.project, fp.provider, fp.forgeHost)
 				title := pLabel + " credentials missing"
 				remedy := fmt.Sprintf("Sign in to %s on %s.", pLabel, hostID)
-				scope := readinessScope(hostID, fp.project, fp.forgeHost)
+				primary := hostPrimaryAccount[hostID]
+				scope := readinessScope(hostID, fp.project, readinessHarnessLabel(primary.harness), primary.name, fp.forgeHost)
+				if primary.name == "" {
+					scope = readinessScope(hostID, fp.project, fp.forgeHost)
+				}
 				finding := readinessFinding{
 					ID:     cause,
 					Title:  title,
@@ -572,8 +678,16 @@ func syncReadinessProblems(q *Request, now int64) error {
 	hold := func(open db.ProblemsOpenOfSourceRow) (*Problem, bool, error) {
 		parts := strings.SplitN(open.Cause, ":", 5)
 		if len(parts) >= 4 && parts[0] == "problem" && parts[1] == "readiness" && parts[3] != "" {
-			if _, online := onlineHosts[parts[3]]; !online {
+			kind, hostID := parts[2], parts[3]
+			if _, online := onlineHosts[hostID]; !online {
 				return nil, true, nil // hold while the host is offline
+			}
+			// For executor-reported checks, hold during remeasurement/unknown or omitted reports
+			// rather than closing without a confirmed passing observation.
+			if kind == "worktree-readonly" || kind == "forge-credentials" || kind == "claude-login" {
+				if st, seen := confirmedStates[open.Cause]; !seen || st != contract.ReadinessProbeStatePassed {
+					return nil, true, nil
+				}
 			}
 		}
 		return nil, false, nil

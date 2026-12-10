@@ -19,10 +19,11 @@ import (
 )
 
 const (
-	antigravityWriteRecheck = 10 * time.Minute
-	antigravityProbeSandbox = true
-	gitfileFailure          = "fatal: gitfile does not point to a valid repository"
-	antigravityProofFile    = "antigravity-sandbox-probe.json"
+	antigravityWriteRecheck     = 10 * time.Minute
+	antigravityMeasuringUnknown = 30 * time.Minute
+	antigravityProbeSandbox     = true
+	gitfileFailure              = "fatal: gitfile does not point to a valid repository"
+	antigravityProofFile        = "antigravity-sandbox-probe.json"
 )
 
 type antigravityProbeKey struct {
@@ -197,43 +198,42 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 		probeKey := key
 		errtrack.Go("antigravity.sandbox-write", func() {
 			err := probe()
-			var toSave *contract.AntigravitySandboxProbe
 			c.mu.Lock()
-			if c.epoch == epoch {
-				c.checked = time.Now()
-				c.measuringSince = time.Time{}
-				state := contract.ReadinessProbeStatePassed
-				ok := true
-				if err != nil {
-					state = contract.ReadinessProbeStateFailed
-					ok = false
-				}
-				checkedAt := c.checked.UnixMilli()
-				p := &contract.AntigravitySandboxProbe{
-					State:     &state,
-					CheckedAt: &checkedAt,
-					Ok:        &ok,
-				}
-				if err != nil {
-					d := err.Error()
-					p.Detail = &d
-				}
-				c.proof = p
-				toSave = p
-			}
-			c.mu.Unlock()
-			if toSave != nil {
-				savePersistedAntigravityProof(storePath, probeKey, toSave)
-			}
-			c.mu.Lock()
+			defer c.mu.Unlock()
 			c.busy = false
-			c.mu.Unlock()
+			if c.epoch != epoch {
+				return
+			}
+			c.checked = time.Now()
+			c.measuringSince = time.Time{}
+			state := contract.ReadinessProbeStatePassed
+			ok := true
+			if err != nil {
+				state = contract.ReadinessProbeStateFailed
+				ok = false
+			}
+			checkedAt := c.checked.UnixMilli()
+			p := &contract.AntigravitySandboxProbe{
+				State:     &state,
+				CheckedAt: &checkedAt,
+				Ok:        &ok,
+			}
+			if err != nil {
+				d := err.Error()
+				p.Detail = &d
+			}
+			c.proof = p
+			// Persist while holding c.mu so invalidate() cannot race and be resurrected by an older goroutine.
+			savePersistedAntigravityProof(storePath, probeKey, p)
 		})
 	}
 	if c.proof != nil {
 		return c.proof
 	}
 	state := contract.ReadinessProbeStateNotMeasured
+	if now.Sub(c.measuringSince) >= antigravityMeasuringUnknown {
+		state = contract.ReadinessProbeStateUnknown
+	}
 	since := c.measuringSince.UnixMilli()
 	return &contract.AntigravitySandboxProbe{
 		State: &state,

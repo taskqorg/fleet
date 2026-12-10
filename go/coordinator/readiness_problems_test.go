@@ -187,10 +187,10 @@ func TestSyncReadinessProblemsAllFourStatesAndRecovery(t *testing.T) {
 	}
 
 	wantCauses := map[string]string{
-		"problem:readiness:signin-expired:windows:claude:claude-work":                "Claude sign-in expired",
-		"problem:readiness:forge-credentials:windows:tight:gitlab:gitlab.ufobe.com":  "GitLab credentials missing",
-		"problem:readiness:no-quota-reading:windows:codex:codex-work":                "No quota reading yet",
-		"problem:readiness:worktree-readonly:windows:tight:claude:claude-work":       "Worktree root is read-only",
+		"problem:readiness:signin-expired:windows:claude:claude-work":               "Claude sign-in expired",
+		"problem:readiness:forge-credentials:windows:tight:gitlab:gitlab.ufobe.com": "GitLab credentials missing",
+		"problem:readiness:no-quota-reading:windows:codex:codex-work":               "No quota reading yet",
+		"problem:readiness:worktree-readonly:windows:tight:claude:claude-work":      "Worktree root is read-only",
 	}
 	for cause, wantTitle := range wantCauses {
 		var state sql.NullString
@@ -212,18 +212,50 @@ func TestSyncReadinessProblemsAllFourStatesAndRecovery(t *testing.T) {
 		}
 	}
 
-	// Verify hostWorktreeReadOnly scopes strictly to (project, harness, account).
+	// Verify hostWorktreeReadOnly scopes strictly to (project, harness, bindingName) and never wildcards empty bindingName.
 	entries := []contract.HostReadinessEntry{
 		{Project: &proj, Harness: &harness, Account: &acct, Check: readinessCheckWorktreeWrite, State: contract.ReadinessProbeStateFailed},
 	}
 	if !hostWorktreeReadOnly(entries, "tight", "claude", "claude-work") {
 		t.Fatal("expected worktree read-only refusal for matching tuple")
 	}
+	if hostWorktreeReadOnly(entries, "tight", "claude", "") {
+		t.Fatal("unmanaged empty binding wildcard-matched account-scoped failure")
+	}
 	if hostWorktreeReadOnly(entries, "fleet", "claude", "claude-work") {
 		t.Fatal("unrelated project was refused")
 	}
 	if hostWorktreeReadOnly(entries, "tight", "codex", "codex-work") {
 		t.Fatal("unrelated harness/account was refused")
+	}
+	// Verify bindingSignInExpired remains true after executor reports a failed 15-minute timeout.
+	if !bindingSignInExpired(accountBinding{
+		Readiness: ptr("login-required"),
+		Login:     &contract.AccountLoginPrompt{State: "failed", StartedAt: expiredStart, Text: ptr("login timed out")},
+	}, now) {
+		t.Fatal("failed timeout login should remain expired")
+	}
+
+	// Verify an omitted/not-measured poll holds open readiness Problems instead of clearing them.
+	code, reply = e.callJSON(t, "POST", "/api/hosts/poll", contract.PollRequest{
+		HostId: host, Platform: contract.PlatformWin32,
+		Capabilities: []string{}, Stores: []contract.StoreReport{}, Problems: []contract.EdgeProblem{},
+		ProjectRoots: []string{}, GitConnections: []string{}, ActiveExecutions: []string{},
+		Readiness: []contract.HostReadinessEntry{
+			{Project: &proj, Harness: &harness, Account: &acct, Check: readinessCheckWorktreeWrite, State: contract.ReadinessProbeStateNotMeasured, Since: &now},
+		},
+	}, headers)
+	if code != 200 {
+		t.Fatalf("remeasuring poll %d: %v", code, reply)
+	}
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return syncReadinessProblems(q, now+500)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var heldState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM problem WHERE cause=$1", "problem:readiness:worktree-readonly:windows:tight:claude:claude-work").Scan(&heldState); err != nil || heldState != "open" {
+		t.Fatalf("worktree-readonly should stay open while remeasuring, got state=%q err=%v", heldState, err)
 	}
 
 	// Recovery: sign-in becomes ready, forge + worktree probes pass -> Problems close immediately.

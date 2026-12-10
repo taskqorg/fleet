@@ -309,6 +309,10 @@ func (p *AntigravitySandboxProbe) Measuring() bool {
 	return p.ProbeState() == ReadinessProbeStateNotMeasured
 }
 
+func (p *AntigravitySandboxProbe) Unknown() bool {
+	return p.ProbeState() == ReadinessProbeStateUnknown
+}
+
 func (p *AntigravitySandboxProbe) CheckedAtMs() int64 {
 	if p == nil || p.CheckedAt == nil {
 		return 0

@@ -4,6 +4,7 @@ import { DetailSection, ProblemRow } from '../controls/primitives.tsx';
 
 export type SandboxProof =
   | { state: 'not-measured'; since?: number }
+  | { state: 'unknown'; since?: number }
   | { state: 'passed' | 'failed'; measuredAt?: number; detail?: string };
 
 export function sandboxWriteText(proof: SandboxProof, now: number): string {

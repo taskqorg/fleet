@@ -132,6 +132,11 @@ func TestAntigravitySandboxProofCache(t *testing.T) {
 	if second == nil || !second.Measuring() || second.SinceMs() != t0.UnixMilli() {
 		t.Fatalf("repeated poll changed measuring since: %+v", second)
 	}
+	// After 30 minutes without a result, status transitions to unknown while preserving since.
+	stale := cache.observe(key, t0.Add(antigravityMeasuringUnknown), probe)
+	if stale == nil || !stale.Unknown() || stale.SinceMs() != t0.UnixMilli() {
+		t.Fatalf("after 30m measuring should become unknown with since=%d, got %+v", t0.UnixMilli(), stale)
+	}
 	wait()
 	settle(nil)
 	if proof := observe(); !proof.Passed() || len(started) != 0 {

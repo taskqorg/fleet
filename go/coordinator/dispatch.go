@@ -808,6 +808,9 @@ func causeOf(a dispatchAccountRec, host, message string) (RefusalCode, string) {
 	case strings.Contains(message, "not allowed on host"):
 		return RefusalPlacementHarness, "placement:" + host + ":" + deref(a.Harness)
 	case strings.Contains(message, "ready binding"):
+		if bindingSignInExpired(bindingOn(&a, host), nowMs()) {
+			return RefusalReadinessSignInExpired, "subscription:" + a.ID + ":signin-expired"
+		}
 		return RefusalSubscriptionNotReady, "subscription:" + a.ID + ":not-ready"
 	}
 	return RefusalSubscriptionRefused, "subscription:" + a.ID + ":refused"
@@ -1245,8 +1248,10 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					if since := k.sandboxMeasuring[id]; since > 0 {
 						hhmm := time.UnixMilli(since).UTC().Format("15:04")
 						skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: measuring since "+hhmm, antigravitySandboxWriteCause(id))
-					} else {
+					} else if k.sandboxRefused[id] {
 						skip(RefusalHostAntigravitySandboxWrite, id+" antigravity sandbox lacks write access to worktree and git directory", antigravitySandboxWriteCause(id))
+					} else {
+						skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: unknown", antigravitySandboxWriteCause(id))
 					}
 				default:
 					skip(RefusalHostCapabilityVersion, id+" executor lacks "+string(mc)+"; update required", "host:"+id+":"+string(mc)+"-version")
@@ -1254,11 +1259,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				continue
 			}
 			if deref(x.Access) != "read" && (harness == "codex" || harness == "claude") {
-				acctID := ""
+				bindingName := ""
 				if s != nil {
-					acctID = s.ID
+					bindingName = deref(bindingOn(s, id).Binding)
 				}
-				if hostWorktreeReadOnly(k.readiness[id], deref(projectID), harness, acctID) {
+				if hostWorktreeReadOnly(k.readiness[id], deref(projectID), harness, bindingName) {
 					skip(RefusalHostWorktreeReadOnly, id+" worktree root is read-only for "+harness, "host:"+id+":worktree-readonly")
 					continue
 				}

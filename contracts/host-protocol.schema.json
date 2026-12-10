@@ -900,7 +900,7 @@
     },
     "ReadinessProbeState": {
       "type": "string",
-      "enum": ["passed", "failed", "not-measured"]
+      "enum": ["passed", "failed", "not-measured", "unknown"]
     },
     "AntigravitySandboxProbe": {
       "type": "object",
