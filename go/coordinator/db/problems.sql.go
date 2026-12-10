@@ -1238,7 +1238,7 @@ const problemsCriticalDue = `-- name: ProblemsCriticalDue :many
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until FROM problem p
 WHERE p.state = 'open' AND p.phase <> 'snoozed'
  AND (
-   (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR p.phase_at <= $1::timestamptz))
+   (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= $1::timestamptz))
    OR EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn')
  )
  AND NOT EXISTS (

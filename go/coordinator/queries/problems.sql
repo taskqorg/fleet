@@ -181,7 +181,7 @@ WHERE state = 'open' AND phase = 'snoozed' AND snoozed_until <= now();
 SELECT p.* FROM problem p
 WHERE p.state = 'open' AND p.phase <> 'snoozed'
  AND (
-   (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR p.phase_at <= @before::timestamptz))
+   (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= @before::timestamptz))
    OR EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn')
  )
  AND NOT EXISTS (

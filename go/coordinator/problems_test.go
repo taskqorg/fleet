@@ -461,6 +461,15 @@ func TestProblemCriticalSLA(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if _, err := e.ownerStore.pool.Exec(e.ctx,
+		`INSERT INTO bot (id, project_id, director, revision, paused) VALUES ('fixture-duty', 'fleet', $1, 1, false)`, testOwnerEmail); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ownerStore.pool.Exec(e.ctx,
+		`INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you, duty)
+		 VALUES ('fixture-duty', 1, 'Fixture Duty', 'Ops', 'pm', '', '', '', 'UTC', true, '{"problems":{"system":true}}')`); err != nil {
+		t.Fatal(err)
+	}
 	write(func(q *Request) error {
 		for _, p := range []Problem{
 			{Cause: owned, Text: "Owned critical", Severity: contract.ProblemSeverityCritical, Owner: "fixture-duty"},

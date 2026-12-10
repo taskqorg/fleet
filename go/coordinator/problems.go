@@ -124,21 +124,23 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 
 // refreshTaskRecoveryProblem changes a duty item only when new evidence or ownership differs.
 func refreshTaskRecoveryProblem(q *Request, open db.Problem, p Problem) error {
-	// An owned Problem follows the current duty, but never moves to a paused bot;
-	// an unowned one gets an owner as a new Problem would.
-	choose := problemOwner
-	if open.OwnerBotID == nil {
-		choose = newProblemOwner
-	}
-	owner, err := choose(q, p.ProjectID)
-	if err != nil {
-		return err
-	}
-	if open.OwnerBotID != nil && owner != nil && *owner != *open.OwnerBotID {
-		if ok, err := botUnpaused(q, *owner); err != nil {
+	// Keep the current owner while it still holds a live duty for the project (including a
+	// fallback bot assigned by reconcileUnavailableReaders); otherwise pick an unpaused duty bot.
+	owner := open.OwnerBotID
+	if owner == nil {
+		var err error
+		if owner, err = newProblemOwner(q, p.ProjectID); err != nil {
 			return err
-		} else if !ok {
-			owner = open.OwnerBotID
+		}
+	} else if err := checkRecoveryDuty(q, open, *owner); err != nil {
+		var refusal *HTTPError
+		if !errors.As(err, &refusal) || refusal.Code >= 500 {
+			return err
+		}
+		if next, err := newProblemOwner(q, p.ProjectID); err != nil {
+			return err
+		} else if next != nil {
+			owner = next
 		}
 	}
 	data, err := problemData("task-recovery", p)

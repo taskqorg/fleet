@@ -85,10 +85,6 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		if p.HasOpenEscalation {
 			continue
 		}
-		if p.OwnerMissing && p.Severity == string(contract.ProblemSeverityCritical) {
-			// A critical Problem whose owner bot record does not exist already escalates directly via critical SLA.
-			continue
-		}
 		threshold := dutyNewMinutes * time.Minute
 		if p.Severity == string(contract.ProblemSeverityCritical) {
 			threshold = problemCriticalSLA
