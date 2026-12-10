@@ -19,10 +19,10 @@ import (
 
 const hourMs = 3_600_000
 
-// periodMs: the length of a Fleet period (5h, weekly, weekly-<model>, <N>m); 0 when unknown.
+// periodMs: the length of a Fleet period (5h, weekly, scoped variants, <N>m); 0 when unknown.
 func periodMs(p string) int64 {
 	switch {
-	case p == "5h":
+	case p == "5h" || strings.HasPrefix(p, "5h-"):
 		return 5 * hourMs
 	case p == "weekly" || strings.HasPrefix(p, "weekly-"):
 		return 7 * 24 * hourMs

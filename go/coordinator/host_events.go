@@ -512,6 +512,11 @@ func ingestIn(q *Request, wire json.RawMessage, b rawObject, batch *contract.Hos
 	if hasReceiptOutboxFailed && q.app != nil {
 		afterCommit(q, func() { q.app.wakeLost() })
 	}
+	if q.app != nil && slices.ContainsFunc(prepared, func(p preparedEvent) bool {
+		return p.value.text("type") == string(contract.FleetEventTypeLimitReading)
+	}) {
+		afterCommit(q, q.app.wakeDispatch)
+	}
 	if hasArtifactOutboxFailed && q.app != nil {
 		afterCommit(q, func() { q.app.wakeArtifactWaits() })
 	}

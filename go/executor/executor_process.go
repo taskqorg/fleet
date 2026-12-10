@@ -142,6 +142,12 @@ func readStdout(r *os.File, rawLog *os.File, w *wire, acpProtocol bool, out chan
 		} else if derr == nil {
 			derr = errors.New("frame is not an object")
 		}
+		var quota antigravityQuotaError
+		if errors.As(derr, &quota) {
+			out <- enc(event)
+			event = M{"type": "turn.failed", "stopReason": antigravityQuotaStop}
+			done, derr = true, nil
+		}
 		if derr != nil {
 			if quotaDrain != nil {
 				w.mu.Unlock()

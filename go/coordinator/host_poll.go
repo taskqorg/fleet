@@ -1513,6 +1513,12 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 				case probe == nil:
 					row.AntigravitySandboxProbe = priorProbe
 				case probe.Measuring() || probe.Unknown():
+					if probe.Unknown() && deref(probe.Detail) == contract.AntigravityLegacySandboxFailure &&
+						(priorProbe == nil || deref(priorProbe.Detail) != contract.AntigravityLegacySandboxFailure) {
+						if err := problemClose(wq, antigravitySandboxWriteCause(host)); err != nil {
+							return err
+						}
+					}
 					// Measuring/unknown raises no Problem and does not clear a prior confirmed failure Problem.
 					if priorProbe != nil && (priorProbe.Measuring() || priorProbe.Unknown()) && priorProbe.SinceMs() > 0 && (probe.SinceMs() == 0 || priorProbe.SinceMs() < probe.SinceMs()) {
 						since := priorProbe.SinceMs()

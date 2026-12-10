@@ -1307,22 +1307,12 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			// A read-only or branchless start (a preset), a workspace key or message attachments run only where the
 			// executor honours them (contract.MissingCapability, the same gate the poll applies).
 			if mc, missing := contract.MissingCapability(k.caps[id], contract.StartNeeds{ReadOnly: deref(x.Access) == "read", Branchless: design || x.Branch != nil && !*x.Branch && projectID != nil,
-				WorkspaceKey: deref(x.WorkspaceKey) != "", Attachments: len(dp.Attachments) > 0,
-				AntigravitySandboxWrite: harness == "antigravity" && deref(x.Access) != "read" && antigravityNeedsSandboxWrite(e.AgentConfig)}); missing {
+				WorkspaceKey: deref(x.WorkspaceKey) != "", Attachments: len(dp.Attachments) > 0}); missing {
 				switch mc {
 				case contract.CapabilityStartAccessV1:
 					skip(RefusalHostStartAccess, id+" executor lacks start-access-v1 for a read-only or branchless start; update required", "host:"+id+":start-access")
 				case contract.CapabilityWorkspaceKeyV1:
 					skip(RefusalHostWorkspaceVersion, id+" executor lacks workspace-key-v1; update required", "host:"+id+":workspace-version")
-				case contract.CapabilityAntigravitySandboxWriteV1:
-					if since := k.sandboxMeasuring[id]; since > 0 {
-						hhmm := time.UnixMilli(since).UTC().Format("15:04")
-						skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: measuring since "+hhmm, antigravitySandboxMeasuringCause(id))
-					} else if k.sandboxRefused[id] {
-						skip(RefusalHostAntigravitySandboxWrite, id+" antigravity sandbox lacks write access to worktree and git directory", antigravitySandboxWriteCause(id))
-					} else {
-						skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: unknown", antigravitySandboxMeasuringCause(id))
-					}
 				default:
 					skip(RefusalHostCapabilityVersion, id+" executor lacks "+string(mc)+"; update required", "host:"+id+":"+string(mc)+"-version")
 				}
@@ -1470,7 +1460,15 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				readings := placementReadings(k.readings[quota], k.localReadings[s.ID], s.SwitchPct)
 				var over string
 				var since time.Time
-				if x.Reviewer == "" {
+				if harness == "antigravity" {
+					readings = slices.DeleteFunc(slices.Clone(readings), func(r Reading) bool {
+						return !r.antigravityGrouped() || !r.appliesToModel(e.Model)
+					})
+					over, c.limitReading, since = placementLimit(s.SwitchPct, readings, limitNow, limitInterval)
+					if len(readings) == 0 {
+						since = time.UnixMilli(limitNow - limitInterval.Milliseconds())
+					}
+				} else if x.Reviewer == "" {
 					if harness == "claude" {
 						model := k.claudeQuotaModel(id, e.Model, prof.HarnessCandidate)
 						readings = slices.DeleteFunc(slices.Clone(readings), func(r Reading) bool {
@@ -1487,6 +1485,11 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				if over != "" {
 					skip(RefusalSubscriptionLimit, over, "subscription:"+s.ID+":limit")
 					continue
+				}
+				for _, reading := range readings {
+					if limitReadingStale(reading.At, limitNow) {
+						c.Warnings = append(c.Warnings, reading.staleLabel(limitNow))
+					}
 				}
 				if deref(s.Harness) == "claude" && !sameText(s.Holder, hv.Holder) {
 					c.Warnings = append(c.Warnings, fmt.Sprintf("%s can read this login (Claude on a host held by someone else)", deref(hv.Holder)))
@@ -1508,6 +1511,18 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					skip(RefusalPlacementHarness, fmt.Sprintf("%s is not allowed on host %s", harness, id), "placement:"+id+":"+harness)
 					continue
 				}
+			}
+			if harness == "antigravity" && deref(x.Access) != "read" && antigravityNeedsSandboxWrite(e.AgentConfig) &&
+				!contract.HasCapability(k.caps[id], string(contract.CapabilityAntigravitySandboxWriteV1)) {
+				if since := k.sandboxMeasuring[id]; since > 0 {
+					hhmm := time.UnixMilli(since).UTC().Format("15:04")
+					skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: measuring since "+hhmm, antigravitySandboxMeasuringCause(id))
+				} else if k.sandboxRefused[id] {
+					skip(RefusalHostAntigravitySandboxWrite, id+" antigravity sandbox lacks write access to worktree and git directory", antigravitySandboxWriteCause(id))
+				} else {
+					skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: unknown", antigravitySandboxMeasuringCause(id))
+				}
+				continue
 			}
 			slots := hostConcurrencyLimit(hv, k.loads[id], limitNow)
 			if slots > 0 {

@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -35,6 +36,9 @@ func fleetDesignProject(t *testing.T, e *testCoordEnv) {
 
 // The owner's choice of the designer's pictures admits the writer with no renderer and after an older sealed answer.
 func TestDesignerPicturesReachOwnerChoiceWithoutRenderer(t *testing.T) {
+	old := pds18StateFile
+	pds18StateFile = filepath.Join(t.TempDir(), "pds18-state.json")
+	t.Cleanup(func() { pds18StateFile = old })
 	e := openTestCoordinator(t, false)
 	fleetDesignProject(t, e)
 	var readiness contract.DesignRendererReadinessReply

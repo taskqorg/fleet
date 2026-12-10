@@ -75,17 +75,18 @@ type workerStartReply struct {
 }
 
 type workerRecord struct {
-	Seq       uint64          `json:"seq"`
-	Kind      string          `json:"kind"` // "owned", "mcp_group", "native", "native_event", "fleet_event", "steer_result", "stopped"
-	EventSeq  uint64          `json:"eventSeq,omitempty"`
-	EventType string          `json:"eventType,omitempty"`
-	Data      json.RawMessage `json:"data,omitempty"`
-	Native    string          `json:"native,omitempty"`
-	Owned     map[int]string  `json:"owned,omitempty"`
-	Pid       int             `json:"pid,omitempty"`
-	Identity  string          `json:"identity,omitempty"`
-	CommandId string          `json:"commandId,omitempty"`
-	Ok        bool            `json:"ok,omitempty"`
+	Seq        uint64          `json:"seq"`
+	Kind       string          `json:"kind"` // "owned", "mcp_group", "native", "native_event", "fleet_event", "steer_result", "stopped"
+	EventSeq   uint64          `json:"eventSeq,omitempty"`
+	ObservedAt int64           `json:"observedAt,omitempty"`
+	EventType  string          `json:"eventType,omitempty"`
+	Data       json.RawMessage `json:"data,omitempty"`
+	Native     string          `json:"native,omitempty"`
+	Owned      map[int]string  `json:"owned,omitempty"`
+	Pid        int             `json:"pid,omitempty"`
+	Identity   string          `json:"identity,omitempty"`
+	CommandId  string          `json:"commandId,omitempty"`
+	Ok         bool            `json:"ok,omitempty"`
 }
 
 type workerControlReq struct {
@@ -103,6 +104,7 @@ type workerControlResp struct {
 type workerExit struct {
 	WorktreeObservation *contract.WorktreeObservation      `json:"worktreeObservation,omitempty"`
 	Status              string                             `json:"status"`
+	QuotaRejected       bool                               `json:"quotaRejected,omitempty"`
 	OOMKilled           bool                               `json:"oomKilled,omitempty"`
 	ExitCode            *int64                             `json:"exitCode,omitempty"`
 	StdoutClosed        bool                               `json:"stdoutClosed"`
@@ -128,6 +130,9 @@ type workerExit struct {
 func (ex *workerExit) failureReason() string {
 	if ex.OOMKilled {
 		return "out of memory"
+	}
+	if ex.QuotaRejected {
+		return antigravityQuotaStop
 	}
 	return ""
 }
@@ -774,6 +779,7 @@ func runWorker(args []string) error {
 
 	var mu sync.Mutex
 	var closedSock atomic.Bool
+	var quotaRejected bool
 	var cleanupCause workerCleanupCause // protected by mu
 	markCleanupUnknown := func(cause workerCleanupCause) {
 		l.cleanupUnknown = true
@@ -901,6 +907,9 @@ func runWorker(args []string) error {
 			markCleanupUnknown(cleanupProtocolFailed)
 			l.stopped = true
 		}
+		if kind == "turn.failed" && event["stopReason"] == antigravityQuotaStop {
+			quotaRejected = true
+		}
 		if projection["completed"] == true {
 			l.completed = true
 		}
@@ -908,7 +917,7 @@ func runWorker(args []string) error {
 		l.seq++
 		retained := maps.Clone(event)
 		retained["fleetNormalized"] = projection
-		_ = lw.emit(workerRecord{Kind: "native_event", EventSeq: l.seq, EventType: kind, Data: json.RawMessage(enc(retained))})
+		_ = lw.emit(workerRecord{Kind: "native_event", EventSeq: l.seq, ObservedAt: atMs, EventType: kind, Data: json.RawMessage(enc(retained))})
 		if kind == "turn.completed" || kind == "turn.failed" || kind == "result" || ev.event() == "result" {
 			emitWorktree(observeRunWorktree(spec.Git, spec.Work, spec.Root != spec.Dir, "turn"))
 		}
@@ -1093,12 +1102,13 @@ func runWorker(args []string) error {
 	timedOut := l.timedOut
 	stopped := l.stopped
 	completed := l.completed
+	quotaStopped := quotaRejected
 	mu.Unlock()
 	status := "failed"
 	switch {
 	case cleanupUnknown:
 		status = "unknown"
-	case timedOut:
+	case timedOut || quotaStopped:
 	case stopped:
 		status = "stopped"
 	case l.state() != nil && l.state().Success() && completed:
@@ -1107,6 +1117,7 @@ func runWorker(args []string) error {
 	l.seq++
 	ex := workerExit{
 		Status:              status,
+		QuotaRejected:       quotaStopped,
 		ExitCode:            code,
 		StdoutClosed:        stdoutClosed,
 		CleanupUnknown:      cleanupUnknown,
@@ -1513,6 +1524,15 @@ func (e *executor) drainWorkerEvents(execution string, l *live) error {
 }
 
 func (e *executor) applyWorkerRecord(execution string, l *live, rec workerRecord) error {
+	var binding string
+	var reset int64
+	if rec.Kind == "native_event" && rec.EventType == string(contract.FleetEventTypeLimitReading) {
+		binding, reset = antigravityRunQuota(l.command, rec.Data)
+	}
+	if binding != "" {
+		e.antigravityQuotaMu.Lock()
+		defer e.antigravityQuotaMu.Unlock()
+	}
 	return e.inTx(func() error {
 		// Reserve the SQLite writer before steer_result reads the command.
 		// The checkpoint rolls back with the record and its outbox writes.
@@ -1547,10 +1567,15 @@ func (e *executor) applyWorkerRecord(execution string, l *live, rec workerRecord
 			}
 			l.native = rec.Native
 		case "native_event":
+			if binding != "" {
+				if err := putAntigravityQuota(e.ex, binding, reset); err != nil {
+					return err
+				}
+			}
 			if rec.EventSeq > l.seq {
 				l.seq = rec.EventSeq
 			}
-			if err := e.nativeEvent(l.command, rec.EventSeq, rec.EventType, rec.Data); err != nil {
+			if err := e.nativeEventAt(l.command, rec.EventSeq, rec.EventType, rec.Data, rec.ObservedAt); err != nil {
 				return err
 			}
 		case "fleet_event":

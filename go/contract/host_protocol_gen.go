@@ -254,6 +254,25 @@ func (v *AgentToolsRequest) Validate() error {
 	return nil
 }
 
+type AntigravityQuotaReply struct {
+	ResetsAt *int64 `json:"resetsAt"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AntigravityQuotaReply) Validate() error {
+	return nil
+}
+
+type AntigravityQuotaRequest struct {
+	Binding string `json:"binding"`
+	HostId  string `json:"hostId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AntigravityQuotaRequest) Validate() error {
+	return nil
+}
+
 type AntigravitySandboxProbe struct {
 	CheckedAt *int64               `json:"checkedAt,omitempty"`
 	Detail    *string              `json:"detail,omitempty"`
@@ -4634,40 +4653,42 @@ func (v *WorktreeObservation) Validate() error {
 
 // Host routes (the routes map): request, reply (any: not described), long, and plain (decoded only, no required-key check).
 var (
-	RouteAccounts                = HostRoute[AccountObservation, any]{Path: "/api/hosts/accounts", Long: false, Plain: false}
-	RouteAccountsReport          = HostRoute[AccountReceipt, any]{Path: "/api/hosts/accounts/report", Long: true, Plain: false}
-	RouteAgentTools              = HostRoute[AgentToolsRequest, any]{Path: "/api/hosts/agent-tools", Long: true, Plain: true}
-	RouteArtifactsCommit         = HostRoute[ArtifactCommitRequest, ArtifactStateReply]{Path: "/api/hosts/artifacts/commit", Long: true, Plain: false}
-	RouteArtifactsDeclare        = HostRoute[ArtifactDeclareRequest, OkReply]{Path: "/api/hosts/artifacts/declare", Long: true, Plain: false}
-	RouteArtifactsFailed         = HostRoute[ArtifactFailedRequest, ArtifactStateReply]{Path: "/api/hosts/artifacts/failed", Long: true, Plain: false}
-	RouteArtifactsGet            = HostRoute[HostArtifactGetRequest, ArtifactGetReply]{Path: "/api/hosts/artifacts/get", Long: true, Plain: false}
-	RouteArtifactsList           = HostRoute[HostArtifactListRequest, any]{Path: "/api/hosts/artifacts/list", Long: true, Plain: false}
-	RouteArtifactsParts          = HostRoute[ArtifactPartsRequest, ArtifactPartsReply]{Path: "/api/hosts/artifacts/parts", Long: true, Plain: false}
-	RouteArtifactsRead           = HostRoute[HostArtifactGetRequest, any]{Path: "/api/hosts/artifacts/read", Long: true, Plain: false}
-	RouteArtifactsRenew          = HostRoute[ArtifactLeaseRequest, ArtifactStateReply]{Path: "/api/hosts/artifacts/renew", Long: true, Plain: false}
-	RouteArtifactsReserve        = HostRoute[ArtifactReserveRequest, ArtifactReserveReply]{Path: "/api/hosts/artifacts/reserve", Long: true, Plain: false}
-	RouteArtifactsVerified       = HostRoute[ArtifactVerifiedRequest, ArtifactStateReply]{Path: "/api/hosts/artifacts/verified", Long: true, Plain: false}
-	RouteBrowserAccess           = HostRoute[BrowserAccessRequest, BrowserAccessReply]{Path: "/api/hosts/browser/access", Long: true, Plain: false}
-	RouteDelegations             = HostRoute[ChildReceipt, any]{Path: "/api/hosts/delegations", Long: true, Plain: false}
-	RouteEvents                  = HostRoute[HostEvents, OkReply]{Path: "/api/hosts/events", Long: true, Plain: true}
-	RouteForgeReview             = HostRoute[ForgeReviewRequest, ForgeReviewReply]{Path: "/api/hosts/forge/review", Long: true, Plain: false}
-	RouteInventory               = HostRoute[HostInventoryRequest, HostInventoryReply]{Path: "/api/hosts/inventory", Long: true, Plain: false}
-	RoutePoll                    = HostRoute[PollRequest, PollReply]{Path: "/api/hosts/poll", Long: true, Plain: true}
-	RoutePollStartup             = HostRoute[StartupPollRequest, PollReply]{Path: "/api/hosts/poll/startup", Long: true, Plain: false}
-	RouteProjectOperations       = HostRoute[ProjectReceipt, any]{Path: "/api/hosts/project-operations", Long: true, Plain: false}
-	RoutePublishingApp           = HostRoute[PublishingAppRequest, PublishingAppReply]{Path: "/api/hosts/publishing/app", Long: true, Plain: false}
-	RoutePublishingCiClaim       = HostRoute[PublishingCIClaim, OkReply]{Path: "/api/hosts/publishing/ci-claim", Long: false, Plain: false}
-	RoutePublishingCiObservation = HostRoute[PublishingCIReport, OkReply]{Path: "/api/hosts/publishing/ci-observation", Long: false, Plain: false}
-	RoutePublishingRecord        = HostRoute[PublishingHostRecord, PublishingHostRecordReply]{Path: "/api/hosts/publishing/record", Long: true, Plain: false}
-	RoutePublishingRetirement    = HostRoute[PublishingRetirementRequest, PublishingRetirementReply]{Path: "/api/hosts/publishing/retirement", Long: true, Plain: false}
-	RouteReceipts                = HostRoute[Receipt, ReceiptReply]{Path: "/api/hosts/receipts", Long: true, Plain: false}
-	RouteSpans                   = HostRoute[SpanBatchRequest, SpanBatchReply]{Path: "/api/hosts/spans", Long: true, Plain: true}
-	RouteStores                  = HostRoute[StoresRequest, StoresReply]{Path: "/api/hosts/stores", Long: true, Plain: false}
+	RouteAccounts                 = HostRoute[AccountObservation, any]{Path: "/api/hosts/accounts", Long: false, Plain: false}
+	RouteAccountsAntigravityQuota = HostRoute[AntigravityQuotaRequest, AntigravityQuotaReply]{Path: "/api/hosts/accounts/antigravity-quota", Long: false, Plain: false}
+	RouteAccountsReport           = HostRoute[AccountReceipt, any]{Path: "/api/hosts/accounts/report", Long: true, Plain: false}
+	RouteAgentTools               = HostRoute[AgentToolsRequest, any]{Path: "/api/hosts/agent-tools", Long: true, Plain: true}
+	RouteArtifactsCommit          = HostRoute[ArtifactCommitRequest, ArtifactStateReply]{Path: "/api/hosts/artifacts/commit", Long: true, Plain: false}
+	RouteArtifactsDeclare         = HostRoute[ArtifactDeclareRequest, OkReply]{Path: "/api/hosts/artifacts/declare", Long: true, Plain: false}
+	RouteArtifactsFailed          = HostRoute[ArtifactFailedRequest, ArtifactStateReply]{Path: "/api/hosts/artifacts/failed", Long: true, Plain: false}
+	RouteArtifactsGet             = HostRoute[HostArtifactGetRequest, ArtifactGetReply]{Path: "/api/hosts/artifacts/get", Long: true, Plain: false}
+	RouteArtifactsList            = HostRoute[HostArtifactListRequest, any]{Path: "/api/hosts/artifacts/list", Long: true, Plain: false}
+	RouteArtifactsParts           = HostRoute[ArtifactPartsRequest, ArtifactPartsReply]{Path: "/api/hosts/artifacts/parts", Long: true, Plain: false}
+	RouteArtifactsRead            = HostRoute[HostArtifactGetRequest, any]{Path: "/api/hosts/artifacts/read", Long: true, Plain: false}
+	RouteArtifactsRenew           = HostRoute[ArtifactLeaseRequest, ArtifactStateReply]{Path: "/api/hosts/artifacts/renew", Long: true, Plain: false}
+	RouteArtifactsReserve         = HostRoute[ArtifactReserveRequest, ArtifactReserveReply]{Path: "/api/hosts/artifacts/reserve", Long: true, Plain: false}
+	RouteArtifactsVerified        = HostRoute[ArtifactVerifiedRequest, ArtifactStateReply]{Path: "/api/hosts/artifacts/verified", Long: true, Plain: false}
+	RouteBrowserAccess            = HostRoute[BrowserAccessRequest, BrowserAccessReply]{Path: "/api/hosts/browser/access", Long: true, Plain: false}
+	RouteDelegations              = HostRoute[ChildReceipt, any]{Path: "/api/hosts/delegations", Long: true, Plain: false}
+	RouteEvents                   = HostRoute[HostEvents, OkReply]{Path: "/api/hosts/events", Long: true, Plain: true}
+	RouteForgeReview              = HostRoute[ForgeReviewRequest, ForgeReviewReply]{Path: "/api/hosts/forge/review", Long: true, Plain: false}
+	RouteInventory                = HostRoute[HostInventoryRequest, HostInventoryReply]{Path: "/api/hosts/inventory", Long: true, Plain: false}
+	RoutePoll                     = HostRoute[PollRequest, PollReply]{Path: "/api/hosts/poll", Long: true, Plain: true}
+	RoutePollStartup              = HostRoute[StartupPollRequest, PollReply]{Path: "/api/hosts/poll/startup", Long: true, Plain: false}
+	RouteProjectOperations        = HostRoute[ProjectReceipt, any]{Path: "/api/hosts/project-operations", Long: true, Plain: false}
+	RoutePublishingApp            = HostRoute[PublishingAppRequest, PublishingAppReply]{Path: "/api/hosts/publishing/app", Long: true, Plain: false}
+	RoutePublishingCiClaim        = HostRoute[PublishingCIClaim, OkReply]{Path: "/api/hosts/publishing/ci-claim", Long: false, Plain: false}
+	RoutePublishingCiObservation  = HostRoute[PublishingCIReport, OkReply]{Path: "/api/hosts/publishing/ci-observation", Long: false, Plain: false}
+	RoutePublishingRecord         = HostRoute[PublishingHostRecord, PublishingHostRecordReply]{Path: "/api/hosts/publishing/record", Long: true, Plain: false}
+	RoutePublishingRetirement     = HostRoute[PublishingRetirementRequest, PublishingRetirementReply]{Path: "/api/hosts/publishing/retirement", Long: true, Plain: false}
+	RouteReceipts                 = HostRoute[Receipt, ReceiptReply]{Path: "/api/hosts/receipts", Long: true, Plain: false}
+	RouteSpans                    = HostRoute[SpanBatchRequest, SpanBatchReply]{Path: "/api/hosts/spans", Long: true, Plain: true}
+	RouteStores                   = HostRoute[StoresRequest, StoresReply]{Path: "/api/hosts/stores", Long: true, Plain: false}
 )
 
 // HostRoutes: every host route path.
 var HostRoutes = []string{
 	"/api/hosts/accounts",
+	"/api/hosts/accounts/antigravity-quota",
 	"/api/hosts/accounts/report",
 	"/api/hosts/agent-tools",
 	"/api/hosts/artifacts/commit",

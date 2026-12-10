@@ -51,6 +51,27 @@ SELECT DISTINCT ON (c.host_id) c.host_id, c.execution_id, c.payload, c.seq,
       (x.state IN ('preparing','running','waiting') AND c.status IN ('pending','accepted','started')))
  ORDER BY c.host_id, reuse DESC, c.seq DESC;
 
+-- name: AccountAntigravityQuotaDeferral :one
+-- A host may only see the active reset of the Antigravity binding registered on that host.
+SELECT (count(a.id) > 0)::boolean AS registered,
+ coalesce(max(CASE WHEN jsonb_typeof(l.payload->'resetsAt') = 'number'
+        THEN least((l.payload->>'resetsAt')::numeric, 9223372036854775807) END), 0)::bigint AS resets_at
+FROM managed_account a LEFT JOIN limit_reading_latest l ON l.account_id = a.id
+ AND l.period IN ('5h-gemini-models', '5h-claude-and-gpt-models') AND l.payload->>'status' = 'rejected'
+WHERE a.harness = 'antigravity' AND a.tombstoned_at IS NULL
+ AND a.payload->'bindings' @> jsonb_build_array(jsonb_build_object('hostId', @host_id::text, 'binding', @binding::text));
+
+-- name: AccountLimitRefreshFailures :one
+-- Read settled refresh outcomes in receipt order. Three failures are enough to open the account Problem.
+SELECT count(*) FILTER (WHERE status = 'failed')::int AS failures
+FROM (
+ SELECT c.status FROM execution x JOIN command c ON c.execution_id = x.id
+ WHERE x.account_id = @account_id AND x.kind IN ('host_job','tool_run')
+   AND c.kind = 'account-inspect' AND c.payload #>> '{payload,mode}' = 'limits'
+   AND c.status IN ('completed','failed')
+ ORDER BY c.updated_at DESC, c.seq DESC LIMIT 3
+) latest;
+
 -- name: AccountQuotaAliases :many
 SELECT a.id, p.id AS quota_account_id, a.quota_identity_fingerprint
  FROM managed_account a JOIN managed_account p ON p.id=a.quota_account_id

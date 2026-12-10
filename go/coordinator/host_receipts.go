@@ -526,6 +526,11 @@ func (a *App) statusReceiptIn(q *Request, b *contract.Receipt, plannedLocks []st
 		}
 	}
 	if (kind == "start" || kind == "account-inspect") && (status == "completed" || status == "failed") {
+		if kind == "account-inspect" {
+			if err := observeLimitRefreshOutcome(q, c); err != nil {
+				return nil, "", err
+			}
+		}
 		var payload rawObject
 		_ = lenientDecode(c.Payload, &payload)
 		cause := accountAuthFailureCause(deref(b.Error))

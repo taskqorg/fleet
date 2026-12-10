@@ -51,3 +51,8 @@ UPDATE outbox SET enqueued_at=CAST(unixepoch('subsec')*1000 AS INTEGER);
 CREATE TRIGGER outbox_enqueued AFTER INSERT ON outbox WHEN new.enqueued_at IS NULL BEGIN
   UPDATE outbox SET enqueued_at=CAST(unixepoch('subsec')*1000 AS INTEGER) WHERE rowid=new.rowid;
 END;
+
+-- version 9
+-- Persist quota stops with worker checkpoints. A restarted executor must
+-- defer quota-spending sandbox prompts through the recorded reset.
+CREATE TABLE antigravity_quota(binding TEXT PRIMARY KEY, resets_at INTEGER NOT NULL);

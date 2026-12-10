@@ -572,16 +572,29 @@ DECLARE prev text := current_setting('fleet.project_ids', true);
 BEGIN
  PERFORM set_config('fleet.project_ids', '*', true);
  INSERT INTO limit_reading_latest (account_id, period, scope, project_id, session_id, host_id, event_seq, updated_at, payload)
- SELECT DISTINCT ON (x.account_id, coalesce(r.value->>'period', ''), coalesce(n.project_id, 'session:' || coalesce(n.session_id, '')))
-  x.account_id, coalesce(r.value->>'period', ''), coalesce(n.project_id, 'session:' || coalesce(n.session_id, '')),
-  n.project_id, n.session_id, x.host_id, n.seq, n.updated_at, r.value
+ SELECT DISTINCT ON (x.account_id, w.period, k.scope)
+  x.account_id, w.period, k.scope, n.project_id, n.session_id, x.host_id, n.seq, least(n.at, n.updated_at), r.value
  FROM new_rows n JOIN execution x ON x.id = n.execution_id
-  CROSS JOIN LATERAL jsonb_array_elements(coalesce(n.payload->'data'->'readings', '[]'::jsonb)) AS r(value)
+ CROSS JOIN LATERAL jsonb_array_elements(coalesce(n.payload->'data'->'readings', '[]'::jsonb)) AS r(value)
+ CROSS JOIN LATERAL (SELECT coalesce(r.value->>'period', '') AS period) w
+ CROSS JOIN LATERAL (
+  SELECT coalesce(n.project_id, 'session:' || coalesce(n.session_id, '')) ||
+   CASE WHEN w.period IN ('5h-gemini-models', '5h-claude-and-gpt-models')
+         AND r.value->>'status' = 'rejected' AND jsonb_typeof(r.value->'resetsAt') = 'number'
+        THEN ':quota-rejection' ELSE '' END AS scope
+ ) k
  WHERE NOT n.delta AND n.type = 'limit_reading' AND x.account_id IS NOT NULL
- ORDER BY x.account_id, coalesce(r.value->>'period', ''), coalesce(n.project_id, 'session:' || coalesce(n.session_id, '')), n.seq DESC
+ ORDER BY x.account_id, w.period, k.scope,
+  CASE WHEN k.scope LIKE '%:quota-rejection' THEN
+   (r.value->>'resetsAt')::numeric END DESC NULLS LAST,
+  CASE WHEN k.scope LIKE '%:quota-rejection' THEN least(n.at, n.updated_at) END DESC NULLS LAST, n.seq DESC
  ON CONFLICT (account_id, period, scope) DO UPDATE SET project_id = excluded.project_id, session_id = excluded.session_id,
   host_id = excluded.host_id, event_seq = excluded.event_seq, updated_at = excluded.updated_at, payload = excluded.payload
-  WHERE excluded.event_seq >= limit_reading_latest.event_seq;
+  WHERE CASE WHEN excluded.scope LIKE '%:quota-rejection' THEN
+   ((excluded.payload->>'resetsAt')::numeric, excluded.updated_at, excluded.event_seq)
+   >= ((limit_reading_latest.payload->>'resetsAt')::numeric,
+       limit_reading_latest.updated_at, limit_reading_latest.event_seq)
+   ELSE excluded.event_seq >= limit_reading_latest.event_seq END;
  PERFORM set_config('fleet.project_ids', coalesce(prev, ''), true);
  RETURN NULL;
 EXCEPTION WHEN OTHERS THEN

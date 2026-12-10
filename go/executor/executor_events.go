@@ -456,6 +456,10 @@ func (e *executor) event(c contract.Command, seq uint64, kind contract.FleetEven
 }
 
 func (e *executor) nativeEvent(c contract.Command, seq uint64, kind string, data any) error {
+	return e.nativeEventAt(c, seq, kind, data, 0)
+}
+
+func (e *executor) nativeEventAt(c contract.Command, seq uint64, kind string, data any, observedAt int64) error {
 	cid, err := idOf(c, "id")
 	if err != nil {
 		return err
@@ -464,7 +468,11 @@ func (e *executor) nativeEvent(c contract.Command, seq uint64, kind string, data
 	if err != nil {
 		return err
 	}
-	ev := contract.HostEvents{HostId: e.host, ExecutionId: ex, Events: []contract.HostEvent{newHostEvent(cid, seq, kind, data)}}
+	event := newHostEvent(cid, seq, kind, data)
+	if observedAt > 0 {
+		event.Timestamp = observedAt
+	}
+	ev := contract.HostEvents{HostId: e.host, ExecutionId: ex, Events: []contract.HostEvent{event}}
 	return queueTo(e.ex, contract.RouteEvents, ev)
 }
 

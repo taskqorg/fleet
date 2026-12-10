@@ -6,6 +6,7 @@
     "/api/hosts/poll": {"$comment": "older hosts omit required fields (gitConnections); the open parts (stores, update) are also read as sent", "request": "PollRequest", "reply": "PollReply", "long": true, "decode": "plain"},
     "/api/hosts/poll/startup": {"$comment": "authenticated executor startup poll; reports no capabilities and returns no commands", "request": "StartupPollRequest", "reply": "PollReply", "long": true, "decode": "checked"},
     "/api/hosts/receipts": {"request": "Receipt", "reply": "ReceiptReply", "long": true, "decode": "checked"},
+    "/api/hosts/accounts/antigravity-quota": {"$comment": "Reads the active quota stop for an Antigravity binding owned by this host before a sandbox probe", "request": "AntigravityQuotaRequest", "reply": "AntigravityQuotaReply", "decode": "checked"},
     "/api/hosts/accounts/report": {"$comment": "answers the account operation's record", "request": "AccountReceipt", "long": true, "decode": "checked"},
     "/api/hosts/project-operations": {"$comment": "answers the project operation's record", "request": "ProjectReceipt", "long": true, "decode": "checked"},
     "/api/hosts/delegations": {"$comment": "answers the child request's record", "request": "ChildReceipt", "long": true, "decode": "checked"},
@@ -34,6 +35,15 @@
     "/api/hosts/stores": {"request": "StoresRequest", "reply": "StoresReply", "long": true, "decode": "checked"}
   },
   "$defs": {
+    "AntigravityQuotaRequest": {
+      "type": "object", "additionalProperties": false,
+      "required": ["hostId", "binding"],
+      "properties": {"hostId": {"type": "string"}, "binding": {"type": "string"}}
+    },
+    "AntigravityQuotaReply": {
+      "type": "object", "additionalProperties": false, "required": ["resetsAt"],
+      "properties": {"resetsAt": {"type": ["integer", "null"]}}
+    },
     "PublishingRetirementRequest": {
       "type": "object",
       "unevaluatedProperties": false,

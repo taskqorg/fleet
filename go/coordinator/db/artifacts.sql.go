@@ -512,21 +512,36 @@ func (q *Queries) ArtLeasesExpired(ctx context.Context) ([]ArtLeasesExpiredRow, 
 }
 
 const artLimitReadings = `-- name: ArtLimitReadings :many
-SELECT DISTINCT ON (l.account_id, l.period) l.account_id::text AS account_id, l.host_id, l.payload::jsonb AS reading, l.updated_at, l.event_seq
-FROM limit_reading_latest l
-ORDER BY l.account_id, l.period, l.event_seq DESC
+WITH visible AS (
+ SELECT l.account_id, l.period, l.scope, l.project_id, l.session_id, l.host_id, l.event_seq, l.updated_at, l.payload,
+  coalesce(l.period IN ('5h-gemini-models', '5h-claude-and-gpt-models') AND l.payload->>'status' = 'rejected', false) AS grouped_rejection
+ FROM limit_reading_latest l
+), rejection AS (
+ SELECT DISTINCT ON (account_id, period) account_id, period, host_id, updated_at, event_seq, payload
+ FROM visible WHERE grouped_rejection
+ AND CASE WHEN jsonb_typeof(payload->'resetsAt') = 'number'
+          THEN (payload->>'resetsAt')::numeric > extract(epoch FROM now()) * 1000 ELSE false END
+ ORDER BY account_id, period, (payload->>'resetsAt')::numeric DESC, updated_at DESC, event_seq DESC
+)
+SELECT DISTINCT ON (l.account_id, l.period) l.account_id::text AS account_id, l.host_id, l.payload::jsonb AS reading,
+ l.updated_at, l.event_seq, r.payload AS rejection, r.updated_at AS rejected_at, r.host_id AS rejected_on, r.event_seq AS rejection_seq
+FROM visible l LEFT JOIN rejection r ON r.account_id = l.account_id AND r.period = l.period
+ORDER BY l.account_id, l.period, l.grouped_rejection, l.event_seq DESC
 `
 
 type ArtLimitReadingsRow struct {
-	AccountID string
-	HostID    *string
-	Reading   []byte
-	UpdatedAt time.Time
-	EventSeq  int64
+	AccountID    string
+	HostID       *string
+	Reading      []byte
+	UpdatedAt    time.Time
+	EventSeq     int64
+	Rejection    []byte
+	RejectedAt   *time.Time
+	RejectedOn   *string
+	RejectionSeq *int64
 }
 
-// The latest visible limit reading per subscription and period, at any age (limit_reading_latest holds the latest per
-// visibility scope; row-level security leaves the caller's).
+// Choose the latest visible usage separately from an active grouped quota stop.
 func (q *Queries) ArtLimitReadings(ctx context.Context) ([]ArtLimitReadingsRow, error) {
 	rows, err := q.db.Query(ctx, artLimitReadings)
 	if err != nil {
@@ -542,6 +557,10 @@ func (q *Queries) ArtLimitReadings(ctx context.Context) ([]ArtLimitReadingsRow, 
 			&i.Reading,
 			&i.UpdatedAt,
 			&i.EventSeq,
+			&i.Rejection,
+			&i.RejectedAt,
+			&i.RejectedOn,
+			&i.RejectionSeq,
 		); err != nil {
 			return nil, err
 		}
