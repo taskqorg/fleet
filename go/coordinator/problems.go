@@ -21,6 +21,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 const (
@@ -165,6 +166,7 @@ func refreshTaskRecoveryProblem(q *Request, open db.Problem, p Problem) error {
 	if comparable && open.Text == p.Text && sameOwner && maps.EqualFunc(prevObj, currObj, func(a, b json.RawMessage) bool {
 		return string(a) == string(b)
 	}) {
+		recordRecoveryWakeSkippedUnchanged(q, open, "unchanged")
 		return nil
 	}
 	wake := true
@@ -172,6 +174,9 @@ func refreshTaskRecoveryProblem(q *Request, open db.Problem, p Problem) error {
 		// The same exhausted continuation can be described by both its
 		// deadline and its result check. Neither changes the bot's controls.
 		wake = string(prevObj["executionId"]) != string(currObj["executionId"]) || string(prevObj["sessionId"]) != string(currObj["sessionId"])
+		if !wake {
+			recordRecoveryWakeSkippedUnchanged(q, open, "same_execution")
+		}
 	}
 	if err := q.db().ProblemRefreshRecovery(q.ctx(), db.ProblemRefreshRecoveryParams{
 		ID: open.ID, Text: p.Text, Data: data, OwnerBotID: owner, Wake: wake,
@@ -182,6 +187,29 @@ func refreshTaskRecoveryProblem(q *Request, open db.Problem, p Problem) error {
 		afterCommit(q, q.app.wakeBots)
 	}
 	return nil
+}
+
+func recordRecoveryWakeSkippedUnchanged(q *Request, open db.Problem, reason string) {
+	var evidence struct {
+		TaskID      string `json:"taskId"`
+		ExecutionID string `json:"executionId"`
+	}
+	_ = json.Unmarshal(open.Data, &evidence)
+	ctx := obs.WithRun(q.ctx(), obs.Run{
+		ProjectID:   deref(open.ProjectID),
+		TaskID:      evidence.TaskID,
+		ExecutionID: evidence.ExecutionID,
+	})
+	_, span := obs.Start(ctx, "problem.recovery.wake_skipped_unchanged", obs.KindCheck)
+	span.Set("fleet.problem.id", open.ID)
+	if open.Seq > 0 {
+		span.Set("fleet.problem.code", problemCode(open.Seq))
+	}
+	span.Set("fleet.problem.cause", open.Cause)
+	if reason != "" {
+		span.Set("fleet.recovery.reason", reason)
+	}
+	span.End(nil)
 }
 
 func closeUnescalatedTaskRecovery(q *Request, taskID string) error {

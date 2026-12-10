@@ -105,8 +105,16 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 			return out, qerr
 		}
 	}
+	recordRefusal := func(err error) error {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code == 409 {
+			recordProblemRecoverRefusalDeadEnd(q, p, t, latest, kind, action, duty, operator, operatorRetry,
+				strings.TrimSpace(deref(r.SourceTaskId)), strings.TrimSpace(deref(r.PrUrl)))
+		}
+		return err
+	}
 	if err := recoveryControlReadyFor(q, t, latest, kind, action, true, operatorRetry, ignoreQuestionID); err != nil {
-		return out, err
+		return out, recordRefusal(err)
 	}
 	var authorityDecision, auditNote string
 	if authorityRef != "" {
@@ -166,7 +174,7 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		return out, fail(400, "Expected retry, offer, complete_with_gap, fail or supersede")
 	}
 	if err != nil {
-		return out, err
+		return out, recordRefusal(err)
 	}
 	if err := audit(q, "task:"+t.ID, "recovery", nil, action,
 		auditExtra{ProjectID: t.ProjectID, Reason: problemCode(p.Seq) + " · " + reason, Note: auditNote}); err != nil {
@@ -188,7 +196,13 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 func failTaskRecovery(q *Request, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, reason string, authorityBlocked, operatorRetry, closedProblem bool) error {
 	// The fail control already checked shared recovery fences under the task lock.
 	// Check retry-specific eligibility while the task is still open.
-	retryErr := previewTaskRecoveryRetryFor(q, t, latest, kind, operatorRetry, closedProblem)
+	var retryErr error
+	if t.State == db.TaskStateWaiting && deref(t.WaitReason) == awaitingResult {
+		retryErr = protectRetainedRecoveryResult(q, t.ID, latest, false)
+	}
+	if retryErr == nil {
+		retryErr = previewTaskRecoveryRetryFor(q, t, latest, kind, operatorRetry, closedProblem)
+	}
 	var refusal *HTTPError
 	if retryErr != nil && (!errors.As(retryErr, &refusal) || refusal.Code >= 500) {
 		return retryErr
@@ -592,7 +606,7 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 		return fail(409, "A result is already awaiting acceptance")
 	}
 	if (action == "retry" || action == "fail") && t.State == db.TaskStateWaiting && deref(t.WaitReason) == awaitingResult {
-		if err := protectRetainedRecoveryResult(q, t.ID, latest); err != nil {
+		if err := protectRetainedRecoveryResult(q, t.ID, latest, action == "fail"); err != nil {
 			return err
 		}
 	}
@@ -649,12 +663,18 @@ func pendingRecoveryDeliveryStage(q *Request, t db.Task) (contract.DeliveryStage
 	return taskRecoveryDeliveryStage(q, t, proof, pr)
 }
 
-func protectRetainedRecoveryResult(q *Request, taskID string, latest db.TaskAcceptanceExecutionRow) error {
+func protectRetainedRecoveryResult(q *Request, taskID string, latest db.TaskAcceptanceExecutionRow, allowReconciliation bool) error {
 	earlier := idleExecutionNeedsDecision(latest)
 	result, err := eligibleTaskResult(q, taskID, earlier, false, false, nil)
 	if err != nil {
+		if errors.Is(err, errRetainedResultReconciliation) {
+			if allowReconciliation {
+				return nil
+			}
+			return err
+		}
 		var conflict *HTTPError
-		if errors.As(err, &conflict) && conflict.Code == 409 && conflict.Msg != retainedResultReconciliation {
+		if errors.As(err, &conflict) && conflict.Code == 409 {
 			return nil
 		}
 		return err
@@ -736,7 +756,7 @@ func recoverHostLostTask(q *Request, loss db.DispLostCandidatesRow, starts []age
 	if err := recoveryControlReady(q, t, latest, "abandoned", "retry", false, false); err != nil {
 		return fenced(err)
 	}
-	if err := protectRetainedRecoveryResult(q, t.ID, latest); err != nil {
+	if err := protectRetainedRecoveryResult(q, t.ID, latest, false); err != nil {
 		return fenced(err)
 	}
 	publishingUnconfirmed, err := q.db().LostRunPublishingUnconfirmed(q.ctx(), loss.ID)

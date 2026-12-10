@@ -1342,19 +1342,123 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 	case "abandoned", "wake_failed":
 		next = " Inspect retained receipts and confirm any external effects before authorizing corrective work."
 	}
-	text := subject + " · " + strings.TrimSuffix(reason, ".") + "." + next
 	data := map[string]string{"taskId": t.ID, "taskCode": deref(t.Code), "executionId": eid, "sessionId": sid, "reason": reason}
+	summary, deadEndActions, err := taskRecoveryProblemSummary(q, t, cause, eid, kind, data)
+	if err != nil {
+		return err
+	}
+	text := subject + " · " + strings.TrimSuffix(reason, ".") + "." + next + summary
 	p := Problem{Cause: cause, ProjectID: deref(t.ProjectID), Text: text, Data: data}
 	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
 	if err == nil {
 		if open.StallStage != nil {
 			return nil
 		}
+		if len(deadEndActions) > 0 {
+			recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, open.ID, cause, "", deadEndActions)
+		}
 		return refreshTaskRecoveryProblem(q, open, p)
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	return problemRaise(q, "task-recovery", p)
+	id, err := problemRaiseID(q, "task-recovery", p)
+	if err != nil {
+		return err
+	}
+	if len(deadEndActions) > 0 {
+		recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, id, cause, "", deadEndActions)
+	}
+	return nil
+}
+
+func taskRecoveryProblemSummary(q *Request, t db.Task, cause, eid, kind string, data map[string]string) (string, []contract.ProblemRecoveryAction, error) {
+	if t.ID == "" {
+		return "", nil, nil
+	}
+	cur, err := taskLoad(q, t.ID)
+	if errors.Is(err, errNotFound) {
+		return "", nil, nil
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	var b strings.Builder
+	cache := &recoveryReadinessCache{}
+	if proof, pr, hasProof, perr := cache.loadProof(q, cur); perr == nil && hasProof && deref(proof.ProjectID) == deref(cur.ProjectID) {
+		if delivery := formatRecoveryDeliveryEvidence(pr); delivery != "" {
+			b.WriteString(" Delivery: ")
+			b.WriteString(delivery)
+			b.WriteByte('.')
+		}
+	} else if perr != nil && (q.ctx().Err() != nil || retryable(perr)) {
+		return "", nil, perr
+	}
+	if !openTask[string(cur.State)] || cur.State == db.TaskStatePaused || cur.HeldBy != nil {
+		return b.String(), nil, nil
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &cur.ID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, err
+	}
+	candidate := db.Problem{
+		Source:    "task-recovery",
+		State:     "open",
+		Cause:     cause,
+		ProjectID: cur.ProjectID,
+		Data:      jsonBytes(data),
+	}
+	if eid != "" && latest.ID != eid && !isClosedChangeProblem(candidate, kind) {
+		return b.String(), nil, nil
+	}
+	actions, err := evaluateRecoveryActions(q, candidate, cur, latest, kind,
+		[]string{"retry", "offer", "complete_with_gap", "fail"}, false, false, "", "", cache)
+	if err != nil {
+		return "", nil, err
+	}
+	eligible := recoveryActionsEligible(actions)
+	if len(eligible) > 0 {
+		b.WriteString(" Eligible controls: ")
+		b.WriteString(strings.Join(eligible, ", "))
+		b.WriteByte('.')
+		return b.String(), nil, nil
+	}
+	if recoveryActionsDeadEnd(actions) {
+		b.WriteString(" Eligible controls: none (escalate to a person).")
+		return b.String(), actions, nil
+	}
+	return b.String(), nil, nil
+}
+
+func formatRecoveryDeliveryEvidence(pr deliveryMergedPR) string {
+	var ref string
+	if pr.Number > 0 {
+		prefix := "PR #"
+		if gitLabMerge(pr) {
+			prefix = "MR !"
+		}
+		if pr.Repo != "" {
+			ref = fmt.Sprintf("%s%d (%s)", prefix, pr.Number, pr.Repo)
+		} else {
+			ref = fmt.Sprintf("%s%d", prefix, pr.Number)
+		}
+	} else if pr.URL != "" {
+		ref = pr.URL
+	}
+	if ref == "" {
+		return ""
+	}
+	parts := []string{ref}
+	if pr.MergedAt != "" {
+		parts = append(parts, "merged "+pr.MergedAt)
+	}
+	deployAt := pr.DeliveredAt
+	if deployAt == "" && pr.GitLab != nil {
+		deployAt = pr.GitLab.At
+	}
+	if deployAt != "" {
+		parts = append(parts, "deployed "+deployAt)
+	}
+	return strings.Join(parts, ", ")
 }
 
 func rerouteTechnicalTaskQuestions(q *Request, t db.Task) error {
