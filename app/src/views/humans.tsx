@@ -88,7 +88,10 @@ export function Humans(props: { id?: string }) {
                 <AccessFacts person={person()} projectTitle={title} state={state(person().cloudflare)} canSync={canSync()} onSync={synced} />
               </Show>
               <Show when={person().machine ? undefined : person().email} keyed>
-                {email => <TelegramLink email={email} people={telegram.data ?? undefined} error={telegram.error ?? undefined} onChange={telegram.reload} />}
+                {email => <>
+                  <TelegramLink email={email} people={telegram.data ?? undefined} error={telegram.error ?? undefined} onChange={telegram.reload} />
+                  <AgentConnections email={email} />
+                </>}
               </Show>
               <Show when={person().owner || person().machine ? undefined : person().email} keyed>
                 <HumanEditor person={person()} mode={mode()} onSave={saved} onRefresh={roster.reload} />
@@ -196,6 +199,74 @@ function TelegramLink(props: { email: string; people?: TelegramPeopleReply; erro
             <Button kind="danger" label="Unlink" busy={busy() === 'unlink'} onClick={() => void set('unlink', { unlink: true })} />
           </div>
         </>}
+      </Show>
+    </Show>
+    <Show when={error()}>{message => <ErrorBanner text={message()} />}</Show>
+  </DetailSection>;
+}
+
+/** Connected outside agents on the person card (agent_connections_list, agent_connection_disconnect, agent_connections_revoke_person). */
+function AgentConnections(props: { email: string }) {
+  const alive = useAlive();
+  const data = useOp('agent_connections_list', () => ({ email: props.email, includeRecentCalls: true }));
+  const [busy, setBusy] = createSignal('');
+  const [error, setError] = createSignal('');
+  const connections = () => data.data?.connections ?? [];
+  const calls = () => (data.data?.recentCalls ?? []).slice(0, 10);
+
+  async function disconnect(id: string) {
+    if (busy()) return;
+    setBusy(id);
+    setError('');
+    try {
+      await op('agent_connection_disconnect', { id }, { signal: alive });
+      if (!alive.aborted) data.reload();
+    } catch (e) {
+      if (!alive.aborted) {
+        if (unknownOutcome(e)) data.reload();
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    } finally {
+      if (!alive.aborted) setBusy('');
+    }
+  }
+
+  async function revokeAll() {
+    if (busy()) return;
+    setBusy('all');
+    setError('');
+    try {
+      await op('agent_connections_revoke_person', { email: props.email }, { signal: alive });
+      if (!alive.aborted) data.reload();
+    } catch (e) {
+      if (!alive.aborted) {
+        if (unknownOutcome(e)) data.reload();
+        setError(e instanceof Error ? e.message : String(e));
+      }
+    } finally {
+      if (!alive.aborted) setBusy('');
+    }
+  }
+
+  return <DetailSection title="Connected agents">
+    <Show when={data.error}>{message => <ErrorBanner text={message()} onRetry={data.reload} />}</Show>
+    <Show when={data.data || data.error} fallback={<Skeleton rows={2} />}>
+      <Show when={connections().length > 0} fallback={<KvRow icon="bot" label="Outside agents" value="None connected" />}>
+        <For each={connections()}>{c => <KvRow icon="bot" label={c.label}
+          meta={[c.clientClaim && `claimed: ${c.clientClaim}`, c.lastUsedAt ? 'used' : 'unused'].filter(Boolean).join(' · ')}
+          value={<>
+            <AgeChip t={c.lastUsedAt ?? c.createdAt} />
+            <Button label="Disconnect" kind="quiet" busy={busy() === c.id} onClick={() => void disconnect(c.id)} />
+          </>} />}</For>
+        <div class="actions">
+          <Button kind="danger" label="Revoke all agents" busy={busy() === 'all'} onClick={() => void revokeAll()} />
+        </div>
+      </Show>
+      <Show when={calls().length > 0}>
+        <p class="muted">Recent agent calls</p>
+        <For each={calls()}>{call => <KvRow icon="terminal" label={call.tool}
+          meta={[call.projectId ?? 'global', call.clientClaim, call.outcome].filter(Boolean).join(' · ')}
+          value={<AgeChip t={call.startedAt} />} />}</For>
       </Show>
     </Show>
     <Show when={error()}>{message => <ErrorBanner text={message()} />}</Show>

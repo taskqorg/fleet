@@ -438,3 +438,28 @@ When all three settings are unset, Humans gives manual Cloudflare instructions. 
 ### Provision the architect account
 
 In Humans, add Simon with the owner-confirmed sign-in identity, Architect, all projects, and Personal Lab. Verify the row still identifies Alex as owner, Alina with the Dizign grant, and Site agents as a machine identity. Verify the direct email rule in Cloudflare Access. In manual mode, add the same email in Cloudflare first. Confirm actual sign-in as Simon, inspect the resulting project and Lab access, and verify that Simon cannot open Humans administration. No release installs environment-specific roster records or changes the edge policy.
+
+## Agent access hub (outside agents)
+
+A person on the Fleet roster can connect an outside AI agent (starting with Claude Code) once by Google sign-in and read their granted projects without storing third-party keys on their machine.
+
+- **Flag:** enabled only when `FLEET_AGENT_HUB_ORIGIN` is set (for example `https://mcp.fleet.ufobe.com`); off by default (hub routes return 404).
+- **OAuth 2.1 front door:** `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-protected-resource/mcp`, `GET /.well-known/oauth-authorization-server`, `POST /oauth/register` (dynamic client registration, public PKCE S256 clients), `GET`/`POST /oauth/authorize` (behind Cloudflare Access `fleet-people` + `fleet-gateway guard`; auto-approved for roster people with one owner notice via `audit_log` + Telegram), and `POST /oauth/token` (opaque access and rotating refresh tokens with reuse detection that revokes the connection family).
+- **MCP endpoint (`/mcp`):** `POST /mcp` authenticates OAuth bearer tokens (401 with `WWW-Authenticate: Bearer resource_metadata="..."`), supports `Mcp-Session-Id`, `initialize` (with server instruction `"quote only what the task needs; never move data between projects"`), `notifications/*` (`202 Accepted`), `ping`, `tools/list` and `tools/call`; `GET /mcp` returns `405`. `/api/tools` is unchanged, and OAuth bearer tokens are never accepted on `/api/*`.
+- **Access & H1 project setting:** allowed projects are computed at call time from the person's current grants (`mayAccessProjectID`) and the project's `outsideAgents` setting (default off for projects marked `data: "personal"`, on otherwise; explicit boolean overrides). Changing grants or `outsideAgents` takes effect on the next `tools/list` and `tools/call` without reconnecting.
+- **Fixed read-only tool set:** `my_access`, allowlisted project-scoped read ops (`project_detail`, `project_context`, `tasks_list`, `task_get`, `sessions_list`, `session_get`, `executions_list`, `history_view`, `access_grants`), read-only database grants (`sql_schema`, `sql_query` via `fleet-gateway`), and project-scoped Bugsink reads (`bugsink_issues`, `bugsink_issue_get`, `bugsink_issue_events`, `bugsink_event_get`, `bugsink_event_stacktrace`). No write tools in slice 1.
+- **Attribution & limits:** each `agent_connection` owns one personal `run_token` (`directed_by = person_email`, plaintext kept under `<FLEET_SECRET_DIR>/agent-hub/`). Every hub call writes one `execution` (`kind = tool_run`) with person, `agentConnectionId`, `mcpSessionId`, `clientClaim`, tool, project and time, projected into project History and listed on the person's card. Limits: per-connection rate limit, at most 2 concurrent database calls per connection, and 64 KiB reply truncation cap.
+- **Revocation & management:** `agent_connections_list`, `agent_connection_disconnect`, and `agent_connections_revoke_person`. `people_update` revoke cascades to `agent_connection`, `oauth_token` and `run_token` and triggers a gateway snapshot publish.
+- **Rollback:** remove the Cloudflare Access bypass for the hub hostname, unset `FLEET_AGENT_HUB_ORIGIN`, and revoke active agent connections; tables stay.
+
+### Required infrastructure (`tight` repo, owner-applied)
+
+1. DNS CNAME/A record for the hub hostname (e.g. `mcp.fleet.ufobe.com`) pointing to the PDS18 edge.
+2. Cloudflare Access:
+   - Bypass application for `mcp.fleet.ufobe.com` covering `/.well-known/*`, `/oauth/register`, `/oauth/token`, and `/mcp`.
+   - Separate Access policy on `mcp.fleet.ufobe.com/oauth/authorize` using the existing `fleet-people` group (Google sign-in).
+3. Caddy site block for `mcp.fleet.ufobe.com`:
+   - Strip `X-Fleet-Person` on every route.
+   - Route `/oauth/authorize` through `forward_auth 127.0.0.1:9471` (same `fleet-gateway guard` as `fleet.ufobe.com`, stripping client `Authorization` and copying guard `Authorization` + `X-Fleet-Person`) to `127.0.0.1:9470`.
+   - Route `/.well-known/*`, `/oauth/register`, `/oauth/token`, and `/mcp` directly to `127.0.0.1:9470` preserving the client `Authorization` header (never proxying `/api/*`).
+4. Set `FLEET_AGENT_HUB_ORIGIN=https://mcp.fleet.ufobe.com` in coordinator env and restart `fleet`.

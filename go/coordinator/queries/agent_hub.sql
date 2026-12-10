@@ -1,0 +1,100 @@
+-- Agent access hub (slice 1): OAuth 2.1 clients, codes, tokens, agent connections and hub call attribution.
+
+-- name: OAuthClientInsert :exec
+INSERT INTO oauth_client (client_id, client_name, redirect_uris)
+VALUES (@client_id, @client_name, @redirect_uris::text[]);
+
+-- name: OAuthClientGet :one
+SELECT client_id, client_name, redirect_uris, created_at
+FROM oauth_client
+WHERE client_id = @client_id;
+
+-- name: OAuthAuthCodeInsert :exec
+INSERT INTO oauth_auth_code (code_sha256, client_id, person_email, redirect_uri, code_challenge, label, resource, expires_at)
+VALUES (@code_sha256, @client_id, @person_email, @redirect_uri, @code_challenge, @label, @resource, @expires_at);
+
+-- name: OAuthAuthCodeConsume :one
+UPDATE oauth_auth_code
+SET used_at = now()
+WHERE code_sha256 = @code_sha256
+  AND used_at IS NULL
+  AND expires_at > now()
+RETURNING code_sha256, client_id, person_email, redirect_uri, code_challenge, label, resource, expires_at, created_at;
+
+-- name: AgentConnectionInsert :exec
+INSERT INTO agent_connection (id, person_email, label, client_id, client_claim, run_token_id)
+VALUES (@id, @person_email, @label, @client_id, @client_claim, @run_token_id);
+
+-- name: AgentConnectionGet :one
+SELECT id, person_email, label, client_id, client_claim, run_token_id, created_at, last_used_at, revoked_at
+FROM agent_connection
+WHERE id = @id;
+
+-- name: AgentConnectionByRunToken :one
+SELECT id, person_email, label, client_id, client_claim, run_token_id, created_at, last_used_at, revoked_at
+FROM agent_connection
+WHERE run_token_id = @run_token_id;
+
+-- name: AgentConnectionsList :many
+SELECT id, person_email, label, client_id, client_claim, run_token_id, created_at, last_used_at, revoked_at
+FROM agent_connection
+WHERE (sqlc.narg(person_email)::text IS NULL OR person_email = sqlc.narg(person_email)::text)
+  AND (@include_revoked::boolean OR revoked_at IS NULL)
+ORDER BY created_at DESC;
+
+-- name: AgentConnectionTouch :exec
+UPDATE agent_connection
+SET last_used_at = now()
+WHERE id = @id AND revoked_at IS NULL;
+
+-- name: AgentConnectionSetClaim :exec
+UPDATE agent_connection
+SET client_claim = @client_claim, last_used_at = now()
+WHERE id = @id AND revoked_at IS NULL;
+
+-- name: AgentConnectionRevoke :one
+UPDATE agent_connection
+SET revoked_at = coalesce(revoked_at, now())
+WHERE id = @id AND revoked_at IS NULL
+RETURNING id, person_email, run_token_id;
+
+-- name: AgentConnectionsRevokePerson :many
+UPDATE agent_connection
+SET revoked_at = coalesce(revoked_at, now())
+WHERE person_email = @person_email AND revoked_at IS NULL
+RETURNING id, run_token_id;
+
+-- name: OAuthTokenInsert :exec
+INSERT INTO oauth_token (id, sha256, kind, agent_connection_id, client_id, person_email, expires_at)
+VALUES (@id, @sha256, @kind, @agent_connection_id, @client_id, @person_email, @expires_at);
+
+-- name: OAuthTokenByHash :one
+SELECT t.id, t.sha256, t.kind, t.agent_connection_id, t.client_id, t.person_email, t.expires_at, t.revoked_at, t.replaced_by, t.created_at,
+       c.label AS conn_label, c.client_claim AS conn_client_claim, c.run_token_id AS conn_run_token_id, c.revoked_at AS conn_revoked_at
+FROM oauth_token t
+JOIN agent_connection c ON c.id = t.agent_connection_id
+WHERE t.sha256 = @sha256 AND t.kind = @kind;
+
+-- name: OAuthTokenRotate :exec
+UPDATE oauth_token
+SET revoked_at = now(), replaced_by = @replaced_by
+WHERE id = @id AND revoked_at IS NULL;
+
+-- name: OAuthTokensRevokeConnection :exec
+UPDATE oauth_token
+SET revoked_at = coalesce(revoked_at, now())
+WHERE agent_connection_id = @agent_connection_id AND revoked_at IS NULL;
+
+-- name: OAuthTokensRevokePerson :exec
+UPDATE oauth_token
+SET revoked_at = coalesce(revoked_at, now())
+WHERE person_email = @person_email AND revoked_at IS NULL;
+
+-- name: AgentConnectionRecentCalls :many
+SELECT id, project_id, directed_by, state, started_at, ended_at, data
+FROM execution
+WHERE kind = 'tool_run'
+  AND data ? 'agentConnectionId'
+  AND (sqlc.narg(person_email)::text IS NULL OR directed_by = sqlc.narg(person_email)::text)
+ORDER BY started_at DESC NULLS LAST, seq DESC
+LIMIT @row_limit;

@@ -145,10 +145,15 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 		if t.revoked() {
 			continue
 		}
-		conns := make([]string, 0, len(t.Connections))
-		for _, name := range t.Connections {
-			if c, ok := httpConnections[name]; !ok || connAllowedFor(c, mintRun{ProjectID: t.ProjectID}) {
-				conns = append(conns, name)
+		var conns []string
+		if strings.HasPrefix(deref(t.Personal), agentHubTokenPrefix) {
+			conns = agentHubGatewayConnections(q, deref(t.DirectedBy), connections)
+		} else {
+			conns = make([]string, 0, len(t.Connections))
+			for _, name := range t.Connections {
+				if c, ok := httpConnections[name]; !ok || connAllowedFor(c, mintRun{ProjectID: t.ProjectID}) {
+					conns = append(conns, name)
+				}
 			}
 		}
 		downloads := t.FileDownloads

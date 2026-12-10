@@ -1,0 +1,766 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"fleet/contract"
+)
+
+// Requirement: Agent access hub slice 1 (T-FLT-797): OAuth 2.1 front door behind FLEET_AGENT_HUB_ORIGIN (off by
+// default), MCP /mcp protocol (202 notifications, ping, Mcp-Session-Id, 405 GET, fixed read-only tool set), live
+// project grants + H1 personal-data default-off / explicit outsideAgents opt-in, tool_run + activity attribution,
+// refresh rotation + reuse revocation, immediate revocation on people_update / disconnect, and /api/* isolation.
+// Risk: unauthorized project/data leak, stale access after revoke, broken MCP OAuth handshake, or /api/* bypass.
+func TestAgentAccessHubSlice1(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	// 1. Flag off by default -> 404 on all hub routes.
+	for _, path := range []string{
+		"/.well-known/oauth-protected-resource",
+		"/.well-known/oauth-protected-resource/mcp",
+		"/.well-known/oauth-authorization-server",
+		"/mcp",
+	} {
+		resp, err := client.Get(e.server.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("flag off GET %s: got %d, want 404", path, resp.StatusCode)
+		}
+	}
+
+	// Enable the hub flag and prepared project reads for this test coordinator.
+	e.app.agentHubOrigin = "https://mcp.fleet.example"
+	prevReads := resourceReadsEnabled
+	resourceReadsEnabled = true
+	t.Cleanup(func() { resourceReadsEnabled = prevReads })
+
+	// Create test projects:
+	// - alpha: internal (outsideAgents unset -> allowed by default)
+	// - secret-personal: data=personal, outsideAgents unset -> denied by default (H1)
+	// - cs-personal: data=personal, outsideAgents=true -> allowed explicitly (H1)
+	// - ungranted: internal, not granted to simon -> denied
+	createProj := func(id, name, dataClass string, outsideAgents *bool) {
+		t.Helper()
+		settings := map[string]any{"id": id, "name": name, "data": dataClass, "contextFiles": []string{}}
+		if outsideAgents != nil {
+			settings["outsideAgents"] = *outsideAgents
+		}
+		var out map[string]any
+		e.opInto(t, "project_create", map[string]any{
+			"id":        id,
+			"requestId": "req-" + id,
+			"content":   map[string]any{"settings": settings, "contextFiles": []any{}},
+		}, e.ownerHeaders(), &out)
+	}
+	allowTrue := true
+	createProj("alpha", "Alpha", "internal", nil)
+	createProj("secret-personal", "Secret Personal", "personal", nil)
+	createProj("cs-personal", "CS Personal", "personal", &allowTrue)
+	createProj("ungranted", "Ungranted", "internal", nil)
+
+	// Link Telegram for the owner so token exchange exercises the owner notice outbox (kind = "text").
+	var tgLink map[string]any
+	e.opInto(t, "telegram_person_set", map[string]any{
+		"email":          testOwnerEmail,
+		"telegramUserId": 123456789,
+		"username":       "owner",
+		"language":       "en",
+	}, e.ownerHeaders(), &tgLink)
+
+	// Add Simon to the roster with grants for alpha, secret-personal, and cs-personal.
+	simonEmail := "simon@trial.test"
+	var addReply contract.PeopleUpdateReply
+	e.opInto(t, "people_update", map[string]any{
+		"email":       simonEmail,
+		"baseVersion": "",
+		"name":        "Simon",
+		"roles":       []string{"operator"},
+		"projects":    []string{"alpha", "secret-personal", "cs-personal"},
+	}, e.ownerHeaders(), &addReply)
+
+	// 2. OAuth discovery metadata.
+	resp, err := client.Get(e.server.URL + "/.well-known/oauth-protected-resource/mcp")
+	if err != nil {
+		t.Fatalf("protected resource meta: %v", err)
+	}
+	var prMeta oauthProtectedResourceMeta
+	_ = json.NewDecoder(resp.Body).Decode(&prMeta)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || prMeta.Resource != "https://mcp.fleet.example/mcp" || len(prMeta.AuthorizationServers) != 1 || prMeta.AuthorizationServers[0] != "https://mcp.fleet.example" {
+		t.Fatalf("unexpected protected resource meta (%d): %+v", resp.StatusCode, prMeta)
+	}
+
+	resp, err = client.Get(e.server.URL + "/.well-known/oauth-authorization-server")
+	if err != nil {
+		t.Fatalf("auth server meta: %v", err)
+	}
+	var asMeta oauthAuthServerMeta
+	_ = json.NewDecoder(resp.Body).Decode(&asMeta)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || asMeta.RegistrationEndpoint != "https://mcp.fleet.example/oauth/register" || !slices.Contains(asMeta.CodeChallengeMethodsSupported, "S256") {
+		t.Fatalf("unexpected auth server meta (%d): %+v", resp.StatusCode, asMeta)
+	}
+
+	// 3. Dynamic Client Registration (RFC 7591).
+	redirectURI := "http://127.0.0.1:54321/callback"
+	regBody := jsonBytes(map[string]any{
+		"client_name":                "Claude Code",
+		"redirect_uris":              []string{redirectURI},
+		"token_endpoint_auth_method": "none",
+	})
+	resp, err = client.Post(e.server.URL+"/oauth/register", "application/json", bytes.NewReader(regBody))
+	if err != nil {
+		t.Fatalf("DCR: %v", err)
+	}
+	var reg oauthRegisterReply
+	_ = json.NewDecoder(resp.Body).Decode(&reg)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated || reg.ClientID == "" {
+		t.Fatalf("DCR failed (%d): %+v", resp.StatusCode, reg)
+	}
+
+	// 4. OAuth Authorize GET + POST (behind Cloudflare Access guard -> browserSecret + X-Fleet-Person).
+	verifier := "test-pkce-verifier-with-more-than-43-characters-0123456789"
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+
+	authQuery := url.Values{
+		"response_type":         {"code"},
+		"client_id":             {reg.ClientID},
+		"redirect_uri":          {redirectURI},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"state":                 {"st-123"},
+		"resource":              {"https://mcp.fleet.example/mcp"},
+	}
+	req, _ := http.NewRequest("GET", e.server.URL+"/oauth/authorize?"+authQuery.Encode(), nil)
+	req.Header.Set("Authorization", "Bearer "+e.browserSecret)
+	req.Header.Set("X-Fleet-Person", simonEmail)
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatalf("GET /oauth/authorize: %v", err)
+	}
+	htmlBytes, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET /oauth/authorize: got %d (%s)", resp.StatusCode, string(htmlBytes))
+	}
+	csrfMatch := regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindSubmatch(htmlBytes)
+	if len(csrfMatch) != 2 {
+		t.Fatalf("missing csrf token in authorize form: %s", string(htmlBytes))
+	}
+	csrf := string(csrfMatch[1])
+
+	form := url.Values{
+		"csrf":                  {csrf},
+		"response_type":         {"code"},
+		"client_id":             {reg.ClientID},
+		"redirect_uri":          {redirectURI},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"state":                 {"st-123"},
+		"resource":              {"https://mcp.fleet.example/mcp"},
+		"label":                 {"Simon laptop"},
+	}
+	req, _ = http.NewRequest("POST", e.server.URL+"/oauth/authorize", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Authorization", "Bearer "+e.browserSecret)
+	req.Header.Set("X-Fleet-Person", simonEmail)
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatalf("POST /oauth/authorize: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("POST /oauth/authorize: got %d, want 302", resp.StatusCode)
+	}
+	loc, err := url.Parse(resp.Header.Get("Location"))
+	if err != nil || loc.Query().Get("state") != "st-123" || loc.Query().Get("code") == "" {
+		t.Fatalf("unexpected authorize redirect: %s", resp.Header.Get("Location"))
+	}
+	code := loc.Query().Get("code")
+
+	// 5. Token exchange with PKCE S256.
+	tokForm := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"redirect_uri":  {redirectURI},
+		"client_id":     {reg.ClientID},
+		"code_verifier": {verifier},
+	}
+	resp, err = client.PostForm(e.server.URL+"/oauth/token", tokForm)
+	if err != nil {
+		t.Fatalf("POST /oauth/token: %v", err)
+	}
+	var tok oauthTokenReply
+	_ = json.NewDecoder(resp.Body).Decode(&tok)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || tok.AccessToken == "" || tok.RefreshToken == "" {
+		t.Fatalf("token exchange failed (%d): %+v", resp.StatusCode, tok)
+	}
+
+	// Replaying the auth code must fail.
+	resp, _ = client.PostForm(e.server.URL+"/oauth/token", tokForm)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("code replay: got %d, want 400", resp.StatusCode)
+	}
+
+	// 6. Security boundary: OAuth bearer token without Access JWT still gets 401 on /api/*.
+	apiReq, _ := http.NewRequest("POST", e.server.URL+"/api/ops/me", strings.NewReader(`{}`))
+	apiReq.Header.Set("Content-Type", "application/json")
+	apiReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+	resp, err = client.Do(apiReq)
+	if err != nil {
+		t.Fatalf("POST /api/ops/me with OAuth token: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("OAuth bearer on /api/ops/me: got %d, want 401 or 403", resp.StatusCode)
+	}
+
+	// 7. MCP protocol checks on /mcp.
+	// Unauthenticated /mcp -> 401 with WWW-Authenticate resource_metadata.
+	resp, _ = client.Post(e.server.URL+"/mcp", "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized || !strings.Contains(resp.Header.Get("WWW-Authenticate"), "resource_metadata=") {
+		t.Fatalf("unauthenticated /mcp: got %d, WWW-Authenticate=%q", resp.StatusCode, resp.Header.Get("WWW-Authenticate"))
+	}
+
+	// GET /mcp -> 405 Method Not Allowed.
+	resp, _ = client.Get(e.server.URL + "/mcp")
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /mcp: got %d, want 405", resp.StatusCode)
+	}
+
+	mcpCall := func(accessToken, sessionID string, payload any) (*http.Response, []byte) {
+		t.Helper()
+		r, _ := http.NewRequest("POST", e.server.URL+"/mcp", bytes.NewReader(jsonBytes(payload)))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer "+accessToken)
+		if sessionID != "" {
+			r.Header.Set("Mcp-Session-Id", sessionID)
+		}
+		res, err := client.Do(r)
+		if err != nil {
+			t.Fatalf("POST /mcp: %v", err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		return res, b
+	}
+
+	// initialize -> Mcp-Session-Id + H1 instruction.
+	res, raw := mcpCall(tok.AccessToken, "", map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "initialize",
+		"params": map[string]any{"protocolVersion": "2025-06-18", "clientInfo": map[string]any{"name": "claude-code", "version": "2.1.0"}},
+	})
+	sessionID := res.Header.Get("Mcp-Session-Id")
+	if res.StatusCode != 200 || sessionID == "" || !strings.Contains(string(raw), agentHubServerInstruction) {
+		t.Fatalf("initialize: status=%d session=%q body=%s", res.StatusCode, sessionID, string(raw))
+	}
+
+	// notifications/initialized -> 202 Accepted.
+	res, _ = mcpCall(tok.AccessToken, sessionID, map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
+	if res.StatusCode != http.StatusAccepted {
+		t.Fatalf("notifications/initialized: got %d, want 202", res.StatusCode)
+	}
+
+	// ping -> 200 OK.
+	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "ping"})
+	if res.StatusCode != 200 || !strings.Contains(string(raw), `"result":{}`) {
+		t.Fatalf("ping: status=%d body=%s", res.StatusCode, string(raw))
+	}
+
+	// tools/list -> only fixed read set; alpha & cs-personal present; secret-personal & ungranted absent.
+	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
+	if res.StatusCode != 200 {
+		t.Fatalf("tools/list: status=%d body=%s", res.StatusCode, string(raw))
+	}
+	listText := string(raw)
+	if !strings.Contains(listText, `"alpha"`) || !strings.Contains(listText, `"cs-personal"`) {
+		t.Fatalf("tools/list missing expected granted projects: %s", listText)
+	}
+	if strings.Contains(listText, `"secret-personal"`) || strings.Contains(listText, `"ungranted"`) {
+		t.Fatalf("tools/list leaked personal-default-off or ungranted project: %s", listText)
+	}
+	for _, forbidden := range []string{"task_create", "people_update", "session_start", "message_send"} {
+		if strings.Contains(listText, `"`+forbidden+`"`) {
+			t.Fatalf("tools/list contains write tool %s", forbidden)
+		}
+	}
+
+	// tools/call project_detail and sessions_list on cs-personal -> succeed and write attributed tool_run.
+	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+		"params": map[string]any{"name": "project_detail", "arguments": map[string]any{"projectId": "cs-personal"}},
+	})
+	if res.StatusCode != 200 || strings.Contains(string(raw), `"isError":true`) || !strings.Contains(string(raw), "CS Personal") {
+		t.Fatalf("project_detail(cs-personal) failed: status=%d body=%s", res.StatusCode, string(raw))
+	}
+	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 41, "method": "tools/call",
+		"params": map[string]any{"name": "sessions_list", "arguments": map[string]any{"projectId": "cs-personal"}},
+	})
+	if res.StatusCode != 200 || strings.Contains(string(raw), `"isError":true`) {
+		t.Fatalf("sessions_list(cs-personal) failed: status=%d body=%s", res.StatusCode, string(raw))
+	}
+
+	// Cross-project object isolation & same-project point read:
+	// - task_get on a task in cs-personal succeeds
+	// - task_get on a task in secret-personal (outsideAgents off) via cs-personal is refused.
+	var okTask struct {
+		ID string `json:"id"`
+	}
+	e.opInto(t, "task_create", map[string]any{
+		"projectId":       "cs-personal",
+		"title":           "CS personal task",
+		"expectedOutcome": "Readable via cs-personal",
+		"requestId":       "req-cs-task-1",
+	}, e.ownerHeaders(), &okTask)
+	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 411, "method": "tools/call",
+		"params": map[string]any{"name": "task_get", "arguments": map[string]any{"projectId": "cs-personal", "taskId": okTask.ID}},
+	})
+	if res.StatusCode != 200 || strings.Contains(string(raw), `"isError":true`) || !strings.Contains(string(raw), "CS personal task") {
+		t.Fatalf("same-project task_get failed: status=%d body=%s", res.StatusCode, string(raw))
+	}
+
+	var secretTask struct {
+		ID string `json:"id"`
+	}
+	e.opInto(t, "task_create", map[string]any{
+		"projectId":       "secret-personal",
+		"title":           "Secret personal task",
+		"expectedOutcome": "Must not leak via cs-personal",
+		"requestId":       "req-secret-task-1",
+	}, e.ownerHeaders(), &secretTask)
+	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 42, "method": "tools/call",
+		"params": map[string]any{"name": "task_get", "arguments": map[string]any{"projectId": "cs-personal", "taskId": secretTask.ID}},
+	})
+	if res.StatusCode != 200 || !strings.Contains(string(raw), `"isError":true`) {
+		t.Fatalf("cross-project task_get should be refused: status=%d body=%s", res.StatusCode, string(raw))
+	}
+
+	// session_get same-project success, cross-project refusal, and moved-conversation history isolation.
+	var csSess, secretSess struct {
+		SessionID string `json:"sessionId"`
+	}
+	e.opInto(t, "session_start", map[string]any{
+		"projectId": "cs-personal", "profileId": "coding-worker", "requestId": "req-cs-sess-1", "text": "Allowed cs-personal message",
+	}, e.ownerHeaders(), &csSess)
+	e.opInto(t, "session_start", map[string]any{
+		"projectId": "secret-personal", "profileId": "coding-worker", "requestId": "req-secret-sess-1", "text": "Confidential secret-personal message",
+	}, e.ownerHeaders(), &secretSess)
+
+	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 421, "method": "tools/call",
+		"params": map[string]any{"name": "session_get", "arguments": map[string]any{"projectId": "cs-personal", "sessionId": csSess.SessionID}},
+	})
+	if res.StatusCode != 200 || strings.Contains(string(raw), `"isError":true`) || !strings.Contains(string(raw), "Allowed cs-personal message") {
+		t.Fatalf("same-project session_get failed: status=%d body=%s", res.StatusCode, string(raw))
+	}
+	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 422, "method": "tools/call",
+		"params": map[string]any{"name": "session_get", "arguments": map[string]any{"projectId": "cs-personal", "sessionId": secretSess.SessionID}},
+	})
+	if res.StatusCode != 200 || !strings.Contains(string(raw), `"isError":true`) {
+		t.Fatalf("cross-project session_get should be refused: status=%d body=%s", res.StatusCode, string(raw))
+	}
+	// Add an agent_question in secret-personal addressed directly to simon, move secretSess to cs-personal,
+	// and add a cs-personal agent_question so the regression proves the filter keeps current-project questions
+	// while stripping prior-project addressed_to questions.
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `
+		INSERT INTO question (id, kind, state, text, project_id, session_id, asked_by, addressed_to, data)
+		VALUES ('q-secret-moved-1', 'agent_question', 'open', 'Confidential secret-personal question', 'secret-personal', $1, $2, $3, '{}'::jsonb)
+	`, secretSess.SessionID, testOwnerEmail, simonEmail); err != nil {
+		t.Fatalf("insert prior-project question: %v", err)
+	}
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `UPDATE session SET project_id = 'cs-personal' WHERE id = $1`, secretSess.SessionID); err != nil {
+		t.Fatalf("move session to cs-personal: %v", err)
+	}
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `
+		INSERT INTO question (id, kind, state, text, project_id, session_id, asked_by, addressed_to, data)
+		VALUES ('q-cs-moved-1', 'agent_question', 'open', 'Allowed cs-personal question', 'cs-personal', $1, $2, $3, '{}'::jsonb)
+	`, secretSess.SessionID, testOwnerEmail, simonEmail); err != nil {
+		t.Fatalf("insert current-project question: %v", err)
+	}
+	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 423, "method": "tools/call",
+		"params": map[string]any{"name": "session_get", "arguments": map[string]any{"projectId": "cs-personal", "sessionId": secretSess.SessionID}},
+	})
+	if res.StatusCode != 200 || strings.Contains(string(raw), `"error":`) || strings.Contains(string(raw), `"isError":true`) {
+		t.Fatalf("moved session_get on allowed current project failed: status=%d body=%s", res.StatusCode, string(raw))
+	}
+	if !strings.Contains(string(raw), "Allowed cs-personal question") {
+		t.Fatalf("moved session_get missing current-project question: %s", string(raw))
+	}
+	if strings.Contains(string(raw), "Confidential secret-personal message") || strings.Contains(string(raw), "Confidential secret-personal question") {
+		t.Fatalf("moved session_get leaked prior disallowed project history or question: %s", string(raw))
+	}
+
+	// MCP session binding and Origin validation (POST and GET).
+	badOriginReq, _ := http.NewRequest("POST", e.server.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":43,"method":"ping"}`))
+	badOriginReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+	badOriginReq.Header.Set("Origin", "https://evil.example")
+	badOriginResp, _ := client.Do(badOriginReq)
+	badOriginResp.Body.Close()
+	if badOriginResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("disallowed Origin on POST /mcp: got %d, want 403", badOriginResp.StatusCode)
+	}
+	badGetOriginReq, _ := http.NewRequest("GET", e.server.URL+"/mcp", nil)
+	badGetOriginReq.Header.Set("Origin", "https://evil.example")
+	badGetOriginResp, _ := client.Do(badGetOriginReq)
+	badGetOriginResp.Body.Close()
+	if badGetOriginResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("disallowed Origin on GET /mcp: got %d, want 403", badGetOriginResp.StatusCode)
+	}
+	res, _ = mcpCall(tok.AccessToken, "", map[string]any{"jsonrpc": "2.0", "id": 431, "method": "ping"})
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("missing Mcp-Session-Id on non-initialize POST /mcp: got %d, want 400", res.StatusCode)
+	}
+	res, _ = mcpCall(tok.AccessToken, "ms_unknown_session", map[string]any{"jsonrpc": "2.0", "id": 44, "method": "ping"})
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown Mcp-Session-Id: got %d, want 404", res.StatusCode)
+	}
+
+	// tools/call project_detail on secret-personal and ungranted -> refused (isError: true).
+	for _, denied := range []string{"secret-personal", "ungranted"} {
+		res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
+			"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+			"params": map[string]any{"name": "project_detail", "arguments": map[string]any{"projectId": denied}},
+		})
+		if res.StatusCode != 200 || !strings.Contains(string(raw), `"isError":true`) {
+			t.Fatalf("project_detail(%s) should be refused: status=%d body=%s", denied, res.StatusCode, string(raw))
+		}
+	}
+
+	// 8. Verify attribution: agent_connections_list (person's card) AND history_view (project's log).
+	var listReply contract.AgentConnectionsListReply
+	e.opInto(t, "agent_connections_list", map[string]any{"email": simonEmail, "includeRecentCalls": true}, e.ownerHeaders(), &listReply)
+	if len(listReply.Connections) != 1 || listReply.Connections[0].Label != "Simon laptop" || listReply.Connections[0].ClientClaim != "claude-code 2.1.0" {
+		t.Fatalf("unexpected connections: %+v", listReply.Connections)
+	}
+	if len(listReply.RecentCalls) == 0 || listReply.RecentCalls[0].AgentConnectionId != listReply.Connections[0].Id ||
+		deref(listReply.RecentCalls[0].McpSessionId) != sessionID || deref(listReply.RecentCalls[0].ClientClaim) != "claude-code 2.1.0" {
+		t.Fatalf("unexpected recent calls: %+v", listReply.RecentCalls)
+	}
+	var hist contract.HistoryViewReply
+	e.opInto(t, "history_view", map[string]any{"projectIds": []string{"cs-personal"}}, e.ownerHeaders(), &hist)
+	foundInLog := false
+	for _, entry := range hist.Entries {
+		if entry.Actor != nil && *entry.Actor == simonEmail && strings.Contains(entry.Title, "project_detail") {
+			foundInLog = true
+			break
+		}
+	}
+	if !foundInLog {
+		t.Fatalf("hub tool_run not found in project history_view: %+v", hist.Entries)
+	}
+
+	// 9. Live grant update without reconnecting: remove alpha, add ungranted.
+	var peopleList contract.PeopleListReply
+	e.opInto(t, "people_list", map[string]any{"manage": true}, e.ownerHeaders(), &peopleList)
+	var simonVer string
+	for _, row := range peopleList.Roster {
+		if row.Email == simonEmail {
+			simonVer = row.Version
+		}
+	}
+	e.opInto(t, "people_update", map[string]any{
+		"email":       simonEmail,
+		"baseVersion": simonVer,
+		"name":        "Simon",
+		"roles":       []string{"operator"},
+		"projects":    []string{"cs-personal", "ungranted"},
+	}, e.ownerHeaders(), &addReply)
+
+	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{"jsonrpc": "2.0", "id": 6, "method": "tools/list"})
+	listText = string(raw)
+	if strings.Contains(listText, `"alpha"`) || !strings.Contains(listText, `"ungranted"`) {
+		t.Fatalf("tools/list did not reflect live grant change: %s", listText)
+	}
+	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+		"params": map[string]any{"name": "project_detail", "arguments": map[string]any{"projectId": "alpha"}},
+	})
+	if !strings.Contains(string(raw), `"isError":true`) {
+		t.Fatalf("removed project alpha should be refused: %s", string(raw))
+	}
+
+	// 10. Refresh token rotation.
+	resp, err = client.PostForm(e.server.URL+"/oauth/token", url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {tok.RefreshToken},
+		"client_id":     {reg.ClientID},
+	})
+	if err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	var rotated oauthTokenReply
+	_ = json.NewDecoder(resp.Body).Decode(&rotated)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || rotated.AccessToken == "" || rotated.RefreshToken == "" || rotated.RefreshToken == tok.RefreshToken {
+		t.Fatalf("refresh rotation failed (%d): %+v", resp.StatusCode, rotated)
+	}
+
+	// 11. people_update revoke -> immediate 401 on /mcp and refresh refused.
+	e.opInto(t, "people_list", map[string]any{"manage": true}, e.ownerHeaders(), &peopleList)
+	for _, row := range peopleList.Roster {
+		if row.Email == simonEmail {
+			simonVer = row.Version
+		}
+	}
+	e.opInto(t, "people_update", map[string]any{
+		"email":       simonEmail,
+		"baseVersion": simonVer,
+		"revoke":      true,
+	}, e.ownerHeaders(), &addReply)
+
+	res, _ = mcpCall(rotated.AccessToken, sessionID, map[string]any{"jsonrpc": "2.0", "id": 8, "method": "ping"})
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("after people_update revoke, /mcp returned %d, want 401", res.StatusCode)
+	}
+	resp, _ = client.PostForm(e.server.URL+"/oauth/token", url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {rotated.RefreshToken},
+		"client_id":     {reg.ClientID},
+	})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("after people_update revoke, refresh returned %d, want 400", resp.StatusCode)
+	}
+
+	// 12. DB concurrency cap check (2 allowed, 3rd refused).
+	h := e.app.hub()
+	if !h.acquireDB("c1") || !h.acquireDB("c1") {
+		t.Fatalf("first 2 DB slots should be acquired")
+	}
+	if h.acquireDB("c1") {
+		t.Fatalf("3rd concurrent DB call should be refused")
+	}
+	h.releaseDB("c1")
+	if !h.acquireDB("c1") {
+		t.Fatalf("slot should be available after release")
+	}
+	h.releaseDB("c1")
+	h.releaseDB("c1")
+
+	// 13. Failed attribution persistence must fail the JSON-RPC call with -32603 rather than returning an unattributed result.
+	canceledCtx, cancelNow := context.WithCancel(e.ctx)
+	cancelNow()
+	_, rpcErr := e.app.agentHubToolCall(canceledCtx, &http.Request{}, &hubAuthContext{
+		person:      &Person{Email: testOwnerEmail, Name: "Owner", Owner: true},
+		connID:      "ac_canceled",
+		label:       "Canceled",
+		clientClaim: "test",
+	}, "ms_canceled", "my_access", json.RawMessage(`{}`))
+	if rpcErr == nil || rpcErr.Code != -32603 {
+		t.Fatalf("failed tool_run write should return JSON-RPC -32603, got %+v", rpcErr)
+	}
+}
+
+// Requirement: refresh token reuse revokes the entire agent connection family, and agent_connection_disconnect /
+// agent_connections_revoke_person immediately revoke OAuth access. Risk: stolen refresh token reuse or stuck access.
+func TestAgentAccessHubDisconnectAndReuse(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.app.agentHubOrigin = "https://mcp.fleet.example"
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+	connect := func(label string) (string, oauthTokenReply) {
+		t.Helper()
+		redirectURI := "http://127.0.0.1:54322/cb"
+		resp, err := client.Post(e.server.URL+"/oauth/register", "application/json", bytes.NewReader(jsonBytes(map[string]any{
+			"client_name": "Claude Code", "redirect_uris": []string{redirectURI}, "token_endpoint_auth_method": "none",
+		})))
+		if err != nil {
+			t.Fatalf("register: %v", err)
+		}
+		var reg oauthRegisterReply
+		_ = json.NewDecoder(resp.Body).Decode(&reg)
+		resp.Body.Close()
+
+		verifier := "pkce-verifier-second-test-with-more-than-43-characters-987654"
+		sum := sha256.Sum256([]byte(verifier))
+		challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+		q := url.Values{
+			"response_type": {"code"}, "client_id": {reg.ClientID}, "redirect_uri": {redirectURI},
+			"code_challenge": {challenge}, "code_challenge_method": {"S256"},
+		}
+		req, _ := http.NewRequest("GET", e.server.URL+"/oauth/authorize?"+q.Encode(), nil)
+		req.Header.Set("Authorization", "Bearer "+e.browserSecret)
+		req.Header.Set("X-Fleet-Person", testOwnerEmail)
+		resp, _ = client.Do(req)
+		htmlBytes, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		csrf := string(regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindSubmatch(htmlBytes)[1])
+
+		form := url.Values{
+			"csrf": {csrf}, "response_type": {"code"}, "client_id": {reg.ClientID}, "redirect_uri": {redirectURI},
+			"code_challenge": {challenge}, "code_challenge_method": {"S256"}, "label": {label},
+		}
+		req, _ = http.NewRequest("POST", e.server.URL+"/oauth/authorize", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Authorization", "Bearer "+e.browserSecret)
+		req.Header.Set("X-Fleet-Person", testOwnerEmail)
+		resp, _ = client.Do(req)
+		resp.Body.Close()
+		loc, _ := url.Parse(resp.Header.Get("Location"))
+		resp, _ = client.PostForm(e.server.URL+"/oauth/token", url.Values{
+			"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")},
+			"redirect_uri": {redirectURI}, "client_id": {reg.ClientID}, "code_verifier": {verifier},
+		})
+		var tok oauthTokenReply
+		_ = json.NewDecoder(resp.Body).Decode(&tok)
+		resp.Body.Close()
+		return reg.ClientID, tok
+	}
+
+	// 1. Refresh reuse detection revokes the entire connection.
+	cid1, tok1 := connect("Reuse test")
+	resp, _ := client.PostForm(e.server.URL+"/oauth/token", url.Values{
+		"grant_type": {"refresh_token"}, "refresh_token": {tok1.RefreshToken}, "client_id": {cid1},
+	})
+	var rot1 oauthTokenReply
+	_ = json.NewDecoder(resp.Body).Decode(&rot1)
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("first refresh: %d", resp.StatusCode)
+	}
+	// Replaying old refresh token revokes the connection family.
+	resp, _ = client.PostForm(e.server.URL+"/oauth/token", url.Values{
+		"grant_type": {"refresh_token"}, "refresh_token": {tok1.RefreshToken}, "client_id": {cid1},
+	})
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("replayed refresh: %d, want 400", resp.StatusCode)
+	}
+	req, _ := http.NewRequest("POST", e.server.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	req.Header.Set("Authorization", "Bearer "+rot1.AccessToken)
+	resp, _ = client.Do(req)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("rotated access token after reuse detection: %d, want 401", resp.StatusCode)
+	}
+
+	// 2. Project-scoped person self-revocation (agent_connection_disconnect and agent_connections_revoke_person)
+	// plus DELETE /mcp session teardown.
+	simonEmail := "simon-self@trial.test"
+	var addReply contract.PeopleUpdateReply
+	e.opInto(t, "people_update", map[string]any{
+		"email": simonEmail, "baseVersion": "", "name": "Simon Self",
+		"roles": []string{"operator"}, "projects": []string{"fleet"},
+	}, e.ownerHeaders(), &addReply)
+	simonHeaders := map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": simonEmail}
+
+	connectAs := func(email, label string) oauthTokenReply {
+		t.Helper()
+		redirectURI := "http://127.0.0.1:54323/cb"
+		resp, _ := client.Post(e.server.URL+"/oauth/register", "application/json", bytes.NewReader(jsonBytes(map[string]any{
+			"client_name": "Claude Code", "redirect_uris": []string{redirectURI}, "token_endpoint_auth_method": "none",
+		})))
+		var reg oauthRegisterReply
+		_ = json.NewDecoder(resp.Body).Decode(&reg)
+		resp.Body.Close()
+		verifier := "pkce-verifier-third-test-with-more-than-43-characters-abcdefg"
+		sum := sha256.Sum256([]byte(verifier))
+		challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+		q := url.Values{"response_type": {"code"}, "client_id": {reg.ClientID}, "redirect_uri": {redirectURI}, "code_challenge": {challenge}, "code_challenge_method": {"S256"}}
+		req, _ := http.NewRequest("GET", e.server.URL+"/oauth/authorize?"+q.Encode(), nil)
+		req.Header.Set("Authorization", "Bearer "+e.browserSecret)
+		req.Header.Set("X-Fleet-Person", email)
+		resp, _ = client.Do(req)
+		htmlBytes, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		csrf := string(regexp.MustCompile(`name="csrf" value="([^"]+)"`).FindSubmatch(htmlBytes)[1])
+		form := url.Values{"csrf": {csrf}, "response_type": {"code"}, "client_id": {reg.ClientID}, "redirect_uri": {redirectURI}, "code_challenge": {challenge}, "code_challenge_method": {"S256"}, "label": {label}}
+		req, _ = http.NewRequest("POST", e.server.URL+"/oauth/authorize", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Authorization", "Bearer "+e.browserSecret)
+		req.Header.Set("X-Fleet-Person", email)
+		resp, _ = client.Do(req)
+		resp.Body.Close()
+		loc, _ := url.Parse(resp.Header.Get("Location"))
+		resp, _ = client.PostForm(e.server.URL+"/oauth/token", url.Values{
+			"grant_type": {"authorization_code"}, "code": {loc.Query().Get("code")}, "redirect_uri": {redirectURI}, "client_id": {reg.ClientID}, "code_verifier": {verifier},
+		})
+		var tok oauthTokenReply
+		_ = json.NewDecoder(resp.Body).Decode(&tok)
+		resp.Body.Close()
+		return tok
+	}
+
+	tok2 := connectAs(simonEmail, "Disconnect one")
+	tok3 := connectAs(simonEmail, "Revoke all")
+
+	// Initialize session on tok2, then DELETE /mcp and confirm session is gone.
+	initReq, _ := http.NewRequest("POST", e.server.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`))
+	initReq.Header.Set("Authorization", "Bearer "+tok2.AccessToken)
+	initResp, _ := client.Do(initReq)
+	sid2 := initResp.Header.Get("Mcp-Session-Id")
+	initResp.Body.Close()
+	delReq, _ := http.NewRequest(http.MethodDelete, e.server.URL+"/mcp", nil)
+	delReq.Header.Set("Authorization", "Bearer "+tok2.AccessToken)
+	delReq.Header.Set("Mcp-Session-Id", sid2)
+	delResp, _ := client.Do(delReq)
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE /mcp: got %d, want 204", delResp.StatusCode)
+	}
+	afterDelReq, _ := http.NewRequest("POST", e.server.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":2,"method":"ping"}`))
+	afterDelReq.Header.Set("Authorization", "Bearer "+tok2.AccessToken)
+	afterDelReq.Header.Set("Mcp-Session-Id", sid2)
+	afterDelResp, _ := client.Do(afterDelReq)
+	afterDelResp.Body.Close()
+	if afterDelResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("POST /mcp after DELETE session: got %d, want 404", afterDelResp.StatusCode)
+	}
+
+	var listed contract.AgentConnectionsListReply
+	e.opInto(t, "agent_connections_list", map[string]any{}, simonHeaders, &listed)
+	if len(listed.Connections) != 2 {
+		t.Fatalf("expected 2 active connections for simon, got %d", len(listed.Connections))
+	}
+	var disc contract.AgentConnectionDisconnectReply
+	e.opInto(t, "agent_connection_disconnect", map[string]any{"id": listed.Connections[1].Id}, simonHeaders, &disc)
+	if !disc.Revoked {
+		t.Fatalf("self-disconnect failed: %+v", disc)
+	}
+	req, _ = http.NewRequest("POST", e.server.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	req.Header.Set("Authorization", "Bearer "+tok2.AccessToken)
+	resp, _ = client.Do(req)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("disconnected token: %d, want 401", resp.StatusCode)
+	}
+
+	var revAll contract.AgentConnectionsRevokePersonReply
+	e.opInto(t, "agent_connections_revoke_person", map[string]any{"email": simonEmail}, simonHeaders, &revAll)
+	if revAll.Revoked != 1 {
+		t.Fatalf("self-revoke person: got %d, want 1", revAll.Revoked)
+	}
+	req, _ = http.NewRequest("POST", e.server.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	req.Header.Set("Authorization", "Bearer "+tok3.AccessToken)
+	resp, _ = client.Do(req)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("revoked-all token: %d, want 401", resp.StatusCode)
+	}
+}

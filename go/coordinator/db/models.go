@@ -480,6 +480,18 @@ type Activity struct {
 	Detail       []byte
 }
 
+type AgentConnection struct {
+	ID          string
+	PersonEmail string
+	Label       string
+	ClientID    string
+	ClientClaim string
+	RunTokenID  string
+	CreatedAt   time.Time
+	LastUsedAt  *time.Time
+	RevokedAt   *time.Time
+}
+
 type AgentGap struct {
 	ID           string
 	ExecutionID  string
@@ -1460,6 +1472,39 @@ type Message struct {
 	Seq          int64
 	UpdatedAt    time.Time
 	TombstonedAt *time.Time
+}
+
+type OauthAuthCode struct {
+	CodeSha256    string
+	ClientID      string
+	PersonEmail   string
+	RedirectUri   string
+	CodeChallenge string
+	Label         string
+	Resource      string
+	ExpiresAt     time.Time
+	UsedAt        *time.Time
+	CreatedAt     time.Time
+}
+
+type OauthClient struct {
+	ClientID     string
+	ClientName   string
+	RedirectUris []string
+	CreatedAt    time.Time
+}
+
+type OauthToken struct {
+	ID                string
+	Sha256            string
+	Kind              string
+	AgentConnectionID string
+	ClientID          string
+	PersonEmail       string
+	ExpiresAt         time.Time
+	RevokedAt         *time.Time
+	ReplacedBy        *string
+	CreatedAt         time.Time
 }
 
 type PayloadContent struct {

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -350,6 +351,9 @@ type callData struct {
 	UploadAccounted         bool                   `json:"uploadAccounted,omitempty"`
 	TokenName               *string                `json:"tokenName,omitempty"`
 	PipelineRunID           *string                `json:"pipelineRunId,omitempty"`
+	AgentConnectionID       *string                `json:"agentConnectionId,omitempty"`
+	McpSessionID            *string                `json:"mcpSessionId,omitempty"`
+	ClientClaim             *string                `json:"clientClaim,omitempty"`
 	DirectorAccessRevokedAt json.RawMessage        `json:"directorAccessRevokedAt,omitempty"`
 }
 
@@ -382,6 +386,15 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	t, err := runTokenMaybe(q, "run-token:"+*l.TokenSha256)
 	if err != nil || t == nil {
 		return false, err
+	}
+	// Outside agent hub calls write their own single complete tool_run row (with projectId, agentConnectionId,
+	// mcpSessionId and clientClaim) synchronously on /mcp; skip duplicate execution insertion here while keeping
+	// key observation and token last-call bookkeeping.
+	if strings.HasPrefix(deref(t.Personal), agentHubTokenPrefix) {
+		if err := tokenCallNote(q, t.ID, l); err != nil {
+			return false, err
+		}
+		return true, connObserveKey(q, l)
 	}
 	id := "call:" + l.CallId
 	state := "failed"

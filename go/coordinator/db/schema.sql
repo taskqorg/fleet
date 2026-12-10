@@ -95,6 +95,17 @@ CREATE TABLE activity (
   "group_key" text NOT NULL,
   "detail" jsonb
 );
+CREATE TABLE agent_connection (
+  "id" text NOT NULL,
+  "person_email" text NOT NULL,
+  "label" text NOT NULL,
+  "client_id" text NOT NULL,
+  "client_claim" text NOT NULL,
+  "run_token_id" text NOT NULL,
+  "created_at" timestamp with time zone NOT NULL,
+  "last_used_at" timestamp with time zone,
+  "revoked_at" timestamp with time zone
+);
 CREATE TABLE agent_gap (
   "id" text NOT NULL,
   "execution_id" text NOT NULL,
@@ -1009,6 +1020,36 @@ CREATE TABLE message (
   "seq" bigint NOT NULL,
   "updated_at" timestamp with time zone NOT NULL,
   "tombstoned_at" timestamp with time zone
+);
+CREATE TABLE oauth_auth_code (
+  "code_sha256" text NOT NULL,
+  "client_id" text NOT NULL,
+  "person_email" text NOT NULL,
+  "redirect_uri" text NOT NULL,
+  "code_challenge" text NOT NULL,
+  "label" text NOT NULL,
+  "resource" text NOT NULL,
+  "expires_at" timestamp with time zone NOT NULL,
+  "used_at" timestamp with time zone,
+  "created_at" timestamp with time zone NOT NULL
+);
+CREATE TABLE oauth_client (
+  "client_id" text NOT NULL,
+  "client_name" text NOT NULL,
+  "redirect_uris" text[] NOT NULL,
+  "created_at" timestamp with time zone NOT NULL
+);
+CREATE TABLE oauth_token (
+  "id" text NOT NULL,
+  "sha256" text NOT NULL,
+  "kind" text NOT NULL,
+  "agent_connection_id" text NOT NULL,
+  "client_id" text NOT NULL,
+  "person_email" text NOT NULL,
+  "expires_at" timestamp with time zone NOT NULL,
+  "revoked_at" timestamp with time zone,
+  "replaced_by" text,
+  "created_at" timestamp with time zone NOT NULL
 );
 CREATE TABLE payload_content (
   "scope" text NOT NULL,

@@ -1,0 +1,1116 @@
+// Agent access hub MCP endpoint (/mcp): Streamable HTTP MCP server for outside agents.
+// Serves initialize, notifications/* (202), ping (200), tools/list (fixed read-only set reflecting live project
+// grants), and tools/call (project-scoped reads, DB reads via gateway, Bugsink reads via gateway).
+// Every call writes one execution (kind = tool_run) with person, agent connection, session, client claim, tool,
+// project and time. /api/tools is unchanged.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+	"fleet/mcpserve"
+)
+
+func init() {
+	rawRoute("POST /mcp", (*App).agentHubMCPPost)
+	rawRoute("GET /mcp", (*App).agentHubMCPMethodNotAllowed)
+	rawRoute(http.MethodDelete+" /mcp", (*App).agentHubMCPDelete)
+}
+
+func (a *App) agentHubMCPMethodNotAllowed(w http.ResponseWriter, r *http.Request) {
+	if !a.hubEnabled() {
+		http.NotFound(w, r)
+		return
+	}
+	if !a.validHubOrigin(r) {
+		http.Error(w, "Origin rejected", http.StatusForbidden)
+		return
+	}
+	w.Header().Set("Allow", "POST, DELETE")
+	http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+}
+
+func (a *App) validHubOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	if origin == a.hubOrigin() {
+		return true
+	}
+	return validOAuthRedirectURI(origin) && strings.HasPrefix(origin, "http://")
+}
+
+func (a *App) agentHubMCPDelete(w http.ResponseWriter, r *http.Request) {
+	if !a.hubEnabled() {
+		http.NotFound(w, r)
+		return
+	}
+	if !a.validHubOrigin(r) {
+		http.Error(w, "Origin rejected", http.StatusForbidden)
+		return
+	}
+	auth, ok := a.authenticateHubBearer(w, r)
+	if !ok {
+		return
+	}
+	sid := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+	if sid == "" || !a.hub().deleteSession(sid, auth.connID) {
+		http.NotFound(w, r)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type hubAuthContext struct {
+	person      *Person
+	connID      string
+	label       string
+	clientClaim string
+	runTokenID  string
+}
+
+func (a *App) writeHubUnauthorized(w http.ResponseWriter) {
+	meta := a.hubOrigin() + "/.well-known/oauth-protected-resource/mcp"
+	w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata="%s"`, meta))
+	writeHubJSON(w, http.StatusUnauthorized, oauthErrorBody{Error: "invalid_token", ErrorDescription: "Valid OAuth bearer token required"})
+}
+
+func (a *App) authenticateHubBearer(w http.ResponseWriter, r *http.Request) (*hubAuthContext, bool) {
+	auth := r.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, "Bearer ") {
+		a.writeHubUnauthorized(w)
+		return nil, false
+	}
+	token := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+	if token == "" {
+		a.writeHubUnauthorized(w)
+		return nil, false
+	}
+	if err := a.refreshPeople(r.Context()); err != nil {
+		writeHubJSON(w, http.StatusInternalServerError, oauthErrorBody{Error: "server_error", ErrorDescription: "Could not load people roster"})
+		return nil, false
+	}
+	hash := sha256hex([]byte(token))
+	var row db.OAuthTokenByHashRow
+	var found bool
+	err := a.store.Read(r.Context(), nil, func(q *Request) error {
+		var err error
+		row, err = q.db().OAuthTokenByHash(q.ctx(), db.OAuthTokenByHashParams{Sha256: hash, Kind: "access"})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		found = true
+		return nil
+	})
+	if err != nil {
+		writeHubJSON(w, http.StatusInternalServerError, oauthErrorBody{Error: "server_error", ErrorDescription: "Could not verify token"})
+		return nil, false
+	}
+	if !found || row.RevokedAt != nil || row.ConnRevokedAt != nil || time.Now().After(row.ExpiresAt) {
+		a.writeHubUnauthorized(w)
+		return nil, false
+	}
+	if a.peopleSnapshot().person(row.PersonEmail) == nil {
+		a.writeHubUnauthorized(w)
+		return nil, false
+	}
+	person, err := a.resolveAccess(r.Context(), row.PersonEmail)
+	if err != nil || person == nil {
+		a.writeHubUnauthorized(w)
+		return nil, false
+	}
+	return &hubAuthContext{
+		person:      person,
+		connID:      row.AgentConnectionID,
+		label:       row.ConnLabel,
+		clientClaim: row.ConnClientClaim,
+		runTokenID:  row.ConnRunTokenID,
+	}, true
+}
+
+// JSON-RPC request/response wire types (typed, no map[string]any per DESIGN_RULES R-MAP).
+type hubRPCRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params"`
+}
+
+type hubInitParams struct {
+	ProtocolVersion string `json:"protocolVersion"`
+	ClientInfo      struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	} `json:"clientInfo"`
+}
+
+type hubToolCallParams struct {
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+type hubRPCReply struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *hubRPCError    `json:"error,omitempty"`
+}
+
+type hubRPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type hubInitResult struct {
+	ProtocolVersion string          `json:"protocolVersion"`
+	Capabilities    hubCapabilities `json:"capabilities"`
+	ServerInfo      hubServerInfo   `json:"serverInfo"`
+	Instructions    string          `json:"instructions"`
+}
+
+type hubCapabilities struct {
+	Tools struct{} `json:"tools"`
+}
+
+type hubServerInfo struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+}
+
+type hubToolsListResult struct {
+	Tools []mcpserve.Tool `json:"tools"`
+}
+
+type hubCallResult struct {
+	Content []hubTextContent `json:"content"`
+	IsError bool             `json:"isError,omitempty"`
+}
+
+type hubTextContent struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+func (a *App) agentHubMCPPost(w http.ResponseWriter, r *http.Request) {
+	if !a.hubEnabled() {
+		http.NotFound(w, r)
+		return
+	}
+	if !a.validHubOrigin(r) {
+		http.Error(w, "Origin rejected", http.StatusForbidden)
+		return
+	}
+	auth, ok := a.authenticateHubBearer(w, r)
+	if !ok {
+		return
+	}
+	if !a.hub().allowRate(auth.connID, agentHubRatePerMin, agentHubRateBurst) {
+		w.Header().Set("Retry-After", "5")
+		writeHubJSON(w, http.StatusTooManyRequests, hubRPCReply{
+			JSONRPC: "2.0",
+			Error:   &hubRPCError{Code: -32000, Message: "Rate limit exceeded"},
+		})
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, agentHubMaxRequestBodySize))
+	if err != nil {
+		writeHubJSON(w, http.StatusBadRequest, hubRPCReply{
+			JSONRPC: "2.0",
+			Error:   &hubRPCError{Code: -32700, Message: "Could not read request body"},
+		})
+		return
+	}
+	var rpc hubRPCRequest
+	if err := json.Unmarshal(body, &rpc); err != nil || rpc.Method == "" {
+		writeHubJSON(w, http.StatusBadRequest, hubRPCReply{
+			JSONRPC: "2.0",
+			Error:   &hubRPCError{Code: -32700, Message: "Invalid JSON-RPC request"},
+		})
+		return
+	}
+	if rpc.Method == "initialize" {
+		sessionID := a.hub().createSession(auth.connID)
+		w.Header().Set("Mcp-Session-Id", sessionID)
+		var ip hubInitParams
+		_ = json.Unmarshal(rpc.Params, &ip)
+		proto := ip.ProtocolVersion
+		if !slices.Contains(mcpserve.Versions, proto) {
+			proto = mcpserve.ProtocolVersion
+		}
+		if name := strings.TrimSpace(ip.ClientInfo.Name); name != "" {
+			claim := name
+			if v := strings.TrimSpace(ip.ClientInfo.Version); v != "" {
+				claim += " " + v
+			}
+			if len(claim) > 120 {
+				claim = claim[:120]
+			}
+			_ = a.store.Write(r.Context(), nil, []string{"agent-conn:" + auth.connID}, func(q *Request) error {
+				return q.db().AgentConnectionSetClaim(q.ctx(), db.AgentConnectionSetClaimParams{ID: auth.connID, ClientClaim: claim})
+			})
+		} else {
+			_ = a.store.Write(r.Context(), nil, []string{"agent-conn:" + auth.connID}, func(q *Request) error {
+				return q.db().AgentConnectionTouch(q.ctx(), auth.connID)
+			})
+		}
+		writeHubJSON(w, http.StatusOK, hubRPCReply{
+			JSONRPC: "2.0",
+			ID:      rpc.ID,
+			Result: hubInitResult{
+				ProtocolVersion: proto,
+				ServerInfo:      hubServerInfo{Name: "fleet", Version: "1"},
+				Instructions:    agentHubServerInstruction,
+			},
+		})
+		return
+	}
+	sessionID := strings.TrimSpace(r.Header.Get("Mcp-Session-Id"))
+	if sessionID == "" {
+		writeHubJSON(w, http.StatusBadRequest, hubRPCReply{
+			JSONRPC: "2.0",
+			ID:      rpc.ID,
+			Error:   &hubRPCError{Code: -32600, Message: "Mcp-Session-Id header required; call initialize first"},
+		})
+		return
+	}
+	if !a.hub().validSession(sessionID, auth.connID) {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Mcp-Session-Id", sessionID)
+	// JSON-RPC notifications (notifications/initialized, notifications/*, or any request without id): 202 Accepted.
+	if strings.HasPrefix(rpc.Method, "notifications/") || len(rpc.ID) == 0 || string(rpc.ID) == "null" {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	switch rpc.Method {
+	case "ping":
+		writeHubJSON(w, http.StatusOK, hubRPCReply{JSONRPC: "2.0", ID: rpc.ID, Result: struct{}{}})
+	case "tools/list":
+		tools, err := a.agentHubToolsList(r.Context(), auth.person)
+		if err != nil {
+			writeHubJSON(w, http.StatusInternalServerError, hubRPCReply{
+				JSONRPC: "2.0", ID: rpc.ID, Error: &hubRPCError{Code: -32603, Message: err.Error()},
+			})
+			return
+		}
+		writeHubJSON(w, http.StatusOK, hubRPCReply{JSONRPC: "2.0", ID: rpc.ID, Result: hubToolsListResult{Tools: tools}})
+	case "tools/call":
+		var cp hubToolCallParams
+		if err := json.Unmarshal(rpc.Params, &cp); err != nil || cp.Name == "" {
+			writeHubJSON(w, http.StatusBadRequest, hubRPCReply{
+				JSONRPC: "2.0", ID: rpc.ID, Error: &hubRPCError{Code: -32602, Message: "Invalid tools/call params"},
+			})
+			return
+		}
+		res, rpcErr := a.agentHubToolCall(r.Context(), r, auth, sessionID, cp.Name, cp.Arguments)
+		if rpcErr != nil {
+			writeHubJSON(w, http.StatusOK, hubRPCReply{JSONRPC: "2.0", ID: rpc.ID, Error: rpcErr})
+			return
+		}
+		writeHubJSON(w, http.StatusOK, hubRPCReply{JSONRPC: "2.0", ID: rpc.ID, Result: res})
+	default:
+		writeHubJSON(w, http.StatusOK, hubRPCReply{
+			JSONRPC: "2.0", ID: rpc.ID, Error: &hubRPCError{Code: -32601, Message: "Method not found: " + rpc.Method},
+		})
+	}
+}
+
+// --- Fixed read-only tool set ---
+
+type hubSchemaProp struct {
+	Type        string   `json:"type"`
+	Description string   `json:"description,omitempty"`
+	Enum        []string `json:"enum,omitempty"`
+	Minimum     *int     `json:"minimum,omitempty"`
+	Maximum     *int     `json:"maximum,omitempty"`
+}
+
+type hubToolSchema struct {
+	Type                 string                   `json:"type"`
+	Required             []string                 `json:"required,omitempty"`
+	Properties           map[string]hubSchemaProp `json:"properties"`
+	AdditionalProperties bool                     `json:"additionalProperties"`
+}
+
+func hubProjectProp(ids []string) hubSchemaProp {
+	return hubSchemaProp{Type: "string", Description: "Granted Fleet project id", Enum: ids}
+}
+
+func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool, error) {
+	var projects []agentHubProject
+	err := a.store.Read(ctx, nil, func(q *Request) error {
+		var err error
+		projects, err = agentHubAllowedProjects(q, p)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	allIDs := make([]string, 0, len(projects))
+	dbIDs := []string{}
+	bugsinkIDs := []string{}
+	for _, pr := range projects {
+		allIDs = append(allIDs, pr.ID)
+		if len(pr.Databases) > 0 {
+			dbIDs = append(dbIDs, pr.ID)
+		}
+		if len(pr.BugsinkProjects) > 0 {
+			bugsinkIDs = append(bugsinkIDs, pr.ID)
+		}
+	}
+	minOne := 1
+	maxRows := 500
+	maxPage := 100
+
+	projSummary := "none"
+	if len(allIDs) > 0 {
+		projSummary = strings.Join(allIDs, ", ")
+	}
+	tools := []mcpserve.Tool{
+		{
+			Name:        "my_access",
+			Description: "List your identity, agent connection and currently accessible Fleet projects (" + projSummary + "), with their database and Bugsink grants.",
+			InputSchema: jsonBytes(hubToolSchema{Type: "object", Properties: map[string]hubSchemaProp{}, AdditionalProperties: false}),
+		},
+	}
+	if len(allIDs) > 0 {
+		tools = append(tools,
+			mcpserve.Tool{
+				Name:        "project_detail",
+				Description: "Read a granted project's settings, context files and repository metadata.",
+				InputSchema: jsonBytes(hubToolSchema{
+					Type:       "object",
+					Required:   []string{"projectId"},
+					Properties: map[string]hubSchemaProp{"projectId": hubProjectProp(allIDs)},
+				}),
+			},
+			mcpserve.Tool{
+				Name:        "project_context",
+				Description: "Read a granted project's resolved context, rules, roles and setup.",
+				InputSchema: jsonBytes(hubToolSchema{
+					Type:       "object",
+					Required:   []string{"projectId"},
+					Properties: map[string]hubSchemaProp{"projectId": hubProjectProp(allIDs)},
+				}),
+			},
+			mcpserve.Tool{
+				Name:        "tasks_list",
+				Description: "List tasks of a granted project (newest changed first).",
+				InputSchema: jsonBytes(hubToolSchema{
+					Type:     "object",
+					Required: []string{"projectId"},
+					Properties: map[string]hubSchemaProp{
+						"projectId": hubProjectProp(allIDs),
+						"state":     {Type: "string", Description: "Optional task state filter", Enum: []string{"queued", "in_progress", "waiting", "held", "paused", "completed", "failed", "cancelled"}},
+						"search":    {Type: "string", Description: "Optional search text"},
+						"limit":     {Type: "integer", Description: "Page size (1-100)", Minimum: &minOne, Maximum: &maxPage},
+					},
+				}),
+			},
+			mcpserve.Tool{
+				Name:        "task_get",
+				Description: "Read one task of a granted project by its task UUID.",
+				InputSchema: jsonBytes(hubToolSchema{
+					Type:     "object",
+					Required: []string{"projectId", "taskId"},
+					Properties: map[string]hubSchemaProp{
+						"projectId": hubProjectProp(allIDs),
+						"taskId":    {Type: "string", Description: "Task UUID"},
+					},
+				}),
+			},
+			mcpserve.Tool{
+				Name:        "sessions_list",
+				Description: "List conversations of a granted project.",
+				InputSchema: jsonBytes(hubToolSchema{
+					Type:     "object",
+					Required: []string{"projectId"},
+					Properties: map[string]hubSchemaProp{
+						"projectId": hubProjectProp(allIDs),
+						"limit":     {Type: "integer", Description: "Page size (1-100)", Minimum: &minOne, Maximum: &maxPage},
+					},
+				}),
+			},
+			mcpserve.Tool{
+				Name:        "session_get",
+				Description: "Read one conversation of a granted project by sessionId.",
+				InputSchema: jsonBytes(hubToolSchema{
+					Type:     "object",
+					Required: []string{"projectId", "sessionId"},
+					Properties: map[string]hubSchemaProp{
+						"projectId": hubProjectProp(allIDs),
+						"sessionId": {Type: "string", Description: "Conversation session UUID"},
+					},
+				}),
+			},
+			mcpserve.Tool{
+				Name:        "executions_list",
+				Description: "List recent executions of a granted project.",
+				InputSchema: jsonBytes(hubToolSchema{
+					Type:     "object",
+					Required: []string{"projectId"},
+					Properties: map[string]hubSchemaProp{
+						"projectId": hubProjectProp(allIDs),
+						"taskId":    {Type: "string", Description: "Optional task UUID filter"},
+						"sessionId": {Type: "string", Description: "Optional session UUID filter"},
+						"limit":     {Type: "integer", Description: "Page size (1-100)", Minimum: &minOne, Maximum: &maxPage},
+					},
+				}),
+			},
+			mcpserve.Tool{
+				Name:        "history_view",
+				Description: "Read recent activity history of a granted project.",
+				InputSchema: jsonBytes(hubToolSchema{
+					Type:     "object",
+					Required: []string{"projectId"},
+					Properties: map[string]hubSchemaProp{
+						"projectId": hubProjectProp(allIDs),
+						"limit":     {Type: "integer", Description: "Entries to return (1-100)", Minimum: &minOne, Maximum: &maxPage},
+					},
+				}),
+			},
+			mcpserve.Tool{
+				Name:        "access_grants",
+				Description: "List database and file access grants of a granted project.",
+				InputSchema: jsonBytes(hubToolSchema{
+					Type:       "object",
+					Required:   []string{"projectId"},
+					Properties: map[string]hubSchemaProp{"projectId": hubProjectProp(allIDs)},
+				}),
+			},
+		)
+	}
+	if len(dbIDs) > 0 {
+		tools = append(tools,
+			mcpserve.Tool{
+				Name:        "sql_schema",
+				Description: "Read tables and columns of a granted project's read-only database grant.",
+				InputSchema: jsonBytes(hubToolSchema{
+					Type:     "object",
+					Required: []string{"projectId"},
+					Properties: map[string]hubSchemaProp{
+						"projectId":  hubProjectProp(dbIDs),
+						"connection": {Type: "string", Description: "Optional database connection name when the project has more than one"},
+					},
+				}),
+			},
+			mcpserve.Tool{
+				Name:        "sql_query",
+				Description: "Run one read-only SELECT, SHOW, EXPLAIN or WITH statement on a granted project's database grant.",
+				InputSchema: jsonBytes(hubToolSchema{
+					Type:     "object",
+					Required: []string{"projectId", "sql"},
+					Properties: map[string]hubSchemaProp{
+						"projectId":  hubProjectProp(dbIDs),
+						"sql":        {Type: "string", Description: "One read-only SQL statement"},
+						"maxRows":    {Type: "integer", Description: "Maximum rows to return (default 100, max 500)", Minimum: &minOne, Maximum: &maxRows},
+						"connection": {Type: "string", Description: "Optional database connection name when the project has more than one"},
+					},
+				}),
+			},
+		)
+	}
+	if len(bugsinkIDs) > 0 {
+		tools = append(tools,
+			mcpserve.Tool{
+				Name:        "bugsink_issues",
+				Description: "List Bugsink error issues for a granted project (scoped to the project's errors.bugsink).",
+				InputSchema: jsonBytes(hubToolSchema{
+					Type:     "object",
+					Required: []string{"projectId", "state"},
+					Properties: map[string]hubSchemaProp{
+						"projectId":      hubProjectProp(bugsinkIDs),
+						"bugsinkProject": {Type: "string", Description: "Optional Bugsink project name from errors.bugsink (required if project has multiple)"},
+						"state":          {Type: "string", Description: "Issue state filter", Enum: []string{"unresolved", "open", "resolved", "muted", "all"}},
+					},
+				}),
+			},
+			mcpserve.Tool{
+				Name:        "bugsink_issue_get",
+				Description: "Read one Bugsink issue belonging to a granted project by issue UUID.",
+				InputSchema: jsonBytes(hubToolSchema{
+					Type:     "object",
+					Required: []string{"projectId", "issue"},
+					Properties: map[string]hubSchemaProp{
+						"projectId": hubProjectProp(bugsinkIDs),
+						"issue":     {Type: "string", Description: "Bugsink issue UUID"},
+					},
+				}),
+			},
+			mcpserve.Tool{
+				Name:        "bugsink_issue_events",
+				Description: "List recent Bugsink events for one issue belonging to a granted project.",
+				InputSchema: jsonBytes(hubToolSchema{
+					Type:     "object",
+					Required: []string{"projectId", "issue"},
+					Properties: map[string]hubSchemaProp{
+						"projectId": hubProjectProp(bugsinkIDs),
+						"issue":     {Type: "string", Description: "Bugsink issue UUID"},
+					},
+				}),
+			},
+			mcpserve.Tool{
+				Name:        "bugsink_event_get",
+				Description: "Read one Bugsink event belonging to a granted project by event UUID.",
+				InputSchema: jsonBytes(hubToolSchema{
+					Type:     "object",
+					Required: []string{"projectId", "event"},
+					Properties: map[string]hubSchemaProp{
+						"projectId": hubProjectProp(bugsinkIDs),
+						"event":     {Type: "string", Description: "Bugsink event UUID"},
+					},
+				}),
+			},
+			mcpserve.Tool{
+				Name:        "bugsink_event_stacktrace",
+				Description: "Read the Markdown stacktrace of one Bugsink event belonging to a granted project.",
+				InputSchema: jsonBytes(hubToolSchema{
+					Type:     "object",
+					Required: []string{"projectId", "event"},
+					Properties: map[string]hubSchemaProp{
+						"projectId": hubProjectProp(bugsinkIDs),
+						"event":     {Type: "string", Description: "Bugsink event UUID"},
+					},
+				}),
+			},
+		)
+	}
+	return tools, nil
+}
+
+// --- Tool dispatch and attribution ---
+
+type hubToolOutcome struct {
+	callID     string
+	connection string
+	projectID  *string
+	status     int64
+	outcome    contract.CallOutcome
+	errorCode  *string
+	result     any
+}
+
+func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAuthContext, sessionID, tool string, rawArgs json.RawMessage) (hubCallResult, *hubRPCError) {
+	started := time.Now()
+	if len(rawArgs) == 0 {
+		rawArgs = json.RawMessage(`{}`)
+	}
+	out, callErr := a.dispatchHubTool(ctx, r, auth, tool, rawArgs)
+	elapsedMs := max(time.Since(started).Milliseconds(), 0)
+	if out.connection == "" {
+		out.connection = "agent-hub"
+	}
+	if callErr != nil {
+		out.outcome = contract.CallOutcomeError
+		if out.status == 0 {
+			out.status = 400
+			var he *HTTPError
+			if errors.As(callErr, &he) {
+				out.status = int64(he.Code)
+			}
+		}
+		if out.errorCode == nil {
+			out.errorCode = new("tool-error")
+		}
+	} else if out.outcome == "" {
+		out.outcome = contract.CallOutcomeOk
+		if out.status == 0 {
+			out.status = 200
+		}
+	}
+	if err := a.recordHubToolRun(ctx, auth, sessionID, tool, out, started.UnixMilli(), elapsedMs); err != nil {
+		return hubCallResult{}, &hubRPCError{Code: -32603, Message: "Could not record tool call"}
+	}
+	if callErr != nil {
+		return hubCallResult{
+			Content: []hubTextContent{{Type: "text", Text: callErr.Error()}},
+			IsError: true,
+		}, nil
+	}
+	wire := jsonBytes(out.result)
+	text := string(wire)
+	if len(text) > agentHubMaxReplyBytes {
+		text = text[:agentHubMaxReplyBytes] + fmt.Sprintf("\n...[truncated at %d bytes]", agentHubMaxReplyBytes)
+	}
+	return hubCallResult{
+		Content: []hubTextContent{{Type: "text", Text: text}},
+	}, nil
+}
+
+func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessionID, tool string, out hubToolOutcome, startedAtMs, ms int64) error {
+	id := "call:hub:" + randomToken()[:20]
+	state := "failed"
+	if out.outcome == contract.CallOutcomeOk {
+		state = "succeeded"
+	}
+	var mcpSess *string
+	if sessionID != "" {
+		mcpSess = &sessionID
+	}
+	var claim *string
+	if auth.clientClaim != "" {
+		claim = &auth.clientClaim
+	}
+	endedAtMs := startedAtMs + ms
+	data := callData{
+		Tool:              tool,
+		Connection:        out.connection,
+		Outcome:           out.outcome,
+		ErrorCode:         out.errorCode,
+		Status:            out.status,
+		DirectedBy:        &auth.person.Email,
+		StartedAt:         startedAtMs,
+		Ms:                ms,
+		AgentConnectionID: &auth.connID,
+		McpSessionID:      mcpSess,
+		ClientClaim:       claim,
+	}
+	return a.store.Write(ctx, nil, []string{"agent-conn:" + auth.connID}, func(q *Request) error {
+		if err := q.db().AgentConnectionTouch(q.ctx(), auth.connID); err != nil {
+			return err
+		}
+		_, err := insertExecution(q, callExecution{
+			ID:         id,
+			Kind:       "tool_run",
+			State:      state,
+			ProjectID:  out.projectID,
+			DirectedBy: &auth.person.Email,
+			StartedAt:  &startedAtMs,
+			EndedAt:    &endedAtMs,
+			Data:       data,
+		})
+		return err
+	})
+}
+
+func (a *App) verifyHubProjectAccess(ctx context.Context, p *Person, projectID string) (agentHubProject, error) {
+	var empty agentHubProject
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return empty, fail(400, "projectId is required")
+	}
+	var projects []agentHubProject
+	err := a.store.Read(ctx, nil, func(q *Request) error {
+		var err error
+		projects, err = agentHubAllowedProjects(q, p)
+		return err
+	})
+	if err != nil {
+		return empty, err
+	}
+	for _, pr := range projects {
+		if pr.ID == projectID {
+			return pr, nil
+		}
+	}
+	return empty, fail(403, "Project "+projectID+" is not accessible to your outside agent")
+}
+
+// scopedPerson narrows a person's access to one specific project for a single read op call.
+func scopedPerson(p *Person, projectID string) *Person {
+	cp := copyPerson(p)
+	cp.Owner = false
+	cp.ProjectScope = []string{projectID}
+	cp.Grants = []personGrant{{Kind: "project", ID: projectID}}
+	return cp
+}
+
+func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAuthContext, tool string, rawArgs json.RawMessage) (hubToolOutcome, error) {
+	switch tool {
+	case "my_access":
+		var projects []agentHubProject
+		err := a.store.Read(ctx, nil, func(q *Request) error {
+			var err error
+			projects, err = agentHubAllowedProjects(q, auth.person)
+			return err
+		})
+		if err != nil {
+			return hubToolOutcome{}, err
+		}
+		reply := struct {
+			Person struct {
+				Email string   `json:"email"`
+				Name  string   `json:"name"`
+				Roles []string `json:"roles"`
+			} `json:"person"`
+			AgentConnection struct {
+				ID          string `json:"id"`
+				Label       string `json:"label"`
+				ClientClaim string `json:"clientClaim"`
+			} `json:"agentConnection"`
+			Projects []agentHubProject `json:"projects"`
+		}{Projects: projects}
+		reply.Person.Email = auth.person.Email
+		reply.Person.Name = auth.person.Name
+		reply.Person.Roles = auth.person.Roles
+		reply.AgentConnection.ID = auth.connID
+		reply.AgentConnection.Label = auth.label
+		reply.AgentConnection.ClientClaim = auth.clientClaim
+		return hubToolOutcome{result: reply}, nil
+
+	case "project_detail", "project_context", "tasks_list", "task_get", "sessions_list", "session_get", "executions_list", "history_view", "access_grants":
+		return a.dispatchHubReadOp(ctx, r, auth, tool, rawArgs)
+
+	case "sql_schema", "sql_query":
+		return a.dispatchHubDBTool(ctx, auth, tool, rawArgs)
+
+	case "bugsink_issues", "bugsink_issue_get", "bugsink_issue_events", "bugsink_event_get", "bugsink_event_stacktrace":
+		return a.dispatchHubBugsinkTool(ctx, auth, tool, rawArgs)
+
+	default:
+		return hubToolOutcome{status: 400, errorCode: new("unknown-tool")}, fail(400, "Tool "+tool+" is not available on the outside agent hub")
+	}
+}
+
+func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubAuthContext, tool string, rawArgs json.RawMessage) (hubToolOutcome, error) {
+	var base struct {
+		ProjectID string `json:"projectId"`
+		TaskID    string `json:"taskId"`
+		SessionID string `json:"sessionId"`
+		State     string `json:"state"`
+		Search    string `json:"search"`
+		Limit     *int   `json:"limit"`
+	}
+	if err := json.Unmarshal(rawArgs, &base); err != nil {
+		return hubToolOutcome{}, fail(400, "Invalid arguments")
+	}
+	proj, err := a.verifyHubProjectAccess(ctx, auth.person, base.ProjectID)
+	if err != nil {
+		return hubToolOutcome{}, err
+	}
+	pid := proj.ID
+	limit := 50
+	if base.Limit != nil && *base.Limit > 0 {
+		limit = min(*base.Limit, 100)
+	}
+	var opName string
+	var opBody json.RawMessage
+	switch tool {
+	case "project_detail":
+		opName = "project_detail"
+		opBody = jsonBytes(contract.ProjectDetailRequest{ProjectId: pid})
+	case "project_context":
+		opName = "project_context"
+		opBody = jsonBytes(contract.ProjectContextRequest{ProjectId: pid})
+	case "tasks_list":
+		opName = "task_page"
+		f := struct {
+			ProjectID []string `json:"projectId"`
+			State     []string `json:"state,omitempty"`
+			Search    string   `json:"search,omitempty"`
+		}{ProjectID: []string{pid}, Search: base.Search}
+		if base.State != "" {
+			f.State = []string{base.State}
+		}
+		opBody = jsonBytes(struct {
+			Filter any `json:"filter"`
+			Limit  int `json:"limit"`
+		}{Filter: f, Limit: limit})
+	case "task_get":
+		if strings.TrimSpace(base.TaskID) == "" {
+			return hubToolOutcome{projectID: &pid}, fail(400, "taskId is required")
+		}
+		opName = "task_get"
+		opBody = jsonBytes(contract.TaskGetRequest{TaskId: base.TaskID})
+	case "sessions_list":
+		opName = "sessions_list"
+		opBody = jsonBytes(struct {
+			Filter struct {
+				ProjectID []string `json:"projectId"`
+			} `json:"filter"`
+			Limit int `json:"limit"`
+		}{
+			Filter: struct {
+				ProjectID []string `json:"projectId"`
+			}{ProjectID: []string{pid}},
+			Limit: limit,
+		})
+	case "session_get":
+		if strings.TrimSpace(base.SessionID) == "" {
+			return hubToolOutcome{projectID: &pid}, fail(400, "sessionId is required")
+		}
+		opName = "session_get"
+		opBody = jsonBytes(contract.SessionGetRequest{SessionId: base.SessionID})
+	case "executions_list":
+		opName = "executions_list"
+		req := struct {
+			ProjectID string `json:"projectId"`
+			TaskID    string `json:"taskId,omitempty"`
+			SessionID string `json:"sessionId,omitempty"`
+			Limit     int    `json:"limit"`
+		}{ProjectID: pid, TaskID: base.TaskID, SessionID: base.SessionID, Limit: limit}
+		opBody = jsonBytes(req)
+	case "history_view":
+		opName = "history_view"
+		opBody = jsonBytes(struct {
+			ProjectIDs []string `json:"projectIds"`
+			Limit      int      `json:"limit"`
+		}{ProjectIDs: []string{pid}, Limit: limit})
+	case "access_grants":
+		opName = "access_grants"
+		opBody = jsonBytes(contract.AccessGrantsRequest{ProjectId: &pid})
+	}
+	q := &Request{
+		app:        a,
+		r:          r.WithContext(ctx),
+		person:     scopedPerson(auth.person, pid),
+		hubProject: pid,
+	}
+	res, err := a.runOp(q, opName, opBody, nil)
+	if err != nil {
+		return hubToolOutcome{projectID: &pid}, err
+	}
+	// Verify single-object reads belong to the authorized project (runOp refreshes roster access).
+	// Both TaskGetReply and SessionGetReply return projectId at the top level.
+	// For session_get, also strip any prior-project questions admitted by the addressed_to RLS clause.
+	switch tool {
+	case "task_get":
+		var pr struct {
+			ProjectID *string `json:"projectId"`
+		}
+		if json.Unmarshal(jsonBytes(res), &pr) != nil || deref(pr.ProjectID) != pid {
+			return hubToolOutcome{projectID: &pid}, fail(404, "Unknown task")
+		}
+	case "session_get":
+		obj, err := openObject(jsonBytes(res))
+		if err != nil || obj.text("projectId") != pid {
+			return hubToolOutcome{projectID: &pid}, fail(404, "Unknown session")
+		}
+		if rawQs, ok := obj["questions"]; ok && !isNull(rawQs) {
+			var qs []json.RawMessage
+			if json.Unmarshal(rawQs, &qs) == nil {
+				kept := make([]json.RawMessage, 0, len(qs))
+				for _, rq := range qs {
+					var qp struct {
+						ProjectID *string `json:"projectId"`
+					}
+					if json.Unmarshal(rq, &qp) == nil && deref(qp.ProjectID) == pid {
+						kept = append(kept, rq)
+					}
+				}
+				obj["questions"] = jsonBytes(kept)
+			}
+		}
+		res = obj
+	}
+	return hubToolOutcome{projectID: &pid, result: res}, nil
+}
+
+func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool string, rawArgs json.RawMessage) (hubToolOutcome, error) {
+	var args struct {
+		ProjectID  string `json:"projectId"`
+		Connection string `json:"connection"`
+		SQL        string `json:"sql"`
+		MaxRows    *int   `json:"maxRows"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return hubToolOutcome{}, fail(400, "Invalid arguments")
+	}
+	proj, err := a.verifyHubProjectAccess(ctx, auth.person, args.ProjectID)
+	if err != nil {
+		return hubToolOutcome{}, err
+	}
+	pid := proj.ID
+	if len(proj.Databases) == 0 {
+		return hubToolOutcome{projectID: &pid}, fail(403, "Project "+pid+" has no ready database grant")
+	}
+	connName := strings.TrimSpace(args.Connection)
+	if connName == "" {
+		if len(proj.Databases) > 1 {
+			return hubToolOutcome{projectID: &pid}, fail(400, "Project "+pid+" has multiple databases ("+strings.Join(proj.Databases, ", ")+"); specify connection")
+		}
+		connName = proj.Databases[0]
+	} else if !slices.Contains(proj.Databases, connName) {
+		return hubToolOutcome{projectID: &pid}, fail(403, "Database connection "+connName+" is not granted to project "+pid)
+	}
+	if !a.hub().acquireDB(auth.connID) {
+		return hubToolOutcome{projectID: &pid, connection: connName, status: 429, errorCode: new("concurrency-limit")},
+			fail(429, "At most 2 concurrent database calls per agent connection")
+	}
+	defer a.hub().releaseDB(auth.connID)
+
+	tok, err := a.hub().loadRunToken(auth.connID)
+	if err != nil {
+		return hubToolOutcome{projectID: &pid, connection: connName, status: 503, errorCode: new("token-unavailable")}, fail(503, err.Error())
+	}
+	var gwArgs any = struct{}{}
+	if tool == "sql_query" {
+		if strings.TrimSpace(args.SQL) == "" {
+			return hubToolOutcome{projectID: &pid, connection: connName}, fail(400, "sql is required")
+		}
+		maxRows := 100
+		if args.MaxRows != nil && *args.MaxRows > 0 {
+			maxRows = min(*args.MaxRows, 500)
+		}
+		gwArgs = struct {
+			SQL     string `json:"sql"`
+			MaxRows int    `json:"maxRows"`
+		}{SQL: args.SQL, MaxRows: maxRows}
+	}
+	line := gatewayCall(ctx, tok, connName, tool, gwArgs, true)
+	out := hubToolOutcome{
+		callID:     line.CallId,
+		connection: connName,
+		projectID:  &pid,
+		status:     line.Status,
+		outcome:    line.Outcome,
+		errorCode:  line.ErrorCode,
+	}
+	if line.Outcome != contract.CallOutcomeOk {
+		msg := firstString(deref(line.ErrorCode), string(line.Outcome))
+		return out, fail(int(max(line.Status, 502)), "Database call failed: "+msg)
+	}
+	out.result = line.Output
+	return out, nil
+}
+
+func (a *App) dispatchHubBugsinkTool(ctx context.Context, auth *hubAuthContext, tool string, rawArgs json.RawMessage) (hubToolOutcome, error) {
+	var args struct {
+		ProjectID      string `json:"projectId"`
+		BugsinkProject string `json:"bugsinkProject"`
+		State          string `json:"state"`
+		Issue          string `json:"issue"`
+		Event          string `json:"event"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return hubToolOutcome{}, fail(400, "Invalid arguments")
+	}
+	proj, err := a.verifyHubProjectAccess(ctx, auth.person, args.ProjectID)
+	if err != nil {
+		return hubToolOutcome{}, err
+	}
+	pid := proj.ID
+	if len(proj.BugsinkProjects) == 0 {
+		return hubToolOutcome{projectID: &pid, connection: bugsinkConn}, fail(403, "Project "+pid+" has no Bugsink projects configured")
+	}
+	tok, err := a.hub().loadRunToken(auth.connID)
+	if err != nil {
+		return hubToolOutcome{projectID: &pid, connection: bugsinkConn, status: 503, errorCode: new("token-unavailable")}, fail(503, err.Error())
+	}
+	// Resolve allowed Bugsink numeric project IDs from bugsink/projects.
+	projLine := gatewayCall(ctx, tok, bugsinkConn, "projects", struct{}{}, true)
+	if projLine.Outcome != contract.CallOutcomeOk {
+		return hubToolOutcome{callID: projLine.CallId, connection: bugsinkConn, projectID: &pid, status: projLine.Status, outcome: projLine.Outcome, errorCode: projLine.ErrorCode},
+			fail(int(max(projLine.Status, 502)), "Bugsink projects lookup failed")
+	}
+	var projResp struct {
+		Results []struct {
+			ID   int64  `json:"id"`
+			Name string `json:"name"`
+		} `json:"results"`
+	}
+	_ = json.Unmarshal(projLine.Output, &projResp)
+	allowedByName := map[string]string{}
+	allowedIDs := map[int64]bool{}
+	for _, bp := range projResp.Results {
+		if slices.Contains(proj.BugsinkProjects, bp.Name) {
+			allowedByName[bp.Name] = fmt.Sprint(bp.ID)
+			allowedIDs[bp.ID] = true
+		}
+	}
+
+	var gwTool string
+	var gwArgs any
+	switch tool {
+	case "bugsink_issues":
+		target := strings.TrimSpace(args.BugsinkProject)
+		if target == "" {
+			if len(proj.BugsinkProjects) > 1 {
+				return hubToolOutcome{projectID: &pid, connection: bugsinkConn}, fail(400, "Specify bugsinkProject ("+strings.Join(proj.BugsinkProjects, ", ")+")")
+			}
+			target = proj.BugsinkProjects[0]
+		}
+		numID, ok := allowedByName[target]
+		if !ok {
+			return hubToolOutcome{projectID: &pid, connection: bugsinkConn}, fail(403, "Bugsink project "+target+" is not configured for "+pid)
+		}
+		gwTool = "issues"
+		gwArgs = struct {
+			Project string `json:"project"`
+			State   string `json:"state"`
+		}{Project: numID, State: firstString(args.State, "unresolved")}
+	case "bugsink_issue_get", "bugsink_issue_events":
+		if strings.TrimSpace(args.Issue) == "" {
+			return hubToolOutcome{projectID: &pid, connection: bugsinkConn}, fail(400, "issue is required")
+		}
+		// Verify issue belongs to one of the project's Bugsink projects.
+		check := gatewayCall(ctx, tok, bugsinkConn, "issue_get", struct {
+			Issue string `json:"issue"`
+		}{Issue: args.Issue}, true)
+		if check.Outcome != contract.CallOutcomeOk {
+			return hubToolOutcome{callID: check.CallId, connection: bugsinkConn, projectID: &pid, status: check.Status, outcome: check.Outcome, errorCode: check.ErrorCode},
+				fail(int(max(check.Status, 502)), "Bugsink issue lookup failed")
+		}
+		var iss struct {
+			Project int64 `json:"project"`
+		}
+		if json.Unmarshal(check.Output, &iss) != nil || !allowedIDs[iss.Project] {
+			return hubToolOutcome{callID: check.CallId, connection: bugsinkConn, projectID: &pid, status: 403, outcome: contract.CallOutcomeError, errorCode: new("project-mismatch")},
+				fail(403, "Bugsink issue does not belong to project "+pid)
+		}
+		if tool == "bugsink_issue_get" {
+			return hubToolOutcome{callID: check.CallId, connection: bugsinkConn, projectID: &pid, status: check.Status, outcome: check.Outcome, result: check.Output}, nil
+		}
+		gwTool = "issue_events"
+		gwArgs = struct {
+			Issue string `json:"issue"`
+		}{Issue: args.Issue}
+	case "bugsink_event_get", "bugsink_event_stacktrace":
+		if strings.TrimSpace(args.Event) == "" {
+			return hubToolOutcome{projectID: &pid, connection: bugsinkConn}, fail(400, "event is required")
+		}
+		// Verify event belongs to one of the project's Bugsink projects via event_get.
+		check := gatewayCall(ctx, tok, bugsinkConn, "event_get", struct {
+			Event string `json:"event"`
+		}{Event: args.Event}, true)
+		if check.Outcome != contract.CallOutcomeOk {
+			return hubToolOutcome{callID: check.CallId, connection: bugsinkConn, projectID: &pid, status: check.Status, outcome: check.Outcome, errorCode: check.ErrorCode},
+				fail(int(max(check.Status, 502)), "Bugsink event lookup failed")
+		}
+		var ev struct {
+			Project int64 `json:"project"`
+		}
+		if json.Unmarshal(check.Output, &ev) != nil || !allowedIDs[ev.Project] {
+			return hubToolOutcome{callID: check.CallId, connection: bugsinkConn, projectID: &pid, status: 403, outcome: contract.CallOutcomeError, errorCode: new("project-mismatch")},
+				fail(403, "Bugsink event does not belong to project "+pid)
+		}
+		if tool == "bugsink_event_get" {
+			return hubToolOutcome{callID: check.CallId, connection: bugsinkConn, projectID: &pid, status: check.Status, outcome: check.Outcome, result: check.Output}, nil
+		}
+		gwTool = "event_stacktrace"
+		gwArgs = struct {
+			Event string `json:"event"`
+		}{Event: args.Event}
+	}
+	line := gatewayCall(ctx, tok, bugsinkConn, gwTool, gwArgs, true)
+	out := hubToolOutcome{
+		callID:     line.CallId,
+		connection: bugsinkConn,
+		projectID:  &pid,
+		status:     line.Status,
+		outcome:    line.Outcome,
+		errorCode:  line.ErrorCode,
+	}
+	if line.Outcome != contract.CallOutcomeOk {
+		return out, fail(int(max(line.Status, 502)), "Bugsink call failed")
+	}
+	out.result = line.Output
+	return out, nil
+}

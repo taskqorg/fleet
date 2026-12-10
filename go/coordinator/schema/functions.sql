@@ -207,17 +207,31 @@ DECLARE prev text := current_setting('fleet.project_ids', true); r record; k tex
 BEGIN
  r := NEW;
  IF TG_TABLE_NAME = 'execution' THEN
-  IF r.kind NOT IN ('agent_run', 'pipeline_run', 'host_job') OR r.started_at IS NULL OR r.ended_at IS NULL
-     OR r.state NOT IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL; END IF;
-  IF TG_OP = 'UPDATE' AND OLD.started_at IS NOT NULL AND OLD.ended_at IS NOT NULL
-     AND OLD.state IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL; END IF;
-  k := 'run';
-  IF r.state = 'failed' THEN v := 'failed'; o := 'failed';
-  ELSIF r.state = 'cancelled' THEN v := 'stopped'; o := 'stopped';
-  ELSE v := 'finished'; o := 'ok'; END IF;
-  subj := 'execution:' || r.id; act := coalesce(r.bot_id, r.harness, r.system_actor, r.directed_by);
-  sid := r.session_id; hid := r.host_id; bid := r.bot_id; xid := r.experiment_id;
-  det := jsonb_strip_nulls(jsonb_build_object('executionKind', r.kind, 'harness', r.harness, 'model', r.model, 'startedAt', r.started_at, 'problem', r.problem));
+  IF r.kind = 'tool_run' AND r.data ? 'agentConnectionId' THEN
+   IF r.started_at IS NULL OR r.ended_at IS NULL OR r.state NOT IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL; END IF;
+   IF TG_OP = 'UPDATE' AND OLD.started_at IS NOT NULL AND OLD.ended_at IS NOT NULL AND OLD.state IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL; END IF;
+   k := 'run';
+   IF r.state = 'failed' THEN v := 'failed'; o := 'failed';
+   ELSIF r.state = 'cancelled' THEN v := 'stopped'; o := 'stopped';
+   ELSE v := 'finished'; o := 'ok'; END IF;
+   subj := 'execution:' || r.id; act := r.directed_by;
+   det := jsonb_strip_nulls(jsonb_build_object(
+    'executionKind', r.kind, 'tool', r.data->>'tool', 'connection', r.data->>'connection',
+    'agentConnectionId', r.data->>'agentConnectionId', 'mcpSessionId', r.data->>'mcpSessionId',
+    'clientClaim', r.data->>'clientClaim', 'startedAt', r.started_at, 'problem', r.problem));
+  ELSIF r.kind NOT IN ('agent_run', 'pipeline_run', 'host_job') OR r.started_at IS NULL OR r.ended_at IS NULL
+     OR r.state NOT IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL;
+  ELSE
+   IF TG_OP = 'UPDATE' AND OLD.started_at IS NOT NULL AND OLD.ended_at IS NOT NULL
+      AND OLD.state IN ('succeeded', 'failed', 'cancelled') THEN RETURN NULL; END IF;
+   k := 'run';
+   IF r.state = 'failed' THEN v := 'failed'; o := 'failed';
+   ELSIF r.state = 'cancelled' THEN v := 'stopped'; o := 'stopped';
+   ELSE v := 'finished'; o := 'ok'; END IF;
+   subj := 'execution:' || r.id; act := coalesce(r.bot_id, r.harness, r.system_actor, r.directed_by);
+   sid := r.session_id; hid := r.host_id; bid := r.bot_id; xid := r.experiment_id;
+   det := jsonb_strip_nulls(jsonb_build_object('executionKind', r.kind, 'harness', r.harness, 'model', r.model, 'startedAt', r.started_at, 'problem', r.problem));
+  END IF;
  ELSIF TG_TABLE_NAME = 'task' THEN
   IF TG_OP = 'UPDATE' AND OLD.state = r.state THEN RETURN NULL; END IF;
   k := 'task'; sec := 'work'; subj := 'task:' || r.id; tid := r.id; gk := subj;
@@ -258,7 +272,7 @@ BEGIN
   k := CASE
    WHEN r.target LIKE 'publishing:%' AND r.field IN ('publish_draft', 'mark_ready', 'record_code_review', 'request_merge', 'cancel_merge_request') THEN 'delivery'
    WHEN r.target LIKE 'host:%' AND r.field = 'release' THEN 'release'
-   WHEN r.target = 'people' OR namespace IN ('person', 'access-grant', 'access-server', 'service-grant', 'telegram-person', 'connection-key')
+   WHEN r.target = 'people' OR namespace IN ('person', 'access-grant', 'access-server', 'service-grant', 'telegram-person', 'connection-key', 'agent-connection')
      OR (namespace = 'project-app' AND r.field IN ('state', 'key')) OR (namespace = 'account' AND r.field = 'holder') THEN 'access'
    WHEN namespace IN ('definition', 'project', 'trigger', 'connection', 'budget', 'deleted-account', 'deleted-connection', 'apps-edge')
      OR (namespace = 'project-app' AND r.field = 'settings')
@@ -285,7 +299,7 @@ BEGIN
    gk := coalesce('task:' || tid, 'experiment:' || xid, CASE WHEN r.kind = 'host_job' THEN 'host_job:' || coalesce(hid, '') END, 'session:' || sid, subj);
    ttl := coalesce((SELECT coalesce(t.code || ' ', '') || t.title FROM task t WHERE t.id = tid), (SELECT coalesce(x.title, x.lab_group, x.goal, x.kind::text) || ' trial' FROM experiment x WHERE x.id = xid), ttl, '');
    -- A run with no task, experiment or conversation name is named by what ran it.
-   IF ttl = '' THEN ttl := CASE r.kind WHEN 'host_job' THEN 'Host job' WHEN 'pipeline_run' THEN coalesce(r.pipeline_id, 'Pipeline') || ' run' ELSE coalesce(r.harness, 'Agent') || ' run' END; END IF;
+   IF ttl = '' THEN ttl := CASE r.kind WHEN 'host_job' THEN 'Host job' WHEN 'pipeline_run' THEN coalesce(r.pipeline_id, 'Pipeline') || ' run' WHEN 'tool_run' THEN coalesce(r.data->>'tool', 'Tool') || ' call' ELSE coalesce(r.harness, 'Agent') || ' run' END; END IF;
   ELSIF TG_TABLE_NAME = 'task' THEN ttl := coalesce(r.code || ' ', '') || r.title;
   ELSIF TG_TABLE_NAME = 'question' THEN ttl := r.text;
   ELSIF TG_TABLE_NAME = 'experiment' THEN ttl := coalesce(r.title, r.lab_group, r.goal, r.kind::text);

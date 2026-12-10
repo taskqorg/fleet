@@ -55,9 +55,11 @@ type App struct {
 	store         *Store
 	people        atomic.Pointer[peopleSnapshot]
 	machinePeople atomic.Pointer[peopleSnapshot]
-	peopleFile    string
-	browserSecret string
-	hostID        string
+	peopleFile     string
+	browserSecret  string
+	agentHubOrigin string
+	agentHub       *agentHubState
+	hostID         string
 	stream        *Broadcast
 
 	peopleCloudflare            *peopleCloudflare
@@ -262,7 +264,7 @@ func main() {
 			store.Close()
 		}
 	}()
-	a := &App{store: store, browserSecret: os.Getenv("FLEET_BROWSER_SECRET"), hostID: os.Getenv("FLEET_HOST_ID"), defectProducer: NewPlacementDefectProducer(PlacementDefectWindow)}
+	a := &App{store: store, browserSecret: os.Getenv("FLEET_BROWSER_SECRET"), agentHubOrigin: strings.TrimRight(os.Getenv("FLEET_AGENT_HUB_ORIGIN"), "/"), agentHub: newAgentHubState(), hostID: os.Getenv("FLEET_HOST_ID"), defectProducer: NewPlacementDefectProducer(PlacementDefectWindow)}
 	a.peopleCloudflare, a.peopleCloudflareConfigError = cloudflarePeopleFromEnv()
 	a.ensureRuntime()
 	if a.hostID == "" {
@@ -434,7 +436,7 @@ func (a *App) setPeople(ctx context.Context, raw []byte, strict bool, change fun
 		}
 		emails = append(emails, managed...)
 		for _, revoke := range []func(context.Context, []string) error{q.PeopleRevokeInitialMembers, q.PeopleRevokeSessionDirectors,
-			q.PeopleRevokeExecutionDirectors, q.PeopleRevokeRunTokens, q.PeopleMarkRemovedRequesters} {
+			q.PeopleRevokeExecutionDirectors, q.PeopleRevokeRunTokens, q.PeopleRevokeAgentConnections, q.PeopleRevokeOAuthTokens, q.PeopleMarkRemovedRequesters} {
 			if err := revoke(ctx, emails); err != nil {
 				return err
 			}
@@ -531,6 +533,7 @@ type Request struct {
 	host            *authHost
 	agent           string // execution:<id> when a host agent calls on behalf of its director
 	agentRunProject string // set only after proving the project execution and its conversation match
+	hubProject      string // outside agent hub single-project RLS boundary (refreshRequestAccess)
 	// wakeTerminal: the board checks of queued messages (id -> terminal), read before the promoting transaction took
 	// its locks (dispatch.promote); nil checks inside the transaction (boardWakeTerminal).
 	wakeTerminal map[string]bool
