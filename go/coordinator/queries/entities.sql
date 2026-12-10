@@ -123,46 +123,48 @@ SELECT x.id, x.code, x.text, x.state::text AS state, x.project_id, x.task_id, x.
 -- name: EntSearchSessions :many
 -- Conversation hits with the sessions_list rows (sessions.go sessionBase): ids (archived ones too), else the search
 -- (archived ones left out); host command sessions (program-worker) are no conversations. The focus first, then activity.
-WITH x AS (SELECT d.id, d.code, d.project_id, d.seq, nullif(d.title,'') AS title, d.archived_at, d.actor, d.host_id,
- d.payload->'agentConfig'->>'harness' AS agent_harness,
- (SELECT state FROM fleet_conversation_state(d.id))::text AS state,
- (SELECT e.harness FROM execution e WHERE e.session_id=d.id AND e.kind='agent_run' ORDER BY e.seq DESC LIMIT 1) AS harness,
- (SELECT m.text FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1) AS first_message,
- greatest(d.updated_at,ex.last_at,(SELECT max(m.updated_at) FROM message m WHERE m.session_id=d.id),(SELECT max(v.updated_at) FROM event v WHERE v.session_id=d.id AND NOT v.delta)) AS activity_at
+WITH matched AS MATERIALIZED (
+ SELECT d.id, d.code, d.project_id, d.updated_at, nullif(d.title,'') AS title,
+  d.payload->'agentConfig'->>'harness' AS agent_harness,
+  fm.first_message
  FROM session d
- LEFT JOIN LATERAL (SELECT max(greatest(e.started_at,e.ended_at)) AS last_at FROM execution e WHERE e.session_id=d.id) ex ON true)
-SELECT x.id, x.code, coalesce(x.title,'')::text AS title, coalesce(x.first_message,'')::text AS first_message, x.state::text AS state, x.project_id,
- coalesce(x.harness,x.agent_harness,'')::text AS agent, x.activity_at::timestamptz AS at FROM x
- WHERE (sqlc.narg(ids)::text[] IS NULL OR x.id=ANY(sqlc.narg(ids)::text[])) AND (sqlc.narg(ids)::text[] IS NOT NULL OR x.archived_at IS NULL)
- AND coalesce(x.actor,'')<>'program-worker'
- AND NOT EXISTS (SELECT 1 FROM unnest(@words::text[]) AS w(p) WHERE NOT (lower(coalesce(x.title,'')) LIKE w.p OR lower(coalesce(x.first_message,'')) LIKE w.p
-  OR lower(x.id) LIKE w.p OR lower(coalesce(x.code,'')) LIKE w.p))
- AND (sqlc.narg(agent)::text IS NULL OR lower(coalesce(x.harness,x.agent_harness,'')) LIKE sqlc.narg(agent)::text)
- AND (sqlc.narg(host)::text IS NULL OR lower(coalesce((SELECT e.host_id FROM execution e WHERE e.session_id=x.id ORDER BY e.seq DESC LIMIT 1),x.host_id,'')) LIKE sqlc.narg(host)::text)
- AND (sqlc.narg(project)::text IS NULL OR lower(coalesce(x.project_id,'')) LIKE sqlc.narg(project)::text)
- AND (sqlc.narg(state)::text IS NULL OR x.state=sqlc.narg(state)::text)
- AND NOT coalesce(x.project_id=ANY(@ignored::text[]),false) AND (NOT @ignore_none::boolean OR x.project_id IS NOT NULL)
- ORDER BY coalesce(x.project_id,'-')=ANY(@focus::text[]) DESC, x.activity_at DESC, x.id
- LIMIT @lim;
+ LEFT JOIN LATERAL (SELECT m.text AS first_message FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1) fm ON true
+ WHERE (sqlc.narg(ids)::text[] IS NULL OR d.id=ANY(sqlc.narg(ids)::text[]))
+  AND (sqlc.narg(ids)::text[] IS NOT NULL OR d.archived_at IS NULL)
+  AND coalesce(d.actor,'')<>'program-worker'
+  AND (sqlc.narg(project)::text IS NULL OR lower(coalesce(d.project_id,'')) LIKE sqlc.narg(project)::text)
+  AND NOT coalesce(d.project_id=ANY(@ignored::text[]),false) AND (NOT @ignore_none::boolean OR d.project_id IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM unnest(@words::text[]) AS w(p) WHERE NOT (lower(coalesce(d.title,'')) LIKE w.p OR lower(coalesce(fm.first_message,'')) LIKE w.p
+   OR lower(d.id) LIKE w.p OR lower(coalesce(d.code,'')) LIKE w.p))
+  AND (sqlc.narg(agent)::text IS NULL OR lower(coalesce((SELECT e.harness FROM execution e WHERE e.session_id=d.id AND e.kind='agent_run' ORDER BY e.seq DESC LIMIT 1),d.payload->'agentConfig'->>'harness','')) LIKE sqlc.narg(agent)::text)
+  AND (sqlc.narg(host)::text IS NULL OR lower(coalesce((SELECT e.host_id FROM execution e WHERE e.session_id=d.id ORDER BY e.seq DESC LIMIT 1),d.host_id,'')) LIKE sqlc.narg(host)::text)
+  AND (sqlc.narg(state)::text IS NULL OR (SELECT state FROM fleet_conversation_state(d.id))::text=sqlc.narg(state)::text)
+)
+SELECT x.id, x.code, coalesce(x.title,'')::text AS title, coalesce(x.first_message,'')::text AS first_message,
+ (SELECT state FROM fleet_conversation_state(x.id))::text AS state, x.project_id,
+ coalesce((SELECT e.harness FROM execution e WHERE e.session_id=x.id AND e.kind='agent_run' ORDER BY e.seq DESC LIMIT 1),x.agent_harness,'')::text AS agent,
+ greatest(x.updated_at,
+  (SELECT max(greatest(e.started_at,e.ended_at)) FROM execution e WHERE e.session_id=x.id),
+  (SELECT max(m.updated_at) FROM message m WHERE m.session_id=x.id),
+  (SELECT max(v.updated_at) FROM event v WHERE v.session_id=x.id AND NOT v.delta)
+ )::timestamptz AS at
+FROM matched x
+ORDER BY coalesce(x.project_id,'-')=ANY(@focus::text[]) DESC, at DESC, x.id
+LIMIT @lim;
 
 -- name: EntCountSessions :one
 -- sessions_list's count for the search in the focus, ignored left out.
-WITH x AS (SELECT d.id, d.code, d.project_id, nullif(d.title,'') AS title, d.archived_at, d.actor, d.host_id,
- d.payload->'agentConfig'->>'harness' AS agent_harness,
- (SELECT state FROM fleet_conversation_state(d.id))::text AS state,
- (SELECT e.harness FROM execution e WHERE e.session_id=d.id AND e.kind='agent_run' ORDER BY e.seq DESC LIMIT 1) AS harness,
- (SELECT m.text FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1) AS first_message
- FROM session d)
-SELECT count(*) FROM x
- WHERE x.archived_at IS NULL AND coalesce(x.actor,'')<>'program-worker'
- AND NOT EXISTS (SELECT 1 FROM unnest(@words::text[]) AS w(p) WHERE NOT (lower(coalesce(x.title,'')) LIKE w.p OR lower(coalesce(x.first_message,'')) LIKE w.p
-  OR lower(x.id) LIKE w.p OR lower(coalesce(x.code,'')) LIKE w.p))
- AND (sqlc.narg(agent)::text IS NULL OR lower(coalesce(x.harness,x.agent_harness,'')) LIKE sqlc.narg(agent)::text)
- AND (sqlc.narg(host)::text IS NULL OR lower(coalesce((SELECT e.host_id FROM execution e WHERE e.session_id=x.id ORDER BY e.seq DESC LIMIT 1),x.host_id,'')) LIKE sqlc.narg(host)::text)
- AND (sqlc.narg(project)::text IS NULL OR lower(coalesce(x.project_id,'')) LIKE sqlc.narg(project)::text)
- AND (sqlc.narg(state)::text IS NULL OR x.state=sqlc.narg(state)::text)
- AND (NOT @focused::boolean OR x.project_id=ANY(@focus::text[]) OR ('-'=ANY(@focus::text[]) AND x.project_id IS NULL))
- AND NOT coalesce(x.project_id=ANY(@ignored::text[]),false) AND (NOT @ignore_none::boolean OR x.project_id IS NOT NULL);
+SELECT count(*) FROM session d
+ LEFT JOIN LATERAL (SELECT m.text AS first_message FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1) fm ON true
+ WHERE d.archived_at IS NULL AND coalesce(d.actor,'')<>'program-worker'
+  AND (sqlc.narg(project)::text IS NULL OR lower(coalesce(d.project_id,'')) LIKE sqlc.narg(project)::text)
+  AND (NOT @focused::boolean OR d.project_id=ANY(@focus::text[]) OR ('-'=ANY(@focus::text[]) AND d.project_id IS NULL))
+  AND NOT coalesce(d.project_id=ANY(@ignored::text[]),false) AND (NOT @ignore_none::boolean OR d.project_id IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM unnest(@words::text[]) AS w(p) WHERE NOT (lower(coalesce(d.title,'')) LIKE w.p OR lower(coalesce(fm.first_message,'')) LIKE w.p
+   OR lower(d.id) LIKE w.p OR lower(coalesce(d.code,'')) LIKE w.p))
+  AND (sqlc.narg(agent)::text IS NULL OR lower(coalesce((SELECT e.harness FROM execution e WHERE e.session_id=d.id AND e.kind='agent_run' ORDER BY e.seq DESC LIMIT 1),d.payload->'agentConfig'->>'harness','')) LIKE sqlc.narg(agent)::text)
+  AND (sqlc.narg(host)::text IS NULL OR lower(coalesce((SELECT e.host_id FROM execution e WHERE e.session_id=d.id ORDER BY e.seq DESC LIMIT 1),d.host_id,'')) LIKE sqlc.narg(host)::text)
+  AND (sqlc.narg(state)::text IS NULL OR (SELECT state FROM fleet_conversation_state(d.id))::text=sqlc.narg(state)::text);
 
 -- name: EntSearchResults :many
 -- Result hits by name as artifact_list searches (deleted ones left out); the focus first, then newest.
