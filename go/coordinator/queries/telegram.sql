@@ -259,6 +259,7 @@ SELECT coalesce((
   FROM question q
   JOIN question prev ON prev.id <> q.id
     AND prev.data->>'problemId' = q.data->>'problemId'
+    AND coalesce(prev.data->'stallActions', 'null'::jsonb) <> '["wait"]'::jsonb
     AND coalesce((prev.data->>'notifyCycle')::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
     AND (
       coalesce(q.data->>'notifySeverity', '') <> 'critical'
@@ -297,6 +298,7 @@ WHERE q.state = 'open' AND (q.asked_at > clock_timestamp() - interval '2 days' O
     WHERE q.data ? 'problemId'
       AND prev.id <> q.id
       AND prev.data->>'problemId' = q.data->>'problemId'
+      AND coalesce(prev.data->'stallActions', 'null'::jsonb) <> '["wait"]'::jsonb
       AND coalesce((prev.data->>'notifyCycle')::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
       AND (
         coalesce(q.data->>'notifySeverity', '') <> 'critical'
@@ -372,6 +374,7 @@ WHERE (q.state='open' OR @include_closed::boolean AND sqlc.narg(question_id)::te
       WHERE q.data ? 'problemId'
         AND prev.id <> q.id
         AND prev.data->>'problemId' = q.data->>'problemId'
+        AND coalesce(prev.data->'stallActions', 'null'::jsonb) <> '["wait"]'::jsonb
         AND coalesce((prev.data->>'notifyCycle')::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
         AND (
           coalesce(q.data->>'notifySeverity', '') <> 'critical'

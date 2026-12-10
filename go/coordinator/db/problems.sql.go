@@ -656,8 +656,9 @@ SELECT EXISTS (
  SELECT 1 FROM question q
  WHERE q.data->>'problemId' = $1::text
   AND coalesce(q.data->>'suppressTelegram', 'false') <> 'true'
+  AND coalesce(q.data->'stallActions', 'null'::jsonb) <> '["wait"]'::jsonb
   AND (
-   (q.state = 'answered' AND coalesce(q.data->'stallActions', 'null'::jsonb) <> '["wait"]'::jsonb)
+   q.state = 'answered'
    OR EXISTS (
     SELECT 1 FROM telegram_outbox o
     WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend')
