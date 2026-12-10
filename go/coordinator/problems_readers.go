@@ -65,8 +65,9 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 	deferredCauses := map[string]bool{}
 	groups := map[string]*readerUnavailableGroup{}
 	type activeReader struct {
-		botName string
-		busy    bool
+		botName   string
+		problemID string
+		busy      bool
 	}
 	activeSilent := map[string]activeReader{}
 	addGroup := func(cause, botName, probCode, qCode, detail string, nonPersonPause bool) {
@@ -117,7 +118,9 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 			continue
 		}
 		if reason == "silent" && p.OwnerActive {
-			activeSilent[problemCode(p.Seq)] = activeReader{botName: firstString(p.OwnerName, deref(p.OwnerBotID)), busy: busy}
+			activeSilent[problemCode(p.Seq)] = activeReader{
+				botName: firstString(p.OwnerName, deref(p.OwnerBotID)), problemID: p.ID, busy: busy,
+			}
 			continue
 		}
 		if busy {
@@ -231,6 +234,7 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		for _, code := range previous.ProblemCodes {
 			if reader, ok := activeSilent[code]; ok {
 				addGroup("silent", reader.botName, code, "", "", false)
+				groupedIDs[reader.problemID] = true
 				deferredCauses["silent"] = deferredCauses["silent"] || reader.busy
 			}
 		}
