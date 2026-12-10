@@ -90,6 +90,19 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 			t.Fatalf("open Problems for %s: got %d, want %d (%v)", run, count, want, err)
 		}
 	}
+	checkProblemText := func(run, reason string) {
+		t.Helper()
+		for _, problem := range []struct{ cause, prefix string }{
+			{reviewResultCause(run), "Detached Review has no stored result because "},
+			{reviewRequesterCause(run), "Requester did not receive the detached Review result because "},
+		} {
+			var got string
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM problem WHERE state='open' AND cause=$1`, problem.cause).Scan(&got)
+			if want := problem.prefix + reason + "."; err != nil || got != want {
+				t.Errorf("Problem %s: got %q, want %q (%v)", problem.cause, got, want, err)
+			}
+		}
+	}
 	checkWake := func(run, contains string) {
 		t.Helper()
 		var message string
@@ -164,7 +177,39 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkProblems(missing, 2)
+	checkProblemText(missing, "the review ended without a final reply")
 	checkWake(missing, "no final review reply")
+
+	for _, tc := range []struct {
+		name, evidenceChange, reason string
+	}{
+		{"confirmed-stop", "", "the review was stopped before dispatch"},
+		{"unconfirmed-stop", `observation='unconfirmed'`, "the review ended without a final reply"},
+		{"missing-stop-detail", `data=data-'stopDetail'`, "the review ended without a final reply"},
+		{"missing-stop-request", `data=data-'stopRequested'`, "the review ended without a final reply"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run, session := tc.name, tc.name+"-session"
+			lifecycleSQL(t, e, `INSERT INTO session (id,project_id,created_by_session_id,created_by_execution_id,payload)
+				VALUES ($1,'hello-world','requester','requesting-run','{"preset":"review","access":"read","branch":false}')`, session)
+			lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,session_id,project_id)
+				VALUES ($1,'agent_run','preparing',$2,'hello-world')`, run, session)
+			var stop contract.ExecutionStopReply
+			e.opInto(t, "execution_stop", doc{"executionId": run}, e.ownerHeaders(), &stop)
+			if stop.Stop.Outcome != "proven" || stop.Stop.State != "cancelled" {
+				t.Fatalf("queued review stop: %+v", stop.Stop)
+			}
+			if tc.evidenceChange != "" {
+				lifecycleSQL(t, e, `UPDATE execution SET `+tc.evidenceChange+` WHERE id=$1`, run)
+			}
+			if err := runResult(run, 0); err != nil {
+				t.Fatal(err)
+			}
+			checkProblems(run, 2)
+			checkProblemText(run, tc.reason)
+			checkWake(run, "no final review reply")
+		})
+	}
 
 	for _, detached := range []bool{false, true} {
 		t.Run(fmt.Sprintf("late result detached=%t", detached), func(t *testing.T) {

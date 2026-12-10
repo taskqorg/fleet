@@ -117,7 +117,11 @@ func reviewResultStep(q *Request, _ time.Time, claim *kitClaim) error {
 		// A reserved ID can exist while the store is unavailable. Only pass through a stored ID.
 		work.ArtifactID = nil
 	}
-	return deliverReviewResult(q, &s, &e, work.Status, work.ArtifactID, "the review ended without a final reply")
+	missingReason := "the review ended without a final reply"
+	if e.State == "cancelled" && e.Observation == "confirmed" && isTrue(e.StopRequested) && e.StopDetail == stoppedBeforeDispatch {
+		missingReason = "the review was " + e.StopDetail
+	}
+	return deliverReviewResult(q, &s, &e, work.Status, work.ArtifactID, missingReason)
 }
 
 func deliverReviewResult(q *Request, s *agentSession, e *agentExecution, status string, artifactID *string, missingReason string) error {
