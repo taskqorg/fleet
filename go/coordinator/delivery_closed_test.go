@@ -1145,7 +1145,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 	})
 
 	t.Run("older merged PR #42 does not withdraw current closed PR #43 decision", func(t *testing.T) {
-		project, _, taskID, _, runID, head, _, _, ref, _ := setupClosedChangeFixture(t, e, "older-merged-no-withdraw", "main", false)
+		project, _, taskID, _, runID, head, branch, _, ref, _ := setupClosedChangeFixture(t, e, "older-merged-no-withdraw", "main", false)
 		// Publish newer closed PR #43 while PR #42's receipt still says open.
 		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			return audit(q, "publishing:"+ref.Slug, "status", nil, map[string]any{
@@ -1162,7 +1162,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 				*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
 				if args["number"] == "42" {
 					pr := ghPull{Number: 42, State: "closed", MergedAt: ptr("2026-12-10T09:00:00Z"), URL: "https://github.com/" + ref.Slug + "/pull/42"}
-					pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, "fleet/topic", ref.Slug, "main"
+					pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, branch, ref.Slug, "main"
 					return jsonBytes(pr), nil
 				}
 				pr := ghPull{Number: 43, State: "closed", URL: "https://github.com/" + ref.Slug + "/pull/43"}
@@ -1193,7 +1193,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 	})
 
 	t.Run("older merged PR #42 does not withdraw a newer legacy pre-upgrade closed PR #43 card", func(t *testing.T) {
-		project, _, taskID, _, runID, head, _, _, ref, _ := setupClosedChangeFixture(t, e, "older-merged-legacy-43", "main", false)
+		project, _, taskID, _, runID, head, branch, _, ref, _ := setupClosedChangeFixture(t, e, "older-merged-legacy-43", "main", false)
 		// Publish newer closed PR #43 while PR #42's receipt still says open.
 		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			return audit(q, "publishing:"+ref.Slug, "status", nil, map[string]any{
@@ -1226,7 +1226,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 				*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
 				if args["number"] == "42" {
 					pr := ghPull{Number: 42, State: "closed", MergedAt: ptr("2026-12-10T09:00:00Z"), URL: "https://github.com/" + ref.Slug + "/pull/42"}
-					pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, "fleet/topic", ref.Slug, "main"
+					pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, branch, ref.Slug, "main"
 					return jsonBytes(pr), nil
 				}
 				return nil, fail(503, "temporary error on #43")

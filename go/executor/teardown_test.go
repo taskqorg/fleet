@@ -28,12 +28,12 @@ func TestTransitionWorkspacesPreserveDirtyOldCheckout(t *testing.T) {
 	oldDir, newDir := e.commandDir("session", old), e.commandDir("session", newer)
 	os.MkdirAll(oldDir, 0o755)
 	os.MkdirAll(newDir, 0o755)
-	w, _, _, ok, err := worktree(oldDir, workspaceSession("session", old), top, true, []string{top}, nil, proj(M{}), false)
+	w, _, _, ok, err := worktree(oldDir, workspaceSession("session", old), top, true, []string{top}, nil, proj(M{}), "", false, false)
 	if err != nil || !ok {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(w, "dirty"), []byte("keep"), 0o600)
-	fresh, _, _, ok, err := worktree(newDir, workspaceSession("session", newer), top, true, []string{top}, nil, proj(M{}), false)
+	fresh, _, _, ok, err := worktree(newDir, workspaceSession("session", newer), top, true, []string{top}, nil, proj(M{}), "", false, false)
 	if err != nil || !ok || fresh == w {
 		t.Fatal(err, fresh, w)
 	}
@@ -139,7 +139,7 @@ func TestWorktreeSetsAsideStaleDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(stale, "app", "work.txt"), []byte("only copy"), 0o600)
-	w, _, created, ok, err := worktree(dir, "s1", top, true, []string{top}, nil, proj(M{"worktree": M{"startFromOrigin": false}}), false)
+	w, _, created, ok, err := worktree(dir, "s1", top, true, []string{top}, nil, proj(M{"worktree": M{"startFromOrigin": false}}), "", false, false)
 	if err != nil || !ok || !created || !exists(filepath.Join(w, ".git")) {
 		t.Fatal(err, ok, created)
 	}
@@ -187,7 +187,7 @@ func TestWorktreeAtPushedReviewHead(t *testing.T) {
 	head := git("-C", writer, "rev-parse", "HEAD")
 	git("-C", writer, "push", "-q", "origin", "fleet/writer-session")
 
-	w, _, created, ok, err := worktree(dir, "reviewer", top, true, []string{root}, nil, proj(M{"worktree": M{"baseRef": head}}), true)
+	w, _, created, ok, err := worktree(dir, "reviewer", top, true, []string{root}, nil, proj(M{"worktree": M{"baseRef": head}}), "", false, true)
 	if err != nil || !ok || !created {
 		t.Fatalf("reviewer checkout at the pushed head failed: %v, ok %v, created %v", err, ok, created)
 	}
@@ -196,7 +196,7 @@ func TestWorktreeAtPushedReviewHead(t *testing.T) {
 	}
 
 	unpushed := strings.Repeat("e", 40)
-	_, _, _, _, err = worktree(t.TempDir(), "reviewer-2", top, true, []string{root}, nil, proj(M{"worktree": M{"baseRef": unpushed}}), true)
+	_, _, _, _, err = worktree(t.TempDir(), "reviewer-2", top, true, []string{root}, nil, proj(M{"worktree": M{"baseRef": unpushed}}), "", false, true)
 	if err == nil || !strings.Contains(err.Error(), "review-head-unreachable") || !strings.Contains(err.Error(), unpushed) {
 		t.Fatalf("an unpushed review head did not fail the preparation clearly: %v", err)
 	}
@@ -287,6 +287,9 @@ func TestWorktreeRepoPathPrefersLabelledPrimaryRepo(t *testing.T) {
 	}
 	if enUnknown, repoUnknown := hostEnvironmentForCheckout(project, "h1", unknown, true); enUnknown != nil || repoUnknown != nil {
 		t.Fatalf("hostEnvironmentForCheckout(unknown explicit) = (%+v, %+v), want (nil, nil)", enUnknown, repoUnknown)
+	}
+	if gitFetch(unknown, project, nil, true) {
+		t.Fatal("gitFetch succeeded for unbound explicit checkout, want false")
 	}
 
 	// fetchOriginBranch refuses a checkout whose origin points to a different repository.

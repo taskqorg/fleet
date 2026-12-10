@@ -266,8 +266,17 @@ func overlaps(p string, forbidden []string) bool {
 	return false
 }
 
-func gitFetch(top string, project contract.ProjectContext) bool {
-	access, err := gitEnv(project, gitRepo(project, nil), connectionsDir())
+func gitFetch(top string, project contract.ProjectContext, boundRepo *contract.ProjectRepo, explicit bool) bool {
+	fetchRepo := boundRepo
+	if fetchRepo == nil {
+		if explicit && len(project.Repos) > 0 {
+			// An explicit checkout that did not bind to any configured repository must never fetch
+			// using the primary repository's credentials.
+			return false
+		}
+		fetchRepo = gitRepo(project, nil)
+	}
+	access, err := gitEnv(project, fetchRepo, connectionsDir())
 	if err != nil {
 		return false
 	}
@@ -308,8 +317,8 @@ func fetchOriginBranch(top string, project contract.ProjectContext, branch strin
 
 // fetchCommit makes the commit available in the checkout: fetch origin, then require the commit. A review of a head
 // that was never pushed fails here, before any agent turn, instead of reviewing the base.
-func fetchCommit(top string, project contract.ProjectContext, sha, ceiling string) error {
-	fetched := gitFetch(top, project)
+func fetchCommit(top string, project contract.ProjectContext, boundRepo *contract.ProjectRepo, explicit bool, sha, ceiling string) error {
+	fetched := gitFetch(top, project, boundRepo, explicit)
 	c := hardenedGit("-C", top, "cat-file", "-e", sha+"^{commit}")
 	c.Env = append(c.Env, ceiling)
 	if c.Run() != nil {
@@ -375,7 +384,7 @@ func worktreeRegistrationBlock(top, target, branchRef, ceiling string) error {
 // <prefix>/<session>, or detached at the same base when the start says branch false: a session with no branch). The
 // payload path is untrusted: it must resolve under a configured project root and outside the executor and session dirs.
 // Returns (worktree, checkout toplevel, created); ok false means no worktree.
-func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string, project contract.ProjectContext, detached bool) (w, top string, created, ok bool, err error) {
+func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string, project contract.ProjectContext, host string, explicit, detached bool) (w, top string, created, ok bool, err error) {
 	if !hasRepo {
 		return
 	}
@@ -459,8 +468,9 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 		}
 		// Base: explicit baseRef, else fresh origin/<defaultBranch> when startFromOrigin, else HEAD. A baseRef that is a
 		// full commit SHA (a reviewer's pushed head) is fetched first with the host's Git access, outside the sandbox.
+		_, boundRepo := hostEnvironmentForCheckout(project, host, top, explicit)
 		if wt.BaseRef != nil && validForgeHex40(*wt.BaseRef) {
-			if err = fetchCommit(top, project, *wt.BaseRef, ceil); err != nil {
+			if err = fetchCommit(top, project, boundRepo, explicit, *wt.BaseRef, ceil); err != nil {
 				return
 			}
 			args = append(args, *wt.BaseRef)
@@ -474,9 +484,11 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 				baseRef = "refs/remotes/origin/" + branch
 			}
 			args = append(args, baseRef)
-		} else if wt.StartFromOrigin != nil && *wt.StartFromOrigin && gitFetch(top, project) {
+		} else if wt.StartFromOrigin != nil && *wt.StartFromOrigin && gitFetch(top, project, boundRepo, explicit) {
 			def := "main"
-			if repos := project.Repos; len(repos) > 0 && repos[0].DefaultBranch != nil {
+			if boundRepo != nil && boundRepo.DefaultBranch != nil {
+				def = *boundRepo.DefaultBranch
+			} else if repos := project.Repos; len(repos) > 0 && repos[0].DefaultBranch != nil {
 				def = *repos[0].DefaultBranch
 			}
 			args = append(args, "origin/"+def)

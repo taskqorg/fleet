@@ -335,9 +335,10 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if bunDir != "" {
 		applyNativeToolPath(cmd, bunDir)
 	}
+	explicitCheckout := sp.WorkingDirectory != nil && *sp.WorkingDirectory != ""
 	repo, hasRepo := repoPath(sp.WorkingDirectory, project, e.host)
 	checkoutTop := ""
-	w, top, created, hasW, err := worktree(dir, workspaceSession(session, key), repo, hasRepo, projectRootsFor(project, e.host), e.forbidden(), project, sp.Branch != nil && !*sp.Branch)
+	w, top, created, hasW, err := worktree(dir, workspaceSession(session, key), repo, hasRepo, projectRootsFor(project, e.host), e.forbidden(), project, e.host, explicitCheckout, sp.Branch != nil && !*sp.Branch)
 	if err != nil {
 		return fail(1, err.Error())
 	}
@@ -398,7 +399,6 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if err := e.event(c, 0, contract.FleetEventTypePreparation, evidence); err != nil {
 		return err
 	}
-	explicitCheckout := sp.WorkingDirectory != nil && *sp.WorkingDirectory != ""
 	checkoutRef := checkoutTop
 	if checkoutRef == "" {
 		checkoutRef = str0(sp.WorkingDirectory)
