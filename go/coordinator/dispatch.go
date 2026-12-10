@@ -1067,6 +1067,24 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 	} else if projectID != nil {
 		_ = lenientDecode(jsonBytes(projectSettingsOf(q, *projectID)), &settings)
 	}
+	startRepo := ""
+	if e.SessionID != "" {
+		if liveSess, serr := dispatchSessionByID(q, e.SessionID); serr == nil {
+			startRepo = liveSess.StartRepo
+		}
+	}
+	if startRepo != "" {
+		// Pin placement to the closed change's exact repository so host checkout, git connection, and forge checks agree.
+		for _, r := range settings.Repos {
+			if ref, ok := contract.ParseRepoRemote(r.Remote, r.Forge, r.Host); ok {
+				full := ref.Provider + ":" + ref.Host + "/" + ref.Slug
+				if strings.EqualFold(full, startRepo) || (!strings.Contains(startRepo, ":") && strings.EqualFold(ref.Slug, startRepo)) {
+					settings.Repos = []projectRepo{r}
+					break
+				}
+			}
+		}
+	}
 	only, err := k.projectOnly(q, deref(projectID))
 	if err != nil {
 		return nil, err
@@ -1339,19 +1357,28 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					continue
 				}
 			} else if checkout == "" {
+				var fallbackCheckout string
 				for _, co := range cos {
 					if co.HostID != id {
 						continue
 					}
-					if x.Reviewer != "" && (co.CheckoutPath == "" || co.Repo != nil &&
+					if (x.Reviewer != "" || startRepo != "") && (co.CheckoutPath == "" || co.Repo != nil &&
 						(len(settings.Repos) == 0 || settings.Repos[0].ID != *co.Repo)) {
 						continue
 					}
-					checkout = co.CheckoutPath
-					break
+					if startRepo != "" && co.Repo != nil && len(settings.Repos) > 0 && settings.Repos[0].ID == *co.Repo {
+						checkout = co.CheckoutPath
+						break
+					}
+					if fallbackCheckout == "" {
+						fallbackCheckout = co.CheckoutPath
+					}
+				}
+				if checkout == "" {
+					checkout = fallbackCheckout
 				}
 			}
-			if x.Reviewer != "" && len(settings.Repos) != 0 && checkout == "" {
+			if (x.Reviewer != "" || startRepo != "") && len(settings.Repos) != 0 && checkout == "" {
 				skip(RefusalHostReviewCheckout, "No compatible repository checkout on "+id, "host:"+id+":review-checkout")
 				continue
 			}

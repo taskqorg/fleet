@@ -211,7 +211,7 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 	}
 	o, err := observeDeliveryRecovery(ctx, target, queue, readProject)
 	var deferred *providerPollDeferred
-	if errors.As(err, &deferred) {
+	if errors.As(err, &deferred) && pendingReopen == nil {
 		return nil
 	}
 	if pendingReopen != nil {

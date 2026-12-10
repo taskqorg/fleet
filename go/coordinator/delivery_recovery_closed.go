@@ -278,19 +278,22 @@ func gitlabProjectCanReopen(q *Request, project string, ref contract.RepoRef) bo
 	if project == "" || ref.Provider != "gitlab" {
 		return false
 	}
-	var connName string
+	var repoConn string
+	found := false
 	for _, repo := range projectRepoSpecs(q, project) {
 		parsed, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
 		if ok && parsed.Provider == "gitlab" && strings.EqualFold(parsed.Host, ref.Host) && strings.EqualFold(parsed.Slug, ref.Slug) {
-			connName = repo.Connection
+			repoConn = repo.Connection
+			found = true
 			break
 		}
 	}
-	if connName == "" {
+	if !found {
 		return false
 	}
-	conn, err := apiConnectionMaybe(q, "connection:"+connName)
-	if err != nil || conn == nil || conn.Provider != "gitlab" || conn.Intake != "all" {
+	owner, _, _ := strings.Cut(ref.Slug, "/")
+	_, conn, keyed, err := gitlabConnectionOf(q, ref.Host, owner, repoConn)
+	if err != nil || !keyed || conn == nil {
 		return false
 	}
 	return slices.Contains(conn.Tools, gatewayGrantTool("gitlab", "delivery_mr_reopen"))
@@ -659,12 +662,11 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 		case !o.branchPresent:
 			reopenErr = errors.New("source branch is no longer present on the forge")
 		default:
-			// Recheck task state, supersession, and recovery fences after live reads and right before mutating the forge.
-			sup, def, chkErr := checkClosedChangeReopenReady(ctx, a, id, &cc, target.latestChange)
-			if def {
+			reopenErr = reopenClosedChangeOnForge(ctx, a, project, id, &cc, target.latestChange)
+			if errors.Is(reopenErr, errClosedReopenDeferred) {
 				return nil
 			}
-			if sup {
+			if errors.Is(reopenErr, errClosedReopenSuperseded) {
 				return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 					if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
 						return err
@@ -677,11 +679,6 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 					return closeSupersededClosedChangeProblemInTx(q, id, target.key())
 				})
 			}
-			if chkErr != nil {
-				reopenErr = chkErr
-				break
-			}
-			reopenErr = reopenClosedChangeOnForge(ctx, a, project, &cc)
 			var unc closedReopenUnconfirmedErr
 			var pend closedReopenPendingErr
 			if errors.As(reopenErr, &unc) {
@@ -884,38 +881,94 @@ func verifyGitLabReopenResponse(raw []byte, cc *closedChangeDecision) error {
 	return nil
 }
 
-func reopenClosedChangeOnForge(ctx context.Context, a *App, project string, cc *closedChangeDecision) error {
+var (
+	errClosedReopenSuperseded = errors.New("closed change superseded before reopen")
+	errClosedReopenDeferred   = errors.New("closed change reopen deferred by task blocker")
+)
+
+func reopenClosedChangeOnForge(ctx context.Context, a *App, project, taskID string, cc *closedChangeDecision, latestChange bool) error {
 	if a != nil && a.closedChangeReopen != nil {
+		sup, def, err := checkClosedChangeReopenReady(ctx, a, taskID, cc, latestChange)
+		if def {
+			return errClosedReopenDeferred
+		}
+		if sup {
+			return errClosedReopenSuperseded
+		}
+		if err != nil {
+			return err
+		}
 		return a.closedChangeReopen(ctx, project, *cc)
 	}
 	if cc.Provider != "gitlab" {
 		return errors.New("this forge does not support reopening the closed change")
 	}
-	var connection string
+	if gatewayURL() == "" {
+		return closedReopenPendingErr{err: errors.New("gitlab delivery_mr_reopen: connection-unavailable")}
+	}
+	owner, _, _ := strings.Cut(cc.Repo, "/")
+	var connName string
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		var repoConn string
+		found := false
 		for _, repo := range projectRepoSpecs(q, project) {
 			ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
 			if ok && ref.Provider == "gitlab" && strings.EqualFold(ref.Host, cc.Host) && strings.EqualFold(ref.Slug, cc.Repo) {
-				connection = repo.Connection
-				return nil
+				repoConn = repo.Connection
+				found = true
+				break
 			}
 		}
-		return errors.New("project has no matching GitLab repository binding")
+		if !found {
+			return errors.New("project has no matching GitLab repository binding")
+		}
+		name, conn, keyed, err := gitlabConnectionOf(q, cc.Host, owner, repoConn)
+		if err != nil {
+			return err
+		}
+		if !keyed || conn == nil {
+			return errors.New("project has no active GitLab gateway connection")
+		}
+		if !slices.Contains(conn.Tools, gatewayGrantTool("gitlab", "delivery_mr_reopen")) {
+			return errors.New("GitLab connection lacks delivery_mr_reopen grant")
+		}
+		connName = name
+		return nil
 	}); err != nil {
 		return err
 	}
-	owner, _, _ := strings.Cut(cc.Repo, "/")
-	raw, err := readGitlab(ctx, a, project, cc.Host, owner, connection, "delivery_mr_reopen", map[string]string{
+	token, release, err := readTokenFor(ctx, a, connName, project)
+	if err != nil {
+		return closedReopenPendingErr{err: err}
+	}
+	defer release()
+	spec := gatewayProviders["gitlab"].Tools["delivery_mr_reopen"]
+	body, err := forgeGatewayBody("gitlab", spec, map[string]string{
 		"project_id": url.PathEscape(cc.Repo),
 		"mr_iid":     cc.Number,
-	}, 0)
+	})
 	if err != nil {
-		if isDefinitiveForge4xx(err) {
-			return err
-		}
-		return closedReopenUnconfirmedErr{err: err}
+		return err
 	}
-	return verifyGitLabReopenResponse(raw, cc)
+	// Final lifecycle fence immediately before the external PUT: no token mint, binding lookup, or backoff sits after this.
+	sup, def, err := checkClosedChangeReopenReady(ctx, a, taskID, cc, latestChange)
+	if def {
+		return errClosedReopenDeferred
+	}
+	if sup {
+		return errClosedReopenSuperseded
+	}
+	if err != nil {
+		return err
+	}
+	line := gatewayCall(ctx, token, connName, "delivery_mr_reopen", body, false)
+	if line.Outcome != contract.CallOutcomeOk {
+		if line.Status >= 400 && line.Status < 500 && line.Status != http.StatusRequestTimeout && line.Status != http.StatusTooManyRequests {
+			return fail(int(line.Status), fmt.Sprintf("GitLab delivery_mr_reopen: HTTP %d", line.Status))
+		}
+		return closedReopenUnconfirmedErr{err: fmt.Errorf("gitlab delivery_mr_reopen: %s %d", deref(line.ErrorCode), line.Status)}
+	}
+	return verifyGitLabReopenResponse(line.Output, cc)
 }
 
 func startFreshClosedChangeTurn(q *Request, t db.Task, questionID string, cc *closedChangeDecision) error {
