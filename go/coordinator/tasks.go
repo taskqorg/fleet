@@ -438,11 +438,27 @@ func taskHolder(q *Request) (*string, *string, error) {
 }
 
 // taskAllowsWork fences a new task-bound turn against a concurrent cancellation.
+// taskAllowsWork holds the task row against a concurrent cancellation until
+// the caller commits. Only a write may call it: a read-only transaction cannot
+// take a row lock. Reads use taskShowsWork.
 func taskAllowsWork(q *Request, id string) error {
 	if id == "" {
 		return nil
 	}
 	state, err := q.db().TaskStateForShare(q.ctx(), id)
+	return taskStateAllowsWork(state, err)
+}
+
+// taskShowsWork is the same answer for a read, without the row lock.
+func taskShowsWork(q *Request, id string) error {
+	if id == "" {
+		return nil
+	}
+	task, err := q.db().TaskGet(q.ctx(), id)
+	return taskStateAllowsWork(task.State, err)
+}
+
+func taskStateAllowsWork(state db.TaskState, err error) error {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
