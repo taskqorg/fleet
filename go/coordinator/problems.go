@@ -1162,28 +1162,34 @@ const stuckClusterSource = "stuck-cluster"
 // escalateCriticalProblem links the addressed decision in the same transaction as its admission.
 // When re-raising a withdrawn decision on an open Problem, preserve the original decision's text,
 // options and task/session linkage.
+func deliveryRecoveryTaskCancelledOrBusy(q *Request, source, cause string, rawData []byte) (bool, error) {
+	if source != "task-recovery" {
+		return false, nil
+	}
+	var data struct {
+		TaskID string `json:"taskId"`
+	}
+	_ = json.Unmarshal(rawData, &data)
+	if data.TaskID == "" || cause != taskRecoveryCause(data.TaskID, deliveryRecoveryCause) {
+		return false, nil
+	}
+	var state db.TaskState
+	err := withSavepoint(q, func(sub *Request) (err error) {
+		state, err = sub.db().TaskStateShareNowait(sub.ctx(), data.TaskID)
+		return err
+	})
+	if pgCode(err) == "55P03" || errors.Is(err, pgx.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return state == db.TaskStateCancelled, nil
+}
+
 func escalateCriticalProblem(q *Request, p db.Problem) error {
-	if p.Source == "task-recovery" {
-		var data struct {
-			TaskID string `json:"taskId"`
-		}
-		_ = json.Unmarshal(p.Data, &data)
-		if data.TaskID != "" && p.Cause == taskRecoveryCause(data.TaskID, deliveryRecoveryCause) {
-			var state db.TaskState
-			err := withSavepoint(q, func(sub *Request) (err error) {
-				state, err = sub.db().TaskStateShareNowait(sub.ctx(), data.TaskID)
-				return err
-			})
-			if pgCode(err) == "55P03" || errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			if state == db.TaskStateCancelled {
-				return nil
-			}
-		}
+	if skip, err := deliveryRecoveryTaskCancelledOrBusy(q, p.Source, p.Cause, p.Data); err != nil || skip {
+		return err
 	}
 	if p.QuestionID != nil && p.Source != readerWatchSource && p.Source != "watchdog" {
 		if prev, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID); err == nil && prev.State == db.QuestionStateWithdrawn {

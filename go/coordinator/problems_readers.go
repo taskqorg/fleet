@@ -94,6 +94,11 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		if reason == "" {
 			continue
 		}
+		if skip, err := deliveryRecoveryTaskCancelledOrBusy(q, p.Source, p.Cause, p.Data); err != nil {
+			return nil, err
+		} else if skip {
+			continue
+		}
 		ownerID := deref(p.OwnerBotID)
 		if nextBot := nextRunningDutyBot(q, duties, deref(p.ProjectID), ownerID); nextBot != "" {
 			if err := q.db().ProblemReassignOwner(q.ctx(), db.ProblemReassignOwnerParams{ID: p.ID, OwnerBotID: nextBot}); err != nil {

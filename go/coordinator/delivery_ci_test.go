@@ -799,12 +799,21 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 	lifecycleSQL(t, e, `UPDATE question SET state='withdrawn' WHERE id=$1`, orphanCardID)
 
 	// 2a. Watchdog straddling cancellation: while a concurrent transaction locks the task row (in-flight cancel)
-	// and after it commits state='cancelled', escalateCriticalProblem must not recreate the card.
+	// and after it commits state='cancelled', neither escalateCriticalProblem nor reconcileUnavailableReaders
+	// may recreate the card or emit a grouped reader-watch alert.
+	lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id='stopped-duty-bot', opened_at=now()-interval '2 hours' WHERE id=$1`, orphanProblemID)
 	var staleProblem db.Problem
 	if err := e.appStore.Read(e.ctx, nil, func(q *Request) (err error) {
 		staleProblem, err = q.db().ProblemGet(q.ctx(), orphanProblemID)
 		return err
 	}); err != nil {
+		t.Fatal(err)
+	}
+	var groupedBefore, readerWatchBefore int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+		(SELECT count(*) FROM question WHERE state='open' AND task_id IS NULL),
+		(SELECT count(*) FROM problem WHERE state='open' AND source='reader-watch')`).
+		Scan(&groupedBefore, &readerWatchBefore); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := e.ownerStore.pool.Begin(e.ctx)
@@ -816,10 +825,13 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := e.appStore.Write(e.ctx, nil, []string{"problems:watch"}, func(q *Request) error {
+		if _, err := reconcileUnavailableReaders(q, time.Now()); err != nil {
+			return err
+		}
 		return escalateCriticalProblem(q, staleProblem)
 	}); err != nil {
 		_ = tx.Rollback(e.ctx)
-		t.Fatalf("escalateCriticalProblem under concurrent task lock: %v", err)
+		t.Fatalf("watchdog under concurrent task lock: %v", err)
 	}
 	if _, err := tx.Exec(e.ctx, `UPDATE task SET state='cancelled' WHERE id=$1`, orphanTaskID); err != nil {
 		_ = tx.Rollback(e.ctx)
@@ -832,16 +844,6 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 		return escalateCriticalProblem(q, staleProblem)
 	}); err != nil {
 		t.Fatalf("escalateCriticalProblem after task cancelled: %v", err)
-	}
-	// Assign a stopped bot owner (no bot row, no fallback duty bot) and aged opened_at so reconcileUnavailableReaders
-	// would emit a grouped reader-watch owner alert if the cancelled delivery-nonconvergence Problem were not filtered.
-	lifecycleSQL(t, e, `UPDATE problem SET owner_bot_id='stopped-duty-bot', opened_at=now()-interval '2 hours' WHERE id=$1`, orphanProblemID)
-	var groupedBefore, readerWatchBefore int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
-		(SELECT count(*) FROM question WHERE state='open' AND task_id IS NULL),
-		(SELECT count(*) FROM problem WHERE state='open' AND source='reader-watch')`).
-		Scan(&groupedBefore, &readerWatchBefore); err != nil {
-		t.Fatal(err)
 	}
 	if err := e.appStore.Write(e.ctx, nil, []string{"problems:watch"}, problemsWatch); err != nil {
 		t.Fatal(err)
