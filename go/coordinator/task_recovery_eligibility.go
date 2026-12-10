@@ -138,8 +138,9 @@ func problemRecoveryRetryEligible(q *Request, p db.Problem) bool {
 	if err != nil {
 		return false
 	}
-	operatorRetry := taskAwaitingRecovery(t)
-	actions, err := evaluateRecoveryActions(q, t, latest, kind, []string{"retry"}, true, operatorRetry, "", "")
+	closedProblem := isClosedChangeProblem(p, kind)
+	operatorRetry := taskAwaitingRecovery(t) || closedProblem
+	actions, err := evaluateRecoveryActions(q, p, t, latest, kind, []string{"retry"}, true, operatorRetry, "", "")
 	return err == nil && len(actions) == 1 && actions[0].Status == "eligible"
 }
 
