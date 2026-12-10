@@ -94,11 +94,12 @@ function readinessWaitingLabel(hostId: string, entry: ReadinessProbe, problems: 
   if (entry.state !== 'failed') return undefined;
   const match = problems.find(p => {
     if (!problemWaitingOnYou(p) || !p.ownerPaused) return false;
-    const data = p.data as { hostId?: unknown; check?: unknown; projectId?: unknown; harness?: unknown; accountId?: unknown } | null | undefined;
+    const data = p.data as { hostId?: unknown; check?: unknown; projectId?: unknown; harness?: unknown; accountId?: unknown; target?: unknown } | null | undefined;
     if (data?.hostId !== hostId || data?.check !== entry.check) return false;
-    if (entry.project && data.projectId && data.projectId !== entry.project) return false;
-    if (entry.harness && data.harness && data.harness !== entry.harness) return false;
-    if (entry.account && data.accountId && data.accountId !== entry.account) return false;
+    if ((entry.project ?? '') !== (typeof data.projectId === 'string' ? data.projectId : '')) return false;
+    if ((entry.harness ?? '') !== (typeof data.harness === 'string' ? data.harness : '')) return false;
+    if ((entry.account ?? '') !== (typeof data.accountId === 'string' ? data.accountId : '')) return false;
+    if (typeof data.target === 'string' && (entry.target ?? '').toLowerCase() !== data.target.toLowerCase()) return false;
     return true;
   });
   return match ? problemPausedOwnerLabel(match) : undefined;

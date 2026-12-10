@@ -768,7 +768,8 @@ func (q *Queries) ProblemQuietWake(ctx context.Context, arg ProblemQuietWakePara
 }
 
 const problemReassignOwner = `-- name: ProblemReassignOwner :exec
-UPDATE problem SET owner_bot_id = $1::text, phase_at = now(), woken_at = NULL,
+UPDATE problem SET owner_bot_id = $1::text, woken_at = NULL,
+ data = jsonb_set(coalesce(data, '{}'::jsonb), '{readerMovedAt}', to_jsonb(now()), true),
  wake_reason = CASE WHEN phase <> 'snoozed' THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
 WHERE id = $2 AND state = 'open'
 `
@@ -1058,7 +1059,7 @@ func (q *Queries) ProblemUpdate(ctx context.Context, arg ProblemUpdateParams) er
 
 const problemsBotAddressees = `-- name: ProblemsBotAddressees :many
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until,
- GREATEST(p.opened_at, p.phase_at)::timestamptz AS reader_since,
+ GREATEST(p.opened_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.opened_at))::timestamptz AS reader_since,
  coalesce(br.name, '')::text AS owner_name,
  coalesce(b.director, '')::text AS owner_director,
  (b.id IS NULL OR b.tombstoned_at IS NOT NULL)::boolean AS owner_stopped,
@@ -1073,9 +1074,9 @@ SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.s
    SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open'
  )::boolean AS has_open_escalation
 FROM problem p
-LEFT JOIN bot b ON b.id = p.owner_bot_id
+JOIN bot b ON b.id = p.owner_bot_id
 LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
-WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL
+WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
 ORDER BY p.seq
 `

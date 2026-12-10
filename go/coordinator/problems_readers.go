@@ -36,20 +36,29 @@ type recoveryBlockedRecord struct {
 // When a bot addressee is paused, stopped, or silent past its escalation time, the item moves to
 // another running bot with the same duty if one exists, otherwise to the owner via one grouped
 // unowned critical Problem per root cause (reusing the existing critical SLA escalation path).
-func reconcileUnavailableReaders(q *Request, now time.Time) error {
+func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, error) {
 	duties, err := problemDuties(q)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	// Read bot availability with deleted rows visible so tombstoned (stopped) bots are detected
+	// accurately by tombstoned_at IS NOT NULL with their real name and director.
+	if err := q.db().TxShowDeleted(q.ctx(), "on"); err != nil {
+		return nil, err
 	}
 	problems, err := q.db().ProblemsBotAddressees(q.ctx())
-	if err != nil {
-		return err
+	var questions []db.QuestionsBotAddresseesRow
+	if err == nil {
+		questions, err = q.db().QuestionsBotAddressees(q.ctx())
 	}
-	questions, err := q.db().QuestionsBotAddressees(q.ctx())
+	if resetErr := q.db().TxShowDeleted(q.ctx(), "off"); resetErr != nil && err == nil {
+		err = resetErr
+	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 
+	groupedIDs := map[string]bool{}
 	groups := map[string]*readerUnavailableGroup{}
 	addGroup := func(cause, botName, probCode, qCode, detail string) {
 		g := groups[cause]
@@ -88,22 +97,23 @@ func reconcileUnavailableReaders(q *Request, now time.Time) error {
 		ownerID := deref(p.OwnerBotID)
 		if nextBot := nextRunningDutyBot(q, duties, deref(p.ProjectID), ownerID); nextBot != "" {
 			if err := q.db().ProblemReassignOwner(q.ctx(), db.ProblemReassignOwnerParams{ID: p.ID, OwnerBotID: nextBot}); err != nil {
-				return err
+				return nil, err
 			}
 			if err := audit(q, "problem:"+problemCode(p.Seq), "owner_bot_id", ownerID, nextBot, auditExtra{
 				ProjectID: p.ProjectID, Reason: "reader " + reason,
 			}); err != nil {
-				return err
+				return nil, err
 			}
 			wokeBots = true
 			continue
 		}
 		botName := firstString(p.OwnerName, ownerID)
 		code := problemCode(p.Seq)
+		groupedIDs[p.ID] = true
 		if reason == "paused" && p.Source == "task-recovery" {
 			actions, allBlocked, err := evaluateTaskRecoveryAllBlocked(q, dbProblemFromAddressee(p))
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if allBlocked {
 				note := formatRecoveryBlockedNote(botName, actions)
@@ -115,7 +125,7 @@ func reconcileUnavailableReaders(q *Request, now time.Time) error {
 				if err := q.db().ProblemRecordRecoveryBlocked(q.ctx(), db.ProblemRecordRecoveryBlockedParams{
 					ID: p.ID, Note: note, RecoveryBlocked: jsonBytes(rec),
 				}); err != nil {
-					return err
+					return nil, err
 				}
 				addGroup("recovery-blocked", botName, code, "", fmt.Sprintf("%s (%s): %s", code, botName, note))
 				continue
@@ -131,12 +141,12 @@ func reconcileUnavailableReaders(q *Request, now time.Time) error {
 		}
 		if nextBot := nextRunningDutyBot(q, duties, deref(row.ProjectID), row.BotID); nextBot != "" {
 			if err := q.db().QuestionReassignBot(q.ctx(), db.QuestionReassignBotParams{Holder: "bot:" + nextBot, ID: row.ID}); err != nil {
-				return err
+				return nil, err
 			}
 			if err := audit(q, "question:"+row.ID, "addressed_to", "bot:"+row.BotID, "bot:"+nextBot, auditExtra{
 				ProjectID: row.ProjectID, Reason: "reader " + reason,
 			}); err != nil {
-				return err
+				return nil, err
 			}
 			wokeBots = true
 			continue
@@ -150,7 +160,7 @@ func reconcileUnavailableReaders(q *Request, now time.Time) error {
 
 	held, err := q.db().ProblemsOpenOf(q.ctx(), db.ProblemsOpenOfParams{Prefix: ptr(readerUnavailablePrefix)})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	openByCause := make(map[string]string, len(held))
 	for _, h := range held {
@@ -193,29 +203,29 @@ func reconcileUnavailableReaders(q *Request, now time.Time) error {
 		if id, ok := openByCause[cause]; ok {
 			existing, err := q.db().ProblemGet(q.ctx(), id)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			data, err := problemData(readerWatchSource, prob)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
 				ID: id, Text: &text, Data: data, Severity: ptr(string(contract.ProblemSeverityCritical)),
 			}); err != nil {
-				return err
+				return nil, err
 			}
 			// If the grouped notice changed while an older escalation is still open, withdraw the stale card
 			// so ProblemsCriticalDue raises an updated grouped card in the same pass.
 			if existing.Text != text && existing.QuestionID != nil {
 				if err := questionsWithdraw(q, []string{*existing.QuestionID}); err != nil {
-					return err
+					return nil, err
 				}
 			}
 			delete(openByCause, cause)
 			continue
 		}
 		if err := problemRaise(q, readerWatchSource, prob); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
@@ -226,10 +236,10 @@ func reconcileUnavailableReaders(q *Request, now time.Time) error {
 		}
 		slices.Sort(gone)
 		if err := problemsCloseIDs(q, gone, "cleared"); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return groupedIDs, nil
 }
 
 func readerUnavailableReason(paused, stopped, active, hasAction bool, since, now time.Time, threshold time.Duration) string {
@@ -251,8 +261,9 @@ func nextRunningDutyBot(q *Request, duties []problemDuty, projectID, excludeBotI
 		if d.paused || d.bot == excludeBotID {
 			continue
 		}
-		if projectID != "" && q.app != nil {
-			if p := q.peopleSnapshot().person(d.director); p != nil && !mayAccessProjectID(p, projectID) {
+		if q.app != nil {
+			p := q.peopleSnapshot().person(d.director)
+			if p == nil || isViewer(p) || (d.project != "" && !mayAccessProjectID(p, d.project)) || (projectID != "" && !mayAccessProjectID(p, projectID)) {
 				continue
 			}
 		}

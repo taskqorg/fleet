@@ -184,7 +184,7 @@ ORDER BY p.id FOR UPDATE OF p SKIP LOCKED;
 -- name: ProblemsBotAddressees :many
 -- Open non-snoozed Problems owned by a bot, with the bot's availability for reader-availability checks.
 SELECT p.*,
- GREATEST(p.opened_at, p.phase_at)::timestamptz AS reader_since,
+ GREATEST(p.opened_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.opened_at))::timestamptz AS reader_since,
  coalesce(br.name, '')::text AS owner_name,
  coalesce(b.director, '')::text AS owner_director,
  (b.id IS NULL OR b.tombstoned_at IS NOT NULL)::boolean AS owner_stopped,
@@ -199,9 +199,9 @@ SELECT p.*,
    SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open'
  )::boolean AS has_open_escalation
 FROM problem p
-LEFT JOIN bot b ON b.id = p.owner_bot_id
+JOIN bot b ON b.id = p.owner_bot_id
 LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
-WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL
+WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
 ORDER BY p.seq;
 
@@ -227,7 +227,8 @@ WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.addressed_to LIKE 'bot:
 ORDER BY q.asked_at, q.seq;
 
 -- name: ProblemReassignOwner :exec
-UPDATE problem SET owner_bot_id = @owner_bot_id::text, phase_at = now(), woken_at = NULL,
+UPDATE problem SET owner_bot_id = @owner_bot_id::text, woken_at = NULL,
+ data = jsonb_set(coalesce(data, '{}'::jsonb), '{readerMovedAt}', to_jsonb(now()), true),
  wake_reason = CASE WHEN phase <> 'snoozed' THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
 WHERE id = @id AND state = 'open';
 
