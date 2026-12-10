@@ -311,12 +311,9 @@ func tagString(tags map[string]json.RawMessage, key string) string {
 	return s
 }
 
-func knownBrowserTarget(op string) bool {
-	if _, ok := operations[op]; ok {
-		return true
-	}
+func browserDepartureTarget(op string) bool {
 	switch op {
-	case "POST /api/tools", "GET /{screen...}", "GET /ui-release.json", "GET /api/results/{id}":
+	case "home_view", "balance_summary", "GET /{screen...}", "GET /ui-release.json", "GET /api/results/{id}":
 		return true
 	}
 	return false
@@ -325,7 +322,8 @@ func knownBrowserTarget(op string) bool {
 // parseBrowserDeparture accepts only explicitly classified, traced page-departure interruptions so missing evidence or
 // pagehide alone never suppresses a Bugsink error report.
 func parseBrowserDeparture(ev, tags map[string]json.RawMessage) (browserDeparture, bool) {
-	if tagString(tags, "source") != "request-departure" || tagString(tags, "document_departure") != "pagehide" {
+	if tagString(tags, "source") != "request-departure" || tagString(tags, "document_departure") != "pagehide" ||
+		tagString(tags, "departure_evidence") != "signal_abort" {
 		return browserDeparture{}, false
 	}
 	traceID := tagString(tags, "trace_id")
@@ -333,7 +331,7 @@ func parseBrowserDeparture(ev, tags map[string]json.RawMessage) (browserDepartur
 		return browserDeparture{}, false
 	}
 	operation := tagString(tags, "operation")
-	if !knownBrowserTarget(operation) {
+	if !browserDepartureTarget(operation) {
 		return browserDeparture{}, false
 	}
 	failure := tagString(tags, "failure")
@@ -341,11 +339,14 @@ func parseBrowserDeparture(ev, tags map[string]json.RawMessage) (browserDepartur
 	status := tagString(tags, "status")
 	switch failure {
 	case "transport":
-		if replyStage != "" || status != "" {
+		if _, present := tags["reply_stage"]; present {
+			return browserDeparture{}, false
+		}
+		if _, present := tags["status"]; present {
 			return browserDeparture{}, false
 		}
 	case "reply":
-		if replyStage != "body_read" && replyStage != "body_aborted" {
+		if replyStage != "body_aborted" {
 			return browserDeparture{}, false
 		}
 		code, err := strconv.Atoi(status)

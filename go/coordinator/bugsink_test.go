@@ -123,22 +123,15 @@ func TestTunnelBrowserDeparture(t *testing.T) {
 			name: "transport pagehide",
 			tags: map[string]string{
 				"source": "request-departure", "operation": "home_view", "failure": "transport",
-				"trace_id": trace2, "document_departure": "pagehide",
+				"trace_id": trace2, "document_departure": "pagehide", "departure_evidence": "signal_abort",
 			},
-		},
-		{
-			name: "reply body_read pagehide",
-			tags: map[string]string{
-				"source": "request-departure", "operation": "balance_summary", "failure": "reply",
-				"reply_stage": "body_read", "status": "200", "trace_id": trace1, "document_departure": "pagehide",
-			},
-			wantStage: "body_read", wantCode: "200",
 		},
 		{
 			name: "reply body_aborted pagehide",
 			tags: map[string]string{
 				"source": "request-departure", "operation": "balance_summary", "failure": "reply",
 				"reply_stage": "body_aborted", "status": "200", "trace_id": trace1, "document_departure": "pagehide",
+				"departure_evidence": "signal_abort",
 			},
 			wantStage: "body_aborted", wantCode: "200",
 		},
@@ -177,52 +170,89 @@ func TestTunnelBrowserDeparture(t *testing.T) {
 	// True failures and incomplete departure evidence must still be forwarded to Bugsink.
 	for _, tc := range []struct {
 		name string
-		tags map[string]string
+		tags map[string]any
 	}{
 		{
 			name: "request-edge with pagehide alone",
-			tags: map[string]string{
+			tags: map[string]any{
 				"source": "request-edge", "operation": "home_view", "failure": "transport",
 				"trace_id": trace2, "document_departure": "pagehide",
 			},
 		},
 		{
 			name: "true transport without departure",
-			tags: map[string]string{"source": "request-edge", "operation": "home_view", "failure": "transport", "trace_id": trace2},
+			tags: map[string]any{"source": "request-edge", "operation": "home_view", "failure": "transport", "trace_id": trace2},
+		},
+		{
+			name: "legacy departure without signal evidence",
+			tags: map[string]any{
+				"source": "request-departure", "operation": "home_view", "failure": "transport",
+				"trace_id": trace2, "document_departure": "pagehide",
+			},
+		},
+		{
+			name: "transport with numeric status",
+			tags: map[string]any{
+				"source": "request-departure", "operation": "home_view", "failure": "transport", "status": 502,
+				"trace_id": trace2, "document_departure": "pagehide", "departure_evidence": "signal_abort",
+			},
+		},
+		{
+			name: "transport with null reply stage",
+			tags: map[string]any{
+				"source": "request-departure", "operation": "home_view", "failure": "transport", "reply_stage": nil,
+				"trace_id": trace2, "document_departure": "pagehide", "departure_evidence": "signal_abort",
+			},
+		},
+		{
+			name: "body read failure during departure",
+			tags: map[string]any{
+				"source": "request-departure", "operation": "balance_summary", "failure": "reply",
+				"reply_stage": "body_read", "status": "200", "trace_id": trace1, "document_departure": "pagehide",
+				"departure_evidence": "signal_abort",
+			},
 		},
 		{
 			name: "http 502 even if tagged request-departure",
-			tags: map[string]string{
+			tags: map[string]any{
 				"source": "request-departure", "operation": "home_view", "failure": "http",
-				"status": "502", "trace_id": trace2, "document_departure": "pagehide",
+				"status": "502", "trace_id": trace2, "document_departure": "pagehide", "departure_evidence": "signal_abort",
 			},
 		},
 		{
 			name: "json_parse reply cannot be departure",
-			tags: map[string]string{
+			tags: map[string]any{
 				"source": "request-departure", "operation": "balance_summary", "failure": "reply",
 				"reply_stage": "json_parse", "status": "200", "trace_id": trace1, "document_departure": "pagehide",
+				"departure_evidence": "signal_abort",
 			},
 		},
 		{
 			name: "missing trace_id stays forwarded",
-			tags: map[string]string{
+			tags: map[string]any{
 				"source": "request-departure", "operation": "home_view", "failure": "transport",
-				"document_departure": "pagehide",
+				"document_departure": "pagehide", "departure_evidence": "signal_abort",
 			},
 		},
 		{
 			name: "all-zero trace_id stays forwarded",
-			tags: map[string]string{
+			tags: map[string]any{
 				"source": "request-departure", "operation": "home_view", "failure": "transport",
-				"trace_id": strings.Repeat("0", 32), "document_departure": "pagehide",
+				"trace_id": strings.Repeat("0", 32), "document_departure": "pagehide", "departure_evidence": "signal_abort",
 			},
 		},
 		{
 			name: "unknown operation stays forwarded",
-			tags: map[string]string{
+			tags: map[string]any{
 				"source": "request-departure", "operation": "unknown_op", "failure": "transport",
-				"trace_id": trace2, "document_departure": "pagehide",
+				"trace_id": trace2, "document_departure": "pagehide", "departure_evidence": "signal_abort",
+			},
+		},
+		{
+			name: "write operation stays forwarded",
+			tags: map[string]any{
+				"source": "request-departure", "operation": "task_create", "failure": "transport",
+				"trace_id": trace2, "document_departure": "pagehide", "departure_evidence": "signal_abort",
 			},
 		},
 	} {

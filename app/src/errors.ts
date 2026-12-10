@@ -14,10 +14,11 @@ type RequestTarget = keyof Ops | 'POST /api/tools' | 'GET /{screen...}' | 'GET /
 type ReplyStage = 'body_read' | 'body_aborted' | 'json_parse' | 'shape' | 'unknown';
 type EdgeFailure = {
   target: RequestTarget; kind: 'transport' | 'http' | 'reply'; status?: number; traceId?: string;
-  replyStage?: ReplyStage; departed?: boolean;
+  replyStage?: ReplyStage; pagehide?: boolean; departed?: boolean;
 };
-const responseTraces = new WeakMap<object, { traceId: string; canObserveDeparture: boolean }>();
-let documentDeparted = false;
+const responseTraces = new WeakMap<object, { traceId: string; observesPagehide: boolean; departureSignal?: AbortSignal }>();
+const departure = new AbortController();
+const departureReason = new DOMException('Fleet document departed', 'AbortError');
 
 let ignored: (e: unknown) => boolean = () => false;
 const enabled = typeof window !== 'undefined' && !!bugsink.web;
@@ -29,7 +30,7 @@ let release: () => string | null = () => null;
 export function configureErrors(o: { ignore: (e: unknown) => boolean; release: () => string | null }) { ignored = o.ignore; release = o.release; }
 
 if (enabled) {
-  window.addEventListener('pagehide', event => { if (!event.persisted) documentDeparted = true; });
+  window.addEventListener('pagehide', event => { if (!event.persisted) departure.abort(departureReason); });
   const dedupe = dedupeIntegration();
   init({
     dsn: bugsink.web, tunnel: '/api/errors', environment: 'production',
@@ -71,7 +72,8 @@ if (enabled) {
           tags: { source: departed ? 'request-departure' : 'request-edge', operation: edge.target, failure: edge.kind,
             ...(edge.traceId ? { trace_id: edge.traceId } : {}),
             ...(edge.replyStage ? { reply_stage: edge.replyStage } : {}),
-            ...(departed ? { document_departure: 'pagehide' } : {}),
+            ...(edge.pagehide ? { document_departure: 'pagehide' } : {}),
+            ...(departed ? { departure_evidence: 'signal_abort' } : {}),
             ...(edge.status === undefined ? {} : { status: String(edge.status) }) },
         };
       }
@@ -102,7 +104,7 @@ export function objectReply(data: unknown): data is Record<string, unknown> {
   return data !== null && typeof data === 'object' && !Array.isArray(data);
 }
 
-export function classifyReplyRejection(error: unknown): ReplyStage {
+function classifyReplyRejection(error: unknown): ReplyStage {
   if (error instanceof SyntaxError) return 'json_parse';
   if (error instanceof TypeError) return 'body_read';
   if (error instanceof DOMException && error.name === 'AbortError') return 'body_aborted';
@@ -120,15 +122,16 @@ function ignoreResponse(r: FleetResponse) {
     || [401, 403, 407, 499].includes(r.status) || r.headers.get('cf-mitigated') === 'challenge';
 }
 
-export function reportFleetReply(target: RequestTarget, r: FleetResponse, data: unknown, signal?: AbortSignal, replyStage?: ReplyStage) {
+export function reportFleetReply(target: RequestTarget, r: FleetResponse, data: unknown, signal?: AbortSignal, rejection?: { error: unknown }) {
   if (!enabled || signal?.aborted || ignoreResponse(r)) return;
   const trace = responseTraces.get(r);
   const traceId = trace?.traceId;
   if (r.ok) {
     if (data === undefined) {
-      const interrupted = replyStage === 'body_read' || replyStage === 'body_aborted';
+      const replyStage = rejection ? classifyReplyRejection(rejection.error) : 'shape';
       captureEdge({ target, kind: 'reply', status: r.status, traceId, replyStage: traceId ? replyStage : undefined,
-        departed: interrupted && !!trace?.canObserveDeparture && documentDeparted });
+        pagehide: trace?.observesPagehide && departure.signal.aborted,
+        departed: trace?.departureSignal?.reason === departureReason && rejection?.error === departureReason });
     }
     return;
   }
@@ -150,14 +153,20 @@ export async function fleetFetch(target: RequestTarget, url: string, init: Reque
       init = { ...init, headers };
     }
   }
-  const canObserveDeparture = !!traceId && !init.keepalive && !documentDeparted;
+  const observesPagehide = !!traceId && !init.keepalive && !departure.signal.aborted;
+  const callerSignal = init.signal;
+  // Only abandon the affected read operations and GET probes. Writes retain their original signal.
+  const cancellableRead = target === 'home_view' || target === 'balance_summary' || target.startsWith('GET ');
+  const departureSignal = observesPagehide && cancellableRead
+    ? (callerSignal ? AbortSignal.any([callerSignal, departure.signal]) : departure.signal) : undefined;
   try {
-    const response = await fetch(url, init);
-    if (traceId) responseTraces.set(response, { traceId, canObserveDeparture });
+    const response = await fetch(url, departureSignal ? { ...init, signal: departureSignal } : init);
+    if (traceId) responseTraces.set(response, { traceId, observesPagehide, departureSignal });
     return response;
   } catch (error) {
-    if (!init.signal?.aborted && !(error instanceof DOMException && error.name === 'AbortError')) {
-      captureEdge({ target, kind: 'transport', traceId, departed: canObserveDeparture && documentDeparted && error instanceof TypeError });
+    const departed = departureSignal?.reason === departureReason && error === departureReason;
+    if (!callerSignal?.aborted && (departed || !(error instanceof DOMException && error.name === 'AbortError'))) {
+      captureEdge({ target, kind: 'transport', traceId, departed, pagehide: observesPagehide && departure.signal.aborted });
     }
     throw error;
   }
@@ -178,11 +187,15 @@ export async function fleetRead(target: RequestTarget, url: string, init: Reques
 
 export async function resultJSON(r: Response): Promise<unknown> {
   let data: unknown;
+  let rejection: { error: unknown } | undefined;
   try {
     data = await r.json();
     return data;
+  } catch (error) {
+    rejection = { error };
+    throw error;
   } finally {
-    if (r.ok) reportFleetReply('GET /api/results/{id}', r, objectReply(data) ? data : undefined);
+    if (r.ok) reportFleetReply('GET /api/results/{id}', r, objectReply(data) ? data : undefined, undefined, rejection);
   }
 }
 

@@ -41,9 +41,13 @@ async function servedAssets(): Promise<string | null> {
     const target = 'GET /{screen...}';
     const r = await fleetRead(target, '/home', { cache: 'no-store', credentials: 'same-origin', headers: { accept: 'text/html' } });
     if (!r.ok) return null;
-    const html = r.headers.get('content-type')?.startsWith('text/html') ? await r.text().catch(() => '') : '';
+    let rejection: { error: unknown } | undefined;
+    const html = r.headers.get('content-type')?.startsWith('text/html') ? await r.text().catch(error => {
+      rejection = { error };
+      return '';
+    }) : '';
     const assets = assetsOf(html);
-    reportFleetReply(target, r, assets || undefined);
+    reportFleetReply(target, r, assets || undefined, undefined, rejection);
     return assets || null;
   } catch { return null; }
 }
@@ -54,8 +58,10 @@ export async function probeSiteRelease(): Promise<boolean> {
     const target = 'GET /ui-release.json';
     const r = await fleetRead(target, '/ui-release.json', { cache: 'no-store', credentials: 'same-origin' });
     if (!r.ok) return false;
-    void r.json().catch(() => undefined).then((data: unknown) => {
+    void r.json().then((data: unknown) => {
       reportFleetReply(target, r, objectReply(data) && typeof data.version === 'string' ? data : undefined);
+    }, error => {
+      reportFleetReply(target, r, undefined, undefined, { error });
     });
     return true;
   } catch { return false; }
