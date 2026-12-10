@@ -297,10 +297,28 @@ func oldestDueOf(cs []*kitClaim) time.Time {
 	return oldest
 }
 
-func (k *workKit) finishPassBusy(q *kitQueue, now time.Time, pb *kitPassBusy) {
+func (k *workKit) finishPassBusy(ctx context.Context, q *kitQueue, now time.Time, pb *kitPassBusy) {
 	pb.mu.Lock()
 	hadSkip, oldestDue, lock := pb.hadSkip, pb.oldestDue, pb.lock
 	pb.mu.Unlock()
+	if hadSkip && !oldestDue.IsZero() {
+		// Re-check the current oldest due item after the pass so a wake that was
+		// concurrently resolved or rescheduled after selection cannot trigger a false stall.
+		var still []*kitClaim
+		if err := k.read(ctx, func(r *Request) error {
+			var err error
+			still, err = q.Due(r, now, 1)
+			return err
+		}); err == nil {
+			if len(still) == 0 {
+				hadSkip = false
+				oldestDue = time.Time{}
+				lock = ""
+			} else if !still[0].DueAt.IsZero() {
+				oldestDue = still[0].DueAt
+			}
+		}
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	h := k.health[q.Name]
@@ -414,7 +432,7 @@ func (k *workKit) passQueue(ctx context.Context, q *kitQueue) error {
 	pb := &kitPassBusy{}
 	stepErr, bookErr := k.run(context.WithValue(ctx, kitPassBusyKey{}, pb), q, now, claims)
 	if ctx.Err() == nil {
-		k.finishPassBusy(q, now, pb)
+		k.finishPassBusy(ctx, q, now, pb)
 	}
 	if bookErr != nil {
 		k.sick(q, now)

@@ -31,7 +31,7 @@ const (
 
 var (
 	taskWakeOverdueAfter = 30 * time.Second
-	taskWakeLockTimeout  = 5 * time.Second
+	taskWakeLockTimeout  = 15 * time.Second
 )
 
 func init() {

@@ -4265,4 +4265,101 @@ func TestWorkStalledPartialStarvation(t *testing.T) {
 	if f, ok := workStalled(e.app); ok {
 		t.Fatalf("work-stalled did not clear after overdue wake committed: %+v", f)
 	}
+
+	// A stale claim resolved concurrently after selection must not raise a false work-stalled finding on busy skip.
+	staleTask, staleSid, staleRun := newID(), newID(), newID()
+	lifecycleTask(t, e, staleTask, staleSid, staleRun, "succeeded")
+	lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, staleRun)
+	lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,next_attempt_at) VALUES($1,'task',$2,$2,$3)`,
+		"task:"+staleTask, staleTask, oldDue)
+	staleQ := &kitQueue{
+		Name:   "stale-claim-test",
+		Period: 5 * time.Second,
+		Limit:  10,
+		Due:    taskWakesDue,
+		Step: func(r *Request, _ time.Time, c *kitClaim) error {
+			// Simulate another writer finishing the wake after selection, right before this step skips on a busy lock.
+			lifecycleSQL(t, e, `UPDATE task_wake SET disposition='done' WHERE id=$1`, c.Key)
+			return fmt.Errorf("%w: %w", errKitSkip, advisoryBusyError(DISPATCH))
+		},
+		Retry: kitRetry{Table: "task_wake", Key: "id", Guard: "disposition IS NULL AND revision=$5 AND attempts=$2-1", Class: func(error) string { return "err" }},
+	}
+	k.queues = append(k.queues, staleQ)
+	k.health[staleQ.Name] = &kitHealthState{}
+	if err := k.passQueue(ctx, staleQ); err != nil {
+		t.Fatal(err)
+	}
+	if f, ok := workStalled(e.app); ok {
+		t.Fatalf("stale resolved claim raised false work-stalled finding: %+v", f)
+	}
+}
+
+// Requirement: under mixed GLOBAL, DISPATCH, and GLOBAL+DISPATCH contention, an overdue wake commits within two passes
+// without deadlocking with GLOBAL->DISPATCH writers.
+// Risk: mixed contention or lock-order retries starve the wake or deadlock with canonical GLOBAL->DISPATCH writers.
+func TestTaskWakeOverdueUnderMixedContention(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
+	defer cancel()
+
+	task, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, run, "succeeded")
+	lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, run)
+	lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,next_attempt_at) VALUES($1,'task',$2,$2,now()-interval '2 minutes')`,
+		"task:"+task, task)
+
+	var stopWriters atomic.Bool
+	var writersWG sync.WaitGroup
+	var writerErr atomic.Value
+	recordErr := func(err error) {
+		if err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+			writerErr.CompareAndSwap(nil, err)
+		}
+	}
+	startContender := func(locks []string, hold time.Duration) {
+		writersWG.Add(1)
+		go func() {
+			defer writersWG.Done()
+			for !stopWriters.Load() && ctx.Err() == nil {
+				err := e.appStore.Write(ctx, nil, locks, func(*Request) error {
+					time.Sleep(hold)
+					return nil
+				})
+				recordErr(err)
+				time.Sleep(5 * time.Millisecond)
+			}
+		}()
+	}
+	startContender([]string{DISPATCH}, 35*time.Millisecond)
+	startContender([]string{GLOBAL}, 35*time.Millisecond)
+	startContender([]string{GLOBAL, DISPATCH}, 25*time.Millisecond)
+	t.Cleanup(func() {
+		stopWriters.Store(true)
+		cancel()
+		writersWG.Wait()
+	})
+
+	k := newWorkKit(e.app, time.Now, 1)
+	var disp *string
+	var attempts int
+	for range 2 {
+		if err := k.passQueue(ctx, k.queue(taskWakeQueue)); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.ownerStore.pool.QueryRow(ctx, `SELECT disposition, attempts FROM task_wake WHERE id=$1`, "task:"+task).Scan(&disp, &attempts); err != nil {
+			t.Fatal(err)
+		}
+		if disp != nil {
+			break
+		}
+	}
+	stopWriters.Store(true)
+	writersWG.Wait()
+
+	if err := writerErr.Load(); err != nil {
+		t.Fatalf("concurrent writer failed under mixed contention: %v", err)
+	}
+	if disp == nil || attempts != 0 {
+		t.Fatalf("overdue wake did not commit within two passes under mixed contention: disposition=%v attempts=%d", disp, attempts)
+	}
 }
