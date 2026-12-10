@@ -171,19 +171,20 @@ func (a *App) setReadinessTargets(targets map[string][]contract.HostReadinessTar
 	a.envMu.Unlock()
 }
 
+// envMatchesRepo matches Access's repository-to-environment rule: an omitted repo selector matches
+// every repository, while an explicit selector (including "") requires an exact repository ID match.
+func envMatchesRepo(env projectEnvironment, repoID string) bool {
+	return env.Repo == nil || *env.Repo == repoID
+}
+
 func readinessReposForEnv(cfg runSettings, env projectEnvironment) []projectRepo {
-	if len(cfg.Repos) == 0 {
-		return nil
-	}
-	if env.Repo != nil && *env.Repo != "" {
-		for _, r := range cfg.Repos {
-			if r.ID == *env.Repo {
-				return []projectRepo{r}
-			}
+	var out []projectRepo
+	for _, r := range cfg.Repos {
+		if envMatchesRepo(env, r.ID) {
+			out = append(out, r)
 		}
-		return nil
 	}
-	return cfg.Repos
+	return out
 }
 
 func readinessHarnessLabel(h string) string {

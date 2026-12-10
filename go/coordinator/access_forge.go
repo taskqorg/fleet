@@ -83,7 +83,7 @@ func accessForgeLogins(q *Request) ([]contract.AccessItem, error) {
 				needs[key] = n
 			}
 			for _, e := range s.Environments {
-				if e.Repo == nil || *e.Repo == r.ID {
+				if envMatchesRepo(e, r.ID) {
 					n.hosts[e.HostID] = true
 				}
 			}

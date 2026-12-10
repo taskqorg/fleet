@@ -246,6 +246,9 @@ func (c *hostReadinessCache) observeAll(
 				checkout = *t.CheckoutPath
 			}
 			key := worktreeProbeKey{project: t.Project, checkout: checkout, harness: b.Harness, account: name}
+			if activeKeys[key] {
+				continue
+			}
 			activeKeys[key] = true
 			sig := sessions + "|" + checkout + "|" + b.Executable + "|" + ver
 			out = append(out, c.observeWorktreeWrite(key, sig, sessions, checkout, now))

@@ -480,4 +480,14 @@ func TestReadinessRetirementAndPausedOwnerAvailability(t *testing.T) {
 	if !found {
 		t.Fatalf("raised problem %s not returned by problems_list", raisedID)
 	}
+
+	// Verify envMatchesRepo / readinessReposForEnv matches Access: omitted repo selects all repos, explicitly empty "" selects none unless a repo has ID "".
+	reposCfg := runSettings{Repos: []projectRepo{{ID: "main"}, {ID: "secondary"}}}
+	if got := readinessReposForEnv(reposCfg, projectEnvironment{HostID: host, Repo: nil}); len(got) != 2 {
+		t.Fatalf("omitted repo matched %d repos, want 2", len(got))
+	}
+	emptyRepo := ""
+	if got := readinessReposForEnv(reposCfg, projectEnvironment{HostID: host, Repo: &emptyRepo}); len(got) != 0 {
+		t.Fatalf("explicitly empty repo matched %d repos, want 0", len(got))
+	}
 }
