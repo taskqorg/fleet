@@ -506,6 +506,20 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 				if !strings.Contains(tgSummary, "not checked: "+failedSummary) {
 					t.Fatalf("telegram acceptance summary omitted failed-check warning: %q", tgSummary)
 				}
+				// A 5,000-char multiline failed summary stays bounded for Telegram closing edits.
+				tgData.FailedCheckSummary = strings.Repeat("Check failed on line.\n", 250)
+				if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+					var err error
+					tgSummary, err = telegramAcceptanceSummary(q, db.TelegramPrivateDecisionsRow{
+						ID: *recoverReply.QuestionId, Text: qText,
+					}, tgData, "en")
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(tgSummary, "not checked: Check failed on line.") || len([]rune(tgSummary)) > 1000 {
+					t.Fatalf("telegram acceptance summary was not bounded: len=%d", len([]rune(tgSummary)))
+				}
 			}
 
 			// Human operator can accept the offer and complete the task.

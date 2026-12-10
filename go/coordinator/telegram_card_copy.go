@@ -311,7 +311,7 @@ func telegramAcceptanceSummary(q *Request, row db.TelegramPrivateDecisionsRow, d
 		if data.FailedCheckExecutionID == "" {
 			return summary
 		}
-		failed := strings.TrimSpace(data.FailedCheckSummary)
+		failed := telegramCardExcerpt(strings.TrimSpace(data.FailedCheckSummary), 400)
 		if failed == "" {
 			return summary
 		}
