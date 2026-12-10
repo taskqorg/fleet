@@ -898,7 +898,16 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 			return contract.ProblemEscalateReply{}, err
 		}
 		if seen || p.QuestionID != nil {
-			return contract.ProblemEscalateReply{}, fail(409, "The stall already has an escalation")
+			open := false
+			if p.QuestionID != nil {
+				open, err = q.db().ProblemQuestionOpen(q.ctx(), *p.QuestionID)
+				if err != nil {
+					return contract.ProblemEscalateReply{}, err
+				}
+			}
+			if !open {
+				return contract.ProblemEscalateReply{}, fail(409, "The stall already has an escalation")
+			}
 		}
 
 		stall.Escalation, stall.Problem = data.Escalation, data.Problem
@@ -1174,7 +1183,8 @@ func syncGenericProblemQuestionText(q *Request, problemID string, refreshText bo
 	if err != nil || qu.State != db.QuestionStateOpen || deref(qu.AskedBy) != "fleet" || len(qu.Options) > 0 {
 		return err
 	}
-	text := fmt.Sprintf("Critical problem %s needs your attention. %s", problemCode(fresh.Seq), fresh.Text)
+	code := problemCode(fresh.Seq)
+	text := fmt.Sprintf("Critical problem %s needs your attention. Check %s for current details.", code, code)
 	return syncOpenCauseQuestion(q, fresh, text)
 }
 
@@ -1429,7 +1439,7 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 		}
 	}
 	code := problemCode(p.Seq)
-	text := fmt.Sprintf("Critical problem %s needs your attention. %s", code, p.Text)
+	text := fmt.Sprintf("Critical problem %s needs your attention. Check %s for current details.", code, code)
 	switch p.Source {
 	case readerWatchSource:
 		text = formatReaderUnavailableQuestionText(p)

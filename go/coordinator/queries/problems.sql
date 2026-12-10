@@ -288,9 +288,21 @@ UPDATE question SET cause = @cause::text WHERE id = @id::text AND state = 'open'
 
 -- name: QuestionUpdateInPlace :exec
 -- Never overwrite existing non-null options so delivered Telegram button indices stay bound to their original labels.
-UPDATE question SET text = @text::text, options = coalesce(options, sqlc.narg(options)::jsonb), data = @data::jsonb
+-- Preserve suppressTelegram delivery state when updating decision data in place.
+UPDATE question SET
+  text = @text::text,
+  options = coalesce(options, sqlc.narg(options)::jsonb),
+  data = CASE WHEN coalesce((data->>'suppressTelegram')::boolean, false)
+    THEN jsonb_set(@data::jsonb, '{suppressTelegram}', 'true'::jsonb, true)
+    ELSE @data::jsonb END
 WHERE id = @id::text AND state = 'open'
-  AND (text IS DISTINCT FROM @text::text OR (options IS NULL AND sqlc.narg(options)::jsonb IS NOT NULL) OR data IS DISTINCT FROM @data::jsonb);
+  AND (
+    text IS DISTINCT FROM @text::text
+    OR (options IS NULL AND sqlc.narg(options)::jsonb IS NOT NULL)
+    OR data IS DISTINCT FROM (CASE WHEN coalesce((data->>'suppressTelegram')::boolean, false)
+      THEN jsonb_set(@data::jsonb, '{suppressTelegram}', 'true'::jsonb, true)
+      ELSE @data::jsonb END)
+  );
 
 -- name: ProblemOpenQuestions :many
 SELECT * FROM question

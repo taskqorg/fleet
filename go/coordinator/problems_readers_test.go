@@ -488,8 +488,13 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	).Scan(&critQID, &critCode, &critCause, &critText); err != nil {
 		t.Fatalf("expected critical-past-deadline item to ask one question while bot paused by person: %v", err)
 	}
-	if critCause != "problem:hal0:critical-disk" || !strings.Contains(critText, "Disk full on pds18") {
-		t.Fatalf("expected critical item question to carry cause and item text, cause=%q text=%q", critCause, critText)
+	var critSeq int64
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT seq FROM problem WHERE id = 'p-hal0-crit'`).Scan(&critSeq); err != nil {
+		t.Fatalf("read p-hal0-crit seq: %v", err)
+	}
+	critProbCode := problemCode(critSeq)
+	if critCause != "problem:hal0:critical-disk" || !strings.Contains(critText, critProbCode) {
+		t.Fatalf("expected critical item question to carry cause and item code %s, cause=%q text=%q", critProbCode, critCause, critText)
 	}
 	// Running another pass must keep the same question without creating another.
 	write(problemsWatch)

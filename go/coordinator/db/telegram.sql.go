@@ -1518,6 +1518,7 @@ JOIN telegram_work w ON w.session_id = coalesce(q.session_id, q.data #>> '{taskF
 JOIN telegram_room r ON r.id = w.room_id
 WHERE q.state = 'open' AND (q.asked_at > clock_timestamp() - interval '2 days' OR q.data ? 'taskFailureTriage')
   AND NOT (q.data ?| ARRAY['deliveryAuthority','stallEscalation'])
+  AND coalesce((q.data->>'suppressTelegram')::boolean, false) = false
   AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
   AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend'))

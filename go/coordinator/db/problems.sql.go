@@ -2046,9 +2046,20 @@ func (q *Queries) QuestionSetCause(ctx context.Context, arg QuestionSetCausePara
 }
 
 const questionUpdateInPlace = `-- name: QuestionUpdateInPlace :exec
-UPDATE question SET text = $1::text, options = coalesce(options, $2::jsonb), data = $3::jsonb
+UPDATE question SET
+  text = $1::text,
+  options = coalesce(options, $2::jsonb),
+  data = CASE WHEN coalesce((data->>'suppressTelegram')::boolean, false)
+    THEN jsonb_set($3::jsonb, '{suppressTelegram}', 'true'::jsonb, true)
+    ELSE $3::jsonb END
 WHERE id = $4::text AND state = 'open'
-  AND (text IS DISTINCT FROM $1::text OR (options IS NULL AND $2::jsonb IS NOT NULL) OR data IS DISTINCT FROM $3::jsonb)
+  AND (
+    text IS DISTINCT FROM $1::text
+    OR (options IS NULL AND $2::jsonb IS NOT NULL)
+    OR data IS DISTINCT FROM (CASE WHEN coalesce((data->>'suppressTelegram')::boolean, false)
+      THEN jsonb_set($3::jsonb, '{suppressTelegram}', 'true'::jsonb, true)
+      ELSE $3::jsonb END)
+  )
 `
 
 type QuestionUpdateInPlaceParams struct {
@@ -2059,6 +2070,7 @@ type QuestionUpdateInPlaceParams struct {
 }
 
 // Never overwrite existing non-null options so delivered Telegram button indices stay bound to their original labels.
+// Preserve suppressTelegram delivery state when updating decision data in place.
 func (q *Queries) QuestionUpdateInPlace(ctx context.Context, arg QuestionUpdateInPlaceParams) error {
 	_, err := q.db.Exec(ctx, questionUpdateInPlace,
 		arg.Text,
