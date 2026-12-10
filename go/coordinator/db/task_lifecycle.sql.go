@@ -502,10 +502,13 @@ SELECT EXISTS (
   ))
  ))
  AND (
-  x.kind='agent_run' AND x.state='succeeded' AND x.observation='confirmed'
-  AND (x.data->>'report' IS NULL OR ($4::boolean
-   AND x.data->'report'->>'outcome'='failed' AND base.ended_at IS NOT NULL
-   AND (x.started_at IS NULL OR x.started_at>=base.ended_at)))
+  x.kind='agent_run' AND x.observation='confirmed'
+  AND (
+   x.state='succeeded' AND x.data->>'report' IS NULL
+   OR ($4::boolean
+    AND (x.state='failed' OR x.state='succeeded' AND x.data->'report'->>'outcome'='failed')
+    AND base.ended_at IS NOT NULL AND (x.started_at IS NULL OR x.started_at>=base.ended_at))
+  )
   AND x.project_id=base.project_id
   AND coalesce(x.data->'refusedArtifacts','[]'::jsonb)='[]'::jsonb
   AND coalesce(x.data->'requiredArtifacts','[]'::jsonb) <@ coalesce(base.data->'requiredArtifacts','[]'::jsonb)
@@ -523,7 +526,7 @@ SELECT EXISTS (
   AND NOT EXISTS (
    SELECT 1 FROM audit_log a
    WHERE a.project_id=x.project_id AND split_part(a.target,':',1)='publishing'
-    AND a.field='publish_draft' AND a.value->>'sourceExecutionId'=x.id
+    AND a.field IN ('publish_draft','republish_draft') AND a.value->>'sourceExecutionId'=x.id
     AND coalesce(a.value->>'error','')=''
     AND (a.value->>'branch' IS DISTINCT FROM $6::text
      OR a.value->>'headSha' IS DISTINCT FROM $7::text)

@@ -238,8 +238,10 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 		registeredCheck       bool
 		tailStartedBefore     bool
 		tailAbandoned         bool
+		tailRequiredOriginal  bool
 		reviewByOtherRun      bool
 		newerRequiredOriginal bool
+		newerRepublish        bool
 		hostlessPublish       bool
 		expectOffer           bool
 		expectDutyRefused     bool
@@ -247,11 +249,13 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 	}{
 		{name: "prose-only visual", visual: true, expectOffer: true, expectDutyRefused: true, verifySecondFailed: true},
 		{name: "prose-only non-visual", reviewByOtherRun: true, expectOffer: true, expectDutyRefused: true},
-		{name: "prose-only non-visual with publisher report", publisherReport: true, expectOffer: true},
+		{name: "prose-only non-visual with publisher report", publisherReport: true, expectOffer: true, expectDutyRefused: true},
 		{name: "prose-only non-visual with long summary", publisherReport: true, longSummary: true, expectOffer: true},
 		{name: "failed turn started before publisher ended", visual: true, tailStartedBefore: true, expectOffer: false},
 		{name: "abandoned verification turn", visual: true, tailAbandoned: true, expectOffer: false},
+		{name: "failed turn stored required original", tailRequiredOriginal: true, expectOffer: false},
 		{name: "newer primary run with required original", newerRequiredOriginal: true, expectOffer: false},
+		{name: "intervening republish of different head", newerRepublish: true, expectOffer: false},
 		{name: "hostless publish_draft receipt", hostlessPublish: true, expectOffer: false},
 		{name: "typed live check", typedCheck: "Verify the installed route on prod", expectOffer: false},
 		{name: "registered live check", visual: true, registeredCheck: true, expectOffer: false},
@@ -308,6 +312,13 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 					VALUES ($1,$2,$3,$4,'prod','report.json','application/json',2,'sha256:newer','stored','original',true)`,
 					newID(), project, newerRun, task)
 			}
+			var republishRun string
+			if tc.newerRepublish {
+				republishRun = newID()
+				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+					VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,'{}')`,
+					republishRun, task, session, project, testOwnerEmail, merged.Add(10*time.Second), merged.Add(30*time.Second))
+			}
 			tailStart := merged.Add(time.Minute)
 			if tc.tailStartedBefore {
 				tailStart = merged.Add(-2 * time.Minute)
@@ -326,6 +337,11 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 					tail, task, session, project, testOwnerEmail, tailStart, now.Add(-time.Minute),
 					jsonBytes(doc{"report": doc{"outcome": "failed", "summary": summaryText}}))
 			}
+			if tc.tailRequiredOriginal {
+				sql(`INSERT INTO artifact (id,project_id,execution_id,task_id,scope,name,media_type,size,content_hash,state,role,required)
+					VALUES ($1,$2,$3,$4,'prod','tail-report.json','application/json',2,'sha256:tail','stored','original',true)`,
+					newID(), project, tail, task)
+			}
 			if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
 				extra := auditExtra{ProjectID: ptr(project)}
 				pubReceipt := doc{
@@ -338,6 +354,15 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 				}
 				if err := audit(q, "publishing:"+pr.Repo, "publish_draft", nil, pubReceipt, extra); err != nil {
 					return err
+				}
+				if republishRun != "" {
+					if err := audit(q, "publishing:"+pr.Repo, "republish_draft", nil, doc{
+						"sourceExecutionId": republishRun, "commandId": "invented-republish", "baseBranch": "main",
+						"provider": "github", "host": "github.com", "kind": "pull_request", "state": "OPEN",
+						"branch": pr.Branch, "number": pr.Number, "headSha": strings.Repeat("d", 40),
+					}, extra); err != nil {
+						return err
+					}
 				}
 				if !tc.visual {
 					if err := audit(q, "forge:"+pr.Repo, "code-review", nil, doc{

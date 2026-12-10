@@ -1132,7 +1132,7 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 		return none, false, err
 	}
 	newer, err := q.db().TaskDeliveryGapHasNewerWork(q.ctx(), db.TaskDeliveryGapHasNewerWorkParams{
-		TaskID: &t.ID, ResultID: result.id, AttemptIds: []string{latest.ID},
+		TaskID: &t.ID, ResultID: result.id, AttemptIds: []string{},
 		AllowDiagnostics: deliverySuppliesResult(t, pr) && !minorUITask(t) && !needsDesignSelection(t) &&
 			len(jsonStrings(rules)) == 0,
 		OrdinaryFollowups:  !minorUITask(t) && !needsDesignSelection(t),
