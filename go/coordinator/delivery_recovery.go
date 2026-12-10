@@ -240,8 +240,7 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 		return read(ctx, deref(target.worker.ProjectID), tool, args)
 	}
 	o, err := observeDeliveryRecovery(ctx, target, queue, readProject)
-	var deferred *providerPollDeferred
-	if errors.As(err, &deferred) && pendingReopen == nil {
+	if isDeferredDeliveryReadError(err) && pendingReopen == nil {
 		return nil
 	}
 	if isTransientForgeReadError(err) && pendingReopen == nil {

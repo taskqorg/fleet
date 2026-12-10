@@ -1745,15 +1745,29 @@ func TestDeliveryRecoveryTransient503AndStaleCardRetirement(t *testing.T) {
 			!isTransientDeliveryObservationReason("github pull_get: unreachable 0") {
 			t.Fatal("transient 503 and unreachable observation reasons must be recognized")
 		}
-		if isTransientDeliveryObservationReason("github delivery_check_runs: http-403 403") || isTransientDeliveryObservationReason("github pull_get: no-usable-key 503") {
-			t.Fatal("real authority observation reasons must not be classified transient")
+		if isTransientDeliveryObservationReason("github delivery_check_runs: http-403 403") ||
+			isTransientDeliveryObservationReason("github pull_get: no-usable-key 503") ||
+			isTransientDeliveryObservationReason("github delivery_check_runs: not granted: connection github lacks it (connections_set_tools)\ngithub workflow_runs_sha: edge-503 503") {
+			t.Fatal("real authority observation reasons (including joined grant + 503) must not be classified transient")
 		}
-		// A joined error containing an authority refusal must not be masked by a transient fallback failure.
+		// A joined error containing an authority refusal must not be masked by a transient fallback or cooldown.
 		if isTransientForgeReadError(errors.Join(
 			fmt.Errorf("github delivery_check_runs: http-403 403"),
 			&forgeTransientError{provider: "github", tool: "workflow_runs_sha", code: "edge-503", status: 503},
 		)) {
 			t.Fatal("joined error with http-403 must not be classified transient")
+		}
+		if isDeferredDeliveryReadError(errors.Join(
+			fmt.Errorf("github delivery_check_runs: http-403 403"),
+			errors.Join(errors.New("github workflow_runs_sha: http-504 504"), &providerPollDeferred{providerPollReply{status: 504}, time.Now().Add(time.Minute)}),
+		)) {
+			t.Fatal("joined error with http-403 + fallback cooldown must not be deferred")
+		}
+		if !isDeferredDeliveryReadError(errors.Join(
+			errors.New("github pull_get: http-504 504"),
+			&providerPollDeferred{providerPollReply{status: 504}, time.Now().Add(time.Minute)},
+		)) {
+			t.Fatal("single providerPollDeferred error must be deferred")
 		}
 		if !isTransientForgeReadError(errors.Join(
 			&forgeTransientError{provider: "github", tool: "delivery_check_runs", code: "http-503", status: 503},
@@ -2130,6 +2144,35 @@ func TestDeliveryRecoveryTransient503AndStaleCardRetirement(t *testing.T) {
 		}
 		if rmQState != "withdrawn" || rmReason == "" {
 			t.Fatalf("already-merged receipt orphaned card: qState=%q reason=%q, want withdrawn/non-empty", rmQState, rmReason)
+		}
+
+		// 7. A merged PR read does NOT close a same-change Checks API 403 authority Problem (which would orphan its open Question).
+		projectMerged403, repoMerged403, taskMerged403, _, _, branchMerged403, headMerged403, refMerged403 := setupFixture(t, "merged-checks-403", 1877)
+		changeMerged403 := "github:github.com/" + repoMerged403 + "#1877"
+		pidMerged403, qidMerged403 := newID(), newID()
+		textMerged403 := "T-TEST · " + changeMerged403 + ". github delivery_check_runs: http-403 403."
+		lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,asked_by,addressed_to,data)
+			VALUES($1,$2,$3,'operator_decision','open',$4,'fleet',$5,$6)`,
+			qidMerged403, projectMerged403, taskMerged403, textMerged403, testOwnerEmail, `{"problemId":"`+pidMerged403+`","escalation":"authority"}`)
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,project_id,source,state,text,data,question_id)
+			VALUES($1,$2,$3,'task-recovery','open',$4,$5,$6)`,
+			pidMerged403, taskRecoveryCause(taskMerged403, deliveryRecoveryCause), projectMerged403, textMerged403,
+			`{"code":"delivery-observation-unavailable","change":"`+changeMerged403+`","reason":"github delivery_check_runs: http-403 403","taskId":"`+taskMerged403+`"}`, qidMerged403)
+		readMerged403 := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			pr := ghPull{Number: 1877, State: "closed", MergedAt: ptr("2026-12-10T13:39:01Z"), URL: "https://github.com/" + repoMerged403 + "/pull/1877"}
+			pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = headMerged403, branchMerged403, repoMerged403, "main"
+			*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+			return jsonBytes(pr), nil
+		}
+		deliveryCIWorkerPass(e.ctx, e.app, refMerged403, []string{projectMerged403}, nil, readMerged403)
+		var m403QState, m403PState string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT state::text FROM question WHERE id=$1),
+			(SELECT state::text FROM problem WHERE id=$2)`, qidMerged403, pidMerged403).Scan(&m403QState, &m403PState); err != nil {
+			t.Fatal(err)
+		}
+		if m403QState != "open" || m403PState != "open" {
+			t.Fatalf("merged PR read closed/orphaned Checks API 403 authority card: qState=%q pState=%q, want open/open", m403QState, m403PState)
 		}
 	})
 }

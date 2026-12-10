@@ -532,20 +532,26 @@ func isTransientForgeGatewayFailure(code string, status int) bool {
 	return false
 }
 
-func isTransientDeliveryObservationReason(reason string) bool {
-	if reason == "" {
-		return false
-	}
+func isForgeAuthorityObservationReason(reason string) bool {
 	lower := strings.ToLower(reason)
 	for _, authority := range []string{
-		"no-usable-key", "key-disabled-", "unknown-tool", "not-granted", "access-missing",
+		"no-usable-key", "key-disabled-", "unknown-tool", "not-granted", "not granted",
+		"connections_set_tools", "access-missing",
 		"http-401", "http-403", "http-404", "provider-401", "provider-403", "provider-404",
 		"http 401", "http 403", "http 404", "no github key", "no gitlab key",
 	} {
 		if strings.Contains(lower, authority) {
-			return false
+			return true
 		}
 	}
+	return false
+}
+
+func isTransientObservationCause(cause string) bool {
+	if cause == "" || isForgeAuthorityObservationReason(cause) {
+		return false
+	}
+	lower := strings.ToLower(cause)
 	for _, token := range []string{
 		"provider-timeout", "provider-unreachable", "provider-stalled", "provider-body",
 		"client-timeout", "connection-lost", "draining", "all-keys-cooling-down", "spool-failed",
@@ -566,6 +572,24 @@ func isTransientDeliveryObservationReason(reason string) bool {
 		}
 	}
 	return false
+}
+
+func isTransientDeliveryObservationReason(reason string) bool {
+	if reason == "" || isForgeAuthorityObservationReason(reason) {
+		return false
+	}
+	found := false
+	for line := range strings.Lines(reason) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if !isTransientObservationCause(line) {
+			return false
+		}
+		found = true
+	}
+	return found
 }
 
 func isTransientForgeReadError(err error) bool {
@@ -592,6 +616,41 @@ func isTransientForgeReadError(err error) bool {
 	}
 	var he *HTTPError
 	return errors.As(err, &he) && isTransientForgeHTTPStatus(he.Code)
+}
+
+// isDeferredDeliveryReadError reports whether err is a providerPollDeferred cooldown
+// (either directly or as providerPoll's direct errors.Join(fetchErr, *providerPollDeferred)),
+// or a joined error whose every sub-error is individually deferred or transient.
+// A joined error combining a non-deferred authority refusal (e.g. Checks API 403) with a
+// cooled-down fallback returns false so the authority refusal is never hidden.
+func isDeferredDeliveryReadError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var direct *providerPollDeferred
+	if errors.As(err, &direct) {
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+			errs := joined.Unwrap()
+			for _, sub := range errs {
+				if _, ok := sub.(*providerPollDeferred); ok {
+					return true // Single providerPoll call: errors.Join(fetchErr, *providerPollDeferred).
+				}
+			}
+			found := false
+			for _, sub := range errs {
+				if sub == nil {
+					continue
+				}
+				if !isDeferredDeliveryReadError(sub) && !isTransientForgeReadError(sub) {
+					return false
+				}
+				found = true
+			}
+			return found
+		}
+		return true
+	}
+	return false
 }
 
 // readForgeGateway makes one provider call with the shared read token, recorded as a tool_run.
