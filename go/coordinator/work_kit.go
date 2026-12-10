@@ -12,6 +12,7 @@ import (
 	"log"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -35,6 +36,7 @@ type kitClaim struct {
 	Call     func(ctx context.Context) any
 	Result   any
 	WaitLock time.Duration // when > 0, the step may wait up to WaitLock for its advisory locks instead of try-locking
+	DueAt    time.Time     // optional: when the item became due (used by work-stalled to track oldest overdue item)
 }
 
 // kitRetry: how one failure of an item of a queue is written: attempts, next_attempt_at and last_error in Table's
@@ -90,6 +92,15 @@ var (
 
 type kitPassKey struct{}
 
+type kitPassBusyKey struct{}
+
+type kitLockWaitStateKey struct{}
+
+type kitLockWaitState struct {
+	waitKey  string
+	deadline time.Time
+}
+
 // kitLock takes the advisory locks of a step: without waiting inside the kit's passes (a busy lock skips the item), waiting
 // when a step runs on its own.
 func kitLock(q *Request, keys ...string) error {
@@ -101,9 +112,42 @@ func kitLock(q *Request, keys ...string) error {
 }
 
 // kitLockWait takes the advisory locks of a step by waiting up to timeout (SET LOCAL lock_timeout, reset once held).
+// When multiple locks are requested (such as GLOBAL and DISPATCH), it waits on one lock at a time while holding none
+// and try-locks the remaining keys so it never holds GLOBAL while waiting for DISPATCH.
 // A lock timeout (55P03) is converted to errKitSkip so it is never recorded as a failed attempt.
 func kitLockWait(q *Request, timeout time.Duration, keys ...string) error {
-	err := acquireTxLocksTimeout(q.ctx(), q.tx, timeout, keys...)
+	var err error
+	if len(keys) > 1 {
+		waitKey := ""
+		rem := timeout
+		st, _ := q.ctx().Value(kitLockWaitStateKey{}).(*kitLockWaitState)
+		if st != nil {
+			waitKey = st.waitKey
+			if !st.deadline.IsZero() {
+				rem = time.Until(st.deadline)
+				if rem <= 0 {
+					if waitKey == "" {
+						waitKey = keys[0]
+					}
+					return fmt.Errorf("%w: %w", errKitSkip, advisoryBusyError(waitKey))
+				}
+			}
+		}
+		if waitKey == "" {
+			if slices.Contains(keys, DISPATCH) {
+				waitKey = DISPATCH
+			} else {
+				waitKey = keys[len(keys)-1]
+			}
+		}
+		err = acquireTxLocksWaitOneTryRest(q.ctx(), q.tx, rem, waitKey, keys...)
+		var tryBusy advisoryTryBusyError
+		if st != nil && errors.As(err, &tryBusy) {
+			return err
+		}
+	} else {
+		err = acquireTxLocksTimeout(q.ctx(), q.tx, timeout, keys...)
+	}
 	if errors.Is(err, errAdvisoryBusy) {
 		return fmt.Errorf("%w: %w", errKitSkip, err)
 	}
@@ -149,19 +193,21 @@ type workKit struct {
 }
 
 type kitHealthState struct {
-	failures  int
-	until     time.Time
-	busySince time.Time
-	busyLock  string
+	failures    int
+	until       time.Time
+	busySince   time.Time
+	busyLock    string
+	busyFromDue bool
 }
 
 // kitQueueHealth: a queue whose own bookkeeping (selection, a failure write) keeps failing backs off as a whole,
 // or whose steps keep skipping on a busy lock.
 type kitQueueHealth struct {
-	Queue     string
-	Failures  int
-	BusySince time.Time
-	BusyLock  string
+	Queue       string
+	Failures    int
+	BusySince   time.Time
+	BusyLock    string
+	BusyFromDue bool
 }
 
 func newWorkKit(a *App, now func() time.Time, seed uint64) *workKit {
@@ -204,28 +250,180 @@ func (k *workKit) kitHealth() []kitQueueHealth {
 	var out []kitQueueHealth
 	for _, q := range k.queues {
 		if h := k.health[q.Name]; h.failures > 0 || !h.busySince.IsZero() {
-			out = append(out, kitQueueHealth{Queue: q.Name, Failures: h.failures, BusySince: h.busySince, BusyLock: h.busyLock})
+			out = append(out, kitQueueHealth{Queue: q.Name, Failures: h.failures, BusySince: h.busySince, BusyLock: h.busyLock, BusyFromDue: h.busyFromDue})
 		}
 	}
 	return out
 }
 
-func (k *workKit) noteBusySkip(q *kitQueue, lock string) {
-	now := k.now()
-	k.mu.Lock()
-	h := k.health[q.Name]
-	if h.busySince.IsZero() {
-		h.busySince = now
-		h.busyLock = lock
-	}
-	k.mu.Unlock()
+type kitSkippedClaim struct {
+	dueAt time.Time
+	lock  string
+	guard []any
 }
 
-func (k *workKit) noteCommitted(q *kitQueue) {
+type kitPassBusy struct {
+	mu       sync.Mutex
+	hadSkip  bool
+	lock     string
+	timedOut bool
+	skipped  map[string]kitSkippedClaim
+}
+
+func (pb *kitPassBusy) noteSkip(lock string, c *kitClaim, waited bool) {
+	pb.mu.Lock()
+	defer pb.mu.Unlock()
+	pb.hadSkip = true
+	if waited {
+		pb.timedOut = true
+	}
+	if pb.lock == "" {
+		pb.lock = lock
+	}
+	if c != nil && !c.DueAt.IsZero() {
+		if pb.skipped == nil {
+			pb.skipped = map[string]kitSkippedClaim{}
+		}
+		pb.skipped[c.Key] = kitSkippedClaim{dueAt: c.DueAt, lock: lock, guard: slices.Clone(c.Guard)}
+	}
+}
+
+func (pb *kitPassBusy) noteBatchSkip(lock string, cs []*kitClaim) {
+	pb.mu.Lock()
+	defer pb.mu.Unlock()
+	pb.hadSkip = true
+	if pb.lock == "" {
+		pb.lock = lock
+	}
+	for _, c := range cs {
+		if !c.DueAt.IsZero() {
+			if pb.skipped == nil {
+				pb.skipped = map[string]kitSkippedClaim{}
+			}
+			pb.skipped[c.Key] = kitSkippedClaim{dueAt: c.DueAt, lock: lock, guard: slices.Clone(c.Guard)}
+		}
+	}
+}
+
+func (pb *kitPassBusy) isTimedOut() bool {
+	pb.mu.Lock()
+	defer pb.mu.Unlock()
+	return pb.timedOut
+}
+
+func kitGuardEqual(a, b []any) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func oldestDueOf(cs []*kitClaim) time.Time {
+	var oldest time.Time
+	for _, c := range cs {
+		if !c.DueAt.IsZero() && (oldest.IsZero() || c.DueAt.Before(oldest)) {
+			oldest = c.DueAt
+		}
+	}
+	return oldest
+}
+
+func (k *workKit) clearBusy(q *kitQueue) {
 	k.mu.Lock()
 	h := k.health[q.Name]
 	h.busySince = time.Time{}
 	h.busyLock = ""
+	h.busyFromDue = false
+	k.mu.Unlock()
+}
+
+func (k *workKit) finishPassBusy(ctx context.Context, q *kitQueue, now time.Time, pb *kitPassBusy) error {
+	pb.mu.Lock()
+	hadSkip, fallbackLock := pb.hadSkip, pb.lock
+	skipped := pb.skipped
+	pb.mu.Unlock()
+
+	var oldestDue time.Time
+	lock := fallbackLock
+	if hadSkip && len(skipped) > 0 {
+		// Revalidate the identity and revision of skipped claims so a wake that was
+		// concurrently resolved or rescheduled cannot raise a false stall or be
+		// misattributed to another unattempted wake. On read failure, clear prior
+		// busy state and report the error through queue bookkeeping.
+		var still []*kitClaim
+		if err := k.read(ctx, func(r *Request) error {
+			var err error
+			still, err = q.Due(r, now, q.Limit)
+			return err
+		}); err != nil {
+			k.clearBusy(q)
+			return fmt.Errorf("work %s busy recheck: %w", q.Name, err)
+		}
+		matched := false
+		for _, c := range still {
+			sc, ok := skipped[c.Key]
+			if !ok || !kitGuardEqual(c.Guard, sc.guard) {
+				continue
+			}
+			matched = true
+			due := c.DueAt
+			if due.IsZero() {
+				due = sc.dueAt
+			}
+			if oldestDue.IsZero() || due.Before(oldestDue) {
+				oldestDue = due
+				lock = sc.lock
+			}
+		}
+		if !matched {
+			hadSkip = false
+			oldestDue = time.Time{}
+			lock = ""
+		}
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	h := k.health[q.Name]
+	if !hadSkip {
+		h.busySince = time.Time{}
+		h.busyLock = ""
+		h.busyFromDue = false
+		return nil
+	}
+	if !oldestDue.IsZero() {
+		h.busySince = oldestDue
+		h.busyLock = lock
+		h.busyFromDue = true
+		return nil
+	}
+	if h.busySince.IsZero() {
+		h.busySince = now
+		h.busyLock = lock
+		h.busyFromDue = false
+	}
+	return nil
+}
+
+func (k *workKit) noteBusySkip(q *kitQueue, lock string, dueAt time.Time) {
+	now := k.now()
+	k.mu.Lock()
+	h := k.health[q.Name]
+	if !dueAt.IsZero() {
+		if h.busySince.IsZero() || dueAt.Before(h.busySince) {
+			h.busySince = dueAt
+			h.busyLock = lock
+			h.busyFromDue = true
+		}
+	} else if h.busySince.IsZero() {
+		h.busySince = now
+		h.busyLock = lock
+		h.busyFromDue = false
+	}
 	k.mu.Unlock()
 }
 
@@ -301,10 +499,15 @@ func (k *workKit) passQueue(ctx context.Context, q *kitQueue) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		k.clearBusy(q)
 		k.sick(q, now)
 		return fmt.Errorf("work %s selection: %w", q.Name, err)
 	}
-	stepErr, bookErr := k.run(ctx, q, now, claims)
+	pb := &kitPassBusy{}
+	stepErr, bookErr := k.run(context.WithValue(ctx, kitPassBusyKey{}, pb), q, now, claims)
+	if ctx.Err() == nil {
+		bookErr = errors.Join(bookErr, k.finishPassBusy(ctx, q, now, pb))
+	}
 	if bookErr != nil {
 		k.sick(q, now)
 	} else {
@@ -316,8 +519,14 @@ func (k *workKit) passQueue(ctx context.Context, q *kitQueue) error {
 // run runs claims of q: same-group claims as cohorts (a failed cohort is retried in halves down to single steps), the
 // rest one by one. It returns the steps' errors and the errors of the kit's own failure writes.
 func (k *workKit) run(ctx context.Context, q *kitQueue, now time.Time, claims []*kitClaim) (stepErr, bookErr error) {
+	pb, _ := ctx.Value(kitPassBusyKey{}).(*kitPassBusy)
 	var mu sync.Mutex
 	single := func(c *kitClaim) {
+		if pb != nil && pb.isTimedOut() && c.WaitLock > 0 {
+			cp := *c
+			cp.WaitLock = 0
+			c = &cp
+		}
 		s, b := k.one(ctx, q, now, c)
 		mu.Lock()
 		stepErr, bookErr = errors.Join(stepErr, s), errors.Join(bookErr, b)
@@ -346,12 +555,14 @@ func (k *workKit) run(ctx context.Context, q *kitQueue, now time.Time, claims []
 	}
 	batch := func(cs []*kitClaim) error {
 		err := k.tx(ctx, func(r *Request) error { return q.Batch(r, now, cs) })
-		if err == nil {
-			k.noteCommitted(q)
-		} else {
+		if err != nil {
 			var busy advisoryBusyError
 			if errors.As(err, &busy) {
-				k.noteBusySkip(q, string(busy))
+				if pb != nil {
+					pb.noteBatchSkip(string(busy), cs)
+				} else {
+					k.noteBusySkip(q, string(busy), oldestDueOf(cs))
+				}
 			}
 		}
 		return err
@@ -418,6 +629,7 @@ func kitCohorts(claims []*kitClaim, size int) [][]*kitClaim {
 
 // one runs one claim's step and, if it fails, writes its failure.
 func (k *workKit) one(ctx context.Context, q *kitQueue, now time.Time, c *kitClaim) (stepErr, bookErr error) {
+	pb, _ := ctx.Value(kitPassBusyKey{}).(*kitPassBusy)
 	switch q.Name {
 	case "pipeline", "telegram-intake", "telegram-send", "telegram-reply":
 		if !k.a.updateDrain.Enter(q.Name == "pipeline") {
@@ -432,7 +644,11 @@ func (k *workKit) one(ctx context.Context, q *kitQueue, now time.Time, c *kitCla
 	if errors.Is(err, errKitSkip) {
 		var busy advisoryBusyError
 		if errors.As(err, &busy) {
-			k.noteBusySkip(q, string(busy))
+			if pb != nil {
+				pb.noteSkip(string(busy), c, c.WaitLock > 0)
+			} else {
+				k.noteBusySkip(q, string(busy), c.DueAt)
+			}
 		}
 		return nil, nil
 	}
@@ -450,13 +666,19 @@ const kitCalls = 4
 // recording transaction is retried on conflicts, so a lost Result costs a crash or a real failure, not a busy row.
 func (k *workKit) step(ctx context.Context, q *kitQueue, now time.Time, c *kitClaim) error {
 	var err error
-	for try, calls := 0, 0; ; {
+	stepCtx := ctx
+	var waitState *kitLockWaitState
+	if c.WaitLock > 0 {
+		waitState = &kitLockWaitState{deadline: time.Now().Add(c.WaitLock)}
+		stepCtx = context.WithValue(ctx, kitLockWaitStateKey{}, waitState)
+	}
+	for try, calls, lockRetries := 0, 0, 0; ; {
 		c.Call = nil
 		run := k.tx
 		if c.Result != nil {
 			run = k.txRetried
 		}
-		err = run(ctx, func(r *Request) error {
+		err = run(stepCtx, func(r *Request) error {
 			if err := q.Step(r, now, c); err != nil {
 				return err
 			}
@@ -465,10 +687,33 @@ func (k *workKit) step(ctx context.Context, q *kitQueue, now time.Time, c *kitCl
 			}
 			return kitReset(r, q.Retry, c.Key, now)
 		})
-		c.Result = nil
-		if err == nil {
-			k.noteCommitted(q)
+		var tryBusy advisoryTryBusyError
+		if waitState != nil && errors.As(err, &tryBusy) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			rem := time.Until(waitState.deadline)
+			if rem <= 0 {
+				return fmt.Errorf("%w: %w", errKitSkip, advisoryBusyError(string(tryBusy)))
+			}
+			waitState.waitKey = string(tryBusy)
+			lockRetries++
+			if lockRetries >= 2 {
+				k.mu.Lock()
+				jitter := time.Duration(1+k.rng.IntN(5)) * time.Millisecond
+				k.mu.Unlock()
+				pause := min(jitter, rem)
+				t := time.NewTimer(pause)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+					return ctx.Err()
+				case <-t.C:
+				}
+			}
+			continue
 		}
+		c.Result = nil
 		if err == nil && c.Call != nil && calls < kitCalls && ctx.Err() == nil {
 			calls++
 			c.Result = c.Call(ctx)
@@ -714,7 +959,7 @@ func kitListen(ctx context.Context, url string, wake chan<- string) {
 const kitBusyStallAfter = 5 * time.Minute
 
 // workStalled: the work-stalled finding of a's kit, when the bookkeeping of one of its queues keeps failing
-// or a queue has been skipped on a busy lock for more than 5 minutes without committing a step.
+// or a queue's oldest busy-skipped due item has been overdue (or skipped when DueAt is unset) for more than 5 minutes.
 func workStalled(a *App) (contract.Finding, bool) {
 	v, ok := kitDefault.Load(a)
 	if !ok {
@@ -737,7 +982,11 @@ func workStalled(a *App) (contract.Finding, bool) {
 			if lock == "" {
 				lock = "unknown"
 			}
-			busy = append(busy, fmt.Sprintf("%s (lock %s for %s)", h.Queue, lock, age))
+			if h.BusyFromDue {
+				busy = append(busy, fmt.Sprintf("%s (overdue %s, lock %s)", h.Queue, age, lock))
+			} else {
+				busy = append(busy, fmt.Sprintf("%s (skipped on lock %s for %s)", h.Queue, lock, age))
+			}
 			qStalled = true
 		}
 		if qStalled {

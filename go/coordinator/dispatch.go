@@ -201,16 +201,21 @@ func (a *App) dispatchPass(ctx context.Context, explicit bool) (passErr error) {
 	// autostart under GLOBAL (it creates sessions, serialized with task_create, session_start and project_archive); then
 	// the placement of each queued execution (dispatchRun, GLOBAL for a pipeline step). A step sees what the earlier ones committed.
 	if err := dispatchStep(ctx, "dispatch.prepare", func(ctx context.Context) error {
+		var ids []string
+		var envs map[string][]string
+		if err := a.store.Read(ctx, nil, func(q *Request) error {
+			var err error
+			ids, err = hostIDs(q)
+			if err != nil {
+				return err
+			}
+			envs, err = a.projectEnvironmentsCached(q)
+			return err
+		}); err != nil {
+			return err
+		}
 		return a.store.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error {
 			if err := a.delegationReconcile(q); err != nil {
-				return err
-			}
-			ids, err := hostIDs(q)
-			if err != nil {
-				return err
-			}
-			envs, err := a.projectEnvironmentsCached(q)
-			if err != nil {
 				return err
 			}
 			return detectProblems(q, ids, envs)
@@ -295,6 +300,9 @@ func trySessionLock(q *Request, sid string) (busy bool, err error) {
 
 // dispatchStep runs one step of a dispatch pass under a span of its own, a child of the pass's span.
 func dispatchStep(ctx context.Context, name string, fn func(context.Context) error) error {
+	if ctx.Value(writeOperationKey{}) == nil {
+		ctx = withWriteOperation(ctx, name)
+	}
 	ctx, span := obs.Start(ctx, name, obs.KindInternal)
 	err := fn(ctx)
 	span.End(err)
