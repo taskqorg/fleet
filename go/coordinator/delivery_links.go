@@ -85,8 +85,11 @@ func recoveryForgeStage(repo *deliveryRepo, task string, number int64, branch, h
 		if pollStartedAt.IsZero() {
 			pollStartedAt = repo.checkedAt
 		}
-		if !exact.ReadAt.After(pollStartedAt) {
+		if !exact.ReadAt.After(pollStartedAt) && (exact.Head != head || !exact.ActiveAt.After(pollStartedAt)) {
 			exact = deliveryRecoveryHead{}
+		}
+		if !exact.ActiveAt.After(pollStartedAt) {
+			exact.Active = false
 		}
 	}
 	if exact.replacesHead(branch, head, listedAt) {

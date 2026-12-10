@@ -152,6 +152,7 @@ type deliveryRecoveryObservation struct {
 	check, firstLine      string
 	checkURL              string
 	readAt, idleReadAt    time.Time
+	activeAt              time.Time
 	stateReadAt           time.Time
 }
 
@@ -247,6 +248,17 @@ func githubRecoveryActivity(runs []ghRun) deliveryRecoveryActivity {
 		}
 	}
 	return activity
+}
+
+func githubRecoveryActivitySince(running, queued []ghRun, runningAt, queuedAt, since time.Time) deliveryRecoveryActivity {
+	var runs []ghRun
+	if runningAt.After(since) {
+		runs = append(runs, running...)
+	}
+	if queuedAt.After(since) {
+		runs = append(runs, queued...)
+	}
+	return githubRecoveryActivity(runs)
 }
 
 type deliveryRecoveryWork struct {
@@ -475,8 +487,12 @@ func (fact deliveryRecoveryHead) observed(worker db.DeliveryCIWorkersRow, o deli
 		}
 		if changedHead || !fact.Open || !o.idleReadAt.IsZero() {
 			fact.Active = false
+			fact.ActiveAt = time.Time{}
 		}
 		fact.Active = fact.Open && (fact.Active || o.running || o.queued)
+		if fact.Active && o.activeAt.After(fact.ActiveAt) {
+			fact.ActiveAt = o.activeAt
+		}
 		if !o.idleReadAt.IsZero() && !fact.Busy && !o.closed && !o.merged {
 			fact.IdleAt = o.readAt
 			if o.idleReadAt.Before(fact.IdleAt) {

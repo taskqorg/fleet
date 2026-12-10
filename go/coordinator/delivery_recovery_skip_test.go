@@ -359,6 +359,93 @@ func assertDeliveryRecoverySkip(t *testing.T, e *testCoordEnv, task, change, hea
 	}
 }
 
+func TestDeliveryRecoveryFreshRequestDoesNotRefreshCachedActivity(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const project = "specq"
+	id, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, id, sid, run, "succeeded")
+	lifecycleSQL(t, e, "UPDATE task SET project_id=$2, state='waiting' WHERE id=$1", id, project)
+	lifecycleSQL(t, e, "UPDATE execution SET project_id=$2 WHERE id=$1", run, project)
+	ref := contract.RepoRef{Provider: "github", Host: "github.com", Slug: "invented/recovery"}
+	branch, head := "fleet/"+sid, strings.Repeat("a", 40)
+	worker := db.DeliveryCIWorkersRow{TaskID: &id, ProjectID: ptr(project), Number: "42", Branch: branch, BaseBranch: "main", Head: head}
+	started := time.Now().UTC()
+	cachedAt, freshAt := started.Add(-time.Minute), started.Add(time.Second)
+
+	for _, tc := range []struct {
+		name    string
+		checkAt time.Time
+		want    contract.DeliveryStage
+	}{
+		{name: "unreadable queue leaves activity stale", want: contract.DeliveryStagePrOpen},
+		{name: "cached running check leaves activity stale", checkAt: cachedAt, want: contract.DeliveryStagePrOpen},
+		{name: "fresh running check keeps duty custody", checkAt: freshAt, want: contract.DeliveryStagePrCi},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := deliveryRecoveryTarget{ref: ref, worker: worker, activeHead: head, listedAt: cachedAt}
+			fact := deliveryRecoveryHead{Branch: branch, Head: head, ReadAt: cachedAt, TaskID: id,
+				ProjectID: project, Open: true, Active: true, ActiveAt: cachedAt}
+			read := func(ctx context.Context, _, tool string, _ map[string]string) ([]byte, error) {
+				stamp := func(at time.Time) { *ctx.Value(forgeReadAtKey{}).(*time.Time) = at }
+				switch tool {
+				case "pull_get":
+					stamp(freshAt)
+					pr := ghPull{Number: 42, State: "open"}
+					pr.Head.Ref, pr.Head.SHA, pr.Head.Repo.FullName, pr.Base.Ref = branch, head, ref.Slug, "main"
+					return jsonBytes(pr), nil
+				case "delivery_required_checks":
+					return []byte("[]"), nil
+				case "delivery_required_branch":
+					return []byte(`{"name":"main"}`), nil
+				case "delivery_check_runs":
+					if tc.checkAt.IsZero() {
+						stamp(freshAt)
+						return []byte(`{"total_count":0,"check_runs":[]}`), nil
+					}
+					stamp(tc.checkAt)
+					return jsonBytes(doc{"total_count": 1, "check_runs": []doc{{"id": 1, "head_sha": head, "status": "in_progress"}}}), nil
+				case "commit_status":
+					stamp(freshAt)
+					return jsonBytes(doc{"sha": head, "total_count": 0, "statuses": []doc{}}), nil
+				case "delivery_merge_queue_entry":
+					return nil, errors.New("invented queue read failure")
+				default:
+					t.Fatalf("unexpected forge read %s", tool)
+					return nil, nil
+				}
+			}
+			if err := deliveryCIWorkerPoll(e.ctx, e.app, target, deliveryRecoveryActivity{}, read,
+				func(o deliveryRecoveryObservation, readErr error) { fact = fact.observed(worker, o, readErr) }); err != nil {
+				t.Fatal(err)
+			}
+			if !fact.ReadAt.Equal(freshAt) || !fact.Active {
+				t.Fatalf("fresh request should preserve last known active fence: %+v", fact)
+			}
+			list := deliveryRecoveryOpenList{Exact: map[string]deliveryRecoveryHead{deliveryRecoveryHeadKey(worker): fact}}
+			repo := &deliveryRepo{problem: "invented partial repository poll", pollStartedAt: started, recoveryList: &list}
+			if got := recoveryForgeStage(repo, id, 42, branch, head, cachedAt, cachedAt, contract.DeliveryStagePrOpen, false, false); got != tc.want {
+				t.Fatalf("duty stage = %q, want %q (activity observed %v)", got, tc.want, fact.ActiveAt)
+			}
+			if got := recoveryForgeStage(repo, id, 42, branch, head, cachedAt, cachedAt, contract.DeliveryStagePrOpen, false, true); got != contract.DeliveryStagePrCi {
+				t.Fatalf("operator lost the last known active fence: %q", got)
+			}
+		})
+	}
+}
+
+func TestGitHubDeliveryRecoveryPartialWorkflowActivityUsesActualReadTime(t *testing.T) {
+	started := time.Now().UTC()
+	branch, head := "fleet/invented", strings.Repeat("a", 40)
+	run := ghRun{Branch: branch, HeadSHA: head, Event: "pull_request"}
+	item := contract.DeliveryItem{Number: 42, Branch: &branch}
+	if cached := githubRecoveryActivitySince([]ghRun{run}, nil, started.Add(-time.Second), time.Time{}, started); cached.active(item, head) {
+		t.Fatal("cached workflows cannot hold duty custody after a failed poll")
+	}
+	if fresh := githubRecoveryActivitySince(nil, []ghRun{run}, time.Time{}, started.Add(time.Second), started); !fresh.active(item, head) {
+		t.Fatal("a successful current workflow read still holds duty custody")
+	}
+}
+
 func TestDeliveryRecoveryAuditsOpenListAfterLaterPollFailure(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const project = "specq"

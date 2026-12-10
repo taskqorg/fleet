@@ -56,6 +56,7 @@ type deliveryRecoveryHead struct {
 	Open      bool      `json:"open,omitempty"`
 	Closed    bool      `json:"closed,omitempty"`
 	Active    bool      `json:"active,omitempty"`
+	ActiveAt  time.Time `json:"activeAt,omitzero"`
 	Busy      bool      `json:"busy,omitempty"`
 	IdleAt    time.Time `json:"idleAt,omitzero"`
 }

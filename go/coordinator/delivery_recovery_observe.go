@@ -206,6 +206,7 @@ func observeGitHubRecoveryQueue(ctx context.Context, target deliveryRecoveryTarg
 		switch e.State {
 		case "QUEUED", "AWAITING_CHECKS", "MERGEABLE", "LOCKED":
 			o.queued = true
+			o.activeAt = queueReadAt
 		case "UNMERGEABLE":
 		default:
 			return unread("unknown merge queue state " + e.State)
@@ -292,6 +293,7 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 	for _, check := range checks.Runs {
 		if check.Head == o.head && check.ID > 0 && check.Status != "completed" {
 			o.running = true
+			o.activeAt = checksAt
 		}
 	}
 	slices.SortFunc(required, func(a, b deliveryRequiredCheck) int { return strings.Compare(a.Context, b.Context) })
@@ -354,6 +356,9 @@ func observeGitHubRecoveryChecks(ctx context.Context, target deliveryRecoveryTar
 	for _, status := range statuses.Statuses {
 		if status.State == "pending" {
 			o.running = true
+			if statusAt.After(o.activeAt) {
+				o.activeAt = statusAt
+			}
 		}
 	}
 	for _, check := range required {
@@ -427,6 +432,9 @@ func observeFleetWorkflowRecovery(ctx context.Context, target deliveryRecoveryTa
 			}
 			if run.Status != "completed" {
 				o.running = true
+				if at.After(o.activeAt) {
+					o.activeAt = at
+				}
 			}
 			if run.ID > latest.ID || run.ID == latest.ID && run.Attempt > latest.Attempt {
 				latest = run
@@ -499,6 +507,9 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	o.rebase = o.base.Class == baseStateConflict || o.base.Class == baseStateBehind
 	// GitLab reports a running pipeline that is not the head pipeline, such as a merge train's.
 	o.running = mr.DetailedMergeStatus == "ci_still_running"
+	if o.running {
+		o.activeAt = o.readAt
+	}
 	var p *glMRPipeline
 	if len(mr.Pipeline) > 0 {
 		if err := json.Unmarshal(mr.Pipeline, &p); err != nil {
@@ -515,11 +526,15 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	}
 	if gitLabPipelineActive(p.Status) {
 		o.running = true
+		o.activeAt = o.readAt
 		return o, nil
 	}
 	switch p.Status {
 	case "success", "failed", "canceled", "skipped":
 		o.queued = p.Status == "success" && mr.MergeWhenPipelineSucceeds && mr.DetailedMergeStatus == "mergeable"
+		if o.queued {
+			o.activeAt = o.readAt
+		}
 		if mergeKnownIdle && !o.running {
 			o.idleReadAt = o.readAt
 		}
@@ -558,6 +573,7 @@ func observeGitLabRecoveryActivity(ctx context.Context, target deliveryRecoveryT
 			}
 			if gitLabPipelineActive(pipeline.Status) {
 				o.running = true
+				o.activeAt = readAt
 				continue
 			}
 			switch pipeline.Status {

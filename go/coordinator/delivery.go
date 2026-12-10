@@ -493,6 +493,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 		}
 		if t.provider == "gitlab" {
 			var gl glRepo
+			var runningReadAt, pendingReadAt time.Time
 			projParam := url.PathEscape(t.slug)
 			openReadAt, openListed, err := pollDeliveryRepo(pollCtx, []deliveryRepoRead{
 				{"mrs_open", &gl.open},
@@ -502,8 +503,13 @@ func deliveryPass(ctx context.Context, a *App) error {
 				{"pipelines_failed", &gl.failed},
 				{"releases", &gl.releases},
 			}, func(ctx context.Context, tool string) ([]byte, error) {
-				if tool == "mrs_merged" {
+				switch tool {
+				case "mrs_merged":
 					ctx = context.WithValue(ctx, forgeReadAtKey{}, &gl.mergedReadAt)
+				case "pipelines_running":
+					ctx = context.WithValue(ctx, forgeReadAtKey{}, &runningReadAt)
+				case "pipelines_pending":
+					ctx = context.WithValue(ctx, forgeReadAtKey{}, &pendingReadAt)
 				}
 				return gitlabRead(ctx, a, t.projects[0], t.host, t.owner, t.repoConn, tool, map[string]string{"project_id": projParam})
 			})
@@ -534,7 +540,17 @@ func deliveryPass(ctx context.Context, a *App) error {
 				} else {
 					open, restoredKeyless = deliveryRecoveryWithoutOpenList(pollCtx, a, prev, recoveryRef, t.projects, open, readRecovery)
 				}
-				return retain(err, openListed, activity)
+				fresh := gl
+				if !openReadAt.After(pollStartedAt) {
+					fresh.open = nil
+				}
+				if !runningReadAt.After(pollStartedAt) {
+					fresh.running = nil
+				}
+				if !pendingReadAt.After(pollStartedAt) {
+					fresh.pending = nil
+				}
+				return retain(err, openListed, fresh.recoveryActivity())
 			}
 			observedAt := time.Now().UTC()
 			its, merged := gitlabDeliveryStages(t.projects[0], t.host, t.slug, gl, now)
@@ -586,11 +602,17 @@ func deliveryPass(ctx context.Context, a *App) error {
 		var active, queued, finished, queueDone struct {
 			Runs []ghRun `json:"workflow_runs"`
 		}
+		var activeReadAt, queuedReadAt time.Time
 		openReadAt, openListed, err := pollDeliveryRepo(pollCtx, []deliveryRepoRead{
 			{"pulls_open", &g.open}, {"pulls_closed", &g.closed}, {"runs_in_progress", &active}, {"runs_queued", &queued}, {"releases", &g.releases},
 		}, func(ctx context.Context, tool string) ([]byte, error) {
-			if tool == "pulls_closed" {
+			switch tool {
+			case "pulls_closed":
 				ctx = context.WithValue(ctx, forgeReadAtKey{}, &g.closedReadAt)
+			case "runs_in_progress":
+				ctx = context.WithValue(ctx, forgeReadAtKey{}, &activeReadAt)
+			case "runs_queued":
+				ctx = context.WithValue(ctx, forgeReadAtKey{}, &queuedReadAt)
 			}
 			// The read is made for the first project listing the repository (its token's access check).
 			body, _, err := githubRead(ctx, a, t.projects[0], tool, map[string]string{"owner": t.owner, "repo": t.repo})
@@ -640,7 +662,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 			} else {
 				open, restoredKeyless = deliveryRecoveryWithoutOpenList(pollCtx, a, prev, recoveryRef, t.projects, open, readRecovery)
 			}
-			return retain(err, openListed, activity)
+			return retain(err, openListed, githubRecoveryActivitySince(g.runs[:len(active.Runs)], g.runs[len(active.Runs):], activeReadAt, queuedReadAt, pollStartedAt))
 		}
 		// Failed checks: the latest finished pull_request runs, through the key only (never the keyless budget) and not
 		// required: a connection that does not grant runs_completed_pr leaves failed checks unseen, not the repository.
