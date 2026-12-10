@@ -925,7 +925,7 @@ func installedPublisherArtifacts(q *Request, t db.Task, run db.TaskAcceptanceExe
 			return none, err
 		}
 		if required {
-			return none, fail(409, retainedResultReconciliation)
+			return none, errRetainedResultReconciliation
 		}
 	}
 	result.delivery = &pr
@@ -1125,7 +1125,7 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 				return none, false, err
 			}
 			if earlierRequired {
-				return none, false, fail(409, retainedResultReconciliation)
+				return none, false, errRetainedResultReconciliation
 			}
 		}
 		result.delivery = &pr

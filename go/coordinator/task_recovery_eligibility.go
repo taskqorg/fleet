@@ -2,10 +2,12 @@ package main
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -48,53 +50,182 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 	if err != nil {
 		return nil, err
 	}
+	if recoveryActionsDeadEnd(evaluated) {
+		recordRecoveryDeadEnd(q, "eligibility_read", deref(t.ProjectID), t.ID, latest.ID, p.ID, p.Cause, "", evaluated)
+	}
 	return &contract.ProblemRecoveryEligibility{State: "current", Actions: evaluated}, nil
 }
 
 func evaluateRecoveryActions(q *Request, p db.Problem, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, actions []string, operator, operatorRetry bool, sourceID, prURL string, cache *recoveryReadinessCache) ([]contract.ProblemRecoveryAction, error) {
+	return evaluateRecoveryActionsWith(q, p, t, latest, kind, actions, operator, operatorRetry, sourceID, prURL, cache, nil)
+}
+
+func evaluateRecoveryActionsWith(q *Request, p db.Problem, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, actions []string, operator, operatorRetry bool, sourceID, prURL string, cache *recoveryReadinessCache, check func(action string) error) ([]contract.ProblemRecoveryAction, error) {
 	closedProblem := isClosedChangeProblem(p, kind)
 	out := make([]contract.ProblemRecoveryAction, 0, len(actions))
 	for _, action := range actions {
-		item := contract.ProblemRecoveryAction{Action: action, Status: "eligible"}
-		ignoreQuestionID := ""
-		if action == "retry" && closedProblem {
-			if qid, qerr := closedChangeProblemQuestionID(q, p); qerr == nil {
-				ignoreQuestionID = qid
-			}
-		}
-		err := recoveryControlReadyWithCache(q, t, latest, kind, action, false, operatorRetry, ignoreQuestionID, cache)
-		if err == nil {
-			switch action {
-			case "retry":
-				err = previewTaskRecoveryRetryFor(q, t, latest, kind, operatorRetry, closedProblem)
-			case "offer":
-				humanOperator := operator && checkHumanAcceptance(q, t, "", true) == nil
-				err = previewTaskRecoveryOffer(q, t, latest, humanOperator)
-			case "complete_with_gap":
-				_, err = planRecoveryDeliveredGap(q, t)
-			case "supersede":
-				if sourceID == "" || prURL == "" {
-					item.Status, item.Reason = "needs_input", ptr(recoverySupersedeInputs)
-				} else {
-					_, _, err = recoverySupersession(q, t, latest, sourceID, prURL)
-				}
-			}
-		}
+		item, err := evaluateOneRecoveryAction(q, p, t, latest, kind, action, operator, operatorRetry, closedProblem, sourceID, prURL, cache, check)
 		if err != nil {
-			var refusal *HTTPError
-			if !errors.As(err, &refusal) || refusal.Code >= 500 {
-				return nil, err
-			}
-			item.Status, item.Reason = "blocked", &refusal.Msg
-			switch err {
-			case errRecoveryDeliveryPending, errAcceptanceDeliveryProof, errAcceptanceLiveCheckProof,
-				errRequiredRecoveryLiveCheck, errRequiredRecoverySiblingProof, errRequiredRecoverySiblingLiveCheck, errRequiredRecoverySiblingRollout:
-				item.Status = "needs_evidence"
-			}
+			return nil, err
 		}
 		out = append(out, item)
 	}
 	return out, nil
+}
+
+func evaluateOneRecoveryAction(q *Request, p db.Problem, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, operator, operatorRetry, closedProblem bool, sourceID, prURL string, cache *recoveryReadinessCache, check func(action string) error) (contract.ProblemRecoveryAction, error) {
+	item := contract.ProblemRecoveryAction{Action: action, Status: "eligible"}
+	useSavepoint := q.tx != nil
+	if useSavepoint {
+		if err := exec(q, "SAVEPOINT recovery_action_eval"); err != nil {
+			return item, err
+		}
+	}
+	finishSavepoint := func(failed bool) error {
+		if !useSavepoint {
+			return nil
+		}
+		if failed {
+			if rerr := exec(q, "ROLLBACK TO SAVEPOINT recovery_action_eval"); rerr != nil {
+				return rerr
+			}
+		}
+		return exec(q, "RELEASE SAVEPOINT recovery_action_eval")
+	}
+	var err error
+	if check != nil {
+		err = check(action)
+	}
+	if err == nil {
+		ignoreQuestionID := ""
+		if action == "retry" && closedProblem {
+			ignoreQuestionID, err = closedChangeProblemQuestionID(q, p)
+		}
+		if err == nil {
+			err = recoveryControlReadyWithCache(q, t, latest, kind, action, false, operatorRetry, ignoreQuestionID, cache)
+		}
+	}
+	if err == nil {
+		switch action {
+		case "retry":
+			err = previewTaskRecoveryRetryFor(q, t, latest, kind, operatorRetry, closedProblem)
+		case "offer":
+			humanOperator := operator && checkHumanAcceptance(q, t, "", true) == nil
+			err = previewTaskRecoveryOffer(q, t, latest, humanOperator)
+		case "complete_with_gap":
+			_, err = planRecoveryDeliveredGap(q, t)
+		case "supersede":
+			if sourceID == "" || prURL == "" {
+				item.Status, item.Reason = "needs_input", ptr(recoverySupersedeInputs)
+			} else {
+				_, _, err = recoverySupersession(q, t, latest, sourceID, prURL)
+			}
+		}
+	}
+	if err == nil {
+		if serr := finishSavepoint(false); serr != nil {
+			return item, serr
+		}
+		return item, nil
+	}
+	var refusal *HTTPError
+	isClientRefusal := errors.As(err, &refusal) && refusal.Code < 500
+	if !isClientRefusal {
+		if q.ctx().Err() != nil || retryable(err) {
+			_ = finishSavepoint(true)
+			return item, err
+		}
+		if serr := finishSavepoint(true); serr != nil {
+			return item, serr
+		}
+		msg := err.Error()
+		if refusal != nil && refusal.Msg != "" {
+			msg = refusal.Msg
+		}
+		item.Status, item.Reason = "unknown", &msg
+		return item, nil
+	}
+	if serr := finishSavepoint(false); serr != nil {
+		return item, serr
+	}
+	item.Status, item.Reason = "blocked", &refusal.Msg
+	switch {
+	case errors.Is(err, errRecoveryDeliveryPending),
+		errors.Is(err, errAcceptanceDeliveryProof),
+		errors.Is(err, errAcceptanceLiveCheckProof),
+		errors.Is(err, errRequiredRecoveryLiveCheck),
+		errors.Is(err, errRequiredRecoverySiblingProof),
+		errors.Is(err, errRequiredRecoverySiblingLiveCheck),
+		errors.Is(err, errRequiredRecoverySiblingRollout),
+		errors.Is(err, errRetainedResultReconciliation):
+		item.Status = "needs_evidence"
+	}
+	return item, nil
+}
+
+func recoveryActionsEligible(actions []contract.ProblemRecoveryAction) []string {
+	var out []string
+	for _, a := range actions {
+		if a.Status == "eligible" {
+			out = append(out, a.Action)
+		}
+	}
+	return out
+}
+
+func recoveryActionsDeadEnd(actions []contract.ProblemRecoveryAction) bool {
+	if len(actions) == 0 {
+		return false
+	}
+	for _, a := range actions {
+		if a.Status == "eligible" || a.Status == "unknown" {
+			return false
+		}
+	}
+	return true
+}
+
+func recoveryActionsHasUnknown(actions []contract.ProblemRecoveryAction) bool {
+	for _, a := range actions {
+		if a.Status == "unknown" {
+			return true
+		}
+	}
+	return false
+}
+
+func recordRecoveryDeadEnd(q *Request, source, projectID, taskID, executionID, problemID, cause, action string, actions []contract.ProblemRecoveryAction) {
+	ctx := obs.WithRun(q.ctx(), obs.Run{
+		ProjectID:   projectID,
+		TaskID:      taskID,
+		ExecutionID: executionID,
+	})
+	_, span := obs.Start(ctx, "problem.recovery.dead_end", obs.KindCheck)
+	span.Set("fleet.recovery.source", source)
+	if problemID != "" {
+		span.Set("fleet.problem.id", problemID)
+	}
+	if cause != "" {
+		span.Set("fleet.problem.cause", cause)
+	}
+	if action != "" {
+		span.Set("fleet.recovery.action", action)
+	}
+	span.Set("fleet.recovery.actions", strconv.Itoa(len(actions)))
+	span.End(nil)
+}
+
+func recordProblemRecoverRefusalDeadEnd(q *Request, p db.Problem, t db.Task, latest db.TaskAcceptanceExecutionRow, kind, action string, duty, operator, operatorRetry bool, sourceID, prURL string) {
+	actions := []string{"retry", "offer", "complete_with_gap", "fail"}
+	if duty {
+		actions = append(actions, "supersede")
+	} else if !mayEditProject(q) {
+		actions = []string{"retry"}
+	}
+	evaluated, err := evaluateRecoveryActions(q, p, t, latest, kind, actions, operator, operatorRetry, sourceID, prURL, &recoveryReadinessCache{})
+	if err == nil && recoveryActionsDeadEnd(evaluated) {
+		recordRecoveryDeadEnd(q, "problem_recover", deref(t.ProjectID), t.ID, latest.ID, p.ID, p.Cause, action, evaluated)
+	}
 }
 
 // evaluateTaskRecoveryAllBlocked checks a current task-recovery Problem (under system scope) and returns

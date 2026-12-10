@@ -1342,19 +1342,154 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 	case "abandoned", "wake_failed":
 		next = " Inspect retained receipts and confirm any external effects before authorizing corrective work."
 	}
-	text := subject + " · " + strings.TrimSuffix(reason, ".") + "." + next
 	data := map[string]string{"taskId": t.ID, "taskCode": deref(t.Code), "executionId": eid, "sessionId": sid, "reason": reason}
+	summary, deadEndActions, err := taskRecoveryProblemSummary(q, t, cause, eid, kind, data)
+	if err != nil {
+		return err
+	}
+	text := subject + " · " + strings.TrimSuffix(reason, ".") + "." + next + summary
 	p := Problem{Cause: cause, ProjectID: deref(t.ProjectID), Text: text, Data: data}
 	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
 	if err == nil {
 		if open.StallStage != nil {
 			return nil
 		}
+		if len(deadEndActions) > 0 {
+			recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, open.ID, cause, "", deadEndActions)
+		}
 		return refreshTaskRecoveryProblem(q, open, p)
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	return problemRaise(q, "task-recovery", p)
+	id, err := problemRaiseID(q, "task-recovery", p)
+	if err != nil {
+		return err
+	}
+	if len(deadEndActions) > 0 {
+		recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, id, cause, "", deadEndActions)
+	}
+	return nil
+}
+
+func taskRecoveryProblemSummary(q *Request, t db.Task, cause, eid, kind string, data any) (string, []contract.ProblemRecoveryAction, error) {
+	return taskRecoveryProblemSummaryFor(q, t, db.Problem{
+		Source:    "task-recovery",
+		State:     "open",
+		Cause:     cause,
+		ProjectID: t.ProjectID,
+		Data:      jsonBytes(data),
+	}, eid, kind)
+}
+
+func taskRecoveryProblemSummaryFor(q *Request, t db.Task, candidate db.Problem, eid, kind string) (string, []contract.ProblemRecoveryAction, error) {
+	if t.ID == "" {
+		return "", nil, nil
+	}
+	cur, err := taskLoad(q, t.ID)
+	if errors.Is(err, errNotFound) {
+		return "", nil, nil
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	var b strings.Builder
+	cache := &recoveryReadinessCache{}
+	if proof, pr, hasProof, perr := loadRecoveryProofIsolated(q, cur, cache); perr == nil && hasProof && deref(proof.ProjectID) == deref(cur.ProjectID) {
+		if delivery := formatRecoveryDeliveryEvidence(pr); delivery != "" {
+			b.WriteString(" Delivery: ")
+			b.WriteString(delivery)
+			b.WriteByte('.')
+		}
+	} else if perr != nil && (q.ctx().Err() != nil || retryable(perr)) {
+		return "", nil, perr
+	}
+	if !openTask[string(cur.State)] || cur.State == db.TaskStatePaused || cur.HeldBy != nil {
+		return b.String(), nil, nil
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &cur.ID})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", nil, err
+	}
+	candidate.ProjectID = cur.ProjectID
+	if eid != "" && latest.ID != eid && !isClosedChangeProblem(candidate, kind) {
+		return b.String(), nil, nil
+	}
+	actions, err := evaluateRecoveryActions(q, candidate, cur, latest, kind,
+		[]string{"retry", "offer", "complete_with_gap", "fail"}, false, false, "", "", cache)
+	if err != nil {
+		return "", nil, err
+	}
+	eligible := recoveryActionsEligible(actions)
+	if len(eligible) > 0 {
+		b.WriteString(" Eligible controls: ")
+		b.WriteString(strings.Join(eligible, ", "))
+		b.WriteByte('.')
+		return b.String(), nil, nil
+	}
+	if recoveryActionsHasUnknown(actions) {
+		b.WriteString(" Eligible controls: unknown (inspect problem_get).")
+		return b.String(), nil, nil
+	}
+	if recoveryActionsDeadEnd(actions) {
+		b.WriteString(" Eligible controls: none (escalate to a person).")
+		return b.String(), actions, nil
+	}
+	return b.String(), nil, nil
+}
+
+func loadRecoveryProofIsolated(q *Request, cur db.Task, cache *recoveryReadinessCache) (db.TaskDeliveryResult, deliveryMergedPR, bool, error) {
+	useSavepoint := q.tx != nil
+	if useSavepoint {
+		if err := exec(q, "SAVEPOINT recovery_delivery_proof"); err != nil {
+			return db.TaskDeliveryResult{}, deliveryMergedPR{}, false, err
+		}
+	}
+	proof, pr, hasProof, err := cache.loadProof(q, cur)
+	if useSavepoint {
+		if err != nil {
+			if rerr := exec(q, "ROLLBACK TO SAVEPOINT recovery_delivery_proof"); rerr != nil {
+				return db.TaskDeliveryResult{}, deliveryMergedPR{}, false, rerr
+			}
+		}
+		if rerr := exec(q, "RELEASE SAVEPOINT recovery_delivery_proof"); rerr != nil {
+			return db.TaskDeliveryResult{}, deliveryMergedPR{}, false, rerr
+		}
+	}
+	return proof, pr, hasProof, err
+}
+
+func formatRecoveryDeliveryEvidence(pr deliveryMergedPR) string {
+	var ref string
+	if pr.Number > 0 {
+		prefix := "PR #"
+		if pr.GitLab != nil || strings.Contains(pr.URL, "/-/merge_requests/") {
+			prefix = "MR !"
+		}
+		if pr.Repo != "" {
+			ref = fmt.Sprintf("%s%d (%s)", prefix, pr.Number, pr.Repo)
+		} else {
+			ref = fmt.Sprintf("%s%d", prefix, pr.Number)
+		}
+	} else if pr.URL != "" {
+		ref = pr.URL
+	}
+	if ref == "" {
+		return ""
+	}
+	parts := []string{ref}
+	if pr.MergedAt != "" {
+		parts = append(parts, "merged "+pr.MergedAt)
+	}
+	if pr.GitLab != nil && pr.GitLab.At != "" {
+		parts = append(parts, "deployed "+pr.GitLab.At)
+	} else if pr.Stage == string(contract.DeliveryStageInstalled) && pr.Release != "" {
+		if pr.DeliveredAt != "" {
+			parts = append(parts, fmt.Sprintf("installed %s (published %s)", pr.Release, pr.DeliveredAt))
+		} else {
+			parts = append(parts, "installed "+pr.Release)
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func rerouteTechnicalTaskQuestions(q *Request, t db.Task) error {

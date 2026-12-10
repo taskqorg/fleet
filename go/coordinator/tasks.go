@@ -1015,7 +1015,7 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		if err != nil && (!errors.As(err, &conflict) || conflict.Code != 409) {
 			return false, err
 		}
-		if conflict != nil && conflict.Msg == retainedResultReconciliation &&
+		if errors.Is(err, errRetainedResultReconciliation) &&
 			!data.EarlierResult && len(data.ArtifactIds) == 0 && selected.id == deref(question.ExecutionID) {
 			// Existing empty cards stay visible. The answer path rechecks eligibility.
 			continue
@@ -1078,7 +1078,7 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 			if err := recordAcceptanceRefusalAudit(q, task, latest.ID, ineligible.Msg); err != nil {
 				return false, err
 			}
-			if ineligible.Msg == retainedResultReconciliation {
+			if errors.Is(err, errRetainedResultReconciliation) {
 				return true, taskRecoveryProblem(q, task, latest.ID, deref(latest.SessionID), ineligible.Msg, "result")
 			}
 			return false, nil
@@ -1267,6 +1267,8 @@ type taskAcceptanceResult struct {
 
 const retainedResultReconciliation = "The selected execution has no required original. Reconcile the earlier required file on this task before offering acceptance."
 
+var errRetainedResultReconciliation = fail(409, retainedResultReconciliation)
+
 // acceptanceResult is shared by automatic and direct requests, stale-question settlement and answers.
 // When requireReport is true (automatic Fleet offers), an agent_run requires a successful work report;
 // explicit operator/agent requests still require confirmed success, no pending work, stored required artifacts,
@@ -1345,7 +1347,7 @@ func acceptanceResult(q *Request, taskID string, earlier, pending, requireReport
 		TaskID: &taskID, ExecutionID: e.ID,
 	})
 	if err == nil && earlierRequired {
-		return result, fail(409, retainedResultReconciliation)
+		return result, errRetainedResultReconciliation
 	}
 	return result, err
 }

@@ -594,23 +594,47 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 	cause := taskRecoveryCause(t.ID, deliveryRecoveryCause)
 	w := target.worker
 	head := firstString(o.head, w.Head)
-	text := fmt.Sprintf("%s · %s. %s. %s.",
-		deref(t.Code), target.key(), strings.TrimSuffix(reason, "."), route.control)
-	p := Problem{Cause: cause, ProjectID: deref(t.ProjectID), Text: text, Data: map[string]string{
-		"taskId": t.ID, "executionId": firstString(latest.ID, w.ExecutionID), "sessionId": firstString(deref(latest.SessionID), deref(w.SessionID)),
+	eid := firstString(latest.ID, w.ExecutionID)
+	data := map[string]string{
+		"taskId": t.ID, "executionId": eid, "sessionId": firstString(deref(latest.SessionID), deref(w.SessionID)),
 		"change": target.key(), "reason": reason, "code": string(code), "head": head, "nextAction": route.control,
-	}}
+	}
+	baseText := fmt.Sprintf("%s · %s. %s. %s.",
+		deref(t.Code), target.key(), strings.TrimSuffix(reason, "."), route.control)
 	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	var (
+		summary        string
+		deadEndActions []contract.ProblemRecoveryAction
+	)
+	if err == nil && open.QuestionID != nil {
+		summary, deadEndActions, err = taskRecoveryProblemSummaryFor(q, t, open, eid, deliveryRecoveryCause)
+	} else {
+		summary, deadEndActions, err = taskRecoveryProblemSummary(q, t, cause, eid, deliveryRecoveryCause, data)
+	}
+	if err != nil {
+		return err
+	}
+	text := baseText + summary
+	p := Problem{Cause: cause, ProjectID: deref(t.ProjectID), Text: text, Data: data}
+	if open.ID == "" {
 		if err := problemRaise(q, "task-recovery", p); err != nil {
 			return err
 		}
 		open, err = q.db().ProblemOpenGet(q.ctx(), cause)
-	} else if err == nil && open.QuestionID == nil && open.Text != text {
+	} else if open.QuestionID == nil && open.Text != text {
 		err = refreshTaskRecoveryProblem(q, open, p)
 	}
-	if err != nil || !route.person {
+	if err != nil {
 		return err
+	}
+	if !route.person {
+		if len(deadEndActions) > 0 {
+			recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, open.ID, cause, "", deadEndActions)
+		}
+		return nil
 	}
 	if open.QuestionID != nil {
 		existing, qerr := q.db().TaskQuestion(q.ctx(), *open.QuestionID)
@@ -637,6 +661,9 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 		}
 	}
 	if open.QuestionID != nil {
+		if len(deadEndActions) > 0 {
+			recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, open.ID, cause, "", deadEndActions)
+		}
 		return nil
 	}
 	if code == deliveryClosed {
@@ -644,15 +671,21 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 			TaskTarget: "task:" + t.ID, TaskID: t.ID, Change: target.key(),
 		})
 		if err != nil || answered {
+			if err == nil && len(deadEndActions) > 0 {
+				recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, open.ID, cause, "", deadEndActions)
+			}
 			return err
 		}
 	}
 	owner := ownerEmail(q)
 	if owner == "" {
+		if len(deadEndActions) > 0 {
+			recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, open.ID, cause, "", deadEndActions)
+		}
 		return nil // The open project Problem remains visible to operators.
 	}
 	by := "fleet"
-	ask := questionAsk{Kind: "operator_decision", Text: text,
+	ask := questionAsk{Kind: "operator_decision", Text: baseText,
 		AskedBy: &by, TaskID: t.ID, ProjectID: deref(t.ProjectID), DirectToOwner: true,
 		Data: jsonBytes(workStallDecision{ProblemID: open.ID, Problem: problemCode(open.Seq), Escalation: "authority"}),
 	}
@@ -662,8 +695,35 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 		ask.Options = jsonBytes(options)
 		ask.Data = jsonBytes(decision)
 	}
-	_, err = createProblemDecision(q, open, ask, owner)
-	return err
+	if _, err = createProblemDecision(q, open, ask, owner); err != nil {
+		return err
+	}
+	// Reload the persisted Problem after linking the decision so both its QuestionID (needed by
+	// closed-change retry eligibility) and its current Text (after any pre-link refresh) are exact.
+	open, err = q.db().ProblemOpenGet(q.ctx(), cause)
+	if err != nil {
+		return err
+	}
+	postSummary, postDeadEnd, err := taskRecoveryProblemSummaryFor(q, t, open, eid, deliveryRecoveryCause)
+	if err != nil {
+		return err
+	}
+	postText := baseText + postSummary
+	if postText != open.Text {
+		pData, derr := problemData("task-recovery", p)
+		if derr != nil {
+			return derr
+		}
+		if err := q.db().ProblemRefreshRecovery(q.ctx(), db.ProblemRefreshRecoveryParams{
+			ID: open.ID, Text: postText, Data: pData, OwnerBotID: open.OwnerBotID, Wake: false,
+		}); err != nil {
+			return err
+		}
+	}
+	if len(postDeadEnd) > 0 {
+		recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, open.ID, cause, "", postDeadEnd)
+	}
+	return nil
 }
 
 // retireStaleDeliveryObservationCard withdraws open Fleet-generated delivery-observation-unavailable
