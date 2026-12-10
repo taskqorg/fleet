@@ -139,8 +139,11 @@ func TestAgentGapEventFailures(t *testing.T) {
 	const rejected = `{"error":"Coordinator rejected delegation","statusCode":403}`
 	const notFound = `{"error":"Coordinator rejected delegation","statusCode":404,"message":"Not found"}`
 	const problemClosed = `{"error":"Coordinator rejected delegation","message":"The problem is closed","statusCode":409}`
+	const problemClosedSettled = `{"error":"Coordinator rejected delegation","message":"The problem is closed","statusCode":409,"tool":"problem_update"}`
 	const problemForbidden = `{"error":"Coordinator rejected delegation","message":"Only the problem's owner bot or the owner acts on it","statusCode":403}`
+	const problemForbiddenSettled = `{"error":"Coordinator rejected delegation","message":"Only the problem's owner bot or the owner acts on it","statusCode":403,"tool":"problem_update"}`
 	const problemOther409 = `{"error":"Coordinator rejected delegation","message":"Resolve the task blocker. Fleet clears the stall when it observes recovery.","statusCode":409}`
+	const escalateClosedSettled = `{"error":"Coordinator rejected delegation","message":"The problem is closed","statusCode":409,"tool":"problem_escalate"}`
 	// Confirmed absence is a completed read. Generic 404s still count on both agent paths.
 	for _, tool := range []string{"design_unsealed_get", "design_review_get"} {
 		var absent rawObject
@@ -170,9 +173,14 @@ func TestAgentGapEventFailures(t *testing.T) {
 		{"mcp__fleet__problem_update", "", "", "", problemClosed, ""},
 		{"mcp__code__code", "problem_update", "tool-error", "error", problemClosed, ""},
 		{"mcp__code__poll", "problem_update", "tool-error", "error", problemClosed, ""},
+		{"mcp__fleet__agent_tool_result", "", "", "", problemClosedSettled, ""},
+		{"mcp__code__poll", "agent_tool_result", "tool-error", "error", problemClosedSettled, ""},
 		{"mcp__fleet__problem_update", "", "", "", problemForbidden, "fleet-refused:problem_update"},
+		{"mcp__fleet__agent_tool_result", "", "", "", problemForbiddenSettled, "fleet-refused:problem_update"},
+		{"mcp__code__poll", "agent_tool_result", "tool-error", "error", problemForbiddenSettled, "fleet-refused:problem_update"},
 		{"mcp__code__poll", "problem_update", "tool-error", "error", problemOther409, "fleet-refused:problem_update"},
 		{"mcp__fleet__problem_escalate", "", "", "", problemClosed, "fleet-refused:problem_escalate"},
+		{"mcp__fleet__agent_tool_result", "", "", "", escalateClosedSettled, "fleet-refused:problem_escalate"},
 		{"mcp__fleet__agent_tool_result", "", "", "", `{"error":"Request belongs to another command"}`, "fleet-refused:agent_tool_result"},
 	} {
 		reply := tc.reply

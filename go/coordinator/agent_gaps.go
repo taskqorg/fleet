@@ -290,6 +290,11 @@ func eventFailures(data rawObject) []indexedFailure {
 				tool, server, text = inner, "fleet", result
 			}
 		}
+		if (server == "fleet" || server == "") && tool == "agent_tool_result" {
+			if inner := settledDelegationTool(text); inner != "" {
+				tool = inner
+			}
+		}
 		out = append(out, indexedFailure{i, gapFailure{Source: "agent", Tool: tool, Connection: server, Text: text}})
 	}
 	return out
@@ -343,6 +348,19 @@ func codeFleetDeliveryFailure(text string) (tool, result string) {
 		return "", ""
 	}
 	return e.Tool, string(jsonBytes(e.Output))
+}
+
+// settledDelegationTool reads the original delegated operation preserved on a settled
+// rejection returned through agent_tool_result.
+func settledDelegationTool(text string) string {
+	var body struct {
+		Error string `json:"error"`
+		Tool  string `json:"tool"`
+	}
+	if json.Unmarshal([]byte(text), &body) != nil || body.Error != "Coordinator rejected delegation" {
+		return ""
+	}
+	return body.Tool
 }
 
 type indexedFailure struct {
