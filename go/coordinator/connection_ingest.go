@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -350,6 +351,9 @@ type callData struct {
 	UploadAccounted         bool                   `json:"uploadAccounted,omitempty"`
 	TokenName               *string                `json:"tokenName,omitempty"`
 	PipelineRunID           *string                `json:"pipelineRunId,omitempty"`
+	AgentConnectionID       *string                `json:"agentConnectionId,omitempty"`
+	McpSessionID            *string                `json:"mcpSessionId,omitempty"`
+	ClientClaim             *string                `json:"clientClaim,omitempty"`
 	DirectorAccessRevokedAt json.RawMessage        `json:"directorAccessRevokedAt,omitempty"`
 }
 
@@ -391,6 +395,14 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	data := callData{Tool: l.Tool, Connection: l.Connection, Outcome: l.Outcome, ErrorCode: l.ErrorCode, Status: l.Status, RetriedAfterStatus: l.RetriedAfterStatus,
 		KeyFingerprint: l.KeyFingerprint, Usage: l.Usage, DirectedBy: t.DirectedBy, StartedAt: l.StartedAt, Ms: l.Ms, Transfer: l.Transfer,
 		Phase: l.Phase, TokenName: t.Personal, PipelineRunID: t.PipelineRunID, Detail: l.Detail}
+	if strings.HasPrefix(deref(t.Personal), agentHubTokenPrefix) {
+		if ac, acErr := q.db().AgentConnectionByRunToken(q.ctx(), t.ID); acErr == nil {
+			data.AgentConnectionID = new(ac.ID)
+			if ac.ClientClaim != "" {
+				data.ClientClaim = new(ac.ClientClaim)
+			}
+		}
+	}
 	if l.Phase != nil && *l.Phase == contract.CallPhaseCompleted && isUpload(l) {
 		data.UploadAccounted = true
 	}

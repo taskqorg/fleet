@@ -1,0 +1,1078 @@
+// Agent access hub (slice 1): OAuth 2.1 authorization server (MCP authorization spec: RFC 9728 protected-resource
+// metadata, RFC 8414 authorization-server metadata, RFC 7591 dynamic client registration, PKCE S256, opaque tokens
+// with refresh rotation and reuse detection). Behind FLEET_AGENT_HUB_ORIGIN (off by default).
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"fleet/coordinator/db"
+)
+
+const (
+	agentHubTokenPrefix        = "agent-conn:"
+	agentHubServerInstruction  = "quote only what the task needs; never move data between projects"
+	agentHubScope              = "fleet:read"
+	agentHubAuthCodeTTL        = 5 * time.Minute
+	agentHubAccessTokenTTL     = time.Hour
+	agentHubRefreshTokenTTL    = 30 * 24 * time.Hour
+	agentHubRatePerMin         = 60
+	agentHubRateBurst          = 20
+	agentHubRegRatePerMin      = 20
+	agentHubMaxDBConcurrent    = 2
+	agentHubMaxReplyBytes      = 64 * 1024
+	agentHubMaxRequestBodySize = 256 * 1024
+)
+
+func init() {
+	rawRoute("GET /.well-known/oauth-protected-resource", (*App).agentHubProtectedResource)
+	rawRoute("GET /.well-known/oauth-protected-resource/mcp", (*App).agentHubProtectedResource)
+	rawRoute("GET /.well-known/oauth-authorization-server", (*App).agentHubAuthServerMeta)
+	rawRoute("POST /oauth/register", (*App).agentHubRegister)
+	rawRoute("GET /oauth/authorize", (*App).agentHubAuthorizeGet)
+	rawRoute("POST /oauth/authorize", (*App).agentHubAuthorizePost)
+	rawRoute("POST /oauth/token", (*App).agentHubToken)
+}
+
+// agentHubState holds in-memory rate limits, DB concurrency counters and cached plaintext run tokens.
+type agentHubState struct {
+	mu          sync.Mutex
+	buckets     map[string]*hubRateBucket
+	regBucket   *hubRateBucket
+	dbInFlight  map[string]int
+	runTokens   map[string]string
+}
+
+type hubRateBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+func newAgentHubState() *agentHubState {
+	return &agentHubState{
+		buckets:    map[string]*hubRateBucket{},
+		dbInFlight: map[string]int{},
+		runTokens:  map[string]string{},
+	}
+}
+
+func (a *App) hub() *agentHubState {
+	if a.agentHub == nil {
+		a.agentHub = newAgentHubState()
+	}
+	return a.agentHub
+}
+
+func (a *App) hubOrigin() string {
+	return strings.TrimRight(a.agentHubOrigin, "/")
+}
+
+func (a *App) hubEnabled() bool {
+	return a.hubOrigin() != ""
+}
+
+func (h *agentHubState) allowRate(key string, ratePerMin, burst int) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := time.Now()
+	var b *hubRateBucket
+	if key == "" {
+		if h.regBucket == nil {
+			h.regBucket = &hubRateBucket{tokens: float64(burst), last: now}
+		}
+		b = h.regBucket
+	} else {
+		b = h.buckets[key]
+		if b == nil {
+			if len(h.buckets) >= 4096 {
+				h.buckets = map[string]*hubRateBucket{}
+			}
+			b = &hubRateBucket{tokens: float64(burst), last: now}
+			h.buckets[key] = b
+		}
+	}
+	elapsed := now.Sub(b.last).Seconds()
+	if elapsed > 0 {
+		b.tokens = min(float64(burst), b.tokens+elapsed*(float64(ratePerMin)/60.0))
+		b.last = now
+	}
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens -= 1
+	return true
+}
+
+func (h *agentHubState) acquireDB(connID string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.dbInFlight[connID] >= agentHubMaxDBConcurrent {
+		return false
+	}
+	h.dbInFlight[connID]++
+	return true
+}
+
+func (h *agentHubState) releaseDB(connID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if n := h.dbInFlight[connID]; n <= 1 {
+		delete(h.dbInFlight, connID)
+	} else {
+		h.dbInFlight[connID] = n - 1
+	}
+}
+
+func agentHubSecretPath(connID string) string {
+	if secretDir() == "" {
+		return ""
+	}
+	return filepath.Join(secretDir(), "agent-hub", connID)
+}
+
+func (h *agentHubState) saveRunToken(connID, token string) error {
+	h.mu.Lock()
+	h.runTokens[connID] = token
+	h.mu.Unlock()
+	p := agentHubSecretPath(connID)
+	if p == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(p, []byte(token), 0o600)
+}
+
+func (h *agentHubState) loadRunToken(connID string) (string, error) {
+	h.mu.Lock()
+	tok := h.runTokens[connID]
+	h.mu.Unlock()
+	if tok != "" {
+		return tok, nil
+	}
+	p := agentHubSecretPath(connID)
+	if p == "" {
+		return "", errors.New("agent connection gateway token unavailable")
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return "", err
+	}
+	tok = strings.TrimSpace(string(b))
+	if tok == "" {
+		return "", errors.New("agent connection gateway token empty")
+	}
+	h.mu.Lock()
+	h.runTokens[connID] = tok
+	h.mu.Unlock()
+	return tok, nil
+}
+
+func (h *agentHubState) deleteRunToken(connID string) {
+	h.mu.Lock()
+	delete(h.runTokens, connID)
+	delete(h.buckets, connID)
+	h.mu.Unlock()
+	if p := agentHubSecretPath(connID); p != "" {
+		_ = os.Remove(p)
+	}
+}
+
+// outsideAgentsAllowed implements H1: explicit project setting outsideAgents (boolean), default off for projects
+// marked data == "personal", allowed otherwise.
+func outsideAgentsAllowed(q *Request, projectID string) bool {
+	set := projectSettingsOf(q, projectID)
+	if v, ok := set["outsideAgents"]; ok && !isNull(v) {
+		var allow bool
+		if json.Unmarshal(v, &allow) == nil {
+			return allow
+		}
+		return false
+	}
+	return set.text("data") != "personal"
+}
+
+type agentHubProject struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Databases       []string `json:"databases"`
+	BugsinkProjects []string `json:"bugsinkProjects"`
+}
+
+// agentHubAllowedProjects computes the person's currently accessible projects for outside agents at call time
+// using the one canonical project access rule (mayAccessProjectID) plus the H1 outsideAgents setting.
+func agentHubAllowedProjects(q *Request, p *Person) ([]agentHubProject, error) {
+	if p == nil {
+		return nil, nil
+	}
+	heads, err := headTexts(q, "project")
+	if err != nil {
+		return nil, err
+	}
+	conns, err := apiConnectionAll(q)
+	if err != nil {
+		return nil, err
+	}
+	dbByProject := map[string][]string{}
+	for _, c := range conns {
+		if c.Intake != "all" || (c.Provider != "project-mysql" && c.Provider != "project-postgres") {
+			continue
+		}
+		for _, pid := range c.Access.Projects {
+			if pid != "" && pid != "*" {
+				dbByProject[pid] = append(dbByProject[pid], c.Name)
+			}
+		}
+	}
+	out := []agentHubProject{}
+	for _, h := range heads {
+		if !mayAccessProjectID(p, h.id) || !outsideAgentsAllowed(q, h.id) {
+			continue
+		}
+		set := projectSettingsOf(q, h.id)
+		name := firstString(set.text("name"), h.id)
+		dbs := append([]string{}, dbByProject[h.id]...)
+		sort.Strings(dbs)
+		bugsink := projectBugsinkNames(set)
+		out = append(out, agentHubProject{ID: h.id, Name: name, Databases: dbs, BugsinkProjects: bugsink})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func projectBugsinkNames(set rawObject) []string {
+	raw, ok := set["errors"]
+	if !ok || isNull(raw) {
+		return []string{}
+	}
+	var e struct {
+		Bugsink []string `json:"bugsink"`
+	}
+	if json.Unmarshal(raw, &e) != nil || len(e.Bugsink) == 0 {
+		return []string{}
+	}
+	out := make([]string, 0, len(e.Bugsink))
+	for _, s := range e.Bugsink {
+		if s = strings.TrimSpace(s); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// agentHubGatewayConnections computes the live gateway connections allowed for an agent_connection's run_token
+// inside connSnapshot (same read transaction, no nested pool checkout).
+func agentHubGatewayConnections(q *Request, email string, connections []apiConnection) []string {
+	if email == "" || q.tx == nil {
+		return []string{}
+	}
+	p, err := resolveAccessTx(q.ctx(), q.tx, email)
+	if err != nil || p == nil {
+		return []string{}
+	}
+	projects, err := agentHubAllowedProjects(q, p)
+	if err != nil || len(projects) == 0 {
+		return []string{}
+	}
+	allowedDB := map[string]bool{}
+	wantBugsink := false
+	for _, proj := range projects {
+		for _, dbName := range proj.Databases {
+			allowedDB[dbName] = true
+		}
+		if len(proj.BugsinkProjects) > 0 {
+			wantBugsink = true
+		}
+	}
+	out := []string{}
+	for _, c := range connections {
+		if c.Intake != "all" {
+			continue
+		}
+		if allowedDB[c.Name] || (wantBugsink && c.Name == bugsinkConn && c.Provider == bugsinkConn) {
+			out = append(out, c.Name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// --- OAuth 2.1 Discovery Metadata ---
+
+type oauthProtectedResourceMeta struct {
+	Resource               string   `json:"resource"`
+	AuthorizationServers   []string `json:"authorization_servers"`
+	BearerMethodsSupported []string `json:"bearer_methods_supported"`
+	ScopesSupported        []string `json:"scopes_supported"`
+}
+
+type oauthAuthServerMeta struct {
+	Issuer                            string   `json:"issuer"`
+	AuthorizationEndpoint             string   `json:"authorization_endpoint"`
+	TokenEndpoint                     string   `json:"token_endpoint"`
+	RegistrationEndpoint              string   `json:"registration_endpoint"`
+	ResponseTypesSupported            []string `json:"response_types_supported"`
+	GrantTypesSupported               []string `json:"grant_types_supported"`
+	CodeChallengeMethodsSupported     []string `json:"code_challenge_methods_supported"`
+	TokenEndpointAuthMethodsSupported []string `json:"token_endpoint_auth_methods_supported"`
+	ScopesSupported                   []string `json:"scopes_supported"`
+}
+
+func writeHubJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+type oauthErrorBody struct {
+	Error            string `json:"error"`
+	ErrorDescription string `json:"error_description,omitempty"`
+}
+
+func writeOAuthError(w http.ResponseWriter, status int, code, desc string) {
+	writeHubJSON(w, status, oauthErrorBody{Error: code, ErrorDescription: desc})
+}
+
+func (a *App) agentHubProtectedResource(w http.ResponseWriter, _ *http.Request) {
+	if !a.hubEnabled() {
+		http.NotFound(w, nil)
+		return
+	}
+	origin := a.hubOrigin()
+	writeHubJSON(w, http.StatusOK, oauthProtectedResourceMeta{
+		Resource:               origin + "/mcp",
+		AuthorizationServers:   []string{origin},
+		BearerMethodsSupported: []string{"header"},
+		ScopesSupported:        []string{agentHubScope},
+	})
+}
+
+func (a *App) agentHubAuthServerMeta(w http.ResponseWriter, _ *http.Request) {
+	if !a.hubEnabled() {
+		http.NotFound(w, nil)
+		return
+	}
+	origin := a.hubOrigin()
+	writeHubJSON(w, http.StatusOK, oauthAuthServerMeta{
+		Issuer:                            origin,
+		AuthorizationEndpoint:             origin + "/oauth/authorize",
+		TokenEndpoint:                     origin + "/oauth/token",
+		RegistrationEndpoint:              origin + "/oauth/register",
+		ResponseTypesSupported:            []string{"code"},
+		GrantTypesSupported:               []string{"authorization_code", "refresh_token"},
+		CodeChallengeMethodsSupported:     []string{"S256"},
+		TokenEndpointAuthMethodsSupported: []string{"none"},
+		ScopesSupported:                   []string{agentHubScope},
+	})
+}
+
+// --- OAuth 2.1 Dynamic Client Registration (RFC 7591) ---
+
+type oauthRegisterRequest struct {
+	ClientName              string   `json:"client_name"`
+	RedirectURIs            []string `json:"redirect_uris"`
+	GrantTypes              []string `json:"grant_types"`
+	ResponseTypes           []string `json:"response_types"`
+	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
+}
+
+type oauthRegisterReply struct {
+	ClientID                string   `json:"client_id"`
+	ClientName              string   `json:"client_name"`
+	RedirectURIs            []string `json:"redirect_uris"`
+	GrantTypes              []string `json:"grant_types"`
+	ResponseTypes           []string `json:"response_types"`
+	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
+	ClientIDIssuedAt        int64    `json:"client_id_issued_at"`
+}
+
+func validOAuthRedirectURI(raw string) bool {
+	if raw == "" || len(raw) > 2048 {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Fragment != "" || u.Host == "" {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	if u.Scheme == "http" {
+		host := u.Hostname()
+		if host == "localhost" {
+			return true
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *App) agentHubRegister(w http.ResponseWriter, r *http.Request) {
+	if !a.hubEnabled() {
+		http.NotFound(w, r)
+		return
+	}
+	if !a.hub().allowRate("", agentHubRegRatePerMin, agentHubRegRatePerMin) {
+		w.Header().Set("Retry-After", "10")
+		writeOAuthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "Too many registration requests")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, agentHubMaxRequestBodySize))
+	if err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", "Could not read body")
+		return
+	}
+	var req oauthRegisterRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", "Invalid JSON")
+		return
+	}
+	if len(req.RedirectURIs) == 0 || len(req.RedirectURIs) > 16 {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_redirect_uri", "At least one redirect_uri is required")
+		return
+	}
+	for _, uri := range req.RedirectURIs {
+		if !validOAuthRedirectURI(uri) {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_redirect_uri", "Redirect URI must be https or loopback http")
+			return
+		}
+	}
+	if req.TokenEndpointAuthMethod != "" && req.TokenEndpointAuthMethod != "none" {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_client_metadata", "Only public PKCE clients (token_endpoint_auth_method=none) are supported")
+		return
+	}
+	clientName := strings.TrimSpace(req.ClientName)
+	if clientName == "" {
+		clientName = "MCP Client"
+	}
+	if len(clientName) > 120 {
+		clientName = clientName[:120]
+	}
+	clientID := "fc_" + randomToken()[:24]
+	if err := a.store.Write(r.Context(), nil, nil, func(q *Request) error {
+		return q.db().OAuthClientInsert(q.ctx(), db.OAuthClientInsertParams{
+			ClientID:     clientID,
+			ClientName:   clientName,
+			RedirectUris: req.RedirectURIs,
+		})
+	}); err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "Could not register client")
+		return
+	}
+	writeHubJSON(w, http.StatusCreated, oauthRegisterReply{
+		ClientID:                clientID,
+		ClientName:              clientName,
+		RedirectURIs:            req.RedirectURIs,
+		GrantTypes:              []string{"authorization_code", "refresh_token"},
+		ResponseTypes:           []string{"code"},
+		TokenEndpointAuthMethod: "none",
+		ClientIDIssuedAt:        time.Now().Unix(),
+	})
+}
+
+// --- OAuth 2.1 Authorization Endpoint (/oauth/authorize, behind Cloudflare Access fleet-people policy) ---
+
+func (a *App) authorizeHubPerson(r *http.Request) (*Person, int, string) {
+	supplied := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if a.browserSecret == "" || subtle.ConstantTimeCompare([]byte(supplied), []byte(a.browserSecret)) != 1 {
+		return nil, http.StatusUnauthorized, "Unauthorized"
+	}
+	if err := a.refreshPeople(r.Context()); err != nil {
+		return nil, http.StatusInternalServerError, "Could not load people roster"
+	}
+	email := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Fleet-Person")))
+	if email == "" || !strings.Contains(email, "@") {
+		return nil, http.StatusUnauthorized, "Sign in with Google through Cloudflare Access"
+	}
+	p := a.peopleSnapshot().person(email)
+	if p == nil {
+		return nil, http.StatusForbidden, "Your email is not on the Fleet roster"
+	}
+	resolved, err := a.resolveAccess(r.Context(), p.Email)
+	if err != nil {
+		return nil, http.StatusForbidden, "Could not resolve Fleet access"
+	}
+	return resolved, http.StatusOK, ""
+}
+
+type oauthAuthorizeParams struct {
+	ClientID            string
+	RedirectURI         string
+	CodeChallenge       string
+	CodeChallengeMethod string
+	State               string
+	Resource            string
+	Scope               string
+}
+
+func (a *App) validateAuthorizeParams(r *http.Request, params oauthAuthorizeParams) (db.OauthClient, string) {
+	var empty db.OauthClient
+	if params.ClientID == "" || params.RedirectURI == "" {
+		return empty, "client_id and redirect_uri are required"
+	}
+	if params.CodeChallenge == "" || params.CodeChallengeMethod != "S256" {
+		return empty, "PKCE S256 code_challenge is required"
+	}
+	if params.Resource != "" && params.Resource != a.hubOrigin() && params.Resource != a.hubOrigin()+"/mcp" {
+		return empty, "Unsupported resource parameter"
+	}
+	var client db.OauthClient
+	err := a.store.Read(r.Context(), nil, func(q *Request) error {
+		var err error
+		client, err = q.db().OAuthClientGet(q.ctx(), params.ClientID)
+		return err
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return empty, "Unknown client_id"
+	}
+	if err != nil {
+		return empty, "Could not look up client"
+	}
+	if !slices.Contains(client.RedirectUris, params.RedirectURI) {
+		return empty, "redirect_uri does not match registered client"
+	}
+	return client, ""
+}
+
+func (a *App) signAuthorizeCSRF(email string, p oauthAuthorizeParams, exp int64) string {
+	mac := hmac.New(sha256.New, []byte(a.browserSecret))
+	mac.Write([]byte(strings.Join([]string{email, p.ClientID, p.RedirectURI, p.CodeChallenge, p.State, p.Resource, strconv.FormatInt(exp, 10)}, "\x00")))
+	return strconv.FormatInt(exp, 10) + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (a *App) verifyAuthorizeCSRF(token, email string, p oauthAuthorizeParams) bool {
+	expStr, sig, ok := strings.Cut(token, ".")
+	if !ok || sig == "" {
+		return false
+	}
+	exp, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil || time.Now().Unix() > exp {
+		return false
+	}
+	want := a.signAuthorizeCSRF(email, p, exp)
+	return subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1
+}
+
+func (a *App) agentHubAuthorizeGet(w http.ResponseWriter, r *http.Request) {
+	if !a.hubEnabled() {
+		http.NotFound(w, r)
+		return
+	}
+	person, status, msg := a.authorizeHubPerson(r)
+	if person == nil {
+		http.Error(w, msg, status)
+		return
+	}
+	qv := r.URL.Query()
+	if qv.Get("response_type") != "code" {
+		http.Error(w, "response_type must be code", http.StatusBadRequest)
+		return
+	}
+	params := oauthAuthorizeParams{
+		ClientID:            qv.Get("client_id"),
+		RedirectURI:         qv.Get("redirect_uri"),
+		CodeChallenge:       qv.Get("code_challenge"),
+		CodeChallengeMethod: qv.Get("code_challenge_method"),
+		State:               qv.Get("state"),
+		Resource:            qv.Get("resource"),
+		Scope:               qv.Get("scope"),
+	}
+	client, errMsg := a.validateAuthorizeParams(r, params)
+	if errMsg != "" {
+		http.Error(w, errMsg, http.StatusBadRequest)
+		return
+	}
+	var projects []agentHubProject
+	_ = a.store.Read(r.Context(), nil, func(q *Request) error {
+		var err error
+		projects, err = agentHubAllowedProjects(q, person)
+		return err
+	})
+	projNames := make([]string, 0, len(projects))
+	for _, p := range projects {
+		projNames = append(projNames, p.ID)
+	}
+	projSummary := "none currently enabled for outside agents"
+	if len(projNames) > 0 {
+		projSummary = strings.Join(projNames, ", ")
+	}
+	csrf := a.signAuthorizeCSRF(person.Email, params, time.Now().Add(10*time.Minute).Unix())
+	cancelURL := redirectWithQuery(params.RedirectURI, url.Values{"error": {"access_denied"}, "state": {params.State}})
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'")
+	fmt.Fprintf(w, `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connect agent to Fleet</title>
+<style>body{font-family:system-ui,sans-serif;max-width:460px;margin:48px auto;padding:0 16px;color:#111;background:#fafafa}
+.card{background:#fff;border:1px solid #ddd;border-radius:10px;padding:24px}h1{font-size:18px;margin:0 0 12px}
+p{margin:8px 0;font-size:14px;line-height:1.45;color:#333}label{display:block;margin:16px 0 6px;font-size:13px;font-weight:600}
+input[type=text]{width:100%%;box-sizing:border-box;padding:8px 10px;border:1px solid #ccc;border-radius:6px;font-size:14px}
+.actions{display:flex;gap:10px;margin-top:20px}button{padding:9px 16px;border-radius:6px;border:0;background:#111;color:#fff;font-size:14px;cursor:pointer}
+a.cancel{padding:9px 14px;border-radius:6px;border:1px solid #ccc;color:#333;text-decoration:none;font-size:14px}</style>
+</head>
+<body><div class="card">
+<h1>Connect outside agent to Fleet</h1>
+<p><strong>Signed in as:</strong> %s (%s)</p>
+<p><strong>Client (self-reported):</strong> %s</p>
+<p><strong>Access:</strong> Read-only access to your currently granted Fleet projects (%s). Changes to your project grants take effect immediately. No writes.</p>
+<form method="POST" action="/oauth/authorize">
+<input type="hidden" name="csrf" value="%s">
+<input type="hidden" name="response_type" value="code">
+<input type="hidden" name="client_id" value="%s">
+<input type="hidden" name="redirect_uri" value="%s">
+<input type="hidden" name="code_challenge" value="%s">
+<input type="hidden" name="code_challenge_method" value="%s">
+<input type="hidden" name="state" value="%s">
+<input type="hidden" name="resource" value="%s">
+<label for="label">Connection label</label>
+<input id="label" name="label" type="text" maxlength="100" value="%s" required>
+<div class="actions">
+<button type="submit">Connect</button>
+<a class="cancel" href="%s">Cancel</a>
+</div>
+</form></div></body></html>`,
+		html.EscapeString(person.Name), html.EscapeString(person.Email),
+		html.EscapeString(client.ClientName), html.EscapeString(projSummary),
+		html.EscapeString(csrf), html.EscapeString(params.ClientID), html.EscapeString(params.RedirectURI),
+		html.EscapeString(params.CodeChallenge), html.EscapeString(params.CodeChallengeMethod),
+		html.EscapeString(params.State), html.EscapeString(params.Resource),
+		html.EscapeString(client.ClientName), html.EscapeString(cancelURL))
+}
+
+func (a *App) agentHubAuthorizePost(w http.ResponseWriter, r *http.Request) {
+	if !a.hubEnabled() {
+		http.NotFound(w, r)
+		return
+	}
+	if browserProxyAuth {
+		origin := r.Header.Get("Origin")
+		if origin != a.hubOrigin() && origin != browserOrigin {
+			http.Error(w, "Origin required", http.StatusForbidden)
+			return
+		}
+	}
+	person, status, msg := a.authorizeHubPerson(r)
+	if person == nil {
+		http.Error(w, msg, status)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, agentHubMaxRequestBodySize)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid form body", http.StatusBadRequest)
+		return
+	}
+	if r.FormValue("response_type") != "code" {
+		http.Error(w, "response_type must be code", http.StatusBadRequest)
+		return
+	}
+	params := oauthAuthorizeParams{
+		ClientID:            r.FormValue("client_id"),
+		RedirectURI:         r.FormValue("redirect_uri"),
+		CodeChallenge:       r.FormValue("code_challenge"),
+		CodeChallengeMethod: r.FormValue("code_challenge_method"),
+		State:               r.FormValue("state"),
+		Resource:            r.FormValue("resource"),
+		Scope:               r.FormValue("scope"),
+	}
+	client, errMsg := a.validateAuthorizeParams(r, params)
+	if errMsg != "" {
+		http.Error(w, errMsg, http.StatusBadRequest)
+		return
+	}
+	if !a.verifyAuthorizeCSRF(r.FormValue("csrf"), person.Email, params) {
+		http.Error(w, "Invalid or expired authorization form; reload and try again", http.StatusForbidden)
+		return
+	}
+	label := strings.TrimSpace(r.FormValue("label"))
+	if label == "" {
+		label = client.ClientName
+	}
+	if len(label) > 100 {
+		label = label[:100]
+	}
+	code := "fac_" + randomToken()
+	codeHash := sha256hex([]byte(code))
+	expiresAt := time.Now().Add(agentHubAuthCodeTTL)
+	if err := a.store.Write(r.Context(), nil, nil, func(q *Request) error {
+		return q.db().OAuthAuthCodeInsert(q.ctx(), db.OAuthAuthCodeInsertParams{
+			CodeSha256:    codeHash,
+			ClientID:      client.ClientID,
+			PersonEmail:   person.Email,
+			RedirectUri:   params.RedirectURI,
+			CodeChallenge: params.CodeChallenge,
+			Label:         label,
+			Resource:      params.Resource,
+			ExpiresAt:     expiresAt,
+		})
+	}); err != nil {
+		http.Error(w, "Could not issue authorization code", http.StatusInternalServerError)
+		return
+	}
+	vals := url.Values{"code": {code}}
+	if params.State != "" {
+		vals.Set("state", params.State)
+	}
+	http.Redirect(w, r, redirectWithQuery(params.RedirectURI, vals), http.StatusFound)
+}
+
+func redirectWithQuery(base string, extra url.Values) string {
+	u, err := url.Parse(base)
+	if err != nil {
+		return base
+	}
+	q := u.Query()
+	for k, vs := range extra {
+		for _, v := range vs {
+			if v != "" {
+				q.Set(k, v)
+			}
+		}
+	}
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// --- OAuth 2.1 Token Endpoint (/oauth/token) ---
+
+type oauthTokenReply struct {
+	AccessToken  string `json:"access_token"`
+	TokenType    string `json:"token_type"`
+	ExpiresIn    int    `json:"expires_in"`
+	RefreshToken string `json:"refresh_token"`
+	Scope        string `json:"scope"`
+}
+
+func verifyPKCES256(verifier, challenge string) bool {
+	if len(verifier) < 43 || len(verifier) > 128 || challenge == "" {
+		return false
+	}
+	sum := sha256.Sum256([]byte(verifier))
+	got := base64.RawURLEncoding.EncodeToString(sum[:])
+	return subtle.ConstantTimeCompare([]byte(got), []byte(challenge)) == 1
+}
+
+func (a *App) agentHubToken(w http.ResponseWriter, r *http.Request) {
+	if !a.hubEnabled() {
+		http.NotFound(w, r)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, agentHubMaxRequestBodySize)
+	var grantType, code, redirectURI, clientID, codeVerifier, refreshToken string
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "application/json") {
+		var body struct {
+			GrantType    string `json:"grant_type"`
+			Code         string `json:"code"`
+			RedirectURI  string `json:"redirect_uri"`
+			ClientID     string `json:"client_id"`
+			CodeVerifier string `json:"code_verifier"`
+			RefreshToken string `json:"refresh_token"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_request", "Invalid JSON body")
+			return
+		}
+		grantType, code, redirectURI, clientID, codeVerifier, refreshToken = body.GrantType, body.Code, body.RedirectURI, body.ClientID, body.CodeVerifier, body.RefreshToken
+	} else {
+		if err := r.ParseForm(); err != nil {
+			writeOAuthError(w, http.StatusBadRequest, "invalid_request", "Invalid form body")
+			return
+		}
+		grantType = r.FormValue("grant_type")
+		code = r.FormValue("code")
+		redirectURI = r.FormValue("redirect_uri")
+		clientID = r.FormValue("client_id")
+		codeVerifier = r.FormValue("code_verifier")
+		refreshToken = r.FormValue("refresh_token")
+	}
+	switch grantType {
+	case "authorization_code":
+		a.agentHubTokenExchange(w, r, code, redirectURI, clientID, codeVerifier)
+	case "refresh_token":
+		a.agentHubTokenRefresh(w, r, refreshToken, clientID)
+	default:
+		writeOAuthError(w, http.StatusBadRequest, "unsupported_grant_type", "Expected authorization_code or refresh_token")
+	}
+}
+
+func (a *App) agentHubTokenExchange(w http.ResponseWriter, r *http.Request, code, redirectURI, clientID, codeVerifier string) {
+	if code == "" || clientID == "" || redirectURI == "" || codeVerifier == "" {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "code, client_id, redirect_uri and code_verifier are required")
+		return
+	}
+	if err := a.refreshPeople(r.Context()); err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "Could not load people roster")
+		return
+	}
+	codeHash := sha256hex([]byte(code))
+	accessTok := "fat_" + randomToken()
+	refreshTok := "frt_" + randomToken()
+	runTokPlain := randomToken()
+	runTokSha := sha256hex([]byte(runTokPlain))
+	connID := "ac_" + randomToken()[:20]
+	var oauthErrCode, oauthErrDesc string
+	err := a.store.Write(r.Context(), nil, []string{GLOBAL}, func(q *Request) error {
+		ac, err := q.db().OAuthAuthCodeConsume(q.ctx(), codeHash)
+		if errors.Is(err, pgx.ErrNoRows) {
+			oauthErrCode, oauthErrDesc = "invalid_grant", "Authorization code is invalid, expired or already used"
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if ac.ClientID != clientID || ac.RedirectUri != redirectURI || !verifyPKCES256(codeVerifier, ac.CodeChallenge) {
+			oauthErrCode, oauthErrDesc = "invalid_grant", "PKCE or client verification failed"
+			return nil
+		}
+		person := a.peopleSnapshot().person(ac.PersonEmail)
+		if person == nil {
+			oauthErrCode, oauthErrDesc = "invalid_grant", "Person is no longer on the Fleet roster"
+			return nil
+		}
+		client, err := q.db().OAuthClientGet(q.ctx(), ac.ClientID)
+		if err != nil {
+			return err
+		}
+		// Mint one personal run_token owned by this agent_connection (directed_by = person).
+		personalName := agentHubTokenPrefix + connID
+		execID := "token:" + personalName
+		runTokID := "run-token:" + runTokSha
+		rt := runToken{
+			ID:          runTokID,
+			Sha256:      runTokSha,
+			ExecutionID: &execID,
+			DirectedBy:  &person.Email,
+			Connections: []string{},
+			CreatedAt:   jsonBytes(nowMs()),
+			Personal:    &personalName,
+		}
+		if err := runTokenPut(q, rt); err != nil {
+			return err
+		}
+		if err := q.db().AgentConnectionInsert(q.ctx(), db.AgentConnectionInsertParams{
+			ID:          connID,
+			PersonEmail: person.Email,
+			Label:       ac.Label,
+			ClientID:    client.ClientID,
+			ClientClaim: client.ClientName,
+			RunTokenID:  runTokID,
+		}); err != nil {
+			return err
+		}
+		now := time.Now()
+		accessExp := now.Add(agentHubAccessTokenTTL)
+		refreshExp := now.Add(agentHubRefreshTokenTTL)
+		if err := q.db().OAuthTokenInsert(q.ctx(), db.OAuthTokenInsertParams{
+			ID:                "oat_" + randomToken()[:16],
+			Sha256:            sha256hex([]byte(accessTok)),
+			Kind:              "access",
+			AgentConnectionID: connID,
+			ClientID:          client.ClientID,
+			PersonEmail:       person.Email,
+			ExpiresAt:         accessExp,
+		}); err != nil {
+			return err
+		}
+		if err := q.db().OAuthTokenInsert(q.ctx(), db.OAuthTokenInsertParams{
+			ID:                "ort_" + randomToken()[:16],
+			Sha256:            sha256hex([]byte(refreshTok)),
+			Kind:              "refresh",
+			AgentConnectionID: connID,
+			ClientID:          client.ClientID,
+			PersonEmail:       person.Email,
+			ExpiresAt:         refreshExp,
+		}); err != nil {
+			return err
+		}
+		if err := a.agentHubNotifyOwner(q, person, connID, ac.Label, client.ClientName); err != nil {
+			return err
+		}
+		publish(q)
+		return nil
+	})
+	if err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "Could not complete token exchange")
+		return
+	}
+	if oauthErrCode != "" {
+		writeOAuthError(w, http.StatusBadRequest, oauthErrCode, oauthErrDesc)
+		return
+	}
+	_ = a.hub().saveRunToken(connID, runTokPlain)
+	writeHubJSON(w, http.StatusOK, oauthTokenReply{
+		AccessToken:  accessTok,
+		TokenType:    "Bearer",
+		ExpiresIn:    int(agentHubAccessTokenTTL.Seconds()),
+		RefreshToken: refreshTok,
+		Scope:        agentHubScope,
+	})
+}
+
+func (a *App) agentHubTokenRefresh(w http.ResponseWriter, r *http.Request, refreshTok, clientID string) {
+	if refreshTok == "" || clientID == "" {
+		writeOAuthError(w, http.StatusBadRequest, "invalid_request", "refresh_token and client_id are required")
+		return
+	}
+	if err := a.refreshPeople(r.Context()); err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "Could not load people roster")
+		return
+	}
+	hash := sha256hex([]byte(refreshTok))
+	newAccess := "fat_" + randomToken()
+	newRefresh := "frt_" + randomToken()
+	newRefreshID := "ort_" + randomToken()[:16]
+	var oauthErrCode, oauthErrDesc string
+	var revokedConnID string
+	err := a.store.Write(r.Context(), nil, []string{GLOBAL}, func(q *Request) error {
+		row, err := q.db().OAuthTokenByHash(q.ctx(), db.OAuthTokenByHashParams{Sha256: hash, Kind: "refresh"})
+		if errors.Is(err, pgx.ErrNoRows) {
+			oauthErrCode, oauthErrDesc = "invalid_grant", "Unknown refresh token"
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if row.ClientID != clientID {
+			oauthErrCode, oauthErrDesc = "invalid_grant", "Client mismatch"
+			return nil
+		}
+		// Refresh token reuse detection: if already rotated, revoke the entire connection family.
+		if row.ReplacedBy != nil {
+			if _, err := q.db().AgentConnectionRevoke(q.ctx(), row.AgentConnectionID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if err := q.db().OAuthTokensRevokeConnection(q.ctx(), row.AgentConnectionID); err != nil {
+				return err
+			}
+			if err := revokeRunTokenByID(q, row.ConnRunTokenID); err != nil {
+				return err
+			}
+			publish(q)
+			revokedConnID = row.AgentConnectionID
+			oauthErrCode, oauthErrDesc = "invalid_grant", "Refresh token reuse detected; connection revoked"
+			return nil
+		}
+		if row.RevokedAt != nil || row.ConnRevokedAt != nil || time.Now().After(row.ExpiresAt) {
+			oauthErrCode, oauthErrDesc = "invalid_grant", "Refresh token is expired or revoked"
+			return nil
+		}
+		if a.peopleSnapshot().person(row.PersonEmail) == nil {
+			oauthErrCode, oauthErrDesc = "invalid_grant", "Person is no longer on the Fleet roster"
+			return nil
+		}
+		if err := q.db().OAuthTokenRotate(q.ctx(), db.OAuthTokenRotateParams{ID: row.ID, ReplacedBy: &newRefreshID}); err != nil {
+			return err
+		}
+		now := time.Now()
+		accessExp := now.Add(agentHubAccessTokenTTL)
+		refreshExp := now.Add(agentHubRefreshTokenTTL)
+		if err := q.db().OAuthTokenInsert(q.ctx(), db.OAuthTokenInsertParams{
+			ID:                "oat_" + randomToken()[:16],
+			Sha256:            sha256hex([]byte(newAccess)),
+			Kind:              "access",
+			AgentConnectionID: row.AgentConnectionID,
+			ClientID:          row.ClientID,
+			PersonEmail:       row.PersonEmail,
+			ExpiresAt:         accessExp,
+		}); err != nil {
+			return err
+		}
+		if err := q.db().OAuthTokenInsert(q.ctx(), db.OAuthTokenInsertParams{
+			ID:                newRefreshID,
+			Sha256:            sha256hex([]byte(newRefresh)),
+			Kind:              "refresh",
+			AgentConnectionID: row.AgentConnectionID,
+			ClientID:          row.ClientID,
+			PersonEmail:       row.PersonEmail,
+			ExpiresAt:         refreshExp,
+		}); err != nil {
+			return err
+		}
+		return nil
+	})
+	if revokedConnID != "" {
+		a.hub().deleteRunToken(revokedConnID)
+	}
+	if err != nil {
+		writeOAuthError(w, http.StatusInternalServerError, "server_error", "Could not refresh token")
+		return
+	}
+	if oauthErrCode != "" {
+		writeOAuthError(w, http.StatusBadRequest, oauthErrCode, oauthErrDesc)
+		return
+	}
+	writeHubJSON(w, http.StatusOK, oauthTokenReply{
+		AccessToken:  newAccess,
+		TokenType:    "Bearer",
+		ExpiresIn:    int(agentHubAccessTokenTTL.Seconds()),
+		RefreshToken: newRefresh,
+		Scope:        agentHubScope,
+	})
+}
+
+func revokeRunTokenByID(q *Request, id string) error {
+	t, err := runTokenMaybe(q, id)
+	if err != nil || t == nil || t.revoked() {
+		return err
+	}
+	t.RevokedAt = jsonBytes(nowMs())
+	return runTokenPut(q, *t)
+}
+
+// agentHubNotifyOwner implements H4: new agent connection for a roster person is auto-approved and sends one owner notice.
+func (a *App) agentHubNotifyOwner(q *Request, person *Person, connID, label, clientClaim string) error {
+	sub := *q
+	sub.person = person
+	val := struct {
+		PersonEmail string `json:"personEmail"`
+		Label       string `json:"label"`
+		ClientClaim string `json:"clientClaim"`
+	}{person.Email, label, clientClaim}
+	if err := audit(&sub, "agent-connection:"+connID, "connected", nil, val, auditExtra{}); err != nil {
+		return err
+	}
+	owner := ownerEmail(q)
+	if owner == "" {
+		return nil
+	}
+	tp, err := q.db().TelegramPersonGet(q.ctx(), owner)
+	if errors.Is(err, pgx.ErrNoRows) || err != nil {
+		return nil
+	}
+	text := fmt.Sprintf("Outside agent connected: %s (%s) connected %q (claimed client: %s).", person.Name, person.Email, label, clientClaim)
+	return telegramOutbox(q, db.TelegramOutboxAddParams{
+		ID:      "notice:agent-conn:" + connID,
+		ChatID:  tp.TelegramUserID,
+		Kind:    "send",
+		Text:    text,
+		Payload: jsonBytes(struct{}{}),
+	})
+}

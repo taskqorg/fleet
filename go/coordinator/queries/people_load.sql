@@ -18,6 +18,14 @@ WHERE project_id IS NULL AND session_id IS NULL AND directed_by IS NOT NULL AND 
 UPDATE run_token SET revoked_at = coalesce(revoked_at, now()), director_access_revoked_at = now(), updated_at = now()
 WHERE directed_by IS NOT NULL AND director_access_revoked_at IS NULL AND NOT (directed_by = ANY (@emails::text[]));
 
+-- name: PeopleRevokeAgentConnections :exec
+UPDATE agent_connection SET revoked_at = coalesce(revoked_at, now())
+WHERE revoked_at IS NULL AND NOT (person_email = ANY (@emails::text[]));
+
+-- name: PeopleRevokeOAuthTokens :exec
+UPDATE oauth_token SET revoked_at = coalesce(revoked_at, now())
+WHERE revoked_at IS NULL AND NOT (person_email = ANY (@emails::text[]));
+
 -- name: PeopleMarkRemovedRequesters :exec
 UPDATE experiment SET requester_removed_at = now()
 WHERE requester_removed_at IS NULL AND requested_by IN (SELECT email FROM person WHERE NOT (email = ANY (@emails::text[])));

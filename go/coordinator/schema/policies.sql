@@ -37,6 +37,11 @@ CREATE POLICY project_scope ON activity FOR ALL TO public USING ((fleet_visible(
    FROM session s
   WHERE (s.id = activity.session_id)))) OR ((project_id IS NULL) AND (holder = current_setting('fleet.person'::text, true)))));
 
+-- agent_connection
+ALTER TABLE agent_connection ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS person_scope ON agent_connection;
+CREATE POLICY person_scope ON agent_connection FOR ALL TO public USING (((current_setting('fleet.project_ids'::text, true) = '*'::text) OR (person_email = current_setting('fleet.person'::text, true))));
+
 -- agent_gap
 ALTER TABLE agent_gap ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS live ON agent_gap;
@@ -386,6 +391,21 @@ DROP POLICY IF EXISTS live ON message;
 CREATE POLICY live ON message AS RESTRICTIVE FOR SELECT TO public USING ((fleet_show_deleted() OR ((tombstoned_at IS NULL) AND ((project_id IS NULL) OR (NOT (project_id = ANY (( SELECT fleet_deleted_projects() AS fleet_deleted_projects)::text[])))))));
 DROP POLICY IF EXISTS project_scope ON message;
 CREATE POLICY project_scope ON message FOR ALL TO public USING (fleet_visible(project_id));
+
+-- oauth_auth_code
+ALTER TABLE oauth_auth_code ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS person_scope ON oauth_auth_code;
+CREATE POLICY person_scope ON oauth_auth_code FOR ALL TO public USING (((current_setting('fleet.project_ids'::text, true) = '*'::text) OR (person_email = current_setting('fleet.person'::text, true))));
+
+-- oauth_client
+ALTER TABLE oauth_client ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS operator_scope ON oauth_client;
+CREATE POLICY operator_scope ON oauth_client FOR ALL TO public USING ((current_setting('fleet.project_ids'::text, true) = '*'::text));
+
+-- oauth_token
+ALTER TABLE oauth_token ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS person_scope ON oauth_token;
+CREATE POLICY person_scope ON oauth_token FOR ALL TO public USING (((current_setting('fleet.project_ids'::text, true) = '*'::text) OR (person_email = current_setting('fleet.person'::text, true))));
 
 -- payload_content
 ALTER TABLE payload_content ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;

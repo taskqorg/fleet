@@ -56,6 +56,16 @@ func (q *Queries) PeoplePruneRemoved(ctx context.Context, emails []string) error
 	return err
 }
 
+const peopleRevokeAgentConnections = `-- name: PeopleRevokeAgentConnections :exec
+UPDATE agent_connection SET revoked_at = coalesce(revoked_at, now())
+WHERE revoked_at IS NULL AND NOT (person_email = ANY ($1::text[]))
+`
+
+func (q *Queries) PeopleRevokeAgentConnections(ctx context.Context, emails []string) error {
+	_, err := q.db.Exec(ctx, peopleRevokeAgentConnections, emails)
+	return err
+}
+
 const peopleRevokeExecutionDirectors = `-- name: PeopleRevokeExecutionDirectors :exec
 UPDATE execution SET data = data || jsonb_build_object('directorAccessRevokedAt', extract(epoch FROM now()) * 1000)
 WHERE project_id IS NULL AND session_id IS NULL AND directed_by IS NOT NULL AND NOT (data ? 'directorAccessRevokedAt')
@@ -77,6 +87,16 @@ WHERE kind = 'project' AND initial_member IS NOT NULL AND initial_member_revoked
 // A project's initial member who left the file loses it.
 func (q *Queries) PeopleRevokeInitialMembers(ctx context.Context, emails []string) error {
 	_, err := q.db.Exec(ctx, peopleRevokeInitialMembers, emails)
+	return err
+}
+
+const peopleRevokeOAuthTokens = `-- name: PeopleRevokeOAuthTokens :exec
+UPDATE oauth_token SET revoked_at = coalesce(revoked_at, now())
+WHERE revoked_at IS NULL AND NOT (person_email = ANY ($1::text[]))
+`
+
+func (q *Queries) PeopleRevokeOAuthTokens(ctx context.Context, emails []string) error {
+	_, err := q.db.Exec(ctx, peopleRevokeOAuthTokens, emails)
 	return err
 }
 

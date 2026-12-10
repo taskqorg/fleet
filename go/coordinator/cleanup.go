@@ -248,6 +248,15 @@ var referenceMap = []objectRef{
 	{table: "lab_work", column: "experiment_id", mode: refNone},
 	{table: "delegation_source_work", column: "delegation_id", mode: refNone},
 	{table: "upload_finish_work", column: "upload_id", mode: refNone}, // goes with its upload (foreign key)
+	// Agent access hub (OAuth clients, codes, tokens and agent connections): person-scoped, not object references.
+	{table: "oauth_client", column: "client_id", mode: refNone},
+	{table: "agent_connection", column: "id", mode: refNone},
+	{table: "agent_connection", column: "client_id", mode: refNone},
+	{table: "agent_connection", column: "run_token_id", mode: refNone},
+	{table: "oauth_auth_code", column: "client_id", mode: refNone},
+	{table: "oauth_token", column: "id", mode: refNone},
+	{table: "oauth_token", column: "agent_connection_id", mode: refNone},
+	{table: "oauth_token", column: "client_id", mode: refNone},
 	// The Telegram channel (migration 107): Telegram's own ids and the channel's rows; sessions are foreign keys.
 	{table: "telegram_outbox", column: "chat_id", mode: refNone},
 	{table: "telegram_outbox", column: "edit_message_id", mode: refNone},

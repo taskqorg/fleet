@@ -103,6 +103,8 @@ func lockRank(key string) (int, error) {
 		return 14, nil
 	case strings.HasPrefix(key, "token-calls:") && len(key) > len("token-calls:"):
 		return 15, nil
+	case strings.HasPrefix(key, "agent-conn:") && len(key) > len("agent-conn:"):
+		return 16, nil
 	default:
 		return -1, fmt.Errorf("unknown advisory lock scope %q", key)
 	}
