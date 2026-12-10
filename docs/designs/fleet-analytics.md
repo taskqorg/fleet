@@ -199,7 +199,7 @@ An undated correction takes effect at verification. Published date-only transiti
 
 Target: project configuration opens independently of resource accounting. People and agents read the same prepared project summary, with version notifications and lightweight version checks. The latest confirmed facts suffice; no live estimate is required. Newly confirmed facts must reach the visible foreground interface within five seconds of becoming available to Fleet. Observation age and publication age remain separate; missing measurements never become zero.
 
-Source capture, the opt-in contribution processor and additive prepared reads are implemented. The browser selects the prepared path by default when the server advertises it, preserving explicit per-tab opt-out. Production processing and read exposure require qualification and explicit rollout; implementation alone is not live acceptance. Existing `project_context` and analytics reads keep their current query behavior.
+Source capture, the opt-in contribution processor and additive prepared reads are implemented. The browser selects the prepared path by default when the server advertises it, preserving explicit per-tab opt-out. Production processing and read exposure require qualification and explicit rollout; implementation alone is not live acceptance. `project_context` reads the ready prepared project summary under ordinary project RLS when `FLEET_RESOURCE_READS=on` and no execution departure from the project is pending, and falls back to its legacy history query otherwise; other analytics reads keep their current query behavior.
 
 ### Source ownership and capture
 
