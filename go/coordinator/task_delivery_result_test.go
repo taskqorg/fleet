@@ -1,0 +1,71 @@
+package main
+
+import (
+	"testing"
+
+	"fleet/coordinator/db"
+)
+
+// Requirement: T-FLT-783 — deliverySuppliesResult accepts plain GitHub PR phrases (optionally naming pr.Repo)
+// so a merged and installed PR settles the task without a separate work report, while free-text destinations
+// asking for extra evidence still require a report.
+// Risk: GitHub phrases like "Merged pull request in taskqorg/fleet." fail to clear requireReport and open the
+// "finished without a successful work report" Problem, or an overly loose matcher drops report requirements.
+func TestDeliverySuppliesResultGitHubPhrases(t *testing.T) {
+	pr := deliveryMergedPR{
+		Repo:   "taskqorg/fleet",
+		Number: 783,
+		URL:    "https://github.com/taskqorg/fleet/pull/783",
+	}
+	gitlabPR := deliveryMergedPR{
+		Repo:   "group/service",
+		Number: 42,
+		URL:    "https://gitlab.example/group/service/-/merge_requests/42",
+		GitLab: &gitLabInstallation{},
+	}
+
+	cases := []struct {
+		name string
+		dest string
+		pr   deliveryMergedPR
+		reqs []byte
+		want bool
+	}{
+		{name: "empty", dest: "", pr: pr, want: true},
+		{name: "exact URL", dest: pr.URL, pr: pr, want: true},
+		{name: "explicit repo ref", dest: "taskqorg/fleet#783", pr: pr, want: true},
+		{name: "bare pull request", dest: "pull request", pr: pr, want: true},
+		{name: "bare PR uppercase", dest: "PR", pr: pr, want: true},
+		{name: "pull request with period", dest: "Pull Request.", pr: pr, want: true},
+		{name: "article pull request", dest: "a pull request", pr: pr, want: true},
+		{name: "the PR", dest: "the PR", pr: pr, want: true},
+		{name: "merged pull request in repo", dest: "Merged pull request in taskqorg/fleet.", pr: pr, want: true},
+		{name: "reviewed pull request in repo case-insensitive", dest: "Reviewed pull request in TASKQORG/FLEET", pr: pr, want: true},
+		{name: "merged PR on repo", dest: "A merged PR on taskqorg/fleet.", pr: pr, want: true},
+		{name: "reviewed and merged pull request in repo", dest: "Reviewed and merged pull request in taskqorg/fleet", pr: pr, want: true},
+		{name: "backticked repo", dest: "Merged pull request in `taskqorg/fleet`.", pr: pr, want: true},
+		{name: "wrong repo", dest: "Merged pull request in taskqorg/other.", pr: pr, want: false},
+		{name: "empty pr repo with named repo", dest: "Merged pull request in taskqorg/fleet.", pr: deliveryMergedPR{Number: 1}, want: false},
+		{name: "PR and retained evidence", dest: "PR and retained evidence", pr: pr, want: false},
+		{name: "deployed and verified", dest: "deployed and verified", pr: pr, want: false},
+		{name: "merged PR plus extra evidence", dest: "Merged pull request in taskqorg/fleet and retained verification evidence", pr: pr, want: false},
+		{name: "reviewed Fleet PR with scoped evidence", dest: "A reviewed Fleet PR with scoped evidence", pr: pr, want: false},
+		{name: "visual live check destination", dest: "Fleet task and merged PR on taskqorg/fleet, with exact installed-release live check retained on the task", pr: pr, want: false},
+		{name: "unknown completion requirement", dest: "Merged pull request in taskqorg/fleet.", pr: pr, reqs: []byte(`{"customCheck":true}`), want: false},
+		{name: "gitlab MR phrase still accepted", dest: "Reviewed merge request.", pr: gitlabPR, want: true},
+		{name: "github phrase not matched on gitlab MR", dest: "Merged pull request in group/service.", pr: gitlabPR, want: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dest := tc.dest
+			task := db.Task{
+				ResultDestination:      &dest,
+				CompletionRequirements: tc.reqs,
+			}
+			if got := deliverySuppliesResult(task, tc.pr); got != tc.want {
+				t.Fatalf("deliverySuppliesResult(%q, repo=%q) = %v, want %v", tc.dest, tc.pr.Repo, got, tc.want)
+			}
+		})
+	}
+}

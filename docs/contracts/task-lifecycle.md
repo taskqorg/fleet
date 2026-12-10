@@ -29,7 +29,7 @@ Acceptance selects primary work. Directors start primary workers outside the tas
 
 An operator with project write access starts a stored primary pipeline through `pipeline_run_create` with the task and project. A project app's pipeline grant does not grant control of a task. Reruns retain the task. Check task state, blocking questions, dependencies and pending work at admission.
 
-Exact task-linked delivery supplies a result after verification of the [required stage](../designs/fleet-host-updates.md#delivery-evidence), live check and artifacts, subject to pending work and contradictory reports at or after merge. Both result sources follow human acceptance policy.
+Exact task-linked delivery supplies a result after verification of the [required stage](../designs/fleet-host-updates.md#delivery-evidence), live check and artifacts, subject to pending work and contradictory reports at or after merge. A merged and installed PR/MR settles without a separate work report when `result_destination` is empty, the exact PR/MR URL, an explicit `owner/repo#N` reference, a plain GitLab MR phrase (`mr`, `merge request`, `reviewed merge request`), or a plain GitHub PR phrase (`PR`, `pull request`, `merged`/`reviewed pull request [in <repo>]` matching the delivered repository); free-text destinations asking for extra evidence still require a work report. Both result sources follow human acceptance policy.
 
 For nonvisual work with known completion requirements, verified installation can settle an abandoned publisher that did not report failure. Link the result to that execution only when managed review evidence identifies it as the publisher of the exact installed head. Prior rejection of the execution or delivery still blocks acceptance.
 

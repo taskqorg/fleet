@@ -1035,3 +1035,29 @@ func TestCodingWorkerRequestsIndependentReview(t *testing.T) {
 		t.Error("code-review skill still has the writer persist its own review as the check's evidence")
 	}
 }
+
+// Requirement: T-FLT-783 — coding-worker calls worker_done with outcome succeeded and delivery evidence
+// after a successful publishing readback, including in turns started from a reviewer-finished notification.
+// Risk: writers end their turn after publishing readback without calling worker_done, opening the
+// "finished without a successful work report" Problem.
+func TestCodingWorkerReportsDoneAfterPublishingReadback(t *testing.T) {
+	profileBytes, err := os.ReadFile(filepath.Join("..", "..", "config", "agents", "coding-worker.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var profile struct {
+		Instructions string `json:"instructions"`
+	}
+	if err := json.Unmarshal(profileBytes, &profile); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"after a successful publishing readback, call worker_done with outcome succeeded and the delivery evidence",
+		"reviewer-finished notification",
+		"For a task with Landing: wait, leave its result pending",
+	} {
+		if !strings.Contains(profile.Instructions, want) {
+			t.Errorf("coding-worker instructions missing %q", want)
+		}
+	}
+}

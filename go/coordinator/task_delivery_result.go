@@ -207,6 +207,7 @@ func taskRequiresHuman(t db.Task) bool {
 var (
 	prDestinationPattern         = regexp.MustCompile(`(?i)\b(?:pull requests?|prs?|merge requests?|mrs?)\b`)
 	optionalPRDestinationPattern = regexp.MustCompile(`(?i)\b(?:any |optional |no |without |if code changes,\s+(?:(?:the|an?)\s+)?)(?:reviewed )?(?:fleet )?(?:pull requests?|prs?|merge requests?|mrs?)\b`)
+	githubPRDestinationPattern   = regexp.MustCompile(`^(?:(?:a|the)\s+)?(?:(?:merged|reviewed)(?:\s+and\s+(?:merged|reviewed))?\s+)?(?:pull\s+request|pr)(?:\s+(?:in|on)\s+([^\s,.;]+))?$`)
 )
 
 func taskRequiresPR(t db.Task, req taskCompletionReq) bool {
@@ -1325,6 +1326,18 @@ func deliveryRequirementsKnown(t db.Task) bool {
 	return true
 }
 
+func githubPRDestinationMatches(dest, repo string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(dest, ".")))
+	m := githubPRDestinationPattern.FindStringSubmatch(normalized)
+	if m == nil {
+		return false
+	}
+	if m[1] == "" {
+		return true
+	}
+	return repo != "" && strings.EqualFold(repo, strings.Trim(m[1], "`"))
+}
+
 func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
 	if !deliveryRequirementsKnown(t) {
 		return false
@@ -1339,6 +1352,8 @@ func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
 		case "mr", "merge request", "a merge request", "reviewed merge request", "a reviewed merge request":
 			return true
 		}
+	} else if githubPRDestinationMatches(dest, pr.Repo) {
+		return true
 	}
 	return slices.ContainsFunc(explicitPRRefs(dest), func(ref deliveryPRRef) bool {
 		return strings.EqualFold(ref.repo, pr.Repo) && ref.number == pr.Number
