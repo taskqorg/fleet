@@ -967,6 +967,31 @@ func hubArtifactIsText(mediaType string, data []byte) bool {
 	return false
 }
 
+func (a *App) hubKnownProjectID(ctx context.Context, projectID string) *string {
+	projectID = strings.TrimSpace(projectID)
+	if projectID == "" {
+		return nil
+	}
+	var known bool
+	_ = a.store.Read(ctx, nil, func(q *Request) error {
+		heads, err := headTexts(q, "project")
+		if err != nil {
+			return err
+		}
+		for _, h := range heads {
+			if h.id == projectID {
+				known = true
+				break
+			}
+		}
+		return nil
+	})
+	if !known {
+		return nil
+	}
+	return &projectID
+}
+
 func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth *hubAuthContext, rawArgs json.RawMessage) (hubToolOutcome, error) {
 	var args struct {
 		ProjectID  string `json:"projectId"`
@@ -977,7 +1002,7 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 	}
 	proj, err := a.verifyHubProjectAccess(ctx, auth.person, args.ProjectID)
 	if err != nil {
-		return hubToolOutcome{}, err
+		return hubToolOutcome{projectID: a.hubKnownProjectID(ctx, args.ProjectID)}, err
 	}
 	pid := proj.ID
 	artifactID := strings.TrimSpace(args.ArtifactID)
@@ -1010,15 +1035,26 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 			}
 			id = result.Id
 		}
-		x, fn, err := artifactRead(withTx(q), a, id, nil)
+		txCtx := withTx(q)
+		x, err := artifactRow(txCtx, a, id)
 		if err != nil {
 			return err
 		}
 		if deref(x.ProjectID) != pid {
 			return fail(404, "Unknown artifact")
 		}
+		if err := checkCaptureTransportRead(txCtx, a, x); err != nil {
+			return err
+		}
+		if x.State != "stored" {
+			return fail(409, "Artifact not stored")
+		}
 		if x.Size > agentHubMaxArtifactBytes {
 			return failf(413, "Artifact is %d bytes, exceeding the %d-byte outside agent hub limit", x.Size, agentHubMaxArtifactBytes)
+		}
+		_, fn, err := artifactRead(txCtx, a, x.ID, nil)
+		if err != nil {
+			return err
 		}
 		if x.TaskID != nil {
 			cs, err := q.db().ArtTaskCodes(q.ctx(), []string{*x.TaskID})
@@ -1053,6 +1089,10 @@ func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth 
 	if int64(len(data)) > agentHubMaxArtifactBytes {
 		return hubToolOutcome{projectID: &pid, status: 413, errorCode: new("artifact-too-large")},
 			failf(413, "Artifact exceeds the %d-byte outside agent hub limit", agentHubMaxArtifactBytes)
+	}
+	if int64(len(data)) != art.Size || sha256hex(data) != art.ContentHash {
+		return hubToolOutcome{projectID: &pid, status: 502, errorCode: new("artifact-integrity-mismatch")},
+			fail(502, "Artifact content did not match stored size or sha256")
 	}
 	encoding := "base64"
 	content := base64.StdEncoding.EncodeToString(data)

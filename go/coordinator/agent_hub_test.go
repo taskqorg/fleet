@@ -1216,7 +1216,7 @@ func TestAgentAccessHubArtifactGet(t *testing.T) {
 		}
 	}
 
-	// 6. Every call (success and refusal) is recorded as tool_run with person, agentConnectionId, mcpSessionId, clientClaim.
+	// 6. Every call (success and refusal) is recorded as tool_run with person, agentConnectionId, mcpSessionId, clientClaim and project.
 	var listReply contract.AgentConnectionsListReply
 	e.opInto(t, "agent_connections_list", map[string]any{"email": simonEmail, "includeRecentCalls": true}, e.ownerHeaders(), &listReply)
 	if len(listReply.Connections) != 1 {
@@ -1224,20 +1224,25 @@ func TestAgentAccessHubArtifactGet(t *testing.T) {
 	}
 	connID := listReply.Connections[0].Id
 	var okCount, errCount int
+	errByProj := map[string]int{}
 	for _, c := range listReply.RecentCalls {
 		if c.Tool != "artifact_get" {
 			continue
 		}
-		if c.AgentConnectionId != connID || deref(c.McpSessionId) != sessionID || deref(c.ClientClaim) != "claude-code 2.2.0" {
+		if deref(c.PersonEmail) != simonEmail || c.AgentConnectionId != connID || deref(c.McpSessionId) != sessionID || deref(c.ClientClaim) != "claude-code 2.2.0" {
 			t.Fatalf("artifact_get tool_run attribution mismatch: %+v", c)
 		}
 		if c.Outcome == string(contract.CallOutcomeOk) {
+			if deref(c.ProjectId) != "cs-ok" {
+				t.Fatalf("ok artifact_get tool_run project mismatch: got %q, want cs-ok", deref(c.ProjectId))
+			}
 			okCount++
 		} else {
+			errByProj[deref(c.ProjectId)]++
 			errCount++
 		}
 	}
-	if okCount != 3 || errCount != 5 {
-		t.Fatalf("recorded artifact_get tool_run counts: ok=%d err=%d, want ok=3 err=5", okCount, errCount)
+	if okCount != 3 || errCount != 5 || errByProj["cs-ok"] != 3 || errByProj["ungranted"] != 1 || errByProj["secret-off"] != 1 {
+		t.Fatalf("recorded artifact_get tool_run counts: ok=%d err=%d byProj=%v, want ok=3 err=5 cs-ok=3 ungranted=1 secret-off=1", okCount, errCount, errByProj)
 	}
 }
