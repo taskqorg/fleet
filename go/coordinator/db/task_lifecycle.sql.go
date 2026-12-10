@@ -512,11 +512,12 @@ SELECT EXISTS (
      OR x.state='succeeded' AND x.data->'report'->>'outcome'='failed'
      OR x.state='cancelled' AND x.data->>'report' IS NULL AND EXISTS (
       SELECT 1 FROM audit_log a
-      WHERE a.project_id=x.project_id AND split_part(a.target,':',1)='publishing' AND a.field='status'
+      WHERE a.project_id=x.project_id AND lower(a.target)=lower('publishing:' || $5::text) AND a.field='status'
+       AND lower(coalesce(a.value->>'host',''))=lower($6::text)
        AND a.value->>'sourceExecutionId'=x.id AND a.value->>'commandId'<>''
        AND coalesce(a.value->>'error','')='' AND a.value->>'state'='MERGED'
-       AND a.value->>'number'=$5::text AND a.value->>'branch'=$6::text
-       AND a.value->>'headSha'=$7::text
+       AND a.value->>'number'=$7::text AND a.value->>'branch'=$8::text
+       AND a.value->>'headSha'=$9::text
      )
     ))
   )
@@ -526,7 +527,7 @@ SELECT EXISTS (
   AND NOT EXISTS (
    SELECT 1 FROM artifact a WHERE a.execution_id=x.id AND a.role='original'
     AND a.tombstoned_at IS NULL AND a.state<>'deleted'
-    AND (NOT $8::boolean OR a.required)
+    AND (NOT $10::boolean OR a.required)
     AND NOT EXISTS (
      SELECT 1 FROM artifact b WHERE b.execution_id=base.id AND b.role='original'
       AND b.tombstoned_at IS NULL AND b.state='stored' AND a.state='stored'
@@ -539,14 +540,14 @@ SELECT EXISTS (
    WHERE a.project_id=x.project_id AND split_part(a.target,':',1)='publishing'
     AND (a.field='publish_draft' OR $4::boolean AND a.field='republish_draft') AND a.value->>'sourceExecutionId'=x.id
     AND coalesce(a.value->>'error','')=''
-    AND (a.value->>'branch' IS DISTINCT FROM $6::text
-     OR a.value->>'headSha' IS DISTINCT FROM $7::text)
+    AND (a.value->>'branch' IS DISTINCT FROM $8::text
+     OR a.value->>'headSha' IS DISTINCT FROM $9::text)
   )
   AND x.ended_at IS NOT NULL
-  AND ($9::boolean OR x.ended_at>=$10::timestamptz OR (
-   x.ended_at>=$11::timestamptz
+  AND ($11::boolean OR x.ended_at>=$12::timestamptz OR (
+   x.ended_at>=$13::timestamptz
    AND (
-    $12::boolean AND base.problem='unknown:abandoned'
+    $14::boolean AND base.problem='unknown:abandoned'
     AND base.state='failed' AND base.observation='unconfirmed' AND x.session_id=base.session_id
     AND EXISTS (
      SELECT 1 FROM audit_log a
@@ -555,17 +556,18 @@ SELECT EXISTS (
       AND coalesce(a.value->>'error','')='' AND a.value->>'state'='MERGED'
       AND a.value->>'provider'='github' AND a.value->>'host'='github.com'
       AND a.value->>'kind'='pull_request' AND a.value->>'baseBranch'='main'
-      AND a.value->>'number'=$5::text AND a.value->>'branch'=$6::text
-      AND a.value->>'headSha'=$7::text
+      AND a.value->>'number'=$7::text AND a.value->>'branch'=$8::text
+      AND a.value->>'headSha'=$9::text
     )
     OR $4::boolean AND x.state='cancelled' AND x.data->>'report' IS NULL
     AND EXISTS (
      SELECT 1 FROM audit_log a
-     WHERE a.project_id=x.project_id AND split_part(a.target,':',1)='publishing' AND a.field='status'
+     WHERE a.project_id=x.project_id AND lower(a.target)=lower('publishing:' || $5::text) AND a.field='status'
+      AND lower(coalesce(a.value->>'host',''))=lower($6::text)
       AND a.value->>'sourceExecutionId'=x.id AND a.value->>'commandId'<>''
       AND coalesce(a.value->>'error','')='' AND a.value->>'state'='MERGED'
-      AND a.value->>'number'=$5::text AND a.value->>'branch'=$6::text
-      AND a.value->>'headSha'=$7::text
+      AND a.value->>'number'=$7::text AND a.value->>'branch'=$8::text
+      AND a.value->>'headSha'=$9::text
     )
    )
   ))
@@ -578,6 +580,8 @@ type TaskDeliveryGapHasNewerWorkParams struct {
 	TaskID             *string
 	AttemptIds         []string
 	AllowFailedChecks  bool
+	Repo               string
+	Host               string
 	Number             string
 	Branch             string
 	Head               string
@@ -597,6 +601,8 @@ func (q *Queries) TaskDeliveryGapHasNewerWork(ctx context.Context, arg TaskDeliv
 		arg.TaskID,
 		arg.AttemptIds,
 		arg.AllowFailedChecks,
+		arg.Repo,
+		arg.Host,
 		arg.Number,
 		arg.Branch,
 		arg.Head,

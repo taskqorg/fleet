@@ -351,6 +351,11 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 					VALUES ($1,$2,$3,$4,'prod','tail-report.json','application/json',2,'sha256:tail','stored','original',true)`,
 					newID(), project, tail, task)
 			}
+			if tc.cancelledMergeObs {
+				sql(`INSERT INTO artifact (id,project_id,execution_id,task_id,scope,name,media_type,size,content_hash,state,role,required)
+					VALUES ($1,$2,$3,$4,'prod','verify-diag.png','image/png',4,'sha256:diag','stored','original',false)`,
+					newID(), project, tail, task)
+			}
 			if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
 				extra := auditExtra{ProjectID: ptr(project)}
 				pubReceipt := doc{

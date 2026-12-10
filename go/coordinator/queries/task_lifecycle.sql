@@ -734,7 +734,8 @@ SELECT EXISTS (
      OR x.state='succeeded' AND x.data->'report'->>'outcome'='failed'
      OR x.state='cancelled' AND x.data->>'report' IS NULL AND EXISTS (
       SELECT 1 FROM audit_log a
-      WHERE a.project_id=x.project_id AND split_part(a.target,':',1)='publishing' AND a.field='status'
+      WHERE a.project_id=x.project_id AND lower(a.target)=lower('publishing:' || sqlc.arg(repo)::text) AND a.field='status'
+       AND lower(coalesce(a.value->>'host',''))=lower(sqlc.arg(host)::text)
        AND a.value->>'sourceExecutionId'=x.id AND a.value->>'commandId'<>''
        AND coalesce(a.value->>'error','')='' AND a.value->>'state'='MERGED'
        AND a.value->>'number'=sqlc.arg(number)::text AND a.value->>'branch'=sqlc.arg(branch)::text
@@ -783,7 +784,8 @@ SELECT EXISTS (
     OR sqlc.arg(allow_failed_checks)::boolean AND x.state='cancelled' AND x.data->>'report' IS NULL
     AND EXISTS (
      SELECT 1 FROM audit_log a
-     WHERE a.project_id=x.project_id AND split_part(a.target,':',1)='publishing' AND a.field='status'
+     WHERE a.project_id=x.project_id AND lower(a.target)=lower('publishing:' || sqlc.arg(repo)::text) AND a.field='status'
+      AND lower(coalesce(a.value->>'host',''))=lower(sqlc.arg(host)::text)
       AND a.value->>'sourceExecutionId'=x.id AND a.value->>'commandId'<>''
       AND coalesce(a.value->>'error','')='' AND a.value->>'state'='MERGED'
       AND a.value->>'number'=sqlc.arg(number)::text AND a.value->>'branch'=sqlc.arg(branch)::text
