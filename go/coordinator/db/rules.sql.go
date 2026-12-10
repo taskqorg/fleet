@@ -531,8 +531,18 @@ func (q *Queries) RulesStoresDown(ctx context.Context) ([]RulesStoresDownRow, er
 
 const rulesStuckExecutions = `-- name: RulesStuckExecutions :many
 SELECT e.id,e.project_id,e.host_id,extract(epoch FROM now()-greatest(
- coalesce((SELECT max(d.updated_at) FROM event d WHERE NOT d.delta
-  AND d.execution_id=e.id AND d.type <> 'resource.observation'), e.started_at),
+ coalesce(greatest(
+  (SELECT max(d.updated_at) FROM event d
+   WHERE d.execution_id=e.id AND CASE
+    WHEN e.kind='agent_run' THEN fleet_run_activity(d.type, d.delta, d.payload)
+    ELSE NOT d.delta AND d.type <> 'resource.observation'
+   END),
+  CASE WHEN e.kind='agent_run' THEN (
+   SELECT max(coalesce(cd.updated_at, cd.event_at)) FROM closed_delta_identity cd
+   WHERE cd.execution_id=e.id AND coalesce(cd.updated_at, cd.event_at) IS NOT NULL
+    AND cd.event_type NOT IN ('protocol.write', 'limit_reading', 'steer.result', 'resource.observation')
+  ) END
+ ), e.started_at),
  CASE WHEN e.kind IN ('pipeline_run','pipeline_step') THEN (
   SELECT to_timestamp(max(p.dispatch_handed_off_at_ms) / 1000.0) FROM pipeline_step p
   WHERE p.run_id=CASE WHEN e.kind='pipeline_run' THEN e.id ELSE e.parent_execution_id END

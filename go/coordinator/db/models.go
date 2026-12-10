@@ -814,6 +814,9 @@ type ClosedDeltaIdentity struct {
 	EventSeq    int64
 	Digest      string
 	EventType   string
+	EventAt     *time.Time
+	UpdatedAt   *time.Time
+	ActionName  *string
 }
 
 type CodeCounter struct {

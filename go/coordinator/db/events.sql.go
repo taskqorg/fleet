@@ -7,6 +7,8 @@ package db
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const eventByID = `-- name: EventByID :one
@@ -267,8 +269,8 @@ func (q *Queries) EventsClosedDeltas(ctx context.Context, executionID *string) (
 }
 
 const eventsClosedIdentityInsert = `-- name: EventsClosedIdentityInsert :exec
-INSERT INTO closed_delta_identity(id, execution_id, event_seq, digest, event_type)
-SELECT unnest($1::text[]), $2::text, unnest($3::bigint[]), unnest($4::text[]), unnest($5::text[])
+INSERT INTO closed_delta_identity(id, execution_id, event_seq, digest, event_type, event_at, updated_at, action_name)
+SELECT unnest($1::text[]), $2::text, unnest($3::bigint[]), unnest($4::text[]), unnest($5::text[]), unnest($6::timestamptz[]), unnest($7::timestamptz[]), unnest($8::text[])
 ON CONFLICT (id) DO NOTHING
 `
 
@@ -278,6 +280,9 @@ type EventsClosedIdentityInsertParams struct {
 	Seqs        []int64
 	Digests     []string
 	Types       []string
+	Ats         []pgtype.Timestamptz
+	UpdatedAts  []pgtype.Timestamptz
+	ActionNames []string
 }
 
 func (q *Queries) EventsClosedIdentityInsert(ctx context.Context, arg EventsClosedIdentityInsertParams) error {
@@ -287,6 +292,9 @@ func (q *Queries) EventsClosedIdentityInsert(ctx context.Context, arg EventsClos
 		arg.Seqs,
 		arg.Digests,
 		arg.Types,
+		arg.Ats,
+		arg.UpdatedAts,
+		arg.ActionNames,
 	)
 	return err
 }

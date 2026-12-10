@@ -957,6 +957,19 @@ AS $function$ DECLARE k text; BEGIN
  RETURN NULL;
 END $function$;
 
+CREATE OR REPLACE FUNCTION public.fleet_run_activity(event_type text, delta boolean, payload jsonb)
+ RETURNS boolean
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+ SELECT coalesce(payload->'data' ? 'fleetNormalized', false)
+   AND coalesce(event_type, '') NOT IN ('protocol.write', 'limit_reading', 'steer.result', 'resource.observation')
+   AND (NOT coalesce(delta, false)
+     OR (event_type = 'acp.update'
+       AND payload->'data'->'update'->>'sessionUpdate' IN ('agent_thought_chunk', 'agent_message_chunk'))
+     OR (payload->'data'->'fleetNormalized' ? 'deltaOf'));
+$function$;
+
 CREATE OR REPLACE FUNCTION public.fleet_session_director_immutable()
  RETURNS trigger
  LANGUAGE plpgsql

@@ -7,6 +7,8 @@ import (
 	"math"
 
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // rawObject: an open JSON object (a host's event, its data, a profile) read field by field with its exact keys.
@@ -223,7 +225,8 @@ func cleanupClosedDeltas(q *Request, executionID string) error {
 	if len(chunks) == 0 {
 		return nil
 	}
-	ids, seqs, hashes, types := []string{}, []int64{}, []string{}, []string{}
+	ids, seqs, hashes, types, actionNames := []string{}, []int64{}, []string{}, []string{}, []string{}
+	ats, updatedAts := []pgtype.Timestamptz{}, []pgtype.Timestamptz{}
 	for _, e := range chunks {
 		ids = append(ids, e.ID)
 		var seq int64
@@ -232,9 +235,51 @@ func cleanupClosedDeltas(q *Request, executionID string) error {
 		}
 		seqs = append(seqs, seq)
 		hashes = append(hashes, frameHash(eventFrameOf(e).value()))
-		types = append(types, deref(e.Type))
+		evType := deref(e.Type)
+		types = append(types, evType)
+		at := e.UpdatedAt
+		if e.At != nil {
+			at = *e.At
+		}
+		ats = append(ats, tstz(at))
+		updatedAts = append(updatedAts, tstz(e.UpdatedAt))
+		actionName := evType
+		var p struct {
+			Data struct {
+				Update struct {
+					SessionUpdate string `json:"sessionUpdate"`
+				} `json:"update"`
+				Item struct {
+					Type string `json:"type"`
+				} `json:"item"`
+				FleetNormalized struct {
+					Blocks []struct {
+						Kind string `json:"kind"`
+					} `json:"blocks"`
+				} `json:"fleetNormalized"`
+			} `json:"data"`
+		}
+		if json.Unmarshal(e.Payload, &p) == nil {
+			switch {
+			case p.Data.Update.SessionUpdate != "":
+				actionName = p.Data.Update.SessionUpdate
+			case p.Data.Item.Type != "":
+				actionName = p.Data.Item.Type
+			default:
+				for i := len(p.Data.FleetNormalized.Blocks) - 1; i >= 0; i-- {
+					if k := p.Data.FleetNormalized.Blocks[i].Kind; k != "" {
+						actionName = k
+						break
+					}
+				}
+			}
+		}
+		actionNames = append(actionNames, actionName)
 	}
-	if err := q.db().EventsClosedIdentityInsert(q.ctx(), db.EventsClosedIdentityInsertParams{Ids: ids, ExecutionID: executionID, Seqs: seqs, Digests: hashes, Types: types}); err != nil {
+	if err := q.db().EventsClosedIdentityInsert(q.ctx(), db.EventsClosedIdentityInsertParams{
+		Ids: ids, ExecutionID: executionID, Seqs: seqs, Digests: hashes, Types: types,
+		Ats: ats, UpdatedAts: updatedAts, ActionNames: actionNames,
+	}); err != nil {
 		return err
 	}
 	return q.db().EventsDeltasDelete(q.ctx(), ids)

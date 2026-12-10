@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const agentExecutionLink = `-- name: AgentExecutionLink :one
@@ -214,6 +216,165 @@ func (q *Queries) AgentTranscriptArtifacts(ctx context.Context, sessionID string
 	return items, nil
 }
 
+const executionActivityRows = `-- name: ExecutionActivityRows :many
+SELECT
+ ev.seq,
+ coalesce(ev.event_seq, 0)::bigint AS event_seq,
+ ev.delta,
+ coalesce(ev.type, '')::text AS type,
+ coalesce(ev.at, ev.updated_at)::timestamptz AS at,
+ coalesce(ev.payload->'data'->'update'->>'sessionUpdate', '')::text AS acp_update,
+ coalesce(ev.payload->'data'->'update'->>'toolCallId', '')::text AS acp_tool_call_id,
+ coalesce(ev.payload->'data'->'item'->>'type', '')::text AS item_type,
+ coalesce(
+  nullif(ev.payload->'data'->'update'->>'title', ''),
+  nullif(ev.payload->'data'->'update'->>'name', ''),
+  (
+   SELECT c->>'name'
+   FROM jsonb_array_elements(
+    CASE
+     WHEN jsonb_typeof(ev.payload->'data'->'message'->'content') = 'array' THEN ev.payload->'data'->'message'->'content'
+     WHEN jsonb_typeof(ev.payload->'data'->'content') = 'array' THEN ev.payload->'data'->'content'
+     ELSE '[]'::jsonb
+    END
+   ) WITH ORDINALITY AS t(c, ord)
+   WHERE c->>'type' = 'tool_use' AND coalesce(c->>'name', '') <> ''
+   ORDER BY ord DESC
+   LIMIT 1
+  ),
+  ''
+ )::text AS in_flight_tool,
+ coalesce((
+  SELECT jsonb_agg(jsonb_build_object(
+   'kind', coalesce(b->>'kind', ''),
+   'name', coalesce(b->>'name', ''),
+   'state', coalesce(b->>'state', '')
+  ))
+  FROM jsonb_array_elements(
+   CASE WHEN jsonb_typeof(ev.payload->'data'->'fleetNormalized'->'blocks') = 'array'
+        THEN ev.payload->'data'->'fleetNormalized'->'blocks'
+        ELSE '[]'::jsonb END
+  ) AS b
+ ), '[]'::jsonb)::jsonb AS blocks
+FROM event ev
+WHERE ev.execution_id = $1::text
+ AND fleet_run_activity(ev.type, ev.delta, ev.payload)
+ORDER BY ev.seq ASC
+`
+
+type ExecutionActivityRowsRow struct {
+	Seq           int64
+	EventSeq      int64
+	Delta         bool
+	Type          string
+	At            pgtype.Timestamptz
+	AcpUpdate     string
+	AcpToolCallID string
+	ItemType      string
+	InFlightTool  string
+	Blocks        []byte
+}
+
+// Activity events of one execution over event_execution (reads event.at and lightweight block metadata, no archived payloads).
+func (q *Queries) ExecutionActivityRows(ctx context.Context, executionID string) ([]ExecutionActivityRowsRow, error) {
+	rows, err := q.db.Query(ctx, executionActivityRows, executionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ExecutionActivityRowsRow
+	for rows.Next() {
+		var i ExecutionActivityRowsRow
+		if err := rows.Scan(
+			&i.Seq,
+			&i.EventSeq,
+			&i.Delta,
+			&i.Type,
+			&i.At,
+			&i.AcpUpdate,
+			&i.AcpToolCallID,
+			&i.ItemType,
+			&i.InFlightTool,
+			&i.Blocks,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const executionHostObservation = `-- name: ExecutionHostObservation :one
+SELECT
+ h.last_seen_at,
+ (h.payload ? 'activeExecutions')::boolean AS has_active_executions,
+ coalesce(h.payload->'activeExecutions' ? $1::text, false)::boolean AS execution_active
+FROM host_observation h
+WHERE h.id = $2::text
+`
+
+type ExecutionHostObservationParams struct {
+	ExecutionID string
+	HostID      string
+}
+
+type ExecutionHostObservationRow struct {
+	LastSeenAt          *time.Time
+	HasActiveExecutions bool
+	ExecutionActive     bool
+}
+
+// Host liveness observation for an execution's assigned host.
+func (q *Queries) ExecutionHostObservation(ctx context.Context, arg ExecutionHostObservationParams) (ExecutionHostObservationRow, error) {
+	row := q.db.QueryRow(ctx, executionHostObservation, arg.ExecutionID, arg.HostID)
+	var i ExecutionHostObservationRow
+	err := row.Scan(&i.LastSeenAt, &i.HasActiveExecutions, &i.ExecutionActive)
+	return i, err
+}
+
+const executionLastClosedDelta = `-- name: ExecutionLastClosedDelta :one
+SELECT
+ event_seq,
+ event_type::text AS event_type,
+ coalesce(action_name, event_type)::text AS action_name,
+ event_at::timestamptz AS at,
+ (SELECT max(c2.event_at) FROM closed_delta_identity c2
+  WHERE c2.execution_id = $1::text
+   AND c2.event_at IS NOT NULL
+   AND c2.event_type NOT IN ('protocol.write', 'limit_reading', 'steer.result', 'resource.observation'))::timestamptz AS max_at
+FROM closed_delta_identity
+WHERE execution_id = $1::text
+ AND event_at IS NOT NULL
+ AND event_type NOT IN ('protocol.write', 'limit_reading', 'steer.result', 'resource.observation')
+ORDER BY event_seq DESC, event_at DESC
+LIMIT 1
+`
+
+type ExecutionLastClosedDeltaRow struct {
+	EventSeq   int64
+	EventType  string
+	ActionName string
+	At         pgtype.Timestamptz
+	MaxAt      pgtype.Timestamptz
+}
+
+// Latest compacted stream delta chunk for an execution (preserves max timestamp and latest-by-event_seq action after cleanupClosedDeltas).
+func (q *Queries) ExecutionLastClosedDelta(ctx context.Context, executionID string) (ExecutionLastClosedDeltaRow, error) {
+	row := q.db.QueryRow(ctx, executionLastClosedDelta, executionID)
+	var i ExecutionLastClosedDeltaRow
+	err := row.Scan(
+		&i.EventSeq,
+		&i.EventType,
+		&i.ActionName,
+		&i.At,
+		&i.MaxAt,
+	)
+	return i, err
+}
+
 const executionSessions = `-- name: ExecutionSessions :many
 SELECT id, coalesce(session_id, '')::text AS session_id FROM execution WHERE id = ANY ($1::text[])
 `
@@ -242,6 +403,45 @@ func (q *Queries) ExecutionSessions(ctx context.Context, ids []string) ([]Execut
 		return nil, err
 	}
 	return items, nil
+}
+
+const executionStallProblem = `-- name: ExecutionStallProblem :one
+SELECT
+ p.id,
+ p.cause,
+ p.rule,
+ p.text,
+ p.opened_at,
+ coalesce((SELECT c.code FROM entity_code c WHERE c.entity_id = p.id AND c.superseded_by IS NULL ORDER BY c.issued_at DESC LIMIT 1), '')::text AS code
+FROM problem p
+WHERE p.cause IN ('problem:agent-inactivity:' || $1::text, 'problem:execution:' || $1::text || ':stuck')
+ AND p.state = 'open'
+ORDER BY p.opened_at DESC
+LIMIT 1
+`
+
+type ExecutionStallProblemRow struct {
+	ID       string
+	Cause    string
+	Rule     string
+	Text     string
+	OpenedAt time.Time
+	Code     string
+}
+
+// Open agent-inactivity or stuck Problem for one execution, if any.
+func (q *Queries) ExecutionStallProblem(ctx context.Context, executionID string) (ExecutionStallProblemRow, error) {
+	row := q.db.QueryRow(ctx, executionStallProblem, executionID)
+	var i ExecutionStallProblemRow
+	err := row.Scan(
+		&i.ID,
+		&i.Cause,
+		&i.Rule,
+		&i.Text,
+		&i.OpenedAt,
+		&i.Code,
+	)
+	return i, err
 }
 
 const handoffByID = `-- name: HandoffByID :one
