@@ -368,4 +368,35 @@ func TestReplacementBotGetsFreshReaderWindow(t *testing.T) {
 	).Scan(&silentCount); err != nil || silentCount != 0 {
 		t.Fatalf("expected 0 silent-reader escalations right after recovery refresh owner change, got %d (%v)", silentCount, err)
 	}
+
+	// 3. Withdrawn critical-SLA question WITHOUT owner change (even with fresh phase_at) re-raises immediately.
+	exec(`INSERT INTO question (id, project_id, kind, text, asked_by, addressed_to, state, data)
+	 VALUES ('q-same-owner-sla', 'fleet', 'operator_decision', 'Critical problem needs your attention.', 'fleet', $1, 'withdrawn',
+	         '{"problemId":"p-same-owner-crit","escalation":"only-you"}')`, testOwnerEmail)
+	exec(`INSERT INTO problem (id, cause, source, project_id, text, severity, owner_bot_id, phase, opened_at, phase_at, question_id)
+	 VALUES ('p-same-owner-crit', 'problem:test:same-owner-crit', 'readiness', 'fleet', 'Same owner critical', 'critical', 'bot-rep', 'working',
+	         now() - interval '30 minutes', now(), 'q-same-owner-sla')`)
+
+	// 4. Withdrawn Fleet-authored question with NO escalation field on a normal-severity Problem re-raises immediately.
+	exec(`INSERT INTO question (id, project_id, kind, text, asked_by, addressed_to, state, data)
+	 VALUES ('q-no-esc', 'fleet', 'operator_decision', 'Ordinary fleet decision without escalation metadata.', 'fleet', $1, 'withdrawn',
+	         '{"problemId":"p-no-esc"}')`, testOwnerEmail)
+	exec(`INSERT INTO problem (id, cause, source, project_id, text, severity, owner_bot_id, phase, opened_at, phase_at, question_id)
+	 VALUES ('p-no-esc', 'problem:test:no-esc', 'readiness', 'fleet', 'Ordinary decision problem', 'normal', 'bot-rep', 'working',
+	         now(), now(), 'q-no-esc')`)
+
+	write(problemsWatch)
+	var reRaisedSameOwner, reRaisedNoEsc *string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT question_id FROM problem WHERE id = 'p-same-owner-crit'`).Scan(&reRaisedSameOwner); err != nil {
+		t.Fatalf("read p-same-owner-crit: %v", err)
+	}
+	if deref(reRaisedSameOwner) == "" || deref(reRaisedSameOwner) == "q-same-owner-sla" {
+		t.Fatalf("expected withdrawn critical-SLA without owner change to re-raise immediately, got %q", deref(reRaisedSameOwner))
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT question_id FROM problem WHERE id = 'p-no-esc'`).Scan(&reRaisedNoEsc); err != nil {
+		t.Fatalf("read p-no-esc: %v", err)
+	}
+	if deref(reRaisedNoEsc) == "" || deref(reRaisedNoEsc) == "q-no-esc" {
+		t.Fatalf("expected withdrawn Fleet-authored question without escalation field to re-raise immediately, got %q", deref(reRaisedNoEsc))
+	}
 }

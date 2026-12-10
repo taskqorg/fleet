@@ -1250,7 +1250,12 @@ WHERE p.state = 'open' AND p.phase <> 'snoozed'
    (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= $1::timestamptz))
    OR EXISTS (
      SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn'
-       AND NOT (q.asked_by = 'fleet' AND q.data->>'escalation' = 'only-you' AND p.source NOT IN ('watchdog', 'reader-watch'))
+       AND NOT (
+         coalesce(q.asked_by, '') = 'fleet'
+         AND coalesce(q.data->>'escalation', '') = 'only-you'
+         AND p.source NOT IN ('watchdog', 'reader-watch')
+         AND coalesce((p.data->>'readerMovedAt')::timestamptz > q.asked_at, false)
+       )
    )
  )
  AND NOT EXISTS (
