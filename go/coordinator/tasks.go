@@ -1604,13 +1604,18 @@ func sameDeliveryRef(a, b *deliveryMergedPR) bool {
 
 func checkHumanAcceptance(q *Request, t db.Task, by string) error {
 	if taskRequiresHuman(t) {
-		p := q.person
-		if p == nil || q.agent != "" || by == deliveryActor || p.machine() {
-			return fail(403, "This result requires human acceptance")
-		}
-		if entry := q.peopleSnapshot().person(p.Email); entry != nil && entry.machine() {
-			return fail(403, "This result requires human acceptance")
-		}
+		return requireHumanAcceptance(q, by)
+	}
+	return nil
+}
+
+func requireHumanAcceptance(q *Request, by string) error {
+	p := q.person
+	if p == nil || q.agent != "" || by == deliveryActor || p.machine() {
+		return fail(403, "This result requires human acceptance")
+	}
+	if entry := q.peopleSnapshot().person(p.Email); entry != nil && entry.machine() {
+		return fail(403, "This result requires human acceptance")
 	}
 	return nil
 }

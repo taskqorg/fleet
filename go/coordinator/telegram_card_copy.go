@@ -306,10 +306,33 @@ func telegramMaterialWait(text, lang string) string {
 	}
 }
 
+func telegramFailedCheckNotice(text string) string {
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(strings.ToLower(line), "not checked:") {
+			return line
+		}
+	}
+	return ""
+}
+
 func telegramAcceptanceSummary(q *Request, row db.TelegramPrivateDecisionsRow, data telegramDecisionData, lang string) (string, error) {
+	withNotice := func(summary string) string {
+		if data.FailedCheckExecutionID == "" {
+			return summary
+		}
+		notice := telegramFailedCheckNotice(row.Text)
+		if notice == "" || strings.Contains(strings.ToLower(summary), "not checked:") {
+			return summary
+		}
+		if summary == "" {
+			return notice
+		}
+		return summary + "\n" + notice
+	}
 	if p := data.presentation(lang); p != nil {
 		if summary := telegramAcceptanceOutcome(p.Summary); summary != "" {
-			return telegramCardSubstance(summary), nil
+			return withNotice(telegramCardSubstance(summary)), nil
 		}
 	}
 	offered, err := q.db().TaskAcceptanceContext(q.ctx(), []string{row.ID})
@@ -340,12 +363,12 @@ func telegramAcceptanceSummary(q *Request, row db.TelegramPrivateDecisionsRow, d
 	summary = telegramCardSubstance(firstString(summary, source))
 	if summary == "" {
 		if row.TaskOutcome == "" {
-			return say(lang, "decisionNoOutcome", ""), nil
+			return withNotice(say(lang, "decisionNoOutcome", "")), nil
 		}
 		summary = say(lang, "decisionExpected", telegramCardSubstance(row.TaskOutcome))
 	}
 	if lang == "ru" {
 		summary += " (" + say(lang, "decisionSourceLanguage", "") + ")"
 	}
-	return summary, nil
+	return withNotice(summary), nil
 }

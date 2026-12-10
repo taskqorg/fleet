@@ -1,12 +1,15 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // Exercise the recovery preview and apply against the same retained delivery.
@@ -466,6 +469,43 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 					t.Fatalf("expected refreshed summary in new offer, got %q", qText)
 				}
 				recoverReply = secondReply
+			}
+
+			// An agent cannot accept the failed-check offer; human acceptance is required.
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				q.person = &Person{Email: testOwnerEmail, Owner: true}
+				q.agent = "execution:" + dutyRun
+				_, err := e.app.runOp(q, "questions_answer", jsonBytes(doc{"questionId": *recoverReply.QuestionId, "answer": "accepted"}), nil)
+				return err
+			}); err == nil {
+				t.Fatal("expected agent acceptance of failed-check offer to be refused")
+			} else if denied := (*HTTPError)(nil); !errors.As(err, &denied) || denied.Code != 403 {
+				t.Fatalf("expected 403 refusing agent acceptance, got %v", err)
+			}
+
+			// Telegram decision card summary must retain the not-checked warning even when the publisher reported success.
+			if tc.publisherReport {
+				var qData []byte
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data FROM question WHERE id=$1`, *recoverReply.QuestionId).Scan(&qData); err != nil {
+					t.Fatal(err)
+				}
+				var tgData telegramDecisionData
+				if err := json.Unmarshal(qData, &tgData); err != nil {
+					t.Fatal(err)
+				}
+				var tgSummary string
+				if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+					var err error
+					tgSummary, err = telegramAcceptanceSummary(q, db.TelegramPrivateDecisionsRow{
+						ID: *recoverReply.QuestionId, Text: qText,
+					}, tgData, "en")
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(tgSummary, "not checked: "+failedSummary) {
+					t.Fatalf("telegram acceptance summary omitted failed-check warning: %q", tgSummary)
+				}
 			}
 
 			// Human operator can accept the offer and complete the task.
