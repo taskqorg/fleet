@@ -33,7 +33,7 @@ Exact task-linked delivery supplies a result after verification of the [required
 
 For nonvisual work with known completion requirements, verified installation can settle an abandoned publisher that did not report failure. Link the result to that execution only when managed review evidence identifies it as the publisher of the exact installed head. Prior rejection of the execution or delivery still blocks acceptance.
 
-When a human acceptance destination describes a reviewed PR in prose, an offer can use the confirmed publisher of the verified head if the latest turn lacks a work report. The offer retains the publisher's required originals. Named live checks and contradictory reports still gate the offer.
+When a human acceptance destination describes a reviewed PR in prose, an offer can use the confirmed publisher of the verified head if the latest turn lacks a work report or only confirms delivery without replacing the publisher's required originals. The offer retains the publisher's required originals. Named live checks and contradictory reports still gate the offer.
 
 A `visualImpact: nonvisual` declaration classifies the work. It adds no result evidence requirement.
 

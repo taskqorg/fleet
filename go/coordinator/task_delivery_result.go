@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -207,7 +208,7 @@ func taskRequiresHuman(t db.Task) bool {
 var (
 	prDestinationPattern         = regexp.MustCompile(`(?i)\b(?:pull requests?|prs?|merge requests?|mrs?)\b`)
 	optionalPRDestinationPattern = regexp.MustCompile(`(?i)\b(?:any |optional |no |without |if code changes,\s+(?:(?:the|an?)\s+)?)(?:reviewed )?(?:fleet )?(?:pull requests?|prs?|merge requests?|mrs?)\b`)
-	githubPRDestinationPattern   = regexp.MustCompile(`^(?:(?:a|the)\s+)?(?:(?:merged|reviewed)(?:\s+and\s+(?:merged|reviewed))?\s+)?(?:pull\s+request|pr)(?:\s+(?:in|on)\s+([^\s,.;]+))?$`)
+	githubPRDestinationPattern   = regexp.MustCompile(`^(?:(?:a|the)\s+)?(?:(?:merged|reviewed)(?:\s+and\s+(?:merged|reviewed))?\s+)?(?:pull\s+request|pr)(?:\s+(?:in|on)\s+([^\s,;]+))?$`)
 )
 
 func taskRequiresPR(t db.Task, req taskCompletionReq) bool {
@@ -929,8 +930,8 @@ func installedPublisherArtifacts(q *Request, t db.Task, run db.TaskAcceptanceExe
 	return checkInstalledArtifactRefusals(q, t, &pr, result, nil)
 }
 
-// A reportless tail turn cannot stand in for the exact reviewed publisher or
-// replace the publisher's required originals on a human acceptance offer.
+// A tail turn that lacks a report or only confirms delivery without replacing
+// required originals cannot displace the exact reviewed publisher on a human acceptance offer.
 func humanDeliveredPublisherResult(q *Request, t db.Task, pr deliveryMergedPR) (taskAcceptanceResult, error) {
 	var none taskAcceptanceResult
 	ref, err := url.Parse(pr.URL)
@@ -942,7 +943,7 @@ func humanDeliveredPublisherResult(q *Request, t db.Task, pr deliveryMergedPR) (
 		return none, nil
 	}
 	if err != nil || latest.Kind != db.ExecutionKindAgentRun || latest.State != db.ExecutionStateSucceeded ||
-		latest.Observation != db.ObservationConfirmed || latest.Outcome != "" || designStageExecution(latest) {
+		latest.Observation != db.ObservationConfirmed || (latest.Outcome != "" && latest.Outcome != "succeeded") || designStageExecution(latest) {
 		return none, err
 	}
 	publisher, err := q.db().TaskDeliveryReviewPublisher(q.ctx(), db.TaskDeliveryReviewPublisherParams{
@@ -954,6 +955,15 @@ func humanDeliveredPublisherResult(q *Request, t db.Task, pr deliveryMergedPR) (
 	if err != nil {
 		return none, err
 	}
+	if latest.Outcome == "succeeded" {
+		if latest.ID == publisher {
+			return none, nil
+		}
+		latestReq, err := artifactRequirement(withTx(q), q.app, latest.ID, nil)
+		if err != nil || len(latestReq.storedRequired) > 0 {
+			return none, err
+		}
+	}
 	run, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publisher})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return none, nil
@@ -961,6 +971,12 @@ func humanDeliveredPublisherResult(q *Request, t db.Task, pr deliveryMergedPR) (
 	if err != nil || run.Kind != db.ExecutionKindAgentRun || deref(run.ProjectID) != deref(t.ProjectID) || run.SessionID == nil ||
 		deref(run.SessionID) != deref(latest.SessionID) {
 		return none, err
+	}
+	if latest.Outcome == "succeeded" {
+		pubReq, err := artifactRequirement(withTx(q), q.app, run.ID, nil)
+		if err != nil || len(pubReq.storedRequired) == 0 {
+			return none, err
+		}
 	}
 	return acceptanceExecutionResult(q, t, run, false, "")
 }
@@ -1326,6 +1342,26 @@ func deliveryRequirementsKnown(t db.Task) bool {
 	return true
 }
 
+func isGitLabDelivery(pr deliveryMergedPR) bool {
+	return pr.GitLab != nil || pr.gitLabExactMerge || pr.gitLabTarget != "" || pr.gitLabSource > 0 ||
+		strings.Contains(pr.URL, "/-/merge_requests/")
+}
+
+func standalonePRRef(dest string) (deliveryPRRef, bool) {
+	trimmed := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(dest), "."))
+	if m := ghPRRefPattern.FindStringSubmatch(trimmed); m != nil && m[0] == trimmed {
+		if n, err := strconv.ParseInt(m[2], 10, 64); err == nil {
+			return deliveryPRRef{repo: m[1], number: n}, true
+		}
+	}
+	if m := ghShortRefPattern.FindStringSubmatch(trimmed); m != nil && m[0] == trimmed {
+		if n, err := strconv.ParseInt(m[2], 10, 64); err == nil {
+			return deliveryPRRef{repo: m[1], number: n}, true
+		}
+	}
+	return deliveryPRRef{}, false
+}
+
 func githubPRDestinationMatches(dest, repo string) bool {
 	normalized := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(dest, ".")))
 	m := githubPRDestinationPattern.FindStringSubmatch(normalized)
@@ -1346,18 +1382,19 @@ func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {
 	if dest == "" || dest == pr.URL {
 		return true
 	}
-	if pr.GitLab != nil {
+	if isGitLabDelivery(pr) {
 		normalized := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(dest, ".")))
 		switch normalized {
 		case "mr", "merge request", "a merge request", "reviewed merge request", "a reviewed merge request":
 			return true
 		}
-	} else if githubPRDestinationMatches(dest, pr.Repo) {
+		return false
+	}
+	if githubPRDestinationMatches(dest, pr.Repo) {
 		return true
 	}
-	return slices.ContainsFunc(explicitPRRefs(dest), func(ref deliveryPRRef) bool {
-		return strings.EqualFold(ref.repo, pr.Repo) && ref.number == pr.Number
-	})
+	ref, ok := standalonePRRef(dest)
+	return ok && strings.EqualFold(ref.repo, pr.Repo) && ref.number == pr.Number
 }
 
 const retiredRecoveryOfferActor = "fleet:recovery"

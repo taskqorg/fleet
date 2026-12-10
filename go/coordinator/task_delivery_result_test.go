@@ -17,11 +17,23 @@ func TestDeliverySuppliesResultGitHubPhrases(t *testing.T) {
 		Number: 783,
 		URL:    "https://github.com/taskqorg/fleet/pull/783",
 	}
+	dottedPR := deliveryMergedPR{
+		Repo:   "org/service.api",
+		Number: 12,
+		URL:    "https://github.com/org/service.api/pull/12",
+	}
 	gitlabPR := deliveryMergedPR{
 		Repo:   "group/service",
 		Number: 42,
 		URL:    "https://gitlab.example/group/service/-/merge_requests/42",
 		GitLab: &gitLabInstallation{},
+	}
+	gitlabMergeOnlyPR := deliveryMergedPR{
+		Repo:             "group/service",
+		Number:           43,
+		URL:              "https://gitlab.example/group/service/-/merge_requests/43",
+		Delivered:        true,
+		gitLabExactMerge: true,
 	}
 
 	cases := []struct {
@@ -34,6 +46,9 @@ func TestDeliverySuppliesResultGitHubPhrases(t *testing.T) {
 		{name: "empty", dest: "", pr: pr, want: true},
 		{name: "exact URL", dest: pr.URL, pr: pr, want: true},
 		{name: "explicit repo ref", dest: "taskqorg/fleet#783", pr: pr, want: true},
+		{name: "explicit repo ref with period", dest: "taskqorg/fleet#783.", pr: pr, want: true},
+		{name: "embedded repo ref with extra evidence", dest: "taskqorg/fleet#783 and retained verification evidence", pr: pr, want: false},
+		{name: "embedded PR URL with extra evidence", dest: pr.URL + " and retained verification evidence", pr: pr, want: false},
 		{name: "bare pull request", dest: "pull request", pr: pr, want: true},
 		{name: "bare PR uppercase", dest: "PR", pr: pr, want: true},
 		{name: "pull request with period", dest: "Pull Request.", pr: pr, want: true},
@@ -44,6 +59,7 @@ func TestDeliverySuppliesResultGitHubPhrases(t *testing.T) {
 		{name: "merged PR on repo", dest: "A merged PR on taskqorg/fleet.", pr: pr, want: true},
 		{name: "reviewed and merged pull request in repo", dest: "Reviewed and merged pull request in taskqorg/fleet", pr: pr, want: true},
 		{name: "backticked repo", dest: "Merged pull request in `taskqorg/fleet`.", pr: pr, want: true},
+		{name: "repo name containing period", dest: "Merged pull request in org/service.api.", pr: dottedPR, want: true},
 		{name: "wrong repo", dest: "Merged pull request in taskqorg/other.", pr: pr, want: false},
 		{name: "empty pr repo with named repo", dest: "Merged pull request in taskqorg/fleet.", pr: deliveryMergedPR{Number: 1}, want: false},
 		{name: "PR and retained evidence", dest: "PR and retained evidence", pr: pr, want: false},
@@ -54,6 +70,8 @@ func TestDeliverySuppliesResultGitHubPhrases(t *testing.T) {
 		{name: "unknown completion requirement", dest: "Merged pull request in taskqorg/fleet.", pr: pr, reqs: []byte(`{"customCheck":true}`), want: false},
 		{name: "gitlab MR phrase still accepted", dest: "Reviewed merge request.", pr: gitlabPR, want: true},
 		{name: "github phrase not matched on gitlab MR", dest: "Merged pull request in group/service.", pr: gitlabPR, want: false},
+		{name: "gitlab merge-only MR accepts MR phrase", dest: "Reviewed merge request.", pr: gitlabMergeOnlyPR, want: true},
+		{name: "github phrase not matched on gitlab merge-only MR", dest: "Merged pull request in group/service.", pr: gitlabMergeOnlyPR, want: false},
 	}
 
 	for _, tc := range cases {
