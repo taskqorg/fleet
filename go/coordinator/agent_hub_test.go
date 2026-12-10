@@ -812,6 +812,16 @@ func TestAgentHubAuthorizeCSPFormAction(t *testing.T) {
 			redirectURI: "http://[::1]:54323/callback",
 			wantOrigin:  "",
 		},
+		{
+			name:        "loopback ipv4-mapped ipv6 uses fallback",
+			redirectURI: "http://[::ffff:127.0.0.1]:54324/callback",
+			wantOrigin:  "",
+		},
+		{
+			name:        "https shortened ipv4 uses fallback",
+			redirectURI: "https://127.1/callback",
+			wantOrigin:  "",
+		},
 	}
 
 	// Wildcard hosts must never be accepted at registration or serialized into CSP form-action.
@@ -910,8 +920,9 @@ func TestAgentHubAuthorizeCSPFormAction(t *testing.T) {
 				if postResp.StatusCode != http.StatusOK {
 					t.Fatalf("POST /oauth/authorize (ipv6): got %d, want 200", postResp.StatusCode)
 				}
-				if !strings.Contains(string(postBody), `http-equiv="refresh" content="0;url=http://[::1]:54323/callback?code=fac_`) || !strings.Contains(string(postBody), `state=st-csp`) {
-					t.Fatalf("POST /oauth/authorize (ipv6) missing meta refresh to exact callback: %s", string(postBody))
+				wantPrefix := `http-equiv="refresh" content="0;url=` + tc.redirectURI + `?code=fac_`
+				if !strings.Contains(string(postBody), wantPrefix) || !strings.Contains(string(postBody), `state=st-csp`) {
+					t.Fatalf("POST /oauth/authorize (fallback) missing meta refresh %q: %s", wantPrefix, string(postBody))
 				}
 			}
 		})

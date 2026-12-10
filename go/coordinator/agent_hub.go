@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -801,11 +802,33 @@ func (a *App) agentHubAuthorizePost(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, target, http.StatusFound)
 }
 
+func isNumericHostLabel(label string) bool {
+	if label == "" {
+		return false
+	}
+	if strings.HasPrefix(label, "0x") {
+		for i := 2; i < len(label); i++ {
+			c := label[i]
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+		return true
+	}
+	for i := 0; i < len(label); i++ {
+		if label[i] < '0' || label[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 func isLiteralCSPHost(host string) bool {
 	if host == "" {
 		return false
 	}
-	for _, label := range strings.Split(host, ".") {
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
 		if label == "" {
 			return false
 		}
@@ -816,7 +839,9 @@ func isLiteralCSPHost(host string) bool {
 			}
 		}
 	}
-	return true
+	// WHATWG URL treats a host ending in a numeric label (e.g. 127.1, 0x7f000001) as a
+	// shortened IPv4 address whose canonical form differs from the raw CSP host spelling.
+	return !isNumericHostLabel(labels[len(labels)-1])
 }
 
 func redirectURIOrigin(raw string) string {
@@ -829,7 +854,7 @@ func redirectURIOrigin(raw string) string {
 		return ""
 	}
 	host := u.Hostname()
-	if host == "" || strings.Contains(host, "*") {
+	if host == "" || strings.ContainsAny(host, "*:") {
 		return ""
 	}
 	port := u.Port()
@@ -841,12 +866,11 @@ func redirectURIOrigin(raw string) string {
 		port = strconv.Itoa(p)
 	}
 	var cspHost string
-	if ip := net.ParseIP(host); ip != nil {
-		v4 := ip.To4()
-		if v4 == nil {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if !addr.Is4() {
 			return ""
 		}
-		cspHost = v4.String()
+		cspHost = addr.String()
 	} else {
 		ascii, err := idna.Lookup.ToASCII(host)
 		if err != nil {
