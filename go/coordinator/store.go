@@ -146,26 +146,47 @@ func sortLocks(keys []string) ([]string, error) {
 }
 
 type txLockState struct {
-	mu           sync.Mutex
-	write        bool
-	held         map[string]bool
-	hasMax       bool
-	maxRank      int
-	maxKey       string
-	globalHeldAt time.Time
-	globalCaller string
+	mu             sync.Mutex
+	write          bool
+	held           map[string]bool
+	hasMax         bool
+	maxRank        int
+	maxKey         string
+	globalHeldAt   time.Time
+	globalCaller   string
+	dispatchHeldAt time.Time
+	dispatchCaller string
 }
 
 var (
-	globalHoldLogThreshold = time.Second
-	logGlobalHold          = func(caller string, held time.Duration, err error) {
+	globalHoldLogThreshold   = time.Second
+	logGlobalHold            = func(caller string, held time.Duration, err error) {
 		if err != nil {
 			log.Printf("store: GLOBAL lock held %s by %s (err=%v)", held.Round(time.Millisecond), caller, err)
 			return
 		}
 		log.Printf("store: GLOBAL lock held %s by %s", held.Round(time.Millisecond), caller)
 	}
+	dispatchHoldLogThreshold = time.Second
+	logDispatchHold          = func(caller string, held time.Duration, err error) {
+		if err != nil {
+			log.Printf("store: DISPATCH lock held %s by %s (err=%v)", held.Round(time.Millisecond), caller, err)
+			return
+		}
+		log.Printf("store: DISPATCH lock held %s by %s", held.Round(time.Millisecond), caller)
+	}
 )
+
+func recordLockHeld(st *txLockState, ctx context.Context, k string) {
+	if k == GLOBAL && st.globalHeldAt.IsZero() {
+		st.globalHeldAt = time.Now()
+		st.globalCaller = globalLockCaller(ctx)
+	}
+	if k == DISPATCH && st.dispatchHeldAt.IsZero() {
+		st.dispatchHeldAt = time.Now()
+		st.dispatchCaller = globalLockCaller(ctx)
+	}
+}
 
 func globalLockCaller(ctx context.Context) string {
 	if label := writeOperation(ctx); label != "" && label != "unknown" {
@@ -223,6 +244,13 @@ type advisoryBusyError string
 
 func (e advisoryBusyError) Error() string { return fmt.Sprintf("%s: %q", errAdvisoryBusy, string(e)) }
 func (e advisoryBusyError) Unwrap() error { return errAdvisoryBusy }
+
+// advisoryTryBusyError signals that a companion try-lock was busy after waiting on another lock.
+// Callers must roll back the transaction immediately so the waited lock is released before retrying.
+type advisoryTryBusyError string
+
+func (e advisoryTryBusyError) Error() string { return fmt.Sprintf("%s: %q", errAdvisoryBusy, string(e)) }
+func (e advisoryTryBusyError) Unwrap() error { return errAdvisoryBusy }
 
 func tryAdvisoryLock(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	return db.New(tx).TryAdvisoryXactLock(ctx, key)
@@ -307,10 +335,7 @@ func acquireTxLocksWait(ctx context.Context, tx pgx.Tx, noWait bool, timeout tim
 		}
 		r, _ := lockRank(k)
 		st.held[k] = true
-		if k == GLOBAL && st.globalHeldAt.IsZero() {
-			st.globalHeldAt = time.Now()
-			st.globalCaller = globalLockCaller(ctx)
-		}
+		recordLockHeld(st, ctx, k)
 		st.maxRank = r
 		st.maxKey = k
 		st.hasMax = true
@@ -320,6 +345,93 @@ func acquireTxLocksWait(ctx context.Context, tx pgx.Tx, noWait bool, timeout tim
 			return err
 		}
 	}
+	return nil
+}
+
+// acquireTxLocksWaitOneTryRest acquires all keys without ever holding one lock while waiting on another.
+// It waits up to timeout on waitKey (holding no other newly requested lock), resets lock_timeout, and then
+// non-blockingly try-locks every remaining key. If a companion try-lock is busy it returns advisoryTryBusyError
+// so the caller can roll back the transaction immediately and retry without creating any hold-and-wait cycle.
+func acquireTxLocksWaitOneTryRest(ctx context.Context, tx pgx.Tx, timeout time.Duration, waitKey string, keys ...string) error {
+	sorted, err := sortLocks(keys)
+	if err != nil {
+		return err
+	}
+	if len(sorted) == 0 {
+		return nil
+	}
+	if len(sorted) == 1 || !slices.Contains(sorted, waitKey) {
+		return acquireTxLocksTimeout(ctx, tx, timeout, sorted...)
+	}
+	v, ok := txLockStates.Load(tx)
+	if !ok {
+		return errors.New("acquireTxLocks: transaction has no registered lock state")
+	}
+	st := v.(*txLockState)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if !st.write {
+		return fmt.Errorf("advisory lock %q cannot be acquired inside a read-only transaction", sorted[0])
+	}
+	pending := make([]string, 0, len(sorted))
+	for _, k := range sorted {
+		if !st.held[k] {
+			pending = append(pending, k)
+		}
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	firstRank, _ := lockRank(pending[0])
+	if st.hasMax && (firstRank < st.maxRank || (firstRank == st.maxRank && pending[0] <= st.maxKey)) {
+		return fmt.Errorf("advisory lock order violation: cannot acquire %q after %q", pending[0], st.maxKey)
+	}
+	waitPending := slices.Contains(pending, waitKey)
+	if waitPending {
+		ms := max(timeout.Milliseconds(), 1)
+		if err := db.New(tx).TxSetLockTimeout(ctx, fmt.Sprintf("%dms", ms)); err != nil {
+			return err
+		}
+		timing, _ := ctx.Value(storeWriteTimingKey{}).(*storeWriteTiming)
+		var start time.Time
+		if timing != nil {
+			start = time.Now()
+		}
+		err := db.New(tx).AdvisoryXactLock(ctx, waitKey)
+		if timing != nil {
+			timing.writeLock += time.Since(start)
+		}
+		if err != nil {
+			if pgCode(err) == "55P03" {
+				return advisoryBusyError(waitKey)
+			}
+			return err
+		}
+		if err := db.New(tx).TxResetLockTimeout(ctx); err != nil {
+			return err
+		}
+		st.held[waitKey] = true
+		recordLockHeld(st, ctx, waitKey)
+	}
+	for _, k := range pending {
+		if k == waitKey {
+			continue
+		}
+		held, err := tryAdvisoryLock(ctx, tx, k)
+		if err != nil {
+			return err
+		}
+		if !held {
+			return advisoryTryBusyError(k)
+		}
+		st.held[k] = true
+		recordLockHeld(st, ctx, k)
+	}
+	last := pending[len(pending)-1]
+	lastRank, _ := lockRank(last)
+	st.maxRank = lastRank
+	st.maxKey = last
+	st.hasMax = true
 	return nil
 }
 
@@ -628,11 +740,17 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 		if v, ok := txLockStates.LoadAndDelete(t); ok {
 			st := v.(*txLockState)
 			st.mu.Lock()
-			heldAt, caller := st.globalHeldAt, st.globalCaller
+			globalAt, globalCaller := st.globalHeldAt, st.globalCaller
+			dispatchAt, dispatchCaller := st.dispatchHeldAt, st.dispatchCaller
 			st.mu.Unlock()
-			if !heldAt.IsZero() {
-				if held := time.Since(heldAt); held > globalHoldLogThreshold {
-					logGlobalHold(caller, held, err)
+			if !globalAt.IsZero() {
+				if held := time.Since(globalAt); held > globalHoldLogThreshold {
+					logGlobalHold(globalCaller, held, err)
+				}
+			}
+			if !dispatchAt.IsZero() {
+				if held := time.Since(dispatchAt); held > dispatchHoldLogThreshold {
+					logDispatchHold(dispatchCaller, held, err)
 				}
 			}
 		}

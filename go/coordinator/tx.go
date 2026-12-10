@@ -192,6 +192,9 @@ func withSavepoint(q *Request, apply func(*Request) error) (err error) {
 	if !local.globalHeldAt.IsZero() && locks.globalHeldAt.IsZero() {
 		locks.globalHeldAt, locks.globalCaller = local.globalHeldAt, local.globalCaller
 	}
+	if !local.dispatchHeldAt.IsZero() && locks.dispatchHeldAt.IsZero() {
+		locks.dispatchHeldAt, locks.dispatchCaller = local.dispatchHeldAt, local.dispatchCaller
+	}
 	committed = true
 	return nil
 }

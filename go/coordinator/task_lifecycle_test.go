@@ -3550,10 +3550,11 @@ func TestWorkKitBusyLockSkipStallFinding(t *testing.T) {
 	task, sid, run := newID(), newID(), newID()
 	lifecycleTask(t, e, task, sid, run, "succeeded")
 	lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, run)
-	// Keep next_attempt_at within 60s of t0 so passQueue uses try-lock and skips immediately.
+	// Keep next_attempt_at within taskWakeOverdueAfter of t0 so passQueue uses try-lock and skips immediately.
 	t0 := time.Now()
+	dueAt := t0.Add(-10 * time.Second)
 	lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,next_attempt_at) VALUES($1,'task',$2,$2,$3)`,
-		"task:"+task, task, t0.Add(-10*time.Second))
+		"task:"+task, task, dueAt)
 
 	prevTimeout := taskWakeLockTimeout
 	taskWakeLockTimeout = 50 * time.Millisecond
@@ -3603,8 +3604,8 @@ func TestWorkKitBusyLockSkipStallFinding(t *testing.T) {
 		t.Fatal("workStalled fired immediately after first skip")
 	}
 
-	// Still under 5 minutes: no finding.
-	setNow(t0.Add(4*time.Minute + 59*time.Second))
+	// Still under 5 minutes overdue: no finding.
+	setNow(dueAt.Add(4*time.Minute + 59*time.Second))
 	if err := k.passQueue(ctx, k.queue(taskWakeQueue)); err != nil {
 		t.Fatal(err)
 	}
@@ -3612,8 +3613,8 @@ func TestWorkKitBusyLockSkipStallFinding(t *testing.T) {
 		t.Fatal("workStalled fired before 5 minutes")
 	}
 
-	// Past 5 minutes: exactly one work-stalled finding naming task-lifecycle, lock and age.
-	setNow(t0.Add(5*time.Minute + 2*time.Second))
+	// Past 5 minutes overdue: exactly one work-stalled finding naming task-lifecycle, lock and age.
+	setNow(dueAt.Add(5*time.Minute + 2*time.Second))
 	if err := k.passQueue(ctx, k.queue(taskWakeQueue)); err != nil {
 		t.Fatal(err)
 	}
@@ -3912,5 +3913,356 @@ func TestPausedBotQueuedWakesRaiseNoErrorSpike(t *testing.T) {
 	}
 	if !sawOuterSpike || !sawInnerSpike {
 		t.Fatalf("real enqueue failures did not raise both error-spike findings (outer=%v inner=%v): %+v", sawOuterSpike, sawInnerSpike, findings)
+	}
+}
+
+// Requirement: DISPATCH holds longer than 1s are logged with the caller.
+// Risk: long DISPATCH holders remain invisible during lock-contention diagnosis.
+func TestDispatchLockHoldLogging(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	prevThresh, prevLog := dispatchHoldLogThreshold, logDispatchHold
+	dispatchHoldLogThreshold = 30 * time.Millisecond
+	type holdEntry struct {
+		caller string
+		held   time.Duration
+	}
+	var mu sync.Mutex
+	var logged []holdEntry
+	logDispatchHold = func(caller string, held time.Duration, _ error) {
+		mu.Lock()
+		logged = append(logged, holdEntry{caller: caller, held: held})
+		mu.Unlock()
+	}
+	t.Cleanup(func() {
+		dispatchHoldLogThreshold = prevThresh
+		logDispatchHold = prevLog
+	})
+
+	// Short hold: not logged.
+	if err := e.appStore.Write(withWriteOperation(e.ctx, "short_dispatch_op"), nil, []string{DISPATCH}, func(*Request) error {
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Long hold with explicit operation label.
+	if err := e.appStore.Write(withWriteOperation(e.ctx, "slow_dispatch_op"), nil, []string{DISPATCH}, func(*Request) error {
+		time.Sleep(45 * time.Millisecond)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Long hold without operation label falls back to Go caller name.
+	if err := e.appStore.Write(e.ctx, nil, []string{DISPATCH}, func(*Request) error {
+		time.Sleep(45 * time.Millisecond)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(logged) != 2 {
+		t.Fatalf("logged %d DISPATCH holds (%+v), want 2", len(logged), logged)
+	}
+	if logged[0].caller != "slow_dispatch_op" || logged[0].held <= dispatchHoldLogThreshold {
+		t.Fatalf("first logged hold = %+v, want caller slow_dispatch_op and held > %s", logged[0], dispatchHoldLogThreshold)
+	}
+	if !strings.Contains(logged[1].caller, "TestDispatchLockHoldLogging") || logged[1].held <= dispatchHoldLogThreshold {
+		t.Fatalf("second logged hold = %+v, want caller naming TestDispatchLockHoldLogging", logged[1])
+	}
+}
+
+// Requirement: with DISPATCH held by a stream of holders, the oldest overdue wake still commits within two passes.
+// Risk: steady DISPATCH contention starves overdue task wakes on try-lock or lock-order retries.
+func TestTaskWakeOverdueWaitsOnDispatchLock(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
+	defer cancel()
+
+	oldTask, oldSid, oldRun := newID(), newID(), newID()
+	lifecycleTask(t, e, oldTask, oldSid, oldRun, "succeeded")
+	lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, oldRun)
+	lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,next_attempt_at) VALUES($1,'task',$2,$2,now()-interval '2 minutes')`,
+		"task:"+oldTask, oldTask)
+
+	holderReady := make(chan int32, 1)
+	releaseHolder := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseHolder) }) }
+	holderDone := make(chan error, 1)
+	go func() {
+		holderDone <- e.appStore.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error {
+			var pid int32
+			if err := q.tx.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+				return err
+			}
+			holderReady <- pid
+			select {
+			case <-releaseHolder:
+			case <-ctx.Done():
+			}
+			return nil
+		})
+	}()
+
+	var stopWriters atomic.Bool
+	var writersWG sync.WaitGroup
+	var holderJoined, passStarted, passJoined bool
+	passDone := make(chan error, 1)
+	t.Cleanup(func() {
+		stopWriters.Store(true)
+		release()
+		cancel()
+		writersWG.Wait()
+		if passStarted && !passJoined {
+			<-passDone
+		}
+		if !holderJoined {
+			<-holderDone
+		}
+	})
+	var holderPID int32
+	select {
+	case holderPID = <-holderReady:
+	case err := <-holderDone:
+		holderJoined = true
+		t.Fatalf("DISPATCH holder exited before readiness: %v", err)
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for DISPATCH holder readiness: %v", ctx.Err())
+	}
+
+	for range 3 {
+		writersWG.Add(1)
+		go func() {
+			defer writersWG.Done()
+			for !stopWriters.Load() && ctx.Err() == nil {
+				_ = e.appStore.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error {
+					time.Sleep(5 * time.Millisecond)
+					return nil
+				})
+			}
+		}()
+	}
+	waitForBlockingPIDCount(t, e, ctx, holderPID, 3)
+
+	k := newWorkKit(e.app, time.Now, 1)
+	passStarted = true
+	go func() {
+		passDone <- k.passQueue(ctx, k.queue(taskWakeQueue))
+	}()
+	waitForBlockingPIDCount(t, e, ctx, holderPID, 4)
+
+	release()
+	if err := <-holderDone; err != nil {
+		holderJoined = true
+		t.Fatal(err)
+	}
+	holderJoined = true
+	if err := <-passDone; err != nil {
+		passJoined = true
+		t.Fatal(err)
+	}
+	passJoined = true
+
+	var oldDisp *string
+	var oldAttempts int
+	if err := e.ownerStore.pool.QueryRow(ctx, `SELECT disposition, attempts FROM task_wake WHERE id=$1`, "task:"+oldTask).Scan(&oldDisp, &oldAttempts); err != nil {
+		t.Fatal(err)
+	}
+	if oldDisp == nil {
+		if err := k.passQueue(ctx, k.queue(taskWakeQueue)); err != nil {
+			t.Fatal(err)
+		}
+		if err := e.ownerStore.pool.QueryRow(ctx, `SELECT disposition, attempts FROM task_wake WHERE id=$1`, "task:"+oldTask).Scan(&oldDisp, &oldAttempts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stopWriters.Store(true)
+	writersWG.Wait()
+
+	if oldDisp == nil || oldAttempts != 0 {
+		t.Fatalf("oldest overdue wake did not commit within two passes under DISPATCH contention: disposition=%v attempts=%d", oldDisp, oldAttempts)
+	}
+}
+
+// Requirement: a waiting wake must not hold GLOBAL while DISPATCH is busy.
+// Risk: holding GLOBAL while waiting on DISPATCH blocks every unrelated GLOBAL writer for up to 5s.
+func TestTaskWakeWaitingOnDispatchDoesNotHoldGlobal(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+	defer cancel()
+
+	task, sid, run := newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, run, "succeeded")
+	lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, run)
+	lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,next_attempt_at) VALUES($1,'task',$2,$2,now()-interval '2 minutes')`,
+		"task:"+task, task)
+
+	holderReady := make(chan int32, 1)
+	releaseHolder := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseHolder) }) }
+	holderDone := make(chan error, 1)
+	go func() {
+		holderDone <- e.appStore.Write(ctx, nil, []string{DISPATCH}, func(q *Request) error {
+			var pid int32
+			if err := q.tx.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+				return err
+			}
+			holderReady <- pid
+			select {
+			case <-releaseHolder:
+			case <-ctx.Done():
+			}
+			return nil
+		})
+	}()
+
+	passDone := make(chan error, 1)
+	var holderJoined, passStarted, passJoined bool
+	t.Cleanup(func() {
+		release()
+		cancel()
+		if passStarted && !passJoined {
+			<-passDone
+		}
+		if !holderJoined {
+			<-holderDone
+		}
+	})
+
+	var holderPID int32
+	select {
+	case holderPID = <-holderReady:
+	case err := <-holderDone:
+		holderJoined = true
+		t.Fatalf("DISPATCH holder exited before readiness: %v", err)
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for DISPATCH holder readiness: %v", ctx.Err())
+	}
+
+	k := newWorkKit(e.app, time.Now, 1)
+	passStarted = true
+	go func() {
+		passDone <- k.passQueue(ctx, k.queue(taskWakeQueue))
+	}()
+	// Confirm the waiting wake is actively blocked on DISPATCH.
+	waitForBlockingPIDCount(t, e, ctx, holderPID, 1)
+
+	// While the wake is waiting for DISPATCH, GLOBAL must remain unblocked.
+	globalCtx, globalCancel := context.WithTimeout(ctx, time.Second)
+	defer globalCancel()
+	start := time.Now()
+	if err := e.appStore.Write(globalCtx, nil, []string{GLOBAL}, func(*Request) error {
+		return nil
+	}); err != nil {
+		t.Fatalf("GLOBAL writer blocked while wake waited on DISPATCH: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("GLOBAL writer waited %s while wake waited on DISPATCH", elapsed)
+	}
+
+	release()
+	if err := <-holderDone; err != nil {
+		holderJoined = true
+		t.Fatal(err)
+	}
+	holderJoined = true
+	if err := <-passDone; err != nil {
+		passJoined = true
+		t.Fatal(err)
+	}
+	passJoined = true
+}
+
+// Requirement: work-stalled tracks how long the oldest due wake has been overdue, even when other steps commit.
+// Risk: partial starvation hides behind intermittent commits of newer wakes and never raises work-stalled.
+func TestWorkStalledPartialStarvation(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+	defer cancel()
+
+	t0 := time.Now()
+	oldDue := t0.Add(-6 * time.Minute)
+	newDue := t0.Add(-5 * time.Second)
+
+	oldTask, oldSid, oldRun := newID(), newID(), newID()
+	newTask, newSid, newRun := newID(), newID(), newID()
+	lifecycleTask(t, e, oldTask, oldSid, oldRun, "succeeded")
+	lifecycleTask(t, e, newTask, newSid, newRun, "succeeded")
+	lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id IN ($1,$2)`, oldRun, newRun)
+	lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,next_attempt_at) VALUES
+		($1,'task',$2,$2,$3),
+		($4,'task',$5,$5,$6)`,
+		"task:"+oldTask, oldTask, oldDue,
+		"task:"+newTask, newTask, newDue)
+
+	// Use a queue that mimics task-lifecycle's DueAt and simulates the oldest wake skipping on busy DISPATCH
+	// while a newer wake commits in the same pass.
+	blockOld := true
+	q := &kitQueue{
+		Name:   "partial-starvation-test",
+		Period: 5 * time.Second,
+		Limit:  10,
+		Due:    taskWakesDue,
+		Step: func(r *Request, now time.Time, c *kitClaim) error {
+			if blockOld && c.Key == "task:"+oldTask {
+				return fmt.Errorf("%w: %w", errKitSkip, advisoryBusyError(DISPATCH))
+			}
+			return applyTaskWake(r, now, c)
+		},
+		Retry: kitRetry{Table: "task_wake", Key: "id", Guard: "disposition IS NULL AND revision=$5 AND attempts=$2-1", Class: func(error) string { return "err" }},
+	}
+
+	k := newWorkKit(e.app, func() time.Time { return t0 }, 1)
+	k.queues = append(slices.Clone(k.queues), q)
+	k.health[q.Name] = &kitHealthState{}
+	prevKit, hadPrev := kitDefault.Load(e.app)
+	kitDefault.Store(e.app, k)
+	t.Cleanup(func() {
+		if hadPrev {
+			kitDefault.Store(e.app, prevKit)
+		} else {
+			kitDefault.Delete(e.app)
+		}
+	})
+
+	if err := k.passQueue(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify the newer wake actually committed while the oldest wake stayed pending.
+	var newDisp, oldDisp *string
+	if err := e.ownerStore.pool.QueryRow(ctx, `SELECT disposition FROM task_wake WHERE id=$1`, "task:"+newTask).Scan(&newDisp); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(ctx, `SELECT disposition FROM task_wake WHERE id=$1`, "task:"+oldTask).Scan(&oldDisp); err != nil {
+		t.Fatal(err)
+	}
+	if newDisp == nil || oldDisp != nil {
+		t.Fatalf("partial starvation setup: newDisp=%v oldDisp=%v; want non-nil, nil", newDisp, oldDisp)
+	}
+
+	finding, ok := workStalled(e.app)
+	if !ok {
+		t.Fatal("expected work-stalled finding when oldest wake is >5m overdue while another step committed")
+	}
+	if finding.Rule != "work-stalled" || finding.Cause != "problem:work:stalled" || finding.Value != 1 {
+		t.Fatalf("unexpected finding header: %+v", finding)
+	}
+	msg := deref(finding.Text)
+	for _, want := range []string{q.Name, DISPATCH, "6m0s"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("work-stalled text %q missing %q", msg, want)
+		}
+	}
+
+	// Once the overdue wake commits, the finding clears.
+	blockOld = false
+	if err := k.passQueue(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	if f, ok := workStalled(e.app); ok {
+		t.Fatalf("work-stalled did not clear after overdue wake committed: %+v", f)
 	}
 }

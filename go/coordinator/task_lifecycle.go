@@ -30,7 +30,7 @@ const (
 )
 
 var (
-	taskWakeOverdueAfter = time.Minute
+	taskWakeOverdueAfter = 30 * time.Second
 	taskWakeLockTimeout  = 5 * time.Second
 )
 
@@ -54,9 +54,9 @@ func init() {
 func taskWakesDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) {
 	rows, err := q.db().TaskWakeDue(q.ctx(), db.TaskWakeDueParams{DueAt: now, Limit: int32(limit)})
 	var claims []*kitClaim
-	for i, r := range rows {
-		c := &kitClaim{Key: r.ID, Attempts: int(r.Attempts), Guard: []any{r.Revision}}
-		if i == 0 && now.Sub(r.NextAttemptAt) > taskWakeOverdueAfter {
+	for _, r := range rows {
+		c := &kitClaim{Key: r.ID, Attempts: int(r.Attempts), Guard: []any{r.Revision}, DueAt: r.NextAttemptAt}
+		if now.Sub(r.NextAttemptAt) > taskWakeOverdueAfter {
 			c.WaitLock = taskWakeLockTimeout
 		}
 		claims = append(claims, c)
