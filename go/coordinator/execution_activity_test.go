@@ -483,6 +483,65 @@ func TestExecutionStatusActivityQuietProblemAndHarnesses(t *testing.T) {
 		assertStep("after compaction")
 	})
 
+	t.Run("out-of-order insertion, backward clock across deltas, and unconfirmed running recheckAfter", func(t *testing.T) {
+		const sess, exec = "acp-ooo-sess", "acp-ooo-exec"
+		tLater := now.Add(-8 * time.Second)
+		tEarlier := now.Add(-15 * time.Second)
+		closeAt := now.Add(-4 * time.Second)
+		lifecycleSQL(t, e, `INSERT INTO session(id, project_id) VALUES ($1, 'specq')`, sess)
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, session_id, project_id, host_id, harness, started_at, last_seen_at, data)
+			VALUES ($1, 'agent_run', 'running', 'unconfirmed', $2, 'specq', $3, 'antigravity', $4, $5, '{}')`,
+			exec, sess, host, now.Add(-time.Minute), now)
+		// Insert event_seq=3 (delta, backward clock tEarlier) BEFORE event_seq=2 (delta, tLater) BEFORE event_seq=1 (tool, tLater).
+		// Highest event_seq is 3 (agent_thought_chunk), while max timestamp across deltas is tLater (from event_seq=2).
+		lifecycleSQL(t, e, `INSERT INTO event(id, execution_id, session_id, project_id, delta, type, event_seq, at, updated_at, payload)
+			VALUES
+			('ooo-delta-3', $1, $2, 'specq', true, 'acp.update', 3, $3, $3,
+				'{"data":{"fleetNormalized":{"deltaOf":"reasoning:1","blocks":[{"kind":"reasoning","markdown":"second"}]},"update":{"sessionUpdate":"agent_thought_chunk"}}}'::jsonb),
+			('ooo-delta-2', $1, $2, 'specq', true, 'acp.update', 2, $4, $4,
+				'{"data":{"fleetNormalized":{"deltaOf":"reasoning:1","blocks":[{"kind":"reasoning","markdown":"first"}]},"update":{"sessionUpdate":"agent_thought_chunk"}}}'::jsonb),
+			('ooo-tool-1', $1, $2, 'specq', false, 'acp.update', 1, $4, $4,
+				'{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"Read","state":"completed"}]},"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc-1","status":"completed"}}}'::jsonb),
+			('ooo-close-4', $1, $2, 'specq', false, 'protocol.write', 4, $5, $5,
+				'{"data":{"fleetNormalized":{"closes":["reasoning:1"]}}}'::jsonb)`,
+			exec, sess, tEarlier, tLater, closeAt)
+
+		assertOOO := func(stage string) {
+			t.Helper()
+			var reply contract.ExecutionStatusReply
+			e.opInto(t, "execution_status", doc{"executionId": exec}, e.ownerHeaders(), &reply)
+			if reply.Next != "session_fork" {
+				t.Fatalf("%s: unconfirmed next = %q, want session_fork", stage, reply.Next)
+			}
+			if reply.RecheckAfter == nil {
+				t.Fatalf("%s: expected recheckAfter on running unconfirmed execution", stage)
+			}
+			act := reply.Activity
+			if act == nil {
+				t.Fatalf("%s: expected activity", stage)
+			}
+			var gotDelta, gotActivity string
+			if err := json.Unmarshal(act.LastDeltaAt.Value, &gotDelta); err != nil || gotDelta != tLater.Format(time.RFC3339) {
+				t.Fatalf("%s: lastDeltaAt = %+v (%v), want max delta timestamp %s", stage, act.LastDeltaAt, err, tLater.Format(time.RFC3339))
+			}
+			if err := json.Unmarshal(act.LastAgentActivityAt.Value, &gotActivity); err != nil || gotActivity != tLater.Format(time.RFC3339) {
+				t.Fatalf("%s: lastAgentActivityAt = %+v (%v), want %s", stage, act.LastAgentActivityAt, err, tLater.Format(time.RFC3339))
+			}
+			var action contract.ExecutionActivityAction
+			if err := json.Unmarshal(act.LastAction.Value, &action); err != nil || action.Type != "acp.update" || action.Name != "agent_thought_chunk" {
+				t.Fatalf("%s: lastAction = %+v (%v), want {acp.update agent_thought_chunk}", stage, act.LastAction, err)
+			}
+		}
+
+		assertOOO("before compaction")
+		if err := e.app.store.Write(e.ctx, nil, []string{"execution:" + exec}, func(q *Request) error {
+			return cleanupClosedDeltas(q, exec)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		assertOOO("after compaction")
+	})
+
 	t.Run("in-flight Claude tool_use and diagnostic block exclusion", func(t *testing.T) {
 		const sess, exec = "claude-inflight-sess", "claude-inflight-exec"
 		lifecycleSQL(t, e, `INSERT INTO session(id, project_id) VALUES ($1, 'specq')`, sess)

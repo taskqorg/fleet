@@ -1804,10 +1804,12 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 				resolvedTool = acpToolNames[row.AcpToolCallID]
 			}
 		}
-		lastAction = lastActionFromRow(row, blocks, resolvedTool)
-		lastActionAt = at
-		lastActionEventSeq = row.EventSeq
-		hasLastAction = true
+		if !hasLastAction || row.EventSeq > lastActionEventSeq || (row.EventSeq == lastActionEventSeq && !at.Before(lastActionAt)) {
+			lastAction = lastActionFromRow(row, blocks, resolvedTool)
+			lastActionAt = at
+			lastActionEventSeq = row.EventSeq
+			hasLastAction = true
+		}
 		if !row.Delta && !isSyntheticDiagnosticToolEvent(row) {
 			for _, b := range blocks {
 				if b.Kind == "tool" && (b.State == "completed" || b.State == "failed") && b.Name != "" {
@@ -1826,21 +1828,25 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 		return contract.ExecutionActivity{}, err
 	}
 	if err == nil && closedDelta.At.Valid {
-		t := closedDelta.At.Time.UTC()
-		if !hasDelta || t.After(lastDeltaAt) {
+		maxT := closedDelta.At.Time.UTC()
+		if closedDelta.MaxAt.Valid {
+			maxT = closedDelta.MaxAt.Time.UTC()
+		}
+		if !hasDelta || maxT.After(lastDeltaAt) {
 			hasDelta = true
-			lastDeltaAt = t
+			lastDeltaAt = maxT
 		}
-		if !hasActivity || t.After(lastActivityAt) {
+		if !hasActivity || maxT.After(lastActivityAt) {
 			hasActivity = true
-			lastActivityAt = t
+			lastActivityAt = maxT
 		}
-		if !hasLastAction || closedDelta.EventSeq > lastActionEventSeq || (closedDelta.EventSeq == lastActionEventSeq && t.After(lastActionAt)) {
+		actionT := closedDelta.At.Time.UTC()
+		if !hasLastAction || closedDelta.EventSeq > lastActionEventSeq || (closedDelta.EventSeq == lastActionEventSeq && actionT.After(lastActionAt)) {
 			lastAction = contract.ExecutionActivityAction{
 				Type: closedDelta.EventType,
 				Name: closedDelta.ActionName,
 			}
-			lastActionAt = t
+			lastActionAt = actionT
 			lastActionEventSeq = closedDelta.EventSeq
 			hasLastAction = true
 		}
@@ -1954,6 +1960,7 @@ func executionStatus(q *Request, r *contract.ExecutionStatusRequest) (contract.E
 		next = "message"
 	case e.unconfirmed():
 		next = "session_fork"
+		recheckAfter = ptr(now.Add(executionStatusRecheckActive).UTC().Format(time.RFC3339))
 	case isTrue(e.StopRequested):
 		next = "execution_status"
 		recheckAfter = ptr(now.Add(executionStatusRecheckStopping).UTC().Format(time.RFC3339))

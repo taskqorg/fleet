@@ -340,7 +340,11 @@ SELECT
  event_seq,
  event_type::text AS event_type,
  coalesce(action_name, event_type)::text AS action_name,
- event_at::timestamptz AS at
+ event_at::timestamptz AS at,
+ (SELECT max(c2.event_at) FROM closed_delta_identity c2
+  WHERE c2.execution_id = $1::text
+   AND c2.event_at IS NOT NULL
+   AND c2.event_type NOT IN ('protocol.write', 'limit_reading', 'steer.result', 'resource.observation'))::timestamptz AS max_at
 FROM closed_delta_identity
 WHERE execution_id = $1::text
  AND event_at IS NOT NULL
@@ -354,9 +358,10 @@ type ExecutionLastClosedDeltaRow struct {
 	EventType  string
 	ActionName string
 	At         pgtype.Timestamptz
+	MaxAt      pgtype.Timestamptz
 }
 
-// Latest compacted stream delta chunk for an execution (preserves lastDeltaAt, lastAgentActivityAt and lastAction after cleanupClosedDeltas).
+// Latest compacted stream delta chunk for an execution (preserves max timestamp and latest-by-event_seq action after cleanupClosedDeltas).
 func (q *Queries) ExecutionLastClosedDelta(ctx context.Context, executionID string) (ExecutionLastClosedDeltaRow, error) {
 	row := q.db.QueryRow(ctx, executionLastClosedDelta, executionID)
 	var i ExecutionLastClosedDeltaRow
@@ -365,6 +370,7 @@ func (q *Queries) ExecutionLastClosedDelta(ctx context.Context, executionID stri
 		&i.EventType,
 		&i.ActionName,
 		&i.At,
+		&i.MaxAt,
 	)
 	return i, err
 }
