@@ -1721,7 +1721,7 @@ const providersJSON = `
     "method": "PUT",
     "path": "/api/v4/projects/{project_id}/merge_requests/{mr_iid}",
     "unit": "requests",
-    "idempotent": true,
+    "idempotent": false,
     "headers": {"Accept": "application/json"},
     "inject": {"state_event": "reopen"},
     "description": "Reopen a closed GitLab merge request after an operator closed-change decision.",

@@ -682,11 +682,17 @@ func TestDeliveryClosedProblemRecoverRetryEligibility(t *testing.T) {
 		t.Fatalf("old closed PR raised a blocking question despite replacement PR #43: openQuestions=%d", openQuestions)
 	}
 
-	// If replacement PR #43 later closes without merge too, PR #43 still receives its own typed closed-change card (not suppressed by old closed PR #42).
+	// If replacement PR #43 later closes without merge too — even if a late CLOSED status receipt for older PR #42 arrives after it — PR #43 still receives its own typed closed-change card.
 	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now()-interval '1 second' WHERE task_id=$1 AND ended_at IS NULL`, taskID)
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		return audit(q, "publishing:"+ref.Slug, "status", nil, contract.PublishingHostRecord{
+		if err := audit(q, "publishing:"+ref.Slug, "status", nil, contract.PublishingHostRecord{
 			ProjectId: ptr(project), SourceExecutionId: &retryRun, Number: 43, State: "CLOSED", IsDraft: false,
+			Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug, HeadSha: head, Branch: branch, BaseBranch: ptr("main"),
+		}, auditExtra{ProjectID: ptr(project)}); err != nil {
+			return err
+		}
+		return audit(q, "publishing:"+ref.Slug, "status", nil, contract.PublishingHostRecord{
+			ProjectId: ptr(project), SourceExecutionId: &firstRun, Number: 42, State: "CLOSED", IsDraft: false,
 			Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug, HeadSha: head, Branch: branch, BaseBranch: ptr("main"),
 		}, auditExtra{ProjectID: ptr(project)})
 	}); err != nil {

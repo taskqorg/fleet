@@ -150,7 +150,7 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 		tid := deref(worker.TaskID)
 		changes[tid]++
 		cur, ok := newestChange[tid]
-		if !ok || worker.ReadyAt.After(cur.ReadyAt) || (worker.ReadyAt.Equal(cur.ReadyAt) && workerNumber(worker.Number) > workerNumber(cur.Number)) {
+		if !ok || workerNumber(worker.Number) > workerNumber(cur.Number) {
 			newestChange[tid] = worker
 		}
 	}

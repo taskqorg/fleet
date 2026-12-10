@@ -357,6 +357,16 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 		reopenErr = err
 	}
 	unconfirmed := false
+	if reopenErr == nil && rec.ReopenState == closedReopenUnconfirmed && cc.Provider == "gitlab" && (a == nil || a.closedChangeReopen == nil) {
+		// Settle an unconfirmed GitLab reopen using a fresh uncached MR read, never the 30s poll cache.
+		if live, err := readLiveGitLabMR(ctx, a, project, &cc); err != nil {
+			reopenErr = err
+			unconfirmed = true
+		} else {
+			o.head, o.closed, o.merged = live.SHA, live.State == "closed", live.State == "merged"
+			readErr = nil
+		}
+	}
 	if reopenErr == nil {
 		switch {
 		case readErr != nil:
@@ -436,6 +446,39 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 	})
 }
 
+func readLiveGitLabMR(ctx context.Context, a *App, project string, cc *closedChangeDecision) (glMR, error) {
+	var mr glMR
+	origin, err := url.Parse(gatewayProviders["gitlab"].BaseUrl)
+	if err != nil || origin.Scheme != "https" || !strings.EqualFold(cc.Host, origin.Host) {
+		return mr, errors.New("GitLab host does not match the configured gateway origin")
+	}
+	var connection string
+	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		for _, repo := range projectRepoSpecs(q, project) {
+			ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host)
+			if ok && ref.Provider == "gitlab" && strings.EqualFold(ref.Host, cc.Host) && strings.EqualFold(ref.Slug, cc.Repo) {
+				connection = repo.Connection
+				return nil
+			}
+		}
+		return errors.New("project has no matching GitLab repository binding")
+	}); err != nil {
+		return mr, err
+	}
+	owner, _, _ := strings.Cut(cc.Repo, "/")
+	raw, err := readGitlab(ctx, a, project, cc.Host, owner, connection, "delivery_mr", map[string]string{
+		"project_id": url.PathEscape(cc.Repo),
+		"mr_iid":     cc.Number,
+	}, 0)
+	if err != nil {
+		return mr, err
+	}
+	if err := json.Unmarshal(raw, &mr); err != nil || mr.IID == 0 || mr.State == "" {
+		return mr, errors.New("forge returned an unreadable merge request")
+	}
+	return mr, nil
+}
+
 func reopenClosedChangeOnForge(ctx context.Context, a *App, project string, cc *closedChangeDecision) error {
 	if a != nil && a.closedChangeReopen != nil {
 		return a.closedChangeReopen(ctx, project, *cc)
@@ -443,9 +486,19 @@ func reopenClosedChangeOnForge(ctx context.Context, a *App, project string, cc *
 	if cc.Provider != "gitlab" {
 		return errors.New("this forge does not support reopening the closed change")
 	}
-	origin, err := url.Parse(gatewayProviders["gitlab"].BaseUrl)
-	if err != nil || origin.Scheme != "https" || !strings.EqualFold(cc.Host, origin.Host) {
-		return errors.New("GitLab host does not match the configured gateway origin")
+	liveMR, err := readLiveGitLabMR(ctx, a, project, cc)
+	if err != nil {
+		return err
+	}
+	if strconv.FormatInt(liveMR.IID, 10) != cc.Number || liveMR.SourceBranch != cc.Branch ||
+		liveMR.TargetBranch != cc.BaseBranch || (cc.Head != "" && liveMR.SHA != cc.Head) {
+		return errors.New("live merge request no longer matches the approved head or branch")
+	}
+	if liveMR.State == "opened" {
+		return nil
+	}
+	if liveMR.State != "closed" {
+		return fmt.Errorf("live merge request state is %q, not closed", liveMR.State)
 	}
 	var connection string
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
@@ -461,30 +514,10 @@ func reopenClosedChangeOnForge(ctx context.Context, a *App, project string, cc *
 		return err
 	}
 	owner, _, _ := strings.Cut(cc.Repo, "/")
-	args := map[string]string{
+	raw, err := readGitlab(ctx, a, project, cc.Host, owner, connection, "delivery_mr_reopen", map[string]string{
 		"project_id": url.PathEscape(cc.Repo),
 		"mr_iid":     cc.Number,
-	}
-	// Recheck live uncached MR state and head immediately before mutating.
-	liveRaw, err := readGitlab(ctx, a, project, cc.Host, owner, connection, "delivery_mr", args, 0)
-	if err != nil {
-		return err
-	}
-	var liveMR glMR
-	if err := json.Unmarshal(liveRaw, &liveMR); err != nil {
-		return errors.New("forge returned an unreadable merge request before reopen")
-	}
-	if strconv.FormatInt(liveMR.IID, 10) != cc.Number || liveMR.SourceBranch != cc.Branch ||
-		liveMR.TargetBranch != cc.BaseBranch || (cc.Head != "" && liveMR.SHA != cc.Head) {
-		return errors.New("live merge request no longer matches the approved head or branch")
-	}
-	if liveMR.State == "opened" {
-		return nil
-	}
-	if liveMR.State != "closed" {
-		return fmt.Errorf("live merge request state is %q, not closed", liveMR.State)
-	}
-	raw, err := readGitlab(ctx, a, project, cc.Host, owner, connection, "delivery_mr_reopen", args, 0)
+	}, 0)
 	if err != nil {
 		var he *HTTPError
 		if errors.As(err, &he) && he.Code >= 400 && he.Code < 500 {
@@ -493,8 +526,8 @@ func reopenClosedChangeOnForge(ctx context.Context, a *App, project string, cc *
 		return closedReopenUnconfirmedErr{err: err}
 	}
 	var mr glMR
-	if err := json.Unmarshal(raw, &mr); err != nil {
-		return closedReopenUnconfirmedErr{err: errors.New("forge returned an unreadable reopen response")}
+	if err := json.Unmarshal(raw, &mr); err != nil || mr.IID == 0 || mr.State == "" {
+		return closedReopenUnconfirmedErr{err: errors.New("forge returned an incomplete reopen response")}
 	}
 	if strconv.FormatInt(mr.IID, 10) != cc.Number || mr.State != "opened" ||
 		mr.SourceBranch != cc.Branch || mr.TargetBranch != cc.BaseBranch || (cc.Head != "" && mr.SHA != cc.Head) {
