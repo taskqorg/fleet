@@ -132,23 +132,32 @@ func hostEnvironment(project contract.ProjectContext, host string) (*contract.Pr
 }
 
 // hostEnvironmentForCheckout binds git credentials and publishing to the actual checkout directory
-// when one is active (such as an explicit workingDirectory targeting a secondary repository),
-// falling back to hostEnvironment for the primary repository.
-func hostEnvironmentForCheckout(project contract.ProjectContext, host, checkoutPath string) (*contract.ProjectEnvironment, *contract.ProjectRepo) {
+// when one is active (such as an explicit workingDirectory targeting a secondary repository).
+// When explicit is true, an unbindable checkout returns (nil, nil) rather than falling back to the
+// primary repository.
+func hostEnvironmentForCheckout(project contract.ProjectContext, host, checkoutPath string, explicit bool) (*contract.ProjectEnvironment, *contract.ProjectRepo) {
 	if checkoutPath != "" {
-		for i := range project.Environments {
-			en := &project.Environments[i]
-			if str0(en.HostId) == host && en.CheckoutPath != nil && *en.CheckoutPath != "" && sameCheckoutPath(checkoutPath, *en.CheckoutPath) {
-				return en, gitRepo(project, en.Repo)
-			}
-		}
 		if out, err := exec.Command("git", "-C", checkoutPath, "remote", "get-url", "origin").Output(); err == nil {
-			if actual, ok := contract.ParseRepoRemote(strings.TrimSpace(string(out)), "", ""); ok {
+			origin := strings.TrimSpace(string(out))
+			if origin != "" {
 				for i := range project.Repos {
 					r := &project.Repos[i]
 					want, ok := contract.ParseRepoRemote(str0(r.Remote), str0(r.Forge), str0(r.Host))
-					if !ok || !strings.EqualFold(actual.Provider, want.Provider) || !strings.EqualFold(actual.Host, want.Host) || !strings.EqualFold(actual.Slug, want.Slug) {
+					if !ok {
 						continue
+					}
+					actual, ok2 := contract.ParseRepoRemote(origin, str0(r.Forge), str0(r.Host))
+					if !ok2 {
+						actual, ok2 = contract.ParseRepoRemote(origin, "", "")
+					}
+					if !ok2 || !strings.EqualFold(actual.Provider, want.Provider) || !strings.EqualFold(actual.Host, want.Host) || !strings.EqualFold(actual.Slug, want.Slug) {
+						continue
+					}
+					for j := range project.Environments {
+						en := &project.Environments[j]
+						if str0(en.HostId) == host && en.CheckoutPath != nil && *en.CheckoutPath != "" && sameCheckoutPath(checkoutPath, *en.CheckoutPath) {
+							return en, r
+						}
 					}
 					if r.Id != nil {
 						for j := range project.Environments {
@@ -160,7 +169,26 @@ func hostEnvironmentForCheckout(project contract.ProjectContext, host, checkoutP
 					}
 					return nil, r
 				}
+				if explicit {
+					return nil, nil
+				}
 			}
+		}
+		for i := range project.Environments {
+			en := &project.Environments[i]
+			if str0(en.HostId) != host || en.CheckoutPath == nil || *en.CheckoutPath == "" || !sameCheckoutPath(checkoutPath, *en.CheckoutPath) {
+				continue
+			}
+			if en.Repo != nil {
+				return en, gitRepo(project, en.Repo)
+			}
+			if !explicit || len(project.Repos) <= 1 {
+				return en, gitRepo(project, nil)
+			}
+			return nil, nil
+		}
+		if explicit {
+			return nil, nil
 		}
 	}
 	return hostEnvironment(project, host)

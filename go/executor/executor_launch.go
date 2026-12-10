@@ -398,6 +398,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if err := e.event(c, 0, contract.FleetEventTypePreparation, evidence); err != nil {
 		return err
 	}
+	explicitCheckout := sp.WorkingDirectory != nil && *sp.WorkingDirectory != ""
 	checkoutRef := checkoutTop
 	if checkoutRef == "" {
 		checkoutRef = str0(sp.WorkingDirectory)
@@ -405,7 +406,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	var gitAccess []string
 	if sp.Project != nil {
 		// Bind git credentials to the actual checkout directory when present, else the primary repo.
-		_, repo := hostEnvironmentForCheckout(project, e.host, checkoutRef)
+		_, repo := hostEnvironmentForCheckout(project, e.host, checkoutRef, explicitCheckout)
 		access, err := gitEnv(project, repo, connectionsDir())
 		if err != nil {
 			return fail(1, err.Error())
@@ -474,7 +475,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		servers["project-env"] = projectEnvServer(str0(sp.ProjectId), env, workspaceSession(session, key), w)
 	}
 	if requirements.Forge != nil && *requirements.Forge {
-		_, repo := hostEnvironmentForCheckout(project, e.host, checkoutRef)
+		_, repo := hostEnvironmentForCheckout(project, e.host, checkoutRef, explicitCheckout)
 		if repo == nil {
 			repo = &contract.ProjectRepo{}
 		}

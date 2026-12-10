@@ -1191,6 +1191,63 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatalf("older merged PR #42 cleared newer closed PR #43 decision: openQ=%d openP=%d, want 1 and 1", openQ, openP)
 		}
 	})
+
+	t.Run("older merged PR #42 does not withdraw a newer legacy pre-upgrade closed PR #43 card", func(t *testing.T) {
+		project, _, taskID, _, runID, head, _, _, ref, _ := setupClosedChangeFixture(t, e, "older-merged-legacy-43", "main", false)
+		// Publish newer closed PR #43 while PR #42's receipt still says open.
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return audit(q, "publishing:"+ref.Slug, "status", nil, map[string]any{
+				"provider": "github", "host": "github.com", "repo": ref.Slug, "number": "43",
+				"branch": "fleet/topic-v2", "baseBranch": "main", "headSha": head,
+				"state": "closed", "sourceExecutionId": runID,
+			}, auditExtra{ProjectID: &project})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Seed a pre-upgrade legacy delivery-closed-without-merge Problem and optionless question for PR #43
+		// with neither data.change nor closedChange metadata (only the change key in the text).
+		legacyQID := newID()
+		legacyPID := newID()
+		change43 := "github:github.com/" + ref.Slug + "#43"
+		lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,rule,project_id,text,data,state,question_id)
+			VALUES($1,$2,'delivery','delivery-recovery',$3,$4,$5,'open',$6)`,
+			legacyPID, taskRecoveryCause(taskID, deliveryRecoveryCause), project,
+			"T-TEST · "+change43+". The forge closed this published change without a merge.",
+			`{"code":"delivery-closed-without-merge"}`, legacyQID)
+		lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,asked_by,data)
+			VALUES($1,$2,$3,'operator_decision','open',$4,'fleet',$5)`,
+			legacyQID, project, taskID,
+			"T-TEST · "+change43+". The forge closed this published change without a merge.",
+			`{"problemId":"`+legacyPID+`","escalation":"authority"}`)
+
+		read42Merged := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			switch tool {
+			case "pull_get":
+				*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+				if args["number"] == "42" {
+					pr := ghPull{Number: 42, State: "closed", MergedAt: ptr("2026-12-10T09:00:00Z"), URL: "https://github.com/" + ref.Slug + "/pull/42"}
+					pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, "fleet/topic", ref.Slug, "main"
+					return jsonBytes(pr), nil
+				}
+				return nil, fail(503, "temporary error on #43")
+			default:
+				return nil, fail(404, "not found")
+			}
+		}
+
+		// Observing #42 merged before #43 is upgraded must NOT close #43's legacy Problem or withdraw its question.
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read42Merged)
+
+		var qState, pState string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT state FROM question WHERE id=$1),
+			(SELECT state FROM problem WHERE id=$2)`, legacyQID, legacyPID).Scan(&qState, &pState); err != nil {
+			t.Fatal(err)
+		}
+		if qState != "open" || pState != "open" {
+			t.Fatalf("older merged PR #42 withdrew legacy PR #43 card: question=%q problem=%q, want open/open", qState, pState)
+		}
+	})
 }
 
 func TestDeliveryClosedGitLabOmitsUnfencedReopen(t *testing.T) {

@@ -137,32 +137,51 @@ func isDefinitiveForge4xx(err error) bool {
 		he.Code != http.StatusRequestTimeout && he.Code != http.StatusTooManyRequests
 }
 
+func textMentionsChangeKey(text, changeKey string) bool {
+	if text == "" || changeKey == "" {
+		return false
+	}
+	for start := 0; start < len(text); {
+		i := strings.Index(text[start:], changeKey)
+		if i < 0 {
+			return false
+		}
+		end := start + i + len(changeKey)
+		if end == len(text) || text[end] < '0' || text[end] > '9' {
+			return true
+		}
+		start = end
+	}
+	return false
+}
+
 func problemMatchesClosedChange(q *Request, open db.Problem, changeKey string) bool {
 	var d map[string]string
 	_ = json.Unmarshal(open.Data, &d)
 	if d["code"] != string(deliveryClosed) {
 		return false
 	}
-	if d["change"] == changeKey {
-		return true
+	if d["change"] != "" {
+		return d["change"] == changeKey
 	}
-	if d["change"] == "" {
-		if open.QuestionID == nil {
-			return true
-		}
+	if open.QuestionID != nil {
 		if row, err := q.db().TaskQuestion(q.ctx(), *open.QuestionID); err == nil {
 			var qd workStallDecision
 			_ = json.Unmarshal(row.Data, &qd)
-			if (qd.ClosedChange != nil && qd.ClosedChange.Change == changeKey) || isLegacyClosedChangeQuestion(row) {
-				return true
+			if qd.ClosedChange != nil && qd.ClosedChange.Change != "" {
+				return qd.ClosedChange.Change == changeKey
+			}
+			if isLegacyClosedChangeQuestion(row) {
+				return textMentionsChangeKey(open.Text, changeKey) || textMentionsChangeKey(row.Text, changeKey)
 			}
 		}
 	}
-	return false
+	return textMentionsChangeKey(open.Text, changeKey)
 }
 
 // closeDeliveryProblemForChange closes the task's delivery Problem only when it belongs to changeKey
-// (or carries no change key), so an older in-flight PR cannot clear a newer PR's open decision.
+// (or carries no change key and is not a legacy closed-change Problem for another change), so an
+// older in-flight or merged PR cannot clear a newer PR's open decision.
 func closeDeliveryProblemForChange(q *Request, taskID, changeKey string) error {
 	cause := taskRecoveryCause(taskID, deliveryRecoveryCause)
 	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
@@ -174,16 +193,31 @@ func closeDeliveryProblemForChange(q *Request, taskID, changeKey string) error {
 	}
 	var d map[string]string
 	_ = json.Unmarshal(open.Data, &d)
-	if d["change"] != "" && d["change"] != changeKey {
-		return nil
+	if d["change"] != "" {
+		if d["change"] != changeKey {
+			return nil
+		}
+		return problemClose(q, cause)
 	}
-	if d["change"] == "" && open.QuestionID != nil {
+	var legacyQuestion bool
+	var questionText string
+	if open.QuestionID != nil {
 		if row, qerr := q.db().TaskQuestion(q.ctx(), *open.QuestionID); qerr == nil {
 			var qd workStallDecision
 			_ = json.Unmarshal(row.Data, &qd)
-			if qd.ClosedChange != nil && qd.ClosedChange.Change != "" && qd.ClosedChange.Change != changeKey {
-				return nil
+			if qd.ClosedChange != nil && qd.ClosedChange.Change != "" {
+				if qd.ClosedChange.Change != changeKey {
+					return nil
+				}
+				return problemClose(q, cause)
 			}
+			legacyQuestion = isLegacyClosedChangeQuestion(row)
+			questionText = row.Text
+		}
+	}
+	if d["code"] == string(deliveryClosed) || legacyQuestion {
+		if !textMentionsChangeKey(open.Text, changeKey) && !textMentionsChangeKey(questionText, changeKey) {
+			return nil
 		}
 	}
 	return problemClose(q, cause)

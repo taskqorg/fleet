@@ -224,12 +224,12 @@ func TestWorktreeRepoPathPrefersLabelledPrimaryRepo(t *testing.T) {
 	}
 
 	// An explicit working directory in another configured repository binds credentials and publishing to that checkout.
-	enExplicit, repoExplicit := hostEnvironmentForCheckout(project, "h1", "/srv/primary")
+	enExplicit, repoExplicit := hostEnvironmentForCheckout(project, "h1", "/srv/primary", true)
 	if enExplicit == nil || str0(enExplicit.CheckoutPath) != "/srv/primary" || repoExplicit == nil || str0(repoExplicit.Id) != "primary" {
 		t.Fatalf("hostEnvironmentForCheckout(/srv/primary) = (%+v, %+v), want primary checkout and repo", enExplicit, repoExplicit)
 	}
 
-	// fetchOriginBranch refuses a checkout whose origin points to a different repository.
+	// An unlabelled environment on a multi-repo host whose git origin points to a secondary repo binds to that repo.
 	top := t.TempDir()
 	for _, args := range [][]string{
 		{"init", "-q", top},
@@ -239,11 +239,62 @@ func TestWorktreeRepoPathPrefersLabelledPrimaryRepo(t *testing.T) {
 			t.Fatalf("git %v: %v %s", args, err, string(out))
 		}
 	}
+	projectWithUnlabelled := proj(M{
+		"repos": []M{
+			{"id": "secondary", "remote": "https://github.com/invented/secondary.git"},
+			{"id": "primary", "remote": "https://github.com/invented/primary.git"},
+		},
+		"environments": []M{
+			{"hostId": "h1", "checkoutPath": top},
+			{"hostId": "h1", "repo": "secondary", "checkoutPath": "/srv/secondary"},
+		},
+	})
+	enUnlabelled, repoUnlabelled := hostEnvironmentForCheckout(projectWithUnlabelled, "h1", top, true)
+	if enUnlabelled == nil || repoUnlabelled == nil || str0(repoUnlabelled.Id) != "primary" {
+		t.Fatalf("hostEnvironmentForCheckout(unlabelled origin) = (%+v, %+v), want primary repo", enUnlabelled, repoUnlabelled)
+	}
+
+	// Self-hosted forge origin resolves using the configured repo's forge/host hints.
+	selfHosted := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-q", selfHosted},
+		{"-C", selfHosted, "remote", "add", "origin", "https://git.internal.example/team/svc.git"},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, string(out))
+		}
+	}
+	projectSelfHosted := proj(M{
+		"repos": []M{
+			{"id": "primary", "remote": "https://github.com/invented/primary.git"},
+			{"id": "svc", "remote": "https://git.internal.example/team/svc.git", "forge": "github", "host": "git.internal.example"},
+		},
+	})
+	_, repoSelfHosted := hostEnvironmentForCheckout(projectSelfHosted, "h1", selfHosted, true)
+	if repoSelfHosted == nil || str0(repoSelfHosted.Id) != "svc" {
+		t.Fatalf("hostEnvironmentForCheckout(self-hosted) = %+v, want svc repo", repoSelfHosted)
+	}
+
+	// An explicit checkout pointing to an unconfigured repository returns (nil, nil) rather than primary repo A.
+	unknown := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-q", unknown},
+		{"-C", unknown, "remote", "add", "origin", "https://github.com/invented/unrelated.git"},
+	} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, string(out))
+		}
+	}
+	if enUnknown, repoUnknown := hostEnvironmentForCheckout(project, "h1", unknown, true); enUnknown != nil || repoUnknown != nil {
+		t.Fatalf("hostEnvironmentForCheckout(unknown explicit) = (%+v, %+v), want (nil, nil)", enUnknown, repoUnknown)
+	}
+
+	// fetchOriginBranch refuses a checkout whose origin points to a different repository.
 	if err := fetchOriginBranch(top, project, "main"); err == nil || !strings.Contains(err.Error(), "does not match requested repository") {
 		t.Fatalf("fetchOriginBranch wrong origin err = %v, want mismatch error", err)
 	}
 	// A custom checkout directory not listed in environments still resolves its repository via git origin.
-	_, repoByOrigin := hostEnvironmentForCheckout(project, "h1", top)
+	_, repoByOrigin := hostEnvironmentForCheckout(project, "h1", top, true)
 	if repoByOrigin == nil || str0(repoByOrigin.Id) != "primary" {
 		t.Fatalf("hostEnvironmentForCheckout(origin) = %+v, want primary repo", repoByOrigin)
 	}
