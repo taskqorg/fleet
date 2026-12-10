@@ -114,10 +114,12 @@ func TestTunnelBrowserDeparture(t *testing.T) {
 
 	// Validated transport and 2xx reply departures are routed out of Bugsink and recorded as telemetry checks.
 	for _, tc := range []struct {
-		name      string
-		tags      map[string]string
-		wantStage string
-		wantCode  string
+		name        string
+		tags        map[string]string
+		release     string
+		wantRelease string
+		wantStage   string
+		wantCode    string
 	}{
 		{
 			name: "transport pagehide",
@@ -125,6 +127,7 @@ func TestTunnelBrowserDeparture(t *testing.T) {
 				"source": "request-departure", "operation": "home_view", "failure": "transport",
 				"trace_id": trace2, "document_departure": "pagehide", "departure_evidence": "signal_abort",
 			},
+			release: "1.261210.23", wantRelease: "1.261210.23",
 		},
 		{
 			name: "reply body_aborted pagehide",
@@ -133,11 +136,19 @@ func TestTunnelBrowserDeparture(t *testing.T) {
 				"reply_stage": "body_aborted", "status": "200", "trace_id": trace1, "document_departure": "pagehide",
 				"departure_evidence": "signal_abort",
 			},
-			wantStage: "body_aborted", wantCode: "200",
+			release: "1.261210.23", wantRelease: "1.261210.23", wantStage: "body_aborted", wantCode: "200",
+		},
+		{
+			name: "departure retains span and omits invalid release text",
+			tags: map[string]string{
+				"source": "request-departure", "operation": "home_view", "failure": "transport",
+				"trace_id": trace2, "document_departure": "pagehide", "departure_evidence": "signal_abort",
+			},
+			release: "1.261210.23 unexpected browser text",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ev := map[string]any{"level": "info", "release": "1.261210.23", "tags": tc.tags}
+			ev := map[string]any{"level": "info", "release": tc.release, "tags": tc.tags}
 			out, items, deps, err := tunnelEnvelope(envelope(dsnStr, ev), dsn, "person@example.com")
 			if err != nil {
 				t.Fatalf("tunnelEnvelope: %v", err)
@@ -161,7 +172,7 @@ func TestTunnelBrowserDeparture(t *testing.T) {
 				s.Outcome != obs.Cancelled || s.TraceID != tc.tags["trace_id"] || s.Actor != "person@example.com" ||
 				s.Attrs["fleet.operation"] != tc.tags["operation"] || s.Attrs["fleet.failure"] != tc.tags["failure"] ||
 				s.Attrs["fleet.document_departure"] != "pagehide" || s.Attrs["fleet.reply_stage"] != tc.wantStage ||
-				s.Attrs["http.response.status_code"] != tc.wantCode || s.Attrs["fleet.app_release"] != "1.261210.23" {
+				s.Attrs["http.response.status_code"] != tc.wantCode || s.Attrs["fleet.app_release"] != tc.wantRelease {
 				t.Fatalf("unexpected span: %+v", s)
 			}
 		})

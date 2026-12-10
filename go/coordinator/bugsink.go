@@ -357,11 +357,8 @@ func parseBrowserDeparture(ev, tags map[string]json.RawMessage) (browserDepartur
 		return browserDeparture{}, false
 	}
 	var rel string
-	if raw, ok := ev["release"]; ok && json.Unmarshal(raw, &rel) == nil {
-		rel = strings.TrimSpace(rel)
-		if len(rel) > 64 {
-			rel = rel[:64]
-		}
+	if json.Unmarshal(ev["release"], &rel) != nil || len(rel) > 64 || !releaseVersionRe.MatchString(rel) {
+		rel = ""
 	}
 	return browserDeparture{
 		operation:  operation,
