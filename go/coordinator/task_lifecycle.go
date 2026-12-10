@@ -1371,7 +1371,7 @@ func taskRecoveryProblem(q *Request, t db.Task, eid, sid, reason, kind string) e
 	return nil
 }
 
-func taskRecoveryProblemSummary(q *Request, t db.Task, cause, eid, kind string, data map[string]string) (string, []contract.ProblemRecoveryAction, error) {
+func taskRecoveryProblemSummary(q *Request, t db.Task, cause, eid, kind string, data any) (string, []contract.ProblemRecoveryAction, error) {
 	if t.ID == "" {
 		return "", nil, nil
 	}
@@ -1384,7 +1384,7 @@ func taskRecoveryProblemSummary(q *Request, t db.Task, cause, eid, kind string, 
 	}
 	var b strings.Builder
 	cache := &recoveryReadinessCache{}
-	if proof, pr, hasProof, perr := cache.loadProof(q, cur); perr == nil && hasProof && deref(proof.ProjectID) == deref(cur.ProjectID) {
+	if proof, pr, hasProof, perr := loadRecoveryProofIsolated(q, cur, cache); perr == nil && hasProof && deref(proof.ProjectID) == deref(cur.ProjectID) {
 		if delivery := formatRecoveryDeliveryEvidence(pr); delivery != "" {
 			b.WriteString(" Delivery: ")
 			b.WriteString(delivery)
@@ -1422,11 +1422,36 @@ func taskRecoveryProblemSummary(q *Request, t db.Task, cause, eid, kind string, 
 		b.WriteByte('.')
 		return b.String(), nil, nil
 	}
+	if recoveryActionsHasUnknown(actions) {
+		b.WriteString(" Eligible controls: unknown (inspect problem_get).")
+		return b.String(), nil, nil
+	}
 	if recoveryActionsDeadEnd(actions) {
 		b.WriteString(" Eligible controls: none (escalate to a person).")
 		return b.String(), actions, nil
 	}
 	return b.String(), nil, nil
+}
+
+func loadRecoveryProofIsolated(q *Request, cur db.Task, cache *recoveryReadinessCache) (db.TaskDeliveryResult, deliveryMergedPR, bool, error) {
+	useSavepoint := q.tx != nil
+	if useSavepoint {
+		if err := exec(q, "SAVEPOINT recovery_delivery_proof"); err != nil {
+			return db.TaskDeliveryResult{}, deliveryMergedPR{}, false, err
+		}
+	}
+	proof, pr, hasProof, err := cache.loadProof(q, cur)
+	if useSavepoint {
+		if err != nil {
+			if rerr := exec(q, "ROLLBACK TO SAVEPOINT recovery_delivery_proof"); rerr != nil {
+				return db.TaskDeliveryResult{}, deliveryMergedPR{}, false, rerr
+			}
+		}
+		if rerr := exec(q, "RELEASE SAVEPOINT recovery_delivery_proof"); rerr != nil {
+			return db.TaskDeliveryResult{}, deliveryMergedPR{}, false, rerr
+		}
+	}
+	return proof, pr, hasProof, err
 }
 
 func formatRecoveryDeliveryEvidence(pr deliveryMergedPR) string {
@@ -1451,12 +1476,14 @@ func formatRecoveryDeliveryEvidence(pr deliveryMergedPR) string {
 	if pr.MergedAt != "" {
 		parts = append(parts, "merged "+pr.MergedAt)
 	}
-	deployAt := pr.DeliveredAt
-	if deployAt == "" && pr.GitLab != nil {
-		deployAt = pr.GitLab.At
-	}
-	if deployAt != "" {
-		parts = append(parts, "deployed "+deployAt)
+	if pr.GitLab != nil && pr.GitLab.At != "" {
+		parts = append(parts, "deployed "+pr.GitLab.At)
+	} else if pr.Stage == string(contract.DeliveryStageInstalled) && pr.Release != "" {
+		if pr.DeliveredAt != "" {
+			parts = append(parts, fmt.Sprintf("installed %s (published %s)", pr.Release, pr.DeliveredAt))
+		} else {
+			parts = append(parts, "installed "+pr.Release)
+		}
 	}
 	return strings.Join(parts, ", ")
 }

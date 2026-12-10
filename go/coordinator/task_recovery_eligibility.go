@@ -174,7 +174,24 @@ func recoveryActionsEligible(actions []contract.ProblemRecoveryAction) []string 
 }
 
 func recoveryActionsDeadEnd(actions []contract.ProblemRecoveryAction) bool {
-	return len(actions) > 0 && len(recoveryActionsEligible(actions)) == 0
+	if len(actions) == 0 {
+		return false
+	}
+	for _, a := range actions {
+		if a.Status == "eligible" || a.Status == "unknown" {
+			return false
+		}
+	}
+	return true
+}
+
+func recoveryActionsHasUnknown(actions []contract.ProblemRecoveryAction) bool {
+	for _, a := range actions {
+		if a.Status == "unknown" {
+			return true
+		}
+	}
+	return false
 }
 
 func recordRecoveryDeadEnd(q *Request, source, projectID, taskID, executionID, problemID, cause, action string, actions []contract.ProblemRecoveryAction) {
@@ -229,8 +246,13 @@ func evaluateTaskRecoveryAllBlocked(q *Request, p db.Problem) ([]contract.Proble
 	if err != nil {
 		return nil, false, err
 	}
-	if !recoveryActionsDeadEnd(actions) {
+	if len(actions) == 0 {
 		return nil, false, nil
+	}
+	for _, a := range actions {
+		if a.Status != "blocked" && a.Status != "needs_evidence" {
+			return nil, false, nil
+		}
 	}
 	return actions, true, nil
 }

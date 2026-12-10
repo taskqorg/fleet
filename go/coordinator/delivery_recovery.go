@@ -571,12 +571,18 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 	cause := taskRecoveryCause(t.ID, deliveryRecoveryCause)
 	w := target.worker
 	head := firstString(o.head, w.Head)
-	text := fmt.Sprintf("%s · %s. %s. %s.",
-		deref(t.Code), target.key(), strings.TrimSuffix(reason, "."), route.control)
-	p := Problem{Cause: cause, ProjectID: deref(t.ProjectID), Text: text, Data: map[string]string{
-		"taskId": t.ID, "executionId": firstString(latest.ID, w.ExecutionID), "sessionId": firstString(deref(latest.SessionID), deref(w.SessionID)),
+	eid := firstString(latest.ID, w.ExecutionID)
+	data := map[string]string{
+		"taskId": t.ID, "executionId": eid, "sessionId": firstString(deref(latest.SessionID), deref(w.SessionID)),
 		"change": target.key(), "reason": reason, "code": string(code), "head": head, "nextAction": route.control,
-	}}
+	}
+	summary, deadEndActions, err := taskRecoveryProblemSummary(q, t, cause, eid, deliveryRecoveryCause, data)
+	if err != nil {
+		return err
+	}
+	text := fmt.Sprintf("%s · %s. %s. %s.%s",
+		deref(t.Code), target.key(), strings.TrimSuffix(reason, "."), route.control, summary)
+	p := Problem{Cause: cause, ProjectID: deref(t.ProjectID), Text: text, Data: data}
 	open, err := q.db().ProblemOpenGet(q.ctx(), cause)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if err := problemRaise(q, "task-recovery", p); err != nil {
@@ -585,6 +591,9 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 		open, err = q.db().ProblemOpenGet(q.ctx(), cause)
 	} else if err == nil && open.QuestionID == nil && open.Text != text {
 		err = refreshTaskRecoveryProblem(q, open, p)
+	}
+	if err == nil && len(deadEndActions) > 0 {
+		recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, open.ID, cause, "", deadEndActions)
 	}
 	if err != nil || !route.person {
 		return err

@@ -2,10 +2,13 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -308,16 +311,102 @@ func TestNonPRBotDiagnosticSettlementPostgres(t *testing.T) {
 	}
 }
 
+func TestFormatRecoveryDeliveryEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pr   deliveryMergedPR
+		want string
+	}{
+		{
+			name: "gitlab-deployed",
+			pr: deliveryMergedPR{
+				Repo: "cs/app", Number: 177, URL: "https://gitlab.example.com/cs/app/-/merge_requests/177",
+				MergedAt: "2026-12-10T12:08:00Z", DeliveredAt: "2026-12-10T12:14:00Z", Stage: "installed",
+				GitLab: &gitLabInstallation{At: "2026-12-10T12:14:00Z"},
+			},
+			want: "MR !177 (cs/app), merged 2026-12-10T12:08:00Z, deployed 2026-12-10T12:14:00Z",
+		},
+		{
+			name: "merge-only-never-claims-deployed",
+			pr: deliveryMergedPR{
+				Repo: "example/repo", Number: 42, URL: "https://github.com/example/repo/pull/42",
+				MergedAt: "2026-12-10T12:08:00Z", DeliveredAt: "2026-12-10T12:08:00Z", Stage: "merged",
+			},
+			want: "PR #42 (example/repo), merged 2026-12-10T12:08:00Z",
+		},
+		{
+			name: "fleet-installed-release",
+			pr: deliveryMergedPR{
+				Repo: "taskqorg/fleet", Number: 1867, URL: "https://github.com/taskqorg/fleet/pull/1867",
+				MergedAt: "2026-12-10T13:16:00Z", DeliveredAt: "2026-12-10T13:20:00Z",
+				Stage: "installed", Release: "v1.261210.19",
+			},
+			want: "PR #1867 (taskqorg/fleet), merged 2026-12-10T13:16:00Z, installed v1.261210.19 (published 2026-12-10T13:20:00Z)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatRecoveryDeliveryEvidence(tc.pr); got != tc.want {
+				t.Fatalf("formatRecoveryDeliveryEvidence = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRecoveryEligibleControlsNo409AndTelemetryPostgres(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	const project = "recovery-controls"
+	const (
+		project          = "recovery-controls"
+		autoProject      = "recovery-controls-auto"
+		dutyBot          = "recovery-controls-duty"
+		dutyRun          = "recovery-controls-duty-run"
+		sourceTask       = "recovery-controls-source"
+		sourcePRURL      = "https://github.com/taskqorg/fleet/pull/178"
+		installedVersion = "1.261201.4"
+		liveCheckReq     = "Verify live behavior after deploy"
+	)
 	headers := e.ownerHeaders()
-	e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
-		"settings": doc{"id": project, "name": "Recovery Controls", "contextFiles": []string{"rules.md"},
-			"integration": doc{"mode": "pr", "autoAccept": false},
-			"repos":       []doc{{"remote": "https://gitlab.example.com/cs/app.git"}}},
-		"contextFiles": []doc{{"path": "rules.md", "text": "Recovery controls fixture."}},
-	}}, headers, &doc{})
+	for _, p := range []struct {
+		id         string
+		autoAccept bool
+	}{{project, false}, {autoProject, true}} {
+		e.opInto(t, "project_create", doc{"id": p.id, "requestId": p.id, "content": doc{
+			"settings": doc{"id": p.id, "name": p.id, "contextFiles": []string{"rules.md"},
+				"integration": doc{"mode": "pr", "autoAccept": p.autoAccept},
+				"repos": []doc{
+					{"remote": "https://gitlab.example.com/cs/app.git"},
+					{"remote": "https://github.com/taskqorg/fleet.git"},
+				}},
+			"contextFiles": []doc{{"path": "rules.md", "text": "Recovery controls fixture."}},
+		}}, headers, &doc{})
+	}
+	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ($1,$2,$3,1)`, dutyBot, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,duty)
+		VALUES ($1,1,'Duty','Recovery','pm','','','','UTC',true,'{"problems":{"system":true}}')`, dutyBot)
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,bot_id,directed_by)
+		VALUES ($1,'agent_run','running','confirmed',$2,$3)`, dutyRun, dutyBot, testOwnerEmail)
+	// Completed sibling task with verified installed Fleet release PR for the supersede case.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "healthy"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldDir, oldVersion := releaseDir, version
+	t.Cleanup(func() { releaseDir, version = oldDir, oldVersion })
+	releaseDir, version = func() string { return dir }, installedVersion
+	lifecycleSQL(t, e, `INSERT INTO host (id,host_id,holder) VALUES ('host:rc-supersede','rc-supersede',$1)`, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ('rc-supersede',now(),jsonb_build_object('version',$1::text))`, installedVersion)
+	lifecycleSQL(t, e, `INSERT INTO task (id,project_id,title,state,completion_requirements) VALUES ($1,$2,'Sibling Fix','completed','{}')`, sourceTask, project)
+	now := time.Now().UTC()
+	mergeSHA := strings.Repeat("b", 40)
+	sourcePR := deliveryMergedPR{
+		Repo: githubPublicRepo, Number: 178, URL: sourcePRURL,
+		HeadSHA: strings.Repeat("a", 40), MergeSHA: mergeSHA, ReleaseTarget: mergeSHA,
+		Release: "v" + installedVersion, ReleaseCovered: true,
+		MergedAt: now.Add(-2 * time.Minute).Format(time.RFC3339), DeliveredAt: now.Add(-time.Minute).Format(time.RFC3339),
+		Stage: "installed", Delivered: true,
+		InstalledOn: []taskDeliveryHostProof{{Target: "coordinator", Version: installedVersion}},
+	}
+	lifecycleSQL(t, e, `INSERT INTO task_delivery_result (task_id,project_id,proof,verification_key) VALUES ($1,$2,$3,$4)`,
+		sourceTask, project, jsonBytes(deliverySnapPR{deliveryMergedPR: sourcePR, SnapDelivered: true}), taskDeliveryCheckKey(db.Task{ID: sourceTask}, "", sourcePR))
 
 	setupScenario := func(t *testing.T, id, kind string) string {
 		t.Helper()
@@ -389,17 +478,60 @@ func TestRecoveryEligibleControlsNo409AndTelemetryPostgres(t *testing.T) {
 				t.Fatal(err)
 			}
 			return taskRecoveryCause(id, "result")
+		case "complete-with-gap":
+			pr := deliveryMergedPR{
+				Repo: "cs/app", Number: 179, URL: "https://gitlab.example.com/cs/app/-/merge_requests/179",
+				HeadSHA: strings.Repeat("c", 40), MergeSHA: strings.Repeat("d", 40),
+				MergedAt: "2026-12-10T12:08:00Z", DeliveredAt: "2026-12-10T12:14:00Z",
+				Stage: "installed", Delivered: true,
+				GitLab: &gitLabInstallation{
+					Policy: "deploy", Branch: "main", SHA: strings.Repeat("d", 40),
+					Pipeline: 44, At: "2026-12-10T12:14:00Z",
+				},
+			}
+			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting recovery',completion_requirements=jsonb_build_object('visualImpact','nonvisual','liveCheck',$3::text),result_destination=$4 WHERE id=$1`,
+				id, autoProject, liveCheckReq, pr.URL)
+			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sessionID, autoProject)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,data='{"report":{"outcome":"succeeded","summary":"Deployed MR !179"}}' WHERE id=$1`, runID, autoProject)
+			lifecycleSQL(t, e, `INSERT INTO task_delivery_result (task_id,project_id,proof,verification_key) VALUES ($1,$2,$3,$4)`,
+				id, autoProject, jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: true}), deliveryCheckKey(id, liveCheckReq, pr))
+			if err := e.appStore.Write(e.ctx, nil, []string{"task:" + id}, func(q *Request) error {
+				row, err := taskLoad(q, id)
+				if err != nil {
+					return err
+				}
+				return taskRecoveryProblem(q, row, runID, sessionID, "Live check could not be admitted.", "delivery")
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return taskRecoveryCause(id, "delivery")
+		case "supersede":
+			lifecycleSQL(t, e, `UPDATE execution SET state='failed',data='{}' WHERE id=$1`, runID)
+			lifecycleSQL(t, e, `UPDATE task SET state='waiting',wait_reason='awaiting recovery' WHERE id=$1`, id)
+			if err := e.appStore.Write(e.ctx, nil, []string{"task:" + id}, func(q *Request) error {
+				row, err := taskLoad(q, id)
+				if err != nil {
+					return err
+				}
+				return taskRecoveryProblem(q, row, runID, sessionID, "Duplicate task awaiting supersession.", "delivery")
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return taskRecoveryCause(id, "delivery")
 		default:
 			t.Fatalf("unknown scenario %q", kind)
 			return ""
 		}
 	}
 
-	// Table test: for every eligible control listed by problem_get, problem_recover does not return 409 in the same snapshot.
+	// Table test: read problem_get and apply problem_recover on the exact same untouched Problem snapshot.
 	for _, tc := range []struct {
 		name         string
 		wantEligible []string
 		wantText     []string
+		dutyCaller   bool
+		sourceTaskID string
+		prURL        string
 	}{
 		{
 			name:         "reconciliation",
@@ -421,58 +553,97 @@ func TestRecoveryEligibleControlsNo409AndTelemetryPostgres(t *testing.T) {
 			wantEligible: []string{"offer"},
 			wantText:     []string{"Eligible controls: offer."},
 		},
+		{
+			name:         "complete-with-gap",
+			wantEligible: []string{"retry", "complete_with_gap", "fail"},
+			wantText:     []string{"Delivery: MR !179 (cs/app), merged 2026-12-10T12:08:00Z, deployed 2026-12-10T12:14:00Z.", "Eligible controls: complete_with_gap, fail."},
+		},
+		{
+			name:         "supersede",
+			wantEligible: []string{"fail", "supersede"},
+			wantText:     []string{"Eligible controls: fail."},
+			dutyCaller:   true,
+			sourceTaskID: sourceTask,
+			prURL:        sourcePRURL,
+		},
 	} {
 		t.Run("eligible-no-409/"+tc.name, func(t *testing.T) {
-			probeID := "probe-" + tc.name
-			cause := setupScenario(t, probeID, tc.name)
-			var problemID, problemText string
-			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
-				p, err := q.db().ProblemOpenGet(q.ctx(), cause)
-				if err == nil {
-					problemID, problemText = p.ID, p.Text
-				}
-				return err
-			}); err != nil {
-				t.Fatal(err)
-			}
-			for _, want := range tc.wantText {
-				if !strings.Contains(problemText, want) {
-					t.Fatalf("problem text missing %q: %s", want, problemText)
-				}
-			}
-			var detail contract.ProblemGetReply
-			e.opInto(t, "problem_get", doc{"id": problemID}, headers, &detail)
-			if detail.Recovery == nil || detail.Recovery.State != "current" {
-				t.Fatalf("recovery = %+v, want current", detail.Recovery)
-			}
-			eligible := recoveryActionsEligible(detail.Recovery.Actions)
-			if len(eligible) == 0 {
-				t.Fatalf("expected at least one eligible control, got %+v", detail.Recovery.Actions)
-			}
-			if !slices.Equal(eligible, tc.wantEligible) {
-				t.Fatalf("eligible = %v, want %v (all=%+v)", eligible, tc.wantEligible, detail.Recovery.Actions)
-			}
-			for _, action := range eligible {
-				t.Run("apply-"+action, func(t *testing.T) {
-					applyTaskID := "apply-" + tc.name + "-" + action
-					applyCause := setupScenario(t, applyTaskID, tc.name)
-					var applyProblemID string
+			for _, targetAction := range tc.wantEligible {
+				t.Run("same-snapshot-"+targetAction, func(t *testing.T) {
+					taskID := "snap-" + tc.name + "-" + targetAction
+					cause := setupScenario(t, taskID, tc.name)
+					var problemID, problemText string
 					if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
-						p, err := q.db().ProblemOpenGet(q.ctx(), applyCause)
+						p, err := q.db().ProblemOpenGet(q.ctx(), cause)
 						if err == nil {
-							applyProblemID = p.ID
+							problemID, problemText = p.ID, p.Text
 						}
 						return err
 					}); err != nil {
 						t.Fatal(err)
 					}
-					status, body := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{
-						"id":     applyProblemID,
-						"action": action,
+					for _, want := range tc.wantText {
+						if !strings.Contains(problemText, want) {
+							t.Fatalf("problem text missing %q: %s", want, problemText)
+						}
+					}
+
+					// Read eligibility on THIS exact Problem immediately before applying problem_recover.
+					getReq := doc{"id": problemID}
+					if tc.sourceTaskID != "" {
+						getReq["sourceTaskId"] = tc.sourceTaskID
+						getReq["prUrl"] = tc.prURL
+					}
+					var detail contract.ProblemGetReply
+					if tc.dutyCaller {
+						if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+							q.person = &Person{Email: testOwnerEmail, Owner: true}
+							q.agent = "execution:" + dutyRun
+							res, err := e.app.runOp(q, "problem_get", jsonBytes(getReq), nil)
+							if err == nil {
+								detail = res.(contract.ProblemGetReply)
+							}
+							return err
+						}); err != nil {
+							t.Fatal(err)
+						}
+					} else {
+						e.opInto(t, "problem_get", getReq, headers, &detail)
+					}
+					if detail.Recovery == nil || detail.Recovery.State != "current" {
+						t.Fatalf("recovery = %+v, want current", detail.Recovery)
+					}
+					eligible := recoveryActionsEligible(detail.Recovery.Actions)
+					if len(eligible) == 0 {
+						t.Fatalf("expected at least one eligible control, got %+v", detail.Recovery.Actions)
+					}
+					if !slices.Equal(eligible, tc.wantEligible) {
+						t.Fatalf("eligible = %v, want %v (all=%+v)", eligible, tc.wantEligible, detail.Recovery.Actions)
+					}
+
+					recoverReq := doc{
+						"id":     problemID,
+						"action": targetAction,
 						"reason": "Verified eligible control in same snapshot",
-					}, headers)
-					if status == 409 || status != 200 {
-						t.Fatalf("problem_recover(%s) = %d (%s), want 200 (never 409 for eligible action)", action, status, body)
+					}
+					if targetAction == "supersede" {
+						recoverReq["sourceTaskId"] = tc.sourceTaskID
+						recoverReq["prUrl"] = tc.prURL
+					}
+					if tc.dutyCaller {
+						if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+							q.person = &Person{Email: testOwnerEmail, Owner: true}
+							q.agent = "execution:" + dutyRun
+							_, err := e.app.runOp(q, "problem_recover", jsonBytes(recoverReq), nil)
+							return err
+						}); err != nil {
+							t.Fatalf("problem_recover(%s) failed in same snapshot (must not 409): %v", targetAction, err)
+						}
+					} else {
+						status, body := e.callJSON(t, "POST", "/api/ops/problem_recover", recoverReq, headers)
+						if status == 409 || status != 200 {
+							t.Fatalf("problem_recover(%s) = %d (%s), want 200 (never 409 for eligible action)", targetAction, status, body)
+						}
 					}
 				})
 			}
@@ -530,6 +701,65 @@ func TestRecoveryEligibleControlsNo409AndTelemetryPostgres(t *testing.T) {
 		}
 		if byAction["fail"].Status != "eligible" {
 			t.Fatalf("fail action = %+v, want eligible despite retry SQL error", byAction["fail"])
+		}
+		if recoveryActionsDeadEnd([]contract.ProblemRecoveryAction{
+			{Action: "retry", Status: "unknown"},
+			{Action: "fail", Status: "blocked"},
+		}) {
+			t.Fatal("unknown action must not be classified as a confirmed dead end")
+		}
+	})
+
+	// Production work-stall writer (recordWorkStall) also includes eligibility summary and emits dead_end.
+	t.Run("work-stall-writer-dead-end", func(t *testing.T) {
+		var mu sync.Mutex
+		var spans []*obs.Span
+		obs.SetSink(func(s *obs.Span) {
+			mu.Lock()
+			spans = append(spans, s)
+			mu.Unlock()
+		})
+		defer obs.SetSink(nil)
+
+		id := "stall-writer-dead-end"
+		sessionID, runID := id+"-session", id+"-run"
+		lifecycleTask(t, e, id, sessionID, runID, "running")
+		lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting recovery' WHERE id=$1`, id, project)
+		lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sessionID, project)
+		lifecycleSQL(t, e, `UPDATE execution SET project_id=$2 WHERE id=$1`, runID, project)
+		now := time.Now().UTC()
+		cause := taskRecoveryCause(id, "stalled")
+		if err := e.appStore.Write(e.ctx, nil, []string{"task:" + id}, func(q *Request) error {
+			return recordWorkStall(q, now, now.Add(-time.Hour), project, "Stall fixture", workStallEvidence{
+				Kind: "blocked", TaskID: id, ExecutionID: runID,
+				Reason: "Work stall with pending run.",
+			})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		var problemText string
+		if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+			p, err := q.db().ProblemOpenGet(q.ctx(), cause)
+			if err == nil {
+				problemText = p.Text
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(problemText, "Eligible controls: none (escalate to a person).") {
+			t.Fatalf("work-stall Problem text missing dead-end summary: %s", problemText)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		found := false
+		for _, s := range spans {
+			if s.Name == "problem.recovery.dead_end" && s.Kind == obs.KindCheck && deref(s.TaskID) == id && s.Attrs["fleet.recovery.source"] == "problem_raise" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("expected problem.recovery.dead_end span from production recordWorkStall writer")
 		}
 	})
 

@@ -157,6 +157,10 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 	if evidence.OwnerOnlyReason != ownerOnlyNone {
 		stage, bot = "owner", nil
 	}
+	var (
+		taskRow        db.Task
+		deadEndActions []contract.ProblemRecoveryAction
+	)
 	if evidence.TaskID != "" {
 		t, err := taskLoad(q, evidence.TaskID)
 		if err != nil {
@@ -165,6 +169,7 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
 			return nil
 		}
+		taskRow = t
 		evidence.Key = new(evidence.stallKey(t, since))
 		evidence.BlockedTaskCodes, err = q.db().TaskStallBlockedTaskCodes(q.ctx(), t.ID)
 		if err != nil {
@@ -177,6 +182,16 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 	}
 	if len(evidence.BlockedTaskCodes) != 0 {
 		text = say("en", "stall_blocked_tasks", strings.Join(evidence.BlockedTaskCodes, ", ")) + " " + text
+	}
+	if source == "task-recovery" && taskRow.ID != "" {
+		if kind, ok := strings.CutPrefix(cause, taskRecoveryCause(taskRow.ID, "")); ok {
+			summary, deadEnd, serr := taskRecoveryProblemSummary(q, taskRow, cause, evidence.ExecutionID, kind, evidence)
+			if serr != nil {
+				return serr
+			}
+			text += summary
+			deadEndActions = deadEnd
+		}
 	}
 	p := Problem{Cause: cause, Text: text, ProjectID: project, Data: evidence, Owner: deref(bot), Unowned: bot == nil}
 	var open db.Problem
@@ -208,6 +223,9 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 				}
 				open.Data, open.StallSince = data, &since
 			}
+			if len(deadEndActions) > 0 {
+				recordRecoveryDeadEnd(q, "problem_raise", project, taskRow.ID, evidence.ExecutionID, open.ID, cause, "", deadEndActions)
+			}
 			if open.Phase == "snoozed" {
 				return nil
 			}
@@ -232,6 +250,9 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		if err := q.db().WorkStallRefresh(q.ctx(), db.WorkStallRefreshParams{ID: legacy.ID, Since: tsOf(&since), Text: text, Data: data}); err != nil {
 			return err
 		}
+		if len(deadEndActions) > 0 {
+			recordRecoveryDeadEnd(q, "problem_raise", project, taskRow.ID, evidence.ExecutionID, legacy.ID, cause, "", deadEndActions)
+		}
 		if legacy.Phase == "snoozed" {
 			return nil
 		}
@@ -252,6 +273,9 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 	id, err := problemRaiseID(q, source, p)
 	if err != nil {
 		return err
+	}
+	if len(deadEndActions) > 0 {
+		recordRecoveryDeadEnd(q, "problem_raise", project, taskRow.ID, evidence.ExecutionID, id, cause, "", deadEndActions)
 	}
 	return workStallStage(q, id, project, bot, stage, since, now)
 }
