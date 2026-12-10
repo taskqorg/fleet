@@ -342,12 +342,12 @@ func (q *Queries) EntCountResults(ctx context.Context, arg EntCountResultsParams
 
 const entCountSessions = `-- name: EntCountSessions :one
 SELECT count(*) FROM session d
- LEFT JOIN LATERAL (SELECT m.text AS first_message FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1) fm ON true
  WHERE d.archived_at IS NULL AND coalesce(d.actor,'')<>'program-worker'
   AND ($1::text IS NULL OR lower(coalesce(d.project_id,'')) LIKE $1::text)
   AND (NOT $2::boolean OR d.project_id=ANY($3::text[]) OR ('-'=ANY($3::text[]) AND d.project_id IS NULL))
   AND NOT coalesce(d.project_id=ANY($4::text[]),false) AND (NOT $5::boolean OR d.project_id IS NOT NULL)
-  AND NOT EXISTS (SELECT 1 FROM unnest($6::text[]) AS w(p) WHERE NOT (lower(coalesce(d.title,'')) LIKE w.p OR lower(coalesce(fm.first_message,'')) LIKE w.p
+  AND NOT EXISTS (SELECT 1 FROM unnest($6::text[]) AS w(p) WHERE NOT (lower(coalesce(d.title,'')) LIKE w.p
+   OR lower(coalesce((SELECT m.text FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1),'')) LIKE w.p
    OR lower(d.id) LIKE w.p OR lower(coalesce(d.code,'')) LIKE w.p))
   AND ($7::text IS NULL OR lower(coalesce((SELECT e.harness FROM execution e WHERE e.session_id=d.id AND e.kind='agent_run' ORDER BY e.seq DESC LIMIT 1),d.payload->'agentConfig'->>'harness','')) LIKE $7::text)
   AND ($8::text IS NULL OR lower(coalesce((SELECT e.host_id FROM execution e WHERE e.session_id=d.id ORDER BY e.seq DESC LIMIT 1),d.host_id,'')) LIKE $8::text)

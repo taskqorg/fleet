@@ -155,12 +155,12 @@ LIMIT @lim;
 -- name: EntCountSessions :one
 -- sessions_list's count for the search in the focus, ignored left out.
 SELECT count(*) FROM session d
- LEFT JOIN LATERAL (SELECT m.text AS first_message FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1) fm ON true
  WHERE d.archived_at IS NULL AND coalesce(d.actor,'')<>'program-worker'
   AND (sqlc.narg(project)::text IS NULL OR lower(coalesce(d.project_id,'')) LIKE sqlc.narg(project)::text)
   AND (NOT @focused::boolean OR d.project_id=ANY(@focus::text[]) OR ('-'=ANY(@focus::text[]) AND d.project_id IS NULL))
   AND NOT coalesce(d.project_id=ANY(@ignored::text[]),false) AND (NOT @ignore_none::boolean OR d.project_id IS NOT NULL)
-  AND NOT EXISTS (SELECT 1 FROM unnest(@words::text[]) AS w(p) WHERE NOT (lower(coalesce(d.title,'')) LIKE w.p OR lower(coalesce(fm.first_message,'')) LIKE w.p
+  AND NOT EXISTS (SELECT 1 FROM unnest(@words::text[]) AS w(p) WHERE NOT (lower(coalesce(d.title,'')) LIKE w.p
+   OR lower(coalesce((SELECT m.text FROM message m WHERE m.session_id=d.id ORDER BY m.seq LIMIT 1),'')) LIKE w.p
    OR lower(d.id) LIKE w.p OR lower(coalesce(d.code,'')) LIKE w.p))
   AND (sqlc.narg(agent)::text IS NULL OR lower(coalesce((SELECT e.harness FROM execution e WHERE e.session_id=d.id AND e.kind='agent_run' ORDER BY e.seq DESC LIMIT 1),d.payload->'agentConfig'->>'harness','')) LIKE sqlc.narg(agent)::text)
   AND (sqlc.narg(host)::text IS NULL OR lower(coalesce((SELECT e.host_id FROM execution e WHERE e.session_id=d.id ORDER BY e.seq DESC LIMIT 1),d.host_id,'')) LIKE sqlc.narg(host)::text)
