@@ -61,16 +61,17 @@ if (enabled) {
         // SDK integrations can attach the current page, scope and breadcrumbs.
         // Request reports retain only this event's fixed metadata.
         const v = release();
+        const departed = !!edge.departed;
         return {
           type: event.type, event_id: event.event_id, timestamp: event.timestamp, environment: 'production', platform: 'javascript',
           ...(v ? { release: v } : {}),
-          level: 'error',
+          level: departed ? 'info' : 'error',
           message: event.message,
           fingerprint: event.fingerprint,
-          tags: { source: 'request-edge', operation: edge.target, failure: edge.kind,
+          tags: { source: departed ? 'request-departure' : 'request-edge', operation: edge.target, failure: edge.kind,
             ...(edge.traceId ? { trace_id: edge.traceId } : {}),
             ...(edge.replyStage ? { reply_stage: edge.replyStage } : {}),
-            ...(edge.departed ? { document_departure: 'pagehide' } : {}),
+            ...(departed ? { document_departure: 'pagehide' } : {}),
             ...(edge.status === undefined ? {} : { status: String(edge.status) }) },
         };
       }
@@ -90,9 +91,10 @@ if (enabled) {
 
 function captureEdge(edge: EdgeFailure) {
   if (!enabled) return;
+  const departed = !!edge.departed;
   captureEvent({
-    message: 'Fleet request failed at the edge: ' + edge.target,
-    fingerprint: ['fleet-request-edge', edge.target, edge.kind],
+    message: (departed ? 'Fleet request interrupted by page departure: ' : 'Fleet request failed at the edge: ') + edge.target,
+    fingerprint: [departed ? 'fleet-request-departure' : 'fleet-request-edge', edge.target, edge.kind],
   }, { data: { fleetRequestEdge: edge } });
 }
 
@@ -126,7 +128,7 @@ export function reportFleetReply(target: RequestTarget, r: FleetResponse, data: 
     if (data === undefined) {
       const interrupted = replyStage === 'body_read' || replyStage === 'body_aborted';
       captureEdge({ target, kind: 'reply', status: r.status, traceId, replyStage: traceId ? replyStage : undefined,
-        departed: interrupted && trace?.canObserveDeparture && documentDeparted });
+        departed: interrupted && !!trace?.canObserveDeparture && documentDeparted });
     }
     return;
   }
@@ -155,7 +157,7 @@ export async function fleetFetch(target: RequestTarget, url: string, init: Reque
     return response;
   } catch (error) {
     if (!init.signal?.aborted && !(error instanceof DOMException && error.name === 'AbortError')) {
-      captureEdge({ target, kind: 'transport', traceId, departed: canObserveDeparture && documentDeparted });
+      captureEdge({ target, kind: 'transport', traceId, departed: canObserveDeparture && documentDeparted && error instanceof TypeError });
     }
     throw error;
   }

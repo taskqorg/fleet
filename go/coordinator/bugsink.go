@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 const (
@@ -127,14 +129,18 @@ func (a *App) bugsinkTunnel(w http.ResponseWriter, r *http.Request) {
 		writeError(w, fail(400, "The envelope was cut off"))
 		return
 	}
-	out, items, err := tunnelEnvelope(body, dsn, actor(q, ""))
+	actorID := actor(q, "")
+	out, items, departures, err := tunnelEnvelope(body, dsn, actorID)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
+	for _, d := range departures {
+		recordBrowserDeparture(actorID, d)
+	}
 	if items == 0 {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.Write([]byte("{}\n")) // nothing Fleet forwards (sessions, attachments): accepted, dropped
+		w.Write([]byte("{}\n")) // nothing Fleet forwards (sessions, attachments, page-departure checks): accepted, dropped
 		return
 	}
 	req, err := http.NewRequestWithContext(r.Context(), "POST", bugsinkIngest(dsn)+"/api/"+dsn.project+"/envelope/", bytes.NewReader(out))
@@ -170,21 +176,32 @@ func (a *App) bugsinkTunnel(w http.ResponseWriter, r *http.Request) {
 // profiles) is dropped, so no item Fleet does not rewrite carries identity.
 var tunnelItems = map[string]bool{"event": true, "client_report": true}
 
+// browserDeparture: a validated browser page-departure interruption routed to ClickHouse telemetry instead of Bugsink.
+type browserDeparture struct {
+	operation  string
+	failure    string
+	replyStage string
+	status     string
+	traceID    string
+	release    string
+}
+
 // tunnelEnvelope checks the envelope header's DSN (host and project id) and rebuilds the envelope from what Fleet
-// forwards: the header's event_id, dsn, sdk and sent_at; each event with the person's actor as its only user field and
-// tag fleet.actor (whatever the browser sent for either is dropped); client reports unchanged. items counts the
-// forwarded items. A malformed envelope is 400, another DSN 403.
-func tunnelEnvelope(body []byte, want sentryDSN, actorID string) (out []byte, items int, err error) {
+// forwards: the header's event_id, dsn, sdk and sent_at; each non-departure event with the person's actor as its only
+// user field and tag fleet.actor (whatever the browser sent for either is dropped); client reports unchanged. Validated
+// page-departure interruptions are returned in departures so the coordinator records them as telemetry checks instead of
+// Bugsink error issues. items counts the forwarded items. A malformed envelope is 400, another DSN 403.
+func tunnelEnvelope(body []byte, want sentryDSN, actorID string) (out []byte, items int, departures []browserDeparture, err error) {
 	header, rest, _ := bytes.Cut(body, []byte("\n"))
 	var h map[string]json.RawMessage
 	if json.Unmarshal(header, &h) != nil || h == nil {
-		return nil, 0, fail(400, "Invalid envelope header")
+		return nil, 0, nil, fail(400, "Invalid envelope header")
 	}
 	var dsn string
 	json.Unmarshal(h["dsn"], &dsn)
 	got, ok := parseDSN(dsn)
 	if !ok || got.host != want.host || got.project != want.project {
-		return nil, 0, fail(403, "Envelope for another DSN")
+		return nil, 0, nil, fail(403, "Envelope for another DSN")
 	}
 	kept := map[string]json.RawMessage{}
 	for _, k := range []string{"event_id", "dsn", "sdk", "sent_at"} {
@@ -204,13 +221,13 @@ func tunnelEnvelope(body []byte, want sentryDSN, actorID string) (out []byte, it
 		}
 		var item map[string]json.RawMessage
 		if json.Unmarshal(line, &item) != nil || item == nil {
-			return nil, 0, fail(400, "Invalid envelope item header")
+			return nil, 0, nil, fail(400, "Invalid envelope item header")
 		}
 		var payload []byte
 		if raw, ok := item["length"]; ok {
 			var n int
 			if json.Unmarshal(raw, &n) != nil || n < 0 || n > len(after) {
-				return nil, 0, fail(400, "Invalid envelope item length")
+				return nil, 0, nil, fail(400, "Invalid envelope item length")
 			}
 			payload, rest = after[:n], after[n:]
 			rest = bytes.TrimPrefix(rest, []byte("\n"))
@@ -223,9 +240,13 @@ func tunnelEnvelope(body []byte, want sentryDSN, actorID string) (out []byte, it
 			continue
 		}
 		if kind == "event" {
-			p, err := eventWithActor(payload, actorID)
+			p, dep, err := tunnelEvent(payload, actorID)
 			if err != nil {
-				return nil, 0, err
+				return nil, 0, nil, err
+			}
+			if dep != nil {
+				departures = append(departures, *dep)
+				continue
 			}
 			payload = p
 		}
@@ -239,38 +260,136 @@ func tunnelEnvelope(body []byte, want sentryDSN, actorID string) (out []byte, it
 		buf.WriteByte('\n')
 		items++
 	}
-	return buf.Bytes(), items, nil
+	return buf.Bytes(), items, departures, nil
 }
 
-// eventWithActor sets the event's user to {id: actorID} and its tag fleet.actor to actorID. Tags come as an object or
-// as a list of [key, value] pairs (both are Sentry's forms); they are normalised to an object, and any other form is
-// refused (400), so a client-sent fleet.actor never survives.
-func eventWithActor(payload []byte, actorID string) ([]byte, error) {
+// tunnelEvent validates one event item, routes a verified page-departure interruption to telemetry, and otherwise sets
+// the event's user to {id: actorID} and its tag fleet.actor to actorID. Tags come as an object or as a list of
+// [key, value] pairs (both are Sentry's forms); they are normalised to an object, and any other form is refused (400),
+// so a client-sent fleet.actor never survives.
+func tunnelEvent(payload []byte, actorID string) ([]byte, *browserDeparture, error) {
 	var ev map[string]json.RawMessage
 	if json.Unmarshal(payload, &ev) != nil || ev == nil {
-		return nil, fail(400, "Invalid event item")
+		return nil, nil, fail(400, "Invalid event item")
 	}
-	ev["user"], _ = json.Marshal(map[string]string{"id": actorID})
 	tags := map[string]json.RawMessage{}
 	if raw, ok := ev["tags"]; ok && string(raw) != "null" {
 		if json.Unmarshal(raw, &tags) != nil {
 			var pairs [][]json.RawMessage
 			if json.Unmarshal(raw, &pairs) != nil {
-				return nil, fail(400, "Invalid event tags")
+				return nil, nil, fail(400, "Invalid event tags")
 			}
 			tags = map[string]json.RawMessage{}
 			for _, p := range pairs {
 				var k string
 				if len(p) != 2 || json.Unmarshal(p[0], &k) != nil {
-					return nil, fail(400, "Invalid event tags")
+					return nil, nil, fail(400, "Invalid event tags")
 				}
 				tags[k] = p[1]
 			}
 		}
 	}
+	if dep, ok := parseBrowserDeparture(ev, tags); ok {
+		return nil, &dep, nil
+	}
+	ev["user"], _ = json.Marshal(map[string]string{"id": actorID})
 	tags["fleet.actor"], _ = json.Marshal(actorID)
 	ev["tags"], _ = json.Marshal(tags)
-	return json.Marshal(ev)
+	out, err := json.Marshal(ev)
+	return out, nil, err
+}
+
+func tagString(tags map[string]json.RawMessage, key string) string {
+	raw, ok := tags[key]
+	if !ok {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return s
+}
+
+func knownBrowserTarget(op string) bool {
+	if _, ok := operations[op]; ok {
+		return true
+	}
+	switch op {
+	case "POST /api/tools", "GET /{screen...}", "GET /ui-release.json", "GET /api/results/{id}":
+		return true
+	}
+	return false
+}
+
+// parseBrowserDeparture accepts only explicitly classified, traced page-departure interruptions so missing evidence or
+// pagehide alone never suppresses a Bugsink error report.
+func parseBrowserDeparture(ev, tags map[string]json.RawMessage) (browserDeparture, bool) {
+	if tagString(tags, "source") != "request-departure" || tagString(tags, "document_departure") != "pagehide" {
+		return browserDeparture{}, false
+	}
+	traceID := tagString(tags, "trace_id")
+	if _, _, ok := obs.ParseTraceparent("00-" + traceID + "-0000000000000001-01"); !ok {
+		return browserDeparture{}, false
+	}
+	operation := tagString(tags, "operation")
+	if !knownBrowserTarget(operation) {
+		return browserDeparture{}, false
+	}
+	failure := tagString(tags, "failure")
+	replyStage := tagString(tags, "reply_stage")
+	status := tagString(tags, "status")
+	switch failure {
+	case "transport":
+		if replyStage != "" || status != "" {
+			return browserDeparture{}, false
+		}
+	case "reply":
+		if replyStage != "body_read" && replyStage != "body_aborted" {
+			return browserDeparture{}, false
+		}
+		code, err := strconv.Atoi(status)
+		if err != nil || code < 200 || code >= 300 {
+			return browserDeparture{}, false
+		}
+	default:
+		return browserDeparture{}, false
+	}
+	var rel string
+	if raw, ok := ev["release"]; ok && json.Unmarshal(raw, &rel) == nil {
+		rel = strings.TrimSpace(rel)
+		if len(rel) > 64 {
+			rel = rel[:64]
+		}
+	}
+	return browserDeparture{
+		operation:  operation,
+		failure:    failure,
+		replyStage: replyStage,
+		status:     status,
+		traceID:    traceID,
+		release:    rel,
+	}, true
+}
+
+func recordBrowserDeparture(actorID string, d browserDeparture) {
+	ctx := obs.WithRun(context.Background(), obs.Run{Actor: actorID})
+	_, span := obs.Start(ctx, "browser.request.departure", obs.KindCheck)
+	span.TraceID = d.traceID
+	span.Outcome = obs.Cancelled
+	span.Set("fleet.operation", d.operation)
+	span.Set("fleet.failure", d.failure)
+	span.Set("fleet.document_departure", "pagehide")
+	if d.replyStage != "" {
+		span.Set("fleet.reply_stage", d.replyStage)
+	}
+	if d.status != "" {
+		span.Set("http.response.status_code", d.status)
+	}
+	if d.release != "" {
+		span.Set("fleet.app_release", d.release)
+	}
+	span.End(nil)
 }
 
 // bugsinkAlertSecret: the webhook secret, the content of FLEET_BUGSINK_ALERT_SECRET_FILE (read per alert, so a

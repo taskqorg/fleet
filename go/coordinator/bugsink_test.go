@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 func (e *testCoordEnv) post(t *testing.T, path string, body []byte, headers map[string]string) (int, string) {
@@ -95,5 +96,145 @@ func TestSnapshotProviders(t *testing.T) {
 	p := snapshotProviders()
 	if p[bugsinkConn].BaseUrl != "http://127.0.0.1:9999" || p["github"].BaseUrl != "https://api.github.com" || gatewayProviders[bugsinkConn].BaseUrl != "http://127.0.0.1:9510" {
 		t.Fatalf("override: %s %s %s", p[bugsinkConn].BaseUrl, p["github"].BaseUrl, gatewayProviders[bugsinkConn].BaseUrl)
+	}
+}
+
+// Requirement: fleet-error-tracking.md §2, browser departure classification: validated traced page-departure
+// interruptions route to browser.request.departure telemetry checks instead of Bugsink error issues, while true
+// request-edge failures and incomplete departure evidence stay forwarded to Bugsink. Risk: pagehide alone suppresses
+// real failures or loses operational visibility of departure interruptions.
+func TestTunnelBrowserDeparture(t *testing.T) {
+	dsnStr := "https://abc123@bugsink.ufobe.com/1"
+	dsn, ok := parseDSN(dsnStr)
+	if !ok {
+		t.Fatal("parseDSN failed")
+	}
+	trace1 := "a15209e39eaa50f6f167c137663b3e36"
+	trace2 := "b6995195b58920860dff96bc2113ece3"
+
+	// Validated transport and 2xx reply departures are routed out of Bugsink and recorded as telemetry checks.
+	for _, tc := range []struct {
+		name      string
+		tags      map[string]string
+		wantStage string
+		wantCode  string
+	}{
+		{
+			name: "transport pagehide",
+			tags: map[string]string{
+				"source": "request-departure", "operation": "home_view", "failure": "transport",
+				"trace_id": trace2, "document_departure": "pagehide",
+			},
+		},
+		{
+			name: "reply body_read pagehide",
+			tags: map[string]string{
+				"source": "request-departure", "operation": "balance_summary", "failure": "reply",
+				"reply_stage": "body_read", "status": "200", "trace_id": trace1, "document_departure": "pagehide",
+			},
+			wantStage: "body_read", wantCode: "200",
+		},
+		{
+			name: "reply body_aborted pagehide",
+			tags: map[string]string{
+				"source": "request-departure", "operation": "balance_summary", "failure": "reply",
+				"reply_stage": "body_aborted", "status": "200", "trace_id": trace1, "document_departure": "pagehide",
+			},
+			wantStage: "body_aborted", wantCode: "200",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := map[string]any{"level": "info", "release": "1.261210.23", "tags": tc.tags}
+			out, items, deps, err := tunnelEnvelope(envelope(dsnStr, ev), dsn, "person@example.com")
+			if err != nil {
+				t.Fatalf("tunnelEnvelope: %v", err)
+			}
+			// envelope() also includes one client_report; the event itself must not be forwarded.
+			if items != 1 || bytes.Contains(out, []byte(`"type":"event"`)) {
+				t.Fatalf("expected departure event not forwarded to Bugsink, items=%d out=%s", items, out)
+			}
+			if len(deps) != 1 {
+				t.Fatalf("expected 1 departure, got %+v", deps)
+			}
+			var spans []*obs.Span
+			obs.SetSink(func(s *obs.Span) { spans = append(spans, s) })
+			t.Cleanup(func() { obs.SetSink(nil) })
+			recordBrowserDeparture("person@example.com", deps[0])
+			if len(spans) != 1 {
+				t.Fatalf("expected 1 span, got %d", len(spans))
+			}
+			s := spans[0]
+			if !obs.Valid(s) || s.Name != "browser.request.departure" || s.Kind != obs.KindCheck ||
+				s.Outcome != obs.Cancelled || s.TraceID != tc.tags["trace_id"] || s.Actor != "person@example.com" ||
+				s.Attrs["fleet.operation"] != tc.tags["operation"] || s.Attrs["fleet.failure"] != tc.tags["failure"] ||
+				s.Attrs["fleet.document_departure"] != "pagehide" || s.Attrs["fleet.reply_stage"] != tc.wantStage ||
+				s.Attrs["http.response.status_code"] != tc.wantCode || s.Attrs["fleet.app_release"] != "1.261210.23" {
+				t.Fatalf("unexpected span: %+v", s)
+			}
+		})
+	}
+
+	// True failures and incomplete departure evidence must still be forwarded to Bugsink.
+	for _, tc := range []struct {
+		name string
+		tags map[string]string
+	}{
+		{
+			name: "request-edge with pagehide alone",
+			tags: map[string]string{
+				"source": "request-edge", "operation": "home_view", "failure": "transport",
+				"trace_id": trace2, "document_departure": "pagehide",
+			},
+		},
+		{
+			name: "true transport without departure",
+			tags: map[string]string{"source": "request-edge", "operation": "home_view", "failure": "transport", "trace_id": trace2},
+		},
+		{
+			name: "http 502 even if tagged request-departure",
+			tags: map[string]string{
+				"source": "request-departure", "operation": "home_view", "failure": "http",
+				"status": "502", "trace_id": trace2, "document_departure": "pagehide",
+			},
+		},
+		{
+			name: "json_parse reply cannot be departure",
+			tags: map[string]string{
+				"source": "request-departure", "operation": "balance_summary", "failure": "reply",
+				"reply_stage": "json_parse", "status": "200", "trace_id": trace1, "document_departure": "pagehide",
+			},
+		},
+		{
+			name: "missing trace_id stays forwarded",
+			tags: map[string]string{
+				"source": "request-departure", "operation": "home_view", "failure": "transport",
+				"document_departure": "pagehide",
+			},
+		},
+		{
+			name: "all-zero trace_id stays forwarded",
+			tags: map[string]string{
+				"source": "request-departure", "operation": "home_view", "failure": "transport",
+				"trace_id": strings.Repeat("0", 32), "document_departure": "pagehide",
+			},
+		},
+		{
+			name: "unknown operation stays forwarded",
+			tags: map[string]string{
+				"source": "request-departure", "operation": "unknown_op", "failure": "transport",
+				"trace_id": trace2, "document_departure": "pagehide",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := map[string]any{"level": "error", "tags": tc.tags}
+			out, items, deps, err := tunnelEnvelope(envelope(dsnStr, ev), dsn, "person@example.com")
+			if err != nil {
+				t.Fatalf("tunnelEnvelope: %v", err)
+			}
+			if len(deps) != 0 || items != 2 || !bytes.Contains(out, []byte(`"type":"event"`)) {
+				t.Fatalf("expected event forwarded to Bugsink, items=%d deps=%+v", items, deps)
+			}
+		})
 	}
 }
