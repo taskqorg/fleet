@@ -281,6 +281,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return err
 	} else if decision == closedActionStartFresh {
 		return nil // The closed change was recorded as abandoned.
+	} else if !target.latestChange && decision != "" {
+		// A superseded change that already went through closed-change handling never re-enters recovery.
+		return closeSupersededClosedChangeProblemInTx(q, id, target.key())
 	}
 	latest, err = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
 	if errors.Is(err, pgx.ErrNoRows) {

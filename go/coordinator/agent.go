@@ -287,8 +287,9 @@ type agentSession struct {
 	ReadinessOfSessionID    string                 `json:"readinessOfSessionId,omitempty"`
 	// ReviewHead: a detached reviewer's checkout head, the caller's pushed head it reviews (session_start reviewHeadSha).
 	ReviewHead string `json:"reviewHead,omitempty"`
-	// StartBaseBranch: explicit remote base branch (origin/<branch>) for a start-fresh worktree checkout.
+	// StartBaseBranch and StartRepo: explicit remote base branch and repo slug for a start-fresh worktree checkout.
 	StartBaseBranch string `json:"startBaseBranch,omitempty"`
+	StartRepo       string `json:"startRepo,omitempty"`
 	rest            recordRest
 
 	ModelBinding *modelClassBinding `json:"modelBinding,omitempty"`

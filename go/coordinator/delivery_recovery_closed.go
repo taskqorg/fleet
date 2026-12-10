@@ -43,17 +43,45 @@ type closedReopenPendingErr struct{ err error }
 func (e closedReopenPendingErr) Error() string { return e.err.Error() }
 func (e closedReopenPendingErr) Unwrap() error { return e.err }
 
-// startFreshCheckoutAt pins a start-fresh worker's worktree to origin/<baseBranch>.
-func startFreshCheckoutAt(p *contract.StartPayload, baseBranch string) {
-	if p.Project == nil || baseBranch == "" {
+// startFreshCheckoutAt pins a start-fresh worker's repository (when multiple repos exist)
+// and worktree base ref to origin/<baseBranch>.
+func startFreshCheckoutAt(p *contract.StartPayload, baseBranch, startRepo string) {
+	if p.Project == nil {
 		return
 	}
-	var wt contract.ProjectWorktree
-	_ = json.Unmarshal(p.Project["worktree"], &wt)
-	ref := "origin/" + baseBranch
-	wt.BaseRef = &ref
-	wt.StartFromOrigin = ptr(true)
-	p.Project["worktree"] = jsonBytes(wt)
+	if startRepo != "" && len(p.Project["repos"]) > 0 {
+		var rawRepos []json.RawMessage
+		if json.Unmarshal(p.Project["repos"], &rawRepos) == nil && len(rawRepos) > 1 {
+			for i, raw := range rawRepos {
+				var spec struct {
+					Remote string `json:"remote"`
+					Forge  string `json:"forge"`
+					Host   string `json:"host"`
+				}
+				if json.Unmarshal(raw, &spec) != nil {
+					continue
+				}
+				if ref, ok := contract.ParseRepoRemote(spec.Remote, spec.Forge, spec.Host); ok && strings.EqualFold(ref.Slug, startRepo) {
+					if i > 0 {
+						reordered := make([]json.RawMessage, 0, len(rawRepos))
+						reordered = append(reordered, rawRepos[i])
+						reordered = append(reordered, rawRepos[:i]...)
+						reordered = append(reordered, rawRepos[i+1:]...)
+						p.Project["repos"] = jsonBytes(reordered)
+					}
+					break
+				}
+			}
+		}
+	}
+	if baseBranch != "" {
+		var wt contract.ProjectWorktree
+		_ = json.Unmarshal(p.Project["worktree"], &wt)
+		ref := "origin/" + baseBranch
+		wt.BaseRef = &ref
+		wt.StartFromOrigin = ptr(true)
+		p.Project["worktree"] = jsonBytes(wt)
+	}
 }
 
 // closedChangeProblemQuestionID returns p.QuestionID only when it points to a Fleet-generated
@@ -469,7 +497,8 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 	}
 	var reopenErr error
 	superseded := !target.latestChange
-	// Revalidate task, supersession, session custody, and director project access before any forge mutation.
+	deferred := false
+	// Revalidate task, supersession, task recovery fences, session custody, and director project access before any forge mutation.
 	if !superseded {
 		if err := a.store.Read(ctx, nil, func(q *Request) error {
 			t, err := taskLoad(q, id)
@@ -491,6 +520,18 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 					superseded = true
 					return nil
 				}
+			}
+			latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if err := recoveryControlReadyFor(q, t, latest, prCIRecovery, "retry", false, false, ""); err != nil {
+				var he *HTTPError
+				if errors.As(err, &he) && he.Code == 409 {
+					deferred = true
+					return nil
+				}
+				return err
 			}
 			s, err := sessionMaybe(q, cc.SessionID)
 			if err != nil {
@@ -516,6 +557,9 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 			reopenErr = err
 		}
 	}
+	if deferred {
+		return nil
+	}
 	if superseded {
 		return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 			if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
@@ -531,12 +575,16 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 	}
 	keepPending := false
 	unconfirmed := false
-	if reopenErr == nil && rec.ReopenState == closedReopenUnconfirmed && cc.Provider == "gitlab" && (a == nil || a.closedChangeReopen == nil) {
-		// Settle an unconfirmed GitLab reopen using a fresh uncached MR read, never the 30s poll cache.
+	if reopenErr == nil && cc.Provider == "gitlab" && (a == nil || a.closedChangeReopen == nil) {
+		// Always verify GitLab MR identity, state, and head with a fresh uncached read before acting or admitting.
 		if live, err := readLiveGitLabMR(ctx, a, project, &cc); err != nil {
 			reopenErr = err
 			if !isDefinitiveForge4xx(err) {
-				unconfirmed = true
+				if rec.ReopenState == closedReopenUnconfirmed {
+					unconfirmed = true
+				} else {
+					keepPending = true
+				}
 			}
 		} else if err := applyLiveGitLabMR(&o, live, &cc); err != nil {
 			reopenErr = err
@@ -571,9 +619,10 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 			// Fresh read confirms the change is still closed; do not replay the mutation blindly.
 			reopenErr = errors.New("forge did not reopen the closed change after an unconfirmed write")
 		case !o.branchPresent && o.branchErr != nil:
-			// Transient branch read failure; keep pending so the next pass retries preflight.
 			reopenErr = o.branchErr
-			keepPending = true
+			if !isDefinitiveForge4xx(o.branchErr) {
+				keepPending = true
+			}
 		case !o.branchPresent:
 			reopenErr = errors.New("source branch is no longer present on the forge")
 		default:
@@ -641,6 +690,17 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 				}
 				return closeSupersededClosedChangeProblemInTx(q, t.ID, target.key())
 			}
+		}
+		if err := recoveryControlReadyFor(q, t, latest, prCIRecovery, "retry", true, false, ""); err != nil {
+			var he *HTTPError
+			if errors.As(err, &he) && he.Code == 409 {
+				// A blocker opened while the reopen was in flight: record unconfirmed so the next poll
+				// reconciles the already-open change once the blocker clears without replaying PUT.
+				rec.ReopenState = closedReopenUnconfirmed
+				rec.ReopenError = he.Msg
+				return audit(q, "task:"+t.ID, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: t.ProjectID, Reason: he.Msg})
+			}
+			return err
 		}
 		rec.ReopenState = closedReopenReopened
 		rec.Reopened = true
@@ -850,6 +910,7 @@ func startFreshClosedChangeTurn(q *Request, t db.Task, questionID string, cc *cl
 		return err
 	} else {
 		s.StartBaseBranch = base
+		s.StartRepo = cc.Repo
 		if err := sessionPut(q, &s); err != nil {
 			return err
 		}

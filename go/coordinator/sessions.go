@@ -346,6 +346,7 @@ type sessionPayload struct {
 	ReadinessOfSessionID string                 `json:"readinessOfSessionId,omitempty"`
 	ReviewHead           string                 `json:"reviewHead,omitempty"`
 	StartBaseBranch      string                 `json:"startBaseBranch,omitempty"`
+	StartRepo            string                 `json:"startRepo,omitempty"`
 
 	ModelBinding *modelClassBinding `json:"modelBinding,omitempty"`
 }
@@ -549,6 +550,7 @@ func sessionPut(q *Request, s *agentSession) error {
 		ReadinessOfSessionID: s.ReadinessOfSessionID,
 		ReviewHead:           s.ReviewHead,
 		StartBaseBranch:      s.StartBaseBranch,
+		StartRepo:            s.StartRepo,
 	}
 	payload, err := restEncode(p, s.rest)
 	if err != nil {

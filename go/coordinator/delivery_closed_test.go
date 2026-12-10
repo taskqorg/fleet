@@ -670,22 +670,32 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatalf("question_answer start fresh: %d %v", code, body)
 		}
 
-		var newBase string
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(payload->>'startBaseBranch', '')
-			FROM session WHERE task_id=$1 AND id<>$2`, taskID, sid).Scan(&newBase); err != nil {
+		var newBase, newRepo string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(payload->>'startBaseBranch', ''), coalesce(payload->>'startRepo', '')
+			FROM session WHERE task_id=$1 AND id<>$2`, taskID, sid).Scan(&newBase, &newRepo); err != nil {
 			t.Fatal(err)
 		}
-		if newBase != "release/v2" {
-			t.Fatalf("new session startBaseBranch = %q, want release/v2", newBase)
+		if newBase != "release/v2" || newRepo != ref.Slug {
+			t.Fatalf("new session startBaseBranch=%q startRepo=%q, want release/v2 and %q", newBase, newRepo, ref.Slug)
 		}
-		p := &contract.StartPayload{Project: map[string]json.RawMessage{"worktree": jsonBytes(contract.ProjectWorktree{})}}
-		startFreshCheckoutAt(p, newBase)
+		p := &contract.StartPayload{Project: map[string]json.RawMessage{
+			"worktree": jsonBytes(contract.ProjectWorktree{}),
+			"repos": jsonBytes([]doc{
+				{"id": "primary", "remote": "https://github.com/invented/other-repo.git", "defaultBranch": "main"},
+				{"id": "secondary", "remote": "https://github.com/" + ref.Slug + ".git", "defaultBranch": "release/v2"},
+			}),
+		}}
+		startFreshCheckoutAt(p, newBase, newRepo)
 		var wt contract.ProjectWorktree
 		if err := json.Unmarshal(p.Project["worktree"], &wt); err != nil {
 			t.Fatal(err)
 		}
-		if deref(wt.BaseRef) != "origin/release/v2" || wt.StartFromOrigin == nil || !*wt.StartFromOrigin {
-			t.Fatalf("worktree = %+v, want baseRef=origin/release/v2 startFromOrigin=true", wt)
+		var repos []struct{ ID string }
+		if err := json.Unmarshal(p.Project["repos"], &repos); err != nil {
+			t.Fatal(err)
+		}
+		if deref(wt.BaseRef) != "origin/release/v2" || wt.StartFromOrigin == nil || !*wt.StartFromOrigin || len(repos) != 2 || repos[0].ID != "secondary" {
+			t.Fatalf("worktree=%+v repos=%+v, want baseRef=origin/release/v2 startFromOrigin=true repos[0]=secondary", wt, repos)
 		}
 	})
 
@@ -830,6 +840,112 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 		if reopenState != closedReopenFailed || runCount != 0 {
 			t.Fatalf("race superseded reopen: state=%q runs=%d, want failed/0", reopenState, runCount)
+		}
+
+		// On the next poll, even if PR #42 is reported open (and #43 is merged), PR #42 must not re-enter recovery.
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return audit(q, "publishing:"+ref.Slug, "status", nil, map[string]any{
+				"provider": "github", "host": "github.com", "repo": ref.Slug, "number": "43",
+				"branch": "fleet/topic-v2", "baseBranch": "main", "headSha": head,
+				"state": "merged", "sourceExecutionId": runID,
+			}, auditExtra{ProjectID: &project})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		reopenedRead := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			if tool == "pull_get" {
+				var pr ghPull
+				pr.Number, pr.State, pr.Draft, pr.URL = 42, "open", true, "https://github.com/"+ref.Slug+"/pull/42"
+				pr.Head.SHA, pr.Head.Ref, pr.Head.Repo.FullName, pr.Base.Ref = head, "fleet/topic", ref.Slug, "main"
+				*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+				return jsonBytes(pr), nil
+			}
+			return read(ctx, projectID, tool, args)
+		}
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, reopenedRead)
+
+		var nextRuns, openProblems int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT count(*) FROM execution WHERE task_id=$1 AND session_id=$2 AND state='preparing'),
+			(SELECT count(*) FROM problem WHERE cause=$3 AND state='open')`,
+			taskID, sid, taskRecoveryCause(taskID, deliveryRecoveryCause)).Scan(&nextRuns, &openProblems); err != nil {
+			t.Fatal(err)
+		}
+		if nextRuns != 0 || openProblems != 0 {
+			t.Fatalf("next poll after race re-entered recovery: runs=%d problems=%d, want 0/0", nextRuns, openProblems)
+		}
+	})
+
+	t.Run("later blocking question defers pending reopen without mutating forge", func(t *testing.T) {
+		var calls int
+		e.app.closedChangeReopen = func(context.Context, string, closedChangeDecision) error {
+			calls++
+			return nil
+		}
+		t.Cleanup(func() { e.app.closedChangeReopen = nil })
+
+		project, _, taskID, sid, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "reopen-blocked", "main", true)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		var qid string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
+			"questionId": qid, "answer": closedChangeReopen,
+		}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("question_answer reopen: %d %v", code, body)
+		}
+
+		// Open a separate blocking question on the task before the reopen poll runs.
+		lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,options,asked_by)
+			VALUES($1,$2,$3,'operator_decision','open','Hold for product sign-off','["Proceed","Stop"]'::jsonb,'bot-pm')`,
+			newID(), project, taskID)
+
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+
+		var reopenState string
+		var runCount int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			(SELECT value->>'reopenState' FROM audit_log WHERE target=$1 AND field='delivery-closed-decision' ORDER BY seq DESC LIMIT 1),
+			(SELECT count(*) FROM execution WHERE task_id=$2 AND session_id=$3 AND state='preparing')`,
+			"task:"+taskID, taskID, sid).Scan(&reopenState, &runCount); err != nil {
+			t.Fatal(err)
+		}
+		if calls != 0 || reopenState != closedReopenPending || runCount != 0 {
+			t.Fatalf("blocked reopen: calls=%d state=%q runs=%d, want 0/pending/0", calls, reopenState, runCount)
+		}
+	})
+
+	t.Run("definitive 403 branch lookup records terminal reopen failure", func(t *testing.T) {
+		e.app.closedChangeReopen = func(context.Context, string, closedChangeDecision) error { return nil }
+		t.Cleanup(func() { e.app.closedChangeReopen = nil })
+
+		project, _, taskID, _, _, _, _, _, ref, read := setupClosedChangeFixture(t, e, "reopen-branch-403", "main", true)
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
+		var qid string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&qid); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
+			"questionId": qid, "answer": closedChangeReopen,
+		}, e.ownerHeaders()); code != 200 {
+			t.Fatalf("question_answer reopen: %d %v", code, body)
+		}
+		forbiddenBranchRead := func(ctx context.Context, projectID, tool string, args map[string]string) ([]byte, error) {
+			if tool == "delivery_required_branch" {
+				return nil, fail(403, "Forbidden")
+			}
+			return read(ctx, projectID, tool, args)
+		}
+		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, forbiddenBranchRead)
+
+		var reopenState string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT value->>'reopenState' FROM audit_log
+			WHERE target=$1 AND field='delivery-closed-decision' ORDER BY seq DESC LIMIT 1`, "task:"+taskID).Scan(&reopenState); err != nil {
+			t.Fatal(err)
+		}
+		if reopenState != closedReopenFailed {
+			t.Fatalf("403 branch preflight reopenState = %q, want failed", reopenState)
 		}
 	})
 
