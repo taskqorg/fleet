@@ -224,6 +224,24 @@ SELECT
  coalesce(ev.at, ev.updated_at)::timestamptz AS at,
  coalesce(ev.payload->'data'->'update'->>'sessionUpdate', '')::text AS acp_update,
  coalesce(ev.payload->'data'->'item'->>'type', '')::text AS item_type,
+ coalesce(
+  nullif(ev.payload->'data'->'update'->>'title', ''),
+  nullif(ev.payload->'data'->'update'->>'name', ''),
+  (
+   SELECT c->>'name'
+   FROM jsonb_array_elements(
+    CASE
+     WHEN jsonb_typeof(ev.payload->'data'->'message'->'content') = 'array' THEN ev.payload->'data'->'message'->'content'
+     WHEN jsonb_typeof(ev.payload->'data'->'content') = 'array' THEN ev.payload->'data'->'content'
+     ELSE '[]'::jsonb
+    END
+   ) WITH ORDINALITY AS t(c, ord)
+   WHERE c->>'type' = 'tool_use' AND coalesce(c->>'name', '') <> ''
+   ORDER BY ord DESC
+   LIMIT 1
+  ),
+  ''
+ )::text AS in_flight_tool,
  coalesce((
   SELECT jsonb_agg(jsonb_build_object(
    'kind', coalesce(b->>'kind', ''),
@@ -243,13 +261,14 @@ ORDER BY ev.seq ASC
 `
 
 type ExecutionActivityRowsRow struct {
-	Seq       int64
-	Delta     bool
-	Type      string
-	At        pgtype.Timestamptz
-	AcpUpdate string
-	ItemType  string
-	Blocks    []byte
+	Seq          int64
+	Delta        bool
+	Type         string
+	At           pgtype.Timestamptz
+	AcpUpdate    string
+	ItemType     string
+	InFlightTool string
+	Blocks       []byte
 }
 
 // Activity events of one execution over event_execution (reads event.at and lightweight block metadata, no archived payloads).
@@ -269,6 +288,7 @@ func (q *Queries) ExecutionActivityRows(ctx context.Context, executionID string)
 			&i.At,
 			&i.AcpUpdate,
 			&i.ItemType,
+			&i.InFlightTool,
 			&i.Blocks,
 		); err != nil {
 			return nil, err
@@ -307,6 +327,22 @@ func (q *Queries) ExecutionHostObservation(ctx context.Context, arg ExecutionHos
 	var i ExecutionHostObservationRow
 	err := row.Scan(&i.LastSeenAt, &i.HasActiveExecutions, &i.ExecutionActive)
 	return i, err
+}
+
+const executionLastClosedDeltaAt = `-- name: ExecutionLastClosedDeltaAt :one
+SELECT max(event_at)::timestamptz AS at
+FROM closed_delta_identity
+WHERE execution_id = $1::text
+ AND event_at IS NOT NULL
+ AND event_type NOT IN ('protocol.write', 'limit_reading', 'steer.result', 'resource.observation')
+`
+
+// Latest timestamp of compacted stream delta chunks for an execution (preserves lastDeltaAt after cleanupClosedDeltas).
+func (q *Queries) ExecutionLastClosedDeltaAt(ctx context.Context, executionID string) (pgtype.Timestamptz, error) {
+	row := q.db.QueryRow(ctx, executionLastClosedDeltaAt, executionID)
+	var at pgtype.Timestamptz
+	err := row.Scan(&at)
+	return at, err
 }
 
 const executionSessions = `-- name: ExecutionSessions :many

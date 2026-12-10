@@ -284,6 +284,121 @@ func TestExecutionStatusActivityQuietProblemAndHarnesses(t *testing.T) {
 			t.Fatalf("coverage = %+v, want missing with unknown harness reason", act.Coverage)
 		}
 	})
+
+	t.Run("restricted caller does not see hidden stall problem", func(t *testing.T) {
+		const sess, exec = "rls-sess", "rls-exec"
+		lifecycleSQL(t, e, `INSERT INTO session(id, project_id) VALUES ($1, 'specq')`, sess)
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, session_id, project_id, host_id, harness, started_at, last_seen_at, data)
+			VALUES ($1, 'agent_run', 'running', 'confirmed', $2, 'specq', $3, 'codex', $4, $5, '{}')`,
+			exec, sess, host, old, now)
+		// Problem has NULL project_id (system-scoped), so a specq-only caller cannot read it via problem_get.
+		lifecycleSQL(t, e, `INSERT INTO problem(id, cause, source, rule, project_id, text, data, state, phase, note, work, opened_at, seen_at, phase_at)
+			VALUES ('prob-rls-hidden', $1, 'agent-liveness', 'native_inactivity', NULL, 'Hidden system-scoped problem', '{}', 'open', 'new', '', '', $2, $2, $2)`,
+			"problem:agent-inactivity:"+exec, now)
+		lifecycleSQL(t, e, `INSERT INTO person_grant(email, object_kind, object_id) VALUES ('member@trial.test', 'project', 'specq') ON CONFLICT DO NOTHING`)
+		e.app.refreshPeople(e.ctx)
+		restricted := e.ownerHeaders()
+		restricted["X-Fleet-Person"] = "member@trial.test"
+
+		var limitedReply contract.ExecutionStatusReply
+		e.opInto(t, "execution_status", doc{"executionId": exec}, restricted, &limitedReply)
+		if limitedReply.StalledProblem != nil {
+			t.Fatalf("restricted caller saw hidden stall problem: %+v", limitedReply.StalledProblem)
+		}
+		if limitedReply.Next != "execution_status" {
+			t.Fatalf("restricted caller next = %q, want execution_status", limitedReply.Next)
+		}
+
+		var ownerReply contract.ExecutionStatusReply
+		e.opInto(t, "execution_status", doc{"executionId": exec}, e.ownerHeaders(), &ownerReply)
+		if ownerReply.StalledProblem == nil || ownerReply.StalledProblem.Id != "prob-rls-hidden" {
+			t.Fatalf("owner stalledProblem = %+v, want prob-rls-hidden", ownerReply.StalledProblem)
+		}
+		if ownerReply.Next != "problem_get" {
+			t.Fatalf("owner next = %q, want problem_get", ownerReply.Next)
+		}
+	})
+
+	t.Run("lastDeltaAt survives ACP stream compaction", func(t *testing.T) {
+		const sess, exec = "acp-compact-sess", "acp-compact-exec"
+		deltaAt := now.Add(-12 * time.Second)
+		closeAt := now.Add(-4 * time.Second)
+		lifecycleSQL(t, e, `INSERT INTO session(id, project_id) VALUES ($1, 'specq')`, sess)
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, session_id, project_id, host_id, harness, started_at, last_seen_at, data)
+			VALUES ($1, 'agent_run', 'running', 'confirmed', $2, 'specq', $3, 'antigravity', $4, $5, '{}')`,
+			exec, sess, host, now.Add(-time.Minute), now)
+		lifecycleSQL(t, e, `INSERT INTO event(id, execution_id, session_id, project_id, delta, type, event_seq, at, updated_at, payload)
+			VALUES ('acp-c-delta-1', $1, $2, 'specq', true, 'acp.update', 1, $3, $3,
+				'{"data":{"fleetNormalized":{"deltaOf":"reasoning:1","blocks":[{"kind":"reasoning","markdown":"thinking"}]},"update":{"sessionUpdate":"agent_thought_chunk"}}}'::jsonb),
+				('acp-c-close-2', $1, $2, 'specq', false, 'acp.update', 2, $4, $4,
+				'{"data":{"fleetNormalized":{"closes":["reasoning:1"],"blocks":[{"kind":"reasoning","markdown":"thinking"}]},"update":{"sessionUpdate":"tool_call","toolCallId":"tc-1","title":"read_file"}}}'::jsonb)`,
+			exec, sess, deltaAt, closeAt)
+		if err := e.app.store.Write(e.ctx, nil, []string{"execution:" + exec}, func(q *Request) error {
+			return cleanupClosedDeltas(q, exec)
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var remainingDeltas int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM event WHERE execution_id = $1 AND delta`, exec).Scan(&remainingDeltas); err != nil || remainingDeltas != 0 {
+			t.Fatalf("expected closed deltas deleted from event, got %d (%v)", remainingDeltas, err)
+		}
+
+		var reply contract.ExecutionStatusReply
+		e.opInto(t, "execution_status", doc{"executionId": exec}, e.ownerHeaders(), &reply)
+		act := reply.Activity
+		if act == nil {
+			t.Fatal("expected activity")
+		}
+		var gotDelta string
+		if err := json.Unmarshal(act.LastDeltaAt.Value, &gotDelta); err != nil || gotDelta != deltaAt.Format(time.RFC3339) {
+			t.Fatalf("lastDeltaAt after compaction = %+v (%v), want %s", act.LastDeltaAt, err, deltaAt.Format(time.RFC3339))
+		}
+		var action contract.ExecutionActivityAction
+		if err := json.Unmarshal(act.LastAction.Value, &action); err != nil || action.Type != "tool" || action.Name != "read_file" {
+			t.Fatalf("in-flight ACP lastAction = %+v (%v), want {tool read_file}", act.LastAction, err)
+		}
+	})
+
+	t.Run("in-flight Claude tool_use and diagnostic block exclusion", func(t *testing.T) {
+		const sess, exec = "claude-inflight-sess", "claude-inflight-exec"
+		lifecycleSQL(t, e, `INSERT INTO session(id, project_id) VALUES ($1, 'specq')`, sess)
+		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, session_id, project_id, host_id, harness, started_at, last_seen_at, data)
+			VALUES ($1, 'agent_run', 'running', 'confirmed', $2, 'specq', $3, 'claude', $4, $5, '{}')`,
+			exec, sess, host, now.Add(-time.Minute), now)
+		// Real completed tool, synthetic diagnostic failed tool blocks, then in-flight Claude tool_use.
+		lifecycleSQL(t, e, `INSERT INTO event(id, execution_id, session_id, project_id, delta, type, event_seq, at, updated_at, payload)
+			VALUES
+			('cl-ev-1', $1, $2, 'specq', false, 'user', 1, $3, $3,
+				'{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"Read","state":"completed"}]}}}'::jsonb),
+			('cl-ev-2', $1, $2, 'specq', false, 'unparsed', 2, $4, $4,
+				'{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"unparsed","state":"failed"}]}}}'::jsonb),
+			('cl-ev-3', $1, $2, 'specq', false, 'turn.failed', 3, $5, $5,
+				'{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"turn.failed","state":"failed"}]}}}'::jsonb),
+			('cl-ev-4', $1, $2, 'specq', false, 'result', 4, $6, $6,
+				'{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"result","state":"failed"}]}}}'::jsonb),
+			('cl-ev-5', $1, $2, 'specq', false, 'assistant', 5, $7, $7,
+				'{"data":{"fleetNormalized":{"blocks":[]},"message":{"content":[{"type":"tool_use","id":"tu-1","name":"Bash","input":{"command":"ls"}}]}}}'::jsonb)`,
+			exec, sess, now.Add(-30*time.Second), now.Add(-25*time.Second), now.Add(-20*time.Second), now.Add(-15*time.Second), now.Add(-5*time.Second))
+
+		var reply contract.ExecutionStatusReply
+		e.opInto(t, "execution_status", doc{"executionId": exec}, e.ownerHeaders(), &reply)
+		act := reply.Activity
+		if act == nil {
+			t.Fatal("expected activity")
+		}
+		var tools contract.ExecutionActivityTools
+		if err := json.Unmarshal(act.ToolsCompletedThisRun.Value, &tools); err != nil {
+			t.Fatal(err)
+		}
+		if tools.Total != 1 || tools.ByName["Read"] != 1 {
+			t.Fatalf("toolsCompletedThisRun = %+v, want only real tool Read=1 (diagnostic blocks excluded)", tools)
+		}
+		var action contract.ExecutionActivityAction
+		if err := json.Unmarshal(act.LastAction.Value, &action); err != nil || action.Type != "tool" || action.Name != "Bash" {
+			t.Fatalf("in-flight Claude lastAction = %+v (%v), want {tool Bash}", act.LastAction, err)
+		}
+	})
 }
 
 // Requirement: SilentNativeTurns (1h stop) and RulesStuckExecutions (30m stuck rule) share fleet_run_activity,
@@ -299,6 +414,7 @@ func TestFleetRunActivitySharedStallRules(t *testing.T) {
 
 	cases := []struct {
 		id         string
+		kind       string
 		delta      bool
 		eventType  string
 		eventAt    time.Time
@@ -307,49 +423,59 @@ func TestFleetRunActivitySharedStallRules(t *testing.T) {
 		wantStuck  bool
 	}{
 		{
-			id: "recent-item", delta: false, eventType: "item.completed", eventAt: recent,
+			id: "recent-item", kind: "agent_run", delta: false, eventType: "item.completed", eventAt: recent,
 			payload: `{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"evaluate","state":"completed"}]}}}`,
 			wantSilent: false, wantStuck: false,
 		},
 		{
-			id: "old-item", delta: false, eventType: "item.completed", eventAt: old,
+			id: "old-item", kind: "agent_run", delta: false, eventType: "item.completed", eventAt: old,
 			payload: `{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"evaluate","state":"completed"}]}}}`,
 			wantSilent: true, wantStuck: true,
 		},
 		{
-			id: "recent-limit-reading", delta: false, eventType: "limit_reading", eventAt: recent,
+			id: "recent-limit-reading", kind: "agent_run", delta: false, eventType: "limit_reading", eventAt: recent,
 			payload: `{"data":{"fleetNormalized":{}}}`,
 			wantSilent: true, wantStuck: true,
 		},
 		{
-			id: "recent-steer-result", delta: false, eventType: "steer.result", eventAt: recent,
+			id: "recent-steer-result", kind: "agent_run", delta: false, eventType: "steer.result", eventAt: recent,
 			payload: `{"data":{"fleetNormalized":{}}}`,
 			wantSilent: true, wantStuck: true,
 		},
 		{
-			id: "recent-protocol-write", delta: false, eventType: "protocol.write", eventAt: recent,
+			id: "recent-protocol-write", kind: "agent_run", delta: false, eventType: "protocol.write", eventAt: recent,
 			payload: `{"data":{"fleetNormalized":{}}}`,
 			wantSilent: true, wantStuck: true,
 		},
 		{
-			id: "recent-resource-obs", delta: false, eventType: "resource.observation", eventAt: recent,
+			id: "recent-resource-obs", kind: "agent_run", delta: false, eventType: "resource.observation", eventAt: recent,
 			payload: `{"data":{"fleetNormalized":{}}}`,
 			wantSilent: true, wantStuck: true,
 		},
 		{
-			id: "recent-worktree-obs", delta: false, eventType: "worktree.observation", eventAt: recent,
+			id: "recent-worktree-obs", kind: "agent_run", delta: false, eventType: "worktree.observation", eventAt: recent,
 			payload: `{"data":{"dirty":true}}`,
 			wantSilent: true, wantStuck: true,
 		},
 		{
-			id: "recent-acp-thought-delta", delta: true, eventType: "acp.update", eventAt: recent,
+			id: "recent-acp-thought-delta", kind: "agent_run", delta: true, eventType: "acp.update", eventAt: recent,
 			payload: `{"data":{"fleetNormalized":{"deltaOf":"reasoning:1"},"update":{"sessionUpdate":"agent_thought_chunk"}}}`,
 			wantSilent: false, wantStuck: false,
 		},
 		{
-			id: "old-open-action-no-delay", delta: false, eventType: "acp.update", eventAt: old,
+			id: "old-open-action-no-delay", kind: "agent_run", delta: false, eventType: "acp.update", eventAt: old,
 			payload: `{"data":{"fleetNormalized":{"blocks":[{"kind":"tool","name":"Bash","state":"running"}]},"update":{"sessionUpdate":"tool_call"}}}`,
 			wantSilent: true, wantStuck: true,
+		},
+		{
+			id: "host-job-recent-readiness", kind: "host_job", delta: false, eventType: "readiness", eventAt: recent,
+			payload: `{"data":{"checks":[]}}`,
+			wantSilent: false, wantStuck: false,
+		},
+		{
+			id: "host-job-only-resource-obs", kind: "host_job", delta: false, eventType: "resource.observation", eventAt: recent,
+			payload: `{"data":{}}`,
+			wantSilent: false, wantStuck: true,
 		},
 	}
 
@@ -357,8 +483,8 @@ func TestFleetRunActivitySharedStallRules(t *testing.T) {
 	for _, tc := range cases {
 		activeIDs = append(activeIDs, tc.id)
 		lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, project_id, host_id, harness, started_at, last_seen_at, data)
-			VALUES ($1, 'agent_run', 'running', 'confirmed', 'specq', $2, 'codex', $3, $4, '{}')`,
-			tc.id, host, old, now)
+			VALUES ($1, $2::execution_kind, 'running', 'confirmed', 'specq', $3, 'codex', $4, $5, '{}')`,
+			tc.id, tc.kind, host, old, now)
 		lifecycleSQL(t, e, `INSERT INTO event(id, execution_id, project_id, delta, type, event_seq, at, updated_at, payload)
 			VALUES ($1, $2, 'specq', $3, $4, 1, $5, $5, $6::jsonb)`,
 			"ev-"+tc.id, tc.id, tc.delta, tc.eventType, tc.eventAt, tc.payload)

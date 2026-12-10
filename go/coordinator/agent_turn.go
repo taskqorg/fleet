@@ -1717,11 +1717,21 @@ func signalMissing(reason string) contract.ActivitySignal {
 	return contract.ActivitySignal{Missing: ptr(reason)}
 }
 
+func isSyntheticDiagnosticToolEvent(row db.ExecutionActivityRowsRow) bool {
+	if row.Type == "unparsed" || strings.HasSuffix(row.Type, ".failed") || row.Type == "result" {
+		return true
+	}
+	return row.Type == "item.completed" && row.ItemType == "error"
+}
+
 func lastActionFromRow(row db.ExecutionActivityRowsRow, blocks []activityBlockMeta) contract.ExecutionActivityAction {
 	for i := len(blocks) - 1; i >= 0; i-- {
 		if blocks[i].Kind == "tool" && blocks[i].Name != "" {
 			return contract.ExecutionActivityAction{Type: "tool", Name: blocks[i].Name}
 		}
+	}
+	if row.InFlightTool != "" {
+		return contract.ExecutionActivityAction{Type: "tool", Name: row.InFlightTool}
 	}
 	if row.AcpUpdate != "" {
 		return contract.ExecutionActivityAction{Type: row.Type, Name: row.AcpUpdate}
@@ -1787,7 +1797,7 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 		lastAction = lastActionFromRow(row, blocks)
 		lastActionAt = at
 		hasLastAction = true
-		if !row.Delta {
+		if !row.Delta && !isSyntheticDiagnosticToolEvent(row) {
 			for _, b := range blocks {
 				if b.Kind == "tool" && (b.State == "completed" || b.State == "failed") && b.Name != "" {
 					toolsTotal++
@@ -1797,6 +1807,18 @@ func buildExecutionActivity(q *Request, e *agentExecution, now time.Time) (contr
 					}
 				}
 			}
+		}
+	}
+
+	closedDeltaAt, err := q.db().ExecutionLastClosedDeltaAt(q.ctx(), e.ID)
+	if err != nil {
+		return contract.ExecutionActivity{}, err
+	}
+	if closedDeltaAt.Valid {
+		t := closedDeltaAt.Time.UTC()
+		if !hasDelta || t.After(lastDeltaAt) {
+			hasDelta = true
+			lastDeltaAt = t
 		}
 	}
 
@@ -1887,9 +1909,7 @@ func executionStatus(q *Request, r *contract.ExecutionStatusRequest) (contract.E
 		return rep, err
 	}
 	var stalledProblem *contract.ExecutionStallProblem
-	prob, err := unscoped(q, func() (db.ExecutionStallProblemRow, error) {
-		return q.db().ExecutionStallProblem(q.ctx(), eid)
-	})
+	prob, err := q.db().ExecutionStallProblem(q.ctx(), eid)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return rep, err
 	}

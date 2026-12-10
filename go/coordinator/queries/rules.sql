@@ -9,7 +9,10 @@ SELECT id,host_id,state,capacity_bytes,free_space_warning_bytes FROM store WHERE
 -- A selected step and its run already have an actionable dispatch finding while the reserved child is waiting for placement.
 SELECT e.id,e.project_id,e.host_id,extract(epoch FROM now()-greatest(
  coalesce((SELECT max(d.updated_at) FROM event d
-  WHERE d.execution_id=e.id AND fleet_run_activity(d.type, d.delta, d.payload)), e.started_at),
+  WHERE d.execution_id=e.id AND CASE
+   WHEN e.kind='agent_run' THEN fleet_run_activity(d.type, d.delta, d.payload)
+   ELSE NOT d.delta AND d.type <> 'resource.observation'
+  END), e.started_at),
  CASE WHEN e.kind IN ('pipeline_run','pipeline_step') THEN (
   SELECT to_timestamp(max(p.dispatch_handed_off_at_ms) / 1000.0) FROM pipeline_step p
   WHERE p.run_id=CASE WHEN e.kind='pipeline_run' THEN e.id ELSE e.parent_execution_id END

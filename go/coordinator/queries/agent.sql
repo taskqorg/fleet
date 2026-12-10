@@ -155,6 +155,24 @@ SELECT
  coalesce(ev.at, ev.updated_at)::timestamptz AS at,
  coalesce(ev.payload->'data'->'update'->>'sessionUpdate', '')::text AS acp_update,
  coalesce(ev.payload->'data'->'item'->>'type', '')::text AS item_type,
+ coalesce(
+  nullif(ev.payload->'data'->'update'->>'title', ''),
+  nullif(ev.payload->'data'->'update'->>'name', ''),
+  (
+   SELECT c->>'name'
+   FROM jsonb_array_elements(
+    CASE
+     WHEN jsonb_typeof(ev.payload->'data'->'message'->'content') = 'array' THEN ev.payload->'data'->'message'->'content'
+     WHEN jsonb_typeof(ev.payload->'data'->'content') = 'array' THEN ev.payload->'data'->'content'
+     ELSE '[]'::jsonb
+    END
+   ) WITH ORDINALITY AS t(c, ord)
+   WHERE c->>'type' = 'tool_use' AND coalesce(c->>'name', '') <> ''
+   ORDER BY ord DESC
+   LIMIT 1
+  ),
+  ''
+ )::text AS in_flight_tool,
  coalesce((
   SELECT jsonb_agg(jsonb_build_object(
    'kind', coalesce(b->>'kind', ''),
@@ -171,6 +189,14 @@ FROM event ev
 WHERE ev.execution_id = @execution_id::text
  AND fleet_run_activity(ev.type, ev.delta, ev.payload)
 ORDER BY ev.seq ASC;
+
+-- name: ExecutionLastClosedDeltaAt :one
+-- Latest timestamp of compacted stream delta chunks for an execution (preserves lastDeltaAt after cleanupClosedDeltas).
+SELECT max(event_at)::timestamptz AS at
+FROM closed_delta_identity
+WHERE execution_id = @execution_id::text
+ AND event_at IS NOT NULL
+ AND event_type NOT IN ('protocol.write', 'limit_reading', 'steer.result', 'resource.observation');
 
 -- name: ExecutionHostObservation :one
 -- Host liveness observation for an execution's assigned host.

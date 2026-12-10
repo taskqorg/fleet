@@ -7,6 +7,8 @@ import (
 	"math"
 
 	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // rawObject: an open JSON object (a host's event, its data, a profile) read field by field with its exact keys.
@@ -224,6 +226,7 @@ func cleanupClosedDeltas(q *Request, executionID string) error {
 		return nil
 	}
 	ids, seqs, hashes, types := []string{}, []int64{}, []string{}, []string{}
+	ats := []pgtype.Timestamptz{}
 	for _, e := range chunks {
 		ids = append(ids, e.ID)
 		var seq int64
@@ -233,8 +236,13 @@ func cleanupClosedDeltas(q *Request, executionID string) error {
 		seqs = append(seqs, seq)
 		hashes = append(hashes, frameHash(eventFrameOf(e).value()))
 		types = append(types, deref(e.Type))
+		at := e.UpdatedAt
+		if e.At != nil {
+			at = *e.At
+		}
+		ats = append(ats, tstz(at))
 	}
-	if err := q.db().EventsClosedIdentityInsert(q.ctx(), db.EventsClosedIdentityInsertParams{Ids: ids, ExecutionID: executionID, Seqs: seqs, Digests: hashes, Types: types}); err != nil {
+	if err := q.db().EventsClosedIdentityInsert(q.ctx(), db.EventsClosedIdentityInsertParams{Ids: ids, ExecutionID: executionID, Seqs: seqs, Digests: hashes, Types: types, Ats: ats}); err != nil {
 		return err
 	}
 	return q.db().EventsDeltasDelete(q.ctx(), ids)
