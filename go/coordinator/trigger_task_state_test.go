@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
@@ -97,5 +100,123 @@ func TestTaskStateWakes(t *testing.T) {
 		if got := taskStateWakes(c.state, c.needsStart); got != c.want {
 			t.Errorf("taskStateWakes(%q, %v) = %v, want %v", c.state, c.needsStart, got, c.want)
 		}
+	}
+}
+
+// T-FLT-822: backlog pages can show a historical wait long after the task
+// closes. Neither an already delivered wait nor a later superseded wait
+// should wake the target, even after the PM's debounce window.
+func TestFocusPassSkipsTerminalTaskWaits(t *testing.T) {
+	for _, target := range []string{"sessionId", "botId"} {
+		t.Run(target, func(t *testing.T) {
+			e := openTestCoordinator(t, false)
+			owner := e.ownerHeaders()
+			targetID := newID()
+			if target == "sessionId" {
+				var session contract.SessionStartReply
+				e.opInto(t, "session_start", doc{"projectId": "specq", "profileId": "pm", "requestId": newID()}, owner, &session)
+				targetID = session.SessionId
+			} else {
+				var bot contract.BotSettingsSaveReply
+				e.opInto(t, "bot_settings_save", doc{"botId": targetID, "projectId": "specq", "baseRevision": 0,
+					"settings": doc{"name": "Focus watcher", "purpose": "Check focus changes", "profileId": "pm"}}, owner, &bot)
+			}
+			lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state) VALUES
+				('closing','specq','Closing','in_progress'), ('other','specq','Other','in_progress')`)
+			id := newID()
+			var saved contract.TriggerSaveReply
+			e.opInto(t, "trigger_save", doc{"id": id, target: targetID, "baseRevision": 0,
+				"settings": doc{"name": "Focus changes", "when": "every", "everyMs": 120000, "enabled": true,
+					"ifChanged": []string{"task", "question", "execution"}}}, owner, &saved)
+			cursor := func() int64 {
+				t.Helper()
+				var seq int64
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT change_cursor FROM trigger WHERE id=$1", id).Scan(&seq); err != nil {
+					t.Fatal(err)
+				}
+				return seq
+			}
+			readWakes := func() []string {
+				t.Helper()
+				rows, err := e.ownerStore.pool.Query(e.ctx, `
+					SELECT text FROM message WHERE payload->>'triggerId' = $1
+					UNION ALL
+					SELECT text FROM queued_message WHERE payload->>'triggerId' = $1 AND state = 'queued'`, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatal(err)
+				}
+				return lines
+			}
+			next := time.Now().Add(3 * time.Minute)
+			pass := func() {
+				t.Helper()
+				if err := triggerPass(e.ctx, e.app, next); err != nil {
+					t.Fatal(err)
+				}
+				next = next.Add(3 * time.Minute)
+			}
+			start := cursor()
+			lifecycleSQL(t, e, `UPDATE task SET state='waiting', wait_reason='first wait' WHERE id='closing'`)
+			pass()
+			first := readWakes()
+			if len(first) != 1 || !strings.Contains(first[0], "task closing now waiting") {
+				t.Fatalf("fresh wait receipts = %q", first)
+			}
+
+			fillPage := func() {
+				t.Helper()
+				lifecycleSQL(t, e, `INSERT INTO change(kind,id,project_id,op)
+					SELECT 'activity', n::text, 'specq', 'I' FROM generate_series(1,499) n`)
+			}
+			fillPage()
+			lifecycleSQL(t, e, `UPDATE task SET wait_reason='second wait' WHERE id='closing'`)
+			fillPage()
+			lifecycleSQL(t, e, `UPDATE task SET state='completed', wait_reason=NULL WHERE id='closing'`)
+			lifecycleSQL(t, e, `INSERT INTO question(id,task_id,project_id,kind,state,text,asked_by)
+				VALUES ('still-open','closing','specq','operator_decision','open','A distinct question',$1)`, testOwnerEmail)
+			lifecycleSQL(t, e, `INSERT INTO execution(id,task_id,project_id,kind,state,observation,problem)
+				VALUES ('failed-run','closing','specq','agent_run','failed','confirmed','A distinct failure')`)
+			lifecycleSQL(t, e, `UPDATE task SET state='waiting', wait_reason='fresh unrelated wait' WHERE id='other'`)
+
+			// Force the retained receipt and both historical rows to be reconsidered,
+			// as when a shared scan or a retry begins at an earlier cursor.
+			lifecycleSQL(t, e, `UPDATE trigger SET change_cursor=$2 WHERE id=$1`, id, start)
+			last := start
+			for page := 1; page <= 2; page++ {
+				pass()
+				if got := readWakes(); len(got) != 1 {
+					t.Fatalf("stale page %d woke the target: %q", page, got)
+				}
+				consumed := cursor()
+				if consumed == last {
+					t.Fatalf("cursor stalled at %d on stale page %d", last, page)
+				}
+				last = consumed
+			}
+			pass()
+			wakes := readWakes()
+			if len(wakes) != 3 {
+				t.Fatalf("expected the original wait and two new subject wakes, got %q", wakes)
+			}
+			for _, line := range wakes {
+				if strings.Contains(line, "task closing now completed") {
+					if strings.Contains(line, "task closing now waiting") ||
+						!strings.Contains(line, "question still-open on task closing") ||
+						!strings.Contains(line, "execution failed-run failed") {
+						t.Fatalf("completion subject lost or included stale signals: %q", line)
+					}
+				}
+			}
+			all := strings.Join(wakes, "\n")
+			for _, signal := range []string{"task closing now completed", "task other now waiting"} {
+				if !strings.Contains(all, signal) {
+					t.Errorf("missing %q in %q", signal, wakes)
+				}
+			}
+		})
 	}
 }
