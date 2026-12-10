@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -76,6 +77,12 @@ func closedChangeProblemQuestionID(q *Request, p db.Problem) (string, error) {
 	return "", nil
 }
 
+func isDefinitiveForge4xx(err error) bool {
+	var he *HTTPError
+	return errors.As(err, &he) && he.Code >= 400 && he.Code < 500 &&
+		he.Code != http.StatusRequestTimeout && he.Code != http.StatusTooManyRequests
+}
+
 func problemMatchesClosedChange(q *Request, open db.Problem, changeKey string) bool {
 	var d map[string]string
 	_ = json.Unmarshal(open.Data, &d)
@@ -85,11 +92,14 @@ func problemMatchesClosedChange(q *Request, open db.Problem, changeKey string) b
 	if d["change"] == changeKey {
 		return true
 	}
-	if d["change"] == "" && open.QuestionID != nil {
+	if d["change"] == "" {
+		if open.QuestionID == nil {
+			return true
+		}
 		if row, err := q.db().TaskQuestion(q.ctx(), *open.QuestionID); err == nil {
 			var qd workStallDecision
 			_ = json.Unmarshal(row.Data, &qd)
-			if qd.ClosedChange != nil && qd.ClosedChange.Change == changeKey {
+			if (qd.ClosedChange != nil && qd.ClosedChange.Change == changeKey) || isLegacyClosedChangeQuestion(row) {
 				return true
 			}
 		}
@@ -118,23 +128,41 @@ func closeSupersededClosedChangeProblem(ctx context.Context, a *App, target deli
 		return
 	}
 	cause := taskRecoveryCause(id, deliveryRecoveryCause)
-	var stale bool
+	var staleProblem bool
+	var staleReopen *closedChangeRecord
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		open, err := q.db().ProblemOpenGet(q.ctx(), cause)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
+		if open, err := q.db().ProblemOpenGet(q.ctx(), cause); err == nil {
+			staleProblem = problemMatchesClosedChange(q, open, target.key())
+		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		stale = problemMatchesClosedChange(q, open, target.key())
+		if raw, err := q.db().DeliveryClosedDecisionRecord(q.ctx(), db.DeliveryClosedDecisionRecordParams{
+			TaskTarget: "task:" + id, Change: target.key(),
+		}); err == nil {
+			var rec closedChangeRecord
+			if json.Unmarshal(raw, &rec) == nil && rec.Action == closedActionReopen &&
+				(rec.ReopenState == closedReopenPending || rec.ReopenState == closedReopenUnconfirmed) {
+				staleReopen = &rec
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		return nil
-	}); err != nil || !stale {
+	}); err != nil || (!staleProblem && staleReopen == nil) {
 		return
 	}
+	project := deref(target.worker.ProjectID)
 	_ = a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
 			return err
+		}
+		if staleReopen != nil {
+			rec := *staleReopen
+			rec.ReopenState = closedReopenFailed
+			rec.ReopenError = "A newer published change has superseded this closed change"
+			if err := audit(q, "task:"+id, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: &project, Reason: rec.ReopenError}); err != nil {
+				return err
+			}
 		}
 		return closeSupersededClosedChangeProblemInTx(q, id, target.key())
 	})
@@ -507,8 +535,7 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 		// Settle an unconfirmed GitLab reopen using a fresh uncached MR read, never the 30s poll cache.
 		if live, err := readLiveGitLabMR(ctx, a, project, &cc); err != nil {
 			reopenErr = err
-			var he *HTTPError
-			if !errors.As(err, &he) || he.Code < 400 || he.Code >= 500 {
+			if !isDefinitiveForge4xx(err) {
 				unconfirmed = true
 			}
 		} else if err := applyLiveGitLabMR(&o, live, &cc); err != nil {
@@ -521,9 +548,8 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 		switch {
 		case readErr != nil:
 			reopenErr = readErr
-			var he *HTTPError
-			if errors.As(readErr, &he) && he.Code >= 400 && he.Code < 500 {
-				// Definite 4xx (such as 404 MR deleted): terminal refusal, not transient.
+			if isDefinitiveForge4xx(readErr) {
+				// Definite 4xx (such as 400/404/422): terminal refusal, not transient.
 			} else if rec.ReopenState == closedReopenUnconfirmed {
 				unconfirmed = true
 			} else {
@@ -598,6 +624,23 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 				return err
 			}
 			return deliveryRecoveryProblemWith(q, t, target, latest, o, deliveryClosed, "The forge refused to reopen the closed change: "+reopenErr.Error())
+		}
+		if cc.Repo != "" && cc.Provider != "" && cc.Host != "" && workerNumber(cc.Number) > 0 {
+			newer, err := q.db().DeliveryTaskNewerChange(q.ctx(), db.DeliveryTaskNewerChangeParams{
+				Repo: cc.Repo, ProjectID: deref(t.ProjectID), TaskID: t.ID,
+				Provider: cc.Provider, Host: cc.Host, Number: workerNumber(cc.Number),
+			})
+			if err != nil {
+				return err
+			}
+			if newer {
+				rec.ReopenState = closedReopenFailed
+				rec.ReopenError = "A newer published change has superseded this closed change"
+				if err := audit(q, "task:"+t.ID, "delivery-closed-decision", nil, rec, auditExtra{ProjectID: t.ProjectID, Reason: rec.ReopenError}); err != nil {
+					return err
+				}
+				return closeSupersededClosedChangeProblemInTx(q, t.ID, target.key())
+			}
 		}
 		rec.ReopenState = closedReopenReopened
 		rec.Reopened = true
@@ -698,8 +741,7 @@ func reopenClosedChangeOnForge(ctx context.Context, a *App, project string, cc *
 	}
 	liveMR, err := readLiveGitLabMR(ctx, a, project, cc)
 	if err != nil {
-		var he *HTTPError
-		if errors.As(err, &he) && he.Code >= 400 && he.Code < 500 {
+		if isDefinitiveForge4xx(err) {
 			return err
 		}
 		return closedReopenPendingErr{err: err}
@@ -732,8 +774,7 @@ func reopenClosedChangeOnForge(ctx context.Context, a *App, project string, cc *
 		"mr_iid":     cc.Number,
 	}, 0)
 	if err != nil {
-		var he *HTTPError
-		if errors.As(err, &he) && he.Code >= 400 && he.Code < 500 {
+		if isDefinitiveForge4xx(err) {
 			return err
 		}
 		return closedReopenUnconfirmedErr{err: err}

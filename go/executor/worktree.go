@@ -344,12 +344,15 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 			}
 			args = append(args, *wt.BaseRef)
 		} else if wt.BaseRef != nil {
-			if wt.StartFromOrigin != nil && *wt.StartFromOrigin && strings.HasPrefix(*wt.BaseRef, "origin/") {
-				if err = fetchOriginBranch(top, project, strings.TrimPrefix(*wt.BaseRef, "origin/")); err != nil {
+			baseRef := *wt.BaseRef
+			if wt.StartFromOrigin != nil && *wt.StartFromOrigin && strings.HasPrefix(baseRef, "origin/") {
+				branch := strings.TrimPrefix(baseRef, "origin/")
+				if err = fetchOriginBranch(top, project, branch); err != nil {
 					return
 				}
+				baseRef = "refs/remotes/origin/" + branch
 			}
-			args = append(args, *wt.BaseRef)
+			args = append(args, baseRef)
 		} else if wt.StartFromOrigin != nil && *wt.StartFromOrigin && gitFetch(top, project) {
 			def := "main"
 			if repos := project.Repos; len(repos) > 0 && repos[0].DefaultBranch != nil {

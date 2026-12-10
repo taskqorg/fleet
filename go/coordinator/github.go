@@ -535,7 +535,8 @@ func readForgeGateway(ctx context.Context, a *App, provider, connection, project
 			if provider == "github" && deref(line.ErrorCode) == "unknown-tool" {
 				return nil, reply, fmt.Errorf("github %s: %w: connection %s lacks it (connections_set_tools)", tool, errNotGranted, connection)
 			}
-			if provider == "gitlab" && gitlabJobAccessLost(int(line.Status)) {
+			if provider == "gitlab" && (gitlabJobAccessLost(int(line.Status)) ||
+				(line.Status >= 400 && line.Status < 500 && line.Status != http.StatusRequestTimeout && line.Status != http.StatusTooManyRequests)) {
 				return nil, reply, fail(int(line.Status), fmt.Sprintf("GitLab %s: HTTP %d", tool, line.Status))
 			}
 			return nil, reply, fmt.Errorf("%s %s: %s %d", provider, tool, deref(line.ErrorCode), line.Status)
