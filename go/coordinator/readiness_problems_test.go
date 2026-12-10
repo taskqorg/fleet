@@ -33,7 +33,8 @@ func TestAntigravitySandboxProbeThreeValueAndSkipReason(t *testing.T) {
 	// 1. Cold start: not-measured with since 13:10 UTC.
 	since := time.Date(2026, 12, 10, 13, 10, 0, 0, time.UTC).UnixMilli()
 	measuring := contract.ReadinessProbeStateNotMeasured
-	poll(&contract.AntigravitySandboxProbe{State: &measuring, Since: &since})
+	detail := "the probe turn did not create one commit on the scratch branch"
+	poll(&contract.AntigravitySandboxProbe{State: &measuring, Since: &since, Detail: &detail})
 
 	// Must NOT open a Problem while measuring.
 	var count int
@@ -62,6 +63,9 @@ func TestAntigravitySandboxProbeThreeValueAndSkipReason(t *testing.T) {
 	}
 	if found == nil || found.SandboxWriteProof == nil || found.SandboxWriteProof.State != "not-measured" || found.SandboxWriteProof.Since == nil || *found.SandboxWriteProof.Since != since {
 		t.Fatalf("hosts_list sandboxWriteProof = %+v, want not-measured since %d", found, since)
+	}
+	if got := deref(found.SandboxWriteProof.Detail); got != detail {
+		t.Fatalf("hosts_list sandboxWriteProof detail = %q, want %q", got, detail)
 	}
 
 	// Dispatch context records sandboxMeasuring and NOT sandboxRefused.
