@@ -105,7 +105,9 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		if p.Severity == string(contract.ProblemSeverityCritical) {
 			threshold = problemCriticalSLA
 		}
-		hasAction := p.Phase != "new" || strings.TrimSpace(p.Note) != "" || strings.TrimSpace(p.Work) != ""
+		// D2 counting action: phase change (excluding Fleet-assigned stuck) or work linked.
+		// A note alone does not count.
+		hasAction := (p.Phase != "new" && p.Phase != "stuck") || strings.TrimSpace(p.Work) != ""
 		reason := readerUnavailableReason(p.OwnerPaused, p.OwnerStopped, hasAction, p.ReaderSince.Time, now, threshold)
 		if reason == "" {
 			continue
@@ -154,7 +156,7 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		if !criticalPastDeadline {
 			groupedIDs[p.ID] = true
 		}
-		if reason == "paused" && p.Source == "task-recovery" {
+		if p.Source == "task-recovery" {
 			actions, allBlocked, err := evaluateTaskRecoveryAllBlocked(q, dbProblemFromAddressee(p))
 			if err != nil {
 				return nil, err
@@ -171,10 +173,26 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 				}); err != nil {
 					return nil, err
 				}
+				// D4: a Problem with no eligible action becomes one held task against its rule.
+				if strings.TrimSpace(p.Work) == "" {
+					ruleKey := readerWatchNoActionRuleKey(p)
+					taskCode, err := ensureProblemHeldTask(q, "Reader watch: no eligible action for "+ruleKey,
+						fmt.Sprintf("Resolve blocked rule %s (%s): %s", ruleKey, code, note))
+					if err != nil {
+						return nil, err
+					}
+					if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Work: &taskCode}); err != nil {
+						return nil, err
+					}
+					if err := audit(q, "problem:"+code, "work", p.Work, taskCode, auditExtra{ProjectID: p.ProjectID}); err != nil {
+						return nil, err
+					}
+				}
 				addGroup("recovery-blocked", botName, code, "", fmt.Sprintf("%s (%s): %s", code, botName, note), !personPaused)
 				continue
 			}
 		}
+		// D4: a miss where a counting action was eligible stays with the duty bot (never asks the owner).
 		addGroup(reason, botName, code, "", "", reason == "paused" && !personPaused)
 	}
 
@@ -266,11 +284,8 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		}
 		text := formatReaderUnavailableText(causeKey, g)
 		totalItems := int64(len(g.problemCodes) + len(g.questionCodes))
-		severity := contract.ProblemSeverityCritical
-		if (causeKey == "paused" || causeKey == "recovery-blocked") && !g.hasNonPersonPause {
-			// Paused by a person: update the Problem in place (Home and bot screen show it) without escalating a question.
-			severity = contract.ProblemSeverityNormal
-		}
+		// D4: reader-watch is never routed to HAL0 and never creates an owner question.
+		severity := contract.ProblemSeverityNormal
 		payload := struct {
 			Reason        string   `json:"reason"`
 			Bots          []string `json:"bots"`
@@ -316,26 +331,19 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 			if err != nil {
 				return nil, err
 			}
-			if severity == contract.ProblemSeverityNormal {
-				// A person-only pause asks nothing: withdraw any lingering open question from prior state.
-				openRows, err := q.db().ProblemOpenQuestions(q.ctx(), db.ProblemOpenQuestionsParams{
-					ProblemID: fresh.ID, QuestionID: fresh.QuestionID,
-				})
-				if err != nil {
-					return nil, err
+			// D4: reader-watch never creates or keeps an owner question.
+			openRows, err := q.db().ProblemOpenQuestions(q.ctx(), db.ProblemOpenQuestionsParams{
+				ProblemID: fresh.ID, QuestionID: fresh.QuestionID,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if len(openRows) > 0 {
+				ids := make([]string, 0, len(openRows))
+				for _, row := range openRows {
+					ids = append(ids, row.ID)
 				}
-				if len(openRows) > 0 {
-					ids := make([]string, 0, len(openRows))
-					for _, row := range openRows {
-						ids = append(ids, row.ID)
-					}
-					if err := questionsWithdrawReason(q, ids, "paused-by-person"); err != nil {
-						return nil, err
-					}
-				}
-			} else {
-				// Reconcile any existing open question in place (strip volatile text, attach cause, withdraw duplicates).
-				if err := syncOpenCauseQuestion(q, fresh, formatReaderUnavailableQuestionText(fresh)); err != nil {
+				if err := questionsWithdrawReason(q, ids, "reader-watch-no-owner-question"); err != nil {
 					return nil, err
 				}
 			}
@@ -358,6 +366,16 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		}
 	}
 	return groupedIDs, nil
+}
+
+func readerWatchNoActionRuleKey(p db.ProblemsBotAddresseesRow) string {
+	if strings.HasPrefix(p.Cause, "problem:task-recovery:") {
+		parts := strings.Split(p.Cause, ":")
+		if len(parts) >= 4 && parts[3] != "" {
+			return "task-recovery:" + parts[3]
+		}
+	}
+	return firstString(p.Rule, p.Source)
 }
 
 func readerUnavailableReason(paused, stopped, hasAction bool, since, now time.Time, threshold time.Duration) string {

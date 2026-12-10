@@ -49,7 +49,7 @@ func TestReaderAvailabilityPausedSilentAndWithdrawn(t *testing.T) {
 	}
 
 	// 1. Paused addressee with no running fallback duty: two open Problems + one open bot-addressed question
-	// produce ONE grouped critical Problem and ONE owner escalation question, without reassigning owner_bot_id.
+	// produce ONE grouped unowned normal reader-watch Problem and ZERO owner questions (D4), without reassigning owner_bot_id.
 	exec(`INSERT INTO problem (id, cause, source, text, project_id, owner_bot_id, phase)
 	 VALUES ('p-paused-1', 'problem:test:paused-1', 'rules', 'Disk warning 1', 'fleet', 'bot-a', 'new'),
 	        ('p-paused-2', 'problem:test:paused-2', 'rules', 'Disk warning 2', 'fleet', 'bot-b', 'new')`)
@@ -62,16 +62,16 @@ func TestReaderAvailabilityPausedSilentAndWithdrawn(t *testing.T) {
 
 	write(problemsWatch)
 
-	var groupedID string
-	var qid1 *string
+	var groupedID, groupedSeverity string
+	var qid1, groupedOwner *string
 	var groupedText string
 	if err := e.ownerStore.pool.QueryRow(e.ctx,
-		`SELECT id, text, question_id FROM problem WHERE cause = 'problem:reader-unavailable:paused' AND state = 'open'`,
-	).Scan(&groupedID, &groupedText, &qid1); err != nil {
+		`SELECT id, text, question_id, owner_bot_id, severity FROM problem WHERE cause = 'problem:reader-unavailable:paused' AND state = 'open'`,
+	).Scan(&groupedID, &groupedText, &qid1, &groupedOwner, &groupedSeverity); err != nil {
 		t.Fatalf("expected grouped paused Problem: %v", err)
 	}
-	if qid1 == nil || *qid1 == "" {
-		t.Fatalf("expected grouped paused Problem to be escalated to owner, text=%q", groupedText)
+	if qid1 != nil || groupedOwner != nil || groupedSeverity != "normal" {
+		t.Fatalf("reader-watch must be unowned normal with no owner question (D4): qid=%v owner=%v severity=%q", qid1, groupedOwner, groupedSeverity)
 	}
 	if !strings.Contains(groupedText, qCode) || !strings.Contains(groupedText, "2 Problems") {
 		t.Fatalf("expected grouped text to mention 2 Problems and %s, got %q", qCode, groupedText)
@@ -81,28 +81,15 @@ func TestReaderAvailabilityPausedSilentAndWithdrawn(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT owner_bot_id FROM problem WHERE id = 'p-paused-1'`).Scan(&ownerAfter); err != nil || ownerAfter != "bot-a" {
 		t.Fatalf("expected p-paused-1 to keep owner bot-a, got %q (%v)", ownerAfter, err)
 	}
-	// Only one grouped owner escalation was created (not one per item).
+	// Zero owner escalations created by reader-watch (D4).
 	var escCount int
 	if err := e.ownerStore.pool.QueryRow(e.ctx,
 		`SELECT count(*) FROM question WHERE state = 'open' AND addressed_to = $1`, testOwnerEmail,
-	).Scan(&escCount); err != nil || escCount != 1 {
-		t.Fatalf("expected 1 grouped owner escalation, got %d (%v)", escCount, err)
+	).Scan(&escCount); err != nil || escCount != 0 {
+		t.Fatalf("expected 0 owner escalations from reader-watch, got %d (%v)", escCount, err)
 	}
 
-	// 2. Withdrawn escalation while condition still holds is raised again on the next pass, not dropped.
-	write(func(q *Request) error { return questionsWithdraw(q, []string{*qid1}) })
-	write(problemsWatch)
-	var qid2 *string
-	if err := e.ownerStore.pool.QueryRow(e.ctx,
-		`SELECT question_id FROM problem WHERE id = $1`, groupedID,
-	).Scan(&qid2); err != nil {
-		t.Fatalf("read grouped problem after withdrawal: %v", err)
-	}
-	if qid2 == nil || *qid2 == "" || *qid2 == *qid1 {
-		t.Fatalf("expected withdrawn escalation to be re-raised as a new question, old=%v new=%v", qid1, qid2)
-	}
-
-	// 3. Dropped wake without a trigger is recorded in trigger_log.
+	// 2. Dropped wake without a trigger is recorded in trigger_log.
 	if err := e.app.store.Write(e.ctx, nil, []string{"bot:bot-a"}, func(q *Request) error {
 		b, err := readBotFull(q, "bot-a")
 		if err != nil {
@@ -151,8 +138,8 @@ func TestReaderAvailabilityPausedSilentAndWithdrawn(t *testing.T) {
 	).Scan(&silentText, &silentQID); err != nil {
 		t.Fatalf("expected grouped silent Problem: %v", err)
 	}
-	if silentQID == nil || *silentQID == "" {
-		t.Fatalf("expected grouped silent Problem to escalate to owner, text=%q", silentText)
+	if silentQID != nil {
+		t.Fatalf("reader-watch silent Problem must not create an owner question (D4), got %v", silentQID)
 	}
 	if !strings.Contains(silentText, "Backup") || !strings.Contains(silentText, qCode) {
 		t.Fatalf("expected silent Problem text to name Backup and %s, got %q", qCode, silentText)
@@ -213,15 +200,23 @@ func TestPausedOwnerTaskRecoveryAllBlockedEscalatesWithEvidence(t *testing.T) {
 
 	write(problemsWatch)
 
-	var note string
+	var note, work string
 	var rawData []byte
 	if err := e.ownerStore.pool.QueryRow(e.ctx,
-		`SELECT note, data FROM problem WHERE id = 'p-rec-blk'`,
-	).Scan(&note, &rawData); err != nil {
+		`SELECT note, work, data FROM problem WHERE id = 'p-rec-blk'`,
+	).Scan(&note, &work, &rawData); err != nil {
 		t.Fatalf("read recovery problem: %v", err)
 	}
 	if !strings.Contains(note, "HAL0 is paused") || !strings.Contains(note, "blocked") {
 		t.Fatalf("expected recovery Problem note to record paused owner and blockers, got %q", note)
+	}
+	if !strings.HasPrefix(work, "T-") {
+		t.Fatalf("expected no-eligible-action Problem to link a held task as work (D4), got %q", work)
+	}
+	var heldState, heldReason, heldProject string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text, coalesce(pause_reason,''), project_id FROM task WHERE code = $1`, work).
+		Scan(&heldState, &heldReason, &heldProject); err != nil || heldState != "paused" || heldReason != "held" || heldProject != ciProject {
+		t.Fatalf("held task for no-eligible-action Problem: state=%q reason=%q project=%q (%v)", heldState, heldReason, heldProject, err)
 	}
 	var data struct {
 		RecoveryBlocked *recoveryBlockedRecord `json:"recoveryBlocked"`
@@ -237,8 +232,8 @@ func TestPausedOwnerTaskRecoveryAllBlockedEscalatesWithEvidence(t *testing.T) {
 	).Scan(&escText, &escQID); err != nil {
 		t.Fatalf("expected recovery-blocked grouped Problem: %v", err)
 	}
-	if escQID == nil || *escQID == "" {
-		t.Fatalf("expected recovery-blocked Problem to be escalated to owner, text=%q", escText)
+	if escQID != nil {
+		t.Fatalf("recovery-blocked reader-watch Problem must not create an owner question (D4), got %v", escQID)
 	}
 }
 
@@ -515,12 +510,11 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	exec(`UPDATE problem SET state = 'closed', closed_at = now(), close_reason = 'cleared' WHERE id = 'p-hal0-crit'`)
 
 	// Part C: HAL0 timeline replay (counts 64, 65, 66, 67, 65) when pause is NOT set by a person (fleet:burst)
-	// -> exactly ONE question with the same ID & code across all count changes, no volatile count in question text.
+	// -> D4: reader-watch updates the grouped Problem in place and creates ZERO owner questions.
 	exec(`UPDATE bot SET paused_by = 'fleet:burst' WHERE id = 'hal0'`)
 	exec(`INSERT INTO problem (id, cause, source, text, project_id, severity, phase, data)
 	 VALUES ('p-burst-hal0', 'burst:hal0', 'breaker', 'HAL0 burst pause', 'fleet', 'normal', 'new',
 	         jsonb_build_object('bot', 'hal0', 'pausedAt', to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), 'coolMinutes', 30))`)
-	var stableQID, stableQCode, stableQText string
 	for i, n := range timeline {
 		setBacklog(n)
 		write(problemsWatch)
@@ -528,26 +522,13 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 		var totalForCause int
 		if err := e.ownerStore.pool.QueryRow(e.ctx,
 			`SELECT count(*) FROM question WHERE cause = 'problem:reader-unavailable:paused'`,
-		).Scan(&totalForCause); err != nil || totalForCause != 1 {
-			t.Fatalf("burst step %d (count=%d): expected exactly 1 question for paused cause, got %d (%v)", i, n, totalForCause, err)
-		}
-		var qid, code, text string
-		if err := e.ownerStore.pool.QueryRow(e.ctx,
-			`SELECT id, code, text FROM question WHERE cause = 'problem:reader-unavailable:paused' AND state = 'open'`,
-		).Scan(&qid, &code, &text); err != nil {
-			t.Fatalf("burst step %d: read open question: %v", i, err)
-		}
-		if i == 0 {
-			stableQID, stableQCode, stableQText = qid, code, text
-			if strings.Contains(text, "64") {
-				t.Fatalf("expected question text to hold no volatile count, got %q", text)
-			}
-		} else if qid != stableQID || code != stableQCode || text != stableQText {
-			t.Fatalf("burst step %d (count=%d): expected same question (%s %s), got (%s %s) text=%q", i, n, stableQID, stableQCode, qid, code, text)
+		).Scan(&totalForCause); err != nil || totalForCause != 0 {
+			t.Fatalf("burst step %d (count=%d): expected 0 owner questions for reader-watch paused cause (D4), got %d (%v)", i, n, totalForCause, err)
 		}
 	}
 
-	// Part D: New cause creates a new question; reopen after clear creates one new question (notifies once).
+	// Part D: Non-reader-watch critical Problem creates one owner question; reopen after clear creates one new question,
+	// and answering a replaced/withdrawn question for the same cause redirects to the current open question.
 	exec(`INSERT INTO problem (id, cause, source, text, project_id, severity, phase, opened_at, phase_at)
 	 VALUES ('p-new-cause', 'problem:test:new-cause', 'rules', 'ClickHouse unreachable', 'fleet', 'critical', 'new',
 	         now() - interval '20 minutes', now() - interval '20 minutes')`)
@@ -555,89 +536,56 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	var newCauseQID string
 	if err := e.ownerStore.pool.QueryRow(e.ctx,
 		`SELECT id FROM question WHERE cause = 'problem:test:new-cause' AND state = 'open'`,
-	).Scan(&newCauseQID); err != nil || newCauseQID == "" || newCauseQID == stableQID {
+	).Scan(&newCauseQID); err != nil || newCauseQID == "" {
 		t.Fatalf("expected new cause to create a new question, got %q (%v)", newCauseQID, err)
 	}
-	// Clear the paused backlog so problem:reader-unavailable:paused closes and withdraws its question, then reopen.
+	// Clear the paused backlog so problem:reader-unavailable:paused closes, then reopen.
 	setBacklog(0)
 	write(problemsWatch)
-	var closedState, withdrawnState string
+	var closedState string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM problem WHERE id = $1`, pausedProblemID).Scan(&closedState); err != nil || closedState != "closed" {
 		t.Fatalf("expected paused Problem to close when backlog cleared, got %q (%v)", closedState, err)
 	}
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id = $1`, stableQID).Scan(&withdrawnState); err != nil || withdrawnState != "withdrawn" {
-		t.Fatalf("expected question %s to be withdrawn when cause cleared, got %q (%v)", stableQID, withdrawnState, err)
-	}
-	// Reopen after clear: creates one new question for the reopened cause and sets count to 2 (not 66).
 	setBacklog(2)
 	write(problemsWatch)
-	var reopenedQID string
 	var reopenedCount int
 	if err := e.ownerStore.pool.QueryRow(e.ctx,
-		`SELECT p.count, q.id FROM problem p JOIN question q ON q.id = p.question_id
-		 WHERE p.cause = 'problem:reader-unavailable:paused' AND p.state = 'open' AND q.state = 'open'`,
-	).Scan(&reopenedCount, &reopenedQID); err != nil || reopenedQID == "" || reopenedQID == stableQID {
-		t.Fatalf("expected reopen after clear to create one new question, old=%q new=%q (%v)", stableQID, reopenedQID, err)
-	}
-	if reopenedCount != 2 {
-		t.Fatalf("expected reopened Problem count=2, got %d", reopenedCount)
+		`SELECT count FROM problem WHERE cause = 'problem:reader-unavailable:paused' AND state = 'open'`,
+	).Scan(&reopenedCount); err != nil || reopenedCount != 2 {
+		t.Fatalf("expected reopened reader-watch Problem count=2, got %d (%v)", reopenedCount, err)
 	}
 
-	// Part E: Answer sent to a replaced/withdrawn question (stableQID) for the same cause redirects to reopenedQID.
-	var answered contract.QuestionRow
-	e.opInto(t, "questions_answer", doc{"questionId": stableQID, "answer": "Investigating HAL0"}, e.ownerHeaders(), &answered)
-	if answered.Id != reopenedQID || answered.State != "answered" || deref(answered.Answer) != "Investigating HAL0" {
-		t.Fatalf("expected answer to replaced question %s to land on current %s, got %+v", stableQID, reopenedQID, answered)
-	}
-	// Next watchdog pass after answering an unowned grouped question must NOT create another question.
+	// Part E: Answer sent to a replaced/withdrawn question for the same cause redirects to the current open question.
+	exec(`UPDATE problem SET state = 'closed', closed_at = now(), close_reason = 'cleared' WHERE id = 'p-new-cause'`)
+	exec(`UPDATE question SET state = 'withdrawn', updated_at = now() WHERE id = $1`, newCauseQID)
+	exec(`UPDATE problem SET state = 'open', closed_at = NULL, close_reason = NULL, reopened = reopened + 1, question_id = NULL, phase = 'new', phase_at = now() - interval '20 minutes' WHERE id = 'p-new-cause'`)
 	write(problemsWatch)
-	var openAfterAnswer int
+	var reopenedQID string
 	if err := e.ownerStore.pool.QueryRow(e.ctx,
-		`SELECT count(*) FROM question WHERE cause = 'problem:reader-unavailable:paused' AND state = 'open'`,
-	).Scan(&openAfterAnswer); err != nil || openAfterAnswer != 0 {
-		t.Fatalf("expected 0 open questions on next watchdog pass after answering grouped question, got %d (%v)", openAfterAnswer, err)
+		`SELECT id FROM question WHERE cause = 'problem:test:new-cause' AND state = 'open'`,
+	).Scan(&reopenedQID); err != nil || reopenedQID == "" || reopenedQID == newCauseQID {
+		t.Fatalf("expected reopen after clear to create one new question, old=%q new=%q (%v)", newCauseQID, reopenedQID, err)
+	}
+	var answered contract.QuestionRow
+	e.opInto(t, "questions_answer", doc{"questionId": newCauseQID, "answer": "Investigating ClickHouse"}, e.ownerHeaders(), &answered)
+	if answered.Id != reopenedQID || answered.State != "answered" || deref(answered.Answer) != "Investigating ClickHouse" {
+		t.Fatalf("expected answer to replaced question %s to land on current %s, got %+v", newCauseQID, reopenedQID, answered)
 	}
 
-	// Part F: Mixed group (one Fleet-paused bot + one person-paused bot) names only the Fleet-paused bot in the question,
-	// and switching all bots to person-paused withdraws any lingering open question.
+	// Part F: Any lingering open question on a reader-watch Problem is withdrawn on the next pass (D4).
+	exec(`INSERT INTO question (id, kind, project_id, text, asked_by, addressed_to, state, data)
+	 VALUES ('q-rw-lingering', 'operator_decision', 'fleet', 'Legacy reader-watch ask', 'fleet', $1, 'open', jsonb_build_object('problemId', $2::text))`, testOwnerEmail, pausedProblemID)
+	write(problemsWatch)
+	var lingeringState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text FROM question WHERE id = 'q-rw-lingering'`).Scan(&lingeringState); err != nil || lingeringState != "withdrawn" {
+		t.Fatalf("expected lingering reader-watch question to be withdrawn (D4), got %q (%v)", lingeringState, err)
+	}
 	exec(`INSERT INTO bot (id, project_id, director, revision, paused, paused_at, paused_by)
 	 VALUES ('hal1', 'fleet', $1, 1, true, now(), $1)`, testOwnerEmail)
 	exec(`INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you, duty)
 	 VALUES ('hal1', 1, 'PersonBot', 'Ops', 'hal0', '', '', '', 'UTC', true, '{"problems":{"system":false,"projects":["fleet"]}}')`)
-	exec(`INSERT INTO problem (id, cause, source, text, project_id, owner_bot_id, phase)
-	 VALUES ('p-person-bot-1', 'problem:test:person-bot-1', 'rules', 'Waiting on person-paused bot', 'fleet', 'hal1', 'new')`)
-	// Clear & reopen paused group so mixed-group escalation opens cleanly.
-	exec(`UPDATE problem SET state = 'closed', closed_at = now(), close_reason = 'cleared' WHERE id = $1`, pausedProblemID)
-	write(problemsWatch)
-	var mixedQID, mixedText string
-	if err := e.ownerStore.pool.QueryRow(e.ctx,
-		`SELECT id, text FROM question WHERE cause = 'problem:reader-unavailable:paused' AND state = 'open'`,
-	).Scan(&mixedQID, &mixedText); err != nil {
-		t.Fatalf("expected mixed-group question: %v", err)
-	}
-	if strings.Contains(mixedText, "PersonBot") || strings.Contains(mixedText, "HAL0") {
-		t.Fatalf("expected mixed-group question text to hold no volatile bot list, got %q", mixedText)
-	}
-	// Routine refresh withdraws open duplicates on the same Problem with reason superseded-same-cause.
-	exec(`INSERT INTO question (id, kind, project_id, text, asked_by, addressed_to, state, data)
-	 VALUES ('q-dup-1', 'operator_decision', 'fleet', 'Dup 1', 'fleet', $1, 'open', jsonb_build_object('problemId', $2::text)),
-	        ('q-dup-2', 'operator_decision', 'fleet', 'Dup 2', 'fleet', $1, 'open', jsonb_build_object('problemId', $2::text))`, testOwnerEmail, pausedProblemID)
-	write(problemsWatch)
-	var dupReason1, dupReason2 string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->'withdrawal'->>'reason', '') FROM question WHERE id = 'q-dup-1' AND state = 'withdrawn'`).Scan(&dupReason1); err != nil || dupReason1 != supersededSameCauseReason {
-		t.Fatalf("expected q-dup-1 withdrawn with %q on routine refresh, got %q (%v)", supersededSameCauseReason, dupReason1, err)
-	}
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->'withdrawal'->>'reason', '') FROM question WHERE id = 'q-dup-2' AND state = 'withdrawn'`).Scan(&dupReason2); err != nil || dupReason2 != supersededSameCauseReason {
-		t.Fatalf("expected q-dup-2 withdrawn with %q on routine refresh, got %q (%v)", supersededSameCauseReason, dupReason2, err)
-	}
-	// Switching HAL0 to person-paused withdraws the lingering open question.
 	exec(`UPDATE bot SET paused_by = $1 WHERE id = 'hal0'`, testOwnerEmail)
 	exec(`UPDATE problem SET state = 'closed', closed_at = now(), close_reason = 'cleared' WHERE id = 'p-burst-hal0'`)
-	write(problemsWatch)
-	var afterPersonPauseState string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id = $1`, mixedQID).Scan(&afterPersonPauseState); err != nil || afterPersonPauseState != "withdrawn" {
-		t.Fatalf("expected lingering open question %s to be withdrawn when all paused bots are person-paused, got %q (%v)", mixedQID, afterPersonPauseState, err)
-	}
 
 	// Part G: Regression checks for optionless->options 409, repeat-escalation Telegram suppression,
 	// and routine refresh preserving ordinary Fleet-authored normal-severity questions.
@@ -988,5 +936,115 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	// Agent-set pause (execution:...) is NOT a person-set pause.
 	if botPausedByPerson(true, "execution:abc-123") || botPausedByPerson(true, "bot:hal0") || botPausedByPerson(true, "fleet:burst") || !botPausedByPerson(true, testOwnerEmail) {
 		t.Fatalf("botPausedByPerson misclassified actor")
+	}
+}
+
+func TestReaderWatchD4Rules(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.appStore.app = e.app
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := e.ownerStore.pool.Exec(e.ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	write := func(fn func(*Request) error) {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{"problems:watch"}, fn); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	const botID = "hal0-d4"
+	exec(`INSERT INTO bot (id, project_id, director, revision) VALUES ($1, 'fleet', $2, 1)`, botID, testOwnerEmail)
+	exec(`INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you, duty)
+		VALUES ($1, 1, 'HAL0', 'Ops', 'hal0', '', '', '', 'UTC', true, '{"problems":{"system":true,"projects":["fleet"]}}')`, botID)
+	// Give HAL0 a recent completed run so duty:hal0-d4:down does not fire; only reader-watch runs on silent items.
+	exec(`INSERT INTO session (id, project_id, bot_id, subject, directed_by) VALUES ('s-hal0-d4', 'fleet', $1, 'problems', $2)`, botID, testOwnerEmail)
+	exec(`INSERT INTO execution (id, kind, state, project_id, session_id, bot_id, harness, observation, config_ref, data, started_at, ended_at)
+		VALUES ('e-hal0-d4', 'agent_run', 'succeeded', 'fleet', 's-hal0-d4', $1, 'codex', 'confirmed', '{}', '{}', now() - interval '5 minutes', now() - interval '4 minutes')`, botID)
+
+	// 1. D2 counting action: a note alone on phase=new without work is still a silent miss;
+	//    it stays with the duty bot, is not routed to HAL0, and creates zero owner questions.
+	exec(`INSERT INTO problem (id, cause, source, project_id, text, note, owner_bot_id, phase, opened_at, phase_at)
+		VALUES ('p-note-only', 'problem:test:d4-note-only', 'rules', 'fleet', 'Needs action', 'just a note', $1, 'new',
+		        now() - interval '45 minutes', now() - interval '45 minutes')`, botID)
+	write(problemsWatch)
+
+	var silentOwner, silentQID *string
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT owner_bot_id, question_id FROM problem WHERE cause = 'problem:reader-unavailable:silent' AND state = 'open'`,
+	).Scan(&silentOwner, &silentQID); err != nil {
+		t.Fatalf("expected note-only Problem to trigger reader-watch silent (D2): %v", err)
+	}
+	if silentOwner != nil || silentQID != nil {
+		t.Fatalf("reader-watch must not route to HAL0 or ask owner (D4): owner=%v qid=%v", silentOwner, silentQID)
+	}
+	// Saving duty / ProblemsSetOwner must NOT adopt reader-watch into HAL0.
+	write(func(q *Request) error {
+		return q.db().ProblemsSetOwner(q.ctx(), db.ProblemsSetOwnerParams{Bot: botID, System: true, Projects: []string{"fleet"}})
+	})
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT owner_bot_id FROM problem WHERE cause = 'problem:reader-unavailable:silent' AND state = 'open'`,
+	).Scan(&silentOwner); err != nil || silentOwner != nil {
+		t.Fatalf("ProblemsSetOwner routed reader-watch to bot %v (%v)", silentOwner, err)
+	}
+	// The eligible miss stays owned by the duty bot.
+	var itemOwner string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT owner_bot_id FROM problem WHERE id = 'p-note-only'`).Scan(&itemOwner); err != nil || itemOwner != botID {
+		t.Fatalf("eligible miss owner = %q, want %q (%v)", itemOwner, botID, err)
+	}
+
+	// 2. Daily reconciliation / operations digest includes the Reader watch line.
+	var digest string
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		s, err := readOperationsSignals(q, time.Now(), nil)
+		if err != nil {
+			return err
+		}
+		digest = s.digest()
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(digest, "Reader watch: 1 waiting (silent ×1)") {
+		t.Fatalf("digest missing Reader watch line: %s", digest)
+	}
+
+	// 3. A D2 counting action (phase=working) clears the silent miss.
+	exec(`UPDATE problem SET phase = 'working' WHERE id = 'p-note-only'`)
+	write(problemsWatch)
+	var silentOpen int
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT count(*) FROM problem WHERE cause = 'problem:reader-unavailable:silent' AND state = 'open'`,
+	).Scan(&silentOpen); err != nil || silentOpen != 0 {
+		t.Fatalf("counting action should clear silent reader-watch, got %d (%v)", silentOpen, err)
+	}
+
+	// 4. Two silent task-recovery Problems with NO eligible action share ONE held task against their rule.
+	for _, id := range []string{"t-noact-1", "t-noact-2"} {
+		exec(`INSERT INTO task (id, project_id, title, state, directed_by) VALUES ($1, 'fleet', 'Blocked task', 'in_progress', $2)`, id, testOwnerEmail)
+		exec(`INSERT INTO session (id, project_id, task_id, directed_by) VALUES ('s-'||$1, 'fleet', $1, $2)`, id, testOwnerEmail)
+		exec(`INSERT INTO execution (id, kind, state, project_id, task_id, session_id, harness, observation, config_ref, data, started_at)
+			VALUES ('e-'||$1, 'agent_run', 'running', 'fleet', $1, 's-'||$1, 'codex', 'confirmed', '{}', '{}', now())`, id)
+		exec(`INSERT INTO problem (id, cause, source, project_id, text, data, owner_bot_id, phase, opened_at, phase_at)
+			VALUES ('p-'||$1, 'problem:task-recovery:'||$1||':missing_result', 'task-recovery', 'fleet',
+			        'No eligible action', jsonb_build_object('taskId', $1::text, 'executionId', 'e-'||$1), $2, 'new',
+			        now() - interval '45 minutes', now() - interval '45 minutes')`, id, botID)
+	}
+	write(problemsWatch)
+	var work1, work2 string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT work FROM problem WHERE id = 'p-t-noact-1'`).Scan(&work1); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT work FROM problem WHERE id = 'p-t-noact-2'`).Scan(&work2); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(work1, "T-") || work1 != work2 {
+		t.Fatalf("expected both blocked Problems of same rule to share one held task, got %q and %q", work1, work2)
+	}
+	var ownerQ int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE state = 'open' AND addressed_to = $1`, testOwnerEmail).Scan(&ownerQ); err != nil || ownerQ != 0 {
+		t.Fatalf("expected 0 owner questions from reader-watch, got %d (%v)", ownerQ, err)
 	}
 }

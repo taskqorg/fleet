@@ -1594,7 +1594,7 @@ func problemsWatch(q *Request) error {
 		return err
 	}
 	for _, p := range due {
-		if p.Rule == subscriptionStallRule || groupedIDs[p.ID] {
+		if p.Rule == subscriptionStallRule || p.Source == readerWatchSource || groupedIDs[p.ID] {
 			continue
 		}
 		if err := escalateCriticalProblem(q, p); err != nil {

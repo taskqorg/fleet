@@ -1514,7 +1514,7 @@ func (q *Queries) ProblemsClose(ctx context.Context, arg ProblemsCloseParams) ([
 
 const problemsCriticalDue = `-- name: ProblemsCriticalDue :many
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until FROM problem p
-WHERE p.state = 'open' AND p.phase <> 'snoozed'
+WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.source <> 'reader-watch'
  AND (
    (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= $1::timestamptz))
    OR (
@@ -1886,6 +1886,7 @@ func (q *Queries) ProblemsOwnedIDs(ctx context.Context, bot string) ([]string, e
 
 const problemsSetOwner = `-- name: ProblemsSetOwner :exec
 UPDATE problem SET owner_bot_id = $1::text WHERE state = 'open' AND owner_bot_id IS NULL
+ AND source NOT IN ('reader-watch', 'watchdog', 'breaker')
  AND (CASE WHEN $2::bool THEN project_id IS NULL OR NOT (project_id = ANY($3::text[])) ELSE false END
   OR project_id = ANY($4::text[]))
 `
@@ -1898,6 +1899,7 @@ type ProblemsSetOwnerParams struct {
 }
 
 // Problems without an owner get one (a duty saved after they opened).
+// Watchdog, breaker and reader-watch Problems are never routed to a duty bot (D4).
 func (q *Queries) ProblemsSetOwner(ctx context.Context, arg ProblemsSetOwnerParams) error {
 	_, err := q.db.Exec(ctx, problemsSetOwner,
 		arg.Bot,
@@ -2309,6 +2311,39 @@ func (q *Queries) QuestionsBotAddressees(ctx context.Context) ([]QuestionsBotAdd
 			&i.BotPausedBy,
 			&i.BotActive,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const rulesReaderWatch = `-- name: RulesReaderWatch :many
+SELECT cause, count, coalesce(data->>'reason', '')::text AS reason
+FROM problem
+WHERE state = 'open' AND tombstoned_at IS NULL AND source = 'reader-watch'
+ORDER BY cause
+`
+
+type RulesReaderWatchRow struct {
+	Cause  string
+	Count  int32
+	Reason string
+}
+
+func (q *Queries) RulesReaderWatch(ctx context.Context) ([]RulesReaderWatchRow, error) {
+	rows, err := q.db.Query(ctx, rulesReaderWatch)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RulesReaderWatchRow
+	for rows.Next() {
+		var i RulesReaderWatchRow
+		if err := rows.Scan(&i.Cause, &i.Count, &i.Reason); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
