@@ -898,14 +898,18 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 			return contract.ProblemEscalateReply{}, err
 		}
 		if seen || p.QuestionID != nil {
-			open := false
+			compatibleOpen := false
 			if p.QuestionID != nil {
-				open, err = q.db().ProblemQuestionOpen(q.ctx(), *p.QuestionID)
-				if err != nil {
-					return contract.ProblemEscalateReply{}, err
+				if prev, qerr := q.db().TaskQuestion(q.ctx(), *p.QuestionID); qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
+					return contract.ProblemEscalateReply{}, qerr
+				} else if qerr == nil && prev.State == db.QuestionStateOpen {
+					if string(prev.Options) != string(options) {
+						return contract.ProblemEscalateReply{}, fail(409, "The stall already has an escalation with different answer options")
+					}
+					compatibleOpen = true
 				}
 			}
-			if !open {
+			if !compatibleOpen {
 				return contract.ProblemEscalateReply{}, fail(409, "The stall already has an escalation")
 			}
 		}
@@ -1417,6 +1421,7 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 	if cancelled, busy, err := deliveryRecoveryTaskFence(q, p.Source, p.Cause, p.Data); err != nil || cancelled || busy {
 		return err
 	}
+	code := problemCode(p.Seq)
 	if p.QuestionID != nil && p.Source != readerWatchSource && p.Source != "watchdog" {
 		if prev, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID); err == nil && prev.State == db.QuestionStateWithdrawn {
 			holder := firstString(deref(prev.AddressedTo), ownerEmail(q))
@@ -1429,8 +1434,13 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 				data = map[string]json.RawMessage{}
 			}
 			data["suppressTelegram"] = jsonBytes(true)
+			restoredText := prev.Text
+			if deref(prev.AskedBy) == "fleet" && len(prev.Options) == 0 {
+				// Use the stable SLA wording when restoring a legacy Fleet SLA card so old counts do not return.
+				restoredText = fmt.Sprintf("Critical problem %s needs your attention. Check %s for current details.", code, code)
+			}
 			_, err := createProblemDecision(q, p, questionAsk{
-				Kind: string(prev.Kind), Text: prev.Text, Options: prev.Options,
+				Kind: string(prev.Kind), Text: restoredText, Options: prev.Options,
 				AskedBy: prev.AskedBy, TaskID: deref(prev.TaskID),
 				ProjectID: firstString(deref(prev.ProjectID), deref(p.ProjectID)),
 				SessionID: prev.SessionID, Data: jsonBytes(data), DirectToOwner: true,
@@ -1438,7 +1448,6 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 			return err
 		}
 	}
-	code := problemCode(p.Seq)
 	text := fmt.Sprintf("Critical problem %s needs your attention. Check %s for current details.", code, code)
 	switch p.Source {
 	case readerWatchSource:
