@@ -373,10 +373,6 @@ type recoveryReadinessCache struct {
 	hasProof        bool
 	proof           db.TaskDeliveryResult
 	pr              deliveryMergedPR
-	pendingStageOk  bool
-	pendingStage    contract.DeliveryStage
-	activityStageOk bool
-	activityStage   contract.DeliveryStage
 	waitReasons     map[string]string
 	depChecked      bool
 	depFailed       bool
@@ -623,9 +619,6 @@ func retainedRecoveryActionStage(q *Request, t db.Task, action string) (contract
 
 func retainedRecoveryActionStageWithCache(q *Request, t db.Task, action string, cache *recoveryReadinessCache) (contract.DeliveryStage, error) {
 	if action == "retry" || action == "fail" {
-		if cache != nil && cache.pendingStageOk {
-			return cache.pendingStage, nil
-		}
 		proof, pr, hasProof, err := cache.loadProof(q, t)
 		if err != nil {
 			return "", err
@@ -633,34 +626,23 @@ func retainedRecoveryActionStageWithCache(q *Request, t db.Task, action string, 
 		if !hasProof || deref(proof.ProjectID) != deref(t.ProjectID) {
 			pr = deliveryMergedPR{}
 		}
-		stage, err := taskRecoveryDeliveryStage(q, t, proof, pr)
-		if err == nil && cache != nil {
-			cache.pendingStageOk, cache.pendingStage = true, stage
-		}
-		return stage, err
-	}
-	if cache != nil && cache.activityStageOk {
-		return cache.activityStage, nil
+		return taskRecoveryDeliveryStage(q, t, proof, pr)
 	}
 	stages, err := taskDeliveryActivity(q, []string{t.ID})
 	if err != nil {
 		return "", err
 	}
-	stage := stages[t.ID]
-	if !deliveryInFlight(stage) {
-		proof, pr, hasProof, err := cache.loadProof(q, t)
-		if err != nil {
-			return "", err
-		}
-		stage = ""
-		if hasProof && deref(proof.ProjectID) == deref(t.ProjectID) && deliveryInFlight(contract.DeliveryStage(pr.Stage)) {
-			stage = contract.DeliveryStage(pr.Stage)
-		}
+	if deliveryInFlight(stages[t.ID]) {
+		return stages[t.ID], nil
 	}
-	if cache != nil {
-		cache.activityStageOk, cache.activityStage = true, stage
+	proof, pr, hasProof, err := cache.loadProof(q, t)
+	if err != nil {
+		return "", err
 	}
-	return stage, nil
+	if hasProof && deref(proof.ProjectID) == deref(t.ProjectID) && deliveryInFlight(contract.DeliveryStage(pr.Stage)) {
+		return contract.DeliveryStage(pr.Stage), nil
+	}
+	return "", nil
 }
 
 func pendingRecoveryDeliveryStage(q *Request, t db.Task) (contract.DeliveryStage, error) {
