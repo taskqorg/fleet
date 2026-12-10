@@ -295,7 +295,7 @@ FROM audit_log a
 JOIN execution e ON e.id = coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
 WHERE a.project_id=sqlc.arg(project_id)::text AND lower(a.target)=lower('publishing:' || sqlc.arg(repo)::text)
  AND a.field IN ('publish_draft','republish_draft') AND coalesce(a.value->>'error','')=''
- AND (coalesce(a.value->>'host','')='' OR lower(a.value->>'host')=lower(sqlc.arg(host)::text))
+ AND lower(coalesce(a.value->>'host',''))=lower(sqlc.arg(host)::text)
  AND a.value->>'branch'=sqlc.arg(branch)::text AND a.value->>'headSha'=sqlc.arg(head_sha)::text
  AND a.value->>'number'=sqlc.arg(number)::text
  AND e.task_id=sqlc.arg(task_id)::text AND e.project_id=sqlc.arg(project_id)::text
@@ -724,7 +724,10 @@ SELECT EXISTS (
   ))
  ))
  AND (
-  x.kind='agent_run' AND x.state='succeeded' AND x.observation='confirmed' AND x.data->>'report' IS NULL
+  x.kind='agent_run' AND x.state='succeeded' AND x.observation='confirmed'
+  AND (x.data->>'report' IS NULL OR (sqlc.arg(allow_failed_checks)::boolean
+   AND x.data->'report'->>'outcome'='failed' AND base.ended_at IS NOT NULL
+   AND (x.started_at IS NULL OR x.started_at>=base.ended_at)))
   AND x.project_id=base.project_id
   AND coalesce(x.data->'refusedArtifacts','[]'::jsonb)='[]'::jsonb
   AND coalesce(x.data->'requiredArtifacts','[]'::jsonb) <@ coalesce(base.data->'requiredArtifacts','[]'::jsonb)

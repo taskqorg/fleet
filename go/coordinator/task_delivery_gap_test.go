@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -229,18 +230,20 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 	const failedSummary = "Managed Chromium returned HTTP 500 on System > Triggers.\nAll eight dark/light checks failed."
 
 	for _, tc := range []struct {
-		name               string
-		visual             bool
-		publisherReport    bool
-		longSummary        bool
-		typedCheck         string
-		registeredCheck    bool
-		tailStartedBefore  bool
-		tailAbandoned      bool
-		reviewByOtherRun   bool
-		expectOffer        bool
-		expectDutyRefused  bool
-		verifySecondFailed bool
+		name                  string
+		visual                bool
+		publisherReport       bool
+		longSummary           bool
+		typedCheck            string
+		registeredCheck       bool
+		tailStartedBefore     bool
+		tailAbandoned         bool
+		reviewByOtherRun      bool
+		newerRequiredOriginal bool
+		hostlessPublish       bool
+		expectOffer           bool
+		expectDutyRefused     bool
+		verifySecondFailed    bool
 	}{
 		{name: "prose-only visual", visual: true, expectOffer: true, expectDutyRefused: true, verifySecondFailed: true},
 		{name: "prose-only non-visual", reviewByOtherRun: true, expectOffer: true, expectDutyRefused: true},
@@ -248,6 +251,8 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 		{name: "prose-only non-visual with long summary", publisherReport: true, longSummary: true, expectOffer: true},
 		{name: "failed turn started before publisher ended", visual: true, tailStartedBefore: true, expectOffer: false},
 		{name: "abandoned verification turn", visual: true, tailAbandoned: true, expectOffer: false},
+		{name: "newer primary run with required original", newerRequiredOriginal: true, expectOffer: false},
+		{name: "hostless publish_draft receipt", hostlessPublish: true, expectOffer: false},
 		{name: "typed live check", typedCheck: "Verify the installed route on prod", expectOffer: false},
 		{name: "registered live check", visual: true, registeredCheck: true, expectOffer: false},
 	} {
@@ -294,6 +299,15 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 					VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,'{}')`,
 					reviewSource, task, session, project, testOwnerEmail, merged.Add(-45*time.Second), merged.Add(-30*time.Second))
 			}
+			if tc.newerRequiredOriginal {
+				newerRun := newID()
+				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+					VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,'{}')`,
+					newerRun, task, session, project, testOwnerEmail, merged.Add(10*time.Second), merged.Add(30*time.Second))
+				sql(`INSERT INTO artifact (id,project_id,execution_id,task_id,scope,name,media_type,size,content_hash,state,role,required)
+					VALUES ($1,$2,$3,$4,'prod','report.json','application/json',2,'sha256:newer','stored','original',true)`,
+					newID(), project, newerRun, task)
+			}
 			tailStart := merged.Add(time.Minute)
 			if tc.tailStartedBefore {
 				tailStart = merged.Add(-2 * time.Minute)
@@ -314,11 +328,15 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 			}
 			if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
 				extra := auditExtra{ProjectID: ptr(project)}
-				if err := audit(q, "publishing:"+pr.Repo, "publish_draft", nil, doc{
+				pubReceipt := doc{
 					"sourceExecutionId": publisher, "commandId": "invented", "baseBranch": "main",
 					"provider": "github", "host": "github.com", "kind": "pull_request", "state": "OPEN",
 					"branch": pr.Branch, "number": pr.Number, "headSha": pr.HeadSHA,
-				}, extra); err != nil {
+				}
+				if tc.hostlessPublish {
+					delete(pubReceipt, "host")
+				}
+				if err := audit(q, "publishing:"+pr.Repo, "publish_draft", nil, pubReceipt, extra); err != nil {
 					return err
 				}
 				if !tc.visual {
@@ -405,16 +423,34 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 				t.Fatalf("unexpected complete_with_gap response: %d %v", gapStatus, gapBody)
 			}
 
-			// Assigned duty bot must not use the operator-only installed-delivery offer.
+			// Assigned duty bot and operator-directed non-bot agent runs must not use the operator-only offer.
 			if tc.expectDutyRefused {
-				err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
-					q.person = &Person{Email: testOwnerEmail, Owner: true}
-					q.agent = "execution:" + dutyRun
-					_, err := e.app.runOp(q, "problem_recover", jsonBytes(doc{"id": problem, "action": "offer", "reason": "Duty offer attempt"}), nil)
-					return err
-				})
-				if err == nil {
-					t.Fatal("expected duty bot offer to be refused")
+				for _, callerRun := range []string{dutyRun, publisher} {
+					if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+						q.person = &Person{Email: testOwnerEmail, Owner: true}
+						q.agent = "execution:" + callerRun
+						raw, err := e.app.runOp(q, "problem_get", jsonBytes(doc{"id": problem}), nil)
+						if err != nil {
+							return err
+						}
+						var agentPreview contract.ProblemGetReply
+						if err := json.Unmarshal(jsonBytes(raw), &agentPreview); err != nil {
+							return err
+						}
+						if agentPreview.Recovery != nil {
+							for _, a := range agentPreview.Recovery.Actions {
+								if a.Action == "offer" && a.Status == "eligible" {
+									return fmt.Errorf("agent run %s saw offer as eligible", callerRun)
+								}
+							}
+						}
+						if _, err := e.app.runOp(q, "problem_recover", jsonBytes(doc{"id": problem, "action": "offer", "reason": "Agent offer attempt"}), nil); err == nil {
+							return fmt.Errorf("agent run %s offer unexpectedly succeeded", callerRun)
+						}
+						return nil
+					}); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 

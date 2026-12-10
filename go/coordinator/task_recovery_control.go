@@ -138,7 +138,8 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 			auditNote = recoveryExhaustedStall
 		}
 	case "offer":
-		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest, operator)
+		humanOperator := operator && checkHumanAcceptance(q, t, "", true) == nil
+		out.QuestionId, err = offerTaskRecoveryResult(q, t, latest, humanOperator)
 	case "complete_with_gap":
 		var plan deliveredGap
 		plan, err = planRecoveryDeliveredGap(q, t)

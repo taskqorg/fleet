@@ -502,14 +502,17 @@ SELECT EXISTS (
   ))
  ))
  AND (
-  x.kind='agent_run' AND x.state='succeeded' AND x.observation='confirmed' AND x.data->>'report' IS NULL
+  x.kind='agent_run' AND x.state='succeeded' AND x.observation='confirmed'
+  AND (x.data->>'report' IS NULL OR ($4::boolean
+   AND x.data->'report'->>'outcome'='failed' AND base.ended_at IS NOT NULL
+   AND (x.started_at IS NULL OR x.started_at>=base.ended_at)))
   AND x.project_id=base.project_id
   AND coalesce(x.data->'refusedArtifacts','[]'::jsonb)='[]'::jsonb
   AND coalesce(x.data->'requiredArtifacts','[]'::jsonb) <@ coalesce(base.data->'requiredArtifacts','[]'::jsonb)
   AND NOT EXISTS (
    SELECT 1 FROM artifact a WHERE a.execution_id=x.id AND a.role='original'
     AND a.tombstoned_at IS NULL AND a.state<>'deleted'
-    AND (NOT $4::boolean OR a.required)
+    AND (NOT $5::boolean OR a.required)
     AND NOT EXISTS (
      SELECT 1 FROM artifact b WHERE b.execution_id=base.id AND b.role='original'
       AND b.tombstoned_at IS NULL AND b.state='stored' AND a.state='stored'
@@ -522,14 +525,14 @@ SELECT EXISTS (
    WHERE a.project_id=x.project_id AND split_part(a.target,':',1)='publishing'
     AND a.field='publish_draft' AND a.value->>'sourceExecutionId'=x.id
     AND coalesce(a.value->>'error','')=''
-    AND (a.value->>'branch' IS DISTINCT FROM $5::text
-     OR a.value->>'headSha' IS DISTINCT FROM $6::text)
+    AND (a.value->>'branch' IS DISTINCT FROM $6::text
+     OR a.value->>'headSha' IS DISTINCT FROM $7::text)
   )
   AND x.ended_at IS NOT NULL
-  AND ($7::boolean OR x.ended_at>=$8::timestamptz OR (
-   $9::boolean AND base.problem='unknown:abandoned'
+  AND ($8::boolean OR x.ended_at>=$9::timestamptz OR (
+   $10::boolean AND base.problem='unknown:abandoned'
    AND base.state='failed' AND base.observation='unconfirmed' AND x.session_id=base.session_id
-   AND x.ended_at>=$10::timestamptz
+   AND x.ended_at>=$11::timestamptz
    AND EXISTS (
    SELECT 1 FROM audit_log a
    WHERE a.project_id=x.project_id AND a.target='publishing:taskqorg/fleet' AND a.field='status'
@@ -537,8 +540,8 @@ SELECT EXISTS (
     AND coalesce(a.value->>'error','')='' AND a.value->>'state'='MERGED'
     AND a.value->>'provider'='github' AND a.value->>'host'='github.com'
     AND a.value->>'kind'='pull_request' AND a.value->>'baseBranch'='main'
-    AND a.value->>'number'=$11::text AND a.value->>'branch'=$5::text
-    AND a.value->>'headSha'=$6::text
+    AND a.value->>'number'=$12::text AND a.value->>'branch'=$6::text
+    AND a.value->>'headSha'=$7::text
    )
   ))
  ) IS NOT TRUE
@@ -549,6 +552,7 @@ type TaskDeliveryGapHasNewerWorkParams struct {
 	ResultID           string
 	TaskID             *string
 	AttemptIds         []string
+	AllowFailedChecks  bool
 	AllowDiagnostics   bool
 	Branch             string
 	Head               string
@@ -567,6 +571,7 @@ func (q *Queries) TaskDeliveryGapHasNewerWork(ctx context.Context, arg TaskDeliv
 		arg.ResultID,
 		arg.TaskID,
 		arg.AttemptIds,
+		arg.AllowFailedChecks,
 		arg.AllowDiagnostics,
 		arg.Branch,
 		arg.Head,
@@ -686,7 +691,7 @@ FROM audit_log a
 JOIN execution e ON e.id = coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
 WHERE a.project_id=$1::text AND lower(a.target)=lower('publishing:' || $2::text)
  AND a.field IN ('publish_draft','republish_draft') AND coalesce(a.value->>'error','')=''
- AND (coalesce(a.value->>'host','')='' OR lower(a.value->>'host')=lower($3::text))
+ AND lower(coalesce(a.value->>'host',''))=lower($3::text)
  AND a.value->>'branch'=$4::text AND a.value->>'headSha'=$5::text
  AND a.value->>'number'=$6::text
  AND e.task_id=$7::text AND e.project_id=$1::text
