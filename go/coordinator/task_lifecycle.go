@@ -1458,7 +1458,7 @@ func formatRecoveryDeliveryEvidence(pr deliveryMergedPR) string {
 	var ref string
 	if pr.Number > 0 {
 		prefix := "PR #"
-		if gitLabMerge(pr) {
+		if pr.GitLab != nil || strings.Contains(pr.URL, "/-/merge_requests/") {
 			prefix = "MR !"
 		}
 		if pr.Repo != "" {

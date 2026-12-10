@@ -335,6 +335,14 @@ func TestFormatRecoveryDeliveryEvidence(t *testing.T) {
 			want: "PR #42 (example/repo), merged 2026-12-10T12:08:00Z",
 		},
 		{
+			name: "closed-gitlab-mr-keeps-mr-prefix",
+			pr: deliveryMergedPR{
+				Repo: "cs/app", Number: 180, URL: "https://gitlab.example.com/cs/app/-/merge_requests/180",
+				ClosedAt: "2026-12-10T12:30:00Z", Stage: "closed",
+			},
+			want: "MR !180 (cs/app)",
+		},
+		{
 			name: "fleet-installed-release",
 			pr: deliveryMergedPR{
 				Repo: "taskqorg/fleet", Number: 1867, URL: "https://github.com/taskqorg/fleet/pull/1867",
@@ -760,6 +768,69 @@ func TestRecoveryEligibleControlsNo409AndTelemetryPostgres(t *testing.T) {
 		}
 		if !found {
 			t.Fatal("expected problem.recovery.dead_end span from production recordWorkStall writer")
+		}
+	})
+
+	// Production delivery recovery writer (deliveryRecoveryProblemWith) recomputes eligibility after linking
+	// a person-routed decision so the committed Problem text never advertises controls blocked by its own card.
+	t.Run("delivery-writer-person-routed-matches-post-decision-eligibility", func(t *testing.T) {
+		var mu sync.Mutex
+		var spans []*obs.Span
+		obs.SetSink(func(s *obs.Span) {
+			mu.Lock()
+			spans = append(spans, s)
+			mu.Unlock()
+		})
+		defer obs.SetSink(nil)
+
+		id := "delivery-writer-unread"
+		sessionID, runID := id+"-session", id+"-run"
+		lifecycleTask(t, e, id, sessionID, runID, "failed")
+		lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason='awaiting recovery' WHERE id=$1`, id, project)
+		lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sessionID, project)
+		lifecycleSQL(t, e, `UPDATE execution SET project_id=$2 WHERE id=$1`, runID, project)
+		target := deliveryRecoveryTarget{
+			ref:    contract.RepoRef{Provider: "gitlab", Host: "gitlab.example.com", Slug: "cs/app"},
+			worker: db.DeliveryCIWorkersRow{ExecutionID: runID, SessionID: &sessionID, Head: strings.Repeat("e", 40), Number: "181"},
+		}
+		if err := e.appStore.Write(e.ctx, nil, []string{"task:" + id}, func(q *Request) error {
+			row, err := taskLoad(q, id)
+			if err != nil {
+				return err
+			}
+			return deliveryRecoveryProblem(q, row, target, strings.Repeat("e", 40), deliveryUnread, "Forge observation is unavailable.")
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cause := taskRecoveryCause(id, deliveryRecoveryCause)
+		var problemID, problemText string
+		if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+			p, err := q.db().ProblemOpenGet(q.ctx(), cause)
+			if err == nil {
+				problemID, problemText = p.ID, p.Text
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(problemText, "Eligible controls: none (escalate to a person).") {
+			t.Fatalf("delivery Problem text should reflect linked decision (no eligible controls), got: %s", problemText)
+		}
+		var detail contract.ProblemGetReply
+		e.opInto(t, "problem_get", doc{"id": problemID}, headers, &detail)
+		if detail.Recovery == nil || len(recoveryActionsEligible(detail.Recovery.Actions)) != 0 {
+			t.Fatalf("expected zero eligible controls after linked delivery decision, got %+v", detail.Recovery)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		found := false
+		for _, s := range spans {
+			if s.Name == "problem.recovery.dead_end" && s.Kind == obs.KindCheck && deref(s.TaskID) == id && s.Attrs["fleet.recovery.source"] == "problem_raise" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("expected problem.recovery.dead_end span from deliveryRecoveryProblemWith after linking decision")
 		}
 	})
 

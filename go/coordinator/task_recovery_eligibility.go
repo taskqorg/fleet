@@ -99,11 +99,11 @@ func evaluateOneRecoveryAction(q *Request, p db.Problem, t db.Task, latest db.Ta
 	if err == nil {
 		ignoreQuestionID := ""
 		if action == "retry" && closedProblem {
-			if qid, qerr := closedChangeProblemQuestionID(q, p); qerr == nil {
-				ignoreQuestionID = qid
-			}
+			ignoreQuestionID, err = closedChangeProblemQuestionID(q, p)
 		}
-		err = recoveryControlReadyWithCache(q, t, latest, kind, action, false, operatorRetry, ignoreQuestionID, cache)
+		if err == nil {
+			err = recoveryControlReadyWithCache(q, t, latest, kind, action, false, operatorRetry, ignoreQuestionID, cache)
+		}
 	}
 	if err == nil {
 		switch action {
