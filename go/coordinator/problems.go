@@ -109,7 +109,10 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 		if p.KeepClosed {
 			return id, nil
 		}
-		return id, q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: id, Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity(), PreserveDataKey: p.PreserveDataKey})
+		if err := q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: id, Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity(), PreserveDataKey: p.PreserveDataKey}); err != nil || p.Count <= 0 {
+			return id, err
+		}
+		return id, problemTally(q, id, p, nil, nil)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
@@ -1039,6 +1042,57 @@ func ensureProblemEscalationLink(q *Request, p db.Problem, qid string) (contract
 	return linkProblemEscalation(q, p.ID, qid)
 }
 
+// syncOpenCauseQuestion reconciles any open question(s) for an open Problem on routine refreshes:
+// attaches p.Cause to a legacy open question, updates its text in place without a new code or
+// notification, and withdraws any open duplicates with reason superseded-same-cause.
+func syncOpenCauseQuestion(q *Request, p db.Problem, text string) error {
+	if p.Cause == "" {
+		return nil
+	}
+	existing, err := q.db().QuestionOpenByCause(q.ctx(), p.Cause)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
+			ID: existing.ID, Text: text, Options: existing.Options, Data: existing.Data,
+		}); err != nil {
+			return err
+		}
+		if err := withdrawDuplicateProblemQuestions(q, p, existing.ID); err != nil {
+			return err
+		}
+		_, err = ensureProblemEscalationLink(q, p, existing.ID)
+		return err
+	}
+	openRows, err := q.db().ProblemOpenQuestions(q.ctx(), db.ProblemOpenQuestionsParams{
+		ProblemID: p.ID, QuestionID: p.QuestionID,
+	})
+	if err != nil || len(openRows) == 0 {
+		return err
+	}
+	kept := openRows[0]
+	if err := q.db().QuestionSetCause(q.ctx(), db.QuestionSetCauseParams{ID: kept.ID, Cause: p.Cause}); err != nil {
+		return err
+	}
+	if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
+		ID: kept.ID, Text: text, Options: kept.Options, Data: kept.Data,
+	}); err != nil {
+		return err
+	}
+	if len(openRows) > 1 {
+		dups := make([]string, 0, len(openRows)-1)
+		for _, dup := range openRows[1:] {
+			dups = append(dups, dup.ID)
+		}
+		if err := questionsWithdrawReason(q, dups, supersededSameCauseReason); err != nil {
+			return err
+		}
+	}
+	_, err = ensureProblemEscalationLink(q, p, kept.ID)
+	return err
+}
+
 func linkProblemEscalation(q *Request, problemID, qid string) (contract.ProblemEscalateReply, error) {
 	if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: problemID, Phase: ptr("escalated"), QuestionID: &qid}); err != nil {
 		return contract.ProblemEscalateReply{}, err
@@ -1121,7 +1175,11 @@ func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wak
 	if p.Phase != "snoozed" {
 		phase = ptr("working")
 	}
-	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: phase, ClearQuestion: true, WakeOwner: wakeOwner})
+	// Keep the answered question link on unowned Problems (reader-watch/watchdog) so the next
+	// watchdog pass does not re-ask while the same cause remains open; ProblemReopen clears it on reopen.
+	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
+		ID: p.ID, Phase: phase, ClearQuestion: p.OwnerBotID != nil, WakeOwner: wakeOwner && p.OwnerBotID != nil,
+	})
 }
 
 // problemTalkOp: a person's message to the problem's owner bot, in the problem's conversation (created on the first
@@ -1237,6 +1295,11 @@ func problemsWatch(q *Request) error {
 				return derr
 			}
 			err = q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: open.ID, Tally: ptr(b.Waiting), Text: &text, Data: data, Severity: ptr(string(severity))})
+			if err == nil {
+				if fresh, gerr := q.db().ProblemGet(q.ctx(), open.ID); gerr == nil {
+					err = syncOpenCauseQuestion(q, fresh, formatWatchdogQuestionText(fresh))
+				}
+			}
 		}
 		if err != nil {
 			return err

@@ -664,12 +664,15 @@ UPDATE problem SET
        ELSE $6::jsonb END
    END,
  severity = coalesce($8::text, severity),
+ question_id = CASE WHEN severity <> 'critical' AND $8::text = 'critical'
+   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = problem.question_id AND q.state = 'open')
+   THEN NULL ELSE question_id END,
  phase = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $8::text = 'critical' THEN 'new' ELSE phase END,
  phase_at = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $8::text = 'critical' THEN now() ELSE phase_at END,
  snoozed_until = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $8::text = 'critical' THEN NULL ELSE snoozed_until END,
  quiet_wakes = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $8::text = 'critical' THEN 0 ELSE quiet_wakes END,
  wake_reason = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $8::text = 'critical' THEN 'severity-regressed' ELSE wake_reason END
-WHERE id = $9 AND state = 'open'
+WHERE problem.id = $9 AND problem.state = 'open'
 `
 
 type ProblemObserveParams struct {
@@ -1006,7 +1009,7 @@ func (q *Queries) ProblemRefreshRecovery(ctx context.Context, arg ProblemRefresh
 
 const problemReopen = `-- name: ProblemReopen :exec
 UPDATE problem SET state = 'open', phase = 'new', phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
- count = count + 1, seen_at = now(), reopened = reopened + 1, text = $1,
+ count = count + 1, seen_at = now(), reopened = reopened + 1, text = $1, question_id = NULL,
  data = CASE WHEN data ? $2::text
    THEN jsonb_set($3::jsonb, ARRAY[$2::text], data->$2::text)
    ELSE $3::jsonb END,
@@ -1412,7 +1415,7 @@ WHERE p.state = 'open' AND p.phase <> 'snoozed'
        ))
      )
  )
- AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
+ AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state IN ('open', 'answered'))
  AND NOT (
    p.source = 'task-recovery'
    AND EXISTS (

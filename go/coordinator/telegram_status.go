@@ -478,6 +478,9 @@ func telegramAnswer(q *Request, c *kitClaim, p *Person, questionID, answer strin
 			if pq.person == nil || pq.person.Email != p.Email {
 				return fail(403, "The linked Fleet person is unavailable")
 			}
+			if resolved, rerr := resolveQuestionForAnswer(pq, questionID); rerr == nil && resolved.ID != "" && resolved.ID != questionID {
+				questionID = resolved.ID
+			}
 			if at.private {
 				if err := telegramCheckLinkedPerson(pq, p.Email, at.chat); err != nil {
 					return err
@@ -888,6 +891,14 @@ func telegramQuestionTap(q *Request, c *kitClaim, row *db.TelegramUpdate, cb *tg
 		if err != nil {
 			return err
 		}
+		if qr.State == "withdrawn" {
+			if resolved, rerr := resolveQuestionForAnswer(q, questionID); rerr == nil && resolved.ID != "" && resolved.ID != questionID && resolved.State == db.QuestionStateOpen {
+				questionID = resolved.ID
+				if fresh, ferr := q.db().TelegramQuestionGet(q.ctx(), questionID); ferr == nil {
+					qr = fresh
+				}
+			}
+		}
 		decision, data, _, err := telegramPrivateDecision(q, questionID, false)
 		if err != nil {
 			return err
@@ -896,6 +907,21 @@ func telegramQuestionTap(q *Request, c *kitClaim, row *db.TelegramUpdate, cb *tg
 			return telegramDone(q, row.ID, "tap-stale", "")
 		}
 		choices, _, _ = telegramDecisionChoices(decision, data, tp.Language, telegramDecisionKind(decision, data))
+	} else if qr.State == "withdrawn" {
+		if resolved, rerr := resolveQuestionForAnswer(q, questionID); rerr == nil && resolved.ID != "" && resolved.ID != questionID && resolved.State == db.QuestionStateOpen {
+			questionID = resolved.ID
+			if fresh, ferr := q.db().TelegramQuestionGet(q.ctx(), questionID); ferr == nil {
+				qr = fresh
+				choices = tgChoices(qr.Options)
+				if len(choices) == 0 {
+					var data telegramDecisionData
+					if json.Unmarshal(qr.Data, &data) == nil {
+						drow := db.TelegramPrivateDecisionsRow{Kind: qr.Kind, Text: qr.Text, Options: qr.Options}
+						choices, _, _ = telegramDecisionChoices(drow, data, tp.Language, telegramDecisionKind(drow, data))
+					}
+				}
+			}
+		}
 	}
 	i, err := strconv.Atoi(n)
 	if qr.State == "withdrawn" && cb.Message != nil {

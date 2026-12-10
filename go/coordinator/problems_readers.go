@@ -21,6 +21,7 @@ const (
 
 type readerUnavailableGroup struct {
 	bots              []string
+	nonPersonBots     []string
 	problemCodes      []string
 	questionCodes     []string
 	details           []string
@@ -83,6 +84,9 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		}
 		if nonPersonPause {
 			g.hasNonPersonPause = true
+			if botName != "" && !slices.Contains(g.nonPersonBots, botName) {
+				g.nonPersonBots = append(g.nonPersonBots, botName)
+			}
 		}
 	}
 
@@ -218,6 +222,7 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		payload := struct {
 			Reason        string   `json:"reason"`
 			Bots          []string `json:"bots"`
+			NonPersonBots []string `json:"nonPersonBots,omitempty"`
 			ProblemCodes  []string `json:"problemCodes,omitempty"`
 			QuestionCodes []string `json:"questionCodes,omitempty"`
 			ProblemCount  int      `json:"problemCount"`
@@ -226,6 +231,7 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		}{
 			Reason:        causeKey,
 			Bots:          g.bots,
+			NonPersonBots: g.nonPersonBots,
 			ProblemCodes:  g.problemCodes,
 			QuestionCodes: g.questionCodes,
 			ProblemCount:  len(g.problemCodes),
@@ -253,6 +259,33 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 				Text: &text, Data: data, Severity: ptr(string(severity)),
 			}); err != nil {
 				return nil, err
+			}
+			fresh, err := q.db().ProblemGet(q.ctx(), id)
+			if err != nil {
+				return nil, err
+			}
+			if severity == contract.ProblemSeverityNormal {
+				// A person-only pause asks nothing: withdraw any lingering open question from prior state.
+				openRows, err := q.db().ProblemOpenQuestions(q.ctx(), db.ProblemOpenQuestionsParams{
+					ProblemID: fresh.ID, QuestionID: fresh.QuestionID,
+				})
+				if err != nil {
+					return nil, err
+				}
+				if len(openRows) > 0 {
+					ids := make([]string, 0, len(openRows))
+					for _, row := range openRows {
+						ids = append(ids, row.ID)
+					}
+					if err := questionsWithdrawReason(q, ids, "paused-by-person"); err != nil {
+						return nil, err
+					}
+				}
+			} else {
+				// Reconcile any existing open question in place (strip volatile text, attach cause, withdraw duplicates).
+				if err := syncOpenCauseQuestion(q, fresh, formatReaderUnavailableQuestionText(fresh)); err != nil {
+					return nil, err
+				}
 			}
 			delete(openByCause, cause)
 			continue
@@ -311,17 +344,22 @@ func problemCriticalSince(p db.ProblemsBotAddresseesRow) time.Time {
 func formatReaderUnavailableQuestionText(p db.Problem) string {
 	code := problemCode(p.Seq)
 	var d struct {
-		Reason string   `json:"reason"`
-		Bots   []string `json:"bots"`
+		Reason        string   `json:"reason"`
+		Bots          []string `json:"bots"`
+		NonPersonBots []string `json:"nonPersonBots"`
 	}
 	_ = json.Unmarshal(p.Data, &d)
-	bots := strings.Join(d.Bots, ", ")
-	if bots == "" {
-		bots = "bot"
-	}
 	reason := d.Reason
 	if reason == "" {
 		reason = strings.TrimPrefix(p.Cause, readerUnavailablePrefix)
+	}
+	botList := d.Bots
+	if (reason == "paused" || reason == "recovery-blocked") && len(d.NonPersonBots) > 0 {
+		botList = d.NonPersonBots
+	}
+	bots := strings.Join(botList, ", ")
+	if bots == "" {
+		bots = "bot"
 	}
 	switch reason {
 	case "paused":

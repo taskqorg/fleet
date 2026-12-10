@@ -555,14 +555,19 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id = $1`, stableQID).Scan(&withdrawnState); err != nil || withdrawnState != "withdrawn" {
 		t.Fatalf("expected question %s to be withdrawn when cause cleared, got %q (%v)", stableQID, withdrawnState, err)
 	}
-	// Reopen after clear: creates one new question for the reopened cause.
+	// Reopen after clear: creates one new question for the reopened cause and sets count to 2 (not 66).
 	setBacklog(2)
 	write(problemsWatch)
 	var reopenedQID string
+	var reopenedCount int
 	if err := e.ownerStore.pool.QueryRow(e.ctx,
-		`SELECT id FROM question WHERE cause = 'problem:reader-unavailable:paused' AND state = 'open'`,
-	).Scan(&reopenedQID); err != nil || reopenedQID == "" || reopenedQID == stableQID {
+		`SELECT p.count, q.id FROM problem p JOIN question q ON q.id = p.question_id
+		 WHERE p.cause = 'problem:reader-unavailable:paused' AND p.state = 'open' AND q.state = 'open'`,
+	).Scan(&reopenedCount, &reopenedQID); err != nil || reopenedQID == "" || reopenedQID == stableQID {
 		t.Fatalf("expected reopen after clear to create one new question, old=%q new=%q (%v)", stableQID, reopenedQID, err)
+	}
+	if reopenedCount != 2 {
+		t.Fatalf("expected reopened Problem count=2, got %d", reopenedCount)
 	}
 
 	// Part E: Answer sent to a replaced/withdrawn question (stableQID) for the same cause redirects to reopenedQID.
@@ -571,27 +576,53 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	if answered.Id != reopenedQID || answered.State != "answered" || deref(answered.Answer) != "Investigating HAL0" {
 		t.Fatalf("expected answer to replaced question %s to land on current %s, got %+v", stableQID, reopenedQID, answered)
 	}
+	// Next watchdog pass after answering an unowned grouped question must NOT create another question.
+	write(problemsWatch)
+	var openAfterAnswer int
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT count(*) FROM question WHERE cause = 'problem:reader-unavailable:paused' AND state = 'open'`,
+	).Scan(&openAfterAnswer); err != nil || openAfterAnswer != 0 {
+		t.Fatalf("expected 0 open questions on next watchdog pass after answering grouped question, got %d (%v)", openAfterAnswer, err)
+	}
 
-	// Part F: Open duplicate questions for the same Problem/cause are withdrawn with reason superseded-same-cause.
+	// Part F: Mixed group (one Fleet-paused bot + one person-paused bot) names only the Fleet-paused bot in the question,
+	// and switching all bots to person-paused withdraws any lingering open question.
+	exec(`INSERT INTO bot (id, project_id, director, revision, paused, paused_at, paused_by)
+	 VALUES ('hal1', 'fleet', $1, 1, true, now(), $1)`, testOwnerEmail)
+	exec(`INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you, duty)
+	 VALUES ('hal1', 1, 'PersonBot', 'Ops', 'hal0', '', '', '', 'UTC', true, '{"problems":{"system":false,"projects":["fleet"]}}')`)
+	exec(`INSERT INTO problem (id, cause, source, text, project_id, owner_bot_id, phase)
+	 VALUES ('p-person-bot-1', 'problem:test:person-bot-1', 'rules', 'Waiting on person-paused bot', 'fleet', 'hal1', 'new')`)
+	// Clear & reopen paused group so mixed-group escalation opens cleanly.
+	exec(`UPDATE problem SET state = 'closed', closed_at = now(), close_reason = 'cleared' WHERE id = $1`, pausedProblemID)
+	write(problemsWatch)
+	var mixedQID, mixedText string
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT id, text FROM question WHERE cause = 'problem:reader-unavailable:paused' AND state = 'open'`,
+	).Scan(&mixedQID, &mixedText); err != nil {
+		t.Fatalf("expected mixed-group question: %v", err)
+	}
+	if !strings.Contains(mixedText, "HAL0") || strings.Contains(mixedText, "PersonBot") {
+		t.Fatalf("expected mixed-group question to name only Fleet-paused HAL0, got %q", mixedText)
+	}
+	// Routine refresh withdraws open duplicates on the same Problem with reason superseded-same-cause.
 	exec(`INSERT INTO question (id, kind, project_id, text, asked_by, addressed_to, state, data)
-	 VALUES ('q-dup-1', 'operator_decision', 'fleet', 'Dup 1', 'fleet', $1, 'open', '{"problemId":"p-new-cause"}'),
-	        ('q-dup-2', 'operator_decision', 'fleet', 'Dup 2', 'fleet', $1, 'open', '{"problemId":"p-new-cause"}')`, testOwnerEmail)
-	write(func(q *Request) error {
-		p, err := q.db().ProblemGet(q.ctx(), "p-new-cause")
-		if err != nil {
-			return err
-		}
-		_, err = createProblemDecision(q, p, questionAsk{
-			Kind: "operator_decision", Text: "Updated text", AskedBy: ptr("fleet"), ProjectID: "fleet",
-			Data: jsonBytes(workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: "only-you"}), DirectToOwner: true,
-		}, testOwnerEmail)
-		return err
-	})
+	 VALUES ('q-dup-1', 'operator_decision', 'fleet', 'Dup 1', 'fleet', $1, 'open', jsonb_build_object('problemId', $2::text)),
+	        ('q-dup-2', 'operator_decision', 'fleet', 'Dup 2', 'fleet', $1, 'open', jsonb_build_object('problemId', $2::text))`, testOwnerEmail, pausedProblemID)
+	write(problemsWatch)
 	var dupReason1, dupReason2 string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->'withdrawal'->>'reason', '') FROM question WHERE id = 'q-dup-1' AND state = 'withdrawn'`).Scan(&dupReason1); err != nil || dupReason1 != supersededSameCauseReason {
-		t.Fatalf("expected q-dup-1 withdrawn with %q, got %q (%v)", supersededSameCauseReason, dupReason1, err)
+		t.Fatalf("expected q-dup-1 withdrawn with %q on routine refresh, got %q (%v)", supersededSameCauseReason, dupReason1, err)
 	}
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->'withdrawal'->>'reason', '') FROM question WHERE id = 'q-dup-2' AND state = 'withdrawn'`).Scan(&dupReason2); err != nil || dupReason2 != supersededSameCauseReason {
-		t.Fatalf("expected q-dup-2 withdrawn with %q, got %q (%v)", supersededSameCauseReason, dupReason2, err)
+		t.Fatalf("expected q-dup-2 withdrawn with %q on routine refresh, got %q (%v)", supersededSameCauseReason, dupReason2, err)
+	}
+	// Switching HAL0 to person-paused withdraws the lingering open question.
+	exec(`UPDATE bot SET paused_by = $1 WHERE id = 'hal0'`, testOwnerEmail)
+	exec(`UPDATE problem SET state = 'closed', closed_at = now(), close_reason = 'cleared' WHERE id = 'p-burst-hal0'`)
+	write(problemsWatch)
+	var afterPersonPauseState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id = $1`, mixedQID).Scan(&afterPersonPauseState); err != nil || afterPersonPauseState != "withdrawn" {
+		t.Fatalf("expected lingering open question %s to be withdrawn when all paused bots are person-paused, got %q (%v)", mixedQID, afterPersonPauseState, err)
 	}
 }

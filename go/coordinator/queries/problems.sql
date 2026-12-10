@@ -15,7 +15,7 @@ VALUES (@id, @cause, @source, @rule, sqlc.narg(project_id), @text, @data::jsonb,
 
 -- name: ProblemReopen :exec
 UPDATE problem SET state = 'open', phase = 'new', phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
- count = count + 1, seen_at = now(), reopened = reopened + 1, text = @text,
+ count = count + 1, seen_at = now(), reopened = reopened + 1, text = @text, question_id = NULL,
  data = CASE WHEN data ? sqlc.narg(preserve_data_key)::text
    THEN jsonb_set(@data::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
    ELSE @data::jsonb END,
@@ -45,12 +45,15 @@ UPDATE problem SET
        ELSE sqlc.narg(data)::jsonb END
    END,
  severity = coalesce(sqlc.narg(severity)::text, severity),
+ question_id = CASE WHEN severity <> 'critical' AND sqlc.narg(severity)::text = 'critical'
+   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = problem.question_id AND q.state = 'open')
+   THEN NULL ELSE question_id END,
  phase = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 'new' ELSE phase END,
  phase_at = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN now() ELSE phase_at END,
  snoozed_until = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN NULL ELSE snoozed_until END,
  quiet_wakes = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 0 ELSE quiet_wakes END,
  wake_reason = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 'severity-regressed' ELSE wake_reason END
-WHERE id = @id AND state = 'open';
+WHERE problem.id = @id AND problem.state = 'open';
 
 -- name: ProblemMissed :exec
 UPDATE problem SET misses = @misses, text = coalesce(sqlc.narg(text), text), data = coalesce(sqlc.narg(data)::jsonb, data)
@@ -206,7 +209,7 @@ WHERE p.state = 'open' AND p.phase <> 'snoozed'
        ))
      )
  )
- AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
+ AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state IN ('open', 'answered'))
  AND NOT (
    p.source = 'task-recovery'
    AND EXISTS (
