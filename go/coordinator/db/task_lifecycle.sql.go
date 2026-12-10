@@ -680,6 +680,45 @@ func (q *Queries) TaskDeliveryProofRekey(ctx context.Context, arg TaskDeliveryPr
 	return err
 }
 
+const taskDeliveryPublisher = `-- name: TaskDeliveryPublisher :one
+SELECT coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')::text AS execution_id
+FROM audit_log a
+JOIN execution e ON e.id = coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
+WHERE a.project_id=$1::text AND lower(a.target)=lower('publishing:' || $2::text)
+ AND a.field IN ('publish_draft','republish_draft') AND coalesce(a.value->>'error','')=''
+ AND (coalesce(a.value->>'host','')='' OR lower(a.value->>'host')=lower($3::text))
+ AND a.value->>'branch'=$4::text AND a.value->>'headSha'=$5::text
+ AND a.value->>'number'=$6::text
+ AND e.task_id=$7::text AND e.project_id=$1::text
+ AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+ORDER BY a.seq DESC LIMIT 1
+`
+
+type TaskDeliveryPublisherParams struct {
+	ProjectID string
+	Repo      string
+	Host      string
+	Branch    string
+	HeadSha   string
+	Number    string
+	TaskID    string
+}
+
+func (q *Queries) TaskDeliveryPublisher(ctx context.Context, arg TaskDeliveryPublisherParams) (string, error) {
+	row := q.db.QueryRow(ctx, taskDeliveryPublisher,
+		arg.ProjectID,
+		arg.Repo,
+		arg.Host,
+		arg.Branch,
+		arg.HeadSha,
+		arg.Number,
+		arg.TaskID,
+	)
+	var execution_id string
+	err := row.Scan(&execution_id)
+	return execution_id, err
+}
+
 const taskDeliveryReviewPublisher = `-- name: TaskDeliveryReviewPublisher :one
 SELECT coalesce(nullif(value->>'sourceExecutionId',''),value->>'executionId','')::text AS execution_id
 FROM audit_log

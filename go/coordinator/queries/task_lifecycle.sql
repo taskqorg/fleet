@@ -289,6 +289,19 @@ UPDATE task_delivery_result SET verification_key=sqlc.arg(verification_key) WHER
 -- name: TaskHasDeliveryVerification :one
 SELECT EXISTS (SELECT 1 FROM task_delivery_verification WHERE task_id=$1)::boolean;
 
+-- name: TaskDeliveryPublisher :one
+SELECT coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')::text AS execution_id
+FROM audit_log a
+JOIN execution e ON e.id = coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
+WHERE a.project_id=sqlc.arg(project_id)::text AND lower(a.target)=lower('publishing:' || sqlc.arg(repo)::text)
+ AND a.field IN ('publish_draft','republish_draft') AND coalesce(a.value->>'error','')=''
+ AND (coalesce(a.value->>'host','')='' OR lower(a.value->>'host')=lower(sqlc.arg(host)::text))
+ AND a.value->>'branch'=sqlc.arg(branch)::text AND a.value->>'headSha'=sqlc.arg(head_sha)::text
+ AND a.value->>'number'=sqlc.arg(number)::text
+ AND e.task_id=sqlc.arg(task_id)::text AND e.project_id=sqlc.arg(project_id)::text
+ AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+ORDER BY a.seq DESC LIMIT 1;
+
 -- name: TaskDeliveryReviewPublisher :one
 SELECT coalesce(nullif(value->>'sourceExecutionId',''),value->>'executionId','')::text AS execution_id
 FROM audit_log

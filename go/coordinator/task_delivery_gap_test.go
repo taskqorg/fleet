@@ -236,15 +236,18 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 		typedCheck         string
 		registeredCheck    bool
 		tailStartedBefore  bool
+		tailAbandoned      bool
+		reviewByOtherRun   bool
 		expectOffer        bool
 		expectDutyRefused  bool
 		verifySecondFailed bool
 	}{
 		{name: "prose-only visual", visual: true, expectOffer: true, expectDutyRefused: true, verifySecondFailed: true},
-		{name: "prose-only non-visual", expectOffer: true, expectDutyRefused: true},
+		{name: "prose-only non-visual", reviewByOtherRun: true, expectOffer: true, expectDutyRefused: true},
 		{name: "prose-only non-visual with publisher report", publisherReport: true, expectOffer: true},
 		{name: "prose-only non-visual with long summary", publisherReport: true, longSummary: true, expectOffer: true},
 		{name: "failed turn started before publisher ended", visual: true, tailStartedBefore: true, expectOffer: false},
+		{name: "abandoned verification turn", visual: true, tailAbandoned: true, expectOffer: false},
 		{name: "typed live check", typedCheck: "Verify the installed route on prod", expectOffer: false},
 		{name: "registered live check", visual: true, registeredCheck: true, expectOffer: false},
 	} {
@@ -284,6 +287,13 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 			sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
 				VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,
 				publisher, task, session, project, testOwnerEmail, merged.Add(-5*time.Minute), merged.Add(-time.Minute), jsonBytes(pubData))
+			reviewSource := publisher
+			if tc.reviewByOtherRun {
+				reviewSource = newID()
+				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+					VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,'{}')`,
+					reviewSource, task, session, project, testOwnerEmail, merged.Add(-45*time.Second), merged.Add(-30*time.Second))
+			}
 			tailStart := merged.Add(time.Minute)
 			if tc.tailStartedBefore {
 				tailStart = merged.Add(-2 * time.Minute)
@@ -292,24 +302,29 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 			if tc.longSummary {
 				summaryText = strings.Repeat("Check failed on line.\n", 240) + "Final failure detail at end of report."
 			}
-			sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
-				VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,
-				tail, task, session, project, testOwnerEmail, tailStart, now.Add(-time.Minute),
-				jsonBytes(doc{"report": doc{"outcome": "failed", "summary": summaryText}}))
+			if tc.tailAbandoned {
+				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,problem,directed_by,started_at,ended_at,data)
+					VALUES ($1,'agent_run',$2,$3,$4,'failed','unconfirmed','unknown:abandoned',$5,$6,$7,'{}')`,
+					tail, task, session, project, testOwnerEmail, tailStart, now.Add(-time.Minute))
+			} else {
+				sql(`INSERT INTO execution (id,kind,task_id,session_id,project_id,state,observation,directed_by,started_at,ended_at,data)
+					VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,
+					tail, task, session, project, testOwnerEmail, tailStart, now.Add(-time.Minute),
+					jsonBytes(doc{"report": doc{"outcome": "failed", "summary": summaryText}}))
+			}
 			if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
 				extra := auditExtra{ProjectID: ptr(project)}
-				if tc.visual {
-					if err := audit(q, "publishing:"+pr.Repo, "publish_draft", nil, doc{
-						"sourceExecutionId": publisher, "commandId": "invented", "baseBranch": "main",
-						"provider": "github", "host": "github.com", "kind": "pull_request", "state": "OPEN",
-						"branch": pr.Branch, "number": pr.Number, "headSha": pr.HeadSHA,
-					}, extra); err != nil {
-						return err
-					}
-				} else {
+				if err := audit(q, "publishing:"+pr.Repo, "publish_draft", nil, doc{
+					"sourceExecutionId": publisher, "commandId": "invented", "baseBranch": "main",
+					"provider": "github", "host": "github.com", "kind": "pull_request", "state": "OPEN",
+					"branch": pr.Branch, "number": pr.Number, "headSha": pr.HeadSHA,
+				}, extra); err != nil {
+					return err
+				}
+				if !tc.visual {
 					if err := audit(q, "forge:"+pr.Repo, "code-review", nil, doc{
 						"taskId": task, "repo": pr.Repo, "host": "github.com",
-						"branch": pr.Branch, "headSha": pr.HeadSHA, "sourceExecutionId": publisher,
+						"branch": pr.Branch, "headSha": pr.HeadSHA, "sourceExecutionId": reviewSource,
 					}, extra); err != nil {
 						return err
 					}

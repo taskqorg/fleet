@@ -982,9 +982,10 @@ func visualDeliveredResult(q *Request, t db.Task, pr deliveryMergedPR, pending b
 }
 
 func latestEndedFailed(latest db.TaskAcceptanceExecutionRow) bool {
-	return latest.Kind == db.ExecutionKindAgentRun && !designStageExecution(latest) && latest.EndedAt != nil &&
+	return latest.Kind == db.ExecutionKindAgentRun && !designStageExecution(latest) &&
+		latest.Observation == db.ObservationConfirmed && latest.EndedAt != nil &&
 		(latest.State == db.ExecutionStateFailed ||
-			latest.State == db.ExecutionStateSucceeded && latest.Observation == db.ObservationConfirmed && latest.Outcome == "failed")
+			latest.State == db.ExecutionStateSucceeded && latest.Outcome == "failed")
 }
 
 // Operator recovery offer on an installed delivery with no typed or registered
@@ -1058,15 +1059,25 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 		if parseErr != nil || ref.Hostname() == "" || pr.Branch == "" {
 			return none, false, nil
 		}
-		publisher, findErr := q.db().TaskDeliveryReviewPublisher(q.ctx(), db.TaskDeliveryReviewPublisherParams{
+		publisher, findErr := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
 			ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo,
-			Host: ref.Hostname(), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+			Host: ref.Hostname(), Branch: pr.Branch, HeadSha: pr.HeadSHA, Number: fmt.Sprint(pr.Number),
 		})
 		if errors.Is(findErr, pgx.ErrNoRows) || findErr == nil && publisher == "" {
 			return none, false, nil
 		}
 		if findErr != nil {
 			return none, false, findErr
+		}
+		reviewed, revErr := q.db().TaskDeliveryReviewPublisher(q.ctx(), db.TaskDeliveryReviewPublisherParams{
+			ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo,
+			Host: ref.Hostname(), Branch: pr.Branch, HeadSha: pr.HeadSHA,
+		})
+		if errors.Is(revErr, pgx.ErrNoRows) || revErr == nil && reviewed == "" {
+			return none, false, nil
+		}
+		if revErr != nil {
+			return none, false, revErr
 		}
 		run, findErr := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID, ExecutionID: &publisher})
 		if errors.Is(findErr, pgx.ErrNoRows) {
