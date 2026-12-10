@@ -38,3 +38,16 @@ SELECT * FROM question WHERE kind='agent_question'
  AND (sqlc.narg(request_id)::text IS NULL OR request_id=sqlc.narg(request_id)::text)
  AND (sqlc.narg(state)::text IS NULL OR state::text=sqlc.narg(state)::text)
  ORDER BY seq;
+
+-- name: QuestionOpenForCauseRedirect :one
+-- Current open question for the same cause (or same Problem for legacy rows without cause).
+SELECT * FROM question
+WHERE state = 'open' AND tombstoned_at IS NULL AND id <> @exclude_id::text
+  AND (
+    (sqlc.narg(cause)::text IS NOT NULL AND cause = sqlc.narg(cause)::text)
+    OR (sqlc.narg(problem_id)::text IS NOT NULL AND (
+      data->>'problemId' = sqlc.narg(problem_id)::text
+      OR id = (SELECT p.question_id FROM problem p WHERE p.id = sqlc.narg(problem_id)::text AND p.state = 'open')
+    ))
+  )
+ORDER BY asked_at DESC, seq DESC LIMIT 1 FOR UPDATE;

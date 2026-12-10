@@ -933,7 +933,12 @@ func init() {
 				Answer json.RawMessage `json:"answer"`
 				TaskID string          `json:"task_id"`
 			}](a)
-			if x, err := findQuestion(q, answered.TaskID, r.QuestionId); x != nil || err != nil {
+			answeredID := r.QuestionId
+			var parsedID string
+			if json.Unmarshal(answered.ID, &parsedID) == nil && parsedID != "" {
+				answeredID = parsedID
+			}
+			if x, err := findQuestion(q, answered.TaskID, answeredID); x != nil || err != nil {
 				return replyAs[contract.QuestionAnswerReply](x, err)
 			}
 			return contract.QuestionAnswerReply{"id": orNull(answered.ID), "state": orNull(answered.State), "answer": orNull(answered.Answer)}, nil
@@ -944,10 +949,17 @@ func init() {
 			}
 			return recOf(v), nil
 		}
-		if _, err := answerQuestion(q, r.QuestionId, r.Answer, actor(q, "operator"), nil); err != nil {
+		a, err := answerQuestion(q, r.QuestionId, r.Answer, actor(q, "operator"), nil)
+		if err != nil {
 			return contract.QuestionAnswerReply{}, err
 		}
-		pq, err = q.db().ProjectsQuestionByID(q.ctx(), r.QuestionId)
+		answeredID := r.QuestionId
+		if got := agentView[struct {
+			ID string `json:"id"`
+		}](a).ID; got != "" {
+			answeredID = got
+		}
+		pq, err = q.db().ProjectsQuestionByID(q.ctx(), answeredID)
 		if err != nil {
 			return contract.QuestionAnswerReply{}, err
 		}

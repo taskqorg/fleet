@@ -122,3 +122,19 @@ func questionsWithdraw(q *Request, ids []string) error {
 	}
 	return releaseBotSubjects(q, "question", withdrawn)
 }
+
+// questionsWithdrawReason withdraws each open question in ids with a recorded reason.
+func questionsWithdrawReason(q *Request, ids []string, reason string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	withdrawal := jsonBytes(struct {
+		Reason string `json:"reason"`
+	}{Reason: reason})
+	for _, id := range ids {
+		if _, err := questionTransition(q, id, questionEvent{To: "withdrawn", Withdrawal: withdrawal}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

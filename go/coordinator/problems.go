@@ -923,6 +923,8 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	return askProblemDecision(q, p, ask, holder)
 }
 
+const supersededSameCauseReason = "superseded-same-cause"
+
 func askProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string) (contract.ProblemEscalateReply, error) {
 	existing, err := reusableTaskDecision(q, ask, false)
 	if err != nil {
@@ -934,15 +936,105 @@ func askProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string
 	return createProblemDecision(q, p, ask, holder)
 }
 
+// createProblemDecision enforces at most one open owner question per Problem cause using question.cause.
+// When an open question already exists for p.Cause (or linked to p without a cause), it updates that question
+// in place, withdraws any open duplicates with reason superseded-same-cause, keeps the same code, and sends no
+// new notification.
 func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string) (contract.ProblemEscalateReply, error) {
+	data := ask.Data
+	if len(data) == 0 {
+		data = []byte("{}")
+	}
+	if p.Cause != "" {
+		existing, err := q.db().QuestionOpenByCause(q.ctx(), p.Cause)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return contract.ProblemEscalateReply{}, err
+		}
+		if err == nil {
+			if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
+				ID: existing.ID, Text: ask.Text, Options: ask.Options, Data: data,
+			}); err != nil {
+				return contract.ProblemEscalateReply{}, err
+			}
+			if err := withdrawDuplicateProblemQuestions(q, p, existing.ID); err != nil {
+				return contract.ProblemEscalateReply{}, err
+			}
+			reply, err := ensureProblemEscalationLink(q, p, existing.ID)
+			if err != nil {
+				return contract.ProblemEscalateReply{}, err
+			}
+			reply.Reused = ptr(true)
+			return reply, nil
+		}
+		openRows, err := q.db().ProblemOpenQuestions(q.ctx(), db.ProblemOpenQuestionsParams{
+			ProblemID: p.ID, QuestionID: p.QuestionID,
+		})
+		if err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
+		if len(openRows) > 0 {
+			kept := openRows[0]
+			if err := q.db().QuestionSetCause(q.ctx(), db.QuestionSetCauseParams{ID: kept.ID, Cause: p.Cause}); err != nil {
+				return contract.ProblemEscalateReply{}, err
+			}
+			if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
+				ID: kept.ID, Text: ask.Text, Options: ask.Options, Data: data,
+			}); err != nil {
+				return contract.ProblemEscalateReply{}, err
+			}
+			if len(openRows) > 1 {
+				dups := make([]string, 0, len(openRows)-1)
+				for _, dup := range openRows[1:] {
+					dups = append(dups, dup.ID)
+				}
+				if err := questionsWithdrawReason(q, dups, supersededSameCauseReason); err != nil {
+					return contract.ProblemEscalateReply{}, err
+				}
+			}
+			reply, err := ensureProblemEscalationLink(q, p, kept.ID)
+			if err != nil {
+				return contract.ProblemEscalateReply{}, err
+			}
+			reply.Reused = ptr(true)
+			return reply, nil
+		}
+	}
 	qid, err := askQuestionAs(q, ask)
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err
+	}
+	if p.Cause != "" {
+		if err := q.db().QuestionSetCause(q.ctx(), db.QuestionSetCauseParams{ID: qid, Cause: p.Cause}); err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
 	}
 	if holder != "" {
 		if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: holder, ID: qid}); err != nil {
 			return contract.ProblemEscalateReply{}, err
 		}
+	}
+	return linkProblemEscalation(q, p.ID, qid)
+}
+
+func withdrawDuplicateProblemQuestions(q *Request, p db.Problem, keepID string) error {
+	openRows, err := q.db().ProblemOpenQuestions(q.ctx(), db.ProblemOpenQuestionsParams{
+		ProblemID: p.ID, QuestionID: p.QuestionID,
+	})
+	if err != nil {
+		return err
+	}
+	var dups []string
+	for _, row := range openRows {
+		if row.ID != keepID {
+			dups = append(dups, row.ID)
+		}
+	}
+	return questionsWithdrawReason(q, dups, supersededSameCauseReason)
+}
+
+func ensureProblemEscalationLink(q *Request, p db.Problem, qid string) (contract.ProblemEscalateReply, error) {
+	if deref(p.QuestionID) == qid && p.Phase == "escalated" {
+		return contract.ProblemEscalateReply{Problem: problemOut(q, p), QuestionId: qid}, nil
 	}
 	return linkProblemEscalation(q, p.ID, qid)
 }
@@ -1130,12 +1222,21 @@ func problemsWatch(q *Request) error {
 		text := fmt.Sprintf("%s is not working: %s. %d problems wait for it. A PM can fix it or take the problems duty: tell one on Home.", b.Name, reason, b.Waiting)
 		// Retain one down Problem with the current evidence while the duty is unavailable.
 		const severity = contract.ProblemSeverityCritical
+		dutyPayload := struct {
+			BotID   string `json:"botId"`
+			BotName string `json:"botName"`
+			Waiting int32  `json:"waiting"`
+		}{BotID: b.ID, BotName: b.Name, Waiting: b.Waiting}
 		open, err := q.db().ProblemOpenByCause(q.ctx(), cause)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
-			err = problemRaise(q, "watchdog", Problem{Cause: cause, Text: text, Severity: severity, Unowned: true})
+			err = problemRaise(q, "watchdog", Problem{Cause: cause, Text: text, Severity: severity, Unowned: true, Count: int64(b.Waiting), Data: dutyPayload})
 		case err == nil:
-			err = q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: open.ID, Text: &text, Severity: ptr(string(severity))})
+			data, derr := problemData("watchdog", Problem{Cause: cause, Data: dutyPayload})
+			if derr != nil {
+				return derr
+			}
+			err = q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: open.ID, Tally: ptr(b.Waiting), Text: &text, Data: data, Severity: ptr(string(severity))})
 		}
 		if err != nil {
 			return err
@@ -1161,6 +1262,18 @@ func problemsWatch(q *Request) error {
 }
 
 const stuckClusterSource = "stuck-cluster"
+
+func formatWatchdogQuestionText(p db.Problem) string {
+	code := problemCode(p.Seq)
+	var d struct {
+		BotName string `json:"botName"`
+	}
+	_ = json.Unmarshal(p.Data, &d)
+	if d.BotName != "" {
+		return fmt.Sprintf("%s is not working while problems wait for it. Check %s; a PM can fix it or take the problems duty on Home. (%s, only you can do this)", d.BotName, code, code)
+	}
+	return fmt.Sprintf("A duty bot is not working while problems wait for it. Check %s; a PM can fix it or take the problems duty on Home. (%s, only you can do this)", code, code)
+}
 
 // Reconcile one durable wake per cluster through the regular Problems trigger.
 // escalateCriticalProblem links the addressed decision in the same transaction as its admission.
@@ -1215,8 +1328,11 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 	}
 	code := problemCode(p.Seq)
 	text := fmt.Sprintf("Critical problem %s needs your attention. %s", code, p.Text)
-	if p.Source == "watchdog" || p.Source == readerWatchSource {
-		text = fmt.Sprintf("%s (%s, only you can do this)", p.Text, code)
+	switch p.Source {
+	case readerWatchSource:
+		text = formatReaderUnavailableQuestionText(p)
+	case "watchdog":
+		text = formatWatchdogQuestionText(p)
 	}
 	data := workStallDecision{ProblemID: p.ID, Problem: code, Escalation: "only-you"}
 	_, err := askProblemDecision(q, p, questionAsk{

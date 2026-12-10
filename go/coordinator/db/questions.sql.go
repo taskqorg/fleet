@@ -160,6 +160,56 @@ func (q *Queries) QuestionLockState(ctx context.Context, id string) (QuestionSta
 	return state, err
 }
 
+const questionOpenForCauseRedirect = `-- name: QuestionOpenForCauseRedirect :one
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question
+WHERE state = 'open' AND tombstoned_at IS NULL AND id <> $1::text
+  AND (
+    ($2::text IS NOT NULL AND cause = $2::text)
+    OR ($3::text IS NOT NULL AND (
+      data->>'problemId' = $3::text
+      OR id = (SELECT p.question_id FROM problem p WHERE p.id = $3::text AND p.state = 'open')
+    ))
+  )
+ORDER BY asked_at DESC, seq DESC LIMIT 1 FOR UPDATE
+`
+
+type QuestionOpenForCauseRedirectParams struct {
+	ExcludeID string
+	Cause     *string
+	ProblemID *string
+}
+
+// Current open question for the same cause (or same Problem for legacy rows without cause).
+func (q *Queries) QuestionOpenForCauseRedirect(ctx context.Context, arg QuestionOpenForCauseRedirectParams) (Question, error) {
+	row := q.db.QueryRow(ctx, questionOpenForCauseRedirect, arg.ExcludeID, arg.Cause, arg.ProblemID)
+	var i Question
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.ProjectID,
+		&i.TaskID,
+		&i.ExecutionID,
+		&i.SessionID,
+		&i.Text,
+		&i.Options,
+		&i.AskedBy,
+		&i.AskedAt,
+		&i.Answer,
+		&i.AnsweredBy,
+		&i.AnsweredAt,
+		&i.State,
+		&i.UpdatedAt,
+		&i.Data,
+		&i.Seq,
+		&i.Cause,
+		&i.AddressedTo,
+		&i.RequestID,
+		&i.Code,
+		&i.TombstonedAt,
+	)
+	return i, err
+}
+
 const questionRestPut = `-- name: QuestionRestPut :exec
 UPDATE question SET data= $1, project_id=coalesce(project_id, $2) WHERE id= $3
 `

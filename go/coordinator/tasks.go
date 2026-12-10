@@ -1771,6 +1771,45 @@ func observeQuestionEligibility(q *Request, id string, blocked *[]string) *strin
 	return optStr(state)
 }
 
+// resolveQuestionForAnswer loads question id for answering. If id was withdrawn and another
+// open question exists for the same cause (or the same Problem for legacy rows without cause),
+// it redirects to that current open question so answers to replaced cards are never lost.
+func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
+	cur, err := q.db().TaskQuestionForAnswer(q.ctx(), id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return db.Question{}, errNotFound
+	}
+	if err != nil {
+		return db.Question{}, err
+	}
+	if cur.State != db.QuestionStateWithdrawn {
+		return cur, nil
+	}
+	var prob struct {
+		ProblemID string `json:"problemId"`
+	}
+	if len(cur.Data) > 0 {
+		_ = json.Unmarshal(cur.Data, &prob)
+	}
+	cause := optStr(deref(cur.Cause))
+	problemID := optStr(prob.ProblemID)
+	if cause == nil && problemID == nil {
+		return cur, nil
+	}
+	current, err := q.db().QuestionOpenForCauseRedirect(q.ctx(), db.QuestionOpenForCauseRedirectParams{
+		ExcludeID: cur.ID,
+		Cause:     cause,
+		ProblemID: problemID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return cur, nil
+	}
+	if err != nil {
+		return db.Question{}, err
+	}
+	return current, nil
+}
+
 // answerQuestion: one answer wins; an acceptance completes (or keeps in progress) its task, other answers unblock it.
 // runAnswerChecks and runAnswerAfter apply the Lab and budget rules of the question. The reply is the question's record.
 func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.RawMessage, error) {
@@ -1782,13 +1821,11 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 			return nil, err
 		}
 	}
-	cur, err := q.db().TaskQuestionForAnswer(q.ctx(), id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, errNotFound
-	}
+	cur, err := resolveQuestionForAnswer(q, id)
 	if err != nil {
 		return nil, err
 	}
+	id = cur.ID
 	var data questionData
 	var decodeErr error
 	if len(cur.Data) > 0 {
@@ -3146,13 +3183,11 @@ func init() {
 			ids = append(ids, x)
 		}
 		if r.ReworkNote != nil {
-			row, err := q.db().TaskQuestionForAnswer(q.ctx(), id)
-			if errors.Is(err, pgx.ErrNoRows) {
-				return none, errNotFound
-			}
+			row, err := resolveQuestionForAnswer(q, id)
 			if err != nil {
 				return none, err
 			}
+			id = row.ID
 			var data telegramDecisionData
 			if err := json.Unmarshal(row.Data, &data); err != nil {
 				return none, err
@@ -3168,10 +3203,17 @@ func init() {
 				return none, err
 			}
 		}
-		if _, err := answerQuestion(q, id, answer, actor(q, "operator"), ids); err != nil {
+		rec, err := answerQuestion(q, id, answer, actor(q, "operator"), ids)
+		if err != nil {
 			return none, err
 		}
-		return questionRow(q, "", id)
+		answeredID := id
+		if got := agentView[struct {
+			ID string `json:"id"`
+		}](rec).ID; got != "" {
+			answeredID = got
+		}
+		return questionRow(q, "", answeredID)
 	})
 	op("executions_list", func(q *Request, r *contract.ExecutionsListRequest) (contract.ExecutionsListReply, error) {
 		return executionsPage(q, *r)

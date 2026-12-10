@@ -182,18 +182,29 @@ SELECT p.* FROM problem p
 WHERE p.state = 'open' AND p.phase <> 'snoozed'
  AND (
    (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= @before::timestamptz))
-   OR EXISTS (
-     SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn'
-       AND NOT (
-         coalesce(q.asked_by, '') = 'fleet'
-         AND coalesce(q.data->>'escalation', '') = 'only-you'
-         AND p.source NOT IN ('watchdog', 'reader-watch')
-         AND coalesce((p.data->>'readerMovedAt')::timestamptz > q.asked_at, false)
-       )
+   OR (
+     (p.source <> 'reader-watch' OR p.severity = 'critical')
+     AND EXISTS (
+       SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn'
+         AND NOT (
+           coalesce(q.asked_by, '') = 'fleet'
+           AND coalesce(q.data->>'escalation', '') = 'only-you'
+           AND p.source NOT IN ('watchdog', 'reader-watch')
+           AND coalesce((p.data->>'readerMovedAt')::timestamptz > q.asked_at, false)
+         )
+     )
    )
  )
  AND NOT EXISTS (
-   SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND (b.paused OR b.tombstoned_at IS NOT NULL)
+   SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id
+     AND (
+       b.tombstoned_at IS NOT NULL
+       OR (b.paused AND NOT (
+         coalesce(b.paused_by, '') <> '' AND b.paused_by <> 'fleet' AND NOT starts_with(b.paused_by, 'fleet:')
+         AND p.severity = 'critical'
+         AND GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= @before::timestamptz
+       ))
+     )
  )
  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
  AND NOT (
@@ -215,6 +226,7 @@ SELECT p.*,
  (b.id IS NULL)::boolean AS owner_missing,
  (b.id IS NULL OR b.tombstoned_at IS NOT NULL)::boolean AS owner_stopped,
  coalesce(b.paused, false)::boolean AS owner_paused,
+ coalesce(b.paused_by, '')::text AS owner_paused_by,
  EXISTS (
    SELECT 1 FROM execution e JOIN session s ON s.id = e.session_id
    WHERE e.bot_id = p.owner_bot_id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
@@ -250,6 +262,7 @@ SELECT q.id, coalesce(q.code, '')::text AS code, q.project_id,
  coalesce(b.director, '')::text AS bot_director,
  (b.id IS NULL OR b.tombstoned_at IS NOT NULL)::boolean AS bot_stopped,
  coalesce(b.paused, false)::boolean AS bot_paused,
+ coalesce(b.paused_by, '')::text AS bot_paused_by,
  EXISTS (
    SELECT 1 FROM execution e JOIN session s ON s.id = e.session_id
    WHERE e.bot_id = substr(q.addressed_to, 5) AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
@@ -263,6 +276,23 @@ LEFT JOIN bot b ON b.id = substr(q.addressed_to, 5)
 LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
 WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.addressed_to LIKE 'bot:%'
 ORDER BY q.asked_at, q.seq;
+
+-- name: QuestionOpenByCause :one
+SELECT * FROM question WHERE cause = @cause::text AND state = 'open' AND tombstoned_at IS NULL FOR UPDATE;
+
+-- name: QuestionSetCause :exec
+UPDATE question SET cause = @cause::text WHERE id = @id::text AND state = 'open';
+
+-- name: QuestionUpdateInPlace :exec
+UPDATE question SET text = @text::text, options = sqlc.narg(options)::jsonb, data = @data::jsonb
+WHERE id = @id::text AND state = 'open'
+  AND (text IS DISTINCT FROM @text::text OR options IS DISTINCT FROM sqlc.narg(options)::jsonb OR data IS DISTINCT FROM @data::jsonb);
+
+-- name: ProblemOpenQuestions :many
+SELECT * FROM question
+WHERE state = 'open' AND tombstoned_at IS NULL
+  AND (data->>'problemId' = @problem_id::text OR id = sqlc.narg(question_id)::text)
+ORDER BY asked_at ASC, seq ASC FOR UPDATE;
 
 -- name: ProblemReassignOwner :exec
 UPDATE problem SET owner_bot_id = @owner_bot_id::text, woken_at = NULL,

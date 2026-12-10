@@ -467,11 +467,7 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 		DirectToOwner: true,
 	}
 	if target.mergePermission() {
-		question, err := askQuestionAs(q, ask)
-		if err != nil {
-			return contract.ProblemEscalateReply{}, err
-		}
-		return linkProblemEscalation(q, p.ID, question)
+		return createProblemDecision(q, p, ask, "")
 	}
 	return askProblemDecision(q, p, ask, "")
 }

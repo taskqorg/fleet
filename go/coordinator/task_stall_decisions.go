@@ -177,18 +177,14 @@ func askWorkStallDecision(q *Request, p db.Problem, supersedes string) (string, 
 	if err != nil {
 		return "", err
 	}
-	qid, err := askQuestionAs(q, questionAsk{
+	reply, err := createProblemDecision(q, p, questionAsk{
 		Kind: "operator_decision", ProjectID: deref(p.ProjectID), Text: text,
 		Options: jsonBytes(options), Data: jsonBytes(d), AskedBy: ptr("fleet"), DirectToOwner: true,
-	})
+	}, owner)
 	if err != nil {
 		return "", err
 	}
-	if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: owner, ID: qid}); err != nil {
-		return "", err
-	}
-	_, err = linkProblemEscalation(q, p.ID, qid)
-	return qid, err
+	return reply.QuestionId, nil
 }
 
 func addWorkStallCardEvidence(q *Request, p db.Problem, e workStallEvidence, d *workStallDecision, text, lang string) (string, error) {
