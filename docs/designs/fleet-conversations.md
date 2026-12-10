@@ -415,7 +415,7 @@ When a detached Review started by another Fleet execution ends, Fleet stores its
 
 Result delivery survives coordinator restarts and retries store or delivery failures. A terminal review without a final reply opens a missing-result Problem and wakes the requester with the gap. A failed result delivery opens a separate Problem for the requesting session. Both include the review and requester session IDs. Delivery Problems close when the result is stored and the requester can retrieve it.
 
-When a review with no final reply is confirmed cancelled with a recorded stop request and the terminal detail `stopped before dispatch`, both Problems give that detail as the reason. Without that evidence, both retain the no-final-reply explanation.
+When a review with no final reply is confirmed cancelled with a recorded stop request and the terminal detail `stopped before dispatch`, both Problems give that detail as the reason, including when Fleet retries reporting the outcome. Without that evidence, both retain the no-final-reply explanation on normal delivery.
 
 ### Attachments
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -202,7 +203,18 @@ func TestDetachedReviewResultDelivery(t *testing.T) {
 			if tc.evidenceChange != "" {
 				lifecycleSQL(t, e, `UPDATE execution SET `+tc.evidenceChange+` WHERE id=$1`, run)
 			}
-			if err := runResult(run, 0); err != nil {
+			var attempts int32
+			if tc.name == "confirmed-stop" {
+				failure := errors.New("fixture result reporting failure")
+				err := kitOf(e.app).runOne(e.ctx, reviewResultQueue, &kitClaim{Key: run, Guard: []any{attempts}, Result: failure})
+				if !errors.Is(err, failure) {
+					t.Fatalf("review result queue failure: %v", err)
+				}
+				checkProblems(run, 2)
+				checkProblemText(run, tc.reason+". Fleet will retry reporting the outcome")
+				attempts++
+			}
+			if err := runResult(run, attempts); err != nil {
 				t.Fatal(err)
 			}
 			checkProblems(run, 2)
