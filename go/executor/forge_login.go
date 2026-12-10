@@ -21,7 +21,8 @@ var forgeLogins = struct {
 	sync.Mutex
 	ok, busy map[string]bool
 	at       map[string]time.Time
-}{ok: map[string]bool{}, busy: map[string]bool{}, at: map[string]time.Time{}}
+	since    map[string]time.Time
+}{ok: map[string]bool{}, busy: map[string]bool{}, at: map[string]time.Time{}, since: map[string]time.Time{}}
 
 // forgeLoginRecheck: how old a forge login answer may be before it is checked again.
 const forgeLoginRecheck = 10 * time.Minute
@@ -31,23 +32,42 @@ const forgeLoginRetryRecheck = 30 * time.Second
 
 // forgeLoginVerified: the last answer for provider and host; a missing or stale one starts a background check.
 func forgeLoginVerified(provider, host string) bool {
+	state, _, _ := forgeLoginObserve(provider, host)
+	return state == contract.ReadinessProbeStatePassed
+}
+
+// forgeLoginObserve returns the three-value state (passed, failed, not-measured) for provider and host,
+// starting a background check when absent or stale.
+func forgeLoginObserve(provider, host string) (contract.ReadinessProbeState, int64, int64) {
 	key := provider + "|" + strings.ToLower(host)
+	now := time.Now()
 	forgeLogins.Lock()
 	defer forgeLogins.Unlock()
 	recheck := forgeLoginRecheck
 	if provider == projectpublisher.Mode || !forgeLogins.ok[key] {
 		recheck = forgeLoginRetryRecheck
 	}
-	if at, seen := forgeLogins.at[key]; (!seen || time.Since(at) > recheck) && !forgeLogins.busy[key] {
+	at, seen := forgeLogins.at[key]
+	if !seen && forgeLogins.since[key].IsZero() {
+		forgeLogins.since[key] = now
+	}
+	if (!seen || now.Sub(at) > recheck) && !forgeLogins.busy[key] {
 		forgeLogins.busy[key] = true
 		errtrack.Go("forge-login", func() {
 			ok := forgeLoginCheck(provider, host)
 			forgeLogins.Lock()
 			forgeLogins.ok[key], forgeLogins.at[key], forgeLogins.busy[key] = ok, time.Now(), false
+			delete(forgeLogins.since, key)
 			forgeLogins.Unlock()
 		})
 	}
-	return forgeLogins.ok[key]
+	if !seen {
+		return contract.ReadinessProbeStateNotMeasured, 0, forgeLogins.since[key].UnixMilli()
+	}
+	if forgeLogins.ok[key] {
+		return contract.ReadinessProbeStatePassed, at.UnixMilli(), 0
+	}
+	return contract.ReadinessProbeStateFailed, at.UnixMilli(), 0
 }
 
 // forgeLoginCheck: the forge CLI of provider answers its user endpoint on host from the forge store.

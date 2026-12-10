@@ -55,7 +55,7 @@ func TestAntigravitySandboxProbeProblemThroughPoll(t *testing.T) {
 		}
 	}
 	refused(false)
-	failed := &contract.AntigravitySandboxProbe{CheckedAt: 1, Detail: ptr("fatal: gitfile does not point to a valid repository")}
+	failed := &contract.AntigravitySandboxProbe{CheckedAt: ptr(int64(1)), Ok: ptr(false), Detail: ptr("fatal: gitfile does not point to a valid repository")}
 	poll(failed)
 	check("open", 1)
 	refused(true)
@@ -88,7 +88,7 @@ func TestAntigravitySandboxProbeProblemThroughPoll(t *testing.T) {
 	}
 	poll(nil)
 	handedOut(false)
-	poll(&contract.AntigravitySandboxProbe{CheckedAt: 2, Ok: true}, string(contract.CapabilityAntigravitySandboxWriteV1))
+	poll(&contract.AntigravitySandboxProbe{CheckedAt: ptr(int64(2)), Ok: ptr(true)}, string(contract.CapabilityAntigravitySandboxWriteV1))
 	handedOut(true)
 	check("closed", 1)
 	refused(false)

@@ -350,7 +350,9 @@ type dispatchContext struct {
 	hosts                  map[string]dispatchHost // registered execution hosts (roles empty)
 	persistedSeen          map[string]float64      // database fallback for live liveness checks
 	caps                   map[string][]string
-	sandboxRefused         map[string]bool // hosts whose last poll carried a failed Antigravity sandbox write probe
+	sandboxRefused         map[string]bool  // hosts whose last poll carried a failed Antigravity sandbox write probe
+	sandboxMeasuring       map[string]int64 // hosts whose last poll reported Antigravity sandbox write not-measured (since ms)
+	readiness              map[string][]contract.HostReadinessEntry
 	reviewHarnesses        map[string][]string
 	roots                  map[string][]string
 	conns                  map[string][]string             // git connection names each host reported; absent: unknown
@@ -428,6 +430,7 @@ type hostSeen struct {
 
 	AntigravitySandboxProbe        *contract.AntigravitySandboxProbe `json:"antigravitySandboxProbe"`
 	AntigravitySandboxProbeCurrent bool                              `json:"antigravitySandboxProbeCurrent"`
+	Readiness                      []contract.HostReadinessEntry     `json:"readiness"`
 }
 
 func (o hostSeen) reviewerHarnesses() []string {
@@ -502,11 +505,23 @@ func loadDispatchContext(q *Request, traceCtx context.Context) (_ *dispatchConte
 		k.caps[r.ID] = nonNilStrings(o.Capabilities)
 		k.reviewHarnesses[r.ID] = o.reviewerHarnesses()
 		k.persistedSeen[r.ID] = timeMs(r.LastSeenAt)
-		if o.AntigravitySandboxProbeCurrent && o.AntigravitySandboxProbe != nil && !o.AntigravitySandboxProbe.Ok {
+		if o.AntigravitySandboxProbeCurrent && o.AntigravitySandboxProbe.Failed() {
 			if k.sandboxRefused == nil {
 				k.sandboxRefused = map[string]bool{}
 			}
 			k.sandboxRefused[r.ID] = true
+		}
+		if o.AntigravitySandboxProbeCurrent && o.AntigravitySandboxProbe.Measuring() && o.AntigravitySandboxProbe.SinceMs() > 0 {
+			if k.sandboxMeasuring == nil {
+				k.sandboxMeasuring = map[string]int64{}
+			}
+			k.sandboxMeasuring[r.ID] = o.AntigravitySandboxProbe.SinceMs()
+		}
+		if len(o.Readiness) > 0 {
+			if k.readiness == nil {
+				k.readiness = map[string][]contract.HostReadinessEntry{}
+			}
+			k.readiness[r.ID] = o.Readiness
 		}
 		if h, ok := k.hosts[r.ID]; ok {
 			h.Platform = o.Platform
@@ -1227,11 +1242,26 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 				case contract.CapabilityWorkspaceKeyV1:
 					skip(RefusalHostWorkspaceVersion, id+" executor lacks workspace-key-v1; update required", "host:"+id+":workspace-version")
 				case contract.CapabilityAntigravitySandboxWriteV1:
-					skip(RefusalHostAntigravitySandboxWrite, id+" antigravity sandbox lacks write access to worktree and git directory", antigravitySandboxWriteCause(id))
+					if since := k.sandboxMeasuring[id]; since > 0 {
+						hhmm := time.UnixMilli(since).UTC().Format("15:04")
+						skip(RefusalHostAntigravitySandboxMeasuring, "sandbox write: measuring since "+hhmm, antigravitySandboxWriteCause(id))
+					} else {
+						skip(RefusalHostAntigravitySandboxWrite, id+" antigravity sandbox lacks write access to worktree and git directory", antigravitySandboxWriteCause(id))
+					}
 				default:
 					skip(RefusalHostCapabilityVersion, id+" executor lacks "+string(mc)+"; update required", "host:"+id+":"+string(mc)+"-version")
 				}
 				continue
+			}
+			if deref(x.Access) != "read" && (harness == "codex" || harness == "claude") {
+				acctID := ""
+				if s != nil {
+					acctID = s.ID
+				}
+				if hostWorktreeReadOnly(k.readiness[id], deref(projectID), harness, acctID) {
+					skip(RefusalHostWorktreeReadOnly, id+" worktree root is read-only for "+harness, "host:"+id+":worktree-readonly")
+					continue
+				}
 			}
 			holder := deref(hv.Holder)
 			allowed, checked := trusted[holder]

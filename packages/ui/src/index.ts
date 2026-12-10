@@ -22,3 +22,4 @@ export * from './controls/host-health.tsx';
 
 export { openResultImage } from './controls/overlays.tsx';
 export * from './patterns/configuration-comparison.tsx';
+export * from './patterns/readiness.tsx';

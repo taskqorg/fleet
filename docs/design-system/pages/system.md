@@ -86,3 +86,7 @@ Design scenes: [Machine Access](../../../packages/ui/book/scenes/pages/system/ma
 ## Balancing
 
 Recent picks and queue reasons lead alongside the resource inventory on desktop and above it on phones. The System tree and Live open the Fleet-wide view. Project Setup opens the same screen for the current project. See [work allocation](../../work-allocation.md#interface) for the observations and steering operations.
+
+## Readiness
+
+Measured readiness (owner decision `Q-FLT-1375`, T-FLT-776): System renders a compact Readiness section backed by open readiness Problems (`data.readiness`), showing title, scope (`host · project · harness · account`), authorized actor, remedy and action destination. Mobile previews the first two items above the System tree with an `Open Problems` link for additional findings. Host leaves and host detail display the host's three-value Antigravity sandbox-write observation (`sandbox write: measuring since HH:MM`, `passed`, `failed`) inline without raising a Problem while measuring. Reference scene: [Readiness scene](../../../packages/ui/book/scenes/pages/system/readiness).

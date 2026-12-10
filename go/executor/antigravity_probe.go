@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -21,6 +22,7 @@ const (
 	antigravityWriteRecheck = 10 * time.Minute
 	antigravityProbeSandbox = true
 	gitfileFailure          = "fatal: gitfile does not point to a valid repository"
+	antigravityProofFile    = "antigravity-sandbox-probe.json"
 )
 
 type antigravityProbeKey struct {
@@ -28,13 +30,35 @@ type antigravityProbeKey struct {
 	sandbox                      bool
 }
 
+type persistedAntigravityProof struct {
+	Executable string                       `json:"executable"`
+	Version    string                       `json:"version"`
+	Account    string                       `json:"account"`
+	Sandbox    bool                         `json:"sandbox"`
+	State      contract.ReadinessProbeState `json:"state"`
+	CheckedAt  int64                        `json:"checkedAt"`
+	Ok         bool                         `json:"ok"`
+	Detail     string                       `json:"detail,omitempty"`
+}
+
 type antigravityWriteCache struct {
-	mu      sync.Mutex
-	key     antigravityProbeKey
-	epoch   uint64
-	busy    bool
-	checked time.Time
-	proof   *contract.AntigravitySandboxProbe
+	mu             sync.Mutex
+	key            antigravityProbeKey
+	epoch          uint64
+	busy           bool
+	loaded         bool
+	storePath      string
+	checked        time.Time
+	measuringSince time.Time
+	proof          *contract.AntigravitySandboxProbe
+}
+
+func (c *antigravityWriteCache) setStorePath(path string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.storePath == "" {
+		c.storePath = path
+	}
 }
 
 func (c *antigravityWriteCache) invalidate() {
@@ -42,6 +66,104 @@ func (c *antigravityWriteCache) invalidate() {
 	defer c.mu.Unlock()
 	c.epoch++
 	c.proof = nil
+	c.checked = time.Time{}
+	c.measuringSince = time.Time{}
+	c.loaded = true
+	if c.storePath != "" {
+		_ = os.Remove(c.storePath)
+	}
+}
+
+func loadPersistedAntigravityProof(path string, key antigravityProbeKey) (*contract.AntigravitySandboxProbe, time.Time, bool) {
+	if path == "" || key.version == "" {
+		return nil, time.Time{}, false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, time.Time{}, false
+	}
+	var saved persistedAntigravityProof
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return nil, time.Time{}, false
+	}
+	if saved.Executable != key.executable || saved.Version != key.version ||
+		saved.Account != key.account || saved.Sandbox != key.sandbox {
+		return nil, time.Time{}, false
+	}
+	if saved.CheckedAt <= 0 {
+		return nil, time.Time{}, false
+	}
+	if saved.State != contract.ReadinessProbeStatePassed && saved.State != contract.ReadinessProbeStateFailed {
+		return nil, time.Time{}, false
+	}
+	if saved.Ok != (saved.State == contract.ReadinessProbeStatePassed) {
+		return nil, time.Time{}, false
+	}
+	state := saved.State
+	checkedAt := saved.CheckedAt
+	ok := saved.Ok
+	p := &contract.AntigravitySandboxProbe{
+		State:     &state,
+		CheckedAt: &checkedAt,
+		Ok:        &ok,
+	}
+	if saved.Detail != "" {
+		d := saved.Detail
+		p.Detail = &d
+	}
+	return p, time.UnixMilli(saved.CheckedAt), true
+}
+
+func savePersistedAntigravityProof(path string, key antigravityProbeKey, p *contract.AntigravitySandboxProbe) {
+	if path == "" || p == nil || p.CheckedAt == nil || *p.CheckedAt <= 0 {
+		return
+	}
+	state := p.ProbeState()
+	if state != contract.ReadinessProbeStatePassed && state != contract.ReadinessProbeStateFailed {
+		return
+	}
+	rec := persistedAntigravityProof{
+		Executable: key.executable,
+		Version:    key.version,
+		Account:    key.account,
+		Sandbox:    key.sandbox,
+		State:      state,
+		CheckedAt:  *p.CheckedAt,
+		Ok:         state == contract.ReadinessProbeStatePassed,
+	}
+	if p.Detail != nil {
+		rec.Detail = *p.Detail
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(dir, ".antigravity-probe-*.tmp")
+	if err != nil {
+		return
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+	}
 }
 
 func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, probe func() error) *contract.AntigravitySandboxProbe {
@@ -51,31 +173,78 @@ func (c *antigravityWriteCache) observe(key antigravityProbeKey, now time.Time, 
 		c.key = key
 		c.epoch++
 		c.proof = nil
+		c.checked = time.Time{}
+		c.measuringSince = time.Time{}
+		c.loaded = false
 	}
-	if key.version != "" && !c.busy && (c.proof == nil || now.Sub(c.checked) >= antigravityWriteRecheck) {
+	if key.version == "" {
+		return nil
+	}
+	if c.proof == nil && !c.loaded {
+		c.loaded = true
+		if saved, checkedAt, ok := loadPersistedAntigravityProof(c.storePath, key); ok {
+			c.proof = saved
+			c.checked = checkedAt
+		}
+	}
+	if c.proof == nil && c.measuringSince.IsZero() {
+		c.measuringSince = now
+	}
+	if !c.busy && (c.proof == nil || now.Sub(c.checked) >= antigravityWriteRecheck) {
 		c.busy = true
 		epoch := c.epoch
+		storePath := c.storePath
+		probeKey := key
 		errtrack.Go("antigravity.sandbox-write", func() {
 			err := probe()
+			var toSave *contract.AntigravitySandboxProbe
 			c.mu.Lock()
-			defer c.mu.Unlock()
+			if c.epoch == epoch {
+				c.checked = time.Now()
+				c.measuringSince = time.Time{}
+				state := contract.ReadinessProbeStatePassed
+				ok := true
+				if err != nil {
+					state = contract.ReadinessProbeStateFailed
+					ok = false
+				}
+				checkedAt := c.checked.UnixMilli()
+				p := &contract.AntigravitySandboxProbe{
+					State:     &state,
+					CheckedAt: &checkedAt,
+					Ok:        &ok,
+				}
+				if err != nil {
+					d := err.Error()
+					p.Detail = &d
+				}
+				c.proof = p
+				toSave = p
+			}
+			c.mu.Unlock()
+			if toSave != nil {
+				savePersistedAntigravityProof(storePath, probeKey, toSave)
+			}
+			c.mu.Lock()
 			c.busy = false
-			if c.epoch != epoch {
-				return
-			}
-			c.checked = time.Now()
-			c.proof = &contract.AntigravitySandboxProbe{CheckedAt: c.checked.UnixMilli(), Ok: err == nil}
-			if err != nil {
-				c.proof.Detail = new(err.Error())
-			}
+			c.mu.Unlock()
 		})
 	}
-	return c.proof
+	if c.proof != nil {
+		return c.proof
+	}
+	state := contract.ReadinessProbeStateNotMeasured
+	since := c.measuringSince.UnixMilli()
+	return &contract.AntigravitySandboxProbe{
+		State: &state,
+		Since: &since,
+	}
 }
 
 func (e *executor) antigravitySandboxProbe(versions []contract.HarnessVersion) *contract.AntigravitySandboxProbe {
 	var key antigravityProbeKey
 	if e.root != "" && e.sessions != "" {
+		e.antigravityWrite.setStorePath(filepath.Join(e.root, antigravityProofFile))
 		key = localAntigravityProbeKey(versions)
 	}
 	return e.antigravityWrite.observe(key, time.Now(), func() error {

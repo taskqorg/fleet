@@ -255,13 +255,20 @@ func (v *AgentToolsRequest) Validate() error {
 }
 
 type AntigravitySandboxProbe struct {
-	CheckedAt int64   `json:"checkedAt"`
-	Detail    *string `json:"detail,omitempty"`
-	Ok        bool    `json:"ok"`
+	CheckedAt *int64               `json:"checkedAt,omitempty"`
+	Detail    *string              `json:"detail,omitempty"`
+	Ok        *bool                `json:"ok,omitempty"`
+	Since     *int64               `json:"since,omitempty"`
+	State     *ReadinessProbeState `json:"state,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *AntigravitySandboxProbe) Validate() error {
+	if v.State != nil {
+		if err := Check(v.State, "state"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -2119,6 +2126,39 @@ func (v *HostLoad) Validate() error {
 	return nil
 }
 
+type HostReadinessEntry struct {
+	Account   *string             `json:"account,omitempty"`
+	Cause     *string             `json:"cause,omitempty"`
+	Check     string              `json:"check"`
+	CheckedAt *int64              `json:"checkedAt,omitempty"`
+	Detail    *string             `json:"detail,omitempty"`
+	Harness   *string             `json:"harness,omitempty"`
+	Project   *string             `json:"project,omitempty"`
+	Since     *int64              `json:"since,omitempty"`
+	State     ReadinessProbeState `json:"state"`
+	Target    *string             `json:"target,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostReadinessEntry) Validate() error {
+	if err := Check(&v.State, "state"); err != nil {
+		return err
+	}
+	return nil
+}
+
+type HostReadinessTarget struct {
+	CheckoutPath *string `json:"checkoutPath,omitempty"`
+	Forge        *string `json:"forge,omitempty"`
+	ForgeHost    *string `json:"forgeHost,omitempty"`
+	Project      string  `json:"project"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostReadinessTarget) Validate() error {
+	return nil
+}
+
 type InputArtifact struct {
 	ArtifactId string `json:"artifactId"`
 	Path       string `json:"path"`
@@ -2754,6 +2794,7 @@ type PollReply struct {
 	Commands               []Command              `json:"commands"`
 	Diagnose               *bool                  `json:"diagnose,omitempty"`
 	InventoryDiagnosticAck *int64                 `json:"inventoryDiagnosticAck,omitempty"`
+	ReadinessTargets       []HostReadinessTarget  `json:"readinessTargets,omitempty"`
 	Target                 *string                `json:"target,omitempty"`
 }
 
@@ -2769,6 +2810,11 @@ func (v *PollReply) Validate() error {
 	}
 	for i := range v.Commands {
 		if err := Check(&v.Commands[i], "commands"); err != nil {
+			return err
+		}
+	}
+	for i := range v.ReadinessTargets {
+		if err := Check(&v.ReadinessTargets[i], "readinessTargets"); err != nil {
 			return err
 		}
 	}
@@ -2794,6 +2840,7 @@ type PollRequest struct {
 	Platform                Platform                   `json:"platform"`
 	Problems                []EdgeProblem              `json:"problems"`
 	ProjectRoots            []string                   `json:"projectRoots"`
+	Readiness               []HostReadinessEntry       `json:"readiness,omitempty"`
 	Stores                  []StoreReport              `json:"stores"`
 	ToolVersions            []ToolVersion              `json:"toolVersions,omitempty"`
 	Update                  *UpdateResult              `json:"update,omitempty"`
@@ -2870,6 +2917,11 @@ func (v *PollRequest) Validate() error {
 	}
 	if v.ProjectRoots == nil {
 		return Missing("projectRoots")
+	}
+	for i := range v.Readiness {
+		if err := Check(&v.Readiness[i], "readiness"); err != nil {
+			return err
+		}
 	}
 	if v.Stores == nil {
 		return Missing("stores")
@@ -3829,6 +3881,27 @@ type ReadinessFailed struct {
 // Validate: the schema's required fields and enums (see Check).
 func (v *ReadinessFailed) Validate() error {
 	return nil
+}
+
+type ReadinessProbeState string
+
+const (
+	ReadinessProbeStatePassed      ReadinessProbeState = "passed"
+	ReadinessProbeStateFailed      ReadinessProbeState = "failed"
+	ReadinessProbeStateNotMeasured ReadinessProbeState = "not-measured"
+)
+
+// ReadinessProbeStateValues lists every ReadinessProbeState in schema order.
+var ReadinessProbeStateValues = []ReadinessProbeState{ReadinessProbeStatePassed, ReadinessProbeStateFailed, ReadinessProbeStateNotMeasured}
+
+// Valid: v is one of the schema's values.
+func (v ReadinessProbeState) Valid() bool {
+	for _, x := range ReadinessProbeStateValues {
+		if v == x {
+			return true
+		}
+	}
+	return false
 }
 
 // Receipt: Execution status receipt; delegation and account envelopes have their own generated types.

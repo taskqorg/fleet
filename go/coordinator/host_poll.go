@@ -1323,8 +1323,11 @@ func reportsCaptureStage(b *contract.PollRequest) bool {
 func observeAntigravitySandboxProblem(q *Request, host string, probe *contract.AntigravitySandboxProbe) error {
 	const kind = antigravitySandboxWrite
 	cause := antigravitySandboxWriteCause(host)
-	if probe.Ok {
+	if probe.Passed() {
 		return problemClose(q, cause)
+	}
+	if !probe.Failed() {
+		return nil
 	}
 	detail := strings.TrimSpace(deref(probe.Detail))
 	if detail == "" {
@@ -1339,7 +1342,7 @@ func observeAntigravitySandboxProblem(q *Request, host string, probe *contract.A
 		Data: struct {
 			HostID    string `json:"hostId"`
 			CheckedAt int64  `json:"checkedAt"`
-		}{HostID: host, CheckedAt: probe.CheckedAt},
+		}{HostID: host, CheckedAt: probe.CheckedAtMs()},
 	})
 }
 
@@ -1350,9 +1353,12 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	obs := hostPollObservation{ID: host, Holder: q.host.Holder}
 	obs.Version, obs.Drain = b.Version, b.Drain
 	obs.AntigravitySandboxProbe = b.AntigravitySandboxProbe
-	// The executor sends its proof only while it matches the current CLI, login and sandbox flag and drops it on a
-	// restart, a changed key or an invalidation. The kept prior probe below is history, not the host's state.
-	obs.AntigravitySandboxProbeCurrent = b.AntigravitySandboxProbe != nil && b.AntigravitySandboxProbe.CheckedAt > 0
+	if b.Readiness != nil {
+		obs.Readiness = &b.Readiness
+	}
+	// The executor sends its proof only while it matches the current CLI, login and sandbox flag, or reports
+	// not-measured while probing. The kept prior probe below is history, not the host's current state.
+	obs.AntigravitySandboxProbeCurrent = b.AntigravitySandboxProbe != nil && (b.AntigravitySandboxProbe.CheckedAtMs() > 0 || b.AntigravitySandboxProbe.Measuring())
 	siteAccessSupported := contract.HasCapability(b.Capabilities, string(contract.CapabilityAgentSiteAccessV1))
 	if siteAccessSupported {
 		obs.BrowserTargets = sanitizeBrowserTargets(b.BrowserTargets, b.ActiveExecutions, now)
@@ -1490,10 +1496,25 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 					}
 				}
 				probe := row.AntigravitySandboxProbe
-				if probe == nil || probe.CheckedAt <= 0 || (priorProbe != nil && probe.CheckedAt <= priorProbe.CheckedAt) {
+				switch {
+				case probe == nil:
 					row.AntigravitySandboxProbe = priorProbe
-				} else if err := observeAntigravitySandboxProblem(wq, host, probe); err != nil {
-					return err
+				case probe.Measuring():
+					// Measuring raises no Problem and does not clear a prior confirmed failure Problem.
+					if priorProbe != nil && priorProbe.Measuring() && priorProbe.SinceMs() > 0 && (probe.SinceMs() == 0 || priorProbe.SinceMs() < probe.SinceMs()) {
+						since := priorProbe.SinceMs()
+						cp := *probe
+						cp.Since = &since
+						row.AntigravitySandboxProbe = &cp
+					}
+				case probe.CheckedAtMs() <= 0 || (priorProbe != nil && !priorProbe.Measuring() && probe.CheckedAtMs() <= priorProbe.CheckedAtMs()):
+					if priorProbe != nil && !priorProbe.Measuring() {
+						row.AntigravitySandboxProbe = priorProbe
+					}
+				default:
+					if err := observeAntigravitySandboxProblem(wq, host, probe); err != nil {
+						return err
+					}
 				}
 				// Look at update question only when the update result changes.
 				if hasUpd && js(prevUpdate) != js(upd) {
@@ -1595,7 +1616,7 @@ replyNow:
 	if len(loginCodes) == 0 && ctx.Err() == nil {
 		loginCodes = a.takeLoginCodes(host, b.ActiveAccountLogins)
 	}
-	reply := contract.PollReply{Commands: out, AccountLoginCodes: loginCodes, Target: target, AutoUpdate: ptr(autoUpdateOf(q.host)), InventoryDiagnosticAck: inventoryDiagnosticAck}
+	reply := contract.PollReply{Commands: out, AccountLoginCodes: loginCodes, ReadinessTargets: a.cachedReadinessTargets(host), Target: target, AutoUpdate: ptr(autoUpdateOf(q.host)), InventoryDiagnosticAck: inventoryDiagnosticAck}
 	if pollWantsDiagnosis(q, host) {
 		reply.Diagnose = ptr(true)
 	}
@@ -1611,6 +1632,7 @@ func (a *App) invalidateEnvCache() {
 	a.envMu.Lock()
 	a.envCacheOK = false
 	a.envCacheData = nil
+	a.readinessTargets = nil
 	a.envMu.Unlock()
 }
 
@@ -1730,7 +1752,8 @@ type hostPollObservationPayload struct {
 
 	AntigravitySandboxProbe *contract.AntigravitySandboxProbe `json:"antigravitySandboxProbe,omitempty"`
 	// AntigravitySandboxProbeCurrent: the host's last poll carried the probe.
-	AntigravitySandboxProbeCurrent bool `json:"antigravitySandboxProbeCurrent,omitempty"`
+	AntigravitySandboxProbeCurrent bool                          `json:"antigravitySandboxProbeCurrent,omitempty"`
+	Readiness                      *[]contract.HostReadinessEntry `json:"readiness,omitempty"`
 }
 
 // hostPollObservation: what a poll observes of its host (the host-observation record): its platform, capabilities,

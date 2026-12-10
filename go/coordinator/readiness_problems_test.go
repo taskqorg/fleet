@@ -1,0 +1,279 @@
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"fleet/contract"
+)
+
+func TestAntigravitySandboxProbeThreeValueAndSkipReason(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "windows"
+	const cause = "host:" + host + ":antigravity-sandbox-write"
+	secret := e.registerHost(t, host)
+	headers := map[string]string{"Authorization": "Bearer " + secret}
+
+	poll := func(probe *contract.AntigravitySandboxProbe, caps ...string) {
+		t.Helper()
+		code, reply := e.callJSON(t, "POST", "/api/hosts/poll", contract.PollRequest{
+			HostId: host, Platform: contract.PlatformWin32,
+			Capabilities: append([]string{}, caps...), Stores: []contract.StoreReport{}, Problems: []contract.EdgeProblem{},
+			ProjectRoots: []string{}, GitConnections: []string{}, ActiveExecutions: []string{},
+			AntigravitySandboxProbe: probe,
+		}, headers)
+		if code != 200 {
+			t.Fatalf("poll %d: %v", code, reply)
+		}
+	}
+
+	// 1. Cold start: not-measured with since 13:10 UTC.
+	since := time.Date(2026, 12, 10, 13, 10, 0, 0, time.UTC).UnixMilli()
+	measuring := contract.ReadinessProbeStateNotMeasured
+	poll(&contract.AntigravitySandboxProbe{State: &measuring, Since: &since})
+
+	// Must NOT open a Problem while measuring.
+	var count int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM problem WHERE cause=$1", cause).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("not-measured raised a Problem (count=%d)", count)
+	}
+
+	// hosts_list exposes sandboxWriteProof as not-measured with since.
+	var listReply contract.HostsListReply
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		var err error
+		listReply, err = hostsListReply(q, false)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var found *contract.HostRow
+	for i := range listReply.Hosts {
+		if listReply.Hosts[i].Id == host {
+			found = &listReply.Hosts[i]
+			break
+		}
+	}
+	if found == nil || found.SandboxWriteProof == nil || found.SandboxWriteProof.State != "not-measured" || found.SandboxWriteProof.Since == nil || *found.SandboxWriteProof.Since != since {
+		t.Fatalf("hosts_list sandboxWriteProof = %+v, want not-measured since %d", found, since)
+	}
+
+	// Dispatch context records sandboxMeasuring and NOT sandboxRefused.
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		k, err := loadDispatchContext(q, q.ctx())
+		if err != nil {
+			return err
+		}
+		if k.sandboxRefused[host] {
+			t.Fatal("not-measured marked host sandboxRefused")
+		}
+		if k.sandboxMeasuring[host] != since {
+			t.Fatalf("sandboxMeasuring[%s] = %d, want %d", host, k.sandboxMeasuring[host], since)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Passed probe transitions hosts_list to passed.
+	passed := contract.ReadinessProbeStatePassed
+	measuredAt := since + 30_000
+	poll(&contract.AntigravitySandboxProbe{State: &passed, CheckedAt: &measuredAt, Ok: ptr(true)}, string(contract.CapabilityAntigravitySandboxWriteV1))
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		var err error
+		listReply, err = hostsListReply(q, false)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range listReply.Hosts {
+		if listReply.Hosts[i].Id == host {
+			found = &listReply.Hosts[i]
+			break
+		}
+	}
+	if found.SandboxWriteProof == nil || found.SandboxWriteProof.State != "passed" || found.SandboxWriteProof.MeasuredAt == nil || *found.SandboxWriteProof.MeasuredAt != measuredAt {
+		t.Fatalf("hosts_list sandboxWriteProof after pass = %+v", found.SandboxWriteProof)
+	}
+}
+
+func TestSyncReadinessProblemsAllFourStatesAndRecovery(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "windows"
+	secret := e.registerHost(t, host)
+	headers := map[string]string{"Authorization": "Bearer " + secret}
+
+	now := nowMs()
+	expiredStart := now - int64(20*time.Minute/time.Millisecond)
+
+	// Seed two accounts:
+	// 1. claude-work: unfinished waiting sign-in started 20 minutes ago (expired).
+	// 2. codex-work: ready binding on windows, never produced a quota reading.
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		claudeAcct := accountRec{
+			ID:        "claude-work",
+			Name:      "Claude Work",
+			Harness:   "claude",
+			Intake:    "active",
+			ProjectID: ptr("fleet"),
+			accountPayload: accountPayload{
+				Bindings: []json.RawMessage{jsonBytes(accountBindingOut{
+					HostID:    host,
+					Binding:   "b1",
+					Readiness: "login-required",
+					Login: &contract.AccountLoginPrompt{
+						State:     "waiting",
+						StartedAt: expiredStart,
+					},
+				})},
+			},
+		}
+		if err := accountPut(q, claudeAcct); err != nil {
+			return err
+		}
+		codexAcct := accountRec{
+			ID:        "codex-work",
+			Name:      "Codex Work",
+			Harness:   "codex",
+			Intake:    "active",
+			ProjectID: ptr("fleet"),
+			accountPayload: accountPayload{
+				Bindings: []json.RawMessage{jsonBytes(accountBindingOut{
+					HostID:    host,
+					Binding:   "b2",
+					Readiness: "ready",
+				})},
+			},
+		}
+		return accountPut(q, codexAcct)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Poll from windows with missing GitLab credentials and read-only worktree root for claude.
+	checkedAt := now - 1000
+	proj := "tight"
+	harness := "claude"
+	acct := "claude-work"
+	forgeTarget := "gitlab:gitlab.ufobe.com"
+	causeRO := "worktree-root-readonly"
+	causeForge := "forge-credentials-missing"
+	code, reply := e.callJSON(t, "POST", "/api/hosts/poll", contract.PollRequest{
+		HostId: host, Platform: contract.PlatformWin32,
+		Capabilities: []string{}, Stores: []contract.StoreReport{}, Problems: []contract.EdgeProblem{},
+		ProjectRoots: []string{}, GitConnections: []string{}, ActiveExecutions: []string{},
+		Readiness: []contract.HostReadinessEntry{
+			{Project: &proj, Check: readinessCheckForgeLogin, Target: &forgeTarget, State: contract.ReadinessProbeStateFailed, Cause: &causeForge, CheckedAt: &checkedAt},
+			{Project: &proj, Harness: &harness, Account: &acct, Check: readinessCheckWorktreeWrite, State: contract.ReadinessProbeStateFailed, Cause: &causeRO, CheckedAt: &checkedAt},
+		},
+	}, headers)
+	if code != 200 {
+		t.Fatalf("poll %d: %v", code, reply)
+	}
+
+	// Run syncReadinessProblems twice to verify all 4 Problems open AND do not duplicate.
+	for range 2 {
+		if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+			return syncReadinessProblems(q, now)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	wantCauses := map[string]string{
+		"problem:readiness:signin-expired:windows:claude:claude-work":                "Claude sign-in expired",
+		"problem:readiness:forge-credentials:windows:tight:gitlab:gitlab.ufobe.com":  "GitLab credentials missing",
+		"problem:readiness:no-quota-reading:windows:codex:codex-work":                "No quota reading yet",
+		"problem:readiness:worktree-readonly:windows:tight:claude:claude-work":       "Worktree root is read-only",
+	}
+	for cause, wantTitle := range wantCauses {
+		var state sql.NullString
+		var count int
+		var dataRaw []byte
+		err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state, count, data FROM problem WHERE cause=$1", cause).Scan(&state, &count, &dataRaw)
+		if err != nil {
+			t.Fatalf("missing readiness problem %s: %v", cause, err)
+		}
+		if state.String != "open" || count != 1 {
+			t.Fatalf("problem %s: state=%q count=%d, want open/1", cause, state.String, count)
+		}
+		var data readinessProblemData
+		if err := json.Unmarshal(dataRaw, &data); err != nil {
+			t.Fatalf("problem %s data unmarshal: %v", cause, err)
+		}
+		if data.Readiness.Title != wantTitle || data.Readiness.Actor == "" || data.Readiness.Remedy == "" || data.Readiness.Href == "" {
+			t.Fatalf("problem %s readiness payload incomplete: %+v", cause, data.Readiness)
+		}
+	}
+
+	// Verify hostWorktreeReadOnly scopes strictly to (project, harness, account).
+	entries := []contract.HostReadinessEntry{
+		{Project: &proj, Harness: &harness, Account: &acct, Check: readinessCheckWorktreeWrite, State: contract.ReadinessProbeStateFailed},
+	}
+	if !hostWorktreeReadOnly(entries, "tight", "claude", "claude-work") {
+		t.Fatal("expected worktree read-only refusal for matching tuple")
+	}
+	if hostWorktreeReadOnly(entries, "fleet", "claude", "claude-work") {
+		t.Fatal("unrelated project was refused")
+	}
+	if hostWorktreeReadOnly(entries, "tight", "codex", "codex-work") {
+		t.Fatal("unrelated harness/account was refused")
+	}
+
+	// Recovery: sign-in becomes ready, forge + worktree probes pass -> Problems close immediately.
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return accountPut(q, accountRec{
+			ID:        "claude-work",
+			Name:      "Claude Work",
+			Harness:   "claude",
+			Intake:    "active",
+			ProjectID: ptr("fleet"),
+			accountPayload: accountPayload{
+				Bindings: []json.RawMessage{jsonBytes(accountBindingOut{
+					HostID:    host,
+					Binding:   "b1",
+					Readiness: "ready",
+					Login:     &contract.AccountLoginPrompt{State: "done", StartedAt: expiredStart},
+				})},
+			},
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	code, reply = e.callJSON(t, "POST", "/api/hosts/poll", contract.PollRequest{
+		HostId: host, Platform: contract.PlatformWin32,
+		Capabilities: []string{}, Stores: []contract.StoreReport{}, Problems: []contract.EdgeProblem{},
+		ProjectRoots: []string{}, GitConnections: []string{}, ActiveExecutions: []string{},
+		Readiness: []contract.HostReadinessEntry{
+			{Project: &proj, Check: readinessCheckForgeLogin, Target: &forgeTarget, State: contract.ReadinessProbeStatePassed, CheckedAt: &now},
+			{Project: &proj, Harness: &harness, Account: &acct, Check: readinessCheckWorktreeWrite, State: contract.ReadinessProbeStatePassed, CheckedAt: &now},
+		},
+	}, headers)
+	if code != 200 {
+		t.Fatalf("recovery poll %d: %v", code, reply)
+	}
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return syncReadinessProblems(q, now+1000)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, cause := range []string{
+		"problem:readiness:signin-expired:windows:claude:claude-work",
+		"problem:readiness:forge-credentials:windows:tight:gitlab:gitlab.ufobe.com",
+		"problem:readiness:worktree-readonly:windows:tight:claude:claude-work",
+	} {
+		var state string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM problem WHERE cause=$1", cause).Scan(&state); err != nil {
+			t.Fatalf("problem %s scan: %v", cause, err)
+		}
+		if !strings.EqualFold(state, "closed") {
+			t.Fatalf("recovered problem %s state = %q, want closed", cause, state)
+		}
+	}
+}

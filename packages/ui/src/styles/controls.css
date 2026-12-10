@@ -694,3 +694,10 @@
     .recovery-work .select-bar .grow { flex-basis: 100%; }
   }
 }
+
+/* Host probe text uses the catalogue’s existing subtitle slot. */
+:is(.cat-row[data-node-id^="host:"], [data-readiness-study] .cat-row[data-node-id="windows"]) .cat-sub { font-family: var(--font-sans); }
+
+@media (max-width: 760px), (pointer: coarse) {
+  [data-ui="measured-readiness"] .btn { min-block-size: var(--size-hit-phone); }
+}

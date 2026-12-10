@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/pages/system.md",
+  "route": "/system-readiness-study",
+  "states": {
+    "default": "/system-readiness-study/readiness",
+    "measuring": "/system-readiness-study/measuring",
+    "passed": "/system-readiness-study/passed",
+    "failed": "/system-readiness-study/failed"
+  },
+  "landmark": "[data-readiness-study]"
+}
