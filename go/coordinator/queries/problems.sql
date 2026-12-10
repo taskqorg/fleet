@@ -30,7 +30,7 @@ UPDATE problem SET
      OR EXISTS (
        SELECT 1 FROM task t
        LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
-       WHERE (t.code = problem.work OR c.code = problem.work OR t.id = problem.work)
+       WHERE (upper(t.code) = upper(trim(problem.work)) OR upper(c.code) = upper(trim(problem.work)) OR t.id = trim(problem.work))
          AND (t.state IN ('completed', 'failed', 'cancelled') OR t.tombstoned_at IS NOT NULL)
      )
      OR (
@@ -38,7 +38,7 @@ UPDATE problem SET
        AND NOT EXISTS (
          SELECT 1 FROM task t
          LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
-         WHERE (t.code = problem.work OR c.code = problem.work OR t.id = problem.work)
+         WHERE (upper(t.code) = upper(trim(problem.work)) OR upper(c.code) = upper(trim(problem.work)) OR t.id = trim(problem.work))
            AND t.state NOT IN ('completed', 'failed', 'cancelled')
            AND t.tombstoned_at IS NULL
        )
@@ -64,7 +64,7 @@ UPDATE problem SET
      OR EXISTS (
        SELECT 1 FROM task t
        LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
-       WHERE (t.code = problem.work OR c.code = problem.work OR t.id = problem.work)
+       WHERE (upper(t.code) = upper(trim(problem.work)) OR upper(c.code) = upper(trim(problem.work)) OR t.id = trim(problem.work))
          AND (t.state IN ('completed', 'failed', 'cancelled') OR t.tombstoned_at IS NOT NULL)
      )
      OR (
@@ -72,7 +72,7 @@ UPDATE problem SET
        AND NOT EXISTS (
          SELECT 1 FROM task t
          LEFT JOIN entity_code c ON c.entity_id = t.id AND c.type = 'T'
-         WHERE (t.code = problem.work OR c.code = problem.work OR t.id = problem.work)
+         WHERE (upper(t.code) = upper(trim(problem.work)) OR upper(c.code) = upper(trim(problem.work)) OR t.id = trim(problem.work))
            AND t.state NOT IN ('completed', 'failed', 'cancelled')
            AND t.tombstoned_at IS NULL
        )
