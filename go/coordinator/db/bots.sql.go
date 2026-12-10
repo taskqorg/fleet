@@ -1373,6 +1373,15 @@ WITH paused AS (
   FROM problem p JOIN paused b ON b.id = p.owner_bot_id
   WHERE p.state = 'open' AND p.phase <> 'snoozed'
     AND (p.wake_reason IS NOT NULL OR p.phase = 'new' OR (p.stall_stage = 'diagnosis' AND p.stall_pass_id IS NULL))
+  UNION ALL
+  SELECT substr(q.addressed_to, 5), (coalesce(q.code, 'Question') || ' · ' || q.text)::text, q.seq
+  FROM question q JOIN paused b ON b.id = substr(q.addressed_to, 5)
+  WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.addressed_to LIKE 'bot:%'
+    AND NOT EXISTS (
+      SELECT 1 FROM queued_message qm JOIN session s ON s.id = qm.session_id
+      WHERE s.bot_id = b.id AND s.tombstoned_at IS NULL
+        AND qm.state IN ('queued', 'steering') AND qm.request_id = 'blocker:' || q.id
+    )
 )
 SELECT b.id, b.code, b.name, r.summary FROM requests r JOIN paused b ON b.id = r.bot_id
 ORDER BY lower(b.name), b.id, r.seq

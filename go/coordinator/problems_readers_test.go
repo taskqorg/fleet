@@ -497,9 +497,16 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE cause = 'problem:hal0:critical-disk'`).Scan(&critTotal); err != nil || critTotal != 1 {
 		t.Fatalf("expected exactly 1 question for critical item cause, got %d (%v)", critTotal, err)
 	}
+	// Answering the critical item while the owner bot is still paused must NOT re-ask even after 15m pass.
+	var critAnswered contract.QuestionRow
+	e.opInto(t, "questions_answer", doc{"questionId": critQID, "answer": "Freed disk space"}, e.ownerHeaders(), &critAnswered)
+	exec(`UPDATE problem SET phase_at = now() - interval '30 minutes' WHERE id = 'p-hal0-crit'`)
+	write(problemsWatch)
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE cause = 'problem:hal0:critical-disk'`).Scan(&critTotal); err != nil || critTotal != 1 {
+		t.Fatalf("expected no re-ask after answering critical item on paused bot, got %d (%v)", critTotal, err)
+	}
 	// Clean up critical item before non-person pause replay.
 	exec(`UPDATE problem SET state = 'closed', closed_at = now(), close_reason = 'cleared' WHERE id = 'p-hal0-crit'`)
-	write(func(q *Request) error { return questionsWithdraw(q, []string{critQID}) })
 
 	// Part C: HAL0 timeline replay (counts 64, 65, 66, 67, 65) when pause is NOT set by a person (fleet:burst)
 	// -> exactly ONE question with the same ID & code across all count changes, no volatile count in question text.

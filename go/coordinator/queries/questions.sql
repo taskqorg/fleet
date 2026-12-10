@@ -40,14 +40,20 @@ SELECT * FROM question WHERE kind='agent_question'
  ORDER BY seq;
 
 -- name: QuestionOpenForCauseRedirect :one
--- Current open question for the same cause (or same Problem for legacy rows without cause).
-SELECT * FROM question
-WHERE state = 'open' AND tombstoned_at IS NULL AND id <> @exclude_id::text
+-- Current open question for the same cause (or same Problem / historical Problem cause for legacy rows without cause).
+WITH target_cause AS (
+  SELECT coalesce(
+    sqlc.narg(cause)::text,
+    (SELECT p.cause FROM problem p WHERE p.id = sqlc.narg(problem_id)::text LIMIT 1)
+  ) AS cause
+)
+SELECT q.* FROM question q, target_cause tc
+WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.id <> @exclude_id::text
   AND (
-    (sqlc.narg(cause)::text IS NOT NULL AND cause = sqlc.narg(cause)::text)
+    (tc.cause IS NOT NULL AND q.cause = tc.cause)
     OR (sqlc.narg(problem_id)::text IS NOT NULL AND (
-      data->>'problemId' = sqlc.narg(problem_id)::text
-      OR id = (SELECT p.question_id FROM problem p WHERE p.id = sqlc.narg(problem_id)::text AND p.state = 'open')
+      q.data->>'problemId' = sqlc.narg(problem_id)::text
+      OR q.id = (SELECT p.question_id FROM problem p WHERE p.id = sqlc.narg(problem_id)::text AND p.state = 'open')
     ))
   )
-ORDER BY asked_at DESC, seq DESC LIMIT 1 FOR UPDATE;
+ORDER BY q.asked_at DESC, q.seq DESC LIMIT 1 FOR UPDATE;

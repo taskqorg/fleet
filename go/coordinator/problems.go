@@ -86,11 +86,17 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 			text = &p.Text
 		}
 		if p.Count > 0 {
-			return open.ID, problemTally(q, open.ID, p, text, data)
+			if err := problemTally(q, open.ID, p, text, data); err != nil {
+				return open.ID, err
+			}
+			return open.ID, syncGenericProblemQuestionText(q, open.ID, p.RefreshText)
 		}
-		return open.ID, q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
+		if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
 			ID: open.ID, IncrementCount: true, Text: text, Data: data, Severity: ptr(p.severity()), PreserveDataKey: p.PreserveDataKey,
-		})
+		}); err != nil {
+			return open.ID, err
+		}
+		return open.ID, syncGenericProblemQuestionText(q, open.ID, p.RefreshText)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
@@ -362,6 +368,9 @@ func problemsSyncObserved(q *Request, source string, current []Problem, hold fun
 				ID: h.ID, Text: text, Data: data, PreserveDataKey: p.PreserveDataKey, Severity: ptr(p.severity()),
 				DataOnlyWhenSnoozed: !p.RefreshData && p.Rule != diskCapacityRule,
 			}); err != nil {
+				return err
+			}
+			if err := syncGenericProblemQuestionText(q, h.ID, p.RefreshText); err != nil {
 				return err
 			}
 			continue
@@ -1155,6 +1164,27 @@ func recordProblemWake(q *Request, ids []string, execution string, focused bool)
 	return q.db().ProblemQuietWake(q.ctx(), db.ProblemQuietWakeParams{Ids: ids, StuckWakes: problemStuckWakes})
 }
 
+// syncGenericProblemQuestionText refreshes a Fleet-generated critical SLA question in place
+// when its underlying Problem text refreshes, without touching custom bot escalations or option cards.
+func syncGenericProblemQuestionText(q *Request, problemID string, refreshText bool) error {
+	if !refreshText {
+		return nil
+	}
+	fresh, err := q.db().ProblemGet(q.ctx(), problemID)
+	if err != nil || fresh.QuestionID == nil || fresh.Source == readerWatchSource || fresh.Source == "watchdog" {
+		return err
+	}
+	qu, err := q.db().TaskQuestion(q.ctx(), *fresh.QuestionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || qu.State != db.QuestionStateOpen || deref(qu.AskedBy) != "fleet" || len(qu.Options) > 0 {
+		return err
+	}
+	text := fmt.Sprintf("Critical problem %s needs your attention. %s", problemCode(fresh.Seq), fresh.Text)
+	return syncOpenCauseQuestion(q, fresh, text)
+}
+
 // problemAnswerAfter (runAnswerAfter): an answered escalation hands its problem back to the owner bot (phase working);
 // the answer itself reaches the bot in the conversation that asked.
 func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wakeOwner bool) error {
@@ -1175,10 +1205,18 @@ func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wak
 	if p.Phase != "snoozed" {
 		phase = ptr("working")
 	}
-	// Keep the answered question link on unowned Problems (reader-watch/watchdog) so the next
-	// watchdog pass does not re-ask while the same cause remains open; ProblemReopen clears it on reopen.
+	// Keep the answered question link on unowned Problems and critical Problems owned by a paused bot so
+	// the watchdog does not re-ask while the same cause remains open; ProblemReopen clears it on reopen.
+	keepAnswered := p.OwnerBotID == nil
+	if !keepAnswered && p.Severity == string(contract.ProblemSeverityCritical) {
+		ok, err := botUnpaused(q, *p.OwnerBotID)
+		if err != nil {
+			return err
+		}
+		keepAnswered = !ok
+	}
 	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
-		ID: p.ID, Phase: phase, ClearQuestion: p.OwnerBotID != nil, WakeOwner: wakeOwner && p.OwnerBotID != nil,
+		ID: p.ID, Phase: phase, ClearQuestion: !keepAnswered, WakeOwner: wakeOwner && !keepAnswered,
 	})
 }
 
