@@ -776,4 +776,49 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	).Scan(&riseSuppressed, &riseSeverity); err != nil || riseSuppressed == "true" || riseSeverity != "critical" {
 		t.Fatalf("expected rise to critical to create a non-suppressed critical question, got suppressed=%q severity=%q (%v)", riseSuppressed, riseSeverity, err)
 	}
+	// Pre-existing open card lacking notifySeverity on a normal Problem that rises to critical via ProblemObserve
+	// must be picked up by the watchdog (problemsWatch) and replaced with a fresh critical notification.
+	exec(`INSERT INTO problem (id, cause, source, text, project_id, phase, phase_at, severity)
+	 VALUES ('p-legacy-rise', 'problem:test:legacy-rise', 'rules', 'Legacy normal problem', 'fleet', 'new', now() - interval '2 hours', 'normal')`)
+	exec(`INSERT INTO question (id, kind, project_id, text, asked_by, addressed_to, state, cause, asked_at, data)
+	 VALUES ('q-legacy-rise', 'operator_decision', 'fleet', 'Legacy card', 'fleet', $1, 'open', 'problem:test:legacy-rise', now() - interval '1 hour', '{"problemId":"p-legacy-rise"}')`, testOwnerEmail)
+	exec(`UPDATE problem SET question_id = 'q-legacy-rise' WHERE id = 'p-legacy-rise'`)
+	write(func(q *Request) error {
+		return q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
+			ID: "p-legacy-rise", Severity: ptr(string(contract.ProblemSeverityCritical)),
+		})
+	})
+	write(problemsWatch)
+	var legacyNewQID, legacyNewSuppressed, legacyNewSeverity string
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT q.id, coalesce(q.data->>'suppressTelegram', ''), coalesce(q.data->>'notifySeverity', '')
+		 FROM problem p JOIN question q ON q.id = p.question_id
+		 WHERE p.id = 'p-legacy-rise' AND q.state = 'open'`,
+	).Scan(&legacyNewQID, &legacyNewSuppressed, &legacyNewSeverity); err != nil || legacyNewQID == "q-legacy-rise" || legacyNewSuppressed == "true" || legacyNewSeverity != "critical" {
+		t.Fatalf("expected watchdog to replace pre-existing card on rise to critical with fresh alert, got id=%q suppressed=%q severity=%q (%v)", legacyNewQID, legacyNewSuppressed, legacyNewSeverity, err)
+	}
+	// A card withdrawn before Telegram pickup (no telegram_outbox row) must NOT suppress its replacement.
+	exec(`INSERT INTO problem (id, cause, source, text, project_id, phase, severity)
+	 VALUES ('p-undelivered', 'problem:test:undelivered', 'rules', 'Undelivered problem', 'fleet', 'working', 'normal')`)
+	exec(`INSERT INTO question (id, kind, project_id, text, asked_by, addressed_to, state, cause, data)
+	 VALUES ('q-undelivered-1', 'operator_decision', 'fleet', 'Withdrawn before send', 'fleet', $1, 'withdrawn', 'problem:test:undelivered', '{"problemId":"p-undelivered","notifyCycle":0,"notifySeverity":"normal"}')`, testOwnerEmail)
+	var undeliveredReplacementID string
+	write(func(q *Request) error {
+		p, err := q.db().ProblemGet(q.ctx(), "p-undelivered")
+		if err != nil {
+			return err
+		}
+		reply, err := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", Text: "Replacement after undelivered withdrawal", AskedBy: ptr("fleet"), ProjectID: "fleet",
+			Data: jsonBytes(map[string]any{"problemId": p.ID}),
+		}, testOwnerEmail)
+		if err != nil {
+			return err
+		}
+		undeliveredReplacementID = reply.QuestionId
+		return nil
+	})
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'suppressTelegram', '') FROM question WHERE id = $1`, undeliveredReplacementID).Scan(&suppressed); err != nil || suppressed == "true" {
+		t.Fatalf("expected replacement after undelivered withdrawal to allow Telegram alert, got suppressed=%q (%v)", suppressed, err)
+	}
 }

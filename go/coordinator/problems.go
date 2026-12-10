@@ -959,8 +959,9 @@ func sameQuestionOptions(a, b []byte) bool {
 	return string(jsonBytes(av)) == string(jsonBytes(bv))
 }
 
-// sameDeliveryAuthorityTerms ensures in-place reuse never changes the consequences, policy binding,
-// or target of an already-delivered delivery authority decision under the same question ID.
+// sameDeliveryAuthorityTerms ensures in-place reuse and answer redirection never change
+// the consent-bearing terms (authority, choice labels/consequences, recommendation, policy binding,
+// or target) of an already-delivered delivery authority decision, while permitting evidence-only refreshes.
 func sameDeliveryAuthorityTerms(existingData, nextData []byte) bool {
 	prev, prevOK := deliveryAuthorityOf(existingData)
 	next, nextOK := deliveryAuthorityOf(nextData)
@@ -970,14 +971,17 @@ func sameDeliveryAuthorityTerms(existingData, nextData []byte) bool {
 	if prevOK != nextOK {
 		return false
 	}
-	return string(jsonBytes(prev.Decision)) == string(jsonBytes(next.Decision)) &&
+	return prev.Decision.Authority == next.Decision.Authority &&
+		prev.Decision.Recommendation == next.Decision.Recommendation &&
+		string(jsonBytes(prev.Decision.Choices)) == string(jsonBytes(next.Decision.Choices)) &&
 		string(jsonBytes(prev.Policy)) == string(jsonBytes(next.Policy)) &&
 		string(jsonBytes(prev.Target)) == string(jsonBytes(next.Target))
 }
 
 // questionNeedsCriticalNotification is true when a Problem has risen to critical while its open
-// question was created at a non-critical severity (low or normal), so one fresh critical alert is due.
-func questionNeedsCriticalNotification(p db.Problem, rawData []byte) bool {
+// question was created at a non-critical severity (info/normal) or prior to criticalRisenAt,
+// so one fresh critical alert is due.
+func questionNeedsCriticalNotification(p db.Problem, rawData []byte, askedAt time.Time) bool {
 	if p.Severity != string(contract.ProblemSeverityCritical) {
 		return false
 	}
@@ -985,7 +989,22 @@ func questionNeedsCriticalNotification(p db.Problem, rawData []byte) bool {
 		NotifySeverity string `json:"notifySeverity"`
 	}
 	_ = json.Unmarshal(rawData, &meta)
-	return meta.NotifySeverity == string(contract.ProblemSeverityInfo) || meta.NotifySeverity == string(contract.ProblemSeverityNormal)
+	if meta.NotifySeverity == string(contract.ProblemSeverityCritical) {
+		return false
+	}
+	if meta.NotifySeverity == string(contract.ProblemSeverityInfo) || meta.NotifySeverity == string(contract.ProblemSeverityNormal) {
+		return true
+	}
+	var pMeta struct {
+		CriticalRisenAt string `json:"criticalRisenAt"`
+	}
+	_ = json.Unmarshal(p.Data, &pMeta)
+	if pMeta.CriticalRisenAt != "" && !askedAt.IsZero() {
+		if risen, err := time.Parse(time.RFC3339Nano, pMeta.CriticalRisenAt); err == nil {
+			return !askedAt.After(risen)
+		}
+	}
+	return false
 }
 
 func askProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string) (contract.ProblemEscalateReply, error) {
@@ -1026,7 +1045,7 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 			if !sameDeliveryAuthorityTerms(existing.Data, data) {
 				return contract.ProblemEscalateReply{}, fail(409, "The open authority decision has different terms")
 			}
-			if questionNeedsCriticalNotification(p, existing.Data) {
+			if questionNeedsCriticalNotification(p, existing.Data, existing.AskedAt) {
 				if err := questionsWithdrawReason(q, []string{existing.ID}, supersededSameCauseReason); err != nil {
 					return contract.ProblemEscalateReply{}, err
 				}
@@ -1064,7 +1083,7 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 				if !sameDeliveryAuthorityTerms(kept.Data, data) {
 					return contract.ProblemEscalateReply{}, fail(409, "The open authority decision has different terms")
 				}
-				if questionNeedsCriticalNotification(p, kept.Data) {
+				if questionNeedsCriticalNotification(p, kept.Data, kept.AskedAt) {
 					ids := make([]string, 0, len(openRows))
 					for _, row := range openRows {
 						ids = append(ids, row.ID)
@@ -1536,7 +1555,7 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 	}
 	code := problemCode(p.Seq)
 	if p.QuestionID != nil && p.Source != readerWatchSource && p.Source != "watchdog" {
-		if prev, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID); err == nil && (prev.State == db.QuestionStateWithdrawn || (prev.State == db.QuestionStateOpen && questionNeedsCriticalNotification(p, prev.Data))) {
+		if prev, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID); err == nil && (prev.State == db.QuestionStateWithdrawn || (prev.State == db.QuestionStateOpen && questionNeedsCriticalNotification(p, prev.Data, prev.AskedAt))) {
 			holder := firstString(deref(prev.AddressedTo), ownerEmail(q))
 			if strings.HasPrefix(holder, "bot:") {
 				holder = ownerEmail(q)
@@ -1545,13 +1564,8 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 			if data == nil {
 				data = map[string]json.RawMessage{}
 			}
-			if prev.State == db.QuestionStateWithdrawn {
-				// Restoring a withdrawn card while the same cause stays open suppresses a second outbound Telegram notification.
-				data["suppressTelegram"] = jsonBytes(true)
-			} else {
-				// Rising from non-critical to critical gets one fresh outbound notification.
-				delete(data, "suppressTelegram")
-			}
+			// Let createProblemDecision decide suppressTelegram from actual delivery/answer evidence in this cycle.
+			delete(data, "suppressTelegram")
 			restoredText := prev.Text
 			if isCriticalSLAQuestion(p, prev.AskedBy, prev.Options, prev.Data) {
 				// Use the stable SLA wording when restoring a legacy Fleet critical SLA card so old counts do not return.
@@ -1574,10 +1588,6 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 		text = formatWatchdogQuestionText(p)
 	}
 	dataMap, _ := recordMap(jsonBytes(workStallDecision{ProblemID: p.ID, Problem: code, Escalation: "only-you"}))
-	if p.QuestionID != nil {
-		// Re-raising after a withdrawal on the same open occurrence restores Needs you without a second notification.
-		dataMap["suppressTelegram"] = jsonBytes(true)
-	}
 	_, err := askProblemDecision(q, p, questionAsk{
 		Kind: "operator_decision", Text: text, AskedBy: ptr("fleet"), ProjectID: deref(p.ProjectID),
 		Data: jsonBytes(dataMap), DirectToOwner: true,

@@ -31,18 +31,38 @@ UPDATE problem SET
  seen_at = coalesce(sqlc.narg(observed_at)::timestamptz, now()), misses = 0,
  text = coalesce(sqlc.narg(text)::text, text),
  data = CASE
+   WHEN severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN
+     jsonb_set(
+       CASE
+         WHEN @data_only_when_snoozed::bool AND phase <> 'snoozed' THEN data
+         WHEN sqlc.narg(data)::jsonb IS NULL THEN data
+         WHEN data ? 'readerMovedAt' AND NOT (sqlc.narg(data)::jsonb ? 'readerMovedAt')
+           THEN jsonb_set(
+             CASE WHEN data ? sqlc.narg(preserve_data_key)::text
+               THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
+               ELSE sqlc.narg(data)::jsonb END,
+             '{readerMovedAt}', data->'readerMovedAt', true)
+         WHEN data ? sqlc.narg(preserve_data_key)::text
+           THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
+         ELSE sqlc.narg(data)::jsonb
+       END,
+       '{criticalRisenAt}', to_jsonb(now()), true)
    WHEN @data_only_when_snoozed::bool AND phase <> 'snoozed' THEN data
    WHEN sqlc.narg(data)::jsonb IS NULL THEN data
    ELSE
-     CASE WHEN data ? 'readerMovedAt' AND NOT (sqlc.narg(data)::jsonb ? 'readerMovedAt')
-       THEN jsonb_set(
-         CASE WHEN data ? sqlc.narg(preserve_data_key)::text
+     (
+       CASE WHEN data ? 'readerMovedAt' AND NOT (sqlc.narg(data)::jsonb ? 'readerMovedAt')
+         THEN jsonb_set(
+           CASE WHEN data ? sqlc.narg(preserve_data_key)::text
+             THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
+             ELSE sqlc.narg(data)::jsonb END,
+           '{readerMovedAt}', data->'readerMovedAt', true)
+         WHEN data ? sqlc.narg(preserve_data_key)::text
            THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
-           ELSE sqlc.narg(data)::jsonb END,
-         '{readerMovedAt}', data->'readerMovedAt', true)
-       WHEN data ? sqlc.narg(preserve_data_key)::text
-         THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
-       ELSE sqlc.narg(data)::jsonb END
+         ELSE sqlc.narg(data)::jsonb END
+     ) || CASE WHEN data ? 'criticalRisenAt' AND NOT (sqlc.narg(data)::jsonb ? 'criticalRisenAt')
+       THEN jsonb_build_object('criticalRisenAt', data->'criticalRisenAt')
+       ELSE '{}'::jsonb END
    END,
  severity = coalesce(sqlc.narg(severity)::text, severity),
  question_id = CASE WHEN severity <> 'critical' AND sqlc.narg(severity)::text = 'critical'
@@ -213,7 +233,14 @@ WHERE p.state = 'open' AND p.phase <> 'snoozed'
    SELECT 1 FROM question q WHERE q.id = p.question_id
      AND (
        q.state = 'answered'
-       OR (q.state = 'open' AND NOT (p.severity = 'critical' AND coalesce(q.data->>'notifySeverity', '') IN ('info', 'normal')))
+       OR (q.state = 'open' AND NOT (
+         p.severity = 'critical'
+         AND coalesce(q.data->>'notifySeverity', '') <> 'critical'
+         AND (
+           coalesce(q.data->>'notifySeverity', '') IN ('info', 'normal')
+           OR (p.data ? 'criticalRisenAt' AND q.asked_at <= (p.data->>'criticalRisenAt')::timestamptz)
+         )
+       ))
      )
  )
  AND NOT (
@@ -618,12 +645,21 @@ WHERE project_id = sqlc.arg(project_id)::text AND source = 'publishing-blocker'
  AND tombstoned_at IS NULL AND data->'technicalBlockers' ? sqlc.arg(request_id)::text;
 
 -- name: ProblemNotifiedInCycle :one
--- True when this open/reopen cycle of the Problem already sent a non-suppressed notification
--- at the current severity (or higher); a rise to critical is allowed one fresh notification.
+-- True when this open/reopen cycle of the Problem already delivered (or had answered) a non-suppressed
+-- notification at the current severity (or higher); a rise to critical is allowed one fresh notification,
+-- and a card withdrawn before Telegram pickup does not suppress its replacement.
 SELECT EXISTS (
  SELECT 1 FROM question q
  WHERE q.data->>'problemId' = @problem_id::text
   AND coalesce(q.data->>'suppressTelegram', 'false') <> 'true'
+  AND (
+   q.state = 'answered'
+   OR EXISTS (
+    SELECT 1 FROM telegram_outbox o
+    WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend')
+     AND o.state <> 'cancelled'
+   )
+  )
   AND coalesce((q.data->>'notifyCycle')::int, 0) = @reopened::int
   AND (
    @severity::text <> 'critical'

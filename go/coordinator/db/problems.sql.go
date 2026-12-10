@@ -649,6 +649,14 @@ SELECT EXISTS (
  SELECT 1 FROM question q
  WHERE q.data->>'problemId' = $1::text
   AND coalesce(q.data->>'suppressTelegram', 'false') <> 'true'
+  AND (
+   q.state = 'answered'
+   OR EXISTS (
+    SELECT 1 FROM telegram_outbox o
+    WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend')
+     AND o.state <> 'cancelled'
+   )
+  )
   AND coalesce((q.data->>'notifyCycle')::int, 0) = $2::int
   AND (
    $3::text <> 'critical'
@@ -663,8 +671,9 @@ type ProblemNotifiedInCycleParams struct {
 	Severity  string
 }
 
-// True when this open/reopen cycle of the Problem already sent a non-suppressed notification
-// at the current severity (or higher); a rise to critical is allowed one fresh notification.
+// True when this open/reopen cycle of the Problem already delivered (or had answered) a non-suppressed
+// notification at the current severity (or higher); a rise to critical is allowed one fresh notification,
+// and a card withdrawn before Telegram pickup does not suppress its replacement.
 func (q *Queries) ProblemNotifiedInCycle(ctx context.Context, arg ProblemNotifiedInCycleParams) (bool, error) {
 	row := q.db.QueryRow(ctx, problemNotifiedInCycle, arg.ProblemID, arg.Reopened, arg.Severity)
 	var exists bool
@@ -678,28 +687,48 @@ UPDATE problem SET
  seen_at = coalesce($3::timestamptz, now()), misses = 0,
  text = coalesce($4::text, text),
  data = CASE
-   WHEN $5::bool AND phase <> 'snoozed' THEN data
-   WHEN $6::jsonb IS NULL THEN data
+   WHEN severity <> 'critical' AND $5::text = 'critical' THEN
+     jsonb_set(
+       CASE
+         WHEN $6::bool AND phase <> 'snoozed' THEN data
+         WHEN $7::jsonb IS NULL THEN data
+         WHEN data ? 'readerMovedAt' AND NOT ($7::jsonb ? 'readerMovedAt')
+           THEN jsonb_set(
+             CASE WHEN data ? $8::text
+               THEN jsonb_set($7::jsonb, ARRAY[$8::text], data->$8::text)
+               ELSE $7::jsonb END,
+             '{readerMovedAt}', data->'readerMovedAt', true)
+         WHEN data ? $8::text
+           THEN jsonb_set($7::jsonb, ARRAY[$8::text], data->$8::text)
+         ELSE $7::jsonb
+       END,
+       '{criticalRisenAt}', to_jsonb(now()), true)
+   WHEN $6::bool AND phase <> 'snoozed' THEN data
+   WHEN $7::jsonb IS NULL THEN data
    ELSE
-     CASE WHEN data ? 'readerMovedAt' AND NOT ($6::jsonb ? 'readerMovedAt')
-       THEN jsonb_set(
-         CASE WHEN data ? $7::text
-           THEN jsonb_set($6::jsonb, ARRAY[$7::text], data->$7::text)
-           ELSE $6::jsonb END,
-         '{readerMovedAt}', data->'readerMovedAt', true)
-       WHEN data ? $7::text
-         THEN jsonb_set($6::jsonb, ARRAY[$7::text], data->$7::text)
-       ELSE $6::jsonb END
+     (
+       CASE WHEN data ? 'readerMovedAt' AND NOT ($7::jsonb ? 'readerMovedAt')
+         THEN jsonb_set(
+           CASE WHEN data ? $8::text
+             THEN jsonb_set($7::jsonb, ARRAY[$8::text], data->$8::text)
+             ELSE $7::jsonb END,
+           '{readerMovedAt}', data->'readerMovedAt', true)
+         WHEN data ? $8::text
+           THEN jsonb_set($7::jsonb, ARRAY[$8::text], data->$8::text)
+         ELSE $7::jsonb END
+     ) || CASE WHEN data ? 'criticalRisenAt' AND NOT ($7::jsonb ? 'criticalRisenAt')
+       THEN jsonb_build_object('criticalRisenAt', data->'criticalRisenAt')
+       ELSE '{}'::jsonb END
    END,
- severity = coalesce($8::text, severity),
- question_id = CASE WHEN severity <> 'critical' AND $8::text = 'critical'
+ severity = coalesce($5::text, severity),
+ question_id = CASE WHEN severity <> 'critical' AND $5::text = 'critical'
    AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = problem.question_id AND q.state = 'open')
    THEN NULL ELSE question_id END,
- phase = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $8::text = 'critical' THEN 'new' ELSE phase END,
- phase_at = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $8::text = 'critical' THEN now() ELSE phase_at END,
- snoozed_until = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $8::text = 'critical' THEN NULL ELSE snoozed_until END,
- quiet_wakes = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $8::text = 'critical' THEN 0 ELSE quiet_wakes END,
- wake_reason = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $8::text = 'critical' THEN 'severity-regressed' ELSE wake_reason END
+ phase = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $5::text = 'critical' THEN 'new' ELSE phase END,
+ phase_at = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $5::text = 'critical' THEN now() ELSE phase_at END,
+ snoozed_until = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $5::text = 'critical' THEN NULL ELSE snoozed_until END,
+ quiet_wakes = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $5::text = 'critical' THEN 0 ELSE quiet_wakes END,
+ wake_reason = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $5::text = 'critical' THEN 'severity-regressed' ELSE wake_reason END
 WHERE problem.id = $9 AND problem.state = 'open'
 `
 
@@ -708,10 +737,10 @@ type ProblemObserveParams struct {
 	IncrementCount      bool
 	ObservedAt          pgtype.Timestamptz
 	Text                *string
+	Severity            *string
 	DataOnlyWhenSnoozed bool
 	Data                []byte
 	PreserveDataKey     *string
-	Severity            *string
 	ID                  string
 }
 
@@ -723,10 +752,10 @@ func (q *Queries) ProblemObserve(ctx context.Context, arg ProblemObserveParams) 
 		arg.IncrementCount,
 		arg.ObservedAt,
 		arg.Text,
+		arg.Severity,
 		arg.DataOnlyWhenSnoozed,
 		arg.Data,
 		arg.PreserveDataKey,
-		arg.Severity,
 		arg.ID,
 	)
 	return err
@@ -1449,7 +1478,14 @@ WHERE p.state = 'open' AND p.phase <> 'snoozed'
    SELECT 1 FROM question q WHERE q.id = p.question_id
      AND (
        q.state = 'answered'
-       OR (q.state = 'open' AND NOT (p.severity = 'critical' AND coalesce(q.data->>'notifySeverity', '') IN ('info', 'normal')))
+       OR (q.state = 'open' AND NOT (
+         p.severity = 'critical'
+         AND coalesce(q.data->>'notifySeverity', '') <> 'critical'
+         AND (
+           coalesce(q.data->>'notifySeverity', '') IN ('info', 'normal')
+           OR (p.data ? 'criticalRisenAt' AND q.asked_at <= (p.data->>'criticalRisenAt')::timestamptz)
+         )
+       ))
      )
  )
  AND NOT (

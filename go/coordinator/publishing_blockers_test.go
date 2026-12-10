@@ -164,6 +164,21 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 	if r := reusedReply.(contract.ProblemEscalateReply); r.QuestionId != first || r.Reused == nil || !*r.Reused {
 		t.Fatalf("repeat escalation on same problem: got %+v, want reused %s", r, first)
 	}
+	// Evidence-only update (diagnosis/attempts/uncertainty) must refresh in place without 409.
+	evidenceRefresh := ask
+	evidenceAuth := *ask.DeliveryAuthority
+	evidenceAuth.Diagnosis = "Updated diagnosis: provider still denies log read on second check."
+	evidenceAuth.Attempts = "Rechecked status and diagnostics."
+	evidenceAuth.Uncertainty = "Still unable to see failing step."
+	evidenceRefresh.DeliveryAuthority = &evidenceAuth
+	refreshedReply, err := asAgent(botRun, "problem_escalate", evidenceRefresh)
+	if err != nil {
+		t.Fatalf("evidence-only update on same problem failed: %v", err)
+	}
+	if r := refreshedReply.(contract.ProblemEscalateReply); r.QuestionId != first || r.Reused == nil || !*r.Reused {
+		t.Fatalf("evidence-only update on same problem: got %+v, want reused %s", r, first)
+	}
+	// Changing consent-bearing terms (choice consequence) must still return 409.
 	changedTerms := ask
 	changedAuth := *ask.DeliveryAuthority
 	changedAuth.Choices = append([]contract.DeliveryAuthorityChoice(nil), ask.DeliveryAuthority.Choices...)

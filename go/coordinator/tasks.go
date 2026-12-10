@@ -1807,6 +1807,9 @@ func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 	if err != nil {
 		return db.Question{}, err
 	}
+	if !sameDeliveryAuthorityTerms(cur.Data, current.Data) {
+		return cur, nil
+	}
 	return current, nil
 }
 
