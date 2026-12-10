@@ -868,9 +868,10 @@ func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubA
 		opBody = jsonBytes(contract.AccessGrantsRequest{ProjectId: &pid})
 	}
 	q := &Request{
-		app:    a,
-		r:      r.WithContext(ctx),
-		person: scopedPerson(auth.person, pid),
+		app:        a,
+		r:          r.WithContext(ctx),
+		person:     scopedPerson(auth.person, pid),
+		hubProject: pid,
 	}
 	res, err := a.runOp(q, opName, opBody, nil)
 	if err != nil {

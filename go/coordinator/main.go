@@ -533,6 +533,7 @@ type Request struct {
 	host            *authHost
 	agent           string // execution:<id> when a host agent calls on behalf of its director
 	agentRunProject string // set only after proving the project execution and its conversation match
+	hubProject      string // outside agent hub single-project RLS boundary (refreshRequestAccess)
 	// wakeTerminal: the board checks of queued messages (id -> terminal), read before the promoting transaction took
 	// its locks (dispatch.promote); nil checks inside the transaction (boardWakeTerminal).
 	wakeTerminal map[string]bool

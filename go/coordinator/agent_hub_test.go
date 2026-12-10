@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -358,6 +359,46 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 		t.Fatalf("cross-project task_get should be refused: status=%d body=%s", res.StatusCode, string(raw))
 	}
 
+	// session_get same-project success, cross-project refusal, and moved-conversation history isolation.
+	var csSess, secretSess struct {
+		SessionID string `json:"sessionId"`
+	}
+	e.opInto(t, "session_start", map[string]any{
+		"projectId": "cs-personal", "profileId": "coding-worker", "requestId": "req-cs-sess-1", "text": "Allowed cs-personal message",
+	}, e.ownerHeaders(), &csSess)
+	e.opInto(t, "session_start", map[string]any{
+		"projectId": "secret-personal", "profileId": "coding-worker", "requestId": "req-secret-sess-1", "text": "Confidential secret-personal message",
+	}, e.ownerHeaders(), &secretSess)
+
+	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 421, "method": "tools/call",
+		"params": map[string]any{"name": "session_get", "arguments": map[string]any{"projectId": "cs-personal", "sessionId": csSess.SessionID}},
+	})
+	if res.StatusCode != 200 || strings.Contains(string(raw), `"isError":true`) || !strings.Contains(string(raw), "Allowed cs-personal message") {
+		t.Fatalf("same-project session_get failed: status=%d body=%s", res.StatusCode, string(raw))
+	}
+	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 422, "method": "tools/call",
+		"params": map[string]any{"name": "session_get", "arguments": map[string]any{"projectId": "cs-personal", "sessionId": secretSess.SessionID}},
+	})
+	if res.StatusCode != 200 || !strings.Contains(string(raw), `"isError":true`) {
+		t.Fatalf("cross-project session_get should be refused: status=%d body=%s", res.StatusCode, string(raw))
+	}
+	// Move secretSess from secret-personal to cs-personal while its old message retains project_id = secret-personal.
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `UPDATE session SET project_id = 'cs-personal' WHERE id = $1`, secretSess.SessionID); err != nil {
+		t.Fatalf("move session to cs-personal: %v", err)
+	}
+	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 423, "method": "tools/call",
+		"params": map[string]any{"name": "session_get", "arguments": map[string]any{"projectId": "cs-personal", "sessionId": secretSess.SessionID}},
+	})
+	if res.StatusCode != 200 || strings.Contains(string(raw), `"isError":true`) {
+		t.Fatalf("moved session_get on allowed current project failed: status=%d body=%s", res.StatusCode, string(raw))
+	}
+	if strings.Contains(string(raw), "Confidential secret-personal message") {
+		t.Fatalf("moved session_get leaked prior disallowed project history: %s", string(raw))
+	}
+
 	// MCP session binding and Origin validation (POST and GET).
 	badOriginReq, _ := http.NewRequest("POST", e.server.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":43,"method":"ping"}`))
 	badOriginReq.Header.Set("Authorization", "Bearer "+tok.AccessToken)
@@ -504,6 +545,19 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 	}
 	h.releaseDB("c1")
 	h.releaseDB("c1")
+
+	// 13. Failed attribution persistence must fail the JSON-RPC call with -32603 rather than returning an unattributed result.
+	canceledCtx, cancelNow := context.WithCancel(e.ctx)
+	cancelNow()
+	_, rpcErr := e.app.agentHubToolCall(canceledCtx, &http.Request{}, &hubAuthContext{
+		person:      &Person{Email: testOwnerEmail, Name: "Owner", Owner: true},
+		connID:      "ac_canceled",
+		label:       "Canceled",
+		clientClaim: "test",
+	}, "ms_canceled", "my_access", json.RawMessage(`{}`))
+	if rpcErr == nil || rpcErr.Code != -32603 {
+		t.Fatalf("failed tool_run write should return JSON-RPC -32603, got %+v", rpcErr)
+	}
 }
 
 // Requirement: refresh token reuse revokes the entire agent connection family, and agent_connection_disconnect /
