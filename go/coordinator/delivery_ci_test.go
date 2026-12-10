@@ -1049,7 +1049,11 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 	lifecycleSQL(t, e, "UPDATE task SET project_id='specq' WHERE id=$1", cancelID)
 	prerequisite := newID()
 	lifecycleSQL(t, e, "INSERT INTO task(id, title, state, project_id) VALUES($1,'Invented prerequisite','waiting','specq')", prerequisite)
-	lifecycleSQL(t, e, "INSERT INTO task_dependency(task_id, depends_on_task_id, kind, project_id) VALUES($1,$2,'blocks','specq')", cancelID, prerequisite)
+	blockControls := func(taskID string) {
+		t.Helper()
+		lifecycleSQL(t, e, "INSERT INTO task_dependency(task_id, depends_on_task_id, kind, project_id) VALUES($1,$2,'blocks','specq')", taskID, prerequisite)
+	}
+	blockControls(cancelID)
 
 	heldID, heldSID, heldRun := newID(), newID(), newID()
 	lifecycleTask(t, e, heldID, heldSID, heldRun, "succeeded")
@@ -1177,7 +1181,7 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 	orphanTaskID, orphanSID, orphanRun := newID(), newID(), newID()
 	lifecycleTask(t, e, orphanTaskID, orphanSID, orphanRun, "succeeded")
 	lifecycleSQL(t, e, "UPDATE task SET project_id='specq' WHERE id=$1", orphanTaskID)
-	lifecycleSQL(t, e, "INSERT INTO task_dependency(task_id, depends_on_task_id, kind, project_id) VALUES($1,$2,'blocks','specq')", orphanTaskID, prerequisite)
+	blockControls(orphanTaskID)
 	orphanTarget := targetOf(orphanTaskID, orphanSID, orphanRun, "44")
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		task, err := taskLoad(q, orphanTaskID)
@@ -1267,6 +1271,7 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 	busyID, busySID, busyRun := newID(), newID(), newID()
 	lifecycleTask(t, e, busyID, busySID, busyRun, "succeeded")
 	lifecycleSQL(t, e, "UPDATE task SET project_id='specq' WHERE id=$1", busyID)
+	blockControls(busyID)
 	busyTarget := targetOf(busyID, busySID, busyRun, "47")
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		task, err := taskLoad(q, busyID)
@@ -1330,6 +1335,7 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 	preWithdrawnID, preWithdrawnSID, preWithdrawnRun := newID(), newID(), newID()
 	lifecycleTask(t, e, preWithdrawnID, preWithdrawnSID, preWithdrawnRun, "succeeded")
 	lifecycleSQL(t, e, "UPDATE task SET project_id='specq' WHERE id=$1", preWithdrawnID)
+	blockControls(preWithdrawnID)
 	preTarget := targetOf(preWithdrawnID, preWithdrawnSID, preWithdrawnRun, "46")
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		task, err := taskLoad(q, preWithdrawnID)
@@ -1389,6 +1395,7 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 	staleID, staleSID, staleRun := newID(), newID(), newID()
 	lifecycleTask(t, e, staleID, staleSID, staleRun, "succeeded")
 	lifecycleSQL(t, e, "UPDATE task SET project_id='specq' WHERE id=$1", staleID)
+	blockControls(staleID)
 	staleTarget := targetOf(staleID, staleSID, staleRun, "45")
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		task, err := taskLoad(q, staleID)
