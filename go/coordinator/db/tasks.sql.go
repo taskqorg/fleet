@@ -280,6 +280,27 @@ func (q *Queries) TaskAcceptanceRecordDelivery(ctx context.Context, arg TaskAcce
 	return err
 }
 
+const taskAcceptanceRefusalAudited = `-- name: TaskAcceptanceRefusalAudited :one
+SELECT EXISTS (
+  SELECT 1 FROM audit_log
+  WHERE target = 'task:' || $1::text
+    AND field = 'acceptance_refused'
+    AND value->>'executionId' = $2::text
+)::boolean
+`
+
+type TaskAcceptanceRefusalAuditedParams struct {
+	TaskID      string
+	ExecutionID string
+}
+
+func (q *Queries) TaskAcceptanceRefusalAudited(ctx context.Context, arg TaskAcceptanceRefusalAuditedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskAcceptanceRefusalAudited, arg.TaskID, arg.ExecutionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskAcceptedResult = `-- name: TaskAcceptedResult :one
 WITH RECURSIVE
  candidate_sessions AS (

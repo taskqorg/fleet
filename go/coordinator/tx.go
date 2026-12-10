@@ -189,6 +189,9 @@ func withSavepoint(q *Request, apply func(*Request) error) (err error) {
 		return err
 	}
 	locks.held, locks.hasMax, locks.maxRank, locks.maxKey = local.held, local.hasMax, local.maxRank, local.maxKey
+	if !local.globalHeldAt.IsZero() && locks.globalHeldAt.IsZero() {
+		locks.globalHeldAt, locks.globalCaller = local.globalHeldAt, local.globalCaller
+	}
 	committed = true
 	return nil
 }

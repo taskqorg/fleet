@@ -2099,7 +2099,7 @@ func (q *Queries) TaskWakeDirty(ctx context.Context, id string) error {
 }
 
 const taskWakeDue = `-- name: TaskWakeDue :many
-SELECT id,revision,attempts FROM task_wake
+SELECT id,revision,attempts,next_attempt_at FROM task_wake
 WHERE disposition IS NULL AND next_attempt_at<=$2
 ORDER BY next_attempt_at,id LIMIT $1
 `
@@ -2110,9 +2110,10 @@ type TaskWakeDueParams struct {
 }
 
 type TaskWakeDueRow struct {
-	ID       string
-	Revision int64
-	Attempts int32
+	ID            string
+	Revision      int64
+	Attempts      int32
+	NextAttemptAt time.Time
 }
 
 func (q *Queries) TaskWakeDue(ctx context.Context, arg TaskWakeDueParams) ([]TaskWakeDueRow, error) {
@@ -2124,7 +2125,12 @@ func (q *Queries) TaskWakeDue(ctx context.Context, arg TaskWakeDueParams) ([]Tas
 	var items []TaskWakeDueRow
 	for rows.Next() {
 		var i TaskWakeDueRow
-		if err := rows.Scan(&i.ID, &i.Revision, &i.Attempts); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Revision,
+			&i.Attempts,
+			&i.NextAttemptAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

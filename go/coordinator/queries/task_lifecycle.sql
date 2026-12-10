@@ -39,7 +39,7 @@ SELECT 'blocker:'||t.id,'blocker',t.id,t.project_id FROM task t WHERE t.id=$1
 ON CONFLICT (id) DO UPDATE SET revision=task_wake.revision+1,disposition=NULL,cursor_id=NULL;
 
 -- name: TaskWakeDue :many
-SELECT id,revision,attempts FROM task_wake
+SELECT id,revision,attempts,next_attempt_at FROM task_wake
 WHERE disposition IS NULL AND next_attempt_at<=sqlc.arg(due_at)
 ORDER BY next_attempt_at,id LIMIT $1;
 

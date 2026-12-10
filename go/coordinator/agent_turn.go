@@ -60,6 +60,28 @@ var (
 	errBotRuleDisabled      = errors.New("Bot automation rule is disabled")
 )
 
+func promoteHoldErr(err error, m agentQueued) bool {
+	if err == nil {
+		return false
+	}
+	var wait *botPermissionWait
+	return errors.Is(err, errBotAutomationsPaused) ||
+		errors.Is(err, errBotRuleDisabled) ||
+		errors.Is(err, errSessionTransitionPermission) ||
+		errors.Is(err, errTaskMessagePermission) ||
+		errors.As(err, &wait) ||
+		(errors.Is(err, errBotPendingTransition) && !technicalBlockerWake(m.Source, m.RequestID, m.BotWake))
+}
+
+func endPromoteSpan(span *obs.Span, err error, m agentQueued) {
+	if promoteHoldErr(err, m) {
+		span.Set("fleet.hold", err.Error())
+		span.End(nil)
+		return
+	}
+	span.End(err)
+}
+
 // Older direct enqueues did not carry a message source.
 func legacyAutomaticBotTurn(requestID string) bool {
 	return strings.HasPrefix(requestID, "child-result:") || strings.HasPrefix(requestID, "pipeline:") ||
@@ -1157,10 +1179,10 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 			}
 			_, call := obs.Start(enqueueCtx, "promote.agent-enqueue", obs.KindInternal)
 			e, err := agentEnqueue(q, &s, text, requestID, payload, extra, "", &agentProvenance{SentBy: m.SentBy, Source: m.Source, Traceparent: m.Traceparent, TraceActor: m.TraceActor, TriggerID: m.TriggerID, BotWake: m.BotWake, QueuedAt: m.CreatedAt, AuthoritySender: taskMessageAuthor(s, m), SenderProject: m.SenderProject})
-			call.End(err)
+			endPromoteSpan(call, err, m)
 			return e, err
 		}()
-		es.End(err)
+		endPromoteSpan(es, err, m)
 		if err != nil {
 			if errors.Is(err, errBotRuleDisabled) || (errors.Is(err, errBotAutomationsPaused) && !addressedBotRequest(m.TriggerID, m.RequestID, m.BotWake)) {
 				m.State, queued[i].State, m.Error = "cancelled", "cancelled", err.Error()

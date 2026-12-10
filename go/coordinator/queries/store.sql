@@ -6,6 +6,12 @@ SELECT pg_advisory_xact_lock(hashtextextended(@lock::text, 0));
 -- name: TryAdvisoryXactLock :one
 SELECT pg_try_advisory_xact_lock(hashtextextended(@lock::text, 0));
 
+-- name: TxSetLockTimeout :exec
+SELECT set_config('lock_timeout', @timeout::text, true);
+
+-- name: TxResetLockTimeout :exec
+SET LOCAL lock_timeout = DEFAULT;
+
 -- name: TxSetActor :exec
 SELECT set_config('fleet.actor', @actor::text, true);
 
