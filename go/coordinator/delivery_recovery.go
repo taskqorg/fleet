@@ -549,7 +549,11 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 			return qerr
 		} else if existing.State != db.QuestionStateOpen {
 			// A closed/reopened Problem can still point at an already answered or withdrawn card from a prior PR or retry.
+			// Refresh the Problem's persisted data before attaching a replacement card so stale codes (e.g. delivery-held) are cleared.
 			open.QuestionID = nil
+			if err := refreshTaskRecoveryProblem(q, open, p); err != nil {
+				return err
+			}
 		} else if code == deliveryClosed && isLegacyClosedChangeQuestion(existing) {
 			// Upgrade a legacy Fleet-generated optionless closed-change question to the typed choice card.
 			if err := questionsWithdraw(q, []string{existing.ID}); err != nil {

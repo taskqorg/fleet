@@ -2763,7 +2763,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		if liveSession.ReviewHead != "" {
 			reviewCheckoutAt(p, liveSession.ReviewHead)
 		} else if liveSession.StartBaseBranch != "" || liveSession.StartRepo != "" {
-			if err := startFreshCheckoutAt(p, liveSession.StartBaseBranch, liveSession.StartRepo); err != nil {
+			if err := startFreshCheckoutAt(q, pid, p, liveSession.StartBaseBranch, liveSession.StartRepo); err != nil {
 				return none, err
 			}
 		}

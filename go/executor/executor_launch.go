@@ -341,6 +341,10 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if err != nil {
 		return fail(1, err.Error())
 	}
+	if !hasW && project.Worktree != nil && project.Worktree.StartFromOrigin != nil && *project.Worktree.StartFromOrigin &&
+		project.Worktree.BaseRef != nil && strings.HasPrefix(*project.Worktree.BaseRef, "origin/") {
+		return fail(1, "start-fresh-checkout-unavailable: no verified Git worktree for requested base "+*project.Worktree.BaseRef)
+	}
 	if hasW {
 		checkoutTop = top
 		if created && project.Scripts != nil && project.Scripts.Setup != nil && str0(sp.Setup) != "skip" {

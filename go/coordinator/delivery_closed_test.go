@@ -687,7 +687,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 				{"id": "github-origin", "remote": "https://github.com/" + ref.Slug + ".git", "defaultBranch": "release/v2"},
 			}),
 		}}
-		if err := startFreshCheckoutAt(p, newBase, newRepo); err != nil {
+		if err := startFreshCheckoutAt(nil, "", p, newBase, newRepo); err != nil {
 			t.Fatalf("startFreshCheckoutAt: %v", err)
 		}
 		var wt contract.ProjectWorktree
@@ -701,7 +701,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		if deref(wt.BaseRef) != "origin/release/v2" || wt.StartFromOrigin == nil || !*wt.StartFromOrigin || len(repos) != 2 || repos[0].ID != "github-origin" {
 			t.Fatalf("worktree=%+v repos=%+v, want baseRef=origin/release/v2 startFromOrigin=true repos[0]=github-origin", wt, repos)
 		}
-		if err := startFreshCheckoutAt(p, newBase, "github:github.com/invented/removed-repo"); err == nil {
+		if err := startFreshCheckoutAt(nil, "", p, newBase, "github:github.com/invented/removed-repo"); err == nil {
 			t.Fatal("startFreshCheckoutAt succeeded for a removed repository, want error")
 		}
 	})

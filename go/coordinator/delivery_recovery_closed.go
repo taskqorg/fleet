@@ -43,9 +43,24 @@ type closedReopenPendingErr struct{ err error }
 func (e closedReopenPendingErr) Error() string { return e.err.Error() }
 func (e closedReopenPendingErr) Unwrap() error { return e.err }
 
-// startFreshCheckoutAt pins a start-fresh worker's repository (failing if the requested repo is no longer configured)
-// and worktree base ref to origin/<baseBranch>.
-func startFreshCheckoutAt(p *contract.StartPayload, baseBranch, startRepo string) error {
+// startFreshCheckoutAt pins a start-fresh worker's repository (failing if the requested repo is no longer configured
+// in live project settings or the dispatch snapshot) and worktree base ref to origin/<baseBranch>.
+func startFreshCheckoutAt(q *Request, projectID string, p *contract.StartPayload, baseBranch, startRepo string) error {
+	if startRepo != "" && q != nil && projectID != "" {
+		foundLive := false
+		for _, repo := range projectRepoSpecs(q, projectID) {
+			if ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host); ok {
+				full := ref.Provider + ":" + ref.Host + "/" + ref.Slug
+				if strings.EqualFold(full, startRepo) || (!strings.Contains(startRepo, ":") && strings.EqualFold(ref.Slug, startRepo)) {
+					foundLive = true
+					break
+				}
+			}
+		}
+		if !foundLive {
+			return fail(409, "The closed change's repository is no longer configured on this project")
+		}
+	}
 	if p.Project == nil {
 		if startRepo != "" {
 			return fail(409, "The closed change's repository is no longer configured on this project")
@@ -875,22 +890,6 @@ func reopenClosedChangeOnForge(ctx context.Context, a *App, project string, cc *
 	}
 	if cc.Provider != "gitlab" {
 		return errors.New("this forge does not support reopening the closed change")
-	}
-	liveMR, err := readLiveGitLabMR(ctx, a, project, cc)
-	if err != nil {
-		if isDefinitiveForge4xx(err) {
-			return err
-		}
-		return closedReopenPendingErr{err: err}
-	}
-	if !gitlabMRIdentityMatches(liveMR, cc) || (cc.Head != "" && liveMR.SHA != cc.Head) {
-		return errors.New("live merge request no longer matches the approved head or branch")
-	}
-	if liveMR.State == "opened" {
-		return nil
-	}
-	if liveMR.State != "closed" {
-		return fmt.Errorf("live merge request state is %q, not closed", liveMR.State)
 	}
 	var connection string
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
