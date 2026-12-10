@@ -425,6 +425,88 @@ func (q *Queries) ResourcePrepared(ctx context.Context, projectID string) (Resou
 	return i, err
 }
 
+const resourcePreparedCosts = `-- name: ResourcePreparedCosts :many
+SELECT currency, basis, (value IS NOT NULL)::boolean AS has_value, coalesce(value, 0)::float8 AS value, usages
+FROM resource_cost
+WHERE project_id = $1
+ORDER BY currency COLLATE "C" ASC, basis COLLATE "C" ASC
+`
+
+type ResourcePreparedCostsRow struct {
+	Currency string
+	Basis    string
+	HasValue bool
+	Value    float64
+	Usages   int64
+}
+
+// Prepared cost groups for project_context; ordinary project RLS applies.
+func (q *Queries) ResourcePreparedCosts(ctx context.Context, projectID string) ([]ResourcePreparedCostsRow, error) {
+	rows, err := q.db.Query(ctx, resourcePreparedCosts, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ResourcePreparedCostsRow
+	for rows.Next() {
+		var i ResourcePreparedCostsRow
+		if err := rows.Scan(
+			&i.Currency,
+			&i.Basis,
+			&i.HasValue,
+			&i.Value,
+			&i.Usages,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const resourcePreparedPriceRefs = `-- name: ResourcePreparedPriceRefs :many
+SELECT currency, basis, price_id, observed_at
+FROM resource_price_ref
+WHERE project_id = $1
+ORDER BY currency COLLATE "C" ASC, basis COLLATE "C" ASC, price_id COLLATE "C" ASC, observed_at ASC
+`
+
+type ResourcePreparedPriceRefsRow struct {
+	Currency   string
+	Basis      string
+	PriceID    string
+	ObservedAt int64
+}
+
+// Prepared price references for project_context; ordinary project RLS applies.
+func (q *Queries) ResourcePreparedPriceRefs(ctx context.Context, projectID string) ([]ResourcePreparedPriceRefsRow, error) {
+	rows, err := q.db.Query(ctx, resourcePreparedPriceRefs, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ResourcePreparedPriceRefsRow
+	for rows.Next() {
+		var i ResourcePreparedPriceRefsRow
+		if err := rows.Scan(
+			&i.Currency,
+			&i.Basis,
+			&i.PriceID,
+			&i.ObservedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const resourcePreparedProgress = `-- name: ResourcePreparedProgress :one
 SELECT
  (EXISTS(SELECT 1 FROM resource_work_scope WHERE project_id=$1::text)
@@ -459,6 +541,57 @@ func (q *Queries) ResourcePreparedProgress(ctx context.Context, projectID string
 		&i.RepairError,
 	)
 	return i, err
+}
+
+const resourcePreparedToolsTop = `-- name: ResourcePreparedToolsTop :many
+WITH ranked AS (
+ SELECT name, connection, calls, errors,
+  row_number() OVER (ORDER BY errors DESC, calls DESC, name COLLATE "C" ASC, connection COLLATE "C" ASC) AS rn
+ FROM resource_tool
+ WHERE project_id = $1
+)
+SELECT name, connection, calls, errors, false AS is_overflow
+FROM ranked WHERE rn <= 20
+UNION ALL
+SELECT ''::text AS name, ''::text AS connection, coalesce(sum(calls), 0)::bigint AS calls, 0::bigint AS errors, true AS is_overflow
+FROM ranked WHERE rn > 20
+HAVING count(*) > 0
+ORDER BY is_overflow ASC, errors DESC, calls DESC, name COLLATE "C" ASC, connection COLLATE "C" ASC
+`
+
+type ResourcePreparedToolsTopRow struct {
+	Name       string
+	Connection string
+	Calls      int64
+	Errors     int64
+	IsOverflow bool
+}
+
+// Top 20 tools in project_context order plus one overflow row summing remaining tool calls; ordinary project RLS applies.
+func (q *Queries) ResourcePreparedToolsTop(ctx context.Context, projectID string) ([]ResourcePreparedToolsTopRow, error) {
+	rows, err := q.db.Query(ctx, resourcePreparedToolsTop, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ResourcePreparedToolsTopRow
+	for rows.Next() {
+		var i ResourcePreparedToolsTopRow
+		if err := rows.Scan(
+			&i.Name,
+			&i.Connection,
+			&i.Calls,
+			&i.Errors,
+			&i.IsOverflow,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const resourcePublish = `-- name: ResourcePublish :one

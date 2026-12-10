@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -1170,10 +1173,16 @@ func definitionUsageResources(q *Request, kind, id string, only []string, days i
 }
 
 // projectResources summarizes all visible leaf executions belonging to projectID: its work, without Fleet's own
-// background calls (system_actor).
+// background calls (system_actor). When the prepared project resource summary is ready, read it directly instead of
+// scanning full execution history so large projects stay within bounded read latency.
 func projectResources(q *Request, projectID string) (contract.ResourceSummary, error) {
 	if projectID == "" {
 		return emptyResourceSummary(), nil
+	}
+	if res, ok, err := preparedProjectResources(q, projectID); err != nil {
+		return emptyResourceSummary(), err
+	} else if ok {
+		return res, nil
 	}
 	lineage, err := q.db().AnalyticsProjectLineage(q.ctx(), projectID)
 	if err != nil {
@@ -1187,6 +1196,106 @@ func projectResources(q *Request, projectID string) (contract.ResourceSummary, e
 		return s, nil
 	}
 	return emptyResourceSummary(), nil
+}
+
+// preparedProjectResources assembles a contract.ResourceSummary from the ready prepared projection under ordinary
+// project RLS. Returns ok=false when no ready prepared projection exists so the caller can fall back to history.
+func preparedProjectResources(q *Request, projectID string) (contract.ResourceSummary, bool, error) {
+	d := q.db()
+	s, err := d.ResourcePrepared(q.ctx(), projectID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return emptyResourceSummary(), false, nil
+	}
+	if err != nil {
+		return emptyResourceSummary(), false, err
+	}
+	if !s.Ready {
+		return emptyResourceSummary(), false, nil
+	}
+	var h contract.PreparedHeaderV1
+	if err := json.Unmarshal(s.Header, &h); err != nil {
+		return emptyResourceSummary(), false, err
+	}
+	out := emptyResourceSummary()
+	out.Executions = h.Executions
+	out.Credits = h.Credits
+	out.Tokens = h.Tokens
+	out.Durations = h.Durations
+	out.PeakMemoryBytes = h.PeakMemoryBytes
+	out.Tools.Basis = h.Tools.Basis
+	out.Tools.Turns = h.Tools.Turns
+	out.Tools.TotalCalls = h.Tools.TotalCalls
+	out.Tools.FailedCalls = h.Tools.FailedCalls
+
+	var otherCalls int64
+	if h.Tools.Other != nil {
+		otherCalls = *h.Tools.Other
+	}
+	tools, err := d.ResourcePreparedToolsTop(q.ctx(), projectID)
+	if err != nil {
+		return emptyResourceSummary(), false, err
+	}
+	for _, row := range tools {
+		if row.IsOverflow {
+			otherCalls += row.Calls
+			continue
+		}
+		var conn *string
+		if row.Connection != "" {
+			c := row.Connection
+			conn = &c
+		}
+		out.Tools.ByTool = append(out.Tools.ByTool, contract.ToolUsageCount{
+			Name:       row.Name,
+			Connection: conn,
+			Calls:      row.Calls,
+			Errors:     row.Errors,
+		})
+	}
+	if otherCalls > 0 {
+		out.Tools.Other = &otherCalls
+	}
+
+	costs, err := d.ResourcePreparedCosts(q.ctx(), projectID)
+	if err != nil {
+		return emptyResourceSummary(), false, err
+	}
+	refs, err := d.ResourcePreparedPriceRefs(q.ctx(), projectID)
+	if err != nil {
+		return emptyResourceSummary(), false, err
+	}
+	type costGroupKey struct{ currency, basis string }
+	pricesByGroup := make(map[costGroupKey][]contract.CostPriceRef, len(costs))
+	for _, r := range refs {
+		k := costGroupKey{r.Currency, r.Basis}
+		pricesByGroup[k] = append(pricesByGroup[k], contract.CostPriceRef{Id: r.PriceID, ObservedAt: r.ObservedAt})
+	}
+	for _, c := range costs {
+		basis := contract.ResourceBasis(c.Basis)
+		if basis == contract.ResourceBasisUnavailable || c.Currency == "" || !c.HasValue {
+			usages := c.Usages
+			out.Cost = append(out.Cost, contract.CostFigure{
+				Value:  nil,
+				Basis:  contract.ResourceBasisUnavailable,
+				Reason: ptr(unavailableCostReason),
+				Usages: ptr(usages),
+			})
+			continue
+		}
+		v := c.Value
+		curr := c.Currency
+		prices := pricesByGroup[costGroupKey{c.Currency, c.Basis}]
+		if prices == nil {
+			prices = []contract.CostPriceRef{}
+		}
+		cf := contract.CostFigure{Value: &v, Currency: &curr, Basis: basis, Prices: prices}
+		if basis == contract.ResourceBasisSubscription {
+			cf.Note = ptr(subscriptionCostNote)
+		}
+		out.Cost = append(out.Cost, cf)
+	}
+	sortCostFigures(out.Cost)
+	return out, true, nil
 }
 
 // spawnedTasks sets the rollup's spawned tasks (a lineage query's jsonb array, in order) with their resources.

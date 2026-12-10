@@ -397,6 +397,36 @@ GROUP BY execution_id ORDER BY min(next_attempt_at),min(first_pending_at),execut
 SELECT s.header,s.epoch::text AS epoch,s.revision::text AS revision,s.ready,transaction_timestamp()::pg_catalog.timestamptz AS validated_at,s.published_at,b.last_error
 FROM resource_project_summary s JOIN resource_build b USING(project_id) WHERE s.project_id=$1;
 
+-- name: ResourcePreparedToolsTop :many
+-- Top 20 tools in project_context order plus one overflow row summing remaining tool calls; ordinary project RLS applies.
+WITH ranked AS (
+ SELECT name, connection, calls, errors,
+  row_number() OVER (ORDER BY errors DESC, calls DESC, name COLLATE "C" ASC, connection COLLATE "C" ASC) AS rn
+ FROM resource_tool
+ WHERE project_id = $1
+)
+SELECT name, connection, calls, errors, false AS is_overflow
+FROM ranked WHERE rn <= 20
+UNION ALL
+SELECT ''::text AS name, ''::text AS connection, coalesce(sum(calls), 0)::bigint AS calls, 0::bigint AS errors, true AS is_overflow
+FROM ranked WHERE rn > 20
+HAVING count(*) > 0
+ORDER BY is_overflow ASC, errors DESC, calls DESC, name COLLATE "C" ASC, connection COLLATE "C" ASC;
+
+-- name: ResourcePreparedCosts :many
+-- Prepared cost groups for project_context; ordinary project RLS applies.
+SELECT currency, basis, (value IS NOT NULL)::boolean AS has_value, coalesce(value, 0)::float8 AS value, usages
+FROM resource_cost
+WHERE project_id = $1
+ORDER BY currency COLLATE "C" ASC, basis COLLATE "C" ASC;
+
+-- name: ResourcePreparedPriceRefs :many
+-- Prepared price references for project_context; ordinary project RLS applies.
+SELECT currency, basis, price_id, observed_at
+FROM resource_price_ref
+WHERE project_id = $1
+ORDER BY currency COLLATE "C" ASC, basis COLLATE "C" ASC, price_id COLLATE "C" ASC, observed_at ASC;
+
 -- name: ResourceValidatedAt :one
 SELECT transaction_timestamp()::pg_catalog.timestamptz AS validated_at;
 
