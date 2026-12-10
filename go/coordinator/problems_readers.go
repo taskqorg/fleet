@@ -64,6 +64,12 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 	groupedIDs := map[string]bool{}
 	deferredCauses := map[string]bool{}
 	groups := map[string]*readerUnavailableGroup{}
+	type activeReader struct {
+		botName   string
+		problemID string
+		busy      bool
+	}
+	activeSilent := map[string]activeReader{}
 	addGroup := func(cause, botName, probCode, qCode, detail string, nonPersonPause bool) {
 		g := groups[cause]
 		if g == nil {
@@ -100,15 +106,24 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 			threshold = problemCriticalSLA
 		}
 		hasAction := p.Phase != "new" || strings.TrimSpace(p.Note) != "" || strings.TrimSpace(p.Work) != ""
-		reason := readerUnavailableReason(p.OwnerPaused, p.OwnerStopped, p.OwnerActive, hasAction, p.ReaderSince.Time, now, threshold)
+		reason := readerUnavailableReason(p.OwnerPaused, p.OwnerStopped, hasAction, p.ReaderSince.Time, now, threshold)
 		if reason == "" {
 			continue
 		}
-		if cancelled, busy, err := deliveryRecoveryTaskFence(q, p.Source, p.Cause, p.Data); err != nil {
+		cancelled, busy, err := deliveryRecoveryTaskFence(q, p.Source, p.Cause, p.Data)
+		if err != nil {
 			return nil, err
-		} else if cancelled {
+		}
+		if cancelled {
 			continue
-		} else if busy {
+		}
+		if reason == "silent" && p.OwnerActive {
+			activeSilent[problemCode(p.Seq)] = activeReader{
+				botName: firstString(p.OwnerName, deref(p.OwnerBotID)), problemID: p.ID, busy: busy,
+			}
+			continue
+		}
+		if busy {
 			groupedIDs[p.ID] = true
 			deferredCauses[reason] = true
 			if reason == "paused" {
@@ -164,8 +179,12 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 	}
 
 	for _, row := range questions {
-		reason := readerUnavailableReason(row.BotPaused, row.BotStopped, row.BotActive, false, row.ReaderSince.Time, now, dutyNewMinutes*time.Minute)
+		reason := readerUnavailableReason(row.BotPaused, row.BotStopped, false, row.ReaderSince.Time, now, dutyNewMinutes*time.Minute)
 		if reason == "" {
+			continue
+		}
+		if reason == "silent" && row.BotActive {
+			activeSilent[firstString(row.Code, row.ID)] = activeReader{botName: firstString(row.BotName, row.BotID)}
 			continue
 		}
 		if nextBot := nextRunningDutyBot(q, duties, deref(row.EffectiveProjectID), row.BotID); nextBot != "" {
@@ -195,6 +214,39 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 	openByCause := make(map[string]string, len(held))
 	for _, h := range held {
 		openByCause[h.Cause] = h.ID
+	}
+
+	// An active turn defers a first escalation, but proves no progress on a previously
+	// grouped item. Keep that item in the same occurrence until its own state changes.
+	// Keep the individual SLA exclusion even when a task lock defers the group refresh.
+	if id := openByCause[readerUnavailablePrefix+"silent"]; id != "" && len(activeSilent) > 0 {
+		p, err := q.db().ProblemGet(q.ctx(), id)
+		if err != nil {
+			return nil, err
+		}
+		var previous struct {
+			ProblemCodes  []string `json:"problemCodes"`
+			QuestionCodes []string `json:"questionCodes"`
+		}
+		if err := json.Unmarshal(p.Data, &previous); err != nil {
+			return nil, err
+		}
+		onlyActive := groups["silent"] == nil
+		for _, code := range previous.ProblemCodes {
+			if reader, ok := activeSilent[code]; ok {
+				addGroup("silent", reader.botName, code, "", "", false)
+				groupedIDs[reader.problemID] = true
+				deferredCauses["silent"] = deferredCauses["silent"] || reader.busy
+			}
+		}
+		for _, code := range previous.QuestionCodes {
+			if reader, ok := activeSilent[code]; ok {
+				addGroup("silent", reader.botName, "", code, "", false)
+			}
+		}
+		if onlyActive && groups["silent"] != nil {
+			groupedIDs[id] = true
+		}
 	}
 
 	for _, causeKey := range []string{"paused", "stopped", "silent", "recovery-blocked"} {
@@ -308,13 +360,13 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 	return groupedIDs, nil
 }
 
-func readerUnavailableReason(paused, stopped, active, hasAction bool, since, now time.Time, threshold time.Duration) string {
+func readerUnavailableReason(paused, stopped, hasAction bool, since, now time.Time, threshold time.Duration) string {
 	switch {
 	case stopped:
 		return "stopped"
 	case paused:
 		return "paused"
-	case !active && !hasAction && !since.IsZero() && !now.Before(since.Add(threshold)):
+	case !hasAction && !since.IsZero() && !now.Before(since.Add(threshold)):
 		return "silent"
 	default:
 		return ""
