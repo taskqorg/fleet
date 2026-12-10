@@ -25,7 +25,7 @@ func telegramCheckDecisionDelivery(q *Request, now time.Time) error {
 		if err := json.Unmarshal(row.Data, &data); err != nil {
 			return err
 		}
-		if data.TaskFailureTriage != nil || !telegramPrivateRoute(row, data) {
+		if data.TaskFailureTriage != nil || data.SuppressTelegram || !telegramPrivateRoute(row, data) {
 			continue
 		}
 		person := telegramDecisionPerson(q, row, data)
@@ -89,6 +89,10 @@ func telegramWatchStallsUnavailable(q *Request, now time.Time) error {
 		return err
 	}
 	for _, row := range rows {
+		var data telegramDecisionData
+		if json.Unmarshal(row.Data, &data) == nil && data.SuppressTelegram {
+			continue
+		}
 		if row.DeliveryOverdue && (row.Pushed != "sent" || row.SentAt == nil) {
 			if err := telegramStallDeliveryProblem(q, row, "the Telegram connection is unavailable"); err != nil {
 				return err

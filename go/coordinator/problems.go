@@ -86,11 +86,17 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 			text = &p.Text
 		}
 		if p.Count > 0 {
-			return open.ID, problemTally(q, open.ID, p, text, data)
+			if err := problemTally(q, open.ID, p, text, data); err != nil {
+				return open.ID, err
+			}
+			return open.ID, syncGenericProblemQuestionText(q, open.ID, p.RefreshText)
 		}
-		return open.ID, q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
+		if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
 			ID: open.ID, IncrementCount: true, Text: text, Data: data, Severity: ptr(p.severity()), PreserveDataKey: p.PreserveDataKey,
-		})
+		}); err != nil {
+			return open.ID, err
+		}
+		return open.ID, syncGenericProblemQuestionText(q, open.ID, p.RefreshText)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
@@ -109,7 +115,10 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 		if p.KeepClosed {
 			return id, nil
 		}
-		return id, q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: id, Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity(), PreserveDataKey: p.PreserveDataKey})
+		if err := q.db().ProblemReopen(q.ctx(), db.ProblemReopenParams{ID: id, Text: p.Text, Data: data, OwnerBotID: owner, Severity: p.severity(), PreserveDataKey: p.PreserveDataKey}); err != nil || p.Count <= 0 {
+			return id, err
+		}
+		return id, problemTally(q, id, p, nil, nil)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
@@ -359,6 +368,9 @@ func problemsSyncObserved(q *Request, source string, current []Problem, hold fun
 				ID: h.ID, Text: text, Data: data, PreserveDataKey: p.PreserveDataKey, Severity: ptr(p.severity()),
 				DataOnlyWhenSnoozed: !p.RefreshData && p.Rule != diskCapacityRule,
 			}); err != nil {
+				return err
+			}
+			if err := syncGenericProblemQuestionText(q, h.ID, p.RefreshText); err != nil {
 				return err
 			}
 			continue
@@ -862,13 +874,6 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 			return reusedSiteAccessDecision(q, p, covered), nil
 		}
 	}
-	if p.QuestionID != nil {
-		if open, err := q.db().ProblemQuestionOpen(q.ctx(), *p.QuestionID); err != nil {
-			return contract.ProblemEscalateReply{}, err
-		} else if open {
-			return contract.ProblemEscalateReply{}, fail(409, "The problem already has an open escalation")
-		}
-	}
 	if p.Source == publishingBlockerSource {
 		return unscoped(q, func() (contract.ProblemEscalateReply, error) {
 			return askDeliveryAuthority(q, p, r, session, bot)
@@ -893,7 +898,20 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 			return contract.ProblemEscalateReply{}, err
 		}
 		if seen || p.QuestionID != nil {
-			return contract.ProblemEscalateReply{}, fail(409, "The stall already has an escalation")
+			compatibleOpen := false
+			if p.QuestionID != nil {
+				if prev, qerr := q.db().TaskQuestion(q.ctx(), *p.QuestionID); qerr != nil && !errors.Is(qerr, pgx.ErrNoRows) {
+					return contract.ProblemEscalateReply{}, qerr
+				} else if qerr == nil && prev.State == db.QuestionStateOpen {
+					if !sameQuestionOptions(prev.Options, options) {
+						return contract.ProblemEscalateReply{}, fail(409, "The stall already has an escalation with different answer options")
+					}
+					compatibleOpen = true
+				}
+			}
+			if !compatibleOpen {
+				return contract.ProblemEscalateReply{}, fail(409, "The stall already has an escalation")
+			}
 		}
 
 		stall.Escalation, stall.Problem = data.Escalation, data.Problem
@@ -923,21 +941,223 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	return askProblemDecision(q, p, ask, holder)
 }
 
+const supersededSameCauseReason = "superseded-same-cause"
+
+// sameQuestionOptions compares stored jsonb options and newly marshaled options semantically,
+// ignoring PostgreSQL jsonb spacing differences (e.g. ["A", "B"] vs ["A","B"]).
+func sameQuestionOptions(a, b []byte) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	if len(a) == 0 || len(b) == 0 {
+		return false
+	}
+	var av, bv any
+	if json.Unmarshal(a, &av) != nil || json.Unmarshal(b, &bv) != nil {
+		return string(a) == string(b)
+	}
+	return string(jsonBytes(av)) == string(jsonBytes(bv))
+}
+
+// sameDeliveryAuthorityTerms ensures in-place reuse and answer redirection never change
+// the consent-bearing terms (delivery authority, choice labels/consequences, recommendation,
+// policy binding, target, or site-access target keys) of an already-delivered approval decision,
+// while permitting evidence-only refreshes.
+func sameDeliveryAuthorityTerms(existingData, nextData []byte) bool {
+	var prevSite, nextSite struct {
+		Keys []string `json:"siteAccessKeys"`
+	}
+	_ = json.Unmarshal(existingData, &prevSite)
+	_ = json.Unmarshal(nextData, &nextSite)
+	if len(prevSite.Keys) > 0 || len(nextSite.Keys) > 0 {
+		if !slices.Equal(prevSite.Keys, nextSite.Keys) {
+			return false
+		}
+	}
+	prev, prevOK := deliveryAuthorityOf(existingData)
+	next, nextOK := deliveryAuthorityOf(nextData)
+	if !prevOK && !nextOK {
+		return true
+	}
+	if prevOK != nextOK {
+		return false
+	}
+	return prev.Decision.Authority == next.Decision.Authority &&
+		prev.Decision.Recommendation == next.Decision.Recommendation &&
+		string(jsonBytes(prev.Decision.Choices)) == string(jsonBytes(next.Decision.Choices)) &&
+		string(jsonBytes(prev.Policy)) == string(jsonBytes(next.Policy)) &&
+		string(jsonBytes(prev.Target)) == string(jsonBytes(next.Target))
+}
+
+func problemCriticalRiseSeq(rawData []byte) int32 {
+	var pMeta struct {
+		CriticalRiseSeq int32 `json:"criticalRiseSeq"`
+	}
+	_ = json.Unmarshal(rawData, &pMeta)
+	return pMeta.CriticalRiseSeq
+}
+
+// questionNeedsCriticalNotification is true when a Problem has risen to critical while its open
+// question was created at a non-critical severity (info/normal) or at an older criticalRiseSeq,
+// so one fresh critical alert is due.
+func questionNeedsCriticalNotification(p db.Problem, rawData []byte) bool {
+	if p.Severity != string(contract.ProblemSeverityCritical) {
+		return false
+	}
+	var meta struct {
+		NotifySeverity string `json:"notifySeverity"`
+		NotifyRiseSeq  int32  `json:"notifyRiseSeq"`
+	}
+	_ = json.Unmarshal(rawData, &meta)
+	if meta.NotifySeverity == string(contract.ProblemSeverityInfo) || meta.NotifySeverity == string(contract.ProblemSeverityNormal) {
+		return true
+	}
+	riseSeq := problemCriticalRiseSeq(p.Data)
+	return riseSeq > 0 && meta.NotifyRiseSeq < riseSeq
+}
+
 func askProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string) (contract.ProblemEscalateReply, error) {
 	existing, err := reusableTaskDecision(q, ask, false)
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err
 	}
 	if existing.ID != "" {
-		return contract.ProblemEscalateReply{Problem: problemOut(q, p), QuestionId: existing.ID, Reused: ptr(true)}, nil
+		sameProblem := (p.Cause != "" && deref(existing.Cause) == p.Cause) || (p.QuestionID != nil && *p.QuestionID == existing.ID)
+		if !sameProblem {
+			if !sameDeliveryAuthorityTerms(existing.Data, ask.Data) {
+				return contract.ProblemEscalateReply{}, fail(409, "The open authority decision has different terms")
+			}
+			return contract.ProblemEscalateReply{Problem: problemOut(q, p), QuestionId: existing.ID, Reused: ptr(true)}, nil
+		}
 	}
 	return createProblemDecision(q, p, ask, holder)
 }
 
+// createProblemDecision enforces at most one open owner question per Problem cause using question.cause.
+// When an open question already exists for p.Cause (or linked to p without a cause), it updates that question
+// in place, withdraws any open duplicates with reason superseded-same-cause, keeps the same code, and sends no
+// new notification.
 func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string) (contract.ProblemEscalateReply, error) {
+	data := ask.Data
+	if len(data) == 0 {
+		data = []byte("{}")
+	}
+	if p.Cause != "" {
+		existing, err := q.db().QuestionOpenByCause(q.ctx(), p.Cause)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return contract.ProblemEscalateReply{}, err
+		}
+		if err == nil {
+			if !sameQuestionOptions(existing.Options, ask.Options) {
+				return contract.ProblemEscalateReply{}, fail(409, "The open escalation has different answer options")
+			}
+			if !sameDeliveryAuthorityTerms(existing.Data, data) {
+				return contract.ProblemEscalateReply{}, fail(409, "The open authority decision has different terms")
+			}
+			if questionNeedsCriticalNotification(p, existing.Data) {
+				if err := questionsWithdrawReason(q, []string{existing.ID}, supersededSameCauseReason); err != nil {
+					return contract.ProblemEscalateReply{}, err
+				}
+				if err := withdrawDuplicateProblemQuestions(q, p, ""); err != nil {
+					return contract.ProblemEscalateReply{}, err
+				}
+			} else {
+				if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
+					ID: existing.ID, Text: ask.Text, Options: ask.Options, Data: data,
+				}); err != nil {
+					return contract.ProblemEscalateReply{}, err
+				}
+				if err := withdrawDuplicateProblemQuestions(q, p, existing.ID); err != nil {
+					return contract.ProblemEscalateReply{}, err
+				}
+				reply, err := ensureProblemEscalationLink(q, p, existing.ID)
+				if err != nil {
+					return contract.ProblemEscalateReply{}, err
+				}
+				reply.Reused = ptr(true)
+				return reply, nil
+			}
+		} else {
+			openRows, err := q.db().ProblemOpenQuestions(q.ctx(), db.ProblemOpenQuestionsParams{
+				ProblemID: p.ID, QuestionID: p.QuestionID,
+			})
+			if err != nil {
+				return contract.ProblemEscalateReply{}, err
+			}
+			if len(openRows) > 0 {
+				kept := openRows[0]
+				if !sameQuestionOptions(kept.Options, ask.Options) {
+					return contract.ProblemEscalateReply{}, fail(409, "The open escalation has different answer options")
+				}
+				if !sameDeliveryAuthorityTerms(kept.Data, data) {
+					return contract.ProblemEscalateReply{}, fail(409, "The open authority decision has different terms")
+				}
+				if questionNeedsCriticalNotification(p, kept.Data) {
+					ids := make([]string, 0, len(openRows))
+					for _, row := range openRows {
+						ids = append(ids, row.ID)
+					}
+					if err := questionsWithdrawReason(q, ids, supersededSameCauseReason); err != nil {
+						return contract.ProblemEscalateReply{}, err
+					}
+				} else {
+					if err := q.db().QuestionSetCause(q.ctx(), db.QuestionSetCauseParams{ID: kept.ID, Cause: p.Cause}); err != nil {
+						return contract.ProblemEscalateReply{}, err
+					}
+					if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
+						ID: kept.ID, Text: ask.Text, Options: ask.Options, Data: data,
+					}); err != nil {
+						return contract.ProblemEscalateReply{}, err
+					}
+					if len(openRows) > 1 {
+						dups := make([]string, 0, len(openRows)-1)
+						for _, dup := range openRows[1:] {
+							dups = append(dups, dup.ID)
+						}
+						if err := questionsWithdrawReason(q, dups, supersededSameCauseReason); err != nil {
+							return contract.ProblemEscalateReply{}, err
+						}
+					}
+					reply, err := ensureProblemEscalationLink(q, p, kept.ID)
+					if err != nil {
+						return contract.ProblemEscalateReply{}, err
+					}
+					reply.Reused = ptr(true)
+					return reply, nil
+				}
+			}
+		}
+	}
+	riseSeq := problemCriticalRiseSeq(p.Data)
+	notified, err := q.db().ProblemNotifiedInCycle(q.ctx(), db.ProblemNotifiedInCycleParams{
+		ProblemID: p.ID, Reopened: p.Reopened, Severity: p.Severity,
+		CriticalRiseSeq: riseSeq,
+	})
+	if err != nil {
+		return contract.ProblemEscalateReply{}, err
+	}
+	dm, _ := recordMap(data)
+	if dm == nil {
+		dm = map[string]json.RawMessage{}
+	}
+	if _, ok := dm["problemId"]; !ok {
+		dm["problemId"] = jsonBytes(p.ID)
+	}
+	dm["notifyCycle"] = jsonBytes(p.Reopened)
+	dm["notifySeverity"] = jsonBytes(p.Severity)
+	dm["notifyRiseSeq"] = jsonBytes(riseSeq)
+	if notified {
+		dm["suppressTelegram"] = jsonBytes(true)
+	}
+	ask.Data = jsonBytes(dm)
 	qid, err := askQuestionAs(q, ask)
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err
+	}
+	if p.Cause != "" {
+		if err := q.db().QuestionSetCause(q.ctx(), db.QuestionSetCauseParams{ID: qid, Cause: p.Cause}); err != nil {
+			return contract.ProblemEscalateReply{}, err
+		}
 	}
 	if holder != "" {
 		if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: holder, ID: qid}); err != nil {
@@ -945,6 +1165,80 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 		}
 	}
 	return linkProblemEscalation(q, p.ID, qid)
+}
+
+func withdrawDuplicateProblemQuestions(q *Request, p db.Problem, keepID string) error {
+	openRows, err := q.db().ProblemOpenQuestions(q.ctx(), db.ProblemOpenQuestionsParams{
+		ProblemID: p.ID, QuestionID: p.QuestionID,
+	})
+	if err != nil {
+		return err
+	}
+	var dups []string
+	for _, row := range openRows {
+		if row.ID != keepID {
+			dups = append(dups, row.ID)
+		}
+	}
+	return questionsWithdrawReason(q, dups, supersededSameCauseReason)
+}
+
+func ensureProblemEscalationLink(q *Request, p db.Problem, qid string) (contract.ProblemEscalateReply, error) {
+	if deref(p.QuestionID) == qid && p.Phase == "escalated" {
+		return contract.ProblemEscalateReply{Problem: problemOut(q, p), QuestionId: qid}, nil
+	}
+	return linkProblemEscalation(q, p.ID, qid)
+}
+
+// syncOpenCauseQuestion reconciles any open question(s) for an open Problem on routine refreshes:
+// attaches p.Cause to a legacy open question, updates its text in place without a new code or
+// notification, and withdraws any open duplicates with reason superseded-same-cause.
+func syncOpenCauseQuestion(q *Request, p db.Problem, text string) error {
+	if p.Cause == "" {
+		return nil
+	}
+	existing, err := q.db().QuestionOpenByCause(q.ctx(), p.Cause)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
+			ID: existing.ID, Text: text, Options: existing.Options, Data: existing.Data,
+		}); err != nil {
+			return err
+		}
+		if err := withdrawDuplicateProblemQuestions(q, p, existing.ID); err != nil {
+			return err
+		}
+		_, err = ensureProblemEscalationLink(q, p, existing.ID)
+		return err
+	}
+	openRows, err := q.db().ProblemOpenQuestions(q.ctx(), db.ProblemOpenQuestionsParams{
+		ProblemID: p.ID, QuestionID: p.QuestionID,
+	})
+	if err != nil || len(openRows) == 0 {
+		return err
+	}
+	kept := openRows[0]
+	if err := q.db().QuestionSetCause(q.ctx(), db.QuestionSetCauseParams{ID: kept.ID, Cause: p.Cause}); err != nil {
+		return err
+	}
+	if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
+		ID: kept.ID, Text: text, Options: kept.Options, Data: kept.Data,
+	}); err != nil {
+		return err
+	}
+	if len(openRows) > 1 {
+		dups := make([]string, 0, len(openRows)-1)
+		for _, dup := range openRows[1:] {
+			dups = append(dups, dup.ID)
+		}
+		if err := questionsWithdrawReason(q, dups, supersededSameCauseReason); err != nil {
+			return err
+		}
+	}
+	_, err = ensureProblemEscalationLink(q, p, kept.ID)
+	return err
 }
 
 func linkProblemEscalation(q *Request, problemID, qid string) (contract.ProblemEscalateReply, error) {
@@ -1009,6 +1303,39 @@ func recordProblemWake(q *Request, ids []string, execution string, focused bool)
 	return q.db().ProblemQuietWake(q.ctx(), db.ProblemQuietWakeParams{Ids: ids, StuckWakes: problemStuckWakes})
 }
 
+func isCriticalSLAQuestion(p db.Problem, askedBy *string, options, rawData []byte) bool {
+	if p.Severity != string(contract.ProblemSeverityCritical) || deref(askedBy) != "fleet" || len(options) > 0 {
+		return false
+	}
+	var meta struct {
+		Escalation string `json:"escalation"`
+	}
+	_ = json.Unmarshal(rawData, &meta)
+	return meta.Escalation == "only-you"
+}
+
+// syncGenericProblemQuestionText refreshes a Fleet-generated critical SLA question in place
+// when its underlying Problem text refreshes, without touching custom bot escalations or option cards.
+func syncGenericProblemQuestionText(q *Request, problemID string, refreshText bool) error {
+	if !refreshText {
+		return nil
+	}
+	fresh, err := q.db().ProblemGet(q.ctx(), problemID)
+	if err != nil || fresh.QuestionID == nil || fresh.Source == readerWatchSource || fresh.Source == "watchdog" {
+		return err
+	}
+	qu, err := q.db().TaskQuestion(q.ctx(), *fresh.QuestionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || qu.State != db.QuestionStateOpen || !isCriticalSLAQuestion(fresh, qu.AskedBy, qu.Options, qu.Data) {
+		return err
+	}
+	code := problemCode(fresh.Seq)
+	text := fmt.Sprintf("Critical problem %s needs your attention. Check %s for current details.", code, code)
+	return syncOpenCauseQuestion(q, fresh, text)
+}
+
 // problemAnswerAfter (runAnswerAfter): an answered escalation hands its problem back to the owner bot (phase working);
 // the answer itself reaches the bot in the conversation that asked.
 func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wakeOwner bool) error {
@@ -1029,7 +1356,21 @@ func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wak
 	if p.Phase != "snoozed" {
 		phase = ptr("working")
 	}
-	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: phase, ClearQuestion: true, WakeOwner: wakeOwner})
+	// Keep the answered question link on unowned Problems and critical Problems so the watchdog
+	// does not re-ask while the same cause remains open; ProblemReopen clears it on reopen.
+	// Active duty bots are still woken to act on the owner's answer.
+	keepAnswered := p.OwnerBotID == nil || p.Severity == string(contract.ProblemSeverityCritical)
+	activeOwner := false
+	if p.OwnerBotID != nil {
+		ok, err := botUnpaused(q, *p.OwnerBotID)
+		if err != nil {
+			return err
+		}
+		activeOwner = ok
+	}
+	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
+		ID: p.ID, Phase: phase, ClearQuestion: !keepAnswered, WakeOwner: wakeOwner && activeOwner, AnswerReceived: wakeOwner && activeOwner,
+	})
 }
 
 // problemTalkOp: a person's message to the problem's owner bot, in the problem's conversation (created on the first
@@ -1130,12 +1471,26 @@ func problemsWatch(q *Request) error {
 		text := fmt.Sprintf("%s is not working: %s. %d problems wait for it. A PM can fix it or take the problems duty: tell one on Home.", b.Name, reason, b.Waiting)
 		// Retain one down Problem with the current evidence while the duty is unavailable.
 		const severity = contract.ProblemSeverityCritical
+		dutyPayload := struct {
+			BotID   string `json:"botId"`
+			BotName string `json:"botName"`
+			Waiting int32  `json:"waiting"`
+		}{BotID: b.ID, BotName: b.Name, Waiting: b.Waiting}
 		open, err := q.db().ProblemOpenByCause(q.ctx(), cause)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
-			err = problemRaise(q, "watchdog", Problem{Cause: cause, Text: text, Severity: severity, Unowned: true})
+			err = problemRaise(q, "watchdog", Problem{Cause: cause, Text: text, Severity: severity, Unowned: true, Count: int64(b.Waiting), Data: dutyPayload})
 		case err == nil:
-			err = q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: open.ID, Text: &text, Severity: ptr(string(severity))})
+			data, derr := problemData("watchdog", Problem{Cause: cause, Data: dutyPayload})
+			if derr != nil {
+				return derr
+			}
+			err = q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: open.ID, Tally: ptr(b.Waiting), Text: &text, Data: data, Severity: ptr(string(severity))})
+			if err == nil {
+				if fresh, gerr := q.db().ProblemGet(q.ctx(), open.ID); gerr == nil {
+					err = syncOpenCauseQuestion(q, fresh, formatWatchdogQuestionText(fresh))
+				}
+			}
 		}
 		if err != nil {
 			return err
@@ -1161,6 +1516,18 @@ func problemsWatch(q *Request) error {
 }
 
 const stuckClusterSource = "stuck-cluster"
+
+func formatWatchdogQuestionText(p db.Problem) string {
+	code := problemCode(p.Seq)
+	var d struct {
+		BotName string `json:"botName"`
+	}
+	_ = json.Unmarshal(p.Data, &d)
+	if d.BotName != "" {
+		return fmt.Sprintf("%s is not working while problems wait for it. Check %s; a PM can fix it or take the problems duty on Home. (%s, only you can do this)", d.BotName, code, code)
+	}
+	return fmt.Sprintf("A duty bot is not working while problems wait for it. Check %s; a PM can fix it or take the problems duty on Home. (%s, only you can do this)", code, code)
+}
 
 // Reconcile one durable wake per cluster through the regular Problems trigger.
 // escalateCriticalProblem links the addressed decision in the same transaction as its admission.
@@ -1198,30 +1565,44 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 	if cancelled, busy, err := deliveryRecoveryTaskFence(q, p.Source, p.Cause, p.Data); err != nil || cancelled || busy {
 		return err
 	}
+	code := problemCode(p.Seq)
 	if p.QuestionID != nil && p.Source != readerWatchSource && p.Source != "watchdog" {
-		if prev, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID); err == nil && prev.State == db.QuestionStateWithdrawn {
+		if prev, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID); err == nil && (prev.State == db.QuestionStateWithdrawn || (prev.State == db.QuestionStateOpen && questionNeedsCriticalNotification(p, prev.Data))) {
 			holder := firstString(deref(prev.AddressedTo), ownerEmail(q))
 			if strings.HasPrefix(holder, "bot:") {
 				holder = ownerEmail(q)
 			}
+			data, _ := recordMap(prev.Data)
+			if data == nil {
+				data = map[string]json.RawMessage{}
+			}
+			// Let createProblemDecision decide suppressTelegram from actual delivery/answer evidence in this cycle.
+			delete(data, "suppressTelegram")
+			restoredText := prev.Text
+			if isCriticalSLAQuestion(p, prev.AskedBy, prev.Options, prev.Data) {
+				// Use the stable SLA wording when restoring a legacy Fleet critical SLA card so old counts do not return.
+				restoredText = fmt.Sprintf("Critical problem %s needs your attention. Check %s for current details.", code, code)
+			}
 			_, err := createProblemDecision(q, p, questionAsk{
-				Kind: string(prev.Kind), Text: prev.Text, Options: prev.Options,
+				Kind: string(prev.Kind), Text: restoredText, Options: prev.Options,
 				AskedBy: prev.AskedBy, TaskID: deref(prev.TaskID),
 				ProjectID: firstString(deref(prev.ProjectID), deref(p.ProjectID)),
-				SessionID: prev.SessionID, Data: prev.Data, DirectToOwner: true,
+				SessionID: prev.SessionID, Data: jsonBytes(data), DirectToOwner: true,
 			}, holder)
 			return err
 		}
 	}
-	code := problemCode(p.Seq)
-	text := fmt.Sprintf("Critical problem %s needs your attention. %s", code, p.Text)
-	if p.Source == "watchdog" || p.Source == readerWatchSource {
-		text = fmt.Sprintf("%s (%s, only you can do this)", p.Text, code)
+	text := fmt.Sprintf("Critical problem %s needs your attention. Check %s for current details.", code, code)
+	switch p.Source {
+	case readerWatchSource:
+		text = formatReaderUnavailableQuestionText(p)
+	case "watchdog":
+		text = formatWatchdogQuestionText(p)
 	}
-	data := workStallDecision{ProblemID: p.ID, Problem: code, Escalation: "only-you"}
+	dataMap, _ := recordMap(jsonBytes(workStallDecision{ProblemID: p.ID, Problem: code, Escalation: "only-you"}))
 	_, err := askProblemDecision(q, p, questionAsk{
 		Kind: "operator_decision", Text: text, AskedBy: ptr("fleet"), ProjectID: deref(p.ProjectID),
-		Data: jsonBytes(data), DirectToOwner: true,
+		Data: jsonBytes(dataMap), DirectToOwner: true,
 	}, ownerEmail(q))
 	return err
 }

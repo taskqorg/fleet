@@ -15,7 +15,7 @@ VALUES (@id, @cause, @source, @rule, sqlc.narg(project_id), @text, @data::jsonb,
 
 -- name: ProblemReopen :exec
 UPDATE problem SET state = 'open', phase = 'new', phase_at = now(), closed_at = NULL, close_reason = NULL, misses = 0,
- count = count + 1, seen_at = now(), reopened = reopened + 1, text = @text,
+ count = count + 1, seen_at = now(), reopened = reopened + 1, text = @text, question_id = NULL,
  data = CASE WHEN data ? sqlc.narg(preserve_data_key)::text
    THEN jsonb_set(@data::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
    ELSE @data::jsonb END,
@@ -31,29 +31,59 @@ UPDATE problem SET
  seen_at = coalesce(sqlc.narg(observed_at)::timestamptz, now()), misses = 0,
  text = coalesce(sqlc.narg(text)::text, text),
  data = CASE
+   WHEN severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN
+     jsonb_set(
+       CASE
+         WHEN @data_only_when_snoozed::bool AND phase <> 'snoozed' THEN data
+         WHEN sqlc.narg(data)::jsonb IS NULL THEN data
+         WHEN data ? 'readerMovedAt' AND NOT (sqlc.narg(data)::jsonb ? 'readerMovedAt')
+           THEN jsonb_set(
+             CASE WHEN data ? sqlc.narg(preserve_data_key)::text
+               THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
+               ELSE sqlc.narg(data)::jsonb END,
+             '{readerMovedAt}', data->'readerMovedAt', true)
+         WHEN data ? sqlc.narg(preserve_data_key)::text
+           THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
+         ELSE sqlc.narg(data)::jsonb
+       END,
+       '{criticalRiseSeq}', to_jsonb(coalesce((data->>'criticalRiseSeq')::int, 0) + 1), true)
    WHEN @data_only_when_snoozed::bool AND phase <> 'snoozed' THEN data
    WHEN sqlc.narg(data)::jsonb IS NULL THEN data
    ELSE
-     CASE WHEN data ? 'readerMovedAt' AND NOT (sqlc.narg(data)::jsonb ? 'readerMovedAt')
-       THEN jsonb_set(
-         CASE WHEN data ? sqlc.narg(preserve_data_key)::text
+     (
+       CASE WHEN data ? 'readerMovedAt' AND NOT (sqlc.narg(data)::jsonb ? 'readerMovedAt')
+         THEN jsonb_set(
+           CASE WHEN data ? sqlc.narg(preserve_data_key)::text
+             THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
+             ELSE sqlc.narg(data)::jsonb END,
+           '{readerMovedAt}', data->'readerMovedAt', true)
+         WHEN data ? sqlc.narg(preserve_data_key)::text
            THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
-           ELSE sqlc.narg(data)::jsonb END,
-         '{readerMovedAt}', data->'readerMovedAt', true)
-       WHEN data ? sqlc.narg(preserve_data_key)::text
-         THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
-       ELSE sqlc.narg(data)::jsonb END
+         ELSE sqlc.narg(data)::jsonb END
+     ) || CASE WHEN data ? 'criticalRiseSeq' AND NOT (sqlc.narg(data)::jsonb ? 'criticalRiseSeq')
+       THEN jsonb_build_object('criticalRiseSeq', data->'criticalRiseSeq')
+       ELSE '{}'::jsonb END
    END,
  severity = coalesce(sqlc.narg(severity)::text, severity),
+ question_id = CASE WHEN severity <> 'critical' AND sqlc.narg(severity)::text = 'critical'
+   AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = problem.question_id AND q.state = 'open')
+   THEN NULL ELSE question_id END,
  phase = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 'new' ELSE phase END,
  phase_at = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN now() ELSE phase_at END,
  snoozed_until = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN NULL ELSE snoozed_until END,
  quiet_wakes = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 0 ELSE quiet_wakes END,
  wake_reason = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 'severity-regressed' ELSE wake_reason END
-WHERE id = @id AND state = 'open';
+WHERE problem.id = @id AND problem.state = 'open';
 
 -- name: ProblemMissed :exec
-UPDATE problem SET misses = @misses, text = coalesce(sqlc.narg(text), text), data = coalesce(sqlc.narg(data)::jsonb, data)
+UPDATE problem SET misses = @misses, text = coalesce(sqlc.narg(text), text),
+ data = CASE WHEN sqlc.narg(data)::jsonb IS NULL THEN data
+   ELSE sqlc.narg(data)::jsonb
+     || CASE WHEN data ? 'criticalRiseSeq' AND NOT (sqlc.narg(data)::jsonb ? 'criticalRiseSeq')
+          THEN jsonb_build_object('criticalRiseSeq', data->'criticalRiseSeq') ELSE '{}'::jsonb END
+     || CASE WHEN data ? 'readerMovedAt' AND NOT (sqlc.narg(data)::jsonb ? 'readerMovedAt')
+          THEN jsonb_build_object('readerMovedAt', data->'readerMovedAt') ELSE '{}'::jsonb END
+   END
 WHERE id = @id AND (misses <> @misses OR text <> sqlc.narg(text)::text OR data <> sqlc.narg(data)::jsonb);
 
 -- name: ProblemsClose :many
@@ -110,9 +140,9 @@ UPDATE problem SET phase = coalesce(sqlc.narg(phase)::text, phase),
  quiet_wakes = CASE WHEN sqlc.narg(phase)::text IS NOT NULL OR sqlc.narg(note)::text IS NOT NULL OR sqlc.narg(work)::text IS NOT NULL THEN 0 ELSE quiet_wakes END,
  question_id = CASE WHEN @clear_question::bool THEN NULL ELSE coalesce(sqlc.narg(question_id)::text, question_id) END,
  wake_reason = CASE WHEN coalesce(sqlc.narg(phase)::text, phase) = 'snoozed' THEN NULL
- WHEN @wake_owner::bool AND
+ WHEN @answer_received::bool OR (@wake_owner::bool AND
   (coalesce(sqlc.narg(phase)::text, phase) <> phase OR coalesce(sqlc.narg(note)::text, note) <> note
-   OR coalesce(sqlc.narg(work)::text, work) <> work OR (@clear_question::bool AND question_id IS NOT NULL))
+   OR coalesce(sqlc.narg(work)::text, work) <> work OR (@clear_question::bool AND question_id IS NOT NULL)))
   THEN coalesce(wake_reason, 'changed') ELSE wake_reason END
 WHERE id = @id;
 
@@ -182,20 +212,46 @@ SELECT p.* FROM problem p
 WHERE p.state = 'open' AND p.phase <> 'snoozed'
  AND (
    (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= @before::timestamptz))
-   OR EXISTS (
-     SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn'
-       AND NOT (
-         coalesce(q.asked_by, '') = 'fleet'
-         AND coalesce(q.data->>'escalation', '') = 'only-you'
-         AND p.source NOT IN ('watchdog', 'reader-watch')
-         AND coalesce((p.data->>'readerMovedAt')::timestamptz > q.asked_at, false)
-       )
+   OR (
+     (p.source <> 'reader-watch' OR p.severity = 'critical')
+     AND EXISTS (
+       SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'withdrawn'
+         AND NOT (
+           coalesce(q.asked_by, '') = 'fleet'
+           AND coalesce(q.data->>'escalation', '') = 'only-you'
+           AND p.source NOT IN ('watchdog', 'reader-watch')
+           AND coalesce((p.data->>'readerMovedAt')::timestamptz > q.asked_at, false)
+         )
+     )
    )
  )
  AND NOT EXISTS (
-   SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id AND (b.paused OR b.tombstoned_at IS NOT NULL)
+   SELECT 1 FROM bot b WHERE b.id = p.owner_bot_id
+     AND (
+       b.tombstoned_at IS NOT NULL
+       OR (b.paused AND NOT (
+         position('@' in coalesce(b.paused_by, '')) > 0 AND position(':' in coalesce(b.paused_by, '')) = 0
+         AND p.severity = 'critical'
+         AND GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= @before::timestamptz
+       ))
+     )
  )
- AND NOT EXISTS (SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open')
+ AND NOT EXISTS (
+   SELECT 1 FROM question q WHERE q.id = p.question_id
+     AND (
+       q.state = 'answered'
+       OR (q.state = 'open' AND NOT (
+         p.severity = 'critical'
+         AND (
+           coalesce(q.data->>'notifySeverity', '') IN ('info', 'normal')
+           OR (
+             coalesce((p.data->>'criticalRiseSeq')::int, 0) > 0
+             AND coalesce((q.data->>'notifyRiseSeq')::int, 0) < coalesce((p.data->>'criticalRiseSeq')::int, 0)
+           )
+         )
+       ))
+     )
+ )
  AND NOT (
    p.source = 'task-recovery'
    AND EXISTS (
@@ -215,6 +271,7 @@ SELECT p.*,
  (b.id IS NULL)::boolean AS owner_missing,
  (b.id IS NULL OR b.tombstoned_at IS NOT NULL)::boolean AS owner_stopped,
  coalesce(b.paused, false)::boolean AS owner_paused,
+ coalesce(b.paused_by, '')::text AS owner_paused_by,
  EXISTS (
    SELECT 1 FROM execution e JOIN session s ON s.id = e.session_id
    WHERE e.bot_id = p.owner_bot_id AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
@@ -250,6 +307,7 @@ SELECT q.id, coalesce(q.code, '')::text AS code, q.project_id,
  coalesce(b.director, '')::text AS bot_director,
  (b.id IS NULL OR b.tombstoned_at IS NOT NULL)::boolean AS bot_stopped,
  coalesce(b.paused, false)::boolean AS bot_paused,
+ coalesce(b.paused_by, '')::text AS bot_paused_by,
  EXISTS (
    SELECT 1 FROM execution e JOIN session s ON s.id = e.session_id
    WHERE e.bot_id = substr(q.addressed_to, 5) AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
@@ -263,6 +321,54 @@ LEFT JOIN bot b ON b.id = substr(q.addressed_to, 5)
 LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
 WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.addressed_to LIKE 'bot:%'
 ORDER BY q.asked_at, q.seq;
+
+-- name: QuestionOpenByCause :one
+SELECT * FROM question WHERE cause = @cause::text AND state = 'open' AND tombstoned_at IS NULL FOR UPDATE;
+
+-- name: QuestionSetCause :exec
+UPDATE question SET cause = @cause::text WHERE id = @id::text AND state = 'open';
+
+-- name: QuestionUpdateInPlace :exec
+-- Never overwrite existing non-null options so delivered Telegram button indices stay bound to their original labels.
+-- Preserve suppressTelegram, notifyCycle, and notifySeverity delivery state when updating decision data in place.
+WITH merged AS (
+  SELECT
+    id,
+    (
+      coalesce(@data::jsonb, '{}'::jsonb)
+      || CASE WHEN coalesce((data->>'suppressTelegram')::boolean, false)
+           THEN jsonb_build_object('suppressTelegram', true)
+           ELSE '{}'::jsonb END
+      || CASE WHEN data ? 'notifyCycle' AND NOT (coalesce(@data::jsonb, '{}'::jsonb) ? 'notifyCycle')
+           THEN jsonb_build_object('notifyCycle', data->'notifyCycle')
+           ELSE '{}'::jsonb END
+      || CASE WHEN data ? 'notifySeverity' AND NOT (coalesce(@data::jsonb, '{}'::jsonb) ? 'notifySeverity')
+           THEN jsonb_build_object('notifySeverity', data->'notifySeverity')
+           ELSE '{}'::jsonb END
+      || CASE WHEN data ? 'notifyRiseSeq' AND NOT (coalesce(@data::jsonb, '{}'::jsonb) ? 'notifyRiseSeq')
+           THEN jsonb_build_object('notifyRiseSeq', data->'notifyRiseSeq')
+           ELSE '{}'::jsonb END
+    ) AS next_data
+  FROM question
+  WHERE id = @id::text AND state = 'open'
+)
+UPDATE question q SET
+  text = @text::text,
+  options = coalesce(q.options, sqlc.narg(options)::jsonb),
+  data = m.next_data
+FROM merged m
+WHERE q.id = m.id
+  AND (
+    q.text IS DISTINCT FROM @text::text
+    OR (q.options IS NULL AND sqlc.narg(options)::jsonb IS NOT NULL)
+    OR q.data IS DISTINCT FROM m.next_data
+  );
+
+-- name: ProblemOpenQuestions :many
+SELECT * FROM question
+WHERE state = 'open' AND tombstoned_at IS NULL
+  AND (data->>'problemId' = @problem_id::text OR id = sqlc.narg(question_id)::text)
+ORDER BY asked_at ASC, seq ASC FOR UPDATE;
 
 -- name: ProblemReassignOwner :exec
 UPDATE problem SET owner_bot_id = @owner_bot_id::text, woken_at = NULL,
@@ -549,3 +655,31 @@ ORDER BY id LIMIT 2 FOR UPDATE;
 SELECT * FROM problem
 WHERE project_id = sqlc.arg(project_id)::text AND source = 'publishing-blocker'
  AND tombstoned_at IS NULL AND data->'technicalBlockers' ? sqlc.arg(request_id)::text;
+
+-- name: ProblemNotifiedInCycle :one
+-- True when this open/reopen cycle of the Problem already delivered (or had answered) a non-suppressed
+-- notification at the current severity (or higher); a rise to critical is allowed one fresh notification
+-- (even on a second rise after dropping back to normal), and an unsent/pending/failed card withdrawn
+-- before Telegram delivery does not suppress its replacement.
+SELECT EXISTS (
+ SELECT 1 FROM question q
+ WHERE q.data->>'problemId' = @problem_id::text
+  AND coalesce(q.data->>'suppressTelegram', 'false') <> 'true'
+  AND coalesce(q.data->'stallActions'->>0, '') <> 'wait'
+  AND (
+   q.state = 'answered'
+   OR EXISTS (
+    SELECT 1 FROM telegram_outbox o
+    WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend')
+     AND o.state IN ('sent', 'unknown')
+   )
+  )
+  AND coalesce((q.data->>'notifyCycle')::int, 0) = @reopened::int
+  AND (
+   @severity::text <> 'critical'
+   OR (
+    coalesce(q.data->>'notifySeverity', '') = 'critical'
+    AND coalesce((q.data->>'notifyRiseSeq')::int, 0) >= @critical_rise_seq::int
+   )
+  )
+);

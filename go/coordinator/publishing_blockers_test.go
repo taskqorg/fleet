@@ -157,7 +157,34 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 		return x.(contract.ProblemEscalateReply).QuestionId
 	}
 	first := escalate(ask)
-	_, err = asAgent(botRun, "problem_escalate", ask)
+	reusedReply, err := asAgent(botRun, "problem_escalate", ask)
+	if err != nil {
+		t.Fatalf("repeat escalation on same problem failed: %v", err)
+	}
+	if r := reusedReply.(contract.ProblemEscalateReply); r.QuestionId != first || r.Reused == nil || !*r.Reused {
+		t.Fatalf("repeat escalation on same problem: got %+v, want reused %s", r, first)
+	}
+	// Evidence-only update (diagnosis/attempts/uncertainty) must refresh in place without 409.
+	evidenceRefresh := ask
+	evidenceAuth := *ask.DeliveryAuthority
+	evidenceAuth.Diagnosis = "Updated diagnosis: provider still denies log read on second check."
+	evidenceAuth.Attempts = "Rechecked status and diagnostics."
+	evidenceAuth.Uncertainty = "Still unable to see failing step."
+	evidenceRefresh.DeliveryAuthority = &evidenceAuth
+	refreshedReply, err := asAgent(botRun, "problem_escalate", evidenceRefresh)
+	if err != nil {
+		t.Fatalf("evidence-only update on same problem failed: %v", err)
+	}
+	if r := refreshedReply.(contract.ProblemEscalateReply); r.QuestionId != first || r.Reused == nil || !*r.Reused {
+		t.Fatalf("evidence-only update on same problem: got %+v, want reused %s", r, first)
+	}
+	// Changing consent-bearing terms (choice consequence) must still return 409.
+	changedTerms := ask
+	changedAuth := *ask.DeliveryAuthority
+	changedAuth.Choices = append([]contract.DeliveryAuthorityChoice(nil), ask.DeliveryAuthority.Choices...)
+	changedAuth.Choices[0].Consequence = "Different consequence text for the same label."
+	changedTerms.DeliveryAuthority = &changedAuth
+	_, err = asAgent(botRun, "problem_escalate", changedTerms)
 	expectCode(err, 409)
 	other := report(sha, 1, "status")
 	otherAsk := ask
@@ -481,8 +508,12 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 			if question == unrelated {
 				t.Fatal("merge permission reused an unrelated task question")
 			}
-			if _, err := asAgent(botRun, "problem_escalate", ask); err == nil {
-				t.Fatal("duplicate owner question accepted")
+			dupReply, err := asAgent(botRun, "problem_escalate", ask)
+			if err != nil {
+				t.Fatalf("repeat merge permission escalation on same problem failed: %v", err)
+			}
+			if r := dupReply.(contract.ProblemEscalateReply); r.QuestionId != question || r.Reused == nil || !*r.Reused {
+				t.Fatalf("repeat merge permission escalation: got %+v, want reused %s", r, question)
 			}
 			write(func(q *Request) error {
 				cards, err := q.db().TelegramPrivateDecisions(q.ctx(), db.TelegramPrivateDecisionsParams{})

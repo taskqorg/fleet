@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +32,7 @@ func TestReaderAvailabilityPausedSilentAndWithdrawn(t *testing.T) {
 		}
 	}
 
-	// Create two system duty bots: botA and botB.
+	// Create two system duty bots paused by the burst breaker (not a person) so grouped critical escalation fires.
 	for _, b := range []struct {
 		id, name string
 		paused   bool
@@ -39,7 +41,7 @@ func TestReaderAvailabilityPausedSilentAndWithdrawn(t *testing.T) {
 		{"bot-b", "Backup", true},
 	} {
 		exec(`INSERT INTO bot (id, project_id, director, revision, paused, paused_at, paused_by)
-		 VALUES ($1, 'fleet', $2, 1, $3, CASE WHEN $3 THEN now() ELSE NULL END, CASE WHEN $3 THEN $2 ELSE NULL END)`,
+		 VALUES ($1, 'fleet', $2, 1, $3, CASE WHEN $3 THEN now() ELSE NULL END, CASE WHEN $3 THEN 'fleet' ELSE NULL END)`,
 			b.id, testOwnerEmail, b.paused)
 		exec(`INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you, duty)
 		 VALUES ($1, 1, $2, 'Ops', 'pm', '', '', '', 'UTC', true, '{"problems":{"system":true,"projects":["fleet"]}}')`,
@@ -195,7 +197,7 @@ func TestPausedOwnerTaskRecoveryAllBlockedEscalatesWithEvidence(t *testing.T) {
 	}
 
 	exec(`INSERT INTO bot (id, project_id, director, revision, paused, paused_at, paused_by)
-	 VALUES ('hal-paused', 'fleet', $1, 1, true, now(), $1)`, testOwnerEmail)
+	 VALUES ('hal-paused', 'fleet', $1, 1, true, now(), 'fleet')`, testOwnerEmail)
 	exec(`INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you, duty)
 	 VALUES ('hal-paused', 1, 'HAL0', 'Ops', 'hal0', '', '', '', 'UTC', true, '{"problems":{"system":true,"projects":["fleet"]}}')`)
 
@@ -399,5 +401,592 @@ func TestReplacementBotGetsFreshReaderWindow(t *testing.T) {
 	}
 	if deref(reRaisedNoEsc) == "" || deref(reRaisedNoEsc) == "q-no-esc" {
 		t.Fatalf("expected withdrawn Fleet-authored question without escalation field to re-raise immediately, got %q", deref(reRaisedNoEsc))
+	}
+}
+
+// Requirement (T-FLT-789, owner decision 2026-12-10):
+// 1. A bot paused by a person raises no owner question about its backlog; its Problem updates in place
+//    (count, items, first and last seen). A critical item past its deadline may still be asked naming that item.
+// 2. One open owner question per cause (via question.cause): a count/text change updates in place, keeps the
+//    same code and sends no new notification; question text holds no volatile numbers. A new cause creates a
+//    new question; a reopen after clear notifies once.
+// 3. An answer to a withdrawn or replaced question for the same cause redirects to the current open question.
+// 4. HAL0 replay (counts 64, 65, 66, 67, 65): zero questions while paused by a person, one question when
+//    paused by the system (fleet:burst).
+func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := e.ownerStore.pool.Exec(e.ctx, sql, args...); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	write := func(fn func(*Request) error) {
+		t.Helper()
+		if err := e.app.store.Write(e.ctx, nil, []string{"problems:watch"}, fn); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+	}
+
+	exec(`INSERT INTO bot (id, project_id, director, revision, paused, paused_at, paused_by)
+	 VALUES ('hal0', 'fleet', $1, 1, true, now(), $1)`, testOwnerEmail)
+	exec(`INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you, duty)
+	 VALUES ('hal0', 1, 'HAL0', 'Ops', 'hal0', '', '', '', 'UTC', true, '{"problems":{"system":true,"projects":["fleet"]}}')`)
+
+	setBacklog := func(n int) {
+		t.Helper()
+		exec(`DELETE FROM problem WHERE cause LIKE 'problem:hal0-replay:%'`)
+		for i := 1; i <= n; i++ {
+			id := fmt.Sprintf("p-hal0-%02d", i)
+			cause := fmt.Sprintf("problem:hal0-replay:%02d", i)
+			exec(`INSERT INTO problem (id, cause, source, text, project_id, owner_bot_id, phase)
+			 VALUES ($1, $2, 'rules', 'Backlog item', 'fleet', 'hal0', 'new')`, id, cause)
+		}
+	}
+
+	// Part A: HAL0 timeline replay (counts 64, 65, 66, 67, 65) while paused by a person -> 0 questions, Problem count updates.
+	timeline := []int{64, 65, 66, 67, 65}
+	var pausedProblemID string
+	var firstOpenedAt time.Time
+	for i, n := range timeline {
+		setBacklog(n)
+		write(problemsWatch)
+
+		var qCount int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE addressed_to = $1`, testOwnerEmail).Scan(&qCount); err != nil || qCount != 0 {
+			t.Fatalf("step %d (count=%d, person-paused): expected 0 owner questions, got %d (%v)", i, n, qCount, err)
+		}
+		var id, severity string
+		var count int
+		var openedAt, seenAt time.Time
+		if err := e.ownerStore.pool.QueryRow(e.ctx,
+			`SELECT id, severity, count, opened_at, seen_at FROM problem WHERE cause = 'problem:reader-unavailable:paused' AND state = 'open'`,
+		).Scan(&id, &severity, &count, &openedAt, &seenAt); err != nil {
+			t.Fatalf("step %d: expected open paused Problem: %v", i, err)
+		}
+		if severity != "normal" {
+			t.Fatalf("step %d: expected normal severity for person-paused Problem, got %q", i, severity)
+		}
+		if count != n {
+			t.Fatalf("step %d: expected Problem count=%d, got %d", i, n, count)
+		}
+		if i == 0 {
+			pausedProblemID, firstOpenedAt = id, openedAt
+		} else if id != pausedProblemID || !openedAt.Equal(firstOpenedAt) {
+			t.Fatalf("step %d: expected same Problem row in place (id=%s opened=%v), got id=%s opened=%v", i, pausedProblemID, firstOpenedAt, id, openedAt)
+		}
+	}
+
+	// Part B: Critical-past-deadline exception while paused by a person -> asks at most one question naming that item.
+	exec(`INSERT INTO problem (id, cause, source, text, project_id, owner_bot_id, severity, phase, opened_at, phase_at)
+	 VALUES ('p-hal0-crit', 'problem:hal0:critical-disk', 'rules', 'Disk full on pds18', 'fleet', 'hal0', 'critical', 'new',
+	         now() - interval '30 minutes', now() - interval '30 minutes')`)
+	write(problemsWatch)
+	var critQID, critCode, critCause, critText string
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT q.id, q.code, coalesce(q.cause, ''), q.text FROM problem p JOIN question q ON q.id = p.question_id
+		 WHERE p.id = 'p-hal0-crit' AND q.state = 'open'`,
+	).Scan(&critQID, &critCode, &critCause, &critText); err != nil {
+		t.Fatalf("expected critical-past-deadline item to ask one question while bot paused by person: %v", err)
+	}
+	var critSeq int64
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT seq FROM problem WHERE id = 'p-hal0-crit'`).Scan(&critSeq); err != nil {
+		t.Fatalf("read p-hal0-crit seq: %v", err)
+	}
+	critProbCode := problemCode(critSeq)
+	if critCause != "problem:hal0:critical-disk" || !strings.Contains(critText, critProbCode) {
+		t.Fatalf("expected critical item question to carry cause and item code %s, cause=%q text=%q", critProbCode, critCause, critText)
+	}
+	// Running another pass must keep the same question without creating another.
+	write(problemsWatch)
+	var critTotal int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE cause = 'problem:hal0:critical-disk'`).Scan(&critTotal); err != nil || critTotal != 1 {
+		t.Fatalf("expected exactly 1 question for critical item cause, got %d (%v)", critTotal, err)
+	}
+	// Answering the critical item while the owner bot is still paused must NOT re-ask even after 15m pass.
+	var critAnswered contract.QuestionRow
+	e.opInto(t, "questions_answer", doc{"questionId": critQID, "answer": "Freed disk space"}, e.ownerHeaders(), &critAnswered)
+	exec(`UPDATE problem SET phase_at = now() - interval '30 minutes' WHERE id = 'p-hal0-crit'`)
+	write(problemsWatch)
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE cause = 'problem:hal0:critical-disk'`).Scan(&critTotal); err != nil || critTotal != 1 {
+		t.Fatalf("expected no re-ask after answering critical item on paused bot, got %d (%v)", critTotal, err)
+	}
+	// Clean up critical item before non-person pause replay.
+	exec(`UPDATE problem SET state = 'closed', closed_at = now(), close_reason = 'cleared' WHERE id = 'p-hal0-crit'`)
+
+	// Part C: HAL0 timeline replay (counts 64, 65, 66, 67, 65) when pause is NOT set by a person (fleet:burst)
+	// -> exactly ONE question with the same ID & code across all count changes, no volatile count in question text.
+	exec(`UPDATE bot SET paused_by = 'fleet:burst' WHERE id = 'hal0'`)
+	exec(`INSERT INTO problem (id, cause, source, text, project_id, severity, phase, data)
+	 VALUES ('p-burst-hal0', 'burst:hal0', 'breaker', 'HAL0 burst pause', 'fleet', 'normal', 'new',
+	         jsonb_build_object('bot', 'hal0', 'pausedAt', to_char(now() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), 'coolMinutes', 30))`)
+	var stableQID, stableQCode, stableQText string
+	for i, n := range timeline {
+		setBacklog(n)
+		write(problemsWatch)
+
+		var totalForCause int
+		if err := e.ownerStore.pool.QueryRow(e.ctx,
+			`SELECT count(*) FROM question WHERE cause = 'problem:reader-unavailable:paused'`,
+		).Scan(&totalForCause); err != nil || totalForCause != 1 {
+			t.Fatalf("burst step %d (count=%d): expected exactly 1 question for paused cause, got %d (%v)", i, n, totalForCause, err)
+		}
+		var qid, code, text string
+		if err := e.ownerStore.pool.QueryRow(e.ctx,
+			`SELECT id, code, text FROM question WHERE cause = 'problem:reader-unavailable:paused' AND state = 'open'`,
+		).Scan(&qid, &code, &text); err != nil {
+			t.Fatalf("burst step %d: read open question: %v", i, err)
+		}
+		if i == 0 {
+			stableQID, stableQCode, stableQText = qid, code, text
+			if strings.Contains(text, "64") {
+				t.Fatalf("expected question text to hold no volatile count, got %q", text)
+			}
+		} else if qid != stableQID || code != stableQCode || text != stableQText {
+			t.Fatalf("burst step %d (count=%d): expected same question (%s %s), got (%s %s) text=%q", i, n, stableQID, stableQCode, qid, code, text)
+		}
+	}
+
+	// Part D: New cause creates a new question; reopen after clear creates one new question (notifies once).
+	exec(`INSERT INTO problem (id, cause, source, text, project_id, severity, phase, opened_at, phase_at)
+	 VALUES ('p-new-cause', 'problem:test:new-cause', 'rules', 'ClickHouse unreachable', 'fleet', 'critical', 'new',
+	         now() - interval '20 minutes', now() - interval '20 minutes')`)
+	write(problemsWatch)
+	var newCauseQID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT id FROM question WHERE cause = 'problem:test:new-cause' AND state = 'open'`,
+	).Scan(&newCauseQID); err != nil || newCauseQID == "" || newCauseQID == stableQID {
+		t.Fatalf("expected new cause to create a new question, got %q (%v)", newCauseQID, err)
+	}
+	// Clear the paused backlog so problem:reader-unavailable:paused closes and withdraws its question, then reopen.
+	setBacklog(0)
+	write(problemsWatch)
+	var closedState, withdrawnState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM problem WHERE id = $1`, pausedProblemID).Scan(&closedState); err != nil || closedState != "closed" {
+		t.Fatalf("expected paused Problem to close when backlog cleared, got %q (%v)", closedState, err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id = $1`, stableQID).Scan(&withdrawnState); err != nil || withdrawnState != "withdrawn" {
+		t.Fatalf("expected question %s to be withdrawn when cause cleared, got %q (%v)", stableQID, withdrawnState, err)
+	}
+	// Reopen after clear: creates one new question for the reopened cause and sets count to 2 (not 66).
+	setBacklog(2)
+	write(problemsWatch)
+	var reopenedQID string
+	var reopenedCount int
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT p.count, q.id FROM problem p JOIN question q ON q.id = p.question_id
+		 WHERE p.cause = 'problem:reader-unavailable:paused' AND p.state = 'open' AND q.state = 'open'`,
+	).Scan(&reopenedCount, &reopenedQID); err != nil || reopenedQID == "" || reopenedQID == stableQID {
+		t.Fatalf("expected reopen after clear to create one new question, old=%q new=%q (%v)", stableQID, reopenedQID, err)
+	}
+	if reopenedCount != 2 {
+		t.Fatalf("expected reopened Problem count=2, got %d", reopenedCount)
+	}
+
+	// Part E: Answer sent to a replaced/withdrawn question (stableQID) for the same cause redirects to reopenedQID.
+	var answered contract.QuestionRow
+	e.opInto(t, "questions_answer", doc{"questionId": stableQID, "answer": "Investigating HAL0"}, e.ownerHeaders(), &answered)
+	if answered.Id != reopenedQID || answered.State != "answered" || deref(answered.Answer) != "Investigating HAL0" {
+		t.Fatalf("expected answer to replaced question %s to land on current %s, got %+v", stableQID, reopenedQID, answered)
+	}
+	// Next watchdog pass after answering an unowned grouped question must NOT create another question.
+	write(problemsWatch)
+	var openAfterAnswer int
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT count(*) FROM question WHERE cause = 'problem:reader-unavailable:paused' AND state = 'open'`,
+	).Scan(&openAfterAnswer); err != nil || openAfterAnswer != 0 {
+		t.Fatalf("expected 0 open questions on next watchdog pass after answering grouped question, got %d (%v)", openAfterAnswer, err)
+	}
+
+	// Part F: Mixed group (one Fleet-paused bot + one person-paused bot) names only the Fleet-paused bot in the question,
+	// and switching all bots to person-paused withdraws any lingering open question.
+	exec(`INSERT INTO bot (id, project_id, director, revision, paused, paused_at, paused_by)
+	 VALUES ('hal1', 'fleet', $1, 1, true, now(), $1)`, testOwnerEmail)
+	exec(`INSERT INTO bot_revision (bot_id, revision, name, purpose, profile_id, instructions, soul, schedule_time, schedule_zone, wake_on_needs_you, duty)
+	 VALUES ('hal1', 1, 'PersonBot', 'Ops', 'hal0', '', '', '', 'UTC', true, '{"problems":{"system":false,"projects":["fleet"]}}')`)
+	exec(`INSERT INTO problem (id, cause, source, text, project_id, owner_bot_id, phase)
+	 VALUES ('p-person-bot-1', 'problem:test:person-bot-1', 'rules', 'Waiting on person-paused bot', 'fleet', 'hal1', 'new')`)
+	// Clear & reopen paused group so mixed-group escalation opens cleanly.
+	exec(`UPDATE problem SET state = 'closed', closed_at = now(), close_reason = 'cleared' WHERE id = $1`, pausedProblemID)
+	write(problemsWatch)
+	var mixedQID, mixedText string
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT id, text FROM question WHERE cause = 'problem:reader-unavailable:paused' AND state = 'open'`,
+	).Scan(&mixedQID, &mixedText); err != nil {
+		t.Fatalf("expected mixed-group question: %v", err)
+	}
+	if strings.Contains(mixedText, "PersonBot") || strings.Contains(mixedText, "HAL0") {
+		t.Fatalf("expected mixed-group question text to hold no volatile bot list, got %q", mixedText)
+	}
+	// Routine refresh withdraws open duplicates on the same Problem with reason superseded-same-cause.
+	exec(`INSERT INTO question (id, kind, project_id, text, asked_by, addressed_to, state, data)
+	 VALUES ('q-dup-1', 'operator_decision', 'fleet', 'Dup 1', 'fleet', $1, 'open', jsonb_build_object('problemId', $2::text)),
+	        ('q-dup-2', 'operator_decision', 'fleet', 'Dup 2', 'fleet', $1, 'open', jsonb_build_object('problemId', $2::text))`, testOwnerEmail, pausedProblemID)
+	write(problemsWatch)
+	var dupReason1, dupReason2 string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->'withdrawal'->>'reason', '') FROM question WHERE id = 'q-dup-1' AND state = 'withdrawn'`).Scan(&dupReason1); err != nil || dupReason1 != supersededSameCauseReason {
+		t.Fatalf("expected q-dup-1 withdrawn with %q on routine refresh, got %q (%v)", supersededSameCauseReason, dupReason1, err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->'withdrawal'->>'reason', '') FROM question WHERE id = 'q-dup-2' AND state = 'withdrawn'`).Scan(&dupReason2); err != nil || dupReason2 != supersededSameCauseReason {
+		t.Fatalf("expected q-dup-2 withdrawn with %q on routine refresh, got %q (%v)", supersededSameCauseReason, dupReason2, err)
+	}
+	// Switching HAL0 to person-paused withdraws the lingering open question.
+	exec(`UPDATE bot SET paused_by = $1 WHERE id = 'hal0'`, testOwnerEmail)
+	exec(`UPDATE problem SET state = 'closed', closed_at = now(), close_reason = 'cleared' WHERE id = 'p-burst-hal0'`)
+	write(problemsWatch)
+	var afterPersonPauseState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id = $1`, mixedQID).Scan(&afterPersonPauseState); err != nil || afterPersonPauseState != "withdrawn" {
+		t.Fatalf("expected lingering open question %s to be withdrawn when all paused bots are person-paused, got %q (%v)", mixedQID, afterPersonPauseState, err)
+	}
+
+	// Part G: Regression checks for optionless->options 409, repeat-escalation Telegram suppression,
+	// and routine refresh preserving ordinary Fleet-authored normal-severity questions.
+	exec(`INSERT INTO problem (id, cause, source, text, project_id, owner_bot_id, phase, severity)
+	 VALUES ('p-normal-guard', 'problem:test:normal-guard', 'rules', 'Normal problem v1', 'fleet', 'hal1', 'working', 'normal')`)
+	var normalQID string
+	write(func(q *Request) error {
+		p, err := q.db().ProblemGet(q.ctx(), "p-normal-guard")
+		if err != nil {
+			return err
+		}
+		reply, err := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", Text: "Ordinary prompt", AskedBy: ptr("fleet"), ProjectID: "fleet",
+			Data: jsonBytes(map[string]any{"problemId": p.ID}),
+		}, testOwnerEmail)
+		if err != nil {
+			return err
+		}
+		normalQID = reply.QuestionId
+		// Adding options onto an optionless open question must fail with 409.
+		p, _ = q.db().ProblemGet(q.ctx(), "p-normal-guard")
+		_, optErr := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", Text: "Now with options", AskedBy: ptr("fleet"), ProjectID: "fleet",
+			Options: jsonBytes([]string{"A", "B"}),
+			Data:    jsonBytes(map[string]any{"problemId": p.ID}),
+		}, testOwnerEmail)
+		var he *HTTPError
+		if !errors.As(optErr, &he) || he.Code != 409 {
+			t.Fatalf("expected 409 when adding options to optionless open question, got %v", optErr)
+		}
+		// Routine refresh on a normal Problem must not overwrite an ordinary Fleet-authored prompt.
+		if err := syncGenericProblemQuestionText(q, p.ID, true); err != nil {
+			return err
+		}
+		qu, err := q.db().TaskQuestion(q.ctx(), normalQID)
+		if err != nil {
+			return err
+		}
+		if qu.Text != "Ordinary prompt" {
+			t.Fatalf("expected routine refresh to preserve ordinary prompt, got %q", qu.Text)
+		}
+		return nil
+	})
+	// Answer the normal Problem question (clears problem.question_id), then escalate the same open Problem again:
+	// the new question must set suppressTelegram=true so no second outbound notification fires.
+	e.opInto(t, "questions_answer", doc{"questionId": normalQID, "answer": "Noted"}, e.ownerHeaders(), &answered)
+	var secondNormalQID string
+	write(func(q *Request) error {
+		p, err := q.db().ProblemGet(q.ctx(), "p-normal-guard")
+		if err != nil {
+			return err
+		}
+		reply, err := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", Text: "Follow-up prompt", AskedBy: ptr("fleet"), ProjectID: "fleet",
+			Data: jsonBytes(map[string]any{"problemId": p.ID}),
+		}, testOwnerEmail)
+		if err != nil {
+			return err
+		}
+		secondNormalQID = reply.QuestionId
+		return nil
+	})
+	var suppressed string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'suppressTelegram', '') FROM question WHERE id = $1`, secondNormalQID).Scan(&suppressed); err != nil || suppressed != "true" {
+		t.Fatalf("expected repeat escalation on still-open normal problem to set suppressTelegram=true, got %q (%v)", suppressed, err)
+	}
+	// Successful in-place update on a reopened Problem must preserve notifyCycle/notifySeverity,
+	// so answering and re-escalating in that reopened cycle still suppresses Telegram.
+	exec(`UPDATE problem SET reopened = 1, question_id = NULL WHERE id = 'p-normal-guard'`)
+	exec(`UPDATE question SET state = 'withdrawn' WHERE id = $1`, secondNormalQID)
+	var reopenedNormalQID string
+	write(func(q *Request) error {
+		p, err := q.db().ProblemGet(q.ctx(), "p-normal-guard")
+		if err != nil {
+			return err
+		}
+		reply, err := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", Text: "Reopened prompt v1", AskedBy: ptr("fleet"), ProjectID: "fleet",
+			Data: jsonBytes(map[string]any{"problemId": p.ID}),
+		}, testOwnerEmail)
+		if err != nil {
+			return err
+		}
+		reopenedNormalQID = reply.QuestionId
+		// Update in place with fresh data lacking notifyCycle/notifySeverity.
+		p, _ = q.db().ProblemGet(q.ctx(), "p-normal-guard")
+		if _, err := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", Text: "Reopened prompt v2", AskedBy: ptr("fleet"), ProjectID: "fleet",
+			Data: jsonBytes(map[string]any{"problemId": p.ID}),
+		}, testOwnerEmail); err != nil {
+			return err
+		}
+		return nil
+	})
+	e.opInto(t, "questions_answer", doc{"questionId": reopenedNormalQID, "answer": "Noted again"}, e.ownerHeaders(), &answered)
+	var reopenedRepeatQID string
+	write(func(q *Request) error {
+		p, err := q.db().ProblemGet(q.ctx(), "p-normal-guard")
+		if err != nil {
+			return err
+		}
+		reply, err := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", Text: "Reopened follow-up", AskedBy: ptr("fleet"), ProjectID: "fleet",
+			Data: jsonBytes(map[string]any{"problemId": p.ID}),
+		}, testOwnerEmail)
+		if err != nil {
+			return err
+		}
+		reopenedRepeatQID = reply.QuestionId
+		return nil
+	})
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'suppressTelegram', '') FROM question WHERE id = $1`, reopenedRepeatQID).Scan(&suppressed); err != nil || suppressed != "true" {
+		t.Fatalf("expected in-place update on reopened problem to preserve notifyCycle and suppress repeat alert, got %q (%v)", suppressed, err)
+	}
+	// Rising from normal to critical while an open normal-severity question exists must fire one fresh critical alert.
+	exec(`UPDATE problem SET severity = 'critical' WHERE id = 'p-normal-guard'`)
+	var criticalRiseQID string
+	write(func(q *Request) error {
+		p, err := q.db().ProblemGet(q.ctx(), "p-normal-guard")
+		if err != nil {
+			return err
+		}
+		reply, err := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", Text: "Now critical", AskedBy: ptr("fleet"), ProjectID: "fleet",
+			Data: jsonBytes(map[string]any{"problemId": p.ID}),
+		}, testOwnerEmail)
+		if err != nil {
+			return err
+		}
+		criticalRiseQID = reply.QuestionId
+		return nil
+	})
+	var riseSuppressed, riseSeverity string
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT coalesce(data->>'suppressTelegram', ''), coalesce(data->>'notifySeverity', '') FROM question WHERE id = $1`, criticalRiseQID,
+	).Scan(&riseSuppressed, &riseSeverity); err != nil || riseSuppressed == "true" || riseSeverity != "critical" {
+		t.Fatalf("expected rise to critical to create a non-suppressed critical question, got suppressed=%q severity=%q (%v)", riseSuppressed, riseSeverity, err)
+	}
+	// Pre-existing open card lacking notifySeverity on a normal Problem that rises to critical via ProblemObserve
+	// must be picked up by the watchdog (problemsWatch) and replaced with a fresh critical notification.
+	exec(`INSERT INTO problem (id, cause, source, text, project_id, phase, phase_at, severity)
+	 VALUES ('p-legacy-rise', 'problem:test:legacy-rise', 'rules', 'Legacy normal problem', 'fleet', 'new', now() - interval '2 hours', 'normal')`)
+	exec(`INSERT INTO question (id, kind, project_id, text, asked_by, addressed_to, state, cause, asked_at, data)
+	 VALUES ('q-legacy-rise', 'operator_decision', 'fleet', 'Legacy card', 'fleet', $1, 'open', 'problem:test:legacy-rise', now() - interval '1 hour', '{"problemId":"p-legacy-rise"}')`, testOwnerEmail)
+	exec(`UPDATE problem SET question_id = 'q-legacy-rise' WHERE id = 'p-legacy-rise'`)
+	write(func(q *Request) error {
+		return q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
+			ID: "p-legacy-rise", Severity: ptr(string(contract.ProblemSeverityCritical)),
+		})
+	})
+	write(problemsWatch)
+	var legacyNewQID, legacyNewSuppressed, legacyNewSeverity string
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT q.id, coalesce(q.data->>'suppressTelegram', ''), coalesce(q.data->>'notifySeverity', '')
+		 FROM problem p JOIN question q ON q.id = p.question_id
+		 WHERE p.id = 'p-legacy-rise' AND q.state = 'open'`,
+	).Scan(&legacyNewQID, &legacyNewSuppressed, &legacyNewSeverity); err != nil || legacyNewQID == "q-legacy-rise" || legacyNewSuppressed == "true" || legacyNewSeverity != "critical" {
+		t.Fatalf("expected watchdog to replace pre-existing card on rise to critical with fresh alert, got id=%q suppressed=%q severity=%q (%v)", legacyNewQID, legacyNewSuppressed, legacyNewSeverity, err)
+	}
+	// A card withdrawn while its Telegram outbox row is still pending (not yet sent) must NOT suppress its replacement.
+	exec(`INSERT INTO problem (id, cause, source, text, project_id, phase, severity)
+	 VALUES ('p-undelivered', 'problem:test:undelivered', 'rules', 'Undelivered problem', 'fleet', 'working', 'normal')`)
+	exec(`INSERT INTO question (id, kind, project_id, text, asked_by, addressed_to, state, cause, data)
+	 VALUES ('q-undelivered-1', 'operator_decision', 'fleet', 'Withdrawn before send', 'fleet', $1, 'withdrawn', 'problem:test:undelivered', '{"problemId":"p-undelivered","notifyCycle":0,"notifySeverity":"normal"}')`, testOwnerEmail)
+	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state)
+	 VALUES ('qp:q-undelivered-1', 1001, 'text', 'Pending card', 'pending')`)
+	var undeliveredReplacementID string
+	write(func(q *Request) error {
+		p, err := q.db().ProblemGet(q.ctx(), "p-undelivered")
+		if err != nil {
+			return err
+		}
+		reply, err := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", Text: "Replacement after pending withdrawal", AskedBy: ptr("fleet"), ProjectID: "fleet",
+			Data: jsonBytes(map[string]any{"problemId": p.ID}),
+		}, testOwnerEmail)
+		if err != nil {
+			return err
+		}
+		undeliveredReplacementID = reply.QuestionId
+		return nil
+	})
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'suppressTelegram', '') FROM question WHERE id = $1`, undeliveredReplacementID).Scan(&suppressed); err != nil || suppressed == "true" {
+		t.Fatalf("expected replacement after pending-outbox withdrawal to allow Telegram alert, got suppressed=%q (%v)", suppressed, err)
+	}
+	// A second rise to critical in the same open cycle (after dropping to normal) while the first critical
+	// card is STILL OPEN must be picked up by problemsWatch, fire one fresh alert, and stay stable on the next pass.
+	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state)
+	 VALUES ('qp:' || $1, 1001, 'text', 'First critical card', 'sent')`, legacyNewQID)
+	write(func(q *Request) error {
+		if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
+			ID: "p-legacy-rise", Severity: ptr(string(contract.ProblemSeverityNormal)),
+		}); err != nil {
+			return err
+		}
+		// Intervening ProblemMissed data replacement must preserve criticalRiseSeq.
+		if err := q.db().ProblemMissed(q.ctx(), db.ProblemMissedParams{
+			ID: "p-legacy-rise", Misses: 1, Data: jsonBytes(map[string]any{"telemetry": "missing"}),
+		}); err != nil {
+			return err
+		}
+		return q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
+			ID: "p-legacy-rise", Severity: ptr(string(contract.ProblemSeverityCritical)),
+		})
+	})
+	write(problemsWatch)
+	var secondRiseQID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT q.id, coalesce(q.data->>'suppressTelegram', '')
+		 FROM problem p JOIN question q ON q.id = p.question_id
+		 WHERE p.id = 'p-legacy-rise' AND q.state = 'open'`,
+	).Scan(&secondRiseQID, &suppressed); err != nil || secondRiseQID == legacyNewQID || suppressed == "true" {
+		t.Fatalf("expected problemsWatch to replace still-open first critical card on second rise with fresh alert, got id=%q suppressed=%q (%v)", secondRiseQID, suppressed, err)
+	}
+	// Next watchdog pass must keep the new card without churning it.
+	write(problemsWatch)
+	var stableSecondRiseQID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT q.id FROM problem p JOIN question q ON q.id = p.question_id WHERE p.id = 'p-legacy-rise' AND q.state = 'open'`,
+	).Scan(&stableSecondRiseQID); err != nil || stableSecondRiseQID != secondRiseQID {
+		t.Fatalf("expected next watchdog pass to keep %q, got %q (%v)", secondRiseQID, stableSecondRiseQID, err)
+	}
+	// A pending room card (q:<id>) whose question was withdrawn before send must be dropped at send time.
+	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state)
+	 VALUES ('q:q-undelivered-1', 1001, 'text', 'Withdrawn room card', 'pending')`)
+	write(func(q *Request) error {
+		return telegramSendStep(q, time.Now().UTC(), &kitClaim{Key: "q:q-undelivered-1"})
+	})
+	var droppedCount int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE id = 'q:q-undelivered-1'`).Scan(&droppedCount); err != nil || droppedCount != 0 {
+		t.Fatalf("expected withdrawn room card outbox row to be dropped at send time, count=%d (%v)", droppedCount, err)
+	}
+	// Overlap settlement checks for an in-flight room card (q:q-undelivered-1):
+	// 1) While send-in-flight is active, the replacement is NOT permanently muted (suppressTelegram != true)
+	//    but is deferred by TelegramPrivateDecisions until the old attempt settles.
+	// 2) After a definite refusal (fence cleared, retry drops withdrawn row), the replacement becomes eligible.
+	// 3) After an unconfirmed send (state = 'unknown'), ProblemNotifiedInCycle suppresses any duplicate.
+	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state, error)
+	 VALUES ('q:q-undelivered-1', 1001, 'text', 'In-flight room card', 'pending', 'send-in-flight:')`)
+	write(func(q *Request) error {
+		cards, err := q.db().TelegramPrivateDecisions(q.ctx(), db.TelegramPrivateDecisionsParams{})
+		if err != nil {
+			return err
+		}
+		for _, c := range cards {
+			if c.ID == undeliveredReplacementID {
+				t.Fatalf("expected replacement %s to be deferred while sibling q: card is send-in-flight", undeliveredReplacementID)
+			}
+		}
+		return nil
+	})
+	// Definite refusal clears send-in-flight; retry drops withdrawn row -> replacement becomes eligible.
+	exec(`UPDATE telegram_outbox SET error = '429 retry' WHERE id = 'q:q-undelivered-1'`)
+	write(func(q *Request) error {
+		if err := telegramSendStep(q, time.Now().UTC(), &kitClaim{Key: "q:q-undelivered-1"}); err != nil {
+			return err
+		}
+		cards, err := q.db().TelegramPrivateDecisions(q.ctx(), db.TelegramPrivateDecisionsParams{})
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, c := range cards {
+			if c.ID == undeliveredReplacementID {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("expected replacement %s to become eligible after definite refusal dropped withdrawn sibling", undeliveredReplacementID)
+		}
+		return nil
+	})
+	// Link owner to chat 1001 so qp: private dispatch is otherwise eligible (control before sibling settlement).
+	exec(`INSERT INTO telegram_person (email, telegram_user_id, username, language)
+	 VALUES ($1, 1001, 'owner', 'en') ON CONFLICT (email) DO UPDATE SET telegram_user_id = 1001`, testOwnerEmail)
+	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state)
+	 VALUES ('qp:' || $1, 1001, 'text', 'Eligible replacement private card', 'pending')`, undeliveredReplacementID)
+	write(func(q *Request) error {
+		c := &kitClaim{Key: "qp:" + undeliveredReplacementID}
+		if err := telegramSendStep(q, time.Now().UTC(), c); err != nil {
+			return err
+		}
+		if c.Call == nil {
+			t.Fatalf("control failed: eligible private card %s did not reach send fence before sibling settled", undeliveredReplacementID)
+		}
+		return nil
+	})
+	// Reset qp: row to unfenced pending, then settle the sibling as 'unknown':
+	// 1) ProblemNotifiedInCycle reports true (preventing duplicates).
+	// 2) Explicit question_id lookup in TelegramPrivateDecisions STILL returns the replacement for tap/reply handling.
+	// 3) Both q: room dispatch and qp: private dispatch drop the replacement without invoking Telegram.
+	exec(`UPDATE telegram_outbox SET error = NULL WHERE id = 'qp:' || $1`, undeliveredReplacementID)
+	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state, error)
+	 VALUES ('q:q-undelivered-1', 1001, 'text', 'Unconfirmed room card', 'unknown', 'interrupted')`)
+	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state)
+	 VALUES ('q:' || $1, 1001, 'text', 'Queued replacement room card', 'pending')`, undeliveredReplacementID)
+	var unknownNotified bool
+	write(func(q *Request) error {
+		var err error
+		unknownNotified, err = q.db().ProblemNotifiedInCycle(q.ctx(), db.ProblemNotifiedInCycleParams{
+			ProblemID: "p-undelivered", Reopened: 0, Severity: string(contract.ProblemSeverityNormal),
+		})
+		if err != nil {
+			return err
+		}
+		// Explicit question_id lookup must still find the replacement for Telegram answer handling.
+		rows, err := q.db().TelegramPrivateDecisions(q.ctx(), db.TelegramPrivateDecisionsParams{QuestionID: &undeliveredReplacementID})
+		if err != nil || len(rows) != 1 || rows[0].ID != undeliveredReplacementID {
+			t.Fatalf("expected explicit TelegramPrivateDecisions lookup to return replacement %s, got %+v (%v)", undeliveredReplacementID, rows, err)
+		}
+		// Room dispatch and private dispatch must both drop the queued replacement without calling Telegram.
+		rc := &kitClaim{Key: "q:" + undeliveredReplacementID}
+		if err := telegramSendStep(q, time.Now().UTC(), rc); err != nil {
+			return err
+		}
+		if rc.Call != nil {
+			t.Fatalf("expected room dispatch to drop replacement without calling provider")
+		}
+		pc := &kitClaim{Key: "qp:" + undeliveredReplacementID}
+		if err := telegramSendStep(q, time.Now().UTC(), pc); err != nil {
+			return err
+		}
+		if pc.Call != nil {
+			t.Fatalf("expected private dispatch to drop replacement without calling provider")
+		}
+		return nil
+	})
+	if !unknownNotified {
+		t.Fatalf("expected unconfirmed 'unknown' outbox row to count as notified in cycle")
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE id IN ('q:' || $1, 'qp:' || $1)`, undeliveredReplacementID).Scan(&droppedCount); err != nil || droppedCount != 0 {
+		t.Fatalf("expected queued replacement room and private cards to be dropped on dispatch after sibling settled, count=%d (%v)", droppedCount, err)
+	}
+	// Site-access approval with different siteAccessKeys must NOT redirect an answer from a withdrawn card.
+	exec(`INSERT INTO question (id, kind, project_id, text, options, asked_by, addressed_to, state, cause, data)
+	 VALUES ('q-site-old', 'operator_decision', 'fleet', 'Approve target A', '["Approve site access","Decline"]', 'fleet', $1, 'withdrawn', 'problem:test:site-scope', '{"problemId":"p-undelivered","siteAccessKeys":["key-a"]}'),
+	        ('q-site-new', 'operator_decision', 'fleet', 'Approve target B', '["Approve site access","Decline"]', 'fleet', $1, 'open', 'problem:test:site-scope', '{"problemId":"p-undelivered","siteAccessKeys":["key-b"]}')`, testOwnerEmail)
+	write(func(q *Request) error {
+		resolved, err := resolveQuestionForAnswer(q, "q-site-old")
+		if err != nil {
+			return err
+		}
+		if resolved.ID != "q-site-old" {
+			t.Fatalf("expected site-access key mismatch to block redirect, redirected to %q", resolved.ID)
+		}
+		return nil
+	})
+	// Agent-set pause (execution:...) is NOT a person-set pause.
+	if botPausedByPerson(true, "execution:abc-123") || botPausedByPerson(true, "bot:hal0") || botPausedByPerson(true, "fleet:burst") || !botPausedByPerson(true, testOwnerEmail) {
+		t.Fatalf("botPausedByPerson misclassified actor")
 	}
 }

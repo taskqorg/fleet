@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -19,10 +20,12 @@ const (
 )
 
 type readerUnavailableGroup struct {
-	bots          []string
-	problemCodes  []string
-	questionCodes []string
-	details       []string
+	bots              []string
+	nonPersonBots     []string
+	problemCodes      []string
+	questionCodes     []string
+	details           []string
+	hasNonPersonPause bool
 }
 
 type recoveryBlockedRecord struct {
@@ -61,7 +64,7 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 	groupedIDs := map[string]bool{}
 	deferredCauses := map[string]bool{}
 	groups := map[string]*readerUnavailableGroup{}
-	addGroup := func(cause, botName, probCode, qCode, detail string) {
+	addGroup := func(cause, botName, probCode, qCode, detail string, nonPersonPause bool) {
 		g := groups[cause]
 		if g == nil {
 			g = &readerUnavailableGroup{}
@@ -78,6 +81,12 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		}
 		if detail != "" {
 			g.details = append(g.details, detail)
+		}
+		if nonPersonPause {
+			g.hasNonPersonPause = true
+			if botName != "" && !slices.Contains(g.nonPersonBots, botName) {
+				g.nonPersonBots = append(g.nonPersonBots, botName)
+			}
 		}
 	}
 
@@ -122,7 +131,14 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		}
 		botName := firstString(p.OwnerName, ownerID)
 		code := problemCode(p.Seq)
-		groupedIDs[p.ID] = true
+		personPaused := reason == "paused" && botPausedByPerson(p.OwnerPaused, p.OwnerPausedBy)
+		// Owner decision (2026-12-10): a bot paused by a person raises no owner question about its backlog,
+		// except an item that is critical and past its deadline, which may still be asked naming that item.
+		criticalPastDeadline := personPaused && p.Severity == string(contract.ProblemSeverityCritical) &&
+			!now.Before(problemCriticalSince(p).Add(problemCriticalSLA))
+		if !criticalPastDeadline {
+			groupedIDs[p.ID] = true
+		}
 		if reason == "paused" && p.Source == "task-recovery" {
 			actions, allBlocked, err := evaluateTaskRecoveryAllBlocked(q, dbProblemFromAddressee(p))
 			if err != nil {
@@ -140,11 +156,11 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 				}); err != nil {
 					return nil, err
 				}
-				addGroup("recovery-blocked", botName, code, "", fmt.Sprintf("%s (%s): %s", code, botName, note))
+				addGroup("recovery-blocked", botName, code, "", fmt.Sprintf("%s (%s): %s", code, botName, note), !personPaused)
 				continue
 			}
 		}
-		addGroup(reason, botName, code, "", "")
+		addGroup(reason, botName, code, "", "", reason == "paused" && !personPaused)
 	}
 
 	for _, row := range questions {
@@ -164,7 +180,8 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 			wokeBots = true
 			continue
 		}
-		addGroup(reason, firstString(row.BotName, row.BotID), "", firstString(row.Code, row.ID), "")
+		personPaused := reason == "paused" && botPausedByPerson(row.BotPaused, row.BotPausedBy)
+		addGroup(reason, firstString(row.BotName, row.BotID), "", firstString(row.Code, row.ID), "", reason == "paused" && !personPaused)
 	}
 
 	if wokeBots && q.app != nil {
@@ -196,9 +213,16 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 			continue
 		}
 		text := formatReaderUnavailableText(causeKey, g)
+		totalItems := int64(len(g.problemCodes) + len(g.questionCodes))
+		severity := contract.ProblemSeverityCritical
+		if (causeKey == "paused" || causeKey == "recovery-blocked") && !g.hasNonPersonPause {
+			// Paused by a person: update the Problem in place (Home and bot screen show it) without escalating a question.
+			severity = contract.ProblemSeverityNormal
+		}
 		payload := struct {
 			Reason        string   `json:"reason"`
 			Bots          []string `json:"bots"`
+			NonPersonBots []string `json:"nonPersonBots,omitempty"`
 			ProblemCodes  []string `json:"problemCodes,omitempty"`
 			QuestionCodes []string `json:"questionCodes,omitempty"`
 			ProblemCount  int      `json:"problemCount"`
@@ -207,6 +231,7 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		}{
 			Reason:        causeKey,
 			Bots:          g.bots,
+			NonPersonBots: g.nonPersonBots,
 			ProblemCodes:  g.problemCodes,
 			QuestionCodes: g.questionCodes,
 			ProblemCount:  len(g.problemCodes),
@@ -216,30 +241,49 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		prob := Problem{
 			Cause:       cause,
 			Text:        text,
-			Severity:    contract.ProblemSeverityCritical,
+			Severity:    severity,
 			Unowned:     true,
 			RefreshText: true,
 			RefreshData: true,
+			Count:       totalItems,
+			SeenAt:      &now,
 			Data:        payload,
 		}
 		if id, ok := openByCause[cause]; ok {
-			existing, err := q.db().ProblemGet(q.ctx(), id)
-			if err != nil {
-				return nil, err
-			}
 			data, err := problemData(readerWatchSource, prob)
 			if err != nil {
 				return nil, err
 			}
 			if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
-				ID: id, Text: &text, Data: data, Severity: ptr(string(contract.ProblemSeverityCritical)),
+				ID: id, Tally: ptr(int32(min(totalItems, 1<<31-1))), ObservedAt: tsOf(&now),
+				Text: &text, Data: data, Severity: ptr(string(severity)),
 			}); err != nil {
 				return nil, err
 			}
-			// If the grouped notice changed while an older escalation is still open, withdraw the stale card
-			// so ProblemsCriticalDue raises an updated grouped card in the same pass.
-			if existing.Text != text && existing.QuestionID != nil {
-				if err := questionsWithdraw(q, []string{*existing.QuestionID}); err != nil {
+			fresh, err := q.db().ProblemGet(q.ctx(), id)
+			if err != nil {
+				return nil, err
+			}
+			if severity == contract.ProblemSeverityNormal {
+				// A person-only pause asks nothing: withdraw any lingering open question from prior state.
+				openRows, err := q.db().ProblemOpenQuestions(q.ctx(), db.ProblemOpenQuestionsParams{
+					ProblemID: fresh.ID, QuestionID: fresh.QuestionID,
+				})
+				if err != nil {
+					return nil, err
+				}
+				if len(openRows) > 0 {
+					ids := make([]string, 0, len(openRows))
+					for _, row := range openRows {
+						ids = append(ids, row.ID)
+					}
+					if err := questionsWithdrawReason(q, ids, "paused-by-person"); err != nil {
+						return nil, err
+					}
+				}
+			} else {
+				// Reconcile any existing open question in place (strip volatile text, attach cause, withdraw duplicates).
+				if err := syncOpenCauseQuestion(q, fresh, formatReaderUnavailableQuestionText(fresh)); err != nil {
 					return nil, err
 				}
 			}
@@ -274,6 +318,51 @@ func readerUnavailableReason(paused, stopped, active, hasAction bool, since, now
 		return "silent"
 	default:
 		return ""
+	}
+}
+
+// botPausedByPerson reports whether the bot's pause was set by a person (human email actor)
+// rather than Fleet automation (e.g. fleet:burst) or an agent (e.g. execution:...).
+func botPausedByPerson(paused bool, pausedBy string) bool {
+	return paused && strings.Contains(pausedBy, "@") && !strings.Contains(pausedBy, ":")
+}
+
+// problemCriticalSince matches ProblemsCriticalDue's deadline anchor: max(phase_at, readerMovedAt).
+func problemCriticalSince(p db.ProblemsBotAddresseesRow) time.Time {
+	since := p.PhaseAt
+	var d struct {
+		ReaderMovedAt string `json:"readerMovedAt"`
+	}
+	if len(p.Data) > 0 && json.Unmarshal(p.Data, &d) == nil && d.ReaderMovedAt != "" {
+		if moved, err := time.Parse(time.RFC3339Nano, d.ReaderMovedAt); err == nil && moved.After(since) {
+			since = moved
+		}
+	}
+	return since
+}
+
+// formatReaderUnavailableQuestionText formats a stable owner question without volatile counts, bot lists, or item lists.
+func formatReaderUnavailableQuestionText(p db.Problem) string {
+	code := problemCode(p.Seq)
+	var d struct {
+		Reason string `json:"reason"`
+	}
+	_ = json.Unmarshal(p.Data, &d)
+	reason := d.Reason
+	if reason == "" {
+		reason = strings.TrimPrefix(p.Cause, readerUnavailablePrefix)
+	}
+	switch reason {
+	case "paused":
+		return fmt.Sprintf("Waiting on you: a duty bot was paused by Fleet with no running fallback duty. Check %s to resume the bot or act on waiting items. (%s, only you can do this)", code, code)
+	case "stopped":
+		return fmt.Sprintf("Waiting on you: a duty bot is stopped with no running fallback duty. Check %s to reassign or act on waiting items. (%s, only you can do this)", code, code)
+	case "silent":
+		return fmt.Sprintf("Waiting on you: a duty bot took no recorded action within the escalation window. Check %s for waiting items. (%s, only you can do this)", code, code)
+	case "recovery-blocked":
+		return fmt.Sprintf("Waiting on you: task recovery is blocked while a duty bot is paused. Check %s for blocked actions. (%s, only you can do this)", code, code)
+	default:
+		return fmt.Sprintf("Waiting on you: a duty bot is unavailable. Check %s. (%s, only you can do this)", code, code)
 	}
 }
 

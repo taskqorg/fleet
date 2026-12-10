@@ -1480,6 +1480,30 @@ func telegramSendDue(q *Request, now time.Time, limit int) ([]*kitClaim, error) 
 
 const telegramSendInFlight = "send-in-flight:"
 
+// telegramProblemAlertGate serializes a fresh q:/qp: card's open-state and sibling-alert check
+// with withdrawal by locking the question row before TelegramOutboxFence commits.
+func telegramProblemAlertGate(q *Request, questionID string) (string, error) {
+	qu, err := q.db().TaskQuestionForAnswer(q.ctx(), questionID)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && qu.State != db.QuestionStateOpen) {
+		return "drop", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	sibling, err := q.db().TelegramSiblingAlertState(q.ctx(), questionID)
+	if err != nil {
+		return "", err
+	}
+	switch sibling {
+	case "settled":
+		return "drop", nil
+	case "in_flight":
+		return "defer", nil
+	default:
+		return "allow", nil
+	}
+}
+
 func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 	o, err := q.db().TelegramOutboxGet(q.ctx(), c.Key)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && o.State != "pending" {
@@ -1515,7 +1539,19 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 		if triage && !allowed && !strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
 			return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
 		}
-		fence = fence || triage
+		if !triage && !strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
+			gate, gerr := telegramProblemAlertGate(q, questionID)
+			if gerr != nil {
+				return gerr
+			}
+			switch gate {
+			case "drop":
+				return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
+			case "defer":
+				return nil
+			}
+		}
+		fence = true
 	}
 	if fence && strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
 		return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{
@@ -1529,6 +1565,23 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 	frameEdit := strings.HasPrefix(o.ID, "qframe:")
 	if telegramPrivateCardID(o.ID) || strings.HasPrefix(o.ID, "qb:") || strings.HasPrefix(o.ID, "qrem:") || strings.HasPrefix(o.ID, "qcopy:") || strings.HasPrefix(o.ID, "qrepair:") || mediaEdit || frameEdit {
 		id := questionID
+		if telegramPrivateCardID(o.ID) && !strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
+			gate, gerr := telegramProblemAlertGate(q, id)
+			if gerr != nil {
+				return gerr
+			}
+			switch gate {
+			case "drop":
+				if o.ID == "qp:"+id || o.ID == "qp:"+id+":resend" {
+					return q.db().TelegramPrivateMediaPairDrop(q.ctx(), db.TelegramPrivateMediaPairDropParams{
+						ChatID: o.ChatID, QuestionID: id,
+					})
+				}
+				return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
+			case "defer":
+				return nil
+			}
+		}
 		allowed, err := telegramPrivateSendAllowed(q, o, id, now)
 		if err != nil {
 			return err

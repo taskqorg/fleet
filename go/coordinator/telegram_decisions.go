@@ -36,6 +36,7 @@ type telegramDecisionData struct {
 	SiteAccessKeys         []string                               `json:"siteAccessKeys"`
 	BudgetAsk              json.RawMessage                        `json:"budgetAsk"`
 	Escalation             string                                 `json:"escalation"`
+	SuppressTelegram       bool                                   `json:"suppressTelegram,omitempty"`
 	ArtifactIDs            []string                               `json:"artifactIds"`
 	Delivery               *deliveryMergedPR                      `json:"delivery"`
 	FailedCheckExecutionID string                                 `json:"failedCheckExecutionId"`
@@ -174,6 +175,9 @@ func telegramPrivateDecisions(q *Request, now time.Time) error {
 		var data telegramDecisionData
 		if err := json.Unmarshal(row.Data, &data); err != nil {
 			return err
+		}
+		if row.Pushed == "" && data.SuppressTelegram {
+			continue
 		}
 		p := telegramDecisionPerson(q, row, data)
 		if p == nil {

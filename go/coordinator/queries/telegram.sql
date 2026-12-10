@@ -251,6 +251,34 @@ SELECT coalesce((SELECT e.state::text FROM execution e WHERE e.session_id = @ses
 -- Open work items with activity in the last week: the milestone pass looks at their state.
 SELECT * FROM telegram_work WHERE closed_at IS NULL AND last_at > clock_timestamp() - interval '7 days' ORDER BY last_at DESC LIMIT 200;
 
+-- name: TelegramSiblingAlertState :one
+-- Reports whether a same-cycle sibling Problem question already settled as sent/unknown ('settled')
+-- or is currently fenced send-in-flight ('in_flight'), else ''.
+SELECT coalesce((
+  SELECT CASE WHEN o.state IN ('sent', 'unknown') THEN 'settled' ELSE 'in_flight' END
+  FROM question q
+  JOIN question prev ON prev.id <> q.id
+    AND prev.data->>'problemId' = q.data->>'problemId'
+    AND coalesce(prev.data->'stallActions'->>0, '') <> 'wait'
+    AND coalesce((prev.data->>'notifyCycle')::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
+    AND (
+      coalesce(q.data->>'notifySeverity', '') <> 'critical'
+      OR (
+        coalesce(prev.data->>'notifySeverity', '') = 'critical'
+        AND coalesce((prev.data->>'notifyRiseSeq')::int, 0) >= coalesce((q.data->>'notifyRiseSeq')::int, 0)
+      )
+    )
+  JOIN telegram_outbox o ON o.id IN ('q:' || prev.id, 'qp:' || prev.id, 'qp:' || prev.id || ':resend')
+  WHERE q.id = @question_id::text
+    AND q.data ? 'problemId'
+    AND (
+      o.state IN ('sent', 'unknown')
+      OR (o.state = 'pending' AND coalesce(o.error, '') LIKE 'send-in-flight:%')
+    )
+  ORDER BY (o.state IN ('sent', 'unknown')) DESC
+  LIMIT 1
+), '')::text;
+
 -- name: TelegramQuestionsToPush :many
 -- Open questions of a work item's conversation (a private chat's current one included) not yet sent to Telegram, with
 -- where they go. The caller limits the batch after checking delivery preferences.
@@ -260,9 +288,30 @@ JOIN telegram_work w ON w.session_id = coalesce(q.session_id, q.data #>> '{taskF
 JOIN telegram_room r ON r.id = w.room_id
 WHERE q.state = 'open' AND (q.asked_at > clock_timestamp() - interval '2 days' OR q.data ? 'taskFailureTriage')
   AND NOT (q.data ?| ARRAY['deliveryAuthority','stallEscalation'])
+  AND coalesce((q.data->>'suppressTelegram')::boolean, false) = false
   AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
   AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend'))
+  AND NOT EXISTS (
+    SELECT 1 FROM question prev
+    JOIN telegram_outbox o ON o.id IN ('q:' || prev.id, 'qp:' || prev.id, 'qp:' || prev.id || ':resend')
+    WHERE q.data ? 'problemId'
+      AND prev.id <> q.id
+      AND prev.data->>'problemId' = q.data->>'problemId'
+      AND coalesce(prev.data->'stallActions'->>0, '') <> 'wait'
+      AND coalesce((prev.data->>'notifyCycle')::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
+      AND (
+        coalesce(q.data->>'notifySeverity', '') <> 'critical'
+        OR (
+          coalesce(prev.data->>'notifySeverity', '') = 'critical'
+          AND coalesce((prev.data->>'notifyRiseSeq')::int, 0) >= coalesce((q.data->>'notifyRiseSeq')::int, 0)
+        )
+      )
+      AND (
+        o.state IN ('sent', 'unknown')
+        OR (o.state = 'pending' AND coalesce(o.error, '') LIKE 'send-in-flight:%')
+      )
+  )
 ORDER BY q.seq;
 
 -- name: TelegramPrivateDecisions :many
@@ -316,6 +365,30 @@ WHERE (q.state='open' OR @include_closed::boolean AND sqlc.narg(question_id)::te
   AND (q.state<>'open' OR NOT task_recovery_offer_retired(q.id))
   AND (NOT sqlc.arg(stalls_only)::boolean OR q.data ? 'stallEscalation')
   AND (q.task_id IS NULL OR t.id IS NOT NULL)
+  AND (
+    sqlc.narg(question_id)::text IS NOT NULL
+    OR push.id IS NOT NULL
+    OR NOT EXISTS (
+      SELECT 1 FROM question prev
+      JOIN telegram_outbox o ON o.id IN ('q:' || prev.id, 'qp:' || prev.id, 'qp:' || prev.id || ':resend')
+      WHERE q.data ? 'problemId'
+        AND prev.id <> q.id
+        AND prev.data->>'problemId' = q.data->>'problemId'
+        AND coalesce(prev.data->'stallActions'->>0, '') <> 'wait'
+        AND coalesce((prev.data->>'notifyCycle')::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
+        AND (
+          coalesce(q.data->>'notifySeverity', '') <> 'critical'
+          OR (
+            coalesce(prev.data->>'notifySeverity', '') = 'critical'
+            AND coalesce((prev.data->>'notifyRiseSeq')::int, 0) >= coalesce((q.data->>'notifyRiseSeq')::int, 0)
+          )
+        )
+        AND (
+          o.state IN ('sent', 'unknown')
+          OR (o.state = 'pending' AND coalesce(o.error, '') LIKE 'send-in-flight:%')
+        )
+    )
+  )
   AND (
     sqlc.narg(question_id)::text IS NOT NULL AND push.state='sent'
     OR (

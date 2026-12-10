@@ -411,7 +411,7 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 		return contract.ProblemEscalateReply{}, err
 	}
 	for _, other := range rows {
-		if other.QuestionID == nil {
+		if other.ID == p.ID || other.QuestionID == nil {
 			continue
 		}
 		var otherData publishingBlockerData
@@ -467,11 +467,7 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 		DirectToOwner: true,
 	}
 	if target.mergePermission() {
-		question, err := askQuestionAs(q, ask)
-		if err != nil {
-			return contract.ProblemEscalateReply{}, err
-		}
-		return linkProblemEscalation(q, p.ID, question)
+		return createProblemDecision(q, p, ask, "")
 	}
 	return askProblemDecision(q, p, ask, "")
 }
