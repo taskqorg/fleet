@@ -6,7 +6,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -495,6 +498,18 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 					Properties: map[string]hubSchemaProp{"projectId": hubProjectProp(allIDs)},
 				}),
 			},
+			mcpserve.Tool{
+				Name:        "artifact_get",
+				Description: "Read one stored artifact of a granted project by artifact UUID or R-code, returning metadata and contents (inline UTF-8 text or base64 for binary, up to 1 MiB).",
+				InputSchema: jsonBytes(hubToolSchema{
+					Type:     "object",
+					Required: []string{"projectId", "artifactId"},
+					Properties: map[string]hubSchemaProp{
+						"projectId":  hubProjectProp(allIDs),
+						"artifactId": {Type: "string", Description: "Artifact UUID or R-code (for example R-CBZ-16085)"},
+					},
+				}),
+			},
 		)
 	}
 	if len(dbIDs) > 0 {
@@ -605,6 +620,7 @@ type hubToolOutcome struct {
 	outcome    contract.CallOutcome
 	errorCode  *string
 	result     any
+	noTruncate bool
 }
 
 func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAuthContext, sessionID, tool string, rawArgs json.RawMessage) (hubCallResult, *hubRPCError) {
@@ -646,7 +662,7 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 	}
 	wire := jsonBytes(out.result)
 	text := string(wire)
-	if len(text) > agentHubMaxReplyBytes {
+	if !out.noTruncate && len(text) > agentHubMaxReplyBytes {
 		text = text[:agentHubMaxReplyBytes] + fmt.Sprintf("\n...[truncated at %d bytes]", agentHubMaxReplyBytes)
 	}
 	return hubCallResult{
@@ -767,6 +783,9 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 
 	case "project_detail", "project_context", "tasks_list", "task_get", "sessions_list", "session_get", "executions_list", "history_view", "access_grants":
 		return a.dispatchHubReadOp(ctx, r, auth, tool, rawArgs)
+
+	case "artifact_get":
+		return a.dispatchHubArtifactGet(ctx, r, auth, rawArgs)
 
 	case "sql_schema", "sql_query":
 		return a.dispatchHubDBTool(ctx, auth, tool, rawArgs)
@@ -911,6 +930,186 @@ func (a *App) dispatchHubReadOp(ctx context.Context, r *http.Request, auth *hubA
 		res = obj
 	}
 	return hubToolOutcome{projectID: &pid, result: res}, nil
+}
+
+type hubArtifactGetReply struct {
+	ID          string  `json:"id"`
+	Code        *string `json:"code,omitempty"`
+	ProjectID   string  `json:"projectId"`
+	Name        string  `json:"name"`
+	MediaType   string  `json:"mediaType"`
+	Size        int64   `json:"size"`
+	Sha256      string  `json:"sha256"`
+	TaskID      *string `json:"taskId,omitempty"`
+	TaskCode    *string `json:"taskCode,omitempty"`
+	ExecutionID *string `json:"executionId,omitempty"`
+	Encoding    string  `json:"encoding"`
+	Content     string  `json:"content"`
+}
+
+func hubArtifactIsText(mediaType string, data []byte) bool {
+	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+		return false
+	}
+	mt, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(mediaType)), ";")
+	mt = strings.TrimSpace(mt)
+	if strings.HasPrefix(mt, "text/") {
+		return true
+	}
+	if strings.HasSuffix(mt, "+json") || strings.HasSuffix(mt, "+xml") {
+		return true
+	}
+	switch mt {
+	case "application/json", "application/xml", "application/javascript",
+		"application/yaml", "application/x-yaml", "application/toml",
+		"application/x-ndjson", "application/sql", "application/x-sh":
+		return true
+	}
+	return false
+}
+
+// hubRequestedProjectID retains a PostgreSQL-safe requested projectId on refused tool_run rows without checking
+// whether the project exists, so privileged audits keep the target while RLS hides ungranted, nonexistent and
+// malformed project IDs identically from the caller. Anything outside Fleet's project ID grammar (idPattern)
+// maps to "(malformed)" so it can never collide with a real project ID.
+func hubRequestedProjectID(projectID string) *string {
+	raw := strings.TrimSpace(projectID)
+	if raw == "" {
+		return nil
+	}
+	if !idPattern.MatchString(raw) {
+		malformed := "(malformed)"
+		return &malformed
+	}
+	return &raw
+}
+
+func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth *hubAuthContext, rawArgs json.RawMessage) (hubToolOutcome, error) {
+	var args struct {
+		ProjectID  string `json:"projectId"`
+		ArtifactID string `json:"artifactId"`
+	}
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		return hubToolOutcome{}, fail(400, "Invalid arguments")
+	}
+	proj, err := a.verifyHubProjectAccess(ctx, auth.person, args.ProjectID)
+	if err != nil {
+		return hubToolOutcome{projectID: hubRequestedProjectID(args.ProjectID)}, err
+	}
+	pid := proj.ID
+	artifactID := strings.TrimSpace(args.ArtifactID)
+	if artifactID == "" {
+		return hubToolOutcome{projectID: &pid}, fail(400, "artifactId is required")
+	}
+	var art *Artifact
+	var open func() (interface {
+		Read([]byte) (int, error)
+		Close() error
+	}, error)
+	var taskCode *string
+	readReq := &Request{
+		app:        a,
+		r:          r.WithContext(ctx),
+		person:     scopedPerson(auth.person, pid),
+		hubProject: pid,
+	}
+	err = a.store.Read(ctx, readReq, func(q *Request) error {
+		id := truncate(artifactID, 200)
+		code := strings.ToUpper(id)
+		if strings.HasPrefix(code, "R-") && codePattern.FindString(code) == code {
+			found, err := resolveCodes(q, []string{code})
+			if err != nil {
+				return err
+			}
+			result, ok := found[code]
+			if !ok {
+				return fail(404, "Unknown artifact")
+			}
+			id = result.Id
+		}
+		txCtx := withTx(q)
+		x, err := artifactRow(txCtx, a, id)
+		if err != nil {
+			return err
+		}
+		if deref(x.ProjectID) != pid {
+			return fail(404, "Unknown artifact")
+		}
+		if err := checkCaptureTransportRead(txCtx, a, x); err != nil {
+			return err
+		}
+		if x.State != "stored" {
+			return fail(409, "Artifact not stored")
+		}
+		if x.Size > agentHubMaxArtifactBytes {
+			return failf(413, "Artifact is %d bytes, exceeding the %d-byte outside agent hub limit", x.Size, agentHubMaxArtifactBytes)
+		}
+		_, fn, err := artifactRead(txCtx, a, x.ID, nil)
+		if err != nil {
+			return err
+		}
+		if x.TaskID != nil {
+			cs, err := q.db().ArtTaskCodes(q.ctx(), []string{*x.TaskID})
+			if err != nil {
+				return err
+			}
+			if len(cs) > 0 {
+				taskCode = cs[0].Code
+			}
+		}
+		art, open = x, fn
+		return nil
+	})
+	if err != nil {
+		out := hubToolOutcome{projectID: &pid}
+		var he *HTTPError
+		if errors.As(err, &he) && he.Code == 413 {
+			out.status = 413
+			out.errorCode = new("artifact-too-large")
+		}
+		return out, err
+	}
+	body, err := open()
+	if err != nil {
+		return hubToolOutcome{projectID: &pid, status: 502, errorCode: new("artifact-read-failed")}, fail(502, "Could not open artifact content")
+	}
+	defer body.Close()
+	data, err := io.ReadAll(io.LimitReader(body, agentHubMaxArtifactBytes+1))
+	if err != nil {
+		return hubToolOutcome{projectID: &pid, status: 502, errorCode: new("artifact-read-failed")}, fail(502, "Could not read artifact content")
+	}
+	if int64(len(data)) > agentHubMaxArtifactBytes {
+		return hubToolOutcome{projectID: &pid, status: 413, errorCode: new("artifact-too-large")},
+			failf(413, "Artifact exceeds the %d-byte outside agent hub limit", agentHubMaxArtifactBytes)
+	}
+	if int64(len(data)) != art.Size || sha256hex(data) != art.ContentHash {
+		return hubToolOutcome{projectID: &pid, status: 502, errorCode: new("artifact-integrity-mismatch")},
+			fail(502, "Artifact content did not match stored size or sha256")
+	}
+	encoding := "base64"
+	content := base64.StdEncoding.EncodeToString(data)
+	if hubArtifactIsText(art.MediaType, data) {
+		encoding = "utf-8"
+		content = string(data)
+	}
+	return hubToolOutcome{
+		projectID:  &pid,
+		noTruncate: true,
+		result: hubArtifactGetReply{
+			ID:          art.ID,
+			Code:        art.Code,
+			ProjectID:   pid,
+			Name:        art.Name,
+			MediaType:   art.MediaType,
+			Size:        art.Size,
+			Sha256:      art.ContentHash,
+			TaskID:      art.TaskID,
+			TaskCode:    taskCode,
+			ExecutionID: art.ExecutionID,
+			Encoding:    encoding,
+			Content:     content,
+		},
+	}, nil
 }
 
 func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool string, rawArgs json.RawMessage) (hubToolOutcome, error) {
