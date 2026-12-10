@@ -445,7 +445,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	} else if errors.Is(err, pgx.ErrNoRows) {
 		if work.code == deliveryRebase {
 			latestRow, lerr := q.db().DeliveryRecoveryLatest(q.ctx(), db.DeliveryRecoveryLatestParams{
-				Repo: target.ref.Slug, Branch: w.Branch, TaskTarget: "task:" + id, Change: key,
+				Repo: target.ref.Slug, Branch: w.Branch, Head: o.head, TaskTarget: "task:" + id, Change: key,
 			})
 			if lerr == nil && !latestRow.HeadChangedAfter {
 				var latestAdmission deliveryRecoveryAdmission

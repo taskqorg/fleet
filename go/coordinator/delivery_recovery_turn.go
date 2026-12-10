@@ -213,7 +213,7 @@ func workerDeliveryCompletion(q *Request, eid string) (deliveryRecoveryWork, err
 			}
 		}
 	}
-	if !record.IsDraft && checks == contract.ThreadDeliveryStageChecksFailed {
+	if checks == contract.ThreadDeliveryStageChecksFailed {
 		msg := "The published change has a failed required check or pipeline. Read its current publishing status and resolve the failing check."
 		if base.Class == baseStateConflict {
 			msg = formatBaseAdvice(base, baseBranch, false) + "\n" + msg

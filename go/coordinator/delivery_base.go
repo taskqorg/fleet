@@ -158,6 +158,9 @@ func headBaseAdvice(q *Request, projectID, provider, host, repo, branch, prNumbe
 	bestBranch := "main"
 	hasBest := false
 	if err == nil {
+		if prNumber == "" && row.DistinctNumbers > 1 {
+			return formatBaseUnknown(headSha), nil
+		}
 		var record contract.PublishingHostRecord
 		if json.Unmarshal(row.Value, &record) == nil {
 			facts := publishingFacts(record)

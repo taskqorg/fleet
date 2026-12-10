@@ -277,35 +277,27 @@ func (q *Queries) DeliveryRecoveryLast(ctx context.Context, arg DeliveryRecovery
 
 const deliveryRecoveryLatest = `-- name: DeliveryRecoveryLatest :one
 SELECT a.value,
- EXISTS (
-  SELECT 1 FROM audit_log p
-  WHERE p.target = 'publishing:' || $1::text
-   AND p.project_id = a.project_id
-   AND p.field IN ('publish_draft', 'republish_draft')
-   AND p.value->>'branch' = $2::text
-   AND coalesce(p.value->>'error', '') = ''
-   AND p.seq > a.seq
-   AND coalesce(p.value->>'headSha', '') <> ''
-   AND p.value->>'headSha' <> coalesce((
-    SELECT prev.value->>'headSha' FROM audit_log prev
-    WHERE prev.target = 'publishing:' || $1::text
-     AND prev.project_id = a.project_id
-     AND prev.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
-     AND prev.value->>'branch' = $2::text
-     AND coalesce(prev.value->>'error', '') = ''
-     AND prev.seq <= a.seq
-    ORDER BY prev.seq DESC LIMIT 1
-   ), '')
- )::boolean AS head_changed_after
+ (coalesce((
+  SELECT prev.value->>'headSha' FROM audit_log prev
+  WHERE prev.target = 'publishing:' || $1::text
+   AND prev.project_id = a.project_id
+   AND prev.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+   AND prev.value->>'branch' = $2::text
+   AND coalesce(prev.value->>'error', '') = ''
+   AND prev.seq <= a.seq
+   AND coalesce(prev.value->>'headSha', '') <> ''
+  ORDER BY prev.seq DESC LIMIT 1
+ ), '') <> $3::text)::boolean AS head_changed_after
 FROM audit_log a
-WHERE a.target = $3::text AND a.field = 'delivery-recovery-admission'
- AND a.value->>'change' = $4::text
+WHERE a.target = $4::text AND a.field = 'delivery-recovery-admission'
+ AND a.value->>'change' = $5::text
 ORDER BY a.seq DESC LIMIT 1
 `
 
 type DeliveryRecoveryLatestParams struct {
 	Repo       string
 	Branch     string
+	Head       string
 	TaskTarget string
 	Change     string
 }
@@ -319,6 +311,7 @@ func (q *Queries) DeliveryRecoveryLatest(ctx context.Context, arg DeliveryRecove
 	row := q.db.QueryRow(ctx, deliveryRecoveryLatest,
 		arg.Repo,
 		arg.Branch,
+		arg.Head,
 		arg.TaskTarget,
 		arg.Change,
 	)
@@ -470,23 +463,28 @@ func (q *Queries) DeliveryTaskNewerChange(ctx context.Context, arg DeliveryTaskN
 }
 
 const publishingHeadRecord = `-- name: PublishingHeadRecord :one
-SELECT a.at, a.value FROM audit_log a
-WHERE a.target = 'publishing:' || $1::text
- AND a.project_id = $2::text
- AND a.value->>'headSha' = $3::text
- AND ($4::text = '' OR a.value->>'provider' = $4::text)
- AND ($5::text = '' OR lower(a.value->>'host') = lower($5::text))
- AND ($6::text = '' OR a.value->>'branch' = $6::text)
- AND ($7::text = '' OR a.value->>'number' = $7::text)
- AND coalesce(a.value->>'error', '') = ''
- AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
- AND (
-  coalesce(a.value->>'mergeable', '') <> ''
-  OR a.value->'result' ? 'mergeStateStatus'
-  OR a.value->'result' ? 'mergeable'
-  OR a.value->'result' ? 'has_conflicts'
- )
-ORDER BY a.seq DESC LIMIT 1
+WITH matching AS (
+ SELECT a.seq, a.at, a.value, a.value->>'number' AS pr_number FROM audit_log a
+ WHERE a.target = 'publishing:' || $1::text
+  AND a.project_id = $2::text
+  AND a.value->>'headSha' = $3::text
+  AND ($4::text = '' OR a.value->>'provider' = $4::text)
+  AND ($5::text = '' OR lower(a.value->>'host') = lower($5::text))
+  AND ($6::text = '' OR a.value->>'branch' = $6::text)
+  AND ($7::text = '' OR a.value->>'number' = $7::text)
+  AND coalesce(a.value->>'error', '') = ''
+  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+  AND (
+   coalesce(a.value->>'mergeable', '') <> ''
+   OR a.value->'result' ? 'mergeStateStatus'
+   OR a.value->'result' ? 'mergeable'
+   OR a.value->'result' ? 'has_conflicts'
+  )
+)
+SELECT m.at, m.value,
+ (SELECT count(DISTINCT pr_number) FROM matching WHERE coalesce(pr_number, '') <> '')::bigint AS distinct_numbers
+FROM matching m
+ORDER BY m.seq DESC LIMIT 1
 `
 
 type PublishingHeadRecordParams struct {
@@ -500,8 +498,9 @@ type PublishingHeadRecordParams struct {
 }
 
 type PublishingHeadRecordRow struct {
-	At    time.Time
-	Value []byte
+	At              time.Time
+	Value           []byte
+	DistinctNumbers int64
 }
 
 func (q *Queries) PublishingHeadRecord(ctx context.Context, arg PublishingHeadRecordParams) (PublishingHeadRecordRow, error) {
@@ -515,6 +514,6 @@ func (q *Queries) PublishingHeadRecord(ctx context.Context, arg PublishingHeadRe
 		arg.PrNumber,
 	)
 	var i PublishingHeadRecordRow
-	err := row.Scan(&i.At, &i.Value)
+	err := row.Scan(&i.At, &i.Value, &i.DistinctNumbers)
 	return i, err
 }

@@ -37,26 +37,17 @@ ORDER BY seq DESC LIMIT 1;
 
 -- name: DeliveryRecoveryLatest :one
 SELECT a.value,
- EXISTS (
-  SELECT 1 FROM audit_log p
-  WHERE p.target = 'publishing:' || sqlc.arg(repo)::text
-   AND p.project_id = a.project_id
-   AND p.field IN ('publish_draft', 'republish_draft')
-   AND p.value->>'branch' = sqlc.arg(branch)::text
-   AND coalesce(p.value->>'error', '') = ''
-   AND p.seq > a.seq
-   AND coalesce(p.value->>'headSha', '') <> ''
-   AND p.value->>'headSha' <> coalesce((
-    SELECT prev.value->>'headSha' FROM audit_log prev
-    WHERE prev.target = 'publishing:' || sqlc.arg(repo)::text
-     AND prev.project_id = a.project_id
-     AND prev.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
-     AND prev.value->>'branch' = sqlc.arg(branch)::text
-     AND coalesce(prev.value->>'error', '') = ''
-     AND prev.seq <= a.seq
-    ORDER BY prev.seq DESC LIMIT 1
-   ), '')
- )::boolean AS head_changed_after
+ (coalesce((
+  SELECT prev.value->>'headSha' FROM audit_log prev
+  WHERE prev.target = 'publishing:' || sqlc.arg(repo)::text
+   AND prev.project_id = a.project_id
+   AND prev.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+   AND prev.value->>'branch' = sqlc.arg(branch)::text
+   AND coalesce(prev.value->>'error', '') = ''
+   AND prev.seq <= a.seq
+   AND coalesce(prev.value->>'headSha', '') <> ''
+  ORDER BY prev.seq DESC LIMIT 1
+ ), '') <> sqlc.arg(head)::text)::boolean AS head_changed_after
 FROM audit_log a
 WHERE a.target = sqlc.arg(task_target)::text AND a.field = 'delivery-recovery-admission'
  AND a.value->>'change' = sqlc.arg(change)::text
@@ -138,23 +129,28 @@ SELECT coalesce((SELECT at FROM base), latest.at) AS at,
 FROM latest;
 
 -- name: PublishingHeadRecord :one
-SELECT a.at, a.value FROM audit_log a
-WHERE a.target = 'publishing:' || sqlc.arg(repo)::text
- AND a.project_id = sqlc.arg(project_id)::text
- AND a.value->>'headSha' = sqlc.arg(head_sha)::text
- AND (sqlc.arg(provider)::text = '' OR a.value->>'provider' = sqlc.arg(provider)::text)
- AND (sqlc.arg(host)::text = '' OR lower(a.value->>'host') = lower(sqlc.arg(host)::text))
- AND (sqlc.arg(branch)::text = '' OR a.value->>'branch' = sqlc.arg(branch)::text)
- AND (sqlc.arg(pr_number)::text = '' OR a.value->>'number' = sqlc.arg(pr_number)::text)
- AND coalesce(a.value->>'error', '') = ''
- AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
- AND (
-  coalesce(a.value->>'mergeable', '') <> ''
-  OR a.value->'result' ? 'mergeStateStatus'
-  OR a.value->'result' ? 'mergeable'
-  OR a.value->'result' ? 'has_conflicts'
- )
-ORDER BY a.seq DESC LIMIT 1;
+WITH matching AS (
+ SELECT a.seq, a.at, a.value, a.value->>'number' AS pr_number FROM audit_log a
+ WHERE a.target = 'publishing:' || sqlc.arg(repo)::text
+  AND a.project_id = sqlc.arg(project_id)::text
+  AND a.value->>'headSha' = sqlc.arg(head_sha)::text
+  AND (sqlc.arg(provider)::text = '' OR a.value->>'provider' = sqlc.arg(provider)::text)
+  AND (sqlc.arg(host)::text = '' OR lower(a.value->>'host') = lower(sqlc.arg(host)::text))
+  AND (sqlc.arg(branch)::text = '' OR a.value->>'branch' = sqlc.arg(branch)::text)
+  AND (sqlc.arg(pr_number)::text = '' OR a.value->>'number' = sqlc.arg(pr_number)::text)
+  AND coalesce(a.value->>'error', '') = ''
+  AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+  AND (
+   coalesce(a.value->>'mergeable', '') <> ''
+   OR a.value->'result' ? 'mergeStateStatus'
+   OR a.value->'result' ? 'mergeable'
+   OR a.value->'result' ? 'has_conflicts'
+  )
+)
+SELECT m.at, m.value,
+ (SELECT count(DISTINCT pr_number) FROM matching WHERE coalesce(pr_number, '') <> '')::bigint AS distinct_numbers
+FROM matching m
+ORDER BY m.seq DESC LIMIT 1;
 
 -- name: DeliveryReviewRequested :one
 SELECT EXISTS (

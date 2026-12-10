@@ -1227,12 +1227,12 @@ func TestDeliveryRecoveryDraftConflictAndFingerprint(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	resolveMixedRung := func(fp, mergeState string) deliveryRecoveryRung {
+	resolveMixedRung := func(observedHead, fp, mergeState string) deliveryRecoveryRung {
 		t.Helper()
 		var got deliveryRecoveryRung
 		if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
 			latestRow, err := q.db().DeliveryRecoveryLatest(q.ctx(), db.DeliveryRecoveryLatestParams{
-				Repo: "invented/repo", Branch: branch, TaskTarget: "task:" + taskID, Change: changeKey,
+				Repo: "invented/repo", Branch: branch, Head: observedHead, TaskTarget: "task:" + taskID, Change: changeKey,
 			})
 			if err != nil {
 				return err
@@ -1255,8 +1255,12 @@ func TestDeliveryRecoveryDraftConflictAndFingerprint(t *testing.T) {
 		}
 		return got
 	}
-	if got := resolveMixedRung(fpDirty, "dirty"); got != deliveryStrongerClass {
+	if got := resolveMixedRung(head1, fpDirty, "dirty"); got != deliveryStrongerClass {
 		t.Fatalf("mixed deploy same-head behind->dirty rung = %d, want %d (must not reset)", got, deliveryStrongerClass)
+	}
+	// Observing a new head before its publish_draft receipt arrives MUST already reset the rung.
+	if got := resolveMixedRung(head2, fpNewHead, "dirty"); got != deliverySameSession {
+		t.Fatalf("mixed deploy observed new head before publish receipt rung = %d, want %d (must reset)", got, deliverySameSession)
 	}
 	// A same-head publish_draft after the legacy admission must NOT reset the rung.
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -1268,7 +1272,7 @@ func TestDeliveryRecoveryDraftConflictAndFingerprint(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got := resolveMixedRung(fpDirty, "dirty"); got != deliveryStrongerClass {
+	if got := resolveMixedRung(head1, fpDirty, "dirty"); got != deliveryStrongerClass {
 		t.Fatalf("mixed deploy after same-head publish_draft rung = %d, want %d (must not reset)", got, deliveryStrongerClass)
 	}
 	// Pushing a new head after the legacy admission MUST reset the rung to deliverySameSession.
@@ -1281,7 +1285,7 @@ func TestDeliveryRecoveryDraftConflictAndFingerprint(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got := resolveMixedRung(fpNewHead, "dirty"); got != deliverySameSession {
+	if got := resolveMixedRung(head2, fpNewHead, "dirty"); got != deliverySameSession {
 		t.Fatalf("mixed deploy after new head push rung = %d, want %d (must reset)", got, deliverySameSession)
 	}
 }
@@ -1386,30 +1390,36 @@ func TestWorkerDoneConflictAdviceBeforeReviewAndAccepted(t *testing.T) {
 		}
 	})
 
-	t.Run("conflict does not bypass failed required check", func(t *testing.T) {
-		id, sid, run := newID(), newID(), newID()
-		lifecycleTask(t, e, id, sid, run, "running")
-		for _, pair := range []struct{ table, id string }{{"task", id}, {"session", sid}, {"execution", run}} {
-			lifecycleSQL(t, e, "UPDATE "+pair.table+" SET project_id='specq' WHERE id=$1", pair.id)
+	for _, draft := range []bool{false, true} {
+		name := "ready"
+		if draft {
+			name = "draft"
 		}
-		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			rec := contract.PublishingHostRecord{
-				ProjectId: ptr("specq"), SourceExecutionId: &run, Number: 1859, State: "OPEN",
-				IsDraft: false, Provider: "github", Host: "github.com", Repo: githubPublicRepo,
-				Branch: "fleet/" + sid, BaseBranch: ptr("main"), HeadSha: head,
-				Mergeable: ptr("CONFLICTING"),
-				Result:    json.RawMessage(`{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY","statusCheckRollup":[{"name":"go","status":"completed","conclusion":"failure"}],"observedAt":"2026-12-10T09:12:00Z"}`),
+		t.Run("conflict does not bypass failed required check ("+name+")", func(t *testing.T) {
+			id, sid, run := newID(), newID(), newID()
+			lifecycleTask(t, e, id, sid, run, "running")
+			for _, pair := range []struct{ table, id string }{{"task", id}, {"session", sid}, {"execution", run}} {
+				lifecycleSQL(t, e, "UPDATE "+pair.table+" SET project_id='specq' WHERE id=$1", pair.id)
 			}
-			return audit(q, "publishing:"+githubPublicRepo, "status", nil, rec, auditExtra{ProjectID: ptr("specq")})
-		}); err != nil {
-			t.Fatal(err)
-		}
-		got := reportAsFixtureWorker(t, e, run, doc{"outcome": "succeeded"})
-		if got.Action != "rejected" || deref(got.Code) != string(deliveryCheckFailed) ||
-			!strings.Contains(deref(got.Reason), "base: conflicts with main") {
-			t.Fatalf("worker_done with conflict+failed CI = %+v, want deliveryCheckFailed with base-conflict line", got)
-		}
-	})
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				rec := contract.PublishingHostRecord{
+					ProjectId: ptr("specq"), SourceExecutionId: &run, Number: 1859, State: "OPEN",
+					IsDraft: draft, Provider: "github", Host: "github.com", Repo: githubPublicRepo,
+					Branch: "fleet/" + sid, BaseBranch: ptr("main"), HeadSha: head,
+					Mergeable: ptr("CONFLICTING"),
+					Result:    json.RawMessage(`{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY","statusCheckRollup":[{"name":"go","status":"completed","conclusion":"failure"}],"observedAt":"2026-12-10T09:12:00Z"}`),
+				}
+				return audit(q, "publishing:"+githubPublicRepo, "status", nil, rec, auditExtra{ProjectID: ptr("specq")})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			got := reportAsFixtureWorker(t, e, run, doc{"outcome": "succeeded"})
+			if got.Action != "rejected" || deref(got.Code) != string(deliveryCheckFailed) ||
+				!strings.Contains(deref(got.Reason), "base: conflicts with main") {
+				t.Fatalf("worker_done with conflict+failed CI (draft=%v) = %+v, want deliveryCheckFailed with base-conflict line", draft, got)
+			}
+		})
+	}
 
 	t.Run("newer checking without has_conflicts clears older conflict while keeping failed pipeline", func(t *testing.T) {
 		id, sid, run := newID(), newID(), newID()
@@ -1434,15 +1444,17 @@ func TestWorkerDoneConflictAdviceBeforeReviewAndAccepted(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := reportAsFixtureWorker(t, e, run, doc{"outcome": "succeeded"})
-		if got.Action != "rejected" || deref(got.Code) != string(deliveryDraft) {
-			t.Fatalf("worker_done after conflict->checking(no has_conflicts) = %+v, want normal draft rejection (not stale conflict)", got)
+		if got.Action != "rejected" || deref(got.Code) != string(deliveryCheckFailed) ||
+			strings.Contains(deref(got.Reason), "base: conflicts") {
+			t.Fatalf("worker_done after conflict->checking(no has_conflicts) = %+v, want deliveryCheckFailed without stale conflict", got)
 		}
 	})
 }
 
 func TestPR1856TimelineReplay(t *testing.T) {
-	// Replay of #1856: draft PR published without mergeability, then observed DIRTY/CONFLICTING,
-	// across six heads. A base-conflict advisory line must reach the agent before the second review request.
+	// Replay of #1856: draft PR published without mergeability via publishingRecordRoute, Review #1 requested
+	// via session_start, Run 1 completes, deliveryCIWorkerPoll observes DIRTY/CONFLICTING on draft head 1 and
+	// admits Run 2 with the base-conflict warning before any second review request can be made.
 	deliveryBaseMu.Lock()
 	savedBaseObs := deliveryBaseObs
 	deliveryBaseObs = map[string]cachedBaseObservation{}
@@ -1452,19 +1464,50 @@ func TestPR1856TimelineReplay(t *testing.T) {
 		deliveryBaseObs = savedBaseObs
 		deliveryBaseMu.Unlock()
 	})
+	pubMu.Lock()
+	savedPub := pubRecords
+	pubRecords = map[string]cachedPublishingRecord{}
+	pubMu.Unlock()
+	t.Cleanup(func() {
+		pubMu.Lock()
+		pubRecords = savedPub
+		pubMu.Unlock()
+	})
+
 	e := openTestCoordinator(t, false)
+	const host = "pr1856-host"
+	hostHeaders := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
 	var proj projectWriteResult
 	e.opInto(t, "project_create", doc{"requestId": "pr-1856-project", "id": "fleet", "content": doc{
 		"settings": doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"},
-			"execution": doc{"forge": true, "profiles": []string{"coding-worker"}},
-			"repos":     []doc{{"id": "fleet", "remote": "https://github.com/taskqorg/fleet", "defaultBranch": "main"}}},
+			"execution":    doc{"forge": true, "profiles": []string{"coding-worker"}},
+			"roles":        doc{"reviewer": codexReviewProfile},
+			"environments": []doc{{"hostId": host, "checkoutPath": "/tmp/invented"}},
+			"repos":        []doc{{"id": "fleet", "remote": "https://github.com/taskqorg/fleet", "defaultBranch": "main"}}},
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented fixture."}},
 	}}, e.ownerHeaders(), &proj)
+	if code, body := e.callJSON(t, "POST", contract.RoutePoll.Path, contract.PollRequest{HostId: host, Platform: contract.PlatformLinux,
+		Load: testPlacementLoad(), Capabilities: []string{string(contract.CapabilityStartAccessV1), contract.ReviewHarnessCapabilitiesV1, "codex", "git"},
+	}, hostHeaders); code != 200 {
+		t.Fatalf("host observation: %d %v", code, body)
+	}
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload)
+		VALUES ('pr1856-account','pr1856-account','codex',$1,'all',$2)`, testOwnerEmail, jsonBytes(doc{
+		"bindings": []doc{{"hostId": host, "binding": "pr1856-login", "readiness": "ready", "models": []string{"gpt-6.2-sol"}}},
+		"take":     doc{"projects": []string{"fleet"}},
+	}))
+	reading := newID()
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,account_id,host_id,data) VALUES ($1,'agent_run','succeeded','pr1856-account',$2,'{}')`, reading, host)
+	lifecycleSQL(t, e, `INSERT INTO event(id,execution_id,delta,type,event_seq,updated_at,payload) VALUES ($1,$2,false,'limit_reading',1,now(),$3)`,
+		newID(), reading, jsonBytes(doc{"data": doc{"readings": []doc{{"period": "weekly", "pct": 10, "resetsAt": nowMs() + 3600000}}}}))
+
 	id, sid, run := newID(), newID(), newID()
 	lifecycleTask(t, e, id, sid, run, "running")
 	for _, pair := range []struct{ table, id string }{{"task", id}, {"session", sid}, {"execution", run}} {
 		lifecycleSQL(t, e, "UPDATE "+pair.table+" SET project_id='fleet' WHERE id=$1", pair.id)
 	}
+	lifecycleSQL(t, e, `UPDATE session SET payload = coalesce(payload,'{}'::jsonb) || '{"access":"write","branch":true,"agentConfig":{"id":"coding-worker","harness":"codex"}}'::jsonb WHERE id=$1`, sid)
+	lifecycleSQL(t, e, `UPDATE execution SET host_id=$2 WHERE id=$1`, run, host)
 	branch := "fleet/" + sid
 	heads := []string{
 		strings.Repeat("1", 40),
@@ -1475,25 +1518,36 @@ func TestPR1856TimelineReplay(t *testing.T) {
 		strings.Repeat("6", 40),
 	}
 
-	// Step 1: Head 1 published as draft without mergeability fields (as publish_draft records),
-	// and Run 1 requests Review #1 for head 1 and finishes its turn (pending becomes false).
+	// Step 1: Head 1 published as draft without mergeability fields through the real publishingRecordRoute.
 	readAt := time.Date(2026, 12, 10, 7, 50, 0, 0, time.UTC)
-	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		record := contract.PublishingHostRecord{
-			ProjectId: ptr("fleet"), SourceExecutionId: &run, Number: 1856, State: "OPEN",
-			IsDraft: true, Provider: "github", Host: "github.com", Repo: githubPublicRepo,
-			Branch: branch, BaseBranch: ptr("main"), HeadSha: heads[0],
-			Result: json.RawMessage(`{"observedAt":"2026-12-10T07:49:00Z"}`),
-		}
-		return audit(q, "publishing:"+githubPublicRepo, "publish_draft", nil, record, auditExtra{ProjectID: ptr("fleet")})
+	hostReq := &Request{app: e.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
+	if _, err := publishingRecordRoute(hostReq, &contract.PublishingHostRecord{
+		HostId: host, ExecutionId: &run, Action: ptr("publish_draft"), ProjectId: ptr("fleet"),
+		SourceExecutionId: &run, Number: 1856, State: "OPEN", IsDraft: true,
+		Provider: "github", Host: "github.com", Repo: githubPublicRepo, Kind: "pull_request",
+		Title: "PR 1856", Url: "https://github.com/taskqorg/fleet/pull/1856",
+		Branch: branch, BaseBranch: ptr("main"), HeadSha: heads[0],
+		Result: json.RawMessage(`{"observedAt":"2026-12-10T07:49:00Z"}`),
 	}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("publishingRecordRoute(publish_draft): %v", err)
 	}
+
+	// Step 2: Run 1 requests Review #1 for head 1 through session_start (real review-request path).
+	var reviewStart contract.SessionStartReply
+	e.opInto(t, "session_start", doc{
+		"requestId": "pr-1856-review-1", "projectId": "fleet", "role": "reviewer",
+		"access": "read", "branch": false, "reviewHeadSha": heads[0], "reviewBranch": branch,
+		"callerSessionId": sid, "callerExecutionId": run,
+	}, e.ownerHeaders(), &reviewStart)
+	if reviewStart.SessionId == "" {
+		t.Fatal("Review #1 session_start did not create a reviewer session")
+	}
+
 	// Run 1 finishes; deliveryCIWorkerPoll now runs when the task has no pending work.
 	lifecycleSQL(t, e, "UPDATE execution SET state='succeeded', ended_at=$2 WHERE id=$1", run, readAt.Add(-time.Minute))
 
-	// Step 2: deliveryCIWorkerPoll runs the real poll path (observeGitHubRecovery + admitDeliveryCIWorker)
-	// on draft + dirty head 1 (as at ~07:50 UTC on #1856).
+	// Step 3: deliveryCIWorkerPoll runs the real poll path (observeGitHubRecovery + admitDeliveryCIWorker)
+	// on draft + dirty head 1 (as at ~07:50 UTC on #1856) and admits Run 2 with the base-conflict line.
 	ghTarget := deliveryRecoveryTarget{
 		ref: contract.RepoRef{Provider: "github", Host: "github.com", Slug: githubPublicRepo},
 		worker: db.DeliveryCIWorkersRow{
@@ -1518,35 +1572,31 @@ func TestPR1856TimelineReplay(t *testing.T) {
 		t.Fatalf("deliveryCIWorkerPoll: %v", err)
 	}
 
-	// Step 3: publishing_status on head 1 surfaces the base-conflict line from the poll observation (no forge read).
-	savedPub := pubRecords
-	pubRecords = map[string]cachedPublishingRecord{
-		"fleet|github|github.com|taskqorg/fleet#1856": {
-			PublishingRecord: contract.PublishingRecord{
-				ProjectId: "fleet", Provider: "github", Host: "github.com", Repo: githubPublicRepo,
-				Kind: "pull_request", Number: 1856, Title: "PR 1856", Url: "https://github.com/taskqorg/fleet/pull/1856",
-				Stage: string(contract.DeliveryStagePrOpen), Since: readAt.Format(time.RFC3339),
-				Branch: ptr(branch), BaseBranch: ptr("main"), HeadSha: ptr(heads[0]), IsDraft: ptr(true), State: ptr("OPEN"),
-			},
-			observedAt: readAt,
-		},
+	// Verify the poll actually admitted a continuation turn carrying the base-conflict line before Review #2.
+	var admittedID, admittedInput string
+	if err := e.ownerStore.pool.QueryRow(e.ctx,
+		`SELECT id, coalesce(data->'dispatch'->>'input', '') FROM execution
+		 WHERE session_id=$1 AND id<>$2 AND kind='agent_run' ORDER BY started_at DESC LIMIT 1`,
+		sid, run).Scan(&admittedID, &admittedInput); err != nil {
+		t.Fatalf("expected deliveryCIWorkerPoll to admit a recovery turn: %v", err)
 	}
-	t.Cleanup(func() { pubRecords = savedPub })
+	if !strings.Contains(admittedInput, "draft; base: conflicts with main") ||
+		!strings.Contains(admittedInput, "Rebase before the next review request.") {
+		t.Fatalf("admitted recovery turn input = %q, want draft base-conflict advice before second review request", admittedInput)
+	}
 
+	// Step 4: publishing_status on head 1 surfaces the base-conflict line from the real records (no manual seeding).
 	var statusReply contract.PublishingStatusReply
 	e.opInto(t, "publishing_status", doc{"projectId": "fleet", "branch": branch}, e.ownerHeaders(), &statusReply)
 	if !strings.Contains(deref(statusReply.Advice), "base: conflicts with main") {
 		t.Fatalf("publishing_status advice on head 1 = %q, want base-conflict line", deref(statusReply.Advice))
 	}
 
-	// Step 4: Next worker turn on head 1 calling worker_done receives the base-conflict line (and report is accepted)
-	// before any second review request is made.
-	run2 := newID()
-	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,session_id,directed_by,started_at)
-		VALUES($1,'agent_run','running','confirmed','fleet',$2,$3,$4,now())`, run2, id, sid, testOwnerEmail)
-	doneReply := reportAsFixtureWorker(t, e, run2, doc{"outcome": "succeeded"})
+	// Step 5: The admitted continuation turn calling worker_done on head 1 receives the base-conflict line (accepted).
+	lifecycleSQL(t, e, "UPDATE execution SET state='running', host_id=$2 WHERE id=$1", admittedID, host)
+	doneReply := reportAsFixtureWorker(t, e, admittedID, doc{"outcome": "succeeded"})
 	if doneReply.Action != "accepted" || !strings.Contains(deref(doneReply.Reason), "base: conflicts with main") {
-		t.Fatalf("worker_done on head 1 = %+v, want accepted with base-conflict line before second review request", doneReply)
+		t.Fatalf("worker_done on admitted turn = %+v, want accepted with base-conflict line before second review request", doneReply)
 	}
 
 	// Remaining heads (2..6) are never reached without a conflict signal.
@@ -1556,16 +1606,17 @@ func TestPR1856TimelineReplay(t *testing.T) {
 		}
 	}
 
-	// Step 5: publishing_status with an open PR that has no base-state record reports base: unknown.
+	// Step 6: publishing_status with an open PR that has no base-state record reports base: unknown.
 	unknownHead := strings.Repeat("9", 40)
-	pubRecords["fleet|github|github.com|taskqorg/fleet#1856"] = cachedPublishingRecord{
-		PublishingRecord: contract.PublishingRecord{
-			ProjectId: "fleet", Provider: "github", Host: "github.com", Repo: githubPublicRepo,
-			Kind: "pull_request", Number: 1856, Title: "PR 1856", Url: "https://github.com/taskqorg/fleet/pull/1856",
-			Stage: string(contract.DeliveryStagePrOpen), Since: readAt.Format(time.RFC3339),
-			Branch: ptr(branch), BaseBranch: ptr("main"), HeadSha: ptr(unknownHead), IsDraft: ptr(true), State: ptr("OPEN"),
-		},
-		observedAt: readAt,
+	if _, err := publishingRecordRoute(hostReq, &contract.PublishingHostRecord{
+		HostId: host, ExecutionId: &admittedID, Action: ptr("publish_draft"), ProjectId: ptr("fleet"),
+		SourceExecutionId: &admittedID, Number: 1856, State: "OPEN", IsDraft: true,
+		Provider: "github", Host: "github.com", Repo: githubPublicRepo, Kind: "pull_request",
+		Title: "PR 1856", Url: "https://github.com/taskqorg/fleet/pull/1856",
+		Branch: branch, BaseBranch: ptr("main"), HeadSha: unknownHead,
+		Result: json.RawMessage(`{"observedAt":"2026-12-10T08:00:00Z"}`),
+	}); err != nil {
+		t.Fatalf("publishingRecordRoute(unknown head): %v", err)
 	}
 	var unknownReply contract.PublishingStatusReply
 	e.opInto(t, "publishing_status", doc{"projectId": "fleet", "branch": branch}, e.ownerHeaders(), &unknownReply)
