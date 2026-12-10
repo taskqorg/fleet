@@ -99,7 +99,13 @@ function readinessWaitingLabel(hostId: string, entry: ReadinessProbe, problems: 
     if ((entry.project ?? '') !== (typeof data.projectId === 'string' ? data.projectId : '')) return false;
     if ((entry.harness ?? '') !== (typeof data.harness === 'string' ? data.harness : '')) return false;
     if ((entry.account ?? '') !== (typeof data.accountId === 'string' ? data.accountId : '')) return false;
-    if (typeof data.target === 'string' && (entry.target ?? '').toLowerCase() !== data.target.toLowerCase()) return false;
+    const entryTarget = entry.target ?? '';
+    const dataTarget = typeof data.target === 'string' ? data.target : '';
+    if (entry.check === 'forge-login') {
+      if (entryTarget.toLowerCase() !== dataTarget.toLowerCase()) return false;
+    } else if (entryTarget !== dataTarget) {
+      return false;
+    }
     return true;
   });
   return match ? problemPausedOwnerLabel(match) : undefined;

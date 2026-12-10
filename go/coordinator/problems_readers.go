@@ -85,6 +85,10 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		if p.HasOpenEscalation {
 			continue
 		}
+		if p.OwnerMissing && p.Severity == string(contract.ProblemSeverityCritical) {
+			// A critical Problem whose owner bot record does not exist already escalates directly via critical SLA.
+			continue
+		}
 		threshold := dutyNewMinutes * time.Minute
 		if p.Severity == string(contract.ProblemSeverityCritical) {
 			threshold = problemCriticalSLA
@@ -139,12 +143,12 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 		if reason == "" {
 			continue
 		}
-		if nextBot := nextRunningDutyBot(q, duties, deref(row.ProjectID), row.BotID); nextBot != "" {
+		if nextBot := nextRunningDutyBot(q, duties, deref(row.EffectiveProjectID), row.BotID); nextBot != "" {
 			if err := q.db().QuestionReassignBot(q.ctx(), db.QuestionReassignBotParams{Holder: "bot:" + nextBot, ID: row.ID}); err != nil {
 				return nil, err
 			}
 			if err := audit(q, "question:"+row.ID, "addressed_to", "bot:"+row.BotID, "bot:"+nextBot, auditExtra{
-				ProjectID: row.ProjectID, Reason: "reader " + reason,
+				ProjectID: row.EffectiveProjectID, Reason: "reader " + reason,
 			}); err != nil {
 				return nil, err
 			}

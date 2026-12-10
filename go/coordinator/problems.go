@@ -1159,7 +1159,7 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 			if strings.HasPrefix(holder, "bot:") {
 				holder = ownerEmail(q)
 			}
-			_, err := askProblemDecision(q, p, questionAsk{
+			_, err := createProblemDecision(q, p, questionAsk{
 				Kind: string(prev.Kind), Text: prev.Text, Options: prev.Options,
 				AskedBy: prev.AskedBy, TaskID: deref(prev.TaskID),
 				ProjectID: firstString(deref(prev.ProjectID), deref(p.ProjectID)),

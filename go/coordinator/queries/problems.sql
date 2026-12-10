@@ -32,9 +32,18 @@ UPDATE problem SET
  text = coalesce(sqlc.narg(text)::text, text),
  data = CASE
    WHEN @data_only_when_snoozed::bool AND phase <> 'snoozed' THEN data
-   WHEN data ? sqlc.narg(preserve_data_key)::text AND sqlc.narg(data)::jsonb IS NOT NULL
-     THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
-   ELSE coalesce(sqlc.narg(data)::jsonb, data) END,
+   WHEN sqlc.narg(data)::jsonb IS NULL THEN data
+   ELSE
+     CASE WHEN data ? 'readerMovedAt' AND NOT (sqlc.narg(data)::jsonb ? 'readerMovedAt')
+       THEN jsonb_set(
+         CASE WHEN data ? sqlc.narg(preserve_data_key)::text
+           THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
+           ELSE sqlc.narg(data)::jsonb END,
+         '{readerMovedAt}', data->'readerMovedAt', true)
+       WHEN data ? sqlc.narg(preserve_data_key)::text
+         THEN jsonb_set(sqlc.narg(data)::jsonb, ARRAY[sqlc.narg(preserve_data_key)::text], data->sqlc.narg(preserve_data_key)::text)
+       ELSE sqlc.narg(data)::jsonb END
+   END,
  severity = coalesce(sqlc.narg(severity)::text, severity),
  phase = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN 'new' ELSE phase END,
  phase_at = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND sqlc.narg(severity)::text = 'critical' THEN now() ELSE phase_at END,
@@ -187,6 +196,7 @@ SELECT p.*,
  GREATEST(p.opened_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.opened_at))::timestamptz AS reader_since,
  coalesce(br.name, '')::text AS owner_name,
  coalesce(b.director, '')::text AS owner_director,
+ (b.id IS NULL)::boolean AS owner_missing,
  (b.id IS NULL OR b.tombstoned_at IS NOT NULL)::boolean AS owner_stopped,
  coalesce(b.paused, false)::boolean AS owner_paused,
  EXISTS (
@@ -199,7 +209,7 @@ SELECT p.*,
    SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open'
  )::boolean AS has_open_escalation
 FROM problem p
-JOIN bot b ON b.id = p.owner_bot_id
+LEFT JOIN bot b ON b.id = p.owner_bot_id
 LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
 WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
@@ -207,7 +217,9 @@ ORDER BY p.seq;
 
 -- name: QuestionsBotAddressees :many
 -- Open questions addressed to a bot, with the bot's availability for reader-availability checks.
-SELECT q.id, coalesce(q.code, '')::text AS code, q.project_id, q.task_id, q.text, q.asked_at,
+SELECT q.id, coalesce(q.code, '')::text AS code, q.project_id,
+ coalesce(q.project_id, t.project_id, s.project_id) AS effective_project_id,
+ q.task_id, q.text, q.asked_at,
  GREATEST(q.asked_at, coalesce((q.data->>'readerMovedAt')::timestamptz, q.asked_at))::timestamptz AS reader_since,
  substr(q.addressed_to, 5)::text AS bot_id,
  coalesce(br.name, '')::text AS bot_name,
@@ -221,6 +233,8 @@ SELECT q.id, coalesce(q.code, '')::text AS code, q.project_id, q.task_id, q.text
      AND (s.subject = 'question:' || q.id OR (q.task_id IS NOT NULL AND s.subject = 'task:' || q.task_id))
  )::boolean AS bot_active
 FROM question q
+LEFT JOIN task t ON t.id = q.task_id
+LEFT JOIN session s ON s.id = q.session_id
 LEFT JOIN bot b ON b.id = substr(q.addressed_to, 5)
 LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
 WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.addressed_to LIKE 'bot:%'
@@ -300,9 +314,17 @@ FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=s
 
 -- name: ProblemRefreshRecovery :exec
 UPDATE problem SET text = @text,
- data = CASE WHEN data ? 'recoveryBlocked'
-   THEN jsonb_set(@data::jsonb, '{recoveryBlocked}', data->'recoveryBlocked', true)
-   ELSE @data::jsonb END,
+ data = (
+   CASE WHEN data ? 'readerMovedAt'
+     THEN jsonb_set(
+       CASE WHEN data ? 'recoveryBlocked'
+         THEN jsonb_set(@data::jsonb, '{recoveryBlocked}', data->'recoveryBlocked', true)
+         ELSE @data::jsonb END,
+       '{readerMovedAt}', data->'readerMovedAt', true)
+     WHEN data ? 'recoveryBlocked'
+       THEN jsonb_set(@data::jsonb, '{recoveryBlocked}', data->'recoveryBlocked', true)
+     ELSE @data::jsonb END
+ ),
  owner_bot_id = sqlc.narg(owner_bot_id)::text, seen_at = now(),
  wake_reason = CASE WHEN @wake::boolean AND phase <> 'snoozed' AND question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
  quiet_wakes = CASE WHEN @wake::boolean THEN 0 ELSE quiet_wakes END WHERE id = @id AND state='open';

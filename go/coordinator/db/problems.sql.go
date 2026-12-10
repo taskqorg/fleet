@@ -574,9 +574,18 @@ UPDATE problem SET
  text = coalesce($4::text, text),
  data = CASE
    WHEN $5::bool AND phase <> 'snoozed' THEN data
-   WHEN data ? $6::text AND $7::jsonb IS NOT NULL
-     THEN jsonb_set($7::jsonb, ARRAY[$6::text], data->$6::text)
-   ELSE coalesce($7::jsonb, data) END,
+   WHEN $6::jsonb IS NULL THEN data
+   ELSE
+     CASE WHEN data ? 'readerMovedAt' AND NOT ($6::jsonb ? 'readerMovedAt')
+       THEN jsonb_set(
+         CASE WHEN data ? $7::text
+           THEN jsonb_set($6::jsonb, ARRAY[$7::text], data->$7::text)
+           ELSE $6::jsonb END,
+         '{readerMovedAt}', data->'readerMovedAt', true)
+       WHEN data ? $7::text
+         THEN jsonb_set($6::jsonb, ARRAY[$7::text], data->$7::text)
+       ELSE $6::jsonb END
+   END,
  severity = coalesce($8::text, severity),
  phase = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $8::text = 'critical' THEN 'new' ELSE phase END,
  phase_at = CASE WHEN phase = 'snoozed' AND severity <> 'critical' AND $8::text = 'critical' THEN now() ELSE phase_at END,
@@ -592,8 +601,8 @@ type ProblemObserveParams struct {
 	ObservedAt          pgtype.Timestamptz
 	Text                *string
 	DataOnlyWhenSnoozed bool
-	PreserveDataKey     *string
 	Data                []byte
+	PreserveDataKey     *string
 	Severity            *string
 	ID                  string
 }
@@ -607,8 +616,8 @@ func (q *Queries) ProblemObserve(ctx context.Context, arg ProblemObserveParams) 
 		arg.ObservedAt,
 		arg.Text,
 		arg.DataOnlyWhenSnoozed,
-		arg.PreserveDataKey,
 		arg.Data,
+		arg.PreserveDataKey,
 		arg.Severity,
 		arg.ID,
 	)
@@ -822,9 +831,17 @@ func (q *Queries) ProblemRecordRecoveryBlocked(ctx context.Context, arg ProblemR
 
 const problemRefreshRecovery = `-- name: ProblemRefreshRecovery :exec
 UPDATE problem SET text = $1,
- data = CASE WHEN data ? 'recoveryBlocked'
-   THEN jsonb_set($2::jsonb, '{recoveryBlocked}', data->'recoveryBlocked', true)
-   ELSE $2::jsonb END,
+ data = (
+   CASE WHEN data ? 'readerMovedAt'
+     THEN jsonb_set(
+       CASE WHEN data ? 'recoveryBlocked'
+         THEN jsonb_set($2::jsonb, '{recoveryBlocked}', data->'recoveryBlocked', true)
+         ELSE $2::jsonb END,
+       '{readerMovedAt}', data->'readerMovedAt', true)
+     WHEN data ? 'recoveryBlocked'
+       THEN jsonb_set($2::jsonb, '{recoveryBlocked}', data->'recoveryBlocked', true)
+     ELSE $2::jsonb END
+ ),
  owner_bot_id = $3::text, seen_at = now(),
  wake_reason = CASE WHEN $4::boolean AND phase <> 'snoozed' AND question_id IS NULL THEN coalesce(wake_reason,'changed') ELSE wake_reason END,
  quiet_wakes = CASE WHEN $4::boolean THEN 0 ELSE quiet_wakes END WHERE id = $5 AND state='open'
@@ -1062,6 +1079,7 @@ SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.s
  GREATEST(p.opened_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.opened_at))::timestamptz AS reader_since,
  coalesce(br.name, '')::text AS owner_name,
  coalesce(b.director, '')::text AS owner_director,
+ (b.id IS NULL)::boolean AS owner_missing,
  (b.id IS NULL OR b.tombstoned_at IS NOT NULL)::boolean AS owner_stopped,
  coalesce(b.paused, false)::boolean AS owner_paused,
  EXISTS (
@@ -1074,7 +1092,7 @@ SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.s
    SELECT 1 FROM question q WHERE q.id = p.question_id AND q.state = 'open'
  )::boolean AS has_open_escalation
 FROM problem p
-JOIN bot b ON b.id = p.owner_bot_id
+LEFT JOIN bot b ON b.id = p.owner_bot_id
 LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
 WHERE p.state = 'open' AND p.tombstoned_at IS NULL AND p.phase <> 'snoozed' AND p.owner_bot_id IS NOT NULL
   AND p.source NOT IN ('reader-watch', 'watchdog', 'breaker')
@@ -1117,6 +1135,7 @@ type ProblemsBotAddresseesRow struct {
 	ReaderSince       pgtype.Timestamptz
 	OwnerName         string
 	OwnerDirector     string
+	OwnerMissing      bool
 	OwnerStopped      bool
 	OwnerPaused       bool
 	OwnerActive       bool
@@ -1169,6 +1188,7 @@ func (q *Queries) ProblemsBotAddressees(ctx context.Context) ([]ProblemsBotAddre
 			&i.ReaderSince,
 			&i.OwnerName,
 			&i.OwnerDirector,
+			&i.OwnerMissing,
 			&i.OwnerStopped,
 			&i.OwnerPaused,
 			&i.OwnerActive,
@@ -1797,7 +1817,9 @@ func (q *Queries) QuestionReassignBot(ctx context.Context, arg QuestionReassignB
 }
 
 const questionsBotAddressees = `-- name: QuestionsBotAddressees :many
-SELECT q.id, coalesce(q.code, '')::text AS code, q.project_id, q.task_id, q.text, q.asked_at,
+SELECT q.id, coalesce(q.code, '')::text AS code, q.project_id,
+ coalesce(q.project_id, t.project_id, s.project_id) AS effective_project_id,
+ q.task_id, q.text, q.asked_at,
  GREATEST(q.asked_at, coalesce((q.data->>'readerMovedAt')::timestamptz, q.asked_at))::timestamptz AS reader_since,
  substr(q.addressed_to, 5)::text AS bot_id,
  coalesce(br.name, '')::text AS bot_name,
@@ -1811,6 +1833,8 @@ SELECT q.id, coalesce(q.code, '')::text AS code, q.project_id, q.task_id, q.text
      AND (s.subject = 'question:' || q.id OR (q.task_id IS NOT NULL AND s.subject = 'task:' || q.task_id))
  )::boolean AS bot_active
 FROM question q
+LEFT JOIN task t ON t.id = q.task_id
+LEFT JOIN session s ON s.id = q.session_id
 LEFT JOIN bot b ON b.id = substr(q.addressed_to, 5)
 LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
 WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.addressed_to LIKE 'bot:%'
@@ -1818,19 +1842,20 @@ ORDER BY q.asked_at, q.seq
 `
 
 type QuestionsBotAddresseesRow struct {
-	ID          string
-	Code        string
-	ProjectID   *string
-	TaskID      *string
-	Text        string
-	AskedAt     time.Time
-	ReaderSince pgtype.Timestamptz
-	BotID       string
-	BotName     string
-	BotDirector string
-	BotStopped  bool
-	BotPaused   bool
-	BotActive   bool
+	ID                 string
+	Code               string
+	ProjectID          *string
+	EffectiveProjectID *string
+	TaskID             *string
+	Text               string
+	AskedAt            time.Time
+	ReaderSince        pgtype.Timestamptz
+	BotID              string
+	BotName            string
+	BotDirector        string
+	BotStopped         bool
+	BotPaused          bool
+	BotActive          bool
 }
 
 // Open questions addressed to a bot, with the bot's availability for reader-availability checks.
@@ -1847,6 +1872,7 @@ func (q *Queries) QuestionsBotAddressees(ctx context.Context) ([]QuestionsBotAdd
 			&i.ID,
 			&i.Code,
 			&i.ProjectID,
+			&i.EffectiveProjectID,
 			&i.TaskID,
 			&i.Text,
 			&i.AskedAt,
