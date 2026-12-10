@@ -159,8 +159,8 @@ type txLockState struct {
 }
 
 var (
-	globalHoldLogThreshold   = time.Second
-	logGlobalHold            = func(caller string, held time.Duration, err error) {
+	globalHoldLogThreshold = time.Second
+	logGlobalHold          = func(caller string, held time.Duration, err error) {
 		if err != nil {
 			log.Printf("store: GLOBAL lock held %s by %s (err=%v)", held.Round(time.Millisecond), caller, err)
 			return
@@ -249,7 +249,9 @@ func (e advisoryBusyError) Unwrap() error { return errAdvisoryBusy }
 // Callers must roll back the transaction immediately so the waited lock is released before retrying.
 type advisoryTryBusyError string
 
-func (e advisoryTryBusyError) Error() string { return fmt.Sprintf("%s: %q", errAdvisoryBusy, string(e)) }
+func (e advisoryTryBusyError) Error() string {
+	return fmt.Sprintf("%s: %q", errAdvisoryBusy, string(e))
+}
 func (e advisoryTryBusyError) Unwrap() error { return errAdvisoryBusy }
 
 func tryAdvisoryLock(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
