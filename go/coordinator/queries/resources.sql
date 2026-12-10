@@ -399,13 +399,22 @@ FROM resource_project_summary s JOIN resource_build b USING(project_id) WHERE s.
 
 -- name: ResourcePreparedHasPendingDeparture :one
 -- Maintenance check (called unscoped after authorized ResourcePrepared): true when an execution that left or was
--- deleted from project_id still has unprocessed removal work in resource_work_scope.
-SELECT EXISTS(
- SELECT 1
- FROM resource_work_scope ws
- JOIN resource_work w USING(work_id)
- LEFT JOIN execution e ON e.id = w.execution_id
- WHERE ws.project_id = sqlc.arg(project_id)::text AND e.project_id IS DISTINCT FROM sqlc.arg(project_id)::text
+-- deleted from project_id still has unprocessed removal work in resource_work_scope, or when a soft-deleted
+-- (tombstoned) execution still has a retained contribution in project_id.
+SELECT (
+ EXISTS(
+  SELECT 1
+  FROM resource_work_scope ws
+  JOIN resource_work w USING(work_id)
+  LEFT JOIN execution e ON e.id = w.execution_id
+  WHERE ws.project_id = sqlc.arg(project_id)::text AND (e.project_id IS DISTINCT FROM sqlc.arg(project_id)::text OR e.tombstoned_at IS NOT NULL)
+ )
+ OR EXISTS(
+  SELECT 1
+  FROM execution e
+  JOIN resource_contribution rc ON rc.execution_id = e.id AND rc.project_id = sqlc.arg(project_id)::text
+  WHERE e.tombstoned_at IS NOT NULL
+ )
 )::boolean AS has_departure;
 
 -- name: ResourcePreparedToolsTop :many

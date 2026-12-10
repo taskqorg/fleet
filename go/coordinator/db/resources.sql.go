@@ -468,17 +468,26 @@ func (q *Queries) ResourcePreparedCosts(ctx context.Context, projectID string) (
 }
 
 const resourcePreparedHasPendingDeparture = `-- name: ResourcePreparedHasPendingDeparture :one
-SELECT EXISTS(
- SELECT 1
- FROM resource_work_scope ws
- JOIN resource_work w USING(work_id)
- LEFT JOIN execution e ON e.id = w.execution_id
- WHERE ws.project_id = $1::text AND e.project_id IS DISTINCT FROM $1::text
+SELECT (
+ EXISTS(
+  SELECT 1
+  FROM resource_work_scope ws
+  JOIN resource_work w USING(work_id)
+  LEFT JOIN execution e ON e.id = w.execution_id
+  WHERE ws.project_id = $1::text AND (e.project_id IS DISTINCT FROM $1::text OR e.tombstoned_at IS NOT NULL)
+ )
+ OR EXISTS(
+  SELECT 1
+  FROM execution e
+  JOIN resource_contribution rc ON rc.execution_id = e.id AND rc.project_id = $1::text
+  WHERE e.tombstoned_at IS NOT NULL
+ )
 )::boolean AS has_departure
 `
 
 // Maintenance check (called unscoped after authorized ResourcePrepared): true when an execution that left or was
-// deleted from project_id still has unprocessed removal work in resource_work_scope.
+// deleted from project_id still has unprocessed removal work in resource_work_scope, or when a soft-deleted
+// (tombstoned) execution still has a retained contribution in project_id.
 func (q *Queries) ResourcePreparedHasPendingDeparture(ctx context.Context, projectID string) (bool, error) {
 	row := q.db.QueryRow(ctx, resourcePreparedHasPendingDeparture, projectID)
 	var has_departure bool
