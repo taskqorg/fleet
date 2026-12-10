@@ -382,6 +382,11 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		if err := closeUnescalatedTaskRecovery(q, id); err != nil {
 			return "", err
 		}
+		if trigger == "cancel" {
+			if err := closeCancelledDeliveryRecoveryProblems(q, &id); err != nil {
+				return "", err
+			}
+		}
 		// Nothing wakes a closed task: its design-stage problem closes with it.
 		if err := problemClose(q, designPicturesCause(id)); err != nil {
 			return "", err

@@ -189,6 +189,14 @@ func closeUnescalatedTaskRecovery(q *Request, taskID string) error {
 	return problemsCloseIDs(q, ids, "cleared")
 }
 
+func closeCancelledDeliveryRecoveryProblems(q *Request, taskID *string) error {
+	ids, err := q.db().CancelledDeliveryRecoveryProblems(q.ctx(), taskID)
+	if err != nil {
+		return err
+	}
+	return problemsCloseIDs(q, ids, "cleared")
+}
+
 func closeTaskRecoveryKind(q *Request, taskID, kind string) error {
 	p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(taskID, kind))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1155,6 +1163,28 @@ const stuckClusterSource = "stuck-cluster"
 // When re-raising a withdrawn decision on an open Problem, preserve the original decision's text,
 // options and task/session linkage.
 func escalateCriticalProblem(q *Request, p db.Problem) error {
+	if p.Source == "task-recovery" {
+		var data struct {
+			TaskID string `json:"taskId"`
+		}
+		_ = json.Unmarshal(p.Data, &data)
+		if data.TaskID != "" && p.Cause == taskRecoveryCause(data.TaskID, deliveryRecoveryCause) {
+			var state db.TaskState
+			err := withSavepoint(q, func(sub *Request) (err error) {
+				state, err = sub.db().TaskStateShareNowait(sub.ctx(), data.TaskID)
+				return err
+			})
+			if pgCode(err) == "55P03" || errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if state == db.TaskStateCancelled {
+				return nil
+			}
+		}
+	}
 	if p.QuestionID != nil && p.Source != readerWatchSource && p.Source != "watchdog" {
 		if prev, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID); err == nil && prev.State == db.QuestionStateWithdrawn {
 			holder := firstString(deref(prev.AddressedTo), ownerEmail(q))

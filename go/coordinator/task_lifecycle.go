@@ -158,7 +158,7 @@ func auditTaskLifecycle(ctx context.Context, a *App) error {
 }
 
 func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
-	return runPassItems(ctx, a, "stale-lifecycle-decisions", &a.staleDecisionCursor, taskWakeCohort, []string{GLOBAL},
+	err := runPassItems(ctx, a, "stale-lifecycle-decisions", &a.staleDecisionCursor, taskWakeCohort, []string{GLOBAL},
 		func(q *Request, page *passCursor) ([]db.StaleLifecycleDecisionsRow, error) {
 			if page.after == 0 {
 				through, err := q.db().LifecycleDecisionSweepEnd(q.ctx())
@@ -175,6 +175,18 @@ func auditStaleLifecycleDecisions(ctx context.Context, a *App) error {
 		func(q *Request, row db.StaleLifecycleDecisionsRow) error {
 			return withdrawStaleLifecycleDecisions(q, db.StaleLifecycleDecisionsParams{DecisionID: &row.ID})
 		})
+	var closeIDs []string
+	readErr := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		closeIDs, err = q.db().CancelledDeliveryRecoveryProblems(q.ctx(), nil)
+		return err
+	})
+	if readErr != nil || len(closeIDs) == 0 {
+		return errors.Join(err, readErr)
+	}
+	closeErr := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return closeCancelledDeliveryRecoveryProblems(q, nil)
+	})
+	return errors.Join(err, closeErr)
 }
 
 // A host inventory cannot name a conversation whose worktree is already gone.

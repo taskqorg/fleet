@@ -331,6 +331,28 @@ WHERE b.id = $1;
 SELECT id,coalesce(data->>'executionId','')::text AS execution_id,cause,question_id,coalesce(data->>'stallKind','')::text AS stall_kind
 FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=sqlc.arg(task_id)::text;
 
+-- name: CancelledDeliveryRecoveryProblems :many
+SELECT p.id FROM problem p
+JOIN task t ON t.id = p.data->>'taskId'
+LEFT JOIN question q ON q.id = p.question_id
+WHERE p.state = 'open' AND p.tombstoned_at IS NULL
+ AND p.source = 'task-recovery'
+ AND p.cause = 'problem:task-recovery:' || t.id || ':delivery-nonconvergence'
+ AND t.state = 'cancelled'
+ AND (sqlc.narg(task_id)::text IS NULL OR t.id = sqlc.narg(task_id)::text)
+ AND (
+   p.question_id IS NULL
+   OR q.id IS NULL
+   OR (q.state <> 'open'
+     AND q.kind = 'operator_decision' AND q.asked_by = 'fleet'
+     AND q.session_id IS NULL AND q.execution_id IS NULL
+     AND q.data->>'escalation' = 'authority')
+ )
+ORDER BY p.seq;
+
+-- name: TaskStateShareNowait :one
+SELECT state FROM task WHERE id = $1 FOR SHARE NOWAIT;
+
 -- name: ProblemRefreshRecovery :exec
 UPDATE problem SET text = @text,
  data = (

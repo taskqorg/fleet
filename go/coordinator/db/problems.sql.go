@@ -155,6 +155,46 @@ func (q *Queries) BotRunsSince(ctx context.Context, arg BotRunsSinceParams) (int
 	return column_1, err
 }
 
+const cancelledDeliveryRecoveryProblems = `-- name: CancelledDeliveryRecoveryProblems :many
+SELECT p.id FROM problem p
+JOIN task t ON t.id = p.data->>'taskId'
+LEFT JOIN question q ON q.id = p.question_id
+WHERE p.state = 'open' AND p.tombstoned_at IS NULL
+ AND p.source = 'task-recovery'
+ AND p.cause = 'problem:task-recovery:' || t.id || ':delivery-nonconvergence'
+ AND t.state = 'cancelled'
+ AND ($1::text IS NULL OR t.id = $1::text)
+ AND (
+   p.question_id IS NULL
+   OR q.id IS NULL
+   OR (q.state <> 'open'
+     AND q.kind = 'operator_decision' AND q.asked_by = 'fleet'
+     AND q.session_id IS NULL AND q.execution_id IS NULL
+     AND q.data->>'escalation' = 'authority')
+ )
+ORDER BY p.seq
+`
+
+func (q *Queries) CancelledDeliveryRecoveryProblems(ctx context.Context, taskID *string) ([]string, error) {
+	rows, err := q.db.Query(ctx, cancelledDeliveryRecoveryProblems, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const openDeliveryEscalations = `-- name: OpenDeliveryEscalations :many
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until FROM problem p JOIN question q ON q.id = p.question_id
 WHERE p.source = 'publishing-blocker' AND p.state = 'open' AND q.state = 'open'
@@ -2036,4 +2076,15 @@ func (q *Queries) TaskRecoveryProblems(ctx context.Context, taskID string) ([]Ta
 		return nil, err
 	}
 	return items, nil
+}
+
+const taskStateShareNowait = `-- name: TaskStateShareNowait :one
+SELECT state FROM task WHERE id = $1 FOR SHARE NOWAIT
+`
+
+func (q *Queries) TaskStateShareNowait(ctx context.Context, id string) (TaskState, error) {
+	row := q.db.QueryRow(ctx, taskStateShareNowait, id)
+	var state TaskState
+	err := row.Scan(&state)
+	return state, err
 }
