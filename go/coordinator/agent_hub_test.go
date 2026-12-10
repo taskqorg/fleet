@@ -1094,7 +1094,11 @@ func TestAgentAccessHubArtifactGet(t *testing.T) {
 
 	mcpCall := func(sessionID string, payload any) (*http.Response, []byte) {
 		t.Helper()
-		r, _ := http.NewRequest("POST", e.server.URL+"/mcp", bytes.NewReader(jsonBytes(payload)))
+		rawBody, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatalf("marshal /mcp payload: %v", err)
+		}
+		r, _ := http.NewRequest("POST", e.server.URL+"/mcp", bytes.NewReader(rawBody))
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Authorization", "Bearer "+tok.AccessToken)
 		if sessionID != "" {
@@ -1200,17 +1204,20 @@ func TestAgentAccessHubArtifactGet(t *testing.T) {
 		t.Fatalf("oversized artifact should be refused: %+v", gotBig)
 	}
 
-	// 5. Non-granted, nonexistent, and outsideAgents-off projects are refused (both directly and cross-project).
+	// 5. Non-granted, nonexistent, malformed, and outsideAgents-off projects are refused (both directly and cross-project).
+	malformedProj := "bad\x00" + strings.Repeat("é", 130)
+	wantMalformed := string([]rune("bad" + strings.Repeat("é", 130))[:128])
 	for i, tc := range []struct{ proj, art string }{
 		{"ungranted", ungrantedArtID},
 		{"no-such-project", ungrantedArtID},
+		{malformedProj, ungrantedArtID},
 		{"secret-off", secretArtID},
 		{"cs-ok", ungrantedArtID},
 		{"cs-ok", secretArtID},
 	} {
 		denied, _ := callArtifact(10+i, tc.proj, tc.art)
 		if !denied.IsError {
-			t.Fatalf("artifact_get(%s, %s) should be refused: %+v", tc.proj, tc.art, denied)
+			t.Fatalf("artifact_get(%q, %s) should be refused: %+v", tc.proj, tc.art, denied)
 		}
 		if len(denied.Content) > 0 && (strings.Contains(denied.Content[0].Text, "secret-off-bytes") || strings.Contains(denied.Content[0].Text, "ungranted-bytes")) {
 			t.Fatalf("refused artifact_get leaked content: %+v", denied)
@@ -1243,17 +1250,27 @@ func TestAgentAccessHubArtifactGet(t *testing.T) {
 			errCount++
 		}
 	}
-	if okCount != 3 || errCount != 6 || errByProj["cs-ok"] != 3 || errByProj["ungranted"] != 1 || errByProj["no-such-project"] != 1 || errByProj["secret-off"] != 1 {
-		t.Fatalf("recorded artifact_get tool_run counts: ok=%d err=%d byProj=%v, want ok=3 err=6 cs-ok=3 ungranted=1 no-such-project=1 secret-off=1", okCount, errCount, errByProj)
+	if okCount != 3 || errCount != 7 || errByProj["cs-ok"] != 3 || errByProj["ungranted"] != 1 || errByProj["no-such-project"] != 1 || errByProj[wantMalformed] != 1 || errByProj["secret-off"] != 1 {
+		t.Fatalf("recorded artifact_get tool_run counts: ok=%d err=%d byProj=%v, want ok=3 err=7 cs-ok=3 ungranted=1 no-such-project=1 malformed=1 secret-off=1", okCount, errCount, errByProj)
 	}
 
-	// Caller-visible recent calls must treat ungranted and nonexistent project refusals identically (neither visible to Simon).
+	// Caller-visible recent calls must include Simon's cs-ok calls while treating ungranted, nonexistent and malformed project refusals identically (all hidden).
 	simonHeaders := map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": simonEmail}
 	var simonList contract.AgentConnectionsListReply
 	e.opInto(t, "agent_connections_list", map[string]any{"includeRecentCalls": true}, simonHeaders, &simonList)
+	var simonCSOk int
 	for _, c := range simonList.RecentCalls {
-		if c.Tool == "artifact_get" && (deref(c.ProjectId) == "ungranted" || deref(c.ProjectId) == "no-such-project" || c.ProjectId == nil) {
-			t.Fatalf("caller-visible recent calls disclosed ungranted or nonexistent project refusal: %+v", c)
+		if c.Tool != "artifact_get" {
+			continue
 		}
+		if deref(c.ProjectId) == "cs-ok" {
+			simonCSOk++
+		}
+		if deref(c.ProjectId) == "ungranted" || deref(c.ProjectId) == "no-such-project" || deref(c.ProjectId) == wantMalformed || c.ProjectId == nil {
+			t.Fatalf("caller-visible recent calls disclosed ungranted, nonexistent or malformed project refusal: %+v", c)
+		}
+	}
+	if simonCSOk != 6 {
+		t.Fatalf("caller-visible cs-ok artifact_get count = %d, want 6", simonCSOk)
 	}
 }

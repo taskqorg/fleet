@@ -967,15 +967,23 @@ func hubArtifactIsText(mediaType string, data []byte) bool {
 	return false
 }
 
-// hubRequestedProjectID retains a non-empty requested projectId on refused tool_run rows without checking
-// whether the project exists, so privileged audits keep the target while RLS hides both ungranted and
-// nonexistent projects identically from the caller.
+// hubRequestedProjectID retains a PostgreSQL-safe requested projectId on refused tool_run rows without checking
+// whether the project exists, so privileged audits keep the target while RLS hides ungranted, nonexistent and
+// malformed project IDs identically from the caller.
 func hubRequestedProjectID(projectID string) *string {
-	projectID = truncate(strings.TrimSpace(projectID), 128)
-	if projectID == "" {
+	raw := strings.TrimSpace(projectID)
+	if raw == "" {
 		return nil
 	}
-	return &projectID
+	clean := strings.ReplaceAll(strings.ToValidUTF8(raw, ""), "\x00", "")
+	if rs := []rune(clean); len(rs) > 128 {
+		clean = string(rs[:128])
+	}
+	clean = strings.TrimSpace(clean)
+	if clean == "" {
+		clean = "(malformed)"
+	}
+	return &clean
 }
 
 func (a *App) dispatchHubArtifactGet(ctx context.Context, r *http.Request, auth *hubAuthContext, rawArgs json.RawMessage) (hubToolOutcome, error) {
