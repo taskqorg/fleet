@@ -467,6 +467,25 @@ func (q *Queries) ResourcePreparedCosts(ctx context.Context, projectID string) (
 	return items, nil
 }
 
+const resourcePreparedHasPendingDeparture = `-- name: ResourcePreparedHasPendingDeparture :one
+SELECT EXISTS(
+ SELECT 1
+ FROM resource_work_scope ws
+ JOIN resource_work w USING(work_id)
+ LEFT JOIN execution e ON e.id = w.execution_id
+ WHERE ws.project_id = $1::text AND e.project_id IS DISTINCT FROM $1::text
+)::boolean AS has_departure
+`
+
+// Maintenance check (called unscoped after authorized ResourcePrepared): true when an execution that left or was
+// deleted from project_id still has unprocessed removal work in resource_work_scope.
+func (q *Queries) ResourcePreparedHasPendingDeparture(ctx context.Context, projectID string) (bool, error) {
+	row := q.db.QueryRow(ctx, resourcePreparedHasPendingDeparture, projectID)
+	var has_departure bool
+	err := row.Scan(&has_departure)
+	return has_departure, err
+}
+
 const resourcePreparedPriceRefs = `-- name: ResourcePreparedPriceRefs :many
 SELECT currency, basis, price_id, observed_at
 FROM resource_price_ref
@@ -549,13 +568,17 @@ WITH ranked AS (
   row_number() OVER (ORDER BY errors DESC, calls DESC, name COLLATE "C" ASC, connection COLLATE "C" ASC) AS rn
  FROM resource_tool
  WHERE project_id = $1
+),
+combined AS (
+ SELECT name, connection, calls, errors, false AS is_overflow
+ FROM ranked WHERE rn <= 20
+ UNION ALL
+ SELECT ''::text AS name, ''::text AS connection, coalesce(sum(calls), 0)::bigint AS calls, 0::bigint AS errors, true AS is_overflow
+ FROM ranked WHERE rn > 20
+ HAVING count(*) > 0
 )
-SELECT name, connection, calls, errors, false AS is_overflow
-FROM ranked WHERE rn <= 20
-UNION ALL
-SELECT ''::text AS name, ''::text AS connection, coalesce(sum(calls), 0)::bigint AS calls, 0::bigint AS errors, true AS is_overflow
-FROM ranked WHERE rn > 20
-HAVING count(*) > 0
+SELECT name, connection, calls, errors, is_overflow
+FROM combined
 ORDER BY is_overflow ASC, errors DESC, calls DESC, name COLLATE "C" ASC, connection COLLATE "C" ASC
 `
 

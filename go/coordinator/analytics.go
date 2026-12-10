@@ -1199,8 +1199,13 @@ func projectResources(q *Request, projectID string) (contract.ResourceSummary, e
 }
 
 // preparedProjectResources assembles a contract.ResourceSummary from the ready prepared projection under ordinary
-// project RLS. Returns ok=false when no ready prepared projection exists so the caller can fall back to history.
+// project RLS when FLEET_RESOURCE_READS is enabled and no execution departure from projectID is pending. Returns
+// ok=false when prepared reads are disabled, no ready prepared projection exists, or a departure is pending so the
+// caller falls back to the legacy source-ownership history query.
 func preparedProjectResources(q *Request, projectID string) (contract.ResourceSummary, bool, error) {
+	if !resourceReadsEnabled {
+		return emptyResourceSummary(), false, nil
+	}
 	d := q.db()
 	s, err := d.ResourcePrepared(q.ctx(), projectID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1210,6 +1215,15 @@ func preparedProjectResources(q *Request, projectID string) (contract.ResourceSu
 		return emptyResourceSummary(), false, err
 	}
 	if !s.Ready {
+		return emptyResourceSummary(), false, nil
+	}
+	hasDeparture, err := unscoped(q, func() (bool, error) {
+		return d.ResourcePreparedHasPendingDeparture(q.ctx(), projectID)
+	})
+	if err != nil {
+		return emptyResourceSummary(), false, err
+	}
+	if hasDeparture {
 		return emptyResourceSummary(), false, nil
 	}
 	var h contract.PreparedHeaderV1

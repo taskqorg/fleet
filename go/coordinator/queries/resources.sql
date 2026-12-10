@@ -397,6 +397,17 @@ GROUP BY execution_id ORDER BY min(next_attempt_at),min(first_pending_at),execut
 SELECT s.header,s.epoch::text AS epoch,s.revision::text AS revision,s.ready,transaction_timestamp()::pg_catalog.timestamptz AS validated_at,s.published_at,b.last_error
 FROM resource_project_summary s JOIN resource_build b USING(project_id) WHERE s.project_id=$1;
 
+-- name: ResourcePreparedHasPendingDeparture :one
+-- Maintenance check (called unscoped after authorized ResourcePrepared): true when an execution that left or was
+-- deleted from project_id still has unprocessed removal work in resource_work_scope.
+SELECT EXISTS(
+ SELECT 1
+ FROM resource_work_scope ws
+ JOIN resource_work w USING(work_id)
+ LEFT JOIN execution e ON e.id = w.execution_id
+ WHERE ws.project_id = sqlc.arg(project_id)::text AND e.project_id IS DISTINCT FROM sqlc.arg(project_id)::text
+)::boolean AS has_departure;
+
 -- name: ResourcePreparedToolsTop :many
 -- Top 20 tools in project_context order plus one overflow row summing remaining tool calls; ordinary project RLS applies.
 WITH ranked AS (
@@ -404,13 +415,17 @@ WITH ranked AS (
   row_number() OVER (ORDER BY errors DESC, calls DESC, name COLLATE "C" ASC, connection COLLATE "C" ASC) AS rn
  FROM resource_tool
  WHERE project_id = $1
+),
+combined AS (
+ SELECT name, connection, calls, errors, false AS is_overflow
+ FROM ranked WHERE rn <= 20
+ UNION ALL
+ SELECT ''::text AS name, ''::text AS connection, coalesce(sum(calls), 0)::bigint AS calls, 0::bigint AS errors, true AS is_overflow
+ FROM ranked WHERE rn > 20
+ HAVING count(*) > 0
 )
-SELECT name, connection, calls, errors, false AS is_overflow
-FROM ranked WHERE rn <= 20
-UNION ALL
-SELECT ''::text AS name, ''::text AS connection, coalesce(sum(calls), 0)::bigint AS calls, 0::bigint AS errors, true AS is_overflow
-FROM ranked WHERE rn > 20
-HAVING count(*) > 0
+SELECT name, connection, calls, errors, is_overflow
+FROM combined
 ORDER BY is_overflow ASC, errors DESC, calls DESC, name COLLATE "C" ASC, connection COLLATE "C" ASC;
 
 -- name: ResourcePreparedCosts :many
