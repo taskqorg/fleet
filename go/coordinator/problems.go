@@ -960,9 +960,20 @@ func sameQuestionOptions(a, b []byte) bool {
 }
 
 // sameDeliveryAuthorityTerms ensures in-place reuse and answer redirection never change
-// the consent-bearing terms (authority, choice labels/consequences, recommendation, policy binding,
-// or target) of an already-delivered delivery authority decision, while permitting evidence-only refreshes.
+// the consent-bearing terms (delivery authority, choice labels/consequences, recommendation,
+// policy binding, target, or site-access target keys) of an already-delivered approval decision,
+// while permitting evidence-only refreshes.
 func sameDeliveryAuthorityTerms(existingData, nextData []byte) bool {
+	var prevSite, nextSite struct {
+		Keys []string `json:"siteAccessKeys"`
+	}
+	_ = json.Unmarshal(existingData, &prevSite)
+	_ = json.Unmarshal(nextData, &nextSite)
+	if len(prevSite.Keys) > 0 || len(nextSite.Keys) > 0 {
+		if !slices.Equal(prevSite.Keys, nextSite.Keys) {
+			return false
+		}
+	}
 	prev, prevOK := deliveryAuthorityOf(existingData)
 	next, nextOK := deliveryAuthorityOf(nextData)
 	if !prevOK && !nextOK {
@@ -978,6 +989,21 @@ func sameDeliveryAuthorityTerms(existingData, nextData []byte) bool {
 		string(jsonBytes(prev.Target)) == string(jsonBytes(next.Target))
 }
 
+func problemCriticalRisenAt(rawData []byte) *time.Time {
+	var pMeta struct {
+		CriticalRisenAt string `json:"criticalRisenAt"`
+	}
+	_ = json.Unmarshal(rawData, &pMeta)
+	if pMeta.CriticalRisenAt == "" {
+		return nil
+	}
+	risen, err := time.Parse(time.RFC3339Nano, pMeta.CriticalRisenAt)
+	if err != nil {
+		return nil
+	}
+	return &risen
+}
+
 // questionNeedsCriticalNotification is true when a Problem has risen to critical while its open
 // question was created at a non-critical severity (info/normal) or prior to criticalRisenAt,
 // so one fresh critical alert is due.
@@ -990,19 +1016,16 @@ func questionNeedsCriticalNotification(p db.Problem, rawData []byte, askedAt tim
 	}
 	_ = json.Unmarshal(rawData, &meta)
 	if meta.NotifySeverity == string(contract.ProblemSeverityCritical) {
+		if risen := problemCriticalRisenAt(p.Data); risen != nil && !askedAt.IsZero() && !askedAt.After(*risen) {
+			return true
+		}
 		return false
 	}
 	if meta.NotifySeverity == string(contract.ProblemSeverityInfo) || meta.NotifySeverity == string(contract.ProblemSeverityNormal) {
 		return true
 	}
-	var pMeta struct {
-		CriticalRisenAt string `json:"criticalRisenAt"`
-	}
-	_ = json.Unmarshal(p.Data, &pMeta)
-	if pMeta.CriticalRisenAt != "" && !askedAt.IsZero() {
-		if risen, err := time.Parse(time.RFC3339Nano, pMeta.CriticalRisenAt); err == nil {
-			return !askedAt.After(risen)
-		}
+	if risen := problemCriticalRisenAt(p.Data); risen != nil && !askedAt.IsZero() {
+		return !askedAt.After(*risen)
 	}
 	return false
 }
@@ -1121,6 +1144,7 @@ func createProblemDecision(q *Request, p db.Problem, ask questionAsk, holder str
 	}
 	notified, err := q.db().ProblemNotifiedInCycle(q.ctx(), db.ProblemNotifiedInCycleParams{
 		ProblemID: p.ID, Reopened: p.Reopened, Severity: p.Severity,
+		CriticalRisenAt: tsOf(problemCriticalRisenAt(p.Data)),
 	})
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err

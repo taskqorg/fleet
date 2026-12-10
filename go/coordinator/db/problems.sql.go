@@ -654,28 +654,38 @@ SELECT EXISTS (
    OR EXISTS (
     SELECT 1 FROM telegram_outbox o
     WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend')
-     AND o.state <> 'cancelled'
+     AND o.state = 'sent'
    )
   )
   AND coalesce((q.data->>'notifyCycle')::int, 0) = $2::int
   AND (
    $3::text <> 'critical'
-   OR coalesce(q.data->>'notifySeverity', '') = 'critical'
+   OR (
+    coalesce(q.data->>'notifySeverity', '') = 'critical'
+    AND ($4::timestamptz IS NULL OR q.asked_at > $4::timestamptz)
+   )
   )
 )
 `
 
 type ProblemNotifiedInCycleParams struct {
-	ProblemID string
-	Reopened  int32
-	Severity  string
+	ProblemID       string
+	Reopened        int32
+	Severity        string
+	CriticalRisenAt pgtype.Timestamptz
 }
 
 // True when this open/reopen cycle of the Problem already delivered (or had answered) a non-suppressed
-// notification at the current severity (or higher); a rise to critical is allowed one fresh notification,
-// and a card withdrawn before Telegram pickup does not suppress its replacement.
+// notification at the current severity (or higher); a rise to critical is allowed one fresh notification
+// (even on a second rise after dropping back to normal), and an unsent/pending/failed card withdrawn
+// before Telegram delivery does not suppress its replacement.
 func (q *Queries) ProblemNotifiedInCycle(ctx context.Context, arg ProblemNotifiedInCycleParams) (bool, error) {
-	row := q.db.QueryRow(ctx, problemNotifiedInCycle, arg.ProblemID, arg.Reopened, arg.Severity)
+	row := q.db.QueryRow(ctx, problemNotifiedInCycle,
+		arg.ProblemID,
+		arg.Reopened,
+		arg.Severity,
+		arg.CriticalRisenAt,
+	)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
@@ -1468,7 +1478,7 @@ WHERE p.state = 'open' AND p.phase <> 'snoozed'
      AND (
        b.tombstoned_at IS NOT NULL
        OR (b.paused AND NOT (
-         coalesce(b.paused_by, '') <> '' AND b.paused_by <> 'fleet' AND NOT starts_with(b.paused_by, 'fleet:')
+         position('@' in coalesce(b.paused_by, '')) > 0 AND position(':' in coalesce(b.paused_by, '')) = 0
          AND p.severity = 'critical'
          AND GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= $1::timestamptz
        ))

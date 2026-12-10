@@ -797,11 +797,13 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	).Scan(&legacyNewQID, &legacyNewSuppressed, &legacyNewSeverity); err != nil || legacyNewQID == "q-legacy-rise" || legacyNewSuppressed == "true" || legacyNewSeverity != "critical" {
 		t.Fatalf("expected watchdog to replace pre-existing card on rise to critical with fresh alert, got id=%q suppressed=%q severity=%q (%v)", legacyNewQID, legacyNewSuppressed, legacyNewSeverity, err)
 	}
-	// A card withdrawn before Telegram pickup (no telegram_outbox row) must NOT suppress its replacement.
+	// A card withdrawn while its Telegram outbox row is still pending (not yet sent) must NOT suppress its replacement.
 	exec(`INSERT INTO problem (id, cause, source, text, project_id, phase, severity)
 	 VALUES ('p-undelivered', 'problem:test:undelivered', 'rules', 'Undelivered problem', 'fleet', 'working', 'normal')`)
 	exec(`INSERT INTO question (id, kind, project_id, text, asked_by, addressed_to, state, cause, data)
 	 VALUES ('q-undelivered-1', 'operator_decision', 'fleet', 'Withdrawn before send', 'fleet', $1, 'withdrawn', 'problem:test:undelivered', '{"problemId":"p-undelivered","notifyCycle":0,"notifySeverity":"normal"}')`, testOwnerEmail)
+	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state)
+	 VALUES ('qp:q-undelivered-1', 1001, 'text', 'Pending card', 'pending')`)
 	var undeliveredReplacementID string
 	write(func(q *Request) error {
 		p, err := q.db().ProblemGet(q.ctx(), "p-undelivered")
@@ -809,7 +811,7 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 			return err
 		}
 		reply, err := createProblemDecision(q, p, questionAsk{
-			Kind: "operator_decision", Text: "Replacement after undelivered withdrawal", AskedBy: ptr("fleet"), ProjectID: "fleet",
+			Kind: "operator_decision", Text: "Replacement after pending withdrawal", AskedBy: ptr("fleet"), ProjectID: "fleet",
 			Data: jsonBytes(map[string]any{"problemId": p.ID}),
 		}, testOwnerEmail)
 		if err != nil {
@@ -819,6 +821,59 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 		return nil
 	})
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'suppressTelegram', '') FROM question WHERE id = $1`, undeliveredReplacementID).Scan(&suppressed); err != nil || suppressed == "true" {
-		t.Fatalf("expected replacement after undelivered withdrawal to allow Telegram alert, got suppressed=%q (%v)", suppressed, err)
+		t.Fatalf("expected replacement after pending-outbox withdrawal to allow Telegram alert, got suppressed=%q (%v)", suppressed, err)
+	}
+	// A second rise to critical in the same open cycle (after dropping to normal) must fire a fresh alert.
+	exec(`INSERT INTO telegram_outbox (id, chat_id, kind, text, state)
+	 VALUES ('qp:' || $1, 1001, 'text', 'First critical card', 'sent')`, criticalRiseQID)
+	write(func(q *Request) error {
+		if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
+			ID: "p-normal-guard", Severity: ptr(string(contract.ProblemSeverityNormal)),
+		}); err != nil {
+			return err
+		}
+		if err := questionsWithdrawReason(q, []string{criticalRiseQID}, "paused-by-person"); err != nil {
+			return err
+		}
+		return q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
+			ID: "p-normal-guard", Severity: ptr(string(contract.ProblemSeverityCritical)),
+		})
+	})
+	var secondRiseQID string
+	write(func(q *Request) error {
+		p, err := q.db().ProblemGet(q.ctx(), "p-normal-guard")
+		if err != nil {
+			return err
+		}
+		reply, err := createProblemDecision(q, p, questionAsk{
+			Kind: "operator_decision", Text: "Critical again", AskedBy: ptr("fleet"), ProjectID: "fleet",
+			Data: jsonBytes(map[string]any{"problemId": p.ID}),
+		}, testOwnerEmail)
+		if err != nil {
+			return err
+		}
+		secondRiseQID = reply.QuestionId
+		return nil
+	})
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT coalesce(data->>'suppressTelegram', '') FROM question WHERE id = $1`, secondRiseQID).Scan(&suppressed); err != nil || suppressed == "true" {
+		t.Fatalf("expected second rise to critical in same open cycle to allow fresh Telegram alert, got suppressed=%q (%v)", suppressed, err)
+	}
+	// Site-access approval with different siteAccessKeys must NOT redirect an answer from a withdrawn card.
+	exec(`INSERT INTO question (id, kind, project_id, text, options, asked_by, addressed_to, state, cause, data)
+	 VALUES ('q-site-old', 'operator_decision', 'fleet', 'Approve target A', '["Approve site access","Decline"]', 'fleet', $1, 'withdrawn', 'problem:test:site-scope', '{"problemId":"p-undelivered","siteAccessKeys":["key-a"]}'),
+	        ('q-site-new', 'operator_decision', 'fleet', 'Approve target B', '["Approve site access","Decline"]', 'fleet', $1, 'open', 'problem:test:site-scope', '{"problemId":"p-undelivered","siteAccessKeys":["key-b"]}')`, testOwnerEmail)
+	write(func(q *Request) error {
+		resolved, err := resolveQuestionForAnswer(q, "q-site-old")
+		if err != nil {
+			return err
+		}
+		if resolved.ID != "q-site-old" {
+			t.Fatalf("expected site-access key mismatch to block redirect, redirected to %q", resolved.ID)
+		}
+		return nil
+	})
+	// Agent-set pause (execution:...) is NOT a person-set pause.
+	if botPausedByPerson(true, "execution:abc-123") || botPausedByPerson(true, "bot:hal0") || botPausedByPerson(true, "fleet:burst") || !botPausedByPerson(true, testOwnerEmail) {
+		t.Fatalf("botPausedByPerson misclassified actor")
 	}
 }

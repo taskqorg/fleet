@@ -321,9 +321,10 @@ func readerUnavailableReason(paused, stopped, active, hasAction bool, since, now
 	}
 }
 
-// botPausedByPerson reports whether the bot's pause was set by a person rather than Fleet (e.g. fleet:burst).
+// botPausedByPerson reports whether the bot's pause was set by a person (human email actor)
+// rather than Fleet automation (e.g. fleet:burst) or an agent (e.g. execution:...).
 func botPausedByPerson(paused bool, pausedBy string) bool {
-	return paused && pausedBy != "" && pausedBy != "fleet" && !strings.HasPrefix(pausedBy, "fleet:")
+	return paused && strings.Contains(pausedBy, "@") && !strings.Contains(pausedBy, ":")
 }
 
 // problemCriticalSince matches ProblemsCriticalDue's deadline anchor: max(phase_at, readerMovedAt).
