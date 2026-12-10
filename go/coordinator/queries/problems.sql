@@ -354,7 +354,7 @@ WHERE p.state = 'open' AND p.tombstoned_at IS NULL
    OR (q.state <> 'open'
      AND q.kind = 'operator_decision' AND q.asked_by = 'fleet'
      AND q.session_id IS NULL AND q.execution_id IS NULL
-     AND q.data->>'escalation' = 'authority')
+     AND q.data->>'escalation' IN ('authority','closed-change'))
  )
 ORDER BY p.seq;
 

@@ -547,7 +547,7 @@ SELECT q.id, q.project_id, q.seq, (CASE WHEN p.state='closed' THEN 'Recovery Pro
   ELSE 'Task reached a terminal state: ' || t.state::text END)::text AS reason,
  (CASE WHEN t.id=q.task_id AND t.state='cancelled'
    AND q.session_id IS NULL AND q.execution_id IS NULL
-   AND q.data->>'escalation'='authority'
+   AND q.data->>'escalation' IN ('authority','closed-change')
    AND p.state='open' AND p.source='task-recovery'
    AND p.cause='problem:task-recovery:' || t.id || ':delivery-nonconvergence'
    AND p.question_id=q.id
@@ -565,7 +565,7 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' 
     AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NOT NULL)
   OR (t.id=q.task_id AND t.state='cancelled'
     AND q.session_id IS NULL AND q.execution_id IS NULL
-    AND q.data->>'escalation'='authority'
+    AND q.data->>'escalation' IN ('authority','closed-change')
     AND p.source='task-recovery'
     AND p.cause='problem:task-recovery:' || t.id || ':delivery-nonconvergence')
  )
