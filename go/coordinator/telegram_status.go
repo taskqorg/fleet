@@ -551,31 +551,31 @@ func telegramWatch(ctx context.Context, a *App) error {
 	ctx = context.WithValue(ctx, telegramWatchTimingsKey{}, &timings)
 	err = a.store.Write(ctx, nil, []string{telegramWatchLock}, func(q *Request) error {
 		now := time.Now()
-		if err := telegramQueueRoomDecisions(q, now); err != nil {
+		if err := telegramWatchStageRun(q, telegramWatchRoomDecisions, func() error { return telegramQueueRoomDecisions(q, now) }); err != nil {
 			return err
 		}
-		if err := telegramRepairCollapsedCards(q); err != nil {
+		if err := telegramWatchStageRun(q, telegramWatchRepairCards, func() error { return telegramRepairCollapsedCards(q) }); err != nil {
 			return err
 		}
-		if err := telegramCheckDecisionDelivery(q, now); err != nil {
+		if err := telegramWatchStageRun(q, telegramWatchCheckDelivery, func() error { return telegramCheckDecisionDelivery(q, now) }); err != nil {
 			return err
 		}
-		if err := telegramPrivateDecisions(q, now); err != nil {
+		if err := telegramWatchStageRun(q, telegramWatchPrivateDecisions, func() error { return telegramPrivateDecisions(q, now) }); err != nil {
 			return err
 		}
-		if err := telegramLocalizeAnsweredDecisions(q); err != nil {
+		if err := telegramWatchStageRun(q, telegramWatchLocalizeAnswered, func() error { return telegramLocalizeAnsweredDecisions(q) }); err != nil {
 			return err
 		}
-		if err := telegramCloseDecisions(q); err != nil {
+		if err := telegramWatchStageRun(q, telegramWatchCloseDecisions, func() error { return telegramCloseDecisions(q) }); err != nil {
 			return err
 		}
-		if err := telegramClearLegacyDecisionNotices(q); err != nil {
+		if err := telegramWatchStageRun(q, telegramWatchClearLegacyNotices, func() error { return telegramClearLegacyDecisionNotices(q) }); err != nil {
 			return err
 		}
-		if err := telegramMilestones(q, now); err != nil {
+		if err := telegramWatchStageRun(q, telegramWatchMilestones, func() error { return telegramMilestones(q, now) }); err != nil {
 			return err
 		}
-		return telegramOverlaps(q)
+		return telegramWatchStageRun(q, telegramWatchOverlaps, func() error { return telegramOverlaps(q) })
 	})
 	timings.setAttrs(write)
 	write.End(err)
@@ -614,7 +614,18 @@ func telegramQueueRoomDecisions(q *Request, now time.Time) error {
 }
 
 func telegramCloseDecisions(q *Request) error {
-	ended, err := q.db().TelegramQuestionsEnded(q.ctx())
+	var ended []db.TelegramQuestionsEndedRow
+	var err error
+	if timings := telegramWatchTimingsOf(q); timings != nil {
+		start := time.Now()
+		ended, err = q.db().TelegramQuestionsEnded(q.ctx())
+		timings.stages[telegramWatchQuestionsEnded].record(start, err)
+		if err == nil {
+			timings.questionsEndedRows += len(ended)
+		}
+	} else {
+		ended, err = q.db().TelegramQuestionsEnded(q.ctx())
+	}
 	if err != nil {
 		return err
 	}
