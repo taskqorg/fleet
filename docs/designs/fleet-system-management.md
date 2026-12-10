@@ -166,6 +166,8 @@ The preview checks active work linked to the task directly or through a task ses
 
 For a visual task, the retained publication lookup scopes source executions to the task before checking the managed publishing audit. An execution's explicit task takes precedence over its session's task.
 
+For an installed task, the non-visual publisher lookup scopes task agent runs before checking the managed publishing audit, recovery progress splits direct and execution-linked required originals and scopes code-review audit rows to forge targets, and the read-only eligibility preview shares task-level readiness checks across actions in the same snapshot without changing authorization, provenance or completion checks.
+
 Read the current task and its latest execution with `task_get`. Read `publishing_status` with the task's `projectId` and `taskId`. Use `focus_set` to include the task's project when session focus excludes it, within existing grants. A failed or unobserved publishing read leaves the status unknown.
 
 For an idle duplicate with no scoped delivery, use `action: "supersede"` with `sourceTaskId` (a completed sibling in the same project, by ID or code), the exact `prUrl` and a reason explaining how the change fixed the duplicate. Fleet requires retained merge and installation proof for a project repository, a current installed rollout and any required live check on the sibling.

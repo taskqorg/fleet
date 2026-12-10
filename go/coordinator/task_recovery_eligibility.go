@@ -53,6 +53,7 @@ func problemRecoveryEligibility(q *Request, p db.Problem, r *contract.ProblemGet
 
 func evaluateRecoveryActions(q *Request, p db.Problem, t db.Task, latest db.TaskAcceptanceExecutionRow, kind string, actions []string, operator, operatorRetry bool, sourceID, prURL string) ([]contract.ProblemRecoveryAction, error) {
 	closedProblem := isClosedChangeProblem(p, kind)
+	cache := &recoveryReadinessCache{}
 	out := make([]contract.ProblemRecoveryAction, 0, len(actions))
 	for _, action := range actions {
 		item := contract.ProblemRecoveryAction{Action: action, Status: "eligible"}
@@ -62,7 +63,7 @@ func evaluateRecoveryActions(q *Request, p db.Problem, t db.Task, latest db.Task
 				ignoreQuestionID = qid
 			}
 		}
-		err := recoveryControlReadyFor(q, t, latest, kind, action, false, operatorRetry, ignoreQuestionID)
+		err := recoveryControlReadyWithCache(q, t, latest, kind, action, false, operatorRetry, ignoreQuestionID, cache)
 		if err == nil {
 			switch action {
 			case "retry":

@@ -290,16 +290,22 @@ UPDATE task_delivery_result SET verification_key=sqlc.arg(verification_key) WHER
 SELECT EXISTS (SELECT 1 FROM task_delivery_verification WHERE task_id=$1)::boolean;
 
 -- name: TaskDeliveryPublisher :one
-SELECT coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')::text AS execution_id
+-- Scope task agent runs before checking publishing audit JSON so RLS cannot
+-- scan unrelated executions, and filter by target prefix to use audit_log_target_kind.
+WITH sources AS MATERIALIZED (
+ SELECT e.id FROM execution e
+ WHERE e.task_id=sqlc.arg(task_id)::text AND e.project_id=sqlc.arg(project_id)::text
+  AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+)
+SELECT sources.id::text AS execution_id
 FROM audit_log a
-JOIN execution e ON e.id = coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
-WHERE a.project_id=sqlc.arg(project_id)::text AND lower(a.target)=lower('publishing:' || sqlc.arg(repo)::text)
+JOIN sources ON sources.id = coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
+WHERE a.project_id=sqlc.arg(project_id)::text AND split_part(a.target,':',1)='publishing'
+ AND lower(a.target)=lower('publishing:' || sqlc.arg(repo)::text)
  AND a.field IN ('publish_draft','republish_draft') AND coalesce(a.value->>'error','')=''
  AND lower(coalesce(a.value->>'host',''))=lower(sqlc.arg(host)::text)
  AND a.value->>'branch'=sqlc.arg(branch)::text AND a.value->>'headSha'=sqlc.arg(head_sha)::text
  AND a.value->>'number'=sqlc.arg(number)::text
- AND e.task_id=sqlc.arg(task_id)::text AND e.project_id=sqlc.arg(project_id)::text
- AND e.kind='agent_run' AND e.tombstoned_at IS NULL
 ORDER BY a.seq DESC LIMIT 1;
 
 -- name: TaskDeliveryReviewPublisher :one
@@ -437,12 +443,18 @@ UPDATE task_recovery SET
  explicit_retry=sqlc.arg(explicit_retry) WHERE task_id=$1;
 
 -- name: TaskRecoveryProgress :many
-SELECT ('artifact:'||a.id)::text AS milestone FROM artifact a LEFT JOIN execution e ON e.id=a.execution_id
-WHERE coalesce(a.task_id,e.task_id)=sqlc.arg(task_id) AND a.state='stored' AND a.role='original'
+-- Split direct and execution-linked required originals and scope code-review
+-- audit rows by target prefix so PostgreSQL uses task, execution and forge indexes.
+SELECT ('artifact:'||a.id)::text AS milestone FROM artifact a
+WHERE a.task_id=sqlc.arg(task_id) AND a.state='stored' AND a.role='original'
+ AND a.required AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
+UNION
+SELECT ('artifact:'||a.id)::text AS milestone FROM execution e JOIN artifact a ON a.execution_id=e.id
+WHERE e.task_id=sqlc.arg(task_id) AND a.task_id IS NULL AND a.state='stored' AND a.role='original'
  AND a.required AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.name NOT LIKE 'mcp-lifecycle-%'
 UNION
 SELECT 'review:'||(value->>'headSha') FROM audit_log
-WHERE field='code-review' AND value->>'taskId'=sqlc.arg(task_id) AND value->>'headSha'<>''
+WHERE split_part(target,':',1)='forge' AND field='code-review' AND value->>'taskId'=sqlc.arg(task_id) AND value->>'headSha'<>''
 UNION
 SELECT 'delivery:'||verification_key FROM task_delivery_result WHERE task_id=sqlc.arg(task_id)
 UNION

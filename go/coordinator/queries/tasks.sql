@@ -118,7 +118,8 @@ SELECT (
    AND EXISTS (SELECT 1 FROM session s JOIN execution p ON p.id=s.created_by_execution_id
    WHERE s.id=x.session_id AND p.task_id= @task_id))))
  OR EXISTS (SELECT 1 FROM queued_message qm JOIN session ss ON ss.id=qm.session_id
- WHERE qm.state IN ('queued','steering') AND qm.tombstoned_at IS NULL AND coalesce(nullif(qm.task_id,''),ss.task_id)= @task_id)
+ WHERE qm.state IN ('queued','steering') AND qm.tombstoned_at IS NULL
+  AND (qm.task_id= @task_id OR (coalesce(qm.task_id,'')='' AND ss.task_id= @task_id)))
 )::boolean;
 
 -- name: TaskIdle :one
