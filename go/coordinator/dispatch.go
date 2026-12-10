@@ -941,7 +941,30 @@ func (e *dispatchExecution) projectID() *string {
 	return e.Dispatch.ProjectID
 }
 
-// rankFixedCandidates applies subscription and host placement for one resolved harness and model.
+// raisePlacementDefects raises a Problem for each defect a skipped candidate
+// has shown for the whole persistence window. The observation is marked opened
+// only after the raise commits: a rolled-back pass raises it again next time.
+func (a *App) raisePlacementDefects(q *Request, cs []*candidate, projectID string, now time.Time) {
+	if a.defectProducer == nil {
+		return
+	}
+	for _, c := range cs {
+		if c.Skipped == "" {
+			continue
+		}
+		if code, res := ClassifyCauseString(c.Cause); code != "" {
+			if p := a.defectProducer.Observe(now, res, code, c.Skipped, projectID); p != nil {
+				if err := problemRaise(q, "placement-defect", *p); err != nil {
+					log.Printf("placement defect raise %s: %v", p.Cause, err)
+				} else {
+					cause := p.Cause
+					afterCommit(q, func() { a.defectProducer.MarkOpened(cause) })
+				}
+			}
+		}
+	}
+}
+
 // clearPlacementDefects closes the placement-defect Problems of a resource that
 // now passes. Candidate ranking also runs inside read-only views (balance_view),
 // which cannot close a Problem: they keep the observation so the next
@@ -960,6 +983,7 @@ func (a *App) clearPlacementDefects(q *Request, resource string) {
 	afterCommit(q, func() { a.defectProducer.ClearResource(resource) })
 }
 
+// rankFixedCandidates applies subscription and host placement for one resolved harness and model.
 func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchContext) ([]*candidate, error) {
 	var x dispatchSpec
 	if e.Dispatch != nil {
@@ -1894,23 +1918,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 		if err != nil {
 			return err
 		}
-		if a.defectProducer != nil {
-			now := time.Now().UTC()
-			for _, c := range cs {
-				if c.Skipped == "" {
-					continue
-				}
-				if code, res := ClassifyCauseString(c.Cause); code != "" {
-					if p := a.defectProducer.Observe(now, res, code, c.Skipped, deref(e.projectID())); p != nil {
-						if err := problemRaise(q, "placement-defect", *p); err != nil {
-							log.Printf("placement defect raise %s: %v", p.Cause, err)
-						} else {
-							a.defectProducer.MarkOpened(p.Cause)
-						}
-					}
-				}
-			}
-		}
+		a.raisePlacementDefects(q, cs, deref(e.projectID()), time.Now().UTC())
 		var reviewerRefusal string
 		if e.Dispatch != nil && e.Dispatch.Reviewer != "" && e.PipelineRunID == nil {
 			reviewerRefusal, err = reviewSessionRefusal(q, &e, reviewerSession.CreatedByExecutionID, k, cs)
