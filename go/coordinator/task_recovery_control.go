@@ -378,8 +378,6 @@ type recoveryReadinessCache struct {
 	depFailed       bool
 	offersChecked   bool
 	hasOffers       bool
-	protectChecked  bool
-	protectErr      error
 }
 
 func (c *recoveryReadinessCache) loadProof(q *Request, t db.Task) (db.TaskDeliveryResult, deliveryMergedPR, bool, error) {
@@ -594,16 +592,7 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 		return fail(409, "A result is already awaiting acceptance")
 	}
 	if (action == "retry" || action == "fail") && t.State == db.TaskStateWaiting && deref(t.WaitReason) == awaitingResult {
-		var err error
-		if cache != nil && cache.protectChecked {
-			err = cache.protectErr
-		} else {
-			err = protectRetainedRecoveryResult(q, t.ID, latest)
-			if cache != nil {
-				cache.protectChecked, cache.protectErr = true, err
-			}
-		}
-		if err != nil {
+		if err := protectRetainedRecoveryResult(q, t.ID, latest); err != nil {
 			return err
 		}
 	}
