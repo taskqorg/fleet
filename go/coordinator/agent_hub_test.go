@@ -384,22 +384,33 @@ func TestAgentAccessHubSlice1(t *testing.T) {
 	if res.StatusCode != 200 || !strings.Contains(string(raw), `"isError":true`) {
 		t.Fatalf("cross-project session_get should be refused: status=%d body=%s", res.StatusCode, string(raw))
 	}
-	// Add a question in secret-personal addressed directly to simon, then move secretSess to cs-personal.
+	// Add an agent_question in secret-personal addressed directly to simon, move secretSess to cs-personal,
+	// and add a cs-personal agent_question so the regression proves the filter keeps current-project questions
+	// while stripping prior-project addressed_to questions.
 	if _, err := e.ownerStore.pool.Exec(e.ctx, `
 		INSERT INTO question (id, kind, state, text, project_id, session_id, asked_by, addressed_to, data)
-		VALUES ('q-secret-moved-1', 'operator_decision', 'open', 'Confidential secret-personal question', 'secret-personal', $1, $2, $3, '{}'::jsonb)
+		VALUES ('q-secret-moved-1', 'agent_question', 'open', 'Confidential secret-personal question', 'secret-personal', $1, $2, $3, '{}'::jsonb)
 	`, secretSess.SessionID, testOwnerEmail, simonEmail); err != nil {
 		t.Fatalf("insert prior-project question: %v", err)
 	}
 	if _, err := e.ownerStore.pool.Exec(e.ctx, `UPDATE session SET project_id = 'cs-personal' WHERE id = $1`, secretSess.SessionID); err != nil {
 		t.Fatalf("move session to cs-personal: %v", err)
 	}
+	if _, err := e.ownerStore.pool.Exec(e.ctx, `
+		INSERT INTO question (id, kind, state, text, project_id, session_id, asked_by, addressed_to, data)
+		VALUES ('q-cs-moved-1', 'agent_question', 'open', 'Allowed cs-personal question', 'cs-personal', $1, $2, $3, '{}'::jsonb)
+	`, secretSess.SessionID, testOwnerEmail, simonEmail); err != nil {
+		t.Fatalf("insert current-project question: %v", err)
+	}
 	res, raw = mcpCall(tok.AccessToken, sessionID, map[string]any{
 		"jsonrpc": "2.0", "id": 423, "method": "tools/call",
 		"params": map[string]any{"name": "session_get", "arguments": map[string]any{"projectId": "cs-personal", "sessionId": secretSess.SessionID}},
 	})
-	if res.StatusCode != 200 || strings.Contains(string(raw), `"isError":true`) {
+	if res.StatusCode != 200 || strings.Contains(string(raw), `"error":`) || strings.Contains(string(raw), `"isError":true`) {
 		t.Fatalf("moved session_get on allowed current project failed: status=%d body=%s", res.StatusCode, string(raw))
+	}
+	if !strings.Contains(string(raw), "Allowed cs-personal question") {
+		t.Fatalf("moved session_get missing current-project question: %s", string(raw))
 	}
 	if strings.Contains(string(raw), "Confidential secret-personal message") || strings.Contains(string(raw), "Confidential secret-personal question") {
 		t.Fatalf("moved session_get leaked prior disallowed project history or question: %s", string(raw))
