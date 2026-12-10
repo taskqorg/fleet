@@ -218,7 +218,8 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 
 	// An active turn defers a first escalation, but proves no progress on a previously
 	// grouped item. Keep that item in the same occurrence until its own state changes.
-	if id := openByCause[readerUnavailablePrefix+"silent"]; id != "" && len(activeSilent) > 0 && !deferredCauses["silent"] {
+	// Keep the individual SLA exclusion even when a task lock defers the group refresh.
+	if id := openByCause[readerUnavailablePrefix+"silent"]; id != "" && len(activeSilent) > 0 {
 		p, err := q.db().ProblemGet(q.ctx(), id)
 		if err != nil {
 			return nil, err
