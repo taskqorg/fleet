@@ -345,6 +345,7 @@ type sessionPayload struct {
 	Focus                *agentFocus            `json:"focus,omitempty"`
 	ReadinessOfSessionID string                 `json:"readinessOfSessionId,omitempty"`
 	ReviewHead           string                 `json:"reviewHead,omitempty"`
+	ReviewRecovery       *reviewRecoveryBinding `json:"reviewRecovery,omitempty"`
 	StartBaseBranch      string                 `json:"startBaseBranch,omitempty"`
 	StartRepo            string                 `json:"startRepo,omitempty"`
 
@@ -549,6 +550,7 @@ func sessionPut(q *Request, s *agentSession) error {
 		Focus:                s.Focus,
 		ReadinessOfSessionID: s.ReadinessOfSessionID,
 		ReviewHead:           s.ReviewHead,
+		ReviewRecovery:       s.ReviewRecovery,
 		StartBaseBranch:      s.StartBaseBranch,
 		StartRepo:            s.StartRepo,
 	}

@@ -1348,6 +1348,9 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		if err := machineTaskConversation(q, o); err != nil {
 			return none, err
 		}
+		if (r.ReviewRecovery == nil) != (o.ReviewRecovery == nil) {
+			return none, fail(409, "requestId already started a session with different review recovery inputs")
+		}
 
 		// A start reused for a waiting review (reuseWaitingReview) carries another request identity: compare its brief.
 		if o.ReviewRequestHash != "" && o.ReviewRequestHash != reviewRequestHash(q, r) &&
@@ -1516,7 +1519,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		}
 		branch = *r.Branch
 	}
-	if reviewer != "" || mappedReviewer && !legacyCheckout {
+	if reviewer != "" || mappedReviewer && !legacyCheckout || r.ReviewRecovery != nil && role == "reviewer" {
 		if given["access"] && access != "read" || given["branch"] && branch || given["siteTargetId"] {
 			return none, fail(400, "Reviewers use a detached read-only checkout")
 		}
@@ -1567,6 +1570,15 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, err
 		} else if held {
 			return none, fail(409, "Task is Held: release it first")
+		}
+	}
+	recovery, err := bindReviewRecovery(q, r, pid, taskID, reviewHead)
+	if err != nil {
+		return none, err
+	}
+	if recovery != nil && reviewer != reviewAuto {
+		if err := validateReviewerProfile(profile); err != nil {
+			return none, err
 		}
 	}
 	if reviewSession || machineReview || role == "reviewer" || reviewer != "" || mappedReviewer || (pre != nil && pre.ID == "review") {
@@ -1625,8 +1637,8 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	s := agentSession{ID: newID(), CreatedAt: nowMs(), AgentConfig: jsonBytes(profile), StartRequest: key, Access: access, Branch: &branch, ProjectID: pid, TaskID: taskID,
 		SiteTargetID: deref(r.SiteTargetId),
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
-		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != "", ReviewHead: reviewHead}
-	if reviewer != "" || machineReview {
+		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != "", ReviewHead: reviewHead, ReviewRecovery: recovery}
+	if reviewer != "" || machineReview || recovery != nil {
 		s.ReviewRequestHash, s.ReviewBriefHash = reviewRequestHash(q, r), reviewBriefHash(q, r)
 	}
 	ids, err := attachmentIDs(r.Attachments)

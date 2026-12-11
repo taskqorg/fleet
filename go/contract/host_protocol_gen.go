@@ -780,10 +780,11 @@ const (
 	CapabilityRetentionTeardownV1           Capability = "retention-teardown-v1"
 	CapabilityWorkspaceReleaseV1            Capability = "workspace-release-v1"
 	CapabilityWorktreeObservationV1         Capability = "worktree-observation-v1"
+	CapabilityReviewBundleCheckoutV1        Capability = "review-bundle-checkout-v1"
 )
 
 // CapabilityValues lists every Capability in schema order.
-var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityPublishingClosePrKeepBranchV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityWorktreeObservationV1}
+var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityPublishingClosePrKeepBranchV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityWorktreeObservationV1, CapabilityReviewBundleCheckoutV1}
 
 // Valid: v is one of the schema's values.
 func (v Capability) Valid() bool {
@@ -3997,6 +3998,17 @@ func (v ReceiptStatus) Valid() bool {
 	return false
 }
 
+type ReviewBundleCheckout struct {
+	ArtifactId string `json:"artifactId"`
+	Sha256     string `json:"sha256"`
+	Size       int64  `json:"size"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ReviewBundleCheckout) Validate() error {
+	return nil
+}
+
 // ScriptCommand: kind script: a project script
 type ScriptCommand struct {
 	ExecutionId string         `json:"executionId"`
@@ -4230,6 +4242,7 @@ type StartPayload struct {
 	Project             map[string]json.RawMessage `json:"project,omitempty"`
 	ProjectId           *string                    `json:"projectId,omitempty"`
 	ReadOnly            *bool                      `json:"readOnly,omitempty"`
+	ReviewBundle        *ReviewBundleCheckout      `json:"reviewBundle,omitempty"`
 	RunToken            *string                    `json:"runToken,omitempty"`
 	Setup               *string                    `json:"setup,omitempty"`
 	Skills              []json.RawMessage          `json:"skills,omitempty"`
@@ -4267,6 +4280,11 @@ func (v *StartPayload) Validate() error {
 	}
 	for i := range v.Inputs {
 		if err := Check(&v.Inputs[i], "inputs"); err != nil {
+			return err
+		}
+	}
+	if v.ReviewBundle != nil {
+		if err := Check(v.ReviewBundle, "reviewBundle"); err != nil {
 			return err
 		}
 	}
