@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"fleet/contract"
+)
 
 // FLT-56 / B4: each quota window uses the subscription_limits burn rate through its own reset.
 // An unavailable reading, reset or burn measurement must never look like measured zero.
@@ -73,5 +77,30 @@ func TestBalancePreviewScopesWaitDetails(t *testing.T) {
 	full, _ := balancePlacementPreview("queued", before, after, k, false)
 	if deref(full.Reason) != after[0].Skipped {
 		t.Fatalf("full access lost the wait reason: %+v", full)
+	}
+}
+
+// B5: a director's temporary narrowing can expire between ranking and journal cleanup.
+func TestInstallationBalancePrecedence(t *testing.T) {
+	now := int64(100)
+	for _, tc := range []struct {
+		name              string
+		install, personal contract.BalancePreferenceSetting
+		want              contract.BalancePreference
+		source            string
+	}{
+		{"inherit", contract.BalancePreferenceSetting{Value: "prefer"}, contract.BalancePreferenceSetting{}, "prefer", "inherited"},
+		{"narrow", contract.BalancePreferenceSetting{Value: "prefer"}, contract.BalancePreferenceSetting{Value: "avoid"}, "avoid", "own"},
+		{"promote allowed", contract.BalancePreferenceSetting{}, contract.BalancePreferenceSetting{Value: "prefer"}, "prefer", "own"},
+		{"respect avoid", contract.BalancePreferenceSetting{Value: "avoid"}, contract.BalancePreferenceSetting{Value: "prefer"}, "avoid", "inherited"},
+		{"expiry inherits", contract.BalancePreferenceSetting{Value: "prefer"}, contract.BalancePreferenceSetting{Value: "avoid", Until: &now}, "prefer", "inherited"},
+		{"expiry restores personal", contract.BalancePreferenceSetting{Value: "prefer"}, contract.BalancePreferenceSetting{Value: "default", Until: &now, Fallback: ptr(contract.BalancePreferenceAvoid)}, "avoid", "own"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := scopedBalancePreferenceView(tc.install, tc.personal, now)
+			if p.Value != tc.want || deref(p.Source) != tc.source {
+				t.Fatalf("effective preference %s (%s), want %s (%s)", p.Value, deref(p.Source), tc.want, tc.source)
+			}
+		})
 	}
 }

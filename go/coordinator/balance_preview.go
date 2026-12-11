@@ -26,14 +26,16 @@ func balancePreview(q *Request, visible *dispatchContext, apply func(*dispatchCo
 				return nil, err
 			}
 		}
+		if _, err := k.directorSettings(q, installationBalanceKey); err != nil {
+			return nil, err
+		}
 		trial := *k
 		trial.settings = maps.Clone(k.settings)
 		trial.accounts = slices.Clone(k.accounts)
 		trial.accountPreferences = maps.Clone(k.accountPreferences)
 		trial.hosts = maps.Clone(k.hosts)
 		trial.projectPlacement = maps.Clone(k.projectPlacement)
-		// A person preference changes only a single director. Have both
-		// candidate passes use their complete settings, including dispatch order.
+		// Both passes use the same director settings and installation snapshot before applying the draft.
 		for _, id := range ids {
 			run, err := executionGetAs[dispatchExecution](q, id)
 			if err != nil {

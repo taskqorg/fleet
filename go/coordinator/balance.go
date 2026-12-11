@@ -303,7 +303,11 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 	if err != nil {
 		return out, err
 	}
-	out.ModelClasses, out.ModelClassesReason, err = balanceModelClasses(q, settings, queued.classes, o.now)
+	installation, err := k.directorSettings(q, installationBalanceKey)
+	if err != nil {
+		return out, err
+	}
+	out.ModelClasses, out.ModelClassesReason, err = balanceModelClasses(q, installation, settings, queued.classes, o.now)
 	if err != nil {
 		return out, err
 	}
@@ -320,7 +324,8 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 		}
 		coding = contract.ModelClassDefinition{}
 	}
-	stageOne := balanceStageOne(&out, coding, settings, o.now)
+	stageOne := balanceStageOne(&out, coding, installation, settings, o.now)
+	stageOne.InstallationEditable = ptr(q.person != nil && fullAccess(q.person))
 	out.StageOne = &stageOne
 	return out, nil
 }
@@ -593,7 +598,7 @@ func (b balanceQueue) add(cs []*candidate, executionID string) {
 	}
 }
 
-func balanceModelClasses(q *Request, settings contract.PersonSettings, queued map[string]int64, now int64) ([]contract.BalanceModelClass, *string, error) {
+func balanceModelClasses(q *Request, installation, director contract.PersonSettings, queued map[string]int64, now int64) ([]contract.BalanceModelClass, *string, error) {
 	if !fullAccess(q.person) && !hasRole(q.person, "architect") {
 		return nil, ptr("Architect access is required to read model class definitions"), nil
 	}
@@ -601,6 +606,7 @@ func balanceModelClasses(q *Request, settings contract.PersonSettings, queued ma
 	if err != nil {
 		return nil, nil, err
 	}
+	settings := effectiveBalanceSettings(installation, director, now)
 	out := make([]contract.BalanceModelClass, 0, len(rows))
 	for _, row := range rows {
 		item := contract.BalanceModelClass{
@@ -621,8 +627,8 @@ func balanceModelClasses(q *Request, settings contract.PersonSettings, queued ma
 			harness := string(c.Harness)
 			item.Candidates = append(item.Candidates, contract.BalanceModelCandidate{
 				Harness: harness, Model: c.Model, Effort: c.Effort,
-				HarnessPreference: balancePreferenceView(settings.HarnessPreferences[harness], now),
-				ModelPreference:   balancePreferenceView(settings.ModelPreferences[c.Model], now),
+				HarnessPreference: scopedBalancePreferenceView(installation.HarnessPreferences[harness], director.HarnessPreferences[harness], now),
+				ModelPreference:   scopedBalancePreferenceView(installation.ModelPreferences[c.Model], director.ModelPreferences[c.Model], now),
 			})
 		}
 		out = append(out, item)
@@ -637,6 +643,13 @@ func balancePreferenceView(setting contract.BalancePreferenceSetting, now int64)
 			Until: setting.Until, SetBy: &setting.SetBy, SetAt: &setting.SetAt, Reason: setting.Reason,
 		}
 	}
+	return out
+}
+
+func scopedBalancePreferenceView(installation, director contract.BalancePreferenceSetting, now int64) contract.BalancePreferenceView {
+	setting, source := effectiveBalancePreference(installation, director, now)
+	out := balancePreferenceView(setting, now)
+	out.Source = &source
 	return out
 }
 
@@ -664,7 +677,7 @@ func codingPreferencePreview(class contract.ModelClassDefinition, settings contr
 	}
 }
 
-func balanceStageOne(out *contract.BalanceViewReply, coding contract.ModelClassDefinition, settings contract.PersonSettings, now int64) contract.BalanceStageOne {
+func balanceStageOne(out *contract.BalanceViewReply, coding contract.ModelClassDefinition, installation, director contract.PersonSettings, now int64) contract.BalanceStageOne {
 	computers := make([]contract.BalanceStageOneComputer, 0, len(out.Hosts))
 	hostByID := make(map[string]contract.BalanceHost, len(out.Hosts))
 	for _, h := range out.Hosts {
@@ -725,20 +738,22 @@ func balanceStageOne(out *contract.BalanceViewReply, coding contract.ModelClassD
 	}
 	agents := make([]contract.BalanceStageOneAgent, 0, len(harnessOrder))
 	next := "Ordinary coding model order is unavailable."
-	order := orderedModelCandidates(coding, settings, now)
+	order := orderedModelCandidates(coding, effectiveBalanceSettings(installation, director, now), now)
 	if len(order) > 0 {
 		next = "First model for ordinary coding: " + order[0].Model + "."
 	}
 	preferredBlocked := ""
 	for _, h := range harnessOrder {
-		pref := effectivePreference(settings.HarnessPreferences[h.id], now)
+		installed := balancePreferenceView(installation.HarnessPreferences[h.id], now)
+		effective := scopedBalancePreferenceView(installation.HarnessPreferences[h.id], director.HarnessPreferences[h.id], now)
 		avail, reason := stageOneHarnessAvailability(h.id, out.Subscriptions, hostByID, now)
 		if len(order) > 0 && string(order[0].Harness) == h.id && reason != "" {
 			preferredBlocked = h.name + " cannot start. " + reason
 		}
 		agents = append(agents, contract.BalanceStageOneAgent{
-			Id: h.id, Name: h.name, Running: runningByHarness[h.id], Value: string(pref), Availability: avail,
-			CodingPreferences: codingPreferencePreview(coding, settings, h.id, now),
+			Id: h.id, Name: h.name, Running: runningByHarness[h.id], Value: string(installed.Value), Availability: avail,
+			Until: installed.Change.Until, Preference: &effective,
+			CodingPreferences: codingPreferencePreview(coding, installation, h.id, now),
 		})
 	}
 

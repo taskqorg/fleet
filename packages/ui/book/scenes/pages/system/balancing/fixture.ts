@@ -5,6 +5,8 @@ type Agent = {
   running: number;
   value: string;
   availability: string;
+  until?: number | null;
+  preference?: { value: string; source?: string | null } | null;
   codingPreferences?: Record<'prefer' | 'default' | 'avoid', CodingPreference>;
 };
 
@@ -33,7 +35,7 @@ export const initial = {
   split: { now: [43, 0, 37, 20], '24h': [44, 12, 25, 19], '7d': [37, 18, 27, 18] },
 };
 
-export type Overview = typeof initial;
+export type Overview = typeof initial & { installationEditable?: boolean | null };
 export type Window = keyof Overview['split'];
 export type RowKind = 'agents' | 'accounts' | 'computers';
 export type Change = { kind: RowKind; id: string; value: string; until: number | null };

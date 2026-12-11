@@ -11,6 +11,6 @@ SELECT coalesce(holder, '')::text AS holder FROM api_connection WHERE id=$1;
 SELECT payload FROM person_setting WHERE id=$1;
 
 -- name: PersonSettingPut :exec
--- One row per person, no project; payload holds the settings fields under their record names.
-INSERT INTO person_setting(id, email, project_id, payload) VALUES(@id::text, @email::text, NULL, @payload::jsonb)
+-- Person settings and the reserved installation settings row have no project.
+INSERT INTO person_setting(id, email, project_id, payload) VALUES(@id::text, sqlc.narg(email)::text, NULL, @payload::jsonb)
  ON CONFLICT(id) DO UPDATE SET email=excluded.email, project_id=NULL, payload=excluded.payload, updated_at=now();

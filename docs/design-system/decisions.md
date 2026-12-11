@@ -735,3 +735,8 @@ The owner answered “launch all of them” to the coordinator’s five balancin
 The owner directed Fleet to “create all of them at once” after the reviewed brainstorm about faults found by hand (T-FLT-758). The Problem ledger had recorded the pds18 disk problem for days without action, and delivered and lost work both read as failed. The agreed product outcome is one daily summary in the owner’s Telegram and the same block at the top of Home, backed by one read-only coordinator operation (`daily_summary_view`).
 
 The visual layout follows the owner's selection of the designer's pictures (decision Q-FLT-1397). See [Home](pages/home.md#daily-summary) and [Telegram cards](../contracts/telegram-cards.md#daily-summary).
+
+
+## 2026-12-09: Installation balancing preferences
+
+The owner answered “launch all of them” to the coordinator’s five balancing changes. [T-FLT-902](https://fleet.ufobe.com/projects/FLT/tasks/T-FLT-902) records one installation preference per agent kind and model, with director narrowing for personal work. On 2026-12-09, site-agents directed 41 of 84 Fleet tasks over 24 hours, accounting for 80% of task value. The installation scope applies the same starting preference to owner and coordinator work. [Work allocation](../work-allocation.md#balance-state) and [Balancing](pages/balancing.md) specify the behavior.

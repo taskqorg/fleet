@@ -95,7 +95,10 @@ export function BalancingStageOne(p: {
   function switchFor(kind: RowKind, row: Row) {
     let group: HTMLDivElement | undefined;
     return <div ref={el => { group = el; }}>
-      <Choice label={row.name + ' setting'} options={options[kind]} value={row.value} onChange={value => begin(kind, row, value, group)} />
+      <Show when={kind !== 'agents' || p.data.installationEditable !== false}
+        fallback={<span>{options[kind].find(option => option.id === row.value)?.label}</span>}>
+        <Choice label={row.name + ' setting'} options={options[kind]} value={row.value} onChange={value => begin(kind, row, value, group)} />
+      </Show>
       <Show when={row.until}>{at => <div class="muted">Returns {stamp(at())}</div>}</Show>
       <Show when={undoRow() === row.id}><Button label="Undo" icon="rotate-ccw" kind="quiet" busy={busy()} onClick={() => run(async () => {
         await p.undo();
@@ -110,9 +113,9 @@ export function BalancingStageOne(p: {
     const preferences = p.data.agents.find(agent => agent.id === id)?.codingPreferences;
     const effect = value === 'prefer' ? preferences?.prefer : value === 'avoid' ? preferences?.avoid : preferences?.default;
     if (!effect) return 'Ordinary coding model order is unavailable.';
-    const first = 'First model for ordinary coding: ' + effect.model + '.';
+    const first = 'First model with installation preferences: ' + effect.model + '.';
     return !effect.changesOrder
-      ? 'No effect on ordinary coding order. ' + first
+      ? 'Installation order stays the same. ' + first
       : first;
   }
 
@@ -173,9 +176,18 @@ export function BalancingStageOne(p: {
     </DetailSection>
     <span class="sr-only" role="status">{notice()}</span>
     <Show when={!edit() && error()}>{msg => <ErrorBanner text={msg()} />}</Show>
-    <DetailSection title={sectionTitles.agents}>{scope()}
+    <DetailSection title={sectionTitles.agents}>
+      <p class="muted" style={{ margin: '0 0 var(--space-1)' }}>
+        Installation preferences for new conversations.{' '}
+        <Show when={p.data.installationEditable === false}>Owner access is required to edit.</Show>
+      </p>
       <ul class="bal-list"><For each={p.data.agents}>{a => <li><div class="bal-row">
-        <strong>{a.name}</strong><span>Can start now · {a.availability}</span>{switchFor('agents', a)}
+        <strong>{a.name}</strong><div>
+          <div>Can start now · {a.availability}</div>
+          <Show when={a.preference?.source === 'own'}>
+            <div class="muted">Your preference · {options.agents.find(option => option.id === a.preference?.value)?.label}</div>
+          </Show>
+        </div>{switchFor('agents', a)}
       </div>{editorFor('agents', a)}</li>}</For></ul>
     </DetailSection>
     <DetailSection title={sectionTitles.accounts}>{scope()}
