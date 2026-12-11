@@ -57,6 +57,7 @@ async function fixture(t, behavior = {}) {
       done = true;
       const body = input.subarray(80, 80 + size);
       seen.push({ header: input.subarray(0, 80), body });
+      behavior.onRequest?.();
       if (behavior.stall) return;
       const value = behavior.output ?? Buffer.from('ok');
       const response = Buffer.alloc(144); response.write('FVMR'); response[4] = 1; response[5] = input[5];
@@ -183,9 +184,10 @@ test('installer stages exactly the supported fixed bwrap mount targets', t => {
 
 test('stopping aborts an in-flight VM request', async t => {
   const stop = new AbortController();
-  const { client } = await fixture(t, { stall: true, signal: stop.signal });
+  const request = Promise.withResolvers();
+  const { client } = await fixture(t, { stall: true, signal: stop.signal, onRequest: request.resolve });
   const pending = client.run('render', ['--probe']);
-  await new Promise(resolve => setTimeout(resolve, 10));
+  await Promise.race([request.promise, pending]);
   stop.abort();
   await assert.rejects(pending, VerificationWait);
 });
