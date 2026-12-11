@@ -117,9 +117,9 @@ export function syncFeed() {
       if (!source && typeof EventSource !== 'undefined') connect(generation);
       else if (source) {
         clearTimeout(timer); timer = undefined; failures = 0;
-        // Deliver the visible prefix now. Recheck a held suffix even if the open stream is buffered.
-        if (r.held) timer = setTimeout(() => { void syncFeed(); }, HELD_RETRY_MS);
       }
+      // Recheck a held suffix even if the existing or replacement stream is buffered.
+      if (r.held) timer = setTimeout(() => { void syncFeed(); }, HELD_RETRY_MS);
     } catch {
       if (isAccessCurrent(generation) && source === stream && epoch === feedEpoch) { failures++; reconnect(generation); }
     }

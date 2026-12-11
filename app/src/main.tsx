@@ -14,7 +14,7 @@ import { access, accessGeneration, accessSignal, ensureAccessGeneration, invalid
 import { op, accessControlOp, signedOut, OpError, type Ops } from './api.ts';
 import { parseView, formatView, VIEWS, type ViewName } from '../../packages/view-url/view-url.ts';
 import { prefs, prefsRead, loadPrefs, savePrefs, setWidth, setPanel, panelsOf, setFocus, setIgnored, saveFocusPreset, removeFocusPreset, noteView, sectionPath, saveOnLeave, scopeIds, primePrefs } from './prefs.ts';
-import { useOp, touchedBy, setIdentity, startStore, QUESTIONS_COLD_DEADLINE_MS, initialQuestionsRemaining, resetQuestionsReadDeadline } from './store.ts';
+import { useOp, touchedBy, setIdentity, startStore, QUESTIONS_COLD_DEADLINE_MS, initialQuestionsRemaining, enterQuestions, resetQuestionsReadDeadline } from './store.ts';
 import { useNavCounts } from './nav-counts.ts';
 import { useRailPinned } from './rail-pinned.ts';
 import { restorePane } from './route-return.ts';
@@ -201,6 +201,7 @@ function App() {
   const [loc, go] = useLocation();
   const query = useSearch();
   const current = createMemo(() => botConversationRoute(loc()) ? 'library' : loc().startsWith('/executions/') ? 'results' : loc().split('/')[1] || 'overview');
+  createEffect(() => current() === 'questions', enterQuestions);
   const activeNav = createMemo(() => sectionOf(current()));
   const shellTitle = createMemo(() => NAV.find(w => w.id === activeNav())?.label ?? '');
   const me = useOp('me', {});
