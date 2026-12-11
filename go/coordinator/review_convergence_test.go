@@ -385,11 +385,15 @@ func TestReviewConvergenceAnswersEndToEnd(t *testing.T) {
 	const operatorEmail = "operator@trial.test"
 	const viewerEmail = "viewer@trial.test"
 	projectGrant := []doc{{"kind": "project", "id": "fleet"}}
-	e.opInto(t, "people_set", doc{"people": []doc{
-		{"email": testOwnerEmail, "owner": true, "roles": []string{"operator", "architect"}},
-		{"email": operatorEmail, "roles": []string{"operator"}, "grants": projectGrant},
-		{"email": viewerEmail, "roles": []string{"viewer"}, "grants": projectGrant},
-	}}, h, &contract.PeopleSetReply{})
+	setOperatorGrant := func(t *testing.T, grants []doc) {
+		t.Helper()
+		e.opInto(t, "people_set", doc{"people": []doc{
+			{"email": testOwnerEmail, "owner": true, "roles": []string{"operator", "architect"}},
+			{"email": operatorEmail, "roles": []string{"operator"}, "grants": grants},
+			{"email": viewerEmail, "roles": []string{"viewer"}, "grants": projectGrant},
+		}}, h, &contract.PeopleSetReply{})
+	}
+	setOperatorGrant(t, projectGrant)
 	operatorHeaders, viewerHeaders := e.ownerHeaders(), e.ownerHeaders()
 	operatorHeaders["X-Fleet-Person"] = operatorEmail
 	viewerHeaders["X-Fleet-Person"] = viewerEmail
@@ -424,14 +428,10 @@ func TestReviewConvergenceAnswersEndToEnd(t *testing.T) {
 			}
 		})
 	}
-	t.Run("ProjectOperatorClosesPRBeforeRestart", func(t *testing.T) {
+	t.Run("ProjectOperatorOpenPR", func(t *testing.T) {
 		const host = projectpublisher.Executor
-		_, oldSessionID, qID, _ := triggerQuestion(t, false)
-		head := strings.Repeat("a", 40)
-		branch := "fleet/" + oldSessionID
-		lifecycleSQL(t, e, `UPDATE execution SET host_id=$1 WHERE session_id=$2`, host, oldSessionID)
 		hostHeaders := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
-		poll := func() {
+		poll := func(t *testing.T) {
 			t.Helper()
 			code, reply := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{
 				"hostId": host, "platform": "linux",
@@ -441,76 +441,109 @@ func TestReviewConvergenceAnswersEndToEnd(t *testing.T) {
 				t.Fatalf("publisher poll returned %d: %v", code, reply)
 			}
 		}
-		poll()
-		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			ex, err := appBranchExecution(q, "fleet", branch)
-			if err != nil {
-				return err
-			}
-			return audit(q, "publishing:"+projectpublisher.Repo, "publish_draft", nil, contract.PublishingHostRecord{
-				Provider: "github", Host: projectpublisher.Host, Repo: projectpublisher.Repo, Number: 42,
-				Branch: branch, BaseBranch: ptr("main"), HeadSha: head,
-				State: "OPEN", SourceExecutionId: &ex.ID,
-			}, auditExtra{ProjectID: ptr("fleet")})
-		}); err != nil {
-			t.Fatal(err)
-		}
+		poll(t)
+		for _, tc := range []struct {
+			name        string
+			revokeGrant bool
+		}{
+			{"ClosesPRBeforeRestart", false},
+			{"GrantRevokedBeforeHandout", true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, oldSessionID, qID, _ := triggerQuestion(t, false)
+				head := strings.Repeat("a", 40)
+				branch := "fleet/" + oldSessionID
+				lifecycleSQL(t, e, `UPDATE execution SET host_id=$1 WHERE session_id=$2`, host, oldSessionID)
+				if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					ex, err := appBranchExecution(q, "fleet", branch)
+					if err != nil {
+						return err
+					}
+					return audit(q, "publishing:"+projectpublisher.Repo, "publish_draft", nil, contract.PublishingHostRecord{
+						Provider: "github", Host: projectpublisher.Host, Repo: projectpublisher.Repo, Number: 42,
+						Branch: branch, BaseBranch: ptr("main"), HeadSha: head,
+						State: "OPEN", SourceExecutionId: &ex.ID,
+					}, auditExtra{ProjectID: ptr("fleet")})
+				}); err != nil {
+					t.Fatal(err)
+				}
 
-		var reply contract.QuestionRow
-		e.opInto(t, "question_answer", doc{"questionId": qID, "answer": reviewConvergenceNarrowScope}, operatorHeaders, &reply)
-		if deref(reply.AnsweredBy) != operatorEmail {
-			t.Fatalf("answer recorded by %q, want %q", deref(reply.AnsweredBy), operatorEmail)
-		}
-		readDecision := func() *reviewConvergenceData {
-			t.Helper()
-			var raw []byte
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data FROM question WHERE id=$1`, qID).Scan(&raw); err != nil {
-				t.Fatal(err)
-			}
-			data, ok := jsonAs[questionData](raw)
-			if !ok || data.ReviewConvergence == nil {
-				t.Fatal("expected review convergence decision data")
-			}
-			return data.ReviewConvergence
-		}
-		rc := readDecision()
-		if !rc.ClosePending || rc.RestartSessionID != "" {
-			t.Fatalf("expected close before restart, got %+v", rc)
-		}
+				var reply contract.QuestionRow
+				e.opInto(t, "question_answer", doc{"questionId": qID, "answer": reviewConvergenceNarrowScope}, operatorHeaders, &reply)
+				if deref(reply.AnsweredBy) != operatorEmail {
+					t.Fatalf("answer recorded by %q, want %q", deref(reply.AnsweredBy), operatorEmail)
+				}
+				readDecision := func() *reviewConvergenceData {
+					t.Helper()
+					var raw []byte
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data FROM question WHERE id=$1`, qID).Scan(&raw); err != nil {
+						t.Fatal(err)
+					}
+					data, ok := jsonAs[questionData](raw)
+					if !ok || data.ReviewConvergence == nil {
+						t.Fatal("expected review convergence decision data")
+					}
+					return data.ReviewConvergence
+				}
+				rc := readDecision()
+				if !rc.ClosePending || rc.RestartSessionID != "" {
+					t.Fatalf("expected close before restart, got %+v", rc)
+				}
 
-		poll()
-		var cmdID, jobID string
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id, execution_id FROM command
-			WHERE kind='publishing' AND handed_out AND payload->'payload'->>'requestId'=$1`, rc.CloseRequestID).Scan(&cmdID, &jobID); err != nil {
-			t.Fatalf("expected publishing close command handed to host: %v", err)
-		}
-		hostRequest := &Request{app: e.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
-		if err := e.app.store.Read(e.ctx, hostRequest, func(q *Request) error {
-			grant, err := appPublishingScope(q, &contract.PublishingAppRequest{
-				HostId: host, CommandId: cmdID, ExecutionId: jobID, Action: projectpublisher.ClosePR, ExpectedHeadSha: &head,
+				if tc.revokeGrant {
+					setOperatorGrant(t, []doc{})
+					t.Cleanup(func() { setOperatorGrant(t, projectGrant) })
+					poll(t)
+					rc = readDecision()
+					if rc.ClosePending || rc.RestartSessionID != "" || !strings.Contains(rc.CloseError, "Publishing close operator grant expired") {
+						t.Fatalf("expected close refusal with no restart, got %+v", rc)
+					}
+					var by, status string
+					var handedOut bool
+					err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.answered_by, c.status, c.handed_out FROM question q, command c
+						WHERE q.id=$1 AND c.kind='publishing' AND c.payload->'payload'->>'requestId'=$2`, qID, rc.CloseRequestID).
+						Scan(&by, &status, &handedOut)
+					if err != nil || by != operatorEmail || status != "stopped" || handedOut {
+						t.Fatalf("revoked decision by %q, close status %q, handed out %t, error %v", by, status, handedOut, err)
+					}
+					return
+				}
+
+				poll(t)
+				var cmdID, jobID string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id, execution_id FROM command
+					WHERE kind='publishing' AND handed_out AND payload->'payload'->>'requestId'=$1`, rc.CloseRequestID).Scan(&cmdID, &jobID); err != nil {
+					t.Fatalf("expected publishing close command handed to host: %v", err)
+				}
+				hostRequest := &Request{app: e.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
+				if err := e.app.store.Read(e.ctx, hostRequest, func(q *Request) error {
+					grant, err := appPublishingScope(q, &contract.PublishingAppRequest{
+						HostId: host, CommandId: cmdID, ExecutionId: jobID, Action: projectpublisher.ClosePR, ExpectedHeadSha: &head,
+					})
+					if err != nil {
+						return err
+					}
+					if grant.op.Branch != branch || grant.op.Head != head || grant.op.Number != 42 {
+						t.Fatalf("unexpected close target: %+v", grant.op)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				// Simulate the publisher’s receipts for its fenced close operation.
+				for _, stage := range []string{"begin", "confirm", "finish"} {
+					if _, err := publishingRetirementCheckpoint(hostRequest, &contract.PublishingRetirementRequest{
+						HostId: host, CommandId: cmdID, ExecutionId: jobID, Checkpoint: stage,
+						ProviderRepositoryId: ptr(int64(1)), ClosedAt: ptr(time.Now().UTC().Format(time.RFC3339Nano)), ClosedBy: ptr("invented-publisher"),
+					}, true); err != nil {
+						t.Fatalf("retirement checkpoint %s: %v", stage, err)
+					}
+				}
+				rc = readDecision()
+				if rc.ClosePending || rc.RestartSessionID == "" || rc.RestartSessionID == oldSessionID {
+					t.Fatalf("expected fresh writer after close, got %+v", rc)
+				}
 			})
-			if err != nil {
-				return err
-			}
-			if grant.op.Branch != branch || grant.op.Head != head || grant.op.Number != 42 {
-				t.Fatalf("unexpected close target: %+v", grant.op)
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		// Simulate the publisher’s receipts for its fenced close operation.
-		for _, stage := range []string{"begin", "confirm", "finish"} {
-			if _, err := publishingRetirementCheckpoint(hostRequest, &contract.PublishingRetirementRequest{
-				HostId: host, CommandId: cmdID, ExecutionId: jobID, Checkpoint: stage,
-				ProviderRepositoryId: ptr(int64(1)), ClosedAt: ptr(time.Now().UTC().Format(time.RFC3339Nano)), ClosedBy: ptr("invented-publisher"),
-			}, true); err != nil {
-				t.Fatalf("retirement checkpoint %s: %v", stage, err)
-			}
-		}
-		rc = readDecision()
-		if rc.ClosePending || rc.RestartSessionID == "" || rc.RestartSessionID == oldSessionID {
-			t.Fatalf("expected fresh writer after close, got %+v", rc)
 		}
 	})
 	t.Run("ViewerRefused", func(t *testing.T) {

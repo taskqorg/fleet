@@ -1276,6 +1276,17 @@ func (a *App) refusePollCommand(wq *Request, c pollGateCommand, reason string) e
 		return err
 	}
 	cmd := agentView[agentCommand](c)
+	if cmd.Kind == string(contract.CommandKindPublishing) {
+		stored, err := commandGet(wq, cmd.ID)
+		if err != nil || isTrue(stored.HandedOut) {
+			return err
+		}
+		// A command that never reached the publisher cannot return a close receipt.
+		payload, ok := jsonAs[contract.PublishingCommandPayload](stored.Payload)
+		if ok && payload.Action == projectpublisher.ClosePR && strings.HasPrefix(payload.RequestId, reviewConvergenceClosePrefix) {
+			return failReviewConvergencePRCloseByRequest(wq, payload.RequestId, reason)
+		}
+	}
 	if !pipelineDispatchKind(cmd.Kind) {
 		return nil
 	}
