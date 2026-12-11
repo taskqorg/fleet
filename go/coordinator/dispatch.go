@@ -1023,7 +1023,16 @@ func (a *App) clearAppPublishingDefect(q *Request, host, projectID string) {
 		return
 	}
 	// The Problem can already be committed while its MarkOpened callback is pending.
-	if err := problemsCloseOf(q, db.ProblemsOpenOfParams{Causes: []string{cause}}, "GitHub App publishing route ready on "+host); err != nil {
+	problem, err := q.db().ProblemOpenByCause(q.ctx(), cause)
+	if err == nil {
+		if deref(problem.ProjectID) != projectID {
+			return
+		}
+		err = problemsCloseIDsWithNote(q, []string{problem.ID}, "cleared", "GitHub App publishing route ready on "+host)
+	} else if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	if err != nil {
 		log.Printf("placement defect close %s: %v", cause, err)
 		return
 	}

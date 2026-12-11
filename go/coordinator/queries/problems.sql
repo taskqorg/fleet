@@ -2,7 +2,7 @@
 -- alone writes these rows.
 
 -- name: ProblemOpenByCause :one
-SELECT id, misses FROM problem WHERE cause = $1 AND state = 'open' FOR UPDATE;
+SELECT id, misses, project_id FROM problem WHERE cause = $1 AND state = 'open' FOR UPDATE;
 
 -- name: ProblemRecentClosed :one
 -- The newest closed row of cause closed after since: a returning cause reopens it.

@@ -122,6 +122,24 @@ func TestFleetPublisherWaitAndPlacementDefectRecovery(t *testing.T) {
 	if placementDefectOpen(t, e, cause) {
 		t.Fatal("App readiness left a committed Problem open while MarkOpened was pending")
 	}
+
+	const sharedHost, otherProject = "invented-shared", "invented-other-project"
+	sharedResource := "host:" + sharedHost
+	e.app.defectProducer.Observe(now, sharedResource, RefusalHostForge, "Invented Fleet refusal", project)
+	foreign := e.app.defectProducer.Observe(now.Add(PlacementDefectWindow), sharedResource, RefusalHostForge, "Invented other-project refusal", otherProject)
+	if foreign == nil {
+		t.Fatal("expected the shared host refusal to persist")
+	}
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return problemRaise(q, "placement-defect", *foreign)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	placementDefectPass(t, e, false, func(q *Request) { e.app.clearAppPublishingDefect(q, sharedHost, project) })
+	e.app.defectProducer.MarkOpened(foreign.Cause, otherProject)
+	if !placementDefectOpen(t, e, foreign.Cause) || !slices.Equal(e.app.defectProducer.OpenedCauses(sharedResource), []string{foreign.Cause}) {
+		t.Fatal("Fleet App readiness cleared the other project's Problem or its pending observation")
+	}
 }
 
 // placementDefectPass runs fn in a write transaction, as a dispatch pass does,

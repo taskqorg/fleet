@@ -841,12 +841,13 @@ func (q *Queries) ProblemObserve(ctx context.Context, arg ProblemObserveParams) 
 
 const problemOpenByCause = `-- name: ProblemOpenByCause :one
 
-SELECT id, misses FROM problem WHERE cause = $1 AND state = 'open' FOR UPDATE
+SELECT id, misses, project_id FROM problem WHERE cause = $1 AND state = 'open' FOR UPDATE
 `
 
 type ProblemOpenByCauseRow struct {
-	ID     string
-	Misses int32
+	ID        string
+	Misses    int32
+	ProjectID *string
 }
 
 // Problems (problems.go, docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner): problems.go
@@ -854,7 +855,7 @@ type ProblemOpenByCauseRow struct {
 func (q *Queries) ProblemOpenByCause(ctx context.Context, cause string) (ProblemOpenByCauseRow, error) {
 	row := q.db.QueryRow(ctx, problemOpenByCause, cause)
 	var i ProblemOpenByCauseRow
-	err := row.Scan(&i.ID, &i.Misses)
+	err := row.Scan(&i.ID, &i.Misses, &i.ProjectID)
 	return i, err
 }
 
