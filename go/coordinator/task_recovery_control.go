@@ -1309,12 +1309,14 @@ func offerTaskRecoveryResult(q *Request, t db.Task, latest db.TaskAcceptanceExec
 		return nil, err
 	}
 	if existing := offer.existing; existing.ID != "" {
-		moved, err := returnBotAcceptance(q, existing.ID, existing.ProjectID, existing.AddressedTo, "Recovery returned the existing acceptance to people.")
-		if err != nil {
+		// Owner decision 2026-12-09 (T-FLT-756): move legacy open acceptance offers to task.delivered_state and withdraw the question.
+		var data questionData
+		_ = json.Unmarshal(existing.Data, &data)
+		if err := markTaskDelivered(q, t.ID, deref(existing.ExecutionID), data.ArtifactIds, "Accept the result of: "+t.Title, data.EarlierResult, data.Delivery, data.FailedCheckExecutionID, data.FailedCheckSummary); err != nil {
 			return nil, err
 		}
-		if !moved {
-			return nil, fail(409, "The acceptance changed while recovery was in progress")
+		if err := questionsWithdrawReason(q, []string{existing.ID}, "Replaced by task delivered state (owner decision 2026-12-09)"); err != nil {
+			return nil, err
 		}
 		return &existing.ID, nil
 	}

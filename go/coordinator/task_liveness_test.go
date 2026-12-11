@@ -287,23 +287,25 @@ func TestTaskLivenessHAL0Replay(t *testing.T) {
 			t.Fatalf("HAL0 did not pick up %s in the same batch: %s", item.ID, got)
 		}
 	}
-	offered := call(dutyRun, "problem_recover", doc{"id": missingProblem.ID, "action": "offer", "reason": "Replay retained result evidence"}).(contract.ProblemRecoverReply)
-	if offered.QuestionId == nil {
-		t.Fatal("HAL0 did not restore the missing human acceptance")
+	assertDelivered := func(taskID, wantRun string) {
+		t.Helper()
+		var execID string
+		err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT coalesce(delivered_state->>'executionId','') FROM task WHERE id=$1", taskID).Scan(&execID)
+		if err != nil || execID != wantRun {
+			t.Fatalf("task %s delivered_state executionId = %q, want %q (%v)", taskID, execID, wantRun, err)
+		}
 	}
-	assertOffer(*offered.QuestionId, missingRun)
+	call(dutyRun, "problem_recover", doc{"id": missingProblem.ID, "action": "offer", "reason": "Replay retained result evidence"})
+	assertDelivered(missingID, missingRun)
 	retried := call(dutyRun, "problem_recover", doc{"id": stalledProblem.ID, "action": "retry", "reason": "Replay confirmed idle session"}).(contract.ProblemRecoverReply)
 	if retried.ExecutionId == nil {
 		t.Fatal("HAL0 did not admit a bounded continuation")
 	}
-	legacy := call(dutyRun, "problem_recover", doc{"id": oldProblem.ID, "action": "offer", "reason": "Replay stranded offer and deferred blocker"}).(contract.ProblemRecoverReply)
-	if deref(legacy.QuestionId) != oldQuestion {
-		t.Fatalf("HAL0 lost the existing offer: %+v", legacy)
-	}
+	call(dutyRun, "problem_recover", doc{"id": oldProblem.ID, "action": "offer", "reason": "Replay stranded offer and deferred blocker"})
 	finish(dutyRun)
-	assertOffer(oldQuestion, oldRun)
-	t.Logf("legacy acceptance %s re-addressed, missing acceptance %s offered, and in_progress task %s retried as %s by HAL0 run %s",
-		oldQuestion, *offered.QuestionId, stalledID, *retried.ExecutionId, dutyRun)
+	assertDelivered(oldID, oldRun)
+	t.Logf("legacy acceptance %s moved to delivered, missing acceptance on %s delivered, and in_progress task %s retried as %s by HAL0 run %s",
+		oldQuestion, missingID, stalledID, *retried.ExecutionId, dutyRun)
 	t.Log("active/preparing, pending wake, hold, permission, human acceptance, and dependency exclusions checked")
 
 	// A stalled task that gets its first execution can have a later, independent stall.

@@ -411,9 +411,9 @@ func autoAcceptNonPRBotResult(q *Request, t db.Task, run db.TaskAcceptanceExecut
 	if err != nil {
 		return false, err
 	}
-	projectAuto := deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept
-	botAuto := canAutoAcceptNonPRBotResult(t, run, bot, projectAuto)
-	evidenceAuto := canAutoAcceptEvidenceOrDiagnosticTask(t, run)
+	pol := deliveryPolicyForProject(q, deref(t.ProjectID))
+	botAuto := canAutoAcceptNonPRBotResult(t, run, bot, pol.autoAccept)
+	evidenceAuto := (!pol.autoAcceptConfigured || pol.autoAccept) && canAutoAcceptEvidenceOrDiagnosticTask(t, run)
 	if !botAuto && !evidenceAuto {
 		return false, nil
 	}
@@ -438,7 +438,7 @@ func autoAcceptNonPRBotResult(q *Request, t db.Task, run db.TaskAcceptanceExecut
 	if err != nil || selected.id != run.ID {
 		return false, err
 	}
-	if botAuto && !evidenceAuto && len(selected.artifacts) == 0 {
+	if len(selected.artifacts) == 0 {
 		return false, nil
 	}
 	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), &t.ID)
@@ -1807,6 +1807,49 @@ func withdrawEarlierDeliveryConflict(q *Request, taskID string) error {
 // earlierDeliveryOffer checks the explicitly offered result against the current,
 // verified delivery. Callers check delivery and live evidence before using it.
 func earlierDeliveryOffer(q *Request, t db.Task, pr deliveryMergedPR) (bool, error) {
+	if len(t.DeliveredState) > 0 && string(t.DeliveredState) != "null" {
+		var ds taskDeliveredState
+		if json.Unmarshal(t.DeliveredState, &ds) == nil && !ds.At.IsZero() && (ds.EarlierResult || taskRequiresHuman(t)) {
+			if !deliveryRepositoryAllowed(deliveryPolicyForProject(q, deref(t.ProjectID)), pr) ||
+				ds.Delivery != nil && !sameDeliveryRef(ds.Delivery, &pr) {
+				return false, fail(409, "The selected delivery no longer matches the verified result")
+			}
+			pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
+			if err != nil {
+				return false, err
+			}
+			var selected taskAcceptanceResult
+			if ds.FailedCheckExecutionID != "" && ds.Delivery != nil {
+				latest, lErr := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+				if lErr != nil {
+					return false, lErr
+				}
+				if latest.ID != ds.FailedCheckExecutionID {
+					return false, fail(409, "The offer no longer matches the eligible result")
+				}
+				var ok bool
+				selected, ok, err = installedDeliveryFailedCheckResult(q, t, latest, pending, ds.Delivery)
+				if err == nil && !ok {
+					err = fail(409, "The offer no longer matches the eligible result")
+				}
+			} else if needsDesignSelection(t) || minorUITask(t) {
+				if ds.Delivery != nil {
+					selected, err = eligibleTaskResult(q, t.ID, ds.EarlierResult, pending, false, &pr)
+				}
+			} else {
+				selected, err = acceptanceResult(q, t.ID, ds.EarlierResult, pending, false)
+			}
+			if err != nil {
+				return false, err
+			}
+			if ds.ExecutionID != "" && (selected.id != ds.ExecutionID || !selected.matches(ds.ArtifactIds)) {
+				return false, fail(409, "The offer no longer matches the eligible result")
+			}
+			if selected.id != "" {
+				return true, nil
+			}
+		}
+	}
 	offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
 	if err != nil {
 		return false, err
@@ -1912,7 +1955,7 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 	if pr.Release != "" {
 		summary = fmt.Sprintf("PR #%d (%s) merged and delivered (%s)", pr.Number, pr.Repo, pr.Release)
 	}
-	if err := markTaskDelivered(q, taskID, selected.id, selected.artifacts, summary, &pr, "", ""); err != nil {
+	if err := markTaskDelivered(q, taskID, selected.id, selected.artifacts, summary, earlier, &pr, "", ""); err != nil {
 		return false, err
 	}
 	if t.State == db.TaskStateQueued || t.State == db.TaskStateInProgress {

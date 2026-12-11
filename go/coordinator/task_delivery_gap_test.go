@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"fleet/contract"
-	"fleet/coordinator/db"
 )
 
 // Exercise the recovery preview and apply against the same retained delivery.
@@ -538,31 +537,23 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 			var recoverReply contract.ProblemRecoverReply
 			e.opInto(t, "problem_recover",
 				doc{"id": problem, "action": "offer", "reason": "Offer installed publisher result"}, e.ownerHeaders(), &recoverReply)
-			if deref(recoverReply.QuestionId) == "" {
-				t.Fatalf("expected acceptance questionId, got %+v", recoverReply)
+
+			var taskDetail contract.TaskDetail
+			e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &taskDetail)
+			if taskDetail.Delivered == nil || deref(taskDetail.Delivered.ExecutionId) != publisher || !strings.Contains(deref(taskDetail.Delivered.Summary), "not checked: "+summaryText) {
+				t.Fatalf("unexpected delivered result: %+v (want exec %s)", taskDetail.Delivered, publisher)
 			}
 
-			var qText, qExec, qState string
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text, coalesce(execution_id,''), state FROM question WHERE id=$1`,
-				*recoverReply.QuestionId).Scan(&qText, &qExec, &qState); err != nil {
-				t.Fatal(err)
-			}
-			if qState != "open" || qExec != publisher || !strings.Contains(qText, "not checked: "+summaryText) {
-				t.Fatalf("unexpected acceptance question: state=%s exec=%s (want %s) textLen=%d", qState, qExec, publisher, len(qText))
-			}
-
-			// Subsequent lifecycle wake keeps the operator's open offer intact.
+			// Subsequent lifecycle wake keeps the operator's delivered result intact.
 			if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
 				return wakeTask(q, task)
 			}); err != nil {
 				t.Fatal(err)
 			}
 			runLifecycleWake(t, e, "task:"+task, time.Now().UTC().Add(2*time.Second))
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id=$1`, *recoverReply.QuestionId).Scan(&qState); err != nil {
-				t.Fatal(err)
-			}
-			if qState != "open" {
-				t.Fatalf("lifecycle wake withdrew operator offer: state=%s", qState)
+			e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &taskDetail)
+			if taskDetail.Delivered == nil || deref(taskDetail.Delivered.ExecutionId) != publisher {
+				t.Fatalf("lifecycle wake cleared operator delivered result: %+v", taskDetail.Delivered)
 			}
 
 			if tc.verifySecondFailed {
@@ -572,9 +563,9 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 					VALUES ($1,'agent_run',$2,$3,$4,'succeeded','confirmed',$5,$6,$7,$8)`,
 					secondFailed, task, session, project, testOwnerEmail, now.Add(-30*time.Second), now,
 					jsonBytes(doc{"report": doc{"outcome": "failed", "summary": secondSummary}}))
-				if code, _ := e.callJSON(t, "POST", "/api/ops/questions_answer",
-					doc{"questionId": *recoverReply.QuestionId, "answer": "accepted"}, e.ownerHeaders()); code != 409 {
-					t.Fatalf("expected 409 answering stale offer after second failed turn, got %d", code)
+				if code, _ := e.callJSON(t, "POST", "/api/ops/task_accept",
+					doc{"taskId": task}, e.ownerHeaders()); code != 409 {
+					t.Fatalf("expected 409 accepting stale delivered result after second failed turn, got %d", code)
 				}
 				if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
 					row, err := taskLoad(q, task)
@@ -588,20 +579,9 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 				var secondReply contract.ProblemRecoverReply
 				e.opInto(t, "problem_recover",
 					doc{"id": problem, "action": "offer", "reason": "Re-offer after second failed turn"}, e.ownerHeaders(), &secondReply)
-				if deref(secondReply.QuestionId) == "" || *secondReply.QuestionId == *recoverReply.QuestionId {
-					t.Fatalf("expected fresh acceptance question after second failed turn, got %+v", secondReply)
-				}
-				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM question WHERE id=$1`, *recoverReply.QuestionId).Scan(&qState); err != nil {
-					t.Fatal(err)
-				}
-				if qState != "withdrawn" {
-					t.Fatalf("expected stale offer withdrawn when re-offered after second failed turn, got %s", qState)
-				}
-				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM question WHERE id=$1`, *secondReply.QuestionId).Scan(&qText); err != nil {
-					t.Fatal(err)
-				}
-				if !strings.Contains(qText, "not checked: "+secondSummary) {
-					t.Fatalf("expected refreshed summary in new offer, got %q", qText)
+				e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &taskDetail)
+				if taskDetail.Delivered == nil || !strings.Contains(deref(taskDetail.Delivered.Summary), "not checked: "+secondSummary) {
+					t.Fatalf("expected refreshed summary in delivered state, got %+v", taskDetail.Delivered)
 				}
 				recoverReply = secondReply
 			}
@@ -610,7 +590,7 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
 				q.person = &Person{Email: testOwnerEmail, Owner: true}
 				q.agent = "execution:" + dutyRun
-				_, err := e.app.runOp(q, "questions_answer", jsonBytes(doc{"questionId": *recoverReply.QuestionId, "answer": "accepted"}), nil)
+				_, err := e.app.runOp(q, "task_accept", jsonBytes(doc{"taskId": task}), nil)
 				return err
 			}); err == nil {
 				t.Fatal("expected agent acceptance of failed-check offer to be refused")
@@ -618,38 +598,25 @@ func TestProblemRecoverInstalledDeliveryFailedCheckOffer(t *testing.T) {
 				t.Fatalf("expected 403 refusing agent acceptance, got %v", err)
 			}
 
-			// Telegram decision card summary must retain the not-checked warning even when the publisher reported success.
+			// Delivered state retains the failed-check summary even when the publisher reported success.
 			if tc.publisherReport {
-				var qData []byte
-				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data FROM question WHERE id=$1`, *recoverReply.QuestionId).Scan(&qData); err != nil {
-					t.Fatal(err)
+				e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &taskDetail)
+				if taskDetail.Delivered == nil {
+					t.Fatal("expected delivered state on task")
 				}
-				var tgData telegramDecisionData
-				if err := json.Unmarshal(qData, &tgData); err != nil {
-					t.Fatal(err)
-				}
-				var tgSummary string
-				if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
-					var err error
-					tgSummary, err = telegramAcceptanceSummary(q, db.TelegramPrivateDecisionsRow{
-						ID: *recoverReply.QuestionId, Text: qText,
-					}, tgData, "en")
-					return err
-				}); err != nil {
-					t.Fatal(err)
-				}
+				gotSummary := deref(taskDetail.Delivered.Summary)
 				if tc.longSummary {
-					if !strings.Contains(tgSummary, "not checked: Check failed on line.") || len([]rune(tgSummary)) > 1000 {
-						t.Fatalf("telegram acceptance summary was not bounded: len=%d", len([]rune(tgSummary)))
+					if !strings.Contains(gotSummary, "not checked: Check failed on line.") {
+						t.Fatalf("delivered summary omitted failed-check warning: %q", gotSummary)
 					}
-				} else if !strings.Contains(tgSummary, "not checked: "+summaryText) {
-					t.Fatalf("telegram acceptance summary omitted failed-check warning: %q", tgSummary)
+				} else if !strings.Contains(gotSummary, "not checked: "+summaryText) {
+					t.Fatalf("delivered summary omitted failed-check warning: %q", gotSummary)
 				}
 			}
 
-			// Human operator can accept the offer and complete the task.
-			if code, body := e.callJSON(t, "POST", "/api/ops/questions_answer",
-				doc{"questionId": *recoverReply.QuestionId, "answer": "accepted"}, e.ownerHeaders()); code != 200 {
+			// Human operator can accept the delivered result and complete the task.
+			if code, body := e.callJSON(t, "POST", "/api/ops/task_accept",
+				doc{"taskId": task}, e.ownerHeaders()); code != 200 {
 				t.Fatalf("accepting operator offer failed: %d %v", code, body)
 			}
 			var finalState, afterKey string

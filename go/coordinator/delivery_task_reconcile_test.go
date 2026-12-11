@@ -401,17 +401,17 @@ func TestArchivedTaskDeliveryAfterWorkerExit(t *testing.T) {
 				settleStartupTasks(e.ctx, e.app)
 				runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
 				e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &task)
+				if task.Delivered == nil || deref(task.Delivered.ExecutionId) != run || !slices.Contains(task.Delivered.ArtifactIds, required) {
+					t.Fatalf("delivered state did not retain the publisher and required original: %+v", task.Delivered)
+				}
 				var open int
 				for _, question := range task.Questions {
 					if question.Kind == "acceptance" && question.State == "open" {
 						open++
-						if deref(question.ExecutionId) != run || !slices.Contains(jsonStrings(question.ArtifactIds), required) {
-							t.Fatalf("offer did not retain the publisher and required original: %+v", question)
-						}
 					}
 				}
-				if task.NextAction == nil || task.NextAction.Reference != first || open != 1 {
-					t.Fatalf("replay changed the open offer %s: %+v, %d open", first, task.NextAction, open)
+				if task.NextAction == nil || task.NextAction.Reference != first || open != 0 {
+					t.Fatalf("replay changed delivered state %s: %+v, %d open acceptance questions", first, task.NextAction, open)
 				}
 				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 					row, err := taskLoad(q, id)
@@ -565,18 +565,18 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				e.opInto(t, "task_request_acceptance", map[string]any{"taskId": id, "text": "Review my result"}, headers, &question)
 				return question
 			}
-			open := func() contract.QuestionRow {
+			open := func() contract.TaskDeliveredState {
 				t.Helper()
 				task := get()
-				if task.State != "waiting" || deref(task.WaitReason) != awaitingResult {
-					t.Fatalf("task state = %s (%s), want waiting (%s)", task.State, deref(task.WaitReason), awaitingResult)
+				if task.State != "waiting" || task.Delivered == nil {
+					t.Fatalf("task state = %s (%s) delivered=%+v, want waiting with delivered state", task.State, deref(task.WaitReason), task.Delivered)
 				}
 				var result contract.QuestionsListReply
 				e.opInto(t, "questions_list", map[string]any{"taskId": id, "state": "open", "kind": "acceptance"}, headers, &result)
-				if len(result.Questions) != 1 {
-					t.Fatalf("want one open acceptance question, got %+v", result.Questions)
+				if len(result.Questions) != 0 {
+					t.Fatalf("want no open acceptance question, got %+v", result.Questions)
 				}
-				return result.Questions[0]
+				return *task.Delivered
 			}
 			retain := func(pr deliveryMergedPR) {
 				t.Helper()
@@ -634,7 +634,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				original = offer()
 			}
 			if tc.rejected {
-				e.opInto(t, "questions_answer", doc{"questionId": original.Id, "answer": "rejected"}, e.ownerHeaders(), &contract.QuestionRow{})
+				e.opInto(t, "task_reopen", doc{"taskId": id, "reason": "rejected"}, e.ownerHeaders(), &contract.TaskReopenReply{})
 			}
 			if tc.liveCheck {
 				// Generic success after the delivery timestamp cannot satisfy a named live check.
@@ -884,8 +884,8 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 			}
 			if tc.earlierReport {
 				first := open()
-				if deref(first.ExecutionId) != "verified-"+id || !slices.Equal(jsonStrings(first.ArtifactIds), []string{earlierArtifact}) {
-					t.Fatalf("offer did not select the verification run and its artifact: %+v", first)
+				if deref(first.ExecutionId) != "verified-"+id || !slices.Equal(first.ArtifactIds, []string{earlierArtifact}) {
+					t.Fatalf("delivered state did not select the verification run and its artifact: %+v", first)
 				}
 				for range 2 {
 					settleStartupTasks(e.ctx, e.app)
@@ -893,8 +893,8 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 						t.Fatal(err)
 					}
 					runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
-					if got := open(); got.Id != first.Id || deref(got.ExecutionId) != "verified-"+id {
-						t.Fatalf("startup or replay changed the verified offer: %+v", got)
+					if got := open(); deref(got.ExecutionId) != "verified-"+id {
+						t.Fatalf("startup or replay changed the verified delivered state: %+v", got)
 					}
 				}
 				var withdrawn string
@@ -902,11 +902,11 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					t.Fatalf("legacy question state = %q, err = %v", withdrawn, err)
 				}
 				exec(t, `UPDATE execution SET data=data||'{"report":{"outcome":"failed"}}' WHERE id=$1`, "watch-"+id)
-				if status, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": first.Id, "answer": "accepted"}, headers); status != 409 {
+				if status, body := e.callJSON(t, "POST", "/api/ops/task_accept", doc{"taskId": id}, headers); status != 409 {
 					t.Fatalf("contradictory report should fence acceptance: %d %s", status, body)
 				}
 				exec(t, "UPDATE execution SET data=data-'report' WHERE id=$1", "watch-"+id)
-				e.opInto(t, "question_answer", doc{"questionId": first.Id, "answer": "accepted"}, headers, &contract.QuestionRow{})
+				e.opInto(t, "task_accept", doc{"taskId": id}, headers, &contract.TaskAcceptReply{})
 				if got := get(); got.State != "completed" || deref(got.AcceptedBy) != testOwnerEmail {
 					t.Fatalf("earlier result was not settled through acceptance: %+v", got.NextAction)
 				}
@@ -923,17 +923,19 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 			}
 			retain(pr) // Identical provider evidence is idempotent.
 			if tc.rejected {
-				if task := get(); task.State == "completed" || questionCount() != 0 {
+				if task := get(); task.State == "completed" || task.Delivered != nil || questionCount() != 0 {
 					t.Fatalf("rejected result was reoffered or accepted: %+v", task)
 				}
 				assertTaskRecoveryProblem(t, e, id, "delivery", "previously rejected")
 				return
 			}
 			if tc.humanOffer {
-				if got := open(); original.Id != "" && got.Id != original.Id {
-					t.Fatalf("reconciliation replaced the same result offer: %s, want %s", got.Id, original.Id)
+				got := open()
+				if original.ExecutionId != nil && deref(got.ExecutionId) != *original.ExecutionId {
+					t.Fatalf("reconciliation replaced the same result offer: %q, want %q", deref(got.ExecutionId), *original.ExecutionId)
 				}
-				assertPilotQCards(1)
+				// Owner decision 2026-12-09 (T-FLT-756): acceptance is not a Telegram question card.
+				assertPilotQCards(0)
 				return
 			}
 			task := get()
@@ -997,10 +999,6 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					e.opInto(t, "task_get", doc{"taskId": id}, headers, &task)
 					return task
 				}
-				answer := func(question, option string) {
-					t.Helper()
-					e.opInto(t, "question_answer", doc{"questionId": question, "answer": option}, headers, &contract.QuestionRow{})
-				}
 				var offer string
 				if tc.selectEarlier {
 					write(func(q *Request) error {
@@ -1053,7 +1051,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					}
 				}
 				if tc.wantRecovery == "" {
-					answer(offer, "accepted")
+					e.opInto(t, "task_accept", doc{"taskId": id}, headers, &contract.TaskAcceptReply{})
 					task := get()
 					if task.State != "completed" || deref(task.AcceptedBy) != testOwnerEmail ||
 						len(task.AcceptedArtifactIds) != 1 || task.AcceptedArtifactIds[0] != artifact {
@@ -1127,8 +1125,8 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 			decision, err = askQuestionAs(q, legacyDeliveryQuestion(task, "The task has an ambiguous delivery."))
 			return err
 		})
-		accept := doc{"questionId": offer, "answer": "accepted"}
-		if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", accept, headers); code != 409 {
+		accept := doc{"taskId": id}
+		if code, body := e.callJSON(t, "POST", "/api/ops/task_accept", accept, headers); code != 409 {
 			t.Fatalf("acceptance with old decision: %d %s", code, body)
 		}
 		write(func(q *Request) error {
@@ -1151,7 +1149,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				t.Fatalf("stale delivery decision remains %s", question.State)
 			}
 		}
-		e.opInto(t, "question_answer", accept, headers, &contract.QuestionRow{})
+		e.opInto(t, "task_accept", accept, headers, &contract.TaskAcceptReply{})
 		task = get()
 		if task.State != "completed" || deref(task.AcceptedBy) != testOwnerEmail ||
 			len(task.AcceptedArtifactIds) != 1 || task.AcceptedArtifactIds[0] != artifact {

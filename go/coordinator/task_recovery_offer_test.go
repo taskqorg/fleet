@@ -211,32 +211,19 @@ func TestProblemRecoverOfferAcceptance(t *testing.T) {
 				t.Fatal(err)
 			}
 			offered := reply.(contract.ProblemRecoverReply)
-			if offered.Problem.State != "closed" || offered.QuestionId == nil {
-				t.Fatalf("recovery did not close the Problem and retain the offer: %+v", offered)
-			}
-			var question contract.QuestionRow
-			for _, row := range task.Questions {
-				if row.Id == *offered.QuestionId {
-					question = row
-					break
-				}
-			}
-			if deref(question.ExecutionId) != run || !slices.Equal(jsonStrings(question.ArtifactIds), []string{artifactID}) {
-				t.Fatalf("wrong result provenance: %+v", question)
+			if offered.Problem.State != "closed" {
+				t.Fatalf("recovery did not close the Problem: %+v", offered)
 			}
 			if tc.accepted {
 				if task.State != "completed" || deref(task.AcceptedBy) != "fleet" || !slices.Equal(task.AcceptedArtifactIds, []string{artifactID}) ||
-					question.State != "answered" || deref(question.Answer) != "accepted" || len(open.Questions) != 0 {
-					t.Fatalf("want completed task and answered receipt without an open card, got %s, %+v, %d open", task.State, question, len(open.Questions))
+					len(open.Questions) != 0 {
+					t.Fatalf("want completed task without an open card, got %s, acceptedBy=%q, artifacts=%v, %d open", task.State, deref(task.AcceptedBy), task.AcceptedArtifactIds, len(open.Questions))
 				}
 				return
 			}
-			var humanOnly bool
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data ? 'humanOnly' FROM question WHERE id=$1`, question.Id).Scan(&humanOnly); err != nil {
-				t.Fatal(err)
-			}
-			if humanOnly || task.State == "completed" || len(open.Questions) != 1 || open.Questions[0].Id != question.Id {
-				t.Fatalf("want an open offer, got humanOnly=%t, task %s, offers %+v", humanOnly, task.State, open.Questions)
+			if task.State == "completed" || task.Delivered == nil || deref(task.Delivered.ExecutionId) != run ||
+				!slices.Equal(task.Delivered.ArtifactIds, []string{artifactID}) || len(open.Questions) != 0 {
+				t.Fatalf("want delivered state without open acceptance question, got task %s, delivered=%+v, offers=%+v", task.State, task.Delivered, open.Questions)
 			}
 		})
 	}

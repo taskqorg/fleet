@@ -84,7 +84,7 @@ func TestAgentRequestTaskAcceptance(t *testing.T) {
 				var prior contract.QuestionRow
 				e.opInto(t, "task_request_acceptance", doc{"taskId": taskID}, headers, &prior)
 				if tc.rejected {
-					e.opInto(t, "questions_answer", doc{"questionId": prior.Id, "answer": "rejected"}, headers, &contract.QuestionRow{})
+					e.opInto(t, "task_reopen", doc{"taskId": taskID, "reason": "rejected"}, headers, &contract.TaskReopenReply{})
 				}
 			}
 			var reply any
@@ -122,8 +122,8 @@ func TestAgentRequestTaskAcceptance(t *testing.T) {
 					t.Fatalf("want settled acceptance, got question %s/%s, task %s with artifacts %v and %d open questions",
 						question.State, deref(question.Answer), task.State, task.AcceptedArtifactIds, len(open.Questions))
 				}
-			} else if question.State != "open" || task.State == "completed" || len(open.Questions) != 1 || open.Questions[0].Id != question.Id {
-				t.Fatalf("want an open offer for people, got question %s, task %s and %d open questions", question.State, task.State, len(open.Questions))
+			} else if question.State != "delivered" || task.State == "completed" || task.Delivered == nil || len(open.Questions) != 0 {
+				t.Fatalf("want delivered state without an open question, got question %s, task %s, delivered %+v and %d open questions", question.State, task.State, task.Delivered, len(open.Questions))
 			}
 		})
 	}
@@ -304,8 +304,8 @@ func TestNonPRBotDiagnosticSettlementPostgres(t *testing.T) {
 				if task.State != "completed" || !slices.Equal(task.AcceptedArtifactIds, []string{currentArtifact}) {
 					t.Fatalf("reconciled task settled as %s with artifacts %v", task.State, task.AcceptedArtifactIds)
 				}
-			} else if task.State != "waiting" || len(questions.Questions) != 1 {
-				t.Fatalf("manual result settled as %s with %d acceptance questions", task.State, len(questions.Questions))
+			} else if task.State != "waiting" || task.Delivered == nil || len(questions.Questions) != 0 {
+				t.Fatalf("manual result settled as %s with delivered %+v and %d acceptance questions", task.State, task.Delivered, len(questions.Questions))
 			}
 		})
 	}

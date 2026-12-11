@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
@@ -69,9 +70,29 @@ func TestClassifyQuestion(t *testing.T) {
 			want: questionClassOwnerDecision,
 		},
 		{
-			name: "explicit information honored",
+			name:     "explicit information honored",
 			explicit: questionClassInformation, kind: "operator_decision", askedBy: "execution:1", options: []string{"a", "b"},
 			want: questionClassInformation,
+		},
+		{
+			name:     "caller cannot force owner_action on bare agent_question",
+			explicit: questionClassOwnerAction, kind: "agent_question", askedBy: "execution:1",
+			want: questionClassInformation,
+		},
+		{
+			name: "bare agent_question without options is information",
+			kind: "agent_question", askedBy: "execution:1",
+			want: questionClassInformation,
+		},
+		{
+			name: "agent_question with two explicit options is owner_decision",
+			kind: "agent_question", askedBy: "execution:1", options: []string{"Keep", "Drop"},
+			want: questionClassOwnerDecision,
+		},
+		{
+			name: "problem escalation is owner_decision",
+			kind: "operator_decision", askedBy: "fleet", data: map[string]any{"problemId": "prob-1"},
+			want: questionClassOwnerDecision,
 		},
 	}
 	for _, tc := range cases {
@@ -147,5 +168,68 @@ func TestCanAutoAcceptEvidenceOrDiagnosticTask(t *testing.T) {
 	}
 	if canAutoAcceptEvidenceOrDiagnosticTask(prTask, run) {
 		t.Fatalf("expected PR task not to auto-accept as evidence-only")
+	}
+}
+
+func TestTaskAcceptRefusesUndeliveredAndStaleSnapshotAndReopenRecordsRejection(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	headers := e.ownerHeaders()
+
+	taskID, sessionID, runID := newID(), newID(), newID()
+	lifecycleTask(t, e, taskID, sessionID, runID, "succeeded")
+	lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"acceptance":"human"}' WHERE id=$1`, taskID)
+	lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded","summary":"Ready"}}' WHERE id=$1`, runID)
+	artID := newID()
+	lifecycleSQL(t, e, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,task_id,execution_id,state)
+		VALUES($1,'prod','hash1',5,'text/plain','out.txt',$2,$3,'stored')`, artID, taskID, runID)
+
+	// Undelivered task cannot be accepted.
+	if code, body := e.callJSON(t, "POST", "/api/ops/task_accept", doc{"taskId": taskID}, headers); code != 409 {
+		t.Fatalf("expected 409 accepting undelivered task, got %d: %v", code, body)
+	}
+
+	// Deliver the result (no open acceptance question).
+	e.opInto(t, "task_request_acceptance", doc{"taskId": taskID}, headers, &contract.QuestionRow{})
+	var detail contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": taskID}, headers, &detail)
+	if detail.Delivered == nil || deref(detail.Delivered.ExecutionId) != runID {
+		t.Fatalf("expected delivered state for %s, got %+v", runID, detail.Delivered)
+	}
+
+	// Pending work blocks accepting the stale delivered snapshot.
+	pendingRun := newID()
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,directed_by,started_at)
+		VALUES($1,'agent_run','running','confirmed',$2,$3,$4,now())`, pendingRun, taskID, sessionID, testOwnerEmail)
+	if code, body := e.callJSON(t, "POST", "/api/ops/task_accept", doc{"taskId": taskID}, headers); code != 409 {
+		t.Fatalf("expected 409 accepting delivered task with pending work, got %d: %v", code, body)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET state='failed',ended_at=now() WHERE id=$1`, pendingRun)
+
+	// Reopening clears delivered_state and records rejection so the same execution is not immediately re-offered.
+	var reopened contract.TaskReopenReply
+	e.opInto(t, "task_reopen", doc{"taskId": taskID, "reason": "Needs revision"}, headers, &reopened)
+	if reopened.State != contract.TaskStateInProgress {
+		t.Fatalf("reopened state = %s, want in_progress", reopened.State)
+	}
+	var afterReopen contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": taskID}, headers, &afterReopen)
+	if afterReopen.Delivered != nil {
+		t.Fatalf("reopened task still has delivered state: %+v", afterReopen.Delivered)
+	}
+	var rejectedExecs []string
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		rows, err := q.db().TaskDeliveryRejections(q.ctx(), &taskID)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			rejectedExecs = append(rejectedExecs, r.ExecutionID)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rejectedExecs) == 0 || rejectedExecs[0] != runID {
+		t.Fatalf("expected TaskDeliveryRejections to include reopened execution %s, got %v", runID, rejectedExecs)
 	}
 }

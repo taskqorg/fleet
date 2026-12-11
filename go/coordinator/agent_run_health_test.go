@@ -320,7 +320,7 @@ func TestRunWorkAcknowledgeTurnsKeepDeliveredResult(t *testing.T) {
 	head, digest := strings.Repeat("a", 40), strings.Repeat("b", 64)
 	task, session, worker := newID(), newID(), newID()
 	lifecycleTask(t, e, task, session, worker, "running")
-	lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"visualImpact":"nonvisual"}',
+	lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"visualImpact":"nonvisual","acceptance":"human"}',
 		result_destination='Fleet artifact attached to this task (report-only; no merge request).' WHERE id=$1`, task)
 	finish := func(run string) {
 		t.Helper()
@@ -400,12 +400,11 @@ func TestRunWorkAcknowledgeTurnsKeepDeliveredResult(t *testing.T) {
 	runLifecycleWake(t, e, "task:"+task, time.Now().Add(time.Second))
 	var waitReason *string
 	var offered string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.wait_reason, coalesce((SELECT q.execution_id FROM question q
-		WHERE q.task_id=t.id AND q.kind='acceptance' AND q.state='open' LIMIT 1),'') FROM task t WHERE t.id=$1`, task).Scan(&waitReason, &offered); err != nil {
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.wait_reason, coalesce(t.delivered_state->>'executionId','') FROM task t WHERE t.id=$1`, task).Scan(&waitReason, &offered); err != nil {
 		t.Fatal(err)
 	}
 	if offered != report || deref(waitReason) == awaitingRecovery {
-		t.Fatalf("acceptance offers %q (want the report run %q), wait reason %q", offered, report, deref(waitReason))
+		t.Fatalf("delivered state offers %q (want the report run %q), wait reason %q", offered, report, deref(waitReason))
 	}
 }
 

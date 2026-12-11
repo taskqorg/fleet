@@ -307,12 +307,13 @@ func TestPrimaryTaskPipelineHTTP(t *testing.T) {
 		if run.State != "succeeded" || deref(run.TaskId) != task.Id || run.ParentExecutionId != nil || run.CanonicalResult == nil {
 			t.Fatalf("expected a primary run with a canonical result, got state=%s task=%v parent=%v result=%+v", run.State, run.TaskId, run.ParentExecutionId, run.CanonicalResult)
 		}
-		offers := questions("acceptance")
-		if len(offers) != 1 || deref(offers[0].ExecutionId) != id || !slices.Equal(jsonStrings(offers[0].ArtifactIds), []string{run.CanonicalResult.Artifact.ArtifactId}) {
+		var td contract.TaskDetail
+		e.opInto(t, "task_get", doc{"taskId": task.Id}, owner, &td)
+		if td.Delivered == nil || deref(td.Delivered.ExecutionId) != id || !slices.Equal(td.Delivered.ArtifactIds, []string{run.CanonicalResult.Artifact.ArtifactId}) {
 			status, reply := e.callJSON(t, "POST", "/api/ops/task_request_acceptance", doc{"taskId": task.Id}, owner)
-			t.Fatalf("wrong pipeline result offer: %+v, explicit request=%d %v; expected %s", offers, status, reply, run.CanonicalResult.Artifact.ArtifactId)
+			t.Fatalf("wrong pipeline result delivered state: %+v, explicit request=%d %v; expected %s", td.Delivered, status, reply, run.CanonicalResult.Artifact.ArtifactId)
 		}
-		return offers[0].Id
+		return deref(td.Delivered.ExecutionId)
 	}
 	success := rerun(launch.RunId, "all", "rerun-failed-primary")
 	tick(success.RunId)
@@ -348,8 +349,10 @@ func TestPrimaryTaskPipelineHTTP(t *testing.T) {
 	if currentOffer == previousOffer {
 		t.Fatal("rerun replaced the artifact's offered execution in place")
 	}
-	for range 2 {
-		e.opInto(t, "questions_answer", doc{"questionId": currentOffer, "answer": "accepted"}, owner, &contract.QuestionRow{})
+	var accepted contract.TaskAcceptReply
+	e.opInto(t, "task_accept", doc{"taskId": task.Id}, owner, &accepted)
+	if accepted.State != contract.TaskStateCompleted {
+		t.Fatalf("pipeline task did not complete on accept: %+v", accepted)
 	}
 }
 

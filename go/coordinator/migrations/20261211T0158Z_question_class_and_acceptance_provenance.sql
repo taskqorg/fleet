@@ -23,12 +23,45 @@ UPDATE question SET class = CASE
     OR kind = 'rating'
     THEN 'owner_decision'
   WHEN asked_by = 'fleet' AND kind = 'operator_decision' THEN 'information'
-  ELSE 'owner_decision'
-END;
+  WHEN options IS NOT NULL AND jsonb_typeof(options) = 'array' AND jsonb_array_length(options) >= 2 THEN 'owner_decision'
+  ELSE 'information'
+END
+WHERE class IS NOT NULL;
 
 ALTER TABLE task
   ADD COLUMN IF NOT EXISTS delivered_state jsonb,
   ADD COLUMN IF NOT EXISTS acceptance_evidence jsonb;
+
+-- Transfer any open legacy acceptance questions onto task.delivered_state before withdrawing them.
+UPDATE task t
+SET delivered_state = jsonb_strip_nulls(jsonb_build_object(
+      'at', q.asked_at,
+      'executionId', q.execution_id,
+      'artifactIds', q.data->'artifactIds',
+      'summary', q.text,
+      'delivery', q.data->'delivery',
+      'failedCheckExecutionId', q.data->>'failedCheckExecutionId',
+      'failedCheckSummary', q.data->>'failedCheckSummary'
+    )),
+    wait_reason = CASE WHEN t.state = 'waiting' THEN 'delivered' ELSE t.wait_reason END
+FROM (
+  SELECT DISTINCT ON (task_id) task_id, asked_at, execution_id, text, data
+  FROM question
+  WHERE kind = 'acceptance' AND state = 'open' AND task_id IS NOT NULL AND tombstoned_at IS NULL
+  ORDER BY task_id, seq DESC
+) q
+WHERE t.id = q.task_id
+  AND t.delivered_state IS NULL
+  AND t.state NOT IN ('completed', 'cancelled', 'failed')
+  AND t.tombstoned_at IS NULL;
+
+UPDATE question
+SET state = 'withdrawn',
+    updated_at = now(),
+    data = coalesce(data, '{}'::jsonb) || jsonb_build_object(
+      'withdrawal', jsonb_build_object('actor', 'fleet', 'reason', 'Migrated acceptance offer to task delivered state (owner decision 2026-12-09)')
+    )
+WHERE kind = 'acceptance' AND state = 'open' AND tombstoned_at IS NULL;
 
 CREATE INDEX IF NOT EXISTS task_delivered_open
   ON task(updated_at DESC)

@@ -608,7 +608,11 @@ ORDER BY seq DESC;
 -- name: TaskDeliveryRejections :many
 SELECT coalesce(execution_id,'')::text AS execution_id,data,answered_at
 FROM question
-WHERE task_id=$1 AND kind='acceptance' AND state='answered' AND answer='rejected';
+WHERE task_id=$1 AND kind='acceptance' AND state='answered' AND answer='rejected'
+UNION ALL
+SELECT coalesce(value->>'executionId','')::text AS execution_id,coalesce(value,'{}'::jsonb) AS data,at AS answered_at
+FROM audit_log
+WHERE target=$1 AND field='task_reopened' AND coalesce(value->>'executionId','') <> '';
 
 -- name: TaskStoredArtifactNames :many
 SELECT coalesce(legacy_id,id)::text AS id,name

@@ -1090,7 +1090,7 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		if selErr != nil {
 			return false, selErr
 		}
-		if err := markTaskDelivered(q, t.ID, selected.id, selected.artifacts, "", selected.delivery, "", ""); err != nil {
+		if err := markTaskDelivered(q, t.ID, selected.id, selected.artifacts, "", false, selected.delivery, "", ""); err != nil {
 			return false, err
 		}
 		if task.State == db.TaskStateInProgress {
@@ -1567,39 +1567,20 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	if t.AutoAccept {
 		return autoAcceptRequestedResult(q, t, ask, ids, open, delivery)
 	}
-	if err := markTaskDelivered(q, t.ID, selected.id, ids, body, delivery, t.FailedCheckExecutionID, t.FailedCheckSummary); err != nil {
+	// Owner decision 2026-12-09 (T-FLT-756): acceptance is recorded on task.delivered_state, never as an open question.
+	if err := markTaskDelivered(q, t.ID, selected.id, ids, body, t.EarlierResult, delivery, t.FailedCheckExecutionID, t.FailedCheckSummary); err != nil {
 		return "", err
 	}
-	for _, question := range open {
-		var data questionData
-		decodeErr := error(nil)
-		if len(question.Data) > 0 {
-			decodeErr = json.Unmarshal(question.Data, &data)
+	if len(open) > 0 {
+		superseded := make([]string, 0, len(open))
+		for _, question := range open {
+			superseded = append(superseded, question.ID)
 		}
-		if decodeErr == nil && deref(question.ExecutionID) == selected.id && data.EarlierResult == t.EarlierResult &&
-			data.FailedCheckExecutionID == t.FailedCheckExecutionID {
-			if delivery != nil && selected.matches(data.ArtifactIds) {
-				if data.Delivery == nil {
-					return question.ID, q.db().TaskAcceptanceRecordDelivery(q.ctx(), db.TaskAcceptanceRecordDeliveryParams{
-						ID: question.ID, Delivery: jsonBytes(delivery),
-					})
-				}
-				if sameDeliveryRef(data.Delivery, delivery) {
-					return question.ID, nil
-				}
-			}
-			if delivery == nil && slices.Equal(data.ArtifactIds, ids) {
-				if data.Delivery != nil {
-					return question.ID, nil
-				}
-				return question.ID, q.db().TaskAcceptanceAskAgain(q.ctx(), db.TaskAcceptanceAskAgainParams{ID: question.ID, Text: body, ArtifactIds: jsonBytes(ids), AskedBy: &askedBy})
-			}
-		}
-		if err := questionsWithdraw(q, []string{question.ID}); err != nil {
+		if err := questionsWithdrawReason(q, superseded, "Replaced by task delivered state (owner decision 2026-12-09)"); err != nil {
 			return "", err
 		}
 	}
-	return askQuestionAs(q, ask)
+	return "", nil
 }
 
 func automaticOfferMaySupersede(raw json.RawMessage) error {
@@ -2025,7 +2006,18 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		}
 		if cur.Kind == db.QuestionKindAcceptance {
 			if answer == "accepted" {
-				if err := acceptTaskResult(q, t, by, data.ArtifactIds); err != nil {
+				liveCheck := ""
+				if taskRow, loadErr := taskLoad(q, t); loadErr == nil {
+					if lc, lcErr := taskLiveCheck(taskRow); lcErr == nil && lc != "" {
+						if data.FailedCheckExecutionID != "" {
+							liveCheck = "not checked: " + data.FailedCheckSummary
+						} else if data.Delivery != nil {
+							liveCheck = "verified"
+						}
+					}
+				}
+				ev := buildAcceptanceEvidence(q, by, "", data.Delivery, liveCheck, "")
+				if err := acceptTaskResultWithEvidence(q, t, by, data.ArtifactIds, ev); err != nil {
 					return nil, err
 				}
 			}
@@ -3100,13 +3092,30 @@ func init() {
 			return none, err
 		}
 		if qid == "" {
+			updated, loadErr := taskLoad(q, t.ID)
+			if loadErr != nil {
+				return none, loadErr
+			}
 			nowText := timeText(time.Now().UTC())
-			return contract.QuestionRow{
+			row := contract.QuestionRow{
 				Id: t.ID, Kind: contract.QuestionKindAcceptance, Class: ptr(contract.QuestionClassInformation),
 				ProjectId: t.ProjectID, TaskId: &t.ID, Text: "Accept the result of: " + t.Title,
-				AskedBy: ptr(actor(q, "operator")), AskedAt: nowText, State: "answered",
-				Answer: ptr("accepted"), AnsweredBy: ptr("fleet"), AnsweredAt: &nowText,
-			}, nil
+				AskedBy: ptr(actor(q, "operator")), AskedAt: nowText, State: "delivered",
+			}
+			if updated.State == db.TaskStateCompleted {
+				row.State = "answered"
+				row.Answer = ptr("accepted")
+				row.AnsweredBy = updated.AcceptedBy
+				row.AnsweredAt = optTime(updated.AcceptedAt)
+				row.ArtifactIds = jsonBytes(updated.AcceptedArtifactIds)
+				if latest, lErr := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID}); lErr == nil && latest.ID != "" {
+					row.ExecutionId = &latest.ID
+				}
+			} else if ds := deliveredStateOut(updated.DeliveredState); ds != nil {
+				row.ExecutionId = ds.ExecutionId
+				row.ArtifactIds = jsonBytes(ds.ArtifactIds)
+			}
+			return row, nil
 		}
 		return questionRow(q, id, qid)
 	})

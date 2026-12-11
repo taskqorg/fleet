@@ -715,19 +715,16 @@ func TestBotManagedTaskAcceptanceRoutesToPeople(t *testing.T) {
 			offer.Kind, deref(offer.SessionId), deref(offer.AddressedTo))
 	}
 
+	// Owner decision 2026-12-09 (T-FLT-756): acceptance moves to home_view.delivered for people, not an open inbox or Telegram question.
 	var inbox contract.QuestionsListReply
 	e.opInto(t, "questions_list", doc{"taskId": taskID, "state": "open", "forPeople": true}, e.ownerHeaders(), &inbox)
-	if !slices.ContainsFunc(inbox.Questions, func(row contract.QuestionRow) bool { return row.Id == offer.Id }) {
-		t.Fatalf("offer %s missing from the people inbox", offer.Id)
+	if len(inbox.Questions) != 0 {
+		t.Fatalf("acceptance should not open a question in people inbox, got %+v", inbox.Questions)
 	}
-	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
-		row, _, person, err := telegramPrivateDecision(q, offer.Id, false)
-		if err == nil && (row.ID != offer.Id || person == nil || person.Email != testOwnerEmail) {
-			t.Errorf("offer %s is ineligible for the owner's Telegram inbox", offer.Id)
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
+	var home contract.HomeViewReply
+	e.opInto(t, "home_view", doc{}, e.ownerHeaders(), &home)
+	if !slices.ContainsFunc(home.Delivered, func(row contract.HomeDeliveredTask) bool { return row.Id == taskID }) {
+		t.Fatalf("delivered task %s missing from home_view.delivered", taskID)
 	}
 }
 

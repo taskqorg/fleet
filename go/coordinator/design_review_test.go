@@ -598,14 +598,13 @@ func TestMinorUIFastTrack(t *testing.T) {
 		_, err := reconcileTaskDelivery(q, task.Id, pr)
 		return err
 	}), 0)
-	var offers contract.QuestionsListReply
-	e.opInto(t, "questions_list", doc{"taskId": task.Id, "state": "open", "kind": "acceptance"}, e.ownerHeaders(), &offers)
-	if len(offers.Questions) != 1 || deref(offers.Questions[0].ExecutionId) != id ||
-		!slices.Contains(jsonStrings(offers.Questions[0].ArtifactIds), after) {
-		t.Fatalf("offer lost the implementation evidence after the live check: %+v", offers)
+	e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &task)
+	if task.Delivered == nil || deref(task.Delivered.ExecutionId) != id ||
+		!slices.Contains(task.Delivered.ArtifactIds, after) {
+		t.Fatalf("delivered state lost the implementation evidence after the live check: %+v", task.Delivered)
 	}
-	var answer contract.QuestionRow
-	e.opInto(t, "questions_answer", doc{"questionId": offers.Questions[0].Id, "answer": "accepted"}, e.ownerHeaders(), &answer)
+	var accepted contract.TaskAcceptReply
+	e.opInto(t, "task_accept", doc{"taskId": task.Id}, e.ownerHeaders(), &accepted)
 	e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &task)
 	if task.State != contract.TaskStateCompleted {
 		t.Fatalf("verified fast-track result was not accepted: %s", task.State)
@@ -871,22 +870,22 @@ func TestVisualInstalledResultWithNativeVerification(t *testing.T) {
 		t.Fatalf("reconciled exact publication did not restore result eligibility: %d %v", status, body)
 	}
 	if err := write(func(q *Request) error {
-		row, err := q.db().TaskQuestion(q.ctx(), offer.Id)
+		current, err := taskLoad(q, task.Id)
 		if err != nil {
 			return err
 		}
-		var data questionData
-		if err := json.Unmarshal(row.Data, &data); err != nil {
+		var ds taskDeliveredState
+		if err := json.Unmarshal(current.DeliveredState, &ds); err != nil {
 			return err
 		}
-		if jsonPathString(row.Data, "humanOnly") != "" || data.Delivery == nil || !sameDeliveryRef(data.Delivery, &pr) {
-			t.Fatalf("want exact delivery binding without legacy marker: %+v", data)
+		if ds.Delivery == nil || !sameDeliveryRef(ds.Delivery, &pr) {
+			t.Fatalf("want exact delivery binding in delivered_state: %+v", ds)
 		}
-		// Reconciliation reuses the explicit visual result offer.
+		// Reconciliation reuses the explicit visual result delivered state.
 		if done, err := reconcileTaskDelivery(q, task.Id, pr); err != nil || !done {
 			t.Fatalf("existing native offer failed reconciliation: %t %v", done, err)
 		}
-		current, err := taskLoad(q, task.Id)
+		current, err = taskLoad(q, task.Id)
 		if err == nil && current.AcceptedAt != nil {
 			t.Fatal("reconciliation bypassed the visual result offer")
 		}
@@ -894,8 +893,8 @@ func TestVisualInstalledResultWithNativeVerification(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	var answer contract.QuestionRow
-	e.opInto(t, "questions_answer", doc{"questionId": offer.Id, "answer": "accepted"}, e.ownerHeaders(), &answer)
+	var accepted contract.TaskAcceptReply
+	e.opInto(t, "task_accept", doc{"taskId": task.Id}, e.ownerHeaders(), &accepted)
 }
 
 func TestDesignOfferQuestionAndWebCard(t *testing.T) {

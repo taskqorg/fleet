@@ -73,21 +73,17 @@ func classifyQuestion(explicit, kind, askedBy string, options, data []byte) stri
 		return questionClassOwnerAction
 	}
 
-	if hasAny("designOffer", "unsealedDesign", "productChoice", "deliveryAuthority", "taskFailureTriage", "stallEscalation") ||
+	if hasAny("designOffer", "unsealedDesign", "productChoice", "deliveryAuthority", "taskFailureTriage", "stallEscalation", "problemId") ||
 		escalation == "product" || escalation == "authority" || escalation == "work-stall" || escalation == "closed-change" ||
 		blocker == "product" || kind == "rating" {
 		return questionClassOwnerDecision
-	}
-
-	if explicit == questionClassOwnerAction || explicit == questionClassOwnerDecision {
-		return explicit
 	}
 
 	if askedBy == "fleet" && kind == "operator_decision" {
 		return questionClassInformation
 	}
 	if kind == "operator_decision" || kind == "agent_question" {
-		if len(tgChoices(options)) >= 2 || kind == "agent_question" {
+		if len(tgChoices(options)) >= 2 {
 			return questionClassOwnerDecision
 		}
 		return questionClassInformation
@@ -137,8 +133,12 @@ type taskAcceptanceEvidence struct {
 	Display       string   `json:"display,omitempty"`
 }
 
-func isPersonActor(by string) bool {
-	return strings.Contains(by, "@") && !strings.HasPrefix(by, "fleet") && !strings.HasPrefix(by, "bot:") && !strings.HasPrefix(by, "execution:")
+func isPersonActor(q *Request, by string) bool {
+	_ = q
+	if strings.HasPrefix(by, "fleet") || strings.HasPrefix(by, "bot:") || strings.HasPrefix(by, "execution:") || by == "site-agents" || by == "" {
+		return false
+	}
+	return strings.Contains(by, "@") && !strings.HasPrefix(by, "fleet-machine-")
 }
 
 func formatDeliveryProofFact(d *deliveryMergedPR) string {
@@ -153,8 +153,7 @@ func formatDeliveryProofFact(d *deliveryMergedPR) string {
 }
 
 func buildAcceptanceEvidence(q *Request, by, policyOrBot string, delivery *deliveryMergedPR, liveCheck, policySource string, extraChecked ...string) taskAcceptanceEvidence {
-	_ = q
-	byPerson := isPersonActor(by)
+	byPerson := isPersonActor(q, by)
 	var checked []string
 	dp := formatDeliveryProofFact(delivery)
 	if dp != "" {
@@ -229,7 +228,7 @@ func acceptanceRecordOut(raw []byte, acceptedBy *string) *contract.TaskAcceptanc
 	}
 	// Legacy accepted task without stored acceptance_evidence: report "nothing" honestly rather than fabricating checks.
 	by := *acceptedBy
-	byPerson := isPersonActor(by)
+	byPerson := isPersonActor(nil, by)
 	out := &contract.TaskAcceptanceRecord{
 		Actor:    by,
 		ByPerson: byPerson,
@@ -249,6 +248,7 @@ type taskDeliveredState struct {
 	ExecutionID            string            `json:"executionId,omitempty"`
 	ArtifactIds            []string          `json:"artifactIds,omitempty"`
 	Summary                string            `json:"summary,omitempty"`
+	EarlierResult          bool              `json:"earlierResult,omitempty"`
 	Delivery               *deliveryMergedPR `json:"delivery,omitempty"`
 	FailedCheckExecutionID string            `json:"failedCheckExecutionId,omitempty"`
 	FailedCheckSummary     string            `json:"failedCheckSummary,omitempty"`
@@ -292,12 +292,13 @@ func deliveredStateOut(raw []byte) *contract.TaskDeliveredState {
 	return out
 }
 
-func markTaskDelivered(q *Request, taskID, executionID string, artifacts []string, summary string, delivery *deliveryMergedPR, failedExecID, failedSummary string) error {
+func markTaskDelivered(q *Request, taskID, executionID string, artifacts []string, summary string, earlierResult bool, delivery *deliveryMergedPR, failedExecID, failedSummary string) error {
 	ds := taskDeliveredState{
 		At:                     time.Now().UTC(),
 		ExecutionID:            executionID,
 		ArtifactIds:            append([]string{}, artifacts...),
 		Summary:                summary,
+		EarlierResult:          earlierResult,
 		Delivery:               delivery,
 		FailedCheckExecutionID: failedExecID,
 		FailedCheckSummary:     failedSummary,
@@ -347,28 +348,55 @@ func init() {
 		by := actor(q, "operator")
 		var ds taskDeliveredState
 		hasDelivered := len(t.DeliveredState) > 0 && json.Unmarshal(t.DeliveredState, &ds) == nil && !ds.At.IsZero()
-		if hasDelivered && ds.ExecutionID != "" && by == "execution:"+ds.ExecutionID {
+		if !hasDelivered {
+			return none, fail(409, "Task is not in delivered state")
+		}
+		if ds.ExecutionID != "" && by == "execution:"+ds.ExecutionID {
 			return none, fail(403, "The producing execution cannot accept its own result")
 		}
-		forceHuman := hasDelivered && ds.FailedCheckExecutionID != ""
+		forceHuman := ds.FailedCheckExecutionID != ""
 		if err := checkHumanAcceptance(q, t, by, forceHuman); err != nil {
 			return none, err
 		}
-		var artifacts []string
-		var delivery *deliveryMergedPR
-		if hasDelivered {
-			artifacts = ds.ArtifactIds
-			delivery = ds.Delivery
+		pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
+		if err != nil {
+			return none, err
+		}
+		if pending {
+			return none, fail(409, "Task has pending work")
+		}
+		var selected taskAcceptanceResult
+		if ds.FailedCheckExecutionID != "" && ds.Delivery != nil {
+			latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+			if err != nil {
+				return none, err
+			}
+			if latest.ID != ds.FailedCheckExecutionID {
+				return none, fail(409, "The delivered result has been superseded by a newer verification turn")
+			}
+			var ok bool
+			selected, ok, err = installedDeliveryFailedCheckResult(q, t, latest, pending, ds.Delivery)
+			if err != nil {
+				return none, err
+			}
+			if !ok {
+				return none, fail(409, "The delivered result is no longer eligible for acceptance")
+			}
 		} else {
-			pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
+			selected, err = eligibleTaskResult(q, t.ID, ds.EarlierResult, pending, false, ds.Delivery)
 			if err != nil {
 				return none, err
 			}
-			selected, err := eligibleTaskResult(q, t.ID, false, pending, false, nil)
-			if err != nil {
-				return none, err
-			}
-			artifacts = selected.artifacts
+		}
+		if ds.ExecutionID != "" && selected.id != ds.ExecutionID {
+			return none, fail(409, "The delivered result has been superseded by newer work")
+		}
+		if !selected.matches(ds.ArtifactIds) {
+			return none, fail(409, "The delivered artifacts are no longer eligible for acceptance")
+		}
+		artifacts := ds.ArtifactIds
+		delivery := ds.Delivery
+		if selected.delivery != nil {
 			delivery = selected.delivery
 		}
 		// Withdraw any legacy open acceptance offers for this task.
@@ -412,7 +440,8 @@ func init() {
 		if q.person == nil || isViewer(q.person) || !mayAccessProjectID(q.person, deref(t.ProjectID)) {
 			return none, fail(403, "Reopening a task requires project write access")
 		}
-		if len(t.DeliveredState) == 0 || string(t.DeliveredState) == "null" {
+		var ds taskDeliveredState
+		if len(t.DeliveredState) == 0 || string(t.DeliveredState) == "null" || json.Unmarshal(t.DeliveredState, &ds) != nil || ds.At.IsZero() {
 			return none, fail(409, "Task is not in delivered state")
 		}
 		if err := q.db().TaskClearDelivered(q.ctx(), t.ID); err != nil {
@@ -432,7 +461,12 @@ func init() {
 		if reason == "" {
 			reason = "Reopened from delivered list"
 		}
-		if err := audit(q, t.ID, "task_reopened", nil, reason, auditExtra{ProjectID: t.ProjectID, Reason: reason}); err != nil {
+		reopenRec := struct {
+			ExecutionID string            `json:"executionId,omitempty"`
+			Delivery    *deliveryMergedPR `json:"delivery,omitempty"`
+			Reason      string            `json:"reason"`
+		}{ExecutionID: ds.ExecutionID, Delivery: ds.Delivery, Reason: reason}
+		if err := audit(q, t.ID, "task_reopened", nil, reopenRec, auditExtra{ProjectID: t.ProjectID, Reason: reason}); err != nil {
 			return none, err
 		}
 		if err := wakeTask(q, t.ID); err != nil {

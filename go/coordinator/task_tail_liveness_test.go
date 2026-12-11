@@ -81,16 +81,16 @@ func TestInstalledAbandonedPublisherSettlesExactResult(t *testing.T) {
 				lifecycleSQL(t, e, string(migration))
 			}
 			runLifecycleWake(t, e, "task:"+id, now.Add(2*time.Second))
-			var state, qid, offered string
-			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state,coalesce(q.id,''),coalesce(q.execution_id,'')
-				FROM task t LEFT JOIN question q ON q.task_id=t.id AND q.kind='acceptance' AND q.state='open' WHERE t.id=$1`, id).Scan(&state, &qid, &offered)
+			var state, offered string
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state,coalesce(t.delivered_state->>'executionId','')
+				FROM task t WHERE t.id=$1`, id).Scan(&state, &offered)
 			if err != nil {
 				t.Fatal(err)
 			}
 			switch tc.want {
 			case "completed":
-				if state != tc.want || qid != "" {
-					t.Fatalf("expected automatic settlement, got state %s and offer %q", state, qid)
+				if state != tc.want || offered != "" {
+					t.Fatalf("expected automatic settlement, got state %s and delivered %q", state, offered)
 				}
 				var recoveryOpen bool
 				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT EXISTS (SELECT 1 FROM problem WHERE cause=$1 AND state='open')`,
@@ -99,16 +99,16 @@ func TestInstalledAbandonedPublisherSettlesExactResult(t *testing.T) {
 				}
 			case "offer":
 				if state != "waiting" || offered != run {
-					t.Fatalf("expected offer for exact publisher, got state %s and execution %q", state, offered)
+					t.Fatalf("expected delivered result for exact publisher, got state %s and execution %q", state, offered)
 				}
-				var answer contract.QuestionRow
-				e.opInto(t, "question_answer", doc{"questionId": qid, "answer": "accepted"}, e.ownerHeaders(), &answer)
-				if answer.State != "answered" {
-					t.Fatalf("offer could not be accepted: %+v", answer)
+				var accepted contract.TaskAcceptReply
+				e.opInto(t, "task_accept", doc{"taskId": id}, e.ownerHeaders(), &accepted)
+				if accepted.State != contract.TaskStateCompleted {
+					t.Fatalf("delivered result could not be accepted: %+v", accepted)
 				}
 			default:
-				if state == "completed" || qid != "" {
-					t.Fatalf("ineligible delivery settled: state %s and offer %q", state, qid)
+				if state == "completed" || offered != "" {
+					t.Fatalf("ineligible delivery settled: state %s and delivered %q", state, offered)
 				}
 			}
 		})

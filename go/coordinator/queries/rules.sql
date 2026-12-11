@@ -239,3 +239,13 @@ SELECT id, code, project_id, asked_at, is_open, class, blocker, escalation, aske
                 ))
         )) AS finding
 FROM questions;
+
+-- name: RulesInformationQuestionsToday :one
+-- Counts information-class questions asked today across all addressees (including PMs and duty bots) for the daily summary.
+SELECT count(*)::bigint
+FROM question
+WHERE tombstoned_at IS NULL
+  AND class = 'information'
+  AND asked_at >= date_trunc('day', sqlc.arg(observed_at)::timestamptz, 'UTC')
+  AND asked_at <= sqlc.arg(observed_at)::timestamptz
+  AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id)::text);

@@ -577,6 +577,8 @@ const telegramNeedsAll = `-- name: TelegramNeedsAll :many
 SELECT id, kind::text AS kind, text, session_id, addressed_to, coalesce(project_id, '')::text AS project_id FROM question
 WHERE state = 'open' AND NOT (data ? 'taskFailureTriage') AND ($1::boolean OR NOT (data ? 'deliveryAuthority'))
   AND coalesce(addressed_to, '') NOT LIKE 'bot:%'
+  AND class IN ('owner_action', 'owner_decision')
+  AND kind <> 'acceptance'
   AND task_recovery_question_cause(kind::text, asked_by, data) IS NULL
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qp:' || question.id)
 ORDER BY asked_at DESC LIMIT 100
@@ -623,6 +625,8 @@ const telegramOpenQuestions = `-- name: TelegramOpenQuestions :many
 SELECT q.id, q.kind::text AS kind, q.text, q.session_id FROM question q
 WHERE q.state = 'open' AND NOT (q.data ?| ARRAY['deliveryAuthority','taskFailureTriage'])
   AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
+  AND q.class IN ('owner_action', 'owner_decision')
+  AND q.kind <> 'acceptance'
   AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
   AND q.session_id IN (
   SELECT w.session_id FROM telegram_work w WHERE w.closed_at IS NULL

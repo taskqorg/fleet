@@ -1741,6 +1741,9 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 				"The GitLab deploy pipeline confirms installation of the linked merge request."), nil
 		}
 	}
+	if offer == nil && len(t.DeliveredState) > 0 && string(t.DeliveredState) != "null" {
+		offer = makeAction(contract.TaskNextActionKindAcceptance, director, t.ID, "The owner may accept or reopen the delivered result.")
+	}
 	if offer != nil {
 		return offer, nil
 	}

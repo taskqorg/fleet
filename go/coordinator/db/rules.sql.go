@@ -336,6 +336,29 @@ func (q *Queries) RulesHostOutboxes(ctx context.Context) ([]RulesHostOutboxesRow
 	return items, nil
 }
 
+const rulesInformationQuestionsToday = `-- name: RulesInformationQuestionsToday :one
+SELECT count(*)::bigint
+FROM question
+WHERE tombstoned_at IS NULL
+  AND class = 'information'
+  AND asked_at >= date_trunc('day', $1::timestamptz, 'UTC')
+  AND asked_at <= $1::timestamptz
+  AND ($2::text IS NULL OR project_id = $2::text)
+`
+
+type RulesInformationQuestionsTodayParams struct {
+	ObservedAt pgtype.Timestamptz
+	ProjectID  *string
+}
+
+// Counts information-class questions asked today across all addressees (including PMs and duty bots) for the daily summary.
+func (q *Queries) RulesInformationQuestionsToday(ctx context.Context, arg RulesInformationQuestionsTodayParams) (int64, error) {
+	row := q.db.QueryRow(ctx, rulesInformationQuestionsToday, arg.ObservedAt, arg.ProjectID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const rulesOwnerQuestions = `-- name: RulesOwnerQuestions :many
 WITH bounds AS (
  SELECT $3::timestamptz AS observed,

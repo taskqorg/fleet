@@ -1061,11 +1061,11 @@ func TestTaskRetryWithRevokedSessionDirector(t *testing.T) {
 	answer(blocked.Id, idleOfferRetainedResult)
 	answer(blocked.Id, idleOfferRetainedResult)
 	reconcile()
-	offer := openQuestion("acceptance")
-	var artifacts []string
-	if err := json.Unmarshal(offer.ArtifactIds, &artifacts); err != nil || deref(offer.ExecutionId) != run ||
-		!slices.Equal(artifacts, []string{artifactID}) {
-		t.Fatalf("offer must identify the exact retained result: %+v, %v", offer, err)
+	var detail contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": taskID}, h, &detail)
+	if detail.Delivered == nil || deref(detail.Delivered.ExecutionId) != run ||
+		!slices.Equal(detail.Delivered.ArtifactIds, []string{artifactID}) {
+		t.Fatalf("delivered state must identify the exact retained result: %+v", detail.Delivered)
 	}
 	var generation, turns, runs, decisions int
 	var acceptedAt *time.Time
@@ -1679,6 +1679,7 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 		lifecycleTask(t, e, taskID, sid, run, "succeeded")
 		acceptTaskID, acceptSession, acceptRun := newID(), newID(), newID()
 		lifecycleTask(t, e, acceptTaskID, acceptSession, acceptRun, "succeeded")
+		lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"acceptance":"human"}' WHERE id=$1`, acceptTaskID)
 		lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, acceptRun)
 		h := e.ownerHeaders()
 		var acceptance contract.QuestionRow
@@ -2135,10 +2136,10 @@ func TestTaskAcceptanceReconcilesAncillaryOffer(t *testing.T) {
 		FROM question q WHERE q.id=$1`, directStale).Scan(&state, &auditRows); err != nil || state != "withdrawn" || auditRows != 1 {
 		t.Fatalf("direct request withdrawal: state=%s audit=%d err=%v", state, auditRows, err)
 	}
-	var questions contract.QuestionsListReply
-	e.opInto(t, "questions_list", doc{"taskId": taskID, "state": "open", "kind": "acceptance"}, e.ownerHeaders(), &questions)
-	if len(questions.Questions) != 1 || deref(questions.Questions[0].ExecutionId) != delivery || !slices.Equal(jsonStrings(questions.Questions[0].ArtifactIds), []string{artifact}) {
-		t.Fatalf("expected the delivered result, got %+v", questions.Questions)
+	var detail contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": taskID}, e.ownerHeaders(), &detail)
+	if detail.Delivered == nil || deref(detail.Delivered.ExecutionId) != delivery || !slices.Equal(detail.Delivered.ArtifactIds, []string{artifact}) {
+		t.Fatalf("expected the delivered result, got %+v", detail.Delivered)
 	}
 }
 
@@ -2368,7 +2369,7 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state,
 				(SELECT count(*) FROM problem p WHERE p.state='open' AND p.data->>'taskId'=t.id
 					AND p.cause IN ('problem:task-recovery:'||t.id||':'||$2,'problem:task-recovery:'||t.id||':continuation_blocked','problem:task-recovery:'||t.id||':missing_result')),
-				(SELECT count(*) FROM question q WHERE q.task_id=t.id AND q.state='open' AND q.kind='acceptance' AND q.data->'delivery'->>'stage'='installed'),
+				CASE WHEN t.delivered_state->'delivery'->>'stage'='installed' THEN 1 ELSE 0 END,
 				(SELECT count(*) FROM task_delivery_verification v WHERE v.task_id=t.id),
 				coalesce((SELECT x.session_id FROM task_delivery_verification v JOIN execution x ON x.id=v.execution_id
 					JOIN session s ON s.id=x.session_id WHERE v.task_id=t.id AND s.payload->>'access'='read'
@@ -2389,14 +2390,10 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 				if state != "waiting" || offers != 1 {
 					t.Fatalf("state %s offers %d", state, offers)
 				}
-				var questionID string
-				if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open' AND kind='acceptance'`, id).Scan(&questionID); err != nil {
-					t.Fatal(err)
-				}
-				var answer contract.QuestionRow
-				e.opInto(t, "question_answer", doc{"questionId": questionID, "answer": "accepted"}, e.ownerHeaders(), &answer)
-				if answer.State != "answered" {
-					t.Fatalf("installed result answer = %+v", answer)
+				var accepted contract.TaskAcceptReply
+				e.opInto(t, "task_accept", doc{"taskId": id}, e.ownerHeaders(), &accepted)
+				if accepted.State != contract.TaskStateCompleted {
+					t.Fatalf("installed result accept = %+v", accepted)
 				}
 			case "verify", "verify_recovery":
 				if state == "completed" || attempts != 1 || checkSession == "" || checkSession == sid {
@@ -2702,9 +2699,8 @@ func TestExpiredRecoveryLeaseSettlesOrFollowsBotLadder(t *testing.T) {
 				runLifecycleWake(t, e, "task:"+id, now.Add(time.Second))
 			}
 			var offers int
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1
-				AND state='open' AND kind='acceptance'`, id).Scan(&offers); err != nil || offers != tc.wantOffers {
-				t.Fatalf("offers = %d, want %d (%v)", offers, tc.wantOffers, err)
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT CASE WHEN delivered_state IS NOT NULL THEN 1 ELSE 0 END FROM task WHERE id=$1`, id).Scan(&offers); err != nil || offers != tc.wantOffers {
+				t.Fatalf("delivered offers = %d, want %d (%v)", offers, tc.wantOffers, err)
 			}
 			if !tc.wantStall {
 				assertRecoveryLeaseStall(t, e, id, "", "")

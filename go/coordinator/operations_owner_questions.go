@@ -28,11 +28,11 @@ type ownerQuestionSignals struct {
 	day                                          string
 	asked, technical, withdrawn, open, infoToday int
 	oldest                                       time.Duration
-	classes                           map[string]int
-	questionIDs                       []string
-	questionCodes                     []string
-	instances                         []ownerQuestionInstance
-	findings                          []contract.Finding
+	classes                                      map[string]int
+	questionIDs                                  []string
+	questionCodes                                []string
+	instances                                    []ownerQuestionInstance
+	findings                                     []contract.Finding
 }
 
 func readOwnerQuestionSignals(q *Request, at time.Time, project *string) (ownerQuestionSignals, error) {
@@ -46,6 +46,11 @@ func readOwnerQuestionSignals(q *Request, at time.Time, project *string) (ownerQ
 		})
 	})
 	signals := ownerQuestionSignals{known: known, day: at.UTC().Format(time.DateOnly), classes: map[string]int{}}
+	if infoCount, infoErr := q.db().RulesInformationQuestionsToday(q.ctx(), db.RulesInformationQuestionsTodayParams{
+		ObservedAt: tstz(at), ProjectID: project,
+	}); infoErr == nil {
+		signals.infoToday = int(infoCount)
+	}
 	for _, row := range rows {
 		technical := row.Blocker == "technical"
 		if row.AskedToday {
@@ -53,9 +58,6 @@ func readOwnerQuestionSignals(q *Request, at time.Time, project *string) (ownerQ
 			signals.classes[ownerQuestionClass(row.Blocker, row.Escalation)]++
 			if technical {
 				signals.technical++
-			}
-			if row.Class == questionClassInformation {
-				signals.infoToday++
 			}
 		}
 		if isTrue(row.WithdrawnToday) {
@@ -108,8 +110,11 @@ func (s ownerQuestionSignals) summary(budget int) string {
 	if !s.known {
 		return "Owner questions: unknown"
 	}
-	line := fmt.Sprintf("Owner questions %s UTC: %d asked (%d technical, %d info), %d withdrawn unanswered, %d open",
-		s.day, s.asked, s.technical, s.infoToday, s.withdrawn, s.open)
+	line := fmt.Sprintf("Owner questions %s UTC: %d asked (%d technical), %d withdrawn unanswered, %d open",
+		s.day, s.asked, s.technical, s.withdrawn, s.open)
+	if s.infoToday > 0 {
+		line += fmt.Sprintf(", %d info", s.infoToday)
+	}
 	if s.open > 0 {
 		line += fmt.Sprintf(" (oldest %s)", s.oldest.Round(time.Minute))
 	}
