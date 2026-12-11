@@ -84,6 +84,7 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
   const name = () => sub() ? accountName(sub()!) : acct()?.name ?? props.id;
   const now = () => limits.data?.serverNow ?? Date.now();
   const hostLogins = useOp('account_hosts', () => ({ accountId: props.id }));
+  const currentHostLogins = () => hostLogins.state === 'current' && !hostLogins.stale && !hostLogins.error;
   const me = useOp('me', {});
   const canSignIn = () => !!(me.data?.owner || me.data?.email && me.data.email === (acct()?.holder ?? sub()?.holder));
   const [login, setLogin] = createSignal<AccountLogin>();
@@ -91,14 +92,14 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
   let stopRestore: (() => void) | undefined;
   onCleanup(() => stopRestore?.());
   const openLogin = (host: AccountHost, event: MouseEvent) => {
-    if (!host.binding || !canSignIn()) return;
+    if (!host.binding || !canSignIn() || !currentHostLogins()) return;
     stopRestore?.();
     const opener = event.currentTarget as HTMLElement;
     setLogin({ hostId: host.id, binding: host.binding, opener, snapshot: capturePane(opener) });
   };
   const closeLogin = (current: AccountLogin, row: HTMLElement) => {
+    void hostLogins.refresh().catch(() => undefined);
     setLogin(undefined);
-    void hostLogins.reload();
     requestAnimationFrame(() => {
       const pane = detail.closest<HTMLElement>('.work-route:not([inert])');
       if (!pane) return;
@@ -170,7 +171,9 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
                   });
                   const disabled = () => active() ? 'Sign-in is open'
                     : login() ? 'Close the open sign-in first'
-                    : host().reason || (host().freeSlot && host().binding && host().onboardingSupported && host().connectivity === 'online'
+                    : host().reason ? host().reason
+                    : !currentHostLogins() ? 'Waiting for current host status'
+                    : (host().freeSlot && host().binding && host().onboardingSupported && host().connectivity === 'online'
                       ? undefined : `No free login slot on ${id} yet`);
                   const notes = () => state() === 'signed-in'
                     ? [modelsText(binding(id)), cli(id)?.observed].filter(Boolean).join(' · ')

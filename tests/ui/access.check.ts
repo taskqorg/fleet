@@ -279,6 +279,9 @@ export async function checkAccountRunsOn(page: Page, origin: string) {
     assert.equal(await detail.evaluate(el => el.scrollTop), top);
     assert.equal(new URL(page.url()).pathname, path);
 
+    assert.ok(await open.isDisabled(), 'Close must disable sign-in while the host refresh is pending');
+    await open.press('Enter');
+    assert.equal(starts.length, 1, 'a stale free slot must not restart an active login');
     refreshed.resolve();
     await detail.getByText('Signed in', { exact: true }).waitFor();
     await page.waitForFunction(() => document.activeElement?.classList.contains('account-host-row'));
