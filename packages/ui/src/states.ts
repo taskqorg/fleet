@@ -125,6 +125,13 @@ export const states = {
     paused: { label: 'Paused', tone: 'neutral', icon: 'circle-dashed' },
     unknown: { label: 'Not checked', tone: 'neutral', icon: 'circle-dashed' },
   },
+  /** Per-account sign-in state in Runs on. */
+  accountHost: {
+    'signed-in': { label: 'Signed in', tone: 'success', icon: 'circle-check' },
+    'not-signed-in': { label: 'Not signed in', tone: 'attention', icon: 'circle-alert' },
+    failed: { label: 'Sign-in failed', tone: 'danger', icon: 'octagon-x' },
+    excluded: { label: 'Excluded', tone: 'neutral', icon: 'circle-dashed' },
+  },
   /** OAuth readiness of one host binding on System › Access. */
   accessHost: {
     works: { label: 'Works', tone: 'success', icon: 'circle-check' },

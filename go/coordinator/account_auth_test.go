@@ -9,6 +9,57 @@ import (
 	"fleet/contract"
 )
 
+// Runs on derives availability for the selected account, even on a host bound to a different account.
+func TestAccountHostsPerAccountState(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const id, failed, excluded, windows = "fixture-subscription", "test-coord", "fixture-disallowed", "windows"
+	e.registerHost(t, excluded)
+	e.registerHost(t, windows)
+	lifecycleSQL(t, e, `UPDATE host SET payload=jsonb_set(payload,'{harnesses}','{"codex":{"allowed":false}}') WHERE id=$1`, "host:"+excluded)
+	lifecycleSQL(t, e, `INSERT INTO managed_account(id,name,harness,holder,intake,payload) VALUES
+	 ($1,$1,'codex',$2,'all',$3), ('fixture-other','fixture-other','codex',$2,'all',$4)`, id, testOwnerEmail,
+		jsonBytes(doc{"bindings": []doc{
+			{"hostId": failed, "binding": "expired", "readiness": "ready", "authFailedAt": nowMs()},
+			{"hostId": excluded, "binding": "disallowed", "readiness": "ready", "authVerifiedAt": nowMs()},
+		}}), jsonBytes(doc{"bindings": []doc{{"hostId": windows, "binding": "taken", "readiness": "ready"}}}))
+	lifecycleSQL(t, e, `INSERT INTO account_catalogue(id,host_id,harness,payload) VALUES ('windows-catalogue',$1,'codex',$2)`,
+		windows, jsonBytes(doc{"bindings": []doc{
+			{"name": "taken", "executable": "/invented/codex"},
+			{"name": "free", "executable": "/invented/codex"},
+		}}))
+	read := func(request contract.AccountHostsRequest) map[string]contract.AccountHost {
+		t.Helper()
+		var reply contract.AccountHostsReply
+		e.opInto(t, "account_hosts", request, e.ownerHeaders(), &reply)
+		got := map[string]contract.AccountHost{}
+		for _, h := range reply.Hosts {
+			got[h.Id] = h
+		}
+		if len(got) != 3 {
+			t.Fatalf("expected three login hosts: %+v", got)
+		}
+		return got
+	}
+	request := contract.AccountHostsRequest{AccountId: ptr(id), Harness: ptr("claude")}
+	got := read(request)
+	if h := got[windows]; deref(h.State) != "not-signed-in" || !isTrue(h.FreeSlot) || deref(h.Binding) != "free" || deref(h.Readiness) != "unknown" {
+		t.Fatalf("free Windows slot: %+v", h)
+	}
+	if h := got[excluded]; h.Eligible || deref(h.State) != "excluded" || deref(h.Binding) != "disallowed" {
+		t.Fatalf("excluded host: %+v", h)
+	}
+	if h := got[failed]; deref(h.State) != "failed" || deref(h.Readiness) != "unavailable" || h.Reason != "Authorization expired" {
+		t.Fatalf("expired binding: %+v", h)
+	}
+	lifecycleSQL(t, e, `UPDATE account_catalogue SET payload=jsonb_set(payload,'{bindings}',(payload->'bindings')-1) WHERE id='windows-catalogue'`)
+	if h := read(request)[windows]; isTrue(h.FreeSlot) || h.Binding != nil || h.Reason != "No free login slot on windows yet" {
+		t.Fatalf("owned Windows slot must not be offered: %+v", h)
+	}
+	if h := read(contract.AccountHostsRequest{})[windows]; h.State != nil || h.FreeSlot != nil || h.Binding != nil {
+		t.Fatalf("host-only discovery should preserve its shape: %+v", h)
+	}
+}
+
 func TestAccountAuthInvalidatesExactRunBindingAndRoutesAroundIt(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	const id, mac, win = "test-subscription", "owner-mac", "windows"

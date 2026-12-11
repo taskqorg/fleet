@@ -327,6 +327,27 @@
   .dsec-open .icon { width: var(--size-icon-sm); height: var(--size-icon-sm); }
   .dsec-n { color: var(--fg-faint); }
   .kv-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-height: var(--size-row); }
+  .account-host-row + .account-host-row { border-top: 1px solid var(--line); }
+  .account-host-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-1) var(--space-2);
+    padding-inline-start: calc(var(--size-icon-sm) + var(--space-2));
+    padding-block-end: var(--space-1);
+    overflow-wrap: anywhere;
+  }
+  .account-host-meta .btn {
+    max-inline-size: 100%;
+    block-size: auto;
+    min-block-size: var(--size-control);
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: start;
+  }
+  @media (pointer: coarse), (max-width: 480px) {
+    .account-host-meta .btn, .account-host-row .access-host-login .btn { min-block-size: var(--size-hit-phone); }
+  }
   /* OR-66: a long value (a code, a path, a URL) wraps inside the row instead of widening it. */
   .kv-row > * { min-inline-size: 0; overflow-wrap: anywhere; }
   /* A one-line text that takes the free width of a kv row, cut by CSS only (the full text stays in the DOM and its tooltip). */

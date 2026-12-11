@@ -62,6 +62,32 @@ func TestVerifiedCodexQuotaLink(t *testing.T) {
 		}
 	}
 	assertShared(limits(), 3)
+	t.Run("Access follows linked quota intake", func(t *testing.T) {
+		owner := e.ownerHeaders()
+		lifecycleSQL(t, e, `UPDATE managed_account SET payload=jsonb_set(payload,'{bindings,0,authVerifiedAt}',to_jsonb($1::bigint))
+		 WHERE id IN ('qa-main', 'qa-alias')`, nowMs())
+		read := func() contract.AccessItem {
+			t.Helper()
+			var access contract.AccessStatusReply
+			e.opInto(t, "access_status", doc{}, owner, &access)
+			i := slices.IndexFunc(access.Items, func(item contract.AccessItem) bool { return item.Id == "account:qa-alias" })
+			if i < 0 {
+				t.Fatal("linked login item key changed")
+			}
+			return access.Items[i]
+		}
+		if item := read(); item.State != contract.AccessStateWorks {
+			t.Fatalf("ready linked login under open intake: %+v", item)
+		}
+		var changed contract.AccountUpdateReply
+		e.opInto(t, "account_update", doc{"accountId": "qa-main", "intake": "paused"}, owner, &changed)
+		item := read()
+		if item.State != contract.AccessStatePaused || item.StateText != "Paused with qa-main" || deref(item.PausedWith) != "qa-main" ||
+			len(item.Hosts) != 1 || item.Hosts[0].HostId != "windows" {
+			t.Fatalf("linked login must reflect out intake and retain its host: %+v", item)
+		}
+		e.opInto(t, "account_update", doc{"accountId": "qa-main", "intake": "all"}, owner, &changed)
+	})
 	t.Run("balance groups login and spend attribution", func(t *testing.T) {
 		e.registerHost(t, "mac")
 		e.registerHost(t, "windows")

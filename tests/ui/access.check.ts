@@ -211,3 +211,66 @@ export async function checkAccessSubscription(page: Page, origin: string) {
     await page.unroute(status);
   }
 }
+
+// An unbound host must use the discovered binding. A missing slot offers no write, and
+// closing the inline form returns to the account's original action and scroll position.
+export async function checkAccountRunsOn(page: Page, origin: string) {
+  const path = '/system/accounts/fixture-login';
+  const hosts = '**/api/ops/account_hosts';
+  const accounts = '**/api/ops/account_list';
+  const status = '**/api/ops/access_status';
+  const onboard = '**/api/ops/access_onboard';
+  const viewport = page.viewportSize();
+  const at = Date.now();
+  const starts: Ops['access_onboard']['request'][] = [];
+  const candidate = { inspector: null, lastSeenAt: at, platform: 'linux', connectivity: 'online',
+    eligible: true, onboardingSupported: true, state: 'not-signed-in', readiness: 'unknown' } as const;
+  await page.route(accounts, route => route.fulfill({ json: { catalogues: [], accounts: [{
+    id: 'fixture-login', name: 'Fixture subscription', harness: 'antigravity', holder: 'owner@trial.test',
+    intake: 'all', bindings: [],
+  }] } }));
+  await page.route(hosts, route => {
+    assert.deepEqual(route.request().postDataJSON(), { accountId: 'fixture-login' });
+    return route.fulfill({ json: { hosts: [
+      { ...candidate, id: 'windows', platform: 'win32', freeSlot: true, binding: 'windows-binding', reason: '' },
+      { ...candidate, id: 'linux-spare', freeSlot: false, reason: 'No free login slot on linux-spare yet' },
+      { ...candidate, id: 'build-runner', eligible: false, state: 'excluded', freeSlot: false, reason: 'Disallowed for this account' },
+    ] } });
+  });
+  await page.route(status, route => route.fulfill({ json: accessSubscriptionFixture(at, starts.length ? 'waiting' : 'idle') }));
+  await page.route(onboard, route => {
+    starts.push(route.request().postDataJSON());
+    return route.fulfill({ json: { kind: 'login', steps: [], started: true } });
+  });
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(origin + path);
+    const detail = page.getByRole('article', { name: 'Fixture subscription' });
+    const open = detail.getByRole('button', { name: 'Sign in on windows', exact: true });
+    const disabled = detail.getByRole('button', { name: 'Sign in on linux-spare', exact: true });
+    await detail.getByText('No free login slot on linux-spare yet', { exact: true }).waitFor();
+    await detail.getByText('Excluded', { exact: true }).waitFor();
+    assert.ok(await disabled.isDisabled());
+    await disabled.press('Enter');
+    assert.equal(starts.length, 0);
+    await open.scrollIntoViewIfNeeded();
+    assert.ok(await open.evaluate(el => el.getBoundingClientRect().height >= 44));
+    const top = await detail.evaluate(el => el.scrollTop);
+    await open.press('Enter');
+    const code = detail.getByLabel('Authorization code', { exact: true });
+    await code.waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('name') === 'code');
+    assert.equal(await code.getAttribute('type'), 'password');
+    assert.ok(await code.evaluate(el => el.closest('.account-host-row')?.textContent?.includes('Sign in on windows')));
+    assert.ok(await detail.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    assert.deepEqual(starts, [{ kind: 'login', accountId: 'fixture-login', hostId: 'windows', binding: 'windows-binding', start: true }]);
+    await detail.getByRole('button', { name: 'Close', exact: true }).click();
+    await code.waitFor({ state: 'detached' });
+    await page.waitForFunction(() => document.activeElement?.textContent === 'Sign in on windows');
+    assert.equal(await detail.evaluate(el => el.scrollTop), top);
+    assert.equal(new URL(page.url()).pathname, path);
+  } finally {
+    if (viewport) await page.setViewportSize(viewport);
+    for (const route of [onboard, status, accounts, hosts]) await page.unroute(route);
+  }
+}

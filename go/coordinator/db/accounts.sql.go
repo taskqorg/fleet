@@ -551,6 +551,38 @@ func (q *Queries) AccountNameTaken(ctx context.Context, name *string) (bool, err
 	return exists, err
 }
 
+const accountPendingBindings = `-- name: AccountPendingBindings :many
+SELECT DISTINCT i.host_id, coalesce(i.payload->>'binding', '')::text AS binding
+FROM account_inspection i JOIN execution e ON e.id = i.execution_id
+WHERE i.account_id <> $1::text AND i.payload->>'binding' IS NOT NULL
+  AND e.state IN ('preparing', 'waiting', 'running')
+`
+
+type AccountPendingBindingsRow struct {
+	HostID  *string
+	Binding string
+}
+
+func (q *Queries) AccountPendingBindings(ctx context.Context, accountID string) ([]AccountPendingBindingsRow, error) {
+	rows, err := q.db.Query(ctx, accountPendingBindings, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AccountPendingBindingsRow
+	for rows.Next() {
+		var i AccountPendingBindingsRow
+		if err := rows.Scan(&i.HostID, &i.Binding); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const accountPut = `-- name: AccountPut :exec
 INSERT INTO managed_account(id, name, holder, intake, harness, provider, project_id, payload)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)

@@ -126,14 +126,14 @@ export function AccessLedger(props: {
                         returnKey={`access:${id}`} onClick={event => { event.stopPropagation(); select(item()); }} />
                       <span class="muted">{item().kind}</span>
                     </th>
-                    <td class="access-state"><StateBadge family="access" state={item().state} /></td>
+                    <td class="access-state"><StateBadge family="access" state={item().state} label={item().pausedWith ? item().stateText : undefined} /></td>
                     <td class="access-use"><div class="access-uses">
                       <Show when={item().hosts?.length}>
                         <div class="access-hosts" role="group" aria-label={`${item().name} hosts`}>
                           <For each={item().hosts} keyed={h => h.hostId}>{binding => {
                             const hostId = binding().hostId;
                             const state = () => hostState(binding());
-                            return <Button label={hostId} cls={`access-host ${state()}`} kind="quiet"
+                            return <Button label={hostId} cls={`access-host ${item().pausedWith && state() === 'works' ? 'paused' : state()}`} kind="quiet"
                               icon={states.accessHost[state()].icon}
                               name={`${hostId} · ${states.accessHost[state()].label} · ${item().name}`}
                               tip={states.accessHost[state()].label}

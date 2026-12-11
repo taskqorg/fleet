@@ -47,16 +47,6 @@ func TestAccountLoginCodeHandoff(t *testing.T) {
 		t.Fatalf("agent submission status %d, want 403", status)
 	}
 
-	var execution string
-	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		var err error
-		execution, err = accountInspectionJob(q, nativeHost, contract.AccountInspectPayload{
-			AccountId: account.ID, Harness: "antigravity", Binding: ptr(binding), NativeHostId: ptr(nativeHost), Mode: ptr("login"),
-		}, "")
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
 	poll := func(host string, headers map[string]string, attempts ...contract.AccountLoginAttempt) contract.PollReply {
 		t.Helper()
 		status, body := e.callJSON(t, "POST", contract.RoutePoll.Path+"?wait=1ms", contract.PollRequest{
@@ -68,11 +58,35 @@ func TestAccountLoginCodeHandoff(t *testing.T) {
 		}
 		return reply
 	}
+	poll(nativeHost, native)
+	lifecycleSQL(t, e, `INSERT INTO account_catalogue(id,host_id,harness,payload) VALUES
+	 ('login-catalogue',$1,'antigravity',$2)`, nativeHost, jsonBytes(doc{"bindings": []doc{
+		{"name": binding, "executable": "/invented/antigravity", "environment": doc{"HOME": "/invented/account-home"}},
+	}}))
+	var competitor accountRec
+	e.opInto(t, "account_create", contract.AccountCreateRequest{Name: "other-subscription", Harness: "antigravity"}, owner, &competitor)
+	start := contract.AccessOnboardRequest{Kind: contract.AccessOnboardKindLogin, AccountId: &account.ID, HostId: ptr(nativeHost), Binding: ptr(binding), Start: ptr(true)}
+	var started contract.AccessOnboardReply
+	e.opInto(t, "access_onboard", start, owner, &started)
+	if !isTrue(started.Started) {
+		t.Fatal("discovered free slot did not start")
+	}
+	taken := start
+	taken.AccountId = &competitor.ID
+	expectTaken := func() {
+		t.Helper()
+		status, _ := e.callJSON(t, "POST", "/api/ops/access_onboard", taken, owner)
+		if status != 409 {
+			t.Fatalf("slot claimed by another account returned %d, want 409", status)
+		}
+	}
+	expectTaken() // the first inspection is queued and has not yet produced a binding
 	initial := poll(nativeHost, native)
 	if len(initial.Commands) != 1 || initial.Commands[0].AccountInspect == nil {
 		t.Fatal("fixture login command missing")
 	}
 	command := initial.Commands[0].AccountInspect.Id
+	execution := initial.Commands[0].AccountInspect.ExecutionId
 	prompt := contract.AccountLoginPrompt{State: "waiting", NeedsCode: ptr(true), StartedAt: nowMs(),
 		Url: ptr("https://provider.example.invalid/login?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback")}
 	attempt := contract.AccountLoginAttempt{AccountId: account.ID, Binding: binding, StartedAt: prompt.StartedAt}
@@ -88,6 +102,7 @@ func TestAccountLoginCodeHandoff(t *testing.T) {
 		}
 	}
 	report(prompt, "unknown")
+	expectTaken() // the host has now reported the binding
 	var access contract.AccessStatusReply
 	e.opInto(t, "access_status", contract.AccessStatusRequest{}, owner, &access)
 	seen := false

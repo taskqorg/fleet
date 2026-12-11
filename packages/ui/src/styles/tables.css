@@ -254,7 +254,7 @@
   .access-host.btn.works .icon { color: var(--success-fg); }
   .access-host.btn.expired .icon { color: var(--danger-fg); }
   .access-host.btn.needs-login .icon { color: var(--attention-fg); }
-  .access-host.btn.unverified .icon { color: var(--fg-muted); }
+  .access-host.btn.paused .icon, .access-host.btn.unverified .icon { color: var(--fg-muted); }
   .access-usage { font-size: var(--font-size-xs); }
   .access-open { background: var(--selected); box-shadow: inset 3px 0 var(--accent); }
   .access-open > * + * { margin-block-start: var(--space-2); }

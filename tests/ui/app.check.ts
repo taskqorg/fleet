@@ -14,7 +14,7 @@ import { hscrollScan } from './hscroll.ts';
 import { checkLiveIndices } from './live-indices.check.ts';
 import { checkSpend } from './spend.check.ts';
 import { checkAppStability, seedStability } from './stability.check.ts';
-import { checkAccessReplacement, checkAccessSubscription } from './access.check.ts';
+import { checkAccessReplacement, checkAccessSubscription, checkAccountRunsOn } from './access.check.ts';
 
 const shots = process.argv.includes('--shots') ? process.argv[process.argv.indexOf('--shots') + 1] : 'design-report/app';
 mkdirSync(shots, { recursive: true });
@@ -28,6 +28,7 @@ async function runStability() {
     try {
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
       await checkAppStability(page, origin, seed, taskId, at);
+      await checkAccountRunsOn(page, origin);
       await page.close();
       await checkSpend(await browser.newPage({ viewport: { width: 1440, height: 900 } }), origin, seed);
     } finally {

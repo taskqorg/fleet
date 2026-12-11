@@ -320,24 +320,25 @@ func (v *AccessHost) Validate() error {
 
 // AccessItem: id: account:<id>, connection:<name> or provider:<id> (offered, not added).
 type AccessItem struct {
-	Group     AccessGroup  `json:"group"`
-	Guide     *AccessGuide `json:"guide,omitempty"`
-	Holder    *string      `json:"holder,omitempty"`
-	Hosts     []AccessHost `json:"hosts,omitempty"`
-	Id        string       `json:"id"`
-	Intake    *string      `json:"intake,omitempty"`
-	Keys      *int64       `json:"keys,omitempty"`
-	Kind      string       `json:"kind"`
-	LastCheck *AccessCheck `json:"lastCheck,omitempty"`
-	Limit     *AccessLimit `json:"limit,omitempty"`
-	Name      string       `json:"name"`
-	Next      *AccessNext  `json:"next,omitempty"`
-	Note      *string      `json:"note,omitempty"`
-	Provider  string       `json:"provider"`
-	State     AccessState  `json:"state"`
-	StateText string       `json:"stateText"`
-	UsedBy    []string     `json:"usedBy,omitempty"`
-	Where     *string      `json:"where,omitempty"`
+	Group      AccessGroup  `json:"group"`
+	Guide      *AccessGuide `json:"guide,omitempty"`
+	Holder     *string      `json:"holder,omitempty"`
+	Hosts      []AccessHost `json:"hosts,omitempty"`
+	Id         string       `json:"id"`
+	Intake     *string      `json:"intake,omitempty"`
+	Keys       *int64       `json:"keys,omitempty"`
+	Kind       string       `json:"kind"`
+	LastCheck  *AccessCheck `json:"lastCheck,omitempty"`
+	Limit      *AccessLimit `json:"limit,omitempty"`
+	Name       string       `json:"name"`
+	Next       *AccessNext  `json:"next,omitempty"`
+	Note       *string      `json:"note,omitempty"`
+	PausedWith *string      `json:"pausedWith,omitempty"`
+	Provider   string       `json:"provider"`
+	State      AccessState  `json:"state"`
+	StateText  string       `json:"stateText"`
+	UsedBy     []string     `json:"usedBy,omitempty"`
+	Where      *string      `json:"where,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -722,14 +723,56 @@ func (v *AccountDiscoverRequest) Validate() error {
 // Closed: unevaluatedProperties is false; a request key outside the schema is refused.
 func (*AccountDiscoverRequest) Closed() bool { return true }
 
+type AccountHost struct {
+	Binding             *string  `json:"binding,omitempty"`
+	Connectivity        string   `json:"connectivity"`
+	Eligible            bool     `json:"eligible"`
+	FreeSlot            *bool    `json:"freeSlot,omitempty"`
+	Id                  string   `json:"id"`
+	Inspector           *string  `json:"inspector"`
+	LastSeenAt          *float64 `json:"lastSeenAt"`
+	OnboardingSupported bool     `json:"onboardingSupported"`
+	Platform            string   `json:"platform"`
+	Readiness           *string  `json:"readiness,omitempty"`
+	Reason              string   `json:"reason"`
+	State               *string  `json:"state,omitempty"`
+	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
+	Rest map[string]json.RawMessage `json:"-"`
+}
+
+func (v AccountHost) MarshalJSON() ([]byte, error) {
+	type plain AccountHost
+	return marshalRest(plain(v), v.Rest)
+}
+
+func (v *AccountHost) UnmarshalJSON(b []byte) error {
+	type plain AccountHost
+	var rest map[string]json.RawMessage
+	if err := unmarshalRest(b, (*plain)(v), &rest); err != nil {
+		return err
+	}
+	v.Rest = rest
+	return nil
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *AccountHost) Validate() error {
+	return nil
+}
+
 type AccountHostsReply struct {
-	Hosts []map[string]json.RawMessage `json:"hosts"`
+	Hosts []AccountHost `json:"hosts"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *AccountHostsReply) Validate() error {
 	if v.Hosts == nil {
 		return Missing("hosts")
+	}
+	for i := range v.Hosts {
+		if err := Check(&v.Hosts[i], "hosts"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -2691,7 +2734,7 @@ func init() {
 		"account_create":              {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "harness codex, claude, antigravity or acp; holder: the owner may create one for another person.", InputSchema: json.RawMessage("{\"$comment\":\"harness codex, claude, antigravity or acp; holder: the owner may create one for another person.\",\"additionalProperties\":false,\"properties\":{\"comment\":{\"type\":\"string\"},\"harness\":{\"type\":\"string\"},\"holder\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"plan\":{\"type\":\"string\"}},\"required\":[\"name\",\"harness\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"account_delete":              {Read: false, Long: false, Errors: []int{403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Owner only. Deletes a subscription account that nothing uses: refused (409, with the reason) while it has a host binding, an inspection, a check or a run that names it. Its own setting history goes with it; an audit row stays. preview true changes nothing and answers whether it would be deleted.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"accountId\":{\"type\":\"string\"},\"preview\":{\"type\":\"boolean\"}},\"required\":[\"accountId\"],\"type\":\"object\"}")},
 		"account_discover":            {Read: false, Long: false, Errors: []int{400, 404, 409}, Auth: "holder:account", Agent: "tool", Description: "Reads the host's native account catalogue. hostId: default the caller's host.", InputSchema: json.RawMessage("{\"$comment\":\"Reads the host's native account catalogue. hostId: default the caller's host.\",\"additionalProperties\":false,\"properties\":{\"accountId\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"}},\"required\":[\"accountId\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
-		"account_hosts":               {Read: true, Long: false, Errors: []int{}, Auth: "holder:account", Agent: "tool", Description: "harness default codex; accountId takes the account's harness.", InputSchema: json.RawMessage("{\"$comment\":\"harness default codex; accountId takes the account's harness.\",\"additionalProperties\":true,\"properties\":{\"accountId\":{\"type\":\"string\"},\"harness\":{\"type\":\"string\"}},\"type\":\"object\"}")},
+		"account_hosts":               {Read: true, Long: false, Errors: []int{}, Auth: "holder:account", Agent: "tool", Description: "Candidate hosts for a harness (default codex). With accountId, uses its harness and includes login state and any free protected slot.", Changes: []string{"host", "managed-account", "execution"}, InputSchema: json.RawMessage("{\"$comment\":\"harness default codex; accountId takes the account's harness.\",\"additionalProperties\":true,\"properties\":{\"accountId\":{\"type\":\"string\"},\"harness\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"account_list":                {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Managed subscription accounts with their inspections, checks and setting history, and each host's native account catalogue", Changes: []string{"host", "managed-account"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
 		"account_login_handoff":       {Read: true, Long: false, Errors: []int{409}, Auth: "holder:account", Agent: "tool", Description: "What a person runs on a host to log a binding of an account in (accountId, hostId, binding); Fleet changes no authentication itself", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"accountId\":{\"type\":\"string\"},\"binding\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"}},\"required\":[\"accountId\",\"hostId\"],\"type\":\"object\"}")},
 		"account_quotas_link":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Apply an approved set of Codex quota links after native identity verification. Use unlink: true to explicitly unlink a routing record.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"links\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"accountId\":{\"type\":\"string\"},\"quotaAccountId\":{\"type\":\"string\"},\"unlink\":{\"type\":\"boolean\"}},\"required\":[\"accountId\"],\"type\":\"object\"},\"type\":\"array\"}},\"required\":[\"links\"],\"type\":\"object\"}")},
