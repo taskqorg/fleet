@@ -56,6 +56,18 @@ SELECT EXISTS (
    AND a.value->>'branch' = @branch::text AND e.project_id = 'fleet' AND e.task_id = @task_id::text
 );
 
+-- name: AuditDraftRebaseAttempted :one
+-- A previous authorization permits exact readback only, including after a pack relay fails.
+SELECT EXISTS (
+ SELECT 1 FROM execution source
+ JOIN execution prior ON prior.session_id = source.session_id AND prior.task_id = source.task_id AND prior.project_id = source.project_id
+ JOIN audit_log a ON a.target = 'execution:' || prior.id AND a.project_id = prior.project_id
+ WHERE source.id = @source_id::text AND a.field = 'publishing_intent'
+   AND a.value->>'draftRebase' = 'true' AND a.value->>'authorizationKey' <> @authorization_key::text
+   AND a.value->>'branch' = @branch::text AND a.value->>'number' = @number::text
+   AND a.value->>'head' = @head::text AND a.value->>'lease' = @lease::text
+);
+
 -- name: AuditFleetRepublishVeto :one
 -- Apply intent order. A receipt without intent can represent a legacy veto only
 -- when it came from a coordinator cancellation command, not a worker turn.

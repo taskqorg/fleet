@@ -291,7 +291,8 @@ func (g github) republish(ctx context.Context, op Operation, push func(context.C
 	if pr.State != "open" {
 		return nil, errors.New("rebase recovery needs an open PR; contact the orchestrator about the closed PR")
 	}
-	if pr.Head.SHA != op.Lease {
+	recovering := op.DraftOnly && op.RecoverDraftReceipt && pr.Head.SHA == op.Head
+	if pr.Head.SHA != op.Lease && !recovering {
 		return nil, fmt.Errorf("stale remote lease: PR #%d is on %s; read status and reconcile the branch before retrying", op.Number, pr.Head.SHA)
 	}
 	state, _, err := g.status(ctx, pr, false)
@@ -302,26 +303,38 @@ func (g github) republish(ctx context.Context, op Operation, push func(context.C
 		return nil, errors.New("rebase recovery requires an open PR with no active merge request; contact the orchestrator")
 	}
 	if op.DraftOnly && (!pr.Draft || !state.IsDraft) {
-		return nil, errors.New("rebase recovery without an exact-head review requires the existing PR to remain a draft")
+		return nil, errors.New("managed draft rebase requires a draft PR; a ready PR requires a passing review before rebasing")
 	}
-	if err := pushDraftPack(ctx, push); err != nil {
-		return nil, fmt.Errorf("rebase recovery push refused or unconfirmed; read status before retrying: %w", err)
+	var refusal map[string]any
+	if recovering {
+		refusal = map[string]any{"error": "earlier managed draft rebase receipt requires readback", "headSha": op.Lease}
+	} else if err := pushDraftPack(ctx, push); err != nil {
+		if !op.DraftOnly || !errors.Is(err, pushUnconfirmed) {
+			return nil, fmt.Errorf("rebase recovery push refused or unconfirmed; read status before retrying: %w", err)
+		}
+		refusal = map[string]any{"error": err.Error(), "headSha": op.Lease, "observedAt": time.Now().UTC()}
 	}
-	out, err := g.readUpdatedPull(ctx, op, pr)
+	out, err := g.readUpdatedPullAfter(ctx, op, pr, refusal)
 	if err != nil {
-		return nil, fmt.Errorf("rebase recovery readback unconfirmed; read the existing PR status before retrying: %w", err)
+		return nil, fmt.Errorf("rebase recovery readback unconfirmed; read the existing PR status before retrying the same candidate and lease with a new requestId: %w", err)
 	}
 	out["expectedRemoteHeadSha"] = op.Lease
+	if op.DraftOnly {
+		out["draftRebase"] = true
+	}
 	return out, nil
 }
 
 // readUpdatedPull stays on the ticket's original PR. Only the preflight head
 // may lag. The receipt for a delayed read includes the refusal and branch proof.
 func (g github) readUpdatedPull(ctx context.Context, op Operation, before pull) (map[string]any, error) {
+	return g.readUpdatedPullAfter(ctx, op, before, nil)
+}
+
+func (g github) readUpdatedPullAfter(ctx context.Context, op Operation, before pull, refusal map[string]any) (map[string]any, error) {
 	op.Number = before.Number
 	readback, cancel := context.WithTimeout(ctx, draftReadbackTime)
 	defer cancel()
-	var refusal map[string]any
 	for {
 		pr, err := g.lookup(readback, op, "open")
 		if err != nil {
@@ -453,6 +466,13 @@ func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (
 		return out, g.review(ctx, op, out)
 	case "mark_ready":
 		if s.IsDraft {
+			review, reviewErr := g.latestCodeReview(ctx, pr.Head.SHA)
+			if reviewErr != nil {
+				return nil, reviewErr
+			}
+			if review.State != "success" || review.Creator.Login != Actor {
+				return nil, errors.New("record an independent Pass for the current head before marking ready")
+			}
 			err = g.graph(ctx, `mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id}}}`, map[string]any{"id": pr.ID}, nil)
 		}
 		out["requested"], out["alreadyReady"], out["isDraft"] = true, !s.IsDraft, false
@@ -481,33 +501,42 @@ func (g github) review(ctx context.Context, op Operation, out map[string]any) er
 	if err := g.rest(ctx, http.MethodPost, repoPath+"/statuses/"+op.Head, base, nil); err != nil {
 		return err
 	}
-	var statuses []struct {
-		Context     string `json:"context"`
-		State       string `json:"state"`
-		Description string `json:"description"`
-		Target      string `json:"target_url"`
-		Updated     string `json:"updated_at"`
-		Creator     struct {
-			Login string `json:"login"`
-		} `json:"creator"`
-	}
-	// The list is ordered newest first and supplies creator identity, which the combined status omits.
-	if err := g.rest(ctx, http.MethodGet, repoPath+"/commits/"+op.Head+"/statuses?per_page=100", nil, &statuses); err != nil {
+	v, err := g.latestCodeReview(ctx, op.Head)
+	if err != nil {
 		return err
 	}
-	for _, v := range statuses {
-		if v.Context != "code-review" {
-			continue
-		}
-		if v.State != "success" || v.Description != op.Description || v.Target != op.TargetURL || v.Creator.Login != Actor {
-			break
-		}
-		out["action"], out["context"], out["state"] = "code_review", "code-review", "success"
-		out["description"], out["targetUrl"] = op.Description, op.TargetURL
-		out["readbackVerified"], out["statusCreator"], out["updatedAt"] = true, v.Creator.Login, v.Updated
-		return nil
+	if v.State != "success" || v.Description != op.Description || v.Target != op.TargetURL || v.Creator.Login != Actor {
+		return errors.New("publisher-code-review-readback-unconfirmed")
 	}
-	return errors.New("publisher-code-review-readback-unconfirmed")
+	out["action"], out["context"], out["state"] = "code_review", "code-review", "success"
+	out["description"], out["targetUrl"] = op.Description, op.TargetURL
+	out["readbackVerified"], out["statusCreator"], out["updatedAt"] = true, v.Creator.Login, v.Updated
+	return nil
+}
+
+type githubCommitStatus struct {
+	Context     string `json:"context"`
+	State       string `json:"state"`
+	Description string `json:"description"`
+	Target      string `json:"target_url"`
+	Updated     string `json:"updated_at"`
+	Creator     struct {
+		Login string `json:"login"`
+	} `json:"creator"`
+}
+
+func (g github) latestCodeReview(ctx context.Context, head string) (githubCommitStatus, error) {
+	var statuses []githubCommitStatus
+	// The list is ordered newest first and supplies creator identity, which the combined status omits.
+	if err := g.rest(ctx, http.MethodGet, repoPath+"/commits/"+head+"/statuses?per_page=100", nil, &statuses); err != nil {
+		return githubCommitStatus{}, err
+	}
+	for _, status := range statuses {
+		if status.Context == "code-review" {
+			return status, nil
+		}
+	}
+	return githubCommitStatus{}, nil
 }
 
 // Classify only failures of the merge mutation. Status or policy read failures

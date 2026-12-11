@@ -8,6 +8,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -220,21 +221,22 @@ func workerDeliveryCompletion(q *Request, eid string) (deliveryRecoveryWork, err
 		}
 		return deliveryRecoveryWork{code: deliveryCheckFailed, evidence: msg}, nil
 	}
-	if base.Class == baseStateConflict {
+	ref := contract.RepoRef{Provider: record.Provider, Host: record.Host, Slug: record.Repo}
+	managedDraft := record.IsDraft && projectpublisher.Required(ref) && baseBranch == "main"
+	if base.Class == baseStateConflict || (managedDraft && base.Class == baseStateBehind) {
 		return deliveryRecoveryWork{
 			code:     deliveryRebase,
-			evidence: formatBaseAdvice(base, baseBranch, false),
+			evidence: formatBaseAdvice(base, baseBranch, managedDraft),
 			advisory: true,
 		}, nil
 	}
 	if record.IsDraft {
-		msg := "The published change is still a draft. Mark it ready using project publishing."
+		msg := "The published change is still a draft. Record the independent review for the pushed head before marking it ready using project publishing."
 		if advice := formatBaseAdvice(base, baseBranch, forgeRequiresUpToDate(base)); advice != "" {
 			msg = advice + "\n" + msg
 		}
 		return deliveryRecoveryWork{code: deliveryDraft, evidence: msg}, nil
 	}
-	ref := contract.RepoRef{Provider: record.Provider, Host: record.Host, Slug: record.Repo}
 	reviewed, err := deliveryRecoveryReviewed(q, deref(record.ProjectId), ref, record.Branch, record.HeadSha)
 	if err != nil || reviewed {
 		return deliveryRecoveryWork{}, err

@@ -1120,7 +1120,6 @@ func TestForgeBaseState(t *testing.T) {
 		"read 09:12 UTC for head abc1234",
 		"A review of this head will be invalidated by the rebase you need.",
 		"Rebase before the next review request.",
-		"Fleet will not rebase this; you decide.",
 	} {
 		if !strings.Contains(advice, want) {
 			t.Fatalf("conflict advice %q missing %q", advice, want)
@@ -1177,6 +1176,19 @@ func TestDeliveryRecoveryDraftConflictAndFingerprint(t *testing.T) {
 	w := obs.work(false)
 	if w.code != deliveryRebase || !strings.Contains(w.evidence, "draft; base: conflicts with main") {
 		t.Fatalf("draft+dirty work = %+v, want deliveryRebase with draft conflict advice", w)
+	}
+
+	obs.base = forgeBaseState("github", "true", "behind", false, head1, readAt)
+	if w := obs.work(false); w.code != deliveryRebase || !strings.Contains(w.evidence, "draft; base: behind main") {
+		t.Fatalf("managed draft+behind work = %+v, want deliveryRebase", w)
+	}
+
+	obs.base = forgeBaseState("github", "true", "draft", false, head1, readAt)
+	work := obs.work(false)
+	oldDraft := deliveryRecoveryAdmission{Fingerprint: obs.fingerprint(work.code), Rung: deliveryStrongerClass}
+	obs.head = head2
+	if got := nextDeliveryRung(oldDraft, obs.fingerprint(work.code)); got != deliverySameSession {
+		t.Fatalf("managed draft on a new head inherited an exhausted ladder: rung %d", got)
 	}
 
 	// GitLab draft + has_conflicts yields deliveryRebase.
@@ -1559,14 +1571,7 @@ func TestPR1856TimelineReplay(t *testing.T) {
 	lifecycleSQL(t, e, `UPDATE session SET payload = coalesce(payload,'{}'::jsonb) || '{"access":"write","branch":true,"agentConfig":{"id":"coding-worker","harness":"codex"}}'::jsonb WHERE id=$1`, sid)
 	lifecycleSQL(t, e, `UPDATE execution SET host_id=$2 WHERE id=$1`, run, host)
 	branch := "fleet/" + sid
-	heads := []string{
-		strings.Repeat("1", 40),
-		strings.Repeat("2", 40),
-		strings.Repeat("3", 40),
-		strings.Repeat("4", 40),
-		strings.Repeat("5", 40),
-		strings.Repeat("6", 40),
-	}
+	publishedHead := strings.Repeat("1", 40)
 
 	// Step 1: Head 1 published as draft without mergeability fields through the real publishingRecordRoute.
 	readAt := time.Date(2026, 12, 10, 7, 50, 0, 0, time.UTC)
@@ -1576,7 +1581,7 @@ func TestPR1856TimelineReplay(t *testing.T) {
 		SourceExecutionId: &run, Number: 1856, State: "OPEN", IsDraft: true,
 		Provider: "github", Host: "github.com", Repo: githubPublicRepo, Kind: "pull_request",
 		Title: "PR 1856", Url: "https://github.com/taskqorg/fleet/pull/1856",
-		Branch: branch, BaseBranch: ptr("main"), HeadSha: heads[0],
+		Branch: branch, BaseBranch: ptr("main"), HeadSha: publishedHead,
 		Result: json.RawMessage(`{"observedAt":"2026-12-10T07:49:00Z"}`),
 	}); err != nil {
 		t.Fatalf("publishingRecordRoute(publish_draft): %v", err)
@@ -1586,7 +1591,7 @@ func TestPR1856TimelineReplay(t *testing.T) {
 	var reviewStart contract.SessionStartReply
 	e.opInto(t, "session_start", doc{
 		"requestId": "pr-1856-review-1", "projectId": "fleet", "role": "reviewer",
-		"access": "read", "branch": false, "reviewHeadSha": heads[0], "reviewBranch": branch,
+		"access": "read", "branch": false, "reviewHeadSha": publishedHead, "reviewBranch": branch,
 		"callerSessionId": sid, "callerExecutionId": run,
 	}, e.ownerHeaders(), &reviewStart)
 	if reviewStart.SessionId == "" {
@@ -1614,7 +1619,7 @@ func TestPR1856TimelineReplay(t *testing.T) {
 			*at = readAt
 		}
 		pr := ghPull{Number: 1856, State: "open", Draft: true, Mergeable: ptr(false), MergeState: "dirty", URL: "https://github.com/taskqorg/fleet/pull/1856"}
-		pr.Head.Repo.FullName, pr.Head.Ref, pr.Head.SHA = githubPublicRepo, branch, heads[0]
+		pr.Head.Repo.FullName, pr.Head.Ref, pr.Head.SHA = githubPublicRepo, branch, publishedHead
 		pr.Base.Ref = "main"
 		return jsonBytes(pr), nil
 	}
@@ -1631,7 +1636,7 @@ func TestPR1856TimelineReplay(t *testing.T) {
 		t.Fatalf("expected deliveryCIWorkerPoll to admit a recovery turn: %v", err)
 	}
 	if !strings.Contains(admittedInput, "draft; base: conflicts with main") ||
-		!strings.Contains(admittedInput, "Rebase before the next review request.") {
+		!strings.Contains(admittedInput, "Omit artifactId. Start independent review on the confirmed pushed head") {
 		t.Fatalf("admitted recovery turn input = %q, want draft base-conflict advice before second review request", admittedInput)
 	}
 
@@ -1649,25 +1654,42 @@ func TestPR1856TimelineReplay(t *testing.T) {
 		t.Fatalf("worker_done on admitted turn = %+v, want accepted with base-conflict line before second review request", doneReply)
 	}
 
-	// Remaining heads (2..6) are never reached without a conflict signal.
-	for _, h := range heads[1:] {
-		if h == heads[0] {
-			t.Fatal("duplicate head in timeline")
-		}
-	}
-
-	// Step 6: publishing_status with an open PR that has no base-state record reports base: unknown.
+	// The rebased candidate becomes eligible for exact-head review after the push receipt.
 	unknownHead := strings.Repeat("9", 40)
+	reviewRequest := &contract.SessionStartRequest{
+		ReviewHeadSha: &unknownHead, ReviewBranch: &branch, CallerSessionId: &sid, CallerExecutionId: &admittedID,
+	}
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		if _, err := sessionReviewHead(q, reviewRequest, "fleet", true); err == nil || !strings.Contains(err.Error(), "was not pushed") {
+			t.Fatalf("unpublished candidate admitted to pushed-head review: %v", err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := publishingRecordRoute(hostReq, &contract.PublishingHostRecord{
-		HostId: host, ExecutionId: &admittedID, Action: ptr("publish_draft"), ProjectId: ptr("fleet"),
+		HostId: host, ExecutionId: &admittedID, Action: ptr("republish_draft"), ProjectId: ptr("fleet"),
 		SourceExecutionId: &admittedID, Number: 1856, State: "OPEN", IsDraft: true,
 		Provider: "github", Host: "github.com", Repo: githubPublicRepo, Kind: "pull_request",
 		Title: "PR 1856", Url: "https://github.com/taskqorg/fleet/pull/1856",
 		Branch: branch, BaseBranch: ptr("main"), HeadSha: unknownHead,
-		Result: json.RawMessage(`{"observedAt":"2026-12-10T08:00:00Z"}`),
+		Result: json.RawMessage(`{"observedAt":"2026-12-10T08:00:00Z","draftRebase":true}`),
 	}); err != nil {
 		t.Fatalf("publishingRecordRoute(unknown head): %v", err)
 	}
+	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+		if got, err := sessionReviewHead(q, reviewRequest, "fleet", true); err != nil || got != unknownHead {
+			t.Fatalf("rebased head did not qualify for exact-head review: %s, %v", got, err)
+		}
+		blocked, err := q.db().TaskHasOpenBlockingQuestion(q.ctx(), &id)
+		if err != nil || blocked {
+			t.Fatalf("draft recovery opened a blocking question: %t, %v", blocked, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// An open draft receipt without mergeability fields still reports base: unknown.
 	var unknownReply contract.PublishingStatusReply
 	e.opInto(t, "publishing_status", doc{"projectId": "fleet", "branch": branch}, e.ownerHeaders(), &unknownReply)
 	if !strings.Contains(deref(unknownReply.Advice), "base: unknown") {

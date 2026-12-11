@@ -14,7 +14,6 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
-	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -143,6 +142,7 @@ type deliveryRecoveryObservation struct {
 	baseBranch            string
 	base                  baseStateObservation
 	draft, rebase         bool
+	managedDraft          bool
 	closed, merged        bool
 	branchPresent         bool
 	branchErr             error
@@ -169,8 +169,8 @@ type deliveryRecoveryWork struct {
 
 func (o deliveryRecoveryObservation) work(reviewed bool) deliveryRecoveryWork {
 	switch {
-	case o.base.Class == baseStateConflict:
-		evidence := formatBaseAdvice(o.base, o.baseBranch, false)
+	case o.base.Class == baseStateConflict || (o.managedDraft && o.base.Class == baseStateBehind):
+		evidence := formatBaseAdvice(o.base, o.baseBranch, o.managedDraft)
 		if o.draft {
 			evidence = "draft; " + evidence
 		}
@@ -203,6 +203,11 @@ func (o deliveryRecoveryObservation) fingerprint(code deliveryRecoveryCode) stri
 	switch code {
 	case deliveryCheckFailed:
 		return sha256hex(jsonBytes([]string{string(code), o.check, deliveryFailureVolatile.ReplaceAllString(o.firstLine, "#")}))
+	case deliveryDraft:
+		if o.managedDraft {
+			return sha256hex(jsonBytes([]string{string(code), o.head}))
+		}
+		return string(code)
 	case deliveryRebase:
 		return sha256hex(jsonBytes([]string{string(code), o.head}))
 	case deliveryMerge:
@@ -635,8 +640,12 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	rung := nextDeliveryRung(previous, fingerprint)
 	input := fmt.Sprintf("Fleet delivery recovery for %s at %s targeting %s. %s.\nUse the existing task, published branch %s and managed publishing grants. Read current forge status before editing or publishing, and use the exact-head CI logs where a check failed. Preserve existing work, and verify the next exact head through the normal review and merge policy.",
 		o.url, o.head, w.BaseBranch, work.evidence, w.Branch)
-	if work.code == deliveryRebase && o.draft && o.head == w.Head && projectpublisher.Required(target.ref) {
-		input += fmt.Sprintf("\nFor this draft, rebase the existing branch and use publish_draft with PR number %s, both exact heads and a stable requestId. Request independent review of the new head after Fleet pushes the draft.", w.Number)
+	if o.managedDraft {
+		input += "\nFetch origin/main and check whether the exact published head needs rebasing. Rebase in the owning worktree if needed. " +
+			"Compare the pre-rebase and rebased changes with git range-diff. Preserve the entire change and resolve only mechanical conflicts. " +
+			"If resolution needs a product decision, leave the published head intact and report the gap. " +
+			"For a rebased draft, call publish_draft with the existing PR number, exact candidate head, observed remote head and requestId. " +
+			"Omit artifactId. Start independent review on the confirmed pushed head before marking ready."
 	}
 	for ; rung < deliveryPerson; rung++ {
 		req := prCIRecovery + ":" + sha256hex(jsonBytes([]any{key, fingerprint, latest.ID, rung}))

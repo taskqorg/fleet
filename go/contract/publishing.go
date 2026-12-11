@@ -357,7 +357,7 @@ func FormatBaseAdvice(obs BaseStateObservation, baseBranch string, upToDateRequi
 		if raw == "" {
 			raw = "conflict"
 		}
-		return fmt.Sprintf("base: conflicts with %s (forge: %s, read %s for head %s). A review of this head will be invalidated by the rebase you need. Rebase before the next review request. Fleet will not rebase this; you decide.",
+		return fmt.Sprintf("base: conflicts with %s (forge: %s, read %s for head %s). A review of this head will be invalidated by the rebase you need. Rebase before the next review request.",
 			base, raw, when, head)
 	case BaseStateBehind:
 		if !upToDateRequired {
@@ -367,7 +367,7 @@ func FormatBaseAdvice(obs BaseStateObservation, baseBranch string, upToDateRequi
 		if raw == "" {
 			raw = "behind"
 		}
-		return fmt.Sprintf("base: behind %s (forge: %s, read %s for head %s). Rebase before mark_ready. Fleet will not rebase this; you decide.",
+		return fmt.Sprintf("base: behind %s (forge: %s, read %s for head %s). Rebase before mark_ready.",
 			base, raw, when, head)
 	default:
 		return ""

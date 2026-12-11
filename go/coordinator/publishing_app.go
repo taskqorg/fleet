@@ -36,6 +36,7 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 	}
 	var g appPublishingGrant
 	var relayCommand string
+	var draftRebase bool
 	var out projectpublisher.Reply
 	var authorizeErr error
 	// Ticket issuance and merge requests share the operator veto lock. The publisher
@@ -62,7 +63,8 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 			relayCommand, err = queueAppPack(rq, g, deref(b.PackArtifactId))
 			return err
 		}
-		if g.directMutation {
+		draftRebase = g.op.DraftOnly
+		if g.directMutation || draftRebase {
 			seen, err := rq.db().DirectPublishingIntentExists(rq.ctx(), db.DirectPublishingIntentExistsParams{
 				ExecutionID: g.source, AuthorizationKey: b.AgentToolKey,
 			})
@@ -79,7 +81,10 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 				Action           string `json:"action"`
 				Branch           string `json:"branch"`
 				Head             string `json:"head"`
-			}{b.CommandId, g.request, b.AgentToolKey, g.op.Action, g.op.Branch, g.op.Head}
+				DraftRebase      bool   `json:"draftRebase,omitempty"`
+				Lease            string `json:"lease,omitempty"`
+				Number           int64  `json:"number,omitempty"`
+			}{b.CommandId, g.request, b.AgentToolKey, g.op.Action, g.op.Branch, g.op.Head, draftRebase, g.op.Lease, g.op.Number}
 			return audit(rq, "execution:"+g.source, "publishing_intent", nil, intent, auditExtra{ProjectID: ptr("fleet")})
 		}
 		return nil
@@ -132,8 +137,18 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 					return err
 				}
 			}
+			op := g.op
+			if draftRebase {
+				op.RecoverDraftReceipt, err = rq.db().AuditDraftRebaseAttempted(rq.ctx(), db.AuditDraftRebaseAttemptedParams{
+					SourceID: g.source, AuthorizationKey: b.AgentToolKey, Branch: op.Branch,
+					Number: strconv.FormatInt(op.Number, 10), Head: op.Head, Lease: op.Lease,
+				})
+				if err != nil {
+					return err
+				}
+			}
 			providerCalled = true
-			out, authorizeErr = authorize(ctx, g.op)
+			out, authorizeErr = authorize(ctx, op)
 			if g.op.Action == "request_merge" && authorizeErr != nil && contract.IsMergePermissionError(authorizeErr.Error()) {
 				ref := contract.RepoRef{Provider: "github", Host: projectpublisher.Host, Slug: projectpublisher.Repo}
 				d := mergePermissionTarget(ref, g.op.Base)
@@ -529,9 +544,9 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	}
 	if recovery {
 		if !forgeSHAPattern.MatchString(op.Head) || !forgeSHAPattern.MatchString(op.Lease) || op.Head == op.Lease ||
-			op.Number <= 0 || strings.TrimSpace(g.request) == "" || (artifactID != "" && !forgeArtifactPattern.MatchString(artifactID)) ||
-			len(artifactID) > 200 || strings.Contains(artifactID, "..") {
-			return g, fail(400, "Rebase recovery requires the PR number, both exact heads and requestId; read the existing PR status")
+			op.Number <= 0 || strings.TrimSpace(g.request) == "" || (b.ArtifactId != nil &&
+			(!forgeArtifactPattern.MatchString(artifactID) || len(artifactID) > 200 || strings.Contains(artifactID, ".."))) {
+			return g, fail(400, "Rebase recovery requires the PR number, both exact heads, requestId and a valid artifactId when supplied; read the existing PR status")
 		}
 		if !owningTask {
 			return g, fail(403, "Rebase recovery requires the owning task session; contact the orchestrator")

@@ -267,6 +267,44 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 	if _, err := publishApp(q, &recovery, authorize); err == nil || !strings.Contains(err.Error(), "Unknown artifact") || hits != 1 {
 		t.Fatalf("owning branch must reach the review check before authorization: %v, hits %d", err, hits)
 	}
+	draft := recovery
+	draft.ArtifactId = nil
+	draft.AgentToolKey, draft.RequestId = "invented-draft-rebase", ptr("invented-draft-rebase")
+	draftAuthorizations := 0
+	draftAuthorize := func(_ context.Context, op projectpublisher.Operation) (projectpublisher.Reply, error) {
+		if op.RecoverDraftReceipt != (draftAuthorizations > 0) {
+			t.Fatalf("readback must require an earlier matching rebase authorization: %+v", op)
+		}
+		draftAuthorizations++
+		if op.Action != projectpublisher.RepublishDraft || !op.DraftOnly || op.Number != 42 || op.Branch != branch ||
+			op.Head != deref(draft.ExpectedHeadSha) || op.Lease != deref(draft.Lease) {
+			t.Fatalf("draft rebase lost its exact target: %+v", op)
+		}
+		return projectpublisher.Reply{Ticket: "invented-draft-rebase-ticket"}, nil
+	}
+	unknownLease := draft
+	unknownLease.Lease = ptr(strings.Repeat("c", 40))
+	if _, err := publishApp(q, &unknownLease, draftAuthorize); err == nil || !strings.Contains(err.Error(), "requires a recorded publication of the current head") {
+		t.Fatalf("unmanaged remote head reached the publisher: %v", err)
+	}
+	if got, err := publishApp(q, &draft, draftAuthorize); err != nil || deref(got.Ticket) != "invented-draft-rebase-ticket" {
+		t.Fatalf("owned draft rebase without a review = %+v, %v", got, err)
+	}
+
+	draft.AgentToolKey, draft.RequestId = "invented-draft-rebase-readback", ptr("invented-draft-rebase-readback")
+	if _, err := publishApp(q, &draft, draftAuthorize); err != nil || draftAuthorizations != 2 {
+		t.Fatalf("second authorization could not reconcile the exact draft: %v", err)
+	}
+	if _, err := publishingRecordRoute(q, &contract.PublishingHostRecord{
+		HostId: host, CommandId: &cmd, ExecutionId: &source, RequestId: draft.RequestId, Action: &draft.Action,
+		ProjectId: ptr("fleet"), SourceExecutionId: &source, Provider: "github", Host: projectpublisher.Host,
+		Repo: projectpublisher.Repo, Branch: branch, BaseBranch: ptr("main"), Number: 42,
+		State: "OPEN", IsDraft: true, HeadSha: deref(draft.ExpectedHeadSha),
+		Result: jsonBytes(doc{"appAuthorizationKey": draft.AgentToolKey, "draftRebase": true, "expectedRemoteHeadSha": deref(draft.Lease)}),
+	}); err != nil {
+		t.Fatalf("record draft rebase readback: %v", err)
+	}
+
 	write(func(q *Request) error {
 		c, err := commandGet(q, cmd)
 		if err != nil {

@@ -272,7 +272,9 @@ Fleet preserves database backups and restore evidence. See [database backup](doc
 
 ## Verification
 
-PRs reach `main` through the GitHub merge queue only. Workers run `/code-review` before opening, enable auto-merge after `code-review` status, and rebase on `main` without merging or stacking. Worker cancellation permits reviewed rebase recovery. An orchestrator veto holds delivery until operator resume ([delivery pipeline](docs/designs/fleet-delivery-pipeline.md#8-workers-merge-and-watch-their-own-pull-requests)).
+PRs reach `main` through the GitHub merge queue only. Workers run `/code-review` before opening, enable auto-merge after `code-review` status, and rebase on `main` without merging or stacking.
+
+Managed draft rebases use the delivery ladder and receive exact-head review after publication. Worker cancellation permits reviewed rebase recovery on ready PRs. An orchestrator veto holds delivery until operator resume ([delivery pipeline](docs/designs/fleet-delivery-pipeline.md#8-workers-merge-and-watch-their-own-pull-requests)).
 
 Visible Fleet UI changes follow the [visual delivery contract](docs/contracts/operator-interface.md#visual-delivery), including owner selection and exact-candidate evidence where required.
 
