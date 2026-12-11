@@ -146,7 +146,7 @@ func (c *transferClient) captureArtifact(request captureStageRequest, pin captur
 		r.State != "stored" || r.Url == nil || r.Size <= 0 || r.Size > pin.Limit {
 		return nil, permanentf("Capture artifact identity or length differs")
 	}
-	return c.getArtifactCopies(context.Background(), *r.Url, r.DownloadCandidates, req)
+	return c.getArtifactCopies(context.Background(), *r.Url, r.DownloadCandidates, req, r.Size)
 }
 
 func executeCaptureStage(request captureStageRequest,
@@ -221,7 +221,7 @@ func downloadGrantedCapture(client *transferClient, view contract.ArtifactGetRep
 		!sceneSHA.MatchString(view.Sha256) || view.Url == nil || protectCaptureMemory() != nil {
 		return nil, permanentf("Invalid capture download grant")
 	}
-	body, f := client.getArtifactCopies(context.Background(), *view.Url, view.DownloadCandidates, req)
+	body, f := client.getArtifactCopies(context.Background(), *view.Url, view.DownloadCandidates, req, view.Size)
 	if f != nil {
 		return nil, f
 	}

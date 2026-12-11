@@ -26,6 +26,8 @@ func TestArtifactGetReadsVerifiedObjectsByEvidence(t *testing.T) {
 	headlessHash := strings.Repeat("aa", 32)
 	missingHash := strings.Repeat("bb", 32)
 	cancelHash := strings.Repeat("cc", 32)
+	truncatedHash := strings.Repeat("dd", 32)
+	invalidSizeHash := strings.Repeat("ee", 32)
 	var cancelRequest, failedRequests atomic.Int32
 	healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, missingHash) {
@@ -42,8 +44,17 @@ func TestArtifactGetReadsVerifiedObjectsByEvidence(t *testing.T) {
 			return
 		}
 		if r.Header.Get("Range") == "bytes=0-0" {
-			w.Header().Set("Content-Range", "bytes 0-0/"+strconv.Itoa(len(payload)))
+			total := strconv.Itoa(len(payload))
+			if strings.HasSuffix(r.URL.Path, invalidSizeHash) {
+				total = "-1"
+			}
+			w.Header().Set("Content-Range", "bytes 0-0/"+total)
 			w.WriteHeader(206)
+			_, _ = io.WriteString(w, payload[:1])
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, truncatedHash) {
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 			_, _ = io.WriteString(w, payload[:1])
 			return
 		}
@@ -80,7 +91,7 @@ func TestArtifactGetReadsVerifiedObjectsByEvidence(t *testing.T) {
 			VALUES ($1, $2, 'fleet', $3, $4, now() - interval '10 minutes')`, store.id, host, store.endpoint, store.label)
 	}
 	for _, row := range []struct{ id, hash string }{
-		{"a-readable", headlessHash}, {"a-missing", missingHash}, {"a-cancel", cancelHash},
+		{"a-readable", headlessHash}, {"a-missing", missingHash}, {"a-cancel", cancelHash}, {"a-truncated", truncatedHash},
 	} {
 		exec(`INSERT INTO artifact (id, project_id, scope, content_hash, size, media_type, name, state)
 			VALUES ($1, 'hello-world', 'prod', $2, $3, 'text/plain', 'invented.txt', 'stored')`, row.id, row.hash, len(payload))
@@ -118,6 +129,17 @@ func TestArtifactGetReadsVerifiedObjectsByEvidence(t *testing.T) {
 	if n, err := objectSizeProbe(e.ctx, e.app, store, "hello-world/prod/"+headlessHash); err != nil || n != int64(len(payload)) {
 		t.Fatalf("size fallback = %d, %v", n, err)
 	}
+	if n, err := objectSizeProbe(e.ctx, e.app, store, "hello-world/prod/"+invalidSizeHash); err == nil || n == -1 {
+		t.Fatalf("negative size could be mistaken for a missing object: %d, %v", n, err)
+	}
+	exec(`UPDATE store SET observed_at=now()-interval '10 minutes' WHERE id='s-evidence'`)
+	if _, err := artifactBytes(e.ctx, e.app, "a-truncated", 1024); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("truncated artifact read: %v", err)
+	}
+	var stale bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT observed_at < now()-interval '5 minutes' FROM store WHERE id='s-evidence'`).Scan(&stale); err != nil || !stale {
+		t.Fatalf("truncated read refreshed the store: stale=%v err=%v", stale, err)
+	}
 	read("a-missing", 503, "no verified copy could be read")
 	read("a-readable", 200, payload)
 	var label string
@@ -139,6 +161,14 @@ func TestArtifactGetReadsVerifiedObjectsByEvidence(t *testing.T) {
 	read("a-readable", 200, payload)
 	if got := failedRequests.Load(); got != 1 {
 		t.Fatalf("failed highest-ranked store should be tried once, got %d requests", got)
+	}
+
+	exec(`UPDATE store SET local_endpoint=$1 WHERE id='s-evidence'`, healthy.URL)
+	hostView, err := artifactView(e.ctx, e.app, "a-readable", "host-s-evidence")
+	if err != nil || hostView.Url == nil || len(hostView.DownloadCandidates) != 2 ||
+		hostView.DownloadCandidates[0].StoreId != "s-evidence" || !hostView.DownloadCandidates[0].Loopback ||
+		*hostView.Url != hostView.DownloadCandidates[1].Url {
+		t.Fatalf("host view did not preserve legacy URL and loopback order: candidates=%d err=%v", len(hostView.DownloadCandidates), err)
 	}
 }
 

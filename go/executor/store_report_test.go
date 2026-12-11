@@ -189,7 +189,7 @@ func TestArtifactDownloadLoopbackBypassesTunnelBackoff(t *testing.T) {
 	})
 	req := contract.HostArtifactGetRequest{}
 	candidates := []contract.ArtifactDownloadCandidate{{StoreId: store, Url: tunnel.URL}}
-	if body, f := client.getArtifactCopies(ctx, "", candidates, req); f == nil {
+	if body, f := client.getArtifactCopies(ctx, "", candidates, req, int64(len("invented artifact bytes"))); f == nil {
 		body.Close()
 		t.Fatal("tunnel unexpectedly served the artifact")
 	}
@@ -197,7 +197,7 @@ func TestArtifactDownloadLoopbackBypassesTunnelBackoff(t *testing.T) {
 		{StoreId: store, Url: local.URL, Loopback: true},
 		{StoreId: "test-other-copy", Url: tunnel.URL},
 	}
-	body, f := client.getArtifactCopies(ctx, "", candidates, req)
+	body, f := client.getArtifactCopies(ctx, "", candidates, req, int64(len("invented artifact bytes")))
 	if f != nil {
 		t.Fatal(f)
 	}
@@ -205,5 +205,76 @@ func TestArtifactDownloadLoopbackBypassesTunnelBackoff(t *testing.T) {
 	body.Close()
 	if err != nil || string(data) != "invented artifact bytes" || tunnelCalls.Load() != 1 || localCalls.Load() != 1 {
 		t.Fatalf("local read: bytes=%q tunnel=%d local=%d err=%v", data, tunnelCalls.Load(), localCalls.Load(), err)
+	}
+}
+
+func TestArtifactDownloadFallsBackAndReportsOnlyCompleteReads(t *testing.T) {
+	const payload = "invented artifact bytes"
+	var observations atomic.Int32
+	coordinator := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == contract.RouteArtifactsReadObserved.Path {
+			observations.Add(1)
+		}
+		_, _ = io.WriteString(w, "{}")
+	}))
+	defer coordinator.Close()
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/stall":
+			w.WriteHeader(200)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case "/transport":
+			w.WriteHeader(503)
+		case "/missing":
+			w.WriteHeader(404)
+		case "/short":
+			_, _ = io.WriteString(w, payload[:1])
+		default:
+			_, _ = io.WriteString(w, payload)
+		}
+	}))
+	defer store.Close()
+	client := newTransferClient(coordinator.URL, "invented", "reader", nil)
+	req := contract.HostArtifactGetRequest{HostId: "reader", ArtifactId: "invented-artifact"}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	candidate := func(path string) contract.ArtifactDownloadCandidate {
+		return contract.ArtifactDownloadCandidate{StoreId: "artifact-test" + path, Url: store.URL + path}
+	}
+	fetch := func(paths ...string) (io.ReadCloser, *failure) {
+		var copies []contract.ArtifactDownloadCandidate
+		for _, p := range paths {
+			copies = append(copies, candidate(p))
+		}
+		return client.getArtifactCopies(ctx, "", copies, req, int64(len(payload)))
+	}
+	for i := 0; i < 2; i++ {
+		if body, f := fetch("/transport", "/missing"); f == nil || !f.retry {
+			if body != nil {
+				body.Close()
+			}
+			t.Fatalf("transport failure became permanent on attempt %d: %v", i, f)
+		}
+	}
+
+	body, f := fetch("/short")
+	if f != nil {
+		t.Fatal(f)
+	}
+	_, err := io.ReadAll(body)
+	body.Close()
+	if err != io.ErrUnexpectedEOF || observations.Load() != 0 {
+		t.Fatalf("truncated read: err=%v observations=%d", err, observations.Load())
+	}
+
+	body, f = fetch("/stall", "/healthy")
+	if f != nil {
+		t.Fatal(f)
+	}
+	got, err := io.ReadAll(body)
+	body.Close()
+	if err != nil || string(got) != payload || observations.Load() != 1 {
+		t.Fatalf("fallback read: bytes=%q observations=%d err=%v", got, observations.Load(), err)
 	}
 }

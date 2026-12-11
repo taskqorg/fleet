@@ -644,8 +644,22 @@ func reopenPendingCopy(ctx context.Context, a *App, id, executionID, hostID stri
 		if !isMissingUpload(err) && !s3Status(err, http.StatusNotFound) {
 			return nil, nil // retain the reservation through a failed transport
 		}
-		if recoveryEvidence(ctx, a, x, s, c) != "missing" {
-			return nil, nil // a completed staging object is recovered by the existing commit path
+		evidence := recoveryEvidence(ctx, a, x, s, c)
+		switch evidence {
+		case "verifying", "stored":
+			state, err := applyReverification(ctx, a, x, s, c, evidence)
+			if err != nil {
+				return nil, err
+			}
+			switch state {
+			case "stored", "failed", "verifying":
+				return &contract.ArtifactReserveReply{ArtifactId: id, StoreId: &s.ID, State: state}, nil
+			}
+			return nil, fail(503, "Artifact reservation changed")
+		case "missing":
+			// The vanished multipart session has neither object. Start a fresh one below.
+		default:
+			return nil, fail(503, "Awaiting artifact verification")
 		}
 	}
 	if c != nil && c.awaitingVerification(x) {
@@ -1247,13 +1261,16 @@ func reverify(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow)
 	if err != nil || open {
 		return c.State, err
 	}
-	next := recoveryEvidence(ctx, a, x, s, c)
+	return applyReverification(ctx, a, x, s, c, recoveryEvidence(ctx, a, x, s, c))
+}
+
+func applyReverification(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow, next string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return c.State, err
 	}
 
 	state := c.State
-	err = txCtx(ctx, a, func(tx pgx.Tx) error {
+	err := txCtx(ctx, a, func(tx pgx.Tx) error {
 		state = c.State
 		tctx := context.WithValue(ctx, txKey{}, tx)
 		d := db.New(tx)
@@ -1272,6 +1289,13 @@ func reverify(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow)
 		case "stored":
 			state = next
 			return copyVerified(tctx, d, x, s)
+		case "verifying":
+			if c.UploadID != nil {
+				if err := lease(tctx, a, x.ID, s.ID, true, false); err != nil {
+					return err
+				}
+				state = next
+			}
 		}
 		failed, err := d.ArtVerifyFailures(tctx, db.ArtVerifyFailuresParams{HostID: &s.HostID, ArtifactID: x.ID,
 			StoreID: s.ID, StagingKey: *c.StagingKey, PathSuffix: "/" + s3enc(*c.StagingKey, true)})
@@ -1304,8 +1328,11 @@ func reverify(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow)
 // both keys authorizes the uploader to replace this reservation.
 func recoveryEvidence(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow) string {
 	n, err := objectSizeProbe(ctx, a, s, deref(c.StagingKey))
-	if err != nil || n >= 0 {
+	if err != nil {
 		return c.State
+	}
+	if n >= 0 {
+		return "verifying"
 	}
 	n, err = objectSizeProbe(ctx, a, s, keyOf(x))
 	switch {
@@ -1558,6 +1585,9 @@ func artifactRead(ctx context.Context, a *App, id string, rng []int64) (*Artifac
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := checkCaptureTransportRead(ctx, a, x); err != nil {
+		return nil, nil, err
+	}
 	if x.State != "stored" {
 		return nil, nil, fail(409, "Artifact not stored")
 	}
@@ -1569,7 +1599,7 @@ func artifactRead(ctx context.Context, a *App, id string, rng []int64) (*Artifac
 		return nil, nil, fail(503, "Artifact unavailable: no verified copy")
 	}
 	return x, func() (readCloser, error) {
-		return openArtifactCopy(ctx, a, copies, keyOf(x), rng)
+		return openArtifactCopy(ctx, a, copies, x, rng)
 	}, nil
 }
 
@@ -1630,9 +1660,10 @@ func artifactView(ctx context.Context, a *App, id, hostID string) (contract.Arti
 		}
 		v.Availability = "unavailable"
 		if hostID != "" {
-			v.DownloadCandidates = presignedCopies(copies, x, hostID, urlSeconds, map[string]string{"response-content-type": x.MediaType})
-			if len(v.DownloadCandidates) > 0 {
-				v.Url = &v.DownloadCandidates[0].Url
+			candidates, legacy := presignedCopies(copies, x, hostID, urlSeconds, map[string]string{"response-content-type": x.MediaType})
+			v.DownloadCandidates = candidates
+			if legacy != nil {
+				v.Url = &legacy.Url
 			}
 		} else {
 			for _, s := range copies {

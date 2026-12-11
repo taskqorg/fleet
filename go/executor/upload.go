@@ -632,7 +632,7 @@ func runJob(c *transferClient, db *sql.DB, id, kind string, body transferJob) (a
 		tmp := filepath.Join(body.Spool, id+".part")
 		if st, err := os.Stat(tmp); err != nil || uint64(st.Size()) != orU64(body.Size, ^uint64(0)) {
 			src, f := c.getArtifactCopies(context.Background(), body.Source.Url, body.Source.Candidates,
-				contract.HostArtifactGetRequest{HostId: c.host, ArtifactId: str0(body.ArtifactId), CommandId: optStr(transferReceipt(c.host, body.Command, "", "").CommandId)})
+				contract.HostArtifactGetRequest{HostId: c.host, ArtifactId: str0(body.ArtifactId), CommandId: optStr(transferReceipt(c.host, body.Command, "", "").CommandId)}, int64(orU64(body.Size, 0)))
 			if f != nil {
 				return nil, f
 			}
@@ -742,7 +742,7 @@ func runJob(c *transferClient, db *sql.DB, id, kind string, body transferJob) (a
 			return nil, permanentf("cannot create the input file")
 		}
 		defer out.Close()
-		src, f := c.getArtifactCopies(context.Background(), *r.Url, r.DownloadCandidates, req)
+		src, f := c.getArtifactCopies(context.Background(), *r.Url, r.DownloadCandidates, req, r.Size)
 		if f != nil {
 			return nil, f
 		}

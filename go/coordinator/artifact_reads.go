@@ -171,7 +171,7 @@ func orderedSources(ctx context.Context, a *App, x *Artifact, hostID string) ([]
 	return copies, nil
 }
 
-func openArtifactCopy(ctx context.Context, a *App, copies []StoreRow, key string, rng []int64) (readCloser, error) {
+func openArtifactCopy(ctx context.Context, a *App, copies []StoreRow, x *Artifact, rng []int64) (readCloser, error) {
 	for _, s := range copies {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -184,10 +184,15 @@ func openArtifactCopy(ctx context.Context, a *App, copies []StoreRow, key string
 		if err != nil {
 			continue
 		}
-		body, err := t.getOnce(ctx, s.Bucket, key, rng)
+		body, err := t.getOnce(ctx, s.Bucket, keyOf(x), rng)
 		if err == nil {
-			storeObjectObserved(ctx, a, &s)
-			return body, nil
+			expected := x.Size
+			if len(rng) == 2 {
+				expected = rng[1] - rng[0] + 1
+			}
+			return &observedArtifactBody{ReadCloser: body, remaining: expected, observed: func() {
+				storeObjectObserved(ctx, a, &s)
+			}}, nil
 		}
 		if !local {
 			storeReadFailure(ctx, s.ID, err)
@@ -199,20 +204,52 @@ func openArtifactCopy(ctx context.Context, a *App, copies []StoreRow, key string
 	return nil, fail(503, "Artifact unavailable: no verified copy could be read")
 }
 
+// A full response (or the complete requested range) is evidence. A 2xx
+// header alone cannot keep an unreachable store fresh.
+type observedArtifactBody struct {
+	io.ReadCloser
+	remaining int64
+	observed  func()
+}
+
+func (r *observedArtifactBody) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	r.remaining -= int64(n)
+	if err == io.EOF {
+		if r.remaining != 0 {
+			return n, io.ErrUnexpectedEOF
+		}
+		if r.observed != nil {
+			r.observed()
+			r.observed = nil
+		}
+	}
+	return n, err
+}
+
 func coordinatorLoopback(s *StoreRow) bool {
 	return s.ID == coordinatorEventStoreID && deref(s.LocalEndpoint) != ""
 }
 
-func presignedCopies(copies []StoreRow, x *Artifact, hostID string, seconds int, query map[string]string) []contract.ArtifactDownloadCandidate {
+func presignedCopies(copies []StoreRow, x *Artifact, hostID string, seconds int, query map[string]string) ([]contract.ArtifactDownloadCandidate, *contract.ArtifactDownloadCandidate) {
 	var candidates []contract.ArtifactDownloadCandidate
+	legacy := -1
 	for _, s := range copies {
 		local := ownStore(&s, hostID)
 		t, err := s3For(&s, local)
 		if err == nil {
+			if legacy < 0 && s.State != "unreachable" {
+				legacy = len(candidates)
+			}
 			candidates = append(candidates, contract.ArtifactDownloadCandidate{
 				StoreId: s.ID, Loopback: local, Url: t.Presign("GET", s.Bucket, keyOf(x), seconds, query),
 			})
 		}
 	}
-	return candidates
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	// Older hosts take only one URL. Preserve their prior preference for
+	// a reported-reachable copy while current hosts try their own first.
+	return candidates, &candidates[max(legacy, 0)]
 }

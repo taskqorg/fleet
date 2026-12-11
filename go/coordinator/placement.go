@@ -430,8 +430,8 @@ func placeOne(ctx context.Context, a *App, x *Artifact, copies []db.DispArtifact
 		if err != nil {
 			return queued, deleted, err
 		}
-		candidates := presignedCopies(readable, x, s.HostID, copySourceSeconds, nil)
-		if len(candidates) == 0 {
+		candidates, legacy := presignedCopies(readable, x, s.HostID, copySourceSeconds, nil)
+		if legacy == nil {
 			continue
 		}
 		t, err := tunnel(s)
@@ -449,7 +449,7 @@ func placeOne(ctx context.Context, a *App, x *Artifact, copies []db.DispArtifact
 			return queued, deleted, err
 		}
 		payload := copyPayload{ArtifactID: x.ID, StoreID: s.ID, Size: x.Size, PartSize: partSize,
-			Source: copySource{StoreID: candidates[0].StoreId, URL: candidates[0].Url, Candidates: candidates}}
+			Source: copySource{StoreID: legacy.StoreId, URL: legacy.Url, Candidates: candidates}}
 
 		if err := queueCommand(ctx, a, s.HostID, "artifact-copy", x.ID, payload); err != nil {
 			return queued, deleted, err

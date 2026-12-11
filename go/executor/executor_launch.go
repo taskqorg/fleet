@@ -1197,7 +1197,7 @@ func stageArtifactInput(root *os.Root, c *transferClient, rel string, view contr
 	if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
 		return err
 	}
-	src, failure := c.getArtifactCopies(context.Background(), *view.Url, view.DownloadCandidates, req)
+	src, failure := c.getArtifactCopies(context.Background(), *view.Url, view.DownloadCandidates, req, view.Size)
 	if failure != nil {
 		return errors.New(failure.msg)
 	}

@@ -113,15 +113,17 @@ func verifyLegacyArtifact(ctx context.Context, a *App, x *Artifact, s *StoreRow,
 	if err != nil {
 		return err
 	}
-	storeObjectObserved(ctx, a, s)
 	h := sha256.New()
-	_, err = io.Copy(h, r)
+	n, err := io.Copy(h, r)
 	r.Close()
 	if err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if n == x.Size {
+		storeObjectObserved(ctx, a, s)
 	}
 	if hex.EncodeToString(h.Sum(nil)) != reported {
 		return nil // the digest may belong to a superseded reservation

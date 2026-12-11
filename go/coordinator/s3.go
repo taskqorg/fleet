@@ -364,12 +364,14 @@ func (s *S3) objectSize(ctx context.Context, bucket, key string, send func(conte
 	}
 	res.Body.Close()
 	if i := strings.LastIndex(res.Header.Get("Content-Range"), "/"); i >= 0 {
-		return strconv.ParseInt(res.Header.Get("Content-Range")[i+1:], 10, 64)
+		n, err := strconv.ParseUint(res.Header.Get("Content-Range")[i+1:], 10, 63)
+		return int64(n), err
 	}
 	if res.StatusCode == http.StatusPartialContent {
 		return 0, errors.New("S3 size response is missing Content-Range")
 	}
-	return strconv.ParseInt(res.Header.Get("Content-Length"), 10, 64)
+	n, err := strconv.ParseUint(res.Header.Get("Content-Length"), 10, 63)
+	return int64(n), err
 }
 
 func s3Status(err error, status int) bool {

@@ -40,6 +40,11 @@ test('remote verification recovers missing staging from the uploader spool', {ti
     denyProbe: mode === 'missing', deniedProbes: 0, streams: 0, streamFinished: false,
   }));
   const s3 = await fakeS3(async (req, res, key, query) => {
+    if (req.method === 'GET' && query.get('uploadId') === 'invented-finished-upload') {
+      res.writeHead(404);
+      res.end('<Error><Code>NoSuchUpload</Code></Error>');
+      return true;
+    }
     const scenario = scenarios.find(s => key.includes(s.id) || key === finalKey(s.bytes));
     if (!scenario) return false;
     const {mode} = scenario;
@@ -201,6 +206,24 @@ test('remote verification recovers missing staging from the uploader spool', {ti
     uploaderDB.prepare("INSERT INTO transfers(id,kind,body,created_at) VALUES(?,'upload',?,?)").run(s.id, JSON.stringify({
       path, name: s.mode + '.bin', mediaType: 'application/octet-stream', executionId, required: true,
     }), Date.now());
+  }
+  // Garage completed these multipart sessions before Fleet recorded the
+  // commit. A re-reserve must not send the uploader back to the old part URLs.
+  for (const promoted of [false, true]) {
+    const id = randomUUID(), bytes = Buffer.from('invented finished upload ' + promoted);
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    const staging = '_/prod/.pending/' + id;
+    s3.objects.set(promoted ? finalKey(bytes) : '/fleet/' + staging, bytes);
+    coordinator.sql(`INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,state)
+      VALUES(${lit(id)},'prod',${lit(hash)},${bytes.length},'application/octet-stream','finished.bin',${lit(executionId)},'pending');
+      INSERT INTO artifact_copy(artifact_id,store_id,state,upload_id,staging_key,lease_expires_at)
+      VALUES(${lit(id)},'test-store','pending','invented-finished-upload',${lit(staging)},now() + interval '1 hour')`);
+    const reopened = ok(await uploader.post('artifacts/reserve', {
+      artifactId: id, executionId, name: 'finished.bin', size: bytes.length, sha256: hash, mediaType: 'application/octet-stream',
+    }));
+    assert.equal(reopened.state, promoted ? 'stored' : 'verifying');
+    await until(() => coordinator.sql(`SELECT state FROM artifact WHERE id=${lit(id)}`).trim() === 'stored' || undefined,
+      'the completed multipart reservation settled without sending new parts', t.signal);
   }
   for (const s of scenarios.slice(0, 3)) enqueue(s);
 

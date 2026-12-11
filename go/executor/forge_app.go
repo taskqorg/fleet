@@ -463,7 +463,7 @@ func (c *transferClient) publishingPack(command, artifact, head string) (io.Read
 		r.MediaType != projectpublisher.PackMediaType || r.Name != "publishing-"+head+".pack" {
 		return nil, errors.New("publishing pack does not match the granted execution")
 	}
-	pack, f := c.getArtifactCopies(context.Background(), *r.Url, r.DownloadCandidates, req)
+	pack, f := c.getArtifactCopies(context.Background(), *r.Url, r.DownloadCandidates, req, r.Size)
 	if f != nil {
 		return nil, f
 	}
