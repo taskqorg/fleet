@@ -175,10 +175,7 @@ func recordReviewChangeObservations(q *Request, s deliveryState) error {
 			if number <= 0 || !validForgeBranch(change.Branch) || !forgeSHAPattern.MatchString(change.Head) {
 				continue
 			}
-			state, at := "OPEN", repo.ci.OpenListReadAt
-			if change.Closed {
-				state, at = "CLOSED", repo.ci.ReadAt
-			}
+			state, at := reviewChangeObservation(repo.ci, change)
 			if at.IsZero() {
 				continue
 			}
@@ -210,6 +207,17 @@ func recordReviewChangeObservations(q *Request, s deliveryState) error {
 		}
 	}
 	return nil
+}
+
+func reviewChangeObservation(evidence deliveryEvidence, change deliveryRevision) (string, time.Time) {
+	state, fallback := "OPEN", evidence.OpenListReadAt
+	if change.Closed {
+		state, fallback = "CLOSED", evidence.ReadAt
+	}
+	if !change.ObservedAt.IsZero() {
+		return state, change.ObservedAt
+	}
+	return state, fallback
 }
 
 // restoreMissedTaskDeliveries uses the durable snapshot when the independent audit finds unowned work.

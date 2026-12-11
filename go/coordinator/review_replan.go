@@ -564,7 +564,7 @@ func reviewOutcomeLines(text string) []string {
 		protected := title == "required output" || title == "requirements" || title == "deliverables" ||
 			title == "expected outcome" || title == "expected outcome (new)"
 		// A subheading or field inside an excluded section remains in that section.
-		if heading && (protected || !(amendable && sectionDepth != 0 && (depth == 0 || depth > sectionDepth))) {
+		if heading && (protected && depth == 0 || !(amendable && sectionDepth != 0 && (depth == 0 || depth > sectionDepth))) {
 			switch title {
 			case "core slice", "out list", "out of scope", "exclusions", "terms", "term definitions", "acceptance", "acceptance checks", "checklist", "tests", "how to check", "landing", "live check":
 				amendable, sectionDepth = true, depth

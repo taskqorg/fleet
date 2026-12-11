@@ -856,28 +856,35 @@ func observedReviewConvergencePR(q *Request, projectID string, pr db.TaskLatestP
 		key = "gitlab:" + strings.ToLower(pr.Host+"/"+pr.Repo)
 	}
 	if dr := deliveryLast.repos[key]; dr != nil && dr.problem == "" && slices.Contains(dr.projects, projectID) && dr.checkedAt.After(observedAt) {
-		for _, it := range dr.items {
-			if it.ProjectId == projectID && strings.EqualFold(it.Repo, pr.Repo) && it.Number == pr.Number && deref(it.Branch) == pr.Branch {
-				if deref(it.HeadSha) != "" {
-					pr.HeadSha = *it.HeadSha
-				}
-				if it.Stage == "merged" {
-					pr.State = "MERGED"
-				} else {
-					pr.State = "OPEN"
-				}
-				observedAt = dr.checkedAt
-				break
+		if change, ok := dr.ci.Changes[pr.Number]; ok {
+			state, at := reviewChangeObservation(dr.ci, change)
+			if change.Branch == pr.Branch && at.After(observedAt) {
+				pr.State, pr.HeadSha, observedAt = state, firstString(change.Head, pr.HeadSha), at
 			}
-		}
-		for _, it := range dr.delivered {
-			if it.Number == pr.Number && it.Branch == pr.Branch && strings.EqualFold(it.Repo, pr.Repo) {
-				if it.Stage == "closed" || it.MergedAt != "" {
-					pr.HeadSha = firstString(it.HeadSHA, pr.HeadSha)
-					pr.State = "CLOSED"
+		} else {
+			for _, it := range dr.items {
+				if it.ProjectId == projectID && strings.EqualFold(it.Repo, pr.Repo) && it.Number == pr.Number && deref(it.Branch) == pr.Branch {
+					if deref(it.HeadSha) != "" {
+						pr.HeadSha = *it.HeadSha
+					}
+					if it.Stage == "merged" {
+						pr.State = "MERGED"
+					} else {
+						pr.State = "OPEN"
+					}
 					observedAt = dr.checkedAt
+					break
 				}
-				break
+			}
+			for _, it := range dr.delivered {
+				if it.Number == pr.Number && it.Branch == pr.Branch && strings.EqualFold(it.Repo, pr.Repo) {
+					if it.Stage == "closed" || it.MergedAt != "" {
+						pr.HeadSha = firstString(it.HeadSHA, pr.HeadSha)
+						pr.State = "CLOSED"
+						observedAt = dr.checkedAt
+					}
+					break
+				}
 			}
 		}
 	}

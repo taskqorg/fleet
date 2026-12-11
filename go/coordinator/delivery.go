@@ -236,11 +236,12 @@ type ghRelease struct {
 	} `json:"author"`
 }
 type ghRepo struct {
-	open, closed []ghPull
-	runs         []ghRun
-	finished     []ghRun // the latest finished pull_request runs (keyed reads only)
-	queueDone    []ghRun // the latest finished merge_group runs (keyed reads only)
-	releases     []ghRelease
+	open, closed             []ghPull
+	openReadAt, closedReadAt time.Time
+	runs                     []ghRun
+	finished                 []ghRun // the latest finished pull_request runs (keyed reads only)
+	queueDone                []ghRun // the latest finished merge_group runs (keyed reads only)
+	releases                 []ghRelease
 }
 
 // deliverySpan traces only the periodic delivery pass and its descendants. The
@@ -422,7 +423,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 	results, errs := parallel(len(targets), 3, func(i int) (collection, error) {
 		key := targets[i]
 		t := byKey[key]
-		var replyAt, openReadAt time.Time
+		var replyAt time.Time
 		pollCtx := forgePollContext(repoCtx, t.host, t.slug)
 		retain := func(err error) (collection, error) {
 			r := &deliveryRepo{projects: t.projects, problem: t.slug + ": " + err.Error(), checkedAt: time.Now().UTC()}
@@ -522,14 +523,14 @@ func deliveryPass(ctx context.Context, a *App) error {
 		}{{"pulls_open", &g.open}, {"pulls_closed", &g.closed}, {"runs_in_progress", &active}, {"runs_queued", &queued}, {"releases", &g.releases}} {
 			var body []byte
 			readCtx := pollCtx
-			if r.tool == "pulls_open" {
-				readCtx = context.WithValue(readCtx, forgeReadAtKey{}, &replyAt)
+			switch r.tool {
+			case "pulls_open":
+				readCtx = context.WithValue(readCtx, forgeReadAtKey{}, &g.openReadAt)
+			case "pulls_closed":
+				readCtx = context.WithValue(readCtx, forgeReadAtKey{}, &g.closedReadAt)
 			}
 			// The read is made for the first project listing the repository (its token's access check).
 			if body, _, err = githubRead(readCtx, a, t.projects[0], r.tool, map[string]string{"owner": t.owner, "repo": t.repo}); err == nil {
-				if r.tool == "pulls_open" {
-					openReadAt = replyAt
-				}
 				err = json.Unmarshal(body, r.into)
 			}
 			if err != nil {
@@ -603,7 +604,6 @@ func deliveryPass(ctx context.Context, a *App) error {
 			}
 		}
 		facts := githubDeliveryFacts(g, observedAt)
-		facts.OpenListReadAt = openReadAt
 		r := &deliveryRepo{projects: t.projects, items: its, landing: l, delivered: merged, ci: facts, checkedAt: observedAt}
 		for _, pr := range g.open {
 			r.gcOpen = append(r.gcOpen, publishingGCObserveGitHub(contract.RepoRef{Provider: t.provider, Host: t.host, Slug: t.slug}, pr, g))

@@ -335,12 +335,21 @@ func TestReviewReplanPR1911DoesNotCountAgainstPR1929(t *testing.T) {
 		deliveryLast = previousDelivery
 		deliveryMu.Unlock()
 	})
+	pull := ghPull{Number: 1911, Head: ghPullHead{Ref: "fleet/" + writer, SHA: oldHead}}
+	observations := ghRepo{
+		open: []ghPull{pull}, closed: []ghPull{pull},
+		openReadAt: start.Add(4 * time.Minute), closedReadAt: start.Add(5 * time.Minute),
+	}
+	facts := githubDeliveryFacts(observations, start.Add(6*time.Minute))
+	if !facts.Changes[1911].Closed {
+		t.Fatal("the later closed read must supersede the earlier open read")
+	}
+	observations.openReadAt = start.Add(6 * time.Minute)
+	if githubDeliveryFacts(observations, start.Add(7*time.Minute)).Changes[1911].Closed {
+		t.Fatal("a cached closure must not supersede a newer open read")
+	}
 	snapshot := deliveryState{repos: map[string]*deliveryRepo{
-		"taskqorg/fleet": {projects: []string{"fleet"}, ci: deliveryEvidence{
-			ReadAt: start.Add(5 * time.Minute), Changes: map[int64]deliveryRevision{
-				1911: {Branch: "fleet/" + writer, Head: oldHead, Closed: true},
-			},
-		}},
+		"taskqorg/fleet": {projects: []string{"fleet"}, ci: facts},
 	}}
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		return recordReviewChangeObservations(q, snapshot)
@@ -764,6 +773,10 @@ func TestReviewReplanInputsAndOutcomeBoundaries(t *testing.T) {
 		if !droppedReviewOutcome(old, strings.TrimSuffix(old, "\nRecord the reference.")) {
 			t.Fatal("a sibling section following the acceptance checks must be protected")
 		}
+	}
+	const nestedAcceptance = "## Expected outcome\nKeep the receipt.\n\n## Acceptance checks\n### Required output\nCheck the old format."
+	if droppedReviewOutcome(nestedAcceptance, strings.ReplaceAll(nestedAcceptance, "old format", "new format")) {
+		t.Fatal("an explicit subsection of acceptance checks remains amendable")
 	}
 	const old = "Expected outcome:\nKeep the receipt.\n\nAcceptance checks:\nCheck the route."
 	const dropped = "Expected outcome:\n\nOut list:\nKeep the receipt."
