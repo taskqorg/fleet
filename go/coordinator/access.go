@@ -220,6 +220,13 @@ func accessSubscriptions(q *Request, profiles []accessProfile) ([]contract.Acces
 		}
 		quotaID := quotaAccountID(a.ID, links.aliases)
 		item := accessSubscription(a, left[quotaID], profiles)
+		for i := range item.Hosts {
+			h := &item.Hosts[i]
+			if h.Login != nil && h.Login.State == "waiting" &&
+				q.app.loginDeliveryLost(loginBindingKey{h.HostId, a.ID, h.Binding}, h.Login.StartedAt) {
+				h.Login = &contract.AccountLoginPrompt{State: "failed", StartedAt: h.Login.StartedAt, Text: ptr(loginDeliveryLostText)}
+			}
+		}
 		if quotaID == a.ID {
 			for _, host := range hosts {
 				if !slices.ContainsFunc(item.Hosts, func(h contract.AccessHost) bool { return h.HostId == host }) {
@@ -963,8 +970,8 @@ func accessSubmitLoginCode(q *Request, r *contract.AccessOnboardRequest) (contra
 		return no, fail(400, "Expected a single authorization code")
 	}
 	key := loginBindingKey{*r.HostId, *r.AccountId, *r.Binding}
-	if !q.app.submitLoginCode(key, r.StartedAt, code) {
-		return no, fail(409, "This login is no longer waiting for a code. Start sign-in again if needed.")
+	if err := q.app.submitLoginCode(key, r.StartedAt, code); err != nil {
+		return no, err
 	}
 	return contract.AccessOnboardReply{Kind: string(r.Kind), Steps: []string{}}, nil
 }
@@ -1072,14 +1079,109 @@ func accessOnboardKey(q *Request, r *contract.AccessOnboardRequest) (contract.Ac
 	return out, nil
 }
 
+// A start without a binding is the account page's host action. Fleet chooses the slot from current host state.
+func accessStartHostLogin(q *Request, a accountRec, host string, restartAt *int64) (contract.AccessOnboardReply, error) {
+	var no contract.AccessOnboardReply
+	hosts, err := accountHosts(q, a.Harness)
+	if err != nil {
+		return no, err
+	}
+	h := accountHostOf(hosts, host)
+	switch {
+	case h == nil:
+		return no, fail(404, "Unknown host")
+	case !h.Eligible:
+		return no, fail(403, "Sign-in is disallowed for this account on this host")
+	case !loginHostSupported(*h, a.Harness) || h.Connectivity != "online":
+		return no, fail(409, "Sign-in needs a supported online executor")
+	}
+	current := a.binding(host, nil, false)
+	if current != nil && accessSubscriptionHost(*current, contract.HasAccountAuthProbe(a.Harness)).Readiness == "ready" {
+		return no, fail(409, "This account is already signed in on "+host)
+	}
+	waiting := accountLoginWaiting(current)
+	restarting := waiting && ((restartAt != nil && current.Login.StartedAt == *restartAt) ||
+		q.app.loginDeliveryLost(loginBindingKey{host, a.ID, deref(current.Binding)}, current.Login.StartedAt))
+	if waiting && !restarting {
+		return contract.AccessOnboardReply{Kind: "login", Started: ptr(true), Binding: current.Binding, Steps: []string{}}, nil
+	}
+	if err := accountHostLogins(q, a, hosts); err != nil {
+		return no, err
+	}
+	mode := "login"
+	binding := h.Binding
+	switch {
+	case restarting:
+		binding = current.Binding
+	case h.FreeSlot, h.State == "failed" && binding != nil:
+		// Reuse a discovered free slot or the subscription's failed binding.
+	case h.CanPrepare:
+		name := a.Name + "-" + host
+		if !contract.AccountBindingName.MatchString(name) {
+			return no, fail(409, "The account and host names cannot form a protected binding name")
+		}
+		binding, mode = &name, contract.AccountProvisionLoginMode
+	default:
+		return no, fail(409, h.Reason)
+	}
+	if binding == nil {
+		return no, fail(409, "No protected sign-in binding is available")
+	}
+	if err := accountBound(q, a, host, binding); err != nil {
+		return no, err
+	}
+	if mode == "login" {
+		// The host and subscription passed the caller's scope. Catalogue metadata is shared by the host.
+		if _, err := unscoped(q, func() (contract.AccountLoginHandoffReply, error) {
+			return accountLoginHandoff(q, &contract.AccountLoginHandoffRequest{AccountId: a.ID, HostId: host, Binding: binding})
+		}); err != nil {
+			return no, err
+		}
+	}
+	start := &accountLoginStart{}
+	if restarting {
+		key := loginBindingKey{host, a.ID, *binding}
+		if err := q.app.reserveLoginRetry(key, current.Login.StartedAt); err != nil {
+			return no, err
+		}
+		start.replaces = &current.Login.StartedAt
+	} else if previous := a.binding(host, binding, true); previous != nil && previous.Login != nil && previous.Login.State == "failed" {
+		start.replaces = &previous.Login.StartedAt
+	}
+	inspection, err := unscoped(q, func() (accountInspectionRec, error) {
+		// The authorized holder can start a projectless login and must see any competing attempt.
+		return queueAccountInspection(q, a, *h, binding, mode, "", start)
+	})
+	if err != nil {
+		return no, err
+	}
+	out := contract.AccessOnboardReply{Kind: "login", Started: ptr(true), Binding: binding,
+		ExecutionId: &inspection.ExecutionID, Steps: []string{}}
+	if previous := a.binding(host, binding, true); previous != nil && previous.Login != nil {
+		out.AfterStartedAt = &previous.Login.StartedAt
+	}
+	return out, nil
+}
+
 func accessOnboardLogin(q *Request, r *contract.AccessOnboardRequest) (contract.AccessOnboardReply, error) {
 	var no contract.AccessOnboardReply
-	if r.AccountId == nil || r.HostId == nil || r.Binding == nil {
-		return no, fail(400, "Expected accountId, hostId and binding")
+	if r.AccountId == nil || r.HostId == nil {
+		return no, fail(400, "Expected accountId and hostId")
 	}
 	a, err := accountGet(q, *r.AccountId)
 	if err != nil {
 		return no, err
+	}
+	if r.Start != nil && *r.Start {
+		if !canSignIn(q, a) {
+			return no, fail(403, "Only the holder or the owner starts a login")
+		}
+		if r.Binding == nil {
+			return accessStartHostLogin(q, a, *r.HostId, r.StartedAt)
+		}
+	}
+	if r.Binding == nil {
+		return no, fail(400, "Expected binding")
 	}
 	h, err := accountLoginHandoff(q, &contract.AccountLoginHandoffRequest{AccountId: a.ID, HostId: *r.HostId, Binding: r.Binding})
 	if err != nil {
@@ -1087,15 +1189,18 @@ func accessOnboardLogin(q *Request, r *contract.AccessOnboardRequest) (contract.
 	}
 	login := strings.Join(loginArgv[a.Harness], " ")
 	if r.Start != nil && *r.Start {
-		// Only the holder or the owner starts a login, from the Sign in button; an agent asks the owner (below) instead.
-		if !canSignIn(q, a) {
-			return no, fail(403, "Only the holder or the owner starts a login")
+		previous := a.binding(h.HostId, r.Binding, true)
+		key := loginBindingKey{h.HostId, a.ID, *r.Binding}
+		waiting := accountLoginWaiting(previous)
+		if waiting {
+			if err := q.app.reserveLoginRetry(key, previous.Login.StartedAt); err != nil {
+				return no, err
+			}
 		}
 		if _, err := accountInspectMode(q, a.ID, h.HostId, r.Binding, "login"); err != nil {
 			return no, err
 		}
-		if previous := a.binding(h.HostId, r.Binding, true); previous != nil && previous.Login != nil {
-			key := loginBindingKey{h.HostId, a.ID, *r.Binding}
+		if !waiting && previous != nil && previous.Login != nil {
 			startedAt := previous.Login.StartedAt
 			afterCommit(q, func() { q.app.clearLoginCode(key, startedAt) })
 		}

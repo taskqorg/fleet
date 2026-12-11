@@ -183,7 +183,7 @@ func observeAccountAuthUse(q *Request, id, host, name string, startedAt int64, c
 
 func accountAuthDue(b accountBinding, h *accountHost, now int64) bool {
 	if h == nil || !h.Eligible || !h.OnboardingSupported || h.Connectivity != "online" ||
-		h.Inspector != nil && *h.Inspector != h.ID || !accountName.MatchString(deref(b.Binding)) {
+		h.Inspector != nil && *h.Inspector != h.ID || !contract.AccountBindingName.MatchString(deref(b.Binding)) {
 		return false
 	}
 	if now < b.AuthRetryAt || now-max(b.AuthVerifiedAt, b.AuthFailedAt) < accountAuthInterval.Milliseconds() {
@@ -223,7 +223,7 @@ func accountAuthPass(q *Request) error {
 			if !accountAuthDue(b, host, now) {
 				continue
 			}
-			if _, err := queueAccountInspection(q, a, *host, b.Binding, "status", accountAuthWatchdog); err != nil {
+			if _, err := queueAccountInspection(q, a, *host, b.Binding, "status", accountAuthWatchdog, nil); err != nil {
 				return err
 			}
 		}

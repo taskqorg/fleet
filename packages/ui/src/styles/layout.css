@@ -347,6 +347,11 @@
   }
   @media (pointer: coarse), (max-width: 480px) {
     .account-host-meta .btn, .account-host-row .access-host-login .btn { min-block-size: var(--size-hit-phone); }
+    .account-host-row .access-host-login a {
+      display: inline-flex;
+      align-items: center;
+      min-block-size: var(--size-hit-phone);
+    }
   }
   /* OR-66: a long value (a code, a path, a URL) wraps inside the row instead of widening it. */
   .kv-row > * { min-inline-size: 0; overflow-wrap: anywhere; }

@@ -269,15 +269,40 @@ func accountReceiptIn(q *Request, b *contract.AccountReceipt) (any, error) {
 	if c.Kind != string(contract.CommandKindAccountInspect) || p.AccountID == nil || *p.AccountID != accountID || !sameBinding {
 		return nil, fail(403, "Account inspection ownership rejected")
 	}
+	provision := p.Mode == contract.AccountProvisionLoginMode
+	if provision {
+		a, err := accountGet(q, accountID)
+		if err != nil {
+			return nil, err
+		}
+		allowed, err := harnessAllowed(q, b.HostId, a.Harness)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed || a.Harness != "codex" || p.NativeHostID != b.HostId {
+			return nil, fail(403, "Account home preparation is disallowed on this executor")
+		}
+	}
 	if b.AccountCatalogue != nil {
-		if p.Mode != "catalogue" || p.Binding != nil {
+		if !provision && (p.Mode != "catalogue" || p.Binding != nil) {
 			return nil, fail(403, "Account catalogue inspection ownership rejected")
 		}
-		return accountCatalogue(q, b.AccountCatalogue, p.NativeHostID)
+		return accountCatalogue(q, b.AccountCatalogue, p.NativeHostID, provision)
 	}
 	o := b.AccountObservation
-	if o.Login != nil && p.Mode != "login" {
+	if o.Login != nil && !isAccountLoginMode(p.Mode) {
 		return nil, fail(403, "Account login ownership rejected")
+	}
+	if provision {
+		bindings, err := accountHostCatalogue(q, p.NativeHostID, "codex")
+		if err != nil {
+			return nil, err
+		}
+		if !slices.ContainsFunc(bindings, func(m catalogueBinding) bool {
+			return sameText(m.Name, binding) && deref(m.OwnerAccountID) == accountID
+		}) {
+			return nil, fail(409, "Fleet has not confirmed the protected account home")
+		}
 	}
 	e, err := q.db().ExecutionByID(q.ctx(), b.ExecutionId)
 	if err != nil {

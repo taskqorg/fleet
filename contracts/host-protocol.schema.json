@@ -384,6 +384,10 @@
         "behaviorApproved"
       ],
       "properties": {
+        "ownerAccountId": {
+          "type": "string",
+          "$comment": "Subscription owning a Fleet-created protected home."
+        },
         "name": {
           "type": "string"
         },
@@ -504,6 +508,7 @@
         "outbox": {"$ref": "#/$defs/OutboxSnapshot"},
         "antigravitySandboxProbe": {"$ref": "#/$defs/AntigravitySandboxProbe"},
         "readiness": {"type": "array", "items": {"$ref": "#/$defs/HostReadinessEntry"}},
+        "accountLoginPoll": {"type": "integer", "$comment": "Executor-local ordering for login delivery. A later poll still waiting for the same attempt confirms that its previous reply was not applied."},
         "activeAccountLogins": {"type": "array", "items": {"$ref": "#/$defs/AccountLoginAttempt"}},
         "hostId": {
           "type": "string"
@@ -1159,7 +1164,7 @@
     "Capability": {
       "$comment": "A capability a host reports in its poll (PollRequest.capabilities, strings so older and newer names pass). Besides these: tool:<name> (a coding tool on PATH, tool:browser), forge:<owner>/<repo> (a forge connection), ffmpeg:<version>. contract.MissingCapability is the one gate on them.",
       "type": "string",
-      "enum": ["codex", "gpt-6.1-sol", "low", "static-output", "steer", "native-fork", "artifact-store", "script", "workspace-key-v1", "start-access-v1", "attachments", "publishing-ci-rerun-v1", "publishing-merge-admission-v1", "publishing-close-pr-v2", "publishing-close-pr-keep-branch-v1", "agent-site-access-v1", "retention-teardown-v1", "workspace-release-v1", "worktree-observation-v1", "review-bundle-checkout-v1"]
+      "enum": ["codex", "gpt-6.1-sol", "low", "static-output", "steer", "native-fork", "artifact-store", "script", "workspace-key-v1", "start-access-v1", "attachments", "publishing-ci-rerun-v1", "publishing-merge-admission-v1", "publishing-close-pr-v2", "publishing-close-pr-keep-branch-v1", "agent-site-access-v1", "retention-teardown-v1", "workspace-release-v1", "worktree-observation-v1", "review-bundle-checkout-v1", "codex-home-provision-v1"]
     },
     "Receipt": {
       "$comment": "Execution status receipt; delegation and account envelopes have their own generated types.",

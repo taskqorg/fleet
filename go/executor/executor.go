@@ -68,9 +68,10 @@ type executor struct {
 	antigravityQuotaMu sync.Mutex
 	readinessCache     hostReadinessCache
 
-	accountLogins  sync.Map             // AccountLoginAttempt -> *runningAccountLogin
-	loginStartedAt int64                // last login timestamp allocated by the process loop
-	nativeBun      nativeBunPreparation // owned by the command loop
+	accountLogins    sync.Map // AccountLoginAttempt -> *runningAccountLogin
+	accountLoginPoll atomic.Int64
+	loginStartedAt   int64                // last login timestamp allocated by the process loop
+	nativeBun        nativeBunPreparation // owned by the command loop
 
 	drainLaunchAttempts map[string]int // only the serialized drain result callback writes this
 	drainLaunchProblems atomic.Pointer[[]drainLaunchProblem]
@@ -579,7 +580,8 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	}
 	browserTargets := e.projectSiteStatus(active)
 	stores, storeProbeTrace := e.stores()
-	body := contract.PollRequest{UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: browserTargets, Stores: stores, StoreProbeTrace: storeProbeTrace,
+	loginPoll := e.accountLoginPoll.Add(1)
+	body := contract.PollRequest{AccountLoginPoll: &loginPoll, UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: browserTargets, Stores: stores, StoreProbeTrace: storeProbeTrace,
 		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: harnessVersions, ToolVersions: toolVersions(), AntigravitySandboxProbe: antigravityProof, Readiness: e.observeReadiness(harnessVersions),
 		GitConnections: gitConnections(connectionsDir()), ActiveExecutions: active, ActiveAccountLogins: e.activeAccountLogins(), Load: e.sampleHostLoad()}
 	if e.db != nil {

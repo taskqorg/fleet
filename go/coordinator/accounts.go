@@ -11,11 +11,11 @@ import (
 	"fmt"
 	"github.com/jackc/pgx/v5"
 	"os"
+	"regexp"
 	"slices"
 
 	"fleet/coordinator/db"
 	"fleet/obs"
-	"regexp"
 	"strings"
 )
 
@@ -224,26 +224,36 @@ func harnessAllowed(q *Request, host, harness string) (bool, error) {
 
 // accountJobExecution: the execution record of an inspection's host job, as executionWrite writes it.
 type accountJobExecution struct {
-	ID          string `json:"id"`
-	ExecutionID string `json:"executionId"`
-	HostID      string `json:"hostId"`
-	State       string `json:"state"`
-	CreatedAt   int64  `json:"createdAt"`
-	Actor       string `json:"actor"`
-	AccountID   string `json:"accountId"`
-	Trigger     string `json:"trigger,omitempty"`
+	ID          string  `json:"id"`
+	ExecutionID string  `json:"executionId"`
+	HostID      string  `json:"hostId"`
+	State       string  `json:"state"`
+	CreatedAt   int64   `json:"createdAt"`
+	Actor       string  `json:"actor"`
+	AccountID   string  `json:"accountId"`
+	Trigger     string  `json:"trigger,omitempty"`
+	ProjectID   *string `json:"projectId,omitempty"`
+	DirectedBy  string  `json:"directedBy,omitempty"`
 }
 
 // accountInspectionJob: a program-worker host job on host with a pending account-inspect command (account_discover,
 // account_connect, subscription_limits_refresh); the execution's id. A host job is no conversation: it has no session.
 func accountInspectionJob(q *Request, host string, p contract.AccountInspectPayload, trigger string) (string, error) {
+	return accountInspectionOnProject(q, host, p, trigger, nil)
+}
+
+func accountInspectionOnProject(q *Request, host string, p contract.AccountInspectPayload, trigger string, projectID *string) (string, error) {
 	eid := newID()
-	if err := executionWrite(q, accountJobExecution{ID: eid, ExecutionID: eid, HostID: host, State: "preparing", CreatedAt: nowMs(),
-		Actor: "program-worker", AccountID: p.AccountId, Trigger: trigger}); err != nil {
+	job := accountJobExecution{ID: eid, ExecutionID: eid, HostID: host, State: "preparing", CreatedAt: nowMs(),
+		Actor: "program-worker", AccountID: p.AccountId, Trigger: trigger, ProjectID: projectID}
+	if isAccountLoginMode(deref(p.Mode)) && q.person != nil {
+		job.DirectedBy = q.person.Email
+	}
+	if err := executionWrite(q, job); err != nil {
 		return "", err
 	}
 	return eid, commandPut(q, &agentCommand{ID: newID(), ExecutionID: eid, HostID: host, Kind: string(contract.CommandKindAccountInspect),
-		Status: "pending", Payload: jsonBytes(p)})
+		Status: "pending", ProjectID: deref(projectID), Payload: jsonBytes(p)})
 }
 
 // accountPayload: the payload fields of managed_account stored in payload.
@@ -402,10 +412,11 @@ func takeProjectsOf(take json.RawMessage) []string {
 
 // hostBeat: a host's observation as accounts read it.
 type hostBeat struct {
-	ID         string  `json:"id"`
-	Holder     *string `json:"holder"`
-	LastSeenAt float64 `json:"lastSeenAt"`
-	Platform   *string `json:"platform"`
+	ID           string  `json:"id"`
+	Holder       *string `json:"holder"`
+	LastSeenAt   float64 `json:"lastSeenAt"`
+	Platform     *string `json:"platform"`
+	Capabilities []string
 }
 
 // accountHostBeat only trusts an observation of the currently configured holder.
@@ -422,12 +433,13 @@ func accountHostBeat(q *Request, id string) (*hostBeat, error) {
 		return nil, err
 	}
 	var p struct {
-		Platform *string `json:"platform"`
+		Platform     *string  `json:"platform"`
+		Capabilities []string `json:"capabilities"`
 	}
 	if err := lenientDecode(r.Payload, &p); err != nil {
 		return nil, err
 	}
-	b := &hostBeat{ID: r.ID, Holder: r.Holder, LastSeenAt: timeMs(r.LastSeenAt), Platform: p.Platform}
+	b := &hostBeat{ID: r.ID, Holder: r.Holder, LastSeenAt: timeMs(r.LastSeenAt), Platform: p.Platform, Capabilities: p.Capabilities}
 	if h.holder() == "" || deref(b.Holder) != h.holder() {
 		return nil, nil
 	}
@@ -451,6 +463,7 @@ type accountHost struct {
 	Connectivity        string   `json:"connectivity"`
 	Eligible            bool     `json:"eligible"`
 	OnboardingSupported bool     `json:"onboardingSupported"`
+	CanPrepare          bool     `json:"canPrepare,omitempty"`
 	*accountHostLogin
 	Reason string `json:"reason"`
 }
@@ -578,6 +591,8 @@ func accountHosts(q *Request, harness string) ([]accountHost, error) {
 			h.Inspector = &inspector
 		}
 		h.OnboardingSupported = native || (inspector != "" && platform == "darwin")
+		h.CanPrepare = harness == "codex" && native && inspector == "" && allowed && h.Connectivity == "online" &&
+			beat != nil && contract.HasCapability(beat.Capabilities, string(contract.CapabilityCodexHomeProvisionV1))
 		out = append(out, h)
 	}
 	return out, nil
@@ -624,7 +639,10 @@ func accountHostLogins(q *Request, a accountRec, hosts []accountHost) error {
 	if err != nil {
 		return err
 	}
-	catalogues, err := q.db().AccountCatalogues(q.ctx(), db.AccountCataloguesParams{Harness: &a.Harness})
+	catalogues, err := unscoped(q, func() ([]db.AccountCatalogue, error) {
+		// Only hosts already visible to the caller receive catalogue-derived state below.
+		return q.db().AccountCatalogues(q.ctx(), db.AccountCataloguesParams{Harness: &a.Harness})
+	})
 	if err != nil {
 		return err
 	}
@@ -641,7 +659,7 @@ func accountHostLogins(q *Request, a accountRec, hosts []accountHost) error {
 			return err
 		}
 		for _, b := range bindings {
-			if !claimed[host][deref(b.Name)] && a.binding(host, b.Name, true) == nil {
+			if (b.OwnerAccountID == nil || *b.OwnerAccountID == a.ID) && !claimed[host][deref(b.Name)] && a.binding(host, b.Name, true) == nil {
 				free[host] = b.Name
 				break
 			}
@@ -660,6 +678,9 @@ func accountHostLogins(q *Request, a accountRec, hosts []accountHost) error {
 			switch {
 			case observation.Readiness == "ready":
 				login.State, h.Reason = "signed-in", ""
+			case b.Login != nil && b.Login.State == "waiting" &&
+				q.app.loginDeliveryLost(loginBindingKey{h.ID, a.ID, deref(b.Binding)}, b.Login.StartedAt):
+				login.State, h.Reason = "failed", loginDeliveryLostText
 			case deref(observation.Reason) == "auth-expired":
 				login.State, h.Reason = "failed", "Authorization expired"
 			case observation.Login != nil && observation.Login.State == "failed":
@@ -671,6 +692,9 @@ func accountHostLogins(q *Request, a accountRec, hosts []accountHost) error {
 		}
 		if !h.Eligible {
 			login.State, h.Reason = "excluded", "Disallowed for this account"
+			if a.Harness == "codex" {
+				h.Reason = "Codex isn’t allowed on this host."
+			}
 			continue
 		}
 		h.OnboardingSupported = loginHostSupported(*h, a.Harness)
@@ -684,7 +708,7 @@ func accountHostLogins(q *Request, a accountRec, hosts []accountHost) error {
 				login.Binding = free[h.ID]
 			}
 			switch {
-			case !login.FreeSlot:
+			case !login.FreeSlot && !h.CanPrepare:
 				h.Reason = "No free login slot on " + h.ID + " yet"
 			case !h.OnboardingSupported:
 				h.Reason = "Sign-in needs a supported executor on " + h.ID
@@ -699,10 +723,11 @@ func accountHostLogins(q *Request, a accountRec, hosts []accountHost) error {
 }
 
 type accountInspectionPayload struct {
-	Binding     *string         `json:"binding"`
-	CreatedAt   json.RawMessage `json:"createdAt,omitempty"`
-	LoginAction *string         `json:"loginAction,omitempty"`
-	Mode        string          `json:"mode,omitempty"`
+	Binding         *string         `json:"binding"`
+	CreatedAt       json.RawMessage `json:"createdAt,omitempty"`
+	LoginAction     *string         `json:"loginAction,omitempty"`
+	Mode            string          `json:"mode,omitempty"`
+	ReplacesLoginAt *int64          `json:"replacesLoginAt,omitempty"`
 }
 
 // accountInspectionRec: an inspection as stored (account_inspection); accountInspectionView adds its execution's state.
@@ -930,6 +955,17 @@ func accountBound(q *Request, a accountRec, host string, name *string) error {
 	if claimed[host][deref(name)] {
 		return fail(409, "Host binding already belongs to another managed account")
 	}
+	bindings, err := unscoped(q, func() ([]catalogueBinding, error) {
+		return accountHostCatalogue(q, host, a.Harness)
+	})
+	if err != nil {
+		return err
+	}
+	for _, b := range bindings {
+		if sameText(b.Name, name) && b.OwnerAccountID != nil && *b.OwnerAccountID != a.ID {
+			return fail(409, "Host binding already belongs to another managed account")
+		}
+	}
 	return nil
 }
 
@@ -967,7 +1003,7 @@ func accountInspectMode(q *Request, accountID, host string, wanted *string, logi
 	}
 	var binding *string
 	if !catalogue {
-		if !accountName.MatchString(*wanted) {
+		if !contract.AccountBindingName.MatchString(*wanted) {
 			return nil, fail(400, "Expected host-owned binding identifier")
 		}
 		binding = wanted
@@ -985,37 +1021,48 @@ func accountInspectMode(q *Request, accountID, host string, wanted *string, logi
 	if login != "" {
 		mode = login
 	}
-	return queueAccountInspection(q, a, *h, binding, mode, "")
+	return queueAccountInspection(q, a, *h, binding, mode, "", nil)
 }
 
-func queueAccountInspection(q *Request, a accountRec, h accountHost, binding *string, mode, trigger string) (any, error) {
+// accountLoginStart distinguishes the host action's retry from an ordinary Access login.
+type accountLoginStart struct {
+	replaces *int64
+}
+
+func queueAccountInspection(q *Request, a accountRec, h accountHost, binding *string, mode, trigger string, start *accountLoginStart) (accountInspectionRec, error) {
 	host, integ := h.ID, h.ID
 	if h.Inspector != nil && *h.Inspector != "" {
 		integ = *h.Inspector
 	}
 	olds, err := accountInspections(q, a.ID)
 	if err != nil {
-		return nil, err
+		return accountInspectionRec{}, err
 	}
-	if mode == "login" {
+	if isAccountLoginMode(mode) {
 		current := a.binding(host, nil, false)
 		if accountLoginWaiting(current) && !sameText(current.Binding, binding) {
-			return nil, fail(409, "Another sign-in is already in progress on "+host)
+			return accountInspectionRec{}, fail(409, "Another sign-in is already in progress on "+host)
 		}
 	}
 	for _, x := range olds {
 		if x.HostID != host {
 			continue
 		}
-		if mode == "login" {
+		if isAccountLoginMode(mode) {
 			// An inspection can be queued before the host publishes its waiting prompt.
-			if x.Mode == "login" && !sameText(x.Binding, binding) {
+			if isAccountLoginMode(x.Mode) && (!sameText(x.Binding, binding) ||
+				x.Mode == contract.AccountProvisionLoginMode || mode == contract.AccountProvisionLoginMode || start != nil) {
 				e, err := accountInspectionExecution(q, x.ID)
 				if err != nil {
-					return nil, err
+					return accountInspectionRec{}, err
 				}
-				if !executionEnds(deref(e.State)) {
-					return nil, fail(409, "Another sign-in is already in progress on "+host)
+				if !executionEnds(deref(e.State)) && e.Observation != "unconfirmed" {
+					if !sameText(x.Binding, binding) {
+						return accountInspectionRec{}, fail(409, "Another sign-in is already in progress on "+host)
+					}
+					if start == nil || start.replaces == nil || (x.ReplacesLoginAt != nil && *x.ReplacesLoginAt == *start.replaces) {
+						return x, nil
+					}
 				}
 			}
 			continue
@@ -1023,12 +1070,12 @@ func queueAccountInspection(q *Request, a accountRec, h accountHost, binding *st
 		if !sameText(x.Binding, binding) {
 			continue
 		}
-		if x.Mode != mode && (trigger != accountAuthWatchdog || x.Mode != "login") {
+		if x.Mode != mode && (trigger != accountAuthWatchdog || !isAccountLoginMode(x.Mode)) {
 			continue
 		}
 		e, err := accountInspectionExecution(q, x.ID)
 		if err != nil {
-			return nil, err
+			return accountInspectionRec{}, err
 		}
 		if !executionEnds(deref(e.State)) && e.Observation != "unconfirmed" {
 			return x, nil
@@ -1040,13 +1087,20 @@ func queueAccountInspection(q *Request, a accountRec, h accountHost, binding *st
 			}
 		}
 	}
-	id, err := accountInspectionJob(q, integ, contract.AccountInspectPayload{AccountId: a.ID, Harness: a.Harness, Binding: binding, NativeHostId: &host, Mode: &mode}, trigger)
+	var projectID *string
+	if isAccountLoginMode(mode) {
+		projectID = a.ProjectID
+	}
+	id, err := accountInspectionOnProject(q, integ, contract.AccountInspectPayload{AccountId: a.ID, Harness: a.Harness, Binding: binding, NativeHostId: &host, Mode: &mode}, trigger, projectID)
 	if err != nil {
-		return nil, err
+		return accountInspectionRec{}, err
 	}
 	action := "Read-only inspection; no authentication changes. Await host result, then explicit login handoff only if needed."
-	r := accountInspectionRec{ID: newID(), AccountID: a.ID, HostID: host, ExecutionID: id,
+	r := accountInspectionRec{ID: newID(), AccountID: a.ID, HostID: host, ExecutionID: id, ProjectID: projectID,
 		accountInspectionPayload: accountInspectionPayload{Binding: binding, CreatedAt: jsonBytes(nowMs()), LoginAction: &action, Mode: mode}}
+	if start != nil {
+		r.ReplacesLoginAt = start.replaces
+	}
 	return r, q.db().AccountInspectionPut(q.ctx(), db.AccountInspectionPutParams{
 		ID:          r.ID,
 		AccountID:   &r.AccountID,
@@ -1068,10 +1122,23 @@ var loginArgv = func() map[string][]string {
 
 // catalogueBinding: one binding of a host's catalogue (account-catalogue), as accountCatalogue writes it.
 type catalogueBinding struct {
+	OwnerAccountID   *string         `json:"ownerAccountId,omitempty"`
 	Name             *string         `json:"name"`
 	Executable       json.RawMessage `json:"executable"`
 	Environment      json.RawMessage `json:"environment"`
 	BehaviorApproved json.RawMessage `json:"behaviorApproved,omitempty"`
+}
+
+func isAccountLoginMode(mode string) bool {
+	return mode == "login" || mode == contract.AccountProvisionLoginMode
+}
+
+func accountHostCatalogue(q *Request, host, harness string) ([]catalogueBinding, error) {
+	rows, err := q.db().AccountCatalogues(q.ctx(), db.AccountCataloguesParams{HostID: &host, Harness: &harness})
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return loginCatalogueBindings(rows[0].Payload)
 }
 
 func loginHostSupported(host accountHost, harness string) bool {
@@ -1088,7 +1155,7 @@ func loginCatalogueBindings(payload json.RawMessage) ([]catalogueBinding, error)
 	for _, raw := range catalogue.Bindings {
 		b, ok := jsonAs[catalogueBinding](raw)
 		executable, _ := jsonAs[string](b.Executable)
-		if ok && accountName.MatchString(deref(b.Name)) && absoluteAccountPath(executable) {
+		if ok && contract.AccountBindingName.MatchString(deref(b.Name)) && absoluteAccountPath(executable) {
 			out = append(out, b)
 		}
 	}
@@ -1203,24 +1270,18 @@ func accountLoginHandoff(q *Request, r *contract.AccountLoginHandoffRequest) (co
 	if name == nil && existing != nil {
 		name = existing.Binding
 	}
-	if !accountName.MatchString(deref(name)) {
+	if !contract.AccountBindingName.MatchString(deref(name)) {
 		return no, fail(409, "Choose a protected host binding first")
 	}
-	cats, err := q.db().AccountCatalogues(q.ctx(), db.AccountCataloguesParams{HostID: &host.ID, Harness: &a.Harness})
+	bindings, err := accountHostCatalogue(q, host.ID, a.Harness)
 	if err != nil {
 		return no, err
 	}
 	var binding *catalogueBinding
-	if len(cats) > 0 {
-		bindings, err := loginCatalogueBindings(cats[0].Payload)
-		if err != nil {
-			return no, err
-		}
-		for _, b := range bindings {
-			if sameText(b.Name, name) {
-				binding = &b
-				break
-			}
+	for _, b := range bindings {
+		if sameText(b.Name, name) && (b.OwnerAccountID == nil || *b.OwnerAccountID == a.ID) {
+			binding = &b
+			break
 		}
 	}
 	if binding == nil {
@@ -1470,7 +1531,7 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 		return nil, err
 	}
 	known := append([]string{defaultHostID(q), integ, pub}, exec...)
-	if host == "" || !inList(known, host) || !accountName.MatchString(b.Binding) || !inList([]string{"ready", "unavailable", "unknown"}, b.Readiness) {
+	if host == "" || !inList(known, host) || !contract.AccountBindingName.MatchString(b.Binding) || !inList([]string{"ready", "unavailable", "unknown"}, b.Readiness) {
 		return nil, fail(400, "Invalid host account observation")
 	}
 	if ok, err := harnessAllowed(q, host, a.Harness); err != nil || !ok {
@@ -1605,7 +1666,7 @@ func replaceAccountBinding(harness string, current accountBinding, incoming acco
 }
 
 // accountCatalogue stores metadata under the native host from the matched inspection command.
-func accountCatalogue(q *Request, b *contract.AccountCatalogue, host string) (any, error) {
+func accountCatalogue(q *Request, b *contract.AccountCatalogue, host string, provision bool) (any, error) {
 	a, err := accountGet(q, b.AccountId)
 	if err != nil {
 		return nil, err
@@ -1613,7 +1674,32 @@ func accountCatalogue(q *Request, b *contract.AccountCatalogue, host string) (an
 	if host == "" || len(b.Bindings) > 100 {
 		return nil, fail(400, "Invalid host catalogue")
 	}
+	existing, err := accountHostCatalogue(q, host, a.Harness)
+	if err != nil {
+		return nil, err
+	}
 	out := []catalogueBinding{}
+	seen := map[string]int{}
+	for _, entry := range existing {
+		// An ordinary discovery snapshot can predate the acknowledged preparation.
+		// Keep the protected binding's subscription reservation across snapshots.
+		if provision || entry.OwnerAccountID != nil {
+			seen[deref(entry.Name)] = len(out)
+			out = append(out, entry)
+		}
+	}
+	if provision {
+		if len(b.Bindings) != 1 || b.Bindings[0].Name != deref(b.Binding) || deref(b.Bindings[0].OwnerAccountId) != a.ID ||
+			b.Bindings[0].Environment.HOME == nil || b.Bindings[0].Environment.CODEXHOME == nil {
+			return nil, fail(400, "Expected the protected binding prepared for this subscription")
+		}
+		if err := accountBound(q, a, host, b.Binding); err != nil {
+			return nil, err
+		}
+		if i, found := seen[deref(b.Binding)]; found && deref(out[i].OwnerAccountID) != a.ID {
+			return nil, fail(409, "Protected binding name is already configured")
+		}
+	}
 	for _, m := range b.Bindings {
 		env := map[string]string{}
 		for k, v := range map[string]*string{"HOME": m.Environment.HOME, "CODEX_HOME": m.Environment.CODEXHOME, "CLAUDE_CONFIG_DIR": m.Environment.CLAUDECONFIGDIR, "GEMINI_HOME": m.Environment.GEMINIHOME} {
@@ -1625,11 +1711,19 @@ func accountCatalogue(q *Request, b *contract.AccountCatalogue, host string) (an
 			}
 			env[k] = *v
 		}
-		if !accountName.MatchString(m.Name) || !absoluteAccountPath(m.Executable) {
+		if !contract.AccountBindingName.MatchString(m.Name) || !absoluteAccountPath(m.Executable) {
 			return nil, fail(400, "Invalid safe host binding metadata")
 		}
 		name := m.Name
-		out = append(out, catalogueBinding{Name: &name, Executable: jsonBytes(m.Executable), Environment: jsonBytes(env), BehaviorApproved: jsonBytes(m.BehaviorApproved)})
+		entry := catalogueBinding{Name: &name, OwnerAccountID: m.OwnerAccountId, Executable: jsonBytes(m.Executable), Environment: jsonBytes(env), BehaviorApproved: jsonBytes(m.BehaviorApproved)}
+		if i, found := seen[name]; found {
+			if sameText(out[i].OwnerAccountID, m.OwnerAccountId) {
+				out[i] = entry
+			}
+		} else {
+			seen[name] = len(out)
+			out = append(out, entry)
+		}
 	}
 	err = q.db().AccountCataloguePut(q.ctx(), db.AccountCataloguePutParams{
 		ID:      "catalogue:" + host + ":" + a.Harness,

@@ -31,6 +31,7 @@ import (
 
 // registryEntry is one named host account of FLEET_NATIVE_ACCOUNTS.
 type registryEntry struct {
+	OwnerAccountID string `json:"ownerAccountId,omitempty"`
 	ReleaseManaged bool   `json:"-"`
 	Harness        string `json:"harness"`
 	Home           string `json:"home"`
@@ -43,6 +44,14 @@ type registryEntry struct {
 }
 
 func readNativeRegistryFile(path string) ([]byte, error) {
+	raw, err := readConfiguredRegistryFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return registryWithGeneratedAccounts(path, raw)
+}
+
+func readConfiguredRegistryFile(path string) ([]byte, error) {
 	if path == "" {
 		return nil, errors.New("FLEET_NATIVE_ACCOUNTS required")
 	}
@@ -144,6 +153,10 @@ func (e *executor) accountInspect(c contract.Command) error {
 	cid, _ := idOf(c, "id")
 	execution, _ := idOf(c, "executionId")
 	mode := str0(p.Mode)
+	r := contract.AccountReceipt{HostId: e.host, CommandId: cid, ExecutionId: execution}
+	if mode == contract.AccountProvisionLoginMode {
+		return e.prepareAccountLogin(c, p, r)
+	}
 	reg, rerr := readRegistry()
 	if mode == "limits" {
 		return e.readLimits(c, p, reg, rerr)
@@ -151,7 +164,6 @@ func (e *executor) accountInspect(c contract.Command) error {
 	if mode == "login" {
 		return e.accountLogin(c, p, reg, rerr)
 	}
-	r := contract.AccountReceipt{HostId: e.host, CommandId: cid, ExecutionId: execution}
 	if mode == "catalogue" {
 		if rerr != nil {
 			if err := e.event(c, 1, contract.FleetEventTypePreparationFailed, contract.PreparationFailed{Reason: rerr.Error()}); err != nil {
@@ -162,7 +174,7 @@ func (e *executor) accountInspect(c contract.Command) error {
 		cat := contract.AccountCatalogue{AccountId: p.AccountId, Binding: p.Binding, Bindings: []contract.AccountBinding{}}
 		for _, name := range sortedKeysOf(reg) {
 			if x := reg[name]; x.Harness == p.Harness && filepath.IsAbs(x.Executable) {
-				cat.Bindings = append(cat.Bindings, contract.AccountBinding{Name: name, Executable: x.Executable, Environment: nativeEnv(x)})
+				cat.Bindings = append(cat.Bindings, catalogueEntry(name, x))
 			}
 		}
 		r.AccountCatalogue = &cat
@@ -173,7 +185,7 @@ func (e *executor) accountInspect(c contract.Command) error {
 		switch {
 		case rerr != nil:
 			o.Reason = "configuration-error"
-		case !known || x.Harness != p.Harness || !filepath.IsAbs(x.Executable):
+		case !known || x.Harness != p.Harness || !x.belongsTo(p.AccountId) || !filepath.IsAbs(x.Executable):
 			o.Readiness, o.Reason = "unavailable", "binding-absent"
 		default:
 			o.Roots = &contract.AccountRoots{Home: &x.Home, NativeHome: &x.NativeHome, Executable: &x.Executable,
@@ -186,6 +198,14 @@ func (e *executor) accountInspect(c contract.Command) error {
 		return err
 	}
 	return e.finish(c, "completed", "")
+}
+
+func (x registryEntry) belongsTo(accountID string) bool {
+	return x.OwnerAccountID == "" || x.OwnerAccountID == accountID
+}
+
+func catalogueEntry(name string, x registryEntry) contract.AccountBinding {
+	return contract.AccountBinding{Name: name, Executable: x.Executable, Environment: nativeEnv(x), OwnerAccountId: nonEmptyPtr(x.OwnerAccountID)}
 }
 
 // inspectAccountStatus is also the verification step after a successful vendor login.
@@ -860,7 +880,7 @@ func (e *executor) accountLogin(c contract.Command, p contract.AccountInspectPay
 	switch {
 	case rerr != nil:
 		o.Reason = rerr.Error()
-	case !known || x.Harness != p.Harness || !filepath.IsAbs(x.Executable):
+	case !known || x.Harness != p.Harness || !x.belongsTo(p.AccountId) || !filepath.IsAbs(x.Executable):
 		o.Readiness, o.Reason = "unavailable", "binding not in this host's account registry for "+p.Harness
 	case len(argv) == 0:
 		o.Reason = "this harness has no login command"
