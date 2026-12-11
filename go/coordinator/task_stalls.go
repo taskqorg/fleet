@@ -213,7 +213,7 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 				return err
 			}
 		} else {
-			reroute := *open.StallStage == "owner" && open.QuestionID != nil && old.OwnerOnlyReason == ownerOnlyConnectionGrant &&
+			reroute := *open.StallStage == "owner" && old.OwnerOnlyReason == ownerOnlyConnectionGrant &&
 				evidence.connectionProfileOmission
 			if reroute && open.Phase == "snoozed" {
 				return nil
@@ -295,6 +295,11 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 }
 
 func withdrawConnectionProfileStallCard(q *Request, p db.Problem, key *workStallKey) (bool, error) {
+	if p.QuestionID == nil {
+		// A cleared link can mean an owner already admitted a diagnosis.
+		_, _, _, seen, err := stallDecisionContext(q, p, "", true)
+		return !seen, err
+	}
 	row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
