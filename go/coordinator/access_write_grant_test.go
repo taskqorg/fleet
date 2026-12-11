@@ -216,6 +216,10 @@ func TestAccessWriteGrantPeople(t *testing.T) {
 	if p := projects(bob); len(p.Databases) != 0 {
 		t.Fatalf("bob reads a read grant naming only simon: %+v", p)
 	}
+	// Removing its last person would open the read grant to the roster: refused.
+	if status, body := e.callJSON(t, "POST", "/api/ops/access_grant_people", doc{"grant": "gr", "remove": []string{simon}}, e.ownerHeaders()); status != 409 {
+		t.Fatalf("the last person left a read grant: %d %v", status, body)
+	}
 }
 
 // Requirement: access_grant_ask validates the deny-list scope and the people it names: write-only rules on a read grant,
