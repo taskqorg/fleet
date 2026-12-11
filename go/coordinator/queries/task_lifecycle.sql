@@ -691,6 +691,16 @@ WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled'
  AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
  AND sqlc.narg(problem_ids)::text[] IS NULL
 UNION ALL
+-- Draft selection and rework belong to the card's bound task, regardless of any task named in the prose.
+SELECT q.id,q.project_id,q.seq,'Design handoff withdrawn because its design task was cancelled'::text AS reason,''::text AS close_problem_id
+FROM question q JOIN task t ON t.id=q.task_id AND t.project_id=q.project_id
+WHERE q.state='open' AND q.tombstoned_at IS NULL AND t.state='cancelled' AND t.tombstoned_at IS NULL
+ AND q.project_id='fleet' AND q.kind='operator_decision' AND q.class='owner_decision'
+ AND jsonb_typeof(q.data->'productChoice'->'unsealedArtifacts')='object'
+ AND q.data->'productChoice'->'unsealedArtifacts' <> '{}'::jsonb
+ AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
+ AND sqlc.narg(problem_ids)::text[] IS NULL
+UNION ALL
 -- Retired acceptance offers are withdrawn without scheduling work, including on paused and terminal tasks.
 SELECT q.id,q.project_id,q.seq,'The automatic recovery offer needs a successful work report.'::text AS reason,''::text AS close_problem_id
 FROM question q
