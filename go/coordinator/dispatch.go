@@ -1016,7 +1016,10 @@ func (a *App) raisePlacementDefects(q *Request, cs []*candidate, projectID strin
 // A confirmed App route clears its publishing defect even when another host wins placement.
 func (a *App) clearAppPublishingDefect(q *Request, host, projectID string) {
 	cause := defectProblemCause("host:"+host, RefusalHostForge)
-	if a.defectProducer == nil || !txWrites(q.tx) || !a.defectProducer.openForProject(cause, projectID) {
+	if a.defectProducer == nil || !txWrites(q.tx) {
+		return
+	}
+	if _, opened := a.defectProducer.projectObservation(cause, projectID); !opened {
 		return
 	}
 	if err := problemsCloseOf(q, db.ProblemsOpenOfParams{Causes: []string{cause}}, "GitHub App publishing route ready on "+host); err != nil {
@@ -1036,13 +1039,20 @@ func (a *App) clearPlacementDefects(q *Request, resource, reason string) {
 		return
 	}
 	causes := a.defectProducer.OpenedCauses(resource)
+	// Starts that skip publishing cannot establish recovery of Fleet's App route.
+	var excludedCause string
+	appForgeCause := defectProblemCause(resource, RefusalHostForge)
+	if observed, _ := a.defectProducer.projectObservation(appForgeCause, "fleet"); observed {
+		excludedCause = appForgeCause
+		causes = slices.DeleteFunc(causes, func(cause string) bool { return cause == excludedCause })
+	}
 	if len(causes) > 0 {
 		if err := problemsCloseOf(q, db.ProblemsOpenOfParams{Causes: causes}, reason); err != nil {
 			log.Printf("placement defects close on %s: %v", resource, err)
 			return
 		}
 	}
-	afterCommit(q, func() { a.defectProducer.ClearResource(resource) })
+	afterCommit(q, func() { a.defectProducer.ClearResource(resource, excludedCause) })
 }
 
 // rankFixedCandidates applies subscription and host placement for one resolved harness and model.

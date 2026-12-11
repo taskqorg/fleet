@@ -83,6 +83,10 @@ func TestFleetPublisherWaitAndPlacementDefectRecovery(t *testing.T) {
 	k.persistedSeen[publisher] = float64(nowMs())
 	k.updating[publisher] = "invented-version"
 	pass(RefusalHostUpdating)
+	placementDefectPass(t, e, false, func(q *Request) {
+		// A successful read-only placement never checks the App publishing route.
+		e.app.clearPlacementDefects(q, "host:"+host, "placement succeeded on "+host)
+	})
 	if !placementDefectOpen(t, e, cause) ||
 		placementDefectOpen(t, e, defectProblemCause("host:"+publisher, RefusalHostForge)) {
 		t.Fatal("publisher waits changed the open forge Problems")

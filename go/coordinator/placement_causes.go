@@ -298,11 +298,14 @@ func (p *PlacementDefectProducer) MarkOpened(cause, projectID string) {
 	}
 }
 
-func (p *PlacementDefectProducer) openForProject(cause, projectID string) bool {
+func (p *PlacementDefectProducer) projectObservation(cause, projectID string) (observed, opened bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	o := p.obs[cause]
-	return o != nil && o.opened && o.projectID == projectID
+	if o == nil || o.projectID != projectID {
+		return false, false
+	}
+	return true, o.opened
 }
 
 func (p *PlacementDefectProducer) forgetCause(cause string) {
@@ -328,9 +331,9 @@ func (p *PlacementDefectProducer) OpenedCauses(resource string) []string {
 	return opened
 }
 
-// ClearResource marks a resource healthy (e.g. a start succeeded or readiness check passed)
-// and returns the Problem causes to close.
-func (p *PlacementDefectProducer) ClearResource(resource string) []string {
+// ClearResource removes observations after recovery and returns the open causes
+// that were removed. An excluded cause keeps its own readiness requirement.
+func (p *PlacementDefectProducer) ClearResource(resource, excludedCause string) []string {
 	if resource == "" {
 		return nil
 	}
@@ -338,7 +341,7 @@ func (p *PlacementDefectProducer) ClearResource(resource string) []string {
 	defer p.mu.Unlock()
 	var toClose []string
 	for key, o := range p.obs {
-		if o.resource == resource {
+		if o.resource == resource && key != excludedCause {
 			if o.opened {
 				toClose = append(toClose, key)
 			}
