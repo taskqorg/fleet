@@ -651,3 +651,35 @@ func (q *Queries) PublishingHeadRecord(ctx context.Context, arg PublishingHeadRe
 	)
 	return i, err
 }
+
+const taskDeliveryRecoverySelections = `-- name: TaskDeliveryRecoverySelections :many
+SELECT DISTINCT ON (t.id) t.id AS task_id, a.value
+FROM task t JOIN audit_log a ON a.target = 'task:' || t.id AND a.project_id = t.project_id
+WHERE t.id = ANY($1::text[]) AND a.field = 'delivery-recovery-selection'
+ORDER BY t.id, a.seq DESC
+`
+
+type TaskDeliveryRecoverySelectionsRow struct {
+	TaskID string
+	Value  []byte
+}
+
+func (q *Queries) TaskDeliveryRecoverySelections(ctx context.Context, taskIds []string) ([]TaskDeliveryRecoverySelectionsRow, error) {
+	rows, err := q.db.Query(ctx, taskDeliveryRecoverySelections, taskIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskDeliveryRecoverySelectionsRow
+	for rows.Next() {
+		var i TaskDeliveryRecoverySelectionsRow
+		if err := rows.Scan(&i.TaskID, &i.Value); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

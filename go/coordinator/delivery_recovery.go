@@ -397,6 +397,20 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if owned, err := reconcileReviewConvergenceClosedChange(q, target, o.head); err != nil || owned {
 		return err
 	}
+	// GitHub records the base observation only after matching the open PR's
+	// repository, branch and head. Subsequent check reads can fail independently.
+	if target.ref == fleetDeliveryRepo && !o.closed && !o.merged && o.head != "" && o.base.Head == o.head {
+		superseded, err := supersededRecoveryRevision(q, t, target.key(), w.Branch, o.head)
+		if err != nil {
+			return err
+		}
+		if superseded {
+			if err := clearSupersededRecovery(q, t, target.key(), o.head); err != nil {
+				return err
+			}
+			return skip("change-superseded")
+		}
+	}
 	// The retained row is per task and holds the change observed last. It silences recovery only as this change
 	// past merge; another change's row, or an open, closed or ambiguous one, leaves the target's own observation to decide.
 	var retained deliveryMergedPR
@@ -1034,6 +1048,7 @@ func checkDeliveryCancel(q *Request, row db.Question, d workStallDecision, lock 
 	}
 	var evidence struct {
 		Change string `json:"change"`
+		Head   string `json:"head"`
 	}
 	if err := json.Unmarshal(p.Data, &evidence); err != nil {
 		return p, err
@@ -1044,6 +1059,15 @@ func checkDeliveryCancel(q *Request, row db.Question, d workStallDecision, lock 
 	number := workerNumber(numberText)
 	if provider == "" || host == "" || repo == "" || number <= 0 {
 		return p, fail(409, "The delivery recovery decision has no verified change")
+	}
+	if provider == fleetDeliveryRepo.Provider && host == fleetDeliveryRepo.Host && repo == fleetDeliveryRepo.Slug {
+		superseded, err := supersededRecoveryRevision(q, t, evidence.Change, "", evidence.Head)
+		if err != nil {
+			return p, err
+		}
+		if superseded {
+			return p, fail(409, "The installed delivery selection superseded this delivery decision")
+		}
 	}
 	newer, err := deliveryTaskNewerChange(q, db.DeliveryTaskNewerChangeParams{
 		Repo: repo, ProjectID: deref(t.ProjectID), TaskID: id, Provider: provider, Host: host, Number: number,
