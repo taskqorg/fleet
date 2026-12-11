@@ -37,7 +37,7 @@ func localAgentWanted(q *Request, name string) ([]string, error) {
 	run := mintRun{DirectedBy: &director, Personal: &name}
 	out := []string{}
 	for _, c := range all {
-		if c.Intake == "all" && (connAllowedFor(c, run) || accessTokenAllowed(q, c, run)) && coordinatorOnlyAllowed(c.Name, run) {
+		if c.Intake == "all" && runConnectionAllowed(q, c, run) {
 			out = append(out, c.Name)
 		}
 	}

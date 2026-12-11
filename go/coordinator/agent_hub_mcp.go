@@ -803,9 +803,17 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 	switch tool {
 	case "my_access":
 		var projects []agentHubProject
+		var access contract.MyAccessReply
 		err := a.store.Read(ctx, nil, func(q *Request) error {
-			var err error
-			projects, err = agentHubAllowedProjects(q, auth.person)
+			p, err := resolveAccessTx(q.ctx(), q.tx, auth.person.Email)
+			if err != nil {
+				return err
+			}
+			projects, err = agentHubAllowedProjects(q, p)
+			if err != nil {
+				return err
+			}
+			access, err = myAccessFor(q, p, "", true)
 			return err
 		})
 		if err != nil {
@@ -822,8 +830,10 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 				Label       string `json:"label"`
 				ClientClaim string `json:"clientClaim"`
 			} `json:"agentConnection"`
-			Projects []agentHubProject `json:"projects"`
-		}{Projects: projects}
+			Effective  []contract.MyAccessProject    `json:"effectiveAccess"`
+			Connectors []contract.ConnectorGrantView `json:"fleetRunConnectors,omitempty"`
+			Projects   []agentHubProject             `json:"projects"`
+		}{Projects: projects, Effective: access.Projects, Connectors: access.Connectors}
 		reply.Person.Email = auth.person.Email
 		reply.Person.Name = auth.person.Name
 		reply.Person.Roles = auth.person.Roles

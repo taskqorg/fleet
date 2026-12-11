@@ -566,11 +566,12 @@ export function DiffText(p: { text: string; label: string }) {
 /* ---------- Choice: one or several of a few fixed options (controls/choice.md) ---------- */
 
 export function Choice(p: {
+  wrapLabels?: boolean;
   label: string; options: { id: string; label: string; icon?: IconName }[]; value: string | string[]; onChange?: (id: string) => void;
 }) {
   const isOn = (id: string) => Array.isArray(p.value) ? p.value.includes(id) : p.value === id;
   return (
-    <span class="seg-group" data-ui="choice" role="group" aria-label={p.label}>
+    <span class={['seg-group', { 'seg-wrap-labels': p.wrapLabels }]} data-ui="choice" role="group" aria-label={p.label}>
       <For each={p.options}>
         {o => (
           <Toggle

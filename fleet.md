@@ -212,6 +212,7 @@ Observation confidence is separate from execution state. Lost contact means curr
 
 - Reliability: preserve accepted work and results. After failure, check the original operation's state and outcome before resuming, retrying safely or seeking a decision. Uncertain outcomes never authorize repeating external actions.
 - [Humans administration](docs/designs/fleet-people-access.md#humans-administration) is owner-only and synchronizes human email rules in the Cloudflare Access group. Personal Lab is independently grantable, and promotion to shared Fleet requires architect authority.
+- [Person groups](docs/designs/fleet-people-access.md#person-groups) give roster members project and resource access through owner-managed membership. Fleet resolves current membership at use and audits each change.
 - [Machine service access](docs/designs/fleet-project-access.md#machine-service-access) binds an approved machine person to the existing Fleet Access application.
   A machine operator acts within its resource grants and each operation’s declared authority.
   Fleet provisions, verifies and renews managed grants. The owner takes credentials once for the machine's secret store.

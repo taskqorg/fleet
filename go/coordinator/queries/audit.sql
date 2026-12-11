@@ -13,7 +13,7 @@ SELECT seq, (payload || jsonb_strip_nulls(jsonb_build_object('id', id, 'target',
  || jsonb_build_object('previous', previous, 'value', value))::jsonb AS data
 FROM audit_log
 WHERE (@target::text = '' OR target = @target::text)
- AND (@owner::boolean OR target <> 'people')
+ AND (@owner::boolean OR (target <> 'people' AND split_part(target, ':', 1) <> 'person-group'))
  AND (sqlc.narg(before)::bigint IS NULL OR seq < sqlc.narg(before)::bigint)
 ORDER BY seq DESC LIMIT @lim::int;
 

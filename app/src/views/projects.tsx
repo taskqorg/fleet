@@ -23,24 +23,25 @@ import { ProjectEditor, str, type ProjectDetailData } from './projects-editor.ts
 import { Tasks } from './tasks.tsx';
 import { Results } from './results.tsx';
 import { Delivery } from './delivery.tsx';
+import { ProjectGroupMembership, ProjectMyAccess } from './person-groups.tsx';
 import { ProjectAccess } from './access-grants.tsx';
 import { ProjectApps } from './project-apps.tsx';
 import { retentionRuleLabel, retentionRules } from '../project-retention.ts';
 import { resourceTotals } from './resources.tsx';
 import { AskCard, PipelinePage, ProjectHistory, ProjectOverview, ProjectPipelines, projectFacetPath, useProjectView } from './project-overview.tsx';
 
-type Facet = 'overview' | ListFacet | 'pipelines' | 'setup' | 'history';
+type Facet = 'overview' | ListFacet | 'pipelines' | 'setup' | 'my-access' | 'history';
 type CrossFacet = 'summary' | ListFacet;
 type Screen = 'projects' | ListFacet;
 
 const FACETS: { id: Facet; label: string }[] = [
-  { id: 'overview', label: 'Overview' }, { id: 'tasks', label: 'Tasks' }, { id: 'pipelines', label: 'Pipelines' },
-  { id: 'results', label: 'Results' }, { id: 'delivery', label: 'Delivery' }, { id: 'setup', label: 'Setup' },
-  { id: 'history', label: 'History' },
+  { id: 'overview', label: 'Overview' }, { id: 'setup', label: 'Setup' }, { id: 'my-access', label: 'My access' },
+  { id: 'tasks', label: 'Tasks' }, { id: 'pipelines', label: 'Pipelines' }, { id: 'results', label: 'Results' },
+  { id: 'delivery', label: 'Delivery' }, { id: 'history', label: 'History' },
 ];
 /** Facets served by the projects view itself (`?facet=`); an earlier `?facet=sessions` opens Overview, and the earlier
  * `rules` and `access` open Setup, which replaced them. */
-const OWN_FACETS: readonly Facet[] = ['pipelines', 'setup', 'history'];
+const OWN_FACETS: readonly Facet[] = ['pipelines', 'setup', 'my-access', 'history'];
 const MOVED: Record<string, Facet> = { rules: 'setup', access: 'setup' };
 const CROSS: { id: CrossFacet; label: string }[] = [
   { id: 'summary', label: 'Summary' }, { id: 'tasks', label: 'Tasks' }, { id: 'delivery', label: 'Delivery' }, { id: 'results', label: 'Results' },
@@ -359,6 +360,7 @@ function ProjectWork(props: {
           <Match when={props.facet === 'history'}>
             <ProjectHistory projectId={props.id} />
           </Match>
+          <Match when={props.facet === 'my-access'}><ProjectMyAccess projectId={props.id} /></Match>
           <Match when={props.facet === 'setup'}>
             <ProjectSetup projectId={props.id} name={props.p?.name ?? props.id} raw={props.p?.raw} onName={setDraftName} />
           </Match>
@@ -488,6 +490,8 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
           <Match when={!doc.data}><Skeleton rows={6} /></Match>
           <Match when={doc.data}>
             <Show when={source()} fallback={<>
+              <ProjectGroupMembership projectId={props.projectId} />
+              <DetailSection title="Access grants"><ProjectAccess projectId={props.projectId} data={dataClass()} /></DetailSection>
               <DetailSection title="Readiness" action={fromBot() ? <Button label="Return to bot" icon="arrow-left" iconOnly onClick={() => closeWork(setupPath())} /> : undefined}>
                 <ConfigurationFacts rows={[
                   { label: 'Repository', value: <For each={repos()} fallback="No repository configured">{r => <div><a href={repoLink(r)}>{remoteParts(str(r.remote)).path || 'Repository'}</a></div>}</For> },
@@ -520,7 +524,6 @@ function ProjectSetup(props: { projectId: string; name: string; raw?: Record<str
                   {(rule, index) => <KvRow label={retentionRuleLabel(rule)} value={status(index())} />}
                 </For>
               </PolicyObservation>
-              <DetailSection title="Access grants"><ProjectAccess projectId={props.projectId} data={dataClass()} /></DetailSection>
               <DetailSection title="Resources">
                 <ConfigurationFacts rows={[
                   { label: 'Work placement', value: worktree() || 'Shared worktree default' },

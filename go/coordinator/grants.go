@@ -206,7 +206,7 @@ func grantsDrift(q *Request, history bool) (contract.ConnectionsDriftReply, erro
 			case grant.Level == "write":
 				accessUser = "outside agent hub (PostgreSQL write grant)"
 				profileEligible = false
-				if len(grant.People) == 0 {
+				if len(grant.People)+len(grant.Groups) == 0 {
 					eligible = nil
 				}
 			default:

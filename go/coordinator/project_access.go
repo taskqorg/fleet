@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/obs"
 )
@@ -151,6 +152,25 @@ func resolveRosterAccess(ctx context.Context, tx pgx.Tx, email string, share boo
 		}
 		for _, id := range projects {
 			addGrant("project", id)
+		}
+		for _, g := range out.Grants {
+			if g.Kind == "project" {
+				out.DirectProjects = append(out.DirectProjects, g.ID)
+			}
+		}
+		groups, err := d.PersonGroupsForEmail(ctx, email)
+		if err != nil {
+			return err
+		}
+		for _, group := range groups {
+			out.Groups = append(out.Groups, contract.PersonGroupSummary{Id: group.ID, Name: group.Name})
+			for _, project := range group.Projects {
+				if out.GroupProjects == nil {
+					out.GroupProjects = map[string][]string{}
+				}
+				out.GroupProjects[project] = append(out.GroupProjects[project], group.ID)
+				addGrant("project", project)
+			}
 		}
 		return nil
 	}()

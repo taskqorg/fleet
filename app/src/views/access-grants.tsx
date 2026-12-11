@@ -9,12 +9,13 @@
 // (ReflowTable) and never scroll sideways.
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import {
-  AgeChip, Button, DetailSection, EntityCode, ErrorBanner, InlineForm, KvRow, ReflowRow, ReflowTable, Skeleton, StateBadge, TextField, copyText,
+  AgeChip, Button, DetailSection, Disclosure, EntityCode, ErrorBanner, InlineForm, KvRow, ReflowRow, ReflowTable, Skeleton, StateBadge, TextField, copyText,
 } from '../../../packages/ui/src/index.ts';
 import { op, type Ops } from '../api.ts';
 import { useLocation, useSearch } from '../router.ts';
 import { useOp } from '../store.ts';
 import { toTarget } from '../routes.ts';
+import { accessSourceLabel, GroupChoices } from './person-groups.tsx';
 
 type Reply = Ops['access_grants']['reply'];
 export type AccessServer = Reply['servers'][number];
@@ -90,38 +91,80 @@ function Lines(props: { lines?: string[] }) {
   </Show>;
 }
 
-/**
- * The people a database grant names: whose outside agents may use it. Nobody named means the whole project roster for
- * a read grant and nobody for a write grant. The owner adds a roster email or removes a person (access_grant_people).
- */
-function GrantPeople(props: { g: AccessGrant; owner: boolean; onChanged: () => void }) {
+const audienceLabel = (grant: AccessGrant) => [
+  ...(grant.audience ?? []).map(g => g.name), ...(grant.people ?? []),
+].join(', ') || (grant.kind === 'files' || grant.level === 'read' ? 'Project roster' : 'Nobody');
+
+function GrantAudience(props: { g: AccessGrant; owner: boolean; onChanged: () => void }) {
+  const [edit, setEdit] = createSignal(false);
   const [email, setEmail] = createSignal('');
+  const [draft, setDraft] = createSignal<string[]>([]);
   const [err, setErr] = createSignal('');
-  const [busy, setBusy] = createSignal('');
+  const [busy, setBusy] = createSignal(false);
+  const groups = useOp('person_groups', () => edit() ? {} : null);
   const people = () => props.g.people ?? [];
   const live = () => !ENDED.has(props.g.state) && props.g.state !== 'revoking';
-  const none = () => (props.g.level === 'write' ? 'Nobody: the write grant serves no one yet.' : 'Everyone on the project roster.');
-  const change = (body: { add?: string[]; remove?: string[] }, what: string) => {
-    setErr(''); setBusy(what);
-    void op('access_grant_people', { grant: props.g.id, ...body }).then(() => { setBusy(''); setEmail(''); props.onChanged(); },
-      e => { setBusy(''); setErr(String(e.message ?? e)); });
+  let opener: HTMLElement | undefined;
+  const close = () => {
+    setEdit(false);
+    queueMicrotask(() => opener?.focus({ preventScroll: true }));
   };
-  return <div class="stack">
-    <KvRow icon="shield" label="People" meta="outside agents" value={<Show when={people().length} fallback={<span class="muted">{none()}</span>}>
-      <span>{people().join(', ')}</span></Show>} />
-    <Show when={props.owner && live()}>
-      <For each={people()}>{p => <div class="res-bar">
-        <span class="mono">{p}</span>
-        <Button label={`Remove ${p}`} kind="quiet" busy={busy() === p} busyLabel="Removing" disabledReason={busy() ? 'Working' : undefined} onClick={() => change({ remove: [p] }, p)} />
-      </div>}</For>
-      <InlineForm cls="res-bar" label="Add a person to this grant" onSubmit={e => { e.preventDefault(); if (email().trim()) change({ add: [email().trim()] }, 'add'); }}>
+  const change = async (body: Omit<Ops['access_grant_people']['request'], 'grant'>, done?: () => void) => {
+    setErr('');
+    setBusy(true);
+    try {
+      await op('access_grant_people', { grant: props.g.id, ...body });
+      props.onChanged();
+      done?.();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const saveGroups = () => {
+    const previous = props.g.groups ?? [];
+    const addGroups = draft().filter(id => !previous.includes(id));
+    const removeGroups = previous.filter(id => !draft().includes(id));
+    if (addGroups.length + removeGroups.length === 0) close();
+    else void change({ addGroups, removeGroups }, close);
+  };
+  return <DetailSection title="Grant audience" action={<Show when={props.owner && live()}>
+    <Button label="Edit grant audience" icon="pencil" iconOnly expanded={edit()} onClick={e => {
+      opener = e.currentTarget as HTMLElement;
+      setDraft(props.g.groups ?? []); setErr(''); setEdit(true);
+    }} />
+  </Show>}>
+    <Show when={props.g.audience?.length}><KvRow label="Groups" value={<span>{props.g.audience?.map(g => g.name).join(', ')}</span>} /></Show>
+    <Show when={people().length}><KvRow label="People" value={<span>{people().join(', ')}</span>} /></Show>
+    <Show when={!props.g.audience?.length && !people().length}><KvRow label="Access" value={audienceLabel(props.g)} /></Show>
+    <Show when={props.g.effective?.length}>
+      <b>Effective access</b>
+      <For each={props.g.effective}>{p => <KvRow label={p.name} value={<span>{accessSourceLabel(p.source)}</span>} />}</For>
+    </Show>
+    <Show when={!props.owner && props.g.source && accessSourceLabel(props.g.source)}>
+      {label => <KvRow label="Your access" value={label()} />}
+    </Show>
+    <Show when={edit()}>
+      <Show when={groups.data} fallback={<Show when={!groups.error}><Skeleton rows={1} /></Show>}>
+        {data => <GroupChoices groups={data().groups} value={draft()} onChange={setDraft} />}
+      </Show>
+      <div class="res-bar">
+        <Button label="Save groups" kind="primary" busy={busy()} onClick={saveGroups} disabledReason={groups.data ? undefined : 'Groups are loading'} />
+        <Button label="Close" kind="quiet" disabledReason={busy() ? 'Working' : undefined} onClick={close} />
+      </div>
+      <For each={people()}>{person => <KvRow label={person} value={<Button label={'Remove ' + person} icon="x" iconOnly
+        disabledReason={busy() ? 'Working' : undefined} onClick={() => void change({ remove: [person] })} />} />}</For>
+      <InlineForm cls="res-bar" label="Add a person to this grant" onSubmit={e => {
+        e.preventDefault();
+        if (email().trim() && !busy()) void change({ add: [email().trim()] }, () => setEmail(''));
+      }}>
         <TextField label="Roster email" type="email" value={email()} onChange={setEmail} />
-        <Button label="Add person" busy={busy() === 'add'} busyLabel="Adding" disabledReason={!email().trim() ? 'Type a roster email' : busy() ? 'Working' : undefined}
-          onClick={() => change({ add: [email().trim()] }, 'add')} />
+        <Button label="Add person" type="submit" busy={busy()} disabledReason={email().trim() ? undefined : 'Type a roster email'} />
       </InlineForm>
     </Show>
-    <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
-  </div>;
+    <Show when={err() || groups.error}>{e => <ErrorBanner text={e()} />}</Show>
+  </DetailSection>;
 }
 
 /** One grant opened: scope, recipe, probe steps, error, credential fingerprint and the question, with Check and Revoke. */
@@ -162,10 +205,13 @@ function GrantDetail(props: { g: AccessGrant; onChanged: () => void }) {
     void op('access_grant_revoke', { grant: g().id }).then(() => { setBusy(''); props.onChanged(); }, e => { setBusy(''); setErr(String(e.message ?? e)); });
   };
   return <div class="stack access-detail">
+    <GrantAudience g={g()} owner={!!me.data?.owner} onChanged={props.onChanged} />
+    <Disclosure summary={g().level === 'write' ? 'Write scope' : 'Read scope'}>
     <KvRow icon="shield" label="Scope" meta={`${g().level} · OS user ${g().user}`} value={<span class="mono">{scope()}</span>} />
     <Show when={g().reason}><KvRow icon="message-circle-question" label="Reason" value={<span>{g().reason}</span>} /></Show>
-    <Show when={g().kind !== 'files'}><GrantPeople g={g()} owner={!!me.data?.owner} onChanged={props.onChanged} /></Show>
     <div><b>Recipe</b><Lines lines={g().recipe} /></div>
+    <KvRow label="Access server" value={g().server} />
+    <Show when={g().connection}>{name => <KvRow label="Connection" value={name()} />}</Show>
     <div><b>Probe</b> <GrantProbe g={g()} age /><Show when={g().probe?.steps?.length}><Lines lines={g().probe?.steps} /></Show></div>
     <Show when={g().error ?? g().probe?.error}>{e => <ErrorBanner text={e()} />}</Show>
     <Show when={g().credential}>{c => <KvRow icon="shield" label="Credential" meta="fingerprint" value={<span class="mono">{c()}</span>} />}</Show>
@@ -183,6 +229,7 @@ function GrantDetail(props: { g: AccessGrant; onChanged: () => void }) {
         <Button label="Cancel" kind="quiet" onClick={() => setConfirm(false)} />
       </div>
     </Show>
+    </Disclosure>
   </div>;
 }
 
@@ -205,16 +252,14 @@ export function ProjectAccess(props: { projectId: string; data?: string }) {
     <Show when={read.error && !read.data}><ErrorBanner text={read.error ?? ''} onRetry={read.reload} /></Show>
     <Show when={read.data} fallback={<Show when={!read.error}><Skeleton rows={3} /></Show>}>
       <Show when={ids().length} fallback={<p class="muted">Nothing granted yet.</p>}>
-        <ReflowTable label="Project access" head={['Resource', 'Level', 'State', 'Last probe', 'Connection', 'When']}
-          cols="minmax(8rem, 1fr) auto auto auto auto auto">
+        <ReflowTable label="Project access" head={['Resource', 'State', 'Access', 'Audience']}
+          cols="minmax(8rem, 1fr) auto auto minmax(6rem, 0.8fr)">
           <For each={ids()}>{id => <Show when={byId().get(id)}>{grant =>
-            <ReflowRow name={grantResource(grant())} selected={open() === id} onOpen={() => toggle(id)}
+            <ReflowRow name={KIND[grant().kind] + (grant().scope.database ? ' · ' + grant().scope.database : ' · ' + grant().server)} selected={open() === id} revealBlock="nearest" onOpen={() => toggle(id)}
               cells={[
-                { part: 'meta', el: grant().level },
                 { part: 'state', el: <StateBadge family="accessGrant" state={grant().state} /> },
-                { part: 'meta', el: <GrantProbe g={grant()} /> },
-                { part: 'meta', el: grant().connection ? <span class="mono">{grant().connection}</span> : undefined },
-                { part: 'time', el: <AgeChip t={grant().probe?.at ?? grant().createdAt} /> },
+                { part: 'meta', el: grant().level === 'write' ? 'Write' : 'Read' },
+                { part: 'meta', el: audienceLabel(grant()) },
               ]}
               detail={<GrantDetail g={grant()} onChanged={read.reload} />} />
           }</Show>}</For>

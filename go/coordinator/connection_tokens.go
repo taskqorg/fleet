@@ -171,7 +171,7 @@ func connAllowedFor(c apiConnection, r mintRun) bool {
 		return r.ProjectID != nil && *r.ProjectID != "" && *r.ProjectID != "*" && slices.Contains(a.Projects, *r.ProjectID)
 	}
 	has := func(list []string, v *string) bool { return v != nil && slices.Contains(list, *v) }
-	if len(a.People) == 0 && len(a.Projects) == 0 && len(a.Experiments) == 0 {
+	if len(a.People)+len(a.groupIDs()) == 0 && len(a.Projects) == 0 && len(a.Experiments) == 0 {
 		return c.Holder != "" && c.Holder == firstString(deref(r.SubscriptionHolder), deref(r.DirectedBy))
 	}
 	all := "*"
@@ -238,7 +238,7 @@ func mintGrantFor(q *Request, run mintRun, requested []string) (mintGrant, error
 	}
 	row := runToken{ID: "run-token:" + sha, Sha256: sha, ExecutionID: run.ExecutionID, DirectedBy: run.DirectedBy, ProjectID: project,
 		ExperimentID: run.ExperimentID, PipelineRunID: run.PipelineRunID, Connections: names, CreatedAt: jsonBytes(nowMs()), FileDownloads: g.fileDownloads,
-		Step: run.Step, Personal: run.Personal, SystemActor: run.SystemActor, BugsinkProjects: g.bugsinkProjects} // systemActor: its calls are Fleet's own activity (connRecord)
+		Step: run.Step, SubscriptionHolder: run.SubscriptionHolder, Personal: run.Personal, SystemActor: run.SystemActor, BugsinkProjects: g.bugsinkProjects} // systemActor: its calls are Fleet's own activity (connRecord)
 	if err := runTokenPut(q, row); err != nil {
 		return mintGrant{}, err
 	}
@@ -324,8 +324,33 @@ func mintSpecs(q *Request, run mintRun, requested []string) (mintedSpecs, error)
 		bugsinkProjects: bugsinkProjects, projectWorker: projectWorker}, nil
 }
 
+func connAllowedForPerson(q *Request, c apiConnection, run mintRun) bool {
+	if connAllowedFor(c, run) {
+		return true
+	}
+	if len(c.Access.groupIDs()) == 0 || run.DirectedBy == nil || c.Provider == contract.ProjectHTTPProvider {
+		return false
+	}
+	p, err := resolveAccessTx(q.ctx(), q.tx, *run.DirectedBy)
+	return err == nil && hasNamedSource(audienceSource(p, nil, c.Access.groupIDs()))
+}
+
 func runConnectionAllowed(q *Request, c apiConnection, run mintRun) bool {
-	return (connAllowedFor(c, run) || accessTokenAllowed(q, c, run)) && coordinatorOnlyAllowed(c.Name, run)
+	if !coordinatorOnlyAllowed(c.Name, run) || !(connAllowedForPerson(q, c, run) || accessTokenAllowed(q, c, run)) {
+		return false
+	}
+	if !isAccessProvider(c.Provider) {
+		return true
+	}
+	g, err := accessGrantServing(q, c.Name)
+	if err != nil {
+		return false
+	}
+	if g == nil || len(g.Groups)+len(g.People) == 0 {
+		return true // the gateway separately checks that its snapshot contains ready access
+	}
+	p, err := resolveAccessTx(q.ctx(), q.tx, deref(run.DirectedBy))
+	return err == nil && mayAccessProjectID(p, g.ProjectID) && grantAudienceAllows(*g, p)
 }
 
 func revokeTokens(q *Request, executionID string) error {

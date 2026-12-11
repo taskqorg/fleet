@@ -268,7 +268,7 @@ func (p agentHubProject) readable() []string {
 
 // agentHubAllowedProjects computes the person's currently accessible projects for outside agents at call time
 // using the one canonical project access rule (mayAccessProjectID) plus the H1 outsideAgents setting. A database
-// grant is offered when it is ready, not past expires_at and names the person (accessPersonListed): read grants that
+// grant is offered when it is ready, not past expires_at and names the person (grantAudienceAllows): read grants that
 // name nobody keep serving the whole roster; PostgreSQL write grants serve only the people they name.
 func agentHubAllowedProjects(q *Request, p *Person) ([]agentHubProject, error) {
 	if p == nil {
@@ -288,7 +288,8 @@ func agentHubAllowedProjects(q *Request, p *Person) ([]agentHubProject, error) {
 			continue
 		}
 		g, err := accessGrantServing(q, c.Name)
-		if err != nil || g == nil || !accessPersonListed(*g, p.Email) {
+		if err != nil || g == nil || !slices.Contains(c.Access.Projects, g.ProjectID) ||
+			!mayAccessProjectID(p, g.ProjectID) || !grantAudienceAllows(*g, p) {
 			continue
 		}
 		into := dbByProject
@@ -298,11 +299,7 @@ func agentHubAllowedProjects(q *Request, p *Person) ([]agentHubProject, error) {
 			}
 			into = writeByProject
 		}
-		for _, pid := range c.Access.Projects {
-			if pid != "" && pid != "*" {
-				into[pid] = append(into[pid], c.Name)
-			}
-		}
+		into[g.ProjectID] = append(into[g.ProjectID], c.Name)
 	}
 	out := []agentHubProject{}
 	for _, h := range heads {

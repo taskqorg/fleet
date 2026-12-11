@@ -120,6 +120,7 @@ func (v *AccessCounts) Validate() error {
 type AccessGrantAskReply = AccessGrantView
 
 type AccessGrantAskRequest struct {
+	Groups    []string    `json:"groups,omitempty"`
 	Kind      AccessKind  `json:"kind"`
 	Level     AccessLevel `json:"level"`
 	People    []string    `json:"people,omitempty"`
@@ -158,9 +159,11 @@ func (v *AccessGrantCheckRequest) Validate() error {
 type AccessGrantPeopleReply = AccessGrantView
 
 type AccessGrantPeopleRequest struct {
-	Add    []string `json:"add,omitempty"`
-	Grant  string   `json:"grant"`
-	Remove []string `json:"remove,omitempty"`
+	Add          []string `json:"add,omitempty"`
+	AddGroups    []string `json:"addGroups,omitempty"`
+	Grant        string   `json:"grant"`
+	Remove       []string `json:"remove,omitempty"`
+	RemoveGroups []string `json:"removeGroups,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -206,30 +209,44 @@ func (v AccessGrantState) Valid() bool {
 }
 
 type AccessGrantView struct {
-	AskedBy    string             `json:"askedBy"`
-	Connection *string            `json:"connection,omitempty"`
-	CreatedAt  int64              `json:"createdAt"`
-	Credential *string            `json:"credential,omitempty"`
-	Error      *string            `json:"error,omitempty"`
-	ExpiresAt  *int64             `json:"expiresAt,omitempty"`
-	Id         string             `json:"id"`
-	Kind       AccessKind         `json:"kind"`
-	Level      AccessLevel        `json:"level"`
-	People     []string           `json:"people,omitempty"`
-	Probe      *AccessCheckResult `json:"probe,omitempty"`
-	ProjectId  string             `json:"projectId"`
-	QuestionId *string            `json:"questionId,omitempty"`
-	Reason     string             `json:"reason"`
-	Recipe     []string           `json:"recipe"`
-	RequestId  string             `json:"requestId"`
-	Scope      AccessScope        `json:"scope"`
-	Server     string             `json:"server"`
-	State      AccessGrantState   `json:"state"`
-	User       string             `json:"user"`
+	AskedBy    string                 `json:"askedBy"`
+	Audience   []PersonGroupSummary   `json:"audience,omitempty"`
+	Connection *string                `json:"connection,omitempty"`
+	CreatedAt  int64                  `json:"createdAt"`
+	Credential *string                `json:"credential,omitempty"`
+	Effective  []GrantEffectivePerson `json:"effective,omitempty"`
+	Error      *string                `json:"error,omitempty"`
+	ExpiresAt  *int64                 `json:"expiresAt,omitempty"`
+	Groups     []string               `json:"groups,omitempty"`
+	Id         string                 `json:"id"`
+	Kind       AccessKind             `json:"kind"`
+	Level      AccessLevel            `json:"level"`
+	People     []string               `json:"people,omitempty"`
+	Probe      *AccessCheckResult     `json:"probe,omitempty"`
+	ProjectId  string                 `json:"projectId"`
+	QuestionId *string                `json:"questionId,omitempty"`
+	Reason     string                 `json:"reason"`
+	Recipe     []string               `json:"recipe"`
+	RequestId  string                 `json:"requestId"`
+	Scope      AccessScope            `json:"scope"`
+	Server     string                 `json:"server"`
+	Source     *GrantAccessSource     `json:"source,omitempty"`
+	State      AccessGrantState       `json:"state"`
+	User       string                 `json:"user"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *AccessGrantView) Validate() error {
+	for i := range v.Audience {
+		if err := Check(&v.Audience[i], "audience"); err != nil {
+			return err
+		}
+	}
+	for i := range v.Effective {
+		if err := Check(&v.Effective[i], "effective"); err != nil {
+			return err
+		}
+	}
 	if err := Check(&v.Kind, "kind"); err != nil {
 		return err
 	}
@@ -247,6 +264,11 @@ func (v *AccessGrantView) Validate() error {
 	if err := Check(&v.Scope, "scope"); err != nil {
 		return err
 	}
+	if v.Source != nil {
+		if err := Check(v.Source, "source"); err != nil {
+			return err
+		}
+	}
 	if err := Check(&v.State, "state"); err != nil {
 		return err
 	}
@@ -254,12 +276,18 @@ func (v *AccessGrantView) Validate() error {
 }
 
 type AccessGrantsReply struct {
-	Grants  []AccessGrantView  `json:"grants"`
-	Servers []AccessServerView `json:"servers"`
+	Connectors []ConnectorGrantView `json:"connectors,omitempty"`
+	Grants     []AccessGrantView    `json:"grants"`
+	Servers    []AccessServerView   `json:"servers"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *AccessGrantsReply) Validate() error {
+	for i := range v.Connectors {
+		if err := Check(&v.Connectors[i], "connectors"); err != nil {
+			return err
+		}
+	}
 	if v.Grants == nil {
 		return Missing("grants")
 	}
@@ -1214,6 +1242,7 @@ func (v *CommandRef) Validate() error {
 // ConnectionAccess: Who besides the holder may use the API key: people (emails), projects and experiments.
 type ConnectionAccess struct {
 	Experiments []string `json:"experiments,omitempty"`
+	Groups      []string `json:"groups,omitempty"`
 	People      []string `json:"people,omitempty"`
 	Projects    []string `json:"projects,omitempty"`
 }
@@ -1607,7 +1636,7 @@ type ConnectionsListRequest = map[string]json.RawMessage
 
 type ConnectionsSetAccessReply = ConnectionView
 
-// ConnectionsSetAccessRequest: access: {people, projects, experiments}, each a list of ids.
+// ConnectionsSetAccessRequest: access: {people, groups, projects, experiments}, each a list of ids.
 type ConnectionsSetAccessRequest struct {
 	Access     ConnectionAccess `json:"access"`
 	Connection string           `json:"connection"`
@@ -1870,6 +1899,27 @@ func (v *ConnectionsTokenSetRequest) Validate() error {
 	return nil
 }
 
+type ConnectorGrantView struct {
+	Groups   []PersonGroupSummary `json:"groups,omitempty"`
+	Name     string               `json:"name"`
+	People   []string             `json:"people,omitempty"`
+	Provider string               `json:"provider"`
+	Source   GrantAccessSource    `json:"source"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ConnectorGrantView) Validate() error {
+	for i := range v.Groups {
+		if err := Check(&v.Groups[i], "groups"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Source, "source"); err != nil {
+		return err
+	}
+	return nil
+}
+
 // GrantChange: The latest audited change of a connection's settings.
 type GrantChange struct {
 	Actor      string  `json:"actor"`
@@ -1939,6 +1989,20 @@ func (v *GrantDrift) Validate() error {
 	}
 	if v.Stale == nil {
 		return Missing("stale")
+	}
+	return nil
+}
+
+type GrantEffectivePerson struct {
+	Email  string            `json:"email"`
+	Name   string            `json:"name"`
+	Source GrantAccessSource `json:"source"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *GrantEffectivePerson) Validate() error {
+	if err := Check(&v.Source, "source"); err != nil {
+		return err
 	}
 	return nil
 }
@@ -2757,11 +2821,11 @@ func (v *TransportInspectRequest) Validate() error {
 func init() {
 	for n, o := range map[string]Operation{
 		"access_check":                {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Checks one access item now, read-only, never starting a login: a connection with one cheap provider call (its reply's reason on failure), a subscription by re-inspecting each host login, or just the optional hostId. id: an access_status item id. The reply is the item as access_status shows it after the check.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"hostId\":{\"$comment\":\"Optional exact subscription binding host.\",\"type\":\"string\"},\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
-		"access_grant_ask":            {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Asks for access to one resource of a project on an access server (docs/designs/fleet-project-access.md): projectId, requestId (the same id reads the grant), server, kind (mysql: scope {database, tables}; files: scope {paths}), level (read; write only when the work needs it), reason. Creates an approval card for the owner that states the exact recipe; once approved Fleet provisions it and probes that read works and, for read, that write fails. Read the state with access_grants; the grant is usable when it is ready.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"kind\":{\"enum\":[\"mysql\",\"postgres\",\"files\"],\"type\":\"string\"},\"level\":{\"enum\":[\"read\",\"write\"],\"type\":\"string\"},\"people\":{\"$comment\":\"Roster emails of the people whose outside agents may use the grant. Empty: a read grant serves everyone on the project roster as before; a write grant serves nobody.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"scope\":{\"$comment\":\"mysql and postgres: database and tables; files: absolute paths on the server.\",\"additionalProperties\":false,\"properties\":{\"actorSettings\":{\"$comment\":\"postgres write: custom settings (name.part) the gateway sets to the Fleet person's email in each write transaction, for the application's own actor fields; fleet.actor is always set.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"columns\":{\"$comment\":\"postgres with tables [\\\"*\\\"]: tables limited by column: SELECT on every column but hide, UPDATE (write only) on exactly update, no INSERT or DELETE.\",\"items\":{\"additionalProperties\":false,\"properties\":{\"hide\":{\"$comment\":\"Columns the grant may not read.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"table\":{\"type\":\"string\"},\"update\":{\"$comment\":\"Columns a write grant may UPDATE.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"table\"],\"type\":\"object\"},\"type\":\"array\"},\"database\":{\"type\":\"string\"},\"denyFunctions\":{\"$comment\":\"postgres write: function names sql_execute refuses, on top of Fleet's fixed list (set_config, server file, session and dynamic SQL functions).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"exclude\":{\"$comment\":\"postgres with tables [\\\"*\\\"]: tables left out of the grant (no access at all).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"paths\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"readOnly\":{\"$comment\":\"postgres write with tables [\\\"*\\\"]: tables the grant may only read (SELECT).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"tables\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"},\"server\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"requestId\",\"server\",\"kind\",\"level\",\"scope\",\"reason\"],\"type\":\"object\"}")},
+		"access_grant_ask":            {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Asks for access to one resource of a project on an access server (docs/designs/fleet-project-access.md): projectId, requestId (the same id reads the grant), server, kind (mysql: scope {database, tables}; files: scope {paths}), level (read; write only when the work needs it), reason. Creates an approval card for the owner that states the exact recipe; once approved Fleet provisions it and probes that read works and, for read, that write fails. Read the state with access_grants; the grant is usable when it is ready.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"groups\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"kind\":{\"enum\":[\"mysql\",\"postgres\",\"files\"],\"type\":\"string\"},\"level\":{\"enum\":[\"read\",\"write\"],\"type\":\"string\"},\"people\":{\"$comment\":\"Roster emails of the people whose outside agents may use the grant. Empty: a read grant serves everyone on the project roster as before; a write grant serves nobody.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"scope\":{\"$comment\":\"mysql and postgres: database and tables; files: absolute paths on the server.\",\"additionalProperties\":false,\"properties\":{\"actorSettings\":{\"$comment\":\"postgres write: custom settings (name.part) the gateway sets to the Fleet person's email in each write transaction, for the application's own actor fields; fleet.actor is always set.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"columns\":{\"$comment\":\"postgres with tables [\\\"*\\\"]: tables limited by column: SELECT on every column but hide, UPDATE (write only) on exactly update, no INSERT or DELETE.\",\"items\":{\"additionalProperties\":false,\"properties\":{\"hide\":{\"$comment\":\"Columns the grant may not read.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"table\":{\"type\":\"string\"},\"update\":{\"$comment\":\"Columns a write grant may UPDATE.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"table\"],\"type\":\"object\"},\"type\":\"array\"},\"database\":{\"type\":\"string\"},\"denyFunctions\":{\"$comment\":\"postgres write: function names sql_execute refuses, on top of Fleet's fixed list (set_config, server file, session and dynamic SQL functions).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"exclude\":{\"$comment\":\"postgres with tables [\\\"*\\\"]: tables left out of the grant (no access at all).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"paths\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"readOnly\":{\"$comment\":\"postgres write with tables [\\\"*\\\"]: tables the grant may only read (SELECT).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"tables\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"},\"server\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"requestId\",\"server\",\"kind\",\"level\",\"scope\",\"reason\"],\"type\":\"object\"}")},
 		"access_grant_check":          {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Probes a ready or failed grant again (grant: its id): read must work, write must fail for a read grant. The probe runs in the background; read the result with access_grants.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"grant\":{\"type\":\"string\"}},\"required\":[\"grant\"],\"type\":\"object\"}")},
-		"access_grant_people":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Adds or removes people on a grant (grant: its id; add, remove: roster emails). Only the listed people's outside agents see and use a write grant; a read grant with nobody listed serves everyone on the project roster. Each change is recorded in the grant's history and reaches the hub on the next call.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"add\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"grant\":{\"type\":\"string\"},\"remove\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"grant\"],\"type\":\"object\"}")},
+		"access_grant_people":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Changes a resource grant audience (add/remove roster emails, addGroups/removeGroups group IDs). Only the listed people's outside agents see and use a write grant; a read grant with nobody listed serves everyone on the project roster. Each change is recorded in the grant's history and reaches the hub on the next call.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"add\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"addGroups\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"grant\":{\"type\":\"string\"},\"remove\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"removeGroups\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"grant\"],\"type\":\"object\"}")},
 		"access_grant_revoke":         {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Revokes a grant (grant: its id): an asked grant is withdrawn with its card; a provisioned one has its database user, OS user and keys removed on the server and on PDS18, then is revoked.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"grant\":{\"type\":\"string\"}},\"required\":[\"grant\"],\"type\":\"object\"}")},
-		"access_grants":               {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Access servers and the project resource grants the caller sees (projectId optional): state (asked, provisioning, ready, failed, declined, withdrawn, revoking, revoked), level, scope, the recipe it runs, the last probe and error. Never a credential value.", Changes: []string{"access-grant", "access-server"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
+		"access_grants":               {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Access servers and the project resource grants the caller sees (projectId optional): state (asked, provisioning, ready, failed, declined, withdrawn, revoking, revoked), level, scope, the recipe it runs, the last probe and error. Never a credential value.", Changes: []string{"access-grant", "access-server", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"access_onboard":              {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Starts adding access. kind key: provider (and connection, default the provider's name); creates the connection when missing (owner) and answers where the key comes from; with projectId and requestId it asks the owner for the key under Needs you (the agent path). kind login: accountId, hostId, binding; answers the host login steps and, with projectId and requestId, asks the owner to sign in under Needs you. kind limit: connection and limit {amount, unit, period}: the monthly limit Fleet counts the connection's spend against (a warn budget). Browser-only code submission (owner or holder): code and optional startedAt identify the active login.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"accountId\":{\"type\":\"string\"},\"binding\":{\"type\":\"string\"},\"code\":{\"$comment\":\"One-time OAuth authorization code. Browser only. Never retained.\",\"type\":\"string\"},\"connection\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"},\"kind\":{\"enum\":[\"key\",\"login\",\"limit\"],\"type\":\"string\"},\"limit\":{\"additionalProperties\":false,\"properties\":{\"amount\":{\"type\":\"number\"},\"period\":{\"type\":\"string\"},\"unit\":{\"type\":\"string\"}},\"required\":[\"amount\",\"unit\"],\"type\":\"object\"},\"projectId\":{\"type\":\"string\"},\"provider\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"second\":{\"$comment\":\"kind key: a second connection of the provider by the given name, though one of that provider has no key yet.\",\"type\":\"boolean\"},\"start\":{\"$comment\":\"kind login: start the login on the host now (holder or owner, never an agent); the sign-in link and code appear on the host in access_status.\",\"type\":\"boolean\"},\"startedAt\":{\"$comment\":\"The waiting prompt’s start time, to fence an authorization code submission.\",\"type\":\"integer\"}},\"required\":[\"kind\"],\"type\":\"object\"}")},
 		"access_server_add":           {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Records a project server Fleet's provisioner may reach (docs/designs/fleet-project-access.md): id (a name such as pds9), address (host or host:port), via (the id of an enrolled jump server, optional). Learns and pins the server's SSH host key (a different key for a known id is 409) and answers enroll: the one command the owner runs as root on that server to install fleet-provision. Grants nothing.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"address\":{\"type\":\"string\"},\"id\":{\"type\":\"string\"},\"via\":{\"type\":\"string\"}},\"required\":[\"id\",\"address\"],\"type\":\"object\"}")},
 		"access_server_check":         {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Checks an access server now: the provisioner logs in and runs fleet-provision version, and lists the server's MySQL database names (names only) for a grant's scope. The first success marks it enrolled. The reply is the server with its check.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\"}},\"required\":[\"id\"],\"type\":\"object\"}")},
@@ -2787,7 +2851,7 @@ func init() {
 		"connections_key_request":     {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "architect", Agent: "tool", Description: "Ask the owner to add an API key: projectId, requestId, connection, reason. Never pass a key value; the owner pastes it into Fleet and the answer (question_history) is only {connection, fingerprint, state} or decline", InputSchema: json.RawMessage("{\"$comment\":\"An agent asks the owner for a key value of connection. No argument carries a value; the owner answers through connections_key_add with questionId.\",\"additionalProperties\":false,\"properties\":{\"connection\":{\"type\":\"string\"},\"projectId\":{\"type\":\"string\"},\"reason\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"}},\"required\":[\"projectId\",\"requestId\",\"connection\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"connections_key_state":       {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:connection", Agent: "tool", Description: "state active, draining or retired.", InputSchema: json.RawMessage("{\"$comment\":\"state active, draining or retired.\",\"additionalProperties\":true,\"properties\":{\"keyId\":{\"type\":\"string\"},\"state\":{\"$comment\":\"A key state a holder sets (disabled is Fleet's own).\",\"enum\":[\"active\",\"draining\",\"retired\"],\"type\":\"string\"}},\"required\":[\"keyId\",\"state\"],\"type\":\"object\"}")},
 		"connections_list":            {Read: true, Long: false, Errors: []int{}, Auth: "architect", Agent: "tool", Description: "Connections visible to the caller: provider, tools, access, intake, limits and key state, never key values", Changes: []string{"api-connection", "connection-key", "setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
-		"connections_set_access":      {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:connection", Agent: "tool", Description: "access: {people, projects, experiments}, each a list of ids.", InputSchema: json.RawMessage("{\"$comment\":\"access: {people, projects, experiments}, each a list of ids.\",\"additionalProperties\":true,\"properties\":{\"access\":{\"$comment\":\"Who besides the holder may use the API key: people (emails), projects and experiments.\",\"additionalProperties\":false,\"properties\":{\"experiments\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"people\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projects\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\",\"unevaluatedProperties\":false},\"connection\":{\"type\":\"string\"}},\"required\":[\"connection\",\"access\"],\"type\":\"object\"}")},
+		"connections_set_access":      {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:connection", Agent: "tool", Description: "access: {people, groups, projects, experiments}, each a list of ids.", InputSchema: json.RawMessage("{\"$comment\":\"access: {people, groups, projects, experiments}, each a list of ids.\",\"additionalProperties\":true,\"properties\":{\"access\":{\"$comment\":\"Who besides the holder may use the API key: people (emails), projects and experiments.\",\"additionalProperties\":false,\"properties\":{\"experiments\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"groups\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"people\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projects\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\",\"unevaluatedProperties\":false},\"connection\":{\"type\":\"string\"}},\"required\":[\"connection\",\"access\"],\"type\":\"object\"}")},
 		"connections_set_http":        {Read: false, Long: false, Errors: []int{400, 403, 404}, Auth: "owner", Agent: "tool", Description: "Fleet administration access required. Replace a project-http policy in full: HTTPS baseUrl, bearer or header auth, and method/path allow rules. Keep the key value in connections_key_add.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"connection\":{\"type\":\"string\"},\"http\":{\"additionalProperties\":false,\"properties\":{\"allow\":{\"items\":{\"additionalProperties\":false,\"properties\":{\"method\":{\"enum\":[\"GET\",\"HEAD\",\"POST\",\"PUT\",\"PATCH\",\"DELETE\"],\"type\":\"string\"},\"path\":{\"$comment\":\"Exact request path or a subtree with a terminal /**.\",\"type\":\"string\"}},\"required\":[\"method\",\"path\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"type\":\"array\"},\"auth\":{\"enum\":[\"bearer\",\"header\"],\"type\":\"string\"},\"baseUrl\":{\"type\":\"string\"},\"header\":{\"type\":\"string\"}},\"required\":[\"baseUrl\",\"auth\",\"allow\"],\"type\":\"object\",\"unevaluatedProperties\":false}},\"required\":[\"connection\",\"http\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"connections_set_intake":      {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:connection", Agent: "tool", Description: "intake all or paused.", InputSchema: json.RawMessage("{\"$comment\":\"intake all or paused.\",\"additionalProperties\":true,\"properties\":{\"connection\":{\"type\":\"string\"},\"intake\":{\"$comment\":\"Whether new work may use a subscription or API key.\",\"enum\":[\"all\",\"paused\"],\"type\":\"string\"}},\"required\":[\"connection\",\"intake\"],\"type\":\"object\"}")},
 		"connections_set_key_policy":  {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "holder:connection", Agent: "tool", Description: "Holder or owner. keyPolicy replaces the stored key balancing and failover policy as a whole; an omitted field returns to its default.", InputSchema: json.RawMessage("{\"$comment\":\"Holder or owner. keyPolicy replaces the stored key balancing and failover policy as a whole; an omitted field returns to its default.\",\"additionalProperties\":false,\"properties\":{\"connection\":{\"type\":\"string\"},\"keyPolicy\":{\"$comment\":\"Key balancing and failover policy of a connection (connections_set_key_policy); an absent field takes its default: strategy sticky, no failover statuses, cooldownSeconds 60, quotaCooldownSeconds 3600.\",\"additionalProperties\":false,\"properties\":{\"cooldownSeconds\":{\"$comment\":\"Cooldown duration in seconds after a failover status.\",\"minimum\":1,\"type\":\"integer\"},\"failoverStatuses\":{\"$comment\":\"HTTP status codes (400..599) that cool down the key and fail over to the next candidate.\",\"items\":{\"minimum\":400,\"type\":\"integer\"},\"type\":\"array\"},\"quotaCooldownSeconds\":{\"$comment\":\"Cooldown duration in seconds after a quota exhaustion status (HTTP 432).\",\"minimum\":1,\"type\":\"integer\"},\"strategy\":{\"$comment\":\"Key selection strategy for a connection.\",\"enum\":[\"sticky\",\"round_robin\",\"least_used\"],\"type\":\"string\"}},\"type\":\"object\",\"unevaluatedProperties\":false}},\"required\":[\"connection\",\"keyPolicy\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},

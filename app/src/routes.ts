@@ -109,7 +109,7 @@ export function toTarget(path: string): string {
 }
 
 /** The facets of an opened project addressed by a path segment (/projects/FLT/<facet>), served by the projects view. */
-const PATH_FACETS = ['setup', 'pipelines', 'history'];
+const PATH_FACETS = ['setup', 'pipelines', 'my-access', 'history'];
 /** Earlier facets of an opened project and the facet that replaced them. */
 const FACET_MOVED: Record<string, string> = { rules: 'setup', access: 'setup' };
 const facetOf = (f: string | undefined) => (f && FACET_MOVED[f]) || f;
