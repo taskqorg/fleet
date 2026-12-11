@@ -192,8 +192,32 @@ func grantsDrift(q *Request, history bool) (contract.ConnectionsDriftReply, erro
 	out := contract.ConnectionsDriftReply{Connections: []contract.GrantDrift{}, CheckedAt: float64(nowMs())}
 	for _, c := range conns {
 		catalogue := toolNames(c.Provider)
+		eligible := catalogue
+		accessUser := "every agent run of its project (project-access)"
+		profileEligible := true
+		if c.Provider == "project-postgres" {
+			grant, err := accessGrantServing(q, c.Name)
+			if err != nil {
+				return contract.ConnectionsDriftReply{}, err
+			}
+			switch {
+			case grant == nil:
+				eligible = nil
+			case grant.Level == "write":
+				accessUser = "outside agent hub (PostgreSQL write grant)"
+				profileEligible = false
+				if len(grant.People) == 0 {
+					eligible = nil
+				}
+			default:
+				eligible = slices.DeleteFunc(slices.Clone(catalogue), func(t string) bool { return t == "sql_execute" })
+			}
+		}
 		users := map[string][]string{}
 		need := func(tool, user string) {
+			if c.Provider == "project-postgres" && !slices.Contains(eligible, tool) {
+				return
+			}
 			if !slices.Contains(users[tool], user) {
 				users[tool] = append(users[tool], user)
 			}
@@ -206,16 +230,18 @@ func grantsDrift(q *Request, history bool) (contract.ConnectionsDriftReply, erro
 				need(gatewayGrantTool(u.Provider, t), u.User)
 			}
 		}
-		for _, p := range profiles {
-			if slices.Contains(p.Connections, c.Name) || (c.Provider == "gitlab" && slices.Contains(p.Connections, "gitlab")) {
-				for _, t := range catalogue { // an agent may call any tool of a connection its profile lists
-					need(t, "profile "+p.ID)
+		if profileEligible {
+			for _, p := range profiles {
+				if slices.Contains(p.Connections, c.Name) || (c.Provider == "gitlab" && slices.Contains(p.Connections, "gitlab")) {
+					for _, t := range eligible {
+						need(t, "profile "+p.ID)
+					}
 				}
 			}
 		}
-		if isAccessProvider(c.Provider) { // runConnections adds project-access to every agent run
-			for _, t := range catalogue {
-				need(t, "every agent run of its project (project-access)")
+		if isAccessProvider(c.Provider) {
+			for _, t := range eligible {
+				need(t, accessUser)
 			}
 		}
 		grantsSeen.Range(func(k, v any) bool {
