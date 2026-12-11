@@ -685,7 +685,8 @@ func TestBugsinkCatalogue(t *testing.T) {
 	}
 	ambiguous.Store(true)
 	status, _, response = gw.raw("POST", "/v1/call/bugsink/issue_get", "Bearer "+testToken, `{"issue":"`+issue+`"}`)
-	expect(t, []any{status, response["error"]}, []any{403, "bugsink-scope-ambiguous"}, "ambiguous mapping")
+	expect(t, []any{status, response["error"], response["reason"]},
+		[]any{403, "not-granted", "a mapped Bugsink project name matches multiple projects"}, "ambiguous mapping")
 }
 
 // Requirement: fleet-connections.md §5 path fields and §8 YouTrack: each youtrack catalogue tool (coordinator providers.go) reaches the
