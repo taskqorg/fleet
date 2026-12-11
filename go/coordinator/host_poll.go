@@ -1437,6 +1437,17 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	pt := pollTraceFrom(ctx)
 	pt.enter(ctx, "observe_prepare")
 	host := hostOf(q)
+	entry := a.hostWakeEntryFor(host)
+	probe := storePollProbe(b)
+	reported := false
+	if probe == "" || entry.markStoreProbeArrival(probe) {
+		for _, report := range b.Stores {
+			if storeIDPattern.MatchString(report.Id) {
+				recordStorePoll(ctx, host, report, probe, now)
+				reported = true
+			}
+		}
+	}
 	open := q.obj() // the open parts (stores, update) as the host's plain JSON
 	stores := rawAny(open.Stores)
 	obs := hostPollObservation{ID: host, Holder: q.host.Holder}
@@ -1520,12 +1531,6 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	outboxSig := pollOutboxSignature(b.Outbox)
 	// Keep the cache check, SQL write and commit callback in order for this
 	// host. The transaction releases its host lock before the callback runs.
-	entry := a.hostWakeEntryFor(host)
-	probe := storePollProbe(b)
-	reported := probe != "" && entry.markStoreProbeArrival(probe)
-	if reported {
-		recordStorePoll(ctx, host, b.Stores[0], probe, now)
-	}
 	pt.enter(q.ctx(), "observe_lock")
 	lockStart := time.Now()
 	entry.observationMu.Lock()
@@ -1535,7 +1540,7 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	}
 	defer entry.observationMu.Unlock()
 	flushObs, flushStores, stateChanged := a.heartbeatNeedsFlush(host, stateSig, storesSig, outboxSig, now)
-	if flushStores && !reported && len(b.Stores) == 1 && storeIDPattern.MatchString(b.Stores[0].Id) {
+	if flushStores && !reported && probe != "" {
 		recordStorePoll(ctx, host, b.Stores[0], probe, now)
 		reported = true
 	}
