@@ -46,6 +46,9 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if err != nil {
 		return out, err
 	}
+	if action == requestReviewAgain {
+		return requestReviewAgainOp(q, p, reason)
+	}
 	bot, _ := problemCaller(q)
 	duty := assignedRecoveryBot(q, p, bot)
 	operator := false

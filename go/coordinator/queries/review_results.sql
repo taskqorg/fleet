@@ -21,6 +21,34 @@ ORDER BY w.next_attempt_at, w.execution_id LIMIT sqlc.arg(batch_size);
 SELECT w.*, EXISTS (SELECT 1 FROM artifact a WHERE a.id=w.artifact_id AND a.state='stored') AS artifact_stored
 FROM review_result_work w WHERE w.execution_id=$1;
 
+-- name: PendingReviewReports :many
+-- Active verification keeps ownership. An ended reviewer can leave a lease
+-- behind, so do not let it hold a report past the stale-report window.
+SELECT a.id, e.id AS execution_id
+FROM artifact a
+JOIN execution e ON e.id=a.execution_id
+JOIN session s ON s.id=e.session_id
+LEFT JOIN review_result_work w ON w.execution_id=e.id
+WHERE a.state='pending' AND a.tombstoned_at IS NULL AND a.role='original'
+  AND e.kind='agent_run' AND e.state IN ('succeeded','failed','cancelled') AND e.ended_at IS NOT NULL
+  AND e.tombstoned_at IS NULL AND s.tombstoned_at IS NULL
+  AND s.payload->'branch'='false'::jsonb
+  AND (s.payload->>'role'='reviewer' OR s.payload->>'preset'='review' OR s.payload->>'reviewChoice'<>'')
+  AND (a.id=w.artifact_id OR (split_part(a.media_type,';',1) IN ('text/markdown','text/plain')
+    AND (a.name IN ('review.md','review-reply.md','review-report.md','code-review.md')
+      OR a.name LIKE '%-code-review.md' OR a.name LIKE '%-review-report.md')))
+  AND (sqlc.narg(report_id)::text IS NULL OR a.id=sqlc.narg(report_id))
+  AND (a.created_at <= now() - interval '30 minutes'
+    OR NOT EXISTS (SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id
+      AND c.state IN ('pending','copying') AND c.lease_expires_at >= now()))
+  AND NOT EXISTS (SELECT 1 FROM artifact_verify_work v JOIN artifact_copy c USING (artifact_id,store_id,staging_key)
+    WHERE v.artifact_id=a.id AND c.state IN ('pending','copying'))
+  AND NOT EXISTS (SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id AND c.state='purge_pending')
+ORDER BY a.created_at, a.id;
+
+-- name: ReviewResultSetArtifact :exec
+UPDATE review_result_work SET artifact_id=sqlc.arg(artifact_id) WHERE execution_id=sqlc.arg(execution_id);
+
 -- name: ReviewResultReserveArtifact :one
 UPDATE review_result_work SET artifact_id=COALESCE(artifact_id,sqlc.arg(artifact_id))
 WHERE execution_id=sqlc.arg(execution_id)

@@ -851,6 +851,8 @@ func problemGetOp(q *Request, r *contract.ProblemGetRequest) (contract.ProblemGe
 	out := contract.ProblemGetReply{Problem: problemOut(q, p)}
 	if p.Source == "task-recovery" {
 		out.Recovery, err = problemRecoveryEligibility(q, p, r)
+	} else if pendingReviewProblem(p) {
+		out.Recovery, err = reviewRequestEligibility(q, p)
 	}
 	return out, err
 }

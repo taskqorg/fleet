@@ -2050,14 +2050,29 @@ func artifactPurge(ctx context.Context, a *App, hash string, projectID, scope *s
 	return contract.ArtifactPurgeReply{Artifacts: int64(len(rows)), Deleted: int64(deleted), Pending: int64(pending)}, nil
 }
 
-// expireLeases: reservations whose lease ran out are aborted and fail.
+// expireLeases reconciles ended review reports and expires other abandoned reservations.
 func expireLeases(ctx context.Context, a *App) error {
-	stale, err := connDB(ctx, a).ArtLeasesExpired(ctx)
+	reports, err := connDB(ctx, a).PendingReviewReports(ctx, nil)
 	if err != nil {
 		return err
 	}
+	reviewReports := make(map[string]bool, len(reports))
+	var repairErr error
+	for _, report := range reports {
+		reviewReports[report.ID] = true
+		if err := reconcilePendingReviewReport(ctx, a, report); err != nil {
+			repairErr = errors.Join(repairErr, fmt.Errorf("review report %s: %w", report.ID, err))
+		}
+	}
+	stale, err := connDB(ctx, a).ArtLeasesExpired(ctx)
+	if err != nil {
+		return errors.Join(repairErr, err)
+	}
 	all, _ := storeList(ctx, a)
 	for _, copy := range stale {
+		if reviewReports[copy.ArtifactID] {
+			continue
+		}
 		s := storeIn(all, copy.StoreID)
 		x, err := artifactRow(ctx, a, copy.ArtifactID)
 		if err != nil {
@@ -2086,10 +2101,10 @@ func expireLeases(ctx context.Context, a *App) error {
 		}
 
 		if err := reject(ctx, a, x, s, deref(c.StagingKey), "upload lease expired", c); err != nil {
-			return err
+			return errors.Join(repairErr, err)
 		}
 	}
-	return nil
+	return repairErr
 }
 
 func glob(p string) *regexp.Regexp {

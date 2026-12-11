@@ -10,6 +10,57 @@ import (
 	"time"
 )
 
+const pendingReviewReports = `-- name: PendingReviewReports :many
+SELECT a.id, e.id AS execution_id
+FROM artifact a
+JOIN execution e ON e.id=a.execution_id
+JOIN session s ON s.id=e.session_id
+LEFT JOIN review_result_work w ON w.execution_id=e.id
+WHERE a.state='pending' AND a.tombstoned_at IS NULL AND a.role='original'
+  AND e.kind='agent_run' AND e.state IN ('succeeded','failed','cancelled') AND e.ended_at IS NOT NULL
+  AND e.tombstoned_at IS NULL AND s.tombstoned_at IS NULL
+  AND s.payload->'branch'='false'::jsonb
+  AND (s.payload->>'role'='reviewer' OR s.payload->>'preset'='review' OR s.payload->>'reviewChoice'<>'')
+  AND (a.id=w.artifact_id OR (split_part(a.media_type,';',1) IN ('text/markdown','text/plain')
+    AND (a.name IN ('review.md','review-reply.md','review-report.md','code-review.md')
+      OR a.name LIKE '%-code-review.md' OR a.name LIKE '%-review-report.md')))
+  AND ($1::text IS NULL OR a.id=$1)
+  AND (a.created_at <= now() - interval '30 minutes'
+    OR NOT EXISTS (SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id
+      AND c.state IN ('pending','copying') AND c.lease_expires_at >= now()))
+  AND NOT EXISTS (SELECT 1 FROM artifact_verify_work v JOIN artifact_copy c USING (artifact_id,store_id,staging_key)
+    WHERE v.artifact_id=a.id AND c.state IN ('pending','copying'))
+  AND NOT EXISTS (SELECT 1 FROM artifact_copy c WHERE c.artifact_id=a.id AND c.state='purge_pending')
+ORDER BY a.created_at, a.id
+`
+
+type PendingReviewReportsRow struct {
+	ID          string
+	ExecutionID string
+}
+
+// Active verification keeps ownership. An ended reviewer can leave a lease
+// behind, so do not let it hold a report past the stale-report window.
+func (q *Queries) PendingReviewReports(ctx context.Context, reportID *string) ([]PendingReviewReportsRow, error) {
+	rows, err := q.db.Query(ctx, pendingReviewReports, reportID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PendingReviewReportsRow
+	for rows.Next() {
+		var i PendingReviewReportsRow
+		if err := rows.Scan(&i.ID, &i.ExecutionID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const reviewFinalReply = `-- name: ReviewFinalReply :one
 WITH messages AS (
   SELECT event_seq, seq,
@@ -195,6 +246,20 @@ func (q *Queries) ReviewResultReserveArtifact(ctx context.Context, arg ReviewRes
 	var artifact_id *string
 	err := row.Scan(&artifact_id)
 	return artifact_id, err
+}
+
+const reviewResultSetArtifact = `-- name: ReviewResultSetArtifact :exec
+UPDATE review_result_work SET artifact_id=$1 WHERE execution_id=$2
+`
+
+type ReviewResultSetArtifactParams struct {
+	ArtifactID  *string
+	ExecutionID string
+}
+
+func (q *Queries) ReviewResultSetArtifact(ctx context.Context, arg ReviewResultSetArtifactParams) error {
+	_, err := q.db.Exec(ctx, reviewResultSetArtifact, arg.ArtifactID, arg.ExecutionID)
+	return err
 }
 
 const reviewResultSetVerdict = `-- name: ReviewResultSetVerdict :exec

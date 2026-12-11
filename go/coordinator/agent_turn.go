@@ -1534,6 +1534,10 @@ func wake(q *Request, e *agentExecution, status string) error {
 }
 
 func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, result string) error {
+	return wakeRequesterWithKey(q, s, e, status, result, "")
+}
+
+func wakeRequesterWithKey(q *Request, s *agentSession, e *agentExecution, status, result, key string) error {
 	parentSid := s.CreatedBySessionID
 	if canAcquireTxLock(q.tx, "session:"+parentSid) {
 		if err := acquireTxLock(q, "session:"+parentSid); err != nil {
@@ -1557,19 +1561,24 @@ func wakeRequester(q *Request, s *agentSession, e *agentExecution, status, resul
 		report = fmt.Sprintf(" worker_done %s: %s", r.Outcome, deref(r.Summary))
 	}
 	reviewDelivery := result != ""
-	requestID := "wake:" + e.ID
-	prefix := "Fleet: your session"
+	requestID, prefix := requesterWake(&fresh)
 	if fresh.rest["receiptRestoredAt"] != nil {
-		requestID = lateStartReceiptWake + e.ID
-		prefix = "Fleet: a late terminal receipt corrected the outcome of your session"
 		result += " Use the retained result and check current task state before acting."
 	}
+	requestID = firstString(key, requestID)
 	_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &parentSid, RequestId: &requestID,
 		Text: ptr(fmt.Sprintf(`%s %s%s`+wakeResultOpen+`%s: %s.%s%s`+wakeResultClose+`{sessionId:"%s"}.`, prefix, s.ID, role, e.ID, status, report, result, s.ID))}, "wake")
 	if !reviewDelivery && pgCode(err) == "" {
 		return nil
 	}
 	return err
+}
+
+func requesterWake(e *agentExecution) (key, prefix string) {
+	if e.rest["receiptRestoredAt"] != nil {
+		return lateStartReceiptWake + e.ID, "Fleet: a late terminal receipt corrected the outcome of your session"
+	}
+	return "wake:" + e.ID, "Fleet: your session"
 }
 
 // agentDecorate: agentDecorateStart for dispatch.go, which holds the session and execution as open records: the fields

@@ -67,6 +67,9 @@ SELECT * FROM artifact WHERE (id=$1 OR legacy_id=$1) AND tombstoned_at IS NULL O
 -- name: ArtReservation :one
 SELECT state, execution_id, content_hash, size, role FROM artifact WHERE id=$1;
 
+-- name: ArtReviewReportLock :one
+SELECT * FROM artifact WHERE id=$1 AND state='pending' AND tombstoned_at IS NULL FOR NO KEY UPDATE;
+
 -- name: ArtLiveCopyStore :one
 SELECT store_id FROM artifact_copy WHERE artifact_id=$1 AND state IN ('pending','copying','verified') ORDER BY state LIMIT 1;
 

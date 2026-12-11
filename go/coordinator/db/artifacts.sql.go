@@ -963,6 +963,45 @@ func (q *Queries) ArtReservation(ctx context.Context, id string) (ArtReservation
 	return i, err
 }
 
+const artReviewReportLock = `-- name: ArtReviewReportLock :one
+SELECT id, project_id, scope, content_hash, size, media_type, name, execution_id, task_id, required, previous_artifact_id, derived_from_artifact_id, role, state, last_error, deleted_at, deleted_by, legacy_id, created_at, updated_at, seq, approved_at, tombstoned_at, session_id, code, use_case_id, summary FROM artifact WHERE id=$1 AND state='pending' AND tombstoned_at IS NULL FOR NO KEY UPDATE
+`
+
+func (q *Queries) ArtReviewReportLock(ctx context.Context, id string) (Artifact, error) {
+	row := q.db.QueryRow(ctx, artReviewReportLock, id)
+	var i Artifact
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Scope,
+		&i.ContentHash,
+		&i.Size,
+		&i.MediaType,
+		&i.Name,
+		&i.ExecutionID,
+		&i.TaskID,
+		&i.Required,
+		&i.PreviousArtifactID,
+		&i.DerivedFromArtifactID,
+		&i.Role,
+		&i.State,
+		&i.LastError,
+		&i.DeletedAt,
+		&i.DeletedBy,
+		&i.LegacyID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Seq,
+		&i.ApprovedAt,
+		&i.TombstonedAt,
+		&i.SessionID,
+		&i.Code,
+		&i.UseCaseID,
+		&i.Summary,
+	)
+	return i, err
+}
+
 const artRunBlockedDiagnostic = `-- name: ArtRunBlockedDiagnostic :one
 SELECT id FROM artifact
 WHERE execution_id = $1 AND role='blocked-diagnostic'
