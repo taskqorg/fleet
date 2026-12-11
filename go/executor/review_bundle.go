@@ -10,6 +10,7 @@ import (
 )
 
 const reviewBundleMarker = "review-bundle-head"
+const reviewBundleReady = "review-bundle-ready"
 
 // The executor owns this marker from before worktree creation through teardown.
 func reviewBundleWorkspace(dir string) (string, error) {
@@ -48,24 +49,47 @@ func reserveReviewBundleWorkspace(dir, head string) error {
 }
 
 func (e *executor) prepareReviewBundle(dir, work, execution, head string, bundle *contract.ReviewBundleCheckout) error {
-	if verifyReviewBundleHead(work, head) == nil {
-		return nil
-	}
-	// An interrupted first preparation may leave the pristine project base.
-	base, err := teardownGit(work, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
-	if err != nil || verifyReviewBundleHead(work, base) != nil {
-		return errors.New("review bundle workspace is neither at its candidate nor its project base")
-	}
-	dirty, err := teardownGit(work, "status", "--porcelain", "--untracked-files=no")
-	if err != nil || dirty != "" {
-		return errors.New("review bundle workspace has changed during preparation")
+	if realDirectory(filepath.Join(dir, reviewBundleReady)) {
+		return verifyReviewBundleHead(work, head)
 	}
 	path, err := e.stageReviewBundle(dir, execution, bundle)
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(filepath.Dir(path))
-	return checkoutReviewBundle(work, path, head)
+	if err := checkoutReviewBundle(work, path, head); err != nil {
+		return err
+	}
+	return os.Mkdir(filepath.Join(dir, reviewBundleReady), 0700)
+}
+
+// A review cannot launch before ready is written. A verified private worktree
+// without it is disposable preparation state, even if Git stopped mid-checkout.
+func recoverReviewBundleWorkspace(dir string) error {
+	ready := filepath.Join(dir, reviewBundleReady)
+	if _, err := os.Lstat(ready); err == nil {
+		if !realDirectory(ready) {
+			return errors.New("review bundle completion marker is unverified")
+		}
+		return nil
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	work := filepath.Join(dir, "worktree")
+	if !exists(filepath.Join(work, ".git")) {
+		return nil
+	}
+	repo, err := privateWorktreeGit(work)
+	if err != nil {
+		return err
+	}
+	if hardenedGit("-C", repo, "worktree", "remove", "--force", "--", work).Run() != nil {
+		return errors.New("could not release interrupted review preparation")
+	}
+	if err := removeTree(repo); err != nil {
+		return err
+	}
+	return os.Remove(privateGitSourcePath(work))
 }
 
 func (e *executor) stageReviewBundle(dir, execution string, bundle *contract.ReviewBundleCheckout) (string, error) {

@@ -133,9 +133,11 @@ SELECT EXISTS (
 SELECT coalesce(value->>'state', '')::text AS state,
        coalesce(value->>'headSha', '')::text AS head,
        coalesce(value->>'sourceExecutionId', value->>'executionId', '')::text AS source,
-       field, at
+       field,
+       (CASE WHEN pg_input_is_valid(value #>> '{result,observedAt}', 'timestamp with time zone')
+             THEN (value #>> '{result,observedAt}')::timestamptz ELSE at END)::timestamptz AS observed_at
 FROM audit_log
 WHERE project_id = 'fleet' AND target = 'publishing:taskqorg/fleet'
   AND field IN ('publish_draft', 'republish_draft', 'status', 'close_pr')
   AND value->>'error' IS NULL AND value->>'branch' = @branch::text AND value->>'number' = @number::text
-ORDER BY seq DESC LIMIT 1;
+ORDER BY observed_at DESC, seq DESC LIMIT 1;

@@ -357,6 +357,9 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		if err := reserveReviewBundleWorkspace(dir, reviewHead); err != nil {
 			return fail(1, err.Error())
 		}
+		if err := recoverReviewBundleWorkspace(dir); err != nil {
+			return fail(1, err.Error())
+		}
 	}
 	checkoutTop := ""
 	gitCheckout := ""

@@ -237,6 +237,10 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 		if !remotePush && ctx.ReportPublishing && !journalPublishingRecord(ctx, ref, adapter, action, view, str0(args.RequestId), journalResult, nil).Ok {
 			return nil, errors.New("GitHub confirmed the exact publication; Fleet publication receipt is unconfirmed")
 		}
+	} else if action == "status" && view.Number > 0 && ctx.ReportPublishing {
+		if !journalPublishingRecord(ctx, ref, adapter, action, view, str0(args.RequestId), journalResult, nil).Ok {
+			return nil, errors.New("GitHub returned PR status but Fleet has not confirmed its status receipt")
+		}
 	} else if !remoteDraft {
 		recordPublishingToJournal(ctx, ref, adapter, action, view, str0(args.RequestId), journalResult)
 	}

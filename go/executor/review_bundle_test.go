@@ -30,7 +30,11 @@ func TestRecoveryReviewBundleCheckout(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	git("init", "-b", "main", main)
-	git("-C", main, "commit", "--allow-empty", "-m", "base")
+	if err := os.WriteFile(filepath.Join(main, "tracked.txt"), []byte("base\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("-C", main, "add", "tracked.txt")
+	git("-C", main, "commit", "-m", "base")
 	base := git("-C", main, "rev-parse", "HEAD")
 	git("-C", main, "update-ref", "refs/remotes/origin/main", base)
 	git("-c", "protocol.file.allow=always", "clone", "--no-local", main, writer)
@@ -51,6 +55,15 @@ func TestRecoveryReviewBundleCheckout(t *testing.T) {
 	}
 	if err := checkoutReviewBundle(work, bundle, base); err == nil || git("-C", work, "rev-parse", "HEAD") != base {
 		t.Fatal("mismatched bundle advanced the review checkout")
+	}
+	if err := os.WriteFile(filepath.Join(work, "tracked.txt"), []byte("interrupted checkout\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverReviewBundleWorkspace(root); err != nil || exists(work) {
+		t.Fatal("interrupted private review checkout was not released:", err)
+	}
+	if err := makePrivateWorktree(main, work, base, "", false); err != nil {
+		t.Fatal(err)
 	}
 	bytes, err := os.ReadFile(bundle)
 	if err != nil {
@@ -73,6 +86,9 @@ func TestRecoveryReviewBundleCheckout(t *testing.T) {
 	}
 	if err := e.prepareReviewBundle(root, work, "invented", head, pin); err != nil {
 		t.Fatal(err)
+	}
+	if err := recoverReviewBundleWorkspace(root); err != nil || !exists(work) {
+		t.Fatal("completed review checkout was not retained:", err)
 	}
 	if seen, err := os.ReadFile(filepath.Join(work, "candidate.txt")); err != nil || string(seen) != "unpublished review candidate\n" {
 		t.Fatalf("candidate contents %q: %v", seen, err)

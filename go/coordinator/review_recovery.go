@@ -98,7 +98,7 @@ func bindReviewRecovery(q *Request, r *contract.SessionStartRequest, project, ta
 		artifact.Size <= 0 || !reviewBundleHash.MatchString(artifact.ContentHash) {
 		return nil, fail(409, "Review recovery requires a stored original Git bundle from the owning task")
 	}
-	if pr.At.Before(artifact.Created) {
+	if !pr.ObservedAt.Valid || pr.ObservedAt.Time.Before(artifact.Created) {
 		return nil, fail(409, "Refresh project-publishing status after saving the candidate bundle")
 	}
 	source, err := getExecution(q, deref(artifact.ExecutionID))

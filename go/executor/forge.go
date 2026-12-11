@@ -1758,7 +1758,9 @@ func journalPublishingRecord(ctx forgeContext, ref contract.RepoRef, adapter pub
 	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
 	journalResult := make(M, len(rawResult)+1)
 	maps.Copy(journalResult, rawResult)
-	journalResult["observedAt"] = observedAt
+	if at, ok := journalResult["observedAt"].(string); !ok || at == "" {
+		journalResult["observedAt"] = observedAt
+	}
 	autoMergeEnabled := pr.AutoMergeEnabled || pr.MergeQueued
 	rec := contract.PublishingHostRecord{
 		HostId:            ctx.HostId,
@@ -1804,6 +1806,7 @@ func journalPublishingRecord(ctx forgeContext, ref contract.RepoRef, adapter pub
 	defer db.Close()
 	key := "pub:" + ctx.CommandId + ":" + newID()
 	awaitReply := action == contract.ForgeMergeScopeCheck || action == "record_code_review" || failure != nil ||
+		action == "status" && projectpublisher.Required(ref) ||
 		(projectpublisher.PushAction(action) && rawResult["publicationReadback"] != nil)
 	if awaitReply {
 		rec.AgentToolKey = &key

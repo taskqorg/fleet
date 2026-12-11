@@ -653,6 +653,13 @@ func TestRepublishNeedsIndependentReviewer(t *testing.T) {
 		req.ReviewRecovery.ExpectedRemoteHeadSha = lease
 		if err := audit(q, "publishing:"+projectpublisher.Repo, "status", nil, contract.PublishingHostRecord{
 			SourceExecutionId: &source, Branch: branch, Number: 42, State: "CLOSED", HeadSha: lease,
+			Result: jsonBytes(doc{"observedAt": time.Now().UTC().Format(time.RFC3339Nano)}),
+		}, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+			return err
+		}
+		if err := audit(q, "publishing:"+projectpublisher.Repo, "status", nil, contract.PublishingHostRecord{
+			SourceExecutionId: &source, Branch: branch, Number: 42, State: "OPEN", HeadSha: lease,
+			Result: jsonBytes(doc{"observedAt": now.UTC().Format(time.RFC3339Nano)}),
 		}, auditExtra{ProjectID: ptr("fleet")}); err != nil {
 			return err
 		}

@@ -141,12 +141,14 @@ const auditFleetReviewPRState = `-- name: AuditFleetReviewPRState :one
 SELECT coalesce(value->>'state', '')::text AS state,
        coalesce(value->>'headSha', '')::text AS head,
        coalesce(value->>'sourceExecutionId', value->>'executionId', '')::text AS source,
-       field, at
+       field,
+       (CASE WHEN pg_input_is_valid(value #>> '{result,observedAt}', 'timestamp with time zone')
+             THEN (value #>> '{result,observedAt}')::timestamptz ELSE at END)::timestamptz AS observed_at
 FROM audit_log
 WHERE project_id = 'fleet' AND target = 'publishing:taskqorg/fleet'
   AND field IN ('publish_draft', 'republish_draft', 'status', 'close_pr')
   AND value->>'error' IS NULL AND value->>'branch' = $1::text AND value->>'number' = $2::text
-ORDER BY seq DESC LIMIT 1
+ORDER BY observed_at DESC, seq DESC LIMIT 1
 `
 
 type AuditFleetReviewPRStateParams struct {
@@ -155,11 +157,11 @@ type AuditFleetReviewPRStateParams struct {
 }
 
 type AuditFleetReviewPRStateRow struct {
-	State  string
-	Head   string
-	Source string
-	Field  string
-	At     time.Time
+	State      string
+	Head       string
+	Source     string
+	Field      string
+	ObservedAt pgtype.Timestamptz
 }
 
 // Use the most recent retained provider state for the exact managed change.
@@ -171,7 +173,7 @@ func (q *Queries) AuditFleetReviewPRState(ctx context.Context, arg AuditFleetRev
 		&i.Head,
 		&i.Source,
 		&i.Field,
-		&i.At,
+		&i.ObservedAt,
 	)
 	return i, err
 }
