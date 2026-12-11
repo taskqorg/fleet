@@ -15,7 +15,15 @@ if (typeof window !== 'undefined') {
   addEventListener('offline', () => { online.value = false; });
 }
 
-export class OpError extends Error { readonly status: number; constructor(message: string, status: number) { super(message); this.status = status; } }
+export class OpError extends Error {
+  readonly status: number;
+  readonly reason?: string;
+  constructor(message: string, status: number, reason?: string) {
+    super(message);
+    this.status = status;
+    this.reason = reason;
+  }
+}
 export const readAccessLost = (status?: number | null) => status === 401 || status === 403 || status === 404;
 
 export type { Ops };
@@ -63,7 +71,7 @@ async function send<R>(target: OpName | 'POST /api/tools', body: unknown, signal
   if (decoded === undefined && signal?.aborted) throw new OpError('aborted', 0);
   if (!data && r.ok) throw new OpError('incomplete reply', r.status);
   if (r.status === 403 && data?.statusCode !== 403) { signedOut.value = true; throw new OpError('signed out', r.status); }
-  if (!r.ok) throw new OpError(typeof data?.message === 'string' && data.message || r.statusText, r.status);
+  if (!r.ok) throw new OpError(typeof data?.message === 'string' && data.message || r.statusText, r.status, typeof data?.reason === 'string' ? data.reason : undefined);
   return data as R;
 }
 

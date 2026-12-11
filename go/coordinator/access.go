@@ -963,8 +963,8 @@ func accessSubmitLoginCode(q *Request, r *contract.AccessOnboardRequest) (contra
 		return no, fail(400, "Expected a single authorization code")
 	}
 	key := loginBindingKey{*r.HostId, *r.AccountId, *r.Binding}
-	if !q.app.submitLoginCode(key, r.StartedAt, code) {
-		return no, fail(409, "This login is no longer waiting for a code. Start sign-in again if needed.")
+	if err := q.app.submitLoginCode(key, r.StartedAt, code); err != nil {
+		return no, err
 	}
 	return contract.AccessOnboardReply{Kind: string(r.Kind), Steps: []string{}}, nil
 }
@@ -1132,6 +1132,10 @@ func accessStartHostLogin(q *Request, a accountRec, host string, restartAt *int6
 	}
 	start := &accountLoginStart{}
 	if restarting {
+		key := loginBindingKey{host, a.ID, *binding}
+		if err := q.app.reserveLoginRetry(q, key, *restartAt); err != nil {
+			return no, err
+		}
 		start.replaces = restartAt
 	} else if previous := a.binding(host, binding, true); previous != nil && previous.Login != nil && previous.Login.State == "failed" {
 		start.replaces = &previous.Login.StartedAt
@@ -1147,10 +1151,6 @@ func accessStartHostLogin(q *Request, a accountRec, host string, restartAt *int6
 		ExecutionId: &inspection.ExecutionID, Steps: []string{}}
 	if previous := a.binding(host, binding, true); previous != nil && previous.Login != nil {
 		out.AfterStartedAt = &previous.Login.StartedAt
-		if restarting {
-			key := loginBindingKey{host, a.ID, *binding}
-			afterCommit(q, func() { q.app.clearLoginCode(key, *restartAt) })
-		}
 	}
 	return out, nil
 }
@@ -1181,11 +1181,18 @@ func accessOnboardLogin(q *Request, r *contract.AccessOnboardRequest) (contract.
 	}
 	login := strings.Join(loginArgv[a.Harness], " ")
 	if r.Start != nil && *r.Start {
+		previous := a.binding(h.HostId, r.Binding, true)
+		key := loginBindingKey{h.HostId, a.ID, *r.Binding}
+		waiting := accountLoginWaiting(previous)
+		if waiting {
+			if err := q.app.reserveLoginRetry(q, key, previous.Login.StartedAt); err != nil {
+				return no, err
+			}
+		}
 		if _, err := accountInspectMode(q, a.ID, h.HostId, r.Binding, "login"); err != nil {
 			return no, err
 		}
-		if previous := a.binding(h.HostId, r.Binding, true); previous != nil && previous.Login != nil {
-			key := loginBindingKey{h.HostId, a.ID, *r.Binding}
+		if !waiting && previous != nil && previous.Login != nil {
 			startedAt := previous.Login.StartedAt
 			afterCommit(q, func() { q.app.clearLoginCode(key, startedAt) })
 		}

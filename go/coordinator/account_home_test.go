@@ -84,6 +84,7 @@ func TestAccountSignInPreparesProtectedHome(t *testing.T) {
 	prompt := receipt
 	prompt.AccountObservation = &contract.AccountObservation{AccountId: account.ID, Binding: binding,
 		Platform: contract.PlatformWin32, Quota: "unknown", Readiness: "unknown", Reason: "login-started",
+		Roots: &contract.AccountRoots{Home: ptr("/invented/home"), NativeHome: ptr("/invented/codex"), Executable: ptr("/mnt/c/invented/codex")},
 		Login: &contract.AccountLoginPrompt{State: "waiting", StartedAt: nowMs(), NeedsCode: ptr(true), Url: ptr("https://provider.example.invalid/login")}}
 	report(prompt, 409)
 	receipt.AccountCatalogue = &contract.AccountCatalogue{AccountId: account.ID, Binding: ptr(binding), Bindings: []contract.AccountBinding{{
@@ -116,19 +117,46 @@ func TestAccountSignInPreparesProtectedHome(t *testing.T) {
 		t.Fatal("provider prompt missing after delayed discovery")
 	}
 
-	// Losing the memory-only handoff leaves the waiting prompt in the account record.
 	startedAt := prompt.AccountObservation.Login.StartedAt
-	e.app.clearLoginCode(loginBindingKey{win, account.ID, binding}, startedAt)
+	key := loginBindingKey{win, account.ID, binding}
 	submit := contract.AccessOnboardRequest{Kind: req.Kind, AccountId: req.AccountId, HostId: req.HostId,
 		Binding: ptr(binding), StartedAt: &startedAt, Code: ptr("invented-one-time-code")}
+	req.StartedAt = &startedAt
+	if status, _ := e.callJSON(t, "POST", "/api/ops/access_onboard", submit, member); status != 200 {
+		t.Fatalf("expected to submit the first code: HTTP %d", status)
+	}
+	expectInProgress := func(request contract.AccessOnboardRequest) {
+		t.Helper()
+		if status, body := e.callJSON(t, "POST", "/api/ops/access_onboard", request, member); status != 409 || body["reason"] != "login-code-in-progress" {
+			t.Fatalf("must keep the existing code and provider process: HTTP %d", status)
+		}
+	}
+	expectInProgress(submit)
+	expectInProgress(req)
+	explicit := req
+	explicit.Binding = ptr(binding)
+	expectInProgress(explicit)
+	if pickedUp := e.app.takeLoginCodes(win, []contract.AccountLoginAttempt{key.attempt(startedAt)}); len(pickedUp) != 1 || pickedUp[0].Code != *submit.Code {
+		t.Fatal("a conflicting start discarded the submitted code")
+	}
+	expectInProgress(submit)
+	expectInProgress(req)
+
+	// Losing the memory-only handoff leaves the waiting prompt in the account record.
+	e.app.clearLoginCode(key, startedAt)
 	if status, _ := e.callJSON(t, "POST", "/api/ops/access_onboard", submit, member); status != 409 {
 		t.Fatalf("missing handoff returned HTTP %d, want 409", status)
 	}
-	req.StartedAt = &startedAt
 	e.opInto(t, "access_onboard", req, member, &first)
 	e.opInto(t, "access_onboard", req, member, &repeated)
 	if first.ExecutionId == nil || *first.ExecutionId == cmd.ExecutionId || !sameText(first.ExecutionId, repeated.ExecutionId) {
 		t.Fatalf("stale prompt should be replaced once: %+v, %+v", first, repeated)
+	}
+
+	// A replayed old prompt cannot reopen code intake during the replacement.
+	report(prompt, 200)
+	if status, body := e.callJSON(t, "POST", "/api/ops/access_onboard", submit, member); status != 409 || body["reason"] != nil {
+		t.Fatalf("old code intake reopened during replacement: HTTP %d", status)
 	}
 
 	// Two starts on an ordinary free binding share the same command before the provider prompt arrives.

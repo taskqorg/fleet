@@ -199,7 +199,7 @@ func TestAccountLoginCodeExpired(t *testing.T) {
 		StartedAt: time.Now().Add(-contract.AccountLoginWindow - time.Second).UnixMilli(),
 		State:     "waiting", NeedsCode: ptr(true),
 	})
-	if a.submitLoginCode(key, nil, "invented-expired-code") {
+	if err := a.submitLoginCode(key, nil, "invented-expired-code"); err == nil {
 		t.Fatal("expired login was allowed to receive a code")
 	}
 }

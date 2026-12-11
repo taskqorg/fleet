@@ -13,13 +13,14 @@ type loginBindingKey struct {
 }
 
 type loginCodeSlot struct {
-	host      string // the authenticated executor, which may be the native host's inspector
-	startedAt int64
-	expiresAt time.Time
-	lastPoll  time.Time
-	cancel    context.CancelFunc
-	code      string
-	pickedUp  bool
+	host       string // the authenticated executor, which may be the native host's inspector
+	startedAt  int64
+	expiresAt  time.Time
+	lastPoll   time.Time
+	cancel     context.CancelFunc
+	code       string
+	pickedUp   bool
+	restarting bool
 }
 
 // observeLoginPrompt registers only a committed login receipt. The poll must also name the
@@ -37,17 +38,22 @@ func (a *App) observeLoginPrompt(key loginBindingKey, executor string, prompt co
 	if prompt.State != "waiting" || prompt.NeedsCode == nil || !*prompt.NeedsCode {
 		return
 	}
+	a.addLoginCodeSlot(key, executor, prompt.StartedAt)
+}
+
+// addLoginCodeSlot installs a slot while pollMu is held and expires it with the attempt.
+func (a *App) addLoginCodeSlot(key loginBindingKey, executor string, startedAt int64) *loginCodeSlot {
 	now := time.Now()
-	startedAt := time.UnixMilli(prompt.StartedAt)
-	if startedAt.After(now) {
-		startedAt = now
+	started := time.UnixMilli(startedAt)
+	if started.After(now) {
+		started = now
 	}
-	expiresAt := startedAt.Add(contract.AccountLoginWindow)
+	expiresAt := started.Add(contract.AccountLoginWindow)
 	if !now.Before(expiresAt) {
-		return
+		return nil
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), expiresAt)
-	slot := &loginCodeSlot{host: executor, startedAt: prompt.StartedAt, expiresAt: expiresAt, lastPoll: now, cancel: cancel}
+	slot := &loginCodeSlot{host: executor, startedAt: startedAt, expiresAt: expiresAt, lastPoll: now, cancel: cancel}
 	if a.loginCodes == nil {
 		a.loginCodes = make(map[loginBindingKey]*loginCodeSlot)
 	}
@@ -59,6 +65,49 @@ func (a *App) observeLoginPrompt(key loginBindingKey, executor string, prompt co
 			a.removeLoginCodeSlot(key, slot)
 		}
 	})
+	return slot
+}
+
+func loginCodeInProgress() error {
+	return &HTTPError{Code: 409, Msg: "An authorization code is already being processed.",
+		Extra: struct {
+			Reason string `json:"reason"`
+		}{"login-code-in-progress"}}
+}
+
+// reserveLoginRetry prevents an old receipt or a second tab from accepting a code
+// after a replacement login has been queued.
+func (a *App) reserveLoginRetry(q *Request, key loginBindingKey, startedAt int64) error {
+	a.pollMu.Lock()
+	defer a.pollMu.Unlock()
+	slot := a.loginCodes[key]
+	missing := slot == nil
+	switch {
+	case missing:
+		slot = a.addLoginCodeSlot(key, key.host, startedAt)
+		if slot == nil {
+			return nil
+		}
+	case slot.startedAt != startedAt:
+		return fail(409, "The sign-in changed. Check the current provider prompt.")
+	case slot.code != "" || slot.pickedUp:
+		return loginCodeInProgress()
+	case slot.restarting:
+		return nil
+	}
+	slot.restarting = true
+	afterRollback(q, func() {
+		a.pollMu.Lock()
+		defer a.pollMu.Unlock()
+		if a.loginCodes[key] == slot {
+			if missing {
+				a.removeLoginCodeSlot(key, slot)
+			} else {
+				slot.restarting = false
+			}
+		}
+	})
+	return nil
 }
 
 func (a *App) removeLoginCodeSlot(key loginBindingKey, slot *loginCodeSlot) {
@@ -75,20 +124,27 @@ func (a *App) clearLoginCode(key loginBindingKey, startedAt int64) {
 	}
 }
 
-func (a *App) submitLoginCode(key loginBindingKey, startedAt *int64, code string) bool {
+func (a *App) submitLoginCode(key loginBindingKey, startedAt *int64, code string) error {
 	a.pollMu.Lock()
 	slot := a.loginCodes[key]
 	now := time.Now()
-	if slot == nil || !now.Before(slot.expiresAt) || now.Sub(slot.lastPoll) > 2*maxHostPollWait || slot.pickedUp || slot.code != "" ||
-		(startedAt != nil && slot.startedAt != *startedAt) {
+	if slot == nil || !now.Before(slot.expiresAt) || slot.restarting || (startedAt != nil && slot.startedAt != *startedAt) {
 		a.pollMu.Unlock()
-		return false
+		return fail(409, "This login is no longer waiting for a code. Start sign-in again if needed.")
+	}
+	if slot.pickedUp || slot.code != "" {
+		a.pollMu.Unlock()
+		return loginCodeInProgress()
+	}
+	if now.Sub(slot.lastPoll) > 2*maxHostPollWait {
+		a.pollMu.Unlock()
+		return fail(409, "This login is no longer waiting for a code. Start sign-in again if needed.")
 	}
 	slot.code = code
 	host := slot.host
 	a.pollMu.Unlock()
 	a.wakeHost(host)
-	return true
+	return nil
 }
 
 // A waiting prompt can outlive its process. Only an executor that polls with the

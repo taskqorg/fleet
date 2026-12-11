@@ -309,7 +309,8 @@ export function LoginFlow(props: {
   const [code, setCode] = createSignal('');
   const [sending, setSending] = createSignal(false);
   const [submitted, setSubmitted] = createSignal(false);
-  const [restart, setRestart] = createSignal(false);
+  const [restartAt, setRestartAt] = createSignal<number>();
+  const restart = () => restartAt() !== undefined;
   const flowRequest = new AbortController();
   onCleanup(() => flowRequest.abort());
   // Only the active sign-in form rereads Access while the host is working.
@@ -329,11 +330,10 @@ export function LoginFlow(props: {
   const needsCode = () => prompt()?.needsCode ?? /paste code here/i.test(prompt()?.text ?? '');
   const start = async () => {
     const before = observedHost()?.login ?? host.login;
-    const replaces = props.source === 'account' && restart() ? before?.startedAt : undefined;
+    const replaces = props.source === 'account' ? restartAt() : undefined;
     setErr('');
     setCode('');
     setSubmitted(false);
-    setRestart(false);
     setStarting(true);
     setStarted(null);
     setExecutionId(undefined);
@@ -343,8 +343,14 @@ export function LoginFlow(props: {
       setExecutionId(reply.executionId);
       setStarted(props.source === 'account' ? reply.afterStartedAt ?? 0 : before?.startedAt ?? 0);
     } catch (e) {
-      setErr(props.prepare ? `Fleet couldn’t prepare sign-in on ${host.hostId}.`
-        : e instanceof OpError ? e.message : 'Could not start sign-in.');
+      if (e instanceof OpError && e.reason === 'login-code-in-progress') {
+        setRestartAt(undefined);
+        setSubmitted(true);
+        setStarted(0);
+      } else {
+        setErr(props.prepare ? `Fleet couldn’t prepare sign-in on ${host.hostId}.`
+          : e instanceof OpError ? e.message : 'Could not start sign-in.');
+      }
     } finally {
       setStarting(false);
     }
@@ -360,8 +366,10 @@ export function LoginFlow(props: {
       await op('access_onboard', { kind: 'login', ...target(), startedAt: current.startedAt, code: value }, { signal: flowRequest.signal });
       setSubmitted(true);
     } catch (e) {
-      if (e instanceof OpError && e.status === 409) {
-        setRestart(true);
+      if (e instanceof OpError && e.reason === 'login-code-in-progress') {
+        setSubmitted(true);
+      } else if (e instanceof OpError && e.status === 409) {
+        setRestartAt(current.startedAt);
         setErr('This login is no longer waiting for a code. Start sign-in again if needed.');
       } else {
         setErr('Fleet could not confirm the code submission. Check the sign-in status before trying again.');
@@ -377,6 +385,7 @@ export function LoginFlow(props: {
     void start();
   });
   createEffect(prompt, current => {
+    if (current && current.startedAt !== restartAt()) setRestartAt(undefined);
     if (current?.state !== 'waiting') return;
     requestAnimationFrame(() => {
       if (!panel.isConnected) return;
