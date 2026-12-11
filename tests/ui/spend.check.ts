@@ -61,7 +61,10 @@ export async function checkSpend(page: Page, origin: string) {
   await change(() => page.getByRole('menuitemradio', { name: 'Model' }).click());
   assert.equal(summaries.length, 3);
   await pageRoot.getByRole('button', { name: 'Group by Model' }).click();
-  await change(() => page.getByRole('menuitemradio', { name: 'Purpose' }).click());
+  const repeated = page.waitForResponse(response => requests('spend_summary')(response.request()));
+  await page.getByRole('menuitemradio', { name: 'Purpose' }).click();
+  await figures.waitFor();
+  assert.ok((await repeated).ok());
   assert.equal(summaries.length, 4);
   assert.deepEqual(summaries.map(request => request.by), ['purpose', 'purpose', 'model', 'purpose']);
   assert.equal(comparisons.length, 0);
