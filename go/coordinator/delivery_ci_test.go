@@ -720,7 +720,7 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Genuine owner choices and a bot-escalated decision on the task being cancelled must stay open.
+	// Every open card bound to the cancelled task is withdrawn, including owner choices and acceptance.
 	lifecycleSQL(t, e, `INSERT INTO question (id,kind,task_id,session_id,project_id,text,asked_by,data) VALUES
 		('delivery-cancel-product','operator_decision',$1,NULL,'specq','Choose product direction','fleet','{"escalation":"product"}'),
 		('delivery-cancel-authority','operator_decision',$1,NULL,'specq','Approve unrelated authority grant','fleet','{"escalation":"authority"}'),
@@ -761,13 +761,13 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 
 	checkQuestion(cancelCardID, "withdrawn", 1)
 	checkQuestion(heldCardID, "open", 0)
-	for _, preserved := range []string{
+	for _, retired := range []string{
 		"delivery-cancel-product",
 		"delivery-cancel-authority",
 		"delivery-cancel-bot-escalated",
 		"delivery-cancel-acceptance",
 	} {
-		checkQuestion(preserved, "open", 0)
+		checkQuestion(retired, "withdrawn", 1)
 	}
 
 	var cancelProblemState string
@@ -1055,6 +1055,17 @@ func TestCancelledTaskRetiresDeliveryRecoveryDecisions(t *testing.T) {
 	}
 	checkQuestion(staleCardID, "withdrawn", 1)
 	checkQuestion(heldCardID, "open", 0)
+
+	// The same audit retires cards stranded on tasks completed before this rule.
+	lifecycleSQL(t, e, `UPDATE task SET state='completed' WHERE id=$1`, heldID)
+	if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	var openTerminal int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question q JOIN task t ON t.id=q.task_id
+		WHERE q.state='open' AND t.state IN ('completed','cancelled')`).Scan(&openTerminal); err != nil || openTerminal != 0 {
+		t.Fatalf("terminal tasks retain %d open questions: %v", openTerminal, err)
+	}
 }
 
 func TestForgeBaseState(t *testing.T) {

@@ -63,17 +63,18 @@ type workStallKey struct {
 }
 
 type workStallDecision struct {
-	ProblemID          string                `json:"problemId"`
-	CoverageSignInPath string                `json:"coverageSignInPath,omitempty"`
-	CoverageResetAt    int64                 `json:"coverageResetAt,omitempty"`
-	Problem            string                `json:"problem,omitempty"`
-	Escalation         string                `json:"escalation"`
-	StallEscalation    bool                  `json:"stallEscalation,omitempty"`
-	TaskCode           string                `json:"stallTaskCode,omitempty"`
-	Key                *workStallKey         `json:"stallKey,omitempty"`
-	Actions            []string              `json:"stallActions,omitempty"`
-	CardEvidence       []string              `json:"stallCardEvidence,omitempty"`
-	ClosedChange       *closedChangeDecision `json:"closedChange,omitempty"`
+	ProblemID          string                   `json:"problemId"`
+	CoverageSignInPath string                   `json:"coverageSignInPath,omitempty"`
+	CoverageResetAt    int64                    `json:"coverageResetAt,omitempty"`
+	Problem            string                   `json:"problem,omitempty"`
+	Escalation         string                   `json:"escalation"`
+	StallEscalation    bool                     `json:"stallEscalation,omitempty"`
+	TaskCode           string                   `json:"stallTaskCode,omitempty"`
+	Key                *workStallKey            `json:"stallKey,omitempty"`
+	Actions            []string                 `json:"stallActions,omitempty"`
+	CardEvidence       []string                 `json:"stallCardEvidence,omitempty"`
+	ClosedChange       *closedChangeDecision    `json:"closedChange,omitempty"`
+	DeliveryPremise    *deliveryQuestionPremise `json:"deliveryPremise,omitempty"`
 }
 
 func (e workStallEvidence) stallKey(t db.Task, since time.Time) workStallKey {

@@ -417,6 +417,11 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			landed = true
 		}
 	}
+	if readErr == nil && (landed || o.head != "") {
+		if err := withdrawStaleRecoveryDecisions(q, target, o, landed); err != nil {
+			return err
+		}
+	}
 	if landed {
 		if readErr != nil {
 			return skip("retained-merge-proof")
@@ -827,7 +832,7 @@ func deliveryRecoveryProblem(q *Request, t db.Task, target deliveryRecoveryTarge
 }
 
 func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryTarget, latest db.TaskAcceptanceExecutionRow, o deliveryRecoveryObservation, code deliveryRecoveryCode, reason string) error {
-	if t.State == db.TaskStateCancelled {
+	if t.State == db.TaskStateCancelled || t.State == db.TaskStateCompleted {
 		return nil
 	}
 	route, registered := deliveryProblemRoutes[code]
