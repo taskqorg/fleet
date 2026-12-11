@@ -586,14 +586,17 @@ func runUpload(c *transferClient, db *sql.DB, id string, body *transferJob) (any
 			}
 		}
 		if body.ArtifactId == nil || *body.ArtifactId == "" {
-			// A journaled digest is returned by an admitted reservation. Recovery
-			// can re-open that same artifact ID after the native process ends.
 			var existingOnly *bool
 			if body.Role == contract.BlockedDiagnosticRole {
 				if body.Digest != "" {
 					existingOnly = new(true)
 				} else if f := checkDiagnosticLaunch(db, body.ExecutionId, str0(body.CommandID)); f != nil {
-					return nil, f
+					if !f.refused {
+						return nil, f
+					}
+					// A lost reply may hide an admitted reservation.
+					// This lookup cannot create a new binding.
+					existingOnly = new(true)
 				}
 			}
 			req := contract.ArtifactReserveRequest{HostId: c.host, ExecutionId: body.ExecutionId, CommandId: body.CommandID, ArtifactId: optStr(id), Name: body.Name, MediaType: body.MediaType,

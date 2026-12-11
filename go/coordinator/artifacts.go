@@ -1973,6 +1973,19 @@ func artifactPurge(ctx context.Context, a *App, hash string, projectID, scope *s
 		}
 		rows = kept
 	}
+	if tx, ok := ctx.Value(txKey{}).(pgx.Tx); ok {
+		// A purge can cover the same bytes from several runs. Take their
+		// execution locks in canonical order before any store deletion.
+		var locks []string
+		for _, x := range rows {
+			if x.Role == contract.BlockedDiagnosticRole && x.ExecutionID != nil {
+				locks = append(locks, "execution:"+*x.ExecutionID)
+			}
+		}
+		if err := acquireTxLocks(ctx, tx, locks...); err != nil {
+			return none, err
+		}
+	}
 	all, err := storeList(ctx, a)
 	if err != nil {
 		return none, err

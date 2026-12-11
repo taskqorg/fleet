@@ -2,6 +2,10 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -202,9 +206,40 @@ func TestBlockedDiagnosticFirstReserveAfterNativeExit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "diagnostic.txt")
 	noErr(t, os.WriteFile(path, []byte("sandbox blocked the edit"), 0600))
 	body := transferJob{Path: path, ExecutionId: "this-run", CommandID: new("this-command"), Role: contract.BlockedDiagnosticRole}
-	// A nil client fails if runUpload attempts a coordinator request.
-	if _, f := runUpload(nil, db, "diagnostic", &body); f == nil || !f.refused {
-		t.Fatalf("first reservation after native exit: %+v", f)
+	for _, tc := range []struct {
+		name     string
+		reserved bool
+	}{
+		{"new reservation refused", false},
+		{"admitted reservation recovered after a lost reply", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request contract.ArtifactReserveRequest
+				if r.URL.Path != contract.RouteArtifactsReserve.Path ||
+					json.NewDecoder(r.Body).Decode(&request) != nil ||
+					str0(request.ArtifactId) != "diagnostic" || request.ExistingOnly == nil || !*request.ExistingOnly {
+					t.Error("post-exit request must look up the existing reservation by ID")
+					http.Error(w, "bad request", http.StatusBadRequest)
+					return
+				}
+				if !tc.reserved {
+					http.Error(w, "no admitted reservation", http.StatusNotFound)
+					return
+				}
+				io.WriteString(w, `{"artifactId":"diagnostic","state":"stored"}`)
+			}))
+			defer server.Close()
+			job := body
+			out, f := runUpload(newTransferClient(server.URL, "test", "host", nil), db, "diagnostic", &job)
+			if tc.reserved {
+				if f != nil || jAt(out, "state") != "stored" {
+					t.Fatalf("existing reservation was lost: %v, %+v", out, f)
+				}
+			} else if f == nil || !f.refused {
+				t.Fatalf("first reservation after native exit: %+v", f)
+			}
+		})
 	}
 }
 
