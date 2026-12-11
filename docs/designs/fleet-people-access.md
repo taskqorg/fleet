@@ -19,11 +19,12 @@ Section numbers §1-§12 are cited by code; keep them.
 - **Holder:** the person a host, subscription, API key connection, store or project belongs to.
 - **Host:** a machine running an executor (owner Mac, owner Windows, PDS18, Alina's Mac, Simon's PC in WSL2). PDS18 runs the coordinator, Postgres, the main store and the nightly backup.
 - **Environment:** a credential store on a host: an OS user, a container or a VM. WSL is a Linux environment separate from its Windows host.
-- **Subscription:** one person's harness plan (Claude, Codex, Antigravity, another ACP harness), used through the provider's own CLI on the holder's host. Record kind `managed-account`.
-- **Binding:** subscription × environment: one private profile root on that host. Credential kind (`interactive-login`, `copied-file`, `long-lived-token`, `api-key`), readiness, last check.
+- **Subscription (quota group):** one provider identity and its quota pool for a person and harness. A verified, owner-approved Codex quota link can group routing records of the same holder when their native identity proof matches; quota and reset belong to the resulting group. The records and their logins remain separately addressable.
+- **Routing record:** one `managed-account` record Fleet uses to apply holder, harness, intake, preference and take settings and to select a host login. A record remains independently addressable even when its quota is linked to another record.
+- **Login (binding):** a routing record's authorization on one host environment, with its private profile root, credential kind (`interactive-login`, `copied-file`, `long-lived-token`, `api-key`), readiness and last check. A login stays on that host; it is not a portable credential.
 - **Director:** the person whose work an execution is (`directed_by`). Set by the coordinator only.
 - **Take:** a subscription holder accepts another person's task and becomes its director.
-- **Intake:** what a host or subscription accepts now: `all` or `paused`; a host may also be `spare`.
+- **Intake:** whether a host or routing record accepts new work. The people-access settings use `all` and `paused`; the balancing view names the same states `in` and `out` (`all` = `in`, `paused` = `out`). The canonical record's intake applies to its quota group; a linked record's intake can pause that record independently. A host may also be `spare`: for new conversations and forced moves it is tried after other hosts and takes work when they cannot; an eligible conversation home can continue there. Intake changes do not move running work.
 - **Dispatch:** the moment Fleet picks host and subscription for queued work. **Route decision:** its record. **Wait reason:** why queued work has not started.
 - **Reading:** the latest provider limit value seen for a subscription, with its time. **Limit period:** a provider's 5-hour or weekly period.
 - **Budget:** an owner-set limit on a scope with a unit and an action (`warn`, `pause`, `stop`).
