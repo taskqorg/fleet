@@ -92,7 +92,8 @@ AND (e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
 
 -- name: TaskPausedRunStopCounts :one
 SELECT count(*) AS total,
- count(*) FILTER (WHERE e.state IN ('preparing','running','waiting')) AS active,
+ -- A provisional terminal state does not replace the active observation retained by the audited request.
+ count(*) FILTER (WHERE e.observation IS DISTINCT FROM 'confirmed' OR e.state IN ('preparing','running','waiting')) AS active,
  count(*) FILTER (WHERE e.state = 'cancelled' AND e.observation = 'confirmed') AS stopped,
  count(*) FILTER (WHERE e.id IS NULL OR e.observation <> 'confirmed') AS unconfirmed
 FROM audit_log a

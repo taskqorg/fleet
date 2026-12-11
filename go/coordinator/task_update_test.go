@@ -147,6 +147,15 @@ func TestPausedRunStop(t *testing.T) {
 	if err != nil || !fenced {
 		t.Fatalf("expected the existing task-stop fence: %v", err)
 	}
+	// Losing observation can provisionally end the stored execution without
+	// proving that the previously active process stopped.
+	lifecycleSQL(t, e, "UPDATE execution SET state='failed', observation='unconfirmed' WHERE id=$1", run)
+	detail = contract.TaskDetail{}
+	e.opInto(t, "task_get", doc{"taskId": task}, owner, &detail)
+	if status := detail.PausedRunStop; detail.State != "cancelled" || status == nil || status.Outcome != "unconfirmed" || status.ActiveRuns != 1 {
+		t.Fatalf("lost host observation: task=%s stop=%+v", detail.State, status)
+	}
+	lifecycleSQL(t, e, "UPDATE execution SET state='running' WHERE id=$1", run)
 	receipt := contract.Receipt{HostId: host, ExecutionId: run, CommandId: command, Status: "stopped", Artifacts: []string{}}
 	if code, body := e.callJSON(t, "POST", contract.RouteReceipts.Path, receipt, hostAuth); code != 200 {
 		t.Fatalf("stop receipt: HTTP %d %v", code, body)

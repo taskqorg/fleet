@@ -1,4 +1,4 @@
-import { Show, createSignal, createUniqueId } from 'solid-js';
+import { Show, createEffect, createSignal, createUniqueId } from 'solid-js';
 import type { TaskPausedRunStop } from '../../../../contracts/generated/ops.ts';
 import { Button, Icon } from './primitives.tsx';
 
@@ -18,11 +18,11 @@ export function PausedRunStop(props: {
   const active = () => props.result?.activeRuns ?? props.activeRuns ?? 0;
   const unavailable = () => props.disabledReason
     ?? (props.onStop && confirm() === props.activeRuns ? undefined : 'The task or its active runs changed');
-  const close = () => {
+  const close = (fromDetail = false) => {
     setConfirm(undefined);
     requestAnimationFrame(() => {
       const focus = document.activeElement;
-      if (!region?.isConnected || (focus !== document.body && !region.contains(focus))) return;
+      if (!region?.isConnected || (!fromDetail && focus !== document.body && !region.contains(focus))) return;
       if (opener?.isConnected) opener.focus({ preventScroll: true });
       else props.onReturnFocus();
     });
@@ -34,14 +34,21 @@ export function PausedRunStop(props: {
     finally { setBusy(false); close(); }
   };
 
+  createEffect(confirm, count => {
+    if (!count) return;
+    const detail = region?.closest<HTMLElement>('[data-ui=detail]') ?? region;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || busy()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      close(true);
+    };
+    detail?.addEventListener('keydown', dismiss);
+    return () => detail?.removeEventListener('keydown', dismiss);
+  });
+
   return (
-    <div ref={region} hidden={!active() && !props.result && !confirm()} data-ui="paused-run-stop" class="paused-run-stop" onKeyDown={event => {
-      if (event.key === 'Escape' && confirm() && !busy()) {
-        event.preventDefault();
-        event.stopPropagation();
-        close();
-      }
-    }}>
+    <div ref={region} hidden={!active() && !props.result && !confirm()} data-ui="paused-run-stop" class="paused-run-stop">
       <Show when={active() > 0}>
         <div class="state-line">
           <span class="state-line"><Icon name="activity" /><span>{props.result?.outcome === 'unconfirmed' ? 'Last observed: ' : ''}{active()} {active() === 1 ? 'run still working' : 'runs still working'}</span></span>
@@ -76,7 +83,7 @@ export function PausedRunStop(props: {
           <h3 id={id + '-title'}>Stop active work?</h3>
           <p>This cancels <span class="mono">{props.taskName}</span> and asks the host to stop its active work. Finished changes stay.</p>
           <div class="state-line">
-            <Button label="Keep paused" disabledReason={busy() ? 'Stop request in progress' : undefined} onClick={close} />
+            <Button label="Keep paused" disabledReason={busy() ? 'Stop request in progress' : undefined} onClick={() => close()} />
             <Button label="Stop and cancel" kind="attention" busy={busy()} disabledReason={unavailable()} onClick={() => void stop(count)} />
           </div>
         </section>
