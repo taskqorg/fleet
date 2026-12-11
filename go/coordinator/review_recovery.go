@@ -108,7 +108,10 @@ func bindReviewRecovery(q *Request, r *contract.SessionStartRequest, project, ta
 	op := projectpublisher.Operation{Branch: branch, Number: recovery.Number, Head: recovery.ExpectedRemoteHeadSha, Base: "main"}
 	ctx, cancel := context.WithTimeout(q.ctx(), 10*time.Second)
 	defer cancel()
-	if err := bindAppMergeTarget(ctx, q, &op, projectpublisher.Authorize); err != nil {
+	if err := resolveAppMergeTarget(ctx, &op, projectpublisher.Authorize); err != nil {
+		return nil, err
+	}
+	if err := checkAppPublishingVeto(q, &op); err != nil {
 		return nil, err
 	}
 	return &reviewRecoveryBinding{

@@ -904,13 +904,18 @@ func fenceAppRecovery(q *Request, op projectpublisher.Operation, authorize func(
 
 // The hold and the provider mutation must refer to the same current PR.
 func bindAppMergeTarget(ctx context.Context, q *Request, op *projectpublisher.Operation, authorize func(context.Context, projectpublisher.Operation) (projectpublisher.Reply, error)) error {
+	err := resolveAppMergeTarget(ctx, op, authorize)
+	// An old mediator retains its existing merge route and checks the known branch or number.
+	if err != nil && err.Error() != "publisher-operation-invalid" {
+		return err
+	}
+	return checkAppPublishingVeto(q, op)
+}
+
+func resolveAppMergeTarget(ctx context.Context, op *projectpublisher.Operation, authorize func(context.Context, projectpublisher.Operation) (projectpublisher.Reply, error)) error {
 	lookup := *op
 	lookup.Action = projectpublisher.ResolveMergeTarget
 	out, err := authorize(ctx, lookup)
-	if err != nil && err.Error() == "publisher-operation-invalid" {
-		// On an old mediator retain its existing merge route and check the known branch or number.
-		return checkAppPublishingVeto(q, op)
-	}
 	if err != nil {
 		if err.Error() == projectpublisher.MergeTargetConflict {
 			return fail(409, projectpublisher.MergeTargetConflict)
@@ -927,7 +932,7 @@ func bindAppMergeTarget(ctx context.Context, q *Request, op *projectpublisher.Op
 		return fail(409, "Current merge target could not be bound; read PR status before retrying")
 	}
 	op.Number, op.Head = live.Number, live.Head
-	return checkAppPublishingVeto(q, op)
+	return nil
 }
 
 func checkAppPublishingVeto(q *Request, op *projectpublisher.Operation) error {
