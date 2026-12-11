@@ -20,6 +20,7 @@
   .ft-label, .ft-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); }
   .ft-label { font-size: var(--font-size-sm); }
   .ft-sub { font-size: var(--font-size-xs); }
+  .ft-sub-wrap { white-space: normal; }
   .ft-value { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: var(--font-size-2xl); font-weight: var(--font-weight-bold); line-height: 1.25; }
   .ft-value .of, .ft-of { font-weight: var(--font-weight-regular); }
   .ftile[data-state=alert] :is(.ft-value, .ft-sub) { color: var(--danger-fg); }

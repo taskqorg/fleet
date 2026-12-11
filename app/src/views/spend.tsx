@@ -330,8 +330,8 @@ export function Spend() {
               <p class="small-note">Dollar figures cover usage with a recorded amount and price.</p>
             </Show>
             <Show when={geminiUsage()}>{usage =>
-              <p class="small-note">Unpriced Gemini or Antigravity usage includes {plural(usage().unpricedGeminiRuns, 'run')}
-                and {usage().unpricedGeminiTokens == null ? ' an unknown token count' : ` ${count(usage().unpricedGeminiTokens!).text} observed tokens`}.</p>
+              <p class="small-note">{`Unpriced Gemini or Antigravity usage includes ${plural(usage().unpricedGeminiRuns, 'run')} and ${usage().unpricedGeminiTokens == null
+                ? 'an unknown token count' : `${count(usage().unpricedGeminiTokens!).text} observed tokens`}.`}</p>
             }</Show>
             <Show when={data.hidden > 0}>
               <KvRow icon="shield" label="Outside access scope" meta="Leaf executions excluded by project access" value={<span class="mono">{count(data.hidden).text} hidden</span>} />

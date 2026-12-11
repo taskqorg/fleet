@@ -47,7 +47,7 @@ export function FigureTile(p: {
       <span class="ft-text">
         <span class="ft-label">{p.label}</span>
         <span class="ft-value"><Show when={p.value.value !== null} fallback={<span data-tip={p.value.reason}>?</span>}><Num m={p.value} kind={p.kind ?? 'count'} /><Show when={p.suffix}><span class="ft-sub"> {p.suffix}</span></Show></Show><Show when={p.of !== undefined}><span class="ft-of"> / {p.of}</span></Show></span>
-        <Show when={p.sub}><span class="ft-sub">{p.sub}</span></Show>
+        <Show when={p.sub}><span class={['ft-sub', { 'ft-sub-wrap': !!p.suffix }]}>{p.sub}</span></Show>
       </span>
       <Sparkline values={p.trend} label={p.trendLabel} alertFrom={p.alert ? p.trend.length - (p.alertBars ?? 3) : undefined} />
     </>
