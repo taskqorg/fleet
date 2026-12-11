@@ -1,8 +1,13 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -59,6 +64,199 @@ func TestRunWorkDecemberReplay(t *testing.T) {
 			h.observe(runWorkSample("exit", head, digest), 3000)
 			if !h.emptyExit() {
 				t.Fatal("unchanged worktree yielded a deliverable")
+			}
+		})
+	}
+}
+
+// The same no-edit signal opens in every case. Only a retained artifact bound
+// to that run changes its classification, even if verification follows exit.
+func TestRunEditProblemBlockedDiagnostic(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host, storeID = "blocked-diagnostic-host", "blocked-diagnostic-store"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	t.Setenv("FLEET_GATEWAY_DIR", "")
+	oldSecrets, oldLocations, oldOrigin := storeSecretsDir, defaultLocations, browserOrigin
+	storeSecretsDir, defaultLocations, browserOrigin = t.TempDir(), []string{host}, "https://fleet.example.test"
+	t.Cleanup(func() { storeSecretsDir, defaultLocations, browserOrigin = oldSecrets, oldLocations, oldOrigin })
+	if err := os.WriteFile(filepath.Join(storeSecretsDir, storeID+".key"), []byte(`{"accessKeyId":"test","secretAccessKey":"test"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Query().Has("uploads") {
+			io.WriteString(w, "<UploadId>fixture</UploadId>")
+			return
+		}
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", "1")
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(store.Close)
+	lifecycleSQL(t, e, `INSERT INTO store (id,host_id,bucket,endpoint,state) VALUES ($1,$2,'fleet',$3,'reachable')`, storeID, host, store.URL)
+
+	const noEdits, kept = "no source edits", "blocked, diagnostic kept"
+	for _, tc := range []struct {
+		name, filePath, initialClass string
+		late, clockAhead, foreign    bool
+	}{
+		{name: "diagnostic before alert", filePath: "/run-tmp/diagnostic.md", initialClass: kept},
+		{name: "diagnostic after alert", filePath: "/run-tmp/diagnostic.md", initialClass: noEdits, late: true},
+		{name: "file outside temp directory", filePath: "/worktree/output/diagnostic.md", initialClass: kept},
+		{name: "worker clock ahead of PostgreSQL", filePath: "/run-tmp/diagnostic.md", initialClass: kept, clockAhead: true},
+		{name: "another execution", filePath: "/run-tmp/diagnostic.md", initialClass: noEdits, foreign: true},
+		{name: "no diagnostic", initialClass: noEdits},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.late {
+				origin := browserOrigin
+				browserOrigin = ""
+				t.Cleanup(func() { browserOrigin = origin })
+			}
+			task, session, run := newID(), newID(), newID()
+			lifecycleTask(t, e, task, session, run, "running")
+			nativeCommand := func(executionID, sessionID string) string {
+				commandID := "start-" + executionID
+				lifecycleSQL(t, e, `UPDATE execution SET host_id=$2,harness='codex' WHERE id=$1`, executionID, host)
+				lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status)
+     VALUES($1,$2,$3,$4,'start','started')`, commandID, executionID, sessionID, host)
+				return commandID
+			}
+			command := nativeCommand(run, session)
+			producer, producerCommand := run, command
+			if tc.foreign {
+				producer = newID()
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,task_id,session_id,started_at)
+     VALUES($1,'agent_run','running',$2,$3,now())`, producer, task, session)
+				producerCommand = nativeCommand(producer, session)
+			}
+			// A unique digest per case prevents an earlier verified copy from
+			// turning the late case's reservation into a deduplicated save.
+			artifactID, digest := newID(), fmt.Sprintf("%x", sha256.Sum256([]byte(tc.name)))
+			reserve := func(executionID, commandID, id string, want int) {
+				t.Helper()
+				req := contract.ArtifactReserveRequest{
+					HostId: host, ExecutionId: executionID, CommandId: &commandID, ArtifactId: &id,
+					Name: strings.TrimPrefix(tc.filePath, "/"), MediaType: "text/markdown", Sha256: digest, Size: 1, Role: new(contract.BlockedDiagnosticRole),
+				}
+				if status, body := e.callJSON(t, "POST", contract.RouteArtifactsReserve.Path, req, headers); status != want {
+					t.Fatalf("reserve diagnostic: got %d, want %d: %v", status, want, body)
+				}
+			}
+			verify := func() {
+				t.Helper()
+				// Exercise the storage transition without an object-store byte transfer.
+				if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+					return copyVerified(q.ctx(), q.tx, &Artifact{ID: artifactID, ExecutionID: &producer, Role: contract.BlockedDiagnosticRole}, &StoreRow{ID: storeID})
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			at := time.Now()
+			if tc.clockAhead {
+				at = at.Add(time.Hour)
+			}
+			event := func(seq int64, kind string, data any) {
+				t.Helper()
+				batch := contract.HostEvents{HostId: host, ExecutionId: run, Events: []contract.HostEvent{{
+					Id: fmt.Sprintf("%s-%d", command, seq), Seq: seq, Type: kind, Timestamp: at.UnixMilli() + seq, Data: jsonBytes(data),
+				}}}
+				if status, body := e.callJSON(t, "POST", contract.RouteEvents.Path, batch, headers); status != http.StatusOK {
+					t.Fatalf("event %s: %d %v", kind, status, body)
+				}
+			}
+			head := strings.Repeat("a", 40)
+			event(1, "worktree.observation", runWorkSample("start", head, digest))
+			if tc.foreign {
+				reserve(run, producerCommand, newID(), http.StatusForbidden)
+			}
+			if tc.filePath != "" {
+				reserve(producer, producerCommand, artifactID, http.StatusOK)
+				if !tc.late {
+					verify()
+				}
+			}
+			event(2, "item.completed", doc{"fleetNormalized": doc{"blocks": []doc{{
+				"kind": "tool", "name": "fileChange", "state": "completed",
+				"input": []doc{{"path": "/worktree/source.go", "kind": doc{"type": "add"}}},
+			}}}})
+			event(3, "worktree.observation", runWorkSample("turn", head, digest))
+			if tc.clockAhead {
+				var ahead bool
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT (e.data#>>'{runHealth,work,checkedAt}')::bigint
+					> extract(epoch FROM a.created_at)*1000 FROM execution e JOIN artifact a ON a.execution_id=e.id
+					WHERE e.id=$1 AND a.id=$2`, run, artifactID).Scan(&ahead)
+				if err != nil || !ahead {
+					t.Fatalf("fixture did not retain a worktree observation ahead of the artifact clock: ahead=%t err=%v", ahead, err)
+				}
+			}
+
+			readProblem := func(wantClass string) string {
+				t.Helper()
+				var state, class, text, link, unchanged string
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,data->>'class',text,COALESCE(data->>'url',''),
+     (to_jsonb(p)-'text'-'data')::text FROM problem p WHERE cause=$1`, "gap:run:"+run+":unobserved-edit").
+					Scan(&state, &class, &text, &link, &unchanged)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantText, wantLink := "No source edits", ""
+				if wantClass == kept {
+					var result contract.ArtifactView
+					e.opInto(t, "artifact_get", doc{"artifactId": artifactID}, e.ownerHeaders(), &result)
+					if result.Id != artifactID || deref(result.ExecutionId) != run || result.State != "stored" || result.Availability != "available" {
+						t.Fatalf("diagnostic link did not resolve to this run's stored artifact: %+v", result)
+					}
+					wantText, wantLink = "Blocked, diagnostic kept", browserOrigin+"/results/"+artifactID
+				}
+				if state != "open" || class != wantClass || text != wantText || link != wantLink {
+					t.Fatalf("Problem state=%s class=%q text=%q link=%q; want open %q %q %q", state, class, text, link, wantClass, wantText, wantLink)
+				}
+				return unchanged
+			}
+			before := readProblem(tc.initialClass)
+			if tc.late {
+				var problem contract.ProblemGetReply
+				cause := runGapCause(run, unobservedEdit)
+				e.opInto(t, "problem_get", doc{"cause": cause}, e.ownerHeaders(), &problem)
+				changeCount := func() int {
+					t.Helper()
+					var count int
+					if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM change WHERE kind='problem' AND id=$1 AND op='U'`, problem.Problem.Id).Scan(&count); err != nil {
+						t.Fatal(err)
+					}
+					return count
+				}
+				exit := contract.ProcessClosed{ExitCode: new(int64(1)), StdoutClosed: true, WorktreeObservation: runWorkSample("exit", head, digest)}
+				event(4, "process.closed", exit)
+				reserve(run, command, newID(), http.StatusConflict)
+				receipt := contract.Receipt{HostId: host, ExecutionId: run, CommandId: command, Status: "completed", Artifacts: []string{}}
+				if status, body := e.callJSON(t, "POST", contract.RouteReceipts.Path, receipt, headers); status != http.StatusOK {
+					t.Fatalf("finish: %d %v", status, body)
+				}
+				reserve(run, command, newID(), http.StatusConflict)
+				changes := changeCount()
+				verify()
+				if got := changeCount(); got != changes+1 {
+					t.Fatalf("late diagnostic emitted %d Problem changes, want 1", got-changes)
+				}
+				if after := readProblem(kept); after != before {
+					t.Fatalf("late diagnostic changed Problem fields outside text and data: before=%s after=%s", before, after)
+				}
+				var purge contract.ArtifactPurgeReply
+				e.opInto(t, "artifact_purge", doc{"contentHash": digest, "reason": "test diagnostic purge"}, e.ownerHeaders(), &purge)
+				if purge.Artifacts != 1 || purge.Deleted != 1 {
+					t.Fatalf("linked diagnostic was not purged: %+v", purge)
+				}
+				if after := readProblem(noEdits); after != before {
+					t.Fatalf("purge changed Problem fields outside text and data: before=%s after=%s", before, after)
+				}
 			}
 		})
 	}

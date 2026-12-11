@@ -165,12 +165,16 @@ export function problemTitle(text: string): string {
 /** A problem's links from its data (delivery: links, Bugsink: url), named by what they open. */
 function linksOf(p: ProblemRow): { label: string; href: string }[] {
   const d = (p.data ?? {}) as { links?: unknown; url?: unknown };
-  const hrefs = [...(Array.isArray(d.links) ? d.links : []), ...(typeof d.url === 'string' ? [d.url] : [])].filter((x): x is string => typeof x === 'string' && /^https:\/\//.test(x));
-  return hrefs.map(href => {
+  const hrefs = [...(Array.isArray(d.links) ? d.links : []), d.url];
+  return hrefs.flatMap(href => {
+    if (typeof href !== 'string') return [];
+    if (/^\/results\/[a-zA-Z0-9-]{8,80}$/.test(href)) return [{ label: 'Diagnostic', href }];
+    const url = /^https:\/\//.test(href) ? URL.parse(href) : null;
+    if (!url) return [];
     const pr = /\/pull\/(\d+)/.exec(href)?.[1];
     const label = pr ? `Pull request #${pr}` : href.includes('/compare/') ? 'What changed (compare)' : href.includes('/actions/runs/') ? 'CI run'
-      : href.includes('bugsink') ? 'Bugsink issue' : new URL(href).hostname;
-    return { label, href };
+      : href.includes('bugsink') ? 'Bugsink issue' : url.hostname;
+    return [{ label, href }];
   });
 }
 

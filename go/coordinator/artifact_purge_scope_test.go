@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"fleet/contract"
+)
 
 // Requirement: a purge of project-less content ("-") takes only the project-less copies; the same content in a project
 // stays stored and is not marked purged there. Risk: projectId null meant every project, and a cleanup of project-less
@@ -38,5 +43,34 @@ func TestArtifactPurgeNoProjectKeepsProjectCopies(t *testing.T) {
 	}
 	if marked {
 		t.Fatal("the project's content was marked purged")
+	}
+}
+
+// Incident rows and rollback safety must not depend on the artifacts' sequence
+// ordering relative to the canonical lock order of their executions.
+func TestArtifactPurgeBlockedDiagnosticsFromMultipleRuns(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	hash := strings.Repeat("a", 64)
+	for _, run := range []string{"run-z", "run-a"} {
+		lifecycleSQL(t, e, `INSERT INTO artifact (id, project_id, execution_id, scope, content_hash, size, media_type, name, role, state)
+			VALUES ($1, 'fleet', $2, 'prod', $3, 1, 'text/plain', 'diagnostic.txt', 'blocked-diagnostic', 'stored')`, "artifact-"+run, run, hash)
+		lifecycleSQL(t, e, `INSERT INTO problem (id, cause, source, rule, project_id, text, data)
+			VALUES ($1, $2, 'agent-gaps', 'agent-run-gap', 'fleet', 'Blocked, diagnostic kept',
+			jsonb_build_object('class','blocked, diagnostic kept','url','/results/' || $3::text))`,
+			"problem-"+run, runGapCause(run, unobservedEdit), "artifact-"+run)
+	}
+
+	var reply contract.ArtifactPurgeReply
+	e.opInto(t, "artifact_purge", doc{"contentHash": hash, "reason": "test diagnostic purge"}, e.ownerHeaders(), &reply)
+	if reply.Artifacts != 2 {
+		t.Fatalf("purge: %+v", reply)
+	}
+	for _, run := range []string{"run-z", "run-a"} {
+		var p contract.ProblemGetReply
+		e.opInto(t, "problem_get", doc{"cause": runGapCause(run, unobservedEdit)}, e.ownerHeaders(), &p)
+		data := recOf(p.Problem.Data)
+		if p.Problem.State != "open" || p.Problem.Text != "No source edits" || data["url"] != nil {
+			t.Fatalf("purge left stale evidence for %s: %+v", run, p.Problem)
+		}
 	}
 }

@@ -14,6 +14,11 @@ ORDER BY closed_at DESC LIMIT 1 FOR UPDATE;
 INSERT INTO problem(id, cause, source, rule, project_id, text, data, owner_bot_id, severity)
 VALUES (@id, @cause, @source, @rule, sqlc.narg(project_id), @text, @data::jsonb, sqlc.narg(owner_bot_id), @severity);
 
+-- name: ProblemRunEditDiagnostic :exec
+UPDATE problem SET text = @text, data=(data - 'url') || @classification::jsonb
+WHERE cause = @cause AND tombstoned_at IS NULL
+ AND (text IS DISTINCT FROM @text OR data IS DISTINCT FROM (data - 'url') || @classification::jsonb);
+
 -- name: ProblemLinkAutoWork :exec
 UPDATE problem SET work = @work::text, phase = 'watching', phase_at = now(), wake_reason = NULL,
  note = CASE WHEN note = '' THEN @note::text ELSE note END

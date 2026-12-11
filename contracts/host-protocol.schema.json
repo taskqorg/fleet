@@ -2276,6 +2276,14 @@
         "executionId": {
           "type": "string"
         },
+        "commandId": {
+          "$comment": "The owning session's native command when reserving a blocked diagnostic.",
+          "type": "string"
+        },
+        "existingOnly": {
+          "$comment": "Resume an admitted blocked diagnostic by ID. Refuse if the reservation does not exist.",
+          "type": "boolean"
+        },
         "artifactId": {
           "type": "string"
         },
@@ -2444,6 +2452,10 @@
         },
         "executionId": {
           "$comment": "the execution whose upload failed; with name, a refused reservation (no artifact row) is recorded on it (refusedArtifacts) instead of answering 404. Absent from older hosts",
+          "type": "string"
+        },
+        "role": {
+          "$comment": "Blocked diagnostic upload failures are optional evidence.",
           "type": "string"
         },
         "name": {

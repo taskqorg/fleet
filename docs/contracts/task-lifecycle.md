@@ -19,6 +19,7 @@ The 2026-12-11 review non-convergence decision (T-FLT-828) limits the owner rout
 ## Result artifact handling
 
 - `artifact_save` accepts either a file path or inline `text` with a nonblank `name` and `media_type`. Inline text is stored as UTF-8 bytes through the ordinary execution artifact transfer, including from a read-only session. The `required` flag and storage state have the same meaning for both input modes.
+- A run can save optional sandbox-block evidence with `artifact_save` role `blocked-diagnostic`. Only its own live session can initiate a reservation bound to its execution. Fleet admits the first reservation while the command and execution are live in coordinator state. A recorded process close or terminal state fences the first reservation. An already admitted reservation can be recovered by its ID and finish storage after the run ends. The diagnostic serves the [no-source-edits Problem](../designs/fleet-telemetry.md#run-health).
 - Raw result responses use the artifact's stored media type, including declared charset and other MIME parameters.
   The same media type applies to full and partial content without changing the bytes or access rules.
   Bare media type filters and preview classification use the base type.
