@@ -14,7 +14,7 @@ const bundle = await build({
     contents: `
       export { createRoot, flush } from 'solid-js';
       export { registerAccessValidator, ensureAccessGeneration } from './app/src/access.ts';
-      export { startFeed, stopFeed } from './app/src/feed.ts';
+      export { startFeed, stopFeed, feedState } from './app/src/feed.ts';
       export { useOp } from './app/src/store.ts';
       export { clearAll } from './app/src/offline.ts';
     `,
@@ -28,11 +28,11 @@ const bundle = await build({
   plugins: [solidEsbuildPlugin()],
 });
 
-const { createRoot, flush, registerAccessValidator, ensureAccessGeneration, startFeed, stopFeed, useOp, clearAll } =
+const { createRoot, flush, registerAccessValidator, ensureAccessGeneration, startFeed, stopFeed, feedState, useOp, clearAll } =
   await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64')) as
   Pick<typeof import('solid-js'), 'createRoot' | 'flush'> &
   Pick<typeof import('../../app/src/access.ts'), 'registerAccessValidator' | 'ensureAccessGeneration'> &
-  Pick<typeof import('../../app/src/feed.ts'), 'startFeed' | 'stopFeed'> &
+  Pick<typeof import('../../app/src/feed.ts'), 'startFeed' | 'stopFeed' | 'feedState'> &
   Pick<typeof import('../../app/src/store.ts'), 'useOp'> &
   Pick<typeof import('../../app/src/offline.ts'), 'clearAll'>;
 
@@ -215,7 +215,27 @@ test('alternating routes every 5.5 s keeps the five-second quiet window and stay
       }
     }
     assert.ok(hostCalls >= 11 && hostCalls <= 12, `expected 11-12 hosts_list calls/min across route switches, got ${hostCalls}`);
+
+    // Repeat while the change stream is reconnecting (not 'live'): remounts still honor the 5 s quiet window.
+    feedState.value = 'connecting';
+    hostCalls = 0;
+    sinceSwitch = 0;
+    for (let step = 1; step <= 120; step++) {
+      t.mock.timers.tick(500);
+      await drain();
+      sinceSwitch += 500;
+      if (sinceSwitch >= 5500) {
+        sinceSwitch = 0;
+        dispose();
+        flush();
+        await drain();
+        dispose = mountRoute();
+        await drain();
+      }
+    }
+    assert.ok(hostCalls >= 11 && hostCalls <= 12, `expected 11-12 hosts_list calls/min across route switches while reconnecting, got ${hostCalls}`);
   } finally {
+    feedState.value = 'live';
     dispose();
     flush();
     await drain();

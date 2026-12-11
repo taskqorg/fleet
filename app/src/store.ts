@@ -509,7 +509,7 @@ export function readDoc(name: string, live = false) {
   queueMicrotask(() => { f.scheduled = false; void startDoc(name, f, false, f.live); });
 }
 /** Mount a reader and fetch unless fresh cached data is already held while live. Returns the release. */
-export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { name?: OpName; request?: unknown; maxAge?: number }) {
+export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { name?: OpName; request?: unknown; maxAge?: number; onMountRead?: () => void }) {
   let f = flights.get(name); if (!f) flights.set(name, f = { readers: new Set(), started: 0, shown: 0, failed: 0, scheduled: false, cleared: 0 });
   const flight = f, reader: DocReader = { fetch }; flight.readers.add(reader);
   const entry = docEntry(name);
@@ -522,7 +522,10 @@ export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { na
   if (!fresh && v?.data && !v.stale && configurationObservation(entry.name)) entry.signal.value = { ...v, stale: true };
   if (!fresh && !onItsWay) {
     if (v?.data && decisionRead(entry.name)) invalidateDoc(entry);
-    readDoc(name);
+    const canThrottle = !!opts?.onMountRead && !!v && v.data !== null && !v.error && !v.restored && !entry.dirty &&
+      !configurationObservation(entry.name) && !decisionRead(entry.name);
+    if (canThrottle) opts.onMountRead!();
+    else readDoc(name);
   }
   return () => {
     flight.readers.delete(reader);
@@ -834,8 +837,6 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
         return;
       }
       const maxAge = every ? Math.min(FRESH_MS, every) : FRESH_MS;
-      const release = holdDoc(k, () => op(name, currentReq!), { name, request: currentReq, maxAge });
-      reloadFn = () => { invalidateDoc(docEntry(k)); readDoc(k); };
       const defer = () => {
         if (!hiddenTab() && !interactionLock) return false;
         for (const x of mounted) if (x.key === k) deferred.add(x);
@@ -844,6 +845,8 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
       const t = sharedThrottle(k, () => readDoc(k, true), quiet, { defer, lastAt: () => docs.get(k)?.startedAt ?? 0 });
       const reader = { name, request: () => ({ ...(currentReq as Record<string, unknown>), ...readValue(opts.scope) }), read: t.read, key: k };
       const off = watch(reader);
+      const release = holdDoc(k, () => op(name, currentReq!), { name, request: currentReq, maxAge, onMountRead: quiet ? t.read : undefined });
+      reloadFn = () => { invalidateDoc(docEntry(k)); readDoc(k); };
       // A hidden tab polls nothing; one interaction queues at most one polling read.
       const timer = every ? setInterval(() => readOrDefer(reader, false), every) : 0;
       return () => { reloadFn = () => {}; release(); off(); t.stop(); clearInterval(timer); };
