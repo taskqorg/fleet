@@ -477,9 +477,9 @@ func TestWorkStallKeepsOpenHumanQuestionAsOnlyDecision(t *testing.T) {
 	const taskID, questionID = "waiting-human", "waiting-human-question"
 	now := time.Now()
 	lifecycleSQL(t, e, `INSERT INTO task(id,project_id,title,state,wait_reason,directed_by)
-		VALUES ($1,'hello-world','Review the result','waiting','awaiting result','site-agents')`, taskID)
+		VALUES ($1,'hello-world','Approve restricted access','waiting','question','site-agents')`, taskID)
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,options,data,asked_at)
-		VALUES ($1,'acceptance','hello-world',$2,'Review the result','["accepted","rejected"]','{"humanOnly":true}',$3)`,
+		VALUES ($1,'operator_decision','hello-world',$2,'Approve the project account','["approved","declined"]','{"blocker":"access"}',$3)`,
 		questionID, taskID, now.Add(-31*time.Minute))
 
 	pass := func(at time.Time) {
@@ -496,7 +496,7 @@ func TestWorkStallKeepsOpenHumanQuestionAsOnlyDecision(t *testing.T) {
 	var linked *string
 	err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->>'stallKind', stall_stage, question_id
 		FROM problem WHERE data->>'taskId'=$1 AND state='open'`, taskID).Scan(&kind, &stage, &linked)
-	if err != nil || kind != "question" || stage != "owner" || linked != nil {
+	if err != nil || kind != "question" || stage != "system" || linked != nil {
 		t.Errorf("want visible question stall without second decision, got kind=%q stage=%q linked=%q, error=%v", kind, stage, deref(linked), err)
 	}
 	var originalOpen bool
