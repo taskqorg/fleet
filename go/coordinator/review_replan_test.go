@@ -211,9 +211,22 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 		record.NewTextHash != sha256hex([]byte(next)) || record.ExecutionID != plan.ExecutionID || record.RoundCount != 2 {
 		t.Fatalf("replan audit = %+v, %v", record, err)
 	}
-	for i := range 3 {
+	late, _ := seedReviewRound(t, e, taskID, writer, executionID, strings.Repeat("a", 40), reviewFail,
+		"Late receipt from before the replan", time.Now().Add(time.Second), false)
+	lifecycleSQL(t, e, `UPDATE session SET created_at=$2 WHERE id=(SELECT session_id FROM execution WHERE id=$1)`, late, now.Add(-time.Minute))
+	for i := range 2 {
 		seedReviewRound(t, e, taskID, writer2, exec2, strings.Repeat("e", 40), reviewFail, "New fail", time.Now().Add(time.Duration(i+1)*time.Second), false)
 	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		ref, err := reviewConvergenceCheck(q, taskID, "fleet", exec2, writer2, "", "session_start")
+		if ref != nil {
+			t.Fatalf("pre-replan reviewer finished late and counted against new work: %+v", ref)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedReviewRound(t, e, taskID, writer2, exec2, strings.Repeat("e", 40), reviewFail, "Third new fail", time.Now().Add(3*time.Second), false)
 	refuse(writer2, exec2)
 	stop(exec2, "cancelled")
 	if got := step(); got != "second review convergence trip" {
@@ -624,8 +637,9 @@ func TestReviewReplanPublishChoiceKeepsQuestionOpenOnMovedHead(t *testing.T) {
 		}
 		var options []string
 		if err := json.Unmarshal(row.Options, &options); err != nil ||
-			!slices.Equal(options, []string{reviewReplanNarrow, reviewConvergenceCancel}) {
-			t.Fatalf("stale publishing lease left unusable options: %v, %v", options, err)
+			!slices.Equal(options, []string{reviewReplanNarrow, "Publish last passed head", reviewConvergenceCancel}) ||
+			!strings.Contains(row.Text, "Publishing the previous head is unavailable") {
+			t.Fatalf("the card must preserve its delivered button indices and explain the refusal: %v, %v", options, err)
 		}
 		runs, err := agentExecutions(q, sid)
 		if err != nil || len(runs) != 1 {

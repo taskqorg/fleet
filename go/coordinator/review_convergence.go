@@ -319,7 +319,7 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 				}
 			}
 		}
-		if !r.FinishedAt.After(since) {
+		if !r.FinishedAt.After(since) || replanning.AppliedAt != nil && r.RequestedAt.Before(*replanning.AppliedAt) {
 			continue
 		}
 		roundCount++
