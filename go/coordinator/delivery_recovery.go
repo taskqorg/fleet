@@ -188,6 +188,13 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 		tid := deref(worker.TaskID)
 		latestChange := worker.Number == newestChange[tid].Number
 		target := deliveryRecoveryTarget{ref: ref, worker: worker, sole: changes[tid] == 1, latestChange: latestChange}
+		if latestChange {
+			// Supersession is already proven by retained publication. Reconcile
+			// the card even when neither change reaches forge admission.
+			if err := reconcileSupersededCustodyProblem(ctx, a, target); err != nil {
+				log.Printf("delivery custody %s: %v", target.key(), err)
+			}
+		}
 		var err error
 		switch {
 		case worker.Abandoned:
@@ -370,13 +377,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return problem(deliveryHeld, "The task is Held")
 	}
 	ownsBranch := latest.Kind == db.ExecutionKindAgentRun && deref(latest.SessionID) == deref(w.SessionID) && !designStageExecution(latest)
-	if target.latestChange {
-		// Clear the obsolete card before checking pending decisions, even if the
-		// older change could not reach admission on its own poll.
-		if err := retireSupersededCustodyProblem(q, t, target); err != nil {
-			return err
-		}
-	} else if number := workerNumber(w.Number); !ownsBranch && number > 0 && (!o.closed || readErr != nil) {
+	if number := workerNumber(w.Number); !target.latestChange && !ownsBranch && number > 0 && (!o.closed || readErr != nil) {
 		// Recheck the same retained publishing evidence that already fences Cancel at answer time.
 		newer, err := deliveryRecoveryHasNewerChange(q, t, target.ref, number)
 		if err != nil {
@@ -793,6 +794,32 @@ func isDeliveryCancelDecision(row db.Question, d workStallDecision) bool {
 func deliveryRecoveryHasNewerChange(q *Request, t db.Task, ref contract.RepoRef, number int64) (bool, error) {
 	return q.db().DeliveryTaskNewerChange(q.ctx(), db.DeliveryTaskNewerChangeParams{
 		Repo: ref.Slug, ProjectID: deref(t.ProjectID), TaskID: t.ID, Provider: ref.Provider, Host: ref.Host, Number: number,
+	})
+}
+
+func reconcileSupersededCustodyProblem(ctx context.Context, a *App, target deliveryRecoveryTarget) error {
+	id := deref(target.worker.TaskID)
+	cause := taskRecoveryCause(id, deliveryRecoveryCause)
+	var open bool
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		open, err = q.db().ProblemIsOpen(q.ctx(), cause)
+		return err
+	}); err != nil || !open {
+		return err
+	}
+	return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+			return err
+		}
+		t, err := taskLoad(q, id)
+		if errors.Is(err, errNotFound) {
+			return nil
+		}
+		if err != nil || t.HeldBy != nil || deref(t.ProjectID) != deref(target.worker.ProjectID) ||
+			(t.State != db.TaskStateInProgress && t.State != db.TaskStateWaiting) {
+			return err
+		}
+		return retireSupersededCustodyProblem(q, t, target)
 	})
 }
 
