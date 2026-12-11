@@ -32,7 +32,7 @@ type Entry = {
   reconciling?: Promise<void>; throttleTimer?: ReturnType<typeof setTimeout>;
 };
 type Doc = { data: unknown; error: string | null; status?: number | null; restored?: boolean; stale?: boolean };
-type DocEntry = { signal: Cell<Doc | null>; fetchedAt: number; dirty: boolean; dirtySeq: number; name?: OpName; request?: unknown };
+type DocEntry = { signal: Cell<Doc | null>; fetchedAt: number; startedAt: number; dirty: boolean; dirtySeq: number; name?: OpName; request?: unknown };
 
 const FRESH_MS = 30_000;
 const MAX_UNMOUNTED_DOCS = 100;
@@ -83,8 +83,9 @@ export function clearMemory() {
     else if (isAccessCurrent(accessGeneration())) void loadList(e.kind, key, e.view);
   }
   discardDocReads();
+  throttleLast.clear();
   for (const [key, d] of docs) {
-    d.signal.value = null; d.fetchedAt = 0; d.dirty = false; d.dirtySeq++;
+    d.signal.value = null; d.fetchedAt = 0; d.startedAt = 0; d.dirty = false; d.dirtySeq++;
     if (!flights.get(key)?.readers.size) docs.delete(key);
   }
   generation.value++;
@@ -431,7 +432,7 @@ const liveCIRead = (key: string) => /^(gitlab_ci_pipeline|gitlab_ci_jobs|ci_job_
 function docEntry(name: string): DocEntry {
   let e = docs.get(name);
   if (!e) {
-    const made: DocEntry = e = { signal: cell<Doc | null>(null), fetchedAt: 0, dirty: false, dirtySeq: 0 };
+    const made: DocEntry = e = { signal: cell<Doc | null>(null), fetchedAt: 0, startedAt: 0, dirty: false, dirtySeq: 0 };
     docs.set(name, made); evictDocs();
     if (!liveCIRead(name)) restoreDoc(name, made);
   }
@@ -460,6 +461,7 @@ async function startDoc(name: string, f: DocFlight, awaitResult = false, live = 
   const newest = () => flights.get(name) === f && read > f.shown && isAccessCurrent(generation);
   try {
     await ensureAccessGeneration(); assertAccessGeneration(generation);
+    entry.startedAt = Date.now();
     const d = await reader.fetch();
     if (live && interactionLock) await interactionLock;
     if (newest()) {
@@ -758,22 +760,41 @@ function watch(m: Mounted) {
 }
 // One throttle per read and quiet window, shared by every mount of that read: two screens' parts that ask the same view
 // (Projects' catalogue and summary) reread it once per window, not once per mount in different phases.
+const throttleLast = new Map<string, number>();
 const sharedThrottles = new Map<string, { t: ReturnType<typeof throttle>; users: number }>();
-export function sharedThrottle(key: string, read: () => void, quiet = 0) {
+export function sharedThrottle(key: string, read: () => void, quiet = 0, opts?: { defer?: () => boolean; lastAt?: () => number }) {
   if (!quiet) return { read, stop: () => {} };
   const k = key + '|' + quiet;
   let e = sharedThrottles.get(k);
-  if (!e) sharedThrottles.set(k, e = { t: throttle(read, quiet), users: 0 });
+  if (!e) {
+    const record = (at: number) => {
+      if (!throttleLast.has(k) && throttleLast.size >= 500) throttleLast.delete(throttleLast.keys().next().value!);
+      throttleLast.set(k, at);
+    };
+    sharedThrottles.set(k, e = { t: throttle(read, quiet, throttleLast.get(k) ?? 0, record, opts?.defer, opts?.lastAt), users: 0 });
+  }
   e.users++;
   const entry = e;
   return { read: () => entry.t.read(), stop: () => { if (--entry.users === 0) { entry.t.stop(); sharedThrottles.delete(k); } } };
 }
-function throttle(read: () => void, quiet = 0) {
+function throttle(read: () => void, quiet = 0, initialLast = 0, onFire?: (at: number) => void, defer?: () => boolean, lastAt?: () => number) {
   if (!quiet) return { read, stop: () => {} };
-  let last = 0, timer: ReturnType<typeof setTimeout> | undefined;
+  let last = initialLast, timer: ReturnType<typeof setTimeout> | undefined;
+  const fire = () => {
+    if (defer?.()) return;
+    last = Date.now();
+    onFire?.(last);
+    read();
+  };
   return {
-    read: () => { if (timer) return; const wait = last + quiet - Date.now(); if (wait <= 0) { last = Date.now(); read(); return; } timer = setTimeout(() => { timer = undefined; last = Date.now(); read(); }, wait); },
-    stop: () => clearTimeout(timer),
+    read: () => {
+      if (timer) return;
+      const since = Math.max(last, lastAt?.() ?? 0);
+      const wait = since + quiet - Date.now();
+      if (wait <= 0) { fire(); return; }
+      timer = setTimeout(() => { timer = undefined; fire(); }, wait);
+    },
+    stop: () => { clearTimeout(timer); timer = undefined; },
   };
 }
 
@@ -815,7 +836,12 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
       const maxAge = every ? Math.min(FRESH_MS, every) : FRESH_MS;
       const release = holdDoc(k, () => op(name, currentReq!), { name, request: currentReq, maxAge });
       reloadFn = () => { invalidateDoc(docEntry(k)); readDoc(k); };
-      const t = sharedThrottle(k, () => readDoc(k, true), quiet);
+      const defer = () => {
+        if (!hiddenTab() && !interactionLock) return false;
+        for (const x of mounted) if (x.key === k) deferred.add(x);
+        return true;
+      };
+      const t = sharedThrottle(k, () => readDoc(k, true), quiet, { defer, lastAt: () => docs.get(k)?.startedAt ?? 0 });
       const reader = { name, request: () => ({ ...(currentReq as Record<string, unknown>), ...readValue(opts.scope) }), read: t.read, key: k };
       const off = watch(reader);
       // A hidden tab polls nothing; one interaction queues at most one polling read.

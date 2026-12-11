@@ -175,6 +175,107 @@ test('hosts_list without quiet fires unthrottled rereads on top of the 5 s poll'
   }
 });
 
+test('alternating routes every 5.5 s keeps the five-second quiet window and stays at most 12 calls/min', async t => {
+  t.after(() => { t.mock.timers.reset(); });
+  await clearAll();
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  hostCalls = 0;
+
+  const mountRoute = () => {
+    const end = createRoot(dispose => {
+      useOp('hosts_list', {}, { every: 5000, quiet: 5000 });
+      return dispose;
+    });
+    flush();
+    return end;
+  };
+
+  let dispose = mountRoute();
+  try {
+    await drain();
+    assert.equal(hostCalls, 1, 'initial mount sends one read');
+
+    hostCalls = 0;
+    let sinceSwitch = 0;
+    for (let step = 1; step <= 120; step++) {
+      t.mock.timers.tick(500);
+      await drain();
+      sinceSwitch += 500;
+      if (sinceSwitch >= 5500) {
+        sinceSwitch = 0;
+        dispose();
+        flush();
+        await drain();
+        dispose = mountRoute();
+        await drain();
+      }
+      if (step % 2 === 0) {
+        emitHostTouch();
+        await drain();
+      }
+    }
+    assert.ok(hostCalls >= 11 && hostCalls <= 12, `expected 11-12 hosts_list calls/min across route switches, got ${hostCalls}`);
+  } finally {
+    dispose();
+    flush();
+    await drain();
+  }
+});
+
+test('a queued hosts_list reread does not fire while the tab is hidden and flushes once visible again', async t => {
+  const savedDocument = (globalThis as Record<string, unknown>).document;
+  const listeners = new Map<string, Set<() => void>>();
+  let visibilityState: 'visible' | 'hidden' = 'visible';
+  (globalThis as Record<string, unknown>).document = {
+    get visibilityState() { return visibilityState; },
+    addEventListener(type: string, fn: () => void) {
+      let set = listeners.get(type);
+      if (!set) listeners.set(type, set = new Set());
+      set.add(fn);
+    },
+    defaultView: { addEventListener() {} },
+  };
+  t.after(() => {
+    t.mock.timers.reset();
+    (globalThis as Record<string, unknown>).document = savedDocument;
+  });
+  await clearAll();
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
+  hostCalls = 0;
+
+  const dispose = createRoot(end => {
+    useOp('hosts_list', {}, { every: 5000, quiet: 5000 });
+    return end;
+  });
+  try {
+    flush();
+    await drain();
+    assert.equal(hostCalls, 1);
+
+    // Queue a throttled reread inside the 5000 ms quiet window, then hide the tab before it expires.
+    t.mock.timers.tick(1000);
+    await drain();
+    emitHostTouch();
+    await drain();
+    assert.equal(hostCalls, 1, 'reread is queued until the quiet window elapses');
+
+    visibilityState = 'hidden';
+    for (const fn of listeners.get('visibilitychange') ?? []) fn();
+    t.mock.timers.tick(15_000);
+    await drain();
+    assert.equal(hostCalls, 1, 'queued reread and poll do not fire while hidden');
+
+    visibilityState = 'visible';
+    for (const fn of listeners.get('visibilitychange') ?? []) fn();
+    await drain();
+    assert.equal(hostCalls, 2, 'deferred reread flushes once when the tab becomes visible');
+  } finally {
+    dispose();
+    flush();
+    await drain();
+  }
+});
+
 after(() => {
   stopFeed();
   globalThis.fetch = savedFetch;
