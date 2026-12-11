@@ -46,6 +46,9 @@ export function QuestionCard(p: {
   const danger = () => p.tone === 'danger';
   const reworkValue = () => p.onTypedAnswer ? 'Request changes' : undefined;
   const hasReworkNote = (value: string) => value === reworkValue() && !!answer().trim();
+  // Design cards already carry the recipient's localized rework label from productChoiceForWeb.
+  const withNoteLabel = (label: string) => p.reworkWithNoteLabel ?? (label === 'Запросить доработку'
+    ? 'Запросить доработку с комментарием' : 'Request changes with note');
   // An answered question has no draft left.
   createEffect(() => !!p.answered, done => { if (done) clearAnswer(); });
   const send = (s: string) => { if (s.trim() && !p.answering) p.onAnswer?.(s.trim()); };
@@ -99,7 +102,7 @@ export function QuestionCard(p: {
             <For each={buttons()} keyed={c => c.value ?? c.label}>
               {c => (
                 <Button
-                  label={hasReworkNote(c().value ?? c().label) ? p.reworkWithNoteLabel ?? 'Request changes with note' : c().label}
+                  label={hasReworkNote(c().value ?? c().label) ? withNoteLabel(c().label) : c().label}
                   kind={c().primary ? (danger() ? 'danger' : 'primary') : danger() ? 'default' : 'attention'}
                   busy={p.answering === (c().value ?? c().label)}
                   disabledReason={p.blockedAnswers?.includes(c().value ?? c().label) ? 'This choice is unavailable'

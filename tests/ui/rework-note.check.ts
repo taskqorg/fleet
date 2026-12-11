@@ -23,6 +23,7 @@ try {
     { id: 'click', note: 'N', enter: false },
     { id: 'enter', note: 'N', enter: true },
     { id: 'empty', note: null, enter: false },
+    { id: 'russian-click', note: 'N', enter: false },
   ].map(test => {
     const task = seed.task({ title: `Design rework ${test.id}`, projectId: 'fleet' });
     const session = `designer-${test.id}`, run = `design-${test.id}`, picture = `picture-${test.id}`;
@@ -49,21 +50,27 @@ try {
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     for (const { id, task, session, prompt, qid, note, enter } of cases) {
+      const russian = id === 'russian-click';
+      if (russian) {
+        seed.sql(`INSERT INTO telegram_person (email, telegram_user_id, username, language, linked_at)
+          VALUES (${lit(OWNER)}, 100, 'fixture-owner', 'ru', now())`);
+      }
+      const label = russian ? 'Запросить доработку' : 'Request changes';
       await page.goto(`${origin}/questions/${qid}`);
       const field = page.getByRole('textbox', { name: `Request rework: ${prompt}`, exact: true });
       await field.waitFor();
-      const rework = page.getByRole('button', { name: 'Request changes', exact: true });
+      const rework = page.getByRole('button', { name: label, exact: true });
       await rework.waitFor();
       if (note !== null) {
         await field.pressSequentially(note);
-        const withNote = page.getByRole('button', { name: 'Request changes with note', exact: true });
+        const withNote = page.getByRole('button', { name: russian ? 'Запросить доработку с комментарием' : 'Request changes with note', exact: true });
         await withNote.waitFor();
         if (enter) await field.press('Enter');
         else await withNote.click();
       } else {
         await rework.click();
       }
-      await page.getByRole('status').filter({ hasText: 'Answered · Request changes' }).waitFor();
+      await page.getByRole('status').filter({ hasText: `Answered · ${label}` }).waitFor();
       assert.deepEqual(seed.rows(`SELECT answer, data->>'reworkNote' AS note, data ? 'reworkNote' AS has_note
         FROM question WHERE id=${lit(qid)}`), [{ answer: 'Request changes', note, has_note: note !== null }], id);
 
