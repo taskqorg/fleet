@@ -817,7 +817,7 @@ func init() {
 				taskID != nil && *taskID != deref(row.TaskID) {
 				return contract.QuestionAskReply{}, fail(409, "Question identity conflict")
 			}
-			d.Hint = productChoiceHint(r)
+			d.Hint = samePicturesHint(data.SamePicturesAs, productChoiceHint(r))
 			return d, nil
 		}
 		found, err := q.db().ProjectsDecisionByRequest(q.ctx(), db.ProjectsDecisionByRequestParams{ProjectID: r.ProjectId, RequestID: r.RequestId})
@@ -866,6 +866,7 @@ func init() {
 			}
 			return v, err
 		}
+		v.Hint = samePicturesHint(jsonPathString(ask.Data, "samePicturesAs"), v.Hint)
 		existing, err := reusableTaskDecision(q, ask, false)
 		if err != nil {
 			return v, err

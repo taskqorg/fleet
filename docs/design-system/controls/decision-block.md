@@ -40,6 +40,8 @@ The form a question takes on a [session card](session-card.md), in the conversat
 
 ## Open question
 
+[Owner answers and rework](../README.md#owner-answers-and-rework) governs answer ordering and receipts.
+
 `OpenQuestion` and `useAnswer` in `packages/ui` (`controls/open-question.tsx`, `answer.ts`); the app's writes come from `app/src/answers.ts:useAnswers`. Demo: [book](../book/index.html#open-question).
 
 One open question answered in place, the same way on every screen: Home cards, Conversations, Projects and the session view show it as a [card](#card); the task detail and the Lab's ratings keep the full block with the same choices and answer state.

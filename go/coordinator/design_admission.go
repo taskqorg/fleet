@@ -285,7 +285,7 @@ const (
 	designWaitsForOwner    = "Waiting for the owner to choose a design"
 )
 
-const designPicturesRequest = "This task has no design pictures for the owner to choose from. Post the draft pictures you retained as one decision card: call question_ask with choice.options, choice.optionDetails (label, effect and imageArtifactIds for each option) and choice.unsealedArtifacts naming each option's stored draft artifacts. If no draft is stored yet, capture and store it first."
+const designPicturesRequest = "Fleet design stage: the designer finished without an open decision card. This task has no design pictures for the owner to choose from. Post the draft pictures you retained as one decision card: call question_ask with choice.options, choice.optionDetails (label, effect and imageArtifactIds for each option) and choice.unsealedArtifacts naming each option's stored draft artifacts. If no draft is stored yet, capture and store it first."
 
 // askDesignerForPictures gives the task's designer one turn to post its drafts as a decision card when its last run
 // succeeded without one. The request ID admits that turn once for each designer conversation. It reports a new turn.

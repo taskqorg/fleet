@@ -16,7 +16,8 @@ import (
 )
 
 type productChoiceData struct {
-	Choice *contract.ProductChoice `json:"productChoice"`
+	Choice         *contract.ProductChoice `json:"productChoice"`
+	SamePicturesAs string                  `json:"samePicturesAs,omitempty"`
 }
 
 var legacyManualDraftSelection = regexp.MustCompile(`(?i)To select the draft, use the signed-in owner operation \x60?design_unsealed_select\x60? with taskId \S+ and artifactIds \[[^\]]*\]\.\s*`)
@@ -56,6 +57,7 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 		ask.TaskID = *r.TaskId
 	}
 	var task db.Task
+	var samePicturesAs string
 	if ask.TaskID != "" {
 		if len(choice.UnsealedArtifacts) > 0 {
 			if err := q.db().TaskLifecycleLock(q.ctx(), ask.TaskID); err != nil {
@@ -92,15 +94,26 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 		if ask.ProjectID != "fleet" || !needsDesignSelection(task) || len(choice.UnsealedArtifacts) != len(choice.Options) {
 			return "", fail(400, "An unsealed offer needs a visual Fleet task and draft evidence for every option")
 		}
+		var pictures []contract.DesignUnsealedArtifact
 		for _, option := range choice.Options {
 			ids := choice.UnsealedArtifacts[option]
-			_, ok, err := unsealedDesignArtifacts(q, ask.ProjectID, ask.TaskID, ids)
+			artifacts, ok, err := unsealedDesignArtifacts(q, ask.ProjectID, ask.TaskID, ids)
 			if err != nil {
 				return "", err
 			}
 			if !ok || len(ids) == 0 || len(ids) != len(unique(ids)) {
 				return "", fail(409, "Each unsealed option needs distinct stored draft artifacts from this task")
 			}
+			for _, artifact := range artifacts {
+				if slices.Contains(designPictureIDs(choice, option), artifact.ArtifactId) {
+					pictures = append(pictures, artifact)
+				}
+			}
+		}
+		var err error
+		samePicturesAs, err = sameDesignPictures(q, task, pictures)
+		if err != nil {
+			return "", err
 		}
 	}
 	person := q.peopleSnapshot().person(holder)
@@ -115,9 +128,58 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 		}
 	}
 	ask.Options = jsonBytes(append(slices.Clone(choice.Options), designRework))
-	ask.Data = jsonBytes(productChoiceData{Choice: choice})
+	ask.Data = jsonBytes(productChoiceData{Choice: choice, SamePicturesAs: samePicturesAs})
 	ask.DirectToOwner = true
 	return holder, nil
+}
+
+func designPictureIDs(choice *contract.ProductChoice, option string) []string {
+	if images := choice.OptionDetails[option].ImageArtifactIds; len(images) > 0 {
+		return images
+	}
+	return choice.UnsealedArtifacts[option]
+}
+
+// sameDesignPictures compares the retained draft bytes, including newly uploaded copies of an earlier picture.
+func sameDesignPictures(q *Request, task db.Task, current []contract.DesignUnsealedArtifact) (string, error) {
+	previous, err := q.db().TaskLatestReworkedDesign(q.ctx(), db.TaskLatestReworkedDesignParams{TaskID: &task.ID, Rework: ptr(designRework)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var data productChoiceData
+	if err := json.Unmarshal(previous.Data, &data); err != nil || data.Choice == nil {
+		return "", err
+	}
+	var oldIDs []string
+	for option := range data.Choice.UnsealedArtifacts {
+		oldIDs = append(oldIDs, designPictureIDs(data.Choice, option)...)
+	}
+	previousPictures, ok, err := readUnsealedDesignArtifacts(q, deref(task.ProjectID), task.ID, oldIDs, false)
+	if err != nil || !ok {
+		return "", err
+	}
+	hashes := func(pictures []contract.DesignUnsealedArtifact) []string {
+		out := make([]string, 0, len(pictures))
+		for _, picture := range pictures {
+			out = append(out, picture.Sha256)
+		}
+		slices.Sort(out)
+		return out
+	}
+	if slices.Equal(hashes(current), hashes(previousPictures)) {
+		return deref(previous.Code), nil
+	}
+	return "", nil
+}
+
+func samePicturesHint(code string, fallback *string) *string {
+	if code == "" {
+		return fallback
+	}
+	return ptr("Same pictures as " + code + " (changes requested). Explain in one line why the pictures were kept.")
 }
 
 func productChoiceMayAnswer(q *Request, question db.Question, answer string) error {
@@ -253,7 +315,7 @@ func (d telegramDecisionData) productChoiceCard(lang string) *contract.ProductCh
 	if !hasProductChoiceDetails(c) {
 		return nil
 	}
-	card := &contract.ProductChoiceCard{Decision: deref(c.Decision), OnSilence: deref(c.OnSilence), Recommendation: decisionRecommendation(d)}
+	card := &contract.ProductChoiceCard{Decision: deref(c.Decision), OnSilence: deref(c.OnSilence), Recommendation: decisionRecommendation(d), SamePicturesAs: strPtr(d.SamePicturesAs)}
 	if len(c.UnsealedArtifacts) > 0 {
 		card.Unsealed = ptr(true)
 	}

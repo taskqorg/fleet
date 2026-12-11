@@ -142,7 +142,10 @@ function Session(props: SessionProps & { routeItem: string }) {
   const blocks = createMemo(() => {
     return uniqueThreadAttachments(thread.win?.blocks ?? []).map(b => {
       const a = b.kind === 'question' ? answers.answered(b.questionId)?.reply : undefined;
-      return a && b.kind === 'question' ? { ...b, state: a.state, answer: a.answer, answeredBy: a.answeredBy ?? undefined, answeredAt: a.answeredAt ? Date.parse(a.answeredAt) : null } : b;
+      return a && b.kind === 'question' && b.state !== 'answered'
+        ? { ...b, state: a.state, answer: a.answer, answeredBy: a.answeredBy ?? undefined,
+            answeredAt: a.answeredAt ? Date.parse(a.answeredAt) : null, reworkNote: a.reworkNote, answerDelivery: a.answerDelivery }
+        : b;
     });
   });
   // Selection: a plain click marks where it starts; Shift+click selects up to that row; Cmd+A selects the thread and

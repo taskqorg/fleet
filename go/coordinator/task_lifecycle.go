@@ -317,7 +317,7 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 		disposition, due, err = deliverTaskReply(q, now, w)
 	case "task":
 		disposition, due, err = decideTaskAction(q, now, w)
-		if err == nil && disposition != "" && disposition != "operator pause" {
+		if err == nil && due.IsZero() && disposition != "" && disposition != "operator pause" {
 			err = clearSupersededTaskRecovery(q, w.SourceID)
 		}
 	}
@@ -325,6 +325,12 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 		return err
 	}
 	if !due.IsZero() {
+		if disposition == "" {
+			disposition = "waiting for reconciliation"
+		}
+		if err := q.db().TaskWakeWait(q.ctx(), db.TaskWakeWaitParams{ID: w.ID, Reason: &disposition}); err != nil {
+			return err
+		}
 		return kitSchedule(q, taskWakeQueue, w.ID, due)
 	}
 	return q.db().TaskWakeFinish(q.ctx(), db.TaskWakeFinishParams{ID: w.ID, Disposition: &disposition})
@@ -428,20 +434,23 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			return "", time.Time{}, err
 		}
 		if t.State == db.TaskStatePaused {
-			return "", now.Add(time.Minute), nil
+			return "task paused", now.Add(time.Minute), nil
 		}
-		side := s != nil && firstString(s.DeliveryID, s.TaskID) != taskID
-		if s != nil && (s.BotID != "" || side) {
-			if blocked, err := openDependency(q, taskID); err != nil || blocked {
-				return "", now.Add(5 * time.Second), err
+		if blocked, err := openDependency(q, taskID); err != nil || blocked {
+			return "task dependency", now.Add(5 * time.Second), err
+		}
+		if fallback {
+			active, err := q.db().TaskReplyOtherRunActive(q.ctx(), db.TaskReplyOtherRunActiveParams{TaskID: &taskID, SessionID: sid})
+			if err != nil || active {
+				return "another task conversation is busy", now.Add(5 * time.Second), err
 			}
-		} else if reason, err := waitReason(q, taskID); err != nil || reason != "" {
-			return "", now.Add(5 * time.Second), err
 		}
-		if fallback || side {
-			pending, err := q.db().TaskHasPendingWork(q.ctx(), &taskID)
-			if err != nil || pending {
-				return "", now.Add(5 * time.Second), err
+		if s != nil && s.BotID == "" && firstString(s.DeliveryID, s.TaskID) == taskID {
+			blocked, err := unscoped(q, func() (bool, error) {
+				return q.db().TaskReplyBlockedByQuestion(q.ctx(), db.TaskReplyBlockedByQuestionParams{TaskID: &taskID, QuestionID: question.ID})
+			})
+			if err != nil || blocked {
+				return "open task question", now.Add(5 * time.Second), err
 			}
 		}
 	}
@@ -473,11 +482,19 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "asking turn ownership requires recovery", time.Time{}, taskRecoveryProblem(q, t, asking.ID, sid,
 			"The answer is retained and the asking execution's closure is still unconfirmed.", "reply")
 	}
-	busy, err := taskSessionBusy(q, sid)
-	if err != nil || busy || !asking.terminal() || asking.unconfirmed() {
-		return "", now.Add(5 * time.Second), err
+	if asking.unconfirmed() {
+		return "previous run closure unconfirmed", now.Add(5 * time.Second), nil
 	}
-	_, err = agentSubmit(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: &w.ID, Text: &text}, "wake")
+	earlier, err := sessionEarlierReply(q, sid, taskID, &question.ID, nil)
+	if err != nil || earlier {
+		return "earlier owner answer", now.Add(5 * time.Second), err
+	}
+	answeredAt := question.AnsweredAt
+	if answeredAt == nil {
+		answeredAt = &w.CreatedAt
+	}
+	delivery, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: &w.ID, Text: &text},
+		"wake", "", nil, answeredAt)
 	if err != nil {
 		var he *HTTPError
 		if errors.As(err, &he) && he.Code < 500 {
@@ -488,7 +505,11 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if t.ID != "" {
 		err = wakeTask(q, t.ID)
 	}
-	return "ordinary message admitted", time.Time{}, err
+	wakeDispatchAfter(q)
+	if delivery.execution != nil {
+		return "ordinary message admitted", time.Time{}, err
+	}
+	return "ordinary message recorded", time.Time{}, err
 }
 
 func questionReplyReceipt(q *Request, sid, requestID, text string) (string, bool, error) {
@@ -600,15 +621,25 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		_, err := settleTask(q, t.ID, "")
 		return blocked, deadlineWake, err
 	}
-	pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
+	active, err := q.db().TaskPendingWork(q.ctx(), db.TaskPendingWorkParams{TaskID: &t.ID})
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if pending {
-		return "", now.Add(15 * time.Second), nil
+	reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: latest.SessionID})
+	if err != nil {
+		return "", time.Time{}, err
 	}
-	if asked, err := askDesignerForPictures(q, t); err != nil || asked {
-		return "designer asked for pictures", time.Time{}, err
+	lease := expiredRecoveryLease(now, t, recovery, latest)
+	if reply && active {
+		return "pending owner answer", now.Add(5 * time.Second), nil
+	}
+	if active {
+		return "conversation busy or linked work pending", now.Add(15 * time.Second), nil
+	}
+	if !reply {
+		if asked, err := askDesignerForPictures(q, t); err != nil || asked {
+			return "designer asked for pictures", time.Time{}, err
+		}
 	}
 	// Idle state follows retained work even when a reply, delivery, or existing Problem owns the next action.
 	state, err := settleTask(q, t.ID, "")
@@ -633,10 +664,8 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			return decideDeliveredTask(q, now, t, e, proof, pr, latest, bindingFailure)
 		}
 	}
-	lease := expiredRecoveryLease(now, t, recovery, latest)
-	reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: latest.SessionID})
-	if err != nil || reply && lease.IsZero() {
-		return "", now.Add(5 * time.Second), err
+	if reply && lease.IsZero() {
+		return "pending owner answer", now.Add(5 * time.Second), nil
 	}
 	const idlePR = "The linked pull request is open without observed delivery progress. Inspect its review and delivery status."
 	const pendingReply = "A retained answer still needs reconciliation."
@@ -659,7 +688,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			switch {
 			case deliveryInFlight(stage):
 				if !deliveryInFlight(retainedStage) || retainedActiveOutsideScope {
-					return "", now.Add(time.Minute), nil
+					return "delivery in progress", now.Add(time.Minute), nil
 				}
 			case stage == contract.DeliveryStagePrOpen || !retainedFailed && openRecoveryDeliveryStage(retainedStage) || retainedActiveOutsideScope:
 				if reply {
@@ -692,7 +721,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	}
 	switch {
 	case deliveryInFlight(stage) || (lease.IsZero() && taskDeliveryPending(stage)):
-		return "", now.Add(time.Minute), nil
+		return "delivery in progress", now.Add(time.Minute), nil
 	case !lease.IsZero():
 		reason := reviewEvidence
 		if reply {
@@ -897,14 +926,14 @@ func recoverMissingTaskResult(q *Request, now time.Time, t db.Task, e *agentExec
 		return blockedResultContinuation(q, t, e, err)
 	}
 	if continued == nil {
-		return "", now.Add(5 * time.Second), nil
+		return "conversation busy or owner input pending", now.Add(5 * time.Second), nil
 	}
 	for _, kind := range []string{recoveryContinuationBlocked, "missing_result"} {
 		if err := closeTaskRecoveryKind(q, t.ID, kind); err != nil {
 			return "", time.Time{}, err
 		}
 	}
-	return "", now.Add(5 * time.Second), nil
+	return "recovery turn preparing", now.Add(5 * time.Second), nil
 }
 
 func taskRecoveryBudget(q *Request, now time.Time, t db.Task, r db.TaskRecovery) (db.TaskRecovery, []string, error) {
@@ -1196,6 +1225,9 @@ func wakeBlockedContinuation(q *Request, id string) error {
 
 func submitTaskContinuation(q *Request, s *agentSession, requestID, input string) (*agentExecution, error) {
 	if busy, err := taskSessionBusy(q, s.ID); err != nil || busy {
+		return nil, err
+	}
+	if pending, err := sessionEarlierReply(q, s.ID, firstString(s.DeliveryID, s.TaskID), nil, nil); err != nil || pending {
 		return nil, err
 	}
 	d, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &s.ID, RequestId: &requestID, Text: &input}, "wake")
@@ -1778,7 +1810,7 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		action := makeAction(contract.TaskNextActionKindReconcile, "coordinator", wake.ID, "Fleet reconciles the retained fact against current work.")
 		action.Attempts = ptr(int64(wake.Attempts))
 		action.NextAttemptAt = ptr(wake.NextAttemptAt.UTC().Format(time.RFC3339))
-		action.Error = wake.LastError
+		action.Error = strPtr(firstString(deref(wake.WaitReason), deref(wake.LastError)))
 		return action, nil
 	}
 	if t.State == db.TaskStateQueued {

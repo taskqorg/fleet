@@ -487,6 +487,7 @@ type agentQueued struct {
 	AttachmentRequest []string        `json:"attachmentRequest,omitempty"`
 	Error             string          `json:"error,omitempty"`
 	rest              recordRest
+	queuedAt          *time.Time
 
 	BotWake *botWakeProvenance `json:"botWake,omitempty"`
 }
@@ -672,6 +673,7 @@ func queuedOf(r db.QueuedMessage) (agentQueued, error) {
 	m.SentBy = deref(r.SentBy)
 	m.Source = deref(r.Source)
 	m.CreatedAt = int64Ms(r.CreatedAt)
+	m.queuedAt = r.CreatedAt
 	return m, nil
 }
 
@@ -719,6 +721,10 @@ func queuedMessagePut(q *Request, m *agentQueued) error {
 	if err != nil {
 		return err
 	}
+	at := m.queuedAt
+	if at == nil {
+		at = intMsPtr(m.CreatedAt)
+	}
 	if err := q.db().QueuedMessagePut(q.ctx(), db.QueuedMessagePutParams{
 		ID:             m.ID,
 		SessionID:      m.SessionID,
@@ -731,7 +737,7 @@ func queuedMessagePut(q *Request, m *agentQueued) error {
 		SteerCommandID: strPtr(m.SteerCommandID),
 		SentBy:         strPtr(m.SentBy),
 		Source:         strPtr(m.Source),
-		CreatedAt:      intMsPtr(m.CreatedAt),
+		CreatedAt:      at,
 		Payload:        payload,
 	}); err != nil {
 		return err

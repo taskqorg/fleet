@@ -774,6 +774,9 @@ func threadEntries(q *Request, b *contract.ThreadEntriesRequest) (contract.Threa
 	if err := attachBoundaryResources(q, entries); err != nil {
 		return none, err
 	}
+	if err := attachAnswerReceipts(q, entries); err != nil {
+		return none, err
+	}
 	full := b.Full == nil || *b.Full
 	for _, e := range entries {
 		summarizeTool(e, full)
@@ -942,6 +945,9 @@ func threadBlocks(q *Request, b *contract.ThreadBlocksRequest) (contract.ThreadB
 	}
 	sort.Slice(entries, func(i, j int) bool { return cmpKey(entries[i].key(), entries[j].key()) < 0 })
 	if err := attachBoundaryResources(q, entries); err != nil {
+		return none, err
+	}
+	if err := attachAnswerReceipts(q, entries); err != nil {
 		return none, err
 	}
 	full := b.Full == nil || *b.Full

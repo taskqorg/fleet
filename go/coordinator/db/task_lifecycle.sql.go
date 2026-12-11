@@ -161,6 +161,38 @@ func (q *Queries) LostRunPublishingUnconfirmed(ctx context.Context, executionID 
 	return column_1, err
 }
 
+const sessionEarlierReply = `-- name: SessionEarlierReply :one
+SELECT EXISTS (
+ SELECT 1 FROM task_wake w JOIN question answer ON answer.id=w.source_id
+ LEFT JOIN question current ON current.id=$1::text
+ WHERE w.kind='reply' AND w.disposition IS NULL
+ AND (answer.session_id= $2 OR (answer.session_id IS NULL AND w.task_id=$3::text))
+ AND CASE WHEN current.id IS NOT NULL THEN
+    (answer.answered_at,answer.seq)<(current.answered_at,current.seq)
+   ELSE $4::timestamptz IS NULL OR answer.answered_at<$4::timestamptz
+ END
+)::boolean
+`
+
+type SessionEarlierReplyParams struct {
+	QuestionID *string
+	SessionID  *string
+	TaskID     *string
+	BeforeAt   pgtype.Timestamptz
+}
+
+func (q *Queries) SessionEarlierReply(ctx context.Context, arg SessionEarlierReplyParams) (bool, error) {
+	row := q.db.QueryRow(ctx, sessionEarlierReply,
+		arg.QuestionID,
+		arg.SessionID,
+		arg.TaskID,
+		arg.BeforeAt,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const staleLifecycleDecisions = `-- name: StaleLifecycleDecisions :many
 SELECT decision.id,decision.seq,decision.project_id,decision.reason,decision.close_problem_id FROM (
 SELECT q.id, q.project_id, q.seq, (CASE WHEN p.state='closed' THEN 'Recovery Problem closed: P-' || p.seq
@@ -811,6 +843,9 @@ func (q *Queries) TaskDeliveryReviewPublisher(ctx context.Context, arg TaskDeliv
 const taskDeliveryVerificationAdmit = `-- name: TaskDeliveryVerificationAdmit :exec
 INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
 VALUES ($1,$2,$3,$4,$5,$6)
+ON CONFLICT (verification_key,attempt) DO UPDATE SET execution_id=excluded.execution_id, deadline=excluded.deadline
+WHERE EXISTS (SELECT 1 FROM execution x WHERE x.id=task_delivery_verification.execution_id
+ AND x.state='cancelled' AND x.started_at IS NULL AND x.data->>'automaticStop'='superseded')
 `
 
 type TaskDeliveryVerificationAdmitParams struct {
@@ -835,7 +870,10 @@ func (q *Queries) TaskDeliveryVerificationAdmit(ctx context.Context, arg TaskDel
 }
 
 const taskDeliveryVerificationAttempts = `-- name: TaskDeliveryVerificationAttempts :many
-SELECT verification_key, task_id, project_id, execution_id, deadline, attempt FROM task_delivery_verification WHERE verification_key=$1 ORDER BY attempt
+SELECT v.verification_key, v.task_id, v.project_id, v.execution_id, v.deadline, v.attempt FROM task_delivery_verification v WHERE v.verification_key=$1
+ AND NOT EXISTS (SELECT 1 FROM execution x WHERE x.id=v.execution_id
+  AND x.state='cancelled' AND x.started_at IS NULL AND x.data->>'automaticStop'='superseded')
+ORDER BY v.attempt
 `
 
 func (q *Queries) TaskDeliveryVerificationAttempts(ctx context.Context, verificationKey string) ([]TaskDeliveryVerification, error) {
@@ -876,6 +914,24 @@ SELECT EXISTS (
 func (q *Queries) TaskDeliveryVerificationOwnsExecution(ctx context.Context, executionID string) (bool, error) {
 	row := q.db.QueryRow(ctx, taskDeliveryVerificationOwnsExecution, executionID)
 	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const taskDeliveryVerificationSuperseded = `-- name: TaskDeliveryVerificationSuperseded :one
+SELECT coalesce((SELECT x.id FROM task_delivery_verification v JOIN execution x ON x.id=v.execution_id
+ WHERE v.verification_key=$1 AND v.attempt=$2
+  AND x.state='cancelled' AND x.started_at IS NULL AND x.data->>'automaticStop'='superseded'), '')::text
+`
+
+type TaskDeliveryVerificationSupersededParams struct {
+	VerificationKey string
+	Attempt         int32
+}
+
+func (q *Queries) TaskDeliveryVerificationSuperseded(ctx context.Context, arg TaskDeliveryVerificationSupersededParams) (string, error) {
+	row := q.db.QueryRow(ctx, taskDeliveryVerificationSuperseded, arg.VerificationKey, arg.Attempt)
+	var column_1 string
 	err := row.Scan(&column_1)
 	return column_1, err
 }
@@ -1203,6 +1259,47 @@ func (q *Queries) TaskLandedProblems(ctx context.Context, arg TaskLandedProblems
 		return nil, err
 	}
 	return items, nil
+}
+
+const taskLatestReworkedDesign = `-- name: TaskLatestReworkedDesign :one
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE task_id=$1 AND state='answered' AND answer= $2
+ AND (data ? 'designOffer' OR data->'productChoice' ? 'unsealedArtifacts')
+ORDER BY seq DESC LIMIT 1
+`
+
+type TaskLatestReworkedDesignParams struct {
+	TaskID *string
+	Rework *string
+}
+
+func (q *Queries) TaskLatestReworkedDesign(ctx context.Context, arg TaskLatestReworkedDesignParams) (Question, error) {
+	row := q.db.QueryRow(ctx, taskLatestReworkedDesign, arg.TaskID, arg.Rework)
+	var i Question
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.ProjectID,
+		&i.TaskID,
+		&i.ExecutionID,
+		&i.SessionID,
+		&i.Text,
+		&i.Options,
+		&i.AskedBy,
+		&i.AskedAt,
+		&i.Answer,
+		&i.AnsweredBy,
+		&i.AnsweredAt,
+		&i.State,
+		&i.UpdatedAt,
+		&i.Data,
+		&i.Seq,
+		&i.Cause,
+		&i.AddressedTo,
+		&i.RequestID,
+		&i.Code,
+		&i.TombstonedAt,
+	)
+	return i, err
 }
 
 const taskLifecycleLock = `-- name: TaskLifecycleLock :exec
@@ -1931,6 +2028,46 @@ func (q *Queries) TaskRegistrationHasManagedReview(ctx context.Context, arg Task
 	return matched, err
 }
 
+const taskReplyBlockedByQuestion = `-- name: TaskReplyBlockedByQuestion :one
+SELECT EXISTS (
+ SELECT 1 FROM question other JOIN question answered ON answered.id= $1
+ WHERE other.task_id= $2 AND other.state='open' AND other.kind IN ('agent_question','operator_decision','secret')
+ AND NOT (other.session_id IS NOT DISTINCT FROM answered.session_id AND other.session_id IS NOT NULL
+  AND other.asked_at >= date_trunc('milliseconds',answered.answered_at) AND other.seq>answered.seq)
+)::boolean
+`
+
+type TaskReplyBlockedByQuestionParams struct {
+	QuestionID string
+	TaskID     *string
+}
+
+func (q *Queries) TaskReplyBlockedByQuestion(ctx context.Context, arg TaskReplyBlockedByQuestionParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskReplyBlockedByQuestion, arg.QuestionID, arg.TaskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const taskReplyOtherRunActive = `-- name: TaskReplyOtherRunActive :one
+SELECT EXISTS (
+ SELECT 1 FROM execution e WHERE e.task_id= $1 AND e.session_id IS DISTINCT FROM $2::text
+ AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL
+)::boolean
+`
+
+type TaskReplyOtherRunActiveParams struct {
+	TaskID    *string
+	SessionID string
+}
+
+func (q *Queries) TaskReplyOtherRunActive(ctx context.Context, arg TaskReplyOtherRunActiveParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskReplyOtherRunActive, arg.TaskID, arg.SessionID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskReplyRecoveryBlocked = `-- name: TaskReplyRecoveryBlocked :one
 SELECT EXISTS (
  SELECT 1 FROM task_wake w JOIN question qq ON qq.id=w.source_id
@@ -2596,7 +2733,7 @@ func (q *Queries) TaskWakeDue(ctx context.Context, arg TaskWakeDueParams) ([]Tas
 }
 
 const taskWakeFinish = `-- name: TaskWakeFinish :exec
-UPDATE task_wake SET disposition=$2 WHERE id=$1
+UPDATE task_wake SET disposition=$2,wait_reason=NULL WHERE id=$1
 `
 
 type TaskWakeFinishParams struct {
@@ -2610,7 +2747,7 @@ func (q *Queries) TaskWakeFinish(ctx context.Context, arg TaskWakeFinishParams) 
 }
 
 const taskWakeForAction = `-- name: TaskWakeForAction :one
-SELECT id, kind, source_id, task_id, project_id, revision, created_at, next_attempt_at, attempts, last_error, disposition, cursor_id FROM task_wake WHERE task_id=$1 AND disposition IS NULL
+SELECT id, kind, source_id, task_id, project_id, revision, created_at, next_attempt_at, attempts, last_error, disposition, cursor_id, wait_reason FROM task_wake WHERE task_id=$1 AND disposition IS NULL
 ORDER BY (kind='reply') DESC,next_attempt_at,id LIMIT 1
 `
 
@@ -2630,12 +2767,13 @@ func (q *Queries) TaskWakeForAction(ctx context.Context, taskID *string) (TaskWa
 		&i.LastError,
 		&i.Disposition,
 		&i.CursorID,
+		&i.WaitReason,
 	)
 	return i, err
 }
 
 const taskWakeGet = `-- name: TaskWakeGet :one
-SELECT id, kind, source_id, task_id, project_id, revision, created_at, next_attempt_at, attempts, last_error, disposition, cursor_id FROM task_wake WHERE id=$1 FOR UPDATE
+SELECT id, kind, source_id, task_id, project_id, revision, created_at, next_attempt_at, attempts, last_error, disposition, cursor_id, wait_reason FROM task_wake WHERE id=$1 FOR UPDATE
 `
 
 func (q *Queries) TaskWakeGet(ctx context.Context, id string) (TaskWake, error) {
@@ -2654,6 +2792,7 @@ func (q *Queries) TaskWakeGet(ctx context.Context, id string) (TaskWake, error) 
 		&i.LastError,
 		&i.Disposition,
 		&i.CursorID,
+		&i.WaitReason,
 	)
 	return i, err
 }
@@ -2712,7 +2851,12 @@ func (q *Queries) TaskWakeQuestionTask(ctx context.Context, id string) (*string,
 }
 
 const taskWakeReadAnswer = `-- name: TaskWakeReadAnswer :exec
-UPDATE task_wake SET disposition='read by asking session' WHERE id=$1 AND kind='reply' AND disposition IS NULL
+WITH seen AS (
+ UPDATE task_wake w SET disposition='read by asking session',wait_reason=NULL
+ WHERE w.id=$1 AND w.kind='reply' AND (w.disposition IS NULL OR w.disposition='ordinary message recorded') RETURNING w.id
+)
+UPDATE queued_message m SET state='cancelled' FROM seen
+WHERE m.request_id=seen.id AND m.source='wake' AND m.state='queued'
 `
 
 func (q *Queries) TaskWakeReadAnswer(ctx context.Context, id string) error {
@@ -2756,4 +2900,18 @@ func (q *Queries) TaskWakeReplyTarget(ctx context.Context, arg TaskWakeReplyTarg
 	var i TaskWakeReplyTargetRow
 	err := row.Scan(&i.SessionID, &i.ExecutionID)
 	return i, err
+}
+
+const taskWakeWait = `-- name: TaskWakeWait :exec
+UPDATE task_wake SET wait_reason= $2 WHERE id=$1
+`
+
+type TaskWakeWaitParams struct {
+	ID     string
+	Reason *string
+}
+
+func (q *Queries) TaskWakeWait(ctx context.Context, arg TaskWakeWaitParams) error {
+	_, err := q.db.Exec(ctx, taskWakeWait, arg.ID, arg.Reason)
+	return err
 }

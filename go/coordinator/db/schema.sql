@@ -1822,7 +1822,8 @@ CREATE TABLE task_wake (
   "attempts" integer NOT NULL,
   "last_error" text,
   "disposition" text,
-  "cursor_id" text
+  "cursor_id" text,
+  "wait_reason" text
 );
 CREATE TABLE telegram_history (
   "id" text NOT NULL,

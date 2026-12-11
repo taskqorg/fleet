@@ -114,7 +114,7 @@ func (q *Queries) AgentQuestions(ctx context.Context, arg AgentQuestionsParams) 
 
 const questionAnswer = `-- name: QuestionAnswer :exec
 UPDATE question SET state='answered',answer=$1,answered_by=$2,
- answered_at=CASE WHEN $3::boolean THEN now() ELSE $4 END WHERE id=$5
+ answered_at=CASE WHEN $3::boolean THEN clock_timestamp() ELSE $4 END WHERE id=$5
 `
 
 type QuestionAnswerParams struct {
@@ -134,6 +134,72 @@ func (q *Queries) QuestionAnswer(ctx context.Context, arg QuestionAnswerParams) 
 		arg.ID,
 	)
 	return err
+}
+
+const questionAnswerReceipts = `-- name: QuestionAnswerReceipts :many
+SELECT question.id, coalesce(question.data->>'reworkNote','')::text AS rework_note,
+ e.started_at AS delivered_at,
+ coalesce(nullif(e.profile_id,''),nullif(origin.profile_id,''),nullif(origin.harness,''),'agent')::text AS agent,
+ coalesce(CASE
+  WHEN e.id IS NOT NULL THEN coalesce(nullif(e.data->>'waitDetail',''),e.wait_reason::text,
+   CASE WHEN e.state IN ('failed','cancelled') THEN 'reply run ended before starting' ELSE 'host placement' END)
+  WHEN w.disposition IN ('read by asking session','design selection advances implementation') THEN w.disposition
+  WHEN qm.state IN ('failed','cancelled') THEN coalesce(nullif(qm.payload->>'error',''),'reply requires recovery')
+  WHEN qm.id IS NOT NULL THEN coalesce(nullif(qm.payload->>'error',''),'earlier conversation work')
+  WHEN w.id IS NOT NULL THEN coalesce(w.wait_reason,w.disposition,w.last_error,'reply scheduling')
+  ELSE 'decision recorded'
+ END,'delivery state unavailable')::text AS status
+FROM question
+LEFT JOIN task_wake w ON w.id='reply:'||question.id
+LEFT JOIN LATERAL (
+ SELECT m.execution_id FROM message m WHERE m.request_id='reply:'||question.id AND m.source='wake' AND m.tombstoned_at IS NULL
+ AND (question.session_id=m.session_id OR (question.session_id IS NULL AND EXISTS (
+  SELECT 1 FROM session s WHERE s.id=m.session_id AND s.task_id=question.task_id)))
+ ORDER BY m.seq LIMIT 1
+) message ON true
+LEFT JOIN execution e ON e.id=message.execution_id AND e.tombstoned_at IS NULL
+LEFT JOIN execution origin ON origin.id=question.execution_id
+LEFT JOIN LATERAL (
+ SELECT m.id,m.state,m.payload FROM queued_message m WHERE m.request_id='reply:'||question.id AND m.source='wake' AND m.tombstoned_at IS NULL
+ AND (question.session_id=m.session_id OR (question.session_id IS NULL AND EXISTS (
+  SELECT 1 FROM session s WHERE s.id=m.session_id AND s.task_id=question.task_id)))
+ ORDER BY m.seq LIMIT 1
+) qm ON true
+WHERE question.id=ANY($1::text[]) AND question.state='answered'
+`
+
+type QuestionAnswerReceiptsRow struct {
+	ID          string
+	ReworkNote  string
+	DeliveredAt *time.Time
+	Agent       string
+	Status      string
+}
+
+func (q *Queries) QuestionAnswerReceipts(ctx context.Context, ids []string) ([]QuestionAnswerReceiptsRow, error) {
+	rows, err := q.db.Query(ctx, questionAnswerReceipts, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []QuestionAnswerReceiptsRow
+	for rows.Next() {
+		var i QuestionAnswerReceiptsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ReworkNote,
+			&i.DeliveredAt,
+			&i.Agent,
+			&i.Status,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const questionExists = `-- name: QuestionExists :one

@@ -92,12 +92,18 @@ export type AnswerIO<R = unknown> = {
   answer: (questionId: string, answer: string, onUnknown: () => void, reworkNote?: string) => Promise<R>;
   addKey: (questionId: string, connection: string, value: string) => Promise<unknown>;
 };
-type Outcome<R> = { retry?: () => Promise<void>; attempted?: string; answering?: string; unknown?: boolean; error?: string; answered?: { answer: string; at: number; by?: string; reply?: R } };
+export type AnswerReceipt = { reworkNote?: string; answerDelivery?: string };
+
+export function answerReceiptText(receipt: AnswerReceipt) {
+  return ` · ${receipt.reworkNote ? `“${receipt.reworkNote}”` : 'no note'} · ${receipt.answerDelivery ?? 'delivery state unavailable'}`;
+}
+
+type Outcome<R> = { retry?: () => Promise<void>; attempted?: string; answering?: string; unknown?: boolean; error?: string; answered?: { answer: string; at: number; by?: string; reply?: R } & AnswerReceipt };
 export type Answers<R = unknown> = {
   /** The label on its way, while the write is pending. */
   answering: (id: string) => string | undefined;
   /** The answer given here, once the write returned; `reply` is the stored question row. */
-  answered: (id: string) => { answer: string; at: number; by?: string; reply?: R } | undefined;
+  answered: (id: string) => Outcome<R>['answered'];
   /** What the person reads about the write: offline, outcome unknown (retrying), or the refusal. */
   note: (id: string) => string | undefined;
   retry: (id: string, only?: string, blocked?: readonly string[]) => (() => Promise<void>) | undefined;
@@ -124,11 +130,13 @@ export function useAnswer<R = unknown>(io: AnswerIO<R>): Answers<R> {
         unknown = true;
         put(q.id, { answering: label, unknown });
       });
-      const record = reply as { answer?: string; answeredAt?: string; answeredBy?: string } | undefined;
+      const record = reply as ({ answer?: string; answeredAt?: string; answeredBy?: string } & AnswerReceipt) | undefined;
       put(q.id, { answered: {
         answer: record?.answer ?? label,
         at: record?.answeredAt ? Date.parse(record.answeredAt) : Date.now(),
         ...(record?.answeredBy ? { by: record.answeredBy } : {}),
+        ...(record?.reworkNote ? { reworkNote: record.reworkNote } : {}),
+        ...(record?.answerDelivery ? { answerDelivery: record.answerDelivery } : {}),
         reply,
       } });
     } catch (e) {

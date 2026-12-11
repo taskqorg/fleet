@@ -341,23 +341,39 @@ func TestTaskQuestionWakeReplay(t *testing.T) {
 				lifecycleSQL(t, e, `INSERT INTO queued_message(id,session_id,task_id,request_id,text,state,execution_id)
 					VALUES($1,$2,$3,$1,'existing steer','steering',$4)`, steer, sid, taskID, run)
 				runLifecycleWake(t, e, "reply:"+qid, now)
-				check(0, nil)
+				check(0, ptr("ordinary message recorded"))
 				if tc.read {
 					e.opInto(t, "ask", doc{"executionId": run, "resume": qid}, e.ownerHeaders(), &map[string]any{})
 					check(0, ptr("read by asking session"))
+					var view struct {
+						Queued []struct{ RequestID string }
+					}
+					e.opInto(t, "session_get", doc{"sessionId": sid}, e.ownerHeaders(), &view)
+					for _, message := range view.Queued {
+						if message.RequestID == "reply:"+qid {
+							t.Fatal("The answer read by the asking session still appears in its queue")
+						}
+					}
 					answer()
 					check(0, ptr("read by asking session"))
 					return
 				}
 				lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE id=$1", run)
-				runLifecycleWake(t, e, "reply:"+qid, now.Add(6*time.Second))
-				check(0, nil)
 				lifecycleSQL(t, e, "UPDATE queued_message SET state='cancelled' WHERE id=$1", steer)
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					return agentPromoteOnly(q, sid)
+				}); err != nil {
+					t.Fatal(err)
+				}
+				check(1, ptr("ordinary message recorded"))
+				answer()
+				check(1, ptr("ordinary message recorded"))
+			} else {
+				runLifecycleWake(t, e, "reply:"+qid, now)
+				check(1, ptr("ordinary message admitted"))
+				answer()
+				check(1, ptr("ordinary message admitted"))
 			}
-			runLifecycleWake(t, e, "reply:"+qid, now.Add(12*time.Second))
-			check(1, ptr("ordinary message admitted"))
-			answer()
-			check(1, ptr("ordinary message admitted"))
 			if !tc.busy {
 				// A legacy receipt remains proof even after the asking session is archived.
 				lifecycleSQL(t, e, "UPDATE session SET archived_at=now() WHERE id=$1", sid)
@@ -2266,7 +2282,7 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 		{name: "pre-merge abandoned", policy: "{}", abandoned: true, want: "complete"},
 		{name: "human acceptance", policy: `{"acceptance":"human"}`, abandoned: true, want: "offer"},
 		{name: "requires artifacts", policy: `{"artifacts":["report.txt"]}`, want: "recovery"},
-		{name: "installed result precedes expired reply", policy: "{}", pendingReply: true, want: "complete"},
+		{name: "installed result waits for pending owner answer", policy: "{}", pendingReply: true, want: "pending_reply"},
 		{name: "later binding failure with expired lease", policy: `{"liveCheck":"Read installed status"}`, bindingFailure: true, want: "recovery"},
 		{name: "refused mandatory artifact", policy: `{"artifacts":["report.txt"]}`, refusedArtifact: true, want: "recovery"},
 		{name: "refused mandatory artifact before abandoned tail", policy: "{}", refusedArtifact: true, tail: true, abandoned: true, want: "recovery"},
@@ -2323,10 +2339,12 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 			if tc.bindingFailure {
 				lifecycleSQL(t, e, `UPDATE execution SET state='failed',started_at=NULL,problem=$2,data='{}' WHERE id=$1`, run, nativeBindingPreparationFailure)
 			}
+			var reply string
 			if tc.pendingReply {
-				reply := newID()
-				lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,session_id,text,state,answer,answered_at)
-					VALUES($1,'agent_question',$2,$3,$4,'Invented retained answer','answered','Proceed',now())`, reply, project, id, sid)
+				reply = newID()
+				lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,session_id,execution_id,asked_by,text,state,answer,answered_by,answered_at)
+					VALUES($1,'agent_question',$2,$3,$4,$5,'execution:'||$5,'Invented retained answer','answered','Proceed',$6,now())`,
+					reply, project, id, sid, run, testOwnerEmail)
 				lifecycleSQL(t, e, `INSERT INTO task_wake(id,kind,source_id,task_id,project_id) VALUES('reply:'||$1,'reply',$1,$2,$3)`,
 					reply, id, project)
 			}
@@ -2371,6 +2389,16 @@ func TestInstalledDeliverySupersedesPreMergeRecovery(t *testing.T) {
 				t.Fatalf("retained recovery Problems = %d, post-merge = %t", oldProblems, tc.postMerge)
 			}
 			switch tc.want {
+			case "pending_reply":
+				if state == "completed" || offers != 0 || attempts != 0 {
+					t.Fatalf("state %s offers %d attempts %d before reply delivery", state, offers, attempts)
+				}
+				runLifecycleWake(t, e, "reply:"+reply, now.Add(3*time.Second))
+				var input string
+				if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT text FROM message WHERE session_id=$1 AND request_id=$2", sid, "reply:"+reply).Scan(&input); err != nil ||
+					!strings.HasSuffix(input, "\nProceed") {
+					t.Fatalf("installed task reply input %q: %v", input, err)
+				}
 			case "complete":
 				if state != "completed" || offers != 0 || attempts != 0 {
 					t.Fatalf("state %s offers %d attempts %d", state, offers, attempts)
@@ -2432,6 +2460,51 @@ func installedRecoveryTestPR(session string, merged time.Time) deliveryMergedPR 
 		MergedAt: merged.Format(time.RFC3339), DeliveredAt: merged.Add(time.Minute).Format(time.RFC3339),
 		Delivered: true, Stage: "installed", ReleaseCovered: true, Release: "v1.261207.1",
 		InstalledOn: []taskDeliveryHostProof{{Target: "coordinator", Version: "1.261207.1"}},
+	}
+}
+
+func TestInstalledVerificationResumesAfterOwnerInput(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	id, sid, run := newID(), newID(), newID()
+	now := time.Now().UTC()
+	pr := installedRecoveryTestPR(sid, now.Add(-10*time.Minute))
+	lifecycleSQL(t, e, `INSERT INTO task(id,title,project_id,state,wait_reason,directed_by,completion_requirements)
+		VALUES($1,$1,$2,'waiting','awaiting result',$3,'{"liveCheck":"Read installed status"}')`, id, project, testOwnerEmail)
+	lifecycleSQL(t, e, "INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,$3,$4)", sid, id, project, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,ended_at)
+		VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,$5,$6)`, run, id, sid, project, testOwnerEmail, now.Add(-time.Minute))
+	write := func(fn func(*Request) error) {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(func(q *Request) error {
+		task, err := taskLoad(q, id)
+		if err != nil {
+			return err
+		}
+		return retainTaskDelivery(q, task, pr)
+	})
+	wake := "task:" + id
+	runLifecycleWake(t, e, wake, now.Add(time.Second))
+	var first string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT execution_id FROM task_delivery_verification WHERE task_id=$1 AND attempt=1", id).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	e.opInto(t, "message_send", doc{"sessionId": sid, "requestId": "owner-before-check", "text": "Check the owner context first."}, e.ownerHeaders(), &doc{})
+	write(func(q *Request) error { return e.app.dispatchOne(q, first, nil, "", &dispatchStalls{}) })
+	write(func(q *Request) error { return agentPromoteOnly(q, sid) })
+	lifecycleSQL(t, e, `UPDATE execution x SET state='succeeded',observation='confirmed',started_at=$2,ended_at=$2
+		FROM message m WHERE m.execution_id=x.id AND m.session_id=$1 AND m.request_id='owner-before-check'`, sid, now.Add(2*time.Second))
+	runLifecycleWake(t, e, wake, now.Add(15*time.Second))
+	var second, oldState string
+	var attempt int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT v.execution_id,v.attempt,x.state FROM task_delivery_verification v
+		JOIN execution x ON x.id=$2 WHERE v.task_id=$1`, id, first).Scan(&second, &attempt, &oldState); err != nil ||
+		first == second || attempt != 1 || oldState != "cancelled" {
+		t.Fatalf("verification first=%q next=%q attempt=%d original state=%q (%v)", first, second, attempt, oldState, err)
 	}
 }
 

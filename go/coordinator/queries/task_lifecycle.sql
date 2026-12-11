@@ -43,14 +43,42 @@ SELECT id,revision,attempts,next_attempt_at FROM task_wake
 WHERE disposition IS NULL AND next_attempt_at<=sqlc.arg(due_at)
 ORDER BY next_attempt_at,id LIMIT $1;
 
+-- name: TaskWakeWait :exec
+UPDATE task_wake SET wait_reason= @reason WHERE id=$1;
+
+-- name: SessionEarlierReply :one
+SELECT EXISTS (
+ SELECT 1 FROM task_wake w JOIN question answer ON answer.id=w.source_id
+ LEFT JOIN question current ON current.id=sqlc.narg(question_id)::text
+ WHERE w.kind='reply' AND w.disposition IS NULL
+ AND (answer.session_id= @session_id OR (answer.session_id IS NULL AND w.task_id=sqlc.narg(task_id)::text))
+ AND CASE WHEN current.id IS NOT NULL THEN
+    (answer.answered_at,answer.seq)<(current.answered_at,current.seq)
+   ELSE sqlc.narg(before_at)::timestamptz IS NULL OR answer.answered_at<sqlc.narg(before_at)::timestamptz
+ END
+)::boolean;
+
+-- name: TaskReplyBlockedByQuestion :one
+SELECT EXISTS (
+ SELECT 1 FROM question other JOIN question answered ON answered.id= @question_id
+ WHERE other.task_id= @task_id AND other.state='open' AND other.kind IN ('agent_question','operator_decision','secret')
+ AND NOT (other.session_id IS NOT DISTINCT FROM answered.session_id AND other.session_id IS NOT NULL
+  AND other.asked_at >= date_trunc('milliseconds',answered.answered_at) AND other.seq>answered.seq)
+)::boolean;
+
 -- name: TaskWakeGet :one
 SELECT * FROM task_wake WHERE id=$1 FOR UPDATE;
 
 -- name: TaskWakeFinish :exec
-UPDATE task_wake SET disposition=sqlc.arg(disposition) WHERE id=$1;
+UPDATE task_wake SET disposition=sqlc.arg(disposition),wait_reason=NULL WHERE id=$1;
 
 -- name: TaskWakeReadAnswer :exec
-UPDATE task_wake SET disposition='read by asking session' WHERE id=$1 AND kind='reply' AND disposition IS NULL;
+WITH seen AS (
+ UPDATE task_wake w SET disposition='read by asking session',wait_reason=NULL
+ WHERE w.id=$1 AND w.kind='reply' AND (w.disposition IS NULL OR w.disposition='ordinary message recorded') RETURNING w.id
+)
+UPDATE queued_message m SET state='cancelled' FROM seen
+WHERE m.request_id=seen.id AND m.source='wake' AND m.state='queued';
 
 -- name: TaskWakeDependents :many
 SELECT d.task_id FROM task_dependency d
@@ -354,10 +382,21 @@ ORDER BY a.seq DESC LIMIT 1;
 
 -- name: TaskDeliveryVerificationAdmit :exec
 INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
-VALUES ($1,$2,$3,$4,$5,$6);
+VALUES ($1,$2,$3,$4,$5,$6)
+ON CONFLICT (verification_key,attempt) DO UPDATE SET execution_id=excluded.execution_id, deadline=excluded.deadline
+WHERE EXISTS (SELECT 1 FROM execution x WHERE x.id=task_delivery_verification.execution_id
+ AND x.state='cancelled' AND x.started_at IS NULL AND x.data->>'automaticStop'='superseded');
 
 -- name: TaskDeliveryVerificationAttempts :many
-SELECT * FROM task_delivery_verification WHERE verification_key=$1 ORDER BY attempt;
+SELECT v.* FROM task_delivery_verification v WHERE v.verification_key=$1
+ AND NOT EXISTS (SELECT 1 FROM execution x WHERE x.id=v.execution_id
+  AND x.state='cancelled' AND x.started_at IS NULL AND x.data->>'automaticStop'='superseded')
+ORDER BY v.attempt;
+
+-- name: TaskDeliveryVerificationSuperseded :one
+SELECT coalesce((SELECT x.id FROM task_delivery_verification v JOIN execution x ON x.id=v.execution_id
+ WHERE v.verification_key=$1 AND v.attempt=$2
+  AND x.state='cancelled' AND x.started_at IS NULL AND x.data->>'automaticStop'='superseded'), '')::text;
 
 -- name: TaskFixtureRecheckDecision :one
 SELECT * FROM question WHERE id=sqlc.arg(id) AND task_id=sqlc.arg(task_id)
@@ -1004,3 +1043,14 @@ WHERE p.cause='delivery-verification-gap:'||sqlc.arg(task_id)::text
  AND p.data->>'taskId'=sqlc.arg(task_id)::text AND p.data->>'liveCheck'=sqlc.arg(verification_key)::text
  AND p.opened_at>=sqlc.arg(installed_at)::timestamptz AND nullif(btrim(p.data->>'reason'), '') IS NOT NULL
  AND (nullif(p.data->>'executionId', '') IS NULL OR e.id IS NOT NULL);
+
+-- name: TaskReplyOtherRunActive :one
+SELECT EXISTS (
+ SELECT 1 FROM execution e WHERE e.task_id= @task_id AND e.session_id IS DISTINCT FROM sqlc.arg(session_id)::text
+ AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL
+)::boolean;
+
+-- name: TaskLatestReworkedDesign :one
+SELECT * FROM question WHERE task_id=$1 AND state='answered' AND answer= @rework
+ AND (data ? 'designOffer' OR data->'productChoice' ? 'unsealedArtifacts')
+ORDER BY seq DESC LIMIT 1;

@@ -116,6 +116,13 @@ export function useThread(keyInput: MaybeAccessor<ThreadKey | null>, target?: ()
     if (g !== gen || !currentKey) return;
     for (const c of cs) if (follow.task && c.kind === 'execution' && c.taskId === follow.task && c.sessionId) follow.sessions.add(c.sessionId);
     const rows = cs.filter(c => touches(c, follow.sessions, follow.task)).map(c => ({ kind: c.kind, id: c.id }));
+    if (rows.some(row => row.kind === 'execution')) {
+      for (const block of currentWin?.blocks ?? []) {
+        if (block.kind === 'question' && block.state === 'answered' && block.answerDelivery?.startsWith('waiting:')) {
+          rows.push({ kind: 'question', id: block.questionId });
+        }
+      }
+    }
     if (!rows.length) return;
     const r = await op('thread_blocks', { key: currentWin?.key ?? currentKey, rows, full: false });
     if (g === gen) apply(w => fed(w, r.entries, r.removed));

@@ -2342,6 +2342,7 @@ type TaskWake struct {
 	LastError     *string
 	Disposition   *string
 	CursorID      *string
+	WaitReason    *string
 }
 
 type TelegramHistory struct {

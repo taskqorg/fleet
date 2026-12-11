@@ -625,11 +625,21 @@ func settleTask(q *Request, id, target string) (string, error) {
 func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 	id := t.ID
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
-	if err != nil || pending {
+	if err != nil || pending && !needsDesignSelection(t) {
 		return "", err
+	}
+	if pending {
+		// A selected design can wait for its implementation while the selection reply is queued.
+		active, err := q.db().TaskPendingWork(q.ctx(), db.TaskPendingWorkParams{TaskID: &id})
+		if err != nil || active {
+			return "", err
+		}
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
 	if errors.Is(err, pgx.ErrNoRows) {
+		if pending {
+			return "", nil
+		}
 		if started {
 			return awaitingRecovery, nil
 		}
@@ -646,8 +656,15 @@ func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 	if retired, err := designRetiredSession(q, t, deref(latest.SessionID)); retired || err != nil {
 		return awaitingImplementation, err
 	}
-	if latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || latest.Outcome == "failed" ||
-		(latest.Kind != db.ExecutionKindAgentRun && latest.Kind != db.ExecutionKindPipelineRun) {
+	successful := latest.State == db.ExecutionStateSucceeded && latest.Observation == db.ObservationConfirmed &&
+		latest.Outcome != "failed" && (latest.Kind == db.ExecutionKindAgentRun || latest.Kind == db.ExecutionKindPipelineRun)
+	if successful && designStageExecution(latest) {
+		return awaitingImplementation, nil
+	}
+	if pending {
+		return "", nil
+	}
+	if !successful {
 		offers, err := q.db().TaskOpenAcceptances(q.ctx(), &id)
 		if err != nil {
 			return "", err
@@ -658,9 +675,6 @@ func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 			return awaitingResult, nil
 		}
 		return awaitingRecovery, nil
-	}
-	if designStageExecution(latest) {
-		return awaitingImplementation, nil
 	}
 	req, err := taskAcceptancePolicy(t)
 	if err == nil {
@@ -2157,6 +2171,16 @@ func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []stri
 	if err != nil {
 		return nil, err
 	}
+	ids := make([]string, 0, len(rs))
+	for _, r := range rs {
+		if r.State == "answered" {
+			ids = append(ids, r.ID)
+		}
+	}
+	receipts, err := answerReceipts(q, ids)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]contract.QuestionRow, 0, len(rs))
 	for _, r := range rs {
 		if string(r.ArtifactIds) == "null" {
@@ -2172,6 +2196,9 @@ func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []stri
 		row := contract.QuestionRow{ChoiceCard: choice, Id: r.ID, Code: r.Code, Kind: contract.QuestionKind(r.Kind), ProjectId: r.ProjectID, TaskId: r.TaskID, ExecutionId: r.ExecutionID,
 			SessionId: r.SessionID, Text: decisionCardCopy(r.Text), Options: rawJSON(r.Options), AskedBy: r.AskedBy, AskedAt: timeText(r.AskedAt), Answer: r.Answer, AnsweredBy: r.AnsweredBy,
 			AnsweredAt: optTime(r.AnsweredAt), State: r.State, ArtifactIds: r.ArtifactIds, Acceptance: contexts[r.ID], Cause: r.Cause, ReworkNote: optStr(r.ReworkNote), UnansweredReason: optStr(r.UnansweredReason), AddressedTo: strPtr(r.AddressedTo)}
+		if receipt, ok := receipts[r.ID]; ok {
+			row.AnswerDelivery = ptr(answerDelivery(receipt))
+		}
 		if r.RetiredRecoveryOffer {
 			row.AnswerEligibility = ptr("unavailable")
 		} else if row.State == "open" {
@@ -3306,8 +3333,8 @@ func init() {
 			if err := json.Unmarshal(row.Data, &data); err != nil {
 				return none, err
 			}
-			note := strings.TrimSpace(*r.ReworkNote)
-			if answer != designRework || note == "" || len([]rune(note)) > 4000 || data.ProductChoice == nil && data.DesignOffer == nil && (data.Approval == nil || data.Approval.Action != serviceGrantApproval) {
+			note := *r.ReworkNote
+			if answer != designRework || strings.TrimSpace(note) == "" || len([]rune(note)) > 4000 || data.ProductChoice == nil && data.DesignOffer == nil && (data.Approval == nil || data.Approval.Action != serviceGrantApproval) {
 				return none, fail(400, "A reworkNote must accompany Rework on a product or design choice and contain up to 4000 characters")
 			}
 			if row.State == db.QuestionStateAnswered && questionAnswerWithReworkNote(row) != designRework+"\n"+note {

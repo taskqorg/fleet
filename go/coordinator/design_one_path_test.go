@@ -320,3 +320,239 @@ func TestDesignReworkReachesDesignerWithoutPicturesRequest(t *testing.T) {
 		})
 	}
 }
+
+// T-FLT-858: owner input must get ahead of recovery, and a later card from the same conversation cannot hold it.
+func TestDesignOwnerInputPrecedesTaskWake(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	fleetDesignProject(t, e)
+	task, session, designer, picture := designStageTask(t, e, "Order owner words")
+	qid := postDesignCard(t, e, designer, picture)
+	lifecycleSQL(t, e, "UPDATE execution SET state='running',ended_at=NULL WHERE id=$1", designer)
+	const note, chat = "  Keep the title.\nChange spacing.  ", "Start with the header."
+	headers := e.ownerHeaders()
+	var stored contract.QuestionRow
+	e.opInto(t, "questions_answer", doc{"questionId": qid, "answer": designRework, "reworkNote": note}, headers, &stored)
+	if deref(stored.ReworkNote) != note || !strings.HasPrefix(deref(stored.AnswerDelivery), "waiting:") {
+		t.Fatalf("answer response did not retain the note and receipt: %+v", stored)
+	}
+	e.opInto(t, "message_send", doc{"sessionId": session, "requestId": "owner-chat", "text": chat}, headers, &doc{})
+
+	now := time.Now().Add(time.Second)
+	runLifecycleWake(t, e, "task:"+task.Id, now)
+	var disposition, wait *string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT disposition,wait_reason FROM task_wake WHERE id=$1", "task:"+task.Id).Scan(&disposition, &wait); err != nil ||
+		disposition != nil || deref(wait) != "pending owner answer" {
+		t.Fatalf("task wake ran past owner input: disposition %v, wait %v, error %v", disposition, wait, err)
+	}
+
+	// A later withdrawn card must not hide the last rework target.
+	lifecycleSQL(t, e, `INSERT INTO question (id,kind,project_id,task_id,text,state,data)
+		SELECT $1,kind,project_id,task_id,'Withdrawn draft','withdrawn',data FROM question WHERE id=$2`, newID(), qid)
+	// Ask another card after the answer; the same retained draft should be flagged while remaining answerable.
+	newer := newID()
+	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,project_id,task_id,session_id,profile_id)
+		VALUES ($1,'agent_run','succeeded','confirmed','fleet',$2,$3,$4)`, newer, task.Id, session, designProfileID)
+	repost := postDesignCard(t, e, newer, picture)
+	var rows contract.QuestionsListReply
+	e.opInto(t, "questions_list", doc{"questionId": repost}, headers, &rows)
+	if len(rows.Questions) != 1 || rows.Questions[0].State != "open" || rows.Questions[0].ChoiceCard == nil ||
+		deref(rows.Questions[0].ChoiceCard.SamePicturesAs) != deref(stored.Code) {
+		t.Fatalf("identical repost should keep its open card with the prior question code: %+v", rows)
+	}
+
+	rid := "reply:" + qid
+	runLifecycleWake(t, e, rid, now)
+	var queuedText string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT text FROM queued_message WHERE request_id=$1 AND state='queued'", rid).Scan(&queuedText); err != nil ||
+		!strings.HasSuffix(queuedText, designRework+"\n"+note) {
+		t.Fatalf("reply did not queue verbatim while busy and a newer card is open: %q, %v", queuedText, err)
+	}
+	e.opInto(t, "questions_list", doc{"questionId": qid}, headers, &rows)
+	if len(rows.Questions) != 1 || deref(rows.Questions[0].AnswerDelivery) != "waiting: conversation busy" {
+		t.Fatalf("after a reload, expected the conversation wait: %+v", rows)
+	}
+
+	lifecycleSQL(t, e, "UPDATE execution SET state='succeeded',ended_at=now() WHERE id=$1", designer)
+	promote := func() {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			return agentPromoteOnly(q, session)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	promote()
+	lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',started_at=now(),ended_at=now()
+		WHERE id=(SELECT execution_id FROM message WHERE request_id=$1 AND session_id=$2)`, rid, session)
+	promote()
+
+	var requests, texts []string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT array_agg(request_id ORDER BY seq),array_agg(text ORDER BY seq)
+		FROM message WHERE session_id=$1`, session).Scan(&requests, &texts); err != nil ||
+		len(requests) != 2 || requests[0] != rid || requests[1] != "owner-chat" || texts[0] != queuedText || texts[1] != chat {
+		t.Fatalf("message order or text changed: %v, %q, %v", requests, texts, err)
+	}
+	e.opInto(t, "questions_list", doc{"questionId": qid}, headers, &rows)
+	if len(rows.Questions) != 1 || !strings.HasPrefix(deref(rows.Questions[0].AnswerDelivery), "delivered to ") ||
+		deref(rows.Questions[0].ReworkNote) != note {
+		t.Fatalf("delivered receipt unavailable after reload: %+v", rows)
+	}
+}
+
+func TestDesignReworkTelegramPreservesDesignerInput(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	fleetDesignProject(t, e)
+	const note = "  Keep title & icon.\nRework spacing.  "
+	for _, viaTelegram := range []bool{false, true} {
+		task, session, designer, picture := designStageTask(t, e, "Compare web and Telegram rework")
+		qid := postDesignCard(t, e, designer, picture)
+		headers := e.ownerHeaders()
+		if viaTelegram {
+			owner := e.app.peopleSnapshot().person(testOwnerEmail)
+			var claim kitClaim
+			if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
+				telegramAnswer(q, &claim, owner, qid, note, tgAnswerAt{replied: true, email: owner.Email})
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if got := claim.Call(e.ctx).(tgDelivered); got.err != nil {
+				t.Fatal(got.err)
+			}
+		} else {
+			e.opInto(t, "questions_answer", doc{"questionId": qid, "answer": designRework, "reworkNote": note}, headers, &contract.QuestionRow{})
+		}
+		rid := "reply:" + qid
+		runLifecycleWake(t, e, rid, time.Now().Add(time.Second))
+		var input string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT e.data->'dispatch'->>'input' FROM message m JOIN execution e ON e.id=m.execution_id
+			WHERE m.session_id=$1 AND m.request_id=$2 AND e.task_id=$3`, session, rid, task.Id).Scan(&input); err != nil ||
+			input != questionReplyText(qid, "Use this layout?", designRework+"\n"+note) {
+			t.Fatalf("rework via Telegram=%t had designer input %q (%v)", viaTelegram, input, err)
+		}
+	}
+}
+
+// A wake already preparing must yield. An earlier chat keeps its place within the answer's millisecond,
+// and stopping that chat's run leaves the saved owner answer available for the next turn.
+func TestOwnerInputSupersedesPreparingWakeAndSurvivesStop(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	fleetDesignProject(t, e)
+	task, session, designer, picture := designStageTask(t, e, "Wait for capacity")
+	qid := postDesignCard(t, e, designer, picture)
+	wakeID, wakeText := "design-pictures:"+task.Id, "Fleet asks for the designer's pictures."
+	var wakeExecution string
+	write := func(fn func(*Request) error) {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(func(q *Request) error {
+		d, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: &wakeID, Text: &wakeText}, "wake")
+		if err == nil {
+			wakeExecution = d.execution.ID
+		}
+		return err
+	})
+	e.opInto(t, "message_send", doc{"sessionId": session, "requestId": "earlier-chat", "text": "An earlier instruction."}, e.ownerHeaders(), &doc{})
+	const note = "  Keep the header.  "
+	e.opInto(t, "questions_answer", doc{"questionId": qid, "answer": designRework, "reworkNote": note}, e.ownerHeaders(), &contract.QuestionRow{})
+	lifecycleSQL(t, e, "UPDATE question SET answered_at='2026-12-11T08:00:01.001800Z' WHERE id=$1", qid)
+	lifecycleSQL(t, e, "UPDATE queued_message SET created_at='2026-12-11T08:00:01.001200Z' WHERE session_id=$1 AND request_id='earlier-chat'", session)
+	rid := "reply:" + qid
+	runLifecycleWake(t, e, rid, time.Now().Add(time.Second))
+	write(func(q *Request) error { return e.app.dispatchOne(q, wakeExecution, nil, "", &dispatchStalls{}) })
+
+	var state, stop string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,data->>'automaticStop' FROM execution WHERE id=$1`, wakeExecution).Scan(&state, &stop); err != nil ||
+		state != "cancelled" || stop != "superseded" {
+		t.Fatalf("owner input did not supersede the unclaimed wake: %q %q %v", state, stop, err)
+	}
+	write(func(q *Request) error { return agentPromoteOnly(q, session) })
+	var chatRun string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT execution_id FROM message
+		WHERE session_id=$1 AND request_id='earlier-chat'`, session).Scan(&chatRun); err != nil {
+		t.Fatalf("earlier chat did not start before the reply in the same millisecond: %v", err)
+	}
+	write(func(q *Request) error {
+		_, err := requestExecutionStop(q, chatRun, false)
+		return err
+	})
+	write(func(q *Request) error { return agentPromoteOnly(q, session) })
+	var input string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT x.data->'dispatch'->>'input' FROM message m JOIN execution x ON x.id=m.execution_id
+		WHERE m.session_id=$1 AND m.request_id=$2`, session, rid).Scan(&input); err != nil ||
+		!strings.HasSuffix(input, designRework+"\n"+note) {
+		t.Fatalf("reply was lost after stopping the earlier chat: %q (%v)", input, err)
+	}
+}
+
+func TestTelegramReworkReceiptRefreshesAfterDelivery(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	fleetDesignProject(t, e)
+	_, session, designer, picture := designStageTask(t, e, "Refresh the Telegram receipt")
+	qid := postDesignCard(t, e, designer, picture)
+	cardID, chat := "q:"+qid, int64(12345)
+	privateCard := "qp:" + qid
+	repairedCard := privateCard + ":resend"
+	lifecycleSQL(t, e, `INSERT INTO telegram_person (email,telegram_user_id,language) VALUES ($1,$2,'en')`, testOwnerEmail, chat)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		if err := telegramQuestionMessage(q, cardID, qid, "en", chat, 0, "", session, nil); err != nil {
+			return err
+		}
+		if err := telegramQuestionMessage(q, privateCard, qid, "en", chat, 0, "", session, nil); err != nil {
+			return err
+		}
+		return telegramQuestionMessage(q, repairedCard, qid, "en", chat, 0, "", session, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, "UPDATE telegram_outbox SET state='sent',telegram_message_id=678 WHERE id=$1", cardID)
+	lifecycleSQL(t, e, "UPDATE telegram_outbox SET state='sent',telegram_message_id=679 WHERE id=$1", privateCard)
+	lifecycleSQL(t, e, "UPDATE telegram_outbox SET state='sent',telegram_message_id=680 WHERE id=$1", repairedCard)
+	e.opInto(t, "questions_answer", doc{"questionId": qid, "answer": designRework, "reworkNote": "Keep the header."}, e.ownerHeaders(), &contract.QuestionRow{})
+	pass := func() {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, telegramCloseDecisions); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit := "qend:" + qid
+	pass()
+	var text string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT text FROM telegram_outbox WHERE id=$1", edit).Scan(&text); err != nil ||
+		!strings.Contains(text, "“Keep the header.” · waiting: reply scheduling") {
+		t.Fatalf("initial Telegram receipt %q (%v)", text, err)
+	}
+	lifecycleSQL(t, e, "UPDATE telegram_outbox SET state='sent',telegram_message_id=678 WHERE id=$1", edit)
+	lifecycleSQL(t, e, "UPDATE telegram_outbox SET state='sent',telegram_message_id=679 WHERE id='qlog:'||$1", qid)
+	repair := "qlog:" + qid + ":resend"
+	lifecycleSQL(t, e, `UPDATE telegram_outbox SET state='sent',telegram_message_id=680,text='✓ Answered: {}' WHERE id=$1`, repair)
+	pass()
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT text FROM telegram_outbox WHERE id=$1", repair+":context").Scan(&text); err != nil ||
+		!strings.Contains(text, " · waiting: ") {
+		t.Fatalf("repaired Telegram receipt %q (%v)", text, err)
+	}
+	lifecycleSQL(t, e, "UPDATE telegram_outbox SET state='sent',telegram_message_id=680 WHERE id=$1", repair+":context")
+	runLifecycleWake(t, e, "reply:"+qid, time.Now().Add(time.Second))
+	lifecycleSQL(t, e, `UPDATE execution SET state='running',started_at='2026-12-11T08:00:00Z'
+		WHERE id=(SELECT execution_id FROM message WHERE session_id=$1 AND request_id=$2)`, session, "reply:"+qid)
+	pass()
+	pass()
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT text FROM telegram_outbox WHERE id=$1 AND edit_message_id=678", edit+":delivered").Scan(&text); err != nil ||
+		!strings.Contains(text, "“Keep the header.” · delivered to "+designProfileID+" 08:00 UTC") {
+		t.Fatalf("updated Telegram receipt %q (%v)", text, err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT text FROM telegram_outbox WHERE id=$1 AND edit_message_id=680", repair+":delivered").Scan(&text); err != nil ||
+		!strings.Contains(text, "“Keep the header.” · delivered to "+designProfileID+" 08:00 UTC") {
+		t.Fatalf("updated repaired Telegram receipt %q (%v)", text, err)
+	}
+	lifecycleSQL(t, e, "UPDATE telegram_person SET language='ru' WHERE telegram_user_id=$1", chat)
+	lifecycleSQL(t, e, `UPDATE question SET data=data||'{"inboxPresentation":{}}' WHERE id=$1`, qid)
+	pass()
+	var edits int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM telegram_outbox WHERE edit_message_id=679 AND id LIKE 'qlog:'||$1||'%delivered'", qid).Scan(&edits); err != nil || edits != 1 {
+		t.Fatalf("private Telegram delivery edits = %d after localization (%v)", edits, err)
+	}
+}

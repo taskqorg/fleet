@@ -5,7 +5,7 @@ SELECT state FROM question WHERE id=$1 FOR UPDATE;
 
 -- name: QuestionAnswer :exec
 UPDATE question SET state='answered',answer=sqlc.arg(answer),answered_by=sqlc.narg(answered_by),
- answered_at=CASE WHEN sqlc.arg(answered_now)::boolean THEN now() ELSE sqlc.narg(answered_at) END WHERE id=sqlc.arg(id);
+ answered_at=CASE WHEN sqlc.arg(answered_now)::boolean THEN clock_timestamp() ELSE sqlc.narg(answered_at) END WHERE id=sqlc.arg(id);
 
 -- name: QuestionWithdraw :exec
 -- A withdrawal, with its record (reason, actor, at) when one is given.
@@ -57,3 +57,34 @@ WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.id <> @exclude_id::text
     ))
   )
 ORDER BY q.asked_at DESC, q.seq DESC LIMIT 1 FOR UPDATE;
+
+-- name: QuestionAnswerReceipts :many
+SELECT question.id, coalesce(question.data->>'reworkNote','')::text AS rework_note,
+ e.started_at AS delivered_at,
+ coalesce(nullif(e.profile_id,''),nullif(origin.profile_id,''),nullif(origin.harness,''),'agent')::text AS agent,
+ coalesce(CASE
+  WHEN e.id IS NOT NULL THEN coalesce(nullif(e.data->>'waitDetail',''),e.wait_reason::text,
+   CASE WHEN e.state IN ('failed','cancelled') THEN 'reply run ended before starting' ELSE 'host placement' END)
+  WHEN w.disposition IN ('read by asking session','design selection advances implementation') THEN w.disposition
+  WHEN qm.state IN ('failed','cancelled') THEN coalesce(nullif(qm.payload->>'error',''),'reply requires recovery')
+  WHEN qm.id IS NOT NULL THEN coalesce(nullif(qm.payload->>'error',''),'earlier conversation work')
+  WHEN w.id IS NOT NULL THEN coalesce(w.wait_reason,w.disposition,w.last_error,'reply scheduling')
+  ELSE 'decision recorded'
+ END,'delivery state unavailable')::text AS status
+FROM question
+LEFT JOIN task_wake w ON w.id='reply:'||question.id
+LEFT JOIN LATERAL (
+ SELECT m.execution_id FROM message m WHERE m.request_id='reply:'||question.id AND m.source='wake' AND m.tombstoned_at IS NULL
+ AND (question.session_id=m.session_id OR (question.session_id IS NULL AND EXISTS (
+  SELECT 1 FROM session s WHERE s.id=m.session_id AND s.task_id=question.task_id)))
+ ORDER BY m.seq LIMIT 1
+) message ON true
+LEFT JOIN execution e ON e.id=message.execution_id AND e.tombstoned_at IS NULL
+LEFT JOIN execution origin ON origin.id=question.execution_id
+LEFT JOIN LATERAL (
+ SELECT m.id,m.state,m.payload FROM queued_message m WHERE m.request_id='reply:'||question.id AND m.source='wake' AND m.tombstoned_at IS NULL
+ AND (question.session_id=m.session_id OR (question.session_id IS NULL AND EXISTS (
+  SELECT 1 FROM session s WHERE s.id=m.session_id AND s.task_id=question.task_id)))
+ ORDER BY m.seq LIMIT 1
+) qm ON true
+WHERE question.id=ANY(@ids::text[]) AND question.state='answered';

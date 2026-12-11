@@ -964,6 +964,7 @@ type dispatchExecution struct {
 	ContinuationKey       string               `json:"continuationKey,omitempty"`
 	MessageSender         string               `json:"messageSender,omitempty"`
 	MessageSenderProject  string               `json:"messageSenderProject,omitempty"`
+	AutomationSource      string               `json:"automationSource,omitempty"`
 	LaunchTriggerID       string               `json:"launchTriggerId,omitempty"`
 	ForkOfNativeSessionID string               `json:"forkOfNativeSessionId,omitempty"`
 	HandoffID             string               `json:"handoffId,omitempty"`
@@ -1834,7 +1835,9 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 				skip = true
 				return nil
 			}
-			if e.PipelineRunID != nil {
+			// Generated claims must serialize with owner answer writes. The session
+			// lock already serializes them with ordinary chat submissions.
+			if e.PipelineRunID != nil || e.AutomationSource != "" || e.LaunchTriggerID != "" {
 				locks = append(locks, GLOBAL)
 			}
 			locks = append(locks, DISPATCH) // the session's lock: tried in dispatchOne, never waited for under DISPATCH
@@ -1960,6 +1963,33 @@ func botExecutionAutomation(q *Request, botID, executionID string, createdAt int
 	return err
 }
 
+// supersedePreparingWake releases an unclaimed generated turn so older owner input can start in the conversation.
+func supersedePreparingWake(q *Request, e *dispatchExecution) (bool, error) {
+	if e.SessionID == "" || e.AutomationSource == "" && e.LaunchTriggerID == "" {
+		return false, nil
+	}
+	row, err := q.db().BotTurnMessage(q.ctx(), &e.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || deref(row.Message.Source) == "wake" && strings.HasPrefix(deref(row.Message.RequestID), "reply:") {
+		return false, err
+	}
+	session, err := sessionByID(q, e.SessionID)
+	if err != nil {
+		return false, err
+	}
+	pending, err := pendingConversationOwnerInput(q, session)
+	if err != nil || !pending {
+		return false, err
+	}
+	_, err = requestExecutionStopWithPolicy(q, e.ID, false, "superseded")
+	if err == nil {
+		wakeDispatchAfter(q)
+	}
+	return true, err
+}
+
 // dispatchBotTurn fences work already admitted before Pause and preserves it without occupying the conversation.
 func dispatchBotTurn(q *Request, e *dispatchExecution) (bool, error) {
 	if e.SessionID == "" {
@@ -2040,11 +2070,37 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 				return err
 			}
 		}
+		if superseded, err := supersedePreparingWake(q, &e); err != nil || superseded {
+			return err
+		}
 		if held, err := dispatchBotTurn(q, &e); err != nil || held {
 			return err
 		}
 		if allowed, _, err := taskAutomaticStartAllowed(q, id); err != nil || !allowed {
-			return err
+			if err != nil {
+				return err
+			}
+			taskID, err := q.db().ExecutionTaskOf(q.ctx(), id)
+			if err != nil {
+				return err
+			}
+			reason, err := waitReason(q, firstString(deref(taskID), e.DeliveryID))
+			if err != nil {
+				return err
+			}
+			detail := "automatic turn prerequisites"
+			switch reason {
+			case "question":
+				detail = "open task question"
+			case "dependency":
+				detail = "task dependency"
+			}
+			if deref(e.WaitDetail) == detail {
+				return nil
+			}
+			return q.db().DispWaitReason(q.ctx(), db.DispWaitReasonParams{
+				ID: id, WaitReason: ptr(firstString(reason, "placement")), WaitDetail: &detail,
+			})
 		}
 		var permissionErr error
 		if e.BotContext != nil {

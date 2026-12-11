@@ -83,6 +83,9 @@ WHERE (sqlc.narg(session_id)::text IS NULL OR session_id = sqlc.narg(session_id)
  AND (sqlc.narg(request_id)::text IS NULL OR request_id = sqlc.narg(request_id))
  AND (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state))
  AND (sqlc.narg(steer_command_id)::text IS NULL OR steer_command_id = sqlc.narg(steer_command_id))
+ AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id=queued_message.request_id
+  AND queued_message.source='wake' AND queued_message.state='cancelled'
+  AND w.kind='reply' AND w.disposition='read by asking session')
 ORDER BY seq;
 
 -- name: QueuedActiveMessages :many
@@ -90,7 +93,9 @@ ORDER BY seq;
 SELECT * FROM queued_message
 WHERE state IN ('queued','steering') AND state = sqlc.arg(state)::text
  AND (sqlc.narg(session_id)::text IS NULL OR session_id = sqlc.narg(session_id))
-ORDER BY seq;
+-- Fleet messages wait behind owner input. Reply and chat timestamps retain database precision.
+ORDER BY (sent_by IS NOT DISTINCT FROM 'Fleet' AND NOT (source IS NOT DISTINCT FROM 'wake' AND coalesce(request_id,'') LIKE 'reply:%')),
+ created_at, seq;
 
 -- name: QueuedMessagePut :exec
 INSERT INTO queued_message(id, session_id, project_id, task_id, request_id, text, state, execution_id, steer_command_id, sent_by, source, created_at, payload)
