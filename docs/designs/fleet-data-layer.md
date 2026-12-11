@@ -39,6 +39,8 @@ Help, not block: the right path is the easy one, and rules exist only where a re
   - the update waits for the person.
 - `scripts/page-budget.ts <path>...` measures screen reads, bytes, Server-Timing and settle time over 20 runs with 300 ms of emulated network latency. Home, Projects and Questions mark the first frame with read data using `fleet:content`, with its stored or current source. Use the local fixture for controlled changes and coordinator restarts. Data-layer pull requests quote it. After a deploy, the migrated page and its neighbours are walked on prod (dark, 1440 and 390) and compared with their canvas.
 
+CI's Go gate measures the server's total time under `fleet_app` with row security on seeded inbox and historical data. CI takes 200 samples per operation. The p95 budgets are 100 ms for `questions_list` list requests, 300 ms each for `home_view` and `projects_view`, 500 ms for `daily_summary_view`, and 150 ms for `nav_counts`. The same fixture fails on sequential scans of question, execution or artifact in the recorded RLS EXPLAIN plans. Open questions use a partial index and the daily information count uses the question time range. Task and session aggregates still have sequential plans in the fixture. The guard exercises a deliberately delayed server read to verify that it fails the timing assertion. [Production inbox alerts](fleet-telemetry.md#inbox-read-budgets) use the same budgets.
+
 ## Stored facts
 
 The Questions queue uses a content-only question list. Its detail view asks for a fresh eligibility observation for one question. Home, Conversations, Projects and session views retain eligibility for their current inline answer cards. The target for those cards is to read eligibility for just the question the person opens, with list responses carrying question content alone. Submission checks the current answer authority and action prerequisites in both stages. Daily summary and its overflow share the same owner-action filter and ordering.
@@ -84,4 +86,3 @@ The remaining reads on every screen are the shell's: `me`, `person_settings_get`
 - The opened project in Projects, the Tasks list's `list_spend`, and the rest of Live and System.
 - Incremental call groups for Runners: sums kept by the gateway ingest, not recomputed per poll.
 - `ThreadTotal` counts blocks from each event's payload.
-- An EXPLAIN check of view queries under `fleet_app` with RLS on a seeded schema, once seeded data makes plans meaningful.
