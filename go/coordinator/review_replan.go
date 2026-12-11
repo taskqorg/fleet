@@ -1077,7 +1077,7 @@ func reviewReplanPublishStep(q *Request, t db.Task) (handled bool, err error) {
 			r.Change.LastPassedArtifactID = ""
 			data.ReviewConvergence.LastPassedArtifactID = ""
 			if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
-				ID: row.ID, Data: jsonBytes(data), Options: jsonBytes(reviewConvergenceOptions(*data.ReviewConvergence)),
+				ID: row.ID, Data: jsonBytes(data),
 				Text: row.Text + "\nThe live PR binding changed. Publishing the previous head is unavailable. Choose Narrow or Cancel.",
 			}); err != nil {
 				return true, err
