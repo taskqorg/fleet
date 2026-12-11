@@ -61,7 +61,9 @@ SELECT EXISTS (
 -- name: TaskReplyBlockedByQuestion :one
 SELECT EXISTS (
  SELECT 1 FROM question other JOIN question answered ON answered.id= @question_id
- WHERE other.task_id= @task_id AND other.state='open' AND other.kind IN ('agent_question','operator_decision','secret')
+ WHERE other.task_id= @task_id AND other.state='open' AND other.tombstoned_at IS NULL
+ AND other.kind IN ('agent_question','operator_decision','secret')
+ AND (other.class <> 'information' OR other.addressed_to LIKE 'bot:%')
  AND NOT (other.session_id IS NOT DISTINCT FROM answered.session_id AND other.session_id IS NOT NULL
   AND other.asked_at >= date_trunc('milliseconds',answered.answered_at) AND other.seq>answered.seq)
 )::boolean;

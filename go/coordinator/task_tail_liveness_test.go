@@ -199,7 +199,7 @@ func TestTaskReplyKeepsQuestionFenceForOwnWorker(t *testing.T) {
 	bot := newID()
 	e.opInto(t, "bot_settings_save", doc{"botId": bot, "projectId": "specq", "baseRevision": 0,
 		"settings": doc{"name": "Reply fixture", "purpose": "PM", "profileId": "pm", "instructions": "Invented reply fixture."}}, e.ownerHeaders(), &doc{})
-	for _, target := range []string{"worker", "bot", "side"} {
+	for _, target := range []string{"worker", "bot", "side", "worker with information"} {
 		t.Run(target, func(t *testing.T) {
 			id, sid, run, answer := newID(), newID(), newID(), newID()
 			lifecycleTask(t, e, id, sid, run, "succeeded")
@@ -212,8 +212,12 @@ func TestTaskReplyKeepsQuestionFenceForOwnWorker(t *testing.T) {
 			if target == "side" {
 				lifecycleSQL(t, e, `UPDATE session SET task_id=NULL WHERE id=$1`, sid)
 			}
+			var holder *string
+			if target != "worker with information" {
+				holder = ptr("bot:" + bot)
+			}
 			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,state,addressed_to)
-				VALUES($1,'operator_decision','specq',$2,'Bot blocker','open','bot:'||$3)`, newID(), id, bot)
+				VALUES($1,'operator_decision','specq',$2,'Earlier task question','open',$3)`, newID(), id, holder)
 			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 				_, err := askQuestionAs(q, questionAsk{ID: answer, Kind: "agent_question", Text: "What should I use?",
 					TaskID: id, ProjectID: "specq", SessionID: &sid, ExecutionID: &run, AskedBy: ptr("execution:" + run)})
