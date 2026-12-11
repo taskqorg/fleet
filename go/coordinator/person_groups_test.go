@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -96,6 +98,23 @@ func TestPersonGroupMembershipAndRevocation(t *testing.T) {
 	if len(access.Connectors) != 1 || len(access.Connectors[0].Groups) != 1 {
 		t.Fatalf("owner's group-only connector listing: %+v", access.Connectors)
 	}
+	// Staging must first read the grant under the resolved group project scope.
+	// The file transport stands in only after it receives the eligible director.
+	func() {
+		previous := pipelineRefFetch
+		defer func() { pipelineRefFetch = previous }()
+		reached := errors.New("fixture gateway reached")
+		pipelineRefFetch = func(_ context.Context, _ *App, project, director, _ string, _ contract.PipelineRunRef, _ string) (string, refFile, error) {
+			if project != "group-fixture" || director != email {
+				t.Fatalf("staging project or director: %s, %s", project, director)
+			}
+			return "", refFile{}, reached
+		}
+		_, _, err := pipelineRefStage(e.ctx, e.app, email, "group-fixture", pipelineInputRef{Path: "sample", Connection: "fixture-files", File: "/fixture/sample"})
+		if err != reached {
+			t.Fatalf("group-only director could not stage the referenced file: %v", err)
+		}
+	}()
 	// A file-by-reference stage must mint under the director's current audience.
 	token, release, err := readTokenForPerson(e.ctx, e.app, "fixture-files", "group-fixture", email)
 	if err != nil || token == "" {

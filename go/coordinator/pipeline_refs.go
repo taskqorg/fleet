@@ -161,10 +161,10 @@ func inputRefStep(q *Request, _ time.Time, c *kitClaim) error {
 	}
 	in := &run.InputRefs[i]
 	if !recording {
-		a, p, project, ref := q.app, q.peopleSnapshot().person(run.director()), run.project(), *in
+		a, director, project, ref := q.app, run.director(), run.project(), *in
 		c.Call = func(ctx context.Context) any {
 			start := time.Now()
-			id, n, err := pipelineRefStage(ctx, a, p, project, ref)
+			id, n, err := pipelineRefStage(ctx, a, director, project, ref)
 			return inputRefStaged{artifactID: id, bytes: n, ms: time.Since(start).Milliseconds(), err: err}
 		}
 		return nil
@@ -211,11 +211,19 @@ func inputRefsStored(q *Request, run *runRecord) error {
 	return run.put(q)
 }
 
-// pipelineRefStage reads input in of a run of projectID as person p, the run's director, and answers the stored
+// pipelineRefStage reads input in of a run of projectID as its current director, and answers the stored
 // artifact holding its bytes and their size.
-func pipelineRefStage(ctx context.Context, a *App, p *Person, projectID string, in pipelineInputRef) (string, int64, error) {
-	if p == nil {
-		return "", 0, refInputError(403, in.Path, "the run's director is not a person of this Fleet")
+func pipelineRefStage(ctx context.Context, a *App, director, projectID string, in pipelineInputRef) (string, int64, error) {
+	p, err := a.resolveAccess(ctx, director)
+	if err != nil {
+		var refusal *HTTPError
+		if errors.As(err, &refusal) && refusal.Code == 403 {
+			return "", 0, refInputError(403, in.Path, "the run's director is no longer admitted")
+		}
+		return "", 0, err
+	}
+	if !mayAccessProjectID(p, projectID) {
+		return "", 0, refInputError(403, in.Path, "the run's director no longer has access to the project")
 	}
 	q := scopedRequest(ctx, a, p)
 	g, err := pipelineRefGrant(q, projectID, in.Path, in.Connection)
