@@ -264,7 +264,7 @@ func main() {
 			store.Close()
 		}
 	}()
-	a := &App{store: store, browserSecret: os.Getenv("FLEET_BROWSER_SECRET"), agentHubOrigin: strings.TrimRight(os.Getenv("FLEET_AGENT_HUB_ORIGIN"), "/"), agentHub: newAgentHubState(), hostID: os.Getenv("FLEET_HOST_ID"), defectProducer: NewPlacementDefectProducer(PlacementDefectWindow)}
+	a := &App{store: store, browserSecret: os.Getenv("FLEET_BROWSER_SECRET"), agentHubOrigin: strings.TrimRight(os.Getenv("FLEET_AGENT_HUB_ORIGIN"), "/"), agentHub: newAgentHubState(), hostID: os.Getenv("FLEET_HOST_ID")}
 	a.peopleCloudflare, a.peopleCloudflareConfigError = cloudflarePeopleFromEnv()
 	a.ensureRuntime()
 	if a.hostID == "" {
@@ -272,6 +272,9 @@ func main() {
 	}
 	if err := a.loadPeople(sigCtx, peopleFile); err != nil {
 		log.Fatal(err)
+	}
+	if err := a.restorePlacementDefects(sigCtx); err != nil {
+		log.Fatal("restore placement defects: ", err)
 	}
 	bgCtx, bgCancel := context.WithCancel(sigCtx)
 	defer bgCancel()

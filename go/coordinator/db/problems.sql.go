@@ -356,6 +356,36 @@ func (q *Queries) OpenDeliveryProblems(ctx context.Context, arg OpenDeliveryProb
 	return items, nil
 }
 
+const openPlacementDefectCauses = `-- name: OpenPlacementDefectCauses :many
+SELECT cause, project_id FROM problem
+WHERE state = 'open' AND source = 'placement-defect' AND starts_with(cause, 'placement-defect:')
+`
+
+type OpenPlacementDefectCausesRow struct {
+	Cause     string
+	ProjectID *string
+}
+
+func (q *Queries) OpenPlacementDefectCauses(ctx context.Context) ([]OpenPlacementDefectCausesRow, error) {
+	rows, err := q.db.Query(ctx, openPlacementDefectCauses)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OpenPlacementDefectCausesRow
+	for rows.Next() {
+		var i OpenPlacementDefectCausesRow
+		if err := rows.Scan(&i.Cause, &i.ProjectID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const problemBySeq = `-- name: ProblemBySeq :one
 SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until FROM problem WHERE seq = $1
 `
@@ -1519,6 +1549,7 @@ func (q *Queries) ProblemsBotAddressees(ctx context.Context) ([]ProblemsBotAddre
 
 const problemsClose = `-- name: ProblemsClose :many
 UPDATE problem SET state = 'closed', closed_at = now(), close_reason = $1::text,
+ note = CASE WHEN $2::text = '' THEN note ELSE concat_ws(E'\n', nullif(note, ''), $2::text) END,
  data = CASE
    WHEN cause = 'problem:digest:owner-question-routing' AND data ? 'questionIds' THEN
      jsonb_set(data, '{coveredQuestionIds}', (
@@ -1531,16 +1562,17 @@ UPDATE problem SET state = 'closed', closed_at = now(), close_reason = $1::text,
      ), true)
    ELSE data
  END
-WHERE id = ANY($2::text[]) AND state = 'open' RETURNING id
+WHERE id = ANY($3::text[]) AND state = 'open' RETURNING id
 `
 
 type ProblemsCloseParams struct {
-	Reason string
-	Ids    []string
+	Reason    string
+	CloseNote string
+	Ids       []string
 }
 
 func (q *Queries) ProblemsClose(ctx context.Context, arg ProblemsCloseParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, problemsClose, arg.Reason, arg.Ids)
+	rows, err := q.db.Query(ctx, problemsClose, arg.Reason, arg.CloseNote, arg.Ids)
 	if err != nil {
 		return nil, err
 	}

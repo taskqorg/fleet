@@ -147,6 +147,7 @@ WHERE id = @id AND (misses <> @misses OR text <> sqlc.narg(text)::text OR data <
 
 -- name: ProblemsClose :many
 UPDATE problem SET state = 'closed', closed_at = now(), close_reason = @reason::text,
+ note = CASE WHEN @close_note::text = '' THEN note ELSE concat_ws(E'\n', nullif(note, ''), @close_note::text) END,
  data = CASE
    WHEN cause = 'problem:digest:owner-question-routing' AND data ? 'questionIds' THEN
      jsonb_set(data, '{coveredQuestionIds}', (
@@ -174,6 +175,10 @@ ORDER BY id FOR UPDATE;
 
 -- name: ProblemsOpenOfSource :many
 SELECT id, cause, misses FROM problem WHERE state = 'open' AND source = @source::text AND cause LIKE 'problem:%' ORDER BY id;
+
+-- name: OpenPlacementDefectCauses :many
+SELECT cause, project_id FROM problem
+WHERE state = 'open' AND source = 'placement-defect' AND starts_with(cause, 'placement-defect:');
 
 -- name: ProblemIsOpen :one
 SELECT EXISTS(SELECT 1 FROM problem WHERE cause = $1 AND state = 'open');

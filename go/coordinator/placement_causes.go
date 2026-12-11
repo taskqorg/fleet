@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"sort"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // RefusalClass classifies why placement skipped a candidate.
@@ -176,6 +178,26 @@ const PlacementDefectWindow = 5 * time.Minute
 
 const placementDefectNamespace = "placement-defect:"
 
+func (a *App) restorePlacementDefects(ctx context.Context) error {
+	var open []db.OpenPlacementDefectCausesRow
+	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		var err error
+		open, err = q.db().OpenPlacementDefectCauses(q.ctx())
+		return err
+	}); err != nil {
+		return err
+	}
+	producer := NewPlacementDefectProducer(PlacementDefectWindow)
+	for _, row := range open {
+		key := strings.TrimPrefix(row.Cause, placementDefectNamespace)
+		if i := strings.LastIndexByte(key, ':'); i > 0 && i < len(key)-1 {
+			producer.obs[row.Cause] = &defectObservation{resource: key[:i], opened: true, projectID: deref(row.ProjectID)}
+		}
+	}
+	a.defectProducer = producer
+	return nil
+}
+
 type defectObservation struct {
 	resource  string
 	code      RefusalCode
@@ -267,12 +289,26 @@ func (p *PlacementDefectProducer) Observe(at time.Time, resource string, code Re
 }
 
 // MarkOpened marks a Problem cause as opened after problemRaise succeeds.
-func (p *PlacementDefectProducer) MarkOpened(cause string) {
+func (p *PlacementDefectProducer) MarkOpened(cause, projectID string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if o, ok := p.obs[cause]; ok {
 		o.opened = true
+		o.projectID = projectID
 	}
+}
+
+func (p *PlacementDefectProducer) openForProject(cause, projectID string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	o := p.obs[cause]
+	return o != nil && o.opened && o.projectID == projectID
+}
+
+func (p *PlacementDefectProducer) forgetCause(cause string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.obs, cause)
 }
 
 // OpenedCauses lists the open Problem causes of a resource without clearing it.

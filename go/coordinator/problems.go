@@ -390,15 +390,15 @@ func problemsClose(q *Request, causes []string) error {
 	if len(causes) == 0 {
 		return nil
 	}
-	return problemsCloseOf(q, db.ProblemsOpenOfParams{Causes: causes})
+	return problemsCloseOf(q, db.ProblemsOpenOfParams{Causes: causes}, "")
 }
 
 // problemsClosePrefix: problemClose for every open cause starting with prefix.
 func problemsClosePrefix(q *Request, prefix string) error {
-	return problemsCloseOf(q, db.ProblemsOpenOfParams{Prefix: &prefix})
+	return problemsCloseOf(q, db.ProblemsOpenOfParams{Prefix: &prefix}, "")
 }
 
-func problemsCloseOf(q *Request, of db.ProblemsOpenOfParams) error {
+func problemsCloseOf(q *Request, of db.ProblemsOpenOfParams, note string) error {
 	rows, err := q.db().ProblemsOpenOf(q.ctx(), of)
 	if err != nil {
 		return err
@@ -407,15 +407,19 @@ func problemsCloseOf(q *Request, of db.ProblemsOpenOfParams) error {
 	for _, r := range rows {
 		ids = append(ids, r.ID)
 	}
-	return problemsCloseIDs(q, ids, "cleared")
+	return problemsCloseIDsWithNote(q, ids, "cleared", note)
 }
 
 // problemsCloseIDs closes problems and withdraws their obsolete questions.
 func problemsCloseIDs(q *Request, ids []string, reason string) error {
+	return problemsCloseIDsWithNote(q, ids, reason, "")
+}
+
+func problemsCloseIDsWithNote(q *Request, ids []string, reason, note string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	closed, err := q.db().ProblemsClose(q.ctx(), db.ProblemsCloseParams{Ids: ids, Reason: reason})
+	closed, err := q.db().ProblemsClose(q.ctx(), db.ProblemsCloseParams{Ids: ids, Reason: reason, CloseNote: note})
 	if err != nil {
 		return err
 	}
