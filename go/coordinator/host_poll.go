@@ -1131,8 +1131,12 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		}
 		if p.Action == projectpublisher.ClosePR {
 			person := wq.peopleSnapshot().person(rawText(ev.DirectedBy))
-			if person == nil || !fullAccess(person) || !mayAccessProjectID(person, p.ProjectId) {
-				return nil, fail(403, "Publishing close operator no longer has full access")
+			allowed, err := mayRetirePublishingBranch(wq, person, p.ProjectId, p.RequestId)
+			if err != nil {
+				return nil, err
+			}
+			if !allowed {
+				return nil, fail(403, "Publishing close operator grant expired")
 			}
 		}
 	}

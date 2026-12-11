@@ -1286,7 +1286,13 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		}
 	}
 
-	online, err := publishingOnlineHosts(q)
+	var online []publishingHostView
+	if p.action == projectpublisher.ClosePR && strings.HasPrefix(p.requestID, reviewConvergenceClosePrefix) {
+		// Placement uses coordinator host observations and checks the holder's project grant below.
+		online, err = unscoped(q, func() ([]publishingHostView, error) { return publishingOnlineHosts(q) })
+	} else {
+		online, err = publishingOnlineHosts(q)
+	}
 	if err != nil {
 		return "", "", "", err
 	}
@@ -1708,6 +1714,9 @@ func publishingClosePR(q *Request, r *contract.PublishingClosePrRequest) (contra
 	}
 	if strings.HasPrefix(strings.TrimSpace(r.RequestId), publishingGCRequestPrefix) {
 		return contract.PublishingClosePrReply{}, fail(400, "Publishing GC request IDs are reserved for the coordinator")
+	}
+	if strings.HasPrefix(strings.TrimSpace(r.RequestId), reviewConvergenceClosePrefix) {
+		return contract.PublishingClosePrReply{}, fail(400, "Review convergence request IDs are reserved for the coordinator")
 	}
 	return runPublishingClosePR(q, r)
 }

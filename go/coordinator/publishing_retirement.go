@@ -76,6 +76,32 @@ func checkPublishingRetirementOwner(q *Request, project, prefix, branch string, 
 	return checkPublishingCloseOwner(q, project, prefix, branch, ref)
 }
 
+// General PR retirement requires full access. A scoped operator may carry out
+// the close bound to their recorded review-convergence answer.
+func mayRetirePublishingBranch(q *Request, operator *Person, projectID, requestID string) (bool, error) {
+	if isViewer(operator) || !mayAccessProjectID(operator, projectID) {
+		return false, nil
+	}
+	if fullAccess(operator) {
+		return true, nil
+	}
+	if !strings.HasPrefix(requestID, reviewConvergenceClosePrefix) {
+		return false, nil
+	}
+	row, err := q.db().ReviewConvergenceQuestionByCloseRequest(q.ctx(), requestID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if deref(row.ProjectID) != projectID || row.State != db.QuestionStateAnswered {
+		return false, nil
+	}
+	data, ok := jsonAs[questionData](row.Data)
+	return ok && data.ReviewConvergence != nil && data.ReviewConvergence.AuthorizedActorEmail == operator.Email, nil
+}
+
 func publishingRetirementRoute(q *Request, b *contract.PublishingRetirementRequest) (contract.PublishingRetirementReply, error) {
 	return publishingRetirementCheckpoint(q, b, false)
 }
@@ -108,8 +134,11 @@ func publishingRetirementCheckpoint(q *Request, b *contract.PublishingRetirement
 			return fail(409, "Publishing retirement execution is terminal")
 		}
 		operator := wq.peopleSnapshot().person(execution.DirectedBy)
-		if operator == nil || !fullAccess(operator) || !mayAccessProjectID(operator, p.ProjectId) ||
-			!hostHolderAllowsProject(wq, wq.host.Holder, p.ProjectId) {
+		allowed, err := mayRetirePublishingBranch(wq, operator, p.ProjectId, p.RequestId)
+		if err != nil {
+			return err
+		}
+		if !allowed || !hostHolderAllowsProject(wq, wq.host.Holder, p.ProjectId) {
 			return fail(403, "Publishing retirement operator or host grant expired")
 		}
 		if err := verifyRetirementGrant(wq, p); err != nil {
@@ -355,7 +384,11 @@ func reconcilePublishingRetirement(q *Request, _ time.Time, claim *kitClaim) err
 		return err
 	}
 	operator := q.peopleSnapshot().person(row.DirectedBy)
-	if operator == nil || !fullAccess(operator) || !mayAccessProjectID(operator, row.ProjectID) {
+	allowed, err := mayRetirePublishingBranch(q, operator, row.ProjectID, row.RequestID)
+	if err != nil {
+		return err
+	}
+	if !allowed {
 		_, err := advanceRetirement(q, row, "blocked", nil, nil, ptr("Original operator lost publishing authority; branch left intact"))
 		return err
 	}

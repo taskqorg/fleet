@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/projectpublisher"
 )
 
 func seedReviewRound(t *testing.T, e *testCoordEnv, taskID, writerSessionID, writerExecID, head, verdict, summary string, finishedAt time.Time, storeArtifact bool) (execID, artifactID string) {
@@ -47,6 +48,9 @@ func seedFleetReviewProject(t *testing.T, e *testCoordEnv) {
 			"id": fleetReviewProject, "name": "Fleet",
 			"roles":        doc{"worker": "coding-worker", "reviewer": claudeReviewProfile},
 			"contextFiles": []string{"rules.md"},
+			"execution":    doc{"forge": true},
+			"integration":  doc{"mode": "pr", "mergeMethod": "squash"},
+			"repos":        []doc{{"id": "main", "remote": "https://github.com/" + projectpublisher.Repo}},
 		},
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented review convergence fixture."}},
 	}}, e.ownerHeaders(), &project)
@@ -378,20 +382,147 @@ func TestReviewConvergenceAnswersEndToEnd(t *testing.T) {
 		return taskID, writerSessionID, qID, passHead
 	}
 
-	// 1. Narrow scope: starts fresh writer session from main with original text.
-	t.Run("NarrowScope", func(t *testing.T) {
+	const operatorEmail = "operator@trial.test"
+	const viewerEmail = "viewer@trial.test"
+	projectGrant := []doc{{"kind": "project", "id": "fleet"}}
+	e.opInto(t, "people_set", doc{"people": []doc{
+		{"email": testOwnerEmail, "owner": true, "roles": []string{"operator", "architect"}},
+		{"email": operatorEmail, "roles": []string{"operator"}, "grants": projectGrant},
+		{"email": viewerEmail, "roles": []string{"viewer"}, "grants": projectGrant},
+	}}, h, &contract.PeopleSetReply{})
+	operatorHeaders, viewerHeaders := e.ownerHeaders(), e.ownerHeaders()
+	operatorHeaders["X-Fleet-Person"] = operatorEmail
+	viewerHeaders["X-Fleet-Person"] = viewerEmail
+
+	// Narrow scope restarts the writer and attributes the decision to the authenticated actor.
+	for _, tc := range []struct {
+		name, actor string
+		headers     map[string]string
+	}{
+		{"Owner", testOwnerEmail, h},
+		{"ProjectOperator", operatorEmail, operatorHeaders},
+		{"SiteAgents", siteAgentsTestActor, siteAgentsTestHeaders(t, e)},
+	} {
+		t.Run("NarrowScope/"+tc.name, func(t *testing.T) {
+			_, oldSessionID, qID, _ := triggerQuestion(t, false)
+			input := doc{"questionId": qID, "answer": reviewConvergenceNarrowScope}
+			var reply contract.QuestionRow
+			e.opInto(t, "question_answer", input, tc.headers, &reply)
+			if deref(reply.AnsweredBy) != tc.actor || deref(reply.Answer) != reviewConvergenceNarrowScope {
+				t.Fatalf("Narrow scope recorded answer %q by %q, want %q by %q", deref(reply.Answer), deref(reply.AnsweredBy), reviewConvergenceNarrowScope, tc.actor)
+			}
+			var raw []byte
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data FROM question WHERE id=$1`, qID).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var qd questionData
+			if err := json.Unmarshal(raw, &qd); err != nil || qd.ReviewConvergence == nil {
+				t.Fatalf("decode question data: %v", err)
+			}
+			if qd.ReviewConvergence.AppliedAction != reviewConvergenceNarrowScope || qd.ReviewConvergence.RestartSessionID == "" || qd.ReviewConvergence.RestartSessionID == oldSessionID {
+				t.Fatalf("unexpected NarrowScope state: %+v", qd.ReviewConvergence)
+			}
+		})
+	}
+	t.Run("ProjectOperatorClosesPRBeforeRestart", func(t *testing.T) {
+		const host = projectpublisher.Executor
 		_, oldSessionID, qID, _ := triggerQuestion(t, false)
-		e.opInto(t, "question_answer", doc{"questionId": qID, "answer": reviewConvergenceNarrowScope}, h, &doc{})
-		var raw []byte
-		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data FROM question WHERE id=$1`, qID).Scan(&raw); err != nil {
+		head := strings.Repeat("a", 40)
+		branch := "fleet/" + oldSessionID
+		lifecycleSQL(t, e, `UPDATE execution SET host_id=$1 WHERE session_id=$2`, host, oldSessionID)
+		hostHeaders := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+		poll := func() {
+			t.Helper()
+			code, reply := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{
+				"hostId": host, "platform": "linux",
+				"capabilities": []string{projectpublisher.Capability, string(contract.CapabilityPublishingClosePrV2)},
+			}, hostHeaders)
+			if code != 200 {
+				t.Fatalf("publisher poll returned %d: %v", code, reply)
+			}
+		}
+		poll()
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			ex, err := appBranchExecution(q, "fleet", branch)
+			if err != nil {
+				return err
+			}
+			return audit(q, "publishing:"+projectpublisher.Repo, "publish_draft", nil, contract.PublishingHostRecord{
+				Provider: "github", Host: projectpublisher.Host, Repo: projectpublisher.Repo, Number: 42,
+				Branch: branch, BaseBranch: ptr("main"), HeadSha: head,
+				State: "OPEN", SourceExecutionId: &ex.ID,
+			}, auditExtra{ProjectID: ptr("fleet")})
+		}); err != nil {
 			t.Fatal(err)
 		}
-		var qd questionData
-		if err := json.Unmarshal(raw, &qd); err != nil || qd.ReviewConvergence == nil {
-			t.Fatalf("decode question data: %v", err)
+
+		var reply contract.QuestionRow
+		e.opInto(t, "question_answer", doc{"questionId": qID, "answer": reviewConvergenceNarrowScope}, operatorHeaders, &reply)
+		if deref(reply.AnsweredBy) != operatorEmail {
+			t.Fatalf("answer recorded by %q, want %q", deref(reply.AnsweredBy), operatorEmail)
 		}
-		if qd.ReviewConvergence.AppliedAction != reviewConvergenceNarrowScope || qd.ReviewConvergence.RestartSessionID == "" || qd.ReviewConvergence.RestartSessionID == oldSessionID {
-			t.Fatalf("unexpected NarrowScope state: %+v", qd.ReviewConvergence)
+		readDecision := func() *reviewConvergenceData {
+			t.Helper()
+			var raw []byte
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data FROM question WHERE id=$1`, qID).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			data, ok := jsonAs[questionData](raw)
+			if !ok || data.ReviewConvergence == nil {
+				t.Fatal("expected review convergence decision data")
+			}
+			return data.ReviewConvergence
+		}
+		rc := readDecision()
+		if !rc.ClosePending || rc.RestartSessionID != "" {
+			t.Fatalf("expected close before restart, got %+v", rc)
+		}
+
+		poll()
+		var cmdID, jobID string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id, execution_id FROM command
+			WHERE kind='publishing' AND handed_out AND payload->'payload'->>'requestId'=$1`, rc.CloseRequestID).Scan(&cmdID, &jobID); err != nil {
+			t.Fatalf("expected publishing close command handed to host: %v", err)
+		}
+		hostRequest := &Request{app: e.app, host: &authHost{HostID: host, Holder: testOwnerEmail}}
+		if err := e.app.store.Read(e.ctx, hostRequest, func(q *Request) error {
+			grant, err := appPublishingScope(q, &contract.PublishingAppRequest{
+				HostId: host, CommandId: cmdID, ExecutionId: jobID, Action: projectpublisher.ClosePR, ExpectedHeadSha: &head,
+			})
+			if err != nil {
+				return err
+			}
+			if grant.op.Branch != branch || grant.op.Head != head || grant.op.Number != 42 {
+				t.Fatalf("unexpected close target: %+v", grant.op)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Simulate the publisher’s receipts for its fenced close operation.
+		for _, stage := range []string{"begin", "confirm", "finish"} {
+			if _, err := publishingRetirementCheckpoint(hostRequest, &contract.PublishingRetirementRequest{
+				HostId: host, CommandId: cmdID, ExecutionId: jobID, Checkpoint: stage,
+				ProviderRepositoryId: ptr(int64(1)), ClosedAt: ptr(time.Now().UTC().Format(time.RFC3339Nano)), ClosedBy: ptr("invented-publisher"),
+			}, true); err != nil {
+				t.Fatalf("retirement checkpoint %s: %v", stage, err)
+			}
+		}
+		rc = readDecision()
+		if rc.ClosePending || rc.RestartSessionID == "" || rc.RestartSessionID == oldSessionID {
+			t.Fatalf("expected fresh writer after close, got %+v", rc)
+		}
+	})
+	t.Run("ViewerRefused", func(t *testing.T) {
+		_, _, qID, _ := triggerQuestion(t, false)
+		if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
+			"questionId": qID, "answer": reviewConvergenceNarrowScope,
+		}, viewerHeaders); code != 403 {
+			t.Fatalf("viewer answer returned %d %v, want 403", code, body)
+		}
+		var state, by string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, COALESCE(answered_by, '') FROM question WHERE id=$1`, qID).Scan(&state, &by); err != nil || state != "open" || by != "" {
+			t.Fatalf("refused answer left the question %q by %q, want open and unanswered, error %v", state, by, err)
 		}
 	})
 
@@ -462,7 +593,7 @@ func TestReviewConvergenceAnswersEndToEnd(t *testing.T) {
 		}
 	})
 
-	// 5. Busy writer continuation + owner-only answer authority + subject task:<id> refusal + withdrawn no-second-question.
+	// 5. Busy writer continuation and subject task:<id> refusal.
 	t.Run("BusyWriterAndGuards", func(t *testing.T) {
 		taskID, writerSessionID, qID, _ := triggerQuestion(t, false)
 		// Simulate writer still stopping (running with stopRequested).
@@ -705,7 +836,7 @@ func TestReviewConvergenceRound3Fixes(t *testing.T) {
 		}
 	})
 
-	// 5. Answering 3 more rounds persists AuthorizedOwnerEmail even when answered_by is execution:<id>.
+	// 5. Answering 3 more rounds persists AuthorizedActorEmail even when answered_by is execution:<id>.
 	t.Run("OwnerDirectedAgentAnswerPreservesOwnerAuthority", func(t *testing.T) {
 		taskID, writerSessionID, _ := seedWriterTask(t, e, "Owner directed agent answer", "Outcome")
 		for i := 1; i <= 3; i++ {
@@ -728,8 +859,8 @@ func TestReviewConvergenceRound3Fixes(t *testing.T) {
 		}
 		var qd questionData
 		_ = json.Unmarshal(raw, &qd)
-		if qd.ReviewConvergence.AuthorizedOwnerEmail != testOwnerEmail {
-			t.Fatalf("AuthorizedOwnerEmail = %q; want %q", qd.ReviewConvergence.AuthorizedOwnerEmail, testOwnerEmail)
+		if qd.ReviewConvergence.AuthorizedActorEmail != testOwnerEmail {
+			t.Fatalf("AuthorizedActorEmail = %q; want %q", qd.ReviewConvergence.AuthorizedActorEmail, testOwnerEmail)
 		}
 		// Simulate answered_by recorded as execution:<id> and verify auto-Narrow-scope still succeeds.
 		lifecycleSQL(t, e, `UPDATE question SET answered_by='execution:fake-exec' WHERE id=$1`, qID)
