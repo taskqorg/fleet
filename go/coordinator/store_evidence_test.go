@@ -297,12 +297,12 @@ func TestAbsenceStoreProblemCountsSoleCopiesAndSurvivesSilentHost(t *testing.T) 
 	if err := rulesPass(context.Background(), e.app); err != nil {
 		t.Fatalf("rulesPass: %v", err)
 	}
-	var pText, pState string
-	if err := e.ownerStore.pool.QueryRow(e.ctx,
-		`SELECT text, state FROM problem WHERE cause='problem:store:s-sole:offline'`).Scan(&pText, &pState); err != nil {
-		t.Fatalf("query problem: %v", err)
+	var visible contract.ProblemsListReply
+	e.opInto(t, "problems_list", contract.ProblemsListRequest{}, e.ownerHeaders(), &visible)
+	for _, problem := range visible.Problems {
+		if problem.Cause == "problem:store:s-sole:offline" && strings.Contains(problem.Text, "2 sole-copy artifacts") {
+			return
+		}
 	}
-	if pState != "open" || !strings.Contains(pText, "2 sole-copy artifacts") {
-		t.Fatalf("problem = state:%q text:%q", pState, pText)
-	}
+	t.Fatal("open store Problem with the sole-copy count is missing from problems_list")
 }

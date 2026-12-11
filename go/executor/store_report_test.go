@@ -122,7 +122,23 @@ func TestStoreReportDuringBlockedReconcile(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
+	root := t.TempDir()
+	db, err := openJournal(filepath.Join(root, "journal.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// Hold the journal's sole connection so the real startup reconcile
+	// cannot finish until the test releases it.
+	db.SetMaxOpenConns(1)
+	hold, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Close()
 	e := &executor{
+		root:     root,
+		db:       db,
 		url:      coord.URL,
 		token:    "test-token",
 		host:     "pds18-native",
@@ -132,12 +148,14 @@ func TestStoreReportDuringBlockedReconcile(t *testing.T) {
 
 	// The ordinary loop remains blocked across more than one simulated
 	// unseen window. Wait on actual reports rather than sleeping.
-	reportCtx, stop := context.WithCancel(ctx)
-	defer stop()
-	done := make(chan struct{})
+	type reconcileResult struct {
+		stop context.CancelFunc
+		err  error
+	}
+	done := make(chan reconcileResult, 1)
 	go func() {
-		defer close(done)
-		e.reportStoresUntil(reportCtx, 40*time.Millisecond)
+		stop, err := e.reconcileWithStoreReports(ctx, 40*time.Millisecond)
+		done <- reconcileResult{stop, err}
 	}()
 	start := time.Now()
 	for i := 0; i < 5 || time.Since(start) <= 120*time.Millisecond; i++ {
@@ -148,10 +166,23 @@ func TestStoreReportDuringBlockedReconcile(t *testing.T) {
 			}
 		case <-ctx.Done():
 			t.Fatal("reports stopped during the simulated reconcile window")
+		case r := <-done:
+			r.stop()
+			t.Fatalf("reconcile returned while its journal was held: %v", r.err)
 		}
 	}
-	stop()
-	<-done
+	if err := hold.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-done:
+		r.stop()
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+	case <-ctx.Done():
+		t.Fatal("reconcile did not finish after releasing the journal")
+	}
 
 	coordStatus.Store(404)
 	old := make(chan struct{})

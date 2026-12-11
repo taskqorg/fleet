@@ -288,16 +288,10 @@ func runExecutor() error {
 	reconciled := make(chan struct{})
 	startupPoll := make(chan error, 1)
 	errtrack.Go("poll.startup", func() { startupPoll <- e.pollStartup(reconciled) })
-	storeReportCtx, cancelStoreReport := context.WithCancel(stopCtx)
-	defer cancelStoreReport()
-	errtrack.Go("stores.startup", func() {
-		e.reportStoresUntil(storeReportCtx, storeReportEvery)
-	})
 	// The command loop still owns the journal and process state. Only the
 	// authenticated, command-free startup exchange and store reports can run during recovery.
-	_, span := obs.Start(stopCtx, "host.startup.reconcile", obs.KindCheck)
-	reconcileErr := e.reconcile()
-	span.End(reconcileErr)
+	cancelStoreReport, reconcileErr := e.reconcileWithStoreReports(stopCtx, storeReportEvery)
+	defer cancelStoreReport()
 	close(reconciled)
 	if reconcileErr != nil {
 		cancelStop()
@@ -403,6 +397,18 @@ func (e *executor) stopRemovedHost() {
 }
 
 const storeReportEvery = 30 * time.Second
+
+// Reports continue after reconcile returns, until the ordinary loop takes over.
+func (e *executor) reconcileWithStoreReports(ctx context.Context, every time.Duration) (context.CancelFunc, error) {
+	reportCtx, stop := context.WithCancel(ctx)
+	errtrack.Go("stores.startup", func() {
+		e.reportStoresUntil(reportCtx, every)
+	})
+	_, span := obs.Start(ctx, "host.startup.reconcile", obs.KindCheck)
+	err := e.reconcile()
+	span.End(err)
+	return stop, err
+}
 
 // reportStoresUntil sends store reachability and capacity reports on /api/hosts/stores/report
 // while startup reconciliation runs. An older coordinator answers 404 and the goroutine stops without error.
