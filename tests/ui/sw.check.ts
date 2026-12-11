@@ -24,9 +24,15 @@ export async function checkShellWorker(browser: Browser, origin: string, fixture
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(15_000);
   try {
-    await page.goto(origin + '/home');
-    await page.waitForFunction(async () => (await navigator.serviceWorker.getRegistration())?.active?.state === 'activated');
     const questions = origin + '/questions';
+    const route = questions + '?probe=a%20b~#kept';
+    await page.goto(route);
+    await page.waitForFunction(async () => (await navigator.serviceWorker.getRegistration())?.active?.state === 'activated');
+    await page.evaluate(url => history.replaceState({ probe: 'kept' }, '', url), route.replace('#', '&_fleet_update=1#'));
+    assert.equal((await page.reload())?.fromServiceWorker(), false, 'network bypass on the first tab update reload');
+    await page.waitForURL(route);
+    assert.equal(await page.evaluate(() => history.state?.probe), 'kept');
+
     const warm = await page.goto(questions);
     assert.ok(warm?.fromServiceWorker(), 'the warm Questions launch uses the shell worker');
     assert.ok(await page.evaluate(async () => {
@@ -34,11 +40,9 @@ export async function checkShellWorker(browser: Browser, origin: string, fixture
       return !!entry && (await caches.match(entry))?.ok;
     }), 'the hashed entry is cached with the shell');
 
-    for (const query of ['_fleet_update=1', 'signin=1']) {
-      const fresh = await page.goto(questions + '?probe=1&' + query + '#kept');
-      assert.equal(fresh?.fromServiceWorker(), false, 'network bypass for ' + query);
-      await page.waitForURL(questions + '?probe=1#kept');
-    }
+    const signin = await page.goto(route.replace('#', '&signin=1#'));
+    assert.equal(signin?.fromServiceWorker(), false, 'network bypass for sign-in');
+    await page.waitForURL(route);
     await page.locator('.rail .rail-user-b').click();
     const logout = page.waitForResponse(origin + '/cdn-cgi/access/logout');
     await page.getByRole('menuitem', { name: 'Logout', exact: true }).click();

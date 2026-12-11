@@ -263,13 +263,14 @@ export async function applyUpdate(auto = false) {
     await flushPersist();
     keepScroll();
     try { if (auto) sessionStorage.setItem(RELOADED_KEY, JSON.stringify({ assets: own(), at: Date.now() })); else sessionStorage.removeItem(RELOADED_KEY); } catch { /* no loop guard */ }
-    if (navigator.serviceWorker?.controller) {
+    if ('serviceWorker' in navigator) {
+      // The next navigation can be controlled even when this is the tab that installed the worker.
+      // Keep the entry state and raw query so the router and scroll restoration see the same route.
       const url = new URL(location.href);
-      url.searchParams.set(__FLEET_UPDATE_QUERY__, '1');
-      location.replace(url);
-    } else {
-      location.reload();
+      url.search += (url.search ? '&' : '?') + __FLEET_UPDATE_QUERY__ + '=1';
+      history.replaceState(history.state, '', url);
     }
+    location.reload();
   } catch (error) {
     updateError.value = error instanceof Error ? error.message : String(error);
     updating.value = false;
