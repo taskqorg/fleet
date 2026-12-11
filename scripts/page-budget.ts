@@ -49,6 +49,8 @@ type Read = { op: string; ms: number | null; bytes: number | null; status: numbe
 type Mark = { ms: number; source: 'mirror' | 'read' };
 type Sample = { reads: Read[]; content: Mark | null; settled: number | null };
 
+const ok = (status: number | null) => status != null && status >= 200 && status < 300;
+
 function timings(header: string | null) {
   const metrics = new Map<string, number>();
   for (const item of header?.split(',') ?? []) {
@@ -99,9 +101,10 @@ function readsOn(page: Page, origin: string) {
     reset() { batches.reads = []; batches.last = Date.now(); },
     async sample(start: number): Promise<Sample> {
       while (Date.now() < start + 60_000 && (batches.pending || Date.now() - batches.last < 1500)) await delay(100);
-      return batches.pending || Date.now() - batches.last < 1500
-        ? { content: null, settled: null, reads: [] }
-        : { content: null, settled: Math.max(0, batches.last - start), reads: await Promise.all(batches.reads) };
+      if (batches.pending || Date.now() - batches.last < 1500) return { content: null, settled: null, reads: [] };
+      const reads = await Promise.all(batches.reads);
+      const settled = reads.every(r => ok(r.status) && r.ms != null) ? Math.max(0, batches.last - start) : null;
+      return { content: null, settled, reads };
     },
   };
 }
@@ -139,11 +142,12 @@ async function localFixture() {
 }
 
 function reportPage(path: string, label: string, samples: Sample[]) {
-  const complete = samples.filter(s => s.settled != null && s.reads.every(r => r.ms != null));
+  const complete = samples.filter(s => s.settled != null);
   const n = complete.length;
   const mean = (total: number) => n ? (total / n).toFixed(1) : 'unknown';
   const calls = mean(complete.reduce((total, s) => total + s.reads.length, 0));
-  const kib = mean(complete.reduce((total, s) => total + s.reads.reduce((m, r) => m + (r.bytes ?? 0), 0), 0) / 1024);
+  const kib = complete.every(s => s.reads.every(r => r.bytes != null))
+    ? mean(complete.reduce((total, s) => total + s.reads.reduce((m, r) => m + (r.bytes ?? 0), 0), 0) / 1024) : 'unknown';
   console.log(`| ${path} | ${label} | ${percentiles(samples.map(s => s.content?.ms))} | ${samples.filter(s => s.content?.source === 'mirror').length} | ${percentiles(samples.map(s => s.settled))} | ${calls} | ${kib} |`);
   if (process.env.PAGE_BUDGET_OPS) for (const [i, sample] of samples.entries()) for (const r of sample.reads) {
     const timing = [...r.timing].map(([name, ms]) => `${name}=${ms.toFixed(1)}`).join(', ');
@@ -184,18 +188,22 @@ async function pageRuns(ctx: BrowserContext, origin: string, fixture: Fixture | 
       const page = await newPage();
       try {
         const log = readsOn(page, origin);
-        let start = Date.now();
+        let start = Date.now(), documentStatus: number | null = null;
         const sample = async (since = 0, source?: Mark['source']): Promise<Sample> => {
           const result = await log.sample(start);
+          // An Access or error document can finish without issuing a single app read.
+          const appReady = ok(documentStatus) && new URL(page.url()).origin === origin
+            && await page.locator('[data-ui="nav-rail"] a[aria-current="page"]').count() > 0;
+          if (!appReady) return { ...result, settled: null };
           const content = await mark(page, new URL(path, origin).pathname, since);
           result.content = !source || content?.source === source ? content : null;
           return result;
         };
-        await page.goto(origin + path, {waitUntil: 'domcontentloaded'});
+        documentStatus = (await page.goto(origin + path, {waitUntil: 'domcontentloaded'}))?.status() ?? null;
         record('warm new document (PWA launch proxy)', await sample(0, 'mirror'));
         log.reset();
         start = Date.now();
-        await page.reload({waitUntil: 'domcontentloaded'});
+        documentStatus = (await page.reload({waitUntil: 'domcontentloaded'}))?.status() ?? null;
         record('reload', await sample());
         const go = (to: string) => page.evaluate(to => {
           const since = performance.now();
@@ -287,7 +295,7 @@ async function pageRuns(ctx: BrowserContext, origin: string, fixture: Fixture | 
           });
           log.reset();
           start = Date.now();
-          await page.reload({waitUntil: 'domcontentloaded'});
+          documentStatus = (await page.reload({waitUntil: 'domcontentloaded'}))?.status() ?? null;
           record('reload with no stored copy', await sample(0, 'read'));
         }
       } finally { await page.close(); }
@@ -316,16 +324,16 @@ async function serverRuns(post: Post, fixture: Fixture | undefined) {
     report(op, reads);
   }
   if (fixture) {
-    const restart = Date.now();
     await fixture.c.restart();
+    const ready = Date.now();
     const reads = [];
     for (let run = 0; run < RUNS; run++) {
       // Include reads started in the window, including one that finishes late.
-      if (Date.now() - restart >= 60_000) break;
+      if (Date.now() - ready >= 60_000) break;
       reads.push(await post('questions_list', questionArgs));
-      if (run < RUNS - 1) await delay(Math.max(0, restart + (run + 1) * 3000 - Date.now()));
+      if (run < RUNS - 1) await delay(Math.max(0, ready + (run + 1) * 3000 - Date.now()));
     }
-    report('questions_list, first 60 s from fixture restart request', reads);
+    report('questions_list, first 60 s after fixture coordinator ready', reads);
   }
 
   for (const [view, args] of Object.entries(inbox)) {

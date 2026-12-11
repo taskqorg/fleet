@@ -13,14 +13,17 @@ export function markContent(path: string, read: Pick<OpRead<unknown>, 'data' | '
     }),
     ({ active, data, restored }) => {
       if (!active || data == null) return;
-      let next = 0;
       const frame = requestAnimationFrame(() => {
-        next = requestAnimationFrame(() => {
+        const renderedPath = location.pathname;
+        const startTime = performance.now();
+        // The frame has started rendering this data. A new read can replace it before
+        // the next callback, but the first frame still counts.
+        requestAnimationFrame(() => {
           performance.clearMarks('fleet:content');
-          performance.mark('fleet:content', { detail: { path: location.pathname, source: restored ? 'mirror' : 'read' } });
+          performance.mark('fleet:content', { startTime, detail: { path: renderedPath, source: restored ? 'mirror' : 'read' } });
         });
       });
-      return () => { cancelAnimationFrame(frame); cancelAnimationFrame(next); };
+      return () => cancelAnimationFrame(frame);
     },
   );
 }
