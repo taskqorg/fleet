@@ -72,16 +72,28 @@ func TestInboxReadBudget(t *testing.T) {
 	}
 
 	for _, probe := range []struct {
-		op   string
-		args map[string]any
+		name, op string
+		args     map[string]any
+		focused  bool
 	}{
-		{"questions_list", map[string]any{"state": "open", "forPeople": true, "includeFailureTriage": true, "includeEligibility": false}},
-		{"home_view", nil},
-		{"daily_summary_view", nil},
-		{"projects_view", nil},
-		{"nav_counts", nil},
+		{"questions_list", "questions_list", map[string]any{"state": "open", "forPeople": true, "includeFailureTriage": true, "includeEligibility": false}, false},
+		{"questions_list only you", "questions_list", map[string]any{"state": "open", "ownerOnly": true, "includeEligibility": false}, false},
+		{"home_view", "home_view", nil, false},
+		{"daily_summary_view", "daily_summary_view", nil, false},
+		{"projects_view", "projects_view", nil, false},
+		{"nav_counts", "nav_counts", nil, false},
+		{"nav_counts focused", "nav_counts", nil, true},
 	} {
-		t.Run(probe.op, func(t *testing.T) {
+		t.Run(probe.name, func(t *testing.T) {
+			if probe.focused {
+				var settings contract.PersonSettings
+				e.opInto(t, "person_settings_set", doc{"focus": []string{"hello-world-alt"}}, e.ownerHeaders(), &settings)
+				var counts contract.NavCountsReply
+				e.opInto(t, "nav_counts", nil, e.ownerHeaders(), &counts)
+				if !counts.Focused || counts.Outside == 0 {
+					t.Fatalf("expected seeded work outside the focus, got %+v", counts)
+				}
+			}
 			var plans contract.DbExplainReply
 			e.opInto(t, "db_explain", map[string]any{"view": probe.op, "args": probe.args}, e.ownerHeaders(), &plans)
 			if len(plans.Statements) == 0 || len(plans.Statements) >= dbExplainMax {
@@ -148,11 +160,32 @@ func checkInboxReadBudget(server http.Handler, headers map[string]string, op str
 		samples = append(samples, time.Duration(ms*float64(time.Millisecond)))
 	}
 	slices.Sort(samples)
-	p95 := samples[(95*count+99)/100-1]
+	// ClickHouse quantileExact selects the element at floor(level * count)
+	// in the zero-based sorted array.
+	p95 := samples[95*count/100]
 	if p95 > inboxReadBudgets[op] {
 		return p95, fmt.Errorf("%s server p95 %s exceeds %s across %d calls", op, p95, inboxReadBudgets[op], count)
 	}
 	return p95, nil
+}
+
+func TestInboxReadBudgetPercentileBoundary(t *testing.T) {
+	// The 190th sample meets the budget. The 191st is the one used by
+	// quantileExact for 200 calls, and exceeds it.
+	var calls int
+	server := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		total := "total;dur=100"
+		if calls > 190 {
+			total = "total;dur=101"
+		}
+		w.Header().Set("Server-Timing", total)
+		w.WriteHeader(http.StatusOK)
+	})
+	p95, err := checkInboxReadBudget(server, nil, "questions_list", nil, 200)
+	if p95 != 101*time.Millisecond || err == nil {
+		t.Fatalf("expected the 191st sample to fail, got %s, %v", p95, err)
+	}
 }
 
 // A fast observation can clear a Problem. Low traffic cannot be
