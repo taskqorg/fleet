@@ -693,7 +693,8 @@ CREATE TABLE execution (
   "system_actor" text,
   "bot_id" text,
   "app_id" text,
-  "review_task_id" text
+  "review_task_id" text,
+  "spend_bot_id" text
 );
 -- view
 CREATE TABLE execution_observation (

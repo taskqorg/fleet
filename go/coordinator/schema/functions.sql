@@ -826,7 +826,7 @@ BEGIN
    SELECT
     e.id AS execution_id,
     e.project_id,
-    e.bot_id,
+    coalesce(e.bot_id, e.spend_bot_id) AS bot_id,
     e.review_task_id,
     e.started_at,
     e.kind,

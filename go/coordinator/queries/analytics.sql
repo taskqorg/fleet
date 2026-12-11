@@ -447,7 +447,7 @@ stale_leaves AS MATERIALIZED (
   (coalesce(e.harness, '') = 'antigravity' OR coalesce(t.model, e.model, '') ILIKE '%gemini%') AS gemini,
   e.state::text AS state,
   e.project_id,
-  e.bot_id, coalesce(e.review_task_id, e.task_id) AS task_id, e.session_id, e.account_id, e.data->>'connection' AS connection, e.data->>'keyFingerprint' AS key_fingerprint,
+  coalesce(e.bot_id, e.spend_bot_id) AS bot_id, coalesce(e.review_task_id, e.task_id) AS task_id, e.session_id, e.account_id, e.data->>'connection' AS connection, e.data->>'keyFingerprint' AS key_fingerprint,
   CASE
    WHEN e.system_actor IS NOT NULL THEN 'system'
    WHEN e.experiment_id IS NOT NULL THEN 'lab'

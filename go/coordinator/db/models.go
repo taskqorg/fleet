@@ -1128,6 +1128,7 @@ type Execution struct {
 	BotID             *string
 	AppID             *string
 	ReviewTaskID      *string
+	SpendBotID        *string
 }
 
 type ExecutionObservation struct {
