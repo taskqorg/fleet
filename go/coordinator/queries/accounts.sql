@@ -90,14 +90,19 @@ SELECT EXISTS(SELECT 1 FROM managed_account
 -- name: AccountBindingQuotaIdentity :one
 -- Use only a native limits response for this exact account, host and binding.
 -- Finish matching the binding's commands before touching their limit readings.
-WITH binding_commands AS MATERIALIZED (
+WITH proof_commands AS NOT MATERIALIZED (
+ SELECT execution_id, host_id, kind, seq,
+  CASE WHEN kind='start' THEN payload #>> '{payload,account}' ELSE payload #>> '{payload,binding}' END AS binding
+ FROM command
+ WHERE (kind='account-inspect' AND payload #>> '{payload,mode}'='limits')
+    OR (kind='start' AND payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb)
+), binding_commands AS MATERIALIZED (
  SELECT x.id, x.kind='agent_run' AS is_run, x.started_at, x.data, c.seq
- FROM execution x JOIN command c ON c.execution_id=x.id
- WHERE x.account_id = @account_id::text AND c.host_id = @host_id::text AND c.host_id=x.host_id
- AND ((x.kind IN ('host_job','tool_run') AND c.kind='account-inspect'
-       AND c.payload #>> '{payload,binding}' = @binding::text AND c.payload #>> '{payload,mode}'='limits')
-  OR (x.kind='agent_run' AND c.kind='start' AND c.payload #>> '{payload,account}' = @binding::text
-      AND c.payload #> '{payload,verifyQuotaIdentity}'='true'::jsonb))
+ FROM proof_commands c JOIN execution x ON x.id=c.execution_id AND x.host_id=c.host_id
+ WHERE c.host_id=sqlc.arg(host_id)::text AND md5(c.binding)=md5(sqlc.arg(binding)::text)
+ AND c.binding=sqlc.arg(binding)::text AND x.account_id=sqlc.arg(account_id)::text
+ AND ((c.kind='account-inspect' AND x.kind IN ('host_job','tool_run'))
+   OR (c.kind='start' AND x.kind='agent_run'))
 )
 SELECT coalesce(CASE WHEN c.is_run THEN e.payload #>> '{data,quotaIdentityFingerprint}'
   WHEN jsonb_typeof(e.payload #> '{data,native,result,accountId}')='string'
