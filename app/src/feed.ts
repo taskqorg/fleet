@@ -10,6 +10,7 @@ let cursor: number | null = null, source: EventSource | null = null, failures = 
 let timer: ReturnType<typeof setTimeout> | undefined, frame = 0, started = false;
 let pending: Change[] = [];
 let syncing: Promise<void> | undefined;
+let rebasing = false, feedEpoch = 0;
 const history = new Map<number, Promise<{ cursor: number; changes: Change[]; resync?: boolean }>>();
 let unregisterBaseline: (() => void) | undefined;
 const seen = new Set<number>(), subs = new Set<Sub>();
@@ -18,7 +19,7 @@ export const currentCursor = () => cursor;
 function reset() {
   source?.close(); source = null; clearTimeout(timer); timer = undefined;
   if (frame) cancelAnimationFrame(frame); frame = 0; pending = []; seen.clear(); cursor = null;
-  syncing = undefined; history.clear(); failures = 0;
+  syncing = undefined; rebasing = false; feedEpoch++; history.clear(); failures = 0;
   feedState.value = 'connecting';
 }
 onAccessInvalidated.add(reset);
@@ -44,7 +45,7 @@ export function setResyncHandler(fn: (() => void) | null) { resyncHandler = fn; 
 let uiHashHandler: ((hash: string) => void) | null = null;
 export function setUIHashHandler(fn: ((hash: string) => void) | null) { uiHashHandler = fn; }
 function resync() {
-  if (resyncHandler && access.peek().state === 'open') { source?.close(); source = null; clearTimeout(timer); feedState.value = 'connecting'; resyncHandler(); return; }
+  if (resyncHandler && access.peek().state === 'open') { source?.close(); source = null; rebasing = true; clearTimeout(timer); feedState.value = 'connecting'; resyncHandler(); return; }
   invalidateAccess('feed resync'); void ensureAccessGeneration('feed resync').catch(retry);
 }
 /**
@@ -52,16 +53,16 @@ function resync() {
  * continues from the new cursor. Nothing is cleared, so the page keeps its data while it catches up.
  */
 export async function rebaseFeed() {
-  const generation = accessGeneration();
-  if (!isAccessCurrent(generation)) return;
+  const generation = accessGeneration(), epoch = feedEpoch;
+  if (!started || !isAccessCurrent(generation)) return;
   try {
     const r = await op('changes_since', {}, { signal: AbortSignal.timeout(5000) });
-    if (!isAccessCurrent(generation)) return;
-    cursor = r.cursor; pending = []; seen.clear();
+    if (!isAccessCurrent(generation) || epoch !== feedEpoch) return;
+    cursor = r.cursor; rebasing = false; pending = []; seen.clear();
     for (const s of subs) s.resync();
     connect(generation);
   } catch {
-    if (isAccessCurrent(generation)) {
+    if (isAccessCurrent(generation) && epoch === feedEpoch) {
       failures++;
       clearTimeout(timer);
       timer = setTimeout(() => { void rebaseFeed(); }, retryDelay());
@@ -91,20 +92,20 @@ export function readSince(from: number) {
 
 export function syncFeed() {
   const generation = accessGeneration();
-  if (syncing || !isAccessCurrent(generation) || cursor === null) return syncing;
+  if (syncing || rebasing || !started || !isAccessCurrent(generation) || cursor === null) return syncing;
   const from = cursor;
-  const stream = source;
-  const work = (async () => {
+  const stream = source, epoch = feedEpoch;
+  const work: Promise<void> = (async () => {
     try {
       const r = await readSince(from);
-      if (!isAccessCurrent(generation) || source !== stream) return;
+      if (!isAccessCurrent(generation) || source !== stream || epoch !== feedEpoch) return;
       if (r.resync) { resync(); return; }
       r.changes.forEach(c => deliver(c, generation));
       // SSE can advance while the request runs. Never move it back to an older HTTP snapshot.
       if (cursor === from) cursor = r.cursor;
       if (!source && typeof EventSource !== 'undefined') connect(generation);
     } catch {
-      if (isAccessCurrent(generation) && source === stream && !source) { failures++; reconnect(generation); }
+      if (isAccessCurrent(generation) && source === stream && !source && epoch === feedEpoch) { failures++; reconnect(generation); }
     }
   })();
   syncing = work;
@@ -115,7 +116,10 @@ export function syncFeed() {
 function reconnect(generation: number) {
   if (!isAccessCurrent(generation)) return;
   clearTimeout(timer);
-  timer = setTimeout(() => { void syncFeed(); }, retryDelay());
+  timer = setTimeout(async () => {
+    await syncing;
+    if (isAccessCurrent(generation) && !source) void syncFeed();
+  }, retryDelay());
 }
 function connect(generation: number) {
   clearTimeout(timer); timer = undefined;

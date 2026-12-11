@@ -62,7 +62,7 @@ Each goal is measured as described in §9. The numbers are targets that are repo
 
 | # | Question | Choice |
 |---|---|---|
-| D1 | Live updates | SSE and `changes_since` share an opaque stream position. The app catches up on open, focus and reconnect. Stream failures retry with backoff (§3–§4). |
+| D1 | Live updates | SSE and `changes_since` share an opaque stream position. The app catches up on open, focus and reconnect. Stream failures retry with backoff (§3–§4). The heartbeat stays under Cloudflare's 100 s idle timeout. |
 | D2 | Where the app lives | The app owns all of `fleet.ufobe.com`; the prototype pages are deleted (G7). Hosts never get a UI. Each main view has its own manifest. The built-screen registry determines the available routes. |
 | D3 | Offline | The service worker caches the shell. IndexedDB keeps the last-read data, read-only, with its age shown. No queued writes. The store is cleared on sign-out and on a grant change, and holds only what the grants allow. |
 | D4 | Client data layer | One normalized entity store on Preact Signals, in our own code. The client never decides list membership: `list_membership` decides, in one batched read. Membership, ordering and the anchor are covered by tests. Implemented by `app/src/store.ts` ([fleet-view-urls-and-list-path.md §2](fleet-view-urls-and-list-path.md)); the first version kept lists per component, which reset them on every filter change. |

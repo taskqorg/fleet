@@ -116,7 +116,7 @@ function entry(kind: Kind, key: string, view: View): Entry {
 function restoreList(key: string, made: Entry) {
   const cleared = generation.peek();
   const started = made.started;
-  made.restoring = restore('list:' + key).then(async v => {
+  const restoring = restore('list:' + key).then(async v => {
     const current = () => cleared === generation.peek() && lists.get(key) === made && started === made.started;
     if (!v || !current() || made.state.peek()) return;
     const snapshot = v.data as ListState;
@@ -130,7 +130,8 @@ function restoreList(key: string, made: Entry) {
       made.state.value = { ...snapshot, error: null };
       if (r.cursor !== v.cursor) persist('list:' + key, snapshot, r.cursor);
     } catch { /* The mounted list reads its page if catch-up fails. */ }
-  }).finally(() => { if (made.started === started) made.restoring = undefined; });
+  }).finally(() => { if (made.restoring === restoring) made.restoring = undefined; });
+  made.restoring = restoring;
 }
 const rowsOf = (r: Ops['task_page']['reply'] | Ops['sessions_list']['reply']): Row[] => 'tasks' in r ? r.tasks : r.sessions;
 const opName = (k: Kind) => k === 'tasks' ? 'task_page' : 'sessions_list';
@@ -316,7 +317,7 @@ async function reconcileList(key: string, e: Entry, s: ListState, ids: Set<strin
 }
 
 async function settleChanges(key: string, e: Entry) {
-  if (!e.mounted || e.loading || e.paging || e.reconciling || !isAccessCurrent(accessGeneration())) return;
+  if (!e.mounted || e.loading || e.restoring || e.paging || e.reconciling || !isAccessCurrent(accessGeneration())) return;
   if ((!e.dirty && !e.affected.size) || hiddenTab() || interactionLock) return;
   const s = e.state.peek();
   if (e.dirty || !s || !s.at || (s.error && !e.pageError)) {
@@ -369,11 +370,12 @@ export function startStore() {
   const reloadMounted = (retryOnly = false) => {
     for (const [key, e] of lists) {
       const s = e.state.peek();
-      // A hidden tab settles its lists when it shows again (the visibility handler below).
-      if (e.mounted && !retryOnly && (hiddenTab() || interactionLock)) e.dirty = true;
-      else if (e.mounted && !e.loading && !e.restoring && (!retryOnly || !s || s.error)) {
-        void loadList(e.kind, key, e.view, { quiet: !!s?.at, live: !retryOnly });
-      } else if (!e.mounted && !retryOnly) e.dirty = true;
+      if (!retryOnly) {
+        e.dirty = true;
+        void settleChanges(key, e);
+      } else if (e.mounted && !e.loading && !e.restoring && (!s || s.error) && !hiddenTab()) {
+        void loadList(e.kind, key, e.view, { quiet: !!s?.at });
+      }
     }
     if (!retryOnly) for (const [k, d] of docs) if (!flights.get(k)?.readers.size) { d.dirty = true; d.dirtySeq++; }
   };
@@ -411,7 +413,7 @@ export function useList<K extends Kind>(kind: K, urlViewInput: MaybeAccessor<Vie
       touchList(k, e);
       const c = new AbortController();
       const mount = () => {
-        if (c.signal.aborted || e.loading) return;
+        if (c.signal.aborted) return;
         const cur = e.state.peek();
         const fresh = !!cur && !cur.error && !e.dirty && !e.affected.size && e.fetchedAt > 0;
         const warm = !!cur?.at;
@@ -790,9 +792,12 @@ function installInteractionHooks() {
   document.addEventListener('visibilitychange', reset);
 }
 
+const bypassInteraction = (name: OpName, request: unknown) =>
+  name === 'nav_counts' || name === 'questions_list' && positionRead(name, request);
+
 function readOrDefer(x: Mounted, queueWhileHidden = true) {
   if (hiddenTab()) { if (queueWhileHidden) deferred.add(x); }
-  else if (interactionLock && !positionRead(x.name, x.request())) deferred.add(x);
+  else if (interactionLock && !bypassInteraction(x.name, x.request())) deferred.add(x);
   else { deferred.delete(x); x.read(); }
 }
 /** A receipt can remove a known open question, or replace an exact question by id. Feed refreshes related facts. */
@@ -837,7 +842,7 @@ function applyReceipt(name: OpName, body: unknown, reply: unknown) {
     return;
   }
   if (name === 'questions_withdraw') {
-    for (const id of (reply as Ops['questions_withdraw']['reply']).withdrawn) patchQuestion(id);
+    for (const id of (reply as Ops['questions_withdraw']['reply']).withdrawn ?? []) patchQuestion(id);
     readDoc(opKey('nav_counts', {}));
     void syncFeed();
     return;
@@ -1002,14 +1007,14 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
       }
       const maxAge = opts.revalidate ? 0 : every ? Math.min(LEGACY_FRESH_MS, every) : LEGACY_FRESH_MS;
       const defer = () => {
-        if (!hiddenTab() && (!interactionLock || positionRead(name, currentReq))) return false;
+        if (!hiddenTab() && (!interactionLock || bypassInteraction(name, currentReq))) return false;
         for (const x of mounted) if (x.key === k) deferred.add(x);
         return true;
       };
-      const t = sharedThrottle(k, () => readDoc(k, !positionRead(name, currentReq), opts.revalidate), quiet, { defer, lastAt: () => docs.get(k)?.startedAt ?? 0 });
+      const t = sharedThrottle(k, () => readDoc(k, !bypassInteraction(name, currentReq), opts.revalidate), quiet, { defer, lastAt: () => docs.get(k)?.startedAt ?? 0 });
       const reader = { name, request: () => ({ ...(currentReq as Record<string, unknown>), ...readValue(opts.scope) }), read: t.read, key: k };
       const off = watch(reader);
-      const release = holdDoc(k, () => op(name, currentReq!, name === 'questions_list' ? { signal: AbortSignal.timeout(9000) } : undefined), { name, request: currentReq, maxAge, revalidate: opts.revalidate, onMountRead: quiet && !opts.revalidate ? t.read : undefined });
+      const release = holdDoc(k, () => op(name, currentReq!, name === 'questions_list' && positionRead(name, currentReq) ? { signal: AbortSignal.timeout(9000) } : undefined), { name, request: currentReq, maxAge, revalidate: opts.revalidate, onMountRead: quiet && !opts.revalidate ? t.read : undefined });
       reloadFn = () => { invalidateDoc(docEntry(k)); readDoc(k); };
       // A hidden tab polls nothing; one interaction queues at most one polling read.
       const timer = every ? setInterval(() => readOrDefer(reader, false), every) : 0;
