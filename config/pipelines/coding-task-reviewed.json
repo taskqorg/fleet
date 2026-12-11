@@ -12,14 +12,14 @@
       "kind": "agent",
       "output": "review-reply",
       "profile": "codex-reviewer",
-      "prompt": "Review the implementation in $FLEET_INPUT_DIR/implement/ against the original inputs in $FLEET_INPUT_DIR/example/ and the task requirements:\n\n${example.prompt}\n\nUse the literal input directory supplied by Fleet and inspect the staged files using your granted read-only tools. Check correctness, edge cases, contract adherence, code quality and missing deliverables. Report any checks that require execution as unverified unless supplied evidence establishes the result. Return one JSON object as your final reply, without code fences. Include \"verdict\" as a nonempty string, \"findings\" as an array of concrete finding strings (empty if there are none), and \"report\" as the full Markdown report in a JSON string. Fleet retains the report and summary for the fix step.",
+      "prompt": "Review the implementation in $FLEET_INPUT_DIR/implement/ against the original inputs in $FLEET_INPUT_DIR/example/ and the task requirements:\n\n${example.prompt}\n\nUse the literal input directory supplied by Fleet and inspect the staged files using your granted read-only tools. Judge task fit against the stated or narrowed scope in the task text. Apply the code-review skill's Findings and verdict rules to the stored report and verdict. Report any checks that require execution as unverified unless supplied evidence establishes the result. Return one JSON object as your final reply, without code fences. Include \"verdict\" as a nonempty string, \"findings\" as an array of concrete finding strings (empty if there are none), and \"report\" as the full Markdown report in a JSON string. Fleet retains the report and summary for the fix step.",
       "role": "reviewer"
     },
     {
       "id": "fix",
       "kind": "agent",
       "profile": "coding-worker",
-      "prompt": "Read the original inputs in $FLEET_INPUT_DIR/example/, the initial implementation in $FLEET_INPUT_DIR/implement/, and the review findings in $FLEET_INPUT_DIR/review/ for the task:\n\n${example.prompt}\n\nAddress every valid review finding, verify the final deliverables cleanly, and write all final deliverable files (copying any unchanged deliverables from $FLEET_INPUT_DIR/implement/ and updating changed ones) into $FLEET_OUTPUT_DIR (preserving their expected relative paths), plus a concise summary in $FLEET_OUTPUT_DIR/output.json."
+      "prompt": "Read the original inputs in $FLEET_INPUT_DIR/example/, the initial implementation in $FLEET_INPUT_DIR/implement/, and the review findings in $FLEET_INPUT_DIR/review/ for the task:\n\n${example.prompt}\n\nAddress only blocking code defects that cite the broken in-scope task or design clause, verify the final deliverables cleanly, and write all final deliverable files (copying any unchanged deliverables from $FLEET_INPUT_DIR/implement/ and updating changed ones) into $FLEET_OUTPUT_DIR (preserving their expected relative paths), plus a concise summary in $FLEET_OUTPUT_DIR/output.json."
     }
   ],
   "version": 2
