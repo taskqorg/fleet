@@ -78,9 +78,13 @@ func checkPublishingRetirementOwner(q *Request, project, prefix, branch string, 
 
 // General PR retirement requires full access. A scoped operator may carry out
 // the close bound to their recorded review-convergence answer.
-func mayRetirePublishingBranch(q *Request, operator *Person, projectID, requestID string) (bool, error) {
+func mayRetirePublishingBranch(q *Request, operator *Person, p contract.PublishingCommandPayload) (bool, error) {
+	projectID, requestID := p.ProjectId, p.RequestId
 	if isViewer(operator) || !mayAccessProjectID(operator, projectID) {
 		return false, nil
+	}
+	if strings.HasPrefix(requestID, reviewReplanClosePrefix) {
+		return reviewReplanRetirementAuthorized(q, operator, p)
 	}
 	if fullAccess(operator) {
 		return true, nil
@@ -134,7 +138,7 @@ func publishingRetirementCheckpoint(q *Request, b *contract.PublishingRetirement
 			return fail(409, "Publishing retirement execution is terminal")
 		}
 		operator := wq.peopleSnapshot().person(execution.DirectedBy)
-		allowed, err := mayRetirePublishingBranch(wq, operator, p.ProjectId, p.RequestId)
+		allowed, err := mayRetirePublishingBranch(wq, operator, p)
 		if err != nil {
 			return err
 		}
@@ -384,7 +388,11 @@ func reconcilePublishingRetirement(q *Request, _ time.Time, claim *kitClaim) err
 		return err
 	}
 	operator := q.peopleSnapshot().person(row.DirectedBy)
-	allowed, err := mayRetirePublishingBranch(q, operator, row.ProjectID, row.RequestID)
+	allowed, err := mayRetirePublishingBranch(q, operator, contract.PublishingCommandPayload{
+		ProjectId: row.ProjectID, RequestId: row.RequestID, Provider: row.Provider, Host: row.ForgeHost,
+		Repo: row.Repo, Number: &row.RequestNumber, Branch: &row.SourceRef, ExpectedHeadSha: &row.ExpectedHeadSha,
+		KeepBranch: &row.KeepBranch,
+	})
 	if err != nil {
 		return err
 	}

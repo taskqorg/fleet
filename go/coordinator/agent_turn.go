@@ -277,10 +277,13 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		payloadRaw = jsonBytes(payload)
 	}
 	id := newID()
+	freshReviewContext := q.reviewReplanTask == s.TaskID && q.reviewReplanTask != "" &&
+		strings.HasPrefix(requestID, "review-replan:continue:")
 	e := agentExecution{ID: id, ExecutionID: id, SessionID: s.ID, State: "preparing", CreatedAt: nowMs(), DirectedBy: s.DirectedBy, Model: contract.HarnessDefaultModel(s.harness()), Effort: jsonBytes("low"),
 		Dispatch: &agentDispatch{Harness: s.harness(), ProjectID: agentOpt(s.ProjectID), WorkingDirectory: agentOpt(s.WorkingDirectory), WorkspaceKey: agentOpt(s.WorkspaceKey), Account: agentOpt(s.Account),
 			Access: agentOpt(s.Access), Branch: s.Branch, Host: agentOpt(host), Last: home.Host, LastAccount: home.Account, LastBinding: home.Binding, Homes: homes,
-			NativeStale: home.NativeStale, Input: input, Payload: payloadRaw}}
+			NativeStale: home.NativeStale, Input: input, Payload: payloadRaw},
+		ParentExecutionID: deref(q.reviewReplanParent), ReviewReplan: q.reviewReplanParent != nil, FreshReviewContext: freshReviewContext}
 	if s.ReviewPending && s.ProjectID != "" && s.Access == "read" && s.Branch != nil && !*s.Branch {
 		e.Dispatch.Reviewer = s.ReviewChoice
 		if !hasProfile {
@@ -881,7 +884,9 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		}
 	}
 	// A person's message can pass automation requests held by Pause.
-	waitingAhead := len(waiting) != 0
+	resumingReplan := q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID &&
+		strings.HasPrefix(requestID, "review-replan:continue:")
+	waitingAhead := len(waiting) != 0 && !resumingReplan
 	if s.BotID != "" && manualBotTurn(source, wake) {
 		waitingAhead = slices.ContainsFunc(waiting, func(m agentQueued) bool {
 			return m.Error != errBotAutomationsPaused.Error()
