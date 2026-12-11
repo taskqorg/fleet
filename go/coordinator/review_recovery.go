@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"regexp"
 	"slices"
 	"strconv"
@@ -8,6 +9,8 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/projectpublisher"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const reviewBundleMediaType = "application/x-git-bundle"
@@ -77,14 +80,14 @@ func bindReviewRecovery(q *Request, r *contract.SessionStartRequest, project, ta
 	if err := checkAppRepublishOwnership(q, &op, task); err != nil {
 		return nil, err
 	}
-	published, err := q.db().AuditBranchHeadPublished(q.ctx(), db.AuditBranchHeadPublishedParams{
-		ProjectID: project, Branch: branch, HeadSha: op.Lease,
+	pr, err := q.db().AuditFleetReviewPRState(q.ctx(), db.AuditFleetReviewPRStateParams{
+		Branch: branch, Number: strconv.FormatInt(op.Number, 10),
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	if !published {
-		return nil, fail(409, "Review recovery requires a retained managed publication for the expected remote head")
+	if pr.Field != "status" || pr.Source != caller.ID || pr.State != "OPEN" || pr.Head != op.Lease {
+		return nil, fail(409, "Read current project-publishing status for the open PR and its exact remote head before requesting recovery review")
 	}
 	artifact, err := artifactRow(withTx(q), q.app, recovery.BundleArtifactId)
 	if err != nil {
@@ -94,6 +97,9 @@ func bindReviewRecovery(q *Request, r *contract.SessionStartRequest, project, ta
 		deref(artifact.TaskID) != task || artifact.MediaType != reviewBundleMediaType ||
 		artifact.Size <= 0 || !reviewBundleHash.MatchString(artifact.ContentHash) {
 		return nil, fail(409, "Review recovery requires a stored original Git bundle from the owning task")
+	}
+	if pr.At.Before(artifact.Created) {
+		return nil, fail(409, "Refresh project-publishing status after saving the candidate bundle")
 	}
 	source, err := getExecution(q, deref(artifact.ExecutionID))
 	if err != nil {

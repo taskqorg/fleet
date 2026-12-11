@@ -1574,7 +1574,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	if err != nil {
 		return none, err
 	}
-	if recovery != nil {
+	if recovery != nil && reviewer != reviewAuto {
 		if err := validateReviewerProfile(rawObject(profile)); err != nil {
 			return none, err
 		}

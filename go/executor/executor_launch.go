@@ -343,7 +343,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	}
 	privateGit := name == "antigravity" && !jIsTrue(p, "readOnly") &&
 		jAt(antigravityConfig, "settings", "mode") == "accept-edits" && jIsTrue(antigravityConfig, "settings", "sandbox")
-	reviewHead, reviewBundle := "", ""
+	reviewHead := ""
 	if sp.ReviewBundle != nil {
 		if str0(sp.ProjectId) != "fleet" || (sp.ReadOnly == nil || !*sp.ReadOnly) || sp.Branch == nil || *sp.Branch ||
 			explicitCheckout || project.Worktree == nil || !validForgeHex40(str0(project.Worktree.BaseRef)) {
@@ -354,12 +354,8 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		wt.BaseRef = optStr("origin/main")
 		wt.StartFromOrigin = new(true)
 		project.Worktree = &wt
-		if !exists(filepath.Join(dir, "worktree", ".git")) {
-			reviewBundle, err = e.stageReviewBundle(dir, execution, sp.ReviewBundle)
-			if err != nil {
-				return fail(1, err.Error())
-			}
-			defer os.RemoveAll(filepath.Dir(reviewBundle))
+		if err := reserveReviewBundleWorkspace(dir, reviewHead); err != nil {
+			return fail(1, err.Error())
 		}
 	}
 	checkoutTop := ""
@@ -388,15 +384,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 			}
 		}
 		if reviewHead != "" {
-			if !privateGitPathExists(dir) || created != (reviewBundle != "") {
-				return fail(1, "review bundle workspace changed during preparation")
-			}
-			if created {
-				err = checkoutReviewBundle(w, reviewBundle, reviewHead)
-			} else {
-				err = verifyReviewBundleHead(w, reviewHead)
-			}
-			if err != nil {
+			if err := e.prepareReviewBundle(dir, w, execution, reviewHead, sp.ReviewBundle); err != nil {
 				return fail(1, err.Error())
 			}
 		}

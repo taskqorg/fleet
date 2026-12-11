@@ -9,6 +9,65 @@ import (
 	"fleet/contract"
 )
 
+const reviewBundleMarker = "review-bundle-head"
+
+// The executor owns this marker from before worktree creation through teardown.
+func reviewBundleWorkspace(dir string) (string, error) {
+	path := filepath.Join(dir, reviewBundleMarker)
+	info, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 || owner(info) != os.Geteuid() {
+		return "", errors.New("review bundle workspace ownership is unverified")
+	}
+	head, err := readRegular(path)
+	if err != nil || !validForgeHex40(head) {
+		return "", errors.New("review bundle workspace head is unverified")
+	}
+	return head, nil
+}
+
+func reserveReviewBundleWorkspace(dir, head string) error {
+	existing, err := reviewBundleWorkspace(dir)
+	if err != nil || existing != "" && existing != head {
+		return errors.New("review bundle workspace binding changed")
+	}
+	if existing == head {
+		return nil
+	}
+	if privateGitPathExists(dir) || exists(filepath.Join(dir, "worktree", ".git")) {
+		return errors.New("review bundle cannot reuse a different workspace")
+	}
+	file, err := os.OpenFile(filepath.Join(dir, reviewBundleMarker), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = file.WriteString(head + "\n")
+	return errors.Join(err, file.Close())
+}
+
+func (e *executor) prepareReviewBundle(dir, work, execution, head string, bundle *contract.ReviewBundleCheckout) error {
+	if verifyReviewBundleHead(work, head) == nil {
+		return nil
+	}
+	// An interrupted first preparation may leave the pristine project base.
+	base, err := teardownGit(work, "rev-parse", "--verify", "refs/remotes/origin/main^{commit}")
+	if err != nil || verifyReviewBundleHead(work, base) != nil {
+		return errors.New("review bundle workspace is neither at its candidate nor its project base")
+	}
+	dirty, err := teardownGit(work, "status", "--porcelain", "--untracked-files=no")
+	if err != nil || dirty != "" {
+		return errors.New("review bundle workspace has changed during preparation")
+	}
+	path, err := e.stageReviewBundle(dir, execution, bundle)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(filepath.Dir(path))
+	return checkoutReviewBundle(work, path, head)
+}
+
 func (e *executor) stageReviewBundle(dir, execution string, bundle *contract.ReviewBundleCheckout) (string, error) {
 	// Stage outside the checkout and agent input tree. Only the executor imports Git objects.
 	staging, err := os.MkdirTemp(dir, ".review-bundle-")

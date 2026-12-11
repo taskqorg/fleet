@@ -617,6 +617,13 @@ func TestRepublishNeedsIndependentReviewer(t *testing.T) {
 		ReviewRecovery: &contract.ReviewRecoveryRequest{Number: 42, ExpectedRemoteHeadSha: lease, BundleArtifactId: bundleID}}
 	var binding *reviewRecoveryBinding
 	write(func(q *Request) error {
+		if err := audit(q, "publishing:"+projectpublisher.Repo, "status", nil, contract.PublishingHostRecord{
+			ExecutionId: &source, SourceExecutionId: &source, ProjectId: ptr("fleet"), Provider: "github",
+			Host: projectpublisher.Host, Branch: branch, BaseBranch: ptr("main"), Number: 42,
+			State: "OPEN", HeadSha: lease,
+		}, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+			return err
+		}
 		if unbound, err := bindReviewRecovery(q, &req, "fleet", task.Id, head); unbound != nil || err == nil {
 			t.Fatal("a request without the authenticated writer could bind an unpublished head")
 		}
@@ -641,7 +648,16 @@ func TestRepublishNeedsIndependentReviewer(t *testing.T) {
 		req.ReviewRecovery.Number = 42
 		req.ReviewRecovery.ExpectedRemoteHeadSha = strings.Repeat("c", 40)
 		if wrong, err := bindReviewRecovery(q, &req, "fleet", task.Id, candidate); wrong != nil || err == nil {
-			t.Fatal("recovery reviewer admitted without a published lease head")
+			t.Fatal("recovery reviewer admitted with a stale lease")
+		}
+		req.ReviewRecovery.ExpectedRemoteHeadSha = lease
+		if err := audit(q, "publishing:"+projectpublisher.Repo, "status", nil, contract.PublishingHostRecord{
+			SourceExecutionId: &source, Branch: branch, Number: 42, State: "CLOSED", HeadSha: lease,
+		}, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+			return err
+		}
+		if wrong, err := bindReviewRecovery(q, &req, "fleet", task.Id, candidate); wrong != nil || err == nil {
+			t.Fatal("recovery reviewer admitted for a closed PR")
 		}
 		return nil
 	})

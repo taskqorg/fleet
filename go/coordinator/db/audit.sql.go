@@ -137,6 +137,45 @@ func (q *Queries) AuditFleetRepublishVeto(ctx context.Context, arg AuditFleetRep
 	return vetoed, err
 }
 
+const auditFleetReviewPRState = `-- name: AuditFleetReviewPRState :one
+SELECT coalesce(value->>'state', '')::text AS state,
+       coalesce(value->>'headSha', '')::text AS head,
+       coalesce(value->>'sourceExecutionId', value->>'executionId', '')::text AS source,
+       field, at
+FROM audit_log
+WHERE project_id = 'fleet' AND target = 'publishing:taskqorg/fleet'
+  AND field IN ('publish_draft', 'republish_draft', 'status', 'close_pr')
+  AND value->>'error' IS NULL AND value->>'branch' = $1::text AND value->>'number' = $2::text
+ORDER BY seq DESC LIMIT 1
+`
+
+type AuditFleetReviewPRStateParams struct {
+	Branch string
+	Number string
+}
+
+type AuditFleetReviewPRStateRow struct {
+	State  string
+	Head   string
+	Source string
+	Field  string
+	At     time.Time
+}
+
+// Use the most recent retained provider state for the exact managed change.
+func (q *Queries) AuditFleetReviewPRState(ctx context.Context, arg AuditFleetReviewPRStateParams) (AuditFleetReviewPRStateRow, error) {
+	row := q.db.QueryRow(ctx, auditFleetReviewPRState, arg.Branch, arg.Number)
+	var i AuditFleetReviewPRStateRow
+	err := row.Scan(
+		&i.State,
+		&i.Head,
+		&i.Source,
+		&i.Field,
+		&i.At,
+	)
+	return i, err
+}
+
 const auditInsert = `-- name: AuditInsert :exec
 
 INSERT INTO audit_log(id, target, field, previous, value, actor, on_behalf_of, holder, project_id, payload)

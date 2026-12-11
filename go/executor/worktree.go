@@ -723,6 +723,14 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 	}
 	worktreeRepo := top
 	private := privateGitPathExists(dir)
+	reviewHead, err := reviewBundleWorkspace(dir)
+	if err != nil || reviewHead != "" && (!private || !detached) {
+		return refusedTeardown("worktree-ownership-unknown"), contract.InventoryOutcomeGitCommonDirError
+	}
+	recoveryReview := reviewHead != ""
+	if recoveryReview {
+		opt.preserveSource = false
+	}
 	if private {
 		if err := verifyPrivateGitSource(w, top); err != nil {
 			return refusedTeardown("worktree-ownership-unknown"), contract.InventoryOutcomeGitCommonDirError
@@ -732,7 +740,7 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 		if err != nil {
 			return refusedTeardown("worktree-ownership-unknown"), contract.InventoryOutcomeGitCommonDirError
 		}
-		if privateGitHasAdditionalWork(w, top, "refs/heads/"+contract.SessionBranch(project, session), "refs/fleet-kept/"+opt.refSession, opt.discardSource) {
+		if privateGitHasAdditionalWork(w, top, "refs/heads/"+contract.SessionBranch(project, session), "refs/fleet-kept/"+opt.refSession, opt.discardSource || recoveryReview) {
 			return refusedTeardown("unpushed"), contract.InventoryOutcomeUnpushed
 		}
 	}
@@ -747,7 +755,7 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 	}
 	removeProjectEnv(session)
 	out := contract.Teardown{}
-	if project.Scripts != nil && project.Scripts.Teardown != nil {
+	if !recoveryReview && project.Scripts != nil && project.Scripts.Teardown != nil {
 		t := projectScript("teardown", *project.Scripts.Teardown, top, w, session)
 		out.Teardown = &t
 		if !t.Ok && keep["teardown-failed"] {
@@ -793,7 +801,7 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 	// Delivered work (deleteBranch: the task was accepted) is not unpushed even when its squash-merged remote branch
 	// was deleted and pruned. The source snapshot below protects later working changes.
 	snapshot := len(o) > 0
-	if !deleteBranch && !opt.discardSource && (opt.release && detached || !opt.release && keep["unpushed"]) {
+	if !recoveryReview && !deleteBranch && !opt.discardSource && (opt.release && detached || !opt.release && keep["unpushed"]) {
 		// Commits on no remote-tracking branch (session branches are created --no-track, so there is no @{u} to ask). A
 		// detached worktree (a session with no branch) also started from the checkout's own branches: what they hold is not
 		// its work, so a local unpushed commit of the checkout never keeps it.

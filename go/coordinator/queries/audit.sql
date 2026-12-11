@@ -127,3 +127,15 @@ SELECT EXISTS (
  WHERE project_id = @project_id::text AND target LIKE 'publishing:%' AND field IN ('publish_draft', 'republish_draft')
    AND value->>'error' IS NULL AND value->>'branch' = @branch::text AND value->>'headSha' = @head_sha::text
 );
+
+-- name: AuditFleetReviewPRState :one
+-- Use the most recent retained provider state for the exact managed change.
+SELECT coalesce(value->>'state', '')::text AS state,
+       coalesce(value->>'headSha', '')::text AS head,
+       coalesce(value->>'sourceExecutionId', value->>'executionId', '')::text AS source,
+       field, at
+FROM audit_log
+WHERE project_id = 'fleet' AND target = 'publishing:taskqorg/fleet'
+  AND field IN ('publish_draft', 'republish_draft', 'status', 'close_pr')
+  AND value->>'error' IS NULL AND value->>'branch' = @branch::text AND value->>'number' = @number::text
+ORDER BY seq DESC LIMIT 1;
