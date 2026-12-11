@@ -5,10 +5,12 @@ import { access, accessGeneration, ensureAccessGeneration, invalidateAccess, isA
 import type { Change, StreamCursor } from '../../contracts/generated/ops.ts';
 export type { Change };
 type Sub = { changes: (c: Change[]) => void; resync: () => void };
-export const feedState = cell<'connecting' | 'live' | 'polling'>('connecting');
+export const feedState = cell<'connecting' | 'live'>('connecting');
 let cursor: number | null = null, source: EventSource | null = null, failures = 0;
 let timer: ReturnType<typeof setTimeout> | undefined, frame = 0, started = false;
 let pending: Change[] = [];
+let syncing: Promise<void> | undefined;
+const history = new Map<number, Promise<{ cursor: number; changes: Change[]; resync?: boolean }>>();
 let unregisterBaseline: (() => void) | undefined;
 const seen = new Set<number>(), subs = new Set<Sub>();
 export function subscribe(s: Sub) { subs.add(s); return () => { subs.delete(s); }; }
@@ -16,6 +18,7 @@ export const currentCursor = () => cursor;
 function reset() {
   source?.close(); source = null; clearTimeout(timer); timer = undefined;
   if (frame) cancelAnimationFrame(frame); frame = 0; pending = []; seen.clear(); cursor = null;
+  syncing = undefined; history.clear(); failures = 0;
   feedState.value = 'connecting';
 }
 onAccessInvalidated.add(reset);
@@ -28,9 +31,10 @@ function deliver(c: Change, generation: number) {
     if (isAccessCurrent(generation)) for (const s of subs) s.changes(batch);
   });
 }
+const retryDelay = () => Math.min(1000 * 2 ** Math.max(0, failures - 1), 30_000);
 function retry() {
   if (!started) return;
-  clearTimeout(timer); timer = setTimeout(() => { void ensureAccessGeneration('feed retry').catch(retry); }, 1000);
+  clearTimeout(timer); timer = setTimeout(() => { void ensureAccessGeneration('feed retry').catch(retry); }, retryDelay());
 }
 // A resync (a gap in the cursor, or the server saw this person's grants change) goes to main.tsx, which checks the
 // person quietly: the same person and grants rebase the feed and keep everything shown (rebaseFeed); another person or
@@ -51,33 +55,70 @@ export async function rebaseFeed() {
   const generation = accessGeneration();
   if (!isAccessCurrent(generation)) return;
   try {
-    const r = await op('changes_since', {});
+    const r = await op('changes_since', {}, { signal: AbortSignal.timeout(5000) });
     if (!isAccessCurrent(generation)) return;
     cursor = r.cursor; pending = []; seen.clear();
     for (const s of subs) s.resync();
     connect(generation);
-  } catch { if (isAccessCurrent(generation)) reconnect(generation); }
-}
-async function catchUp(generation: number) {
-  for (;;) {
-    if (!isAccessCurrent(generation)) return;
-    const r = await op('changes_since', { cursor: cursor ?? undefined, limit: 1000 });
-    if (!isAccessCurrent(generation)) return;
-    if (r.resync) { resync(); return; }
-    r.changes.forEach(c => deliver(c, generation)); cursor = r.cursor;
-    if (r.changes.length < 1000) return;
+  } catch {
+    if (isAccessCurrent(generation)) {
+      failures++;
+      clearTimeout(timer);
+      timer = setTimeout(() => { void rebaseFeed(); }, retryDelay());
+    }
   }
 }
+/** Shared for restores from the same position. Positions follow transaction order and are never compared numerically. */
+export function readSince(from: number) {
+  const existing = history.get(from);
+  if (existing) return existing;
+  const read = (async () => {
+    const signal = AbortSignal.timeout(5000);
+    let position = from;
+    const changes: Change[] = [];
+    for (;;) {
+      const r = await op('changes_since', { cursor: position, limit: 1000 }, { signal });
+      changes.push(...r.changes);
+      if (r.resync || r.changes.length < 1000 || r.cursor === position) return { cursor: r.cursor, changes, resync: r.resync };
+      position = r.cursor;
+    }
+  })();
+  history.set(from, read);
+  const clear = () => { if (history.get(from) === read) history.delete(from); };
+  void read.then(clear, clear);
+  return read;
+}
+
+export function syncFeed() {
+  const generation = accessGeneration();
+  if (syncing || !isAccessCurrent(generation) || cursor === null) return syncing;
+  const from = cursor;
+  const stream = source;
+  const work = (async () => {
+    try {
+      const r = await readSince(from);
+      if (!isAccessCurrent(generation) || source !== stream) return;
+      if (r.resync) { resync(); return; }
+      r.changes.forEach(c => deliver(c, generation));
+      // SSE can advance while the request runs. Never move it back to an older HTTP snapshot.
+      if (cursor === from) cursor = r.cursor;
+      if (!source && typeof EventSource !== 'undefined') connect(generation);
+    } catch {
+      if (isAccessCurrent(generation) && source === stream && !source) { failures++; reconnect(generation); }
+    }
+  })();
+  syncing = work;
+  void work.then(() => { if (syncing === work) syncing = undefined; });
+  return work;
+}
+
 function reconnect(generation: number) {
   if (!isAccessCurrent(generation)) return;
   clearTimeout(timer);
-  timer = setTimeout(async () => {
-    if (!isAccessCurrent(generation)) return;
-    try { await catchUp(generation); } catch { /* retain offline distinction from api */ }
-    if (isAccessCurrent(generation)) connect(generation);
-  }, failures >= 3 ? 2000 : 1000);
+  timer = setTimeout(() => { void syncFeed(); }, retryDelay());
 }
 function connect(generation: number) {
+  clearTimeout(timer); timer = undefined;
   source?.close();
   const es = new EventSource('/api/stream' + (cursor === null ? '' : '?cursor=' + cursor)); source = es;
   const current = () => source === es && isAccessCurrent(generation);
@@ -89,7 +130,7 @@ function connect(generation: number) {
   });
   es.addEventListener('resync', () => { if (current()) resync(); });
   es.onmessage = e => { if (current()) { const c = JSON.parse(e.data) as Change; deliver(c, generation); cursor = c.seq; } };
-  es.onerror = () => { if (!current()) return; es.close(); failures++; feedState.value = failures >= 3 ? 'polling' : 'connecting'; reconnect(generation); };
+  es.onerror = () => { if (!current()) return; es.close(); source = null; failures++; feedState.value = 'connecting'; reconnect(generation); };
 }
 // The stream's cursor boot answered for a generation (main.tsx validator): the baseline takes it instead of waiting for the
 // stream's ready, so the gate opens after boot alone; the stream then connects from it.
@@ -102,12 +143,11 @@ export function startFeed(_from: number | null = null) {
     const offered = bootCursor; bootCursor = null;
     if (offered && offered.generation === generation && typeof EventSource !== 'undefined') {
       const c = offered.cursor;
-      return { cursor: c, dispose: reset, activate: () => { cursor = c; for (const s of subs) s.resync(); connect(generation); } };
+      return { cursor: c, dispose: reset, activate: () => { cursor = c; void syncFeed(); } };
     }
-    if (failures >= 3 || typeof EventSource === 'undefined') {
-      feedState.value = 'polling';
+    if (typeof EventSource === 'undefined') {
       const r = await accessControlOp('changes_since', {}, { signal });
-      return { cursor: r.cursor, dispose: reset, activate: () => { cursor = r.cursor; for (const s of subs) s.resync(); reconnect(generation); } };
+      return { cursor: r.cursor, dispose: reset, activate: () => { cursor = r.cursor; } };
     }
     return new Promise<AccessBaseline>((resolve, reject) => {
       const es = new EventSource('/api/stream'); source = es;
@@ -138,7 +178,7 @@ export function startFeed(_from: number | null = null) {
         if (!current()) return;
         failures++;
         if (!active) { dispose(); if (!settled) { settled = true; reject(Error('Baseline unavailable')); retry(); } else resync(); }
-        else { es.close(); feedState.value = failures >= 3 ? 'polling' : 'connecting'; reconnect(generation); }
+        else { es.close(); source = null; feedState.value = 'connecting'; reconnect(generation); }
       };
     });
   });

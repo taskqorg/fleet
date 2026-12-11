@@ -21,13 +21,18 @@ export const readAccessLost = (status?: number | null) => status === 401 || stat
 export type { Ops };
 export type OpName = keyof Ops;
 
+export const opReceipts = new Set<(name: OpName, body: unknown, reply: unknown) => void>();
+
 // op calls one operation of contracts/ops-<domain>.schema.json: the name picks the request and reply types.
 // keepalive: the request outlives the page (a save sent on pagehide).
 export async function op<K extends OpName>(name: K, body: Ops[K]['request'], opts: { signal?: AbortSignal; keepalive?: boolean } = {}): Promise<Ops[K]['reply']> {
   const generation = accessGeneration();
   await ensureAccessGeneration(); assertAccessGeneration(generation);
   const signal = opts.signal ? AbortSignal.any([opts.signal, accessSignal(generation)]) : accessSignal(generation);
-  return request(name, body, signal, () => assertAccessGeneration(generation), undefined, opts.keepalive);
+  const reply = await request(name, body, signal, () => assertAccessGeneration(generation), undefined, opts.keepalive);
+  assertAccessGeneration(generation);
+  for (const receive of opReceipts) receive(name, body, reply);
+  return reply;
 }
 
 /** Only the injected identity validator (boot, me) and no-cursor baseline transport use this boundary. */

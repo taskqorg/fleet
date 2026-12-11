@@ -62,7 +62,7 @@ Each goal is measured as described in §9. The numbers are targets that are repo
 
 | # | Question | Choice |
 |---|---|---|
-| D1 | Live updates | SSE change feed with a resume cursor, plus cursor polling (`changes_since`) as the catch-up and fallback path. Both share one versioned cursor. A missing cursor requests resync; mounts load fresh data and lists with restored rows or failed loads revalidate on reconnect (§3–§4). The heartbeat stays under Cloudflare's 100 s idle timeout. |
+| D1 | Live updates | SSE and `changes_since` share an opaque stream position. The app catches up on open, focus and reconnect. Stream failures retry with backoff (§3–§4). |
 | D2 | Where the app lives | The app owns all of `fleet.ufobe.com`; the prototype pages are deleted (G7). Hosts never get a UI. Each main view has its own manifest. The built-screen registry determines the available routes. |
 | D3 | Offline | The service worker caches the shell. IndexedDB keeps the last-read data, read-only, with its age shown. No queued writes. The store is cleared on sign-out and on a grant change, and holds only what the grants allow. |
 | D4 | Client data layer | One normalized entity store on Preact Signals, in our own code. The client never decides list membership: `list_membership` decides, in one batched read. Membership, ordering and the anchor are covered by tests. Implemented by `app/src/store.ts` ([fleet-view-urls-and-list-path.md §2](fleet-view-urls-and-list-path.md)); the first version kept lists per component, which reset them on every filter change. |
@@ -235,9 +235,11 @@ Kinds are always the client kinds above, never legacy kinds (design-system D15).
 * Each identity batch and reconnect catch-up uses `scopeOf(q.person)` and the ordinary row-level policies in [people and access](fleet-people-access.md#2-visibility); an app stream does not inherit unrestricted process scope.
 
 **Catch-up and fallback.**
-* `changes_since {cursor, limit}` is the same read in request-response form.
-* The client uses it to catch up after a reconnect of the stream (from its in-memory cursor).
-* It also uses it when SSE fails three times in a row, polling every 3 s until the stream comes back.
+* `changes_since {cursor, limit}` reads the same log as SSE. The app resumes the stream after catch-up. Repeated failures back off and keep the last successful copies visible.
+* Home, Projects, Tasks, Conversations, Questions and navigation reuse clean stored reads without a 30 s expiry. The mirror stores a position sampled before each read alongside its reply, partitioned by person, grants and the browser read contract version. A restored read checks from that position before it is current. The server's `touches` and the read's scope determine which results become stale. An expired position requires a fresh snapshot.
+* The Questions badge uses a stored ordinary inbox list for its scope and falls back to the navigation count when that copy is absent. The navigation counter's change throttle is 500 ms. A cold Questions read reports an error if it has no reply within 10 s.
+* On a successful question answer, the acting tab uses the returned question to update the inbox, Home card and badge at once. For status writes, the acting tab starts refreshes for the affected mounted reads immediately. The other tabs use the change feed.
+* At a 300 ms round trip, measure ten Playwright trials against a disposable question. Target p75 under 100 ms for unchanged Questions, Home and badge revisits with no view reread, and under 700 ms for a touched revisit. Target an acting-tab list, Home and badge update within 100 ms of the answer reply and p95 under 1 s in the other tab with one cheap reread. Target p95 under 2 s for Questions with an empty mirror.
 
 **Retention and resync.**
 * The root [history requirement](../../fleet.md#observation-and-evaluation) retains every execution in full without default expiry. The `change` table is a derived notification index (object ids, parent ids, operation, xid and seq), not the retained transcript, action or result payload. The earlier D5 prune proposal applies only to that index; it cannot authorize deletion of execution history. Not built: its configurable retention and hourly, separately locked batch. The current `me` reply reports a literal `changeLogRetentionDays: 7`, but no prune implementation or configured expiry was found. Unresolved authority: the old seven-day default is not adopted as a current expiry rule; any future index pruning must establish that required history remains accessible and follow ordinary owner settings. There is no floor table.
@@ -328,7 +330,7 @@ A rebuilt action uses the canonical core operation under the same grants as an a
 | The stream holds a snapshot or a pool connection. | It is excluded from the GET wrapper, and every read is its own short read snapshot. A test commits after the stream opens. |
 | Future change-index pruning blocks writers or loses history. | No prune is implemented. Resolve the authority boundary in §4 before adding it; a missing cursor already requests resync. |
 | An expired Access session looks like offline. | A separate "signed out" state, triggered by a redirect, 401 or 403. |
-| A proxy buffers SSE. | No-transform and no-buffering headers, no compression, a smoke check, and the `changes_since` polling fallback. |
+| A proxy buffers SSE. | No-transform and no-buffering headers, no compression, a smoke check, and `changes_since` during reconnect. |
 | A stale app shell after a deploy. | Network-first `index.html`, hashed assets, and an "Update available" notice. |
 | Data left on a shared or lost laptop. | IndexedDB is deleted on sign-out, on session expiry and on a `grantsVersion` change. It is not encrypted at rest; device encryption is assumed. |
 | Client and server disagree about a list. | The client never decides membership (D4). A property test compares `list_membership` with `task_page`. |

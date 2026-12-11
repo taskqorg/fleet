@@ -19,7 +19,7 @@ import { useNavCounts } from './nav-counts.ts';
 import { useRailPinned } from './rail-pinned.ts';
 import { restorePane } from './route-return.ts';
 import { entityCards } from './entity-cards.ts';
-import { startFeed, stopFeed, subscribe, setResyncHandler, setUIHashHandler, rebaseFeed, offerBootCursor } from './feed.ts';
+import { startFeed, stopFeed, subscribe, setResyncHandler, setUIHashHandler, rebaseFeed, syncFeed, offerBootCursor } from './feed.ts';
 import { adopt, flushPersist, forget, mirrored } from './persist.ts';
 import { clearAll } from './offline.ts';
 import type { LibrarySection } from './views/agents.tsx';
@@ -279,7 +279,7 @@ function App() {
       // from the mirror); a closed gate, or one validating longer, validates anew.
       if (s.state === 'validating' && Date.now() - validatedAt < 10_000) return;
       // A person validated moments ago (the focus that comes with a load) needs no second check.
-      if (s.state === 'open' && !rebaseWanted && Date.now() - validatedAt < 5_000) return;
+      if (s.state === 'open' && !rebaseWanted && Date.now() - validatedAt < 5_000) { void syncFeed(); return; }
       if (s.state !== 'open' || !s.identity) return validate();
       // A focus during a quiet check is checked right after it, so a change in between is never missed.
       if (checking) { again = true; return; }
@@ -293,6 +293,7 @@ function App() {
         if (m.email !== s.identity.identityKey || (m.grantsVersion ?? '') !== s.identity.grantsVersion) { rebaseWanted = false; validate(); return; }
         // The same person: preferences and data stay, and the change stream brings what changed (from a new cursor after a resync).
         if (rebaseWanted) { rebaseWanted = false; void rebaseFeed(); }
+        else void syncFeed();
       } catch (e) {
         if (access.peek().generation !== s.generation || access.peek().state !== 'open') return;
         // Offline waits for online, and signed out has its own path; any other failure (a timeout, a 5xx, an incomplete
