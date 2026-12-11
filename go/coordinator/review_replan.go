@@ -44,7 +44,7 @@ type reviewReplan struct {
 	AuditRecorded     bool                               `json:"auditRecorded,omitempty"`
 	EscalationReason  string                             `json:"escalationReason,omitempty"`
 	PublishAnswer     *replanPublishAnswer               `json:"publishAnswer,omitempty"`
-	ProposalScopeHash string                             `json:"proposalScopeHash,omitempty"`
+	ProposalTextHash  string                             `json:"proposalTextHash,omitempty"`
 	EscalationHash    string                             `json:"escalationHash,omitempty"`
 	TimedOut          bool                               `json:"timedOut,omitempty"`
 	Escalated         bool                               `json:"escalated,omitempty"`
@@ -188,7 +188,7 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool) (string,
 		// The first proposal has already been tried. Offer a fresh owner
 		// amendment against the current scope without scheduling a replanner.
 		r.Proposal, r.ProposedText, r.ProposedLiveCheck = nil, nil, nil
-		r.ProposalScopeHash = ""
+		r.ProposalTextHash = ""
 		id, err := problemRaiseID(q, reviewReplanSource, Problem{
 			Cause: p.Cause, ProjectID: deref(t.ProjectID), Text: "Review did not converge after replan on " + firstString(deref(t.Code), t.ID),
 			Data: r, RefreshText: true, Unowned: true,
@@ -209,8 +209,9 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool) (string,
 		return "", time.Time{}, err
 	}
 	evidenceRef := ref
+	repos := projectRepoSpecs(q, ref.ProjectID)
 	if evidenceRef.PRRepo == "" {
-		if repos := projectRepoSpecs(q, ref.ProjectID); len(repos) == 1 {
+		if len(repos) == 1 {
 			if repo, ok := contract.ParseRepoRemote(repos[0].Remote, repos[0].Forge, repos[0].Host); ok {
 				evidenceRef.PRProvider, evidenceRef.PRHost, evidenceRef.PRRepo = repo.Provider, repo.Host, repo.Slug
 				evidenceRef.PRBaseBranch = firstString(repos[0].DefaultBranch, "main")
@@ -226,7 +227,7 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool) (string,
 		if !available || seen.Head != ref.PRHead || seen.Brief != materials.Citations {
 			app := q.app
 			claim.Call = func(ctx context.Context) any {
-				return reviewReplanForgeEvidence(ctx, app, evidenceRef, materials.Citations)
+				return reviewReplanForgeEvidence(ctx, app, evidenceRef, repos, materials.Citations)
 			}
 			return "collecting review replan evidence", time.Time{}, nil
 		}
@@ -609,7 +610,7 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 		next := designFirstReplanText(deref(t.ExpectedOutcome))
 		if next != deref(t.ExpectedOutcome) && utf8.RuneCountInString(next) <= 4000 {
 			r.ProposedText = &next
-			r.ProposalScopeHash = replanTaskScopeHash(t)
+			r.ProposalTextHash = sha256hex([]byte(deref(t.ExpectedOutcome)))
 			text += "\nNarrow starts with design-first while keeping the expected outcome.\n" + next
 		} else {
 			text += "\nUse task_update to save the narrowed expectedOutcome or liveCheck, then choose Narrow."
@@ -755,8 +756,8 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 // fields that still have the value the replanner read.
 func reviewReplanFields(t db.Task, r *reviewReplan) (db.TaskUpdateFieldsParams, bool) {
 	next := db.TaskUpdateFieldsParams{ID: t.ID, ExpectedOutcome: r.ProposedText, LiveCheck: r.ProposedLiveCheck}
-	if r.ProposalScopeHash != "" {
-		if r.ProposalScopeHash == replanTaskScopeHash(t) {
+	if r.ProposalTextHash != "" {
+		if r.ProposalTextHash == sha256hex([]byte(deref(t.ExpectedOutcome))) {
 			return next, false
 		}
 		next.ExpectedOutcome, next.LiveCheck = nil, nil

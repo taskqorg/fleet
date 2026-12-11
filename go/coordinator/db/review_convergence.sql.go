@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const reviewConvergenceQuestionByCloseRequest = `-- name: ReviewConvergenceQuestionByCloseRequest :one
@@ -244,20 +246,22 @@ func (q *Queries) TaskLatestPublishedPR(ctx context.Context, taskID string) (Tas
 }
 
 const taskReviewChangeState = `-- name: TaskReviewChangeState :one
-SELECT COALESCE((
- SELECT value->>'state' FROM audit_log
- WHERE project_id = $1::text
-   AND target = 'publishing:' || $2::text
-   AND value->>'provider' = $3::text
-   AND value->>'host' = $4::text
-   AND value->>'branch' = $5::text
-   AND value->>'number' = $6::bigint::text
-   AND field IN ('status', 'request_merge', 'mark_ready', 'record_code_review', 'publish_draft', 'republish_draft')
-   AND COALESCE(value->>'outcome', 'completed') = 'completed'
-   AND COALESCE(value->>'error', '') = ''
-   AND lower(value->>'state') IN ('open', 'opened', 'closed', 'merged')
- ORDER BY seq DESC LIMIT 1
-), '')::text
+SELECT (value->>'state')::text AS state, COALESCE(value->>'headSha', '')::text AS head,
+ COALESCE(CASE WHEN value#>>'{result,observedAt}' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
+   AND pg_input_is_valid(value#>>'{result,observedAt}', 'timestamp with time zone')
+   THEN (value#>>'{result,observedAt}')::timestamptz END, at)::timestamptz AS observed_at
+FROM audit_log
+WHERE project_id = $1::text
+ AND target = 'publishing:' || $2::text
+ AND value->>'provider' = $3::text
+ AND value->>'host' = $4::text
+ AND value->>'branch' = $5::text
+ AND value->>'number' = $6::bigint::text
+ AND field IN ('status', 'request_merge', 'mark_ready', 'record_code_review', 'publish_draft', 'republish_draft')
+ AND COALESCE(value->>'outcome', 'completed') = 'completed'
+ AND COALESCE(value->>'error', '') = ''
+ AND lower(value->>'state') IN ('open', 'opened', 'closed', 'merged')
+ORDER BY observed_at DESC, seq DESC LIMIT 1
 `
 
 type TaskReviewChangeStateParams struct {
@@ -269,7 +273,13 @@ type TaskReviewChangeStateParams struct {
 	Number    int64
 }
 
-func (q *Queries) TaskReviewChangeState(ctx context.Context, arg TaskReviewChangeStateParams) (string, error) {
+type TaskReviewChangeStateRow struct {
+	State      string
+	Head       string
+	ObservedAt pgtype.Timestamptz
+}
+
+func (q *Queries) TaskReviewChangeState(ctx context.Context, arg TaskReviewChangeStateParams) (TaskReviewChangeStateRow, error) {
 	row := q.db.QueryRow(ctx, taskReviewChangeState,
 		arg.ProjectID,
 		arg.Repo,
@@ -278,9 +288,9 @@ func (q *Queries) TaskReviewChangeState(ctx context.Context, arg TaskReviewChang
 		arg.Branch,
 		arg.Number,
 	)
-	var column_1 string
-	err := row.Scan(&column_1)
-	return column_1, err
+	var i TaskReviewChangeStateRow
+	err := row.Scan(&i.State, &i.Head, &i.ObservedAt)
+	return i, err
 }
 
 const taskReviewConvergenceQuestion = `-- name: TaskReviewConvergenceQuestion :one
