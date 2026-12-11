@@ -385,7 +385,7 @@ Existing telemetry access, trace linkage and Bugsink alert fields apply.
 |---|---|---|---|---|
 | `absence-host` | 1 | no `host.heartbeat` for 3 minutes from a host not `removed` and with `intake` not `paused` | host | `problem:host:<id>:silent` |
 | `absence-pass` | 1 | a coordinator pass has no span for 3 of its intervals, counted from its last completion but never from before the current coordinator process started (a release restart is not a stuck pass) | pass name | `problem:absence:pass.<name>` |
-| `absence-store` | 1 | no store `check` span reports a store reachable for 3 heartbeats | store | `problem:store:<id>:offline` |
+| `absence-store` | 1 | an observed store is labelled unreachable. Its Problem shows the count of stored artifacts with their only verified copy there, even when the host has a separate absence Problem | store | `problem:store:<id>:offline` |
 | `store-fill` | 1 | latest `store_free` or `disk_free` below the store's `free_space_warning` | store or host disk | `problem:store:<id>:fill` |
 | `stuck` | 1 | a running execution its host still confirms, with no stop requested and no activity for 30 minutes (`fleet_run_activity` for `agent_run`, non-delta events other than `resource.observation` for other kinds, or fresh pipeline handoff). A pipeline run or step with a reserved child already reporting a placement wait is excluded. Span activity and CPU progress from `execution.alive` are target inputs. | execution | `problem:execution:<id>:stuck` |
 | `error-spike` | 1 | an operation's error ratio over 5 minutes above 50% with at least 10 calls | operation (client spans: `server.address`) | `problem:error-spike:<service>:<name>` |

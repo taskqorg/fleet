@@ -1097,6 +1097,16 @@ func (q *Queries) ArtStoreMove(ctx context.Context, arg ArtStoreMoveParams) erro
 	return err
 }
 
+const artStoreObjectObserved = `-- name: ArtStoreObjectObserved :exec
+UPDATE store SET observed_at=clock_timestamp() WHERE id=$1
+`
+
+// Object evidence updates the observation time. Only host reports and sweeps set reachability.
+func (q *Queries) ArtStoreObjectObserved(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, artStoreObjectObserved, id)
+	return err
+}
+
 const artStoreObserve = `-- name: ArtStoreObserve :exec
 UPDATE store SET
  state=CASE WHEN NOT $1::boolean THEN 'unreachable' WHEN free_space_warning_bytes IS NOT NULL AND coalesce($2::bigint,capacity_bytes) < free_space_warning_bytes THEN 'full' ELSE 'reachable' END,

@@ -289,10 +289,9 @@ func runExecutor() error {
 	startupPoll := make(chan error, 1)
 	errtrack.Go("poll.startup", func() { startupPoll <- e.pollStartup(reconciled) })
 	// The command loop still owns the journal and process state. Only the
-	// authenticated, command-free startup exchange can run during recovery.
-	_, span := obs.Start(stopCtx, "host.startup.reconcile", obs.KindCheck)
-	reconcileErr := e.reconcile()
-	span.End(reconcileErr)
+	// authenticated, command-free startup exchange and store reports can run during recovery.
+	cancelStoreReport, reconcileErr := e.reconcileWithStoreReports(stopCtx, storeReportEvery)
+	defer cancelStoreReport()
 	close(reconciled)
 	if reconcileErr != nil {
 		cancelStop()
@@ -315,6 +314,7 @@ func runExecutor() error {
 	}
 	e.startSweep() // after reconcile: the journal's launches are the runs that may still need their session directory
 	status("working", "")
+	cancelStoreReport()
 	var failingSince time.Time
 	for {
 		if shutdown.Load() {
@@ -394,6 +394,57 @@ func (e *executor) stopRemovedHost() {
 		}
 	}
 	status("done", "")
+}
+
+const storeReportEvery = 30 * time.Second
+
+// Reports continue after reconcile returns, until the ordinary loop takes over.
+func (e *executor) reconcileWithStoreReports(ctx context.Context, every time.Duration) (context.CancelFunc, error) {
+	reportCtx, stop := context.WithCancel(ctx)
+	errtrack.Go("stores.startup", func() {
+		e.reportStoresUntil(reportCtx, every)
+	})
+	_, span := obs.Start(ctx, "host.startup.reconcile", obs.KindCheck)
+	err := e.reconcile()
+	span.End(err)
+	return stop, err
+}
+
+// reportStoresUntil sends store reachability and capacity reports on /api/hosts/stores/report
+// while startup reconciliation runs. An older coordinator answers 404 and the goroutine stops without error.
+func (e *executor) reportStoresUntil(ctx context.Context, every time.Duration) {
+	if e.storeCfg == nil {
+		return
+	}
+	route := contract.RouteStoresReport.Path
+	send := func() bool {
+		if edgeWait(route) {
+			return true
+		}
+		a := sendWithClient(ctx, outboxClient, e.url, e.token, route, route, contract.StoreReportRequest{
+			HostId: e.host,
+			Stores: storeReportWithReachability(e.storeCfg, storeBucketReachable(e.storeCfg)),
+		})
+		if a.status == 404 || (a.status == 410 && strings.Contains(a.text, "host-removed")) {
+			return false
+		}
+		return true
+	}
+	if !send() {
+		return
+	}
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if !send() {
+				return
+			}
+		}
+	}
 }
 
 // One startup poll may be in flight. A failed attempt can retry while the

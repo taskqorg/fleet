@@ -426,14 +426,12 @@ func placeOne(ctx context.Context, a *App, x *Artifact, copies []db.DispArtifact
 				}
 			}
 		}
-		var from *StoreRow
-		for _, v := range verified {
-			if v.State != "unreachable" {
-				from = v
-				break
-			}
+		readable, err := orderedSources(ctx, a, x, s.HostID)
+		if err != nil {
+			return queued, deleted, err
 		}
-		if from == nil {
+		candidates := presignedCopies(readable, x, s.HostID, copySourceSeconds, nil)
+		if len(candidates) == 0 {
 			continue
 		}
 		t, err := tunnel(s)
@@ -450,12 +448,9 @@ func placeOne(ctx context.Context, a *App, x *Artifact, copies []db.DispArtifact
 		}); err != nil {
 			return queued, deleted, err
 		}
-		src, err := s3For(from, s.HostID == from.HostID && from.LocalEndpoint != nil)
-		if err != nil {
-			return queued, deleted, err
-		}
-		url := src.Presign("GET", from.Bucket, keyOf(x), copySourceSeconds, nil)
-		payload := copyPayload{ArtifactID: x.ID, StoreID: s.ID, Size: x.Size, PartSize: partSize, Source: copySource{StoreID: from.ID, URL: url}}
+		payload := copyPayload{ArtifactID: x.ID, StoreID: s.ID, Size: x.Size, PartSize: partSize,
+			Source: copySource{StoreID: candidates[0].StoreId, URL: candidates[0].Url, Candidates: candidates}}
+
 		if err := queueCommand(ctx, a, s.HostID, "artifact-copy", x.ID, payload); err != nil {
 			return queued, deleted, err
 		}
@@ -490,10 +485,8 @@ func removeCopy(ctx context.Context, a *App, x *Artifact, s *StoreRow, survivors
 		if v.State == "unreachable" {
 			continue
 		}
-		if t, err := tunnel(v); err == nil {
-			if n, err := t.Head(v.Bucket, keyOf(x)); err == nil && n == x.Size {
-				alive = true
-			}
+		if n, err := objectSizeProbe(ctx, a, v, keyOf(x)); err == nil && n == x.Size {
+			alive = true
 		}
 	}
 	if !alive {
@@ -680,8 +673,9 @@ type copyPayload struct {
 }
 
 type copySource struct {
-	StoreID string `json:"storeId"`
-	URL     string `json:"url"`
+	Candidates []contract.ArtifactDownloadCandidate `json:"candidates,omitempty"`
+	StoreID    string                               `json:"storeId"`
+	URL        string                               `json:"url"`
 }
 
 func init() {

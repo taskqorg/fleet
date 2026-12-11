@@ -30,6 +30,10 @@ WHERE id= @id AND host_id= @host_id AND (
  OR used_bytes IS DISTINCT FROM coalesce(sqlc.narg(used)::bigint,used_bytes)
  OR (sqlc.arg(reachable)::boolean AND (observed_at IS NULL OR observed_at < now() - interval '30 seconds')));
 
+-- name: ArtStoreObjectObserved :exec
+-- Object evidence updates the observation time. Only host reports and sweeps set reachability.
+UPDATE store SET observed_at=clock_timestamp() WHERE id=$1;
+
 -- name: ArtStoreLockState :one
 SELECT state, capacity_bytes FROM store WHERE id=$1 FOR UPDATE;
 

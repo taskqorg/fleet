@@ -89,10 +89,6 @@ func artifactVerifyStep(q *Request, _ time.Time, claim *kitClaim) error {
 	if err != nil {
 		return err
 	}
-	if s.State == "unreachable" {
-		// A new reservation on an eligible store may proceed after this work closes.
-		return d.ArtVerifyWorkDelete(ctx, claim.Key)
-	}
 	claim.Call = func(ctx context.Context) any {
 		if err := verifyLegacyArtifact(ctx, a, &x, s, c, work.Digest); err != nil {
 			return err
@@ -103,29 +99,39 @@ func artifactVerifyStep(q *Request, _ time.Time, claim *kitClaim) error {
 }
 
 func verifyLegacyArtifact(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow, reported string) error {
-	t, err := tunnel(s)
-	if err != nil {
-		return err
+	local := coordinatorLoopback(s)
+	r, err := openArtifactBody(ctx, s, *c.StagingKey, x.Size, nil, local)
+	if s3Status(err, 404) {
+		r, err = openArtifactBody(ctx, s, keyOf(x), x.Size, nil, local)
 	}
-	r, err := t.get(ctx, s.Bucket, *c.StagingKey, nil)
-	if confirmedMissingObject(err) {
-		r, err = t.get(ctx, s.Bucket, keyOf(x), nil)
-	}
-	if confirmedMissingObject(err) {
+	if s3Status(err, 404) {
 		return nil // the uploader's next renewal checks both keys and can re-reserve
 	}
+	if errors.Is(err, errArtifactReadSize) {
+		return nil // let renewal inspect the current size before updating the reservation
+	}
 	if err != nil {
+		if !local {
+			storeReadFailure(ctx, s.ID, err)
+		}
 		return err
+	}
+	if !local {
+		r.failed = func(err error) { storeReadFailure(ctx, s.ID, err) }
 	}
 	h := sha256.New()
 	_, err = io.Copy(h, r)
 	r.Close()
+	if errors.Is(err, errArtifactReadSize) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	storeObjectObserved(ctx, a, s)
 	if hex.EncodeToString(h.Sum(nil)) != reported {
 		return nil // the digest may belong to a superseded reservation
 	}

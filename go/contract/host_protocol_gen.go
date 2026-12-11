@@ -546,6 +546,7 @@ func (v *ArtifactVerifiedRequest) Validate() error {
 // ArtifactVerify: a presigned read of the staged object for the store host to hash
 type ArtifactVerify struct {
 	ArtifactId string  `json:"artifactId"`
+	Size       *int64  `json:"size,omitempty"`
 	StagingKey *string `json:"stagingKey,omitempty"`
 	StoreId    string  `json:"storeId"`
 	Url        string  `json:"url"`
@@ -1887,6 +1888,20 @@ func (v *HostArtifactListRequest) Validate() error {
 		if err := Check(v.Filter, "filter"); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+type HostArtifactReadObservedRequest struct {
+	HostId  string                 `json:"hostId"`
+	Read    HostArtifactGetRequest `json:"read"`
+	StoreId string                 `json:"storeId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HostArtifactReadObservedRequest) Validate() error {
+	if err := Check(&v.Read, "read"); err != nil {
+		return err
 	}
 	return nil
 }
@@ -4443,6 +4458,28 @@ func (v *StoreReport) Validate() error {
 	return nil
 }
 
+// StoreReportRequest: POST /api/hosts/stores/report.
+type StoreReportRequest struct {
+	HostId string        `json:"hostId"`
+	Stores []StoreReport `json:"stores"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *StoreReportRequest) Validate() error {
+	if v.Stores == nil {
+		return Missing("stores")
+	}
+	for i := range v.Stores {
+		if err := Check(&v.Stores[i], "stores"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*StoreReportRequest) Closed() bool { return true }
+
 type StoresReply struct {
 	Ok      bool   `json:"ok"`
 	StoreId string `json:"storeId"`
@@ -4685,6 +4722,7 @@ var (
 	RouteArtifactsList            = HostRoute[HostArtifactListRequest, any]{Path: "/api/hosts/artifacts/list", Long: true, Plain: false}
 	RouteArtifactsParts           = HostRoute[ArtifactPartsRequest, ArtifactPartsReply]{Path: "/api/hosts/artifacts/parts", Long: true, Plain: false}
 	RouteArtifactsRead            = HostRoute[HostArtifactGetRequest, any]{Path: "/api/hosts/artifacts/read", Long: true, Plain: false}
+	RouteArtifactsReadObserved    = HostRoute[HostArtifactReadObservedRequest, OkReply]{Path: "/api/hosts/artifacts/read-observed", Long: true, Plain: false}
 	RouteArtifactsRenew           = HostRoute[ArtifactLeaseRequest, ArtifactStateReply]{Path: "/api/hosts/artifacts/renew", Long: true, Plain: false}
 	RouteArtifactsReserve         = HostRoute[ArtifactReserveRequest, ArtifactReserveReply]{Path: "/api/hosts/artifacts/reserve", Long: true, Plain: false}
 	RouteArtifactsVerified        = HostRoute[ArtifactVerifiedRequest, ArtifactStateReply]{Path: "/api/hosts/artifacts/verified", Long: true, Plain: false}
@@ -4704,6 +4742,7 @@ var (
 	RouteReceipts                 = HostRoute[Receipt, ReceiptReply]{Path: "/api/hosts/receipts", Long: true, Plain: false}
 	RouteSpans                    = HostRoute[SpanBatchRequest, SpanBatchReply]{Path: "/api/hosts/spans", Long: true, Plain: true}
 	RouteStores                   = HostRoute[StoresRequest, StoresReply]{Path: "/api/hosts/stores", Long: true, Plain: false}
+	RouteStoresReport             = HostRoute[StoreReportRequest, OkReply]{Path: "/api/hosts/stores/report", Long: true, Plain: false}
 )
 
 // HostRoutes: every host route path.
@@ -4719,6 +4758,7 @@ var HostRoutes = []string{
 	"/api/hosts/artifacts/list",
 	"/api/hosts/artifacts/parts",
 	"/api/hosts/artifacts/read",
+	"/api/hosts/artifacts/read-observed",
 	"/api/hosts/artifacts/renew",
 	"/api/hosts/artifacts/reserve",
 	"/api/hosts/artifacts/verified",
@@ -4738,4 +4778,5 @@ var HostRoutes = []string{
 	"/api/hosts/receipts",
 	"/api/hosts/spans",
 	"/api/hosts/stores",
+	"/api/hosts/stores/report",
 }

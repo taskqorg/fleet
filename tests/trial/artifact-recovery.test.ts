@@ -36,21 +36,31 @@ test('remote verification recovers missing staging from the uploader spool', {ti
   const scenarios = (['missing', 'promoted', 'expired', 'legacy-slow', 'unreachable'] as const).map(mode => ({
     mode, id: randomUUID(), bytes: Buffer.from('invented ' + mode + ' bytes\0\xff', 'latin1'),
     first: gate(), replacement: gate(), staleProbe: gate(), stage: '', newStage: '', thirdStage: '', uploads: 0, reads: [] as string[],
-    holdNextProbe: false, staleProbeStarted: false,
+    holdNextProbe: false, staleProbeStarted: false, flipAfterProbes: false, labelFlips: 0,
     denyProbe: mode === 'missing', deniedProbes: 0, streams: 0, streamFinished: false,
   }));
   const s3 = await fakeS3(async (req, res, key, query) => {
+    if (req.method === 'GET' && query.get('uploadId') === 'invented-finished-upload') {
+      res.writeHead(404);
+      res.end('<Error><Code>NoSuchUpload</Code></Error>');
+      return true;
+    }
     const scenario = scenarios.find(s => key.includes(s.id) || key === finalKey(s.bytes));
     if (!scenario) return false;
     const {mode} = scenario;
-    if (req.method === 'POST' && query.has('uploads')) scenario.uploads++;
+    if (req.method === 'POST' && query.has('uploads')) {
+      scenario.uploads++;
+      if (scenario.flipAfterProbes && scenario.uploads === 2) {
+        coordinator.sql("UPDATE store SET state='unreachable' WHERE id='test-store'");
+      }
+    }
     const storeError = (status: number, code: string) => {
       res.writeHead(status);
       res.end('<Error><Code>' + code + '</Code></Error>');
       return true;
     };
     if (req.method === 'HEAD' && key === scenario.stage) {
-      if (scenario.denyProbe || mode === 'unreachable') {
+      if (scenario.denyProbe) {
         scenario.deniedProbes++;
         return storeError(403, 'AccessDenied');
       }
@@ -59,6 +69,12 @@ test('remote verification recovers missing staging from the uploader spool', {ti
         scenario.staleProbeStarted = true;
         await scenario.staleProbe.wait;
       }
+    }
+    if (req.method === 'HEAD' && key === finalKey(scenario.bytes) && scenario.flipAfterProbes && scenario.labelFlips < 2) {
+      // The renew and re-reserve probes begin with the old label. The
+      // confirmed object answers must survive a label change before each guard.
+      scenario.labelFlips++;
+      coordinator.sql("UPDATE store SET state='reachable' WHERE id='test-store'");
     }
     if (req.method !== 'GET' || req.headers.range) return false;
     if (!query.has('X-Amz-Signature')) {
@@ -80,7 +96,7 @@ test('remote verification recovers missing staging from the uploader spool', {ti
       return true;
     }
     // A denied probe may requeue the old GET. Only replacement keys count here.
-    if (mode === 'missing' && key === scenario.stage) return storeError(404, 'NoSuchKey');
+    if ((mode === 'missing' || mode === 'unreachable' && scenario.denyProbe) && key === scenario.stage) return storeError(404, 'NoSuchKey');
     scenario.reads.push(key);
     if (scenario.reads.length > 1) {
       if (mode === 'missing' && scenario.reads.length === 2) {
@@ -191,6 +207,26 @@ test('remote verification recovers missing staging from the uploader spool', {ti
       path, name: s.mode + '.bin', mediaType: 'application/octet-stream', executionId, required: true,
     }), Date.now());
   }
+  // Garage completed these multipart sessions before Fleet recorded the
+  // commit. A re-reserve must not send the uploader back to the old part URLs.
+  for (const [location, expected] of [['staging', 'verifying'], ['promoted', 'stored'], ['wrong-size staging', 'failed']]) {
+    const id = randomUUID(), bytes = Buffer.from('invented finished upload ' + location);
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    const staging = '_/prod/.pending/' + id;
+    s3.objects.set(location === 'promoted' ? finalKey(bytes) : '/fleet/' + staging, bytes);
+    const size = location === 'wrong-size staging' ? bytes.length + 1 : bytes.length;
+    coordinator.sql(`INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,state)
+      VALUES(${lit(id)},'prod',${lit(hash)},${size},'application/octet-stream','finished.bin',${lit(executionId)},'pending');
+      INSERT INTO artifact_copy(artifact_id,store_id,state,upload_id,staging_key,lease_expires_at)
+      VALUES(${lit(id)},'test-store','pending','invented-finished-upload',${lit(staging)},now() + interval '1 hour')`);
+    const reopened = ok(await uploader.post('artifacts/reserve', {
+      artifactId: id, executionId, name: 'finished.bin', size, sha256: hash, mediaType: 'application/octet-stream',
+    }));
+    assert.equal(reopened.state, expected);
+    const settled = expected === 'failed' ? 'failed' : 'stored';
+    await until(() => coordinator.sql(`SELECT state FROM artifact WHERE id=${lit(id)}`).trim() === settled || undefined,
+      'the completed multipart reservation settled without sending new parts', t.signal);
+  }
   for (const s of scenarios.slice(0, 3)) enqueue(s);
 
   const missing = scenarios[0];
@@ -214,10 +250,13 @@ test('remote verification recovers missing staging from the uploader spool', {ti
   missing.denyProbe = false;
   const staleRenew = uploader.post('artifacts/renew', request);
   await until(() => missing.staleProbeStarted || undefined, 'second renewal is probing the old key', t.signal);
+  // Concurrent probes for this staging key share the held request.
+  missing.staleProbe.release();
+  const probed = await staleRenew;
+  assert.equal(probed.status, 200);
+  assert.ok(['missing', 'pending'].includes(probed.body.state));
   await until(() => missing.newStage || undefined, 'owner re-uploaded retained bytes', t.signal);
   assert.notEqual(missing.newStage, missing.stage);
-  missing.staleProbe.release();
-  assert.deepEqual(await staleRenew, {status: 200, body: {state: 'pending'}}, 'a late missing-key probe cannot recover the replacement');
   assert.deepEqual(ok(await verifier.post('artifacts/verified', {
     ...request, stagingKey: missing.stage.slice('/fleet/'.length), sha256: '0'.repeat(64),
   })), {state: 'unknown'}, 'the old digest cannot fail the replacement reservation');
@@ -282,7 +321,12 @@ test('remote verification recovers missing staging from the uploader spool', {ti
       coordinator.sql("UPDATE store SET state='unreachable' WHERE id='test-store'");
       const pending = await uploader.post('artifacts/renew', {artifactId: s.id, storeId: 'test-store'});
       assert.deepEqual(pending, {status: 200, body: {state: 'pending'}});
+      s.denyProbe = true;
       s.first.release();
+      await until(() => s.deniedProbes || undefined, 'unreachable store is probed despite its label', t.signal);
+      assert.equal(s.uploads, 1, 'a failed probe did not start another reservation');
+      s.denyProbe = false;
+      s.flipAfterProbes = true;
     }
     const row = await until(() => {
       const r = uploaderDB.prepare('SELECT state,body,response FROM transfers WHERE id=?').get(s.id);
@@ -297,9 +341,8 @@ test('remote verification recovers missing staging from the uploader spool', {ti
       assert.equal(s.streamFinished, true);
       s.first.release();
     } else if (s.mode === 'unreachable') {
-      assert.equal(s.reads.length, 2);
-      assert.equal(s.deniedProbes, 0, 'recovery does not probe a store already recorded unreachable');
-      assert.ok(s.reads[1].includes('.alternate-store.'), 'the alternate store independently verifies its staging bytes');
+      assert.equal(s.labelFlips, 2, 'renew and re-reserve both reached the promotion key');
+      assert.ok(s.reads.at(-1)?.includes('.test-store.'), 'confirmed absence survives the label change and reopens on the original store');
     } else {
       const retryKeys = s.mode === 'missing' ? [s.newStage, s.thirdStage] : s.mode === 'expired' ? [s.stage] : [];
       assert.deepEqual(s.reads, [s.stage, ...retryKeys]);

@@ -104,7 +104,7 @@ type S3 struct {
 	extra                 func() map[string]string // Access headers, added after signing
 	idle                  time.Duration
 	offset                atomic.Int64 // server time minus local time, ms
-	client                *http.Client
+	client, readClient    *http.Client
 }
 
 func newS3(endpoint, keyID, secret string, extra func() map[string]string) (*S3, error) {
@@ -120,7 +120,14 @@ func newS3(endpoint, keyID, secret string, extra func() map[string]string) (*S3,
 	d := &net.Dialer{Timeout: 30 * time.Second}
 	tr := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&idleDialer{d, idle}).dial, DisableCompression: true, ResponseHeaderTimeout: 0}
 	// No redirects: a store reply must not send signed requests and Access headers elsewhere; a 3xx is an error.
-	s.client = &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	s.client = &http.Client{Transport: tr, CheckRedirect: noRedirect}
+	readTransport := tr.Clone()
+	readDial := &net.Dialer{Timeout: storeProbeTimeout}
+	readTransport.DialContext = (&idleDialer{readDial, idle}).dial
+	readTransport.TLSHandshakeTimeout = storeProbeTimeout
+	readTransport.ResponseHeaderTimeout = storeProbeTimeout
+	s.readClient = &http.Client{Transport: readTransport, CheckRedirect: noRedirect}
 	return s, nil
 }
 
@@ -193,6 +200,10 @@ var retryCodes = map[string]bool{"SlowDown": true, "Throttling": true, "Throttli
 
 // once: one attempt; a non-2xx status is an *S3Error, the response body is the caller's to close.
 func (s *S3) once(ctx context.Context, method, path string, q, headers map[string]string, body []byte) (*http.Response, error) {
+	return s.request(ctx, s.client, method, path, q, headers, body)
+}
+
+func (s *S3) request(ctx context.Context, client *http.Client, method, path string, q, headers map[string]string, body []byte) (*http.Response, error) {
 	date := amzDate(s.now())
 	payload := sha256hex(nil)
 	if body != nil {
@@ -235,7 +246,7 @@ func (s *S3) once(ctx context.Context, method, path string, q, headers map[strin
 	if enc != "" {
 		req.Header.Set("Accept-Encoding", enc)
 	}
-	res, err := s.client.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -243,7 +254,7 @@ func (s *S3) once(ctx context.Context, method, path string, q, headers map[strin
 		return res, nil
 	}
 	text := ""
-	if method != "HEAD" {
+	if method != "HEAD" && client != s.readClient {
 		b, _ := io.ReadAll(res.Body)
 		text = string(b)
 	}
@@ -324,35 +335,48 @@ func (s *S3) Put(bucket, key string, body []byte, contentType string) error {
 // Head: size of the object, -1 when it does not exist. A proxy may compress text and drop Content-Length from HEAD: ask for
 // identity, and when the length is still missing read it from the Content-Range of a one-byte GET.
 func (s *S3) Head(bucket, key string) (int64, error) {
+	return s.objectSize(context.Background(), bucket, key, s.sendContext)
+}
+
+func (s *S3) objectSize(ctx context.Context, bucket, key string, send func(context.Context, string, string, map[string]string, map[string]string, []byte) (*http.Response, error)) (int64, error) {
 	p := s.path(bucket, key)
-	res, err := s.send("HEAD", p, nil, map[string]string{"accept-encoding": "identity"}, nil)
-	var se *S3Error
-	if errors.As(err, &se) && se.Status == 404 {
+	headers := map[string]string{"accept-encoding": "identity"}
+	res, err := send(ctx, "HEAD", p, nil, headers, nil)
+	if s3Status(err, http.StatusNotFound) {
 		return -1, nil
 	}
-	if errors.As(err, &se) && se.Status == 416 {
-		return 0, nil
-	}
 	if err != nil {
 		return 0, err
 	}
-	drain(res, nil)
-	if n, err := strconv.ParseInt(res.Header.Get("Content-Length"), 10, 64); err == nil {
+	res.Body.Close()
+	if n, err := strconv.ParseInt(res.Header.Get("Content-Length"), 10, 64); err == nil && n >= 0 {
 		return n, nil
 	}
-	g, err := s.send("GET", p, nil, map[string]string{"accept-encoding": "identity", "range": "bytes=0-0"}, nil)
-	if errors.As(err, &se) && se.Status == 416 {
+	headers["range"] = "bytes=0-0"
+	res, err = send(ctx, "GET", p, nil, headers, nil)
+	switch {
+	case s3Status(err, http.StatusNotFound):
+		return -1, nil
+	case s3Status(err, http.StatusRequestedRangeNotSatisfiable):
 		return 0, nil
-	}
-	if err != nil {
+	case err != nil:
 		return 0, err
 	}
-	drain(g, nil)
-	cr := g.Header.Get("Content-Range")
-	if i := strings.LastIndex(cr, "/"); i >= 0 {
-		return strconv.ParseInt(cr[i+1:], 10, 64)
+	res.Body.Close()
+	if i := strings.LastIndex(res.Header.Get("Content-Range"), "/"); i >= 0 {
+		n, err := strconv.ParseUint(res.Header.Get("Content-Range")[i+1:], 10, 63)
+		return int64(n), err
 	}
-	return strconv.ParseInt(g.Header.Get("Content-Length"), 10, 64)
+	if res.StatusCode == http.StatusPartialContent {
+		return 0, errors.New("S3 size response is missing Content-Range")
+	}
+	n, err := strconv.ParseUint(res.Header.Get("Content-Length"), 10, 63)
+	return int64(n), err
+}
+
+func s3Status(err error, status int) bool {
+	var se *S3Error
+	return errors.As(err, &se) && se.Status == status
 }
 
 // Get streams the object; rng is an inclusive byte range [start, end] or nil.
@@ -360,12 +384,16 @@ func (s *S3) Get(bucket, key string, rng []int64) (io.ReadCloser, error) {
 	return s.get(context.Background(), bucket, key, rng)
 }
 
-func (s *S3) get(ctx context.Context, bucket, key string, rng []int64) (io.ReadCloser, error) {
+func readHeaders(rng []int64) map[string]string {
 	h := map[string]string{"accept-encoding": "identity"}
 	if rng != nil {
 		h["range"] = fmt.Sprintf("bytes=%d-%d", rng[0], rng[1])
 	}
-	res, err := s.sendContext(ctx, "GET", s.path(bucket, key), nil, h, nil)
+	return h
+}
+
+func (s *S3) get(ctx context.Context, bucket, key string, rng []int64) (io.ReadCloser, error) {
+	res, err := s.sendContext(ctx, "GET", s.path(bucket, key), nil, readHeaders(rng), nil)
 	if err != nil {
 		return nil, err
 	}

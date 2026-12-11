@@ -1179,7 +1179,8 @@ func (e *executor) stageArtifactInputs(list []contract.InputArtifact, input, exe
 		if strings.HasPrefix(rel, "/") || anyPart(rel, func(x string) bool { return x == "" || x == "." || x == ".." }) {
 			return fmt.Errorf("invalid input path %s", rel)
 		}
-		r, f := transferReply(c, contract.RouteArtifactsGet, contract.HostArtifactGetRequest{HostId: e.host, ExecutionId: optStr(executionID), ArtifactId: id})
+		req := contract.HostArtifactGetRequest{HostId: e.host, ExecutionId: optStr(executionID), ArtifactId: id}
+		r, f := c.artifactDownloadView(req)
 		if f != nil {
 			return fmt.Errorf("input %s: %s", rel, f.msg)
 		}
@@ -1194,18 +1195,18 @@ func (e *executor) stageArtifactInputs(list []contract.InputArtifact, input, exe
 			}
 			mode = 0o600
 		}
-		if err := stageArtifactInput(root, c, rel, *r.Url, mode, pin); err != nil {
+		if err := stageArtifactInput(root, c, rel, r, req, mode, pin); err != nil {
 			return fmt.Errorf("input %s: %w", rel, err)
 		}
 	}
 	return nil
 }
 
-func stageArtifactInput(root *os.Root, c *transferClient, rel, url string, mode os.FileMode, pin artifactInputPin) error {
+func stageArtifactInput(root *os.Root, c *transferClient, rel string, view contract.ArtifactGetReply, req contract.HostArtifactGetRequest, mode os.FileMode, pin artifactInputPin) error {
 	if err := root.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
 		return err
 	}
-	src, failure := c.get(url)
+	src, failure := c.getArtifactCopies(context.Background(), *view.Url, view.DownloadCandidates, req, view.Size)
 	if failure != nil {
 		return errors.New(failure.msg)
 	}
