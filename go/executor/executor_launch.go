@@ -343,11 +343,33 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	}
 	privateGit := name == "antigravity" && !jIsTrue(p, "readOnly") &&
 		jAt(antigravityConfig, "settings", "mode") == "accept-edits" && jIsTrue(antigravityConfig, "settings", "sandbox")
+	reviewHead, reviewBundle := "", ""
+	if sp.ReviewBundle != nil {
+		if str0(sp.ProjectId) != "fleet" || (sp.ReadOnly == nil || !*sp.ReadOnly) || sp.Branch == nil || *sp.Branch ||
+			explicitCheckout || project.Worktree == nil || !validForgeHex40(str0(project.Worktree.BaseRef)) {
+			return fail(1, "review bundle requires a Fleet read-only detached exact-head checkout")
+		}
+		wt := *project.Worktree
+		reviewHead = *wt.BaseRef
+		wt.BaseRef = optStr("origin/main")
+		wt.StartFromOrigin = new(true)
+		project.Worktree = &wt
+		if !exists(filepath.Join(dir, "worktree", ".git")) {
+			reviewBundle, err = e.stageReviewBundle(dir, execution, sp.ReviewBundle)
+			if err != nil {
+				return fail(1, err.Error())
+			}
+			defer os.RemoveAll(filepath.Dir(reviewBundle))
+		}
+	}
 	checkoutTop := ""
 	gitCheckout := ""
-	w, top, created, hasW, err := worktree(dir, workspaceSession(session, key), repo, hasRepo, projectRootsFor(project, e.host), e.forbidden(), project, e.host, explicitCheckout, sp.Branch != nil && !*sp.Branch, privateGit)
+	w, top, created, hasW, err := worktree(dir, workspaceSession(session, key), repo, hasRepo, projectRootsFor(project, e.host), e.forbidden(), project, e.host, explicitCheckout, sp.Branch != nil && !*sp.Branch, privateGit || reviewHead != "")
 	if err != nil {
 		return fail(1, err.Error())
+	}
+	if reviewHead != "" && !hasW {
+		return fail(1, "review bundle checkout requires a configured Fleet repository")
 	}
 	if !hasW && project.Worktree != nil && project.Worktree.StartFromOrigin != nil && *project.Worktree.StartFromOrigin &&
 		project.Worktree.BaseRef != nil && strings.HasPrefix(*project.Worktree.BaseRef, "origin/") {
@@ -365,7 +387,20 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 				return fail(1, err.Error())
 			}
 		}
-		if created && project.Scripts != nil && project.Scripts.Setup != nil && str0(sp.Setup) != "skip" {
+		if reviewHead != "" {
+			if !privateGitPathExists(dir) || created != (reviewBundle != "") {
+				return fail(1, "review bundle workspace changed during preparation")
+			}
+			if created {
+				err = checkoutReviewBundle(w, reviewBundle, reviewHead)
+			} else {
+				err = verifyReviewBundleHead(w, reviewHead)
+			}
+			if err != nil {
+				return fail(1, err.Error())
+			}
+		}
+		if created && reviewHead == "" && project.Scripts != nil && project.Scripts.Setup != nil && str0(sp.Setup) != "skip" {
 			r := projectScript("setup", *project.Scripts.Setup, top, w, session)
 			failSeq = 2
 			if err := e.event(c, 1, contract.FleetEventTypeSetup, r); err != nil {
@@ -415,6 +450,9 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		resolved.Runtime = claudeLaunchInstructions(cmd, inputDir, outputDir)
 	}
 	p, evidence = prepareInstructions(name, p, str0(sp.Instructions), resolved, evidence)
+	if reviewHead != "" {
+		evidence["reviewCheckout"] = M{"headSha": reviewHead, "bundleArtifactId": sp.ReviewBundle.ArtifactId, "access": "read", "detached": true}
+	}
 	if bunDir != "" {
 		evidence["nativeTools"] = M{"bun": M{"version": harnessrelease.NativeBunVersion, "hostId": e.host}}
 	}
@@ -1181,7 +1219,7 @@ func (e *executor) stageArtifactInputs(list []contract.InputArtifact, input, exe
 		mode := os.FileMode(0o644)
 		if pins != nil {
 			if pin.max <= 0 {
-				return errors.New("capture input has no immutable pin")
+				return errors.New("staged input has no immutable pin")
 			}
 			mode = 0o600
 		}
@@ -1217,7 +1255,7 @@ func stageArtifactInput(root *os.Root, c *transferClient, rel, url string, mode 
 		var n int64
 		n, err = io.Copy(io.MultiWriter(out, sum), io.LimitReader(src, pin.max+1))
 		if err == nil && (n <= 0 || n > pin.max || hex.EncodeToString(sum.Sum(nil)) != pin.sha256) {
-			err = errors.New("stored capture input differs from its immutable pin")
+			err = errors.New("stored input differs from its immutable pin")
 		}
 	}
 	if err := errors.Join(err, out.Close()); err != nil {

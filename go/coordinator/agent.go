@@ -286,7 +286,8 @@ type agentSession struct {
 	Focus                   *agentFocus            `json:"focus,omitempty"`
 	ReadinessOfSessionID    string                 `json:"readinessOfSessionId,omitempty"`
 	// ReviewHead: a detached reviewer's checkout head, the caller's pushed head it reviews (session_start reviewHeadSha).
-	ReviewHead string `json:"reviewHead,omitempty"`
+	ReviewHead     string                 `json:"reviewHead,omitempty"`
+	ReviewRecovery *reviewRecoveryBinding `json:"reviewRecovery,omitempty"`
 	// StartBaseBranch and StartRepo: explicit remote base branch and repo slug for a start-fresh worktree checkout.
 	StartBaseBranch string `json:"startBaseBranch,omitempty"`
 	StartRepo       string `json:"startRepo,omitempty"`

@@ -247,9 +247,13 @@ func raiseReviewerProblem(q *Request, project, runID, taskID, reason string) err
 }
 
 func preflightReviewSession(q *Request, s *agentSession, attachments []string, callerID string) error {
+	payload := struct {
+		Attachments  []string `json:"attachments"`
+		ReviewBundle bool     `json:"reviewBundle"`
+	}{attachments, s.ReviewRecovery != nil}
 	e := dispatchExecution{AgentConfig: s.AgentConfig, DirectedBy: optStr(s.DirectedBy), Dispatch: &dispatchSpec{
 		Reviewer: s.ReviewChoice, ProjectID: optStr(s.ProjectID), Host: optStr(s.HostID), Account: optStr(s.Account),
-		Access: optStr(s.Access), Branch: s.Branch, Payload: jsonBytes(map[string][]string{"attachments": attachments}),
+		Access: optStr(s.Access), Branch: s.Branch, Payload: jsonBytes(payload),
 	}}
 	var k *dispatchContext
 	// Dispatch can use projectless hosts and subscriptions held by another person. The ranking still applies the

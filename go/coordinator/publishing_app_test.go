@@ -604,6 +604,58 @@ func TestRepublishNeedsIndependentReviewer(t *testing.T) {
 	if err := republish(report(detachedPriorCheckout)); err != nil || hits != before+1 {
 		t.Fatalf("independent detached reviewer with prior checkout reviewing staged rebase failed: err=%v, hits=%d", err, hits)
 	}
+
+	// Recovery review must open before publication and carry its checkout and
+	// PR lease to the same publish gate. The original staged-review cases above
+	// also protect the supported compatibility path.
+	bundleID := newID()
+	hash := sha256hex([]byte("invented bundle"))
+	lifecycleSQL(t, env, `INSERT INTO artifact (id,project_id,scope,content_hash,size,media_type,name,task_id,execution_id,state,role)
+		VALUES ($1,'fleet','prod',$2,15,$3,'candidate.bundle',$4,$5,'stored','original')`,
+		bundleID, hash, reviewBundleMediaType, task.Id, source)
+	req := contract.SessionStartRequest{CallerExecutionId: &source, CallerSessionId: &writer, ReviewHeadSha: &head, ReviewBranch: &branch,
+		ReviewRecovery: &contract.ReviewRecoveryRequest{Number: 42, ExpectedRemoteHeadSha: lease, BundleArtifactId: bundleID}}
+	var binding *reviewRecoveryBinding
+	write(func(q *Request) error {
+		if unbound, err := bindReviewRecovery(q, &req, "fleet", task.Id, head); unbound != nil || err == nil {
+			t.Fatal("a request without the authenticated writer could bind an unpublished head")
+		}
+		agent := *q
+		agent.agent, agent.agentRunProject = "execution:"+source, "fleet"
+		q = &agent
+		candidate, err := sessionReviewHead(q, &req, "fleet", true)
+		if err != nil {
+			return err
+		}
+		binding, err = bindReviewRecovery(q, &req, "fleet", task.Id, candidate)
+		if err != nil {
+			return err
+		}
+		if binding.Bundle.ArtifactId != bundleID || binding.Bundle.Sha256 != hash || candidate != head {
+			t.Fatalf("unexpected recovery binding: %v", binding)
+		}
+		req.ReviewRecovery.Number = 43
+		if wrong, err := bindReviewRecovery(q, &req, "fleet", task.Id, candidate); wrong != nil || err == nil {
+			t.Fatal("recovery reviewer admitted for another PR")
+		}
+		req.ReviewRecovery.Number = 42
+		req.ReviewRecovery.ExpectedRemoteHeadSha = strings.Repeat("c", 40)
+		if wrong, err := bindReviewRecovery(q, &req, "fleet", task.Id, candidate); wrong != nil || err == nil {
+			t.Fatal("recovery reviewer admitted without a published lease head")
+		}
+		return nil
+	})
+	recoveryReviewer := agentSession{TaskID: task.Id, CreatedBySessionID: writer, CreatedByExecutionID: source,
+		Role: "reviewer", Access: "read", Branch: ptr(false), AgentConfig: reviewer, ReviewHead: head, ReviewRecovery: binding}
+	wrongLease := *binding
+	wrongLease.Request.ExpectedRemoteHeadSha = strings.Repeat("c", 40)
+	wrongReviewer := recoveryReviewer
+	wrongReviewer.ReviewRecovery = &wrongLease
+	refused("recovery reviewer for a different lease", report(session(wrongReviewer)), "another candidate, task, PR or lease")
+	before = hits
+	if err := republish(report(session(recoveryReviewer))); err != nil || hits != before+1 {
+		t.Fatalf("exact recovery bundle review did not satisfy publication: err=%v, hits=%d", err, hits)
+	}
 }
 
 // Requirement: record_code_review and rebase recovery read one verdict: the first line of the report's Verdict section.

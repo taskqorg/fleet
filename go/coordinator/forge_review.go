@@ -529,6 +529,10 @@ func reviewedIndependently(q *Request, writer agentSession, review agentExecutio
 		if reviewer.ReviewHead != head {
 			return false, fail(409, reviewCheckoutRefusal(reviewer.ReviewHead, head, branch))
 		}
+		if b := reviewer.ReviewRecovery; b != nil && (b.Branch != branch ||
+			reviewer.CreatedBySessionID != writer.ID || reviewer.TaskID != writer.TaskID) {
+			return false, fail(409, "Recovery review belongs to another task or branch")
+		}
 		return true, nil
 	}
 	return pipelineReviewStep(q, review, head, branch)
@@ -650,6 +654,9 @@ func sessionReviewHead(q *Request, r *contract.SessionStartRequest, pid string, 
 		return "", err
 	}
 	if !pushed {
+		if r.ReviewRecovery != nil {
+			return head, nil // sessionStart must bind and validate recovery before saving the reviewer.
+		}
 		return "", fail(409, "Head "+head+" of "+branch+" was not pushed with publish_draft; push it, then start the review")
 	}
 	return head, nil

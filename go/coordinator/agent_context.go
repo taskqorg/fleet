@@ -1365,6 +1365,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			{"siteTargetId", deref(r.SiteTargetId) != o.SiteTargetID},
 			{"reviewer", reviewer != o.ReviewChoice},
 			{"reviewHeadSha", deref(r.ReviewHeadSha) != o.ReviewHead},
+			{"reviewRecovery", r.ReviewRecovery != nil && (o.ReviewRecovery == nil || o.ReviewRecovery.Request != *r.ReviewRecovery)},
 		} {
 			if given[c.key] && c.conflict {
 				return none, fail(409, "requestId already started a session with another "+c.key)
@@ -1569,6 +1570,15 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, fail(409, "Task is Held: release it first")
 		}
 	}
+	recovery, err := bindReviewRecovery(q, r, pid, taskID, reviewHead)
+	if err != nil {
+		return none, err
+	}
+	if recovery != nil {
+		if err := validateReviewerProfile(rawObject(profile)); err != nil {
+			return none, err
+		}
+	}
 	if reviewSession || machineReview || role == "reviewer" || reviewer != "" || mappedReviewer || (pre != nil && pre.ID == "review") {
 		convTaskID, writerExecID, writerSessionID := resolveSessionStartReviewTask(q, taskID, deref(r.Subject), pid, deref(r.CallerExecutionId), deref(r.CallerSessionId))
 		if ref, err := reviewConvergenceCheck(q, convTaskID, pid, writerExecID, writerSessionID, reviewHead, "session_start"); err != nil {
@@ -1625,7 +1635,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	s := agentSession{ID: newID(), CreatedAt: nowMs(), AgentConfig: jsonBytes(profile), StartRequest: key, Access: access, Branch: &branch, ProjectID: pid, TaskID: taskID,
 		SiteTargetID: deref(r.SiteTargetId),
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
-		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != "", ReviewHead: reviewHead}
+		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != "", ReviewHead: reviewHead, ReviewRecovery: recovery}
 	if reviewer != "" || machineReview {
 		s.ReviewRequestHash, s.ReviewBriefHash = reviewRequestHash(q, r), reviewBriefHash(q, r)
 	}
