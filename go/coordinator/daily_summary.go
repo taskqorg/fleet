@@ -449,22 +449,17 @@ func dailySummaryDegraded(q *Request, owner *Person, ignored []string, excludeOu
 		})
 	}
 
-	hosts, err := hostsLive(q)
-	if err != nil {
-		return nil, err
-	}
-	hostState := map[string]string{}
-	for _, h := range hosts {
-		hostState[h.ID] = h.State
-	}
-
+	nowMillis := nowMs()
+	hostOnlineMap := map[string]bool{}
 	degradedHosts := map[string]bool{}
 	for _, id := range k.hostIDs {
 		host := k.hosts[id]
 		if host.ProjectID != nil && (slices.Contains(ignored, *host.ProjectID) || !mayAccessProjectID(owner, *host.ProjectID)) {
 			continue
 		}
-		if st := hostState[id]; st != "" && st != "online" {
+		online := k.hostOnline(q.app, id, nowMillis)
+		hostOnlineMap[id] = online
+		if !online {
 			degradedHosts[id] = true
 			add(id+" is offline", problemOnsetByHost[id])
 			continue
@@ -526,7 +521,7 @@ func dailySummaryDegraded(q *Request, owner *Person, ignored []string, excludeOu
 		// If a host problem names a registered host that is currently online, in intake, and has no failed readiness probe,
 		// skip it unless it's a host-reported disk/capacity or external readiness problem.
 		if h := dailySummaryProblemHost(p.Cause); h != "" {
-			if st, known := hostState[h]; known && st == "online" && !degradedHosts[h] && !strings.Contains(p.Cause, ":disk") && !strings.Contains(p.Cause, ":readiness") {
+			if online, known := hostOnlineMap[h]; known && online && !degradedHosts[h] && !strings.Contains(p.Cause, ":disk") && !strings.Contains(p.Cause, ":readiness") {
 				continue
 			}
 		}

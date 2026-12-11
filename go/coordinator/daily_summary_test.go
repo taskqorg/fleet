@@ -317,17 +317,10 @@ func TestDailySummaryViewAndTelegramParity(t *testing.T) {
 	telegramDocumentCall = func(_ context.Context, _ *App, cap contract.TelegramPhotoCaption, _ contract.Upload) contract.CallLine {
 		docAttempts++
 		seenParseModes = append(seenParseModes, cap.ParseMode)
-		if docAttempts == 1 {
-			return contract.CallLine{
-				Outcome:   contract.CallOutcomeError,
-				ErrorCode: ptr("http-400"),
-				Output:    jsonBytes(doc{"ok": false, "description": "Bad Request: can't parse entities"}),
-			}
-		}
 		return contract.CallLine{
 			Outcome:   contract.CallOutcomeError,
 			ErrorCode: ptr("http-400"),
-			Output:    jsonBytes(doc{"ok": false, "description": "Bad Request: chat not found"}),
+			Output:    jsonBytes(doc{"ok": false, "description": "Bad Request: can't parse entities"}),
 		}
 	}
 	fallbackClaim := &kitClaim{Key: "daily-summary:2026-12-12"}

@@ -238,8 +238,10 @@ func telegramSettleDailySummary(q *Request, now time.Time, o db.TelegramOutbox, 
 		return telegramSent(q, now, o, line, false)
 	}
 	// Single HTML parse fallback when Telegram rejects HTML entities/tags on the first attempt.
+	// Strip the in-flight fence prefix so a second parse refusal after plain-text fallback settles as failed.
 	lower := strings.ToLower(resp.Description)
-	if deref(o.Error) != "html-refused" && (strings.Contains(lower, "can't parse entities") || strings.Contains(lower, "unsupported start tag")) {
+	prevErr := strings.TrimPrefix(deref(o.Error), telegramSendInFlight)
+	if prevErr != "html-refused" && (strings.Contains(lower, "can't parse entities") || strings.Contains(lower, "unsupported start tag")) {
 		return q.db().TelegramOutboxMarkPlain(q.ctx(), o.ID)
 	}
 	// Permanent Telegram provider refusal (e.g. HTTP 400/403 with Telegram description): settle as failed immediately

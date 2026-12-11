@@ -1,4 +1,4 @@
-import { createUniqueId, For, Show } from 'solid-js';
+import { createEffect, createUniqueId, For, Show } from 'solid-js';
 import { DetailSection, Icon } from './primitives.tsx';
 
 type OwnerAction = { text: string; href: string };
@@ -15,13 +15,30 @@ export function DailySummary(p: {
   onOpen?: (href: string, opener: HTMLAnchorElement) => void;
 }) {
   const heading = createUniqueId();
+  let section: HTMLElement | undefined;
+  let lastFocused: HTMLElement | undefined;
   const follow = (event: MouseEvent & { currentTarget: HTMLAnchorElement }) => {
     if (!p.onOpen || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     p.onOpen(event.currentTarget.getAttribute('href')!, event.currentTarget);
   };
+  // If a delayed refresh removes the currently focused action link after return, move focus to the next action or heading.
+  createEffect(() => [p.data.ownerActions, p.data.moreActions] as const, () => {
+    const prev = lastFocused;
+    if (!prev || prev.isConnected || !section) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== prev) return;
+    const next = section.querySelector<HTMLElement>('.daily-summary-actions a')
+      ?? section.querySelector<HTMLElement>('.daily-summary-more')
+      ?? section.querySelector<HTMLElement>('h2');
+    if (next) {
+      next.focus({ preventScroll: true });
+      lastFocused = next;
+    }
+  });
   const hasDetails = () => p.data.ownerActions.length || p.data.degraded.length || p.data.delivered.count || p.data.lostOrStopped.length;
-  return <section class="daily-summary" aria-labelledby={heading} data-daily-summary>
+  return <section ref={el => { section = el; }} class="daily-summary" aria-labelledby={heading} data-daily-summary
+    onFocusIn={e => { if (e.target instanceof HTMLElement) lastFocused = e.target; }}>
     <h2 id={heading} tabindex={-1}>Daily summary</h2>
     <Show when={!p.data.ownerActions.length}><p>Nothing needs you.</p></Show>
     <Show when={hasDetails()}>
