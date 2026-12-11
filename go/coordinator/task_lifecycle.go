@@ -859,6 +859,9 @@ func settleExpiredRecovery(q *Request, now, deadline time.Time, t db.Task, lates
 	if err != nil || !openTask[string(current.State)] {
 		return "result settled", time.Time{}, err
 	}
+	if _, retained := deliveredTaskResultOf(current); retained && deref(current.WaitReason) == deliveredResult {
+		return deliveredResult, time.Time{}, nil
+	}
 	if !taskCanReviewResult(current) || deref(current.WaitReason) == awaitingImplementation {
 		return "existing task lifecycle", time.Time{}, nil
 	}
