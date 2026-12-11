@@ -5,6 +5,7 @@ package obs
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"net"
@@ -263,6 +264,16 @@ func (s *Span) End(err error) {
 }
 
 var hex32, hex16 = regexp.MustCompile(`^[0-9a-f]{32}$`), regexp.MustCompile(`^([0-9a-f]{16})?$`)
+
+func ValidTraceID(id string) bool {
+	return hex32.MatchString(id) && strings.Trim(id, "0") != ""
+}
+
+// StoreKey correlates a store across probes, polls and writes without copying its input into telemetry.
+func StoreKey(id string) string {
+	digest := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(digest[:])
+}
 
 // spanName: names are stable identifiers (route patterns, pass and call names), never free text.
 var spanName = regexp.MustCompile(`^[A-Za-z0-9 _.:/{}@+-]{1,200}$`)

@@ -19,6 +19,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/errtrack"
+	"fleet/obs"
 	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
@@ -1362,6 +1363,9 @@ func observeAntigravitySandboxProblem(q *Request, host string, probe *contract.A
 
 func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*string, uint64, error) {
 	host := hostOf(q)
+	ctx := q.ctx()
+	settlement := obs.From(ctx)
+	probeTrace := recordStoreReport(ctx, host, b)
 	open := q.obj() // the open parts (stores, update) as the host's plain JSON
 	stores := rawAny(open.Stores)
 	obs := hostPollObservation{ID: host, Holder: q.host.Holder}
@@ -1446,6 +1450,9 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	entry.observationMu.Lock()
 	defer entry.observationMu.Unlock()
 	flushObs, flushStores, stateChanged := a.heartbeatNeedsFlush(host, stateSig, storesSig, outboxSig, now)
+	if len(b.Stores) != 0 && !flushStores {
+		settlement.Set("fleet.store_settlement", "debounced")
+	}
 	loadObs := hostLoadFromContract(b.Load, now)
 	if loadObs != nil {
 		if a.recordHostLoad(host, loadObs, false) {
@@ -1464,10 +1471,10 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	flushObs = flushObs || captureRefresh
 
 	var flushGen uint64
-	ctx := q.ctx()
 	if flushObs || flushStores {
 		obs.LastSeenAt = now
 		if err := a.store.Write(ctx, nil, []string{"host:" + host}, func(wq *Request) error {
+			storeUpdated := false
 			if flushObs {
 				type previousPoll struct {
 					Update         json.RawMessage                     `json:"update"`
@@ -1479,6 +1486,9 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 				var prev *previousPoll
 				if r, err := wq.db().HostObservationOf(wq.ctx(), host); err == nil {
 					if r.LastSeenAt != nil && r.LastSeenAt.UnixMilli() > now {
+						if flushStores && len(b.Stores) != 0 {
+							settlement.Set("fleet.store_settlement", "superseded")
+						}
 						return nil // older polls cannot overwrite a newer observation
 					}
 					// For equal timestamps, the host lock orders the writes.
@@ -1491,7 +1501,9 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 					return err
 				}
 				if flushStores {
-					if err := storesObserve(wq.ctx(), wq.tx, host, stores); err != nil {
+					var err error
+					storeUpdated, err = storesObserve(wq, host, stores, probeTrace)
+					if err != nil {
 						return err
 					}
 				}
@@ -1559,6 +1571,13 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 				}
 			}
 			afterCommit(wq, func() {
+				if flushStores && len(b.Stores) != 0 {
+					result := "unchanged"
+					if storeUpdated {
+						result = "committed"
+					}
+					settlement.Set("fleet.store_settlement", result)
+				}
 				if !captureRefresh {
 					a.commitHostHeartbeat(host, stateSig, storesSig, outboxSig, now)
 				}
@@ -1568,10 +1587,33 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 			})
 			return nil
 		}); err != nil {
+			if flushStores && len(b.Stores) != 0 {
+				settlement.Set("fleet.store_settlement", "failed")
+			}
 			return nil, 0, err
 		}
 	}
 	return pace.target, flushGen, nil
+}
+
+// The native executor has one cached local report. Legacy reports still arrive without a probe trace.
+func recordStoreReport(ctx context.Context, host string, b *contract.PollRequest) string {
+	if len(b.Stores) != 1 {
+		return ""
+	}
+	var probeTrace string
+	if json.Unmarshal(b.StoreProbeTrace, &probeTrace) != nil || !obs.ValidTraceID(probeTrace) {
+		probeTrace = ""
+	}
+	_, span := obs.Start(ctx, "store.report", obs.KindCheck)
+	span.Set("fleet.store_key", obs.StoreKey(b.Stores[0].Id))
+	span.Set("fleet.store_host", host)
+	span.Set("fleet.store_report_reachable", strconv.FormatBool(b.Stores[0].Reachable))
+	if probeTrace != "" {
+		span.Set("fleet.store_probe_trace", probeTrace)
+	}
+	span.End(nil)
+	return probeTrace
 }
 
 func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract.PollReply, error) {

@@ -16,19 +16,25 @@ ON CONFLICT(id) DO UPDATE SET zone=excluded.zone,bucket=excluded.bucket,endpoint
  observed_at=now(),registered_at=now(),holder=excluded.holder
 WHERE store.host_id=excluded.host_id;
 
--- name: ArtStoreObserve :exec
+-- name: ArtStoreObserve :one
 -- The report of a host of one store: full when the capacity left falls below its warning; nothing written when nothing
 -- changed (observed_at only every 30 seconds).
+-- Lock only eligible rows and take their before-state from the row this statement can update.
+WITH prior AS (
+ SELECT s.id AS store_id, s.state AS previous_state FROM store s WHERE s.id= @id AND s.host_id= @host_id AND (
+  state IS DISTINCT FROM CASE WHEN NOT sqlc.arg(reachable)::boolean THEN 'unreachable' WHEN free_space_warning_bytes IS NOT NULL AND coalesce(sqlc.narg(capacity)::bigint,capacity_bytes) < free_space_warning_bytes THEN 'full' ELSE 'reachable' END
+  OR capacity_bytes IS DISTINCT FROM coalesce(sqlc.narg(capacity)::bigint,capacity_bytes)
+  OR used_bytes IS DISTINCT FROM coalesce(sqlc.narg(used)::bigint,used_bytes)
+  OR (sqlc.arg(reachable)::boolean AND (observed_at IS NULL OR observed_at < now() - interval '30 seconds')))
+ FOR NO KEY UPDATE
+)
 UPDATE store SET
  state=CASE WHEN NOT sqlc.arg(reachable)::boolean THEN 'unreachable' WHEN free_space_warning_bytes IS NOT NULL AND coalesce(sqlc.narg(capacity)::bigint,capacity_bytes) < free_space_warning_bytes THEN 'full' ELSE 'reachable' END,
  capacity_bytes=coalesce(sqlc.narg(capacity)::bigint,capacity_bytes),
  used_bytes=coalesce(sqlc.narg(used)::bigint,used_bytes),
  observed_at=CASE WHEN sqlc.arg(reachable)::boolean THEN now() ELSE observed_at END
-WHERE id= @id AND host_id= @host_id AND (
- state IS DISTINCT FROM CASE WHEN NOT sqlc.arg(reachable)::boolean THEN 'unreachable' WHEN free_space_warning_bytes IS NOT NULL AND coalesce(sqlc.narg(capacity)::bigint,capacity_bytes) < free_space_warning_bytes THEN 'full' ELSE 'reachable' END
- OR capacity_bytes IS DISTINCT FROM coalesce(sqlc.narg(capacity)::bigint,capacity_bytes)
- OR used_bytes IS DISTINCT FROM coalesce(sqlc.narg(used)::bigint,used_bytes)
- OR (sqlc.arg(reachable)::boolean AND (observed_at IS NULL OR observed_at < now() - interval '30 seconds')));
+FROM prior WHERE store.id = prior.store_id
+RETURNING store.state, prior.previous_state, store.observed_at;
 
 -- name: ArtStoreLockState :one
 SELECT state, capacity_bytes FROM store WHERE id=$1 FOR UPDATE;
@@ -39,9 +45,15 @@ UPDATE store SET
  state= @state
 WHERE id= @id;
 
--- name: ArtStoresSweep :exec
+-- name: ArtStoresSweep :many
 -- Stores a host has not reported for unseen_ms are unreachable.
-UPDATE store SET state='unreachable' WHERE state<>'unreachable' AND (observed_at IS NULL OR observed_at < now() - sqlc.arg(unseen_ms)::bigint * interval '1 millisecond');
+WITH prior AS (
+ SELECT s.id AS store_id, s.state AS previous_state FROM store s
+ WHERE state<>'unreachable' AND (observed_at IS NULL OR observed_at < now() - sqlc.arg(unseen_ms)::bigint * interval '1 millisecond')
+ FOR NO KEY UPDATE
+)
+UPDATE store SET state='unreachable' FROM prior WHERE store.id = prior.store_id
+RETURNING store.id, store.host_id, store.state, prior.previous_state, store.observed_at;
 
 -- name: ArtByID :one
 -- A deleted artifact is unknown, whoever asks.

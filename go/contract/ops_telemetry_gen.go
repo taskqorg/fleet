@@ -748,6 +748,21 @@ func (v *TelemetryPassLookup) Validate() error {
 	return nil
 }
 
+// TelemetryStoreWindow: Store reachability spans in a half-open start window in Unix milliseconds, visible with full system access.
+type TelemetryStoreWindow struct {
+	BeforeMs int64  `json:"beforeMs"`
+	FromMs   int64  `json:"fromMs"`
+	StoreId  string `json:"storeId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TelemetryStoreWindow) Validate() error {
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*TelemetryStoreWindow) Closed() bool { return true }
+
 // TelemetrySummaryReply: enabled false: no span store configured (FLEET_CLICKHOUSE_URL) or telemetry switched off; error: the store did not answer. hosts and processes need full access; runs are the latest 50 execution ends in the caller's projects.
 type TelemetrySummaryReply struct {
 	BytesPerDay               *int64                     `json:"bytesPerDay,omitempty"`
@@ -832,11 +847,12 @@ func (v *TelemetrySummaryRequest) Validate() error {
 	return nil
 }
 
-// TelemetryTraceReply: spans ordered by start; the app builds the tree by parentSpanId. hidden counts spans of the trace the caller may not see.
+// TelemetryTraceReply: Spans are ordered by start. Hidden counts spans the caller may not see. Truncated is set when a store window exceeds 500 matches.
 type TelemetryTraceReply struct {
-	Hidden  int64   `json:"hidden"`
-	Spans   []Span  `json:"spans"`
-	TraceId *string `json:"traceId,omitempty"`
+	Hidden    int64   `json:"hidden"`
+	Spans     []Span  `json:"spans"`
+	TraceId   *string `json:"traceId,omitempty"`
+	Truncated *bool   `json:"truncated,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -852,12 +868,13 @@ func (v *TelemetryTraceReply) Validate() error {
 	return nil
 }
 
-// TelemetryTraceRequest: Exactly one selector: traceId, executionId, deliveryWindow or pass. deliveryWindow finds the longest visible completed delivery pass whose start is in [fromMs, beforeMs). Pass lookup returns empty spans and no traceId if no matching pass is visible and 503 if the span store is unavailable. Execution lookup uses project RLS before resolving its durable origin; older executions without context return 409.
+// TelemetryTraceRequest: Exactly one selector: traceId, executionId, deliveryWindow, pass or storeWindow. Pass and store window lookup return empty spans and no traceId when no matching spans are visible, and 503 if the span store is unavailable to a caller who can read them.
 type TelemetryTraceRequest struct {
-	DeliveryWindow *DeliveryTraceWindow `json:"deliveryWindow,omitempty"`
-	ExecutionId    *string              `json:"executionId,omitempty"`
-	Pass           *TelemetryPassLookup `json:"pass,omitempty"`
-	TraceId        *string              `json:"traceId,omitempty"`
+	DeliveryWindow *DeliveryTraceWindow  `json:"deliveryWindow,omitempty"`
+	ExecutionId    *string               `json:"executionId,omitempty"`
+	Pass           *TelemetryPassLookup  `json:"pass,omitempty"`
+	StoreWindow    *TelemetryStoreWindow `json:"storeWindow,omitempty"`
+	TraceId        *string               `json:"traceId,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -869,6 +886,11 @@ func (v *TelemetryTraceRequest) Validate() error {
 	}
 	if v.Pass != nil {
 		if err := Check(v.Pass, "pass"); err != nil {
+			return err
+		}
+	}
+	if v.StoreWindow != nil {
+		if err := Check(v.StoreWindow, "storeWindow"); err != nil {
 			return err
 		}
 	}
@@ -924,7 +946,7 @@ func init() {
 		"telemetry_disk":          {Read: false, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Daily maximum of each host.disk reading (docs/designs/fleet-host-cleanup.md#12-disk-readings); days defaults to 30.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"days\":{\"minimum\":1,\"type\":\"integer\"},\"host\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"telemetry_findings":      {Read: false, Long: true, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Telemetry findings, optionally of one project", InputSchema: json.RawMessage("{\"properties\":{\"projectId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"telemetry_summary":       {Read: false, Long: true, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "window defaults to 1h. Full-access callers can set payloadStorageDiagnostics to read recent payload-storage writer times and the latest absence SELECT.", InputSchema: json.RawMessage("{\"$comment\":\"window defaults to 1h.\",\"properties\":{\"payloadStorageDiagnostics\":{\"type\":\"boolean\"},\"projectId\":{\"type\":\"string\"},\"service\":{\"type\":\"string\"},\"window\":{\"enum\":[\"5m\",\"1h\",\"24h\",\"7d\"],\"type\":\"string\"}},\"type\":\"object\"}")},
-		"telemetry_trace":         {Read: false, Long: true, Errors: []int{400, 409, 503}, Auth: "person", Agent: "tool", Description: "Specify exactly one of traceId, executionId, deliveryWindow or pass. deliveryWindow finds the longest visible completed delivery pass whose start is in [fromMs, beforeMs). Pass lookup uses a full span name and RFC 3339 start window, selecting the slowest visible completed coordinator pass by default or the earliest visible completed root with order=earliest. Execution lookup uses project RLS before resolving its durable origin; older executions without context return 409.", InputSchema: json.RawMessage("{\"$comment\":\"Exactly one selector: traceId, executionId, deliveryWindow or pass. deliveryWindow finds the longest visible completed delivery pass whose start is in [fromMs, beforeMs). Pass lookup returns empty spans and no traceId if no matching pass is visible and 503 if the span store is unavailable. Execution lookup uses project RLS before resolving its durable origin; older executions without context return 409.\",\"properties\":{\"deliveryWindow\":{\"$comment\":\"A half-open delivery pass start window, in positive Unix milliseconds.\",\"properties\":{\"beforeMs\":{\"minimum\":1,\"type\":\"integer\"},\"fromMs\":{\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"fromMs\",\"beforeMs\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"executionId\":{\"type\":\"string\"},\"pass\":{\"$comment\":\"Full pass span name, such as pass.dispatch. Match starts at or after from and before until (RFC 3339, microsecond precision). The default is slowest. Earliest selects the first retained root by start time, then trace ID.\",\"properties\":{\"from\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"order\":{\"enum\":[\"slowest\",\"earliest\"],\"type\":\"string\"},\"until\":{\"type\":\"string\"}},\"required\":[\"name\",\"from\",\"until\"],\"type\":\"object\"},\"traceId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
+		"telemetry_trace":         {Read: false, Long: true, Errors: []int{400, 409, 503}, Auth: "person", Agent: "tool", Description: "Specify exactly one of traceId, executionId, deliveryWindow, pass or storeWindow. deliveryWindow finds the longest visible completed delivery pass whose start is in [fromMs, beforeMs). Pass lookup uses a full span name and RFC 3339 start window, selecting the slowest visible completed coordinator pass by default or the earliest visible completed root with order=earliest. Execution lookup uses project RLS before resolving its durable origin; older executions without context return 409. Full-access storeWindow reads store probes, reports and commits by storeId in [fromMs, beforeMs).", InputSchema: json.RawMessage("{\"$comment\":\"Exactly one selector: traceId, executionId, deliveryWindow, pass or storeWindow. Pass and store window lookup return empty spans and no traceId when no matching spans are visible, and 503 if the span store is unavailable to a caller who can read them.\",\"properties\":{\"deliveryWindow\":{\"$comment\":\"A half-open delivery pass start window, in positive Unix milliseconds.\",\"properties\":{\"beforeMs\":{\"minimum\":1,\"type\":\"integer\"},\"fromMs\":{\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"fromMs\",\"beforeMs\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"executionId\":{\"type\":\"string\"},\"pass\":{\"$comment\":\"Full pass span name, such as pass.dispatch. Match starts at or after from and before until (RFC 3339, microsecond precision). The default is slowest. Earliest selects the first retained root by start time, then trace ID.\",\"properties\":{\"from\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"order\":{\"enum\":[\"slowest\",\"earliest\"],\"type\":\"string\"},\"until\":{\"type\":\"string\"}},\"required\":[\"name\",\"from\",\"until\"],\"type\":\"object\"},\"storeWindow\":{\"$comment\":\"Store reachability spans in a half-open start window in Unix milliseconds, visible with full system access.\",\"properties\":{\"beforeMs\":{\"minimum\":1,\"type\":\"integer\"},\"fromMs\":{\"minimum\":1,\"type\":\"integer\"},\"storeId\":{\"type\":\"string\"}},\"required\":[\"storeId\",\"fromMs\",\"beforeMs\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"traceId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 	} {
 		addOperation(n, o)
 	}

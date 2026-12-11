@@ -521,6 +521,9 @@
             "$ref": "#/$defs/StoreReport"
           }
         },
+        "storeProbeTrace": {
+          "$comment": "Optional 32-character lowercase hexadecimal trace ID of the cached probe for the sole store report. Other values are ignored. Telemetry only."
+        },
         "problems": {
           "type": "array",
           "items": {

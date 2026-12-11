@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 // artifactCopyTransitions: the states (schema.sql, artifact_copy.state) an artifact copy may move each state to.
@@ -101,8 +103,22 @@ func storeUpsert(ctx context.Context, d *db.Queries, p db.ArtStoreUpsertParams) 
 	return d.ArtStoreUpsert(ctx, p)
 }
 
-func storeObserve(ctx context.Context, d *db.Queries, p db.ArtStoreObserveParams) error {
-	return d.ArtStoreObserve(ctx, p)
+func storeObserve(q *Request, p db.ArtStoreObserveParams, probeTrace string) (bool, error) {
+	row, err := q.db().ArtStoreObserve(q.ctx(), p)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	reason := "negative_report"
+	if p.Reachable {
+		reason = "positive_report"
+	}
+	afterCommit(q, func() {
+		recordStoreCommit(q.baseCtx(), p.ID, p.HostID, row.PreviousState, row.State, reason, probeTrace, row.ObservedAt)
+	})
+	return true, nil
 }
 
 func storeTransition(q *Request, id string, ev storeEvent) (string, error) {
@@ -131,8 +147,33 @@ func storeTransition(q *Request, id string, ev storeEvent) (string, error) {
 	return to, nil
 }
 
-func storesSweepUnreachable(ctx context.Context, d *db.Queries, unseenMS int64) error {
-	return d.ArtStoresSweep(ctx, unseenMS)
+func storesSweepUnreachable(q *Request, unseenMS int64) error {
+	rows, err := q.db().ArtStoresSweep(q.ctx(), unseenMS)
+	if err != nil {
+		return err
+	}
+	afterCommit(q, func() {
+		for _, row := range rows {
+			recordStoreCommit(q.baseCtx(), row.ID, row.HostID, row.PreviousState, row.State, "stale_sweep", "", row.ObservedAt)
+		}
+	})
+	return nil
+}
+
+func recordStoreCommit(ctx context.Context, id, host, before, state, reason, probeTrace string, observedAt *time.Time) {
+	_, span := obs.Start(ctx, "store.commit", obs.KindCheck)
+	span.Set("fleet.store_key", obs.StoreKey(id))
+	span.Set("fleet.store_host", host)
+	span.Set("fleet.store_before", before)
+	span.Set("fleet.store_after", state)
+	span.Set("fleet.store_commit_reason", reason)
+	if probeTrace != "" {
+		span.Set("fleet.store_probe_trace", probeTrace)
+	}
+	if observedAt != nil {
+		span.Set("fleet.store_observed_at", observedAt.UTC().Format(time.RFC3339Nano))
+	}
+	span.End(nil)
 }
 
 func storesHostUnreachable(q *Request, hostID string) error {

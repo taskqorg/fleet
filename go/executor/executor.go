@@ -30,22 +30,25 @@ import (
 var shutdown atomic.Bool
 
 type executor struct {
-	updateDrain   updatedrain.Gate
-	stopCtx       context.Context
-	db            *sql.DB
-	ex            execer // db, or the open transaction
-	root          string
-	url           string
-	token         string
-	host          string
-	live          map[string]*live
-	scopeWorkers  bool
-	sessions      string
-	harnessCache  map[string]M
-	storeCfg      *storeFile
-	declared      []string
-	storeAt       time.Time
-	storeLast     []contract.StoreReport
+	updateDrain  updatedrain.Gate
+	stopCtx      context.Context
+	db           *sql.DB
+	ex           execer // db, or the open transaction
+	root         string
+	url          string
+	token        string
+	host         string
+	live         map[string]*live
+	scopeWorkers bool
+	sessions     string
+	harnessCache map[string]M
+	storeCfg     *storeFile
+	declared     []string
+
+	storeAt         time.Time
+	storeLast       []contract.StoreReport
+	storeProbeTrace string
+
 	browserHealth productionBrowserHealth
 	siteHealth    siteAccessHealth
 	lastInventory atomic.Pointer[contract.DiagnosisInventory]
@@ -518,9 +521,14 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	if e.host == contract.DesignCaptureHost && captureBrokerReady() {
 		caps = append(caps, contract.DesignCaptureCapability)
 	}
-	body := contract.PollRequest{UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: e.projectSiteStatus(active), Stores: e.stores(),
+	browserTargets := e.projectSiteStatus(active)
+	stores, storeProbe := e.stores()
+	body := contract.PollRequest{UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: browserTargets, Stores: stores,
 		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: harnessVersions, ToolVersions: toolVersions(), AntigravitySandboxProbe: antigravityProof, Readiness: e.observeReadiness(harnessVersions),
 		GitConnections: gitConnections(connectionsDir()), ActiveExecutions: active, ActiveAccountLogins: e.activeAccountLogins(), Load: e.sampleHostLoad()}
+	if storeProbe != "" {
+		body.StoreProbeTrace = json.RawMessage(enc(storeProbe))
+	}
 	if e.db != nil {
 		snapshot, err := outboxSnapshot(e.db)
 		if err == nil {

@@ -11,13 +11,47 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 type seen struct {
 	mu   sync.Mutex
 	rows []string
+}
+
+func TestStoreProbeCacheEvidence(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable) // any HTTP reply still counts as reachable
+	}))
+	t.Cleanup(srv.Close)
+	e := executor{storeCfg: &storeFile{Id: "fixture", LocalEndpoint: &srv.URL}}
+	var probes []*obs.Span
+	obs.SetSink(func(s *obs.Span) { probes = append(probes, s) })
+	t.Cleanup(func() { obs.SetSink(nil) })
+
+	first, firstTrace := e.stores()
+	cached, cachedTrace := e.stores()
+	if !first[0].Reachable || !cached[0].Reachable || len(probes) != 1 || firstTrace != cachedTrace || firstTrace != probes[0].TraceID {
+		t.Fatal("cache did not reuse a single positive probe and its trace")
+	}
+	if probes[0].Attrs["fleet.store_probe_result"] != "http_reply" || probes[0].Attrs["fleet.store_key"] != obs.StoreKey("fixture") {
+		t.Fatalf("unexpected positive probe: %v", probes[0].Attrs)
+	}
+	unreachable := "http://127.0.0.1:0/"
+	e.storeCfg.LocalEndpoint = &unreachable
+	e.storeAt = time.Now().Add(-time.Minute)
+	negative, negativeTrace := e.stores()
+	if negative[0].Reachable || len(probes) != 2 || negativeTrace == firstTrace || negativeTrace != probes[1].TraceID ||
+		probes[1].Attrs["fleet.store_probe_result"] != "transport_error" {
+		t.Fatal("cache refresh did not retain a distinct negative probe")
+	}
+	wire, err := json.Marshal(probes)
+	if err != nil || strings.Contains(string(wire), unreachable) || strings.Contains(string(wire), srv.URL) {
+		t.Fatal("probe serialized an endpoint or could not be encoded")
+	}
 }
 
 // serve answers each request with answer(path, body) -> status (a 3xx carries an Access login Location).
@@ -253,7 +287,7 @@ func TestStoreSenderTyped(t *testing.T) {
 	if err := dec.Decode(&back); err != nil {
 		t.Fatal(err)
 	}
-	if rep := storeReport(cfg); len(rep) != 1 || rep[0].Id != "st1" || rep[0].Reachable || enc(rep[0].CapacityBytes) != "1000" {
+	if rep, _ := storeReport(cfg); len(rep) != 1 || rep[0].Id != "st1" || rep[0].Reachable || enc(rep[0].CapacityBytes) != "1000" {
 		t.Fatalf("%+v", rep)
 	}
 	// An empty project-roots list is sent, so the coordinator clears the host's roots.

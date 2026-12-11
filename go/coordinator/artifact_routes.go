@@ -180,7 +180,9 @@ func init() {
 			return reconcileArtifactWaits(ctx, a)
 		})
 		every(ctx, "placement", placementTick, func(ctx context.Context) error {
-			sweep := artWrite(ctx, a, func(d *db.Queries) error { return storesSweepUnreachable(ctx, d, storeUnseenMS) })
+			sweep := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				return storesSweepUnreachable(q, storeUnseenMS)
+			})
 			if sweep != nil {
 				log.Printf("store sweep: %v", sweep)
 			}

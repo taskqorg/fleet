@@ -309,9 +309,10 @@ type storeReport struct {
 	Reachable     any `json:"reachable"`
 }
 
-func storesObserve(ctx context.Context, tx pgx.Tx, hostID string, stores any) error {
+func storesObserve(q *Request, hostID string, stores any, probeTrace string) (bool, error) {
 	var list []json.RawMessage
 	json.Unmarshal(jsonBytes(stores), &list)
+	updated := false
 	num := func(v any) *int64 {
 		if f, ok := v.(float64); ok && f == float64(int64(f)) {
 			n := int64(f)
@@ -328,12 +329,14 @@ func storesObserve(ctx context.Context, tx pgx.Tx, hostID string, stores any) er
 		if !ok {
 			continue
 		}
-		if err := storeObserve(ctx, db.New(tx), db.ArtStoreObserveParams{ID: id, HostID: hostID, Capacity: num(s.CapacityBytes), Used: num(s.UsedBytes),
-			Reachable: s.Reachable == true}); err != nil {
-			return err
+		changed, err := storeObserve(q, db.ArtStoreObserveParams{ID: id, HostID: hostID, Capacity: num(s.CapacityBytes), Used: num(s.UsedBytes),
+			Reachable: s.Reachable == true}, probeTrace)
+		if err != nil {
+			return false, err
 		}
+		updated = updated || changed
 	}
-	return nil
+	return updated, nil
 }
 
 func storeCredentials(id string) (storeKey, error) {

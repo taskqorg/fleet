@@ -591,6 +591,36 @@ func completedPassTrace(q *Request, pass *contract.TelemetryPassLookup) (string,
 func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.TelemetryTraceReply, error) {
 	out := contract.TelemetryTraceReply{Spans: []contract.Span{}}
 	traceID := deref(r.TraceId)
+	if w := r.StoreWindow; w != nil {
+		if r.TraceId != nil || r.ExecutionId != nil || r.DeliveryWindow != nil || r.Pass != nil {
+			return out, fail(400, "Specify one telemetry trace selector")
+		}
+		if !storeIDPattern.MatchString(w.StoreId) || w.FromMs <= 0 || w.BeforeMs <= w.FromMs {
+			return out, fail(400, "storeWindow requires a storeId and 0 < fromMs < beforeMs")
+		}
+		if !fullAccess(q.person) {
+			return out, nil
+		}
+		if spanStore == nil {
+			return out, fail(503, "Span store unavailable")
+		}
+		params := map[string]string{
+			"store": obs.StoreKey(w.StoreId), "from": strconv.FormatInt(w.FromMs, 10), "before": strconv.FormatInt(w.BeforeMs, 10),
+		}
+		filter := `project_id IS NULL AND kind = 'check' AND
+			((service = 'executor' AND name = 'store.probe') OR (service = 'coordinator' AND name IN ('store.report', 'store.commit')))
+			AND attrs['fleet.store_key'] = {store:String}
+			AND start >= fromUnixTimestamp64Milli({from:Int64}) AND start < fromUnixTimestamp64Milli({before:Int64})`
+		const limit = 500
+		if err := readTraceSpans(q, &out, filter, params, limit+1); err != nil {
+			return out, fail(503, "Span store unavailable")
+		}
+		if len(out.Spans) > limit {
+			out.Spans = out.Spans[:limit]
+			out.Truncated = ptr(true)
+		}
+		return out, nil
+	}
 	if w := r.DeliveryWindow; w != nil {
 		if r.TraceId != nil || r.ExecutionId != nil || r.Pass != nil {
 			return out, fail(400, "Specify one of traceId, executionId, deliveryWindow or pass")
@@ -654,7 +684,19 @@ func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.Tel
 		return out, nil
 	}
 	params := map[string]string{"t": traceID}
+	if err := readTraceSpans(q, &out, "trace_id = {t:String}", params, 10000); err != nil {
+		if r.Pass != nil {
+			return out, fail(503, "Span store unavailable")
+		}
+		return out, fail(503, "Span store: "+err.Error())
+	}
+	return out, nil
+}
+
+// filter is a fixed SQL predicate from the selected lookup. Caller values are bound with params.
+func readTraceSpans(q *Request, out *contract.TelemetryTraceReply, filter string, params map[string]string, limit int) error {
 	where := spanScope(q.person, params)
+	params["limit"] = strconv.Itoa(limit)
 	var rows []struct {
 		TraceID, SpanID, Parent, Service, HostID, Name, Kind, Start, Outcome, ErrorClass, ExecutionID string
 		DurationMs                                                                                    float64
@@ -667,11 +709,8 @@ func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.Tel
 	name AS Name, toString(kind) AS Kind, toString(start) AS Start, toString(outcome) AS Outcome, error_class AS ErrorClass,
 	ifNull(execution_id, '') AS ExecutionID, duration_ns / 1e6 AS DurationMs, cpu_seconds AS CPU, rss_bytes AS RSS, peak_rss_bytes AS Peak,
 	attrs AS Attrs, (`+where+`) AS Visible
-	FROM span WHERE trace_id = {t:String} ORDER BY start LIMIT 10000`, params, &rows); err != nil {
-		if r.Pass != nil {
-			return out, fail(503, "Span store unavailable")
-		}
-		return out, fail(503, "Span store: "+err.Error())
+	FROM span WHERE `+filter+` ORDER BY start, trace_id, span_id LIMIT {limit:UInt32}`, params, &rows); err != nil {
+		return err
 	}
 	for _, x := range rows {
 		if x.Visible == 0 {
@@ -691,5 +730,5 @@ func telemetryTrace(q *Request, r *contract.TelemetryTraceRequest) (contract.Tel
 		}
 		out.Spans = append(out.Spans, s)
 	}
-	return out, nil
+	return nil
 }

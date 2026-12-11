@@ -5,6 +5,7 @@ package main
 // {id, zone, bucket, endpoint, localEndpoint, keyFile, capacityBytes, backingPath, requiresLogon}.
 
 import (
+	"context"
 	"math"
 	"os"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 // storeFile: FLEET_STORE_CONFIG; a field of another type counts as absent.
@@ -145,18 +147,21 @@ func capacity(cfg *storeFile) (uint64, bool) {
 	return 0, false
 }
 
-// storeReachable: any HTTP answer from the loopback endpoint means the store process is up.
-func storeReachable(cfg *storeFile) bool {
+// probeStore: any HTTP answer from the loopback endpoint means the store process is up.
+func probeStore(cfg *storeFile) string {
 	u := str0(cfg.LocalEndpoint)
 	if u == "" {
-		return false
+		return "missing_endpoint"
 	}
 	r, err := httpClient(2 * time.Second).Get(u)
 	if err != nil {
-		return false
+		if os.IsTimeout(err) {
+			return "timeout"
+		}
+		return "transport_error"
 	}
 	r.Body.Close()
-	return true
+	return "http_reply"
 }
 
 func storeRegistration(cfg *storeFile, host string) *contract.StoresRequest {
@@ -170,6 +175,11 @@ func storeRegistration(cfg *storeFile, host string) *contract.StoresRequest {
 		CapacityBytes: effectiveCapacity(cfg), RequiresLogon: &logon}}
 }
 
-func storeReport(cfg *storeFile) []contract.StoreReport {
-	return []contract.StoreReport{{Id: cfg.Id, Reachable: storeReachable(cfg), CapacityBytes: effectiveCapacity(cfg)}}
+func storeReport(cfg *storeFile) ([]contract.StoreReport, string) {
+	_, span := obs.Start(context.Background(), "store.probe", obs.KindCheck)
+	result := probeStore(cfg)
+	span.Set("fleet.store_key", obs.StoreKey(cfg.Id))
+	span.Set("fleet.store_probe_result", result)
+	span.End(nil)
+	return []contract.StoreReport{{Id: cfg.Id, Reachable: result == "http_reply", CapacityBytes: effectiveCapacity(cfg)}}, span.TraceID
 }
