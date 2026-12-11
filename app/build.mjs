@@ -9,6 +9,8 @@ import { uiCss, tokens } from '../packages/ui/scripts/tokens.mjs';
 import { solidEsbuildPlugin } from '../packages/ui/scripts/solid-esbuild.mjs';
 
 const root = new URL('..', import.meta.url), out = new URL('../dist/app/', import.meta.url);
+const shellCacheEnabled = process.env.FLEET_APP_SHELL_CACHE !== '0';
+const updateQuery = '_fleet_update';
 // Source maps go to dist/app/sourcemaps, which the coordinator never serves (it serves assets/ and named entry files);
 // the host that installs a release uploads them to Bugsink (docs/designs/fleet-error-tracking.md, Source maps).
 const maps = new URL('sourcemaps/', out);
@@ -20,6 +22,7 @@ const res = await build({
   entryPoints: [new URL('app/src/main.tsx', root).pathname], bundle: true, splitting: true, format: 'esm', minify: true, target: 'es2022',
   outdir: new URL('assets/', out).pathname, entryNames: 'main-[hash]', chunkNames: 'chunk-[hash]',
   conditions: ['solid'], plugins: [solidEsbuildPlugin({ sourceMap: true })],
+  define: { __FLEET_SHELL_CACHE__: JSON.stringify(shellCacheEnabled), __FLEET_UPDATE_QUERY__: JSON.stringify(updateQuery) },
   loader: { '.json': 'json' }, legalComments: 'none', metafile: true, write: false, sourcemap: 'external', sourcesContent: true,
 });
 // Each script gets a debug ID (the form `sentry-cli sourcemaps inject` writes): a stack frame of the script names its
@@ -105,11 +108,20 @@ ${preloads}<script type="module" src="/${main}"></script>
 `;
 writeFileSync(new URL('index.html', out), html);
 
-// Self-unregistering cleanup stub: evicts legacy precaches and unregisters itself; HTTP caching + SSE drive updates.
-writeFileSync(new URL('sw.js', out), `// Fleet service worker cleanup stub: removes legacy caches and unregisters itself.
-self.addEventListener('install',()=>self.skipWaiting());
-self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k.startsWith('fleet-')).map(k=>caches.delete(k)))).then(()=>self.registration.unregister())));
-`);
+const worker = new URL('sw.js', out);
+if (shellCacheEnabled) {
+  const assets = [...files.filter(path => path.startsWith('assets/')), cssName];
+  const integrity = bytes => 'sha256-' + createHash('sha256').update(bytes).digest('base64');
+  const precache = [['/home', integrity(html)], ...assets.sort().map(path => ['/' + path, integrity(readFileSync(new URL(path, out)))])];
+  const cacheName = 'fleet-shell-' + createHash('sha256').update(JSON.stringify(precache)).digest('hex');
+  writeFileSync(worker, `const SHELL_CACHE = ${JSON.stringify(cacheName)};
+const PRECACHE = ${JSON.stringify(precache)};
+const WORKSPACES = ${JSON.stringify(Object.keys(VIEWS))};
+const UPDATE_QUERY = ${JSON.stringify(updateQuery)};
+${readFileSync(new URL('sw.js', import.meta.url), 'utf8')}`);
+} else {
+  writeFileSync(worker, readFileSync(new URL('sw-disabled.js', import.meta.url)));
+}
 
 let total = 0, totalGz = 0;
 for (const f of files.filter(f => f.endsWith('.js'))) { const b = readFileSync(new URL(f, out)); total += b.length; totalGz += gzipSync(b).length; }

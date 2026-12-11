@@ -248,10 +248,11 @@ Kinds are always the client kinds above, never legacy kinds (design-system D15).
 ### 5. Offline, sign-in state and the PWA shell (D2, D3)
 
 * **Service worker.** `sw.js`, scope `/`.
-  * It precaches the hashed assets and `index.html`.
-  * App routes are network-first with a cached fallback.
-  * It never caches `/api/*`.
-  * A new build shows an "Update available" notice that reloads the page.
+  * It precaches one build's `index.html` and hashed assets. Installed workspace launches and navigations under those workspace paths use the cached shell when available. Chromium checks the worker script in the background and activates a new build only after its shell and assets are cached.
+  * Only workspace document navigations and exact hashed assets use Cache Storage. API requests, Access URLs, sign-in navigations, and update probes go to the network.
+  * The existing [Update flow](../design-system/controls/nav-rail.md) fetches the current app from the network and preserves the route and scroll.
+  * Build with `FLEET_APP_SHELL_CACHE=0` to ship the cleanup stub at `/sw.js`. On the next worker update it deletes Fleet precaches and unregisters. Verify the transition from an active worker to the stub in Chromium before enabling shell caching.
+  * For a stored copy on desktop Chrome at 300 ms round-trip latency, measure time from PWA launch to visible route content. The targets are p75 below 200 ms and p95 below 300 ms. Report the owner's phone timing separately.
 * **IndexedDB mirror.**
   * It stores the last answer of every read (`useOp` docs, `useList` lists) and the person's settings, under the person and grants version that read them, debounced to 1 s (`app/src/persist.ts`).
   * A reload renders from it before the person is validated: the browser hint names the last validated person, and the validator purges the mirror and clears what was shown when the person or grants differ.
@@ -262,7 +263,7 @@ Kinds are always the client kinds above, never legacy kinds (design-system D15).
 * **Signed out.**
   * An API call that returns a redirect (opaque or 3xx), 401 or 403 is the "signed out" state, not offline.
   * The app shows "Session expired. Sign in again" with a link to reload through Access. It disables actions and deletes IndexedDB.
-  * Not built: an explicit sign-out link (`/cdn-cgi/access/logout`) that deletes IndexedDB before it navigates. Detected session expiry already clears the mirror.
+  * Explicit sign-out clears the read mirror and navigates to `/cdn-cgi/access/logout` through the network. Sign in again bypasses the shell cache so that Access can authenticate the browser.
 * **Manifests.**
   * There is one manifest per view: `/manifests/<view>.webmanifest`, each with its own `id`, `name` and `start_url`, and shared scope `/` so sibling workspace navigation stays in the installed window. All views share the navigation’s stylized Fleet F as their favicon and installation icon (`packages/ui/brand/`): SVG, 192/512 px PNG, and a 180 px Apple touch icon.
   * `index.html` picks the manifest by path and requests it with `crossorigin="use-credentials"` through the existing Access sign-in. Installation adds no access grant or authenticated-data cache.

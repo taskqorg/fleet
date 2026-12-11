@@ -25,6 +25,8 @@ import { clearAll } from './offline.ts';
 import type { LibrarySection } from './views/agents.tsx';
 
 declare global {
+  const __FLEET_SHELL_CACHE__: boolean;
+  const __FLEET_UPDATE_QUERY__: string;
   interface Window {
     __fleetAgent?: ReturnType<typeof createAgent>;
   }
@@ -39,9 +41,15 @@ const StandaloneConversation = lazy(() => import('./views/standalone-conversatio
 const StartConversation = lazy(() => import('./views/standalone-conversation.tsx'), { export: 'StartConversation' });
 const Questions = lazy(() => import('./views/questions.tsx'), { export: 'Questions' });
 const Infrastructure = lazy(() => import('./views/hosts.tsx'), { export: 'Hosts' });
-// Back from Access's sign-in (Sign in again opens ?signin so the service worker goes to the network): drop the marker.
-if (typeof location !== 'undefined' && new URLSearchParams(location.search).has('signin')) {
-  const u = new URL(location.href); u.searchParams.delete('signin'); history.replaceState(history.state, '', u);
+// Sign-in and Update each bypass the shell cache for one navigation.
+if (typeof location !== 'undefined') {
+  const url = new URL(location.href);
+  if (url.searchParams.has('signin') || url.searchParams.has(__FLEET_UPDATE_QUERY__)) {
+    url.searchParams.delete('signin');
+    url.searchParams.delete(__FLEET_UPDATE_QUERY__);
+    history.replaceState(history.state, '', url);
+    syncLocation();
+  }
 }
 
 const PersonalLab = lazy(() => import('./views/personal-lab.tsx'), { export: 'PersonalLab' });
@@ -329,11 +337,11 @@ function App() {
     setResyncHandler(() => { rebaseWanted = true; void recheck(); });
     setUIHashHandler(notifyServerUIHash);
     validate(); addEventListener('focus', recheck); addEventListener('online', recheck);
-    // Update any legacy SW registration so the cleanup stub deletes old precaches and unregisters itself; fresh tabs register none.
+    // With the kill switch, only existing registrations need to fetch the cleanup stub.
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.getRegistration().then(r => {
-        if (r) return navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' });
-      }).catch(() => {});
+      const register = () => navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' });
+      const worker = __FLEET_SHELL_CACHE__ ? register() : navigator.serviceWorker.getRegistration().then(r => r?.update());
+      void worker.catch(() => {});
     }
     const stopChecks = startVersionChecks();
     return () => { unregister(); setResyncHandler(null); setUIHashHandler(null); clearTimeout(retryTimer); clearTimeout(questionsTimer); stopFeed(); offPrefs(); stopChecks(); removeEventListener('focus', recheck); removeEventListener('online', recheck); };

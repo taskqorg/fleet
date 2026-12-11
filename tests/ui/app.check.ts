@@ -16,12 +16,14 @@ import { checkSpend } from './spend.check.ts';
 import { checkAppStability, seedStability } from './stability.check.ts';
 import { checkAccessReplacement, checkAccessSubscription, checkAccountRunsOn } from './access.check.ts';
 import { checkPersonGroups } from './person-groups.check.ts';
+import { checkShellWorker, shellWorkerFixture } from './sw.check.ts';
 
 const shots = process.argv.includes('--shots') ? process.argv[process.argv.indexOf('--shots') + 1] : 'design-report/app';
 mkdirSync(shots, { recursive: true });
 const out = { push: (l: string) => console.log('    ' + l) };
 async function runStability() {
-  const { origin, seed, close } = await checkServer();
+  const worker = shellWorkerFixture();
+  const { origin, seed, close } = await checkServer({ intercept: worker.intercept });
   try {
     const at = Date.now();
     const taskId = seedStability(seed, at);
@@ -33,6 +35,7 @@ async function runStability() {
       await checkPersonGroups(page, origin);
       await page.close();
       await checkSpend(await browser.newPage({ viewport: { width: 1440, height: 900 } }), origin, seed);
+      await checkShellWorker(browser, origin, worker);
     } finally {
       await browser.close();
     }
