@@ -93,9 +93,37 @@ func observedWorkChange(before, after *contract.WorktreeObservation) string {
 
 // Read positive tool reports only. An attempted edit or commit is not a claim
 // of success, and ordinary prose is not reliable effect evidence.
-var gitCommitCommand = regexp.MustCompile(`\bgit(?:[ \t]+-C[ \t]+[^ \t]+)?[ \t]+commit(?:[ \t]|$)`)
+var gitCommitCommand = regexp.MustCompile(`\bgit(?:[ \t]+-C[ \t]+([^ \t]+))?[ \t]+commit(?:[ \t]|$)`)
 
-var gitCommitReport = regexp.MustCompile(`(?m)^\[[^\r\n\]]+ [0-9a-f]{7,64}\] [^\r\n]+`)
+var gitCommitReport = regexp.MustCompile(`(?m)^\[([^\r\n\]]+) [0-9a-f]{7,64}\] [^\r\n]+`)
+
+var workingPaperCommitPath = regexp.MustCompile(`^\.egm/[A-Za-z0-9_./-]+$`)
+
+// A Git commit from a subdirectory can still update the enclosing checkout.
+// Require both an explicit draft path and a report on a different branch.
+func sampledWorktreeCommitClaim(e db.Execution, input, output string) bool {
+	commands := gitCommitCommand.FindAllStringSubmatch(input, 2)
+	reports := gitCommitReport.FindAllStringSubmatch(output, 2)
+	if len(commands) == 0 || len(reports) == 0 {
+		return false
+	}
+	if deref(e.ProjectID) != "fleet" || len(commands) != 1 || len(reports) != 1 {
+		return true
+	}
+	target, branch := commands[0][1], reports[0][1]
+	if !workingPaperCommitPath.MatchString(target) || path.Clean(target) != target ||
+		strings.ContainsAny(branch, " \t") {
+		return true
+	}
+	session := deref(e.SessionID)
+	dispatch := rawObject(recOf(json.RawMessage(e.Data))).object("dispatch")
+	managed, _ := jsonAs[bool](dispatch["branch"])
+	if session == "" || !managed || dispatch.text("workingDirectory") != "" {
+		return true
+	}
+	// SessionBranch always ends with the workspace session, even with a configured prefix.
+	return strings.HasSuffix(branch, "/"+contract.WorkspaceSession(session, dispatch.text("workspaceKey")))
+}
 
 func workClaims(e db.Execution, data rawObject) (edit, commit bool) {
 	var blocks []gapBlock
@@ -110,7 +138,7 @@ func workClaims(e db.Execution, data rawObject) (edit, commit bool) {
 		case "Edit", "MultiEdit", "Write", "apply_patch", "write_to_file", "replace_file_content", "multi_replace_file_content":
 			edit = true
 		case "commandExecution", "command_execution", "Bash", "bash", "shell", "run_shell_command", "exec_command", "local_shell":
-			commit = commit || (gitCommitCommand.MatchString(outputText(b.Input)) && gitCommitReport.MatchString(outputText(b.Output)))
+			commit = commit || sampledWorktreeCommitClaim(e, outputText(b.Input), outputText(b.Output))
 		}
 	}
 	return edit, commit

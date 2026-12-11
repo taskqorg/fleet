@@ -16,6 +16,43 @@ func runWorkSample(phase, head, digest string) *contract.WorktreeObservation {
 	return &contract.WorktreeObservation{Phase: phase, State: "observed", Head: &head, WorktreeDigest: &digest, ChangedFiles: new(int64)}
 }
 
+func TestRunWorkPublicationContinuation(t *testing.T) {
+	const session = "3f0e212e-ea99-496d-a326-42e07a51570f"
+	const head = "4afc336fb4d0d6649febfab78c0364bf90651dd2"
+	const digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	const draft = `/bin/bash -lc "git -C .egm/t-flt-834-s0 diff --check && git -C .egm/t-flt-834-s0 add docs/contracts/task-lifecycle.md docs/designs/fleet-system-management.md docs/design-system/pages/home.md && git -C .egm/t-flt-834-s0 commit -m 'docs(tasks): define delivery and proof states' && git -C .egm/t-flt-834-s0 format-patch -1 --stdout > .egm/T-FLT-834-S0.patch && git -C .egm/t-flt-834-s0 status --short && git -C .egm/t-flt-834-s0 diff --check origin/main...HEAD"`
+	const report = "[draft/t-flt-834-s0 2cb794092] docs(tasks): define delivery and proof states\n 3 files changed, 24 insertions(+), 1 deletion(-)\n"
+	managed := strings.Replace(report, "draft/t-flt-834-s0", "fleet/"+session, 1)
+	for _, tc := range []struct {
+		name, command, output string
+		want                  string
+	}{
+		{"retained publication continuation", draft, report, ""},
+		{"required commit", "git commit -m change", managed, "commit"},
+		{"managed branch from working-paper directory", draft, managed, "commit"},
+		{"mixed commit commands", draft + " && git commit -m change", report, "commit"},
+		{"mixed commit reports", draft, report + managed, "commit"},
+		{"unknown destination", "git -C ${draft} commit -m change", report, "commit"},
+		{"path escapes working-paper directory", "git -C .egm/../src commit -m change", report, "commit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := db.Execution{ProjectID: new("fleet"), SessionID: new(session), Data: json.RawMessage(`{"dispatch":{"branch":true}}`)}
+			block := gapBlock{Kind: "tool", Name: "commandExecution", State: "completed", Input: jsonBytes(tc.command), Output: jsonBytes(tc.output)}
+			data := rawObject{"fleetNormalized": jsonBytes(map[string][]gapBlock{"blocks": {block}})}
+			start := runWorkSample("start", head, digest)
+			start.Pushed = new(true)
+			turn := runWorkSample("turn", head, digest)
+			turn.Pushed = new(true)
+			var h runHealth
+			h.observe(start, 1000)
+			h.EditClaim, h.CommitClaim = workClaims(e, data)
+			if got := h.observe(turn, 2000); got != tc.want {
+				t.Fatalf("unchanged worktree produced %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // Retained production runs predate worktree sampling. Reconstruct the supplied
 // unchanged Windows state and use the recorded Fleet errors and ordinary exits.
 func TestRunWorkDecemberReplay(t *testing.T) {
