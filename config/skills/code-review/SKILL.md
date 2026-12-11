@@ -11,9 +11,8 @@ Use the workflow that matches the invocation's tools and authority. Apply the re
 
 1. Use the granted file-reading and search tools to inspect the supplied task, staged inputs and changes, relevant contracts, and retained check results. Use the literal input directory from Fleet launch context when reviewing staged materials.
 2. For whole-branch delivery review, inspect the caller-supplied diff, exact head, base, task text (including any narrowed scope written into it), and check evidence. State which inputs or results are missing and which claims remain unverified. For a delivery review, your checkout starts at the writer's pushed head (the writer names it with `session_start` `reviewHeadSha`): confirm `git rev-parse HEAD` is that head and review `origin/<base>...HEAD` there on round 1 (on later rounds, check only the open numbered findings from earlier rounds plus the diff since the last reviewed head). A reviewer without a shell (only file-reading and search tools) cannot run `git diff`: it reads the changed files the writer listed, in its checkout, which is at the head. On later rounds, a reviewer without a shell also inspects the caller-supplied delta patch (`git diff <prev_head>..HEAD`) to see which lines changed since the last reviewed head. If the checkout is at another commit, say so and do not give `Pass`.
-   - **Defect definition**: a defect is wrong behaviour, lost data, an access hole, or a crash within the task's stated scope (or its narrowed scope written in the task text). Every other remark (style, polish, speculative edge cases, new ideas, or out-of-scope improvements) is non-blocking: note it as one line for the PR description and do not fail the review or require a push.
-   - **Round 1**: perform a full review of `origin/<base>...HEAD` within the task's stated scope and produce a numbered list of blocking defects.
-   - **Later rounds (round 2+)**: check only the open numbered findings from earlier rounds plus the diff since the last reviewed head (`<prev_head>..HEAD`). Fail only for an unfixed finding from earlier rounds or a defect the new change introduced, within the task's stated scope. Do not re-review unrelated parts of the branch or widen scope.
+   - **Round 1**: perform a full review of `origin/<base>...HEAD` within the stated or narrowed task scope. Report a numbered findings list using [Findings and verdict](#findings-and-verdict).
+   - **Later rounds (round 2+)**: check only open numbered findings from earlier rounds plus the diff since the last reviewed head (`<prev_head>..HEAD`). Only unfixed blocking findings from earlier rounds and blocking defects introduced by that diff can fail the round. Keep unrelated parts of the branch and wider scope outside the review.
    - Start the report with a `head_sha: <40-character head SHA>` line, then a `## Verdict` section whose first line is `Pass` or `Fail: <reason>`. Fleet sets the `code-review` check only from a report in this form that names the exact head and passes. For a staged implementation review, inspect the supplied files against the task and report the scope you could verify.
 3. Return findings and the verdict in the final reply, using the caller's requested format. For `review-reply`, Fleet validates and retains the JSON reply and Markdown report. If separate retention is requested and `artifact_save` is granted, pass inline `text`, `name`, and `media_type`. Checks that require executing the candidate, file changes and publication belong to the publishing worker.
 
@@ -23,11 +22,28 @@ Keep the worktree and `$TMPDIR` read-only. Avoid writing scratch or report files
 
 - **Never** run nested `codex review` or sub-harness CLIs inside a managed Fleet sandbox (`Operation not permitted` in sandboxed executions and no Fleet artifact provenance).
 - Anchor every delivery review report to the exact 40-character lowercase `HEAD` commit SHA. Any later commit invalidates prior review evidence and requires a fresh review and artifact for the new head.
-- **Review stops, scope holds**: a defect is wrong behaviour, lost data, an access hole, or a crash within the task's stated scope (or any narrowed scope written into the task text the reviewer reads). Round 1 reviews `origin/<base>...HEAD` and outputs a numbered findings list. Later rounds check only those earlier findings plus the diff since the last reviewed head, failing only for an unfixed earlier finding or a defect the new change introduced within scope. Every other remark is one line in the PR description and needs no push. The writer fixes only the named defects and adds no new behaviour.
 - The required `code-review` check needs an independent reviewer. A publishing worker's own review is a self-check: Fleet refuses `record_code_review` with an artifact from the writer's session. The worker starts the project's `reviewer` role with `session_start` (role `reviewer`, `reviewHeadSha`, `reviewBranch`) after pushing. Never `message_send` another agent's or bot's session (`403: Session belongs to another agent`), open an unaddressed operator question via `question_ask`, or include raw commit SHAs or raw UUIDs in question text (`OR-38`; use entity codes such as `T-...`, `C-...`, `R-...`).
 - Follow the project contract (`fleet.md`, `AGENTS.md`, `README.md` contracts along changed paths, and pinned shared rules in `$FLEET_INPUT_DIR/context-sources/` when present).
 
 For Fleet visual work, check normal routes and semantic changes that affect copy, visibility, ordering or actions, including server-derived behavior. Under [Design first](../../../docs/design-system/README.md#design-first), cite the owner selection, exact candidate, affected scopes and matching evidence in the report. Unmapped impact and missing runtime comparisons are open findings. The code-review status attests only to the reviewed head.
+
+## Findings and verdict
+
+Use the task's stated scope, including any narrowed scope written into the task text. A defect is wrong behaviour, lost data, an access hole, or a crash within that scope. Tag each finding with exactly one level:
+
+- `code` for an implementation finding within the task scope.
+- `brief-design` for a challenge to the brief, its premise, or the design, including a missing decision. Cite the clause being challenged or the clause whose scope exposes the gap. Reuse the same citation when the same clause comes up in a later round.
+- `neighbouring-subsystem` for an issue owned by a subsystem outside the task scope.
+
+In the stored report, write each numbered finding as one plain line with no Markdown list marker or code fence. Use this form:
+
+```text
+F<number> [<level>] <clause>: <text>
+```
+
+Number findings in order starting at `F1`. In later rounds keep the numbers of carried findings and number new ones after the highest number supplied from earlier rounds. Use one of the three literal level tags above. For the clause, use `task text L<number>` or a repository-relative design reference in `path#section-anchor` form. Use `-` when no clause applies, except that a `brief-design` finding always names its clause. The text describes the observed issue on the same line.
+
+A round fails only for a `code` finding that meets the defect definition, cites the clause it breaks and is eligible in that round. In the verdict's `Fail: <reason>` line, cite the blocking finding numbers and their clauses. An uncited finding stays non-blocking. Brief-design findings, neighbouring subsystem findings and other non-blocking remarks each become one line in the PR description and require no push. On both Pass and Fail include a count line, for example `design findings: 2, neighbouring: 1`. Accept the writer's answer “out of scope, written into the PR text” for a `brief-design` or `neighbouring-subsystem` finding. That answer does not apply to `code` findings.
 
 ## Depth levels
 
@@ -45,7 +61,7 @@ Review `origin/<base>...HEAD` inside the managed worktree as a self-check, then 
    - Inspect `git diff --stat origin/<base>...HEAD` and read all changed files and relevant callers/contracts in full context.
 
 2. **Evaluate both review axes**
-   - **Task fit and acceptance**: all requested behavior and edge cases implemented; no unrequested scope or narrowed owner intent; required tests/docs/contracts updated.
+   - **Task fit and acceptance**: judge against the scope stated in the task text, including any narrowed scope written there. Apply [Findings and verdict](#findings-and-verdict).
    - **Implementation quality and rules**: correctness, shallow single-purpose functions without duplicated logic, security/secret/path boundaries preserved, error handling and retry safety, UI/design rules when UI changed, and project verification checks run and passing on the exact reviewed commit.
 
 3. **Resolve findings before pushing**
@@ -67,11 +83,12 @@ Review `origin/<base>...HEAD` inside the managed worktree as a self-check, then 
 
 6. **Request the independent review of the pushed head**
    - Start a reviewer with `session_start` (`role: "reviewer"`, a stable `requestId`, `reviewHeadSha`: the exact 40-character pushed head, `reviewBranch`: your branch; its checkout starts at that head) and a request that names the task (including any narrowed scope written in the task text), PR, branch and base, lists the changed files (`git diff --stat origin/<base>...HEAD`) for round 1, and asks for a report with a `head_sha: <40-character head SHA>` line, then a `## Verdict` section whose first line is `Pass` or `Fail: <reason>`.
-   - **Round 1**: ask for a full review of `origin/<base>...HEAD` within the task's stated scope with a numbered findings list.
-   - **Later rounds (round 2+)**: pass the previous reviewed head (for reviewers with Git), the open numbered findings from earlier rounds, and the delta patch since that head (`git diff <prev_head>..HEAD`, inline when small or attached via `artifact_save` + `attachments`, so shell-less reviewers can inspect the exact changed lines). Ask the reviewer to check only those earlier findings plus defects introduced by the new change within the task's stated scope.
+   - **Round 1**: ask for a full review of `origin/<base>...HEAD` within the task's stated scope with the numbered, tagged lines, clause citations and counts in [Findings and verdict](#findings-and-verdict).
+   - **Later rounds (round 2+)**: pass the previous reviewed head (for reviewers with Git), the open numbered findings from earlier rounds, and the delta patch since that head (`git diff <prev_head>..HEAD`, inline when small or attached via `artifact_save` + `attachments`, so shell-less reviewers can inspect the exact changed lines). Ask the reviewer to check only those earlier findings plus the delta and apply [Findings and verdict](#findings-and-verdict).
    - Wait for the reviewer's result (`Review result stored as <artifactId>`) and read it with `artifact_get`. Only `Pass` on the exact head sets the check.
    - **Non-blocking remarks (on both `Pass` and `Fail`)**: never push a commit for non-blocking remarks. Record them as one line each in the PR description via an authorized PR-update tool (or, if the PR already exists and no PR-body edit tool is granted, include them in the delivery summary / task handoff without pushing).
-   - **On `Fail`**: first check whether 3 review rounds have passed without progress; if so, stop immediately and ask through `question_ask` (with `blocker`, no raw commit SHAs or UUIDs) before making any further commit, push, or review request. Otherwise: On `Fail`, fix the findings, commit, push with `publish_draft`, and request a review of the new head — fixing only the named blocking defects and adding no new behaviour. Each review attests only to the head it names. If Fleet calls the verdict unreadable, ask for the same head's verdict in the form above; no new head is needed.
+   - **On a cited `Fail`**: first check whether 3 review rounds have passed without progress. If so, stop immediately and ask through `question_ask` (with `blocker`, no raw commit SHAs or UUIDs) before making any further commit, push, or review request. Otherwise continue with the cited blocking defects only. On `Fail`, fix the findings, commit, push with `publish_draft`, and request a review of the new head. Keep the fix within the existing behaviour. Each review attests only to the head it names.
+   - **On an unsupported verdict**: if a `Fail` has no cited blocking code finding, record its remarks in the PR description and ask for a corrected verdict on the same head. If Fleet calls the verdict unreadable, ask for the same head's verdict in the required form.
 
 7. **Record and finish via `project-publishing`**
    - `record_code_review` with `requestId`, `expectedHeadSha` (40-char lowercase SHA), `artifactId` (the independent reviewer's stored artifact ID for that head), and single-line `description` (`<= 140` bytes, e.g. `"medium, 0 findings fixed"`).
