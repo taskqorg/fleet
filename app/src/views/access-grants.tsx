@@ -3,12 +3,13 @@
 // approved 2026-11-26; "Project › Access · phone 390" and "System › Access · server not enrolled: enroll command",
 // approved 2026-11-26): the access servers on System › Access and a project's grants under Access on its Setup facet. Both read
 // access_grants, the operation agents call too, which the change stream rereads (kinds access-grant, access-server);
-// Check and Revoke are access_server_check, access_grant_check and access_grant_revoke. Credentials never reach the
+// Check and Revoke are access_server_check, access_grant_check and access_grant_revoke; the owner adds and removes the
+// people a database grant names with access_grant_people (per-person write grant, 2026-12-11). Credentials never reach the
 // browser: a grant carries its credential's fingerprint only. Both lists reflow to two-line rows when narrow
 // (ReflowTable) and never scroll sideways.
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import {
-  AgeChip, Button, DetailSection, EntityCode, ErrorBanner, KvRow, ReflowRow, ReflowTable, Skeleton, StateBadge, copyText,
+  AgeChip, Button, DetailSection, EntityCode, ErrorBanner, InlineForm, KvRow, ReflowRow, ReflowTable, Skeleton, StateBadge, TextField, copyText,
 } from '../../../packages/ui/src/index.ts';
 import { op, type Ops } from '../api.ts';
 import { useLocation, useSearch } from '../router.ts';
@@ -89,6 +90,40 @@ function Lines(props: { lines?: string[] }) {
   </Show>;
 }
 
+/**
+ * The people a database grant names: whose outside agents may use it. Nobody named means the whole project roster for
+ * a read grant and nobody for a write grant. The owner adds a roster email or removes a person (access_grant_people).
+ */
+function GrantPeople(props: { g: AccessGrant; owner: boolean; onChanged: () => void }) {
+  const [email, setEmail] = createSignal('');
+  const [err, setErr] = createSignal('');
+  const [busy, setBusy] = createSignal('');
+  const people = () => props.g.people ?? [];
+  const live = () => !ENDED.has(props.g.state) && props.g.state !== 'revoking';
+  const none = () => (props.g.level === 'write' ? 'Nobody: the write grant serves no one yet.' : 'Everyone on the project roster.');
+  const change = (body: { add?: string[]; remove?: string[] }, what: string) => {
+    setErr(''); setBusy(what);
+    void op('access_grant_people', { grant: props.g.id, ...body }).then(() => { setBusy(''); setEmail(''); props.onChanged(); },
+      e => { setBusy(''); setErr(String(e.message ?? e)); });
+  };
+  return <div class="stack">
+    <KvRow icon="shield" label="People" meta="outside agents" value={<Show when={people().length} fallback={<span class="muted">{none()}</span>}>
+      <span>{people().join(', ')}</span></Show>} />
+    <Show when={props.owner && live()}>
+      <For each={people()}>{p => <div class="res-bar">
+        <span class="mono">{p}</span>
+        <Button label={`Remove ${p}`} kind="quiet" busy={busy() === p} busyLabel="Removing" disabledReason={busy() ? 'Working' : undefined} onClick={() => change({ remove: [p] }, p)} />
+      </div>}</For>
+      <InlineForm cls="res-bar" label="Add a person to this grant" onSubmit={e => { e.preventDefault(); if (email().trim()) change({ add: [email().trim()] }, 'add'); }}>
+        <TextField label="Roster email" type="email" value={email()} onChange={setEmail} />
+        <Button label="Add person" busy={busy() === 'add'} busyLabel="Adding" disabledReason={!email().trim() ? 'Type a roster email' : busy() ? 'Working' : undefined}
+          onClick={() => change({ add: [email().trim()] }, 'add')} />
+      </InlineForm>
+    </Show>
+    <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
+  </div>;
+}
+
 /** One grant opened: scope, recipe, probe steps, error, credential fingerprint and the question, with Check and Revoke. */
 function GrantDetail(props: { g: AccessGrant; onChanged: () => void }) {
   const [err, setErr] = createSignal('');
@@ -129,6 +164,7 @@ function GrantDetail(props: { g: AccessGrant; onChanged: () => void }) {
   return <div class="stack access-detail">
     <KvRow icon="shield" label="Scope" meta={`${g().level} · OS user ${g().user}`} value={<span class="mono">{scope()}</span>} />
     <Show when={g().reason}><KvRow icon="message-circle-question" label="Reason" value={<span>{g().reason}</span>} /></Show>
+    <Show when={g().kind !== 'files'}><GrantPeople g={g()} owner={!!me.data?.owner} onChanged={props.onChanged} /></Show>
     <div><b>Recipe</b><Lines lines={g().recipe} /></div>
     <div><b>Probe</b> <GrantProbe g={g()} age /><Show when={g().probe?.steps?.length}><Lines lines={g().probe?.steps} /></Show></div>
     <Show when={g().error ?? g().probe?.error}>{e => <ErrorBanner text={e()} />}</Show>
