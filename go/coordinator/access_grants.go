@@ -47,7 +47,8 @@ var (
 type accessGrantPayload struct {
 	Scope  contract.AccessScope        `json:"scope"`
 	Reason string                      `json:"reason"`
-	People []string                    `json:"people,omitempty"` // roster emails whose outside agents may use the grant
+	People []string                    `json:"people,omitempty"`
+	Groups []string                    `json:"groups,omitempty"`
 	Probe  *contract.AccessCheckResult `json:"probe,omitempty"`
 	Error  string                      `json:"error,omitempty"`
 }
@@ -210,8 +211,10 @@ func accessRecipe(g accessGrant, via string) []string {
 	}
 	if g.Kind == "mysql" || g.Kind == "postgres" {
 		switch {
-		case len(g.People) > 0:
-			out = append(out, "People: "+strings.Join(g.People, ", "))
+		case len(g.People)+len(g.Groups) > 0:
+			if len(g.People) > 0 {
+				out = append(out, "People: "+strings.Join(g.People, ", "))
+			}
 		case g.Level == "write":
 			out = append(out, "People: nobody yet (the owner adds people with access_grant_people)")
 		}
@@ -229,7 +232,7 @@ func accessGrantView(g accessGrant, via string) contract.AccessGrantView {
 	v := contract.AccessGrantView{Id: g.ID, ProjectId: g.ProjectID, Server: g.ServerID, Kind: contract.AccessKind(g.Kind), Level: contract.AccessLevel(g.Level),
 		State: contract.AccessGrantState(g.State), RequestId: g.RequestID, AskedBy: g.AskedBy, QuestionId: g.QuestionID, Credential: g.Credential,
 		Scope: g.Scope, Reason: g.Reason, Recipe: accessRecipe(g, via), User: accessOSUser(g.ProjectID), Probe: g.Probe, CreatedAt: g.CreatedAt.UnixMilli(),
-		People: g.People}
+		People: g.People, Groups: g.Groups}
 	if g.ExpiresAt != nil {
 		v.ExpiresAt = new(g.ExpiresAt.UnixMilli())
 	}
@@ -479,9 +482,14 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 	}
 	for _, r := range rows {
 		g := accessGrantOf(db.AccessGrantGetRow(r))
-		out.Grants = append(out.Grants, accessGrantView(g, via[g.ServerID]))
+		view, err := accessGrantAudience(q, g, via[g.ServerID])
+		if err != nil {
+			return out, err
+		}
+		out.Grants = append(out.Grants, view)
 	}
-	return out, nil
+	out.Connectors, err = connectorAudiences(q, q.person, project, fullAccess(q.person))
+	return out, err
 }
 
 // accessScopeCheck: a scope the recipes can apply: mysql names a database and tables (or *), files absolute paths.
@@ -634,10 +642,11 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	if err := accessLevelCheck(string(r.Level), r.Scope); err != nil {
 		return no, err
 	}
-	if len(r.People) > 0 && r.Kind == "files" {
-		return no, fail(400, "people go with database grants (the outside agent hub serves databases only)")
-	}
 	people, err := accessPeopleCheck(q, r.ProjectId, r.People)
+	if err != nil {
+		return no, err
+	}
+	groups, err := groupIDs(q, r.Groups)
 	if err != nil {
 		return no, err
 	}
@@ -650,7 +659,7 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return no, err
 	}
-	payload := accessGrantPayload{Scope: r.Scope, Reason: reason, People: people}
+	payload := accessGrantPayload{Scope: r.Scope, Reason: reason, People: people, Groups: groups}
 	if err == nil {
 		g := accessGrantOf(db.AccessGrantGetRow(prev))
 		if g.ServerID == r.Server && g.Kind == string(r.Kind) && g.Level == string(r.Level) && sameScope(g.Scope, r.Scope) {
@@ -665,7 +674,7 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 				return no, err
 			}
 		}
-		payload.People = g.People // people change through access_grant_people, not a new ask
+		payload.People, payload.Groups = g.People, g.Groups // audience changes through access_grant_people
 		g.accessGrantPayload = payload
 		qid, err := accessAskCard(q, g, via)
 		if err != nil {
@@ -718,6 +727,17 @@ func accessAskCard(q *Request, g accessGrant, via string) (string, error) {
 	what := fmt.Sprintf("%s access to %s on %s for project %s (%s data): %s", g.Level, g.Kind, g.ServerID, g.ProjectID, data, g.Reason)
 	scope := approvalScope{RequestID: g.ID, Action: "access", Risk: "radical", What: what, Where: g.ServerID}
 	text := approvalText(scope, approverNames(approvers(q, g.ProjectID, "access"))) + "\n\n" + strings.Join(accessRecipe(g, via), "\n")
+	if len(g.Groups) != 0 {
+		groups, err := groupSummaries(q, g.Groups)
+		if err != nil {
+			return "", err
+		}
+		names := make([]string, 0, len(groups))
+		for _, group := range groups {
+			names = append(names, group.Name)
+		}
+		text += "\nGroups: " + strings.Join(names, ", ")
+	}
 	ask := questionAsk{Kind: "operator_decision", Text: text, ProjectID: g.ProjectID, AskedBy: new(g.AskedBy), RequestID: new("access:" + g.ID),
 		Options: jsonBytes([]string{approvalYes, approvalNo}), Data: jsonBytes(struct {
 			Approval approvalScope `json:"approval"`
@@ -860,52 +880,50 @@ func accessGrantPeople(q *Request, r *contract.AccessGrantPeopleRequest) (contra
 	if err != nil {
 		return contract.AccessGrantPeopleReply{}, err
 	}
-	if g.Kind != "mysql" && g.Kind != "postgres" {
-		return accessGrantView(g, via), fail(400, "people go with database grants")
-	}
+	view := accessGrantView(g, via)
 	switch g.State {
 	case "declined", "withdrawn", "revoking", "revoked":
-		return accessGrantView(g, via), fail(409, "Grant "+g.ID+" is "+g.State)
+		return view, fail(409, "Grant "+g.ID+" is "+g.State)
 	}
 	add, err := accessPeopleCheck(q, g.ProjectID, r.Add)
 	if err != nil {
-		return accessGrantView(g, via), err
+		return view, err
 	}
-	if len(add) == 0 && len(r.Remove) == 0 {
-		return accessGrantView(g, via), fail(400, "Expected add or remove (roster emails)")
+	addGroups, err := groupIDs(q, r.AddGroups)
+	if err != nil {
+		return view, err
 	}
-	next := []string{}
-	for _, e := range g.People {
-		if !slices.ContainsFunc(r.Remove, func(x string) bool { return strings.EqualFold(strings.TrimSpace(x), e) }) {
-			next = append(next, e)
+	if len(add)+len(addGroups)+len(r.Remove)+len(r.RemoveGroups) == 0 {
+		return view, fail(400, "Choose people or groups to add or remove")
+	}
+	remove := make([]string, 0, len(r.Remove))
+	for _, email := range r.Remove {
+		remove = append(remove, strings.ToLower(strings.TrimSpace(email)))
+	}
+	people := principalChanges(g.People, remove, add)
+	groups := principalChanges(g.Groups, r.RemoveGroups, addGroups)
+	if len(people) > 50 {
+		return view, fail(400, "At most 50 people on a grant")
+	}
+	if len(people)+len(groups) == 0 && len(g.People)+len(g.Groups) != 0 && (g.Level == "read" || g.Kind == "files") {
+		return view, fail(409, "Removing the last assignment would open the grant to the whole project roster; revoke the grant instead")
+	}
+	for _, change := range []struct {
+		field      string
+		prev, next []string
+	}{{"people", g.People, people}, {"groups", g.Groups, groups}} {
+		if slices.Equal(change.prev, change.next) {
+			continue
 		}
-	}
-	for _, e := range add {
-		if !slices.Contains(next, e) {
-			next = append(next, e)
+		next := append([]string{}, change.next...)
+		if err := q.db().AccessGrantNote(q.ctx(), db.AccessGrantNoteParams{ID: g.ID, Field: change.field, Value: jsonBytes(next)}); err != nil {
+			return view, err
 		}
+		if err := audit(q, "access-grant:"+g.ID, change.field, append([]string{}, change.prev...), next, auditExtra{ProjectID: &g.ProjectID}); err != nil {
+			return view, err
+		}
+		publish(q)
 	}
-	if len(next) > 50 {
-		return accessGrantView(g, via), fail(400, "At most 50 people on a grant")
-	}
-	if slices.Equal(next, g.People) {
-		return accessGrantView(g, via), nil
-	}
-	if len(next) == 0 && g.Level == "read" {
-		// A read grant that names nobody serves the whole project roster: removing its last person would widen it.
-		return accessGrantView(g, via), fail(409, "Removing the last person would open read grant "+g.ID+" to the whole project roster; revoke the grant instead")
-	}
-	if err := q.db().AccessGrantNote(q.ctx(), db.AccessGrantNoteParams{ID: g.ID, Field: "people", Value: jsonBytes(next)}); err != nil {
-		return accessGrantView(g, via), err
-	}
-	prev := g.People
-	if prev == nil {
-		prev = []string{}
-	}
-	if err := audit(q, "access-grant:"+g.ID, "people", prev, next, auditExtra{ProjectID: &g.ProjectID}); err != nil {
-		return accessGrantView(g, via), err
-	}
-	publish(q)
-	g.People = next
-	return accessGrantView(g, via), nil
+	g.People, g.Groups = people, groups
+	return accessGrantAudience(q, g, via)
 }

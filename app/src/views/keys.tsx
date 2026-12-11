@@ -5,6 +5,7 @@ import { useLocation } from '../router.ts';
 import { AgeChip, Button, Choice, DetailSection, Disclosure, Empty, ErrorBanner, KvRow, ProblemRow, SettingField, Skeleton, StateBadge, bytes, duration, type StateOf } from '../../../packages/ui/src/index.ts';
 import { op, type OpName, type Ops } from '../api.ts';
 import { useOp } from '../store.ts';
+import { GroupChoices } from './person-groups.tsx';
 import type { ConnectionView, ConnectionKey } from '../../../contracts/generated/ops.ts';
 import type { GatewayKeyStrategy } from '../../../contracts/generated/gateway.ts';
 
@@ -12,7 +13,7 @@ import type { GatewayKeyStrategy } from '../../../contracts/generated/gateway.ts
 export type Conn = Omit<ConnectionView, 'keys' | 'tools' | 'access'> & {
   keys: ConnectionKey[];
   tools: string[];
-  access: { people: string[]; projects: string[]; experiments: string[] };
+  access: { groups?: string[]; people: string[]; projects: string[]; experiments: string[] };
 };
 
 /** A person by name: the email's local part (formats.md, Person). */
@@ -26,6 +27,7 @@ export const normalizeConnections = (list: readonly ConnectionView[]): Conn[] =>
     tools: c.tools ?? [],
     access: {
       people: c.access.people ?? [],
+      groups: c.access.groups,
       projects: c.access.projects ?? [],
       experiments: c.access.experiments ?? [],
     },
@@ -103,6 +105,28 @@ export function KeyDetail(props: {
   onClose: () => void;
 }) {
   const [actionError, setActionError] = createSignal<string | null>(null);
+  const me = useOp('me', {});
+  const groups = useOp('person_groups', () => me.data?.owner ? {} : null);
+  const [editingGroups, setEditingGroups] = createSignal(false);
+  const [groupDraft, setGroupDraft] = createSignal<string[]>([]);
+  const [savingGroups, setSavingGroups] = createSignal(false);
+  let groupEditorOpener: HTMLElement | undefined;
+  const closeGroups = () => {
+    setEditingGroups(false);
+    queueMicrotask(() => groupEditorOpener?.focus({ preventScroll: true }));
+  };
+  const saveGroups = async (connection: Conn) => {
+    setSavingGroups(true);
+    setActionError(null);
+    try {
+      await op('connections_set_access', { connection: connection.name, access: { ...connection.access, groups: groupDraft() } });
+      closeGroups();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingGroups(false);
+    }
+  };
   const now = Date.now();
   const run = <K extends OpName>(name: K, body: Ops[K]['request']) =>
     op(name, body).then(() => { setActionError(null); }, e => setActionError(e instanceof Error ? e.message : String(e)));
@@ -221,6 +245,23 @@ export function KeyDetail(props: {
             onSave={v => run('connections_set_access', { connection: sel().name, access: { ...sel().access, projects: ids(v) } })} />
           <SettingField label="People" value={sel().access.people.join(', ')} help="E-mails of people whose work may use it" now={now} status={{ kind: 'applied', at: updatedAt() }}
             onSave={v => run('connections_set_access', { connection: sel().name, access: { ...sel().access, people: ids(v) } })} />
+          <Show when={me.data?.owner && sel().provider !== 'project-http'}>
+            <KvRow label="Groups" value={<>
+              <Show when={groups.data}><span>{groups.data?.groups.filter(g => sel().access.groups?.includes(g.id)).map(g => g.name).join(', ') || 'None'}</span></Show>
+              <Button label="Edit connector groups" icon="pencil" iconOnly expanded={editingGroups()} onClick={e => {
+                groupEditorOpener = e.currentTarget as HTMLElement;
+                setGroupDraft(sel().access.groups ?? []); setEditingGroups(!editingGroups());
+              }} disabledReason={groups.data ? undefined : 'Groups are unavailable'} />
+            </>} />
+            <Show when={groups.error}>{err => <ErrorBanner text={err()} onRetry={groups.reload} />}</Show>
+            <Show when={editingGroups() && groups.data}>{data => <>
+              <GroupChoices groups={data().groups} value={groupDraft()} onChange={setGroupDraft} />
+              <div class="res-bar">
+                <Button label="Save connector groups" kind="primary" busy={savingGroups()} onClick={() => void saveGroups(sel())} />
+                <Button label="Cancel" kind="quiet" disabledReason={savingGroups() ? 'Working' : undefined} onClick={closeGroups} />
+              </div>
+            </>}</Show>
+          </Show>
           <SettingField label="Experiments" value={sel().access.experiments.join(', ')} help="Lab experiment ids" now={now} status={{ kind: 'applied', at: updatedAt() }}
             onSave={v => run('connections_set_access', { connection: sel().name, access: { ...sel().access, experiments: ids(v) } })} />
           <KvRow icon="activity" label="Intake" value={<Button label={sel().intake === 'all' ? 'Pause' : 'Resume'} icon={sel().intake === 'all' ? 'pause' : 'play'} onClick={() => run('connections_set_intake', { connection: sel().name, intake: sel().intake === 'all' ? 'paused' : 'all' })} />} />

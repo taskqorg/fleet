@@ -219,10 +219,11 @@ export function ReflowTable(p: { label: string; head: string[]; cols: string; ch
 /** One row of a ReflowTable: the whole row opens it (OR-26) and its name is the row's button; while `selected`, `detail` shows under it at full width; a row selected when it appears scrolls into view and takes the focus. */
 export function ReflowRow(p: {
   name: string; subtitle?: string; lead?: JSX.Element; selected?: boolean; onOpen?: () => void;
+  revealBlock?: ScrollLogicalPosition;
   cells: { part: ReflowPart; el: JSX.Element }[]; detail?: JSX.Element;
 }) {
   // A row that is open when it appears (a deep link such as /system/access?server=pds9, a reload) scrolls to the top of
-  // its column and takes the focus, so its detail is on screen at every width; a row opened by a click stays put.
+  // its column by default and takes focus. A caller may keep visible context above it by using the nearest position. A row opened by a click stays put.
   let row: HTMLDivElement | undefined;
   onSettled(() => {
     // Once per address: a row that remounts on the same link (a facet switch and back) does not jump again.
@@ -230,7 +231,7 @@ export function ReflowRow(p: {
     if (!untrack(() => p.selected) || revealedAt === at) return;
     revealedAt = at;
     const frame = requestAnimationFrame(() => {
-      row?.scrollIntoView({ block: 'start' });
+      row?.scrollIntoView({ block: p.revealBlock ?? 'start' });
       row?.querySelector<HTMLElement>('button.t-label')?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);

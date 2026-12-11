@@ -264,12 +264,22 @@ func connectionsSetAccess(q *Request, r *contract.ConnectionsSetAccessRequest) (
 	for i, p := range people {
 		people[i] = strings.ToLower(p)
 	}
+	groups, err := groupIDs(q, r.Access.Groups)
+	if err != nil {
+		return nil, err
+	}
+	// Keep an empty list once a group has been assigned so existing tokens are
+	// rechecked when the last group assignment is removed.
+	assignedGroups := c.Access.Groups
+	if r.Access.Groups != nil {
+		assignedGroups = &groups
+	}
 	projects, err := idList(r.Access.Projects, "projects")
 	if err != nil {
 		return nil, err
 	}
 	if c.Provider == contract.ProjectHTTPProvider {
-		if len(people) != 0 || len(r.Access.Experiments) != 0 || slices.Contains(projects, "*") || slices.Contains(projects, "") {
+		if len(people)+len(connAccess{Groups: assignedGroups}.groupIDs()) != 0 || len(r.Access.Experiments) != 0 || slices.Contains(projects, "*") || slices.Contains(projects, "") {
 			return nil, fail(400, "project-http access requires concrete project IDs only")
 		}
 	}
@@ -277,7 +287,7 @@ func connectionsSetAccess(q *Request, r *contract.ConnectionsSetAccessRequest) (
 	if err != nil {
 		return nil, err
 	}
-	next, prev := connAccess{People: people, Projects: projects, Experiments: exps}.stored(), c.Access.stored()
+	next, prev := connAccess{People: people, Groups: assignedGroups, Projects: projects, Experiments: exps}.stored(), c.Access.stored()
 	if js(next) != js(prev) {
 		if err := connChange(q, c, "access", c.Access, next); err != nil {
 			return nil, err

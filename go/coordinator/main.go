@@ -36,13 +36,16 @@ import (
 )
 
 type Person struct {
-	AccessVersion   string   `json:"-"`
-	MachineProjects []string `json:"-"` // resolved from the approved managed grant
-	ProjectScope    []string `json:"-"` // named projects in a project-only wildcard grant
-	Email           string   `json:"email"`
-	Name            string   `json:"name"`
-	Roles           []string `json:"roles"`
-	Owner           bool     `json:"owner"`
+	Groups          []contract.PersonGroupSummary `json:"-"`
+	GroupProjects   map[string][]string           `json:"-"`
+	DirectProjects  []string                      `json:"-"`
+	AccessVersion   string                        `json:"-"`
+	MachineProjects []string                      `json:"-"` // resolved from the approved managed grant
+	ProjectScope    []string                      `json:"-"` // named projects in a project-only wildcard grant
+	Email           string                        `json:"email"`
+	Name            string                        `json:"name"`
+	Roles           []string                      `json:"roles"`
+	Owner           bool                          `json:"owner"`
 	// A Cloudflare Access service token's common_name (the guard's X-Fleet-Person for it); empty for people.
 	AccessCommonName string `json:"accessCommonName,omitempty"`
 	Grants           []struct {
@@ -52,15 +55,15 @@ type Person struct {
 }
 
 type App struct {
-	store         *Store
-	people        atomic.Pointer[peopleSnapshot]
-	machinePeople atomic.Pointer[peopleSnapshot]
+	store          *Store
+	people         atomic.Pointer[peopleSnapshot]
+	machinePeople  atomic.Pointer[peopleSnapshot]
 	peopleFile     string
 	browserSecret  string
 	agentHubOrigin string
 	agentHub       *agentHubState
 	hostID         string
-	stream        *Broadcast
+	stream         *Broadcast
 
 	peopleCloudflare            *peopleCloudflare
 	peopleCloudflareConfigError error
@@ -89,12 +92,12 @@ type App struct {
 	// Each cursor belongs to its single-flight pass.
 	staleDecisionCursor        passCursor
 	staleDeliveryProblemCursor passCursor
-	archiveCursor         passCursor
-	lostCursor            passCursor
-	stalledTurnCursor     passCursor
-	strandedReceiptCursor passCursor
-	tokenCleanupCursor    passCursor
-	usageReconcileCursor  passCursor
+	archiveCursor              passCursor
+	lostCursor                 passCursor
+	stalledTurnCursor          passCursor
+	strandedReceiptCursor      passCursor
+	tokenCleanupCursor         passCursor
+	usageReconcileCursor       passCursor
 
 	envCacheGen      atomic.Uint64
 	envMu            sync.RWMutex
@@ -442,6 +445,15 @@ func (a *App) setPeople(ctx context.Context, raw []byte, strict bool, change fun
 		for _, revoke := range []func(context.Context, []string) error{q.PeopleRevokeInitialMembers, q.PeopleRevokeSessionDirectors,
 			q.PeopleRevokeExecutionDirectors, q.PeopleRevokeRunTokens, q.PeopleRevokeAgentConnections, q.PeopleRevokeOAuthTokens, q.PeopleMarkRemovedRequesters} {
 			if err := revoke(ctx, emails); err != nil {
+				return err
+			}
+		}
+		pruned, err := q.PersonGroupPrunedMembers(ctx, emails)
+		if err != nil {
+			return err
+		}
+		for _, row := range pruned {
+			if err := audit(req, "person-group:"+row.GroupID, "member:"+row.Email, true, false, auditExtra{}); err != nil {
 				return err
 			}
 		}

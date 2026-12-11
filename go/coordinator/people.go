@@ -36,6 +36,14 @@ func copyPerson(p *Person) *Person {
 	c.MachineProjects = slices.Clone(p.MachineProjects)
 	c.ProjectScope = slices.Clone(p.ProjectScope)
 	c.Grants = slices.Clone(p.Grants)
+	c.Groups = slices.Clone(p.Groups)
+	c.DirectProjects = slices.Clone(p.DirectProjects)
+	if p.GroupProjects != nil {
+		c.GroupProjects = make(map[string][]string, len(p.GroupProjects))
+		for project, groups := range p.GroupProjects {
+			c.GroupProjects[project] = slices.Clone(groups)
+		}
+	}
 	return &c
 }
 func (a *App) publishPeople(people map[string]*Person) {
@@ -149,7 +157,7 @@ func grantsVersion(p *Person) string {
 		gs = append(gs, g.Kind+":"+g.ID)
 	}
 	sort.Strings(gs)
-	b, _ := json.Marshal([]any{roles, p.Owner, gs, p.AccessVersion})
+	b, _ := json.Marshal([]any{roles, p.Owner, gs, p.AccessVersion, p.Groups, p.GroupProjects})
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])[:16]
 }

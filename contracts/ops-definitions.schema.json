@@ -28,7 +28,7 @@
     "harness_models": {"read": true, "errors": [400,403,404], "auth": "architect", "agent": "tool", "description": "Models a harness offers"},
     "profiles_list": {"read": true, "errors": [400], "auth": "architect", "agent": "tool", "changes": ["definition"], "description": "Agent profiles"},
     "reconcile": {"read": false, "errors": [400,409], "auth": "architect", "agent": "bound:session", "description": "Settle coordinator-owned queue/handoff state and report unproven executions"},
-    "setting_changes": {"read": true, "errors": [], "auth": "person", "agent": "tool", "description": "target: one setting target (host:<id>, connection:<name>, people, ...); before: the nextBefore of the previous page."},
+    "setting_changes": {"read": true, "errors": [], "auth": "person", "agent": "tool", "changes": ["setting-change"], "description": "target: one setting target (host:<id>, connection:<name>, people, ...); before: the nextBefore of the previous page."},
     "skills_list": {"read": true, "errors": [], "auth": "architect", "agent": "tool", "changes": ["definition"], "description": "Shipped skills in config/skills/ with metadata, instructions, and rollout across agent definitions"}
   },
   "planned": {

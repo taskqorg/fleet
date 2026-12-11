@@ -29,6 +29,7 @@ site	apps.go projectAppKeyTake q.caller != nil [f5194fe2201d10bb]	1	Project app 
 site	apps_edge.go appsEdgeSetup q.caller != nil [f5194fe2201d10bb]	1	Project app edge access	A pipeline app credential has no grant to change its Access policy.
 site	audit.go auditChange q.agent != "" && q.person != nil [34fe759c8d0e5ff5]	non-refusal	Operation audit record	Records the actor and the director on whose behalf the run acts.
 site	bots_runtime.go botTaskLinkOp q.agent != "" [2dcac94177c6b896]	1	Bot task link	Verifies the bot's binding to the run before it changes the link.
+site	connection_gateway.go connSnapshot project, email := deref(t.ProjectID), deref(t.DirectedBy) / project != "" && personEmail.MatchString(email) && !mayAccessProjectID(person(email), project) [4d0a466631b7c012]	1	Gateway token project scope	Removes a roster person's project-scoped token from the published snapshot when their project grant ends.
 site	connection_keys.go mayAnswerKeyRequest return q.agent == "" && fullAccess(q.person)	4	Connection key request	Uses the dedicated authority for the secret intake workflow.
 site	definitions_write.go appendRevision q.agent != "" [893c0a557f249415]	non-refusal	Definition revision audit record	Attributes the revision to its producing execution.
 site	definitions_write.go appendRevision q.person == nil && q.agent == "" [0b7ed4618a4a3fd6]	non-refusal	Definition revision audit record	Attributes revisions without an acting person or execution to the system.
@@ -58,6 +59,9 @@ site	people.go peopleUpdate !personEmail.MatchString(out.Email) [cc3e58be7f5446d
 site	people.go updateHuman p.Owner || p.AccessCommonName != "" [c67c7295ddb028d2]	1	Human sign-in roster target	Prevents the human roster editor from modifying the separately managed owner and service resources.
 site	people_cloudflare.go peopleAccessSync !personEmail.MatchString(email) [678b7b8cc9357916]	non-refusal	Human sign-in access target	Validates the email whose access policy is being synchronized.
 site	people_cloudflare.go prepareCloudflareRetry p != nil && (p.Owner || p.AccessCommonName != "") [aca5d87300c27e09]	1	Cloudflare human access binding	Prevents the human synchronization operation from applying its policy to a service or owner binding.
+site	person_groups.go personGroups !p.machine() [bfe5e7e71432d5e6]	non-refusal	Group member picker	Lists the human roster entries that the owner can choose as group members.
+site	person_groups.go changeGroupMember !personEmail.MatchString(email) [6fd5ba658c5034a9]	non-refusal	Group member address	Validates the email that identifies a group member.
+site	person_groups.go changeGroupMember p == nil || p.machine() [84adfe72444e151c]	1	Human roster group membership	Requires a human roster entry as the member so a service credential cannot acquire human group access.
 site	person_settings.go settingsEmail q.person == nil && q.agent != "" [0e7d1d49ef9058d7]	non-refusal	Personal settings subject	Resolves an execution’s acting principal when established request identity is absent.
 site	person_visit.go personVisit q.agent != "" || (r.Record != nil && !*r.Record) [9c764db99c0656d3]	non-refusal	Visit timestamp	Reads the timestamp without recording a human visit for an automated read.
 site	pipeline_run.go authorizePrimaryPipeline q.caller != nil [3cf276ce4d3820c8]	2	Primary pipeline and task binding	Requires the project app configuration to permit the selected pipeline.

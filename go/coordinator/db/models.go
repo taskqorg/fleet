@@ -1532,6 +1532,16 @@ type PersonGrant struct {
 	ObjectID   string
 }
 
+type PersonGroup struct {
+	ID   string
+	Name string
+}
+
+type PersonGroupMember struct {
+	GroupID string
+	Email   string
+}
+
 type PersonSetting struct {
 	ID           string
 	Email        *string
@@ -1713,6 +1723,11 @@ type ProjectCode struct {
 	ProjectID string
 	Current   bool
 	SetAt     time.Time
+}
+
+type ProjectPersonGroup struct {
+	ProjectID string
+	GroupID   string
 }
 
 type ProjectRecommendation struct {

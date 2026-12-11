@@ -49,7 +49,7 @@ func TestPipelineRunRefStagedAfterAnswer(t *testing.T) {
 		}
 	}
 	reads := 0
-	pipelineRefFetch = func(_ context.Context, _ *App, _, input string, _ contract.PipelineRunRef, _ string) (string, refFile, error) {
+	pipelineRefFetch = func(_ context.Context, _ *App, _, _, input string, _ contract.PipelineRunRef, _ string) (string, refFile, error) {
 		reads++
 		return "", refFile{}, refInputError(400, input, "file-refused: no such file")
 	}

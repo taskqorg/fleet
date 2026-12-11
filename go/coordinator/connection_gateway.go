@@ -61,8 +61,13 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 		return snap, err
 	}
 	httpConnections := map[string]apiConnection{}
+	groupConnections := map[string]apiConnection{}
+	restrictedGrants := map[string]accessGrant{}
 	writeSQL := map[string]bool{} // database write grants: only the hub tokens of their people reach them
 	for _, c := range connections {
+		if c.Access.Groups != nil {
+			groupConnections[c.Name] = c
+		}
 		ks, err := connKeys(q, c.Name)
 		if err != nil {
 			return snap, err
@@ -104,10 +109,17 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 			httpConnections[c.Name] = c
 		}
 		if isAccessProvider(c.Provider) {
-			if gc.Access, err = accessGatewayAccess(q, c.Name); err != nil {
-				log.Printf("connection %s: access not published: %v", c.Name, err)
-				gc.Access = nil
+			g, accessErr := accessGrantServing(q, c.Name)
+			if accessErr == nil {
+				gc.Access, accessErr = accessGatewayAccess(q, g)
 			}
+			if accessErr != nil {
+				log.Printf("connection %s: access not published: %v", c.Name, accessErr)
+			}
+			if g != nil && len(g.People)+len(g.Groups) != 0 {
+				restrictedGrants[c.Name] = *g
+			}
+
 			if gc.Access != nil && gc.Access.Level == contract.GatewayAccessLevelWrite && c.Provider != "project-files" {
 				writeSQL[c.Name] = true
 			}
@@ -145,8 +157,21 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 	if err != nil {
 		return snap, err
 	}
+	people := map[string]*Person{}
+	person := func(email string) *Person {
+		if p, ok := people[email]; ok {
+			return p
+		}
+		p, _ := resolveAccessTx(q.ctx(), q.tx, email)
+		people[email] = p
+		return p
+	}
 	for _, t := range toks {
 		if t.revoked() {
+			continue
+		}
+		if project, email := deref(t.ProjectID), deref(t.DirectedBy); project != "" && personEmail.MatchString(email) &&
+			!mayAccessProjectID(person(email), project) {
 			continue
 		}
 		var conns []string
@@ -157,6 +182,18 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 			for _, name := range t.Connections {
 				if writeSQL[name] {
 					continue
+				}
+				if g, ok := restrictedGrants[name]; ok {
+					p := person(deref(t.DirectedBy))
+					if !mayAccessProjectID(p, g.ProjectID) || !grantAudienceAllows(g, p) {
+						continue
+					}
+				}
+				if c, ok := groupConnections[name]; ok {
+					run := mintRun{DirectedBy: t.DirectedBy, ProjectID: t.ProjectID, ExperimentID: t.ExperimentID, SubscriptionHolder: t.SubscriptionHolder}
+					if !connAllowedFor(c, run) && !hasNamedSource(audienceSource(person(deref(t.DirectedBy)), nil, c.Access.groupIDs())) {
+						continue
+					}
 				}
 				if c, ok := httpConnections[name]; !ok || connAllowedFor(c, mintRun{ProjectID: t.ProjectID}) {
 					conns = append(conns, name)

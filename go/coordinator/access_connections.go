@@ -108,12 +108,10 @@ func (g accessGrant) connection() *string {
 	return &p.Connection
 }
 
-// accessGatewayAccess: what the gateway needs to serve connection name: the ready grant's way, user, credential file
-// names and scope; nil when no ready grant serves it (the gateway then refuses its calls).
-func accessGatewayAccess(q *Request, name string) (*contract.GatewayAccess, error) {
-	g, err := accessGrantServing(q, name)
-	if g == nil || err != nil {
-		return nil, err
+// accessGatewayAccess returns the ready grant's route, credential file names and scope.
+func accessGatewayAccess(q *Request, g *accessGrant) (*contract.GatewayAccess, error) {
+	if g == nil {
+		return nil, nil
 	}
 	hops, _, err := accessHops(q, g.ServerID)
 	if err != nil {
@@ -150,14 +148,12 @@ func accessGrantServing(q *Request, name string) (*accessGrant, error) {
 	return &g, nil
 }
 
-// accessPersonListed: email may use database grant g through the outside agent hub. A grant that names people serves
-// only them; a read grant that names nobody serves everyone on the project roster (the rule before people existed);
-// a write grant that names nobody serves nobody.
-func accessPersonListed(g accessGrant, email string) bool {
-	if len(g.People) == 0 {
-		return g.Level == "read"
+// grantAudienceAllows assumes project access has already been checked.
+func grantAudienceAllows(g accessGrant, p *Person) bool {
+	if len(g.People)+len(g.Groups) == 0 {
+		return g.Level == "read" || g.Kind == "files"
 	}
-	return slices.ContainsFunc(g.People, func(e string) bool { return strings.EqualFold(e, email) })
+	return hasNamedSource(audienceSource(p, g.People, g.Groups))
 }
 
 // accessSQLWrite: c serves a database write grant. Those reach only the outside agent hub's tokens of the grant's
@@ -219,14 +215,14 @@ func accessExpand(q *Request, run mintRun, requested []string) ([]string, error)
 	var accessNames, gitlabNames []string
 	if hasAccess && run.ProjectID != nil && *run.ProjectID != "" {
 		for _, c := range all {
-			if c.Intake == "all" && (isAccessProvider(c.Provider) || c.Provider == contract.ProjectHTTPProvider) && connAllowedFor(c, run) && !accessSQLWrite(q, c) {
+			if c.Intake == "all" && (isAccessProvider(c.Provider) || c.Provider == contract.ProjectHTTPProvider) && runConnectionAllowed(q, c, run) && !accessSQLWrite(q, c) {
 				accessNames = append(accessNames, c.Name)
 			}
 		}
 	}
 	if hasGitlab {
 		for _, c := range all {
-			if c.Provider == "gitlab" && c.Intake == "all" && (connAllowedFor(c, run) || accessTokenAllowed(q, c, run)) && coordinatorOnlyAllowed(c.Name, run) {
+			if c.Provider == "gitlab" && c.Intake == "all" && (connAllowedForPerson(q, c, run) || accessTokenAllowed(q, c, run)) && coordinatorOnlyAllowed(c.Name, run) {
 				gitlabNames = append(gitlabNames, c.Name)
 			}
 		}

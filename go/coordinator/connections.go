@@ -186,9 +186,17 @@ func keyPolicyEmpty(p contract.GatewayKeyPolicy) bool {
 
 // connAccess: who a connection is granted to; all three empty means its holder only.
 type connAccess struct {
-	Experiments []string `json:"experiments"`
-	People      []string `json:"people"`
-	Projects    []string `json:"projects"`
+	Groups      *[]string `json:"groups,omitempty"`
+	Experiments []string  `json:"experiments"`
+	People      []string  `json:"people"`
+	Projects    []string  `json:"projects"`
+}
+
+func (a connAccess) groupIDs() []string {
+	if a.Groups == nil {
+		return nil
+	}
+	return *a.Groups
 }
 
 // stored: the lists as written (an absent list is empty).
@@ -337,6 +345,7 @@ type runToken struct {
 	ID                      string          `json:"id"`
 	Sha256                  string          `json:"sha256"`
 	ExecutionID             *string         `json:"executionId"`
+	SubscriptionHolder      *string         `json:"subscriptionHolder,omitempty"`
 	DirectedBy              *string         `json:"directedBy"`
 	ProjectID               *string         `json:"projectId"`
 	ExperimentID            *string         `json:"experimentId"`
@@ -364,12 +373,13 @@ type tokenCalls struct {
 }
 
 type runTokenPayload struct {
-	ExperimentID    *string               `json:"experimentId"`
-	Connections     []string              `json:"connections"`
-	BugsinkProjects []string              `json:"bugsinkProjects,omitempty"`
-	FileDownloads   []string              `json:"fileDownloads,omitempty"`
-	SystemActor     *string               `json:"systemActor,omitempty"`
-	Calls           map[string]tokenCalls `json:"calls,omitempty"`
+	SubscriptionHolder *string               `json:"subscriptionHolder,omitempty"`
+	ExperimentID       *string               `json:"experimentId"`
+	Connections        []string              `json:"connections"`
+	BugsinkProjects    []string              `json:"bugsinkProjects,omitempty"`
+	FileDownloads      []string              `json:"fileDownloads,omitempty"`
+	SystemActor        *string               `json:"systemActor,omitempty"`
+	Calls              map[string]tokenCalls `json:"calls,omitempty"`
 }
 
 func runTokenOf(r db.RunToken) (runToken, error) {
@@ -379,7 +389,7 @@ func runTokenOf(r db.RunToken) (runToken, error) {
 	}
 	return runToken{
 		ID: r.ID, Sha256: deref(r.Sha256), ExecutionID: r.ExecutionID, DirectedBy: r.DirectedBy,
-		ProjectID: r.ProjectID, ExperimentID: p.ExperimentID, PipelineRunID: r.PipelineRunID,
+		ProjectID: r.ProjectID, ExperimentID: p.ExperimentID, PipelineRunID: r.PipelineRunID, SubscriptionHolder: p.SubscriptionHolder,
 		Connections: p.Connections, CreatedAt: msRaw(r.CreatedAt), FileDownloads: p.FileDownloads, BugsinkProjects: p.BugsinkProjects,
 		Step: r.Step != nil && *r.Step, Personal: r.Personal, SystemActor: p.SystemActor,
 		RevokedAt: msRaw(r.RevokedAt), DirectorAccessRevokedAt: msRaw(r.DirectorAccessRevokedAt), Calls: p.Calls,
@@ -422,12 +432,13 @@ func runTokensAll(q *Request) ([]runToken, error) {
 
 func runTokenPayloadBytes(t runToken) []byte {
 	return jsonBytes(runTokenPayload{
-		ExperimentID:    t.ExperimentID,
-		Connections:     t.Connections,
-		FileDownloads:   t.FileDownloads,
-		BugsinkProjects: t.BugsinkProjects,
-		SystemActor:     t.SystemActor,
-		Calls:           t.Calls,
+		SubscriptionHolder: t.SubscriptionHolder,
+		ExperimentID:       t.ExperimentID,
+		Connections:        t.Connections,
+		FileDownloads:      t.FileDownloads,
+		BugsinkProjects:    t.BugsinkProjects,
+		SystemActor:        t.SystemActor,
+		Calls:              t.Calls,
 	})
 }
 

@@ -271,7 +271,7 @@ SELECT seq, (payload || jsonb_strip_nulls(jsonb_build_object('id', id, 'target',
  || jsonb_build_object('previous', previous, 'value', value))::jsonb AS data
 FROM audit_log
 WHERE ($1::text = '' OR target = $1::text)
- AND ($2::boolean OR target <> 'people')
+ AND ($2::boolean OR (target <> 'people' AND split_part(target, ':', 1) <> 'person-group'))
  AND ($3::bigint IS NULL OR seq < $3::bigint)
 ORDER BY seq DESC LIMIT $4::int
 `

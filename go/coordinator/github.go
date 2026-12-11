@@ -424,12 +424,35 @@ func readTokenForActor(ctx context.Context, a *App, connection, project, system 
 		wakeReadTokens() // ended and held by no read: revoked now, not at the next pass
 	}
 	readTokMu.Unlock()
+	return mintReadToken(ctx, a, connection, project, system, nil, key, caller)
+}
+
+// Person-directed file staging uses a fresh credential. It cannot borrow a
+// coordinator token or reuse one issued before the person's access changed.
+func readTokenForPerson(ctx context.Context, a *App, connection, project, director string) (string, func(), error) {
+	if !connName.MatchString(connection) {
+		return "", nil, errConnUnavailable
+	}
+	const system = "coordinator"
+	return mintReadToken(ctx, a, connection, project, system, &director, "", gatewayReadCaller(ctx, system))
+}
+
+func mintReadToken(ctx context.Context, a *App, connection, project, system string, director *string, cacheKey, caller string) (string, func(), error) {
 	exec := connection + "-read:" + newID()
 	var token string
 	mintCtx, mint := gatewayTiming(ctx, "read-token-mint", caller)
 	_, pollMint := telegramPollStage(ctx, "read-token-mint")
 	err := a.store.Write(context.WithValue(mintCtx, gatewayMintCallerKey{}, caller), nil, []string{GLOBAL}, func(q *Request) error {
-		m, err := mintGrantFor(q, mintRun{ExecutionID: &exec, ProjectID: &project, Step: true, SystemActor: &system}, []string{connection})
+		if director != nil {
+			person, err := resolveAccessTx(q.ctx(), q.tx, *director)
+			if err != nil {
+				return err
+			}
+			if !mayAccessProjectID(person, project) {
+				return fail(403, "The run's director no longer has access to the project")
+			}
+		}
+		m, err := mintGrantFor(q, mintRun{ExecutionID: &exec, DirectedBy: director, ProjectID: &project, Step: true, SystemActor: &system}, []string{connection})
 		token = deref(m.Token)
 		return err
 	})
@@ -463,10 +486,19 @@ func readTokenForActor(ctx context.Context, a *App, connection, project, system 
 		}
 		return "", nil, err
 	}
+	release := readTokRelease(t)
+	if cacheKey == "" {
+		return token, func() {
+			readTokMu.Lock()
+			t.until = time.Now()
+			readTokMu.Unlock()
+			release()
+		}, nil
+	}
 	readTokMu.Lock()
-	readToks[key] = t
+	readToks[cacheKey] = t
 	readTokMu.Unlock()
-	return token, readTokRelease(t), nil
+	return token, release, nil
 }
 
 // readTokRelease: the release of one read of t (once); the last read of an ended token wakes the pass that revokes it.

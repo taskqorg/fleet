@@ -1,11 +1,13 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
+import type { JSX } from '@solidjs/web';
 import {
-  AgeChip, Button, Choice, DetailSection, Empty, ErrorBanner, KvRow, ShellActions, Skeleton, TextField,
+  AgeChip, Button, Choice, DetailSection, Empty, ErrorBanner, KvRow, ShellActions, Skeleton, TabBar, TextField,
 } from '../../../packages/ui/src/index.ts';
 import type { HumanAccessRow, TelegramPeopleReply, TelegramPersonSetRequest, PeopleCloudflareMode, PeopleCloudflareState, PeopleUpdateReply, PeopleUpdateRequest } from '../../../contracts/generated/ops.ts';
 import { op, unknownOutcome, useAlive } from '../api.ts';
-import { useLocation } from '../router.ts';
+import { useLocation, useSearch } from '../router.ts';
 import { useOp } from '../store.ts';
+import { PersonGroups } from './person-groups.tsx';
 
 const humanPath = (id: string) => '/humans/' + encodeURIComponent(id);
 const cloudflareLabels: Record<PeopleCloudflareState['status'], string> = {
@@ -20,6 +22,23 @@ const cloudflareLabels: Record<PeopleCloudflareState['status'], string> = {
 const roles = [{ id: 'operator', label: 'Operator' }, { id: 'architect', label: 'Architect' }];
 
 export function Humans(props: { id?: string }) {
+  const [, go] = useLocation();
+  const search = useSearch();
+  const me = useOp('me', {});
+  const groups = () => !props.id && new URLSearchParams(search()).get('tab') === 'groups';
+  const tabs = () => <Show when={me.data?.owner && !props.id}>
+    <TabBar cls="detail-tabs" label="People" tabs={[{ id: 'humans', label: 'Humans' }, { id: 'groups', label: 'Groups' }]}
+      value={groups() ? 'groups' : 'humans'} onChange={tab => go(tab === 'groups' ? '/humans?tab=groups' : '/humans')} />
+  </Show>;
+  return <Show when={me.data?.owner && groups()} fallback={<HumansRoster id={props.id} tabs={tabs} />}>
+    <article class="detail" data-ui="detail" aria-label="People">
+      {tabs()}
+      <PersonGroups />
+    </article>
+  </Show>;
+}
+
+function HumansRoster(props: { id?: string; tabs: () => JSX.Element }) {
   const [, go] = useLocation();
   const me = useOp('me', {});
   /** The owner or a full-access person (people_list manage); the coordinator refuses anyone else. */
@@ -65,7 +84,7 @@ export function Humans(props: { id?: string }) {
       </Show>
       <Button icon="plus" iconOnly label="Invite person" onClick={() => { setMessage(''); go('/humans/new'); }} />
     </ShellActions>
-    <Show when={props.id} fallback={<PeopleIdle rows={rows()} telegram={telegram.data ?? undefined} removals={removals().length} mode={mode()} message={message()} error={roster.error ?? roster.data?.cloudflareError} onRetry={roster.reload} onOpen={id => go(humanPath(id))} />}>
+    <Show when={props.id} fallback={<PeopleIdle rows={rows()} telegram={telegram.data ?? undefined} removals={removals().length} mode={mode()} message={message()} error={roster.error ?? roster.data?.cloudflareError} onRetry={roster.reload} tabs={props.tabs} onOpen={id => go(humanPath(id))} />}>
       <section class="detail" data-ui="detail" tabindex={-1}>
         <header class="detail-h">
           <Button icon="x" iconOnly label="Close" onClick={close} />
@@ -109,13 +128,14 @@ export function Humans(props: { id?: string }) {
 /** People idle (System › People): who has access, in one line each; a row opens the person. */
 function PeopleIdle(props: {
   rows: readonly HumanAccessRow[]; telegram?: TelegramPeopleReply; removals: number; mode?: PeopleCloudflareMode; message: string;
-  error?: string; onRetry: () => void; onOpen: (id: string) => void;
+  error?: string; onRetry: () => void; onOpen: (id: string) => void; tabs: () => JSX.Element;
 }) {
   const humans = () => props.rows.filter(p => !p.machine);
   const machines = () => props.rows.filter(p => p.machine);
   const access = (p: HumanAccessRow) => p.owner ? 'Owner' : p.grants.some(g => g.kind === '*' || g.id === '*') ? 'All projects'
     : `${p.roles.join(', ')} · ${p.grants.filter(g => g.kind === 'project').length || 'no'} projects`;
   return <article class="detail" data-ui="detail" aria-label="People">
+    {props.tabs()}
     <Show when={props.error}>{error => <ErrorBanner text={error()} onRetry={props.onRetry} />}</Show>
     <div role="status"><Show when={props.message}>{notice => <p>{notice()}</p>}</Show></div>
     <DetailSection title="People">

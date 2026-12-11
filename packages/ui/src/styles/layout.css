@@ -421,6 +421,8 @@
     .split-view:has([data-ui=lab-picker]) > .detail { display: none; }
   }
   @media (max-width: 760px) {
+    [data-ui="person-groups"] :is(.btn, .seg), .seg-wrap-labels > .seg { min-block-size: var(--size-hit-phone); }
+    [data-ui="person-groups"] .btn.icon-only { min-inline-size: var(--size-hit-phone); }
     /* OR-60: the bottom bar of five replaces the rail; the work area keeps the full width. */
     .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
     .shell > .rail { display: none; }

@@ -1073,6 +1073,14 @@ CREATE TABLE person_grant (
   "object_kind" text NOT NULL,
   "object_id" text NOT NULL
 );
+CREATE TABLE person_group (
+  "id" text NOT NULL,
+  "name" text NOT NULL
+);
+CREATE TABLE person_group_member (
+  "group_id" text NOT NULL,
+  "email" text NOT NULL
+);
 CREATE TABLE person_setting (
   "id" text NOT NULL,
   "email" text,
@@ -1242,6 +1250,10 @@ CREATE TABLE project_code (
   "project_id" text NOT NULL,
   "current" boolean NOT NULL,
   "set_at" timestamp with time zone NOT NULL
+);
+CREATE TABLE project_person_group (
+  "project_id" text NOT NULL,
+  "group_id" text NOT NULL
 );
 CREATE TABLE project_recommendation (
   "id" text NOT NULL,

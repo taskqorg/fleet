@@ -126,6 +126,14 @@
   /* A long choice wraps to the next line instead of squeezing its labels into each other (phone 390). */
   .seg-group { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); max-inline-size: 100%; }
   .seg-group > .seg { flex: none; white-space: nowrap; }
+  .seg-wrap-labels > .seg {
+    max-inline-size: 100%;
+    min-block-size: var(--size-chip);
+    block-size: auto;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    display: inline-block;
+  }
   .seg-label { font-family: var(--font-mono); font-size: var(--font-size-xs); text-transform: uppercase; letter-spacing: .06em; color: var(--fg-muted); margin-right: var(--space-1); }
 
   /* Virtual list & rows */
