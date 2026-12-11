@@ -212,7 +212,7 @@ export function Spend() {
   const req = createMemo(() => ({ ...spendRequest(Number(days()), by()), includeDaily: true }));
   const periodDates = () => includedDates(req().window);
 
-  const summary = useOp('spend_summary', () => prefsRead.value ? req() : null, { quiet: 30_000 });
+  const summary = useOp('spend_summary', () => prefsRead.value ? req() : null, { quiet: 30_000, revalidate: true });
   const chooseProject = () => !!projects.data && selectedProject() === undefined && comparisonProject() == null;
   const comparison = useOp('spend_configurations', () => {
     if (!comparisonOpen() || !prefsRead.value || (!projects.data && selectedProject() === undefined) || chooseProject()) return null;

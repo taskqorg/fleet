@@ -806,6 +806,8 @@ export type OpOptions = {
   every?: MaybeAccessor<number | undefined>;
   /** Reread on touches at most once per quiet ms (counters touched by every busy execution). */
   quiet?: MaybeAccessor<number | undefined>;
+  /** A selected request gets a fresh read even when its cache is recent. */
+  revalidate?: boolean;
   /** Fields added to the request for touchedBy only, not the key: the entity a read concerns once its reply named it. */
   scope?: MaybeAccessor<Record<string, unknown> | undefined>;
 };
@@ -836,7 +838,7 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
         reloadFn = () => {};
         return;
       }
-      const maxAge = every ? Math.min(FRESH_MS, every) : FRESH_MS;
+      const maxAge = opts.revalidate ? 0 : every ? Math.min(FRESH_MS, every) : FRESH_MS;
       const defer = () => {
         if (!hiddenTab() && !interactionLock) return false;
         for (const x of mounted) if (x.key === k) deferred.add(x);
@@ -845,7 +847,7 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
       const t = sharedThrottle(k, () => readDoc(k, true), quiet, { defer, lastAt: () => docs.get(k)?.startedAt ?? 0 });
       const reader = { name, request: () => ({ ...(currentReq as Record<string, unknown>), ...readValue(opts.scope) }), read: t.read, key: k };
       const off = watch(reader);
-      const release = holdDoc(k, () => op(name, currentReq!), { name, request: currentReq, maxAge, onMountRead: quiet ? t.read : undefined });
+      const release = holdDoc(k, () => op(name, currentReq!), { name, request: currentReq, maxAge, onMountRead: quiet && !opts.revalidate ? t.read : undefined });
       reloadFn = () => { invalidateDoc(docEntry(k)); readDoc(k); };
       // A hidden tab polls nothing; one interaction queues at most one polling read.
       const timer = every ? setInterval(() => readOrDefer(reader, false), every) : 0;

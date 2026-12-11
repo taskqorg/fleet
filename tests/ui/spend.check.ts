@@ -60,7 +60,10 @@ export async function checkSpend(page: Page, origin: string) {
   await pageRoot.getByRole('button', { name: 'Group by Purpose' }).click();
   await change(() => page.getByRole('menuitemradio', { name: 'Model' }).click());
   assert.equal(summaries.length, 3);
-  assert.deepEqual(summaries.map(request => request.by), ['purpose', 'purpose', 'model']);
+  await pageRoot.getByRole('button', { name: 'Group by Model' }).click();
+  await change(() => page.getByRole('menuitemradio', { name: 'Purpose' }).click());
+  assert.equal(summaries.length, 4);
+  assert.deepEqual(summaries.map(request => request.by), ['purpose', 'purpose', 'model', 'purpose']);
   assert.equal(comparisons.length, 0);
 
   await pageRoot.getByText('Agent configurations', { exact: true }).click();
@@ -72,7 +75,7 @@ export async function checkSpend(page: Page, origin: string) {
   assert.equal((await rejected).status(), 400);
   await pageRoot.getByText('Configuration comparison requires a projectId', { exact: true }).waitFor();
   assert.deepEqual(comparisons.map(request => request.projectId), ['hello-world', '-']);
-  assert.equal(summaries.length, 3);
+  assert.equal(summaries.length, 4);
   assert.equal(dailyReads, 0);
   console.log('    /system/spend: one summary on entry, period and grouping; retained figures and lazy configurations');
 }
