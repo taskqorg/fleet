@@ -159,3 +159,52 @@ func TestDesignStageWakeAsksTheDesignerOnce(t *testing.T) {
 		t.Fatalf("the designer was asked %d times", turns)
 	}
 }
+
+func TestDesignReworkReachesDesignerWithoutPicturesRequest(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	fleetDesignProject(t, e)
+	for _, tc := range []struct{ name, note string }{{"with note", "N"}, {"without note", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, session, designer, picture := designStageTask(t, e, "Rework the design "+tc.name)
+			qid := postDesignCard(t, e, designer, picture)
+			answer := doc{"questionId": qid, "answer": designRework}
+			want := designRework
+			if tc.note != "" {
+				answer["reworkNote"] = tc.note
+				want += "\n" + tc.note
+			}
+			e.opInto(t, "questions_answer", answer, e.ownerHeaders(), &contract.QuestionRow{})
+			now := time.Now().Add(time.Second)
+			runLifecycleWake(t, e, "task:"+task.Id, now)
+			if got := readDesignDeadEnd(t, e, task.Id, session); got.turns != 0 {
+				t.Fatalf("task wake requested pictures after rework: %+v", got)
+			}
+			rid := "reply:" + qid
+			runLifecycleWake(t, e, rid, now)
+			var replies int
+			var text string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*), coalesce(max(text),'') FROM message
+				WHERE session_id=$1 AND request_id=$2`, session, rid).Scan(&replies, &text); err != nil {
+				t.Fatal(err)
+			}
+			if replies != 1 || !strings.HasSuffix(text, ":\n"+want) {
+				t.Fatalf("designer received %d replies, text %q, want one reply ending in %q", replies, text, want)
+			}
+			// The reply turn finishes successfully without posting a replacement card.
+			lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', observation='confirmed', started_at=now(), ended_at=now()
+				WHERE id=(SELECT execution_id FROM message WHERE session_id=$1 AND request_id=$2)`, session, rid)
+			rewakeTask(t, e, task.Id)
+			runLifecycleWake(t, e, "task:"+task.Id, now)
+			auditDesign(t, e, now)
+			if got := readDesignDeadEnd(t, e, task.Id, session); got.turns != 0 || got.problem != "" {
+				t.Fatalf("before the deadline: %+v", got)
+			}
+			for _, elapsed := range []time.Duration{31 * time.Minute, 32 * time.Minute} {
+				auditDesign(t, e, now.Add(elapsed))
+				if got := readDesignDeadEnd(t, e, task.Id, session); got.turns != 0 || got.problem != "open" || got.count != 1 {
+					t.Fatalf("at %s: expected one dead-end Problem and no pictures request, got %+v", elapsed, got)
+				}
+			}
+		})
+	}
+}

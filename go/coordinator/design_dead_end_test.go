@@ -43,22 +43,24 @@ func readDesignDeadEnd(t *testing.T, e *testCoordEnv, task, session string) desi
 }
 
 // postDesignCard is the designer's decision card with its one stored picture.
-func postDesignCard(t *testing.T, e *testCoordEnv, designer, picture string) {
+func postDesignCard(t *testing.T, e *testCoordEnv, designer, picture string) string {
 	t.Helper()
 	request := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
 	request.agent = "execution:" + designer
 	const option = "draft"
-	if _, err := e.app.runOp(request, "question_ask", jsonBytes(contract.QuestionAskRequest{
-		ProjectId: "fleet", RequestId: "dead-end-card", Text: "Use this layout?", Choice: &contract.ProductChoice{
+	asked, err := e.app.runOp(request, "question_ask", jsonBytes(contract.QuestionAskRequest{
+		ProjectId: "fleet", RequestId: "dead-end-card:" + designer, Text: "Use this layout?", Choice: &contract.ProductChoice{
 			Decision: ptr("Use this layout?"), OnSilence: ptr("Implementation waits for a decision."), Options: []string{option},
 			OptionDetails: map[string]contract.ProductChoiceOption{
 				option: {Label: ptr("Accept this layout"), Effect: ptr("Build the proposed layout."), ImageArtifactIds: []string{picture}},
 			},
 			UnsealedArtifacts: map[string][]string{option: {picture}},
 		},
-	}), nil); err != nil {
+	}), nil)
+	if err != nil {
 		t.Fatal(err)
 	}
+	return asked.(contract.QuestionAskReply).Id
 }
 
 // The designer's one request for pictures ends without a card: the task wake finishes as before, the lifecycle audit
