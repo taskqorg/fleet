@@ -1471,7 +1471,7 @@ WITH sent_cards AS MATERIALIZED (
     AND (starts_with(o.id, 'q:') OR starts_with(o.id, 'qp:') OR starts_with(o.id, 'qn:'))
 ),
 history_outbox AS MATERIALIZED (
-  SELECT id, state, telegram_message_id, text
+  SELECT id, state, telegram_message_id, text, chat_id
   FROM telegram_outbox
   WHERE starts_with(id, 'qend:') OR starts_with(id, 'qlog:')
 )
@@ -1488,7 +1488,17 @@ CROSS JOIN LATERAL (VALUES (CASE
   ELSE 'qend:' || o.id END
   || CASE WHEN tp.language='ru' AND q.data ? 'inboxPresentation' THEN ':ru' ELSE '' END)) history(id)
 LEFT JOIN history_outbox prior_history ON prior_history.id = history.id
-CROSS JOIN LATERAL (VALUES (CASE WHEN starts_with(o.id, 'qp:') AND prior_history.state='sent'
+CROSS JOIN LATERAL (VALUES (CASE
+  WHEN q.state='answered'
+    AND EXISTS (SELECT 1 FROM history_outbox sent WHERE starts_with(sent.id, split_part(history.id, ':ru', 1))
+      AND sent.state='sent' AND sent.chat_id=o.chat_id AND sent.telegram_message_id=o.telegram_message_id AND position(' · waiting: ' in sent.text)>0)
+    AND EXISTS (SELECT 1 FROM message m JOIN execution x ON x.id=m.execution_id
+      WHERE m.request_id='reply:'||q.id AND m.source='wake' AND m.tombstoned_at IS NULL
+        AND (m.session_id=q.session_id OR (q.session_id IS NULL AND EXISTS (
+          SELECT 1 FROM session s WHERE s.id=m.session_id AND s.task_id=q.task_id)))
+        AND x.started_at IS NOT NULL AND x.tombstoned_at IS NULL)
+  THEN history.id || ':delivered'
+  WHEN starts_with(o.id, 'qp:') AND prior_history.state='sent'
     AND prior_history.telegram_message_id=o.telegram_message_id AND (
       (q.kind='secret' OR q.data ?| ARRAY['access','budgetAsk'] OR q.data->>'escalation'='only-you')
         AND (position('Can you complete the requested action in Fleet?' in prior_history.text)>0
@@ -1508,7 +1518,7 @@ CROSS JOIN LATERAL (VALUES (CASE WHEN starts_with(o.id, 'qp:') AND prior_history
   ELSE history.id END)) edit(id)
 LEFT JOIN history_outbox e ON e.id = edit.id
 WHERE e.id IS NULL
-  AND (NOT starts_with(o.id, 'qp:') OR edit.id LIKE '%:ru' OR edit.id LIKE '%:context'
+  AND (NOT starts_with(o.id, 'qp:') OR edit.id LIKE '%:ru' OR edit.id LIKE '%:context' OR edit.id LIKE '%:delivered'
     OR (NOT (('qlog:' || substr(o.id, 4)) = ANY (SELECT id FROM history_outbox))
         AND NOT (('qlog:' || substr(o.id, 4) || ':ru') = ANY (SELECT id FROM history_outbox))))
 LIMIT 50

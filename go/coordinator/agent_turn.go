@@ -973,7 +973,7 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		}
 	}
 	m := agentQueued{ID: newID(), SessionID: sid, ProjectID: s.ProjectID, TaskID: s.TaskID, RequestID: requestID, Text: text, State: "queued",
-		CreatedAt: createdAt.UnixMilli(), SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, Error: queueReason, AuthoritySender: authoritySender, SenderProject: senderProject}
+		CreatedAt: createdAt.UnixMilli(), queuedAt: &createdAt, SentBy: sender, Source: source, TriggerID: triggerID, BotWake: wake, Error: queueReason, AuthoritySender: authoritySender, SenderProject: senderProject}
 	if len(attachments) > 0 {
 		m.Attachments, m.AttachmentRequest = jsonBytes(attachments), ids
 	}
@@ -1160,9 +1160,7 @@ func agentPromoteOnly(q *Request, sessions ...string) error {
 		if id, reply := strings.CutPrefix(m.RequestID, "reply:"); reply && m.SentBy == "Fleet" {
 			questionID = &id
 		} else if !generated {
-			// The existing queue stores milliseconds. Include answers in the same millisecond.
-			at := time.UnixMilli(m.CreatedAt + 1)
-			before = &at
+			before = m.queuedAt
 		}
 		pendingReply, err := sessionEarlierReply(q, sid, m.TaskID, questionID, before)
 		if err != nil {
@@ -1718,6 +1716,9 @@ func cancelQueuedBehind(q *Request, e *agentExecution) error {
 		return err
 	}
 	for i := range ms {
+		if ms[i].Source == "wake" && strings.HasPrefix(ms[i].RequestID, "reply:") {
+			continue
+		}
 		if err := cancelWithStop(q, &ms[i]); err != nil {
 			return err
 		}

@@ -1038,3 +1038,8 @@ SELECT EXISTS (
  SELECT 1 FROM execution e WHERE e.task_id= @task_id AND e.session_id IS DISTINCT FROM sqlc.arg(session_id)::text
  AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL
 )::boolean;
+
+-- name: TaskLatestReworkedDesign :one
+SELECT * FROM question WHERE task_id=$1 AND state='answered' AND answer= @rework
+ AND (data ? 'designOffer' OR data->'productChoice' ? 'unsealedArtifacts')
+ORDER BY seq DESC LIMIT 1;

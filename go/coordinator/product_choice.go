@@ -142,14 +142,10 @@ func designPictureIDs(choice *contract.ProductChoice, option string) []string {
 
 // sameDesignPictures compares the retained draft bytes, including newly uploaded copies of an earlier picture.
 func sameDesignPictures(q *Request, task db.Task, current []contract.DesignUnsealedArtifact) (string, error) {
-	card, err := q.db().DispLatestDesignCard(q.ctx(), &task.ID)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && (card.State != db.QuestionStateAnswered || deref(card.Answer) != designRework) {
+	previous, err := q.db().TaskLatestReworkedDesign(q.ctx(), db.TaskLatestReworkedDesignParams{TaskID: &task.ID, Rework: ptr(designRework)})
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
-	if err != nil {
-		return "", err
-	}
-	previous, err := q.db().TaskQuestion(q.ctx(), card.ID)
 	if err != nil {
 		return "", err
 	}

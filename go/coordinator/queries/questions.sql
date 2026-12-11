@@ -5,7 +5,7 @@ SELECT state FROM question WHERE id=$1 FOR UPDATE;
 
 -- name: QuestionAnswer :exec
 UPDATE question SET state='answered',answer=sqlc.arg(answer),answered_by=sqlc.narg(answered_by),
- answered_at=CASE WHEN sqlc.arg(answered_now)::boolean THEN now() ELSE sqlc.narg(answered_at) END WHERE id=sqlc.arg(id);
+ answered_at=CASE WHEN sqlc.arg(answered_now)::boolean THEN clock_timestamp() ELSE sqlc.narg(answered_at) END WHERE id=sqlc.arg(id);
 
 -- name: QuestionWithdraw :exec
 -- A withdrawal, with its record (reason, actor, at) when one is given.

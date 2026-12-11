@@ -963,6 +963,7 @@ type dispatchExecution struct {
 	ContinuationKey       string               `json:"continuationKey,omitempty"`
 	MessageSender         string               `json:"messageSender,omitempty"`
 	MessageSenderProject  string               `json:"messageSenderProject,omitempty"`
+	AutomationSource      string               `json:"automationSource,omitempty"`
 	LaunchTriggerID       string               `json:"launchTriggerId,omitempty"`
 	ForkOfNativeSessionID string               `json:"forkOfNativeSessionId,omitempty"`
 	HandoffID             string               `json:"handoffId,omitempty"`
@@ -1959,6 +1960,33 @@ func botExecutionAutomation(q *Request, botID, executionID string, createdAt int
 	return err
 }
 
+// supersedePreparingWake releases an unclaimed generated turn so older owner input can start in the conversation.
+func supersedePreparingWake(q *Request, e *dispatchExecution) (bool, error) {
+	if e.SessionID == "" || e.AutomationSource == "" && e.LaunchTriggerID == "" {
+		return false, nil
+	}
+	row, err := q.db().BotTurnMessage(q.ctx(), &e.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || deref(row.Message.Source) == "wake" && strings.HasPrefix(deref(row.Message.RequestID), "reply:") {
+		return false, err
+	}
+	session, err := sessionByID(q, e.SessionID)
+	if err != nil {
+		return false, err
+	}
+	pending, err := pendingConversationOwnerInput(q, session)
+	if err != nil || !pending {
+		return false, err
+	}
+	_, err = requestExecutionStopWithPolicy(q, e.ID, false, "superseded")
+	if err == nil {
+		wakeDispatchAfter(q)
+	}
+	return true, err
+}
+
 // dispatchBotTurn fences work already admitted before Pause and preserves it without occupying the conversation.
 func dispatchBotTurn(q *Request, e *dispatchExecution) (bool, error) {
 	if e.SessionID == "" {
@@ -2038,6 +2066,9 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 			if err != nil || !claimable(&e) {
 				return err
 			}
+		}
+		if superseded, err := supersedePreparingWake(q, &e); err != nil || superseded {
+			return err
 		}
 		if held, err := dispatchBotTurn(q, &e); err != nil || held {
 			return err

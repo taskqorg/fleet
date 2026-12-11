@@ -345,6 +345,9 @@ func TestDesignOwnerInputPrecedesTaskWake(t *testing.T) {
 		t.Fatalf("task wake ran past owner input: disposition %v, wait %v, error %v", disposition, wait, err)
 	}
 
+	// A later withdrawn card must not hide the last rework target.
+	lifecycleSQL(t, e, `INSERT INTO question (id,kind,project_id,task_id,text,state,data)
+		SELECT $1,kind,project_id,task_id,'Withdrawn draft','withdrawn',data FROM question WHERE id=$2`, newID(), qid)
 	// Ask another card after the answer; the same retained draft should be flagged while remaining answerable.
 	newer := newID()
 	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,project_id,task_id,session_id,profile_id)
@@ -427,5 +430,99 @@ func TestDesignReworkTelegramPreservesDesignerInput(t *testing.T) {
 			input != questionReplyText(qid, "Use this layout?", designRework+"\n"+note) {
 			t.Fatalf("rework via Telegram=%t had designer input %q (%v)", viaTelegram, input, err)
 		}
+	}
+}
+
+// A wake already preparing must yield. An earlier chat keeps its place within the answer's millisecond,
+// and stopping that chat's run leaves the saved owner answer available for the next turn.
+func TestOwnerInputSupersedesPreparingWakeAndSurvivesStop(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	fleetDesignProject(t, e)
+	task, session, designer, picture := designStageTask(t, e, "Wait for capacity")
+	qid := postDesignCard(t, e, designer, picture)
+	wakeID, wakeText := "design-pictures:"+task.Id, "Fleet asks for the designer's pictures."
+	var wakeExecution string
+	write := func(fn func(*Request) error) {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(func(q *Request) error {
+		d, err := agentSubmit(q, &contract.MessageSendRequest{SessionId: &session, RequestId: &wakeID, Text: &wakeText}, "wake")
+		if err == nil {
+			wakeExecution = d.execution.ID
+		}
+		return err
+	})
+	e.opInto(t, "message_send", doc{"sessionId": session, "requestId": "earlier-chat", "text": "An earlier instruction."}, e.ownerHeaders(), &doc{})
+	const note = "  Keep the header.  "
+	e.opInto(t, "questions_answer", doc{"questionId": qid, "answer": designRework, "reworkNote": note}, e.ownerHeaders(), &contract.QuestionRow{})
+	lifecycleSQL(t, e, "UPDATE question SET answered_at='2026-12-11T08:00:01.001800Z' WHERE id=$1", qid)
+	lifecycleSQL(t, e, "UPDATE queued_message SET created_at='2026-12-11T08:00:01.001200Z' WHERE session_id=$1 AND request_id='earlier-chat'", session)
+	rid := "reply:" + qid
+	runLifecycleWake(t, e, rid, time.Now().Add(time.Second))
+	write(func(q *Request) error { return e.app.dispatchOne(q, wakeExecution, nil, "", &dispatchStalls{}) })
+
+	var state, stop string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state,data->>'automaticStop' FROM execution WHERE id=$1`, wakeExecution).Scan(&state, &stop); err != nil ||
+		state != "cancelled" || stop != "superseded" {
+		t.Fatalf("owner input did not supersede the unclaimed wake: %q %q %v", state, stop, err)
+	}
+	write(func(q *Request) error { return agentPromoteOnly(q, session) })
+	var chatRun string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT execution_id FROM message
+		WHERE session_id=$1 AND request_id='earlier-chat'`, session).Scan(&chatRun); err != nil {
+		t.Fatalf("earlier chat did not start before the reply in the same millisecond: %v", err)
+	}
+	write(func(q *Request) error {
+		_, err := requestExecutionStop(q, chatRun, false)
+		return err
+	})
+	write(func(q *Request) error { return agentPromoteOnly(q, session) })
+	var input string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT x.data->'dispatch'->>'input' FROM message m JOIN execution x ON x.id=m.execution_id
+		WHERE m.session_id=$1 AND m.request_id=$2`, session, rid).Scan(&input); err != nil ||
+		!strings.HasSuffix(input, designRework+"\n"+note) {
+		t.Fatalf("reply was lost after stopping the earlier chat: %q (%v)", input, err)
+	}
+}
+
+func TestTelegramReworkReceiptRefreshesAfterDelivery(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	fleetDesignProject(t, e)
+	_, session, designer, picture := designStageTask(t, e, "Refresh the Telegram receipt")
+	qid := postDesignCard(t, e, designer, picture)
+	cardID, chat := "q:"+qid, int64(12345)
+	lifecycleSQL(t, e, `INSERT INTO telegram_person (email,telegram_user_id,language) VALUES ($1,$2,'en')`, testOwnerEmail, chat)
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return telegramQuestionMessage(q, cardID, qid, "en", chat, 0, "", session, nil)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, "UPDATE telegram_outbox SET state='sent',telegram_message_id=678 WHERE id=$1", cardID)
+	e.opInto(t, "questions_answer", doc{"questionId": qid, "answer": designRework, "reworkNote": "Keep the header."}, e.ownerHeaders(), &contract.QuestionRow{})
+	pass := func() {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, telegramCloseDecisions); err != nil {
+			t.Fatal(err)
+		}
+	}
+	edit := "qend:" + qid
+	pass()
+	var text string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT text FROM telegram_outbox WHERE id=$1", edit).Scan(&text); err != nil ||
+		!strings.Contains(text, "“Keep the header.” · waiting: reply scheduling") {
+		t.Fatalf("initial Telegram receipt %q (%v)", text, err)
+	}
+	lifecycleSQL(t, e, "UPDATE telegram_outbox SET state='sent',telegram_message_id=678 WHERE id=$1", edit)
+	runLifecycleWake(t, e, "reply:"+qid, time.Now().Add(time.Second))
+	lifecycleSQL(t, e, `UPDATE execution SET state='running',started_at='2026-12-11T08:00:00Z'
+		WHERE id=(SELECT execution_id FROM message WHERE session_id=$1 AND request_id=$2)`, session, "reply:"+qid)
+	pass()
+	pass()
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT text FROM telegram_outbox WHERE id=$1 AND edit_message_id=678", edit+":delivered").Scan(&text); err != nil ||
+		!strings.Contains(text, "“Keep the header.” · delivered to "+designProfileID+" 08:00 UTC") {
+		t.Fatalf("updated Telegram receipt %q (%v)", text, err)
 	}
 }

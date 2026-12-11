@@ -1237,6 +1237,47 @@ func (q *Queries) TaskLandedProblems(ctx context.Context, arg TaskLandedProblems
 	return items, nil
 }
 
+const taskLatestReworkedDesign = `-- name: TaskLatestReworkedDesign :one
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE task_id=$1 AND state='answered' AND answer= $2
+ AND (data ? 'designOffer' OR data->'productChoice' ? 'unsealedArtifacts')
+ORDER BY seq DESC LIMIT 1
+`
+
+type TaskLatestReworkedDesignParams struct {
+	TaskID *string
+	Rework *string
+}
+
+func (q *Queries) TaskLatestReworkedDesign(ctx context.Context, arg TaskLatestReworkedDesignParams) (Question, error) {
+	row := q.db.QueryRow(ctx, taskLatestReworkedDesign, arg.TaskID, arg.Rework)
+	var i Question
+	err := row.Scan(
+		&i.ID,
+		&i.Kind,
+		&i.ProjectID,
+		&i.TaskID,
+		&i.ExecutionID,
+		&i.SessionID,
+		&i.Text,
+		&i.Options,
+		&i.AskedBy,
+		&i.AskedAt,
+		&i.Answer,
+		&i.AnsweredBy,
+		&i.AnsweredAt,
+		&i.State,
+		&i.UpdatedAt,
+		&i.Data,
+		&i.Seq,
+		&i.Cause,
+		&i.AddressedTo,
+		&i.RequestID,
+		&i.Code,
+		&i.TombstonedAt,
+	)
+	return i, err
+}
+
 const taskLifecycleLock = `-- name: TaskLifecycleLock :exec
 SELECT 1 FROM task WHERE id=$1 FOR UPDATE
 `

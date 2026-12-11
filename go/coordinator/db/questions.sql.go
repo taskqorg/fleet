@@ -114,7 +114,7 @@ func (q *Queries) AgentQuestions(ctx context.Context, arg AgentQuestionsParams) 
 
 const questionAnswer = `-- name: QuestionAnswer :exec
 UPDATE question SET state='answered',answer=$1,answered_by=$2,
- answered_at=CASE WHEN $3::boolean THEN now() ELSE $4 END WHERE id=$5
+ answered_at=CASE WHEN $3::boolean THEN clock_timestamp() ELSE $4 END WHERE id=$5
 `
 
 type QuestionAnswerParams struct {
