@@ -80,6 +80,7 @@ type deliveryMergedPR struct {
 	gitLabTarget      string
 	gitLabSource      int64
 	ownedHead         bool
+	observedMerge     bool
 }
 
 var (
@@ -552,7 +553,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 		if err != nil {
 			// The last good items of this repository stand; it records no sample this pass (a gap, not a dip).
 			result, retainErr := retain(err)
-			if recoveryRef == fleetDeliveryRepo && !g.closedReadAt.IsZero() {
+			if recoveryRef == fleetDeliveryRepo && !g.openReadAt.IsZero() {
 				evidence := fleetPartialRecoveryEvidence(result.repo, prev.repos[key], g)
 				deliveryCIWorkerPassWithEvidence(pollCtx, a, recoveryRef, t.projects, nil, readRecovery, &evidence, nil)
 			} else {
@@ -730,14 +731,18 @@ func deliveryPass(ctx context.Context, a *App) error {
 	return nil
 }
 
-// Keep positive closure observations even if the rest of the repository poll failed.
+// Keep successful revision observations even if the rest of the repository poll failed.
 func fleetPartialRecoveryEvidence(repo, last *deliveryRepo, partial ghRepo) deliverySnapRepo {
 	changes := maps.Clone(repo.ci.Changes)
 	if changes == nil {
 		changes = map[int64]deliveryRevision{}
 	}
+	if partial.closedReadAt.IsZero() {
+		partial.closed = nil
+	}
 	for number, revision := range githubDeliveryFacts(partial, repo.checkedAt).Changes {
-		if revision.Closed && !revision.ObservedAt.Before(changes[number].ObservedAt) {
+		previous := changes[number]
+		if revision.ObservedAt.After(previous.ObservedAt) || revision.Closed && revision.ObservedAt.Equal(previous.ObservedAt) {
 			changes[number] = revision
 		}
 	}

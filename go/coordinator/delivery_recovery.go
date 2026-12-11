@@ -367,7 +367,7 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 		}
 		if (closed || o.base.Head == o.head) && (o.readAt.After(previous.ObservedAt) || closed && o.readAt.Equal(previous.ObservedAt)) {
 			target.evidence.CI.Changes[number] = deliveryRevision{
-				Branch: target.worker.Branch, Head: o.head, Closed: closed, ObservedAt: o.readAt,
+				Branch: target.worker.Branch, Head: o.head, Closed: closed, Merged: o.merged, ObservedAt: o.readAt,
 			}
 		}
 	}

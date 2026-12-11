@@ -29,6 +29,7 @@ type deliveryRevision struct {
 	Branch     string        `json:"branch"`
 	Head       string        `json:"head"`
 	Closed     bool          `json:"closed,omitempty"`
+	Merged     bool          `json:"merged,omitempty"`
 	ObservedAt time.Time     `json:"observedAt,omitzero"`
 	Pipeline   *glMRPipeline `json:"pipeline,omitempty"`
 }
@@ -37,7 +38,7 @@ func githubDeliveryFacts(g ghRepo, readAt time.Time) deliveryEvidence {
 	e := deliveryEvidence{ReadAt: readAt, Changes: make(map[int64]deliveryRevision, len(g.open)+len(g.closed))}
 	closures := make(map[int64]time.Time, len(g.closed))
 	for _, p := range g.closed {
-		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA, Closed: true, ObservedAt: g.closedReadAt}
+		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA, Closed: true, Merged: p.MergedAt != nil, ObservedAt: g.closedReadAt}
 		updated, closedAt := publishingGCTime(p.UpdatedAt), publishingGCTime(p.ClosedAt)
 		if closedAt.After(updated) {
 			updated = closedAt

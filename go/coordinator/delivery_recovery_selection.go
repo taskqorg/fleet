@@ -88,7 +88,7 @@ func (s deliveryRecoverySelection) deliveryCandidates(row db.TaskDeliveryCandida
 		return prs
 	}
 	return slices.DeleteFunc(slices.Clone(prs), func(pr deliveryMergedPR) bool {
-		return pr.URL == fleetDeliveryPRURL(s.SupersededNumber) &&
+		return !pr.observedMerge && pr.URL == fleetDeliveryPRURL(s.SupersededNumber) &&
 			pr.Branch == s.SupersededBranch && pr.HeadSHA == s.SupersededHead &&
 			openRecoveryDeliveryStage(contract.DeliveryStage(pr.Stage))
 	})

@@ -117,6 +117,9 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 			if observedHead == "closed" {
 				p.State, p.Head.SHA = "closed", head
 			}
+			if observedHead == "merged" {
+				p.State, p.Head.SHA, p.MergedAt = "closed", head, ptr(pr.MergedAt)
+			}
 			if args["number"] == "41" {
 				merged := pr.MergedAt
 				p.Number, p.State, p.URL, p.MergedAt = 41, "closed", pr.URL, &merged
@@ -237,6 +240,17 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 	poll(head)
 	checkRecovery(head, false) // An older individual open observation cannot clear the Problem either.
 	duplicateReadAt = time.Time{}
+	changed := duplicate
+	changed.HeadSHA = strings.Repeat("e", 40)
+	partial = priorRepo
+	partial.problem = "invented workflow read failure"
+	newer := fleetPartialRecoveryEvidence(&partial, &priorRepo, ghRepo{
+		open:       []ghPull{{Number: 42, Head: ghPullHead{Ref: branch, SHA: changed.HeadSHA}}},
+		openReadAt: time.Now(), closedReadAt: time.Now(),
+	})
+	current = &newer
+	poll("")
+	checkRecovery(head, false) // A newer list revision also fences off the older matching open head.
 	current = nil
 	snapshot(true, false)
 	poll(head)
@@ -254,30 +268,34 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 		t.Fatalf("selection changed result requirements or acceptance: %v %s %v", accepted, req, err)
 	}
 
-	changed := duplicate
-	changed.HeadSHA = strings.Repeat("e", 40)
 	fresh = observedRepo(true, false)
 	fresh.Items = []contract.DeliveryItem{{Repo: githubPublicRepo, Number: 42, Url: duplicate.URL,
 		Stage: contract.DeliveryStagePrOpen, Branch: &branch, HeadSha: &head}}
 	current = &fresh
 	poll(changed.HeadSHA)
 	checkRecovery(changed.HeadSHA, false)
-	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		state := (deliverySnapshot{Repos: map[string]deliverySnapRepo{githubPublicRepo: fresh}}).state()
-		if err := observeTaskDeliveries(q, state.repos); err != nil {
-			return err
+	checkCompeting := func() {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			state := (deliverySnapshot{Repos: map[string]deliverySnapRepo{githubPublicRepo: fresh}}).state()
+			if err := observeTaskDeliveries(q, state.repos); err != nil {
+				return err
+			}
+			proof, err := q.db().TaskDeliveryProof(q.ctx(), id)
+			if err != nil {
+				return err
+			}
+			if stage := jsonPathString(proof.Proof, "stage"); stage != "ambiguous" {
+				return fmt.Errorf("delivery correlated as %q with a competing revision", stage)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
-		proof, err := q.db().TaskDeliveryProof(q.ctx(), id)
-		if err != nil {
-			return err
-		}
-		if stage := jsonPathString(proof.Proof, "stage"); stage != "ambiguous" {
-			return fmt.Errorf("delivery correlated as %q with a newer competing head", stage)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
 	}
+	checkCompeting()
+	poll("merged") // A confirmed merge of the same head also competes before the list catches up.
+	checkCompeting()
 
 	snapshot(false, false)
 	match(duplicate, "ambiguous")

@@ -103,7 +103,9 @@ func openTaskDeliveryCandidate(it contract.DeliveryItem, ci deliveryEvidence) de
 	if revision.Branch != pr.Branch || revision.ObservedAt.IsZero() || revision.ObservedAt.Before(ci.OpenListReadAt) {
 		return pr
 	}
-	if revision.Closed {
+	// A confirmed merge competes for correlation while its full merge proof is collected.
+	pr.observedMerge = revision.Merged
+	if revision.Closed && !revision.Merged {
 		pr.HeadSHA, pr.Stage = revision.Head, "closed"
 	} else if revision.Head != pr.HeadSHA {
 		pr.HeadSHA, pr.Stage = revision.Head, string(contract.DeliveryStagePrOpen)
