@@ -106,7 +106,7 @@ func workClaims(e db.Execution, data rawObject) (edit, commit bool) {
 		}
 		switch b.Name {
 		case "fileChange", "file_change":
-			edit = edit || deref(e.ProjectID) != "fleet" || !fleetWorkingPaperChanges(b.Input, deref(e.SessionID))
+			edit = edit || deref(e.ProjectID) != "fleet" || !fleetWorkingPaperChanges(e, b.Input)
 		case "Edit", "MultiEdit", "Write", "apply_patch", "write_to_file", "replace_file_content", "multi_replace_file_content":
 			edit = true
 		case "commandExecution", "command_execution", "Bash", "bash", "shell", "run_shell_command", "exec_command", "local_shell":
@@ -118,7 +118,7 @@ func workClaims(e db.Execution, data rawObject) (edit, commit bool) {
 
 // Fleet reserves the worktree's .egm directory for ignored working papers.
 // A move can affect the sampled worktree at either endpoint.
-func fleetWorkingPaperChanges(input json.RawMessage, session string) bool {
+func fleetWorkingPaperChanges(e db.Execution, input json.RawMessage) bool {
 	var changes []struct {
 		Path string `json:"path"`
 		Kind struct {
@@ -129,12 +129,17 @@ func fleetWorkingPaperChanges(input json.RawMessage, session string) bool {
 	if json.Unmarshal(input, &changes) != nil || len(changes) == 0 {
 		return false
 	}
+	session := deref(e.SessionID)
+	workspace := session
+	if key := rawObject(recOf(json.RawMessage(e.Data))).object("dispatch").text("workspaceKey"); key != "" {
+		workspace = path.Join(session, "workspaces", contract.WorkspaceDirectory(key))
+	}
 	workingPaper := func(name string) bool {
 		if path.IsAbs(name) {
 			if session == "" {
 				return false
 			}
-			_, name, _ = strings.Cut(name, "/"+session+"/worktree/")
+			_, name, _ = strings.Cut(name, "/"+workspace+"/worktree/")
 		}
 		return strings.HasPrefix(path.Clean(name), ".egm/")
 	}
