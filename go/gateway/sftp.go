@@ -323,12 +323,12 @@ func accessFileError(err error) string {
 	return "file-refused"
 }
 
-func (g *gateway) streamSFTP(ctx context.Context, w httpWriter, q *request, f *sftpSession, p string, replyCap int64) *answer {
+func (g *gateway) streamSFTP(callerCtx context.Context, w httpWriter, q *request, f *sftpSession, p string, replyCap int64) *answer {
 	g.transfers.Add(1)
 	defer g.transfers.Add(-1)
 	detail := "get: " + p
 	fail := func(status int, code, reason string) *answer {
-		if errors.Is(ctx.Err(), context.Canceled) {
+		if errors.Is(callerCtx.Err(), context.Canceled) {
 			status, code, reason = 499, "caller-cancelled", "the caller cancelled the download"
 		}
 		a := refusal(status, "error", code, reason)
@@ -368,7 +368,7 @@ func (g *gateway) streamSFTP(ctx context.Context, w httpWriter, q *request, f *s
 	var delivered int64
 	code := ""
 	for code == "" && delivered < a.size {
-		if errors.Is(ctx.Err(), context.Canceled) {
+		if errors.Is(callerCtx.Err(), context.Canceled) {
 			code = "caller-cancelled"
 			break
 		}
@@ -390,7 +390,7 @@ func (g *gateway) streamSFTP(ctx context.Context, w httpWriter, q *request, f *s
 			code = "caller-cancelled"
 		}
 	}
-	if code == "download-cut" && errors.Is(ctx.Err(), context.Canceled) {
+	if code == "download-cut" && errors.Is(callerCtx.Err(), context.Canceled) {
 		code = "caller-cancelled"
 	}
 	done := g.line(q, &answer{status: 200, outcome: "ok", detail: detail})

@@ -391,7 +391,7 @@ func accessQueryError(err error) string {
 }
 
 // serveAccess answers a call of a transport connection; nil means a download streamed.
-func (g *gateway) serveAccess(w httpWriter, ctx context.Context, q *request, args map[string]json.RawMessage, accept string) *answer {
+func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *request, args map[string]json.RawMessage, accept string) *answer {
 	a := q.c.Access
 	if a == nil {
 		return refusal(503, "error", "access-missing", "the connection has no grant on the gateway")
@@ -401,10 +401,10 @@ func (g *gateway) serveAccess(w httpWriter, ctx context.Context, q *request, arg
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return refusal(400, "error", "bad-request", "arguments: "+err.Error())
 	}
-	ctx, cancel := context.WithTimeout(ctx, g.config.requestTimeout*4)
+	ctx, cancel := context.WithTimeout(callerCtx, g.config.requestTimeout*4)
 	defer cancel()
 	failed := func(status int, code string, err error, detail string) *answer {
-		if code == "caller-cancelled" || errors.Is(ctx.Err(), context.Canceled) {
+		if code == "caller-cancelled" || errors.Is(callerCtx.Err(), context.Canceled) {
 			status, code, err = 499, "caller-cancelled", context.Canceled
 		}
 		a := refusal(status, "error", code, err.Error())
@@ -452,7 +452,7 @@ func (g *gateway) serveAccess(w httpWriter, ctx context.Context, q *request, arg
 		detail := fmt.Sprintf("sql: %s; rows: %d", text, out.RowCount)
 		if err != nil {
 			code := accessQueryError(err)
-			if !errors.Is(ctx.Err(), context.Canceled) && contract.CallErrorClass(code) == contract.CallService {
+			if !errors.Is(callerCtx.Err(), context.Canceled) && contract.CallErrorClass(code) == contract.CallService {
 				g.drop(q.connection, l)
 			}
 			return failed(400, code, err, detail)
@@ -483,7 +483,7 @@ func (g *gateway) serveAccess(w httpWriter, ctx context.Context, q *request, arg
 			if !strings.Contains(accept, "application/octet-stream") {
 				return refusal(400, "error", "file-expected", "a download tool answers file bytes; send Accept: application/octet-stream")
 			}
-			return g.streamSFTP(ctx, w, q, s, target, replyCap)
+			return g.streamSFTP(callerCtx, w, q, s, target, replyCap)
 		}
 		return refusal(404, "error", "unknown-tool", "the connection has no such tool")
 	}

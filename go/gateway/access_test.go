@@ -74,7 +74,7 @@ func TestAccessChrootPath(t *testing.T) {
 }
 
 // fakeSFTP serves one folder /uploads with file a.txt over the SFTP v3 packets the client sends.
-func fakeSFTP(t *testing.T, in io.Reader, out io.Writer, content string) {
+func fakeSFTP(t *testing.T, in io.Reader, out io.Writer, content string, stopOnRead func() bool) {
 	pkt := func(kind byte, body []byte) {
 		b := binary.BigEndian.AppendUint32(nil, uint32(1+len(body)))
 		out.Write(append(append(b, kind), body...))
@@ -125,6 +125,9 @@ func fakeSFTP(t *testing.T, in io.Reader, out io.Writer, content string) {
 			b = binary.BigEndian.AppendUint32(b, 0o100644)
 			pkt(fxpAttrs, b)
 		case fxpRead:
+			if stopOnRead != nil && stopOnRead() {
+				return
+			}
 			r := rest[4+len(arg):]
 			off := binary.BigEndian.Uint64(r)
 			if off >= uint64(len(content)) {
@@ -146,7 +149,7 @@ func TestAccessSFTPClient(t *testing.T) {
 	cr, sw := io.Pipe()
 	sr, cw := io.Pipe()
 	content := "hello project files"
-	go fakeSFTP(t, sr, sw, content)
+	go fakeSFTP(t, sr, sw, content, nil)
 	f, err := newSFTP(cw, cr)
 	if err != nil {
 		t.Fatal(err)
@@ -225,9 +228,33 @@ func (w disconnectedSFTPWriter) Write([]byte) (int, error) { return 0, io.ErrClo
 
 // Requirement: a caller disconnect during a file download carries no evidence of a failing file connection.
 func TestAccessSFTPDisconnect(t *testing.T) {
+	for _, duringRead := range []bool{false, true} {
+		name := "response write"
+		if duringRead {
+			name = "caller disconnect during SFTP read"
+		}
+		t.Run(name, func(t *testing.T) {
+			testAccessSFTPDisconnect(t, duringRead)
+		})
+	}
+}
+
+func testAccessSFTPDisconnect(t *testing.T, duringRead bool) {
+	t.Helper()
+	callerCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	cr, sw := io.Pipe()
 	sr, cw := io.Pipe()
-	go fakeSFTP(t, sr, sw, "file content")
+	go func() {
+		defer sr.Close()
+		defer sw.Close()
+		fakeSFTP(t, sr, sw, "file content", func() bool {
+			if duringRead {
+				cancel()
+			}
+			return duringRead
+		})
+	}()
 	f, err := newSFTP(cw, cr)
 	if err != nil {
 		t.Fatal(err)
@@ -239,13 +266,17 @@ func TestAccessSFTPDisconnect(t *testing.T) {
 	}
 	g := gateway{spool: spool}
 	q := request{id: "sftp-disconnect", connection: "fixture-files", tool: "files_get", begun: time.Now(), startedMs: nowMs()}
+	var writer httpWriter = httptest.NewRecorder()
+	if !duringRead {
+		writer = disconnectedSFTPWriter{httptest.NewRecorder()}
+	}
 	func() {
 		defer func() {
 			if r := recover(); r != http.ErrAbortHandler {
 				t.Fatalf("stream returned without aborting the response: %v", r)
 			}
 		}()
-		g.streamSFTP(context.Background(), disconnectedSFTPWriter{httptest.NewRecorder()}, &q, f, "/uploads/a.txt", 8192)
+		g.streamSFTP(callerCtx, writer, &q, f, "/uploads/a.txt", 8192)
 	}()
 
 	path := filepath.Join(spool.dir, day(q.startedMs)+".jsonl")
