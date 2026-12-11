@@ -1443,7 +1443,7 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	if probe == "" || entry.markStoreProbeArrival(probe) {
 		for _, report := range b.Stores {
 			if storeIDPattern.MatchString(report.Id) {
-				recordStorePoll(ctx, host, report, probe, now)
+				recordStoreReport(ctx, host, report, probe, now)
 				reported = true
 			}
 		}
@@ -1541,7 +1541,7 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	defer entry.observationMu.Unlock()
 	flushObs, flushStores, stateChanged := a.heartbeatNeedsFlush(host, stateSig, storesSig, outboxSig, now)
 	if flushStores && !reported && probe != "" {
-		recordStorePoll(ctx, host, b.Stores[0], probe, now)
+		recordStoreReport(ctx, host, b.Stores[0], probe, now)
 		reported = true
 	}
 	settlement := "debounced"
@@ -1732,7 +1732,7 @@ func (e *hostWakeEntry) markStoreProbeArrival(trace string) bool {
 	return changed
 }
 
-func recordStorePoll(ctx context.Context, host string, report contract.StoreReport, trace string, now int64) {
+func recordStoreReport(ctx context.Context, host string, report contract.StoreReport, trace string, now int64) {
 	_, span := obs.StartAt(ctx, "store.report", obs.KindCheck, time.UnixMilli(now))
 	span.Set("fleet.store_key", obs.StoreKey(report.Id))
 	span.Set("fleet.store_host", host)

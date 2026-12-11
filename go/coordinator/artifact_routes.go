@@ -91,8 +91,15 @@ func init() {
 		return storeRegister(q, q.hostID(), &b.Store, q.host.Holder)
 	}))
 	hostRoute(contract.RouteStoresReport, func(q *Request, b *contract.StoreReportRequest) (contract.OkReply, error) {
-		if err := q.app.store.Write(q.ctx(), nil, []string{"host:" + q.hostID()}, func(wq *Request) error {
-			_, err := storesObserve(wq, q.hostID(), b.Stores, "")
+		host := q.hostID()
+		now := time.Now().UnixMilli()
+		for _, report := range b.Stores {
+			if storeIDPattern.MatchString(report.Id) {
+				recordStoreReport(q.ctx(), host, report, "", now)
+			}
+		}
+		if err := q.app.store.Write(q.ctx(), nil, []string{"host:" + host}, func(wq *Request) error {
+			_, err := storesObserve(wq, host, b.Stores, "")
 			return err
 		}); err != nil {
 			return contract.OkReply{}, err
