@@ -98,7 +98,8 @@ func observedWorkChange(before, after *contract.WorktreeObservation) string {
 var (
 	gitCommitCommand = regexp.MustCompile(`\bgit(?:[ \t]+-C[ \t]+([^ \t]+))?[ \t]+commit(?:[ \t]|$)`)
 	gitCommitReport  = regexp.MustCompile(`(?m)^\[([^\r\n\]]+) [0-9a-f]{7,64}\] [^\r\n]+`)
-	paperTreeAdd     = regexp.MustCompile(`\bgit[ \t]+worktree[ \t]+add[ \t]+-b[ \t]+([A-Za-z0-9_./-]+)[ \t]+(\.egm/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*)(?:[ \t]|$)`)
+	paperTreeAdd     = regexp.MustCompile(`^git[ \t]+worktree[ \t]+add[ \t]+-b[ \t]+([A-Za-z0-9_./-]+)[ \t]+(\.egm/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*)(?:[ \t]|$)`)
+	paperGitCommand  = regexp.MustCompile(`^git(?:[ \t]+(?:[A-Za-z0-9_./,:@%+=-]+|'[A-Za-z0-9 _./,:@%+=()-]*'))+(?:[ \t]+>[ \t]+\.egm/[A-Za-z0-9_./-]+)?$`)
 )
 
 func (h *runHealth) claimWork(e db.Execution, data rawObject) bool {
@@ -106,6 +107,11 @@ func (h *runHealth) claimWork(e db.Execution, data rawObject) bool {
 	_ = json.Unmarshal(data.object("fleetNormalized")["blocks"], &blocks)
 	var edit, commit, paperTreeAdded bool
 	fleetProject := deref(e.ProjectID) == "fleet"
+	cwd := data.object("item").text("cwd")
+	if !fleetProject || deref(e.SessionID) == "" || !path.IsAbs(cwd) ||
+		!strings.HasSuffix(path.Clean(cwd), fleetWorktreeSuffix(e)) {
+		cwd = ""
+	}
 	for _, b := range blocks {
 		if b.Kind != "tool" || b.State != "completed" {
 			continue
@@ -117,9 +123,9 @@ func (h *runHealth) claimWork(e db.Execution, data rawObject) bool {
 			edit = true
 		case "commandExecution", "command_execution", "Bash", "bash", "shell", "run_shell_command", "exec_command", "local_shell":
 			input, output := outputText(b.Input), outputText(b.Output)
-			commit = commit || h.claimsSampledCommit(input, output)
-			if fleetProject {
-				paperTreeAdded = h.observePaperTree(input, output) || paperTreeAdded
+			commit = commit || h.claimsSampledCommit(cwd, input, output)
+			if cwd != "" {
+				paperTreeAdded = h.observePaperTree(cwd, input, output) || paperTreeAdded
 			}
 		}
 	}
@@ -127,7 +133,7 @@ func (h *runHealth) claimWork(e db.Execution, data rawObject) bool {
 	return edit || commit || paperTreeAdded
 }
 
-func (h *runHealth) claimsSampledCommit(input, output string) bool {
+func (h *runHealth) claimsSampledCommit(cwd, input, output string) bool {
 	commands := gitCommitCommand.FindAllStringSubmatch(input, 2)
 	if len(commands) == 0 {
 		return false
@@ -136,27 +142,84 @@ func (h *runHealth) claimsSampledCommit(input, output string) bool {
 	if len(reports) == 0 {
 		return false
 	}
-	return len(commands) != 1 || len(reports) != 1 || h.PaperTrees[commands[0][1]] != reports[0][1]
+	if len(commands) != 1 || len(reports) != 1 || cwd == "" {
+		return true
+	}
+	dir := commands[0][1]
+	return h.PaperTrees[cwd+"/"+dir] != reports[0][1] ||
+		!paperCommandsInWorktree(paperCommands(input), dir)
 }
 
 // A directory under .egm can still resolve to the parent Git worktree.
 // Require a completed linked-worktree creation for this turn and use its branch
 // to attribute the later commit report. Ambiguous shell text keeps the claim.
-func (h *runHealth) observePaperTree(input, output string) bool {
-	adds := paperTreeAdd.FindAllStringSubmatch(input, 2)
-	if len(adds) != 1 {
+func (h *runHealth) observePaperTree(cwd, input, output string) bool {
+	commands := paperCommands(input)
+	if len(commands) == 0 {
 		return false
 	}
-	branch, dir := adds[0][1], adds[0][2]
+	add := paperTreeAdd.FindStringSubmatch(commands[0])
+	if add == nil {
+		return false
+	}
+	branch, dir := add[1], add[2]
 	if !strings.HasPrefix(output, "Preparing worktree (new branch '"+branch+"')\n") ||
-		!strings.Contains(output, "\nHEAD is now at ") {
+		!strings.Contains(output, "\nHEAD is now at ") ||
+		(len(commands) > 1 && !paperCommandsInWorktree(commands[1:], dir)) {
 		return false
 	}
 	if h.PaperTrees == nil {
 		h.PaperTrees = make(map[string]string)
 	}
-	h.PaperTrees[dir] = branch
+	h.PaperTrees[cwd+"/"+dir] = branch
 	return true
+}
+
+// Recognize literal Git chains in the native Bash wrapper. Leave expressions,
+// other commands, and shell syntax outside this grammar unclassified.
+func paperCommands(input string) []string {
+	if script, wrapped := strings.CutPrefix(input, "/bin/bash -lc "); wrapped {
+		if len(script) < 2 || (script[0] != '\'' && script[0] != '"') || script[len(script)-1] != script[0] {
+			return nil
+		}
+		input = script[1 : len(script)-1]
+		if strings.ContainsRune(input, rune(script[0])) {
+			return nil
+		}
+	}
+	commands := strings.Split(input, " && ")
+	for _, command := range commands {
+		if !paperGitCommand.MatchString(command) {
+			return nil
+		}
+	}
+	return commands
+}
+
+func paperCommandsInWorktree(commands []string, dir string) bool {
+	if len(commands) == 0 || dir == "" {
+		return false
+	}
+	for _, command := range commands {
+		words := strings.Fields(command)
+		if len(words) < 4 || words[1] != "-C" || words[2] != dir {
+			return false
+		}
+		switch words[3] {
+		case "add", "commit", "diff", "format-patch", "status":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func fleetWorktreeSuffix(e db.Execution) string {
+	workspace := deref(e.SessionID)
+	if key := rawObject(recOf(json.RawMessage(e.Data))).object("dispatch").text("workspaceKey"); key != "" {
+		workspace = path.Join(workspace, "workspaces", contract.WorkspaceDirectory(key))
+	}
+	return "/" + workspace + "/worktree"
 }
 
 // Fleet reserves the worktree's .egm directory for ignored working papers.
@@ -173,16 +236,13 @@ func fleetWorkingPaperChanges(e db.Execution, input json.RawMessage) bool {
 		return false
 	}
 	session := deref(e.SessionID)
-	workspace := session
-	if key := rawObject(recOf(json.RawMessage(e.Data))).object("dispatch").text("workspaceKey"); key != "" {
-		workspace = path.Join(session, "workspaces", contract.WorkspaceDirectory(key))
-	}
+	worktree := fleetWorktreeSuffix(e)
 	workingPaper := func(name string) bool {
 		if path.IsAbs(name) {
 			if session == "" {
 				return false
 			}
-			_, name, _ = strings.Cut(name, "/"+workspace+"/worktree/")
+			_, name, _ = strings.Cut(name, worktree+"/")
 		}
 		return strings.HasPrefix(path.Clean(name), ".egm/")
 	}
