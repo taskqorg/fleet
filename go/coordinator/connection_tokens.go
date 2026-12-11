@@ -118,7 +118,7 @@ func connectionsTokenRevoke(q *Request, r *contract.ConnectionsTokenRevokeReques
 type mintRun struct {
 	ExecutionID, DirectedBy, ProjectID, ExperimentID, PipelineRunID, Personal, SystemActor *string
 	SubscriptionHolder                                                                     *string
-	Step                                                                                   bool
+	Step, ProjectWorker                                                                    bool
 }
 
 // mintRunOf: a run record's fields (dispatch.go passes the execution's); a field that is not text is
@@ -230,9 +230,14 @@ func mintGrantFor(q *Request, run mintRun, requested []string) (mintGrant, error
 	if project != nil && *project == "" {
 		project = nil
 	}
+	names := g.names
+	if len(g.bugsinkProjects) > 0 {
+		// A coordinator or gateway rolled back to an older build must deny this scope.
+		names = slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == bugsinkConn })
+	}
 	row := runToken{ID: "run-token:" + sha, Sha256: sha, ExecutionID: run.ExecutionID, DirectedBy: run.DirectedBy, ProjectID: project,
-		ExperimentID: run.ExperimentID, PipelineRunID: run.PipelineRunID, Connections: g.names, CreatedAt: jsonBytes(nowMs()), FileDownloads: g.fileDownloads,
-		Step: run.Step, Personal: run.Personal, SystemActor: run.SystemActor} // systemActor: its calls are Fleet's own activity (connRecord)
+		ExperimentID: run.ExperimentID, PipelineRunID: run.PipelineRunID, Connections: names, CreatedAt: jsonBytes(nowMs()), FileDownloads: g.fileDownloads,
+		Step: run.Step, Personal: run.Personal, SystemActor: run.SystemActor, BugsinkProjects: g.bugsinkProjects} // systemActor: its calls are Fleet's own activity (connRecord)
 	if err := runTokenPut(q, row); err != nil {
 		return mintGrant{}, err
 	}
@@ -245,11 +250,22 @@ func mintGrantFor(q *Request, run mintRun, requested []string) (mintGrant, error
 // and the connections whose tools download files; no token yet.
 type mintedSpecs struct {
 	mintGrant
-	names, fileDownloads []string
+	names, fileDownloads, bugsinkProjects []string
 }
 
 func mintSpecs(q *Request, run mintRun, requested []string) (mintedSpecs, error) {
-	requested, err := accessExpand(q, run, requested)
+	bugsinkProjects, err := workerBugsinkScopes(q, run)
+	if err != nil {
+		return mintedSpecs{}, err
+	}
+	projectWorker := run.ProjectWorker && deref(run.ProjectID) != ""
+	if projectWorker {
+		requested = slices.DeleteFunc(slices.Clone(requested), func(name string) bool { return name == bugsinkConn })
+		if len(bugsinkProjects) > 0 {
+			requested = append(requested, bugsinkConn)
+		}
+	}
+	requested, err = accessExpand(q, run, requested)
 	if err != nil {
 		return mintedSpecs{}, err
 	}
@@ -266,7 +282,8 @@ func mintSpecs(q *Request, run mintRun, requested []string) (mintedSpecs, error)
 		if err != nil {
 			return mintedSpecs{}, err
 		}
-		if c != nil && c.Intake == "all" && runConnectionAllowed(q, *c, run) {
+		if c != nil && c.Intake == "all" && runConnectionAllowed(q, *c, run) &&
+			(!projectWorker || name != bugsinkConn || c.Provider == bugsinkConn) {
 			granted = append(granted, *c)
 		}
 	}
@@ -299,7 +316,11 @@ func mintSpecs(q *Request, run mintRun, requested []string) (mintedSpecs, error)
 			refused = append(refused, n)
 		}
 	}
-	return mintedSpecs{mintGrant: mintGrant{Refused: refused, Connections: specs}, names: names, fileDownloads: fileDownloads}, nil
+	if !slices.Contains(names, bugsinkConn) {
+		bugsinkProjects = nil
+	}
+	return mintedSpecs{mintGrant: mintGrant{Refused: refused, Connections: specs}, names: names, fileDownloads: fileDownloads,
+		bugsinkProjects: bugsinkProjects}, nil
 }
 
 func runConnectionAllowed(q *Request, c apiConnection, run mintRun) bool {

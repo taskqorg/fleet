@@ -132,7 +132,7 @@ func (t triggerTarget) manages(q *Request) error {
 	if err != nil {
 		return err
 	}
-	allowed, err := mayDirectTaskRun(q, q.person, s.DirectedBy, s.ProjectID, s.AgentConfig, nil)
+	allowed, err := mayDirectTaskRun(q, q.person, s, nil)
 	if err != nil {
 		return err
 	}
@@ -825,7 +825,7 @@ func triggerSendAuthority(q *Request, t db.Trigger, target triggerTarget, manual
 			return author, false, err
 		}
 	}
-	allowed, err := mayDirectTaskRun(q, author.person, s.DirectedBy, s.ProjectID, s.AgentConfig, nil)
+	allowed, err := mayDirectTaskRun(q, author.person, s, nil)
 	if err != nil || !allowed {
 		return author, allowed, err
 	}

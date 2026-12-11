@@ -1,8 +1,10 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -167,5 +169,70 @@ func TestAccessExpandGitlabProvider(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A retained worker profile can receive a newly implied Bugsink connection.
+// The same grant admits bounded recovery and carries only the worker project's scope.
+func TestWorkerBugsinkProfileExpansion(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const mapped, unmapped = "mapped-errors", "unmapped-errors"
+	h := e.ownerHeaders()
+	for _, project := range []string{mapped, unmapped} {
+		settings := doc{"id": project, "name": project, "contextFiles": []string{"rules.md"}}
+		if project == mapped {
+			settings["errors"] = doc{"bugsink": []string{"fixture-errors"}}
+		}
+		e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
+			"settings": settings, "contextFiles": []doc{{"path": "rules.md", "text": "Bugsink fixture."}},
+		}}, h, &doc{})
+	}
+	e.opInto(t, "connections_create", doc{"name": "bugsink", "provider": "bugsink"}, h, &doc{})
+	e.opInto(t, "connections_set_access", doc{"connection": "bugsink", "access": doc{"projects": []string{"*"}}}, h, &doc{})
+
+	task, sid, prior := newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, prior, "succeeded")
+	lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason=$3 WHERE id=$1`, task, mapped, awaitingRecovery)
+	lifecycleSQL(t, e, `UPDATE session SET project_id=$2,payload='{"role":"worker","agentConfig":{"id":"coding-worker","harness":"codex","connections":["youtrack"]}}' WHERE id=$1`, sid, mapped)
+	lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,data='{"report":{"outcome":"failed","blockedConnection":{"connection":"bugsink","tool":"issue_get"}}}' WHERE id=$1`, prior, mapped)
+
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		denied, err := mintSpecs(q, mintRun{ProjectID: new(unmapped), ProjectWorker: true}, runConnections([]string{"bugsink"}))
+		if err != nil {
+			return err
+		}
+		if slices.Contains(denied.names, bugsinkConn) {
+			t.Fatal("worker without errors.bugsink received Bugsink from its profile")
+		}
+		m, err := mintGrantFor(q, mintRun{ProjectID: new(mapped), ExecutionID: &prior, ProjectWorker: true}, runConnections([]string{"youtrack"}))
+		if err != nil {
+			return err
+		}
+		if m.Token == nil || !slices.ContainsFunc(m.Connections, func(c connSpec) bool { return c.Name == bugsinkConn }) {
+			t.Fatal("mapped worker did not receive Bugsink tools")
+		}
+		snapshot, err := connSnapshot(q)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(snapshot.Tokens, func(tok contract.GatewayRunToken) bool { return tok.ExecutionId == prior })
+		if i < 0 || !slices.Equal(snapshot.Tokens[i].BugsinkProjects, []string{"fixture-errors"}) ||
+			slices.Contains(snapshot.Tokens[i].Connections, bugsinkConn) {
+			t.Fatal("snapshot must carry the mapped scope without an unrestricted grant")
+		}
+		active, err := q.db().ExecutionTokenConnections(q.ctx(), prior)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(active, bugsinkConn) {
+			t.Fatal("active-turn authorization missed the scoped connection")
+		}
+		return recordTaskStallSignal(q, task, time.Now(), true)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var retries int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE session_id=$1 AND id<>$2`, sid, prior).Scan(&retries); err != nil || retries != 1 {
+		t.Fatalf("stall audit queued %d retries, want 1 (%v)", retries, err)
 	}
 }

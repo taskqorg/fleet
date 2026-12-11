@@ -517,21 +517,22 @@ func taskRunScopeAllowed(q *Request, sender *Person, email, project string) (boo
 }
 
 // mayDirectTaskRun checks the connections a proposed turn could receive.
-func mayDirectTaskRun(q *Request, sender *Person, email, project string, cfg json.RawMessage, holder *string) (bool, error) {
-	allowed, err := taskRunScopeAllowed(q, sender, email, project)
-	if err != nil || !allowed || fullAccess(sender) || sender.Email == email {
+func mayDirectTaskRun(q *Request, sender *Person, s agentSession, holder *string) (bool, error) {
+	allowed, err := taskRunScopeAllowed(q, sender, s.DirectedBy, s.ProjectID)
+	if err != nil || !allowed || fullAccess(sender) || sender.Email == s.DirectedBy {
 		return allowed, err
 	}
 	return unscoped(q, func() (bool, error) {
-		requested := runConnections(jsonStrings(recOf(cfg)["connections"]))
-		return taskRunConnectionsCovered(q, sender.Email, email, project, cfg, requested, holder)
+		return taskRunConnectionsCovered(q, sender.Email, s, holder)
 	})
 }
 
 // A nil holder means placement has yet to choose an eligible subscription.
-func taskRunConnectionsCovered(q *Request, sender, target, project string, cfg json.RawMessage, requested []string, holder *string) (bool, error) {
-	source := mintRun{DirectedBy: &sender, ProjectID: strPtr(project)}
-	use := mintRun{DirectedBy: &target, ProjectID: strPtr(project), SubscriptionHolder: holder}
+func taskRunConnectionsCovered(q *Request, sender string, s agentSession, holder *string) (bool, error) {
+	requested := runConnections(jsonStrings(recOf(s.AgentConfig)["connections"]))
+	source := mintRun{DirectedBy: &sender, ProjectID: strPtr(s.ProjectID), ProjectWorker: projectWorkerSession(s.Role, s.TaskID)}
+	use := source
+	use.DirectedBy, use.SubscriptionHolder = &s.DirectedBy, holder
 	permitted, err := mintSpecs(q, source, requested)
 	if err != nil {
 		return false, err
@@ -550,8 +551,8 @@ func taskRunConnectionsCovered(q *Request, sender, target, project string, cfg j
 		return false, err
 	}
 	for _, subscription := range subscriptions {
-		if subscription.Harness != harnessOfProfile(cfg) || subscription.Intake == "paused" ||
-			subscription.Holder != target && !mayTakeAccount(q, target, project, takeProjectsOf(subscription.Take)) {
+		if subscription.Harness != harnessOfProfile(s.AgentConfig) || subscription.Intake == "paused" ||
+			subscription.Holder != s.DirectedBy && !mayTakeAccount(q, s.DirectedBy, s.ProjectID, takeProjectsOf(subscription.Take)) {
 			continue
 		}
 		use.SubscriptionHolder = strPtr(subscription.Holder)
@@ -631,7 +632,7 @@ func checkMessageGrant(q *Request, s agentSession, email, boundProject string) e
 	if err != nil {
 		return err
 	}
-	allowed, err := mayDirectTaskRun(q, sender, s.DirectedBy, s.ProjectID, s.AgentConfig, nil)
+	allowed, err := mayDirectTaskRun(q, sender, s, nil)
 	if err == nil && !allowed {
 		return errTaskMessagePermission
 	}
@@ -643,7 +644,7 @@ func checkNewTurnAccess(q *Request, s agentSession) error {
 	if err != nil {
 		return err
 	}
-	allowed, err := mayDirectTaskRun(q, q.person, effective.DirectedBy, effective.ProjectID, effective.AgentConfig, nil)
+	allowed, err := mayDirectTaskRun(q, q.person, effective, nil)
 	if err == nil && !allowed {
 		return fail(403, "This conversation can run with broader tool access. Start a task conversation within your grant.")
 	}

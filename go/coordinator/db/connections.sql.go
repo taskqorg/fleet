@@ -694,7 +694,10 @@ func (q *Queries) DeleteAPIConnection(ctx context.Context, id string) error {
 const executionTokenConnections = `-- name: ExecutionTokenConnections :many
 SELECT DISTINCT c.name::text
 FROM run_token t
-CROSS JOIN LATERAL jsonb_array_elements_text(t.payload->'connections') c(name)
+CROSS JOIN LATERAL jsonb_array_elements_text(
+ COALESCE(t.payload->'connections', '[]'::jsonb) ||
+ CASE WHEN t.payload ? 'bugsinkProjects' THEN '["bugsink"]'::jsonb ELSE '[]'::jsonb END
+) c(name)
 WHERE t.execution_id = $1::text AND t.revoked_at IS NULL
  AND t.director_access_revoked_at IS NULL
 ORDER BY c.name

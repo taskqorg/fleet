@@ -139,6 +139,23 @@ func runConnections(profile []string) []string {
 	return append(append([]string{}, profile...), accessGrantAll)
 }
 
+// workerBugsinkScopes uses the same live project settings as the hub's mapping.
+func workerBugsinkScopes(q *Request, run mintRun) ([]string, error) {
+	if !run.ProjectWorker || deref(run.ProjectID) == "" {
+		return nil, nil
+	}
+	project := *run.ProjectID
+	head, ok, err := headText(q, "project", project)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return projectBugsinkNames(projectHeadSettings(project, head)), nil
+}
+
+func projectWorkerSession(role, task string) bool {
+	return role == "worker" || (role == "" && task != "")
+}
+
 // accessExpand replaces project-access with the run project's access connections, and expands the provider alias
 // "gitlab" to every active GitLab connection allowed for the run when any match.
 func accessExpand(q *Request, run mintRun, requested []string) ([]string, error) {

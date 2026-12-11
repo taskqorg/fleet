@@ -213,7 +213,10 @@ SELECT fleet_enqueue_wake('fleet_change', '') WHERE EXISTS (SELECT 1 FROM publis
 -- Read the live grant names without exporting the execution's bearer.
 SELECT DISTINCT c.name::text
 FROM run_token t
-CROSS JOIN LATERAL jsonb_array_elements_text(t.payload->'connections') c(name)
+CROSS JOIN LATERAL jsonb_array_elements_text(
+ COALESCE(t.payload->'connections', '[]'::jsonb) ||
+ CASE WHEN t.payload ? 'bugsinkProjects' THEN '["bugsink"]'::jsonb ELSE '[]'::jsonb END
+) c(name)
 WHERE t.execution_id = @execution_id::text AND t.revoked_at IS NULL
  AND t.director_access_revoked_at IS NULL
 ORDER BY c.name;

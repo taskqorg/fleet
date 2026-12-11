@@ -566,7 +566,28 @@ func TestBugsinkCatalogue(t *testing.T) {
 	}
 	type seen struct{ uri, auth, accept string }
 	got := make(chan seen, 1)
+	const issue = "0f8fad5b-d9cb-469f-a165-70867728950e"
+	const event = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+	var scoped atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if scoped.Load() {
+			switch r.URL.RequestURI() {
+			case "/api/canonical/0/projects/":
+				io.WriteString(w, `{"results":[{"id":3,"name":"other"}],"next":"https://fixture.invalid/api/canonical/0/projects/?cursor=next"}`)
+			case "/api/canonical/0/projects/?cursor=next":
+				io.WriteString(w, `{"results":[{"id":7,"name":"mapped"}],"next":null}`)
+			case "/api/canonical/0/issues/?project=7&state=all&sort=last_seen&order=desc":
+				io.WriteString(w, `{"results":[{"project":7,"title":"mapped issue"}]}`)
+			case "/api/canonical/0/issues/" + issue + "/":
+				io.WriteString(w, `{"project":7,"title":"mapped issue"}`)
+			case "/api/canonical/0/events/" + event + "/":
+				io.WriteString(w, `{"project":3,"data":"out of scope"}`)
+			default:
+				t.Errorf("unexpected scoped provider call: %s", r.URL.RequestURI())
+				http.NotFound(w, r)
+			}
+			return
+		}
 		got <- seen{r.URL.RequestURI(), r.Header.Get("Authorization"), r.Header.Get("Accept")}
 		if r.Header.Get("Accept") == "text/markdown" {
 			w.Header().Set("Content-Type", "text/markdown")
@@ -593,7 +614,6 @@ func TestBugsinkCatalogue(t *testing.T) {
 	gw.write(snap)
 	gw.adopt(func(h map[string]any) bool { return field(h, "snapshot", "revision") == gw.revision })
 
-	issue, event := "0f8fad5b-d9cb-469f-a165-70867728950e", "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 	for tool, c := range map[string]struct{ body, uri, accept string }{
 		"projects":         {`{}`, "/api/canonical/0/projects/", "application/json"},
 		"issues":           {`{"project":"3","state":"unresolved"}`, "/api/canonical/0/issues/?project=3&state=unresolved&sort=last_seen&order=desc", "application/json"},
@@ -625,6 +645,39 @@ func TestBugsinkCatalogue(t *testing.T) {
 	}
 	if status, _, _ := gw.raw("POST", tokenSpecsPath, "Bearer not-a-token", `{}`); status != 401 {
 		t.Fatalf("token specs without a live token: %d", status)
+	}
+
+	// A worker's scoped grant omits the raw connection name from its token.
+	scoped.Store(true)
+	snap["tokens"] = []map[string]any{
+		{"sha256": sha(testToken), "executionId": "exec-1", "projectId": "fleet", "connections": []string{}, "bugsinkProjects": []string{"mapped"}},
+		{"sha256": sha("invented-unmapped-token"), "executionId": "exec-2", "projectId": "other", "connections": []string{}},
+	}
+	gw.write(snap)
+	gw.adopt(func(h map[string]any) bool { return field(h, "snapshot", "revision") == gw.revision })
+	for _, c := range []struct {
+		tool, body string
+		status     int
+	}{
+		{"projects", `{}`, 200},
+		{"issues", `{"project":"3","state":"all"}`, 403},
+		{"issues", `{"project":7,"state":"all"}`, 200},
+		{"issue_get", `{"issue":"` + issue + `"}`, 200},
+		{"event_get", `{"event":"` + event + `"}`, 403},
+		{"event_stacktrace", `{"event":"` + event + `"}`, 403},
+	} {
+		status, _, response := gw.raw("POST", "/v1/call/bugsink/"+c.tool, "Bearer "+testToken, c.body)
+		if status != c.status {
+			t.Fatalf("scoped %s: %d %v, want %d", c.tool, status, response, c.status)
+		}
+		if c.tool == "projects" {
+			expect(t, response["results"], []any{map[string]any{"id": float64(7), "name": "mapped"}}, "scoped listing")
+		}
+	}
+	status, _, response := gw.raw("POST", tokenSpecsPath, "Bearer invented-unmapped-token", `{}`)
+	expect(t, []any{status, response["connections"]}, []any{200, []any{}}, "unmapped token specs")
+	if status, _, _ := gw.raw("POST", "/v1/call/bugsink/projects", "Bearer invented-unmapped-token", `{}`); status != 403 {
+		t.Fatalf("unmapped token read Bugsink: %d", status)
 	}
 }
 

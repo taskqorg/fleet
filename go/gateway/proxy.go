@@ -667,12 +667,16 @@ func (g *gateway) resolve(q *request) {
 	}
 }
 
+func (q *request) scopedBugsink() bool {
+	return q.connection == bugsinkConnection && q.c.Provider == bugsinkConnection && len(q.run.BugsinkProjects) > 0
+}
+
 // admit refuses a call its token, grant, tool, intake or budget does not allow; nil admits it.
 func admit(q *request) *answer {
 	switch {
 	case q.run == nil:
 		return refusal(401, "error", "unauthenticated", "a valid run token is required")
-	case !contains(q.run.Connections, q.connection):
+	case !contains(q.run.Connections, q.connection) && !q.scopedBugsink():
 		return refusal(403, "error", "not-granted", "this run is not granted the connection")
 	case !q.offered:
 		return refusal(404, "error", "unknown-tool", "the connection has no such tool")
@@ -702,6 +706,9 @@ func (g *gateway) serveJSON(w http.ResponseWriter, r *http.Request, q *request, 
 	}
 	if q.p.Transport != nil {
 		return g.serveAccess(w, r.Context(), q, args, r.Header.Get("Accept"))
+	}
+	if q.scopedBugsink() {
+		return g.scopedBugsinkCall(r.Context(), q, args)
 	}
 	if _, supplied := args["skip"]; !supplied && q.c.Provider == "youtrack" && q.tool == "issues_search" {
 		args["skip"] = json.RawMessage(`0`)

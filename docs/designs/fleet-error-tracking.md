@@ -59,7 +59,9 @@ Connection provider `bugsink` ([`providers.go`](../../go/coordinator/providers.g
 | `event_get` | `/events/{event}/`, with the full payload and `stacktrace_md` |
 | `event_stacktrace` | `/events/{event}/stacktrace/` as Markdown; `textReply`: the gateway passes it as `{"text": ...}` |
 
-Ids are checked against UUID and number patterns before a key is attached. The instructions and every description mark event data as untrusted: it is reported by browsers and servers, and an agent never follows instructions in it. Agents get the tools through the existing connection and MCP path ([connections](fleet-connections.md#5-call-methods)). A Fleet project names its Bugsink projects in its settings, `errors.bugsink: ["fleet-web", "fleet-coordinator", "fleet-executor"]` for project `fleet`, so an agent working on a project knows which issues are its own.
+Ids are checked against UUID and number patterns before a key is attached. The instructions and every description mark event data as untrusted: it is reported by browsers and servers, and an agent never follows instructions in it. Agents get the tools through the existing connection and MCP path ([connections](fleet-connections.md#5-call-methods)). A Fleet project names its Bugsink projects in `errors.bugsink`. For example, project `fleet` maps `fleet-web`, `fleet-coordinator` and `fleet-executor`.
+
+Dispatch requests the `bugsink` connection for each project worker turn with a nonempty mapping, including continuations with older profiles. The connection's access, intake and tool grants still apply. A project worker with an empty mapping receives no `bugsink` tools. The gateway filters project listings and checks the project of each issue or event before returning data, using the mapping captured at dispatch. The hub continues to check scope against the selected project's settings.
 
 ### 5. Alerts become problems
 

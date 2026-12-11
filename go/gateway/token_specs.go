@@ -7,6 +7,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 )
 
 const tokenSpecsPath = "/v1/call/-/connections"
@@ -45,7 +46,11 @@ func (g *gateway) serveTokenSpecs(w http.ResponseWriter, r *http.Request) {
 	}
 	s := g.snapshot.Load()
 	out := []connectionSpec{}
-	for _, name := range t.Connections {
+	names := t.Connections
+	if len(t.BugsinkProjects) > 0 && s.Connections[bugsinkConnection].Provider == bugsinkConnection {
+		names = append(slices.Clone(names), bugsinkConnection)
+	}
+	for _, name := range names {
 		c, known := s.Connections[name]
 		p, hasProvider := s.Providers[c.Provider]
 		if !known || !hasProvider || c.Intake == "paused" {
