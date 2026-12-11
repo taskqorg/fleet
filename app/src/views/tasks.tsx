@@ -554,7 +554,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
               {q => (
                 <p class="state-line">
                   <Icon name={q.answer === 'accepted' ? 'circle-check' : q.answer === 'rejected' ? 'circle-x' : 'message-circle-question'} />
-                  <span>{q.kind === 'acceptance' ? q.answer : `${q.text}: ${q.answer}`}{answerReceiptText(q)}</span>
+                  <span>{q.kind === 'acceptance' ? '' : q.text + ': '}<span class="decision-answer-text">{q.answer}</span>{answerReceiptText(q)}</span>
                   <Show when={q.answeredBy}><span class="muted">by {actor(q.answeredBy!)}</span></Show>
                   <Show when={ms(q.answeredAt)}>{at => <AgeChip t={at()} />}</Show>
                 </p>
