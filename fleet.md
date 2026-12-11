@@ -226,7 +226,11 @@ Routine work advances automatically. People resolve substantive decisions and ex
 
 ### State reconciliation
 
-- **R-STATE-RECONCILIATION.** Fleet repairs a stuck state when it can observe the subject, preserve the work and apply an already decided outcome. It never accepts or cancels work, closes a change or deletes data as a self-repair. Otherwise it keeps one Problem for the cause. A recovery card offers only controls that pass the checks used to apply them. An accepted control applies the action or records its fenced dispatch in the same transaction. Zero eligible controls, including a recovery route with only cancellation left, is a Fleet fault owned by Problems duty. Owner copy describes the observed state and available actions in Fleet terms.
+- **R-STATE-RECONCILIATION.** Fleet repairs a stuck state when it can observe the subject, preserve the work and apply an already decided outcome.
+  It never accepts or cancels work, closes a change or deletes data as a self-repair. Otherwise it keeps one Problem for the cause.
+  A recovery card offers only controls that pass the checks used to apply them. An accepted control applies the action or records its fenced dispatch in the same transaction.
+  Zero eligible controls, including a recovery route with only cancellation left, is a Fleet fault owned by Problems duty.
+  Owner copy describes the observed state and available actions in Fleet terms.
 - A retained installation settles as delivered with any verification gap named and with the existing acceptance authority. A managed rebase of an eligible draft can proceed through the delivery ladder. Review of its new head follows the push.
 
 Every stored reconciliation fact names its live subject, key, re-check trigger and owner. Existing owners extend this register when they retain a new fact.
