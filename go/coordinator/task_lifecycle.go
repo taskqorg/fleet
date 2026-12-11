@@ -593,6 +593,11 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if deref(t.WaitReason) == awaitingReviewReplan {
 		return reviewReplanStep(q, t, now)
 	}
+	if deref(t.WaitReason) == "question" && q.reviewReplanWake != nil {
+		if handled, err := reviewReplanPublishStep(q, t); handled || err != nil {
+			return "review replan publishing decision", time.Time{}, err
+		}
+	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, err

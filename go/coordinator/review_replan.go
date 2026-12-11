@@ -40,6 +40,8 @@ type reviewReplan struct {
 	ProposedLiveCheck *string                            `json:"proposedLiveCheck,omitempty"`
 	AppliedAt         *time.Time                         `json:"appliedAt,omitempty"`
 	AuditRecorded     bool                               `json:"auditRecorded,omitempty"`
+	EscalationReason  string                             `json:"escalationReason,omitempty"`
+	PublishAnswer     *replanPublishAnswer               `json:"publishAnswer,omitempty"`
 	EscalationHash    string                             `json:"escalationHash,omitempty"`
 	TimedOut          bool                               `json:"timedOut,omitempty"`
 	Escalated         bool                               `json:"escalated,omitempty"`
@@ -87,6 +89,9 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	}
 	if r.Escalated {
 		return "review replan awaits owner", time.Time{}, nil
+	}
+	if r.EscalationReason != "" {
+		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, r.EscalationReason)
 	}
 	if r.Change.ClosePending {
 		return "review replan awaits PR retirement", time.Time{}, nil
@@ -502,25 +507,31 @@ func droppedReviewOutcome(old, next string) bool {
 func reviewOutcomeLines(text string) []string {
 	var lines []string
 	amendable := false
-	for line := range strings.SplitSeq(text, "\n") {
-		line = strings.TrimSpace(line)
+	rows := strings.Split(text, "\n")
+	for i, raw := range rows {
+		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
 		}
-		if title, _, headed := strings.Cut(line, ":"); headed && !strings.HasPrefix(line, "- ") {
-			switch strings.ToLower(strings.TrimSpace(strings.TrimLeft(title, "#"))) {
-			case "core slice", "out list", "terms", "term definitions", "acceptance", "acceptance checks", "checklist", "tests", "how to check", "landing", "live check":
+		title := strings.TrimSpace(strings.Trim(line, "#*_"))
+		title, _, colon := strings.Cut(title, ":")
+		title = strings.ToLower(strings.Trim(strings.TrimSpace(title), "*_"))
+		setext := false
+		if i+1 < len(rows) {
+			underline := strings.TrimSpace(rows[i+1])
+			setext = len(underline) > 0 && strings.Trim(underline, "-") == "" ||
+				len(underline) > 0 && strings.Trim(underline, "=") == ""
+		}
+		if colon && !strings.HasPrefix(line, "- ") || setext || strings.HasPrefix(line, "#") || title == strings.ToLower(strings.Trim(line, "*_")) && strings.HasPrefix(line, "**") {
+			switch title {
+			case "core slice", "out list", "out of scope", "exclusions", "terms", "term definitions", "acceptance", "acceptance checks", "checklist", "tests", "how to check", "landing", "live check":
 				amendable = true
 			case "expected outcome", "expected outcome (new)", "purpose", "scope", "limits", "keep", "approvals":
 				amendable = false
-			}
-		} else if strings.HasPrefix(line, "#") {
-			title := strings.ToLower(strings.TrimSpace(strings.TrimLeft(line, "#")))
-			switch title {
-			case "core slice", "out list", "terms", "term definitions", "acceptance", "acceptance checks", "checklist", "tests", "how to check", "live check":
-				amendable = true
 			default:
-				amendable = false
+				if strings.HasPrefix(line, "#") || setext {
+					amendable = false
+				}
 			}
 		}
 		if !amendable {
@@ -534,22 +545,29 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 	if r.Escalated {
 		return nil
 	}
-	r.Escalated = true
+	rc := &r.Change
+	rc.ReplanProblemID = p.ID
+	if rc.PRNumber != 0 && rc.LastPassedArtifactID != "" {
+		observation, ready := reviewReplanHeadProof(q, t, *rc)
+		if !ready {
+			r.EscalationReason = reason
+			if err := reviewReplanSave(q, p, *r); err != nil {
+				return err
+			}
+			if q.reviewReplanWake == nil {
+				return wakeTask(q, t.ID)
+			}
+			return nil
+		}
+		if !observation.Matches {
+			rc.LastPassedArtifactID = ""
+		}
+	}
+	r.Escalated, r.EscalationReason = true, ""
 	r.EscalationHash = ""
 	if r.ProposedText == nil && r.ProposedLiveCheck == nil {
 		if err := reviewReplanRecord(q, t, r, "Awaiting owner decision. "+reason); err != nil {
 			return err
-		}
-	}
-	rc := &r.Change
-	rc.ReplanProblemID = p.ID
-	if rc.PRNumber != 0 && rc.LastPassedArtifactID != "" {
-		pr, open, err := liveReviewConvergencePR(q, t.ID, deref(t.ProjectID))
-		if err != nil {
-			return err
-		}
-		if !open || !reviewReplanSamePR(pr, *rc) {
-			rc.LastPassedArtifactID = ""
 		}
 	}
 	text := fmt.Sprintf("Review not converging on %s (%s). %s\n", firstString(deref(t.Code), t.ID), t.Title, reason)
@@ -729,14 +747,11 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 		return reviewReplanNote(q, p, "The pull request changed after the replan. The current branch owner and head need verification before continuing.")
 	}
 	if open && r.Proposal != nil && deref(r.Proposal.KeepHead) == rc.PRHead && rc.PRHead != "" {
-		claim := q.reviewReplanWake
-		if claim == nil {
-			return wakeTask(q, t.ID)
-		}
-		observed, ok := claim.Result.(replanLiveHead)
-		if !ok || !reviewReplanSamePR(pr, observed.Binding) || observed.Binding.PRBaseBranch != rc.PRBaseBranch {
-			app, project, binding := q.app, deref(t.ProjectID), *rc
-			claim.Call = func(ctx context.Context) any { return reviewReplanObserveHead(ctx, app, project, binding) }
+		observed, ready := reviewReplanHeadProof(q, t, *rc)
+		if !ready {
+			if q.reviewReplanWake == nil {
+				return wakeTask(q, t.ID)
+			}
 			return nil
 		}
 		if !observed.Matches {
@@ -777,6 +792,19 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 		rc.ClosePending = false
 	}
 	return reviewReplanFresh(q, t, p, r)
+}
+
+func reviewReplanHeadProof(q *Request, t db.Task, binding reviewConvergenceData) (replanLiveHead, bool) {
+	claim := q.reviewReplanWake
+	if claim == nil {
+		return replanLiveHead{}, false
+	}
+	if seen, ok := claim.Result.(replanLiveHead); ok && seen.Binding == replanHeadBindingOf(binding) {
+		return seen, true
+	}
+	app, project := q.app, deref(t.ProjectID)
+	claim.Call = func(ctx context.Context) any { return reviewReplanObserveHead(ctx, app, project, binding) }
+	return replanLiveHead{}, false
 }
 
 func reviewReplanSamePR(pr db.TaskLatestPublishedPRRow, rc reviewConvergenceData) bool {
@@ -929,6 +957,77 @@ func reviewReplanRetirementAuthorized(q *Request, operator *Person, payload cont
 		deref(payload.Branch) == rc.PRBranch && deref(payload.ExpectedHeadSha) == rc.PRHead, nil
 }
 
+type replanPublishAnswer struct {
+	QuestionID string
+	Email      string
+	By         string
+}
+
+// Keep the card open until the selected lease is observed and the answering
+// principal is rechecked. The task wake performs the forge read outside SQL locks.
+func reviewReplanPublishStep(q *Request, t db.Task) (handled bool, err error) {
+	p, r, err := reviewReplanLoad(q, t.ID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && r.PublishAnswer == nil {
+		return false, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	pending := r.PublishAnswer
+	clear := func(note string) error {
+		r.PublishAnswer = nil
+		if err := reviewReplanSave(q, p, r); err != nil {
+			return err
+		}
+		return reviewReplanNote(q, p, note)
+	}
+	row, err := resolveQuestionForAnswer(q, pending.QuestionID)
+	if errors.Is(err, errNotFound) || err == nil && (row.ID != pending.QuestionID || row.State != db.QuestionStateOpen || deref(p.QuestionID) != row.ID) {
+		return true, clear("The publish choice no longer applies to the current question.")
+	}
+	if err != nil {
+		return true, err
+	}
+	seen, ready := reviewReplanHeadProof(q, t, r.Change)
+	if !ready {
+		return true, nil
+	}
+	if !seen.Matches {
+		if seen.Observed {
+			var data questionData
+			if err := json.Unmarshal(row.Data, &data); err != nil {
+				return true, err
+			}
+			if data.ReviewConvergence == nil {
+				return true, fail(409, "The current question changed.")
+			}
+			r.Change.LastPassedArtifactID = ""
+			data.ReviewConvergence.LastPassedArtifactID = ""
+			if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
+				ID: row.ID, Data: jsonBytes(data),
+				Text: row.Text + "\nThe live PR binding changed. Publishing the previous head is unavailable. Choose Narrow or Cancel.",
+			}); err != nil {
+				return true, err
+			}
+		}
+		return true, clear("The forge did not confirm the Pass's original publishing lease. The question remains open.")
+	}
+	person, err := resolvePersonLive(q, pending.Email)
+	if err != nil {
+		return true, err
+	}
+	if !mayWriteProject(person) || !mayAccessProjectID(person, deref(t.ProjectID)) {
+		return true, clear("The selected answer is waiting for a currently authorized operator.")
+	}
+	sub := *q
+	sub.person = person
+	if err := questionAnswerAuthority(&sub, row); err != nil {
+		return true, clear("The selected answer is waiting for a currently authorized operator.")
+	}
+	_, err = answerQuestion(&sub, row.ID, reviewConvergencePublishChoice(r.Change), pending.By, nil)
+	return true, err
+}
+
 func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionData, answer, by, continueSid string) (json.RawMessage, error) {
 	p, r, err := reviewReplanLoad(q, t.ID)
 	if err != nil {
@@ -941,14 +1040,22 @@ func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionDat
 		return nil, fail(403, "Cancelling after a replan requires the Fleet owner")
 	}
 	if answer == reviewConvergencePublishChoice(r.Change) && r.Change.PRNumber != 0 {
-		pr, open, err := liveReviewConvergencePR(q, t.ID, deref(t.ProjectID))
-		if err != nil {
-			return nil, err
+		if q.reviewReplanWake == nil {
+			r.PublishAnswer = &replanPublishAnswer{QuestionID: row.ID, Email: q.person.Email, By: by}
+			if err := reviewReplanSave(q, p, r); err != nil {
+				return nil, err
+			}
+			if err := wakeTask(q, t.ID); err != nil {
+				return nil, err
+			}
+			return questionRecord(q, row.ID)
 		}
-		if !open || !reviewReplanSamePR(pr, r.Change) {
-			return nil, fail(409, "The pull request binding changed. The retained Pass needs the same live publishing lease.")
+		seen, ok := q.reviewReplanWake.Result.(replanLiveHead)
+		if !ok || !seen.Matches || seen.Binding != replanHeadBindingOf(r.Change) {
+			return nil, fail(409, "The retained Pass needs the same verified publishing lease.")
 		}
 	}
+	r.PublishAnswer = nil
 	if answer == reviewReplanNarrow && r.EscalationHash != "" && r.EscalationHash == replanTaskScopeHash(t) {
 		return nil, fail(409, "Edit the task with the narrowed text before choosing Narrow.")
 	}

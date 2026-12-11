@@ -414,14 +414,16 @@ func designThemeClauses(report string) []string {
 	var clauses []string
 	var fence string
 	for line := range strings.SplitSeq(report, "\n") {
-		trimmed := strings.TrimSpace(line)
+		left := strings.TrimLeft(line, " ")
+		fenceIndent := len(line)-len(left) <= 3
+		trimmed := strings.TrimRight(left, " \t\r")
 		if fence != "" {
-			if strings.HasPrefix(trimmed, fence) && strings.TrimRight(trimmed, fence[:1]) == "" {
+			if fenceIndent && strings.HasPrefix(trimmed, fence) && strings.TrimRight(trimmed, fence[:1]) == "" {
 				fence = ""
 			}
 			continue
 		}
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+		if fenceIndent && (strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")) {
 			fence = trimmed[:len(trimmed)-len(strings.TrimLeft(trimmed, trimmed[:1]))]
 			continue
 		}
@@ -679,6 +681,10 @@ func answerReviewConvergence(q *Request, row db.Question, data questionData, ans
 		return nil, fail(409, "This review convergence decision has already been answered or is no longer available")
 	}
 	allowed := reviewConvergenceOptions(*rc)
+	if rc.ReplanProblemID != "" && answer == strings.TrimSpace(reviewConvergencePublishPrefix) &&
+		rc.LastPassedHead != "" && rc.LastPassedArtifactID == "" {
+		return nil, fail(409, "The retained Pass has no verified publishing lease. Choose Narrow or Cancel.")
+	}
 	if !slices.Contains(allowed, answer) {
 		return nil, fail(400, "Choose one of the listed review convergence options")
 	}

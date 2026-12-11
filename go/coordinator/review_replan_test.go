@@ -451,11 +451,11 @@ func TestReviewReplanRetainsOriginalBranchOwner(t *testing.T) {
 		if err := reviewReplanResume(q, task, problem, &plan); err != nil || claim.Call == nil || plan.Finished {
 			t.Fatalf("retained head needs a fresh forge read: finished=%t err=%v", plan.Finished, err)
 		}
-		claim.Result, claim.Call = replanLiveHead{Binding: change}, nil
+		claim.Result, claim.Call = replanLiveHead{Binding: replanHeadBindingOf(change)}, nil
 		if err := reviewReplanResume(q, task, problem, &plan); err != nil || claim.Call != nil || plan.Finished {
 			t.Fatalf("unconfirmed forge head must wait: finished=%t err=%v", plan.Finished, err)
 		}
-		claim.Result = replanLiveHead{Binding: change, Matches: true}
+		claim.Result = replanLiveHead{Binding: replanHeadBindingOf(change), Matches: true}
 		if err := reviewReplanResume(q, task, problem, &plan); err != nil || !plan.Finished {
 			t.Fatalf("confirmed retained head should resume: finished=%t err=%v", plan.Finished, err)
 		}
@@ -517,13 +517,108 @@ func TestReviewReplanInputsAndOutcomeBoundaries(t *testing.T) {
 	if want := []string{"docs/brief.md#goal"}; !slices.Equal(designThemeClauses(report), want) {
 		t.Fatalf("themes = %v want %v", designThemeClauses(report), want)
 	}
-	text := "https://github.com/taskqorg/fleet/blob/main/docs/designs/fleet-delivery-pipeline.md#review-rounds-are-bounded docs/contracts/task-lifecycle.md"
-	if want := []string{"docs/designs/fleet-delivery-pipeline.md", "docs/contracts/task-lifecycle.md"}; !slices.Equal(replanDesignPaths(text), want) {
-		t.Fatalf("design inputs = %v want %v", replanDesignPaths(text), want)
+	indentedFence := "```text\n    ```\nF1 [brief-design] docs/brief.md#quoted: Still inside the example.\n```\n"
+	if themes := designThemeClauses(indentedFence); len(themes) != 0 {
+		t.Fatalf("an indented example fence introduced findings: %v", themes)
+	}
+	text := "https://github.com/taskqorg/fleet/blob/main/docs/designs/fleet-delivery-pipeline.md#review-rounds-are-bounded docs/contracts/task-lifecycle.md https://github.com/other/spec/blob/revised/docs/contracts/task-lifecycle.md"
+	want := []replanDesignReference{
+		{Path: "docs/designs/fleet-delivery-pipeline.md", Host: "github.com", Repository: "taskqorg/fleet", Revision: "main", Linked: true},
+		{Path: "docs/contracts/task-lifecycle.md"},
+		{Path: "docs/contracts/task-lifecycle.md", Host: "github.com", Repository: "other/spec", Revision: "revised", Linked: true},
+	}
+	got := replanDesignPaths(text)
+	if !slices.Equal(got, want) {
+		t.Fatalf("design inputs = %+v want %+v", got, want)
+	}
+	binding := reviewConvergenceRefusal{PRHost: "github.com", PRRepo: "taskqorg/fleet"}
+	if !got[0].boundTo(binding) || !got[1].boundTo(binding) || got[2].boundTo(binding) {
+		t.Fatalf("cross-repository link matched the PR binding: %+v", got)
 	}
 	const old = "Expected outcome:\nKeep the receipt.\n\nAcceptance checks:\nCheck the route."
 	const dropped = "Expected outcome:\n\nOut list:\nKeep the receipt."
-	if !droppedReviewOutcome(old, dropped) || droppedReviewOutcome(old, strings.ReplaceAll(old, "Check the route.", "Check the receipt.")) {
+	const bold = "Expected outcome:\n\n**Out list:**\nKeep the receipt."
+	if !droppedReviewOutcome(old, dropped) || !droppedReviewOutcome(old, bold) || droppedReviewOutcome(old, strings.ReplaceAll(old, "Check the route.", "Check the receipt.")) {
 		t.Fatal("replan must preserve outcome lines in the outcome scope and allow changing acceptance checks")
+	}
+}
+
+func TestReviewReplanPublishChoiceKeepsQuestionOpenOnMovedHead(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	taskID, sid, eid := seedWriterTask(t, e, "Verify publishing lease", "Keep the exact reviewed result.")
+	lifecycleSQL(t, e, `UPDATE execution SET state='cancelled',ended_at=now() WHERE id=$1`, eid)
+	change := reviewConvergenceData{
+		PRProvider: "github", PRHost: "github.com", PRRepo: projectpublisher.Repo,
+		PRBranch: "fleet/" + sid, PRBaseBranch: "main", PRNumber: 1929, PRHead: strings.Repeat("a", 40),
+		WriterSessionID: sid, LastPassedHead: strings.Repeat("b", 40), LastPassedArtifactID: "invented-passing-review",
+	}
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		task, err := taskLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		plan := reviewReplan{TaskID: taskID, Change: change, OldText: deref(task.ExpectedOutcome),
+			ExecutionID: eid, ProposedText: ptr("Keep the reviewed result in the core slice.")}
+		id, err := problemRaiseID(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet",
+			Text: "Verify current publishing lease", Data: plan})
+		if err != nil {
+			return err
+		}
+		problem, err := problemFind(q, id, "")
+		if err != nil {
+			return err
+		}
+		q.reviewReplanWake = &kitClaim{Result: replanLiveHead{Binding: replanHeadBindingOf(change), Observed: true, Matches: true}}
+		return reviewReplanEscalate(q, task, problem, &plan, "The proposal drops an expected-outcome line.")
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var id string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	e.opInto(t, "question_answer", doc{"questionId": id, "answer": strings.TrimSpace(reviewConvergencePublishPrefix)},
+		e.ownerHeaders(), &contract.QuestionAnswerReply{})
+
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		task, err := taskLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		var row db.Question
+		claim := &kitClaim{}
+		q.reviewReplanWake = claim
+		if handled, err := reviewReplanPublishStep(q, task); err != nil || !handled || claim.Call == nil {
+			t.Fatalf("owner choice needs a new observation: handled=%t err=%v", handled, err)
+		}
+		claim.Result, claim.Call = replanLiveHead{Binding: replanHeadBindingOf(change), Observed: true}, nil
+		if handled, err := reviewReplanPublishStep(q, task); err != nil || !handled {
+			t.Fatalf("reject stale lease: handled=%t err=%v", handled, err)
+		}
+		row, err = q.db().TaskReviewConvergenceQuestion(q.ctx(), taskID)
+		if err != nil {
+			return err
+		}
+		var data questionData
+		if err := json.Unmarshal(row.Data, &data); err != nil || row.ID != id ||
+			row.State != db.QuestionStateOpen || data.ReviewConvergence == nil ||
+			data.ReviewConvergence.LastPassedArtifactID != "" {
+			t.Fatalf("question after stale lease: state=%v data=%+v err=%v", row.State, data.ReviewConvergence, err)
+		}
+		runs, err := agentExecutions(q, sid)
+		if err != nil || len(runs) != 1 {
+			t.Fatalf("stale publishing lease started another writer: runs=%d err=%v", len(runs), err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	status, _ := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
+		"questionId": id, "answer": strings.TrimSpace(reviewConvergencePublishPrefix),
+	}, e.ownerHeaders())
+	if status != 409 {
+		t.Fatalf("a recorded stale publishing choice remained actionable: status=%d", status)
 	}
 }

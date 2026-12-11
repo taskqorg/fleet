@@ -14,21 +14,44 @@ import (
 
 var replanDesignPath = regexp.MustCompile(`docs/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*\.md`)
 
-func replanDesignPaths(text string) []string {
-	var paths []string
+type replanDesignReference struct {
+	Path, Host, Repository, Revision string
+	Linked                           bool
+}
+
+func replanDesignPaths(text string) []replanDesignReference {
+	var refs []replanDesignReference
 	for _, bounds := range replanDesignPath.FindAllStringIndex(text, -1) {
 		start, end := bounds[0], bounds[1]
-		// A slash can introduce a path in a forge link. A letter, number,
-		// dash or underscore continues the surrounding filename.
 		if start > 0 && replanPathWord(text[start-1]) || end < len(text) && replanPathWord(text[end]) {
 			continue
 		}
-		path := text[start:end]
-		if !slices.Contains(paths, path) {
-			paths = append(paths, path)
+		ref := replanDesignReference{Path: text[start:end]}
+		token := strings.LastIndexAny(text[:start], " \t\r\n([<{\"'") + 1
+		prefix := text[token:start]
+		if strings.Contains(prefix, "://") {
+			ref.Linked = true
+			if u, err := url.Parse(prefix); err == nil && u.Scheme == "https" && u.User == nil {
+				path := strings.Trim(u.Path, "/")
+				repo, revision, found := strings.Cut(path, "/-/blob/")
+				if !found {
+					repo, revision, found = strings.Cut(path, "/blob/")
+				}
+				if found {
+					ref.Host, ref.Repository, ref.Revision = u.Host, repo, revision
+				}
+			}
+		}
+		if !slices.Contains(refs, ref) {
+			refs = append(refs, ref)
 		}
 	}
-	return paths
+	return refs
+}
+
+func (d replanDesignReference) boundTo(ref reviewConvergenceRefusal) bool {
+	return !d.Linked || strings.EqualFold(d.Host, ref.PRHost) &&
+		strings.EqualFold(d.Repository, ref.PRRepo) && d.Revision != ""
 }
 
 func replanPathWord(c byte) bool {
@@ -67,6 +90,7 @@ func reviewReplanForgeEvidence(ctx context.Context, app *App, ref reviewConverge
 	defer cancel()
 	var cmp replanComparison
 	var document func(string, string) ([]byte, error)
+	var resolveRevision func(string) string
 	switch ref.PRProvider {
 	case "github":
 		read := func(tool string, params map[string]string) ([]byte, error) {
@@ -74,6 +98,14 @@ func reviewReplanForgeEvidence(ctx context.Context, app *App, ref reviewConverge
 			return githubReadKeyed(ctx, app, ref.ProjectID, tool, params)
 		}
 		cmp = replanGitHubComparison(read, ref)
+		resolveRevision = func(revision string) string {
+			raw, err := read("delivery_required_branch", map[string]string{"ref": revision})
+			var branch struct{ Commit struct{ SHA string } }
+			if err != nil || json.Unmarshal(raw, &branch) != nil {
+				return ""
+			}
+			return branch.Commit.SHA
+		}
 		document = func(path, base string) ([]byte, error) {
 			return read("review_replan_document", map[string]string{"path": path, "ref": base})
 		}
@@ -83,6 +115,14 @@ func reviewReplanForgeEvidence(ctx context.Context, app *App, ref reviewConverge
 			return readGitlab(ctx, app, ref.ProjectID, ref.PRHost, owner, "", tool, params, 0)
 		}
 		cmp = replanGitLabComparison(read, ref)
+		resolveRevision = func(revision string) string {
+			raw, err := read("delivery_branch", map[string]string{"branch": revision})
+			var branch struct{ Commit struct{ ID string } }
+			if err != nil || json.Unmarshal(raw, &branch) != nil {
+				return ""
+			}
+			return branch.Commit.ID
+		}
 		document = func(path, base string) ([]byte, error) {
 			return read("review_replan_document", map[string]string{"path": url.PathEscape(path), "ref": base})
 		}
@@ -112,13 +152,25 @@ func reviewReplanForgeEvidence(ctx context.Context, app *App, ref reviewConverge
 		diffstat = b.String()
 	}
 	var designs strings.Builder
-	for _, path := range replanDesignPaths(brief + "\n" + ref.Theme) {
-		if cmp.Base == "" {
-			fmt.Fprintf(&designs, "\n## %s\n\nOriginal unavailable because the base commit is unknown.\n", path)
+	for _, design := range replanDesignPaths(brief + "\n" + ref.Theme) {
+		if !design.boundTo(ref) {
+			fmt.Fprintf(&designs, "\n## %s\n\nOriginal unavailable for linked repository %s/%s at %s.\n",
+				design.Path, design.Host, design.Repository, design.Revision)
 			continue
 		}
-		doc, err := document(path, cmp.Base)
-		fmt.Fprintf(&designs, "\n## %s at %s\n\n", path, cmp.Base)
+		revision := cmp.Base
+		if design.Linked {
+			revision = design.Revision
+			if !forgeSHAPattern.MatchString(revision) {
+				revision = resolveRevision(revision)
+			}
+		}
+		if !forgeSHAPattern.MatchString(revision) {
+			fmt.Fprintf(&designs, "\n## %s\n\nOriginal unavailable because the linked revision could not be resolved.\n", design.Path)
+			continue
+		}
+		doc, err := document(design.Path, revision)
+		fmt.Fprintf(&designs, "\n## %s at %s\n\n", design.Path, revision)
 		if err != nil {
 			designs.WriteString("Original unavailable.\n")
 		} else {
@@ -130,13 +182,23 @@ func reviewReplanForgeEvidence(ctx context.Context, app *App, ref reviewConverge
 	return out
 }
 
+type replanHeadBinding struct {
+	Provider, Host, Repo, Branch, Base, Head string
+	Number                                   int64
+}
+
+func replanHeadBindingOf(rc reviewConvergenceData) replanHeadBinding {
+	return replanHeadBinding{rc.PRProvider, rc.PRHost, rc.PRRepo, rc.PRBranch, rc.PRBaseBranch, rc.PRHead, rc.PRNumber}
+}
+
 type replanLiveHead struct {
-	Binding reviewConvergenceData
-	Matches bool
+	Binding  replanHeadBinding
+	Observed bool
+	Matches  bool
 }
 
 func reviewReplanObserveHead(ctx context.Context, app *App, project string, binding reviewConvergenceData) replanLiveHead {
-	result := replanLiveHead{Binding: binding}
+	result := replanLiveHead{Binding: replanHeadBindingOf(binding)}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	owner, repo, ok := strings.Cut(binding.PRRepo, "/")
@@ -149,7 +211,8 @@ func reviewReplanObserveHead(ctx context.Context, app *App, project string, bind
 		raw, err := readGitHubKeyed(ctx, app, project, "pull_get", map[string]string{"owner": owner, "repo": repo, "number": number}, 0)
 		var pr ghPull
 		if err == nil && json.Unmarshal(raw, &pr) == nil {
-			result.Matches = pr.Number == binding.PRNumber && pr.State == "open" &&
+			result.Observed = pr.Number == binding.PRNumber && strings.EqualFold(pr.Base.Repo.FullName, binding.PRRepo)
+			result.Matches = result.Observed && pr.State == "open" &&
 				pr.Head.SHA == binding.PRHead && pr.Head.Ref == binding.PRBranch &&
 				strings.EqualFold(pr.Head.Repo.FullName, binding.PRRepo) && pr.Base.Ref == binding.PRBaseBranch
 		}
@@ -158,7 +221,8 @@ func reviewReplanObserveHead(ctx context.Context, app *App, project string, bind
 			map[string]string{"project_id": url.PathEscape(binding.PRRepo), "mr_iid": number}, 0)
 		var mr glMR
 		if err == nil && json.Unmarshal(raw, &mr) == nil {
-			result.Matches = mr.IID == binding.PRNumber && mr.State == "opened" &&
+			result.Observed = mr.IID == binding.PRNumber && mr.TargetProjectID > 0
+			result.Matches = result.Observed && mr.State == "opened" &&
 				mr.SourceProjectID > 0 && mr.SourceProjectID == mr.TargetProjectID &&
 				mr.SHA == binding.PRHead && mr.SourceBranch == binding.PRBranch && mr.TargetBranch == binding.PRBaseBranch
 		}
