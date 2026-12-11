@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -42,6 +43,7 @@ func seedReviewRound(t *testing.T, e *testCoordEnv, taskID, writerSessionID, wri
 
 func seedFleetReviewProject(t *testing.T, e *testCoordEnv) {
 	t.Helper()
+	e.app.fenceTaskPublishing = func(context.Context, string) error { return nil }
 	var project projectWriteResult
 	e.opInto(t, "project_create", doc{"requestId": "review-conv-project", "id": fleetReviewProject, "content": doc{
 		"settings": doc{

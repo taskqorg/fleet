@@ -133,6 +133,11 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		if !strings.Contains(newInput, "Deliver the updated feature cleanly from main.") || !strings.Contains(newInput, "abandoned") {
 			t.Fatalf("fresh writer prompt missing expected outcome or abandonment context: %q", newInput)
 		}
+		if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
+			return checkCurrentPublishingSession(q, project, taskID, sid)
+		}); err == nil || !strings.Contains(err.Error(), "Publishing moved to a fresh writer") {
+			t.Fatalf("closed-change restart did not fence publishing by the earlier writer: %v", err)
+		}
 
 		// Finish the fresh turn and run delivery passes again: the abandoned closed PR must never reopen the Problem or raise another question.
 		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',observation='confirmed',ended_at=now() WHERE task_id=$1 AND ended_at IS NULL`, taskID)

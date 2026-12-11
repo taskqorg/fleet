@@ -87,7 +87,8 @@ type App struct {
 
 	hostPollListener *hostPollListener
 
-	closedChangeReopen func(context.Context, string, closedChangeDecision) error
+	closedChangeReopen  func(context.Context, string, closedChangeDecision) error
+	fenceTaskPublishing func(context.Context, string) error
 
 	// Each cursor belongs to its single-flight pass.
 	staleDecisionCursor        passCursor

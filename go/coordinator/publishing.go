@@ -1144,6 +1144,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 	}
 
 	var sourceExec *agentExecution
+	var sourceSession agentSession
 	var sourceSessionBranch string
 	var preferredRepoID *string
 	if deref(p.sourceExecutionID) != "" {
@@ -1174,6 +1175,7 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 			return "", "", "", fail(403, "Execution profile is not granted forge access")
 		}
 		sourceExec = &se
+		sourceSession = s
 		sourceSessionBranch = prefix + "/" + se.SessionID
 		for _, co := range settings.Environments {
 			if co.HostID == deref(se.HostID) && co.Repo != nil {
@@ -1238,6 +1240,9 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 	}
 
 	if sourceExec != nil {
+		if err := checkCurrentPublishingSession(q, projectID, publishingTask(*sourceExec, sourceSession), sourceSession.ID); err != nil {
+			return "", "", "", err
+		}
 		if err := checkPublishingDesign(q, projectID, *sourceExec, p.action, deref(p.expectedHeadSha), chosenRef); err != nil {
 			return "", "", "", err
 		}
@@ -1405,6 +1410,50 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 		err = audit(q, "publishing:"+projectpublisher.Repo, decision, nil, scope, auditExtra{ProjectID: &projectID})
 	}
 	return projectID, targetHost, cmdID, err
+}
+
+func publishingTask(source agentExecution, session agentSession) string {
+	return firstString(source.TaskID, session.TaskID, source.DeliveryID, session.DeliveryID)
+}
+
+func checkCurrentPublishingSession(q *Request, projectID, task, session string) error {
+	if task == "" {
+		return nil
+	}
+	if err := q.db().TaskLifecycleLock(q.ctx(), task); err != nil {
+		return err
+	}
+	superseded, err := q.db().SessionPublishingSuperseded(q.ctx(), db.SessionPublishingSupersededParams{
+		TaskID: task, ProjectID: projectID, SessionID: session,
+	})
+	if err == nil && superseded {
+		return fail(409, "Publishing moved to a fresh writer for this task. Read the current change's status from its owning session.")
+	}
+	return err
+}
+
+// The caller holds the task lifecycle lock through admission of the new writer.
+func fenceFreshWriterPublishing(q *Request, project, task string) error {
+	if project != "fleet" {
+		return nil
+	}
+	for _, repo := range projectRepoSpecs(q, project) {
+		if ref, ok := contract.ParseRepoRemote(repo.Remote, repo.Forge, repo.Host); ok && projectpublisher.Required(ref) {
+			if q.app.fenceTaskPublishing != nil {
+				return q.app.fenceTaskPublishing(q.ctx(), task)
+			}
+			result, err := projectpublisher.Authorize(q.ctx(), projectpublisher.Operation{Action: projectpublisher.FenceTaskPushes, Base: "main", TaskID: task})
+			var reply struct{ Fenced bool }
+			if err != nil {
+				return fail(409, "Fleet could not fence prior publishing tickets: "+err.Error())
+			}
+			if json.Unmarshal(result.Result, &reply) != nil || !reply.Fenced {
+				return fail(409, "Fleet could not confirm the prior publishing tickets were fenced")
+			}
+			return nil
+		}
+	}
+	return nil
 }
 
 func checkPublishingDesign(q *Request, projectID string, source agentExecution, action, head string, ref contract.RepoRef) error {

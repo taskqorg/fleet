@@ -1368,6 +1368,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			{"siteTargetId", deref(r.SiteTargetId) != o.SiteTargetID},
 			{"reviewer", reviewer != o.ReviewChoice},
 			{"reviewHeadSha", deref(r.ReviewHeadSha) != o.ReviewHead},
+			{"startFresh", isTrue(r.StartFresh) != (o.StartBaseBranch != "")},
 		} {
 			if given[c.key] && c.conflict {
 				return none, fail(409, "requestId already started a session with another "+c.key)
@@ -1643,10 +1644,39 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, fail(409, "Site target unavailable: "+reason)
 		}
 	}
+	startBase, startRepo := "", ""
+	if isTrue(r.StartFresh) {
+		if taskID == "" || access != "write" || !branch || design || role == "reviewer" || r.ReviewRecovery != nil {
+			return none, fail(400, "startFresh requires a task-bound write session with a managed branch")
+		}
+		if strings.TrimSpace(deref(r.Text)) == "" && len(r.Attachments) == 0 {
+			return none, fail(400, "startFresh requires an initial message or attachment")
+		}
+		if err := q.db().TaskLifecycleLock(q.ctx(), taskID); err != nil {
+			return none, err
+		}
+		task, err := taskLoad(q, taskID)
+		if err != nil {
+			return none, err
+		}
+		if !openTask[string(task.State)] {
+			return none, fail(409, "A fresh writer requires an open task")
+		}
+		startBase = "main"
+		if prior, err := q.db().TaskLatestPublishedPR(q.ctx(), taskID); err == nil {
+			startRepo = prior.Repo
+			if prior.Provider != "" && prior.Host != "" && startRepo != "" {
+				startRepo = prior.Provider + ":" + prior.Host + "/" + startRepo
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return none, err
+		}
+	}
 	s := agentSession{ID: newID(), CreatedAt: nowMs(), AgentConfig: jsonBytes(profile), StartRequest: key, Access: access, Branch: &branch, ProjectID: pid, TaskID: taskID,
 		SiteTargetID: deref(r.SiteTargetId),
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
 		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != "", ReviewHead: reviewHead, ReviewTaskID: reviewTaskID, ReviewRecovery: recovery}
+	s.StartBaseBranch, s.StartRepo = startBase, startRepo
 	if reviewer != "" || machineReview || recovery != nil {
 		s.ReviewRequestHash, s.ReviewBriefHash = reviewRequestHash(q, r), reviewBriefHash(q, r)
 	}
@@ -1715,6 +1745,11 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		}
 		if first.execution != nil {
 			out.ExecutionId, out.HostId = jsonBytes(first.execution.ID), jsonBytes(first.execution.HostID)
+		}
+		if isTrue(r.StartFresh) {
+			if err := fenceFreshWriterPublishing(q, pid, taskID); err != nil {
+				return none, err
+			}
 		}
 	} else if taskID != "" {
 		out.NextAction = ptr(sessionStartNoTurn)
