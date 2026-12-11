@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -47,13 +48,16 @@ func normalizeOutcomeKey(host, agentKind, account, project string) RunOutcomeKey
 
 // RunOutcomeRecord classifies how a single run ended.
 type RunOutcomeRecord struct {
-	Host      string `json:"host"`
-	AgentKind string `json:"agentKind"`
-	Account   string `json:"account"`
-	Project   string `json:"project"`
-	Cause     string `json:"cause"`
-	CheckName string `json:"checkName,omitempty"`
-	IsCanary  bool   `json:"isCanary,omitempty"`
+	Host       string             `json:"host"`
+	AgentKind  string             `json:"agentKind"`
+	Account    string             `json:"account"`
+	Project    string             `json:"project"`
+	Cause      string             `json:"cause"`
+	CheckName  string             `json:"checkName,omitempty"`
+	IsCanary   bool               `json:"isCanary,omitempty"`
+	Connection string             `json:"connection,omitempty"`
+	TokenID    string             `json:"tokenId,omitempty"`
+	CallClass  contract.CallClass `json:"callClass,omitempty"`
 }
 
 // CombinationReadiness tracks the readiness and failure streak of one
@@ -145,13 +149,27 @@ func ingestRunOutcome(e db.Execution) {
 		status = "succeeded"
 	}
 	cause, check := ClassifyRunOutcome(status, deref(e.Problem))
+	data := rawObject(recOf(json.RawMessage(e.Data)))
+	var class contract.CallClass
+	code := data.text("errorCode")
+	if code == "" {
+		prefix, rest, _ := strings.Cut(deref(e.Problem), ":")
+		if prefix == "step" || prefix == "infra" || prefix == "unknown" {
+			code, _, _ = strings.Cut(strings.TrimSpace(rest), ":")
+		}
+	}
+	if code != "" {
+		version, _ := jsonAs[int64](data["callFailureClasses"])
+		class = contract.RecordedCallClass(code, version)
+	}
 	defaultCombinationTracker.RecordOutcome(RunOutcomeRecord{
-		Host:      deref(e.HostID),
-		AgentKind: deref(e.Harness),
-		Account:   deref(e.AccountID),
-		Project:   deref(e.ProjectID),
-		Cause:     cause,
-		CheckName: check,
+		Host:       deref(e.HostID),
+		AgentKind:  deref(e.Harness),
+		Account:    deref(e.AccountID),
+		Project:    deref(e.ProjectID),
+		Cause:      cause,
+		CheckName:  check,
+		Connection: data.text("connection"), TokenID: data.text("tokenId"), CallClass: class,
 	}, nowMs())
 }
 
@@ -192,7 +210,7 @@ func (t *CombinationTracker) RecordOutcome(rec RunOutcomeRecord, now int64) (mar
 		return false, ""
 	}
 
-	if !IsDeterministicCause(rec.Cause) {
+	if rec.CallClass != "" && rec.CallClass != contract.CallUnknown || !IsDeterministicCause(rec.Cause) {
 		// Non-deterministic outcomes reset the consecutive deterministic failure streak.
 		c.LastCause = ""
 		c.LastCheck = ""

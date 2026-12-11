@@ -575,6 +575,7 @@ func accountHostsOp(q *Request, r *contract.AccountHostsRequest) (any, error) {
 }
 
 type accountInspectionPayload struct {
+	Trigger     string          `json:"trigger,omitempty"`
 	Binding     *string         `json:"binding"`
 	CreatedAt   json.RawMessage `json:"createdAt,omitempty"`
 	LoginAction *string         `json:"loginAction,omitempty"`
@@ -778,12 +779,12 @@ func accountBound(q *Request, a accountRec, host string, name *string) error {
 // accountInspect: a read-only inspection command to the selected host or its inspector; the native catalogue when
 // binding is nil (account_discover), else the status of that binding (account_connect). host "" is the default host.
 func accountInspect(q *Request, accountID, host string, wanted *string) (any, error) {
-	return accountInspectMode(q, accountID, host, wanted, "")
+	return accountInspectMode(q, accountID, host, wanted, "", "")
 }
 
 // accountInspectMode: accountInspect, or with mode "login" the start of the binding's login on the host (the owner's
 // Sign in on System › Access): the host reports the CLI's sign-in link and code.
-func accountInspectMode(q *Request, accountID, host string, wanted *string, login string) (any, error) {
+func accountInspectMode(q *Request, accountID, host string, wanted *string, login, trigger string) (any, error) {
 	catalogue := wanted == nil
 	a, err := accountGet(q, accountID)
 	if err != nil {
@@ -827,7 +828,7 @@ func accountInspectMode(q *Request, accountID, host string, wanted *string, logi
 	if login != "" {
 		mode = login
 	}
-	return queueAccountInspection(q, a, *h, binding, mode, "")
+	return queueAccountInspection(q, a, *h, binding, mode, trigger)
 }
 
 func queueAccountInspection(q *Request, a accountRec, h accountHost, binding *string, mode, trigger string) (any, error) {
@@ -840,7 +841,7 @@ func queueAccountInspection(q *Request, a accountRec, h accountHost, binding *st
 		return nil, err
 	}
 	for _, x := range olds {
-		if x.HostID != host || !sameText(x.Binding, binding) || mode == "login" {
+		if x.HostID != host || !sameText(x.Binding, binding) || mode == "login" && x.Trigger != loginCoverageSource {
 			continue
 		}
 		if x.Mode != mode && (trigger != accountAuthWatchdog || x.Mode != "login") {
@@ -866,7 +867,7 @@ func queueAccountInspection(q *Request, a accountRec, h accountHost, binding *st
 	}
 	action := "Read-only inspection; no authentication changes. Await host result, then explicit login handoff only if needed."
 	r := accountInspectionRec{ID: newID(), AccountID: a.ID, HostID: host, ExecutionID: id,
-		accountInspectionPayload: accountInspectionPayload{Binding: binding, CreatedAt: jsonBytes(nowMs()), LoginAction: &action, Mode: mode}}
+		accountInspectionPayload: accountInspectionPayload{Binding: binding, CreatedAt: jsonBytes(nowMs()), LoginAction: &action, Mode: mode, Trigger: trigger}}
 	return r, q.db().AccountInspectionPut(q.ctx(), db.AccountInspectionPutParams{
 		ID:          r.ID,
 		AccountID:   &r.AccountID,

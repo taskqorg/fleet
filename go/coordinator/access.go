@@ -471,6 +471,7 @@ func accessConnection(c apiConnection, keys []connKey, call db.AccessLastCallsRo
 		g = accessGuide{group: contract.AccessGroupService, label: c.Provider}
 	}
 	active, problem, credits := 0, "", false
+	evidenceAt := call.HealthStartedAt
 	for _, k := range keys {
 		if k.State == "active" {
 			active++
@@ -482,6 +483,7 @@ func accessConnection(c apiConnection, keys []connKey, call db.AccessLastCallsRo
 		if k.State != "active" || k.Problem == nil || (active == 1 && k.Problem.At <= call.OkStartedAt) {
 			continue
 		}
+		evidenceAt = max(evidenceAt, k.Problem.At)
 		problem = fmt.Sprintf("Key %s: HTTP %d", k.Fingerprint, k.Problem.Status)
 		if creditStatus(k.Problem.Status) {
 			problem, credits = fmt.Sprintf("Key %s: the plan's credits are used up (HTTP %d)", k.Fingerprint, k.Problem.Status), true
@@ -531,6 +533,7 @@ func accessConnection(c apiConnection, keys []connKey, call db.AccessLastCallsRo
 		it.Next = &contract.AccessNext{Action: contract.AccessActionAddKey, Label: "Paste a key", Url: it.Guide.KeyUrl}
 	case c.Intake == "paused":
 		it.State, it.StateText = contract.AccessStatePaused, "Takes no new calls (intake paused)"
+	case setStaleCallHealth(&it, evidenceAt, nowMs()):
 	case problem != "" && credits:
 		it.State, it.StateText = contract.AccessStateFailing, problem
 		// Tavily's dashboard (the key page) shows the plan, the credits left and the upgrade.
@@ -602,7 +605,23 @@ func accessCallerRejection(call db.AccessLastCallsRow, cause string) string {
 	return text + " (" + cause + ")"
 }
 
+const connectionEvidenceAge = 24 * time.Hour
+
+func setStaleCallHealth(it *contract.AccessItem, evidenceAt, now int64) bool {
+	age := time.Duration(now-evidenceAt) * time.Millisecond
+	if evidenceAt <= 0 || age <= connectionEvidenceAge {
+		return false
+	}
+	it.State = contract.AccessStateUnknown
+	it.StateText = fmt.Sprintf("Unknown, last evidence %d h ago", age/time.Hour)
+	it.Next = &contract.AccessNext{Action: contract.AccessActionCheck, Label: "Check"}
+	return true
+}
+
 func setCallHealth(it *contract.AccessItem, call db.AccessLastCallsRow) {
+	if setStaleCallHealth(it, call.HealthStartedAt, nowMs()) {
+		return
+	}
 	switch call.HealthState {
 	case "succeeded":
 		it.State, it.StateText = contract.AccessStateWorks, "Works"
@@ -635,7 +654,7 @@ func accessGrantItem(it contract.AccessItem, call db.AccessLastCallsRow, g acces
 		it.State, it.StateText = contract.AccessStateFailing, "No grant serves it. Ask for one with access_grant_ask."
 	case g.State == "ready":
 		setCallHealth(&it, call)
-		if it.State == contract.AccessStateWorks || (!split && it.State == contract.AccessStateUnknown) {
+		if it.State == contract.AccessStateWorks || (!split && it.State == contract.AccessStateUnknown && call.HealthStartedAt == 0) {
 			it.State, it.Next = contract.AccessStateWorks, nil
 			it.StateText = "Grant ready on " + g.ServerID + " (" + g.Level + ")"
 		}
@@ -1007,6 +1026,10 @@ func accessOnboardKey(q *Request, r *contract.AccessOnboardRequest) (contract.Ac
 }
 
 func accessOnboardLogin(q *Request, r *contract.AccessOnboardRequest) (contract.AccessOnboardReply, error) {
+	return accessOnboardLoginWithTrigger(q, r, "")
+}
+
+func accessOnboardLoginWithTrigger(q *Request, r *contract.AccessOnboardRequest, trigger string) (contract.AccessOnboardReply, error) {
 	var no contract.AccessOnboardReply
 	if r.AccountId == nil || r.HostId == nil || r.Binding == nil {
 		return no, fail(400, "Expected accountId, hostId and binding")
@@ -1025,7 +1048,7 @@ func accessOnboardLogin(q *Request, r *contract.AccessOnboardRequest) (contract.
 		if !canSignIn(q, a) {
 			return no, fail(403, "Only the holder or the owner starts a login")
 		}
-		if _, err := accountInspectMode(q, a.ID, h.HostId, r.Binding, "login"); err != nil {
+		if _, err := accountInspectMode(q, a.ID, h.HostId, r.Binding, "login", trigger); err != nil {
 			return no, err
 		}
 		if previous := a.binding(h.HostId, r.Binding, true); previous != nil && previous.Login != nil {

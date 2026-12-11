@@ -141,6 +141,10 @@ func reconcileUnavailableReaders(q *Request, now time.Time) (map[string]bool, er
 			}
 			continue
 		}
+		// Connection health follows the connection holder and falls back to the operator.
+		if p.Source == connectionHealthSource {
+			continue
+		}
 		ownerID := deref(p.OwnerBotID)
 		if nextBot := nextRunningDutyBot(q, duties, deref(p.ProjectID), ownerID); nextBot != "" {
 			if err := q.db().ProblemReassignOwner(q.ctx(), db.ProblemReassignOwnerParams{ID: p.ID, OwnerBotID: nextBot}); err != nil {

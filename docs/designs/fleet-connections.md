@@ -272,9 +272,15 @@ The gateway and coordinator install together through the normal release. Before 
 
 The gateway stamps new split `query-refused` records with the failure class version. Health treats that code as caller evidence only on records carrying the matching stamp. A current gateway capability cannot reclassify an unstamped historical `query-refused` as a caller rejection. `file-refused` remains failure evidence at either version. An older coordinator treats the new refusal codes as failures.
 
+Connection health evidence older than 24 hours reads `Unknown, last evidence N h ago` in Access. A service-class failure opens one connection Problem after one failed read-only confirmation when a supported probe is available. With no probe, the recorded service failure is sufficient. A subsequent success clears the Problem. The connection holder reads the Problem, with the operator as reader if the holder bot is paused. The call reply is the caller's only notification.
+
+Agent gaps use the call class. A caller-class code only becomes a `gateway-rejected` developer finding when observed from distinct callers on the same connection and tool. Placement refusal and run outcome attribution use the same classification. Call outcome attribution retains the connection and a non-secret token identifier.
+
 #### Subscription sign-in
 
 The owner or subscription holder can start a host login from **Needs you** or use **Sign in on <host>** on the host’s row in **System › Access**, including on a binding already marked ready. That action starts the vendor command and opens **Sign in · <account> · <host>** directly beneath the actions that opened it. Open the provider link in the browser. When `access_status` shows a waiting login with `needsCode`, paste the provider-issued authorization code into the one-line field below **Open** and press **Submit code**. Antigravity and Claude take a code on stdin, as do sign-in prompts that request an authorization code or use an `/oauth-callback` URL. A CLI that prints a device code for entry on the provider’s page keeps that flow. The host verifies the OAuth session with a read-only probe after sign-in and reports the result to Access. A failed CLI exit reports a short, credential-redacted diagnostic when available. No SSH, RDP or local terminal entry is required.
+
+When a coverage decision already started a waiting sign-in, Access opens its current prompt for the selected host and binding. An unbound subscription can use a discovered protected slot named for it. If no matching slot has been discovered, the action requests the host catalogue before sign-in.
 
 `access_onboard {kind: "login", accountId, hostId, binding, code}` accepts the code only from the signed-in owner or subscription holder. Agents, machines and other people receive 403. Without a matching active attempt waiting for input, the call returns 409. A caller can supply the prompt’s `startedAt` to prevent a stale form from submitting to a newer attempt.
 

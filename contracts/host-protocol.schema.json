@@ -350,6 +350,7 @@
         "state": {"type": "string", "$comment": "waiting (link shown, CLI waiting), signed-in (the CLI ended without an error), failed"},
         "url": {"type": "string"},
         "code": {"type": "string"},
+        "fromCoverage": {"type": "boolean", "$comment": "Set by the coordinator when the login was launched by the coverage decision."},
         "needsCode": {"type": "boolean"},
         "text": {"type": "string", "$comment": "The CLI's last lines, at most 500 characters, without terminal escapes."},
         "startedAt": {"type": "integer"}

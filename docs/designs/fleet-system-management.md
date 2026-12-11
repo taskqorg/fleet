@@ -208,6 +208,8 @@ Reconciliation preserves the current stall occurrence and its admitted passes wh
 | Cause | Source | Fires | Built |
 |---|---|---|---|
 | `host:<id>:{offline,trust,paused,holder}`, `subscription:<id>:not-taken`, `placement:<host>:<harness>`, `budget:<id>:reached` | dispatch | queued work has no candidate | built |
+| `problem:connection-health:<connection>` | connection health | A service-class failure confirmed by one available probe opens a Problem for the holder or the operator if the holder bot is paused. A success clears it. | built |
+| `problem:login-coverage:<host>:<harness>` | work allocation B13 | Ten minutes without a usable login while an eligible subscription can sign in. Two clean checks clear it. The duty bot offers sign-in and leave empty until reset. | built |
 | `placement-defect:<resource>:<code>` | placement defect producer | defect-class refusal persists 5 min on a resource while work is queued/refused. Coordinator startup restores open causes from Problems. A successful start or readiness pass closes the affected Problems as `cleared` and appends the observation to the note. Fleet's GitHub App forge defects require publishing route readiness. A returning `host_forge` refusal reopens only a Problem belonging to the same project. `only_person` defects are `critical` (owner decision, 2026-12-09) | built |
 | `problem:subscription:<id>:{limit,paused,not-ready,refused}` | [digest rule `subscription-stall`](fleet-telemetry.md#6-rules) | a subscription cause blocks queued work without a candidate | built |
 | `update:<host>:<version>` | direct: refused or failed update in a poll | at once | built |

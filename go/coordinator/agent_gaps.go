@@ -149,6 +149,8 @@ func gapFamilyOf(class string) string { f, _, _ := strings.Cut(class, ":"); retu
 // error code.
 type gapFailure struct {
 	Source, Tool, Connection, Text string
+	repeatedCaller                 bool
+	classVersion                   int64
 }
 
 // classify answers the failure's class and decisive line; ok is false when it is no gap (a skip rule, or a shell
@@ -157,6 +159,31 @@ func (r *gapRules) classify(f gapFailure) (class, line string, ok bool) {
 	if f.Source == "agent" && f.Tool == "agent_tool_result" && (f.Connection == "" || f.Connection == "fleet") &&
 		strings.Contains(f.Text, "Outcome unknown; inspect this request again.") {
 		return "", "", false // a pending local lookup observes the original request
+	}
+	if f.Source == "gateway" {
+		tool := gapKey(f.Connection) + "/" + gapKey(f.Tool)
+		switch contract.RecordedCallClass(f.Text, f.classVersion) {
+		case contract.CallCaller:
+			if f.repeatedCaller {
+				return "gateway-rejected:" + tool, f.Text, true
+			}
+			return "", "", false
+		case contract.CallService:
+			if f.Text == "provider-429" || f.Text == "http-429" {
+				return "gateway-quota", f.Text, true
+			}
+			return "gateway-provider-down:" + gapKey(f.Connection), f.Text, true
+		case contract.CallKey:
+			switch f.Text {
+			case "provider-432", "http-432", "provider-433", "http-433":
+				return "gateway-quota", f.Text, true
+			}
+			return "mcp-refused:" + tool, f.Text, true
+		case contract.CallNotEvidence:
+			return "", "", false
+		default:
+			return "other", decisiveLine(f.Text), true
+		}
 	}
 	shell := f.Source == "agent" && r.shell.MatchString(f.Tool)
 	for _, x := range r.Rules {
@@ -583,11 +610,11 @@ func raiseRunGap(q *Request, e db.Execution, class, text, detail string) error {
 
 // recordCallGap writes the gap of one failed gateway call (id its tool_run row): on the agent run that made it
 // (parent), else on the call's own row.
-func recordCallGap(q *Request, r *gapRules, id string, parent *string, projectID *string, at pgtype.Timestamptz, tool, connection, code string) (bool, error) {
+func recordCallGap(q *Request, r *gapRules, id string, parent *string, projectID *string, at pgtype.Timestamptz, f gapFailure) (bool, error) {
 	if !at.Valid {
 		return false, nil
 	}
-	class, line, ok := r.classify(gapFailure{Source: "gateway", Tool: tool, Connection: connection, Text: code})
+	class, line, ok := r.classify(f)
 	if !ok {
 		return false, nil
 	}
@@ -602,10 +629,10 @@ func recordCallGap(q *Request, r *gapRules, id string, parent *string, projectID
 		}
 	}
 	if line == "" {
-		line = code
+		line = f.Text
 	}
 	err := q.db().AgentGapPut(q.ctx(), db.AgentGapPutParams{ID: id, ExecutionID: owner, ProjectID: projectID, Source: "gateway", At: at,
-		Class: class, Family: gapFamilyOf(class), Tool: connection + "/" + tool, Line: line, Rules: r.digest})
+		Class: class, Family: gapFamilyOf(class), Tool: f.Connection + "/" + f.Tool, Line: line, Rules: r.digest})
 	return err == nil, err
 }
 
@@ -655,9 +682,44 @@ func ingestCallGap(q *Request, id string, parent, projectID *string, startedAt *
 		}
 		at = gapTime(recorded)
 	}
-	code := firstString(deref(l.ErrorCode), string(l.Outcome))
-	_, err = recordCallGap(q, r, id, parent, projectID, at, l.Tool, l.Connection, code)
-	return err
+	f := gapFailure{Source: "gateway", Tool: l.Tool, Connection: l.Connection, Text: firstString(deref(l.ErrorCode), string(l.Outcome)), classVersion: deref64(l.CallFailureClasses)}
+	if contract.RecordedCallClass(f.Text, f.classVersion) != contract.CallCaller {
+		_, err = recordCallGap(q, r, id, parent, projectID, at, f)
+		return err
+	}
+	from := at.Time.UTC().Truncate(24*time.Hour).AddDate(0, 0, -(r.Finding.Days - 1))
+	rows, err := q.db().AgentGapRepeatedCalls(q.ctx(), db.AgentGapRepeatedCallsParams{
+		Connection: f.Connection, Tool: f.Tool, Code: f.Text, ClassVersion: contract.CallFailureClassesVersion, Since: gapTime(from),
+		GapClass: "gateway-rejected:" + gapKey(f.Connection) + "/" + gapKey(f.Tool),
+	})
+	if err != nil {
+		return err
+	}
+	first := ""
+	for _, row := range rows {
+		f.repeatedCaller = f.repeatedCaller || first != "" && row.Caller != "" && first != row.Caller
+		first = firstString(first, row.Caller)
+	}
+	if !f.repeatedCaller {
+		return nil
+	}
+	for _, row := range rows {
+		if row.Categorized {
+			continue
+		}
+		if _, err := recordCallGap(q, r, row.ID, row.ParentExecutionID, row.ProjectID, gapTime(row.OccurredAt), f); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func storedGatewayFailure(c db.AgentGapFailedCallsRow) gapFailure {
+	f := gapFailure{Source: "gateway", Tool: c.Tool, Connection: c.Connection, Text: firstString(c.ErrorCode, c.Outcome)}
+	if c.ClassStamped {
+		f.classVersion = contract.CallFailureClassesVersion
+	}
+	return f
 }
 
 // ---- reclassification ----
@@ -742,12 +804,31 @@ func reclassifyGaps(ctx context.Context, a *App, q *Request, days int) (contract
 		if _, err := q.db().AgentGapsClearGateway(q.ctx(), since); err != nil {
 			return err
 		}
-		calls, err := q.db().AgentGapFailedCalls(q.ctx(), since)
+		calls, err := q.db().AgentGapFailedCalls(q.ctx(), db.AgentGapFailedCallsParams{Since: since, ClassVersion: contract.CallFailureClassesVersion})
 		if err != nil {
 			return err
 		}
+		type callGroup struct{ connection, tool, code string }
+		type callerGroup struct {
+			first    string
+			repeated bool
+		}
+		groups := map[callGroup]callerGroup{}
 		for _, c := range calls {
-			wrote, err := recordCallGap(q, r, c.ID, c.ParentExecutionID, c.ProjectID, c.OccurredAt, c.Tool, c.Connection, firstString(c.ErrorCode, c.Outcome))
+			f := storedGatewayFailure(c)
+			if c.Caller == "" || contract.RecordedCallClass(f.Text, f.classVersion) != contract.CallCaller {
+				continue
+			}
+			key := callGroup{f.Connection, f.Tool, f.Text}
+			group := groups[key]
+			group.repeated = group.repeated || group.first != "" && group.first != c.Caller
+			group.first = firstString(group.first, c.Caller)
+			groups[key] = group
+		}
+		for _, c := range calls {
+			f := storedGatewayFailure(c)
+			f.repeatedCaller = groups[callGroup{f.Connection, f.Tool, f.Text}].repeated
+			wrote, err := recordCallGap(q, r, c.ID, c.ParentExecutionID, c.ProjectID, c.OccurredAt, f)
 			if err != nil {
 				return err
 			}

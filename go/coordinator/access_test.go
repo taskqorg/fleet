@@ -374,7 +374,7 @@ func TestAccessGrantItem(t *testing.T) {
 func TestAccessCallerFailuresDoNotChangeHealth(t *testing.T) {
 	c := apiConnection{Name: "tavily", Provider: "tavily"}
 	active := connKey{State: "active"}
-	keyProblem := connKey{State: "active", Problem: &keyProblem{Status: 401, At: 10}}
+	keyProblem := connKey{State: "active", Problem: &keyProblem{Status: 401, At: nowMs()}}
 	for _, tc := range []struct {
 		name, health, code string
 		key                connKey

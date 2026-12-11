@@ -613,14 +613,15 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 // --- Tool dispatch and attribution ---
 
 type hubToolOutcome struct {
-	callID     string
-	connection string
-	projectID  *string
-	status     int64
-	outcome    contract.CallOutcome
-	errorCode  *string
-	result     any
-	noTruncate bool
+	callID       string
+	classVersion *int64
+	connection   string
+	projectID    *string
+	status       int64
+	outcome      contract.CallOutcome
+	errorCode    *string
+	result       any
+	noTruncate   bool
 }
 
 func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAuthContext, sessionID, tool string, rawArgs json.RawMessage) (hubCallResult, *hubRPCError) {
@@ -686,23 +687,28 @@ func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessio
 	}
 	endedAtMs := startedAtMs + ms
 	data := callData{
-		Tool:              tool,
-		Connection:        out.connection,
-		Outcome:           out.outcome,
-		ErrorCode:         out.errorCode,
-		Status:            out.status,
-		DirectedBy:        &auth.person.Email,
-		StartedAt:         startedAtMs,
-		Ms:                ms,
-		AgentConnectionID: &auth.connID,
-		McpSessionID:      mcpSess,
-		ClientClaim:       claim,
+		Tool:               tool,
+		CallFailureClasses: out.classVersion,
+		TokenID:            optStr(auth.runTokenID),
+		Connection:         out.connection,
+		Outcome:            out.outcome,
+		ErrorCode:          out.errorCode,
+		Status:             out.status,
+		DirectedBy:         &auth.person.Email,
+		StartedAt:          startedAtMs,
+		Ms:                 ms,
+		AgentConnectionID:  &auth.connID,
+		McpSessionID:       mcpSess,
+		ClientClaim:        claim,
+	}
+	if state == "failed" && out.callID != "" {
+		data.OutcomeClass = contract.RecordedCallClass(deref(out.errorCode), deref64(out.classVersion))
 	}
 	return a.store.Write(ctx, nil, []string{"agent-conn:" + auth.connID}, func(q *Request) error {
 		if err := q.db().AgentConnectionTouch(q.ctx(), auth.connID); err != nil {
 			return err
 		}
-		_, err := insertExecution(q, callExecution{
+		inserted, err := insertExecution(q, callExecution{
 			ID:         id,
 			Kind:       "tool_run",
 			State:      state,
@@ -712,7 +718,12 @@ func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessio
 			EndedAt:    &endedAtMs,
 			Data:       data,
 		})
-		return err
+		if err != nil || !inserted || state != "failed" || out.callID == "" {
+			return err
+		}
+		return ingestCallGap(q, id, nil, out.projectID, &startedAtMs, contract.CallLine{
+			Tool: tool, Connection: out.connection, ErrorCode: out.errorCode, Outcome: out.outcome, CallFailureClasses: out.classVersion,
+		})
 	})
 }
 
@@ -1165,12 +1176,13 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 	}
 	line := gatewayCall(ctx, tok, connName, tool, gwArgs, true)
 	out := hubToolOutcome{
-		callID:     line.CallId,
-		connection: connName,
-		projectID:  &pid,
-		status:     line.Status,
-		outcome:    line.Outcome,
-		errorCode:  line.ErrorCode,
+		callID:       line.CallId,
+		classVersion: line.CallFailureClasses,
+		connection:   connName,
+		projectID:    &pid,
+		status:       line.Status,
+		outcome:      line.Outcome,
+		errorCode:    line.ErrorCode,
 	}
 	if line.Outcome != contract.CallOutcomeOk {
 		msg := firstString(deref(line.ErrorCode), string(line.Outcome))
@@ -1300,12 +1312,13 @@ func (a *App) dispatchHubBugsinkTool(ctx context.Context, auth *hubAuthContext, 
 	}
 	line := gatewayCall(ctx, tok, bugsinkConn, gwTool, gwArgs, true)
 	out := hubToolOutcome{
-		callID:     line.CallId,
-		connection: bugsinkConn,
-		projectID:  &pid,
-		status:     line.Status,
-		outcome:    line.Outcome,
-		errorCode:  line.ErrorCode,
+		callID:       line.CallId,
+		classVersion: line.CallFailureClasses,
+		connection:   bugsinkConn,
+		projectID:    &pid,
+		status:       line.Status,
+		outcome:      line.Outcome,
+		errorCode:    line.ErrorCode,
 	}
 	if line.Outcome != contract.CallOutcomeOk {
 		return out, fail(int(max(line.Status, 502)), "Bugsink call failed")

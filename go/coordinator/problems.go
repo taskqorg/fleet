@@ -752,6 +752,13 @@ func problemOutNamed(q *Request, p db.Problem, owners map[string]problemOwnerCac
 		OwnerBotId: p.OwnerBotID, Note: p.Note, Work: p.Work, QuestionId: p.QuestionID, Count: int64(p.Count),
 		Reopened: int64(p.Reopened), OpenedAt: p.OpenedAt.UTC().Format(time.RFC3339Nano), SeenAt: p.SeenAt.UTC().Format(time.RFC3339Nano),
 		PhaseAt: p.PhaseAt.UTC().Format(time.RFC3339Nano), ClosedAt: formatTimePtr(p.ClosedAt), CloseReason: p.CloseReason}
+	if p.Source == connectionHealthSource && p.OwnerBotID == nil {
+		reader := rawObject(recOf(json.RawMessage(p.Data))).text("reader")
+		if reader != "" && reader == ownerEmail(q) {
+			reader = "Operator"
+		}
+		out.OwnerName = optStr(reader)
+	}
 	if p.Rule == indexCoverageRule && !fullAccess(q.person) {
 		out.Data = nil
 		if data, err := openObject(p.Data); err == nil {
@@ -1031,6 +1038,9 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	}
 	if p.Source == readerWatchSource {
 		return contract.ProblemEscalateReply{}, fail(409, "Reader-watch problems never escalate to an owner question")
+	}
+	if p.Source == loginCoverageSource {
+		return askLoginCoverage(q, p, session)
 	}
 	if r.SiteAccessTargets != nil {
 		return askProblemSiteAccess(q, p, r, session)

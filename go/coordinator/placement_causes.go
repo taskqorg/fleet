@@ -37,6 +37,7 @@ type RefusalCode string
 
 const (
 	// Passing causes: transient conditions that clear on their own.
+	RefusalConnectionPassing               RefusalCode = "connection_passing"
 	RefusalHostOffline                     RefusalCode = "host_offline"
 	RefusalHostUpdating                    RefusalCode = "host_updating"
 	RefusalHostOverloaded                  RefusalCode = "host_overloaded"
@@ -48,6 +49,7 @@ const (
 	RefusalHostAntigravitySandboxMeasuring RefusalCode = "host_antigravity_sandbox_measuring"
 
 	// Intended setting causes: explicit configuration or trust boundaries.
+	RefusalConnectionCaller               RefusalCode = "connection_caller"
 	RefusalPlacementOnlyHost              RefusalCode = "placement_only_host"
 	RefusalPlacementOnlySubscription      RefusalCode = "placement_only_subscription"
 	RefusalHostDesignPlatform             RefusalCode = "host_design_platform"
@@ -97,6 +99,7 @@ type RefusalCauseDef struct {
 
 var refusalRegistryList = []RefusalCauseDef{
 	// Passing
+	{Code: RefusalConnectionPassing, Class: ClassPassing},
 	{Code: RefusalHostOffline, Class: ClassPassing},
 	{Code: RefusalHostUpdating, Class: ClassPassing},
 	{Code: RefusalHostOverloaded, Class: ClassPassing},
@@ -108,6 +111,7 @@ var refusalRegistryList = []RefusalCauseDef{
 	{Code: RefusalHostAntigravitySandboxMeasuring, Class: ClassPassing},
 
 	// Intended settings
+	{Code: RefusalConnectionCaller, Class: ClassIntendedSetting},
 	{Code: RefusalPlacementOnlyHost, Class: ClassIntendedSetting},
 	{Code: RefusalPlacementOnlySubscription, Class: ClassIntendedSetting},
 	{Code: RefusalHostDesignPlatform, Class: ClassIntendedSetting},
@@ -353,6 +357,23 @@ func (p *PlacementDefectProducer) ClearResource(resource, excludedCause string) 
 // to its RefusalCode and resource.
 func ClassifyCauseString(cause string) (RefusalCode, string) {
 	switch {
+	case strings.HasPrefix(cause, "connection:"):
+		name, code, ok := strings.Cut(strings.TrimPrefix(cause, "connection:"), ":")
+		if !ok || name == "" {
+			return "", ""
+		}
+		resource := "connection:" + name
+		switch contract.CallErrorClass(code) {
+		case contract.CallCaller:
+			return RefusalConnectionCaller, resource
+		case contract.CallService, contract.CallNotEvidence:
+			return RefusalConnectionPassing, resource
+		case contract.CallKey:
+			return RefusalHostConnection, resource
+		default:
+			return "", ""
+		}
+
 	case cause == contract.ForgePermissionDenied:
 		return RefusalForgePermissionDenied, "forge"
 	case cause == "placement:only:host":

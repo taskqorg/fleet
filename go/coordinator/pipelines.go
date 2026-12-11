@@ -1018,6 +1018,9 @@ func runAnswerAfter(q *Request, id string) error {
 		return fmt.Errorf("question %s: invalid record", id)
 	}
 	data := json.RawMessage(r.Data)
+	if handled, err := answerLoginCoverage(q, id, deref(r.Answer), rawObject(recOf(data))); handled || err != nil {
+		return err
+	}
 	_, directDeliveryReply := deliveryAuthorityOf(data)
 	if err := problemAnswerAfter(q, id, data, !directDeliveryReply); err != nil {
 		return err

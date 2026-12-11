@@ -82,11 +82,11 @@ func TestAgentGapRules(t *testing.T) {
 		{gapFailure{Source: "agent", Tool: "result", Text: `{"type":"result","subtype":"error_max_turns"}`}, "", ""},
 		{gapFailure{Source: "agent", Tool: "turn.failed", Text: "The 'gpt-6.2-sol' model is not supported when using Codex"}, "model-unsupported", "The 'gpt-6.2-sol' model is not supported when using Codex"},
 		{gapFailure{Source: "gateway", Tool: "web_search", Connection: "tavily", Text: "provider-432"}, "gateway-quota", "provider-432"},
-		{gapFailure{Source: "gateway", Tool: "commit_status", Connection: "github", Text: "unknown-tool"}, "gateway-unknown-tool", "unknown-tool"},
-		{gapFailure{Source: "gateway", Tool: "pull_get", Connection: "github", Text: "not-granted"}, "mcp-refused:github/pull_get", "not-granted"},
-		{gapFailure{Source: "gateway", Tool: "issue_get", Connection: "youtrack", Text: "provider-404"}, "gateway-rejected:youtrack/issue_get", "provider-404"},
+		{gapFailure{Source: "gateway", Tool: "commit_status", Connection: "github", Text: "unknown-tool"}, "", ""},
+		{gapFailure{Source: "gateway", Tool: "pull_get", Connection: "github", Text: "not-granted"}, "", ""},
+		{gapFailure{Source: "gateway", Tool: "issue_get", Connection: "youtrack", Text: "provider-404", repeatedCaller: true}, "gateway-rejected:youtrack/issue_get", "provider-404"},
 		{gapFailure{Source: "gateway", Tool: "x", Connection: "y", Text: "caller-cancelled"}, "", ""},
-		{gapFailure{Source: "gateway", Tool: "x", Connection: "y", Text: "secret-found"}, "other", "secret-found"},
+		{gapFailure{Source: "gateway", Tool: "x", Connection: "y", Text: "secret-found"}, "", ""},
 		// Dispatch: a queued run no host can take until a setting changes (2026-11-26, a DAM turn on a broken glab login).
 		{gapFailure{Source: "dispatch", Tool: "forge", Text: "project forge connection unavailable on owner-mac"}, "auth-unready", "project forge connection unavailable on owner-mac"},
 		{gapFailure{Source: "dispatch", Tool: "roots", Text: "project files not under FLEET_PROJECT_ROOTS of windows"}, "placement-blocked:roots", "project files not under FLEET_PROJECT_ROOTS of windows"},
@@ -285,7 +285,7 @@ func TestAgentGapQueries(t *testing.T) {
 	if err != nil || len(evs) != 1 || evs[0].ID != "event:x1:1" {
 		t.Fatalf("failed events %+v %v", evs, err)
 	}
-	calls, err := q.AgentGapFailedCalls(ctx, since)
+	calls, err := q.AgentGapFailedCalls(ctx, db.AgentGapFailedCallsParams{Since: since, ClassVersion: contract.CallFailureClassesVersion})
 	if err != nil || len(calls) != 1 || calls[0].ErrorCode != "unknown-tool" || deref(calls[0].ParentExecutionID) != "x1" {
 		t.Fatalf("failed calls %+v %v", calls, err)
 	}

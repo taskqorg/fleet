@@ -36,10 +36,12 @@ export function useProblemPhaseUpdate(refresh: () => Promise<unknown>, focusAfte
   return { busy, error, update };
 }
 
+const hasProblemReader = (p: ProblemRow) => !!(p.ownerBotId || p.ownerName);
+
 /** A problem's phase in words and tone (status words, never codes). */
 export function phaseOf(p: ProblemRow, showMissingOwner = true): { text: string; tone: Tone } {
   if (p.phase === 'snoozed') return { text: 'Snoozed', tone: 'neutral' };
-  if (showMissingOwner && !p.ownerBotId) return { text: 'No owner', tone: 'danger' };
+  if (showMissingOwner && !hasProblemReader(p)) return { text: 'No owner', tone: 'danger' };
   switch (p.phase) {
     case 'stuck': return { text: 'Stuck', tone: 'attention' };
     case 'working': return { text: 'Agent working', tone: 'running' };
@@ -55,12 +57,12 @@ type Group = { id: string; label: string; tone: Tone; rows: ProblemRow[] };
 function groupsOf(active: readonly ProblemRow[], snoozed: ProblemRow[]): Group[] {
   const g = (id: string, label: string, tone: Tone, f: (p: ProblemRow) => boolean): Group => ({ id, label, tone, rows: active.filter(f) });
   return [
-    g('stuck', 'Stuck', 'attention', p => !!p.ownerBotId && p.phase === 'stuck'),
-    g('unowned', 'Without owner', 'danger', p => !p.ownerBotId),
+    g('stuck', 'Stuck', 'attention', p => hasProblemReader(p) && p.phase === 'stuck'),
+    g('unowned', 'Without owner', 'danger', p => !hasProblemReader(p)),
     g('working', 'Agent working', 'running', p => !!p.ownerBotId && (p.phase === 'working' || p.phase === 'review')),
-    g('escalated', 'Asked you', 'attention', p => !!p.ownerBotId && p.phase === 'escalated'),
-    g('watching', 'Watching', 'neutral', p => !!p.ownerBotId && p.phase === 'watching'),
-    g('new', 'New', 'neutral', p => !!p.ownerBotId && p.phase === 'new'),
+    g('escalated', 'Asked you', 'attention', p => hasProblemReader(p) && p.phase === 'escalated'),
+    g('watching', 'Watching', 'neutral', p => hasProblemReader(p) && p.phase === 'watching'),
+    g('new', 'New', 'neutral', p => hasProblemReader(p) && p.phase === 'new'),
     { id: 'snoozed', label: 'Snoozed', tone: 'neutral', rows: snoozed } satisfies Group,
   ].filter(x => x.rows.length > 0);
 }
@@ -207,7 +209,7 @@ function ProblemDetail(props: { p: ProblemRow; onClose?: () => void; reload: () 
       <Show when={conv()} fallback={
         <DetailSection title="Conversation">
           <p class="muted">{p().text}</p>
-          <Show when={p().ownerBotId && p().state === 'open'} fallback={<p class="muted">{p().state === 'closed' ? 'Closed: nothing to tell its bot.' : 'Give a bot the problems duty and it takes this one.'}</p>}>
+          <Show when={p().ownerBotId && p().state === 'open'} fallback={<p class="muted">{p().state === 'closed' ? 'Closed: nothing to tell its bot.' : p().ownerName ? 'Assigned to ' + p().ownerName + '.' : 'Give a bot the problems duty and it takes this one.'}</p>}>
             <Composer placeholder={`Tell ${p().ownerName ?? 'the bot'}…`} disabledReason={busy() ? 'Sending' : undefined} draftKey={`problem:${p().id}`} onSend={send} />
           </Show>
         </DetailSection>

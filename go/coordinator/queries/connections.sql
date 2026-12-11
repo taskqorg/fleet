@@ -216,6 +216,7 @@ LEFT JOIN LATERAL (
    CROSS JOIN LATERAL (SELECT coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code) ec
    WHERE s.connection=c.name AND s.kind='tool_run'
     AND (s.state='succeeded' OR (s.state IN ('failed', 'cancelled')
+     AND (NOT @service_only::boolean OR ec.code = ANY(@service_codes::text[]) OR starts_with(ec.code, 'access-'))
      AND NOT coalesce((CASE WHEN ec.code = 'query-refused' AND e.data->'callFailureClasses' IS DISTINCT FROM to_jsonb(@failure_classes::bigint)
      THEN 'legacy-query-refused' ELSE ec.code END), '') = ANY(@non_health_codes::text[])))
    ORDER BY s.started_at DESC,s.execution_id COLLATE "C" DESC LIMIT 1)

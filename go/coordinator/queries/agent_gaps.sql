@@ -56,9 +56,22 @@ ORDER BY seq;
 -- Failed gateway calls since since: the tool_run rows spool ingest wrote (connection_ingest.go).
 SELECT id, parent_execution_id, project_id, coalesce(started_at, updated_at)::timestamptz AS occurred_at,
   coalesce(data->>'tool', '')::text AS tool, coalesce(data->>'connection', '')::text AS connection,
-  coalesce(data->>'errorCode', '')::text AS error_code, coalesce(data->>'outcome', '')::text AS outcome
+  coalesce(data->>'errorCode', '')::text AS error_code, coalesce(data->>'outcome', '')::text AS outcome,
+  ((data->'callFailureClasses' = to_jsonb(@class_version::bigint)) IS TRUE)::boolean AS class_stamped,
+  coalesce(profile_id, system_actor, data->>'agentConnectionId', data->>'tokenName', directed_by, '')::text AS caller
 FROM execution
 WHERE kind = 'tool_run' AND state = 'failed' AND coalesce(started_at, updated_at) >= @since::timestamptz;
+
+-- name: AgentGapRepeatedCalls :many
+SELECT e.id, e.parent_execution_id, e.project_id, s.started_at AS occurred_at,
+  coalesce(e.profile_id, e.system_actor, e.data->>'agentConnectionId', e.data->>'tokenName', e.directed_by, '')::text AS caller,
+  EXISTS (SELECT 1 FROM agent_gap g WHERE g.id = e.id AND g.class = @gap_class::text) AS categorized
+FROM execution_spend s JOIN execution e ON e.id = s.execution_id
+WHERE s.connection = @connection::text AND s.kind = 'tool_run' AND s.state = 'failed'
+  AND s.started_at >= @since::timestamptz AND e.data->>'tool' = @tool::text
+  AND e.data->>'errorCode' = @code::text
+  AND (@code <> 'query-refused' OR e.data->'callFailureClasses' = to_jsonb(@class_version::bigint))
+ORDER BY s.started_at DESC;
 
 -- name: AgentGapLegacyCallTime :one
 -- The durable fallback used by the rebuild, for a newly ingested call with no start time.

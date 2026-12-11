@@ -153,12 +153,13 @@ func (v *AccountLoginDelivery) Validate() error {
 
 // AccountLoginPrompt: A login the owner started on this host (inspection mode login): the vendor CLI's sign-in link and code as it printed them, for the owner to open; the CLI keeps waiting on the host until the sign-in completes or 15 minutes pass. Fleet never sees the password; code is a device code the CLI printed for entry on the provider page. needsCode asks the person to send the provider-issued authorization code back to the CLI.
 type AccountLoginPrompt struct {
-	Code      *string `json:"code,omitempty"`
-	NeedsCode *bool   `json:"needsCode,omitempty"`
-	StartedAt int64   `json:"startedAt"`
-	State     string  `json:"state"`
-	Text      *string `json:"text,omitempty"`
-	Url       *string `json:"url,omitempty"`
+	Code         *string `json:"code,omitempty"`
+	FromCoverage *bool   `json:"fromCoverage,omitempty"`
+	NeedsCode    *bool   `json:"needsCode,omitempty"`
+	StartedAt    int64   `json:"startedAt"`
+	State        string  `json:"state"`
+	Text         *string `json:"text,omitempty"`
+	Url          *string `json:"url,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

@@ -350,6 +350,8 @@ type callData struct {
 	Phase                   *contract.CallPhase    `json:"phase,omitempty"`
 	Detail                  *string                `json:"detail,omitempty"` // project access: what the call read (audit)
 	UploadAccounted         bool                   `json:"uploadAccounted,omitempty"`
+	OutcomeClass            contract.CallClass     `json:"outcomeClass,omitempty"`
+	TokenID                 *string                `json:"tokenId,omitempty"`
 	TokenName               *string                `json:"tokenName,omitempty"`
 	PipelineRunID           *string                `json:"pipelineRunId,omitempty"`
 	AgentConnectionID       *string                `json:"agentConnectionId,omitempty"`
@@ -404,7 +406,10 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	}
 	data := callData{Tool: l.Tool, Connection: l.Connection, Outcome: l.Outcome, ErrorCode: l.ErrorCode, CallFailureClasses: l.CallFailureClasses, Status: l.Status, RetriedAfterStatus: l.RetriedAfterStatus,
 		KeyFingerprint: l.KeyFingerprint, Usage: l.Usage, DirectedBy: t.DirectedBy, StartedAt: l.StartedAt, Ms: l.Ms, Transfer: l.Transfer,
-		Phase: l.Phase, TokenName: t.Personal, PipelineRunID: t.PipelineRunID, Detail: l.Detail}
+		Phase: l.Phase, TokenID: &t.ID, TokenName: t.Personal, PipelineRunID: t.PipelineRunID, Detail: l.Detail}
+	if state == "failed" {
+		data.OutcomeClass = contract.RecordedCallClass(deref(l.ErrorCode), deref64(l.CallFailureClasses))
+	}
 	if l.Phase != nil && *l.Phase == contract.CallPhaseCompleted && isUpload(l) {
 		data.UploadAccounted = true
 	}

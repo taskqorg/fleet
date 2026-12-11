@@ -185,15 +185,16 @@ LEFT JOIN LATERAL (
    CROSS JOIN LATERAL (SELECT coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code) ec
    WHERE s.connection=c.name AND s.kind='tool_run'
     AND (s.state='succeeded' OR (s.state IN ('failed', 'cancelled')
+     AND (NOT $4::boolean OR ec.code = ANY($5::text[]) OR starts_with(ec.code, 'access-'))
      AND NOT coalesce((CASE WHEN ec.code = 'query-refused' AND e.data->'callFailureClasses' IS DISTINCT FROM to_jsonb($2::bigint)
-     THEN 'legacy-query-refused' ELSE ec.code END), '') = ANY($4::text[])))
+     THEN 'legacy-query-refused' ELSE ec.code END), '') = ANY($6::text[])))
    ORDER BY s.started_at DESC,s.execution_id COLLATE "C" DESC LIMIT 1)
   UNION ALL
   (SELECT r.id,'succeeded',NULL,r.started_at,(extract(epoch FROM r.started_at)*1000)::bigint,NULL
    FROM tool_call_receipt r WHERE r.connection=c.name
    ORDER BY r.started_at DESC,r.id COLLATE "C" DESC LIMIT 1)
  ) x ORDER BY x.started_at DESC,x.id COLLATE "C" DESC LIMIT 1
-) h ON $5::boolean
+) h ON $7::boolean
 LEFT JOIN LATERAL (
  SELECT x.started_ms FROM (
   (SELECT e.id,(e.data->>'startedAt')::bigint AS started_ms,s.started_at
@@ -213,6 +214,8 @@ type AccessLastCallsParams struct {
 	CallerCodes    []string
 	FailureClasses int64
 	Names          []string
+	ServiceOnly    bool
+	ServiceCodes   []string
 	NonHealthCodes []string
 	Split          bool
 }
@@ -242,6 +245,8 @@ func (q *Queries) AccessLastCalls(ctx context.Context, arg AccessLastCallsParams
 		arg.CallerCodes,
 		arg.FailureClasses,
 		arg.Names,
+		arg.ServiceOnly,
+		arg.ServiceCodes,
 		arg.NonHealthCodes,
 		arg.Split,
 	)

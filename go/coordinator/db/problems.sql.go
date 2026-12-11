@@ -229,6 +229,25 @@ func (q *Queries) CancelledDeliveryRecoveryProblems(ctx context.Context, arg Can
 	return items, nil
 }
 
+const connectionProblemReaderSet = `-- name: ConnectionProblemReaderSet :exec
+UPDATE problem SET owner_bot_id = $1::text,
+ data = jsonb_set(data, '{reader}', to_jsonb($2::text), true),
+ woken_at = NULL,
+ wake_reason = CASE WHEN $1::text IS NOT NULL AND phase <> 'snoozed' THEN 'changed' END
+WHERE id = $3 AND state = 'open'
+`
+
+type ConnectionProblemReaderSetParams struct {
+	OwnerBotID *string
+	Reader     string
+	ID         string
+}
+
+func (q *Queries) ConnectionProblemReaderSet(ctx context.Context, arg ConnectionProblemReaderSetParams) error {
+	_, err := q.db.Exec(ctx, connectionProblemReaderSet, arg.OwnerBotID, arg.Reader, arg.ID)
+	return err
+}
+
 const openDeliveryEscalations = `-- name: OpenDeliveryEscalations :many
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until FROM problem p JOIN question q ON q.id = p.question_id
 WHERE p.source = 'publishing-blocker' AND p.state = 'open' AND q.state = 'open'
@@ -1974,7 +1993,7 @@ func (q *Queries) ProblemsOwnedIDs(ctx context.Context, bot string) ([]string, e
 
 const problemsSetOwner = `-- name: ProblemsSetOwner :exec
 UPDATE problem SET owner_bot_id = $1::text WHERE state = 'open' AND owner_bot_id IS NULL
- AND source NOT IN ('reader-watch', 'watchdog', 'breaker')
+ AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
  AND (CASE WHEN $2::bool THEN project_id IS NULL OR NOT (project_id = ANY($3::text[])) ELSE false END
   OR project_id = ANY($4::text[]))
 `

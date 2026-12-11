@@ -21,9 +21,20 @@ import (
 )
 
 var (
-	infraCode = regexp.MustCompile(`^(queue-full|no-usable-key|http-429|http-432|http-433|key-disabled-\d+|provider-unreachable|unreachable|unauthenticated|connection-unavailable|client-hash-mismatch)$`)
-	http5xx   = regexp.MustCompile(`^http-5\d\d$`)
+	http5xx = regexp.MustCompile(`^http-5\d\d$`)
 )
+
+func callInfrastructureFailure(code string) bool {
+	switch contract.CallErrorClass(code) {
+	case contract.CallService, contract.CallKey:
+		return true
+	}
+	switch code {
+	case "queue-full", "unreachable", "connection-unavailable", "client-hash-mismatch":
+		return true
+	}
+	return false
+}
 
 // problemOf: the execution problem for a failed call; code is the call's error code, "" when none.
 func problemOf(outcome, c string) string {
@@ -33,7 +44,7 @@ func problemOf(outcome, c string) string {
 		}
 		return "unknown:" + c
 	}
-	if c != "" && infraCode.MatchString(c) {
+	if callInfrastructureFailure(c) {
 		return "infra:" + c
 	}
 	if c == "" {
@@ -321,7 +332,7 @@ func nativeStepFailure(state, obs, nativeProblem string, errRaw json.RawMessage,
 	switch {
 	case obs == "unconfirmed":
 		prefix = "unknown:"
-	case infraCode.MatchString(code):
+	case callInfrastructureFailure(code):
 		prefix = "infra:"
 	}
 	return stepProblemWithDetail(prefix+code, detail), msg

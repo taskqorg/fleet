@@ -94,6 +94,9 @@ func balanceResourceSet(q *Request, r *contract.BalanceSetRequest, out contract.
 	if field == "take" {
 		out.Value = &value
 	}
+	if kind == "subscription" && field == "intake" {
+		out.Warning = balanceLoginWarning(visible, func(k *dispatchContext) { resource.apply(k, value) }, nowMs())
+	}
 	out.Preview, err = balancePreview(q, visible, func(k *dispatchContext) { resource.apply(k, value) })
 	if err != nil || dryRun {
 		return out, err

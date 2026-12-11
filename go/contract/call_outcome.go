@@ -70,6 +70,14 @@ func CallErrorClass(code string) CallClass {
 	return CallUnknown
 }
 
+// RecordedCallClass preserves ambiguity in query refusals recorded before the gateway split its outcomes.
+func RecordedCallClass(code string, version int64) CallClass {
+	if code == "query-refused" && version != CallFailureClassesVersion {
+		return CallUnknown
+	}
+	return CallErrorClass(code)
+}
+
 func callHTTPStatus(status string) int {
 	if len(status) != 3 {
 		return 0

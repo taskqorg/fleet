@@ -72,10 +72,17 @@ func (q *Queries) AgentGapDispatchRows(ctx context.Context, since pgtype.Timesta
 const agentGapFailedCalls = `-- name: AgentGapFailedCalls :many
 SELECT id, parent_execution_id, project_id, coalesce(started_at, updated_at)::timestamptz AS occurred_at,
   coalesce(data->>'tool', '')::text AS tool, coalesce(data->>'connection', '')::text AS connection,
-  coalesce(data->>'errorCode', '')::text AS error_code, coalesce(data->>'outcome', '')::text AS outcome
+  coalesce(data->>'errorCode', '')::text AS error_code, coalesce(data->>'outcome', '')::text AS outcome,
+  ((data->'callFailureClasses' = to_jsonb($1::bigint)) IS TRUE)::boolean AS class_stamped,
+  coalesce(profile_id, system_actor, data->>'agentConnectionId', data->>'tokenName', directed_by, '')::text AS caller
 FROM execution
-WHERE kind = 'tool_run' AND state = 'failed' AND coalesce(started_at, updated_at) >= $1::timestamptz
+WHERE kind = 'tool_run' AND state = 'failed' AND coalesce(started_at, updated_at) >= $2::timestamptz
 `
+
+type AgentGapFailedCallsParams struct {
+	ClassVersion int64
+	Since        pgtype.Timestamptz
+}
 
 type AgentGapFailedCallsRow struct {
 	ID                string
@@ -86,11 +93,13 @@ type AgentGapFailedCallsRow struct {
 	Connection        string
 	ErrorCode         string
 	Outcome           string
+	ClassStamped      bool
+	Caller            string
 }
 
 // Failed gateway calls since since: the tool_run rows spool ingest wrote (connection_ingest.go).
-func (q *Queries) AgentGapFailedCalls(ctx context.Context, since pgtype.Timestamptz) ([]AgentGapFailedCallsRow, error) {
-	rows, err := q.db.Query(ctx, agentGapFailedCalls, since)
+func (q *Queries) AgentGapFailedCalls(ctx context.Context, arg AgentGapFailedCallsParams) ([]AgentGapFailedCallsRow, error) {
+	rows, err := q.db.Query(ctx, agentGapFailedCalls, arg.ClassVersion, arg.Since)
 	if err != nil {
 		return nil, err
 	}
@@ -107,6 +116,8 @@ func (q *Queries) AgentGapFailedCalls(ctx context.Context, since pgtype.Timestam
 			&i.Connection,
 			&i.ErrorCode,
 			&i.Outcome,
+			&i.ClassStamped,
+			&i.Caller,
 		); err != nil {
 			return nil, err
 		}
@@ -408,6 +419,70 @@ func (q *Queries) AgentGapPut(ctx context.Context, arg AgentGapPutParams) error 
 		arg.Rules,
 	)
 	return err
+}
+
+const agentGapRepeatedCalls = `-- name: AgentGapRepeatedCalls :many
+SELECT e.id, e.parent_execution_id, e.project_id, s.started_at AS occurred_at,
+  coalesce(e.profile_id, e.system_actor, e.data->>'agentConnectionId', e.data->>'tokenName', e.directed_by, '')::text AS caller,
+  EXISTS (SELECT 1 FROM agent_gap g WHERE g.id = e.id AND g.class = $1::text) AS categorized
+FROM execution_spend s JOIN execution e ON e.id = s.execution_id
+WHERE s.connection = $2::text AND s.kind = 'tool_run' AND s.state = 'failed'
+  AND s.started_at >= $3::timestamptz AND e.data->>'tool' = $4::text
+  AND e.data->>'errorCode' = $5::text
+  AND ($5 <> 'query-refused' OR e.data->'callFailureClasses' = to_jsonb($6::bigint))
+ORDER BY s.started_at DESC
+`
+
+type AgentGapRepeatedCallsParams struct {
+	GapClass     string
+	Connection   string
+	Since        pgtype.Timestamptz
+	Tool         string
+	Code         string
+	ClassVersion int64
+}
+
+type AgentGapRepeatedCallsRow struct {
+	ID                string
+	ParentExecutionID *string
+	ProjectID         *string
+	OccurredAt        time.Time
+	Caller            string
+	Categorized       bool
+}
+
+func (q *Queries) AgentGapRepeatedCalls(ctx context.Context, arg AgentGapRepeatedCallsParams) ([]AgentGapRepeatedCallsRow, error) {
+	rows, err := q.db.Query(ctx, agentGapRepeatedCalls,
+		arg.GapClass,
+		arg.Connection,
+		arg.Since,
+		arg.Tool,
+		arg.Code,
+		arg.ClassVersion,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AgentGapRepeatedCallsRow
+	for rows.Next() {
+		var i AgentGapRepeatedCallsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ParentExecutionID,
+			&i.ProjectID,
+			&i.OccurredAt,
+			&i.Caller,
+			&i.Categorized,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const agentGapRows = `-- name: AgentGapRows :many

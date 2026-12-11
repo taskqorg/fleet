@@ -283,6 +283,12 @@ func accountReceiptIn(q *Request, b *contract.AccountReceipt) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if o.Login != nil {
+		o.Login.FromCoverage = nil
+		if rawObject(recOf(json.RawMessage(e.Data))).text("trigger") == loginCoverageSource {
+			o.Login.FromCoverage = ptr(true)
+		}
+	}
 	return accountReport(q, o, p.NativeHostID, c.HostID, authExecutionStartedAt(e))
 }
 

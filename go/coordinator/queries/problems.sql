@@ -264,7 +264,7 @@ WHERE t.id = sqlc.arg(task_id)::text AND t.project_id = sqlc.arg(project_id)::te
 -- Problems without an owner get one (a duty saved after they opened).
 -- Watchdog, breaker and reader-watch Problems are never routed to a duty bot (D4).
 UPDATE problem SET owner_bot_id = @bot::text WHERE state = 'open' AND owner_bot_id IS NULL
- AND source NOT IN ('reader-watch', 'watchdog', 'breaker')
+ AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
  AND (CASE WHEN @system::bool THEN project_id IS NULL OR NOT (project_id = ANY(@claimed::text[])) ELSE false END
   OR project_id = ANY(@projects::text[]));
 
@@ -786,3 +786,10 @@ SELECT EXISTS (
    )
   )
 );
+
+-- name: ConnectionProblemReaderSet :exec
+UPDATE problem SET owner_bot_id = sqlc.narg(owner_bot_id)::text,
+ data = jsonb_set(data, '{reader}', to_jsonb(@reader::text), true),
+ woken_at = NULL,
+ wake_reason = CASE WHEN sqlc.narg(owner_bot_id)::text IS NOT NULL AND phase <> 'snoozed' THEN 'changed' END
+WHERE id = @id AND state = 'open';

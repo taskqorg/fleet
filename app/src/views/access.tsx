@@ -296,7 +296,8 @@ function LoginFlow(props: { flow: Flow & { kind: 'login' }; onDone: () => void }
   const target = { accountId: item.id.slice('account:'.length), hostId: host.hostId, binding: host.binding };
   let panel!: HTMLDivElement;
   const closeKey = 'close-host-sign-in';
-  const [started, setStarted] = createSignal<number | null>(null);
+  const waiting = host.login?.fromCoverage && host.login.state === 'waiting' ? host.login : undefined;
+  const [started, setStarted] = createSignal<number | null>(waiting ? waiting.startedAt - 1 : null);
   const [starting, setStarting] = createSignal(false);
   const [err, setErr] = createSignal('');
   const [code, setCode] = createSignal('');
@@ -312,7 +313,7 @@ function LoginFlow(props: { flow: Flow & { kind: 'login' }; onDone: () => void }
   );
   const prompt = createMemo(() => {
     const before = started();
-    const current = observedHost()?.login;
+    const current = live.data ? observedHost()?.login : waiting;
     return before !== null && current && current.startedAt > before ? current : null;
   });
   const needsCode = () => prompt()?.needsCode ?? /paste code here/i.test(prompt()?.text ?? '');
@@ -356,8 +357,9 @@ function LoginFlow(props: { flow: Flow & { kind: 'login' }; onDone: () => void }
   };
   onSettled(() => {
     panel.scrollIntoView({ block: props.flow.source === 'row' ? 'center' : 'nearest', behavior: 'instant' });
-    panel.querySelector<HTMLElement>(`[data-return-key="${closeKey}"]`)?.focus({ preventScroll: true });
-    void start();
+    const initialFocus = waiting ? panel.querySelector<HTMLElement>('a, input') : null;
+    (initialFocus ?? panel.querySelector<HTMLElement>(`[data-return-key="${closeKey}"]`))?.focus({ preventScroll: true });
+    if (!waiting) void start();
   });
   createEffect(prompt, current => {
     if (current?.state === 'waiting' && panel.contains(document.activeElement)) {

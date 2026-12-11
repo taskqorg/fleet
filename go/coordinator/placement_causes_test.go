@@ -158,6 +158,22 @@ func TestPlacementDefectProducerNoFlappingAndCriticality(t *testing.T) {
 	}
 }
 
+func TestPlacementConnectionRefusalClasses(t *testing.T) {
+	for code, want := range map[string]RefusalClass{
+		"bad-query":        ClassIntendedSetting,
+		"provider-timeout": ClassPassing,
+		"http-503":         ClassPassing,
+		"intake-paused":    ClassPassing,
+		"provider-403":     ClassDefect,
+	} {
+		got, resource := ClassifyCauseString("connection:invented-db:" + code)
+		def, ok := LookupRefusalCause(got)
+		if !ok || def.Class != want || resource != "connection:invented-db" {
+			t.Errorf("%s: code=%s class=%s resource=%s", code, got, def.Class, resource)
+		}
+	}
+}
+
 func TestClassifyCauseString(t *testing.T) {
 	if code, _ := ClassifyCauseString("placement:review:binding"); code != RefusalPlacementReviewBinding {
 		t.Fatalf("expected RefusalPlacementReviewBinding, got %q", code)
