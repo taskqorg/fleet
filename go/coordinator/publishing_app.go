@@ -413,7 +413,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		return g, nil
 	}
 	if !hostJob {
-		op.Branch = prefix + "/" + contract.WorkspaceSession(c.SessionID, deref(start.WorkspaceKey))
+		op.Branch = prefix + "/" + contract.WorkspaceSession(firstString(deref(start.RetainedWorkspaceSessionId), c.SessionID), deref(start.WorkspaceKey))
 	} else if g.source != "" {
 		e, err = getExecution(q, g.source)
 	} else if !push && op.Action != "record_code_review" {
@@ -535,11 +535,12 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 }
 
 func publicationExecutionBranch(prefix string, e agentExecution) string {
-	var key string
+	session, key := e.SessionID, ""
 	if e.Dispatch != nil {
+		session = firstString(deref(e.Dispatch.RetainedWorkspaceSessionID), session)
 		key = deref(e.Dispatch.WorkspaceKey)
 	}
-	return prefix + "/" + contract.WorkspaceSession(e.SessionID, key)
+	return prefix + "/" + contract.WorkspaceSession(session, key)
 }
 
 func appBranchExecution(q *Request, prefix, branch string) (agentExecution, error) {

@@ -1159,7 +1159,7 @@
     "Capability": {
       "$comment": "A capability a host reports in its poll (PollRequest.capabilities, strings so older and newer names pass). Besides these: tool:<name> (a coding tool on PATH, tool:browser), forge:<owner>/<repo> (a forge connection), ffmpeg:<version>. contract.MissingCapability is the one gate on them.",
       "type": "string",
-      "enum": ["codex", "gpt-6.1-sol", "low", "static-output", "steer", "native-fork", "artifact-store", "script", "workspace-key-v1", "start-access-v1", "attachments", "publishing-ci-rerun-v1", "publishing-merge-admission-v1", "publishing-close-pr-v2", "publishing-close-pr-keep-branch-v1", "agent-site-access-v1", "retention-teardown-v1", "workspace-release-v1", "worktree-observation-v1", "review-bundle-checkout-v1"]
+      "enum": ["codex", "gpt-6.1-sol", "low", "static-output", "steer", "native-fork", "artifact-store", "script", "workspace-key-v1", "start-access-v1", "attachments", "publishing-ci-rerun-v1", "publishing-merge-admission-v1", "publishing-close-pr-v2", "publishing-close-pr-keep-branch-v1", "agent-site-access-v1", "retention-teardown-v1", "workspace-release-v1", "worktree-observation-v1", "review-bundle-checkout-v1", "retained-review-workspace-v1"]
     },
     "Receipt": {
       "$comment": "Execution status receipt; delegation and account envelopes have their own generated types.",
@@ -1498,6 +1498,10 @@
         },
         "turn": {},
         "workspaceKey": {
+          "type": "string"
+        },
+        "retainedWorkspaceSessionId": {
+          "$comment": "Coordinator-bound original session whose existing worktree the fresh writer continues.",
           "type": "string"
         },
         "workingDirectory": {

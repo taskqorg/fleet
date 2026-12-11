@@ -686,6 +686,9 @@ func applySessionTransition(q *Request, b agentTransitionArgs, pending bool) (co
 	if err := sessionRunSettingsAccess(q, s); err != nil {
 		return none, err
 	}
+	if s.RetainedWorkspaceSessionID != "" {
+		return none, fail(409, "The retained review workspace stays on its original branch and host")
+	}
 	if s.ReviewPending {
 		return none, fail(409, "Start a separate conversation to change a pending Fleet Review")
 	}

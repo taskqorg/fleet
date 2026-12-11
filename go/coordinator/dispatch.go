@@ -867,22 +867,25 @@ func subOf(a *dispatchAccountRec) *candidateSubscription {
 
 // dispatchSpec: an execution's dispatch record (enqueue): where and how it starts.
 type dispatchSpec struct {
-	Reviewer         string                 `json:"reviewer,omitempty"`
-	ProjectID        *string                `json:"projectId,omitempty"`
-	Harness          string                 `json:"harness,omitempty"`
-	Host             *string                `json:"host,omitempty"`
-	Last             *string                `json:"last,omitempty"`
-	LastAccount      *string                `json:"lastAccount,omitempty"`
-	LastBinding      *string                `json:"lastBinding,omitempty"`
-	Homes            map[string]harnessHome `json:"homes,omitempty"`
-	NativeStale      bool                   `json:"nativeStale,omitempty"`
-	Account          *string                `json:"account,omitempty"`
-	Access           *string                `json:"access,omitempty"`
-	Branch           *bool                  `json:"branch,omitempty"`
-	WorkspaceKey     *string                `json:"workspaceKey,omitempty"`
-	WorkingDirectory *string                `json:"workingDirectory,omitempty"`
-	Input            *string                `json:"input,omitempty"`
-	Payload          json.RawMessage        `json:"payload,omitempty"`
+	Reviewer     string                 `json:"reviewer,omitempty"`
+	ProjectID    *string                `json:"projectId,omitempty"`
+	Harness      string                 `json:"harness,omitempty"`
+	Host         *string                `json:"host,omitempty"`
+	Last         *string                `json:"last,omitempty"`
+	LastAccount  *string                `json:"lastAccount,omitempty"`
+	LastBinding  *string                `json:"lastBinding,omitempty"`
+	Homes        map[string]harnessHome `json:"homes,omitempty"`
+	NativeStale  bool                   `json:"nativeStale,omitempty"`
+	Account      *string                `json:"account,omitempty"`
+	Access       *string                `json:"access,omitempty"`
+	Branch       *bool                  `json:"branch,omitempty"`
+	WorkspaceKey *string                `json:"workspaceKey,omitempty"`
+
+	RetainedWorkspaceSessionID *string `json:"retainedWorkspaceSessionId,omitempty"`
+
+	WorkingDirectory *string         `json:"workingDirectory,omitempty"`
+	Input            *string         `json:"input,omitempty"`
+	Payload          json.RawMessage `json:"payload,omitempty"`
 	rest             recordRest
 }
 
@@ -1385,7 +1388,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			// A read-only or branchless start (a preset), a workspace key or message attachments run only where the
 			// executor honours them (contract.MissingCapability, the same gate the poll applies).
 			if mc, missing := contract.MissingCapability(k.caps[id], contract.StartNeeds{ReadOnly: deref(x.Access) == "read", Branchless: design || x.Branch != nil && !*x.Branch && projectID != nil,
-				WorkspaceKey: deref(x.WorkspaceKey) != "", Attachments: len(dp.Attachments) > 0, ReviewBundle: dp.ReviewBundle}); missing {
+				WorkspaceKey: deref(x.WorkspaceKey) != "", Attachments: len(dp.Attachments) > 0, ReviewBundle: dp.ReviewBundle, RetainedReviewWorkspace: deref(x.RetainedWorkspaceSessionID) != ""}); missing {
 				switch mc {
 				case contract.CapabilityStartAccessV1:
 					skip(RefusalHostStartAccess, id+" executor lacks start-access-v1 for a read-only or branchless start; update required", "host:"+id+":start-access")
@@ -2910,7 +2913,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	// The start payload is contract.StartPayload, field by field: the enqueue extras (inputs, skills, webRoute) are named
 	// fields, never a blind merge over the fields above (C7).
 	p := &contract.StartPayload{Harness: ptr(harnessOfProfile(liveSession.AgentConfig)), Text: strPtr(d.Input), Setup: strPtr(setup),
-		WorkspaceKey: strPtr(d.WorkspaceKey), WorkingDirectory: strPtr(d.WorkingDirectory), Model: strPtr(e.Model), Effort: strPtr(effort),
+		WorkspaceKey: strPtr(d.WorkspaceKey), RetainedWorkspaceSessionId: d.RetainedWorkspaceSessionID, WorkingDirectory: strPtr(d.WorkingDirectory), Model: strPtr(e.Model), Effort: strPtr(effort),
 		Instructions: ptr(defaultInstructions), ObserveNativeSpawn: ptr(e.LaunchTriggerID != "")}
 	if binding != nil {
 		p.Account = strPtr(binding.Binding)

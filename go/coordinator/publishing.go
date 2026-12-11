@@ -1174,7 +1174,11 @@ func resolvePublishingTarget(q *Request, p publishingMutationParams) (projectID,
 			return "", "", "", fail(403, "Execution profile is not granted forge access")
 		}
 		sourceExec = &se
-		sourceSessionBranch = prefix + "/" + se.SessionID
+		workspaceSession := se.SessionID
+		if se.Dispatch != nil {
+			workspaceSession = firstString(deref(se.Dispatch.RetainedWorkspaceSessionID), workspaceSession)
+		}
+		sourceSessionBranch = prefix + "/" + workspaceSession
 		for _, co := range settings.Environments {
 			if co.HostID == deref(se.HostID) && co.Repo != nil {
 				preferredRepoID = co.Repo

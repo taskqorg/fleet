@@ -785,10 +785,11 @@ const (
 	CapabilityWorkspaceReleaseV1            Capability = "workspace-release-v1"
 	CapabilityWorktreeObservationV1         Capability = "worktree-observation-v1"
 	CapabilityReviewBundleCheckoutV1        Capability = "review-bundle-checkout-v1"
+	CapabilityRetainedReviewWorkspaceV1     Capability = "retained-review-workspace-v1"
 )
 
 // CapabilityValues lists every Capability in schema order.
-var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityPublishingClosePrKeepBranchV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityWorktreeObservationV1, CapabilityReviewBundleCheckoutV1}
+var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityPublishingClosePrKeepBranchV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityWorktreeObservationV1, CapabilityReviewBundleCheckoutV1, CapabilityRetainedReviewWorkspaceV1}
 
 // Valid: v is one of the schema's values.
 func (v Capability) Valid() bool {
@@ -4239,38 +4240,39 @@ func (v *StartCommand) Validate() error {
 
 // StartPayload: start and input. Named fields; lane A replaces the coordinator's merge of a free payload over them.
 type StartPayload struct {
-	Account             *string                    `json:"account,omitempty"`
-	AgentConfig         map[string]json.RawMessage `json:"agentConfig,omitempty"`
-	Attachments         []StartAttachment          `json:"attachments,omitempty"`
-	BotConversation     *bool                      `json:"botConversation,omitempty"`
-	Branch              *bool                      `json:"branch,omitempty"`
-	Connections         []json.RawMessage          `json:"connections,omitempty"`
-	Effort              *string                    `json:"effort,omitempty"`
-	FleetOperations     []json.RawMessage          `json:"fleetOperations,omitempty"`
-	Fork                map[string]json.RawMessage `json:"fork,omitempty"`
-	GitNetwork          *bool                      `json:"gitNetwork,omitempty"`
-	Harness             *string                    `json:"harness,omitempty"`
-	HideQueueList       *bool                      `json:"hideQueueList,omitempty"`
-	HideSessionHandoffs *bool                      `json:"hideSessionHandoffs,omitempty"`
-	Inputs              []InputArtifact            `json:"inputs,omitempty"`
-	Instructions        *string                    `json:"instructions,omitempty"`
-	Model               *string                    `json:"model,omitempty"`
-	NativeBun           *bool                      `json:"nativeBun,omitempty"`
-	NativeSessionId     *string                    `json:"nativeSessionId,omitempty"`
-	ObserveNativeSpawn  *bool                      `json:"observeNativeSpawn,omitempty"`
-	Project             map[string]json.RawMessage `json:"project,omitempty"`
-	ProjectId           *string                    `json:"projectId,omitempty"`
-	ReadOnly            *bool                      `json:"readOnly,omitempty"`
-	ReviewBundle        *ReviewBundleCheckout      `json:"reviewBundle,omitempty"`
-	RunToken            *string                    `json:"runToken,omitempty"`
-	Setup               *string                    `json:"setup,omitempty"`
-	Skills              []json.RawMessage          `json:"skills,omitempty"`
-	Text                *string                    `json:"text,omitempty"`
-	Turn                json.RawMessage            `json:"turn,omitempty"`
-	VerifyQuotaIdentity *bool                      `json:"verifyQuotaIdentity,omitempty"`
-	WebRoute            *string                    `json:"webRoute,omitempty"`
-	WorkingDirectory    *string                    `json:"workingDirectory,omitempty"`
-	WorkspaceKey        *string                    `json:"workspaceKey,omitempty"`
+	Account                    *string                    `json:"account,omitempty"`
+	AgentConfig                map[string]json.RawMessage `json:"agentConfig,omitempty"`
+	Attachments                []StartAttachment          `json:"attachments,omitempty"`
+	BotConversation            *bool                      `json:"botConversation,omitempty"`
+	Branch                     *bool                      `json:"branch,omitempty"`
+	Connections                []json.RawMessage          `json:"connections,omitempty"`
+	Effort                     *string                    `json:"effort,omitempty"`
+	FleetOperations            []json.RawMessage          `json:"fleetOperations,omitempty"`
+	Fork                       map[string]json.RawMessage `json:"fork,omitempty"`
+	GitNetwork                 *bool                      `json:"gitNetwork,omitempty"`
+	Harness                    *string                    `json:"harness,omitempty"`
+	HideQueueList              *bool                      `json:"hideQueueList,omitempty"`
+	HideSessionHandoffs        *bool                      `json:"hideSessionHandoffs,omitempty"`
+	Inputs                     []InputArtifact            `json:"inputs,omitempty"`
+	Instructions               *string                    `json:"instructions,omitempty"`
+	Model                      *string                    `json:"model,omitempty"`
+	NativeBun                  *bool                      `json:"nativeBun,omitempty"`
+	NativeSessionId            *string                    `json:"nativeSessionId,omitempty"`
+	ObserveNativeSpawn         *bool                      `json:"observeNativeSpawn,omitempty"`
+	Project                    map[string]json.RawMessage `json:"project,omitempty"`
+	ProjectId                  *string                    `json:"projectId,omitempty"`
+	ReadOnly                   *bool                      `json:"readOnly,omitempty"`
+	RetainedWorkspaceSessionId *string                    `json:"retainedWorkspaceSessionId,omitempty"`
+	ReviewBundle               *ReviewBundleCheckout      `json:"reviewBundle,omitempty"`
+	RunToken                   *string                    `json:"runToken,omitempty"`
+	Setup                      *string                    `json:"setup,omitempty"`
+	Skills                     []json.RawMessage          `json:"skills,omitempty"`
+	Text                       *string                    `json:"text,omitempty"`
+	Turn                       json.RawMessage            `json:"turn,omitempty"`
+	VerifyQuotaIdentity        *bool                      `json:"verifyQuotaIdentity,omitempty"`
+	WebRoute                   *string                    `json:"webRoute,omitempty"`
+	WorkingDirectory           *string                    `json:"workingDirectory,omitempty"`
+	WorkspaceKey               *string                    `json:"workspaceKey,omitempty"`
 	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
 	Rest map[string]json.RawMessage `json:"-"`
 }

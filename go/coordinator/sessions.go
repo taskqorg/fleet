@@ -350,6 +350,9 @@ type sessionPayload struct {
 	StartBaseBranch      string                 `json:"startBaseBranch,omitempty"`
 	StartRepo            string                 `json:"startRepo,omitempty"`
 
+	RetainedWorkspaceSessionID string `json:"retainedWorkspaceSessionId,omitempty"`
+	ReviewSuccessorID          string `json:"reviewSuccessorId,omitempty"`
+
 	ModelBinding *modelClassBinding `json:"modelBinding,omitempty"`
 }
 
@@ -522,25 +525,29 @@ func sessionPutRow(q *Request, row db.Session, payload []byte) error {
 
 func sessionPut(q *Request, s *agentSession) error {
 	p := sessionPayload{
-		ReviewChoice:         s.ReviewChoice,
-		ReviewRequestHash:    s.ReviewRequestHash,
-		ReviewBriefHash:      s.ReviewBriefHash,
-		StartAliases:         s.StartAliases,
-		ReviewPending:        s.ReviewPending,
-		DeliveryID:           s.DeliveryID,
-		AgentConfig:          s.AgentConfig,
-		ModelBinding:         s.ModelBinding,
-		StartRequest:         s.StartRequest,
-		Role:                 s.Role,
-		SiteTargetID:         s.SiteTargetID,
-		Preset:               s.Preset,
-		Starter:              s.Starter,
-		Account:              s.Account,
-		Access:               s.Access,
-		Branch:               s.Branch,
-		Setup:                s.Setup,
-		WorkingDirectory:     s.WorkingDirectory,
-		WorkspaceKey:         s.WorkspaceKey,
+		ReviewChoice:      s.ReviewChoice,
+		ReviewRequestHash: s.ReviewRequestHash,
+		ReviewBriefHash:   s.ReviewBriefHash,
+		StartAliases:      s.StartAliases,
+		ReviewPending:     s.ReviewPending,
+		DeliveryID:        s.DeliveryID,
+		AgentConfig:       s.AgentConfig,
+		ModelBinding:      s.ModelBinding,
+		StartRequest:      s.StartRequest,
+		Role:              s.Role,
+		SiteTargetID:      s.SiteTargetID,
+		Preset:            s.Preset,
+		Starter:           s.Starter,
+		Account:           s.Account,
+		Access:            s.Access,
+		Branch:            s.Branch,
+		Setup:             s.Setup,
+		WorkingDirectory:  s.WorkingDirectory,
+		WorkspaceKey:      s.WorkspaceKey,
+
+		RetainedWorkspaceSessionID: s.RetainedWorkspaceSessionID,
+		ReviewSuccessorID:          s.ReviewSuccessorID,
+
 		NativeSessionID:      s.NativeSessionID,
 		NativeSessions:       s.NativeSessions,
 		ForkNativeSessionID:  s.ForkNativeSessionID,
@@ -887,6 +894,11 @@ func sessionDeleteArchive(q *Request, sid string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if inUse, err := retainedReviewWorkspaceInUse(q, s); err != nil {
+		return false, err
+	} else if inUse {
+		return false, fail(409, "The task's new writer still uses this managed checkout")
+	}
 	if s.ArchivedAt != nil {
 		return false, nil
 	}
@@ -986,6 +998,11 @@ func legacyTeardownWorkspace(q *Request, last agentExecution, payload *teardownP
 }
 
 func teardownCommandWith(q *Request, s agentSession, last agentExecution, f teardownFlags) (any, error) {
+	if inUse, err := retainedReviewWorkspaceInUse(q, s); err != nil {
+		return nil, err
+	} else if inUse {
+		return teardownSkipped{SessionID: s.ID, Cleanup: "kept", Reason: "The task's new writer still uses this managed checkout"}, nil
+	}
 	deleteBranch := f.deleteBranch
 	sid, host := s.ID, deref(last.HostID)
 	// A removed host never fetches it: its worktrees went with it, and a pending command would keep purge waiting.

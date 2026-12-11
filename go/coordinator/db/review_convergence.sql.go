@@ -618,7 +618,8 @@ func (q *Queries) TaskReviewReplanByClose(ctx context.Context, requestID string)
 
 const taskReviewReplanChanges = `-- name: TaskReviewReplanChanges :many
 SELECT a.project_id, a.value, a.at, ''::text AS pending_task FROM audit_log a
-WHERE a.field = 'review-replan' AND a.at >= $1 AND a.at < $2
+WHERE (a.field = 'review-replan' OR (a.field = 'review-convergence-decision' AND a.value ? 'Task'))
+ AND a.at >= $1 AND a.at < $2
 UNION ALL
 SELECT p.project_id, p.data, q.asked_at, COALESCE(t.code, t.id)::text
 FROM problem p

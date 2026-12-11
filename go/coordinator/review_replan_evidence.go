@@ -223,6 +223,8 @@ type replanLiveHead struct {
 	Binding  replanHeadBinding
 	Observed bool
 	Matches  bool
+	OpenHead string
+	Closed   bool
 }
 
 func reviewReplanObserveHead(ctx context.Context, app *App, project string, binding reviewConvergenceData) replanLiveHead {
@@ -240,11 +242,13 @@ func reviewReplanObserveHead(ctx context.Context, app *App, project string, bind
 		var pr ghPull
 		if err == nil && json.Unmarshal(raw, &pr) == nil {
 			result.Observed = pr.Number == binding.PRNumber && strings.EqualFold(pr.Base.Repo.FullName, binding.PRRepo)
-			result.Matches = result.Observed && pr.State == "open" &&
-				pr.Head.SHA == binding.PRHead && pr.Head.Ref == binding.PRBranch &&
-				strings.EqualFold(pr.Head.Repo.FullName, binding.PRRepo) && pr.Base.Ref == binding.PRBaseBranch
+			result.Closed = result.Observed && pr.State == "closed"
+			if result.Observed && pr.State == "open" && pr.Head.Ref == binding.PRBranch &&
+				strings.EqualFold(pr.Head.Repo.FullName, binding.PRRepo) && pr.Base.Ref == binding.PRBaseBranch {
+				result.OpenHead = pr.Head.SHA
+			}
 		}
-		if result.Matches {
+		if forgeSHAPattern.MatchString(result.OpenHead) {
 			raw, err = readGitHubKeyed(ctx, app, project, "delivery_required_branch",
 				map[string]string{"owner": owner, "repo": repo, "ref": binding.PRBranch}, 0)
 			var branch struct {
@@ -253,7 +257,9 @@ func reviewReplanObserveHead(ctx context.Context, app *App, project string, bind
 			}
 			result.Observed = err == nil && json.Unmarshal(raw, &branch) == nil &&
 				branch.Name == binding.PRBranch && forgeSHAPattern.MatchString(branch.Commit.SHA)
-			result.Matches = result.Observed && branch.Commit.SHA == binding.PRHead
+			if !result.Observed || branch.Commit.SHA != result.OpenHead {
+				result.OpenHead = ""
+			}
 		}
 	case "gitlab":
 		raw, err := readGitlab(ctx, app, project, binding.PRHost, owner, "", "delivery_mr",
@@ -261,11 +267,13 @@ func reviewReplanObserveHead(ctx context.Context, app *App, project string, bind
 		var mr glMR
 		if err == nil && json.Unmarshal(raw, &mr) == nil {
 			result.Observed = mr.IID == binding.PRNumber && mr.TargetProjectID > 0
-			result.Matches = result.Observed && mr.State == "opened" &&
-				mr.SourceProjectID > 0 && mr.SourceProjectID == mr.TargetProjectID &&
-				mr.SHA == binding.PRHead && mr.SourceBranch == binding.PRBranch && mr.TargetBranch == binding.PRBaseBranch
+			result.Closed = result.Observed && (mr.State == "closed" || mr.State == "merged")
+			if result.Observed && mr.State == "opened" && mr.SourceProjectID > 0 && mr.SourceProjectID == mr.TargetProjectID &&
+				mr.SourceBranch == binding.PRBranch && mr.TargetBranch == binding.PRBaseBranch {
+				result.OpenHead = mr.SHA
+			}
 		}
-		if result.Matches {
+		if forgeSHAPattern.MatchString(result.OpenHead) {
 			raw, err = readGitlab(ctx, app, project, binding.PRHost, owner, "", "delivery_branch",
 				map[string]string{"project_id": url.PathEscape(binding.PRRepo), "branch": binding.PRBranch}, 0)
 			var branch struct {
@@ -274,9 +282,12 @@ func reviewReplanObserveHead(ctx context.Context, app *App, project string, bind
 			}
 			result.Observed = err == nil && json.Unmarshal(raw, &branch) == nil &&
 				branch.Name == binding.PRBranch && forgeSHAPattern.MatchString(branch.Commit.ID)
-			result.Matches = result.Observed && branch.Commit.ID == binding.PRHead
+			if !result.Observed || branch.Commit.ID != result.OpenHead {
+				result.OpenHead = ""
+			}
 		}
 	}
+	result.Matches = forgeSHAPattern.MatchString(result.OpenHead) && result.OpenHead == binding.PRHead
 	return result
 }
 

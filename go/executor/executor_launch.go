@@ -347,8 +347,24 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	gitCheckout := ""
 	var w, top string
 	var created, hasW bool
+	worktreeDir, worktreeSession := dir, session
+	if retained := str0(sp.RetainedWorkspaceSessionId); retained != "" {
+		if !safeNativeID(retained) || retained == session || !hasRepo || sp.ReviewBundle != nil ||
+			sp.ReadOnly != nil && *sp.ReadOnly || sp.Branch != nil && !*sp.Branch {
+			return fail(1, "invalid retained review workspace")
+		}
+		worktreeDir, worktreeSession = e.commandDir(retained, key), retained
+		if !e.insideDirs(worktreeDir) || !e.insideDirs(filepath.Join(worktreeDir, "worktree")) ||
+			!exists(filepath.Join(worktreeDir, "worktree", ".git")) {
+			return fail(1, "retained review workspace is unavailable")
+		}
+		branch, err := hardenedGit("-C", filepath.Join(worktreeDir, "worktree"), "symbolic-ref", "--short", "HEAD").Output()
+		if err != nil || strings.TrimSpace(string(branch)) != contract.SessionBranch(project, workspaceSession(worktreeSession, key)) {
+			return fail(1, "retained review workspace has a different branch")
+		}
+	}
 	if sp.ReviewBundle == nil {
-		w, top, created, hasW, err = worktree(dir, workspaceSession(session, key), repo, hasRepo, projectRootsFor(project, e.host), e.forbidden(), project, e.host, explicitCheckout, sp.Branch != nil && !*sp.Branch, privateGit)
+		w, top, created, hasW, err = worktree(worktreeDir, workspaceSession(worktreeSession, key), repo, hasRepo, projectRootsFor(project, e.host), e.forbidden(), project, e.host, explicitCheckout, sp.Branch != nil && !*sp.Branch, privateGit)
 		if err != nil {
 			return fail(1, err.Error())
 		}
@@ -360,7 +376,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	if hasW {
 		checkoutTop = top
 		gitCheckout = top
-		if privateGitPathExists(dir) {
+		if privateGitPathExists(worktreeDir) {
 			if err := verifyPrivateGitSource(w, top); err != nil {
 				return fail(1, err.Error())
 			}
@@ -549,9 +565,9 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 				return fail(failSeq+1, str0(check.Reason))
 			}
 		}
-		branchSession := session
+		branchSession := worktreeSession
 		if projectpublisher.Required(ref) {
-			branchSession = workspaceSession(session, key)
+			branchSession = workspaceSession(worktreeSession, key)
 		}
 		context := forgeContext{
 			Repositories:     os.Getenv("FLEET_FORGE_REPOSITORIES"),

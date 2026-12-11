@@ -154,6 +154,11 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	request := &Request{app: e.app, agent: "execution:" + plan.ExecutionID}
 	request.person = e.app.people.Load().person(testOwnerEmail)
 	if _, err := e.app.runOp(request, "task_update", jsonBytes(doc{
+		"taskId": taskID, "reviewReplan": doc{"summary": "Invalid reason", "ownerDecision": "unrecognized"},
+	}), nil); err == nil || !strings.Contains(err.Error(), "Unknown review replan owner decision") {
+		t.Fatalf("unsupported owner decision was not refused: %v", err)
+	}
+	if _, err := e.app.runOp(request, "task_update", jsonBytes(doc{
 		"taskId": taskID, "expectedOutcome": next, "liveCheck": newCheck,
 		"reviewReplan": doc{"summary": "Brief-design · delivery proof · check the matching receipt"},
 	}), nil); err != nil {
@@ -317,7 +322,19 @@ func TestReviewReplanPR1911DoesNotCountAgainstPR1929(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	status(start.Add(6*time.Minute), start.Add(5*time.Minute), "CLOSED")
+	deliveryMu.Lock()
+	previousDelivery := deliveryLast
+	deliveryLast = deliveryState{repos: map[string]*deliveryRepo{
+		"taskqorg/fleet": {projects: []string{"fleet"}, checkedAt: start.Add(5 * time.Minute), delivered: []deliveryMergedPR{
+			{Repo: "taskqorg/fleet", Number: 1911, Branch: "fleet/" + writer, HeadSHA: oldHead, Stage: "closed"},
+		}},
+	}}
+	deliveryMu.Unlock()
+	t.Cleanup(func() {
+		deliveryMu.Lock()
+		deliveryLast = previousDelivery
+		deliveryMu.Unlock()
+	})
 	for i, head := range []string{"", strings.Repeat("c", 40), oldHead} {
 		eid, _ := seedReviewRound(t, e, taskID, writer, executionID, head, reviewFail, "Late PR 1911 result",
 			start.Add(time.Duration(i+5)*time.Minute), false)
@@ -482,14 +499,23 @@ func TestReviewReplanOwnerAmendmentAuditsAppliedText(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	var reply contract.QuestionRow
-	e.opInto(t, "question_answer", doc{"questionId": id, "answer": reviewReplanNarrow}, e.ownerHeaders(), &reply)
 	var count int
 	var hash, change string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*),max(value->>'NewTextHash'),max(value->>'Change')
 		FROM audit_log WHERE target='task:'||$1 AND field='review-replan'`, taskID).Scan(&count, &hash, &change); err != nil ||
-		count != 1 || hash != sha256hex([]byte("Owner-approved requirement.")) || change != "Owner narrowed the requirement" {
-		t.Fatalf("owner-scoped audit count=%d hash=%q change=%q err=%v", count, hash, change, err)
+		count != 1 || hash != sha256hex([]byte("Original requirement.")) || !strings.Contains(change, "Awaiting owner decision") {
+		t.Fatalf("open-decision audit count=%d hash=%q change=%q err=%v", count, hash, change, err)
+	}
+	var reply contract.QuestionRow
+	e.opInto(t, "question_answer", doc{"questionId": id, "answer": reviewReplanNarrow}, e.ownerHeaders(), &reply)
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT value->>'appliedTextHash' FROM audit_log
+		WHERE target='task:'||$1 AND field='review-convergence-decision'`, taskID).Scan(&hash); err != nil ||
+		hash != sha256hex([]byte("Owner-approved requirement.")) {
+		t.Fatalf("applied owner decision hash=%q err=%v", hash, err)
+	}
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='review-replan'`, taskID).
+		Scan(&count); err != nil || count != 1 {
+		t.Fatalf("owner answer duplicated the replan audit: count=%d err=%v", count, err)
 	}
 }
 
@@ -555,13 +581,19 @@ func TestReviewReplanRetainsOriginalBranchOwner(t *testing.T) {
 		if err := reviewReplanResume(q, task, problem, &plan); err != nil || !plan.Finished {
 			t.Fatalf("confirmed retained head should resume: finished=%t err=%v", plan.Finished, err)
 		}
-		runs, err := agentExecutions(q, ownerSession)
-		if err != nil || len(runs) != 2 {
-			t.Fatalf("expected a new turn in the original branch owner, got %d, %v", len(runs), err)
+		runs, err := agentExecutions(q, plan.Change.RestartSessionID)
+		if err != nil || len(runs) != 1 || plan.Change.RestartSessionID == ownerSession {
+			t.Fatalf("expected one turn in a new session, got %d, %v", len(runs), err)
 		}
-		next := runs[1]
-		if !next.FreshReviewContext || next.Dispatch == nil || deref(next.Dispatch.Host) != hostID {
-			t.Fatalf("expected pinned fresh context in the branch owner, got %+v", next)
+		next := runs[0]
+		if !next.FreshReviewContext || next.Dispatch == nil || deref(next.Dispatch.Host) != hostID ||
+			deref(next.Dispatch.RetainedWorkspaceSessionID) != ownerSession ||
+			publicationExecutionBranch("fleet", next) != change.PRBranch {
+			t.Fatalf("expected a new writer on the original branch and host, got %+v", next)
+		}
+		old, err := sessionByID(q, ownerSession)
+		if err != nil || old.ReviewSuccessorID != next.SessionID || taskAllowsSessionTurn(q, &old, taskID) == nil {
+			t.Fatalf("original writer was not fenced: %v", err)
 		}
 		return nil
 	}); err != nil {
@@ -600,6 +632,61 @@ func TestReviewReplanRetirementFences(t *testing.T) {
 		command.ExpectedHeadSha = &head
 		command.KeepBranch = ptr(false)
 		check(false)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReviewReplanClosesVerifiedMovedHead(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	taskID, sid, eid := seedWriterTask(t, e, "Retire moved PR", "Keep the source branch.")
+	host := projectpublisher.Executor
+	hostHeaders := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	code, reply := e.callJSON(t, "POST", "/api/hosts/poll?wait=1ms", doc{
+		"hostId": host, "platform": "linux", "capabilities": []string{
+			projectpublisher.Capability, string(contract.CapabilityPublishingClosePrV2),
+			string(contract.CapabilityPublishingClosePrKeepBranchV1),
+		},
+	}, hostHeaders)
+	if code != 200 {
+		t.Fatalf("publisher poll returned %d: %v", code, reply)
+	}
+	lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now(), host_id=$2 WHERE id=$1`, eid, host)
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting', wait_reason=$2 WHERE id=$1`, taskID, awaitingReviewReplan)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		task, err := taskLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		oldHead, moved := strings.Repeat("a", 40), strings.Repeat("b", 40)
+		rc := reviewConvergenceData{WriterSessionID: sid, PRProvider: "github", PRHost: "github.com",
+			PRRepo: projectpublisher.Repo, PRBranch: "fleet/" + sid, PRHead: oldHead, PRNumber: 1930,
+			PRBaseBranch: "main", AuthorizedActorEmail: testOwnerEmail}
+		if err := audit(q, "publishing:"+rc.PRRepo, "publish_draft", nil, contract.PublishingHostRecord{
+			Provider: rc.PRProvider, Host: rc.PRHost, Repo: rc.PRRepo, Number: rc.PRNumber,
+			Branch: rc.PRBranch, HeadSha: oldHead, BaseBranch: &rc.PRBaseBranch, State: "OPEN", SourceExecutionId: &eid,
+		}, auditExtra{ProjectID: task.ProjectID}); err != nil {
+			return err
+		}
+		r := reviewReplan{TaskID: taskID, Change: rc, AppliedAt: ptr(time.Now()),
+			Proposal: &contract.TaskReviewReplanProposal{KeepHead: &oldHead}}
+		id, err := problemRaiseID(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet", Text: "Moved PR", Data: r})
+		if err != nil {
+			return err
+		}
+		p, err := problemFind(q, id, "")
+		if err != nil {
+			return err
+		}
+		q.reviewReplanWake = &kitClaim{Result: replanLiveHead{Binding: replanHeadBindingOf(rc), Observed: true, OpenHead: moved}}
+		if err := reviewReplanResume(q, task, p, &r); err != nil {
+			return err
+		}
+		if !r.Change.ClosePending || r.Change.PRHead != moved || r.Finished {
+			t.Fatalf("moved head was not fenced for retirement before restart: %+v", r.Change)
+		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -652,6 +739,10 @@ func TestReviewReplanInputsAndOutcomeBoundaries(t *testing.T) {
 		if _, found := replanDesignRepo(design, primary, nil); found != (i != 2) {
 			t.Fatalf("unexpected project repository binding for %+v", design)
 		}
+	}
+	const oldWithSibling = "## Expected outcome\nKeep the receipt.\n\n## Acceptance checks\nCheck the route.\n\n## Required output\nRecord the reference."
+	if !droppedReviewOutcome(oldWithSibling, strings.TrimSuffix(oldWithSibling, "\nRecord the reference.")) {
+		t.Fatal("a sibling section following the acceptance checks must be protected")
 	}
 	const old = "Expected outcome:\nKeep the receipt.\n\nAcceptance checks:\nCheck the route."
 	const dropped = "Expected outcome:\n\nOut list:\nKeep the receipt."

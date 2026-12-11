@@ -669,7 +669,7 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 			readOnly, _ := jsonBool(row.ReadOnly)
 			branch, isBool := jsonBool(row.Branch)
 			if _, missing := contract.MissingCapability(caps, contract.StartNeeds{ReadOnly: cv.Kind == "start" && readOnly,
-				RetentionTeardown: row.RetentionTeardown, ReleaseWorkspace: row.ReleaseWorkspace, Branchless: isBool && !branch && !isNull(row.PayloadProjectID), WorkspaceKey: row.WorkspaceKey != "", Attachments: row.HasAttachments, ReviewBundle: row.ReviewBundle,
+				RetentionTeardown: row.RetentionTeardown, ReleaseWorkspace: row.ReleaseWorkspace, Branchless: isBool && !branch && !isNull(row.PayloadProjectID), WorkspaceKey: row.WorkspaceKey != "", Attachments: row.HasAttachments, ReviewBundle: row.ReviewBundle, RetainedReviewWorkspace: row.RetainedReviewWorkspace,
 				AntigravitySandboxWrite: cv.Kind == "start" && !readOnly && antigravityNeedsSandboxWrite(row.AntigravityConfig)}); missing {
 				continue
 			}

@@ -92,6 +92,9 @@ func minorUITask(t db.Task) bool {
 var errDesignImpactReduced = fail(409, "Task was reclassified and no longer needs a design turn")
 
 func taskAllowsSessionTurn(q *Request, s *agentSession, task string) error {
+	if s.ReviewSuccessorID != "" {
+		return fail(409, "The review replan moved writing to a new session")
+	}
 	if err := taskAllowsWork(q, task); err != nil || task == "" {
 		return err
 	}

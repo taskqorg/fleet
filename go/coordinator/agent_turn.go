@@ -281,7 +281,8 @@ func agentEnqueue(q *Request, s *agentSession, input, requestID string, payload 
 		strings.HasPrefix(requestID, "review-replan:continue:")
 	e := agentExecution{ID: id, ExecutionID: id, SessionID: s.ID, State: "preparing", CreatedAt: nowMs(), DirectedBy: s.DirectedBy, Model: contract.HarnessDefaultModel(s.harness()), Effort: jsonBytes("low"),
 		Dispatch: &agentDispatch{Harness: s.harness(), ProjectID: agentOpt(s.ProjectID), WorkingDirectory: agentOpt(s.WorkingDirectory), WorkspaceKey: agentOpt(s.WorkspaceKey), Account: agentOpt(s.Account),
-			Access: agentOpt(s.Access), Branch: s.Branch, Host: agentOpt(host), Last: home.Host, LastAccount: home.Account, LastBinding: home.Binding, Homes: homes,
+			Access: agentOpt(s.Access), Branch: s.Branch, Host: agentOpt(host), Last: home.Host,
+			RetainedWorkspaceSessionID: agentOpt(s.RetainedWorkspaceSessionID), LastAccount: home.Account, LastBinding: home.Binding, Homes: homes,
 			NativeStale: home.NativeStale, Input: input, Payload: payloadRaw},
 		ParentExecutionID: deref(q.reviewReplanParent), ReviewReplan: q.reviewReplanParent != nil, FreshReviewContext: freshReviewContext}
 	if s.ReviewPending && s.ProjectID != "" && s.Access == "read" && s.Branch != nil && !*s.Branch {

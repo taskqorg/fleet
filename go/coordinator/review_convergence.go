@@ -851,14 +851,31 @@ func observedReviewConvergencePR(q *Request, projectID string, pr db.TaskLatestP
 		observedAt = rec.observedAt
 	}
 	deliveryMu.Lock()
-	for _, dr := range deliveryLast.repos {
+	key := strings.ToLower(pr.Repo)
+	if pr.Provider == "gitlab" {
+		key = "gitlab:" + strings.ToLower(pr.Host+"/"+pr.Repo)
+	}
+	if dr := deliveryLast.repos[key]; dr != nil && dr.problem == "" && slices.Contains(dr.projects, projectID) && dr.checkedAt.After(observedAt) {
 		for _, it := range dr.items {
-			if it.ProjectId == projectID && strings.EqualFold(it.Repo, pr.Repo) && it.Number == pr.Number {
+			if it.ProjectId == projectID && strings.EqualFold(it.Repo, pr.Repo) && it.Number == pr.Number && deref(it.Branch) == pr.Branch {
 				if deref(it.HeadSha) != "" {
 					pr.HeadSha = *it.HeadSha
 				}
 				if it.Stage == "merged" {
 					pr.State = "MERGED"
+				} else {
+					pr.State = "OPEN"
+				}
+				observedAt = dr.checkedAt
+				break
+			}
+		}
+		for _, it := range dr.delivered {
+			if it.Number == pr.Number && it.Branch == pr.Branch && strings.EqualFold(it.Repo, pr.Repo) {
+				if it.Stage == "closed" || it.MergedAt != "" {
+					pr.HeadSha = firstString(it.HeadSHA, pr.HeadSha)
+					pr.State = "CLOSED"
+					observedAt = dr.checkedAt
 				}
 				break
 			}
@@ -888,7 +905,16 @@ func queueReviewConvergencePRClose(q *Request, t db.Task, questionID string, rc 
 		return false, err
 	}
 	if rc.ReplanProblemID != "" && !reviewReplanSamePR(pr, *rc) {
-		return false, fail(409, "The replan no longer matches the open PR")
+		var seen replanLiveHead
+		if q.reviewReplanWake != nil {
+			seen, _ = q.reviewReplanWake.Result.(replanLiveHead)
+		}
+		binding := seen.Binding
+		binding.Head = seen.OpenHead
+		if !reviewReplanSameChange(pr, *rc) || binding != replanHeadBindingOf(*rc) {
+			return false, fail(409, "The replan no longer matches the open PR")
+		}
+		pr.HeadSha = seen.OpenHead
 	}
 	if pr.Repo == "" || pr.Branch == "" || !contract.ValidPublishingSHA(pr.HeadSha) {
 		return false, fail(409, "Open PR metadata is incomplete; cannot close PR safely")

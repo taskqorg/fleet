@@ -99,7 +99,7 @@ func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, 
 	if r.Change.ClosePending {
 		return "review replan awaits PR retirement", time.Time{}, nil
 	}
-	if r.Change.CloseError != "" {
+	if r.Change.CloseError != "" && r.Change.AppliedAction == reviewConvergenceCancel {
 		return "review replan PR retirement blocked", time.Time{}, nil
 	}
 	if r.Change.ClosedAt != "" {
@@ -497,6 +497,13 @@ func reviewReplanUpdate(q *Request, t db.Task, r *contract.TaskUpdateRequest, p 
 		return fail(409, "The live check is bound to a registered installation.")
 	}
 	proposal := r.ReviewReplan
+	if proposal.OwnerDecision != nil {
+		switch *proposal.OwnerDecision {
+		case "expected-outcome", "answered-decision", "false-premise":
+		default:
+			return fail(400, "Unknown review replan owner decision")
+		}
+	}
 	if strings.TrimSpace(proposal.Summary) == "" || strings.ContainsAny(proposal.Summary, "\r\n") ||
 		utf8.RuneCountInString(proposal.Summary) > 4000 ||
 		(r.ExpectedOutcome == nil && r.LiveCheck == nil && proposal.OwnerDecision == nil) {
@@ -559,8 +566,13 @@ func reviewOutcomeLines(text string) []string {
 			switch title {
 			case "core slice", "out list", "out of scope", "exclusions", "terms", "term definitions", "acceptance", "acceptance checks", "checklist", "tests", "how to check", "landing", "live check":
 				amendable, sectionDepth = true, depth
-			case "expected outcome", "expected outcome (new)", "purpose", "scope", "limits", "keep", "approvals":
+			case "expected outcome", "expected outcome (new)", "required output", "requirements", "deliverables",
+				"purpose", "scope", "limits", "keep", "approvals":
 				amendable, sectionDepth = false, 0
+			default:
+				if depth != 0 {
+					amendable, sectionDepth = false, 0
+				}
 			}
 		}
 		if !amendable {
@@ -625,6 +637,9 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 	}
 	if href := telegramFleetLink("/results/", r.OldTextArtifact); r.OldTextArtifact != "" && href != "" {
 		text += "\nOriginal task text: " + href
+	}
+	if err := reviewReplanRecord(q, t, r, "Awaiting owner decision. "+reason); err != nil {
+		return err
 	}
 	if _, err := createProblemDecision(q, p, questionAsk{
 		Kind: "operator_decision", ProjectID: deref(t.ProjectID), TaskID: t.ID, SessionID: optStr(rc.WriterSessionID),
@@ -808,10 +823,11 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 	if err != nil {
 		return err
 	}
-	if open && !reviewReplanSamePR(pr, *rc) {
+	if open && !reviewReplanSameChange(pr, *rc) {
 		return reviewReplanNote(q, p, "The pull request changed after the replan. The current branch owner and head need verification before continuing.")
 	}
-	if open && r.Proposal != nil && deref(r.Proposal.KeepHead) == rc.PRHead && rc.PRHead != "" {
+	keep := r.Proposal != nil && deref(r.Proposal.KeepHead) == rc.PRHead && rc.PRHead != ""
+	if open && (keep || pr.HeadSha != rc.PRHead || rc.CloseError != "") {
 		observed, ready := reviewReplanHeadProof(q, t, *rc)
 		if !ready {
 			if q.reviewReplanWake == nil {
@@ -819,9 +835,21 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 			}
 			return nil
 		}
-		if !observed.Matches {
+		if observed.Closed {
+			return reviewReplanFresh(q, t, p, r)
+		}
+		if !observed.Matches && !forgeSHAPattern.MatchString(observed.OpenHead) {
 			return reviewReplanNote(q, p, "The forge did not confirm the open pull request and exact narrowed head. The writer is waiting for that binding to be verified.")
 		}
+		if !observed.Matches {
+			rc.PRHead = observed.OpenHead
+			rc.CloseError = ""
+			keep = false
+		} else if rc.CloseError != "" {
+			return reviewReplanNote(q, p, "Review replan PR retirement is blocked: "+rc.CloseError)
+		}
+	}
+	if open && keep {
 		continued, err := reviewReplanContinue(q, t, p, *rc)
 		if err != nil {
 			return err
@@ -829,6 +857,7 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 		if continued == nil {
 			return reviewReplanNote(q, p, "The narrowed pull request is retained. Its branch owner needs an eligible host to resume.")
 		}
+		rc.RestartSessionID = continued.SessionID
 		return reviewReplanFinish(q, p, r)
 	}
 	if open {
@@ -873,8 +902,12 @@ func reviewReplanHeadProof(q *Request, t db.Task, binding reviewConvergenceData)
 }
 
 func reviewReplanSamePR(pr db.TaskLatestPublishedPRRow, rc reviewConvergenceData) bool {
+	return reviewReplanSameChange(pr, rc) && pr.HeadSha == rc.PRHead
+}
+
+func reviewReplanSameChange(pr db.TaskLatestPublishedPRRow, rc reviewConvergenceData) bool {
 	return pr.Provider == rc.PRProvider && pr.Host == rc.PRHost && pr.Repo == rc.PRRepo &&
-		pr.Number == rc.PRNumber && pr.Branch == rc.PRBranch && pr.HeadSha == rc.PRHead
+		pr.Number == rc.PRNumber && pr.Branch == rc.PRBranch && pr.BaseBranch == rc.PRBaseBranch
 }
 
 func reviewReplanContinue(q *Request, t db.Task, p db.Problem, rc reviewConvergenceData) (*agentExecution, error) {
@@ -907,44 +940,41 @@ func reviewReplanContinue(q *Request, t db.Task, p db.Problem, rc reviewConverge
 	if err != nil || !online {
 		return nil, err
 	}
+	if s.ReviewSuccessorID != "" {
+		return nil, nil
+	}
 	text := "Replan applied. Continue on the existing PR at its verified head. Review starts at round 1 using the revised task text.\n\n" + deref(t.ExpectedOutcome)
 	var run *agentExecution
 	err = withSavepoint(q, func(q *Request) error {
 		q.reviewReplanTask = t.ID
-		// Only this turn is bound to the original workspace host.
-		before := s.HostID
-		s.HostID = *owner.HostID
-		if s.PendingHandoffID != "" {
-			handoff, err := handoffGet(q, s.PendingHandoffID)
-			if err != nil {
-				return err
-			}
-			handoff.State = "superseded"
-			if err := handoffPut(q, &handoff); err != nil {
-				return err
-			}
-			s.PendingHandoffID = ""
+		next := agentSession{
+			ID: newID(), CreatedAt: nowMs(), DirectedBy: s.DirectedBy, ProjectID: s.ProjectID, TaskID: s.TaskID,
+			HostID: *owner.HostID, Role: s.Role, Access: s.Access, Branch: s.Branch, AgentConfig: s.AgentConfig,
+			Account: s.Account, Setup: s.Setup, WorkingDirectory: s.WorkingDirectory, WorkspaceKey: s.WorkspaceKey,
+			SourceSessionID: s.ID, RetainedWorkspaceSessionID: s.ID,
 		}
+		if owner.Dispatch != nil {
+			next.WorkingDirectory, next.WorkspaceKey = deref(owner.Dispatch.WorkingDirectory), deref(owner.Dispatch.WorkspaceKey)
+		}
+		if err := sessionPut(q, &next); err != nil {
+			return err
+		}
+		s.ReviewSuccessorID = next.ID
 		if err := sessionPut(q, &s); err != nil {
 			return err
 		}
 		request := "review-replan:continue:" + p.ID
 		submitted, err := agentSubmit(q, &contract.MessageSendRequest{
-			SessionId: &s.ID, RequestId: &request, Text: &text,
+			SessionId: &next.ID, RequestId: &request, Text: &text,
 		}, "wake")
 		if err != nil {
 			return err
 		}
 		if submitted.execution == nil {
-			return fail(409, "The original writer could not be admitted")
+			return fail(409, "The new writer could not be admitted")
 		}
 		run = submitted.execution
-		saved, err := sessionLocked(q, s.ID)
-		if err != nil {
-			return err
-		}
-		saved.HostID = before
-		return sessionPut(q, &saved)
+		return nil
 	})
 	var refusal *HTTPError
 	if errors.As(err, &refusal) && refusal.Code < 500 {
@@ -956,6 +986,21 @@ func reviewReplanContinue(q *Request, t db.Task, p db.Problem, rc reviewConverge
 func reviewReplanHostOnline(q *Request, hostID string) (bool, error) {
 	online, err := unscoped(q, func() ([]publishingHostView, error) { return publishingOnlineHosts(q) })
 	return slices.ContainsFunc(online, func(h publishingHostView) bool { return h.id == hostID }), err
+}
+
+func retainedReviewWorkspaceInUse(q *Request, s agentSession) (bool, error) {
+	if s.ReviewSuccessorID == "" {
+		return false, nil
+	}
+	task, err := taskLoad(q, s.TaskID)
+	if err != nil {
+		return false, err
+	}
+	if openTask[string(task.State)] {
+		return true, nil
+	}
+	run, err := agentActive(q, s.ReviewSuccessorID)
+	return run != nil, err
 }
 
 func reviewReplanNote(q *Request, p db.Problem, note string) error {
@@ -1215,7 +1260,25 @@ func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionDat
 			return nil, err
 		}
 	}
-	if err := audit(q, "task:"+t.ID, "review-convergence-decision", nil, answer, auditExtra{ProjectID: t.ProjectID, Reason: answer}); err != nil {
+	decision := struct {
+		Answer                     string `json:"answer"`
+		AppliedTextHash            string `json:"appliedTextHash,omitempty"`
+		Task, Theme, Level, Change string
+	}{Answer: answer, Task: firstString(deref(t.Code), t.ID)}
+	decision.Theme, decision.Level = reviewReplanDiagnosis(r)
+	if answer == reviewReplanNarrow {
+		applied, err := taskLoad(q, t.ID)
+		if err != nil {
+			return nil, err
+		}
+		decision.AppliedTextHash = sha256hex([]byte(deref(applied.ExpectedOutcome)))
+		decision.Change = "Owner-approved scope applied"
+	} else if answer == reviewConvergenceCancel {
+		decision.Change = "The owner cancelled the task"
+	} else {
+		decision.Change = "The owner selected the last passed head"
+	}
+	if err := audit(q, "task:"+t.ID, "review-convergence-decision", nil, decision, auditExtra{ProjectID: t.ProjectID, Reason: answer}); err != nil {
 		return nil, err
 	}
 	return questionRecord(q, row.ID)
@@ -1273,7 +1336,13 @@ func reviewReplanRetirementResult(q *Request, requestID, closedAt, reason string
 		return err
 	}
 	if reason != "" {
-		return reviewReplanNote(q, p, "Review replan PR retirement is blocked: "+reason)
+		if err := reviewReplanNote(q, p, "Review replan PR retirement is blocked: "+reason); err != nil {
+			return err
+		}
+		if r.Change.AppliedAction != reviewConvergenceCancel {
+			return wakeTask(q, t.ID)
+		}
+		return nil
 	}
 	if !openTask[string(t.State)] {
 		return reviewReplanFinish(q, p, &r)

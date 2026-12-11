@@ -242,49 +242,53 @@ type agentTransitionArgs struct {
 
 // agentSession: the session row (session columns + payload).
 type agentSession struct {
-	ID                      string                 `json:"id"`
-	CreatedAt               int64                  `json:"createdAt,omitempty"`
-	ArchivedAt              *int64                 `json:"archivedAt,omitempty"`
-	ProjectID               string                 `json:"projectId,omitempty"`
-	TaskID                  string                 `json:"taskId,omitempty"`
-	DeliveryID              string                 `json:"deliveryId,omitempty"`
-	HostID                  string                 `json:"hostId,omitempty"`
-	Actor                   string                 `json:"actor,omitempty"`
-	DirectedBy              string                 `json:"directedBy,omitempty"`
-	DirectorAccessRevokedAt *time.Time             `json:"-"`
-	CreatedByExecutionID    string                 `json:"createdByExecutionId,omitempty"`
-	ParentExecutionID       string                 `json:"parentExecutionId,omitempty"`
-	CreatedBySessionID      string                 `json:"createdBySessionId,omitempty"`
-	SourceSessionID         string                 `json:"-"`
-	PipelineRunID           string                 `json:"pipelineRunId,omitempty"`
-	BotID                   string                 `json:"botId,omitempty"`
-	AgentConfig             json.RawMessage        `json:"agentConfig,omitempty"`
-	ReviewChoice            string                 `json:"reviewChoice,omitempty"`
-	ReviewPicker            bool                   `json:"reviewPicker,omitempty"`
-	ReviewRequestHash       string                 `json:"reviewRequestHash,omitempty"`
-	ReviewBriefHash         string                 `json:"reviewBriefHash,omitempty"`
-	StartAliases            []string               `json:"startAliases,omitempty"`
-	ReviewPending           bool                   `json:"reviewPending,omitempty"`
-	StartRequest            string                 `json:"startRequest,omitempty"`
-	Role                    string                 `json:"role,omitempty"`
-	SiteTargetID            string                 `json:"siteTargetId,omitempty"`
-	Preset                  string                 `json:"preset,omitempty"`
-	Starter                 string                 `json:"starter,omitempty"`
-	Account                 string                 `json:"account,omitempty"`
-	Access                  string                 `json:"access,omitempty"`
-	Branch                  *bool                  `json:"branch,omitempty"`
-	Setup                   string                 `json:"setup,omitempty"`
-	WorkingDirectory        string                 `json:"workingDirectory,omitempty"`
-	WorkspaceKey            string                 `json:"workspaceKey,omitempty"`
-	NativeSessionID         string                 `json:"nativeSessionId,omitempty"`
-	NativeSessions          map[string]agentNative `json:"nativeSessions,omitempty"`
-	ForkNativeSessionID     string                 `json:"forkNativeSessionId,omitempty"`
-	ForkOf                  *agentForkOf           `json:"forkOf,omitempty"`
-	PendingHandoffID        string                 `json:"pendingHandoffId,omitempty"`
-	PendingTransition       *agentTransitionArgs   `json:"pendingTransition,omitempty"`
-	TransitionCleanup       json.RawMessage        `json:"transitionCleanup,omitempty"`
-	Focus                   *agentFocus            `json:"focus,omitempty"`
-	ReadinessOfSessionID    string                 `json:"readinessOfSessionId,omitempty"`
+	ID                      string          `json:"id"`
+	CreatedAt               int64           `json:"createdAt,omitempty"`
+	ArchivedAt              *int64          `json:"archivedAt,omitempty"`
+	ProjectID               string          `json:"projectId,omitempty"`
+	TaskID                  string          `json:"taskId,omitempty"`
+	DeliveryID              string          `json:"deliveryId,omitempty"`
+	HostID                  string          `json:"hostId,omitempty"`
+	Actor                   string          `json:"actor,omitempty"`
+	DirectedBy              string          `json:"directedBy,omitempty"`
+	DirectorAccessRevokedAt *time.Time      `json:"-"`
+	CreatedByExecutionID    string          `json:"createdByExecutionId,omitempty"`
+	ParentExecutionID       string          `json:"parentExecutionId,omitempty"`
+	CreatedBySessionID      string          `json:"createdBySessionId,omitempty"`
+	SourceSessionID         string          `json:"-"`
+	PipelineRunID           string          `json:"pipelineRunId,omitempty"`
+	BotID                   string          `json:"botId,omitempty"`
+	AgentConfig             json.RawMessage `json:"agentConfig,omitempty"`
+	ReviewChoice            string          `json:"reviewChoice,omitempty"`
+	ReviewPicker            bool            `json:"reviewPicker,omitempty"`
+	ReviewRequestHash       string          `json:"reviewRequestHash,omitempty"`
+	ReviewBriefHash         string          `json:"reviewBriefHash,omitempty"`
+	StartAliases            []string        `json:"startAliases,omitempty"`
+	ReviewPending           bool            `json:"reviewPending,omitempty"`
+	StartRequest            string          `json:"startRequest,omitempty"`
+	Role                    string          `json:"role,omitempty"`
+	SiteTargetID            string          `json:"siteTargetId,omitempty"`
+	Preset                  string          `json:"preset,omitempty"`
+	Starter                 string          `json:"starter,omitempty"`
+	Account                 string          `json:"account,omitempty"`
+	Access                  string          `json:"access,omitempty"`
+	Branch                  *bool           `json:"branch,omitempty"`
+	Setup                   string          `json:"setup,omitempty"`
+	WorkingDirectory        string          `json:"workingDirectory,omitempty"`
+	WorkspaceKey            string          `json:"workspaceKey,omitempty"`
+
+	RetainedWorkspaceSessionID string `json:"retainedWorkspaceSessionId,omitempty"`
+	ReviewSuccessorID          string `json:"reviewSuccessorId,omitempty"`
+
+	NativeSessionID      string                 `json:"nativeSessionId,omitempty"`
+	NativeSessions       map[string]agentNative `json:"nativeSessions,omitempty"`
+	ForkNativeSessionID  string                 `json:"forkNativeSessionId,omitempty"`
+	ForkOf               *agentForkOf           `json:"forkOf,omitempty"`
+	PendingHandoffID     string                 `json:"pendingHandoffId,omitempty"`
+	PendingTransition    *agentTransitionArgs   `json:"pendingTransition,omitempty"`
+	TransitionCleanup    json.RawMessage        `json:"transitionCleanup,omitempty"`
+	Focus                *agentFocus            `json:"focus,omitempty"`
+	ReadinessOfSessionID string                 `json:"readinessOfSessionId,omitempty"`
 	// ReviewHead: a detached reviewer's checkout head, the caller's pushed head it reviews (session_start reviewHeadSha).
 	ReviewHead     string                 `json:"reviewHead,omitempty"`
 	ReviewTaskID   string                 `json:"reviewTaskId,omitempty"`
@@ -311,23 +315,26 @@ func (s *agentSession) profile() (agentProfile, bool) { return profileOf(s.Agent
 
 // agentDispatch: an execution's dispatch record: where and how it starts (dispatch.go reads it as dispatchSpec).
 type agentDispatch struct {
-	Reviewer         string                 `json:"reviewer,omitempty"`
-	Harness          string                 `json:"harness"`
-	ProjectID        *string                `json:"projectId"`
-	WorkingDirectory *string                `json:"workingDirectory"`
-	WorkspaceKey     *string                `json:"workspaceKey"`
-	Account          *string                `json:"account"`
-	Access           *string                `json:"access"`
-	Branch           *bool                  `json:"branch"`
-	Host             *string                `json:"host"`
-	Last             *string                `json:"last"`
-	LastAccount      *string                `json:"lastAccount,omitempty"`
-	LastBinding      *string                `json:"lastBinding,omitempty"`
-	Homes            map[string]harnessHome `json:"homes,omitempty"`
-	NativeStale      bool                   `json:"nativeStale,omitempty"`
-	Input            string                 `json:"input"`
-	Payload          json.RawMessage        `json:"payload"`
-	rest             recordRest
+	Reviewer         string  `json:"reviewer,omitempty"`
+	Harness          string  `json:"harness"`
+	ProjectID        *string `json:"projectId"`
+	WorkingDirectory *string `json:"workingDirectory"`
+	WorkspaceKey     *string `json:"workspaceKey"`
+
+	RetainedWorkspaceSessionID *string `json:"retainedWorkspaceSessionId,omitempty"`
+
+	Account     *string                `json:"account"`
+	Access      *string                `json:"access"`
+	Branch      *bool                  `json:"branch"`
+	Host        *string                `json:"host"`
+	Last        *string                `json:"last"`
+	LastAccount *string                `json:"lastAccount,omitempty"`
+	LastBinding *string                `json:"lastBinding,omitempty"`
+	Homes       map[string]harnessHome `json:"homes,omitempty"`
+	NativeStale bool                   `json:"nativeStale,omitempty"`
+	Input       string                 `json:"input"`
+	Payload     json.RawMessage        `json:"payload"`
+	rest        recordRest
 }
 
 func (d *agentDispatch) UnmarshalJSON(b []byte) error {

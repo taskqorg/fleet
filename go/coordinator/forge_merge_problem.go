@@ -147,7 +147,7 @@ func recordLegacyMergePermission(q *Request, b *contract.PublishingHostRecord, c
 		}
 		bound, ok := forgeSelectedRepoRef(s, b.HostId)
 		repo := forgeSelectedRepo(s, b.HostId)
-		branch := prefix + "/" + contract.WorkspaceSession(c.SessionID, deref(start.WorkspaceKey))
+		branch := prefix + "/" + contract.WorkspaceSession(firstString(deref(start.RetainedWorkspaceSessionId), c.SessionID), deref(start.WorkspaceKey))
 		if !ok || repo == nil || bound.Provider != ref.Provider || bound.Host != ref.Host || !strings.EqualFold(bound.Slug, ref.Slug) ||
 			deref(b.BaseBranch) != firstString(repo.DefaultBranch, "main") || s.Execution == nil || !s.Execution.Forge ||
 			s.Integration == nil || !s.Integration.AutoMerge || isTrue(start.ReadOnly) || session.Access == "read" ||

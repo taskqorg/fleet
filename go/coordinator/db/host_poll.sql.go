@@ -77,6 +77,7 @@ SELECT id, kind, execution_id, status::text AS status, handed_out,
  coalesce(x.p->'projectId', 'null'::jsonb)::jsonb AS payload_project_id, coalesce(x.p->>'workspaceKey', '')::text AS workspace_key,
  coalesce(jsonb_typeof(x.p->'attachments') = 'array' AND jsonb_array_length(x.p->'attachments') > 0, false)::boolean AS has_attachments,
  coalesce(jsonb_typeof(x.p->'reviewBundle') = 'object', false)::boolean AS review_bundle,
+ coalesce(x.p->>'retainedWorkspaceSessionId', '') <> '' AS retained_review_workspace,
  coalesce(x.p->'retentionTeardown' = 'true'::jsonb, false)::boolean AS retention_teardown,
  coalesce(x.p->'releaseWorkspace' = 'true'::jsonb, false)::boolean AS release_workspace,
  CASE WHEN kind = 'start' AND coalesce(x.p->>'harness', x.p #>> '{agentConfig,harness}') = 'antigravity'
@@ -93,20 +94,21 @@ type HostPollPendingParams struct {
 }
 
 type HostPollPendingRow struct {
-	ID                string
-	Kind              string
-	ExecutionID       *string
-	Status            string
-	HandedOut         *bool
-	ReadOnly          []byte
-	Branch            []byte
-	PayloadProjectID  []byte
-	WorkspaceKey      string
-	HasAttachments    bool
-	ReviewBundle      bool
-	RetentionTeardown bool
-	ReleaseWorkspace  bool
-	AntigravityConfig []byte
+	ID                      string
+	Kind                    string
+	ExecutionID             *string
+	Status                  string
+	HandedOut               *bool
+	ReadOnly                []byte
+	Branch                  []byte
+	PayloadProjectID        []byte
+	WorkspaceKey            string
+	HasAttachments          bool
+	ReviewBundle            bool
+	RetainedReviewWorkspace bool
+	RetentionTeardown       bool
+	ReleaseWorkspace        bool
+	AntigravityConfig       []byte
 }
 
 // A host's pending commands in order (one of them with id), without their payloads: only what the poll's gates read of
@@ -132,6 +134,7 @@ func (q *Queries) HostPollPending(ctx context.Context, arg HostPollPendingParams
 			&i.WorkspaceKey,
 			&i.HasAttachments,
 			&i.ReviewBundle,
+			&i.RetainedReviewWorkspace,
 			&i.RetentionTeardown,
 			&i.ReleaseWorkspace,
 			&i.AntigravityConfig,

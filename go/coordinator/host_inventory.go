@@ -391,6 +391,9 @@ func inventoryTeardownOf(q *Request, host string, r db.InventorySessionsRow, wor
 	if err != nil {
 		return inventoryKeep, err
 	}
+	if inUse, err := retainedReviewWorkspaceInUse(q, s); err != nil || inUse {
+		return inventoryKept, err
+	}
 	if r.TaskTerminal || r.BotSubjectClosed {
 		// Closing work has already authorized this coordinator-owned
 		// action, including when the closer cannot edit the session.
