@@ -755,11 +755,21 @@ func accessProbe(q *Request, c apiConnection, project string, g accessGuide) err
 		return fail(409, err.Error())
 	}
 	defer release()
-	gatewayCall(ctx, token, c.Name, g.probe, g.probeArgs, true)
+	call := gatewayCall(ctx, token, c.Name, g.probe, g.probeArgs, true)
+	if call.CallId == "" {
+		return fail(502, "Fleet could not complete the read-only check through the gateway.")
+	}
 	if _, err = connIngestPass(ctx, q.app); err != nil {
 		return err
 	}
 	return q.app.store.Write(ctx, nil, nil, func(q *Request) error {
+		rows, err := q.db().ConnCallPhases(q.ctx(), []string{"call:" + call.CallId})
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return fail(502, "Fleet could not verify that the gateway recorded the read-only check.")
+		}
 		return q.db().AccessConnectionChecked(q.ctx(), db.AccessConnectionCheckedParams{ID: c.ID, Holder: strPtr(c.Holder)})
 	})
 }

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -322,11 +323,14 @@ func accessFileError(err error) string {
 	return "file-refused"
 }
 
-func (g *gateway) streamSFTP(w httpWriter, q *request, f *sftpSession, p string, replyCap int64) *answer {
+func (g *gateway) streamSFTP(ctx context.Context, w httpWriter, q *request, f *sftpSession, p string, replyCap int64) *answer {
 	g.transfers.Add(1)
 	defer g.transfers.Add(-1)
 	detail := "get: " + p
 	fail := func(status int, code, reason string) *answer {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			status, code, reason = 499, "caller-cancelled", "the caller cancelled the download"
+		}
 		a := refusal(status, "error", code, reason)
 		a.detail = detail
 		return a
@@ -364,6 +368,10 @@ func (g *gateway) streamSFTP(w httpWriter, q *request, f *sftpSession, p string,
 	var delivered int64
 	code := ""
 	for code == "" && delivered < a.size {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			code = "caller-cancelled"
+			break
+		}
 		req := append(append(sftpString(string(h)), binary.BigEndian.AppendUint64(nil, uint64(delivered))...), binary.BigEndian.AppendUint32(nil, sftpChunk)...)
 		t, r, err := f.call(fxpRead, req)
 		if err != nil || t != fxpData {
@@ -379,8 +387,11 @@ func (g *gateway) streamSFTP(w httpWriter, q *request, f *sftpSession, p string,
 		hash.Write(data[:written])
 		delivered += int64(written)
 		if werr != nil {
-			code = "download-cut"
+			code = "caller-cancelled"
 		}
+	}
+	if code == "download-cut" && errors.Is(ctx.Err(), context.Canceled) {
+		code = "caller-cancelled"
 	}
 	done := g.line(q, &answer{status: 200, outcome: "ok", detail: detail})
 	done.Phase = ptr(contract.CallPhaseCompleted)

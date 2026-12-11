@@ -58,7 +58,7 @@ func TestGatewayRefusalClasses(t *testing.T) {
 				case name == "refusal", name == "fail" && path == "proxy.go":
 					check(n.Args[2])
 				case name == "failed" && path == "access.go":
-					check(n.Args[0])
+					check(n.Args[1])
 				case name == "fail" && path == "sftp.go", name == "refuse" && path == "upload_resume.go":
 					check(n.Args[1])
 				case name == "Set" && len(n.Args) == 2:

@@ -1,14 +1,20 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
+	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5/pgconn"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -197,6 +203,7 @@ func TestAccessDriverErrorClasses(t *testing.T) {
 		{&mysql.MySQLError{Number: 1040}, "access-db-unavailable"},
 		{&mysql.MySQLError{Number: 1064, SQLState: [5]byte{'4', '2', '0', '0', '0'}}, "query-refused"},
 		{io.ErrUnexpectedEOF, "access-failed"},
+		{context.Canceled, "caller-cancelled"},
 	} {
 		if got := accessQueryError(tc.err); got != tc.want {
 			t.Errorf("%v: %s, want %s", tc.err, got, tc.want)
@@ -207,5 +214,54 @@ func TestAccessDriverErrorClasses(t *testing.T) {
 	}
 	if got := accessFileError(os.ErrPermission); got != "file-refused" {
 		t.Errorf("refused file: %s", got)
+	}
+}
+
+type disconnectedSFTPWriter struct {
+	*httptest.ResponseRecorder
+}
+
+func (w disconnectedSFTPWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+// Requirement: a caller disconnect during a file download carries no evidence of a failing file connection.
+func TestAccessSFTPDisconnect(t *testing.T) {
+	cr, sw := io.Pipe()
+	sr, cw := io.Pipe()
+	go fakeSFTP(t, sr, sw, "file content")
+	f, err := newSFTP(cw, cr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.close()
+	spool, err := openSpool(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := gateway{spool: spool}
+	q := request{id: "sftp-disconnect", connection: "fixture-files", tool: "files_get", begun: time.Now(), startedMs: nowMs()}
+	func() {
+		defer func() {
+			if r := recover(); r != http.ErrAbortHandler {
+				t.Fatalf("stream returned without aborting the response: %v", r)
+			}
+		}()
+		g.streamSFTP(context.Background(), disconnectedSFTPWriter{httptest.NewRecorder()}, &q, f, "/uploads/a.txt", 8192)
+	}()
+
+	path := filepath.Join(spool.dir, day(q.startedMs)+".jsonl")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	var started, completed contract.CallLine
+	if err := dec.Decode(&started); err != nil {
+		t.Fatal(err)
+	}
+	if err := dec.Decode(&completed); err != nil {
+		t.Fatal(err)
+	}
+	if completed.ErrorCode == nil || *completed.ErrorCode != "caller-cancelled" || completed.Outcome != contract.CallOutcomeError {
+		t.Fatalf("client disconnect recorded as %+v", completed)
 	}
 }

@@ -11,7 +11,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	osexec "os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -463,7 +465,12 @@ func TestAccessProbeCatalogue(t *testing.T) {
 func TestAccessCheckProjectPostgres(t *testing.T) {
 	e := openTestCoordinator(t, false)
 	t.Setenv("FLEET_SECRET_DIR", t.TempDir())
-	t.Setenv("FLEET_GATEWAY_DIR", t.TempDir())
+	dir := t.TempDir()
+	t.Setenv("FLEET_GATEWAY_DIR", dir)
+	spool := filepath.Join(dir, "state", "spool")
+	if err := os.MkdirAll(spool, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	lifecycleSQL(t, e, `INSERT INTO access_server (id, address, host_key, enrolled_at) VALUES ('probe-host', '127.0.0.1', 'ssh-ed25519 AAAA', now());
 		INSERT INTO api_connection (id, name, provider, holder, payload)
 		VALUES ('connection:probe-postgres', 'probe-postgres', 'project-postgres', 'owner@trial.test', '{"access":{"projects":["fleet"]},"intake":"all","tools":["sql_schema","sql_query"]}');
@@ -477,14 +484,25 @@ func TestAccessCheckProjectPostgres(t *testing.T) {
 			t.Error(err)
 		}
 		calls <- r.URL.Path + " " + string(body)
+		hash := secretHash(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		line := contract.CallLine{CallId: "probe-result", Connection: "probe-postgres", Tool: "sql_schema",
+			TokenSha256: &hash, ExecutionId: new("fixture"), Outcome: contract.CallOutcomeOk, Status: 200, StartedAt: nowMs()}
+		path := filepath.Join(spool, time.Now().UTC().Format("2006-01-02")+".jsonl")
+		if err := os.WriteFile(path, append(jsonBytes(line), '\n'), 0o600); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("X-Fleet-Call-Id", line.CallId)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"columns":[],"rows":[]}`))
 	}))
 	t.Cleanup(gateway.Close)
 	t.Setenv("FLEET_GATEWAY_URL", gateway.URL)
 	var reply contract.AccessCheckReply
+	req := doc{"id": "connection:probe-postgres"}
 	check := func() {
-		e.opInto(t, "access_check", doc{"id": "connection:probe-postgres"}, map[string]string{"Authorization": "Bearer " + e.browserSecret, "X-Fleet-Person": testOwnerEmail}, &reply)
+		e.opInto(t, "access_check", req, e.ownerHeaders(), &reply)
 	}
 	check()
 	if reply.Item.State != contract.AccessStateUnknown || !strings.Contains(reply.Item.StateText, "provisioning") || len(calls) != 0 {
@@ -499,5 +517,12 @@ func TestAccessCheckProjectPostgres(t *testing.T) {
 		}
 	default:
 		t.Fatal("access_check did not call the gateway")
+	}
+	if reply.Item.State != contract.AccessStateWorks || reply.Item.LastCheck == nil || !reply.Item.LastCheck.Ok {
+		t.Fatalf("the successful probe did not update health: %+v", reply.Item)
+	}
+	gateway.Close()
+	if status, body := e.callJSON(t, "POST", "/api/ops/access_check", req, e.ownerHeaders()); status != 502 {
+		t.Fatalf("unreachable gateway returned %d (%v), want 502", status, body)
 	}
 }

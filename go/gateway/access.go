@@ -362,6 +362,8 @@ func accessQueryError(err error) string {
 	var my *mysql.MySQLError
 	var state string
 	switch {
+	case errors.Is(err, context.Canceled):
+		return "caller-cancelled"
 	case errors.As(err, &pe):
 		state = pe.Code
 	case errors.As(err, &my):
@@ -401,18 +403,21 @@ func (g *gateway) serveAccess(w httpWriter, ctx context.Context, q *request, arg
 	}
 	ctx, cancel := context.WithTimeout(ctx, g.config.requestTimeout*4)
 	defer cancel()
+	failed := func(status int, code string, err error, detail string) *answer {
+		if code == "caller-cancelled" || errors.Is(ctx.Err(), context.Canceled) {
+			status, code, err = 499, "caller-cancelled", context.Canceled
+		}
+		a := refusal(status, "error", code, err.Error())
+		a.detail = detail
+		return a
+	}
 	l, err := g.link(ctx, q.connection, a)
 	if err != nil {
-		return refusal(502, "error", "access-unreachable", err.Error())
+		return failed(502, "access-unreachable", err, "")
 	}
 	ok := func(v any, detail string) *answer {
 		body, _ := json.Marshal(v)
 		return &answer{status: 200, body: body, outcome: "ok", detail: detail}
-	}
-	failed := func(code string, err error, detail string) *answer {
-		a := refusal(400, "error", code, err.Error())
-		a.detail = detail
-		return a
 	}
 	_, replyCap, _, _ := limits(q.c)
 	if replyCap <= 0 || replyCap > providerBytes {
@@ -427,13 +432,13 @@ func (g *gateway) serveAccess(w httpWriter, ctx context.Context, q *request, arg
 		}
 		db, err := open(q.connection, l, a)
 		if err != nil {
-			return refusal(502, "error", "access-unreachable", err.Error())
+			return failed(502, "access-unreachable", err, "")
 		}
 		text := ""
 		switch q.tool {
 		case "sql_query":
 			if text, err = sqlText(in.SQL, a.Level); err != nil {
-				return failed("bad-query", err, "sql: "+in.SQL)
+				return failed(400, "bad-query", err, "sql: "+in.SQL)
 			}
 		case "sql_schema":
 			text = "SELECT table_name, column_name, column_type, column_key, is_nullable FROM information_schema.columns WHERE table_schema = DATABASE() ORDER BY table_name, ordinal_position"
@@ -447,28 +452,28 @@ func (g *gateway) serveAccess(w httpWriter, ctx context.Context, q *request, arg
 		detail := fmt.Sprintf("sql: %s; rows: %d", text, out.RowCount)
 		if err != nil {
 			code := accessQueryError(err)
-			if contract.CallErrorClass(code) == contract.CallService {
+			if !errors.Is(ctx.Err(), context.Canceled) && contract.CallErrorClass(code) == contract.CallService {
 				g.drop(q.connection, l)
 			}
-			return failed(code, err, detail)
+			return failed(400, code, err, detail)
 		}
 		return ok(out, detail)
 	case contract.GatewayTransportFiles:
 		target, err := chrootPath(a.Paths, in.Path)
 		if err != nil {
-			return failed("bad-path", err, "path: "+in.Path)
+			return failed(400, "bad-path", err, "path: "+in.Path)
 		}
 		s, err := openSFTP(l.client)
 		if err != nil {
 			g.drop(q.connection, l)
-			return refusal(502, "error", "access-unreachable", err.Error())
+			return failed(502, "access-unreachable", err, "")
 		}
 		defer s.close()
 		switch q.tool {
 		case "files_list":
 			entries, err := s.list(target)
 			if err != nil {
-				return failed(accessFileError(err), err, "list: "+target)
+				return failed(400, accessFileError(err), err, "list: "+target)
 			}
 			return ok(struct {
 				Path    string      `json:"path"`
@@ -478,7 +483,7 @@ func (g *gateway) serveAccess(w httpWriter, ctx context.Context, q *request, arg
 			if !strings.Contains(accept, "application/octet-stream") {
 				return refusal(400, "error", "file-expected", "a download tool answers file bytes; send Accept: application/octet-stream")
 			}
-			return g.streamSFTP(w, q, s, target, replyCap)
+			return g.streamSFTP(ctx, w, q, s, target, replyCap)
 		}
 		return refusal(404, "error", "unknown-tool", "the connection has no such tool")
 	}
