@@ -22,7 +22,8 @@ func TestAccountHostsPerAccountState(t *testing.T) {
 		jsonBytes(doc{"bindings": []doc{
 			{"hostId": failed, "binding": "expired", "readiness": "ready", "authFailedAt": nowMs()},
 			{"hostId": excluded, "binding": "disallowed", "readiness": "ready", "authVerifiedAt": nowMs()},
-		}}), jsonBytes(doc{"bindings": []doc{{"hostId": windows, "binding": "taken", "readiness": "ready"}}}))
+		}}), jsonBytes(doc{"bindings": []doc{{"hostId": windows, "binding": "taken", "readiness": "unknown",
+			"lastCheck": doc{"reason": "auth-failed"}}}}))
 	lifecycleSQL(t, e, `INSERT INTO account_catalogue(id,host_id,harness,payload) VALUES ('windows-catalogue',$1,'codex',$2)`,
 		windows, jsonBytes(doc{"bindings": []doc{
 			{"name": "taken", "executable": "/invented/codex"},
@@ -55,6 +56,26 @@ func TestAccountHostsPerAccountState(t *testing.T) {
 	lifecycleSQL(t, e, `UPDATE account_catalogue SET payload=jsonb_set(payload,'{bindings}',(payload->'bindings')-1) WHERE id='windows-catalogue'`)
 	if h := read(request)[windows]; isTrue(h.FreeSlot) || h.Binding != nil || h.Reason != "No free login slot on windows yet" {
 		t.Fatalf("owned Windows slot must not be offered: %+v", h)
+	}
+	var access contract.AccessStatusReply
+	e.opInto(t, "access_status", doc{}, e.ownerHeaders(), &access)
+	rows := map[string][]contract.AccessHost{}
+	for _, item := range access.Items {
+		rows[item.Id] = item.Hosts
+	}
+	if !slices.ContainsFunc(rows["account:"+id], func(h contract.AccessHost) bool {
+		return h.HostId == windows && h.Binding == "" && h.Readiness == "unknown" && deref(h.Reason) == "login-absent"
+	}) {
+		t.Fatalf("Access must include unbound eligible Windows: %+v", rows["account:"+id])
+	}
+	other := rows["account:fixture-other"]
+	if slices.ContainsFunc(other, func(h contract.AccessHost) bool { return h.HostId == excluded }) {
+		t.Fatalf("Access must omit disallowed unbound hosts: %+v", other)
+	}
+	if !slices.ContainsFunc(other, func(h contract.AccessHost) bool {
+		return h.HostId == windows && h.Binding == "taken" && deref(h.Reason) == "auth-failed"
+	}) {
+		t.Fatalf("Access must retain the Windows failure and its binding: %+v", other)
 	}
 	lifecycleSQL(t, e, `UPDATE managed_account SET project_id='desiign' WHERE id=$1`, id)
 	lifecycleSQL(t, e, `UPDATE host SET project_id='desiign' WHERE id=$1`, "host:"+windows)

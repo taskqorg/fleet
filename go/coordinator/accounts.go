@@ -462,21 +462,41 @@ type accountHostLogin struct {
 	FreeSlot  bool    `json:"freeSlot"`
 }
 
-// accountHosts: the hosts a subscription of this harness may bind to, with their inspector and readiness.
-func accountHosts(q *Request, harness string) ([]accountHost, error) {
-	ids := []string{}
-	pub, err := hostWithRole(q, "publication")
+// accountHostCandidates returns registered login candidates and the subset that runs agent work.
+func accountHostCandidates(q *Request) (ids, exec []string, err error) {
+	hosts, err := hostsLive(q)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	exec, err := executionHostIDs(q)
-	if err != nil {
-		return nil, err
+	var local, pub string
+	for _, host := range hosts {
+		if host.ID == defaultHostID(q) {
+			local = host.ID
+		}
+		if pub == "" && slices.Contains(host.Roles, "publication") {
+			pub = host.ID
+		}
+		if host.executes() {
+			exec = append(exec, host.ID)
+		}
 	}
-	for _, id := range append([]string{defaultHostID(q), pub}, exec...) {
+	for _, id := range append([]string{local, pub}, exec...) {
 		if id != "" && !inList(ids, id) {
 			ids = append(ids, id)
 		}
+	}
+	return ids, exec, nil
+}
+
+// accountHosts: the hosts a subscription of this harness may bind to, with their inspector and readiness.
+func accountHosts(q *Request, harness string) ([]accountHost, error) {
+	ids, exec, err := accountHostCandidates(q)
+	if err != nil {
+		return nil, err
+	}
+	// Account onboarding can discover the configured local inspector before host registration.
+	if local := defaultHostID(q); local != "" && !inList(ids, local) {
+		ids = append([]string{local}, ids...)
 	}
 	accounts, err := accountRecs(q)
 	if err != nil {

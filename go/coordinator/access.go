@@ -196,9 +196,37 @@ func accessSubscriptions(q *Request, profiles []accessProfile) ([]contract.Acces
 		}
 	}
 	out := []contract.AccessItem{}
+	if len(as) == 0 {
+		return out, nil
+	}
+	candidates, _, err := accountHostCandidates(q)
+	if err != nil {
+		return nil, err
+	}
+	eligible := make(map[string][]string)
 	for _, a := range as {
+		hosts, known := eligible[a.Harness]
+		if !known {
+			for _, host := range candidates {
+				allowed, err := harnessAllowed(q, host, a.Harness)
+				if err != nil {
+					return nil, err
+				}
+				if allowed {
+					hosts = append(hosts, host)
+				}
+			}
+			eligible[a.Harness] = hosts
+		}
 		quotaID := quotaAccountID(a.ID, links.aliases)
 		item := accessSubscription(a, left[quotaID], profiles)
+		if quotaID == a.ID {
+			for _, host := range hosts {
+				if !slices.ContainsFunc(item.Hosts, func(h contract.AccessHost) bool { return h.HostId == host }) {
+					item.Hosts = append(item.Hosts, contract.AccessHost{HostId: host, Readiness: "unknown", Reason: ptr("login-absent")})
+				}
+			}
+		}
 		if name := paused[quotaID]; quotaID != a.ID && name != "" {
 			item.State, item.StateText = contract.AccessStatePaused, "Paused with "+name
 			item.PausedWith = &name
