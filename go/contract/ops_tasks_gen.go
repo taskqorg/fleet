@@ -3148,7 +3148,7 @@ func (v *TaskCreateRequest) Validate() error {
 }
 
 type TaskDeliveredState struct {
-	ArtifactIds        []string `json:"artifactIds,omitempty"`
+	ArtifactIds        []string `json:"artifactIds"`
 	At                 string   `json:"at"`
 	DeliveryNumber     *int64   `json:"deliveryNumber,omitempty"`
 	DeliveryRelease    *string  `json:"deliveryRelease,omitempty"`
@@ -3161,6 +3161,9 @@ type TaskDeliveredState struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *TaskDeliveredState) Validate() error {
+	if v.ArtifactIds == nil {
+		return Missing("artifactIds")
+	}
 	return nil
 }
 
