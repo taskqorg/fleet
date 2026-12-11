@@ -1265,7 +1265,7 @@ func (q *Queries) TaskLandedProblems(ctx context.Context, arg TaskLandedProblems
 }
 
 const taskLatestReworkedDesign = `-- name: TaskLatestReworkedDesign :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE task_id=$1 AND state='answered' AND answer= $2
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE task_id=$1 AND state='answered' AND answer= $2
  AND (data ? 'designOffer' OR data->'productChoice' ? 'unsealedArtifacts')
 ORDER BY seq DESC LIMIT 1
 `
@@ -1301,6 +1301,7 @@ func (q *Queries) TaskLatestReworkedDesign(ctx context.Context, arg TaskLatestRe
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }
