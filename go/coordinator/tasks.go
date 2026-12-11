@@ -1626,7 +1626,9 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 	if err != nil {
 		return "", err
 	}
-	if slices.ContainsFunc(rejected, func(r db.TaskDeliveryRejectionsRow) bool { return r.ExecutionID == deref(ask.ExecutionID) }) {
+	if slices.ContainsFunc(rejected, func(r db.TaskDeliveryRejectionsRow) bool {
+		return matchesRejectedResult(r, deref(ask.ExecutionID), ids)
+	}) {
 		return "", fail(409, "The selected result was previously rejected")
 	}
 	superseded := make([]string, 0, len(open))

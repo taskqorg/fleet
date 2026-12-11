@@ -811,6 +811,14 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE id = 'q:q-undelivered-1'`).Scan(&droppedCount); err != nil || droppedCount != 0 {
 		t.Fatalf("expected withdrawn room card outbox row to be dropped at send time, count=%d (%v)", droppedCount, err)
 	}
+	exec(`INSERT INTO question (id,kind,project_id,text) VALUES ('q-information-cutover','operator_decision','fleet','Informational update')`)
+	exec(`INSERT INTO telegram_outbox (id,chat_id,kind,text,state) VALUES ('qn:q-information-cutover:legacy',1001,'text','Queued before cutover','pending')`)
+	write(func(q *Request) error {
+		return telegramSendStep(q, time.Now().UTC(), &kitClaim{Key: "qn:q-information-cutover:legacy"})
+	})
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE id='qn:q-information-cutover:legacy'`).Scan(&droppedCount); err != nil || droppedCount != 0 {
+		t.Fatalf("pre-cutover /needs message for information remained queued: count=%d (%v)", droppedCount, err)
+	}
 	// Overlap settlement checks for an in-flight room card (q:q-undelivered-1):
 	// 1) While send-in-flight is active, the replacement is NOT permanently muted (suppressTelegram != true)
 	//    but is deferred by TelegramPrivateDecisions until the old attempt settles.

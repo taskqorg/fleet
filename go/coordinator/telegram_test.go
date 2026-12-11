@@ -537,7 +537,11 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 		t.Helper()
 		var result contract.QuestionAskReply
 		body := doc{"projectId": "hello-world", "requestId": request, "text": "Какую подпись используем?",
-			"choice": doc{"options": []string{"A", "B"}, "recommendation": doc{"option": "B", "reason": "Совпадает с глоссарием."}}}
+			"choice": doc{"decision": "Какую подпись используем?", "onSilence": "Текущая подпись остаётся.",
+				"options": []string{"A", "B"}, "optionDetails": doc{
+					"A": doc{"label": "Краткая подпись", "effect": "Показывает название без объяснения."},
+					"B": doc{"label": "Полная подпись", "effect": "Показывает определение из глоссария."},
+				}, "recommendation": doc{"option": "B", "reason": "Совпадает с глоссарием."}}}
 		if task != "" {
 			body["taskId"] = task
 		}

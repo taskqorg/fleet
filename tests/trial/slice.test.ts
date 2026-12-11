@@ -403,7 +403,11 @@ test('cancellation withdraws both launch question kinds and preserves other deci
     taskLaunch: true, question: 'Can a person launch the Designer for this task?'};
   const agent = await tool(pm, 'ask', agentArgs);
   const live = await op('question_ask', {projectId, taskId: liveTaskId, requestId: randomUUID(),
-    text: 'Which design scope should the live task use?', choice: {options: ['local', 'full']}});
+    text: 'Which design scope should the live task use?', choice: {decision: 'Choose the design scope.',
+      onSilence: 'The design remains open.', options: ['local', 'full'], optionDetails: {
+        local: {label: 'Local change', effect: 'Only this route changes.'},
+        full: {label: 'Full redesign', effect: 'All related routes change together.'},
+      }}});
   const attachment = await op('session_task_attach', {sessionId: pm.sessionId, taskId: liveTaskId});
   assert.equal(attachment.taskId, liveTaskId);
 

@@ -76,6 +76,18 @@ func deliveredTaskResultOf(t db.Task) (deliveredTaskResult, bool) {
 	return offer, err == nil && offer.ResultID != ""
 }
 
+func matchesRejectedResult(row db.TaskDeliveryRejectionsRow, executionID string, artifactIDs []string) bool {
+	if row.ExecutionID != executionID {
+		return false
+	}
+	if executionID != "" {
+		return true
+	}
+	var data questionData
+	return json.Unmarshal(row.Data, &data) == nil && len(artifactIDs) == len(data.ArtifactIds) &&
+		!slices.ContainsFunc(artifactIDs, func(id string) bool { return !slices.Contains(data.ArtifactIds, id) })
+}
+
 func maySettleDeliveredResult(q *Request, t db.Task, requireHuman bool) bool {
 	return q.person != nil && !isViewer(q.person) && mayAccessProjectID(q.person, deref(t.ProjectID)) &&
 		checkHumanAcceptance(q, t, q.person.Email, requireHuman) == nil
@@ -109,7 +121,9 @@ func retainDeliveredResult(q *Request, taskID, executionID, summary, askedBy str
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(rejected, func(r db.TaskDeliveryRejectionsRow) bool { return r.ExecutionID == executionID }) {
+	if slices.ContainsFunc(rejected, func(r db.TaskDeliveryRejectionsRow) bool {
+		return matchesRejectedResult(r, executionID, data.ArtifactIds)
+	}) {
 		return fail(409, "The selected result was previously reopened")
 	}
 	offer := deliveredTaskResult{questionData: data, ResultID: newID(), ExecutionID: executionID,

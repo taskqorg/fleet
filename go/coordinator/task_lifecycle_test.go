@@ -2870,6 +2870,8 @@ func TestExpiredRecoveryExplicitRetry(t *testing.T) {
 			t.Fatalf("retry did not retain its reason and settle the Problem: %+v", reply)
 		}
 		run := *reply.ExecutionId
+		lifecycleSQL(t, e, `INSERT INTO question (id,project_id,task_id,kind,text,asked_at)
+			VALUES ($1,$2,$3,'operator_decision','The PM confirmed the handoff.',now()-interval '1 hour')`, newID(), project, id)
 		wake()
 		if err := auditAutomaticDeadlines(e.ctx, e.app); err != nil {
 			t.Fatal(err)

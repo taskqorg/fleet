@@ -723,6 +723,39 @@ func TestBotManagedTaskAcceptanceRoutesToPeople(t *testing.T) {
 	}
 }
 
+func TestExternalDeliveredResultCanBeReplacedAfterReopen(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	h := e.ownerHeaders()
+	var task contract.TaskDetail
+	e.opInto(t, "task_create", doc{"projectId": "hello-world", "title": "External verification",
+		"completionRequirements": doc{"acceptance": "human"}}, h, &task)
+	original := func() string {
+		id := newID()
+		lifecycleSQL(t, e, `INSERT INTO artifact (id,scope,content_hash,size,media_type,name,task_id,state,project_id)
+			VALUES ($1,'prod',$1,1,'text/plain','verification.txt',$2,'stored','hello-world')`, id, task.Id)
+		return id
+	}
+	first := original()
+	offer := func(artifact string) doc {
+		return doc{"taskId": task.Id, "artifactIds": []string{artifact}}
+	}
+	e.opInto(t, "task_request_acceptance", offer(first), h, &task)
+	if task.DeliveredResult == nil || task.DeliveredResult.ExecutionId != nil {
+		t.Fatalf("expected an externally supplied result: %+v", task.DeliveredResult)
+	}
+	previous := task.DeliveredResult.ResultId
+	e.opInto(t, "task_reopen", doc{"taskId": task.Id, "resultId": previous}, h, &task)
+	if status, _ := e.callJSON(t, "POST", "/api/ops/task_request_acceptance", offer(first), h); status != 409 {
+		t.Fatalf("the same rejected originals returned %d, want 409", status)
+	}
+	replacement := original()
+	e.opInto(t, "task_request_acceptance", offer(replacement), h, &task)
+	if task.DeliveredResult == nil || task.DeliveredResult.ResultId == previous ||
+		!slices.Equal(task.DeliveredResult.ArtifactIds, []string{replacement}) {
+		t.Fatalf("replacement originals were not retained: %+v", task.DeliveredResult)
+	}
+}
+
 // A worker's open choice is the decision for the task. Problems duty and project asks
 // must leave the original answer route and button values on that single question.
 func TestTaskEscalationReusesAgentQuestion(t *testing.T) {

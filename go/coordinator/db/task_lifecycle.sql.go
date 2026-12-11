@@ -373,7 +373,8 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
           THEN ('delivery:'||dr.verification_key)=ANY(a.progress)
           ELSE dr.task_id IS NULL END
  AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
-   AND qq.kind IN ('agent_question','operator_decision','secret'))
+   AND qq.tombstoned_at IS NULL AND qq.kind IN ('agent_question','operator_decision','secret')
+   AND (qq.class <> 'information' OR qq.addressed_to LIKE 'bot:%'))
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
    WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason))
 ),false)::boolean AS allowed,a.deadline,a.explicit_retry,

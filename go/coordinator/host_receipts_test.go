@@ -59,6 +59,7 @@ func TestNativeQuestionAsk(t *testing.T) {
 		{"wrong project", "blocker", "other-project", "Project grant rejected", 403, doc{"blocker": "technical"}},
 		{"missing project grant", "denied", project, "Unknown project", 404, doc{"choice": choice}},
 		{"ineligible default addressee", "choice", project, "Set addressedTo to the email of an authorized Fleet person", 400, doc{"choice": choice}},
+		{"owner choice needs consequences", "choice", project, "each option's consequence", 400, doc{"choice": choice, "addressedTo": testOwnerEmail}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status, reply := ask(tc.run, newID(), tc.project, tc.args)
@@ -68,6 +69,10 @@ func TestNativeQuestionAsk(t *testing.T) {
 		})
 	}
 
+	choice["decision"] = "Choose the rollout scope."
+	choice["onSilence"] = "The current rollout stays paused."
+	choice["optionDetails"] = doc{"first": doc{"label": "Pilot", "effect": "Only the test project receives the change."},
+		"second": doc{"label": "All projects", "effect": "Every project receives the change immediately."}}
 	for _, tc := range []struct {
 		run, task, holder string
 		args              doc
