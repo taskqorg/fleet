@@ -111,4 +111,11 @@ func TestFleetProvisionPGWriteRecipe(t *testing.T) {
 	if out, err := recipe("probe-pg fleet_app_def456 app *,-sessions read"); err != nil || !strings.Contains(out, "write refused") {
 		t.Fatalf("probe-pg read: %v\n%s", err, out)
 	}
+	columnOnly := "*,-sessions,-email_sends,-events,%app_users:banned_until:!password_hash"
+	if out, err := recipe("pg-user fleet_app_ghi789 app " + columnOnly + " write"); err != nil {
+		t.Fatalf("pg-user column-only writer: %v\n%s", err, out)
+	}
+	if out, err := recipe("probe-pg fleet_app_ghi789 app " + columnOnly + " write"); err != nil || !strings.Contains(out, "write ok app.app_users") {
+		t.Fatalf("probe-pg column-only writer: %v\n%s", err, out)
+	}
 }

@@ -314,9 +314,9 @@ r_probe_pg() {
 	printf '127.0.0.1:5432:%s:%s:%s\n' "$database" "$u" "$pw" > "$PROBE_PASS"
 	as_user() { (cd / && PGPASSFILE="$PROBE_PASS" psql -X -q -A -t -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5432 -U "$u" -d "$database" -w "$@"); }
 	pg_tables_split "$tables"
-	local table t
+	local table t wt="" wrote=0
 	if [[ $PG_ALL == 1 ]]; then
-		table=$(echo "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND has_table_privilege(c.oid, 'SELECT') ORDER BY 1 LIMIT 1" | as_user) \
+		table=$(echo "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND has_any_column_privilege(c.oid, 'SELECT') ORDER BY 1 LIMIT 1" | as_user) \
 			|| die "probe: $u cannot log in to $database"
 		[[ -n "$table" ]] || die "probe: $u sees no table in $database"
 	else
@@ -327,14 +327,16 @@ r_probe_pg() {
 	echo "read ok $database.$table"
 	if [[ "$level" == write ]]; then
 		# An insert of no rows into a table the grant writes must work (it changes nothing).
-		local wt; wt=$table
+		wt=$table
 		if [[ $PG_ALL == 1 ]]; then
 			wt=$(echo "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND has_table_privilege(c.oid, 'INSERT') ORDER BY 1 LIMIT 1" | as_user) || die "probe: $u cannot list its tables"
-			[[ -n "$wt" ]] || die "probe: $u may write no table in $database"
 		fi
-		want "$wt" "$P_PGNAME" table
-		printf 'BEGIN READ WRITE;\nINSERT INTO public."%s" SELECT * FROM public."%s" WHERE false;\nROLLBACK;\n' "$wt" "$wt" | as_user >/dev/null || die "probe: $u cannot write $database.$wt"
-		echo "write ok $database.$wt"
+		if [[ -n "$wt" ]]; then
+			want "$wt" "$P_PGNAME" table
+			printf 'BEGIN READ WRITE;\nINSERT INTO public."%s" SELECT * FROM public."%s" WHERE false;\nROLLBACK;\n' "$wt" "$wt" | as_user >/dev/null || die "probe: $u cannot write $database.$wt"
+			wrote=1
+			echo "write ok $database.$wt"
+		fi
 		for t in "${PG_RO[@]+"${PG_RO[@]}"}"; do
 			echo "SELECT 1 FROM public.\"$t\" LIMIT 1" | as_user >/dev/null || die "probe: $u cannot read read-only $database.$t"
 			if printf 'BEGIN READ WRITE;\nINSERT INTO public."%s" SELECT * FROM public."%s" WHERE false;\nROLLBACK;\n' "$t" "$t" | as_user >/dev/null 2>&1; then
@@ -346,6 +348,11 @@ r_probe_pg() {
 	local c x
 	for c in "${PG_COLS[@]+"${PG_COLS[@]}"}"; do
 		pg_col_split "$c"
+		if [[ "$level" == write && $wrote == 0 && ${#PGC_UPDATE[@]} -gt 0 ]]; then
+			printf 'BEGIN READ WRITE;\nUPDATE public."%s" SET "%s" = DEFAULT WHERE false;\nROLLBACK;\n' "$PGC_TABLE" "${PGC_UPDATE[0]}" | as_user >/dev/null || die "probe: $u cannot update $database.$PGC_TABLE"
+			wrote=1
+			echo "write ok $database.$PGC_TABLE"
+		fi
 		for x in "${PGC_HIDE[@]+"${PGC_HIDE[@]}"}"; do
 			if echo "SELECT \"$x\" FROM public.\"$PGC_TABLE\" LIMIT 1" | as_user >/dev/null 2>&1; then die "probe: $u may read hidden $database.$PGC_TABLE.$x"; fi
 			echo "hidden refused $database.$PGC_TABLE.$x"
@@ -355,6 +362,7 @@ r_probe_pg() {
 		fi
 		echo "by column $database.$PGC_TABLE"
 	done
+	if [[ "$level" == write && $wrote == 0 ]]; then die "probe: $u may write no table in $database"; fi
 	if [[ "$level" == read ]]; then
 		if printf 'BEGIN READ WRITE;\nINSERT INTO public."%s" SELECT * FROM public."%s" WHERE false;\nROLLBACK;\n' "$table" "$table" | as_user 2>/dev/null; then
 			die "probe: $u may write $database.$table"
