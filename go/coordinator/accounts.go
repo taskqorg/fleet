@@ -462,21 +462,29 @@ type accountHostLogin struct {
 	FreeSlot  bool    `json:"freeSlot"`
 }
 
-// accountHosts: the hosts a subscription of this harness may bind to, with their inspector and readiness.
-func accountHosts(q *Request, harness string) ([]accountHost, error) {
-	ids := []string{}
+// accountHostCandidates returns the candidate hosts and the subset that runs agent work.
+func accountHostCandidates(q *Request) (ids, exec []string, err error) {
 	pub, err := hostWithRole(q, "publication")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	exec, err := executionHostIDs(q)
+	exec, err = executionHostIDs(q)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, id := range append([]string{defaultHostID(q), pub}, exec...) {
 		if id != "" && !inList(ids, id) {
 			ids = append(ids, id)
 		}
+	}
+	return ids, exec, nil
+}
+
+// accountHosts: the hosts a subscription of this harness may bind to, with their inspector and readiness.
+func accountHosts(q *Request, harness string) ([]accountHost, error) {
+	ids, exec, err := accountHostCandidates(q)
+	if err != nil {
+		return nil, err
 	}
 	accounts, err := accountRecs(q)
 	if err != nil {

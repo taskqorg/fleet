@@ -245,7 +245,14 @@ export async function checkAccountRunsOn(page: Page, origin: string) {
     const fixture = accessSubscriptionFixture(at, starts.length ? 'waiting' : 'idle');
     const paused = { ...fixture.items[0], id: 'account:fixture-linked', name: 'Fixture linked login',
       state: 'paused' as const, stateText: 'Paused with fixture-quota-subscription', pausedWith: 'fixture-quota-subscription' };
-    return route.fulfill({ json: { ...fixture, items: [...fixture.items, paused] } });
+    const account = {
+      ...fixture.items[0],
+      hosts: [
+        { hostId: 'windows', binding: 'windows-binding', readiness: 'unknown', reason: 'auth-failed' },
+        { hostId: 'pds18-native', binding: '', readiness: 'unknown', reason: 'login-absent' },
+      ],
+    };
+    return route.fulfill({ json: { ...fixture, items: [account, paused] } });
   });
   await page.route(onboard, route => {
     starts.push(route.request().postDataJSON());
@@ -289,6 +296,16 @@ export async function checkAccountRunsOn(page: Page, origin: string) {
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(origin + '/system/access');
+    const failed = page.getByRole('button', { name: 'windows · Sign-in failed · Fixture subscription', exact: true });
+    await failed.press('Enter');
+    await page.getByRole('img', { name: 'Sign-in failed', exact: true }).waitFor();
+    const unbound = page.getByRole('button', { name: 'pds18-native · Not signed in · Fixture subscription', exact: true });
+    await unbound.press('Enter');
+    const detailId = await unbound.getAttribute('aria-controls');
+    assert.ok(detailId);
+    const hostDetail = page.locator(`[id="${detailId}"]`);
+    await hostDetail.getByRole('img', { name: 'Not signed in', exact: true }).waitFor();
+    assert.equal(await hostDetail.getByRole('button').count(), 0, 'unbound hosts have no binding actions');
     const paused = page.getByRole('img', { name: 'Paused with fixture-quota-subscription', exact: true });
     await paused.waitFor();
     assert.ok(await paused.evaluate(el => {

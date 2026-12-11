@@ -7,6 +7,13 @@ import type { IconName } from './registry.ts';
 export type Tone = 'attention' | 'danger' | 'running' | 'success' | 'neutral';
 export type StateDef = { label: string; tone: Tone; icon: IconName };
 
+const accountHost = {
+  'signed-in': { label: 'Signed in', tone: 'success', icon: 'circle-check' },
+  'not-signed-in': { label: 'Not signed in', tone: 'attention', icon: 'circle-alert' },
+  failed: { label: 'Sign-in failed', tone: 'danger', icon: 'octagon-x' },
+  excluded: { label: 'Excluded', tone: 'neutral', icon: 'circle-dashed' },
+} as const;
+
 export const states = {
   /** The one state vocabulary of sessions, bots, tasks and runs (OR-55, controls/state-badge.md#dot-and-word); lifeOf maps the families below to it. */
   life: {
@@ -126,18 +133,15 @@ export const states = {
     unknown: { label: 'Not checked', tone: 'neutral', icon: 'circle-dashed' },
   },
   /** Per-account sign-in state in Runs on. */
-  accountHost: {
-    'signed-in': { label: 'Signed in', tone: 'success', icon: 'circle-check' },
-    'not-signed-in': { label: 'Not signed in', tone: 'attention', icon: 'circle-alert' },
-    failed: { label: 'Sign-in failed', tone: 'danger', icon: 'octagon-x' },
-    excluded: { label: 'Excluded', tone: 'neutral', icon: 'circle-dashed' },
-  },
+  accountHost,
   /** OAuth readiness of one host binding on System › Access. */
   accessHost: {
     works: { label: 'Works', tone: 'success', icon: 'circle-check' },
     'needs-login': { label: 'Needs login', tone: 'attention', icon: 'circle-alert' },
     expired: { label: 'Expired', tone: 'danger', icon: 'octagon-x' },
     unverified: { label: 'Unverified', tone: 'neutral', icon: 'circle-dashed' },
+    failed: accountHost.failed,
+    'not-signed-in': accountHost['not-signed-in'],
   },
   /** A project server Fleet's provisioner reaches (access_grants servers, docs/designs/fleet-project-access.md). */
   accessServer: {

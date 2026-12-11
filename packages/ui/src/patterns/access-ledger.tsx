@@ -17,9 +17,13 @@ const GROUPS: { id: Group; label: string }[] = [
   { id: 'model-key', label: 'Model API keys' },
   { id: 'service', label: 'Services' },
 ];
-const hostState = (host: AccessHost) => host.reason === 'auth-expired' ? 'expired'
-  : host.readiness === 'ready' ? 'works'
-    : host.readiness === 'unavailable' ? 'needs-login' : 'unverified';
+function hostState(host: AccessHost): keyof typeof states.accessHost {
+  if (host.reason === 'auth-expired') return 'expired';
+  if (host.readiness === 'ready') return 'works';
+  if (host.reason === 'auth-failed') return 'failed';
+  if (!host.binding && host.reason === 'login-absent') return 'not-signed-in';
+  return host.readiness === 'unavailable' ? 'needs-login' : 'unverified';
+}
 
 export function AccessLedger(props: {
   items: Item[];
@@ -189,7 +193,7 @@ export function AccessLedger(props: {
                           <span class="muted">{h().stateText}</span>
                           <Show when={h().observedAt}>{at => <AgeChip t={at()} />}</Show>
                         </div>
-                        <div class="access-actions">
+                        <Show when={hostState(h()) !== 'not-signed-in'}><div class="access-actions">
                           <Show when={canSignIn(item())}>
                             <Button label={`Sign in on ${h().hostId}`} kind="primary"
                               returnKey={`sign-in:${id + ':host:' + h().hostId}`} disabledReason={login() ? 'Sign-in is open' : undefined}
@@ -197,7 +201,7 @@ export function AccessLedger(props: {
                           </Show>
                           <Button label={`Check ${h().hostId}`} icon="rotate-cw" iconOnly kind="quiet"
                             disabledReason={props.checking ? 'Checking' : undefined} onClick={() => props.check(item(), h())} />
-                        </div>
+                        </div></Show>
                         {props.loginPanel?.(id, selectedHostId()!)}
                         <Show when={props.hostError?.key === `${id}:host:${h().hostId}`}><ErrorBanner text={props.hostError!.text} /></Show>
                       </>}</Show>

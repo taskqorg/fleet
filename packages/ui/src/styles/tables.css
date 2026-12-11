@@ -254,8 +254,8 @@
   .access-identity .access-name { padding: 0; max-inline-size: 100%; height: auto; min-height: var(--size-chip); color: var(--fg); font-weight: var(--font-weight-medium); text-align: start; white-space: normal; }
   .access-host.btn { height: auto; min-block-size: 44px; min-inline-size: 44px; border-radius: var(--radius-pill); border-color: var(--line); color: var(--fg); font-size: var(--font-size-xs); max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; text-align: start; }
   .access-host.btn.works .icon { color: var(--success-fg); }
-  .access-host.btn.expired .icon { color: var(--danger-fg); }
-  .access-host.btn.needs-login .icon { color: var(--attention-fg); }
+  .access-host.btn:is(.expired, .failed) .icon { color: var(--danger-fg); }
+  .access-host.btn:is(.needs-login, .not-signed-in) .icon { color: var(--attention-fg); }
   .access-host.btn.paused .icon, .access-host.btn.unverified .icon { color: var(--fg-muted); }
   .access-usage { font-size: var(--font-size-xs); }
   .access-open { background: var(--selected); box-shadow: inset 3px 0 var(--accent); }
