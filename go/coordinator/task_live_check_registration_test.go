@@ -496,6 +496,15 @@ func recheckRegisteredFixture(t *testing.T, e *testCoordEnv, taskID string, pr d
 		attempts != 2 || retainedReport != originalRecord {
 		t.Fatalf("original records not preserved: %d %q %v", attempts, retainedReport, err)
 	}
+	checkOutcome := func(want, reason string) {
+		t.Helper()
+		var detail contract.TaskDetail
+		e.opInto(t, "task_get", doc{"taskId": taskID}, e.ownerHeaders(), &detail)
+		if got := detail.Outcome; got == nil || got.State != "delivered" || deref(got.Proof) != want || deref(got.ProofReason) != reason {
+			t.Fatalf("registered recheck projection = %s, want proof %q reason %q", jsonBytes(got), want, reason)
+		}
+	}
+	checkOutcome("cannot_be_proven", "Invented fixture missing")
 	checkHandout := func(want bool) {
 		t.Helper()
 		write(t, func(q *Request) error {
@@ -537,8 +546,10 @@ func recheckRegisteredFixture(t *testing.T, e *testCoordEnv, taskID string, pr d
 		t.Fatalf("admitted recheck report refused: %+v", got)
 	}
 	write(t, func(q *Request) error { return check(q, false) })
+	checkOutcome("cannot_be_proven", "Invented fixture missing")
 	sql("UPDATE execution SET state='succeeded',observation='confirmed',started_at=coalesce(started_at,now()),ended_at=now() WHERE id=$1", second)
 	write(t, func(q *Request) error { return check(q, true) })
+	checkOutcome("proven", "")
 	version = "1.261206.1"
 	write(t, func(q *Request) error { return check(q, false) })
 	version = "1.261209.1"
