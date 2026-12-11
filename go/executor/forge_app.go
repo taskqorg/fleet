@@ -455,7 +455,7 @@ func awaitPublishingPack(db *sql.DB, id string, seconds int) (string, string, er
 
 func (c *transferClient) publishingPack(command, artifact, head string) (io.ReadCloser, error) {
 	req := contract.HostArtifactGetRequest{HostId: c.host, ArtifactId: artifact, CommandId: &command}
-	r, f := transferReply(c, contract.RouteArtifactsGet, req)
+	r, f := c.artifactDownloadView(req)
 	if f != nil {
 		return nil, f
 	}

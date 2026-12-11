@@ -1171,7 +1171,7 @@ func (e *executor) stageArtifactInputs(list []contract.InputArtifact, input, exe
 			return fmt.Errorf("invalid input path %s", rel)
 		}
 		req := contract.HostArtifactGetRequest{HostId: e.host, ExecutionId: optStr(executionID), ArtifactId: id}
-		r, f := transferReply(c, contract.RouteArtifactsGet, req)
+		r, f := c.artifactDownloadView(req)
 		if f != nil {
 			return fmt.Errorf("input %s: %s", rel, f.msg)
 		}

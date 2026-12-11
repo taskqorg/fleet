@@ -683,7 +683,7 @@ func runJob(c *transferClient, db *sql.DB, id, kind string, body transferJob) (a
 		}, c.captureArtifact, checkSignedCaptureReplay)
 	case "get":
 		req := contract.HostArtifactGetRequest{HostId: c.host, ExecutionId: optStr(body.ExecutionId), ArtifactId: str0(body.ArtifactId), CommandId: body.CaptureCommand}
-		r, f := transferReply(c, contract.RouteArtifactsGet, req)
+		r, f := c.artifactDownloadView(req)
 		if f != nil {
 			return nil, f
 		}

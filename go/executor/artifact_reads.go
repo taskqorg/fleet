@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -24,14 +25,25 @@ var artifactTunnelBackoff = struct {
 	until map[string]time.Time
 }{until: make(map[string]time.Time)}
 
+func (c *transferClient) artifactDownloadView(req contract.HostArtifactGetRequest) (contract.ArtifactGetReply, *failure) {
+	// Older replies can omit size. Keep their unknown length distinct from
+	// the zero-byte length of a stored empty artifact.
+	view := contract.ArtifactGetReply{Size: -1}
+	route := contract.RouteArtifactsGet.Path
+	raw, f := c.post(route, req)
+	if f != nil {
+		return view, f
+	}
+	if err := json.Unmarshal(raw, &view); err != nil {
+		return view, retryf("coordinator %s reply: %s", route, err)
+	}
+	return view, nil
+}
+
 func (c *transferClient) getArtifactCopies(ctx context.Context, legacyURL string, candidates []contract.ArtifactDownloadCandidate, read contract.HostArtifactGetRequest, size int64) (io.ReadCloser, *failure) {
 	if len(candidates) == 0 {
 		// Older coordinators and already-journaled copy jobs send one URL.
 		candidates = []contract.ArtifactDownloadCandidate{{Url: legacyURL}}
-		if size == 0 {
-			// Old replies can omit the size. New candidates always carry it.
-			size = -1
-		}
 	}
 	download := &artifactDownload{ctx: ctx, client: c, candidates: candidates, request: read, size: size, idle: artifactBodyIdleTimeout}
 	if f := download.nextCopy(); f != nil {

@@ -138,7 +138,7 @@ func (c *transferClient) captureArtifact(request captureStageRequest, pin captur
 	req := contract.HostArtifactGetRequest{
 		HostId: c.host, ExecutionId: &request.ExecutionID, CommandId: &request.CommandID, ArtifactId: pin.ID,
 	}
-	r, f := transferReply(c, contract.RouteArtifactsGet, req)
+	r, f := c.artifactDownloadView(req)
 	if f != nil {
 		return nil, f
 	}

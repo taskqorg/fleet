@@ -400,6 +400,13 @@ func TestArtifactDownloadFallsBackAndReportsOnlyCompleteReads(t *testing.T) {
 		t.Fatalf("expired journaled URL must end the copy command: %v", f)
 	}
 
+	body, f = client.getArtifactCopies(ctx, store.URL+"/healthy", nil, req, 0)
+	if body != nil {
+		body.Close()
+	}
+	if f == nil || f.storeTransport {
+		t.Fatalf("a legacy URL returned nonempty data for a declared zero-byte copy: %v", f)
+	}
 }
 
 func TestArtifactVerificationBoundsStalledFraming(t *testing.T) {
