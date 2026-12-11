@@ -1261,6 +1261,7 @@ func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireRe
 	result, err := acceptanceExecutionResult(q, t, run, requireReport && len(liveEvidence) == 0, pr.HeadSHA, liveEvidence...)
 	if err == nil {
 		result.delivery = &pr
+		result.requireHuman = result.requireHuman || len(liveEvidence) > 0
 	}
 	return result, err
 }

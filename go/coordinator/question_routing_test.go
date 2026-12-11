@@ -735,23 +735,22 @@ func TestExternalDeliveredResultCanBeReplacedAfterReopen(t *testing.T) {
 			VALUES ($1,'prod',$1,1,'text/plain','verification.txt',$2,'stored','hello-world')`, id, task.Id)
 		return id
 	}
-	first := original()
-	offer := func(artifact string) doc {
-		return doc{"taskId": task.Id, "artifactIds": []string{artifact}}
+	first, second := original(), original()
+	offer := func(artifacts ...string) doc {
+		return doc{"taskId": task.Id, "artifactIds": artifacts}
 	}
-	e.opInto(t, "task_request_acceptance", offer(first), h, &task)
+	e.opInto(t, "task_request_acceptance", offer(first, second), h, &task)
 	if task.DeliveredResult == nil || task.DeliveredResult.ExecutionId != nil {
 		t.Fatalf("expected an externally supplied result: %+v", task.DeliveredResult)
 	}
 	previous := task.DeliveredResult.ResultId
 	e.opInto(t, "task_reopen", doc{"taskId": task.Id, "resultId": previous}, h, &task)
-	if status, _ := e.callJSON(t, "POST", "/api/ops/task_request_acceptance", offer(first), h); status != 409 {
+	if status, _ := e.callJSON(t, "POST", "/api/ops/task_request_acceptance", offer(second, first), h); status != 409 {
 		t.Fatalf("the same rejected originals returned %d, want 409", status)
 	}
-	replacement := original()
-	e.opInto(t, "task_request_acceptance", offer(replacement), h, &task)
+	e.opInto(t, "task_request_acceptance", offer(first, first), h, &task)
 	if task.DeliveredResult == nil || task.DeliveredResult.ResultId == previous ||
-		!slices.Equal(task.DeliveredResult.ArtifactIds, []string{replacement}) {
+		!slices.Equal(task.DeliveredResult.ArtifactIds, []string{first, first}) {
 		t.Fatalf("replacement originals were not retained: %+v", task.DeliveredResult)
 	}
 }

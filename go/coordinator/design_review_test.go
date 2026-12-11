@@ -801,6 +801,13 @@ func TestVisualInstalledResultWithNativeVerification(t *testing.T) {
 	if offer == nil || deref(offer.ExecutionId) != publisher || !slices.Equal(offer.ArtifactIds, []string{build, live, companion}) {
 		t.Fatalf("offer lost publisher or required originals: %+v", offer)
 	}
+	if err := write(func(q *Request) error {
+		q.agent = "execution:" + verification
+		_, err := e.app.runOp(q, "task_accept", jsonBytes(doc{"taskId": task.Id, "resultId": offer.ResultId}), nil)
+		return err
+	}); !isHTTPError(err, 403, new(*HTTPError)) {
+		t.Fatalf("reportless visual result accepted an execution's answer: %v", err)
+	}
 	expectConflict := func(input doc) {
 		t.Helper()
 		if status, body := request(input); status != 409 {

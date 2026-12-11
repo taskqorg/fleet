@@ -84,8 +84,13 @@ func matchesRejectedResult(row db.TaskDeliveryRejectionsRow, executionID string,
 		return true
 	}
 	var data questionData
-	return json.Unmarshal(row.Data, &data) == nil && len(artifactIDs) == len(data.ArtifactIds) &&
-		!slices.ContainsFunc(artifactIDs, func(id string) bool { return !slices.Contains(data.ArtifactIds, id) })
+	if json.Unmarshal(row.Data, &data) != nil || len(artifactIDs) != len(data.ArtifactIds) {
+		return false
+	}
+	slices.Sort(data.ArtifactIds)
+	candidate := slices.Clone(artifactIDs)
+	slices.Sort(candidate)
+	return slices.Equal(data.ArtifactIds, candidate)
 }
 
 func maySettleDeliveredResult(q *Request, t db.Task, requireHuman bool) bool {
@@ -100,7 +105,7 @@ func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult
 	}
 	return &contract.TaskDeliveredResult{
 		ResultId: offer.ResultID, ExecutionId: strPtr(offer.ExecutionID), At: timeText(offer.At), Summary: offer.Summary,
-		ArtifactIds: append([]string{}, offer.ArtifactIds...), CanSettle: maySettleDeliveredResult(q, t, offer.FailedCheckExecutionID != ""),
+		ArtifactIds: append([]string{}, offer.ArtifactIds...), CanSettle: maySettleDeliveredResult(q, t, true),
 	}
 }
 

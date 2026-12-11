@@ -360,6 +360,10 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 	expect("artifact_get", doc{"artifactId": artifact}, machine, 200)
 	offer := expect("task_request_acceptance", doc{"taskId": work.Id}, machine, 200)
 	result := offer["deliveredResult"].(map[string]any)
+	if result["canSettle"] != false {
+		t.Fatalf("ordinary result exposed human controls to a machine operator: %v", result)
+	}
+	expect("task_reopen", doc{"taskId": work.Id, "resultId": result["resultId"]}, machine, 403)
 	expect("task_accept", doc{"taskId": work.Id, "resultId": result["resultId"]}, machine, 200)
 	e.opInto(t, "task_get", doc{"taskId": work.Id}, machine, &work)
 	if work.State != contract.TaskStateCompleted || deref(work.AcceptedBy) != name {
