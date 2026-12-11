@@ -495,6 +495,30 @@ func (q *Queries) SessionOpenBySubject(ctx context.Context, arg SessionOpenBySub
 	return id, err
 }
 
+const sessionPublishingSuperseded = `-- name: SessionPublishingSuperseded :one
+SELECT EXISTS (
+ SELECT 1 FROM session AS prior
+ JOIN session AS fresh ON fresh.task_id = $1::text
+  AND fresh.project_id = prior.project_id AND fresh.seq > prior.seq
+ WHERE prior.id = $2::text
+  AND prior.project_id = $3::text
+  AND fresh.payload->>'startBaseBranch' <> ''
+)::boolean
+`
+
+type SessionPublishingSupersededParams struct {
+	TaskID    string
+	SessionID string
+	ProjectID string
+}
+
+func (q *Queries) SessionPublishingSuperseded(ctx context.Context, arg SessionPublishingSupersededParams) (bool, error) {
+	row := q.db.QueryRow(ctx, sessionPublishingSuperseded, arg.TaskID, arg.SessionID, arg.ProjectID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const sessionPut = `-- name: SessionPut :exec
 INSERT INTO session(id, project_id, task_id, host_id, actor, directed_by, director_access_revoked_at,
  parent_execution_id, created_by_execution_id, created_by_session_id, source_session_id, pipeline_run_id,

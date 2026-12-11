@@ -467,6 +467,9 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	}
 	g.person = person
 	if op.Action != "status" && op.Action != "capabilities" {
+		if err := checkCurrentPublishingSession(q, projectID, e, session); err != nil {
+			return g, err
+		}
 		dispatch, err := executionGetAs[dispatchExecution](q, e.ID)
 		if err != nil {
 			return g, err

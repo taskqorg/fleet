@@ -1573,28 +1573,6 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, fail(409, "Task is Held: release it first")
 		}
 	}
-	startBase, startRepo := "", ""
-	if isTrue(r.StartFresh) {
-		if taskID == "" || access != "write" || !branch || design || role == "reviewer" || r.ReviewRecovery != nil {
-			return none, fail(400, "startFresh requires a task-bound write session with a managed branch")
-		}
-		task, err := taskLoad(q, taskID)
-		if err != nil {
-			return none, err
-		}
-		if !openTask[string(task.State)] {
-			return none, fail(409, "A fresh writer requires an open task")
-		}
-		startBase = "main"
-		if prior, err := q.db().TaskLatestPublishedPR(q.ctx(), taskID); err == nil {
-			startRepo = prior.Repo
-			if prior.Provider != "" && prior.Host != "" && startRepo != "" {
-				startRepo = prior.Provider + ":" + prior.Host + "/" + startRepo
-			}
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return none, err
-		}
-	}
 	recovery, err := bindReviewRecovery(q, r, pid, taskID, reviewHead)
 	if err != nil {
 		return none, err
@@ -1664,6 +1642,34 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		target, reason := selectSiteTarget(p.Config, p.Roles, role, profileID, access, deref(r.SiteTargetId))
 		if target == nil {
 			return none, fail(409, "Site target unavailable: "+reason)
+		}
+	}
+	startBase, startRepo := "", ""
+	if isTrue(r.StartFresh) {
+		if taskID == "" || access != "write" || !branch || design || role == "reviewer" || r.ReviewRecovery != nil {
+			return none, fail(400, "startFresh requires a task-bound write session with a managed branch")
+		}
+		if strings.TrimSpace(deref(r.Text)) == "" && len(r.Attachments) == 0 {
+			return none, fail(400, "startFresh requires an initial message or attachment")
+		}
+		if err := q.db().TaskLifecycleLock(q.ctx(), taskID); err != nil {
+			return none, err
+		}
+		task, err := taskLoad(q, taskID)
+		if err != nil {
+			return none, err
+		}
+		if !openTask[string(task.State)] {
+			return none, fail(409, "A fresh writer requires an open task")
+		}
+		startBase = "main"
+		if prior, err := q.db().TaskLatestPublishedPR(q.ctx(), taskID); err == nil {
+			startRepo = prior.Repo
+			if prior.Provider != "" && prior.Host != "" && startRepo != "" {
+				startRepo = prior.Provider + ":" + prior.Host + "/" + startRepo
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return none, err
 		}
 	}
 	s := agentSession{ID: newID(), CreatedAt: nowMs(), AgentConfig: jsonBytes(profile), StartRequest: key, Access: access, Branch: &branch, ProjectID: pid, TaskID: taskID,

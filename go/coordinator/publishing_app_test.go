@@ -258,61 +258,6 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 			State: "OPEN", HeadSha: strings.Repeat("b", 40),
 		}, auditExtra{ProjectID: ptr("fleet")})
 	})
-	t.Run("fresh writer can publish while the earlier PR is open", func(t *testing.T) {
-		start := doc{"projectId": "fleet", "taskId": task.Id, "profileId": "coding-worker",
-			"startFresh": true, "requestId": "invented-fresh-writer", "text": "Publish the replacement on a fresh branch."}
-		var fresh contract.SessionStartReply
-		env.opInto(t, "session_start", start, env.ownerHeaders(), &fresh)
-		freshExecution, _ := jsonText(fresh.ExecutionId)
-		if fresh.SessionId == session || freshExecution == "" {
-			t.Fatalf("fresh session did not queue a separate execution: %+v", fresh)
-		}
-		var command dispatchStartCommand
-		if err := env.app.store.Write(env.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			run, err := executionGetAs[dispatchExecution](q, freshExecution)
-			if err != nil {
-				return err
-			}
-			command, err = env.app.startCommand(q, &run, host, nil)
-			if err != nil {
-				return err
-			}
-			var payload contract.StartPayload
-			var worktree contract.ProjectWorktree
-			if err := json.Unmarshal(command.Payload, &payload); err != nil {
-				return err
-			}
-			if err := json.Unmarshal(payload.Project["worktree"], &worktree); err != nil {
-				return err
-			}
-			if deref(worktree.BaseRef) != "origin/main" || !isTrue(worktree.StartFromOrigin) {
-				t.Fatalf("replacement checkout does not fetch main: %+v", worktree)
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		lifecycleSQL(t, env, "UPDATE execution SET state='running',host_id=$2 WHERE id=$1", freshExecution, host)
-		lifecycleSQL(t, env, "UPDATE command SET status='accepted' WHERE id=$1", command.ID)
-		freshRequest := b
-		freshRequest.CommandId, freshRequest.ExecutionId = command.ID, freshExecution
-		freshRequest.AgentToolKey, freshRequest.RequestId = "invented-fresh-authorization", ptr("invented-fresh-draft")
-		freshRequest.ExpectedHeadSha = ptr(strings.Repeat("c", 40))
-		reply, err := publishApp(q, &freshRequest, func(_ context.Context, op projectpublisher.Operation) (projectpublisher.Reply, error) {
-			if op.Branch != "fleet/"+fresh.SessionId || op.Branch == branch || op.Number != 0 || op.Head != *freshRequest.ExpectedHeadSha {
-				t.Fatalf("fresh draft used the wrong publishing binding: %+v", op)
-			}
-			return projectpublisher.Reply{Ticket: "invented-fresh-ticket"}, nil
-		})
-		if err != nil || deref(reply.Ticket) != "invented-fresh-ticket" {
-			t.Fatalf("replacement could not authorize a fresh draft: %+v, %v", reply, err)
-		}
-		var replay contract.SessionStartReply
-		env.opInto(t, "session_start", start, env.ownerHeaders(), &replay)
-		if replay.SessionId != fresh.SessionId || !isTrue(replay.Existing) {
-			t.Fatalf("replayed fresh start created another writer: %+v", replay)
-		}
-	})
 	recovery := b
 	recovery.Action, recovery.Number, recovery.Lease = projectpublisher.RepublishDraft, ptr(int64(42)), ptr(strings.Repeat("b", 40))
 	recovery.RequestId, recovery.ArtifactId = ptr("invented-recovery"), ptr("invented-review")
@@ -423,6 +368,66 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 		return nil
 	})
 
+	t.Run("fresh writer can publish while the earlier PR is open", func(t *testing.T) {
+		start := doc{"projectId": "fleet", "taskId": task.Id, "profileId": "coding-worker",
+			"startFresh": true, "requestId": "invented-fresh-writer", "text": "Publish the replacement on a fresh branch."}
+		var fresh contract.SessionStartReply
+		env.opInto(t, "session_start", start, env.ownerHeaders(), &fresh)
+		freshExecution, _ := jsonText(fresh.ExecutionId)
+		if fresh.SessionId == session || freshExecution == "" {
+			t.Fatalf("fresh session did not queue a separate execution: %+v", fresh)
+		}
+		var command dispatchStartCommand
+		if err := env.app.store.Write(env.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			run, err := executionGetAs[dispatchExecution](q, freshExecution)
+			if err != nil {
+				return err
+			}
+			command, err = env.app.startCommand(q, &run, host, nil)
+			if err != nil {
+				return err
+			}
+			var payload contract.StartPayload
+			var worktree contract.ProjectWorktree
+			if err := json.Unmarshal(command.Payload, &payload); err != nil {
+				return err
+			}
+			if err := json.Unmarshal(payload.Project["worktree"], &worktree); err != nil {
+				return err
+			}
+			if deref(worktree.BaseRef) != "origin/main" || !isTrue(worktree.StartFromOrigin) {
+				t.Fatalf("replacement checkout does not fetch main: %+v", worktree)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		lifecycleSQL(t, env, "UPDATE execution SET state='running',host_id=$2 WHERE id=$1", freshExecution, host)
+		lifecycleSQL(t, env, "UPDATE command SET status='accepted' WHERE id=$1", command.ID)
+		freshRequest := b
+		freshRequest.CommandId, freshRequest.ExecutionId = command.ID, freshExecution
+		freshRequest.AgentToolKey, freshRequest.RequestId = "invented-fresh-authorization", ptr("invented-fresh-draft")
+		freshRequest.ExpectedHeadSha = ptr(strings.Repeat("c", 40))
+		reply, err := publishApp(q, &freshRequest, func(_ context.Context, op projectpublisher.Operation) (projectpublisher.Reply, error) {
+			if op.Branch != "fleet/"+fresh.SessionId || op.Branch == branch || op.Number != 0 || op.Head != *freshRequest.ExpectedHeadSha {
+				t.Fatalf("fresh draft used the wrong publishing binding: %+v", op)
+			}
+			return projectpublisher.Reply{Ticket: "invented-fresh-ticket"}, nil
+		})
+		if err != nil || deref(reply.Ticket) != "invented-fresh-ticket" {
+			t.Fatalf("replacement could not authorize a fresh draft: %+v, %v", reply, err)
+		}
+		previous := b
+		previous.AgentToolKey, previous.RequestId = "invented-superseded-authorization", ptr("invented-superseded-draft")
+		if _, err := publishApp(q, &previous, authorize); err == nil || !strings.Contains(err.Error(), "Publishing moved to a fresh writer") || hits != 1 {
+			t.Fatalf("superseded writer reached the provider: %v, hits %d", err, hits)
+		}
+		var replay contract.SessionStartReply
+		env.opInto(t, "session_start", start, env.ownerHeaders(), &replay)
+		if replay.SessionId != fresh.SessionId || !isTrue(replay.Existing) {
+			t.Fatalf("replayed fresh start created another writer: %+v", replay)
+		}
+	})
 	// With forge removed from the dispatched start, only the branch-scoped read is eligible.
 	write(func(q *Request) error {
 		c, err := commandGet(q, cmd)

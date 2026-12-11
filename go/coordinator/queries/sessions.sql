@@ -59,6 +59,16 @@ SELECT * FROM session WHERE id=$1 FOR UPDATE;
 SELECT * FROM session WHERE payload->>'startRequest' = @start_request::text
  OR payload->'startAliases' @> jsonb_build_array(@start_request::text) ORDER BY seq;
 
+-- name: SessionPublishingSuperseded :one
+SELECT EXISTS (
+ SELECT 1 FROM session AS prior
+ JOIN session AS fresh ON fresh.task_id = sqlc.arg(task_id)::text
+  AND fresh.project_id = prior.project_id AND fresh.seq > prior.seq
+ WHERE prior.id = sqlc.arg(session_id)::text
+  AND prior.project_id = sqlc.arg(project_id)::text
+  AND fresh.payload->>'startBaseBranch' <> ''
+)::boolean;
+
 -- name: SessionPut :exec
 INSERT INTO session(id, project_id, task_id, host_id, actor, directed_by, director_access_revoked_at,
  parent_execution_id, created_by_execution_id, created_by_session_id, source_session_id, pipeline_run_id,
