@@ -121,53 +121,27 @@ func TestTaskFailureTriage(t *testing.T) {
 				return err
 			}
 		}
-		if _, err := q.db().TelegramOutboxGet(q.ctx(), "qb:"+tasks[0].Questions[0].Id); !errors.Is(err, pgx.ErrNoRows) {
-			t.Fatalf("failed task received a second inbox send identity: %v", err)
+		for _, key := range []string{"qb:" + tasks[0].Questions[0].Id, "qp:" + id} {
+			if _, err := q.db().TelegramOutboxGet(q.ctx(), key); !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("failure triage sent an owner card: %v", err)
+			}
 		}
-		out, err := q.db().TelegramOutboxGet(q.ctx(), "qp:"+id)
-		if err == nil && (!strings.Contains(out.Text, deref(tasks[3].Code)) ||
-			!strings.Contains(out.Text, visible.FailedTasks.Rows[0].Reason) || strings.Contains(out.Text, "internal-details") ||
-			!strings.Contains(string(out.Payload), "qp:"+id+":0") || !strings.Contains(string(out.Payload), "Acknowledge")) {
-			t.Fatalf("card has wrong copy or actions: %s, %s", out.Text, out.Payload)
-		}
-		return err
+		return nil
 	})
-	const message int64 = 101
-	lifecycleSQL(t, e, `UPDATE telegram_outbox SET state='sent',telegram_message_id=$2,sent_at=now() WHERE id=$1`, "qp:"+id, message)
-	tap := func(number int64, choice int) {
-		t.Helper()
-		updateID := fmt.Sprintf("tg:%d", number)
-		write(func(q *Request) error {
-			_, err := q.db().TelegramUpdateAdd(q.ctx(), db.TelegramUpdateAddParams{ID: updateID, UpdateID: number, Payload: jsonBytes(tgUpdate{
-				UpdateID: number, CallbackQuery: &tgCallback{
-					ID: updateID, From: tgUser{ID: chat}, Message: &tgMessage{MessageID: message, Chat: tgChat{ID: chat, Type: "private"}},
-					Data: fmt.Sprintf("qp:%s:%d", id, choice),
-				},
-			})})
-			return err
-		})
-		e.telegramPass(t, "telegram-intake")
-	}
-	tap(780, 0)
-	tap(781, 1)
-	if got := e.telegramUpdate(t, "tg:780").Outcome; got != "answered" {
-		t.Fatalf("retry callback did not answer: %s", got)
-	}
-	if got := e.telegramUpdate(t, "tg:781").Outcome; got != "tap-stale" {
-		t.Fatalf("stale callback = %s", got)
-	}
+	e.opInto(t, "questions_answer", doc{"questionId": id, "answer": retryFailedTask}, h, &contract.QuestionRow{})
+
 	var followUp contract.TaskDetail
 	var followUpCode string
 	write(func(q *Request) error {
-		row, data, _, err := telegramPrivateDecision(q, id, true)
+		row, err := q.db().TaskQuestion(q.ctx(), id)
 		if err != nil {
 			return err
 		}
-		followUpCode = data.TaskFailureTriage.FollowUpCode
-		if followUpCode == "" || row.TaskCode == nil {
+		followUpCode = jsonPathString(row.Data, "taskFailureTriage.followUpCode")
+		if followUpCode == "" {
 			t.Fatal("confirmed retry did not retain the linked task code")
 		}
-		return telegramCloseDecisions(q)
+		return nil
 	})
 	var ref contract.EntityResolveReply
 	e.opInto(t, "entity_resolve", doc{"code": followUpCode}, h, &ref)
@@ -180,10 +154,7 @@ func TestTaskFailureTriage(t *testing.T) {
 		deref(followUp.ProjectId) != deref(source.ProjectId) || len(followUp.Executions) != 0 {
 		t.Fatalf("retry must create a clean follow-up: %+v", followUp)
 	}
-	if n := logicalCount(`SELECT count(*) FROM telegram_outbox WHERE id='qlog:'||$1 AND edit_message_id=$2
-		AND position($3 in text)>0 AND position('callback_data' in payload::text)=0`, id, message, followUpCode); n != 1 {
-		t.Fatal("retry did not edit the original card with the confirmed follow-up and closed actions")
-	}
+
 	if n := logicalCount(`SELECT count(*) FROM audit_log WHERE target='task:'||$1 AND field='retry_of'
 		AND value=to_jsonb($2::text)`, followUp.Id, source.Id); n != 1 {
 		t.Fatal("follow-up history did not retain the original task link")
@@ -317,7 +288,7 @@ func TestTaskFailureTriageRoomKeepsOneSend(t *testing.T) {
 			if err != nil || run.OpenQuestions != 0 {
 				return fmt.Errorf("task triage counted as a conversation question: %d, %v", run.OpenQuestions, err)
 			}
-			if triage, _, err := telegramRoomFailureSendAllowed(q, "removed-question", "room-work", now); triage || err != nil {
+			if triage, _, err := telegramRoomQuestionSendAllowed(q, "removed-question", "room-work", now); triage || err != nil {
 				return fmt.Errorf("missing ordinary question changed legacy delivery: triage=%t, %v", triage, err)
 			}
 			if err := telegramQueueRoomDecisions(q, now); err != nil {
@@ -342,7 +313,7 @@ func TestTaskFailureTriageRoomKeepsOneSend(t *testing.T) {
 		}
 	}
 	queue("off", "")
-	queue("instant", "pending")
+	queue("instant", "")
 	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error { return telegramMilestones(q, now) }); err != nil {
 		t.Fatal(err)
 	}
@@ -352,13 +323,7 @@ func TestTaskFailureTriageRoomKeepsOneSend(t *testing.T) {
 		statusEdits != 1 || milestoneMessages != 0 {
 		t.Fatalf("expected only the work status edit: edits=%d, messages=%d, error=%v", statusEdits, milestoneMessages, err)
 	}
-	lifecycleSQL(t, e, `UPDATE telegram_outbox SET state='unknown',error='no send receipt' WHERE id='q:'||$1`, id)
-	queue("instant", "unknown")
-	var count int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE
-		id IN ('q:'||$1, 'qp:'||$1, 'qp:'||$1||':resend')`, id).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("room or private send reproduced an ambiguous delivery: %d, %v", count, err)
-	}
+
 	var home contract.HomeViewReply
 	e.opInto(t, "home_view", doc{}, h, &home)
 	if home.FailedTasks == nil || home.FailedTasks.Total != 1 {
@@ -369,8 +334,8 @@ func TestTaskFailureTriageRoomKeepsOneSend(t *testing.T) {
 		SELECT 'muted-triage-' || n, 'hello-world', 'operator_decision', 'Muted failure',
 			'{"taskFailureTriage":{"title":"Muted task","roomSessionId":"room-conversation"}}'::jsonb
 		FROM generate_series(1, 50) AS n`)
-	lifecycleSQL(t, e, `INSERT INTO question(id, project_id, session_id, kind, text)
-		VALUES ('ordinary-room-question', 'hello-world', 'room-conversation', 'agent_question', 'An ordinary question')`)
+	lifecycleSQL(t, e, `INSERT INTO question(id, project_id, session_id, kind, text, data)
+		VALUES ('ordinary-room-question', 'hello-world', 'room-conversation', 'agent_question', 'Confirm the permitted access window.', '{"escalation":"authority"}')`)
 	var prefs contract.PersonSettings
 	e.opInto(t, "person_settings_set", doc{"telegramNotify": doc{"choice": "off"}}, h, &prefs)
 	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {

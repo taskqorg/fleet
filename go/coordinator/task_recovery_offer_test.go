@@ -211,32 +211,18 @@ func TestProblemRecoverOfferAcceptance(t *testing.T) {
 				t.Fatal(err)
 			}
 			offered := reply.(contract.ProblemRecoverReply)
-			if offered.Problem.State != "closed" || offered.QuestionId == nil {
-				t.Fatalf("recovery did not close the Problem and retain the offer: %+v", offered)
-			}
-			var question contract.QuestionRow
-			for _, row := range task.Questions {
-				if row.Id == *offered.QuestionId {
-					question = row
-					break
-				}
-			}
-			if deref(question.ExecutionId) != run || !slices.Equal(jsonStrings(question.ArtifactIds), []string{artifactID}) {
-				t.Fatalf("wrong result provenance: %+v", question)
+			if offered.Problem.State != "closed" || offered.QuestionId != nil || len(open.Questions) != 0 {
+				t.Fatalf("recovery must close the Problem without an acceptance question: %+v", offered)
 			}
 			if tc.accepted {
 				if task.State != "completed" || deref(task.AcceptedBy) != "fleet" || !slices.Equal(task.AcceptedArtifactIds, []string{artifactID}) ||
-					question.State != "answered" || deref(question.Answer) != "accepted" || len(open.Questions) != 0 {
-					t.Fatalf("want completed task and answered receipt without an open card, got %s, %+v, %d open", task.State, question, len(open.Questions))
+					task.AcceptanceEvidence == nil || task.AcceptanceEvidence.AutomaticBy == nil {
+					t.Fatalf("want completed task with automatic acceptance evidence, got %s %+v", task.State, task.AcceptanceEvidence)
 				}
 				return
 			}
-			var humanOnly bool
-			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data ? 'humanOnly' FROM question WHERE id=$1`, question.Id).Scan(&humanOnly); err != nil {
-				t.Fatal(err)
-			}
-			if humanOnly || task.State == "completed" || len(open.Questions) != 1 || open.Questions[0].Id != question.Id {
-				t.Fatalf("want an open offer, got humanOnly=%t, task %s, offers %+v", humanOnly, task.State, open.Questions)
+			if result := task.DeliveredResult; result == nil || deref(result.ExecutionId) != run || !slices.Equal(result.ArtifactIds, []string{artifactID}) {
+				t.Fatalf("wrong result provenance: %+v", result)
 			}
 		})
 	}
@@ -373,7 +359,7 @@ func TestTaskOperatorProblemRecovery(t *testing.T) {
 			}
 			var result contract.ProblemRecoverReply
 			e.opInto(t, "problem_recover", args, h, &result)
-			if result.Problem.State != "closed" || tc.action == "offer" && result.QuestionId == nil {
+			if result.Problem.State != "closed" || tc.action == "offer" && (result.QuestionId != nil || deliveredResultFixture(t, e, task) == nil) {
 				t.Fatalf("recovery did not settle: %+v", result)
 			}
 			if tc.action == "fail" {

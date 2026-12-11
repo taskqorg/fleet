@@ -82,7 +82,7 @@ func TestTaskBlockerPrerequisiteWaitStaysWithPM(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO telegram_room(id,chat_id,kind) VALUES ($1,$2,'private')`, telegramRoomID(chat, 0), chat)
 	const decision = "invented-owner-decision"
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,options,addressed_to,asked_at,data)
-		VALUES($1,'operator_decision',$2,'Choose the product direction','["A","B"]',$3,$4,'{"humanOnly":true}')`,
+		VALUES($1,'operator_decision',$2,'Choose the product direction','["A","B"]',$3,$4,'{"humanOnly":true,"escalation":"product"}')`,
 		decision, blockerProject, testOwnerEmail, now)
 
 	for _, elapsed := range []time.Duration{31 * time.Minute, 62 * time.Minute} {
@@ -156,7 +156,7 @@ func TestTaskBlockerUnansweredPassAndDeliveryWake(t *testing.T) {
 	}
 
 	// A confirmed merge still wakes the original PM for questions routed under the previous policy.
-	lifecycleSQL(t, e, `UPDATE question SET addressed_to=$2,data=data||jsonb_build_object('blockerBot',$3::text)
+	legacyTechnicalRoute(t, e, `UPDATE question SET addressed_to=$2,data=data||jsonb_build_object('blockerBot',$3::text)
 		WHERE id=$1`, question, director, pm)
 	head := strings.Repeat("b", 40)
 	pr := deliveryMergedPR{Repo: repo, Number: 116, HeadSHA: head, Branch: "fleet/" + askingSession,
@@ -209,7 +209,7 @@ func TestTaskBlockerPreviouslyRoutedDirectorCanAnswer(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO person(email,name,roles) VALUES ($1,'Director',ARRAY['operator'])`, director)
 	lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2)`, director, blockerProject)
 	_, _, _, question := taskBlockerFixture(t, e, blockerProject, "fixture-pm", director, time.Now().Add(-time.Hour))
-	lifecycleSQL(t, e, `UPDATE question SET addressed_to=$2,data=data||'{"blockerBot":"fixture-pm"}'::jsonb
+	legacyTechnicalRoute(t, e, `UPDATE question SET addressed_to=$2,data=data||'{"blockerBot":"fixture-pm"}'::jsonb
 		WHERE id=$1`, question, director)
 	if err := auditTaskBlockers(e.ctx, e.app); err != nil {
 		t.Fatal(err)
@@ -258,5 +258,30 @@ func TestTaskBlockerDeliveryEvidence(t *testing.T) {
 				t.Fatalf("delivery fact = %q at %s, want %q", got, observed, tc.want)
 			}
 		})
+	}
+}
+
+// Model rows written by earlier versions without weakening the running guard.
+func legacyTechnicalRoute(t *testing.T, e *testCoordEnv, sql string, args ...any) {
+	t.Helper()
+	tx, err := e.ownerStore.pool.Begin(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(e.ctx)
+	if _, err = tx.Exec(e.ctx, "ALTER TABLE question DISABLE TRIGGER assign_question_class"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec(e.ctx, sql, args...); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec(e.ctx, "SET CONSTRAINTS ALL IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec(e.ctx, "ALTER TABLE question ENABLE TRIGGER assign_question_class"); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(e.ctx); err != nil {
+		t.Fatal(err)
 	}
 }

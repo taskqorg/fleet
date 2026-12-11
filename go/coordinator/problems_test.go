@@ -191,14 +191,14 @@ func TestProblemLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	down := get("duty:hal:down")
-	if down.OwnerBotID != nil || down.QuestionID == nil || down.Phase != "escalated" {
+	if down.OwnerBotID != nil || down.QuestionID != nil || down.State != "open" {
 		t.Fatalf("duty down: %+v", down)
 	}
 	if err := problemsWatch(q); err != nil {
 		t.Fatal(err)
 	}
-	if err := tx.QueryRow(ctx, "SELECT count(*) FROM question WHERE state = 'open'").Scan(&questions); err != nil || questions != 1 {
-		t.Fatalf("watchdog asked %d open questions, want 1 (%v)", questions, err)
+	if err := tx.QueryRow(ctx, "SELECT count(*) FROM question WHERE state = 'open'").Scan(&questions); err != nil || questions != 0 {
+		t.Fatalf("watchdog asked %d open questions, want 0 (%v)", questions, err)
 	}
 	if _, err := tx.Exec(ctx, "INSERT INTO execution(id, kind, state, bot_id, started_at) VALUES ('hal-run', 'agent_run', 'running', 'hal', now())"); err != nil {
 		t.Fatal(err)
@@ -488,34 +488,18 @@ func TestProblemCriticalSLA(t *testing.T) {
 		return out.Problem
 	}
 	unownedProblem := get(unowned)
-	if unownedProblem.Phase != "escalated" || unownedProblem.QuestionId == nil || get(owned).QuestionId != nil {
-		t.Fatalf("immediate escalation applies only to the unowned Problem: %+v", unownedProblem)
+	if unownedProblem.State != "open" || unownedProblem.Severity != "critical" || unownedProblem.QuestionId != nil {
+		t.Fatalf("unowned critical operational Problem must remain visible without asking: %+v", unownedProblem)
 	}
 	if _, err := e.ownerStore.pool.Exec(e.ctx, "UPDATE problem SET phase_at=now()-interval '16 minutes' WHERE cause=$1", owned); err != nil {
 		t.Fatal(err)
 	}
-	write(problemsWatch)
-	ownedProblem := get(owned)
-	if ownedProblem.Phase != "escalated" || ownedProblem.QuestionId == nil {
-		t.Fatalf("aged critical Problem did not escalate: %+v", ownedProblem)
-	}
-	write(problemsWatch)
-	if got := get(unowned); deref(got.QuestionId) != deref(unownedProblem.QuestionId) {
-		t.Fatalf("watchdog duplicated an open escalation: %+v", got)
-	}
-	write(func(q *Request) error {
-		row, data, person, err := telegramPrivateDecision(q, *ownedProblem.QuestionId, false)
-		if err != nil {
-			return err
+	for range 2 {
+		write(problemsWatch)
+		ownedProblem := get(owned)
+		if ownedProblem.State != "open" || ownedProblem.QuestionId != nil || get(unowned).QuestionId != nil {
+			t.Fatalf("elapsed SLA created an owner question without an authority cause: %+v", ownedProblem)
 		}
-		if deref(row.AddressedTo) != testOwnerEmail || person == nil || person.Email != testOwnerEmail || data.Escalation != "only-you" {
-			return fmt.Errorf("critical escalation missing addressed Telegram route: %s, %s", deref(row.AddressedTo), data.Escalation)
-		}
-		return problemClose(q, owned)
-	})
-	var state string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state::text FROM question WHERE id=$1", *ownedProblem.QuestionId).Scan(&state); err != nil || state != "withdrawn" {
-		t.Fatalf("cleared critical escalation = %q, err = %v", state, err)
 	}
 }
 

@@ -154,6 +154,18 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 	if err != nil {
 		return out, err
 	}
+	named, includeOutside := projectSplit(r.ProjectIds)
+	excluded, excludeOutside := projectSplit(r.ExcludeProjectIds)
+	delivered, err := q.db().HomeDeliveredResults(q.ctx(), db.HomeDeliveredResultsParams{
+		Scoped: len(r.ProjectIds) > 0, Projects: named, IncludeOutside: includeOutside,
+		Excluded: excluded, ExcludeOutside: excludeOutside,
+	})
+	if err != nil {
+		return out, err
+	}
+	for _, row := range delivered {
+		out.DeliveredResults = append(out.DeliveredResults, contract.HomeDeliveredResult{Code: deref(row.Code), Title: row.Title})
+	}
 	out.Questions = append(out.Questions, qs...)
 	if out.Recovery, err = workStallRecovery(q, r.ProjectIds, r.ExcludeProjectIds); err != nil {
 		return out, err

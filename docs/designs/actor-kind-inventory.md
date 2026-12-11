@@ -11,6 +11,8 @@ operation	hosts_register	4	Host credential	Can mint and return a host secret.
 operation	hosts_rotate_secret	4	Host credential	Returns the replacement host secret.
 operation	local_agent_connect	4	Local agent connection token	Can return a setup command containing a freshly minted token.
 operation	service_grant_take	4	Cloudflare service credential	Returns a machine's freshly provisioned credential directly to the holder.
+operation	task_accept	3	Human result acceptance	Keeps the selected result from being accepted by the producing execution.
+operation	task_reopen	3	Human result review	Keeps an execution from reopening its own retained result.
 operation	telegram_link_code	4	Telegram identity link	Returns a one-time code that can link a Telegram chat to the Fleet identity.
 site	access.go accessSubmitLoginCode q.agent != "" || q.host != nil || q.caller != nil || q.person == nil || q.r == nil || q.r.URL.Path != "/api/ops/access_onboard" [75cb0c6c335333b4]	4	Subscription login code	Keeps the one-time code on the protected browser intake path and out of model context.
 site	agent_context.go sessionStart given["projectId"] || q.person == nil || q.agent != "" [d77237344de6fe33]	legacy	Conversation project selection	Disallows the direct caller's projectless default for runs even when the resource permits it.
@@ -78,12 +80,11 @@ site	service_grant_machine.go serviceGrantSecretFile root == "" || !serviceGrant
 site	service_grant_machine.go serviceGrantTake q.agent != "" [71600774200905f6]	4	Cloudflare service credential	Keeps freshly provisioned credential values out of model context.
 site	sessions.go sessionRunSettingsAccess q.agent != "" || fullAccess(q.person) || s.DirectedBy == q.person.Email [0f9a561f561b6f93]	1	Conversation placement and private subscription	A bound execution uses its conversation grant. Other callers need its settings holder or administrator grant.
 site	task_blockers.go questionAnswerAuthority q.agent != "" [5ecb8b5d105540b3]	3	Question answer and task failure triage	Prevents the asking or producing execution from settling its own work.
-site	task_failure_triage.go telegramRoomFailureSendAllowed creator == nil || creator.machine() [4485fb449c50117e]	non-refusal	Telegram failure notification	Chooses notification behavior based on whether the task creator has a personal link.
+site	task_failure_triage.go telegramRoomQuestionSendAllowed creator == nil || creator.machine() [4485fb449c50117e]	non-refusal	Telegram failure notification	Chooses notification behavior based on whether the task creator has a personal link.
 site	task_lifecycle.go deliverTaskReply !authorized || (serviceGrantName.MatchString(s.DirectedBy) && (t.ID == "" || s.TaskID != t.ID)) || (t.ID != "" && deref(t.ProjectID) != s.ProjectID) || firstString(deref(question.ProjectID), s.ProjectID) != s.ProjectID || firstString(s.DeliveryID, s.TaskID, taskID) != taskID [213ac6f0eab49e04]	legacy	Task answer delivery	Requires matching task bindings specifically for machine directors before delivering the retained answer.
 site	tasks.go checkHumanAcceptance entry := q.peopleSnapshot().person(p.Email) / entry != nil && entry.machine() [b8625296143bab07]	2	Task result acceptance roster check	Enforces the same human acceptance setting against the roster credential when the caller resolves as a person.
 site	tasks.go checkHumanAcceptance p == nil || q.agent != "" || by == deliveryActor || p.machine() [66cc82dfe0c9a774]	2	Task result acceptance	Enforces the resource owner's human acceptance setting and excludes the delivery actor.
 site	task_create.go taskCreateOp Held: q.agent != "" || (q.person != nil && q.person.MachineProjects != nil && r.Held == nil) || (r.Held != nil && *r.Held)	legacy	Task hold on creation	Holds agent-created work by kind regardless of a hold setting.
-site	tasks.go init q.agent != "" [2ef5ce0c78cc390a]	non-refusal	Task acceptance request lock	Selects the locking path used by the agent's acceptance request.
 site	tasks.go init q.agent != "" [78588fc5a281ecb5]	non-refusal	Task acceptance request	Resolves the current run's delivery and auto-acceptance state when requesting acceptance.
 site	tasks.go init q.person != nil && q.person.MachineProjects != nil [b9e85b56d58a05b3]	non-refusal	Task edit audit record	Records the machine actor rather than copying edited task values to the audit.
 site	tasks.go insertTask q.agent != "" [c836d8b48c9c2ded]	1	Bot task creation	Checks the creating run's current authority to write under the named bot.

@@ -124,7 +124,7 @@ SELECT (EXISTS (
   WHERE t.state IN ('queued','in_progress') AND t.held_by IS NULL AND t.tombstoned_at IS NULL
     AND t.state_at <= $1::timestamptz
     AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task dep ON dep.id=d.depends_on_task_id
-      WHERE d.task_id=t.id AND d.kind='blocks' AND dep.state IS DISTINCT FROM 'completed')
+      WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(dep.state, dep.wait_reason))
     AND NOT EXISTS (SELECT 1 FROM question q WHERE q.task_id=t.id AND q.state='open' AND q.tombstoned_at IS NULL
       AND NOT (q.data ? 'stallEscalation'))
     AND NOT EXISTS (SELECT 1 FROM trigger tr JOIN session s ON s.id=tr.session_id
@@ -263,6 +263,7 @@ WITH signals AS (
   LEFT JOIN LATERAL (
     SELECT qq.id, qq.asked_at, qq.kind FROM question qq
     WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
+      AND qq.class IN ('owner_action', 'owner_decision')
       AND coalesce(qq.addressed_to,'') NOT LIKE 'bot:%'
       AND NOT (qq.data ? 'stallEscalation')
       AND (qq.data->'deliveryTarget'->>'reason') IS DISTINCT FROM 'project-forge-permission-denied'
@@ -279,9 +280,10 @@ WITH signals AS (
       AND p.state='open' AND t.state='waiting' AND t.wait_reason IN ('awaiting result','awaiting recovery',
       'awaiting delivery proof (project delivery observer)','awaiting live-check proof (authorized verification execution)')
       AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
-        AND qq.tombstoned_at IS NULL AND qq.id IS DISTINCT FROM p.question_id AND qq.kind <> 'rating')
+        AND qq.tombstoned_at IS NULL AND qq.id IS DISTINCT FROM p.question_id AND qq.kind <> 'rating'
+        AND (qq.class <> 'information' OR qq.addressed_to LIKE 'bot:%'))
       AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
-        WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IS DISTINCT FROM 'completed')
+        WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason))
       AND NOT EXISTS (SELECT 1 FROM execution x WHERE x.kind NOT IN ('child_agent','tool_run') AND x.tombstoned_at IS NULL
         AND x.state IN ('preparing','running','waiting') AND (x.task_id=t.id OR (x.task_id IS NULL AND EXISTS (
           SELECT 1 FROM session s WHERE s.id=x.session_id AND s.task_id=t.id))))

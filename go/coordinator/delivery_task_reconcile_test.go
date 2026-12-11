@@ -183,7 +183,7 @@ func TestInstalledMinorUIWithMissingFixture(t *testing.T) {
 			}
 			if name == "owner decision" {
 				insert(`INSERT INTO question(id,kind,project_id,task_id,text,state,asked_by,addressed_to,data)
-					VALUES($1,'operator_decision','fleet',$2,'Approve a scope change?','open','fleet',$3,'{"humanOnly":true}')`,
+					VALUES($1,'operator_decision','fleet',$2,'Approve a scope change?','open','fleet',$3,'{"humanOnly":true,"escalation":"product"}')`,
 					newID(), task, testOwnerEmail)
 			}
 			if name == "rejected" {
@@ -394,24 +394,16 @@ func TestArchivedTaskDeliveryAfterWorkerExit(t *testing.T) {
 					t.Fatalf("first check did not start after a stale observation: %q, %v, %+v", attempt, err, task.NextAction)
 				}
 			case tc.human:
-				if task.State != "waiting" || task.NextAction == nil || task.NextAction.Kind != contract.TaskNextActionKindAcceptance {
-					t.Fatalf("verified human result has no offer: %+v", task.NextAction)
+				if task.State != "waiting" || task.DeliveredResult == nil || task.NextAction != nil {
+					t.Fatalf("verified human result missing from Delivered: %+v", task.DeliveredResult)
 				}
-				first := task.NextAction.Reference
+				first := task.DeliveredResult.ResultId
 				settleStartupTasks(e.ctx, e.app)
 				runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
 				e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &task)
-				var open int
-				for _, question := range task.Questions {
-					if question.Kind == "acceptance" && question.State == "open" {
-						open++
-						if deref(question.ExecutionId) != run || !slices.Contains(jsonStrings(question.ArtifactIds), required) {
-							t.Fatalf("offer did not retain the publisher and required original: %+v", question)
-						}
-					}
-				}
-				if task.NextAction == nil || task.NextAction.Reference != first || open != 1 {
-					t.Fatalf("replay changed the open offer %s: %+v, %d open", first, task.NextAction, open)
+				if offer := task.DeliveredResult; offer == nil || offer.ResultId != first ||
+					deref(offer.ExecutionId) != run || !slices.Contains(offer.ArtifactIds, required) {
+					t.Fatalf("replay changed the publisher or original: %+v", offer)
 				}
 				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 					row, err := taskLoad(q, id)
@@ -559,25 +551,24 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				e.opInto(t, "task_get", map[string]any{"taskId": id}, headers, &task)
 				return task
 			}
-			offer := func() contract.QuestionRow {
+			offer := func() *contract.TaskDeliveredResult {
 				t.Helper()
-				var question contract.QuestionRow
-				e.opInto(t, "task_request_acceptance", map[string]any{"taskId": id, "text": "Review my result"}, headers, &question)
-				return question
+				var task contract.TaskDetail
+				e.opInto(t, "task_request_acceptance", doc{"taskId": id, "text": "Review my result"}, headers, &task)
+				if task.DeliveredResult == nil {
+					t.Fatal("explicit selection is unavailable on the task")
+				}
+				return task.DeliveredResult
 			}
-			open := func() contract.QuestionRow {
+			open := func() *contract.TaskDeliveredResult {
 				t.Helper()
 				task := get()
-				if task.State != "waiting" || deref(task.WaitReason) != awaitingResult {
-					t.Fatalf("task state = %s (%s), want waiting (%s)", task.State, deref(task.WaitReason), awaitingResult)
+				if task.State != "waiting" || deref(task.WaitReason) != deliveredResult || task.DeliveredResult == nil {
+					t.Fatalf("task state = %s (%s), want the delivered result", task.State, deref(task.WaitReason))
 				}
-				var result contract.QuestionsListReply
-				e.opInto(t, "questions_list", map[string]any{"taskId": id, "state": "open", "kind": "acceptance"}, headers, &result)
-				if len(result.Questions) != 1 {
-					t.Fatalf("want one open acceptance question, got %+v", result.Questions)
-				}
-				return result.Questions[0]
+				return task.DeliveredResult
 			}
+
 			retain := func(pr deliveryMergedPR) {
 				t.Helper()
 				if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
@@ -621,7 +612,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					VALUES($1,'prod',$2,5,'text/plain','verification.txt',$3,$4,$5,'stored',$6)`,
 					retainedArtifact, sha256hex([]byte("proof")), "run-"+id, id, project, tc.gapRecovery != "")
 			}
-			var original contract.QuestionRow
+			var original *contract.TaskDeliveredResult
 			assertPilotQCards(0)
 			if count := questionCount(); count != 0 {
 				t.Fatalf("worker report opened %d acceptance questions before delivery", count)
@@ -634,7 +625,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				original = offer()
 			}
 			if tc.rejected {
-				e.opInto(t, "questions_answer", doc{"questionId": original.Id, "answer": "rejected"}, e.ownerHeaders(), &contract.QuestionRow{})
+				e.opInto(t, "task_reopen", doc{"taskId": id, "resultId": original.ResultId}, e.ownerHeaders(), &contract.TaskDetail{})
 			}
 			if tc.liveCheck {
 				// Generic success after the delivery timestamp cannot satisfy a named live check.
@@ -884,7 +875,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 			}
 			if tc.earlierReport {
 				first := open()
-				if deref(first.ExecutionId) != "verified-"+id || !slices.Equal(jsonStrings(first.ArtifactIds), []string{earlierArtifact}) {
+				if deref(first.ExecutionId) != "verified-"+id || !slices.Equal(first.ArtifactIds, []string{earlierArtifact}) {
 					t.Fatalf("offer did not select the verification run and its artifact: %+v", first)
 				}
 				for range 2 {
@@ -893,7 +884,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 						t.Fatal(err)
 					}
 					runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
-					if got := open(); got.Id != first.Id || deref(got.ExecutionId) != "verified-"+id {
+					if got := open(); got.ResultId != first.ResultId || deref(got.ExecutionId) != "verified-"+id {
 						t.Fatalf("startup or replay changed the verified offer: %+v", got)
 					}
 				}
@@ -902,11 +893,11 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					t.Fatalf("legacy question state = %q, err = %v", withdrawn, err)
 				}
 				exec(t, `UPDATE execution SET data=data||'{"report":{"outcome":"failed"}}' WHERE id=$1`, "watch-"+id)
-				if status, body := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": first.Id, "answer": "accepted"}, headers); status != 409 {
+				if status, body := e.callJSON(t, "POST", "/api/ops/task_accept", doc{"taskId": id, "resultId": first.ResultId}, headers); status != 409 {
 					t.Fatalf("contradictory report should fence acceptance: %d %s", status, body)
 				}
 				exec(t, "UPDATE execution SET data=data-'report' WHERE id=$1", "watch-"+id)
-				e.opInto(t, "question_answer", doc{"questionId": first.Id, "answer": "accepted"}, headers, &contract.QuestionRow{})
+				e.opInto(t, "task_accept", doc{"taskId": id, "resultId": first.ResultId}, headers, &contract.TaskDetail{})
 				if got := get(); got.State != "completed" || deref(got.AcceptedBy) != testOwnerEmail {
 					t.Fatalf("earlier result was not settled through acceptance: %+v", got.NextAction)
 				}
@@ -930,10 +921,10 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				return
 			}
 			if tc.humanOffer {
-				if got := open(); original.Id != "" && got.Id != original.Id {
-					t.Fatalf("reconciliation replaced the same result offer: %s, want %s", got.Id, original.Id)
+				if got := open(); original != nil && got.ResultId != original.ResultId {
+					t.Fatalf("reconciliation replaced the same result offer: %s, want %s", got.ResultId, original.ResultId)
 				}
-				assertPilotQCards(1)
+				assertPilotQCards(0)
 				return
 			}
 			task := get()
@@ -955,7 +946,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 			assertPilotQCards(0)
 			var count int
 			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question
-				WHERE task_id=$1 AND kind='acceptance' AND NOT (id=$2 AND state='withdrawn')`, id, original.Id).Scan(&count); err != nil || count != 0 {
+				WHERE task_id=$1 AND kind='acceptance'`, id).Scan(&count); err != nil || count != 0 {
 				t.Fatalf("delivery created or left %d acceptance questions, err = %v", count, err)
 			}
 			var audits int
@@ -997,21 +988,18 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					e.opInto(t, "task_get", doc{"taskId": id}, headers, &task)
 					return task
 				}
-				answer := func(question, option string) {
-					t.Helper()
-					e.opInto(t, "question_answer", doc{"questionId": question, "answer": option}, headers, &contract.QuestionRow{})
-				}
+
 				var offer string
 				if tc.selectEarlier {
 					write(func(q *Request) error {
 						_, err := requestAcceptance(q, acceptTask{ID: id, Title: id, ProjectID: ptr(project), EarlierResult: true}, nil, nil, testOwnerEmail)
 						return err
 					})
-					action := get().NextAction
-					if action == nil || action.Kind != contract.TaskNextActionKindAcceptance {
-						t.Fatalf("expected earlier acceptance offer, got %+v", action)
+					result := get().DeliveredResult
+					if result == nil {
+						t.Fatal("expected the earlier result on the task")
 					}
-					offer = action.Reference
+					offer = result.ResultId
 					if tc.wantRecovery != "" {
 						exec(t, "UPDATE artifact SET role='diagnostic' WHERE id=$1", artifact)
 					}
@@ -1047,13 +1035,12 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 					task := get()
 					if tc.wantRecovery != "" {
 						assertTaskRecoveryProblem(t, e, id, "delivery", tc.wantRecovery)
-					} else if task.AcceptedAt != nil || task.NextAction == nil || task.NextAction.Kind != contract.TaskNextActionKindAcceptance ||
-						task.NextAction.Reference != offer {
+					} else if task.AcceptedAt != nil || task.DeliveredResult == nil || task.DeliveredResult.ResultId != offer {
 						t.Fatalf("original offer must stay actionable for an explicit answer: %+v", task.NextAction)
 					}
 				}
 				if tc.wantRecovery == "" {
-					answer(offer, "accepted")
+					e.opInto(t, "task_accept", doc{"taskId": id, "resultId": offer}, headers, &contract.TaskDetail{})
 					task := get()
 					if task.State != "completed" || deref(task.AcceptedBy) != testOwnerEmail ||
 						len(task.AcceptedArtifactIds) != 1 || task.AcceptedArtifactIds[0] != artifact {
@@ -1093,10 +1080,10 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 			return result
 		}
 		task := get()
-		if task.NextAction == nil || task.NextAction.Kind != contract.TaskNextActionKindAcceptance {
-			t.Fatalf("expected acceptance after worker report, got %+v", task.NextAction)
+		if task.DeliveredResult == nil {
+			t.Fatal("expected the worker's delivered result on the task")
 		}
-		offer := task.NextAction.Reference
+		offer := task.DeliveredResult.ResultId
 		branch := "fleet/" + sid
 		mr := func(number int64, opened, merged time.Time, hash string) glMR {
 			return glMR{IID: number, WebURL: fmt.Sprintf("%s/-/merge_requests/%d", repoURL, number), SourceBranch: branch,
@@ -1127,8 +1114,8 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 			decision, err = askQuestionAs(q, legacyDeliveryQuestion(task, "The task has an ambiguous delivery."))
 			return err
 		})
-		accept := doc{"questionId": offer, "answer": "accepted"}
-		if code, body := e.callJSON(t, "POST", "/api/ops/question_answer", accept, headers); code != 409 {
+		accept := doc{"taskId": id, "resultId": offer}
+		if code, body := e.callJSON(t, "POST", "/api/ops/task_accept", accept, headers); code != 409 {
 			t.Fatalf("acceptance with old decision: %d %s", code, body)
 		}
 		write(func(q *Request) error {
@@ -1143,7 +1130,7 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 		})
 		runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
 		task = get()
-		if task.AcceptedAt != nil || task.NextAction == nil || task.NextAction.Kind != contract.TaskNextActionKindAcceptance || task.NextAction.Reference != offer {
+		if task.AcceptedAt != nil || task.DeliveredResult == nil || deref(task.DeliveredResult.ExecutionId) != lastRun {
 			t.Fatalf("expected the original offer to await an explicit answer, got %+v", task.NextAction)
 		}
 		for _, question := range task.Questions {
@@ -1151,7 +1138,8 @@ func TestDeliveredTaskAcceptance(t *testing.T) {
 				t.Fatalf("stale delivery decision remains %s", question.State)
 			}
 		}
-		e.opInto(t, "question_answer", accept, headers, &contract.QuestionRow{})
+		accept["resultId"] = task.DeliveredResult.ResultId
+		e.opInto(t, "task_accept", accept, headers, &contract.TaskDetail{})
 		task = get()
 		if task.State != "completed" || deref(task.AcceptedBy) != testOwnerEmail ||
 			len(task.AcceptedArtifactIds) != 1 || task.AcceptedArtifactIds[0] != artifact {
@@ -1449,9 +1437,9 @@ func TestVisualAbandonedPublisherContinuation(t *testing.T) {
 				if after.State == db.TaskStateCompleted || after.AcceptedAt != nil {
 					t.Fatalf("reconcileTaskDelivery auto-accepted visual task: state=%s accepted=%v", after.State, after.AcceptedAt)
 				}
-				open, err := q.db().TaskOpenAcceptances(q.ctx(), &task)
-				if err != nil || len(open) != 1 || deref(open[0].ExecutionID) != recovery {
-					t.Fatalf("expected one open human acceptance offer for %s, got %+v, %v", recovery, open, err)
+				retained, ok := deliveredTaskResultOf(after)
+				if !ok || retained.ExecutionID != recovery {
+					t.Fatalf("expected a retained human result for %s, got %+v", recovery, retained)
 				}
 				return nil
 			}); err != nil {

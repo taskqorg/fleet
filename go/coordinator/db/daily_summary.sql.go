@@ -206,6 +206,40 @@ func (q *Queries) DailySummaryDeliveredTasks(ctx context.Context, arg DailySumma
 	return items, nil
 }
 
+const dailySummaryInformationCount = `-- name: DailySummaryInformationCount :one
+SELECT count(*)::bigint FROM question q
+WHERE q.class = 'information' AND q.kind <> 'acceptance' AND q.tombstoned_at IS NULL
+  AND q.asked_at >= $1::timestamptz AND q.asked_at < $2::timestamptz
+  AND (NOT $3::boolean OR q.project_id = ANY($4::text[]) OR ($5::boolean AND q.project_id IS NULL))
+  AND NOT coalesce(q.project_id = ANY($6::text[]), false)
+  AND (NOT $7::boolean OR q.project_id IS NOT NULL)
+`
+
+type DailySummaryInformationCountParams struct {
+	WindowStart    pgtype.Timestamptz
+	WindowEnd      pgtype.Timestamptz
+	Scoped         bool
+	Projects       []string
+	IncludeOutside bool
+	Excluded       []string
+	ExcludeOutside bool
+}
+
+func (q *Queries) DailySummaryInformationCount(ctx context.Context, arg DailySummaryInformationCountParams) (int64, error) {
+	row := q.db.QueryRow(ctx, dailySummaryInformationCount,
+		arg.WindowStart,
+		arg.WindowEnd,
+		arg.Scoped,
+		arg.Projects,
+		arg.IncludeOutside,
+		arg.Excluded,
+		arg.ExcludeOutside,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const dailySummaryLastSent = `-- name: DailySummaryLastSent :one
 
 SELECT id, chat_id, payload, sent_at, created_at
@@ -333,6 +367,7 @@ SELECT
   q.id::text AS id,
   coalesce(q.code, '')::text AS code,
   q.kind::text AS kind,
+  q.class,
   q.project_id,
   q.text::text AS text,
   q.options,
@@ -341,7 +376,7 @@ SELECT
   coalesce(q.addressed_to, '')::text AS addressed_to,
   coalesce(q.cause, '')::text AS cause
 FROM question q
-WHERE q.state = 'open'
+WHERE q.state = 'open' AND q.class IN ('owner_action', 'owner_decision')
   AND q.tombstoned_at IS NULL
   AND (q.addressed_to IS NULL OR q.addressed_to = $1::text)
   AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
@@ -364,6 +399,7 @@ type DailySummaryOpenQuestionsRow struct {
 	ID          string
 	Code        string
 	Kind        string
+	Class       string
 	ProjectID   *string
 	Text        string
 	Options     []byte
@@ -394,6 +430,7 @@ func (q *Queries) DailySummaryOpenQuestions(ctx context.Context, arg DailySummar
 			&i.ID,
 			&i.Code,
 			&i.Kind,
+			&i.Class,
 			&i.ProjectID,
 			&i.Text,
 			&i.Options,

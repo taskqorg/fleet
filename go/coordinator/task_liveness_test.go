@@ -288,10 +288,9 @@ func TestTaskLivenessHAL0Replay(t *testing.T) {
 		}
 	}
 	offered := call(dutyRun, "problem_recover", doc{"id": missingProblem.ID, "action": "offer", "reason": "Replay retained result evidence"}).(contract.ProblemRecoverReply)
-	if offered.QuestionId == nil {
-		t.Fatal("HAL0 did not restore the missing human acceptance")
+	if result := deliveredResultFixture(t, e, missingID); offered.QuestionId != nil || result == nil || deref(result.ExecutionId) != missingRun {
+		t.Fatalf("HAL0 did not retain the result on its task: %+v", result)
 	}
-	assertOffer(*offered.QuestionId, missingRun)
 	retried := call(dutyRun, "problem_recover", doc{"id": stalledProblem.ID, "action": "retry", "reason": "Replay confirmed idle session"}).(contract.ProblemRecoverReply)
 	if retried.ExecutionId == nil {
 		t.Fatal("HAL0 did not admit a bounded continuation")
@@ -303,7 +302,7 @@ func TestTaskLivenessHAL0Replay(t *testing.T) {
 	finish(dutyRun)
 	assertOffer(oldQuestion, oldRun)
 	t.Logf("legacy acceptance %s re-addressed, missing acceptance %s offered, and in_progress task %s retried as %s by HAL0 run %s",
-		oldQuestion, *offered.QuestionId, stalledID, *retried.ExecutionId, dutyRun)
+		oldQuestion, missingID, stalledID, *retried.ExecutionId, dutyRun)
 	t.Log("active/preparing, pending wake, hold, permission, human acceptance, and dependency exclusions checked")
 
 	// A stalled task that gets its first execution can have a later, independent stall.

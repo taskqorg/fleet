@@ -565,6 +565,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err := withdrawUnsupportedAcceptanceOffers(q, t.ID); err != nil {
 		return "", time.Time{}, err
 	}
+	if adopted, err := adoptLegacyDeliveredResult(q, t); err != nil || adopted {
+		return deliveredResult, time.Time{}, err
+	}
 	recovery, err := q.db().TaskRecoveryGet(q.ctx(), t.ID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, err
@@ -666,6 +669,10 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	}
 	if reply && lease.IsZero() {
 		return "pending owner answer", now.Add(5 * time.Second), nil
+	}
+	if proof.TaskID == "" && deref(t.WaitReason) == deliveredResult && len(t.DeliveredResult) > 0 {
+		_, err := settleIdleTask(q, t.ID)
+		return deliveredResult, time.Time{}, err
 	}
 	const idlePR = "The linked pull request is open without observed delivery progress. Inspect its review and delivery status."
 	const pendingReply = "A retained answer still needs reconciliation."
@@ -852,6 +859,9 @@ func settleExpiredRecovery(q *Request, now, deadline time.Time, t db.Task, lates
 	if err != nil || !openTask[string(current.State)] {
 		return "result settled", time.Time{}, err
 	}
+	if _, retained := deliveredTaskResultOf(current); retained && deref(current.WaitReason) == deliveredResult {
+		return deliveredResult, time.Time{}, nil
+	}
 	if !taskCanReviewResult(current) || deref(current.WaitReason) == awaitingImplementation {
 		return "existing task lifecycle", time.Time{}, nil
 	}
@@ -901,7 +911,7 @@ func settleExpiredRecovery(q *Request, now, deadline time.Time, t db.Task, lates
 }
 
 func taskResultRejected(q *Request, taskID, executionID string) (bool, error) {
-	rejections, err := q.db().TaskDeliveryRejections(q.ctx(), &taskID)
+	rejections, err := q.db().TaskDeliveryRejections(q.ctx(), taskID)
 	return slices.ContainsFunc(rejections, func(r db.TaskDeliveryRejectionsRow) bool { return r.ExecutionID == executionID }), err
 }
 
@@ -1715,7 +1725,7 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 		return &contract.TaskNextAction{Kind: kind, Owner: owner, Reference: ref, ReleaseCondition: release}
 	}
 	director := firstString(deref(t.DirectedBy), ownerEmail(q))
-	if !openTask[string(t.State)] {
+	if !openTask[string(t.State)] || deref(t.WaitReason) == deliveredResult {
 		return nil, nil
 	}
 	if t.State == db.TaskStatePaused {
@@ -1733,7 +1743,7 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 	}
 	var offer *contract.TaskNextAction
 	for _, question := range detail.Questions {
-		if question.State != "open" {
+		if question.State != "open" || deref(question.Class) == "information" && !strings.HasPrefix(deref(question.AddressedTo), "bot:") {
 			continue
 		}
 		holder := firstString(deref(question.AddressedTo), director)

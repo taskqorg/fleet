@@ -157,7 +157,7 @@ func (q *Queries) ProjectsCurrentCodes(ctx context.Context) ([]ProjectsCurrentCo
 }
 
 const projectsDecisionByRequest = `-- name: ProjectsDecisionByRequest :many
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE kind='operator_decision' AND project_id=$1::text AND request_id=$2::text
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE kind='operator_decision' AND project_id=$1::text AND request_id=$2::text
 `
 
 type ProjectsDecisionByRequestParams struct {
@@ -198,6 +198,7 @@ func (q *Queries) ProjectsDecisionByRequest(ctx context.Context, arg ProjectsDec
 			&i.RequestID,
 			&i.Code,
 			&i.TombstonedAt,
+			&i.Class,
 		); err != nil {
 			return nil, err
 		}
@@ -260,7 +261,7 @@ func (q *Queries) ProjectsPipelineRunPage(ctx context.Context, arg ProjectsPipel
 }
 
 const projectsQuestionByID = `-- name: ProjectsQuestionByID :many
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE id=$1 AND kind IN ('operator_decision','secret') AND request_id IS NOT NULL
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE id=$1 AND kind IN ('operator_decision','secret') AND request_id IS NOT NULL
 `
 
 func (q *Queries) ProjectsQuestionByID(ctx context.Context, id string) ([]Question, error) {
@@ -295,6 +296,7 @@ func (q *Queries) ProjectsQuestionByID(ctx context.Context, id string) ([]Questi
 			&i.RequestID,
 			&i.Code,
 			&i.TombstonedAt,
+			&i.Class,
 		); err != nil {
 			return nil, err
 		}
@@ -307,7 +309,7 @@ func (q *Queries) ProjectsQuestionByID(ctx context.Context, id string) ([]Questi
 }
 
 const projectsQuestionHistory = `-- name: ProjectsQuestionHistory :many
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE kind IN ('operator_decision','secret') AND request_id IS NOT NULL AND project_id=$1::text ORDER BY seq
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE kind IN ('operator_decision','secret') AND request_id IS NOT NULL AND project_id=$1::text ORDER BY seq
 `
 
 func (q *Queries) ProjectsQuestionHistory(ctx context.Context, projectID string) ([]Question, error) {
@@ -342,6 +344,7 @@ func (q *Queries) ProjectsQuestionHistory(ctx context.Context, projectID string)
 			&i.RequestID,
 			&i.Code,
 			&i.TombstonedAt,
+			&i.Class,
 		); err != nil {
 			return nil, err
 		}

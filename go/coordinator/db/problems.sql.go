@@ -904,7 +904,7 @@ func (q *Queries) ProblemOpenGet(ctx context.Context, cause string) (Problem, er
 }
 
 const problemOpenQuestions = `-- name: ProblemOpenQuestions :many
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
 WHERE state = 'open' AND tombstoned_at IS NULL
   AND (data->>'problemId' = $1::text OR id = $2::text)
 ORDER BY asked_at ASC, seq ASC FOR UPDATE
@@ -947,6 +947,7 @@ func (q *Queries) ProblemOpenQuestions(ctx context.Context, arg ProblemOpenQuest
 			&i.RequestID,
 			&i.Code,
 			&i.TombstonedAt,
+			&i.Class,
 		); err != nil {
 			return nil, err
 		}
@@ -1238,7 +1239,7 @@ func (q *Queries) ProblemReopen(ctx context.Context, arg ProblemReopenParams) er
 }
 
 const problemSiteAccessDecision = `-- name: ProblemSiteAccessDecision :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
 WHERE project_id = $1::text AND kind = 'operator_decision'
   AND tombstoned_at IS NULL AND data ? 'siteAccessKeys'
   AND (
@@ -1290,6 +1291,7 @@ func (q *Queries) ProblemSiteAccessDecision(ctx context.Context, arg ProblemSite
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }
@@ -2211,7 +2213,7 @@ func (q *Queries) PublishingProblemsForTechnicalAsk(ctx context.Context, arg Pub
 }
 
 const questionOpenByCause = `-- name: QuestionOpenByCause :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE cause = $1::text AND state = 'open' AND tombstoned_at IS NULL FOR UPDATE
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE cause = $1::text AND state = 'open' AND tombstoned_at IS NULL FOR UPDATE
 `
 
 func (q *Queries) QuestionOpenByCause(ctx context.Context, cause string) (Question, error) {
@@ -2240,6 +2242,7 @@ func (q *Queries) QuestionOpenByCause(ctx context.Context, cause string) (Questi
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }

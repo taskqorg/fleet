@@ -50,6 +50,55 @@ func (q *Queries) HomeBotOwnedExecutions(ctx context.Context, ids []string) ([]s
 	return items, nil
 }
 
+const homeDeliveredResults = `-- name: HomeDeliveredResults :many
+SELECT code, title FROM task
+WHERE state = 'waiting' AND wait_reason = 'delivered' AND delivered_result IS NOT NULL
+  AND code IS NOT NULL AND tombstoned_at IS NULL
+  AND (NOT $1::boolean OR project_id = ANY($2::text[]) OR ($3::boolean AND project_id IS NULL))
+  AND NOT coalesce(project_id = ANY($4::text[]), false)
+  AND (NOT $5::boolean OR project_id IS NOT NULL)
+ORDER BY state_at DESC, seq DESC
+`
+
+type HomeDeliveredResultsParams struct {
+	Scoped         bool
+	Projects       []string
+	IncludeOutside bool
+	Excluded       []string
+	ExcludeOutside bool
+}
+
+type HomeDeliveredResultsRow struct {
+	Code  *string
+	Title string
+}
+
+func (q *Queries) HomeDeliveredResults(ctx context.Context, arg HomeDeliveredResultsParams) ([]HomeDeliveredResultsRow, error) {
+	rows, err := q.db.Query(ctx, homeDeliveredResults,
+		arg.Scoped,
+		arg.Projects,
+		arg.IncludeOutside,
+		arg.Excluded,
+		arg.ExcludeOutside,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HomeDeliveredResultsRow
+	for rows.Next() {
+		var i HomeDeliveredResultsRow
+		if err := rows.Scan(&i.Code, &i.Title); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const homeFailedSessions = `-- name: HomeFailedSessions :many
 
 SELECT s.id::text AS session_id,

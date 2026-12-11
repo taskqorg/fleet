@@ -161,7 +161,7 @@ const telegramCollapsedOpenCards = `-- name: TelegramCollapsedOpenCards :many
 SELECT q.id, o.chat_id, o.telegram_message_id
 FROM telegram_outbox o JOIN question q ON o.id='qp:' || q.id
 JOIN telegram_outbox hide ON hide.id='qclear:' || o.id AND hide.state='sent'
-WHERE q.state='open' AND q.tombstoned_at IS NULL AND o.state='sent' AND o.telegram_message_id IS NOT NULL
+WHERE q.state='open' AND q.class IN ('owner_action', 'owner_decision') AND q.tombstoned_at IS NULL AND o.state='sent' AND o.telegram_message_id IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox repair WHERE repair.id='qrepair:' || q.id)
 ORDER BY q.seq
 `
@@ -575,7 +575,7 @@ func (q *Queries) TelegramMenuMissingRecover(ctx context.Context, botID int64) (
 
 const telegramNeedsAll = `-- name: TelegramNeedsAll :many
 SELECT id, kind::text AS kind, text, session_id, addressed_to, coalesce(project_id, '')::text AS project_id FROM question
-WHERE state = 'open' AND NOT (data ? 'taskFailureTriage') AND ($1::boolean OR NOT (data ? 'deliveryAuthority'))
+WHERE state = 'open' AND class IN ('owner_action', 'owner_decision') AND NOT (data ? 'taskFailureTriage') AND ($1::boolean OR NOT (data ? 'deliveryAuthority'))
   AND coalesce(addressed_to, '') NOT LIKE 'bot:%'
   AND task_recovery_question_cause(kind::text, asked_by, data) IS NULL
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qp:' || question.id)
@@ -621,7 +621,7 @@ func (q *Queries) TelegramNeedsAll(ctx context.Context, includeDeliveryAuthority
 
 const telegramOpenQuestions = `-- name: TelegramOpenQuestions :many
 SELECT q.id, q.kind::text AS kind, q.text, q.session_id FROM question q
-WHERE q.state = 'open' AND NOT (q.data ?| ARRAY['deliveryAuthority','taskFailureTriage'])
+WHERE q.state = 'open' AND q.class IN ('owner_action', 'owner_decision') AND NOT (q.data ?| ARRAY['deliveryAuthority','taskFailureTriage'])
   AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
   AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
   AND q.session_id IN (
@@ -1220,7 +1220,7 @@ CROSS JOIN LATERAL (VALUES (coalesce(
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id='qcopy:' || q.id || ':action-context'))) upgrade(action_context_due)
 WHERE (q.state='open' OR $3::boolean AND $4::text IS NOT NULL)
   AND q.tombstoned_at IS NULL
-  AND (q.state<>'open' OR NOT task_recovery_offer_retired(q.id))
+  AND (q.state<>'open' OR (q.class IN ('owner_action', 'owner_decision') AND NOT task_recovery_offer_retired(q.id)))
   AND (NOT $5::boolean OR q.data ? 'stallEscalation')
   AND (q.task_id IS NULL OR t.id IS NOT NULL)
   AND (
@@ -1250,7 +1250,8 @@ WHERE (q.state='open' OR $3::boolean AND $4::text IS NOT NULL)
   AND (
     $4::text IS NOT NULL AND push.state='sent'
     OR (
-      coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
+      q.class IN ('owner_action', 'owner_decision')
+      AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
       AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
       AND (q.kind IN ('acceptance','secret')
         OR q.data @> '{"humanOnly":true}'::jsonb
@@ -1393,7 +1394,7 @@ func (q *Queries) TelegramPrivateMediaPairDrop(ctx context.Context, arg Telegram
 }
 
 const telegramQuestionGet = `-- name: TelegramQuestionGet :one
-SELECT q.id, q.kind::text AS kind, q.state::text AS state, q.text, q.options, q.data, q.session_id, q.project_id,
+SELECT q.id, q.kind::text AS kind, q.state::text AS state, q.class, q.text, q.options, q.data, q.session_id, q.project_id,
   q.code, q.task_id, t.code AS task_code, coalesce(t.expected_outcome, '')::text AS task_outcome,
   coalesce(q.project_id, t.project_id, s.project_id, '')::text AS project_context
 FROM question q
@@ -1406,6 +1407,7 @@ type TelegramQuestionGetRow struct {
 	ID             string
 	Kind           string
 	State          string
+	Class          string
 	Text           string
 	Options        []byte
 	Data           []byte
@@ -1425,6 +1427,7 @@ func (q *Queries) TelegramQuestionGet(ctx context.Context, id string) (TelegramQ
 		&i.ID,
 		&i.Kind,
 		&i.State,
+		&i.Class,
 		&i.Text,
 		&i.Options,
 		&i.Data,
@@ -1583,6 +1586,7 @@ FROM question q
 JOIN telegram_work w ON w.session_id = coalesce(q.session_id, q.data #>> '{taskFailureTriage,roomSessionId}') AND w.closed_at IS NULL
 JOIN telegram_room r ON r.id = w.room_id
 WHERE q.state = 'open' AND (q.asked_at > clock_timestamp() - interval '2 days' OR q.data ? 'taskFailureTriage')
+  AND q.class IN ('owner_action', 'owner_decision')
   AND NOT (q.data ?| ARRAY['deliveryAuthority','stallEscalation'])
   AND coalesce((q.data->>'suppressTelegram')::boolean, false) = false
   AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'

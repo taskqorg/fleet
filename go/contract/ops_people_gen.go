@@ -1242,11 +1242,12 @@ func (v *DailySummaryStopped) Validate() error {
 }
 
 type DailySummaryViewReply struct {
-	Degraded      []DailySummaryDegraded    `json:"degraded"`
-	Delivered     DailySummaryDelivered     `json:"delivered"`
-	LostOrStopped []DailySummaryStopped     `json:"lostOrStopped"`
-	MoreActions   *DailySummaryMoreActions  `json:"moreActions,omitempty"`
-	OwnerActions  []DailySummaryOwnerAction `json:"ownerActions"`
+	Degraded         []DailySummaryDegraded    `json:"degraded"`
+	Delivered        DailySummaryDelivered     `json:"delivered"`
+	InformationCount *int64                    `json:"informationCount,omitempty"`
+	LostOrStopped    []DailySummaryStopped     `json:"lostOrStopped"`
+	MoreActions      *DailySummaryMoreActions  `json:"moreActions,omitempty"`
+	OwnerActions     []DailySummaryOwnerAction `json:"ownerActions"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1642,6 +1643,16 @@ func (v *HomeCounts) Validate() error {
 	return nil
 }
 
+type HomeDeliveredResult struct {
+	Code  string `json:"code"`
+	Title string `json:"title"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HomeDeliveredResult) Validate() error {
+	return nil
+}
+
 type HomeFailedTask struct {
 	Code     string `json:"code"`
 	FailedAt int64  `json:"failedAt"`
@@ -1756,16 +1767,17 @@ func (v *HomeProblems) Validate() error {
 }
 
 type HomeViewReply struct {
-	Blockers     []HomeBlocker               `json:"blockers"`
-	Bots         []BotListItem               `json:"bots"`
-	Counts       HomeCounts                  `json:"counts"`
-	FailedTasks  *HomeFailedTasks            `json:"failedTasks,omitempty"`
-	Failures     []HomeFailure               `json:"failures"`
-	Problems     *HomeProblems               `json:"problems,omitempty"`
-	Questions    []QuestionRow               `json:"questions"`
-	Recovery     []WorkStallRecovery         `json:"recovery,omitempty"`
-	Sessions     []SessionRow                `json:"sessions"`
-	TaskOutcomes map[string]TaskOutcomeFacts `json:"taskOutcomes,omitempty"`
+	Blockers         []HomeBlocker               `json:"blockers"`
+	Bots             []BotListItem               `json:"bots"`
+	Counts           HomeCounts                  `json:"counts"`
+	DeliveredResults []HomeDeliveredResult       `json:"deliveredResults,omitempty"`
+	FailedTasks      *HomeFailedTasks            `json:"failedTasks,omitempty"`
+	Failures         []HomeFailure               `json:"failures"`
+	Problems         *HomeProblems               `json:"problems,omitempty"`
+	Questions        []QuestionRow               `json:"questions"`
+	Recovery         []WorkStallRecovery         `json:"recovery,omitempty"`
+	Sessions         []SessionRow                `json:"sessions"`
+	TaskOutcomes     map[string]TaskOutcomeFacts `json:"taskOutcomes,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -1788,6 +1800,11 @@ func (v *HomeViewReply) Validate() error {
 	}
 	if err := Check(&v.Counts, "counts"); err != nil {
 		return err
+	}
+	for i := range v.DeliveredResults {
+		if err := Check(&v.DeliveredResults[i], "deliveredResults"); err != nil {
+			return err
+		}
 	}
 	if v.FailedTasks != nil {
 		if err := Check(v.FailedTasks, "failedTasks"); err != nil {

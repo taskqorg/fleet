@@ -246,46 +246,17 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 	}
 	out.LostOrStopped = stopped
 
+	information, err := q.db().DailySummaryInformationCount(q.ctx(), db.DailySummaryInformationCountParams{
+		Scoped: scoped, Projects: projects, IncludeOutside: includeOutside,
+		Excluded: excludedProjects, ExcludeOutside: excludeOutside,
+		WindowStart: tsOf(&bounds.WindowStart), WindowEnd: tsOf(&bounds.WindowEnd),
+	})
+	if err != nil {
+		return out, err
+	}
+	out.InformationCount = &information
+
 	return out, nil
-}
-
-type dailySummaryQuestionData struct {
-	TaskFailureTriage *json.RawMessage `json:"taskFailureTriage"`
-	HumanOnly         bool             `json:"humanOnly"`
-	StallEscalation   bool             `json:"stallEscalation"`
-	DesignOffer       *json.RawMessage `json:"designOffer"`
-	ProductChoice     *json.RawMessage `json:"productChoice"`
-	Approval          *json.RawMessage `json:"approval"`
-	DeliveryAuthority *json.RawMessage `json:"deliveryAuthority"`
-	Access            *json.RawMessage `json:"access"`
-	SiteAccessKeys    []string         `json:"siteAccessKeys"`
-	BudgetAsk         *json.RawMessage `json:"budgetAsk"`
-	Escalation        string           `json:"escalation"`
-	OwnerActionReason string           `json:"ownerActionReason"`
-}
-
-func isDailySummaryOwnerQuestion(row db.DailySummaryOpenQuestionsRow) bool {
-	var data dailySummaryQuestionData
-	_ = json.Unmarshal(row.Data, &data)
-	// Failed tasks belong in Section 4 (Lost or stopped), never in Only you.
-	if data.TaskFailureTriage != nil {
-		return false
-	}
-	if row.Kind == "secret" {
-		return true
-	}
-	if data.Access != nil || len(data.SiteAccessKeys) > 0 || data.BudgetAsk != nil ||
-		data.Approval != nil || data.DeliveryAuthority != nil || data.DesignOffer != nil ||
-		data.ProductChoice != nil || data.OwnerActionReason != "" || data.HumanOnly {
-		return true
-	}
-	if data.Escalation == "only-you" || data.Escalation == "authority" || data.Escalation == "product" {
-		return true
-	}
-	if data.StallEscalation {
-		return false
-	}
-	return row.Kind == "operator_decision" && row.AddressedTo != ""
 }
 
 type dailySummaryOwnerEntry struct {
@@ -312,9 +283,6 @@ func dailySummaryOwnerEntries(
 	seen := map[string]bool{}
 	all := make([]dailySummaryOwnerEntry, 0, len(rows))
 	for _, row := range rows {
-		if !isDailySummaryOwnerQuestion(row) {
-			continue
-		}
 		elig, err := exactQuestionEligibility(&recipient, row.ID, nil)
 		if err != nil {
 			return nil, err

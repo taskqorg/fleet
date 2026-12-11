@@ -43,7 +43,7 @@ func TestHomeView(t *testing.T) {
 		exec(`INSERT INTO execution (id, kind, state, host_id, started_at, last_seen_at, data, observation, config_ref, problem)
 		 VALUES ($1, 'agent_run', 'failed', 'mac', $2, $2, '{}', 'confirmed', '{}', 'infra:http-503')`, id, now.Add(-time.Duration(i+1)*time.Minute))
 	}
-	exec(`INSERT INTO question (id, kind, session_id, execution_id, text, asked_at) VALUES ('hv-q', 'agent_question', 'hv-run', 'hv-run-r', 'Merge it?', $1)`, now.Add(-5*time.Minute))
+	exec(`INSERT INTO question (id, kind, session_id, execution_id, text, asked_at, data) VALUES ('hv-q', 'agent_question', 'hv-run', 'hv-run-r', 'Merge it?', $1,'{"escalation":"authority"}')`, now.Add(-5*time.Minute))
 	exec(`INSERT INTO problem (id, cause, text) VALUES ('hv-prob', 'problem:host:mac:saturated:1', 'Host mac is saturated.')`)
 
 	// Two pull requests merged, one since the visit.

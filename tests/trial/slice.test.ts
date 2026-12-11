@@ -99,16 +99,21 @@ test('a sealed review read confirms absence only for a visible task (risk: false
   assert.deepEqual(ok(await review(taskId, OWNER)), {state: 'absent', taskId});
 });
 
-test('an external acceptance keeps its task reference when no linked evidence was supplied', async () => {
+test('a delivered external result can be accepted without an owner question', async () => {
   const op = async (name: string, body: object) => ok(await browser('POST', '/api/ops/' + name, body));
   const task = await op('task_create', {projectId: 'hello-world', title: 'External result acceptance smoke'});
-  const offer = await op('task_request_acceptance', {taskId: task.id});
-  assert.match(offer.acceptance.taskCode, /^T-/);
-  assert.deepEqual(offer.acceptance, {taskCode: offer.acceptance.taskCode});
-  assert.deepEqual(offer.artifactIds, []);
+  const offered = await op('task_request_acceptance', {taskId: task.id});
+  assert.equal(offered.id, task.id);
+  assert.equal(offered.waitReason, 'delivered');
+  assert.deepEqual(offered.deliveredResult.artifactIds, []);
+  assert.equal(offered.nextAction, undefined);
   const {questions} = await op('questions_list', {taskId: task.id, kind: 'acceptance'});
-  assert.deepEqual(questions[0].acceptance, offer.acceptance);
-  await op('questions_answer', {questionId: offer.id, answer: 'accepted'});
+  assert.deepEqual(questions, []);
+  const resultId = offered.deliveredResult.resultId;
+  const accepted = await op('task_accept', {taskId: task.id, resultId});
+  assert.equal(accepted.state, 'completed');
+  assert.deepEqual(accepted.acceptanceEvidence, {actor: OWNER, resultId, checked: ['nothing']});
+  assert.equal(accepted.deliveredResult, undefined);
 });
 
 test('SL4 a message queues one execution with no host yet; a repeated requestId returns the same execution; a bad body changes nothing (risk: duplicate work on client retry)', async () => {
@@ -191,19 +196,19 @@ test('an answer continues the finished asking turn once (risk: a stalled task or
     return JSON.parse(reply.result.content[0].text);
   };
   const ask = async (text: string) =>
-    (await tool('question_ask', {projectId: 'hello-world', requestId: randomUUID(), text})).id as string;
+    (await tool('question_ask', {projectId: 'hello-world', requestId: randomUUID(), blocker: 'authority', text})).id as string;
   const answer = async (questionId: string, text: string) => {
     const reply = await op('question_answer', {questionId, answer: text});
     assert.deepEqual([reply.state, reply.answer], ['answered', text]);
   };
   const read = () => op('session_get', {sessionId});
-  const running = await ask('While the asker is running?');
+  const running = await ask('Confirm authorization for the running verification.');
   await answer(running, 'Keep running.');
   const seen = await tool('ask', {resume: running});
   assert.equal(seen.answer, 'Keep running.');
   assert.equal((await read()).executions.length, 1);
 
-  const finished = await ask('Proceed after this turn?');
+  const finished = await ask('Authorize the next verification turn.');
   await receipt('completed');
   assert.equal((await read()).executions[0].state, 'succeeded');
   assert.equal((await op('task_get', {taskId})).state, 'waiting');
@@ -217,7 +222,7 @@ test('an answer continues the finished asking turn once (risk: a stalled task or
   assert.equal(executions.length, 2);
   assert.ok((await op('task_get', {taskId})).executions.some((e: any) => e.id === command.executionId));
   assert.equal(messages.length, 2);
-  assert.equal(messages[1].text, `Fleet reply to your question ${finished} ("Proceed after this turn?"):\nProceed after the answer.`);
+  assert.equal(messages[1].text, `Fleet reply to your question ${finished} ("Authorize the next verification turn."):\nProceed after the answer.`);
   assert.equal(messages[1].executionId, command.executionId);
   assert.equal(queued.length, 0);
   assert.ok(command?.payload?.text.includes(messages[1].text), 'the host receives the answer in the continuation input');
@@ -398,7 +403,11 @@ test('cancellation withdraws both launch question kinds and preserves other deci
     taskLaunch: true, question: 'Can a person launch the Designer for this task?'};
   const agent = await tool(pm, 'ask', agentArgs);
   const live = await op('question_ask', {projectId, taskId: liveTaskId, requestId: randomUUID(),
-    text: 'Which design scope should the live task use?', choice: {options: ['local', 'full']}});
+    text: 'Which design scope should the live task use?', choice: {decision: 'Choose the design scope.',
+      onSilence: 'The design remains open.', options: ['local', 'full'], optionDetails: {
+        local: {label: 'Local change', effect: 'Only this route changes.'},
+        full: {label: 'Full redesign', effect: 'All related routes change together.'},
+      }}});
   const attachment = await op('session_task_attach', {sessionId: pm.sessionId, taskId: liveTaskId});
   assert.equal(attachment.taskId, liveTaskId);
 

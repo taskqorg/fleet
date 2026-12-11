@@ -82,7 +82,7 @@ func TestInstalledAbandonedPublisherSettlesExactResult(t *testing.T) {
 			}
 			runLifecycleWake(t, e, "task:"+id, now.Add(2*time.Second))
 			var state, qid, offered string
-			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state,coalesce(q.id,''),coalesce(q.execution_id,'')
+			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.state,coalesce(q.id,''),coalesce(t.delivered_result->>'executionId','')
 				FROM task t LEFT JOIN question q ON q.task_id=t.id AND q.kind='acceptance' AND q.state='open' WHERE t.id=$1`, id).Scan(&state, &qid, &offered)
 			if err != nil {
 				t.Fatal(err)
@@ -101,10 +101,15 @@ func TestInstalledAbandonedPublisherSettlesExactResult(t *testing.T) {
 				if state != "waiting" || offered != run {
 					t.Fatalf("expected offer for exact publisher, got state %s and execution %q", state, offered)
 				}
-				var answer contract.QuestionRow
-				e.opInto(t, "question_answer", doc{"questionId": qid, "answer": "accepted"}, e.ownerHeaders(), &answer)
-				if answer.State != "answered" {
-					t.Fatalf("offer could not be accepted: %+v", answer)
+				var detail contract.TaskDetail
+				e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &detail)
+				if detail.DeliveredResult == nil || qid != "" {
+					t.Fatalf("expected Delivered with no open question: %+v, %q", detail.DeliveredResult, qid)
+				}
+				var answer contract.TaskDetail
+				e.opInto(t, "task_accept", doc{"taskId": id, "resultId": detail.DeliveredResult.ResultId}, e.ownerHeaders(), &answer)
+				if answer.State != "completed" || answer.AcceptanceEvidence == nil {
+					t.Fatalf("result could not be accepted: %+v", answer)
 				}
 			default:
 				if state == "completed" || qid != "" {
@@ -194,7 +199,7 @@ func TestTaskReplyKeepsQuestionFenceForOwnWorker(t *testing.T) {
 	bot := newID()
 	e.opInto(t, "bot_settings_save", doc{"botId": bot, "projectId": "specq", "baseRevision": 0,
 		"settings": doc{"name": "Reply fixture", "purpose": "PM", "profileId": "pm", "instructions": "Invented reply fixture."}}, e.ownerHeaders(), &doc{})
-	for _, target := range []string{"worker", "bot", "side"} {
+	for _, target := range []string{"worker", "bot", "side", "worker with information"} {
 		t.Run(target, func(t *testing.T) {
 			id, sid, run, answer := newID(), newID(), newID(), newID()
 			lifecycleTask(t, e, id, sid, run, "succeeded")
@@ -207,8 +212,12 @@ func TestTaskReplyKeepsQuestionFenceForOwnWorker(t *testing.T) {
 			if target == "side" {
 				lifecycleSQL(t, e, `UPDATE session SET task_id=NULL WHERE id=$1`, sid)
 			}
+			var holder *string
+			if target != "worker with information" {
+				holder = ptr("bot:" + bot)
+			}
 			lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,state,addressed_to)
-				VALUES($1,'operator_decision','specq',$2,'Bot blocker','open','bot:'||$3)`, newID(), id, bot)
+				VALUES($1,'operator_decision','specq',$2,'Earlier task question','open',$3)`, newID(), id, holder)
 			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 				_, err := askQuestionAs(q, questionAsk{ID: answer, Kind: "agent_question", Text: "What should I use?",
 					TaskID: id, ProjectID: "specq", SessionID: &sid, ExecutionID: &run, AskedBy: ptr("execution:" + run)})

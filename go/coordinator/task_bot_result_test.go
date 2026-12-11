@@ -81,10 +81,10 @@ func TestAgentRequestTaskAcceptance(t *testing.T) {
 				ids = []string{"unrelated-artifact"}
 			}
 			if tc.existingOffer {
-				var prior contract.QuestionRow
+				var prior contract.TaskDetail
 				e.opInto(t, "task_request_acceptance", doc{"taskId": taskID}, headers, &prior)
 				if tc.rejected {
-					e.opInto(t, "questions_answer", doc{"questionId": prior.Id, "answer": "rejected"}, headers, &contract.QuestionRow{})
+					e.opInto(t, "task_reopen", doc{"taskId": taskID, "resultId": prior.DeliveredResult.ResultId}, headers, &contract.TaskDetail{})
 				}
 			}
 			var reply any
@@ -111,19 +111,18 @@ func TestAgentRequestTaskAcceptance(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			question := reply.(contract.QuestionRow)
-			if deref(question.ExecutionId) != runID || !slices.Equal(jsonStrings(question.ArtifactIds), ids) {
-				t.Fatalf("wrong result provenance: %+v", question)
+			result := reply.(contract.TaskDetail)
+			if len(open.Questions) != 0 {
+				t.Fatalf("acceptance exposed %d question rows", len(open.Questions))
 			}
 			if tc.wantAccepted {
-				if question.State != "answered" || deref(question.Answer) != "accepted" || deref(question.AnsweredBy) != "fleet" ||
-					deref(question.AskedBy) != "execution:fixture-requester" || task.State != "completed" ||
-					deref(task.AcceptedBy) != "fleet" || !slices.Equal(task.AcceptedArtifactIds, ids) || len(open.Questions) != 0 {
-					t.Fatalf("want settled acceptance, got question %s/%s, task %s with artifacts %v and %d open questions",
-						question.State, deref(question.Answer), task.State, task.AcceptedArtifactIds, len(open.Questions))
+				if task.State != "completed" || deref(task.AcceptedBy) != "fleet" || !slices.Equal(task.AcceptedArtifactIds, ids) ||
+					result.AcceptanceEvidence == nil || result.AcceptanceEvidence.AutomaticBy == nil {
+					t.Fatalf("want settled acceptance, got task %s with artifacts %v and evidence %+v",
+						task.State, task.AcceptedArtifactIds, result.AcceptanceEvidence)
 				}
-			} else if question.State != "open" || task.State == "completed" || len(open.Questions) != 1 || open.Questions[0].Id != question.Id {
-				t.Fatalf("want an open offer for people, got question %s, task %s and %d open questions", question.State, task.State, len(open.Questions))
+			} else if offer := result.DeliveredResult; offer == nil || deref(offer.ExecutionId) != runID || !slices.Equal(offer.ArtifactIds, ids) {
+				t.Fatalf("want a retained result for people, got %+v", offer)
 			}
 		})
 	}
@@ -197,7 +196,7 @@ func TestNonPRBotDiagnosticSettlementPostgres(t *testing.T) {
 	for _, tc := range []struct {
 		id, requirements, destination        string
 		retained, autoAccept, needsReconcile bool
-		required                             bool
+		required, noArtifact                 bool
 	}{
 		{id: "diagnostic", requirements: `{"visualImpact":"nonvisual"}`, retained: true, autoAccept: true},
 		{id: "report-only-T-FLT-854", requirements: `{"visualImpact":"nonvisual"}`,
@@ -205,7 +204,7 @@ func TestNonPRBotDiagnosticSettlementPostgres(t *testing.T) {
 			retained:    true, required: true, autoAccept: true},
 		{id: "human", requirements: `{"visualImpact":"nonvisual","acceptance":"human"}`, retained: true},
 		{id: "visual", requirements: `{"visualImpact":"visual"}`, retained: true},
-		{id: "no-artifact", requirements: `{"visualImpact":"nonvisual"}`},
+		{id: "no-artifact", requirements: `{"visualImpact":"nonvisual"}`, autoAccept: true, noArtifact: true},
 		{id: "follow-up", requirements: `{"visualImpact":"nonvisual"}`, needsReconcile: true},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
@@ -240,7 +239,12 @@ func TestNonPRBotDiagnosticSettlementPostgres(t *testing.T) {
 			var questions contract.QuestionsListReply
 			e.opInto(t, "questions_list", doc{"taskId": tc.id, "kind": "acceptance"}, headers, &questions)
 			if tc.autoAccept {
-				if task.State != "completed" || task.WaitReason != nil || !slices.Equal(task.AcceptedArtifactIds, []string{artifactID}) || len(questions.Questions) != 0 {
+				var accepted []string
+				if !tc.noArtifact {
+					accepted = []string{artifactID}
+				}
+				if task.State != "completed" || task.WaitReason != nil || !slices.Equal(task.AcceptedArtifactIds, accepted) ||
+					task.AcceptanceEvidence == nil || task.AcceptanceEvidence.AutomaticBy == nil || len(questions.Questions) != 0 {
 					t.Fatalf("diagnostic settled as %s with wait reason %q, accepted artifacts %v and %d acceptance questions",
 						task.State, deref(task.WaitReason), task.AcceptedArtifactIds, len(questions.Questions))
 				}
@@ -311,8 +315,8 @@ func TestNonPRBotDiagnosticSettlementPostgres(t *testing.T) {
 				if task.State != "completed" || !slices.Equal(task.AcceptedArtifactIds, []string{currentArtifact}) {
 					t.Fatalf("reconciled task settled as %s with artifacts %v", task.State, task.AcceptedArtifactIds)
 				}
-			} else if task.State != "waiting" || len(questions.Questions) != 1 {
-				t.Fatalf("manual result settled as %s with %d acceptance questions", task.State, len(questions.Questions))
+			} else if task.State != "waiting" || task.DeliveredResult == nil || len(questions.Questions) != 0 {
+				t.Fatalf("manual result settled as %s with Delivered %v and %d acceptance questions", task.State, task.DeliveredResult, len(questions.Questions))
 			}
 		})
 	}

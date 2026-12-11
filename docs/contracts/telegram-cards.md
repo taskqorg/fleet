@@ -1,6 +1,8 @@
 # PilotQ Telegram cards
 
-PilotQ uses one presentation contract for acceptance, choice and design selection, operator decisions and stalled work, and outside-project or action approvals. It applies to the private inbox, room cards, and their in-place edits. Routing, delivery, evidence and answer authority follow the [Telegram channel specification](../designs/fleet-telegram.md#private-decision-inbox).
+PilotQ uses one presentation contract for owner actions and owner decisions, including design choices, access and action approvals. It applies to the private inbox, room cards, and their in-place edits. Routing, delivery, evidence and answer authority follow the [Telegram channel specification](../designs/fleet-telegram.md#private-decision-inbox).
+
+The 2026-12-09 owner decision (“create all of them at once”, T-FLT-901) limits new owner cards to declared `owner_action` and `owner_decision` questions requiring that authority. Information appears on the task and in the daily summary. Technical blockers route to an eligible PM or duty bot or the existing task recovery path. Delivered results use [task acceptance](task-lifecycle.md#result-selection-and-acceptance) and generate no PilotQ decision or reminder.
 
 ## Message
 
@@ -20,7 +22,7 @@ PilotQ uses one presentation contract for acceptance, choice and design selectio
 
 ## Failed tasks
 
-For a new terminal task failure, the bound work room or the director’s private PilotQ inbox receives one card under the existing access, notification preference and quiet-hours rules. Show the task code, title and plain failure reason. Offer Retry and Acknowledge in that order. Retain the original task link when editing the card with the answer, and show the new task code after a retry. An unavailable chat or an unconfirmed send leaves the failure visible on Home.
+Terminal task failure triage is visible on Home and the task. Existing sent cards keep their answer history. A genuine owner-only decision arising from a failure uses the same classification as any other question.
 
 ## Answered and withdrawn cards
 

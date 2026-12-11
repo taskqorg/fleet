@@ -36,6 +36,7 @@ var listStates = append([]string{"held"}, taskStates...)
 var openTask = map[string]bool{"queued": true, "in_progress": true, "waiting": true, "paused": true}
 
 const (
+	deliveredResult        = "delivered"
 	awaitingResult         = "awaiting result"
 	awaitingRecovery       = "awaiting recovery"
 	awaitingImplementation = "awaiting implementation"
@@ -43,7 +44,7 @@ const (
 
 func taskCanReviewResult(t db.Task) bool {
 	reason := deref(t.WaitReason)
-	return t.State == db.TaskStateWaiting && (reason == awaitingResult || reason == awaitingRecovery || reason == awaitingImplementation ||
+	return t.State == db.TaskStateWaiting && (reason == deliveredResult || reason == awaitingResult || reason == awaitingRecovery || reason == awaitingImplementation ||
 		reason == awaitingDeliveryProof || reason == awaitingLiveCheckProof || reason == awaitingAcceptancePolicy)
 }
 
@@ -336,6 +337,9 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 			if reason, err = waitReason(q, id); err != nil {
 				return "", err
 			}
+			if reason == "" && trigger == "resume" && len(t.DeliveredResult) > 0 {
+				reason = deliveredResult
+			}
 		}
 		set.WaitReason = strPtr(reason)
 	}
@@ -553,6 +557,9 @@ func settleTask(q *Request, id, target string) (string, error) {
 		return state, nil
 	}
 	reason, err := waitReason(q, id)
+	if err == nil && reason == "" && target == "" && deref(t.WaitReason) == deliveredResult && len(t.DeliveredResult) > 0 {
+		return state, nil
+	}
 	if err != nil {
 		return "", err
 	}
@@ -692,6 +699,7 @@ type questionAsk struct {
 	ID, Kind, Text                             string
 	ProjectID, TaskID                          string
 	ExecutionID, SessionID, AskedBy, RequestID *string
+	AddressedTo                                *string
 	Options, Data                              []byte
 	AskedAt                                    *time.Time
 	DirectToOwner                              bool
@@ -831,6 +839,7 @@ func configureTaskBlocker(q *Request, blocker string, ask *questionAsk) (string,
 			return "", err
 		}
 		holder = "bot:" + botID
+		ask.AddressedTo = &holder
 	case "product", "authority", "access":
 		if director := deref(task.DirectedBy); director != "" {
 			recipient, err := resolvePersonLive(q, director)
@@ -910,7 +919,7 @@ func askQuestionAs(q *Request, a questionAsk) (string, error) {
 		at = pgtype.Timestamptz{Time: *a.AskedAt, Valid: true}
 	}
 	if err := q.db().TaskQuestionInsert(q.ctx(), db.TaskQuestionInsertParams{ID: a.ID, Kind: db.QuestionKind(a.Kind), ProjectID: strPtr(a.ProjectID), TaskID: strPtr(a.TaskID),
-		ExecutionID: a.ExecutionID, SessionID: a.SessionID, Text: a.Text, Options: a.Options, AskedBy: a.AskedBy, AskedAt: at, RequestID: a.RequestID, Data: a.Data}); err != nil {
+		ExecutionID: a.ExecutionID, SessionID: a.SessionID, Text: a.Text, Options: a.Options, AskedBy: a.AskedBy, AskedAt: at, RequestID: a.RequestID, Data: a.Data, AddressedTo: a.AddressedTo}); err != nil {
 		return "", err
 	}
 	if !a.DirectToOwner {
@@ -1002,6 +1011,10 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
+	}
+	if offer, ok := deliveredTaskResultOf(task); ok && deref(task.WaitReason) == deliveredResult &&
+		(offer.ExecutionID == latest.ID || offer.EarlierResult) {
+		return false, nil
 	}
 	if err := rerouteTechnicalTaskQuestions(q, task); err != nil {
 		return false, err
@@ -1549,7 +1562,16 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		}
 		ids = append([]string{}, artifactIDs...)
 	}
-	body := "Accept the result of: " + t.Title
+	body := t.Title
+	if selected.id != "" && text == nil {
+		summary, err := q.db().TaskResultReportSummary(q.ctx(), db.TaskResultReportSummaryParams{
+			ExecutionID: selected.id, TaskID: &t.ID,
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", err
+		}
+		body = firstString(summary, body)
+	}
 	if text != nil {
 		if t.FailedCheckExecutionID != "" {
 			body = *text
@@ -1574,38 +1596,21 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	ask := questionAsk{Kind: "acceptance", TaskID: t.ID, ProjectID: deref(t.ProjectID), Text: body, Options: jsonBytes([]string{"accepted", "rejected"}),
 		AskedBy: &askedBy, ExecutionID: strPtr(selected.id), Data: jsonBytes(data)}
 	if t.AutoAccept {
-		return autoAcceptRequestedResult(q, t, ask, ids, open)
+		return autoAcceptRequestedResult(q, t, ask, ids, open, "project automatic acceptance")
 	}
-	for _, question := range open {
-		var data questionData
-		decodeErr := error(nil)
-		if len(question.Data) > 0 {
-			decodeErr = json.Unmarshal(question.Data, &data)
-		}
-		if decodeErr == nil && deref(question.ExecutionID) == selected.id && data.EarlierResult == t.EarlierResult &&
-			data.FailedCheckExecutionID == t.FailedCheckExecutionID {
-			if delivery != nil && selected.matches(data.ArtifactIds) {
-				if data.Delivery == nil {
-					return question.ID, q.db().TaskAcceptanceRecordDelivery(q.ctx(), db.TaskAcceptanceRecordDeliveryParams{
-						ID: question.ID, Delivery: jsonBytes(delivery),
-					})
-				}
-				if sameDeliveryRef(data.Delivery, delivery) {
-					return question.ID, nil
-				}
-			}
-			if delivery == nil && slices.Equal(data.ArtifactIds, ids) {
-				if data.Delivery != nil {
-					return question.ID, nil
-				}
-				return question.ID, q.db().TaskAcceptanceAskAgain(q.ctx(), db.TaskAcceptanceAskAgainParams{ID: question.ID, Text: body, ArtifactIds: jsonBytes(ids), AskedBy: &askedBy})
-			}
-		}
-		if err := questionsWithdraw(q, []string{question.ID}); err != nil {
+	if askedBy == "fleet" && delivery == nil && !t.EarlierResult && !selected.requireHuman {
+		row, err := taskLoad(q, t.ID)
+		if err != nil {
 			return "", err
 		}
+		if isEvidenceOnlyResult(row, deliveryPolicyForProject(q, deref(row.ProjectID))) {
+			return autoAcceptRequestedResult(q, t, ask, ids, open, "evidence-only completion")
+		}
 	}
-	return askQuestionAs(q, ask)
+	if err := retainDeliveredResult(q, t.ID, selected.id, body, askedBy, ask.Data, open); err != nil {
+		return "", err
+	}
+	return t.ID, nil
 }
 
 func automaticOfferMaySupersede(raw json.RawMessage) error {
@@ -1616,12 +1621,14 @@ func automaticOfferMaySupersede(raw json.RawMessage) error {
 	return nil
 }
 
-func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []string, open []db.TaskOpenAcceptancesRow) (string, error) {
-	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), &t.ID)
+func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []string, open []db.TaskOpenAcceptancesRow, policy string) (string, error) {
+	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), t.ID)
 	if err != nil {
 		return "", err
 	}
-	if slices.ContainsFunc(rejected, func(r db.TaskDeliveryRejectionsRow) bool { return r.ExecutionID == deref(ask.ExecutionID) }) {
+	if slices.ContainsFunc(rejected, func(r db.TaskDeliveryRejectionsRow) bool {
+		return matchesRejectedResult(r, deref(ask.ExecutionID), ids)
+	}) {
 		return "", fail(409, "The selected result was previously rejected")
 	}
 	superseded := make([]string, 0, len(open))
@@ -1634,41 +1641,41 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 	if err := questionsWithdraw(q, superseded); err != nil {
 		return "", err
 	}
-	// The offer and answer commit together, so inbox consumers only see the settled receipt.
-	id, err := askQuestionAs(q, ask)
+	var data questionData
+	if err := json.Unmarshal(ask.Data, &data); err != nil {
+		return "", err
+	}
+	row, err := taskLoad(q, t.ID)
 	if err != nil {
 		return "", err
 	}
-	moved, err := questionTransition(q, id, questionEvent{To: "answered", Answer: ptr("accepted"), AnsweredBy: ptr("fleet"), AnsweredNow: true})
+	basis, err := checkedAcceptanceBasis(q, row, data.Delivery, policy, false)
 	if err != nil {
 		return "", err
 	}
-	if !moved {
-		return "", fail(409, "The acceptance offer could not be settled")
-	}
-	if err := acceptTaskResult(q, t.ID, "fleet", ids); err != nil {
+	if err := acceptTaskResult(q, t.ID, "fleet", ids, basis); err != nil {
 		return "", err
 	}
-	return id, audit(q, t.ID, "result_auto_accepted", nil, deref(ask.ExecutionID), auditExtra{ProjectID: t.ProjectID})
+	return t.ID, audit(q, "task:"+t.ID, "result_auto_accepted", nil, deref(ask.ExecutionID), auditExtra{ProjectID: t.ProjectID})
 }
 
 // questionData: the fields of a question's data the answer path reads.
 type questionData struct {
 	TaskFailureTriage      *taskFailureTriage     `json:"taskFailureTriage,omitempty"`
 	ReviewConvergence      *reviewConvergenceData `json:"reviewConvergence,omitempty"`
-	BlockerBot             string             `json:"blockerBot,omitempty"`
-	BlockerDelivery        map[string]string  `json:"blockerDelivery,omitempty"`
-	UnansweredExecution    string             `json:"unansweredExecution,omitempty"`
-	Blocker                string             `json:"blocker,omitempty"`
-	SiteAccessKeys         []string           `json:"siteAccessKeys,omitempty"`
-	EarlierResult          bool               `json:"earlierResult"`
-	Idle                   bool               `json:"idle"`
-	StallEscalation        bool               `json:"stallEscalation,omitempty"`
-	TaskRecovery           string             `json:"taskRecovery,omitempty"`
-	ArtifactIds            []string           `json:"artifactIds"`
-	Delivery               *deliveryMergedPR  `json:"delivery,omitempty"`
-	FailedCheckExecutionID string             `json:"failedCheckExecutionId,omitempty"`
-	FailedCheckSummary     string             `json:"failedCheckSummary,omitempty"`
+	BlockerBot             string                 `json:"blockerBot,omitempty"`
+	BlockerDelivery        map[string]string      `json:"blockerDelivery,omitempty"`
+	UnansweredExecution    string                 `json:"unansweredExecution,omitempty"`
+	Blocker                string                 `json:"blocker,omitempty"`
+	SiteAccessKeys         []string               `json:"siteAccessKeys,omitempty"`
+	EarlierResult          bool                   `json:"earlierResult"`
+	Idle                   bool                   `json:"idle"`
+	StallEscalation        bool                   `json:"stallEscalation,omitempty"`
+	TaskRecovery           string                 `json:"taskRecovery,omitempty"`
+	ArtifactIds            []string               `json:"artifactIds"`
+	Delivery               *deliveryMergedPR      `json:"delivery,omitempty"`
+	FailedCheckExecutionID string                 `json:"failedCheckExecutionId,omitempty"`
+	FailedCheckSummary     string                 `json:"failedCheckSummary,omitempty"`
 }
 
 func sameDeliveryRef(a, b *deliveryMergedPR) bool {
@@ -2062,7 +2069,15 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		}
 		if cur.Kind == db.QuestionKindAcceptance {
 			if answer == "accepted" {
-				if err := acceptTaskResult(q, t, by, data.ArtifactIds); err != nil {
+				task, err := taskLoad(q, t)
+				if err != nil {
+					return nil, err
+				}
+				basis, err := checkedAcceptanceBasis(q, task, data.Delivery, "", data.FailedCheckExecutionID != "")
+				if err != nil {
+					return nil, err
+				}
+				if err := acceptTaskResult(q, t, by, data.ArtifactIds, basis); err != nil {
 					return nil, err
 				}
 			}
@@ -2104,12 +2119,12 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	return questionRecord(q, id)
 }
 
-func acceptTaskResult(q *Request, id, by string, artifacts []string) error {
+func acceptTaskResult(q *Request, id, by string, artifacts []string, basis acceptanceBasis) error {
 	if _, err := taskTransition(q, id, "accepted", ""); err != nil {
 		return err
 	}
 	if err := q.db().TaskAccept(q.ctx(), db.TaskAcceptParams{
-		ID: id, AcceptedBy: &by, ArtifactIds: append([]string{}, artifacts...),
+		ID: id, AcceptedBy: &by, ArtifactIds: append([]string{}, artifacts...), Evidence: jsonBytes(basis.record(q, by)),
 	}); err != nil {
 		return err
 	}
@@ -2193,7 +2208,7 @@ func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []stri
 		if err != nil {
 			return nil, err
 		}
-		row := contract.QuestionRow{ChoiceCard: choice, Id: r.ID, Code: r.Code, Kind: contract.QuestionKind(r.Kind), ProjectId: r.ProjectID, TaskId: r.TaskID, ExecutionId: r.ExecutionID,
+		row := contract.QuestionRow{ChoiceCard: choice, Id: r.ID, Code: r.Code, Class: strPtr(r.Class), Kind: contract.QuestionKind(r.Kind), ProjectId: r.ProjectID, TaskId: r.TaskID, ExecutionId: r.ExecutionID,
 			SessionId: r.SessionID, Text: decisionCardCopy(r.Text), Options: rawJSON(r.Options), AskedBy: r.AskedBy, AskedAt: timeText(r.AskedAt), Answer: r.Answer, AnsweredBy: r.AnsweredBy,
 			AnsweredAt: optTime(r.AnsweredAt), State: r.State, ArtifactIds: r.ArtifactIds, Acceptance: contexts[r.ID], Cause: r.Cause, ReworkNote: optStr(r.ReworkNote), UnansweredReason: optStr(r.UnansweredReason), AddressedTo: strPtr(r.AddressedTo)}
 		if receipt, ok := receipts[r.ID]; ok {
@@ -2672,6 +2687,8 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	if outcome, ok := outcomes[id]; ok {
 		d.Outcome = &outcome
 	}
+	d.DeliveredResult = deliveredTaskResultFor(q, t)
+	d.AcceptanceEvidence = taskAcceptanceEvidenceFor(t)
 	d.VisualStage, err = taskVisualStage(q, t)
 	if err != nil {
 		return none, err
@@ -3109,16 +3126,20 @@ func init() {
 		}
 		return taskDetail(q, r.TaskId)
 	})
-	op("task_request_acceptance", func(q *Request, r *contract.TaskRequestAcceptanceRequest) (contract.QuestionRow, error) {
-		var none contract.QuestionRow
+	op("task_accept", func(q *Request, r *contract.TaskAcceptRequest) (contract.TaskDetail, error) {
+		return settleDeliveredResult(q, r, false)
+	})
+	op("task_reopen", func(q *Request, r *contract.TaskReopenRequest) (contract.TaskDetail, error) {
+		return settleDeliveredResult(q, r, true)
+	})
+	op("task_request_acceptance", func(q *Request, r *contract.TaskRequestAcceptanceRequest) (contract.TaskDetail, error) {
+		var none contract.TaskDetail
 		id := r.TaskId
 		if !idOK(id) {
 			return none, fail(400, "Expected taskId")
 		}
-		if q.agent != "" {
-			if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
-				return none, err
-			}
+		if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+			return none, err
 		}
 		t, err := taskLoad(q, id)
 		if err != nil {
@@ -3151,7 +3172,7 @@ func init() {
 				return none, err
 			}
 		}
-		qid, err := requestAcceptanceWithDelivery(q, offer, r.ArtifactIds, r.Text, actor(q, "operator"), delivery)
+		_, err = requestAcceptanceWithDelivery(q, offer, r.ArtifactIds, r.Text, actor(q, "operator"), delivery)
 		if err != nil {
 			return none, err
 		}
@@ -3159,7 +3180,7 @@ func init() {
 		if err := problemClose(q, taskRecoveryCause(t.ID, recoveryContinuationBlocked)); err != nil {
 			return none, err
 		}
-		return questionRow(q, id, qid)
+		return taskDetail(q, id)
 	})
 	op("task_list", func(q *Request, r *contract.TaskListRequest) (contract.TaskListReply, error) {
 		rs, err := q.db().TaskList(q.ctx(), db.TaskListParams{ProjectID: strPtr(r.ProjectId), State: strPtr(r.State)})
@@ -3762,7 +3783,7 @@ func explicitPRRefs(text string) []deliveryPRRef {
 }
 
 func deliveryRejectedEarlier(q *Request, taskID, executionID string, pr deliveryMergedPR) (bool, error) {
-	rows, err := q.db().TaskDeliveryRejections(q.ctx(), &taskID)
+	rows, err := q.db().TaskDeliveryRejections(q.ctx(), taskID)
 	if err != nil {
 		return false, err
 	}

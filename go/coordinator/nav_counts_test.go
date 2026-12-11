@@ -16,9 +16,9 @@ func TestNavQuestionsCountMatchesOpenInbox(t *testing.T) {
 	outsider := e.ownerHeaders()
 	outsider["X-Fleet-Person"] = "outsider@trial.test"
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,project_id,state,addressed_to,data) VALUES
-		('inbox','operator_decision','In the inbox','desiign','open',NULL,'{}'),
-		('other','operator_decision','Other project','hello-world','open',NULL,'{}'),
-		('projectless','operator_decision','No project',NULL,'open',NULL,'{"cause":null}'),
+		('inbox','operator_decision','In the inbox','desiign','open',NULL,'{"escalation":"authority"}'),
+		('other','operator_decision','Other project','hello-world','open',NULL,'{"escalation":"authority"}'),
+		('projectless','operator_decision','No project',NULL,'open',NULL,'{"escalation":"authority"}'),
 		('answered','operator_decision','Answered','desiign','answered',NULL,'{}'),
 		('withdrawn','operator_decision','Withdrawn','desiign','withdrawn',NULL,'{}'),
 		('bot','operator_decision','For a bot','desiign','open','bot:test','{}'),
@@ -55,8 +55,8 @@ func TestNavQuestionsCountMatchesOpenInbox(t *testing.T) {
 		}
 	}
 
-	check(owner, doc{}, 4, 0, false)
-	check(member, doc{}, 2, 0, false)
+	check(owner, doc{}, 3, 0, false)
+	check(member, doc{}, 1, 0, false)
 	check(outsider, doc{}, 0, 0, false)
 
 	var people contract.QuestionsListReply
@@ -79,11 +79,11 @@ func TestNavQuestionsCountMatchesOpenInbox(t *testing.T) {
 	}
 	var settings contract.PersonSettings
 	e.opInto(t, "person_settings_set", doc{"focus": []string{"desiign"}, "ignored": []string{"hello-world"}}, owner, &settings)
-	check(owner, doc{"projectIds": []string{"desiign"}}, 2, 1, true)
+	check(owner, doc{"projectIds": []string{"desiign"}}, 1, 1, true)
 	e.opInto(t, "person_settings_set", doc{"focus": []string{"-"}}, owner, &settings)
-	check(owner, doc{"projectIds": []string{"-"}}, 1, 2, true)
+	check(owner, doc{"projectIds": []string{"-"}}, 1, 1, true)
 	e.opInto(t, "person_settings_set", doc{"focus": []string{}, "ignored": []string{"hello-world", "-"}}, owner, &settings)
-	check(owner, doc{"excludeProjectIds": []string{"hello-world", "-"}}, 2, 0, false)
+	check(owner, doc{"excludeProjectIds": []string{"hello-world", "-"}}, 1, 0, false)
 
 	// Directly addressed questions can reach a person without a grant on the question's project.
 	// Creation and both terminal transitions must invalidate that person's counter too.
@@ -94,9 +94,9 @@ func TestNavQuestionsCountMatchesOpenInbox(t *testing.T) {
 		id  string
 		n   int64
 	}{
-		{`INSERT INTO question(id,kind,text,project_id,addressed_to) VALUES ('direct','operator_decision','For the member','hello-world','member@trial.test')`, "direct", 3},
-		{`UPDATE question SET state='answered' WHERE id='direct'`, "direct", 2},
-		{`UPDATE question SET state='withdrawn' WHERE id='inbox'`, "inbox", 1},
+		{`INSERT INTO question(id,kind,text,project_id,addressed_to,data) VALUES ('direct','operator_decision','For the member','hello-world','member@trial.test','{"escalation":"authority"}')`, "direct", 2},
+		{`UPDATE question SET state='answered' WHERE id='direct'`, "direct", 1},
+		{`UPDATE question SET state='withdrawn' WHERE id='inbox'`, "inbox", 0},
 	} {
 		lifecycleSQL(t, e, step.sql)
 		var next contract.ChangesSinceReply

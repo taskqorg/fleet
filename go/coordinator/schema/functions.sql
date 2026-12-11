@@ -2,6 +2,45 @@
 -- (store.go) whenever the file changes. Edit here, never in a migration; TestMigrationSchemaFiles keeps the file in
 -- the database's deparsed form (FLEET_UPDATE_SCHEMA_FILES=1 go test ./coordinator -run TestMigrationSchemaFiles).
 
+CREATE OR REPLACE FUNCTION public.assign_question_class()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+  IF TG_OP = 'INSERT' OR NEW.data IS DISTINCT FROM OLD.data THEN
+    NEW.class := classify_question(NEW.kind::text, NEW.data);
+  END IF;
+  IF NEW.data->>'blocker' = 'technical'
+    AND (TG_OP = 'INSERT' OR NEW.addressed_to IS DISTINCT FROM OLD.addressed_to
+         OR OLD.data->>'blocker' IS DISTINCT FROM 'technical')
+    AND coalesce(NEW.addressed_to, '') NOT LIKE 'bot:%' THEN
+    RAISE EXCEPTION 'Technical blocker requires a bot addressee' USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.classify_question(kind text, data jsonb)
+ RETURNS text
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+  SELECT CASE
+    WHEN kind = 'acceptance' OR data->>'blocker' = 'technical'
+      OR data ?| ARRAY['taskRecovery', 'notice', 'rule', 'cause']
+      OR data @> '{"idle":true}'::jsonb THEN 'information'
+    WHEN kind = 'secret'
+      OR data ?| ARRAY['access', 'approval', 'budgetAsk', 'siteAccessKeys', 'ownerActionReason']
+      OR data->>'blocker' IN ('access', 'authority')
+      OR data->>'escalation' IN ('only-you', 'authority') THEN 'owner_action'
+    WHEN data ?| ARRAY['productChoice', 'designOffer', 'designUnsealedSelection',
+                        'deliveryAuthority', 'reviewConvergence']
+      OR data->>'blocker' = 'product'
+      OR data->>'escalation' = 'product' THEN 'owner_decision'
+    ELSE 'information'
+  END
+$function$;
+
 CREATE OR REPLACE FUNCTION public.execution_spend_on_conn()
  RETURNS trigger
  LANGUAGE plpgsql
@@ -2126,6 +2165,14 @@ AS $function$
      END
    END
  END
+$function$;
+
+CREATE OR REPLACE FUNCTION public.task_result_ready(state task_state, wait_reason text)
+ RETURNS boolean
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+  SELECT coalesce(state = 'completed' OR (state = 'waiting' AND wait_reason = 'delivered'), false)
 $function$;
 
 CREATE OR REPLACE FUNCTION public.task_site_release_retain()

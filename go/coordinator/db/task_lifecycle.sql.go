@@ -300,7 +300,7 @@ func (q *Queries) StaleLifecycleDecisions(ctx context.Context, arg StaleLifecycl
 }
 
 const taskAskerQuestion = `-- name: TaskAskerQuestion :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE id=$1 AND kind IN ('agent_question','operator_decision')
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE id=$1 AND kind IN ('agent_question','operator_decision')
  AND asked_by='execution:'||execution_id AND session_id IS NOT NULL
 `
 
@@ -330,6 +330,7 @@ func (q *Queries) TaskAskerQuestion(ctx context.Context, id string) (Question, e
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }
@@ -372,9 +373,10 @@ SELECT coalesce(((a.explicit_retry OR a.deadline>clock_timestamp()) AND t.state 
           THEN ('delivery:'||dr.verification_key)=ANY(a.progress)
           ELSE dr.task_id IS NULL END
  AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
-   AND qq.kind IN ('agent_question','operator_decision','secret'))
+   AND qq.tombstoned_at IS NULL AND qq.kind IN ('agent_question','operator_decision','secret')
+   AND (qq.class <> 'information' OR qq.addressed_to LIKE 'bot:%'))
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
-   WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IS DISTINCT FROM 'completed')
+   WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason))
 ),false)::boolean AS allowed,a.deadline,a.explicit_retry,
  CASE WHEN $1::text IN (
        t.completion_requirements->'liveCheckRegistration'->'receipt'->>'executionId',
@@ -974,7 +976,7 @@ func (q *Queries) TaskDeliveryVerifiedAt(ctx context.Context, arg TaskDeliveryVe
 
 const taskDependencyPending = `-- name: TaskDependencyPending :one
 SELECT d.depends_on_task_id FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
-WHERE d.task_id=$1 AND d.kind='blocks' AND b.state IS DISTINCT FROM 'completed' ORDER BY d.depends_on_task_id LIMIT 1
+WHERE d.task_id=$1 AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason) ORDER BY d.depends_on_task_id LIMIT 1
 `
 
 func (q *Queries) TaskDependencyPending(ctx context.Context, taskID string) (string, error) {
@@ -1065,7 +1067,7 @@ func (q *Queries) TaskFixtureRecheckConflictingWork(ctx context.Context, id stri
 }
 
 const taskFixtureRecheckDecision = `-- name: TaskFixtureRecheckDecision :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE id=$1 AND task_id=$2
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE id=$1 AND task_id=$2
  AND project_id=$3 AND kind='operator_decision' AND state='answered'
  AND tombstoned_at IS NULL AND answer='Allow one fixture recheck' AND data->>'escalation'='product'
 `
@@ -1102,6 +1104,7 @@ func (q *Queries) TaskFixtureRecheckDecision(ctx context.Context, arg TaskFixtur
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }
@@ -1262,7 +1265,7 @@ func (q *Queries) TaskLandedProblems(ctx context.Context, arg TaskLandedProblems
 }
 
 const taskLatestReworkedDesign = `-- name: TaskLatestReworkedDesign :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE task_id=$1 AND state='answered' AND answer= $2
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE task_id=$1 AND state='answered' AND answer= $2
  AND (data ? 'designOffer' OR data->'productChoice' ? 'unsealedArtifacts')
 ORDER BY seq DESC LIMIT 1
 `
@@ -1298,6 +1301,7 @@ func (q *Queries) TaskLatestReworkedDesign(ctx context.Context, arg TaskLatestRe
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }
@@ -1369,7 +1373,7 @@ WHERE t.state IN ('queued','waiting','in_progress') AND t.tombstoned_at IS NULL 
  AND NOT EXISTS (SELECT 1 FROM trigger tr JOIN session s ON s.id=tr.session_id
    WHERE s.task_id=t.id AND tr.enabled AND tr.name<>'' AND tr.next_at > now())
  AND NOT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task b ON b.id=d.depends_on_task_id
-   WHERE d.task_id=t.id AND d.kind='blocks' AND b.state IS DISTINCT FROM 'completed')
+   WHERE d.task_id=t.id AND d.kind='blocks' AND NOT task_result_ready(b.state, b.wait_reason))
  AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open' AND qq.tombstoned_at IS NULL
    AND (coalesce(qq.addressed_to,'') NOT LIKE 'bot:%' OR qq.kind='secret'
     OR qq.data ?| ARRAY['approval','deliveryAuthority','escalation'] OR qq.asked_at>$1::timestamptz))
@@ -1576,7 +1580,7 @@ func (q *Queries) TaskOutcomeGaps(ctx context.Context, arg TaskOutcomeGapsParams
 }
 
 const taskOutcomeInputs = `-- name: TaskOutcomeInputs :many
-SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, p.proof, coalesce(p.verification_key, '')::text AS verification_key,
+SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, p.proof, coalesce(p.verification_key, '')::text AS verification_key,
  EXISTS (
   SELECT 1 FROM question q
   WHERE q.task_id=t.id AND q.project_id IS NOT DISTINCT FROM t.project_id
@@ -1642,6 +1646,8 @@ func (q *Queries) TaskOutcomeInputs(ctx context.Context, arg TaskOutcomeInputsPa
 			&i.Task.HeldByName,
 			&i.Task.DuplicateAnchor,
 			&i.Task.NormalizedTitle,
+			&i.Task.DeliveredResult,
+			&i.Task.AcceptanceEvidence,
 			&i.Proof,
 			&i.VerificationKey,
 			&i.WaitsForViewer,
@@ -2031,7 +2037,9 @@ func (q *Queries) TaskRegistrationHasManagedReview(ctx context.Context, arg Task
 const taskReplyBlockedByQuestion = `-- name: TaskReplyBlockedByQuestion :one
 SELECT EXISTS (
  SELECT 1 FROM question other JOIN question answered ON answered.id= $1
- WHERE other.task_id= $2 AND other.state='open' AND other.kind IN ('agent_question','operator_decision','secret')
+ WHERE other.task_id= $2 AND other.state='open' AND other.tombstoned_at IS NULL
+ AND other.kind IN ('agent_question','operator_decision','secret')
+ AND (other.class <> 'information' OR other.addressed_to LIKE 'bot:%')
  AND NOT (other.session_id IS NOT DISTINCT FROM answered.session_id AND other.session_id IS NOT NULL
   AND other.asked_at >= date_trunc('milliseconds',answered.answered_at) AND other.seq>answered.seq)
 )::boolean

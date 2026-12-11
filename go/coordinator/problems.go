@@ -1195,6 +1195,23 @@ func askProblemDecision(q *Request, p db.Problem, ask questionAsk, holder string
 			if !sameDeliveryAuthorityTerms(existing.Data, ask.Data) {
 				return contract.ProblemEscalateReply{}, fail(409, "The open authority decision has different terms")
 			}
+			if existing.Class == "information" && jsonPathString(existing.Data, "blocker") != "technical" {
+				data, err := recordMap(existing.Data)
+				if err != nil {
+					return contract.ProblemEscalateReply{}, err
+				}
+				data["escalation"] = jsonBytes(jsonPathString(ask.Data, "escalation"))
+				if err := q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
+					ID: existing.ID, Text: existing.Text, Data: jsonBytes(data),
+				}); err != nil {
+					return contract.ProblemEscalateReply{}, err
+				}
+				if holder != "" && !strings.HasPrefix(deref(existing.AddressedTo), "bot:") {
+					if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{ID: existing.ID, Holder: holder}); err != nil {
+						return contract.ProblemEscalateReply{}, err
+					}
+				}
+			}
 			return contract.ProblemEscalateReply{Problem: problemOut(q, p), QuestionId: existing.ID, Reused: ptr(true)}, nil
 		}
 	}
@@ -1740,45 +1757,37 @@ func escalateCriticalProblem(q *Request, p db.Problem) error {
 	if cancelled, busy, err := deliveryRecoveryTaskFence(q, p.Source, p.Cause, p.Data); err != nil || cancelled || busy {
 		return err
 	}
-	code := problemCode(p.Seq)
-	if p.QuestionID != nil && p.Source != readerWatchSource && p.Source != "watchdog" {
-		if prev, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID); err == nil && (prev.State == db.QuestionStateWithdrawn || (prev.State == db.QuestionStateOpen && questionNeedsCriticalNotification(p, prev.Data))) {
-			holder := firstString(deref(prev.AddressedTo), ownerEmail(q))
-			if strings.HasPrefix(holder, "bot:") {
-				holder = ownerEmail(q)
-			}
-			data, _ := recordMap(prev.Data)
-			if data == nil {
-				data = map[string]json.RawMessage{}
-			}
-			// Let createProblemDecision decide suppressTelegram from actual delivery/answer evidence in this cycle.
-			delete(data, "suppressTelegram")
-			restoredText := prev.Text
-			if isCriticalSLAQuestion(p, prev.AskedBy, prev.Options, prev.Data) {
-				// Use the stable SLA wording when restoring a legacy Fleet critical SLA card so old counts do not return.
-				restoredText = fmt.Sprintf("Critical problem %s needs your attention. Check %s for current details.", code, code)
-			}
-			_, err := createProblemDecision(q, p, questionAsk{
-				Kind: string(prev.Kind), Text: restoredText, Options: prev.Options,
-				AskedBy: prev.AskedBy, TaskID: deref(prev.TaskID),
-				ProjectID: firstString(deref(prev.ProjectID), deref(p.ProjectID)),
-				SessionID: prev.SessionID, Data: jsonBytes(data), DirectToOwner: true,
-			}, holder)
-			return err
-		}
+	// Severity opens or updates the operational Problem. Only an existing,
+	// confirmed authority request can be refreshed as an owner question.
+	if p.QuestionID == nil || p.Source == readerWatchSource || p.Source == "watchdog" {
+		return nil
 	}
-	text := fmt.Sprintf("Critical problem %s needs your attention. Check %s for current details.", code, code)
-	switch p.Source {
-	case readerWatchSource:
-		text = formatReaderUnavailableQuestionText(p)
-	case "watchdog":
-		text = formatWatchdogQuestionText(p)
+	prev, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
 	}
-	dataMap, _ := recordMap(jsonBytes(workStallDecision{ProblemID: p.ID, Problem: code, Escalation: "only-you"}))
-	_, err := askProblemDecision(q, p, questionAsk{
-		Kind: "operator_decision", Text: text, AskedBy: ptr("fleet"), ProjectID: deref(p.ProjectID),
-		Data: jsonBytes(dataMap), DirectToOwner: true,
-	}, ownerEmail(q))
+	if err != nil {
+		return err
+	}
+	if prev.Class == "information" || isCriticalSLAQuestion(p, prev.AskedBy, prev.Options, prev.Data) ||
+		prev.State != db.QuestionStateOpen || !questionNeedsCriticalNotification(p, prev.Data) {
+		return nil
+	}
+	holder := deref(prev.AddressedTo)
+	if holder == "" || strings.HasPrefix(holder, "bot:") {
+		return nil
+	}
+	data, err := recordMap(prev.Data)
+	if err != nil {
+		return err
+	}
+	delete(data, "suppressTelegram")
+	_, err = createProblemDecision(q, p, questionAsk{
+		Kind: string(prev.Kind), Text: prev.Text, Options: prev.Options,
+		AskedBy: prev.AskedBy, TaskID: deref(prev.TaskID),
+		ProjectID: firstString(deref(prev.ProjectID), deref(p.ProjectID)),
+		SessionID: prev.SessionID, Data: jsonBytes(data), DirectToOwner: true,
+	}, holder)
 	return err
 }
 

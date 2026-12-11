@@ -9,7 +9,7 @@ import {
   DailySummary, PulseLine, Composer, TargetPicker, SessionCard, SessionCardSkeleton, QuestionCard, OpenQuestion, BotTile, GroupHeader, Ago,
   OfflineMarker, ErrorBanner, Button, ShellStatus, FailedTasks, ProblemRow, actor, life, statesOf, states, dayStart, causeOf, linkCodes,
   type Blocker, type PulseProblems, type Target, type Life, type AvatarMark,
-  timeOf, WorkFacts, peerFence, Fact, taskOutcomeDisplay,
+  timeOf, WorkFacts, peerFence, Fact, DetailSection, taskOutcomeDisplay,
 } from '../../../packages/ui/src/index.ts';
 import { BalanceSummary } from './balancing-summary.tsx';
 import { formatView } from '../../../packages/view-url/view-url.ts';
@@ -456,6 +456,15 @@ function HomePage() {
         <ErrorBanner text={summary.data ? 'Could not refresh the daily summary.' : 'Could not load the daily summary.'} onRetry={summary.reload} />
       </Show>
       <Show when={summary.data}>{data => <DailySummary data={data()} onOpen={(href, opener) => go(href, { opener, retainSource: true })} />}</Show>
+      <Show when={view.data?.deliveredResults?.length}>
+        <DetailSection title="Delivered">
+          <ul>
+            <For each={view.data?.deliveredResults} keyed={row => row.code}>{row =>
+              <li><Button label={row().title} kind="quiet" onClick={event => go(`/tasks/${encodeURIComponent(row().code)}`, { opener: event.currentTarget instanceof HTMLElement ? event.currentTarget : undefined, retainSource: true })} /></li>
+            }</For>
+          </ul>
+        </DetailSection>
+      </Show>
       <header class="home-head">
         <h2 class="home-hello">{greeting(new Date())}{name() ? `, ${name()}` : ''}</h2>
         <Show when={all()}>

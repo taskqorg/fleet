@@ -109,7 +109,7 @@ func (q *Queries) TaskBlockerPassRecord(ctx context.Context, arg TaskBlockerPass
 }
 
 const taskOpenTechnicalBlockers = `-- name: TaskOpenTechnicalBlockers :many
-SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.text, q.options, q.asked_by, q.asked_at, q.answer, q.answered_by, q.answered_at, q.state, q.updated_at, q.data, q.seq, q.cause, q.addressed_to, q.request_id, q.code, q.tombstoned_at FROM question q JOIN task t ON t.id=q.task_id
+SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.text, q.options, q.asked_by, q.asked_at, q.answer, q.answered_by, q.answered_at, q.state, q.updated_at, q.data, q.seq, q.cause, q.addressed_to, q.request_id, q.code, q.tombstoned_at, q.class FROM question q JOIN task t ON t.id=q.task_id
 WHERE t.project_id=q.project_id AND t.tombstoned_at IS NULL
  AND t.state IN ('queued','in_progress','waiting','paused')
  AND q.state='open' AND q.tombstoned_at IS NULL AND q.kind='operator_decision' AND q.data->>'blocker'='technical'
@@ -153,6 +153,7 @@ func (q *Queries) TaskOpenTechnicalBlockers(ctx context.Context, taskID *string)
 			&i.RequestID,
 			&i.Code,
 			&i.TombstonedAt,
+			&i.Class,
 		); err != nil {
 			return nil, err
 		}

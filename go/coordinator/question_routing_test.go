@@ -271,7 +271,10 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 				if tc.name == "technical_owner" {
 					// Model the stored route after the PM and director response windows expire.
 					holder = testOwnerEmail
-					lifecycleSQL(t, e, `UPDATE question SET addressed_to=$2 WHERE id=$1`, reply.Id, holder)
+					if _, err := e.ownerStore.pool.Exec(e.ctx, `UPDATE question SET addressed_to=$2 WHERE id=$1`, reply.Id, holder); pgCode(err) != "23514" {
+						t.Fatalf("owner reassignment of a technical question returned %v", err)
+					}
+					legacyTechnicalRoute(t, e, `UPDATE question SET addressed_to=$2 WHERE id=$1`, reply.Id, holder)
 					operation = "questions_answer"
 				}
 				for range 2 {
@@ -533,7 +536,7 @@ func TestDeliveryTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 						if name == "delivery tie with withdrawn question" {
 							e.opInto(t, "questions_withdraw", doc{"ids": []string{reply.Id}, "reason": "Invented withdrawal"}, e.ownerHeaders(), &contract.QuestionsWithdrawReply{})
 						} else {
-							lifecycleSQL(t, e, `UPDATE question SET addressed_to=$2 WHERE id=$1`, reply.Id, testOwnerEmail)
+							legacyTechnicalRoute(t, e, `UPDATE question SET addressed_to=$2 WHERE id=$1`, reply.Id, testOwnerEmail)
 						}
 						promote(olderWork)
 						var cancelled bool
@@ -708,26 +711,47 @@ func TestBotManagedTaskAcceptanceRoutesToPeople(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO bot_task(bot_id,task_id,project_id,link_kind)
 		VALUES ('acceptance-manager',$1,'hello-world','managed')`, taskID)
 
-	var offer contract.QuestionRow
-	e.opInto(t, "task_request_acceptance", doc{"taskId": taskID}, e.ownerHeaders(), &offer)
-	if offer.Kind != "acceptance" || offer.SessionId != nil || offer.AddressedTo != nil {
-		t.Fatalf("expected a sessionless acceptance for project people, got kind=%s session=%q addressee=%q",
-			offer.Kind, deref(offer.SessionId), deref(offer.AddressedTo))
+	var task contract.TaskDetail
+	e.opInto(t, "task_request_acceptance", doc{"taskId": taskID}, e.ownerHeaders(), &task)
+	if offer := task.DeliveredResult; offer == nil || deref(offer.ExecutionId) != runID || !offer.CanSettle || len(task.Questions) != 0 {
+		t.Fatalf("expected a delivered result with human controls: %+v", offer)
 	}
+	var home contract.HomeViewReply
+	e.opInto(t, "home_view", doc{}, e.ownerHeaders(), &home)
+	if !slices.ContainsFunc(home.DeliveredResults, func(row contract.HomeDeliveredResult) bool { return row.Code == deref(task.Code) }) {
+		t.Fatal("result missing from Home Delivered")
+	}
+}
 
-	var inbox contract.QuestionsListReply
-	e.opInto(t, "questions_list", doc{"taskId": taskID, "state": "open", "forPeople": true}, e.ownerHeaders(), &inbox)
-	if !slices.ContainsFunc(inbox.Questions, func(row contract.QuestionRow) bool { return row.Id == offer.Id }) {
-		t.Fatalf("offer %s missing from the people inbox", offer.Id)
+func TestExternalDeliveredResultCanBeReplacedAfterReopen(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	h := e.ownerHeaders()
+	var task contract.TaskDetail
+	e.opInto(t, "task_create", doc{"projectId": "hello-world", "title": "External verification",
+		"completionRequirements": doc{"acceptance": "human"}}, h, &task)
+	original := func() string {
+		id := newID()
+		lifecycleSQL(t, e, `INSERT INTO artifact (id,scope,content_hash,size,media_type,name,task_id,state,project_id)
+			VALUES ($1,'prod',$1,1,'text/plain','verification.txt',$2,'stored','hello-world')`, id, task.Id)
+		return id
 	}
-	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
-		row, _, person, err := telegramPrivateDecision(q, offer.Id, false)
-		if err == nil && (row.ID != offer.Id || person == nil || person.Email != testOwnerEmail) {
-			t.Errorf("offer %s is ineligible for the owner's Telegram inbox", offer.Id)
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
+	first, second := original(), original()
+	offer := func(artifacts ...string) doc {
+		return doc{"taskId": task.Id, "artifactIds": artifacts}
+	}
+	e.opInto(t, "task_request_acceptance", offer(first, second), h, &task)
+	if task.DeliveredResult == nil || task.DeliveredResult.ExecutionId != nil {
+		t.Fatalf("expected an externally supplied result: %+v", task.DeliveredResult)
+	}
+	previous := task.DeliveredResult.ResultId
+	e.opInto(t, "task_reopen", doc{"taskId": task.Id, "resultId": previous}, h, &task)
+	if status, _ := e.callJSON(t, "POST", "/api/ops/task_request_acceptance", offer(second, first), h); status != 409 {
+		t.Fatalf("the same rejected originals returned %d, want 409", status)
+	}
+	e.opInto(t, "task_request_acceptance", offer(first, first), h, &task)
+	if task.DeliveredResult == nil || task.DeliveredResult.ResultId == previous ||
+		!slices.Equal(task.DeliveredResult.ArtifactIds, []string{first, first}) {
+		t.Fatalf("replacement originals were not retained: %+v", task.DeliveredResult)
 	}
 }
 

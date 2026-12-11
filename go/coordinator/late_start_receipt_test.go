@@ -171,7 +171,7 @@ func TestLateStartReceiptRestoresRunAndRespectsTaskCustody(t *testing.T) {
 				coalesce((SELECT payload->>'reason' FROM audit_log WHERE target='problem:'||p.id
 				 AND field='close' AND p.state='closed' AND p.close_reason='cleared'),''),
 				EXISTS (SELECT 1 FROM execution_totals WHERE execution_id=x.id AND wall_ms_basis='measured' AND wall_ms>0),
-				EXISTS (SELECT 1 FROM question WHERE execution_id=x.id AND state='open' AND kind='acceptance'),
+				EXISTS (SELECT 1 FROM task WHERE id=x.task_id AND delivered_result->>'executionId'=x.id AND wait_reason='delivered'),
 				EXISTS (SELECT 1 FROM question WHERE id=$4 AND state='withdrawn' AND data->'withdrawal'->>'reason'=$5),
 				(SELECT count(*) FROM audit_log WHERE target='execution:'||x.id AND field='terminalReceiptRestored'),
 				(SELECT count(*) FROM audit_log WHERE target='execution:'||x.id AND field='state' AND payload->>'reason'=$6),

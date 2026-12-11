@@ -596,11 +596,11 @@ func telegramQueueRoomDecisions(q *Request, now time.Time) error {
 	}
 	queued := 0
 	for _, x := range push {
-		triage, allowed, err := telegramRoomFailureSendAllowed(q, x.ID, x.WorkID, now)
+		restricted, allowed, err := telegramRoomQuestionSendAllowed(q, x.ID, x.WorkID, now)
 		if err != nil {
 			return err
 		}
-		if triage && !allowed {
+		if restricted && !allowed {
 			continue
 		}
 		lang := ""
