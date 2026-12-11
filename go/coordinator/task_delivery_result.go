@@ -206,10 +206,14 @@ func taskRequiresHuman(t db.Task) bool {
 
 // A destination can name a PR as a deliverable before there is a PR to link.
 var (
-	prDestinationPattern         = regexp.MustCompile(`(?i)\b(?:pull requests?|prs?|merge requests?|mrs?)\b`)
-	optionalPRDestinationPattern = regexp.MustCompile(`(?i)\b(?:any |optional |no |without |if code changes,\s+(?:(?:the|an?)\s+)?)(?:reviewed )?(?:fleet )?(?:pull requests?|prs?|merge requests?|mrs?)\b`)
-	githubPRDestinationPattern   = regexp.MustCompile(`^(?:(?:a|the)\s+)?(?:(?:merged|reviewed)(?:\s+and\s+(?:merged|reviewed))?\s+)?(?:pull\s+request|pr)(?:\s+(?:in|on)\s+([^\s,;]+))?$`)
+	prDestinationPattern         = regexp.MustCompile(`(?i)\b` + prDestinationTerm + `\b`)
+	optionalPRDestinationPattern = regexp.MustCompile(
+		`(?i)\b(?:any |optional |no |without |if code changes,\s+(?:(?:the|an?)\s+)?)(?:reviewed )?(?:fleet )?` + prDestinationTerm + `\b|` +
+			`\b` + prDestinationTerm + `\s+if (?:a|the) defect is reproduced\b`)
+	githubPRDestinationPattern = regexp.MustCompile(`^(?:(?:a|the)\s+)?(?:(?:merged|reviewed)(?:\s+and\s+(?:merged|reviewed))?\s+)?(?:pull\s+request|pr)(?:\s+(?:in|on)\s+([^\s,;]+))?$`)
 )
+
+const prDestinationTerm = `(?:pull requests?|prs?|merge requests?|mrs?)`
 
 func taskRequiresPR(t db.Task, req taskCompletionReq) bool {
 	destination := deref(t.ResultDestination)
