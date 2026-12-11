@@ -44,6 +44,7 @@ type reviewReplan struct {
 	AuditRecorded     bool                               `json:"auditRecorded,omitempty"`
 	EscalationReason  string                             `json:"escalationReason,omitempty"`
 	PublishAnswer     *replanPublishAnswer               `json:"publishAnswer,omitempty"`
+	ProposalScopeHash string                             `json:"proposalScopeHash,omitempty"`
 	EscalationHash    string                             `json:"escalationHash,omitempty"`
 	TimedOut          bool                               `json:"timedOut,omitempty"`
 	Escalated         bool                               `json:"escalated,omitempty"`
@@ -184,11 +185,10 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool) (string,
 		r.Change = replanChange(t, ref)
 		r.Finished, r.Escalated = false, false
 		r.EscalationReason = ""
-		// Only the first attempt can retain its reviewed head. A later owner
-		// decision starts with a fresh review and retirement identity.
-		if r.Proposal != nil {
-			r.Proposal.KeepHead = nil
-		}
+		// The first proposal has already been tried. Offer a fresh owner
+		// amendment against the current scope without scheduling a replanner.
+		r.Proposal, r.ProposedText, r.ProposedLiveCheck = nil, nil, nil
+		r.ProposalScopeHash = ""
 		id, err := problemRaiseID(q, reviewReplanSource, Problem{
 			Cause: p.Cause, ProjectID: deref(t.ProjectID), Text: "Review did not converge after replan on " + firstString(deref(t.Code), t.ID),
 			Data: r, RefreshText: true, Unowned: true,
@@ -208,13 +208,25 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool) (string,
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	forge := replanForgeInputs{Diffstat: "unknown (no exact-head PR comparison)"}
-	if claim := q.reviewReplanWake; claim != nil && ref.PRNumber != 0 {
+	evidenceRef := ref
+	if evidenceRef.PRRepo == "" {
+		if repos := projectRepoSpecs(q, ref.ProjectID); len(repos) == 1 {
+			if repo, ok := contract.ParseRepoRemote(repos[0].Remote, repos[0].Forge, repos[0].Host); ok {
+				evidenceRef.PRProvider, evidenceRef.PRHost, evidenceRef.PRRepo = repo.Provider, repo.Host, repo.Slug
+				evidenceRef.PRBaseBranch = firstString(repos[0].DefaultBranch, "main")
+			}
+		}
+	}
+	forge := replanForgeInputs{
+		Diffstat: "unknown (no exact-head PR comparison)",
+		Designs:  replanUnavailableDesigns(materials.Citations),
+	}
+	if claim := q.reviewReplanWake; claim != nil && (ref.PRNumber != 0 || forge.Designs != "") {
 		seen, available := claim.Result.(replanForgeInputs)
 		if !available || seen.Head != ref.PRHead || seen.Brief != materials.Citations {
 			app := q.app
 			claim.Call = func(ctx context.Context) any {
-				return reviewReplanForgeEvidence(ctx, app, ref, materials.Citations)
+				return reviewReplanForgeEvidence(ctx, app, evidenceRef, materials.Citations)
 			}
 			return "collecting review replan evidence", time.Time{}, nil
 		}
@@ -595,8 +607,9 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 		// A failed replan may leave no proposal. Give the owner a usable
 		// recovery choice without launching another replanner.
 		next := designFirstReplanText(deref(t.ExpectedOutcome))
-		if utf8.RuneCountInString(next) <= 4000 {
+		if next != deref(t.ExpectedOutcome) && utf8.RuneCountInString(next) <= 4000 {
 			r.ProposedText = &next
+			r.ProposalScopeHash = replanTaskScopeHash(t)
 			text += "\nNarrow starts with design-first while keeping the expected outcome.\n" + next
 		} else {
 			text += "\nUse task_update to save the narrowed expectedOutcome or liveCheck, then choose Narrow."
@@ -696,18 +709,9 @@ func reviewReplanDiagnosis(r reviewReplan) (theme, level string) {
 
 func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, authorizedActor string) error {
 	if r.AppliedAt == nil {
-		check, _ := taskLiveCheck(t)
-		next := db.TaskUpdateFieldsParams{ID: t.ID, ExpectedOutcome: r.ProposedText, LiveCheck: r.ProposedLiveCheck}
-		stale := r.OldText != deref(t.ExpectedOutcome) || check != r.OldLiveCheck
-		if stale && authorizedActor == "" {
-			return reviewReplanEscalate(q, t, p, r, "The task changed while the replan was running.")
-		}
-		if stale {
-			// An operator may resolve the decision by correcting the task first.
-			next.ExpectedOutcome, next.LiveCheck = nil, nil
-			if r.Proposal != nil {
-				r.Proposal.KeepHead = nil
-			}
+		next, changedDuringReplan := reviewReplanFields(t, r)
+		if changedDuringReplan && r.Proposal != nil {
+			r.Proposal.KeepHead = nil
 		}
 		if next.LiveCheck != nil && registeredLiveCheck(t) != nil {
 			return fail(409, "The live check is bound to a registered installation.")
@@ -726,8 +730,12 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 			return err
 		}
 		change := "Scope confirmed by the owner"
-		if r.Proposal != nil {
+		if changedDuringReplan {
+			change = "Preserved newer task edits and restarted review from the resulting scope"
+		} else if r.Proposal != nil {
 			change = r.Proposal.Summary
+		} else if r.ProposedText != nil {
+			change = "The owner put design-first at the top of the checklist"
 		}
 		if err := reviewReplanRecord(q, t, r, change); err != nil {
 			return err
@@ -741,6 +749,28 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 		return err
 	}
 	return reviewReplanResume(q, t, p, r)
+}
+
+// Keep concurrent operator edits to either field and apply the proposal to
+// fields that still have the value the replanner read.
+func reviewReplanFields(t db.Task, r *reviewReplan) (db.TaskUpdateFieldsParams, bool) {
+	next := db.TaskUpdateFieldsParams{ID: t.ID, ExpectedOutcome: r.ProposedText, LiveCheck: r.ProposedLiveCheck}
+	if r.ProposalScopeHash != "" {
+		if r.ProposalScopeHash == replanTaskScopeHash(t) {
+			return next, false
+		}
+		next.ExpectedOutcome, next.LiveCheck = nil, nil
+		return next, true
+	}
+	check, _ := taskLiveCheck(t)
+	textChanged, checkChanged := r.OldText != deref(t.ExpectedOutcome), check != r.OldLiveCheck
+	if textChanged {
+		next.ExpectedOutcome = nil
+	}
+	if checkChanged {
+		next.LiveCheck = nil
+	}
+	return next, textChanged || checkChanged
 }
 
 func discardFrozenReviewWakes(q *Request, taskID string) error {
@@ -1145,6 +1175,7 @@ func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionDat
 	t.WaitReason = ptr(awaitingReviewReplan)
 	if answer == reviewReplanNarrow {
 		r.Finished = false
+		r.AppliedAt = nil
 		r.RestartKey = row.ID
 		if r.EscalationHash != "" && r.Proposal != nil {
 			r.Proposal.KeepHead = nil
