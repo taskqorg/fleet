@@ -399,12 +399,30 @@ func isLegacyClosedChangeQuestion(row db.Question) bool {
 	return lenientDecode(row.Data, &stall) == nil && stall.ClosedChange == nil
 }
 
-func legacyClosedQuestionID(q *Request, taskID string) (string, error) {
+func replaceableClosedQuestion(open db.Problem, row db.Question, change string) bool {
+	if isClosedChangeProblem(open, deliveryRecoveryCause) && isLegacyClosedChangeQuestion(row) {
+		return true
+	}
+	var decision workStallDecision
+	var evidence struct {
+		Change string `json:"change"`
+	}
+	if lenientDecode(row.Data, &decision) != nil || !isDeliveryCancelDecision(row, decision) ||
+		decision.ProblemID != open.ID || json.Unmarshal(open.Data, &evidence) != nil {
+		return false
+	}
+	oldRepo, oldNumber, _ := strings.Cut(evidence.Change, "#")
+	newRepo, newNumber, _ := strings.Cut(change, "#")
+	old := workerNumber(oldNumber)
+	return oldRepo == newRepo && old > 0 && old <= workerNumber(newNumber)
+}
+
+func replaceableClosedQuestionID(q *Request, taskID, change string) (string, error) {
 	open, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(taskID, deliveryRecoveryCause))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
-	if err != nil || open.QuestionID == nil || !isClosedChangeProblem(open, deliveryRecoveryCause) {
+	if err != nil || open.QuestionID == nil {
 		return "", err
 	}
 	existing, err := q.db().TaskQuestion(q.ctx(), *open.QuestionID)
@@ -414,7 +432,7 @@ func legacyClosedQuestionID(q *Request, taskID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if isLegacyClosedChangeQuestion(existing) {
+	if existing.State == db.QuestionStateOpen && replaceableClosedQuestion(open, existing, change) {
 		return existing.ID, nil
 	}
 	return "", nil
