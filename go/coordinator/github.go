@@ -265,6 +265,10 @@ func githubReadKeyed(ctx context.Context, a *App, project, tool string, args map
 	if err != nil {
 		return nil, err
 	}
+	if tool == "delivery_required_branch" {
+		// Resolve the moving branch at the time of the review growth calculation.
+		return readForgeGateway(ctx, a, "github", connection, project, tool, args)
+	}
 	return githubOnce(ctx, "key "+connection+" "+project+" "+path, 30*time.Second, func() ([]byte, error) {
 		return readForgeGateway(ctx, a, "github", connection, project, tool, args)
 	}, func(err error) bool { return err == nil })
