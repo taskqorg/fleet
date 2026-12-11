@@ -45,7 +45,7 @@ const opName = (pathname: string) => pathname.startsWith('/api/ops/') ? pathname
 if (!fixtureMode && !storageState && !credentials) throw Error('Load the Access token or set PAGE_BUDGET_STORAGE_STATE');
 if (!fixtureMode && storageState && serverOnly) throw Error('Browser storage state requires the browser; omit --server-only');
 
-type Read = { op: string; ms: number | null; bytes: number | null; status: number | null; timing: Map<string, number> };
+type Read = { op: string; ms: number | null; bytes: number | null; status: number | null; timing: Map<string, number>; personKnown?: boolean };
 type Mark = { ms: number; source: 'mirror' | 'read' };
 type Sample = { reads: Read[]; content: Mark | null; settled: number | null };
 
@@ -70,22 +70,27 @@ function percentiles(samples: (number | null | undefined)[], count = RUNS) {
 function readsOn(page: Page, origin: string) {
   const batches: { reads: Promise<Read>[]; last: number; pending: number } = { reads: [], last: Date.now(), pending: 0 };
   const finish = new Map<Request, () => void>();
+  let boot: Promise<Read> | undefined;
   page.on('request', r => {
     const url = new URL(r.url());
     const op = opName(url.pathname);
     if (url.origin !== origin || !readOps.has(op)) return;
     batches.pending++;
     batches.last = Date.now();
-    batches.reads.push(new Promise<void>(resolve => finish.set(r, resolve)).then(async () => {
+    const read = new Promise<void>(resolve => finish.set(r, resolve)).then(async () => {
       const response = await r.response().catch(() => null);
       const sizes = await r.sizes().catch(() => null);
       const ms = r.timing().responseEnd;
+      // Access can admit someone whom Fleet does not know. That boot still returns HTTP 200.
+      const identity = op === 'boot' && response?.ok() ? await response.json().catch(() => null) : null;
       return {
-        op, status: response?.status() ?? null,
+        op, status: response?.status() ?? null, personKnown: identity?.person === 'known',
         ms: ms < 0 ? null : ms, bytes: sizes?.responseBodySize ?? null,
         timing: timings(response ? await response.headerValue('server-timing').catch(() => null) : null),
       };
-    }));
+    });
+    if (op === 'boot') boot = read;
+    batches.reads.push(read);
   });
   const done = (r: Request) => {
     const resolve = finish.get(r);
@@ -98,12 +103,17 @@ function readsOn(page: Page, origin: string) {
   page.on('requestfinished', done);
   page.on('requestfailed', done);
   return {
-    reset() { batches.reads = []; batches.last = Date.now(); },
+    reset(newDocument = false) {
+      batches.reads = [];
+      batches.last = Date.now();
+      if (newDocument) boot = undefined;
+    },
     async sample(start: number): Promise<Sample> {
       while (Date.now() < start + 60_000 && (batches.pending || Date.now() - batches.last < 1500)) await delay(100);
       if (batches.pending || Date.now() - batches.last < 1500) return { content: null, settled: null, reads: [] };
       const reads = await Promise.all(batches.reads);
-      const settled = reads.every(r => ok(r.status) && r.ms != null) ? Math.max(0, batches.last - start) : null;
+      const settled = (await boot)?.personKnown && reads.every(r => ok(r.status) && r.ms != null)
+        ? Math.max(0, batches.last - start) : null;
       return { content: null, settled, reads };
     },
   };
@@ -193,15 +203,15 @@ async function pageRuns(ctx: BrowserContext, origin: string, fixture: Fixture | 
           const result = await log.sample(start);
           // An Access or error document can finish without issuing a single app read.
           const appReady = ok(documentStatus) && new URL(page.url()).origin === origin
-            && await page.locator('[data-ui="nav-rail"] a[aria-current="page"]').count() > 0;
-          if (!appReady) return { ...result, settled: null };
+            && await page.locator('.work-routes').isVisible();
+          if (!appReady || result.settled == null) return { ...result, settled: null };
           const content = await mark(page, new URL(path, origin).pathname, since);
           result.content = !source || content?.source === source ? content : null;
           return result;
         };
         documentStatus = (await page.goto(origin + path, {waitUntil: 'domcontentloaded'}))?.status() ?? null;
         record('warm new document (PWA launch proxy)', await sample(0, 'mirror'));
-        log.reset();
+        log.reset(true);
         start = Date.now();
         documentStatus = (await page.reload({waitUntil: 'domcontentloaded'}))?.status() ?? null;
         record('reload', await sample());
@@ -293,7 +303,7 @@ async function pageRuns(ctx: BrowserContext, origin: string, fixture: Fixture | 
               });
             } finally { db.close(); }
           });
-          log.reset();
+          log.reset(true);
           start = Date.now();
           documentStatus = (await page.reload({waitUntil: 'domcontentloaded'}))?.status() ?? null;
           record('reload with no stored copy', await sample(0, 'read'));
