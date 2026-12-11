@@ -30,8 +30,8 @@ func TestTaskGetExactLookupAndGuidance(t *testing.T) {
 			if !strings.Contains(text, "verbatim") ||
 				!strings.Contains(text, "fresh discovery") ||
 				!strings.Contains(text, "task_page row") ||
-				!strings.Contains(text, "search hit of kind task") ||
-				!strings.Contains(text, "entity_resolve result of type task") ||
+				!strings.Contains(text, `search hit with kind "task"`) ||
+				!strings.Contains(text, `entity_resolve result with type "T"`) ||
 				strings.Contains(text, "problem_get") ||
 				strings.Contains(text, "questions_list") {
 				t.Errorf("task_get discovery guidance must name exact task sources only: %q", text)
@@ -58,6 +58,19 @@ func TestTaskGetExactLookupAndGuidance(t *testing.T) {
 	status, got := e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": discoveredID}, headers)
 	if status != 200 || got["id"] != discoveredID {
 		t.Fatalf("task_get valid discovered ID: status=%d id=%v", status, got["id"])
+	}
+
+	if created.Code == nil || *created.Code == "" {
+		t.Fatal("expected created task to have a display code")
+	}
+	var resolved contract.EntityCode
+	e.opInto(t, "entity_resolve", doc{"code": *created.Code}, headers, &resolved)
+	if resolved.Type != "T" || resolved.Id != created.Id {
+		t.Fatalf("entity_resolve(%q): expected type T and id %q, got %+v", *created.Code, created.Id, resolved)
+	}
+	status, got = e.callJSON(t, "POST", "/api/ops/task_get", doc{"taskId": resolved.Id}, headers)
+	if status != 200 || got["id"] != resolved.Id {
+		t.Fatalf("task_get entity_resolve ID: status=%d id=%v", status, got["id"])
 	}
 
 	// Mutate the last character to simulate a 1-char hex transcription error, plus placeholder tails.
