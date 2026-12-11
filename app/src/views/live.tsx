@@ -201,7 +201,7 @@ export function Live(props: { wall: boolean }) {
     for (const r of runs()) {
       // A tool call row sums a connection's calls: a refused key shows on System as the connection's problem, and an
       // agent's bad call (unknown tool, invalid request) is its own turn's business, not Live's.
-      if (r.state !== 'failed' || r.kind === 'tool_run') continue;
+      if (r.state !== 'failed' || r.lateDeliveryFailure || r.kind === 'tool_run') continue;
       const at = r.endedAt ?? r.startedAt;
       if (at == null || t - at > RECENT || (r.hostId && (r.startedAt ?? at) <= (recovered.get(r.hostId) ?? 0))) continue;
       const f = causeOf(failures().get(r.id)?.failure, r.problem);
@@ -276,7 +276,7 @@ export function Live(props: { wall: boolean }) {
           name: h.id, state: (offline ? 'offline' : trouble ? 'problem' : 'normal') as HostBandProps['state'], facts, gauges,
           day: day.length ? `${day.length} runs · ${duration(active).text}` : undefined,
           problem: problemLine, slots, seen: h.lastSeenAt ? h.lastSeenAt - offset() : undefined,
-          strip: { now: t - offset(), runs: mine.filter(r => r.startedAt != null).map(r => ({ start: r.startedAt! - offset(), end: ACTIVE.has(r.state) ? null : (r.endedAt ?? r.startedAt! + (r.wallMs ?? 0)) - offset(), failed: r.state === 'failed' })) },
+          strip: { now: t - offset(), runs: mine.filter(r => r.startedAt != null).map(r => ({ start: r.startedAt! - offset(), end: ACTIVE.has(r.state) ? null : (r.endedAt ?? r.startedAt! + (r.wallMs ?? 0)) - offset(), failed: r.state === 'failed' && !r.lateDeliveryFailure })) },
           // A red band leads to System, where the host's problem row names its cause and fix (J5); a healthy one opens the host.
           onOpen: open(trouble ? '/system' : `/hosts/${encodeURIComponent(h.id)}`),
         },
@@ -303,7 +303,7 @@ export function Live(props: { wall: boolean }) {
   const agentRuns = createMemo(() => runs().filter(r => r.kind === 'agent_run' || r.kind === 'child_agent'));
   const done = createMemo(() => { const from = startOfDay(now() - offset()); return (doneTasks.data?.tasks ?? []).filter(x => ms(x.stateAt) >= from); });
   // Starts on hosts (agent runs and host jobs), not tool calls: a provider refusing a call is not a failed start.
-  const failedStarts = createMemo(() => runs().filter(r => r.state === 'failed' && !!r.hostId && (r.startedAt ?? r.endedAt ?? 0) > now() - 6 * HOUR));
+  const failedStarts = createMemo(() => runs().filter(r => r.state === 'failed' && !r.lateDeliveryFailure && !!r.hostId && (r.startedAt ?? r.endedAt ?? 0) > now() - 6 * HOUR));
   const figures = createMemo(() => {
     const t = now(), b = bands();
     const busy = sum(b.map(x => x.busy)), slots = sum(b.map(x => x.slots));

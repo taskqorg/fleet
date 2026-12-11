@@ -24,6 +24,7 @@ LEFT JOIN LATERAL (
  FROM execution ex
  WHERE ex.session_id = s.id AND ex.kind <> 'tool_run' AND ex.system_actor IS NULL
   AND ex.state IN ('failed', 'cancelled') AND ex.problem IS NOT NULL
+  AND NOT (ex.state='failed' AND ex.data @> '{"lateDeliveryFailure":true}')
  ORDER BY ex.seq DESC LIMIT 1
 ) e ON true
 WHERE s.id = ANY(@ids::text[]);
@@ -91,10 +92,17 @@ WHERE e.id = ANY(@ids::text[])
 SELECT t.code::text AS code,t.title,triage.text AS reason,triage.asked_at AS failed_at,
  count(*) OVER ()::bigint AS total
 FROM task t JOIN question triage ON triage.task_id=t.id
-WHERE t.state='failed' AND t.code IS NOT NULL
+WHERE t.state='failed' AND NOT (t.accepted_at IS NOT NULL OR EXISTS (
+  SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id AND dr.project_id IS NOT DISTINCT FROM t.project_id
+   AND dr.proof->>'mergeSha' ~ '^[0-9a-f]{40}$' AND pg_input_is_valid(dr.proof->>'mergedAt','timestamp with time zone')
+ )) AND t.code IS NOT NULL
  AND triage.state='open' AND triage.tombstoned_at IS NULL AND triage.data ? 'taskFailureTriage'
  AND (NOT sqlc.arg(scoped)::boolean OR t.project_id=ANY(sqlc.arg(projects)::text[])
   OR (sqlc.arg(include_outside)::boolean AND t.project_id IS NULL))
  AND NOT coalesce(t.project_id=ANY(sqlc.arg(excluded)::text[]), false)
  AND (NOT sqlc.arg(exclude_outside)::boolean OR t.project_id IS NOT NULL)
 ORDER BY triage.asked_at DESC,triage.seq DESC LIMIT 3;
+
+-- name: HomeTaskLinks :many
+SELECT id AS session_id, coalesce(task_id,'')::text AS task_id
+FROM session WHERE id=ANY(sqlc.arg(session_ids)::text[]) AND task_id IS NOT NULL;

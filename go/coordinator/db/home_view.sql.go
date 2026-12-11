@@ -73,6 +73,7 @@ LEFT JOIN LATERAL (
  FROM execution ex
  WHERE ex.session_id = s.id AND ex.kind <> 'tool_run' AND ex.system_actor IS NULL
   AND ex.state IN ('failed', 'cancelled') AND ex.problem IS NOT NULL
+  AND NOT (ex.state='failed' AND ex.data @> '{"lateDeliveryFailure":true}')
  ORDER BY ex.seq DESC LIMIT 1
 ) e ON true
 WHERE s.id = ANY($1::text[])
@@ -119,7 +120,10 @@ const homeFailedTasks = `-- name: HomeFailedTasks :many
 SELECT t.code::text AS code,t.title,triage.text AS reason,triage.asked_at AS failed_at,
  count(*) OVER ()::bigint AS total
 FROM task t JOIN question triage ON triage.task_id=t.id
-WHERE t.state='failed' AND t.code IS NOT NULL
+WHERE t.state='failed' AND NOT (t.accepted_at IS NOT NULL OR EXISTS (
+  SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id AND dr.project_id IS NOT DISTINCT FROM t.project_id
+   AND dr.proof->>'mergeSha' ~ '^[0-9a-f]{40}$' AND pg_input_is_valid(dr.proof->>'mergedAt','timestamp with time zone')
+ )) AND t.code IS NOT NULL
  AND triage.state='open' AND triage.tombstoned_at IS NULL AND triage.data ? 'taskFailureTriage'
  AND (NOT $1::boolean OR t.project_id=ANY($2::text[])
   OR ($3::boolean AND t.project_id IS NULL))
@@ -319,6 +323,36 @@ func (q *Queries) HomeSupersededExecutions(ctx context.Context, ids []string) ([
 			return nil, err
 		}
 		items = append(items, e_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const homeTaskLinks = `-- name: HomeTaskLinks :many
+SELECT id AS session_id, coalesce(task_id,'')::text AS task_id
+FROM session WHERE id=ANY($1::text[]) AND task_id IS NOT NULL
+`
+
+type HomeTaskLinksRow struct {
+	SessionID string
+	TaskID    string
+}
+
+func (q *Queries) HomeTaskLinks(ctx context.Context, sessionIds []string) ([]HomeTaskLinksRow, error) {
+	rows, err := q.db.Query(ctx, homeTaskLinks, sessionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HomeTaskLinksRow
+	for rows.Next() {
+		var i HomeTaskLinksRow
+		if err := rows.Scan(&i.SessionID, &i.TaskID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

@@ -331,32 +331,33 @@ func (v *DurationBreakdown) Validate() error {
 
 // ExecutionRow: One execution row (executionCols in go/coordinator/tasks.go); times are RFC 3339.
 type ExecutionRow struct {
-	AccountId         *string         `json:"accountId"`
-	ConfigRef         json.RawMessage `json:"configRef"`
-	Definitions       []DefinitionRef `json:"definitions"`
-	EndedAt           *string         `json:"endedAt"`
-	EnvironmentId     *string         `json:"environmentId"`
-	ExperimentId      *string         `json:"experimentId"`
-	Failure           *Failure        `json:"failure,omitempty"`
-	Harness           *string         `json:"harness"`
-	HarnessVersion    *string         `json:"harnessVersion"`
-	HostId            *string         `json:"hostId"`
-	Id                string          `json:"id"`
-	Kind              string          `json:"kind"`
-	LastSeenAt        *string         `json:"lastSeenAt"`
-	Model             *string         `json:"model"`
-	Observation       string          `json:"observation"`
-	ParentExecutionId *string         `json:"parentExecutionId"`
-	Problem           *string         `json:"problem"`
-	ProjectId         *string         `json:"projectId"`
-	Report            *WorkerReport   `json:"report,omitempty"`
-	RunWork           *RunWork        `json:"runWork,omitempty"`
-	SessionId         *string         `json:"sessionId"`
-	StartedAt         *string         `json:"startedAt"`
-	State             ExecutionState  `json:"state"`
-	SystemActor       *string         `json:"systemActor,omitempty"`
-	TaskId            *string         `json:"taskId"`
-	Variant           *string         `json:"variant"`
+	AccountId           *string         `json:"accountId"`
+	ConfigRef           json.RawMessage `json:"configRef"`
+	Definitions         []DefinitionRef `json:"definitions"`
+	EndedAt             *string         `json:"endedAt"`
+	EnvironmentId       *string         `json:"environmentId"`
+	ExperimentId        *string         `json:"experimentId"`
+	Failure             *Failure        `json:"failure,omitempty"`
+	Harness             *string         `json:"harness"`
+	HarnessVersion      *string         `json:"harnessVersion"`
+	HostId              *string         `json:"hostId"`
+	Id                  string          `json:"id"`
+	Kind                string          `json:"kind"`
+	LastSeenAt          *string         `json:"lastSeenAt"`
+	LateDeliveryFailure *bool           `json:"lateDeliveryFailure,omitempty"`
+	Model               *string         `json:"model"`
+	Observation         string          `json:"observation"`
+	ParentExecutionId   *string         `json:"parentExecutionId"`
+	Problem             *string         `json:"problem"`
+	ProjectId           *string         `json:"projectId"`
+	Report              *WorkerReport   `json:"report,omitempty"`
+	RunWork             *RunWork        `json:"runWork,omitempty"`
+	SessionId           *string         `json:"sessionId"`
+	StartedAt           *string         `json:"startedAt"`
+	State               ExecutionState  `json:"state"`
+	SystemActor         *string         `json:"systemActor,omitempty"`
+	TaskId              *string         `json:"taskId"`
+	Variant             *string         `json:"variant"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -827,40 +828,60 @@ func (v SystemActivity) Valid() bool {
 	return false
 }
 
+type TaskOutcomeFacts struct {
+	ActiveRuns  int64   `json:"activeRuns"`
+	Delivery    string  `json:"delivery"`
+	Paused      *bool   `json:"paused,omitempty"`
+	Proof       string  `json:"proof"`
+	ProofReason *string `json:"proofReason,omitempty"`
+	State       string  `json:"state"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TaskOutcomeFacts) Validate() error {
+	return nil
+}
+
 // TaskRow: A row of task_page and list_membership (tasks.go taskListRow); sortKey: [group key, sort key, id]. state is a list state (held included).
 type TaskRow struct {
-	ActiveLastSeenAt  *string        `json:"activeLastSeenAt,omitempty"`
-	ActiveObservation *string        `json:"activeObservation,omitempty"`
-	ActiveStalled     *bool          `json:"activeStalled,omitempty"`
-	ActiveStartedAt   *string        `json:"activeStartedAt,omitempty"`
-	ActiveState       *string        `json:"activeState,omitempty"`
-	Agent             *string        `json:"agent"`
-	Code              *string        `json:"code"`
-	CreatedAt         string         `json:"createdAt"`
-	Executions        int64          `json:"executions"`
-	HeldBy            *string        `json:"heldBy,omitempty"`
-	HeldByName        *string        `json:"heldByName,omitempty"`
-	Host              *string        `json:"host"`
-	Id                string         `json:"id"`
-	LastAgent         *string        `json:"lastAgent"`
-	LastStartedAt     *string        `json:"lastStartedAt,omitempty"`
-	OpenQuestions     int64          `json:"openQuestions"`
-	PauseReason       *string        `json:"pauseReason"`
-	Priority          string         `json:"priority"`
-	ProjectId         *string        `json:"projectId"`
-	RunWork           *RunWork       `json:"runWork,omitempty"`
-	SortKey           []SortKeyPart  `json:"sortKey"`
-	Stage             *DeliveryStage `json:"stage,omitempty"`
-	StartedAt         *string        `json:"startedAt"`
-	State             string         `json:"state"`
-	StateAt           *string        `json:"stateAt"`
-	Title             string         `json:"title"`
-	UpdatedAt         string         `json:"updatedAt"`
-	WaitReason        *string        `json:"waitReason"`
+	ActiveLastSeenAt  *string           `json:"activeLastSeenAt,omitempty"`
+	ActiveObservation *string           `json:"activeObservation,omitempty"`
+	ActiveStalled     *bool             `json:"activeStalled,omitempty"`
+	ActiveStartedAt   *string           `json:"activeStartedAt,omitempty"`
+	ActiveState       *string           `json:"activeState,omitempty"`
+	Agent             *string           `json:"agent"`
+	Code              *string           `json:"code"`
+	CreatedAt         string            `json:"createdAt"`
+	Executions        int64             `json:"executions"`
+	HeldBy            *string           `json:"heldBy,omitempty"`
+	HeldByName        *string           `json:"heldByName,omitempty"`
+	Host              *string           `json:"host"`
+	Id                string            `json:"id"`
+	LastAgent         *string           `json:"lastAgent"`
+	LastStartedAt     *string           `json:"lastStartedAt,omitempty"`
+	OpenQuestions     int64             `json:"openQuestions"`
+	OutcomeFacts      *TaskOutcomeFacts `json:"outcomeFacts,omitempty"`
+	PauseReason       *string           `json:"pauseReason"`
+	Priority          string            `json:"priority"`
+	ProjectId         *string           `json:"projectId"`
+	RunWork           *RunWork          `json:"runWork,omitempty"`
+	SortKey           []SortKeyPart     `json:"sortKey"`
+	Stage             *DeliveryStage    `json:"stage,omitempty"`
+	StartedAt         *string           `json:"startedAt"`
+	State             string            `json:"state"`
+	StateAt           *string           `json:"stateAt"`
+	Title             string            `json:"title"`
+	UpdatedAt         string            `json:"updatedAt"`
+	WaitReason        *string           `json:"waitReason"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *TaskRow) Validate() error {
+	if v.OutcomeFacts != nil {
+		if err := Check(v.OutcomeFacts, "outcomeFacts"); err != nil {
+			return err
+		}
+	}
 	if v.RunWork != nil {
 		if err := Check(v.RunWork, "runWork"); err != nil {
 			return err

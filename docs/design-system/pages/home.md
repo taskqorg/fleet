@@ -26,11 +26,13 @@ A full-width page right of the navigation ([OR-24](../owner-rules.md)). The shel
 
 A group longer than one row shows its latest cards and `All N in Conversations ›`, which opens [Conversations](conversations.md) with the same filter (OR-30, OR-65). Waiting for you shows every card: a question no session asks is answered only on Home. One row is as many cards as the page width holds. Failed sessions whose newest run failed for the same plain cause (`failure.cause`) are one card with `×N`, the cause in words and their hosts; it opens Conversations with the Failed filter (OR-58). A failed session with a cause of its own, or none known, keeps its own card. A finished session leaves Home and stays in Conversations.
 
+For task-linked cards use the [2026-12-09 task-state decision](../../contracts/task-lifecycle.md#delivery-and-proof).
+
 The focus (OR-34) narrows every group. Ignored projects never show.
 
-## Failed tasks
+## Lost tasks
 
-After Waiting for you, show the scoped total of untriaged failed tasks and the newest three. Each passive row opens the task and shows its title, code, plain failure reason and age. The heading opens Tasks filtered to untriaged failures in the same scope. Returning restores focus and scroll. Hide the section when its confirmed count is zero. Failed reads use Home’s existing stale and error treatments.
+After Waiting for you, show the scoped total of undelivered failures awaiting triage and the newest three. Each passive row opens the task and shows its title, code, plain failure reason and age. The heading opens Tasks filtered to untriaged failures in the same scope. Returning restores focus and scroll. Hide the section when its confirmed count is zero. Failed reads use Home’s existing stale and error treatments.
 The [Home book scene](../../../packages/ui/book/scenes/pages/home/failed-task-triage/scene.json) shows populated and empty states.
 
 ## Task recovery

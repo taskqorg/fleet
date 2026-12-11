@@ -89,6 +89,46 @@ func planRecoveryDeliveredGap(q *Request, t db.Task) (deliveredGap, error) {
 	return planDeliveredGap(q, t, pr, check, key, deliveryPolicyForProject(q, deref(t.ProjectID)), attempts, true)
 }
 
+func planHistoricalDeliveredGap(q *Request, t db.Task, reason string) (deliveredGap, error) {
+	var none deliveredGap
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, errAcceptanceDeliveryProof
+	}
+	if err != nil {
+		return none, err
+	}
+	pr, err := scopedRetainedDelivery(q, proof)
+	if err != nil {
+		return none, err
+	}
+	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
+	req, err := taskAcceptancePolicy(t)
+	if err != nil {
+		return none, err
+	}
+	_, installed := deliveryCheckInstallation(pr)
+	if deref(proof.ProjectID) != deref(t.ProjectID) || !installed || !taskDeliveryInstalled(pr) ||
+		!deliveryRepositoryAllowed(policy, pr) || !taskSelectsRetainedDelivery(t, req, pr, policy) {
+		return none, errAcceptanceDeliveryProof
+	}
+	check, err := taskLiveCheck(t)
+	if err != nil {
+		return none, err
+	}
+	if check != "" {
+		verified, err := taskDeliveryVerified(q, t, check, pr)
+		if err != nil {
+			return none, err
+		}
+		if verified {
+			return none, fail(409, "The installed delivery already has an affirmative live check")
+		}
+	}
+	return deliveredGap{delivery: pr, check: firstString(check, "Historical delivery proof"),
+		key: proof.VerificationKey, gap: contract.LiveCheckGapUnavailableEvidence, detail: reason}, nil
+}
+
 func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key string, policy deliveryProjectPolicy, attempts []db.TaskDeliveryVerification, allowUnadmitted bool) (deliveredGap, error) {
 	var none deliveredGap
 	req, err := taskAcceptancePolicy(t)
@@ -245,7 +285,11 @@ func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
 	if _, err := settleTask(q, t.ID, ""); err != nil {
 		return err
 	}
-	if err := acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts); err != nil {
+	if t.State == db.TaskStateFailed {
+		if _, err := taskTransition(q, t.ID, "complete_with_gap", ""); err != nil {
+			return err
+		}
+	} else if err := acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts); err != nil {
 		return err
 	}
 	pr := plan.delivery

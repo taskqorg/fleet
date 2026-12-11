@@ -17,7 +17,7 @@ const BORDER: Partial<Record<Life, string>> = { waiting: 'attention', failed: 'd
  * the session (OR-26); the question acts in place. No model, tokens, cost or ids (OR-54).
  */
 export function SessionCard(p: {
-  name: string; project?: string; avatar: AvatarMark; state: Life; now: string;
+  name: string; project?: string; avatar: AvatarMark; state: Life; now: string; stateLabel?: string;
   progress?: { step: number; of: number };
   /** Facts in order: step, host, next timer. */
   meta?: JSX.Element[];
@@ -29,7 +29,7 @@ export function SessionCard(p: {
   staleSince?: number; clock?: number;
   onOpen?: () => void;
 }) {
-  const word = createMemo(() => states.life[p.state].label);
+  const word = createMemo(() => p.stateLabel ?? states.life[p.state].label);
   const meta = createMemo(() => p.meta ?? []);
   const open = (e: KeyboardEvent | MouseEvent) => {
     if (e instanceof KeyboardEvent && (e.key !== 'Enter' || e.target !== e.currentTarget)) return;
@@ -49,7 +49,7 @@ export function SessionCard(p: {
         <Avatar {...p.avatar} />
         <div class="scard-who">
           <div class="scard-name"><b>{p.name}</b><Show when={p.project} keyed>{pr => <ProjectChip name={pr} />}</Show></div>
-          <StateDot state={p.state} />
+          <StateDot state={p.state} label={p.stateLabel} />
         </div>
         <Show when={p.staleSince !== undefined}><OfflineMarker state="offline" since={p.staleSince} now={p.clock ?? Date.now()} /></Show>
       </div>

@@ -60,7 +60,7 @@ var taskTransitions = map[string][]string{
 	"waiting":     {"queued", "in_progress", "waiting", "paused", "completed", "failed", "cancelled"},
 	"paused":      {"queued", "in_progress", "waiting", "cancelled"},
 	"completed":   nil,
-	"failed":      nil,
+	"failed":      {"completed"},
 	"cancelled":   nil,
 }
 
@@ -70,6 +70,7 @@ var taskRules = map[string]taskRule{
 	"unblocked":           {[]string{"waiting"}, "in_progress"},
 	"dependency_released": {[]string{"waiting"}, "queued"},
 	"accepted":            {[]string{"queued", "in_progress", "waiting"}, "completed"},
+	"complete_with_gap":   {[]string{"failed"}, "completed"},
 	"recovery_fail":       {[]string{"queued", "in_progress", "waiting"}, "failed"},
 	"operator_fail":       {[]string{"in_progress", "waiting"}, "failed"},
 	"pause":               {[]string{"queued", "in_progress", "waiting"}, "paused"},
@@ -369,7 +370,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 				err = wakeTask(q, id)
 			}
 		}
-	case "accepted", "operator_fail", "recovery_fail", "cancel":
+	case "accepted", "complete_with_gap", "operator_fail", "recovery_fail", "cancel":
 		// A closed task has no continuation left to unblock.
 		if t.DuplicateAnchor != nil {
 			if err := refreshTaskDuplicateProblem(q, *t.DuplicateAnchor); err != nil {
@@ -394,7 +395,7 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 		_, err = unscoped(q, func() (struct{}, error) {
 			return struct{}{}, wakeBlocker(q, id)
 		})
-		if err == nil && trigger != "accepted" && trigger != "cancel" {
+		if err == nil && trigger != "accepted" && trigger != "complete_with_gap" && trigger != "cancel" {
 			err = deliveredTeardown(q, id)
 		}
 	case "resume", "release":
@@ -645,6 +646,9 @@ func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 	}
 	if retired, err := designRetiredSession(q, t, deref(latest.SessionID)); retired || err != nil {
 		return awaitingImplementation, err
+	}
+	if latest.LateDeliveryFailure {
+		return awaitingDeliveryProof, nil
 	}
 	if latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || latest.Outcome == "failed" ||
 		(latest.Kind != db.ExecutionKindAgentRun && latest.Kind != db.ExecutionKindPipelineRun) {
@@ -977,14 +981,14 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
 	}
-	var bindingFailure bool
+	var lateFailure bool
 	var proof db.TaskDeliveryResult
-	if !pending && isNativeBindingPreparationFailure(latest) {
+	if !pending && latest.State == db.ExecutionStateFailed {
 		proof, err = q.db().TaskDeliveryProof(q.ctx(), id)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, err
 		}
-		bindingFailure, err = withdrawDeliveredBindingFailureCard(q, task, latest, proof)
+		lateFailure, err = withdrawLateDeliveryFailureCard(q, task, latest, proof)
 		if err != nil {
 			return false, err
 		}
@@ -1043,8 +1047,8 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	if retired, err := designRetiredSession(q, task, deref(latest.SessionID)); retired || err != nil {
 		return false, err
 	}
-	if bindingFailure {
-		return false, reportDeliveredBindingFailure(q, task, latest, proof)
+	if lateFailure {
+		return false, nil
 	}
 	if !needsDecision && (latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || designStageExecution(latest)) {
 		return false, nil
@@ -2502,6 +2506,9 @@ func executionsPage(q *Request, f contract.ExecutionsListRequest) (contract.Exec
 		if r.EndAt.Valid {
 			e.EndedAt = optTime(&r.EndAt.Time)
 		}
+		if r.LateDeliveryFailure {
+			e.LateDeliveryFailure = ptr(true)
+		}
 		if e.State == contract.ExecutionStateFailed || e.State == contract.ExecutionStateCancelled {
 			e.Failure = executionFailure(deref(r.Problem), r.FailureDetail) // a succeeded run may carry a problem; it did not fail
 		}
@@ -2604,6 +2611,11 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		HeldBy: it.HeldBy, HeldByName: it.HeldByName,
 		CanControl: ptr(q.person != nil && !isViewer(q.person)),
 		Progress:   it.Progress, OpenQuestions: it.OpenQuestions, LatestResult: rawJSON(v.LatestResult)}
+	facts, err := taskOutcomes(q, []string{id})
+	if err != nil {
+		return none, err
+	}
+	d.OutcomeFacts = ptr(facts[id])
 	d.VisualStage, err = taskVisualStage(q, t)
 	if err != nil {
 		return none, err
@@ -2626,7 +2638,7 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	if missingReport {
 		d.CompletionReportMissing = ptr(true)
 	}
-	if t.State == db.TaskStateCompleted && deref(t.AcceptedBy) == deliveryActor {
+	if t.State == db.TaskStateCompleted && (deref(t.AcceptedBy) == deliveryActor || t.AcceptedAt == nil) {
 		seq, err := q.db().ProblemLatestSeqForCause(q.ctx(), deliveryGapCause(id))
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return none, err
@@ -2785,7 +2797,15 @@ func taskListRows(q *Request, sql string, p []any, err error) ([]contract.TaskRo
 		ids = append(ids, out[len(out)-1].Id)
 	}
 	stages, err := taskDeliveryStages(q, ids)
+	if err != nil {
+		return nil, err
+	}
+	facts, err := taskOutcomes(q, ids)
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
+		out[i].OutcomeFacts = ptr(facts[out[i].Id])
 		if s, ok := stages[out[i].Id]; ok {
 			out[i].Stage = &s
 		}
@@ -2954,6 +2974,13 @@ func init() {
 			} else if _, err := taskTransition(q, id, trig, ""); err != nil {
 				return none, err
 			}
+			if trig == "pause" {
+				if err := audit(q, "task:"+id, "pause", t.State, db.TaskStatePaused, auditExtra{
+					ProjectID: t.ProjectID, Reason: firstString(strings.TrimSpace(deref(r.Reason)), "Paused by request"),
+				}); err != nil {
+					return none, err
+				}
+			}
 			if trig == "resume" { // runs may have ended, a decision been withdrawn, or a linked PR delivered while paused
 				if _, err := settleTask(q, id, ""); err != nil {
 					return none, err
@@ -3089,8 +3116,17 @@ func init() {
 			return contract.TaskListReply{}, err
 		}
 		tasks := make([]contract.TaskListItem, 0, len(rs))
+		ids := make([]string, 0, len(rs))
 		for _, t := range rs {
 			tasks = append(tasks, taskItem(t.Task, t.ExecutionCount, t.ExecutionsByState, t.OpenQuestions))
+			ids = append(ids, t.Task.ID)
+		}
+		facts, err := taskOutcomes(q, ids)
+		if err != nil {
+			return contract.TaskListReply{}, err
+		}
+		for i := range tasks {
+			tasks[i].OutcomeFacts = ptr(facts[tasks[i].Id])
 		}
 		return contract.TaskListReply{Tasks: tasks}, nil
 	})

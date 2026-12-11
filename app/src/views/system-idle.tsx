@@ -56,7 +56,7 @@ export function hostFailures(runs: readonly RunnerRun[], now: number): Map<strin
   const out = new Map<string, Map<string, { cause: string; text: string; n: number; at: number }>>();
   const recovered = hostRecoveredAt(runs);
   for (const r of runs) {
-    if (r.state !== 'failed' || !r.hostId || !r.problem) continue;
+    if (r.state !== 'failed' || r.lateDeliveryFailure || !r.hostId || !r.problem) continue;
     const at = r.endedAt ?? r.lastSeenAt ?? r.startedAt ?? 0;
     if (now - at > HOUR || (r.startedAt ?? at) <= (recovered.get(r.hostId) ?? 0)) continue;
     const c = cause(r.problem);

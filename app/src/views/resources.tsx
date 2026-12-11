@@ -376,7 +376,7 @@ export function buildExecTree(executions: readonly ExecutionRow[]): TreeNode[] {
       return {
         id: e.id,
         name: labelOf(e),
-        note: (e.problem ? cause(e.problem).text : undefined) ?? (e.configRef && typeof e.configRef === 'object' && 'publicationAuthority' in e.configRef ? `Publication authority: ${String(e.configRef.publicationAuthority)} (configured role)` : e.sessionId ? 'session' : undefined),
+        note: (e.problem ? (e.lateDeliveryFailure ? 'Delivered, late error: ' : '') + cause(e.problem).text : undefined) ?? (e.configRef && typeof e.configRef === 'object' && 'publicationAuthority' in e.configRef ? `Publication authority: ${String(e.configRef.publicationAuthority)} (configured role)` : e.sessionId ? 'session' : undefined),
         state: execState(e.state),
         lastSeen: e.observation === 'unconfirmed' ? ms(e.lastSeenAt) ?? undefined : undefined,
         time: leafTime(e),
@@ -399,7 +399,7 @@ export function buildExecTree(executions: readonly ExecutionRow[]): TreeNode[] {
         return {
           id: e.id,
           name: labelOf(e),
-          note: e.problem ? cause(e.problem).text : undefined,
+          note: e.problem ? (e.lateDeliveryFailure ? 'Delivered, late error: ' : '') + cause(e.problem).text : undefined,
           state: st,
           lastSeen: e.observation === 'unconfirmed' ? ms(e.lastSeenAt) ?? undefined : undefined,
           time: leafTime(e),

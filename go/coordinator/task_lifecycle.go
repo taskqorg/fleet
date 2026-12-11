@@ -566,7 +566,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, err
 	}
-	bindingFailure, err := withdrawDeliveredBindingFailureCard(q, t, latest, proof)
+	lateFailure, err := withdrawLateDeliveryFailureCard(q, t, latest, proof)
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -630,7 +630,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			return "", time.Time{}, err
 		}
 		if taskDeliveryInstalled(pr) {
-			return decideDeliveredTask(q, now, t, e, proof, pr, latest, bindingFailure)
+			return decideDeliveredTask(q, now, t, e, proof, pr, lateFailure)
 		}
 	}
 	lease := expiredRecoveryLease(now, t, recovery, latest)
@@ -671,8 +671,8 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 				return settleExpiredRecovery(q, now, lease, t, latest, reviewEvidence)
 			}
 		}
-		disposition, due, err := decideDeliveredTask(q, now, t, e, proof, pr, latest, false)
-		if err != nil || !due.IsZero() || lease.IsZero() || taskDeliveryPending(contract.DeliveryStage(pr.Stage)) {
+		disposition, due, err := decideDeliveredTask(q, now, t, e, proof, pr, lateFailure)
+		if err != nil || lateFailure || !due.IsZero() || lease.IsZero() || taskDeliveryPending(contract.DeliveryStage(pr.Stage)) {
 			return disposition, due, err
 		}
 		return settleExpiredRecovery(q, now, lease, t, latest, "Inspect the retained delivery and remaining result requirements.")

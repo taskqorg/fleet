@@ -23,6 +23,7 @@ import { scopeIds, noProject, prefsRead, prefs } from '../prefs.ts';
 import type { SessionRow, QuestionRow, HomeBlocker, HomePausedProblem } from '../../../contracts/generated/ops.ts';
 import type { BotListItem } from '../../../contracts/generated/ops-bots.ts';
 import { botPicture, botColor, reasonLabel } from '../bot-view.ts';
+import { taskOutcomeLabel } from '../task-facts.ts';
 import { problemPath, problemPausedOwnerLabel } from './problem-signals.ts';
 
 /** Chromium's deferred fetch (Fetch spec, deferred fetching): the browser sends it when the page goes away. Not in TypeScript's DOM lib yet. */
@@ -33,12 +34,12 @@ const SessionView = lazy(() => import('./session.tsx'), { export: 'SessionView' 
 const TARGET_KEY = 'fleet:home-target';
 
 /** The card groups in attention order: a session is in the group of its state's word (registry `life`, OR-55). */
-type Group = 'waiting' | 'failed' | 'working' | 'queued';
+type Group = 'waiting' | 'failed' | 'working' | 'queued' | 'done';
 // A group's Conversations filter: Queued holds preparing sessions whose run has not started (lifeOfCard); Working also
 // holds sessions waiting on other work, not on this person.
 const groupStates = (id: Group): string[] =>
   id === 'queued' ? ['preparing'] : id === 'working' ? [...statesOf('session', ['working']), 'waiting'] : statesOf('session', [id]) as string[];
-const GROUPS = (['waiting', 'failed', 'working', 'queued'] as const).map(id => ({ id, ...states.life[id], states: groupStates(id) }));
+const GROUPS = (['waiting', 'failed', 'working', 'queued', 'done'] as const).map(id => ({ id, ...states.life[id], label: id === 'done' ? 'Delivered' : states.life[id].label, states: groupStates(id) }));
 /** Failed sessions that share a plain cause (OR-58): the cause, how many, their hosts. */
 type Cause = { id: string; text: string; n: number; hosts: string[] };
 /**
@@ -190,7 +191,7 @@ function HomePage() {
       const l = lifeOfCard(s);
       // Waiting for you holds only a question to this person (home.md); a session waiting on other work (its task, a
       // worker, a review) is in work, so it is Working, and its card still says what it waits for.
-      const group = mine.length ? 'waiting' : l === 'waiting' ? 'working' : GROUPS.find(g => g.id === l)?.id;
+      const group = mine.length ? 'waiting' : view.data?.taskOutcomes?.[s.id]?.state === 'delivered' ? 'done' : l === 'waiting' ? 'working' : GROUPS.find(g => g.id === l)?.id;
       if (!group) continue;
       // A bot's failed conversation is that bot's problem (run-failed:<bot>:<cause>), not a card here: Failed lists the
       // person's own sessions; an aggregated failure shows only as the pulse line's chip.
@@ -428,12 +429,14 @@ function HomePage() {
       );
     }
     const s = () => c().s!, w = createMemo(() => who(s(), botOf(s())));
+    const outcome = () => view.data?.taskOutcomes?.[s().id];
     return (
       <SessionCard
         name={w().name}
         project={s().projectId ?? undefined}
         avatar={w().avatar}
-        state={c().qs.length && s().state !== 'failed' ? 'waiting' : lifeOfCard(s())}
+        state={c().qs.length && s().state !== 'failed' ? 'waiting' : outcome()?.state === 'delivered' ? 'done' : lifeOfCard(s())}
+        stateLabel={taskOutcomeLabel(outcome(), outcome()?.paused ?? false)}
         now={(s().state === 'failed' ? failureOf().get(s().id)?.text : undefined) || s().now || (w().name === s().title ? 'No message yet' : s().title || 'No message yet')}
         facts={cardFacts(c())}
         question={question()}

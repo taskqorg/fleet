@@ -229,6 +229,36 @@ Every create reply includes up to three other visible open tasks in the same pro
 
 The [Fleet contract](../../fleet.md#task-states) defines the shared state meanings.
 
+### Delivery and proof
+
+The owner approved this task-state change on 2026-12-09 after reviewing the
+failed-task audit and directed Fleet to “create all of them at once”. The owner batch of 2026-12-10 clarified that a task is
+delivered when its change merges or its result is accepted.
+
+- Delivery records the observed change stage as not delivered, merged or
+  installed. Acceptance can establish delivery without a forge change.
+- Proof records proven, not yet proven or cannot be proven. A named evidence
+  gap explains why proof is missing. A later successful check clears the
+  mark when it proves the same delivery under the task's verification policy.
+- Lists and Home show Moving, Waiting for you, Delivered or Lost. Delivered
+  carries an unproven mark when proof is missing. An undelivered task is
+  Lost when its lifecycle ends in failure or cancellation. Human decisions
+  and pauses need attention. Other open work is Moving.
+- Historical reconciliation uses `complete_with_gap` after confirming merge
+  in the forge and installation in the release record. Keep the named gap
+  and report unconfirmed deliveries in the audit.
+- The daily summary reads one list of unattended tasks. It includes lost
+  failures without triage, pauses with actor and reason, and waits addressed
+  to a stopped bot.
+
+A failure after the merge or acceptance reads “delivered, late error:
+<cause>”. The run retains its failed state, cause and Bugsink link. Late
+errors count in execution history and are excluded from failure counts,
+run-health failure rates, the burst breaker and task-failure triage. They
+start no recovery.
+
+### Lifecycle transitions
+
 Show wait reasons and release conditions. Missing executors, environments, access or capacity keep unstarted tasks queued and show the prerequisite.
 
 An idle conversation does not prevent automatic worker start on an otherwise eligible queued task. Preserve existing or queued work and the linked Fleet designer reservation used by the attach-then-send flow.
@@ -257,7 +287,10 @@ Projects define operations and transition conditions; shared state meanings do n
 
 After execution failure, retain the error and follow project rules: continue automatically where safe and authorized, wait for a required decision, or mark the task failed when work ends without its result.
 
-Pause and cancellation prevent new steps. Show running operations and whether they can be stopped; cancellation requests their stop. Neither action proves immediate execution termination.
+Pause and cancellation prevent new steps. A paused task with live work shows
+“Paused; 1 run still working” or the corresponding count and offers Stop,
+which cancels the task. Cancellation requests the stop and the run remains
+visible until execution evidence confirms it.
 
 A host command issued before cancellation may already be in flight. Withhold further delivery of work for that execution, request stop on its owning host, and keep its last known state until execution evidence arrives.
 

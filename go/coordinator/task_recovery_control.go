@@ -42,6 +42,9 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if err := kitLock(q, DISPATCH); err != nil {
 		return out, err
 	}
+	if action == "complete_with_gap" && strings.HasPrefix(strings.ToUpper(r.Id), "T-") {
+		return completeHistoricalDelivery(q, strings.ToUpper(r.Id), reason)
+	}
 	p, err := problemFind(q, r.Id, "")
 	if err != nil {
 		return out, err
@@ -187,6 +190,65 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 		return out, err
 	}
 	p, err = q.db().ProblemGet(q.ctx(), p.ID)
+	if err == nil {
+		out.Problem = problemOut(q, p)
+	}
+	return out, err
+}
+
+// The historical control takes a task code because the failed task may never
+// have had a recovery Problem or triage question.
+func completeHistoricalDelivery(q *Request, code, reason string) (contract.ProblemRecoverReply, error) {
+	var out contract.ProblemRecoverReply
+	if q.person == nil || !q.person.Owner || q.agent != "" {
+		return out, fail(403, "Only the Fleet owner can reconcile a historical task")
+	}
+	codes, err := resolveCodes(q, []string{code})
+	if err != nil {
+		return out, err
+	}
+	id := codes[code].Id
+	if id == "" {
+		return out, errNotFound
+	}
+	if _, err := q.db().TaskRecoveryTaskLock(q.ctx(), id); err != nil {
+		return out, err
+	}
+	t, err := taskLoad(q, id)
+	if err != nil {
+		return out, err
+	}
+	if t.State == db.TaskStateFailed && t.AcceptedAt == nil {
+		active, err := q.db().TaskCancelLinkedExecutions(q.ctx(), db.TaskCancelLinkedExecutionsParams{TaskID: &id})
+		if err != nil {
+			return out, err
+		}
+		pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
+		if err != nil {
+			return out, err
+		}
+		if pending || len(active) > 0 {
+			return out, fail(409, "Task work is still pending")
+		}
+		plan, err := planHistoricalDeliveredGap(q, t, reason)
+		if err != nil {
+			return out, err
+		}
+		if err := completeDeliveredWithGap(q, t, plan); err != nil {
+			return out, err
+		}
+		if err := audit(q, "task:"+id, "recovery", db.TaskStateFailed, "complete_with_gap", auditExtra{ProjectID: t.ProjectID, Reason: reason}); err != nil {
+			return out, err
+		}
+	}
+	seq, err := q.db().ProblemLatestSeqForCause(q.ctx(), deliveryGapCause(id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, fail(409, "The task has no recorded historical delivery gap")
+	}
+	if err != nil {
+		return out, err
+	}
+	p, err := q.db().ProblemBySeq(q.ctx(), seq)
 	if err == nil {
 		out.Problem = problemOut(q, p)
 	}

@@ -3456,31 +3456,32 @@ func (v *RouteDecisionsRequest) Validate() error {
 
 // RunnerRun: Tool calls come as one row per caller (id calls:<parent, session or host:id>) with calls and failedCalls; other runs have them null. Times in ms since epoch; resource fields null when not measured. tokens: input + output + cache. cost: CostFigure figures (prices table), empty when nothing was used.
 type RunnerRun struct {
-	Attempt           *int64         `json:"attempt,omitempty"`
-	Calls             *int64         `json:"calls,omitempty"`
-	Cost              []CostFigure   `json:"cost"`
-	CpuMs             *float64       `json:"cpuMs"`
-	EndedAt           *float64       `json:"endedAt"`
-	FailedCalls       *int64         `json:"failedCalls,omitempty"`
-	Harness           *string        `json:"harness"`
-	HostId            *string        `json:"hostId"`
-	Id                string         `json:"id"`
-	Kind              string         `json:"kind"`
-	LastSeenAt        *float64       `json:"lastSeenAt"`
-	Model             *string        `json:"model"`
-	ParentExecutionId *string        `json:"parentExecutionId,omitempty"`
-	PeakMemoryBytes   *float64       `json:"peakMemoryBytes"`
-	Problem           *string        `json:"problem"`
-	SessionCode       *string        `json:"sessionCode,omitempty"`
-	SessionId         *string        `json:"sessionId"`
-	SessionTitle      *string        `json:"sessionTitle,omitempty"`
-	StartedAt         *float64       `json:"startedAt"`
-	State             ExecutionState `json:"state"`
-	TaskCode          *string        `json:"taskCode,omitempty"`
-	TaskId            *string        `json:"taskId"`
-	TaskTitle         *string        `json:"taskTitle"`
-	Tokens            *float64       `json:"tokens"`
-	WallMs            *float64       `json:"wallMs"`
+	Attempt             *int64         `json:"attempt,omitempty"`
+	Calls               *int64         `json:"calls,omitempty"`
+	Cost                []CostFigure   `json:"cost"`
+	CpuMs               *float64       `json:"cpuMs"`
+	EndedAt             *float64       `json:"endedAt"`
+	FailedCalls         *int64         `json:"failedCalls,omitempty"`
+	Harness             *string        `json:"harness"`
+	HostId              *string        `json:"hostId"`
+	Id                  string         `json:"id"`
+	Kind                string         `json:"kind"`
+	LastSeenAt          *float64       `json:"lastSeenAt"`
+	LateDeliveryFailure *bool          `json:"lateDeliveryFailure,omitempty"`
+	Model               *string        `json:"model"`
+	ParentExecutionId   *string        `json:"parentExecutionId,omitempty"`
+	PeakMemoryBytes     *float64       `json:"peakMemoryBytes"`
+	Problem             *string        `json:"problem"`
+	SessionCode         *string        `json:"sessionCode,omitempty"`
+	SessionId           *string        `json:"sessionId"`
+	SessionTitle        *string        `json:"sessionTitle,omitempty"`
+	StartedAt           *float64       `json:"startedAt"`
+	State               ExecutionState `json:"state"`
+	TaskCode            *string        `json:"taskCode,omitempty"`
+	TaskId              *string        `json:"taskId"`
+	TaskTitle           *string        `json:"taskTitle"`
+	Tokens              *float64       `json:"tokens"`
+	WallMs              *float64       `json:"wallMs"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

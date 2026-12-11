@@ -40,12 +40,13 @@ JOIN bot b ON b.id = s.bot_id AND b.tombstoned_at IS NULL
 JOIN bot_revision bs ON bs.bot_id = b.id AND bs.revision = b.revision
 LEFT JOIN problem gate ON gate.cause = 'problem:bot-launch:' || b.id AND gate.state = 'open'
 JOIN LATERAL (
- SELECT x.id, x.state, x.observation, x.problem, x.ended_at, x.data->>'automaticStop' AS automatic_stop
+ SELECT x.id, x.state, x.observation, x.problem, x.ended_at, x.data->>'automaticStop' AS automatic_stop,
+  (x.data @> '{"lateDeliveryFailure":true}') AS late_failure
  FROM execution x WHERE x.session_id = s.id AND x.kind = 'agent_run' AND x.tombstoned_at IS NULL
  ORDER BY x.seq DESC LIMIT 1
 ) e ON true
 WHERE s.bot_id IS NOT NULL AND s.archived_at IS NULL AND s.tombstoned_at IS NULL AND e.state = 'failed' AND e.ended_at > now() - interval '1 day'
-  AND e.automatic_stop IS DISTINCT FROM 'native_inactivity'
+  AND e.automatic_stop IS DISTINCT FROM 'native_inactivity' AND NOT e.late_failure
 GROUP BY 1, 2, 3, 4 ORDER BY 1, 3, 4
 `
 
@@ -89,6 +90,7 @@ const botRunRates = `-- name: BotRunRates :many
 WITH runs AS (
  SELECT e.bot_id, coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) AS at
  FROM execution e WHERE e.bot_id IS NOT NULL AND e.kind = 'agent_run'
+  AND NOT (e.state='failed' AND e.data @> '{"lateDeliveryFailure":true}')
   AND coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) > now() - interval '7 days'
 ), hours AS (SELECT bot_id, date_trunc('hour', at) AS h, count(*) AS n FROM runs WHERE at <= now() - make_interval(mins => $1::int) GROUP BY 1, 2)
 SELECT b.id, s.name, b.paused, coalesce(b.paused_by, '')::text AS paused_by, b.paused_at,
@@ -140,6 +142,7 @@ func (q *Queries) BotRunRates(ctx context.Context, windowMinutes int32) ([]BotRu
 
 const botRunsSince = `-- name: BotRunsSince :one
 SELECT count(*)::int FROM execution e WHERE e.bot_id = $1::text AND e.kind = 'agent_run'
+ AND NOT (e.state='failed' AND e.data @> '{"lateDeliveryFailure":true}')
  AND coalesce(to_timestamp((e.data->>'createdAt')::float8 / 1000), e.started_at, e.updated_at) > $2::timestamptz
 `
 

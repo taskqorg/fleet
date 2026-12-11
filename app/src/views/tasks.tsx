@@ -25,7 +25,7 @@ import { useListPage, ListPagePanel, type ListPage, type Frame } from '../list-p
 import { useItemId } from '../codes.ts';
 import { useOpPages } from '../op-pages.ts';
 import { SYSTEM_VIEWS } from '../system-views.ts';
-import { runWorkText, describeTaskFacts, isUnconfirmedActiveTask, parseMs as ms, TERMINAL_TASK_STATES as TERMINAL } from '../task-facts.ts';
+import { runWorkText, taskOutcomeLabel, describeTaskFacts, isUnconfirmedActiveTask, parseMs as ms, TERMINAL_TASK_STATES as TERMINAL } from '../task-facts.ts';
 import { RowSpend, useRowSpend, ScopedRollupBar, buildExecTree } from './resources.tsx';
 import { SwarmPanel, hasSwarmBoard, useSwarmBoard } from './swarm-panel.tsx';
 import { TaskQuestionContext, typedAnswer } from './task-question-context.tsx';
@@ -97,6 +97,9 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
           { label: 'Cancel', icon: 'circle-slash', danger: true, onClick: () => page.setConfirm(page.chosen.filter(t => !TERMINAL.includes(t.state as (typeof TERMINAL)[number]))), disabledReason: page.off ?? (page.chosen.some(t => !TERMINAL.includes(t.state as (typeof TERMINAL)[number])) ? undefined : 'None can cancel') },
         ]}
         menu={t => [
+          ...(canResume(t) && t.outcomeFacts?.activeRuns ? [
+            { label: 'Stop', icon: 'circle-slash' as const, disabledReason: page.off, onClick: () => page.setConfirm([t]) },
+          ] : []),
           ...(canResume(t) ? [{ label: t.pauseReason === 'held' ? 'Release' : 'Continue', icon: 'rotate-cw' as const, disabledReason: page.off, onClick: () => bulk('resume', [t]) }] : []),
           ...(canPause(t) ? [{ label: 'Pause', icon: 'pause' as const, disabledReason: page.off, onClick: () => bulk('pause', [t]) }] : []),
         ]}
@@ -126,8 +129,9 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
           return (
             <StateBadge
               family="task"
-              state={t().pauseReason === 'held' ? 'held' : t().state}
-              reason={t().waitReason ?? undefined}
+              state={t().outcomeFacts?.state === 'delivered' ? 'completed' : t().pauseReason === 'held' ? 'held' : t().state}
+              label={taskOutcomeLabel(t().outcomeFacts, t().state === 'paused')}
+              reason={t().outcomeFacts?.proofReason ?? t().waitReason ?? undefined}
               unconfirmed={unconfirmed()}
               lastSeen={unconfirmed() ? (ms(t().activeLastSeenAt) ?? undefined) : undefined}
               compact
@@ -243,9 +247,11 @@ function TasksSummary(props: { page: ListPage<TaskRow>; filtered: boolean; focus
  */
 function TaskFacts(props: { t: TaskRow; now: number; spend: JSX.Element; fences: { attempts?: number; work?: number } }) {
   const f = createMemo(() => describeTaskFacts(props.t, props.now));
-  const label = createMemo(() => states_.task[props.t.pauseReason === 'held' ? 'held' : props.t.state].label);
+  const outcome = () => taskOutcomeLabel(props.t.outcomeFacts, props.t.state === 'paused');
+  const label = () => outcome() ?? states_.task[props.t.pauseReason === 'held' ? 'held' : props.t.state].label;
   return (
     <RowFacts>
+      <Show when={outcome()}>{word => <span class="muted" data-tip={props.t.outcomeFacts?.proofReason}>{word()}</span>}</Show>
       <Show when={f().openQuestions > 0}>
         <span
           class="chip-age t-attention alert"
@@ -475,7 +481,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
         <Show when={causeOf(latestExecution()?.failure, latestExecution()?.problem)} keyed>
           {c => (
             <DetailSection title="Latest execution problem">
-              <ProblemRow title={c.text} code={c.long} severity="failure" facts="" actions={[]} />
+              <ProblemRow title={latestExecution()?.lateDeliveryFailure ? `Delivered, late error: ${c.text}` : c.text} code={c.long} severity={latestExecution()?.lateDeliveryFailure ? "warning" : "failure"} facts="" actions={[]} />
             </DetailSection>
           )}
         </Show>
@@ -539,6 +545,9 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
               }
             >
               <Button label={t()!.pauseReason === 'held' ? 'Release' : 'Continue'} icon="rotate-cw" busy={busy() === 'resume'} disabledReason={disabled()} onClick={() => act('resume')} />
+              <Show when={t()!.outcomeFacts?.activeRuns}>
+                <Button label="Stop" icon="circle-slash" busy={busy() === 'cancel'} disabledReason={disabled()} onClick={() => setConfirming(true)} />
+              </Show>
             </Show></Show>
           </header>
           <Show when={confirming()}>
@@ -555,7 +564,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
           <Show when={failure()}>{f => <ErrorBanner text={f()} />}</Show>
           <h2 class="detail-title">{t()!.title}<EntityCode code={t()!.code} id={t()!.id} kind="task" form="code" /></h2>
           <div class="state-line">
-            <StateBadge family="task" state={t()!.pauseReason === 'held' ? 'held' : t()!.state} unconfirmed={unconfirmed()} reason={t()!.waitReason ?? undefined} />
+            <StateBadge family="task" state={t()!.pauseReason === 'held' ? 'held' : t()!.state} label={taskOutcomeLabel(t()!.outcomeFacts, t()!.state === 'paused')} unconfirmed={unconfirmed()} reason={t()!.outcomeFacts?.proofReason ?? t()!.waitReason ?? undefined} />
             <Show when={t()!.pauseReason === 'held' && t()!.heldByName}>{who => <span class="muted">by {who()}</span>}</Show>
             <Show when={t()!.createdBy && !(t()!.pauseReason === 'held' && t()!.heldByName && t()!.heldBy === t()!.createdBy)}>
               <span class="muted">{t()!.pauseReason === 'held' ? 'created by' : 'by'} {actor(t()!.createdBy!)}</span>

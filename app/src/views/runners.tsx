@@ -93,7 +93,9 @@ export function Runners(props: { onClose?: () => void } = {}) {
                           }}>{title}</a> : <span class="title">{title}</span>}
                           {!conn && <EntityCode id={r.id} kind="execution" />}
                           {r.parentExecutionId && <EntityCode id={r.parentExecutionId} kind="execution" />}
-                          {r.problem && <span class="chip t-danger" data-tip={`${cause(r.problem).text} Code: ${r.problem}`} role="img" aria-label={cause(r.problem).text}><Icon name="triangle-alert" /></span>}
+                          {r.problem && (r.lateDeliveryFailure
+                            ? <span class="muted">Delivered, late error: {cause(r.problem).text}</span>
+                            : <span class="chip t-danger" data-tip={`${cause(r.problem).text} Code: ${r.problem}`} role="img" aria-label={cause(r.problem).text}><Icon name="triangle-alert" /></span>)}
                         </span>
                         <TimeStrip from={from()} to={now()} start={start()} end={end()} now={now()} state={r.state} label={`${r.state}, started ${age(start(), now()).long}`} />
                         <span class="rz">

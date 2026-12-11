@@ -223,6 +223,7 @@ WITH pick AS MATERIALIZED (
  ORDER BY (e.state IN ('preparing','running','waiting')) DESC,e.seq DESC LIMIT 500
 )
 SELECT e.id,e.kind::text AS kind,e.state::text AS state,e.host_id,e.harness,e.task_id,coalesce(t.title,'')::text AS title,t.code AS task_code,s.title AS session_title,s.code AS session_code,e.session_id,e.parent_execution_id,e.problem,
+ (e.state='failed' AND e.data @> '{"lateDeliveryFailure":true}')::boolean AS late_delivery_failure,
  (SELECT count(*) FROM execution a WHERE e.task_id IS NOT NULL AND a.task_id=e.task_id AND a.seq<=e.seq AND NOT (a.data ? 'resumeReplacedBy'))::bigint AS attempt,
  e.ended_at,e.last_seen_at,x.wall_ms,x.cpu_ms,x.peak_memory_bytes,
  (coalesce(e.data->>'connection','')||'/'||coalesce(e.data->>'tool',''))::text AS subject,x.connection_cost,
@@ -235,36 +236,37 @@ ORDER BY (e.state IN ('preparing','running','waiting')) DESC,e.seq DESC
 `
 
 type RunnerRunsRow struct {
-	ID                string
-	Kind              string
-	State             string
-	HostID            *string
-	Harness           *string
-	TaskID            *string
-	Title             string
-	TaskCode          *string
-	SessionTitle      *string
-	SessionCode       *string
-	SessionID         *string
-	ParentExecutionID *string
-	Problem           *string
-	Attempt           int64
-	EndedAt           *time.Time
-	LastSeenAt        *time.Time
-	WallMs            *int64
-	CpuMs             *int64
-	PeakMemoryBytes   *int64
-	Subject           string
-	ConnectionCost    []byte
-	BillingBasis      *string
-	Model             *string
-	AccountID         *string
-	IsApiConn         bool
-	TokensInput       *int64
-	TokensOutput      *int64
-	TokensCacheRead   *int64
-	TokensCacheWrite  *int64
-	At                *time.Time
+	ID                  string
+	Kind                string
+	State               string
+	HostID              *string
+	Harness             *string
+	TaskID              *string
+	Title               string
+	TaskCode            *string
+	SessionTitle        *string
+	SessionCode         *string
+	SessionID           *string
+	ParentExecutionID   *string
+	Problem             *string
+	LateDeliveryFailure bool
+	Attempt             int64
+	EndedAt             *time.Time
+	LastSeenAt          *time.Time
+	WallMs              *int64
+	CpuMs               *int64
+	PeakMemoryBytes     *int64
+	Subject             string
+	ConnectionCost      []byte
+	BillingBasis        *string
+	Model               *string
+	AccountID           *string
+	IsApiConn           bool
+	TokensInput         *int64
+	TokensOutput        *int64
+	TokensCacheRead     *int64
+	TokensCacheWrite    *int64
+	At                  *time.Time
 }
 
 // Runners screen (runners.go, docs/design-system/pages/runners.md). Each query repeats two expressions: when an execution
@@ -297,6 +299,7 @@ func (q *Queries) RunnerRuns(ctx context.Context) ([]RunnerRunsRow, error) {
 			&i.SessionID,
 			&i.ParentExecutionID,
 			&i.Problem,
+			&i.LateDeliveryFailure,
 			&i.Attempt,
 			&i.EndedAt,
 			&i.LastSeenAt,

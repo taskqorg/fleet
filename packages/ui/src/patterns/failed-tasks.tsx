@@ -20,13 +20,13 @@ export function FailedTasks(props: {
       <section class="home-group" aria-labelledby="failed-task-heading">
         <h2 id="failed-task-heading" class="failed-task-heading">
           <a href={props.href} onClick={event => open(event, props.href)}>
-            <Icon name="octagon-x" /> Failed tasks <span class="num">{props.total}</span><Icon name="chevron-right" />
+            <Icon name="octagon-x" /> Lost tasks <span class="num">{props.total}</span><Icon name="chevron-right" />
           </a>
         </h2>
         <ul class="failed-task-rows">
           <For each={props.rows} keyed={task => task.code}>{task => (
             <li class="failed-task-row">
-              <StateBadge family="task" state="failed" compact />
+              <StateBadge family="task" state="failed" label="Lost" compact />
               <div class="failed-task-copy">
                 <div class="failed-task-title">
                   <a href={props.taskHref(task())} onClick={event => open(event, props.taskHref(task()))}>{task().title}</a>

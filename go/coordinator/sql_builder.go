@@ -1022,7 +1022,13 @@ func sqlJSONTime(col string) string { return "(to_jsonb(" + col + ")#>>'{}')" }
 // Tasks (tasks.go task_page, taskMembership, taskSummary; nav_counts.go).
 
 // sqlTaskState: a task's list state; "held" is a paused task with pause_reason 'held' (fleet-pm-agent.md §4).
-const sqlTaskState = "(CASE WHEN t.state='paused' AND t.pause_reason='held' THEN 'held' ELSE t.state::text END)"
+const sqlTaskState = `(CASE
+ WHEN t.state='paused' AND t.pause_reason='held' THEN 'held'
+ WHEN t.state='failed' AND (t.accepted_at IS NOT NULL OR EXISTS (
+  SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id AND dr.project_id IS NOT DISTINCT FROM t.project_id
+   AND dr.proof->>'mergeSha' ~ '^[0-9a-f]{40}$' AND pg_input_is_valid(dr.proof->>'mergedAt','timestamp with time zone')
+ )) THEN 'completed'
+ ELSE t.state::text END)`
 
 type taskGroup struct {
 	sql     string
@@ -1086,7 +1092,7 @@ var taskSearchFields = map[string]string{"agent": "(SELECT last_agent FROM task_
 func taskWhere(f rowFilter, p *[]any, withState bool) ([]string, error) {
 	c := f.projectConds(p, "t.project_id", "", []string{})
 	if f.Untriaged {
-		c = append(c, `t.state='failed' AND EXISTS (SELECT 1 FROM question triage WHERE
+		c = append(c, sqlTaskState+`='failed' AND EXISTS (SELECT 1 FROM question triage WHERE
 			triage.task_id=t.id AND triage.state='open' AND triage.tombstoned_at IS NULL AND triage.data ? 'taskFailureTriage')`)
 	}
 	if withState {

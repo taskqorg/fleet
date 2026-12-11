@@ -155,8 +155,9 @@ SELECT id FROM question WHERE task_id= @task_id AND execution_id= @execution_id 
 -- Primary task work has no parent, or is an agent run whose parent agent run is not work of the same task:
 -- the director that started the worker (session_start with the task) from its own conversation.
 -- A run parented inside the task, a delegation, a pipeline's child and a step stay ancillary.
-SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed_by,project_id,coalesce(profile_id,data->'agentConfig'->>'id','')::text AS profile_id,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome FROM execution x
- WHERE x.task_id= @task_id AND x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND x.tombstoned_at IS NULL
+SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed_by,project_id,coalesce(profile_id,data->'agentConfig'->>'id','')::text AS profile_id,coalesce(data->>'automaticStop','')::text AS automatic_stop,coalesce(data->'report'->>'outcome','')::text AS outcome,
+ (x.state='failed' AND x.data @> '{"lateDeliveryFailure":true}')::boolean AS late_delivery_failure
+ FROM execution x WHERE x.task_id= @task_id AND x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND x.tombstoned_at IS NULL
  AND (sqlc.narg(execution_id)::text IS NULL OR x.id = sqlc.narg(execution_id))
  AND (sqlc.narg(session_id)::text IS NULL OR x.session_id = sqlc.narg(session_id))
  AND task_primary_attempt(x)
@@ -361,7 +362,8 @@ SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,v
   THEN to_timestamp(((data->>'finishedAt')::bigint/1000)::double precision)
    + ((data->>'finishedAt')::bigint%1000)*interval '1 millisecond' END END)::timestamptz AS end_at,
  definitions,(data->'report')::jsonb AS report,(data#>'{runHealth,work}')::jsonb AS run_work,system_actor,seq,(CASE WHEN problem='unknown:abandoned' AND starts_with(data->>'error','abandoned: reconciled (process_closed_')
- THEN data->>'error' ELSE '' END)::text AS failure_detail
+ THEN data->>'error' ELSE '' END)::text AS failure_detail,
+ (state='failed' AND data @> '{"lateDeliveryFailure":true}')::boolean AS late_delivery_failure
 FROM execution_observation execution
 WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
  AND (sqlc.narg(task_id)::text IS NULL OR task_id = sqlc.narg(task_id))
@@ -373,7 +375,7 @@ WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
  AND (NOT @problem::boolean OR problem IS NOT NULL)
  -- Needs you: tool calls are per-call gateway records (a dead key asks its own question). A step shows through its run
  -- when the run carries a problem. A binding problem holds only while the execution is open.
- AND (NOT @needs_you::boolean OR (problem IS NOT NULL AND problem NOT IN ('unknown:abandoned','cancelled') AND kind<>'tool_run'
+ AND (NOT @needs_you::boolean OR (NOT (state='failed' AND data @> '{"lateDeliveryFailure":true}') AND problem IS NOT NULL AND problem NOT IN ('unknown:abandoned','cancelled') AND kind<>'tool_run'
   AND NOT EXISTS (SELECT 1 FROM problem_dismissal x WHERE x.execution_id=execution.id)
   AND NOT (state IN ('succeeded','failed','cancelled') AND (problem LIKE 'unregistered host %' OR problem LIKE 'unregistered account %' OR problem LIKE 'no registered environment of project %'))
   AND NOT (kind='pipeline_step' AND EXISTS (SELECT 1 FROM execution r WHERE r.kind='pipeline_run' AND r.problem IS NOT NULL AND r.id=coalesce(execution.parent_execution_id,split_part(execution.id,':step:',1))))
@@ -458,7 +460,11 @@ SELECT result::jsonb FROM accepted_results ORDER BY position,row_id LIMIT 1;
 -- task_list: every task with its view, optionally of one project and in one list state (held: paused and held).
 SELECT sqlc.embed(t),v.execution_count,v.executions_by_state,v.open_questions FROM task t JOIN task_view v ON v.task_id=t.id
 WHERE (sqlc.narg(project_id)::text IS NULL OR t.project_id = sqlc.narg(project_id))
- AND (sqlc.narg(state)::text IS NULL OR (CASE WHEN t.state='paused' AND t.pause_reason='held' THEN 'held' ELSE t.state::text END) = sqlc.narg(state))
+ AND (sqlc.narg(state)::text IS NULL OR (CASE WHEN t.state='paused' AND t.pause_reason='held' THEN 'held'
+ WHEN t.state='failed' AND (t.accepted_at IS NOT NULL OR EXISTS (
+  SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id AND dr.project_id IS NOT DISTINCT FROM t.project_id
+   AND dr.proof->>'mergeSha' ~ '^[0-9a-f]{40}$' AND pg_input_is_valid(dr.proof->>'mergedAt','timestamp with time zone')
+ )) THEN 'completed' ELSE t.state::text END) = sqlc.narg(state))
 ORDER BY t.seq;
 
 -- name: TaskUpdateFields :exec
@@ -674,3 +680,55 @@ SELECT EXISTS (
     AND field = 'acceptance_refused'
     AND value->>'executionId' = @execution_id::text
 )::boolean;
+
+-- name: TaskOutcomeEvidence :many
+SELECT sqlc.embed(t), dr.proof, coalesce(dr.verification_key,'')::text AS verification_key,
+ coalesce(gap.data->>'reason','')::text AS gap_reason,
+ (SELECT count(*) FROM execution e WHERE (e.task_id=t.id OR (e.task_id IS NULL AND e.session_id IN (
+    SELECT s.id FROM session s WHERE s.task_id=t.id AND s.project_id IS NOT DISTINCT FROM t.project_id
+   ))) AND e.kind IN ('agent_run','pipeline_run','host_job')
+   AND e.state IN ('preparing','running') AND e.tombstoned_at IS NULL
+   AND NOT (e.data ? 'receiptHistoryOnly'))::bigint AS active_runs,
+ EXISTS (SELECT 1 FROM question q WHERE q.task_id=t.id AND q.state='open' AND q.tombstoned_at IS NULL
+  AND q.kind IN ('operator_decision','agent_question','acceptance','secret')
+  AND (lower(q.addressed_to)=lower(sqlc.arg(actor)::text)
+    OR (q.kind='acceptance' AND q.addressed_to IS NULL AND lower(t.directed_by)=lower(sqlc.arg(actor)::text))))::boolean AS waits_for_reader
+FROM task t
+LEFT JOIN task_delivery_result dr ON dr.task_id=t.id AND dr.project_id IS NOT DISTINCT FROM t.project_id
+LEFT JOIN LATERAL (
+ SELECT p.data FROM problem p WHERE p.cause='delivery-verification-gap:' || t.id
+ ORDER BY p.seq DESC LIMIT 1
+) gap ON true
+WHERE t.id=ANY(sqlc.arg(task_ids)::text[]);
+
+-- name: UnattendedTasks :many
+WITH scoped AS (
+ SELECT t.id, t.code, t.title, t.state_at, t.state, t.accepted_at, t.pause_reason,t.held_by FROM task t
+ WHERE t.tombstoned_at IS NULL AND (sqlc.narg(project_id)::text IS NULL OR t.project_id=sqlc.narg(project_id))
+), unattended AS (
+ SELECT t.id, t.code, t.title, t.state_at, 'paused'::text AS kind,
+  coalesce((SELECT a.payload->>'reason' FROM audit_log a WHERE a.target='task:'||t.id
+   AND a.field='pause' ORDER BY a.seq DESC LIMIT 1), t.pause_reason, 'Pause reason unavailable')::text AS reason,
+  coalesce((SELECT coalesce(a.on_behalf_of,a.actor) FROM audit_log a WHERE a.target='task:'||t.id
+   AND a.field='pause' ORDER BY a.seq DESC LIMIT 1), t.held_by, '')::text AS actor
+ FROM scoped t WHERE t.state='paused'
+  AND NOT EXISTS (SELECT 1 FROM execution e WHERE (e.task_id=t.id OR (e.task_id IS NULL AND e.session_id IN (
+    SELECT s.id FROM session s WHERE s.task_id=t.id AND s.project_id IS NOT DISTINCT FROM t.project_id
+   ))) AND e.kind IN ('agent_run','pipeline_run','host_job')
+   AND e.state IN ('preparing','running') AND NOT (e.data ? 'receiptHistoryOnly'))
+ UNION ALL
+ SELECT t.id, t.code, t.title, t.state_at, 'stopped_addressee', 'The question addressee is stopped',
+  coalesce((SELECT q.addressed_to FROM question q LEFT JOIN bot b ON q.addressed_to='bot:'||b.id
+   WHERE q.task_id=t.id AND q.state='open' AND q.tombstoned_at IS NULL AND q.addressed_to LIKE 'bot:%'
+   AND (b.id IS NULL OR b.paused OR b.tombstoned_at IS NOT NULL) ORDER BY q.seq LIMIT 1), '')::text
+ FROM scoped t WHERE t.state='waiting'
+ UNION ALL
+ SELECT t.id, t.code, t.title, t.state_at, 'lost', 'No triage question', ''
+ FROM scoped t WHERE t.state='failed' AND t.accepted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id AND dr.proof->>'mergeSha' ~ '^[0-9a-f]{40}$'
+   AND pg_input_is_valid(dr.proof->>'mergedAt','timestamp with time zone'))
+  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.task_id=t.id AND q.data ? 'taskFailureTriage' AND q.tombstoned_at IS NULL)
+)
+SELECT id, coalesce(code,'')::text AS code, title, kind, reason, actor FROM unattended
+WHERE kind <> 'stopped_addressee' OR actor <> ''
+ORDER BY state_at DESC, id;

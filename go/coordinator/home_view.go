@@ -101,9 +101,32 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 	if out.Sessions, err = sessionListRows(q, sql, p, err); err != nil {
 		return out, err
 	}
+	ids := make([]string, 0, len(out.Sessions))
+	for _, session := range out.Sessions {
+		ids = append(ids, session.Id)
+	}
+	links, err := q.db().HomeTaskLinks(q.ctx(), ids)
+	if err != nil {
+		return out, err
+	}
+	ids = ids[:0]
+	for _, link := range links {
+		ids = append(ids, link.TaskID)
+	}
+	facts, err := taskOutcomes(q, ids)
+	if err != nil {
+		return out, err
+	}
+	out.TaskOutcomes = make(map[string]contract.TaskOutcomeFacts, len(links))
+	for _, link := range links {
+		if fact, ok := facts[link.TaskID]; ok {
+			out.TaskOutcomes[link.SessionID] = fact
+		}
+	}
+
 	failed := []string{}
 	for _, s := range out.Sessions {
-		if s.State == "failed" {
+		if s.State == "failed" && out.TaskOutcomes[s.Id].State != "delivered" {
 			failed = append(failed, s.Id)
 		}
 	}

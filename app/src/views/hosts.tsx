@@ -622,7 +622,7 @@ function HostDetail(props: { host: HostRow; live: boolean; now: number; clockOff
       gauges={gauges()} problem={problemLine()} seen={h().lastSeenAt ?? undefined}
       day={runners.data ? `${dayRuns().length} runs · ${duration(active() / 1000).text}` : undefined}
       slots={hostSlots(h(), dayRuns(), props.onOpen)}
-      strip={runners.data ? { now: props.now, runs: dayRuns().filter(r => r.startedAt != null && props.now - r.startedAt < DAY).map(r => ({ start: r.startedAt!, end: r.endedAt, failed: r.state === 'failed' })) } : undefined} />
+      strip={runners.data ? { now: props.now, runs: dayRuns().filter(r => r.startedAt != null && props.now - r.startedAt < DAY).map(r => ({ start: r.startedAt!, end: r.endedAt, failed: r.state === 'failed' && !r.lateDeliveryFailure })) } : undefined} />
     <Show when={props.fullAccess}><HostHealth host={h().id} now={props.now} /></Show>
     <HostDiskCapacity reading={h().diskCapacity} now={props.now} clockOffsetMs={props.clockOffsetMs} />
     {/* Frame 2A: one line per kind, name and version; a version off its pin in attention with the pin beside it. */}

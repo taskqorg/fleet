@@ -1,3 +1,4 @@
+import type { TaskOutcomeFacts } from '../../contracts/generated/ops.ts';
 // Pure task row activity and duration-evidence derivation for Tasks (T-FLT-33).
 // Separates task age (first execution start) from current active execution evidence. A long run is judged against the
 // list's peers (work facts, peerFence), never against a fixed duration.
@@ -114,4 +115,16 @@ export function runWorkText(work: RunWork | null | undefined, now: number): stri
   const until = work.ended ? work.checkedAt : now;
   const elapsed = duration(Math.max(0, until - work.since) / 1000).long;
   return work.nothingDelivered ? `Nothing delivered after ${elapsed}` : `Nothing landed since start, ${elapsed}`;
+}
+
+export function taskOutcomeLabel(facts: TaskOutcomeFacts | undefined, paused: boolean) {
+  if (paused && facts?.activeRuns) {
+    return `Paused; ${facts.activeRuns} ${facts.activeRuns === 1 ? 'run still working' : 'runs still working'}`;
+  }
+  switch (facts?.state) {
+    case 'moving': return 'Moving';
+    case 'waiting_for_you': return paused ? 'Paused' : 'Waiting for you';
+    case 'delivered': return facts.proof === 'proven' ? 'Delivered' : 'Delivered (unproven)';
+    case 'lost': return 'Lost';
+  }
 }
