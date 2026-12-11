@@ -154,9 +154,10 @@ func TestDailySummaryViewAndTelegramParity(t *testing.T) {
 	waitingTask := newID()
 	botID := newID()
 	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision,memory_revision,paused)
-		VALUES ($1,'fleet',$2,1,0,true)`, botID, testOwnerEmail)
+		VALUES ($1,'fleet',$2,1,0,false)`, botID, testOwnerEmail)
 	lifecycleSQL(t, e, `INSERT INTO bot_revision (bot_id,revision,name,purpose,profile_id,instructions,soul,schedule_time,schedule_zone,wake_on_needs_you,created_at,duty)
 		VALUES ($1,1,'Report Bot','Reports','pm','','','','UTC',false,$2,'{}')`, botID, now)
+	lifecycleSQL(t, e, `UPDATE bot SET tombstoned_at=$2 WHERE id=$1`, botID, now)
 	lifecycleSQL(t, e, `INSERT INTO task (id,code,project_id,title,state,priority,completion_requirements,state_at,created_at,updated_at)
 		VALUES ($1,'T-FLT-201','fleet','Rebuild dashboard','failed','normal','{}',$2,$2,$2),
 		       ($3,'T-FLT-202','fleet','Migrate alerts','paused','normal','{}',$2,$2,$2),

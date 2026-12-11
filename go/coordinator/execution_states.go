@@ -116,8 +116,8 @@ func executionTransition(q *Request, id string, ev executionEvent) (bool, error)
 	}
 	var lateFailure bool
 	if ev.To == "failed" && cur.Kind != db.ExecutionKindToolRun {
-		lateFailure, err = q.db().ExecutionMarkLateDeliveryFailure(q.ctx(), id)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		lateFailure, err = markExecutionLateFailure(q, id)
+		if err != nil {
 			return false, err
 		}
 	}

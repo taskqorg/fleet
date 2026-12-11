@@ -37,8 +37,8 @@ func recordTaskFailure(q *Request, t db.Task, reason string) error {
 		return err
 	}
 	if last.State == db.ExecutionStateFailed {
-		late, err := q.db().ExecutionMarkLateDeliveryFailure(q.ctx(), last.ID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		late, err := markExecutionLateFailure(q, last.ID)
+		if err != nil {
 			return err
 		}
 		if late {

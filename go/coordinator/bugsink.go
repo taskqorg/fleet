@@ -405,6 +405,9 @@ func bugsinkAlertSecret() string {
 	return strings.TrimSpace(string(b))
 }
 
+// This diagnostic is linked from the retained execution. It has no recovery action.
+const lateDeliveryDiagnosticTitle = "Execution failed after task delivery"
+
 // bugsinkAlert: Bugsink's custom webhook (bugsink.com/docs/alerts-custom-webhook): the issue's canonical API fields plus
 // project_name and alert_reason NEW, REGRESSED, UNMUTED or TEST. Bugsink signs nothing, so the secret is the last path
 // segment; the route is reached on PDS18's loopback only (Caddy sends no unauthenticated request to it).
@@ -447,6 +450,10 @@ func (a *App) bugsinkAlert(w http.ResponseWriter, r *http.Request) {
 	}
 	if !bugsinkIssueID.MatchString(p.ID) {
 		writeError(w, fail(400, "Invalid issue id"))
+		return
+	}
+	if p.Title == lateDeliveryDiagnosticTitle || p.CalculatedValue == lateDeliveryDiagnosticTitle {
+		reply(bugsinkAlertReply{OK: true, Asked: ptr(false)})
 		return
 	}
 	name := p.ProjectName

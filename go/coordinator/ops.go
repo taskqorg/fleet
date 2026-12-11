@@ -55,6 +55,13 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 			return nil, err
 		}
 	}
+	if name == "problem_recover" && jsonPathString(b, "action") == "complete_with_gap" &&
+		strings.HasPrefix(strings.ToUpper(jsonPathString(b, "id")), "T-") &&
+		strings.TrimSpace(jsonPathString(b, "prUrl")) != "" {
+		if err := prepareHistoricalRecovery(&sub, rc); err != nil {
+			return nil, err
+		}
+	}
 	var out any
 	run := func(sub *Request) error {
 		err := authorizeOp(sub, name)

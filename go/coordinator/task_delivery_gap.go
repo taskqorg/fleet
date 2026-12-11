@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -140,6 +141,113 @@ func planHistoricalDeliveredGap(q *Request, t db.Task, reason string) (delivered
 	}
 	return deliveredGap{delivery: pr, check: check,
 		key: key, gap: contract.LiveCheckGapUnavailableEvidence, detail: reason}, nil
+}
+
+// An exact PR can recover an older session-linked delivery outside the rolling forge snapshot.
+func historicalFleetInstallation(q *Request, t db.Task, prURL string) (deliveryMergedPR, error) {
+	var none deliveryMergedPR
+	const prefix = "https://github.com/" + githubPublicRepo + "/pull/"
+	number, err := strconv.ParseInt(strings.TrimPrefix(prURL, prefix), 10, 64)
+	if err != nil || number <= 0 || prURL != prefix+strconv.FormatInt(number, 10) {
+		return none, fail(400, "Expected a canonical Fleet pull request URL")
+	}
+	projectID := deref(t.ProjectID)
+	policy := deliveryPolicyForProject(q, projectID)
+	if !deliveryRepositoryAllowed(policy, deliveryMergedPR{Repo: githubPublicRepo, URL: prURL}) {
+		return none, errAcceptanceDeliveryProof
+	}
+	raw, err := q.db().EntDeliveryPr(q.ctx(), number)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, errAcceptanceDeliveryProof
+	}
+	if err != nil {
+		return none, err
+	}
+	var history contract.DeliveryPr
+	if err := json.Unmarshal(raw, &history); err != nil {
+		return none, err
+	}
+	tag := deref(history.Release)
+	if history.Url != prURL || history.Number != number || !deliveryReleaseTag(tag) || !validCommitSHA(history.MergeSha) {
+		return none, errAcceptanceDeliveryProof
+	}
+	raw, err = q.db().EntDeliveryRelease(q.ctx(), tag)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, errAcceptanceDeliveryProof
+	}
+	if err != nil {
+		return none, err
+	}
+	var release contract.DeliveryRelease
+	if err := json.Unmarshal(raw, &release); err != nil {
+		return none, err
+	}
+	target, observed := "coordinator", release.Installed["coordinator"]
+	if uiOnlyRelease(tag) {
+		target, observed = "site", deref(release.UiOnSite)
+	}
+	installed, installErr := time.Parse(time.RFC3339, observed)
+	merged, mergeErr := time.Parse(time.RFC3339, history.Merged)
+	if installErr != nil || mergeErr != nil || installed.Before(merged) || merged.Before(t.CreatedAt) ||
+		!merged.Before(historicalDeliverySnapshot) || !validCommitSHA(release.Target) {
+		return none, errAcceptanceDeliveryProof
+	}
+	owner, repo, _ := strings.Cut(githubPublicRepo, "/")
+	raw, _, err = githubRead(q.baseCtx(), q.app, projectID, "pull_get", map[string]string{
+		"owner": owner, "repo": repo, "number": strconv.FormatInt(number, 10),
+	})
+	if err != nil {
+		return none, err
+	}
+	var pull ghPull
+	if err := json.Unmarshal(raw, &pull); err != nil {
+		return none, err
+	}
+	forgeMerged, err := time.Parse(time.RFC3339, deref(pull.MergedAt))
+	if err != nil || !forgeMerged.Equal(merged) || pull.URL != prURL || pull.Number != number ||
+		!strings.EqualFold(pull.Base.Repo.FullName, githubPublicRepo) || pull.Base.Ref != "main" ||
+		pull.MergeSHA != history.MergeSha || !validCommitSHA(pull.Head.SHA) {
+		return none, errAcceptanceDeliveryProof
+	}
+	pr := deliveryMergedPR{Repo: githubPublicRepo, Number: number, URL: prURL, Branch: pull.Head.Ref,
+		HeadSHA: pull.Head.SHA, MergeSHA: pull.MergeSHA, OpenedAt: pull.CreatedAt, MergedAt: forgeMerged.Format(time.RFC3339),
+		Stage: string(contract.DeliveryStageInstalled), Release: tag, ReleaseTarget: release.Target,
+		DeliveredAt: installed.Format(time.RFC3339), Delivered: true, ReleaseCovered: true,
+		InstalledOn: []taskDeliveryHostProof{{Target: target, Version: releaseVersionOf(tag)}},
+	}
+	covered, err := fleetReleaseContains(q.baseCtx(), q.app, projectID, pr.MergeSHA, pr.ReleaseTarget)
+	if err != nil {
+		return none, err
+	}
+	if !covered {
+		return none, errAcceptanceDeliveryProof
+	}
+	return pr, nil
+}
+
+func checkHistoricalTaskMatch(q *Request, t db.Task, pr deliveryMergedPR) error {
+	sessions, err := q.db().TaskDeliverySessions(q.ctx(), []string{t.ID})
+	if err != nil {
+		return err
+	}
+	var sessionIDs []string
+	for _, session := range sessions {
+		if session.TaskID == t.ID || session.TaskID == "" && len(session.ExecTaskIds) == 1 && session.ExecTaskIds[0] == t.ID {
+			sessionIDs = append(sessionIDs, session.SessionID)
+		}
+	}
+	refs, err := q.db().TaskDeliveryForgeRefs(q.ctx(), []string{t.ID})
+	if err != nil {
+		return err
+	}
+	_, matched := matchTaskDeliveredPR(db.TaskDeliveryCandidatesRow{
+		ID: t.ID, CreatedAt: t.CreatedAt, CompletionRequirements: t.CompletionRequirements,
+		ResultDestination: deref(t.ResultDestination),
+	}, deliveryPolicyForProject(q, deref(t.ProjectID)), sessionIDs, refs, []deliveryMergedPR{pr})
+	if !matched {
+		return errAcceptanceDeliveryProof
+	}
+	return nil
 }
 
 func checkHistoricalFleetInstall(q *Request, pr deliveryMergedPR) error {

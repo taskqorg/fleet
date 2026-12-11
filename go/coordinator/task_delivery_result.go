@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"fleet/coordinator/db"
+	"fleet/errtrack"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -65,7 +67,17 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 	if len(candidates) == 0 {
 		return nil
 	}
-	matches, err := findTaskDeliveryMatches(q, candidates)
+	var closedSince *time.Time
+	for _, candidate := range candidates {
+		if !deliveryHasMerge(candidate) {
+			continue
+		}
+		merged, _ := time.Parse(time.RFC3339, candidate.MergedAt)
+		if closedSince == nil || merged.Before(*closedSince) {
+			closedSince = &merged
+		}
+	}
+	matches, err := taskDeliveryMatches(q, candidates, closedSince)
 	if err != nil {
 		return err
 	}
@@ -83,8 +95,8 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 			return err
 		}
 		pr := applyGitLabInstallation(deployments[match.projectID], match.pr, repo.gitLabInstalls[match.projectID][match.pr.MergeSHA])
-		if t.State == db.TaskStateFailed {
-			if taskDeliveryInstalled(pr) {
+		if t.State == db.TaskStateFailed || t.State == db.TaskStateCompleted || t.State == db.TaskStateCancelled {
+			if deliveryHasMerge(pr) {
 				if err := retainTaskDelivery(q, t, pr); err != nil {
 					return err
 				}
@@ -100,6 +112,11 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 		}
 	}
 	return nil
+}
+
+func deliveryHasMerge(pr deliveryMergedPR) bool {
+	_, err := time.Parse(time.RFC3339, pr.MergedAt)
+	return err == nil && validCommitSHA(pr.MergeSHA) && validCommitSHA(pr.HeadSHA)
 }
 
 func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
@@ -121,6 +138,10 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 		if err != nil {
 			return err
 		}
+	}
+	if deliveryHasMerge(old) && old.Stage != "ambiguous" &&
+		(t.State == db.TaskStateCompleted || t.State == db.TaskStateCancelled || taskDeliveryInstalled(old) && pr.Stage == "ambiguous") {
+		return reconcileLateDeliveryFailures(q, t)
 	}
 	if strings.EqualFold(pr.Repo, githubPublicRepo) && (!pr.ReleaseCovered ||
 		!validCommitSHA(pr.ReleaseTarget) || len(pr.InstalledOn) == 0) {
@@ -167,8 +188,13 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 	if err != nil {
 		return err
 	}
-	if t.State == db.TaskStateFailed {
-		return nil // The historical operator transition owns relabeling and gap records.
+	if deliveryHasMerge(pr) && pr.Stage != "ambiguous" {
+		if err := reconcileLateDeliveryFailures(q, t); err != nil {
+			return err
+		}
+	}
+	if t.State == db.TaskStateFailed || t.State == db.TaskStateCompleted || t.State == db.TaskStateCancelled {
+		return nil // Historical reconciliation owns the explicit lifecycle transition.
 	}
 	if pr.Delivered && t.Code != nil && t.ProjectID != nil {
 		if !landing.Delivered {
@@ -639,7 +665,7 @@ func taskDeliveredBeforeFailure(t db.Task, run db.TaskAcceptanceExecutionRow, pr
 	if t.AcceptedAt != nil && t.AcceptedAt.Before(*run.EndedAt) {
 		return true
 	}
-	if proof.TaskID != t.ID || deref(proof.ProjectID) != deref(t.ProjectID) ||
+	if proof.TaskID != t.ID || deref(proof.ProjectID) != deref(t.ProjectID) || pr.Stage == "ambiguous" ||
 		!validCommitSHA(pr.MergeSHA) || !validCommitSHA(pr.HeadSHA) || pr.Number <= 0 ||
 		!deliveryRepositoryAllowed(policy, pr) {
 		return false
@@ -683,7 +709,7 @@ func withdrawLateDeliveryFailureCard(q *Request, t db.Task, run db.TaskAcceptanc
 	if err != nil || !taskDeliveredBeforeFailure(t, run, proof, pr, deliveryPolicyForProject(q, deref(t.ProjectID))) {
 		return false, err
 	}
-	if _, err := q.db().ExecutionMarkLateDeliveryFailure(q.ctx(), run.ID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if _, err := markExecutionLateFailure(q, run.ID); err != nil {
 		return false, err
 	}
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
@@ -694,38 +720,88 @@ func withdrawLateDeliveryFailureCard(q *Request, t db.Task, run db.TaskAcceptanc
 	if err != nil || reply {
 		return false, err
 	}
-	ids, err := q.db().TaskBindingFailureQuestions(q.ctx(), db.TaskBindingFailureQuestionsParams{TaskID: &t.ID, ExecutionID: &run.ID})
-	if err != nil {
-		return false, err
+	return true, withdrawLateFailureQuestions(q, t, []string{run.ID})
+}
+
+func lateDeliveryEventID(executionID string) string {
+	id := sha256.Sum256([]byte("fleet:late-delivery:" + executionID))
+	return hex.EncodeToString(id[:16])
+}
+
+func lateDeliveryEventURL(executionID string) string {
+	id := lateDeliveryEventID(executionID)
+	// Sentry sends 32 hex digits. Bugsink's event route accepts a dashed UUID.
+	return bugsinkURL() + "/issues/event/" + id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:] + "/"
+}
+
+func markExecutionLateFailure(q *Request, id string) (bool, error) {
+	ids, err := markLateDeliveryFailures(q, &id, nil)
+	if err != nil || len(ids) > 0 {
+		return len(ids) > 0, err
 	}
-	reason := "The task was delivered before this execution failed."
-	withdrawal := jsonBytes(struct {
-		Reason string `json:"reason"`
-		Actor  string `json:"actor"`
-		At     int64  `json:"at"`
-	}{reason, "fleet", nowMs()})
-	for _, id := range ids {
-		moved, err := questionTransition(q, id, questionEvent{To: "withdrawn", Withdrawal: withdrawal})
-		if err != nil {
-			return false, err
+	return q.db().ExecutionIsLateDeliveryFailure(q.ctx(), id)
+}
+
+func markLateDeliveryFailures(q *Request, executionID, taskID *string) ([]string, error) {
+	diagnostics := errtrack.Enabled()
+	rows, err := q.db().ExecutionMarkLateDeliveryFailures(q.ctx(), db.ExecutionMarkLateDeliveryFailuresParams{
+		ExecutionID: executionID, TaskID: taskID, Diagnostics: diagnostics,
+	})
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		ids = append(ids, row.ID)
+		if diagnostics && row.NewDiagnostic {
+			afterCommit(q, func() {
+				errtrack.CaptureDiagnostic(lateDeliveryEventID(row.ID), lateDeliveryDiagnosticTitle, map[string]string{"execution": row.ID})
+			})
 		}
-		if moved {
-			if err := audit(q, "question:"+id, "state", "open", "withdrawn", auditExtra{ProjectID: t.ProjectID, Reason: reason}); err != nil {
-				return false, err
-			}
+	}
+	return ids, nil
+}
+
+func reconcileLateDeliveryFailures(q *Request, t db.Task) error {
+	ids, err := markLateDeliveryFailures(q, nil, &t.ID)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	if err := withdrawLateFailureQuestions(q, t, ids); err != nil {
+		return err
+	}
+	launchProblems, err := q.db().LateDeliveryLaunchProblems(q.ctx(), db.LateDeliveryLaunchProblemsParams{
+		ProjectID: t.ProjectID, ExecutionIds: ids,
+	})
+	if err != nil {
+		return err
+	}
+	return problemsCloseIDs(q, launchProblems, "cleared")
+}
+
+func withdrawLateFailureQuestions(q *Request, t db.Task, runs []string) error {
+	ids, err := q.db().TaskLateFailureQuestions(q.ctx(), db.TaskLateFailureQuestionsParams{
+		TaskID: &t.ID, ExecutionIds: runs,
+	})
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := withdrawLifecycleDecision(q, id, t.ProjectID, "The task was delivered before this execution failed."); err != nil {
+			return err
 		}
 	}
 	recovery, err := q.db().TaskRecoveryProblems(q.ctx(), t.ID)
 	if err != nil {
-		return false, err
+		return err
 	}
 	var obsolete []string
 	for _, problem := range recovery {
-		if problem.ExecutionID == run.ID && problem.QuestionID == nil {
+		if slices.Contains(runs, problem.ExecutionID) && (problem.QuestionID == nil || slices.Contains(ids, *problem.QuestionID)) {
 			obsolete = append(obsolete, problem.ID)
 		}
 	}
-	return true, problemsCloseIDs(q, obsolete, "cleared")
+	return problemsCloseIDs(q, obsolete, "cleared")
 }
 
 func eligibleTaskResult(q *Request, taskID string, earlier, pending, requireReport bool, delivery *deliveryMergedPR) (taskAcceptanceResult, error) {

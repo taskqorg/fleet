@@ -395,9 +395,9 @@ function TaskDetail(props: { id: string; onClose: () => void; onStopped: () => P
   const answers = useAnswers(tDoc.reload);
   let stopOpener: HTMLElement | undefined;
   let detailElement: HTMLElement | undefined;
-  const [stop, setStop] = createSignal(false, { ownedWrite: true });
+  const [stop, setStop] = createSignal<number | undefined>(undefined, { ownedWrite: true });
   const closeStop = (committed = false) => {
-    setStop(false);
+    setStop(undefined);
     requestAnimationFrame(() => {
       const target = !committed && stopOpener?.isConnected ? stopOpener : detailElement;
       target?.focus({ preventScroll: true });
@@ -409,6 +409,7 @@ function TaskDetail(props: { id: string; onClose: () => void; onStopped: () => P
     () => props.id,
     () => {
       setTab(resultImageReturnPending() ? 'results' : 'details');
+      setStop(undefined);
       setBusy(null);
       setFailure(null);
       setConfirming(false);
@@ -452,7 +453,7 @@ function TaskDetail(props: { id: string; onClose: () => void; onStopped: () => P
   const openQs = createMemo(() => (t()?.questions ?? []).filter(q => q.state === 'open'));
   const nodes = createMemo<TreeNode[]>(() => buildExecTree(t()?.executions ?? []));
   const openableRuns = createMemo(() => new Map(t()?.executions
-    .filter(e => e.kind === 'agent_run' || e.kind === 'host_job').map(e => [e.id, e])));
+    .filter(e => e.kind === 'agent_run' || e.kind === 'host_job' || e.lateDeliveryFailure).map(e => [e.id, e])));
   const disabled = () => (off() ? 'offline' : undefined);
   const latestExecution = createMemo(() => t()?.executions.findLast(e => e.kind !== 'child_agent')); // task_get preserves execution sequence.
   const unconfirmed = createMemo(() => {
@@ -614,12 +615,12 @@ function TaskDetail(props: { id: string; onClose: () => void; onStopped: () => P
             >
               <Button label={t()!.pauseReason === 'held' ? 'Release' : 'Continue'} icon="rotate-cw" busy={busy() === 'resume'} disabledReason={disabled()} onClick={() => act('resume')} />
               <Show when={t()!.outcomeFacts?.activeRuns}>
-                <Button label="Stop" icon="circle-slash" cls="task-stop-trigger" kind="danger" expanded={stop()} busy={busy() === 'cancel'} disabledReason={disabled()}
-                  onClick={event => { stopOpener = event.currentTarget as HTMLElement; setStop(true); }} />
+                <Button label="Stop" icon="circle-slash" cls="task-stop-trigger" kind="danger" expanded={stop() !== undefined} busy={busy() === 'cancel'} disabledReason={disabled()}
+                  onClick={event => { stopOpener = event.currentTarget as HTMLElement; setStop(t()!.outcomeFacts?.activeRuns); }} />
               </Show>
             </Show></Show>
           </header>
-          <Show when={stop() && t()!.outcomeFacts?.activeRuns}>
+          <Show when={stop()}>
             {count => <StopWorkCard title={t()!.title} count={count()} pending={busy() === 'cancel'}
               onKeep={() => closeStop()} onStop={() => { if (!off() && !busy()) void act('cancel', count()); }} />}
           </Show>

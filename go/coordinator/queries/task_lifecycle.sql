@@ -618,11 +618,6 @@ FROM question q LEFT JOIN execution e ON e.id=q.execution_id AND e.task_id=q.tas
 WHERE q.task_id=$1 AND q.state='open' AND task_recovery_question_cause(q.kind::text,q.asked_by,q.data) IS NOT NULL
 ORDER BY q.seq;
 
--- name: TaskBindingFailureQuestions :many
-SELECT id FROM question WHERE task_id=sqlc.arg(task_id) AND execution_id=sqlc.arg(execution_id)
- AND state='open' AND kind='operator_decision' AND asked_by='fleet' AND data->>'idle'='true'
- AND NOT (data ? 'taskRecovery') AND options='["fail task"]'::jsonb ORDER BY seq;
-
 -- name: TaskRecoveryProblemFind :one
 SELECT seq,owner_bot_id,text FROM problem WHERE state='open' AND source='task-recovery'
  AND data->>'taskId'=sqlc.arg(task_id)::text
@@ -890,3 +885,12 @@ ORDER BY t.id;
 -- name: TaskOpenFailureTriage :many
 SELECT id FROM question WHERE task_id=$1 AND state='open' AND tombstoned_at IS NULL
  AND data ? 'taskFailureTriage' ORDER BY seq;
+
+
+-- name: TaskLateFailureQuestions :many
+SELECT id FROM question WHERE task_id=sqlc.arg(task_id) AND execution_id=ANY(sqlc.arg(execution_ids)::text[])
+ AND state='open' AND tombstoned_at IS NULL AND (
+  data ? 'taskFailureTriage' OR (
+   kind='operator_decision' AND asked_by='fleet' AND data->>'idle'='true'
+   AND NOT (data ? 'taskRecovery') AND options='["fail task"]'::jsonb))
+ORDER BY seq;

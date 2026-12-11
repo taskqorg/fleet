@@ -349,7 +349,8 @@ FROM delivery_pr WHERE project_id= @project_id AND tombstoned_at IS NULL AND num
 -- or anything else (none); projects and excluded as in TaskQuestions. A pipeline step's end is its typed column or
 -- the millisecond end older steps kept in data (never inferred from duration, updated_at or the clock; bounds keep the
 -- timestamp representable, nested CASE protects casts of malformed legacy JSON).
-SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,variant,parent_execution_id,session_id,account_id,host_id,
+SELECT id,kind,state,observation,last_seen_at,project_id,coalesce(task_id, CASE WHEN state='failed' AND data @> '{"lateDeliveryFailure":true}'
+ THEN data->>'lateDeliveryTaskId' END, '')::text AS task_id,experiment_id,variant,parent_execution_id,session_id,account_id,host_id,
  environment_id,harness,harness_version,model,config_ref,problem,started_at,
  (CASE WHEN kind<>'pipeline_step' THEN ended_at
  WHEN state NOT IN ('succeeded','failed','cancelled') THEN NULL
@@ -361,10 +362,12 @@ SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,v
    + ((data->>'finishedAt')::bigint%1000)*interval '1 millisecond' END END)::timestamptz AS end_at,
  definitions,(data->'report')::jsonb AS report,(data#>'{runHealth,work}')::jsonb AS run_work,system_actor,seq,(CASE WHEN problem='unknown:abandoned' AND starts_with(data->>'error','abandoned: reconciled (process_closed_')
  THEN data->>'error' ELSE '' END)::text AS failure_detail,
- (state='failed' AND data @> '{"lateDeliveryFailure":true}')::boolean AS late_delivery_failure
+ (state='failed' AND data @> '{"lateDeliveryFailure":true}')::boolean AS late_delivery_failure,
+ (data @> '{"lateDeliveryDiagnostic":true}')::boolean AS late_delivery_diagnostic
 FROM execution_observation execution
 WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
- AND (sqlc.narg(task_id)::text IS NULL OR task_id = sqlc.narg(task_id))
+ AND (sqlc.narg(task_id)::text IS NULL OR task_id = sqlc.narg(task_id)
+  OR (state='failed' AND data @> '{"lateDeliveryFailure":true}' AND data->>'lateDeliveryTaskId'=sqlc.narg(task_id)))
  AND (sqlc.narg(project_id)::text IS NULL OR project_id = sqlc.narg(project_id))
  AND (sqlc.narg(parent_execution_id)::text IS NULL OR parent_execution_id = sqlc.narg(parent_execution_id))
  AND (sqlc.narg(session_id)::text IS NULL OR session_id = sqlc.narg(session_id))
@@ -579,10 +582,12 @@ SELECT id,coalesce(code,'')::text AS code,coalesce(project_id,'')::text AS proje
  coalesce(expected_outcome,'')::text AS expected_outcome,state::text AS state,
  completion_requirements,coalesce(result_destination,'')::text AS result_destination,created_at
 FROM task
-WHERE (state IN ('queued','in_progress','waiting','paused') OR (state='failed' AND NOT EXISTS (
- SELECT 1 FROM task_delivery_result d WHERE d.task_id=task.id AND d.proof->>'delivered'='true'
-)))
- AND accepted_at IS NULL AND tombstoned_at IS NULL
+WHERE (
+ (accepted_at IS NULL AND (state IN ('queued','in_progress','waiting','paused') OR (state='failed' AND NOT EXISTS (
+  SELECT 1 FROM task_delivery_result d WHERE d.task_id=task.id AND d.proof->>'delivered'='true'
+ ))))
+ OR (state IN ('completed','cancelled','failed') AND state_at >= sqlc.narg(closed_since)::timestamptz)
+) AND tombstoned_at IS NULL
 ORDER BY created_at;
 
 -- name: TaskDeliverySessions :many

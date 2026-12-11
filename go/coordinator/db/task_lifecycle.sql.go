@@ -395,37 +395,6 @@ func (q *Queries) TaskAutomaticStartLock(ctx context.Context, executionID string
 	return result.RowsAffected(), nil
 }
 
-const taskBindingFailureQuestions = `-- name: TaskBindingFailureQuestions :many
-SELECT id FROM question WHERE task_id=$1 AND execution_id=$2
- AND state='open' AND kind='operator_decision' AND asked_by='fleet' AND data->>'idle'='true'
- AND NOT (data ? 'taskRecovery') AND options='["fail task"]'::jsonb ORDER BY seq
-`
-
-type TaskBindingFailureQuestionsParams struct {
-	TaskID      *string
-	ExecutionID *string
-}
-
-func (q *Queries) TaskBindingFailureQuestions(ctx context.Context, arg TaskBindingFailureQuestionsParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, taskBindingFailureQuestions, arg.TaskID, arg.ExecutionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const taskBotAcceptance = `-- name: TaskBotAcceptance :one
 SELECT id,project_id,execution_id,data,asked_by,addressed_to FROM question WHERE task_id=$1 AND state='open' AND kind='acceptance'
  AND addressed_to LIKE 'bot:%' AND tombstoned_at IS NULL ORDER BY seq LIMIT 1
@@ -1198,6 +1167,40 @@ func (q *Queries) TaskLandedProblems(ctx context.Context, arg TaskLandedProblems
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const taskLateFailureQuestions = `-- name: TaskLateFailureQuestions :many
+SELECT id FROM question WHERE task_id=$1 AND execution_id=ANY($2::text[])
+ AND state='open' AND tombstoned_at IS NULL AND (
+  data ? 'taskFailureTriage' OR (
+   kind='operator_decision' AND asked_by='fleet' AND data->>'idle'='true'
+   AND NOT (data ? 'taskRecovery') AND options='["fail task"]'::jsonb))
+ORDER BY seq
+`
+
+type TaskLateFailureQuestionsParams struct {
+	TaskID       *string
+	ExecutionIds []string
+}
+
+func (q *Queries) TaskLateFailureQuestions(ctx context.Context, arg TaskLateFailureQuestionsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, taskLateFailureQuestions, arg.TaskID, arg.ExecutionIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

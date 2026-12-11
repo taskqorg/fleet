@@ -9,7 +9,7 @@
 -- The candidates come from indexes RLS can use (migration 114): started or ended in the last day, or not ended.
 WITH pick AS MATERIALIZED (
  SELECT e.id,e.kind,e.state,e.host_id,e.harness,e.task_id,e.session_id,e.parent_execution_id,e.problem,e.seq,
-  e.ended_at,e.last_seen_at,e.data,e.model,e.account_id,e.started_at
+  e.ended_at,e.last_seen_at,e.data,e.model,e.account_id,e.started_at,e.project_id
  FROM execution e
  WHERE (e.started_at > now()-interval '24 hours' OR e.ended_at > now()-interval '24 hours' OR e.ended_at IS NULL)
   AND (e.state IN ('preparing','running','waiting') OR coalesce(e.ended_at,e.started_at,CASE WHEN e.data->>'startedAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'startedAt')::bigint/1000.0) END,e.last_seen_at) > now()-interval '24 hours')

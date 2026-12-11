@@ -519,10 +519,12 @@ SELECT id,coalesce(code,'')::text AS code,coalesce(project_id,'')::text AS proje
  coalesce(expected_outcome,'')::text AS expected_outcome,state::text AS state,
  completion_requirements,coalesce(result_destination,'')::text AS result_destination,created_at
 FROM task
-WHERE (state IN ('queued','in_progress','waiting','paused') OR (state='failed' AND NOT EXISTS (
- SELECT 1 FROM task_delivery_result d WHERE d.task_id=task.id AND d.proof->>'delivered'='true'
-)))
- AND accepted_at IS NULL AND tombstoned_at IS NULL
+WHERE (
+ (accepted_at IS NULL AND (state IN ('queued','in_progress','waiting','paused') OR (state='failed' AND NOT EXISTS (
+  SELECT 1 FROM task_delivery_result d WHERE d.task_id=task.id AND d.proof->>'delivered'='true'
+ ))))
+ OR (state IN ('completed','cancelled','failed') AND state_at >= $1::timestamptz)
+) AND tombstoned_at IS NULL
 ORDER BY created_at
 `
 
@@ -539,8 +541,8 @@ type TaskDeliveryCandidatesRow struct {
 }
 
 // Unaccepted tasks eligible for delivery reconciliation.
-func (q *Queries) TaskDeliveryCandidates(ctx context.Context) ([]TaskDeliveryCandidatesRow, error) {
-	rows, err := q.db.Query(ctx, taskDeliveryCandidates)
+func (q *Queries) TaskDeliveryCandidates(ctx context.Context, closedSince pgtype.Timestamptz) ([]TaskDeliveryCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, taskDeliveryCandidates, closedSince)
 	if err != nil {
 		return nil, err
 	}
@@ -861,7 +863,8 @@ func (q *Queries) TaskExecutionSession(ctx context.Context, id string) (*string,
 }
 
 const taskExecutionsPage = `-- name: TaskExecutionsPage :many
-SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,variant,parent_execution_id,session_id,account_id,host_id,
+SELECT id,kind,state,observation,last_seen_at,project_id,coalesce(task_id, CASE WHEN state='failed' AND data @> '{"lateDeliveryFailure":true}'
+ THEN data->>'lateDeliveryTaskId' END, '')::text AS task_id,experiment_id,variant,parent_execution_id,session_id,account_id,host_id,
  environment_id,harness,harness_version,model,config_ref,problem,started_at,
  (CASE WHEN kind<>'pipeline_step' THEN ended_at
  WHEN state NOT IN ('succeeded','failed','cancelled') THEN NULL
@@ -873,10 +876,12 @@ SELECT id,kind,state,observation,last_seen_at,project_id,task_id,experiment_id,v
    + ((data->>'finishedAt')::bigint%1000)*interval '1 millisecond' END END)::timestamptz AS end_at,
  definitions,(data->'report')::jsonb AS report,(data#>'{runHealth,work}')::jsonb AS run_work,system_actor,seq,(CASE WHEN problem='unknown:abandoned' AND starts_with(data->>'error','abandoned: reconciled (process_closed_')
  THEN data->>'error' ELSE '' END)::text AS failure_detail,
- (state='failed' AND data @> '{"lateDeliveryFailure":true}')::boolean AS late_delivery_failure
+ (state='failed' AND data @> '{"lateDeliveryFailure":true}')::boolean AS late_delivery_failure,
+ (data @> '{"lateDeliveryDiagnostic":true}')::boolean AS late_delivery_diagnostic
 FROM execution_observation execution
 WHERE ($1::text IS NULL OR id = $1)
- AND ($2::text IS NULL OR task_id = $2)
+ AND ($2::text IS NULL OR task_id = $2
+  OR (state='failed' AND data @> '{"lateDeliveryFailure":true}' AND data->>'lateDeliveryTaskId'=$2))
  AND ($3::text IS NULL OR project_id = $3)
  AND ($4::text IS NULL OR parent_execution_id = $4)
  AND ($5::text IS NULL OR session_id = $5)
@@ -917,34 +922,35 @@ type TaskExecutionsPageParams struct {
 }
 
 type TaskExecutionsPageRow struct {
-	ID                  *string
-	Kind                *ExecutionKind
-	State               *ExecutionState
-	Observation         *Observation
-	LastSeenAt          *time.Time
-	ProjectID           *string
-	TaskID              *string
-	ExperimentID        *string
-	Variant             *string
-	ParentExecutionID   *string
-	SessionID           *string
-	AccountID           *string
-	HostID              *string
-	EnvironmentID       *string
-	Harness             *string
-	HarnessVersion      *string
-	Model               *string
-	ConfigRef           []byte
-	Problem             *string
-	StartedAt           *time.Time
-	EndAt               pgtype.Timestamptz
-	Definitions         []byte
-	Report              []byte
-	RunWork             []byte
-	SystemActor         *string
-	Seq                 *int64
-	FailureDetail       string
-	LateDeliveryFailure bool
+	ID                     *string
+	Kind                   *ExecutionKind
+	State                  *ExecutionState
+	Observation            *Observation
+	LastSeenAt             *time.Time
+	ProjectID              *string
+	TaskID                 string
+	ExperimentID           *string
+	Variant                *string
+	ParentExecutionID      *string
+	SessionID              *string
+	AccountID              *string
+	HostID                 *string
+	EnvironmentID          *string
+	Harness                *string
+	HarnessVersion         *string
+	Model                  *string
+	ConfigRef              []byte
+	Problem                *string
+	StartedAt              *time.Time
+	EndAt                  pgtype.Timestamptz
+	Definitions            []byte
+	Report                 []byte
+	RunWork                []byte
+	SystemActor            *string
+	Seq                    *int64
+	FailureDetail          string
+	LateDeliveryFailure    bool
+	LateDeliveryDiagnostic bool
 }
 
 // Execution rows (executions_list) in (seq, id) order after the cursor, each filter optional. system: include, only
@@ -1006,6 +1012,7 @@ func (q *Queries) TaskExecutionsPage(ctx context.Context, arg TaskExecutionsPage
 			&i.Seq,
 			&i.FailureDetail,
 			&i.LateDeliveryFailure,
+			&i.LateDeliveryDiagnostic,
 		); err != nil {
 			return nil, err
 		}

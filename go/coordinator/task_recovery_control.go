@@ -32,18 +32,19 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	if r.AuthorityQuestionId != nil && (action != "fail" || !idOK(authorityRef)) {
 		return out, fail(400, "authorityQuestionId requires a question ID or code and action fail")
 	}
+	historical := action == "complete_with_gap" && strings.HasPrefix(strings.ToUpper(r.Id), "T-")
 	if action == "supersede" {
 		if strings.TrimSpace(deref(r.SourceTaskId)) == "" || strings.TrimSpace(deref(r.PrUrl)) == "" {
 			return out, fail(400, recoverySupersedeInputs)
 		}
-	} else if r.SourceTaskId != nil || r.PrUrl != nil {
-		return out, fail(400, "sourceTaskId and prUrl apply only to supersede")
+	} else if r.SourceTaskId != nil || r.PrUrl != nil && !historical {
+		return out, fail(400, "sourceTaskId applies to supersede. prUrl applies to supersede and historical complete_with_gap.")
 	}
 	if err := kitLock(q, DISPATCH); err != nil {
 		return out, err
 	}
-	if action == "complete_with_gap" && strings.HasPrefix(strings.ToUpper(r.Id), "T-") {
-		return completeHistoricalDelivery(q, strings.ToUpper(r.Id), reason)
+	if historical {
+		return completeHistoricalDelivery(q, strings.ToUpper(r.Id), reason, strings.TrimSpace(deref(r.PrUrl)))
 	}
 	p, err := problemFind(q, r.Id, "")
 	if err != nil {
@@ -199,45 +200,116 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 // The T-FLT-759 intake snapshot bounds the one-time historical reconciliation.
 var historicalDeliverySnapshot = time.Date(2026, time.December, 9, 9, 52, 40, 130775000, time.UTC)
 
-// The historical control takes a task code because the failed task may never
-// have had a recovery Problem or triage question.
-func completeHistoricalDelivery(q *Request, code, reason string) (contract.ProblemRecoverReply, error) {
-	var out contract.ProblemRecoverReply
+type historicalRecoveryProof struct {
+	taskID    string
+	projectID string
+	pr        deliveryMergedPR
+}
+
+// Read the forge before the write dispatcher acquires global or dispatch locks.
+func prepareHistoricalRecovery(q *Request, rc *toolReceipt) error {
+	return q.app.store.Read(q.ctx(), q, func(q *Request) error {
+		if err := authorizeOp(q, "problem_recover"); err != nil {
+			return err
+		}
+		if rc != nil && deref(rc.key) != "" {
+			if _, err := q.db().ReceiptOf(q.ctx(), *rc.key); !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		_, err := typedOp(func(q *Request, r *contract.ProblemRecoverRequest) (struct{}, error) {
+			var out struct{}
+			t, err := historicalRecoveryTask(q, strings.ToUpper(r.Id))
+			if err != nil || t.State != db.TaskStateFailed || t.AcceptedAt != nil {
+				return out, err
+			}
+			if err := checkHistoricalFailureDate(t); err != nil {
+				return out, err
+			}
+			pr, err := historicalFleetInstallation(q, t, strings.TrimSpace(deref(r.PrUrl)))
+			if err == nil {
+				q.historicalRecovery = &historicalRecoveryProof{taskID: t.ID, projectID: deref(t.ProjectID), pr: pr}
+			}
+			return out, err
+		})(q)
+		return err
+	})
+}
+
+func historicalRecoveryTask(q *Request, code string) (db.Task, error) {
 	if !mayEditProject(q) {
-		return out, fail(403, "Project operator access is required to reconcile a historical task")
+		return db.Task{}, fail(403, "Project operator access is required to reconcile a historical task")
 	}
 	codes, err := resolveCodes(q, []string{code})
 	if err != nil {
-		return out, err
+		return db.Task{}, err
 	}
-	id := codes[code].Id
-	if id == "" {
-		return out, errNotFound
+	if codes[code].Id == "" {
+		return db.Task{}, errNotFound
 	}
-	if _, err := q.db().TaskRecoveryTaskLock(q.ctx(), id); err != nil {
-		return out, err
+	t, err := taskLoad(q, codes[code].Id)
+	if err != nil {
+		return db.Task{}, err
 	}
-	t, err := taskLoad(q, id)
+	if t.ProjectID == nil || !mayAccessProjectID(q.person, *t.ProjectID) {
+		return db.Task{}, errNotFound
+	}
+	return t, nil
+}
+
+func checkHistoricalFailureDate(t db.Task) error {
+	if t.StateAt.IsZero() || !t.StateAt.Before(historicalDeliverySnapshot) {
+		return fail(409, "The task was not failed in the historical delivery snapshot. Use current task recovery.")
+	}
+	return nil
+}
+
+// The historical control takes a task code because the failed task may never
+// have had a recovery Problem or triage question.
+func completeHistoricalDelivery(q *Request, code, reason, prURL string) (contract.ProblemRecoverReply, error) {
+	var out contract.ProblemRecoverReply
+	t, err := historicalRecoveryTask(q, code)
 	if err != nil {
 		return out, err
 	}
-	if t.ProjectID == nil || !mayAccessProjectID(q.person, *t.ProjectID) {
+	id := t.ID
+	if _, err := q.db().TaskRecoveryTaskLock(q.ctx(), id); errors.Is(err, pgx.ErrNoRows) {
 		return out, errNotFound
+	} else if err != nil {
+		return out, err
+	}
+	t, err = historicalRecoveryTask(q, code)
+	if err != nil {
+		return out, err
 	}
 	if t.State == db.TaskStateFailed && t.AcceptedAt == nil {
-		if !t.StateAt.Before(historicalDeliverySnapshot) || t.StateAt.IsZero() {
-			return out, fail(409, "The task was not failed in the historical delivery snapshot. Use current task recovery.")
+		if err := checkHistoricalFailureDate(t); err != nil {
+			return out, err
 		}
-		active, err := q.db().TaskCancelLinkedExecutions(q.ctx(), db.TaskCancelLinkedExecutionsParams{TaskID: &id})
+		pending, err := unscoped(q, func() (bool, error) {
+			active, err := q.db().TaskCancelLinkedExecutions(q.ctx(), db.TaskCancelLinkedExecutionsParams{TaskID: &id})
+			if err != nil || len(active) > 0 {
+				return len(active) > 0, err
+			}
+			return q.db().TaskHasPendingWork(q.ctx(), &id)
+		})
 		if err != nil {
 			return out, err
 		}
-		pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
-		if err != nil {
-			return out, err
-		}
-		if pending || len(active) > 0 {
+		if pending {
 			return out, fail(409, "Task work is still pending")
+		}
+		if prURL != "" {
+			proof := q.historicalRecovery
+			if proof == nil || proof.taskID != id || proof.projectID != deref(t.ProjectID) || proof.pr.URL != prURL {
+				return out, errAcceptanceDeliveryProof
+			}
+			if err := checkHistoricalTaskMatch(q, t, proof.pr); err != nil {
+				return out, err
+			}
+			if err := retainTaskDelivery(q, t, proof.pr); err != nil {
+				return out, err
+			}
 		}
 		plan, err := planHistoricalDeliveredGap(q, t, reason)
 		if err != nil {

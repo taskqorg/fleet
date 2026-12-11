@@ -538,6 +538,12 @@ SELECT s.name, (b.paused OR b.tombstoned_at IS NOT NULL)::boolean AS unavailable
 FROM bot b JOIN bot_revision s ON s.bot_id = b.id AND s.revision = b.revision
 WHERE b.id = $1;
 
+-- name: LateDeliveryLaunchProblems :many
+-- A gate raised before the merge was observed no longer has two qualifying failed launches.
+SELECT id FROM problem WHERE state='open' AND source='agent-liveness' AND rule='repeated_bot_launch_failure'
+ AND project_id IS NOT DISTINCT FROM sqlc.arg(project_id)
+ AND (data->'launchIds') ?| sqlc.arg(execution_ids)::text[];
+
 -- name: TaskRecoveryProblems :many
 SELECT id,coalesce(data->>'executionId','')::text AS execution_id,cause,question_id,coalesce(data->>'stallKind','')::text AS stall_kind
 FROM problem WHERE state='open' AND source='task-recovery' AND data->>'taskId'=sqlc.arg(task_id)::text;

@@ -249,6 +249,9 @@ record the scope and subsequent amendments.
   and report unconfirmed deliveries in the audit. The delivery observer can
   retain newly matched evidence for a failed task without reopening it.
   The task-code path covers tasks still failed from the historical audit snapshot.
+  An exact Fleet PR URL can identify an older or competing match. Fleet checks
+  the project and task link, confirms the merge in the forge, and verifies that
+  the installed release contains that merge.
   A project operator confirms the named gap and Fleet keeps a check key
   bound to the installed change for later observations. Newer failures use
   current task recovery.

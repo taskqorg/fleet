@@ -76,6 +76,19 @@ func Capture(err error, tags map[string]string) {
 	capture(tags, func(h *sentry.Hub) { h.CaptureException(err) })
 }
 
+// CaptureDiagnostic sends a diagnostic with a caller-owned event ID so the caller can link to it.
+func CaptureDiagnostic(id, message string, tags map[string]string) {
+	if !enabled.Load() {
+		return
+	}
+	event := sentry.NewEvent()
+	event.EventID = sentry.EventID(id)
+	event.Message = message
+	event.Level = sentry.LevelError
+	event.Fingerprint = []string{message}
+	capture(tags, func(h *sentry.Hub) { h.CaptureEvent(event) })
+}
+
 // capture sends on a clone of the process hub, so concurrent captures never see each other's tags.
 func capture(tags map[string]string, send func(*sentry.Hub)) {
 	h := sentry.CurrentHub().Clone()

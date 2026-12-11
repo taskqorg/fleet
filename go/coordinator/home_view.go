@@ -140,7 +140,7 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 			dropFailed[id] = true
 		}
 		for _, x := range rs {
-			if x.BotOwned || x.Problem == "" || out.TaskOutcomes[x.SessionID].State == "delivered" {
+			if x.BotOwned || x.Problem == "" {
 				continue
 			}
 			c := contract.PlainCause(x.Problem, "")

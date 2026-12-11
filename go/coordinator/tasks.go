@@ -486,27 +486,50 @@ func taskStateAllowsWork(state db.TaskState, err error) error {
 }
 
 func cancelTask(q *Request, id string) error {
+	return cancelTaskExpected(q, id, nil)
+}
+
+func cancelTaskExpected(q *Request, id string, expectedPausedRuns *int64) error {
 	// Dispatch uses the same fence before claims and promotions. Admitted turns
 	// hold the task row until they commit, so the sweep includes them.
 	if err := acquireTxLock(q, DISPATCH); err != nil {
 		return err
+	}
+	if expectedPausedRuns != nil {
+		if _, err := q.db().TaskRecoveryTaskLock(q.ctx(), id); errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		} else if err != nil {
+			return err
+		}
+		t, err := taskLoad(q, id)
+		if err != nil {
+			return err
+		}
+		if t.State != db.TaskStatePaused {
+			return errChangedStopScope
+		}
 	}
 	if _, err := taskTransition(q, id, "cancel", ""); err != nil {
 		return err
 	}
 	// The scoped transition above checked the operator's authority. The
 	// selected work may have coordinator-owned commands without a project.
-	_, err := unscoped(q, func() (struct{}, error) { return struct{}{}, cancelTaskWork(q, id) })
+	_, err := unscoped(q, func() (struct{}, error) { return struct{}{}, cancelTaskWork(q, id, expectedPausedRuns) })
 	if err != nil {
 		return err
 	}
 	return deliveredTeardown(q, id)
 }
 
-func cancelTaskWork(q *Request, id string) error {
+var errChangedStopScope = fail(409, "The task or its active runs changed. Refresh before stopping work.")
+
+func cancelTaskWork(q *Request, id string, expectedPausedRuns *int64) error {
 	linked, err := q.db().TaskCancelLinkedExecutions(q.ctx(), db.TaskCancelLinkedExecutionsParams{TaskID: &id})
 	if err != nil {
 		return err
+	}
+	if expectedPausedRuns != nil && int64(len(linked)) != *expectedPausedRuns {
+		return errChangedStopScope
 	}
 	for _, e := range linked {
 		eid := e.ID
@@ -2500,7 +2523,7 @@ func executionsPage(q *Request, f contract.ExecutionsListRequest) (contract.Exec
 	es := make([]contract.ExecutionRow, 0, len(rs))
 	for _, r := range rs {
 		e := contract.ExecutionRow{Id: deref(r.ID), Kind: string(*r.Kind), State: contract.ExecutionState(*r.State), Observation: string(*r.Observation), LastSeenAt: optTime(r.LastSeenAt),
-			ProjectId: r.ProjectID, TaskId: r.TaskID, ExperimentId: r.ExperimentID, Variant: r.Variant, ParentExecutionId: r.ParentExecutionID, SessionId: r.SessionID,
+			ProjectId: r.ProjectID, TaskId: optStr(r.TaskID), ExperimentId: r.ExperimentID, Variant: r.Variant, ParentExecutionId: r.ParentExecutionID, SessionId: r.SessionID,
 			AccountId: r.AccountID, HostId: r.HostID, EnvironmentId: r.EnvironmentID, Harness: r.Harness, HarnessVersion: r.HarnessVersion, Model: r.Model,
 			ConfigRef: rawJSON(r.ConfigRef), Problem: r.Problem, StartedAt: optTime(r.StartedAt), SystemActor: r.SystemActor}
 		if r.EndAt.Valid {
@@ -2515,6 +2538,8 @@ func executionsPage(q *Request, f contract.ExecutionsListRequest) (contract.Exec
 				issue := strings.TrimPrefix(deref(r.Problem), bugsinkCause)
 				if strings.HasPrefix(deref(r.Problem), bugsinkCause) && bugsinkIssueID.MatchString(issue) {
 					e.Failure.BugsinkUrl = ptr(bugsinkURL() + "/issues/issue/" + issue + "/")
+				} else if r.LateDeliveryDiagnostic {
+					e.Failure.BugsinkUrl = ptr(lateDeliveryEventURL(e.Id))
 				}
 			}
 		}
@@ -2970,27 +2995,8 @@ func init() {
 		if err != nil {
 			return none, err
 		}
-		if r.ExpectedPausedRuns != nil {
-			if deref(r.Action) != "cancel" || *r.ExpectedPausedRuns < 1 {
-				return none, fail(400, "expectedPausedRuns requires cancel and a positive run count")
-			}
-			if err := acquireTxLock(q, DISPATCH); err != nil {
-				return none, err
-			}
-			if _, err := q.db().TaskRecoveryTaskLock(q.ctx(), id); err != nil {
-				return none, err
-			}
-			current, err := taskLoad(q, id)
-			if err != nil {
-				return none, err
-			}
-			active, err := q.db().TaskCancelLinkedExecutions(q.ctx(), db.TaskCancelLinkedExecutionsParams{TaskID: &id})
-			if err != nil {
-				return none, err
-			}
-			if current.State != db.TaskStatePaused || int64(len(active)) != *r.ExpectedPausedRuns {
-				return none, fail(409, "The task or its active runs changed. Refresh before stopping work.")
-			}
+		if r.ExpectedPausedRuns != nil && (deref(r.Action) != "cancel" || *r.ExpectedPausedRuns < 1) {
+			return none, fail(400, "expectedPausedRuns requires cancel and a positive run count")
 		}
 		if r.Action != nil {
 			trig := map[string]string{"pause": "pause", "resume": "resume", "cancel": "cancel", "fail": "operator_fail"}[*r.Action]
@@ -2998,7 +3004,7 @@ func init() {
 				return none, fail(400, "Unknown task action")
 			}
 			if trig == "cancel" {
-				if err := cancelTask(q, id); err != nil {
+				if err := cancelTaskExpected(q, id, r.ExpectedPausedRuns); err != nil {
 					return none, err
 				}
 			} else if _, err := taskTransition(q, id, trig, ""); err != nil {
@@ -3451,7 +3457,11 @@ type deliveryPRRef struct {
 }
 
 func findTaskDeliveryMatches(q *Request, delivered []deliveryMergedPR) ([]taskDeliveryMatch, error) {
-	candidates, err := q.db().TaskDeliveryCandidates(q.ctx())
+	return taskDeliveryMatches(q, delivered, nil)
+}
+
+func taskDeliveryMatches(q *Request, delivered []deliveryMergedPR, closedSince *time.Time) ([]taskDeliveryMatch, error) {
+	candidates, err := q.db().TaskDeliveryCandidates(q.ctx(), tsOf(closedSince))
 	if err != nil || len(candidates) == 0 {
 		return nil, err
 	}
@@ -3582,6 +3592,13 @@ func matchTaskDeliveredPR(
 		// Keep an explicit decision for competing matches. No one member can stand for the others.
 		sort.Slice(matched, func(i, j int) bool { return matched[i].URL < matched[j].URL })
 		conflict := matched[0]
+		// A confirmed merge still establishes delivery while the exact change needs selection.
+		for _, candidate := range matched {
+			if deliveryHasMerge(candidate) {
+				conflict = candidate
+				break
+			}
+		}
 		conflict.Stage, conflict.Delivered = "ambiguous", false
 		return conflict, true
 	}

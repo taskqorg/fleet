@@ -50,7 +50,9 @@ func taskOutcomes(q *Request, ids []string) (map[string]contract.TaskOutcomeFact
 		gap := row.GapReason
 		var active int64
 		if t.State == db.TaskStatePaused {
-			active, err = q.db().TaskActiveLinkedExecutionCount(q.ctx(), &t.ID)
+			active, err = unscoped(q, func() (int64, error) {
+				return q.db().TaskActiveLinkedExecutionCount(q.ctx(), &t.ID)
+			})
 			if err != nil {
 				return nil, err
 			}

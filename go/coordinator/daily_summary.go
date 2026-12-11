@@ -675,6 +675,14 @@ func dailySummaryDelivered(
 func dailySummaryLostOrStopped(
 	q *Request, scoped bool, projects []string, includeOutside bool, excluded []string, excludeOutside bool,
 ) ([]contract.DailySummaryStopped, error) {
+	// Stop tombstones the bot. The query still explicitly excludes deleted tasks and questions.
+	scope, err := q.db().TxVisibility(q.ctx())
+	if err != nil {
+		return nil, err
+	}
+	if err := showDeleted(q); err != nil {
+		return nil, err
+	}
 	rows, err := q.db().DailySummaryLostOrStoppedTasks(q.ctx(), db.DailySummaryLostOrStoppedTasksParams{
 		Scoped:         scoped,
 		Projects:       projects,
@@ -682,6 +690,9 @@ func dailySummaryLostOrStopped(
 		Excluded:       excluded,
 		ExcludeOutside: excludeOutside,
 	})
+	if resetErr := q.db().TxShowDeleted(q.ctx(), scope.Deleted); err == nil {
+		err = resetErr
+	}
 	if err != nil {
 		return nil, err
 	}

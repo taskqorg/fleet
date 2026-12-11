@@ -249,6 +249,17 @@ func (q *Queries) ExecutionInsert(ctx context.Context, arg ExecutionInsertParams
 	return id, err
 }
 
+const executionIsLateDeliveryFailure = `-- name: ExecutionIsLateDeliveryFailure :one
+SELECT EXISTS (SELECT 1 FROM execution WHERE id=$1 AND state='failed' AND data @> '{"lateDeliveryFailure":true}')
+`
+
+func (q *Queries) ExecutionIsLateDeliveryFailure(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, executionIsLateDeliveryFailure, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const executionLockKind = `-- name: ExecutionLockKind :one
 SELECT kind::text FROM execution WHERE id=$1 FOR UPDATE
 `
@@ -288,10 +299,12 @@ func (q *Queries) ExecutionLockState(ctx context.Context, id string) (ExecutionL
 	return i, err
 }
 
-const executionMarkLateDeliveryFailure = `-- name: ExecutionMarkLateDeliveryFailure :one
+const executionMarkLateDeliveryFailures = `-- name: ExecutionMarkLateDeliveryFailures :many
 WITH failed AS (
- SELECT e.id, e.ended_at, t.accepted_at, dr.proof->>'mergedAt' AS merged_at,
-        dr.proof->>'mergeSha' AS merge_sha
+ SELECT e.id, e.ended_at, t.id AS task_id, t.accepted_at, dr.proof->>'mergedAt' AS merged_at,
+        dr.proof->>'mergeSha' AS merge_sha, dr.proof->>'headSha' AS head_sha,
+        dr.proof->>'stage' AS stage,
+        (NOT e.data @> '{"lateDeliveryDiagnostic":true}')::boolean AS new_diagnostic
  FROM execution e
  LEFT JOIN session s ON s.id=e.session_id AND s.project_id IS NOT DISTINCT FROM e.project_id
  LEFT JOIN execution parent ON parent.id=e.parent_execution_id AND parent.project_id IS NOT DISTINCT FROM e.project_id
@@ -299,21 +312,55 @@ WITH failed AS (
  JOIN task t ON t.id=coalesce(e.task_id,s.task_id,parent.task_id,ps.task_id)
   AND t.project_id IS NOT DISTINCT FROM e.project_id
  LEFT JOIN task_delivery_result dr ON dr.task_id=t.id AND dr.project_id IS NOT DISTINCT FROM t.project_id
- WHERE e.id=$1 AND e.state='failed' AND e.observation='confirmed' AND e.ended_at IS NOT NULL
+ WHERE ($2::text IS NULL OR e.id=$2)
+  AND ($3::text IS NULL OR t.id=$3)
+  AND e.state='failed' AND e.observation='confirmed' AND e.ended_at IS NOT NULL
+  AND e.kind<>'tool_run' AND e.tombstoned_at IS NULL
+  AND (NOT e.data @> '{"lateDeliveryFailure":true}' OR e.data->>'lateDeliveryTaskId' IS DISTINCT FROM t.id
+    OR ($1::boolean AND NOT e.data @> '{"lateDeliveryDiagnostic":true}'))
+ ORDER BY e.id
+ FOR UPDATE OF e
 )
-UPDATE execution e SET data=e.data||'{"lateDeliveryFailure":true}'::jsonb
+UPDATE execution e SET data=e.data
+ || jsonb_build_object('lateDeliveryFailure',true,'lateDeliveryTaskId',f.task_id)
+ || CASE WHEN $1::boolean THEN '{"lateDeliveryDiagnostic":true}'::jsonb ELSE '{}'::jsonb END
 FROM failed f WHERE e.id=f.id
- AND (f.accepted_at < f.ended_at OR (f.merge_sha ~ '^[0-9a-f]{40}$'
+ AND (f.accepted_at < f.ended_at OR (f.stage <> 'ambiguous'
+  AND f.merge_sha ~ '^[0-9a-f]{40}$' AND f.head_sha ~ '^[0-9a-f]{40}$'
   AND CASE WHEN pg_input_is_valid(f.merged_at,'timestamp with time zone')
     THEN f.merged_at::timestamptz < f.ended_at ELSE false END))
-RETURNING true
+RETURNING e.id, f.new_diagnostic
 `
 
-func (q *Queries) ExecutionMarkLateDeliveryFailure(ctx context.Context, id string) (bool, error) {
-	row := q.db.QueryRow(ctx, executionMarkLateDeliveryFailure, id)
-	var column_1 bool
-	err := row.Scan(&column_1)
-	return column_1, err
+type ExecutionMarkLateDeliveryFailuresParams struct {
+	Diagnostics bool
+	ExecutionID *string
+	TaskID      *string
+}
+
+type ExecutionMarkLateDeliveryFailuresRow struct {
+	ID            string
+	NewDiagnostic bool
+}
+
+func (q *Queries) ExecutionMarkLateDeliveryFailures(ctx context.Context, arg ExecutionMarkLateDeliveryFailuresParams) ([]ExecutionMarkLateDeliveryFailuresRow, error) {
+	rows, err := q.db.Query(ctx, executionMarkLateDeliveryFailures, arg.Diagnostics, arg.ExecutionID, arg.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ExecutionMarkLateDeliveryFailuresRow
+	for rows.Next() {
+		var i ExecutionMarkLateDeliveryFailuresRow
+		if err := rows.Scan(&i.ID, &i.NewDiagnostic); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const executionMove = `-- name: ExecutionMove :exec

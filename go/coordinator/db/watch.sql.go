@@ -61,6 +61,7 @@ const executionWatchState = `-- name: ExecutionWatchState :one
 SELECT signal.s::text AS s FROM execution e
 CROSS JOIN LATERAL (SELECT fleet_execution_watch_signal(e.state, e.observation, e.problem) AS s) signal
 WHERE e.id = $1 AND e.kind <> 'tool_run' AND signal.s <> ''
+ AND NOT (e.state='failed' AND e.data @> '{"lateDeliveryFailure":true}')
  AND NOT EXISTS (SELECT 1 FROM problem_dismissal x WHERE x.execution_id = e.id)
  AND NOT (e.kind = 'pipeline_step' AND EXISTS (SELECT 1 FROM execution r WHERE r.kind = 'pipeline_run' AND r.problem IS NOT NULL
    AND r.id = coalesce(e.parent_execution_id, split_part(e.id, ':step:', 1))))
