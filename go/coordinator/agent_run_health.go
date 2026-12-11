@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -99,7 +100,7 @@ var gitCommitCommand = regexp.MustCompile(`\bgit(?:[ \t]+-C[ \t]+[^ \t]+)?[ \t]+
 
 var gitCommitReport = regexp.MustCompile(`(?m)^\[[^\r\n\]]+ [0-9a-f]{7,64}\] [^\r\n]+`)
 
-func workClaims(e db.Execution, data rawObject) (edit, commit bool, scratchAdds []string) {
+func workClaims(e db.Execution, data rawObject, runTempDir string) (edit, commit bool, scratchAdds []string) {
 	var blocks []gapBlock
 	_ = json.Unmarshal(data.object("fleetNormalized")["blocks"], &blocks)
 	for _, b := range blocks {
@@ -117,7 +118,7 @@ func workClaims(e db.Execution, data rawObject) (edit, commit bool, scratchAdds 
 				continue
 			}
 			for _, change := range changes {
-				if change.isRunScratchAdd(e.ID) {
+				if change.isRunScratchAdd(runTempDir) {
 					// Codex reports the full contents of a newly added file.
 					scratchAdds = append(scratchAdds, sha256Text(change.Diff))
 				} else {
@@ -142,15 +143,10 @@ type nativeFileChange struct {
 	} `json:"kind"`
 }
 
-func (change nativeFileChange) isRunScratchAdd(executionID string) bool {
-	if executionID == "" || change.Kind.Type != "add" || len(change.Kind.MovePath) != 0 || change.Diff == "" ||
-		!path.IsAbs(change.Path) || path.Clean(change.Path) != change.Path {
-		return false
-	}
-	// The executor creates TMPDIR at <data>/run-tmp/<execution>. A
-	// lookalike path inside a sampled worktree still carries an edit claim.
-	prefix, name, ok := strings.Cut(change.Path, "/run-tmp/"+executionID+"/")
-	return ok && name != "" && !strings.Contains(prefix+"/", "/worktree/")
+func (change nativeFileChange) isRunScratchAdd(dir string) bool {
+	return path.IsAbs(dir) && path.Clean(dir) == dir && dir != "/" &&
+		change.Kind.Type == "add" && len(change.Kind.MovePath) == 0 && change.Diff != "" &&
+		path.Clean(change.Path) == change.Path && strings.HasPrefix(change.Path, dir+"/")
 }
 
 // Fleet reserves the worktree's .egm directory for ignored working papers.
@@ -227,7 +223,11 @@ func ingestRunHealth(q *Request, e db.Execution, batch []preparedEvent) error {
 			}
 		}
 		if s == nil {
-			edit, commit, scratchAdds := workClaims(e, d)
+			var tempDir string
+			if h.Start != nil {
+				tempDir = deref(h.Start.RunTempDir)
+			}
+			edit, commit, scratchAdds := workClaims(e, d, tempDir)
 			if !edit && !commit && len(scratchAdds) == 0 {
 				continue
 			}
@@ -238,13 +238,14 @@ func ingestRunHealth(q *Request, e db.Execution, batch []preparedEvent) error {
 				continue
 			}
 			at, ok := jsonAs[int64](v["timestamp"])
+			sampledAt := at
 			if !ok || at <= 0 {
 				at = nowMs()
 			}
 			editClaim, scratchAdds := h.EditClaim, h.ScratchAdds
 			if missing := h.observe(s, at); missing != "" && !executionEnds(string(e.State)) {
 				if missing == "edit" && !editClaim {
-					retained, err := runScratchAddsRetained(q, e, scratchAdds)
+					retained, err := runScratchAddsRetained(q, e, scratchAdds, sampledAt)
 					if err != nil {
 						return err
 					}
@@ -283,12 +284,12 @@ func runResultArtifact(name string) bool {
 	return !diagnosticFile(name)
 }
 
-func runScratchAddsRetained(q *Request, e db.Execution, hashes []string) (bool, error) {
-	if e.TaskID == nil {
+func runScratchAddsRetained(q *Request, e db.Execution, hashes []string, sampledAt int64) (bool, error) {
+	if e.TaskID == nil || sampledAt <= 0 {
 		return false, nil
 	}
 	rows, err := q.db().RunHealthScratchResults(q.ctx(), db.RunHealthScratchResultsParams{
-		ExecutionID: &e.ID, TaskID: e.TaskID, Hashes: hashes,
+		ExecutionID: &e.ID, TaskID: e.TaskID, Hashes: hashes, SampledAt: gapTime(time.UnixMilli(sampledAt)),
 	})
 	if err != nil {
 		return false, err

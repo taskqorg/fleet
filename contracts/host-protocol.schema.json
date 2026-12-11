@@ -2036,6 +2036,7 @@
         "head": {"type": "string"},
         "changedFiles": {"type": "integer", "minimum": 0},
         "worktreeDigest": {"type": "string"},
+        "runTempDir": {"type": "string", "description": "Executor-assigned temporary directory, recorded at run start for edit attribution."},
         "pushed": {"type": "boolean", "description": "Whether the branch head matches the executor's local remote-tracking ref. Absent when unknown."}
       }
     },

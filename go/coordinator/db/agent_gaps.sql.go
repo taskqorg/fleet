@@ -741,12 +741,15 @@ SELECT name, content_hash FROM artifact
 WHERE execution_id=$1 AND task_id=$2 AND state='stored' AND role='original' AND required
  AND scope='prod' AND deleted_at IS NULL AND tombstoned_at IS NULL
  AND content_hash=ANY($3::text[])
+ AND EXISTS (SELECT 1 FROM artifact_copy c WHERE c.artifact_id=artifact.id
+  AND c.state='verified' AND c.verified_at <= $4::timestamptz)
 `
 
 type RunHealthScratchResultsParams struct {
 	ExecutionID *string
 	TaskID      *string
 	Hashes      []string
+	SampledAt   pgtype.Timestamptz
 }
 
 type RunHealthScratchResultsRow struct {
@@ -755,7 +758,12 @@ type RunHealthScratchResultsRow struct {
 }
 
 func (q *Queries) RunHealthScratchResults(ctx context.Context, arg RunHealthScratchResultsParams) ([]RunHealthScratchResultsRow, error) {
-	rows, err := q.db.Query(ctx, runHealthScratchResults, arg.ExecutionID, arg.TaskID, arg.Hashes)
+	rows, err := q.db.Query(ctx, runHealthScratchResults,
+		arg.ExecutionID,
+		arg.TaskID,
+		arg.Hashes,
+		arg.SampledAt,
+	)
 	if err != nil {
 		return nil, err
 	}

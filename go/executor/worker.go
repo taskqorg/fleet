@@ -655,6 +655,7 @@ func runWorker(args []string) error {
 	var worktreeAtStart *contract.WorktreeObservation
 	if spec.Kind == "harness" {
 		worktreeAtStart = observeRunWorktree(spec.Git, spec.Work, spec.Root != spec.Dir, "start")
+		worktreeAtStart.RunTempDir = new(runTempDir(spec.DataDir, spec.Execution))
 	}
 
 	proc, err := supervise.Spawn(supervise.Spec{Cmd: cmd, KillLeftovers: protocol, Started: func(pid int) { ident, identErr = identity(pid) }})
