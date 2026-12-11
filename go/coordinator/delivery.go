@@ -461,7 +461,13 @@ func deliveryPass(ctx context.Context, a *App) error {
 					break
 				}
 			}
-			deliveryCIWorkerPass(pollCtx, a, contract.RepoRef{Provider: t.provider, Host: t.host, Slug: t.slug}, t.projects, nil, func(ctx context.Context, project, tool string, args map[string]string) ([]byte, error) {
+			observedAt := time.Now().UTC()
+			facts := gitLabDeliveryFacts(gl, observedAt)
+			var recoveryFacts *deliveryEvidence
+			if !gl.openReadAt.IsZero() {
+				recoveryFacts = &facts
+			}
+			deliveryCIWorkerPassObserved(pollCtx, a, contract.RepoRef{Provider: t.provider, Host: t.host, Slug: t.slug}, t.projects, nil, recoveryFacts, func(ctx context.Context, project, tool string, args map[string]string) ([]byte, error) {
 				args["project_id"] = projParam
 				return gitlabRead(ctx, a, project, t.host, t.owner, t.gitLabScopes[project].connection, tool, args)
 			})
@@ -469,9 +475,8 @@ func deliveryPass(ctx context.Context, a *App) error {
 			if err != nil {
 				return retain(err)
 			}
-			observedAt := time.Now().UTC()
 			its, merged := gitlabDeliveryStages(t.projects[0], t.host, t.slug, gl, now)
-			r := &deliveryRepo{projects: t.projects, items: its, delivered: merged, ci: gitLabDeliveryFacts(gl, observedAt), checkedAt: observedAt}
+			r := &deliveryRepo{projects: t.projects, items: its, delivered: merged, ci: facts, checkedAt: observedAt}
 			for _, mr := range gl.open {
 				r.gcOpen = append(r.gcOpen, publishingGCObserveGitLab(contract.RepoRef{Provider: t.provider, Host: t.host, Slug: t.slug}, mr, gl))
 			}
@@ -545,7 +550,13 @@ func deliveryPass(ctx context.Context, a *App) error {
 		name := t.owner + "/" + t.repo
 		if err != nil {
 			// The last good items of this repository stand; it records no sample this pass (a gap, not a dip).
-			deliveryCIWorkerPass(pollCtx, a, recoveryRef, t.projects, nil, readRecovery)
+			var recoveryFacts *deliveryEvidence
+			if !openReadAt.IsZero() {
+				facts := githubDeliveryFacts(g, time.Now().UTC())
+				facts.OpenListReadAt = openReadAt
+				recoveryFacts = &facts
+			}
+			deliveryCIWorkerPassObserved(pollCtx, a, recoveryRef, t.projects, nil, recoveryFacts, readRecovery)
 			return retain(err)
 		}
 		// Failed checks: the latest finished pull_request runs, through the key only (never the keyless budget) and not
@@ -590,8 +601,10 @@ func deliveryPass(ctx context.Context, a *App) error {
 				queue = append(queue, item.Number)
 			}
 		}
-		queue = append(queue, githubDeliveryFacts(g, observedAt).QueuedGroups...)
-		deliveryCIWorkerPass(pollCtx, a, recoveryRef, t.projects, queue, readRecovery)
+		facts := githubDeliveryFacts(g, observedAt)
+		facts.OpenListReadAt = openReadAt
+		queue = append(queue, facts.QueuedGroups...)
+		deliveryCIWorkerPassObserved(pollCtx, a, recoveryRef, t.projects, queue, &facts, readRecovery)
 		if strings.EqualFold(name, githubPublicRepo) {
 			var err error
 			merged, err = supplementFleetTaskMerges(repoCtx, a, t.projects, merged, rollout)
@@ -602,8 +615,6 @@ func deliveryPass(ctx context.Context, a *App) error {
 				log.Printf("delivery %s task qualification: %v", name, err)
 			}
 		}
-		facts := githubDeliveryFacts(g, observedAt)
-		facts.OpenListReadAt = openReadAt
 		r := &deliveryRepo{projects: t.projects, items: its, landing: l, delivered: merged, ci: facts, checkedAt: observedAt}
 		for _, pr := range g.open {
 			r.gcOpen = append(r.gcOpen, publishingGCObserveGitHub(contract.RepoRef{Provider: t.provider, Host: t.host, Slug: t.slug}, pr, g))

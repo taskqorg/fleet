@@ -81,6 +81,7 @@ func nextDeliveryRung(previous deliveryRecoveryAdmission, fingerprint string) de
 type deliveryRecoveryTarget struct {
 	ref          contract.RepoRef
 	worker       db.DeliveryCIWorkersRow
+	evidence     *deliveryEvidence
 	sole         bool // the task's only open change in this repository
 	latestChange bool // the task's newest published change in this repository
 }
@@ -95,6 +96,7 @@ type deliveryRecoveryObservation struct {
 	base                  baseStateObservation
 	draft, rebase         bool
 	open, closed, merged  bool
+	requestUnread         bool
 	branchPresent         bool
 	branchErr             error
 	running, queued       bool
@@ -179,6 +181,10 @@ func matchesLegacyRebaseFingerprint(fp, currentMergeState string) bool {
 type deliveryRecoveryRead func(context.Context, string, string, map[string]string) ([]byte, error)
 
 func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, projects []string, queue []int64, read deliveryRecoveryRead) {
+	deliveryCIWorkerPassObserved(ctx, a, ref, projects, queue, nil, read)
+}
+
+func deliveryCIWorkerPassObserved(ctx context.Context, a *App, ref contract.RepoRef, projects []string, queue []int64, evidence *deliveryEvidence, read deliveryRecoveryRead) {
 	var workers []db.DeliveryCIWorkersRow
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		workers, err = q.db().DeliveryCIWorkers(q.ctx(), db.DeliveryCIWorkersParams{
@@ -204,7 +210,7 @@ func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, pro
 	for _, worker := range workers {
 		tid := deref(worker.TaskID)
 		latestChange := worker.Number == newestChange[tid].Number
-		target := deliveryRecoveryTarget{ref: ref, worker: worker, sole: changes[tid] == 1, latestChange: latestChange}
+		target := deliveryRecoveryTarget{ref: ref, worker: worker, evidence: evidence, sole: changes[tid] == 1, latestChange: latestChange}
 		var err error
 		switch {
 		case worker.Abandoned:
@@ -343,7 +349,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 				return err
 			}
 			if selection.DuplicateChange == target.key() {
-				head, err := selectionRecoveryHead(q, target, o, readErr)
+				head, err := selectionRecoveryHead(q, target, o)
 				if err != nil {
 					return err
 				}

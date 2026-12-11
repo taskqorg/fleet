@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -81,8 +82,11 @@ func recordTaskDeliverySelection(q *Request, taskID string, r contract.TaskDeliv
 	if err != nil {
 		return err
 	}
-	if q.person == nil || q.agent != "" || q.person.MachineProjects != nil ||
-		(!q.person.Owner && q.person.Email != deref(t.DirectedBy)) {
+	// Evaluate the authenticated actor's own selection authority. An execution
+	// retains its audit identity when it acts on behalf of a task director.
+	caller := actor(q, "")
+	if caller == "" || (caller != deref(t.DirectedBy) &&
+		(q.person == nil || !q.person.Owner || caller != q.person.Email)) {
 		return fail(403, "Only the task director or Fleet owner can record a delivery selection")
 	}
 	selections, err := taskDeliverySelections(q, []string{taskID})
@@ -222,32 +226,64 @@ func selectionSnapshotContradicts(snapshot deliverySnapshot, ref contract.RepoRe
 	if !ok {
 		return false
 	}
+	for _, item := range repo.Delivered {
+		if item.Number == number {
+			closed, err := time.Parse(time.RFC3339Nano, firstString(item.ClosedAt, item.MergedAt))
+			if err == nil && closed.After(w.ReadyAt) {
+				return true
+			}
+		}
+	}
 	if revision, found := repo.CI.Changes[number]; found {
-		return repo.CI.ReadAt.After(w.ReadyAt) && (revision.Closed ||
-			revision.Branch != "" && revision.Branch != w.Branch || revision.Head != "" && revision.Head != w.Head)
+		readAt := repo.CI.ReadAt
+		if !revision.Closed && !repo.CI.OpenListReadAt.IsZero() {
+			readAt = repo.CI.OpenListReadAt
+		}
+		return readAt.After(w.ReadyAt) && (revision.Closed ||
+			revision.Branch != "" && revision.Branch != w.Branch || revision.Head != "" && revision.Head != w.Head ||
+			revision.BaseBranch != "" && revision.BaseBranch != w.BaseBranch)
 	}
 	return repo.CI.OpenListComplete && repo.CI.OpenListReadAt.After(w.ReadyAt)
 }
 
-func selectionRecoveryHead(q *Request, target deliveryRecoveryTarget, o deliveryRecoveryObservation, readErr error) (string, error) {
+func selectionRecoveryHead(q *Request, target deliveryRecoveryTarget, o deliveryRecoveryObservation) (string, error) {
 	if o.open && !o.closed && !o.merged {
 		return o.head, nil
 	}
-	if readErr == nil || o.head != "" {
+	if !o.requestUnread {
 		return "", nil
+	}
+	w := target.worker
+	if target.evidence != nil {
+		return selectionObservedOpenHead(*target.evidence, w), nil
 	}
 	snapshot, err := taskDeliverySelectionSnapshot(q)
 	if err != nil {
 		return "", err
 	}
-	w := target.worker
-	repo, ok := selectionSnapshotRepo(snapshot, target.ref, deref(w.ProjectID))
-	revision, found := repo.CI.Changes[workerNumber(w.Number)]
-	if ok && found && !repo.CI.ReadAt.Before(w.ReadyAt) && !revision.Closed &&
-		revision.Branch == w.Branch && revision.Head == w.Head {
-		return w.Head, nil
+	number := workerNumber(w.Number)
+	if selectionSnapshotContradicts(snapshot, target.ref, deref(w.ProjectID), number, w) {
+		return "", nil
 	}
-	return "", nil
+	repo, ok := selectionSnapshotRepo(snapshot, target.ref, deref(w.ProjectID))
+	if !ok {
+		return "", nil
+	}
+	return selectionObservedOpenHead(repo.CI, w), nil
+}
+
+func selectionObservedOpenHead(e deliveryEvidence, w db.DeliveryCIWorkersRow) string {
+	readAt := e.OpenListReadAt
+	if readAt.IsZero() {
+		readAt = e.ReadAt
+	}
+	revision, found := e.Changes[workerNumber(w.Number)]
+	if found && !readAt.IsZero() && !readAt.Before(w.ReadyAt) && !revision.Closed &&
+		revision.Branch == w.Branch && revision.Head == w.Head &&
+		(revision.BaseBranch == "" || revision.BaseBranch == w.BaseBranch) {
+		return w.Head
+	}
+	return ""
 }
 
 func selectionCompatible(t db.Task, req taskCompletionReq, pr deliveryMergedPR, policy deliveryProjectPolicy) bool {
@@ -267,39 +303,41 @@ func installedTaskDeliverySelection(q *Request, t db.Task, proof db.TaskDelivery
 		return taskDeliverySelection{}, err
 	}
 	selection := selections[t.ID]
-	current, err := selection.current(q, t, proof, pr)
-	if !current || err != nil {
+	installation, err := selection.currentInstallation(q, t, proof, pr)
+	if installation.Number == 0 || err != nil {
 		return taskDeliverySelection{}, err
 	}
 	return selection, nil
 }
 
-func (s taskDeliverySelection) current(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR) (bool, error) {
+func (s taskDeliverySelection) currentInstallation(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR) (deliveryMergedPR, error) {
 	if s.Selected.Number == 0 || deref(proof.ProjectID) != deref(t.ProjectID) {
-		return false, nil
+		return deliveryMergedPR{}, nil
 	}
 	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
 	req, err := taskAcceptancePolicy(t)
 	if err != nil || !selectionCompatible(t, req, s.Selected, policy) {
-		return false, nil
+		return deliveryMergedPR{}, nil
 	}
 	if s.matchesSelected(pr) && pr.Stage != "ambiguous" {
-		return s.installed(pr, policy), nil
+		if s.installed(pr, policy) {
+			return pr, nil
+		}
+		return deliveryMergedPR{}, nil
 	}
 	// Competing matches can occupy the task's retained proof. They retain
 	// their normal acceptance fences while the snapshot proves this selection.
 	snapshot, err := taskDeliverySelectionSnapshot(q)
 	if err != nil {
-		return false, err
+		return deliveryMergedPR{}, err
 	}
 	ref, _, ok := selectionRequestRef(s.Request.PrUrl)
 	if !ok {
-		return false, nil
+		return deliveryMergedPR{}, nil
 	}
-	proven, err := selectionSnapshotInstallation(q, ref, deref(t.ProjectID), snapshot, func(candidate deliveryMergedPR) bool {
+	return selectionSnapshotInstallation(q, ref, deref(t.ProjectID), snapshot, func(candidate deliveryMergedPR) bool {
 		return s.installed(candidate, policy)
 	})
-	return proven.Number != 0, err
 }
 
 func (s taskDeliverySelection) excludesActivity(q *Request, taskID, repoKey string, number int64, branch, head string) (bool, error) {
@@ -330,12 +368,16 @@ func (s taskDeliverySelection) currentForTask(q *Request, t db.Task, observed []
 	if err != nil {
 		return false, err
 	}
+	installation, err := s.currentInstallation(q, t, proof, pr)
+	if installation.Number == 0 || err != nil {
+		return false, err
+	}
 	for _, candidate := range observed {
-		if s.matchesSelected(candidate) && (candidate.RollbackConfirmed || confirmedRolloutRollback(s.Selected, candidate.ObservedOn)) {
+		if s.matchesSelected(candidate) && (candidate.RollbackConfirmed || confirmedRolloutRollback(installation, candidate.ObservedOn)) {
 			return false, nil
 		}
 	}
-	return s.current(q, t, proof, pr)
+	return true, nil
 }
 
 func retireSupersededDeliveryProblem(q *Request, t db.Task, change, head string) error {

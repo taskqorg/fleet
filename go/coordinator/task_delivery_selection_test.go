@@ -70,10 +70,10 @@ func TestInstalledDeliverySelectionKeepsDuplicateOutOfRecovery(t *testing.T) {
 		}
 		return deliveryRecoveryProblem(q, row, target, duplicate.HeadSHA, deliveryRoute, "Invented conflicting request exhausted recovery")
 	})
-	save := func(pr deliveryMergedPR, observedHead string) {
+	save := func(pr deliveryMergedPR, observedHead string, other ...deliveryMergedPR) {
 		write(func(q *Request) error {
 			return deliverySave(q, deliveryState{repos: map[string]*deliveryRepo{ref.Slug: {
-				projects: []string{project}, delivered: []deliveryMergedPR{pr},
+				projects: []string{project}, delivered: append([]deliveryMergedPR{pr}, other...),
 				ci: deliveryEvidence{ReadAt: time.Now(), Changes: map[int64]deliveryRevision{
 					duplicate.Number: {Branch: duplicate.Branch, Head: observedHead},
 				}},
@@ -108,6 +108,12 @@ func TestInstalledDeliverySelectionKeepsDuplicateOutOfRecovery(t *testing.T) {
 	save(selected, strings.Repeat("f", 40))
 	if code, body := e.callJSON(t, "POST", "/api/ops/task_update", request, e.ownerHeaders()); code != 409 {
 		t.Fatalf("snapshot contradicts managed duplicate: %d %v", code, body)
+	}
+	closed := duplicate
+	closed.Stage, closed.ClosedAt = "closed", time.Now().UTC().Format(time.RFC3339Nano)
+	save(selected, duplicate.HeadSHA, closed)
+	if code, body := e.callJSON(t, "POST", "/api/ops/task_update", request, e.ownerHeaders()); code != 409 {
+		t.Fatalf("new closure alongside an older open list: %d %v", code, body)
 	}
 	save(selected, duplicate.HeadSHA)
 	for range 2 {
@@ -160,6 +166,25 @@ func TestInstalledDeliverySelectionKeepsDuplicateOutOfRecovery(t *testing.T) {
 		taskRecoveryCause(task, deliveryRecoveryCause)).Scan(&open); err != nil || open {
 		t.Fatalf("snapshot-proven duplicate after denied read: open=%t err=%v", open, err)
 	}
+	save(selected, "")
+	fresh := deliveryEvidence{OpenListReadAt: time.Now(), Changes: map[int64]deliveryRevision{
+		duplicate.Number: {Branch: duplicate.Branch, Head: duplicate.HeadSHA, BaseBranch: "main"},
+	}}
+	deliveryCIWorkerPassObserved(e.ctx, e.app, ref, []string{project}, nil, &fresh, denied)
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT EXISTS(SELECT 1 FROM problem WHERE cause=$1 AND state='open')",
+		taskRecoveryCause(task, deliveryRecoveryCause)).Scan(&open); err != nil || open {
+		t.Fatalf("fresh open observation before snapshot save: open=%t err=%v", open, err)
+	}
+	retargeted := ghPull{Number: duplicate.Number, State: "open", URL: duplicate.URL}
+	retargeted.Head.Ref, retargeted.Head.SHA, retargeted.Head.Repo.FullName = duplicate.Branch, duplicate.HeadSHA, ref.Slug
+	retargeted.Base.Ref = "different-target"
+	target.evidence = &fresh
+	observed, readErr := observeGitHubRecovery(e.ctx, target, func(context.Context, string, map[string]string) ([]byte, error) {
+		return jsonBytes(retargeted), nil
+	})
+	if head, err := selectionRecoveryHead(nil, target, observed); readErr == nil || err != nil || head != "" {
+		t.Fatalf("retargeted PR reused open evidence: head=%q read error=%v selection error=%v", head, readErr, err)
+	}
 	write(func(q *Request) error {
 		rolledBack := selected
 		rolledBack.RollbackConfirmed, rolledBack.Delivered = true, false
@@ -169,6 +194,26 @@ func TestInstalledDeliverySelectionKeepsDuplicateOutOfRecovery(t *testing.T) {
 		}
 		if len(matches) != 1 || matches[0].pr.Stage != "ambiguous" {
 			return fmt.Errorf("rolled-back selection hid a competing match: %+v", matches)
+		}
+		newer := selected
+		newer.Release, newer.ReleaseTarget = "v1.261211.56", strings.Repeat("f", 40)
+		newer.InstalledOn = []taskDeliveryHostProof{{Target: "coordinator", Version: "1.261211.56"}}
+		_, err = q.db().TaskDeliveryProofPut(q.ctx(), db.TaskDeliveryProofPutParams{
+			TaskID: task, ProjectID: ptr(project),
+			Proof: jsonBytes(deliverySnapPR{deliveryMergedPR: newer, SnapDelivered: true}), VerificationKey: "invented",
+		})
+		if err != nil {
+			return err
+		}
+		rolledBack = newer
+		rolledBack.Stage, rolledBack.Delivered = "installing", false
+		rolledBack.ObservedOn = selected.InstalledOn
+		matches, err = findTaskDeliveryMatches(q, []deliveryMergedPR{rolledBack, duplicate})
+		if err != nil {
+			return err
+		}
+		if len(matches) != 1 || matches[0].pr.Stage != "ambiguous" {
+			return fmt.Errorf("rollback of newer retained installation hid a competing match: %+v", matches)
 		}
 		return nil
 	})

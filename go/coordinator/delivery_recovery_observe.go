@@ -31,6 +31,7 @@ func observeGitHubRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	var pr ghPull
 	readAt := context.WithValue(ctx, forgeReadAtKey{}, &o.readAt)
 	if err := readGitLabDelivery(readAt, read, "pull_get", map[string]string{"number": w.Number}, &pr); err != nil {
+		o.requestUnread = true
 		return o, err
 	}
 
@@ -356,6 +357,7 @@ func observeGitLabRecovery(ctx context.Context, target deliveryRecoveryTarget, r
 	var mr glMR
 	readAt := context.WithValue(ctx, forgeReadAtKey{}, &o.readAt)
 	if err := readGitLabDelivery(readAt, read, "delivery_mr", map[string]string{"mr_iid": w.Number}, &mr); err != nil {
+		o.requestUnread = true
 		return o, err
 	}
 

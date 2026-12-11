@@ -26,19 +26,20 @@ type deliveryEvidence struct {
 }
 
 type deliveryRevision struct {
-	Branch   string        `json:"branch"`
-	Head     string        `json:"head"`
-	Closed   bool          `json:"closed,omitempty"`
-	Pipeline *glMRPipeline `json:"pipeline,omitempty"`
+	Branch     string        `json:"branch"`
+	Head       string        `json:"head"`
+	BaseBranch string        `json:"baseBranch,omitempty"`
+	Closed     bool          `json:"closed,omitempty"`
+	Pipeline   *glMRPipeline `json:"pipeline,omitempty"`
 }
 
 func githubDeliveryFacts(g ghRepo, readAt time.Time) deliveryEvidence {
 	e := deliveryEvidence{ReadAt: readAt, Changes: make(map[int64]deliveryRevision, len(g.open)+len(g.closed))}
-	for _, p := range g.closed {
-		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA, Closed: true}
-	}
 	for _, p := range g.open {
-		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA}
+		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA, BaseBranch: p.Base.Ref}
+	}
+	for _, p := range g.closed {
+		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA, BaseBranch: p.Base.Ref, Closed: true}
 	}
 	for _, r := range g.runs {
 		if m := queueBranch.FindStringSubmatch(r.Branch); r.Event == "merge_group" && r.Status != "in_progress" && m != nil {
@@ -62,11 +63,11 @@ func gitLabDeliveryFacts(g glRepo, readAt time.Time) deliveryEvidence {
 	// The configured mrs_open read returns up to 30 entries; a full page is incomplete.
 	e := deliveryEvidence{ReadAt: readAt, OpenListReadAt: g.openReadAt, OpenListComplete: g.open != nil && len(g.open) < 30,
 		Changes: make(map[int64]deliveryRevision, len(g.open)+len(g.merged))}
-	for _, m := range g.merged {
-		e.Changes[m.IID] = deliveryRevision{Branch: m.SourceBranch, Head: m.SHA, Closed: true}
-	}
 	for _, m := range g.open {
-		e.Changes[m.IID] = deliveryRevision{Branch: m.SourceBranch, Head: m.SHA, Pipeline: m.HeadPipeline}
+		e.Changes[m.IID] = deliveryRevision{Branch: m.SourceBranch, Head: m.SHA, BaseBranch: m.TargetBranch, Pipeline: m.HeadPipeline}
+	}
+	for _, m := range g.merged {
+		e.Changes[m.IID] = deliveryRevision{Branch: m.SourceBranch, Head: m.SHA, BaseBranch: m.TargetBranch, Closed: true}
 	}
 	return e
 }
