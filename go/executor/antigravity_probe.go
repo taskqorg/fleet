@@ -51,14 +51,15 @@ func isAntigravityProbeTimeout(err error) bool {
 }
 
 type antigravityProbeKey struct {
-	executable, version, account string
-	sandbox                      bool
+	executable, version, account, binding string
+	sandbox                               bool
 }
 
 type persistedAntigravityProof struct {
 	Executable   string                       `json:"executable"`
 	Version      string                       `json:"version"`
 	Account      string                       `json:"account"`
+	Binding      string                       `json:"binding"`
 	Sandbox      bool                         `json:"sandbox"`
 	State        contract.ReadinessProbeState `json:"state"`
 	CheckedAt    int64                        `json:"checkedAt"`
@@ -134,7 +135,7 @@ func loadPersistedAntigravityProof(path string, key antigravityProbeKey) (*contr
 		return &contract.AntigravitySandboxProbe{State: &state, Detail: &detail}, time.Time{}, true
 	}
 	if saved.Revision != antigravityProofRevision || saved.Executable != key.executable || saved.Version != key.version ||
-		saved.Account != key.account || saved.Sandbox != key.sandbox {
+		saved.Account != key.account || saved.Binding != key.binding || saved.Sandbox != key.sandbox {
 		return nil, time.Time{}, false
 	}
 	state := saved.State
@@ -164,6 +165,7 @@ func savePersistedAntigravityProof(path string, key antigravityProbeKey, p *cont
 		Executable:   key.executable,
 		Version:      key.version,
 		Account:      key.account,
+		Binding:      key.binding,
 		Sandbox:      key.sandbox,
 		State:        state,
 		CheckedAt:    *p.CheckedAt,
@@ -479,16 +481,21 @@ func antigravityRunQuota(command contract.Command, data json.RawMessage) (string
 }
 
 func localAntigravityProbeKey(versions []contract.HarnessVersion) antigravityProbeKey {
-	registry, _ := readRegistry()
+	raw, err := readNativeRegistryFile(os.Getenv("FLEET_NATIVE_ACCOUNTS"))
+	if err != nil {
+		return antigravityProbeKey{}
+	}
+	registry := decM(string(raw))
 	accounts := make([]string, 0, len(registry))
-	for account, binding := range registry {
+	for account, value := range registry {
+		binding := typed[registryEntry](value)
 		if binding.Harness == "antigravity" && binding.Readiness == "ready" {
 			accounts = append(accounts, account)
 		}
 	}
 	slices.Sort(accounts)
 	for _, account := range accounts {
-		binding := registry[account]
+		binding := typed[registryEntry](registry[account])
 		executable, managed, err := managedExecutable(binding.Harness, binding.Executable, "")
 		if err != nil || !filepath.IsAbs(executable) {
 			continue
@@ -507,7 +514,10 @@ func localAntigravityProbeKey(versions []contract.HarnessVersion) antigravityPro
 			cliObservationsMu.Unlock()
 		}
 		if observed != nil {
-			return antigravityProbeKey{executable: executable, version: *observed, sandbox: antigravityProbeSandbox, account: account}
+			return antigravityProbeKey{
+				executable: executable, version: *observed, sandbox: antigravityProbeSandbox, account: account,
+				binding: sha([]byte(enc(registry[account]))),
+			}
 		}
 	}
 	return antigravityProbeKey{}
@@ -564,7 +574,7 @@ func runAntigravitySandboxProbe(ctx context.Context, root, sessions string, key 
 		"settings": M{"mode": "accept-edits", "sandbox": key.sandbox},
 		"text":     "This is a disposable Fleet capability probe. Run exactly this command once in the current working directory using run_command. If it fails, stop. Do not retry or change any other files.\n" + antigravityProbeCommand,
 	}
-	cmd, _, err := commandRegistry(work, "", profile, os.Getenv("FLEET_NATIVE_ACCOUNTS"), true)
+	cmd, _, err := commandRegistry(work, "", profile, os.Getenv("FLEET_NATIVE_ACCOUNTS"), &key)
 	if err != nil {
 		return antigravityProbeUnavailable("could not launch Antigravity with the ready local binding")
 	}

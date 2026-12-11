@@ -78,9 +78,10 @@ printf '%s\n' '{"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}'
 				t.Fatal(err)
 			}
 			registry := filepath.Join(root, "registry")
-			if err := os.WriteFile(registry, []byte(enc(M{"test": M{
+			binding := M{
 				"harness": "antigravity", "home": home, "nativeHome": home, "executable": exe, "readiness": "ready",
-			}})), 0600); err != nil {
+			}
+			if err := os.WriteFile(registry, []byte(enc(M{"test": binding})), 0600); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("FLEET_NATIVE_ACCOUNTS", registry)
@@ -95,7 +96,7 @@ PATH="${PATH#*:}" exec git "$@"
 				t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 			}
 			sessions := t.TempDir()
-			key := antigravityProbeKey{executable: exe, account: "test", version: "1.0.0", sandbox: true}
+			key := antigravityProbeKey{executable: exe, account: "test", version: "1.0.0", sandbox: true, binding: sha([]byte(enc(binding)))}
 			err := runAntigravitySandboxProbe(t.Context(), root, sessions, key, nil)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("probe returned %v, want %q", err, tc.want)
@@ -276,6 +277,7 @@ func TestAntigravitySandboxProbeRestartPersistence(t *testing.T) {
 		{executable: "/opt/agy", version: "1.0.0", sandbox: true, account: "acct-1"},
 		{executable: "/bin/agy", version: "1.0.0", sandbox: true, account: "acct-2"},
 		{executable: "/bin/agy", version: "1.0.0", sandbox: false, account: "acct-1"},
+		{executable: "/bin/agy", version: "1.0.0", sandbox: true, account: "acct-1", binding: "edited-binding"},
 	} {
 		var c3 antigravityWriteCache
 		c3.setStorePath(storePath)

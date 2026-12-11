@@ -160,7 +160,7 @@ func (h harness) Command(dir, native string, p map[string]any) (*exec.Cmd, []byt
 	if registry == "" {
 		return nil, nil, errors.New("FLEET_NATIVE_ACCOUNTS required")
 	}
-	return commandRegistry(dir, native, p, registry, false)
+	return commandRegistry(dir, native, p, registry, nil)
 }
 
 // nativeEnvAllow: the host variables every native harness process (run, probe) inherits; everything else is dropped.
@@ -251,7 +251,7 @@ func codexExec(dir, native, text, home, account, exe string, images bool) (*exec
 	return c, nil
 }
 
-func commandRegistry(dir, native string, p0 map[string]any, path string, antigravityProbe bool) (*exec.Cmd, []byte, error) {
+func commandRegistry(dir, native string, p0 map[string]any, path string, probe *antigravityProbeKey) (*exec.Cmd, []byte, error) {
 	fail := func(s string) (*exec.Cmd, []byte, error) { return nil, nil, errors.New(s) }
 	p := jClone(p0).(M)
 	if profile, ok := p0["agentConfig"]; ok {
@@ -270,17 +270,7 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, antigra
 		}
 	}
 	h := pharness(p)
-	if err := private(path); err != nil {
-		return nil, nil, err
-	}
-	st, err := os.Stat(path)
-	if err != nil {
-		return nil, nil, err
-	}
-	if owner(st) != os.Geteuid() {
-		return fail("registry must be owned by executor user")
-	}
-	raw, err := os.ReadFile(path)
+	raw, err := readNativeRegistryFile(path)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -296,6 +286,9 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, antigra
 		return fail("account not provisioned")
 	}
 	a := jAt(accounts, account)
+	if probe != nil && sha([]byte(enc(a))) != probe.binding {
+		return fail("Antigravity binding changed before the probe")
+	}
 	if has(a, "readiness") && jAt(a, "readiness") != "ready" {
 		return fail("named host account is unprovisioned; operator login and readiness review required")
 	}
@@ -407,7 +400,7 @@ func commandRegistry(dir, native string, p0 map[string]any, path string, antigra
 		return fail("effort unsupported by selected native adapter")
 	}
 	model, _ := str(p["model"])
-	if (model == "" && !(antigravityProbe && h == "antigravity")) || strings.HasPrefix(model, "-") {
+	if (model == "" && !(probe != nil && h == "antigravity")) || strings.HasPrefix(model, "-") {
 		return fail("explicit native model required")
 	}
 	c := newCmd(exe, dir)
