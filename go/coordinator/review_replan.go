@@ -27,29 +27,31 @@ const (
 )
 
 type reviewReplan struct {
-	TaskID            string                             `json:"taskId"`
-	Refusal           reviewConvergenceRefusal           `json:"refusal"`
-	Change            reviewConvergenceData              `json:"change"`
-	StartedAt         time.Time                          `json:"startedAt"`
-	RestartKey        string                             `json:"restartKey,omitempty"`
-	SessionID         string                             `json:"sessionId,omitempty"`
-	ExecutionID       string                             `json:"executionId,omitempty"`
-	OldText           string                             `json:"oldText"`
-	OldLiveCheck      string                             `json:"oldLiveCheck"`
-	CompleteDiff      bool                               `json:"completeDiff,omitempty"`
-	OldTextArtifact   string                             `json:"oldTextArtifact,omitempty"`
-	Proposal          *contract.TaskReviewReplanProposal `json:"proposal,omitempty"`
-	ProposedText      *string                            `json:"proposedText,omitempty"`
-	ProposedLiveCheck *string                            `json:"proposedLiveCheck,omitempty"`
-	AppliedAt         *time.Time                         `json:"appliedAt,omitempty"`
-	AuditRecorded     bool                               `json:"auditRecorded,omitempty"`
-	EscalationReason  string                             `json:"escalationReason,omitempty"`
-	PublishAnswer     *replanPublishAnswer               `json:"publishAnswer,omitempty"`
-	ProposalTextHash  string                             `json:"proposalTextHash,omitempty"`
-	EscalationHash    string                             `json:"escalationHash,omitempty"`
-	TimedOut          bool                               `json:"timedOut,omitempty"`
-	Escalated         bool                               `json:"escalated,omitempty"`
-	Finished          bool                               `json:"finished,omitempty"`
+	TaskID              string                             `json:"taskId"`
+	Refusal             reviewConvergenceRefusal           `json:"refusal"`
+	Change              reviewConvergenceData              `json:"change"`
+	StartedAt           time.Time                          `json:"startedAt"`
+	RestartKey          string                             `json:"restartKey,omitempty"`
+	SessionID           string                             `json:"sessionId,omitempty"`
+	ExecutionID         string                             `json:"executionId,omitempty"`
+	OldText             string                             `json:"oldText"`
+	OldLiveCheck        string                             `json:"oldLiveCheck"`
+	CompleteDiff        bool                               `json:"completeDiff,omitempty"`
+	OldTextArtifact     string                             `json:"oldTextArtifact,omitempty"`
+	Proposal            *contract.TaskReviewReplanProposal `json:"proposal,omitempty"`
+	ProposedText        *string                            `json:"proposedText,omitempty"`
+	ProposedLiveCheck   *string                            `json:"proposedLiveCheck,omitempty"`
+	AppliedAt           *time.Time                         `json:"appliedAt,omitempty"`
+	AuditRecorded       bool                               `json:"auditRecorded,omitempty"`
+	EscalationReason    string                             `json:"escalationReason,omitempty"`
+	PublishAnswer       *replanPublishAnswer               `json:"publishAnswer,omitempty"`
+	ProposalTextHash    string                             `json:"proposalTextHash,omitempty"`
+	EscalationHash      string                             `json:"escalationHash,omitempty"`
+	EscalationTextHash  string                             `json:"escalationTextHash,omitempty"`
+	EscalationCheckHash string                             `json:"escalationCheckHash,omitempty"`
+	TimedOut            bool                               `json:"timedOut,omitempty"`
+	Escalated           bool                               `json:"escalated,omitempty"`
+	Finished            bool                               `json:"finished,omitempty"`
 }
 
 func reviewReplanCause(taskID string) string { return "review-nonconvergent:" + taskID }
@@ -595,6 +597,7 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 	}
 	r.Escalated, r.EscalationReason = true, ""
 	r.EscalationHash = ""
+	r.EscalationTextHash, r.EscalationCheckHash = "", ""
 	text := fmt.Sprintf("Review not converging on %s (%s). %s\n", firstString(deref(t.Code), t.ID), t.Title, reason)
 	if r.Proposal != nil {
 		text += "\nReplan: " + r.Proposal.Summary + "\n"
@@ -616,6 +619,9 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 		} else {
 			text += "\nUse task_update to save the narrowed expectedOutcome or liveCheck, then choose Narrow."
 			r.EscalationHash = replanTaskScopeHash(t)
+			check, _ := taskLiveCheck(t)
+			r.EscalationTextHash = sha256hex([]byte(deref(t.ExpectedOutcome)))
+			r.EscalationCheckHash = sha256hex([]byte(check))
 		}
 	}
 	if rc.LastPassedHead != "" && rc.LastPassedArtifactID != "" {
@@ -637,7 +643,7 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 	return reviewReplanSave(q, p, *r)
 }
 
-var replanDesignFirstItem = regexp.MustCompile(`(?i)^\s*(?:[-+*]|[0-9]+[.)])\s+(?:\[[ x]\]\s+)?[*_]*design(?:-|\s+)first\b`)
+var replanDesignFirstItem = regexp.MustCompile(`(?i)^\s*(?:[-+*]|[0-9]+[.)])\s+(?:\[[ x]\]\s+)?[*_]*design[*_]*(?:-|\s+)[*_]*first\b`)
 
 func designFirstReplanText(text string) string {
 	const line = "- Design first. Establish the smallest slice that preserves the expected outcome before implementation."
@@ -681,14 +687,14 @@ func reviewReplanRecord(q *Request, t db.Task, r *reviewReplan, change string) e
 	if r.AuditRecorded {
 		return nil
 	}
-	if err := auditReviewReplan(q, t, r, "review-replan", r.OldText, change); err != nil {
+	if err := auditReviewReplan(q, t, r, "review-replan", sha256hex([]byte(r.OldText)), change); err != nil {
 		return err
 	}
 	r.AuditRecorded = true
 	return nil
 }
 
-func auditReviewReplan(q *Request, t db.Task, r *reviewReplan, field, oldText, change string) error {
+func auditReviewReplan(q *Request, t db.Task, r *reviewReplan, field, oldTextHash, change string) error {
 	var spend json.RawMessage
 	if r.ExecutionID != "" {
 		var err error
@@ -702,7 +708,7 @@ func auditReviewReplan(q *Request, t db.Task, r *reviewReplan, field, oldText, c
 	}
 	theme, level := reviewReplanDiagnosis(*r)
 	record := reviewReplanAudit{Task: firstString(deref(t.Code), t.ID), Theme: theme, Level: level,
-		Change: change, RoundCount: r.Refusal.RoundCount, OldTextHash: sha256hex([]byte(oldText)),
+		Change: change, RoundCount: r.Refusal.RoundCount, OldTextHash: oldTextHash,
 		NewTextHash: sha256hex([]byte(deref(t.ExpectedOutcome))), ExecutionID: r.ExecutionID,
 		OldTextArtifact: r.OldTextArtifact, Spend: spend}
 	if r.ProposedText != nil && *r.ProposedText != deref(t.ExpectedOutcome) {
@@ -725,7 +731,7 @@ func reviewReplanDiagnosis(r reviewReplan) (theme, level string) {
 
 func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, authorizedActor string) error {
 	if r.AppliedAt == nil {
-		oldText := deref(t.ExpectedOutcome)
+		oldTextHash := sha256hex([]byte(deref(t.ExpectedOutcome)))
 		next, changedDuringReplan := reviewReplanFields(t, r)
 		if changedDuringReplan && r.Proposal != nil {
 			r.Proposal.KeepHead = nil
@@ -754,11 +760,15 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 		} else if r.ProposedText != nil {
 			change = "The owner put design-first at the top of the checklist"
 		}
+		if authorizedActor != "" && r.EscalationHash != "" {
+			oldTextHash = r.EscalationTextHash
+			change = replanOwnerEditSummary(t, *r)
+		}
 		if r.AuditRecorded && authorizedActor != "" {
 			// The second trip is an owner amendment rather than a second replanner run.
 			ownerAmendment := *r
 			ownerAmendment.ExecutionID, ownerAmendment.OldTextArtifact = "", ""
-			if err := auditReviewReplan(q, t, &ownerAmendment, "review-replan-owner-amendment", oldText, change); err != nil {
+			if err := auditReviewReplan(q, t, &ownerAmendment, "review-replan-owner-amendment", oldTextHash, change); err != nil {
 				return err
 			}
 		} else if err := reviewReplanRecord(q, t, r, change); err != nil {
@@ -773,6 +783,23 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 		return err
 	}
 	return reviewReplanResume(q, t, p, r)
+}
+
+func replanOwnerEditSummary(t db.Task, r reviewReplan) string {
+	if r.EscalationTextHash == "" || r.EscalationCheckHash == "" {
+		return "The owner approved the amended task"
+	}
+	check, _ := taskLiveCheck(t)
+	textChanged := r.EscalationTextHash != sha256hex([]byte(deref(t.ExpectedOutcome)))
+	checkChanged := r.EscalationCheckHash != sha256hex([]byte(check))
+	switch {
+	case textChanged && checkChanged:
+		return "The owner revised the task text and live check"
+	case textChanged:
+		return "The owner revised the task text"
+	default:
+		return "The owner revised the live check"
+	}
 }
 
 // Keep concurrent operator edits to either field and apply the proposal to

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -474,8 +475,15 @@ func designThemeClauses(report string) []string {
 			continue
 		}
 		m := reviewDesignFinding.FindStringSubmatch(strings.TrimRight(line, " \t\r"))
-		if len(m) == 2 && !slices.Contains(clauses, m[1]) {
-			clauses = append(clauses, m[1])
+		if len(m) != 2 {
+			continue
+		}
+		clause := m[1]
+		if file, _, ok := strings.Cut(clause, "#"); ok && (path.Clean(file) != file || file == "." || file == ".." || strings.HasPrefix(file, "../")) {
+			continue
+		}
+		if !slices.Contains(clauses, clause) {
+			clauses = append(clauses, clause)
 		}
 	}
 	return clauses
@@ -842,7 +850,7 @@ func observedReviewConvergencePR(q *Request, projectID string, pr db.TaskLatestP
 	if observedAt.IsZero() {
 		observedAt = pr.PublishedAt
 	}
-	// Overlay the live observation before checking the exact retirement receipt.
+	// Retained publishing and retirement receipts share an observation clock with live reads.
 	pubMu.Lock()
 	rec := pubRecords[publishingRecordKey(projectID, contract.PublishingRecord{
 		Provider: contract.PublishingProvider(pr.Provider), Host: pr.Host, Repo: pr.Repo, Number: pr.Number,
@@ -876,18 +884,6 @@ func observedReviewConvergencePR(q *Request, projectID string, pr db.TaskLatestP
 		}
 	}
 	deliveryMu.Unlock()
-	if pr.Host != "" && pr.Branch != "" && pr.HeadSha != "" {
-		closedAt, err := q.db().ForgeRetirementClosedAt(q.ctx(), db.ForgeRetirementClosedAtParams{
-			ProjectID: projectID, ForgeHost: pr.Host, Repo: pr.Repo, RequestNumber: pr.Number,
-			SourceRef: pr.Branch, HeadSha: pr.HeadSha,
-		})
-		if err != nil {
-			return pr, false, err
-		}
-		if closed, err := time.Parse(time.RFC3339Nano, closedAt); err == nil && !closed.Before(observedAt) {
-			pr.State = "CLOSED"
-		}
-	}
 	closed := strings.EqualFold(pr.State, "CLOSED") || strings.EqualFold(pr.State, "MERGED")
 	return pr, closed, nil
 }

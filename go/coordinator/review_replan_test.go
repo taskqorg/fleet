@@ -149,7 +149,7 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT COALESCE(parent_execution_id, '') FROM execution WHERE id=$1`, plan.ExecutionID).Scan(&parent); err != nil || parent != executionID {
 		t.Fatalf("replan should remain ancillary to the stopped writer: parent=%s err=%v", parent, err)
 	}
-	next := "Expected outcome:\nReturn a delivery receipt.\n\nAcceptance checks:\nRead the matching receipt."
+	next := "Expected outcome:\nReturn a delivery receipt.\n\nAcceptance checks:\nRead the matching receipt.\n\nChecklist:\n- **Design** first: agree on the slice."
 	newCheck := "Read the installed receipt."
 	request := &Request{app: e.app, agent: "execution:" + plan.ExecutionID}
 	request.person = e.app.people.Load().person(testOwnerEmail)
@@ -244,8 +244,13 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 		count != 1 || !slices.Equal(options, []string{reviewReplanNarrow, reviewConvergenceCancel}) {
 		t.Fatalf("owner questions = %d, options %v, err %v", count, options, err)
 	}
+	code, response := e.callJSON(t, "POST", "/api/ops/question_answer", doc{"questionId": questionID, "answer": reviewReplanNarrow}, e.ownerHeaders())
+	if code != 409 || !strings.Contains(string(jsonBytes(response)), "Edit the task with the narrowed text") {
+		t.Fatalf("Narrow before the required edit = %d %v", code, response)
+	}
 	newerCheck := "Read the owner-confirmed live receipt."
-	e.opInto(t, "task_update", doc{"taskId": taskID, "liveCheck": newerCheck}, e.ownerHeaders(), &contract.TaskDetail{})
+	amended := strings.Replace(next, "agree on the slice", "check the receipt route", 1)
+	e.opInto(t, "task_update", doc{"taskId": taskID, "liveCheck": newerCheck, "expectedOutcome": amended}, e.ownerHeaders(), &contract.TaskDetail{})
 	e.opInto(t, "question_answer", doc{"questionId": questionID, "answer": reviewReplanNarrow}, e.ownerHeaders(), &contract.QuestionRow{})
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		_, r, err := reviewReplanLoad(q, taskID)
@@ -260,7 +265,7 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 			return err
 		}
 		check, err := taskLiveCheck(task)
-		if deref(task.ExpectedOutcome) != designFirstReplanText(next) || check != newerCheck {
+		if deref(task.ExpectedOutcome) != amended || check != newerCheck {
 			t.Fatalf("owner Narrow did not apply new scope while retaining the newer check: outcome=%q check=%q", deref(task.ExpectedOutcome), check)
 		}
 		return err
@@ -279,8 +284,8 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 		}
 		var amendment reviewReplanAudit
 		if err := json.Unmarshal(rows[0].Value, &amendment); err != nil || amendment.RoundCount != 3 ||
-			amendment.OldTextHash != sha256hex([]byte(next)) || amendment.NewTextHash != sha256hex([]byte(designFirstReplanText(next))) ||
-			amendment.Change != "The owner put design-first at the top of the checklist" {
+			amendment.OldTextHash != sha256hex([]byte(next)) || amendment.NewTextHash != sha256hex([]byte(amended)) ||
+			amendment.Change != "The owner revised the task text and live check" {
 			t.Fatalf("latest daily summary change = %+v, %v", amendment, err)
 		}
 		return nil
@@ -358,15 +363,26 @@ func TestReviewReplanPR1911DoesNotCountAgainstPR1929(t *testing.T) {
 		lifecycleSQL(t, e, `UPDATE execution SET data=jsonb_build_object('createdAt',$2::bigint) WHERE id=$1`,
 			eid, start.Add(3*time.Minute).UnixMilli())
 	}
-	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
-		ref, err := reviewConvergenceCheck(q, taskID, "fleet", executionID, writer, newHead, "session_start")
-		if ref != nil || err != nil {
-			t.Fatalf("unreviewed PR 1929 blocked by PR 1911: %+v %v", ref, err)
+	assertReplacementAdmitted := func() {
+		t.Helper()
+		if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			ref, err := reviewConvergenceCheck(q, taskID, "fleet", executionID, writer, newHead, "session_start")
+			if ref != nil || err != nil {
+				t.Fatalf("unreviewed PR 1929 blocked by PR 1911: %+v %v", ref, err)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
 	}
+	assertReplacementAdmitted()
+	// The only durable observation of the moved head can be the close receipt.
+	lifecycleSQL(t, e, `DELETE FROM audit_log WHERE field='status' AND target='publishing:taskqorg/fleet'
+		AND project_id='fleet' AND value->>'number'='1911' AND value->>'headSha'=$1`, movedHead)
+	deliveryMu.Lock()
+	deliveryLast = deliveryState{}
+	deliveryMu.Unlock()
+	assertReplacementAdmitted()
 }
 
 func TestReviewReplanPassRequiresTheReviewedCheckout(t *testing.T) {
@@ -682,7 +698,8 @@ func TestReviewReplanInputsAndOutcomeBoundaries(t *testing.T) {
 	report := "F1 [brief-design] docs/brief.md#goal: Real finding.\n" +
 		"````text\nF2 [brief-design] docs/brief.md#example: Quoted example.\n```\n" +
 		"F3 [brief-design] docs/brief.md#nested: Still quoted.\n````\n" +
-		"F4 [brief-design] -: Uncited.\nF5 [brief-design] arbitrary text: Uncited.\nF6 [brief-design] task text L12: Valid.\n"
+		"F4 [brief-design] -: Uncited.\nF5 [brief-design] arbitrary text: Uncited.\nF6 [brief-design] task text L12: Valid.\n" +
+		"F7 [brief-design] ../README.md#verification: Outside the repository.\n"
 	if want := []string{"docs/brief.md#goal", "task text L12"}; !slices.Equal(designThemeClauses(report), want) {
 		t.Fatalf("themes = %v want %v", designThemeClauses(report), want)
 	}
@@ -714,7 +731,7 @@ func TestReviewReplanInputsAndOutcomeBoundaries(t *testing.T) {
 	if !droppedReviewOutcome(old, dropped) || !droppedReviewOutcome(old, bold) || !droppedReviewOutcome(old, nested) || droppedReviewOutcome(old, strings.ReplaceAll(old, "Check the route.", "Check the receipt.")) {
 		t.Fatal("replan must preserve outcome lines in the outcome scope and allow changing acceptance checks")
 	}
-	for _, original := range []string{"Checklist:\n- Design first: agree on the slice.", "## Checklist\n\n1. **Design-first** before work."} {
+	for _, original := range []string{"Checklist:\n- Design first: agree on the slice.", "## Checklist\n\n1. **Design-first** before work.", "Checklist:\n- **Design** first: agree on the slice."} {
 		if got := designFirstReplanText(original); got != original {
 			t.Fatalf("checklist already starts with design-first: %q became %q", original, got)
 		}

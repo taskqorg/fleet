@@ -220,10 +220,12 @@ WHERE a.target LIKE 'publishing:%'
 ORDER BY a.at ASC, a.seq ASC;
 
 -- name: TaskReviewChangeState :one
+WITH observations AS (
 SELECT (value->>'state')::text AS state, COALESCE(value->>'headSha', '')::text AS head,
  COALESCE(CASE WHEN value#>>'{result,observedAt}' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
    AND pg_input_is_valid(value#>>'{result,observedAt}', 'timestamp with time zone')
-   THEN (value#>>'{result,observedAt}')::timestamptz END, at)::timestamptz AS observed_at
+   THEN (value#>>'{result,observedAt}')::timestamptz END, at)::timestamptz AS observed_at,
+ seq
 FROM audit_log
 WHERE project_id = sqlc.arg(project_id)::text
  AND target = 'publishing:' || sqlc.arg(repo)::text
@@ -235,7 +237,22 @@ WHERE project_id = sqlc.arg(project_id)::text
  AND COALESCE(value->>'outcome', 'completed') = 'completed'
  AND COALESCE(value->>'error', '') = ''
  AND lower(value->>'state') IN ('open', 'opened', 'closed', 'merged')
-ORDER BY observed_at DESC, seq DESC LIMIT 1;
+UNION ALL
+-- The verified retirement receipt supplies its own exact head even when the
+-- closed change has disappeared from the delivery snapshot.
+SELECT 'CLOSED'::text, expected_head_sha,
+ CASE WHEN pg_input_is_valid(closed_at, 'timestamp with time zone') THEN closed_at::timestamptz END,
+ NULL::bigint
+FROM forge_retirement
+WHERE project_id = sqlc.arg(project_id)::text AND provider = sqlc.arg(provider)::text
+ AND forge_host = sqlc.arg(forge_host)::text
+ AND (repo = sqlc.arg(repo)::text OR (provider = 'github' AND lower(repo) = lower(sqlc.arg(repo)::text)))
+ AND request_number = sqlc.arg(number)::bigint AND source_ref = sqlc.arg(branch)::text
+ AND closed_at IS NOT NULL AND deleted_at IS NULL
+)
+SELECT state, head, observed_at FROM observations
+WHERE observed_at IS NOT NULL
+ORDER BY observed_at DESC, seq DESC NULLS FIRST LIMIT 1;
 
 -- name: TaskActiveWriterExecution :one
 SELECT e.id, e.session_id

@@ -295,10 +295,12 @@ func (q *Queries) TaskLatestPublishedPR(ctx context.Context, taskID string) (Tas
 }
 
 const taskReviewChangeState = `-- name: TaskReviewChangeState :one
+WITH observations AS (
 SELECT (value->>'state')::text AS state, COALESCE(value->>'headSha', '')::text AS head,
  COALESCE(CASE WHEN value#>>'{result,observedAt}' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T'
    AND pg_input_is_valid(value#>>'{result,observedAt}', 'timestamp with time zone')
-   THEN (value#>>'{result,observedAt}')::timestamptz END, at)::timestamptz AS observed_at
+   THEN (value#>>'{result,observedAt}')::timestamptz END, at)::timestamptz AS observed_at,
+ seq
 FROM audit_log
 WHERE project_id = $1::text
  AND target = 'publishing:' || $2::text
@@ -310,7 +312,20 @@ WHERE project_id = $1::text
  AND COALESCE(value->>'outcome', 'completed') = 'completed'
  AND COALESCE(value->>'error', '') = ''
  AND lower(value->>'state') IN ('open', 'opened', 'closed', 'merged')
-ORDER BY observed_at DESC, seq DESC LIMIT 1
+UNION ALL
+SELECT 'CLOSED'::text, expected_head_sha,
+ CASE WHEN pg_input_is_valid(closed_at, 'timestamp with time zone') THEN closed_at::timestamptz END,
+ NULL::bigint
+FROM forge_retirement
+WHERE project_id = $1::text AND provider = $3::text
+ AND forge_host = $4::text
+ AND (repo = $2::text OR (provider = 'github' AND lower(repo) = lower($2::text)))
+ AND request_number = $6::bigint AND source_ref = $5::text
+ AND closed_at IS NOT NULL AND deleted_at IS NULL
+)
+SELECT state, head, observed_at FROM observations
+WHERE observed_at IS NOT NULL
+ORDER BY observed_at DESC, seq DESC NULLS FIRST LIMIT 1
 `
 
 type TaskReviewChangeStateParams struct {
@@ -328,6 +343,8 @@ type TaskReviewChangeStateRow struct {
 	ObservedAt pgtype.Timestamptz
 }
 
+// The verified retirement receipt supplies its own exact head even when the
+// closed change has disappeared from the delivery snapshot.
 func (q *Queries) TaskReviewChangeState(ctx context.Context, arg TaskReviewChangeStateParams) (TaskReviewChangeStateRow, error) {
 	row := q.db.QueryRow(ctx, taskReviewChangeState,
 		arg.ProjectID,
