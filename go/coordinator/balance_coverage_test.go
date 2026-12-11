@@ -179,7 +179,7 @@ func TestCoverageKeepsDeliveredResetTerms(t *testing.T) {
 	}
 	later := now.Add(time.Hour).UnixMilli()
 	err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
-		rows, err := questionRows(q, db.TaskQuestionsParams{ID: ptr(old)}, nil, nil)
+		rows, err := questionRows(q, db.TaskQuestionsParams{ID: ptr(old)}, nil, nil, true)
 		if err != nil {
 			return err
 		}
