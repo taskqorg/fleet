@@ -400,8 +400,7 @@ func TestRunWorkAcknowledgeTurnsKeepDeliveredResult(t *testing.T) {
 	runLifecycleWake(t, e, "task:"+task, time.Now().Add(time.Second))
 	var waitReason *string
 	var offered string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.wait_reason, coalesce((SELECT q.execution_id FROM question q
-		WHERE q.task_id=t.id AND q.kind='acceptance' AND q.state='open' LIMIT 1),'') FROM task t WHERE t.id=$1`, task).Scan(&waitReason, &offered); err != nil {
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.wait_reason, coalesce(t.delivered_result->>'executionId','') FROM task t WHERE t.id=$1`, task).Scan(&waitReason, &offered); err != nil {
 		t.Fatal(err)
 	}
 	if offered != report || deref(waitReason) == awaitingRecovery {

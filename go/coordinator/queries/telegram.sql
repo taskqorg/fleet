@@ -575,7 +575,7 @@ SELECT split_part(id, ':', 2)::text AS question_id, id FROM telegram_outbox WHER
   AND (id LIKE 'q:%' OR id LIKE 'qn:%' OR id LIKE 'qp:%' OR id LIKE 'qr:%') LIMIT 1;
 
 -- name: TelegramQuestionGet :one
-SELECT q.id, q.kind::text AS kind, q.state::text AS state, q.text, q.options, q.data, q.session_id, q.project_id,
+SELECT q.id, q.kind::text AS kind, q.state::text AS state, q.class, q.text, q.options, q.data, q.session_id, q.project_id,
   q.code, q.task_id, t.code AS task_code, coalesce(t.expected_outcome, '')::text AS task_outcome,
   coalesce(q.project_id, t.project_id, s.project_id, '')::text AS project_context
 FROM question q

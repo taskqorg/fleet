@@ -275,6 +275,9 @@ func legacyTechnicalRoute(t *testing.T, e *testCoordEnv, sql string, args ...any
 	if _, err = tx.Exec(e.ctx, sql, args...); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = tx.Exec(e.ctx, "SET CONSTRAINTS ALL IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = tx.Exec(e.ctx, "ALTER TABLE question ENABLE TRIGGER assign_question_class"); err != nil {
 		t.Fatal(err)
 	}

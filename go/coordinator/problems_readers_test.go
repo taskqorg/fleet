@@ -388,14 +388,14 @@ func TestReplacementBotGetsFreshReaderWindow(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT question_id FROM problem WHERE id = 'p-same-owner-crit'`).Scan(&reRaisedSameOwner); err != nil {
 		t.Fatalf("read p-same-owner-crit: %v", err)
 	}
-	if deref(reRaisedSameOwner) == "" || deref(reRaisedSameOwner) == "q-same-owner-sla" {
-		t.Fatalf("expected withdrawn critical-SLA without owner change to re-raise immediately, got %q", deref(reRaisedSameOwner))
+	if deref(reRaisedSameOwner) != "q-same-owner-sla" {
+		t.Fatalf("withdrawn critical-SLA alert regenerated an owner question: %q", deref(reRaisedSameOwner))
 	}
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT question_id FROM problem WHERE id = 'p-no-esc'`).Scan(&reRaisedNoEsc); err != nil {
 		t.Fatalf("read p-no-esc: %v", err)
 	}
-	if deref(reRaisedNoEsc) == "" || deref(reRaisedNoEsc) == "q-no-esc" {
-		t.Fatalf("expected withdrawn Fleet-authored question without escalation field to re-raise immediately, got %q", deref(reRaisedNoEsc))
+	if deref(reRaisedNoEsc) != "q-no-esc" {
+		t.Fatalf("withdrawn informational alert regenerated an owner question: %q", deref(reRaisedNoEsc))
 	}
 }
 
@@ -472,39 +472,17 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 		}
 	}
 
-	// Part B: Critical-past-deadline exception while paused by a person -> asks at most one question naming that item.
+	// Part B: An overdue technical incident stays in the Problems list.
 	exec(`INSERT INTO problem (id, cause, source, text, project_id, owner_bot_id, severity, phase, opened_at, phase_at)
 	 VALUES ('p-hal0-crit', 'problem:hal0:critical-disk', 'rules', 'Disk full on pds18', 'fleet', 'hal0', 'critical', 'new',
 	         now() - interval '30 minutes', now() - interval '30 minutes')`)
 	write(problemsWatch)
-	var critQID, critCode, critCause, critText string
-	if err := e.ownerStore.pool.QueryRow(e.ctx,
-		`SELECT q.id, q.code, coalesce(q.cause, ''), q.text FROM problem p JOIN question q ON q.id = p.question_id
-		 WHERE p.id = 'p-hal0-crit' AND q.state = 'open'`,
-	).Scan(&critQID, &critCode, &critCause, &critText); err != nil {
-		t.Fatalf("expected critical-past-deadline item to ask one question while bot paused by person: %v", err)
-	}
-	var critSeq int64
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT seq FROM problem WHERE id = 'p-hal0-crit'`).Scan(&critSeq); err != nil {
-		t.Fatalf("read p-hal0-crit seq: %v", err)
-	}
-	critProbCode := problemCode(critSeq)
-	if critCause != "problem:hal0:critical-disk" || !strings.Contains(critText, critProbCode) {
-		t.Fatalf("expected critical item question to carry cause and item code %s, cause=%q text=%q", critProbCode, critCause, critText)
-	}
-	// Running another pass must keep the same question without creating another.
-	write(problemsWatch)
-	var critTotal int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE cause = 'problem:hal0:critical-disk'`).Scan(&critTotal); err != nil || critTotal != 1 {
-		t.Fatalf("expected exactly 1 question for critical item cause, got %d (%v)", critTotal, err)
-	}
-	// Answering the critical item while the owner bot is still paused must NOT re-ask even after 15m pass.
-	var critAnswered contract.QuestionRow
-	e.opInto(t, "questions_answer", doc{"questionId": critQID, "answer": "Freed disk space"}, e.ownerHeaders(), &critAnswered)
-	exec(`UPDATE problem SET phase_at = now() - interval '30 minutes' WHERE id = 'p-hal0-crit'`)
-	write(problemsWatch)
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE cause = 'problem:hal0:critical-disk'`).Scan(&critTotal); err != nil || critTotal != 1 {
-		t.Fatalf("expected no re-ask after answering critical item on paused bot, got %d (%v)", critTotal, err)
+	for range 2 {
+		write(problemsWatch)
+		var count int
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE cause='problem:hal0:critical-disk'`).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("critical technical alert generated an owner question: %d (%v)", count, err)
+		}
 	}
 	// Clean up critical item before non-person pause replay.
 	exec(`UPDATE problem SET state = 'closed', closed_at = now(), close_reason = 'cleared' WHERE id = 'p-hal0-crit'`)
@@ -533,6 +511,20 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	 VALUES ('p-new-cause', 'problem:test:new-cause', 'rules', 'ClickHouse unreachable', 'fleet', 'critical', 'new',
 	         now() - interval '20 minutes', now() - interval '20 minutes')`)
 	write(problemsWatch)
+	askForSpend := func() {
+		write(func(q *Request) error {
+			p, err := q.db().ProblemOpenGet(q.ctx(), "problem:test:new-cause")
+			if err != nil {
+				return err
+			}
+			_, err = createProblemDecision(q, p, questionAsk{Kind: "operator_decision", ProjectID: "fleet",
+				Text:    "Authorize spending for a new ClickHouse volume or keep the current capacity.",
+				Data:    jsonBytes(workStallDecision{Escalation: "authority", ProblemID: p.ID}),
+				AskedBy: ptr("fleet"), DirectToOwner: true}, testOwnerEmail)
+			return err
+		})
+	}
+	askForSpend()
 	var newCauseQID string
 	if err := e.ownerStore.pool.QueryRow(e.ctx,
 		`SELECT id FROM question WHERE cause = 'problem:test:new-cause' AND state = 'open'`,
@@ -560,6 +552,7 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	exec(`UPDATE question SET state = 'withdrawn', updated_at = now() WHERE id = $1`, newCauseQID)
 	exec(`UPDATE problem SET state = 'open', closed_at = NULL, close_reason = NULL, reopened = reopened + 1, question_id = NULL, phase = 'new', phase_at = now() - interval '20 minutes' WHERE id = 'p-new-cause'`)
 	write(problemsWatch)
+	askForSpend()
 	var reopenedQID string
 	if err := e.ownerStore.pool.QueryRow(e.ctx,
 		`SELECT id FROM question WHERE cause = 'problem:test:new-cause' AND state = 'open'`,

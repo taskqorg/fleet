@@ -26,7 +26,7 @@ func TestProjectView(t *testing.T) {
 	exec(`INSERT INTO task (id, code, project_id, title, state) VALUES ('pjv-t1', 'T-SPC-901', 'specq', 'one', 'in_progress'),
 		('pjv-t2', 'T-SPC-902', 'specq', 'two', 'completed'), ('pjv-t3', 'T-DZN-901', 'desiign', 'other', 'in_progress')`)
 	for i, p := range []string{"specq", "specq", "specq", "specq", "desiign"} {
-		exec(`INSERT INTO question (id, kind, project_id, text, asked_at) VALUES ($1, 'operator_decision', $2, 'Pick?', $3)`, "pjv-q"+itoa(i), p, now.Add(time.Duration(i)*time.Minute))
+		exec(`INSERT INTO question (id, kind, project_id, text, asked_at, data) VALUES ($1, 'operator_decision', $2, 'Pick?', $3,'{"escalation":"product"}')`, "pjv-q"+itoa(i), p, now.Add(time.Duration(i)*time.Minute))
 	}
 
 	var v contract.ProjectViewReply

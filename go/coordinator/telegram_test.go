@@ -1366,8 +1366,8 @@ func TestTelegramLegacyOpenCardRepair(t *testing.T) {
 			options = "null"
 		}
 		body := "Full question " + id + "\n" + strings.Repeat("More context. ", 60)
-		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,options,addressed_to)
-			VALUES ($1,'agent_question','hello-world',$2,$3::jsonb,$4)`, id, body, options, testOwnerEmail)
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,text,options,addressed_to,data)
+			VALUES ($1,'agent_question','hello-world',$2,$3::jsonb,$4,'{"escalation":"product"}')`, id, body, options, testOwnerEmail)
 		var originalKeys [][]map[string]string
 		if id != "collapsed" {
 			originalKeys = [][]map[string]string{
@@ -1449,15 +1449,15 @@ func TestTelegramDecisionDelivery(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO telegram_room(id,chat_id,kind) VALUES ($1,$2,'private')`, telegramRoomID(chat, 0), chat)
 	now := time.Now()
 	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by) VALUES ('tg-delivery','hello-world',$1)`, testOwnerEmail)
-	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,session_id,text,options,request_id,addressed_to,asked_at)
-		VALUES ('fresh','agent_question','hello-world','tg-delivery','Choose a draft from the attached evidence',NULL,'fresh',NULL,$1),
-		       ('bot','agent_question','hello-world','tg-delivery','Bot question',NULL,'bot','bot:fixture',$1 - interval '1 hour')`, now)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,session_id,text,options,request_id,addressed_to,asked_at,data)
+		VALUES ('fresh','agent_question','hello-world','tg-delivery','Choose a draft from the attached evidence',NULL,'fresh',NULL,$1,'{"escalation":"product"}'),
+		       ('bot','agent_question','hello-world','tg-delivery','Bot question',NULL,'bot','bot:fixture',$1 - interval '1 hour','{}')`, now)
 	for _, tc := range []struct{ id, state string }{
 		{"missing", ""}, {"wrong-chat", "sent"}, {"failed", "failed"}, {"collapsed", "sent"},
 		{"usable", "sent"}, {"repaired", "sent"}, {"pending", "pending"}, {"unknown", "unknown"},
 	} {
-		lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,options,addressed_to,asked_at)
-			VALUES($1,'operator_decision','Choose one','["One","Two"]',$2,$3)`, tc.id, testOwnerEmail, now.Add(-6*time.Minute))
+		lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,options,addressed_to,asked_at,data)
+			VALUES($1,'operator_decision','Choose one','["One","Two"]',$2,$3,'{"escalation":"product"}')`, tc.id, testOwnerEmail, now.Add(-6*time.Minute))
 		if tc.state == "" {
 			continue
 		}
@@ -1564,8 +1564,11 @@ func TestTelegramAcceptanceSourceAndLocalizedCopy(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,execution_id,text,options,addressed_to)
 		VALUES ($1,'acceptance','hello-world','accept-task','accept-execution','Accept the result of: Trace delayed receipts',
 		        '["accepted","rejected"]',$2)`, id, testOwnerEmail)
+	lifecycleSQL(t, e, `UPDATE question SET state='answered',answer='accepted',answered_by=$2,answered_at=now() WHERE id=$1`, id, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO telegram_outbox(id,chat_id,kind,state,telegram_message_id,text)
+		VALUES ('qp:'||$1,918009,'text','sent',110,'Earlier original')`, id)
 	err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
-		row, data, _, err := telegramPrivateDecision(q, id, false)
+		row, data, _, err := telegramPrivateDecision(q, id, true)
 		if err != nil {
 			return err
 		}
@@ -1626,7 +1629,7 @@ func TestTelegramAcceptanceSourceAndLocalizedCopy(t *testing.T) {
 		}
 		if _, err := q.tx.Exec(q.ctx(), `INSERT INTO telegram_outbox(id,chat_id,kind,state,telegram_message_id,edit_message_id,text)
 			VALUES ('qp:'||$1,918009,'text','sent',110,NULL,'Earlier original'),
-			       ('qlog:'||$1||':ru',918009,'edit','sent',110,110,'Earlier localized history')`, id); err != nil {
+			       ('qlog:'||$1||':ru',918009,'edit','sent',110,110,'Earlier localized history') ON CONFLICT (id) DO NOTHING`, id); err != nil {
 			return err
 		}
 		edits, err := q.db().TelegramQuestionsEnded(q.ctx())
@@ -1699,10 +1702,10 @@ func TestTelegramMachineDirectedDecisions(t *testing.T) {
 		VALUES ('machine-task','hello-world','Review the result','waiting','awaiting result','site-agents')`)
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,options,data,addressed_to,request_id) VALUES
 		('machine-acceptance','acceptance','hello-world','machine-task','Review the result','["accepted","rejected"]','{}',NULL,NULL),
-		('machine-human-only','operator_decision','hello-world','machine-task','Decide rollout','["A","B"]','{"humanOnly":true}',NULL,NULL),
-		('machine-addressed','operator_decision','hello-world','machine-task','Decide rollout','["A","B"]','{"humanOnly":true}',$1,NULL),
-		('machine-agent','agent_question','hello-world','machine-task','Check a technical detail','["A","B"]','{}',NULL,'machine-agent'),
-		('machine-overdue','agent_question','hello-world','machine-task','Check an earlier question',NULL,'{}',NULL,'machine-overdue'),
+		('machine-human-only','operator_decision','hello-world','machine-task','Decide rollout','["A","B"]','{"humanOnly":true,"escalation":"product"}',NULL,NULL),
+		('machine-addressed','operator_decision','hello-world','machine-task','Decide rollout','["A","B"]','{"humanOnly":true,"escalation":"product"}',$1,NULL),
+		('machine-agent','agent_question','hello-world','machine-task','Authorize the verification scope','["A","B"]','{"escalation":"authority"}',NULL,'machine-agent'),
+		('machine-overdue','agent_question','hello-world','machine-task','Authorize the earlier verification',NULL,'{"escalation":"authority"}',NULL,'machine-overdue'),
 		('machine-bot','agent_question','hello-world','machine-task','Check with the bot',NULL,'{}','bot:fixture','machine-bot')`, member)
 	now := time.Now()
 	lifecycleSQL(t, e, `UPDATE question SET asked_at=$1 WHERE id IN ('machine-overdue','machine-bot')`, now.Add(-6*time.Minute))
@@ -1717,17 +1720,11 @@ func TestTelegramMachineDirectedDecisions(t *testing.T) {
 			}
 		}
 		for id, chat := range map[string]int64{
-			"machine-acceptance": ownerChat, "machine-human-only": ownerChat, "machine-addressed": memberChat, "machine-agent": ownerChat,
+			"machine-human-only": ownerChat, "machine-addressed": memberChat, "machine-agent": ownerChat,
 		} {
 			card, err := q.db().TelegramOutboxGet(q.ctx(), "qp:"+id)
 			button := "qp:" + id + ":0"
-			if id == "machine-acceptance" {
-				// This fixture has no eligible result, so the card only offers rejection.
-				if strings.Contains(string(card.Payload), button) {
-					t.Error("the machine-directed card offers acceptance without an eligible result")
-				}
-				button = "qp:" + id + ":1"
-			}
+
 			if err != nil || card.ChatID != chat || !strings.Contains(string(card.Payload), button) {
 				t.Errorf("%s: want actionable card in chat %d, got chat=%d, error=%v", id, chat, card.ChatID, err)
 			}
@@ -1738,7 +1735,7 @@ func TestTelegramMachineDirectedDecisions(t *testing.T) {
 		}}})
 		filtered, err := telegramCurrentPrivateMarkup(q, "machine-acceptance", ownerChat, stale)
 		if err != nil || strings.Contains(string(filtered), "qp:machine-acceptance:0") ||
-			!strings.Contains(string(filtered), "qp:machine-acceptance:1") {
+			strings.Contains(string(filtered), "qp:machine-acceptance:1") {
 			t.Fatalf("stale queued buttons survived the send check: %s, %v", filtered, err)
 		}
 		cards, err := q.db().TelegramCardDeliveries(q.ctx(), db.TelegramCardDeliveriesParams{QuestionID: "machine-overdue", ChatID: ownerChat})
@@ -1746,7 +1743,7 @@ func TestTelegramMachineDirectedDecisions(t *testing.T) {
 			!telegramActionableCard(cards[0], "machine-overdue", "choice", "en", 0) {
 			t.Fatalf("overdue question: want one actionable recovery card to owner, got %d cards, error=%v", len(cards), err)
 		}
-		for _, id := range []string{"qp:machine-bot", "qp:machine-bot:resend"} {
+		for _, id := range []string{"qp:machine-bot", "qp:machine-bot:resend", "qp:machine-acceptance", "qp:machine-acceptance:resend"} {
 			if _, err := q.db().TelegramOutboxGet(q.ctx(), id); !errors.Is(err, pgx.ErrNoRows) {
 				t.Errorf("%s: want no private card, got %v", id, err)
 			}
@@ -1782,10 +1779,10 @@ func TestTelegramOutsideProjectDecisions(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,session_id,addressed_to,asked_by,data,options)
 		 VALUES ('inherited','operator_decision','Choose a product option','machine-conversation',NULL,'fleet','{"escalation":"product"}','["A","B"]'),
 		        ('unscoped','operator_decision','Decide rollout scope','unscoped-conversation',NULL,'fleet','{"escalation":"product"}','["A","B"]'),
-		        ('director','operator_decision','Decide with the director','person-conversation',NULL,'fleet','{}','["A","B"]'),
+		        ('director','operator_decision','Decide with the director','person-conversation',NULL,'fleet','{"escalation":"product"}','["A","B"]'),
 		        ('unclassified','operator_decision','Review an unclassified status','unscoped-conversation',NULL,'fleet','{}','["A","B"]'),
 		        ('addressed','operator_decision','Choose a product option',NULL,$1,'fleet','{}','["A","B"]'),
-		        ('legacy-project','operator_decision','Choose a project option','legacy-project-conversation',$1,'fleet','{}','["A","B"]'),
+		        ('legacy-project','operator_decision','Choose a project option','legacy-project-conversation',$1,'fleet','{"escalation":"product"}','["A","B"]'),
 		        ('protected','operator_decision','Private project context','machine-conversation',$1,'fleet','{}','["A","B"]'),
 		        ('recovery','operator_decision','Retry a failed technical step','unscoped-conversation',NULL,'fleet','{"idle":true,"taskRecovery":"run_failed"}','["Retry"]'),
 		        ('bot','operator_decision','Choose a product option','unscoped-conversation','bot:fixture','fleet','{"escalation":"product"}','["A","B"]'),
@@ -1894,7 +1891,7 @@ func TestTelegramActionDecisionContextAndHistory(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO question(id,project_id,kind,text,session_id,addressed_to,asked_by,data,options) VALUES
 		('outside',NULL,'operator_decision','Approve restoring the billing connection.','action-session',NULL,'fleet','{"escalation":"only-you"}','[]'),
 		('taskless','hello-world','operator_decision','Confirm the rollout for billing.','action-session',NULL,'fleet','{"escalation":"only-you"}','[]'),
-		('directed','hello-world','operator_decision','Choose the rollout.','action-session',$1,'fleet','{}','["A","B"]'),
+		('directed','hello-world','operator_decision','Choose the rollout.','action-session',$1,'fleet','{"escalation":"product"}','["A","B"]'),
 		('unclassified','hello-world','operator_decision','Technical status.','action-session',NULL,'fleet','{}','[]'),
 		('rotate','hello-world','secret','Add a gitlab key for connection sample-gitlab: private reason',NULL,NULL,'fleet','{}','{"connection":"sample-gitlab"}')`, testOwnerEmail)
 

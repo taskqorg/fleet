@@ -711,26 +711,15 @@ func TestBotManagedTaskAcceptanceRoutesToPeople(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO bot_task(bot_id,task_id,project_id,link_kind)
 		VALUES ('acceptance-manager',$1,'hello-world','managed')`, taskID)
 
-	var offer contract.QuestionRow
-	e.opInto(t, "task_request_acceptance", doc{"taskId": taskID}, e.ownerHeaders(), &offer)
-	if offer.Kind != "acceptance" || offer.SessionId != nil || offer.AddressedTo != nil {
-		t.Fatalf("expected a sessionless acceptance for project people, got kind=%s session=%q addressee=%q",
-			offer.Kind, deref(offer.SessionId), deref(offer.AddressedTo))
+	var task contract.TaskDetail
+	e.opInto(t, "task_request_acceptance", doc{"taskId": taskID}, e.ownerHeaders(), &task)
+	if offer := task.DeliveredResult; offer == nil || deref(offer.ExecutionId) != runID || !offer.CanSettle || len(task.Questions) != 0 {
+		t.Fatalf("expected a delivered result with human controls: %+v", offer)
 	}
-
-	var inbox contract.QuestionsListReply
-	e.opInto(t, "questions_list", doc{"taskId": taskID, "state": "open", "forPeople": true}, e.ownerHeaders(), &inbox)
-	if !slices.ContainsFunc(inbox.Questions, func(row contract.QuestionRow) bool { return row.Id == offer.Id }) {
-		t.Fatalf("offer %s missing from the people inbox", offer.Id)
-	}
-	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
-		row, _, person, err := telegramPrivateDecision(q, offer.Id, false)
-		if err == nil && (row.ID != offer.Id || person == nil || person.Email != testOwnerEmail) {
-			t.Errorf("offer %s is ineligible for the owner's Telegram inbox", offer.Id)
-		}
-		return err
-	}); err != nil {
-		t.Fatal(err)
+	var home contract.HomeViewReply
+	e.opInto(t, "home_view", doc{}, e.ownerHeaders(), &home)
+	if !slices.ContainsFunc(home.DeliveredResults, func(row contract.HomeDeliveredResult) bool { return row.Code == deref(task.Code) }) {
+		t.Fatal("result missing from Home Delivered")
 	}
 }
 

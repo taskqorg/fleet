@@ -25,11 +25,12 @@ type acceptanceBasis struct {
 	delivery  *deliveryMergedPR
 	policy    string
 	liveCheck string
+	resultID  string
 }
 
 func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEvidence {
-	person := q != nil && q.person != nil && q.agent == "" && !q.person.machine() && by == q.person.Email
-	out := contract.TaskAcceptanceEvidence{Actor: by, Checked: []string{}}
+	person := q != nil && q.person != nil && by == q.person.Email && checkHumanAcceptance(q, db.Task{}, by, true) == nil
+	out := contract.TaskAcceptanceEvidence{Actor: by, Checked: []string{}, ResultId: strPtr(b.resultID)}
 	if b.delivery != nil {
 		p := b.delivery
 		fact := fmt.Sprintf("delivery proof for %s #%d (%s)", p.Repo, p.Number, p.Stage)
@@ -77,7 +78,7 @@ func deliveredTaskResultOf(t db.Task) (deliveredTaskResult, bool) {
 
 func maySettleDeliveredResult(q *Request, t db.Task) bool {
 	return q.person != nil && !isViewer(q.person) && mayAccessProjectID(q.person, deref(t.ProjectID)) &&
-		checkHumanAcceptance(q, t, q.person.Email, true) == nil
+		checkHumanAcceptance(q, t, q.person.Email, false) == nil
 }
 
 func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult {
@@ -148,11 +149,21 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if !maySettleDeliveredResult(q, t) {
 		return empty, fail(403, "A human task operator must settle the delivered result")
 	}
+	if !reopen && t.AcceptedAt != nil {
+		previous := taskAcceptanceEvidenceFor(t)
+		if previous != nil && deref(previous.ResultId) == r.ResultId &&
+			(r.ArtifactIds == nil || slices.Equal(r.ArtifactIds, t.AcceptedArtifactIds)) {
+			return taskDetail(q, t.ID)
+		}
+	}
 	offer, ok := deliveredTaskResultOf(t)
 	if !ok || offer.ResultID != r.ResultId || t.State != db.TaskStateWaiting || deref(t.WaitReason) != deliveredResult {
 		return empty, fail(409, "The delivered result changed. Refresh the task.")
 	}
 	if reopen {
+		if err := checkHumanAcceptance(q, t, q.person.Email, true); err != nil {
+			return empty, err
+		}
 		if err := audit(q, "task:"+t.ID, "result_reopened", nil, offer, auditExtra{ProjectID: t.ProjectID}); err != nil {
 			return empty, err
 		}
@@ -172,6 +183,9 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if err != nil {
 		return empty, err
 	}
+	if err := checkHumanAcceptance(q, t, q.person.Email, selected.requireHuman); err != nil {
+		return empty, err
+	}
 	if selected.id != offer.ExecutionID || !selected.matches(offer.ArtifactIds) {
 		return empty, fail(409, "The delivered result no longer matches eligible evidence")
 	}
@@ -186,6 +200,7 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if err != nil {
 		return empty, err
 	}
+	basis.resultID = offer.ResultID
 	if err := acceptTaskResult(q, t.ID, q.person.Email, ids, basis); err != nil {
 		return empty, err
 	}
@@ -208,9 +223,10 @@ func checkedAcceptanceBasis(q *Request, t db.Task, pr *deliveryMergedPR, policy 
 	return basis, err
 }
 
-func isEvidenceOnlyResult(t db.Task) bool {
+func isEvidenceOnlyResult(t db.Task, policy deliveryProjectPolicy) bool {
 	req, err := taskAcceptancePolicy(t)
 	return err == nil && !taskRequiresHuman(t) && (req.AutoAccept == nil || *req.AutoAccept) &&
+		(!policy.autoAcceptConfigured || policy.autoAccept) &&
 		!taskRequiresPR(t, req) && req.LiveCheck == nil &&
 		!needsDesignSelection(t) && !minorUITask(t) &&
 		(req.ResultOnly || strings.TrimSpace(deref(t.ResultDestination)) != "")

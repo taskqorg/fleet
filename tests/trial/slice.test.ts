@@ -112,7 +112,7 @@ test('a delivered external result can be accepted without an owner question', as
   const resultId = offered.deliveredResult.resultId;
   const accepted = await op('task_accept', {taskId: task.id, resultId});
   assert.equal(accepted.state, 'completed');
-  assert.deepEqual(accepted.acceptanceEvidence, {actor: OWNER, checked: ['nothing']});
+  assert.deepEqual(accepted.acceptanceEvidence, {actor: OWNER, resultId, checked: ['nothing']});
   assert.equal(accepted.deliveredResult, undefined);
 });
 

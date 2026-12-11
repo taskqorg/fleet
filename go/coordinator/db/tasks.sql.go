@@ -1297,7 +1297,7 @@ SELECT t.id,t.title,t.project_id,coalesce(l.id,'')::text AS latest_id,coalesce(l
 FROM task t LEFT JOIN LATERAL (SELECT x.id, x.state, x.session_id FROM execution x
  WHERE x.task_id=t.id AND x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND x.tombstoned_at IS NULL
  AND task_primary_attempt(x) ORDER BY x.seq DESC LIMIT 1) l ON true
-WHERE t.id=$1 AND (t.state='in_progress' OR (t.state='waiting' AND t.wait_reason IN ('awaiting result','awaiting recovery')))
+WHERE t.id=$1 AND (t.state='in_progress' OR (t.state='waiting' AND t.wait_reason IN ('awaiting result','awaiting recovery','delivered')))
 AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
  AND (qq.kind='acceptance' OR qq.class <> 'information' OR qq.addressed_to LIKE 'bot:%'))
 AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.kind='acceptance'
@@ -2013,6 +2013,23 @@ type TaskRegisterLiveCheckParams struct {
 func (q *Queries) TaskRegisterLiveCheck(ctx context.Context, arg TaskRegisterLiveCheckParams) error {
 	_, err := q.db.Exec(ctx, taskRegisterLiveCheck, arg.Registration, arg.TaskID)
 	return err
+}
+
+const taskResultReportSummary = `-- name: TaskResultReportSummary :one
+SELECT coalesce(data->'report'->>'summary', '')::text FROM execution
+WHERE id = $1 AND task_id = $2 AND tombstoned_at IS NULL
+`
+
+type TaskResultReportSummaryParams struct {
+	ExecutionID string
+	TaskID      *string
+}
+
+func (q *Queries) TaskResultReportSummary(ctx context.Context, arg TaskResultReportSummaryParams) (string, error) {
+	row := q.db.QueryRow(ctx, taskResultReportSummary, arg.ExecutionID, arg.TaskID)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const taskReusableDecision = `-- name: TaskReusableDecision :one

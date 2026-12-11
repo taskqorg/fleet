@@ -138,15 +138,18 @@ func telegramTaskFailureCard(row db.TelegramPrivateDecisionsRow, triage *taskFai
 	}
 }
 
-// A bound room keeps the existing room route. Its creator must still have
-// access and notifications enabled when the message is queued and sent.
-func telegramRoomFailureSendAllowed(q *Request, questionID, workID string, now time.Time) (triage, allowed bool, err error) {
+// The send path rechecks the question class after queueing. Historical failure
+// cards also keep their room and recipient eligibility checks.
+func telegramRoomQuestionSendAllowed(q *Request, questionID, workID string, now time.Time) (restricted, allowed bool, err error) {
 	row, err := q.db().TelegramQuestionGet(q.ctx(), questionID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
 	if err != nil {
 		return false, false, err
+	}
+	if row.Class == "information" {
+		return true, false, nil
 	}
 	raw := recOf(json.RawMessage(row.Data))["taskFailureTriage"]
 	if !jsonGiven(raw) {

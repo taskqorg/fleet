@@ -359,7 +359,8 @@ func TestServiceGrantManagedMachineLifecycle(t *testing.T) {
 	expect("session_get", doc{"sessionId": sid}, machine, 200)
 	expect("artifact_get", doc{"artifactId": artifact}, machine, 200)
 	offer := expect("task_request_acceptance", doc{"taskId": work.Id}, machine, 200)
-	expect("questions_answer", doc{"questionId": offer["id"], "answer": "accepted"}, machine, 200)
+	result := offer["deliveredResult"].(map[string]any)
+	expect("task_accept", doc{"taskId": work.Id, "resultId": result["resultId"]}, machine, 200)
 	e.opInto(t, "task_get", doc{"taskId": work.Id}, machine, &work)
 	if work.State != contract.TaskStateCompleted || deref(work.AcceptedBy) != name {
 		t.Fatal("eligible acceptance lost its machine attribution")

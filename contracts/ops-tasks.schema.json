@@ -201,7 +201,7 @@
     "TaskReopenReply": {"$ref": "#/$defs/TaskDetail"},
     "TaskSettleResultRequest": {"type": "object", "required": ["taskId", "resultId"], "properties": {"taskId": {"type": "string"}, "resultId": {"type": "string"}, "artifactIds": {"type": "array", "items": {"type": "string"}}}},
     "TaskDeliveredResult": {"type": "object", "required": ["resultId", "at", "summary", "artifactIds", "canSettle"], "properties": {"resultId": {"type": "string"}, "executionId": {"type": "string"}, "at": {"type": "string"}, "summary": {"type": "string"}, "artifactIds": {"type": "array", "items": {"type": "string"}}, "canSettle": {"type": "boolean"}}},
-    "TaskAcceptanceEvidence": {"type": "object", "required": ["actor", "checked"], "properties": {"actor": {"type": "string"}, "automaticBy": {"type": "string"}, "checked": {"type": "array", "items": {"type": "string"}}}},
+    "TaskAcceptanceEvidence": {"type": "object", "required": ["actor", "checked"], "properties": {"actor": {"type": "string"}, "automaticBy": {"type": "string"}, "resultId": {"type": "string"}, "checked": {"type": "array", "items": {"type": "string"}}}},
     "TaskRequestAcceptanceReply": {"$ref": "#/$defs/TaskDetail"},
     "TaskRequestAcceptanceRequest": {"type": "object", "required": ["taskId"], "properties": {"taskId": {"type": "string"}, "artifactIds": {"type": "array", "items": {"type": "string"}}, "text": {"type": "string"}}, "additionalProperties": true},
     "TaskState": {"type": "string", "enum": ["queued", "in_progress", "waiting", "paused", "completed", "failed", "cancelled"], "$comment": "task_state in go/coordinator/schema.sql."},

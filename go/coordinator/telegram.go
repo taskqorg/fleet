@@ -1535,14 +1535,14 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 	}
 	fence := photoCard || o.Kind == "text" && telegramPrivateCardID(o.ID)
 	if o.Kind == "text" && strings.HasPrefix(o.ID, "q:") {
-		triage, allowed, err := telegramRoomFailureSendAllowed(q, questionID, deref(o.WorkID), now)
+		restricted, allowed, err := telegramRoomQuestionSendAllowed(q, questionID, deref(o.WorkID), now)
 		if err != nil {
 			return err
 		}
-		if triage && !allowed && !strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
+		if restricted && !allowed && !strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
 			return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
 		}
-		if !triage && !strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
+		if !restricted && !strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
 			gate, gerr := telegramProblemAlertGate(q, questionID)
 			if gerr != nil {
 				return gerr

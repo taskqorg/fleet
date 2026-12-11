@@ -183,7 +183,7 @@ func TestInstalledMinorUIWithMissingFixture(t *testing.T) {
 			}
 			if name == "owner decision" {
 				insert(`INSERT INTO question(id,kind,project_id,task_id,text,state,asked_by,addressed_to,data)
-					VALUES($1,'operator_decision','fleet',$2,'Approve a scope change?','open','fleet',$3,'{"humanOnly":true}')`,
+					VALUES($1,'operator_decision','fleet',$2,'Approve a scope change?','open','fleet',$3,'{"humanOnly":true,"escalation":"product"}')`,
 					newID(), task, testOwnerEmail)
 			}
 			if name == "rejected" {
@@ -394,24 +394,16 @@ func TestArchivedTaskDeliveryAfterWorkerExit(t *testing.T) {
 					t.Fatalf("first check did not start after a stale observation: %q, %v, %+v", attempt, err, task.NextAction)
 				}
 			case tc.human:
-				if task.State != "waiting" || task.NextAction == nil || task.NextAction.Kind != contract.TaskNextActionKindAcceptance {
-					t.Fatalf("verified human result has no offer: %+v", task.NextAction)
+				if task.State != "waiting" || task.DeliveredResult == nil || task.NextAction != nil {
+					t.Fatalf("verified human result missing from Delivered: %+v", task.DeliveredResult)
 				}
-				first := task.NextAction.Reference
+				first := task.DeliveredResult.ResultId
 				settleStartupTasks(e.ctx, e.app)
 				runLifecycleWake(t, e, "task:"+id, time.Now().Add(time.Second))
 				e.opInto(t, "task_get", doc{"taskId": id}, e.ownerHeaders(), &task)
-				var open int
-				for _, question := range task.Questions {
-					if question.Kind == "acceptance" && question.State == "open" {
-						open++
-						if deref(question.ExecutionId) != run || !slices.Contains(jsonStrings(question.ArtifactIds), required) {
-							t.Fatalf("offer did not retain the publisher and required original: %+v", question)
-						}
-					}
-				}
-				if task.NextAction == nil || task.NextAction.Reference != first || open != 1 {
-					t.Fatalf("replay changed the open offer %s: %+v, %d open", first, task.NextAction, open)
+				if offer := task.DeliveredResult; offer == nil || offer.ResultId != first ||
+					deref(offer.ExecutionId) != run || !slices.Contains(offer.ArtifactIds, required) {
+					t.Fatalf("replay changed the publisher or original: %+v", offer)
 				}
 				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 					row, err := taskLoad(q, id)
@@ -1445,9 +1437,9 @@ func TestVisualAbandonedPublisherContinuation(t *testing.T) {
 				if after.State == db.TaskStateCompleted || after.AcceptedAt != nil {
 					t.Fatalf("reconcileTaskDelivery auto-accepted visual task: state=%s accepted=%v", after.State, after.AcceptedAt)
 				}
-				open, err := q.db().TaskOpenAcceptances(q.ctx(), &task)
-				if err != nil || len(open) != 1 || deref(open[0].ExecutionID) != recovery {
-					t.Fatalf("expected one open human acceptance offer for %s, got %+v, %v", recovery, open, err)
+				retained, ok := deliveredTaskResultOf(after)
+				if !ok || retained.ExecutionID != recovery {
+					t.Fatalf("expected a retained human result for %s, got %+v", recovery, retained)
 				}
 				return nil
 			}); err != nil {

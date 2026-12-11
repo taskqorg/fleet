@@ -3009,6 +3009,7 @@ type TaskAcceptanceEvidence struct {
 	Actor       string   `json:"actor"`
 	AutomaticBy *string  `json:"automaticBy,omitempty"`
 	Checked     []string `json:"checked"`
+	ResultId    *string  `json:"resultId,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

@@ -273,7 +273,7 @@ func TestOperationsOwnerQuestions(t *testing.T) {
 	e.appStore.app = e.app
 	setupDigestBot(t, e)
 	at := time.Date(2026, time.December, 8, 18, 0, 0, 0, time.FixedZone("UTC-07", -7*3600))
-	lifecycleSQL(t, e, `INSERT INTO question
+	legacyTechnicalRoute(t, e, `INSERT INTO question
 	  (id, kind, project_id, addressed_to, text, state, asked_at, updated_at, answered_at, tombstoned_at, data)
 	  SELECT id, 'operator_decision', project, recipient, 'Invented question', state::question_state,
 	    $1::timestamptz-asked_ago, $1::timestamptz-updated_ago,

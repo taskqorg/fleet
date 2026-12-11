@@ -1012,7 +1012,8 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 			return false, err
 		}
 	}
-	if deref(task.WaitReason) == deliveredResult && len(task.DeliveredResult) > 0 {
+	if offer, ok := deliveredTaskResultOf(task); ok && deref(task.WaitReason) == deliveredResult &&
+		(offer.ExecutionID == latest.ID || offer.EarlierResult) {
 		return false, nil
 	}
 	if err := rerouteTechnicalTaskQuestions(q, task); err != nil {
@@ -1563,11 +1564,13 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	}
 	body := t.Title
 	if selected.id != "" && text == nil {
-		run, err := q.db().ExecutionByID(q.ctx(), selected.id)
-		if err != nil {
+		summary, err := q.db().TaskResultReportSummary(q.ctx(), db.TaskResultReportSummaryParams{
+			ExecutionID: selected.id, TaskID: &t.ID,
+		})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return "", err
 		}
-		body = firstString(jsonPathString(run.Data, "report.summary"), body)
+		body = firstString(summary, body)
 	}
 	if text != nil {
 		if t.FailedCheckExecutionID != "" {
@@ -1600,7 +1603,7 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 		if err != nil {
 			return "", err
 		}
-		if isEvidenceOnlyResult(row) {
+		if isEvidenceOnlyResult(row, deliveryPolicyForProject(q, deref(row.ProjectID))) {
 			return autoAcceptRequestedResult(q, t, ask, ids, open, "evidence-only completion")
 		}
 	}

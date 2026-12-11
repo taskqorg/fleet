@@ -562,9 +562,6 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if deref(t.WaitReason) == deliveredResult && len(t.DeliveredResult) > 0 {
-		return deliveredResult, time.Time{}, nil
-	}
 	if err := withdrawUnsupportedAcceptanceOffers(q, t.ID); err != nil {
 		return "", time.Time{}, err
 	}
@@ -672,6 +669,10 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	}
 	if reply && lease.IsZero() {
 		return "pending owner answer", now.Add(5 * time.Second), nil
+	}
+	if proof.TaskID == "" && deref(t.WaitReason) == deliveredResult && len(t.DeliveredResult) > 0 {
+		_, err := settleIdleTask(q, t.ID)
+		return deliveredResult, time.Time{}, err
 	}
 	const idlePR = "The linked pull request is open without observed delivery progress. Inspect its review and delivery status."
 	const pendingReply = "A retained answer still needs reconciliation."

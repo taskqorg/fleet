@@ -132,7 +132,7 @@ SELECT t.id,t.title,t.project_id,coalesce(l.id,'')::text AS latest_id,coalesce(l
 FROM task t LEFT JOIN LATERAL (SELECT x.id, x.state, x.session_id FROM execution x
  WHERE x.task_id=t.id AND x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND x.tombstoned_at IS NULL
  AND task_primary_attempt(x) ORDER BY x.seq DESC LIMIT 1) l ON true
-WHERE t.id=$1 AND (t.state='in_progress' OR (t.state='waiting' AND t.wait_reason IN ('awaiting result','awaiting recovery')))
+WHERE t.id=$1 AND (t.state='in_progress' OR (t.state='waiting' AND t.wait_reason IN ('awaiting result','awaiting recovery','delivered')))
 AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
  AND (qq.kind='acceptance' OR qq.class <> 'information' OR qq.addressed_to LIKE 'bot:%'))
 AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.kind='acceptance'
@@ -174,6 +174,10 @@ SELECT id,kind,state,observation,problem,session_id,started_at,ended_at,directed
  AND (NOT @earlier::boolean OR (state='succeeded' AND observation='confirmed'
  AND coalesce(data->'report'->>'outcome',CASE WHEN kind='agent_run' THEN '' ELSE 'succeeded' END)='succeeded'))
 ORDER BY seq DESC LIMIT 1;
+
+-- name: TaskResultReportSummary :one
+SELECT coalesce(data->'report'->>'summary', '')::text FROM execution
+WHERE id = @execution_id AND task_id = @task_id AND tombstoned_at IS NULL;
 
 -- name: TaskPipelineResultArtifact :one
 -- Recheck the canonical binding retained by bindPipelineResult against the final selected step and its stored output.

@@ -173,8 +173,8 @@ func TestGitLabInstalledTaskReconciliation(t *testing.T) {
 			if string(task.State) != tc.want {
 				t.Fatalf("state = %s, want %s (next: %+v)", task.State, tc.want, task.NextAction)
 			}
-			if i == 1 && (task.NextAction == nil || task.NextAction.Kind != contract.TaskNextActionKindAcceptance) {
-				t.Fatalf("expected a human acceptance offer, got %+v", task.NextAction)
+			if i == 1 && task.DeliveredResult == nil {
+				t.Fatalf("expected a human acceptance offer, got %+v", task.DeliveredResult)
 			}
 			if i == 2 && (task.AcceptedAt != nil || task.NextAction == nil || task.NextAction.Kind != contract.TaskNextActionKindRun) {
 				t.Fatalf("expected a separate live check after installation, got %+v", task.NextAction)

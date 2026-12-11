@@ -27,7 +27,7 @@ func TestProjectsView(t *testing.T) {
 	}
 	exec(`INSERT INTO task (id, code, project_id, title, state) VALUES ('pv-t1', 'T-PV-1', 'a', 'one', 'in_progress'), ('pv-t2', 'T-PV-2', 'a', 'two', 'completed')`)
 	for i, p := range []string{"a", "b", "b", "b", "b"} {
-		exec(`INSERT INTO question (id, kind, project_id, text, asked_at) VALUES ($1, 'operator_decision', $2, 'Pick?', $3)`, "pv-q"+itoa(i), p, now.Add(time.Duration(i)*time.Minute))
+		exec(`INSERT INTO question (id, kind, project_id, text, asked_at, data) VALUES ($1, 'operator_decision', $2, 'Pick?', $3,'{"escalation":"product"}')`, "pv-q"+itoa(i), p, now.Add(time.Duration(i)*time.Minute))
 	}
 
 	by := func(cs []contract.ProjectWorkCounts) map[string]contract.ProjectWorkCounts {

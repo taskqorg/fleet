@@ -1394,7 +1394,7 @@ func (q *Queries) TelegramPrivateMediaPairDrop(ctx context.Context, arg Telegram
 }
 
 const telegramQuestionGet = `-- name: TelegramQuestionGet :one
-SELECT q.id, q.kind::text AS kind, q.state::text AS state, q.text, q.options, q.data, q.session_id, q.project_id,
+SELECT q.id, q.kind::text AS kind, q.state::text AS state, q.class, q.text, q.options, q.data, q.session_id, q.project_id,
   q.code, q.task_id, t.code AS task_code, coalesce(t.expected_outcome, '')::text AS task_outcome,
   coalesce(q.project_id, t.project_id, s.project_id, '')::text AS project_context
 FROM question q
@@ -1407,6 +1407,7 @@ type TelegramQuestionGetRow struct {
 	ID             string
 	Kind           string
 	State          string
+	Class          string
 	Text           string
 	Options        []byte
 	Data           []byte
@@ -1426,6 +1427,7 @@ func (q *Queries) TelegramQuestionGet(ctx context.Context, id string) (TelegramQ
 		&i.ID,
 		&i.Kind,
 		&i.State,
+		&i.Class,
 		&i.Text,
 		&i.Options,
 		&i.Data,

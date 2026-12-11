@@ -422,8 +422,8 @@ func TestReconcileHostLostTaskContinuation(t *testing.T) {
 			switch tc.name {
 			case "open task question":
 				question = newID()
-				lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,task_id,session_id,execution_id,asked_by,text)
-					VALUES ($1,'agent_question','open',$2,$3,$4,'execution:'||$4,'Choose whether to continue')`,
+				lifecycleSQL(t, e, `INSERT INTO question(id,kind,state,task_id,session_id,execution_id,asked_by,text,data)
+					VALUES ($1,'agent_question','open',$2,$3,$4,'execution:'||$4,'Choose whether to continue','{"escalation":"product"}')`,
 					question, task, sid, run)
 			case "unreconciled reply":
 				lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,text,data)
