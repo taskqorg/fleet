@@ -529,6 +529,19 @@ func dailySummaryDegraded(q *Request, owner *Person, ignored []string, excludeOu
 		if p.ProjectID != nil && (slices.Contains(ignored, *p.ProjectID) || !mayAccessProjectID(owner, *p.ProjectID)) {
 			continue
 		}
+		// Skip stale worktree-readonly ledger problems whose project/checkout target is no longer configured.
+		if strings.HasPrefix(p.Cause, "problem:readiness:worktree-readonly:") {
+			parts := strings.Split(p.Cause, ":")
+			if len(parts) >= 5 && parts[4] != "" {
+				checkoutKey := ""
+				if len(parts) > 7 {
+					checkoutKey = strings.Join(parts[7:], ":")
+				}
+				if !activeCheckouts[parts[3]+"|"+parts[4]+"|"+checkoutKey] {
+					continue
+				}
+			}
+		}
 		// If a host problem names a registered host that is currently online, in intake, and has no failed readiness probe,
 		// skip it unless it's a host-reported disk/capacity or external readiness problem.
 		if h := dailySummaryProblemHost(p.Cause); h != "" {

@@ -64,10 +64,23 @@ func telegramDailySummary(q *Request, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	if telegramQuiet(settings.TelegramNotify.QuietHours, now) {
+		return nil
+	}
 	loc := dailySummaryLocation(settings)
 	slot, slotAt := dailySummarySlotAt(now, loc)
-	if now.Before(slotAt) || telegramQuiet(settings.TelegramNotify.QuietHours, now) {
-		return nil
+	if now.Before(slotAt) {
+		// Before today's 09:00: recover yesterday's daily slot if it was deferred across midnight (e.g. by quiet hours).
+		prevAt := slotAt.AddDate(0, 0, -1)
+		prevSlot := prevAt.In(loc).Format("2006-01-02")
+		last, sentAt, err := dailySummaryLastSent(q, owner.Email)
+		if err != nil {
+			return err
+		}
+		if last != nil && (last.Slot >= prevSlot || !sentAt.Before(prevAt)) {
+			return nil
+		}
+		slot = prevSlot
 	}
 	id := dailySummaryPrefix + slot
 	_, err = q.db().TelegramOutboxGet(q.ctx(), id)
