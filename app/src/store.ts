@@ -12,7 +12,7 @@ import { onClear } from './offline.ts';
 import { persist, restore } from './persist.ts';
 import { share } from './share.ts';
 import { listKey, toPageParams, type View } from '../../packages/view-url/view-url.ts';
-import { withFocus, prefsRead, scopeIds } from './prefs.ts';
+import { withFocus, prefsRead } from './prefs.ts';
 
 export type Freshness = 'current' | 'updating' | 'offline' | 'signed-out';
 const errMsg = (e: unknown) => e instanceof Error ? e.message : typeof e === 'object' && e !== null && 'message' in e && typeof (e as { message: unknown }).message === 'string' ? (e as { message: string }).message : String(e);
@@ -401,7 +401,7 @@ export function startStore() {
   };
   subscribe({ resync: () => reloadMounted(), changes: applyChanges });
   installInteractionHooks();
-  opReceipts.add(captureReceipt);
+  opReceipts.add(applyReceipt);
   runWithOwner(null, () => createEffect(() => feedState.value, state => {
     if (state !== 'live') return;
     reloadMounted(true);
@@ -822,7 +822,6 @@ function readOrDefer(x: Mounted, queueWhileHidden = true) {
 }
 /** A receipt can remove a known open question, or replace an exact question by id. Feed refreshes related facts. */
 function patchQuestion(id: string, reply?: QuestionRow) {
-  let open: QuestionRow | undefined;
   for (const [key, d] of docs) {
     const shown = d.signal.peek();
     if (!shown?.data || (d.name !== 'questions_list' && d.name !== 'home_view')) continue;
@@ -831,7 +830,6 @@ function patchQuestion(id: string, reply?: QuestionRow) {
     if (!rows) continue;
     const prior = rows.find(row => row.id === id && row.state === 'open');
     if (!prior) continue;
-    open ??= prior;
     const list = d.name === 'home_view' || (d.request as Ops['questions_list']['request'])?.state === 'open';
     if (!list && !reply) {
       invalidateDoc(d);
@@ -847,75 +845,30 @@ function patchQuestion(id: string, reply?: QuestionRow) {
     // The receipt only updates this question. Replay from the original read position.
     persist(key, patched, d.cursor);
   }
-  return open;
 }
-
-type QuestionCounter = Ops['nav_counts']['reply']['sections'][string];
-type CounterBeforeWrite = { count: QuestionCounter; scope: string };
 const navCountKey = opKey('nav_counts', {});
-const counterScope = () => canonical([scopeIds(), scopeIds(false)]);
-function captureReceipt(name: OpName, body: unknown) {
-  if (name !== 'questions_answer' && name !== 'connections_key_add' && name !== 'questions_withdraw') {
-    return (reply: unknown) => applyReceipt(name, body, reply);
-  }
-  const snapshot = docs.get(navCountKey)?.signal.peek();
-  const count = (snapshot?.data as Ops['nav_counts']['reply'] | undefined)?.sections?.questions;
-  const before = count && !snapshot?.error && !snapshot?.restored ? { count, scope: counterScope() } : undefined;
-  return (reply: unknown) => applyReceipt(name, body, reply, before);
-}
-
-/** Use the count from before the first send, including when an unanswered request is retried. */
-function patchQuestionCounter(rows: (QuestionRow | undefined)[], before?: CounterBeforeWrite) {
-  if (!before || before.scope !== counterScope()) return;
-  const entry = docs.get(navCountKey), snapshot = entry?.signal.peek();
-  const data = snapshot?.data as Ops['nav_counts']['reply'] | undefined;
-  const count = data?.sections?.questions;
-  if (!entry || !snapshot || snapshot.error || !data || !count || count.split !== before.count.split) return;
-
-  const focus = scopeIds().projectIds;
-  if (count.split !== !!focus) return;
-  const ignored = scopeIds(false).excludeProjectIds ?? [];
-  let inFocus = 0, outside = 0;
-  for (const q of rows) {
-    if (!q || q.cause || q.addressedTo?.startsWith('bot:') || q.class !== 'owner_action' && q.class !== 'owner_decision') continue;
-    const project = q.projectId ?? '-';
-    if (ignored.includes(project)) continue;
-    if (focus && !focus.includes(project)) outside++;
-    else inFocus++;
-  }
-
-  // A different count arrived during the write. Keep that observation and reconcile with the immediate read.
-  const next = {
-    ...count,
-    inFocus: count.inFocus === before.count.inFocus ? Math.max(0, count.inFocus - inFocus) : count.inFocus,
-    outside: count.outside === before.count.outside ? Math.max(0, count.outside - outside) : count.outside,
-  };
-  if (next.inFocus === count.inFocus && next.outside === count.outside) return;
-  const flight = flights.get(navCountKey);
-  if (flight) flight.shown = flight.started;
-  entry.signal.value = { ...snapshot, data: { ...data, sections: { ...data.sections, questions: next } } };
-}
 
 /** Status writes refresh their affected work reads without waiting for SSE or the interaction lock. */
-function applyReceipt(name: OpName, body: unknown, reply: unknown, before?: CounterBeforeWrite) {
+function applyReceipt(name: OpName, body: unknown, reply: unknown) {
   const ids = body as { taskId?: string; sessionId?: string; questionId?: string };
   let change: Change;
   if (name === 'questions_answer') {
     const row = reply as QuestionRow;
-    if (row.id && row.state === 'answered') patchQuestionCounter([patchQuestion(row.id, row)], before);
+    if (row.id && row.state === 'answered') patchQuestion(row.id, row);
+    // A fallback count carries no membership. Its authoritative read starts on the receipt.
     readDoc(navCountKey);
     void syncFeed();
     return;
   }
   if (name === 'connections_key_add' && ids.questionId) {
-    patchQuestionCounter([patchQuestion(ids.questionId)], before);
+    patchQuestion(ids.questionId);
     readDoc(navCountKey);
     void syncFeed();
     return;
   }
   if (name === 'questions_withdraw') {
     const ids = (reply as Ops['questions_withdraw']['reply']).withdrawn ?? [];
-    patchQuestionCounter(ids.map(id => patchQuestion(id)), before);
+    for (const id of ids) patchQuestion(id);
     readDoc(navCountKey);
     void syncFeed();
     return;
