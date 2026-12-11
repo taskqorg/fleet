@@ -289,7 +289,7 @@ The owner or subscription holder can start a host login from **Needs you**, the 
 
 `access_onboard {kind: "login", accountId, hostId, binding, code}` accepts the code only from the signed-in owner or subscription holder. Agents, machines and other people receive 403. Without a matching active attempt waiting for input, the call returns 409. A caller can supply the prompt’s `startedAt` to prevent a stale form from submitting to a newer attempt.
 
-Fleet holds the submitted code in coordinator memory only until an authenticated poll from the matching host takes it, or the attempt expires within the login’s 15-minute window. The host writes it once to the matching CLI’s stdin and reports the sign-in result, binding readiness and available model probe. The submitted code stays out of persistent storage (including PostgreSQL, execution, event, audit and command records), logs, traces and error messages. A lost delivery or expired attempt requires a fresh sign-in.
+Fleet holds the submitted code in coordinator memory only until an authenticated poll from the matching host takes it, or the attempt expires within the login’s 15-minute window. The host writes it once to the matching CLI’s stdin and reports the sign-in result, binding readiness and available model probe. The submitted code stays out of persistent storage (including PostgreSQL, execution, event, audit and command records), logs, traces and error messages. A lost delivery or expired attempt requires a fresh sign-in. A subsequent, ordered poll that still waits for the same code confirms the lost reply. Fleet offers a fresh attempt and keeps the old code intake closed once retry starts.
 
 ### 12. Grants drift
 

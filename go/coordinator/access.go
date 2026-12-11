@@ -220,6 +220,13 @@ func accessSubscriptions(q *Request, profiles []accessProfile) ([]contract.Acces
 		}
 		quotaID := quotaAccountID(a.ID, links.aliases)
 		item := accessSubscription(a, left[quotaID], profiles)
+		for i := range item.Hosts {
+			h := &item.Hosts[i]
+			if h.Login != nil && h.Login.State == "waiting" &&
+				q.app.loginDeliveryLost(loginBindingKey{h.HostId, a.ID, h.Binding}, h.Login.StartedAt) {
+				h.Login = &contract.AccountLoginPrompt{State: "failed", StartedAt: h.Login.StartedAt, Text: ptr(loginDeliveryLostText)}
+			}
+		}
 		if quotaID == a.ID {
 			for _, host := range hosts {
 				if !slices.ContainsFunc(item.Hosts, func(h contract.AccessHost) bool { return h.HostId == host }) {
@@ -1093,7 +1100,8 @@ func accessStartHostLogin(q *Request, a accountRec, host string, restartAt *int6
 		return no, fail(409, "This account is already signed in on "+host)
 	}
 	waiting := accountLoginWaiting(current)
-	restarting := waiting && restartAt != nil && current.Login.StartedAt == *restartAt
+	restarting := waiting && ((restartAt != nil && current.Login.StartedAt == *restartAt) ||
+		q.app.loginDeliveryLost(loginBindingKey{host, a.ID, deref(current.Binding)}, current.Login.StartedAt))
 	if waiting && !restarting {
 		return contract.AccessOnboardReply{Kind: "login", Started: ptr(true), Binding: current.Binding, Steps: []string{}}, nil
 	}
@@ -1133,10 +1141,10 @@ func accessStartHostLogin(q *Request, a accountRec, host string, restartAt *int6
 	start := &accountLoginStart{}
 	if restarting {
 		key := loginBindingKey{host, a.ID, *binding}
-		if err := q.app.reserveLoginRetry(q, key, *restartAt); err != nil {
+		if err := q.app.reserveLoginRetry(key, current.Login.StartedAt); err != nil {
 			return no, err
 		}
-		start.replaces = restartAt
+		start.replaces = &current.Login.StartedAt
 	} else if previous := a.binding(host, binding, true); previous != nil && previous.Login != nil && previous.Login.State == "failed" {
 		start.replaces = &previous.Login.StartedAt
 	}
@@ -1185,7 +1193,7 @@ func accessOnboardLogin(q *Request, r *contract.AccessOnboardRequest) (contract.
 		key := loginBindingKey{h.HostId, a.ID, *r.Binding}
 		waiting := accountLoginWaiting(previous)
 		if waiting {
-			if err := q.app.reserveLoginRetry(q, key, previous.Login.StartedAt); err != nil {
+			if err := q.app.reserveLoginRetry(key, previous.Login.StartedAt); err != nil {
 				return no, err
 			}
 		}

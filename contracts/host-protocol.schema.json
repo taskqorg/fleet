@@ -508,6 +508,7 @@
         "outbox": {"$ref": "#/$defs/OutboxSnapshot"},
         "antigravitySandboxProbe": {"$ref": "#/$defs/AntigravitySandboxProbe"},
         "readiness": {"type": "array", "items": {"$ref": "#/$defs/HostReadinessEntry"}},
+        "accountLoginPoll": {"type": "integer", "$comment": "Executor-local ordering for login delivery. A later poll still waiting for the same attempt confirms that its previous reply was not applied."},
         "activeAccountLogins": {"type": "array", "items": {"$ref": "#/$defs/AccountLoginAttempt"}},
         "hostId": {
           "type": "string"

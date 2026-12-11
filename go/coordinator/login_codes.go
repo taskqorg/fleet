@@ -8,19 +8,24 @@ import (
 	"fleet/contract"
 )
 
+const loginDeliveryLostText = "The authorization code did not reach the host. Start sign-in again."
+
 type loginBindingKey struct {
 	host, account, binding string
 }
 
 type loginCodeSlot struct {
-	host       string // the authenticated executor, which may be the native host's inspector
-	startedAt  int64
-	expiresAt  time.Time
-	lastPoll   time.Time
-	cancel     context.CancelFunc
-	code       string
-	pickedUp   bool
-	restarting bool
+	host         string // the authenticated executor, which may be the native host's inspector
+	startedAt    int64
+	expiresAt    time.Time
+	lastPoll     time.Time
+	cancel       context.CancelFunc
+	code         string
+	pickedUp     bool
+	restarting   bool
+	deliveryLost bool
+	offeredOn    int64
+	lastSequence int64
 }
 
 // observeLoginPrompt registers only a committed login receipt. The poll must also name the
@@ -75,15 +80,14 @@ func loginCodeInProgress() error {
 		}{"login-code-in-progress"}}
 }
 
-// reserveLoginRetry prevents an old receipt or a second tab from accepting a code
-// after a replacement login has been queued.
-func (a *App) reserveLoginRetry(q *Request, key loginBindingKey, startedAt int64) error {
+// A retry closes old code intake even if queuing the replacement fails. Another
+// start can resume the replacement, while a late receipt cannot reopen the old attempt.
+func (a *App) reserveLoginRetry(key loginBindingKey, startedAt int64) error {
 	a.pollMu.Lock()
 	defer a.pollMu.Unlock()
 	slot := a.loginCodes[key]
-	missing := slot == nil
 	switch {
-	case missing:
+	case slot == nil:
 		slot = a.addLoginCodeSlot(key, key.host, startedAt)
 		if slot == nil {
 			return nil
@@ -96,18 +100,14 @@ func (a *App) reserveLoginRetry(q *Request, key loginBindingKey, startedAt int64
 		return nil
 	}
 	slot.restarting = true
-	afterRollback(q, func() {
-		a.pollMu.Lock()
-		defer a.pollMu.Unlock()
-		if a.loginCodes[key] == slot {
-			if missing {
-				a.removeLoginCodeSlot(key, slot)
-			} else {
-				slot.restarting = false
-			}
-		}
-	})
 	return nil
+}
+
+func (a *App) loginDeliveryLost(key loginBindingKey, startedAt int64) bool {
+	a.pollMu.Lock()
+	defer a.pollMu.Unlock()
+	slot := a.loginCodes[key]
+	return slot != nil && slot.startedAt == startedAt && slot.deliveryLost
 }
 
 func (a *App) removeLoginCodeSlot(key loginBindingKey, slot *loginCodeSlot) {
@@ -128,7 +128,7 @@ func (a *App) submitLoginCode(key loginBindingKey, startedAt *int64, code string
 	a.pollMu.Lock()
 	slot := a.loginCodes[key]
 	now := time.Now()
-	if slot == nil || !now.Before(slot.expiresAt) || slot.restarting || (startedAt != nil && slot.startedAt != *startedAt) {
+	if slot == nil || !now.Before(slot.expiresAt) || slot.restarting || slot.deliveryLost || (startedAt != nil && slot.startedAt != *startedAt) {
 		a.pollMu.Unlock()
 		return fail(409, "This login is no longer waiting for a code. Start sign-in again if needed.")
 	}
@@ -149,16 +149,21 @@ func (a *App) submitLoginCode(key loginBindingKey, startedAt *int64, code string
 
 // A waiting prompt can outlive its process. Only an executor that polls with the
 // exact attempt can receive new submissions, and a later poll can withdraw it.
-func (a *App) observeLoginPoll(host string, active []contract.AccountLoginAttempt) {
+func (a *App) observeLoginPoll(host string, sequence int64, active []contract.AccountLoginAttempt) {
 	a.pollMu.Lock()
 	defer a.pollMu.Unlock()
 	now := time.Now()
 	for key, slot := range a.loginCodes {
-		if slot.host != host {
+		if slot.host != host || (sequence > 0 && sequence < slot.lastSequence) {
 			continue
 		}
+		slot.lastSequence = max(slot.lastSequence, sequence)
 		if slices.Contains(active, key.attempt(slot.startedAt)) {
 			slot.lastPoll = now
+			if slot.pickedUp && slot.offeredOn > 0 && sequence > slot.offeredOn {
+				slot.pickedUp = false
+				slot.deliveryLost = true
+			}
 		} else {
 			slot.lastPoll = time.Time{}
 			slot.code = ""
@@ -170,7 +175,7 @@ func (key loginBindingKey) attempt(startedAt int64) contract.AccountLoginAttempt
 	return contract.AccountLoginAttempt{AccountId: key.account, Binding: key.binding, StartedAt: startedAt}
 }
 
-func (a *App) takeLoginCodes(host string, active []contract.AccountLoginAttempt) []contract.AccountLoginDelivery {
+func (a *App) takeLoginCodes(host string, sequence int64, active []contract.AccountLoginAttempt) []contract.AccountLoginDelivery {
 	if len(active) == 0 {
 		return nil
 	}
@@ -179,7 +184,7 @@ func (a *App) takeLoginCodes(host string, active []contract.AccountLoginAttempt)
 	var out []contract.AccountLoginDelivery
 	now := time.Now()
 	for key, slot := range a.loginCodes {
-		if slot.host != host || slot.code == "" || !now.Before(slot.expiresAt) {
+		if slot.host != host || slot.code == "" || !now.Before(slot.expiresAt) || (sequence > 0 && sequence < slot.lastSequence) {
 			continue
 		}
 		attempt := key.attempt(slot.startedAt)
@@ -188,6 +193,8 @@ func (a *App) takeLoginCodes(host string, active []contract.AccountLoginAttempt)
 				out = append(out, contract.AccountLoginDelivery{Attempt: attempt, Code: slot.code})
 				slot.code = ""
 				slot.pickedUp = true
+				slot.offeredOn = sequence
+				slot.lastSequence = max(slot.lastSequence, sequence)
 				break
 			}
 		}

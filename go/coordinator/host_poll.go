@@ -1770,7 +1770,11 @@ func recordStoreReport(ctx context.Context, host string, report contract.StoreRe
 func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract.PollReply, error) {
 	pt := pollTraceFrom(q.ctx())
 	host := hostOf(q)
-	a.observeLoginPoll(host, b.ActiveAccountLogins)
+	var loginPoll int64
+	if b.AccountLoginPoll != nil {
+		loginPoll = *b.AccountLoginPoll
+	}
+	a.observeLoginPoll(host, loginPoll, b.ActiveAccountLogins)
 	target, flushGen, err := a.observeHostPoll(q, b, now)
 	if err != nil {
 		return contract.PollReply{}, err
@@ -1820,7 +1824,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 			if err != nil {
 				return contract.PollReply{}, err
 			}
-			loginCodes = a.takeLoginCodes(host, b.ActiveAccountLogins)
+			loginCodes = a.takeLoginCodes(host, loginPoll, b.ActiveAccountLogins)
 			if len(out) > 0 || len(loginCodes) > 0 || pollWantsDiagnosis(q, host) {
 				break
 			}
@@ -1865,7 +1869,7 @@ func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract
 replyNow:
 	pt.enter(ctx, "reply")
 	if len(loginCodes) == 0 && ctx.Err() == nil {
-		loginCodes = a.takeLoginCodes(host, b.ActiveAccountLogins)
+		loginCodes = a.takeLoginCodes(host, loginPoll, b.ActiveAccountLogins)
 	}
 	readinessTargets, readinessSynced := a.cachedReadinessTargets(host)
 	reply := contract.PollReply{Commands: out, AccountLoginCodes: loginCodes, ReadinessTargets: readinessTargets, Target: target, AutoUpdate: ptr(autoUpdateOf(q.host)), InventoryDiagnosticAck: inventoryDiagnosticAck}

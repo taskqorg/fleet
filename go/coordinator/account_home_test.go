@@ -136,14 +136,28 @@ func TestAccountSignInPreparesProtectedHome(t *testing.T) {
 	explicit := req
 	explicit.Binding = ptr(binding)
 	expectInProgress(explicit)
-	if pickedUp := e.app.takeLoginCodes(win, []contract.AccountLoginAttempt{key.attempt(startedAt)}); len(pickedUp) != 1 || pickedUp[0].Code != *submit.Code {
+	if pickedUp := e.app.takeLoginCodes(win, 11, []contract.AccountLoginAttempt{key.attempt(startedAt)}); len(pickedUp) != 1 || pickedUp[0].Code != *submit.Code {
 		t.Fatal("a conflicting start discarded the submitted code")
 	}
 	expectInProgress(submit)
 	expectInProgress(req)
 
-	// Losing the memory-only handoff leaves the waiting prompt in the account record.
-	e.app.clearLoginCode(key, startedAt)
+	active := []contract.AccountLoginAttempt{key.attempt(startedAt)}
+	e.app.observeLoginPoll(win, 10, active)
+	expectInProgress(req) // A delayed earlier poll cannot disprove the offer.
+	e.app.observeLoginPoll(win, 12, active)
+	if len(e.app.takeLoginCodes(win, 12, active)) != 0 || !e.app.loginDeliveryLost(key, startedAt) {
+		t.Fatal("a lost poll reply must require a fresh sign-in, with no replay of its code")
+	}
+	e.opInto(t, "access_status", contract.AccessStatusRequest{}, member, &access)
+	if !slices.ContainsFunc(access.Items, func(item contract.AccessItem) bool {
+		return item.Id == "account:"+account.ID && slices.ContainsFunc(item.Hosts, func(h contract.AccessHost) bool {
+			return h.HostId == win && h.Binding == binding && h.Login != nil && h.Login.State == "failed"
+		})
+	}) {
+		t.Fatal("Access must offer retry after confirmed loss")
+	}
+
 	if status, _ := e.callJSON(t, "POST", "/api/ops/access_onboard", submit, member); status != 409 {
 		t.Fatalf("missing handoff returned HTTP %d, want 409", status)
 	}

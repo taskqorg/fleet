@@ -2865,6 +2865,7 @@ func (v *PollReply) Validate() error {
 }
 
 type PollRequest struct {
+	AccountLoginPoll        *int64                     `json:"accountLoginPoll,omitempty"`
 	ActiveAccountLogins     []AccountLoginAttempt      `json:"activeAccountLogins,omitempty"`
 	ActiveExecutions        []string                   `json:"activeExecutions"`
 	AntigravitySandboxProbe *AntigravitySandboxProbe   `json:"antigravitySandboxProbe,omitempty"`

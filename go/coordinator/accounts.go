@@ -678,6 +678,9 @@ func accountHostLogins(q *Request, a accountRec, hosts []accountHost) error {
 			switch {
 			case observation.Readiness == "ready":
 				login.State, h.Reason = "signed-in", ""
+			case b.Login != nil && b.Login.State == "waiting" &&
+				q.app.loginDeliveryLost(loginBindingKey{h.ID, a.ID, deref(b.Binding)}, b.Login.StartedAt):
+				login.State, h.Reason = "failed", loginDeliveryLostText
 			case deref(observation.Reason) == "auth-expired":
 				login.State, h.Reason = "failed", "Authorization expired"
 			case observation.Login != nil && observation.Login.State == "failed":
