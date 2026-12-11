@@ -139,6 +139,7 @@ jobs:
           pnpm exec playwright install chromium
           pnpm run app:bundle
           node tests/ui/app.check.ts --stability-only
+          node tests/ui/rework-note.check.ts
       - name: Tested Git tree ${{ steps.tree.outputs.sha }}
         if: github.event_name == 'pull_request'
         env:

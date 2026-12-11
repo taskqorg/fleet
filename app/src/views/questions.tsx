@@ -23,6 +23,7 @@ function QuestionQueue(props: { detail?: string }) {
   const search = useSearch(), [, go] = useLocation();
   const params = createMemo(() => new URLSearchParams(search()));
   const query = () => params().get('q') ?? '';
+  const questionClass = () => params().get('class') ?? '';
   const sort = () => params().get('sort') === 'asked' ? 'asked' : '-asked';
   const change = (key: string, value: string) => {
     const q = new URLSearchParams(params());
@@ -31,8 +32,15 @@ function QuestionQueue(props: { detail?: string }) {
   };
   const [selected, select] = useWorkSelection();
   const [text, setText] = useSearchBox(query, value => change('q', value));
-  const read = useOp('questions_list', () => prefsRead.value ? { ...scopeIds(), state: 'open', forPeople: true, includeFailureTriage: true } : null);
-  const all = createMemo(() => read.data?.questions.filter(ordinary) ?? []);
+  const read = useOp('questions_list', () => prefsRead.value
+    ? questionClass() === 'only-you'
+      ? { ...scopeIds(false), state: 'open', ownerOnly: true }
+      : { ...scopeIds(), state: 'open', forPeople: true, includeFailureTriage: true }
+    : null);
+  const all = createMemo(() => {
+    const base = read.data?.questions ?? [];
+    return questionClass() === 'only-you' ? base : base.filter(ordinary);
+  });
   const rows = createMemo(() => all().filter(q => matchSearch(query(), q.text + ' ' + (q.code ?? ''), { project: q.projectId, state: q.state }))
     .sort((a, b) => (sort() === 'asked' ? 1 : -1) * a.askedAt.localeCompare(b.askedAt)));
   const error = () => workFault('Questions', read.status);

@@ -1515,6 +1515,9 @@ func telegramSendStep(q *Request, now time.Time, c *kitClaim) error {
 	if strings.HasPrefix(o.ID, "qalbum:") {
 		return telegramSendDecisionMedia(q, now, c, o)
 	}
+	if strings.HasPrefix(o.ID, dailySummaryPrefix) {
+		return telegramSendDailySummary(q, now, c, o)
+	}
 	if line, ok := c.Result.(contract.CallLine); ok {
 		return telegramSent(q, now, o, line, false)
 	}

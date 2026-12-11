@@ -1019,6 +1019,12 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		if err != nil && (!errors.As(err, &conflict) || conflict.Code != 409) {
 			return false, err
 		}
+		if errors.Is(err, errUnconfiguredObservation) && deref(question.AskedBy) == deliveryActor {
+			if err := withdrawLifecycleDecision(q, question.ID, task.ProjectID, awaitingObservationPolicy); err != nil {
+				return false, err
+			}
+			continue
+		}
 		if errors.Is(err, errRetainedResultReconciliation) &&
 			!data.EarlierResult && len(data.ArtifactIds) == 0 && selected.id == deref(question.ExecutionID) {
 			// Existing empty cards stay visible. The answer path rechecks eligibility.
@@ -1706,6 +1712,18 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 		err = checkDeliveryAuthorityAnswer(q, row, decision)
 	}
 	var denied *HTTPError
+	var stall workStallDecision
+	if err == nil && lenientDecode(row.Data, &stall) == nil && isDeliveryCancelDecision(row, stall) {
+		if _, err := checkDeliveryCancel(q, row, stall, false); err != nil {
+			if errors.As(err, &denied) && denied.Code < 500 {
+				if blocked != nil {
+					*blocked = append(*blocked, closedChangeCancel)
+				}
+				return "unavailable", nil
+			}
+			return "", err
+		}
+	}
 	if errors.As(err, &denied) && denied.Code < 500 {
 		if denied.Code == 403 {
 			return "read-only", nil
@@ -1780,6 +1798,10 @@ func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 		return db.Question{}, err
 	}
 	if cur.State != db.QuestionStateWithdrawn {
+		return cur, nil
+	}
+	var stall workStallDecision
+	if lenientDecode(cur.Data, &stall) == nil && isDeliveryCancelDecision(cur, stall) {
 		return cur, nil
 	}
 	var prob struct {
@@ -1862,12 +1884,14 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	}
 	autoStall := stall.StallEscalation && stall.Escalation == "work-stall" && stall.Key != nil
 	closedChange := stall.ClosedChange != nil
+	deliveryCancel := isDeliveryCancelDecision(cur, stall)
+	managedRecovery := autoStall || closedChange || deliveryCancel
 	delivery, authority := deliveryAuthorityOf(cur.Data)
 	if cur.State == db.QuestionStateAnswered {
 		if deref(cur.Answer) != answer {
 			return nil, fail(409, "Question already answered differently")
 		}
-		if ownerAction == nil && !authority && !autoStall && !closedChange && !data.Idle && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
+		if ownerAction == nil && !authority && !managedRecovery && !data.Idle && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
 			if err := wakeQuestionReply(q, cur); err != nil {
 				return nil, err
 			}
@@ -1882,7 +1906,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 			return nil, err
 		}
 	}
-	if autoStall || closedChange {
+	if managedRecovery {
 		if err := kitLock(q, DISPATCH); err != nil {
 			return nil, err
 		}
@@ -1983,6 +2007,11 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 			return nil, err
 		}
 	}
+	if deliveryCancel {
+		if err := applyDeliveryCancelAnswer(q, cur, stall, answer); err != nil {
+			return nil, err
+		}
+	}
 	if err := runAnswerAfter(q, id); err != nil {
 		return nil, err
 	}
@@ -1998,7 +2027,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		if err != nil {
 			return nil, err
 		}
-	} else if (ownerAction == nil || answer == declineOwnerAction) && !autoStall && !closedChange && !data.Idle && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
+	} else if (ownerAction == nil || answer == declineOwnerAction) && !managedRecovery && !data.Idle && (cur.Kind == db.QuestionKindAgentQuestion || cur.Kind == db.QuestionKindOperatorDecision) {
 		if err := wakeQuestionReply(q, cur); err != nil {
 			return nil, err
 		}
@@ -3170,6 +3199,30 @@ func init() {
 		}
 		if r.QuestionId != nil && !idOK(*r.QuestionId) {
 			return contract.QuestionsListReply{}, fail(400, "Expected questionId")
+		}
+		if r.OwnerOnly != nil && *r.OwnerOnly {
+			ids, err := dailySummaryOwnerQuestionIDs(q, r.ProjectIds, r.ExcludeProjectIds)
+			if err != nil {
+				return contract.QuestionsListReply{}, err
+			}
+			if len(ids) == 0 {
+				return contract.QuestionsListReply{Questions: []contract.QuestionRow{}}, nil
+			}
+			qs, err := questionRows(q, db.TaskQuestionsParams{State: ptr("open"), PeopleOnly: true}, r.ProjectIds, r.ExcludeProjectIds)
+			if err != nil {
+				return contract.QuestionsListReply{}, err
+			}
+			byID := make(map[string]contract.QuestionRow, len(qs))
+			for _, row := range qs {
+				byID[row.Id] = row
+			}
+			out := make([]contract.QuestionRow, 0, len(ids))
+			for _, id := range ids {
+				if row, ok := byID[id]; ok {
+					out = append(out, row)
+				}
+			}
+			return contract.QuestionsListReply{Questions: out}, nil
 		}
 		qs, err := questionRows(q, db.TaskQuestionsParams{ID: r.QuestionId, TaskID: strPtr(deref(r.TaskId)), BotID: strPtr(deref(r.BotId)), State: strPtr(deref(r.State)), Kind: strPtr(deref(r.Kind)), Lim: r.Limit,
 			PeopleOnly: r.ForPeople != nil && *r.ForPeople, IncludeFailureTriage: r.IncludeFailureTriage != nil && *r.IncludeFailureTriage}, r.ProjectIds, r.ExcludeProjectIds)

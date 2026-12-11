@@ -72,7 +72,7 @@ export const readinessText = (c: Check) => c.readiness === 'ready' ? 'ready'
 export function AccountDetail(props: { id: string; onClose: () => void; onOpen: (path: string) => void }) {
   const limits = useAccountLimits();
   const accounts = useOp('account_list', {});
-  const hostsOp = useOp('hosts_list', {}, { every: 5000 });
+  const hostsOp = useOp('hosts_list', {}, { every: 5000, quiet: 5000 });
   const sub = createMemo(() => limits.data?.subscriptions.find(s => s.id === props.id));
   const acct = createMemo(() => (accounts.data?.accounts as Account[] | undefined)?.find(a => a.id === props.id));
   const now = () => limits.data?.serverNow ?? Date.now();

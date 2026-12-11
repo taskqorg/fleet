@@ -35,6 +35,13 @@ WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-recovery-admiss
  AND value->>'change' = sqlc.arg(change)::text AND value->>'fingerprint' = sqlc.arg(fingerprint)::text
 ORDER BY seq DESC LIMIT 1;
 
+-- name: DeliveryRecoverySkipRecorded :one
+SELECT EXISTS (
+ SELECT 1 FROM audit_log
+ WHERE target = sqlc.arg(task_target)::text AND project_id = sqlc.arg(project_id)::text
+   AND field = 'delivery-recovery-skip' AND value @> sqlc.arg(skip)::jsonb
+)::boolean;
+
 -- name: DeliveryRecoveryLatest :one
 SELECT a.value,
  CASE

@@ -132,3 +132,14 @@ The rendered states are on the [design board](../README.md#design-board), canvas
 The [acceptance scene](../../../packages/ui/book/scenes/pages/home/acceptance/scene.json) shows Home question cards with evidence before the answer controls.
 
 The [Balance line scene](../../../packages/ui/book/scenes/pages/home/balance/scene.json) shows the shared line under the pulse, including attention, quiet and unknown states.
+
+## Daily summary
+
+Show the owner’s Daily summary first in Home’s work area (2026-12-09 owner decision; visual choice Q-FLT-1397). The [daily summary scene](../../../packages/ui/book/scenes/pages/home/daily-summary/scene.json) shows populated, no-owner-actions and clear states. Telegram and Home use the same read-only coordinator operation (`daily_summary_view`) and ordered text. The block uses the private Telegram summary’s scope across the owner’s visible projects, with ignored projects excluded. The Home focus continues to scope the session groups.
+
+- **Only you** shows up to three open owner-only actions, oldest first. Each row is one action and opens its question. The count of additional actions links to Questions filtered to the same owner-only class and scope (`/questions?class=only-you&sort=asked`).
+- **Degraded** shows each computer or account, the work it currently cannot take and when the current restriction began (or “Start time unknown” when onset is absent).
+- **Delivered since the last summary** shows the count and the three largest deliveries (ranked by recorded active execution time). Mark each delivery whose live check is unproven.
+- **Lost or stopped** names tasks closed without delivered change, paused tasks and work waiting on a stopped addressee. Show the reason beside the task.
+
+Omit confirmed empty sections. When the owner-action read confirms an empty list, show “Nothing needs you.” Keep any other populated sections. Home shows only that sentence in the block body when all four sections are empty. Failed reads use Home’s stale or unavailable treatment. Follow [Telegram delivery and shared content](../../contracts/telegram-cards.md#daily-summary).

@@ -71,18 +71,24 @@ func replyOf[Req, Rep any](h func(q *Request, b *Req) (any, error)) func(q *Requ
 // executionOwned: the request's execution (required) runs on the calling host.
 func executionOwned[Req, Rep any](id func(b *Req) string, h func(q *Request, b *Req) (Rep, error)) func(q *Request, b *Req) (Rep, error) {
 	return func(q *Request, b *Req) (Rep, error) {
-		var zero Rep
-		x := id(b)
-		if x == "" {
-			return zero, fail(400, "Expected executionId")
-		}
-		e, err := execGet(q.ctx(), q.app, x)
-		if err != nil {
+		if _, err := ownedExecution(q, id(b)); err != nil {
+			var zero Rep
 			return zero, err
-		}
-		if e.HostID != q.hostID() {
-			return zero, fail(403, "Execution rejected")
 		}
 		return h(q, b)
 	}
+}
+
+func ownedExecution(q *Request, id string) (*execInfo, error) {
+	if id == "" {
+		return nil, fail(400, "Expected executionId")
+	}
+	e, err := execGet(q.ctx(), q.app, id)
+	if err != nil {
+		return nil, err
+	}
+	if e.HostID != q.hostID() {
+		return nil, fail(403, "Execution rejected")
+	}
+	return e, nil
 }

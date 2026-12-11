@@ -1525,7 +1525,8 @@ func runPublishingMutation[Rep any](q *Request, p publishingMutationParams) (Rep
 			if p.action == "request_merge" && strings.HasPrefix(msg, contract.ForgePermissionDenied+":") {
 				return none, fail(403, msg)
 			}
-			if strings.Contains(msg, "head changed") || strings.Contains(msg, "draft") || strings.Contains(msg, "not open") {
+			if (p.action == projectpublisher.ClosePR && strings.HasPrefix(msg, projectpublisher.RetirementFence)) ||
+				strings.Contains(msg, "head changed") || strings.Contains(msg, "draft") || strings.Contains(msg, "not open") {
 				return none, fail(409, msg)
 			}
 			if p.action != projectpublisher.ClosePR && !p.requireLocalHost && deref(p.hostID) == "" && targetHost != "" && !tried[targetHost] {

@@ -39,7 +39,7 @@ export default function Scene(props: SceneProps) {
           </div>
           <p>{fixture.waiting}</p>
         </div>}
-        answerPrompt={fixture.note} reworkValue="Request changes" answered={answered()}
+        answerPrompt={fixture.note} reworkWithNoteLabel="Запросить изменения с комментарием" answered={answered()}
         onAnswer={value => answer(value === 'Request changes' ? fixture.change : choose(value))}
         onTypedAnswer={note => answer(`${fixture.change} · ${note}`)}
       />

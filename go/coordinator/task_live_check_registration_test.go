@@ -30,11 +30,14 @@ func TestRegisterOmittedInstalledVisualCheck(t *testing.T) {
 		}
 	}
 
-	const criterion = "Show a synthetic pressure window on the host and an overlapping execution."
-	const brief = "Release the selected design.\n" + criterion
-	for _, scenario := range []string{"omitted", "changed policy", "stale target", "stale selection", "new prose", "prior admission",
+	for _, scenario := range []string{"omitted", "time-bound brief", "changed policy", "stale target", "stale selection", "new prose", "prior admission",
 		"active work", "unresolved reply", "rejected result"} {
 		t.Run(scenario, func(t *testing.T) {
+			criterion := "Show a synthetic pressure window on the host and an overlapping execution."
+			if scenario == "time-bound brief" {
+				criterion = `How to check: for three days the sent summary matches a direct read of the same data at send time; the "only you" list is empty when the owner has done the actions. Result: a merged and installed PR in taskqorg/fleet with home.md and telegram-cards.md updated.`
+			}
+			brief := "Release the selected design.\n" + criterion
 			sql := func(s string, args ...any) {
 				t.Helper()
 				lifecycleSQL(t, e, s, args...)
@@ -46,6 +49,9 @@ func TestRegisterOmittedInstalledVisualCheck(t *testing.T) {
 			sid, publisher, followup, selection := newID(), newID(), newID(), newID()
 			sideSession, sideRun, original, message := newID(), newID(), newID(), newID()
 			now := time.Now().UTC().Truncate(time.Second)
+			if scenario == "time-bound brief" {
+				now = now.AddDate(0, 0, -4)
+			}
 			pr := installedRecoveryTestPR(sid, now.Add(-10*time.Minute))
 			sql(`INSERT INTO session(id,project_id,task_id,directed_by,payload)
 				VALUES($1,'fleet',$2,$3,'{"role":"worker"}'),($4,'fleet',$2,$3,'{"role":"designer"}')`,
@@ -67,6 +73,13 @@ func TestRegisterOmittedInstalledVisualCheck(t *testing.T) {
 			sql(`INSERT INTO artifact (id,project_id,scope,content_hash,size,media_type,name,task_id,execution_id,state,required)
 				VALUES ($1,'fleet','prod',$2,8,'text/plain','Invented loopback result',$3,$4,'stored',true)`,
 				original, sha256hex([]byte(original)), task.Id, publisher)
+			if scenario == "time-bound brief" {
+				// The installed publisher had a confirmed exit and no completion report or artifacts.
+				sql(`UPDATE execution SET state='succeeded',observation='confirmed',problem=NULL WHERE id=$1`, publisher)
+				sql(`UPDATE artifact SET required=false, execution_id=$2 WHERE id=$1`, original, sideRun)
+				sql(`UPDATE execution SET data=jsonb_build_object('report',jsonb_build_object(
+					'outcome','succeeded','summary','Three-day live comparison and deployed Home walk pending')) WHERE id=$1`, followup)
+			}
 			write(t, func(q *Request) error {
 				t, err := taskLoad(q, task.Id)
 				if err != nil {
@@ -83,6 +96,44 @@ func TestRegisterOmittedInstalledVisualCheck(t *testing.T) {
 				}
 				return audit(q, "forge:invented", "code-review", nil, record, auditExtra{ProjectID: t.ProjectID})
 			})
+
+			assertOpenOffers := func(want int) {
+				t.Helper()
+				var count int
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question
+					WHERE task_id=$1 AND kind='acceptance' AND state='open'`, task.Id).Scan(&count)
+				if err != nil || count != want {
+					t.Fatalf("open acceptance offers = %d, want %d (%v)", count, want, err)
+				}
+			}
+			if scenario == "time-bound brief" {
+				wake := func() {
+					t.Helper()
+					write(t, func(q *Request) error { return wakeTask(q, task.Id) })
+					runLifecycleWake(t, e, "task:"+task.Id, time.Now().Add(time.Second))
+				}
+				wake()
+				assertOpenOffers(0)
+				var current contract.TaskDetail
+				e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &current)
+				if current.State != "waiting" || deref(current.WaitReason) != awaitingObservationPolicy {
+					t.Fatalf("missing observation policy did not hold the task: %s, %v", current.State, current.WaitReason)
+				}
+				withdrawn := newID()
+				sql(`INSERT INTO question (id,kind,project_id,task_id,execution_id,text,state,asked_by,data)
+					VALUES ($1,'acceptance','fleet',$2,$3,'Invented premature offer','open','fleet:delivery',$4)`,
+					withdrawn, task.Id, publisher, jsonBytes(doc{"delivery": pr, "artifactIds": []string{}}))
+				wake()
+				assertOpenOffers(0)
+				var state string
+				var audited bool
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.state,
+					EXISTS (SELECT 1 FROM audit_log a WHERE a.target='question:'||q.id AND a.field='state' AND a.value='"withdrawn"'::jsonb)
+					FROM question q WHERE q.id=$1`, withdrawn).Scan(&state, &audited)
+				if err != nil || state != "withdrawn" || !audited {
+					t.Fatalf("stale offer reconciliation = %q, audited %v (%v)", state, audited, err)
+				}
+			}
 
 			request := doc{"taskId": task.Id, "criterion": criterion, "briefMessageId": message, "prUrl": pr.URL, "headSha": pr.HeadSHA,
 				"mergeSha": pr.MergeSHA, "release": pr.Release, "releaseTarget": pr.ReleaseTarget,
@@ -144,7 +195,7 @@ func TestRegisterOmittedInstalledVisualCheck(t *testing.T) {
 				}
 			}
 			status, body := call(request)
-			if scenario != "omitted" {
+			if scenario != "omitted" && scenario != "time-bound brief" {
 				if status != 409 {
 					t.Fatalf("expected preflight conflict, got %d: %v", status, body)
 				}
@@ -172,13 +223,17 @@ func TestRegisterOmittedInstalledVisualCheck(t *testing.T) {
 			err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
 				(SELECT count(*) FROM task_delivery_verification WHERE task_id=t.id AND verification_key=d.verification_key),
 				(SELECT count(*) FROM audit_log WHERE target='task:'||t.id AND field='live_check_registered'),
-				(SELECT count(*) FROM question WHERE task_id=t.id AND kind='acceptance'),
+				(SELECT count(*) FROM question WHERE task_id=t.id AND kind='acceptance' AND state='open'),
 				(SELECT session_id FROM execution WHERE id=$2),t.expected_outcome,
 				(SELECT state FROM artifact WHERE id=$3),(SELECT observation FROM execution WHERE id=$4)
 				FROM task t JOIN task_delivery_result d ON d.task_id=t.id WHERE t.id=$1`,
 				task.Id, receipt.ExecutionId, original, publisher).Scan(&admissions, &audits, &offers, &source, &taskBrief, &originalState, &publisherState)
+			wantPublisherState := "unconfirmed"
+			if scenario == "time-bound brief" {
+				wantPublisherState = "confirmed"
+			}
 			if err != nil || admissions != 1 || audits != 1 || offers != 0 || source != sid || taskBrief != brief ||
-				originalState != "stored" || publisherState != "unconfirmed" {
+				originalState != "stored" || publisherState != wantPublisherState {
 				t.Fatalf("registration readback: admissions %d audits %d offers %d session %s brief %q artifact %s publisher %s, %v",
 					admissions, audits, offers, source, taskBrief, originalState, publisherState, err)
 			}
@@ -213,9 +268,20 @@ func TestRegisterOmittedInstalledVisualCheck(t *testing.T) {
 			if err != nil || admissions != 1 {
 				t.Fatalf("recovery wake replaced the check: %d, %v", admissions, err)
 			}
+			if scenario == "time-bound brief" {
+				assertOpenOffers(0)
+			}
 
 			sql(`UPDATE execution SET data=jsonb_set(data #- '{report,liveCheckGap}','{report,outcome}','"succeeded"') WHERE id=$1`, receipt.ExecutionId)
 			write(t, func(q *Request) error { return checkEvidence(q, true) })
+			if scenario == "time-bound brief" {
+				// A matching confirmed check after installation permits a human offer.
+				write(t, func(q *Request) error { return wakeTask(q, task.Id) })
+				runLifecycleWake(t, e, "task:"+task.Id, time.Now().Add(time.Second))
+				assertOpenOffers(1)
+				t.Log("incomplete observation: zero offers, stale automatic offer withdrawn with audit; eligible keyed observation: one human offer")
+				return
+			}
 			sql(`UPDATE execution SET data=data||jsonb_build_object('report',jsonb_build_object(
 				'outcome','failed','summary','Invented fixture missing','liveCheck',$2::text,'liveCheckGap','missing_fixture'))
 				WHERE id=$1`, receipt.ExecutionId, receipt.LiveCheck)

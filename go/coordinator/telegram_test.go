@@ -906,9 +906,30 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 				designRework: {Label: "Вернуть на доработку", Effect: "Дизайнер подготовит новую версию."},
 			},
 		}
-		if _, err := recommendDecision(q, &contract.QuestionRecommendRequest{QuestionCode: deref(result.Code), Presentation: copy}); err != nil {
-			return err
+		req := &contract.QuestionRecommendRequest{QuestionCode: deref(result.Code), Presentation: copy}
+		original := copy.Options["header"]
+		recommendationError := func(code int, message string) {
+			t.Helper()
+			_, err := recommendDecision(q, req)
+			var rejection *HTTPError
+			if !errors.As(err, &rejection) || rejection.Code != code || !strings.Contains(rejection.Msg, message) {
+				t.Fatalf("question_recommend error = %v, want %d containing %q", err, code, message)
+			}
 		}
+		delete(copy.Options, "header")
+		recommendationError(400, `Include presentation.options["header"]`)
+		overlong := original
+		overlong.Effect = strings.Repeat("я", 289)
+		copy.Options["header"] = overlong
+		recommendationError(400, `presentation.options["header"].effect`)
+		copy.Options["header"] = original
+		if saved, err := recommendDecision(q, req); err != nil || !saved.Saved {
+			t.Fatalf("question_recommend save = %+v, %v", saved, err)
+		}
+		changed := original
+		changed.Effect = "Показать предупреждение рядом со списком."
+		copy.Options["header"] = changed
+		recommendationError(409, "The decision already has localized copy. Read the question with questions_list")
 		row, data, _, err := telegramPrivateDecision(q, result.Id, false)
 		if err != nil {
 			return err

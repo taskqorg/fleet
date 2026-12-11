@@ -1173,6 +1173,121 @@ func (v *BootReply) Validate() error {
 
 type BootRequest = map[string]json.RawMessage
 
+type DailySummaryDegraded struct {
+	Since string `json:"since"`
+	Work  string `json:"work"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DailySummaryDegraded) Validate() error {
+	return nil
+}
+
+type DailySummaryDelivered struct {
+	Count int64                  `json:"count"`
+	Rows  []DailySummaryDelivery `json:"rows"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DailySummaryDelivered) Validate() error {
+	if v.Rows == nil {
+		return Missing("rows")
+	}
+	for i := range v.Rows {
+		if err := Check(&v.Rows[i], "rows"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type DailySummaryDelivery struct {
+	Title    string `json:"title"`
+	Unproven *bool  `json:"unproven,omitempty"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DailySummaryDelivery) Validate() error {
+	return nil
+}
+
+type DailySummaryMoreActions struct {
+	Count int64  `json:"count"`
+	Href  string `json:"href"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DailySummaryMoreActions) Validate() error {
+	return nil
+}
+
+type DailySummaryOwnerAction struct {
+	Href string `json:"href"`
+	Text string `json:"text"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DailySummaryOwnerAction) Validate() error {
+	return nil
+}
+
+type DailySummaryStopped struct {
+	Reason string `json:"reason"`
+	Title  string `json:"title"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DailySummaryStopped) Validate() error {
+	return nil
+}
+
+type DailySummaryViewReply struct {
+	Degraded      []DailySummaryDegraded    `json:"degraded"`
+	Delivered     DailySummaryDelivered     `json:"delivered"`
+	LostOrStopped []DailySummaryStopped     `json:"lostOrStopped"`
+	MoreActions   *DailySummaryMoreActions  `json:"moreActions,omitempty"`
+	OwnerActions  []DailySummaryOwnerAction `json:"ownerActions"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *DailySummaryViewReply) Validate() error {
+	if v.Degraded == nil {
+		return Missing("degraded")
+	}
+	for i := range v.Degraded {
+		if err := Check(&v.Degraded[i], "degraded"); err != nil {
+			return err
+		}
+	}
+	if err := Check(&v.Delivered, "delivered"); err != nil {
+		return err
+	}
+	if v.LostOrStopped == nil {
+		return Missing("lostOrStopped")
+	}
+	for i := range v.LostOrStopped {
+		if err := Check(&v.LostOrStopped[i], "lostOrStopped"); err != nil {
+			return err
+		}
+	}
+	if v.MoreActions != nil {
+		if err := Check(v.MoreActions, "moreActions"); err != nil {
+			return err
+		}
+	}
+	if v.OwnerActions == nil {
+		return Missing("ownerActions")
+	}
+	for i := range v.OwnerActions {
+		if err := Check(&v.OwnerActions[i], "ownerActions"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type DailySummaryViewRequest = map[string]json.RawMessage
+
 // DispatchOrder: list: the section 6 order list; soonest_reset: ready candidates by earliest weekly reset among those with weekly left above 0 (fleet-people-access.md section 8)
 type DispatchOrder string
 
@@ -2283,6 +2398,7 @@ type PersonSettingsSetRequest struct {
 	RowPins           map[string][]string `json:"rowPins,omitempty"`
 	TelegramNotify    *TelegramNotify     `json:"telegramNotify,omitempty"`
 	Timezone          *string             `json:"timezone,omitempty"`
+	TimezoneExplicit  *bool               `json:"timezoneExplicit,omitempty"`
 	ViewDelete        *ViewRef            `json:"viewDelete,omitempty"`
 	ViewPut           *SavedView          `json:"viewPut,omitempty"`
 	Views             []SavedView         `json:"views,omitempty"`
@@ -2545,6 +2661,7 @@ func init() {
 		"balance_undo":                    {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Restore the previous value of a current balance change by change id.", InputSchema: json.RawMessage("{\"properties\":{\"change\":{\"type\":\"string\"}},\"required\":[\"change\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"balance_view":                    {Read: true, Long: false, Errors: []int{400, 404}, Auth: "person", Agent: "tool", Description: "Read visible work allocation, grouped subscription logins and quota, project and task load, spend, and recent placement. Optional window is now, 24h (default) or 7d.", View: true, Changes: []string{"execution", "task", "host", "managed-account", "definition", "setting-change", "connection-key"}, InputSchema: json.RawMessage("{\"properties\":{\"project\":{\"type\":\"string\"},\"window\":{\"enum\":[\"now\",\"24h\",\"7d\"],\"type\":\"string\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"boot":                            {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "The app's start in one request: who you are (me), your settings and the change stream's cursor, so the page opens after one round trip. A person signed in through Access whom Fleet does not know gets person unknown with their email, not a 403.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"type\":\"object\"}")},
+		"daily_summary_view":              {Read: true, Long: false, Errors: []int{403}, Auth: "owner", Agent: "tool", Description: "Daily owner summary shared by Home and Telegram: at most three oldest open owner-only actions with overflow count, degraded computers or accounts with onset, tasks delivered since the last summary with unproven live-check marks, and lost or stopped tasks.", View: true, Changes: []string{"task", "host", "managed-account", "question", "problem", "bot", "setting-change", "delivery:delivery-state:"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{},\"required\":[],\"type\":\"object\"}")},
 		"focus_set":                       {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "bound:session", Description: "Set a session's focus: projectIds (list in your grants) or \"*\"; with one project it is the default projectId of task_create and session_start, and task_page lists only the focus. Focus does not bind a repository checkout; use session_transition with projectId for that. Configure focus for the user’s intended granted project before project context reads", InputSchema: json.RawMessage("{\"$comment\":\"projectIds: a list of project ids in the caller's grants, or \\\"*\\\".\",\"additionalProperties\":true,\"properties\":{\"projectIds\":{},\"sessionId\":{\"type\":\"string\"}},\"required\":[\"sessionId\",\"projectIds\"],\"type\":\"object\"}")},
 		"history_view":                    {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Read Fleet history newest first. Kinds are run (terminal only), task, question, lab, settings, access, delivery and release. Scope by section (work, lab, system), projectIds ('-': outside projects) or one object (taskId, sessionId, hostId, botId, experimentId). Filter stored entries by kinds, actor and outcome before folding. Completed turns for one task or taskless session fold across the page and surface the worst outcome. Lab trials fold by experiment. Other repeats fold when consecutive. Folded entries give their count n and oldest firstAt. Page older entries with before set to nextCursor", View: true, Changes: []string{"activity"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"actor\":{\"$comment\":\"Only entries by this actor (a person's email, a bot id, a harness).\",\"type\":\"string\"},\"before\":{\"$comment\":\"Page: entries with seq below this (the previous reply's nextCursor).\",\"type\":\"integer\"},\"botId\":{\"type\":\"string\"},\"excludeProjectIds\":{\"$comment\":\"Leave these projects out ('-': outside projects); the focus's ignored projects.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"experimentId\":{\"type\":\"string\"},\"hostId\":{\"type\":\"string\"},\"kinds\":{\"items\":{\"enum\":[\"run\",\"task\",\"question\",\"lab\",\"settings\",\"access\",\"delivery\",\"release\"],\"type\":\"string\"},\"type\":\"array\"},\"limit\":{\"$comment\":\"Entries returned after folding (default 50, at most 200).\",\"minimum\":1,\"type\":\"integer\"},\"outcome\":{\"enum\":[\"ok\",\"failed\",\"stopped\",\"waiting\",\"running\",\"info\"],\"type\":\"string\"},\"projectIds\":{\"$comment\":\"Only these projects ('-': outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"section\":{\"$comment\":\"work: tasks, conversations and their runs; lab: experiments and trials; system: host jobs, settings, access and coordinator problems.\",\"enum\":[\"work\",\"lab\",\"system\"],\"type\":\"string\"},\"sessionId\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"home_view":                       {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Your Home screen in one read (projectIds or excludeProjectIds: the focus, '-' is work outside projects; dayStart: your local midnight in ms, default UTC): the active and failed sessions (up to 200, newest activity first) with the plain cause of each failed one, the open questions for people, the blockers grouped by cause and host (failed runs that need a look and the coordinator's problem questions), the bots, and the counts of the pulse and the quiet summary (sessions done today, and done, merged and failed since your last Home visit). It counts on the server and returns no finished sessions or runs.", View: true, Changes: []string{"session", "execution", "question", "bot", "setting-change", "delivery:delivery-state:", "task", "problem"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"dayStart\":{\"$comment\":\"ms: the start of the caller's day, which doneToday counts from; default the UTC midnight.\",\"minimum\":0,\"type\":\"integer\"},\"excludeProjectIds\":{\"$comment\":\"Leave these projects out ('-': work outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectIds\":{\"$comment\":\"Only these projects ('-': work outside projects).\",\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},
@@ -2556,7 +2673,7 @@ func init() {
 		"people_set":                      {Read: false, Long: true, Errors: []int{400, 403, 409}, Auth: "owner", Agent: "tool", Description: "Owner only (not full access): the whole people.json list, written atomically and reloaded.", InputSchema: json.RawMessage("{\"$comment\":\"Owner only (not full access): the whole people.json list, written atomically and reloaded.\",\"additionalProperties\":true,\"properties\":{\"people\":{}},\"required\":[\"people\"],\"type\":\"object\"}")},
 		"people_update":                   {Read: false, Long: true, Errors: []int{400, 403, 404, 409}, Auth: "owner", Agent: "tool", Description: "Owner or full access (site-agents): add, edit or revoke a human without replacing other entries; the owner's and machine rows are refused. Pass baseVersion from people_list (empty for a new entry). The Cloudflare result is reported separately from the committed Fleet edit.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"baseVersion\":{\"type\":\"string\"},\"email\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"personalLab\":{\"type\":\"boolean\"},\"projects\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"revoke\":{\"type\":\"boolean\"},\"roles\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"email\",\"baseVersion\"],\"type\":\"object\"}")},
 		"person_settings_get":             {Read: true, Long: false, Errors: []int{403}, Auth: "person", Agent: "tool", Description: "Your person settings (or another person's, owner only): navigation, views, pins, focus presets, ignored projects", Changes: []string{"setting-change"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"email\":{\"$comment\":\"default: the caller; another person: the owner only\",\"type\":\"string\"}},\"type\":\"object\"}")},
-		"person_settings_set":             {Read: false, Long: false, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "Change your person settings: navigation counters, views, pins, focus presets, ignored projects, widths, list groups and Telegram decision notifications", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"email\":{\"$comment\":\"default: the caller; another person: the owner only\",\"type\":\"string\"},\"focus\":{\"$comment\":\"omitted: unchanged; [] clears the focus\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"focusPresetDelete\":{\"$comment\":\"remove one focus preset by name\",\"type\":\"string\"},\"focusPresetPut\":{\"additionalProperties\":false,\"properties\":{\"name\":{\"type\":\"string\"},\"projects\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"name\",\"projects\"],\"type\":\"object\"},\"focusPresets\":{\"$comment\":\"omitted: unchanged; the full list replaces the previous one\",\"items\":{\"additionalProperties\":false,\"properties\":{\"name\":{\"type\":\"string\"},\"projects\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"name\",\"projects\"],\"type\":\"object\"},\"type\":\"array\"},\"ignore\":{\"additionalProperties\":false,\"properties\":{\"ignored\":{\"type\":\"boolean\"},\"project\":{\"type\":\"string\"}},\"required\":[\"project\",\"ignored\"],\"type\":\"object\"},\"ignored\":{\"$comment\":\"omitted: unchanged; the full list replaces the previous one; a newly ignored project leaves the focus\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"lastViews\":{\"$comment\":\"omitted: unchanged; merged by section id; an empty string removes it; each value is that section's app path (/\\u003cid\\u003e...)\",\"additionalProperties\":{\"type\":\"string\"},\"type\":\"object\"},\"listGroups\":{\"$comment\":\"omitted: unchanged; merged by \\u003csection\\u003e:\\u003cgrouping\\u003e; [] removes it; the whole group key list of that list replaces the stored one\",\"additionalProperties\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"type\":\"object\"},\"navCollapsed\":{\"$comment\":\"omitted: unchanged\",\"type\":\"boolean\"},\"navCounters\":{\"$comment\":\"omitted: unchanged; merged by section; an empty string removes it (the default view counts again); - turns that counter off; otherwise a view name nav_counts offers for that section\",\"additionalProperties\":{\"type\":\"string\"},\"type\":\"object\"},\"order\":{\"$comment\":\"list: the section 6 order list; soonest_reset: ready candidates by earliest weekly reset among those with weekly left above 0 (fleet-people-access.md section 8)\",\"enum\":[\"list\",\"soonest_reset\"],\"type\":\"string\"},\"panels\":{\"$comment\":\"omitted: unchanged; merged by panel key (a lower-case slug, e.g. session-context; not nav, which is navCollapsed); true open, false closed\",\"additionalProperties\":{\"type\":\"boolean\"},\"type\":\"object\"},\"pins\":{\"$comment\":\"omitted: unchanged; the full ordered list replaces the previous one\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"railPinned\":{\"$comment\":\"omitted: unchanged\",\"type\":\"boolean\"},\"rowPin\":{\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\"},\"list\":{\"type\":\"string\"},\"pinned\":{\"type\":\"boolean\"}},\"required\":[\"list\",\"id\",\"pinned\"],\"type\":\"object\"},\"rowPins\":{\"$comment\":\"omitted: unchanged; merged by list name; [] clears that list\",\"additionalProperties\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"type\":\"object\"},\"telegramNotify\":{\"additionalProperties\":false,\"properties\":{\"acceptance\":{\"$comment\":\"instant or off\",\"type\":\"string\"},\"act\":{\"$comment\":\"instant or off\",\"type\":\"string\"},\"authority\":{\"$comment\":\"instant or off\",\"type\":\"string\"},\"choice\":{\"$comment\":\"instant or off\",\"type\":\"string\"},\"projects\":{\"$comment\":\"Empty allows every project; '-' allows decisions outside projects\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"quietHours\":{\"additionalProperties\":false,\"properties\":{\"end\":{\"type\":\"string\"},\"start\":{\"$comment\":\"HH:MM; both start and end empty clears quiet hours\",\"type\":\"string\"},\"timezone\":{\"$comment\":\"IANA time zone\",\"type\":\"string\"}},\"required\":[\"start\",\"end\",\"timezone\"],\"type\":\"object\"},\"reminderSeconds\":{\"$comment\":\"Default 7200; zero disables reminders\",\"minimum\":0,\"type\":\"integer\"}},\"type\":\"object\"},\"timezone\":{\"$comment\":\"omitted: unchanged; an IANA time zone name; an empty string clears it\",\"type\":\"string\"},\"viewDelete\":{\"additionalProperties\":false,\"properties\":{\"list\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"}},\"required\":[\"list\",\"name\"],\"type\":\"object\"},\"viewPut\":{\"additionalProperties\":false,\"properties\":{\"list\":{\"$comment\":\"the list the view belongs to, e.g. tasks\",\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"view\":{\"$comment\":\"the view state (packages/view-url View: state, group, project, q, ...)\",\"type\":\"object\"}},\"required\":[\"list\",\"name\",\"view\"],\"type\":\"object\"},\"views\":{\"$comment\":\"omitted: unchanged; the full list replaces the previous one; names are unique per list\",\"items\":{\"additionalProperties\":false,\"properties\":{\"list\":{\"$comment\":\"the list the view belongs to, e.g. tasks\",\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"view\":{\"$comment\":\"the view state (packages/view-url View: state, group, project, q, ...)\",\"type\":\"object\"}},\"required\":[\"list\",\"name\",\"view\"],\"type\":\"object\"},\"type\":\"array\"},\"widths\":{\"$comment\":\"omitted: unchanged; merged by key; a value of 0 removes the key (double-click reset)\",\"additionalProperties\":{\"type\":\"integer\"},\"type\":\"object\"}},\"type\":\"object\"}")},
+		"person_settings_set":             {Read: false, Long: false, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "Change your person settings: navigation counters, views, pins, focus presets, ignored projects, widths, list groups and Telegram decision notifications", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"email\":{\"$comment\":\"default: the caller; another person: the owner only\",\"type\":\"string\"},\"focus\":{\"$comment\":\"omitted: unchanged; [] clears the focus\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"focusPresetDelete\":{\"$comment\":\"remove one focus preset by name\",\"type\":\"string\"},\"focusPresetPut\":{\"additionalProperties\":false,\"properties\":{\"name\":{\"type\":\"string\"},\"projects\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"name\",\"projects\"],\"type\":\"object\"},\"focusPresets\":{\"$comment\":\"omitted: unchanged; the full list replaces the previous one\",\"items\":{\"additionalProperties\":false,\"properties\":{\"name\":{\"type\":\"string\"},\"projects\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"name\",\"projects\"],\"type\":\"object\"},\"type\":\"array\"},\"ignore\":{\"additionalProperties\":false,\"properties\":{\"ignored\":{\"type\":\"boolean\"},\"project\":{\"type\":\"string\"}},\"required\":[\"project\",\"ignored\"],\"type\":\"object\"},\"ignored\":{\"$comment\":\"omitted: unchanged; the full list replaces the previous one; a newly ignored project leaves the focus\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"lastViews\":{\"$comment\":\"omitted: unchanged; merged by section id; an empty string removes it; each value is that section's app path (/\\u003cid\\u003e...)\",\"additionalProperties\":{\"type\":\"string\"},\"type\":\"object\"},\"listGroups\":{\"$comment\":\"omitted: unchanged; merged by \\u003csection\\u003e:\\u003cgrouping\\u003e; [] removes it; the whole group key list of that list replaces the stored one\",\"additionalProperties\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"type\":\"object\"},\"navCollapsed\":{\"$comment\":\"omitted: unchanged\",\"type\":\"boolean\"},\"navCounters\":{\"$comment\":\"omitted: unchanged; merged by section; an empty string removes it (the default view counts again); - turns that counter off; otherwise a view name nav_counts offers for that section\",\"additionalProperties\":{\"type\":\"string\"},\"type\":\"object\"},\"order\":{\"$comment\":\"list: the section 6 order list; soonest_reset: ready candidates by earliest weekly reset among those with weekly left above 0 (fleet-people-access.md section 8)\",\"enum\":[\"list\",\"soonest_reset\"],\"type\":\"string\"},\"panels\":{\"$comment\":\"omitted: unchanged; merged by panel key (a lower-case slug, e.g. session-context; not nav, which is navCollapsed); true open, false closed\",\"additionalProperties\":{\"type\":\"boolean\"},\"type\":\"object\"},\"pins\":{\"$comment\":\"omitted: unchanged; the full ordered list replaces the previous one\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"railPinned\":{\"$comment\":\"omitted: unchanged\",\"type\":\"boolean\"},\"rowPin\":{\"additionalProperties\":false,\"properties\":{\"id\":{\"type\":\"string\"},\"list\":{\"type\":\"string\"},\"pinned\":{\"type\":\"boolean\"}},\"required\":[\"list\",\"id\",\"pinned\"],\"type\":\"object\"},\"rowPins\":{\"$comment\":\"omitted: unchanged; merged by list name; [] clears that list\",\"additionalProperties\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"type\":\"object\"},\"telegramNotify\":{\"additionalProperties\":false,\"properties\":{\"acceptance\":{\"$comment\":\"instant or off\",\"type\":\"string\"},\"act\":{\"$comment\":\"instant or off\",\"type\":\"string\"},\"authority\":{\"$comment\":\"instant or off\",\"type\":\"string\"},\"choice\":{\"$comment\":\"instant or off\",\"type\":\"string\"},\"projects\":{\"$comment\":\"Empty allows every project; '-' allows decisions outside projects\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"quietHours\":{\"additionalProperties\":false,\"properties\":{\"end\":{\"type\":\"string\"},\"start\":{\"$comment\":\"HH:MM; both start and end empty clears quiet hours\",\"type\":\"string\"},\"timezone\":{\"$comment\":\"IANA time zone\",\"type\":\"string\"}},\"required\":[\"start\",\"end\",\"timezone\"],\"type\":\"object\"},\"reminderSeconds\":{\"$comment\":\"Default 7200; zero disables reminders\",\"minimum\":0,\"type\":\"integer\"}},\"type\":\"object\"},\"timezone\":{\"$comment\":\"omitted: unchanged; an IANA time zone name (a standalone write requires timezoneExplicit: true); an empty string clears it\",\"type\":\"string\"},\"timezoneExplicit\":{\"$comment\":\"required and true for a standalone non-empty timezone write; blocks stale browser tabs from auto-writing timezone on page load\",\"type\":\"boolean\"},\"viewDelete\":{\"additionalProperties\":false,\"properties\":{\"list\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"}},\"required\":[\"list\",\"name\"],\"type\":\"object\"},\"viewPut\":{\"additionalProperties\":false,\"properties\":{\"list\":{\"$comment\":\"the list the view belongs to, e.g. tasks\",\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"view\":{\"$comment\":\"the view state (packages/view-url View: state, group, project, q, ...)\",\"type\":\"object\"}},\"required\":[\"list\",\"name\",\"view\"],\"type\":\"object\"},\"views\":{\"$comment\":\"omitted: unchanged; the full list replaces the previous one; names are unique per list\",\"items\":{\"additionalProperties\":false,\"properties\":{\"list\":{\"$comment\":\"the list the view belongs to, e.g. tasks\",\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"view\":{\"$comment\":\"the view state (packages/view-url View: state, group, project, q, ...)\",\"type\":\"object\"}},\"required\":[\"list\",\"name\",\"view\"],\"type\":\"object\"},\"type\":\"array\"},\"widths\":{\"$comment\":\"omitted: unchanged; merged by key; a value of 0 removes the key (double-click reset)\",\"additionalProperties\":{\"type\":\"integer\"},\"type\":\"object\"}},\"type\":\"object\"}")},
 		"person_visit":                    {Read: false, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Your last visit of a page (page: home): previousAt, the time of the visit before this one (null: none). A person's call records this visit (recordedAt) unless record is false; an agent's call only reads its director's last visit", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"page\":{\"$comment\":\"A page whose last visit Fleet keeps per person (person_visit).\",\"enum\":[\"home\"],\"type\":\"string\"},\"record\":{\"$comment\":\"default true; false reads without recording\",\"type\":\"boolean\"}},\"required\":[\"page\"],\"type\":\"object\"}")},
 		"search":                          {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Find tasks, questions, conversations, results, projects, hosts, agents and pipelines by text, id or code (T-FLT-42, old codes too); field:value terms agent, host, state, project (e.g. `agent:claude host:mac flaky`). projectIds (a focus) puts hits in those projects first and counts only them. Hits list ids with state and last change; a conversation found by words deep in its first message carries a snippet of them; a person's ignored projects are left out unless the query names the project; counts give each list's total for the query", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"limit\":{\"$comment\":\"Per provider; default 8, at most 50.\",\"minimum\":1,\"type\":\"integer\"},\"projectIds\":{\"$comment\":\"At most 1000. The caller's project focus (OR-34; '-' is work outside projects): hits in it come first and counts count only them. Absent or empty: every project.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"query\":{\"$comment\":\"Free text plus field:value terms (agent, host, state, project), the list search syntax; a provider that cannot apply a term finds nothing.\",\"type\":\"string\"}},\"required\":[\"query\"],\"type\":\"object\"}")},
 		"view_link":                       {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "bound:session", Description: "Build a Fleet list/view link with {view:{view:<selector>,...}} (returns {url,path}) or parse a codec path or URL with {url} (returns {view}). Optional keys by selector are tasks (group, preset, project, q, sel, sort, state), conversations (archived, group, origin, preset, project, q, sel, sort, state, steps), results (project, q, state), and delivery (group, preset, q, sel, sort, state). Selectors projects, hosts and overview have no structured filters. Use q for search text and arrays for project, state, sel and origin, for example project:['fleet']. All selectors accept focus (row ID or code as a string) and extra (string-valued URL parameters). Unsupported selectors or fields in a view object return 400. For a record, use entity_card.path for the Fleet link and entity_card.url for an external page when provided. See docs/designs/fleet-view-urls-and-list-path.md#1-url-view-contract.", InputSchema: json.RawMessage("{\"$comment\":\"Exactly one of view (a view state to link) or url (a Fleet URL to read back).\",\"additionalProperties\":true,\"properties\":{\"url\":{},\"view\":{}},\"type\":\"object\"}")},

@@ -579,6 +579,9 @@ func telegramWatch(ctx context.Context, a *App) error {
 		if err := telegramWatchStageRun(q, telegramWatchMilestones, func() error { return telegramMilestones(q, now) }); err != nil {
 			return err
 		}
+		if err := telegramWatchStageRun(q, telegramWatchDailySummary, func() error { return telegramDailySummary(q, now) }); err != nil {
+			return err
+		}
 		return telegramWatchStageRun(q, telegramWatchOverlaps, func() error { return telegramOverlaps(q) })
 	})
 	timings.setAttrs(write)

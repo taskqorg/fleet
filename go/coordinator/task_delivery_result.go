@@ -296,13 +296,15 @@ func recoveryRetirementClosedAt(q *Request, target db.ForgeRetirementClosedAtPar
 }
 
 const (
-	awaitingDeliveryProof    = "awaiting delivery proof (project delivery observer)"
-	awaitingLiveCheckProof   = "awaiting live-check proof (authorized verification execution)"
-	awaitingAcceptancePolicy = "awaiting completion policy correction (authorized task operator)"
+	awaitingDeliveryProof     = "awaiting delivery proof (project delivery observer)"
+	awaitingLiveCheckProof    = "awaiting live-check proof (authorized verification execution)"
+	awaitingAcceptancePolicy  = "awaiting completion policy correction (authorized task operator)"
+	awaitingObservationPolicy = "awaiting live-check policy for the observation in the brief (authorized task operator)"
 )
 
 var (
 	errAcceptancePolicy                 = fail(409, awaitingAcceptancePolicy)
+	errUnconfiguredObservation          = fail(409, awaitingObservationPolicy)
 	errAcceptanceDeliveryProof          = fail(409, awaitingDeliveryProof)
 	errAcceptanceLiveCheckProof         = fail(409, awaitingLiveCheckProof)
 	errRequiredRecoveryLiveCheck        = fail(409, "Task is waiting for the required live check")
@@ -326,6 +328,9 @@ func requestedAutoAcceptance(q *Request, t db.Task) (bool, *deliveryMergedPR, er
 func requestedAcceptanceDelivery(q *Request, t db.Task, req taskCompletionReq, policy deliveryProjectPolicy) (*deliveryMergedPR, error) {
 	liveCheck, err := taskLiveCheck(t)
 	if err != nil {
+		if errors.Is(err, errUnconfiguredObservation) {
+			return nil, err
+		}
 		return nil, errAcceptancePolicy
 	}
 	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
@@ -380,6 +385,8 @@ func acceptanceEvidenceWait(err error) string {
 		return awaitingDeliveryProof
 	case errAcceptanceLiveCheckProof:
 		return awaitingLiveCheckProof
+	case errUnconfiguredObservation:
+		return awaitingObservationPolicy
 	default:
 		return ""
 	}
@@ -465,6 +472,8 @@ func autoAcceptNonPRBotResult(q *Request, t db.Task, run db.TaskAcceptanceExecut
 	return true, audit(q, t.ID, "result_auto_accepted", nil, selected.id, auditExtra{ProjectID: t.ProjectID})
 }
 
+var briefObservationWindow = regexp.MustCompile(`(?im)^[ \t]*(?:[-*][ \t]+)?how to check:[ \t]*for[ \t]+[[:alnum:]-]+[ \t]+(?:consecutive[ \t]+)?days?\b`)
+
 func taskLiveCheck(t db.Task) (string, error) {
 	var policy struct {
 		LiveCheck any `json:"liveCheck"`
@@ -485,7 +494,13 @@ func taskLiveCheck(t db.Task) (string, error) {
 	default:
 		return "", fail(409, "The task's live check requirement needs correction.")
 	}
-	return landingCheckLine(deref(t.ExpectedOutcome)), nil
+	brief := deref(t.ExpectedOutcome)
+	check := landingCheckLine(brief)
+	if check == "" && briefObservationWindow.MatchString(brief) {
+		// Keep the old proof unkeyed so the operator can use the existing registration path.
+		return "", errUnconfiguredObservation
+	}
+	return check, nil
 }
 
 func landingCheckLine(outcome string) string {
@@ -1513,6 +1528,12 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 		return "delivery selection changed", time.Time{}, deliveredTaskDecision(q, t, e, "The retained delivery no longer matches the task requirements.")
 	}
 	requirement, err := taskLiveCheck(t)
+	if errors.Is(err, errUnconfiguredObservation) {
+		if _, err := settleIdleTask(q, t.ID); err != nil {
+			return "", time.Time{}, err
+		}
+		return awaitingObservationPolicy, time.Time{}, deliveredTaskDecision(q, t, e, awaitingObservationPolicy)
+	}
 	if err != nil {
 		return awaitingAcceptancePolicy, time.Time{}, deliveredTaskDecision(q, t, e, awaitingAcceptancePolicy)
 	}
