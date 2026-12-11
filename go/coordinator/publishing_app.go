@@ -326,7 +326,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 			return g, fail(403, "Operator no longer has publishing project access")
 		}
 		g.source, g.request = deref(payload.SourceExecutionId), payload.RequestId
-		op.Branch, op.Title, op.Body, op.Description = deref(payload.Branch), deref(payload.Title), deref(payload.Body), deref(payload.Description)
+		op.Branch, op.Title, op.Body, op.Description, op.KeepBranch = deref(payload.Branch), deref(payload.Title), deref(payload.Body), deref(payload.Description), isTrue(payload.KeepBranch)
 		if payload.Number != nil {
 			op.Number = *payload.Number
 		}
@@ -956,6 +956,11 @@ const (
 // emphasis, starting with Pass or Fail followed by its end, ".", ":" or a spaced dash; otherwise "" (unreadable).
 // Lines inside code fences are quoted material, never the header or the verdict.
 func reviewVerdict(content string) (head, verdict string) {
+	head, verdict, _ = reviewVerdictDetail(content)
+	return head, verdict
+}
+
+func reviewVerdictDetail(content string) (head, verdict, summary string) {
 	headed, inVerdict, fenced := false, false, false
 	for line := range strings.Lines(content) {
 		if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
@@ -971,7 +976,8 @@ func reviewVerdict(content string) (head, verdict string) {
 		}
 		lower := strings.ToLower(line)
 		if inVerdict {
-			return head, verdictWord(lower)
+			v := verdictWord(lower)
+			return head, v, verdictSummary(line, v)
 		}
 		if sha, ok := strings.CutPrefix(lower, "head_sha:"); ok && !headed {
 			head, headed = strings.Trim(strings.TrimSpace(sha), "`*_ "), true
@@ -980,12 +986,32 @@ func reviewVerdict(content string) (head, verdict string) {
 		heading := strings.NewReplacer("*", "", "_", "", "`", "").Replace(lower)
 		if rest, ok := strings.CutPrefix(heading, "## verdict"); ok && (rest == "" || rest[0] == ':') {
 			if rest = strings.TrimSpace(strings.TrimPrefix(rest, ":")); rest != "" {
-				return head, verdictWord(rest)
+				v := verdictWord(rest)
+				rawRest := line
+				if idx := strings.Index(line, ":"); idx >= 0 {
+					rawRest = strings.TrimSpace(line[idx+1:])
+				}
+				return head, v, verdictSummary(rawRest, v)
 			}
 			inVerdict = true
 		}
 	}
-	return head, ""
+	return head, "", ""
+}
+
+func verdictSummary(line, verdict string) string {
+	if verdict == "" {
+		return ""
+	}
+	s := strings.TrimSpace(strings.Trim(line, "*_`"))
+	if len(s) >= len(verdict) && strings.EqualFold(s[:len(verdict)], verdict) {
+		s = strings.TrimLeft(s[len(verdict):], "*_`:.- \u2013\u2014")
+	}
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > 240 {
+		return string(r[:239]) + "…"
+	}
+	return s
 }
 
 // verdictWord: reviewPass or reviewFail when the lowercased verdict line starts with that word and the word

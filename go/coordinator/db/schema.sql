@@ -886,7 +886,8 @@ CREATE TABLE forge_retirement (
   "attempts" integer NOT NULL,
   "next_attempt_at" timestamp with time zone NOT NULL,
   "last_error" text,
-  "deleted_at" timestamp with time zone
+  "deleted_at" timestamp with time zone,
+  "keep_branch" boolean NOT NULL
 );
 CREATE TABLE handoff (
   "id" text NOT NULL,
@@ -1496,7 +1497,10 @@ CREATE TABLE review_result_work (
   "delivered_at" timestamp with time zone,
   "attempts" integer NOT NULL,
   "next_attempt_at" timestamp with time zone NOT NULL,
-  "last_error" text
+  "last_error" text,
+  "review_head" text,
+  "verdict" text,
+  "verdict_summary" text
 );
 CREATE TABLE route_decision (
   "id" bigint NOT NULL,

@@ -95,6 +95,15 @@ func reviewResultStep(q *Request, _ time.Time, claim *kitClaim) error {
 			if review.Experiment != nil {
 				scope = "lab"
 			}
+			head, verdict, summary := reviewVerdictDetail(final)
+			if head == "" && verdict != reviewPass {
+				head = s.ReviewHead
+			}
+			if err := q.db().ReviewResultSetVerdict(q.ctx(), db.ReviewResultSetVerdictParams{
+				ExecutionID: e.ID, ReviewHead: head, Verdict: verdict, VerdictSummary: summary,
+			}); err != nil {
+				return err
+			}
 			id := work.ArtifactID
 			if id == nil {
 				// Reserve the identity before the store call. A restarted worker sees the same ID.
@@ -129,21 +138,28 @@ func confirmedReviewStopReason(e *agentExecution) string {
 }
 
 func deliverReviewResult(q *Request, s *agentSession, e *agentExecution, status string, artifactID *string, missingReason string) error {
-	result := " Fleet has no final review reply to store."
+	if s.CreatedBySessionID != "" {
+		result := " Fleet has no final review reply to store."
+		if artifactID != nil {
+			result = fmt.Sprintf(" Review result stored as %s. Read it with artifact_get.", *artifactID)
+		}
+		if err := wakeRequester(q, s, e, status, result); err != nil {
+			return err
+		}
+		var err error
+		if artifactID == nil {
+			err = reviewResultProblems(q, e, s, true, missingReason)
+		} else {
+			err = problemsClose(q, []string{reviewResultCause(e.ID), reviewRequesterCause(e.ID)})
+		}
+		if err != nil {
+			return err
+		}
+	}
 	if artifactID != nil {
-		result = fmt.Sprintf(" Review result stored as %s. Read it with artifact_get.", *artifactID)
-	}
-	if err := wakeRequester(q, s, e, status, result); err != nil {
-		return err
-	}
-	var err error
-	if artifactID == nil {
-		err = reviewResultProblems(q, e, s, true, missingReason)
-	} else {
-		err = problemsClose(q, []string{reviewResultCause(e.ID), reviewRequesterCause(e.ID)})
-	}
-	if err != nil {
-		return err
+		if err := refreshReviewConvergenceReportLinks(q, s, e, *artifactID); err != nil {
+			return err
+		}
 	}
 	return q.db().ReviewResultDelivered(q.ctx(), e.ID)
 }

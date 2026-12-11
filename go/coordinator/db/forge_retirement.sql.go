@@ -17,7 +17,7 @@ SET state = $1,
  closed_by = coalesce($3::text, closed_by),
  blocked_reason = $4::text
 WHERE id = $5 AND state = $6 AND command_id IS NOT DISTINCT FROM $7::text
-RETURNING id, project_id, request_id, provider, forge_host, repo, repo_id, provider_repository_id, request_number, source_ref, base_ref, branch_prefix, expected_head_sha, directed_by, closing_comment, command_id, state, closed_at, closed_by, blocked_reason, attempts, next_attempt_at, last_error, deleted_at
+RETURNING id, project_id, request_id, provider, forge_host, repo, repo_id, provider_repository_id, request_number, source_ref, base_ref, branch_prefix, expected_head_sha, directed_by, closing_comment, command_id, state, closed_at, closed_by, blocked_reason, attempts, next_attempt_at, last_error, deleted_at, keep_branch
 `
 
 type ForgeRetirementAdvanceParams struct {
@@ -66,6 +66,7 @@ func (q *Queries) ForgeRetirementAdvance(ctx context.Context, arg ForgeRetiremen
 		&i.NextAttemptAt,
 		&i.LastError,
 		&i.DeletedAt,
+		&i.KeepBranch,
 	)
 	return i, err
 }
@@ -73,9 +74,9 @@ func (q *Queries) ForgeRetirementAdvance(ctx context.Context, arg ForgeRetiremen
 const forgeRetirementBegin = `-- name: ForgeRetirementBegin :one
 INSERT INTO forge_retirement (id, project_id, request_id, provider, forge_host, repo, repo_id,
  provider_repository_id, request_number, source_ref, base_ref, branch_prefix, expected_head_sha,
- directed_by, closing_comment, command_id, state)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'closing')
-ON CONFLICT DO NOTHING RETURNING id, project_id, request_id, provider, forge_host, repo, repo_id, provider_repository_id, request_number, source_ref, base_ref, branch_prefix, expected_head_sha, directed_by, closing_comment, command_id, state, closed_at, closed_by, blocked_reason, attempts, next_attempt_at, last_error, deleted_at
+ directed_by, closing_comment, command_id, keep_branch, state)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 'closing')
+ON CONFLICT DO NOTHING RETURNING id, project_id, request_id, provider, forge_host, repo, repo_id, provider_repository_id, request_number, source_ref, base_ref, branch_prefix, expected_head_sha, directed_by, closing_comment, command_id, state, closed_at, closed_by, blocked_reason, attempts, next_attempt_at, last_error, deleted_at, keep_branch
 `
 
 type ForgeRetirementBeginParams struct {
@@ -95,6 +96,7 @@ type ForgeRetirementBeginParams struct {
 	DirectedBy           string
 	ClosingComment       *string
 	CommandID            *string
+	KeepBranch           bool
 }
 
 func (q *Queries) ForgeRetirementBegin(ctx context.Context, arg ForgeRetirementBeginParams) (ForgeRetirement, error) {
@@ -115,6 +117,7 @@ func (q *Queries) ForgeRetirementBegin(ctx context.Context, arg ForgeRetirementB
 		arg.DirectedBy,
 		arg.ClosingComment,
 		arg.CommandID,
+		arg.KeepBranch,
 	)
 	var i ForgeRetirement
 	err := row.Scan(
@@ -142,6 +145,7 @@ func (q *Queries) ForgeRetirementBegin(ctx context.Context, arg ForgeRetirementB
 		&i.NextAttemptAt,
 		&i.LastError,
 		&i.DeletedAt,
+		&i.KeepBranch,
 	)
 	return i, err
 }
@@ -240,7 +244,7 @@ func (q *Queries) ForgeRetirementDue(ctx context.Context, arg ForgeRetirementDue
 }
 
 const forgeRetirementGet = `-- name: ForgeRetirementGet :one
-SELECT id, project_id, request_id, provider, forge_host, repo, repo_id, provider_repository_id, request_number, source_ref, base_ref, branch_prefix, expected_head_sha, directed_by, closing_comment, command_id, state, closed_at, closed_by, blocked_reason, attempts, next_attempt_at, last_error, deleted_at FROM forge_retirement WHERE id = $1 FOR UPDATE
+SELECT id, project_id, request_id, provider, forge_host, repo, repo_id, provider_repository_id, request_number, source_ref, base_ref, branch_prefix, expected_head_sha, directed_by, closing_comment, command_id, state, closed_at, closed_by, blocked_reason, attempts, next_attempt_at, last_error, deleted_at, keep_branch FROM forge_retirement WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) ForgeRetirementGet(ctx context.Context, id string) (ForgeRetirement, error) {
@@ -271,6 +275,7 @@ func (q *Queries) ForgeRetirementGet(ctx context.Context, id string) (ForgeRetir
 		&i.NextAttemptAt,
 		&i.LastError,
 		&i.DeletedAt,
+		&i.KeepBranch,
 	)
 	return i, err
 }

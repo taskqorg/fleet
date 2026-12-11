@@ -527,25 +527,28 @@ type pipelineReview struct {
 }
 
 // pipelineAgentOutput saves a finished agent or script step's output outside the plan transaction.
-func pipelineAgentOutput(ctx context.Context, a *App, run *runRecord, i int, arts []db.PipelineStoredArtifactsRow, review *pipelineReview) (json.RawMessage, string, error) {
+func pipelineAgentOutput(ctx context.Context, a *App, run *runRecord, i int, arts []db.PipelineStoredArtifactsRow, review *pipelineReview) (json.RawMessage, string, string, error) {
 	if _, err := connIngestPass(ctx, a); err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	var output json.RawMessage
+	var reportArtifactID string
 	if review != nil {
 		// The structured review reply is decoded from JSON before its report is written.
 		taskID := optStr(firstString(run.DeliveryID, run.TaskID))
-		if _, _, err := saveTaskObject(ctx, a, run.ProjectID, taskID, run.scope(), run.Steps[i].ExecutionID, "review.md", []byte(review.Report), "text/markdown; charset=utf-8"); err != nil {
-			return nil, "", err
+		var err error
+		reportArtifactID, _, err = saveTaskObject(ctx, a, run.ProjectID, taskID, run.scope(), run.Steps[i].ExecutionID, "review.md", []byte(review.Report), "text/markdown; charset=utf-8")
+		if err != nil {
+			return nil, "", "", err
 		}
 		output = jsonBytes(review.pipelineReviewSummary)
 	} else {
 		output = pipelineArtifactOutput(ctx, a, arts)
 	}
 	if err := materializePipelineOutput(ctx, a, run, i, output); err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
-	return output, run.Steps[i].OutputArtifactID, nil
+	return output, run.Steps[i].OutputArtifactID, reportArtifactID, nil
 }
 
 // pipelineArtifactOutput reads a native step's output.json or falls back to its file list.

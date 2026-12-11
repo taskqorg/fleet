@@ -476,16 +476,20 @@ func RunRetirement(
 		return nil, refusedRetirement("durable closure proof is missing")
 	}
 	op.ProviderRepositoryID, op.ClosedAt, op.ClosedBy = *retirement.ProviderRepositoryId, *retirement.ClosedAt, *retirement.ClosedBy
-	op.RetirementStep = RetireDelete
-	deleted, err := provider(op)
-	if err != nil {
-		if strings.HasPrefix(err.Error(), RetirementFence) {
-			return nil, block(err)
+	url, branchAbsent := retirementURL(ref, op.Number), false
+	if !op.KeepBranch {
+		op.RetirementStep = RetireDelete
+		deleted, err := provider(op)
+		if err != nil {
+			if strings.HasPrefix(err.Error(), RetirementFence) {
+				return nil, block(err)
+			}
+			return nil, err
 		}
-		return nil, err
-	}
-	if deleted.State != "closed" || !deleted.BranchAbsent || deleted.ProviderRepositoryID != op.ProviderRepositoryID {
-		return nil, errors.New("close_pr branch removal is unconfirmed")
+		if deleted.State != "closed" || !deleted.BranchAbsent || deleted.ProviderRepositoryID != op.ProviderRepositoryID {
+			return nil, errors.New("close_pr branch removal is unconfirmed")
+		}
+		url, branchAbsent = deleted.URL, true
 	}
 	if _, err := checkpoint(contract.PublishingRetirementRequest{Checkpoint: "finish"}); err != nil {
 		return nil, err
@@ -493,13 +497,16 @@ func RunRetirement(
 	if strings.TrimSpace(op.Body) != "" {
 		op.RetirementStep = RetireComment
 		if _, err := provider(op); err != nil {
+			if op.KeepBranch {
+				return nil, fmt.Errorf("close_pr closed the request, but the comment is unconfirmed: %w", err)
+			}
 			return nil, fmt.Errorf("close_pr closed the request and removed the branch, but the comment is unconfirmed: %w", err)
 		}
 		if _, err := checkpoint(contract.PublishingRetirementRequest{Checkpoint: "comment_confirmed"}); err != nil {
 			return nil, err
 		}
 	}
-	return result(deleted.URL, false, true), nil
+	return result(url, false, branchAbsent), nil
 }
 
 func textPointer(s string) *string { return &s }

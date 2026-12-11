@@ -179,7 +179,7 @@ func TestRawResultMediaType(t *testing.T) {
 	run := &runRecord{ID: "raw-result-test", ProjectID: ptr("hello-world"), TaskID: task.Id, Steps: []runStep{{ExecutionID: nativeReview}}}
 	const report = "Привет, мир!"
 	review := &pipelineReview{Report: report}
-	if _, _, err := pipelineAgentOutput(e.ctx, e.app, run, 0, nil, review); err != nil {
+	if _, _, _, err := pipelineAgentOutput(e.ctx, e.app, run, 0, nil, review); err != nil {
 		t.Fatal(err)
 	}
 	var reportID, hash string

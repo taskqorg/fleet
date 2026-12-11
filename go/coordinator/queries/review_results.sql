@@ -2,7 +2,8 @@
 INSERT INTO review_result_work(execution_id,status)
 SELECT e.id, sqlc.arg(status)
 FROM execution e JOIN session s ON s.id=e.session_id
-WHERE e.id=sqlc.arg(execution_id) AND s.created_by_session_id IS NOT NULL
+WHERE e.id=sqlc.arg(execution_id)
+  AND (s.created_by_session_id IS NOT NULL OR s.task_id IS NOT NULL OR e.task_id IS NOT NULL OR s.subject LIKE 'task:%')
   AND NOT (e.data ? 'resumeReplacedBy')
   AND s.payload->'branch'='false'::jsonb
   AND (s.payload->>'preset'='review' OR s.payload->>'role'='reviewer' OR s.payload->>'reviewChoice'<>'')
@@ -55,3 +56,29 @@ ORDER BY (native_reply IS NOT NULL OR final_item) DESC, event_seq DESC NULLS LAS
 -- A confirmed receipt can correct a result already delivered provisionally.
 UPDATE review_result_work SET status=sqlc.arg(status), delivered_at=NULL
 WHERE execution_id=sqlc.arg(execution_id) AND delivered_at IS NOT NULL;
+
+-- name: ReviewResultSetVerdict :exec
+UPDATE review_result_work
+SET review_head = NULLIF(sqlc.arg(review_head)::text, ''),
+    verdict = NULLIF(sqlc.arg(verdict)::text, ''),
+    verdict_summary = NULLIF(sqlc.arg(verdict_summary)::text, '')
+WHERE execution_id = sqlc.arg(execution_id);
+
+-- name: ReviewResultRecordPipeline :exec
+INSERT INTO review_result_work(execution_id, status, artifact_id, delivered_at, review_head, verdict, verdict_summary)
+VALUES (
+  sqlc.arg(execution_id),
+  sqlc.arg(status),
+  NULLIF(sqlc.arg(artifact_id)::text, ''),
+  now(),
+  NULLIF(sqlc.arg(review_head)::text, ''),
+  NULLIF(sqlc.arg(verdict)::text, ''),
+  NULLIF(sqlc.arg(verdict_summary)::text, '')
+)
+ON CONFLICT (execution_id) DO UPDATE SET
+  status = EXCLUDED.status,
+  artifact_id = COALESCE(EXCLUDED.artifact_id, review_result_work.artifact_id),
+  delivered_at = COALESCE(review_result_work.delivered_at, EXCLUDED.delivered_at),
+  review_head = COALESCE(EXCLUDED.review_head, review_result_work.review_head),
+  verdict = COALESCE(EXCLUDED.verdict, review_result_work.verdict),
+  verdict_summary = COALESCE(EXCLUDED.verdict_summary, review_result_work.verdict_summary);

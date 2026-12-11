@@ -466,7 +466,7 @@ func pipelineStepAt(q *Request, now time.Time, c *kitClaim, run *runRecord, i in
 	}
 	snapshot, revision := run, run.revision()
 	c.Call = func(ctx context.Context) any {
-		output, artifact, err := pipelineAgentOutput(ctx, a, snapshot, i, arts, review)
+		output, artifact, reportArtifactID, err := pipelineAgentOutput(ctx, a, snapshot, i, arts, review)
 		return pipelineRecord{revision: revision, apply: func(q *Request, run *runRecord) error {
 			if err != nil {
 				return err
@@ -479,6 +479,18 @@ func pipelineStepAt(q *Request, now time.Time, c *kitClaim, run *runRecord, i in
 			}
 			if err := run.completeStep(q, i, output, u); err != nil {
 				return err
+			}
+			if review != nil {
+				head, verdict, summary := reviewVerdictDetail(review.Report)
+				if head == "" && verdict != reviewPass {
+					head = run.reviewHead()
+				}
+				if err := q.db().ReviewResultRecordPipeline(q.ctx(), db.ReviewResultRecordPipelineParams{
+					ExecutionID: step.ExecutionID, Status: "completed", ArtifactID: reportArtifactID,
+					ReviewHead: head, Verdict: verdict, VerdictSummary: summary,
+				}); err != nil {
+					return err
+				}
 			}
 			return pipelineSoon(q, run.ID)
 		}}
@@ -1157,6 +1169,17 @@ func startAgentStep(q *Request, run *runRecord, step *pipelineDefStep, stepExecu
 	reviewStep := fleetReviewStep(run, step)
 	if profile.text("id") == codexReviewProfile && step.Role != "reviewer" && !reviewStep {
 		return "", fail(403, "Codex reviewer requires a reviewer step")
+	}
+	outputMode, _ := jsonString(step.Output)
+	if step.Role == "reviewer" || reviewStep || outputMode == pipelineReviewReply {
+		convTaskID := firstString(run.DeliveryID, run.TaskID)
+		if ref, err := reviewConvergenceCheck(q, convTaskID, run.project(), "", "", run.reviewHead(), "pipeline_review"); err != nil {
+			return "", err
+		} else if ref != nil {
+			app, baseCtx := q.app, context.WithoutCancel(q.ctx())
+			afterCommit(q, func() { recordReviewConvergenceRefusal(baseCtx, app, ref) })
+			return "", fail(409, reviewConvergenceRefusalMessage)
+		}
 	}
 	if step.Role == "reviewer" || reviewStep {
 		s.Access, s.Branch = "read", new(false)

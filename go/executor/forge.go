@@ -62,6 +62,7 @@ type forgeContext struct {
 	Journal          string `json:"journal,omitempty"`
 	ReadOnly         bool   `json:"readOnly,omitempty"`
 	SkipWorktreeHead bool   `json:"skipWorktreeHead,omitempty"`
+	KeepBranch       bool   `json:"keepBranch,omitempty"`
 	ReportPublishing bool   `json:"reportPublishing,omitempty"`
 
 	requestAppPublishing func(contract.PublishingAppRequest) (contract.PublishingAppReply, error)
@@ -1735,6 +1736,14 @@ func verifyCodeReviewEvidence(ctx forgeContext, ref contract.RepoRef, adapter pu
 	if reply.Advice != nil && *reply.Advice != "" {
 		out["advice"] = *reply.Advice
 	}
+	if ctx.ReportPublishing && ctx.HostId != "" && ctx.Journal != "" {
+		recPR := pr
+		recPR.HeadRefOid = headSha
+		recPR.HeadRefName = firstStr(pr.HeadRefName, ctx.Branch)
+		if !journalPublishingRecord(ctx, ref, adapter, "record_code_review", recPR, reqID, out, nil).Ok {
+			return nil, errors.New("forge confirmed code-review status; Fleet publication receipt is unconfirmed")
+		}
+	}
 	return out, nil
 }
 
@@ -1743,7 +1752,7 @@ func recordPublishingToJournal(ctx forgeContext, ref contract.RepoRef, adapter p
 }
 
 func journalPublishingRecord(ctx forgeContext, ref contract.RepoRef, adapter publishingAdapter, action string, pr pubView, reqID string, rawResult M, failure *string) contract.PublishingHostRecordReply {
-	if (!ctx.ReportPublishing && action != contract.ForgeMergeScopeCheck) || ctx.HostId == "" || ctx.Journal == "" || pr.Number <= 0 {
+	if (!ctx.ReportPublishing && action != contract.ForgeMergeScopeCheck) || ctx.HostId == "" || ctx.Journal == "" || (pr.Number <= 0 && action != "record_code_review") {
 		return contract.PublishingHostRecordReply{}
 	}
 	observedAt := time.Now().UTC().Format(time.RFC3339Nano)
@@ -1794,7 +1803,7 @@ func journalPublishingRecord(ctx forgeContext, ref contract.RepoRef, adapter pub
 	}
 	defer db.Close()
 	key := "pub:" + ctx.CommandId + ":" + newID()
-	awaitReply := action == contract.ForgeMergeScopeCheck || failure != nil ||
+	awaitReply := action == contract.ForgeMergeScopeCheck || action == "record_code_review" || failure != nil ||
 		(projectpublisher.PushAction(action) && rawResult["publicationReadback"] != nil)
 	if awaitReply {
 		rec.AgentToolKey = &key
@@ -2425,6 +2434,7 @@ func (e *executor) runPublishingCommand(cmd contract.Command, execution, cid str
 		RepoId:           str0(p.RepoId),
 		Journal:          filepath.Join(e.root, "journal.sqlite"),
 		SkipWorktreeHead: skipHead,
+		KeepBranch:       p.KeepBranch != nil && *p.KeepBranch,
 		checkMergePermission: func(r contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error) {
 			client := newTransferClient(e.url, e.token, e.host, accessToken(accessFile()))
 			reply, failure := transferReply(client, contract.RoutePublishingRecord, r)
