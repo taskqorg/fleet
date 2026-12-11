@@ -37,8 +37,16 @@ const (
 	copyPart      = 1 << 30
 	leaseMS       = 3600000
 	urlSeconds    = 900
-	storeUnseenMS = 120000
 	placementTick = 60 * time.Second
+)
+
+// Store sweep and fallback probe timings (variables so tests can tighten them).
+var (
+	storeUnseenMS        int64 = 120000
+	storeProbeTimeout          = 3 * time.Second
+	storeProbeBackoffMin       = 5 * time.Second
+	storeProbeBackoffMax       = 30 * time.Second
+	storeTouchThrottle         = 30 * time.Second
 )
 
 // Store settings: the default artifact locations (FLEET_DEFAULT_ARTIFACT_LOCATIONS, default pds18) when a project names none.
@@ -1294,7 +1302,11 @@ func copyVerified(ctx context.Context, d *db.Queries, x *Artifact, s *StoreRow) 
 	if err := artifactCopyTransition(ctx, d, x.ID, s.ID, artifactCopyEvent{To: "verified"}); err != nil {
 		return err
 	}
-	return d.ArtStoredNow(ctx, x.ID)
+	if err := d.ArtStoredNow(ctx, x.ID); err != nil {
+		return err
+	}
+	storeProbeSucceeded(s.ID)
+	return storeObserve(ctx, d, db.ArtStoreObserveParams{ID: s.ID, HostID: s.HostID, Reachable: true})
 }
 
 func settleCopy(ctx context.Context, a *App, x *Artifact) error {
@@ -1519,7 +1531,77 @@ func artifactDeclare(q *Request, b *contract.ArtifactDeclareRequest) (any, error
 	return contract.OkReply{Ok: true}, nil
 }
 
+type storeProbeEntry struct {
+	until    time.Time
+	failures int
+}
+
+var (
+	storeProbeMu    sync.Mutex
+	storeProbeState = map[string]storeProbeEntry{}
+	storeTouchLast  = map[string]time.Time{}
+)
+
+func storeProbeAllowed(storeID string, now time.Time) bool {
+	storeProbeMu.Lock()
+	defer storeProbeMu.Unlock()
+	e, ok := storeProbeState[storeID]
+	return !ok || !now.Before(e.until)
+}
+
+func storeProbeSucceeded(storeID string) {
+	storeProbeMu.Lock()
+	delete(storeProbeState, storeID)
+	storeProbeMu.Unlock()
+}
+
+func storeProbeFailed(storeID string, now time.Time) {
+	storeProbeMu.Lock()
+	defer storeProbeMu.Unlock()
+	e := storeProbeState[storeID]
+	e.failures++
+	wait := storeProbeBackoffMin
+	for i := 1; i < e.failures && wait < storeProbeBackoffMax; i++ {
+		wait *= 2
+	}
+	if wait > storeProbeBackoffMax {
+		wait = storeProbeBackoffMax
+	}
+	e.until = now.Add(wait)
+	storeProbeState[storeID] = e
+}
+
+// refreshStoreObserved records live read/probe evidence on a store (refreshing observed_at and moving an
+// unreachable store back to reachable/full). Runs in its own short write transaction so it is safe inside
+// read-only operations such as artifact_get.
+func refreshStoreObserved(ctx context.Context, a *App, s *StoreRow) {
+	now := time.Now()
+	storeProbeMu.Lock()
+	delete(storeProbeState, s.ID)
+	if s.State != "unreachable" && !storeTouchLast[s.ID].IsZero() && now.Sub(storeTouchLast[s.ID]) < storeTouchThrottle {
+		storeProbeMu.Unlock()
+		return
+	}
+	storeProbeMu.Unlock()
+	if a == nil || a.store == nil {
+		return
+	}
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := a.store.Write(wctx, nil, []string{"host:" + s.HostID}, func(q *Request) error {
+		return storeObserve(q.ctx(), q.db(), db.ArtStoreObserveParams{ID: s.ID, HostID: s.HostID, Reachable: true})
+	}); err != nil {
+		slog.Warn("store observe refresh failed", "store", s.ID, "host", s.HostID, "err", err)
+		return
+	}
+	storeProbeMu.Lock()
+	storeTouchLast[s.ID] = time.Now()
+	storeProbeMu.Unlock()
+}
+
 // source: a verified copy to read from, the reader host's own store first; a store with a purge pending serves nothing.
+// Reachable stores are tried first; if none holds a verified copy, stores marked unreachable are probed with a short
+// timeout and per-store backoff, and a store that answers has its observed_at refreshed.
 func source(ctx context.Context, a *App, x *Artifact, hostID string) (*StoreRow, error) {
 	rs, err := connDB(ctx, a).ArtReadableStores(ctx, x.ID)
 	if err != nil {
@@ -1529,24 +1611,60 @@ func source(ctx context.Context, a *App, x *Artifact, hostID string) (*StoreRow,
 	if err != nil {
 		return nil, err
 	}
+	readable := make(map[string]bool, len(rs))
+	for _, r := range rs {
+		readable[r] = true
+	}
 	var pick *StoreRow
+	var unreachable []*StoreRow
 	for i := range all {
 		s := &all[i]
-		if s.State == "unreachable" {
+		if !readable[s.ID] {
 			continue
 		}
-		for _, r := range rs {
-			if r == s.ID {
-				if s.HostID == hostID {
-					return s, nil
-				}
-				if pick == nil {
-					pick = s
-				}
+		if s.State == "unreachable" {
+			if s.HostID == hostID {
+				unreachable = append([]*StoreRow{s}, unreachable...)
+			} else {
+				unreachable = append(unreachable, s)
 			}
+			continue
+		}
+		if s.HostID == hostID {
+			return s, nil
+		}
+		if pick == nil {
+			pick = s
 		}
 	}
-	return pick, nil
+	if pick != nil {
+		return pick, nil
+	}
+	key := keyOf(x)
+	for _, s := range unreachable {
+		now := time.Now()
+		if !storeProbeAllowed(s.ID, now) {
+			continue
+		}
+		t, err := tunnel(s)
+		if err != nil {
+			storeProbeFailed(s.ID, now)
+			continue
+		}
+		pctx, cancel := context.WithTimeout(ctx, storeProbeTimeout)
+		size, err := t.headContext(pctx, s.Bucket, key)
+		cancel()
+		if err != nil {
+			storeProbeFailed(s.ID, now)
+			continue
+		}
+		if size < 0 {
+			continue
+		}
+		refreshStoreObserved(ctx, a, s)
+		return s, nil
+	}
+	return nil, nil
 }
 
 // artifactRead streams the bytes of a stored artifact from a verified copy.
@@ -1579,7 +1697,12 @@ func artifactRead(ctx context.Context, a *App, id string, rng []int64) (*Artifac
 		if err != nil {
 			return nil, err
 		}
-		return t.Get(s.Bucket, keyOf(x), rng)
+		r, err := t.Get(s.Bucket, keyOf(x), rng)
+		if err != nil {
+			return nil, err
+		}
+		refreshStoreObserved(ctx, a, s)
+		return r, nil
 	}, nil
 }
 

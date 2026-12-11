@@ -28,7 +28,7 @@ WHERE id= @id AND host_id= @host_id AND (
  state IS DISTINCT FROM CASE WHEN NOT sqlc.arg(reachable)::boolean THEN 'unreachable' WHEN free_space_warning_bytes IS NOT NULL AND coalesce(sqlc.narg(capacity)::bigint,capacity_bytes) < free_space_warning_bytes THEN 'full' ELSE 'reachable' END
  OR capacity_bytes IS DISTINCT FROM coalesce(sqlc.narg(capacity)::bigint,capacity_bytes)
  OR used_bytes IS DISTINCT FROM coalesce(sqlc.narg(used)::bigint,used_bytes)
- OR (sqlc.arg(reachable)::boolean AND (observed_at IS NULL OR observed_at < now() - interval '30 seconds')));
+ OR (sqlc.arg(reachable)::boolean AND (observed_at IS NULL OR observed_at < now() - sqlc.arg(throttle_ms)::bigint * interval '1 millisecond')));
 
 -- name: ArtStoreLockState :one
 SELECT state, capacity_bytes FROM store WHERE id=$1 FOR UPDATE;
@@ -39,9 +39,11 @@ UPDATE store SET
  state= @state
 WHERE id= @id;
 
--- name: ArtStoresSweep :exec
+-- name: ArtStoresSweep :many
 -- Stores a host has not reported for unseen_ms are unreachable.
-UPDATE store SET state='unreachable' WHERE state<>'unreachable' AND (observed_at IS NULL OR observed_at < now() - sqlc.arg(unseen_ms)::bigint * interval '1 millisecond');
+UPDATE store SET state='unreachable'
+WHERE state<>'unreachable' AND (observed_at IS NULL OR observed_at < now() - sqlc.arg(unseen_ms)::bigint * interval '1 millisecond')
+RETURNING id, host_id, observed_at;
 
 -- name: ArtByID :one
 -- A deleted artifact is unknown, whoever asks.

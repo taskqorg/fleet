@@ -17,6 +17,7 @@ import (
 	"fleet/projectpublisher"
 	"io"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -71,6 +72,14 @@ func init() {
 	hostRoute(contract.RouteStores, replyOf[contract.StoresRequest, contract.StoresReply](func(q *Request, b *contract.StoresRequest) (any, error) {
 		return storeRegister(q, q.hostID(), &b.Store, q.host.Holder)
 	}))
+	hostRoute(contract.RouteStoresReport, func(q *Request, b *contract.StoreReportRequest) (contract.OkReply, error) {
+		if err := q.app.store.Write(q.ctx(), nil, []string{"host:" + q.hostID()}, func(wq *Request) error {
+			return storesObserve(wq.ctx(), wq.tx, q.hostID(), b.Stores)
+		}); err != nil {
+			return contract.OkReply{}, err
+		}
+		return contract.OkReply{Ok: true}, nil
+	})
 	route("GET /api/results/{id}", resultBytes)
 	route("GET /api/results/{id}/preview", resultPreview)
 
@@ -181,9 +190,18 @@ func init() {
 			return reconcileArtifactWaits(ctx, a)
 		})
 		every(ctx, "placement", placementTick, func(ctx context.Context) error {
-			sweep := artWrite(ctx, a, func(d *db.Queries) error { return storesSweepUnreachable(ctx, d, storeUnseenMS) })
+			var swept []db.ArtStoresSweepRow
+			sweep := artWrite(ctx, a, func(d *db.Queries) error {
+				var err error
+				swept, err = storesSweepUnreachable(ctx, d, storeUnseenMS)
+				return err
+			})
 			if sweep != nil {
 				log.Printf("store sweep: %v", sweep)
+			} else {
+				for _, r := range swept {
+					slog.Warn("store sweep: marked unreachable", "store", r.ID, "host", r.HostID, "observed_at", r.ObservedAt, "unseen_ms", storeUnseenMS)
+				}
 			}
 			_, _, err := runPlacement(ctx, a)
 			if err != nil {

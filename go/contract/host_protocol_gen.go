@@ -4422,6 +4422,28 @@ func (v *StoreReport) Validate() error {
 	return nil
 }
 
+// StoreReportRequest: POST /api/hosts/stores/report.
+type StoreReportRequest struct {
+	HostId string        `json:"hostId"`
+	Stores []StoreReport `json:"stores"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *StoreReportRequest) Validate() error {
+	if v.Stores == nil {
+		return Missing("stores")
+	}
+	for i := range v.Stores {
+		if err := Check(&v.Stores[i], "stores"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*StoreReportRequest) Closed() bool { return true }
+
 type StoresReply struct {
 	Ok      bool   `json:"ok"`
 	StoreId string `json:"storeId"`
@@ -4683,6 +4705,7 @@ var (
 	RouteReceipts                 = HostRoute[Receipt, ReceiptReply]{Path: "/api/hosts/receipts", Long: true, Plain: false}
 	RouteSpans                    = HostRoute[SpanBatchRequest, SpanBatchReply]{Path: "/api/hosts/spans", Long: true, Plain: true}
 	RouteStores                   = HostRoute[StoresRequest, StoresReply]{Path: "/api/hosts/stores", Long: true, Plain: false}
+	RouteStoresReport             = HostRoute[StoreReportRequest, OkReply]{Path: "/api/hosts/stores/report", Long: true, Plain: false}
 )
 
 // HostRoutes: every host route path.
@@ -4717,4 +4740,5 @@ var HostRoutes = []string{
 	"/api/hosts/receipts",
 	"/api/hosts/spans",
 	"/api/hosts/stores",
+	"/api/hosts/stores/report",
 }

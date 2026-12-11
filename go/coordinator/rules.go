@@ -177,7 +177,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 		}
 		data := ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value, HostID: f.HostId, StoreID: f.StoreId, ExecutionID: f.ExecutionId, DiskGrowth: f.DiskGrowth}
 		requestRule := strings.HasPrefix(f.Cause, coordinatorSpikePrefix) || f.Rule == "latency"
-		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, Severity: ruleProblemSeverity(f.Rule, diskReadings[f.Subject]), RefreshText: requestRule || f.Rule == "resource-failing" || f.Rule == "work-stalled" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule || f.Rule == hostSaturationRule || f.Rule == hostCPUHogRule || f.Rule == hostSwapThrashRule || f.Rule == hostHealthRule || f.Rule == "host-outbox", RefreshData: requestRule, Data: data}
+		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, Severity: ruleProblemSeverity(f.Rule, f.Value, diskReadings[f.Subject]), RefreshText: requestRule || f.Rule == "absence-store" || f.Rule == "resource-failing" || f.Rule == "work-stalled" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule || f.Rule == hostSaturationRule || f.Rule == hostCPUHogRule || f.Rule == hostSwapThrashRule || f.Rule == hostHealthRule || f.Rule == "host-outbox", RefreshData: requestRule, Data: data}
 		if f.ProjectId != nil {
 			p.ProjectID = *f.ProjectId
 		}
@@ -270,7 +270,7 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 		data := ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value}
 		p := Problem{
 			Cause: f.Cause, Rule: f.Rule, Text: message, ProjectID: deref(f.ProjectId),
-			Severity:    ruleProblemSeverity(f.Rule, contract.HostDiskCapacity{}),
+			Severity:    ruleProblemSeverity(f.Rule, f.Value, contract.HostDiskCapacity{}),
 			RefreshText: true, RefreshData: true,
 			AutoHeldTask: strings.HasPrefix(f.Cause, digestCausePrefix),
 		}
@@ -318,7 +318,7 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 			}
 			observed = append(observed, Problem{
 				Cause: f.Cause, Rule: f.Rule, Text: *f.Text, ProjectID: deref(f.ProjectId),
-				Severity:    ruleProblemSeverity(f.Rule, contract.HostDiskCapacity{}),
+				Severity:    ruleProblemSeverity(f.Rule, f.Value, contract.HostDiskCapacity{}),
 				RefreshText: true, RefreshData: true, AutoHeldTask: true,
 				PreserveDataKey: ptr("coveredQuestionIds"), Data: data,
 			})
@@ -340,12 +340,16 @@ func digestStateRules(ctx context.Context, a *App, at time.Time) ([]contract.Fin
 	return findings, err
 }
 
-func ruleProblemSeverity(rule string, disk contract.HostDiskCapacity) contract.ProblemSeverity {
+func ruleProblemSeverity(rule string, value float64, disk contract.HostDiskCapacity) contract.ProblemSeverity {
 	switch rule {
 	case "leftovers", "youtrack-stale-open", "disk-growth":
 		return contract.ProblemSeverityInfo
 	case flowIdleRule:
 		return contract.ProblemSeverityCritical
+	case "absence-store":
+		if value > 0 {
+			return contract.ProblemSeverityCritical
+		}
 	case diskCapacityRule:
 		if disk.Warning != nil && *disk.Warning == contract.HostDiskCapacityLevelFailure {
 			return contract.ProblemSeverityCritical
@@ -558,7 +562,12 @@ func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool) ([]con
 				text(&f, fmt.Sprintf("Store %s on %s has less free space than its warning level.", id, host))
 			} else {
 				f.Rule, f.Cause = "absence-store", "problem:store:"+id+":offline"
-				text(&f, fmt.Sprintf("Store %s on %s has not reported as reachable.", id, host))
+				f.Value = float64(s.SoleCopies)
+				noun := "artifacts"
+				if s.SoleCopies == 1 {
+					noun = "artifact"
+				}
+				text(&f, fmt.Sprintf("Store %s on %s has not reported as reachable (%d sole-copy %s).", id, host, s.SoleCopies, noun))
 			}
 			out = append(out, f)
 		}
@@ -685,7 +694,7 @@ func groupFindings(fs []contract.Finding, active map[string]bool) []contract.Fin
 		}
 	}
 	for i := range kept {
-		if f := &kept[i]; f.HostId != nil && f.Rule != "absence-host" && silent[*f.HostId] != "" {
+		if f := &kept[i]; f.HostId != nil && f.Rule != "absence-host" && f.Rule != "absence-store" && silent[*f.HostId] != "" {
 			f.GroupCause = ptr(silent[*f.HostId])
 		}
 	}

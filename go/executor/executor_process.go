@@ -688,7 +688,7 @@ func (e *executor) commandBody(id string, onlyOpen bool) (string, bool) {
 // reconcileProcesses runs at start, before any command is accepted. Detached run-workers holding worker.lock (or carrying
 // an uncollected exit.json) reattach cleanly into e.live; any launch without an active or cleanly exited worker has
 // its surviving owned tree frozen and killed and its run files removed (K2-6).
-func (e *executor) reconcileProcesses() error {
+func (e *executor) reconcileProcesses() (int, time.Duration, error) {
 	type launch struct {
 		execution, command string
 		workerSeq          uint64
@@ -701,7 +701,7 @@ func (e *executor) reconcileProcesses() error {
 	var all []*launch
 	rs, err := e.db.Query("SELECT execution,command,grp,COALESCE(worker_seq,0) FROM launches")
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	groups := map[*launch]int{}
 	for rs.Next() {
@@ -709,11 +709,12 @@ func (e *executor) reconcileProcesses() error {
 		var grp int
 		if err := rs.Scan(&x.execution, &x.command, &grp, &x.workerSeq); err != nil {
 			rs.Close()
-			return err
+			return 0, 0, err
 		}
 		all, groups[x] = append(all, x), grp
 	}
 	rs.Close()
+	launchCount := len(all)
 
 	unresolved := map[string]bool{}
 	var launches []*launch
@@ -741,7 +742,7 @@ func (e *executor) reconcileProcesses() error {
 			// exit report. Reattach once to collect that report.
 			result, _, err := e.readScriptOutputs(x.execution)
 			if err != nil {
-				return err
+				return launchCount, 0, err
 			}
 			needsExit = !result.Reported
 		}
@@ -783,7 +784,7 @@ func (e *executor) reconcileProcesses() error {
 			continue
 		}
 		if _, err := e.db.Exec("UPDATE launches SET mcp_fenced=1 WHERE execution=?", x.execution); err != nil {
-			return err
+			return launchCount, 0, err
 		}
 		launches = append(launches, x)
 	}
@@ -791,14 +792,14 @@ func (e *executor) reconcileProcesses() error {
 	for _, x := range launches {
 		rows, err := e.db.Query("SELECT pid,identity FROM owned WHERE execution=?", x.execution)
 		if err != nil {
-			return err
+			return launchCount, 0, err
 		}
 		for rows.Next() {
 			var pid int
 			var ident string
 			if err := rows.Scan(&pid, &ident); err != nil {
 				rows.Close()
-				return err
+				return launchCount, 0, err
 			}
 			x.l.owned[pid] = ident
 		}
@@ -858,7 +859,7 @@ func (e *executor) reconcileProcesses() error {
 		if b, ok := e.commandBody(x.command, true); ok {
 			if err := e.event(commandOf(b), uint64(nowMs()), contract.FleetEventTypeProcessReconciled, contract.ProcessReconciled{OwnedProcesses: int64(len(x.l.owned)), Survived: x.survived,
 				LaunchWindowUnresolved: len(x.l.owned) == 0, Resolved: resolved}); err != nil {
-				return err
+				return launchCount, 0, err
 			}
 		}
 		if !resolved {
@@ -869,14 +870,15 @@ func (e *executor) reconcileProcesses() error {
 			// Preserve staging when there is no confirmed exit. The
 			// separate command flag lets ordinary process cleanup proceed.
 			if err := e.holdScriptStaging(x.command, true); err != nil {
-				return err
+				return launchCount, 0, err
 			}
 		}
 		if err := e.release(x.execution); err != nil {
-			return err
+			return launchCount, 0, err
 		}
 		removeWorkerDir(e.root, x.execution)
 	}
+	cleanupStart := time.Now()
 	if wdirs, err := filepath.Glob(filepath.Join(e.root, "workers", "*")); err == nil {
 		for _, wd := range wdirs {
 			ex := filepath.Base(wd)
@@ -891,7 +893,7 @@ func (e *executor) reconcileProcesses() error {
 	// Run files and code server specs of every execution without an unresolved launch: no process of this executor can need them.
 	files, err := filepath.Glob(filepath.Join(e.root, "runs", "*.env"))
 	if err != nil {
-		return err
+		return launchCount, time.Since(cleanupStart), err
 	}
 	specs, _ := filepath.Glob(filepath.Join(e.root, "runs", "*.code.json"))
 	contexts, _ := filepath.Glob(filepath.Join(e.root, "runs", "*.fleet.json"))
@@ -899,15 +901,23 @@ func (e *executor) reconcileProcesses() error {
 	for _, f := range append(append(files, specs...), contexts...) {
 		if !unresolved[strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(filepath.Base(f), ".env"), ".code.json"), ".fleet.json")] {
 			if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
-				return err
+				return launchCount, time.Since(cleanupStart), err
 			}
 		}
 	}
-	return nil
+	return launchCount, time.Since(cleanupStart), nil
 }
 
 func (e *executor) reconcile() error {
-	if err := e.reconcileProcesses(); err != nil {
+	start := time.Now()
+	var launches, openCommands int
+	var cleanup time.Duration
+	defer func() {
+		fmt.Fprintf(os.Stderr, "executor: reconcile done: duration=%s launches=%d open_commands=%d cleanup=%s\n",
+			time.Since(start).Round(time.Millisecond), launches, openCommands, cleanup.Round(time.Millisecond))
+	}()
+	var err error
+	if launches, cleanup, err = e.reconcileProcesses(); err != nil {
 		return err
 	}
 	rs, err := e.db.Query("SELECT body FROM commands WHERE terminal=0")
@@ -924,6 +934,7 @@ func (e *executor) reconcile() error {
 		bodies = append(bodies, b)
 	}
 	rs.Close()
+	openCommands = len(bodies)
 	for _, b := range bodies {
 		cmd := commandOf(b)
 		execution, err := idOf(cmd, "executionId")

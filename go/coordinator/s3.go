@@ -355,6 +355,27 @@ func (s *S3) Head(bucket, key string) (int64, error) {
 	return strconv.ParseInt(g.Header.Get("Content-Length"), 10, 64)
 }
 
+// headContext sends one bounded HEAD probe (no retry loop) for store reachability checks.
+func (s *S3) headContext(ctx context.Context, bucket, key string) (int64, error) {
+	p := s.path(bucket, key)
+	res, err := s.once(ctx, "HEAD", p, nil, map[string]string{"accept-encoding": "identity"}, nil)
+	var se *S3Error
+	if errors.As(err, &se) && se.Status == 404 {
+		return -1, nil
+	}
+	if errors.As(err, &se) && se.Status == 416 {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	drain(res, nil)
+	if n, err := strconv.ParseInt(res.Header.Get("Content-Length"), 10, 64); err == nil {
+		return n, nil
+	}
+	return 0, nil
+}
+
 // Get streams the object; rng is an inclusive byte range [start, end] or nil.
 func (s *S3) Get(bucket, key string, rng []int64) (io.ReadCloser, error) {
 	return s.get(context.Background(), bucket, key, rng)

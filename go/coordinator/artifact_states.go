@@ -102,6 +102,9 @@ func storeUpsert(ctx context.Context, d *db.Queries, p db.ArtStoreUpsertParams) 
 }
 
 func storeObserve(ctx context.Context, d *db.Queries, p db.ArtStoreObserveParams) error {
+	if p.ThrottleMs <= 0 {
+		p.ThrottleMs = min(int64(30000), max(int64(1), storeUnseenMS/4))
+	}
 	return d.ArtStoreObserve(ctx, p)
 }
 
@@ -131,7 +134,7 @@ func storeTransition(q *Request, id string, ev storeEvent) (string, error) {
 	return to, nil
 }
 
-func storesSweepUnreachable(ctx context.Context, d *db.Queries, unseenMS int64) error {
+func storesSweepUnreachable(ctx context.Context, d *db.Queries, unseenMS int64) ([]db.ArtStoresSweepRow, error) {
 	return d.ArtStoresSweep(ctx, unseenMS)
 }
 

@@ -1107,15 +1107,16 @@ WHERE id= $4 AND host_id= $5 AND (
  state IS DISTINCT FROM CASE WHEN NOT $1::boolean THEN 'unreachable' WHEN free_space_warning_bytes IS NOT NULL AND coalesce($2::bigint,capacity_bytes) < free_space_warning_bytes THEN 'full' ELSE 'reachable' END
  OR capacity_bytes IS DISTINCT FROM coalesce($2::bigint,capacity_bytes)
  OR used_bytes IS DISTINCT FROM coalesce($3::bigint,used_bytes)
- OR ($1::boolean AND (observed_at IS NULL OR observed_at < now() - interval '30 seconds')))
+ OR ($1::boolean AND (observed_at IS NULL OR observed_at < now() - $6::bigint * interval '1 millisecond')))
 `
 
 type ArtStoreObserveParams struct {
-	Reachable bool
-	Capacity  *int64
-	Used      *int64
-	ID        string
-	HostID    string
+	Reachable  bool
+	Capacity   *int64
+	Used       *int64
+	ID         string
+	HostID     string
+	ThrottleMs int64
 }
 
 // The report of a host of one store: full when the capacity left falls below its warning; nothing written when nothing
@@ -1127,6 +1128,7 @@ func (q *Queries) ArtStoreObserve(ctx context.Context, arg ArtStoreObserveParams
 		arg.Used,
 		arg.ID,
 		arg.HostID,
+		arg.ThrottleMs,
 	)
 	return err
 }
@@ -1276,14 +1278,37 @@ func (q *Queries) ArtStores(ctx context.Context) ([]Store, error) {
 	return items, nil
 }
 
-const artStoresSweep = `-- name: ArtStoresSweep :exec
-UPDATE store SET state='unreachable' WHERE state<>'unreachable' AND (observed_at IS NULL OR observed_at < now() - $1::bigint * interval '1 millisecond')
+const artStoresSweep = `-- name: ArtStoresSweep :many
+UPDATE store SET state='unreachable'
+WHERE state<>'unreachable' AND (observed_at IS NULL OR observed_at < now() - $1::bigint * interval '1 millisecond')
+RETURNING id, host_id, observed_at
 `
 
+type ArtStoresSweepRow struct {
+	ID         string
+	HostID     string
+	ObservedAt *time.Time
+}
+
 // Stores a host has not reported for unseen_ms are unreachable.
-func (q *Queries) ArtStoresSweep(ctx context.Context, unseenMs int64) error {
-	_, err := q.db.Exec(ctx, artStoresSweep, unseenMs)
-	return err
+func (q *Queries) ArtStoresSweep(ctx context.Context, unseenMs int64) ([]ArtStoresSweepRow, error) {
+	rows, err := q.db.Query(ctx, artStoresSweep, unseenMs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ArtStoresSweepRow
+	for rows.Next() {
+		var i ArtStoresSweepRow
+		if err := rows.Scan(&i.ID, &i.HostID, &i.ObservedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const artTaskArtifactRules = `-- name: ArtTaskArtifactRules :one
