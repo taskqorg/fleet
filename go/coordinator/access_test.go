@@ -626,3 +626,37 @@ func TestAccessGatewayFailureClassesActivation(t *testing.T) {
 	gateway.Close()
 	assert(false) // unreachable after a confirmed reply
 }
+
+func TestAccessGatewayProbePrecedesHostAgentAuthority(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host, run, command = "access-host", "access-run", "access-command"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	lifecycleSQL(t, e, `INSERT INTO execution (id, kind, state, host_id, project_id, directed_by, data)
+		VALUES ($1, 'agent_run', 'running', $2, 'fleet', $3, '{}')`, run, host, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO command (id, execution_id, host_id, project_id, kind, status, payload)
+		VALUES ($1, $2, $3, 'fleet', 'start', 'started', '{}')`, command, run, host)
+	var revoke atomic.Bool
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if revoke.Load() {
+			if _, err := e.ownerStore.pool.Exec(r.Context(), `UPDATE command SET execution_id = NULL WHERE id = $1`, command); err != nil {
+				t.Errorf("revoke command authority: %v", err)
+			}
+		}
+		json.NewEncoder(w).Encode(doc{"status": "ok", "callFailureClasses": contract.CallFailureClassesVersion})
+	}))
+	defer gateway.Close()
+	t.Setenv("FLEET_GATEWAY_URL", gateway.URL)
+	call := func() (int, doc) {
+		return e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
+			HostId: host, CommandId: command, ExecutionId: ptr(run),
+			Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{"name": "access_status", "arguments": doc{}}}),
+		}, headers)
+	}
+	if code, body := call(); code != 200 || !strings.Contains(string(jsonBytes(body)), `"items\"`) {
+		t.Fatalf("authorized Access status: %d %v", code, body)
+	}
+	revoke.Store(true)
+	if code, body := call(); code != 403 || !strings.Contains(string(jsonBytes(body)), "Command rejected") {
+		t.Fatalf("revoked Access status: %d %v", code, body)
+	}
+}
