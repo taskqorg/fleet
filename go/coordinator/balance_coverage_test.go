@@ -227,3 +227,52 @@ func TestCoverageKeepsDeliveredResetTerms(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCoverageTelegramDeliversAfterReset(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const prior, replacement, session = "fixture-coverage-sent", "fixture-coverage-replacement", "fixture-coverage-session"
+	lifecycleSQL(t, e, `INSERT INTO session(id,project_id) VALUES ($1,'fleet')`, session)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,class,text,state,project_id,session_id,data)
+		VALUES ($1,'operator_decision','owner_decision','Past reset','withdrawn','fleet',$3,
+		  '{"problemId":"fixture-coverage-problem","withdrawal":{"reason":"coverage-reset"}}'),
+		($2,'operator_decision','owner_decision','Next reset','open','fleet',$3,
+		  '{"problemId":"fixture-coverage-problem","escalation":"only-you"}')`, prior, replacement, session)
+	lifecycleSQL(t, e, `INSERT INTO telegram_outbox(id,chat_id,kind,text,state)
+		VALUES ('qp:' || $1,1001,'text','Past reset','sent')`, prior)
+
+	check := func(bound bool) {
+		t.Helper()
+		err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+			gate, err := telegramProblemAlertGate(q, replacement)
+			if err != nil || gate != "allow" {
+				t.Fatalf("Send gate for replacement was %q: %v", gate, err)
+			}
+			if bound {
+				rows, err := q.db().TelegramQuestionsToPush(q.ctx())
+				if err != nil {
+					return err
+				}
+				if !slices.ContainsFunc(rows, func(row db.TelegramQuestionsToPushRow) bool { return row.ID == replacement }) {
+					t.Fatal("Room delivery suppressed the new reset choice")
+				}
+			} else {
+				rows, err := q.db().TelegramPrivateDecisions(q.ctx(), db.TelegramPrivateDecisionsParams{})
+				if err != nil {
+					return err
+				}
+				if !slices.ContainsFunc(rows, func(row db.TelegramPrivateDecisionsRow) bool { return row.ID == replacement }) {
+					t.Fatal("Private delivery suppressed the new reset choice")
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(false)
+	lifecycleSQL(t, e, `INSERT INTO telegram_room(id,chat_id,kind) VALUES ('fixture-coverage-room',1001,'private')`)
+	lifecycleSQL(t, e, `INSERT INTO telegram_work(id,room_id,session_id,title,created_by)
+		VALUES ('fixture-coverage-work','fixture-coverage-room',$1,'Coverage',$2)`, session, testOwnerEmail)
+	check(true)
+}

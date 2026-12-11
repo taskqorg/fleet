@@ -1232,6 +1232,7 @@ WHERE (q.state='open' OR $3::boolean AND $4::text IS NOT NULL)
       WHERE q.data ? 'problemId'
         AND prev.id <> q.id
         AND prev.data->>'problemId' = q.data->>'problemId'
+        AND coalesce(prev.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
         AND coalesce(prev.data->'stallActions'->>0, '') <> 'wait'
         AND coalesce((prev.data->>'notifyCycle')::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
         AND (
@@ -1598,6 +1599,7 @@ WHERE q.state = 'open' AND (q.asked_at > clock_timestamp() - interval '2 days' O
     WHERE q.data ? 'problemId'
       AND prev.id <> q.id
       AND prev.data->>'problemId' = q.data->>'problemId'
+      AND coalesce(prev.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
       AND coalesce(prev.data->'stallActions'->>0, '') <> 'wait'
       AND coalesce((prev.data->>'notifyCycle')::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
       AND (
@@ -1933,6 +1935,7 @@ SELECT coalesce((
   FROM question q
   JOIN question prev ON prev.id <> q.id
     AND prev.data->>'problemId' = q.data->>'problemId'
+    AND coalesce(prev.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
     AND coalesce(prev.data->'stallActions'->>0, '') <> 'wait'
     AND coalesce((prev.data->>'notifyCycle')::int, 0) = coalesce((q.data->>'notifyCycle')::int, 0)
     AND (
@@ -1955,7 +1958,7 @@ SELECT coalesce((
 `
 
 // Reports whether a same-cycle sibling Problem question already settled as sent/unknown ('settled')
-// or is currently fenced send-in-flight ('in_flight'), else ”.
+// or is currently fenced send-in-flight ('in_flight'), else ”. An expired coverage offer is distinct.
 func (q *Queries) TelegramSiblingAlertState(ctx context.Context, questionID string) (string, error) {
 	row := q.db.QueryRow(ctx, telegramSiblingAlertState, questionID)
 	var column_1 string
