@@ -1269,6 +1269,7 @@ type taskAcceptanceResult struct {
 	required     []string
 	liveEvidence []Artifact
 	delivery     *deliveryMergedPR
+	requireHuman bool
 }
 
 const retainedResultReconciliation = "The selected execution has no required original. Reconcile the earlier required file on this task before offering acceptance."

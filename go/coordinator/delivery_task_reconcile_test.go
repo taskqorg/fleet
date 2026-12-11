@@ -1244,3 +1244,200 @@ func TestDeliveryRollbackRequiresProvenTarget(t *testing.T) {
 		t.Fatal("a fresh observation on a proven target must revoke a rolled-back version")
 	}
 }
+
+// Requirement: An abandoned visual publisher turn (failed/unconfirmed unknown:abandoned before merge)
+// can be reconciled with a later confirmed successful primary continuation in the same task and
+// conversation after verified native installation, while keeping the original publishing audit and
+// requiring human acceptance.
+// Risk: Valid installed visual continuations get stuck on 409 "Latest work has no confirmed
+// successful result", or overly broad reconciliation bypasses review, session, installation, visual
+// evidence, rejection, or human acceptance guards.
+func TestVisualAbandonedPublisherContinuation(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	e.opInto(t, "project_create", doc{"id": "fleet", "requestId": "visual-abandoned-pub", "content": doc{
+		"settings": doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"},
+			"repos": []doc{{"remote": "https://github.com/taskqorg/fleet.git"}}, "integration": doc{"autoAccept": true}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented visual recovery fixture."}},
+	}}, e.ownerHeaders(), &doc{})
+
+	for _, name := range []string{
+		"reconciled minor-ui",
+		"confirmed failure",
+		"missing independent review",
+		"non-independent review",
+		"other session continuation",
+		"pre-install continuation",
+		"no work report",
+		"missing exact-head minor-ui original",
+		"uninstalled delivery",
+		"rejected publisher",
+		"unadmitted full visual",
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now().UTC().Truncate(time.Second)
+			merged := now.Add(-20 * time.Minute)
+			task, session, otherSession := newID(), newID(), newID()
+			publisher, reviewerCont, recovery := newID(), newID(), newID()
+			pr := installedRecoveryTestPR(session, merged)
+			installedAt, _ := time.Parse(time.RFC3339, pr.DeliveredAt)
+			if name == "uninstalled delivery" {
+				pr.Stage = "merged"
+				pr.Delivered = false
+				pr.ReleaseCovered = false
+				pr.InstalledOn = nil
+			}
+			policy := doc{"visualImpact": "minor-ui"}
+			if name == "unadmitted full visual" {
+				policy["visualImpact"] = "visual"
+			}
+			insert := func(sql string, args ...any) { lifecycleSQL(t, e, sql, args...) }
+			insert(`INSERT INTO task(id,title,project_id,state,wait_reason,directed_by,completion_requirements)
+				VALUES($1,'Invented visual abandoned publisher','fleet','waiting','awaiting result',$2,$3)`,
+				task, testOwnerEmail, jsonBytes(policy))
+			insert(`INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,'fleet',$3)`, session, task, testOwnerEmail)
+			insert(`INSERT INTO session(id,task_id,project_id,directed_by) VALUES($1,$2,'fleet',$3)`, otherSession, task, testOwnerEmail)
+
+			addRun := func(id, sid, state, obs, problem string, start, end time.Time, data doc) {
+				insert(`INSERT INTO execution(id,kind,state,observation,task_id,session_id,project_id,directed_by,started_at,ended_at,problem,data)
+					VALUES($1,'agent_run',$2,$3,$4,$5,'fleet',$6,$7,$8,nullif($9,''),$10)`,
+					id, state, obs, task, sid, testOwnerEmail, start, end, problem, jsonBytes(data))
+			}
+
+			pubObs, pubProblem := "unconfirmed", "unknown:abandoned"
+			if name == "confirmed failure" {
+				pubObs, pubProblem = "confirmed", "failed"
+			}
+			addRun(publisher, session, "failed", pubObs, pubProblem, merged.Add(-5*time.Minute), merged.Add(-2*time.Minute), doc{})
+			addRun(reviewerCont, session, "succeeded", "confirmed", "", merged.Add(-90*time.Second), merged.Add(10*time.Second), doc{"report": doc{"outcome": "succeeded"}})
+
+			recSession := session
+			if name == "other session continuation" {
+				recSession = otherSession
+			}
+			recStart, recEnd := installedAt.Add(time.Minute), installedAt.Add(2*time.Minute)
+			if name == "pre-install continuation" {
+				recStart, recEnd = merged.Add(20*time.Second), installedAt.Add(-time.Second)
+			}
+			recData := doc{"report": doc{"outcome": "succeeded", "summary": "Verified installed release"}}
+			if name == "no work report" {
+				recData = doc{}
+			}
+			addRun(recovery, recSession, "succeeded", "confirmed", "", recStart, recEnd, recData)
+
+			for _, file := range []struct{ name, media string }{
+				{"ui-before-" + pr.HeadSHA + ".png", "image/png"},
+				{"ui-after-" + pr.HeadSHA + ".png", "image/png"},
+				{"ui-regression-" + pr.HeadSHA + ".md", "text/markdown"},
+				{"installed-verification-" + pr.HeadSHA + ".md", "text/markdown"},
+			} {
+				if name == "missing exact-head minor-ui original" && strings.HasPrefix(file.name, "ui-after-") {
+					continue
+				}
+				insert(`INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,task_id,project_id,state,required,role)
+					VALUES($1,'prod',$2,32,$3,$4,$5,$6,'fleet','stored',true,'original')`,
+					newID(), sha256hex([]byte(file.name)), file.media, file.name, recovery, task)
+			}
+
+			if name == "rejected publisher" {
+				insert(`INSERT INTO question(id,kind,project_id,task_id,execution_id,text,state,answer,answered_at,data)
+					VALUES($1,'acceptance','fleet',$2,$3,'Accept?','answered','rejected',now(),$4)`,
+					newID(), task, publisher, jsonBytes(doc{"delivery": pr}))
+			}
+
+			write := func(fn func(*Request) error) error {
+				return e.appStore.Write(e.ctx, nil, []string{GLOBAL}, fn)
+			}
+			if err := write(func(q *Request) error {
+				if err := audit(q, "publishing:"+githubPublicRepo, "publish_draft", nil, doc{
+					"sourceExecutionId": publisher, "commandId": "invented-publish", "baseBranch": "main",
+					"provider": "github", "host": "github.com", "state": "OPEN", "kind": "pull_request",
+					"branch": pr.Branch, "number": pr.Number, "headSha": pr.HeadSHA,
+				}, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+					return err
+				}
+				if name != "missing independent review" {
+					independent := name != "non-independent review"
+					if err := audit(q, "forge:"+githubPublicRepo+":"+pr.HeadSHA, "code-review", nil, doc{
+						"sourceExecutionId": reviewerCont, "sessionId": session, "taskId": task,
+						"repo": pr.Repo, "host": "github.com", "branch": pr.Branch, "headSha": pr.HeadSHA,
+						"independent": independent,
+					}, auditExtra{ProjectID: ptr("fleet")}); err != nil {
+						return err
+					}
+				}
+				cur, err := taskLoad(q, task)
+				if err != nil {
+					return err
+				}
+				return retainTaskDelivery(q, cur, pr)
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			var selected taskAcceptanceResult
+			err := write(func(q *Request) error {
+				var err error
+				selected, err = eligibleTaskResult(q, task, false, false, false, nil)
+				return err
+			})
+			if name != "reconciled minor-ui" {
+				var conflict *HTTPError
+				if !errors.As(err, &conflict) || conflict.Code != 409 {
+					t.Fatalf("%s: expected 409, got result=%+v err=%v", name, selected, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("expected reconciled result, got err=%v", err)
+			}
+			if selected.id != recovery || !selected.requireHuman || selected.delivery == nil || selected.delivery.HeadSHA != pr.HeadSHA {
+				t.Fatalf("unexpected reconciled result: %+v", selected)
+			}
+			// Verify problem offer eligibility, ordinary offer, and delivery reconciliation keep human acceptance
+			// and leave the abandoned publisher and its publishing audit intact.
+			if err := write(func(q *Request) error {
+				cur, err := taskLoad(q, task)
+				if err != nil {
+					return err
+				}
+				latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &task})
+				if err != nil {
+					return err
+				}
+				offer, err := planTaskRecoveryOffer(q, cur, latest, true)
+				if err != nil {
+					return err
+				}
+				if offer.result.id != recovery || offer.task.AutoAccept {
+					t.Fatalf("unexpected recovery offer: %+v", offer)
+				}
+				reconciled, err := reconcileTaskDelivery(q, task, pr)
+				if err != nil || !reconciled {
+					t.Fatalf("reconcileTaskDelivery = %t, %v", reconciled, err)
+				}
+				pub, err := q.db().TaskLatestVisualPublication(q.ctx(), &task)
+				if err != nil || pub.Execution != publisher {
+					t.Fatalf("publishing audit changed: %+v, %v", pub, err)
+				}
+				pubRun, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &task, ExecutionID: &publisher})
+				if err != nil || pubRun.State != db.ExecutionStateFailed || pubRun.Observation != db.ObservationUnconfirmed {
+					t.Fatalf("abandoned publisher state changed: %+v, %v", pubRun, err)
+				}
+				after, err := taskLoad(q, task)
+				if err != nil {
+					return err
+				}
+				if after.State == db.TaskStateCompleted || after.AcceptedAt != nil {
+					t.Fatalf("reconcileTaskDelivery auto-accepted visual task: state=%s accepted=%v", after.State, after.AcceptedAt)
+				}
+				open, err := q.db().TaskOpenAcceptances(q.ctx(), &task)
+				if err != nil || len(open) != 1 || deref(open[0].ExecutionID) != recovery {
+					t.Fatalf("expected one open human acceptance offer for %s, got %+v, %v", recovery, open, err)
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

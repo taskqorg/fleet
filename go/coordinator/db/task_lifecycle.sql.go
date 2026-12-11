@@ -1915,6 +1915,49 @@ func (q *Queries) TaskUnresolvableDependency(ctx context.Context, taskID string)
 	return column_1, err
 }
 
+const taskVisualHasIndependentReview = `-- name: TaskVisualHasIndependentReview :one
+SELECT coalesce(
+ a.value->'independent'='true'::jsonb AND a.value->>'sessionId'=e.session_id
+  AND e.session_id=$1::text
+  AND e.task_id=$2::text AND e.project_id=$3::text
+  AND e.kind='agent_run' AND e.tombstoned_at IS NULL,
+ false)::boolean AS matched
+FROM audit_log a
+LEFT JOIN execution e ON e.id=coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
+WHERE a.project_id=$3::text AND split_part(a.target,':',1)='forge' AND a.field='code-review'
+ AND a.value->>'taskId'=$2::text AND lower(a.value->>'repo')=lower($4::text)
+ AND a.value->>'host'=$5::text AND a.value->>'branch'=$6::text
+ AND a.value->>'headSha'=$7::text
+ORDER BY a.seq DESC LIMIT 1
+`
+
+type TaskVisualHasIndependentReviewParams struct {
+	SessionID string
+	TaskID    string
+	ProjectID string
+	Repo      string
+	Host      string
+	Branch    string
+	HeadSha   string
+}
+
+// Confirm an independent managed review of the exact delivered head recorded
+// by an agent run in the same task and conversation.
+func (q *Queries) TaskVisualHasIndependentReview(ctx context.Context, arg TaskVisualHasIndependentReviewParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskVisualHasIndependentReview,
+		arg.SessionID,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.Repo,
+		arg.Host,
+		arg.Branch,
+		arg.HeadSha,
+	)
+	var matched bool
+	err := row.Scan(&matched)
+	return matched, err
+}
+
 const taskVisualInstalledEvidence = `-- name: TaskVisualInstalledEvidence :many
 WITH attempt AS (
  SELECT v.execution_id
