@@ -215,6 +215,108 @@ func TestDesignerPicturesReachOwnerChoiceWithoutRenderer(t *testing.T) {
 	}
 }
 
+// T-FLT-929: a cancelled design handoff leaves no owner action, while its replacement keeps its choice.
+func TestCancelledDesignHandoffRetiresOnlyItsDraftChoice(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	fleetDesignProject(t, e)
+	headers := e.ownerHeaders()
+	owner := e.app.peopleSnapshot().person(testOwnerEmail)
+
+	cancel := func(taskID string) {
+		t.Helper()
+		var task contract.TaskDetail
+		e.opInto(t, "task_cancel", doc{"taskId": taskID}, headers, &task)
+		if task.State != contract.TaskStateCancelled {
+			t.Fatalf("cancelled task %s: state %s", taskID, task.State)
+		}
+	}
+	question := func(id string) contract.QuestionRow {
+		t.Helper()
+		var reply contract.QuestionsListReply
+		e.opInto(t, "questions_list", doc{"questionId": id}, headers, &reply)
+		if len(reply.Questions) != 1 {
+			t.Fatalf("question %s: got %d records", id, len(reply.Questions))
+		}
+		return reply.Questions[0]
+	}
+	askDraft := func(designer, picture, decision string) string {
+		t.Helper()
+		request := scopedRequest(e.ctx, e.app, owner)
+		request.agent = "execution:" + designer
+		out, err := e.app.runOp(request, "question_ask", jsonBytes(contract.QuestionAskRequest{
+			ProjectId: "fleet", RequestId: newID(), Text: decision, Choice: &contract.ProductChoice{
+				Decision: &decision, OnSilence: ptr("Implementation waits for a selection."), Options: []string{"draft"},
+				OptionDetails: map[string]contract.ProductChoiceOption{
+					"draft": {Label: ptr("Select draft"), Effect: ptr("Use these pictures for implementation."), ImageArtifactIds: []string{picture}},
+				},
+				UnsealedArtifacts: map[string][]string{"draft": {picture}},
+			},
+		}), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.(contract.QuestionAskReply).Id
+	}
+
+	var target contract.TaskDetail
+	e.opInto(t, "task_create", doc{"title": "Original implementation", "projectId": "fleet",
+		"completionRequirements": doc{"visualImpact": "visual"}}, headers, &target)
+	decision := "Select the design-only handoff for " + deref(target.Code)
+	design, _, designer, picture := designStageTask(t, e, "Original design-only handoff")
+	old := askDraft(designer, picture, decision)
+	legacy, _, legacyDesigner, legacyPicture := designStageTask(t, e, "Earlier design-only handoff")
+	legacyCard := askDraft(legacyDesigner, legacyPicture, decision)
+	_, _, replacementDesigner, replacementPicture := designStageTask(t, e, "Authorized implementation restart")
+	replacement := askDraft(replacementDesigner, replacementPicture, "Select the draft for the restart")
+
+	lifecycleSQL(t, e, `INSERT INTO question (id,kind,class,project_id,task_id,text,addressed_to,options,data) VALUES
+		('product-choice','operator_decision','owner_decision','fleet',$1,'Choose a product policy',$2,'["keep","change"]',
+		 '{"productChoice":{"options":["keep","change"]}}'),
+		('queue-plan','operator_decision','owner_decision','fleet',NULL,'Approve the Fleet PM queue cleanup plan',$2,
+		 '["approve","revise"]','{"productChoice":{"options":["approve","revise"]}}')`, design.Id, testOwnerEmail)
+
+	cancel(target.Id)
+	if got := question(old).State; got != "open" {
+		t.Fatalf("cancelling a task mentioned in the decision changed the active design card to %s", got)
+	}
+	cancel(design.Id)
+	if got := question(old).State; got != "withdrawn" {
+		t.Errorf("cancellation left the design handoff %s", got)
+	}
+	// Model a historical cancellation from before task cancellation withdrew design handoffs.
+	lifecycleSQL(t, e, "UPDATE task SET state='cancelled' WHERE id=$1", legacy.Id)
+	if err := auditStaleLifecycleDecisions(e.ctx, e.app); err != nil {
+		t.Fatal(err)
+	}
+	for card, artifact := range map[string]string{old: picture, legacyCard: legacyPicture} {
+		if got := question(card); got.State != "withdrawn" || got.ChoiceCard == nil ||
+			len(got.ChoiceCard.Options) < 1 || len(got.ChoiceCard.Options[0].DraftArtifactIds) != 1 ||
+			got.ChoiceCard.Options[0].DraftArtifactIds[0] != artifact {
+			t.Errorf("expected retained withdrawn draft %s, got %+v", card, got)
+		}
+		var retained, audited bool
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT
+			EXISTS (SELECT 1 FROM artifact WHERE id=$1 AND state='stored' AND tombstoned_at IS NULL),
+			EXISTS (SELECT 1 FROM audit_log WHERE target='question:'||$2 AND value='"withdrawn"'::jsonb
+			  AND payload->>'reason'='Design handoff withdrawn because its design task was cancelled')`,
+			artifact, card).Scan(&retained, &audited); err != nil || !retained || !audited {
+			t.Errorf("draft %s: stored=%t withdrawal audited=%t err=%v", card, retained, audited, err)
+		}
+	}
+	if status, body := e.callJSON(t, "POST", "/api/ops/questions_answer",
+		doc{"questionId": old, "answer": designRework}, headers); status != 409 || body["message"] != "Question withdrawn" {
+		t.Errorf("retired handoff accepted rework: HTTP %d %v", status, body)
+	}
+	if got := question(replacement); got.State != "open" || deref(got.AnswerEligibility) != "eligible" || len(got.BlockedAnswers) != 0 {
+		t.Errorf("replacement draft is no longer selectable: %+v", got)
+	}
+	for _, id := range []string{"product-choice", "queue-plan"} {
+		if got := question(id).State; got != "open" {
+			t.Errorf("ordinary owner decision %s is %s", id, got)
+		}
+	}
+}
+
 // A designer that ended without a decision card is asked for its pictures once; a paused task waits for its resume.
 func TestDesignStageWakeAsksTheDesignerOnce(t *testing.T) {
 	e := openTestCoordinator(t, false)

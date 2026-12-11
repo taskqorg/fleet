@@ -181,7 +181,7 @@ The task transition owner and question answer paths retain wake records in Postg
 
 The lifecycle reducer reconciles verified installation and expired recovery leases through the shared settlement checks. See [recovery and reconciliation](../../docs/contracts/task-lifecycle.md#recovery-and-reconciliation).
 
-Task cancellation and the lifecycle audit withdraw [task launch questions](../../docs/contracts/task-lifecycle.md#recovery-and-reconciliation) through the question state machine and record the reason.
+Task cancellation and the lifecycle audit withdraw [task launch questions and unsealed design cards bound to cancelled tasks](../../docs/contracts/task-lifecycle.md#recovery-and-reconciliation) through the question state machine and record the reason.
 
 `task_liveness.go` audits idle work and records confirmed Problem closures or linked deliveries in the task wake queue. It shares the task recovery controls and returns unanswered bot acceptance offers to people after the triggering pass.
 
