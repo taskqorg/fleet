@@ -53,6 +53,17 @@ func (v *ArtifactCopyState) Validate() error {
 	return nil
 }
 
+type ArtifactDownloadCandidate struct {
+	Loopback bool   `json:"loopback"`
+	StoreId  string `json:"storeId"`
+	Url      string `json:"url"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *ArtifactDownloadCandidate) Validate() error {
+	return nil
+}
+
 type ArtifactGetReply = ArtifactView
 
 type ArtifactGetRequest struct {
@@ -330,28 +341,29 @@ func (v *ArtifactUploadBeginRequest) Validate() error {
 
 // ArtifactView: One artifact with its copies; availability available (with an authenticated same-origin /api/results/:id URL for people and agent tools), unavailable, or the artifact state. Host transfer reads retain presigned store URLs.
 type ArtifactView struct {
-	Availability          string              `json:"availability"`
-	Code                  *string             `json:"code,omitempty"`
-	Copies                []ArtifactCopyState `json:"copies"`
-	DerivedFromArtifactId *string             `json:"derivedFromArtifactId"`
-	Error                 *string             `json:"error"`
-	ExecutionId           *string             `json:"executionId"`
-	Id                    string              `json:"id"`
-	LegacyId              *string             `json:"legacyId"`
-	MediaType             string              `json:"mediaType"`
-	Name                  string              `json:"name"`
-	PreviousArtifactId    *string             `json:"previousArtifactId"`
-	ProjectId             *string             `json:"projectId"`
-	Required              bool                `json:"required"`
-	Role                  string              `json:"role"`
-	Scope                 string              `json:"scope"`
-	Sha256                string              `json:"sha256"`
-	Size                  int64               `json:"size"`
-	State                 string              `json:"state"`
-	Summary               *string             `json:"summary,omitempty"`
-	TaskCode              *string             `json:"taskCode,omitempty"`
-	TaskId                *string             `json:"taskId"`
-	Url                   *string             `json:"url,omitempty"`
+	Availability          string                      `json:"availability"`
+	Code                  *string                     `json:"code,omitempty"`
+	Copies                []ArtifactCopyState         `json:"copies"`
+	DerivedFromArtifactId *string                     `json:"derivedFromArtifactId"`
+	DownloadCandidates    []ArtifactDownloadCandidate `json:"downloadCandidates,omitempty"`
+	Error                 *string                     `json:"error"`
+	ExecutionId           *string                     `json:"executionId"`
+	Id                    string                      `json:"id"`
+	LegacyId              *string                     `json:"legacyId"`
+	MediaType             string                      `json:"mediaType"`
+	Name                  string                      `json:"name"`
+	PreviousArtifactId    *string                     `json:"previousArtifactId"`
+	ProjectId             *string                     `json:"projectId"`
+	Required              bool                        `json:"required"`
+	Role                  string                      `json:"role"`
+	Scope                 string                      `json:"scope"`
+	Sha256                string                      `json:"sha256"`
+	Size                  int64                       `json:"size"`
+	State                 string                      `json:"state"`
+	Summary               *string                     `json:"summary,omitempty"`
+	TaskCode              *string                     `json:"taskCode,omitempty"`
+	TaskId                *string                     `json:"taskId"`
+	Url                   *string                     `json:"url,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -361,6 +373,11 @@ func (v *ArtifactView) Validate() error {
 	}
 	for i := range v.Copies {
 		if err := Check(&v.Copies[i], "copies"); err != nil {
+			return err
+		}
+	}
+	for i := range v.DownloadCandidates {
+		if err := Check(&v.DownloadCandidates[i], "downloadCandidates"); err != nil {
 			return err
 		}
 	}

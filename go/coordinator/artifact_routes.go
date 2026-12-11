@@ -66,10 +66,38 @@ func init() {
 		}
 		return streamed(open, x.MediaType, nil), nil
 	})
+	hostRoute(contract.RouteArtifactsReadObserved, func(q *Request, b *contract.HostArtifactReadObservedRequest) (contract.OkReply, error) {
+		x, err := hostMayRead(q, &b.Read)
+		if errors.Is(err, errCaptureTransport) {
+			// Reuse the same execution and grant check as the private presigned download.
+			_, err = captureTransportView(q, &b.Read, x)
+		}
+		if err != nil {
+			return contract.OkReply{}, err
+		}
+		copies, err := connDB(q.ctx(), q.app).ArtReadableStores(q.ctx(), x.ID)
+		if err != nil {
+			return contract.OkReply{}, err
+		}
+		if x.State != "stored" || !contains(copies, b.StoreId) {
+			return contract.OkReply{}, fail(409, "Artifact no longer has this readable copy")
+		}
+		return contract.OkReply{Ok: true}, q.app.store.Write(q.ctx(), nil, nil, func(w *Request) error {
+			return w.db().ArtStoreObjectObserved(w.ctx(), b.StoreId)
+		})
+	})
 	hostRoute(contract.RouteArtifactsList, executionOwned(func(b *contract.HostArtifactListRequest) string { return b.ExecutionId }, hostArtifactList))
 	hostRoute(contract.RouteStores, replyOf[contract.StoresRequest, contract.StoresReply](func(q *Request, b *contract.StoresRequest) (any, error) {
 		return storeRegister(q, q.hostID(), &b.Store, q.host.Holder)
 	}))
+	hostRoute(contract.RouteStoresReport, func(q *Request, b *contract.StoreReportRequest) (contract.OkReply, error) {
+		if err := q.app.store.Write(q.ctx(), nil, []string{"host:" + q.hostID()}, func(wq *Request) error {
+			return storesObserve(wq.ctx(), wq.tx, q.hostID(), b.Stores)
+		}); err != nil {
+			return contract.OkReply{}, err
+		}
+		return contract.OkReply{Ok: true}, nil
+	})
 	route("GET /api/results/{id}", resultBytes)
 	route("GET /api/results/{id}/preview", resultPreview)
 
@@ -481,7 +509,7 @@ func resultBytes(q *Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	ctx, a := context.WithoutCancel(q.ctx()), q.app
+	ctx, a := q.ctx(), q.app
 	// Use the stored declaration for both full and partial responses.
 	media, size := x.MediaType, x.Size
 	viewable := regexp.MustCompile(`^(image|video|text)/|^application/(json|xml)`).MatchString(media)
@@ -543,7 +571,7 @@ func resultPreview(q *Request) (any, error) {
 	if !regexp.MustCompile(`^(text/html|image/svg\+xml)\b`).MatchString(media) {
 		return nil, fail(415, "No interactive preview for "+media)
 	}
-	ctx, a := context.WithoutCancel(q.ctx()), q.app
+	ctx, a := q.ctx(), q.app
 	csp := func(h http.Header) int {
 		h.Set("Content-Security-Policy", "sandbox allow-scripts allow-forms allow-modals; default-src 'none'; script-src https: 'unsafe-inline' 'unsafe-eval' data: blob:; style-src https: 'unsafe-inline' data:; img-src https: data: blob:; media-src https: data: blob:; font-src https: data:; connect-src 'none'; form-action 'none'; frame-ancestors 'self'")
 		return 200

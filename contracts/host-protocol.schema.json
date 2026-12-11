@@ -24,6 +24,7 @@
     "/api/hosts/artifacts/declare": {"request": "ArtifactDeclareRequest", "reply": "OkReply", "long": true, "decode": "checked"},
     "/api/hosts/artifacts/get": {"request": "HostArtifactGetRequest", "reply": "ops-artifacts.schema.json#/$defs/ArtifactGetReply", "long": true, "decode": "checked"},
     "/api/hosts/artifacts/read": {"$comment": "answers the artifact's bytes", "request": "HostArtifactGetRequest", "long": true, "decode": "checked"},
+    "/api/hosts/artifacts/read-observed": {"$comment": "records a successful direct read of a verified copy", "request": "HostArtifactReadObservedRequest", "reply": "OkReply", "long": true, "decode": "checked"},
     "/api/hosts/artifacts/list": {"$comment": "answers HostArtifactListReply with the full artifact rows", "request": "HostArtifactListRequest", "long": true, "decode": "checked"},
     "/api/hosts/publishing/ci-claim": {"request": "PublishingCIClaim", "reply": "OkReply", "decode": "checked"},
     "/api/hosts/publishing/ci-observation": {"request": "PublishingCIReport", "reply": "OkReply", "decode": "checked"},
@@ -32,7 +33,8 @@
     "/api/hosts/forge/review": {"request": "ForgeReviewRequest", "reply": "ForgeReviewReply", "long": true, "decode": "checked"},
     "/api/hosts/publishing/record": {"request": "PublishingHostRecord", "reply": "PublishingHostRecordReply", "long": true, "decode": "checked"},
     "/api/hosts/browser/access": {"request": "BrowserAccessRequest", "reply": "BrowserAccessReply", "long": true, "decode": "checked"},
-    "/api/hosts/stores": {"request": "StoresRequest", "reply": "StoresReply", "long": true, "decode": "checked"}
+    "/api/hosts/stores": {"request": "StoresRequest", "reply": "StoresReply", "long": true, "decode": "checked"},
+    "/api/hosts/stores/report": {"$comment": "host store reachability and capacity report independent of ordinary polls", "request": "StoreReportRequest", "reply": "OkReply", "long": true, "decode": "checked"}
   },
   "$defs": {
     "AntigravityQuotaRequest": {
@@ -2480,6 +2482,15 @@
       },
       "$comment": "executionId (the reader's execution) or commandId (its open tool command) names why this host may read"
     },
+    "HostArtifactReadObservedRequest": {
+      "type": "object",
+      "required": ["hostId", "read", "storeId"],
+      "properties": {
+        "hostId": {"type": "string"},
+        "read": {"$ref": "#/$defs/HostArtifactGetRequest"},
+        "storeId": {"type": "string"}
+      }
+    },
     "HostArtifactListRequest": {
       "type": "object",
       "required": [
@@ -2555,6 +2566,26 @@
         }
       },
       "$comment": "POST /api/hosts/stores."
+    },
+    "StoreReportRequest": {
+      "type": "object",
+      "required": [
+        "hostId",
+        "stores"
+      ],
+      "properties": {
+        "hostId": {
+          "type": "string"
+        },
+        "stores": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StoreReport"
+          }
+        }
+      },
+      "unevaluatedProperties": false,
+      "$comment": "POST /api/hosts/stores/report."
     },
     "AgentToolsRequest": {
       "type": "object",

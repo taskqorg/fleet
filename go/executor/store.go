@@ -5,7 +5,14 @@ package main
 // {id, zone, bucket, endpoint, localEndpoint, keyFile, capacityBytes, backingPath, requiresLogon}.
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
 	"math"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -145,18 +152,67 @@ func capacity(cfg *storeFile) (uint64, bool) {
 	return 0, false
 }
 
-// storeReachable: any HTTP answer from the loopback endpoint means the store process is up.
+const s3EmptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+func s3HMAC(k []byte, s string) []byte {
+	m := hmac.New(sha256.New, k)
+	m.Write([]byte(s))
+	return m.Sum(nil)
+}
+
+func s3EncodeSegment(s string) string {
+	var b strings.Builder
+	for _, c := range []byte(s) {
+		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.' || c == '~' {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
+}
+
+// storeReachable probes the store's loopback endpoint with a SigV4-authenticated S3 HEAD on its bucket.
 func storeReachable(cfg *storeFile) bool {
 	u := str0(cfg.LocalEndpoint)
-	if u == "" {
+	bucket := str0(cfg.Bucket)
+	if u == "" || bucket == "" {
 		return false
 	}
-	r, err := httpClient(2 * time.Second).Get(u)
+	keyID, secret, ok := readKey(cfg.KeyFile)
+	if !ok || keyID == "" || secret == "" {
+		return false
+	}
+	parsed, err := url.Parse(u)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	path := strings.TrimSuffix(parsed.Path, "/") + "/" + s3EncodeSegment(bucket)
+	date := time.Now().UTC().Format("20060102T150405Z")
+	day := date[:8]
+	const region = "garage"
+	const signedHeaders = "host;x-amz-content-sha256;x-amz-date"
+	canonHeaders := "host:" + parsed.Host + "\nx-amz-content-sha256:" + s3EmptySHA256 + "\nx-amz-date:" + date + "\n"
+	creq := "HEAD\n" + path + "\n\n" + canonHeaders + "\n" + signedHeaders + "\n" + s3EmptySHA256
+	creqSum := sha256.Sum256([]byte(creq))
+	scope := day + "/" + region + "/s3/aws4_request"
+	signingKey := s3HMAC(s3HMAC(s3HMAC(s3HMAC([]byte("AWS4"+secret), day), region), "s3"), "aws4_request")
+	sig := hex.EncodeToString(s3HMAC(signingKey, "AWS4-HMAC-SHA256\n"+date+"\n"+scope+"\n"+hex.EncodeToString(creqSum[:])))
+
+	req, err := http.NewRequest("HEAD", parsed.Scheme+"://"+parsed.Host+path, nil)
 	if err != nil {
 		return false
 	}
+	req.Header.Set("X-Amz-Date", date)
+	req.Header.Set("X-Amz-Content-Sha256", s3EmptySHA256)
+	req.Header.Set("Authorization", "AWS4-HMAC-SHA256 Credential="+keyID+"/"+scope+", SignedHeaders="+signedHeaders+", Signature="+sig)
+	r, err := httpClient(2 * time.Second).Do(req)
+	if err != nil {
+		return false
+	}
+	_, _ = io.Copy(io.Discard, r.Body)
 	r.Body.Close()
-	return true
+	return r.StatusCode >= 200 && r.StatusCode < 300
 }
 
 func storeRegistration(cfg *storeFile, host string) *contract.StoresRequest {

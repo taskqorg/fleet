@@ -89,10 +89,6 @@ func artifactVerifyStep(q *Request, _ time.Time, claim *kitClaim) error {
 	if err != nil {
 		return err
 	}
-	if s.State == "unreachable" {
-		// A new reservation on an eligible store may proceed after this work closes.
-		return d.ArtVerifyWorkDelete(ctx, claim.Key)
-	}
 	claim.Call = func(ctx context.Context) any {
 		if err := verifyLegacyArtifact(ctx, a, &x, s, c, work.Digest); err != nil {
 			return err
@@ -107,16 +103,17 @@ func verifyLegacyArtifact(ctx context.Context, a *App, x *Artifact, s *StoreRow,
 	if err != nil {
 		return err
 	}
-	r, err := t.get(ctx, s.Bucket, *c.StagingKey, nil)
-	if confirmedMissingObject(err) {
-		r, err = t.get(ctx, s.Bucket, keyOf(x), nil)
+	r, err := t.getOnce(ctx, s.Bucket, *c.StagingKey, nil)
+	if s3Status(err, 404) {
+		r, err = t.getOnce(ctx, s.Bucket, keyOf(x), nil)
 	}
-	if confirmedMissingObject(err) {
+	if s3Status(err, 404) {
 		return nil // the uploader's next renewal checks both keys and can re-reserve
 	}
 	if err != nil {
 		return err
 	}
+	storeObjectObserved(ctx, a, s)
 	h := sha256.New()
 	_, err = io.Copy(h, r)
 	r.Close()

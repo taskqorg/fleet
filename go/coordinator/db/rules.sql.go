@@ -494,7 +494,20 @@ func (q *Queries) RulesStaleYoutrack(ctx context.Context, arg RulesStaleYoutrack
 
 const rulesStoresDown = `-- name: RulesStoresDown :many
 
-SELECT id,host_id,state,capacity_bytes,free_space_warning_bytes FROM store WHERE observed_at IS NOT NULL AND state IN ('full','unreachable')
+SELECT s.id, s.host_id, s.state, s.capacity_bytes, s.free_space_warning_bytes,
+ CASE WHEN s.state = 'unreachable' THEN (
+  SELECT count(*)::bigint
+  FROM artifact_copy c
+  JOIN artifact a ON a.id = c.artifact_id
+  WHERE c.store_id = s.id AND c.state = 'verified'
+   AND a.state = 'stored' AND a.tombstoned_at IS NULL
+   AND NOT EXISTS (
+    SELECT 1 FROM artifact_copy c2
+    WHERE c2.artifact_id = c.artifact_id AND c2.store_id <> c.store_id AND c2.state = 'verified'
+   )
+ ) ELSE 0::bigint END AS sole_copies
+FROM store s
+WHERE s.observed_at IS NOT NULL AND s.state IN ('full','unreachable')
 `
 
 type RulesStoresDownRow struct {
@@ -503,6 +516,7 @@ type RulesStoresDownRow struct {
 	State                 string
 	CapacityBytes         *int64
 	FreeSpaceWarningBytes *int64
+	SoleCopies            int64
 }
 
 // Rules pass, Postgres half (rules.go, docs/designs/fleet-telemetry.md §6): the state its rules read.
@@ -522,6 +536,7 @@ func (q *Queries) RulesStoresDown(ctx context.Context) ([]RulesStoresDownRow, er
 			&i.State,
 			&i.CapacityBytes,
 			&i.FreeSpaceWarningBytes,
+			&i.SoleCopies,
 		); err != nil {
 			return nil, err
 		}

@@ -688,7 +688,7 @@ func (a *App) finishNow(ctx context.Context, p *Person, u upload) (any, error) {
 	if !u.Completed {
 		// A finish that completed the store upload but failed to record it completes nothing twice: the staging object
 		// of the whole size is there.
-		if n, err := t.Head(s.Bucket, staging); err != nil {
+		if n, err := objectSizeProbe(ctx, a, s, staging); err != nil {
 			return nil, err
 		} else if size > 0 && n == size {
 			u.Completed = true
@@ -730,7 +730,7 @@ func (a *App) finishNow(ctx context.Context, p *Person, u upload) (any, error) {
 		if err := objectLock(ctx, tx, s.ID, key); err != nil {
 			return err
 		}
-		if err := promote(t, s.Bucket, staging, key, size); err != nil {
+		if err := promote(ctx, a, t, s, staging, key, size); err != nil {
 			return err
 		}
 		d := db.New(tx)
@@ -738,7 +738,10 @@ func (a *App) finishNow(ctx context.Context, p *Person, u upload) (any, error) {
 			MediaType: u.MediaType, Name: u.Name, SessionID: u.SessionID}); err != nil {
 			return err
 		}
-		return artifactCopyInsertVerified(ctx, d, id, s.ID, projectID)
+		if err := artifactCopyInsertVerified(ctx, d, id, s.ID, projectID); err != nil {
+			return err
+		}
+		return d.ArtStoreObjectObserved(ctx, s.ID)
 	})
 	if err != nil {
 		return nil, err

@@ -2,7 +2,20 @@
 
 -- name: RulesStoresDown :many
 -- Observed stores that are full or unreachable (store-fill, absence-store).
-SELECT id,host_id,state,capacity_bytes,free_space_warning_bytes FROM store WHERE observed_at IS NOT NULL AND state IN ('full','unreachable');
+SELECT s.id, s.host_id, s.state, s.capacity_bytes, s.free_space_warning_bytes,
+ CASE WHEN s.state = 'unreachable' THEN (
+  SELECT count(*)::bigint
+  FROM artifact_copy c
+  JOIN artifact a ON a.id = c.artifact_id
+  WHERE c.store_id = s.id AND c.state = 'verified'
+   AND a.state = 'stored' AND a.tombstoned_at IS NULL
+   AND NOT EXISTS (
+    SELECT 1 FROM artifact_copy c2
+    WHERE c2.artifact_id = c.artifact_id AND c2.store_id <> c.store_id AND c2.state = 'verified'
+   )
+ ) ELSE 0::bigint END AS sole_copies
+FROM store s
+WHERE s.observed_at IS NOT NULL AND s.state IN ('full','unreachable');
 
 -- name: RulesStuckExecutions :many
 -- Confirmed running executions started over stuck_secs ago, with idle time since their last event or fresh dispatch handoff.

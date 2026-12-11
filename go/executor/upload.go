@@ -59,7 +59,8 @@ type transferJob struct {
 }
 
 type transferSource struct {
-	Url string `json:"url"`
+	Url        string                               `json:"url"`
+	Candidates []contract.ArtifactDownloadCandidate `json:"candidates"`
 }
 
 type transferFilter struct {
@@ -194,11 +195,12 @@ func newTransferClient(url, token, host string, access *[2]string) *transferClie
 // object (NoSuchKey) or vanished multipart upload session (NoSuchUpload / Upload not found) that an upload job can
 // recover from by clearing stale session state and re-reserving from the local file copy.
 type failure struct {
-	retry       bool
-	recoverable bool
-	missingKey  bool // the store confirmed a 404 NoSuchKey
-	refused     bool // the coordinator refused the reservation (4xx): never retried, and it fails the execution
-	msg         string
+	storeTransport bool // transport or authentication failure, independent of the requested object
+	retry          bool
+	recoverable    bool
+	missingKey     bool // the store confirmed a 404 NoSuchKey
+	refused        bool // the coordinator refused the reservation (4xx): never retried, and it fails the execution
+	msg            string
 }
 
 func (f *failure) Error() string             { return f.msg }
@@ -264,11 +266,15 @@ func transferReply[Req, Rep any](c *transferClient, r contract.HostRoute[Req, Re
 // storeDo: Access headers are added (never signed) unless the URL is loopback; a redirect is an edge condition of that
 // store and is retried, never followed; 4xx is permanent. The caller closes the body.
 func (c *transferClient) storeDo(method, url string, body []byte) (*http.Response, *failure) {
+	return c.storeDoContext(context.Background(), method, url, body)
+}
+
+func (c *transferClient) storeDoContext(ctx context.Context, method, url string, body []byte) (*http.Response, *failure) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
 	}
-	req, err := http.NewRequest(method, url, rd)
+	req, err := http.NewRequestWithContext(ctx, method, url, rd)
 	if err != nil {
 		return nil, permanentf("%s", err)
 	}
@@ -292,7 +298,11 @@ func (c *transferClient) storeDo(method, url string, body []byte) (*http.Respons
 	key := "store " + rest
 	r, err := c.store.Do(req)
 	if err != nil {
-		return nil, retryf("%s", err)
+		var transport *neturl.Error
+		if errors.As(err, &transport) {
+			err = transport.Err
+		}
+		return nil, &failure{retry: true, storeTransport: true, msg: fmt.Sprintf("store request: %s", err)}
 	}
 	switch statusClass(r.StatusCode, false) {
 	case classEdge:
@@ -300,7 +310,7 @@ func (c *transferClient) storeDo(method, url string, body []byte) (*http.Respons
 		io.Copy(io.Discard, r.Body)
 		r.Body.Close()
 		edgeRedirect(key, r.StatusCode, to)
-		return nil, retryf("store redirected with %d to %s", r.StatusCode, to)
+		return nil, &failure{retry: true, storeTransport: true, msg: fmt.Sprintf("store redirected with %d", r.StatusCode)}
 	case classOK:
 		edgeOK(key)
 		return r, nil
@@ -312,9 +322,9 @@ func (c *transferClient) storeDo(method, url string, body []byte) (*http.Respons
 		msg := fmt.Sprintf("store %d %s", r.StatusCode, b)
 		var storeError struct{ Code string }
 		missingKey := r.StatusCode == http.StatusNotFound && xml.Unmarshal(b, &storeError) == nil && storeError.Code == "NoSuchKey"
-		return nil, &failure{recoverable: isRecoverableUploadText(msg), missingKey: missingKey, msg: msg}
+		return nil, &failure{storeTransport: r.StatusCode == 401 || r.StatusCode == 403 || r.StatusCode == 408, recoverable: isRecoverableUploadText(msg), missingKey: missingKey, msg: msg}
 	}
-	return nil, retryf("store %d %s", r.StatusCode, b)
+	return nil, &failure{retry: true, storeTransport: r.StatusCode >= 500, msg: fmt.Sprintf("store %d %s", r.StatusCode, b)}
 }
 
 func (c *transferClient) putPart(url string, b []byte) (string, *failure) {
@@ -621,7 +631,8 @@ func runJob(c *transferClient, db *sql.DB, id, kind string, body transferJob) (a
 		// Download the source object next to the journal, then upload it to this host's store.
 		tmp := filepath.Join(body.Spool, id+".part")
 		if st, err := os.Stat(tmp); err != nil || uint64(st.Size()) != orU64(body.Size, ^uint64(0)) {
-			src, f := c.get(body.Source.Url)
+			src, f := c.getArtifactCopies(context.Background(), body.Source.Url, body.Source.Candidates,
+				contract.HostArtifactGetRequest{HostId: c.host, ArtifactId: str0(body.ArtifactId), CommandId: optStr(transferReceipt(c.host, body.Command, "", "").CommandId)})
 			if f != nil {
 				return nil, f
 			}
@@ -655,7 +666,8 @@ func runJob(c *transferClient, db *sql.DB, id, kind string, body transferJob) (a
 			return c.captureAuthority(request)
 		}, c.captureArtifact, checkSignedCaptureReplay)
 	case "get":
-		r, f := transferReply(c, contract.RouteArtifactsGet, contract.HostArtifactGetRequest{HostId: c.host, ExecutionId: optStr(body.ExecutionId), ArtifactId: str0(body.ArtifactId), CommandId: body.CaptureCommand})
+		req := contract.HostArtifactGetRequest{HostId: c.host, ExecutionId: optStr(body.ExecutionId), ArtifactId: str0(body.ArtifactId), CommandId: body.CaptureCommand}
+		r, f := transferReply(c, contract.RouteArtifactsGet, req)
 		if f != nil {
 			return nil, f
 		}
@@ -671,7 +683,7 @@ func runJob(c *transferClient, db *sql.DB, id, kind string, body transferJob) (a
 			if r.Id != str0(body.ArtifactId) {
 				return nil, permanentf("Capture download does not match the requested artifact")
 			}
-			verifiedCapture, f = downloadGrantedCapture(c, r)
+			verifiedCapture, f = downloadGrantedCapture(c, r, req)
 			if f != nil {
 				return nil, f
 			}
@@ -730,7 +742,7 @@ func runJob(c *transferClient, db *sql.DB, id, kind string, body transferJob) (a
 			return nil, permanentf("cannot create the input file")
 		}
 		defer out.Close()
-		src, f := c.get(*r.Url)
+		src, f := c.getArtifactCopies(context.Background(), *r.Url, r.DownloadCandidates, req)
 		if f != nil {
 			return nil, f
 		}

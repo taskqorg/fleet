@@ -1,0 +1,209 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"fleet/contract"
+)
+
+// Requirement: storeReachable performs a SigV4-authenticated S3 HEAD on the bucket,
+// returning false on non-2xx or unauthenticated answers rather than accepting any HTTP response.
+func TestStoreReachableRequiresAuthenticatedHead(t *testing.T) {
+	var status atomic.Int32
+	status.Store(200)
+	var lastMethod, lastPath, lastAuth, lastDate, lastSHA string
+	var mu sync.Mutex
+
+	garage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		lastMethod = r.Method
+		lastPath = r.URL.Path
+		lastAuth = r.Header.Get("Authorization")
+		lastDate = r.Header.Get("X-Amz-Date")
+		lastSHA = r.Header.Get("X-Amz-Content-Sha256")
+		mu.Unlock()
+		if r.Method != "HEAD" || r.URL.Path != "/fleet" || !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=GK1/") {
+			w.WriteHeader(403)
+			return
+		}
+		w.WriteHeader(int(status.Load()))
+	}))
+	t.Cleanup(garage.Close)
+
+	keyFile := filepath.Join(t.TempDir(), "store.key")
+	if err := os.WriteFile(keyFile, []byte(`{"accessKeyId":"GK1","secretAccessKey":"SECRET1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bucket := "fleet"
+	cfg := &storeFile{
+		Id:            "pds18",
+		Bucket:        &bucket,
+		LocalEndpoint: &garage.URL,
+		KeyFile:       keyFile,
+	}
+
+	if !storeReachable(cfg) {
+		t.Fatal("expected storeReachable=true for 200 signed HEAD")
+	}
+	mu.Lock()
+	if lastMethod != "HEAD" || lastPath != "/fleet" || !strings.HasPrefix(lastAuth, "AWS4-HMAC-SHA256 Credential=GK1/") || lastDate == "" || lastSHA != s3EmptySHA256 {
+		t.Fatalf("unexpected probe request: method=%q path=%q auth=%q date=%q sha=%q", lastMethod, lastPath, lastAuth, lastDate, lastSHA)
+	}
+	mu.Unlock()
+
+	for _, code := range []int32{403, 404, 500, 503} {
+		status.Store(code)
+		if storeReachable(cfg) {
+			t.Fatalf("expected storeReachable=false for HTTP %d", code)
+		}
+	}
+}
+
+// Requirement: while startup reconcile is blocked longer than storeUnseenMS, store reports keep arriving
+// on /api/hosts/stores/report so the store stays reachable; an old coordinator returning 404 stops reports cleanly.
+func TestStoreReportDuringBlockedReconcile(t *testing.T) {
+	garage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "HEAD" && r.URL.Path == "/fleet" && strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=GK1/") {
+			w.WriteHeader(200)
+			return
+		}
+		w.WriteHeader(403)
+	}))
+	t.Cleanup(garage.Close)
+
+	keyFile := filepath.Join(t.TempDir(), "store.key")
+	if err := os.WriteFile(keyFile, []byte(`{"accessKeyId":"GK1","secretAccessKey":"SECRET1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bucket := "fleet"
+	cfg := &storeFile{
+		Id:            "pds18",
+		Bucket:        &bucket,
+		LocalEndpoint: &garage.URL,
+		KeyFile:       keyFile,
+	}
+
+	reports := make(chan contract.StoreReportRequest, 16)
+	var coordStatus atomic.Int32
+	coordStatus.Store(200)
+
+	coord := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != contract.RouteStoresReport.Path {
+			w.WriteHeader(404)
+			return
+		}
+		if code := int(coordStatus.Load()); code != 200 {
+			w.WriteHeader(code)
+			return
+		}
+		var req contract.StoreReportRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(400)
+			return
+		}
+		reports <- req
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	t.Cleanup(coord.Close)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	e := &executor{
+		url:      coord.URL,
+		token:    "test-token",
+		host:     "pds18-native",
+		storeCfg: cfg,
+		stopCtx:  ctx,
+	}
+
+	// The ordinary loop remains blocked across more than one simulated
+	// unseen window. Wait on actual reports rather than sleeping.
+	reportCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		e.reportStoresUntil(reportCtx, 40*time.Millisecond)
+	}()
+	start := time.Now()
+	for i := 0; i < 5 || time.Since(start) <= 120*time.Millisecond; i++ {
+		select {
+		case r := <-reports:
+			if r.HostId != "pds18-native" || len(r.Stores) != 1 || r.Stores[0].Id != "pds18" || !r.Stores[0].Reachable {
+				t.Fatalf("report[%d] = %+v", i, r)
+			}
+		case <-ctx.Done():
+			t.Fatal("reports stopped during the simulated reconcile window")
+		}
+	}
+	stop()
+	<-done
+
+	coordStatus.Store(404)
+	old := make(chan struct{})
+	go func() {
+		defer close(old)
+		e.reportStoresUntil(ctx, 40*time.Millisecond)
+	}()
+	select {
+	case <-old:
+	case <-ctx.Done():
+		t.Fatal("reportStoresUntil did not stop on 404")
+	}
+}
+
+// A tunnel transport failure applies to other tunnel attempts on that store;
+// the reader's own verified loopback copy still gets the first GET.
+func TestArtifactDownloadLoopbackBypassesTunnelBackoff(t *testing.T) {
+	var tunnelCalls, localCalls atomic.Int32
+	tunnel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		tunnelCalls.Add(1)
+		w.WriteHeader(503)
+	}))
+	defer tunnel.Close()
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		localCalls.Add(1)
+		_, _ = w.Write([]byte("invented artifact bytes"))
+	}))
+	defer local.Close()
+	client := newTransferClient("", "", "artifact-reader", nil)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	const store = "test-loopback-backoff"
+	t.Cleanup(func() {
+		artifactTunnelBackoff.Lock()
+		delete(artifactTunnelBackoff.until, store)
+		artifactTunnelBackoff.Unlock()
+	})
+	req := contract.HostArtifactGetRequest{}
+	candidates := []contract.ArtifactDownloadCandidate{{StoreId: store, Url: tunnel.URL}}
+	if body, f := client.getArtifactCopies(ctx, "", candidates, req); f == nil {
+		body.Close()
+		t.Fatal("tunnel unexpectedly served the artifact")
+	}
+	candidates = []contract.ArtifactDownloadCandidate{
+		{StoreId: store, Url: local.URL, Loopback: true},
+		{StoreId: "test-other-copy", Url: tunnel.URL},
+	}
+	body, f := client.getArtifactCopies(ctx, "", candidates, req)
+	if f != nil {
+		t.Fatal(f)
+	}
+	data, err := io.ReadAll(body)
+	body.Close()
+	if err != nil || string(data) != "invented artifact bytes" || tunnelCalls.Load() != 1 || localCalls.Load() != 1 {
+		t.Fatalf("local read: bytes=%q tunnel=%d local=%d err=%v", data, tunnelCalls.Load(), localCalls.Load(), err)
+	}
+}
