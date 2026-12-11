@@ -265,7 +265,7 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 		return out, err
 	}
 	for _, line := range replans {
-		out.ReviewReplans = append(out.ReviewReplans, dailySummaryCleanLine(line))
+		out.ReviewReplans = append(out.ReviewReplans, strings.Join(strings.Fields(line), " "))
 	}
 
 	return out, nil

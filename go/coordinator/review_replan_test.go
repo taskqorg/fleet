@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -61,11 +62,7 @@ func TestReviewReplanAmendsAndEscalatesSecondTrip(t *testing.T) {
 	reconcile := func() {
 		t.Helper()
 		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
-			row, err := taskLoad(q, task)
-			if err != nil {
-				return err
-			}
-			_, err = reconcileReviewReplan(q, row, time.Now(), new(time.Time), nil)
+			_, _, err := reviewReplanTaskWake(q, time.Now(), db.TaskWake{SourceID: task}, nil)
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -125,7 +122,11 @@ func TestReviewReplanAmendsAndEscalatesSecondTrip(t *testing.T) {
 	}
 	lifecycleSQL(t, e, `INSERT INTO store(id,host_id,bucket,endpoint,state)
 		VALUES ($1,$2,'fleet',$3,'reachable')`, storeID, hostID, store.URL)
+	e.opInto(t, "task_update", doc{"taskId": task, "action": "pause"}, e.ownerHeaders(), &contract.TaskDetail{})
 	lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now() WHERE id=$1`, writerExec)
+	reconcile()
+	assertCount("SELECT count(*) FROM problem WHERE cause=$1", reviewReplanCause(task), 0)
+	e.opInto(t, "task_update", doc{"taskId": task, "action": "resume"}, e.ownerHeaders(), &contract.TaskDetail{})
 
 	reconcile()
 	replan := readProblem()
@@ -161,6 +162,7 @@ func TestReviewReplanAmendsAndEscalatesSecondTrip(t *testing.T) {
 		t.Fatalf("replan audit does not retain the text hashes: %s", entry)
 	}
 	assertCount("SELECT count(*) FROM session WHERE task_id=$1 AND payload->>'role'='worker'", task, 2)
+	assertCount("SELECT count(*) FROM task WHERE id=$1 AND wait_reason='review_replan'", task, 0)
 	check(false)
 
 	// No second replan, even on repeated refusal and wake delivery.
@@ -194,17 +196,21 @@ func TestReviewConvergenceReplacementPR(t *testing.T) {
 	seedFleetReviewProject(t, e)
 	task, session, writer := seedWriterTask(t, e, "Replacement PR", "Keep independent rounds.")
 	now := time.Now()
-	recordPR := func(n int, at time.Time) {
+	recordPR := func(n int, head string, at time.Time) {
 		t.Helper()
 		lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,target,field,at,value)
 			VALUES ($1,'fleet','publishing:invented/repo','publish_draft',$2,$3)`, newID(), at,
-			jsonBytes(doc{"number": n, "state": "OPEN", "sourceExecutionId": writer}))
+			jsonBytes(doc{"number": n, "headSha": head, "state": "OPEN", "sourceExecutionId": writer}))
 	}
-	recordPR(1911, now.Add(-time.Hour))
+	oldHead := strings.Repeat("a", 40)
+	recordPR(1911, oldHead, now.Add(-time.Hour))
 	for i := range 3 {
 		seedReviewRound(t, e, task, session, writer, strings.Repeat("a", 40), reviewFail, "", now.Add(time.Duration(i-10)*time.Minute), false)
 	}
-	recordPR(1929, now)
+	recordPR(1929, strings.Repeat("b", 40), now)
+	for i := range 3 {
+		seedReviewRound(t, e, task, session, writer, oldHead, reviewFail, "Review of the closed PR", now.Add(time.Duration(i+1)*time.Second), false)
+	}
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		ref, err := reviewConvergenceCheck(q, task, "fleet", writer, session, "", "session_start")
 		if ref != nil {
@@ -231,6 +237,15 @@ func TestTaskUpdateLiveCheckAndUnknownField(t *testing.T) {
 	if got := jsonPathString(detail.CompletionRequirements, "liveCheck"); got != check {
 		t.Fatalf("stored live check = %q; want %q", got, check)
 	}
+	const registration = "invented-live-check-receipt"
+	lifecycleSQL(t, e, `UPDATE task SET completion_requirements = completion_requirements ||
+		jsonb_build_object('liveCheckRegistration', jsonb_build_object('receipt', jsonb_build_object('executionId', $2::text)))
+		WHERE id=$1`, task, registration)
+	e.opInto(t, "task_update", doc{"taskId": task, "liveCheck": check}, h, &detail)
+	if got := jsonPathString(detail.CompletionRequirements, "liveCheckRegistration.receipt.executionId"); got != registration {
+		t.Fatalf("idempotent update changed the live-check registration: %q", got)
+	}
+
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		_, err := q.db().TaskDeliveryProof(q.ctx(), task)
 		if !errors.Is(err, pgx.ErrNoRows) {
@@ -239,5 +254,43 @@ func TestTaskUpdateLiveCheckAndUnknownField(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReviewReplanTimeoutBeforeHostHandout(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	task, _, writer := seedWriterTask(t, e, "Replan timeout", "Keep the delivery scope.")
+	run, session := newID(), newID()
+	lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now() WHERE id=$1`, writer)
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting', wait_reason='review_replan' WHERE id=$1`, task)
+	lifecycleSQL(t, e, `INSERT INTO session(id,task_id,project_id,payload) VALUES ($1,$2,'fleet','{"role":"review-replan","branch":false}')`, session, task)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,task_id,project_id,session_id) VALUES ($1,'agent_run','preparing',$2,'fleet',$3)`, run, task, session)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		if err := problemRaise(q, "review-replan", Problem{Cause: reviewReplanCause(task),
+			ProjectID: "fleet", Unowned: true, Text: "Invented review problem",
+			Data: reviewReplanProblemData{TaskID: task, Replan: &reviewReplan{
+				Refusal: reviewConvergenceRefusal{TaskID: task}, Stage: "replan started",
+				SessionID: session, ExecutionID: run, Delivery: reviewConvergenceData{Replan: true},
+			}},
+		}); err != nil {
+			return err
+		}
+		if err := wakeTask(q, task); err != nil {
+			return err
+		}
+		w, err := q.db().TaskWakeGet(q.ctx(), "task:"+task)
+		if err != nil {
+			return err
+		}
+		return applyTaskWake(q, time.Now().Add(recoveryWindow+time.Second), &kitClaim{
+			Key: w.ID, Guard: []any{w.Revision},
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var reason string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text FROM question WHERE task_id=$1 AND state='open'`, task).Scan(&reason); err != nil || !strings.Contains(reason, "timed out") {
+		t.Fatalf("timeout decision = %q (%v)", reason, err)
 	}
 }

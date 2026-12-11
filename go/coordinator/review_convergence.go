@@ -230,6 +230,9 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 	var fails []reviewConvergenceRound
 	var firstHead, latestHead, lastPassedHead, lastPassedArt string
 	for _, r := range rounds {
+		if r.ArtifactStored && r.ArtifactID != "" {
+			reportIDs = append(reportIDs, r.ArtifactID)
+		}
 		verdict := r.Verdict
 		parsedHead := r.ParsedHead
 		reviewHead := r.ReviewHead
@@ -268,13 +271,12 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 		if !restartAt.IsZero() && !r.FinishedAt.After(restartAt) {
 			continue
 		}
-		if r.ArtifactStored && r.ArtifactID != "" {
-			reportIDs = append(reportIDs, r.ArtifactID)
-		}
 		if verdict != reviewPass && verdict != reviewFail {
 			continue
 		}
-		if pr.ReplacementAt.Valid && (!r.BeganAt.Valid || !r.BeganAt.Time.After(pr.ReplacementAt.Time)) {
+		if pr.ReplacementAt.Valid && (!r.BeganAt.Valid || !r.BeganAt.Time.After(pr.ReplacementAt.Time) ||
+			r.ReviewBranch != "" && pr.Branch != "" && r.ReviewBranch != pr.Branch ||
+			slices.Contains(pr.SupersededHeads, reviewHead) || slices.Contains(pr.SupersededHeads, parsedHead)) {
 			continue
 		}
 		if r.FinishedAt.After(since) {
@@ -1033,6 +1035,13 @@ func startFreshReviewConvergenceTurn(q *Request, t db.Task, questionID string, r
 		}
 	}
 	rc.RestartSessionID = out.SessionId
+	if rc.Replan {
+		if err := q.db().TaskClearReviewReplanWait(q.ctx(), t.ID); err != nil {
+			return err
+		}
+		_, err := settleTask(q, t.ID, "")
+		return err
+	}
 	if deref(t.WaitReason) != "" {
 		if err := q.db().DispTaskSetWaitReason(q.ctx(), db.DispTaskSetWaitReasonParams{ID: t.ID}); err != nil {
 			return err

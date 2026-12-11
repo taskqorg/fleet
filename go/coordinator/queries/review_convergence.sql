@@ -16,6 +16,7 @@ task_pipeline_runs AS (
 SELECT
   e.id AS execution_id,
   s.id AS session_id,
+  COALESCE(s.payload->>'reviewBranch', '')::text AS review_branch,
   COALESCE(NULLIF(w.review_head, ''), '')::text AS parsed_head,
   COALESCE(NULLIF(w.review_head, ''), NULLIF(s.payload->>'reviewHead', ''), '')::text AS review_head,
   COALESCE(w.verdict, '')::text AS verdict,
@@ -187,7 +188,17 @@ SELECT
      AND p.target = a.target
      AND EXISTS (SELECT 1 FROM publications other
                  WHERE other.target <> a.target OR other.value->>'number' <> a.value->>'number')
-  )::timestamptz AS replacement_at
+  )::timestamptz AS replacement_at,
+  ARRAY(
+    SELECT DISTINCT previous.value->>'headSha' FROM publications previous
+    WHERE (previous.target <> a.target OR previous.value->>'number' <> a.value->>'number')
+      AND previous.value->>'headSha' ~ '^[a-f0-9]{40}$'
+      AND NOT EXISTS (
+        SELECT 1 FROM publications current
+        WHERE current.target = a.target AND current.value->>'number' = a.value->>'number'
+          AND current.value->>'headSha' = previous.value->>'headSha'
+      )
+  )::text[] AS superseded_heads
 FROM publications a
 ORDER BY a.at DESC, a.seq DESC
 LIMIT 1;
@@ -251,3 +262,8 @@ WHERE id = sqlc.arg(id)::text AND state = 'open';
 SELECT * FROM problem WHERE source = 'review-replan' AND state = 'open'
   AND data->'replan'->'delivery'->>'closeRequestId' = sqlc.arg(request_id)::text
 FOR UPDATE;
+
+
+-- name: TaskClearReviewReplanWait :exec
+UPDATE task SET wait_reason = NULL, updated_at = now()
+WHERE id = sqlc.arg(task_id)::text AND state = 'waiting' AND wait_reason = 'review_replan';

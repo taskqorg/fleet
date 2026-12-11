@@ -211,6 +211,16 @@ func (q *Queries) TaskActiveWriterExecution(ctx context.Context, taskID string) 
 	return i, err
 }
 
+const taskClearReviewReplanWait = `-- name: TaskClearReviewReplanWait :exec
+UPDATE task SET wait_reason = NULL, updated_at = now()
+WHERE id = $1::text AND state = 'waiting' AND wait_reason = 'review_replan'
+`
+
+func (q *Queries) TaskClearReviewReplanWait(ctx context.Context, taskID string) error {
+	_, err := q.db.Exec(ctx, taskClearReviewReplanWait, taskID)
+	return err
+}
+
 const taskLastAppliedReviewReplan = `-- name: TaskLastAppliedReviewReplan :one
 SELECT at FROM audit_log
 WHERE target = 'task:' || $1::text AND field = 'review-replan'
@@ -314,7 +324,17 @@ SELECT
      AND p.target = a.target
      AND EXISTS (SELECT 1 FROM publications other
                  WHERE other.target <> a.target OR other.value->>'number' <> a.value->>'number')
-  )::timestamptz AS replacement_at
+  )::timestamptz AS replacement_at,
+  ARRAY(
+    SELECT DISTINCT previous.value->>'headSha' FROM publications previous
+    WHERE (previous.target <> a.target OR previous.value->>'number' <> a.value->>'number')
+      AND previous.value->>'headSha' ~ '^[a-f0-9]{40}$'
+      AND NOT EXISTS (
+        SELECT 1 FROM publications current
+        WHERE current.target = a.target AND current.value->>'number' = a.value->>'number'
+          AND current.value->>'headSha' = previous.value->>'headSha'
+      )
+  )::text[] AS superseded_heads
 FROM publications a
 ORDER BY a.at DESC, a.seq DESC
 LIMIT 1
@@ -332,6 +352,7 @@ type TaskLatestPublishedPRRow struct {
 	State             string
 	SourceExecutionID string
 	ReplacementAt     pgtype.Timestamptz
+	SupersededHeads   []string
 }
 
 func (q *Queries) TaskLatestPublishedPR(ctx context.Context, taskID string) (TaskLatestPublishedPRRow, error) {
@@ -349,6 +370,7 @@ func (q *Queries) TaskLatestPublishedPR(ctx context.Context, taskID string) (Tas
 		&i.State,
 		&i.SourceExecutionID,
 		&i.ReplacementAt,
+		&i.SupersededHeads,
 	)
 	return i, err
 }
@@ -526,6 +548,7 @@ task_pipeline_runs AS (
 SELECT
   e.id AS execution_id,
   s.id AS session_id,
+  COALESCE(s.payload->>'reviewBranch', '')::text AS review_branch,
   COALESCE(NULLIF(w.review_head, ''), '')::text AS parsed_head,
   COALESCE(NULLIF(w.review_head, ''), NULLIF(s.payload->>'reviewHead', ''), '')::text AS review_head,
   COALESCE(w.verdict, '')::text AS verdict,
@@ -575,6 +598,7 @@ ORDER BY COALESCE(e.ended_at, w.delivered_at, e.started_at, e.updated_at) ASC, e
 type TaskReviewRoundsRow struct {
 	ExecutionID       string
 	SessionID         string
+	ReviewBranch      string
 	ParsedHead        string
 	ReviewHead        string
 	Verdict           string
@@ -600,6 +624,7 @@ func (q *Queries) TaskReviewRounds(ctx context.Context, taskID string) ([]TaskRe
 		if err := rows.Scan(
 			&i.ExecutionID,
 			&i.SessionID,
+			&i.ReviewBranch,
 			&i.ParsedHead,
 			&i.ReviewHead,
 			&i.Verdict,

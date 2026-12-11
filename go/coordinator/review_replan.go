@@ -142,9 +142,6 @@ func reviewReplanTaskWake(q *Request, now time.Time, w db.TaskWake, claim *kitCl
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	if deref(t.WaitReason) != reviewReplanWait && deref(t.WaitReason) != "question" {
-		return "", time.Time{}, nil
-	}
 	if err := q.db().TaskLifecycleLock(q.ctx(), t.ID); err != nil {
 		return "", time.Time{}, err
 	}
@@ -180,7 +177,16 @@ func reconcileReviewReplan(q *Request, t db.Task, now time.Time, due *time.Time,
 					*due = deadline
 					return reviewReplanWait, nil
 				}
-				return reviewReplanWait, stopAutomaticTurn(q, now, r.ExecutionID, deadline, false)
+				if err := stopAutomaticTurn(q, now, r.ExecutionID, deadline, false); err != nil {
+					return "", err
+				}
+				run, err = executionMaybe(q, r.ExecutionID)
+				if err != nil {
+					return "", err
+				}
+				if run != nil && !run.terminal() {
+					return reviewReplanWait, nil
+				}
 			}
 			return reviewReplanWait, finishReviewReplan(q, t, p, r, run)
 		case "restart":
@@ -217,7 +223,7 @@ func reconcileReviewReplan(q *Request, t db.Task, now time.Time, due *time.Time,
 	}
 	if ref == nil {
 		if deref(t.WaitReason) == reviewReplanWait {
-			return "", q.db().DispTaskSetWaitReason(q.ctx(), db.DispTaskSetWaitReasonParams{ID: t.ID})
+			return "", q.db().TaskClearReviewReplanWait(q.ctx(), t.ID)
 		}
 		return "", nil
 	}
@@ -466,6 +472,19 @@ End the turn after submitting the update.`, firstString(deref(t.Code), t.ID))
 	if r.ExecutionID == "" {
 		return fail(409, firstString(deref(out.NextAction), "Replan did not start an execution"))
 	}
+	if forgeSHAPattern.MatchString(r.Refusal.PRHead) {
+		session, err := sessionLocked(q, r.SessionID)
+		if err != nil {
+			return err
+		}
+		session.ReviewHead = r.Refusal.PRHead
+		if r.Refusal.PRProvider != "" && r.Refusal.PRHost != "" && r.Refusal.PRRepo != "" {
+			session.StartRepo = r.Refusal.PRProvider + ":" + r.Refusal.PRHost + "/" + r.Refusal.PRRepo
+		}
+		if err := sessionPut(q, &session); err != nil {
+			return err
+		}
+	}
 	if err := verifyReplanIndependence(q, *r); err != nil {
 		return err
 	}
@@ -542,8 +561,14 @@ func updateTaskLiveCheck(q *Request, t db.Task, check string) error {
 	if err := validateTaskLiveCheck(q, t, check); err != nil {
 		return err
 	}
+	check = strings.TrimSpace(check)
+	if jsonPathString(t.CompletionRequirements, "liveCheck") == check {
+		return nil
+	}
 	return q.db().TaskRegisterLiveCheck(q.ctx(), db.TaskRegisterLiveCheckParams{
-		TaskID: t.ID, Registration: jsonBytes(liveCheckRegistrationPolicy{LiveCheck: strings.TrimSpace(check)}),
+		TaskID: t.ID, Registration: jsonBytes(struct {
+			LiveCheck string `json:"liveCheck"`
+		}{check}),
 	})
 }
 
@@ -585,8 +610,15 @@ func stageReviewReplan(q *Request, t db.Task, proposal *contract.TaskUpdateReque
 			return err
 		}
 	}
-	if report.KeepHeadSha != nil && (!contract.ValidPublishingSHA(*report.KeepHeadSha) || *report.KeepHeadSha != r.Refusal.PRHead) {
-		return fail(409, "Keeping a PR requires its exact inspected head")
+	if report.KeepHeadSha != nil {
+		session, err := sessionByID(q, r.SessionID)
+		if err != nil {
+			return err
+		}
+		if !contract.ValidPublishingSHA(*report.KeepHeadSha) ||
+			*report.KeepHeadSha != r.Refusal.PRHead || *report.KeepHeadSha != session.ReviewHead {
+			return fail(409, "Keeping a PR requires its exact inspected checkout head")
+		}
 	}
 	r.Proposal = proposal
 	return putReviewReplan(q, p, r)

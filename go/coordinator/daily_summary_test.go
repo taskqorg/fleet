@@ -166,6 +166,12 @@ func TestDailySummaryViewAndTelegramParity(t *testing.T) {
 		VALUES ($1,'Q-FLT-88','agent_question','fleet',$2,'Waiting on bot','worker',$3,'open','{}',$4)`,
 		newID(), waitingTask, now.Add(-3*time.Hour), "bot:"+botID)
 
+	theme := strings.Repeat("unclear delivery assumption ", 10) + "requires clarification"
+	const change = "Keep the recovery control"
+	lifecycleSQL(t, e, `INSERT INTO audit_log(id,actor,project_id,target,field,at,value)
+		VALUES ($1,'fleet','fleet',$2,'review-replan',$3,$4)`, newID(), "task:"+waitingTask, now.Add(-2*time.Hour),
+		jsonBytes(doc{"task": "T-FLT-203", "theme": theme, "level": "brief", "change": change}))
+
 	// Link owner's private Telegram chat so scheduler can queue the daily summary.
 	const ownerChat = int64(777001)
 	lifecycleSQL(t, e, `INSERT INTO telegram_person (email,telegram_user_id,username,language,linked_at) VALUES ($1,$2,'owner','en',$3)`,
@@ -204,6 +210,12 @@ func TestDailySummaryViewAndTelegramParity(t *testing.T) {
 	// Read Home view (`daily_summary_view`) and compare with the sent Telegram summary.
 	var home contract.DailySummaryViewReply
 	e.opInto(t, "daily_summary_view", doc{}, e.ownerHeaders(), &home)
+	wantReplan := "T-FLT-203 · " + theme + " · brief · " + change
+	if len(home.ReviewReplans) != 1 || home.ReviewReplans[0] != wantReplan ||
+		!strings.Contains(dailySummaryHTML(home), wantReplan) || !strings.Contains(dailySummaryPlain(home), wantReplan) {
+		t.Fatalf("daily summary lost replan evidence: %+v", home.ReviewReplans)
+	}
+
 	if len(home.OwnerActions) != 3 || home.MoreActions == nil || home.MoreActions.Count != 1 || home.MoreActions.Href != dailySummaryOverflow {
 		t.Fatalf("unexpected ownerActions=%+v more=%+v", home.OwnerActions, home.MoreActions)
 	}

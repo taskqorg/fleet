@@ -2945,6 +2945,11 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			withoutForge(p.Project)
 		}
 		if liveSession.ReviewHead != "" {
+			if deref(liveSession.Role) == reviewReplanRole && liveSession.StartRepo != "" {
+				if err := startFreshCheckoutAt(q, pid, p, "", liveSession.StartRepo); err != nil {
+					return none, err
+				}
+			}
 			reviewCheckoutAt(p, liveSession.ReviewHead)
 			if liveSession.ReviewRecovery != nil {
 				p.ReviewBundle = &liveSession.ReviewRecovery.Bundle

@@ -105,6 +105,9 @@ func TestReviewConvergenceTFLT775Replay(t *testing.T) {
 		"Known changes can still skip recovery silently.", t1, true)
 	_, art2 := seedReviewRound(t, e, taskID, writerSessionID, writerExecID, head2, reviewFail,
 		"Recovery can still audit an older head.", t2, true)
+	_, unreadable := seedReviewRound(t, e, taskID, writerSessionID, writerExecID, head2, "",
+		"", t2.Add(time.Second), true)
+
 	// After 2 Fails, a 3rd review start is still admitted.
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		ref, err := reviewConvergenceCheck(q, taskID, "fleet", writerExecID, writerSessionID, head3, "session_start")
@@ -148,7 +151,7 @@ func TestReviewConvergenceTFLT775Replay(t *testing.T) {
 	if err := json.Unmarshal(raw, &entry); err != nil || entry.Action != "replan_pending" || entry.Refusal == nil {
 		t.Fatalf("expected pending replan, got %+v (%v)", entry, err)
 	}
-	if !slices.Equal(entry.Refusal.ReportIDs, []string{art1, art2, art3}) || entry.Refusal.PRNumber != 1857 {
+	if !slices.Equal(entry.Refusal.ReportIDs, []string{art1, art2, unreadable, art3}) || entry.Refusal.PRNumber != 1857 {
 		t.Fatalf("refusal did not retain the replay inputs: %+v", entry.Refusal)
 	}
 
