@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -57,7 +58,11 @@ func init() {
 			return bugsinkResolvedPass(ctx, a)
 		})
 		every(ctx, "bugsink-reopen", envMs("FLEET_BUGSINK_REOPEN_TICK_MS", 1_800_000), func(ctx context.Context) error {
-			return errors.Join(bugsinkReopenPass(ctx, a), retryLateDeliveryDiagnostics(ctx, a))
+			err := bugsinkReopenPass(ctx, a)
+			if dsn, ok := parseDSN(errtrack.DSN()); errtrack.Enabled() && ok {
+				err = errors.Join(err, retryLateDeliveryDiagnostics(ctx, a, bugsinkIngest(dsn)))
+			}
+			return err
 		})
 	})
 }
@@ -415,10 +420,7 @@ func captureLateDeliveryDiagnostic(executionID, eventID string) {
 	errtrack.CaptureDiagnostic(eventID, lateDeliveryDiagnosticPrefix+eventID, map[string]string{"execution": executionID})
 }
 
-func retryLateDeliveryDiagnostics(ctx context.Context, a *App) error {
-	if !errtrack.Enabled() {
-		return nil
-	}
+func retryLateDeliveryDiagnostics(ctx context.Context, a *App, baseURL string) error {
 	var rows []db.LateDeliveryDiagnosticsDueRow
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		rows, err = q.db().LateDeliveryDiagnosticsDue(q.ctx())
@@ -427,9 +429,63 @@ func retryLateDeliveryDiagnostics(ctx context.Context, a *App) error {
 		return err
 	}
 	for _, row := range rows {
-		captureLateDeliveryDiagnostic(row.ID, row.EventID)
+		issue, err := lateDeliveryBugsinkIssue(ctx, baseURL, row.EventID)
+		if err != nil {
+			return err
+		}
+		if issue == "" {
+			captureLateDeliveryDiagnostic(row.ID, row.EventID)
+			continue
+		}
+		if err := a.store.Write(ctx, nil, nil, func(q *Request) error {
+			return q.db().LateDeliveryDiagnosticConfirm(q.ctx(), db.LateDeliveryDiagnosticConfirmParams{
+				IssueID: issue, EventID: row.EventID,
+			})
+		}); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// Bugsink's event resolver redirects to a stored event without returning its
+// contents. Confirm the issue from that redirect and keep the request at the ingest origin.
+func lateDeliveryBugsinkIssue(ctx context.Context, baseURL, id string) (string, error) {
+	if len(id) != 32 {
+		return "", errors.New("invalid late delivery diagnostic event ID")
+	}
+	if _, err := hex.DecodeString(id); err != nil {
+		return "", errors.New("invalid late delivery diagnostic event ID")
+	}
+	event := id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:]
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/issues/event/"+event+"/", nil)
+	if err != nil {
+		return "", err
+	}
+	client := *bugsinkClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusNotFound:
+		return "", nil
+	case http.StatusFound:
+		loc, err := res.Location()
+		if err != nil {
+			return "", err
+		}
+		path := strings.Split(strings.Trim(loc.Path, "/"), "/")
+		if len(path) == 5 && path[0] == "issues" && path[1] == "issue" && path[3] == "event" &&
+			bugsinkIssueID.MatchString(path[2]) && bugsinkIssueID.MatchString(path[4]) {
+			return path[2], nil
+		}
+		return "", errors.New("Bugsink event lookup did not return a stored event")
+	default:
+		return "", fmt.Errorf("Bugsink event lookup returned HTTP %d", res.StatusCode)
+	}
 }
 
 func lateDeliveryAlertEvent(title, value string) string {

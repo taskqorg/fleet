@@ -3593,10 +3593,11 @@ func matchTaskDeliveredPR(
 		sort.Slice(matched, func(i, j int) bool { return matched[i].URL < matched[j].URL })
 		conflict := matched[0]
 		// A confirmed merge still establishes delivery while the exact change needs selection.
+		var earliest time.Time
 		for _, candidate := range matched {
-			if deliveryHasMerge(candidate) && (!deliveryHasMerge(conflict) ||
-				deliveryTimestamp(candidate.MergedAt) < deliveryTimestamp(conflict.MergedAt)) {
-				conflict = candidate
+			merged := deliveryMergeAt(candidate)
+			if !merged.IsZero() && (earliest.IsZero() || merged.Before(earliest)) {
+				conflict, earliest = candidate, merged
 			}
 		}
 		conflict.Stage, conflict.Delivered = "ambiguous", false

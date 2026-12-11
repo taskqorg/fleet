@@ -67,11 +67,8 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 	}
 	var closedSince *time.Time
 	for _, candidate := range candidates {
-		if !deliveryHasMerge(candidate) {
-			continue
-		}
-		merged, _ := time.Parse(time.RFC3339, candidate.MergedAt)
-		if closedSince == nil || merged.Before(*closedSince) {
+		merged := deliveryMergeAt(candidate)
+		if !merged.IsZero() && (closedSince == nil || merged.Before(*closedSince)) {
 			closedSince = &merged
 		}
 	}
@@ -112,9 +109,16 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 	return nil
 }
 
+func deliveryMergeAt(pr deliveryMergedPR) time.Time {
+	merged, err := time.Parse(time.RFC3339Nano, pr.MergedAt)
+	if err != nil || !validCommitSHA(pr.MergeSHA) || !validCommitSHA(pr.HeadSHA) {
+		return time.Time{}
+	}
+	return merged
+}
+
 func deliveryHasMerge(pr deliveryMergedPR) bool {
-	_, err := time.Parse(time.RFC3339, pr.MergedAt)
-	return err == nil && validCommitSHA(pr.MergeSHA) && validCommitSHA(pr.HeadSHA)
+	return !deliveryMergeAt(pr).IsZero()
 }
 
 func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {

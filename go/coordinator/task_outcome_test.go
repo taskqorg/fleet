@@ -279,14 +279,14 @@ func TestLateDeliveryObservedAfterTaskClosed(t *testing.T) {
 	competing := merging
 	competing.URL = "https://github.com/taskqorg/fleet/pull/43"
 	competing.Number = 43
-	competing.MergedAt = merged.Add(time.Minute).Format(time.RFC3339)
+	competing.MergedAt = merged.Add(500 * time.Millisecond).Format(time.RFC3339Nano)
 	var task contract.TaskDetail
 	e.opInto(t, "task_create", doc{"projectId": project, "title": "Invented cancelled task"}, e.ownerHeaders(), &task)
 	lifecycleSQL(t, e, `UPDATE task SET state='cancelled', created_at=$2 WHERE id=$1`, task.Id, merged.Add(-time.Hour))
 	lifecycleSQL(t, e, `UPDATE task SET state_at=$2 WHERE id=$1`, task.Id, merged.Add(-time.Second))
 	lifecycleSQL(t, e, `INSERT INTO session(id,task_id,project_id) VALUES($1,$2,$3)`, session, task.Id, project)
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,session_id,problem,ended_at)
-		VALUES($1,'agent_run','failed','confirmed',$2,$3,'cleanup failed',$4)`, helper, project, session, merged.Add(time.Second))
+		VALUES($1,'agent_run','failed','confirmed',$2,$3,'cleanup failed',$4)`, helper, project, session, merged.Add(250*time.Millisecond))
 	observe := func(prs ...deliveryMergedPR) {
 		t.Helper()
 		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -307,5 +307,32 @@ func TestLateDeliveryObservedAfterTaskClosed(t *testing.T) {
 	e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &task)
 	if task.State != "cancelled" || task.OutcomeFacts.Delivery != "installed" {
 		t.Fatalf("installation should update delivery on a closed task: %s %+v", task.State, task.OutcomeFacts)
+	}
+}
+
+func TestLateDeliveryDiagnosticRecoveredWithoutAlert(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	run := newID()
+	const eventID = "0123456789ab4cde8f00112233445566"
+	const issueID = "11111111-2222-4333-8444-555555555555"
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,data)
+		VALUES($1,'agent_run','failed','confirmed',jsonb_build_object('lateDeliveryFailure',true,'lateDeliveryEventId',$2::text))`,
+		run, eventID)
+	const eventPath = "/issues/event/01234567-89ab-4cde-8f00-112233445566/"
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != eventPath {
+			t.Errorf("unexpected Bugsink request: %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		http.Redirect(w, r, "/issues/issue/"+issueID+"/event/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/", http.StatusFound)
+	}))
+	defer provider.Close()
+	if err := retryLateDeliveryDiagnostics(e.ctx, e.app, provider.URL); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT data->>'lateDeliveryBugsinkIssue' FROM execution WHERE id=$1", run).Scan(&got); err != nil || got != issueID {
+		t.Fatalf("stored event did not confirm its issue: %s, %v", got, err)
 	}
 }

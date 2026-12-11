@@ -261,8 +261,8 @@ record the scope and subsequent amendments.
 
 A failure after the merge or acceptance reads “delivered, late error:
 <cause>”. The run retains its failed state and cause. Fleet links the
-execution to its confirmed Bugsink issue and retries unconfirmed diagnostic
-delivery with the same event identity. Late errors count in execution history and are excluded from failure counts,
+execution to its confirmed Bugsink issue. It looks up the retained event
+when an alert is missed and retries missing events with the same identity. Late errors count in execution history and are excluded from failure counts,
 run-health failure rates, the burst breaker and task-failure triage. They
 start no recovery.
 
