@@ -7,6 +7,10 @@ import (
 	"io/fs"
 	"os"
 	"os/user"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,9 +35,11 @@ func init() {
 			if text != "" {
 				problems = []Problem{{Cause: postgresBackupCause, Text: text, RefreshText: true, Severity: contract.ProblemSeverityCritical}}
 			}
-			return a.store.Write(ctx, nil, []string{"problems:postgres-backup"}, func(q *Request) error {
+			freshnessErr := a.store.Write(ctx, nil, []string{"problems:postgres-backup"}, func(q *Request) error {
 				return problemsSync(q, "postgres-backup", problems)
 			})
+			return errors.Join(freshnessErr, a.importBackupReceipts(ctx, filepath.Join(account.HomeDir, "data", "backup-receipts"),
+				fmt.Sprintf("/run/user/%d/fleet-backup-receipts", os.Getuid())))
 		})
 	})
 }
@@ -79,4 +85,94 @@ func latestPostgresDump(dir string) (time.Time, error) {
 		}
 	}
 	return latest, nil
+}
+
+var backupReceiptName = regexp.MustCompile(`^([0-9]+)-[A-Za-z0-9]{8}\.receipt$`)
+
+func (a *App) importBackupReceipts(ctx context.Context, dirs ...string) error {
+	type receipt struct {
+		root         *os.Root
+		name, micros string
+	}
+	var receipts []receipt
+	var errs []error
+	for _, dir := range dirs {
+		root, err := os.OpenRoot(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // a previous updater or the first run has not created the spool
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		defer root.Close()
+		entries, err := fs.ReadDir(root.FS(), ".")
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			match := backupReceiptName.FindStringSubmatch(name)
+			if match != nil && entry.Type().IsRegular() {
+				receipts = append(receipts, receipt{root, name, match[1]})
+			}
+		}
+	}
+	// Preserve report order across the durable spool and the runtime fallback.
+	sort.Slice(receipts, func(i, j int) bool { return receipts[i].name < receipts[j].name })
+	for _, r := range receipts {
+		if err := a.importBackupReceipt(ctx, r.root, r.name, r.micros); err != nil {
+			errs = append(errs, fmt.Errorf("backup receipt %s: %w", r.name, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (a *App) importBackupReceipt(ctx context.Context, root *os.Root, name, micros string) error {
+	at, err := strconv.ParseInt(micros, 10, 64)
+	if err != nil {
+		return err
+	}
+	content, err := root.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	fields := strings.Split(strings.TrimSuffix(string(content), "\n"), "\t")
+	if len(fields) != 3 || (fields[1] != "ok" && fields[1] != "failed") || strings.ContainsAny(fields[2], "\r\n") {
+		return errors.New("invalid backup receipt")
+	}
+	job, status, detail := fields[0], fields[1], fields[2]
+	switch job {
+	case "postgres-backup", "postgres-restore", "postgres-retention", "pre-deploy-backup", "pre-deploy-restore",
+		"pre-deploy-reuse", "pre-deploy-retention", "fleet-backup", "garage-restore":
+	default:
+		return errors.New("unknown backup job")
+	}
+	target := "backup:" + strings.TrimSuffix(name, filepath.Ext(name))
+	source := "backup-run:" + job
+	err = a.store.Write(ctx, nil, []string{"problems:" + source}, func(q *Request) error {
+		previous, err := q.db().AuditLatestOfTargets(q.ctx(), []string{target})
+		if err != nil || len(previous) != 0 {
+			return err // a committed receipt may remain on disk if acknowledgement failed
+		}
+		record := struct {
+			At     time.Time `json:"at"`
+			Status string    `json:"status"`
+			Detail string    `json:"detail"`
+		}{time.UnixMicro(at).UTC(), status, detail}
+		if err := audit(q, target, job, nil, record, auditExtra{}); err != nil {
+			return err
+		}
+		var problems []Problem
+		if status == "failed" {
+			problems = []Problem{{Cause: "problem:" + source, Severity: contract.ProblemSeverityCritical, RefreshText: true,
+				Text: fmt.Sprintf("pds18 %s failed at %s. %s", job, record.At.Format(time.RFC3339), detail)}}
+		}
+		return problemsSync(q, source, problems)
+	})
+	if err != nil {
+		return err
+	}
+	return root.Remove(name)
 }
