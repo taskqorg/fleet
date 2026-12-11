@@ -294,7 +294,10 @@ WITH failed AS (
         dr.proof->>'mergeSha' AS merge_sha
  FROM execution e
  LEFT JOIN session s ON s.id=e.session_id AND s.project_id IS NOT DISTINCT FROM e.project_id
- JOIN task t ON t.id=coalesce(e.task_id,s.task_id) AND t.project_id IS NOT DISTINCT FROM e.project_id
+ LEFT JOIN execution parent ON parent.id=e.parent_execution_id AND parent.project_id IS NOT DISTINCT FROM e.project_id
+ LEFT JOIN session ps ON ps.id=parent.session_id AND ps.project_id IS NOT DISTINCT FROM e.project_id
+ JOIN task t ON t.id=coalesce(e.task_id,s.task_id,parent.task_id,ps.task_id)
+  AND t.project_id IS NOT DISTINCT FROM e.project_id
  LEFT JOIN task_delivery_result dr ON dr.task_id=t.id AND dr.project_id IS NOT DISTINCT FROM t.project_id
  WHERE e.id=$1 AND e.state='failed' AND e.ended_at IS NOT NULL
 )

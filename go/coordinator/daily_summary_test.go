@@ -166,6 +166,16 @@ func TestDailySummaryViewAndTelegramParity(t *testing.T) {
 		VALUES ($1,'Q-FLT-88','agent_question','fleet',$2,'Waiting on bot','worker',$3,'open','{}',$4)`,
 		newID(), waitingTask, now.Add(-3*time.Hour), "bot:"+botID)
 
+	lifecycleSQL(t, e, `INSERT INTO audit_log (id, target, field, actor, project_id, payload)
+		VALUES ($1, 'task:' || $2, 'pause', 'Operator', 'fleet', '{"reason":"Release window deferred"}')`,
+		newID(), pausedTask)
+	triagedTask := newID()
+	lifecycleSQL(t, e, `INSERT INTO task (id, code, project_id, title, state)
+		VALUES ($1, 'T-FLT-204', 'fleet', 'Triaged work', 'failed')`, triagedTask)
+	lifecycleSQL(t, e, `INSERT INTO question (id, kind, project_id, task_id, text, asked_by, state, data)
+		VALUES ($1, 'operator_decision', 'fleet', $2, 'Triage recorded', 'system', 'open', '{"taskFailureTriage":{}}')`,
+		newID(), triagedTask)
+
 	// Link owner's private Telegram chat so scheduler can queue the daily summary.
 	const ownerChat = int64(777001)
 	lifecycleSQL(t, e, `INSERT INTO telegram_person (email,telegram_user_id,username,language,linked_at) VALUES ($1,$2,'owner','en',$3)`,
@@ -222,7 +232,7 @@ func TestDailySummaryViewAndTelegramParity(t *testing.T) {
 	if len(home.LostOrStopped) != 3 {
 		t.Fatalf("unexpected lostOrStopped = %+v", home.LostOrStopped)
 	}
-	if home.LostOrStopped[0].Reason != "Lost" || home.LostOrStopped[1].Reason != "Paused" || home.LostOrStopped[2].Reason != "Waiting for stopped Report Bot" {
+	if home.LostOrStopped[0].Reason != "Lost" || home.LostOrStopped[1].Reason != "Paused by Operator · Release window deferred" || home.LostOrStopped[2].Reason != "Waiting for stopped Report Bot" {
 		t.Fatalf("unexpected lostOrStopped reasons = %+v", home.LostOrStopped)
 	}
 

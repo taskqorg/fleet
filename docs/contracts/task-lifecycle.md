@@ -248,11 +248,13 @@ record the scope and subsequent amendments.
   in the forge and installation in the release record. Keep the named gap
   and report unconfirmed deliveries in the audit. The delivery observer can
   retain newly matched evidence for a failed task without reopening it.
-  On the task-code path a project operator confirms the named gap, and Fleet
-  keeps a check key bound to the installed change for later observations.
-- The daily summary reads one list of unattended tasks. It includes lost
-  failures without triage, pauses with actor and reason, and waits addressed
-  to a stopped bot.
+  The task-code path covers tasks still failed from the historical audit snapshot.
+  A project operator confirms the named gap and Fleet keeps a check key
+  bound to the installed change for later observations. Newer failures use
+  current task recovery.
+- The [daily summary](telegram-cards.md#daily-summary) includes lost failures
+  without triage, pauses with actor and reason, and waits addressed to a
+  stopped bot in its Lost or stopped section.
 
 A failure after the merge or acceptance reads “delivered, late error:
 <cause>”. The run retains its failed state, cause and Bugsink link. Late

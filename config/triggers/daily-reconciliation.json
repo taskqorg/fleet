@@ -5,7 +5,7 @@
   "target": "bot",
   "settings": {
     "name": "Daily reconciliation",
-    "text": "Fleet: daily reconciliation. Read the project's open tasks, Needs you, the task_unattended list for the project and the runs since your last reconciliation. Include unattended tasks with who paused them and why, or the stopped addressee. Handle what needs you and report what changed.",
+    "text": "Fleet: daily reconciliation. Read the project's open tasks, Needs you and the runs since your last reconciliation; handle what needs you and report what changed.",
     "when": "daily",
     "dailyTime": "09:00",
     "dailyZone": "UTC",

@@ -68,6 +68,12 @@ func TestHistoricalDeliveryTransition(t *testing.T) {
 	if task.State != "failed" || task.OutcomeFacts.State != "delivered" {
 		t.Fatalf("retaining proof changed the lifecycle or lost delivery: %+v", task.OutcomeFacts)
 	}
+	if status, reply := e.callJSON(t, "POST", "/api/ops/problem_recover", doc{
+		"id": deref(task.Code), "action": "complete_with_gap", "reason": "Invented recent failure.",
+	}, e.ownerHeaders()); status != 409 {
+		t.Fatalf("a newer failure should use current recovery, got %d %v", status, reply)
+	}
+	lifecycleSQL(t, e, `UPDATE task SET state_at=$2 WHERE id=$1`, task.Id, historicalDeliverySnapshot.Add(-time.Second))
 	var result contract.ProblemRecoverReply
 	e.opInto(t, "problem_recover", doc{
 		"id": deref(task.Code), "action": "complete_with_gap", "reason": "Invented historical observations are unavailable.",

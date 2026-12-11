@@ -651,14 +651,20 @@ func dailySummaryDelivered(
 		Count: int64(len(rows)),
 		Rows:  make([]contract.DailySummaryDelivery, 0, min(dailySummaryMaxDeliver, len(rows))),
 	}
-	for i := 0; i < len(rows) && i < dailySummaryMaxDeliver; i++ {
+	top := rows[:min(dailySummaryMaxDeliver, len(rows))]
+	ids := make([]string, 0, len(top))
+	for _, row := range top {
+		ids = append(ids, row.ID)
+	}
+	facts, err := taskOutcomes(q, ids)
+	if err != nil {
+		return contract.DailySummaryDelivered{}, err
+	}
+	for _, row := range top {
 		item := contract.DailySummaryDelivery{
-			Title: dailySummaryCleanLine(rows[i].Title),
+			Title: firstString(dailySummaryCleanLine(row.Title), row.Code, "Delivered task"),
 		}
-		if item.Title == "" {
-			item.Title = firstString(rows[i].Code, "Delivered task")
-		}
-		if rows[i].Unproven {
+		if facts[row.ID].Proof != "proven" {
 			item.Unproven = ptr(true)
 		}
 		out.Rows = append(out.Rows, item)
@@ -688,7 +694,14 @@ func dailySummaryLostOrStopped(
 		reason := "Lost"
 		switch row.State {
 		case "paused":
-			reason = "Paused"
+			actor := dailySummaryCleanLine(row.PauseActor)
+			why := dailySummaryCleanLine(row.PausedBecause)
+			reason = "Paused · " + firstString(why, "reason unavailable")
+			if actor != "" {
+				reason = "Paused by " + actor + " · " + firstString(why, "reason unavailable")
+			} else {
+				reason += " · actor unavailable"
+			}
 		case "waiting":
 			reason = "Waiting for stopped " + firstString(row.StoppedAddressee, "addressee")
 		}

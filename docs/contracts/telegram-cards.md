@@ -30,6 +30,8 @@ Edit the original message in place. Keep its context, option numbering and avail
 
 Send one daily summary to the Fleet owner’s private linked inbox at 09:00 in the owner’s configured time zone (2026-12-09 owner decision; visual choice Q-FLT-1397). Use the same coordinator read (`daily_summary_view`) and ordered fields as the [Home block](../design-system/pages/home.md#daily-summary). Read as the recipient, following current access, and use the existing Telegram scheduler, quiet hours, delivery accounting and duplicate-prevention policy. Derive the delivery window from the last acknowledged summary’s read boundary. Read the current source immediately before sending. Store the delivery evidence in the existing notification outbox (`daily-summary:<YYYY-MM-DD>`).
 
+Lost or stopped lists undelivered failures without triage, paused tasks with their actor and reason, and tasks waiting on a stopped bot. See [delivery and proof](task-lifecycle.md#delivery-and-proof).
+
 Each owner-action link opens the exact Fleet question. The overflow count links to the full owner-only queue. Telegram and Home share the same plain-language section content, order, count, links and verification marks. Omit empty sections. Keep “Nothing needs you.” as a single line when the owner-action read confirms zero, alongside any remaining sections. The fully clear message consists of that single line. Use the established HTML escaping boundary and private destination.
 
 If the complete body exceeds Telegram’s text limit, send it as one private document message (`send_document`) with the complete body attached and keep the owner’s next actions and the Fleet link in the caption. A source read failure or interrupted send uses the existing unknown and retry paths.

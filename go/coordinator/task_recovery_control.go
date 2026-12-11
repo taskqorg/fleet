@@ -196,6 +196,9 @@ func problemRecoverOp(q *Request, r *contract.ProblemRecoverRequest) (contract.P
 	return out, err
 }
 
+// The T-FLT-759 intake snapshot bounds the one-time historical reconciliation.
+var historicalDeliverySnapshot = time.Date(2026, time.December, 9, 9, 52, 40, 130775000, time.UTC)
+
 // The historical control takes a task code because the failed task may never
 // have had a recovery Problem or triage question.
 func completeHistoricalDelivery(q *Request, code, reason string) (contract.ProblemRecoverReply, error) {
@@ -222,6 +225,9 @@ func completeHistoricalDelivery(q *Request, code, reason string) (contract.Probl
 		return out, errNotFound
 	}
 	if t.State == db.TaskStateFailed && t.AcceptedAt == nil {
+		if !t.StateAt.Before(historicalDeliverySnapshot) || t.StateAt.IsZero() {
+			return out, fail(409, "The task was not failed in the historical delivery snapshot. Use current task recovery.")
+		}
 		active, err := q.db().TaskCancelLinkedExecutions(q.ctx(), db.TaskCancelLinkedExecutionsParams{TaskID: &id})
 		if err != nil {
 			return out, err

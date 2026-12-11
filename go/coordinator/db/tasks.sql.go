@@ -1598,7 +1598,9 @@ SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_
 FROM task t
 LEFT JOIN task_delivery_result dr ON dr.task_id=t.id AND dr.project_id IS NOT DISTINCT FROM t.project_id
 LEFT JOIN LATERAL (
- SELECT p.data FROM problem p WHERE p.cause='delivery-verification-gap:' || t.id
+ SELECT p.data || jsonb_build_object('reason', coalesce(nullif(p.data->>'reason',''),
+   'The required verification evidence is unavailable')) AS data
+ FROM problem p WHERE p.cause='delivery-verification-gap:' || t.id AND p.tombstoned_at IS NULL
  ORDER BY p.seq DESC LIMIT 1
 ) gap ON true
 WHERE t.id=ANY($2::text[])
@@ -2451,71 +2453,4 @@ func (q *Queries) TaskView(ctx context.Context, taskID *string) (TaskViewRow, er
 		&i.OpenQuestions,
 	)
 	return i, err
-}
-
-const unattendedTasks = `-- name: UnattendedTasks :many
-WITH scoped AS (
- SELECT t.id, t.code, t.title, t.state_at, t.state, t.accepted_at, t.pause_reason,t.held_by FROM task t
- WHERE t.tombstoned_at IS NULL AND ($1::text IS NULL OR t.project_id=$1)
-), unattended AS (
- SELECT t.id, t.code, t.title, t.state_at, 'paused'::text AS kind,
-  coalesce(CASE WHEN t.pause_reason='held' THEN 'Held' END, (SELECT a.payload->>'reason' FROM audit_log a WHERE a.target='task:'||t.id
-   AND a.field='pause' ORDER BY a.seq DESC LIMIT 1), t.pause_reason, 'Pause reason unavailable')::text AS reason,
-  coalesce(CASE WHEN t.pause_reason='held' THEN t.held_by END,
-   (SELECT coalesce(a.on_behalf_of,a.actor) FROM audit_log a WHERE a.target='task:'||t.id
-   AND a.field='pause' ORDER BY a.seq DESC LIMIT 1), '')::text AS actor
- FROM scoped t WHERE t.state='paused'
- UNION ALL
- SELECT t.id, t.code, t.title, t.state_at, 'stopped_addressee', 'The question addressee is stopped',
-  coalesce((SELECT coalesce(br.name, 'Bot name unavailable') FROM question q LEFT JOIN bot b ON q.addressed_to='bot:'||b.id
-   LEFT JOIN bot_revision br ON br.bot_id=b.id AND br.revision=b.revision
-   WHERE q.task_id=t.id AND q.state='open' AND q.tombstoned_at IS NULL AND q.addressed_to LIKE 'bot:%'
-   AND (b.id IS NULL OR b.paused OR b.tombstoned_at IS NOT NULL) ORDER BY q.seq LIMIT 1), '')::text
- FROM scoped t WHERE t.state='waiting'
- UNION ALL
- SELECT t.id, t.code, t.title, t.state_at, 'lost', 'No triage question', ''
- FROM scoped t WHERE t.state='failed' AND t.accepted_at IS NULL
-  AND NOT EXISTS (SELECT 1 FROM task_delivery_result dr WHERE dr.task_id=t.id AND dr.proof->>'mergeSha' ~ '^[0-9a-f]{40}$'
-   AND pg_input_is_valid(dr.proof->>'mergedAt','timestamp with time zone'))
-  AND NOT EXISTS (SELECT 1 FROM question q WHERE q.task_id=t.id AND q.data ? 'taskFailureTriage' AND q.tombstoned_at IS NULL)
-)
-SELECT id, coalesce(code,'')::text AS code, title, kind, reason, actor FROM unattended
-WHERE kind <> 'stopped_addressee' OR actor <> ''
-ORDER BY state_at DESC, id
-`
-
-type UnattendedTasksRow struct {
-	ID     string
-	Code   string
-	Title  string
-	Kind   string
-	Reason string
-	Actor  string
-}
-
-func (q *Queries) UnattendedTasks(ctx context.Context, projectID *string) ([]UnattendedTasksRow, error) {
-	rows, err := q.db.Query(ctx, unattendedTasks, projectID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []UnattendedTasksRow
-	for rows.Next() {
-		var i UnattendedTasksRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Code,
-			&i.Title,
-			&i.Kind,
-			&i.Reason,
-			&i.Actor,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }

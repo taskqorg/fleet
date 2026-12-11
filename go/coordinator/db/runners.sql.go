@@ -222,7 +222,7 @@ WITH pick AS MATERIALIZED (
   AND e.kind NOT IN ('pipeline_run','pipeline_step','tool_run')
  ORDER BY (e.state IN ('preparing','running','waiting')) DESC,e.seq DESC LIMIT 500
 )
-SELECT e.id,e.kind::text AS kind,e.state::text AS state,e.host_id,e.harness,e.task_id,coalesce(t.title,'')::text AS title,t.code AS task_code,s.title AS session_title,s.code AS session_code,e.session_id,e.parent_execution_id,e.problem,
+SELECT e.id,e.kind::text AS kind,e.state::text AS state,e.host_id,e.harness,t.id AS task_id,coalesce(t.title,'')::text AS title,t.code AS task_code,s.title AS session_title,s.code AS session_code,e.session_id,e.parent_execution_id,e.problem,
  (e.state='failed' AND e.data @> '{"lateDeliveryFailure":true}')::boolean AS late_delivery_failure,
  (CASE WHEN e.problem='unknown:abandoned' AND starts_with(e.data->>'error','abandoned: reconciled (process_closed_')
        THEN e.data->>'error' ELSE '' END)::text AS failure_detail,
@@ -233,7 +233,13 @@ SELECT e.id,e.kind::text AS kind,e.state::text AS state,e.host_id,e.harness,e.ta
  CASE WHEN coalesce(x.billing_basis,'') IN ('','unavailable') AND e.account_id IS NOT NULL THEN coalesce((SELECT m.is_api_conn FROM fleet_exec_conn_meta('',e.account_id) m),false) ELSE false END AS is_api_conn,
  x.tokens_input,x.tokens_output,x.tokens_cache_read,x.tokens_cache_write,coalesce(e.started_at,coalesce(e.ended_at,e.started_at,CASE WHEN e.data->>'startedAt' ~ '^[0-9]{1,15}$' THEN to_timestamp((e.data->>'startedAt')::bigint/1000.0) END,e.last_seen_at)) AS at
 FROM pick e LEFT JOIN execution_totals x ON x.execution_id=e.id
-LEFT JOIN task t ON t.id=e.task_id LEFT JOIN session s ON s.id=e.session_id
+LEFT JOIN session s ON s.id=e.session_id
+LEFT JOIN execution parent ON parent.id=e.parent_execution_id AND parent.project_id IS NOT DISTINCT FROM e.project_id
+ AND e.data @> '{"lateDeliveryFailure":true}'
+LEFT JOIN session ps ON ps.id=parent.session_id AND ps.project_id IS NOT DISTINCT FROM e.project_id
+LEFT JOIN task t ON t.id=coalesce(e.task_id, CASE WHEN e.data @> '{"lateDeliveryFailure":true}'
+ THEN coalesce(s.task_id,parent.task_id,ps.task_id) END)
+ AND t.project_id IS NOT DISTINCT FROM e.project_id
 ORDER BY (e.state IN ('preparing','running','waiting')) DESC,e.seq DESC
 `
 

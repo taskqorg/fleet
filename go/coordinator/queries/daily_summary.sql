@@ -9,21 +9,11 @@ ORDER BY sent_at DESC, id DESC
 LIMIT 1;
 
 -- name: DailySummaryDeliveredTasks :many
--- Tasks delivered within (window_start, window_end] in visible non-ignored projects, using one stable delivery
--- event timestamp per task (proof deliveredAt/mergedAt, else accepted_at/state_at — unaffected by verification key
--- updates), ranked by recorded active execution time (execution_totals.active_ms, unknown sizes last).
+-- First delivery within (window_start, window_end], ranked by measured execution time.
 SELECT
   t.id::text AS id,
   coalesce(t.code, '')::text AS code,
   t.title::text AS title,
-  coalesce(
-    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
-      THEN (dr.proof->>'deliveredAt')::timestamptz END,
-    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
-      THEN (dr.proof->>'mergedAt')::timestamptz END,
-    t.accepted_at,
-    t.state_at
-  ) AS delivered_at,
   coalesce((
     SELECT sum(et.active_ms)::bigint
     FROM execution e
@@ -32,58 +22,28 @@ SELECT
       AND e.kind <> 'tool_run'
       AND et.active_ms IS NOT NULL
       AND et.active_ms > 0
-  ), 0)::bigint AS active_ms,
-  (
-    EXISTS (
-      SELECT 1 FROM problem p
-      WHERE p.state = 'open'
-        AND p.tombstoned_at IS NULL
-        AND p.source = 'delivery-verification-gap'
-        AND (p.cause = 'delivery-verification-gap:' || t.id OR p.data->>'taskId' = t.id)
-    )
-    OR (
-      dr.task_id IS NOT NULL
-      AND dr.proof->>'delivered' = 'true'
-      AND dr.verification_key <> ''
-      AND t.state <> 'completed'
-    )
-  )::boolean AS unproven
+  ), 0)::bigint AS active_ms
 FROM task t
-LEFT JOIN task_delivery_result dr ON dr.task_id = t.id
+LEFT JOIN task_delivery_result dr ON dr.task_id = t.id AND dr.project_id IS NOT DISTINCT FROM t.project_id
+CROSS JOIN LATERAL (
+  SELECT coalesce(
+    least(t.accepted_at,
+      CASE WHEN dr.proof->>'mergeSha' ~ '^[0-9a-f]{40}$'
+        AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
+        THEN (dr.proof->>'mergedAt')::timestamptz END),
+    CASE WHEN dr.proof->>'delivered' = 'true'
+      AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
+      THEN (dr.proof->>'deliveredAt')::timestamptz END,
+    CASE WHEN t.state = 'completed' THEN t.state_at END
+  ) AS delivered_at
+) delivery
 WHERE t.tombstoned_at IS NULL
   AND (NOT @scoped::boolean OR t.project_id = ANY(@projects::text[]) OR (@include_outside::boolean AND t.project_id IS NULL))
   AND NOT coalesce(t.project_id = ANY(@excluded::text[]), false)
   AND (NOT @exclude_outside::boolean OR t.project_id IS NOT NULL)
-  AND (t.state = 'completed' OR (dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true'))
-  AND coalesce(
-    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
-      THEN (dr.proof->>'deliveredAt')::timestamptz END,
-    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
-      THEN (dr.proof->>'mergedAt')::timestamptz END,
-    t.accepted_at,
-    t.state_at
-  ) > @window_start::timestamptz
-  AND coalesce(
-    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
-      THEN (dr.proof->>'deliveredAt')::timestamptz END,
-    CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
-      THEN (dr.proof->>'mergedAt')::timestamptz END,
-    t.accepted_at,
-    t.state_at
-  ) <= @window_end::timestamptz
-ORDER BY
-  CASE WHEN coalesce((
-    SELECT sum(et.active_ms)::bigint
-    FROM execution e
-    JOIN execution_totals et ON et.execution_id = e.id
-    WHERE e.task_id = t.id
-      AND e.kind <> 'tool_run'
-      AND et.active_ms IS NOT NULL
-      AND et.active_ms > 0
-  ), 0) > 0 THEN 0 ELSE 1 END ASC,
-  active_ms DESC,
-  delivered_at DESC,
-  coalesce(nullif(t.code, ''), t.id) ASC;
+  AND delivery.delivered_at > @window_start::timestamptz
+  AND delivery.delivered_at <= @window_end::timestamptz
+ORDER BY active_ms DESC, delivery.delivered_at DESC, coalesce(t.code, t.id) ASC;
 
 -- name: DailySummaryLostOrStoppedTasks :many
 -- Tasks that failed without a delivered change, paused tasks, and waiting tasks blocked on a stopped/paused bot.
@@ -93,10 +53,12 @@ SELECT
   t.title::text AS title,
   t.state::text AS state,
   t.state_at,
-  coalesce(stopped.bot_name, '')::text AS stopped_addressee
+  coalesce(stopped.bot_name, '')::text AS stopped_addressee,
+  coalesce(CASE WHEN t.pause_reason = 'held' THEN t.held_by END, pause.actor, '')::text AS pause_actor,
+  coalesce(CASE WHEN t.pause_reason = 'held' THEN 'Held' END, pause.reason, t.pause_reason, '')::text AS paused_because
 FROM task t
 LEFT JOIN LATERAL (
-  SELECT coalesce(nullif(br.name, ''), b.code, b.id)::text AS bot_name
+  SELECT coalesce(nullif(br.name, ''), b.code, 'Bot name unavailable')::text AS bot_name
   FROM question q
   JOIN bot b ON q.addressed_to = 'bot:' || b.id
   LEFT JOIN bot_revision br ON br.bot_id = b.id AND br.revision = b.revision
@@ -107,15 +69,32 @@ LEFT JOIN LATERAL (
   ORDER BY q.asked_at ASC, q.id ASC
   LIMIT 1
 ) stopped ON t.state = 'waiting'
+LEFT JOIN LATERAL (
+  SELECT coalesce(a.on_behalf_of, a.actor) AS actor, a.payload->>'reason' AS reason
+  FROM audit_log a
+  WHERE a.target = 'task:' || t.id AND a.field = 'pause'
+  ORDER BY a.seq DESC
+  LIMIT 1
+) pause ON t.state = 'paused'
 WHERE t.tombstoned_at IS NULL
   AND (NOT @scoped::boolean OR t.project_id = ANY(@projects::text[]) OR (@include_outside::boolean AND t.project_id IS NULL))
   AND NOT coalesce(t.project_id = ANY(@excluded::text[]), false)
   AND (NOT @exclude_outside::boolean OR t.project_id IS NOT NULL)
   AND (
-    (t.state = 'failed' AND NOT EXISTS (
-      SELECT 1 FROM task_delivery_result dr
-      WHERE dr.task_id = t.id AND dr.proof->>'delivered' = 'true'
-    ))
+    (t.state = 'failed' AND t.accepted_at IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM task_delivery_result dr
+        WHERE dr.task_id = t.id AND dr.project_id IS NOT DISTINCT FROM t.project_id
+          AND (dr.proof->>'delivered' = 'true' OR (
+            dr.proof->>'mergeSha' ~ '^[0-9a-f]{40}$'
+            AND pg_input_is_valid(dr.proof->>'mergedAt', 'timestamp with time zone')
+          ))
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM question triage
+        WHERE triage.task_id = t.id AND triage.tombstoned_at IS NULL
+          AND triage.data ? 'taskFailureTriage'
+      ))
     OR t.state = 'paused'
     OR (t.state = 'waiting' AND stopped.bot_name IS NOT NULL)
   )
