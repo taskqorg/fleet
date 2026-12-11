@@ -96,6 +96,7 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 		save(observedRepo(installed, closed))
 	}
 	var current *deliverySnapRepo
+	var previous map[int64]deliveryRevision
 	poll := func(observedHead string) {
 		t.Helper()
 		deliveryCIWorkerPassWithEvidence(e.ctx, e.app, fleetDeliveryRepo, []string{project}, nil, func(ctx context.Context, _, tool string, args map[string]string) ([]byte, error) {
@@ -120,7 +121,7 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 			}
 			*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
 			return jsonBytes(p), nil
-		}, current)
+		}, current, previous)
 	}
 	checkRecovery := func(wantHead string, cancelOnly bool) {
 		t.Helper()
@@ -235,5 +236,11 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 	current = &fresh
 	poll("closed") // The individual close arrives after the cached open list.
 	save(fresh)
+	register(409, "The superseded revision needs a matching open delivery observation")
+	previous = fresh.CI.Changes
+	stale := observedRepo(true, false)
+	current = &stale
+	poll("") // The same cached open list returns, and the individual read is denied.
+	save(stale)
 	register(409, "The superseded revision needs a matching open delivery observation")
 }

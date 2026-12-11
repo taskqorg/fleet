@@ -609,7 +609,11 @@ func deliveryPass(ctx context.Context, a *App) error {
 		r := &deliveryRepo{projects: t.projects, items: its, landing: l, delivered: merged, ci: facts, checkedAt: observedAt}
 		if recoveryRef == fleetDeliveryRepo {
 			evidence := snapshotDeliveryRepo(r)
-			deliveryCIWorkerPassWithEvidence(pollCtx, a, recoveryRef, t.projects, queue, readRecovery, &evidence)
+			var previous map[int64]deliveryRevision
+			if p := prev.repos[key]; p != nil {
+				previous = p.ci.Changes
+			}
+			deliveryCIWorkerPassWithEvidence(pollCtx, a, recoveryRef, t.projects, queue, readRecovery, &evidence, previous)
 		} else {
 			deliveryCIWorkerPass(pollCtx, a, recoveryRef, t.projects, queue, readRecovery)
 		}

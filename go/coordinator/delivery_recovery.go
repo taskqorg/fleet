@@ -180,10 +180,10 @@ func matchesLegacyRebaseFingerprint(fp, currentMergeState string) bool {
 type deliveryRecoveryRead func(context.Context, string, string, map[string]string) ([]byte, error)
 
 func deliveryCIWorkerPass(ctx context.Context, a *App, ref contract.RepoRef, projects []string, queue []int64, read deliveryRecoveryRead) {
-	deliveryCIWorkerPassWithEvidence(ctx, a, ref, projects, queue, read, nil)
+	deliveryCIWorkerPassWithEvidence(ctx, a, ref, projects, queue, read, nil, nil)
 }
 
-func deliveryCIWorkerPassWithEvidence(ctx context.Context, a *App, ref contract.RepoRef, projects []string, queue []int64, read deliveryRecoveryRead, evidence *deliverySnapRepo) {
+func deliveryCIWorkerPassWithEvidence(ctx context.Context, a *App, ref contract.RepoRef, projects []string, queue []int64, read deliveryRecoveryRead, evidence *deliverySnapRepo, previous map[int64]deliveryRevision) {
 	var workers []db.DeliveryCIWorkersRow
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
 		workers, err = q.db().DeliveryCIWorkers(q.ctx(), db.DeliveryCIWorkersParams{
@@ -209,6 +209,15 @@ func deliveryCIWorkerPassWithEvidence(ctx context.Context, a *App, ref contract.
 	for _, worker := range workers {
 		tid := deref(worker.TaskID)
 		latestChange := worker.Number == newestChange[tid].Number
+		if evidence != nil {
+			number := workerNumber(worker.Number)
+			closure := previous[number]
+			// An omitted or reused list observation cannot remove a known closure.
+			// Carry only closures for active managed requests.
+			if closure.Closed && !closure.ObservedAt.IsZero() && !closure.ObservedAt.Before(evidence.CI.Changes[number].ObservedAt) {
+				evidence.CI.Changes[number] = closure
+			}
+		}
 		target := deliveryRecoveryTarget{ref: ref, worker: worker, sole: changes[tid] == 1, latestChange: latestChange, evidence: evidence}
 		var err error
 		switch {
