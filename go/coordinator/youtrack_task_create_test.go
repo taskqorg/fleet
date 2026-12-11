@@ -109,7 +109,7 @@ func TestYoutrackTaskCreateAndAcceptancePostgres(t *testing.T) {
 	rollback := errors.New("intentional rollback")
 	accept := func(task string, after error) error {
 		return e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-			if err := acceptTaskResult(q, task, testOwnerEmail, nil); err != nil {
+			if err := acceptTaskResult(q, task, testOwnerEmail, nil, acceptanceBasis{}); err != nil {
 				return err
 			}
 			return after

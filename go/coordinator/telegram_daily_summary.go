@@ -326,7 +326,7 @@ func formatDailySummaryTelegram(summary contract.DailySummaryViewReply, slot str
 }
 
 func dailySummaryHasDetails(s contract.DailySummaryViewReply) bool {
-	return len(s.OwnerActions) > 0 || len(s.Degraded) > 0 || s.Delivered.Count > 0 || len(s.LostOrStopped) > 0
+	return s.InformationCount != nil && *s.InformationCount > 0 || len(s.OwnerActions) > 0 || len(s.Degraded) > 0 || s.Delivered.Count > 0 || len(s.LostOrStopped) > 0
 }
 
 func dailySummaryAbsoluteHref(href string) string {
@@ -398,6 +398,9 @@ func dailySummaryHTML(s contract.DailySummaryViewReply) string {
 		}
 		blocks = append(blocks, strings.Join(lines, "\n"))
 	}
+	if count := s.InformationCount; count != nil && *count > 0 {
+		blocks = append(blocks, fmt.Sprintf("<b>Task updates · %d</b>", *count))
+	}
 	return strings.Join(blocks, "\n\n")
 }
 
@@ -459,6 +462,9 @@ func dailySummaryPlain(s contract.DailySummaryViewReply) string {
 			lines = append(lines, item.Title+" · "+item.Reason)
 		}
 		blocks = append(blocks, strings.Join(lines, "\n"))
+	}
+	if count := s.InformationCount; count != nil && *count > 0 {
+		blocks = append(blocks, fmt.Sprintf("Task updates · %d", *count))
 	}
 	return strings.Join(blocks, "\n\n")
 }

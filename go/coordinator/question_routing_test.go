@@ -271,7 +271,10 @@ func TestTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 				if tc.name == "technical_owner" {
 					// Model the stored route after the PM and director response windows expire.
 					holder = testOwnerEmail
-					lifecycleSQL(t, e, `UPDATE question SET addressed_to=$2 WHERE id=$1`, reply.Id, holder)
+					if _, err := e.ownerStore.pool.Exec(e.ctx, `UPDATE question SET addressed_to=$2 WHERE id=$1`, reply.Id, holder); pgCode(err) != "23514" {
+						t.Fatalf("owner reassignment of a technical question returned %v", err)
+					}
+					legacyTechnicalRoute(t, e, `UPDATE question SET addressed_to=$2 WHERE id=$1`, reply.Id, holder)
 					operation = "questions_answer"
 				}
 				for range 2 {
@@ -533,7 +536,7 @@ func TestDeliveryTaskBlockerRoutesAndContinuesOnce(t *testing.T) {
 						if name == "delivery tie with withdrawn question" {
 							e.opInto(t, "questions_withdraw", doc{"ids": []string{reply.Id}, "reason": "Invented withdrawal"}, e.ownerHeaders(), &contract.QuestionsWithdrawReply{})
 						} else {
-							lifecycleSQL(t, e, `UPDATE question SET addressed_to=$2 WHERE id=$1`, reply.Id, testOwnerEmail)
+							legacyTechnicalRoute(t, e, `UPDATE question SET addressed_to=$2 WHERE id=$1`, reply.Id, testOwnerEmail)
 						}
 						promote(olderWork)
 						var cancelled bool

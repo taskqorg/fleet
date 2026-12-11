@@ -81,10 +81,7 @@ WHERE a.target LIKE 'publishing:%'
   );
 
 -- name: TaskReviewConvergenceQuestion :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options,
-       asked_by, asked_at, answer, answered_by, answered_at, state, updated_at,
-       data, seq, cause, addressed_to, request_id, code, tombstoned_at
-FROM question
+SELECT * FROM question
 WHERE task_id = sqlc.arg(task_id)::text
   AND kind = 'operator_decision'
   AND state IN ('open', 'answered', 'withdrawn')
@@ -94,10 +91,7 @@ ORDER BY asked_at DESC, id DESC
 LIMIT 1;
 
 -- name: TaskReviewConvergenceQuestionLocked :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options,
-       asked_by, asked_at, answer, answered_by, answered_at, state, updated_at,
-       data, seq, cause, addressed_to, request_id, code, tombstoned_at
-FROM question
+SELECT * FROM question
 WHERE task_id = sqlc.arg(task_id)::text
   AND kind = 'operator_decision'
   AND state IN ('open', 'answered', 'withdrawn')
@@ -115,10 +109,7 @@ SET text = sqlc.arg(text)::text,
 WHERE id = sqlc.arg(id)::text AND state = 'open';
 
 -- name: ReviewConvergenceQuestionByCloseRequest :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options,
-       asked_by, asked_at, answer, answered_by, answered_at, state, updated_at,
-       data, seq, cause, addressed_to, request_id, code, tombstoned_at
-FROM question
+SELECT * FROM question
 WHERE kind = 'operator_decision'
   AND tombstoned_at IS NULL
   AND data->'reviewConvergence'->>'closeRequestId' = sqlc.arg(close_request_id)::text

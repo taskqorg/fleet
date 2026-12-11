@@ -1,0 +1,249 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+)
+
+type deliveredTaskResult struct {
+	questionData
+	ResultID    string    `json:"resultId"`
+	ExecutionID string    `json:"executionId"`
+	OfferedBy   string    `json:"offeredBy"`
+	Summary     string    `json:"summary"`
+	At          time.Time `json:"at"`
+}
+
+type acceptanceBasis struct {
+	delivery  *deliveryMergedPR
+	policy    string
+	liveCheck string
+}
+
+func (b acceptanceBasis) record(q *Request, by string) contract.TaskAcceptanceEvidence {
+	person := q != nil && q.person != nil && q.agent == "" && !q.person.machine() && by == q.person.Email
+	out := contract.TaskAcceptanceEvidence{Actor: by, Checked: []string{}}
+	if b.delivery != nil {
+		p := b.delivery
+		fact := fmt.Sprintf("delivery proof for %s #%d (%s)", p.Repo, p.Number, p.Stage)
+		if p.Release != "" {
+			fact += ", release " + p.Release
+		}
+		out.Checked = append(out.Checked, fact)
+	}
+	if b.liveCheck != "" {
+		out.Checked = append(out.Checked, "live check "+b.liveCheck)
+	}
+	if b.policy != "" {
+		out.Checked = append(out.Checked, "policy "+b.policy)
+	}
+	if len(out.Checked) == 0 {
+		out.Checked = append(out.Checked, "nothing")
+	}
+	if !person {
+		out.AutomaticBy = strPtr(firstString(b.policy, by))
+	}
+	return out
+}
+
+func taskAcceptanceEvidenceFor(t db.Task) *contract.TaskAcceptanceEvidence {
+	var out contract.TaskAcceptanceEvidence
+	if json.Unmarshal(t.AcceptanceEvidence, &out) == nil && out.Actor != "" {
+		return &out
+	}
+	by := deref(t.AcceptedBy)
+	if by == "" {
+		return nil
+	}
+	out = contract.TaskAcceptanceEvidence{Actor: by, Checked: []string{"unknown (legacy record)"}}
+	if strings.HasPrefix(by, "fleet") || strings.HasPrefix(by, "bot:") || strings.HasPrefix(by, "execution:") || !strings.Contains(by, "@") {
+		out.AutomaticBy = strPtr(by)
+	}
+	return &out
+}
+
+func deliveredTaskResultOf(t db.Task) (deliveredTaskResult, bool) {
+	var offer deliveredTaskResult
+	err := json.Unmarshal(t.DeliveredResult, &offer)
+	return offer, err == nil && offer.ResultID != ""
+}
+
+func maySettleDeliveredResult(q *Request, t db.Task) bool {
+	return q.person != nil && !isViewer(q.person) && mayAccessProjectID(q.person, deref(t.ProjectID)) &&
+		checkHumanAcceptance(q, t, q.person.Email, true) == nil
+}
+
+func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult {
+	offer, ok := deliveredTaskResultOf(t)
+	if !ok || deref(t.WaitReason) != deliveredResult {
+		return nil
+	}
+	return &contract.TaskDeliveredResult{
+		ResultId: offer.ResultID, ExecutionId: strPtr(offer.ExecutionID), At: timeText(offer.At), Summary: offer.Summary,
+		ArtifactIds: append([]string{}, offer.ArtifactIds...), CanSettle: maySettleDeliveredResult(q, t),
+	}
+}
+
+func retainDeliveredResult(q *Request, taskID, executionID, summary, askedBy string, raw json.RawMessage, legacy []db.TaskOpenAcceptancesRow) error {
+	t, err := taskLoad(q, taskID)
+	if err != nil {
+		return err
+	}
+	var data questionData
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return err
+	}
+	before, exists := deliveredTaskResultOf(t)
+	if exists && before.EarlierResult {
+		return nil
+	}
+	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), taskID)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(rejected, func(r db.TaskDeliveryRejectionsRow) bool { return r.ExecutionID == executionID }) {
+		return fail(409, "The selected result was previously reopened")
+	}
+	offer := deliveredTaskResult{questionData: data, ResultID: newID(), ExecutionID: executionID,
+		OfferedBy: askedBy, Summary: summary, At: time.Now().UTC()}
+	if exists && before.ExecutionID == executionID && string(jsonBytes(before.questionData)) == string(jsonBytes(data)) {
+		offer = before
+	} else if err := q.db().TaskSetDeliveredResult(q.ctx(), db.TaskSetDeliveredResultParams{ID: taskID, Result: jsonBytes(offer)}); err != nil {
+		return err
+	}
+	for _, old := range legacy {
+		if err := withdrawLifecycleDecision(q, old.ID, t.ProjectID, "result moved to Delivered"); err != nil {
+			return err
+		}
+	}
+	if deref(t.WaitReason) != deliveredResult {
+		if _, err := taskTransition(q, taskID, "blocked", deliveredResult); err != nil {
+			return err
+		}
+		_, err := unscoped(q, func() (struct{}, error) { return struct{}{}, wakeBlocker(q, taskID) })
+		return err
+	}
+	return nil
+}
+
+func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reopen bool) (contract.TaskDetail, error) {
+	var empty contract.TaskDetail
+	if !idOK(r.TaskId) {
+		return empty, fail(400, "Expected taskId")
+	}
+	if err := q.db().TaskLifecycleLock(q.ctx(), r.TaskId); err != nil {
+		return empty, err
+	}
+	t, err := taskLoad(q, r.TaskId)
+	if err != nil {
+		return empty, err
+	}
+	if !maySettleDeliveredResult(q, t) {
+		return empty, fail(403, "A human task operator must settle the delivered result")
+	}
+	offer, ok := deliveredTaskResultOf(t)
+	if !ok || offer.ResultID != r.ResultId || t.State != db.TaskStateWaiting || deref(t.WaitReason) != deliveredResult {
+		return empty, fail(409, "The delivered result changed. Refresh the task.")
+	}
+	if reopen {
+		if err := audit(q, "task:"+t.ID, "result_reopened", nil, offer, auditExtra{ProjectID: t.ProjectID}); err != nil {
+			return empty, err
+		}
+		if err := q.db().TaskSetDeliveredResult(q.ctx(), db.TaskSetDeliveredResultParams{ID: t.ID}); err != nil {
+			return empty, err
+		}
+		if _, err := taskTransition(q, t.ID, "blocked", awaitingRecovery); err != nil {
+			return empty, err
+		}
+		return taskDetail(q, t.ID)
+	}
+	pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
+	if err != nil {
+		return empty, err
+	}
+	selected, err := eligibleOfferedTaskResult(q, t.ID, "", offer.questionData, pending, offer.OfferedBy)
+	if err != nil {
+		return empty, err
+	}
+	if selected.id != offer.ExecutionID || !selected.matches(offer.ArtifactIds) {
+		return empty, fail(409, "The delivered result no longer matches eligible evidence")
+	}
+	ids := offer.ArtifactIds
+	if r.ArtifactIds != nil {
+		ids = r.ArtifactIds
+		if !selected.matches(ids) || slices.ContainsFunc(ids, func(id string) bool { return !slices.Contains(offer.ArtifactIds, id) }) {
+			return empty, fail(409, "Acceptance must select offered originals and retain required artifacts")
+		}
+	}
+	basis, err := checkedAcceptanceBasis(q, t, offer.Delivery, "", offer.FailedCheckExecutionID != "")
+	if err != nil {
+		return empty, err
+	}
+	if err := acceptTaskResult(q, t.ID, q.person.Email, ids, basis); err != nil {
+		return empty, err
+	}
+	return taskDetail(q, t.ID)
+}
+
+func checkedAcceptanceBasis(q *Request, t db.Task, pr *deliveryMergedPR, policy string, gap bool) (acceptanceBasis, error) {
+	basis := acceptanceBasis{delivery: pr, policy: policy}
+	if pr == nil || gap {
+		return basis, nil
+	}
+	key, err := taskLiveCheck(t)
+	if err != nil || key == "" {
+		return basis, err
+	}
+	ok, err := taskDeliveryVerified(q, t, key, *pr)
+	if ok {
+		basis.liveCheck = key
+	}
+	return basis, err
+}
+
+func isEvidenceOnlyResult(t db.Task) bool {
+	req, err := taskAcceptancePolicy(t)
+	return err == nil && !taskRequiresHuman(t) && (req.AutoAccept == nil || *req.AutoAccept) &&
+		!taskRequiresPR(t, req) && req.LiveCheck == nil &&
+		!needsDesignSelection(t) && !minorUITask(t) &&
+		(req.ResultOnly || strings.TrimSpace(deref(t.ResultDestination)) != "")
+}
+
+// Convert valid pre-cutover cards through the same result checks and audited
+// withdrawal as fresh delivery. Leave active work and genuine blockers alone.
+func adoptLegacyDeliveredResult(q *Request, t db.Task) (bool, error) {
+	if t.State != db.TaskStateInProgress && !taskCanReviewResult(t) {
+		return false, nil
+	}
+	open, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
+	if err != nil || len(open) == 0 {
+		return false, err
+	}
+	for _, row := range open {
+		question, err := q.db().TaskQuestion(q.ctx(), row.ID)
+		if err != nil {
+			return false, err
+		}
+		var data questionData
+		if json.Unmarshal(row.Data, &data) != nil {
+			continue
+		}
+		result, err := answerableOffer(q, question, data)
+		var conflict *HTTPError
+		if errors.As(err, &conflict) && conflict.Code == 409 {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		return true, retainDeliveredResult(q, t.ID, result.id, question.Text, deref(row.AskedBy), row.Data, open)
+	}
+	return false, nil
+}

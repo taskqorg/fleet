@@ -888,26 +888,23 @@ func init() {
 			return v, err
 		}
 		v.Text, v.Options, v.OwnerAction = ask.Text, tgChoices(ask.Options), r.OwnerAction
-		if holder != "" {
+		if holder != "" && ask.AddressedTo == nil {
 			if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: holder, ID: ask.ID}); err != nil {
 				return v, err
 			}
 		}
-		if holder != "" || r.Blocker != nil {
-			row, err := q.db().TaskQuestion(q.ctx(), ask.ID)
-			if err != nil {
-				return v, err
-			}
-			v.Code, v.Choice, v.AddressedTo = row.Code, r.Choice, row.AddressedTo
-			if deref(r.Blocker) == "technical" {
-				err = wakeTaskBlockerPM(q, strings.TrimPrefix(holder, "bot:"), row)
-			}
-			return v, err
-		}
-		if parentBotID != "" {
+		if parentBotID != "" && holder == "" {
 			if err := q.db().AddressQuestion(q.ctx(), db.AddressQuestionParams{Holder: "bot:" + parentBotID, ID: ask.ID}); err != nil {
 				return v, err
 			}
+		}
+		row, err := q.db().TaskQuestion(q.ctx(), ask.ID)
+		if err != nil {
+			return v, err
+		}
+		v.Code, v.Choice, v.AddressedTo, v.Class = row.Code, r.Choice, row.AddressedTo, strPtr(row.Class)
+		if deref(r.Blocker) == "technical" {
+			return v, wakeTaskBlockerPM(q, strings.TrimPrefix(holder, "bot:"), row)
 		}
 		return v, nil
 	})
@@ -1231,7 +1228,7 @@ func catalogueHead(q *Request) (rawObject, error) {
 // its time and its author only once answered.
 func projectQuestionOf(x db.Question) contract.ProjectQuestion {
 	ms := func(t time.Time) int64 { return int64(math.Round(float64(t.UnixMicro()) / 1000)) }
-	v := contract.ProjectQuestion{Id: x.ID, ProjectId: deref(x.ProjectID), RequestId: deref(x.RequestID), Text: x.Text, State: string(x.State),
+	v := contract.ProjectQuestion{Id: x.ID, Class: strPtr(x.Class), ProjectId: deref(x.ProjectID), RequestId: deref(x.RequestID), Text: x.Text, State: string(x.State),
 		CreatedAt: ms(x.AskedAt), Actor: deref(x.AskedBy), AddressedTo: x.AddressedTo, Options: tgChoices(x.Options), OwnerAction: ownerActionOf(x.Options)}
 	var data productChoiceData
 	if json.Unmarshal(x.Data, &data) == nil && data.Choice != nil {

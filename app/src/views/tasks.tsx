@@ -130,8 +130,8 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
           const unconfirmed = createMemo(() => isUnconfirmedActiveTask(t()));
           return (
             <Show when={taskOutcomeDisplay(t().outcome)} fallback={
-              <StateBadge family="task" state={t().pauseReason === 'held' ? 'held' : t().state}
-                reason={t().waitReason ?? undefined} unconfirmed={unconfirmed()}
+              <StateBadge family="task" state={t().waitReason === 'delivered' ? 'completed' : t().pauseReason === 'held' ? 'held' : t().state}
+                label={t().waitReason === 'delivered' ? 'Delivered' : undefined} reason={t().waitReason === 'delivered' ? undefined : t().waitReason ?? undefined} unconfirmed={unconfirmed()}
                 lastSeen={unconfirmed() ? (ms(t().activeLastSeenAt) ?? undefined) : undefined} compact />
             }>
               {display => <StateBadge family="life" state={display().indicator} label={display().label}
@@ -380,6 +380,19 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
     finally { setBusy(null); setConfirming(false); }
   };
 
+  const settleResult = async (action: 'task_accept' | 'task_reopen', resultId: string) => {
+    setBusy(action);
+    setFailure(null);
+    try {
+      await op(action, { taskId: props.id, resultId });
+      tDoc.reload();
+    } catch (e) {
+      setFailure(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const t = createMemo(() => tDoc.status === 403 || tDoc.status === 404 ? undefined : tDoc.data);
   const display = () => taskOutcomeDisplay(t()?.outcome);
   const lifecycle = () => t()!.pauseReason === 'held' ? 'held' : t()!.state;
@@ -396,7 +409,8 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
         }))
       : [];
   });
-  const openQs = createMemo(() => (t()?.questions ?? []).filter(q => q.state === 'open'));
+  const openQs = createMemo(() => (t()?.questions ?? []).filter(q => q.state === 'open' && q.class !== 'information'));
+  const information = createMemo(() => (t()?.questions ?? []).filter(q => q.class === 'information' && q.kind !== 'acceptance'));
   const nodes = createMemo<TreeNode[]>(() => buildExecTree(t()?.executions ?? []));
   const openableRuns = createMemo(() => new Map(t()?.executions
     .filter(e => e.kind === 'agent_run' || e.kind === 'host_job').map(e => [e.id, e])));
@@ -474,6 +488,30 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             );
           }}
         </For>
+        <Show when={information().length}>
+          <DetailSection title="Task updates">
+            <ul><For each={information()} keyed={q => q.id}>{q => <li><Markdown text={q().text} /></li>}</For></ul>
+          </DetailSection>
+        </Show>
+        <Show when={task().deliveredResult}>{offer =>
+          <DetailSection title="Delivered result">
+            <Markdown text={offer().summary} />
+            <For each={offer().artifactIds}>{id => <EntityCode id={id} kind="result" form="full" />}</For>
+            <Show when={offer().canSettle}>
+              <div class="row">
+                <Button label="Accept" busy={busy() === 'task_accept'} disabledReason={busy() || off() ? 'Action unavailable' : undefined} onClick={() => settleResult('task_accept', offer().resultId)} />
+                <Button label="Reopen" busy={busy() === 'task_reopen'} disabledReason={busy() || off() ? 'Action unavailable' : undefined} onClick={() => settleResult('task_reopen', offer().resultId)} />
+              </div>
+            </Show>
+          </DetailSection>
+        }</Show>
+        <Show when={task().acceptanceEvidence}>{record =>
+          <DetailSection title="Acceptance">
+            <p>{record().automaticBy
+              ? `accepted automatically by ${record().automaticBy}: checked ${record().checked.join(', ')}`
+              : `Accepted by ${actor(record().actor) || record().actor}: checked ${record().checked.join(', ')}`}</p>
+          </DetailSection>
+        }</Show>
         <Show when={result()}>{linked =>
           <DetailSection title="Linked deliverable">
             <EntityCode id={linked().artifactId ?? linked().id} kind="result" form="full"
@@ -571,7 +609,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
           <Show when={failure()}>{f => <ErrorBanner text={f()} />}</Show>
           <h2 class="detail-title">{t()!.title}<EntityCode code={t()!.code} id={t()!.id} kind="task" form="code" /></h2>
           <div class="state-line">
-            <Show when={display()} fallback={<StateBadge family="task" state={lifecycle()} unconfirmed={unconfirmed()} reason={t()!.waitReason ?? undefined} />}>
+            <Show when={display()} fallback={<StateBadge family="task" state={t()!.deliveredResult ? 'completed' : lifecycle()} label={t()!.deliveredResult ? 'Delivered' : undefined} unconfirmed={unconfirmed()} reason={t()!.deliveredResult ? undefined : t()!.waitReason ?? undefined} />}>
               {state => <StateBadge family="life" state={state().indicator} label={state().label} unconfirmed={unconfirmed()} reason={t()!.outcome?.reason} />}
             </Show>
             <Show when={t()!.pauseReason === 'held' && t()!.heldByName}>{who => <span class="muted">by {who()}</span>}</Show>

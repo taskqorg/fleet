@@ -18,13 +18,15 @@ WHERE id = $1;
 SELECT state FROM task WHERE id=$1 FOR SHARE;
 
 -- name: TaskHasOpenBlockingQuestion :one
-SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND kind IN ('operator_decision','agent_question','secret'))::boolean;
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND kind IN ('operator_decision','agent_question','secret')
+ AND (class <> 'information' OR addressed_to LIKE 'bot:%'))::boolean;
 
 -- name: TaskHasOpenBlockingQuestionExcept :one
-SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND id <> $2 AND kind IN ('operator_decision','agent_question','secret'))::boolean;
+SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open' AND id <> $2 AND kind IN ('operator_decision','agent_question','secret')
+ AND (class <> 'information' OR addressed_to LIKE 'bot:%'))::boolean;
 
 -- name: TaskHasOpenDependency :one
-SELECT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1 AND d.kind='blocks' AND t.state IS DISTINCT FROM 'completed')::boolean;
+SELECT EXISTS (SELECT 1 FROM task_dependency d LEFT JOIN task t ON t.id=d.depends_on_task_id WHERE d.task_id=$1 AND d.kind='blocks' AND NOT task_result_ready(t.state, t.wait_reason))::boolean;
 
 -- name: TaskHasStartedExecution :one
 SELECT EXISTS (SELECT 1 FROM execution WHERE task_id=$1 AND state<>'preparing')::boolean;
@@ -87,9 +89,9 @@ UPDATE task SET directed_by= @directed_by,taken_from=sqlc.narg(taken_from),updat
 SELECT task_id,project_id,session_id FROM execution WHERE id=$1;
 
 -- name: TaskQuestionInsert :exec
-INSERT INTO question(id,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,request_id,data)
+INSERT INTO question(id,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,request_id,data,addressed_to)
 VALUES( @id, @kind,sqlc.narg(project_id),sqlc.narg(task_id),sqlc.narg(execution_id),sqlc.narg(session_id), @text,sqlc.narg(options),
- sqlc.narg(asked_by),coalesce(sqlc.narg(asked_at)::timestamptz,now()),sqlc.narg(request_id), @data);
+ sqlc.narg(asked_by),coalesce(sqlc.narg(asked_at)::timestamptz,now()),sqlc.narg(request_id), @data, sqlc.narg(addressed_to));
 
 -- name: TaskOpenAcceptances :many
 SELECT id,execution_id,asked_by,data FROM question WHERE task_id=$1 AND kind='acceptance' AND state='open'
@@ -131,7 +133,8 @@ FROM task t LEFT JOIN LATERAL (SELECT x.id, x.state, x.session_id FROM execution
  WHERE x.task_id=t.id AND x.kind NOT IN ('pipeline_step','child_agent','tool_run') AND x.tombstoned_at IS NULL
  AND task_primary_attempt(x) ORDER BY x.seq DESC LIMIT 1) l ON true
 WHERE t.id=$1 AND (t.state='in_progress' OR (t.state='waiting' AND t.wait_reason IN ('awaiting result','awaiting recovery')))
-AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open')
+AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.state='open'
+ AND (qq.kind='acceptance' OR qq.class <> 'information' OR qq.addressed_to LIKE 'bot:%'))
 AND NOT EXISTS (SELECT 1 FROM question qq WHERE qq.task_id=t.id AND qq.kind='acceptance'
  AND qq.state='answered' AND qq.answer='rejected' AND qq.execution_id IS NOT DISTINCT FROM l.id);
 
@@ -287,7 +290,10 @@ SELECT * FROM question WHERE id=$1 FOR UPDATE;
 SELECT task_recovery_offer_retired(sqlc.arg(offer_id)::text)::boolean AS retired;
 
 -- name: TaskAccept :exec
-UPDATE task SET accepted_by= @accepted_by,accepted_at=now(),accepted_artifact_ids= @artifact_ids::text[] WHERE id= @id;
+UPDATE task SET accepted_by= @accepted_by,accepted_at=now(),accepted_artifact_ids= @artifact_ids::text[], acceptance_evidence = @evidence::jsonb, delivered_result=NULL WHERE id= @id;
+
+-- name: TaskSetDeliveredResult :exec
+UPDATE task SET delivered_result=sqlc.narg(result)::jsonb,updated_at=now() WHERE id = @id;
 
 -- name: QuestionSetReworkNote :exec
 UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb(@note::text)) WHERE id = @id AND state='open';
@@ -295,7 +301,7 @@ UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb(@note::text)) WH
 -- name: TaskQuestions :many
 -- Question rows (questions_list): each filter optional; projects keeps those projects (projects_null: and questions
 -- outside projects), excluded leaves those out (exclude_null: and questions outside projects).
-SELECT id,code,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,state::text AS state,
+SELECT id,code,kind,class,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,state::text AS state,
  (data->'artifactIds')::jsonb AS artifact_ids,(data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to,coalesce(data->>'unansweredReason','')::text AS unanswered_reason,
  (CASE WHEN state='open' AND asked_by='fleet:recovery' THEN task_recovery_offer_retired(id) ELSE false END)::boolean AS retired_recovery_offer,
  CASE WHEN data ?| ARRAY['productChoice','designOffer'] THEN jsonb_build_object('productChoice', data->'productChoice', 'designOffer', data->'designOffer', 'inboxPresentation', data->'inboxPresentation', 'inboxRecommendation', data->'inboxRecommendation', 'samePicturesAs', data->'samePicturesAs') END::jsonb AS choice_data
@@ -313,6 +319,7 @@ WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
  AND NOT coalesce(project_id = ANY(sqlc.narg(excluded)::text[]), false) AND (NOT @exclude_null::boolean OR project_id IS NOT NULL)
  AND (NOT @people_only::boolean OR (
   coalesce(addressed_to, '') NOT LIKE 'bot:%'
+  AND class IN ('owner_action', 'owner_decision')
   AND (@include_failure_triage::boolean OR NOT (data ? 'taskFailureTriage'))
   AND (task_id IS NULL OR task_recovery_question_cause(kind::text, asked_by, data) IS NULL)
  ))
@@ -604,7 +611,11 @@ ORDER BY seq DESC;
 -- name: TaskDeliveryRejections :many
 SELECT coalesce(execution_id,'')::text AS execution_id,data,answered_at
 FROM question
-WHERE task_id=$1 AND kind='acceptance' AND state='answered' AND answer='rejected';
+WHERE task_id=sqlc.arg(task_id)::text AND kind='acceptance' AND state='answered' AND answer='rejected'
+UNION ALL
+SELECT coalesce(value->>'executionId','')::text AS execution_id,value AS data,at AS answered_at
+FROM audit_log
+WHERE target='task:'||sqlc.arg(task_id)::text AND field='result_reopened';
 
 -- name: TaskStoredArtifactNames :many
 SELECT coalesce(legacy_id,id)::text AS id,name

@@ -1077,11 +1077,9 @@ func TestTaskRetryWithRevokedSessionDirector(t *testing.T) {
 	answer(blocked.Id, idleOfferRetainedResult)
 	answer(blocked.Id, idleOfferRetainedResult)
 	reconcile()
-	offer := openQuestion("acceptance")
-	var artifacts []string
-	if err := json.Unmarshal(offer.ArtifactIds, &artifacts); err != nil || deref(offer.ExecutionId) != run ||
-		!slices.Equal(artifacts, []string{artifactID}) {
-		t.Fatalf("offer must identify the exact retained result: %+v, %v", offer, err)
+	offer := deliveredResultFixture(t, e, taskID)
+	if offer == nil || deref(offer.ExecutionId) != run || !slices.Equal(offer.ArtifactIds, []string{artifactID}) {
+		t.Fatalf("offer must identify the exact retained result: %+v", offer)
 	}
 	var generation, turns, runs, decisions int
 	var acceptedAt *time.Time
@@ -1697,9 +1695,12 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 		lifecycleTask(t, e, acceptTaskID, acceptSession, acceptRun, "succeeded")
 		lifecycleSQL(t, e, `UPDATE execution SET data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, acceptRun)
 		h := e.ownerHeaders()
-		var acceptance contract.QuestionRow
+		var acceptance contract.TaskDetail
 		e.opInto(t, "task_request_acceptance", doc{"taskId": acceptTaskID}, h, &acceptance)
-		human := []string{acceptance.Id}
+		if acceptance.DeliveredResult == nil {
+			t.Fatal("external result missing from the task")
+		}
+		var human []string
 		for _, decision := range []string{"product", "only-you", "authority"} {
 			id := newID()
 			human = append(human, id)
@@ -2126,22 +2127,20 @@ func TestTaskAcceptanceReconcilesAncillaryOffer(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,execution_id,asked_by,text,data)
 		VALUES($1,'acceptance',$2,$3,'fleet','Accept the diagnostic',jsonb_build_object('artifactIds',jsonb_build_array($4::text)))`,
 		directStale, taskID, step, diagnostic)
-	var first, repeated contract.QuestionRow
-	for _, out := range []*contract.QuestionRow{&first, &repeated} {
+	var first, repeated contract.TaskDetail
+	for _, out := range []*contract.TaskDetail{&first, &repeated} {
 		e.opInto(t, "task_request_acceptance", doc{"taskId": taskID}, e.ownerHeaders(), out)
 	}
-	if first.Id != repeated.Id {
-		t.Fatalf("direct request replay created a second offer: %s, %s", first.Id, repeated.Id)
+	if first.DeliveredResult == nil || repeated.DeliveredResult == nil || first.DeliveredResult.ResultId != repeated.DeliveredResult.ResultId {
+		t.Fatalf("direct request replay changed the retained offer: %+v, %+v", first.DeliveredResult, repeated.DeliveredResult)
 	}
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT q.state,
 		(SELECT count(*) FROM audit_log WHERE target='question:'||q.id AND value='"withdrawn"')
 		FROM question q WHERE q.id=$1`, directStale).Scan(&state, &auditRows); err != nil || state != "withdrawn" || auditRows != 1 {
 		t.Fatalf("direct request withdrawal: state=%s audit=%d err=%v", state, auditRows, err)
 	}
-	var questions contract.QuestionsListReply
-	e.opInto(t, "questions_list", doc{"taskId": taskID, "state": "open", "kind": "acceptance"}, e.ownerHeaders(), &questions)
-	if len(questions.Questions) != 1 || deref(questions.Questions[0].ExecutionId) != delivery || !slices.Equal(jsonStrings(questions.Questions[0].ArtifactIds), []string{artifact}) {
-		t.Fatalf("expected the delivered result, got %+v", questions.Questions)
+	if result := repeated.DeliveredResult; deref(result.ExecutionId) != delivery || !slices.Equal(result.ArtifactIds, []string{artifact}) {
+		t.Fatalf("expected the delivered result, got %+v", result)
 	}
 }
 
@@ -2158,24 +2157,22 @@ func TestTaskAcceptanceOffersDirectorStartedWorker(t *testing.T) {
 	lifecycleSQL(t, e, `UPDATE execution SET parent_execution_id=$2,data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, worker, botRun)
 	lifecycleSQL(t, e, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,task_id,execution_id,state)
 		VALUES($1,'prod','delivery',1,'text/plain','delivery.txt',$2,$3,'stored')`, artifact, taskID, worker)
-	offered := func() []contract.QuestionRow {
+	offered := func() *contract.TaskDeliveredResult {
 		t.Helper()
 		if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
 			t.Fatal(err)
 		}
 		runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
-		var questions contract.QuestionsListReply
-		e.opInto(t, "questions_list", doc{"taskId": taskID, "state": "open", "kind": "acceptance"}, e.ownerHeaders(), &questions)
-		return questions.Questions
+		return deliveredResultFixture(t, e, taskID)
 	}
 	automatic := offered()
-	if len(automatic) != 1 || deref(automatic[0].ExecutionId) != worker {
+	if automatic == nil || deref(automatic.ExecutionId) != worker {
 		t.Fatalf("expected the automatic offer of the worker result, got %+v", automatic)
 	}
-	var direct contract.QuestionRow
+	var direct contract.TaskDetail
 	e.opInto(t, "task_request_acceptance", doc{"taskId": taskID}, e.ownerHeaders(), &direct)
-	if direct.Id != automatic[0].Id {
-		t.Fatalf("direct request did not return the worker offer: %s, %s", direct.Id, automatic[0].Id)
+	if direct.DeliveredResult == nil || direct.DeliveredResult.ResultId != automatic.ResultId {
+		t.Fatalf("direct request did not return the worker offer: %+v", direct.DeliveredResult)
 	}
 
 	// The worker's own child session carries the task and a later successful report; it is not the task result.
@@ -2186,7 +2183,7 @@ func TestTaskAcceptanceOffersDirectorStartedWorker(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,execution_id,asked_by,text,data)
 		VALUES($1,'acceptance',$2,$3,'fleet','Accept the review','{}')`, childOffer, taskID, child)
 	remaining := offered()
-	if len(remaining) != 1 || remaining[0].Id != direct.Id {
+	if remaining == nil || remaining.ResultId != automatic.ResultId {
 		t.Fatalf("expected only the worker offer, got %+v", remaining)
 	}
 	var state string
@@ -2241,23 +2238,21 @@ func TestTaskAcceptancePrimaryPipelineResult(t *testing.T) {
 				t.Fatal(err)
 			}
 			runLifecycleWake(t, e, "task:"+task, time.Now().Add(time.Second))
-			var questions contract.QuestionsListReply
-			e.opInto(t, "questions_list", doc{"taskId": task, "state": "open", "kind": "acceptance"}, e.ownerHeaders(), &questions)
+			offer := deliveredResultFixture(t, e, task)
 			if tc.name != "verified result" {
-				if len(questions.Questions) != 0 {
-					t.Fatalf("ineligible pipeline offered: %+v", questions.Questions)
+				if offer != nil {
+					t.Fatalf("ineligible pipeline offered: %+v", offer)
 				}
 				return
 			}
-			if len(questions.Questions) != 1 || deref(questions.Questions[0].ExecutionId) != pipeline || !slices.Equal(jsonStrings(questions.Questions[0].ArtifactIds), []string{artifact}) {
-				t.Fatalf("expected only the pipeline's canonical result, got %+v", questions.Questions)
+			if offer == nil || deref(offer.ExecutionId) != pipeline || !slices.Equal(offer.ArtifactIds, []string{artifact}) {
+				t.Fatalf("expected only the pipeline's canonical result, got %+v", offer)
 			}
-			qid := questions.Questions[0].Id
-			status, _ := e.callJSON(t, "POST", "/api/ops/questions_answer", doc{"questionId": qid, "answer": "accepted", "artifactIds": []string{}}, e.ownerHeaders())
+			status, _ := e.callJSON(t, "POST", "/api/ops/task_accept", doc{"taskId": task, "resultId": offer.ResultId, "artifactIds": []string{}}, e.ownerHeaders())
 			if status != 409 {
 				t.Fatalf("acceptance without the canonical artifact returned %d", status)
 			}
-			e.opInto(t, "questions_answer", doc{"questionId": qid, "answer": "accepted"}, e.ownerHeaders(), &contract.QuestionRow{})
+			e.opInto(t, "task_accept", doc{"taskId": task, "resultId": offer.ResultId}, e.ownerHeaders(), &contract.TaskDetail{})
 			var result contract.TaskDetail
 			e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &result)
 			if result.State != "completed" || !slices.Equal(result.AcceptedArtifactIds, []string{artifact}) {
@@ -4599,4 +4594,11 @@ func TestTaskWakeOverdueUnderMixedContention(t *testing.T) {
 	if disp == nil || attempts != 0 {
 		t.Fatalf("overdue wake did not commit within two passes under mixed contention: disposition=%v attempts=%d", disp, attempts)
 	}
+}
+
+func deliveredResultFixture(t *testing.T, e *testCoordEnv, taskID string) *contract.TaskDeliveredResult {
+	t.Helper()
+	var result contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": taskID}, e.ownerHeaders(), &result)
+	return result.DeliveredResult
 }

@@ -7,6 +7,7 @@ export type DailySummaryData = {
   moreActions?: { count: number; href: string };
   degraded: { work: string; since: string }[];
   delivered: { count: number; rows: { title: string; unproven?: boolean }[] };
+  informationCount?: number;
   lostOrStopped: { title: string; reason: string }[];
 };
 
@@ -45,7 +46,7 @@ export function DailySummary(p: {
       lastFocusedHref = next instanceof HTMLAnchorElement ? next.getAttribute('href') : null;
     }
   });
-  const hasDetails = () => p.data.ownerActions.length || p.data.degraded.length || p.data.delivered.count || p.data.lostOrStopped.length;
+  const hasDetails = () => p.data.ownerActions.length || p.data.degraded.length || p.data.delivered.count || p.data.lostOrStopped.length || p.data.informationCount;
   return <section ref={el => { section = el; }} class="daily-summary" aria-labelledby={heading} data-daily-summary
     onFocusIn={e => {
       if (e.target instanceof HTMLElement) {
@@ -83,6 +84,9 @@ export function DailySummary(p: {
           <DetailSection title="Lost or stopped">
             <ul><For each={p.data.lostOrStopped}>{row => <li>{row.title} <span class="daily-summary-note">· {row.reason}</span></li>}</For></ul>
           </DetailSection>
+        </Show>
+        <Show when={p.data.informationCount}>
+          <p>Task updates · {p.data.informationCount}</p>
         </Show>
       </div>
     </Show>

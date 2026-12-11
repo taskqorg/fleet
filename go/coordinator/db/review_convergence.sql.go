@@ -11,10 +11,7 @@ import (
 )
 
 const reviewConvergenceQuestionByCloseRequest = `-- name: ReviewConvergenceQuestionByCloseRequest :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options,
-       asked_by, asked_at, answer, answered_by, answered_at, state, updated_at,
-       data, seq, cause, addressed_to, request_id, code, tombstoned_at
-FROM question
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
 WHERE kind = 'operator_decision'
   AND tombstoned_at IS NULL
   AND data->'reviewConvergence'->>'closeRequestId' = $1::text
@@ -47,6 +44,7 @@ func (q *Queries) ReviewConvergenceQuestionByCloseRequest(ctx context.Context, c
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }
@@ -215,10 +213,7 @@ func (q *Queries) TaskLatestPublishedPR(ctx context.Context, taskID string) (Tas
 }
 
 const taskReviewConvergenceQuestion = `-- name: TaskReviewConvergenceQuestion :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options,
-       asked_by, asked_at, answer, answered_by, answered_at, state, updated_at,
-       data, seq, cause, addressed_to, request_id, code, tombstoned_at
-FROM question
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
 WHERE task_id = $1::text
   AND kind = 'operator_decision'
   AND state IN ('open', 'answered', 'withdrawn')
@@ -254,15 +249,13 @@ func (q *Queries) TaskReviewConvergenceQuestion(ctx context.Context, taskID stri
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }
 
 const taskReviewConvergenceQuestionLocked = `-- name: TaskReviewConvergenceQuestionLocked :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options,
-       asked_by, asked_at, answer, answered_by, answered_at, state, updated_at,
-       data, seq, cause, addressed_to, request_id, code, tombstoned_at
-FROM question
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
 WHERE task_id = $1::text
   AND kind = 'operator_decision'
   AND state IN ('open', 'answered', 'withdrawn')
@@ -299,6 +292,7 @@ func (q *Queries) TaskReviewConvergenceQuestionLocked(ctx context.Context, taskI
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }

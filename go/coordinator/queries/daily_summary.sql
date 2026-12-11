@@ -133,6 +133,7 @@ SELECT
   q.id::text AS id,
   coalesce(q.code, '')::text AS code,
   q.kind::text AS kind,
+  q.class,
   q.project_id,
   q.text::text AS text,
   q.options,
@@ -141,7 +142,7 @@ SELECT
   coalesce(q.addressed_to, '')::text AS addressed_to,
   coalesce(q.cause, '')::text AS cause
 FROM question q
-WHERE q.state = 'open'
+WHERE q.state = 'open' AND q.class IN ('owner_action', 'owner_decision')
   AND q.tombstoned_at IS NULL
   AND (q.addressed_to IS NULL OR q.addressed_to = @owner_email::text)
   AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
@@ -165,3 +166,11 @@ WHERE state = 'open'
   )
 ORDER BY opened_at ASC, id ASC
 LIMIT 100;
+
+-- name: DailySummaryInformationCount :one
+SELECT count(*)::bigint FROM question q
+WHERE q.class = 'information' AND q.kind <> 'acceptance' AND q.tombstoned_at IS NULL
+  AND q.asked_at >= @window_start::timestamptz AND q.asked_at < @window_end::timestamptz
+  AND (NOT @scoped::boolean OR q.project_id = ANY(@projects::text[]) OR (@include_outside::boolean AND q.project_id IS NULL))
+  AND NOT coalesce(q.project_id = ANY(@excluded::text[]), false)
+  AND (NOT @exclude_outside::boolean OR q.project_id IS NOT NULL);

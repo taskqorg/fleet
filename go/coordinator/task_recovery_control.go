@@ -1331,6 +1331,6 @@ func offerTaskRecoveryResult(q *Request, t db.Task, latest db.TaskAcceptanceExec
 		}
 		return &existing.ID, nil
 	}
-	id, err := requestAcceptanceWithDelivery(q, offer.task, offer.result.artifacts, offer.text, actor(q, "fleet"), offer.delivery)
-	return &id, err
+	_, err = requestAcceptanceWithDelivery(q, offer.task, offer.result.artifacts, offer.text, actor(q, "fleet"), offer.delivery)
+	return nil, err
 }

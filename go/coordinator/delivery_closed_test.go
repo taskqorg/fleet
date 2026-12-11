@@ -906,8 +906,8 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 		}
 
 		// Open a separate blocking question on the task before the reopen poll runs.
-		lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,options,asked_by)
-			VALUES($1,$2,$3,'operator_decision','open','Hold for product sign-off','["Proceed","Stop"]'::jsonb,'bot-pm')`,
+		lifecycleSQL(t, e, `INSERT INTO question(id,project_id,task_id,kind,state,text,options,asked_by,data)
+			VALUES($1,$2,$3,'operator_decision','open','Hold for product sign-off','["Proceed","Stop"]'::jsonb,'bot-pm','{"escalation":"product"}')`,
 			newID(), project, taskID)
 
 		deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)

@@ -1431,6 +1431,7 @@ type ProjectQuestion struct {
 	AnsweredAt  *int64               `json:"answeredAt,omitempty"`
 	AnsweredBy  *string              `json:"answeredBy,omitempty"`
 	Choice      *ProductChoice       `json:"choice,omitempty"`
+	Class       *string              `json:"class,omitempty"`
 	Code        *string              `json:"code,omitempty"`
 	CreatedAt   int64                `json:"createdAt"`
 	Hint        *string              `json:"hint,omitempty"`
@@ -2249,6 +2250,7 @@ type QuestionRow struct {
 	BlockedAnswers    []string           `json:"blockedAnswers,omitempty"`
 	Cause             json.RawMessage    `json:"cause,omitempty"`
 	ChoiceCard        *ProductChoiceCard `json:"choiceCard,omitempty"`
+	Class             *string            `json:"class,omitempty"`
 	Code              *string            `json:"code"`
 	ExecutionId       *string            `json:"executionId"`
 	Id                string             `json:"id"`
@@ -2999,6 +3001,24 @@ func (v *SimilarOpenTask) Validate() error {
 	return nil
 }
 
+type TaskAcceptReply = TaskDetail
+
+type TaskAcceptRequest = TaskSettleResultRequest
+
+type TaskAcceptanceEvidence struct {
+	Actor       string   `json:"actor"`
+	AutomaticBy *string  `json:"automaticBy,omitempty"`
+	Checked     []string `json:"checked"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TaskAcceptanceEvidence) Validate() error {
+	if v.Checked == nil {
+		return Missing("checked")
+	}
+	return nil
+}
+
 type TaskCancelReply = TaskDetail
 
 type TaskCancelRequest struct {
@@ -3086,6 +3106,23 @@ func (v *TaskCreateRequest) Validate() error {
 	return nil
 }
 
+type TaskDeliveredResult struct {
+	ArtifactIds []string `json:"artifactIds"`
+	At          string   `json:"at"`
+	CanSettle   bool     `json:"canSettle"`
+	ExecutionId *string  `json:"executionId,omitempty"`
+	ResultId    string   `json:"resultId"`
+	Summary     string   `json:"summary"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TaskDeliveredResult) Validate() error {
+	if v.ArtifactIds == nil {
+		return Missing("artifactIds")
+	}
+	return nil
+}
+
 // TaskDependency: kind blocks or revision_of.
 type TaskDependency struct {
 	Code *string `json:"code,omitempty"`
@@ -3137,53 +3174,60 @@ func (v *TaskDerivedDrift) Validate() error {
 
 // TaskDetail: A task with its progress, cost, scoped resources, executions, dependencies and questions (taskGet).
 type TaskDetail struct {
-	AcceptedArtifactIds     []string              `json:"acceptedArtifactIds"`
-	AcceptedAt              *string               `json:"acceptedAt"`
-	AcceptedBy              *string               `json:"acceptedBy"`
-	BotLink                 *BotTaskLink          `json:"botLink,omitempty"`
-	CanControl              *bool                 `json:"canControl,omitempty"`
-	Code                    *string               `json:"code"`
-	CompletionReportMissing *bool                 `json:"completionReportMissing,omitempty"`
-	CompletionRequirements  json.RawMessage       `json:"completionRequirements"`
-	Cost                    []CostFigure          `json:"cost"`
-	Created                 *bool                 `json:"created,omitempty"`
-	CreatedAt               string                `json:"createdAt"`
-	CreatedBy               *string               `json:"createdBy"`
-	DeliveryGapProblem      *string               `json:"deliveryGapProblem,omitempty"`
-	DeliveryMethod          json.RawMessage       `json:"deliveryMethod"`
-	Dependencies            []TaskDependency      `json:"dependencies"`
-	DirectedBy              *string               `json:"directedBy"`
-	Executions              []ExecutionRow        `json:"executions"`
-	ExpectedOutcome         *string               `json:"expectedOutcome"`
-	HeldBy                  *string               `json:"heldBy,omitempty"`
-	HeldByName              *string               `json:"heldByName,omitempty"`
-	History                 []TaskConversation    `json:"history,omitempty"`
-	Id                      string                `json:"id"`
-	LatestResult            json.RawMessage       `json:"latestResult"`
-	NextAction              *TaskNextAction       `json:"nextAction,omitempty"`
-	OpenQuestions           json.RawMessage       `json:"openQuestions"`
-	Outcome                 *TaskOutcomeFacts     `json:"outcome,omitempty"`
-	PauseReason             *string               `json:"pauseReason"`
-	Priority                string                `json:"priority"`
-	Progress                TaskProgress          `json:"progress"`
-	ProjectId               *string               `json:"projectId"`
-	Questions               []QuestionRow         `json:"questions"`
-	RequestedBy             *string               `json:"requestedBy"`
-	Resources               *ScopedResourceRollup `json:"resources,omitempty"`
-	ResultDestination       *string               `json:"resultDestination"`
-	RunWork                 *RunWork              `json:"runWork,omitempty"`
-	SimilarOpenTasks        []SimilarOpenTask     `json:"similarOpenTasks,omitempty"`
-	Stall                   *WorkStallRow         `json:"stall,omitempty"`
-	State                   TaskState             `json:"state"`
-	TakenFrom               *string               `json:"takenFrom"`
-	Title                   string                `json:"title"`
-	UpdatedAt               string                `json:"updatedAt"`
-	VisualStage             *TaskVisualStage      `json:"visualStage,omitempty"`
-	WaitReason              *string               `json:"waitReason"`
+	AcceptanceEvidence      *TaskAcceptanceEvidence `json:"acceptanceEvidence,omitempty"`
+	AcceptedArtifactIds     []string                `json:"acceptedArtifactIds"`
+	AcceptedAt              *string                 `json:"acceptedAt"`
+	AcceptedBy              *string                 `json:"acceptedBy"`
+	BotLink                 *BotTaskLink            `json:"botLink,omitempty"`
+	CanControl              *bool                   `json:"canControl,omitempty"`
+	Code                    *string                 `json:"code"`
+	CompletionReportMissing *bool                   `json:"completionReportMissing,omitempty"`
+	CompletionRequirements  json.RawMessage         `json:"completionRequirements"`
+	Cost                    []CostFigure            `json:"cost"`
+	Created                 *bool                   `json:"created,omitempty"`
+	CreatedAt               string                  `json:"createdAt"`
+	CreatedBy               *string                 `json:"createdBy"`
+	DeliveredResult         *TaskDeliveredResult    `json:"deliveredResult,omitempty"`
+	DeliveryGapProblem      *string                 `json:"deliveryGapProblem,omitempty"`
+	DeliveryMethod          json.RawMessage         `json:"deliveryMethod"`
+	Dependencies            []TaskDependency        `json:"dependencies"`
+	DirectedBy              *string                 `json:"directedBy"`
+	Executions              []ExecutionRow          `json:"executions"`
+	ExpectedOutcome         *string                 `json:"expectedOutcome"`
+	HeldBy                  *string                 `json:"heldBy,omitempty"`
+	HeldByName              *string                 `json:"heldByName,omitempty"`
+	History                 []TaskConversation      `json:"history,omitempty"`
+	Id                      string                  `json:"id"`
+	LatestResult            json.RawMessage         `json:"latestResult"`
+	NextAction              *TaskNextAction         `json:"nextAction,omitempty"`
+	OpenQuestions           json.RawMessage         `json:"openQuestions"`
+	Outcome                 *TaskOutcomeFacts       `json:"outcome,omitempty"`
+	PauseReason             *string                 `json:"pauseReason"`
+	Priority                string                  `json:"priority"`
+	Progress                TaskProgress            `json:"progress"`
+	ProjectId               *string                 `json:"projectId"`
+	Questions               []QuestionRow           `json:"questions"`
+	RequestedBy             *string                 `json:"requestedBy"`
+	Resources               *ScopedResourceRollup   `json:"resources,omitempty"`
+	ResultDestination       *string                 `json:"resultDestination"`
+	RunWork                 *RunWork                `json:"runWork,omitempty"`
+	SimilarOpenTasks        []SimilarOpenTask       `json:"similarOpenTasks,omitempty"`
+	Stall                   *WorkStallRow           `json:"stall,omitempty"`
+	State                   TaskState               `json:"state"`
+	TakenFrom               *string                 `json:"takenFrom"`
+	Title                   string                  `json:"title"`
+	UpdatedAt               string                  `json:"updatedAt"`
+	VisualStage             *TaskVisualStage        `json:"visualStage,omitempty"`
+	WaitReason              *string                 `json:"waitReason"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *TaskDetail) Validate() error {
+	if v.AcceptanceEvidence != nil {
+		if err := Check(v.AcceptanceEvidence, "acceptanceEvidence"); err != nil {
+			return err
+		}
+	}
 	if v.BotLink != nil {
 		if err := Check(v.BotLink, "botLink"); err != nil {
 			return err
@@ -3197,6 +3241,11 @@ func (v *TaskDetail) Validate() error {
 	}
 	for i := range v.Cost {
 		if err := Check(&v.Cost[i], "cost"); err != nil {
+			return err
+		}
+	}
+	if v.DeliveredResult != nil {
+		if err := Check(v.DeliveredResult, "deliveredResult"); err != nil {
 			return err
 		}
 	}
@@ -3664,7 +3713,11 @@ func (v *TaskReleaseRequest) Validate() error {
 	return nil
 }
 
-type TaskRequestAcceptanceReply = QuestionRow
+type TaskReopenReply = TaskDetail
+
+type TaskReopenRequest = TaskSettleResultRequest
+
+type TaskRequestAcceptanceReply = TaskDetail
 
 type TaskRequestAcceptanceRequest struct {
 	ArtifactIds []string `json:"artifactIds,omitempty"`
@@ -3691,6 +3744,17 @@ func (v *TaskRequestAcceptanceRequest) UnmarshalJSON(b []byte) error {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *TaskRequestAcceptanceRequest) Validate() error {
+	return nil
+}
+
+type TaskSettleResultRequest struct {
+	ArtifactIds []string `json:"artifactIds,omitempty"`
+	ResultId    string   `json:"resultId"`
+	TaskId      string   `json:"taskId"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TaskSettleResultRequest) Validate() error {
 	return nil
 }
 
@@ -3964,6 +4028,7 @@ func init() {
 		"questions_answer":          {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "Answer a question (questionId, answer, optional artifactIds or reworkNote for Request changes). Read questions_list with questionId for current answerEligibility and blockedAnswers. Answers require current project write access and respect resource grants, owner settings, execution independence and secret handling. The addressee controls routing. If a prerequisite is missing, record the wait reason or use the existing Problem. On 409 Question already answered differently, stop submitting answers for that question. Read questions_list with the same questionId and no state filter to confirm the stored answer. If unavailable, report that the winning answer could not be verified. A 409 Task is still blocked means a task transition is blocked. Check the task's wait reason before proceeding.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"answer\":{\"type\":\"string\"},\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"questionId\":{\"type\":\"string\"},\"reworkNote\":{\"type\":\"string\"}},\"required\":[\"questionId\",\"answer\"],\"type\":\"object\"}")},
 		"questions_list":            {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Questions by id, project, task, state or kind. Pass questionId to read answerEligibility for one visible open question. Eligible is a current observation for this caller. Rework-only permits only the offered rework answer. Read-only or unavailable gives no permission to submit through this view. Unknown or omitted means eligibility is unverified. blockedAnswers lists choices currently barred. Answer tools apply their own authority and state checks.", Changes: []string{"question", "task", "artifact", "execution"}, InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"botId\":{\"type\":\"string\"},\"excludeProjectIds\":{\"$comment\":\"leave out rows of these projects (the app passes the person's ignored projects while the view names no project, OR-34); '-' is no project (an empty id or null is a 400); applied after projectIds, so a project in both is left out. Agents see every project unless they pass it.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"forPeople\":{\"$comment\":\"only questions to people: leaves out those addressed to a bot (a question in a task a bot manages), as Home and Needs you count\",\"type\":\"boolean\"},\"includeFailureTriage\":{\"$comment\":\"include terminal task failure triage in forPeople results, as the Questions inbox and its badge do\",\"type\":\"boolean\"},\"kind\":{\"type\":\"string\"},\"limit\":{\"minimum\":1,\"type\":\"integer\"},\"ownerOnly\":{\"$comment\":\"only open owner-only actions matching daily_summary_view classification, eligibility and canonical action deduplication\",\"type\":\"boolean\"},\"projectIds\":{\"$comment\":\"keep rows of these projects only (the app passes the person's focus, OR-34); '-' is no project\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"questionId\":{\"type\":\"string\"},\"state\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"type\":\"object\"}")},
 		"questions_withdraw":        {Read: false, Long: false, Errors: []int{400, 403}, Auth: "person", Agent: "tool", Description: "Withdraw eligible open questions with a reason. Full-access people may withdraw when acting directly. For agent questions and operator decisions, the recorded asker or an execution continuing the asking session in the same task and project may withdraw. For technical blockers, the assigned bot, the re-addressed director acting directly, or the PM execution admitted for that blocker's delivery wake may also withdraw. Project visibility or the director's full access alone does not authorize a delegated caller. If you get 403 Question withdrawal is outside the caller’s authority, stop retrying unless your authority for that question changes. Each withdrawal is audited and releases its question wait.", InputSchema: json.RawMessage("{\"$comment\":\"Withdraws open questions within the caller’s authority; one audit row per question.\",\"additionalProperties\":false,\"properties\":{\"ids\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"reason\":{\"type\":\"string\"}},\"required\":[\"ids\",\"reason\"],\"type\":\"object\"}")},
+		"task_accept":               {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "no", Description: "Accept the current delivered result after checking its evidence. Use task_get for the resultId and selected originals.", InputSchema: json.RawMessage("{\"properties\":{\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"resultId\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\",\"resultId\"],\"type\":\"object\"}")},
 		"task_cancel":               {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Cancel a task (taskId): no further work starts and running work is asked to stop", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_create":               {Read: false, Long: false, Errors: []int{400, 403, 404, 409, 503}, Auth: "person", Agent: "bound:focus", Description: "held: the task waits for task_release (always for an agent). youtrackIssue links a readable issue key or immutable issue ID in the project's active YouTrack binding. An existing visible open link returns its task. Pass `requestId`, a string you choose once per intended task. After a timeout, a cut reply or a 5xx, send the same body with the same `requestId`. Without `requestId`, every call creates a task. Fleet tasks require completionRequirements.visualImpact: visual, unknown, minor-ui or nonvisual. resultDestination settles from the merged PR/MR alone when empty, the exact PR/MR URL, owner/repo#N, a GitLab MR phrase (mr, merge request, reviewed merge request), or a GitHub PR phrase (PR, pull request, merged/reviewed pull request [in <repo>] matching the delivered repo); destinations asking for extra evidence still require a work report.", InputSchema: json.RawMessage("{\"$comment\":\"held: the task waits for task_release (always for an agent). Fleet tasks require completionRequirements.visualImpact: visual, unknown, minor-ui or nonvisual.\",\"additionalProperties\":true,\"properties\":{\"blocksTaskId\":{\"$comment\":\"Atomically make this task a prerequisite of the named open task in the same project.\",\"type\":\"string\"},\"botId\":{\"type\":\"string\"},\"completionRequirements\":{\"description\":\"Required for Fleet tasks. Include visualImpact: visual, unknown, minor-ui or nonvisual.\"},\"dependsOn\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"expectedOutcome\":{\"type\":\"string\"},\"held\":{\"type\":\"boolean\"},\"priority\":{\"type\":\"string\"},\"projectId\":{\"type\":[\"string\",\"null\"]},\"requestId\":{\"maxLength\":200,\"type\":\"string\"},\"resultDestination\":{\"description\":\"Where the task result must be delivered. Empty, the exact PR/MR URL, owner/repo#N, GitLab MR phrases (mr, merge request, reviewed merge request), or GitHub PR phrases (PR, pull request, merged/reviewed pull request [in \\u003crepo\\u003e] matching the delivered repo) settle from the delivered PR/MR alone; destinations asking for extra evidence still require a work report.\",\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"youtrackIssue\":{\"description\":\"Readable YouTrack issue key or immutable ID in the Fleet project’s active binding.\",\"type\":\"string\"}},\"required\":[\"title\"],\"type\":\"object\"}")},
 		"task_derived_check":        {Read: true, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Check that stored task states match the states derived from their executions", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"type\":\"object\"}")},
@@ -3975,7 +4040,8 @@ func init() {
 		"task_recheck_live_check":   {Read: false, Long: false, Errors: []int{400, 403, 404, 409, 413, 503}, Auth: "person", Agent: "tool", Description: "Admit one same-session recheck of a registered installed Fleet visual delivery after a confirmed missing_fixture report. Supply the original key, the answered owner-addressed decision ID, and the original JSON binding and verification report artifact IDs from the fixture source task named in the decision. Calling confirms that the isolated fixture is usable under current grants. A second admission is refused.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"decisionId\":{\"type\":\"string\"},\"fixtureArtifactId\":{\"type\":\"string\"},\"fixtureReportArtifactId\":{\"type\":\"string\"},\"originalLiveCheck\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\",\"originalLiveCheck\",\"decisionId\",\"fixtureArtifactId\",\"fixtureReportArtifactId\"],\"type\":\"object\"}")},
 		"task_reconcile_live_check": {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "With project write access, register an omitted live criterion for an exact installed Fleet visual delivery produced by another execution. Supply the retained pre-merge brief message and pin the managed publisher and owner selection. A successful call records one same-session verification admission. Replay the identical request to read its receipt.", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"briefMessageId\":{\"type\":\"string\"},\"criterion\":{\"maxLength\":4000,\"type\":\"string\"},\"designSelectionId\":{\"type\":\"string\"},\"headSha\":{\"type\":\"string\"},\"mergeSha\":{\"type\":\"string\"},\"prUrl\":{\"type\":\"string\"},\"publisherExecutionId\":{\"type\":\"string\"},\"release\":{\"type\":\"string\"},\"releaseTarget\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\",\"criterion\",\"briefMessageId\",\"prUrl\",\"headSha\",\"mergeSha\",\"release\",\"releaseTarget\",\"publisherExecutionId\",\"designSelectionId\"],\"type\":\"object\"}")},
 		"task_release":              {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Release a held task (taskId)", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
-		"task_request_acceptance":   {Read: false, Long: false, Errors: []int{400, 409}, Auth: "person", Agent: "tool", Description: "Request an acceptance offer. Use an existing open acceptance question if it still offers the intended eligible result. Check that the task allows acceptance and has no pending work, queued continuation or unresolved blocker. For ordinary agent work, Fleet uses the latest primary task execution. A director-started worker counts as primary when the director acts outside the task. The run must have confirmed success and no report of incomplete work. An explicit offer can use a run without a work report. Automatic work-based offers require a successful work report. Use task_get to inspect its execution history and artifact_list with executionId to find its stored originals. The task's latestResult may come from an earlier turn. Checking an artifact in a later turn leaves it attached to its original execution. A primary pipeline also needs its verified final result artifact. Visual results follow the verified publication and live evidence rules. A task without a Fleet execution can offer an external result. Verify any required delivery and live-check evidence. Omit artifactIds only when the selected result's default originals cover the intended deliverable. Explicit IDs must be from that result and include every required original. All required originals must already be stored. If the intended artifact belongs to another turn, reconcile the retained result under the task's existing authority before requesting an offer. Project human acceptance policy applies.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"taskId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
+		"task_reopen":               {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "no", Description: "Reopen work for the current delivered result. Use task_get for its resultId.", InputSchema: json.RawMessage("{\"properties\":{\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"resultId\":{\"type\":\"string\"},\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\",\"resultId\"],\"type\":\"object\"}")},
+		"task_request_acceptance":   {Read: false, Long: false, Errors: []int{400, 409}, Auth: "person", Agent: "tool", Description: "Retain the eligible result on the task for human acceptance, or apply project automatic acceptance. Read task_get for current evidence. Optional artifactIds must include every required original from the selected result. Pending work, blockers, and required delivery and live-check evidence still govern eligibility.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"taskId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_take":                 {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "Assign yourself as the task director (taskId)", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_update":               {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Update a task. For Fleet tasks only, set completionRequirements.visualImpact at intake or declare visualImpact before the first implementation writer. A visual task can switch to minor-ui or nonvisual before a design is selected and before the first implementation writer. The Fleet owner can promote a stopped, unpublished task to full design after a writer. minor-ui is for qualifying local focus, spacing, copy or label fixes with regression tests and before/after screenshots. Use action to pause, resume, cancel or fail it. Supplied fields replace their stored values. title, expectedOutcome and resultDestination each accept up to 4,000 Unicode code points.", InputSchema: json.RawMessage("{\"$comment\":\"action pause, resume, cancel or fail. A Fleet task can declare visualImpact before its first writer. The Fleet owner can promote a stopped, unpublished task to full design after a writer. A visual task can switch to minor-ui or nonvisual before design selection and before the first implementation writer. An unknown task cannot switch directly to either. A minor-ui task cannot switch to nonvisual.\",\"additionalProperties\":true,\"properties\":{\"action\":{\"type\":\"string\"},\"expectedOutcome\":{\"description\":\"State the required result and acceptance criteria. Maximum 4,000 Unicode code points. If the full brief is longer, reference the complete brief where the assignee can access it and preserve all requirements.\",\"maxLength\":4000,\"type\":\"string\"},\"priority\":{\"description\":\"Set the task priority to urgent, normal or background. Accepted aliases: p0 = urgent, p1 = normal, p2 = background.\",\"enum\":[\"urgent\",\"normal\",\"background\",\"p0\",\"p1\",\"p2\"],\"type\":\"string\"},\"replaceDependencyId\":{\"type\":\"string\"},\"resultDestination\":{\"description\":\"Name where the task result must be delivered. Maximum 4,000 Unicode code points. Empty, the exact PR/MR URL, owner/repo#N, GitLab MR phrases (mr, merge request, reviewed merge request), or GitHub PR phrases (PR, pull request, merged/reviewed pull request [in \\u003crepo\\u003e] matching the delivered repo) settle from the delivered PR/MR alone; destinations asking for extra evidence still require a work report.\",\"maxLength\":4000,\"type\":\"string\"},\"taskId\":{\"type\":\"string\"},\"title\":{\"description\":\"Short name for the task. Maximum 4,000 Unicode code points.\",\"maxLength\":4000,\"type\":\"string\"},\"visualImpact\":{\"description\":\"Fleet tasks only. Set completionRequirements.visualImpact at intake. To declare or change the impact with task_update, the task must be nonterminal, have object-valued completionRequirements and be before the first implementation writer, except for a Fleet owner promoting a stopped, unpublished task to full design. Repeating the stored declaration is allowed. A visual task can switch to minor-ui or nonvisual before a design is selected. An unknown task cannot switch directly to either. A minor-ui task can move to the full workflow.\",\"enum\":[\"visual\",\"unknown\",\"minor-ui\",\"nonvisual\"],\"type\":\"string\"},\"waiveDependencyId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"work_stalls_view":          {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Current recorded task stalls in the viewer’s project focus, with a reason and onset for each task and actionable owner recovery decisions.", View: true, Changes: []string{"task", "problem", "question"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},

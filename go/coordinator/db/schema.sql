@@ -1347,7 +1347,8 @@ CREATE TABLE question (
   "addressed_to" text,
   "request_id" text,
   "code" text,
-  "tombstoned_at" timestamp with time zone
+  "tombstoned_at" timestamp with time zone,
+  "class" text NOT NULL
 );
 CREATE TABLE queued_message (
   "id" text NOT NULL,
@@ -1739,7 +1740,9 @@ CREATE TABLE task (
   "held_by" text,
   "held_by_name" text,
   "duplicate_anchor" text,
-  "normalized_title" text
+  "normalized_title" text,
+  "delivered_result" jsonb,
+  "acceptance_evidence" jsonb
 );
 CREATE TABLE task_create_request (
   "requested_by" text NOT NULL,
@@ -2157,6 +2160,7 @@ CREATE TABLE youtrack_task (
   "tombstoned_at" timestamp with time zone,
   "issue_resolved" boolean
 );
+CREATE FUNCTION classify_question(kind text, data jsonb) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_conn_meta_all() RETURNS TABLE(id text, provider text) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_conversation_state(sid text) RETURNS TABLE(state text) LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION fleet_deleted_projects() RETURNS text[] LANGUAGE sql AS $$ SELECT NULL $$;
@@ -2199,3 +2203,4 @@ CREATE FUNCTION task_derived_values(p_task text) RETURNS TABLE(project_id text, 
 CREATE FUNCTION task_primary_attempt(x execution) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_recovery_offer_retired(offer_id text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;
 CREATE FUNCTION task_recovery_question_cause(kind text, asked_by text, data jsonb, failure text DEFAULT NULL::text, outcome text DEFAULT NULL::text, stop text DEFAULT NULL::text) RETURNS text LANGUAGE sql AS $$ SELECT NULL $$;
+CREATE FUNCTION task_result_ready(state task_state, wait_reason text) RETURNS boolean LANGUAGE sql AS $$ SELECT NULL $$;

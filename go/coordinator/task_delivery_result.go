@@ -443,14 +443,14 @@ func autoAcceptNonPRBotResult(q *Request, t db.Task, run db.TaskAcceptanceExecut
 	if err != nil || selected.id != run.ID || len(selected.artifacts) == 0 {
 		return false, err
 	}
-	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), &t.ID)
+	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), t.ID)
 	if err != nil || slices.ContainsFunc(rejected, func(r db.TaskDeliveryRejectionsRow) bool { return r.ExecutionID == selected.id }) {
 		return false, err
 	}
 	if err := questionsWithdraw(q, legacy); err != nil {
 		return false, err
 	}
-	if err := acceptTaskResult(q, t.ID, "fleet", selected.artifacts); err != nil {
+	if err := acceptTaskResult(q, t.ID, "fleet", selected.artifacts, acceptanceBasis{policy: "project automatic acceptance"}); err != nil {
 		return false, err
 	}
 	return true, audit(q, t.ID, "result_auto_accepted", nil, selected.id, auditExtra{ProjectID: t.ProjectID})
@@ -1907,6 +1907,25 @@ func withdrawEarlierDeliveryConflict(q *Request, taskID string) error {
 // earlierDeliveryOffer checks the explicitly offered result against the current,
 // verified delivery. Callers check delivery and live evidence before using it.
 func earlierDeliveryOffer(q *Request, t db.Task, pr deliveryMergedPR) (bool, error) {
+	if offer, ok := deliveredTaskResultOf(t); ok && offer.EarlierResult {
+		if !deliveryRepositoryAllowed(deliveryPolicyForProject(q, deref(t.ProjectID)), pr) ||
+			offer.Delivery != nil && !sameDeliveryRef(offer.Delivery, &pr) {
+			return false, fail(409, "The selected delivery no longer matches the verified result")
+		}
+		pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
+		if err != nil {
+			return false, err
+		}
+		selected, err := eligibleOfferedTaskResult(q, t.ID, "", offer.questionData, pending, offer.OfferedBy)
+		if err != nil {
+			return false, err
+		}
+		if selected.id != offer.ExecutionID || !selected.matches(offer.ArtifactIds) {
+			return false, fail(409, "The offer no longer matches the eligible result")
+		}
+		return true, nil
+	}
+
 	offers, err := q.db().TaskOpenAcceptances(q.ctx(), &t.ID)
 	if err != nil {
 		return false, err
@@ -1998,14 +2017,18 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 		if err := questionsWithdraw(q, legacy); err != nil {
 			return false, err
 		}
-		if err := acceptTaskResult(q, taskID, deliveryActor, selected.artifacts); err != nil {
+		basis, err := checkedAcceptanceBasis(q, t, &pr, "project automatic acceptance", false)
+		if err != nil {
+			return false, err
+		}
+		if err := acceptTaskResult(q, taskID, deliveryActor, selected.artifacts, basis); err != nil {
 			return false, err
 		}
 		return true, audit(q, taskID, "delivery_reconciled", nil, pr, auditExtra{ProjectID: t.ProjectID, Reason: "auto_accepted"})
 	}
-	offerText := fmt.Sprintf("PR #%d (%s) merged and delivered. Accept the result of: %s", pr.Number, pr.Repo, t.Title)
+	offerText := fmt.Sprintf("PR #%d (%s) merged and delivered. %s", pr.Number, pr.Repo, t.Title)
 	if pr.Release != "" {
-		offerText = fmt.Sprintf("PR #%d (%s) merged and delivered (%s). Accept the result of: %s", pr.Number, pr.Repo, pr.Release, t.Title)
+		offerText = fmt.Sprintf("PR #%d (%s) merged and delivered (%s). %s", pr.Number, pr.Repo, pr.Release, t.Title)
 	}
 	_, err = requestAcceptanceWithDelivery(q, acceptTask{ID: taskID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: earlier}, nil, &offerText, deliveryActor, &pr)
 	if err != nil {
