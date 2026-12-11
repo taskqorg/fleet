@@ -830,27 +830,26 @@ func liveReviewConvergencePR(q *Request, taskID, projectID string) (db.TaskLates
 }
 
 func observedReviewConvergencePR(q *Request, projectID string, pr db.TaskLatestPublishedPRRow) (db.TaskLatestPublishedPRRow, bool, error) {
-	state, err := q.db().TaskReviewChangeState(q.ctx(), db.TaskReviewChangeStateParams{
+	observed, err := q.db().TaskReviewChangeState(q.ctx(), db.TaskReviewChangeStateParams{
 		ProjectID: projectID, Provider: pr.Provider, ForgeHost: pr.Host, Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch,
 	})
-	if err != nil {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return pr, false, err
 	}
-	pr.State = firstString(state, pr.State)
+	pr.State = firstString(observed.State, pr.State)
+	pr.HeadSha = firstString(observed.Head, pr.HeadSha)
+	observedAt := observed.ObservedAt.Time
 	// Overlay the live observation before checking the exact retirement receipt.
 	pubMu.Lock()
-	for _, rec := range pubRecords {
-		if rec.ProjectId == projectID && strings.EqualFold(rec.Repo, pr.Repo) && rec.Number == pr.Number {
-			if deref(rec.HeadSha) != "" {
-				pr.HeadSha = *rec.HeadSha
-			}
-			if state == "" && deref(rec.State) != "" {
-				pr.State = *rec.State
-			}
-			break
-		}
-	}
+	rec := pubRecords[publishingRecordKey(projectID, contract.PublishingRecord{
+		Provider: contract.PublishingProvider(pr.Provider), Host: pr.Host, Repo: pr.Repo, Number: pr.Number,
+	})]
 	pubMu.Unlock()
+	if deref(rec.Branch) == pr.Branch && rec.observedAt.After(observedAt) {
+		pr.HeadSha = firstString(deref(rec.HeadSha), pr.HeadSha)
+		pr.State = firstString(deref(rec.State), pr.State)
+		observedAt = rec.observedAt
+	}
 	deliveryMu.Lock()
 	for _, dr := range deliveryLast.repos {
 		for _, it := range dr.items {
@@ -874,7 +873,7 @@ func observedReviewConvergencePR(q *Request, projectID string, pr db.TaskLatestP
 		if err != nil {
 			return pr, false, err
 		}
-		if closedAt != "" {
+		if closed, err := time.Parse(time.RFC3339Nano, closedAt); err == nil && !closed.Before(observedAt) {
 			pr.State = "CLOSED"
 		}
 	}
