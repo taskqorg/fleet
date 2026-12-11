@@ -130,6 +130,13 @@ SELECT EXISTS (
 SELECT name FROM artifact WHERE execution_id=$1 AND state='stored' AND role='original'
  AND scope='prod' AND deleted_at IS NULL AND tombstoned_at IS NULL;
 
+-- name: RunHealthBlockedDiagnostic :one
+SELECT id, name, code FROM artifact
+WHERE execution_id=$1 AND role='blocked-diagnostic' AND state='stored'
+ AND deleted_at IS NULL AND tombstoned_at IS NULL
+ORDER BY created_at DESC, seq DESC
+LIMIT 1;
+
 -- name: RunHealthOpenHandoff :one
 -- Work handed off and still active: delegations and conversations started by this run or by an earlier run of the
 -- same task conversation. A run held by a defect-class placement cause is not active work (same rule as

@@ -350,6 +350,7 @@ func (q *Queries) ArtDeclareRequired(ctx context.Context, arg ArtDeclareRequired
 
 const artExecution = `-- name: ArtExecution :one
 SELECT id, coalesce(host_id,'')::text AS host_id, project_id, task_id, experiment_id,
+ state::text AS state, session_id,
  coalesce(data->'requiredArtifacts','[]'::jsonb)::jsonb AS required_artifacts,
  coalesce(data->'refusedArtifacts','[]'::jsonb)::jsonb AS refused_artifacts
 FROM execution WHERE id=$1
@@ -361,11 +362,13 @@ type ArtExecutionRow struct {
 	ProjectID         *string
 	TaskID            *string
 	ExperimentID      *string
+	State             string
+	SessionID         *string
 	RequiredArtifacts []byte
 	RefusedArtifacts  []byte
 }
 
-// The execution an artifact belongs to: its host, project, task, experiment and declared required names.
+// The execution an artifact belongs to: its host, project, task, experiment, state, session and declared required names.
 func (q *Queries) ArtExecution(ctx context.Context, id string) (ArtExecutionRow, error) {
 	row := q.db.QueryRow(ctx, artExecution, id)
 	var i ArtExecutionRow
@@ -375,6 +378,8 @@ func (q *Queries) ArtExecution(ctx context.Context, id string) (ArtExecutionRow,
 		&i.ProjectID,
 		&i.TaskID,
 		&i.ExperimentID,
+		&i.State,
+		&i.SessionID,
 		&i.RequiredArtifacts,
 		&i.RefusedArtifacts,
 	)

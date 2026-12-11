@@ -512,10 +512,10 @@ func checkName(s string) (string, error) {
 }
 
 type execInfo struct {
-	ID, HostID                    string
-	ProjectID, TaskID, Experiment *string
-	Required                      []string          // the names an agent declared required (artifactDeclare)
-	Refused                       []artifactFailure // reservations the coordinator refused (artifactRefused)
+	ID, HostID, State                        string
+	ProjectID, TaskID, Experiment, SessionID *string
+	Required                                 []string          // the names an agent declared required (artifactDeclare)
+	Refused                                  []artifactFailure // reservations the coordinator refused (artifactRefused)
 }
 
 func execGet(ctx context.Context, a *App, id string) (*execInfo, error) {
@@ -528,8 +528,8 @@ func execGet(ctx context.Context, a *App, id string) (*execInfo, error) {
 	}
 	var refused []artifactFailure
 	json.Unmarshal(r.RefusedArtifacts, &refused)
-	return &execInfo{ID: r.ID, HostID: r.HostID, ProjectID: r.ProjectID, TaskID: r.TaskID, Experiment: r.ExperimentID, Required: jsonStrings(r.RequiredArtifacts),
-		Refused: refused}, nil
+	return &execInfo{ID: r.ID, HostID: r.HostID, State: r.State, ProjectID: r.ProjectID, TaskID: r.TaskID, Experiment: r.ExperimentID, SessionID: r.SessionID,
+		Required: jsonStrings(r.RequiredArtifacts), Refused: refused}, nil
 }
 
 // jsonStrings: the strings of a JSON list (other items and other values are left out).
@@ -825,7 +825,13 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	}
 	required := b.Required != nil && *b.Required || contains(declaredRequired(e), file)
 	role := deref(b.Role)
-	if role != "thumbnail" && role != "poster" {
+	switch role {
+	case "thumbnail", "poster":
+	case blockedDiagnosticRole:
+		if executionEnds(e.State) || deref(e.SessionID) == "" {
+			return nil, fail(409, "Only a live session execution can bind a blocked diagnostic")
+		}
+	default:
 		role = "original"
 	}
 	if diagnosticFile(file) || publishingPack(file, media) {
@@ -896,6 +902,11 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 			return nil, err
 		}
 		if !gone {
+			if role == blockedDiagnosticRole {
+				if err := reclassifyUnobservedEditProblem(ctx, a, e.ID); err != nil {
+					return nil, err
+				}
+			}
 			if err := settleWaiting(ctx, a, e.ID); err != nil {
 				return nil, err
 			}
@@ -1319,6 +1330,11 @@ func copyVerified(ctx context.Context, d *db.Queries, x *Artifact, s *StoreRow) 
 func settleCopy(ctx context.Context, a *App, x *Artifact) error {
 	if x.ExecutionID == nil {
 		return nil
+	}
+	if x.Role == blockedDiagnosticRole {
+		if err := reclassifyUnobservedEditProblem(ctx, a, *x.ExecutionID); err != nil {
+			return err
+		}
 	}
 	return settleWaiting(ctx, a, *x.ExecutionID)
 }

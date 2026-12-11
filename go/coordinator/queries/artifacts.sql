@@ -228,8 +228,9 @@ UPDATE artifact SET state='deleted',deleted_at=now(),deleted_by= @deleted_by WHE
 SELECT artifact_id,store_id,state,upload_id,staging_key FROM artifact_copy WHERE state IN ('pending','copying') AND lease_expires_at < now();
 
 -- name: ArtExecution :one
--- The execution an artifact belongs to: its host, project, task, experiment and declared required names.
+-- The execution an artifact belongs to: its host, project, task, experiment, state, session and declared required names.
 SELECT id, coalesce(host_id,'')::text AS host_id, project_id, task_id, experiment_id,
+ state::text AS state, session_id,
  coalesce(data->'requiredArtifacts','[]'::jsonb)::jsonb AS required_artifacts,
  coalesce(data->'refusedArtifacts','[]'::jsonb)::jsonb AS refused_artifacts
 FROM execution WHERE id=$1;

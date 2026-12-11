@@ -636,6 +636,27 @@ func (q *Queries) AgentGapsRestoreOlderGatewayTimes(ctx context.Context, since p
 	return err
 }
 
+const runHealthBlockedDiagnostic = `-- name: RunHealthBlockedDiagnostic :one
+SELECT id, name, code FROM artifact
+WHERE execution_id=$1 AND role='blocked-diagnostic' AND state='stored'
+ AND deleted_at IS NULL AND tombstoned_at IS NULL
+ORDER BY created_at DESC, seq DESC
+LIMIT 1
+`
+
+type RunHealthBlockedDiagnosticRow struct {
+	ID   string
+	Name string
+	Code *string
+}
+
+func (q *Queries) RunHealthBlockedDiagnostic(ctx context.Context, executionID *string) (RunHealthBlockedDiagnosticRow, error) {
+	row := q.db.QueryRow(ctx, runHealthBlockedDiagnostic, executionID)
+	var i RunHealthBlockedDiagnosticRow
+	err := row.Scan(&i.ID, &i.Name, &i.Code)
+	return i, err
+}
+
 const runHealthOpenHandoff = `-- name: RunHealthOpenHandoff :one
 WITH cur AS (SELECT id, session_id, task_id, seq, coalesce(data->>'automationSource','') AS source FROM execution WHERE id= $1::text),
 runs AS (

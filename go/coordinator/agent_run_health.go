@@ -1,17 +1,26 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"path"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
-const nothingDelivered = "nothing_delivered"
+const (
+	nothingDelivered          = "nothing_delivered"
+	blockedDiagnosticRole     = "blocked-diagnostic"
+	unobservedEditClassNoEdit = "no source edits"
+	unobservedEditClassKept   = "blocked, diagnostic kept"
+)
 
 type runHealth struct {
 	Work        contract.RunWork              `json:"work"`
@@ -106,7 +115,7 @@ func workClaims(e db.Execution, data rawObject) (edit, commit bool) {
 		}
 		switch b.Name {
 		case "fileChange", "file_change":
-			edit = edit || !nonWorktreeFileChanges(e, b.Input)
+			edit = edit || deref(e.ProjectID) != "fleet" || !fleetWorkingPaperChanges(e, b.Input)
 		case "Edit", "MultiEdit", "Write", "apply_patch", "write_to_file", "replace_file_content", "multi_replace_file_content":
 			edit = true
 		case "commandExecution", "command_execution", "Bash", "bash", "shell", "run_shell_command", "exec_command", "local_shell":
@@ -116,12 +125,9 @@ func workClaims(e db.Execution, data rawObject) (edit, commit bool) {
 	return edit, commit
 }
 
-// Excluded from worktree edit claims:
-// - Fleet's Git-ignored .egm/ working-paper directory (project "fleet" only).
-// - This execution's own temporary directory (<data>/run-tmp/<execution>/), which
-//   lives outside the sampled worktree for every project.
+// Fleet reserves the worktree's .egm directory for ignored working papers.
 // A move can affect the sampled worktree at either endpoint.
-func nonWorktreeFileChanges(e db.Execution, input json.RawMessage) bool {
+func fleetWorkingPaperChanges(e db.Execution, input json.RawMessage) bool {
 	var changes []struct {
 		Path string `json:"path"`
 		Kind struct {
@@ -137,11 +143,7 @@ func nonWorktreeFileChanges(e db.Execution, input json.RawMessage) bool {
 	if key := rawObject(recOf(json.RawMessage(e.Data))).object("dispatch").text("workspaceKey"); key != "" {
 		workspace = path.Join(session, "workspaces", contract.WorkspaceDirectory(key))
 	}
-	isFleet := deref(e.ProjectID) == "fleet"
 	workingPaper := func(name string) bool {
-		if !isFleet {
-			return false
-		}
 		if path.IsAbs(name) {
 			if session == "" {
 				return false
@@ -150,29 +152,15 @@ func nonWorktreeFileChanges(e db.Execution, input json.RawMessage) bool {
 		}
 		return strings.HasPrefix(path.Clean(name), ".egm/")
 	}
-	runTemp := func(name string) bool {
-		if e.ID == "" || !path.IsAbs(name) {
-			return false
-		}
-		cleaned := path.Clean(name)
-		if session != "" && strings.Contains(cleaned, "/"+workspace+"/worktree/") {
-			return false
-		}
-		prefix, rest, ok := strings.Cut(cleaned, "/run-tmp/"+e.ID+"/")
-		return ok && prefix != "" && rest != "" && !strings.HasSuffix(prefix, "/worktree") && !strings.Contains(prefix, "/worktree/")
-	}
-	excluded := func(name string) bool {
-		return workingPaper(name) || runTemp(name)
-	}
 	for _, change := range changes {
-		if !excluded(change.Path) {
+		if !workingPaper(change.Path) {
 			return false
 		}
 		switch change.Kind.Type {
 		case "add", "delete":
 		case "update":
 			var destination *string
-			if json.Unmarshal(change.Kind.MovePath, &destination) != nil || destination != nil && !excluded(*destination) {
+			if json.Unmarshal(change.Kind.MovePath, &destination) != nil || destination != nil && !workingPaper(*destination) {
 				return false
 			}
 		default:
@@ -180,6 +168,110 @@ func nonWorktreeFileChanges(e db.Execution, input json.RawMessage) bool {
 		}
 	}
 	return true
+}
+
+func unobservedEditClassification(q *Request, executionID string) (alertClass, text string, diag *db.RunHealthBlockedDiagnosticRow, err error) {
+	row, err := q.db().RunHealthBlockedDiagnostic(q.ctx(), &executionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return unobservedEditClassNoEdit, "Work reported but no edit observed (" + unobservedEditClassNoEdit + ")", nil, nil
+	}
+	if err != nil {
+		return "", "", nil, err
+	}
+	ref := row.ID
+	if deref(row.Code) != "" {
+		ref = *row.Code
+	}
+	link := "/results/" + ref
+	text = "Work reported but no edit observed (" + unobservedEditClassKept + ": " + row.Name + " — " + link + ")"
+	return unobservedEditClassKept, text, &row, nil
+}
+
+type unobservedEditProblemData struct {
+	ExecutionID            string `json:"executionId"`
+	TaskID                 string `json:"taskId"`
+	Class                  string `json:"class"`
+	AlertClass             string `json:"alertClass"`
+	HostID                 string `json:"hostId"`
+	Harness                string `json:"harness"`
+	AccountID              string `json:"accountId"`
+	Detail                 string `json:"detail"`
+	DiagnosticArtifactID   string `json:"diagnosticArtifactId,omitempty"`
+	DiagnosticArtifactName string `json:"diagnosticArtifactName,omitempty"`
+	DiagnosticArtifactURL  string `json:"diagnosticArtifactUrl,omitempty"`
+}
+
+func raiseUnobservedEditProblem(q *Request, e db.Execution) error {
+	cause := "gap:run:" + e.ID + ":unobserved-edit"
+	exists, err := q.db().AgentGapRunProblemExists(q.ctx(), cause)
+	if err != nil || exists {
+		return err
+	}
+	alertClass, text, diag, err := unobservedEditClassification(q, e.ID)
+	if err != nil {
+		return err
+	}
+	data := unobservedEditProblemData{
+		ExecutionID: e.ID,
+		TaskID:      deref(e.TaskID),
+		Class:       "unobserved-edit",
+		AlertClass:  alertClass,
+		HostID:      deref(e.HostID),
+		Harness:     deref(e.Harness),
+		AccountID:   deref(e.AccountID),
+		Detail:      "The executor sampled the worktree at the turn boundary.",
+	}
+	if diag != nil {
+		ref := diag.ID
+		if deref(diag.Code) != "" {
+			ref = *diag.Code
+		}
+		data.DiagnosticArtifactID = diag.ID
+		data.DiagnosticArtifactName = diag.Name
+		data.DiagnosticArtifactURL = "/results/" + ref
+	}
+	return problemRaise(q, gapSource, Problem{
+		Cause: cause, ProjectID: deref(e.ProjectID), Text: text, Rule: "agent-run-gap", Data: data,
+	})
+}
+
+// Recomputes class and text on an already-open unobserved-edit Problem when a
+// blocked-diagnostic artifact bound to the same execution becomes stored.
+// Never closes, demotes, delays, reroutes, or reopens the Problem.
+func reclassifyUnobservedEditProblem(ctx context.Context, a *App, executionID string) error {
+	if executionID == "" {
+		return nil
+	}
+	cause := "gap:run:" + executionID + ":unobserved-edit"
+	return a.store.Write(ctx, nil, []string{"problems:" + cause}, func(q *Request) error {
+		open, err := q.db().ProblemOpenGet(q.ctx(), cause)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		alertClass, text, diag, err := unobservedEditClassification(q, executionID)
+		if err != nil || diag == nil {
+			return err
+		}
+		var data unobservedEditProblemData
+		_ = json.Unmarshal(open.Data, &data)
+		ref := diag.ID
+		if deref(diag.Code) != "" {
+			ref = *diag.Code
+		}
+		data.AlertClass = alertClass
+		data.DiagnosticArtifactID = diag.ID
+		data.DiagnosticArtifactName = diag.Name
+		data.DiagnosticArtifactURL = "/results/" + ref
+		if err := q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{
+			ID: open.ID, IncrementCount: false, Text: &text, Data: jsonBytes(data),
+		}); err != nil {
+			return err
+		}
+		return syncGenericProblemQuestionText(q, open.ID, true)
+	})
 }
 
 func ingestRunHealth(q *Request, e db.Execution, batch []preparedEvent) error {
@@ -235,7 +327,11 @@ func ingestRunHealth(q *Request, e db.Execution, batch []preparedEvent) error {
 				at = nowMs()
 			}
 			if missing := h.observe(s, at); missing != "" && !executionEnds(string(e.State)) {
-				if err := raiseRunGap(q, e, "unobserved-"+missing, "Work reported but no "+missing+" observed", "The executor sampled the worktree at the turn boundary."); err != nil {
+				if missing == "edit" {
+					if err := raiseUnobservedEditProblem(q, e); err != nil {
+						return err
+					}
+				} else if err := raiseRunGap(q, e, "unobserved-"+missing, "Work reported but no "+missing+" observed", "The executor sampled the worktree at the turn boundary."); err != nil {
 					return err
 				}
 			}
