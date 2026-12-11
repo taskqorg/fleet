@@ -152,6 +152,8 @@ func TestNonPRBotDiagnosticAutoAcceptance(t *testing.T) {
 		{name: "conditional PR", requirements: `{"visualImpact":"nonvisual"}`,
 			destination: conditionalDiagnosticDestination, want: true},
 		{name: "conditional PR with mandatory PR elsewhere", destination: "The reviewed PR and, if code changes, a second pull request."},
+		{name: "mandatory PR with conditional diagnosis PR elsewhere",
+			destination: "The reviewed migration PR and a separate PR if a defect is reproduced."},
 		{name: "live check", requirements: `{"liveCheck":"Read back delivery"}`},
 		{name: "project opt-out", projectOptOut: true},
 		{name: "human-created and managed", noBot: true},
@@ -193,10 +195,14 @@ func TestNonPRBotDiagnosticSettlementPostgres(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO bot (id,project_id,director,revision) VALUES ($1,$2,$3,1)`, bot, project, testOwnerEmail)
 
 	for _, tc := range []struct {
-		id, requirements                     string
+		id, requirements, destination        string
 		retained, autoAccept, needsReconcile bool
+		required                             bool
 	}{
 		{id: "diagnostic", requirements: `{"visualImpact":"nonvisual"}`, retained: true, autoAccept: true},
+		{id: "report-only-T-FLT-854", requirements: `{"visualImpact":"nonvisual"}`,
+			destination: "Fleet report with byte-verified original and reviewed PR if a defect is reproduced",
+			retained:    true, required: true, autoAccept: true},
 		{id: "human", requirements: `{"visualImpact":"nonvisual","acceptance":"human"}`, retained: true},
 		{id: "visual", requirements: `{"visualImpact":"visual"}`, retained: true},
 		{id: "no-artifact", requirements: `{"visualImpact":"nonvisual"}`},
@@ -206,14 +212,14 @@ func TestNonPRBotDiagnosticSettlementPostgres(t *testing.T) {
 			sessionID, runID, artifactID := tc.id+"-session", tc.id+"-run", tc.id+"-report"
 			lifecycleTask(t, e, tc.id, sessionID, runID, "succeeded")
 			lifecycleSQL(t, e, `UPDATE task SET project_id=$2,completion_requirements=$3,result_destination=$4 WHERE id=$1`,
-				tc.id, project, tc.requirements, conditionalDiagnosticDestination)
+				tc.id, project, tc.requirements, firstString(tc.destination, conditionalDiagnosticDestination))
 			lifecycleSQL(t, e, `UPDATE session SET project_id=$2 WHERE id=$1`, sessionID, project)
 			lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, runID, project)
 			lifecycleSQL(t, e, `INSERT INTO bot_task (bot_id,task_id,project_id,link_kind) VALUES ($1,$2,$3,'created')`, bot, tc.id, project)
 			if tc.retained {
-				lifecycleSQL(t, e, `INSERT INTO artifact (id,project_id,task_id,execution_id,scope,content_hash,size,media_type,name,state)
-					VALUES ($1,$2,$3,$4,'prod',$5,6,'text/plain','diagnosis.txt','stored')`,
-					artifactID, project, tc.id, runID, sha256hex([]byte("result")))
+				lifecycleSQL(t, e, `INSERT INTO artifact (id,project_id,task_id,execution_id,scope,content_hash,size,media_type,name,state,required)
+					VALUES ($1,$2,$3,$4,'prod',$5,6,'text/plain','diagnosis.txt','stored',$6)`,
+					artifactID, project, tc.id, runID, sha256hex([]byte("result")), tc.required)
 			}
 			if tc.needsReconcile {
 				followUp := runID + "-follow-up"
@@ -234,8 +240,9 @@ func TestNonPRBotDiagnosticSettlementPostgres(t *testing.T) {
 			var questions contract.QuestionsListReply
 			e.opInto(t, "questions_list", doc{"taskId": tc.id, "kind": "acceptance"}, headers, &questions)
 			if tc.autoAccept {
-				if task.State != "completed" || !slices.Equal(task.AcceptedArtifactIds, []string{artifactID}) || len(questions.Questions) != 0 {
-					t.Fatalf("diagnostic settled as %s with accepted artifacts %v and %d acceptance questions", task.State, task.AcceptedArtifactIds, len(questions.Questions))
+				if task.State != "completed" || task.WaitReason != nil || !slices.Equal(task.AcceptedArtifactIds, []string{artifactID}) || len(questions.Questions) != 0 {
+					t.Fatalf("diagnostic settled as %s with wait reason %q, accepted artifacts %v and %d acceptance questions",
+						task.State, deref(task.WaitReason), task.AcceptedArtifactIds, len(questions.Questions))
 				}
 			} else if tc.needsReconcile {
 				if task.State != "waiting" || len(questions.Questions) != 0 {
