@@ -745,6 +745,11 @@ func reserveNoStore(ctx context.Context) error {
 
 func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error) {
 	a, ctx := q.app, q.ctx()
+	role := deref(b.Role)
+	blockedDiagnostic := role == contract.BlockedDiagnosticRole
+	if blockedDiagnostic && deref(b.CommandId) == "" {
+		return nil, fail(403, "Blocked diagnostics require the owning session's native command")
+	}
 	owned, err := ownedExecution(q, b.ExecutionId)
 	if err != nil {
 		return nil, err
@@ -765,6 +770,9 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 			obs.From(ctx).Set(reserveRefusalAttr, "id_conflict")
 			return nil, fail(409, "Artifact id in use")
 		}
+		if blockedDiagnostic != (old.Role == contract.BlockedDiagnosticRole) {
+			return nil, fail(409, "Artifact id already reserved with a different role")
+		}
 		ps := int64(partSize)
 		if old.State == "pending" {
 			if rep, err := reopenPendingCopy(ctx, a, id, b.ExecutionId, q.hostID()); err != nil || rep != nil {
@@ -778,7 +786,7 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 		if sid, err := d.ArtLiveCopyStore(ctx, id); err == nil {
 			out.StoreId = &sid
 		}
-		if old.State == "stored" || old.State == "failed" {
+		if !blockedDiagnostic && (old.State == "stored" || old.State == "failed") {
 			if err := settleWaiting(ctx, a, b.ExecutionId); err != nil {
 				return nil, err
 			}
@@ -824,8 +832,6 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 		media = "application/octet-stream"
 	}
 	required := b.Required != nil && *b.Required || contains(declaredRequired(e), file)
-	role := deref(b.Role)
-	blockedDiagnostic := role == contract.BlockedDiagnosticRole
 	if blockedDiagnostic {
 		if isTrue(b.Required) || b.DerivedFrom != nil || b.PreviousArtifactId != nil {
 			return nil, fail(400, "Blocked diagnostics must be optional and saved directly by the run")
@@ -844,12 +850,17 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 			}
 			// Serialize admission with terminal execution updates. A reserved
 			// artifact can still be verified later.
-			_, err := d.ArtLockLiveDiagnosticRun(ctx, db.ArtLockLiveDiagnosticRunParams{ExecutionID: e.ID, HostID: &owned.HostID})
+			live, err := d.ArtLockLiveDiagnosticRun(ctx, db.ArtLockLiveDiagnosticRunParams{
+				ExecutionID: e.ID, HostID: &owned.HostID, CommandID: deref(b.CommandId),
+			})
 			if errors.Is(err, pgx.ErrNoRows) {
-				return failCode(409, "Blocked diagnostics must be bound to a live session execution", "diagnostic_run_inactive")
+				return failCode(403, "Blocked diagnostic command does not match the owning session", "diagnostic_reservation_rejected")
 			}
 			if err != nil {
 				return err
+			}
+			if !isTrue(live) {
+				return failCode(409, "Blocked diagnostics must be bound to a live session execution", "diagnostic_reservation_rejected")
 			}
 		}
 		return d.ArtInsert(ctx, db.ArtInsertParams{ID: id, ProjectID: e.ProjectID, Scope: scope, ContentHash: hash, Size: size, MediaType: media, Name: file,
@@ -922,8 +933,10 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 			return nil, err
 		}
 		if !gone {
-			if err := settleWaiting(ctx, a, e.ID); err != nil {
-				return nil, err
+			if !blockedDiagnostic {
+				if err := settleWaiting(ctx, a, e.ID); err != nil {
+					return nil, err
+				}
 			}
 			return contract.ArtifactReserveReply{ArtifactId: id, State: "stored", StoreId: &at.ID, Sha256: &hash, Size: &size}, nil
 		}
@@ -950,7 +963,7 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	})
 	if err != nil {
 		var refusal *codedError
-		if blockedDiagnostic && errors.As(err, &refusal) && refusal.code == "diagnostic_run_inactive" {
+		if blockedDiagnostic && errors.As(err, &refusal) && refusal.code == "diagnostic_reservation_rejected" {
 			_ = c.AbortMultipartUpload(target.Bucket, staging, upload)
 		}
 		return nil, err
@@ -1360,7 +1373,7 @@ func copyVerified(ctx context.Context, tx pgx.Tx, x *Artifact, s *StoreRow) erro
 }
 
 func settleCopy(ctx context.Context, a *App, x *Artifact) error {
-	if x.ExecutionID == nil {
+	if x.ExecutionID == nil || x.Role == contract.BlockedDiagnosticRole {
 		return nil
 	}
 	return settleWaiting(ctx, a, *x.ExecutionID)
@@ -1409,9 +1422,14 @@ func artifactRefused(q *Request, b *contract.ArtifactFailedRequest) (any, error)
 	a, ctx := q.app, q.ctx()
 	x, err := artifactRow(ctx, a, b.ArtifactId)
 	var he *HTTPError
-	if err != nil && asHTTP(err, &he) && he.Code == 404 && deref(b.ExecutionId) != "" && deref(b.Name) != "" {
-		// A refused reservation has no artifact row: the refusal goes on the execution (Refused save).
-		return refusedReservation(q, b)
+	if err != nil && asHTTP(err, &he) && he.Code == 404 {
+		if deref(b.Role) == contract.BlockedDiagnosticRole {
+			return contract.ArtifactStateReply{State: "failed"}, nil
+		}
+		if deref(b.ExecutionId) != "" && deref(b.Name) != "" {
+			// A refused reservation has no artifact row: the refusal goes on the execution (Refused save).
+			return refusedReservation(q, b)
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -1495,8 +1513,8 @@ func artifactVerified(q *Request, b *contract.ArtifactVerifiedRequest) (any, err
 		return contract.ArtifactStateReply{State: c.State}, nil
 	}
 	if c.State != "pending" && c.State != "copying" {
-		if x.ExecutionID != nil && (c.State == "verified" || c.State == "failed") {
-			if err := settleWaiting(ctx, a, *x.ExecutionID); err != nil {
+		if c.State == "verified" || c.State == "failed" {
+			if err := settleCopy(ctx, a, x); err != nil {
 				return nil, err
 			}
 		}
@@ -2075,6 +2093,7 @@ func artifactRequirement(ctx context.Context, a *App, executionID string, declar
 		return nil, err
 	}
 	rows := append(artRows(found), verifiedResults...)
+	rows = slices.DeleteFunc(rows, func(a Artifact) bool { return a.Role == contract.BlockedDiagnosticRole })
 	globs := make([]*regexp.Regexp, len(patterns))
 	for i, p := range patterns {
 		globs[i] = glob(p)

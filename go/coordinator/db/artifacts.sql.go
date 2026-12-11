@@ -712,20 +712,25 @@ func (q *Queries) ArtLiveCopyStore(ctx context.Context, artifactID string) (stri
 }
 
 const artLockLiveDiagnosticRun = `-- name: ArtLockLiveDiagnosticRun :one
-SELECT id FROM execution WHERE id = $1 AND host_id = $2 AND kind='agent_run' AND session_id IS NOT NULL
- AND state='running' AND ended_at IS NULL AND tombstoned_at IS NULL FOR UPDATE
+SELECT e.state='running' AND e.ended_at IS NULL AND c.status IN ('accepted','started') AS live
+FROM execution e
+JOIN command c ON c.execution_id=e.id AND c.session_id=e.session_id AND c.host_id=e.host_id
+WHERE e.id = $1 AND e.host_id = $2 AND c.id = $3
+ AND e.kind='agent_run' AND c.kind IN ('start','input') AND e.tombstoned_at IS NULL AND c.tombstoned_at IS NULL
+FOR UPDATE OF e
 `
 
 type ArtLockLiveDiagnosticRunParams struct {
 	ExecutionID string
 	HostID      *string
+	CommandID   string
 }
 
-func (q *Queries) ArtLockLiveDiagnosticRun(ctx context.Context, arg ArtLockLiveDiagnosticRunParams) (string, error) {
-	row := q.db.QueryRow(ctx, artLockLiveDiagnosticRun, arg.ExecutionID, arg.HostID)
-	var id string
-	err := row.Scan(&id)
-	return id, err
+func (q *Queries) ArtLockLiveDiagnosticRun(ctx context.Context, arg ArtLockLiveDiagnosticRunParams) (*bool, error) {
+	row := q.db.QueryRow(ctx, artLockLiveDiagnosticRun, arg.ExecutionID, arg.HostID, arg.CommandID)
+	var live *bool
+	err := row.Scan(&live)
+	return live, err
 }
 
 const artMarkDeleted = `-- name: ArtMarkDeleted :exec
@@ -941,7 +946,7 @@ func (q *Queries) ArtReadableStores(ctx context.Context, artifactID string) ([]s
 }
 
 const artReservation = `-- name: ArtReservation :one
-SELECT state, execution_id, content_hash, size FROM artifact WHERE id=$1
+SELECT state, execution_id, content_hash, size, role FROM artifact WHERE id=$1
 `
 
 type ArtReservationRow struct {
@@ -949,6 +954,7 @@ type ArtReservationRow struct {
 	ExecutionID *string
 	ContentHash string
 	Size        int64
+	Role        string
 }
 
 func (q *Queries) ArtReservation(ctx context.Context, id string) (ArtReservationRow, error) {
@@ -959,6 +965,7 @@ func (q *Queries) ArtReservation(ctx context.Context, id string) (ArtReservation
 		&i.ExecutionID,
 		&i.ContentHash,
 		&i.Size,
+		&i.Role,
 	)
 	return i, err
 }

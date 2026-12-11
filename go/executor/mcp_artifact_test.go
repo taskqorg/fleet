@@ -243,19 +243,19 @@ func TestArtifactSaveBlockedDiagnostic(t *testing.T) {
 	note := filepath.Join(workdir, "diagnosis.txt")
 	noErr(t, os.WriteFile(note, []byte("invented sandbox diagnostic"), 0o600))
 	db := artifactJournal(t)
-	ctx := M{"hostId": "h", "executionId": "own-run", "spool": t.TempDir(), "workdir": workdir, "tempDir": runTemp}
+	ctx := M{"hostId": "h", "executionId": "own-run", "commandId": "own-command", "spool": t.TempDir(), "workdir": workdir, "tempDir": runTemp}
 	args := M{"path": note, "role": contract.BlockedDiagnosticRole}
 	reply, err := delegationCall("artifact_save", args, ctx, db)
 	noErr(t, err)
 	if refused(reply) {
 		t.Fatalf("worktree diagnostic refused: %v", reply)
 	}
-	var role, execution string
+	var role, execution, command string
 	var required bool
 	noErr(t, db.QueryRow(`SELECT json_extract(body,'$.role'), json_extract(body,'$.executionId'),
-		json_extract(body,'$.required') FROM transfers WHERE kind='upload'`).Scan(&role, &execution, &required))
-	if role != contract.BlockedDiagnosticRole || execution != "own-run" || required {
-		t.Fatalf("unexpected transfer: role=%q execution=%q required=%v", role, execution, required)
+		json_extract(body,'$.commandId'), json_extract(body,'$.required') FROM transfers WHERE kind='upload'`).Scan(&role, &execution, &command, &required))
+	if role != contract.BlockedDiagnosticRole || execution != "own-run" || command != "own-command" || required {
+		t.Fatalf("unexpected transfer: role=%q execution=%q command=%q required=%v", role, execution, command, required)
 	}
 	args["execution_id"] = "another-run"
 	reply, err = delegationCall("artifact_save", args, ctx, db)

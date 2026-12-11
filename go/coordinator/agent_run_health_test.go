@@ -62,11 +62,17 @@ func TestUnobservedEditProblemDiagnostic(t *testing.T) {
 			task, session, run, artifactID := newID(), newID(), newID(), newID()
 			lifecycleTask(t, e, task, session, run, "running")
 			lifecycleSQL(t, e, "UPDATE execution SET host_id=$2 WHERE id=$1", run, host)
-			command := "start-" + run
-			lifecycleSQL(t, e, "INSERT INTO command(id,execution_id,host_id,kind,status) VALUES($1,$2,$3,'start','started')", command, run, host)
-			reserve := func(executionID, id string, size int64, hash string, want int) map[string]any {
+			startCommand := func(executionID, sessionID string) string {
 				t.Helper()
-				b := contract.ArtifactReserveRequest{HostId: host, ExecutionId: executionID, ArtifactId: &id,
+				id := "start-" + executionID
+				lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status)
+					VALUES($1,$2,$3,$4,'start','started')`, id, executionID, sessionID, host)
+				return id
+			}
+			command := startCommand(run, session)
+			reserve := func(executionID, commandID, id string, size int64, hash string, want int) map[string]any {
+				t.Helper()
+				b := contract.ArtifactReserveRequest{HostId: host, ExecutionId: executionID, CommandId: optStr(commandID), ArtifactId: &id,
 					Name: tc.artifactName, MediaType: "text/plain", Role: ptr(contract.BlockedDiagnosticRole), Size: size, Sha256: hash}
 				status, reply := e.callJSON(t, "POST", contract.RouteArtifactsReserve.Path, b, headers)
 				if status != want {
@@ -74,11 +80,13 @@ func TestUnobservedEditProblemDiagnostic(t *testing.T) {
 				}
 				return reply
 			}
-			bound := run
+			bound, proof := run, command
 			if tc.foreign {
 				bound = newID()
 				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,host_id,session_id,task_id,observation)
 					VALUES($1,'agent_run','running',$2,$3,$4,'confirmed')`, bound, host, session, task)
+				proof = startCommand(bound, session)
+				reserve(bound, command, newID(), 0, emptySHA256, 403)
 			}
 			at := time.Now()
 			if tc.ahead {
@@ -99,9 +107,27 @@ func TestUnobservedEditProblemDiagnostic(t *testing.T) {
 				if tc.late {
 					size, hash, state = 1, digest, "pending"
 				}
-				if got := reserve(bound, artifactID, size, hash, 200); got["state"] != state || got["artifactId"] != artifactID {
+				if got := reserve(bound, proof, artifactID, size, hash, 200); got["state"] != state || got["artifactId"] != artifactID {
 					t.Fatalf("reservation: %+v, want %s %s", got, artifactID, state)
 				}
+			}
+			if tc.late {
+				refused := newID()
+				reserve(run, "", refused, 0, emptySHA256, 403)
+				b := contract.ArtifactFailedRequest{HostId: host, ArtifactId: refused, ExecutionId: &run,
+					Name: &tc.artifactName, Role: ptr(contract.BlockedDiagnosticRole), Error: "invented bind refusal", Refused: new(true)}
+				if status, body := e.callJSON(t, "POST", contract.RouteArtifactsFailed.Path, b, headers); status != 200 || body["state"] != "failed" {
+					t.Fatalf("optional refusal: %d %v", status, body)
+				}
+				lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"artifacts":["diagnosis*.txt"]}' WHERE id=$1`, task)
+				need, err := artifactRequirement(e.ctx, e.app, run, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(need.Pending) != 0 || len(need.Failed) != 0 || len(need.Refused) != 0 || len(need.Missing) != 1 {
+					t.Fatalf("optional diagnostic entered the required artifact gate: %+v", need)
+				}
+				lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{}' WHERE id=$1`, task)
 			}
 			closeEvent := event(3, "process.closed", contract.ProcessClosed{ExitCode: new(int64), StdoutClosed: true,
 				WorktreeObservation: runWorkSample("exit", head, digest)})
@@ -133,7 +159,7 @@ func TestUnobservedEditProblemDiagnostic(t *testing.T) {
 			if tc.late {
 				// A new binding is refused once the run ends. Verification of the
 				// existing reservation still updates the exact Problem in place.
-				reserve(run, newID(), 0, emptySHA256, 409)
+				reserve(run, command, newID(), 0, emptySHA256, 409)
 				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 					a, err := artifactRow(q.ctx(), q.app, artifactID)
 					if err != nil {

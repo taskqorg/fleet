@@ -48,7 +48,7 @@ UPDATE store SET state='unreachable' WHERE state<>'unreachable' AND (observed_at
 SELECT * FROM artifact WHERE (id=$1 OR legacy_id=$1) AND tombstoned_at IS NULL ORDER BY (id=$1) DESC LIMIT 1;
 
 -- name: ArtReservation :one
-SELECT state, execution_id, content_hash, size FROM artifact WHERE id=$1;
+SELECT state, execution_id, content_hash, size, role FROM artifact WHERE id=$1;
 
 -- name: ArtLiveCopyStore :one
 SELECT store_id FROM artifact_copy WHERE artifact_id=$1 AND state IN ('pending','copying','verified') ORDER BY state LIMIT 1;
@@ -66,8 +66,12 @@ INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execu
 VALUES(@id,sqlc.narg(project_id),@scope,@content_hash,@size,@media_type,@name,sqlc.narg(execution_id),sqlc.narg(task_id),@required,@role,sqlc.narg(derived_from_artifact_id),sqlc.narg(previous_artifact_id),@state);
 
 -- name: ArtLockLiveDiagnosticRun :one
-SELECT id FROM execution WHERE id = @execution_id AND host_id = @host_id AND kind='agent_run' AND session_id IS NOT NULL
- AND state='running' AND ended_at IS NULL AND tombstoned_at IS NULL FOR UPDATE;
+SELECT e.state='running' AND e.ended_at IS NULL AND c.status IN ('accepted','started') AS live
+FROM execution e
+JOIN command c ON c.execution_id=e.id AND c.session_id=e.session_id AND c.host_id=e.host_id
+WHERE e.id = @execution_id AND e.host_id = @host_id AND c.id = @command_id
+ AND e.kind='agent_run' AND c.kind IN ('start','input') AND e.tombstoned_at IS NULL AND c.tombstoned_at IS NULL
+FOR UPDATE OF e;
 
 -- name: ArtBlockedDiagnostic :one
 SELECT id FROM artifact WHERE execution_id = @execution_id AND role='blocked-diagnostic'

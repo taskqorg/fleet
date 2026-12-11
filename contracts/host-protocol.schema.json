@@ -2256,6 +2256,10 @@
         "executionId": {
           "type": "string"
         },
+        "commandId": {
+          "type": "string",
+          "$comment": "The owning session's native command, required when binding a blocked diagnostic."
+        },
         "artifactId": {
           "type": "string"
         },
@@ -2425,6 +2429,10 @@
         "executionId": {
           "$comment": "the execution whose upload failed; with name, a refused reservation (no artifact row) is recorded on it (refusedArtifacts) instead of answering 404. Absent from older hosts",
           "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "$comment": "Blocked diagnostic failures are optional evidence and never fail execution settlement."
         },
         "name": {
           "$comment": "the output name the upload had",

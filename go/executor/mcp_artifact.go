@@ -206,6 +206,9 @@ func artifactSave(ctx *delegationContext, q artifactArgs, db dbExec) (any, error
 	if q.Role != "" && (q.Role != contract.BlockedDiagnosticRole || q.Required) {
 		return nil, refusal("role must be blocked-diagnostic and requires an optional artifact")
 	}
+	if q.Role == contract.BlockedDiagnosticRole && str0(ctx.CommandId) == "" {
+		return nil, refusal("blocked diagnostics require this run's active native command")
+	}
 	if (q.Path == nil) == (q.Text == nil) {
 		return nil, refusal("pass exactly one of path or text")
 	}
@@ -269,6 +272,7 @@ func artifactSave(ctx *delegationContext, q artifactArgs, db dbExec) (any, error
 	body := M{"path": spool, "spool": true, "previews": true, "name": name, "mediaType": media, "executionId": ctx.ExecutionId.V, "required": q.Required}
 	if q.Role != "" {
 		body["role"] = q.Role
+		body["commandId"] = ctx.CommandId
 	}
 	if err := db.tx(func(x execer) error {
 		if _, err := x.Exec("INSERT INTO transfers(id,kind,body,created_at) VALUES(?,'upload',?,?)", key, enc(body), nowMs()); err != nil {
