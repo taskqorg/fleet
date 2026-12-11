@@ -721,6 +721,18 @@ func (q *Queries) ExecutionTokenConnections(ctx context.Context, executionID str
 	return items, nil
 }
 
+const lockDanglingRunTokenExecution = `-- name: LockDanglingRunTokenExecution :exec
+SELECT e.id FROM execution e JOIN run_token t ON t.execution_id = e.id
+WHERE t.id = $1 FOR SHARE OF e
+`
+
+// Serialize dangling-token cleanup with concurrent execution state transitions (e.g. a late receipt restoring waiting)
+// before rechecking eligibility, without acquiring GLOBAL.
+func (q *Queries) LockDanglingRunTokenExecution(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, lockDanglingRunTokenExecution, id)
+	return err
+}
+
 const revokeDanglingRunToken = `-- name: RevokeDanglingRunToken :execrows
 UPDATE run_token t SET revoked_at=now(), updated_at=now()
 WHERE t.id=$1 AND t.revoked_at IS NULL
@@ -836,6 +848,20 @@ func (q *Queries) RunTokenPut(ctx context.Context, arg RunTokenPutParams) error 
 		arg.ProjectID,
 		arg.Payload,
 	)
+	return err
+}
+
+const runTokenUpdatePayload = `-- name: RunTokenUpdatePayload :exec
+UPDATE run_token SET payload = $1, updated_at = now() WHERE id = $2
+`
+
+type RunTokenUpdatePayloadParams struct {
+	Payload []byte
+	ID      string
+}
+
+func (q *Queries) RunTokenUpdatePayload(ctx context.Context, arg RunTokenUpdatePayloadParams) error {
+	_, err := q.db.Exec(ctx, runTokenUpdatePayload, arg.Payload, arg.ID)
 	return err
 }
 

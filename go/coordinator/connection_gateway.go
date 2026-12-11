@@ -352,16 +352,19 @@ var (
 	lastBlocked   string
 )
 
-// One pass: ingest without GLOBAL, republish when the blocked set changed, revoke tokens of ended or unknown runs.
+// One pass: ingest and revoke tokens of ended or unknown runs without GLOBAL, republish when the blocked set changed.
 func connTickPass(ctx context.Context, a *App) error {
 	ingestCtx, ingest := obs.Start(ctx, "connections.ingest", obs.KindInternal)
 	_, ingestErr := connIngestPass(ingestCtx, a)
 	ingest.End(ingestErr)
 	var blockedJSON string
-	revokeErr := runPassItems(ctx, a, "connections", &a.tokenCleanupCursor, 0, []string{GLOBAL},
+	revokeErr := runPassItems(ctx, a, "connections", &a.tokenCleanupCursor, 0, nil,
 		func(q *Request, _ *passCursor) ([]string, error) { return q.db().DanglingRunTokens(q.ctx()) },
 		func(id string) (int64, string) { return 0, id },
 		func(q *Request, id string) error {
+			if err := q.db().LockDanglingRunTokenExecution(q.ctx(), id); err != nil {
+				return err
+			}
 			n, err := q.db().RevokeDanglingRunToken(q.ctx(), id)
 			if n > 0 {
 				publish(q)

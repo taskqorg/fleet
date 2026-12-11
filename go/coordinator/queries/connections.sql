@@ -31,6 +31,12 @@ WHERE t.revoked_at IS NULL AND t.execution_id IS NOT NULL
   AND e.state IN ('preparing','running','waiting'))
 ORDER BY t.seq;
 
+-- name: LockDanglingRunTokenExecution :exec
+-- Serialize dangling-token cleanup with concurrent execution state transitions (e.g. a late receipt restoring waiting)
+-- before rechecking eligibility, without acquiring GLOBAL.
+SELECT e.id FROM execution e JOIN run_token t ON t.execution_id = e.id
+WHERE t.id = $1 FOR SHARE OF e;
+
 -- name: RevokeDanglingRunToken :execrows
 UPDATE run_token t SET revoked_at=now(), updated_at=now()
 WHERE t.id=$1 AND t.revoked_at IS NULL
@@ -158,6 +164,9 @@ ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=now(),
  sha256=excluded.sha256, execution_id=excluded.execution_id, pipeline_run_id=excluded.pipeline_run_id, personal=excluded.personal,
  step=excluded.step, directed_by=excluded.directed_by, created_at=excluded.created_at, revoked_at=excluded.revoked_at,
  director_access_revoked_at=excluded.director_access_revoked_at, project_id=excluded.project_id;
+
+-- name: RunTokenUpdatePayload :exec
+UPDATE run_token SET payload = @payload, updated_at = now() WHERE id = @id;
 
 -- name: AccessLastCalls :many
 -- Each source can use its connection/start index. Compare only the latest candidate from each source.

@@ -187,7 +187,7 @@ func connectionsDelete(q *Request, r *contract.ConnectionsDeleteRequest) (contra
 	for _, t := range toks {
 		if slices.Contains(t.Connections, name) {
 			t.Connections = slices.DeleteFunc(t.Connections, func(n string) bool { return n == name })
-			if err := runTokenPut(q, t); err != nil {
+			if err := runTokenUpdatePayload(q, t); err != nil {
 				return no, err
 			}
 		}
