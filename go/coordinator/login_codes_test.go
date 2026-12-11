@@ -71,6 +71,7 @@ func TestAccountLoginCodeHandoff(t *testing.T) {
 		{"name": "private-slot", "executable": "/invented/antigravity"},
 		{"name": "old-unavailable", "executable": "/invented/antigravity"},
 		{"name": binding, "executable": "/invented/antigravity"},
+		{"name": "second-free-slot", "executable": "/invented/antigravity"},
 	}}))
 	lifecycleSQL(t, e, `UPDATE host SET project_id='desiign' WHERE id=$1`, "host:"+nativeHost)
 	lifecycleSQL(t, e, `UPDATE host_observation SET project_id='desiign' WHERE id=$1`, nativeHost)
@@ -94,6 +95,16 @@ func TestAccountLoginCodeHandoff(t *testing.T) {
 	if !isTrue(started.Started) {
 		t.Fatal("discovered free slot did not start")
 	}
+	otherSlot := start
+	otherSlot.Binding = ptr("second-free-slot")
+	expectCompetingLogin := func() {
+		t.Helper()
+		code, reply := e.callJSON(t, "POST", "/api/ops/access_onboard", otherSlot, owner)
+		if code != 409 || !strings.Contains(string(jsonBytes(reply)), "Another sign-in is already in progress") {
+			t.Fatalf("a competing start should leave the earlier login intact: %d %v", code, reply)
+		}
+	}
+	expectCompetingLogin() // the earlier login reserves the host before its first receipt
 	taken := start
 	taken.AccountId = &competitor.ID
 	expectTaken := func() {
@@ -125,6 +136,13 @@ func TestAccountLoginCodeHandoff(t *testing.T) {
 		}
 	}
 	report(prompt, "unknown")
+	expectCompetingLogin()
+	e.opInto(t, "account_hosts", contract.AccountHostsRequest{AccountId: &account.ID}, owner, &hostStates)
+	if !slices.ContainsFunc(hostStates.Hosts, func(h contract.AccountHost) bool {
+		return h.Id == nativeHost && deref(h.Binding) == binding && h.Reason == "Sign-in is already in progress on "+nativeHost
+	}) {
+		t.Fatalf("waiting sign-in must not offer another binding: %+v", hostStates.Hosts)
+	}
 	expectTaken() // the host has now reported the binding
 	var access contract.AccessStatusReply
 	e.opInto(t, "access_status", contract.AccessStatusRequest{}, owner, &access)

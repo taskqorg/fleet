@@ -656,6 +656,10 @@ func accountHostLogins(q *Request, a accountRec, hosts []accountHost) error {
 		h.OnboardingSupported = loginHostSupported(*h, a.Harness)
 		login.FreeSlot = free[h.ID] != nil
 		if login.State == "not-signed-in" {
+			if accountLoginWaiting(b) {
+				h.Reason = "Sign-in is already in progress on " + h.ID
+				continue
+			}
 			if login.FreeSlot {
 				login.Binding = free[h.ID]
 			}
@@ -973,8 +977,30 @@ func queueAccountInspection(q *Request, a accountRec, h accountHost, binding *st
 	if err != nil {
 		return nil, err
 	}
+	if mode == "login" {
+		current := a.binding(host, nil, false)
+		if accountLoginWaiting(current) && !sameText(current.Binding, binding) {
+			return nil, fail(409, "Another sign-in is already in progress on "+host)
+		}
+	}
 	for _, x := range olds {
-		if x.HostID != host || !sameText(x.Binding, binding) || mode == "login" {
+		if x.HostID != host {
+			continue
+		}
+		if mode == "login" {
+			// An inspection can be queued before the host publishes its waiting prompt.
+			if x.Mode == "login" && !sameText(x.Binding, binding) {
+				e, err := accountInspectionExecution(q, x.ID)
+				if err != nil {
+					return nil, err
+				}
+				if !executionEnds(deref(e.State)) {
+					return nil, fail(409, "Another sign-in is already in progress on "+host)
+				}
+			}
+			continue
+		}
+		if !sameText(x.Binding, binding) {
 			continue
 		}
 		if x.Mode != mode && (trigger != accountAuthWatchdog || x.Mode != "login") {
@@ -1543,13 +1569,18 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 	return a, accountPut(q, a)
 }
 
+func accountLoginWaiting(b *accountBinding) bool {
+	return b != nil && b.Login != nil && b.Login.State == "waiting" &&
+		nowMs()-b.Login.StartedAt < contract.AccountLoginWindow.Milliseconds()
+}
+
 // A discovered slot can take over an unsigned host. While that login is waiting, a
 // late status receipt for a different slot must not remove its prompt.
 func replaceAccountBinding(harness string, current accountBinding, incoming accountBindingOut) bool {
-	observed := accessSubscriptionHost(current, contract.HasAccountAuthProbe(harness))
-	if observed.Login != nil && observed.Login.State == "waiting" {
+	if accountLoginWaiting(&current) {
 		return false
 	}
+	observed := accessSubscriptionHost(current, contract.HasAccountAuthProbe(harness))
 	return incoming.Readiness == "ready" || (incoming.Login != nil && observed.Readiness != "ready")
 }
 

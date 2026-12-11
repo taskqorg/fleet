@@ -170,8 +170,8 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
                   });
                   const disabled = () => active() ? 'Sign-in is open'
                     : login() ? 'Close the open sign-in first'
-                    : host().freeSlot && host().binding && host().onboardingSupported && host().connectivity === 'online'
-                      ? undefined : host().reason || `No free login slot on ${id} yet`;
+                    : host().reason || (host().freeSlot && host().binding && host().onboardingSupported && host().connectivity === 'online'
+                      ? undefined : `No free login slot on ${id} yet`);
                   const notes = () => state() === 'signed-in'
                     ? [modelsText(binding(id)), cli(id)?.observed].filter(Boolean).join(' · ')
                     : host().reason;
