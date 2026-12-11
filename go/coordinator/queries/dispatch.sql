@@ -225,18 +225,17 @@ WITH flagged AS (
    AND ho.last_seen_at > now() - interval '300 seconds'
    AND jsonb_typeof(ho.payload->'activeExecutions')='array' AND NOT (ho.payload->'activeExecutions' ? execution.id)
    AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < ho.last_seen_at - make_interval(secs => @closed_grace_secs::float8)
-   -- A stopped running agent needs positive evidence of host loss.
-   AND (kind<>'agent_run' OR state<>'running' OR data->>'stopRequested' IS DISTINCT FROM 'true' OR (
-    jsonb_typeof(ho.payload->'outbox'->'executions')='array'
+   AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8)
+   -- For a running agent with a stop request, absence must cover retained launches.
+   AND (kind<>'agent_run' OR state<>'running' OR (stop.stop_id IS NULL AND data->>'stopRequested' IS DISTINCT FROM 'true') OR (
+    ho.payload->'capabilities' @> '["active-executions-launches-v1"]'::jsonb
+    AND jsonb_typeof(ho.payload->'outbox'->'executions')='array'
     AND ho.payload #>> '{journalEpochObservation,id}'=ho.payload #>> '{outbox,journalEpoch}'
     AND extract(epoch FROM coalesce(execution.last_seen_at, execution.started_at, execution.updated_at))*1000
         <= CASE WHEN jsonb_typeof(ho.payload #> '{journalEpochObservation,previousSeenAt}')='number'
                 THEN (ho.payload #>> '{journalEpochObservation,previousSeenAt}')::numeric END
-    AND EXISTS (
-     SELECT 1 FROM command c WHERE c.execution_id=execution.id AND c.host_id=execution.host_id
-      AND c.kind='stop' AND c.status IN ('pending','accepted','started','unknown') AND c.tombstoned_at IS NULL
-      AND c.updated_at < least(now() - make_interval(secs => @closed_grace_secs::float8), ho.last_seen_at)
-    )
+    AND stop.stop_host_id=execution.host_id AND stop.stop_status IN ('pending','accepted','started','unknown')
+    AND stop.stop_updated_at < least(now() - make_interval(secs => @closed_grace_secs::float8), ho.last_seen_at)
    ))) AS is_missing_active,
   (kind='host_job' AND state IN ('preparing','running') AND host_id IS NOT NULL
    AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8)
@@ -246,7 +245,7 @@ WITH flagged AS (
     AND h.last_seen_at > now() - make_interval(secs => @retirement_host_offline_secs::float8))) AS lost_retirement_host,
   (kind='host_job' AND state='running' AND observation='confirmed' AND coalesce(execution.last_seen_at, started_at, execution.updated_at) < now() - make_interval(secs => @secs::float8)
    AND EXISTS (SELECT 1 FROM host_observation h WHERE h.id=execution.host_id AND h.last_seen_at > now() - interval '300 seconds')) AS is_silent_host_job,
-  (kind IN ('agent_run','host_job') AND (kind<>'agent_run' OR state<>'running' OR data->>'stopRequested' IS DISTINCT FROM 'true')
+  (kind IN ('agent_run','host_job') AND (kind<>'agent_run' OR state<>'running' OR (stop.stop_id IS NULL AND data->>'stopRequested' IS DISTINCT FROM 'true'))
    AND (observation='unconfirmed' OR
    (CASE WHEN pg_input_is_valid(data->>'stopRequested', 'boolean') THEN (data->>'stopRequested')::boolean ELSE false END AND EXISTS (SELECT 1 FROM command c
    WHERE c.execution_id=execution.id AND c.kind='stop' AND c.status IN ('pending','unknown'))))
@@ -261,6 +260,12 @@ WITH flagged AS (
    )) AS is_orphan_step
  FROM execution
  LEFT JOIN host_observation ho ON ho.id=execution.host_id
+ LEFT JOIN LATERAL (
+  SELECT c.id AS stop_id,c.host_id AS stop_host_id,c.status AS stop_status,c.updated_at AS stop_updated_at FROM command c
+  WHERE c.execution_id=execution.id AND c.kind='stop' AND c.tombstoned_at IS NULL
+    AND execution.kind='agent_run' AND execution.state='running'
+  ORDER BY c.seq DESC LIMIT 1
+ ) stop ON true
  LEFT JOIN LATERAL (
   SELECT ev.updated_at,ev.event_seq,
    CASE WHEN ev.type='process.closed' THEN ev.payload->'data' ELSE ev.payload->'data'->'close' END AS close_data

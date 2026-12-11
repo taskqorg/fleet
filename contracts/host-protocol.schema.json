@@ -580,7 +580,7 @@
           }
         },
         "activeExecutions": {
-          "$comment": "execution ids currently open on this host or holding a queued status receipt in its outbox; omitted by older hosts",
+          "$comment": "execution ids currently open on this host or holding a queued status receipt in its outbox; active-executions-launches-v1 also includes retained launch records; omitted when inventory is unavailable or by older hosts",
           "type": "array",
           "items": {
             "type": "string"
