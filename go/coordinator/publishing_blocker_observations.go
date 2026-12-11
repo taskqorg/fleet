@@ -34,11 +34,18 @@ type deliveryRevision struct {
 }
 
 func githubDeliveryFacts(g ghRepo, readAt time.Time) deliveryEvidence {
-	e := deliveryEvidence{ReadAt: readAt, Changes: make(map[int64]deliveryRevision, len(g.open)+len(g.closed))}
+	e := deliveryEvidence{ReadAt: readAt, OpenListReadAt: g.openReadAt,
+		Changes: make(map[int64]deliveryRevision, len(g.open)+len(g.closed))}
 	for _, p := range g.open {
 		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA, BaseBranch: p.Base.Ref}
 	}
 	for _, p := range g.closed {
+		if _, listedOpen := e.Changes[p.Number]; listedOpen {
+			closedAt, err := time.Parse(time.RFC3339Nano, firstString(p.ClosedAt, deref(p.MergedAt)))
+			if err != nil || !closedAt.After(g.openReadAt) {
+				continue
+			}
+		}
 		e.Changes[p.Number] = deliveryRevision{Branch: p.Head.Ref, Head: p.Head.SHA, BaseBranch: p.Base.Ref, Closed: true}
 	}
 	for _, r := range g.runs {

@@ -226,15 +226,17 @@ func selectionSnapshotContradicts(snapshot deliverySnapshot, ref contract.RepoRe
 	if !ok {
 		return false
 	}
+	revision, found := repo.CI.Changes[number]
 	for _, item := range repo.Delivered {
 		if item.Number == number {
 			closed, err := time.Parse(time.RFC3339Nano, firstString(item.ClosedAt, item.MergedAt))
-			if err == nil && closed.After(w.ReadyAt) {
+			if err == nil && closed.After(w.ReadyAt) &&
+				(!found || revision.Closed || !repo.CI.OpenListReadAt.After(closed)) {
 				return true
 			}
 		}
 	}
-	if revision, found := repo.CI.Changes[number]; found {
+	if found {
 		readAt := repo.CI.ReadAt
 		if !revision.Closed && !repo.CI.OpenListReadAt.IsZero() {
 			readAt = repo.CI.OpenListReadAt
@@ -254,14 +256,17 @@ func selectionRecoveryHead(q *Request, target deliveryRecoveryTarget, o delivery
 		return "", nil
 	}
 	w := target.worker
+	number := workerNumber(w.Number)
 	if target.evidence != nil {
-		return selectionObservedOpenHead(*target.evidence, w), nil
+		_, listed := target.evidence.Changes[number]
+		if listed || target.evidence.OpenListComplete {
+			return selectionObservedOpenHead(*target.evidence, w), nil
+		}
 	}
 	snapshot, err := taskDeliverySelectionSnapshot(q)
 	if err != nil {
 		return "", err
 	}
-	number := workerNumber(w.Number)
 	if selectionSnapshotContradicts(snapshot, target.ref, deref(w.ProjectID), number, w) {
 		return "", nil
 	}

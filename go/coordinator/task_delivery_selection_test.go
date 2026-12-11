@@ -166,6 +166,12 @@ func TestInstalledDeliverySelectionKeepsDuplicateOutOfRecovery(t *testing.T) {
 		taskRecoveryCause(task, deliveryRecoveryCause)).Scan(&open); err != nil || open {
 		t.Fatalf("snapshot-proven duplicate after denied read: open=%t err=%v", open, err)
 	}
+	incomplete := deliveryEvidence{OpenListReadAt: time.Now()}
+	deliveryCIWorkerPassObserved(e.ctx, e.app, ref, []string{project}, nil, &incomplete, denied)
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT EXISTS(SELECT 1 FROM problem WHERE cause=$1 AND state='open')",
+		taskRecoveryCause(task, deliveryRecoveryCause)).Scan(&open); err != nil || open {
+		t.Fatalf("incomplete list omitted the snapshot-proven duplicate: open=%t err=%v", open, err)
+	}
 	save(selected, "")
 	fresh := deliveryEvidence{OpenListReadAt: time.Now(), Changes: map[int64]deliveryRevision{
 		duplicate.Number: {Branch: duplicate.Branch, Head: duplicate.HeadSHA, BaseBranch: "main"},
@@ -227,6 +233,38 @@ func TestInstalledDeliverySelectionKeepsDuplicateOutOfRecovery(t *testing.T) {
 	}
 	if skips != 1 || (admissions != 1 && currentHead != duplicate.HeadSHA) {
 		t.Fatalf("changed active head: skips=%d admissions=%d problem head=%q", skips, admissions, currentHead)
+	}
+}
+
+func TestDeliverySelectionOrdersGitHubCloseAndReopenEvidence(t *testing.T) {
+	ref := contract.RepoRef{Provider: "github", Host: "github.com", Slug: "invented/repo"}
+	openAt := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	open := ghPull{Number: 42, Head: ghPullHead{Ref: "fleet/invented", SHA: strings.Repeat("a", 40)}}
+	worker := db.DeliveryCIWorkersRow{Number: "42", Branch: open.Head.Ref, Head: open.Head.SHA, ReadyAt: openAt.Add(-time.Hour)}
+	for _, tc := range []struct {
+		name     string
+		closedAt time.Time
+		closed   bool
+	}{
+		{"reopened before the open read", openAt.Add(-time.Minute), false},
+		{"closed after the open read", openAt.Add(time.Minute), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			closed := open
+			closed.ClosedAt = tc.closedAt.Format(time.RFC3339)
+			facts := githubDeliveryFacts(ghRepo{open: []ghPull{open}, openReadAt: openAt, closed: []ghPull{closed}}, openAt.Add(2*time.Minute))
+			snapshot := deliverySnapshot{Repos: map[string]deliverySnapRepo{
+				ref.Slug: {Projects: []string{"invented"}, CI: facts, Delivered: []deliverySnapPR{
+					{deliveryMergedPR: deliveryMergedPR{Number: open.Number, ClosedAt: closed.ClosedAt}},
+				}},
+			}}
+			if got := selectionSnapshotContradicts(snapshot, ref, "invented", open.Number, worker); got != tc.closed {
+				t.Fatalf("snapshot contradicted=%t, want %t", got, tc.closed)
+			}
+			if got := selectionObservedOpenHead(facts, worker); (got == worker.Head) == tc.closed {
+				t.Fatalf("open evidence head=%q, expected closure=%t", got, tc.closed)
+			}
+		})
 	}
 }
 

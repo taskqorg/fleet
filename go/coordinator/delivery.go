@@ -237,6 +237,7 @@ type ghRelease struct {
 }
 type ghRepo struct {
 	open, closed []ghPull
+	openReadAt   time.Time
 	runs         []ghRun
 	finished     []ghRun // the latest finished pull_request runs (keyed reads only)
 	queueDone    []ghRun // the latest finished merge_group runs (keyed reads only)
@@ -422,7 +423,7 @@ func deliveryPass(ctx context.Context, a *App) error {
 	results, errs := parallel(len(targets), 3, func(i int) (collection, error) {
 		key := targets[i]
 		t := byKey[key]
-		var replyAt, openReadAt time.Time
+		var replyAt time.Time
 		pollCtx := forgePollContext(repoCtx, t.host, t.slug)
 		retain := func(err error) (collection, error) {
 			r := &deliveryRepo{projects: t.projects, problem: t.slug + ": " + err.Error(), checkedAt: time.Now().UTC()}
@@ -532,10 +533,10 @@ func deliveryPass(ctx context.Context, a *App) error {
 			}
 			// The read is made for the first project listing the repository (its token's access check).
 			if body, _, err = githubRead(readCtx, a, t.projects[0], r.tool, map[string]string{"owner": t.owner, "repo": t.repo}); err == nil {
-				if r.tool == "pulls_open" {
-					openReadAt = replyAt
-				}
 				err = json.Unmarshal(body, r.into)
+				if err == nil && r.tool == "pulls_open" {
+					g.openReadAt = replyAt
+				}
 			}
 			if err != nil {
 				break // the rest would be thrown away, and a rate limit only grows with more reads
@@ -551,9 +552,8 @@ func deliveryPass(ctx context.Context, a *App) error {
 		if err != nil {
 			// The last good items of this repository stand; it records no sample this pass (a gap, not a dip).
 			var recoveryFacts *deliveryEvidence
-			if !openReadAt.IsZero() {
+			if !g.openReadAt.IsZero() {
 				facts := githubDeliveryFacts(g, time.Now().UTC())
-				facts.OpenListReadAt = openReadAt
 				recoveryFacts = &facts
 			}
 			deliveryCIWorkerPassObserved(pollCtx, a, recoveryRef, t.projects, nil, recoveryFacts, readRecovery)
@@ -602,7 +602,6 @@ func deliveryPass(ctx context.Context, a *App) error {
 			}
 		}
 		facts := githubDeliveryFacts(g, observedAt)
-		facts.OpenListReadAt = openReadAt
 		queue = append(queue, facts.QueuedGroups...)
 		deliveryCIWorkerPassObserved(pollCtx, a, recoveryRef, t.projects, queue, &facts, readRecovery)
 		if strings.EqualFold(name, githubPublicRepo) {
