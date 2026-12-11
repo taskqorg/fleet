@@ -249,9 +249,13 @@ func recordDeliveryRecoverySkip(ctx context.Context, a *App, target deliveryReco
 
 func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTarget, queue []int64, read deliveryRecoveryRead) error {
 	id := deref(target.worker.TaskID)
-	var pending bool
+	var scopeRestart, pending bool
 	var pendingReopen *closedChangeRecord
 	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		scopeRestart, err = reviewConvergenceOwnsClosedChange(q, id, target.key())
+		if err != nil || scopeRestart {
+			return err
+		}
 		pending, err = q.db().TaskHasPendingWork(q.ctx(), &id)
 		if err != nil || pending {
 			return err
@@ -273,6 +277,17 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 		return nil
 	}); err != nil {
 		return err
+	}
+	// Reconcile a stale card even when the admitted writer makes the ordinary poll skip.
+	if scopeRestart {
+		return a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+			if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+				return err
+			}
+			// A failed close can clear the intent since the read. The next poll can then recover it normally.
+			_, err := reconcileReviewConvergenceClosedChange(q, target, "")
+			return err
+		})
 	}
 	if pending {
 		return recordDeliveryRecoverySkip(ctx, a, target, "", "pending-work-at-poll")
@@ -330,6 +345,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	}
 	if deref(t.ProjectID) != deref(w.ProjectID) {
 		return skip("project-binding-changed")
+	}
+	if owned, err := reconcileReviewConvergenceClosedChange(q, target, o.head); err != nil || owned {
+		return err
 	}
 	// The retained row is per task and holds the change observed last. It silences recovery only as this change
 	// past merge; another change's row, or an open, closed or ambiguous one, leaves the target's own observation to decide.

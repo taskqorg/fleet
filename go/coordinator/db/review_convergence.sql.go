@@ -10,6 +10,34 @@ import (
 	"time"
 )
 
+const reviewConvergenceOwnsChange = `-- name: ReviewConvergenceOwnsChange :one
+SELECT EXISTS (
+  SELECT 1 FROM question q
+  CROSS JOIN LATERAL (SELECT q.data->'reviewConvergence' AS decision) d
+  WHERE q.task_id = $1::text
+    AND q.kind = 'operator_decision' AND q.state = 'answered' AND q.tombstoned_at IS NULL
+    AND d.decision->>'appliedAction' = 'Narrow scope'
+    AND (d.decision->>'prProvider') || ':' || (d.decision->>'prHost') || '/' ||
+        (d.decision->>'prRepo') || '#' || (d.decision->>'prNumber') = $2::text
+    AND (d.decision->>'restartSessionId' <> '' OR (
+      d.decision->>'closePending' = 'true' AND d.decision->>'closeRequestId' <> ''
+    ))
+)::boolean
+`
+
+type ReviewConvergenceOwnsChangeParams struct {
+	TaskID    string
+	ChangeKey string
+}
+
+// A queued close or a successfully admitted fresh writer owns this exact change.
+func (q *Queries) ReviewConvergenceOwnsChange(ctx context.Context, arg ReviewConvergenceOwnsChangeParams) (bool, error) {
+	row := q.db.QueryRow(ctx, reviewConvergenceOwnsChange, arg.TaskID, arg.ChangeKey)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const reviewConvergenceQuestionByCloseRequest = `-- name: ReviewConvergenceQuestionByCloseRequest :one
 SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
 WHERE kind = 'operator_decision'

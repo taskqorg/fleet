@@ -115,6 +115,21 @@ WHERE kind = 'operator_decision'
   AND data->'reviewConvergence'->>'closeRequestId' = sqlc.arg(close_request_id)::text
 LIMIT 1;
 
+-- name: ReviewConvergenceOwnsChange :one
+-- A queued close or a successfully admitted fresh writer owns this exact change.
+SELECT EXISTS (
+  SELECT 1 FROM question q
+  CROSS JOIN LATERAL (SELECT q.data->'reviewConvergence' AS decision) d
+  WHERE q.task_id = sqlc.arg(task_id)::text
+    AND q.kind = 'operator_decision' AND q.state = 'answered' AND q.tombstoned_at IS NULL
+    AND d.decision->>'appliedAction' = 'Narrow scope'
+    AND (d.decision->>'prProvider') || ':' || (d.decision->>'prHost') || '/' ||
+        (d.decision->>'prRepo') || '#' || (d.decision->>'prNumber') = sqlc.arg(change_key)::text
+    AND (d.decision->>'restartSessionId' <> '' OR (
+      d.decision->>'closePending' = 'true' AND d.decision->>'closeRequestId' <> ''
+    ))
+)::boolean;
+
 -- name: TaskLatestPublishedPR :one
 WITH task_sessions AS (
   SELECT id FROM session WHERE task_id = sqlc.arg(task_id)::text AND tombstoned_at IS NULL
