@@ -218,6 +218,9 @@ func TestPollStageAndDispatchGenerationTelemetry(t *testing.T) {
 		if resp.StatusCode != 200 {
 			t.Fatalf("no-wait poll HTTP %d, want 200", resp.StatusCode)
 		}
+		if resp.ContentLength <= 0 || len(resp.TransferEncoding) > 0 {
+			t.Fatalf("expected fixed-length HTTP/1.1 poll reply, got ContentLength=%d TransferEncoding=%v", resp.ContentLength, resp.TransferEncoding)
+		}
 
 		pollSpan := waitPollSpan(t, obs.OK)
 		if got := pollSpan.Attrs["fleet.poll.stage"]; got != "done" {
