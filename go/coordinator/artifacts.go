@@ -2052,6 +2052,10 @@ func artifactPurge(ctx context.Context, a *App, hash string, projectID, scope *s
 
 // expireLeases reconciles ended review reports and expires other abandoned reservations.
 func expireLeases(ctx context.Context, a *App) error {
+	stale, err := connDB(ctx, a).ArtLeasesExpired(ctx)
+	if err != nil {
+		return err
+	}
 	reports, err := connDB(ctx, a).PendingReviewReports(ctx, nil)
 	if err != nil {
 		return err
@@ -2070,10 +2074,6 @@ func expireLeases(ctx context.Context, a *App) error {
 			repairErr = errors.Join(repairErr, fmt.Errorf("review report %s: %w", report.ID, err))
 		}
 	}
-	stale, err := connDB(ctx, a).ArtLeasesExpired(ctx)
-	if err != nil {
-		return errors.Join(repairErr, err)
-	}
 	all, _ := storeList(ctx, a)
 	for _, copy := range stale {
 		if reviewReports[copy.ArtifactID] {
@@ -2082,6 +2082,21 @@ func expireLeases(ctx context.Context, a *App) error {
 		s := storeIn(all, copy.StoreID)
 		x, err := artifactRow(ctx, a, copy.ArtifactID)
 		if err != nil {
+			continue
+		}
+		if x.State == "pending" {
+			current, err := connDB(ctx, a).PendingReviewReports(ctx, &x.ID)
+			if err != nil || len(current) != 0 {
+				repairErr = errors.Join(repairErr, err)
+				continue
+			}
+		}
+		active, err := connDB(ctx, a).ArtVerifyQueued(ctx, db.ArtVerifyQueuedParams{HostID: &s.HostID, ArtifactID: x.ID, StoreID: s.ID})
+		if err != nil {
+			repairErr = errors.Join(repairErr, err)
+			continue
+		}
+		if active {
 			continue
 		}
 		c := &copyRow{StoreID: copy.StoreID, State: copy.State, StagingKey: copy.StagingKey, UploadID: copy.UploadID}

@@ -129,7 +129,18 @@ func reviewResultStep(q *Request, _ time.Time, claim *kitClaim) error {
 			return nil
 		}
 		// A reserved ID can exist while the store is unavailable. Only pass through a stored ID.
-		work.ArtifactID = nil
+		id, err := q.db().StoredReviewReport(q.ctx(), db.StoredReviewReportParams{ExecutionID: &e.ID, ProjectID: strPtr(s.ProjectID)})
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			work.ArtifactID = nil
+		case err != nil:
+			return err
+		default:
+			work.ArtifactID = &id
+			if err := q.db().ReviewResultSetArtifact(q.ctx(), db.ReviewResultSetArtifactParams{ExecutionID: e.ID, ArtifactID: &id}); err != nil {
+				return err
+			}
+		}
 	}
 	missingReason := firstString(confirmedReviewStopReason(&e), "the review ended without a final reply")
 	return deliverReviewResult(q, &s, &e, work.Status, work.ArtifactID, missingReason)
@@ -143,7 +154,11 @@ func confirmedReviewStopReason(e *agentExecution) string {
 }
 
 func deliverReviewResult(q *Request, s *agentSession, e *agentExecution, status string, artifactID *string, missingReason string) error {
-	if s.CreatedBySessionID != "" {
+	requester, err := sessionMaybe(q, s.CreatedBySessionID)
+	if err != nil {
+		return err
+	}
+	if requester != nil && requester.ArchivedAt == nil && requester.DirectorAccessRevokedAt == nil {
 		result := " Fleet has no final review reply to store."
 		key := ""
 		if artifactID != nil {
@@ -318,7 +333,7 @@ func repairReviewReport(q *Request, row db.Artifact, executionID string) error {
 		if final == "" {
 			id, err = d.StoredReviewReport(ctx, db.StoredReviewReportParams{ExecutionID: &e.ID, ProjectID: row.ProjectID})
 			if errors.Is(err, pgx.ErrNoRows) {
-				return missingPendingReviewReport(q, &s, &e, row.ID, status, work.DeliveredAt != nil)
+				return missingPendingReviewReport(q, &s, &e, row.ID, status)
 			}
 			if err != nil {
 				return err
@@ -465,10 +480,54 @@ func reviewObjectMatches(ctx context.Context, store *StoreRow, key string, artif
 }
 
 func matchingReviewDigest(body io.ReadCloser, digest string) (bool, error) {
+	actual, err := readReviewDigest(body)
+	return err == nil && actual == digest, err
+}
+
+func readReviewDigest(body io.ReadCloser) (string, error) {
 	defer body.Close()
 	hash := sha256.New()
 	_, err := io.Copy(hash, body)
-	return err == nil && hex.EncodeToString(hash.Sum(nil)) == digest, err
+	return hex.EncodeToString(hash.Sum(nil)), err
+}
+
+// Keep an independently verified copy of the misplaced bytes before repairing
+// the content key. The caller holds that key's object lock from writeObject.
+func repairCorruptReviewObject(ctx context.Context, a *App, store *StoreRow, artifact *Artifact, data []byte) error {
+	key := keyOf(artifact)
+	size, err := objectSizeProbe(ctx, a, store, key)
+	if err != nil {
+		return err
+	}
+	if size < 0 {
+		return fail(409, "The review object disappeared before repair")
+	}
+	body, err := openArtifactBody(ctx, store, key, size, nil, coordinatorLoopback(store))
+	if err != nil {
+		return err
+	}
+	digest, err := readReviewDigest(body)
+	if err != nil {
+		return err
+	}
+	misplaced := *artifact
+	misplaced.Size, misplaced.ContentHash = size, digest
+	backup := newStagingKey(artifact, store.ID)
+	client, err := tunnel(store)
+	if err != nil {
+		return err
+	}
+	if err := promote(ctx, a, client, store, key, backup, size); err != nil {
+		return err
+	}
+	match, err := reviewObjectMatches(ctx, store, backup, &misplaced)
+	if err != nil {
+		return err
+	}
+	if !match {
+		return fail(409, "Could not preserve the misplaced review bytes")
+	}
+	return client.Put(store.Bucket, key, data, artifact.MediaType)
 }
 
 func restoreReviewReport(q *Request, row db.Artifact, data []byte) error {
@@ -483,7 +542,16 @@ func restoreReviewReport(q *Request, row db.Artifact, data []byte) error {
 		return err
 	}
 	if !matches {
-		return fail(409, "Recovered review object does not match its reserved digest")
+		if err := repairCorruptReviewObject(withTx(q), q.app, target, &artifact, data); err != nil {
+			return err
+		}
+		matches, err = reviewObjectMatches(ctx, target, keyOf(&artifact), &artifact)
+		if err != nil {
+			return err
+		}
+		if !matches {
+			return fail(409, "Recovered review object does not match its reserved digest")
+		}
 	}
 	state, err := d.ArtCopyStateForUpdate(ctx, db.ArtCopyStateForUpdateParams{ArtifactID: row.ID, StoreID: target.ID})
 	switch {
@@ -506,7 +574,7 @@ func restoreReviewReport(q *Request, row db.Artifact, data []byte) error {
 	return d.ArtStoredNow(ctx, row.ID)
 }
 
-func missingPendingReviewReport(q *Request, s *agentSession, e *agentExecution, artifact, status string, alreadyDelivered bool) error {
+func missingPendingReviewReport(q *Request, s *agentSession, e *agentExecution, artifact, status string) error {
 	task, err := reviewResultTask(q, s, s.ProjectID, strPtr(e.TaskID))
 	if err != nil {
 		return err
@@ -518,16 +586,13 @@ func missingPendingReviewReport(q *Request, s *agentSession, e *agentExecution, 
 		return err
 	}
 	reason := firstString(confirmedReviewStopReason(e), "the review ended without a final reply")
-	if err := problemRaise(q, reviewResultQueue, Problem{Cause: reviewResultCause(e.ID), ProjectID: s.ProjectID, RefreshText: true,
+	return problemRaise(q, reviewResultQueue, Problem{Cause: reviewResultCause(e.ID), ProjectID: s.ProjectID, RefreshText: true,
 		Text: "Detached Review has no stored result because " + reason + ".",
 		Data: map[string]string{
 			"executionId": e.ID, "sessionId": s.ID, "taskId": deref(task), "artifactId": artifact,
 			"requesterSessionId": s.CreatedBySessionID, "requesterExecutionId": s.CreatedByExecutionID,
 		},
-	}); err != nil || alreadyDelivered {
-		return err
-	}
-	return deliverReviewResult(q, s, e, status, nil, reason)
+	})
 }
 
 func pendingReviewProblem(p db.Problem) bool {
