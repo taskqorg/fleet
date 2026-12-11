@@ -273,7 +273,7 @@ export async function checkAccountRunsOn(page: Page, origin: string) {
     assert.ok(await code.evaluate(el => el.closest('.account-host-row')?.textContent?.includes('Sign in on windows')));
     assert.ok(await detail.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     assert.deepEqual(starts, [{ kind: 'login', accountId: 'fixture-login', hostId: 'windows', binding: 'windows-binding', start: true }]);
-    await detail.getByRole('button', { name: 'Close', exact: true }).click();
+    await detail.locator('.access-host-login').getByRole('button', { name: 'Close', exact: true }).click();
     await code.waitFor({ state: 'detached' });
     await page.waitForFunction(() => document.activeElement?.textContent === 'Sign in on windows');
     assert.equal(await detail.evaluate(el => el.scrollTop), top);
