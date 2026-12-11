@@ -4,8 +4,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -201,9 +202,9 @@ func TestLateDeliveryObservedAfterFailedHelpers(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO session(id,task_id,project_id) VALUES($1,$2,$3)`, session, task.Id, project)
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,session_id,problem,ended_at)
 		VALUES($1,'agent_run','failed','confirmed',$2,$3,$4,'request failed',$5)`, primary, project, task.Id, session, merged.Add(-time.Second))
-	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,parent_execution_id,problem,ended_at,data)
-		VALUES($1,'agent_run','failed','confirmed',$2,$3,'cleanup failed',$4,'{"lateDeliveryDiagnostic":true}')`,
-		helper, project, primary, merged.Add(time.Second))
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,parent_execution_id,problem,ended_at,session_id)
+		VALUES($1,'agent_run','failed','confirmed',$2,$3,'cleanup failed',$4,$5)`,
+		helper, project, primary, merged.Add(time.Second), session)
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,execution_id,state,asked_by,text,data)
 		VALUES($1,'operator_decision',$2,$3,$4,'open','fleet','Invented late triage','{"taskFailureTriage":{}}')`, decision, project, task.Id, helper)
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
@@ -218,19 +219,45 @@ func TestLateDeliveryObservedAfterFailedHelpers(t *testing.T) {
 	if len(task.Executions) != 2 || slices.ContainsFunc(task.Executions, func(r contract.ExecutionRow) bool {
 		return r.Id == primary && isTrue(r.LateDeliveryFailure)
 	}) || !slices.ContainsFunc(task.Executions, func(r contract.ExecutionRow) bool {
-		if r.Id != helper || r.State != "failed" || !isTrue(r.LateDeliveryFailure) || r.Failure == nil {
-			return false
-		}
-		path, ok := strings.CutPrefix(deref(r.Failure.BugsinkUrl), bugsinkURL()+"/issues/event/")
-		issue := strings.TrimSuffix(path, "/")
-		return ok && bugsinkIssueID.MatchString(issue) && strings.ReplaceAll(issue, "-", "") == lateDeliveryEventID(helper)
+		return r.Id == helper && r.State == "failed" && isTrue(r.LateDeliveryFailure) && r.Failure != nil &&
+			r.Failure.BugsinkUrl == nil
 	}) {
-		t.Fatalf("incorrect execution records: %+v", task.Executions)
+		t.Fatalf("incorrect execution records before Bugsink confirmation: %+v", task.Executions)
 	}
+	var eventID string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT data->>'lateDeliveryEventId' FROM execution WHERE id=$1", helper).Scan(&eventID); err != nil {
+		t.Fatal(err)
+	}
+	secret := filepath.Join(t.TempDir(), "invented-webhook-secret")
+	if err := os.WriteFile(secret, []byte("invented-late-delivery-webhook-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLEET_BUGSINK_ALERT_SECRET_FILE", secret)
+	const issueID = "11111111-2222-4333-8444-555555555555"
+	code, body := e.callJSON(t, "POST", "/api/bugsink/alert/invented-late-delivery-webhook-key", doc{
+		"id": issueID, "alert_reason": "NEW", "title": lateDeliveryDiagnosticPrefix + eventID,
+	}, nil)
+	if code != 200 || body["asked"] != false {
+		t.Fatalf("expected an acknowledged diagnostic with no recovery question, got %d %v", code, body)
+	}
+	e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &task)
+	if !slices.ContainsFunc(task.Executions, func(r contract.ExecutionRow) bool {
+		return r.Id == helper && r.Failure != nil && deref(r.Failure.BugsinkUrl) == bugsinkURL()+"/issues/issue/"+issueID+"/"
+	}) {
+		t.Fatalf("late helper is missing the confirmed Bugsink issue: %+v", task.Executions)
+	}
+
 	if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
 		_, err := q.db().ExecutionWatchState(q.ctx(), db.ExecutionWatchStateParams{ID: helper})
 		if !errors.Is(err, pgx.ErrNoRows) {
 			t.Errorf("late helper emitted execution watch signal: %v", err)
+		}
+		failures, err := q.db().HomeFailedSessions(q.ctx(), []string{session})
+		if err != nil {
+			return err
+		}
+		if len(failures) != 1 || failures[0].Problem != "request failed" {
+			t.Errorf("Home lost the earlier failure: %+v", failures)
 		}
 		return nil
 	}); err != nil {
@@ -238,5 +265,47 @@ func TestLateDeliveryObservedAfterFailedHelpers(t *testing.T) {
 	}
 	if !slices.ContainsFunc(task.Questions, func(q contract.QuestionRow) bool { return q.Id == decision && q.State == "withdrawn" }) {
 		t.Fatalf("late helper triage was not withdrawn: %+v", task.Questions)
+	}
+}
+
+func TestLateDeliveryObservedAfterTaskClosed(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	project := installedRecoveryTestProject(t, e)
+	merged := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	session, helper := newID(), newID()
+	pr := installedRecoveryTestPR(session, merged)
+	merging := pr
+	merging.Delivered, merging.Stage = false, "installing"
+	competing := merging
+	competing.URL = "https://github.com/taskqorg/fleet/pull/43"
+	competing.Number = 43
+	competing.MergedAt = merged.Add(time.Minute).Format(time.RFC3339)
+	var task contract.TaskDetail
+	e.opInto(t, "task_create", doc{"projectId": project, "title": "Invented cancelled task"}, e.ownerHeaders(), &task)
+	lifecycleSQL(t, e, `UPDATE task SET state='cancelled', created_at=$2 WHERE id=$1`, task.Id, merged.Add(-time.Hour))
+	lifecycleSQL(t, e, `UPDATE task SET state_at=$2 WHERE id=$1`, task.Id, merged.Add(-time.Second))
+	lifecycleSQL(t, e, `INSERT INTO session(id,task_id,project_id) VALUES($1,$2,$3)`, session, task.Id, project)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,session_id,problem,ended_at)
+		VALUES($1,'agent_run','failed','confirmed',$2,$3,'cleanup failed',$4)`, helper, project, session, merged.Add(time.Second))
+	observe := func(prs ...deliveryMergedPR) {
+		t.Helper()
+		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return observeTaskDeliveries(q, map[string]*deliveryRepo{githubPublicRepo: {projects: []string{project}, delivered: prs}})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe(merging, competing)
+	e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &task)
+	if task.State != "cancelled" || task.OutcomeFacts.Delivery != "merged" || len(task.Executions) != 1 ||
+		!isTrue(task.Executions[0].LateDeliveryFailure) {
+		t.Fatalf("confirmed merge did not classify the closed task's helper: %s %+v %+v", task.State, task.OutcomeFacts, task.Executions)
+	}
+	// An exact observation resolves the ambiguity. Its later installation must still be retained.
+	observe(merging)
+	observe(pr)
+	e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &task)
+	if task.State != "cancelled" || task.OutcomeFacts.Delivery != "installed" {
+		t.Fatalf("installation should update delivery on a closed task: %s %+v", task.State, task.OutcomeFacts)
 	}
 }

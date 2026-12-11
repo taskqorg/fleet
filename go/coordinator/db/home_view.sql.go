@@ -64,16 +64,16 @@ SELECT s.id::text AS session_id,
   ),
   false
  )::boolean AS bot_owned,
- coalesce(CASE WHEN NOT e.late_failure THEN e.problem END, '')::text AS problem,
+ coalesce(e.problem::text, '')::text AS problem,
  e.host_id,
  coalesce(e.ended_at, e.last_seen_at, e.started_at) AS at
 FROM session s
 LEFT JOIN LATERAL (
- SELECT ex.problem, ex.host_id, ex.ended_at, ex.last_seen_at, ex.started_at,
-  (ex.state='failed' AND ex.data @> '{"lateDeliveryFailure":true}') AS late_failure
+ SELECT ex.problem, ex.host_id, ex.ended_at, ex.last_seen_at, ex.started_at
  FROM execution ex
  WHERE ex.session_id = s.id AND ex.kind <> 'tool_run' AND ex.system_actor IS NULL
   AND ex.state IN ('failed', 'cancelled') AND ex.problem IS NOT NULL
+  AND NOT (ex.state='failed' AND ex.data @> '{"lateDeliveryFailure":true}')
  ORDER BY ex.seq DESC LIMIT 1
 ) e ON true
 WHERE s.id = ANY($1::text[])

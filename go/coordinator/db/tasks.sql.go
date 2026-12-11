@@ -523,7 +523,17 @@ WHERE (
  (accepted_at IS NULL AND (state IN ('queued','in_progress','waiting','paused') OR (state='failed' AND NOT EXISTS (
   SELECT 1 FROM task_delivery_result d WHERE d.task_id=task.id AND d.proof->>'delivered'='true'
  ))))
- OR (state IN ('completed','cancelled','failed') AND state_at >= $1::timestamptz)
+ OR (state IN ('completed','cancelled','failed') AND (
+  state_at >= $1::timestamptz OR id IN (
+   SELECT coalesce(e.task_id,s.task_id,parent.task_id,ps.task_id)
+   FROM execution e
+   LEFT JOIN session s ON s.id=e.session_id AND s.project_id IS NOT DISTINCT FROM e.project_id
+   LEFT JOIN execution parent ON parent.id=e.parent_execution_id AND parent.project_id IS NOT DISTINCT FROM e.project_id
+   LEFT JOIN session ps ON ps.id=parent.session_id AND ps.project_id IS NOT DISTINCT FROM e.project_id
+   WHERE e.state='failed' AND e.observation='confirmed' AND e.kind<>'tool_run'
+    AND e.tombstoned_at IS NULL AND e.ended_at >= $1::timestamptz
+  )
+ ))
 ) AND tombstoned_at IS NULL
 ORDER BY created_at
 `
@@ -877,7 +887,7 @@ SELECT id,kind,state,observation,last_seen_at,project_id,coalesce(task_id, CASE 
  definitions,(data->'report')::jsonb AS report,(data#>'{runHealth,work}')::jsonb AS run_work,system_actor,seq,(CASE WHEN problem='unknown:abandoned' AND starts_with(data->>'error','abandoned: reconciled (process_closed_')
  THEN data->>'error' ELSE '' END)::text AS failure_detail,
  (state='failed' AND data @> '{"lateDeliveryFailure":true}')::boolean AS late_delivery_failure,
- (data @> '{"lateDeliveryDiagnostic":true}')::boolean AS late_delivery_diagnostic
+ coalesce(data->>'lateDeliveryBugsinkIssue', '')::text AS late_delivery_bugsink_issue
 FROM execution_observation execution
 WHERE ($1::text IS NULL OR id = $1)
  AND ($2::text IS NULL OR task_id = $2
@@ -922,35 +932,35 @@ type TaskExecutionsPageParams struct {
 }
 
 type TaskExecutionsPageRow struct {
-	ID                     *string
-	Kind                   *ExecutionKind
-	State                  *ExecutionState
-	Observation            *Observation
-	LastSeenAt             *time.Time
-	ProjectID              *string
-	TaskID                 string
-	ExperimentID           *string
-	Variant                *string
-	ParentExecutionID      *string
-	SessionID              *string
-	AccountID              *string
-	HostID                 *string
-	EnvironmentID          *string
-	Harness                *string
-	HarnessVersion         *string
-	Model                  *string
-	ConfigRef              []byte
-	Problem                *string
-	StartedAt              *time.Time
-	EndAt                  pgtype.Timestamptz
-	Definitions            []byte
-	Report                 []byte
-	RunWork                []byte
-	SystemActor            *string
-	Seq                    *int64
-	FailureDetail          string
-	LateDeliveryFailure    bool
-	LateDeliveryDiagnostic bool
+	ID                       *string
+	Kind                     *ExecutionKind
+	State                    *ExecutionState
+	Observation              *Observation
+	LastSeenAt               *time.Time
+	ProjectID                *string
+	TaskID                   string
+	ExperimentID             *string
+	Variant                  *string
+	ParentExecutionID        *string
+	SessionID                *string
+	AccountID                *string
+	HostID                   *string
+	EnvironmentID            *string
+	Harness                  *string
+	HarnessVersion           *string
+	Model                    *string
+	ConfigRef                []byte
+	Problem                  *string
+	StartedAt                *time.Time
+	EndAt                    pgtype.Timestamptz
+	Definitions              []byte
+	Report                   []byte
+	RunWork                  []byte
+	SystemActor              *string
+	Seq                      *int64
+	FailureDetail            string
+	LateDeliveryFailure      bool
+	LateDeliveryBugsinkIssue string
 }
 
 // Execution rows (executions_list) in (seq, id) order after the cursor, each filter optional. system: include, only
@@ -1012,7 +1022,7 @@ func (q *Queries) TaskExecutionsPage(ctx context.Context, arg TaskExecutionsPage
 			&i.Seq,
 			&i.FailureDetail,
 			&i.LateDeliveryFailure,
-			&i.LateDeliveryDiagnostic,
+			&i.LateDeliveryBugsinkIssue,
 		); err != nil {
 			return nil, err
 		}

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	"fleet/coordinator/db"
-	"fleet/errtrack"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -139,8 +137,10 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 			return err
 		}
 	}
+	closed := t.State == db.TaskStateCompleted || t.State == db.TaskStateCancelled
+	sameMerge := old.URL == pr.URL && old.MergeSHA == pr.MergeSHA
 	if deliveryHasMerge(old) && old.Stage != "ambiguous" &&
-		(t.State == db.TaskStateCompleted || t.State == db.TaskStateCancelled || taskDeliveryInstalled(old) && pr.Stage == "ambiguous") {
+		(closed && !sameMerge || taskDeliveryInstalled(old) && pr.Stage == "ambiguous") {
 		return reconcileLateDeliveryFailures(q, t)
 	}
 	if strings.EqualFold(pr.Repo, githubPublicRepo) && (!pr.ReleaseCovered ||
@@ -188,7 +188,7 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 	if err != nil {
 		return err
 	}
-	if deliveryHasMerge(pr) && pr.Stage != "ambiguous" {
+	if deliveryHasMerge(pr) {
 		if err := reconcileLateDeliveryFailures(q, t); err != nil {
 			return err
 		}
@@ -665,7 +665,7 @@ func taskDeliveredBeforeFailure(t db.Task, run db.TaskAcceptanceExecutionRow, pr
 	if t.AcceptedAt != nil && t.AcceptedAt.Before(*run.EndedAt) {
 		return true
 	}
-	if proof.TaskID != t.ID || deref(proof.ProjectID) != deref(t.ProjectID) || pr.Stage == "ambiguous" ||
+	if proof.TaskID != t.ID || deref(proof.ProjectID) != deref(t.ProjectID) ||
 		!validCommitSHA(pr.MergeSHA) || !validCommitSHA(pr.HeadSHA) || pr.Number <= 0 ||
 		!deliveryRepositoryAllowed(policy, pr) {
 		return false
@@ -723,17 +723,6 @@ func withdrawLateDeliveryFailureCard(q *Request, t db.Task, run db.TaskAcceptanc
 	return true, withdrawLateFailureQuestions(q, t, []string{run.ID})
 }
 
-func lateDeliveryEventID(executionID string) string {
-	id := sha256.Sum256([]byte("fleet:late-delivery:" + executionID))
-	return hex.EncodeToString(id[:16])
-}
-
-func lateDeliveryEventURL(executionID string) string {
-	id := lateDeliveryEventID(executionID)
-	// Sentry sends 32 hex digits. Bugsink's event route accepts a dashed UUID.
-	return bugsinkURL() + "/issues/event/" + id[:8] + "-" + id[8:12] + "-" + id[12:16] + "-" + id[16:20] + "-" + id[20:] + "/"
-}
-
 func markExecutionLateFailure(q *Request, id string) (bool, error) {
 	ids, err := markLateDeliveryFailures(q, &id, nil)
 	if err != nil || len(ids) > 0 {
@@ -743,9 +732,8 @@ func markExecutionLateFailure(q *Request, id string) (bool, error) {
 }
 
 func markLateDeliveryFailures(q *Request, executionID, taskID *string) ([]string, error) {
-	diagnostics := errtrack.Enabled()
 	rows, err := q.db().ExecutionMarkLateDeliveryFailures(q.ctx(), db.ExecutionMarkLateDeliveryFailuresParams{
-		ExecutionID: executionID, TaskID: taskID, Diagnostics: diagnostics,
+		ExecutionID: executionID, TaskID: taskID,
 	})
 	if err != nil {
 		return nil, err
@@ -753,11 +741,7 @@ func markLateDeliveryFailures(q *Request, executionID, taskID *string) ([]string
 	ids := make([]string, 0, len(rows))
 	for _, row := range rows {
 		ids = append(ids, row.ID)
-		if diagnostics && row.NewDiagnostic {
-			afterCommit(q, func() {
-				errtrack.CaptureDiagnostic(lateDeliveryEventID(row.ID), lateDeliveryDiagnosticTitle, map[string]string{"execution": row.ID})
-			})
-		}
+		afterCommit(q, func() { captureLateDeliveryDiagnostic(row.ID, row.EventID) })
 	}
 	return ids, nil
 }

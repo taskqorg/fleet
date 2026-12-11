@@ -155,3 +155,54 @@ func (q *Queries) BugsinkIgnore(ctx context.Context, projectID string) ([]byte, 
 	err := row.Scan(&ignore)
 	return ignore, err
 }
+
+const lateDeliveryDiagnosticConfirm = `-- name: LateDeliveryDiagnosticConfirm :exec
+UPDATE execution SET data=data||jsonb_build_object('lateDeliveryBugsinkIssue',$1::text)
+WHERE state='failed' AND tombstoned_at IS NULL
+ AND data @> '{"lateDeliveryFailure":true}' AND data->>'lateDeliveryEventId'=$2::text
+ AND NOT (data ? 'lateDeliveryBugsinkIssue')
+`
+
+type LateDeliveryDiagnosticConfirmParams struct {
+	IssueID string
+	EventID string
+}
+
+func (q *Queries) LateDeliveryDiagnosticConfirm(ctx context.Context, arg LateDeliveryDiagnosticConfirmParams) error {
+	_, err := q.db.Exec(ctx, lateDeliveryDiagnosticConfirm, arg.IssueID, arg.EventID)
+	return err
+}
+
+const lateDeliveryDiagnosticsDue = `-- name: LateDeliveryDiagnosticsDue :many
+SELECT id, (data->>'lateDeliveryEventId')::text AS event_id
+FROM execution
+WHERE state='failed' AND tombstoned_at IS NULL
+ AND data @> '{"lateDeliveryFailure":true}' AND data ? 'lateDeliveryEventId'
+ AND NOT (data ? 'lateDeliveryBugsinkIssue')
+ORDER BY seq
+`
+
+type LateDeliveryDiagnosticsDueRow struct {
+	ID      string
+	EventID string
+}
+
+func (q *Queries) LateDeliveryDiagnosticsDue(ctx context.Context) ([]LateDeliveryDiagnosticsDueRow, error) {
+	rows, err := q.db.Query(ctx, lateDeliveryDiagnosticsDue)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LateDeliveryDiagnosticsDueRow
+	for rows.Next() {
+		var i LateDeliveryDiagnosticsDueRow
+		if err := rows.Scan(&i.ID, &i.EventID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

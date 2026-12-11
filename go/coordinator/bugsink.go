@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -27,6 +28,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/errtrack"
 	"fleet/obs"
 )
 
@@ -55,7 +57,7 @@ func init() {
 			return bugsinkResolvedPass(ctx, a)
 		})
 		every(ctx, "bugsink-reopen", envMs("FLEET_BUGSINK_REOPEN_TICK_MS", 1_800_000), func(ctx context.Context) error {
-			return bugsinkReopenPass(ctx, a)
+			return errors.Join(bugsinkReopenPass(ctx, a), retryLateDeliveryDiagnostics(ctx, a))
 		})
 	})
 }
@@ -405,8 +407,41 @@ func bugsinkAlertSecret() string {
 	return strings.TrimSpace(string(b))
 }
 
-// This diagnostic is linked from the retained execution. It has no recovery action.
-const lateDeliveryDiagnosticTitle = "Execution failed after task delivery"
+// The authenticated alert confirms an issue for a diagnostic. Until then the
+// execution retains a stable event ID so retries survive coordinator restarts.
+const lateDeliveryDiagnosticPrefix = "Execution failed after task delivery "
+
+func captureLateDeliveryDiagnostic(executionID, eventID string) {
+	errtrack.CaptureDiagnostic(eventID, lateDeliveryDiagnosticPrefix+eventID, map[string]string{"execution": executionID})
+}
+
+func retryLateDeliveryDiagnostics(ctx context.Context, a *App) error {
+	if !errtrack.Enabled() {
+		return nil
+	}
+	var rows []db.LateDeliveryDiagnosticsDueRow
+	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
+		rows, err = q.db().LateDeliveryDiagnosticsDue(q.ctx())
+		return err
+	}); err != nil {
+		return err
+	}
+	for _, row := range rows {
+		captureLateDeliveryDiagnostic(row.ID, row.EventID)
+	}
+	return nil
+}
+
+func lateDeliveryAlertEvent(title, value string) string {
+	for _, candidate := range []string{title, value} {
+		if id, ok := strings.CutPrefix(candidate, lateDeliveryDiagnosticPrefix); ok && len(id) == 32 {
+			if _, err := hex.DecodeString(id); err == nil {
+				return id
+			}
+		}
+	}
+	return ""
+}
 
 // bugsinkAlert: Bugsink's custom webhook (bugsink.com/docs/alerts-custom-webhook): the issue's canonical API fields plus
 // project_name and alert_reason NEW, REGRESSED, UNMUTED or TEST. Bugsink signs nothing, so the secret is the last path
@@ -452,16 +487,16 @@ func (a *App) bugsinkAlert(w http.ResponseWriter, r *http.Request) {
 		writeError(w, fail(400, "Invalid issue id"))
 		return
 	}
-	if p.Title == lateDeliveryDiagnosticTitle || p.CalculatedValue == lateDeliveryDiagnosticTitle {
-		reply(bugsinkAlertReply{OK: true, Asked: ptr(false)})
-		return
-	}
 	name := p.ProjectName
 	if !bugsinkProjectName.MatchString(name) {
 		name = ""
 	}
+	eventID := lateDeliveryAlertEvent(p.Title, p.CalculatedValue)
 	var asked bool
 	if err := a.store.Write(r.Context(), nil, []string{GLOBAL}, func(q *Request) (err error) {
+		if eventID != "" {
+			return q.db().LateDeliveryDiagnosticConfirm(q.ctx(), db.LateDeliveryDiagnosticConfirmParams{IssueID: p.ID, EventID: eventID})
+		}
 		asked, err = bugsinkProblem(q, p.ID, name, p.AlertReason, p.Title+"\n"+p.CalculatedType+": "+p.CalculatedValue)
 		return err
 	}); err != nil {

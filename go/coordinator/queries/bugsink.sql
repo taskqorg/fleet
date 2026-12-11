@@ -38,3 +38,18 @@ SELECT p.id FROM problem p WHERE p.id = @id AND p.state = 'closed' AND p.closed_
  AND (p.close_reason = 'fixed' OR EXISTS (SELECT 1 FROM problem c WHERE c.state = 'closed'
   AND c.seq = (substring(p.note FROM '^Duplicate of P-([0-9]+)$'))::bigint))
  FOR UPDATE OF p;
+
+
+-- name: LateDeliveryDiagnosticsDue :many
+SELECT id, (data->>'lateDeliveryEventId')::text AS event_id
+FROM execution
+WHERE state='failed' AND tombstoned_at IS NULL
+ AND data @> '{"lateDeliveryFailure":true}' AND data ? 'lateDeliveryEventId'
+ AND NOT (data ? 'lateDeliveryBugsinkIssue')
+ORDER BY seq;
+
+-- name: LateDeliveryDiagnosticConfirm :exec
+UPDATE execution SET data=data||jsonb_build_object('lateDeliveryBugsinkIssue',sqlc.arg(issue_id)::text)
+WHERE state='failed' AND tombstoned_at IS NULL
+ AND data @> '{"lateDeliveryFailure":true}' AND data->>'lateDeliveryEventId'=sqlc.arg(event_id)::text
+ AND NOT (data ? 'lateDeliveryBugsinkIssue');

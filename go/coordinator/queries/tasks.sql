@@ -363,7 +363,7 @@ SELECT id,kind,state,observation,last_seen_at,project_id,coalesce(task_id, CASE 
  definitions,(data->'report')::jsonb AS report,(data#>'{runHealth,work}')::jsonb AS run_work,system_actor,seq,(CASE WHEN problem='unknown:abandoned' AND starts_with(data->>'error','abandoned: reconciled (process_closed_')
  THEN data->>'error' ELSE '' END)::text AS failure_detail,
  (state='failed' AND data @> '{"lateDeliveryFailure":true}')::boolean AS late_delivery_failure,
- (data @> '{"lateDeliveryDiagnostic":true}')::boolean AS late_delivery_diagnostic
+ coalesce(data->>'lateDeliveryBugsinkIssue', '')::text AS late_delivery_bugsink_issue
 FROM execution_observation execution
 WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
  AND (sqlc.narg(task_id)::text IS NULL OR task_id = sqlc.narg(task_id)
@@ -586,7 +586,17 @@ WHERE (
  (accepted_at IS NULL AND (state IN ('queued','in_progress','waiting','paused') OR (state='failed' AND NOT EXISTS (
   SELECT 1 FROM task_delivery_result d WHERE d.task_id=task.id AND d.proof->>'delivered'='true'
  ))))
- OR (state IN ('completed','cancelled','failed') AND state_at >= sqlc.narg(closed_since)::timestamptz)
+ OR (state IN ('completed','cancelled','failed') AND (
+  state_at >= sqlc.narg(closed_since)::timestamptz OR id IN (
+   SELECT coalesce(e.task_id,s.task_id,parent.task_id,ps.task_id)
+   FROM execution e
+   LEFT JOIN session s ON s.id=e.session_id AND s.project_id IS NOT DISTINCT FROM e.project_id
+   LEFT JOIN execution parent ON parent.id=e.parent_execution_id AND parent.project_id IS NOT DISTINCT FROM e.project_id
+   LEFT JOIN session ps ON ps.id=parent.session_id AND ps.project_id IS NOT DISTINCT FROM e.project_id
+   WHERE e.state='failed' AND e.observation='confirmed' AND e.kind<>'tool_run'
+    AND e.tombstoned_at IS NULL AND e.ended_at >= sqlc.narg(closed_since)::timestamptz
+  )
+ ))
 ) AND tombstoned_at IS NULL
 ORDER BY created_at;
 

@@ -2538,8 +2538,8 @@ func executionsPage(q *Request, f contract.ExecutionsListRequest) (contract.Exec
 				issue := strings.TrimPrefix(deref(r.Problem), bugsinkCause)
 				if strings.HasPrefix(deref(r.Problem), bugsinkCause) && bugsinkIssueID.MatchString(issue) {
 					e.Failure.BugsinkUrl = ptr(bugsinkURL() + "/issues/issue/" + issue + "/")
-				} else if r.LateDeliveryDiagnostic {
-					e.Failure.BugsinkUrl = ptr(lateDeliveryEventURL(e.Id))
+				} else if bugsinkIssueID.MatchString(r.LateDeliveryBugsinkIssue) {
+					e.Failure.BugsinkUrl = ptr(bugsinkURL() + "/issues/issue/" + r.LateDeliveryBugsinkIssue + "/")
 				}
 			}
 		}
@@ -3594,9 +3594,9 @@ func matchTaskDeliveredPR(
 		conflict := matched[0]
 		// A confirmed merge still establishes delivery while the exact change needs selection.
 		for _, candidate := range matched {
-			if deliveryHasMerge(candidate) {
+			if deliveryHasMerge(candidate) && (!deliveryHasMerge(conflict) ||
+				deliveryTimestamp(candidate.MergedAt) < deliveryTimestamp(conflict.MergedAt)) {
 				conflict = candidate
-				break
 			}
 		}
 		conflict.Stage, conflict.Delivered = "ambiguous", false
