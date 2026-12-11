@@ -1511,7 +1511,9 @@ WHERE t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS 
    AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run')
     AND NOT (reduction.target IS NOT NULL AND e.kind='agent_run' AND e.observation='confirmed'
      AND e.state IN ('succeeded','failed','cancelled')
-     AND coalesce(e.profile_id,e.data->'agentConfig'->>'id','')=$2::text))
+     AND (coalesce(e.profile_id,e.data->'agentConfig'->>'id','')=$2::text
+      OR (e.state='cancelled' AND e.started_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM command c WHERE c.execution_id=e.id AND c.kind='start')))))
    AND NOT EXISTS(SELECT 1 FROM session s WHERE s.task_id=t.id AND s.tombstoned_at IS NULL AND (
     (reduction.target IS NULL AND s.project_id='fleet' AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL AND s.payload->'agentConfig'->>'id'=$2::text)
     OR EXISTS(SELECT 1 FROM execution e WHERE e.session_id=s.id AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL)

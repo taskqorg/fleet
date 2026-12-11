@@ -706,6 +706,18 @@ func (q *Queries) TaskDerivedDrift(ctx context.Context) ([]byte, error) {
 	return drifted, err
 }
 
+const taskDesignImpactReduced = `-- name: TaskDesignImpactReduced :one
+SELECT EXISTS (SELECT 1 FROM task t JOIN audit_log a ON a.target='task:'||t.id AND a.field='designImpactReduction'
+ WHERE t.id=$1 AND t.project_id='fleet' AND t.completion_requirements->>'visualImpact' IN ('minor-ui','nonvisual'))
+`
+
+func (q *Queries) TaskDesignImpactReduced(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskDesignImpactReduced, id)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const taskDesignPromotionBlocked = `-- name: TaskDesignPromotionBlocked :one
 WITH linked AS (
  SELECT e.id,e.state,e.observation FROM execution e LEFT JOIN session s ON s.id=e.session_id

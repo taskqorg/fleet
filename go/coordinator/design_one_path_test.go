@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"fleet/contract"
-	"fleet/coordinator/db"
 )
 
 // designStageTask is a visual Fleet task whose designer conversation ended a run with one stored draft picture.
@@ -30,7 +29,8 @@ func fleetDesignProject(t *testing.T, e *testCoordEnv) {
 	t.Helper()
 	var project projectWriteResult
 	e.opInto(t, "project_create", doc{"requestId": "one-path-project", "id": "fleet", "content": doc{
-		"settings":     doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"}},
+		"settings": doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"},
+			"roles": doc{"designer": designProfileID, "worker": "coding-worker"}},
 		"contextFiles": []doc{{"path": "rules.md", "text": "Invented one-path design fixture."}},
 	}}, e.ownerHeaders(), &project)
 }
@@ -46,6 +46,26 @@ func TestVisualImpactReduction(t *testing.T) {
 			card := newID()
 			lifecycleSQL(t, e, `UPDATE session SET payload='{"role":"designer","agentConfig":{"id":"codex-designer"}}' WHERE id=$1`, session)
 			lifecycleSQL(t, e, `UPDATE task SET state='waiting' WHERE id=$1`, task.Id)
+			if impact == "minor-ui" {
+				orphan, orphanSession := newID(), newID()
+				lifecycleSQL(t, e, `INSERT INTO session (id,project_id,task_id,directed_by,payload)
+					VALUES ($1,'fleet',$2,$3,'{"role":"worker"}')`, orphanSession, task.Id, testOwnerEmail)
+				lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,observation,project_id,task_id,session_id)
+					VALUES ($1,'agent_run','preparing','confirmed','fleet',$2,$3)`, orphan, task.Id, orphanSession)
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+					writer, err := executionGetAs[dispatchExecution](q, orphan)
+					if err != nil {
+						return err
+					}
+					retired, err := retireOrphanedDesignWriter(q, &writer, designWaitsForDesigner)
+					if err == nil && !retired {
+						t.Error("unstarted writer was not retired")
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			lifecycleSQL(t, e, `INSERT INTO question (id,kind,project_id,task_id,text,options,data)
 				VALUES ($1,'operator_decision','fleet',$2,'Choose a design','["draft"]','{"productChoice":{"options":["draft"],"unsealedArtifacts":{"draft":[]}}}')`, card, task.Id)
 
@@ -73,14 +93,28 @@ func TestVisualImpactReduction(t *testing.T) {
 				string(entry.Detail["previous"]) != `"visual"` || string(entry.Detail["value"]) != string(jsonBytes(impact)) {
 				t.Fatalf("missing attributed change in task history: %+v", history.Entries)
 			}
-			if err := e.appStore.Read(e.ctx, &Request{app: e.app, person: owner}, func(q *Request) error {
-				rows, err := q.db().DispStartableTasks(q.ctx(), db.DispStartableTasksParams{TaskID: &task.Id, DesignerProfile: designProfileID})
-				if err == nil && (len(rows) != 1 || rows[0].FullDesign) {
-					t.Errorf("finished designer should leave the first worker eligible: %+v", rows)
-				}
-				return err
-			}); err != nil {
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, taskAutoStart); err != nil {
 				t.Fatal(err)
+			}
+			var writer string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT e.id FROM execution e JOIN session s ON s.id=e.session_id
+				WHERE e.task_id=$1 AND s.payload->>'role'='worker' AND e.state='preparing'`, task.Id).Scan(&writer); err != nil {
+				t.Fatalf("first implementation writer was not admitted: %v", err)
+			}
+			if status, body := e.callJSON(t, "POST", "/api/ops/message_send",
+				doc{"sessionId": session, "requestId": newID(), "text": "Continue the old design."}, e.ownerHeaders()); status != 409 ||
+				body["message"] != errDesignImpactReduced.Error() {
+				t.Fatalf("old designer conversation accepted a new turn: HTTP %d, message %v", status, body["message"])
+			}
+			if impact == "nonvisual" {
+				lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', observation='confirmed', started_at=now(), ended_at=now(),
+					data=data || '{"report":{"outcome":"succeeded"}}'::jsonb WHERE id=$1`, writer)
+				if err := e.appStore.Write(e.ctx, &Request{app: e.app, person: owner}, nil, func(q *Request) error {
+					_, err := acceptanceResult(q, task.Id, false, false, true)
+					return err
+				}); err != nil {
+					t.Fatalf("implementation became ineligible for acceptance: %v", err)
+				}
 			}
 		})
 	}
