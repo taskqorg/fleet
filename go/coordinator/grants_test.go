@@ -139,6 +139,46 @@ func TestGrantsDrift(t *testing.T) {
 	if oa = of(drift(), "openai"); len(oa.Missing) != 0 || len(oa.Needed) != 0 {
 		t.Fatalf("after the grant: %+v", oa)
 	}
+
+	// Isolated grants: a complete read grant stays quiet, while missing read and approved write tools
+	// are reported by both connections_drift and the periodic Problems pass.
+	lifecycleSQL(t, e, `INSERT INTO access_server (id, address) VALUES ('drift-test', 'db.trial.test');
+		INSERT INTO api_connection (id, name, provider, holder, payload) VALUES
+		('connection:drift-read', 'drift-read', 'project-postgres', 'owner@trial.test',
+		 '{"access":{"projects":["desiign"]},"intake":"all","tools":["sql_query","sql_schema"]}'),
+		('connection:drift-schema', 'drift-schema', 'project-postgres', 'owner@trial.test',
+		 '{"access":{"projects":["desiign"]},"intake":"all","tools":["sql_query"]}'),
+		('connection:drift-write', 'drift-write', 'project-postgres', 'owner@trial.test',
+		 '{"access":{"projects":["desiign"]},"intake":"all","tools":["sql_query","sql_schema"]}');
+		INSERT INTO access_grant (id, project_id, server_id, kind, level, request_id, asked_by, state, payload) VALUES
+		('drift-read', 'desiign', 'drift-test', 'postgres', 'read', 'drift-read', 'owner@trial.test',
+		 'ready', '{"connection":"drift-read"}'),
+		('drift-schema', 'desiign', 'drift-test', 'postgres', 'read', 'drift-schema', 'owner@trial.test',
+		 'ready', '{"connection":"drift-schema"}'),
+		('drift-write', 'desiign', 'drift-test', 'postgres', 'write', 'drift-write', 'owner@trial.test',
+		 'ready', '{"connection":"drift-write","people":["owner@trial.test"]}');`)
+	grantRefused("drift-read", "sql_execute", contract.CallLine{Outcome: contract.CallOutcomeError, ErrorCode: new("unknown-tool")})
+	t.Cleanup(func() { grantsSeen.Delete(grantKey{"drift-read", "sql_execute"}) })
+	pass()
+	d := drift()
+	for _, tc := range []struct{ connection, missing string }{
+		{"drift-read", ""},
+		{"drift-schema", "sql_schema"},
+		{"drift-write", "sql_execute"},
+	} {
+		c := of(d, tc.connection)
+		var want []string
+		if tc.missing != "" {
+			want = []string{tc.missing}
+		}
+		got := make([]string, 0, len(c.Missing))
+		for _, m := range c.Missing {
+			got = append(got, m.Tool)
+		}
+		if !slices.Equal(got, want) || held("problem:grant:"+tc.connection) != (tc.missing != "") {
+			t.Errorf("%s: missing %v, want %v with matching Problem state", tc.connection, got, want)
+		}
+	}
 }
 
 // TestGatewayUsesListed: every catalogue tool name written in a file that reads a provider through the coordinator's

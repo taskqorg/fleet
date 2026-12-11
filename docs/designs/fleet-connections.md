@@ -294,8 +294,11 @@ grants with uses (`go/coordinator/grants.go`).
 
 *   **Uses.** A tool is needed on a connection when coordinator code calls it there (`gatewayUses`: the code path,
     the provider and the connection that serves it; `TestGatewayUsesListed` keeps the table in step with the code),
-    when an agent profile lists the connection (every catalogue tool; `project-access` counts for each project access
-    connection), or when a coordinator call on it was refused with `unknown-tool` (the calling file and line).
+    when an agent profile lists the connection (its eligible catalogue tools), or when a coordinator call on it was
+    refused with `unknown-tool` (the calling file and line). `project-access` counts for project access connections.
+    For PostgreSQL, the ready, unexpired grant determines eligibility across these sources. A read grant needs
+    `sql_query` and `sql_schema` for project runs. A write grant needs those tools and `sql_execute` for the
+    outside agent hub under the [per-person write grant rules](fleet-project-access.md#people-on-a-grant-and-writes).
 *   **`connections_drift`** (architect, agent tool): per connection the granted tools, the catalogue, the needed tools
     with their users, the missing ones, stale grants the catalogue no longer has, the key policy and pool (active and
     all keys), and the last audited settings change (field, actor, time, the operation that writes it).
