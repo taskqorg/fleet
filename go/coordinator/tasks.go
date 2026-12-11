@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"fleet/contract"
@@ -2391,7 +2392,7 @@ func insertTask(q *Request, v newTask) (string, error) {
 		return "", err
 	}
 	for _, d := range v.DependsOn {
-		if err := q.db().TaskDependencyAdd(q.ctx(), db.TaskDependencyAddParams{TaskID: id, DependsOn: d, ProjectID: v.ProjectID}); err != nil {
+		if err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: id, DependsOn: d, ProjectID: v.ProjectID}); err != nil {
 			return "", err
 		}
 	}
@@ -2399,7 +2400,7 @@ func insertTask(q *Request, v newTask) (string, error) {
 		if err := q.db().TaskLifecycleLock(q.ctx(), dependent.ID); err != nil {
 			return "", err
 		}
-		if err := q.db().TaskDependencyAdd(q.ctx(), db.TaskDependencyAddParams{TaskID: dependent.ID, DependsOn: id, ProjectID: dependent.ProjectID}); err != nil {
+		if err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: dependent.ID, DependsOn: id, ProjectID: dependent.ProjectID}); err != nil {
 			return "", err
 		}
 		if err := wakeTask(q, dependent.ID); err != nil {
@@ -2453,6 +2454,17 @@ func ensureProblemHeldTask(q *Request, title, expectedOutcome string) (string, e
 	return firstString(deref(code), id), nil
 }
 
+var errTaskPrerequisiteNotFound = fail(404, "Prerequisite task not found")
+
+func addTaskDependency(q *Request, params db.TaskDependencyAddParams) error {
+	err := q.db().TaskDependencyAdd(q.ctx(), params)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23503" && pgErr.ConstraintName == "task_dependency_depends_on_task_id_fkey" {
+		return errTaskPrerequisiteNotFound
+	}
+	return err
+}
+
 func resolveTaskDependency(q *Request, taskID, blocker, replacement string) error {
 	if !idOK(blocker) || (replacement != "" && (!idOK(replacement) || blocker == replacement)) {
 		return fail(400, "Supply a dependency to waive and, if needed, a different replacement")
@@ -2472,6 +2484,9 @@ func resolveTaskDependency(q *Request, taskID, blocker, replacement string) erro
 	}
 	if replacement != "" {
 		r, err := taskLoad(q, replacement)
+		if errors.Is(err, errNotFound) {
+			return errTaskPrerequisiteNotFound
+		}
 		if err != nil {
 			return err
 		}
@@ -2498,7 +2513,7 @@ func resolveTaskDependency(q *Request, taskID, blocker, replacement string) erro
 		return fail(409, "The task has no matching dependency")
 	}
 	if replacement != "" {
-		if err := q.db().TaskDependencyAdd(q.ctx(), db.TaskDependencyAddParams{TaskID: taskID, DependsOn: replacement, ProjectID: t.ProjectID}); err != nil {
+		if err := addTaskDependency(q, db.TaskDependencyAddParams{TaskID: taskID, DependsOn: replacement, ProjectID: t.ProjectID}); err != nil {
 			return err
 		}
 	}
