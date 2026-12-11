@@ -14,7 +14,7 @@
   @container fleet-table (inline-size < 38rem)
     or ((inline-size < 52rem) and style(--wide-table: true))
     or ((inline-size < 70rem) and style(--many-columns: true)) {
-    .table-frame > .limit-table:where(:not(.access-ledger, .lab-matrix)) {
+    .table-frame > .limit-table:where(:not(.access-ledger, .lab-matrix, .keep-columns)) {
       --stack-label: min(var(--size-label), 40cqi);
       display: block;
       & > thead { display: none; }

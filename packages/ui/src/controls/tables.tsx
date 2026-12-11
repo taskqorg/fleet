@@ -10,10 +10,12 @@ export function DataTable(p: {
   head: JSX.Element;
   children: JSX.Element;
   cls?: string;
+  /** A compact table with shared column headers at every width. */
+  keepColumns?: boolean;
 }) {
   return (
     <div class="table-frame" data-ui="data-table" tabindex={0} role="region" aria-label={p.label}>
-      <table class={['limit-table', p.cls]} role="table">
+      <table class={['limit-table', p.cls, { 'keep-columns': p.keepColumns }]} role="table">
         <thead role="rowgroup">{p.head}</thead>
         <tbody role="rowgroup">{p.children}</tbody>
       </table>

@@ -21,9 +21,9 @@ export function ConfigurationComparison(props: {
   projects: PickProject[];
   project: string | null;
   onProject: (id: string | null) => void;
-  periods: readonly { id: string; label: string }[];
-  period: string;
-  onPeriod: (id: string) => void;
+  periods?: readonly { id: string; label: string }[];
+  period?: string;
+  onPeriod?: (id: string) => void;
   dates: string;
   split: SpendConfigurationSplit;
   onSplit: (split: SpendConfigurationSplit) => void;
@@ -41,7 +41,7 @@ export function ConfigurationComparison(props: {
       <div class="comparison-controls">
         <ProjectPick label="Project" projects={props.projects} value={props.project} onChange={props.onProject} />
         <div class="row">
-          <Choice label="Period" value={props.period} options={[...props.periods]} onChange={props.onPeriod} />
+          <Show when={props.periods}>{periods => <Choice label="Period" value={props.period ?? ''} options={[...periods()]} onChange={id => props.onPeriod?.(id)} />}</Show>
           <span class="muted">{props.dates}</span>
         </div>
         <div class="row"><span>Split by</span><Choice label="Split by" value={props.split} options={[...splits]} onChange={id => props.onSplit(id as SpendConfigurationSplit)} /></div>
