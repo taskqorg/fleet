@@ -1245,6 +1245,12 @@ func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireRe
 		}
 	}
 	var liveEvidence []Artifact
+	if allowLiveEvidence && abandonedVisualPublisher(t, pr, run) {
+		reconciled, ok, err := visualAbandonedPublisherContinuation(q, t, pr, run)
+		if err != nil || ok {
+			return reconciled, err
+		}
+	}
 	if allowLiveEvidence && requireReport && run.Outcome == "" && run.Kind == db.ExecutionKindAgentRun &&
 		run.State == db.ExecutionStateSucceeded && run.Observation == db.ObservationConfirmed {
 		liveEvidence, err = visualInstalledEvidence(q, t, pr, run)
@@ -1257,6 +1263,83 @@ func visualPublishedResult(q *Request, t db.Task, pr deliveryMergedPR, requireRe
 		result.delivery = &pr
 	}
 	return result, err
+}
+
+func abandonedVisualPublisher(t db.Task, pr deliveryMergedPR, run db.TaskAcceptanceExecutionRow) bool {
+	return t.HeldBy == nil &&
+		run.Kind == db.ExecutionKindAgentRun && !designStageExecution(run) &&
+		deref(run.ProjectID) == deref(t.ProjectID) &&
+		run.State == db.ExecutionStateFailed && run.Observation == db.ObservationUnconfirmed &&
+		deref(run.Problem) == "unknown:abandoned" && run.Outcome == "" &&
+		run.SessionID != nil && *run.SessionID != "" &&
+		deliverySupersedesExecution(pr, run.EndedAt, "failed")
+}
+
+// Reconcile an abandoned visual publisher turn with a later confirmed successful
+// primary continuation in the same task and conversation after verified installation.
+func visualAbandonedPublisherContinuation(q *Request, t db.Task, pr deliveryMergedPR, run db.TaskAcceptanceExecutionRow) (taskAcceptanceResult, bool, error) {
+	var none taskAcceptanceResult
+	if !taskDeliveryInstalled(pr) || !pr.ReleaseCovered || len(pr.InstalledOn) == 0 || !validCommitSHA(pr.ReleaseTarget) {
+		return none, false, nil
+	}
+	merged, mergeErr := time.Parse(time.RFC3339, pr.MergedAt)
+	published, publishErr := time.Parse(time.RFC3339, pr.DeliveredAt)
+	if mergeErr != nil || publishErr != nil || published.Before(merged) {
+		return none, false, nil
+	}
+	reviewed, err := q.db().TaskVisualHasIndependentReview(q.ctx(), db.TaskVisualHasIndependentReviewParams{
+		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: "github.com",
+		Branch: pr.Branch, HeadSha: pr.HeadSHA, SessionID: *run.SessionID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !reviewed {
+		return none, false, nil
+	}
+	if err != nil {
+		return none, false, err
+	}
+	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return none, false, nil
+	}
+	if err != nil {
+		return none, false, err
+	}
+	if latest.ID == run.ID || latest.Kind != db.ExecutionKindAgentRun || designStageExecution(latest) ||
+		deref(latest.ProjectID) != deref(t.ProjectID) || latest.SessionID == nil || *latest.SessionID != *run.SessionID ||
+		latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || latest.Outcome != "succeeded" ||
+		latest.StartedAt == nil || run.EndedAt == nil || latest.StartedAt.Before(*run.EndedAt) ||
+		latest.EndedAt == nil || latest.EndedAt.Before(published) {
+		return none, false, nil
+	}
+	rejected, err := deliveryRejectedEarlier(q, t.ID, run.ID, pr)
+	if err != nil {
+		return none, false, err
+	}
+	if rejected {
+		return none, false, fail(409, "The delivered result was previously rejected.")
+	}
+	if needsDesignSelection(t) {
+		if _, err := visualResultAdmissions(q, t, run.ID); err != nil {
+			return none, false, err
+		}
+	}
+	result, err := acceptanceExecutionResult(q, t, latest, true, pr.HeadSHA)
+	if err != nil {
+		return none, false, err
+	}
+	verified, err := q.db().TaskVisualRecoveryInstalledEvidence(q.ctx(), db.TaskVisualRecoveryInstalledEvidenceParams{
+		TaskID: t.ID, ExecutionID: latest.ID, Url: pr.URL, HeadSha: pr.HeadSHA,
+		MergeSha: pr.MergeSHA, ReleaseTag: pr.Release, ReleaseTarget: pr.ReleaseTarget,
+	})
+	if err != nil {
+		return none, false, err
+	}
+	if !verified {
+		return none, false, fail(409, "The recovery continuation has no required original confirming the exact release after verified installation")
+	}
+	result.delivery = &pr
+	result.requireHuman = true
+	return result, true, nil
 }
 
 func visualInstalledEvidence(q *Request, t db.Task, pr deliveryMergedPR, run db.TaskAcceptanceExecutionRow) ([]Artifact, error) {
@@ -1890,7 +1973,7 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 		return false, err
 	}
 	req, policyErr := taskAcceptancePolicy(t)
-	if !earlier && policyErr == nil && deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept && !taskRequiresHuman(t) &&
+	if !earlier && !selected.requireHuman && policyErr == nil && deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept && !taskRequiresHuman(t) &&
 		designImpactOf(t.CompletionRequirements) != "visual" && (req.AutoAccept == nil || *req.AutoAccept) {
 		open, err := q.db().TaskOpenAcceptances(q.ctx(), &taskID)
 		if err != nil {

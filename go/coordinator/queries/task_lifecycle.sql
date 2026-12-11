@@ -335,6 +335,23 @@ WHERE a.project_id=sqlc.arg(project_id)::text AND split_part(a.target,':',1)='fo
  AND a.value->>'headSha'=sqlc.arg(head_sha)::text
 ORDER BY a.seq DESC LIMIT 1;
 
+-- name: TaskVisualHasIndependentReview :one
+-- Confirm an independent managed review of the exact delivered head recorded
+-- by an agent run in the same task and conversation.
+SELECT coalesce(
+ a.value->'independent'='true'::jsonb AND a.value->>'sessionId'=e.session_id
+  AND e.session_id=sqlc.arg(session_id)::text
+  AND e.task_id=sqlc.arg(task_id)::text AND e.project_id=sqlc.arg(project_id)::text
+  AND e.kind='agent_run' AND e.tombstoned_at IS NULL,
+ false)::boolean AS matched
+FROM audit_log a
+LEFT JOIN execution e ON e.id=coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
+WHERE a.project_id=sqlc.arg(project_id)::text AND split_part(a.target,':',1)='forge' AND a.field='code-review'
+ AND a.value->>'taskId'=sqlc.arg(task_id)::text AND lower(a.value->>'repo')=lower(sqlc.arg(repo)::text)
+ AND a.value->>'host'=sqlc.arg(host)::text AND a.value->>'branch'=sqlc.arg(branch)::text
+ AND a.value->>'headSha'=sqlc.arg(head_sha)::text
+ORDER BY a.seq DESC LIMIT 1;
+
 -- name: TaskDeliveryVerificationAdmit :exec
 INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
 VALUES ($1,$2,$3,$4,$5,$6);
@@ -408,6 +425,27 @@ SELECT e.ended_at AS verified_at FROM execution e JOIN task t ON t.id=e.task_id
     AND v.verification_key=sqlc.arg(verification_key)::text AND e.ended_at<=v.deadline)
  ))
  ORDER BY e.ended_at LIMIT 1;
+
+-- name: TaskVisualRecoveryInstalledEvidence :one
+-- stage_since records Fleet's installed observation. deliveredAt is release publication time.
+SELECT EXISTS (
+ SELECT 1 FROM task_delivery_result p
+ JOIN execution e ON e.task_id=p.task_id AND e.project_id=p.project_id
+ JOIN artifact a ON a.execution_id=e.id AND a.task_id=p.task_id AND a.project_id=p.project_id
+ WHERE p.task_id=sqlc.arg(task_id) AND e.id=sqlc.arg(execution_id)
+  AND p.proof->>'stage'='installed' AND p.proof->>'delivered'='true'
+  AND p.proof->>'url'=sqlc.arg(url)::text AND p.proof->>'headSha'=sqlc.arg(head_sha)::text
+  AND p.proof->>'mergeSha'=sqlc.arg(merge_sha)::text AND p.proof->>'release'=sqlc.arg(release_tag)::text
+  AND p.proof->>'releaseTarget'=sqlc.arg(release_target)::text
+  AND a.name='installed-verification-'||sqlc.arg(head_sha)::text||'.md'
+  AND split_part(a.media_type,';',1)='text/markdown' AND a.size>0
+  AND a.state='stored' AND a.role='original' AND a.required
+  AND a.tombstoned_at IS NULL AND a.deleted_at IS NULL AND a.code IS NOT NULL
+  AND a.created_at BETWEEN greatest(p.stage_since,e.started_at) AND e.ended_at
+  AND ARRAY(SELECT (token)[1] FROM regexp_matches(e.data->'report'->>'summary',
+   '[[:alnum:]-]+(?:\.[[:alnum:]-]+)*','g') AS token)
+   @> ARRAY[a.code,sqlc.arg(release_tag)::text,sqlc.arg(release_target)::text]
+)::boolean;
 
 -- name: TaskVisualInstalledEvidence :many
 -- The current native verification names the retained turn that supplied the live originals.
