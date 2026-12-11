@@ -176,6 +176,8 @@ SELECT (EXISTS (
 SELECT EXISTS (
   SELECT 1 FROM question q
   WHERE q.data ? 'stallEscalation' AND q.id <> @exclude_id::text
+  AND NOT (q.state = 'withdrawn' AND q.asked_by IS NOT DISTINCT FROM 'fleet'
+    AND q.data->'withdrawal'->>'kind' IS NOT DISTINCT FROM 'connection_profile_recovery')
   AND NOT (q.data->'stallActions'->>0 IS NOT DISTINCT FROM 'wait'
     AND (q.state = 'withdrawn' OR (q.state = 'answered' AND q.answer IS NOT DISTINCT FROM q.options->>0)))
   AND (q.data->'stallKey' = @stall_key::jsonb OR q.data->'stallKey' @> sqlc.narg(failure_key)::jsonb OR (
