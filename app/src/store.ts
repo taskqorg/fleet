@@ -499,14 +499,14 @@ function restoreDoc(name: string, made: DocEntry) {
   const cleared = generation.peek();
   const dirty = made.dirtySeq;
   made.restoring = restore(name).then(async v => {
-    const current = () => cleared === generation.peek() && docs.get(name) === made && dirty === made.dirtySeq;
+    const current = () => cleared === generation.peek() && docs.get(name) === made;
     if (!v || !current() || made.signal.peek()) return;
     made.cursor = v.cursor;
     made.signal.value = { data: v.data, error: null, restored: true };
     if (v.cursor === undefined || !positionRead(made.name, made.request) || !isAccessCurrent(accessGeneration())) return;
     try {
       const r = await readSince(v.cursor);
-      if (!current() || !made.signal.peek()?.restored || r.resync || !made.name) return;
+      if (!current() || dirty !== made.dirtySeq || !made.signal.peek()?.restored || r.resync || !made.name) return;
       if (r.changes.some(c => touchedBy(c, made.name!, made.request))) return;
       made.fetchedAt = v.at;
       made.cursor = r.cursor;
@@ -1064,7 +1064,7 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
     if (!k) return null;
     const entry = docEntry(k);
     entry.name = name;
-    entry.request = readValue(request);
+    entry.request = untrack(resolved);
     const signal = entry.signal;
     // The first mount can show a saved reply while revalidating. A changed selection waits for its new reply.
     const saved = signal.peek();
