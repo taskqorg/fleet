@@ -70,7 +70,8 @@ func TestStoreBucketReachableRequiresAuthenticatedHead(t *testing.T) {
 			t.Fatalf("expected signed HEAD probe to reject HTTP %d", code)
 		}
 	}
-	if !storeReport(cfg)[0].Reachable {
+	reports, _ := storeReport(cfg)
+	if !reports[0].Reachable {
 		t.Fatal("ordinary poll must retain process reachability on an HTTP response")
 	}
 }

@@ -62,6 +62,8 @@ type executor struct {
 	loadMemTotal  float64
 	loadMemOK     bool
 
+	storeProbeTrace json.RawMessage // paired with storeLast for the normal poll
+
 	antigravityWrite   antigravityWriteCache
 	antigravityQuotaMu sync.Mutex
 	readinessCache     hostReadinessCache
@@ -575,7 +577,9 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	if e.host == contract.DesignCaptureHost && captureBrokerReady() {
 		caps = append(caps, contract.DesignCaptureCapability)
 	}
-	body := contract.PollRequest{UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: e.projectSiteStatus(active), Stores: e.stores(),
+	browserTargets := e.projectSiteStatus(active)
+	stores, storeProbeTrace := e.stores()
+	body := contract.PollRequest{UtcOffsetMinutes: &offsetMinutes, HostId: e.host, Platform: platformID, Capabilities: caps, BrowserProductionReady: browserReady, BrowserTargets: browserTargets, Stores: stores, StoreProbeTrace: storeProbeTrace,
 		Problems: append(browserProblems, edgeProblems(pollRoute)...), ProjectRoots: roots, ForgeLogins: forgeLoginReport(), Version: &v, HarnessVersions: harnessVersions, ToolVersions: toolVersions(), AntigravitySandboxProbe: antigravityProof, Readiness: e.observeReadiness(harnessVersions),
 		GitConnections: gitConnections(connectionsDir()), ActiveExecutions: active, ActiveAccountLogins: e.activeAccountLogins(), Load: e.sampleHostLoad()}
 	if e.db != nil {

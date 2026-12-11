@@ -253,7 +253,8 @@ func TestStoreSenderTyped(t *testing.T) {
 	if err := dec.Decode(&back); err != nil {
 		t.Fatal(err)
 	}
-	if rep := storeReport(cfg); len(rep) != 1 || rep[0].Id != "st1" || rep[0].Reachable || enc(rep[0].CapacityBytes) != "1000" {
+	rep, _ := storeReport(cfg)
+	if len(rep) != 1 || rep[0].Id != "st1" || rep[0].Reachable || enc(rep[0].CapacityBytes) != "1000" {
 		t.Fatalf("%+v", rep)
 	}
 	// An empty project-roots list is sent, so the coordinator clears the host's roots.

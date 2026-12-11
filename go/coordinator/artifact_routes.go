@@ -91,8 +91,16 @@ func init() {
 		return storeRegister(q, q.hostID(), &b.Store, q.host.Holder)
 	}))
 	hostRoute(contract.RouteStoresReport, func(q *Request, b *contract.StoreReportRequest) (contract.OkReply, error) {
-		if err := q.app.store.Write(q.ctx(), nil, []string{"host:" + q.hostID()}, func(wq *Request) error {
-			return storesObserve(wq.ctx(), wq.tx, q.hostID(), b.Stores)
+		host := q.hostID()
+		now := time.Now().UnixMilli()
+		for _, report := range b.Stores {
+			if storeIDPattern.MatchString(report.Id) {
+				recordStoreReport(q.ctx(), host, report, "", now)
+			}
+		}
+		if err := q.app.store.Write(q.ctx(), nil, []string{"host:" + host}, func(wq *Request) error {
+			_, err := storesObserve(wq, host, b.Stores, "")
+			return err
 		}); err != nil {
 			return contract.OkReply{}, err
 		}
@@ -208,7 +216,9 @@ func init() {
 			return reconcileArtifactWaits(ctx, a)
 		})
 		every(ctx, "placement", placementTick, func(ctx context.Context) error {
-			sweep := artWrite(ctx, a, func(d *db.Queries) error { return storesSweepUnreachable(ctx, d, storeUnseenMS) })
+			sweep := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				return storesSweepUnreachable(q, storeUnseenMS)
+			})
 			if sweep != nil {
 				log.Printf("store sweep: %v", sweep)
 			}

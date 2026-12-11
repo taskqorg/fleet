@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"fleet/contract"
-	"fleet/coordinator/db"
 )
 
 // Protect the result routes from stale labels, poisoned store backoff and false
@@ -235,8 +234,8 @@ func TestStoreReportKeepsStoreReachableAcrossSweep(t *testing.T) {
 		if code != 200 {
 			t.Fatalf("stores/report = %d %v", code, reply)
 		}
-		if err := artWrite(e.ctx, e.app, func(d *db.Queries) error {
-			return storesSweepUnreachable(e.ctx, d, storeUnseenMS)
+		if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return storesSweepUnreachable(q, storeUnseenMS)
 		}); err != nil {
 			t.Fatal(err)
 		}
