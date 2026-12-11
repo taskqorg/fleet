@@ -270,8 +270,8 @@ func (e *executor) drainingOrphans(ctx context.Context) ([]orphanedLaunch, error
 		return nil, err
 	}
 	return slices.DeleteFunc(launches, func(l orphanedLaunch) bool {
-		alive, _ := workerLockAlive(workerDirFor(e.root, l.execution))
-		return alive
+		alive, err := workerLockAlive(workerDirFor(e.root, l.execution))
+		return alive || err != nil && !errors.Is(err, os.ErrNotExist)
 	}), nil
 }
 
@@ -301,10 +301,11 @@ func (e *executor) finishLaunchDrain(ctx context.Context, start []orphanedLaunch
 		n := min(attempts, e.drainLaunchAttempts[launch.execution]+1)
 		next[launch.execution] = n
 		if n == attempts {
-			detail, err := e.launchDrainDetail(ctx, launch)
+			pids, err := e.launchDrainDetail(ctx, launch)
 			if err != nil {
-				return
+				pids = "Recorded PID details unavailable."
 			}
+			detail := fmt.Sprintf("Launch %s still blocks the executor update after three drain timeouts. %s", launch.execution, pids)
 			problems = append(problems, drainLaunchProblem{execution: launch.execution, detail: detail})
 		}
 	}
@@ -364,14 +365,14 @@ func (e *executor) launchDrainDetail(ctx context.Context, l orphanedLaunch) (str
 		pids = append(pids, pid)
 	}
 	slices.Sort(pids)
-	detail := fmt.Sprintf("Launch %s still blocks the executor update after three drain timeouts.", l.execution)
+	var detail string
 	if l.group > 0 && !groupReused && !errors.Is(syscall.Kill(-l.group, 0), syscall.ESRCH) {
-		detail += fmt.Sprintf(" Process group %d remains unresolved.", l.group)
+		detail = fmt.Sprintf("Process group %d remains unresolved. ", l.group)
 	}
 	if len(pids) == 0 {
-		return detail + " No recorded PID could be confirmed as blocking.", nil
+		return detail + "No recorded PID could be confirmed as blocking.", nil
 	}
-	return detail + fmt.Sprintf(" Unresolved PIDs %v.", pids), nil
+	return detail + fmt.Sprintf("Unresolved PIDs %v.", pids), nil
 }
 
 func (e *executor) updateDrainBlocker(ctx context.Context) *string {

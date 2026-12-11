@@ -143,10 +143,26 @@ func TestUpdateDrainReportsRepeatedOrphanedLaunch(t *testing.T) {
 		}
 	}
 	insert("abandoned")
+	insert("unreadable")
+	if _, err := db.Exec("UPDATE owned SET pid='corrupt' WHERE execution='unreadable'"); err != nil {
+		t.Fatal(err)
+	}
+	insert("lock-error")
+	wdir := workerDirFor(e.root, "lock-error")
+	if err := os.MkdirAll(wdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lockPath := filepath.Join(wdir, "worker.lock")
+	if err := os.Symlink("worker.lock", lockPath); err != nil {
+		t.Fatal(err)
+	}
 	for n := 1; n <= 4; n++ {
 		finish := e.observeLaunchDrain(ctx)
 		if n == 1 {
 			insert("late")
+			if err := os.Remove(lockPath); err != nil {
+				t.Fatal(err)
+			}
 		}
 		finish(ctx, true)
 		detail := e.updateDrainBlocker(ctx)
@@ -154,8 +170,10 @@ func TestUpdateDrainReportsRepeatedOrphanedLaunch(t *testing.T) {
 			t.Fatalf("attempt %d: unexpected blocker %v", n, detail)
 		}
 		if n >= 3 && (!strings.Contains(*detail, "Launch abandoned") ||
-			strings.Count(*detail, fmt.Sprintf("PIDs [%d]", pid)) != n-2 ||
-			strings.Contains(*detail, "Launch late") != (n == 4)) {
+			!strings.Contains(*detail, "Launch unreadable still blocks the executor update after three drain timeouts. Recorded PID details unavailable.") ||
+			strings.Count(*detail, fmt.Sprintf("PIDs [%d]", pid)) != 2*n-5 ||
+			strings.Contains(*detail, "Launch late") != (n == 4) ||
+			strings.Contains(*detail, "Launch lock-error") != (n == 4)) {
 			t.Fatalf("attempt %d: wrong launch or PID evidence: %s", n, *detail)
 		}
 	}
@@ -165,8 +183,10 @@ func TestUpdateDrainReportsRepeatedOrphanedLaunch(t *testing.T) {
 	if detail := e.updateDrainBlocker(ctx); detail == nil || strings.Contains(*detail, "Launch abandoned") || !strings.Contains(*detail, "Launch late") {
 		t.Fatalf("wrong remaining blocker: %v", detail)
 	}
-	if err := e.release("late"); err != nil {
-		t.Fatal(err)
+	for _, run := range []string{"late", "lock-error", "unreadable"} {
+		if err := e.release(run); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if detail := e.updateDrainBlocker(ctx); detail == nil || *detail != "" {
 		t.Fatalf("removed launch still blocks: %v", detail)
