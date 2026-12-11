@@ -1067,7 +1067,11 @@ func problemEscalateOp(q *Request, r *contract.ProblemEscalateRequest) (contract
 	by := actor(q, "fleet")
 	data := workStallDecision{ProblemID: p.ID, Problem: problemCode(p.Seq), Escalation: string(r.Kind)}
 	if p.Source == loginCoverageSource {
-		data.CoverageSignInPath = jsonPathString(p.Data, "signInPath")
+		evidence, _ := jsonAs[coverageProblemEvidence](p.Data)
+		data.CoverageSignInPath = evidence.SignInPath
+		if slices.Contains(r.Options, coverageWaitOption) {
+			data.CoverageResetAt = evidence.ResetAt
+		}
 	}
 	text := fmt.Sprintf("%s (%s, %s)", strings.TrimSpace(r.Text), problemCode(p.Seq), escalationWords(string(r.Kind)))
 	if p.StallStage != nil {
@@ -1547,9 +1551,7 @@ func syncGenericProblemQuestionText(q *Request, problemID string, refreshText bo
 // problemAnswerAfter (runAnswerAfter): an answered escalation hands its problem back to the owner bot (phase working);
 // the answer itself reaches the bot in the conversation that asked.
 func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wakeOwner bool, answer string) error {
-	var d struct {
-		ProblemID string `json:"problemId"`
-	}
+	var d workStallDecision
 	if json.Unmarshal(data, &d) != nil || d.ProblemID == "" {
 		return nil
 	}
@@ -1561,8 +1563,7 @@ func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wak
 		return err
 	}
 	if p.Source == loginCoverageSource && answer == coverageWaitOption {
-		evidence, _ := jsonAs[coverageProblemEvidence](p.Data)
-		return snoozeLoginCoverage(q, p, evidence.ResetAt)
+		return snoozeLoginCoverage(q, p, d.CoverageResetAt)
 	}
 	var phase *string
 	if p.Phase != "snoozed" {
@@ -1582,6 +1583,36 @@ func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wak
 	}
 	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
 		ID: p.ID, Phase: phase, ClearQuestion: !keepAnswered, WakeOwner: wakeOwner && activeOwner, AnswerReceived: wakeOwner && activeOwner,
+	})
+}
+
+// Expire a delivered choice in place by withdrawing its card. Telegram
+// button indexes must keep the same meaning for the lifetime of a card.
+func expireLoginCoverageQuestion(q *Request, id string, now time.Time) error {
+	p, err := q.db().ProblemGet(q.ctx(), id)
+	if err != nil || p.QuestionID == nil {
+		return err
+	}
+	question, err := q.db().TaskQuestionForAnswer(q.ctx(), *p.QuestionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || question.State != db.QuestionStateOpen {
+		return err
+	}
+	decision, _ := jsonAs[workStallDecision](question.Data)
+	if decision.CoverageResetAt == 0 || decision.CoverageResetAt > now.UnixMilli() {
+		return nil
+	}
+	if err := questionsWithdrawReason(q, []string{question.ID}, "coverage-reset"); err != nil {
+		return err
+	}
+	current, err := q.db().ProblemLock(q.ctx(), id)
+	if err != nil || current.State != "open" || deref(current.QuestionID) != question.ID {
+		return err
+	}
+	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
+		ID: id, Phase: ptr("new"), ClearQuestion: true, WakeOwner: true,
 	})
 }
 

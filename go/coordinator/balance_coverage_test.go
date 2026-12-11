@@ -117,3 +117,41 @@ func TestBalanceWindowsLoginCoverage(t *testing.T) {
 		})
 	}
 }
+
+func TestCoverageExpiresDeliveredResetChoice(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const id, question = "fixture-coverage-problem", "fixture-coverage-question"
+	reset := time.Now().Add(time.Hour).Truncate(time.Millisecond)
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,state,options,data)
+		VALUES ($1,'operator_decision','Sign in or wait','open',$2,$3)`, question,
+		jsonBytes([]string{"Sign in on windows", coverageWaitOption}), jsonBytes(workStallDecision{ProblemID: id, CoverageResetAt: reset.UnixMilli()}))
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,rule,text,state,phase,question_id)
+		VALUES ($1, 'problem:coverage:windows:codex', $2, $2, 'Coverage lost', 'open', 'escalated', $3)`, id, loginCoverageSource, question)
+	for _, tc := range []struct {
+		at       time.Time
+		state    string
+		phase    string
+		question string
+	}{
+		{reset.Add(-time.Millisecond), "open", "escalated", question},
+		{reset, "withdrawn", "new", ""},
+	} {
+		err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+			if err := expireLoginCoverageQuestion(q, id, tc.at); err != nil {
+				return err
+			}
+			p, err := q.db().ProblemGet(q.ctx(), id)
+			if err != nil {
+				return err
+			}
+			row, err := q.db().TaskQuestion(q.ctx(), question)
+			if err == nil && (string(row.State) != tc.state || p.Phase != tc.phase || deref(p.QuestionID) != tc.question) {
+				t.Fatalf("reset boundary left question %s, Problem phase %s and link %s", row.State, p.Phase, deref(p.QuestionID))
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}

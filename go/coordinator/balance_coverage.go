@@ -154,6 +154,9 @@ func syncLoginCoverage(q *Request, coverage map[coverageKey]loginCoverage, first
 	held := map[string]bool{}
 	for _, p := range open {
 		held[p.Cause] = true
+		if err := expireLoginCoverageQuestion(q, p.ID, now); err != nil {
+			return nil, err
+		}
 	}
 	next := map[string]time.Time{}
 	pending := map[string]bool{}
