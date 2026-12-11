@@ -29,7 +29,7 @@ async function runStability() {
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
       await checkAppStability(page, origin, seed, taskId, at);
       await page.close();
-      await checkSpend(await browser.newPage({ viewport: { width: 1440, height: 900 } }), origin);
+      await checkSpend(await browser.newPage({ viewport: { width: 1440, height: 900 } }), origin, seed);
     } finally {
       await browser.close();
     }

@@ -2,9 +2,22 @@
 // still mounted until the requested result arrives. Comparison is a separate read.
 import assert from 'node:assert/strict';
 import type { Page, Request, Route } from 'playwright';
-import type { Ops } from '../../contracts/generated/ops.ts';
+import type { seeder } from './seed.ts';
+import type { Change, Ops } from '../../contracts/generated/ops.ts';
 
-export async function checkSpend(page: Page, origin: string) {
+export async function checkSpend(page: Page, origin: string, seed: ReturnType<typeof seeder>) {
+  type ProbeWindow = Window & { spendChanges?: Change[] };
+  await page.clock.install();
+  await page.addInitScript(() => {
+    (window as ProbeWindow).spendChanges = [];
+    const OpenEventSource = window.EventSource;
+    window.EventSource = class extends OpenEventSource {
+      constructor(url: string | URL, options?: EventSourceInit) {
+        super(url, options);
+        this.addEventListener('message', event => (window as ProbeWindow).spendChanges?.push(JSON.parse(event.data)));
+      }
+    };
+  });
   const summaries: Ops['spend_summary']['request'][] = [];
   const comparisons: Ops['spend_configurations']['request'][] = [];
   let blocked: Route | undefined;
@@ -38,14 +51,24 @@ export async function checkSpend(page: Page, origin: string) {
   assert.equal(summaries[0].configuration, undefined);
   assert.equal(comparisons.length, 0);
 
-  async function change(select: () => Promise<void>) {
+  async function change(select: () => Promise<void>, liveTouch = false) {
     const initial = await figures.elementHandle();
+    const before = summaries.length;
     hold = true;
     const requested = page.waitForRequest(requests('spend_summary'));
     await select();
     await requested;
     await pageRoot.getByText('Updating spend…', { exact: true }).waitFor();
     assert.ok(await figures.evaluate((node, previous) => node === previous, initial));
+    if (liveTouch) {
+      await page.mouse.move(5, 5);
+      await pageRoot.evaluate(root => (root.ownerDocument.activeElement as HTMLElement | null)?.blur());
+      const id = seed.task({ projectId: 'fleet', title: 'Fixture Spend live touch' });
+      await page.waitForFunction(id => (window as ProbeWindow).spendChanges
+        ?.some(change => change.id === id && change.touches?.includes('spend_summary')), id);
+      await page.clock.fastForward(31_000);
+      assert.equal(summaries.length, before + 1, 'a live touch overlapped the held request');
+    }
     const route = blocked;
     assert.ok(route, 'new summary is held at the operation boundary');
     hold = false;
@@ -61,10 +84,7 @@ export async function checkSpend(page: Page, origin: string) {
   await change(() => page.getByRole('menuitemradio', { name: 'Model' }).click());
   assert.equal(summaries.length, 3);
   await pageRoot.getByRole('button', { name: 'Group by Model' }).click();
-  const repeated = page.waitForResponse(response => requests('spend_summary')(response.request()));
-  await page.getByRole('menuitemradio', { name: 'Purpose' }).click();
-  await figures.waitFor();
-  assert.ok((await repeated).ok());
+  await change(() => page.getByRole('menuitemradio', { name: 'Purpose' }).click(), true);
   assert.equal(summaries.length, 4);
   assert.deepEqual(summaries.map(request => request.by), ['purpose', 'purpose', 'model', 'purpose']);
   assert.equal(comparisons.length, 0);
