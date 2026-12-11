@@ -64,33 +64,44 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	snapshot := func(installed, closed bool) {
-		t.Helper()
+	observedRepo := func(installed, closed bool) deliverySnapRepo {
 		pr.Delivered = installed
 		pr.Stage = string(contract.DeliveryStageInstalling)
 		if installed {
 			pr.Stage = string(contract.DeliveryStageInstalled)
 		}
 		open := ghPull{Number: 42, Head: ghPullHead{Ref: branch, SHA: head}, UpdatedAt: "2026-12-11T12:50:00Z"}
-		observed := ghRepo{open: []ghPull{open}}
+		observed := ghRepo{open: []ghPull{open}, openReadAt: time.Now().Add(-time.Minute)}
 		if closed {
 			closedPR := open
 			closedPR.ClosedAt = "2026-12-11T13:00:00Z"
 			observed.closed = []ghPull{closedPR}
 		}
-		snap := deliverySnapshot{Repos: map[string]deliverySnapRepo{githubPublicRepo: {
+		return deliverySnapRepo{
 			Projects: []string{project}, Delivered: []deliverySnapPR{{deliveryMergedPR: pr, SnapDelivered: installed}},
 			CI: githubDeliveryFacts(observed, time.Now()),
-		}}}
+		}
+	}
+	save := func(repo deliverySnapRepo) {
+		t.Helper()
+		snap := deliverySnapshot{Repos: map[string]deliverySnapRepo{githubPublicRepo: repo}}
 		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			return q.db().DeliverySnapshotPut(q.ctx(), jsonBytes(snap))
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
+	snapshot := func(installed, closed bool) {
+		t.Helper()
+		save(observedRepo(installed, closed))
+	}
+	var current *deliverySnapRepo
 	poll := func(observedHead string) {
 		t.Helper()
-		deliveryCIWorkerPass(e.ctx, e.app, fleetDeliveryRepo, []string{project}, nil, func(ctx context.Context, _, tool string, args map[string]string) ([]byte, error) {
+		deliveryCIWorkerPassWithEvidence(e.ctx, e.app, fleetDeliveryRepo, []string{project}, nil, func(ctx context.Context, _, tool string, args map[string]string) ([]byte, error) {
+			if tool == "delivery_required_branch" && observedHead == "closed" {
+				return jsonBytes(doc{"name": branch}), nil
+			}
 			if tool != "pull_get" {
 				t.Fatalf("unexpected forge read %s", tool)
 			}
@@ -99,6 +110,9 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 			}
 			p := ghPull{Number: 42, State: "open", URL: duplicate.URL, MergeState: "dirty"}
 			p.Head.Ref, p.Head.SHA, p.Head.Repo.FullName, p.Base.Ref = branch, observedHead, githubPublicRepo, "main"
+			if observedHead == "closed" {
+				p.State, p.Head.SHA = "closed", head
+			}
 			if args["number"] == "41" {
 				merged := pr.MergedAt
 				p.Number, p.State, p.URL, p.MergedAt = 41, "closed", pr.URL, &merged
@@ -106,7 +120,7 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 			}
 			*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
 			return jsonBytes(p), nil
-		})
+		}, current)
 	}
 	checkRecovery := func(wantHead string, cancelOnly bool) {
 		t.Helper()
@@ -179,8 +193,15 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 	register(200, "")
 	poll(head)
 	checkRecovery("", false)
+	failed := observedRepo(true, false)
+	failed.Problem = "invented failure reading the previous repository list"
+	save(failed)
+	fresh := observedRepo(true, false)
+	current = &fresh // Recovery runs before saving the first good repository snapshot.
 	poll("")
 	checkRecovery("", false)
+	save(fresh)
+	current = nil
 	match(duplicate, string(contract.DeliveryStageInstalled))
 	snapshot(true, true)
 	poll("")
@@ -209,4 +230,10 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 
 	snapshot(false, false)
 	match(duplicate, "ambiguous")
+
+	fresh = observedRepo(true, false)
+	current = &fresh
+	poll("closed") // The individual close arrives after the cached open list.
+	save(fresh)
+	register(409, "The superseded revision needs a matching open delivery observation")
 }

@@ -184,7 +184,7 @@ func recordDeliveryRecoverySelection(q *Request, taskID string, r contract.TaskD
 	return wakeTask(q, taskID)
 }
 
-func supersededRecoveryRevision(q *Request, t db.Task, change, branch, head string, requireRetainedOpen bool) (bool, error) {
+func supersededRecoveryRevision(q *Request, t db.Task, change, branch, head string, requireRetainedOpen bool, current *deliverySnapRepo) (bool, error) {
 	selections, err := deliveryRecoverySelections(q, []string{t.ID})
 	if err != nil {
 		return false, err
@@ -193,15 +193,18 @@ func supersededRecoveryRevision(q *Request, t db.Task, change, branch, head stri
 	if !ok || s.supersededKey() != change || s.SupersededHead != head || branch != "" && s.SupersededBranch != branch {
 		return false, nil
 	}
-	snap, err := savedDeliverySnapshot(q)
-	if err != nil {
-		return false, err
+	if current == nil {
+		snap, err := savedDeliverySnapshot(q)
+		if err != nil {
+			return false, err
+		}
+		repo := snap.Repos[githubPublicRepo]
+		current = &repo
 	}
-	repo := snap.Repos[githubPublicRepo]
-	if requireRetainedOpen && !s.retainedOpen(repo) {
+	if requireRetainedOpen && !s.retainedOpen(*current) {
 		return false, nil
 	}
-	_, installed := s.snapshotInstallation(repo, t, deliveryPolicyForProject(q, deref(t.ProjectID)))
+	_, installed := s.snapshotInstallation(*current, t, deliveryPolicyForProject(q, deref(t.ProjectID)))
 	return installed, nil
 }
 
