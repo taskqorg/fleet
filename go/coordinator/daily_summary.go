@@ -1,0 +1,533 @@
+package main
+
+// Daily owner summary (T-FLT-758, docs/design-system/pages/home.md#daily-summary,
+// docs/contracts/telegram-cards.md#daily-summary): one read-only coordinator operation shared by Home
+// (`daily_summary_view`) and the daily private Telegram digest. It reads existing state (questions, hosts,
+// managed accounts, Problems, task deliveries and live-check gaps, and lost/stopped tasks) and creates no
+// state of its own.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	dailySummaryHour       = 9
+	dailySummaryMaxActions = 3
+	dailySummaryMaxDeliver = 3
+	dailySummaryPrefix     = "daily-summary:"
+	dailySummaryOverflow   = "/questions?class=only-you&sort=asked"
+)
+
+var (
+	dailySummaryUUIDRe = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
+	dailySummarySHARe  = regexp.MustCompile(`(?i)\b[0-9a-f]{40,64}\b`)
+	dailySummaryURLRe  = regexp.MustCompile(`https?://\S+`)
+)
+
+type dailySummaryOutboxPayload struct {
+	Slot        string `json:"slot"`
+	WindowStart int64  `json:"windowStart"`
+	AsOf        int64  `json:"asOf"`
+	Document    bool   `json:"document,omitempty"`
+	FileName    string `json:"fileName,omitempty"`
+	FullBody    string `json:"fullBody,omitempty"`
+}
+
+type dailySummaryBounds struct {
+	WindowStart time.Time
+	WindowEnd   time.Time
+	Loc         *time.Location
+}
+
+func init() {
+	op("daily_summary_view", dailySummaryView)
+}
+
+func dailySummaryView(q *Request, _ *contract.DailySummaryViewRequest) (contract.DailySummaryViewReply, error) {
+	var out contract.DailySummaryViewReply
+	if q.person == nil || !q.person.Owner {
+		return out, fail(403, "Owner access required")
+	}
+	now := time.Now().UTC()
+	settings, err := personSettings(q, q.person.Email)
+	if err != nil {
+		return out, err
+	}
+	loc := dailySummaryLocation(settings.TelegramNotify)
+	bounds, err := dailySummaryHomeBounds(q, q.person.Email, now, loc)
+	if err != nil {
+		return out, err
+	}
+	return buildDailySummary(q, q.person, settings, bounds)
+}
+
+func dailySummaryLocation(n *contract.TelegramNotify) *time.Location {
+	if n != nil && n.QuietHours != nil && n.QuietHours.Timezone != "" {
+		if loc, err := time.LoadLocation(n.QuietHours.Timezone); err == nil {
+			return loc
+		}
+	}
+	return time.UTC
+}
+
+// dailySummarySlotAt returns the scheduled 09:00 local slot time for the local date of now.
+func dailySummarySlotAt(now time.Time, loc *time.Location) (string, time.Time) {
+	local := now.In(loc)
+	slot := time.Date(local.Year(), local.Month(), local.Day(), dailySummaryHour, 0, 0, 0, loc)
+	return local.Format("2006-01-02"), slot
+}
+
+// dailySummaryPrevSlot returns yesterday's scheduled 09:00 local slot as the lower bound before the first send.
+func dailySummaryPrevSlot(now time.Time, loc *time.Location) time.Time {
+	local := now.In(loc)
+	today := time.Date(local.Year(), local.Month(), local.Day(), dailySummaryHour, 0, 0, 0, loc)
+	return today.AddDate(0, 0, -1)
+}
+
+func dailySummaryLastSent(q *Request, ownerEmail string) (*dailySummaryOutboxPayload, time.Time, error) {
+	tp, err := q.db().TelegramPersonGet(q.ctx(), ownerEmail)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && tp.TelegramUserID == 0 {
+		return nil, time.Time{}, nil
+	}
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	row, err := q.db().DailySummaryLastSent(q.ctx(), tp.TelegramUserID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, time.Time{}, nil
+	}
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	var p dailySummaryOutboxPayload
+	_ = json.Unmarshal(row.Payload, &p)
+	sentAt := row.CreatedAt
+	if row.SentAt != nil {
+		sentAt = *row.SentAt
+	}
+	return &p, sentAt, nil
+}
+
+// dailySummaryHomeBounds returns the delivery window shown on Home: the last acknowledged daily summary's window
+// when one exists, or the due preview window before the first send.
+func dailySummaryHomeBounds(q *Request, email string, now time.Time, loc *time.Location) (dailySummaryBounds, error) {
+	last, sentAt, err := dailySummaryLastSent(q, email)
+	if err != nil {
+		return dailySummaryBounds{}, err
+	}
+	if last != nil && last.WindowStart > 0 && last.AsOf > 0 {
+		return dailySummaryBounds{
+			WindowStart: time.UnixMilli(last.WindowStart),
+			WindowEnd:   time.UnixMilli(last.AsOf),
+			Loc:         loc,
+		}, nil
+	}
+	if last != nil && !sentAt.IsZero() {
+		return dailySummaryBounds{
+			WindowStart: dailySummaryPrevSlot(sentAt, loc),
+			WindowEnd:   sentAt,
+			Loc:         loc,
+		}, nil
+	}
+	return dailySummaryBounds{
+		WindowStart: dailySummaryPrevSlot(now, loc),
+		WindowEnd:   now,
+		Loc:         loc,
+	}, nil
+}
+
+// dailySummarySendBounds returns the delivery window for a new daily Telegram digest at now:
+// (previous acknowledged snapshot, now], or (preceding scheduled daily slot, now] for the first send.
+func dailySummarySendBounds(q *Request, email string, now time.Time, loc *time.Location) (dailySummaryBounds, error) {
+	last, sentAt, err := dailySummaryLastSent(q, email)
+	if err != nil {
+		return dailySummaryBounds{}, err
+	}
+	start := dailySummaryPrevSlot(now, loc)
+	if last != nil && last.AsOf > 0 {
+		start = time.UnixMilli(last.AsOf)
+	} else if last != nil && !sentAt.IsZero() {
+		start = sentAt
+	}
+	return dailySummaryBounds{
+		WindowStart: start,
+		WindowEnd:   now,
+		Loc:         loc,
+	}, nil
+}
+
+// buildDailySummary computes the four daily summary sections at one coordinator read boundary.
+func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettings, bounds dailySummaryBounds) (contract.DailySummaryViewReply, error) {
+	out := contract.DailySummaryViewReply{
+		OwnerActions:  []contract.DailySummaryOwnerAction{},
+		Degraded:      []contract.DailySummaryDegraded{},
+		Delivered:     contract.DailySummaryDelivered{Count: 0, Rows: []contract.DailySummaryDelivery{}},
+		LostOrStopped: []contract.DailySummaryStopped{},
+	}
+	loc := bounds.Loc
+	if loc == nil {
+		loc = time.UTC
+	}
+
+	// Owner scope: all visible projects minus ignored projects.
+	ignored := settings.Ignored
+	if ignored == nil {
+		ignored = []string{}
+	}
+	var scoped bool
+	var projects []string
+	includeOutside := true
+	if !fullAccess(owner) {
+		scoped = true
+		recipient := *q
+		recipient.person = owner
+		var err error
+		if projects, err = projectIDs(&recipient); err != nil {
+			return out, err
+		}
+	}
+
+	// 1. Only you
+	actions, more, err := dailySummaryOwnerActions(q, owner, scoped, projects, includeOutside, ignored)
+	if err != nil {
+		return out, err
+	}
+	out.OwnerActions = actions
+	out.MoreActions = more
+
+	// 2. Degraded
+	degraded, err := dailySummaryDegraded(q, owner, ignored, loc)
+	if err != nil {
+		return out, err
+	}
+	out.Degraded = degraded
+
+	// 3. Delivered since the last summary
+	delivered, err := dailySummaryDelivered(q, scoped, projects, includeOutside, ignored, bounds.WindowStart, bounds.WindowEnd)
+	if err != nil {
+		return out, err
+	}
+	out.Delivered = delivered
+
+	// 4. Lost or stopped
+	stopped, err := dailySummaryLostOrStopped(q, scoped, projects, includeOutside, ignored)
+	if err != nil {
+		return out, err
+	}
+	out.LostOrStopped = stopped
+
+	return out, nil
+}
+
+type dailySummaryQuestionData struct {
+	TaskFailureTriage *json.RawMessage `json:"taskFailureTriage"`
+	HumanOnly         bool             `json:"humanOnly"`
+	StallEscalation   bool             `json:"stallEscalation"`
+	DesignOffer       *json.RawMessage `json:"designOffer"`
+	ProductChoice     *json.RawMessage `json:"productChoice"`
+	Approval          *json.RawMessage `json:"approval"`
+	DeliveryAuthority *json.RawMessage `json:"deliveryAuthority"`
+	Access            *json.RawMessage `json:"access"`
+	SiteAccessKeys    []string         `json:"siteAccessKeys"`
+	BudgetAsk         *json.RawMessage `json:"budgetAsk"`
+	Escalation        string           `json:"escalation"`
+	OwnerActionReason string           `json:"ownerActionReason"`
+}
+
+func isDailySummaryOwnerQuestion(row db.DailySummaryOpenQuestionsRow) bool {
+	var data dailySummaryQuestionData
+	_ = json.Unmarshal(row.Data, &data)
+	// Failed tasks belong in Section 4 (Lost or stopped), never in Only you.
+	if data.TaskFailureTriage != nil {
+		return false
+	}
+	if row.Kind == "secret" {
+		return true
+	}
+	if data.Access != nil || len(data.SiteAccessKeys) > 0 || data.BudgetAsk != nil ||
+		data.Approval != nil || data.DeliveryAuthority != nil || data.DesignOffer != nil ||
+		data.ProductChoice != nil || data.OwnerActionReason != "" || data.HumanOnly {
+		return true
+	}
+	if data.Escalation == "only-you" || data.Escalation == "authority" || data.Escalation == "product" {
+		return true
+	}
+	if data.StallEscalation {
+		return false
+	}
+	return row.Kind == "operator_decision" && row.AddressedTo != ""
+}
+
+func dailySummaryOwnerActions(
+	q *Request, owner *Person, scoped bool, projects []string, includeOutside bool, ignored []string,
+) ([]contract.DailySummaryOwnerAction, *contract.DailySummaryMoreActions, error) {
+	rows, err := q.db().DailySummaryOpenQuestions(q.ctx(), db.DailySummaryOpenQuestionsParams{
+		OwnerEmail:     owner.Email,
+		Scoped:         scoped,
+		Projects:       projects,
+		IncludeOutside: includeOutside,
+		Excluded:       ignored,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	recipient := *q
+	recipient.person = owner
+	seen := map[string]bool{}
+	all := make([]contract.DailySummaryOwnerAction, 0, len(rows))
+	for _, row := range rows {
+		if !isDailySummaryOwnerQuestion(row) {
+			continue
+		}
+		elig, err := exactQuestionEligibility(&recipient, row.ID, nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		if elig != "" && elig != "eligible" && elig != "rework-only" {
+			continue
+		}
+		text := dailySummaryCleanLine(row.Text)
+		if text == "" {
+			text = "Answer " + firstString(row.Code, "open question")
+		}
+		canon := strings.ToLower(strings.TrimSpace(text))
+		if seen[canon] {
+			continue
+		}
+		seen[canon] = true
+		ref := firstString(row.Code, row.ID)
+		all = append(all, contract.DailySummaryOwnerAction{
+			Text: text,
+			Href: "/questions/" + url.PathEscape(ref),
+		})
+	}
+	if len(all) <= dailySummaryMaxActions {
+		return all, nil, nil
+	}
+	return all[:dailySummaryMaxActions], &contract.DailySummaryMoreActions{
+		Count: int64(len(all) - dailySummaryMaxActions),
+		Href:  dailySummaryOverflow,
+	}, nil
+}
+
+func dailySummaryDegraded(q *Request, owner *Person, ignored []string, loc *time.Location) ([]contract.DailySummaryDegraded, error) {
+	k, err := loadDispatchContext(q, context.Background())
+	if err != nil {
+		return nil, err
+	}
+	targets := make([]string, 0, len(k.hostIDs)+len(k.accounts))
+	for _, id := range k.hostIDs {
+		targets = append(targets, "host:"+id)
+	}
+	for _, acc := range k.accounts {
+		targets = append(targets, "account:"+acc.ID)
+	}
+	auditOnset := map[string]time.Time{}
+	if len(targets) > 0 {
+		changes, err := q.db().BalanceSettingChanges(q.ctx(), targets)
+		if err != nil {
+			return nil, err
+		}
+		for _, ch := range changes {
+			if ch.Field == "intake" {
+				if prev, ok := auditOnset[ch.Target]; !ok || ch.At.Before(prev) {
+					auditOnset[ch.Target] = ch.At
+				}
+			}
+		}
+	}
+	problems, err := q.db().DailySummaryDegradedProblems(q.ctx())
+	if err != nil {
+		return nil, err
+	}
+	problemOnsetByHost := map[string]time.Time{}
+	for _, p := range problems {
+		if p.ProjectID != nil && slices.Contains(ignored, *p.ProjectID) {
+			continue
+		}
+		if host := dailySummaryProblemHost(p.Cause); host != "" {
+			if prev, ok := problemOnsetByHost[host]; !ok || p.OpenedAt.Before(prev) {
+				problemOnsetByHost[host] = p.OpenedAt
+			}
+		}
+	}
+
+	out := []contract.DailySummaryDegraded{}
+	seen := map[string]bool{}
+	add := func(work string, onset time.Time) {
+		work = dailySummaryCleanLine(work)
+		if work == "" {
+			return
+		}
+		key := strings.ToLower(work)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, contract.DailySummaryDegraded{
+			Work:  work,
+			Since: dailySummaryFormatSince(onset, loc),
+		})
+	}
+
+	hosts, err := hostsLive(q)
+	if err != nil {
+		return nil, err
+	}
+	hostState := map[string]string{}
+	for _, h := range hosts {
+		hostState[h.ID] = h.State
+	}
+
+	for _, id := range k.hostIDs {
+		host := k.hosts[id]
+		if host.ProjectID != nil && (slices.Contains(ignored, *host.ProjectID) || !mayAccessProjectID(owner, *host.ProjectID)) {
+			continue
+		}
+		if st := hostState[id]; st != "" && st != "online" {
+			add(id+" is offline", problemOnsetByHost[id])
+			continue
+		}
+		if balanceIntake(host.Intake) == "out" {
+			onset := auditOnset["host:"+id]
+			if onset.IsZero() {
+				onset = problemOnsetByHost[id]
+			}
+			add(id+" takes no work", onset)
+		}
+	}
+	for _, acc := range k.accounts {
+		if acc.ProjectID != nil && (slices.Contains(ignored, *acc.ProjectID) || !mayAccessProjectID(owner, *acc.ProjectID)) {
+			continue
+		}
+		if balanceIntake(acc.Intake) == "out" {
+			label := firstString(deref(acc.Name), acc.ID)
+			work := label + " takes no work"
+			if h := deref(acc.Harness); h != "" {
+				work = fmt.Sprintf("%s takes no %s work", label, h)
+			}
+			add(work, auditOnset["account:"+acc.ID])
+		}
+	}
+	for _, p := range problems {
+		if p.ProjectID != nil && (slices.Contains(ignored, *p.ProjectID) || !mayAccessProjectID(owner, *p.ProjectID)) {
+			continue
+		}
+		add(p.Text, p.OpenedAt)
+	}
+	return out, nil
+}
+
+func dailySummaryProblemHost(cause string) string {
+	parts := strings.Split(cause, ":")
+	if len(parts) >= 3 && parts[0] == "problem" && parts[1] == "host" {
+		return parts[2]
+	}
+	if len(parts) >= 2 && parts[0] == "host" {
+		return parts[1]
+	}
+	return ""
+}
+
+func dailySummaryDelivered(
+	q *Request, scoped bool, projects []string, includeOutside bool, ignored []string, windowStart, windowEnd time.Time,
+) (contract.DailySummaryDelivered, error) {
+	rows, err := q.db().DailySummaryDeliveredTasks(q.ctx(), db.DailySummaryDeliveredTasksParams{
+		Scoped:         scoped,
+		Projects:       projects,
+		IncludeOutside: includeOutside,
+		Excluded:       ignored,
+		WindowStart:    &windowStart,
+		WindowEnd:      &windowEnd,
+	})
+	if err != nil {
+		return contract.DailySummaryDelivered{}, err
+	}
+	out := contract.DailySummaryDelivered{
+		Count: int64(len(rows)),
+		Rows:  make([]contract.DailySummaryDelivery, 0, min(dailySummaryMaxDeliver, len(rows))),
+	}
+	for i := 0; i < len(rows) && i < dailySummaryMaxDeliver; i++ {
+		item := contract.DailySummaryDelivery{
+			Title: dailySummaryCleanLine(rows[i].Title),
+		}
+		if item.Title == "" {
+			item.Title = firstString(rows[i].Code, "Delivered task")
+		}
+		if rows[i].Unproven {
+			item.Unproven = ptr(true)
+		}
+		out.Rows = append(out.Rows, item)
+	}
+	return out, nil
+}
+
+func dailySummaryLostOrStopped(
+	q *Request, scoped bool, projects []string, includeOutside bool, ignored []string,
+) ([]contract.DailySummaryStopped, error) {
+	rows, err := q.db().DailySummaryLostOrStoppedTasks(q.ctx(), db.DailySummaryLostOrStoppedTasksParams{
+		Scoped:         scoped,
+		Projects:       projects,
+		IncludeOutside: includeOutside,
+		Excluded:       ignored,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]contract.DailySummaryStopped, 0, len(rows))
+	for _, row := range rows {
+		title := dailySummaryCleanLine(row.Title)
+		if title == "" {
+			title = firstString(row.Code, "Task")
+		}
+		reason := "Lost"
+		switch row.State {
+		case "paused":
+			reason = "Paused"
+		case "waiting":
+			reason = "Waiting for stopped " + firstString(row.StoppedAddressee, "addressee")
+		}
+		out = append(out, contract.DailySummaryStopped{
+			Title:  title,
+			Reason: reason,
+		})
+	}
+	return out, nil
+}
+
+func dailySummaryFormatSince(t time.Time, loc *time.Location) string {
+	if t.IsZero() {
+		return "Start time unknown"
+	}
+	return t.In(loc).Format("2 Jan")
+}
+
+// dailySummaryCleanLine extracts the first clean plain-language line without raw UUIDs, commit SHAs or URLs.
+func dailySummaryCleanLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	s = dailySummaryURLRe.ReplaceAllString(s, "")
+	s = dailySummaryUUIDRe.ReplaceAllString(s, "")
+	s = dailySummarySHARe.ReplaceAllString(s, "")
+	s = strings.Join(strings.Fields(s), " ")
+	s = strings.TrimRight(s, ".:;,- ")
+	if len(s) > 160 {
+		s = strings.TrimSpace(s[:157]) + "…"
+	}
+	return s
+}

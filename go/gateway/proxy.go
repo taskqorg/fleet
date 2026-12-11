@@ -647,6 +647,9 @@ func (g *gateway) resolve(q *request) {
 	q.t, q.offered = q.p.Tools[q.tool]
 	if isTelegramMediaGroup(q) {
 		q.offered = q.offered && known && contains(c.Tools, "send_photo")
+	} else if isTelegramDocument(q) {
+		q.offered = q.offered && known && contains(c.Tools, "send_message") && q.run != nil &&
+			q.run.SystemActor != nil && *q.run.SystemActor == "coordinator" && q.run.DirectedBy == ""
 	} else if isTelegramPhotoEdit(q) || isTelegramCaptionEdit(q) {
 		// PilotQ uses a global coordinator token for private delivery.
 		q.offered = q.offered && known && contains(c.Tools, "send_photo") && q.run != nil &&
@@ -1049,11 +1052,16 @@ type uploadMetadata struct {
 	name, mediaType, sha  string
 	photo                 *contract.TelegramPhotoCaption
 	photoEdit             bool
+	document              bool
 	mediaChat, mediaReply int64
 }
 
 func isTelegramPhoto(q *request) bool {
 	return q.connection == "telegram" && q.c.Provider == "telegram" && q.tool == "send_photo" && q.t.Path == "/sendPhoto"
+}
+
+func isTelegramDocument(q *request) bool {
+	return q.connection == "telegram" && q.c.Provider == "telegram" && q.tool == "send_document" && q.t.Path == "/sendDocument"
 }
 
 func isTelegramPhotoEdit(q *request) bool {
@@ -1104,6 +1112,7 @@ func parseUploadMetadata(r *http.Request, q *request) (uploadMetadata, *answer) 
 	delete(args, "mediaType")
 	var photo *contract.TelegramPhotoCaption
 	photoEdit := isTelegramPhotoEdit(q)
+	document := isTelegramDocument(q)
 	var mediaChat, mediaReply int64
 	if isTelegramMediaGroup(q) {
 		if json.Unmarshal(args["chat_id"], &mediaChat) != nil || mediaChat <= 0 {
@@ -1116,10 +1125,10 @@ func parseUploadMetadata(r *http.Request, q *request) (uploadMetadata, *answer) 
 		delete(args, "chat_id")
 		delete(args, "message_id")
 	}
-	if isTelegramPhoto(q) || photoEdit {
+	if isTelegramPhoto(q) || photoEdit || document {
 		caption, ok := telegramPhotoCaption(args, photoEdit)
 		if !ok {
-			return uploadMetadata{}, refusal(400, "error", "bad-request", "a private chat and valid photo caption are required")
+			return uploadMetadata{}, refusal(400, "error", "bad-request", "a private chat and valid caption are required")
 		}
 		photo = &caption
 		for _, field := range []string{"chat_id", "message_id", "caption", "parse_mode", "reply_markup"} {
@@ -1142,7 +1151,7 @@ func parseUploadMetadata(r *http.Request, q *request) (uploadMetadata, *answer) 
 		return uploadMetadata{}, refusal(400, "error", "bad-file-name", "the file name must be 1 to 255 bytes of UTF-8 without control characters, \", \\ or /")
 	}
 
-	return uploadMetadata{pathArgs: pathArgs, name: name, mediaType: mediaType, sha: want, photo: photo, photoEdit: photoEdit, mediaChat: mediaChat, mediaReply: mediaReply}, nil
+	return uploadMetadata{pathArgs: pathArgs, name: name, mediaType: mediaType, sha: want, photo: photo, photoEdit: photoEdit, document: document, mediaChat: mediaChat, mediaReply: mediaReply}, nil
 }
 
 func (g *gateway) uploadSecrets(q *request) [][]byte {
@@ -1173,7 +1182,7 @@ func (g *gateway) admitUpload(q *request, meta uploadMetadata, size int64) (stri
 	}
 	args := maps.Clone(meta.pathArgs)
 	path, err := fillPath(q.t, args)
-	if err != nil || len(args) > 0 || (meta.photo != nil) != (isTelegramPhoto(q) || isTelegramPhotoEdit(q)) || meta.photoEdit != isTelegramPhotoEdit(q) || (meta.mediaChat != 0) != isTelegramMediaGroup(q) {
+	if err != nil || len(args) > 0 || (meta.photo != nil) != (isTelegramPhoto(q) || isTelegramPhotoEdit(q) || isTelegramDocument(q)) || meta.photoEdit != isTelegramPhotoEdit(q) || meta.document != isTelegramDocument(q) || (meta.mediaChat != 0) != isTelegramMediaGroup(q) {
 		return "", refusal(400, "error", "bad-request", "the tool changed while the file arrived")
 	}
 	return path, nil

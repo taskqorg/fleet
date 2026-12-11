@@ -38,6 +38,9 @@ func providerUploadBody(meta uploadMetadata, file *os.File, size int64, secrets 
 	case meta.photo != nil:
 		photo := meta.photo
 		parts[0].field = "photo"
+		if meta.document {
+			parts[0].field = "document"
+		}
 		var fields []uploadPart
 		if meta.photoEdit {
 			input := map[string]string{
