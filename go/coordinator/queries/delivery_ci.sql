@@ -29,6 +29,12 @@ WHERE a.target = 'publishing:' || sqlc.arg(repo)::text
 ORDER BY a.project_id, a.value->>'number', a.seq DESC
 ) latest WHERE state IN ('open', 'opened', 'closed', 'merged');
 
+-- name: TaskDeliveryRecoverySelections :many
+SELECT DISTINCT ON (t.id) t.id AS task_id, a.value
+FROM task t JOIN audit_log a ON a.target = 'task:' || t.id AND a.project_id = t.project_id
+WHERE t.id = ANY(sqlc.arg(task_ids)::text[]) AND a.field = 'delivery-recovery-selection'
+ORDER BY t.id, a.seq DESC;
+
 -- name: DeliveryRecoveryLast :one
 SELECT value FROM audit_log
 WHERE target = sqlc.arg(task_target)::text AND field = 'delivery-recovery-admission'
