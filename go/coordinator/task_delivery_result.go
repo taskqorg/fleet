@@ -328,6 +328,11 @@ func requestedAutoAcceptance(q *Request, t db.Task) (bool, *deliveryMergedPR, er
 	return err == nil, delivery, err
 }
 
+func taskDeliveryIsCurrent(q *Request, taskID string, pr deliveryMergedPR) (bool, error) {
+	candidates, err := q.db().TaskDeliveryCandidates(q.ctx(), &taskID)
+	return err == nil && (len(candidates) == 0 || matchesCurrentPublication(candidates[0], pr)), err
+}
+
 // Acceptance uses the same retained evidence regardless of who requests or answers it.
 func requestedAcceptanceDelivery(q *Request, t db.Task, req taskCompletionReq, policy deliveryProjectPolicy) (*deliveryMergedPR, error) {
 	liveCheck, err := taskLiveCheck(t)
@@ -366,6 +371,13 @@ func requestedAcceptanceDelivery(q *Request, t db.Task, req taskCompletionReq, p
 	}
 	if !pr.Delivered || deref(proof.ProjectID) != deref(t.ProjectID) || !deliveryRepositoryAllowed(policy, pr) ||
 		!taskSelectsRetainedDelivery(t, req, pr, policy) {
+		return nil, errAcceptanceDeliveryProof
+	}
+	current, err := taskDeliveryIsCurrent(q, t.ID, pr)
+	if err != nil {
+		return nil, err
+	}
+	if !current {
 		return nil, errAcceptanceDeliveryProof
 	}
 	if liveCheck != "" && proof.VerificationKey != taskDeliveryCheckKey(t, liveCheck, pr) {
@@ -1071,6 +1083,9 @@ func installedDeliveryFailedCheckResult(q *Request, t db.Task, latest db.TaskAcc
 	if !taskDeliveryInstalled(pr) || !deliveryRepositoryAllowed(policy, pr) || !taskSelectsRetainedDelivery(t, req, pr, policy) {
 		return none, false, nil
 	}
+	if current, err := taskDeliveryIsCurrent(q, t.ID, pr); err != nil || !current {
+		return none, false, err
+	}
 	merged, mergeErr := time.Parse(time.RFC3339, pr.MergedAt)
 	landed, landErr := time.Parse(time.RFC3339, pr.DeliveredAt)
 	if mergeErr != nil || landErr != nil || landed.Before(merged) {
@@ -1563,6 +1578,13 @@ func eligibleOfferedTaskResult(q *Request, taskID, offerID string, data question
 func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution, proof db.TaskDeliveryResult, pr deliveryMergedPR, latest db.TaskAcceptanceExecutionRow, bindingFailure bool) (string, time.Time, error) {
 	if deref(proof.ProjectID) != deref(t.ProjectID) {
 		return "delivery project mismatch", time.Time{}, deliveredTaskDecision(q, t, e, "The retained delivery evidence belongs to a different project.")
+	}
+	current, err := taskDeliveryIsCurrent(q, t.ID, pr)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if !current {
+		return awaitingDeliveryProof, time.Time{}, nil
 	}
 	if bindingFailure {
 		return "native binding recovery", time.Time{}, reportDeliveredBindingFailure(q, t, latest, proof)

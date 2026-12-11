@@ -107,6 +107,13 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 		!taskSelectsRetainedDelivery(t, req, pr, policy) {
 		return none, errAcceptanceDeliveryProof
 	}
+	current, err := taskDeliveryIsCurrent(q, t.ID, pr)
+	if err != nil {
+		return none, err
+	}
+	if !current {
+		return none, errAcceptanceDeliveryProof
+	}
 	merged, mergeErr := time.Parse(time.RFC3339, pr.MergedAt)
 	landed, landErr := time.Parse(time.RFC3339, pr.DeliveredAt)
 	if mergeErr != nil || landErr != nil || landed.Before(merged) {

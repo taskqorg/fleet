@@ -98,15 +98,25 @@ func maySettleDeliveredResult(q *Request, t db.Task, requireHuman bool) bool {
 		checkHumanAcceptance(q, t, q.person.Email, requireHuman) == nil
 }
 
-func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult {
+func deliveredTaskResultFor(q *Request, t db.Task) (*contract.TaskDeliveredResult, error) {
 	offer, ok := deliveredTaskResultOf(t)
 	if !ok || deref(t.WaitReason) != deliveredResult {
-		return nil
+		return nil, nil
+	}
+	if current, err := offeredDeliveryIsCurrent(q, t.ID, offer); err != nil || !current {
+		return nil, err
 	}
 	return &contract.TaskDeliveredResult{
 		ResultId: offer.ResultID, ExecutionId: strPtr(offer.ExecutionID), At: timeText(offer.At), Summary: offer.Summary,
 		ArtifactIds: append([]string{}, offer.ArtifactIds...), CanSettle: maySettleDeliveredResult(q, t, true),
+	}, nil
+}
+
+func offeredDeliveryIsCurrent(q *Request, taskID string, offer deliveredTaskResult) (bool, error) {
+	if offer.Delivery == nil {
+		return true, nil
 	}
+	return taskDeliveryIsCurrent(q, taskID, *offer.Delivery)
 }
 
 func retainDeliveredResult(q *Request, taskID, executionID, summary, askedBy string, raw json.RawMessage, legacy []db.TaskOpenAcceptancesRow) error {
@@ -120,7 +130,9 @@ func retainDeliveredResult(q *Request, taskID, executionID, summary, askedBy str
 	}
 	before, exists := deliveredTaskResultOf(t)
 	if exists && before.EarlierResult && (before.FailedCheckExecutionID == "" || data.FailedCheckExecutionID == "") {
-		return nil
+		if current, err := offeredDeliveryIsCurrent(q, t.ID, before); err != nil || current {
+			return err
+		}
 	}
 	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), taskID)
 	if err != nil {
@@ -178,6 +190,13 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	offer, ok := deliveredTaskResultOf(t)
 	if !ok || offer.ResultID != r.ResultId || t.State != db.TaskStateWaiting || deref(t.WaitReason) != deliveredResult {
 		return empty, fail(409, "The delivered result changed. Refresh the task.")
+	}
+	current, err := offeredDeliveryIsCurrent(q, t.ID, offer)
+	if err != nil {
+		return empty, err
+	}
+	if !current {
+		return empty, errAcceptanceDeliveryProof
 	}
 	if reopen {
 		if err := audit(q, "task:"+t.ID, "result_reopened", nil, offer, auditExtra{ProjectID: t.ProjectID}); err != nil {

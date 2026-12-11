@@ -640,7 +640,12 @@ LEFT JOIN LATERAL (
    AND e.task_id IS NULL AND e.project_id=t.project_id AND e.kind='agent_run' AND e.tombstoned_at IS NULL
  ) source
  CROSS JOIN LATERAL (
-  SELECT a.seq, substring(a.target FROM length('publishing:')+1) AS repo, a.value->>'host' AS host,
+  SELECT a.seq, CASE
+   WHEN pg_input_is_valid(a.value->'result'->>'observedAt', 'timestamp with time zone')
+   THEN least((a.value->'result'->>'observedAt')::timestamptz, a.at)
+   ELSE a.at
+  END AS observed_at,
+   substring(a.target FROM length('publishing:')+1) AS repo, a.value->>'host' AS host,
    a.value->>'number' AS number, a.value->>'headSha' AS head, a.value->>'branch' AS branch
   FROM audit_log a
   WHERE a.value->>'sourceExecutionId'=source.id AND a.project_id=t.project_id AND a.target LIKE 'publishing:%'
@@ -648,12 +653,13 @@ LEFT JOIN LATERAL (
    AND coalesce(a.value->>'state','') <> '' AND coalesce(a.value->>'error','') = ''
    AND (a.value->>'number') ~ '^[0-9]+$' AND a.value->>'number' <> '0'
    AND (a.value->>'headSha') ~ '^[0-9a-f]{40}$' AND a.value->>'host' <> ''
-  ORDER BY a.seq DESC LIMIT 1
+  ORDER BY observed_at DESC, a.seq DESC LIMIT 1
  ) a
- ORDER BY a.seq DESC LIMIT 1
+ ORDER BY a.observed_at DESC, a.seq DESC LIMIT 1
 ) p ON true
 WHERE t.state IN ('queued','in_progress','waiting','paused')
  AND t.accepted_at IS NULL AND t.tombstoned_at IS NULL
+ AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
 ORDER BY t.created_at;
 
 -- name: TaskDeliverySessions :many

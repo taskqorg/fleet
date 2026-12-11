@@ -120,6 +120,11 @@ func taskOutcomeInstallation(q *Request, t db.Task, retained db.TaskDeliveryResu
 		!deliveryRepositoryAllowed(policy, pr) || !taskSelectsRetainedDelivery(t, req, pr, policy) {
 		return "not_delivered", pr, time.Time{}, nil
 	}
+	if t.AcceptedAt == nil && openTask[string(t.State)] {
+		if current, err := taskDeliveryIsCurrent(q, t.ID, pr); err != nil || !current {
+			return "not_delivered", pr, time.Time{}, err
+		}
+	}
 	installed, installErr := time.Parse(time.RFC3339Nano, pr.DeliveredAt)
 	if _, verified := deliveryCheckInstallation(pr); !verified || installErr != nil || installed.Before(merged) {
 		return "merged", pr, time.Time{}, nil

@@ -162,7 +162,7 @@ func (r taskDeliveryRollout) observed() []taskDeliveryHostProof {
 func supplementFleetTaskMerges(ctx context.Context, a *App, projects []string, recent []deliveryMergedPR, rollout taskDeliveryRollout) ([]deliveryMergedPR, error) {
 	var history []db.DeliveryTaskMergeHistoryRow
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
-		tasks, err := q.db().TaskDeliveryCandidates(q.ctx())
+		tasks, err := q.db().TaskDeliveryCandidates(q.ctx(), nil)
 		if err != nil {
 			return err
 		}

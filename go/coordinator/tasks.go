@@ -603,11 +603,15 @@ func settleTask(q *Request, id, target string) (string, error) {
 		return state, nil
 	}
 	reason, err := waitReason(q, id)
-	if err == nil && reason == "" && target == "" && deref(t.WaitReason) == deliveredResult && len(t.DeliveredResult) > 0 {
-		return state, nil
-	}
 	if err != nil {
 		return "", err
+	}
+	if reason == "" && target == "" && deref(t.WaitReason) == deliveredResult && len(t.DeliveredResult) > 0 {
+		offer, _ := deliveredTaskResultOf(t)
+		if current, err := offeredDeliveryIsCurrent(q, id, offer); err != nil || current {
+			return state, err
+		}
+		reason = awaitingDeliveryProof
 	}
 	step := func(trigger, r string) error {
 		to, err := taskTransition(q, id, trigger, r)
@@ -1060,7 +1064,9 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	}
 	if offer, ok := deliveredTaskResultOf(task); ok && deref(task.WaitReason) == deliveredResult &&
 		(offer.ExecutionID == latest.ID || offer.EarlierResult) {
-		return false, nil
+		if current, err := offeredDeliveryIsCurrent(q, id, offer); err != nil || current {
+			return false, err
+		}
 	}
 	if err := rerouteTechnicalTaskQuestions(q, task); err != nil {
 		return false, err
@@ -2801,7 +2807,10 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	if err := taskPausedRunFacts(q, t, &d); err != nil {
 		return none, err
 	}
-	d.DeliveredResult = deliveredTaskResultFor(q, t)
+	d.DeliveredResult, err = deliveredTaskResultFor(q, t)
+	if err != nil {
+		return none, err
+	}
 	d.AcceptanceEvidence = taskAcceptanceEvidenceFor(t)
 	d.VisualStage, err = taskVisualStage(q, t)
 	if err != nil {
@@ -3606,7 +3615,7 @@ type deliveryPRRef struct {
 }
 
 func findTaskDeliveryMatches(q *Request, delivered []deliveryMergedPR) ([]taskDeliveryMatch, error) {
-	candidates, err := q.db().TaskDeliveryCandidates(q.ctx())
+	candidates, err := q.db().TaskDeliveryCandidates(q.ctx(), nil)
 	if err != nil || len(candidates) == 0 {
 		return nil, err
 	}
@@ -3720,13 +3729,10 @@ func matchTaskDeliveredPR(
 	}
 	var matched []deliveryMergedPR
 	for _, pr := range delivered {
-		if t.PublicationNumber != "" {
-			ref, err := url.Parse(pr.URL)
-			if err != nil || !strings.EqualFold(ref.Hostname(), t.PublicationHost) ||
-				!strings.EqualFold(pr.Repo, t.PublicationRepo) || strconv.FormatInt(pr.Number, 10) != t.PublicationNumber ||
-				pr.HeadSHA != t.PublicationHead {
-				continue
-			}
+		if t.PublicationNumber != "" &&
+			(!matchesCurrentPublication(t, pr) || !validRequirements ||
+				!taskSelectsRetainedDelivery(db.Task{ResultDestination: strPtr(t.ResultDestination)}, req, pr, pol)) {
+			continue
 		}
 		if prMatchesTask(t, req, pol, destRefs, sessionIDs, forgeRefs, pr) {
 			matched = append(matched, pr)
@@ -3753,6 +3759,18 @@ func matchTaskDeliveredPR(
 		return conflict, true
 	}
 	return matched[0], true
+}
+
+func matchesCurrentPublication(t db.TaskDeliveryCandidatesRow, pr deliveryMergedPR) bool {
+	if t.PublicationNumber == "" {
+		return true
+	}
+	if !strings.EqualFold(pr.Repo, t.PublicationRepo) || strconv.FormatInt(pr.Number, 10) != t.PublicationNumber ||
+		pr.HeadSHA != t.PublicationHead {
+		return false
+	}
+	ref, err := url.Parse(pr.URL)
+	return err == nil && strings.EqualFold(ref.Hostname(), t.PublicationHost)
 }
 
 // A task branch can be reused after its MR merges. Disjoint intervals on the
