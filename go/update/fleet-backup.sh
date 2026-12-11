@@ -79,7 +79,7 @@ prove_restore() {
     fi
     # Stream the restore from this tree alone. A hard link is a complete local
     # file, even if every older tree is removed. Compare the stream with Garage.
-    rclone check "$tree" "$source_bucket" --one-way --download --min-size 1B >&2 || return
+    rclone check "$source_bucket" "$tree" --download --min-size 1B >&2 || return
     printf 'tree=%s/garage/fleet objects=%s bytes=%s\n' "$day" "$objects" "$bytes"
 }
 
@@ -160,14 +160,15 @@ rclone sync "$source_bucket" "$work/fleet" --checksum --backup-dir "$work/replac
 rm -rf -- "$work/replaced"
 stage=garage_restore
 if proof=$(prove_restore "$work/fleet"); then
-    mv -T -- "$work/fleet" "$mirror"
-    mirror_bytes=$(du -sx -B1 -- ${previous:+"$previous"} "$mirror" | tail -n 1 | cut -f1)
     printf 'garage_restore status=match %s\n' "$proof"
     backup_receipt "$receipt_dir" garage-restore ok "$proof" || receipt_failed=1
 else
     backup_receipt "$receipt_dir" garage-restore failed "tree=$day/garage/fleet read_or_comparison_failed"
     exit 1
 fi
+stage=garage_publish
+mv -T -- "$work/fleet" "$mirror"
+mirror_bytes=$(du -sx -B1 -- ${previous:+"$previous"} "$mirror" | tail -n 1 | cut -f1)
 
 stage=secrets
 # The age identity stays off this host. Remove plaintext even on failure.

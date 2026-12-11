@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -110,11 +111,17 @@ func recentVerifiedDump(root string, now time.Time) string {
 	var newest string
 	var at time.Time
 	for _, dir := range []string{"daily", "pre-deploy"} {
-		entries, err := os.ReadDir(filepath.Join(root, dir))
+		repository, err := openCheckedDir(filepath.Join(root, dir))
 		if err != nil {
 			if !errors.Is(err, fs.ErrNotExist) {
 				log.Printf("read verified backups: %v", err)
 			}
+			continue
+		}
+		defer repository.Close()
+		entries, err := fs.ReadDir(repository.FS(), ".")
+		if err != nil {
+			log.Printf("read verified backups: %v", err)
 			continue
 		}
 		for _, entry := range entries {
@@ -125,6 +132,8 @@ func recentVerifiedDump(root string, now time.Time) string {
 				}
 			} else if preDeployVersion(name) == "" || strings.HasSuffix(name, "-without-event.dump") {
 				continue
+			} else if _, err := repository.Lstat(name + ".pending"); !errors.Is(err, fs.ErrNotExist) {
+				continue // this release has not completed and its archive may be pruned
 			}
 			info, err := entry.Info()
 			if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
@@ -135,20 +144,20 @@ func recentVerifiedDump(root string, now time.Time) string {
 				continue
 			}
 			path := filepath.Join(dir, name)
-			marker := filepath.Join(root, path+".verified")
-			proof, err := os.Lstat(marker)
+			marker := name + ".verified"
+			proof, err := repository.Lstat(marker)
 			if err != nil || !proof.Mode().IsRegular() || proof.Size() != int64(len(archiveIdentity(info))) ||
 				proof.ModTime().Before(snapshot) || proof.ModTime().After(now) {
 				continue
 			}
-			f, err := os.OpenFile(marker, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+			f, err := repository.OpenFile(marker, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 			if err != nil {
 				continue
 			}
 			identity := archiveIdentity(info)
 			data, err := io.ReadAll(io.LimitReader(f, int64(len(identity)+1)))
 			f.Close()
-			if current, statErr := os.Lstat(filepath.Join(root, path)); err == nil && string(data) == identity &&
+			if current, statErr := repository.Lstat(name); err == nil && string(data) == identity &&
 				statErr == nil && current.Mode().IsRegular() && archiveIdentity(current) == identity {
 				newest, at = path, snapshot
 			}
@@ -176,12 +185,19 @@ func pgDump(ver, file string) (err error) {
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".fleet-pre-*.dump")
+	root, err := openCheckedDir(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	name := filepath.Base(file)
+	temp := ".dump-" + rand.Text()
+	f, err := root.OpenFile(temp, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	defer os.Remove(f.Name())
+	defer root.Remove(temp)
 	started := time.Now()
 	cmd := exec.Command("runuser", "-u", "postgres", "--", "nice", "-n", "19", "ionice", "-c", "3", "pg_dump",
 		"--no-password", "-Fc", "--compress=lz4", "--lock-wait-timeout=1s", "-d", "fleet")
@@ -193,7 +209,7 @@ func pgDump(ver, file string) (err error) {
 	if err := f.Sync(); err != nil {
 		return err
 	}
-	if err := os.Chtimes(f.Name(), started, started); err != nil {
+	if err := root.Chtimes(temp, started, started); err != nil {
 		return err
 	}
 	info, err := f.Stat()
@@ -216,26 +232,34 @@ func pgDump(ver, file string) (err error) {
 	}
 	proof := strings.TrimSpace(string(out))
 	proofReportErr := reportBackup("pre-deploy-restore", "ok", "release="+ver+" archive=pre-deploy/"+filepath.Base(file)+" "+proof)
-	marker, err := os.CreateTemp(dir, ".verified-*")
+	tempProof := ".verified-" + rand.Text()
+	marker, err := root.OpenFile(tempProof, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(marker.Name())
+	defer root.Remove(tempProof)
 	_, writeErr := marker.WriteString(archiveIdentity(info))
 	if err := errors.Join(writeErr, marker.Sync(), marker.Close()); err != nil {
 		return err
 	}
-	if err := os.Rename(f.Name(), file); err != nil {
-		return err
-	}
-	if err := os.Rename(marker.Name(), file+".verified"); err != nil {
-		return err
-	}
-	parent, err := os.Open(dir)
+	parent, err := root.Open(".")
 	if err != nil {
 		return err
 	}
 	defer parent.Close()
+	pending, err := root.OpenFile(name+".pending", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err == nil {
+		err = errors.Join(pending.Close(), parent.Sync())
+	}
+	if err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	if err := root.Rename(temp, name); err != nil {
+		return err
+	}
+	if err := root.Rename(tempProof, name+".verified"); err != nil {
+		return err
+	}
 	if err := parent.Sync(); err != nil {
 		return err
 	}
@@ -244,19 +268,38 @@ func pgDump(ver, file string) (err error) {
 }
 
 // Count restore points by release, even if a legacy release left both dump variants.
-func pruneDumps(dir string, st *State) (int64, error) {
-	entries, err := os.ReadDir(dir)
+func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
+	root, err := openCheckedDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
 	}
 	if err != nil {
 		return 0, err
 	}
+	defer root.Close()
+	for _, version := range healthy {
+		if _, refused := st.Refused[version]; refused {
+			continue
+		}
+		if err := root.Remove("fleet-pre-" + version + ".dump.pending"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return 0, err
+		}
+	}
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return 0, err
+	}
+	pending := map[string]bool{}
+	for _, entry := range entries {
+		if archive, ok := strings.CutSuffix(entry.Name(), ".pending"); ok && preDeployVersion(archive) != "" {
+			pending[preDeployVersion(archive)] = true
+		}
+	}
 	var versions []string
 	keep := map[string]bool{}
 	for _, entry := range entries {
 		if ver := preDeployVersion(entry.Name()); ver != "" && entry.Type().IsRegular() {
-			if _, refused := st.Refused[ver]; !refused && !keep[ver] {
+			if _, refused := st.Refused[ver]; !refused && !keep[ver] && !pending[ver] {
 				keep[ver] = true
 				versions = append(versions, ver)
 			}
@@ -270,7 +313,11 @@ func pruneDumps(dir string, st *State) (int64, error) {
 	var errs []error
 	for _, entry := range entries {
 		name := entry.Name()
-		if ver := preDeployVersion(strings.TrimSuffix(name, ".verified")); ver == "" || keep[ver] {
+		ver := preDeployVersion(strings.TrimSuffix(strings.TrimSuffix(name, ".verified"), ".pending"))
+		if ver == "" || keep[ver] {
+			continue
+		}
+		if _, refused := st.Refused[ver]; pending[ver] && !refused && (len(healthy) == 0 || newer(ver, healthy[0])) {
 			continue
 		}
 		info, err := entry.Info()
@@ -281,7 +328,7 @@ func pruneDumps(dir string, st *State) (int64, error) {
 		if !info.Mode().IsRegular() {
 			continue
 		}
-		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+		if err := root.Remove(name); err != nil {
 			errs = append(errs, err)
 			continue
 		}

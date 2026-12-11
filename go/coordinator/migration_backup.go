@@ -21,8 +21,10 @@ func migrationReusesBackup(sql string) bool {
 		safe := true
 		if err := walk.Range(raw.Stmt.ProtoReflect(), func(path protopath.Values) error {
 			if message, ok := path.Index(-1).Value.Interface().(protoreflect.Message); ok {
-				if node, ok := message.Interface().(*pg.Node); ok && node.GetFuncCall() != nil {
-					safe = false
+				if node, ok := message.Interface().(*pg.Node); ok {
+					if call := node.GetFuncCall(); call != nil && !backupSafeFunction(call.Funcname) {
+						safe = false
+					}
 				}
 			}
 			return nil
@@ -47,4 +49,12 @@ func migrationReusesBackup(sql string) bool {
 		}
 	}
 	return true
+}
+
+func backupSafeFunction(name []*pg.Node) bool {
+	// Partial indexes use this PostgreSQL built-in to test a JSON value's type.
+	if len(name) == 2 && name[0].GetString_().GetSval() == "pg_catalog" {
+		name = name[1:]
+	}
+	return len(name) == 1 && name[0].GetString_().GetSval() == "jsonb_typeof"
 }

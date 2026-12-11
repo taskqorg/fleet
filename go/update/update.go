@@ -905,6 +905,10 @@ func openReleases(dir string) (*os.Root, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
+	return openCheckedDir(dir)
+}
+
+func openCheckedDir(dir string) (*os.Root, error) {
 	before, err := os.Lstat(dir)
 	if err != nil {
 		return nil, err

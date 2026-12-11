@@ -236,7 +236,15 @@ func (u *updater) runPDS18() error {
 		return err
 	}
 	defer execR.Close()
-	if freed, err := pruneDumps(filepath.Join(backupRoot, "pre-deploy"), &st.Coordinator); freed > 0 || err != nil {
+	var healthy []string
+	for _, link := range []string{"current", "previous"} {
+		if _, err := coordR.Stat(link + "/healthy"); err == nil {
+			if version := rootVersion(coordR, link); verRe.MatchString(version) {
+				healthy = append(healthy, version)
+			}
+		}
+	}
+	if freed, err := pruneDumps(filepath.Join(backupRoot, "pre-deploy"), &st.Coordinator, healthy...); freed > 0 || err != nil {
 		status := "ok"
 		if err != nil {
 			status = "failed"

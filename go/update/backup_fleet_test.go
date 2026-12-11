@@ -74,7 +74,7 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 	write(wrapper, "#!/bin/sh\nprintf partial > \"$3/partial\"\nexit 1\n")
 	run := func() ([]byte, error) {
 		cmd := exec.Command("bash", "-c", fleetBackupScript, "fleet-backup", root, dir, bucket, spool)
-		cmd.Env = append(os.Environ(), "PATH="+dir+":"+filepath.Dir(rclone)+":"+os.Getenv("PATH"))
+		cmd.Env = append(os.Environ(), "PATH="+dir+":"+filepath.Dir(rclone)+":"+os.Getenv("PATH"), "TEST_RCLONE="+rclone)
 		return cmd.CombinedOutput()
 	}
 	if out, err := run(); err == nil {
@@ -88,7 +88,21 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 	if err != nil || len(matches) != 0 {
 		t.Fatalf("failed stage left behind: %v, %v", matches, err)
 	}
+	// A successful transfer that omitted a nonempty source object still fails proof.
+	write(wrapper, "#!/bin/sh\n[ \"$1\" != sync ] || exit 0\nexec \"$TEST_RCLONE\" \"$@\"\n")
+	if out, err := run(); err == nil || !strings.Contains(string(out), "missing") {
+		t.Fatalf("incomplete tree passed proof: %v\n%s", err, out)
+	}
+	stat(mirror(6))
 	if err := os.Remove(wrapper); err != nil {
+		t.Fatal(err)
+	}
+	// The proof itself must be reported even if publication fails afterward.
+	write(mirror(0), "publication obstacle")
+	if out, err := run(); err == nil || !strings.Contains(string(out), "garage_restore status=match") {
+		t.Fatalf("publication failure lost the proof: %v\n%s", err, out)
+	}
+	if err := os.Remove(mirror(0)); err != nil {
 		t.Fatal(err)
 	}
 	out, err := run()
@@ -134,8 +148,8 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 	stat(filepath.Join(root, "2026-12-09"))
 	read(unrelated, "other backup")
 	proofs, err := filepath.Glob(filepath.Join(spool, "*.receipt"))
-	if err != nil || len(proofs) != 3 {
-		t.Fatalf("expected transfer failure, proof, and successful backup receipts: %v %v", proofs, err)
+	if err != nil || len(proofs) != 7 {
+		t.Fatalf("expected proof and backup receipts for the failures and successful run: %v %v", proofs, err)
 	}
 	read(filepath.Join(root, "pre-deploy", "keep"), "other Fleet backup")
 }

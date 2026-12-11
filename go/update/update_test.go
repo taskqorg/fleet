@@ -254,6 +254,47 @@ func TestPruneDumps(t *testing.T) {
 			t.Errorf("retained %s, want %t", name, want)
 		}
 	}
+
+	pending := "fleet-pre-1.261111.13.dump"
+	for _, name := range []string{pending, pending + ".pending"} {
+		if err := os.WriteFile(filepath.Join(dumps, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pruneDumps(dumps, &State{}, "1.261111.11"); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(filepath.Join(dumps, names[2])) || !exists(filepath.Join(dumps, pending)) {
+		t.Fatal("a pending dump displaced an installed migration's restore point")
+	}
+	if _, err := pruneDumps(dumps, &State{}, "1.261111.13"); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(dumps, names[2])) || exists(filepath.Join(dumps, pending+".pending")) ||
+		!exists(filepath.Join(dumps, pending)) {
+		t.Fatal("a healthy release did not replace the older restore point")
+	}
+	replaced := "fleet-pre-1.261111.14.dump"
+	for _, name := range []string{replaced, replaced + ".pending"} {
+		if err := os.WriteFile(filepath.Join(dumps, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pruneDumps(dumps, &State{}, "1.261111.15", "1.261111.13"); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(dumps, replaced)) || exists(filepath.Join(dumps, replaced+".pending")) ||
+		!exists(filepath.Join(dumps, pending)) {
+		t.Fatal("a superseded dump stayed or a completed restore point was removed")
+	}
+	link := filepath.Join(t.TempDir(), "pre-deploy")
+	if err := os.Symlink(dumps, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pruneDumps(link, &State{Refused: map[string]string{"1.261111.13": "unhealthy"}}); err == nil ||
+		!exists(filepath.Join(dumps, pending)) {
+		t.Fatal("retention followed a symlink outside the backup directory")
+	}
 }
 
 // Requirement: persist the first decisive coordinator failure before trying another start.
@@ -514,6 +555,7 @@ func TestDumpOnlyForMigrations(t *testing.T) {
 		{name: "unproved", carried: "1\n2 reuse-safe", snapshot: "daily/fleet-20261211.dump", age: time.Hour, invalidate: "missing", dump: true},
 		{name: "replaced", carried: "1\n2 reuse-safe", snapshot: "daily/fleet-20261211.dump", age: time.Hour, invalidate: "changed", dump: true},
 		{name: "partial archive", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-1.261110.3-without-event.dump", age: time.Hour, dump: true},
+		{name: "pending archive", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-1.261110.3.dump", age: time.Hour, invalidate: "pending", dump: true},
 		{name: "fresh even when verified", carried: "1\n2 reuse-safe\n3", snapshot: "daily/fleet-20261211.dump", age: time.Hour, dump: true},
 		{name: "older staged coordinator", carried: "1\n2", dump: true},
 		{name: "unreadable list", dump: true},
@@ -547,6 +589,11 @@ func TestDumpOnlyForMigrations(t *testing.T) {
 				}
 				if invalidate == "changed" {
 					if err := os.WriteFile(file, []byte("different archive"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if invalidate == "pending" {
+					if err := os.WriteFile(file+".pending", nil, 0o600); err != nil {
 						t.Fatal(err)
 					}
 				}
