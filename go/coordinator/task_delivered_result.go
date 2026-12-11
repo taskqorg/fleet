@@ -76,9 +76,9 @@ func deliveredTaskResultOf(t db.Task) (deliveredTaskResult, bool) {
 	return offer, err == nil && offer.ResultID != ""
 }
 
-func maySettleDeliveredResult(q *Request, t db.Task) bool {
+func maySettleDeliveredResult(q *Request, t db.Task, requireHuman bool) bool {
 	return q.person != nil && !isViewer(q.person) && mayAccessProjectID(q.person, deref(t.ProjectID)) &&
-		checkHumanAcceptance(q, t, q.person.Email, true) == nil
+		checkHumanAcceptance(q, t, q.person.Email, requireHuman) == nil
 }
 
 func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult {
@@ -88,7 +88,7 @@ func deliveredTaskResultFor(q *Request, t db.Task) *contract.TaskDeliveredResult
 	}
 	return &contract.TaskDeliveredResult{
 		ResultId: offer.ResultID, ExecutionId: strPtr(offer.ExecutionID), At: timeText(offer.At), Summary: offer.Summary,
-		ArtifactIds: append([]string{}, offer.ArtifactIds...), CanSettle: maySettleDeliveredResult(q, t),
+		ArtifactIds: append([]string{}, offer.ArtifactIds...), CanSettle: maySettleDeliveredResult(q, t, offer.FailedCheckExecutionID != ""),
 	}
 }
 
@@ -146,8 +146,8 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	if err != nil {
 		return empty, err
 	}
-	if !maySettleDeliveredResult(q, t) {
-		return empty, fail(403, "A human task operator must settle the delivered result")
+	if !maySettleDeliveredResult(q, t, reopen) {
+		return empty, fail(403, "This actor cannot settle the delivered result")
 	}
 	if !reopen && t.AcceptedAt != nil {
 		previous := taskAcceptanceEvidenceFor(t)
@@ -178,6 +178,9 @@ func settleDeliveredResult(q *Request, r *contract.TaskSettleResultRequest, reop
 	}
 	selected, err := eligibleOfferedTaskResult(q, t.ID, "", offer.questionData, pending, offer.OfferedBy)
 	if err != nil {
+		return empty, err
+	}
+	if err := checkHumanAcceptance(q, t, q.person.Email, selected.requireHuman || offer.FailedCheckExecutionID != ""); err != nil {
 		return empty, err
 	}
 	if selected.id != offer.ExecutionID || !selected.matches(offer.ArtifactIds) {
