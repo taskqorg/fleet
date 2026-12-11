@@ -39,3 +39,9 @@ SELECT gen_random_uuid()::text, 'person:site-agents', 'harnessPreferences.antigr
        value, NULL, 'fleet', NULL, holder,
        jsonb_build_object('reason', 'Moved to installation preferences', 'sourceChange', change_id)
 FROM moved;
+
+-- Scoped Balancing views need the installation event to refresh. The journal
+-- and other projects' or people's events keep their existing visibility.
+DROP POLICY IF EXISTS installation_balance_change ON change;
+CREATE POLICY installation_balance_change ON change FOR SELECT
+ USING (kind = 'setting-change' AND setting_target = 'installation:balancing');
