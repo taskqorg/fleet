@@ -208,6 +208,22 @@ WHERE a.target LIKE 'publishing:%'
   )
 ORDER BY a.at ASC, a.seq ASC;
 
+-- name: TaskReviewChangeState :one
+SELECT COALESCE((
+ SELECT value->>'state' FROM audit_log
+ WHERE project_id = sqlc.arg(project_id)::text
+   AND target = 'publishing:' || sqlc.arg(repo)::text
+   AND value->>'provider' = sqlc.arg(provider)::text
+   AND value->>'host' = sqlc.arg(forge_host)::text
+   AND value->>'branch' = sqlc.arg(branch)::text
+   AND value->>'number' = sqlc.arg(number)::bigint::text
+   AND field IN ('status', 'request_merge', 'mark_ready', 'record_code_review', 'publish_draft', 'republish_draft')
+   AND COALESCE(value->>'outcome', 'completed') = 'completed'
+   AND COALESCE(value->>'error', '') = ''
+   AND lower(value->>'state') IN ('open', 'opened', 'closed', 'merged')
+ ORDER BY seq DESC LIMIT 1
+), '')::text;
+
 -- name: TaskActiveWriterExecution :one
 SELECT e.id, e.session_id
 FROM execution e

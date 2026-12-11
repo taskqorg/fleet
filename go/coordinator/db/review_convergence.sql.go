@@ -281,6 +281,46 @@ func (q *Queries) TaskLatestPublishedPR(ctx context.Context, taskID string) (Tas
 	return i, err
 }
 
+const taskReviewChangeState = `-- name: TaskReviewChangeState :one
+SELECT COALESCE((
+ SELECT value->>'state' FROM audit_log
+ WHERE project_id = $1::text
+   AND target = 'publishing:' || $2::text
+   AND value->>'provider' = $3::text
+   AND value->>'host' = $4::text
+   AND value->>'branch' = $5::text
+   AND value->>'number' = $6::bigint::text
+   AND field IN ('status', 'request_merge', 'mark_ready', 'record_code_review', 'publish_draft', 'republish_draft')
+   AND COALESCE(value->>'outcome', 'completed') = 'completed'
+   AND COALESCE(value->>'error', '') = ''
+   AND lower(value->>'state') IN ('open', 'opened', 'closed', 'merged')
+ ORDER BY seq DESC LIMIT 1
+), '')::text
+`
+
+type TaskReviewChangeStateParams struct {
+	ProjectID string
+	Repo      string
+	Provider  string
+	ForgeHost string
+	Branch    string
+	Number    int64
+}
+
+func (q *Queries) TaskReviewChangeState(ctx context.Context, arg TaskReviewChangeStateParams) (string, error) {
+	row := q.db.QueryRow(ctx, taskReviewChangeState,
+		arg.ProjectID,
+		arg.Repo,
+		arg.Provider,
+		arg.ForgeHost,
+		arg.Branch,
+		arg.Number,
+	)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskReviewConvergenceQuestion = `-- name: TaskReviewConvergenceQuestion :one
 SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
 WHERE task_id = $1::text

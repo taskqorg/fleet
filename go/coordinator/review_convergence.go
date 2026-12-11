@@ -259,7 +259,12 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 	if pr.Number != 0 && !open {
 		return nil, nil
 	}
-	replacementAt, previousHeads := reviewChangeWatermark(published)
+	passPR := pr
+	passPR.SourceExecutionID = firstString(passPR.SourceExecutionID, writerExecID)
+	replacementAt, previousHeads, err := reviewChangeWatermark(q, projectID, published)
+	if err != nil {
+		return nil, err
+	}
 	if replacementAt.After(since) {
 		since = replacementAt
 	}
@@ -307,16 +312,17 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 			continue
 		}
 		if verdict == reviewPass && forgeSHAPattern.MatchString(parsedHead) && r.ArtifactID != "" && r.ArtifactStored {
-			lastPassedHead = parsedHead
-			lastPassedArt = r.ArtifactID
-			// A recovery Pass can only move the PR under the lease it reviewed.
-			// It remains valid history even when its original lease is obsolete.
-			if parsedHead != pr.HeadSha {
+			eligible := reviewConvergencePassEligible(q, passPR, r.ExecutionID, parsedHead)
+			// A recovery Pass can move the PR only under the lease it reviewed.
+			if eligible && parsedHead != pr.HeadSha {
 				var binding *reviewRecoveryBinding
-				if json.Unmarshal([]byte(r.ReviewRecovery), &binding) != nil ||
-					binding != nil && (binding.Lease != pr.HeadSha || binding.Branch != pr.Branch || binding.Number != pr.Number) {
-					lastPassedArt = ""
-				}
+				eligible = json.Unmarshal([]byte(r.ReviewRecovery), &binding) == nil &&
+					(binding == nil || binding.Lease == pr.HeadSha && binding.Branch == pr.Branch && binding.Number == pr.Number)
+			}
+			if eligible {
+				lastPassedHead, lastPassedArt = parsedHead, r.ArtifactID
+			} else if lastPassedArt == "" {
+				lastPassedHead = parsedHead
 			}
 		}
 		if !r.FinishedAt.After(since) || replanning.AppliedAt != nil && r.RequestedAt.Before(*replanning.AppliedAt) {
@@ -374,38 +380,78 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 	return ref, nil
 }
 
-// A replacement PR starts a new review series, while rebases and repeat
-// publications of the same PR keep its review history.
-func reviewChangeWatermark(changes []db.TaskReviewPublishedChangesRow) (time.Time, map[string]bool) {
-	var since time.Time
-	if len(changes) < 2 {
-		return since, nil
+// Check the same checkout and independence proof the ordinary Pass gate uses.
+func reviewConvergencePassEligible(q *Request, pr db.TaskLatestPublishedPRRow, reviewID, head string) bool {
+	writer, err := executionMaybe(q, pr.SourceExecutionID)
+	if err != nil || writer == nil {
+		return false
 	}
-	current := changes[len(changes)-1]
+	review, err := executionMaybe(q, reviewID)
+	if err != nil || review == nil {
+		return false
+	}
+	passed, err := reviewedIndependently(q, agentSession{ID: writer.SessionID}, *review, head, pr.Branch)
+	return passed && err == nil
+}
+
+type reviewChangeKey struct {
+	Provider, Host, Repo string
+	Number               int64
+}
+
+func reviewChangeKeyOf(c db.TaskReviewPublishedChangesRow) reviewChangeKey {
+	return reviewChangeKey{c.Provider, strings.ToLower(c.Host), strings.ToLower(c.Repo), c.Number}
+}
+
+// A different PR only resets the series when all its predecessors have
+// confirmed retirement. Keep round accounting across still-open requests.
+func reviewChangeWatermark(q *Request, project string, changes []db.TaskReviewPublishedChangesRow) (time.Time, map[string]bool, error) {
+	if len(changes) < 2 {
+		return time.Time{}, nil, nil
+	}
+	current := reviewChangeKeyOf(changes[len(changes)-1])
 	previous := make(map[string]bool)
 	active := make(map[string]bool)
-	activeSeries := true
+	retired := make(map[reviewChangeKey]bool)
+	var currentSince time.Time
+	allRetired := true
 	for i := len(changes) - 1; i >= 0; i-- {
 		change := changes[i]
-		same := change.Number == current.Number && strings.EqualFold(change.Repo, current.Repo) &&
-			strings.EqualFold(change.Host, current.Host) && change.Provider == current.Provider
-		if !same && activeSeries {
-			first := changes[i+1].PublishedAt
-			if first.After(since) {
-				since = first
-			}
-			activeSeries = false
-		}
-		if same {
+		key := reviewChangeKeyOf(change)
+		if key == current {
 			active[change.HeadSha] = true
-		} else if change.HeadSha != "" {
-			previous[change.HeadSha] = true
+			currentSince = change.PublishedAt
+			continue
+		}
+		closed, checked := retired[key]
+		if !checked {
+			pr := db.TaskLatestPublishedPRRow{
+				Provider: change.Provider, Host: change.Host, Repo: change.Repo,
+				Number: change.Number, Branch: change.Branch, HeadSha: change.HeadSha, State: change.State,
+			}
+			var err error
+			_, closed, err = observedReviewConvergencePR(q, project, pr)
+			if err != nil {
+				return time.Time{}, nil, err
+			}
+			retired[key] = closed
+		}
+		allRetired = allRetired && closed
+		if change.HeadSha != "" {
+			if closed {
+				previous[change.HeadSha] = true
+			} else {
+				active[change.HeadSha] = true
+			}
 		}
 	}
 	for head := range active {
 		delete(previous, head)
 	}
-	return since, previous
+	if !allRetired || len(retired) == 0 {
+		currentSince = time.Time{}
+	}
+	return currentSince, previous, nil
 }
 
 var reviewDesignFinding = regexp.MustCompile(`^F[1-9][0-9]* \[brief-design\] (.+?): `)
@@ -779,15 +825,26 @@ func liveReviewConvergencePR(q *Request, taskID, projectID string) (db.TaskLates
 	if pr.Number <= 0 {
 		return db.TaskLatestPublishedPRRow{}, false, nil
 	}
-	// Overlay any newer live observation from pubRecords or deliveryLast so a moved head
-	// or already-closed PR is respected before closing.
+	pr, closed, err := observedReviewConvergencePR(q, projectID, pr)
+	return pr, !closed, err
+}
+
+func observedReviewConvergencePR(q *Request, projectID string, pr db.TaskLatestPublishedPRRow) (db.TaskLatestPublishedPRRow, bool, error) {
+	state, err := q.db().TaskReviewChangeState(q.ctx(), db.TaskReviewChangeStateParams{
+		ProjectID: projectID, Provider: pr.Provider, ForgeHost: pr.Host, Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch,
+	})
+	if err != nil {
+		return pr, false, err
+	}
+	pr.State = firstString(state, pr.State)
+	// Overlay the live observation before checking the exact retirement receipt.
 	pubMu.Lock()
 	for _, rec := range pubRecords {
 		if rec.ProjectId == projectID && strings.EqualFold(rec.Repo, pr.Repo) && rec.Number == pr.Number {
 			if deref(rec.HeadSha) != "" {
 				pr.HeadSha = *rec.HeadSha
 			}
-			if deref(rec.State) != "" {
+			if state == "" && deref(rec.State) != "" {
 				pr.State = *rec.State
 			}
 			break
@@ -821,10 +878,8 @@ func liveReviewConvergencePR(q *Request, taskID, projectID string) (db.TaskLates
 			pr.State = "CLOSED"
 		}
 	}
-	if strings.EqualFold(pr.State, "CLOSED") || strings.EqualFold(pr.State, "MERGED") {
-		return pr, false, nil
-	}
-	return pr, true, nil
+	closed := strings.EqualFold(pr.State, "CLOSED") || strings.EqualFold(pr.State, "MERGED")
+	return pr, closed, nil
 }
 
 func queueReviewConvergencePRClose(q *Request, t db.Task, questionID string, rc *reviewConvergenceData, keepBranch bool, comment, authorizedActor string) (bool, error) {

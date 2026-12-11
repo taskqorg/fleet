@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -246,8 +247,15 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	e.opInto(t, "question_answer", doc{"questionId": questionID, "answer": reviewReplanNarrow}, e.ownerHeaders(), &contract.QuestionRow{})
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		_, r, err := reviewReplanLoad(q, taskID)
-		if err == nil && (!r.Finished || r.Change.RestartSessionID == "" || r.Change.RestartSessionID == writer2) {
+		if err != nil {
+			return err
+		}
+		if !r.Finished || r.Change.RestartSessionID == "" || r.Change.RestartSessionID == writer2 {
 			t.Fatalf("owner Narrow did not start a fresh writer: %+v", r.Change)
+		}
+		task, err := taskLoad(q, taskID)
+		if err == nil && (deref(task.ExpectedOutcome) != designFirstReplanText(next) || deref(task.ExpectedOutcome) == next) {
+			t.Fatalf("owner Narrow did not apply a new scope: %q", deref(task.ExpectedOutcome))
 		}
 		return err
 	}); err != nil {
@@ -263,8 +271,8 @@ func TestReviewReplanPR1911DoesNotCountAgainstPR1929(t *testing.T) {
 	oldHead, newHead := strings.Repeat("a", 40), strings.Repeat("b", 40)
 	publish := func(number int, at time.Time, head string) {
 		t.Helper()
-		lifecycleSQL(t, e, `INSERT INTO audit_log(id, actor, target, field, at, value)
-			VALUES ($1, 'host:test', 'publishing:taskqorg/fleet', 'publish_draft', $2, $3::jsonb)`,
+		lifecycleSQL(t, e, `INSERT INTO audit_log(id, actor, target, project_id, field, at, value)
+			VALUES ($1, 'host:test', 'publishing:taskqorg/fleet', 'fleet', 'publish_draft', $2, $3::jsonb)`,
 			newID(), at, jsonBytes(doc{"sourceExecutionId": executionID, "number": number,
 				"provider": "github", "host": "github.com", "repo": "taskqorg/fleet", "headSha": head,
 				"branch": "fleet/" + writer, "state": "OPEN"}))
@@ -275,6 +283,20 @@ func TestReviewReplanPR1911DoesNotCountAgainstPR1929(t *testing.T) {
 			start.Add(time.Duration(i+1)*time.Minute), false)
 	}
 	publish(1929, start.Add(4*time.Minute), newHead)
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		ref, err := reviewConvergenceCheck(q, taskID, "fleet", executionID, writer, newHead, "session_start")
+		if ref == nil || ref.FailCount != 3 {
+			t.Fatalf("opening another PR discarded confirmed Fail rounds: %+v, %v", ref, err)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `INSERT INTO audit_log(id, actor, target, project_id, field, at, value)
+		VALUES ($1, 'host:test', 'publishing:taskqorg/fleet', 'fleet', 'status', $2, $3::jsonb)`,
+		newID(), start.Add(4*time.Minute), jsonBytes(doc{"sourceExecutionId": executionID, "number": 1911,
+			"provider": "github", "host": "github.com", "repo": "taskqorg/fleet", "headSha": oldHead,
+			"branch": "fleet/" + writer, "state": "CLOSED"}))
 	for i, head := range []string{"", strings.Repeat("c", 40), oldHead} {
 		eid, _ := seedReviewRound(t, e, taskID, writer, executionID, head, reviewFail, "Late PR 1911 result",
 			start.Add(time.Duration(i+5)*time.Minute), false)
@@ -289,6 +311,35 @@ func TestReviewReplanPR1911DoesNotCountAgainstPR1929(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReviewReplanPassRequiresTheReviewedCheckout(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	taskID, writer, source := seedWriterTask(t, e, "Pass provenance", "Preserve review authority.")
+	checked, reported := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	review, _ := seedReviewRound(t, e, taskID, writer, source, checked, reviewPass, "", time.Now(), true)
+	lifecycleSQL(t, e, `UPDATE session SET payload=payload || $2::jsonb WHERE id=(SELECT session_id FROM execution WHERE id=$1)`,
+		review, jsonBytes(doc{"agentConfig": doc{"id": claudeReviewProfile}}))
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		change := db.TaskLatestPublishedPRRow{Number: 1929, Branch: "fleet/" + writer, SourceExecutionID: source}
+		if reviewConvergencePassEligible(q, change, review, reported) || !reviewConvergencePassEligible(q, change, review, checked) {
+			t.Fatal("Pass eligibility must use the reviewer's actual checkout")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReviewReplanPreservesNewerTaskFields(t *testing.T) {
+	task := db.Task{ID: "invented-task", ExpectedOutcome: ptr("Newer acceptance wording."), CompletionRequirements: jsonBytes(doc{"liveCheck": "Original check"})}
+	plan := reviewReplan{OldText: "Original task wording.", OldLiveCheck: "Original check",
+		ProposedText: ptr("Replanned acceptance."), ProposedLiveCheck: ptr("Read the new receipt.")}
+	fields, changed := reviewReplanFields(task, &plan)
+	if !changed || fields.ExpectedOutcome != nil || deref(fields.LiveCheck) != "Read the new receipt." {
+		t.Fatalf("replan overwrote a newer task edit or dropped an unaffected amendment: %+v", fields)
 	}
 }
 
@@ -535,6 +586,12 @@ func TestReviewReplanRetirementFences(t *testing.T) {
 }
 
 func TestReviewReplanInputsAndOutcomeBoundaries(t *testing.T) {
+	noPR := reviewReplanForgeEvidence(context.Background(), nil, reviewConvergenceRefusal{},
+		"Read docs/contracts/task-lifecycle.md#delivery-and-proof-states.")
+	if noPR.Complete || !strings.Contains(noPR.Designs, "docs/contracts/task-lifecycle.md") ||
+		!strings.Contains(noPR.Designs, "Original unavailable") {
+		t.Fatalf("design evidence without a bound repository = %+v", noPR)
+	}
 	report := "F1 [brief-design] docs/brief.md#goal: Real finding.\n" +
 		"````text\nF2 [brief-design] docs/brief.md#example: Quoted example.\n```\n" +
 		"F3 [brief-design] docs/brief.md#nested: Still quoted.\n````\n"

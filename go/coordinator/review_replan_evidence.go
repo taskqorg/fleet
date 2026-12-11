@@ -77,11 +77,18 @@ type replanForgeInputs struct {
 	Complete                       bool
 }
 
-func reviewReplanForgeEvidence(ctx context.Context, app *App, ref reviewConvergenceRefusal, brief string) replanForgeInputs {
-	out := replanForgeInputs{Head: ref.PRHead, Brief: brief, Diffstat: "unknown (no exact-head PR comparison)"}
-	if ref.PRNumber == 0 || !forgeSHAPattern.MatchString(ref.PRHead) {
-		return out
+func replanUnavailableDesigns(brief string) string {
+	var b strings.Builder
+	for _, design := range replanDesignPaths(brief) {
+		fmt.Fprintf(&b, "\n## %s\n\nOriginal unavailable because the repository or revision was not verified.\n", design.Path)
 	}
+	return b.String()
+}
+
+func reviewReplanForgeEvidence(ctx context.Context, app *App, ref reviewConvergenceRefusal, brief string) replanForgeInputs {
+	out := replanForgeInputs{Head: ref.PRHead, Brief: brief, Diffstat: "unknown (no exact-head PR comparison)",
+		Designs: replanUnavailableDesigns(brief + "\n" + ref.Theme)}
+	comparedHead := ref.PRNumber != 0 && forgeSHAPattern.MatchString(ref.PRHead)
 	owner, repo, ok := strings.Cut(ref.PRRepo, "/")
 	if !ok {
 		return out
@@ -97,7 +104,9 @@ func reviewReplanForgeEvidence(ctx context.Context, app *App, ref reviewConverge
 			params["owner"], params["repo"] = owner, repo
 			return githubReadKeyed(ctx, app, ref.ProjectID, tool, params)
 		}
-		cmp = replanGitHubComparison(read, ref)
+		if comparedHead {
+			cmp = replanGitHubComparison(read, ref)
+		}
 		resolveRevision = func(revision string) string {
 			raw, err := read("delivery_required_branch", map[string]string{"ref": revision})
 			var branch struct{ Commit struct{ SHA string } }
@@ -114,7 +123,9 @@ func reviewReplanForgeEvidence(ctx context.Context, app *App, ref reviewConverge
 			params["project_id"] = url.PathEscape(ref.PRRepo)
 			return readGitlab(ctx, app, ref.ProjectID, ref.PRHost, owner, "", tool, params, 0)
 		}
-		cmp = replanGitLabComparison(read, ref)
+		if comparedHead {
+			cmp = replanGitLabComparison(read, ref)
+		}
 		resolveRevision = func(revision string) string {
 			raw, err := read("delivery_branch", map[string]string{"branch": revision})
 			var branch struct{ Commit struct{ ID string } }
@@ -159,6 +170,9 @@ func reviewReplanForgeEvidence(ctx context.Context, app *App, ref reviewConverge
 			continue
 		}
 		revision := cmp.Base
+		if revision == "" && !design.Linked && ref.PRBaseBranch != "" {
+			revision = resolveRevision(ref.PRBaseBranch)
+		}
 		if design.Linked {
 			revision = design.Revision
 			if !forgeSHAPattern.MatchString(revision) {
