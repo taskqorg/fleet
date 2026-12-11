@@ -27,6 +27,9 @@ const (
 var ErrBusy = errors.New("executor work is draining")
 
 type Gate struct {
+	// ObserveResult, if set before Listen, sees each acknowledged ready or timeout result.
+	ObserveResult func(context.Context, bool) // second argument is true at grace expiry
+
 	serveMu       sync.Mutex
 	mu            sync.Mutex
 	draining      bool
@@ -204,7 +207,11 @@ func (g *Gate) serve(parent context.Context, conn net.Conn, idle func(context.Co
 	if result == "timeout\n" && checkErr != nil {
 		log.Printf("update drain: readiness check: %v", checkErr)
 	}
+	expired := errors.Is(wait.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	if _, err := io.WriteString(conn, result); err == nil {
+		if g.ObserveResult != nil && (result == "ready\n" || expired) {
+			g.ObserveResult(parent, expired && result != "ready\n")
+		}
 		<-ctx.Done()
 	}
 }

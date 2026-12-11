@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -118,6 +120,40 @@ func TestUpdateDrainReapsOrphanedLaunch(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestUpdateDrainReportsRepeatedOrphanedLaunch(t *testing.T) {
+	db := journal(t)
+	defer db.Close()
+	e := &executor{db: db, ex: db, root: t.TempDir()}
+	ctx := context.Background()
+	pid := os.Getpid()
+	id, err := identity(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO launches(execution,command,session) VALUES('abandoned','cmd','session')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO owned VALUES('abandoned',?,?)", pid, id); err != nil {
+		t.Fatal(err)
+	}
+	for n := 1; n <= 3; n++ {
+		e.observeLaunchDrain(ctx, true)
+		detail := e.updateDrainBlocker(ctx)
+		if (detail != nil) != (n == 3) {
+			t.Fatalf("attempt %d: unexpected blocker %v", n, detail)
+		}
+		if n == 3 && (!strings.Contains(*detail, "Launch abandoned") || !strings.Contains(*detail, fmt.Sprintf("PIDs [%d]", pid))) {
+			t.Fatalf("missing launch or PID: %s", *detail)
+		}
+	}
+	if err := e.release("abandoned"); err != nil {
+		t.Fatal(err)
+	}
+	if detail := e.updateDrainBlocker(ctx); detail == nil || *detail != "" {
+		t.Fatalf("removed launch still blocks: %v", detail)
 	}
 }
 

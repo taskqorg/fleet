@@ -8,9 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"fleet/contract"
@@ -243,4 +245,120 @@ func (e *executor) activateIdle(ctx context.Context) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+type drainLaunchProblem struct {
+	execution string
+	detail    string
+}
+
+// Count completed grace periods, not readiness checks or ordinary work.
+// Both sockets serialize their result callbacks through the same gate.
+func (e *executor) observeLaunchDrain(ctx context.Context, expired bool) {
+	if !expired {
+		e.drainLaunchAttempts = nil
+		e.drainLaunchProblem.Store(&drainLaunchProblem{})
+		return
+	}
+	launches, err := e.orphanedLaunches()
+	if err != nil {
+		e.drainLaunchAttempts = nil
+		return
+	}
+	slices.SortFunc(launches, func(a, b orphanedLaunch) int { return strings.Compare(a.execution, b.execution) })
+	const attempts = 3
+	next := make(map[string]int)
+	var problem *drainLaunchProblem
+	for _, launch := range launches {
+		if alive, _ := workerLockAlive(workerDirFor(e.root, launch.execution)); alive {
+			continue
+		}
+		n := min(attempts, e.drainLaunchAttempts[launch.execution]+1)
+		next[launch.execution] = n
+		if n == attempts && problem == nil {
+			detail, err := e.launchDrainDetail(ctx, launch)
+			if err != nil {
+				return
+			}
+			problem = &drainLaunchProblem{execution: launch.execution, detail: detail}
+		}
+	}
+	e.drainLaunchAttempts = next
+	e.drainLaunchProblem.Store(problem)
+}
+
+func (e *executor) launchDrainDetail(ctx context.Context, l orphanedLaunch) (string, error) {
+	wdir := workerDirFor(e.root, l.execution)
+	type recordedProcess struct {
+		pid   int
+		id    string
+		group bool
+	}
+	recorded := make(map[recordedProcess]bool)
+	for pid, id := range readWorkerPIDLines(filepath.Join(wdir, "owned.jsonl")) {
+		recorded[recordedProcess{pid, id, false}] = true
+	}
+	for pid, id := range readWorkerPIDLines(filepath.Join(wdir, "mcp_groups.jsonl")) {
+		recorded[recordedProcess{pid, id, true}] = true
+	}
+	rows, err := e.db.QueryContext(ctx, `SELECT pid, identity, 0 FROM owned WHERE execution=?
+		UNION ALL SELECT pid, identity, 1 FROM mcp_groups WHERE execution=?`, l.execution, l.execution)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p recordedProcess
+		if err := rows.Scan(&p.pid, &p.id, &p.group); err != nil {
+			return "", err
+		}
+		recorded[p] = true
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	// Finish reading the journal before checking processes. Share one fallback
+	// snapshot across all unresolved identities and keep that scan off SQLite.
+	snapshot := sync.OnceValues(processes)
+	blocked := make(map[int]bool)
+	for p := range recorded {
+		if p.pid > 0 && (p.id == "" || !goneWithSnapshot(p.pid, p.id, snapshot) || p.group && !errors.Is(syscall.Kill(-p.pid, 0), syscall.ESRCH)) {
+			blocked[p.pid] = true
+		}
+	}
+	pids := make([]int, 0, len(blocked))
+	for pid := range blocked {
+		pids = append(pids, pid)
+	}
+	slices.Sort(pids)
+	detail := fmt.Sprintf("Launch %s still blocks the executor update after three drain timeouts.", l.execution)
+	if l.group > 0 && !errors.Is(syscall.Kill(-l.group, 0), syscall.ESRCH) {
+		detail += fmt.Sprintf(" Process group %d remains unresolved.", l.group)
+	}
+	if len(pids) == 0 {
+		return detail + " No recorded PID could be confirmed as blocking.", nil
+	}
+	return detail + fmt.Sprintf(" Unresolved PIDs %v.", pids), nil
+}
+
+func (e *executor) updateDrainBlocker(ctx context.Context) *string {
+	detail := ""
+	if p := e.drainLaunchProblem.Load(); p == nil {
+		// After a poller restart the timeout count is unknown. An orphan
+		// still present must not clear the previous poller's Problem.
+		var orphan bool
+		if err := e.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM launches l LEFT JOIN commands c ON c.id=l.command
+			WHERE c.id IS NULL OR c.terminal=1)`).Scan(&orphan); err != nil || orphan {
+			return nil
+		}
+	} else if p.execution != "" {
+		var exists bool
+		if err := e.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM launches WHERE execution=?)", p.execution).Scan(&exists); err != nil {
+			return nil
+		}
+		if exists {
+			detail = p.detail
+		}
+	}
+	return &detail
 }

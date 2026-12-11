@@ -410,6 +410,10 @@ func (l *live) aliveOwned() (bool, error) {
 // gone checks whether a failed signal raced with exit. A zombie can still hold
 // its PID even when libproc can no longer read its identity.
 func gone(pid int, ident string) bool {
+	return goneWithSnapshot(pid, ident, processes)
+}
+
+func goneWithSnapshot(pid int, ident string, snapshot func() ([]proc, error)) bool {
 	if errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
 		return true
 	}
@@ -417,7 +421,7 @@ func gone(pid int, ident string) bool {
 	if err == nil && id != ident {
 		return true
 	}
-	table, err := processes()
+	table, err := snapshot()
 	if err != nil {
 		return false
 	}
@@ -565,33 +569,40 @@ func (e *executor) release(execution string) error {
 	return err
 }
 
-// Reap on the command loop, which owns e.live and serializes launch, stop and
-// release. The drain listener can keep reading the journal without racing them.
-func (e *executor) reapOrphanedLaunches() error {
-	type launch struct {
-		execution string
-		group     int
-	}
+type orphanedLaunch struct {
+	execution string
+	group     int
+}
+
+func (e *executor) orphanedLaunches() ([]orphanedLaunch, error) {
 	rows, err := e.db.Query(`SELECT l.execution, l.grp FROM launches l LEFT JOIN commands c ON c.id=l.command
 		WHERE c.id IS NULL OR c.terminal=1`)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
-	var orphans []launch
+	var orphans []orphanedLaunch
 	for rows.Next() {
-		var l launch
+		var l orphanedLaunch
 		if err := rows.Scan(&l.execution, &l.group); err != nil {
-			return err
+			return nil, err
 		}
-		if e.live[l.execution] == nil {
-			orphans = append(orphans, l)
-		}
+		orphans = append(orphans, l)
 	}
-	if err := rows.Err(); err != nil {
+	return orphans, rows.Err()
+}
+
+// Reap on the command loop, which owns e.live and serializes launch, stop and
+// release. The drain listener can keep reading the journal without racing them.
+func (e *executor) reapOrphanedLaunches() error {
+	orphans, err := e.orphanedLaunches()
+	if err != nil {
 		return err
 	}
 	for _, l := range orphans {
+		if e.live[l.execution] != nil {
+			continue
+		}
 		ready, err := e.orphanedLaunchGone(l.execution, l.group)
 		if err != nil {
 			return err

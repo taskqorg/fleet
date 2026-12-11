@@ -553,6 +553,10 @@
         "update": {
           "$ref": "#/$defs/UpdateResult"
         },
+        "updateDrainBlocker": {
+          "$comment": "Confirmed macOS launch drain blocker. Empty means clear; absent means unobserved.",
+          "type": "string"
+        },
         "harnessVersions": {
           "$comment": "observations for release-managed executables, absent on older hosts",
           "type": "array",
