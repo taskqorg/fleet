@@ -213,7 +213,7 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 				return err
 			}
 		} else {
-			reroute := *open.StallStage == "owner" && old.OwnerOnlyReason == ownerOnlyConnectionGrant &&
+			reroute := *open.StallStage == "owner" && open.QuestionID != nil && old.OwnerOnlyReason == ownerOnlyConnectionGrant &&
 				evidence.connectionProfileOmission
 			if reroute && open.Phase == "snoozed" {
 				return nil
@@ -295,12 +295,9 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 }
 
 func withdrawConnectionProfileStallCard(q *Request, p db.Problem, key *workStallKey) (bool, error) {
-	if p.QuestionID == nil {
-		return true, nil
-	}
 	row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return true, nil
+		return false, nil
 	}
 	if err != nil {
 		return false, err
@@ -313,12 +310,9 @@ func withdrawConnectionProfileStallCard(q *Request, p db.Problem, key *workStall
 		d.ProblemID != p.ID || !sameStallKey(d.Key, key) {
 		return false, nil
 	}
-	if row.State == db.QuestionStateWithdrawn {
-		return true, nil
-	}
 	const reason = "The existing connection grant allows the session. The profile prerequisite goes through technical task recovery."
 	moved, err := questionTransition(q, row.ID, questionEvent{
-		To: "withdrawn", Withdrawal: jsonBytes(map[string]string{"reason": reason}),
+		To: "withdrawn", Withdrawal: jsonBytes(map[string]string{"kind": "connection_profile_recovery", "reason": reason}),
 	})
 	if err != nil || !moved {
 		return moved, err
