@@ -103,6 +103,19 @@ func TestPrivateAntigravityWorktreeLifecycle(t *testing.T) {
 	if err := pack.Close(); err != nil {
 		t.Fatal(err)
 	}
+	stage, cleanStage, err := privatePublishingCheckout(forgeContext{Workdir: w, Branch: branch})
+	if err != nil {
+		t.Fatal("provider publication checkout", err)
+	}
+	defer cleanStage()
+	git("-C", w, "config", "filter.private-check.clean", "invented-filter")
+	if err := forgeVerifyBranchHead(stage, head); err != nil {
+		t.Fatal("provider publication lost its staged head", err)
+	}
+	if _, err := teardownGit(stage.Workdir, "config", "--get", "filter.private-check.clean"); err == nil {
+		t.Fatal("host publication inherited mutable private config")
+	}
+	git("-C", w, "config", "--unset", "filter.private-check.clean")
 	git("-C", w, "-c", "protocol.file.allow=always", "push", "-q", "origin", branch)
 	if got := git("-C", remote, "rev-parse", "refs/heads/"+branch); got != head {
 		t.Fatal("pushed branch has wrong head", got)
@@ -110,7 +123,7 @@ func TestPrivateAntigravityWorktreeLifecycle(t *testing.T) {
 	if continued, created, err := prepare(true); err != nil || created || git("-C", continued, "rev-parse", "HEAD") != head {
 		t.Fatal("continuation did not reuse private work", created, err)
 	}
-	for _, ref := range []string{"refs/stash", "refs/heads/local-extra"} {
+	for _, ref := range []string{"refs/stash", "refs/heads/local-extra", "refs/worktree/local-extra"} {
 		git("-C", w, "update-ref", ref, head)
 		if result := teardownWith(dir, session, top, project, teardownOptions{}); result.Removed || str0(result.Reason) != "unpushed" {
 			t.Fatal("teardown did not preserve an additional local ref", ref, result)

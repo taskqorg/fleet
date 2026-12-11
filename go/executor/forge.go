@@ -1915,6 +1915,11 @@ func executeRepublishDraft(ctx forgeContext, args publishingArgs) (M, error) {
 }
 
 func executePublishingAction(ctx forgeContext, action string, args publishingArgs) (M, error) {
+	ctx, cleanup, err := privatePublishingCheckout(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
 	if ref, ok := ctx.resolvedRef(); ok && projectpublisher.Required(ref) {
 		return appPublishing(ctx, ref, action, args)
 	}

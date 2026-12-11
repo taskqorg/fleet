@@ -35,46 +35,54 @@ func verifyPrivateGitSource(work, top string) error {
 // Check the fixed workspace-owned directory before trusting any path from Git.
 // Verify both sides of the single linked registration before granting writes.
 func privateWorktreeGit(work string) (string, error) {
+	repo, admin, err := privateWorktreeRegistration(work)
+	if err != nil {
+		return "", err
+	}
+	roots, err := nativeGitRoots(repo, work)
+	if err != nil || len(roots) != 2 || roots[0] != repo || roots[1] != admin {
+		return "", errors.New("private Git worktree registration is unverified")
+	}
+	return repo, nil
+}
+
+func privateWorktreeRegistration(work string) (string, string, error) {
 	unverified := errors.New("private Git worktree registration is unverified")
 	dir, err := canon(filepath.Dir(work))
 	if err != nil || !realDirectory(work) {
-		return "", unverified
+		return "", "", unverified
 	}
 	work = filepath.Join(dir, filepath.Base(work))
 	repo := filepath.Join(dir, privateGitName)
 	info, err := os.Lstat(repo)
 	if err != nil || !info.IsDir() || owner(info) != os.Geteuid() || info.Mode().Perm()&0o022 != 0 {
-		return "", unverified
+		return "", "", unverified
 	}
 	adminRoot := filepath.Join(repo, "worktrees")
 	if !realDirectory(adminRoot) {
-		return "", unverified
+		return "", "", unverified
 	}
 	entries, err := os.ReadDir(adminRoot)
 	if err != nil || len(entries) != 1 || !entries[0].IsDir() {
-		return "", unverified
+		return "", "", unverified
 	}
 	admin := filepath.Join(adminRoot, entries[0].Name())
 	back, err := readRegular(filepath.Join(admin, "gitdir"))
 	if err != nil || back != filepath.Join(work, ".git") {
-		return "", unverified
+		return "", "", unverified
 	}
 	link, err := readRegular(filepath.Join(work, ".git"))
 	if err != nil || link != "gitdir: "+admin {
-		return "", unverified
+		return "", "", unverified
 	}
 	commonLink, err := readRegular(filepath.Join(admin, "commondir"))
 	if err != nil || commonLink != "../.." {
-		return "", unverified
+		return "", "", unverified
 	}
 	if err := verifyPrivateGitConfig(repo); err != nil {
-		return "", err
+		return "", "", err
 	}
-	roots, err := nativeGitRoots(repo, work)
-	if err != nil || len(roots) != 2 || roots[0] != repo || roots[1] != admin {
-		return "", unverified
-	}
-	return repo, nil
+	return repo, admin, nil
 }
 
 // The sandbox can edit the private Git directory. Before host Git reads it,
@@ -96,7 +104,7 @@ func verifyPrivateGitConfig(repo string) error {
 			return unverified
 		}
 		switch key {
-		case "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates",
+		case "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates", "core.precomposeunicode", "core.ignorecase",
 			"extensions.objectformat", "remote.origin.url", "remote.origin.fetch", "remote.origin.pushurl",
 			"user.name", "user.email":
 			continue
@@ -254,8 +262,8 @@ func retainPrivateGitRef(dst, source, ref string) error {
 	return nil
 }
 
-func privateGitHasAdditionalWork(repo, top, sessionRef, keptRef string) bool {
-	refs, err := teardownGit(repo, "for-each-ref", "--format=%(refname) %(objectname)")
+func privateGitHasAdditionalWork(work, top, sessionRef, keptRef string) bool {
+	refs, err := teardownGit(work, "for-each-ref", "--format=%(refname) %(objectname)")
 	if err != nil {
 		return true
 	}
@@ -264,7 +272,15 @@ func privateGitHasAdditionalWork(repo, top, sessionRef, keptRef string) bool {
 		if ref == "refs/stash" {
 			return true
 		}
-		if ref == "" || ref == sessionRef || ref == keptRef || strings.HasPrefix(ref, "refs/remotes/") {
+		if ref == "" || ref == sessionRef || strings.HasPrefix(ref, "refs/remotes/") {
+			continue
+		}
+		if ref == keptRef {
+			// A clean retry can follow a failed export of a dirty snapshot.
+			// Retain or verify that snapshot before deleting its repository.
+			if retainPrivateGitRef(top, work, ref) != nil {
+				return true
+			}
 			continue
 		}
 		actual, err := teardownGit(top, "show-ref", "--hash", "--verify", ref)
