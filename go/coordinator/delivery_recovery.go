@@ -369,6 +369,25 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if t.HeldBy != nil {
 		return problem(deliveryHeld, "The task is Held")
 	}
+	ownsBranch := latest.Kind == db.ExecutionKindAgentRun && deref(latest.SessionID) == deref(w.SessionID) && !designStageExecution(latest)
+	if number := workerNumber(w.Number); !ownsBranch && !target.latestChange && number > 0 {
+		// Recheck the same retained publishing evidence that already fences Cancel at answer time.
+		newer, err := q.db().DeliveryTaskNewerChange(q.ctx(), db.DeliveryTaskNewerChangeParams{
+			Repo: target.ref.Slug, ProjectID: deref(t.ProjectID), TaskID: id,
+			Provider: target.ref.Provider, Host: target.ref.Host, Number: number,
+		})
+		if err != nil {
+			return err
+		}
+		if newer {
+			if err := retireSupersededCustodyProblem(q, t, target.key()); err != nil {
+				return err
+			}
+			if !o.closed || readErr != nil {
+				return skip("change-superseded")
+			}
+		}
+	}
 	freshObserved := readErr == nil && !retainedUnread && o.head != "" && (o.readAt.IsZero() || latest.EndedAt == nil || !o.readAt.Before(*latest.EndedAt))
 	if freshObserved {
 		if err := retireStaleDeliveryObservationCard(q, id, t.ProjectID, target.key(), "Fresh forge observation succeeded for "+target.key()); err != nil {
@@ -471,7 +490,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 			return skip("publishing-ci-owns-head")
 		}
 	}
-	if latest.Kind != db.ExecutionKindAgentRun || deref(latest.SessionID) != deref(w.SessionID) || designStageExecution(latest) {
+	if !ownsBranch {
 		return problem(deliveryCustody, "The last eligible worker does not own the published branch")
 	}
 	execution, err := executionMaybe(q, latest.ID)
@@ -771,6 +790,42 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 func isDeliveryCancelDecision(row db.Question, d workStallDecision) bool {
 	return row.Kind == db.QuestionKindOperatorDecision && deref(row.AskedBy) == "fleet" &&
 		d.ProblemID != "" && d.Escalation == "authority" && slices.Equal(d.Actions, []string{closedActionCancel})
+}
+
+func retireSupersededCustodyProblem(q *Request, t db.Task, change string) error {
+	p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(t.ID, deliveryRecoveryCause))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if p.Source != "task-recovery" || deref(p.ProjectID) != deref(t.ProjectID) || p.QuestionID == nil {
+		return nil
+	}
+	var evidence struct {
+		Code   deliveryRecoveryCode `json:"code"`
+		Change string               `json:"change"`
+	}
+	if json.Unmarshal(p.Data, &evidence) != nil || evidence.Code != deliveryCustody || evidence.Change != change {
+		return nil
+	}
+	row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var d workStallDecision
+	if row.State != db.QuestionStateOpen || deref(row.TaskID) != t.ID || deref(row.ProjectID) != deref(t.ProjectID) ||
+		lenientDecode(row.Data, &d) != nil || !isDeliveryCancelDecision(row, d) || d.ProblemID != p.ID {
+		return nil
+	}
+	if err := withdrawLifecycleDecision(q, row.ID, t.ProjectID, "A newer published change has superseded this delivery decision"); err != nil {
+		return err
+	}
+	return problemsCloseIDs(q, []string{p.ID}, "cleared")
 }
 
 func addDeliveryCancelChoice(q *Request, p db.Problem, change string) error {
