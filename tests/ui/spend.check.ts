@@ -50,9 +50,9 @@ export async function checkSpend(page: Page, origin: string, seed: ReturnType<ty
 
   await page.goto(origin + '/system/spend');
   const pageRoot = page.getByRole('article', { name: 'Spend' });
-  const figures = pageRoot.locator('.sys-figures');
+  const figures = pageRoot.getByRole('region', { name: 'Period totals' });
   await figures.waitFor();
-  await pageRoot.getByText('Total, 30 days', { exact: true }).waitFor();
+  await figures.getByText('Spend at list price', { exact: true }).waitFor();
   assert.equal(summaries.length, 1);
   assert.equal(summaries[0].configuration, undefined);
   assert.equal(comparisons.length, 0);
@@ -100,7 +100,7 @@ export async function checkSpend(page: Page, origin: string, seed: ReturnType<ty
   }
 
   await change(() => pageRoot.getByRole('button', { name: '90d', exact: true }).click());
-  await pageRoot.getByText('Total, 90 days', { exact: true }).waitFor();
+  assert.equal(Date.parse(String(summaries[1].window.to)) - Date.parse(String(summaries[1].window.from)), 90 * 86_400_000);
   assert.equal(summaries.length, 2);
   await pageRoot.getByRole('button', { name: 'Group by Purpose' }).click();
   await change(() => page.getByRole('menuitemradio', { name: 'Model' }).click());
@@ -145,7 +145,7 @@ export async function checkSpend(page: Page, origin: string, seed: ReturnType<ty
     const freshRequest = page.waitForRequest(request => requests('spend_summary')(request) && !!request.postDataJSON().includeDaily);
     await open();
     await freshRequest;
-    await pageRoot.getByText('Total, 30 days', { exact: true }).waitFor();
+    await figures.getByText('Spend at list price', { exact: true }).waitFor();
     await updating.waitFor();
     assert.equal(summaries.length, before + 1);
     const route = blocked;

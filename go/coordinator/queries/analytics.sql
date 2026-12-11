@@ -388,7 +388,9 @@ LEFT JOIN LATERAL (SELECT (SELECT m FROM leaf_cost_map) -> l.id AS costs) lc ON 
 
 -- name: AnalyticsCompletedTasksByProject :many
 -- Completed non-tombstoned tasks per project within [win_from, win_to), visible under the caller's RLS scope.
-SELECT coalesce(project_id, '')::text AS project_id, count(*)::bigint AS n
+SELECT coalesce(project_id, '')::text AS project_id, count(*)::bigint AS n,
+ coalesce(CASE WHEN sqlc.arg(include_overview)::boolean
+  THEN to_char(coalesce(accepted_at, state_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD') END, '')::text AS day_key
 FROM task
 WHERE state = 'completed'
   AND tombstoned_at IS NULL
@@ -398,7 +400,7 @@ WHERE state = 'completed'
   AND (sqlc.narg(project_ids)::text[] IS NULL OR project_id = ANY(sqlc.narg(project_ids)::text[]) OR (sqlc.arg(project_ids_null)::boolean AND project_id IS NULL))
   AND NOT coalesce(project_id = ANY(sqlc.narg(exclude_ids)::text[]), false)
   AND (NOT sqlc.arg(exclude_null)::boolean OR project_id IS NOT NULL)
-GROUP BY coalesce(project_id, '')
+GROUP BY 1,3
 ORDER BY n DESC, project_id ASC;
 
 -- name: AnalyticsAgentCategories :many
@@ -445,7 +447,7 @@ stale_leaves AS MATERIALIZED (
   (coalesce(e.harness, '') = 'antigravity' OR coalesce(t.model, e.model, '') ILIKE '%gemini%') AS gemini,
   e.state::text AS state,
   e.project_id,
-  e.bot_id, e.task_id, e.account_id, e.data->>'connection' AS connection, e.data->>'keyFingerprint' AS key_fingerprint,
+  e.bot_id, e.task_id, e.session_id, e.account_id, e.data->>'connection' AS connection, e.data->>'keyFingerprint' AS key_fingerprint,
   CASE
    WHEN e.system_actor IS NOT NULL THEN 'system'
    WHEN e.experiment_id IS NOT NULL THEN 'lab'
@@ -534,6 +536,8 @@ stale_cost_items AS (
    WHEN 'bot' THEN coalesce(nullif(p.bot_id, ''), 'unknown')
    WHEN 'day' THEN coalesce(to_char(p.leaf_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'unknown')
   END AS dim_key,
+  CASE WHEN sqlc.arg(include_overview)::boolean THEN p.task_id END AS task_id,
+  CASE WHEN sqlc.arg(include_overview)::boolean THEN coalesce(p.task_id, 'session:' || p.session_id) END AS item_key,
   p.purpose,
   coalesce(p.project_id, '') AS proj_key,
   p.kind, p.state, p.leaf_at, p.gemini, p.tokens_input, p.tokens_input_basis, p.tokens_output, p.tokens_output_basis,
@@ -593,6 +597,8 @@ cached_leaves AS NOT MATERIALIZED (
 ),
 cached_items AS NOT MATERIALIZED (
  SELECT l.*,
+  CASE WHEN sqlc.arg(include_overview)::boolean THEN e.task_id END AS task_id,
+  CASE WHEN sqlc.arg(include_overview)::boolean THEN coalesce(e.task_id, 'session:' || e.session_id) END AS item_key,
   (sqlc.arg(include_daily)::boolean AND (coalesce(e.harness, '') = 'antigravity' OR coalesce(l.model, '') ILIKE '%gemini%')
     AND l.kind = 'agent_run' AND (l.cost_unpriced > 0 OR l.payload @? '$[*] ? (@.unpriced > 0)')) AS gemini_gap,
   CASE sqlc.arg(group_by)::text
@@ -610,11 +616,11 @@ cached_items AS NOT MATERIALIZED (
   END AS dim_key,
   CASE WHEN l.unmetered_tool AND l.state = 'succeeded' THEN 0 ELSE l.cost_unpriced END AS unpriced
  FROM cached_leaves l
- LEFT JOIN execution e ON (sqlc.arg(group_by)::text IN ('balance', 'balance-now')
+ LEFT JOIN execution e ON (sqlc.arg(group_by)::text IN ('balance', 'balance-now') OR sqlc.arg(include_overview)::boolean
   OR (sqlc.arg(include_daily)::boolean AND l.kind = 'agent_run'
     AND (l.cost_unpriced > 0 OR l.payload @? '$[*] ? (@.unpriced > 0)'))) AND e.id = l.execution_id
 ),
-spend_items AS (
+spend_items AS NOT MATERIALIZED (
  -- Cached single-valuation path
  SELECT
   s.dim_key,
@@ -645,7 +651,8 @@ spend_items AS (
   (s.kind = 'tool_run')::int AS tool_calls,
   CASE WHEN s.gemini_gap THEN 1 ELSE 0 END AS unpriced_gemini_runs,
   CASE WHEN s.gemini_gap AND num_nonnulls(s.tokens_input, s.tokens_output) > 0
-    THEN coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) END AS unpriced_gemini_tokens
+    THEN coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) END AS unpriced_gemini_tokens,
+  s.task_id, s.item_key
  FROM cached_items s
  WHERE s.payload IS NULL
 
@@ -665,7 +672,7 @@ spend_items AS (
   NULL, 0::bigint, 0::bigint, 0::bigint, 0::bigint, NULL, 0::bigint,
   sum(t.wall_ms)::bigint, count(t.wall_ms), 0,
   CASE WHEN sqlc.arg(include_daily)::boolean THEN (e.started_at AT TIME ZONE 'UTC')::date END,
-  0, count(*)::bigint, 0, NULL::bigint
+  0, count(*)::bigint, 0, NULL::bigint, NULL::text, NULL::text
  FROM tool_call_receipt e
  LEFT JOIN tool_call_telemetry t ON t.id = e.id AND t.started_at = e.started_at
   AND t.started_at >= sqlc.arg(win_from)::timestamptz AND t.started_at < sqlc.arg(win_to)::timestamptz
@@ -710,7 +717,8 @@ spend_items AS (
   (coalesce(ci.ord, 1) = 1 AND s.kind = 'tool_run')::int,
   CASE WHEN coalesce(ci.ord, 1) = 1 AND s.gemini_gap THEN 1 ELSE 0 END,
   CASE WHEN coalesce(ci.ord, 1) = 1 AND s.gemini_gap AND num_nonnulls(s.tokens_input, s.tokens_output) > 0
-    THEN coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) END
+    THEN coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) END,
+  s.task_id, s.item_key
  FROM cached_items s
  LEFT JOIN LATERAL (
   SELECT
@@ -757,8 +765,48 @@ spend_items AS (
   CASE WHEN sc.rn = 1 AND sc.kind = 'agent_run' AND sc.gemini AND sc.pricing_gap THEN 1 ELSE 0 END,
   CASE WHEN sc.rn = 1 AND sc.kind = 'agent_run' AND sc.gemini AND sc.pricing_gap
     AND num_nonnulls(sc.tokens_input, sc.tokens_output) > 0
-    THEN coalesce(sc.tokens_input, 0) + coalesce(sc.tokens_output, 0) END
+    THEN coalesce(sc.tokens_input, 0) + coalesce(sc.tokens_output, 0) END,
+  sc.task_id, sc.item_key
  FROM stale_cost_items sc
+),
+overview_items AS MATERIALIZED (
+ SELECT * FROM spend_items WHERE sqlc.arg(include_overview)::boolean
+),
+selected_items AS NOT MATERIALIZED (
+ SELECT * FROM spend_items WHERE NOT sqlc.arg(include_overview)::boolean
+ UNION ALL
+ SELECT * FROM overview_items
+),
+ranked_items AS (
+ SELECT item_key, task_id, sum(agent_runs)::bigint AS runs,
+  sum(cost_val) FILTER (WHERE cost_currency = 'USD') AS usd
+ FROM overview_items
+ WHERE item_key IS NOT NULL
+ GROUP BY item_key, task_id
+ HAVING count(cost_val) FILTER (WHERE cost_currency = 'USD') > 0
+),
+top_items AS (
+ SELECT coalesce(t.id, s.id)::text AS id,
+  CASE WHEN t.id IS NOT NULL THEN 'task' ELSE 'session' END AS kind,
+  coalesce(t.code, s.code, '') AS code, coalesce(nullif(t.title, ''), nullif(s.title, ''), '') AS label,
+  CASE WHEN t.state = 'paused' AND t.pause_reason = 'held' THEN 'held' ELSE t.state::text END AS task_state, i.runs, i.usd
+ FROM ranked_items i
+ LEFT JOIN task t ON t.id = i.task_id AND t.tombstoned_at IS NULL
+ LEFT JOIN session s ON i.task_id IS NULL AND s.id = substring(i.item_key from 9) AND s.tombstoned_at IS NULL
+ WHERE t.id IS NOT NULL OR s.id IS NOT NULL
+ ORDER BY i.usd DESC, i.runs DESC, i.item_key
+ LIMIT 10
+),
+delivered_spend AS (
+ SELECT to_char(coalesce(t.accepted_at, t.state_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+  sum(s.cost_val) FILTER (WHERE s.cost_currency = 'USD') AS usd,
+  bool_or(s.unpriced > 0 OR coalesce(s.cost_currency <> 'USD', false)) AS partial
+ FROM overview_items s
+ JOIN task t ON t.id = s.task_id
+ WHERE t.state = 'completed' AND t.tombstoned_at IS NULL
+   AND coalesce(t.accepted_at, t.state_at) >= sqlc.arg(win_from)::timestamptz
+   AND coalesce(t.accepted_at, t.state_at) < sqlc.arg(win_to)::timestamptz
+ GROUP BY 1
 )
 SELECT
  coalesce(dim_key, '')::text AS dim_key,
@@ -789,8 +837,15 @@ SELECT
  sum(tool_calls)::bigint AS tool_calls,
  count(unpriced_gemini_tokens)::bigint AS unpriced_gemini_token_samples,
  coalesce(sum(unpriced_gemini_tokens), 0)::bigint AS unpriced_gemini_tokens,
- sum(unpriced_gemini_runs)::bigint AS unpriced_gemini_runs
-FROM spend_items
+ sum(unpriced_gemini_runs)::bigint AS unpriced_gemini_runs,
+ CASE WHEN sqlc.arg(include_overview)::boolean AND row_number() OVER () = 1 THEN
+  jsonb_build_object('items', (SELECT coalesce(jsonb_agg(jsonb_build_object(
+   'id', i.id, 'kind', i.kind, 'code', i.code, 'label', i.label, 'runs', i.runs, 'usd', i.usd,
+   'state', coalesce(i.task_state, (SELECT state FROM fleet_conversation_state(i.id))::text, '')
+  ) ORDER BY i.usd DESC, i.runs DESC, i.kind, i.id), '[]'::jsonb) FROM top_items i),
+  'delivered', (SELECT coalesce(jsonb_object_agg(day, jsonb_build_object('usd', usd, 'partial', partial)), '{}'::jsonb) FROM delivered_spend))
+ END::jsonb AS overview
+FROM selected_items
 GROUP BY 1, 2, 3, 4, 5, 6, utc_day;
 
 -- name: AnalyticsBotNames :many

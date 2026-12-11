@@ -1,22 +1,23 @@
 // Spend breakdown and efficiency ("What it bought") screen (FLT-7, docs/designs/fleet-analytics.md).
-import { For, Match, Show, Switch, createMemo, createSignal } from 'solid-js';
+import { For, Show, createMemo, createSignal } from 'solid-js';
 import {
-  Button, Choice, ConfigurationComparison, CostFigures, DataTable, DetailSection, Empty, EntityCode, ErrorBanner, FigureTile, GroupControl, KvRow, Num,
-  ShareBar, ShellStatus, OfflineMarker, Skeleton, SortColHead, count, measured, money, percent, plural,
-  type CostFigureLike, type DataTone,
+  Button, Choice, ConfigurationComparison, DataTable, DetailSection, Empty, EntityCode, ErrorBanner, GroupControl, Icon, Num,
+  ShellStatus, OfflineMarker, Skeleton, SortColHead, Sparkline, StateBadge, count, healthRange, money, states, utcClock, utcDayLabel,
+  type CostFigureLike, type StateOf,
 } from '../../../packages/ui/src/index.ts';
 import { accessGeneration } from '../access.ts';
 import { scopeIds, prefsRead } from '../prefs.ts';
-import { canonical, useOp } from '../store.ts';
+import { canonical, useOp, useView } from '../store.ts';
 import { useLocation } from '../router.ts';
 import type { Ops } from '../api.ts';
-import type { SpendConfigurationSplit, SpendGroupBy, SpendRow } from '../../../contracts/generated/ops.ts';
+import type { SpendConfigurationSplit, SpendGroupBy, SpendTopItem } from '../../../contracts/generated/ops.ts';
 
 const WINDOWS = [
-  { id: '1', label: 'UTC day' },
+  { id: '1', label: 'Today' },
   { id: '7', label: '7d' },
   { id: '30', label: '30d' },
   { id: '90', label: '90d' },
+  { id: 'restart', label: 'Since restart' },
 ] as const;
 
 const GROUP_OPTIONS: readonly (readonly [SpendGroupBy, string])[] = [
@@ -37,14 +38,11 @@ const PURPOSE_LABELS: Record<string, string> = {
   other: 'Other',
 };
 
-const TONES: DataTone[] = ['d1', 'd2', 'd3', 'd4'];
-const SHARE_BASES = [
-  { id: 'billed', label: 'Billed USD' },
-  { id: 'subscription', label: 'Estimated subscription value' },
-] as const;
-type ShareBasis = typeof SHARE_BASES[number]['id'];
-
-type SortCol = 'label' | 'runs' | 'failed' | 'tokens' | 'usd' | 'unpriced';
+type ShareBasis = 'billed' | 'subscription';
+type SortCol = 'label' | 'runs' | 'usd';
+const DAY_MS = 86_400_000;
+const HOUR_MS = 3_600_000;
+const groupOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
 export { usdOf } from '../../../packages/ui/src/format.ts';
 import { usdOf } from '../../../packages/ui/src/format.ts';
@@ -81,68 +79,21 @@ export function partialTaskCost(cost: readonly CostFigureLike[]): string | undef
   return cost.some(c => c.basis === 'unavailable' || c.value == null || c.currency !== 'USD') ? 'Partial pricing' : undefined;
 }
 
-function shareText(share: number): string {
-  if (share > 0 && share < 0.005) return '<1%';
-  if (share >= 0.995 && share < 1) return '>99%';
-  return percent(share, 1).text;
-}
-
-function sameAmount(amount: number, total: number, terms = 4): boolean {
-  // Relative roundoff from accumulating the reported amounts and adding the cost figures.
-  return Math.abs(amount - total) <= Math.abs(total) * Number.EPSILON * terms;
-}
-
-function missingCostReason(cost: readonly CostFigureLike[]) {
-  const figure = cost.find(c => (c.basis === 'unavailable' || c.value == null) && (c.reason || c.note));
-  return figure?.reason || figure?.note;
-}
-
-function UnavailableCell(props: { label: string; reason?: string }) {
-  const value = createMemo(() => measured({ value: null, basis: 'unavailable', reason: props.reason }, 'money'));
-  const description = () => `${props.label} ${value().long}`;
-  return <td data-label={props.label} class="num b-unavailable" aria-label={description()} data-tip={description()} tabindex={0}>{value().text}</td>;
-}
-
-function ShareCell(props: { label: string; amount: number | null; total: number | null }) {
-  return (
-    <Switch fallback={<td data-label={props.label} class="num">{shareText(props.amount! / props.total!)}</td>}>
-      <Match when={props.total == null || props.total <= 0 || !Number.isFinite(props.total)}>
-        <UnavailableCell label={props.label} reason="no positive USD total for this basis in the selected period and scope" />
-      </Match>
-      <Match when={props.amount == null}>
-        <UnavailableCell label={props.label} reason="no USD amount is available for this row and basis" />
-      </Match>
-      <Match when={props.amount! < 0}>
-        <UnavailableCell label={props.label} reason="the recorded amount is negative" />
-      </Match>
-      <Match when={props.amount! > props.total! && !sameAmount(props.amount!, props.total!)}>
-        <UnavailableCell label={props.label} reason="the recorded amount exceeds the selected period and scope total" />
-      </Match>
-    </Switch>
-  );
-}
-
-function CostCell(props: { cost: readonly CostFigureLike[]; label: string }) {
-  return (
-    <Show
-      when={props.cost.some(c => c.value != null && c.basis !== 'unavailable')}
-      fallback={<UnavailableCell label={props.label} reason={missingCostReason(props.cost)} />}
-    >
-      <td data-label={props.label} class="num"><CostFigures cost={props.cost} /></td>
-    </Show>
-  );
-}
-
-export function windowBounds(days: number): { from: string; to: string } {
+export function windowBounds(days: number, restart?: string): { from: string; to: string } {
   const now = new Date();
+  if (restart) return { from: restart, to: now.toISOString() };
   const to = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
-  const from = new Date(to.getTime() - days * 86_400_000);
-  return { from: from.toISOString().slice(0, 10), to: to.toISOString().slice(0, 10) };
+  const from = new Date(to.getTime() - days * DAY_MS);
+  return { from: from.toISOString(), to: to.toISOString() };
 }
 
-function includedDates(bounds: { from: string; to: string }): string {
-  const last = new Date(Date.parse(bounds.to) - 86_400_000).toISOString().slice(0, 10);
-  return bounds.from === last ? bounds.from : `${bounds.from} to ${last}`;
+function periodLabel(bounds: { from: string; to: string }, restart: boolean): string {
+  const start = new Date(bounds.from);
+  const end = new Date(Date.parse(bounds.to) - (restart ? 0 : 1));
+  const first = utcDayLabel(start);
+  const last = utcDayLabel(end);
+  if (restart) return `${first === last ? first + ", " : ""}${healthRange(start.getTime(), end.getTime(), "UTC")} UTC`;
+  return first === last ? `${first} UTC` : `${first}–${last} UTC`;
 }
 
 /** One value per UTC day of the last `days` days, oldest first, from a spend_summary by:'day' reply (row key YYYY-MM-DD):
@@ -152,16 +103,11 @@ export function dailySeries(reply: Ops['spend_summary']['reply'] | null | undefi
   if (!reply) return [];
   const byKey = new Map(reply.rows.map(r => [r.key, r]));
   const { to } = windowBounds(days);
-  const end = Date.parse(to + 'T00:00:00Z');
+  const end = Date.parse(to);
   return Array.from({ length: days }, (_, i) => {
-    const row = byKey.get(new Date(end - (days - i) * 86_400_000).toISOString().slice(0, 10));
+    const row = byKey.get(new Date(end - (days - i) * DAY_MS).toISOString().slice(0, 10));
     return row ? pick(row) : 0;
   });
-}
-
-function measureNum(totals: Ops['spend_summary']['reply']['totals']['measures'] | undefined, key: string): number {
-  const m = totals?.[key];
-  return m && typeof m.value === 'number' ? m.value : 0;
 }
 
 /** A Spend read in the person's focus. */
@@ -177,10 +123,38 @@ export function spendRequest(days: number, by: SpendGroupBy = 'purpose'): Ops['s
   };
 }
 
+function SpendAmount(props: { value?: number | null; hourly?: boolean; partial?: boolean }) {
+  return <Show when={props.value != null} fallback={<span class="muted" aria-label="USD spend unavailable" data-tip="USD spend unavailable">—</span>}>
+    <Num m={{ value: props.value ?? null, basis: 'estimated', partial: props.partial ? 'Partial pricing' : undefined }} kind="money" />{props.hourly ? '/h' : ''}
+  </Show>;
+}
+
+function SpendBar(props: { value?: number | null; max?: number | null; quiet?: boolean }) {
+  const width = () => {
+    const value = props.value;
+    const max = props.max;
+    return value != null && max != null && value >= 0 && max > 0 && value <= max + Math.abs(max) * Number.EPSILON * 4
+      ? Math.min(100, value / max * 100) : 0;
+  };
+  return <span aria-hidden="true" class={['spend-bar', { quiet: props.quiet }]}><i style={{ width: `${width()}%` }} /></span>;
+}
+
+function SpendItemState(props: { item: SpendTopItem }) {
+  const task = () => props.item.kind === 'task' && Object.hasOwn(states.task, props.item.state);
+  const session = () => props.item.kind === 'session' && Object.hasOwn(states.session, props.item.state);
+  return <Show when={task()} fallback={
+    <Show when={session()} fallback={<span class="muted">Unknown</span>}>
+      <StateBadge family="session" state={props.item.state as StateOf<'session'>} />
+    </Show>
+  }>
+    <StateBadge family="task" state={props.item.state as StateOf<'task'>} />
+  </Show>;
+}
+
 export function Spend() {
   const [, go] = useLocation();
-  const [days, setDays] = createSignal('30');
-  const [comparisonDays, setComparisonDays] = createSignal('7');
+  const [period, setPeriod] = createSignal('30');
+  const [restartAt, setRestartAt] = createSignal<string>();
   const [comparisonSplit, setComparisonSplit] = createSignal<SpendConfigurationSplit>('none');
   const [selectedProject, setSelectedProject] = createSignal<string | null>();
   const [comparisonOpen, setComparisonOpen] = createSignal(false);
@@ -189,13 +163,7 @@ export function Spend() {
   const [sortCol, setSortCol] = createSignal<SortCol>('usd');
   const [sortDir, setSortDir] = createSignal<'ascending' | 'descending'>('descending');
 
-
-  const comparisonBounds = createMemo(() => windowBounds(Number(comparisonDays())));
   const scope = createMemo(() => scopeIds());
-  const singleProject = createMemo(() => {
-    const sc = scope();
-    return sc.projectIds?.length === 1 && sc.projectIds[0] !== '-' ? sc.projectIds[0] : undefined;
-  });
   const comparisonProjects = createMemo(() => {
     const { projectIds, excludeProjectIds } = scope();
     return (projects.data?.projects ?? [])
@@ -206,350 +174,238 @@ export function Spend() {
     const available = comparisonProjects();
     const selected = selectedProject();
     if (selected !== undefined) return available.some(p => p.id === selected) ? selected : null;
-    const preferred = singleProject() ?? 'fleet';
+    const preferred = scope().projectIds?.length === 1 ? scope().projectIds?.[0] : 'fleet';
     return available.find(p => p.id === preferred)?.id ?? null;
   });
-  const req = createMemo(() => ({ ...spendRequest(Number(days()), by()), includeDaily: true }));
-  const periodDates = () => includedDates(req().window);
 
-  const summary = useOp('spend_summary', () => prefsRead.value ? req() : null, { quiet: 30_000, revalidate: true });
-  const chooseProject = () => !!projects.data && selectedProject() === undefined && comparisonProject() == null;
-  const comparison = useOp('spend_configurations', () => {
-    if (!comparisonOpen() || !prefsRead.value || (!projects.data && selectedProject() === undefined) || chooseProject()) return null;
-    return { projectId: comparisonProject() ?? '-', split: comparisonSplit(), window: comparisonBounds() };
-  }, { quiet: 30_000 });
+  const bounds = createMemo(() => period() === 'restart' ? windowBounds(1, restartAt()) : windowBounds(Number(period())));
+  const req = createMemo(() => ({
+    ...spendRequest(1, by()), window: bounds(), includeDaily: true, includeOverview: true,
+    ...(period() === 'restart' ? { sinceRestart: true } : {}),
+  }));
+  const summary = useView('spend_summary', () => prefsRead.value ? req() : null, { quiet: 30_000, revalidate: true });
   const requestScope = createMemo(() => canonical(scope()));
-  const overview = createMemo((previous?: {
-    generation: number; scope: string; window: ReturnType<typeof windowBounds>; data: Ops['spend_summary']['reply'];
+  const selected = createMemo((previous?: {
+    generation: number; scope: string; period: string; window: ReturnType<typeof windowBounds>; data: Ops['spend_summary']['reply'];
   } | null) => {
     const generation = accessGeneration();
     const scope = requestScope();
     const data = summary.data;
-    if (data) return { generation, scope, window: req().window, data };
+    if (data) return { generation, scope, period: period(), window: data.overview ?? req().window, data };
     return previous?.generation === generation && previous.scope === scope ? previous : null;
   });
-  const overviewData = () => overview()?.data;
-  const shownBy = () => overviewData()?.by ?? by();
+  const data = () => selected()?.data;
+  const overview = () => data()?.overview;
+  const selectedDates = () => {
+    const show = selected();
+    return show ? periodLabel(show.window, show.period === 'restart') : '';
+  };
+  function changePeriod(value: string) {
+    if (value === 'restart') setRestartAt(overview()?.restartAt);
+    setPeriod(value);
+  }
 
+  const chooseProject = () => !!projects.data && selectedProject() === undefined && comparisonProject() == null;
+  const comparison = useOp('spend_configurations', () => {
+    const current = selected();
+    if (!current || !comparisonOpen() || !prefsRead.value || (!projects.data && selectedProject() === undefined) || chooseProject()) return null;
+    return { projectId: comparisonProject() ?? '-', split: comparisonSplit(), window: { from: current.window.from, to: current.window.to } };
+  }, { quiet: 30_000 });
+
+  const totalCost = () => data()?.totals.cost ?? [];
+  const totalUsd = () => listPriceValue(totalCost()).value;
+  const billedUsd = () => totalCost().filter(c => c.basis === 'measured' && c.currency === 'USD' && c.value != null);
+  const previousUsd = () => overview()?.previousUsd;
+  const comparisonMax = () => Math.max(totalUsd() ?? 0, previousUsd() ?? 0);
+  const perHour = () => {
+    const window = selected()?.window;
+    const usd = totalUsd();
+    if (!window || usd == null) return null;
+    const hours = (Date.parse(window.to) - Date.parse(window.from)) / HOUR_MS;
+    return hours > 0 ? usd / hours : null;
+  };
+  const topItems = () => overview()?.items ?? [];
+  const restart = () => overview()?.restartAt;
+  const restartKey = () => restart()?.slice(0, 10);
+  const dailyRows = () => data()?.activity?.days ?? [];
+  const highestDay = () => Math.max(0, ...dailyRows().map(d => d.priced ? d.usd : 0));
+  const restartInPeriod = () => {
+    const window = selected()?.window;
+    const at = Date.parse(restart() ?? '');
+    return !!window && at >= Date.parse(window.from) && at < Date.parse(window.to);
+  };
+  const restartDay = () => dailyRows().find(d => d.key === restartKey());
+  const trend = createMemo(() => {
+    const window = selected()?.window;
+    if (!window) return [];
+    const first = Date.parse(window.from.slice(0, 10));
+    const days = Math.ceil((Date.parse(window.to) - first) / DAY_MS);
+    const values = new Map(dailyRows().map(d => [d.key, d.priced ? d.usd : null]));
+    return Array.from({ length: days }, (_, i) => {
+      const key = new Date(first + i * DAY_MS).toISOString().slice(0, 10);
+      return { key, value: values.get(key) ?? null };
+    });
+  });
+  const shownBy = () => data()?.by ?? by();
+  const groupLabel = () => GROUP_OPTIONS.find(([id]) => id === shownBy())?.[1] ?? shownBy();
+  const rowLabel = (row: { key: string; label: string }) => shownBy() === 'purpose' ? PURPOSE_LABELS[row.key] ?? row.label
+    : shownBy() === 'category' && row.key === 'unknown' ? 'Unknown category' : row.label;
   const toggleSort = (col: SortCol) => {
-    if (sortCol() === col) setSortDir(d => (d === 'ascending' ? 'descending' : 'ascending'));
+    if (sortCol() === col) setSortDir(d => d === 'ascending' ? 'descending' : 'ascending');
     else {
       setSortCol(col);
       setSortDir(col === 'label' ? 'ascending' : 'descending');
     }
   };
-
-  const sortedRows = createMemo<readonly SpendRow[]>(() => {
-    const rows = overviewData()?.rows ?? [];
+  const sortedRows = createMemo(() => {
     const dir = sortDir() === 'ascending' ? 1 : -1;
     const col = sortCol();
-    return rows.toSorted((a, b) => {
-      if (col === 'label') return dir * a.label.localeCompare(b.label);
+    return (data()?.rows ?? []).toSorted((a, b) => {
+      if (col === 'label') return dir * groupOrder.compare(rowLabel(a), rowLabel(b));
       if (col === 'runs') return dir * (a.runs - b.runs);
-      if (col === 'failed') return dir * (a.failed - b.failed);
-      if (col === 'tokens') return dir * (a.tokens - b.tokens);
-      if (col === 'unpriced') return dir * (a.unpriced - b.unpriced);
-      return dir * (usdOf(a.cost as CostFigureLike[]) - usdOf(b.cost as CostFigureLike[]));
+      const left = listPriceValue(a.cost).value;
+      const right = listPriceValue(b.cost).value;
+      if (left === null || right === null) return Number(left === null) - Number(right === null);
+      return dir * (left - right);
     });
   });
+  const totalUnpriced = () => data()?.rows.reduce((n, r) => n + r.unpriced, 0) ?? 0;
 
-  const totalCost = createMemo(() => (overviewData()?.totals.cost ?? []) as CostFigureLike[]);
-  const shareBases = createMemo(() => SHARE_BASES.map(basis => ({ ...basis, total: shareAmount(totalCost(), basis.id) })));
-  const adjustedBases = createMemo(() => {
-    const d = overviewData();
-    if (!d) return [];
-    return shareBases().filter(({ id, total }) =>
-      total != null && total > 0 && Number.isFinite(total)
-      && [d.rows, d.byPurpose].some(rows => rows.some(row => {
-        const amount = shareAmount(row.cost as CostFigureLike[], id);
-        return amount != null && amount < 0;
-      })),
-    );
-  });
-  const measures = () => overviewData()?.totals.measures;
-  const totalFailed = createMemo(() => measureNum(measures(), 'failed'));
-  const totalTokens = createMemo(() => measureNum(measures(), 'tokens_input') + measureNum(measures(), 'tokens_output'));
-  const totalUnpriced = createMemo(() => overviewData()?.rows.reduce((s, r) => s + r.unpriced, 0) ?? 0);
-  const activity = () => overviewData()?.activity;
-  const geminiUsage = () => {
-    const usage = activity();
-    return usage && usage.unpricedGeminiRuns > 0 ? usage : null;
-  };
-  const shownDays = () => {
-    const window = overview()?.window;
-    return window ? (Date.parse(window.to) - Date.parse(window.from)) / 86_400_000 : 0;
-  };
-  const byDay = createMemo(() => {
-    const window = overview()?.window;
-    if (!window || !activity()) return [];
-    const days = new Map(activity()?.days.map(day => [day.key, day]));
-    return Array.from({ length: shownDays() }, (_, i) => {
-      const key = new Date(Date.parse(window.from) + i * 86_400_000).toISOString().slice(0, 10);
-      return days.get(key);
-    });
-  });
+  function itemHref(item: SpendTopItem) {
+    const section = item.kind === 'task' ? 'tasks' : 'conversations';
+    return `/${section}/${encodeURIComponent(item.code || item.id)}`;
+  }
 
   return (
-    <article class="detail stack" aria-label="Spend">
+    <article class="detail stack spend-page" aria-label="Spend">
       <ShellStatus><OfflineMarker state={summary.state} now={Date.now()} /></ShellStatus>
-      <header class="page-h">
-        <b>Period</b>
-        <Choice label="Period" value={days()} options={[...WINDOWS]} onChange={setDays} />
-        <span class="muted">{periodDates()} UTC</span>
-        <span class="grow" />
-        <Button label="Refresh" icon="rotate-ccw" iconOnly kind="quiet" onClick={summary.reload} />
+      <header class="spend-header">
+        <h1>Spend</h1>
+        <div class="spend-period">
+          <Choice label="Period" value={period()} options={[...WINDOWS]} onChange={changePeriod} />
+          <Button label="Refresh" icon="rotate-ccw" iconOnly kind="quiet" onClick={summary.reload} />
+        </div>
       </header>
-
       <Show when={summary.error}>{err => <ErrorBanner text={err()} onRetry={summary.reload} />}</Show>
-      <Show when={!overviewData() && !summary.error}><Skeleton rows={6} /></Show>
-      <Show when={overviewData() && !summary.data && !summary.error}>
-        <p class="small-note" role="status">Updating spend…</p>
-      </Show>
-
-      <Show when={overviewData()} keyed>
-        {data => (
-          <DetailSection title="Total spend">
-            {/* Period and total first (spend.md; canvas board/screens/system.bl state 3): figures, then the breakdown. */}
-            <div class="sys-figures">
-              <FigureTile label={`Total, ${shownDays() === 1 ? 'UTC day' : `${shownDays()} days`}`} kind="money"
-                value={listPriceValue(totalCost())} suffix="at list price" sub={paidSpend(totalCost())}
-                trend={byDay().map(d => d?.usd ?? 0)} trendLabel={`Spend by day, last ${shownDays()} days`} />
-              <FigureTile label="Runs" value={{ value: activity()?.agentRuns ?? null, basis: activity() ? 'measured' : 'unavailable' }}
-                sub={activity() ? `${plural(activity()!.toolCalls, 'tool call')} · ${plural(totalFailed(), 'failed execution')} · ${count(totalTokens()).text} tokens` : undefined}
-                trend={byDay().map(d => d?.agentRuns ?? 0)} trendLabel={`Runs by day, last ${shownDays()} days`} />
-              <FigureTile label="Tasks done" value={{ value: data.bought.completedTasks, basis: 'measured' }}
-                sub={data.bought.completedTasks && listPriceValue(data.bought.taskCost).value != null
-                  ? `${money(usdOf(data.bought.taskCost) / data.bought.completedTasks).text} each${partialTaskCost(data.bought.taskCost) ? ' (partial)' : ''}` : undefined}
-                trend={[]} trendLabel="Tasks done by day" />
-              <Show when={totalUnpriced() > 0}>
-                <FigureTile label="Unpriced usage" value={{ value: totalUnpriced(), basis: 'measured' }} sub="pricing gaps" alert
-                  trend={byDay().map(d => d?.unpriced ?? 0)} trendLabel={`Unpriced usage by day, last ${shownDays()} days`} />
+      <Show when={!data() && !summary.error}><Skeleton rows={6} /></Show>
+      <Show when={data()}>
+        <section class="panel spend-lead" aria-label="Period totals">
+          <div>
+            <div class="spend-date"><b>Spend at list price</b><span>{selectedDates()}</span></div>
+            <div class="spend-total"><SpendAmount value={totalUsd()} /></div>
+            <div class="muted">API billed <strong>{billedUsd().length ? money(usdOf(billedUsd())).text : '—'}</strong> · Subscriptions, flat</div>
+          </div>
+          <div class="spend-compare">
+            <header><b>Period comparison</b>
+              <Show when={totalUsd() != null && previousUsd() != null}>
+                <span class="spend-delta">{(totalUsd()! >= previousUsd()! ? '+' : '−') + money(Math.abs(totalUsd()! - previousUsd()!)).text}</span>
               </Show>
+            </header>
+            <div class="spend-compare-row"><span>This period</span><SpendBar value={totalUsd()} max={comparisonMax()} /><b><SpendAmount value={totalUsd()} /></b></div>
+            <div class="spend-compare-row"><span>Previous</span><SpendBar value={previousUsd()} max={comparisonMax()} quiet /><b><SpendAmount value={previousUsd()} /></b></div>
+          </div>
+        </section>
+        <section class="panel spend-now" aria-label="Now">
+          <b><span class="spend-now-dot" aria-hidden="true" />Now</b>
+          <span><strong><SpendAmount value={overview()?.lastHourUsd} hourly /></strong> last hour</span>
+          <span><strong><SpendAmount value={perHour()} hourly /></strong> period average</span>
+          <span><strong>{overview()?.activeRuns?.toLocaleString() ?? '—'}</strong> in progress · <strong><SpendAmount value={overview()?.activeUsd} /></strong> so far</span>
+        </section>
+        <Show when={!summary.data && !summary.error}><p class="small-note" role="status">Updating spend…</p></Show>
+        <section class="panel spend-card">
+          <header><h2>Top items</h2><span class="muted">Tasks and conversations by estimated spend</span></header>
+          <Show when={topItems().length} fallback={<Empty text="No priced tasks or conversations in this period." />}>
+            <DataTable keepColumns cls="spend-items" label="Top items" head={<tr>
+              <th scope="col">Item</th><th scope="col">State</th><th scope="col" class="num">Runs</th><th scope="col" class="num">Est. spend</th>
+            </tr>}>
+              <For each={topItems()} keyed={item => item.kind + ':' + item.id}>{item => (
+                <tr>
+                  <th scope="row">
+                    <a class="spend-item" data-tip={item().label || undefined} href={itemHref(item())} onClick={event => {
+                      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                      event.preventDefault();
+                      go(itemHref(item()), { retainSource: true, opener: event.currentTarget });
+                    }}>
+                      <Icon name={item().kind === 'task' ? 'list' : 'messages-square'} />
+                      <span><b>{item().label || item().code || (item().kind === 'task' ? 'Task' : 'Conversation')}</b>
+                        <small class="muted">{item().code}</small></span>
+                    </a>
+                  </th>
+                  <td><SpendItemState item={item()} /></td>
+                  <td class="num">{item().runs.toLocaleString()}</td>
+                  <td class="num"><span class="spend-item-amount"><SpendBar value={item().usd} max={topItems()[0]?.usd} /><b><SpendAmount value={item().usd} /></b></span></td>
+                </tr>
+              )}</For>
+            </DataTable>
+          </Show>
+        </section>
+        <div class="spend-details">
+          <section class="panel spend-card">
+            <header><h2>Over time</h2><span class="muted">Daily · UTC</span></header>
+            <div class="spend-chart">
+              <Sparkline values={trend().map(d => d.value)} label="Daily estimated spend" changeAt={restartInPeriod() ? trend().findIndex(d => d.key === restartKey()) : undefined} />
+              <div class="spend-chart-dates muted"><span>{trend()[0] ? utcDayLabel(new Date(trend()[0].key)) : ''}</span>
+                <span>{trend().length > 1 ? utcDayLabel(new Date(trend().at(-1)!.key)) : ''}</span></div>
             </div>
-            <Show when={totalUnpriced() > 0}>
-              <p class="small-note">Dollar figures cover usage with a recorded amount and price.</p>
+            <div class="spend-marks">
+              <div><Icon name="pause" /><span>Paused days<strong data-tip="Fleet-wide pause history is unavailable">Unavailable</strong></span></div>
+              <div><Icon name="rotate-ccw" /><span>Restart day<strong><SpendAmount value={restartInPeriod() && restartDay()?.priced ? restartDay()?.usd : null} /></strong></span></div>
+            </div>
+            <DataTable keepColumns cls="spend-daily" label="Daily spend and delivered tasks" head={<tr>
+              <th scope="col">Date</th><th scope="col" class="num">Est. spend</th><th scope="col" class="num">Delivered</th><th scope="col" class="num">Est. / delivered</th>
+            </tr>}>
+              <For each={dailyRows().toReversed()} keyed={d => d.key}>{d => <tr>
+                <th scope="row"><time datetime={d().key}>{utcDayLabel(new Date(d().key))}</time>
+                  <Show when={restartInPeriod() && d().key === restartKey()}><small class="muted">Restart {utcClock(Date.parse(restart()!)).replace(/ UTC$/, "")}</small></Show>
+                </th>
+                <td class="num"><SpendAmount value={d().priced ? d().usd : null} /></td>
+                <td class="num">{d().delivered?.toLocaleString() ?? '—'}</td>
+                <td class="num"><SpendAmount value={d().delivered && d().deliveredUsd != null ? d().deliveredUsd! / d().delivered! : null} partial={d().deliveredPartial} />
+                  <Show when={d().deliveredPartial && d().deliveredUsd != null}><small class="muted">Partial</small></Show></td>
+              </tr>}</For>
+            </DataTable>
+            <p class="small-note">Cost per delivered task uses spend attributed to those tasks. A dash means the figure is unavailable.</p>
+          </section>
+
+          <section class="panel spend-card">
+            <header><h2>Breakdown</h2><GroupControl value={by()} options={GROUP_OPTIONS} onChange={setBy} /></header>
+            <Show when={sortedRows().length} fallback={<Empty text="No execution activity in this period." />}>
+              <DataTable keepColumns cls="spend-breakdown" label={`Spend breakdown by ${shownBy()}`} head={<tr>
+                <SortColHead label={groupLabel()} active={sortCol() === 'label'} dir={sortDir()} onSort={() => toggleSort('label')} />
+                <SortColHead label="Est. spend" active={sortCol() === 'usd'} dir={sortDir()} numeric onSort={() => toggleSort('usd')} />
+                <SortColHead label="Runs" active={sortCol() === 'runs'} dir={sortDir()} numeric onSort={() => toggleSort('runs')} />
+              </tr>}>
+                <For each={sortedRows()} keyed={r => r.key}>{r => <tr>
+                  <th scope="row">
+                    <Show when={shownBy() === 'project' && r().key !== 'unknown' && r().key !== '-'} fallback={rowLabel(r())}>
+                      <EntityCode kind="project" id={r().key} code={rowLabel(r())} />
+                    </Show>
+                    <SpendBar value={listPriceValue(r().cost).value} max={totalUsd()} />
+                  </th>
+                  <td class="num"><SpendAmount value={listPriceValue(r().cost).value} /></td>
+                  <td class="num">{r().runs.toLocaleString()}</td>
+                </tr>}</For>
+              </DataTable>
+              <p class="small-note">Bars show share of known list-price spend.
+                <Show when={totalUnpriced() > 0}> {totalUnpriced().toLocaleString()} pricing gaps are excluded.</Show>
+              </p>
             </Show>
-            <Show when={geminiUsage()}>{usage =>
-              <p class="small-note">{`Unpriced Gemini or Antigravity usage includes ${plural(usage().unpricedGeminiRuns, 'run')} and ${usage().unpricedGeminiTokens == null
-                ? 'an unknown token count' : `${count(usage().unpricedGeminiTokens!).text} observed tokens`}.`}</p>
-            }</Show>
-            <Show when={data.hidden > 0}>
-              <KvRow icon="shield" label="Outside access scope" meta="Leaf executions excluded by project access" value={<span class="mono">{count(data.hidden).text} hidden</span>} />
-            </Show>
-          </DetailSection>
-        )}
+          </section>
+        </div>
+
+        <DetailSection title="What it bought">
+          <div><b>Completed tasks</b> {count(data()!.bought.completedTasks).text}</div>
+          <ConfigurationComparison projects={comparisonProjects()} project={comparisonProject()} onProject={setSelectedProject}
+            dates={selectedDates()} split={comparisonSplit()} onSplit={setComparisonSplit}
+            data={comparison.data} onToggle={setComparisonOpen} chooseProject={chooseProject()} error={comparison.error ?? projects.error}
+            onRetry={projects.error ? projects.reload : comparison.status === 400 ? undefined : comparison.reload}
+            labLink={<a href="/lab" class="lab-link" onClick={event => {
+              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              event.preventDefault();
+              go('/lab', { retainSource: true, opener: event.currentTarget });
+            }}>Controlled comparisons in Lab</a>} />
+        </DetailSection>
       </Show>
-
-      <div class="page-h">
-        <b>Breakdown</b>
-        <GroupControl value={by()} options={GROUP_OPTIONS} onChange={setBy} />
-      </div>
-
-      <Show when={overviewData()} keyed>
-        {data => (
-          <>
-            <p class="small-note">Each share uses its own USD total for this period and scope. Billed USD includes measured charges and tariff estimates. Subscription value is a list-price estimate.</p>
-            <For each={adjustedBases()}>
-              {b => (
-                <p class="small-note">Refunds and other negative adjustments reduce the {b.label} total. Positive shares can add up to more than 100%.</p>
-              )}
-            </For>
-            <Show when={shownBy() === 'category' && data.rows.some(r => r.key === 'unknown')}>
-              <p class="small-note">Unknown category means no category is recorded for this usage.</p>
-            </Show>
-            <section class="panel">
-              <Show when={sortedRows().length > 0} fallback={<Empty text="No execution activity in this window." />}>
-                <DataTable
-                  label={`Spend breakdown by ${shownBy()}`}
-                  head={
-                    <tr>
-                      <SortColHead label={GROUP_OPTIONS.find(([id]) => id === shownBy())?.[1] ?? shownBy()} active={sortCol() === 'label'} dir={sortDir()} onSort={() => toggleSort('label')} />
-                      <SortColHead label="Cost" active={sortCol() === 'usd'} dir={sortDir()} numeric onSort={() => toggleSort('usd')} />
-                      <For each={shareBases()}>{b => <th scope="col" class="num">{b.label} share</th>}</For>
-                      <SortColHead label="Runs" active={sortCol() === 'runs'} dir={sortDir()} numeric onSort={() => toggleSort('runs')} />
-                      <SortColHead label="Failed" active={sortCol() === 'failed'} dir={sortDir()} numeric onSort={() => toggleSort('failed')} />
-                      <SortColHead label="Tokens" active={sortCol() === 'tokens'} dir={sortDir()} numeric onSort={() => toggleSort('tokens')} />
-                      <SortColHead label="Unpriced" active={sortCol() === 'unpriced'} dir={sortDir()} numeric onSort={() => toggleSort('unpriced')} />
-                    </tr>
-                  }
-                >
-                  <For each={sortedRows()}>
-                    {r => {
-                      const cost = r.cost as CostFigureLike[];
-                      const label = () => (shownBy() === 'purpose' ? PURPOSE_LABELS[r.key] ?? r.label : shownBy() === 'category' && r.key === 'unknown' ? 'Unknown category' : r.label);
-                      return (
-                        <tr>
-                          <th scope="row">
-                            <Show
-                              when={shownBy() === 'project' && r.key && r.key !== 'unknown' && r.key !== '-'}
-                              fallback={label()}
-                            >
-                              <EntityCode code={r.label || r.key} id={r.key} kind="project" />
-                            </Show>
-                          </th>
-                          <CostCell cost={cost} label="Cost" />
-                          <For each={shareBases()}>
-                            {b => <ShareCell label={`${b.label} share`} amount={shareAmount(cost, b.id)} total={b.total} />}
-                          </For>
-                          <td data-label="Runs" class="num"><Num m={{ value: r.runs, basis: 'measured' }} kind="count" /></td>
-                          <td data-label="Failed" class="num"><Num m={{ value: r.failed, basis: 'measured' }} kind="count" /></td>
-                          <td data-label="Tokens" class="num"><Num m={{ value: r.tokens, basis: 'measured' }} kind="count" /></td>
-                          <td data-label="Unpriced" class="num">
-                            <Show when={r.unpriced > 0} fallback="">
-                              <Num m={{ value: r.unpriced, basis: 'measured' }} kind="count" />
-                            </Show>
-                          </td>
-                        </tr>
-                      );
-                    }}
-                  </For>
-                </DataTable>
-              </Show>
-            </section>
-
-            <Show when={data.byPurpose.length > 0}>
-              <DetailSection title="By purpose">
-                <div class="stack">
-                  <For each={shareBases()}>
-                    {b => {
-                      const parts = data.byPurpose.flatMap((row, i) => {
-                        const amount = shareAmount(row.cost as CostFigureLike[], b.id);
-                        return amount == null ? [] : [{ label: PURPOSE_LABELS[row.key] ?? row.label, v: amount, tone: TONES[i % TONES.length] }];
-                      });
-                      const sum = parts.reduce((amount, part) => amount + part.v, 0);
-                      const canDraw = b.total != null && b.total > 0 && Number.isFinite(b.total)
-                        && sameAmount(sum, b.total, parts.length + 4) && parts.every(part =>
-                          part.v >= 0 && (part.v <= b.total! || sameAmount(part.v, b.total!)));
-                      return (
-                        <Switch
-                          fallback={
-                            <div class="panel">
-                              <ShareBar
-                                label={`${b.label} by purpose`}
-                                title={b.label}
-                                parts={parts}
-                                value={v => money(v, 'USD').text}
-                                note="Rounded shares"
-                              />
-                            </div>
-                          }
-                        >
-                          <Match when={!parts.length}>
-                            <p class="small-note">{b.label} share unavailable. No USD amounts by purpose.</p>
-                          </Match>
-                          <Match when={!canDraw}>
-                            <div class="stack">
-                              <b>{b.label}</b>
-                              <p class="small-note">Shares use the selected period and scope total. A bar requires nonnegative purpose amounts that add up to that total.</p>
-                              <DataTable
-                                label={`${b.label} by purpose`}
-                                head={
-                                  <tr>
-                                    <th scope="col">Purpose</th>
-                                    <th scope="col" class="num">Amount</th>
-                                    <th scope="col" class="num">Share</th>
-                                  </tr>
-                                }
-                              >
-                                <For each={parts}>
-                                  {part => (
-                                    <tr>
-                                      <th scope="row">{part.label}</th>
-                                      <td data-label="Amount" class="num">{money(part.v, 'USD').text}</td>
-                                      <ShareCell label={`${b.label} share`} amount={part.v} total={b.total} />
-                                    </tr>
-                                  )}
-                                </For>
-                              </DataTable>
-                            </div>
-                          </Match>
-                        </Switch>
-                      );
-                    }}
-                  </For>
-                </div>
-              </DetailSection>
-            </Show>
-
-          </>
-        )}
-      </Show>
-
-      <DetailSection title="What it bought">
-        <Show when={overviewData()} keyed>{data => <>
-              <KvRow
-                icon="circle-check"
-                label="Completed tasks"
-                value={<Num m={{ value: data.bought.completedTasks, basis: 'measured' }} kind="count" />}
-                meta={<CostFigures cost={data.bought.taskCost as CostFigureLike[]} empty="No priced task spend" />}
-              />
-              <KvRow
-                icon="messages-square"
-                label="Conversation runs"
-                value={<Num m={{ value: data.bought.conversationRuns, basis: 'measured' }} kind="count" />}
-                meta={<CostFigures cost={data.bought.conversationCost as CostFigureLike[]} empty="No priced conversation spend" />}
-              />
-              <Show when={data.bought.byProject.length > 0}>
-                <DataTable
-                  label="Completed tasks and cost per task by project"
-                  head={
-                    <tr>
-                      <th scope="col">Project</th>
-                      <th scope="col" class="num">Completed tasks</th>
-                      <th scope="col" class="num">Task spend</th>
-                      <th scope="col" class="num">Cost / task</th>
-                      <th scope="col" class="num">Unpriced</th>
-                    </tr>
-                  }
-                >
-                  <For each={data.bought.byProject}>
-                    {p => (
-                      <tr>
-                        <th scope="row">
-                          <Show
-                            when={p.projectId && p.projectId !== 'unknown' && p.projectId !== '-'}
-                            fallback="No project"
-                          >
-                            <EntityCode code={p.projectId} id={p.projectId} kind="project" />
-                          </Show>
-                        </th>
-                        <td data-label="Completed tasks" class="num"><Num m={{ value: p.completedTasks, basis: 'measured' }} kind="count" /></td>
-                        <CostCell cost={p.taskCost as CostFigureLike[]} label="Task spend" />
-                        <Show
-                          when={p.costPerTaskUsd != null}
-                          fallback={
-                            <UnavailableCell
-                              label="Cost / task"
-                              reason={p.completedTasks === 0
-                                ? 'no completed tasks'
-                                : missingCostReason(p.taskCost as CostFigureLike[]) ?? 'no positive USD task spend'}
-                            />
-                          }
-                        >
-                          <td data-label="Cost / task" class="num"><Num m={{ value: p.costPerTaskUsd!, basis: 'estimated', currency: 'USD', partial: partialTaskCost(p.taskCost) }} kind="money" />{partialTaskCost(p.taskCost) ? ' (partial)' : ''}</td>
-                        </Show>
-                        <td data-label="Unpriced" class="num">
-                          <Show when={p.unpriced > 0} fallback="">
-                            <Num m={{ value: p.unpriced, basis: 'measured' }} kind="count" />
-                          </Show>
-                        </td>
-                      </tr>
-                    )}
-                  </For>
-                </DataTable>
-              </Show>
-        </>}</Show>
-        <ConfigurationComparison projects={comparisonProjects()} project={comparisonProject()} onProject={setSelectedProject}
-          periods={WINDOWS} period={comparisonDays()} onPeriod={setComparisonDays} dates={includedDates(comparisonBounds()) + ' UTC'}
-          split={comparisonSplit()} onSplit={setComparisonSplit} data={comparison.data}
-          onToggle={setComparisonOpen} chooseProject={chooseProject()} error={comparison.error ?? projects.error}
-          onRetry={projects.error ? projects.reload : comparison.status === 400 ? undefined : comparison.reload}
-          labLink={<a href="/lab" class="lab-link" onClick={event => {
-            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            event.preventDefault();
-            go('/lab', { retainSource: true, opener: event.currentTarget });
-          }}>Controlled comparisons in Lab</a>} />
-      </DetailSection>
     </article>
   );
 }
