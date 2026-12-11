@@ -547,20 +547,29 @@ func recoveryControlReadyWithCache(q *Request, t db.Task, latest db.TaskAcceptan
 			return fail(409, "A task lifecycle wake is pending")
 		}
 	}
+	var priorInstall bool
 	if kind != prCIRecovery {
 		_, pr, hasProof, err := cache.loadProof(q, t)
 		if err != nil {
 			return err
 		}
 		if hasProof && gitLabMerge(pr) && pr.Stage == string(contract.DeliveryStageInstalling) {
-			return errRecoveryDeliveryPending
+			if action == "complete_with_gap" {
+				_, _, priorInstall, err = retainedTaskInstallation(q, t, cache)
+				if err != nil {
+					return err
+				}
+			}
+			if !priorInstall {
+				return errRecoveryDeliveryPending
+			}
 		}
 	}
 	if action != "offer" && kind != prCIRecovery {
 		stage, err := retainedRecoveryActionStageWithCache(q, t, action, cache)
 		if err != nil {
 			return err
-		} else if taskDeliveryPending(stage) ||
+		} else if taskDeliveryPending(stage) && !(priorInstall && stage == contract.DeliveryStageInstalling) ||
 			((action == "retry" || action == "fail") && openRecoveryDeliveryStage(stage) &&
 				!(action == "retry" && operatorRetry && failedRecoveryDeliveryStage(stage))) {
 			return errRecoveryDeliveryPending

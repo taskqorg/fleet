@@ -673,31 +673,29 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		if err != nil {
 			return "", time.Time{}, err
 		}
-		if taskDeliveryInstalled(pr) {
-			disposition, due, err := decideDeliveredTask(q, now, t, e, proof, pr, latest, bindingFailure)
-			if err != nil || !due.IsZero() || reply || deref(proof.ProjectID) != deref(t.ProjectID) {
-				return disposition, due, err
-			}
-			if !lease.IsZero() {
-				done, err := tryInstalledDisposition(q, t, deliveredGap{delivery: pr, kind: gapRecoveryLease,
-					detail: "The recovery lease expired after installation. " + disposition + "."})
-				if err != nil || done {
-					return "delivered with expired recovery lease gap", time.Time{}, err
+		if deref(proof.ProjectID) == deref(t.ProjectID) {
+			switch {
+			case taskDeliveryInstalled(pr):
+				disposition, due, err := decideDeliveredTask(q, now, t, e, proof, pr, latest, bindingFailure)
+				if err != nil || !due.IsZero() || reply {
+					return disposition, due, err
 				}
-			} else {
-				current, err := taskLoad(q, t.ID)
+				// Result recovery follows verification. Binding failures are the
+				// exception, and still cannot cut short a registered recheck.
+				if registeredLiveCheck(t) != nil ||
+					(disposition != "delivery requires recovery" && disposition != "native binding recovery") {
+					return disposition, due, nil
+				}
+				return settleInstalledRecoveryLease(q, now, t, recovery, latest, pr, disposition)
+			case gitLabMerge(pr) && pr.Stage == string(contract.DeliveryStageInstalling) && !reply && registeredLiveCheck(t) == nil:
+				retained, err := retainedDelivery(proof)
 				if err != nil {
 					return "", time.Time{}, err
 				}
-				if taskCanReviewResult(current) && deref(current.WaitReason) != deliveredResult {
-					due = recoveryLeaseDeadline(current, recovery, latest)
-					if !due.After(now) && !due.IsZero() {
-						// The task entered its result wait on this reducer pass.
-						due = now.Add(time.Second)
-					}
+				if taskDeliveryInstalled(retained) {
+					return settleInstalledRecoveryLease(q, now, t, recovery, latest, retained, "the retained installation predates the current GitLab deployment policy")
 				}
 			}
-			return disposition, due, nil
 		}
 	}
 	if reply && lease.IsZero() {
@@ -889,6 +887,23 @@ func expiredRecoveryLease(now time.Time, t db.Task, r db.TaskRecovery, latest db
 		return deadline
 	}
 	return time.Time{}
+}
+
+func settleInstalledRecoveryLease(q *Request, now time.Time, t db.Task, recovery db.TaskRecovery, latest db.TaskAcceptanceExecutionRow, pr deliveryMergedPR, reason string) (string, time.Time, error) {
+	current, err := taskLoad(q, t.ID)
+	if err != nil || !taskCanReviewResult(current) || deref(current.WaitReason) == deliveredResult {
+		return reason, time.Time{}, err
+	}
+	deadline := recoveryLeaseDeadline(current, recovery, latest)
+	if deadline.IsZero() || deadline.After(now) {
+		return reason, deadline, nil
+	}
+	done, err := tryInstalledDisposition(q, current, deliveredGap{delivery: pr, kind: gapRecoveryLease,
+		detail: "The recovery lease expired with a retained installation. Remaining issue: " + reason + "."})
+	if err != nil || done {
+		return "delivered with expired recovery lease gap", time.Time{}, err
+	}
+	return reason, time.Time{}, nil
 }
 
 func settleExpiredRecovery(q *Request, now, deadline time.Time, t db.Task, latest db.TaskAcceptanceExecutionRow, reason string) (string, time.Time, error) {

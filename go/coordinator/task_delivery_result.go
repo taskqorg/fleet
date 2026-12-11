@@ -1694,7 +1694,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if err != nil {
 		return "", time.Time{}, err
 	}
-	nativeInstalled, installed := deliveryCheckInstallation(pr)
+	_, installed := deliveryCheckInstallation(pr)
 	superseded, err := q.db().TaskDeliveryVerificationSuperseded(q.ctx(), db.TaskDeliveryVerificationSupersededParams{
 		VerificationKey: key, Attempt: int32(len(attempts) + 1),
 	})
@@ -1738,19 +1738,7 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		}
 	}
 	windowEnd, exhausted := deliveryCheckBudget(now, installed, attempts)
-	if installed && taskDeliveryInstalled(pr) {
-		run, err := checkMissingFixture(q, t, key, attempts)
-		if err != nil {
-			return "", time.Time{}, err
-		}
-		if run != nil {
-			done, err := tryInstalledDisposition(q, t, missingFixtureDisposition(pr, requirement, key, run))
-			if err != nil || done {
-				return "delivered with verification gap", time.Time{}, err
-			}
-		}
-	}
-	if exhausted && installed && nativeInstalled {
+	if exhausted && installed {
 		// Replay fences still prevent new turns. Settlement uses only retained
 		// installation and check reports.
 		completed, err := autoCompleteDeliveredWithGap(q, t, pr, requirement, key, policy, attempts)

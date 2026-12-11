@@ -15,20 +15,22 @@ import (
 )
 
 type deliveredGap struct {
-	delivery deliveryMergedPR
-	result   taskAcceptanceResult
-	check    string
-	key      string
-	runID    string
-	gap      contract.LiveCheckGap
-	detail   string
-	kind     string
+	delivery   deliveryMergedPR
+	result     taskAcceptanceResult
+	check      string
+	key        string
+	runID      string
+	gap        contract.LiveCheckGap
+	detail     string
+	kind       string
+	autoAccept bool
 }
 
 const (
 	gapRequiredOriginal  = "required_original"
 	gapRecoveryLease     = "expired_recovery_lease"
 	gapHistoricalFailure = "historical_failure"
+	gapCheckNotAdmitted  = "live_check_not_admitted"
 )
 
 func retainedTaskInstallation(q *Request, t db.Task, cache *recoveryReadinessCache) (db.TaskDeliveryResult, deliveryMergedPR, bool, error) {
@@ -131,8 +133,23 @@ func missingFixtureDisposition(pr deliveryMergedPR, check, key string, run *agen
 }
 
 func completeDeliveredWithGap(q *Request, t db.Task, plan deliveredGap) error {
-	if _, err := taskTransition(q, t.ID, "delivered_with_gap", plan.detail); err != nil {
-		return err
+	if plan.autoAccept {
+		// This is the existing automatic acceptance path. The ordinary result
+		// selection and acceptance policy have already qualified this result.
+		if _, err := settleTask(q, t.ID, ""); err != nil {
+			return err
+		}
+		if err := acceptTaskResult(q, t.ID, deliveryActor, plan.result.artifacts, acceptanceBasis{
+			delivery: &plan.delivery, policy: "installed delivery with a recorded verification gap",
+		}); err != nil {
+			return err
+		}
+		return recordDeliveredGap(q, t, plan)
+	}
+	if t.State == db.TaskStateFailed || gapAutoAcceptance(q, t) {
+		if _, err := taskTransition(q, t.ID, "delivered_with_gap", plan.detail); err != nil {
+			return err
+		}
 	}
 	return recordDeliveredGap(q, t, plan)
 }
@@ -176,6 +193,16 @@ func checkDeliveredImplementationReport(q *Request, t db.Task, pr deliveryMerged
 	return nil
 }
 
+func gapAutoAcceptance(q *Request, t db.Task) bool {
+	req, err := taskAcceptancePolicy(t)
+	return err == nil && gapAutoAcceptanceAllowed(t, req, deliveryPolicyForProject(q, deref(t.ProjectID)))
+}
+
+func gapAutoAcceptanceAllowed(t db.Task, req taskCompletionReq, policy deliveryProjectPolicy) bool {
+	return !taskRequiresHuman(t) && designImpactOf(t.CompletionRequirements) != "visual" &&
+		policy.autoAccept && (req.AutoAccept == nil || *req.AutoAccept)
+}
+
 func autoCompleteDeliveredWithGap(q *Request, t db.Task, pr deliveryMergedPR, check, key string, policy deliveryProjectPolicy, attempts []db.TaskDeliveryVerification) (bool, error) {
 	plan, err := planDeliveredGap(q, t, pr, check, key, policy, attempts, false)
 	var conflict *HTTPError
@@ -184,6 +211,18 @@ func autoCompleteDeliveredWithGap(q *Request, t db.Task, pr deliveryMergedPR, ch
 	}
 	if err != nil {
 		return false, err
+	}
+	native, _ := deliveryCheckInstallation(pr)
+	if !native && plan.gap != contract.LiveCheckGapMissingFixture {
+		return false, nil
+	}
+	if !plan.autoAccept {
+		if plan.gap != contract.LiveCheckGapMissingFixture {
+			return false, nil
+		}
+		// Retain the unavailable check while ordinary reconciliation can still
+		// route a later verified result to its authorized acceptor.
+		return true, recordDeliveredGap(q, t, plan)
 	}
 	err = completeDeliveredWithGap(q, t, plan)
 	return err == nil, err
@@ -250,8 +289,8 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 	if err != nil {
 		return none, err
 	}
-	if taskRequiresHuman(t) || designImpactOf(t.CompletionRequirements) == "visual" ||
-		!policy.autoAccept || req.AutoAccept != nil && !*req.AutoAccept {
+	autoAccept := gapAutoAcceptanceAllowed(t, req, policy)
+	if allowUnadmitted && !autoAccept {
 		return none, fail(409, "This result requires human acceptance")
 	}
 	if check == "" || registeredLiveCheck(t) != nil {
@@ -283,7 +322,7 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 		return none, fail(409, "A result is already awaiting acceptance")
 	}
 
-	plan := deliveredGap{delivery: pr, check: check, key: key}
+	plan := deliveredGap{delivery: pr, check: check, key: key, autoAccept: autoAccept}
 	ids := make([]string, 0, len(attempts))
 	for _, attempt := range attempts {
 		run, err := executionMaybe(q, attempt.ExecutionID)
@@ -302,11 +341,15 @@ func planDeliveredGap(q *Request, t db.Task, pr deliveryMergedPR, check, key str
 			return none, err
 		}
 		plan.runID, plan.gap, plan.detail = run.ID, *run.Report.LiveCheckGap, *run.Report.Summary
+		plan.kind = string(plan.gap)
 	}
 	if plan.gap == "" && !(allowUnadmitted && len(attempts) == 0) {
 		return none, fail(409, "No eligible evidence gap was recorded for the installed delivery")
 	}
 
+	if plan.kind == "" {
+		plan.kind = gapCheckNotAdmitted
+	}
 	allowAbandonedPublisher := minorUITask(t) && plan.gap == contract.LiveCheckGapMissingFixture && deliverySuppliesResult(t, pr)
 	if needsDesignSelection(t) || minorUITask(t) {
 		plan.result, err = visualPublishedResult(q, t, pr, !deliverySuppliesResult(t, pr), false, allowAbandonedPublisher)
@@ -387,6 +430,17 @@ func deliveredGapResult(q *Request, t db.Task, pr deliveryMergedPR) (taskAccepta
 
 func recordDeliveredGap(q *Request, t db.Task, plan deliveredGap) error {
 	pr := plan.delivery
+	open, err := q.db().ProblemOpenGet(q.ctx(), deliveryGapCause(t.ID))
+	if err == nil && jsonPathString(open.Data, "delivery.headSha") == pr.HeadSHA &&
+		jsonPathString(open.Data, "delivery.mergeSha") == pr.MergeSHA &&
+		jsonPathString(open.Data, "delivery.deliveredAt") == pr.DeliveredAt &&
+		jsonPathString(open.Data, "liveCheck") == plan.key &&
+		jsonPathString(open.Data, "gapKind") == plan.kind && jsonPathString(open.Data, "reason") == plan.detail {
+		return nil
+	}
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
 	installation := fmt.Sprintf("PR #%d was installed in %s.", pr.Number, pr.Release)
 	if pr.GitLab != nil {
 		installation = fmt.Sprintf("MR !%d was installed by pipeline %d.", pr.Number, pr.GitLab.Pipeline)
@@ -396,8 +450,8 @@ func recordDeliveredGap(q *Request, t db.Task, plan deliveredGap) error {
 		gap = plan.kind
 	}
 	problemID, err := problemRaiseID(q, "delivery-verification-gap", Problem{
-		Cause: deliveryGapCause(t.ID), ProjectID: deref(t.ProjectID),
-		Text: fmt.Sprintf("%s completed as delivered with a verification gap. %s Gap: %s\nReason: %s",
+		Cause: deliveryGapCause(t.ID), ProjectID: deref(t.ProjectID), RefreshText: true,
+		Text: fmt.Sprintf("%s was delivered with a verification gap. %s Gap: %s\nReason: %s",
 			firstString(deref(t.Code), t.Title), installation, gap, plan.detail),
 		Data: struct {
 			TaskID      string                `json:"taskId"`

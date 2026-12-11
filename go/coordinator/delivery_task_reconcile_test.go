@@ -250,6 +250,10 @@ func TestInstalledMinorUIWithMissingFixture(t *testing.T) {
 				if state != "completed" || !gap || decision || !refusalClosed || !slices.Equal(accepted, originals) {
 					t.Fatalf("task=%s gap=%t decision=%t refusal closed=%t originals=%v, want %v", state, gap, decision, refusalClosed, accepted, originals)
 				}
+			} else if name == "manual acceptance" {
+				if state != "waiting" || !gap || decision || len(accepted) != 0 {
+					t.Fatalf("human result state=%s gap=%t decision=%t accepted=%v", state, gap, decision, accepted)
+				}
 			} else if state == "completed" || gap || name == "owner decision" && !decision {
 				t.Fatalf("task=%s gap=%t decision=%t", state, gap, decision)
 			}
