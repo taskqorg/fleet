@@ -38,6 +38,7 @@ var defaultAnalyticsMeasures = []contract.AnalyticsMeasure{
 func init() {
 	op("analytics_query", analyticsQuery)
 	op("spend_summary", spendSummary)
+	op("spend_configurations", spendConfigurations)
 }
 
 // systemFilter: the condition that keeps project work (exclude, the default), adds Fleet's own background calls
@@ -1600,6 +1601,7 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (contract.SpendSu
 		ExcludeNull:    exclNull,
 		SystemMode:     sysMode,
 		GroupBy:        string(r.By),
+		IncludeDaily:   r.IncludeDaily != nil && *r.IncludeDaily,
 	})
 	if err != nil {
 		return out, fmt.Errorf("spend_summary: %w", err)
@@ -1632,6 +1634,12 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (contract.SpendSu
 		return out, err
 	}
 
+	var activity *contract.SpendOverviewActivity
+	daily := map[string]*contract.SpendOverviewDay{}
+	if r.IncludeDaily != nil && *r.IncludeDaily {
+		activity = &contract.SpendOverviewActivity{Days: []contract.SpendOverviewDay{}}
+	}
+
 	totalAcc := newSpendBucketAcc()
 	byDim := map[string]*spendBucketAcc{}
 	byPurposeAcc := map[string]*spendBucketAcc{}
@@ -1647,6 +1655,27 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (contract.SpendSu
 	}
 
 	for _, row := range summaryRows {
+		if activity != nil {
+			activity.AgentRuns += row.AgentRuns
+			activity.ToolCalls += row.ToolCalls
+			activity.UnpricedGeminiRuns += row.UnpricedGeminiRuns
+			if row.UnpricedGeminiTokenSamples > 0 {
+				if activity.UnpricedGeminiTokens == nil {
+					activity.UnpricedGeminiTokens = ptr(int64(0))
+				}
+				*activity.UnpricedGeminiTokens += row.UnpricedGeminiTokens
+			}
+			day := daily[row.DayKey]
+			if day == nil {
+				day = &contract.SpendOverviewDay{Key: row.DayKey}
+				daily[row.DayKey] = day
+			}
+			day.AgentRuns += row.AgentRuns
+			day.Unpriced += row.Unpriced
+			if deref(row.CostCurrency) == "USD" {
+				day.Usd += row.CostVal
+			}
+		}
 		if err := totalAcc.add(row); err != nil {
 			return out, err
 		}
@@ -1802,7 +1831,15 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (contract.SpendSu
 		}
 	}
 
+	if activity != nil {
+		for _, day := range daily {
+			activity.Days = append(activity.Days, *day)
+		}
+		sort.Slice(activity.Days, func(i, j int) bool { return activity.Days[i].Key < activity.Days[j].Key })
+	}
+
 	out = contract.SpendSummaryReply{
+		Activity:  activity,
 		By:        r.By,
 		Totals:    totals,
 		Rows:      rows,

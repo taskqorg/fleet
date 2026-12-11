@@ -20,6 +20,7 @@
   .ft-label, .ft-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); }
   .ft-label { font-size: var(--font-size-sm); }
   .ft-sub { font-size: var(--font-size-xs); }
+  .ft-sub-wrap { white-space: normal; }
   .ft-value { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: var(--font-size-2xl); font-weight: var(--font-weight-bold); line-height: 1.25; }
   .ft-value .of, .ft-of { font-weight: var(--font-weight-regular); }
   .ftile[data-state=alert] :is(.ft-value, .ft-sub) { color: var(--danger-fg); }
@@ -31,6 +32,11 @@
   .spark i.alert { background: var(--danger-fg); }
   .spark i.after { background: var(--success-fg); }
   .spark i.mark { box-shadow: -3px 0 0 -1px var(--fg-muted); }
+
+  /* Use the full tile width for long trends so daily bars remain distinct at 1×. */
+  .sys-figures .ft-in:has(.spark > :nth-child(31)) { grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+  .sys-figures .spark:has(> :nth-child(31)) { gap: 1px; }
+  .sys-figures .spark:has(> :nth-child(31)) > i { flex: 1 1 0; min-width: 0; }
 
   .gauge { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-xs); white-space: nowrap; }
   .g-label { color: var(--fg-muted); }

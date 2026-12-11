@@ -11,7 +11,7 @@ import {
   AgeChip, Button, CatalogueTree, ContextMenu, DetailHead, DetailSection, Empty, EntityCode, ErrorBanner, Fact, FactCount, HostBand,
   KvRow, ListDetail, Num, OfflineMarker, ProblemRow, QuestionCard, RowFacts, SearchField, ShellActions, ShellStatus, Skeleton, StateBadge,
   actions, copyText, duration, harnesses, matchSearch, money, sandboxWriteText,
-  type CatalogueTreeNode, type CostFigureLike, type GaugeProps, type SandboxProof, type WorkerSlotProps, type VirtualListHandle,
+  type CatalogueTreeNode, type GaugeProps, type SandboxProof, type WorkerSlotProps, type VirtualListHandle,
   timeOf,
   useTick,
 } from '../../../packages/ui/src/index.ts';
@@ -25,7 +25,7 @@ import { Limits } from './limits.tsx';
 import { AccountDetail, accountHarness, accountName, nearLimit, tightest, useAccountLimits } from './accounts.tsx';
 import { KeyDetail, KeysIdle, connectionScope, normalizeConnections, person } from './keys.tsx';
 import { Runners } from './runners.tsx';
-import { Spend, spendRequest, usdOf } from './spend.tsx';
+import { Spend, listPriceValue, paidSpend, spendRequest } from './spend.tsx';
 import { Humans } from './humans.tsx';
 import { Access } from './access.tsx';
 import { AgentGaps } from './agent-gaps.tsx';
@@ -316,7 +316,8 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
         href: `/humans/${encodeURIComponent(p.email)}`, searchText: p.email,
       })),
     ];
-    const spendToday = today.data ? usdOf(today.data.totals.cost as CostFigureLike[]) : null;
+    const spendCost = today.data?.totals.cost ?? [];
+    const spendToday = listPriceValue(spendCost).value;
 
     return [
       // Problems (board drafts/anomaly-routing): every open problem with its owner bot; a root without children.
@@ -333,7 +334,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
       { id: NAV_RUNNERS_ID, label: 'Runners', icon: 'play', root: true, href: '/runners', searchText: 'runners executions ci' },
       { id: 'nav:balancing', label: 'Balancing', icon: 'sliders-horizontal', root: true, href: '/system/balancing' },
       { id: NAV_SPEND_ID, label: 'Spend', icon: 'chart-no-axes-column', root: true, href: '/spend', searchText: 'spend cost money',
-        right: spendToday != null ? <Fact tip="Spend today (UTC)"><span class="muted">{money(spendToday).text} today</span></Fact> : undefined },
+        right: spendToday != null ? <Fact tip={`Spend today (UTC) · ${paidSpend(spendCost)}`}><span class="muted">≈ {money(spendToday).text} at list price</span></Fact> : undefined },
       ...(me.data?.owner || me.data?.managesPeople ? [{ id: ROOT_PEOPLE_ID, label: 'People', icon: 'shield' as const, defaultCollapsed: true, href: '/humans', children: personLeaves }] : []),
     ];
   });

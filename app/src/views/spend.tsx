@@ -1,13 +1,13 @@
 // Spend breakdown and efficiency ("What it bought") screen (FLT-7, docs/designs/fleet-analytics.md).
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from 'solid-js';
+import { For, Match, Show, Switch, createMemo, createSignal } from 'solid-js';
 import {
   Button, Choice, ConfigurationComparison, CostFigures, DataTable, DetailSection, Empty, EntityCode, ErrorBanner, FigureTile, GroupControl, KvRow, Num,
-  ShareBar, ShellStatus, OfflineMarker, Skeleton, SortColHead, count, measured, money, percent,
+  ShareBar, ShellStatus, OfflineMarker, Skeleton, SortColHead, count, measured, money, percent, plural,
   type CostFigureLike, type DataTone,
 } from '../../../packages/ui/src/index.ts';
 import { accessGeneration } from '../access.ts';
 import { scopeIds, prefsRead } from '../prefs.ts';
-import { useOp } from '../store.ts';
+import { canonical, useOp } from '../store.ts';
 import { useLocation } from '../router.ts';
 import type { Ops } from '../api.ts';
 import type { SpendConfigurationSplit, SpendGroupBy, SpendRow } from '../../../contracts/generated/ops.ts';
@@ -61,6 +61,24 @@ function shareAmount(cost: readonly CostFigureLike[], basis: ShareBasis): number
     if (figure.value != null && matchesShareBasis(figure, basis)) amount = (amount ?? 0) + figure.value;
   }
   return amount;
+}
+
+export function listPriceValue(cost: readonly CostFigureLike[]) {
+  return {
+    value: cost.some(c => matchesShareBasis(c, 'billed') && c.value != null
+      || matchesShareBasis(c, 'subscription') && c.value != null) ? usdOf(cost) : null,
+    basis: 'estimated' as const,
+    reason: 'No priced USD usage',
+  };
+}
+
+export function paidSpend(cost: readonly CostFigureLike[]): string {
+  const billed = shareAmount(cost, 'billed');
+  return `API billed ${billed == null ? 'unavailable' : money(billed).text} · subscriptions, flat`;
+}
+
+export function partialTaskCost(cost: readonly CostFigureLike[]): string | undefined {
+  return cost.some(c => c.basis === 'unavailable' || c.value == null || c.currency !== 'USD') ? 'Partial pricing' : undefined;
 }
 
 function shareText(share: number): string {
@@ -146,9 +164,8 @@ function measureNum(totals: Ops['spend_summary']['reply']['totals']['measures'] 
   return m && typeof m.value === 'number' ? m.value : 0;
 }
 
-/** The spend_summary request Spend sends for a window, in the person's focus (System's idle figures send the same, so
- *  they share one read with Spend). */
-export function spendRequest(days: number, by: SpendGroupBy = 'purpose'): Ops['spend_summary']['request'] {
+/** A Spend read in the person's focus. */
+export function spendRequest(days: number, by: SpendGroupBy = 'purpose'): Ops['spend_summary']['request'] & { window: ReturnType<typeof windowBounds> } {
   const sc = scopeIds();
   const sp = sc.projectIds?.length === 1 && sc.projectIds[0] !== '-' ? sc.projectIds[0] : undefined;
   return {
@@ -156,7 +173,7 @@ export function spendRequest(days: number, by: SpendGroupBy = 'purpose'): Ops['s
     ...(sp ? { projectId: sp } : {
       ...(sc.projectIds?.length ? { projectIds: sc.projectIds } : {}),
       ...(sc.excludeProjectIds?.length ? { excludeProjectIds: sc.excludeProjectIds } : {}),
-    } as unknown as Partial<Ops['spend_summary']['request']>),
+    }),
   };
 }
 
@@ -166,23 +183,18 @@ export function Spend() {
   const [comparisonDays, setComparisonDays] = createSignal('7');
   const [comparisonSplit, setComparisonSplit] = createSignal<SpendConfigurationSplit>('none');
   const [selectedProject, setSelectedProject] = createSignal<string | null>();
-  const projects = useOp('project_list', {});
+  const [comparisonOpen, setComparisonOpen] = createSignal(false);
+  const projects = useOp('project_list', () => comparisonOpen() ? {} : null);
   const [by, setBy] = createSignal<SpendGroupBy>('purpose');
   const [sortCol, setSortCol] = createSignal<SortCol>('usd');
   const [sortDir, setSortDir] = createSignal<'ascending' | 'descending'>('descending');
-  const [multiSupported, setMultiSupported] = createSignal(true, { ownedWrite: true });
 
-  const bounds = createMemo(() => windowBounds(Number(days()) || 30));
-  const periodDates = createMemo(() => includedDates(bounds()));
+
   const comparisonBounds = createMemo(() => windowBounds(Number(comparisonDays())));
   const scope = createMemo(() => scopeIds());
   const singleProject = createMemo(() => {
     const sc = scope();
     return sc.projectIds?.length === 1 && sc.projectIds[0] !== '-' ? sc.projectIds[0] : undefined;
-  });
-  const hasMultiScope = createMemo(() => {
-    const sc = scope();
-    return !singleProject() && !!(sc.projectIds?.length || sc.excludeProjectIds?.length);
   });
   const comparisonProjects = createMemo(() => {
     const { projectIds, excludeProjectIds } = scope();
@@ -197,53 +209,27 @@ export function Spend() {
     const preferred = singleProject() ?? 'fleet';
     return available.find(p => p.id === preferred)?.id ?? null;
   });
-  const req = createMemo<Ops['spend_summary']['request']>(() => {
-    const sc = scope();
-    const sp = singleProject();
-    const extraScope = {
-      ...(sc.projectIds?.length ? { projectIds: sc.projectIds } : {}),
-      ...(sc.excludeProjectIds?.length ? { excludeProjectIds: sc.excludeProjectIds } : {}),
-    };
-    return {
-      window: bounds(),
-      by: by(),
-      ...(sp
-        ? { projectId: sp }
-        : multiSupported() && hasMultiScope()
-          ? (extraScope as unknown as Partial<Ops['spend_summary']['request']>)
-          : {}),
-    };
-  });
+  const req = createMemo(() => ({ ...spendRequest(Number(days()), by()), includeDaily: true }));
+  const periodDates = () => includedDates(req().window);
 
-  const summary = useOp('spend_summary', () => {
-    if (!prefsRead.value) return null;
-    const projectId = comparisonProject();
-    return projectId ? {
-      ...req(),
-      configuration: { projectId, split: comparisonSplit(), window: comparisonBounds() },
-    } : req();
+  const summary = useOp('spend_summary', () => prefsRead.value ? req() : null, { quiet: 30_000, revalidate: true });
+  const chooseProject = () => !!projects.data && selectedProject() === undefined && comparisonProject() == null;
+  const comparison = useOp('spend_configurations', () => {
+    if (!comparisonOpen() || !prefsRead.value || (!projects.data && selectedProject() === undefined) || chooseProject()) return null;
+    return { projectId: comparisonProject() ?? '-', split: comparisonSplit(), window: comparisonBounds() };
   }, { quiet: 30_000 });
-  // The comparison controls update the same read. Keep the surrounding Spend
-  // figures mounted while that request is pending within the same scope.
+  const requestScope = createMemo(() => canonical(scope()));
   const overview = createMemo((previous?: {
-    generation: number; request: Ops['spend_summary']['request']; data: Ops['spend_summary']['reply'] | null;
-  }) => {
+    generation: number; scope: string; window: ReturnType<typeof windowBounds>; data: Ops['spend_summary']['reply'];
+  } | null) => {
     const generation = accessGeneration();
-    const request = req();
-    return { generation, request,
-      data: summary.data ?? (previous?.generation === generation && previous.request === request ? previous.data : null),
-    };
+    const scope = requestScope();
+    const data = summary.data;
+    if (data) return { generation, scope, window: req().window, data };
+    return previous?.generation === generation && previous.scope === scope ? previous : null;
   });
-  const overviewData = () => overview().data;
-
-  createEffect(
-    () => [hasMultiScope(), multiSupported(), summary.status, summary.error] as const,
-    ([hms, ms, status, error]) => {
-      if (hms && ms && status === 400 && error && /unknown field/i.test(error)) {
-        setMultiSupported(false);
-      }
-    },
-  );
+  const overviewData = () => overview()?.data;
+  const shownBy = () => overviewData()?.by ?? by();
 
   const toggleSort = (col: SortCol) => {
     if (sortCol() === col) setSortDir(d => (d === 'ascending' ? 'descending' : 'ascending'));
@@ -281,16 +267,27 @@ export function Spend() {
     );
   });
   const measures = () => overviewData()?.totals.measures;
-  const totalRuns = createMemo(() => measureNum(measures(), 'executions'));
   const totalFailed = createMemo(() => measureNum(measures(), 'failed'));
   const totalTokens = createMemo(() => measureNum(measures(), 'tokens_input') + measureNum(measures(), 'tokens_output'));
   const totalUnpriced = createMemo(() => overviewData()?.rows.reduce((s, r) => s + r.unpriced, 0) ?? 0);
-  // One bar per day of the period (spend_summary by day, canvas board/screens/system.bl state 3); Tasks done has no daily read.
-  const daily = useOp('spend_summary', () => (prefsRead.value ? spendRequest(Number(days()) || 30, 'day') : null), { quiet: 30_000 });
-  const n = () => Number(days()) || 30;
-  const costByDay = createMemo(() => dailySeries(daily.data, n(), r => usdOf(r.cost as CostFigureLike[])));
-  const runsByDay = createMemo(() => dailySeries(daily.data, n(), r => r.runs));
-  const unpricedByDay = createMemo(() => dailySeries(daily.data, n(), r => r.unpriced));
+  const activity = () => overviewData()?.activity;
+  const geminiUsage = () => {
+    const usage = activity();
+    return usage && usage.unpricedGeminiRuns > 0 ? usage : null;
+  };
+  const shownDays = () => {
+    const window = overview()?.window;
+    return window ? (Date.parse(window.to) - Date.parse(window.from)) / 86_400_000 : 0;
+  };
+  const byDay = createMemo(() => {
+    const window = overview()?.window;
+    if (!window || !activity()) return [];
+    const days = new Map(activity()?.days.map(day => [day.key, day]));
+    return Array.from({ length: shownDays() }, (_, i) => {
+      const key = new Date(Date.parse(window.from) + i * 86_400_000).toISOString().slice(0, 10);
+      return days.get(key);
+    });
+  });
 
   return (
     <article class="detail stack" aria-label="Spend">
@@ -305,28 +302,37 @@ export function Spend() {
 
       <Show when={summary.error}>{err => <ErrorBanner text={err()} onRetry={summary.reload} />}</Show>
       <Show when={!overviewData() && !summary.error}><Skeleton rows={6} /></Show>
+      <Show when={overviewData() && !summary.data && !summary.error}>
+        <p class="small-note" role="status">Updating spend…</p>
+      </Show>
 
       <Show when={overviewData()} keyed>
         {data => (
           <DetailSection title="Total spend">
             {/* Period and total first (spend.md; canvas board/screens/system.bl state 3): figures, then the breakdown. */}
             <div class="sys-figures">
-              <FigureTile label={`Total, ${days() === '1' ? 'UTC day' : `${days()} days`}`} kind="money" value={{ value: usdOf(totalCost()), basis: 'measured' }}
-                sub={[shareAmount(totalCost(), 'billed') != null ? `billed ${money(shareAmount(totalCost(), 'billed')!).text}` : '', shareAmount(totalCost(), 'subscription') != null ? `subscription value ${money(shareAmount(totalCost(), 'subscription')!).text}` : ''].filter(Boolean).join(' · ') || undefined}
-                trend={costByDay()} trendLabel={`Spend by day, last ${n()} days`} />
-              <FigureTile label="Runs" value={{ value: totalRuns(), basis: 'measured' }} sub={totalFailed() ? `${count(totalFailed()).text} failed · ${count(totalTokens()).text} tokens` : `${count(totalTokens()).text} tokens`}
-                trend={runsByDay()} trendLabel={`Runs by day, last ${n()} days`} />
+              <FigureTile label={`Total, ${shownDays() === 1 ? 'UTC day' : `${shownDays()} days`}`} kind="money"
+                value={listPriceValue(totalCost())} suffix="at list price" sub={paidSpend(totalCost())}
+                trend={byDay().map(d => d?.usd ?? 0)} trendLabel={`Spend by day, last ${shownDays()} days`} />
+              <FigureTile label="Runs" value={{ value: activity()?.agentRuns ?? null, basis: activity() ? 'measured' : 'unavailable' }}
+                sub={activity() ? `${plural(activity()!.toolCalls, 'tool call')} · ${plural(totalFailed(), 'failed execution')} · ${count(totalTokens()).text} tokens` : undefined}
+                trend={byDay().map(d => d?.agentRuns ?? 0)} trendLabel={`Runs by day, last ${shownDays()} days`} />
               <FigureTile label="Tasks done" value={{ value: data.bought.completedTasks, basis: 'measured' }}
-                sub={data.bought.completedTasks ? `${money(usdOf(data.bought.taskCost as CostFigureLike[]) / data.bought.completedTasks).text} each` : undefined}
+                sub={data.bought.completedTasks && listPriceValue(data.bought.taskCost).value != null
+                  ? `${money(usdOf(data.bought.taskCost) / data.bought.completedTasks).text} each${partialTaskCost(data.bought.taskCost) ? ' (partial)' : ''}` : undefined}
                 trend={[]} trendLabel="Tasks done by day" />
               <Show when={totalUnpriced() > 0}>
-                <FigureTile label="Unpriced usage" value={{ value: totalUnpriced(), basis: 'measured' }} sub="no price entry" alert trend={unpricedByDay()} trendLabel={`Unpriced usage by day, last ${n()} days`} />
+                <FigureTile label="Unpriced usage" value={{ value: totalUnpriced(), basis: 'measured' }} sub="pricing gaps" alert
+                  trend={byDay().map(d => d?.unpriced ?? 0)} trendLabel={`Unpriced usage by day, last ${shownDays()} days`} />
               </Show>
             </div>
-            <p class="small-note">Amounts marked ≈ are estimates, including subscription list-price equivalents: <CostFigures cost={totalCost()} empty="no priced usage" /></p>
             <Show when={totalUnpriced() > 0}>
-              <p class="small-note">Unpriced usage is excluded from dollar figures because a usage amount or price entry is missing.</p>
+              <p class="small-note">Dollar figures cover usage with a recorded amount and price.</p>
             </Show>
+            <Show when={geminiUsage()}>{usage =>
+              <p class="small-note">{`Unpriced Gemini or Antigravity usage includes ${plural(usage().unpricedGeminiRuns, 'run')} and ${usage().unpricedGeminiTokens == null
+                ? 'an unknown token count' : `${count(usage().unpricedGeminiTokens!).text} observed tokens`}.`}</p>
+            }</Show>
             <Show when={data.hidden > 0}>
               <KvRow icon="shield" label="Outside access scope" meta="Leaf executions excluded by project access" value={<span class="mono">{count(data.hidden).text} hidden</span>} />
             </Show>
@@ -348,16 +354,16 @@ export function Spend() {
                 <p class="small-note">Refunds and other negative adjustments reduce the {b.label} total. Positive shares can add up to more than 100%.</p>
               )}
             </For>
-            <Show when={by() === 'category' && data.rows.some(r => r.key === 'unknown')}>
+            <Show when={shownBy() === 'category' && data.rows.some(r => r.key === 'unknown')}>
               <p class="small-note">Unknown category means no category is recorded for this usage.</p>
             </Show>
             <section class="panel">
               <Show when={sortedRows().length > 0} fallback={<Empty text="No execution activity in this window." />}>
                 <DataTable
-                  label={`Spend breakdown by ${by()}`}
+                  label={`Spend breakdown by ${shownBy()}`}
                   head={
                     <tr>
-                      <SortColHead label={GROUP_OPTIONS.find(([id]) => id === by())?.[1] ?? by()} active={sortCol() === 'label'} dir={sortDir()} onSort={() => toggleSort('label')} />
+                      <SortColHead label={GROUP_OPTIONS.find(([id]) => id === shownBy())?.[1] ?? shownBy()} active={sortCol() === 'label'} dir={sortDir()} onSort={() => toggleSort('label')} />
                       <SortColHead label="Cost" active={sortCol() === 'usd'} dir={sortDir()} numeric onSort={() => toggleSort('usd')} />
                       <For each={shareBases()}>{b => <th scope="col" class="num">{b.label} share</th>}</For>
                       <SortColHead label="Runs" active={sortCol() === 'runs'} dir={sortDir()} numeric onSort={() => toggleSort('runs')} />
@@ -370,12 +376,12 @@ export function Spend() {
                   <For each={sortedRows()}>
                     {r => {
                       const cost = r.cost as CostFigureLike[];
-                      const label = () => (by() === 'purpose' ? PURPOSE_LABELS[r.key] ?? r.label : by() === 'category' && r.key === 'unknown' ? 'Unknown category' : r.label);
+                      const label = () => (shownBy() === 'purpose' ? PURPOSE_LABELS[r.key] ?? r.label : shownBy() === 'category' && r.key === 'unknown' ? 'Unknown category' : r.label);
                       return (
                         <tr>
                           <th scope="row">
                             <Show
-                              when={by() === 'project' && r.key && r.key !== 'unknown' && r.key !== '-'}
+                              when={shownBy() === 'project' && r.key && r.key !== 'unknown' && r.key !== '-'}
                               fallback={label()}
                             >
                               <EntityCode code={r.label || r.key} id={r.key} kind="project" />
@@ -520,7 +526,7 @@ export function Spend() {
                             />
                           }
                         >
-                          <td data-label="Cost / task" class="num"><Num m={{ value: p.costPerTaskUsd!, basis: 'estimated', currency: 'USD' }} kind="money" /></td>
+                          <td data-label="Cost / task" class="num"><Num m={{ value: p.costPerTaskUsd!, basis: 'estimated', currency: 'USD', partial: partialTaskCost(p.taskCost) }} kind="money" />{partialTaskCost(p.taskCost) ? ' (partial)' : ''}</td>
                         </Show>
                         <td data-label="Unpriced" class="num">
                           <Show when={p.unpriced > 0} fallback="">
@@ -535,8 +541,9 @@ export function Spend() {
         </>}</Show>
         <ConfigurationComparison projects={comparisonProjects()} project={comparisonProject()} onProject={setSelectedProject}
           periods={WINDOWS} period={comparisonDays()} onPeriod={setComparisonDays} dates={includedDates(comparisonBounds()) + ' UTC'}
-          split={comparisonSplit()} onSplit={setComparisonSplit} data={summary.data?.configurationComparison ?? null}
-          failed={!!summary.error}
+          split={comparisonSplit()} onSplit={setComparisonSplit} data={comparison.data}
+          onToggle={setComparisonOpen} chooseProject={chooseProject()} error={comparison.error ?? projects.error}
+          onRetry={projects.error ? projects.reload : comparison.status === 400 ? undefined : comparison.reload}
           labLink={<a href="/lab" class="lab-link" onClick={event => {
             if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
             event.preventDefault();

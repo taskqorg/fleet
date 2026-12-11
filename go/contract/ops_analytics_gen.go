@@ -810,6 +810,25 @@ func (v SpendConfigurationSplit) Valid() bool {
 	return false
 }
 
+type SpendConfigurationsReply = SpendConfigurationComparison
+
+type SpendConfigurationsRequest struct {
+	ProjectId string                  `json:"projectId"`
+	Split     SpendConfigurationSplit `json:"split"`
+	Window    AnalyticsWindow         `json:"window"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SpendConfigurationsRequest) Validate() error {
+	if err := Check(&v.Split, "split"); err != nil {
+		return err
+	}
+	if err := Check(&v.Window, "window"); err != nil {
+		return err
+	}
+	return nil
+}
+
 type SpendGroupBy string
 
 const (
@@ -834,6 +853,39 @@ func (v SpendGroupBy) Valid() bool {
 		}
 	}
 	return false
+}
+
+type SpendOverviewActivity struct {
+	AgentRuns            int64              `json:"agentRuns"`
+	Days                 []SpendOverviewDay `json:"days"`
+	ToolCalls            int64              `json:"toolCalls"`
+	UnpricedGeminiRuns   int64              `json:"unpricedGeminiRuns"`
+	UnpricedGeminiTokens *int64             `json:"unpricedGeminiTokens"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SpendOverviewActivity) Validate() error {
+	if v.Days == nil {
+		return Missing("days")
+	}
+	for i := range v.Days {
+		if err := Check(&v.Days[i], "days"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type SpendOverviewDay struct {
+	AgentRuns int64   `json:"agentRuns"`
+	Key       string  `json:"key"`
+	Unpriced  int64   `json:"unpriced"`
+	Usd       float64 `json:"usd"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SpendOverviewDay) Validate() error {
+	return nil
 }
 
 type SpendRow struct {
@@ -862,6 +914,7 @@ func (v *SpendRow) Validate() error {
 }
 
 type SpendSummaryReply struct {
+	Activity                *SpendOverviewActivity        `json:"activity,omitempty"`
 	Bought                  SpendBought                   `json:"bought"`
 	By                      SpendGroupBy                  `json:"by"`
 	ByPurpose               []SpendRow                    `json:"byPurpose"`
@@ -874,6 +927,11 @@ type SpendSummaryReply struct {
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *SpendSummaryReply) Validate() error {
+	if v.Activity != nil {
+		if err := Check(v.Activity, "activity"); err != nil {
+			return err
+		}
+	}
 	if err := Check(&v.Bought, "bought"); err != nil {
 		return err
 	}
@@ -911,6 +969,7 @@ type SpendSummaryRequest struct {
 	By                SpendGroupBy               `json:"by"`
 	Configuration     *SpendConfigurationRequest `json:"configuration,omitempty"`
 	ExcludeProjectIds []string                   `json:"excludeProjectIds,omitempty"`
+	IncludeDaily      *bool                      `json:"includeDaily,omitempty"`
 	ProjectId         *string                    `json:"projectId,omitempty"`
 	ProjectIds        []string                   `json:"projectIds,omitempty"`
 	System            *SystemActivity            `json:"system,omitempty"`
@@ -1363,7 +1422,8 @@ func init() {
 		"analytics_query":        {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "bound:focus", Description: "Aggregate usage and outcome analytics: window, dimensions, measures, filters, optional projectId and system rows", InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"dimensions\":{\"items\":{\"enum\":[\"day\",\"hour\",\"week\",\"project\",\"kind\",\"parent\",\"pipeline\",\"pipeline_revision\",\"step\",\"profile_id\",\"profile_revision\",\"harness\",\"model\",\"provider\",\"account\",\"host\",\"connection\",\"experiment\",\"variant\",\"app\",\"state\",\"outcome\",\"person\",\"purpose\",\"category\",\"bot\",\"trigger\",\"quiet\"],\"type\":\"string\"},\"type\":\"array\"},\"filters\":{\"additionalProperties\":false,\"properties\":{\"account\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"app\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"bot\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"category\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"connection\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"experiment\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"harness\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"host\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"kind\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"model\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"outcome\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"parent\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"person\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"pipeline\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"pipeline_revision\":{\"items\":{},\"type\":\"array\"},\"profile_id\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"profile_revision\":{\"items\":{},\"type\":\"array\"},\"project\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"provider\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"purpose\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"quiet\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"state\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"step\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"trigger\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"variant\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"},\"measures\":{\"items\":{\"enum\":[\"executions\",\"count\",\"failed\",\"tokens_input\",\"tokens_output\",\"tokens_cache_read\",\"tokens_cache_write\",\"tokens_reasoning\",\"wall_ms\",\"wall_ms_p50\",\"wall_ms_p95\",\"active_ms\",\"api_ms\",\"cpu_ms\",\"peak_memory_bytes\",\"calls\",\"credits\",\"cost\"],\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"system\":{\"$comment\":\"Fleet's own background calls (execution systemActor set, such as the coordinator's GitHub and Bugsink reads): exclude leaves them out, include adds them, only keeps them alone. Unset is exclude, or include when the request names a parent (executions_list parentExecutionId, analytics_query filters.parent); a connection's full usage is system include (docs/designs/fleet-analytics.md, System activity).\",\"enum\":[\"exclude\",\"include\",\"only\"],\"type\":\"string\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"required\":[\"window\"],\"type\":\"object\"}")},
 		"analytics_work_report":  {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Daily agent work report, the first read for where agent resources went and what was wasted: for a window (default the last 24 hours) and the window before it, totals of agent runs (sessions, tokens, wall hours, cost with its basis, failed and cancelled share), unit economics (merged pull requests, completed tasks, cost per each, spend by current task state), cost and runs by project, profile, bot, model and host, the top sessions by cost, waste signals with count and cost (failed launches by normalized problem, small bot runs, context weight, several sessions on one task, question churn, stuck runs, queue wait by message source) and delivery times. Thresholds are request parameters with defaults; notes names every figure that is not recorded.", Changes: []string{"execution", "task", "question", "session", "delivery"}, InputSchema: json.RawMessage("{\"properties\":{\"hours\":{\"$comment\":\"The window's length; default 24. The window before it, of the same length, is the comparison. There is no upper bound: the read takes one row per agent run of both windows, so its cost grows with the window.\",\"minimum\":1,\"type\":\"integer\"},\"thresholds\":{\"$comment\":\"Every threshold is a parameter; the reply returns the values it used.\",\"additionalProperties\":false,\"properties\":{\"cacheReadPerTurn\":{\"$comment\":\"A run with more cache-read tokens per turn than this is context-heavy; default 400000.\",\"minimum\":0,\"type\":\"integer\"},\"repeatedFailures\":{\"$comment\":\"A failed-launch reason seen more often than this is flagged repeated; default 5.\",\"minimum\":1,\"type\":\"integer\"},\"reviewProfile\":{\"$comment\":\"A profile is a review profile when a part of its id (between - or _) starts with this text; default review.\",\"type\":\"string\"},\"reviewSessionsPerTask\":{\"$comment\":\"A task with at least this many review sessions in the window is counted; default 2.\",\"minimum\":1,\"type\":\"integer\"},\"sessionsPerTask\":{\"$comment\":\"A task with at least this many sessions that are not reviews running in the window is duplicate work; default 2.\",\"minimum\":2,\"type\":\"integer\"},\"smallRunOutputTokens\":{\"$comment\":\"A bot run with fewer output tokens than this is a small run (polling); default 300.\",\"minimum\":0,\"type\":\"integer\"},\"stuckHours\":{\"$comment\":\"An agent run not started for longer than this is stuck; default 2.\",\"minimum\":0,\"type\":\"number\"}},\"required\":[],\"type\":\"object\"},\"to\":{\"$comment\":\"The window's end: epoch milliseconds, RFC 3339 or YYYY-MM-DD; default now.\"},\"top\":{\"$comment\":\"Rows in the top lists (sessions, context weight, duplicate work); default 10.\",\"minimum\":1,\"type\":\"integer\"}},\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"list_spend":             {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Cumulative visible spend for a batch of task, conversation or project list rows", Changes: []string{"execution", "task", "session", "definition", "api-connection"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"kind\":{\"enum\":[\"tasks\",\"sessions\",\"projects\"],\"type\":\"string\"},\"rowIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"required\":[\"kind\",\"rowIds\"],\"type\":\"object\"}")},
-		"spend_summary":          {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "bound:focus", Description: "Spend and recorded execution duration for a window (by purpose, project, category, profile, model, host, bot, or UTC day: key YYYY-MM-DD), with completed tasks, conversation runs, and per-project cost per task", Changes: []string{"execution", "task", "delivery", "artifact", "question"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"by\":{\"enum\":[\"purpose\",\"project\",\"category\",\"profile\",\"model\",\"host\",\"bot\",\"day\"],\"type\":\"string\"},\"configuration\":{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"type\":\"string\"},\"split\":{\"enum\":[\"none\",\"harness\",\"host\",\"both\"],\"type\":\"string\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"required\":[\"projectId\",\"split\"],\"type\":\"object\"},\"excludeProjectIds\":{\"$comment\":\"leave out rows of these projects (the app passes the person's ignored projects while the view names no project, OR-34); '-' is no project (an empty id or null is a 400); applied after projectIds, so a project in both is left out.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectId\":{\"type\":\"string\"},\"projectIds\":{\"$comment\":\"keep rows of these projects only (the app passes the person's focus, OR-34); '-' is no project\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"system\":{\"$comment\":\"Fleet's own background calls (execution systemActor set, such as the coordinator's GitHub and Bugsink reads): exclude leaves them out, include adds them, only keeps them alone. Unset is exclude, or include when the request names a parent (executions_list parentExecutionId, analytics_query filters.parent); a connection's full usage is system include (docs/designs/fleet-analytics.md, System activity).\",\"enum\":[\"exclude\",\"include\",\"only\"],\"type\":\"string\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"required\":[\"window\",\"by\"],\"type\":\"object\"}")},
+		"spend_configurations":   {Read: true, Long: false, Errors: []int{400, 403, 404}, Auth: "person", Agent: "bound:focus", Description: "Observational configuration comparison for completed tasks in one project and window", Changes: []string{"execution", "task", "delivery", "artifact", "question"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"type\":\"string\"},\"split\":{\"enum\":[\"none\",\"harness\",\"host\",\"both\"],\"type\":\"string\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"required\":[\"projectId\",\"split\",\"window\"],\"type\":\"object\"}")},
+		"spend_summary":          {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "bound:focus", Description: "Spend and recorded execution duration for a window (by purpose, project, category, profile, model, host, bot, or UTC day: key YYYY-MM-DD), with completed tasks, conversation runs, and per-project cost per task", Changes: []string{"execution", "task", "delivery", "artifact", "question"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"by\":{\"enum\":[\"purpose\",\"project\",\"category\",\"profile\",\"model\",\"host\",\"bot\",\"day\"],\"type\":\"string\"},\"configuration\":{\"additionalProperties\":false,\"properties\":{\"projectId\":{\"type\":\"string\"},\"split\":{\"enum\":[\"none\",\"harness\",\"host\",\"both\"],\"type\":\"string\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"required\":[\"projectId\",\"split\"],\"type\":\"object\"},\"excludeProjectIds\":{\"$comment\":\"leave out rows of these projects (the app passes the person's ignored projects while the view names no project, OR-34); '-' is no project (an empty id or null is a 400); applied after projectIds, so a project in both is left out.\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"includeDaily\":{\"description\":\"Include daily trends and run and tool counts for the Spend overview.\",\"type\":\"boolean\"},\"projectId\":{\"type\":\"string\"},\"projectIds\":{\"$comment\":\"keep rows of these projects only (the app passes the person's focus, OR-34); '-' is no project\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"system\":{\"$comment\":\"Fleet's own background calls (execution systemActor set, such as the coordinator's GitHub and Bugsink reads): exclude leaves them out, include adds them, only keeps them alone. Unset is exclude, or include when the request names a parent (executions_list parentExecutionId, analytics_query filters.parent); a connection's full usage is system include (docs/designs/fleet-analytics.md, System activity).\",\"enum\":[\"exclude\",\"include\",\"only\"],\"type\":\"string\"},\"window\":{\"$comment\":\"Required [from, to) bounds: epoch milliseconds (integer) or RFC 3339 / YYYY-MM-DD strings.\",\"additionalProperties\":false,\"properties\":{\"from\":{},\"to\":{}},\"required\":[\"from\",\"to\"],\"type\":\"object\"}},\"required\":[\"window\",\"by\"],\"type\":\"object\"}")},
 	} {
 		addOperation(n, o)
 	}

@@ -442,6 +442,7 @@ stale_leaves AS MATERIALIZED (
  SELECT
   e.id,
   e.kind::text AS kind,
+  (coalesce(e.harness, '') = 'antigravity' OR coalesce(t.model, e.model, '') ILIKE '%gemini%') AS gemini,
   e.state::text AS state,
   e.project_id,
   e.bot_id, e.task_id, e.account_id, e.data->>'connection' AS connection, e.data->>'keyFingerprint' AS key_fingerprint,
@@ -535,9 +536,10 @@ stale_cost_items AS (
   END AS dim_key,
   p.purpose,
   coalesce(p.project_id, '') AS proj_key,
-  p.kind, p.state, p.tokens_input, p.tokens_input_basis, p.tokens_output, p.tokens_output_basis,
+  p.kind, p.state, p.leaf_at, p.gemini, p.tokens_input, p.tokens_input_basis, p.tokens_output, p.tokens_output_basis,
   p.active_ms, p.wall_fallback,
   ci.currency, ci.cost_basis, ci.amount, ci.price_id, ci.obs_ms, ci.unpriced,
+  bool_or(ci.unpriced > 0) OVER (PARTITION BY p.id) AS pricing_gap,
   row_number() OVER (PARTITION BY p.id ORDER BY ci.currency NULLS LAST, ci.cost_basis NULLS LAST, ci.price_id NULLS LAST) AS rn
  FROM stale_priced p
  LEFT JOIN LATERAL (
@@ -591,6 +593,8 @@ cached_leaves AS NOT MATERIALIZED (
 ),
 cached_items AS NOT MATERIALIZED (
  SELECT l.*,
+  (sqlc.arg(include_daily)::boolean AND (coalesce(e.harness, '') = 'antigravity' OR coalesce(l.model, '') ILIKE '%gemini%')
+    AND l.kind = 'agent_run' AND (l.cost_unpriced > 0 OR l.payload @? '$[*] ? (@.unpriced > 0)')) AS gemini_gap,
   CASE sqlc.arg(group_by)::text
    WHEN 'execution' THEN l.execution_id
    WHEN 'purpose' THEN l.purpose
@@ -606,7 +610,9 @@ cached_items AS NOT MATERIALIZED (
   END AS dim_key,
   CASE WHEN l.unmetered_tool AND l.state = 'succeeded' THEN 0 ELSE l.cost_unpriced END AS unpriced
  FROM cached_leaves l
- LEFT JOIN execution e ON sqlc.arg(group_by)::text IN ('balance', 'balance-now') AND e.id = l.execution_id
+ LEFT JOIN execution e ON (sqlc.arg(group_by)::text IN ('balance', 'balance-now')
+  OR (sqlc.arg(include_daily)::boolean AND l.kind = 'agent_run'
+    AND (l.cost_unpriced > 0 OR l.payload @? '$[*] ? (@.unpriced > 0)'))) AND e.id = l.execution_id
 ),
 spend_items AS (
  -- Cached single-valuation path
@@ -633,7 +639,13 @@ spend_items AS (
   s.unpriced,
   s.active_ms,
   (s.active_ms IS NOT NULL)::int AS active_have,
-  s.wall_fallback::int AS wall_fallback
+  s.wall_fallback::int AS wall_fallback,
+  CASE WHEN sqlc.arg(include_daily)::boolean THEN (s.started_at AT TIME ZONE 'UTC')::date END AS utc_day,
+  (s.kind = 'agent_run')::int AS agent_runs,
+  (s.kind = 'tool_run')::int AS tool_calls,
+  CASE WHEN s.gemini_gap THEN 1 ELSE 0 END AS unpriced_gemini_runs,
+  CASE WHEN s.gemini_gap AND num_nonnulls(s.tokens_input, s.tokens_output) > 0
+    THEN coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) END AS unpriced_gemini_tokens
  FROM cached_items s
  WHERE s.payload IS NULL
 
@@ -651,7 +663,9 @@ spend_items AS (
   NULL, NULL, NULL, count(*)::bigint, 0::bigint,
   NULL, 0::bigint, 0::bigint, 0::bigint, 0::bigint,
   NULL, 0::bigint, 0::bigint, 0::bigint, 0::bigint, NULL, 0::bigint,
-  sum(t.wall_ms)::bigint, count(t.wall_ms), 0
+  sum(t.wall_ms)::bigint, count(t.wall_ms), 0,
+  CASE WHEN sqlc.arg(include_daily)::boolean THEN (e.started_at AT TIME ZONE 'UTC')::date END,
+  0, count(*)::bigint, 0, NULL::bigint
  FROM tool_call_receipt e
  LEFT JOIN tool_call_telemetry t ON t.id = e.id AND t.started_at = e.started_at
   AND t.started_at >= sqlc.arg(win_from)::timestamptz AND t.started_at < sqlc.arg(win_to)::timestamptz
@@ -662,7 +676,7 @@ spend_items AS (
    AND (sqlc.narg(project_ids)::text[] IS NULL OR e.project_id = ANY(sqlc.narg(project_ids)::text[]) OR (sqlc.arg(project_ids_null)::boolean AND e.project_id IS NULL))
    AND NOT coalesce(e.project_id = ANY(sqlc.narg(exclude_ids)::text[]), false)
    AND (NOT sqlc.arg(exclude_null)::boolean OR e.project_id IS NOT NULL)
- GROUP BY 1,3
+ GROUP BY 1,3,24
 
  UNION ALL
 
@@ -690,7 +704,13 @@ spend_items AS (
   (CASE WHEN coalesce(ci.ord, 1) = 1 THEN s.unpriced ELSE 0::bigint END + coalesce(ci.unpriced, 0))::bigint AS unpriced,
   CASE WHEN coalesce(ci.ord, 1) = 1 THEN s.active_ms END AS active_ms,
   (coalesce(ci.ord, 1) = 1 AND s.active_ms IS NOT NULL)::int AS active_have,
-  (coalesce(ci.ord, 1) = 1 AND s.wall_fallback)::int AS wall_fallback
+  (coalesce(ci.ord, 1) = 1 AND s.wall_fallback)::int AS wall_fallback,
+  CASE WHEN sqlc.arg(include_daily)::boolean THEN (s.started_at AT TIME ZONE 'UTC')::date END,
+  (coalesce(ci.ord, 1) = 1 AND s.kind = 'agent_run')::int,
+  (coalesce(ci.ord, 1) = 1 AND s.kind = 'tool_run')::int,
+  CASE WHEN coalesce(ci.ord, 1) = 1 AND s.gemini_gap THEN 1 ELSE 0 END,
+  CASE WHEN coalesce(ci.ord, 1) = 1 AND s.gemini_gap AND num_nonnulls(s.tokens_input, s.tokens_output) > 0
+    THEN coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) END
  FROM cached_items s
  LEFT JOIN LATERAL (
   SELECT
@@ -730,7 +750,14 @@ spend_items AS (
   coalesce(sc.unpriced, 0)::bigint AS unpriced,
   CASE WHEN sc.rn = 1 THEN sc.active_ms END AS active_ms,
   (sc.rn = 1 AND sc.active_ms IS NOT NULL)::int AS active_have,
-  (sc.rn = 1 AND sc.wall_fallback)::int AS wall_fallback
+  (sc.rn = 1 AND sc.wall_fallback)::int AS wall_fallback,
+  CASE WHEN sqlc.arg(include_daily)::boolean THEN (sc.leaf_at AT TIME ZONE 'UTC')::date END,
+  (sc.rn = 1 AND sc.kind = 'agent_run')::int,
+  (sc.rn = 1 AND sc.kind = 'tool_run')::int,
+  CASE WHEN sc.rn = 1 AND sc.kind = 'agent_run' AND sc.gemini AND sc.pricing_gap THEN 1 ELSE 0 END,
+  CASE WHEN sc.rn = 1 AND sc.kind = 'agent_run' AND sc.gemini AND sc.pricing_gap
+    AND num_nonnulls(sc.tokens_input, sc.tokens_output) > 0
+    THEN coalesce(sc.tokens_input, 0) + coalesce(sc.tokens_output, 0) END
  FROM stale_cost_items sc
 )
 SELECT
@@ -756,9 +783,15 @@ SELECT
  sum(unpriced)::bigint AS unpriced,
  coalesce(sum(active_ms), 0)::float8 AS active_ms,
  sum(active_have)::bigint AS active_have,
- sum(wall_fallback)::bigint AS wall_fallback
+ sum(wall_fallback)::bigint AS wall_fallback,
+ coalesce(to_char(utc_day, 'YYYY-MM-DD'), '')::text AS day_key,
+ sum(agent_runs)::bigint AS agent_runs,
+ sum(tool_calls)::bigint AS tool_calls,
+ count(unpriced_gemini_tokens)::bigint AS unpriced_gemini_token_samples,
+ coalesce(sum(unpriced_gemini_tokens), 0)::bigint AS unpriced_gemini_tokens,
+ sum(unpriced_gemini_runs)::bigint AS unpriced_gemini_runs
 FROM spend_items
-GROUP BY 1, 2, 3, 4, 5, 6;
+GROUP BY 1, 2, 3, 4, 5, 6, utc_day;
 
 -- name: AnalyticsBotNames :many
 SELECT b.id, s.name

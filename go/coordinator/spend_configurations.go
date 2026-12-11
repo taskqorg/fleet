@@ -206,6 +206,15 @@ func (b *comparisonBucket) averageCost(m comparisonMetric) contract.MeasuredNumb
 	return contract.MeasuredNumber{Value: ptr(m.total / float64(b.tasks)), Basis: m.basis}
 }
 
+func spendConfigurations(q *Request, r *contract.SpendConfigurationsRequest) (*contract.SpendConfigurationsReply, error) {
+	if r.ProjectId != "" && r.ProjectId != "-" && !mayAccessProjectID(q.person, r.ProjectId) {
+		return nil, fail(404, "Unknown project")
+	}
+	return spendScopedConfigurationComparison(q, &contract.SpendSummaryRequest{
+		Configuration: &contract.SpendConfigurationRequest{ProjectId: r.ProjectId, Split: r.Split, Window: &r.Window},
+	}, time.Time{}, time.Time{})
+}
+
 func spendScopedConfigurationComparison(q *Request, r *contract.SpendSummaryRequest, from, to time.Time) (*contract.SpendConfigurationComparison, error) {
 	c := r.Configuration
 	project := c.ProjectId
