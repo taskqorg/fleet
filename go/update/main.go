@@ -74,7 +74,7 @@ func run(args []string) error {
 	case len(args) == 2 && args[0] == "reject-backup-proof":
 		return changeBackupProof(args[1], "", true)
 	}
-	if len(args) != 1 && (len(args) != 3 || args[0] != "install-local") && (len(args) != 5 || args[0] != "stage-candidate") {
+	if len(args) != 1 && (len(args) != 3 || (args[0] != "install-local" && args[0] != "install-pds18-local")) && (len(args) != 5 || args[0] != "stage-candidate") {
 		return errors.New(usage)
 	}
 	key, err := publicKey()
@@ -83,11 +83,14 @@ func run(args []string) error {
 	}
 	u := newUpdater(key)
 	switch args[0] {
-	case "install-local":
+	case "install-local", "install-pds18-local":
 		if len(args) != 3 {
 			return errors.New(usage)
 		}
 		pds18 := filepath.Clean(args[2]) == pdsCoordinatorReleases
+		if args[0] == "install-pds18-local" && !pds18 {
+			return errors.New("install-pds18-local requires the PDS18 coordinator release directory")
+		}
 		var state State
 		if pds18 {
 			if os.Geteuid() != 0 {

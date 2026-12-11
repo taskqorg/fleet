@@ -55,8 +55,23 @@ func migrationAddsDataOnly(node *pg.Node) bool {
 				return false
 			}
 			column := alter.Def.GetColumnDef()
-			if column == nil || column.RawDefault != nil || len(column.Constraints) > 0 {
+			if column == nil || (column.RawDefault != nil && column.RawDefault.GetAConst() == nil) {
 				return false
+			}
+			for _, item := range column.Constraints {
+				constraint := item.GetConstraint()
+				if constraint == nil {
+					return false
+				}
+				switch constraint.Contype {
+				case pg.ConstrType_CONSTR_DEFAULT:
+					if constraint.RawExpr.GetAConst() == nil {
+						return false
+					}
+				case pg.ConstrType_CONSTR_NULL, pg.ConstrType_CONSTR_NOTNULL:
+				default:
+					return false
+				}
 			}
 		}
 		return true

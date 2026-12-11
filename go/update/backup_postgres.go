@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -137,7 +138,10 @@ func newestArchiveIn(root, dir string, now time.Time, verified bool, eligible fu
 				continue
 			}
 			marker := filepath.Join(root, ".proofs", name)
-			if _, err := os.Lstat(marker + ".rejected"); !errors.Is(err, os.ErrNotExist) {
+			if slices.ContainsFunc(rejectedBackupProofs(root, name), func(path string) bool {
+				_, err := os.Lstat(path)
+				return !errors.Is(err, os.ErrNotExist)
+			}) {
 				continue
 			}
 			// Only a small regular file written by the proof runner qualifies.

@@ -102,39 +102,53 @@ func spoolBackupReport(dir, kind, status, detail string) error {
 	return os.Rename(file.Name(), filepath.Join(dir, strings.TrimPrefix(filepath.Base(file.Name()), ".")+".report"))
 }
 
+func rejectedBackupProofs(root, name string) []string {
+	paths := []string{filepath.Join(root, ".proofs", name+".rejected")}
+	if root == fleetBackupDir {
+		paths = append(paths, filepath.Join(backupReportFallback, name+".rejected"))
+	}
+	return paths
+}
+
 func changeBackupProof(name, identity string, rejected bool) error {
 	if name != filepath.Base(name) || !strings.HasSuffix(name, ".dump") || len(identity) > 128 {
 		return errors.New("invalid backup proof")
 	}
 	dir := filepath.Join(fleetBackupDir, ".proofs")
 	path := filepath.Join(dir, name)
-	if rejected {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return err
-		}
-		if err := writeJSON(path+".rejected", true, 0o600); err != nil {
-			return err
-		}
-	}
-	if identity == "" {
-		if !rejected {
-			if err := os.Remove(path + ".rejected"); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		}
-		if err := os.Remove(path); !errors.Is(err, os.ErrNotExist) {
+	remove := func(file string) error {
+		if err := os.Remove(file); !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		return nil
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+	rejections := rejectedBackupProofs(fleetBackupDir, name)
+	if rejected {
+		// Invalidate the old qualification before allocating space.
+		revokeErr := remove(path)
+		primaryErr := os.MkdirAll(dir, 0o700)
+		if primaryErr == nil {
+			primaryErr = writeJSON(rejections[0], true, 0o600)
+		}
+		if primaryErr == nil {
+			return revokeErr
+		}
+		if fallbackErr := writeJSON(rejections[1], true, 0o600); fallbackErr != nil {
+			return errors.Join(revokeErr, primaryErr, fallbackErr)
+		}
+		return revokeErr
 	}
-	if err := writeJSON(path, identity, 0o600); err != nil {
-		return err
+	if identity == "" {
+		if err := remove(path); err != nil {
+			return err
+		}
+	} else {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		if err := writeJSON(path, identity, 0o600); err != nil {
+			return err
+		}
 	}
-	if err := os.Remove(path + ".rejected"); !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
+	return errors.Join(remove(rejections[0]), remove(rejections[1]))
 }

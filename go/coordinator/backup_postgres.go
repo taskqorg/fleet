@@ -139,12 +139,15 @@ func ingestBackupReport(ctx context.Context, a *App, path, timestamp, kind strin
 	report := backupReport{filepath.Base(path), time.Unix(0, at).UTC(), status, strings.TrimSpace(detail)}
 	cause := "problem:backup:" + kind + ":failed"
 	err = a.store.Write(ctx, nil, []string{"backup:" + kind}, func(q *Request) error {
-		seen, err := q.db().AuditBackupReported(q.ctx(), db.AuditBackupReportedParams{Kind: kind, ReportID: report.ID})
-		if err != nil || seen {
+		state, err := q.db().AuditBackupReportState(q.ctx(), db.AuditBackupReportStateParams{Kind: kind, ReportID: report.ID})
+		if err != nil || state.Seen {
 			return err
 		}
 		if err := audit(q, "backup:pds18", kind, nil, report, auditExtra{}); err != nil {
 			return err
+		}
+		if state.Superseded {
+			return nil
 		}
 		if status == "ok" {
 			return problemClose(q, cause)

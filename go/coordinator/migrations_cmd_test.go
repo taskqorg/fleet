@@ -24,6 +24,12 @@ func TestMigrationBackupClassification(t *testing.T) {
 	if !migrationBackupReusable("ALTER TABLE task ADD COLUMN IF NOT EXISTS event_at timestamptz;") {
 		t.Fatal("a simple additive migration needs no marker")
 	}
+	if !migrationBackupReusable("ALTER TABLE task ADD COLUMN ready boolean DEFAULT false NOT NULL;") {
+		t.Fatal("a constant default on an added column needs no marker")
+	}
+	if migrationBackupReusable("ALTER TABLE task ADD COLUMN value integer DEFAULT call_user_function();") {
+		t.Fatal("an opaque default needs explicit review")
+	}
 	if migrationBackupReusable("-- fleet: backup-reuse\nMERGE INTO task USING x ON task.id=x.id WHEN MATCHED THEN DELETE;") {
 		t.Fatal("a deleting MERGE cannot reuse a dump")
 	}

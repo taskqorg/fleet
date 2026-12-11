@@ -36,7 +36,14 @@ else
   for bin in fleet-coordinator fleet-gateway fleet-executor fleet-update; do
     if [ -x "$partial/$bin" ]; then "$partial/$bin" selftest >/dev/null; fi
   done
-  if [ "$releases" = /home/fleet/releases ] || [ -f "$partial/config/harness-pins.json" ]; then
+  if [ "$releases" = /home/fleet/releases ]; then
+    updater=/opt/fleet/update/fleet-update
+    [ -x "$updater" ] || updater="$partial/fleet-update"
+    # Old updaters refuse this command before they can switch current.
+    "$updater" install-pds18-local "$partial" "$releases"
+    activated=yes
+    rm -rf "$partial"
+  elif [ -f "$partial/config/harness-pins.json" ]; then
     "$partial/fleet-update" install-local "$partial" "$releases"
     activated=yes
     rm -rf "$partial"

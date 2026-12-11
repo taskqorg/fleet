@@ -26,23 +26,31 @@ func (q *Queries) AuditAppPackResult(ctx context.Context, commandID string) ([]b
 	return value, err
 }
 
-const auditBackupReported = `-- name: AuditBackupReported :one
+const auditBackupReportState = `-- name: AuditBackupReportState :one
 SELECT EXISTS (
  SELECT 1 FROM audit_log
  WHERE target = 'backup:pds18' AND field = $1::text AND value->>'id' = $2::text
-)
+)::boolean AS seen, EXISTS (
+ SELECT 1 FROM audit_log
+ WHERE target = 'backup:pds18' AND field = $1::text AND value->>'id' > $2::text
+)::boolean AS superseded
 `
 
-type AuditBackupReportedParams struct {
+type AuditBackupReportStateParams struct {
 	Kind     string
 	ReportID string
 }
 
-func (q *Queries) AuditBackupReported(ctx context.Context, arg AuditBackupReportedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, auditBackupReported, arg.Kind, arg.ReportID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+type AuditBackupReportStateRow struct {
+	Seen       bool
+	Superseded bool
+}
+
+func (q *Queries) AuditBackupReportState(ctx context.Context, arg AuditBackupReportStateParams) (AuditBackupReportStateRow, error) {
+	row := q.db.QueryRow(ctx, auditBackupReportState, arg.Kind, arg.ReportID)
+	var i AuditBackupReportStateRow
+	err := row.Scan(&i.Seen, &i.Superseded)
+	return i, err
 }
 
 const auditBranchHeadPublished = `-- name: AuditBranchHeadPublished :one

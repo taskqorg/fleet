@@ -79,8 +79,8 @@ cleanup() {
         kill "$sampler" 2>/dev/null || true
         wait "$sampler" 2>/dev/null || true
     fi
-    if [[ -n $plain ]]; then rm -f -- "$plain"; fi
-    if [[ -n $work ]]; then rm -rf -- "$work"; fi
+    if [[ -n $plain ]] && ! rm -f -- "$plain"; then status=1; fi
+    if [[ -n $work ]] && ! rm -rf -- "$work"; then status=1; fi
     if ((status != 0)); then
         outcome=error
         run_detail="day=$day stage=$stage exit_status=$status clickhouse_pruned_allocated_bytes=$clickhouse_pruned_bytes"
@@ -140,7 +140,10 @@ fi
 
 stage=garage_sync
 pending_proof="$dest/.garage-proof-pending"
-if [[ ! -d $mirror || -e $pending_proof ]]; then
+if [[ -e $pending_proof && ! -e $dest/.garage-verified ]]; then
+    rm -rf -- "$mirror"
+fi
+if [[ ! -d $mirror ]]; then
     touch -- "$pending_proof"
     # rclone v1.60 can overwrite local files in place. Move replaced and
     # removed names out of the stage before writing any shared inode.
@@ -150,7 +153,6 @@ if [[ ! -d $mirror || -e $pending_proof ]]; then
     fi
     rclone sync "$source_bucket" "$work/fleet" --checksum --backup-dir "$work/replaced"
     rm -rf -- "$work/replaced"
-    if [[ -d $mirror ]]; then mv -T -- "$mirror" "$work/rejected"; fi
     mv -T -- "$work/fleet" "$mirror"
 fi
 
@@ -170,10 +172,11 @@ if [[ -f $config/backup-age.env ]]; then
 fi
 
 stage=garage_proof
+rm -f -- "$dest/.garage-verified"
 touch -- "$pending_proof"
 if proof=$(prove_restore "$mirror" "$previous"); then
     printf '%s\n' "$proof"
-    rm -f -- "$pending_proof"
+    mv -fT -- "$pending_proof" "$dest/.garage-verified"
     "$reporter" backup-report garage-restore ok "$proof"
 else
     printf '%s\n' "$proof"
@@ -187,15 +190,21 @@ stage=rotation
 # complete Garage trees count toward the two retained restore points.
 mapfile -t days < <(dated_backups)
 kept=()
+legacy=()
 expired=()
 for ((i = ${#days[@]} - 1; i >= 0; i--)); do
     path=${days[i]}
-    if [[ -d $path/garage/fleet && ! -e $path/.garage-proof-pending && ${#kept[@]} -lt 2 ]]; then
+    if [[ -d $path/garage/fleet && -f $path/.garage-verified && ${#kept[@]} -lt 2 ]]; then
         kept+=("$path")
+    elif [[ -d $path/garage/fleet && ! -e $path/.garage-proof-pending && ! -e $path/.garage-verified ]]; then
+        legacy+=("$path")
     else
         expired+=("$path")
     fi
 done
+# Legacy trees carry no proof outcome. Preserve them until two dated trees
+# with recorded successful proofs are available.
+if ((${#kept[@]} < 2)); then kept+=("${legacy[@]}"); else expired+=("${legacy[@]}"); fi
 pruned_bytes=0
 if ((${#expired[@]} > 0)); then
     # du counts each hard-linked inode against the first tree that names it.
