@@ -17,6 +17,7 @@ import (
 
 	"fleet/contract"
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 const (
@@ -1553,8 +1554,13 @@ func spendRowsFromAcc(buckets map[string]*spendBucketAcc, totalsUsd float64) []c
 
 // spendSummary returns spend breakdown for the requested dimension, always accompanied by purpose totals and
 // completed-task efficiency ("what it bought") in a single rollup-backed pass.
-func spendSummary(q *Request, r *contract.SpendSummaryRequest) (contract.SpendSummaryReply, error) {
-	var out contract.SpendSummaryReply
+func spendSummary(q *Request, r *contract.SpendSummaryRequest) (out contract.SpendSummaryReply, err error) {
+	ctx := q.ctx()
+	var handler *obs.Span
+	if obs.From(ctx) != nil {
+		ctx, handler = obs.Start(ctx, "spend_summary.handler", obs.KindInternal)
+		defer func() { handler.End(err) }()
+	}
 	if _, err := spendDimension(r.By); err != nil {
 		return out, err
 	}
@@ -1591,6 +1597,10 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (contract.SpendSu
 		}
 	}
 
+	var summary *obs.Span
+	if handler != nil {
+		_, summary = obs.Start(ctx, "spend_summary.summary-query", obs.KindInternal)
+	}
 	summaryRows, err := q.db().AnalyticsSpendSummary(q.ctx(), db.AnalyticsSpendSummaryParams{
 		WinFrom:        from,
 		WinTo:          to,
@@ -1603,6 +1613,7 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (contract.SpendSu
 		GroupBy:        string(r.By),
 		IncludeDaily:   r.IncludeDaily != nil && *r.IncludeDaily,
 	})
+	summary.End(err)
 	if err != nil {
 		return out, fmt.Errorf("spend_summary: %w", err)
 	}
@@ -1621,6 +1632,10 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (contract.SpendSu
 		}
 	}
 
+	var completed *obs.Span
+	if handler != nil {
+		_, completed = obs.Start(ctx, "spend_summary.completed-tasks-query", obs.KindInternal)
+	}
 	completedRows, err := q.db().AnalyticsCompletedTasksByProject(q.ctx(), db.AnalyticsCompletedTasksByProjectParams{
 		WinFrom:        from,
 		WinTo:          to,
@@ -1630,6 +1645,7 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (contract.SpendSu
 		ExcludeIds:     exclIDs,
 		ExcludeNull:    exclNull,
 	})
+	completed.End(err)
 	if err != nil {
 		return out, err
 	}

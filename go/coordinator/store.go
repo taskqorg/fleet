@@ -670,7 +670,19 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 	watchAdmission := telegramWatchAdmission(ctx, sortedLocks)
 	var watchWork *obs.Span
 	var watchCommitStart time.Time
-	err := pgx.BeginTxFunc(ctx, pool, opts, func(tx pgx.Tx) error {
+	var spendAdmission *obs.Span
+	var spendTiming *spendReadAdmission
+	txCtx := ctx
+	if !write && ctx.Value(dbPoolOperationKey{}) == "spend_summary" && obs.From(ctx) != nil {
+		txCtx, spendAdmission = obs.Start(ctx, "spend_summary.admission", obs.KindInternal)
+		spendTiming = &spendReadAdmission{}
+		txCtx = context.WithValue(txCtx, spendAdmissionKey{}, spendTiming)
+	}
+	err := pgx.BeginTxFunc(txCtx, pool, opts, func(tx pgx.Tx) error {
+		if spendTiming != nil && !spendTiming.checkoutEnd.IsZero() {
+			_, span := obs.StartAt(txCtx, "spend_summary.begin", obs.KindInternal, spendTiming.checkoutEnd)
+			span.End(nil)
+		}
 		if timing != nil {
 			workStart, lockBefore := time.Now(), timing.writeLock
 			timing.writeBegun++
@@ -697,7 +709,13 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 			}
 		}
 		if sc != nil {
-			if err := q.TxSetScope(ctx, db.TxSetScopeParams{ProjectIds: sc.ProjectIDs, Person: sc.Person}); err != nil {
+			var scope *obs.Span
+			if spendAdmission != nil {
+				_, scope = obs.Start(txCtx, "spend_summary.rls-setup", obs.KindInternal)
+			}
+			err := q.TxSetScope(ctx, db.TxSetScopeParams{ProjectIds: sc.ProjectIDs, Person: sc.Person})
+			scope.End(err)
+			if err != nil {
 				return err
 			}
 		}
@@ -724,12 +742,14 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 			watchAdmission.End(nil)
 			_, watchWork = obs.Start(ctx, "telegram.watch.tx-work", obs.KindCheck)
 		}
+		spendAdmission.End(nil)
 		cbErr := fn(tx)
 		if watchWork != nil && cbErr == nil {
 			watchCommitStart = time.Now()
 		}
 		return cbErr
 	})
+	spendAdmission.End(err)
 	endOperation()
 	if !watchCommitStart.IsZero() {
 		telegramWatchRecordCtx(ctx, telegramWatchTxCommit, watchCommitStart, err)
