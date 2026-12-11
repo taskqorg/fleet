@@ -334,6 +334,7 @@ func connIngestPass(ctx context.Context, a *App) (added int, err error) {
 
 // callData: a call row's data (tool_run) from its gateway line and run token.
 type callData struct {
+	CallFailureClasses      *int64                 `json:"callFailureClasses,omitempty"`
 	Tool                    string                 `json:"tool"`
 	Connection              string                 `json:"connection"`
 	Outcome                 contract.CallOutcome   `json:"outcome"`
@@ -401,7 +402,7 @@ func connRecord(q *Request, l contract.CallLine) (bool, error) {
 	if l.Outcome == contract.CallOutcomeOk {
 		state = "succeeded"
 	}
-	data := callData{Tool: l.Tool, Connection: l.Connection, Outcome: l.Outcome, ErrorCode: l.ErrorCode, Status: l.Status, RetriedAfterStatus: l.RetriedAfterStatus,
+	data := callData{Tool: l.Tool, Connection: l.Connection, Outcome: l.Outcome, ErrorCode: l.ErrorCode, CallFailureClasses: l.CallFailureClasses, Status: l.Status, RetriedAfterStatus: l.RetriedAfterStatus,
 		KeyFingerprint: l.KeyFingerprint, Usage: l.Usage, DirectedBy: t.DirectedBy, StartedAt: l.StartedAt, Ms: l.Ms, Transfer: l.Transfer,
 		Phase: l.Phase, TokenName: t.Personal, PipelineRunID: t.PipelineRunID, Detail: l.Detail}
 	if l.Phase != nil && *l.Phase == contract.CallPhaseCompleted && isUpload(l) {

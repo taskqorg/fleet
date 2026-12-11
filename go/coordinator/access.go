@@ -73,6 +73,9 @@ var accessGuides = map[string]accessGuide{
 	"bugsink":  {group: contract.AccessGroupService, label: "Bugsink", probe: "projects", probeArgs: json.RawMessage(`{}`)},
 	"telegram": {group: contract.AccessGroupService, label: "Telegram", keyURL: "https://t.me/BotFather", probe: "get_me", probeArgs: json.RawMessage(`{}`),
 		note: "A bot token from @BotFather (/newbot). For groups, turn off its privacy mode there (/setprivacy) so it reads every message."},
+	"project-postgres": {group: contract.AccessGroupService, label: "Project PostgreSQL", probe: "sql_schema", probeArgs: json.RawMessage(`{"maxRows":1}`)},
+	"project-mysql":    {group: contract.AccessGroupService, label: "Project MySQL", probe: "sql_schema", probeArgs: json.RawMessage(`{"maxRows":1}`)},
+	"project-files":    {group: contract.AccessGroupService, label: "Project files", probe: "files_list", probeArgs: json.RawMessage(`{"path":"/"}`)},
 }
 
 // accessOffered: providers a person adds keys for even when Fleet has none yet (owner's list, 2026-11-25; Telegram for
@@ -350,6 +353,9 @@ func accessSubscriptionHost(b accountBinding, oauth bool) contract.AccessHost {
 	return h
 }
 
+var accessCallerCodes = contract.CallErrorCodes(contract.CallCaller)
+var accessNonHealthCodes = slices.Concat(accessCallerCodes, contract.CallErrorCodes(contract.CallNotEvidence))
+
 func accessConnections(q *Request, profiles []accessProfile) ([]contract.AccessItem, error) {
 	done := phase(q.baseCtx(), "conns")
 	conns, err := apiConnectionAll(q)
@@ -368,13 +374,21 @@ func accessConnections(q *Request, profiles []accessProfile) ([]contract.AccessI
 		names = append(names, c.Name)
 	}
 	done = phase(q.baseCtx(), "lastcalls")
-	calls, err := q.db().AccessLastCalls(q.ctx(), names)
+	params := db.AccessLastCallsParams{Names: names, Split: q.accessSplit, FailureClasses: contract.CallFailureClassesVersion,
+		CallerCodes: []string{}, NonHealthCodes: []string{}}
+	if q.accessSplit {
+		params.CallerCodes, params.NonHealthCodes = accessCallerCodes, accessNonHealthCodes
+	}
+	calls, err := q.db().AccessLastCalls(q.ctx(), params)
 	done()
 	if err != nil {
 		return nil, err
 	}
 	last := map[string]db.AccessLastCallsRow{}
 	for _, c := range calls {
+		if !q.accessSplit {
+			c.HealthState, c.HealthCode, c.HealthProblem, c.HealthStartedAt = c.LastState, c.LastCode, c.LastProblem, c.LastStartedAt
+		}
 		last[c.Connection] = c
 	}
 	done = phase(q.baseCtx(), "budgets")
@@ -409,7 +423,7 @@ func accessConnections(q *Request, profiles []accessProfile) ([]contract.AccessI
 		if isAccessProvider(c.Provider) {
 			it := accessConnection(c, nil, last[c.Name], b, profiles)
 			g, ok := grants[c.Name]
-			out = append(out, accessGrantItem(it, g, ok, c.Intake == "paused"))
+			out = append(out, accessGrantItem(it, last[c.Name], g, ok, c.Intake == "paused", q.accessSplit))
 			continue
 		}
 		has[c.Provider] = true
@@ -493,18 +507,21 @@ func accessConnection(c apiConnection, keys []connKey, call db.AccessLastCallsRo
 			it.UsedBy = append(it.UsedBy, p.ID)
 		}
 	}
+	if g.probe == "" {
+		it.Guide.CheckUnavailable = strPtr("Fleet has no read-only check for " + c.Provider)
+	}
 	if call.LastID != "" && slices.Contains([]string{"succeeded", "failed", "cancelled"}, call.LastState) {
 		ok := call.LastState == "succeeded"
 		text := "ok"
 		if !ok {
-			text = call.LastState
-			if f := contract.PlainCause(call.LastProblem, ""); f != nil {
-				text = f.Text + " (" + call.LastProblem + ")"
-			}
+			text = accessFailureText(call.LastCode, call.LastProblem)
 		}
-		chk := &contract.AccessCheck{At: call.LastStartedAt, Ok: ok, Text: text, Tool: strPtr(call.LastTool)}
+		chk := &contract.AccessCheck{At: call.LastStartedAt, Ok: ok, Text: text, Tool: strPtr(call.LastTool), HealthAt: &call.HealthStartedAt}
 		if call.OkStartedAt > 0 {
 			chk.LastOkAt = &call.OkStartedAt
+		}
+		if call.LastCallerFailure {
+			chk.CallerRejection = strPtr(accessCallerRejection(call, text))
 		}
 		it.LastCheck = chk
 	}
@@ -524,17 +541,11 @@ func accessConnection(c apiConnection, keys []connKey, call db.AccessLastCallsRo
 	case problem != "":
 		it.State, it.StateText = contract.AccessStateFailing, problem
 		it.Next = &contract.AccessNext{Action: contract.AccessActionAddKey, Label: "Replace the key", Url: it.Guide.KeyUrl}
-	case it.LastCheck != nil && !it.LastCheck.Ok:
-		it.State, it.StateText = contract.AccessStateFailing, "Last call failed: "+it.LastCheck.Text
-		it.Next = &contract.AccessNext{Action: contract.AccessActionCheck, Label: "Check again"}
-		if (strings.Contains(call.LastProblem, "429") || strings.Contains(call.LastProblem, "432") || strings.Contains(call.LastProblem, "433")) && it.Guide.BillingUrl != nil {
-			it.Next = &contract.AccessNext{Action: contract.AccessActionBilling, Label: "Check billing", Url: it.Guide.BillingUrl}
-		}
-	case it.LastCheck == nil:
-		it.State, it.StateText = contract.AccessStateUnknown, "Not checked yet"
-		it.Next = &contract.AccessNext{Action: contract.AccessActionCheck, Label: "Check"}
 	default:
-		it.State, it.StateText = contract.AccessStateWorks, "Works"
+		setCallHealth(&it, call)
+	}
+	if it.Guide.CheckUnavailable != nil && it.Next != nil && it.Next.Action == contract.AccessActionCheck {
+		it.Next = nil
 	}
 	if b != nil {
 		v := contract.AccessBudget{Id: b.Id, Limit: b.Limit, Unit: b.Unit, Period: b.Period}
@@ -551,19 +562,88 @@ func accessConnection(c apiConnection, keys []connKey, call db.AccessLastCallsRo
 	return it
 }
 
-// accessGrantItem: a project access connection's row from its grant: kind grant, no keys, the grant's state; a ready
-// grant whose last call failed reads failing, as a key's does.
-func accessGrantItem(it contract.AccessItem, g accessGrant, ok, paused bool) contract.AccessItem {
+func accessFailureText(code, problem string) string {
+	switch code {
+	case "", "failed", "outcome":
+		return "Fleet did not record why"
+	case "legacy-query-refused":
+		return "Fleet did not distinguish rejected SQL from a database failure"
+	case "bad-query", "query-refused":
+		return "bad SQL"
+	case "bad-path":
+		return "invalid file path"
+	case "file-not-found":
+		return "file or folder not found"
+	case "access-db-unavailable":
+		return "the project's database is unavailable"
+	case "access-unreachable":
+		return "Fleet could not reach the project server"
+	case "file-refused":
+		return "the file service refused the request"
+	}
+	if cause := contract.PlainCause(problem, ""); cause != nil && cause.Cause != "step" {
+		return cause.Text + " (" + code + ")"
+	}
+	return code
+}
+
+func accessCallerRejection(call db.AccessLastCallsRow, cause string) string {
+	text := "Rejected call"
+	switch call.RejectedToday {
+	case 0:
+	case 1:
+		text = "1 rejected call today"
+	default:
+		text = fmt.Sprintf("%d rejected calls today", call.RejectedToday)
+	}
+	if call.LastCaller != "" {
+		text += " from " + call.LastCaller
+	}
+	return text + " (" + cause + ")"
+}
+
+func setCallHealth(it *contract.AccessItem, call db.AccessLastCallsRow) {
+	switch call.HealthState {
+	case "succeeded":
+		it.State, it.StateText = contract.AccessStateWorks, "Works"
+	case "failed", "cancelled":
+		it.State, it.StateText = contract.AccessStateFailing, "Last health check failed: "+accessFailureText(call.HealthCode, call.HealthProblem)
+		it.Next = &contract.AccessNext{Action: contract.AccessActionCheck, Label: "Check again"}
+		switch call.HealthCode {
+		case "provider-429", "http-429", "provider-432", "http-432", "provider-433", "http-433":
+			url := it.Guide.BillingUrl
+			if url == nil {
+				url = it.Guide.KeyUrl
+			}
+			if url != nil {
+				it.Next = &contract.AccessNext{Action: contract.AccessActionBilling, Label: "Check billing", Url: url}
+			}
+		}
+	default:
+		it.State, it.StateText = contract.AccessStateUnknown, "Not checked yet"
+		it.Next = &contract.AccessNext{Action: contract.AccessActionCheck, Label: "Check"}
+	}
+}
+
+// accessGrantItem uses the provisioning state until the grant can take calls.
+func accessGrantItem(it contract.AccessItem, call db.AccessLastCallsRow, g accessGrant, ok, paused, split bool) contract.AccessItem {
 	it.Kind, it.Keys, it.Next = "grant", nil, nil
 	switch {
 	case paused:
 		it.State, it.StateText = contract.AccessStatePaused, "Takes no new calls (intake paused)"
 	case !ok:
-		it.State, it.StateText = contract.AccessStateFailing, "No grant serves it: ask one with access_grant_ask"
-	case g.State == "ready" && it.LastCheck != nil && !it.LastCheck.Ok:
-		it.State, it.StateText = contract.AccessStateFailing, "Grant ready on "+g.ServerID+"; last call failed: "+it.LastCheck.Text
+		it.State, it.StateText = contract.AccessStateFailing, "No grant serves it. Ask for one with access_grant_ask."
 	case g.State == "ready":
-		it.State, it.StateText = contract.AccessStateWorks, "Grant ready on "+g.ServerID+" ("+g.Level+")"
+		setCallHealth(&it, call)
+		if it.State == contract.AccessStateWorks || (!split && it.State == contract.AccessStateUnknown) {
+			it.State, it.Next = contract.AccessStateWorks, nil
+			it.StateText = "Grant ready on " + g.ServerID + " (" + g.Level + ")"
+		}
+		if !split {
+			it.Guide.CheckUnavailable = strPtr("Fleet has not confirmed the gateway can check this grant.")
+			it.Next = nil
+		}
+		return it
 	case g.State == "provisioning" || g.State == "asked":
 		it.State, it.StateText = contract.AccessStateUnknown, "Grant "+g.State+" on "+g.ServerID
 	case g.State == "failed":
@@ -571,6 +651,7 @@ func accessGrantItem(it contract.AccessItem, g accessGrant, ok, paused bool) con
 	default:
 		it.State, it.StateText = contract.AccessStatePaused, "Grant "+g.State+" on "+g.ServerID+": takes no calls"
 	}
+	it.Guide.CheckUnavailable = strPtr("The grant must be ready before Fleet can check it.")
 	return it
 }
 
@@ -636,6 +717,7 @@ func accessCheck(q *Request, r *contract.AccessCheckRequest) (contract.AccessChe
 		err := read(func(q *Request) (err error) { it, err = accessItem(q, r.Id); return })
 		return contract.AccessCheckReply{Item: it}, err
 	case "connection":
+		q.accessSplit = accessFailureClasses(q.baseCtx())
 		var c apiConnection
 		var it contract.AccessItem
 		if err := read(func(q *Request) (err error) {
@@ -646,12 +728,12 @@ func accessCheck(q *Request, r *contract.AccessCheckRequest) (contract.AccessChe
 		}); err != nil {
 			return no, err
 		}
-		if it.State == contract.AccessStateNeedsKey {
+		if it.State == contract.AccessStateNeedsKey || (it.Kind == "grant" && it.Guide.CheckUnavailable != nil) {
 			return contract.AccessCheckReply{Item: it}, nil // nothing to call with
 		}
 		g := accessGuides[c.Provider]
 		if g.probe == "" {
-			return no, fail(409, "Fleet has no read-only check for "+c.Provider+"; its last call shows whether it works")
+			return no, fail(409, "Fleet has no read-only check for "+c.Provider)
 		}
 		if !slices.Contains(c.Tools, g.probe) {
 			// A connection made before its provider gained the check tool lacks it: the holder or owner grants this
@@ -673,6 +755,7 @@ func accessCheck(q *Request, r *contract.AccessCheckRequest) (contract.AccessChe
 		if err := accessProbe(q, c, project, g); err != nil {
 			return no, err
 		}
+		q.accessSplit = accessFailureClasses(q.baseCtx())
 		err := read(func(q *Request) (err error) { it, err = accessItem(q, r.Id); return })
 		return contract.AccessCheckReply{Item: it}, err
 	}
@@ -689,11 +772,21 @@ func accessProbe(q *Request, c apiConnection, project string, g accessGuide) err
 		return fail(409, err.Error())
 	}
 	defer release()
-	gatewayCall(ctx, token, c.Name, g.probe, g.probeArgs, true)
+	call := gatewayCall(ctx, token, c.Name, g.probe, g.probeArgs, true)
+	if call.CallId == "" {
+		return fail(502, "Fleet could not complete the read-only check through the gateway.")
+	}
 	if _, err = connIngestPass(ctx, q.app); err != nil {
 		return err
 	}
 	return q.app.store.Write(ctx, nil, nil, func(q *Request) error {
+		rows, err := q.db().ConnCallPhases(q.ctx(), []string{"call:" + call.CallId})
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return fail(502, "Fleet could not verify that the gateway recorded the read-only check.")
+		}
 		return q.db().AccessConnectionChecked(q.ctx(), db.AccessConnectionCheckedParams{ID: c.ID, Holder: strPtr(c.Holder)})
 	})
 }
@@ -886,7 +979,12 @@ func accessOnboardKey(q *Request, r *contract.AccessOnboardRequest) (contract.Ac
 	if g.billingURL != "" {
 		out.Steps = append(out.Steps, "Make sure billing or credits are on: "+g.billingURL)
 	}
-	out.Steps = append(out.Steps, "Paste the key on System › Access › "+c.Name+" (Add and check); Fleet checks it at once")
+	if g.probe == "" {
+		out.Guide.CheckUnavailable = strPtr("Fleet has no read-only check for " + c.Provider)
+		out.Steps = append(out.Steps, "Paste the key on System › Access › "+c.Name+" (Add key)")
+	} else {
+		out.Steps = append(out.Steps, "Paste the key on System › Access › "+c.Name+" (Add and check). Fleet checks it at once.")
+	}
 	if r.ProjectId != nil && r.RequestId != nil {
 		if q.person != nil && !fullAccess(q.person) && !hasRole(q.person, "architect") {
 			return no, fail(403, "Asking the owner for a key needs the architect role")

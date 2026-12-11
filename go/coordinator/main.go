@@ -541,6 +541,7 @@ type Request struct {
 	// unknownEmail: the email Access signed in for a person Fleet does not know, set only for boot (bootUnknownAllowed).
 	unknownEmail string
 	body         json.RawMessage
+	accessSplit  bool              // live gateway confirmation sampled before the Access read transaction
 	taskYoutrack *taskYoutrackLink // verified before the task_create write transaction
 	tx           pgx.Tx
 	accessTx     pgx.Tx // tx on which refreshRequestAccess already ran

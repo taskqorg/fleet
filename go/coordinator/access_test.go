@@ -5,11 +5,18 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
 	"io"
+	"maps"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	osexec "os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -312,8 +319,8 @@ func TestAccessConnectionAfterReplacingKey(t *testing.T) {
 	active := connKey{Fingerprint: "new", State: "active", AddedAt: 2000}
 	problem := active
 	problem.Problem = &keyProblem{Status: 403, At: 4000}
-	passed := db.AccessLastCallsRow{LastID: "call:1", LastState: "succeeded", LastStartedAt: 3000, OkStartedAt: 3000}
-	failed := db.AccessLastCallsRow{LastID: "call:2", LastState: "failed", LastStartedAt: 4000, OkStartedAt: 3000}
+	passed := db.AccessLastCallsRow{LastID: "call:1", LastState: "succeeded", HealthState: "succeeded", LastStartedAt: 3000, OkStartedAt: 3000}
+	failed := db.AccessLastCallsRow{LastID: "call:2", LastState: "failed", HealthState: "failed", LastStartedAt: 4000, OkStartedAt: 3000}
 	for _, tc := range []struct {
 		name string
 		keys []connKey
@@ -322,7 +329,7 @@ func TestAccessConnectionAfterReplacingKey(t *testing.T) {
 		text string
 	}{
 		{"replacement passed", []connKey{old, active}, passed, contract.AccessStateWorks, "Works"},
-		{"replacement failed", []connKey{old, active}, failed, contract.AccessStateFailing, "Last call failed: failed"},
+		{"replacement failed", []connKey{old, active}, failed, contract.AccessStateFailing, "Last health check failed: Fleet did not record why"},
 		{"active key problem", []connKey{old, problem}, passed, contract.AccessStateFailing, "Key new: HTTP 403"},
 		{"no active key", []connKey{old}, passed, contract.AccessStateNeedsKey, "No active key"},
 	} {
@@ -341,23 +348,315 @@ func TestAccessGrantItem(t *testing.T) {
 	c := apiConnection{Name: "fleet-postgres", Provider: "project-postgres", Access: connAccess{Projects: []string{"fleet"}}}
 	g := accessGrant{}
 	g.ServerID, g.Level, g.State = "pds18", "read", "ready"
-	it := accessGrantItem(accessConnection(c, nil, db.AccessLastCallsRow{}, nil, nil), g, true, false)
+	passed := db.AccessLastCallsRow{HealthState: "succeeded"}
+	it := accessGrantItem(accessConnection(c, nil, passed, nil, nil), passed, g, true, false, true)
 	if it.State != contract.AccessStateWorks || it.Kind != "grant" || it.Keys != nil || it.Next != nil || !strings.Contains(it.StateText, "pds18") {
-		t.Fatalf("ready: %+v", it)
+		t.Fatalf("ready with passing check: %+v", it)
 	}
-	failed := accessConnection(c, nil, db.AccessLastCallsRow{LastID: "call:1", LastState: "failed", LastStartedAt: 2}, nil, nil)
-	if it := accessGrantItem(failed, g, true, false); it.State != contract.AccessStateFailing {
+	failed := db.AccessLastCallsRow{LastID: "call:1", LastState: "failed", LastStartedAt: 2, HealthState: "failed"}
+	if it := accessGrantItem(accessConnection(c, nil, failed, nil, nil), failed, g, true, false, true); it.State != contract.AccessStateFailing {
 		t.Fatalf("failed call: %+v", it)
 	}
 	g.State = "revoked"
-	if it := accessGrantItem(accessConnection(c, nil, db.AccessLastCallsRow{}, nil, nil), g, true, false); it.State != contract.AccessStatePaused {
+	if it := accessGrantItem(accessConnection(c, nil, db.AccessLastCallsRow{}, nil, nil), db.AccessLastCallsRow{}, g, true, false, true); it.State != contract.AccessStatePaused {
 		t.Fatalf("revoked: %+v", it)
 	}
-	if it := accessGrantItem(accessConnection(c, nil, db.AccessLastCallsRow{}, nil, nil), accessGrant{}, false, false); it.State != contract.AccessStateFailing || it.Next != nil {
+	if it := accessGrantItem(accessConnection(c, nil, db.AccessLastCallsRow{}, nil, nil), db.AccessLastCallsRow{}, accessGrant{}, false, false, true); it.State != contract.AccessStateFailing || it.Next != nil {
 		t.Fatalf("no grant: %+v", it)
 	}
 	g.State = "ready"
-	if it := accessGrantItem(accessConnection(c, nil, db.AccessLastCallsRow{}, nil, nil), g, true, true); it.State != contract.AccessStatePaused {
+	if it := accessGrantItem(accessConnection(c, nil, db.AccessLastCallsRow{}, nil, nil), db.AccessLastCallsRow{}, g, true, true, true); it.State != contract.AccessStatePaused {
 		t.Fatalf("paused intake: %+v", it)
+	}
+}
+
+// Requirement: each caller error leaves the prior health and owner action intact.
+func TestAccessCallerFailuresDoNotChangeHealth(t *testing.T) {
+	c := apiConnection{Name: "tavily", Provider: "tavily"}
+	active := connKey{State: "active"}
+	keyProblem := connKey{State: "active", Problem: &keyProblem{Status: 401, At: 10}}
+	for _, tc := range []struct {
+		name, health, code string
+		key                connKey
+		state              contract.AccessState
+		action             string
+	}{
+		{"passing", "succeeded", "", active, contract.AccessStateWorks, ""},
+		{"no evidence", "", "", active, contract.AccessStateUnknown, "Check"},
+		{"unreachable", "failed", "access-unreachable", active, contract.AccessStateFailing, "Check again"},
+		{"database unavailable", "failed", "access-db-unavailable", active, contract.AccessStateFailing, "Check again"},
+		{"upstream 503", "failed", "provider-503", active, contract.AccessStateFailing, "Check again"},
+		{"timeout", "failed", "provider-timeout", active, contract.AccessStateFailing, "Check again"},
+		{"billing", "failed", "provider-429", active, contract.AccessStateFailing, "Check billing"},
+		{"unlisted", "failed", "new-code", active, contract.AccessStateFailing, "Check again"},
+		{"bad key", "succeeded", "", keyProblem, contract.AccessStateFailing, "Replace the key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			call := db.AccessLastCallsRow{HealthState: tc.health, HealthCode: tc.code}
+			keys := []connKey{tc.key}
+			want := accessConnection(c, keys, call, nil, nil)
+			if want.State != tc.state || (tc.action != "" && (want.Next == nil || want.Next.Label != tc.action)) {
+				t.Fatalf("health: %s, action: %+v", want.State, want.Next)
+			}
+			if tc.code == "provider-429" && deref(want.Next.Url) != accessGuides[c.Provider].keyURL && deref(want.Next.Url) != accessGuides[c.Provider].billingURL {
+				t.Fatalf("billing link: %v", want.Next.Url)
+			}
+			for _, code := range accessCallerCodes {
+				call.LastID, call.LastState, call.LastCode = "caller", "failed", code
+				call.LastCaller, call.RejectedToday, call.LastCallerFailure = "fixture-agent", 3, true
+				got := accessConnection(c, keys, call, nil, nil)
+				if got.State != want.State || got.StateText != want.StateText ||
+					(got.Next == nil) != (want.Next == nil) || (got.Next != nil && got.Next.Label != want.Next.Label) ||
+					got.LastCheck == nil || !strings.HasPrefix(deref(got.LastCheck.CallerRejection), "3 rejected calls today from fixture-agent (") {
+					t.Errorf("%s changed health or lacks caller information: %+v", code, got)
+				}
+			}
+		})
+	}
+}
+
+// Requirement: every project access transport has a probe with arguments from its provider catalogue.
+func TestAccessProbeCatalogue(t *testing.T) {
+	for provider := range maps.Keys(gatewayProviders) {
+		if isAccessProvider(provider) && accessGuides[provider].probe == "" {
+			t.Errorf("%s is missing a probe", provider)
+		}
+	}
+	for provider, guide := range accessGuides {
+		if guide.probe == "" {
+			continue
+		}
+		var catalogue struct {
+			Tools map[string]struct {
+				InputSchema struct {
+					Required   []string
+					Properties map[string]json.RawMessage
+				}
+			}
+		}
+		if err := json.Unmarshal(providerCatalogue[provider], &catalogue); err != nil {
+			t.Errorf("%s: invalid catalogue: %v", provider, err)
+			continue
+		}
+		tool, ok := catalogue.Tools[guide.probe]
+		if !ok {
+			t.Errorf("%s: probe %s not in provider catalogue", provider, guide.probe)
+			continue
+		}
+		schema := tool.InputSchema
+		var args map[string]json.RawMessage
+		if err := json.Unmarshal(guide.probeArgs, &args); err != nil {
+			t.Errorf("%s: invalid probe arguments: %v", provider, err)
+			continue
+		}
+		for _, field := range schema.Required {
+			if _, ok := args[field]; !ok {
+				t.Errorf("%s: probe missing required argument %s", provider, field)
+			}
+		}
+		for field := range args {
+			if _, ok := schema.Properties[field]; !ok {
+				t.Errorf("%s: probe argument %s is absent from the schema", provider, field)
+			}
+		}
+	}
+}
+
+// Requirement: Check probes a ready grant through the gateway and returns an unready grant without calling it.
+func TestAccessCheckProjectPostgres(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	t.Setenv("FLEET_SECRET_DIR", t.TempDir())
+	dir := t.TempDir()
+	t.Setenv("FLEET_GATEWAY_DIR", dir)
+	spool := filepath.Join(dir, "state", "spool")
+	if err := os.MkdirAll(spool, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `INSERT INTO access_server (id, address, host_key, enrolled_at) VALUES ('probe-host', '127.0.0.1', 'ssh-ed25519 AAAA', now());
+		INSERT INTO api_connection (id, name, provider, holder, payload)
+		VALUES ('connection:probe-postgres', 'probe-postgres', 'project-postgres', 'owner@trial.test', '{"access":{"projects":["fleet"]},"intake":"all","tools":["sql_schema","sql_query"]}');
+		INSERT INTO access_grant (id, project_id, server_id, kind, level, request_id, asked_by, state, payload)
+		VALUES ('probe-grant', 'fleet', 'probe-host', 'postgres', 'read', 'probe', 'agent:worker', 'provisioning',
+			'{"connection":"probe-postgres","scope":{"database":"probe","tables":["*"]}}');`)
+	calls := make(chan string, 2)
+	var unavailable atomic.Bool
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			json.NewEncoder(w).Encode(map[string]any{"status": "ok", "callFailureClasses": contract.CallFailureClassesVersion})
+			return
+		}
+		if unavailable.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		calls <- r.URL.Path + " " + string(body)
+		hash := secretHash(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		line := contract.CallLine{CallId: "probe-result", Connection: "probe-postgres", Tool: "sql_schema",
+			TokenSha256: &hash, ExecutionId: new("fixture"), Outcome: contract.CallOutcomeOk, Status: 200, StartedAt: nowMs()}
+		path := filepath.Join(spool, time.Now().UTC().Format("2006-01-02")+".jsonl")
+		if err := os.WriteFile(path, append(jsonBytes(line), '\n'), 0o600); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("X-Fleet-Call-Id", line.CallId)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"columns":[],"rows":[]}`))
+	}))
+	t.Cleanup(gateway.Close)
+	t.Setenv("FLEET_GATEWAY_URL", gateway.URL)
+	var reply contract.AccessCheckReply
+	req := doc{"id": "connection:probe-postgres"}
+	check := func() {
+		e.opInto(t, "access_check", req, e.ownerHeaders(), &reply)
+	}
+	check()
+	if reply.Item.State != contract.AccessStateUnknown || !strings.Contains(reply.Item.StateText, "provisioning") || len(calls) != 0 {
+		t.Fatalf("unready grant was probed or lost its state: %+v", reply.Item)
+	}
+	lifecycleSQL(t, e, `UPDATE access_grant SET state='ready' WHERE id='probe-grant'`)
+	check()
+	select {
+	case got := <-calls:
+		if got != `/v1/call/probe-postgres/sql_schema {"maxRows":1}` {
+			t.Fatalf("probe: %s", got)
+		}
+	default:
+		t.Fatal("access_check did not call the gateway")
+	}
+	if reply.Item.State != contract.AccessStateWorks || reply.Item.LastCheck == nil || !reply.Item.LastCheck.Ok {
+		t.Fatalf("the successful probe did not update health: %+v", reply.Item)
+	}
+	unavailable.Store(true)
+	if status, body := e.callJSON(t, "POST", "/api/ops/access_check", req, e.ownerHeaders()); status != 502 {
+		t.Fatalf("unreachable gateway returned %d (%v), want 502", status, body)
+	}
+}
+
+// Requirement: only live confirmation enables split call health, and old SQL refusals stay ambiguous after activation.
+func TestAccessGatewayFailureClassesActivation(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	lifecycleSQL(t, e, `INSERT INTO access_server (id, address, host_key, enrolled_at)
+		VALUES ('split-host', '127.0.0.1', 'ssh-ed25519 AAAA', now());
+		INSERT INTO api_connection (id, name, provider, holder, payload)
+		SELECT 'connection:' || name, name, 'project-postgres', 'owner@trial.test',
+			'{"access":{"projects":["fleet"]},"intake":"all","tools":["sql_schema","sql_query"]}'
+		FROM unnest(ARRAY['split-query', 'legacy-query', 'no-calls']) name;
+		INSERT INTO access_grant (id, project_id, server_id, kind, level, request_id, asked_by, state, payload)
+		SELECT name, 'fleet', 'split-host', 'postgres', 'read', name, 'agent:worker', 'ready',
+			jsonb_build_object('connection', name, 'scope', '{"database":"probe","tables":["*"]}'::jsonb)
+		FROM unnest(ARRAY['split-query', 'legacy-query', 'no-calls']) name;`)
+	lifecycleSQL(t, e, `INSERT INTO execution (id, kind, state, project_id, started_at, data, observation, config_ref)
+		SELECT name || '-ok', 'tool_run', 'succeeded', 'fleet', now()-interval '2 seconds',
+			jsonb_build_object('connection', name, 'tool', 'sql_query', 'startedAt', $1::bigint-2000), 'confirmed', '{}'
+		FROM unnest(ARRAY['split-query', 'legacy-query']) name;`, nowMs())
+	lifecycleSQL(t, e, `INSERT INTO execution (id, kind, state, project_id, started_at, data, observation, config_ref)
+		SELECT name || '-failed', 'tool_run', 'failed', 'fleet', now(),
+			jsonb_build_object('connection', name, 'tool', 'sql_query', 'startedAt', $1::bigint, 'errorCode', 'query-refused')
+			|| CASE name WHEN 'split-query' THEN jsonb_build_object('callFailureClasses', $2::bigint) ELSE '{}'::jsonb END,
+			'confirmed', '{}'
+		FROM unnest(ARRAY['split-query', 'legacy-query']) name;`, nowMs(), contract.CallFailureClassesVersion)
+
+	var capability atomic.Int64
+	var gatewayErrors atomic.Bool
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/healthz" {
+			t.Errorf("unexpected gateway call: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		if gatewayErrors.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		health := doc{"status": "ok", "version": "fixture"}
+		if v := capability.Load(); v != 0 {
+			health["callFailureClasses"] = v
+		}
+		json.NewEncoder(w).Encode(health)
+	}))
+	defer gateway.Close()
+	t.Setenv("FLEET_GATEWAY_URL", gateway.URL)
+
+	assert := func(split bool) {
+		t.Helper()
+		var status contract.AccessStatusReply
+		e.opInto(t, "access_status", doc{}, e.ownerHeaders(), &status)
+		byName := map[string]contract.AccessItem{}
+		for _, item := range status.Items {
+			byName[item.Name] = item
+		}
+		legacy := byName["legacy-query"]
+		if legacy.State != contract.AccessStateFailing || legacy.LastCheck == nil ||
+			legacy.LastCheck.CallerRejection != nil || !strings.Contains(legacy.StateText, "did not distinguish") {
+			t.Fatalf("legacy query refusal was reclassified: %+v", legacy)
+		}
+		current, noCalls := byName["split-query"], byName["no-calls"]
+		if split {
+			if current.State != contract.AccessStateWorks || current.LastCheck == nil || current.LastCheck.CallerRejection == nil ||
+				current.Guide.CheckUnavailable != nil || noCalls.State != contract.AccessStateUnknown {
+				t.Fatalf("confirmed gateway did not activate the new health rules: %+v, %+v", current, noCalls)
+			}
+		} else {
+			if current.State != contract.AccessStateFailing || current.LastCheck == nil || current.LastCheck.CallerRejection != nil ||
+				current.Guide.CheckUnavailable == nil || noCalls.State != contract.AccessStateWorks {
+				t.Fatalf("unconfirmed gateway did not preserve previous health rules: %+v, %+v", current, noCalls)
+			}
+			var check contract.AccessCheckReply
+			e.opInto(t, "access_check", doc{"id": "connection:split-query"}, e.ownerHeaders(), &check)
+			if check.Item.Guide.CheckUnavailable == nil {
+				t.Fatalf("unconfirmed gateway offered a project probe: %+v", check)
+			}
+		}
+	}
+	assert(false) // legacy gateway
+	capability.Store(contract.CallFailureClassesVersion)
+	assert(true)
+	gatewayErrors.Store(true)
+	assert(false) // lost confirmation after activation
+	gatewayErrors.Store(false)
+	capability.Store(contract.CallFailureClassesVersion + 1)
+	assert(false) // an unknown version does not establish compatibility
+	capability.Store(contract.CallFailureClassesVersion)
+	assert(true)
+	gateway.Close()
+	assert(false) // unreachable after a confirmed reply
+}
+
+func TestAccessGatewayProbePrecedesHostAgentAuthority(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host, run, command = "access-host", "access-run", "access-command"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	lifecycleSQL(t, e, `INSERT INTO execution (id, kind, state, host_id, project_id, directed_by, data)
+		VALUES ($1, 'agent_run', 'running', $2, 'fleet', $3, '{}')`, run, host, testOwnerEmail)
+	lifecycleSQL(t, e, `INSERT INTO command (id, execution_id, host_id, project_id, kind, status, payload)
+		VALUES ($1, $2, $3, 'fleet', 'start', 'started', '{}')`, command, run, host)
+	var revoke atomic.Bool
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if revoke.Load() {
+			if _, err := e.ownerStore.pool.Exec(r.Context(), `UPDATE command SET execution_id = NULL WHERE id = $1`, command); err != nil {
+				t.Errorf("revoke command authority: %v", err)
+			}
+		}
+		json.NewEncoder(w).Encode(doc{"status": "ok", "callFailureClasses": contract.CallFailureClassesVersion})
+	}))
+	defer gateway.Close()
+	t.Setenv("FLEET_GATEWAY_URL", gateway.URL)
+	call := func() (int, doc) {
+		return e.callJSON(t, "POST", contract.RouteAgentTools.Path, contract.AgentToolsRequest{
+			HostId: host, CommandId: command, ExecutionId: ptr(run),
+			Request: jsonBytes(doc{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": doc{"name": "access_status", "arguments": doc{}}}),
+		}, headers)
+	}
+	if code, body := call(); code != 200 || !strings.Contains(string(jsonBytes(body)), `"items\"`) {
+		t.Fatalf("authorized Access status: %d %v", code, body)
+	}
+	revoke.Store(true)
+	if code, body := call(); code != 403 || !strings.Contains(string(jsonBytes(body)), "Command rejected") {
+		t.Fatalf("revoked Access status: %d %v", code, body)
 	}
 }

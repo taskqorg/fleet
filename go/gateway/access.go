@@ -356,8 +356,42 @@ func (g *gateway) runQuery(ctx context.Context, db *sql.DB, a *contract.GatewayA
 	return out, rows.Err()
 }
 
+// accessQueryError classifies driver errors after the request reached the database.
+func accessQueryError(err error) string {
+	var pe *pgconn.PgError
+	var my *mysql.MySQLError
+	var state string
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "caller-cancelled"
+	case errors.As(err, &pe):
+		state = pe.Code
+	case errors.As(err, &my):
+		switch my.Number {
+		case 1045, 1049, 1040:
+			return "access-db-unavailable"
+		case 3024: // MySQL query execution timeout
+			return "query-refused"
+		}
+		state = string(my.SQLState[:])
+	default:
+		return "access-failed"
+	}
+	switch {
+	case state == "25006": // write attempted inside a read-only transaction
+		return "bad-query"
+	case state == "57014" || strings.HasPrefix(state, "42") || strings.HasPrefix(state, "22") || strings.HasPrefix(state, "21"):
+		return "query-refused"
+	case state == "3D000" || strings.HasPrefix(state, "28") || strings.HasPrefix(state, "08") ||
+		strings.HasPrefix(state, "53") || strings.HasPrefix(state, "57P0"):
+		return "access-db-unavailable"
+	default:
+		return "access-failed"
+	}
+}
+
 // serveAccess answers a call of a transport connection; nil means a download streamed.
-func (g *gateway) serveAccess(w httpWriter, ctx context.Context, q *request, args map[string]json.RawMessage, accept string) *answer {
+func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *request, args map[string]json.RawMessage, accept string) *answer {
 	a := q.c.Access
 	if a == nil {
 		return refusal(503, "error", "access-missing", "the connection has no grant on the gateway")
@@ -367,20 +401,23 @@ func (g *gateway) serveAccess(w httpWriter, ctx context.Context, q *request, arg
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return refusal(400, "error", "bad-request", "arguments: "+err.Error())
 	}
-	ctx, cancel := context.WithTimeout(ctx, g.config.requestTimeout*4)
+	ctx, cancel := context.WithTimeout(callerCtx, g.config.requestTimeout*4)
 	defer cancel()
+	failed := func(status int, code string, err error, detail string) *answer {
+		if code == "caller-cancelled" || errors.Is(callerCtx.Err(), context.Canceled) {
+			status, code, err = 499, "caller-cancelled", context.Canceled
+		}
+		a := refusal(status, "error", code, err.Error())
+		a.detail = detail
+		return a
+	}
 	l, err := g.link(ctx, q.connection, a)
 	if err != nil {
-		return refusal(502, "error", "access-unreachable", err.Error())
+		return failed(502, "access-unreachable", err, "")
 	}
 	ok := func(v any, detail string) *answer {
 		body, _ := json.Marshal(v)
 		return &answer{status: 200, body: body, outcome: "ok", detail: detail}
-	}
-	failed := func(code string, err error, detail string) *answer {
-		a := refusal(400, "error", code, err.Error())
-		a.detail = detail
-		return a
 	}
 	_, replyCap, _, _ := limits(q.c)
 	if replyCap <= 0 || replyCap > providerBytes {
@@ -395,13 +432,13 @@ func (g *gateway) serveAccess(w httpWriter, ctx context.Context, q *request, arg
 		}
 		db, err := open(q.connection, l, a)
 		if err != nil {
-			return refusal(502, "error", "access-unreachable", err.Error())
+			return failed(502, "access-unreachable", err, "")
 		}
 		text := ""
 		switch q.tool {
 		case "sql_query":
 			if text, err = sqlText(in.SQL, a.Level); err != nil {
-				return failed("bad-query", err, "sql: "+in.SQL)
+				return failed(400, "bad-query", err, "sql: "+in.SQL)
 			}
 		case "sql_schema":
 			text = "SELECT table_name, column_name, column_type, column_key, is_nullable FROM information_schema.columns WHERE table_schema = DATABASE() ORDER BY table_name, ordinal_position"
@@ -414,31 +451,29 @@ func (g *gateway) serveAccess(w httpWriter, ctx context.Context, q *request, arg
 		out, err := g.runQuery(ctx, db, a, pg, text, in.MaxRows, replyCap-1024)
 		detail := fmt.Sprintf("sql: %s; rows: %d", text, out.RowCount)
 		if err != nil {
-			var my *mysql.MySQLError
-			var pe *pgconn.PgError
-			if errors.As(err, &my) || errors.As(err, &pe) {
-				return failed("query-refused", err, detail)
+			code := accessQueryError(err)
+			if !errors.Is(callerCtx.Err(), context.Canceled) && contract.CallErrorClass(code) == contract.CallService {
+				g.drop(q.connection, l)
 			}
-			g.drop(q.connection, l)
-			return failed("access-failed", err, detail)
+			return failed(400, code, err, detail)
 		}
 		return ok(out, detail)
 	case contract.GatewayTransportFiles:
 		target, err := chrootPath(a.Paths, in.Path)
 		if err != nil {
-			return failed("bad-path", err, "path: "+in.Path)
+			return failed(400, "bad-path", err, "path: "+in.Path)
 		}
 		s, err := openSFTP(l.client)
 		if err != nil {
 			g.drop(q.connection, l)
-			return refusal(502, "error", "access-unreachable", err.Error())
+			return failed(502, "access-unreachable", err, "")
 		}
 		defer s.close()
 		switch q.tool {
 		case "files_list":
 			entries, err := s.list(target)
 			if err != nil {
-				return failed("file-refused", err, "list: "+target)
+				return failed(400, accessFileError(err), err, "list: "+target)
 			}
 			return ok(struct {
 				Path    string      `json:"path"`
@@ -448,7 +483,7 @@ func (g *gateway) serveAccess(w httpWriter, ctx context.Context, q *request, arg
 			if !strings.Contains(accept, "application/octet-stream") {
 				return refusal(400, "error", "file-expected", "a download tool answers file bytes; send Accept: application/octet-stream")
 			}
-			return g.streamSFTP(w, q, s, target, replyCap)
+			return g.streamSFTP(callerCtx, w, q, s, target, replyCap)
 		}
 		return refusal(404, "error", "unknown-tool", "the connection has no such tool")
 	}

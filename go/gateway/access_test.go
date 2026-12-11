@@ -1,10 +1,20 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
+	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+
+	"github.com/go-sql-driver/mysql"
+	"github.com/jackc/pgx/v5/pgconn"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -64,7 +74,7 @@ func TestAccessChrootPath(t *testing.T) {
 }
 
 // fakeSFTP serves one folder /uploads with file a.txt over the SFTP v3 packets the client sends.
-func fakeSFTP(t *testing.T, in io.Reader, out io.Writer, content string) {
+func fakeSFTP(t *testing.T, in io.Reader, out io.Writer, content string, stopOnRead func() bool) {
 	pkt := func(kind byte, body []byte) {
 		b := binary.BigEndian.AppendUint32(nil, uint32(1+len(body)))
 		out.Write(append(append(b, kind), body...))
@@ -115,6 +125,9 @@ func fakeSFTP(t *testing.T, in io.Reader, out io.Writer, content string) {
 			b = binary.BigEndian.AppendUint32(b, 0o100644)
 			pkt(fxpAttrs, b)
 		case fxpRead:
+			if stopOnRead != nil && stopOnRead() {
+				return
+			}
 			r := rest[4+len(arg):]
 			off := binary.BigEndian.Uint64(r)
 			if off >= uint64(len(content)) {
@@ -136,7 +149,7 @@ func TestAccessSFTPClient(t *testing.T) {
 	cr, sw := io.Pipe()
 	sr, cw := io.Pipe()
 	content := "hello project files"
-	go fakeSFTP(t, sr, sw, content)
+	go fakeSFTP(t, sr, sw, content, nil)
 	f, err := newSFTP(cw, cr)
 	if err != nil {
 		t.Fatal(err)
@@ -170,5 +183,116 @@ func TestAccessSFTPClient(t *testing.T) {
 	}
 	if got.String() != content {
 		t.Fatalf("read %q", got.String())
+	}
+}
+
+// Requirement: authentication, availability and transport failures remain health evidence.
+func TestAccessDriverErrorClasses(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{&pgconn.PgError{Code: "42601"}, "query-refused"},
+		{&pgconn.PgError{Code: "22000"}, "query-refused"},
+		{&pgconn.PgError{Code: "21000"}, "query-refused"},
+		{&pgconn.PgError{Code: "57014"}, "query-refused"},
+		{&pgconn.PgError{Code: "28P01"}, "access-db-unavailable"},
+		{&pgconn.PgError{Code: "08006"}, "access-db-unavailable"},
+		{&pgconn.PgError{Code: "53300"}, "access-db-unavailable"},
+		{&pgconn.PgError{Code: "57P03"}, "access-db-unavailable"},
+		{&pgconn.PgError{Code: "3D000"}, "access-db-unavailable"},
+		{&mysql.MySQLError{Number: 1045}, "access-db-unavailable"},
+		{&mysql.MySQLError{Number: 1049}, "access-db-unavailable"},
+		{&mysql.MySQLError{Number: 1040}, "access-db-unavailable"},
+		{&mysql.MySQLError{Number: 1064, SQLState: [5]byte{'4', '2', '0', '0', '0'}}, "query-refused"},
+		{io.ErrUnexpectedEOF, "access-failed"},
+		{context.Canceled, "caller-cancelled"},
+	} {
+		if got := accessQueryError(tc.err); got != tc.want {
+			t.Errorf("%v: %s, want %s", tc.err, got, tc.want)
+		}
+	}
+	if got := accessFileError(os.ErrNotExist); got != "file-not-found" {
+		t.Errorf("missing file: %s", got)
+	}
+	if got := accessFileError(os.ErrPermission); got != "file-refused" {
+		t.Errorf("refused file: %s", got)
+	}
+}
+
+type disconnectedSFTPWriter struct {
+	*httptest.ResponseRecorder
+}
+
+func (w disconnectedSFTPWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+// Requirement: a caller disconnect during a file download carries no evidence of a failing file connection.
+func TestAccessSFTPDisconnect(t *testing.T) {
+	for _, duringRead := range []bool{false, true} {
+		name := "response write"
+		if duringRead {
+			name = "caller disconnect during SFTP read"
+		}
+		t.Run(name, func(t *testing.T) {
+			testAccessSFTPDisconnect(t, duringRead)
+		})
+	}
+}
+
+func testAccessSFTPDisconnect(t *testing.T, duringRead bool) {
+	t.Helper()
+	callerCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cr, sw := io.Pipe()
+	sr, cw := io.Pipe()
+	go func() {
+		defer sr.Close()
+		defer sw.Close()
+		fakeSFTP(t, sr, sw, "file content", func() bool {
+			if duringRead {
+				cancel()
+			}
+			return duringRead
+		})
+	}()
+	f, err := newSFTP(cw, cr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.close()
+	spool, err := openSpool(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := gateway{spool: spool}
+	q := request{id: "sftp-disconnect", connection: "fixture-files", tool: "files_get", begun: time.Now(), startedMs: nowMs()}
+	var writer httpWriter = httptest.NewRecorder()
+	if !duringRead {
+		writer = disconnectedSFTPWriter{httptest.NewRecorder()}
+	}
+	func() {
+		defer func() {
+			if r := recover(); r != http.ErrAbortHandler {
+				t.Fatalf("stream returned without aborting the response: %v", r)
+			}
+		}()
+		g.streamSFTP(callerCtx, writer, &q, f, "/uploads/a.txt", 8192)
+	}()
+
+	path := filepath.Join(spool.dir, day(q.startedMs)+".jsonl")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	var started, completed contract.CallLine
+	if err := dec.Decode(&started); err != nil {
+		t.Fatal(err)
+	}
+	if err := dec.Decode(&completed); err != nil {
+		t.Fatal(err)
+	}
+	if completed.ErrorCode == nil || *completed.ErrorCode != "caller-cancelled" || completed.Outcome != contract.CallOutcomeError {
+		t.Fatalf("client disconnect recorded as %+v", completed)
 	}
 }

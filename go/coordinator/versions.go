@@ -171,18 +171,33 @@ func probeGateway(ctx context.Context) contract.GatewayVersion {
 			req.Header.Set(k, v)
 		}
 	}
-	res, err := http.DefaultClient.Do(req)
+	req.Header.Set("Cache-Control", "no-cache")
+	client := *http.DefaultClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	res, err := client.Do(req)
 	if err != nil {
 		return unreachable
 	}
 	defer res.Body.Close()
-	var h struct{ Status, Version string }
+	var h struct {
+		Status, Version    string
+		CallFailureClasses *int64
+	}
 	if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&h) != nil || (h.Status != "ok" && h.Status != "draining") {
 		return unreachable
 	}
-	out := contract.GatewayVersion{State: contract.GatewayState(h.Status)}
+	out := contract.GatewayVersion{State: contract.GatewayState(h.Status), CallFailureClasses: h.CallFailureClasses}
 	if h.Version != "" {
 		out.Version = &h.Version
 	}
 	return out
+}
+
+// accessFailureClasses uses the live serving gateway on each read, outside its database transaction.
+func accessFailureClasses(ctx context.Context) bool {
+	if gatewayURL() == "" {
+		return false
+	}
+	gateway := probeGateway(ctx)
+	return gateway.State == contract.GatewayStateOk && gateway.CallFailureClasses != nil && *gateway.CallFailureClasses == contract.CallFailureClassesVersion
 }
