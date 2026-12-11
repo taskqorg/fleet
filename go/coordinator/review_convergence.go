@@ -911,8 +911,15 @@ func completeReviewConvergenceAfterPRCloseByRequest(q *Request, requestID, close
 		}
 	case reviewConvergenceNarrowScope:
 		if openTask[string(t.State)] && rc.RestartSessionID == "" {
-			if err := startFreshReviewConvergenceTurn(q, t, qRow.ID, rc); err != nil {
-				return err
+			if err := withSavepoint(q, func(sub *Request) error {
+				return startFreshReviewConvergenceTurn(sub, t, qRow.ID, rc)
+			}); err != nil {
+				var refusal *HTTPError
+				if !errors.As(err, &refusal) || refusal.Code >= 500 {
+					return err
+				}
+				// Keep the confirmed closure and release it to ordinary recovery if admission was refused.
+				rc.CloseError = refusal.Msg
 			}
 		}
 	}

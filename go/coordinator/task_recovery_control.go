@@ -308,11 +308,17 @@ func recoveryTarget(q *Request, p db.Problem, lock bool) (db.Task, db.TaskAccept
 	if !matches || deref(t.ProjectID) != deref(p.ProjectID) || !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
 		return t, latest, "", fail(409, "The Problem no longer matches an open, unpaused task")
 	}
+	closedProblem := isClosedChangeProblem(p, kind)
+	if closedProblem {
+		if err := requireCurrentClosedChangeRecovery(q, t.ID, p); err != nil {
+			return t, latest, "", err
+		}
+	}
 	latest, err = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return t, latest, "", err
 	}
-	if evidence.ExecutionID != "" && latest.ID != evidence.ExecutionID && !isClosedChangeProblem(p, kind) {
+	if evidence.ExecutionID != "" && latest.ID != evidence.ExecutionID && !closedProblem {
 		return t, latest, "", fail(409, "The Problem describes an earlier execution")
 	}
 	return t, latest, kind, nil

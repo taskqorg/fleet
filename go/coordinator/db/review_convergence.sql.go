@@ -10,6 +10,43 @@ import (
 	"time"
 )
 
+const reviewConvergenceOwnedChanges = `-- name: ReviewConvergenceOwnedChanges :many
+SELECT c.change_key::text FROM question q
+CROSS JOIN LATERAL (SELECT q.data->'reviewConvergence' AS decision) d
+CROSS JOIN LATERAL (
+  SELECT (d.decision->>'prProvider') || ':' || (d.decision->>'prHost') || '/' ||
+         (d.decision->>'prRepo') || '#' || (d.decision->>'prNumber') AS change_key
+) c
+WHERE q.task_id = $1::text
+  AND q.kind = 'operator_decision' AND q.state = 'answered' AND q.tombstoned_at IS NULL
+  AND d.decision->>'appliedAction' = 'Narrow scope'
+  AND c.change_key IS NOT NULL
+  AND (d.decision->>'restartSessionId' <> '' OR (
+    d.decision->>'closePending' = 'true' AND d.decision->>'closeRequestId' <> ''
+  ))
+`
+
+// A queued close or a successfully admitted fresh writer owns the recorded change.
+func (q *Queries) ReviewConvergenceOwnedChanges(ctx context.Context, taskID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, reviewConvergenceOwnedChanges, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var c_change_key string
+		if err := rows.Scan(&c_change_key); err != nil {
+			return nil, err
+		}
+		items = append(items, c_change_key)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const reviewConvergenceQuestionByCloseRequest = `-- name: ReviewConvergenceQuestionByCloseRequest :one
 SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
 WHERE kind = 'operator_decision'
