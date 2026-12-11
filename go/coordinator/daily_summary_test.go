@@ -126,9 +126,11 @@ func TestDailySummaryViewAndTelegramParity(t *testing.T) {
 		VALUES ($1,'problem:host:windows:disk','host','disk','fleet','windows takes no Cyprus BZ work','{}','open','new','','',1,0,0,0,$2,$2,$2,'critical')`,
 		newID(), time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC))
 
-	// Seed 2 delivered tasks within the window (one unproven via delivery-verification-gap, with longer active time).
+	// Seed 2 delivered tasks within the window (one unproven via delivery-verification-gap, with larger recorded active_ms).
 	deliveredBig := newID()
 	deliveredSmall := newID()
+	execBig := newID()
+	execSmall := newID()
 	lifecycleSQL(t, e, `INSERT INTO task (id,code,project_id,title,state,priority,completion_requirements,accepted_at,state_at,created_at,updated_at)
 		VALUES ($1,'T-FLT-101','fleet','Restore customer export','completed','normal','{}',$2,$2,$2,$2),
 		       ($3,'T-FLT-102','fleet','Fix invoice totals','completed','normal','{}',$4,$4,$4,$4)`,
@@ -136,8 +138,10 @@ func TestDailySummaryViewAndTelegramParity(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO execution (id,kind,state,project_id,task_id,started_at,ended_at)
 		VALUES ($1,'agent_run','succeeded','fleet',$2,$3,$4),
 		       ($5,'agent_run','succeeded','fleet',$6,$7,$8)`,
-		newID(), deliveredBig, now.Add(-4*time.Hour), now.Add(-2*time.Hour),
-		newID(), deliveredSmall, now.Add(-90*time.Minute), now.Add(-60*time.Minute))
+		execBig, deliveredBig, now.Add(-4*time.Hour), now.Add(-2*time.Hour),
+		execSmall, deliveredSmall, now.Add(-90*time.Minute), now.Add(-60*time.Minute))
+	lifecycleSQL(t, e, `INSERT INTO execution_totals (execution_id,project_id,active_ms,active_ms_basis,computed_at)
+		VALUES ($1,'fleet',7200000,'measured',$2)`, execBig, now)
 	lifecycleSQL(t, e, `INSERT INTO problem (id,cause,source,rule,project_id,text,data,state,phase,note,work,count,misses,quiet_wakes,reopened,opened_at,seen_at,phase_at,severity)
 		VALUES ($1,$2,'delivery-verification-gap','delivery-verification-gap','fleet','gap',$3,'open','new','','',1,0,0,0,$4,$4,$4,'normal')`,
 		newID(), "delivery-verification-gap:"+deliveredBig, jsonBytes(doc{"taskId": deliveredBig}), now.Add(-90*time.Minute))
@@ -225,5 +229,78 @@ func TestDailySummaryViewAndTelegramParity(t *testing.T) {
 	if outText != wantHTML {
 		t.Fatalf("Telegram text != Home rendered text:\n--- sent ---\n%s\n--- home ---\n%s", outText, wantHTML)
 	}
-	_ = context.Background()
+
+	// questions_list(ownerOnly: true) returns the exact 4 canonical owner actions (3 shown + 1 overflow).
+	var ownerQ contract.QuestionsListReply
+	e.opInto(t, "questions_list", doc{"state": "open", "ownerOnly": true}, e.ownerHeaders(), &ownerQ)
+	if len(ownerQ.Questions) != 4 {
+		t.Fatalf("questions_list(ownerOnly:true) = %d, want 4", len(ownerQ.Questions))
+	}
+
+	// Dense overflow digest enqueues cleanly into telegram_outbox and dispatches via send_document.
+	nextDay := now.Add(24 * time.Hour)
+	for i := 0; i < 80; i++ {
+		lifecycleSQL(t, e, `INSERT INTO task (id,code,project_id,title,state,priority,completion_requirements,state_at,created_at,updated_at)
+			VALUES ($1,$2,'fleet','Long paused task title to trigger Telegram document overflow in daily summary','paused','normal','{}',$3,$3,$3)`,
+			newID(), "T-FLT-OVF-"+newID()[:6], nextDay.Add(-time.Hour))
+	}
+	if err := e.app.store.Write(e.ctx, nil, []string{telegramWatchLock}, func(q *Request) error {
+		return telegramDailySummary(q, nextDay)
+	}); err != nil {
+		t.Fatalf("dense telegramDailySummary enqueue failed: %v", err)
+	}
+	origDoc := telegramDocumentCall
+	defer func() { telegramDocumentCall = origDoc }()
+	var docCalled bool
+	telegramDocumentCall = func(_ context.Context, _ *App, cap contract.TelegramPhotoCaption, up contract.Upload) contract.CallLine {
+		docCalled = true
+		if cap.ChatID != ownerChat || up.Name != "daily-summary-2026-12-10.txt" {
+			t.Errorf("unexpected document send: chat=%d name=%q", cap.ChatID, up.Name)
+		}
+		return contract.CallLine{Outcome: contract.CallOutcomeOk, Output: jsonBytes(doc{"ok": true, "result": doc{"message_id": 99}})}
+	}
+	claim := &kitClaim{Key: "daily-summary:2026-12-10"}
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return telegramSendStep(q, nextDay, claim)
+	}); err != nil {
+		t.Fatalf("telegramSendStep prepare: %v", err)
+	}
+	if claim.Call == nil {
+		t.Fatal("expected document send call to be scheduled")
+	}
+	claim.Result = claim.Call(e.ctx)
+	if !docCalled {
+		t.Fatal("expected telegramDocumentCall to be invoked")
+	}
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return telegramSendStep(q, nextDay, claim)
+	}); err != nil {
+		t.Fatalf("telegramSendStep settle: %v", err)
+	}
+	var docState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM telegram_outbox WHERE id='daily-summary:2026-12-10'`).Scan(&docState); err != nil || docState != "sent" {
+		t.Fatalf("dense digest state = %q (err=%v), want sent", docState, err)
+	}
+
+	// Relinking owner's Telegram chat before dispatch refuses to send to the old chat.
+	thirdDay := nextDay.Add(24 * time.Hour)
+	if err := e.app.store.Write(e.ctx, nil, []string{telegramWatchLock}, func(q *Request) error {
+		return telegramDailySummary(q, thirdDay)
+	}); err != nil {
+		t.Fatalf("thirdDay enqueue: %v", err)
+	}
+	lifecycleSQL(t, e, `UPDATE telegram_person SET telegram_user_id=999999 WHERE email=$1`, testOwnerEmail)
+	staleClaim := &kitClaim{Key: "daily-summary:2026-12-11"}
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return telegramSendStep(q, thirdDay, staleClaim)
+	}); err != nil {
+		t.Fatalf("stale recipient send step: %v", err)
+	}
+	if staleClaim.Call != nil {
+		t.Fatal("stale recipient should not schedule a Telegram send")
+	}
+	var staleState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM telegram_outbox WHERE id='daily-summary:2026-12-11'`).Scan(&staleState); err != nil || staleState != "failed" {
+		t.Fatalf("stale recipient outbox state = %q (err=%v), want failed", staleState, err)
+	}
 }

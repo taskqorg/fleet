@@ -22,7 +22,7 @@ export function DailySummary(p: {
   };
   const hasDetails = () => p.data.ownerActions.length || p.data.degraded.length || p.data.delivered.count || p.data.lostOrStopped.length;
   return <section class="daily-summary" aria-labelledby={heading} data-daily-summary>
-    <h2 id={heading}>Daily summary</h2>
+    <h2 id={heading} tabindex={-1}>Daily summary</h2>
     <Show when={!p.data.ownerActions.length}><p>Nothing needs you.</p></Show>
     <Show when={hasDetails()}>
       <div class="daily-summary-sections">

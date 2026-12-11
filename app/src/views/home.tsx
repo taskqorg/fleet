@@ -446,11 +446,10 @@ function HomePage() {
   return (
     <article ref={el => { page = el; }} class="detail home" data-ui="home" aria-label="Home">
       <ShellStatus><OfflineMarker state={state()} now={now()} /></ShellStatus>
-      <Show when={summary.data} fallback={
-        <Show when={me.data?.owner && summary.error}>
-          <ErrorBanner text="Could not load the daily summary." onRetry={summary.reload} />
-        </Show>
-      }>{data => <DailySummary data={data()} onOpen={(href, opener) => go(href, { opener, retainSource: true })} />}</Show>
+      <Show when={me.data?.owner && summary.error}>
+        <ErrorBanner text={summary.data ? 'Could not refresh the daily summary.' : 'Could not load the daily summary.'} onRetry={summary.reload} />
+      </Show>
+      <Show when={summary.data}>{data => <DailySummary data={data()} onOpen={(href, opener) => go(href, { opener, retainSource: true })} />}</Show>
       <header class="home-head">
         <h2 class="home-hello">{greeting(new Date())}{name() ? `, ${name()}` : ''}</h2>
         <Show when={all()}>

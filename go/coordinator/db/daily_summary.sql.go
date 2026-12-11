@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const dailySummaryDegradedProblems = `-- name: DailySummaryDegradedProblems :many
@@ -75,12 +77,13 @@ SELECT
     ELSE coalesce(t.accepted_at, t.state_at)
   END AS delivered_at,
   coalesce((
-    SELECT sum(GREATEST(0, extract(epoch FROM (coalesce(e.ended_at, e.last_seen_at) - e.started_at)) * 1000))::bigint
+    SELECT sum(et.active_ms)::bigint
     FROM execution e
+    JOIN execution_totals et ON et.execution_id = e.id
     WHERE e.task_id = t.id
       AND e.kind <> 'tool_run'
-      AND e.started_at IS NOT NULL
-      AND coalesce(e.ended_at, e.last_seen_at) IS NOT NULL
+      AND et.active_ms IS NOT NULL
+      AND et.active_ms > 0
   ), 0)::bigint AS active_ms,
   (
     EXISTS (
@@ -102,11 +105,32 @@ LEFT JOIN task_delivery_result dr ON dr.task_id = t.id
 WHERE t.tombstoned_at IS NULL
   AND (NOT $1::boolean OR t.project_id = ANY($2::text[]) OR ($3::boolean AND t.project_id IS NULL))
   AND NOT coalesce(t.project_id = ANY($4::text[]), false)
+  AND (t.state = 'completed' OR (dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true'))
   AND (
-    (t.state = 'completed' AND coalesce(t.accepted_at, t.state_at) > $5 AND coalesce(t.accepted_at, t.state_at) <= $6)
-    OR (dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND dr.stage_since > $5 AND dr.stage_since <= $6)
-  )
-ORDER BY active_ms DESC, delivered_at DESC, coalesce(t.code, t.id) ASC
+    CASE
+      WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' THEN dr.stage_since
+      ELSE coalesce(t.accepted_at, t.state_at)
+    END
+  ) > $5::timestamptz
+  AND (
+    CASE
+      WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' THEN dr.stage_since
+      ELSE coalesce(t.accepted_at, t.state_at)
+    END
+  ) <= $6::timestamptz
+ORDER BY
+  CASE WHEN coalesce((
+    SELECT sum(et.active_ms)::bigint
+    FROM execution e
+    JOIN execution_totals et ON et.execution_id = e.id
+    WHERE e.task_id = t.id
+      AND e.kind <> 'tool_run'
+      AND et.active_ms IS NOT NULL
+      AND et.active_ms > 0
+  ), 0) > 0 THEN 0 ELSE 1 END ASC,
+  active_ms DESC,
+  delivered_at DESC,
+  coalesce(nullif(t.code, ''), t.id) ASC
 `
 
 type DailySummaryDeliveredTasksParams struct {
@@ -114,8 +138,8 @@ type DailySummaryDeliveredTasksParams struct {
 	Projects       []string
 	IncludeOutside bool
 	Excluded       []string
-	WindowStart    *time.Time
-	WindowEnd      *time.Time
+	WindowStart    pgtype.Timestamptz
+	WindowEnd      pgtype.Timestamptz
 }
 
 type DailySummaryDeliveredTasksRow struct {
@@ -127,8 +151,8 @@ type DailySummaryDeliveredTasksRow struct {
 	Unproven    bool
 }
 
-// Tasks delivered within (window_start, window_end] in visible non-ignored projects, with active execution duration
-// and live-check verification status.
+// Tasks delivered within (window_start, window_end] in visible non-ignored projects, using one canonical delivery
+// timestamp per task, ranked by recorded active execution time (execution_totals.active_ms, unknown sizes last).
 func (q *Queries) DailySummaryDeliveredTasks(ctx context.Context, arg DailySummaryDeliveredTasksParams) ([]DailySummaryDeliveredTasksRow, error) {
 	rows, err := q.db.Query(ctx, dailySummaryDeliveredTasks,
 		arg.Scoped,
@@ -301,7 +325,6 @@ WHERE q.state = 'open'
   AND (NOT $2::boolean OR q.project_id = ANY($3::text[]) OR ($4::boolean AND q.project_id IS NULL))
   AND NOT coalesce(q.project_id = ANY($5::text[]), false)
 ORDER BY q.asked_at ASC, q.id ASC
-LIMIT 200
 `
 
 type DailySummaryOpenQuestionsParams struct {

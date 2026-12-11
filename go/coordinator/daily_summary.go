@@ -271,9 +271,14 @@ func isDailySummaryOwnerQuestion(row db.DailySummaryOpenQuestionsRow) bool {
 	return row.Kind == "operator_decision" && row.AddressedTo != ""
 }
 
-func dailySummaryOwnerActions(
+type dailySummaryOwnerEntry struct {
+	ID     string
+	Action contract.DailySummaryOwnerAction
+}
+
+func dailySummaryOwnerEntries(
 	q *Request, owner *Person, scoped bool, projects []string, includeOutside bool, ignored []string,
-) ([]contract.DailySummaryOwnerAction, *contract.DailySummaryMoreActions, error) {
+) ([]dailySummaryOwnerEntry, error) {
 	rows, err := q.db().DailySummaryOpenQuestions(q.ctx(), db.DailySummaryOpenQuestionsParams{
 		OwnerEmail:     owner.Email,
 		Scoped:         scoped,
@@ -282,19 +287,19 @@ func dailySummaryOwnerActions(
 		Excluded:       ignored,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	recipient := *q
 	recipient.person = owner
 	seen := map[string]bool{}
-	all := make([]contract.DailySummaryOwnerAction, 0, len(rows))
+	all := make([]dailySummaryOwnerEntry, 0, len(rows))
 	for _, row := range rows {
 		if !isDailySummaryOwnerQuestion(row) {
 			continue
 		}
 		elig, err := exactQuestionEligibility(&recipient, row.ID, nil)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if elig != "" && elig != "eligible" && elig != "rework-only" {
 			continue
@@ -309,10 +314,27 @@ func dailySummaryOwnerActions(
 		}
 		seen[canon] = true
 		ref := firstString(row.Code, row.ID)
-		all = append(all, contract.DailySummaryOwnerAction{
-			Text: text,
-			Href: "/questions/" + url.PathEscape(ref),
+		all = append(all, dailySummaryOwnerEntry{
+			ID: row.ID,
+			Action: contract.DailySummaryOwnerAction{
+				Text: text,
+				Href: "/questions/" + url.PathEscape(ref),
+			},
 		})
+	}
+	return all, nil
+}
+
+func dailySummaryOwnerActions(
+	q *Request, owner *Person, scoped bool, projects []string, includeOutside bool, ignored []string,
+) ([]contract.DailySummaryOwnerAction, *contract.DailySummaryMoreActions, error) {
+	entries, err := dailySummaryOwnerEntries(q, owner, scoped, projects, includeOutside, ignored)
+	if err != nil {
+		return nil, nil, err
+	}
+	all := make([]contract.DailySummaryOwnerAction, len(entries))
+	for i, e := range entries {
+		all[i] = e.Action
 	}
 	if len(all) <= dailySummaryMaxActions {
 		return all, nil, nil
@@ -321,6 +343,45 @@ func dailySummaryOwnerActions(
 		Count: int64(len(all) - dailySummaryMaxActions),
 		Href:  dailySummaryOverflow,
 	}, nil
+}
+
+// dailySummaryOwnerQuestionIDs returns the ordered canonical owner-only question IDs for the caller,
+// shared between daily_summary_view and questions_list(ownerOnly: true).
+func dailySummaryOwnerQuestionIDs(q *Request, projectIDsFilter, excludeProjectIDs []string) ([]string, error) {
+	if q.person == nil {
+		return nil, nil
+	}
+	settings, err := personSettings(q, q.person.Email)
+	if err != nil {
+		return nil, err
+	}
+	ignored := append([]string{}, settings.Ignored...)
+	for _, id := range excludeProjectIDs {
+		if !slices.Contains(ignored, id) {
+			ignored = append(ignored, id)
+		}
+	}
+	var scoped bool
+	var projects []string
+	includeOutside := true
+	if len(projectIDsFilter) > 0 {
+		scoped = true
+		projects, includeOutside = projectSplit(projectIDsFilter)
+	} else if !fullAccess(q.person) {
+		scoped = true
+		if projects, err = projectIDs(q); err != nil {
+			return nil, err
+		}
+	}
+	entries, err := dailySummaryOwnerEntries(q, q.person, scoped, projects, includeOutside, ignored)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(entries))
+	for i, e := range entries {
+		ids[i] = e.ID
+	}
+	return ids, nil
 }
 
 func dailySummaryDegraded(q *Request, owner *Person, ignored []string, loc *time.Location) ([]contract.DailySummaryDegraded, error) {
@@ -392,21 +453,44 @@ func dailySummaryDegraded(q *Request, owner *Person, ignored []string, loc *time
 		hostState[h.ID] = h.State
 	}
 
+	degradedHosts := map[string]bool{}
 	for _, id := range k.hostIDs {
 		host := k.hosts[id]
 		if host.ProjectID != nil && (slices.Contains(ignored, *host.ProjectID) || !mayAccessProjectID(owner, *host.ProjectID)) {
 			continue
 		}
 		if st := hostState[id]; st != "" && st != "online" {
+			degradedHosts[id] = true
 			add(id+" is offline", problemOnsetByHost[id])
 			continue
 		}
 		if balanceIntake(host.Intake) == "out" {
+			degradedHosts[id] = true
 			onset := auditOnset["host:"+id]
 			if onset.IsZero() {
 				onset = problemOnsetByHost[id]
 			}
 			add(id+" takes no work", onset)
+		}
+		for _, entry := range k.readiness[id] {
+			if entry.State != contract.ReadinessProbeStateFailed {
+				continue
+			}
+			if entry.Project != nil && (slices.Contains(ignored, *entry.Project) || !mayAccessProjectID(owner, *entry.Project)) {
+				continue
+			}
+			degradedHosts[id] = true
+			scope := strings.TrimSpace(strings.Join(nonEmptyStrings(deref(entry.Project), deref(entry.Harness)), " "))
+			if scope == "" {
+				scope = firstString(deref(entry.Target), entry.Check)
+			}
+			var onset time.Time
+			if entry.Since != nil && *entry.Since > 0 {
+				onset = time.UnixMilli(*entry.Since)
+			} else if t := problemOnsetByHost[id]; !t.IsZero() {
+				onset = t
+			}
+			add(fmt.Sprintf("%s takes no %s work", id, scope), onset)
 		}
 	}
 	for _, acc := range k.accounts {
@@ -426,9 +510,26 @@ func dailySummaryDegraded(q *Request, owner *Person, ignored []string, loc *time
 		if p.ProjectID != nil && (slices.Contains(ignored, *p.ProjectID) || !mayAccessProjectID(owner, *p.ProjectID)) {
 			continue
 		}
+		// If a host problem names a registered host that is currently online, in intake, and has no failed readiness probe,
+		// skip it unless it's a host-reported disk/capacity or external readiness problem.
+		if h := dailySummaryProblemHost(p.Cause); h != "" {
+			if st, known := hostState[h]; known && st == "online" && !degradedHosts[h] && !strings.Contains(p.Cause, ":disk") && !strings.Contains(p.Cause, ":readiness") {
+				continue
+			}
+		}
 		add(p.Text, p.OpenedAt)
 	}
 	return out, nil
+}
+
+func nonEmptyStrings(xs ...string) []string {
+	out := make([]string, 0, len(xs))
+	for _, x := range xs {
+		if s := strings.TrimSpace(x); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func dailySummaryProblemHost(cause string) string {
@@ -450,8 +551,8 @@ func dailySummaryDelivered(
 		Projects:       projects,
 		IncludeOutside: includeOutside,
 		Excluded:       ignored,
-		WindowStart:    &windowStart,
-		WindowEnd:      &windowEnd,
+		WindowStart:    tsOf(&windowStart),
+		WindowEnd:      tsOf(&windowEnd),
 	})
 	if err != nil {
 		return contract.DailySummaryDelivered{}, err

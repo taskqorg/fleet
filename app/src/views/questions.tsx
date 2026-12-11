@@ -33,12 +33,13 @@ function QuestionQueue(props: { detail?: string }) {
   const [selected, select] = useWorkSelection();
   const [text, setText] = useSearchBox(query, value => change('q', value));
   const read = useOp('questions_list', () => prefsRead.value
-    ? { ...scopeIds(questionClass() !== 'only-you'), state: 'open', forPeople: true, includeFailureTriage: questionClass() !== 'only-you' }
+    ? questionClass() === 'only-you'
+      ? { ...scopeIds(false), state: 'open', ownerOnly: true }
+      : { ...scopeIds(), state: 'open', forPeople: true, includeFailureTriage: true }
     : null);
   const all = createMemo(() => {
-    const base = read.data?.questions.filter(ordinary) ?? [];
-    if (questionClass() !== 'only-you') return base;
-    return base.filter(q => q.kind === 'secret' || q.kind === 'operator_decision' || q.choiceCard != null);
+    const base = read.data?.questions ?? [];
+    return questionClass() === 'only-you' ? base : base.filter(ordinary);
   });
   const rows = createMemo(() => all().filter(q => matchSearch(query(), q.text + ' ' + (q.code ?? ''), { project: q.projectId, state: q.state }))
     .sort((a, b) => (sort() === 'asked' ? 1 : -1) * a.askedAt.localeCompare(b.askedAt)));

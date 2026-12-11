@@ -9,8 +9,8 @@ ORDER BY sent_at DESC, id DESC
 LIMIT 1;
 
 -- name: DailySummaryDeliveredTasks :many
--- Tasks delivered within (window_start, window_end] in visible non-ignored projects, with active execution duration
--- and live-check verification status.
+-- Tasks delivered within (window_start, window_end] in visible non-ignored projects, using one canonical delivery
+-- timestamp per task, ranked by recorded active execution time (execution_totals.active_ms, unknown sizes last).
 SELECT
   t.id::text AS id,
   coalesce(t.code, '')::text AS code,
@@ -20,12 +20,13 @@ SELECT
     ELSE coalesce(t.accepted_at, t.state_at)
   END AS delivered_at,
   coalesce((
-    SELECT sum(GREATEST(0, extract(epoch FROM (coalesce(e.ended_at, e.last_seen_at) - e.started_at)) * 1000))::bigint
+    SELECT sum(et.active_ms)::bigint
     FROM execution e
+    JOIN execution_totals et ON et.execution_id = e.id
     WHERE e.task_id = t.id
       AND e.kind <> 'tool_run'
-      AND e.started_at IS NOT NULL
-      AND coalesce(e.ended_at, e.last_seen_at) IS NOT NULL
+      AND et.active_ms IS NOT NULL
+      AND et.active_ms > 0
   ), 0)::bigint AS active_ms,
   (
     EXISTS (
@@ -47,11 +48,32 @@ LEFT JOIN task_delivery_result dr ON dr.task_id = t.id
 WHERE t.tombstoned_at IS NULL
   AND (NOT @scoped::boolean OR t.project_id = ANY(@projects::text[]) OR (@include_outside::boolean AND t.project_id IS NULL))
   AND NOT coalesce(t.project_id = ANY(@excluded::text[]), false)
+  AND (t.state = 'completed' OR (dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true'))
   AND (
-    (t.state = 'completed' AND coalesce(t.accepted_at, t.state_at) > @window_start AND coalesce(t.accepted_at, t.state_at) <= @window_end)
-    OR (dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND dr.stage_since > @window_start AND dr.stage_since <= @window_end)
-  )
-ORDER BY active_ms DESC, delivered_at DESC, coalesce(t.code, t.id) ASC;
+    CASE
+      WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' THEN dr.stage_since
+      ELSE coalesce(t.accepted_at, t.state_at)
+    END
+  ) > @window_start::timestamptz
+  AND (
+    CASE
+      WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' THEN dr.stage_since
+      ELSE coalesce(t.accepted_at, t.state_at)
+    END
+  ) <= @window_end::timestamptz
+ORDER BY
+  CASE WHEN coalesce((
+    SELECT sum(et.active_ms)::bigint
+    FROM execution e
+    JOIN execution_totals et ON et.execution_id = e.id
+    WHERE e.task_id = t.id
+      AND e.kind <> 'tool_run'
+      AND et.active_ms IS NOT NULL
+      AND et.active_ms > 0
+  ), 0) > 0 THEN 0 ELSE 1 END ASC,
+  active_ms DESC,
+  delivered_at DESC,
+  coalesce(nullif(t.code, ''), t.id) ASC;
 
 -- name: DailySummaryLostOrStoppedTasks :many
 -- Tasks that failed without a delivered change, paused tasks, and waiting tasks blocked on a stopped/paused bot.
@@ -110,8 +132,7 @@ WHERE q.state = 'open'
   AND (q.addressed_to IS NULL OR q.addressed_to = @owner_email::text)
   AND (NOT @scoped::boolean OR q.project_id = ANY(@projects::text[]) OR (@include_outside::boolean AND q.project_id IS NULL))
   AND NOT coalesce(q.project_id = ANY(@excluded::text[]), false)
-ORDER BY q.asked_at ASC, q.id ASC
-LIMIT 200;
+ORDER BY q.asked_at ASC, q.id ASC;
 
 -- name: DailySummaryDegradedProblems :many
 -- Open host, account or readiness problems that indicate degraded capacity.

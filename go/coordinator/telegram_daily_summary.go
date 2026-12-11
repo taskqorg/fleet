@@ -11,6 +11,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html"
@@ -86,14 +87,12 @@ func telegramDailySummary(q *Request, now time.Time) error {
 		return err
 	}
 	rendered := formatDailySummaryTelegram(summary, slot, bounds)
-	kind := "text"
-	if rendered.payload.Document {
-		kind = "document"
-	}
+	// Always store kind="text" (satisfying telegram_outbox_kind_check); telegramSendDailySummary
+	// dispatches send_document when payload.Document is true.
 	return telegramOutbox(q, db.TelegramOutboxAddParams{
 		ID:      id,
 		ChatID:  tp.TelegramUserID,
-		Kind:    kind,
+		Kind:    "text",
 		Text:    rendered.htmlText,
 		Payload: jsonBytes(rendered.payload),
 	})
@@ -101,7 +100,7 @@ func telegramDailySummary(q *Request, now time.Time) error {
 
 func telegramSendDailySummary(q *Request, now time.Time, c *kitClaim, o db.TelegramOutbox) error {
 	if line, ok := c.Result.(contract.CallLine); ok {
-		return telegramSent(q, now, o, line, false)
+		return telegramSettleDailySummary(q, now, o, line)
 	}
 	if strings.HasPrefix(deref(o.Error), telegramSendInFlight) {
 		return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{
@@ -116,6 +115,25 @@ func telegramSendDailySummary(q *Request, now time.Time, c *kitClaim, o db.Teleg
 		return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{
 			ID: o.ID, State: "failed", Error: ptr("owner unavailable"),
 		})
+	}
+	// Revalidate that o.ChatID is still the current owner's linked private chat before rendering or sending.
+	tp, err := q.db().TelegramPersonGet(q.ctx(), owner.Email)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && tp.TelegramUserID != o.ChatID {
+		return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{
+			ID: o.ID, State: "failed", Error: ptr("recipient chat is no longer the owner's linked Telegram account"),
+		})
+	}
+	if err != nil {
+		return err
+	}
+	room, err := q.db().TelegramRoomGet(q.ctx(), telegramRoomID(o.ChatID, 0))
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && room.Kind != "private" {
+		return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{
+			ID: o.ID, State: "failed", Error: ptr("recipient chat is no longer a verified private chat"),
+		})
+	}
+	if err != nil {
+		return err
 	}
 	settings, err := personSettings(q, owner.Email)
 	if err != nil {
@@ -133,10 +151,21 @@ func telegramSendDailySummary(q *Request, now time.Time, c *kitClaim, o db.Teleg
 	if err != nil {
 		return err
 	}
+	plainFallback := deref(o.Error) == "html-refused"
 	rendered := formatDailySummaryTelegram(summary, slot, bounds)
+	sendText := rendered.htmlText
+	parseMode := "HTML"
+	if plainFallback {
+		parseMode = ""
+		if rendered.payload.Document {
+			sendText = contract.TelegramCaptionText(rendered.htmlText, "HTML")
+		} else {
+			sendText = dailySummaryPlain(summary)
+		}
+	}
 	payloadBytes := jsonBytes(rendered.payload)
 	if err := q.db().TelegramDecisionMediaPrepare(q.ctx(), db.TelegramDecisionMediaPrepareParams{
-		ID: o.ID, Text: rendered.htmlText, Payload: payloadBytes,
+		ID: o.ID, Text: sendText, Payload: payloadBytes,
 	}); err != nil {
 		return err
 	}
@@ -150,8 +179,8 @@ func telegramSendDailySummary(q *Request, now time.Time, c *kitClaim, o db.Teleg
 		sum := sha256.Sum256(fileBytes)
 		caption := contract.TelegramPhotoCaption{
 			ChatID:    o.ChatID,
-			Caption:   rendered.htmlText,
-			ParseMode: "HTML",
+			Caption:   sendText,
+			ParseMode: parseMode,
 		}
 		fileName := firstString(rendered.payload.FileName, "daily-summary-"+slot+".txt")
 		c.Call = func(ctx context.Context) any {
@@ -167,14 +196,61 @@ func telegramSendDailySummary(q *Request, now time.Time, c *kitClaim, o db.Teleg
 	}
 	args := tgArgs{
 		ChatID:      o.ChatID,
-		Text:        ptr(rendered.htmlText),
-		ParseMode:   "HTML",
+		Text:        ptr(sendText),
+		ParseMode:   parseMode,
 		LinkPreview: map[string]bool{"is_disabled": true},
 	}
 	c.Call = func(ctx context.Context) any {
 		return telegramCall(ctx, a, "send_message", args)
 	}
 	return nil
+}
+
+// telegramSettleDailySummary settles a daily summary send without rich-message retries or infinite html-refused loops.
+func telegramSettleDailySummary(q *Request, now time.Time, o db.TelegramOutbox, line contract.CallLine) error {
+	if line.Outcome == contract.CallOutcomeUnknown {
+		return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{
+			ID: o.ID, State: "unknown", Error: ptr("daily summary send outcome unknown"),
+		})
+	}
+	if line.Outcome == contract.CallOutcomeError {
+		if o.Attempts+1 >= telegramSendAttempts {
+			return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{
+				ID: o.ID, State: "failed", Error: ptr(firstString(deref(line.ErrorCode), "send failed")),
+			})
+		}
+		return telegramSent(q, now, o, line, false)
+	}
+	var resp struct {
+		OK          bool   `json:"ok"`
+		Description string `json:"description"`
+		Result      *struct {
+			MessageID int64 `json:"message_id"`
+		} `json:"result"`
+		Parameters *struct {
+			RetryAfter int64 `json:"retry_after"`
+		} `json:"parameters"`
+	}
+	_ = json.Unmarshal(line.Output, &resp)
+	if resp.OK && resp.Result != nil && resp.Result.MessageID > 0 {
+		return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{
+			ID: o.ID, State: "sent", TelegramMessageID: &resp.Result.MessageID,
+		})
+	}
+	// Rate limit (429): delegate to normal retry backoff.
+	if resp.Parameters != nil && resp.Parameters.RetryAfter > 0 {
+		return telegramSent(q, now, o, line, false)
+	}
+	// Single HTML parse fallback when Telegram rejects HTML entities/tags on the first attempt.
+	lower := strings.ToLower(resp.Description)
+	if deref(o.Error) != "html-refused" && (strings.Contains(lower, "can't parse entities") || strings.Contains(lower, "unsupported start tag")) {
+		return q.db().TelegramOutboxMarkPlain(q.ctx(), o.ID)
+	}
+	// Permanent Telegram refusal: settle as failed so later messages in the same chat are never blocked.
+	reason := firstString(resp.Description, "Telegram refused daily summary")
+	return q.db().TelegramOutboxSettle(q.ctx(), db.TelegramOutboxSettleParams{
+		ID: o.ID, State: "failed", Error: ptr(reason),
+	})
 }
 
 type dailySummaryTelegramRendered struct {
