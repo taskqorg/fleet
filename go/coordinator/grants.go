@@ -45,7 +45,7 @@ var gatewayUses = []gatewayUse{
 	{"bugsink", bugsinkConn, "Bugsink resolution (go/coordinator/bugsink.go)", []string{"issue_get"}},
 	{"youtrack", youtrackConnection, "YouTrack handoff (go/coordinator/youtrack_setup.go)", []string{"projects", "issue_get", "issue_comments", "comment_add"}},
 	{"google-ai", titleConnection, "Session titles (go/coordinator/session_titles.go)", []string{titleTool}},
-	{"telegram", telegramConn, "Telegram channel (go/coordinator/telegram.go, telegram_commands.go)", []string{"get_me", "get_updates", "send_message", "send_photo", "edit_message_media", "edit_message_caption", "send_rich_message", "send_rich_message_draft", "edit_message_text", "send_chat_action", "set_message_reaction", "answer_callback_query", "set_my_commands"}},
+	{"telegram", telegramConn, "Telegram channel (go/coordinator/telegram.go, telegram_commands.go)", []string{"get_me", "get_updates", "send_message", "send_photo", "send_document", "edit_message_media", "edit_message_caption", "send_rich_message", "send_rich_message_draft", "edit_message_text", "send_chat_action", "set_message_reaction", "answer_callback_query", "set_my_commands"}},
 }
 
 // Coordinator-only tools use their declared prerequisite grant.

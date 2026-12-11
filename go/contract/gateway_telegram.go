@@ -75,6 +75,10 @@ func GatewayTelegramPhotoCard(ctx context.Context, target GatewayTarget, caption
 	return GatewayUpload(ctx, target, "telegram", "send_photo", caption.args(), upload)
 }
 
+func GatewayTelegramDocument(ctx context.Context, target GatewayTarget, caption TelegramPhotoCaption, upload Upload) CallLine {
+	return GatewayUpload(ctx, target, "telegram", "send_document", caption.args(), upload)
+}
+
 func GatewayTelegramEditMedia(ctx context.Context, target GatewayTarget, caption TelegramPhotoCaption, upload Upload) CallLine {
 	return GatewayUpload(ctx, target, "telegram", "edit_message_media", caption.args(), upload)
 }

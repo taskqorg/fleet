@@ -729,3 +729,9 @@ The owner selected Option A in [T-FLT-144](https://fleet.ufobe.com/projects/FLT/
 The owner answered “launch all of them” to the coordinator’s five balancing changes. T-FLT-753 records the glance requirement: “which account is used now, on which accounts the tasks run”. This amends the 2026-11-25 Live placement decision and permits agent kinds and account names in the Home balance line under OR-54. Cost belongs on Spend.
 
 [Home](pages/home.md#layout) places the shared line directly below the pulse. [Live](pages/live.md#balance) uses the same line in its Balance block. It links to System › Balancing and shows the computed next placement and any fallback reason, current runs by agent kind and account, what is out and until when, and a warning chip for the three conditions that need the owner. Both routes use the same visible snapshot and existing change-feed coalescing. The placement computation is T-FLT-748.
+
+## 2026-12-09: Daily owner summary
+
+The owner directed Fleet to “create all of them at once” after the reviewed brainstorm about faults found by hand (T-FLT-758). The Problem ledger had recorded the pds18 disk problem for days without action, and delivered and lost work both read as failed. The agreed product outcome is one daily summary in the owner’s Telegram and the same block at the top of Home, backed by one read-only coordinator operation (`daily_summary_view`).
+
+The visual layout follows the owner's selection of the designer's pictures (decision Q-FLT-1397). See [Home](pages/home.md#daily-summary) and [Telegram cards](../contracts/telegram-cards.md#daily-summary).

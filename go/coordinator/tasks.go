@@ -3128,6 +3128,30 @@ func init() {
 		if r.QuestionId != nil && !idOK(*r.QuestionId) {
 			return contract.QuestionsListReply{}, fail(400, "Expected questionId")
 		}
+		if r.OwnerOnly != nil && *r.OwnerOnly {
+			ids, err := dailySummaryOwnerQuestionIDs(q, r.ProjectIds, r.ExcludeProjectIds)
+			if err != nil {
+				return contract.QuestionsListReply{}, err
+			}
+			if len(ids) == 0 {
+				return contract.QuestionsListReply{Questions: []contract.QuestionRow{}}, nil
+			}
+			qs, err := questionRows(q, db.TaskQuestionsParams{State: ptr("open"), PeopleOnly: true}, r.ProjectIds, r.ExcludeProjectIds)
+			if err != nil {
+				return contract.QuestionsListReply{}, err
+			}
+			byID := make(map[string]contract.QuestionRow, len(qs))
+			for _, row := range qs {
+				byID[row.Id] = row
+			}
+			out := make([]contract.QuestionRow, 0, len(ids))
+			for _, id := range ids {
+				if row, ok := byID[id]; ok {
+					out = append(out, row)
+				}
+			}
+			return contract.QuestionsListReply{Questions: out}, nil
+		}
 		qs, err := questionRows(q, db.TaskQuestionsParams{ID: r.QuestionId, TaskID: strPtr(deref(r.TaskId)), BotID: strPtr(deref(r.BotId)), State: strPtr(deref(r.State)), Kind: strPtr(deref(r.Kind)), Lim: r.Limit,
 			PeopleOnly: r.ForPeople != nil && *r.ForPeople, IncludeFailureTriage: r.IncludeFailureTriage != nil && *r.IncludeFailureTriage}, r.ProjectIds, r.ExcludeProjectIds)
 		return contract.QuestionsListReply{Questions: qs}, err

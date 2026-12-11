@@ -6,7 +6,7 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, lazy, onSettled, untrack, type Accessor } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import {
-  PulseLine, Composer, TargetPicker, SessionCard, SessionCardSkeleton, QuestionCard, OpenQuestion, BotTile, GroupHeader, Ago,
+  DailySummary, PulseLine, Composer, TargetPicker, SessionCard, SessionCardSkeleton, QuestionCard, OpenQuestion, BotTile, GroupHeader, Ago,
   OfflineMarker, ErrorBanner, Button, ShellStatus, FailedTasks, ProblemRow, actor, life, statesOf, states, dayStart, causeOf, linkCodes,
   type Blocker, type PulseProblems, type Target, type Life, type AvatarMark,
   timeOf, WorkFacts, peerFence, Fact,
@@ -153,6 +153,7 @@ function HomePage() {
   // The day's start for "done today", fixed for this visit (a new day reads anew on the next open).
   const today = dayStart(Date.now());
   const view = useView('home_view', () => (prefsRead.value ? { ...scope(), dayStart: today } : null), { quiet: 2000 });
+  const summary = useView('daily_summary_view', () => me.data?.owner ? {} : null, { quiet: 2000 });
   const projects = useOp('project_list', {});
 
   // The last visit (home_view counts from it) is recorded when the person leaves Home, so it stays put while Home is
@@ -445,6 +446,10 @@ function HomePage() {
   return (
     <article ref={el => { page = el; }} class="detail home" data-ui="home" aria-label="Home">
       <ShellStatus><OfflineMarker state={state()} now={now()} /></ShellStatus>
+      <Show when={me.data?.owner && summary.error}>
+        <ErrorBanner text={summary.data ? 'Could not refresh the daily summary.' : 'Could not load the daily summary.'} onRetry={summary.reload} />
+      </Show>
+      <Show when={summary.data}>{data => <DailySummary data={data()} onOpen={(href, opener) => go(href, { opener, retainSource: true })} />}</Show>
       <header class="home-head">
         <h2 class="home-hello">{greeting(new Date())}{name() ? `, ${name()}` : ''}</h2>
         <Show when={all()}>

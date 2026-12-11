@@ -769,7 +769,9 @@ func (q *Queries) TelegramOutboxBySent(ctx context.Context, arg TelegramOutboxBy
 
 const telegramOutboxDue = `-- name: TelegramOutboxDue :many
 SELECT o.id, o.attempts FROM (
-  SELECT DISTINCT ON (chat_id) id, attempts, next_attempt_at FROM telegram_outbox WHERE state = 'pending'
+  SELECT DISTINCT ON (chat_id) id, attempts, next_attempt_at FROM telegram_outbox
+  WHERE state = 'pending'
+    AND NOT (starts_with(id, 'daily-summary:') AND next_attempt_at > $1::pg_catalog.timestamptz)
   ORDER BY chat_id, (kind = 'photo' AND NOT starts_with(id, 'qp:') AND (NOT starts_with(id, 'qalbum:') OR payload->>'cardId' IS NULL)), created_at, (kind = 'photo'), id
 ) o WHERE o.next_attempt_at <= $1::pg_catalog.timestamptz ORDER BY o.next_attempt_at LIMIT $2
 `
@@ -786,6 +788,7 @@ type TelegramOutboxDueRow struct {
 
 // The oldest pending item of each chat when it is due: one chat's messages leave one at a time, in order.
 // Legacy photos and albums may predate their card. Process them after the pending text.
+// Quiet-hours deferred daily summaries (next_attempt_at > now) stay pending without head-of-line blocking other messages.
 func (q *Queries) TelegramOutboxDue(ctx context.Context, arg TelegramOutboxDueParams) ([]TelegramOutboxDueRow, error) {
 	rows, err := q.db.Query(ctx, telegramOutboxDue, arg.Now, arg.Lim)
 	if err != nil {

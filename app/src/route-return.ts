@@ -7,6 +7,7 @@ const scrollers = (pane: HTMLElement) => [pane, ...pane.querySelectorAll<HTMLEle
 export type PaneSnapshot = {
   panes: { index: number; top: number; kind: string }[];
   focus?: string;
+  focusFallback?: string[];
   selected?: string;
   menu?: string;
   spotlight?: boolean;
@@ -32,11 +33,14 @@ export function capturePane(opener?: HTMLElement, selected?: string): PaneSnapsh
     focus = `${rowSelector ? rowSelector + ' ' : ''}a[href="${CSS.escape(opener.getAttribute('href')!)}"]`;
   if (menu) focus = `[data-workspace="${CSS.escape(menu)}"]`;
   const spotlight = !!opener?.closest('.spotlight');
-  return { panes, focus: spotlight ? undefined : focus, menu, spotlight, selected: selected ?? (rowSelector && opener?.classList.contains('row-link') ? key : undefined) };
+  const focusFallback = opener?.closest('[data-daily-summary]')
+    ? ['[data-daily-summary] .daily-summary-actions a', '[data-daily-summary] .daily-summary-more', '[data-daily-summary] h2']
+    : undefined;
+  return { panes, focus: spotlight ? undefined : focus, focusFallback: spotlight ? undefined : focusFallback, menu, spotlight, selected: selected ?? (rowSelector && opener?.classList.contains('row-link') ? key : undefined) };
 }
 
 export function restorePane(pane: HTMLElement, snapshot: PaneSnapshot, opener?: HTMLElement): () => void {
-  let left = [...snapshot.panes], focus = snapshot.focus, original = snapshot.menu || snapshot.spotlight ? undefined : opener;
+  let left = [...snapshot.panes], focus = snapshot.focus, focusFallback = snapshot.focusFallback, original = snapshot.menu || snapshot.spotlight ? undefined : opener;
   if (snapshot.spotlight) document.querySelector<HTMLButtonElement>('.shell-search')?.click();
   const bottom = snapshot.menu ? document.querySelector<HTMLElement>('.bottom-bar') : undefined;
   const more = bottom?.querySelector<HTMLButtonElement>('.tab-more');
@@ -61,10 +65,16 @@ export function restorePane(pane: HTMLElement, snapshot: PaneSnapshot, opener?: 
           ?? undefined;
         if (!target && snapshot.menu && !more?.getClientRects().length)
           target = document.querySelector<HTMLElement>(`.rail a[href="#/${CSS.escape(snapshot.menu)}"]`) ?? undefined;
+        if (!target && focusFallback) {
+          for (const sel of focusFallback) {
+            const el = pane.querySelector<HTMLElement>(sel);
+            if (el?.getClientRects().length) { target = el; break; }
+          }
+        }
       }
       if (target?.getClientRects().length) {
         target.focus({ preventScroll: true });
-        if (document.activeElement === target) { focus = undefined; original = undefined; }
+        if (document.activeElement === target) { focus = undefined; focusFallback = undefined; original = undefined; }
       }
       if (!original?.isConnected) original = undefined;
     }
