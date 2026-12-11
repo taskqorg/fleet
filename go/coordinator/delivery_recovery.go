@@ -704,27 +704,33 @@ func routeCancelledDeliveryCheck(q *Request, t db.Task, target deliveryRecoveryT
 	if err != nil {
 		return err
 	}
+	owned := false
 	for _, p := range ps {
 		var data publishingBlockerData
 		if err := json.Unmarshal(p.Data, &data); err != nil {
 			return err
 		}
 		d := data.Delivery
+		jobURL := fmt.Sprintf("https://%s/%s/actions/runs/%d/job/%d", d.Host, d.Repo, d.Run, d.Job)
 		if d.Operation == "rerun_failed" && d.Provider == target.ref.Provider && d.Task == t.ID &&
 			d.Number == number && d.Branch == w.Branch && d.Head == o.head && d.Run > 0 && d.Attempt > 0 && d.Job > 0 &&
 			slices.ContainsFunc(o.cancelledChecks, func(check deliveryCancelledCheck) bool {
-				return fmt.Sprintf("https://%s/%s/actions/runs/%d/job/%d", d.Host, d.Repo, d.Run, d.Job) == check.url
+				return jobURL == check.url
 			}) {
+			owned = true
 			if sameChange && evidence.Code == deliveryCheckCancelled && open.QuestionID == nil &&
 				slices.ContainsFunc(o.cancelledChecks, func(check deliveryCancelledCheck) bool {
-					return evidence.Reason == check.evidence()
+					return jobURL == check.url && evidence.Reason == check.evidence()
 				}) {
 				if err := problemsCloseIDsWithNote(q, []string{open.ID}, "cleared", "The publishing rerun Problem owns this cancelled-check recovery"); err != nil {
 					return err
 				}
+				break
 			}
-			return auditDeliveryRecoverySkip(q, target, o.head, "cancelled-check-owned-by-publishing-problem")
 		}
+	}
+	if owned {
+		return auditDeliveryRecoverySkip(q, target, o.head, "cancelled-check-owned-by-publishing-problem")
 	}
 	work := o.work(false)
 	return deliveryRecoveryProblemWith(q, t, target, latest, o, work.code, work.evidence)
