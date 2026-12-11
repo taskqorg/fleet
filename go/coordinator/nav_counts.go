@@ -172,6 +172,12 @@ func navCounts(q *Request, _ *contract.NavCountsRequest) (contract.NavCountsRepl
 		}
 	}
 	out.Focused = len(s.focus) > 0
+	if out.Focused {
+		out.Outside, err = q.db().NavOutsideCount(q.ctx(), slices.Concat(s.focus, s.ignored))
+		if err != nil {
+			return out, err
+		}
+	}
 	questions, err := q.db().NavQuestionsCount(q.ctx(), db.NavQuestionsCountParams{
 		Focus: nonNilStrs(s.focus), Ignored: nonNilStrs(s.ignored),
 	})

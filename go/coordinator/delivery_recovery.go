@@ -78,6 +78,54 @@ func nextDeliveryRung(previous deliveryRecoveryAdmission, fingerprint string) de
 	return min(previous.Rung+1, deliveryPerson)
 }
 
+type deliveryPublication struct {
+	version db.DeliveryTaskPublicationVersionRow
+	newer   bool
+}
+
+type deliveryPublicationNeeded struct {
+	params db.DeliveryTaskNewerChangeParams
+}
+
+func (e *deliveryPublicationNeeded) Error() string { return "delivery publication needs a fresh read" }
+
+func publicationVersion(q *Request, p db.DeliveryTaskNewerChangeParams) (db.DeliveryTaskPublicationVersionRow, error) {
+	return q.db().DeliveryTaskPublicationVersion(q.ctx(), db.DeliveryTaskPublicationVersionParams{
+		Repo: p.Repo, ProjectID: p.ProjectID, TaskID: p.TaskID,
+	})
+}
+
+func deliveryTaskNewerChange(q *Request, p db.DeliveryTaskNewerChangeParams) (bool, error) {
+	if !txHasLock(q.tx, GLOBAL) {
+		return q.db().DeliveryTaskNewerChange(q.ctx(), p)
+	}
+	observed, ok := q.deliveryPublications[p]
+	if ok {
+		version, err := publicationVersion(q, p)
+		if err != nil {
+			return false, err
+		}
+		if version.AuditSeq == observed.version.AuditSeq && slices.Equal(version.ExecutionIds, observed.version.ExecutionIds) {
+			return observed.newer, nil
+		}
+	}
+	// Roll back before the read. Re-admission repeats the original checks and compares
+	// the indexed publication revision and its task's execution membership under GLOBAL.
+	return false, &deliveryPublicationNeeded{params: p}
+}
+
+func (s *Store) readDeliveryPublication(ctx context.Context, q *Request, p db.DeliveryTaskNewerChangeParams) (deliveryPublication, error) {
+	var observed deliveryPublication
+	err := s.Read(ctx, q, func(q *Request) (err error) {
+		observed.version, err = publicationVersion(q, p)
+		if err == nil {
+			observed.newer, err = q.db().DeliveryTaskNewerChange(q.ctx(), p)
+		}
+		return err
+	})
+	return observed, err
+}
+
 type deliveryRecoveryTarget struct {
 	ref          contract.RepoRef
 	worker       db.DeliveryCIWorkersRow
@@ -515,7 +563,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	if latest.Kind != db.ExecutionKindAgentRun || deref(latest.SessionID) != deref(w.SessionID) || designStageExecution(latest) {
 		// The cancel action also rejects superseded changes. Recheck under the
 		// admission locks because a newer publication can arrive during the forge read.
-		newer, err := q.db().DeliveryTaskNewerChange(q.ctx(), db.DeliveryTaskNewerChangeParams{
+		newer, err := deliveryTaskNewerChange(q, db.DeliveryTaskNewerChangeParams{
 			Repo: target.ref.Slug, ProjectID: deref(t.ProjectID), TaskID: id,
 			Provider: target.ref.Provider, Host: target.ref.Host, Number: workerNumber(w.Number),
 		})
@@ -685,7 +733,7 @@ func routeCancelledDeliveryCheck(q *Request, t db.Task, target deliveryRecoveryT
 	}
 	w := target.worker
 	number := workerNumber(w.Number)
-	newer, err := q.db().DeliveryTaskNewerChange(q.ctx(), db.DeliveryTaskNewerChangeParams{
+	newer, err := deliveryTaskNewerChange(q, db.DeliveryTaskNewerChangeParams{
 		Repo: target.ref.Slug, ProjectID: deref(t.ProjectID), TaskID: t.ID,
 		Provider: target.ref.Provider, Host: target.ref.Host, Number: number,
 	})
@@ -997,7 +1045,7 @@ func checkDeliveryCancel(q *Request, row db.Question, d workStallDecision, lock 
 	if provider == "" || host == "" || repo == "" || number <= 0 {
 		return p, fail(409, "The delivery recovery decision has no verified change")
 	}
-	newer, err := q.db().DeliveryTaskNewerChange(q.ctx(), db.DeliveryTaskNewerChangeParams{
+	newer, err := deliveryTaskNewerChange(q, db.DeliveryTaskNewerChangeParams{
 		Repo: repo, ProjectID: deref(t.ProjectID), TaskID: id, Provider: provider, Host: host, Number: number,
 	})
 	if err != nil {

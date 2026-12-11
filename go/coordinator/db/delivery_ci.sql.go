@@ -510,18 +510,22 @@ func (q *Queries) DeliveryStaleObservationCards(ctx context.Context, arg Deliver
 
 const deliveryTaskNewerChange = `-- name: DeliveryTaskNewerChange :one
 SELECT EXISTS (
- SELECT 1 FROM audit_log a
- JOIN execution e ON e.id = a.value->>'sourceExecutionId' AND e.project_id = a.project_id
- WHERE a.target = 'publishing:' || $1::text
+ SELECT 1 FROM execution e
+ CROSS JOIN LATERAL (
+  SELECT 1 FROM audit_log a
+  WHERE a.value->>'sourceExecutionId' = e.id AND a.project_id = e.project_id
+  AND a.target = 'publishing:' || $1::text
   AND a.project_id = $2::text
-  AND e.task_id = $3::text
-  AND a.value->>'provider' = $4::text
-  AND a.value->>'host' = $5::text
+  AND a.value->>'provider' = $3::text
+  AND a.value->>'host' = $4::text
   AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
   AND coalesce(a.value->>'state', '') <> ''
   AND coalesce(a.value->>'error', '') = ''
   AND (a.value->>'number') ~ '^[0-9]+$'
-  AND (a.value->>'number')::bigint > $6::bigint
+  AND (a.value->>'number')::bigint > $5::bigint
+  LIMIT 1
+ ) found
+ WHERE e.task_id = $6::text AND e.project_id = $2::text
   AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
 )::boolean
 `
@@ -529,10 +533,10 @@ SELECT EXISTS (
 type DeliveryTaskNewerChangeParams struct {
 	Repo      string
 	ProjectID string
-	TaskID    string
 	Provider  string
 	Host      string
 	Number    int64
+	TaskID    string
 }
 
 // Whether a newer published change number exists for this task in the same repository.
@@ -540,14 +544,42 @@ func (q *Queries) DeliveryTaskNewerChange(ctx context.Context, arg DeliveryTaskN
 	row := q.db.QueryRow(ctx, deliveryTaskNewerChange,
 		arg.Repo,
 		arg.ProjectID,
-		arg.TaskID,
 		arg.Provider,
 		arg.Host,
 		arg.Number,
+		arg.TaskID,
 	)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const deliveryTaskPublicationVersion = `-- name: DeliveryTaskPublicationVersion :one
+SELECT coalesce((SELECT seq FROM audit_log
+                 WHERE target = 'publishing:' || $1::text AND project_id = $2::text
+                 ORDER BY seq DESC LIMIT 1), 0)::bigint AS audit_seq,
+       ARRAY(SELECT id FROM execution
+             WHERE task_id = $3::text AND project_id = $2::text
+               AND kind = 'agent_run' AND tombstoned_at IS NULL ORDER BY id)::text[] AS execution_ids
+`
+
+type DeliveryTaskPublicationVersionParams struct {
+	Repo      string
+	ProjectID string
+	TaskID    string
+}
+
+type DeliveryTaskPublicationVersionRow struct {
+	AuditSeq     int64
+	ExecutionIds []string
+}
+
+// Cheap fence for a supersession read taken before GLOBAL. Publication receipts are appended under GLOBAL.
+func (q *Queries) DeliveryTaskPublicationVersion(ctx context.Context, arg DeliveryTaskPublicationVersionParams) (DeliveryTaskPublicationVersionRow, error) {
+	row := q.db.QueryRow(ctx, deliveryTaskPublicationVersion, arg.Repo, arg.ProjectID, arg.TaskID)
+	var i DeliveryTaskPublicationVersionRow
+	err := row.Scan(&i.AuditSeq, &i.ExecutionIds)
+	return i, err
 }
 
 const publishingHeadRecord = `-- name: PublishingHeadRecord :one

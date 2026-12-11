@@ -519,7 +519,7 @@ func applyClosedChangeAnswer(q *Request, row db.Question, d workStallDecision, a
 		return err
 	}
 	if cc.Repo != "" && cc.Provider != "" && cc.Host != "" && workerNumber(cc.Number) > 0 {
-		newer, err := q.db().DeliveryTaskNewerChange(q.ctx(), db.DeliveryTaskNewerChangeParams{
+		newer, err := deliveryTaskNewerChange(q, db.DeliveryTaskNewerChangeParams{
 			Repo: cc.Repo, ProjectID: deref(t.ProjectID), TaskID: t.ID,
 			Provider: cc.Provider, Host: cc.Host, Number: workerNumber(cc.Number),
 		})
@@ -615,7 +615,7 @@ func checkClosedChangeReopenReady(ctx context.Context, a *App, id string, cc *cl
 			return fail(409, "The task is no longer open for reopen")
 		}
 		if cc.Repo != "" && cc.Provider != "" && cc.Host != "" && workerNumber(cc.Number) > 0 {
-			newer, err := q.db().DeliveryTaskNewerChange(q.ctx(), db.DeliveryTaskNewerChangeParams{
+			newer, err := deliveryTaskNewerChange(q, db.DeliveryTaskNewerChangeParams{
 				Repo: cc.Repo, ProjectID: deref(t.ProjectID), TaskID: t.ID,
 				Provider: cc.Provider, Host: cc.Host, Number: workerNumber(cc.Number),
 			})
@@ -798,7 +798,7 @@ func runPendingClosedChangeReopen(ctx context.Context, a *App, target deliveryRe
 			return deliveryRecoveryProblemWith(q, t, target, latest, o, deliveryClosed, "The forge refused to reopen the closed change: "+reopenErr.Error())
 		}
 		if cc.Repo != "" && cc.Provider != "" && cc.Host != "" && workerNumber(cc.Number) > 0 {
-			newer, err := q.db().DeliveryTaskNewerChange(q.ctx(), db.DeliveryTaskNewerChangeParams{
+			newer, err := deliveryTaskNewerChange(q, db.DeliveryTaskNewerChangeParams{
 				Repo: cc.Repo, ProjectID: deref(t.ProjectID), TaskID: t.ID,
 				Provider: cc.Provider, Host: cc.Host, Number: workerNumber(cc.Number),
 			})

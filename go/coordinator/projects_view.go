@@ -53,7 +53,7 @@ func projectsView(q *Request, r *contract.ProjectsViewRequest) (contract.Project
 
 	// Open questions to people (Needs you's rule, home_view): a question addressed to a bot is that bot's; per project
 	// for the catalogue, and the focus's first ones for the summary.
-	qs, err := questionRows(q, db.TaskQuestionsParams{State: ptr("open"), PeopleOnly: true}, nil, nil)
+	qs, err := questionRows(q, db.TaskQuestionsParams{State: ptr("open"), PeopleOnly: true}, nil, nil, false)
 	if err != nil {
 		return out, err
 	}

@@ -551,6 +551,9 @@ type Request struct {
 	// later: a trigger pass's bot wakes over several subjects, sent each in its own transaction after the pass, and the
 	// trigger's state, committed after them (triggerPass); nil elsewhere, where they go in the caller's transaction.
 	later *laterPass
+
+	// Delivery supersession observations are local to the write being admitted.
+	deliveryPublications map[db.DeliveryTaskNewerChangeParams]deliveryPublication
 }
 
 func (q *Request) baseCtx() context.Context {

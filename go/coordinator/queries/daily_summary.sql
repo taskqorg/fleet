@@ -129,18 +129,7 @@ ORDER BY
 
 -- name: DailySummaryOpenQuestions :many
 -- Open questions addressed to the owner or unaddressed for people, oldest first, in visible non-ignored projects.
-SELECT
-  q.id::text AS id,
-  coalesce(q.code, '')::text AS code,
-  q.kind::text AS kind,
-  q.class,
-  q.project_id,
-  q.text::text AS text,
-  q.options,
-  q.data,
-  q.asked_at,
-  coalesce(q.addressed_to, '')::text AS addressed_to,
-  coalesce(q.cause, '')::text AS cause
+SELECT q.*
 FROM question q
 WHERE q.state = 'open' AND q.class IN ('owner_action', 'owner_decision')
   AND q.tombstoned_at IS NULL

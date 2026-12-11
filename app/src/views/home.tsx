@@ -103,7 +103,7 @@ export function Home(props: { id?: string }) {
 
 /** The exact decision linked from a private Telegram card, using the same question and answer controls as Home. */
 function LinkedQuestion(p: { id: string }) {
-  const read = useOp('questions_list', () => ({ questionId: p.id }));
+  const read = useOp('questions_list', () => ({ questionId: p.id, includeEligibility: true }));
   const answers = useAnswers();
   const question = () => read.data?.questions[0];
   let page: HTMLElement | undefined;

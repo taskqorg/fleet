@@ -86,7 +86,7 @@ function QuestionDetail(props: { id: string }) {
     if (resolved.status === 403 || resolved.status === 404) return undefined;
     return resolved.data?.type === 'Q' ? resolved.data.id : undefined;
   };
-  const read = useOp('questions_list', () => id() ? { questionId: id()! } : null);
+  const read = useOp('questions_list', () => id() ? { questionId: id()!, includeEligibility: true } : null);
   const answers = useAnswers(read.reload);
   const q = createMemo(() => id() && read.status !== 403 && read.status !== 404 ? read.data?.questions[0] : undefined);
   const eligibility = () => decisionEligibility(read, q()?.answerEligibility);

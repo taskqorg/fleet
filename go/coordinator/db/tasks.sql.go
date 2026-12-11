@@ -1925,32 +1925,33 @@ func (q *Queries) TaskQuestionProject(ctx context.Context, id string) (string, e
 const taskQuestions = `-- name: TaskQuestions :many
 SELECT id,code,kind,class,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,state::text AS state,
  (data->'artifactIds')::jsonb AS artifact_ids,(data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to,coalesce(data->>'unansweredReason','')::text AS unanswered_reason,
- (CASE WHEN state='open' AND asked_by='fleet:recovery' THEN task_recovery_offer_retired(id) ELSE false END)::boolean AS retired_recovery_offer,
+ (CASE WHEN $1::boolean AND state='open' AND asked_by='fleet:recovery' THEN task_recovery_offer_retired(id) ELSE false END)::boolean AS retired_recovery_offer,
  (data->'coverageResetAt')::jsonb AS coverage_reset,
  CASE WHEN data ?| ARRAY['productChoice','designOffer'] THEN jsonb_build_object('productChoice', data->'productChoice', 'designOffer', data->'designOffer', 'inboxPresentation', data->'inboxPresentation', 'inboxRecommendation', data->'inboxRecommendation', 'samePicturesAs', data->'samePicturesAs') END::jsonb AS choice_data
 FROM question
-WHERE ($1::text IS NULL OR id = $1)
- AND ($2::text IS NULL OR task_id = $2)
- AND ($3::text IS NULL
-  OR session_id IN (SELECT s.id FROM session s WHERE s.bot_id = $3 AND s.tombstoned_at IS NULL)
-  OR execution_id IN (SELECT e.id FROM execution e WHERE e.bot_id = $3)
-  OR EXISTS (SELECT 1 FROM execution e WHERE e.bot_id = $3 AND question.asked_by = 'execution:' || e.id)
-  OR task_id IN (SELECT bt.task_id FROM bot_task bt WHERE bt.bot_id = $3 AND bt.tombstoned_at IS NULL))
- AND ($4::text IS NULL OR state::text = $4)
- AND ($5::text IS NULL OR kind::text = $5)
- AND ($6::text[] IS NULL OR project_id = ANY($6::text[]) OR ($7::boolean AND project_id IS NULL))
- AND NOT coalesce(project_id = ANY($8::text[]), false) AND (NOT $9::boolean OR project_id IS NOT NULL)
- AND (NOT $10::boolean OR (
+WHERE ($2::text IS NULL OR id = $2)
+ AND ($3::text IS NULL OR task_id = $3)
+ AND ($4::text IS NULL
+  OR session_id IN (SELECT s.id FROM session s WHERE s.bot_id = $4 AND s.tombstoned_at IS NULL)
+  OR execution_id IN (SELECT e.id FROM execution e WHERE e.bot_id = $4)
+  OR EXISTS (SELECT 1 FROM execution e WHERE e.bot_id = $4 AND question.asked_by = 'execution:' || e.id)
+  OR task_id IN (SELECT bt.task_id FROM bot_task bt WHERE bt.bot_id = $4 AND bt.tombstoned_at IS NULL))
+ AND ($5::text IS NULL OR state::text = $5)
+ AND ($6::text IS NULL OR kind::text = $6)
+ AND ($7::text[] IS NULL OR project_id = ANY($7::text[]) OR ($8::boolean AND project_id IS NULL))
+ AND NOT coalesce(project_id = ANY($9::text[]), false) AND (NOT $10::boolean OR project_id IS NOT NULL)
+ AND (NOT $11::boolean OR (
   coalesce(addressed_to, '') NOT LIKE 'bot:%'
   AND class IN ('owner_action', 'owner_decision')
-  AND ($11::boolean OR NOT (data ? 'taskFailureTriage'))
+  AND ($12::boolean OR NOT (data ? 'taskFailureTriage'))
   AND (task_id IS NULL OR task_recovery_question_cause(kind::text, asked_by, data) IS NULL)
  ))
 ORDER BY seq
-LIMIT $12::bigint
+LIMIT $13::bigint
 `
 
 type TaskQuestionsParams struct {
+	IncludeEligibility   bool
 	ID                   *string
 	TaskID               *string
 	BotID                *string
@@ -1996,6 +1997,7 @@ type TaskQuestionsRow struct {
 // outside projects), excluded leaves those out (exclude_null: and questions outside projects).
 func (q *Queries) TaskQuestions(ctx context.Context, arg TaskQuestionsParams) ([]TaskQuestionsRow, error) {
 	rows, err := q.db.Query(ctx, taskQuestions,
+		arg.IncludeEligibility,
 		arg.ID,
 		arg.TaskID,
 		arg.BotID,

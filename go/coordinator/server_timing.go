@@ -41,7 +41,7 @@ func recordPhase(ctx context.Context, name string, elapsed time.Duration) {
 
 func inboxReadTiming(name string) bool {
 	switch name {
-	case "questions_list", "home_view", "daily_summary_view", "projects_view", "nav_counts":
+	case "questions_list", "home_view", "daily_summary_view", "projects_view", "nav_counts", "project_view", "session_view":
 		return true
 	default:
 		return false

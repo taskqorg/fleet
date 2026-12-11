@@ -13,7 +13,7 @@ import { keepScroll, notifyServerUIHash, probeSiteRelease, setBeforeReload, star
 import { access, accessGeneration, accessSignal, ensureAccessGeneration, invalidateAccess, registerAccessValidator, AccessChanged } from './access.ts';
 import { op, accessControlOp, signedOut, OpError, type Ops } from './api.ts';
 import { parseView, formatView, VIEWS, type ViewName } from '../../packages/view-url/view-url.ts';
-import { prefs, prefsRead, loadPrefs, savePrefs, setWidth, setPanel, panelsOf, setFocus, setIgnored, saveFocusPreset, removeFocusPreset, noteView, sectionPath, saveOnLeave, outsideFocus, scopeIds, primePrefs } from './prefs.ts';
+import { prefs, prefsRead, loadPrefs, savePrefs, setWidth, setPanel, panelsOf, setFocus, setIgnored, saveFocusPreset, removeFocusPreset, noteView, sectionPath, saveOnLeave, scopeIds, primePrefs } from './prefs.ts';
 import { useOp, touchedBy, setIdentity, startStore } from './store.ts';
 import { useNavCounts } from './nav-counts.ts';
 import { useRailPinned } from './rail-pinned.ts';
@@ -348,7 +348,7 @@ function App() {
   // Profile timezone is never auto-written on page load (neither for shared/agent identities nor for people without
   // explicit consent or an explicit setting; person_settings_set updates it explicitly).
   // Each section's counter (nav-rail.md, Counters); Needs you is the head chip, not a counter.
-  const counts = useNavCounts(() => access.value.state === 'open');
+  const { sections: counts, outside } = useNavCounts(() => access.value.state === 'open');
   const nav = createMemo(() => {
     const c = counts();
     return NAV.filter(n => !viewer() || n.id === 'live').map(n => c[COUNTER[n.id]] ? { ...n, count: { ...c[COUNTER[n.id]], icon: counterGlyph(n.id, c[COUNTER[n.id]].label) } } : n);
@@ -381,7 +381,7 @@ function App() {
   return <EntityCards value={cards}><AppShell privateReady={isOpen()} privateGeneration={access.value.generation} privateRoute={loc() + '?' + query()} nav={nav()} current={activeNav()} title={shellTitle()} waiting={0} onGo={openSection} pins={pins()} onPins={savePins} search={isOpen() && !viewer() ? search : []} ready={shown()} wall={wall()} pinnedZone={isOpen() ? railPinned : undefined}
     onTalk={isOpen() && !viewer() && !wall() ? talk : undefined}
     searchIdle={<FocusPresets icon value={prefs.value.focus.filter(p => !prefs.value.ignored.includes(p))} presets={prefs.value.focusPresets} ignored={prefs.value.ignored} onChange={setFocus} />}
-    focus={isOpen() && !viewer() ? <Focus go={go} /> : undefined}
+    focus={isOpen() && !viewer() ? <Focus go={go} outside={outside()} /> : undefined}
     widths={geometry().widths} onWidth={setWidth} panels={geometry().panels} onPanel={setPanel}
     // Logout clears this person's stored data first (at most 2 s: a blocked IndexedDB delete must not keep the person signed in), then ends the Cloudflare Access session.
     user={isOpen() && user() ? { name: user()!, onLogout: () => { Promise.race([Promise.all([forget(), clearAll(true)]), new Promise(r => setTimeout(r, 2000))]).finally(() => location.assign('/cdn-cgi/access/logout')); }, version: versionInfo() } : undefined}>
@@ -531,33 +531,14 @@ function PrivateRoutes() {
 }
 
 /** The focus chip with its own project list, so a definition change re-renders only the chip. */
-function Focus(props: { go: (to: string) => void }) {
+function Focus(props: { go: (to: string) => void; outside: number }) {
   const projects = useOp('project_list', {});
   const list = createMemo<{ id: string; name: string }[]>(() => (projects.data?.projects ?? []).map(p => ({ id: String(p.id), name: String(p.name ?? p.id) })));
   // Not shown where it leads: Home without the focus.
   const [loc] = useLocation(), search = useSearch();
   const here = createMemo(() => loc() === '/overview' && new URLSearchParams(search()).has('all'));
-  const outside = useOutside();
-  return <FocusControl projects={list()} value={prefs.value.focus.filter(p => !prefs.value.ignored.includes(p))} presets={prefs.value.focusPresets} ignored={prefs.value.ignored} outside={{ n: here() ? 0 : outside(), onOpen: () => props.go('/overview?all') }}
+  return <FocusControl projects={list()} value={prefs.value.focus.filter(p => !prefs.value.ignored.includes(p))} presets={prefs.value.focusPresets} ignored={prefs.value.ignored} outside={{ n: here() ? 0 : props.outside, onOpen: () => props.go('/overview?all') }}
     onChange={setFocus} onSavePreset={n => saveFocusPreset(n)} onRemovePreset={removeFocusPreset} onIgnore={setIgnored} />;
-}
-
-/**
- * How many items need the person (open questions and Needs-you problems, Home's set) in projects outside the
- * focus that are not ignored (prefs.ts outsideFocus); 0 with no focus. Read only while a focus is set; a new problem
- * shows within a minute.
- */
-function useOutside() {
-  const focused = createMemo(() => prefs.value.focus.some(p => !prefs.value.ignored.includes(p)));
-  // The server leaves ignored projects out (scopeIds without the focus); outsideFocus drops the focused ones.
-  const q = useOp('questions_list', () => (focused() ? { state: 'open', forPeople: true, ...scopeIds(false) } : null));
-  // Executions change many times a second (gateway calls): problems are read again at most once a minute.
-  const e = useOp('executions_list', () => (focused() ? { needsYou: true, ...scopeIds(false) } : null), { quiet: 60_000, every: 60_000 });
-  return createMemo(() => {
-    if (!focused()) return 0;
-    const projects = [...q.data?.questions ?? [], ...e.data?.executions ?? []].map(x => x.projectId ?? null);
-    return projects.filter(outsideFocus).length;
-  });
 }
 
 const agent = createAgent();

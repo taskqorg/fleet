@@ -242,7 +242,7 @@ func TestPublishingBlockerAuthorityLifecycle(t *testing.T) {
 	for _, email := range []string{memberEmail, starEmail, "architect@trial.test"} {
 		request := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(email))
 		if err := e.app.store.Read(e.ctx, request, func(q *Request) error {
-			rows, err := questionRows(q, db.TaskQuestionsParams{ID: &first}, nil, nil)
+			rows, err := questionRows(q, db.TaskQuestionsParams{ID: &first}, nil, nil, true)
 			if err == nil && len(rows) != 1 {
 				t.Fatalf("project actor %s cannot read the delivery question", email)
 			}

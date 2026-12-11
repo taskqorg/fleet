@@ -283,7 +283,7 @@ func dailySummaryOwnerEntries(
 	seen := map[string]bool{}
 	all := make([]dailySummaryOwnerEntry, 0, len(rows))
 	for _, row := range rows {
-		elig, err := exactQuestionEligibility(&recipient, row.ID, nil)
+		elig, err := questionEligibility(&recipient, row, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -292,14 +292,14 @@ func dailySummaryOwnerEntries(
 		}
 		text := dailySummaryCleanLine(row.Text)
 		if text == "" {
-			text = "Answer " + firstString(row.Code, "open question")
+			text = "Answer " + firstString(deref(row.Code), "open question")
 		}
 		canon := strings.ToLower(strings.TrimSpace(text))
 		if seen[canon] {
 			continue
 		}
 		seen[canon] = true
-		ref := firstString(row.Code, row.ID)
+		ref := firstString(deref(row.Code), row.ID)
 		all = append(all, dailySummaryOwnerEntry{
 			ID: row.ID,
 			Action: contract.DailySummaryOwnerAction{
@@ -434,7 +434,24 @@ func dailySummaryDegraded(q *Request, owner *Person, ignored []string, excludeOu
 		})
 	}
 
-	activeCheckouts := dailySummaryActiveHostCheckouts(q)
+	checkoutProjects := map[string]bool{}
+	for _, entries := range k.readiness {
+		for _, entry := range entries {
+			if entry.Check == readinessCheckWorktreeWrite && entry.State == contract.ReadinessProbeStateFailed {
+				checkoutProjects[deref(entry.Project)] = true
+			}
+		}
+	}
+	for _, p := range problems {
+		if strings.HasPrefix(p.Cause, "problem:readiness:worktree-readonly:") {
+			parts := strings.SplitN(p.Cause, ":", 6)
+			if len(parts) >= 5 {
+				checkoutProjects[parts[4]] = true
+			}
+		}
+	}
+	delete(checkoutProjects, "")
+	activeCheckouts := dailySummaryActiveHostCheckouts(q, checkoutProjects)
 	nowMillis := nowMs()
 	hostOnlineMap := map[string]bool{}
 	degradedHosts := map[string]bool{}
@@ -547,10 +564,13 @@ func (idx dailySummaryCheckoutIndex) isStale(hostID, projectID, checkoutKey stri
 	return !idx.active[hostID+"|"+projectID+"|"+checkoutKey]
 }
 
-func dailySummaryActiveHostCheckouts(q *Request) dailySummaryCheckoutIndex {
+func dailySummaryActiveHostCheckouts(q *Request, projects map[string]bool) dailySummaryCheckoutIndex {
 	idx := dailySummaryCheckoutIndex{
 		failed: map[string]bool{},
 		active: map[string]bool{},
+	}
+	if len(projects) == 0 {
+		return idx
 	}
 	ids, err := projectIDs(q)
 	if err != nil {
@@ -558,6 +578,9 @@ func dailySummaryActiveHostCheckouts(q *Request) dailySummaryCheckoutIndex {
 		return idx
 	}
 	for _, p := range ids {
+		if !projects[p] {
+			continue
+		}
 		d, err := projectContext(q, p)
 		if err != nil {
 			idx.failed[p] = true

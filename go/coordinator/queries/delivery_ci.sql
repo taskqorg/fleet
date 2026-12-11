@@ -238,11 +238,12 @@ SELECT (EXISTS (
 -- name: DeliveryTaskNewerChange :one
 -- Whether a newer published change number exists for this task in the same repository.
 SELECT EXISTS (
- SELECT 1 FROM audit_log a
- JOIN execution e ON e.id = a.value->>'sourceExecutionId' AND e.project_id = a.project_id
- WHERE a.target = 'publishing:' || sqlc.arg(repo)::text
+ SELECT 1 FROM execution e
+ CROSS JOIN LATERAL (
+  SELECT 1 FROM audit_log a
+  WHERE a.value->>'sourceExecutionId' = e.id AND a.project_id = e.project_id
+  AND a.target = 'publishing:' || sqlc.arg(repo)::text
   AND a.project_id = sqlc.arg(project_id)::text
-  AND e.task_id = sqlc.arg(task_id)::text
   AND a.value->>'provider' = sqlc.arg(provider)::text
   AND a.value->>'host' = sqlc.arg(host)::text
   AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
@@ -250,8 +251,20 @@ SELECT EXISTS (
   AND coalesce(a.value->>'error', '') = ''
   AND (a.value->>'number') ~ '^[0-9]+$'
   AND (a.value->>'number')::bigint > sqlc.arg(number)::bigint
+  LIMIT 1
+ ) found
+ WHERE e.task_id = sqlc.arg(task_id)::text AND e.project_id = sqlc.arg(project_id)::text
   AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
 )::boolean;
+
+-- name: DeliveryTaskPublicationVersion :one
+-- Cheap fence for a supersession read taken before GLOBAL. Publication receipts are appended under GLOBAL.
+SELECT coalesce((SELECT seq FROM audit_log
+                 WHERE target = 'publishing:' || sqlc.arg(repo)::text AND project_id = sqlc.arg(project_id)::text
+                 ORDER BY seq DESC LIMIT 1), 0)::bigint AS audit_seq,
+       ARRAY(SELECT id FROM execution
+             WHERE task_id = sqlc.arg(task_id)::text AND project_id = sqlc.arg(project_id)::text
+               AND kind = 'agent_run' AND tombstoned_at IS NULL ORDER BY id)::text[] AS execution_ids;
 
 -- name: DeliveryStaleObservationCards :many
 -- Open Fleet-generated delivery-observation-unavailable questions for one task and change,
