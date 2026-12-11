@@ -1490,12 +1490,12 @@ func githubPRDestinationRepo(dest string) (string, bool) {
 	if m == nil {
 		return "", false
 	}
-	return strings.Trim(m[1], "`"), true
+	return m[1], true
 }
 
 func githubPRDestinationMatches(dest, repo string) bool {
 	target, ok := githubPRDestinationRepo(dest)
-	return ok && (target == "" || strings.EqualFold(repo, target))
+	return ok && (target == "" || repo != "" && strings.EqualFold(repo, strings.Trim(target, "`")))
 }
 
 func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {

@@ -200,6 +200,8 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 	snapshot(true, false)
 	lifecycleSQL(t, e, "UPDATE task SET result_destination='Reviewed pull request in owner/other-repo' WHERE id=$1", id)
 	register(409, "The selected pull request has no matching verified installation")
+	lifecycleSQL(t, e, "UPDATE task SET result_destination='Reviewed pull request in ``' WHERE id=$1", id)
+	register(409, "The selected pull request has no matching verified installation")
 	lifecycleSQL(t, e, "UPDATE task SET result_destination='Reviewed pull request in TASKQORG/FLEET' WHERE id=$1", id)
 	register(200, "")
 	poll(head)

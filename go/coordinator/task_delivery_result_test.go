@@ -61,6 +61,7 @@ func TestDeliverySuppliesResultGitHubPhrases(t *testing.T) {
 		{name: "backticked repo", dest: "Merged pull request in `taskqorg/fleet`.", pr: pr, want: true},
 		{name: "repo name containing period", dest: "Merged pull request in org/service.api.", pr: dottedPR, want: true},
 		{name: "wrong repo", dest: "Merged pull request in taskqorg/other.", pr: pr, want: false},
+		{name: "empty quoted repo", dest: "Reviewed pull request in ``", pr: pr, want: false},
 		{name: "empty pr repo with named repo", dest: "Merged pull request in taskqorg/fleet.", pr: deliveryMergedPR{Number: 1}, want: false},
 		{name: "PR and retained evidence", dest: "PR and retained evidence", pr: pr, want: false},
 		{name: "deployed and verified", dest: "deployed and verified", pr: pr, want: false},
