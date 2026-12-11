@@ -157,7 +157,10 @@ export async function checkSpend(page: Page, origin: string, seed: ReturnType<ty
   }
   await reopen(() => page.reload());
   await rejectRefresh();
-  await page.locator('[data-node-id="nav:runners"]').click();
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  const search = page.getByRole('dialog', { name: 'Search' });
+  await search.getByRole('combobox', { name: 'Search' }).fill('Runners');
+  await search.getByRole('option', { name: 'Runners', exact: true }).click();
   await page.waitForURL('**/system/runners');
   await reopen(() => page.locator('[data-node-id="nav:spend"]').click());
   console.log('    /system/spend: one summary on entry, period and grouping; retained figures, saved reload and lazy configurations');

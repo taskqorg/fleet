@@ -1633,6 +1633,7 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (out contract.Spe
 		GroupBy:         string(r.By),
 		IncludeDaily:    overview != nil || (r.IncludeDaily != nil && *r.IncludeDaily),
 		IncludeOverview: overview != nil,
+		IncludeOutcome:  true,
 	}
 	summaryRows, err := q.db().AnalyticsSpendSummary(q.ctx(), params)
 	summary.End(err)
@@ -1654,25 +1655,6 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (out contract.Spe
 		}
 	}
 
-	var completed *obs.Span
-	if handler != nil {
-		_, completed = obs.Start(ctx, "spend_summary.completed-tasks-query", obs.KindInternal)
-	}
-	completedRows, err := q.db().AnalyticsCompletedTasksByProject(q.ctx(), db.AnalyticsCompletedTasksByProjectParams{
-		WinFrom:         from,
-		WinTo:           to,
-		ProjectID:       r.ProjectId,
-		ProjectIds:      projIDs,
-		ProjectIdsNull:  projNull,
-		ExcludeIds:      exclIDs,
-		ExcludeNull:     exclNull,
-		IncludeOverview: overview != nil,
-	})
-	completed.End(err)
-	if err != nil {
-		return out, err
-	}
-
 	var activity *contract.SpendOverviewActivity
 	daily := map[string]*contract.SpendOverviewDay{}
 	if params.IncludeDaily {
@@ -1685,13 +1667,6 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (out contract.Spe
 		}
 		return daily[key]
 	}
-	for _, row := range completedRows {
-		if row.DayKey != "" {
-			day := dayFor(row.DayKey)
-			day.Delivered = ptr(int64OrZero(day.Delivered) + row.N)
-		}
-	}
-
 	totalAcc := newSpendBucketAcc()
 	byDim := map[string]*spendBucketAcc{}
 	byPurposeAcc := map[string]*spendBucketAcc{}
@@ -1706,28 +1681,11 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (out contract.Spe
 		return a
 	}
 
+	var details spendOverviewDetails
 	for _, row := range summaryRows {
 		if len(row.Overview) > 0 {
-			var details struct {
-				Items     []contract.SpendTopItem
-				Delivered map[string]struct {
-					Usd     *float64
-					Partial bool
-				}
-			}
 			if err := json.Unmarshal(row.Overview, &details); err != nil {
 				return out, err
-			}
-			overview.Items = details.Items
-			for i := range overview.Items {
-				overview.Items[i].Label = plainTitle(overview.Items[i].Label)
-			}
-			for key, delivered := range details.Delivered {
-				day := dayFor(key)
-				day.DeliveredUsd = delivered.Usd
-				if delivered.Partial {
-					day.DeliveredPartial = ptr(true)
-				}
 			}
 		}
 		if activity != nil {
@@ -1810,15 +1768,21 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (out contract.Spe
 		bought.ConversationCost = convAcc.costFigures()
 	}
 
-	completedMap := map[string]int64{}
+	deliveredProjects, err := summarizeSpendOutcomes(q, params, details, overview, dayFor)
+	if err != nil {
+		return out, err
+	}
 	seenProj := map[string]bool{}
 	projKeys := []string{}
-	for _, c := range completedRows {
-		completedMap[c.ProjectID] += c.N
-		bought.CompletedTasks += c.N
-		if !seenProj[c.ProjectID] {
-			seenProj[c.ProjectID] = true
-			projKeys = append(projKeys, c.ProjectID)
+	for pid, delivered := range deliveredProjects {
+		bought.CompletedTasks += delivered.count
+		seenProj[pid] = true
+		projKeys = append(projKeys, pid)
+	}
+	if overview != nil && details.Items != nil {
+		overview.Items = details.Items
+		for i := range overview.Items {
+			overview.Items[i].Label = plainTitle(overview.Items[i].Label)
 		}
 	}
 	for pid := range taskByProjAcc {
@@ -1828,25 +1792,24 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (out contract.Spe
 		}
 	}
 	for _, pid := range projKeys {
-		done := completedMap[pid]
+		delivered := deliveredProjects[pid]
 		cost := []contract.CostFigure{}
 		if acc := taskByProjAcc[pid]; acc != nil {
 			cost = acc.costFigures()
 		}
-		usd, unpriced := costUsdAndUnpriced(cost)
+		_, unpriced := costUsdAndUnpriced(cost)
 		label := pid
 		if label == "" {
 			label = "unknown"
 		}
 		item := contract.SpendBoughtProject{
 			ProjectId:      label,
-			CompletedTasks: done,
+			CompletedTasks: delivered.count,
 			TaskCost:       cost,
 			Unpriced:       unpriced,
 		}
-		if done > 0 && usd > 0 {
-			cpt := usd / float64(done)
-			item.CostPerTaskUsd = &cpt
+		if delivered.count > 0 && delivered.cost.Usd != nil {
+			item.CostPerTaskUsd = ptr(*delivered.cost.Usd / float64(delivered.count))
 		}
 		bought.ByProject = append(bought.ByProject, item)
 	}
@@ -1908,8 +1871,13 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (out contract.Spe
 			dayFor(restart.Format("2006-01-02"))
 		}
 		for _, day := range daily {
-			if overview != nil && day.Delivered == nil {
-				day.Delivered = ptr(int64(0))
+			if overview != nil {
+				if day.Delivered == nil {
+					day.Delivered = ptr(int64(0))
+				}
+				if day.OutcomeSpend == nil {
+					day.OutcomeSpend = (spendSplit{}).figures()
+				}
 			}
 			activity.Days = append(activity.Days, *day)
 		}
@@ -1944,16 +1912,13 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (out contract.Spe
 // Compare like-for-like windows using the same scoped valuation path as the headline.
 // Current runs share the Balance Now filter, including runs that started before the period.
 func spendOverviewComparisons(q *Request, params db.AnalyticsSpendSummaryParams, now time.Time, out *contract.SpendOverview) error {
-	from := params.WinFrom
-	duration := params.WinTo.Sub(from)
-	params.IncludeOverview, params.IncludeDaily = false, false
-	params.GroupBy = "purpose"
-	params.WinFrom, params.WinTo = from.Add(-duration), from
-	previous, err := q.db().AnalyticsSpendSummary(q.ctx(), params)
+	previousFrom, previousUSD, err := workReportPreviousSpend(q, params)
 	if err != nil {
 		return err
 	}
-	out.PreviousUsd, _ = spendKnownUsd(previous)
+	out.PreviousFrom, out.PreviousUsd = ptr(previousFrom.Format(time.RFC3339Nano)), previousUSD
+	params.IncludeOverview, params.IncludeDaily, params.IncludeOutcome = false, false, false
+	params.GroupBy = "purpose"
 	params.WinFrom, params.WinTo = now.Add(-time.Hour), now
 	recent, err := q.db().AnalyticsSpendSummary(q.ctx(), params)
 	if err != nil {

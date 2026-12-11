@@ -1581,8 +1581,17 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 			return none, err
 		}
 	}
+	var reviewTaskID string
 	if reviewSession || machineReview || role == "reviewer" || reviewer != "" || mappedReviewer || (pre != nil && pre.ID == "review") {
 		convTaskID, writerExecID, writerSessionID := resolveSessionStartReviewTask(q, taskID, deref(r.Subject), pid, deref(r.CallerExecutionId), deref(r.CallerSessionId))
+		// The caller's task or an explicit task subject can establish accounting.
+		if reviewSession && pid != "" {
+			if writerExecID != "" {
+				reviewTaskID = convTaskID
+			} else if target, ok := strings.CutPrefix(deref(r.Subject), "task:"); ok && target != "" {
+				reviewTaskID, _ = taskFor(q, target, pid, false)
+			}
+		}
 		if ref, err := reviewConvergenceCheck(q, convTaskID, pid, writerExecID, writerSessionID, reviewHead, "session_start"); err != nil {
 			return none, err
 		} else if ref != nil {
@@ -1637,7 +1646,7 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	s := agentSession{ID: newID(), CreatedAt: nowMs(), AgentConfig: jsonBytes(profile), StartRequest: key, Access: access, Branch: &branch, ProjectID: pid, TaskID: taskID,
 		SiteTargetID: deref(r.SiteTargetId),
 		DirectedBy:   directedBy, Role: role, Account: account, Setup: setup, HostID: deref(r.HostId), CreatedBySessionID: deref(r.CallerSessionId), CreatedByExecutionID: deref(r.CallerExecutionId),
-		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != "", ReviewHead: reviewHead, ReviewRecovery: recovery}
+		Focus: focus, ReviewChoice: reviewer, ReviewPicker: scopedReview && given["reviewer"], ReviewPending: reviewer != "", ReviewHead: reviewHead, ReviewTaskID: reviewTaskID, ReviewRecovery: recovery}
 	if reviewer != "" || machineReview || recovery != nil {
 		s.ReviewRequestHash, s.ReviewBriefHash = reviewRequestHash(q, r), reviewBriefHash(q, r)
 	}

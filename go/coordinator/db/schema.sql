@@ -692,7 +692,9 @@ CREATE TABLE execution (
   "tombstoned_at" timestamp with time zone,
   "system_actor" text,
   "bot_id" text,
-  "app_id" text
+  "app_id" text,
+  "review_task_id" text,
+  "spend_bot_id" text
 );
 -- view
 CREATE TABLE execution_observation (
@@ -772,7 +774,8 @@ CREATE TABLE execution_spend (
   "cost_price_refs" text,
   "payload" jsonb,
   "tombstoned_at" timestamp with time zone,
-  "bot_id" text
+  "bot_id" text,
+  "review_task_id" text
 );
 CREATE TABLE execution_totals (
   "execution_id" text NOT NULL,

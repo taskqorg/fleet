@@ -8,9 +8,10 @@ import {
 import { accessGeneration } from '../access.ts';
 import { scopeIds, prefsRead } from '../prefs.ts';
 import { canonical, useOp, useView } from '../store.ts';
-import { useLocation } from '../router.ts';
+import { hasWorkOrigin, useLocation } from '../router.ts';
+import { WorkReturn } from '../work-return.tsx';
 import type { Ops } from '../api.ts';
-import type { SpendConfigurationSplit, SpendGroupBy, SpendTopItem } from '../../../contracts/generated/ops.ts';
+import type { SpendConfigurationSplit, SpendGroupBy, SpendOutcomeAmounts, SpendTopItem } from '../../../contracts/generated/ops.ts';
 
 const WINDOWS = [
   { id: '1', label: 'Today' },
@@ -123,10 +124,30 @@ export function spendRequest(days: number, by: SpendGroupBy = 'purpose'): Ops['s
   };
 }
 
-function SpendAmount(props: { value?: number | null; hourly?: boolean; partial?: boolean }) {
+function SpendAmount(props: { value?: number | null; hourly?: boolean; partial?: boolean | string }) {
   return <Show when={props.value != null} fallback={<span class="muted" aria-label="USD spend unavailable" data-tip="USD spend unavailable">—</span>}>
-    <Num m={{ value: props.value ?? null, basis: 'estimated', partial: props.partial ? 'Partial pricing' : undefined }} kind="money" />{props.hourly ? '/h' : ''}
+    <Num m={{ value: props.value ?? null, basis: 'estimated', partial: typeof props.partial === 'string' ? props.partial : props.partial ? 'Partial pricing' : undefined }} kind="money" />{props.hourly ? '/h' : ''}
   </Show>;
+}
+
+function SpendOutcomeSplit(props: { amounts: SpendOutcomeAmounts; label: string }) {
+  const rows = () => [
+    { label: 'Delivered', value: props.amounts.delivered, coverage: props.amounts.deliveredCoverage },
+    { label: 'Not delivered', value: props.amounts.notDelivered, coverage: props.amounts.notDeliveredCoverage },
+    { label: 'In flight', value: props.amounts.inFlight, coverage: props.amounts.inFlightCoverage },
+  ];
+  return <dl class="spend-outcomes" aria-label={props.label}>
+    <For each={rows()} keyed={row => row.label}>{row => {
+      const coverage = () => {
+        const value = row().coverage;
+        return value ? `${value.priced.toLocaleString()} of ${value.total.toLocaleString()} executions fully priced` : undefined;
+      };
+      return <div><dt>{row().label}</dt><dd>
+        <SpendAmount value={row().value} partial={coverage()} />
+        <Show when={coverage()}>{label => <small class="muted">{label()}</small>}</Show>
+      </dd></div>;
+    }}</For>
+  </dl>;
 }
 
 function SpendBar(props: { value?: number | null; max?: number | null; quiet?: boolean }) {
@@ -216,6 +237,10 @@ export function Spend() {
   const totalUsd = () => listPriceValue(totalCost()).value;
   const billedUsd = () => totalCost().filter(c => c.basis === 'measured' && c.currency === 'USD' && c.value != null);
   const previousUsd = () => overview()?.previousUsd;
+  const previousDates = () => {
+    const value = overview();
+    return value?.previousFrom ? periodLabel({ from: value.previousFrom, to: value.from }, selected()?.period === 'restart') : '';
+  };
   const comparisonMax = () => Math.max(totalUsd() ?? 0, previousUsd() ?? 0);
   const perHour = () => {
     const window = selected()?.window;
@@ -228,7 +253,6 @@ export function Spend() {
   const restart = () => overview()?.restartAt;
   const restartKey = () => restart()?.slice(0, 10);
   const dailyRows = () => data()?.activity?.days ?? [];
-  const highestDay = () => Math.max(0, ...dailyRows().map(d => d.priced ? d.usd : 0));
   const restartInPeriod = () => {
     const window = selected()?.window;
     const at = Date.parse(restart() ?? '');
@@ -279,6 +303,7 @@ export function Spend() {
 
   return (
     <article class="detail stack spend-page" aria-label="Spend">
+      <Show when={hasWorkOrigin()}><WorkReturn parent="/system" close={false} /></Show>
       <ShellStatus><OfflineMarker state={summary.state} now={Date.now()} /></ShellStatus>
       <header class="spend-header">
         <h1>Spend</h1>
@@ -297,14 +322,25 @@ export function Spend() {
             <div class="muted">API billed <strong>{billedUsd().length ? money(usdOf(billedUsd())).text : '—'}</strong> · Subscriptions, flat</div>
           </div>
           <div class="spend-compare">
-            <header><b>Period comparison</b>
-              <Show when={totalUsd() != null && previousUsd() != null}>
-                <span class="spend-delta">{(totalUsd()! >= previousUsd()! ? '+' : '−') + money(Math.abs(totalUsd()! - previousUsd()!)).text}</span>
-              </Show>
-            </header>
+            <b>Period comparison</b>
             <div class="spend-compare-row"><span>This period</span><SpendBar value={totalUsd()} max={comparisonMax()} /><b><SpendAmount value={totalUsd()} /></b></div>
-            <div class="spend-compare-row"><span>Previous</span><SpendBar value={previousUsd()} max={comparisonMax()} quiet /><b><SpendAmount value={previousUsd()} /></b></div>
+            <div class="spend-compare-row">
+              <span>Previous<Show when={previousDates()}><small>{previousDates()}</small></Show></span>
+              <SpendBar value={previousUsd()} max={comparisonMax()} quiet /><b><SpendAmount value={previousUsd()} /></b>
+            </div>
           </div>
+          <Show when={overview()?.outcomeSpend}>{amounts =>
+            <div class="spend-task-totals">
+              <div class="spend-task-heading"><b>Task spend</b><span class="muted">State now</span></div>
+              <SpendOutcomeSplit amounts={amounts()} label="Task spend by outcome" />
+              <div class="spend-task-note">
+                <span><strong><SpendAmount value={overview()?.failedRunUsd} partial={overview()?.failedRunPartial} /></strong> on cancelled and failed runs</span>
+                <span class="muted">{overview()?.stateFallback
+                  ? 'Uses current task state where delivery evidence is unavailable.'
+                  : 'Based on delivery evidence.'} Waiting and paused work is in flight.</span>
+              </div>
+            </div>
+          }</Show>
         </section>
         <section class="panel spend-now" aria-label="Now">
           <b><span class="spend-now-dot" aria-hidden="true" />Now</b>
@@ -339,6 +375,9 @@ export function Spend() {
               )}</For>
             </DataTable>
           </Show>
+          <Show when={overview()?.reviewSpendSince}>{since =>
+            <p class="small-note spend-review-note">Task spend includes reviews recorded from {utcDayLabel(new Date(since()))} UTC. Earlier independent reviews stay under Conversations.</p>
+          }</Show>
         </section>
         <div class="spend-details">
           <section class="panel spend-card">
@@ -353,20 +392,27 @@ export function Spend() {
               <div><Icon name="rotate-ccw" /><span>Restart day<strong><SpendAmount value={restartInPeriod() && restartDay()?.priced ? restartDay()?.usd : null} /></strong></span></div>
             </div>
             <DataTable keepColumns cls="spend-daily" label="Daily spend and delivered tasks" head={<tr>
-              <th scope="col">Date</th><th scope="col" class="num">Est. spend</th><th scope="col" class="num">Delivered</th><th scope="col" class="num">Est. / delivered</th>
+              <th scope="col">Date</th><th scope="col" class="num">Est. spend</th><th scope="col" class="num">Tasks delivered</th><th scope="col" class="num">Est. / delivered task</th>
             </tr>}>
-              <For each={dailyRows().toReversed()} keyed={d => d.key}>{d => <tr>
-                <th scope="row"><time datetime={d().key}>{utcDayLabel(new Date(d().key))}</time>
-                  <Show when={restartInPeriod() && d().key === restartKey()}><small class="muted">Restart {utcClock(Date.parse(restart()!)).replace(/ UTC$/, "")}</small></Show>
-                </th>
-                <td class="num"><span class="spend-day-amount">
-                  <SpendBar value={d().priced ? d().usd : null} max={largestDay()} />
-                  <SpendAmount value={d().priced ? d().usd : null} />
-                </span></td>
-                <td class="num">{d().delivered?.toLocaleString() ?? '—'}</td>
-                <td class="num"><SpendAmount value={d().delivered && d().deliveredUsd != null ? d().deliveredUsd! / d().delivered! : null} partial={d().deliveredPartial} />
-                  <Show when={d().deliveredPartial && d().deliveredUsd != null}><small class="muted">Partial</small></Show></td>
-              </tr>}</For>
+              <For each={dailyRows().toReversed()} keyed={d => d.key}>{d => <>
+                <tr>
+                  <th scope="row"><time datetime={d().key}>{utcDayLabel(new Date(d().key))}</time>
+                    <Show when={restartInPeriod() && d().key === restartKey()}><small class="muted">Restart {utcClock(Date.parse(restart()!)).replace(/ UTC$/, "")}</small></Show>
+                  </th>
+                  <td class="num"><span class="spend-day-amount">
+                    <SpendBar value={d().priced ? d().usd : null} max={largestDay()} />
+                    <SpendAmount value={d().priced ? d().usd : null} />
+                  </span></td>
+                  <td class="num">{d().delivered?.toLocaleString() ?? '—'}</td>
+                  <td class="num"><SpendAmount value={d().delivered && d().deliveredUsd != null ? d().deliveredUsd! / d().delivered! : null} partial={d().deliveredPartial} />
+                    <Show when={d().deliveredPartial && d().deliveredUsd != null}><small class="muted">Partial</small></Show></td>
+                </tr>
+                <Show when={d().outcomeSpend}>{amounts =>
+                  <tr class="spend-daily-outcomes"><td colspan={4}>
+                    <SpendOutcomeSplit amounts={amounts()} label={`Task spend by outcome on ${utcDayLabel(new Date(d().key))}`} />
+                  </td></tr>
+                }</Show>
+              </>}</For>
             </DataTable>
             <p class="small-note">Cost per delivered task uses spend attributed to those tasks. A dash means the figure is unavailable.</p>
           </section>
@@ -398,7 +444,7 @@ export function Spend() {
         </div>
 
         <DetailSection title="What it bought">
-          <div><b>Completed tasks</b> {count(data()!.bought.completedTasks).text}</div>
+          <div><b>Delivered tasks</b> {count(data()!.bought.completedTasks).text}</div>
           <ConfigurationComparison projects={comparisonProjects()} project={comparisonProject()} onProject={setSelectedProject}
             dates={selectedDates()} split={comparisonSplit()} onSplit={setComparisonSplit}
             data={comparison.data} onToggle={setComparisonOpen} chooseProject={chooseProject()} error={comparison.error ?? projects.error}

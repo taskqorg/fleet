@@ -263,7 +263,7 @@ func (q *Queries) WorkReportQueueWait(ctx context.Context, arg WorkReportQueueWa
 const workReportRuns = `-- name: WorkReportRuns :many
 
 SELECT e.id, e.kind::text AS kind, e.started_at::pg_catalog.timestamptz AS started_at, e.state::text AS state, left(coalesce(e.problem, ''), 2000)::text AS problem,
-  coalesce(e.project_id, '')::text AS project_id, coalesce(e.profile_id, '')::text AS profile_id, coalesce(e.bot_id, '')::text AS bot_id,
+  coalesce(e.project_id, '')::text AS project_id, coalesce(e.profile_id, '')::text AS profile_id, coalesce(e.bot_id, '')::text AS bot_id, coalesce(e.spend_bot_id, '')::text AS spend_bot_id,
   coalesce(nullif(t.model, ''), nullif(e.model, ''), '')::text AS model, coalesce(e.host_id, '')::text AS host_id, coalesce(e.session_id, '')::text AS session_id,
   coalesce(s.code, '')::text AS session_code, left(coalesce(s.title, ''), 120)::text AS session_title,
   coalesce(tk.id, '')::text AS task_id, coalesce(tk.code, '')::text AS task_code, left(coalesce(tk.title, ''), 120)::text AS task_title,
@@ -278,7 +278,7 @@ FROM execution e
 LEFT JOIN execution_totals t ON t.execution_id = e.id
 LEFT JOIN execution_spend sp ON sp.execution_id = e.id
 LEFT JOIN session s ON s.id = e.session_id
-LEFT JOIN task tk ON tk.id = coalesce(s.task_id, e.task_id)
+LEFT JOIN task tk ON tk.id = coalesce(e.review_task_id, s.task_id, e.task_id) AND tk.project_id IS NOT DISTINCT FROM e.project_id
 WHERE e.kind IN ('agent_run', 'child_agent') AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL)
   AND e.started_at >= $1::pg_catalog.timestamptz
   AND e.started_at < $2::pg_catalog.timestamptz
@@ -299,6 +299,7 @@ type WorkReportRunsRow struct {
 	ProjectID       string
 	ProfileID       string
 	BotID           string
+	SpendBotID      string
 	Model           string
 	HostID          string
 	SessionID       string
@@ -347,6 +348,7 @@ func (q *Queries) WorkReportRuns(ctx context.Context, arg WorkReportRunsParams) 
 			&i.ProjectID,
 			&i.ProfileID,
 			&i.BotID,
+			&i.SpendBotID,
 			&i.Model,
 			&i.HostID,
 			&i.SessionID,

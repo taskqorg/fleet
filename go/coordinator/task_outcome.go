@@ -93,14 +93,24 @@ func taskOutcomes(q *Request, ids []string) (map[string]contract.TaskOutcomeFact
 
 func taskOutcomeDelivery(q *Request, row db.TaskOutcomeInputsRow) (string, taskProofObservation, error) {
 	pending := taskProofObservation{verdict: "not_yet_proven"}
-	if len(row.Proof) == 0 {
-		return "not_delivered", pending, nil
-	}
 	t := row.Task
 	retained := db.TaskDeliveryResult{TaskID: t.ID, ProjectID: t.ProjectID, Proof: row.Proof, VerificationKey: row.VerificationKey}
+	delivery, pr, installed, err := taskOutcomeInstallation(q, t, retained)
+	if err != nil || delivery != "installed" {
+		return delivery, pending, err
+	}
+	proof, err := taskOutcomeVerification(q, t, retained, pr, installed)
+	return delivery, proof, err
+}
+
+// Spending needs the same installation decision and milestone without the separate live-check verdict.
+func taskOutcomeInstallation(q *Request, t db.Task, retained db.TaskDeliveryResult) (string, deliveryMergedPR, time.Time, error) {
+	if len(retained.Proof) == 0 {
+		return "not_delivered", deliveryMergedPR{}, time.Time{}, nil
+	}
 	pr, err := scopedRetainedDelivery(q, retained)
 	if err != nil {
-		return "", pending, err
+		return "", pr, time.Time{}, err
 	}
 	req, reqErr := taskAcceptancePolicy(t)
 	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
@@ -108,14 +118,13 @@ func taskOutcomeDelivery(q *Request, row db.TaskOutcomeInputsRow) (string, taskP
 	if reqErr != nil || mergeErr != nil || pr.Stage == "ambiguous" || pr.Number <= 0 ||
 		!validCommitSHA(pr.HeadSHA) || !validCommitSHA(pr.MergeSHA) ||
 		!deliveryRepositoryAllowed(policy, pr) || !taskSelectsRetainedDelivery(t, req, pr, policy) {
-		return "not_delivered", pending, nil
+		return "not_delivered", pr, time.Time{}, nil
 	}
 	installed, installErr := time.Parse(time.RFC3339Nano, pr.DeliveredAt)
 	if _, verified := deliveryCheckInstallation(pr); !verified || installErr != nil || installed.Before(merged) {
-		return "merged", pending, nil
+		return "merged", pr, time.Time{}, nil
 	}
-	proof, err := taskOutcomeVerification(q, t, retained, pr, installed)
-	return "installed", proof, err
+	return "installed", pr, installed, nil
 }
 
 func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResult, pr deliveryMergedPR, installed time.Time) (taskProofObservation, error) {

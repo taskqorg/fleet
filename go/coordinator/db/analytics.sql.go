@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const analyticsAgentCategories = `-- name: AnalyticsAgentCategories :many
@@ -590,6 +592,17 @@ func (q *Queries) AnalyticsProjectLineage(ctx context.Context, projectID string)
 	return i, err
 }
 
+const analyticsReviewSpendSince = `-- name: AnalyticsReviewSpendSince :one
+SELECT applied_at FROM schema_migration WHERE id = '20261211T1333Z_review_spend'
+`
+
+func (q *Queries) AnalyticsReviewSpendSince(ctx context.Context) (time.Time, error) {
+	row := q.db.QueryRow(ctx, analyticsReviewSpendSince)
+	var applied_at time.Time
+	err := row.Scan(&applied_at)
+	return applied_at, err
+}
+
 const analyticsSessionHiddenLineage = `-- name: AnalyticsSessionHiddenLineage :one
 SELECT fleet_session_hidden_lineage_count($1::text)::bigint AS n
 `
@@ -657,23 +670,60 @@ func (q *Queries) AnalyticsSetJIT(ctx context.Context, jit string) error {
 	return err
 }
 
+const analyticsSpendDeliveryProofs = `-- name: AnalyticsSpendDeliveryProofs :many
+SELECT task_id, project_id, proof, verification_key FROM task_delivery_result
+WHERE task_id = ANY($1::text[])
+`
+
+type AnalyticsSpendDeliveryProofsRow struct {
+	TaskID          string
+	ProjectID       *string
+	Proof           []byte
+	VerificationKey string
+}
+
+func (q *Queries) AnalyticsSpendDeliveryProofs(ctx context.Context, taskIds []string) ([]AnalyticsSpendDeliveryProofsRow, error) {
+	rows, err := q.db.Query(ctx, analyticsSpendDeliveryProofs, taskIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AnalyticsSpendDeliveryProofsRow
+	for rows.Next() {
+		var i AnalyticsSpendDeliveryProofsRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.ProjectID,
+			&i.Proof,
+			&i.VerificationKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const analyticsSpendSummary = `-- name: AnalyticsSpendSummary :many
 WITH stale_ids AS MATERIALIZED (
  SELECT s.execution_id
  FROM execution_spend s
  WHERE s.stale
-   AND ($2::text[] IS NULL OR s.execution_id = ANY($2::text[]))
-   AND s.started_at >= $3::pg_catalog.timestamptz
-   AND ($4::text <> 'balance-now' OR s.state IN ('preparing', 'running'))
-   AND s.started_at < $5::pg_catalog.timestamptz
-   AND ($6::text IS NULL OR s.project_id = $6::text)
-   AND ($7::text[] IS NULL OR s.project_id = ANY($7::text[]) OR ($8::boolean AND s.project_id IS NULL))
-   AND NOT coalesce(s.project_id = ANY($9::text[]), false)
-   AND (NOT $10::boolean OR s.project_id IS NOT NULL)
+   AND ($3::text[] IS NULL OR s.execution_id = ANY($3::text[]))
+   AND s.started_at >= $4::pg_catalog.timestamptz
+   AND ($5::text <> 'balance-now' OR s.state IN ('preparing', 'running'))
+   AND s.started_at < $6::pg_catalog.timestamptz
+   AND ($7::text IS NULL OR s.project_id = $7::text)
+   AND ($8::text[] IS NULL OR s.project_id = ANY($8::text[]) OR ($9::boolean AND s.project_id IS NULL))
+   AND NOT coalesce(s.project_id = ANY($10::text[]), false)
+   AND (NOT $11::boolean OR s.project_id IS NOT NULL)
    AND (
-    $11::text = 'include'
-    OR ($11::text = 'only' AND s.system_actor IS NOT NULL)
-    OR ($11::text = 'exclude' AND s.system_actor IS NULL)
+    $12::text = 'include'
+    OR ($12::text = 'only' AND s.system_actor IS NOT NULL)
+    OR ($12::text = 'exclude' AND s.system_actor IS NULL)
    )
 ),
 stale_conn AS MATERIALIZED (
@@ -686,11 +736,11 @@ stale_leaves AS MATERIALIZED (
   (coalesce(e.harness, '') = 'antigravity' OR coalesce(t.model, e.model, '') ILIKE '%gemini%') AS gemini,
   e.state::text AS state,
   e.project_id,
-  e.bot_id, e.task_id, e.session_id, e.account_id, e.data->>'connection' AS connection, e.data->>'keyFingerprint' AS key_fingerprint,
+  coalesce(e.bot_id, e.spend_bot_id) AS bot_id, coalesce(e.review_task_id, e.task_id) AS task_id, e.session_id, e.account_id, e.data->>'connection' AS connection, e.data->>'keyFingerprint' AS key_fingerprint,
   CASE
    WHEN e.system_actor IS NOT NULL THEN 'system'
    WHEN e.experiment_id IS NOT NULL THEN 'lab'
-   WHEN e.task_id IS NOT NULL THEN 'task'
+   WHEN coalesce(e.review_task_id, e.task_id) IS NOT NULL THEN 'task'
    WHEN e.session_id IS NOT NULL THEN 'conversation'
    ELSE 'other'
   END AS purpose,
@@ -762,7 +812,7 @@ stale_priced AS (
 stale_cost_items AS (
  SELECT
   p.id,
-  CASE $4::text
+  CASE $5::text
    WHEN 'execution' THEN p.id
    WHEN 'purpose' THEN p.purpose
    WHEN 'project' THEN coalesce(nullif(p.project_id, ''), 'unknown')
@@ -775,7 +825,7 @@ stale_cost_items AS (
    WHEN 'bot' THEN coalesce(nullif(p.bot_id, ''), 'unknown')
    WHEN 'day' THEN coalesce(to_char(p.leaf_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), 'unknown')
   END AS dim_key,
-  CASE WHEN $1::boolean THEN p.task_id END AS task_id,
+  CASE WHEN $2::boolean THEN p.task_id END AS task_id,
   CASE WHEN $1::boolean THEN coalesce(p.task_id, 'session:' || p.session_id) END AS item_key,
   p.purpose,
   coalesce(p.project_id, '') AS proj_key,
@@ -783,6 +833,9 @@ stale_cost_items AS (
   p.active_ms, p.wall_fallback,
   ci.currency, ci.cost_basis, ci.amount, ci.price_id, ci.obs_ms, ci.unpriced,
   bool_or(ci.unpriced > 0) OVER (PARTITION BY p.id) AS pricing_gap,
+  bool_or(ci.currency IS NOT NULL OR ci.unpriced > 0) OVER (PARTITION BY p.id) AS expects_price,
+  (bool_or(ci.currency = 'USD' AND ci.amount IS NOT NULL) OVER (PARTITION BY p.id)
+   AND NOT bool_or(coalesce(ci.currency <> 'USD', false) OR coalesce(ci.unpriced > 0, false)) OVER (PARTITION BY p.id)) AS fully_priced,
   row_number() OVER (PARTITION BY p.id ORDER BY ci.currency NULLS LAST, ci.cost_basis NULLS LAST, ci.price_id NULLS LAST) AS rn
  FROM stale_priced p
  LEFT JOIN LATERAL (
@@ -812,7 +865,7 @@ stale_cost_items AS (
  ) ci ON true
 ),
 cached_leaves AS NOT MATERIALIZED (
- SELECT s.execution_id, s.project_id, s.started_at, s.kind, s.state, s.system_actor, s.purpose, s.profile_id, s.model, s.host_id, s.account_id, s.connection, s.conn_subject, s.conn_unit, s.conn_amount, s.has_conn_cost, s.has_direct_cost, s.is_sub, s.failed_i, s.tokens_input, s.tin_sub_i, s.tin_est_i, s.tin_exp_i, s.tokens_output, s.tout_sub_i, s.tout_est_i, s.tout_exp_i, s.stale, s.cost_currency, s.cost_basis, s.cost_value, s.cost_unpriced, s.cost_price_refs, s.payload, s.tombstoned_at, s.bot_id,
+ SELECT s.execution_id, s.project_id, s.started_at, s.kind, s.state, s.system_actor, s.purpose, s.profile_id, s.model, s.host_id, s.account_id, s.connection, s.conn_subject, s.conn_unit, s.conn_amount, s.has_conn_cost, s.has_direct_cost, s.is_sub, s.failed_i, s.tokens_input, s.tin_sub_i, s.tin_est_i, s.tin_exp_i, s.tokens_output, s.tout_sub_i, s.tout_est_i, s.tout_exp_i, s.stale, s.cost_currency, s.cost_basis, s.cost_value, s.cost_unpriced, s.cost_price_refs, s.payload, s.tombstoned_at, s.bot_id, s.review_task_id,
   coalesce(t.active_ms, t.wall_ms) AS active_ms,
   (t.active_ms IS NULL AND t.wall_ms IS NOT NULL) AS wall_fallback,
   (s.kind = 'tool_run' AND t.execution_id IS NOT NULL AND nullif(s.model, '') IS NULL
@@ -820,27 +873,27 @@ cached_leaves AS NOT MATERIALIZED (
  FROM execution_spend s
  LEFT JOIN execution_totals t ON t.execution_id = s.execution_id
  WHERE NOT s.stale
-   AND ($2::text[] IS NULL OR s.execution_id = ANY($2::text[]))
-   AND ($4::text <> 'balance-now' OR s.state IN ('preparing', 'running'))
-   AND s.started_at >= $3::pg_catalog.timestamptz
-   AND s.started_at < $5::pg_catalog.timestamptz
-   AND ($6::text IS NULL OR s.project_id = $6::text)
-   AND ($7::text[] IS NULL OR s.project_id = ANY($7::text[]) OR ($8::boolean AND s.project_id IS NULL))
-   AND NOT coalesce(s.project_id = ANY($9::text[]), false)
-   AND (NOT $10::boolean OR s.project_id IS NOT NULL)
+   AND ($3::text[] IS NULL OR s.execution_id = ANY($3::text[]))
+   AND ($5::text <> 'balance-now' OR s.state IN ('preparing', 'running'))
+   AND s.started_at >= $4::pg_catalog.timestamptz
+   AND s.started_at < $6::pg_catalog.timestamptz
+   AND ($7::text IS NULL OR s.project_id = $7::text)
+   AND ($8::text[] IS NULL OR s.project_id = ANY($8::text[]) OR ($9::boolean AND s.project_id IS NULL))
+   AND NOT coalesce(s.project_id = ANY($10::text[]), false)
+   AND (NOT $11::boolean OR s.project_id IS NOT NULL)
    AND (
-    $11::text = 'include'
-    OR ($11::text = 'only' AND s.system_actor IS NOT NULL)
-    OR ($11::text = 'exclude' AND s.system_actor IS NULL)
+    $12::text = 'include'
+    OR ($12::text = 'only' AND s.system_actor IS NOT NULL)
+    OR ($12::text = 'exclude' AND s.system_actor IS NULL)
    )
 ),
 cached_items AS NOT MATERIALIZED (
- SELECT l.execution_id, l.project_id, l.started_at, l.kind, l.state, l.system_actor, l.purpose, l.profile_id, l.model, l.host_id, l.account_id, l.connection, l.conn_subject, l.conn_unit, l.conn_amount, l.has_conn_cost, l.has_direct_cost, l.is_sub, l.failed_i, l.tokens_input, l.tin_sub_i, l.tin_est_i, l.tin_exp_i, l.tokens_output, l.tout_sub_i, l.tout_est_i, l.tout_exp_i, l.stale, l.cost_currency, l.cost_basis, l.cost_value, l.cost_unpriced, l.cost_price_refs, l.payload, l.tombstoned_at, l.bot_id, l.active_ms, l.wall_fallback, l.unmetered_tool,
-  CASE WHEN $1::boolean THEN e.task_id END AS task_id,
-  CASE WHEN $1::boolean THEN coalesce(e.task_id, 'session:' || e.session_id) END AS item_key,
-  ($12::boolean AND (coalesce(e.harness, '') = 'antigravity' OR coalesce(l.model, '') ILIKE '%gemini%')
+ SELECT l.execution_id, l.project_id, l.started_at, l.kind, l.state, l.system_actor, l.purpose, l.profile_id, l.model, l.host_id, l.account_id, l.connection, l.conn_subject, l.conn_unit, l.conn_amount, l.has_conn_cost, l.has_direct_cost, l.is_sub, l.failed_i, l.tokens_input, l.tin_sub_i, l.tin_est_i, l.tin_exp_i, l.tokens_output, l.tout_sub_i, l.tout_est_i, l.tout_exp_i, l.stale, l.cost_currency, l.cost_basis, l.cost_value, l.cost_unpriced, l.cost_price_refs, l.payload, l.tombstoned_at, l.bot_id, l.review_task_id, l.active_ms, l.wall_fallback, l.unmetered_tool,
+  CASE WHEN $2::boolean THEN coalesce(l.review_task_id, e.task_id) END AS task_id,
+  CASE WHEN $1::boolean THEN coalesce(l.review_task_id, e.task_id, 'session:' || e.session_id) END AS item_key,
+  ($13::boolean AND (coalesce(e.harness, '') = 'antigravity' OR coalesce(l.model, '') ILIKE '%gemini%')
     AND l.kind = 'agent_run' AND (l.cost_unpriced > 0 OR l.payload @? '$[*] ? (@.unpriced > 0)')) AS gemini_gap,
-  CASE $4::text
+  CASE $5::text
    WHEN 'execution' THEN l.execution_id
    WHEN 'purpose' THEN l.purpose
    WHEN 'project' THEN coalesce(nullif(l.project_id, ''), 'unknown')
@@ -855,8 +908,8 @@ cached_items AS NOT MATERIALIZED (
   END AS dim_key,
   CASE WHEN l.unmetered_tool AND l.state = 'succeeded' THEN 0 ELSE l.cost_unpriced END AS unpriced
  FROM cached_leaves l
- LEFT JOIN execution e ON ($4::text IN ('balance', 'balance-now') OR $1::boolean
-  OR ($12::boolean AND l.kind = 'agent_run'
+ LEFT JOIN execution e ON ($5::text IN ('balance', 'balance-now') OR $2::boolean
+  OR ($13::boolean AND l.kind = 'agent_run'
     AND (l.cost_unpriced > 0 OR l.payload @? '$[*] ? (@.unpriced > 0)'))) AND e.id = l.execution_id
 ),
 spend_items AS NOT MATERIALIZED (
@@ -885,20 +938,23 @@ spend_items AS NOT MATERIALIZED (
   s.active_ms,
   (s.active_ms IS NOT NULL)::int AS active_have,
   s.wall_fallback::int AS wall_fallback,
-  CASE WHEN $12::boolean THEN (s.started_at AT TIME ZONE 'UTC')::date END AS utc_day,
+  CASE WHEN $13::boolean THEN (s.started_at AT TIME ZONE 'UTC')::date END AS utc_day,
   (s.kind = 'agent_run')::int AS agent_runs,
   (s.kind = 'tool_run')::int AS tool_calls,
   CASE WHEN s.gemini_gap THEN 1 ELSE 0 END AS unpriced_gemini_runs,
   CASE WHEN s.gemini_gap AND num_nonnulls(s.tokens_input, s.tokens_output) > 0
     THEN coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) END AS unpriced_gemini_tokens,
-  s.task_id, s.item_key
+  s.task_id, s.item_key,
+  (s.kind = 'agent_run' AND s.state IN ('failed', 'cancelled')) AS bad_run,
+  coalesce(s.cost_currency = 'USD' AND s.cost_value IS NOT NULL AND s.unpriced = 0, false)::int AS fully_priced,
+  (s.cost_currency IS NOT NULL OR s.unpriced > 0)::int AS expects_price
  FROM cached_items s
  WHERE s.payload IS NULL
 
  UNION ALL
 
  -- Receipts keep system counts through the requested window after detailed telemetry expires.
- SELECT CASE $4::text
+ SELECT CASE $5::text
    WHEN 'balance' THEN 'unknown'
    WHEN 'purpose' THEN 'system'
    WHEN 'project' THEN coalesce(nullif(e.project_id, ''), 'unknown')
@@ -910,18 +966,18 @@ spend_items AS NOT MATERIALIZED (
   NULL, 0::bigint, 0::bigint, 0::bigint, 0::bigint,
   NULL, 0::bigint, 0::bigint, 0::bigint, 0::bigint, NULL, 0::bigint,
   sum(t.wall_ms)::bigint, count(t.wall_ms), 0,
-  CASE WHEN $12::boolean THEN (e.started_at AT TIME ZONE 'UTC')::date END,
-  0, count(*)::bigint, 0, NULL::bigint, NULL::text, NULL::text
+  CASE WHEN $13::boolean THEN (e.started_at AT TIME ZONE 'UTC')::date END,
+  0, count(*)::bigint, 0, NULL::bigint, NULL::text, NULL::text, false, 0, 0
  FROM tool_call_receipt e
  LEFT JOIN tool_call_telemetry t ON t.id = e.id AND t.started_at = e.started_at
-  AND t.started_at >= $3::timestamptz AND t.started_at < $5::timestamptz
- WHERE $11::text IN ('include','only')
-   AND $4::text <> 'balance-now'
-   AND e.started_at >= $3::timestamptz AND e.started_at < $5::timestamptz
-   AND ($6::text IS NULL OR e.project_id = $6::text)
-   AND ($7::text[] IS NULL OR e.project_id = ANY($7::text[]) OR ($8::boolean AND e.project_id IS NULL))
-   AND NOT coalesce(e.project_id = ANY($9::text[]), false)
-   AND (NOT $10::boolean OR e.project_id IS NOT NULL)
+  AND t.started_at >= $4::timestamptz AND t.started_at < $6::timestamptz
+ WHERE $12::text IN ('include','only')
+   AND $5::text <> 'balance-now'
+   AND e.started_at >= $4::timestamptz AND e.started_at < $6::timestamptz
+   AND ($7::text IS NULL OR e.project_id = $7::text)
+   AND ($8::text[] IS NULL OR e.project_id = ANY($8::text[]) OR ($9::boolean AND e.project_id IS NULL))
+   AND NOT coalesce(e.project_id = ANY($10::text[]), false)
+   AND (NOT $11::boolean OR e.project_id IS NOT NULL)
  GROUP BY 1,3,24
 
  UNION ALL
@@ -951,13 +1007,18 @@ spend_items AS NOT MATERIALIZED (
   CASE WHEN coalesce(ci.ord, 1) = 1 THEN s.active_ms END AS active_ms,
   (coalesce(ci.ord, 1) = 1 AND s.active_ms IS NOT NULL)::int AS active_have,
   (coalesce(ci.ord, 1) = 1 AND s.wall_fallback)::int AS wall_fallback,
-  CASE WHEN $12::boolean THEN (s.started_at AT TIME ZONE 'UTC')::date END,
+  CASE WHEN $13::boolean THEN (s.started_at AT TIME ZONE 'UTC')::date END,
   (coalesce(ci.ord, 1) = 1 AND s.kind = 'agent_run')::int,
   (coalesce(ci.ord, 1) = 1 AND s.kind = 'tool_run')::int,
   CASE WHEN coalesce(ci.ord, 1) = 1 AND s.gemini_gap THEN 1 ELSE 0 END,
   CASE WHEN coalesce(ci.ord, 1) = 1 AND s.gemini_gap AND num_nonnulls(s.tokens_input, s.tokens_output) > 0
     THEN coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) END,
-  s.task_id, s.item_key
+  s.task_id, s.item_key,
+  (s.kind = 'agent_run' AND s.state IN ('failed', 'cancelled')) AS bad_run,
+  (coalesce(ci.ord, 1) = 1 AND s.unpriced = 0
+   AND s.payload @? '$[*] ? (@.currency == "USD" && @.value != null)'
+   AND NOT s.payload @? '$[*] ? ((@.currency != null && @.currency != "USD") || @.unpriced > 0)')::int,
+  (coalesce(ci.ord, 1) = 1)::int
  FROM cached_items s
  LEFT JOIN LATERAL (
   SELECT
@@ -998,29 +1059,32 @@ spend_items AS NOT MATERIALIZED (
   CASE WHEN sc.rn = 1 THEN sc.active_ms END AS active_ms,
   (sc.rn = 1 AND sc.active_ms IS NOT NULL)::int AS active_have,
   (sc.rn = 1 AND sc.wall_fallback)::int AS wall_fallback,
-  CASE WHEN $12::boolean THEN (sc.leaf_at AT TIME ZONE 'UTC')::date END,
+  CASE WHEN $13::boolean THEN (sc.leaf_at AT TIME ZONE 'UTC')::date END,
   (sc.rn = 1 AND sc.kind = 'agent_run')::int,
   (sc.rn = 1 AND sc.kind = 'tool_run')::int,
   CASE WHEN sc.rn = 1 AND sc.kind = 'agent_run' AND sc.gemini AND sc.pricing_gap THEN 1 ELSE 0 END,
   CASE WHEN sc.rn = 1 AND sc.kind = 'agent_run' AND sc.gemini AND sc.pricing_gap
     AND num_nonnulls(sc.tokens_input, sc.tokens_output) > 0
     THEN coalesce(sc.tokens_input, 0) + coalesce(sc.tokens_output, 0) END,
-  sc.task_id, sc.item_key
+  sc.task_id, sc.item_key,
+  (sc.kind = 'agent_run' AND sc.state IN ('failed', 'cancelled')),
+  coalesce(sc.rn = 1 AND sc.fully_priced, false)::int,
+  coalesce(sc.rn = 1 AND sc.expects_price, false)::int
  FROM stale_cost_items sc
 ),
 overview_items AS MATERIALIZED (
- SELECT dim_key, purpose, proj_key, cost_currency, cost_basis, cost_price_refs, runs, failed, tin, tin_have, tin_sub, tin_est, tin_exp, tout, tout_have, tout_sub, tout_est, tout_exp, cost_val, unpriced, active_ms, active_have, wall_fallback, utc_day, agent_runs, tool_calls, unpriced_gemini_runs, unpriced_gemini_tokens, task_id, item_key FROM spend_items WHERE $1::boolean
+ SELECT dim_key, purpose, proj_key, cost_currency, cost_basis, cost_price_refs, runs, failed, tin, tin_have, tin_sub, tin_est, tin_exp, tout, tout_have, tout_sub, tout_est, tout_exp, cost_val, unpriced, active_ms, active_have, wall_fallback, utc_day, agent_runs, tool_calls, unpriced_gemini_runs, unpriced_gemini_tokens, task_id, item_key, bad_run, fully_priced, expects_price FROM spend_items WHERE $1::boolean OR $2::boolean
 ),
 selected_items AS NOT MATERIALIZED (
- SELECT dim_key, purpose, proj_key, cost_currency, cost_basis, cost_price_refs, runs, failed, tin, tin_have, tin_sub, tin_est, tin_exp, tout, tout_have, tout_sub, tout_est, tout_exp, cost_val, unpriced, active_ms, active_have, wall_fallback, utc_day, agent_runs, tool_calls, unpriced_gemini_runs, unpriced_gemini_tokens, task_id, item_key FROM spend_items WHERE NOT $1::boolean
+ SELECT dim_key, purpose, proj_key, cost_currency, cost_basis, cost_price_refs, runs, failed, tin, tin_have, tin_sub, tin_est, tin_exp, tout, tout_have, tout_sub, tout_est, tout_exp, cost_val, unpriced, active_ms, active_have, wall_fallback, utc_day, agent_runs, tool_calls, unpriced_gemini_runs, unpriced_gemini_tokens, task_id, item_key, bad_run, fully_priced, expects_price FROM spend_items WHERE NOT ($1::boolean OR $2::boolean)
  UNION ALL
- SELECT dim_key, purpose, proj_key, cost_currency, cost_basis, cost_price_refs, runs, failed, tin, tin_have, tin_sub, tin_est, tin_exp, tout, tout_have, tout_sub, tout_est, tout_exp, cost_val, unpriced, active_ms, active_have, wall_fallback, utc_day, agent_runs, tool_calls, unpriced_gemini_runs, unpriced_gemini_tokens, task_id, item_key FROM overview_items
+ SELECT dim_key, purpose, proj_key, cost_currency, cost_basis, cost_price_refs, runs, failed, tin, tin_have, tin_sub, tin_est, tin_exp, tout, tout_have, tout_sub, tout_est, tout_exp, cost_val, unpriced, active_ms, active_have, wall_fallback, utc_day, agent_runs, tool_calls, unpriced_gemini_runs, unpriced_gemini_tokens, task_id, item_key, bad_run, fully_priced, expects_price FROM overview_items
 ),
 ranked_items AS (
  SELECT item_key, task_id, sum(agent_runs)::bigint AS runs,
   sum(cost_val) FILTER (WHERE cost_currency = 'USD') AS usd
  FROM overview_items
- WHERE item_key IS NOT NULL
+ WHERE $1::boolean AND item_key IS NOT NULL
  GROUP BY item_key, task_id
  HAVING count(cost_val) FILTER (WHERE cost_currency = 'USD') > 0
 ),
@@ -1036,16 +1100,19 @@ top_items AS (
  ORDER BY i.usd DESC, i.runs DESC, i.item_key
  LIMIT 10
 ),
-delivered_spend AS (
- SELECT to_char(coalesce(t.accepted_at, t.state_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
-  sum(s.cost_val) FILTER (WHERE s.cost_currency = 'USD') AS usd,
-  bool_or(s.unpriced > 0 OR coalesce(s.cost_currency <> 'USD', false)) AS partial
- FROM overview_items s
- JOIN task t ON t.id = s.task_id
- WHERE t.state = 'completed' AND t.tombstoned_at IS NULL
-   AND coalesce(t.accepted_at, t.state_at) >= $3::timestamptz
-   AND coalesce(t.accepted_at, t.state_at) < $5::timestamptz
- GROUP BY 1
+task_spend AS (
+ SELECT coalesce(to_char(utc_day, 'YYYY-MM-DD'), '') AS day, task_id AS id,
+  sum(cost_val) FILTER (WHERE cost_currency = 'USD') AS usd,
+  bool_or(unpriced > 0 OR coalesce(cost_currency <> 'USD', false)) AS partial,
+  sum(fully_priced)::bigint AS priced, sum(expects_price)::bigint AS pricing
+ FROM overview_items
+ WHERE purpose = 'task' AND task_id IS NOT NULL
+ GROUP BY utc_day, task_id
+),
+bad_runs AS (
+ SELECT sum(cost_val) FILTER (WHERE cost_currency = 'USD') AS usd,
+  coalesce(bool_or(unpriced > 0 OR coalesce(cost_currency <> 'USD', false)), false) AS partial
+ FROM overview_items WHERE bad_run
 )
 SELECT
  coalesce(dim_key, '')::text AS dim_key,
@@ -1077,12 +1144,13 @@ SELECT
  count(unpriced_gemini_tokens)::bigint AS unpriced_gemini_token_samples,
  coalesce(sum(unpriced_gemini_tokens), 0)::bigint AS unpriced_gemini_tokens,
  sum(unpriced_gemini_runs)::bigint AS unpriced_gemini_runs,
- CASE WHEN $1::boolean AND row_number() OVER () = 1 THEN
+ CASE WHEN ($1::boolean OR $2::boolean) AND row_number() OVER () = 1 THEN
   jsonb_build_object('items', (SELECT coalesce(jsonb_agg(jsonb_build_object(
    'id', i.id, 'kind', i.kind, 'code', i.code, 'label', i.label, 'runs', i.runs, 'usd', i.usd,
    'state', coalesce(i.task_state, (SELECT state FROM fleet_conversation_state(i.id))::text, '')
   ) ORDER BY i.usd DESC, i.runs DESC, i.kind, i.id), '[]'::jsonb) FROM top_items i),
-  'delivered', (SELECT coalesce(jsonb_object_agg(day, jsonb_build_object('usd', usd, 'partial', partial)), '{}'::jsonb) FROM delivered_spend))
+  'taskSpend', (SELECT coalesce(jsonb_agg(to_jsonb(s)), '[]'::jsonb) FROM task_spend s),
+  'badRuns', (SELECT to_jsonb(b) FROM bad_runs b))
  END::jsonb AS overview
 FROM selected_items
 GROUP BY 1, 2, 3, 4, 5, 6, utc_day
@@ -1090,6 +1158,7 @@ GROUP BY 1, 2, 3, 4, 5, 6, utc_day
 
 type AnalyticsSpendSummaryParams struct {
 	IncludeOverview bool
+	IncludeOutcome  bool
 	ExecutionIds    []string
 	WinFrom         time.Time
 	GroupBy         string
@@ -1140,6 +1209,7 @@ type AnalyticsSpendSummaryRow struct {
 func (q *Queries) AnalyticsSpendSummary(ctx context.Context, arg AnalyticsSpendSummaryParams) ([]AnalyticsSpendSummaryRow, error) {
 	rows, err := q.db.Query(ctx, analyticsSpendSummary,
 		arg.IncludeOverview,
+		arg.IncludeOutcome,
 		arg.ExecutionIds,
 		arg.WinFrom,
 		arg.GroupBy,
@@ -1190,6 +1260,105 @@ func (q *Queries) AnalyticsSpendSummary(ctx context.Context, arg AnalyticsSpendS
 			&i.UnpricedGeminiTokens,
 			&i.UnpricedGeminiRuns,
 			&i.Overview,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const analyticsSpendTasks = `-- name: AnalyticsSpendTasks :many
+SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence
+FROM task t
+WHERE t.tombstoned_at IS NULL
+  AND (t.id = ANY($1::text[]) OR
+    (t.state = 'completed' AND coalesce(t.accepted_at, t.state_at) >= $2::timestamptz
+      AND coalesce(t.accepted_at, t.state_at) < $3::timestamptz) OR
+    ($4::boolean AND t.created_at > $5::timestamptz
+      AND t.created_at < $3::timestamptz))
+  AND ($6::text IS NULL OR t.project_id = $6::text)
+  AND ($7::text[] IS NULL OR t.project_id = ANY($7::text[]) OR ($8::boolean AND t.project_id IS NULL))
+  AND NOT coalesce(t.project_id = ANY($9::text[]), false)
+  AND (NOT $10::boolean OR t.project_id IS NOT NULL)
+`
+
+type AnalyticsSpendTasksParams struct {
+	TaskIds        []string
+	WinFrom        pgtype.Timestamptz
+	WinTo          pgtype.Timestamptz
+	IncludeProof   bool
+	OutcomeSince   pgtype.Timestamptz
+	ProjectID      *string
+	ProjectIds     []string
+	ProjectIdsNull bool
+	ExcludeIds     []string
+	ExcludeNull    bool
+}
+
+type AnalyticsSpendTasksRow struct {
+	Task Task
+}
+
+// Include charged tasks, the completed cohort, and, when requested, tasks
+// eligible for the read-only delivery outcome projection.
+func (q *Queries) AnalyticsSpendTasks(ctx context.Context, arg AnalyticsSpendTasksParams) ([]AnalyticsSpendTasksRow, error) {
+	rows, err := q.db.Query(ctx, analyticsSpendTasks,
+		arg.TaskIds,
+		arg.WinFrom,
+		arg.WinTo,
+		arg.IncludeProof,
+		arg.OutcomeSince,
+		arg.ProjectID,
+		arg.ProjectIds,
+		arg.ProjectIdsNull,
+		arg.ExcludeIds,
+		arg.ExcludeNull,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AnalyticsSpendTasksRow
+	for rows.Next() {
+		var i AnalyticsSpendTasksRow
+		if err := rows.Scan(
+			&i.Task.ID,
+			&i.Task.ProjectID,
+			&i.Task.Title,
+			&i.Task.ExpectedOutcome,
+			&i.Task.State,
+			&i.Task.StateBeforePause,
+			&i.Task.WaitReason,
+			&i.Task.Priority,
+			&i.Task.CompletionRequirements,
+			&i.Task.ResultDestination,
+			&i.Task.DeliveryMethod,
+			&i.Task.AcceptedBy,
+			&i.Task.AcceptedAt,
+			&i.Task.AcceptedArtifactIds,
+			&i.Task.CreatedBy,
+			&i.Task.CreatedAt,
+			&i.Task.UpdatedAt,
+			&i.Task.Seq,
+			&i.Task.DirectedBy,
+			&i.Task.RequestedBy,
+			&i.Task.TakenFrom,
+			&i.Task.PauseReason,
+			&i.Task.Code,
+			&i.Task.StateAt,
+			&i.Task.CreatedBySessionID,
+			&i.Task.CreatedByExecutionID,
+			&i.Task.TombstonedAt,
+			&i.Task.HeldBy,
+			&i.Task.HeldByName,
+			&i.Task.DuplicateAnchor,
+			&i.Task.NormalizedTitle,
+			&i.Task.DeliveredResult,
+			&i.Task.AcceptanceEvidence,
 		); err != nil {
 			return nil, err
 		}

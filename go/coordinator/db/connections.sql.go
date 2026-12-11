@@ -165,7 +165,7 @@ LEFT JOIN LATERAL (
      THEN 'legacy-query-refused' ELSE ec.code END) AS code,
    coalesce(e.profile_id, e.system_actor, e.data->>'tokenName', e.directed_by) AS caller
    FROM execution_spend s
-   JOIN LATERAL (SELECT e.id, e.kind, e.state, e.observation, e.last_seen_at, e.project_id, e.task_id, e.experiment_id, e.variant, e.parent_execution_id, e.session_id, e.account_id, e.host_id, e.environment_id, e.harness, e.harness_version, e.model, e.config_ref, e.problem, e.started_at, e.ended_at, e.updated_at, e.delegation, e.data, e.seq, e.request_id, e.directed_by, e.wait_reason, e.definitions, e.profile_id, e.profile_revision, e.pipeline_id, e.pipeline_revision, e.step_id, e.tombstoned_at, e.system_actor, e.bot_id, e.app_id FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
+   JOIN LATERAL (SELECT e.id, e.kind, e.state, e.observation, e.last_seen_at, e.project_id, e.task_id, e.experiment_id, e.variant, e.parent_execution_id, e.session_id, e.account_id, e.host_id, e.environment_id, e.harness, e.harness_version, e.model, e.config_ref, e.problem, e.started_at, e.ended_at, e.updated_at, e.delegation, e.data, e.seq, e.request_id, e.directed_by, e.wait_reason, e.definitions, e.profile_id, e.profile_revision, e.pipeline_id, e.pipeline_revision, e.step_id, e.tombstoned_at, e.system_actor, e.bot_id, e.app_id, e.review_task_id, e.spend_bot_id FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
    CROSS JOIN LATERAL (SELECT coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code) ec
    WHERE s.connection=c.name AND s.kind='tool_run'
    ORDER BY s.started_at DESC,s.execution_id COLLATE "C" DESC LIMIT 1)
@@ -181,7 +181,7 @@ LEFT JOIN LATERAL (
    (CASE WHEN ec.code = 'query-refused' AND e.data->'callFailureClasses' IS DISTINCT FROM to_jsonb($2::bigint)
      THEN 'legacy-query-refused' ELSE ec.code END) AS code
    FROM execution_spend s
-   JOIN LATERAL (SELECT e.id, e.kind, e.state, e.observation, e.last_seen_at, e.project_id, e.task_id, e.experiment_id, e.variant, e.parent_execution_id, e.session_id, e.account_id, e.host_id, e.environment_id, e.harness, e.harness_version, e.model, e.config_ref, e.problem, e.started_at, e.ended_at, e.updated_at, e.delegation, e.data, e.seq, e.request_id, e.directed_by, e.wait_reason, e.definitions, e.profile_id, e.profile_revision, e.pipeline_id, e.pipeline_revision, e.step_id, e.tombstoned_at, e.system_actor, e.bot_id, e.app_id FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
+   JOIN LATERAL (SELECT e.id, e.kind, e.state, e.observation, e.last_seen_at, e.project_id, e.task_id, e.experiment_id, e.variant, e.parent_execution_id, e.session_id, e.account_id, e.host_id, e.environment_id, e.harness, e.harness_version, e.model, e.config_ref, e.problem, e.started_at, e.ended_at, e.updated_at, e.delegation, e.data, e.seq, e.request_id, e.directed_by, e.wait_reason, e.definitions, e.profile_id, e.profile_revision, e.pipeline_id, e.pipeline_revision, e.step_id, e.tombstoned_at, e.system_actor, e.bot_id, e.app_id, e.review_task_id, e.spend_bot_id FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
    CROSS JOIN LATERAL (SELECT coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code) ec
    WHERE s.connection=c.name AND s.kind='tool_run'
     AND (s.state='succeeded' OR (s.state IN ('failed', 'cancelled')
@@ -198,7 +198,7 @@ LEFT JOIN LATERAL (
  SELECT x.started_ms FROM (
   (SELECT e.id,(e.data->>'startedAt')::bigint AS started_ms,s.started_at
    FROM execution_spend s
-   JOIN LATERAL (SELECT e.id, e.kind, e.state, e.observation, e.last_seen_at, e.project_id, e.task_id, e.experiment_id, e.variant, e.parent_execution_id, e.session_id, e.account_id, e.host_id, e.environment_id, e.harness, e.harness_version, e.model, e.config_ref, e.problem, e.started_at, e.ended_at, e.updated_at, e.delegation, e.data, e.seq, e.request_id, e.directed_by, e.wait_reason, e.definitions, e.profile_id, e.profile_revision, e.pipeline_id, e.pipeline_revision, e.step_id, e.tombstoned_at, e.system_actor, e.bot_id, e.app_id FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
+   JOIN LATERAL (SELECT e.id, e.kind, e.state, e.observation, e.last_seen_at, e.project_id, e.task_id, e.experiment_id, e.variant, e.parent_execution_id, e.session_id, e.account_id, e.host_id, e.environment_id, e.harness, e.harness_version, e.model, e.config_ref, e.problem, e.started_at, e.ended_at, e.updated_at, e.delegation, e.data, e.seq, e.request_id, e.directed_by, e.wait_reason, e.definitions, e.profile_id, e.profile_revision, e.pipeline_id, e.pipeline_revision, e.step_id, e.tombstoned_at, e.system_actor, e.bot_id, e.app_id, e.review_task_id, e.spend_bot_id FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
    WHERE s.connection=c.name AND s.kind='tool_run' AND s.state='succeeded'
    ORDER BY s.started_at DESC,s.execution_id COLLATE "C" DESC LIMIT 1)
   UNION ALL

@@ -72,7 +72,7 @@
     "WorkReportPrCost": {"type": "object", "required": ["projectId", "mergedPrs", "cost"], "properties": {"projectId": {"type": "string"}, "mergedPrs": {"type": "integer"}, "cost": {"$ref": "#/$defs/WorkReportCost", "$comment": "The project's agent-run spend in the window."}, "costPerMergedPr": {"type": "number", "$comment": "cost.usd / mergedPrs; absent without known USD. A run is not linked to a pull request, so this is a ratio of the project's totals."}}, "additionalProperties": false},
     "WorkReportRepricing": {"type": "object", "required": ["runs", "tokensInput", "tokensOutput", "tokensCacheRead"], "properties": {"runs": {"type": "integer"}, "tokensInput": {"type": "integer"}, "tokensOutput": {"type": "integer"}, "tokensCacheRead": {"type": "integer"}}, "additionalProperties": false, "$comment": "The window's runs whose cost is not in any usd of the report because their cost row waits to be priced again, with their tokens; apart from unpriced runs."},
     "AnalyticsWorkReportThresholds": {"type": "object", "required": [], "properties": {"repeatedFailures": {"type": "integer", "minimum": 1, "$comment": "A failed-launch reason seen more often than this is flagged repeated; default 5."}, "smallRunOutputTokens": {"type": "integer", "minimum": 0, "$comment": "A bot run with fewer output tokens than this is a small run (polling); default 300."}, "cacheReadPerTurn": {"type": "integer", "minimum": 0, "$comment": "A run with more cache-read tokens per turn than this is context-heavy; default 400000."}, "sessionsPerTask": {"type": "integer", "minimum": 2, "$comment": "A task with at least this many sessions that are not reviews running in the window is duplicate work; default 2."}, "reviewSessionsPerTask": {"type": "integer", "minimum": 1, "$comment": "A task with at least this many review sessions in the window is counted; default 2."}, "stuckHours": {"type": "number", "minimum": 0, "$comment": "An agent run not started for longer than this is stuck; default 2."}, "reviewProfile": {"type": "string", "$comment": "A profile is a review profile when a part of its id (between - or _) starts with this text; default review."}}, "additionalProperties": false, "$comment": "Every threshold is a parameter; the reply returns the values it used."},
-    "AnalyticsWorkReportRequest": {"type": "object", "unevaluatedProperties": false, "properties": {"to": {"$comment": "The window's end: epoch milliseconds, RFC 3339 or YYYY-MM-DD; default now."}, "hours": {"type": "integer", "minimum": 1, "$comment": "The window's length; default 24. The window before it, of the same length, is the comparison. There is no upper bound: the read takes one row per agent run of both windows, so its cost grows with the window."}, "top": {"type": "integer", "minimum": 1, "$comment": "Rows in the top lists (sessions, context weight, duplicate work); default 10."}, "thresholds": {"$ref": "#/$defs/AnalyticsWorkReportThresholds"}}},
+    "AnalyticsWorkReportRequest": {"type": "object", "unevaluatedProperties": false, "properties": {"from": {"$comment": "Explicit start (inclusive). Use instead of hours."}, "to": {"$comment": "The window's end: epoch milliseconds, RFC 3339 or YYYY-MM-DD; default now."}, "hours": {"type": "integer", "minimum": 1, "$comment": "The window's length; default 24. The window before it, of the same length, is the comparison. There is no upper bound: the read takes one row per agent run of both windows, so its cost grows with the window."}, "top": {"type": "integer", "minimum": 1, "$comment": "Rows in the top lists (sessions, context weight, duplicate work); default 10."}, "thresholds": {"$ref": "#/$defs/AnalyticsWorkReportThresholds"}}},
     "WorkReportCost": {"type": "object", "required": ["usd", "basis", "unpriced", "repricing"], "properties": {"usd": {"type": "number", "$comment": "Known USD: metered plus the list-price equivalent of subscription runs."}, "basis": {"type": "string", "enum": ["measured", "estimated", "subscription", "mixed", "unavailable"], "$comment": "The one basis of every priced run, mixed when they differ, unavailable when none is priced. subscription is a list-price equivalent, not a bill."}, "meteredUsd": {"type": "number", "$comment": "With basis mixed: the measured and estimated part of usd."}, "unpriced": {"type": "integer", "$comment": "Runs without a full USD figure here: no usage, no price entry, another currency, or a figure that leaves part of the usage out (its known part is in usd)."}, "repricing": {"type": "integer", "$comment": "Runs whose cost row waits to be priced again after a price change, or holds several figures: priced, but not in usd here, so usd is low by them. spend_summary prices them."}}, "additionalProperties": false},
     "WorkReportTotals": {"type": "object", "required": ["runs", "notStarted", "sessions", "tokensInput", "tokensOutput", "tokensCacheRead", "wallHours", "cost", "failed", "cancelled", "failedShare", "cancelledShare"], "properties": {"runs": {"type": "integer", "$comment": "Agent runs started in the window (kind agent_run; gateway calls and other kinds are not runs)."}, "notStarted": {"type": "integer", "$comment": "Agent runs that failed or were cancelled in the window before they started. They are not in runs, failed or cancelled, here or in any group; waste.failedLaunches lists the failed ones (started 0)."}, "sessions": {"type": "integer"}, "tokensInput": {"type": "integer"}, "tokensOutput": {"type": "integer"}, "tokensCacheRead": {"type": "integer"}, "wallHours": {"type": "number"}, "cost": {"$ref": "#/$defs/WorkReportCost"}, "failed": {"type": "integer", "$comment": "Started runs that failed; the groups' failed add up to it."}, "cancelled": {"type": "integer"}, "failedShare": {"type": "number", "$comment": "failed / runs; 0 without runs."}, "cancelledShare": {"type": "number"}}, "additionalProperties": false},
     "WorkReportGroup": {"type": "object", "required": ["key", "runs", "sessions", "failed", "cost"], "properties": {"key": {"type": "string"}, "runs": {"type": "integer"}, "sessions": {"type": "integer"}, "failed": {"type": "integer"}, "cost": {"$ref": "#/$defs/WorkReportCost"}}, "additionalProperties": false},
@@ -91,7 +91,7 @@
     "WorkReportWaste": {"type": "object", "required": ["failedLaunches", "smallRuns", "contextWeight", "duplicateWork", "questionChurn", "stuck", "queueWait"], "properties": {"failedLaunches": {"type": "array", "items": {"$ref": "#/$defs/WorkReportFailure"}}, "smallRuns": {"$ref": "#/$defs/WorkReportSignal"}, "contextWeight": {"$ref": "#/$defs/WorkReportSignal"}, "duplicateWork": {"$ref": "#/$defs/WorkReportDuplicates"}, "questionChurn": {"$ref": "#/$defs/WorkReportQuestions"}, "stuck": {"$ref": "#/$defs/WorkReportStuck"}, "queueWait": {"type": "array", "items": {"$ref": "#/$defs/WorkReportQueueWait"}}}, "additionalProperties": false},
     "WorkReportStat": {"type": "object", "required": ["key", "n", "p50Ms", "p95Ms"], "properties": {"key": {"type": "string", "$comment": "pr_ci (opened to PR CI done), queue (enqueued to merge-queue CI done) or lead (opened to merged)."}, "n": {"type": "integer"}, "p50Ms": {"type": "integer"}, "p95Ms": {"type": "integer"}}, "additionalProperties": false},
     "WorkReportDelivery": {"type": "object", "required": ["repo", "mergedPrs", "stats", "queueRuns", "queueRemovals", "flakes"], "properties": {"repo": {"type": "string"}, "refreshedAt": {"type": "string"}, "mergedPrs": {"type": "integer"}, "stats": {"type": "array", "items": {"$ref": "#/$defs/WorkReportStat"}}, "queueRuns": {"type": "integer"}, "queueRemovals": {"type": "integer"}, "flakes": {"type": "integer"}}, "additionalProperties": false, "$comment": "From the delivery history (delivery_history), pull requests merged in the window."},
-    "AnalyticsWorkReportReply": {"type": "object", "required": ["from", "to", "previousFrom", "hours", "thresholds", "totals", "previous", "unit", "byProject", "byProfile", "byBot", "byModel", "byHost", "topSessions", "waste", "repricing", "notes"], "properties": {"from": {"type": "string", "$comment": "RFC 3339."}, "to": {"type": "string"}, "previousFrom": {"type": "string"}, "hours": {"type": "integer"}, "thresholds": {"$ref": "#/$defs/AnalyticsWorkReportThresholds"}, "totals": {"$ref": "#/$defs/WorkReportTotals"}, "previous": {"$ref": "#/$defs/WorkReportTotals"}, "unit": {"$ref": "#/$defs/WorkReportUnit"}, "byProject": {"type": "array", "items": {"$ref": "#/$defs/WorkReportGroup"}}, "byProfile": {"type": "array", "items": {"$ref": "#/$defs/WorkReportGroup"}}, "byBot": {"type": "array", "items": {"$ref": "#/$defs/WorkReportGroup"}, "$comment": "Bot runs by bot id."}, "byModel": {"type": "array", "items": {"$ref": "#/$defs/WorkReportGroup"}}, "byHost": {"type": "array", "items": {"$ref": "#/$defs/WorkReportGroup"}}, "topSessions": {"type": "array", "items": {"$ref": "#/$defs/WorkReportSession"}}, "repricing": {"$ref": "#/$defs/WorkReportRepricing"}, "waste": {"$ref": "#/$defs/WorkReportWaste"}, "delivery": {"$ref": "#/$defs/WorkReportDelivery", "$comment": "Absent when the caller may not read the delivery history."}, "notes": {"type": "array", "items": {"type": "string"}, "$comment": "What is not recorded and therefore not in the report."}}, "additionalProperties": false},
+    "AnalyticsWorkReportReply": {"type": "object", "required": ["from", "to", "previousFrom", "hours", "thresholds", "totals", "previous", "unit", "byProject", "byProfile", "byBot", "byModel", "byHost", "topSessions", "waste", "repricing", "notes"], "properties": {"from": {"type": "string", "$comment": "RFC 3339."}, "to": {"type": "string"}, "previousFrom": {"type": "string"}, "previousListPriceUsd": {"type": ["number", "null"], "$comment": "Known list-price USD of all visible leaves in the preceding window, on the Spend valuation path."}, "hours": {"type": "integer"}, "thresholds": {"$ref": "#/$defs/AnalyticsWorkReportThresholds"}, "totals": {"$ref": "#/$defs/WorkReportTotals"}, "previous": {"$ref": "#/$defs/WorkReportTotals"}, "unit": {"$ref": "#/$defs/WorkReportUnit"}, "byProject": {"type": "array", "items": {"$ref": "#/$defs/WorkReportGroup"}}, "byProfile": {"type": "array", "items": {"$ref": "#/$defs/WorkReportGroup"}}, "byBot": {"type": "array", "items": {"$ref": "#/$defs/WorkReportGroup"}, "$comment": "Bot runs by bot id."}, "byModel": {"type": "array", "items": {"$ref": "#/$defs/WorkReportGroup"}}, "byHost": {"type": "array", "items": {"$ref": "#/$defs/WorkReportGroup"}}, "topSessions": {"type": "array", "items": {"$ref": "#/$defs/WorkReportSession"}}, "repricing": {"$ref": "#/$defs/WorkReportRepricing"}, "waste": {"$ref": "#/$defs/WorkReportWaste"}, "delivery": {"$ref": "#/$defs/WorkReportDelivery", "$comment": "Absent when the caller may not read the delivery history."}, "notes": {"type": "array", "items": {"type": "string"}, "$comment": "What is not recorded and therefore not in the report."}}, "additionalProperties": false},
     "ListSpendKind": {"type": "string", "enum": ["tasks", "sessions", "projects"]},
     "ListSpendRequest": {
       "type": "object",
@@ -391,6 +391,27 @@
       },
       "additionalProperties": false
     },
+    "SpendOutcomeAmounts": {
+      "type": "object",
+      "properties": {
+        "delivered": {"type": ["number", "null"]},
+        "notDelivered": {"type": ["number", "null"]},
+        "inFlight": {"type": ["number", "null"]},
+        "deliveredCoverage": {"$ref": "#/$defs/SpendPricingCoverage"},
+        "notDeliveredCoverage": {"$ref": "#/$defs/SpendPricingCoverage"},
+        "inFlightCoverage": {"$ref": "#/$defs/SpendPricingCoverage"}
+      },
+      "additionalProperties": false
+    },
+    "SpendPricingCoverage": {
+      "type": "object",
+      "required": ["priced", "total"],
+      "properties": {
+        "priced": {"type": "integer", "$comment": "Executions with a complete USD figure."},
+        "total": {"type": "integer", "$comment": "Executions with recorded cost or a pricing gap."}
+      },
+      "additionalProperties": false
+    },
     "SpendOverviewDay": {
       "type": "object",
       "required": ["key", "usd", "agentRuns", "unpriced"],
@@ -401,6 +422,7 @@
         "delivered": {"type": "integer"},
         "deliveredUsd": {"type": ["number", "null"]},
         "deliveredPartial": {"type": "boolean"},
+        "outcomeSpend": {"$ref": "#/$defs/SpendOutcomeAmounts"},
         "agentRuns": {"type": "integer"},
         "unpriced": {"type": "integer"}
       },
@@ -428,6 +450,12 @@
         "to": {"type": "string"},
         "restartAt": {"type": "string"},
         "previousUsd": {"type": ["number", "null"]},
+        "previousFrom": {"type": "string"},
+        "outcomeSpend": {"$ref": "#/$defs/SpendOutcomeAmounts"},
+        "stateFallback": {"type": "boolean"},
+        "failedRunUsd": {"type": ["number", "null"]},
+        "failedRunPartial": {"type": "boolean"},
+        "reviewSpendSince": {"type": "string"},
         "lastHourUsd": {"type": ["number", "null"]},
         "activeRuns": {"type": "integer"},
         "activeUsd": {"type": ["number", "null"]},

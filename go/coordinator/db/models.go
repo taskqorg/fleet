@@ -1127,6 +1127,8 @@ type Execution struct {
 	SystemActor       *string
 	BotID             *string
 	AppID             *string
+	ReviewTaskID      *string
+	SpendBotID        *string
 }
 
 type ExecutionObservation struct {
@@ -1208,6 +1210,7 @@ type ExecutionSpend struct {
 	Payload       []byte
 	TombstonedAt  *time.Time
 	BotID         *string
+	ReviewTaskID  *string
 }
 
 type ExecutionTotal struct {

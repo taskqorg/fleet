@@ -632,9 +632,30 @@ func writeExecutionRecord(q *Request, e rawObject, settleIdle, restoreReceipt bo
 	}
 	inserted := false
 	if prev == "" {
+		reviewTask := ""
+		if kind == "agent_run" && task == "" && project == sess.ProjectID && project != "" {
+			reviewTask = sess.ReviewTaskID
+			if reviewTask == "" && sess.ReviewHead != "" {
+				// A new turn in a review conversation created before attribution started.
+				id, writer, _ := resolveSessionStartReviewTask(q, "", "", project, sess.CreatedByExecutionID, sess.CreatedBySessionID)
+				if writer != "" {
+					reviewTask = id
+				}
+			}
+		}
+		var spendBotID string
+		if id := firstString(task, reviewTask); kind == "agent_run" && botID == "" && id != "" {
+			link, err := q.db().BotTaskGetByTask(q.ctx(), id)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+			if link.ProjectID == project {
+				spendBotID = link.BotID
+			}
+		}
 		obs := db.Observation(observation)
 		inserted, err = executionInsert(q, db.ExecutionInsertParams{ID: id, Kind: db.ExecutionKind(kind), State: db.ExecutionState(state), Observation: &obs,
-			ProjectID: strPtr(project), TaskID: strPtr(task), BotID: strPtr(botID), ExperimentID: strPtr(experiment), Variant: strPtr(variant), ParentExecutionID: strPtr(parent),
+			ProjectID: strPtr(project), TaskID: strPtr(task), ReviewTaskID: strPtr(reviewTask), SpendBotID: strPtr(spendBotID), BotID: strPtr(botID), ExperimentID: strPtr(experiment), Variant: strPtr(variant), ParentExecutionID: strPtr(parent),
 			SessionID: strPtr(e.val("sessionId")), AccountID: strPtr(account), HostID: strPtr(e.val("hostId")), Harness: strPtr(harness), Model: strPtr(e.val("model")),
 			ConfigRef: cfg, StartedAt: nullTime(e.val("startedAt")), EndedAt: nullTime(e.val("finishedAt")), Data: jsonBytes(data), DirectedBy: strPtr(directed),
 			ProfileID: strPtr(profileID), ProfileRevision: nullInt(profileRev), PipelineID: strPtr(pipelineID), PipelineRevision: nullInt(pipelineRev), StepID: strPtr(stepID)})
