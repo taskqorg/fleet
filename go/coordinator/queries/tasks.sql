@@ -73,6 +73,33 @@ AND (e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
 ))) AND e.kind IN ('pipeline_run','agent_run','host_job')
 )::boolean;
 
+-- name: TaskActiveLinkedExecutionCount :one
+-- Keep the linked execution scope in sync with TaskCancelLinkedExecutions.
+-- Split the disjoint roots so PostgreSQL can use task and session indexes without scanning unrelated taskless executions.
+WITH roots AS (
+ SELECT r.id,r.kind FROM execution r WHERE r.task_id= @task_id
+ UNION ALL
+ SELECT r.id,r.kind FROM session s JOIN execution r ON r.session_id=s.id
+ WHERE s.task_id= @task_id AND r.task_id IS NULL
+)
+SELECT count(*) FROM execution e
+WHERE e.state IN ('preparing','running','waiting')
+AND NOT (e.data ? 'receiptHistoryOnly')
+AND (e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
+ (e.delegation IS NOT NULL AND e.parent_execution_id IN (SELECT id FROM roots)) OR
+ e.data->>'pipelineRunId' IN (SELECT id FROM roots WHERE kind='pipeline_run')
+))) AND e.kind IN ('pipeline_run','agent_run','host_job');
+
+-- name: TaskPausedRunStopCounts :one
+SELECT count(*) AS total,
+ count(*) FILTER (WHERE e.state IN ('preparing','running','waiting')) AS active,
+ count(*) FILTER (WHERE e.state = 'cancelled' AND e.observation = 'confirmed') AS stopped,
+ count(*) FILTER (WHERE e.id IS NULL OR e.observation <> 'confirmed') AS unconfirmed
+FROM audit_log a
+CROSS JOIN LATERAL jsonb_array_elements_text(a.value) run(id)
+LEFT JOIN execution e ON e.id=run.id
+WHERE a.target='task:'||sqlc.arg(task_id)::text AND a.field='paused_run_stop';
+
 -- name: TaskCancelQueuedMessages :exec
 UPDATE queued_message m SET state='cancelled',updated_at=now()
 WHERE m.state IN ('queued','steering') AND m.tombstoned_at IS NULL

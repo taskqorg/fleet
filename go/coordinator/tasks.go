@@ -489,30 +489,64 @@ func taskStateAllowsWork(state db.TaskState, err error) error {
 }
 
 func cancelTask(q *Request, id string) error {
+	return cancelTaskExpected(q, id, nil)
+}
+
+var errChangedStopScope = fail(409, "The task or its active runs changed. Refresh before stopping work.")
+
+func cancelTaskExpected(q *Request, id string, expectedPausedRuns *int64) error {
 	// Dispatch uses the same fence before claims and promotions. Admitted turns
 	// hold the task row until they commit, so the sweep includes them.
 	if err := acquireTxLock(q, DISPATCH); err != nil {
 		return err
+	}
+	var pausedTask db.Task
+	if expectedPausedRuns != nil {
+		if _, err := q.db().TaskRecoveryTaskLock(q.ctx(), id); errors.Is(err, pgx.ErrNoRows) {
+			return errNotFound
+		} else if err != nil {
+			return err
+		}
+		var err error
+		pausedTask, err = taskLoad(q, id)
+		if err != nil {
+			return err
+		}
+		if pausedTask.State != db.TaskStatePaused {
+			return errChangedStopScope
+		}
 	}
 	if _, err := taskTransition(q, id, "cancel", ""); err != nil {
 		return err
 	}
 	// The scoped transition above checked the operator's authority. The
 	// selected work may have coordinator-owned commands without a project.
-	_, err := unscoped(q, func() (struct{}, error) { return struct{}{}, cancelTaskWork(q, id) })
+	_, err := unscoped(q, func() (struct{}, error) {
+		return struct{}{}, cancelTaskWork(q, id, expectedPausedRuns, pausedTask.ProjectID)
+	})
 	if err != nil {
 		return err
 	}
 	return deliveredTeardown(q, id)
 }
 
-func cancelTaskWork(q *Request, id string) error {
+func cancelTaskWork(q *Request, id string, expectedPausedRuns *int64, projectID *string) error {
 	linked, err := q.db().TaskCancelLinkedExecutions(q.ctx(), db.TaskCancelLinkedExecutionsParams{TaskID: &id})
 	if err != nil {
 		return err
 	}
+	var stoppedIDs []string
+	if expectedPausedRuns != nil {
+		if int64(len(linked)) != *expectedPausedRuns {
+			return errChangedStopScope
+		}
+		stoppedIDs = make([]string, 0, len(linked))
+	}
 	for _, e := range linked {
 		eid := e.ID
+		if expectedPausedRuns != nil {
+			stoppedIDs = append(stoppedIDs, eid)
+		}
 		if e.Kind == db.ExecutionKindPipelineRun {
 			owned, _, err := pipelineCancelIn(q, eid)
 			if pipelineFormatUnsupported(err) {
@@ -530,6 +564,11 @@ func cancelTaskWork(q *Request, id string) error {
 				continue
 			}
 			eid = owned
+			if expectedPausedRuns != nil {
+				// The coordinator has closed the pipeline. Its handed-off
+				// execution owns the remaining host acknowledgement.
+				stoppedIDs[len(stoppedIDs)-1] = owned
+			}
 		} else if active, err := getExecution(q, eid); err != nil || active.terminal() {
 			if err != nil {
 				return err
@@ -542,6 +581,12 @@ func cancelTaskWork(q *Request, id string) error {
 	}
 	if err := q.db().TaskCancelQueuedMessages(q.ctx(), &id); err != nil {
 		return err
+	}
+	if expectedPausedRuns != nil {
+		slices.Sort(stoppedIDs)
+		if err := audit(q, "task:"+id, "paused_run_stop", nil, slices.Compact(stoppedIDs), auditExtra{ProjectID: projectID}); err != nil {
+			return err
+		}
 	}
 	return q.db().TaskDeleteTriggers(q.ctx(), &id)
 }
@@ -2661,6 +2706,37 @@ func taskCompletionReportMissing(q *Request, t db.Task) (bool, error) {
 	return true, nil
 }
 
+// The task was already checked in the caller's scope. Return only aggregate
+// evidence for its linked runs, using the same scope as cancellation.
+func taskPausedRunFacts(q *Request, t db.Task, d *contract.TaskDetail) error {
+	switch t.State {
+	case db.TaskStatePaused:
+		count, err := unscoped(q, func() (int64, error) {
+			return q.db().TaskActiveLinkedExecutionCount(q.ctx(), &t.ID)
+		})
+		d.PausedActiveRuns = &count
+		return err
+	case db.TaskStateCancelled:
+		counts, err := unscoped(q, func() (db.TaskPausedRunStopCountsRow, error) {
+			return q.db().TaskPausedRunStopCounts(q.ctx(), t.ID)
+		})
+		if err != nil || counts.Total == 0 {
+			return err
+		}
+		outcome := "ended"
+		switch {
+		case counts.Unconfirmed > 0:
+			outcome = "unconfirmed"
+		case counts.Active > 0:
+			outcome = "pending"
+		case counts.Stopped == counts.Total:
+			outcome = "stopped"
+		}
+		d.PausedRunStop = &contract.TaskPausedRunStop{ActiveRuns: counts.Active, Runs: counts.Total, Outcome: outcome}
+	}
+	return nil
+}
+
 // taskDetail: task_get's task with its progress, latest (or accepted) result, resources, runs, dependencies and questions.
 func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	var none contract.TaskDetail
@@ -2686,6 +2762,9 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 	}
 	if outcome, ok := outcomes[id]; ok {
 		d.Outcome = &outcome
+	}
+	if err := taskPausedRunFacts(q, t, &d); err != nil {
+		return none, err
 	}
 	d.DeliveredResult = deliveredTaskResultFor(q, t)
 	d.AcceptanceEvidence = taskAcceptanceEvidenceFor(t)
@@ -3037,13 +3116,16 @@ func init() {
 		if err != nil {
 			return none, err
 		}
+		if r.ExpectedPausedRuns != nil && (deref(r.Action) != "cancel" || *r.ExpectedPausedRuns < 1) {
+			return none, fail(400, "expectedPausedRuns requires cancel and a positive run count")
+		}
 		if r.Action != nil {
 			trig := map[string]string{"pause": "pause", "resume": "resume", "cancel": "cancel", "fail": "operator_fail"}[*r.Action]
 			if trig == "" {
 				return none, fail(400, "Unknown task action")
 			}
 			if trig == "cancel" {
-				if err := cancelTask(q, id); err != nil {
+				if err := cancelTaskExpected(q, id, r.ExpectedPausedRuns); err != nil {
 					return none, err
 				}
 			} else if _, err := taskTransition(q, id, trig, ""); err != nil {
