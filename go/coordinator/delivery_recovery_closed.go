@@ -405,8 +405,14 @@ func replaceableClosedQuestion(open db.Problem, row db.Question, change string) 
 	}
 	var decision workStallDecision
 	var evidence map[string]string
-	return lenientDecode(row.Data, &decision) == nil && isDeliveryCancelDecision(row, decision) &&
-		decision.ProblemID == open.ID && json.Unmarshal(open.Data, &evidence) == nil && evidence["change"] == change
+	if lenientDecode(row.Data, &decision) != nil || !isDeliveryCancelDecision(row, decision) ||
+		decision.ProblemID != open.ID || json.Unmarshal(open.Data, &evidence) != nil {
+		return false
+	}
+	oldRepo, oldNumber, _ := strings.Cut(evidence["change"], "#")
+	newRepo, newNumber, _ := strings.Cut(change, "#")
+	old := workerNumber(oldNumber)
+	return oldRepo == newRepo && old > 0 && old <= workerNumber(newNumber)
 }
 
 func replaceableClosedQuestionID(q *Request, taskID, change string) (string, error) {

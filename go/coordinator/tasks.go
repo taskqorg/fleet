@@ -1711,6 +1711,16 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 		err = checkDeliveryAuthorityAnswer(q, row, decision)
 	}
 	var denied *HTTPError
+	var stall workStallDecision
+	if err == nil && lenientDecode(row.Data, &stall) == nil && isDeliveryCancelDecision(row, stall) {
+		if _, err := checkDeliveryCancel(q, row, stall, false); err != nil {
+			if errors.As(err, &denied) && denied.Code < 500 {
+				*blocked = append(*blocked, closedChangeCancel)
+				return "unavailable", nil
+			}
+			return "", err
+		}
+	}
 	if errors.As(err, &denied) && denied.Code < 500 {
 		if denied.Code == 403 {
 			return "read-only", nil
@@ -1785,6 +1795,10 @@ func resolveQuestionForAnswer(q *Request, id string) (db.Question, error) {
 		return db.Question{}, err
 	}
 	if cur.State != db.QuestionStateWithdrawn {
+		return cur, nil
+	}
+	var stall workStallDecision
+	if lenientDecode(cur.Data, &stall) == nil && isDeliveryCancelDecision(cur, stall) {
 		return cur, nil
 	}
 	var prob struct {
