@@ -9,7 +9,7 @@ import { op, type Ops } from '../api.ts';
 import { useOp } from '../store.ts';
 import { prefsRead } from '../prefs.ts';
 import { accountHosts, accountName, nearLimit, readinessText, tightest, useAccountLimits, useCompatProfiles } from './accounts.tsx';
-import { dailySeries, spendRequest, usdOf } from './spend.tsx';
+import { dailySeries, listPriceValue, paidSpend, partialTaskCost, spendRequest, usdOf } from './spend.tsx';
 import { profileGaps, type CompatAccount, type CompatProfile } from '../compat.ts';
 import type { navigate } from '../router.ts';
 import { needsAttention, problemDestination, problemPausedOwnerLabel, snoozeRequest } from './problem-signals.ts';
@@ -198,10 +198,11 @@ export function SystemIdle(props: {
   const services = createMemo(() => (tele.data?.operations ?? []).filter(o => o.errors > 0).toSorted((a, b) => b.errors - a.errors));
   // Host facts come from hosts_list alone: show what has arrived; a read that failed has its banner above.
   const ready = createMemo(() => !props.loading && (!!limits.data || !!limits.error) && (!!accounts.data || !!accounts.error));
-  const cost = (d: Ops['spend_summary']['reply'] | null) => d ? usdOf(d.totals.cost as CostFigureLike[]) : null;
+  const monthCost = () => listPriceValue(month.data?.totals.cost ?? []).value;
   const perTask = createMemo(() => {
     const b = month.data?.bought;
-    return b && b.completedTasks > 0 ? usdOf(b.taskCost as CostFigureLike[]) / b.completedTasks : null;
+    const value = listPriceValue(b?.taskCost ?? []).value;
+    return b && b.completedTasks > 0 && value != null ? value / b.completedTasks : null;
   });
   const unpriced = createMemo(() => month.data ? month.data.rows.reduce((s, r) => s + r.unpriced, 0) : null);
   const errorText = () => props.error ?? limits.error ?? accounts.error;
@@ -235,11 +236,11 @@ export function SystemIdle(props: {
       <DetailSection title="Spend">
         <Show when={today.error ?? month.error}>{e => <ErrorBanner text={e()} onRetry={() => { void today.reload(); void month.reload(); }} />}</Show>
         <div class="sys-figures">
-          <FigureTile label="Spend today" kind="money" value={{ value: cost(today.data), basis: today.data ? 'measured' : 'unavailable', reason: 'Loading' }}
-            sub={cost(month.data) != null ? `${money(cost(month.data)!).text} in 30 days` : undefined}
+          <FigureTile label="Spend today" kind="money" value={listPriceValue(today.data?.totals.cost ?? [])} suffix="at list price"
+            sub={today.data ? [paidSpend(today.data.totals.cost), monthCost() == null ? '' : `≈ ${money(monthCost()!).text} at list price in 30 days`].filter(Boolean).join(' · ') : undefined}
             trend={dailySeries(daily.data, 12, r => usdOf(r.cost as CostFigureLike[]))} trendLabel="Spend by day, last 12 days" onOpen={() => props.onOpen('/spend')} />
-          <FigureTile label="Cost per task done" kind="money" value={{ value: perTask(), basis: perTask() == null ? 'unavailable' : 'measured', reason: 'No task done in 30 days' }}
-            sub={month.data ? `${month.data.bought.completedTasks} tasks, 30 days` : undefined}
+          <FigureTile label="Cost per task done" kind="money" value={{ value: perTask(), basis: perTask() == null ? 'unavailable' : 'estimated', reason: 'No priced task spend in 30 days', partial: partialTaskCost(month.data?.bought.taskCost ?? []) }}
+            sub={month.data ? `${month.data.bought.completedTasks} tasks, 30 days${partialTaskCost(month.data.bought.taskCost) ? ' (partial)' : ''}` : undefined}
             trend={[]} trendLabel="Cost per task by day" onOpen={() => props.onOpen('/spend')} />
           <Show when={(unpriced() ?? 0) > 0}>
             <FigureTile label="Unpriced runs" value={{ value: unpriced(), basis: 'measured' }} sub="no price entry" alert

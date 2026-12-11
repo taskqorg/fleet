@@ -669,6 +669,13 @@ func init() {
 					a["projectId"] = jsonBytes(sessionProject)
 				}
 			}
+			if name == "spend_configurations" {
+				if bound := focusBound(); bound != nil {
+					if err := checkBoundProjectID(bound, a["projectId"]); err != nil {
+						return nil, err
+					}
+				}
+			}
 			if name == "task_create" && !jsonGiven(a["projectId"]) && len(focus) == 1 {
 				a["projectId"] = jsonBytes(focus[0]) // one focus project is the default (§2)
 			}

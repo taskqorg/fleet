@@ -5,7 +5,7 @@ import type {
 } from '../../../../contracts/generated/ops.ts';
 import { numMeasured, percent } from '../format.ts';
 import { Choice, ProjectPick, type PickProject } from '../controls/forms.tsx';
-import { DetailSection, Empty, Num, Skeleton } from '../controls/primitives.tsx';
+import { DetailSection, Empty, ErrorBanner, Num, Skeleton } from '../controls/primitives.tsx';
 import { DataTable, Disclosure } from '../controls/tables.tsx';
 
 const splits = [
@@ -29,12 +29,14 @@ export function ConfigurationComparison(props: {
   onSplit: (split: SpendConfigurationSplit) => void;
   data: SpendConfigurationComparison | null;
   labLink: JSX.Element;
-  failed?: boolean;
+  onToggle?: (open: boolean) => void;
+  chooseProject?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
 }) {
   const [basis, setBasis] = createSignal<'subscription' | 'billed'>('subscription');
 
-  return <div class="configuration-comparison">
-    <DetailSection title="Agent configurations">
+  const content = () => <>
       <p>Observational. Tasks differ, so use these figures to see what happened. {props.labLink}</p>
       <div class="comparison-controls">
         <ProjectPick label="Project" projects={props.projects} value={props.project} onChange={props.onProject} />
@@ -45,9 +47,12 @@ export function ConfigurationComparison(props: {
         <div class="row"><span>Split by</span><Choice label="Split by" value={props.split} options={[...splits]} onChange={id => props.onSplit(id as SpendConfigurationSplit)} /></div>
         <Choice label="Cost basis" value={basis()} options={[...costBases]} onChange={id => setBasis(id === 'billed' ? 'billed' : 'subscription')} />
       </div>
-      <Show when={props.data}>{data => <p class="muted">Fewer than {data().minimumTasks} completed tasks · too few tasks to compare</p>}</Show>
-      <Show when={props.project} fallback={<Empty text="Choose a project to compare agent configurations." />}>
-        <Show when={props.data} fallback={<Show when={!props.failed}><Skeleton rows={3} /></Show>}>{data =>
+      <Show when={props.data?.rows.some(row => row.tasks < props.data!.minimumTasks)}>
+        <p class="muted">Fewer than {props.data?.minimumTasks} completed tasks · too few tasks to compare</p>
+      </Show>
+      <Show when={props.error} fallback={
+        <Show when={props.data} fallback={props.chooseProject
+          ? <Empty text="Choose a project to compare agent configurations." /> : <Skeleton rows={3} />}>{data =>
           <Show when={data().rows.length > 0} fallback={<Empty text="No accepted or verified delivered results in this period." />}>
             <DataTable label="Agent configurations per completed task" head={<tr>
               <th scope="col">Configuration</th>
@@ -74,10 +79,14 @@ export function ConfigurationComparison(props: {
             </DataTable>
           </Show>
         }</Show>
-      </Show>
+      }>{error => <ErrorBanner text={error()} onRetry={props.onRetry} />}</Show>
       <Disclosure summary="How tasks and time are counted">
         <p>Each task counts once when its result is accepted or required delivery is verified. Its result-producing run supplies the configuration. Runs, cost and model API time include earlier attempts. Calendar time begins at the first task run. Recovery or retry counts only recorded interventions.</p>
       </Disclosure>
-    </DetailSection>
+  </>;
+  return <div class="configuration-comparison">
+    {props.onToggle
+      ? <Disclosure summary="Agent configurations" onToggle={props.onToggle}>{content()}</Disclosure>
+      : <DetailSection title="Agent configurations">{content()}</DetailSection>}
   </div>;
 }

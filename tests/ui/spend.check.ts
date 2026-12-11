@@ -1,0 +1,78 @@
+// T-FLT-860: one summary per selection, with previous figures and breakdown
+// still mounted until the requested result arrives. Comparison is a separate read.
+import assert from 'node:assert/strict';
+import type { Page, Request, Route } from 'playwright';
+import type { Ops } from '../../contracts/generated/ops.ts';
+
+export async function checkSpend(page: Page, origin: string) {
+  const summaries: Ops['spend_summary']['request'][] = [];
+  const comparisons: Ops['spend_configurations']['request'][] = [];
+  let blocked: Route | undefined;
+  let hold = false;
+  let dailyReads = 0;
+  const requests = (name: string) => (request: Request) => request.url().endsWith('/api/ops/' + name);
+  await page.route('**/api/ops/spend_summary', async route => {
+    const body = route.request().postDataJSON() as Ops['spend_summary']['request'];
+    if (body.by === 'day') dailyReads++;
+    if (body.includeDaily) {
+      summaries.push(body);
+      if (hold) {
+        assert.equal(blocked, undefined, 'duplicate summary while the selection is pending');
+        blocked = route;
+        return;
+      }
+    }
+    await route.continue();
+  });
+  await page.route('**/api/ops/spend_configurations', async route => {
+    comparisons.push(route.request().postDataJSON());
+    await route.continue();
+  });
+
+  await page.goto(origin + '/system/spend');
+  const pageRoot = page.getByRole('article', { name: 'Spend' });
+  const figures = pageRoot.locator('.sys-figures');
+  await figures.waitFor();
+  await pageRoot.getByText('Total, 30 days', { exact: true }).waitFor();
+  assert.equal(summaries.length, 1);
+  assert.equal(summaries[0].configuration, undefined);
+  assert.equal(comparisons.length, 0);
+
+  async function change(select: () => Promise<void>) {
+    const initial = await figures.elementHandle();
+    hold = true;
+    const requested = page.waitForRequest(requests('spend_summary'));
+    await select();
+    await requested;
+    await pageRoot.getByText('Updating spend…', { exact: true }).waitFor();
+    assert.ok(await figures.evaluate((node, previous) => node === previous, initial));
+    const route = blocked;
+    assert.ok(route, 'new summary is held at the operation boundary');
+    hold = false;
+    blocked = undefined;
+    await route.continue();
+    await pageRoot.getByText('Updating spend…').waitFor({ state: 'hidden' });
+  }
+
+  await change(() => pageRoot.getByRole('button', { name: '90d', exact: true }).click());
+  await pageRoot.getByText('Total, 90 days', { exact: true }).waitFor();
+  assert.equal(summaries.length, 2);
+  await pageRoot.getByRole('button', { name: 'Group by Purpose' }).click();
+  await change(() => page.getByRole('menuitemradio', { name: 'Model' }).click());
+  assert.equal(summaries.length, 3);
+  assert.deepEqual(summaries.map(request => request.by), ['purpose', 'purpose', 'model']);
+  assert.equal(comparisons.length, 0);
+
+  await pageRoot.getByText('Agent configurations', { exact: true }).click();
+  const opened = page.waitForResponse(response => requests('spend_configurations')(response.request()));
+  await pageRoot.getByRole('button', { name: 'Hello World', exact: true }).click();
+  assert.ok((await opened).ok());
+  const rejected = page.waitForResponse(response => requests('spend_configurations')(response.request()));
+  await pageRoot.getByRole('button', { name: 'No project', exact: true }).click();
+  assert.equal((await rejected).status(), 400);
+  await pageRoot.getByText('Configuration comparison requires a projectId', { exact: true }).waitFor();
+  assert.deepEqual(comparisons.map(request => request.projectId), ['hello-world', '-']);
+  assert.equal(summaries.length, 3);
+  assert.equal(dailyReads, 0);
+  console.log('    /system/spend: one summary on entry, period and grouping; retained figures and lazy configurations');
+}

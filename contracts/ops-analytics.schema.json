@@ -6,6 +6,7 @@
     "analytics_query": {"read": true, "errors": [400], "auth": "person", "agent": "bound:focus", "description": "Aggregate usage and outcome analytics: window, dimensions, measures, filters, optional projectId and system rows"},
     "analytics_work_report": {"read": true, "errors": [400], "auth": "person", "agent": "tool", "changes": ["execution", "task", "question", "session", "delivery"], "description": "Daily agent work report, the first read for where agent resources went and what was wasted: for a window (default the last 24 hours) and the window before it, totals of agent runs (sessions, tokens, wall hours, cost with its basis, failed and cancelled share), unit economics (merged pull requests, completed tasks, cost per each, spend by current task state), cost and runs by project, profile, bot, model and host, the top sessions by cost, waste signals with count and cost (failed launches by normalized problem, small bot runs, context weight, several sessions on one task, question churn, stuck runs, queue wait by message source) and delivery times. Thresholds are request parameters with defaults; notes names every figure that is not recorded."},
     "list_spend": {"read": true, "errors": [400], "auth": "person", "agent": "tool", "changes": ["execution", "task", "session", "definition", "api-connection"], "description": "Cumulative visible spend for a batch of task, conversation or project list rows"},
+    "spend_configurations": {"read": true, "errors": [400, 403, 404], "auth": "person", "agent": "bound:focus", "changes": ["execution", "task", "delivery", "artifact", "question"], "description": "Observational configuration comparison for completed tasks in one project and window"},
     "spend_summary": {"read": true, "errors": [400], "auth": "person", "agent": "bound:focus", "changes": ["execution", "task", "delivery", "artifact", "question"], "description": "Spend and recorded execution duration for a window (by purpose, project, category, profile, model, host, bot, or UTC day: key YYYY-MM-DD), with completed tasks, conversation runs, and per-project cost per task"}
   },
   "$defs": {
@@ -281,6 +282,17 @@
       },
       "additionalProperties": false
     },
+    "SpendConfigurationsRequest": {
+      "type": "object",
+      "required": ["projectId", "split", "window"],
+      "properties": {
+        "projectId": {"type": "string"},
+        "split": {"$ref": "#/$defs/SpendConfigurationSplit"},
+        "window": {"$ref": "#/$defs/AnalyticsWindow"}
+      },
+      "additionalProperties": false
+    },
+    "SpendConfigurationsReply": {"$ref": "#/$defs/SpendConfigurationComparison"},
     "SpendConfigurationComparison": {
       "type": "object",
       "required": ["minimumTasks", "rows"],
@@ -316,7 +328,8 @@
         "window": {"$ref": "#/$defs/AnalyticsWindow"},
         "by": {"$ref": "#/$defs/SpendGroupBy"},
         "projectId": {"type": "string"},
-        "configuration": {"$ref": "#/$defs/SpendConfigurationRequest", "description": "Include a completed-task configuration comparison for a project within scope."},
+        "configuration": {"$ref": "#/$defs/SpendConfigurationRequest", "description": "Legacy inline comparison for one release. Use spend_configurations for new calls."},
+        "includeDaily": {"type": "boolean", "description": "Include daily trends and run and tool counts for the Spend overview."},
         "projectIds": {"type": "array", "items": {"type": "string"}, "$comment": "keep rows of these projects only (the app passes the person's focus, OR-34); '-' is no project"},
         "excludeProjectIds": {"type": "array", "items": {"type": "string"}, "$comment": "leave out rows of these projects (the app passes the person's ignored projects while the view names no project, OR-34); '-' is no project (an empty id or null is a 400); applied after projectIds, so a project in both is left out."},
         "system": {"$ref": "ops.schema.json#/$defs/SystemActivity"}
@@ -363,6 +376,29 @@
       },
       "additionalProperties": false
     },
+    "SpendOverviewActivity": {
+      "type": "object",
+      "required": ["agentRuns", "toolCalls", "unpricedGeminiRuns", "unpricedGeminiTokens", "days"],
+      "properties": {
+        "agentRuns": {"type": "integer"},
+        "toolCalls": {"type": "integer"},
+        "unpricedGeminiRuns": {"type": "integer"},
+        "unpricedGeminiTokens": {"type": ["integer", "null"]},
+        "days": {"type": "array", "items": {"$ref": "#/$defs/SpendOverviewDay"}}
+      },
+      "additionalProperties": false
+    },
+    "SpendOverviewDay": {
+      "type": "object",
+      "required": ["key", "usd", "agentRuns", "unpriced"],
+      "properties": {
+        "key": {"type": "string"},
+        "usd": {"type": "number"},
+        "agentRuns": {"type": "integer"},
+        "unpriced": {"type": "integer"}
+      },
+      "additionalProperties": false
+    },
     "SpendSummaryReply": {
       "type": "object",
       "required": ["by", "totals", "rows", "byPurpose", "bought", "hidden", "unknown"],
@@ -372,6 +408,7 @@
         "rows": {"type": "array", "items": {"$ref": "#/$defs/SpendRow"}},
         "byPurpose": {"type": "array", "items": {"$ref": "#/$defs/SpendRow"}},
         "bought": {"$ref": "#/$defs/SpendBought"},
+        "activity": {"$ref": "#/$defs/SpendOverviewActivity"},
         "configurationComparison": {"$ref": "#/$defs/SpendConfigurationComparison"},
         "hidden": {"type": "integer"},
         "unknown": {"type": "integer"}

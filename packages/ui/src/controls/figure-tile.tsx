@@ -29,6 +29,7 @@ export function FigureTile(p: {
   label: string; value: Measured; kind?: Kind;
   /** "4 / 8": the whole the value is part of. */
   of?: number;
+  suffix?: string;
   /** One line under the value; in alert it names the cause. */
   sub?: string;
   trend: readonly (number | null)[]; trendLabel: string;
@@ -40,12 +41,12 @@ export function FigureTile(p: {
   /** Opens the list behind the figure. Omit in wall mode. */
   onOpen?: () => void;
 }) {
-  const name = () => `${p.label}: ${p.value.value ?? 'unknown'}${p.of !== undefined ? ` of ${p.of}` : ''}${p.sub ? `, ${p.sub}` : ''}`;
+  const name = () => `${p.label}: ${p.value.value ?? 'unknown'}${p.value.value !== null && p.suffix ? ` ${p.suffix}` : ''}${p.of !== undefined ? ` of ${p.of}` : ''}${p.sub ? `, ${p.sub}` : ''}`;
   const body = () => (
     <>
       <span class="ft-text">
         <span class="ft-label">{p.label}</span>
-        <span class="ft-value"><Show when={p.value.value !== null} fallback={<span data-tip={p.value.reason}>?</span>}><Num m={p.value} kind={p.kind ?? 'count'} /></Show><Show when={p.of !== undefined}><span class="ft-of"> / {p.of}</span></Show></span>
+        <span class="ft-value"><Show when={p.value.value !== null} fallback={<span data-tip={p.value.reason}>?</span>}><Num m={p.value} kind={p.kind ?? 'count'} /><Show when={p.suffix}><span class="ft-sub"> {p.suffix}</span></Show></Show><Show when={p.of !== undefined}><span class="ft-of"> / {p.of}</span></Show></span>
         <Show when={p.sub}><span class="ft-sub">{p.sub}</span></Show>
       </span>
       <Sparkline values={p.trend} label={p.trendLabel} alertFrom={p.alert ? p.trend.length - (p.alertBars ?? 3) : undefined} />

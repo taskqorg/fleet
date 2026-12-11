@@ -678,6 +678,7 @@ stale_leaves AS MATERIALIZED (
  SELECT
   e.id,
   e.kind::text AS kind,
+  (coalesce(e.harness, '') = 'antigravity' OR coalesce(t.model, e.model, '') ILIKE '%gemini%') AS gemini,
   e.state::text AS state,
   e.project_id,
   e.bot_id, e.task_id, e.account_id, e.data->>'connection' AS connection, e.data->>'keyFingerprint' AS key_fingerprint,
@@ -740,7 +741,7 @@ stale_leaves AS MATERIALIZED (
 ),
 stale_priced AS (
  SELECT
-  l.id, l.kind, l.state, l.project_id, l.bot_id, l.task_id, l.account_id, l.connection, l.key_fingerprint, l.purpose, l.profile_id, l.model, l.host_id, l.leaf_at, l.is_sub, l.tokens_input, l.tokens_input_basis, l.tokens_output, l.tokens_output_basis, l.tokens_cache_read, l.tokens_cache_write, l.connection_cost, l.active_ms, l.wall_fallback, l.unmetered_tool, l.by_tokens, l.conn_subject, l.conn_unit, l.direct_currency, l.direct_amount, l.conn_amount,
+  l.id, l.kind, l.gemini, l.state, l.project_id, l.bot_id, l.task_id, l.account_id, l.connection, l.key_fingerprint, l.purpose, l.profile_id, l.model, l.host_id, l.leaf_at, l.is_sub, l.tokens_input, l.tokens_input_basis, l.tokens_output, l.tokens_output_basis, l.tokens_cache_read, l.tokens_cache_write, l.connection_cost, l.active_ms, l.wall_fallback, l.unmetered_tool, l.by_tokens, l.conn_subject, l.conn_unit, l.direct_currency, l.direct_amount, l.conn_amount,
   pi.id AS pi_id, pi.price AS pi_price, pi.currency AS pi_currency, pi.obs_ms AS pi_obs,
   po.id AS po_id, po.price AS po_price, po.currency AS po_currency, po.obs_ms AS po_obs,
   pcr.id AS pcr_id, pcr.price AS pcr_price, pcr.currency AS pcr_currency, pcr.obs_ms AS pcr_obs,
@@ -771,9 +772,10 @@ stale_cost_items AS (
   END AS dim_key,
   p.purpose,
   coalesce(p.project_id, '') AS proj_key,
-  p.kind, p.state, p.tokens_input, p.tokens_input_basis, p.tokens_output, p.tokens_output_basis,
+  p.kind, p.state, p.leaf_at, p.gemini, p.tokens_input, p.tokens_input_basis, p.tokens_output, p.tokens_output_basis,
   p.active_ms, p.wall_fallback,
   ci.currency, ci.cost_basis, ci.amount, ci.price_id, ci.obs_ms, ci.unpriced,
+  bool_or(ci.unpriced > 0) OVER (PARTITION BY p.id) AS pricing_gap,
   row_number() OVER (PARTITION BY p.id ORDER BY ci.currency NULLS LAST, ci.cost_basis NULLS LAST, ci.price_id NULLS LAST) AS rn
  FROM stale_priced p
  LEFT JOIN LATERAL (
@@ -827,6 +829,8 @@ cached_leaves AS NOT MATERIALIZED (
 ),
 cached_items AS NOT MATERIALIZED (
  SELECT l.execution_id, l.project_id, l.started_at, l.kind, l.state, l.system_actor, l.purpose, l.profile_id, l.model, l.host_id, l.account_id, l.connection, l.conn_subject, l.conn_unit, l.conn_amount, l.has_conn_cost, l.has_direct_cost, l.is_sub, l.failed_i, l.tokens_input, l.tin_sub_i, l.tin_est_i, l.tin_exp_i, l.tokens_output, l.tout_sub_i, l.tout_est_i, l.tout_exp_i, l.stale, l.cost_currency, l.cost_basis, l.cost_value, l.cost_unpriced, l.cost_price_refs, l.payload, l.tombstoned_at, l.bot_id, l.active_ms, l.wall_fallback, l.unmetered_tool,
+  ($11::boolean AND (coalesce(e.harness, '') = 'antigravity' OR coalesce(l.model, '') ILIKE '%gemini%')
+    AND l.kind = 'agent_run' AND (l.cost_unpriced > 0 OR l.payload @? '$[*] ? (@.unpriced > 0)')) AS gemini_gap,
   CASE $3::text
    WHEN 'execution' THEN l.execution_id
    WHEN 'purpose' THEN l.purpose
@@ -842,7 +846,9 @@ cached_items AS NOT MATERIALIZED (
   END AS dim_key,
   CASE WHEN l.unmetered_tool AND l.state = 'succeeded' THEN 0 ELSE l.cost_unpriced END AS unpriced
  FROM cached_leaves l
- LEFT JOIN execution e ON $3::text IN ('balance', 'balance-now') AND e.id = l.execution_id
+ LEFT JOIN execution e ON ($3::text IN ('balance', 'balance-now')
+  OR ($11::boolean AND l.kind = 'agent_run'
+    AND (l.cost_unpriced > 0 OR l.payload @? '$[*] ? (@.unpriced > 0)'))) AND e.id = l.execution_id
 ),
 spend_items AS (
  -- Cached single-valuation path
@@ -869,7 +875,13 @@ spend_items AS (
   s.unpriced,
   s.active_ms,
   (s.active_ms IS NOT NULL)::int AS active_have,
-  s.wall_fallback::int AS wall_fallback
+  s.wall_fallback::int AS wall_fallback,
+  CASE WHEN $11::boolean THEN (s.started_at AT TIME ZONE 'UTC')::date END AS utc_day,
+  (s.kind = 'agent_run')::int AS agent_runs,
+  (s.kind = 'tool_run')::int AS tool_calls,
+  CASE WHEN s.gemini_gap THEN 1 ELSE 0 END AS unpriced_gemini_runs,
+  CASE WHEN s.gemini_gap AND num_nonnulls(s.tokens_input, s.tokens_output) > 0
+    THEN coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) END AS unpriced_gemini_tokens
  FROM cached_items s
  WHERE s.payload IS NULL
 
@@ -887,7 +899,9 @@ spend_items AS (
   NULL, NULL, NULL, count(*)::bigint, 0::bigint,
   NULL, 0::bigint, 0::bigint, 0::bigint, 0::bigint,
   NULL, 0::bigint, 0::bigint, 0::bigint, 0::bigint, NULL, 0::bigint,
-  sum(t.wall_ms)::bigint, count(t.wall_ms), 0
+  sum(t.wall_ms)::bigint, count(t.wall_ms), 0,
+  CASE WHEN $11::boolean THEN (e.started_at AT TIME ZONE 'UTC')::date END,
+  0, count(*)::bigint, 0, NULL::bigint
  FROM tool_call_receipt e
  LEFT JOIN tool_call_telemetry t ON t.id = e.id AND t.started_at = e.started_at
   AND t.started_at >= $2::timestamptz AND t.started_at < $4::timestamptz
@@ -898,7 +912,7 @@ spend_items AS (
    AND ($6::text[] IS NULL OR e.project_id = ANY($6::text[]) OR ($7::boolean AND e.project_id IS NULL))
    AND NOT coalesce(e.project_id = ANY($8::text[]), false)
    AND (NOT $9::boolean OR e.project_id IS NOT NULL)
- GROUP BY 1,3
+ GROUP BY 1,3,24
 
  UNION ALL
 
@@ -926,7 +940,13 @@ spend_items AS (
   (CASE WHEN coalesce(ci.ord, 1) = 1 THEN s.unpriced ELSE 0::bigint END + coalesce(ci.unpriced, 0))::bigint AS unpriced,
   CASE WHEN coalesce(ci.ord, 1) = 1 THEN s.active_ms END AS active_ms,
   (coalesce(ci.ord, 1) = 1 AND s.active_ms IS NOT NULL)::int AS active_have,
-  (coalesce(ci.ord, 1) = 1 AND s.wall_fallback)::int AS wall_fallback
+  (coalesce(ci.ord, 1) = 1 AND s.wall_fallback)::int AS wall_fallback,
+  CASE WHEN $11::boolean THEN (s.started_at AT TIME ZONE 'UTC')::date END,
+  (coalesce(ci.ord, 1) = 1 AND s.kind = 'agent_run')::int,
+  (coalesce(ci.ord, 1) = 1 AND s.kind = 'tool_run')::int,
+  CASE WHEN coalesce(ci.ord, 1) = 1 AND s.gemini_gap THEN 1 ELSE 0 END,
+  CASE WHEN coalesce(ci.ord, 1) = 1 AND s.gemini_gap AND num_nonnulls(s.tokens_input, s.tokens_output) > 0
+    THEN coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) END
  FROM cached_items s
  LEFT JOIN LATERAL (
   SELECT
@@ -966,7 +986,14 @@ spend_items AS (
   coalesce(sc.unpriced, 0)::bigint AS unpriced,
   CASE WHEN sc.rn = 1 THEN sc.active_ms END AS active_ms,
   (sc.rn = 1 AND sc.active_ms IS NOT NULL)::int AS active_have,
-  (sc.rn = 1 AND sc.wall_fallback)::int AS wall_fallback
+  (sc.rn = 1 AND sc.wall_fallback)::int AS wall_fallback,
+  CASE WHEN $11::boolean THEN (sc.leaf_at AT TIME ZONE 'UTC')::date END,
+  (sc.rn = 1 AND sc.kind = 'agent_run')::int,
+  (sc.rn = 1 AND sc.kind = 'tool_run')::int,
+  CASE WHEN sc.rn = 1 AND sc.kind = 'agent_run' AND sc.gemini AND sc.pricing_gap THEN 1 ELSE 0 END,
+  CASE WHEN sc.rn = 1 AND sc.kind = 'agent_run' AND sc.gemini AND sc.pricing_gap
+    AND num_nonnulls(sc.tokens_input, sc.tokens_output) > 0
+    THEN coalesce(sc.tokens_input, 0) + coalesce(sc.tokens_output, 0) END
  FROM stale_cost_items sc
 )
 SELECT
@@ -992,9 +1019,15 @@ SELECT
  sum(unpriced)::bigint AS unpriced,
  coalesce(sum(active_ms), 0)::float8 AS active_ms,
  sum(active_have)::bigint AS active_have,
- sum(wall_fallback)::bigint AS wall_fallback
+ sum(wall_fallback)::bigint AS wall_fallback,
+ coalesce(to_char(utc_day, 'YYYY-MM-DD'), '')::text AS day_key,
+ sum(agent_runs)::bigint AS agent_runs,
+ sum(tool_calls)::bigint AS tool_calls,
+ count(unpriced_gemini_tokens)::bigint AS unpriced_gemini_token_samples,
+ coalesce(sum(unpriced_gemini_tokens), 0)::bigint AS unpriced_gemini_tokens,
+ sum(unpriced_gemini_runs)::bigint AS unpriced_gemini_runs
 FROM spend_items
-GROUP BY 1, 2, 3, 4, 5, 6
+GROUP BY 1, 2, 3, 4, 5, 6, utc_day
 `
 
 type AnalyticsSpendSummaryParams struct {
@@ -1008,32 +1041,39 @@ type AnalyticsSpendSummaryParams struct {
 	ExcludeIds     []string
 	ExcludeNull    bool
 	SystemMode     string
+	IncludeDaily   bool
 }
 
 type AnalyticsSpendSummaryRow struct {
-	DimKey        string
-	Purpose       string
-	ProjKey       string
-	CostCurrency  *string
-	CostBasis     *string
-	CostPriceRefs *string
-	Runs          int64
-	Failed        int64
-	Tin           float64
-	TinHave       int64
-	TinSub        int64
-	TinEst        int64
-	TinExp        int64
-	Tout          float64
-	ToutHave      int64
-	ToutSub       int64
-	ToutEst       int64
-	ToutExp       int64
-	CostVal       float64
-	Unpriced      int64
-	ActiveMs      float64
-	ActiveHave    int64
-	WallFallback  int64
+	DimKey                     string
+	Purpose                    string
+	ProjKey                    string
+	CostCurrency               *string
+	CostBasis                  *string
+	CostPriceRefs              *string
+	Runs                       int64
+	Failed                     int64
+	Tin                        float64
+	TinHave                    int64
+	TinSub                     int64
+	TinEst                     int64
+	TinExp                     int64
+	Tout                       float64
+	ToutHave                   int64
+	ToutSub                    int64
+	ToutEst                    int64
+	ToutExp                    int64
+	CostVal                    float64
+	Unpriced                   int64
+	ActiveMs                   float64
+	ActiveHave                 int64
+	WallFallback               int64
+	DayKey                     string
+	AgentRuns                  int64
+	ToolCalls                  int64
+	UnpricedGeminiTokenSamples int64
+	UnpricedGeminiTokens       int64
+	UnpricedGeminiRuns         int64
 }
 
 // Spend uses retained valuations and durations, with live price lookup only for stale rows.
@@ -1049,6 +1089,7 @@ func (q *Queries) AnalyticsSpendSummary(ctx context.Context, arg AnalyticsSpendS
 		arg.ExcludeIds,
 		arg.ExcludeNull,
 		arg.SystemMode,
+		arg.IncludeDaily,
 	)
 	if err != nil {
 		return nil, err
@@ -1081,6 +1122,12 @@ func (q *Queries) AnalyticsSpendSummary(ctx context.Context, arg AnalyticsSpendS
 			&i.ActiveMs,
 			&i.ActiveHave,
 			&i.WallFallback,
+			&i.DayKey,
+			&i.AgentRuns,
+			&i.ToolCalls,
+			&i.UnpricedGeminiTokenSamples,
+			&i.UnpricedGeminiTokens,
+			&i.UnpricedGeminiRuns,
 		); err != nil {
 			return nil, err
 		}
