@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
+	"fleet/projectpublisher"
 )
 
 func seedReplanStore(t *testing.T, e *testCoordEnv) {
@@ -99,6 +101,8 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 		}
 	}
 	refuse(writer, executionID)
+	lifecycleSQL(t, e, `INSERT INTO queued_message(id, session_id, task_id, project_id, state, text)
+		VALUES ($1, $2, $3, 'fleet', 'queued', 'An earlier queued request.')`, newID(), writer, taskID)
 	stop := func(eid, state string) {
 		t.Helper()
 		lifecycleSQL(t, e, `UPDATE execution SET state=$2, observation='confirmed', ended_at=now() WHERE id=$1`, eid, state)
@@ -150,10 +154,11 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	if got := step(); got != "review replan applied" {
 		t.Fatalf("apply replan step = %q", got)
 	}
-	var stored, check string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT expected_outcome, completion_requirements->>'liveCheck'
-	FROM task WHERE id=$1`, taskID).Scan(&stored, &check); err != nil || stored != next || check != newCheck {
-		t.Fatalf("stored task text = %q, liveCheck=%q (err %v)", stored, check, err)
+	var stored, check, state, wait string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT expected_outcome, completion_requirements->>'liveCheck',state::text,coalesce(wait_reason,'')
+	FROM task WHERE id=$1`, taskID).Scan(&stored, &check, &state, &wait); err != nil || stored != next || check != newCheck ||
+		state != "in_progress" || wait != "" {
+		t.Fatalf("stored task = %q, liveCheck=%q, state=%q, wait=%q (err %v)", stored, check, state, wait, err)
 	}
 	var auditValue []byte
 	var writer2, exec2 string
@@ -231,9 +236,11 @@ func TestReviewReplanPR1911DoesNotCountAgainstPR1929(t *testing.T) {
 			start.Add(time.Duration(i+1)*time.Minute), false)
 	}
 	publish(1929, start.Add(4*time.Minute), newHead)
-	for i := range 3 {
-		seedReviewRound(t, e, taskID, writer, executionID, oldHead, reviewFail, "Late PR 1911 result",
+	for i, head := range []string{"", strings.Repeat("c", 40), oldHead} {
+		eid, _ := seedReviewRound(t, e, taskID, writer, executionID, head, reviewFail, "Late PR 1911 result",
 			start.Add(time.Duration(i+5)*time.Minute), false)
+		lifecycleSQL(t, e, `UPDATE execution SET data=jsonb_build_object('createdAt',$2::bigint) WHERE id=$1`,
+			eid, start.Add(3*time.Minute).UnixMilli())
 	}
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		ref, err := reviewConvergenceCheck(q, taskID, "fleet", executionID, writer, newHead, "session_start")
@@ -328,6 +335,87 @@ func TestReviewReplanRetirementReceiptReleasesFreshWriter(t *testing.T) {
 		}
 		if s.StartBaseBranch != "main" || s.Access != "write" || !isTrue(s.Branch) {
 			t.Fatalf("fresh writer is not on main's writable branch: %+v", s)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReviewReplanOwnerAmendmentAuditsAppliedText(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	taskID, sid, eid := seedWriterTask(t, e, "Owner scope decision", "Original requirement.")
+	lifecycleSQL(t, e, `UPDATE execution SET state='failed', ended_at=now() WHERE id=$1`, eid)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		task, err := taskLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		r := reviewReplan{TaskID: taskID, OldText: deref(task.ExpectedOutcome), ExecutionID: eid,
+			Change: reviewConvergenceData{WriterSessionID: sid}, ProposedText: ptr("Owner-approved requirement."),
+			Proposal: &contract.TaskReviewReplanProposal{Summary: "Owner narrowed the requirement"}}
+		id, err := problemRaiseID(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet", Text: "Review replan", Data: r})
+		if err != nil {
+			return err
+		}
+		row, err := problemFind(q, id, "")
+		if err != nil {
+			return err
+		}
+		return reviewReplanEscalate(q, task, row, &r, "The proposal drops an expected-outcome line.")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND data ? 'reviewConvergence'`, taskID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	var reply contract.QuestionRow
+	e.opInto(t, "question_answer", doc{"questionId": id, "answer": reviewReplanNarrow}, e.ownerHeaders(), &reply)
+	var count int
+	var hash, change string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*),max(value->>'NewTextHash'),max(value->>'Change')
+		FROM audit_log WHERE target='task:'||$1 AND field='review-replan'`, taskID).Scan(&count, &hash, &change); err != nil ||
+		count != 1 || hash != sha256hex([]byte("Owner-approved requirement.")) || change != "Owner narrowed the requirement" {
+		t.Fatalf("owner-scoped audit count=%d hash=%q change=%q err=%v", count, hash, change, err)
+	}
+}
+
+func TestReviewReplanGuardOnLongOperation(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	_, _, executionID := seedWriterTask(t, e, "Ordinary pipeline caller", "Review a task.")
+	q := &Request{app: e.app, agent: "execution:" + executionID, person: e.app.people.Load().person(testOwnerEmail)}
+	if err := authorizeOp(q, "pipeline_run"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReviewReplanRetainsOriginalBranchOwner(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	seedFleetReviewProject(t, e)
+	taskID, ownerSession, ownerExecution := seedWriterTask(t, e, "Keep the original PR", "Keep the exact existing head.")
+	hostID := "review-replan-original-writer"
+	e.registerHost(t, hostID)
+	lifecycleSQL(t, e, `UPDATE execution SET state='cancelled', ended_at=now(), host_id=$2 WHERE id=$1`, ownerExecution, hostID)
+	lifecycleSQL(t, e, `UPDATE task SET state='waiting', wait_reason=$2 WHERE id=$1`, taskID, awaitingReviewReplan)
+	lifecycleSQL(t, e, `INSERT INTO host_observation(id, last_seen_at, payload) VALUES ($1,now(),'{"capabilities": []}'::jsonb)`, hostID)
+	lifecycleSQL(t, e, `INSERT INTO queued_message(id, session_id, task_id, project_id, state, text)
+		VALUES ($1,$2,$3,'fleet','queued','Retain this request.')`, newID(), ownerSession, taskID)
+	newerSession := newID()
+	lifecycleSQL(t, e, `INSERT INTO session(id, project_id, task_id, directed_by, payload) VALUES ($1,'fleet',$2,$3,'{"access":"write","branch":true}')`,
+		newerSession, taskID, testOwnerEmail)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		task, err := taskLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		change := reviewConvergenceData{WriterSessionID: newerSession, PRProvider: "github", PRHost: "github.com",
+			PRRepo: projectpublisher.Repo, PRBranch: "fleet/" + ownerSession, PRHead: strings.Repeat("a", 40)}
+		next, err := reviewReplanContinue(q, task, db.Problem{ID: newID()}, change)
+		if err != nil || next == nil || next.SessionID != ownerSession || next.Dispatch == nil || deref(next.Dispatch.Host) != hostID {
+			t.Fatalf("expected pinned continuation in original branch owner, got %+v, %v", next, err)
 		}
 		return nil
 	}); err != nil {

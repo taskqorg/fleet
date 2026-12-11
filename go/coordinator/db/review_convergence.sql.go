@@ -472,6 +472,23 @@ func (q *Queries) TaskReviewPublishedChanges(ctx context.Context, taskID string)
 	return items, nil
 }
 
+const taskReviewReplanActiveWork = `-- name: TaskReviewReplanActiveWork :one
+SELECT EXISTS (
+ SELECT 1 FROM execution e LEFT JOIN session s ON s.id=e.session_id
+ WHERE e.tombstoned_at IS NULL AND e.kind IN ('agent_run','pipeline_run')
+ AND e.state IN ('preparing','running','waiting') AND NOT (e.data ? 'receiptHistoryOnly')
+ AND (e.task_id = $1 OR s.task_id = $1)
+)::boolean
+`
+
+// Queued messages stay attached to their conversations while existing executions stop.
+func (q *Queries) TaskReviewReplanActiveWork(ctx context.Context, taskID *string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskReviewReplanActiveWork, taskID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const taskReviewReplanByClose = `-- name: TaskReviewReplanByClose :one
 SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until FROM problem WHERE source = 'review-convergence' AND tombstoned_at IS NULL
  AND data->'change'->>'closeRequestId' = $1::text
@@ -644,6 +661,11 @@ SELECT
     ''
   )::text AS artifact_id,
   (e.state = 'succeeded')::bool AS completed,
+  COALESCE(
+    CASE WHEN e.data->>'createdAt' ~ '^[0-9]{13}$' THEN to_timestamp((e.data->>'createdAt')::double precision / 1000) END,
+    s.created_at,
+    '1970-01-01T00:00:00Z'::timestamptz
+  ) AS requested_at,
   COALESCE(e.ended_at, w.delivered_at, e.started_at, e.updated_at) AS finished_at,
   EXISTS (
     SELECT 1 FROM artifact a
@@ -681,6 +703,7 @@ type TaskReviewRoundsRow struct {
 	VerdictSummary string
 	ArtifactID     string
 	Completed      bool
+	RequestedAt    *time.Time
 	FinishedAt     time.Time
 	ArtifactStored bool
 }
@@ -702,6 +725,7 @@ func (q *Queries) TaskReviewRounds(ctx context.Context, taskID string) ([]TaskRe
 			&i.VerdictSummary,
 			&i.ArtifactID,
 			&i.Completed,
+			&i.RequestedAt,
 			&i.FinishedAt,
 			&i.ArtifactStored,
 		); err != nil {

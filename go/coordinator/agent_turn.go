@@ -820,7 +820,9 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 		}
 	}
 	// A person's message can pass automation requests held by Pause.
-	waitingAhead := len(waiting) != 0
+	resumingReplan := q.reviewReplanTask != "" && q.reviewReplanTask == s.TaskID &&
+		strings.HasPrefix(requestID, "review-replan:continue:")
+	waitingAhead := len(waiting) != 0 && !resumingReplan
 	if s.BotID != "" && manualBotTurn(source, wake) {
 		waitingAhead = slices.ContainsFunc(waiting, func(m agentQueued) bool {
 			return m.Error != errBotAutomationsPaused.Error()

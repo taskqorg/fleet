@@ -28,6 +28,11 @@ SELECT
     ''
   )::text AS artifact_id,
   (e.state = 'succeeded')::bool AS completed,
+  COALESCE(
+    CASE WHEN e.data->>'createdAt' ~ '^[0-9]{13}$' THEN to_timestamp((e.data->>'createdAt')::double precision / 1000) END,
+    s.created_at,
+    '1970-01-01T00:00:00Z'::timestamptz
+  ) AS requested_at,
   COALESCE(e.ended_at, w.delivered_at, e.started_at, e.updated_at) AS finished_at,
   EXISTS (
     SELECT 1 FROM artifact a
@@ -260,3 +265,13 @@ SELECT jsonb_build_object('value', cost_value, 'currency', cost_currency, 'basis
  'groups', payload, 'unpricedCalls', cost_unpriced)
 FROM execution_spend WHERE execution_id = sqlc.arg(execution_id)::text AND tombstoned_at IS NULL
  AND NOT stale;
+
+
+-- name: TaskReviewReplanActiveWork :one
+-- Queued messages stay attached to their conversations while existing executions stop.
+SELECT EXISTS (
+ SELECT 1 FROM execution e LEFT JOIN session s ON s.id=e.session_id
+ WHERE e.tombstoned_at IS NULL AND e.kind IN ('agent_run','pipeline_run')
+ AND e.state IN ('preparing','running','waiting') AND NOT (e.data ? 'receiptHistoryOnly')
+ AND (e.task_id = sqlc.arg(task_id) OR s.task_id = sqlc.arg(task_id))
+)::boolean;

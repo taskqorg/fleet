@@ -210,7 +210,10 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 	if pr.Number != 0 && !open {
 		return nil, nil
 	}
-	since, previousHeads := reviewChangeWatermark(published, since)
+	replacementAt, previousHeads := reviewChangeWatermark(published)
+	if replacementAt.After(since) {
+		since = replacementAt
+	}
 	problem, err := q.db().TaskReviewReplanProblem(q.ctx(), taskID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
@@ -248,14 +251,14 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 		if r.ArtifactStored {
 			reports = append(reports, round)
 		}
-		if !r.FinishedAt.After(restartAt) {
+		if !r.FinishedAt.After(restartAt) || r.RequestedAt.Before(replacementAt) || previousHeads[reviewHead] {
 			continue
 		}
 		if verdict == reviewPass && forgeSHAPattern.MatchString(parsedHead) && r.ArtifactID != "" && r.ArtifactStored {
 			lastPassedHead = parsedHead
 			lastPassedArt = r.ArtifactID
 		}
-		if !r.FinishedAt.After(since) || previousHeads[reviewHead] {
+		if !r.FinishedAt.After(since) {
 			continue
 		}
 		roundCount++
@@ -309,7 +312,8 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 
 // A replacement PR starts a new review series, while rebases and repeat
 // publications of the same PR keep its review history.
-func reviewChangeWatermark(changes []db.TaskReviewPublishedChangesRow, since time.Time) (time.Time, map[string]bool) {
+func reviewChangeWatermark(changes []db.TaskReviewPublishedChangesRow) (time.Time, map[string]bool) {
+	var since time.Time
 	if len(changes) < 2 {
 		return since, nil
 	}

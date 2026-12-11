@@ -23,9 +23,9 @@ func seedReviewRound(t *testing.T, e *testCoordEnv, taskID, writerSessionID, wri
 		"access": "read", "branch": false, "role": "reviewer", "preset": "review",
 		"reviewHead": head,
 	})
-	lifecycleSQL(t, e, `INSERT INTO session(id, project_id, task_id, payload, created_by_session_id, created_by_execution_id)
-		VALUES ($1, 'fleet', $2, $3::jsonb, NULLIF($4, ''), NULLIF($5, ''))`,
-		revSessionID, taskID, string(payload), writerSessionID, writerExecID)
+	lifecycleSQL(t, e, `INSERT INTO session(id, project_id, task_id, payload, created_by_session_id, created_by_execution_id, created_at)
+		VALUES ($1, 'fleet', $2, $3::jsonb, NULLIF($4, ''), NULLIF($5, ''), $6)`,
+		revSessionID, taskID, string(payload), writerSessionID, writerExecID, finishedAt.Add(-time.Second))
 	lifecycleSQL(t, e, `INSERT INTO execution(id, kind, state, observation, project_id, task_id, session_id, started_at, ended_at, updated_at)
 		VALUES ($1, 'agent_run', 'succeeded', 'confirmed', 'fleet', $2, $3, $4, $4, $4)`,
 		execID, taskID, revSessionID, finishedAt)

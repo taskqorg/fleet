@@ -162,7 +162,7 @@ func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool) (string,
 		ref.WriterExecutionID, ref.WriterSessionID = last.ID, deref(last.SessionID)
 	}
 
-	if pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID); err != nil || pending {
+	if pending, err := q.db().TaskReviewReplanActiveWork(q.ctx(), &t.ID); err != nil || pending {
 		return "review replan awaits active work", time.Time{}, err
 	}
 	if used {
@@ -386,6 +386,11 @@ func reviewReplanOp(q *Request, name string) error {
 	if contract.Operations[name].Read {
 		return nil
 	}
+	if q.tx == nil {
+		return q.app.store.Read(q.ctx(), q, func(q *Request) error {
+			return reviewReplanOp(q, name)
+		})
+	}
 	p, r, err := reviewReplanExecution(q)
 	if err != nil || p.ID == "" {
 		return err
@@ -462,9 +467,6 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 		return nil
 	}
 	r.Escalated = true
-	if err := reviewReplanRecord(q, t, r, reason); err != nil {
-		return err
-	}
 	rc := &r.Change
 	rc.ReplanProblemID = p.ID
 	text := fmt.Sprintf("Review not converging on %s (%s). %s\n", firstString(deref(t.Code), t.ID), t.Title, reason)
@@ -637,7 +639,15 @@ func reviewReplanSamePR(pr db.TaskLatestPublishedPRRow, rc reviewConvergenceData
 }
 
 func reviewReplanContinue(q *Request, t db.Task, p db.Problem, rc reviewConvergenceData) (*agentExecution, error) {
-	s, err := sessionLocked(q, rc.WriterSessionID)
+	owner, sess, err := publishingCloseOwner(q, deref(t.ProjectID), branchPrefix(rc.PRBranch), rc.PRBranch,
+		contract.RepoRef{Provider: rc.PRProvider, Host: rc.PRHost, Slug: rc.PRRepo})
+	if err != nil {
+		return nil, nil
+	}
+	if sess.TaskID != t.ID || deref(owner.HostID) == "" || !owner.terminal() || owner.unconfirmed() {
+		return nil, nil
+	}
+	s, err := sessionLocked(q, sess.ID)
 	if errors.Is(err, errNotFound) {
 		return nil, nil
 	}
@@ -648,12 +658,10 @@ func reviewReplanContinue(q *Request, t db.Task, p db.Problem, rc reviewConverge
 	if err != nil || !ok {
 		return nil, err
 	}
-	owner, sess, err := publishingCloseOwner(q, deref(t.ProjectID), branchPrefix(rc.PRBranch), rc.PRBranch,
-		contract.RepoRef{Provider: rc.PRProvider, Host: rc.PRHost, Slug: rc.PRRepo})
-	if err != nil {
-		return nil, nil
+	if active, err := agentActive(q, s.ID); err != nil || active != nil {
+		return nil, err
 	}
-	if sess.ID != s.ID || deref(owner.HostID) == "" || !owner.terminal() || owner.unconfirmed() {
+	if s.TaskID != t.ID {
 		return nil, nil
 	}
 	online, err := reviewReplanHostOnline(q, *owner.HostID)
@@ -670,11 +678,17 @@ func reviewReplanContinue(q *Request, t db.Task, p db.Problem, rc reviewConverge
 		if err := sessionPut(q, &s); err != nil {
 			return err
 		}
-		var err error
-		run, err = submitTaskContinuation(q, &s, "review-replan:continue:"+p.ID, text)
+		request := "review-replan:continue:" + p.ID
+		submitted, err := agentSubmit(q, &contract.MessageSendRequest{
+			SessionId: &s.ID, RequestId: &request, Text: &text,
+		}, "wake")
 		if err != nil {
 			return err
 		}
+		if submitted.execution == nil {
+			return fail(409, "The original writer could not be admitted")
+		}
+		run = submitted.execution
 		saved, err := sessionLocked(q, s.ID)
 		if err != nil {
 			return err
@@ -744,8 +758,19 @@ func reviewReplanFinish(q *Request, p db.Problem, r *reviewReplan) error {
 	if err := reviewReplanSave(q, p, *r); err != nil {
 		return err
 	}
-	if err := q.db().DispTaskSetWaitReason(q.ctx(), db.DispTaskSetWaitReasonParams{ID: r.TaskID}); err != nil {
+	// The task entered waiting via the lifecycle reducer, not queued dispatch.
+	t, err := taskLoad(q, r.TaskID)
+	if err != nil {
 		return err
+	}
+	if t.State == db.TaskStateWaiting && deref(t.WaitReason) == awaitingReviewReplan {
+		if reason, err := waitReason(q, t.ID); err != nil {
+			return err
+		} else if reason == "" {
+			if _, err := taskTransition(q, t.ID, "unblocked", ""); err != nil {
+				return err
+			}
+		}
 	}
 	return problemClose(q, p.Cause)
 }
@@ -788,12 +813,19 @@ func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionDat
 		}
 		return nil, err
 	}
+	if _, err := taskTransition(q, t.ID, "blocked", awaitingReviewReplan); err != nil {
+		return nil, err
+	}
+	t.WaitReason = ptr(awaitingReviewReplan)
 	if answer == reviewReplanNarrow {
 		r.Finished = false
 		if err := reviewReplanApply(q, t, p, &r, q.person.Email); err != nil {
 			return nil, err
 		}
 	} else if answer == reviewConvergenceCancel {
+		if err := reviewReplanRecord(q, t, &r, "The owner cancelled the task"); err != nil {
+			return nil, err
+		}
 		r.Change.AuthorizedActorEmail = q.person.Email
 		r.Change.AppliedAction = reviewConvergenceCancel
 		r.Escalated = false
@@ -806,9 +838,14 @@ func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionDat
 			return nil, err
 		}
 	} else {
+		if err := reviewReplanRecord(q, t, &r, "The owner selected the last passed head"); err != nil {
+			return nil, err
+		}
 		input := fmt.Sprintf("The owner selected the last passed head %s (review artifact %s). Publish only that exact head through the ordinary exact-head Pass and CI checks.",
 			r.Change.LastPassedHead, r.Change.LastPassedArtifactID)
-		if err := continueReviewConvergenceWriter(q, t, row.ID, continueSid, input); err != nil {
+		sub := *q
+		sub.reviewReplanTask = t.ID
+		if err := continueReviewConvergenceWriter(&sub, t, row.ID, continueSid, input); err != nil {
 			return nil, err
 		}
 		if err := reviewReplanFinish(q, p, &r); err != nil {
