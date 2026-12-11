@@ -43,4 +43,10 @@ func TestPersonSettingsTimezoneRequiresExplicit(t *testing.T) {
 	if got.Timezone != "" {
 		t.Fatalf("timezone after clear = %q, want empty", got.Timezone)
 	}
+
+	// Combined settings write (not the legacy timezone-only auto-save shape) succeeds.
+	e.opInto(t, "person_settings_set", doc{"timezone": "UTC", "telegramNotify": doc{"quietHours": doc{}}}, h, &got)
+	if got.Timezone != "UTC" {
+		t.Fatalf("timezone after combined write = %q, want UTC", got.Timezone)
+	}
 }
