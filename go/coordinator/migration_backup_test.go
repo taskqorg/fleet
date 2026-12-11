@@ -11,6 +11,7 @@ func TestMigrationBackupReuseSafety(t *testing.T) {
 		{"CREATE TABLE replacement (id text PRIMARY KEY); ALTER TABLE task RENAME TO original_task;", true},
 		{"-- DELETE FROM task;\nALTER TABLE task ADD COLUMN note text DEFAULT 'DROP TABLE task';", true},
 		{"ALTER TABLE task ADD COLUMN other int, DROP COLUMN notes;", false},
+		{"ALTER TABLE task ADD COLUMN note text DEFAULT purge_old_rows();", false},
 		{"DELETE FROM task WHERE closed;", false},
 		{"WITH d AS (DELETE FROM task RETURNING id) SELECT * FROM d;", false},
 		{"TRUNCATE task;", false},

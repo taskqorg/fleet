@@ -12,9 +12,6 @@ var backupPostgresScript string
 //go:embed restore-postgres.sh
 var restorePostgresScript string
 
-//go:embed backup-receipt.sh
-var backupReceiptScript string
-
 const postgresBackupUnit = "fleet-postgres-backup"
 
 func installPostgresBackup() {
@@ -68,7 +65,7 @@ WantedBy=timers.target
 }
 
 func backupPostgres(mode string) error {
-	cmd := exec.Command("/bin/bash", "-c", backupPostgresScript, "fleet-postgres-backup", backupRoot, restorePostgresScript, mode, backupReceiptScript+"\nbackup_receipt \"$@\"", "/var/lib/fleet-update/postgres-backup.lock")
+	cmd := exec.Command("/bin/bash", "-c", backupPostgresScript, "fleet-postgres-backup", backupRoot, restorePostgresScript, mode, fleetBackupScript, "/var/lib/fleet-update/postgres-backup.lock")
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }

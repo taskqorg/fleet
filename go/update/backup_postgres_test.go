@@ -36,7 +36,7 @@ func TestNightlyPostgresProofRepeats(t *testing.T) {
 		restore := `[ "${1##*/}" = "$EXPECTED_ARCHIVE" ] && [ "$(cat -- "$1")" = good ] || exit 5
 printf 'bytes=4 tables=3 schema_migration_rows=1 task_rows=2 execution_rows=3\n'`
 		cmd := exec.Command("bash", "-c", backupPostgresScript, "postgres-proof", dir, restore, "prove",
-			backupReceiptScript+"\nbackup_receipt \"$@\"", filepath.Join(dir, "lock"))
+			fleetBackupScript, filepath.Join(dir, "lock"))
 		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "EXPECTED_ARCHIVE=fleet-"+wantDay+".dump")
 		return cmd.CombinedOutput()
 	}

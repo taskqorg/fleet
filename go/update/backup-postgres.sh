@@ -9,7 +9,7 @@ mode=$3
 as_fleet() { runuser -u fleet -- "$@"; }
 # Pass the embedded function separately: runuser gives the receipt fleet ownership.
 report_script=$4
-report() { as_fleet /bin/bash -c "$report_script" _ "$root" "$job" "$1" "$2"; }
+report() { as_fleet /bin/bash -c "$report_script" _ --receipt "$root" "$job" "$1" "$2"; }
 
 job=postgres-backup
 if [[ $mode == prove ]]; then job=postgres-restore; fi

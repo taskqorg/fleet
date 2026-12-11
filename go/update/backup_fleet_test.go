@@ -66,7 +66,7 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 
 	write(filepath.Join(dir, "clickhouse.env"), "CLICKHOUSE_USER=invented\nCLICKHOUSE_PASSWORD=invented\n")
 	write(filepath.Join(dir, "backup-garage.env"), "")
-	write(filepath.Join(dir, "curl"), "#!/bin/sh\ncat >/dev/null\n")
+	write(filepath.Join(dir, "curl"), "#!/bin/sh\ncat >/dev/null\nprintf 'invented-id\\tBACKUP_CREATED\\n'\n")
 	write(filepath.Join(dir, "date"), "#!/bin/sh\nprintf '%s\\n' "+today.Format("2006-01-02")+"\n")
 	// Simulate a transfer failing after a staged inode has been written.
 	wrapper := filepath.Join(dir, "rclone")
@@ -141,7 +141,7 @@ func TestFleetBackupRejectsEmptyRestore(t *testing.T) {
 		"date":              "#!/bin/sh\necho 2026-12-10\n",
 		"clickhouse.env":    "CLICKHOUSE_USER=invented\nCLICKHOUSE_PASSWORD=invented\n",
 		"backup-garage.env": "",
-		"curl":              "#!/bin/sh\ncat >/dev/null\n",
+		"curl":              "#!/bin/sh\ncat >/dev/null\nprintf 'invented-id\\tBACKUP_CREATED\\n'\n",
 		"rclone":            "#!/bin/sh\n[ \"$1\" = sync ] || exit 2\ntouch \"$3/empty\"\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o700); err != nil {

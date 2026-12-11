@@ -3,6 +3,25 @@
 set -euo pipefail
 umask 077
 export LC_ALL=C
+# Reports contain only job-owned fields. Raw command output stays in the host journal.
+backup_receipt() (
+    set -e
+    umask 077
+    local root=$1 job=$2 status=$3 detail=$4 dir tmp
+    dir="$root/.backup-receipts"
+    mkdir -p -- "$dir" || return
+    tmp=$(mktemp -- "$dir/.receipt.XXXXXXXX") || return
+    trap 'rm -f -- "$tmp"' EXIT
+    printf '%s\t%s\t%s\n' "$job" "$status" "$detail" > "$tmp" || return
+    mv -T -- "$tmp" "$dir/${EPOCHREALTIME/./}-${tmp##*.}.receipt"
+)
+
+# The updater invokes the same writer as fleet for its PostgreSQL jobs.
+if [[ ${1:-} == --receipt ]]; then
+    backup_receipt "${@:2}"
+    exit
+fi
+
 root=${1:-/backup/fleet}
 config=${2:-/home/fleet/.config/fleet}
 source_bucket=${3:-fleetstore:fleet}
@@ -86,9 +105,10 @@ fi
 stage=clickhouse
 # ClickHouse refuses an existing same-day destination. Pass credentials through stdin.
 mkdir -p -- "$dest/garage"
-printf 'X-ClickHouse-User: %s\nX-ClickHouse-Key: %s\n' "$CLICKHOUSE_USER" "$CLICKHOUSE_PASSWORD" |
-curl -fsS -H @- http://127.0.0.1:9480/ \
-  --data-binary "BACKUP DATABASE fleet TO File('$day/clickhouse')"
+clickhouse_result=$(printf 'X-ClickHouse-User: %s\nX-ClickHouse-Key: %s\n' "$CLICKHOUSE_USER" "$CLICKHOUSE_PASSWORD" |
+    curl -fsS -H @- -H 'X-ClickHouse-Format: TabSeparated' 'http://127.0.0.1:9480/?wait_end_of_query=1' \
+        --data-binary "BACKUP DATABASE fleet TO File('$day/clickhouse')")
+[[ $clickhouse_result == *$'\t'BACKUP_CREATED ]]
 
 # A successful new ClickHouse copy supersedes every earlier day's copy.
 stage=clickhouse_rotation

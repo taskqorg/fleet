@@ -3,6 +3,9 @@ package main
 import (
 	pg "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
+	"google.golang.org/protobuf/reflect/protopath"
+	"google.golang.org/protobuf/reflect/protorange"
+	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
 // Reuse requires a known non-destructive shape. Opaque statements, callbacks,
@@ -13,6 +16,19 @@ func migrationReusesBackup(sql string) bool {
 		return false
 	}
 	for _, raw := range tree.Stmts {
+		// Defaults and constraints can call routines that mutate data.
+		walk := protorange.Options{}
+		safe := true
+		if err := walk.Range(raw.Stmt.ProtoReflect(), func(path protopath.Values) error {
+			if message, ok := path.Index(-1).Value.Interface().(protoreflect.Message); ok {
+				if node, ok := message.Interface().(*pg.Node); ok && node.GetFuncCall() != nil {
+					safe = false
+				}
+			}
+			return nil
+		}, nil); err != nil || !safe {
+			return false
+		}
 		switch stmt := raw.Stmt.Node.(type) {
 		case *pg.Node_CreateStmt, *pg.Node_IndexStmt, *pg.Node_ViewStmt, *pg.Node_RenameStmt,
 			*pg.Node_CreateFunctionStmt, *pg.Node_CreateTrigStmt, *pg.Node_CommentStmt, *pg.Node_GrantStmt:

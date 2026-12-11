@@ -158,7 +158,7 @@ func recentVerifiedDump(root string, now time.Time) string {
 }
 
 func reportBackup(job, status, detail string) error {
-	cmd := exec.Command("runuser", "-u", "fleet", "--", "/bin/bash", "-c", backupReceiptScript+"\nbackup_receipt \"$@\"", "_", backupRoot, job, status, detail)
+	cmd := exec.Command("runuser", "-u", "fleet", "--", "/bin/bash", "-c", fleetBackupScript, "_", "--receipt", backupRoot, job, status, detail)
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
 }
