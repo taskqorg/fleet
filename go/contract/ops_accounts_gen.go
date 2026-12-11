@@ -509,14 +509,17 @@ func (v AccessOnboardKind) Valid() bool {
 }
 
 type AccessOnboardReply struct {
-	BudgetId   *string      `json:"budgetId,omitempty"`
-	Connection *string      `json:"connection,omitempty"`
-	Created    *bool        `json:"created,omitempty"`
-	Guide      *AccessGuide `json:"guide,omitempty"`
-	Kind       string       `json:"kind"`
-	QuestionId *string      `json:"questionId,omitempty"`
-	Started    *bool        `json:"started,omitempty"`
-	Steps      []string     `json:"steps"`
+	AfterStartedAt *int64       `json:"afterStartedAt,omitempty"`
+	Binding        *string      `json:"binding,omitempty"`
+	BudgetId       *string      `json:"budgetId,omitempty"`
+	Connection     *string      `json:"connection,omitempty"`
+	Created        *bool        `json:"created,omitempty"`
+	ExecutionId    *string      `json:"executionId,omitempty"`
+	Guide          *AccessGuide `json:"guide,omitempty"`
+	Kind           string       `json:"kind"`
+	QuestionId     *string      `json:"questionId,omitempty"`
+	Started        *bool        `json:"started,omitempty"`
+	Steps          []string     `json:"steps"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -760,6 +763,7 @@ func (*AccountDiscoverRequest) Closed() bool { return true }
 
 type AccountHost struct {
 	Binding             *string  `json:"binding,omitempty"`
+	CanPrepare          *bool    `json:"canPrepare,omitempty"`
 	Connectivity        string   `json:"connectivity"`
 	Eligible            bool     `json:"eligible"`
 	FreeSlot            *bool    `json:"freeSlot,omitempty"`

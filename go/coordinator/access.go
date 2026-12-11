@@ -1072,14 +1072,91 @@ func accessOnboardKey(q *Request, r *contract.AccessOnboardRequest) (contract.Ac
 	return out, nil
 }
 
+// A start without a binding is the account page's host action. Fleet chooses the slot from current host state.
+func accessStartHostLogin(q *Request, a accountRec, host string) (contract.AccessOnboardReply, error) {
+	var no contract.AccessOnboardReply
+	hosts, err := accountHosts(q, a.Harness)
+	if err != nil {
+		return no, err
+	}
+	h := accountHostOf(hosts, host)
+	switch {
+	case h == nil:
+		return no, fail(404, "Unknown host")
+	case !h.Eligible:
+		return no, fail(403, "Sign-in is disallowed for this account on this host")
+	case !loginHostSupported(*h, a.Harness) || h.Connectivity != "online":
+		return no, fail(409, "Sign-in needs a supported online executor")
+	}
+	current := a.binding(host, nil, false)
+	if current != nil && accessSubscriptionHost(*current, contract.HasAccountAuthProbe(a.Harness)).Readiness == "ready" {
+		return no, fail(409, "This account is already signed in on "+host)
+	}
+	if accountLoginWaiting(current) {
+		return contract.AccessOnboardReply{Kind: "login", Started: ptr(true), Binding: current.Binding, Steps: []string{}}, nil
+	}
+	if err := accountHostLogins(q, a, hosts); err != nil {
+		return no, err
+	}
+	mode := "login"
+	binding := h.Binding
+	switch {
+	case h.FreeSlot:
+		// Login uses the slot attested by discovery.
+	case h.CanPrepare:
+		name := a.Name + "-" + host
+		if !contract.AccountBindingName.MatchString(name) {
+			return no, fail(409, "The account and host names cannot form a protected binding name")
+		}
+		binding, mode = &name, contract.AccountProvisionLoginMode
+	default:
+		return no, fail(409, h.Reason)
+	}
+	if binding == nil {
+		return no, fail(409, "No protected sign-in binding is available")
+	}
+	if err := accountBound(q, a, host, binding); err != nil {
+		return no, err
+	}
+	if mode == "login" {
+		if _, err := accountLoginHandoff(q, &contract.AccountLoginHandoffRequest{AccountId: a.ID, HostId: host, Binding: binding}); err != nil {
+			return no, err
+		}
+	}
+	inspection, err := unscoped(q, func() (accountInspectionRec, error) {
+		// The authorized holder can start a projectless login and must see any competing attempt.
+		return queueAccountInspection(q, a, *h, binding, mode, "")
+	})
+	if err != nil {
+		return no, err
+	}
+	out := contract.AccessOnboardReply{Kind: "login", Started: ptr(true), Binding: binding,
+		ExecutionId: &inspection.ExecutionID, Steps: []string{}}
+	if previous := a.binding(host, binding, true); previous != nil && previous.Login != nil {
+		out.AfterStartedAt = &previous.Login.StartedAt
+	}
+	return out, nil
+}
+
 func accessOnboardLogin(q *Request, r *contract.AccessOnboardRequest) (contract.AccessOnboardReply, error) {
 	var no contract.AccessOnboardReply
-	if r.AccountId == nil || r.HostId == nil || r.Binding == nil {
-		return no, fail(400, "Expected accountId, hostId and binding")
+	if r.AccountId == nil || r.HostId == nil {
+		return no, fail(400, "Expected accountId and hostId")
 	}
 	a, err := accountGet(q, *r.AccountId)
 	if err != nil {
 		return no, err
+	}
+	if r.Start != nil && *r.Start {
+		if q.agent != "" || q.host != nil || q.caller != nil || !canSignIn(q, a) {
+			return no, fail(403, "Only the holder or the owner starts a login")
+		}
+		if r.Binding == nil {
+			return accessStartHostLogin(q, a, *r.HostId)
+		}
+	}
+	if r.Binding == nil {
+		return no, fail(400, "Expected binding")
 	}
 	h, err := accountLoginHandoff(q, &contract.AccountLoginHandoffRequest{AccountId: a.ID, HostId: *r.HostId, Binding: r.Binding})
 	if err != nil {
@@ -1087,10 +1164,6 @@ func accessOnboardLogin(q *Request, r *contract.AccessOnboardRequest) (contract.
 	}
 	login := strings.Join(loginArgv[a.Harness], " ")
 	if r.Start != nil && *r.Start {
-		// Only the holder or the owner starts a login, from the Sign in button; an agent asks the owner (below) instead.
-		if !canSignIn(q, a) {
-			return no, fail(403, "Only the holder or the owner starts a login")
-		}
 		if _, err := accountInspectMode(q, a.ID, h.HostId, r.Binding, "login"); err != nil {
 			return no, err
 		}

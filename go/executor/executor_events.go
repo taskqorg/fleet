@@ -258,9 +258,15 @@ func capabilities(productionBrowserReady bool, versions []contract.HarnessVersio
 	c := reviewHarnessCapabilities(versions, claudePlacementErr == nil)
 	c = append(c, contract.ReviewHarnessCapabilitiesV1)
 	for _, x := range contract.CapabilityValues {
-		if x != contract.CapabilityCodex {
-			c = append(c, string(x))
+		switch x {
+		case contract.CapabilityCodex:
+			continue
+		case contract.CapabilityCodexHomeProvisionV1:
+			if !accountHomeRegistryUsable(os.Getenv("FLEET_NATIVE_ACCOUNTS")) {
+				continue
+			}
 		}
+		c = append(c, string(x))
 	}
 	if v := ffmpegVersion(); v != "" {
 		c = append(c, contract.FfmpegCapability(v))

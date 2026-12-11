@@ -294,11 +294,13 @@ function KeyFlow(props: { flow: Flow & { kind: 'key' }; onDone: () => void; onCh
 /** Sign a subscription in on a host: Fleet starts the vendor login there only on Sign in, then shows the link and code
  * the host printed; the owner signs in in the browser and Fleet never sees the password. */
 export function LoginFlow(props: {
-  accountId: string; accountName: string; host: Pick<AccessHost, 'hostId' | 'binding' | 'login'>;
-  source: 'needs' | 'row' | 'account'; onDone: () => void;
+  accountId: string; accountName: string; host: Pick<AccessHost, 'hostId' | 'login'> & { binding?: string };
+  source: 'needs' | 'row' | 'account'; prepare?: boolean; onDone: () => void;
 }) {
   const { host } = props;
-  const target = { accountId: props.accountId, hostId: host.hostId, binding: host.binding };
+  const [binding, setBinding] = createSignal(host.binding);
+  const [executionId, setExecutionId] = createSignal<string>();
+  const target = () => ({ accountId: props.accountId, hostId: host.hostId, binding: binding() });
   let panel!: HTMLDivElement;
   const closeKey = 'close-host-sign-in';
   const [started, setStarted] = createSignal<number | null>(null);
@@ -312,14 +314,18 @@ export function LoginFlow(props: {
   onCleanup(() => flowRequest.abort());
   // Only the active sign-in form rereads Access while the host is working.
   const live = useOp('access_status', () => (started() !== null ? {} : null), { every: 3000 });
-  const observedHost = () => live.data?.items.find(i => i.id === `account:${target.accountId}`)?.hosts?.find(
-    x => x.hostId === host.hostId && x.binding === host.binding,
+  const observedHost = () => live.data?.items.find(i => i.id === `account:${props.accountId}`)?.hosts?.find(
+    x => x.hostId === host.hostId && x.binding === binding(),
   );
   const prompt = createMemo(() => {
     const before = started();
     const current = observedHost()?.login;
     return before !== null && current && current.startedAt > before ? current : null;
   });
+  const job = useOp('execution_status', () => executionId() && !prompt() ? { executionId: executionId()! } : null, { every: 3000 });
+  const startFailed = () => !prompt() && !!job.data && job.data.executionId === executionId() && (
+    job.data.state === 'failed' || job.data.state === 'cancelled' || job.data.observation === 'unconfirmed'
+  );
   const needsCode = () => prompt()?.needsCode ?? /paste code here/i.test(prompt()?.text ?? '');
   const start = async () => {
     const before = observedHost()?.login ?? host.login;
@@ -329,11 +335,15 @@ export function LoginFlow(props: {
     setRestart(false);
     setStarting(true);
     setStarted(null);
+    setExecutionId(undefined);
     try {
-      await op('access_onboard', { kind: 'login', ...target, start: true }, { signal: flowRequest.signal });
-      setStarted(before?.startedAt ?? 0);
+      const reply = await op('access_onboard', { kind: 'login', ...target(), binding: host.binding, start: true }, { signal: flowRequest.signal });
+      if (reply.binding) setBinding(reply.binding);
+      setExecutionId(reply.executionId);
+      setStarted(props.source === 'account' ? reply.afterStartedAt ?? 0 : before?.startedAt ?? 0);
     } catch (e) {
-      setErr(e instanceof OpError ? e.message : 'Could not start sign-in.');
+      setErr(props.prepare ? `Fleet couldn’t prepare sign-in on ${host.hostId}.`
+        : e instanceof OpError ? e.message : 'Could not start sign-in.');
     } finally {
       setStarting(false);
     }
@@ -346,7 +356,7 @@ export function LoginFlow(props: {
     setErr('');
     setSending(true);
     try {
-      await op('access_onboard', { kind: 'login', ...target, startedAt: current.startedAt, code: value }, { signal: flowRequest.signal });
+      await op('access_onboard', { kind: 'login', ...target(), startedAt: current.startedAt, code: value }, { signal: flowRequest.signal });
       setSubmitted(true);
     } catch (e) {
       if (e instanceof OpError && e.status === 409) {
@@ -359,33 +369,33 @@ export function LoginFlow(props: {
       setSending(false);
     }
   };
+  const closeButton = () => panel.querySelector<HTMLElement>(`[data-return-key="${closeKey}"]`);
   onSettled(() => {
     panel.scrollIntoView({ block: props.source === 'needs' ? 'nearest' : 'center', behavior: 'instant' });
-    panel.querySelector<HTMLElement>(`[data-return-key="${closeKey}"]`)?.focus({ preventScroll: true });
+    closeButton()?.focus({ preventScroll: true });
     void start();
   });
   createEffect(prompt, current => {
-    if (current?.state === 'waiting' && panel.contains(document.activeElement)) {
-      const close = panel.querySelector(`[data-return-key="${closeKey}"]`);
-      if (document.activeElement === close) {
-        const link = panel.querySelector('a');
-        const input = panel.querySelector('input');
-        const target = props.source === 'account' ? input ?? link : link ?? input;
-        if (props.source !== 'needs') {
-          panel.scrollIntoView({ block: 'center', behavior: 'instant' });
-          target?.focus({ preventScroll: true });
-        } else {
-          focusOnMount(target);
-        }
+    if (current?.state !== 'waiting') return;
+    requestAnimationFrame(() => {
+      if (!panel.isConnected) return;
+      const active = document.activeElement;
+      if (active !== closeButton() && !(props.source === 'account' && active === document.body)) return;
+      const target = panel.querySelector('a') ?? panel.querySelector('input');
+      if (props.source === 'needs') {
+        focusOnMount(target);
+      } else {
+        panel.scrollIntoView({ block: 'center', behavior: 'instant' });
+        target?.focus({ preventScroll: true });
       }
-    }
+    });
   });
   return <div class="access-host-login" ref={panel}>
     <DetailSection title={`Sign in · ${props.accountName} · ${host.hostId}`}>
       <div class="stack sys-form">
-        <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
-        <Show when={starting() || started() !== null}>
-          <Show when={prompt()} fallback={<span class="t-running" role="status">Waiting for {host.hostId}…</span>}>{p => <Switch>
+        <Show when={err() || (startFailed() && (props.prepare ? `Fleet couldn’t prepare sign-in on ${host.hostId}.` : 'Could not start sign-in.'))}>{e => <ErrorBanner text={e()} />}</Show>
+        <Show when={starting() || (started() !== null && !startFailed())}>
+          <Show when={prompt()} fallback={<span class="t-running" role="status">{props.prepare ? `Preparing sign-in on ${host.hostId}…` : `Waiting for ${host.hostId}…`}</span>}>{p => <Switch>
             <Match when={p().state === 'waiting'}>
               <Show when={p().url}>{u => <KvRow icon="external-link" label="Open" value={<a href={u()} target="_blank" rel="noopener noreferrer">Provider sign-in</a>} />}</Show>
               <Show when={needsCode()} fallback={
@@ -412,8 +422,12 @@ export function LoginFlow(props: {
           </Switch>}</Show>
         </Show>
         <div class="res-bar">
-          <Show when={!starting() && (started() === null || restart() || prompt()?.state === 'failed')}>
-            <Button label="Start sign-in again" onClick={() => void start()} />
+          <Show when={!starting() && (started() === null || startFailed() || restart() || prompt()?.state === 'failed')}>
+            <Button label="Start sign-in again"
+              onClick={() => {
+                void start();
+                if (props.source === 'account') closeButton()?.focus({ preventScroll: true });
+              }} />
           </Show>
           <Button label="Close" returnKey={closeKey} kind="quiet" onClick={props.onDone} />
         </div>

@@ -11,6 +11,7 @@ type AccountBinding struct {
 	Environment      AccountEnvironment `json:"environment"`
 	Executable       string             `json:"executable"`
 	Name             string             `json:"name"`
+	OwnerAccountId   *string            `json:"ownerAccountId,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -785,10 +786,11 @@ const (
 	CapabilityWorkspaceReleaseV1            Capability = "workspace-release-v1"
 	CapabilityWorktreeObservationV1         Capability = "worktree-observation-v1"
 	CapabilityReviewBundleCheckoutV1        Capability = "review-bundle-checkout-v1"
+	CapabilityCodexHomeProvisionV1          Capability = "codex-home-provision-v1"
 )
 
 // CapabilityValues lists every Capability in schema order.
-var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityPublishingClosePrKeepBranchV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityWorktreeObservationV1, CapabilityReviewBundleCheckoutV1}
+var CapabilityValues = []Capability{CapabilityCodex, CapabilityGpt61Sol, CapabilityLow, CapabilityStaticOutput, CapabilitySteer, CapabilityNativeFork, CapabilityArtifactStore, CapabilityScript, CapabilityWorkspaceKeyV1, CapabilityStartAccessV1, CapabilityAttachments, CapabilityPublishingCiRerunV1, CapabilityPublishingMergeAdmissionV1, CapabilityPublishingClosePrV2, CapabilityPublishingClosePrKeepBranchV1, CapabilityAgentSiteAccessV1, CapabilityRetentionTeardownV1, CapabilityWorkspaceReleaseV1, CapabilityWorktreeObservationV1, CapabilityReviewBundleCheckoutV1, CapabilityCodexHomeProvisionV1}
 
 // Valid: v is one of the schema's values.
 func (v Capability) Valid() bool {

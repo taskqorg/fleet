@@ -44,7 +44,7 @@ export function nearLimit(p: LimitPeriod | undefined): boolean {
 }
 
 type AccountLogin = {
-  hostId: string; binding: string; opener: HTMLElement; snapshot?: PaneSnapshot;
+  hostId: string; prepare: boolean; opener: HTMLElement; snapshot?: PaneSnapshot;
 };
 
 type Check = { hostId: string; binding?: string | null; readiness: string; reason?: string | null; observedAt?: number };
@@ -92,10 +92,10 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
   let stopRestore: (() => void) | undefined;
   onCleanup(() => stopRestore?.());
   const openLogin = (host: AccountHost, event: MouseEvent) => {
-    if (!host.binding || !canSignIn() || !currentHostLogins()) return;
+    if (!canSignIn() || !currentHostLogins()) return;
     stopRestore?.();
     const opener = event.currentTarget as HTMLElement;
-    setLogin({ hostId: host.id, binding: host.binding, opener, snapshot: capturePane(opener) });
+    setLogin({ hostId: host.id, prepare: !!host.canPrepare && !host.freeSlot, opener, snapshot: capturePane(opener) });
   };
   const closeLogin = (current: AccountLogin, row: HTMLElement) => {
     void hostLogins.refresh().catch(() => undefined);
@@ -162,6 +162,7 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
                   const id = host().id;
                   const active = () => login()?.hostId === id ? login() : undefined;
                   const state = () => host().state;
+                  const available = () => host().freeSlot || host().canPrepare || (!!host().binding && !host().reason);
                   const showAction = () => state() === 'not-signed-in' && canSignIn();
                   let actionFocused = false;
                   createEffect(showAction, visible => {
@@ -173,7 +174,7 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
                     : login() ? 'Close the open sign-in first'
                     : host().reason ? host().reason
                     : !currentHostLogins() ? 'Waiting for current host status'
-                    : (host().freeSlot && host().binding && host().onboardingSupported && host().connectivity === 'online'
+                    : (available() && host().onboardingSupported && host().connectivity === 'online'
                       ? undefined : `No free login slot on ${id} yet`);
                   const notes = () => state() === 'signed-in'
                     ? [modelsText(binding(id)), cli(id)?.observed].filter(Boolean).join(' · ')
@@ -187,7 +188,7 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
                       <Show when={notes()}>{n => <div class="account-host-meta muted">{n()}</div>}</Show>
                     }>
                       <div class="account-host-meta">
-                        <Button label={`Sign in on ${id}`} icon="shield" kind={host().freeSlot ? 'attention' : 'default'}
+                        <Button label={`Sign in on ${id}`} icon="shield" kind={available() ? 'attention' : 'default'}
                           disabledReason={disabled()} expanded={!!active()} returnKey={`account-sign-in:${id}`}
                           onClick={event => openLogin(host(), event)} />
                         <Show when={host().reason}>{reason => <span class="muted">{reason()}</span>}</Show>
@@ -195,7 +196,7 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
                     </Show>
                     <Show when={active()} keyed>{current =>
                       <LoginFlow accountId={props.id} accountName={name()}
-                        host={{ hostId: id, binding: current.binding }} source="account" onDone={() => closeLogin(current, row)} />
+                        host={{ hostId: id }} prepare={current.prepare} source="account" onDone={() => closeLogin(current, row)} />
                     }</Show>
                   </div>;
                 }}</For>

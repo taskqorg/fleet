@@ -673,6 +673,30 @@ func (a *App) pollReadyCommands(ctx context.Context, host string, caps []string)
 				AntigravitySandboxWrite: cv.Kind == "start" && !readOnly && antigravityNeedsSandboxWrite(row.AntigravityConfig)}); missing {
 				continue
 			}
+			if cv.Kind == string(contract.CommandKindAccountInspect) {
+				cmd, err := commandGet(wq, cv.ID)
+				if err != nil {
+					return err
+				}
+				payload, _ := jsonAs[contract.AccountInspectPayload](cmd.Payload)
+				if deref(payload.Mode) == contract.AccountProvisionLoginMode {
+					allowed, err := harnessAllowed(wq, host, "codex")
+					if err != nil {
+						return err
+					}
+					if !allowed || !contract.HasCapability(caps, string(contract.CapabilityCodexHomeProvisionV1)) {
+						if err := a.refusePollCommand(wq, c, "refused: protected Codex home preparation is unavailable"); err != nil {
+							return err
+						}
+						if !isTrue(cmd.HandedOut) {
+							if _, err := executionTransition(wq, cmd.ExecutionID, executionEvent{To: "failed", Problem: ptr("Protected Codex home preparation is unavailable")}); err != nil {
+								return err
+							}
+						}
+						continue
+					}
+				}
+			}
 			var permit *contract.DesignCapturePermit
 			if cv.Kind == "script" && host == contract.DesignCaptureHost {
 				cmd, err := commandGet(wq, cv.ID)

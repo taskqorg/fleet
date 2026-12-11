@@ -352,6 +352,9 @@ func uploadDenyLines(dataDir string) string {
 // project's Access file.
 func executorStores() []string {
 	list := []string{connectionsDir(), os.Getenv("FLEET_CODEX_HOME"), os.Getenv("FLEET_NATIVE_ACCOUNTS"), os.Getenv("FLEET_FORGE_CONFIG_DIR"), os.Getenv("FLEET_STORE_CONFIG"), os.Getenv("FLEET_BROWSER_BINDINGS")}
+	if registry := os.Getenv("FLEET_NATIVE_ACCOUNTS"); filepath.IsAbs(registry) {
+		list = append(list, registry+".homes")
+	}
 	if c := storeConfig(); c != nil {
 		list = append(list, c.KeyFile)
 	}
