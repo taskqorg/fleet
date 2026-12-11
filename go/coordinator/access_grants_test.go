@@ -274,9 +274,9 @@ func TestWorkerBugsinkProfileExpansion(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	sendSteer := func(request, want string) string {
+	sendSteer := func(headers map[string]string, request, want string) string {
 		t.Helper()
-		e.opInto(t, "message_send", doc{"sessionId": tasklessSession, "requestId": request, "text": request, "delivery": "steer"}, operator, &doc{})
+		e.opInto(t, "message_send", doc{"sessionId": tasklessSession, "requestId": request, "text": request, "delivery": "steer"}, headers, &doc{})
 		var state, command string
 		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text,COALESCE(steer_command_id,'') FROM queued_message
 			WHERE session_id=$1 AND request_id=$2`, tasklessSession, request).Scan(&state, &command)
@@ -285,7 +285,13 @@ func TestWorkerBugsinkProfileExpansion(t *testing.T) {
 		}
 		return command
 	}
-	commandID := sendSteer("before-narrowing", "steering")
+	wildcardOperator := e.ownerHeaders()
+	wildcardOperator["X-Fleet-Person"] = "agents@trial.test"
+	steerSenders := []map[string]string{operator, h, wildcardOperator}
+	pendingSteers := make([]string, 0, len(steerSenders))
+	for _, sender := range steerSenders {
+		pendingSteers = append(pendingSteers, sendSteer(sender, "before-narrowing-"+sender["X-Fleet-Person"], "steering"))
+	}
 	checkDirection := func(want bool) {
 		t.Helper()
 		err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
@@ -304,11 +310,16 @@ func TestWorkerBugsinkProfileExpansion(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			allowed, err = commandHandoutAuthority(q, pollCommandView{ID: commandID, Kind: "steer", HandedOut: new(false)}, run, "agent_run")
-			if err == nil && allowed != want {
-				t.Errorf("taskless steer handout = %t, want %t", allowed, want)
+			for i, commandID := range pendingSteers {
+				allowed, err = commandHandoutAuthority(q, pollCommandView{ID: commandID, Kind: "steer", HandedOut: new(false)}, run, "agent_run")
+				if err != nil {
+					return err
+				}
+				if allowed != want {
+					t.Errorf("taskless steer handout for %s = %t, want %t", steerSenders[i]["X-Fleet-Person"], allowed, want)
+				}
 			}
-			return err
+			return nil
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -320,7 +331,9 @@ func TestWorkerBugsinkProfileExpansion(t *testing.T) {
 		"contextFiles": []doc{{"path": "rules.md", "text": "Bugsink fixture."}},
 	}}, h, &doc{})
 	checkDirection(false)
-	sendSteer("after-narrowing", "queued")
+	for _, sender := range steerSenders {
+		sendSteer(sender, "after-narrowing-"+sender["X-Fleet-Person"], "queued")
+	}
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		run, err := executionMaybe(q, prior)
 		if err != nil {

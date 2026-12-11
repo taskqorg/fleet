@@ -617,10 +617,10 @@ func issuedTasklessBugsink(q *Request, run agentExecution) (bool, error) {
 func mayDirectIssuedRun(q *Request, sender *Person, run agentExecution) (bool, error) {
 	director := firstString(run.TakenFrom, run.DirectedBy)
 	allowed, err := taskRunScopeAllowed(q, sender, director, run.ProjectID)
-	if err != nil || !allowed || fullAccess(sender) {
+	if err != nil || !allowed {
 		return allowed, err
 	}
-	if sender.Email == director {
+	if fullAccess(sender) || sender.Email == director {
 		return unscoped(q, func() (bool, error) {
 			return issuedBugsinkScopeCovered(q, run.ID, run.ProjectID)
 		})
