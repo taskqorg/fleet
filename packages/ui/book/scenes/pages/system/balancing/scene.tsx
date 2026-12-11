@@ -23,6 +23,7 @@ export function BalancingStageOne(p: {
   setWindow: (window: Window) => void;
   clock: number;
   readbackBlocked?: boolean;
+  undoRow?: Pick<Change, 'kind' | 'id'>;
   preview: (change: Change) => Promise<string>;
   apply: (change: Change) => Promise<void>;
   undo: () => Promise<void>;
@@ -35,7 +36,6 @@ export function BalancingStageOne(p: {
   const [review, setReview] = createSignal<{ change: Change; result: string }>();
   const [notice, setNotice] = createSignal('');
   const [error, setError] = createSignal('');
-  const [undoRow, setUndoRow] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   const codingEffectId = createUniqueId();
   let page: HTMLElement | undefined;
@@ -107,9 +107,8 @@ export function BalancingStageOne(p: {
         <Choice label={row.name + ' setting'} options={options[kind]} value={row.value} onChange={value => begin(kind, row, value, group)} />
       </Show>
       <Show when={row.until}>{at => <div class="muted">Returns {stamp(at())}</div>}</Show>
-      <Show when={undoRow() === row.id}><span data-bal-undo><Button label="Undo" icon="rotate-ccw" kind="quiet" busy={busy()} onClick={() => run(async () => {
+      <Show when={p.undoRow?.id === row.id && p.undoRow.kind === kind}><span data-bal-undo><Button label="Undo" icon="rotate-ccw" kind="quiet" busy={busy()} onClick={() => run(async () => {
         await p.undo();
-        setUndoRow(undefined);
         setNotice('Previous setting and return time restored.');
         requestAnimationFrame(() => restoreControl(kind, row.id)?.focus({ preventScroll: true }));
       })} /></span></Show>
@@ -147,7 +146,6 @@ export function BalancingStageOne(p: {
             requestAnimationFrame(() => editor?.querySelector<HTMLElement>('[data-bal-apply] button')?.focus({ preventScroll: true }));
           })} />}>{r => <span data-bal-apply><Button label="Apply" kind="primary" busy={busy()} onClick={() => run(async () => {
             await p.apply(r().change);
-            setUndoRow(row.id);
             setNotice('Change applied to ' + row.name + '.');
             close(true);
           })} /></span>}</Show>
@@ -221,7 +219,7 @@ export function BalancingStageOne(p: {
 export default function Scene(props: { path: string }) {
   const [window, setWindow] = createSignal<Window>('24h');
   const [data, setData] = createStore(structuredClone(initial));
-  let previous: Change | undefined;
+  const [previous, setPrevious] = createSignal<Change>();
   const row = (c: Change) => data[c.kind].find(item => item.id === c.id);
   function update(c: Change) {
     setData(draft => {
@@ -229,15 +227,15 @@ export default function Scene(props: { path: string }) {
       if (item) Object.assign(item, { value: c.value, until: c.until });
     });
   }
-  return <BalancingStageOne data={data} window={window()} setWindow={setWindow} clock={clock}
+  return <BalancingStageOne data={data} window={window()} setWindow={setWindow} clock={clock} undoRow={previous()}
     startPreset={props.path.endsWith('-preset')} startComputers={props.path.endsWith('-computers')}
     preview={async () => 'No queued runs would move. Running work stays assigned.'}
     apply={async c => {
       const item = row(c);
       if (!item) return;
-      previous = { ...c, value: item.value, until: 'until' in item ? item.until as number | null : null };
+      setPrevious({ ...c, value: item.value, until: 'until' in item ? item.until as number | null : null });
       update(c);
     }}
-    undo={async () => { if (previous) update(previous); previous = undefined; }}
+    undo={async () => { const prior = previous(); if (prior) update(prior); setPrevious(undefined); }}
     openSpend={() => {}} />;
 }

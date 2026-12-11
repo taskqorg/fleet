@@ -916,6 +916,13 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
   };
 }
 
+/** A saved write can invalidate every cached request for the same view. */
+export function invalidateView(name: ViewName & OpName) {
+  for (const entry of docs.values()) {
+    if (entry.name === name) invalidateDoc(entry);
+  }
+}
+
 /**
  * The read of a screen (docs/designs/fleet-data-layer.md): a view operation (contract view: true) composed on the server
  * from summaries. It shows at once from the read mirror, rereads only when the change stream touches it (quiet: at most

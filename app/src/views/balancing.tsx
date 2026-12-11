@@ -6,7 +6,7 @@ import { clock, type Change, type Overview, type Window } from '../../../package
 import { op } from '../api.ts';
 import type { BalanceSetRequest } from '../../../contracts/generated/ops-people.ts';
 import { hasWorkOrigin, useLocation, useSearch } from '../router.ts';
-import { useView } from '../store.ts';
+import { invalidateView, useView } from '../store.ts';
 import { WorkReturn } from '../work-return.tsx';
 import { balanceSummary } from './balancing-summary.tsx';
 
@@ -30,8 +30,9 @@ export function Balancing() {
       },
     };
   };
-  let receipt: string | undefined;
+  const [undo, setUndo] = createSignal<{ change: Change; receipt: string }>();
   const [readbackError, setReadbackError] = createSignal(false);
+  const readbackBlocked = () => readbackError() || read.stale || read.restored || !!read.error;
   async function refreshAfterWrite() {
     try {
       await read.refresh();
@@ -40,12 +41,19 @@ export function Balancing() {
       setReadbackError(true);
     }
   }
-  const mutate = (change: Change, dryRun: boolean) => op('balance_set', {
-    item: { kind: { accounts: 'subscription', computers: 'host', agents: 'harness' }[change.kind] as BalanceSetRequest['item']['kind'], id: change.id },
-    field: change.kind === 'agents' ? 'preference' : 'intake',
-    scope: change.kind === 'agents' ? 'installation' : undefined,
-    value: change.value as BalanceSetRequest['value'], until: change.until ?? undefined, dryRun,
-  });
+  const mutate = (change: Change, dryRun: boolean) => {
+    if (readbackBlocked()) throw new Error('Refresh Balancing before editing again.');
+    return op('balance_set', {
+      item: { kind: { accounts: 'subscription', computers: 'host', agents: 'harness' }[change.kind] as BalanceSetRequest['item']['kind'], id: change.id },
+      field: change.kind === 'agents' ? 'preference' : 'intake',
+      scope: change.kind === 'agents' ? 'installation' : undefined,
+      value: change.value as BalanceSetRequest['value'], until: change.until ?? undefined, dryRun,
+    });
+  };
+  const refreshSavedChange = () => {
+    invalidateView('balance_view');
+    return refreshAfterWrite();
+  };
   return <>
     <Show when={hasWorkOrigin()}><WorkReturn parent="/system" close={false} /></Show>
     <Show when={readbackError()} fallback={
@@ -54,13 +62,23 @@ export function Balancing() {
       <ErrorBanner text="The change was saved. Refresh Balancing before editing again." onRetry={refreshAfterWrite} />
     </Show>
     <Show when={overview() != null} fallback={<Skeleton rows={5} />}>
-      <BalancingStageOne data={overview()!} window={window()} setWindow={setWindow} clock={read.data?.serverNow ?? clock} readbackBlocked={readbackError()}
+      <BalancingStageOne data={overview()!} window={window()} setWindow={setWindow} clock={read.data?.serverNow ?? clock} readbackBlocked={readbackBlocked()} undoRow={undo()?.change}
         preview={async c => {
           const r = await mutate(c, true);
           return r.preview.length ? 'The queued runs would be evaluated with this setting. Running work stays assigned.' : 'No queued runs would move. Running work stays assigned.';
         }}
-        apply={async c => { receipt = (await mutate(c, false)).changeId ?? undefined; await refreshAfterWrite(); }}
-        undo={async () => { if (receipt) await op('balance_undo', { change: receipt }); receipt = undefined; await refreshAfterWrite(); }}
+        apply={async change => {
+          const { changeId } = await mutate(change, false);
+          if (changeId) setUndo({ change, receipt: changeId });
+          await refreshSavedChange();
+        }}
+        undo={async () => {
+          const pending = undo();
+          if (!pending) return;
+          await op('balance_undo', { change: pending.receipt });
+          setUndo(undefined);
+          await refreshSavedChange();
+        }}
         openSpend={opener => go('/system/spend', { retainSource: true, opener })} />
     </Show>
   </>;

@@ -5,7 +5,7 @@ import { registerAccessValidator, registerAccessBaseline, ensureAccessGeneration
 registerAccessValidator(async () => ({ identityKey: 'unit@fixture.test', grantsVersion: 'one' }));
 registerAccessBaseline(async () => ({ cursor: 0, activate() {}, dispose() {} }));
 await ensureAccessGeneration();
-import { loadList, nextPage, applyChanges, peek, holdDoc, readDoc, clearMemory, acquirePrepared, preparedKey, olderPreparedVersion } from '../../app/src/store.ts';
+import { loadList, nextPage, applyChanges, peek, holdDoc, readDoc, clearMemory, invalidateView, acquirePrepared, preparedKey, olderPreparedVersion } from '../../app/src/store.ts';
 import { clearAll } from '../../app/src/offline.ts';
 import { op } from '../../app/src/api.ts';
 import { nextUrl } from '../../app/src/url.ts';
@@ -24,6 +24,24 @@ const row = (id: string, title = id) => ({ id, title, sortKey: ['1', -Number(id.
 const idsOf = (key: string) => peek.list(key)!.rows.map(r => r.id);
 const page = (rows: any[], nextAfter: unknown = null) => ({ tasks: rows, counts: { queued: rows.length }, total: rows.length, groups: [], nextAfter });
 const deferred = () => { let ok!: (v: any) => void; const p = new Promise(r => ok = r); return { p, ok }; };
+
+test('saved Balancing writes invalidate both selected and cached windows', async () => {
+  const keys = ['balance-invalidation-now', 'balance-invalidation-24h', 'balance-invalidation-other'];
+  const release = keys.map((key, i) => holdDoc(key, async () => ({ id: i }), {
+    name: i < 2 ? 'balance_view' : 'balance_summary',
+  }));
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(keys.every(key => peek.doc(key)?.data));
+    release[1]();
+    await new Promise(resolve => setImmediate(resolve));
+    invalidateView('balance_view');
+    assert.deepEqual(keys.map(key => !!peek.doc(key)?.stale), [true, true, false]);
+  } finally {
+    release[0]();
+    release[2]();
+  }
+});
 
 test('review #33-1: paging uses the shown list\'s own params and waits while that list is loading', async () => {
   await clearAll();
