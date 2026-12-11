@@ -97,15 +97,24 @@ func TestPausedRunStop(t *testing.T) {
 	const host = "paused-run-stop-fixture"
 	hostAuth := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
 	owner := e.ownerHeaders()
-	for _, kind := range []string{"agent_run", "host_job"} {
-		t.Run(kind, func(t *testing.T) {
+	for _, tc := range []struct {
+		kind   string
+		status contract.ReceiptStatus
+		want   string
+	}{
+		{kind: "agent_run", status: "stopped", want: "stopped"},
+		{kind: "host_job", status: "stopped", want: "stopped"},
+		{kind: "host_job", status: "completed", want: "ended"},
+		{kind: "host_job", status: "failed", want: "ended"},
+	} {
+		t.Run(tc.kind+"/"+string(tc.status), func(t *testing.T) {
 			task, session, run := newID(), newID(), newID()
 			lifecycleTask(t, e, task, session, run, "running")
 			// A session-owned run belongs to the stop scope even without its own task ID.
 			lifecycleSQL(t, e, "UPDATE execution SET task_id=NULL, host_id=$2 WHERE id=$1", run, host)
 
 			var script string
-			if kind == "host_job" {
+			if tc.kind == "host_job" {
 				script = newID()
 				lifecycleSQL(t, e, "UPDATE execution SET kind='host_job', task_id=$2 WHERE id=$1", run, task)
 				lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,session_id,host_id,kind,status,handed_out)
@@ -174,21 +183,21 @@ func TestPausedRunStop(t *testing.T) {
 			if script != "" {
 				command = script
 			}
-			receipt := contract.Receipt{HostId: host, ExecutionId: run, CommandId: command, Status: "stopped", Artifacts: []string{}}
+			receipt := contract.Receipt{HostId: host, ExecutionId: run, CommandId: command, Status: tc.status, Artifacts: []string{}}
 			if code, body := e.callJSON(t, "POST", contract.RouteReceipts.Path, receipt, hostAuth); code != 200 {
 				t.Fatalf("stop receipt: HTTP %d %v", code, body)
 			}
 			detail = contract.TaskDetail{}
 			e.opInto(t, "task_get", doc{"taskId": task}, owner, &detail)
-			if status := detail.PausedRunStop; detail.State != "cancelled" || status == nil || status.Outcome != "stopped" || status.ActiveRuns != 0 {
+			if status := detail.PausedRunStop; detail.State != "cancelled" || status == nil || status.Outcome != tc.want || status.ActiveRuns != 0 {
 				t.Fatalf("after receipt: task=%s stop=%+v", detail.State, status)
 			}
 			assertCommandsAndAudit(1)
-			var receiptCommand string
-			var state string
-			err = e.ownerStore.pool.QueryRow(e.ctx, "SELECT data->>'taskStopReceipt', state FROM execution WHERE id=$1", run).Scan(&receiptCommand, &state)
-			if err != nil || receiptCommand != command || state != string(db.ExecutionStateFailed) {
-				t.Fatalf("late evidence changed execution custody: receipt=%q state=%q err=%v", receiptCommand, state, err)
+			var receiptCommand, receiptStatus, state string
+			err = e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->'taskStopReceipt'->>'commandId',
+				data->'taskStopReceipt'->>'status', state FROM execution WHERE id=$1`, run).Scan(&receiptCommand, &receiptStatus, &state)
+			if err != nil || receiptCommand != command || receiptStatus != string(tc.status) || state != string(db.ExecutionStateFailed) {
+				t.Fatalf("late evidence changed execution custody: receipt=%q status=%q state=%q err=%v", receiptCommand, receiptStatus, state, err)
 			}
 		})
 	}

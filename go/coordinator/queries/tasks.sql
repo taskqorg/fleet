@@ -92,7 +92,7 @@ AND (e.id IN (SELECT id FROM roots) OR (e.task_id IS NULL AND (
 
 -- name: TaskPausedRunStopCounts :one
 WITH targets AS (
- SELECT e.state, e.observation, coalesce(e.data ? 'taskStopReceipt',false) AS host_stopped
+ SELECT e.state, e.observation, e.data->'taskStopReceipt'->>'status' AS host_receipt
  FROM audit_log a
  CROSS JOIN LATERAL jsonb_array_elements_text(a.value) run(id)
  LEFT JOIN execution e ON e.id=run.id
@@ -100,9 +100,9 @@ WITH targets AS (
 )
 SELECT count(*) AS total,
  -- A provisional terminal state does not replace the active observation retained by the audited request.
- count(*) FILTER (WHERE NOT host_stopped AND (observation IS DISTINCT FROM 'confirmed' OR state IN ('preparing','running','waiting'))) AS active,
- count(*) FILTER (WHERE host_stopped OR (state = 'cancelled' AND observation = 'confirmed')) AS stopped,
- count(*) FILTER (WHERE NOT host_stopped AND observation IS DISTINCT FROM 'confirmed') AS unconfirmed
+ count(*) FILTER (WHERE host_receipt IS NULL AND (observation IS DISTINCT FROM 'confirmed' OR state IN ('preparing','running','waiting'))) AS active,
+ count(*) FILTER (WHERE host_receipt = 'stopped' OR (host_receipt IS NULL AND state = 'cancelled' AND observation = 'confirmed')) AS stopped,
+ count(*) FILTER (WHERE host_receipt IS NULL AND observation IS DISTINCT FROM 'confirmed') AS unconfirmed
 FROM targets;
 
 -- name: TaskCancelQueuedMessages :exec

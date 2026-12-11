@@ -341,19 +341,21 @@ func (q *Queries) ExecutionPipelineRef(ctx context.Context, id string) (Executio
 
 const executionRetainTaskStopReceipt = `-- name: ExecutionRetainTaskStopReceipt :exec
 UPDATE execution
-SET data = data || jsonb_build_object('taskStopReceipt', $1::text)
-WHERE id = $2 AND data @> '{"taskStopRequested":true}'
+SET data = data || jsonb_build_object('taskStopReceipt', jsonb_build_object(
+ 'commandId', $1::text, 'status', $2::text))
+WHERE id = $3 AND data @> '{"taskStopRequested":true}'
   AND NOT (data ? 'taskStopReceipt')
 `
 
 type ExecutionRetainTaskStopReceiptParams struct {
 	CommandID   string
+	Status      string
 	ExecutionID string
 }
 
-// A late authenticated stop receipt is evidence for task Stop without rewriting the prior execution result.
+// A late authenticated terminal receipt is evidence for task Stop without rewriting the prior execution result.
 func (q *Queries) ExecutionRetainTaskStopReceipt(ctx context.Context, arg ExecutionRetainTaskStopReceiptParams) error {
-	_, err := q.db.Exec(ctx, executionRetainTaskStopReceipt, arg.CommandID, arg.ExecutionID)
+	_, err := q.db.Exec(ctx, executionRetainTaskStopReceipt, arg.CommandID, arg.Status, arg.ExecutionID)
 	return err
 }
 

@@ -16,9 +16,10 @@ ON CONFLICT DO NOTHING RETURNING id;
 SELECT kind,state,observation,problem,started_at,ended_at FROM execution WHERE id=$1 FOR UPDATE;
 
 -- name: ExecutionRetainTaskStopReceipt :exec
--- A late authenticated stop receipt is evidence for task Stop without rewriting the prior execution result.
+-- A late authenticated terminal receipt is evidence for task Stop without rewriting the prior execution result.
 UPDATE execution
-SET data = data || jsonb_build_object('taskStopReceipt', sqlc.arg(command_id)::text)
+SET data = data || jsonb_build_object('taskStopReceipt', jsonb_build_object(
+ 'commandId', sqlc.arg(command_id)::text, 'status', sqlc.arg(status)::text))
 WHERE id = sqlc.arg(execution_id) AND data @> '{"taskStopRequested":true}'
   AND NOT (data ? 'taskStopReceipt');
 
