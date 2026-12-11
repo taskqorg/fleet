@@ -49,6 +49,8 @@ type workStallEvidence struct {
 	Blocker          string          `json:"blocker,omitempty"`
 	Key              *workStallKey   `json:"stallKey,omitempty"`
 	BlockedTaskCodes []string        `json:"blockedTaskCodes,omitempty"`
+
+	connectionProfileOmission bool
 }
 
 // The key records the source of the stall, independent of the Problem row,
@@ -211,6 +213,11 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 				return err
 			}
 		} else {
+			reroute := *open.StallStage == "owner" && old.OwnerOnlyReason == ownerOnlyConnectionGrant &&
+				evidence.connectionProfileOmission
+			if reroute && open.Phase == "snoozed" {
+				return nil
+			}
 			data, err := problemData(source, p)
 			if err != nil {
 				return err
@@ -228,6 +235,13 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 			}
 			if open.Phase == "snoozed" {
 				return nil
+			}
+			if reroute {
+				ok, err := withdrawConnectionProfileStallCard(q, open, evidence.Key)
+				if err != nil || !ok {
+					return err
+				}
+				return workStallStage(q, open.ID, project, bot, stage, since, now)
 			}
 			if open.QuestionID != nil {
 				return repairLegacyStallCard(q, open)
@@ -278,6 +292,39 @@ func recordWorkStall(q *Request, now, since time.Time, project, title string, ev
 		recordRecoveryDeadEnd(q, "problem_raise", project, taskRow.ID, evidence.ExecutionID, id, cause, "", deadEndActions)
 	}
 	return workStallStage(q, id, project, bot, stage, since, now)
+}
+
+func withdrawConnectionProfileStallCard(q *Request, p db.Problem, key *workStallKey) (bool, error) {
+	if p.QuestionID == nil {
+		return true, nil
+	}
+	row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var d workStallDecision
+	if err := lenientDecode(row.Data, &d); err != nil {
+		return false, err
+	}
+	if deref(row.AskedBy) != "fleet" || !d.StallEscalation || d.Escalation != "work-stall" ||
+		d.ProblemID != p.ID || !sameStallKey(d.Key, key) {
+		return false, nil
+	}
+	if row.State == db.QuestionStateWithdrawn {
+		return true, nil
+	}
+	const reason = "The existing connection grant allows the session. The profile prerequisite goes through technical task recovery."
+	moved, err := questionTransition(q, row.ID, questionEvent{
+		To: "withdrawn", Withdrawal: jsonBytes(map[string]string{"reason": reason}),
+	})
+	if err != nil || !moved {
+		return moved, err
+	}
+	return true, audit(q, "question:"+row.ID, "state", "open", "withdrawn",
+		auditExtra{ProjectID: p.ProjectID, Reason: reason})
 }
 
 func workStallStage(q *Request, id, project string, bot *string, stage string, since, now time.Time) error {
@@ -450,10 +497,14 @@ func recordTaskStallSignal(q *Request, taskID string, now time.Time, attemptReco
 		if problem, err := executionMergePermissionBlock(q, run); err != nil || problem != "" {
 			return err
 		}
-		if reason, err := taskRecoveryConnectionBlock(q, s.TaskID, run, nil); err != nil {
+		if block, err := taskRecoveryConnectionBlock(q, s.TaskID, run, nil); err != nil {
 			return err
-		} else if reason != "" {
-			evidence.OwnerOnlyReason, evidence.Reason = ownerOnlyConnectionGrant, reason
+		} else if block.reason != "" {
+			evidence.Reason = block.reason
+			evidence.connectionProfileOmission = block.profileOmission
+			if !block.profileOmission {
+				evidence.OwnerOnlyReason = ownerOnlyConnectionGrant
+			}
 			return recordWorkStall(q, now, s.Since.Time, deref(s.ProjectID), title, evidence)
 		}
 	}

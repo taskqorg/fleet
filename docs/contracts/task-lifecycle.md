@@ -163,9 +163,11 @@ A confirmed merge, closure or passing required pipeline for linked delivery wake
 
 Artifact progress requires stored, required original deliverables linked to the task. Workers mark actual deliverables as required and keep diagnostic material, including blocker reports, optional. Verified review, delivery, answers and completed dependencies can also establish progress.
 
-Before retry, check external `worker_done.blockedConnection` reports against current grants and the session profile. An executor-provided server such as `fleet` follows normal bounded recovery and keeps its own operation-level access checks. Tell the owner the project and missing connection or tool for confirmed external gaps. Cross-project diagnosis needs its own read grant.
+Before retry, check external `worker_done.blockedConnection` reports against current grants and the session profile. An executor-provided server such as `fleet` follows normal bounded recovery and keeps its own operation-level access checks. For a confirmed external gap that requires owner action, tell the owner the project and missing connection or tool. Cross-project diagnosis needs its own read grant.
 
 Open one Problem per task and cause for missing results, failed runs, incomplete reports, spent budgets, failed dependencies and blocked continuations. Keep it current and record it when withdrawing a legacy card. A dependency waiver or replacement requires project write access. When an authorized waiver or replacement removes the last failed dependency, Fleet clears the obsolete dependency recovery Problem and its generated decision. Preserve remaining dependencies and genuine questions.
+
+When the worker's session is already allowed to use a reported connection and its profile omits that connection, retain the retry prerequisite and route the Problem through the technical work-stall ladder. If the same stalled attempt was previously routed to the owner for a connection grant, withdraw the open Fleet-generated stall card with a recorded reason and resume the technical ladder on the existing Problem. Preserve answered cards and other owner decisions.
 
 [Project duty](../designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner) can retry, offer eligible results under the project and task acceptance rules, fail idle work with a reason or supersede verified duplicates, including on unmanaged tasks. Preserve directors, grants, active and pending work, Holds, dependencies and unknown effects.
 
