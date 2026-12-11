@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"fleet/contract"
@@ -35,7 +38,6 @@ func observeRunWorktree(git, dir string, worktree bool, phase string) *contract.
 	run := func(args ...string) ([]byte, error) {
 		return boundedOutput(command(args...), probeWait)
 	}
-	sampledAt := nowMs()
 	head, err := run("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return observation
@@ -68,7 +70,6 @@ func observeRunWorktree(git, dir string, worktree bool, phase string) *contract.
 	observation.Head = new(strings.TrimSpace(string(head)))
 	observation.ChangedFiles = &files
 	observation.WorktreeDigest = new(hex.EncodeToString(digest.Sum(nil)))
-	observation.SampledAt = &sampledAt
 	observation.State = "observed"
 	if branch, err := run("symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
 		tracking, err := run("rev-parse", "--verify", "--quiet", "@{upstream}^{commit}")
@@ -80,6 +81,38 @@ func observeRunWorktree(git, dir string, worktree bool, phase string) *contract.
 		}
 	}
 	return observation
+}
+
+// Read committed transfer receipts before sampling. The receipt establishes
+// ordering across the host and store without comparing their clocks.
+func storedRunArtifacts(dataDir, execution string) []string {
+	journal := url.URL{Scheme: "file", Path: filepath.Join(dataDir, "journal.sqlite"), RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", journal.String())
+	if err != nil {
+		return nil
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT DISTINCT json_extract(response,'$.artifactId') FROM transfers
+		WHERE state='done' AND json_extract(body,'$.executionId')=?
+		  AND json_type(response,'$.artifactId')='text'
+		  AND ((kind='upload' AND json_extract(response,'$.state')='stored')
+		    OR (kind='get' AND json_type(body,'$.captureCommandId') IS NULL))`, execution)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil
+		}
+		ids = append(ids, id)
+	}
+	if rows.Err() != nil {
+		return nil
+	}
+	return ids
 }
 
 func hashUntrackedFile(digest io.Writer, root *os.Root, name string) bool {

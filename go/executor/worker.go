@@ -652,9 +652,19 @@ func runWorker(args []string) error {
 	if spec.ObserveSpawn {
 		generation = nativeLaunchGeneration(cmd, spec.Harness, releaseHarnesses(), version)
 	}
+	observeWorktree := func(phase string) *contract.WorktreeObservation {
+		worktree := spec.Root != spec.Dir
+		var storedIDs []string
+		if worktree && spec.Harness == "codex" && phase != "start" {
+			storedIDs = storedRunArtifacts(spec.DataDir, spec.Execution)
+		}
+		observation := observeRunWorktree(spec.Git, spec.Work, worktree, phase)
+		observation.StoredArtifactIds = storedIDs
+		return observation
+	}
 	var worktreeAtStart *contract.WorktreeObservation
 	if spec.Kind == "harness" {
-		worktreeAtStart = observeRunWorktree(spec.Git, spec.Work, spec.Root != spec.Dir, "start")
+		worktreeAtStart = observeWorktree("start")
 		worktreeAtStart.RunTempDir = new(runTempDir(spec.DataDir, spec.Execution))
 	}
 
@@ -920,7 +930,7 @@ func runWorker(args []string) error {
 		retained["fleetNormalized"] = projection
 		_ = lw.emit(workerRecord{Kind: "native_event", EventSeq: l.seq, ObservedAt: atMs, EventType: kind, Data: json.RawMessage(enc(retained))})
 		if kind == "turn.completed" || kind == "turn.failed" || kind == "result" || ev.event() == "result" {
-			emitWorktree(observeRunWorktree(spec.Git, spec.Work, spec.Root != spec.Dir, "turn"))
+			emitWorktree(observeWorktree("turn"))
 		}
 		return protocol && (kind == "turn.completed" || kind == "turn.failed" || kind == string(contract.FleetEventTypeProtocolFailed))
 	}
@@ -1140,7 +1150,7 @@ func runWorker(args []string) error {
 		StderrTail:          stderrTail(spec.Dir, spec.Execution, code),
 	}
 	if spec.Kind == "harness" {
-		ex.WorktreeObservation = observeRunWorktree(spec.Git, spec.Work, spec.Root != spec.Dir, "exit")
+		ex.WorktreeObservation = observeWorktree("exit")
 	}
 	return writeWorkerExit(workerDir, ex)
 }

@@ -2037,7 +2037,7 @@
         "changedFiles": {"type": "integer", "minimum": 0},
         "worktreeDigest": {"type": "string"},
         "runTempDir": {"type": "string", "description": "Executor-assigned temporary directory, recorded at run start for edit attribution."},
-        "sampledAt": {"type": "integer", "minimum": 1, "description": "Unix milliseconds captured by the worker before the first worktree read. Absent on legacy samples."},
+        "storedArtifactIds": {"type": "array", "items": {"type": "string"}, "description": "Artifacts whose verified transfers the worker observed before the first worktree read."},
         "pushed": {"type": "boolean", "description": "Whether the branch head matches the executor's local remote-tracking ref. Absent when unknown."}
       }
     },

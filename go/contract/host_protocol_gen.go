@@ -4638,14 +4638,14 @@ func (v UpdateState) Valid() bool {
 }
 
 type WorktreeObservation struct {
-	ChangedFiles   *int64  `json:"changedFiles,omitempty"`
-	Head           *string `json:"head,omitempty"`
-	Phase          string  `json:"phase"`
-	Pushed         *bool   `json:"pushed,omitempty"`
-	RunTempDir     *string `json:"runTempDir,omitempty"`
-	SampledAt      *int64  `json:"sampledAt,omitempty"`
-	State          string  `json:"state"`
-	WorktreeDigest *string `json:"worktreeDigest,omitempty"`
+	ChangedFiles      *int64   `json:"changedFiles,omitempty"`
+	Head              *string  `json:"head,omitempty"`
+	Phase             string   `json:"phase"`
+	Pushed            *bool    `json:"pushed,omitempty"`
+	RunTempDir        *string  `json:"runTempDir,omitempty"`
+	State             string   `json:"state"`
+	StoredArtifactIds []string `json:"storedArtifactIds,omitempty"`
+	WorktreeDigest    *string  `json:"worktreeDigest,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"fleet/contract"
 	"fleet/coordinator/db"
@@ -244,7 +243,7 @@ func ingestRunHealth(q *Request, e db.Execution, batch []preparedEvent) error {
 			editClaim, scratchAdds := h.EditClaim, h.ScratchAdds
 			if missing := h.observe(s, at); missing != "" && !executionEnds(string(e.State)) {
 				if missing == "edit" && !editClaim {
-					retained, err := runScratchAddsRetained(q, e, scratchAdds, valueOr(s.SampledAt))
+					retained, err := runScratchAddsRetained(q, e, scratchAdds, s.StoredArtifactIds)
 					if err != nil {
 						return err
 					}
@@ -283,12 +282,12 @@ func runResultArtifact(name string) bool {
 	return !diagnosticFile(name)
 }
 
-func runScratchAddsRetained(q *Request, e db.Execution, hashes []string, sampledAt int64) (bool, error) {
-	if e.TaskID == nil || sampledAt <= 0 {
+func runScratchAddsRetained(q *Request, e db.Execution, hashes, storedIDs []string) (bool, error) {
+	if e.TaskID == nil || len(storedIDs) == 0 {
 		return false, nil
 	}
 	rows, err := q.db().RunHealthScratchResults(q.ctx(), db.RunHealthScratchResultsParams{
-		ExecutionID: &e.ID, TaskID: e.TaskID, Hashes: hashes, SampledAt: gapTime(time.UnixMilli(sampledAt)),
+		ExecutionID: &e.ID, TaskID: e.TaskID, StoredIds: storedIDs,
 	})
 	if err != nil {
 		return false, err
