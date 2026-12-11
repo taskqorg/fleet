@@ -3537,10 +3537,13 @@ func findTaskDeliveryMatches(q *Request, delivered []deliveryMergedPR) ([]taskDe
 			policies[t.ProjectID] = pol
 		}
 		eligible := delivered
-		task := db.Task{CompletionRequirements: t.CompletionRequirements, ResultDestination: &t.ResultDestination}
 		if selection, ok := selections[t.ID]; ok {
-			req, err := taskAcceptancePolicy(task)
-			if err == nil && taskSelectsRetainedDelivery(task, req, selection.Selected, pol) {
+			task := db.Task{ID: t.ID, ProjectID: &t.ProjectID, CompletionRequirements: t.CompletionRequirements, ResultDestination: &t.ResultDestination}
+			current, err := selection.currentForTask(q, task, delivered)
+			if err != nil {
+				return nil, err
+			}
+			if current {
 				eligible = slices.DeleteFunc(slices.Clone(delivered), func(pr deliveryMergedPR) bool {
 					return selection.Request.DuplicatePrUrl == pr.URL && selection.DuplicateBranch == pr.Branch &&
 						selection.Request.DuplicateHeadSha == pr.HeadSHA && openRecoveryDeliveryStage(contract.DeliveryStage(pr.Stage))

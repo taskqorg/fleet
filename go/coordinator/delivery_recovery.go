@@ -337,16 +337,22 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	var retainedErr error
 	if proof, err := q.db().TaskDeliveryProof(q.ctx(), id); err == nil {
 		retained, retainedErr = scopedRetainedDelivery(q, proof)
-		if retainedErr == nil && o.open && !o.merged && !o.closed {
+		if retainedErr == nil {
 			selection, err := installedTaskDeliverySelection(q, t, proof, retained)
 			if err != nil {
 				return err
 			}
-			if selection.excludes(target.key(), w.Branch, o.head) {
-				if err := retireSupersededDeliveryProblem(q, t, target.key(), o.head); err != nil {
+			if selection.DuplicateChange == target.key() {
+				head, err := selectionRecoveryHead(q, target, o, readErr)
+				if err != nil {
 					return err
 				}
-				return skip("change-superseded")
+				if selection.excludes(target.key(), w.Branch, head) {
+					if err := retireSupersededDeliveryProblem(q, t, target.key(), head); err != nil {
+						return err
+					}
+					return skip("change-superseded")
+				}
 			}
 		}
 	} else if !errors.Is(err, pgx.ErrNoRows) {

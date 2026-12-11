@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -69,10 +70,13 @@ func TestInstalledDeliverySelectionKeepsDuplicateOutOfRecovery(t *testing.T) {
 		}
 		return deliveryRecoveryProblem(q, row, target, duplicate.HeadSHA, deliveryRoute, "Invented conflicting request exhausted recovery")
 	})
-	save := func(pr deliveryMergedPR) {
+	save := func(pr deliveryMergedPR, observedHead string) {
 		write(func(q *Request) error {
 			return deliverySave(q, deliveryState{repos: map[string]*deliveryRepo{ref.Slug: {
 				projects: []string{project}, delivered: []deliveryMergedPR{pr},
+				ci: deliveryEvidence{ReadAt: time.Now(), Changes: map[int64]deliveryRevision{
+					duplicate.Number: {Branch: duplicate.Branch, Head: observedHead},
+				}},
 				items: []contract.DeliveryItem{{Number: duplicate.Number, Repo: ref.Slug, Url: duplicate.URL,
 					Branch: &duplicate.Branch, HeadSha: &duplicate.HeadSHA, Stage: contract.DeliveryStagePrOpen}},
 			}}})
@@ -83,11 +87,11 @@ func TestInstalledDeliverySelectionKeepsDuplicateOutOfRecovery(t *testing.T) {
 	}}
 	uninstalled := selected
 	uninstalled.Stage, uninstalled.Delivered = "installing", false
-	save(uninstalled)
+	save(uninstalled, duplicate.HeadSHA)
 	if code, body := e.callJSON(t, "POST", "/api/ops/task_update", request, e.ownerHeaders()); code != 409 {
 		t.Fatalf("uninstalled selection: %d %v", code, body)
 	}
-	save(selected)
+	save(selected, duplicate.HeadSHA)
 	if code, body := e.callJSON(t, "POST", "/api/ops/task_update", request, e.ownerHeaders()); code != 409 {
 		t.Fatalf("unreviewed selection: %d %v", code, body)
 	}
@@ -101,6 +105,11 @@ func TestInstalledDeliverySelectionKeepsDuplicateOutOfRecovery(t *testing.T) {
 			"branch": selected.Branch, "headSha": selected.HeadSHA, "host": ref.Host, "provider": ref.Provider,
 		}, auditExtra{ProjectID: ptr(project)})
 	})
+	save(selected, strings.Repeat("f", 40))
+	if code, body := e.callJSON(t, "POST", "/api/ops/task_update", request, e.ownerHeaders()); code != 409 {
+		t.Fatalf("snapshot contradicts managed duplicate: %d %v", code, body)
+	}
+	save(selected, duplicate.HeadSHA)
 	for range 2 {
 		e.opInto(t, "task_update", request, e.ownerHeaders(), &contract.TaskDetail{})
 	}
@@ -142,6 +151,27 @@ func TestInstalledDeliverySelectionKeepsDuplicateOutOfRecovery(t *testing.T) {
 	if skips != 1 || admissions != 0 {
 		t.Fatalf("superseded head: skips=%d admissions=%d", skips, admissions)
 	}
+	denied := func(context.Context, string, string, map[string]string) ([]byte, error) {
+		return nil, fmt.Errorf("github pull_get: http-403 403")
+	}
+	deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, denied)
+	var open bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT EXISTS(SELECT 1 FROM problem WHERE cause=$1 AND state='open')",
+		taskRecoveryCause(task, deliveryRecoveryCause)).Scan(&open); err != nil || open {
+		t.Fatalf("snapshot-proven duplicate after denied read: open=%t err=%v", open, err)
+	}
+	write(func(q *Request) error {
+		rolledBack := selected
+		rolledBack.RollbackConfirmed, rolledBack.Delivered = true, false
+		matches, err := findTaskDeliveryMatches(q, []deliveryMergedPR{rolledBack, duplicate})
+		if err != nil {
+			return err
+		}
+		if len(matches) != 1 || matches[0].pr.Stage != "ambiguous" {
+			return fmt.Errorf("rolled-back selection hid a competing match: %+v", matches)
+		}
+		return nil
+	})
 	duplicate.HeadSHA = strings.Repeat("e", 40)
 	deliveryCIWorkerPass(e.ctx, e.app, ref, []string{project}, nil, read)
 	readRecovery()
@@ -152,5 +182,20 @@ func TestInstalledDeliverySelectionKeepsDuplicateOutOfRecovery(t *testing.T) {
 	}
 	if skips != 1 || (admissions != 1 && currentHead != duplicate.HeadSHA) {
 		t.Fatalf("changed active head: skips=%d admissions=%d problem head=%q", skips, admissions, currentHead)
+	}
+}
+
+func TestDeliverySelectionRespectsExactGitLabDestination(t *testing.T) {
+	const repo = "invented/repo"
+	const baseURL = "https://gitlab.example.com/" + repo + "/-/merge_requests/"
+	tRow := db.Task{ResultDestination: ptr(baseURL + "42")}
+	policy := deliveryProjectPolicy{repos: map[string]bool{"gitlab.example.com/" + repo: true}}
+	pr := deliveryMergedPR{Repo: repo, URL: baseURL + "41", Number: 41, HeadSHA: strings.Repeat("a", 40)}
+	if selectionCompatible(tRow, taskCompletionReq{}, pr, policy) {
+		t.Fatal("selection overrode the exact GitLab destination")
+	}
+	pr.URL, pr.Number = baseURL+"42", 42
+	if !selectionCompatible(tRow, taskCompletionReq{}, pr, policy) {
+		t.Fatal("selection refused the exact GitLab destination")
 	}
 }

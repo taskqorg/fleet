@@ -109,6 +109,9 @@ func recordTaskDeliverySelection(q *Request, taskID string, r contract.TaskDeliv
 	if err != nil {
 		return err
 	}
+	if selectionSnapshotContradicts(snapshot, ref, project, duplicateNumber, *duplicate) {
+		return fail(409, "A newer forge observation contradicts the duplicate publication")
+	}
 	proof, err := selectedInstallation(q, t, ref, r, selected.Branch, snapshot)
 	if err != nil {
 		return err
@@ -167,7 +170,7 @@ func selectedInstallation(q *Request, t db.Task, ref contract.RepoRef, r contrac
 	}
 	eligible := func(pr deliveryMergedPR) bool {
 		return pr.URL == r.PrUrl && pr.HeadSHA == r.HeadSha && pr.Branch == branch &&
-			selectionInstalled(pr, policy) && taskSelectsRetainedDelivery(t, req, pr, policy)
+			selectionInstalled(pr, policy) && selectionCompatible(t, req, pr, policy)
 	}
 	row, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if err == nil && deref(row.ProjectID) == project {
@@ -189,9 +192,7 @@ func selectedInstallation(q *Request, t db.Task, ref contract.RepoRef, r contrac
 }
 
 func selectionSnapshotInstallation(q *Request, ref contract.RepoRef, project string, snapshot deliverySnapshot, eligible func(deliveryMergedPR) bool) (deliveryMergedPR, error) {
-	key := deliveryBlocker{Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug}.repositoryKey()
-	repo := snapshot.Repos[key]
-	if slices.Contains(repo.Projects, project) && repo.Problem == "" {
+	if repo, ok := selectionSnapshotRepo(snapshot, ref, project); ok {
 		for _, item := range repo.Delivered {
 			pr := item.deliveryMerge()
 			pr.Delivered = item.SnapDelivered
@@ -208,6 +209,53 @@ func selectionSnapshotInstallation(q *Request, ref contract.RepoRef, project str
 		}
 	}
 	return deliveryMergedPR{}, nil
+}
+
+func selectionSnapshotRepo(snapshot deliverySnapshot, ref contract.RepoRef, project string) (deliverySnapRepo, bool) {
+	key := deliveryBlocker{Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug}.repositoryKey()
+	repo := snapshot.Repos[key]
+	return repo, slices.Contains(repo.Projects, project) && repo.Problem == ""
+}
+
+func selectionSnapshotContradicts(snapshot deliverySnapshot, ref contract.RepoRef, project string, number int64, w db.DeliveryCIWorkersRow) bool {
+	repo, ok := selectionSnapshotRepo(snapshot, ref, project)
+	if !ok {
+		return false
+	}
+	if revision, found := repo.CI.Changes[number]; found {
+		return repo.CI.ReadAt.After(w.ReadyAt) && (revision.Closed ||
+			revision.Branch != "" && revision.Branch != w.Branch || revision.Head != "" && revision.Head != w.Head)
+	}
+	return repo.CI.OpenListComplete && repo.CI.OpenListReadAt.After(w.ReadyAt)
+}
+
+func selectionRecoveryHead(q *Request, target deliveryRecoveryTarget, o deliveryRecoveryObservation, readErr error) (string, error) {
+	if o.open && !o.closed && !o.merged {
+		return o.head, nil
+	}
+	if readErr == nil || o.head != "" {
+		return "", nil
+	}
+	snapshot, err := taskDeliverySelectionSnapshot(q)
+	if err != nil {
+		return "", err
+	}
+	w := target.worker
+	repo, ok := selectionSnapshotRepo(snapshot, target.ref, deref(w.ProjectID))
+	revision, found := repo.CI.Changes[workerNumber(w.Number)]
+	if ok && found && !repo.CI.ReadAt.Before(w.ReadyAt) && !revision.Closed &&
+		revision.Branch == w.Branch && revision.Head == w.Head {
+		return w.Head, nil
+	}
+	return "", nil
+}
+
+func selectionCompatible(t db.Task, req taskCompletionReq, pr deliveryMergedPR, policy deliveryProjectPolicy) bool {
+	destination := strings.TrimSpace(deref(t.ResultDestination))
+	if ref, _, ok := selectionRequestRef(destination); ok && ref.Provider == "gitlab" && destination != pr.URL {
+		return false
+	}
+	return taskSelectsRetainedDelivery(t, req, pr, policy)
 }
 
 func installedTaskDeliverySelection(q *Request, t db.Task, proof db.TaskDeliveryResult, pr deliveryMergedPR) (taskDeliverySelection, error) {
@@ -232,7 +280,7 @@ func (s taskDeliverySelection) current(q *Request, t db.Task, proof db.TaskDeliv
 	}
 	policy := deliveryPolicyForProject(q, deref(t.ProjectID))
 	req, err := taskAcceptancePolicy(t)
-	if err != nil || !taskSelectsRetainedDelivery(t, req, s.Selected, policy) {
+	if err != nil || !selectionCompatible(t, req, s.Selected, policy) {
 		return false, nil
 	}
 	if s.matchesSelected(pr) && pr.Stage != "ambiguous" {
@@ -267,7 +315,11 @@ func (s taskDeliverySelection) excludesActivity(q *Request, taskID, repoKey stri
 	if err != nil {
 		return false, err
 	}
-	proof, err := q.db().TaskDeliveryProof(q.ctx(), taskID)
+	return s.currentForTask(q, t, nil)
+}
+
+func (s taskDeliverySelection) currentForTask(q *Request, t db.Task, observed []deliveryMergedPR) (bool, error) {
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), t.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -277,6 +329,11 @@ func (s taskDeliverySelection) excludesActivity(q *Request, taskID, repoKey stri
 	pr, err := scopedRetainedDelivery(q, proof)
 	if err != nil {
 		return false, err
+	}
+	for _, candidate := range observed {
+		if s.matchesSelected(candidate) && (candidate.RollbackConfirmed || confirmedRolloutRollback(s.Selected, candidate.ObservedOn)) {
+			return false, nil
+		}
 	}
 	return s.current(q, t, proof, pr)
 }
