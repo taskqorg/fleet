@@ -125,11 +125,12 @@ func TestRunEditProblemBlockedDiagnostic(t *testing.T) {
 				producerCommand = nativeCommand(producer, session)
 			}
 			artifactID, digest := newID(), strings.Repeat("b", 64)
+			artifactDigest := sha256hex([]byte(tc.name))
 			reserve := func(executionID, commandID, id string, want int) {
 				t.Helper()
 				req := contract.ArtifactReserveRequest{
 					HostId: host, ExecutionId: executionID, CommandId: &commandID, ArtifactId: &id,
-					Name: "diagnostic.md", MediaType: "text/markdown", Sha256: digest, Size: 1, Role: ptr(contract.BlockedDiagnosticRole),
+					Name: "diagnostic.md", MediaType: "text/markdown", Sha256: artifactDigest, Size: int64(len(tc.name)), Role: ptr(contract.BlockedDiagnosticRole),
 				}
 				if status, body := e.callJSON(t, "POST", contract.RouteArtifactsReserve.Path, req, headers); status != want {
 					t.Fatalf("reserve diagnostic: got %d, want %d: %v", status, want, body)
@@ -205,7 +206,7 @@ func TestRunEditProblemBlockedDiagnostic(t *testing.T) {
 			before := readProblem(tc.initialClass)
 			if tc.late {
 				receipt := contract.Receipt{HostId: host, ExecutionId: run, CommandId: command, Status: "completed", Artifacts: []string{},
-					ProcessClosed: &contract.HostEvent{Id: "4", Seq: 4, Type: "process.closed", Timestamp: at.UnixMilli() + 4,
+					ProcessClosed: &contract.HostEvent{Id: command + "-4", Seq: 4, Type: "process.closed", Timestamp: at.UnixMilli() + 4,
 						Data: jsonBytes(contract.ProcessClosed{ExitCode: new(int64(1)), StdoutClosed: true, WorktreeObservation: runWorkSample("exit", head, digest)})}}
 				if status, body := e.callJSON(t, "POST", contract.RouteReceipts.Path, receipt, headers); status != http.StatusOK {
 					t.Fatalf("finish: %d %v", status, body)
