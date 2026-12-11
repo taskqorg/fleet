@@ -1131,7 +1131,7 @@ func (a *App) pollReadyCommand(wq *Request, hostDoc hostRecord, cv pollCommandVi
 		}
 		if p.Action == projectpublisher.ClosePR {
 			person := wq.peopleSnapshot().person(rawText(ev.DirectedBy))
-			allowed, err := mayRetirePublishingBranch(wq, person, p.ProjectId, p.RequestId)
+			allowed, err := mayRetirePublishingBranch(wq, person, p)
 			if err != nil {
 				return nil, err
 			}

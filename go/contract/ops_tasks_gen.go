@@ -3686,6 +3686,20 @@ func (v *TaskRequestAcceptanceRequest) Validate() error {
 	return nil
 }
 
+type TaskReviewReplanProposal struct {
+	KeepHead      *string `json:"keepHead,omitempty"`
+	OwnerDecision *string `json:"ownerDecision,omitempty"`
+	Summary       string  `json:"summary"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *TaskReviewReplanProposal) Validate() error {
+	return nil
+}
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*TaskReviewReplanProposal) Closed() bool { return true }
+
 // TaskState: task_state in go/coordinator/schema.sql.
 type TaskState string
 
@@ -3744,36 +3758,26 @@ type TaskUpdateReply = TaskDetail
 
 // TaskUpdateRequest: action pause, resume, cancel or fail. A Fleet task can declare visualImpact before its first writer. The Fleet owner can promote a stopped, unpublished task to full design after a writer. A visual task can switch to minor-ui or nonvisual before design selection and before the first implementation writer. An unknown task cannot switch directly to either. A minor-ui task cannot switch to nonvisual.
 type TaskUpdateRequest struct {
-	Action              *string           `json:"action,omitempty"`
-	ExpectedOutcome     *string           `json:"expectedOutcome,omitempty"`
-	Priority            *string           `json:"priority,omitempty"`
-	ReplaceDependencyId *string           `json:"replaceDependencyId,omitempty"`
-	ResultDestination   *string           `json:"resultDestination,omitempty"`
-	TaskId              string            `json:"taskId"`
-	Title               *string           `json:"title,omitempty"`
-	VisualImpact        *TaskVisualImpact `json:"visualImpact,omitempty"`
-	WaiveDependencyId   *string           `json:"waiveDependencyId,omitempty"`
-	// Rest: the keys the schema does not name (additionalProperties: true), kept through decode and encode.
-	Rest map[string]json.RawMessage `json:"-"`
-}
-
-func (v TaskUpdateRequest) MarshalJSON() ([]byte, error) {
-	type plain TaskUpdateRequest
-	return marshalRest(plain(v), v.Rest)
-}
-
-func (v *TaskUpdateRequest) UnmarshalJSON(b []byte) error {
-	type plain TaskUpdateRequest
-	var rest map[string]json.RawMessage
-	if err := unmarshalRest(b, (*plain)(v), &rest); err != nil {
-		return err
-	}
-	v.Rest = rest
-	return nil
+	Action              *string                   `json:"action,omitempty"`
+	ExpectedOutcome     *string                   `json:"expectedOutcome,omitempty"`
+	LiveCheck           *string                   `json:"liveCheck,omitempty"`
+	Priority            *string                   `json:"priority,omitempty"`
+	ReplaceDependencyId *string                   `json:"replaceDependencyId,omitempty"`
+	ResultDestination   *string                   `json:"resultDestination,omitempty"`
+	ReviewReplan        *TaskReviewReplanProposal `json:"reviewReplan,omitempty"`
+	TaskId              string                    `json:"taskId"`
+	Title               *string                   `json:"title,omitempty"`
+	VisualImpact        *TaskVisualImpact         `json:"visualImpact,omitempty"`
+	WaiveDependencyId   *string                   `json:"waiveDependencyId,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *TaskUpdateRequest) Validate() error {
+	if v.ReviewReplan != nil {
+		if err := Check(v.ReviewReplan, "reviewReplan"); err != nil {
+			return err
+		}
+	}
 	if v.VisualImpact != nil {
 		if err := Check(v.VisualImpact, "visualImpact"); err != nil {
 			return err
@@ -3781,6 +3785,9 @@ func (v *TaskUpdateRequest) Validate() error {
 	}
 	return nil
 }
+
+// Closed: unevaluatedProperties is false; a request key outside the schema is refused.
+func (*TaskUpdateRequest) Closed() bool { return true }
 
 type TaskVisualImpact string
 
@@ -3969,7 +3976,7 @@ func init() {
 		"task_release":              {Read: false, Long: false, Errors: []int{}, Auth: "person", Agent: "tool", Description: "Release a held task (taskId)", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_request_acceptance":   {Read: false, Long: false, Errors: []int{400, 409}, Auth: "person", Agent: "tool", Description: "Request an acceptance offer. Use an existing open acceptance question if it still offers the intended eligible result. Check that the task allows acceptance and has no pending work, queued continuation or unresolved blocker. For ordinary agent work, Fleet uses the latest primary task execution. A director-started worker counts as primary when the director acts outside the task. The run must have confirmed success and no report of incomplete work. An explicit offer can use a run without a work report. Automatic work-based offers require a successful work report. Use task_get to inspect its execution history and artifact_list with executionId to find its stored originals. The task's latestResult may come from an earlier turn. Checking an artifact in a later turn leaves it attached to its original execution. A primary pipeline also needs its verified final result artifact. Visual results follow the verified publication and live evidence rules. A task without a Fleet execution can offer an external result. Verify any required delivery and live-check evidence. Omit artifactIds only when the selected result's default originals cover the intended deliverable. Explicit IDs must be from that result and include every required original. All required originals must already be stored. If the intended artifact belongs to another turn, reconcile the retained result under the task's existing authority before requesting an offer. Project human acceptance policy applies.", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"artifactIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"taskId\":{\"type\":\"string\"},\"text\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
 		"task_take":                 {Read: false, Long: false, Errors: []int{400, 403, 409}, Auth: "person", Agent: "tool", Description: "Assign yourself as the task director (taskId)", InputSchema: json.RawMessage("{\"additionalProperties\":true,\"properties\":{\"taskId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
-		"task_update":               {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Update a task. For Fleet tasks only, set completionRequirements.visualImpact at intake or declare visualImpact before the first implementation writer. A visual task can switch to minor-ui or nonvisual before a design is selected and before the first implementation writer. The Fleet owner can promote a stopped, unpublished task to full design after a writer. minor-ui is for qualifying local focus, spacing, copy or label fixes with regression tests and before/after screenshots. Use action to pause, resume, cancel or fail it. Supplied fields replace their stored values. title, expectedOutcome and resultDestination each accept up to 4,000 Unicode code points.", InputSchema: json.RawMessage("{\"$comment\":\"action pause, resume, cancel or fail. A Fleet task can declare visualImpact before its first writer. The Fleet owner can promote a stopped, unpublished task to full design after a writer. A visual task can switch to minor-ui or nonvisual before design selection and before the first implementation writer. An unknown task cannot switch directly to either. A minor-ui task cannot switch to nonvisual.\",\"additionalProperties\":true,\"properties\":{\"action\":{\"type\":\"string\"},\"expectedOutcome\":{\"description\":\"State the required result and acceptance criteria. Maximum 4,000 Unicode code points. If the full brief is longer, reference the complete brief where the assignee can access it and preserve all requirements.\",\"maxLength\":4000,\"type\":\"string\"},\"priority\":{\"description\":\"Set the task priority to urgent, normal or background. Accepted aliases: p0 = urgent, p1 = normal, p2 = background.\",\"enum\":[\"urgent\",\"normal\",\"background\",\"p0\",\"p1\",\"p2\"],\"type\":\"string\"},\"replaceDependencyId\":{\"type\":\"string\"},\"resultDestination\":{\"description\":\"Name where the task result must be delivered. Maximum 4,000 Unicode code points. Empty, the exact PR/MR URL, owner/repo#N, GitLab MR phrases (mr, merge request, reviewed merge request), or GitHub PR phrases (PR, pull request, merged/reviewed pull request [in \\u003crepo\\u003e] matching the delivered repo) settle from the delivered PR/MR alone; destinations asking for extra evidence still require a work report.\",\"maxLength\":4000,\"type\":\"string\"},\"taskId\":{\"type\":\"string\"},\"title\":{\"description\":\"Short name for the task. Maximum 4,000 Unicode code points.\",\"maxLength\":4000,\"type\":\"string\"},\"visualImpact\":{\"description\":\"Fleet tasks only. Set completionRequirements.visualImpact at intake. To declare or change the impact with task_update, the task must be nonterminal, have object-valued completionRequirements and be before the first implementation writer, except for a Fleet owner promoting a stopped, unpublished task to full design. Repeating the stored declaration is allowed. A visual task can switch to minor-ui or nonvisual before a design is selected. An unknown task cannot switch directly to either. A minor-ui task can move to the full workflow.\",\"enum\":[\"visual\",\"unknown\",\"minor-ui\",\"nonvisual\"],\"type\":\"string\"},\"waiveDependencyId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\"}")},
+		"task_update":               {Read: false, Long: false, Errors: []int{400, 403, 404, 409}, Auth: "person", Agent: "tool", Description: "Update a task. For Fleet tasks only, set completionRequirements.visualImpact at intake or declare visualImpact before the first implementation writer. A visual task can switch to minor-ui or nonvisual before a design is selected and before the first implementation writer. The Fleet owner can promote a stopped, unpublished task to full design after a writer. minor-ui is for qualifying local focus, spacing, copy or label fixes with regression tests and before/after screenshots. Use action to pause, resume, cancel or fail it. Supplied fields replace their stored values. Set liveCheck to amend the required post-install check. Unknown fields are rejected. title, expectedOutcome, resultDestination and liveCheck each accept up to 4,000 Unicode code points.", InputSchema: json.RawMessage("{\"$comment\":\"action pause, resume, cancel or fail. A Fleet task can declare visualImpact before its first writer. The Fleet owner can promote a stopped, unpublished task to full design after a writer. A visual task can switch to minor-ui or nonvisual before design selection and before the first implementation writer. An unknown task cannot switch directly to either. A minor-ui task cannot switch to nonvisual.\",\"properties\":{\"action\":{\"type\":\"string\"},\"expectedOutcome\":{\"description\":\"State the required result and acceptance criteria. Maximum 4,000 Unicode code points. If the full brief is longer, reference the complete brief where the assignee can access it and preserve all requirements.\",\"maxLength\":4000,\"type\":\"string\"},\"liveCheck\":{\"description\":\"Required post-install check. An empty string removes the stored criterion; any live check declared in the task brief still applies.\",\"maxLength\":4000,\"type\":\"string\"},\"priority\":{\"description\":\"Set the task priority to urgent, normal or background. Accepted aliases: p0 = urgent, p1 = normal, p2 = background.\",\"enum\":[\"urgent\",\"normal\",\"background\",\"p0\",\"p1\",\"p2\"],\"type\":\"string\"},\"replaceDependencyId\":{\"type\":\"string\"},\"resultDestination\":{\"description\":\"Name where the task result must be delivered. Maximum 4,000 Unicode code points. Empty, the exact PR/MR URL, owner/repo#N, GitLab MR phrases (mr, merge request, reviewed merge request), or GitHub PR phrases (PR, pull request, merged/reviewed pull request [in \\u003crepo\\u003e] matching the delivered repo) settle from the delivered PR/MR alone; destinations asking for extra evidence still require a work report.\",\"maxLength\":4000,\"type\":\"string\"},\"reviewReplan\":{\"properties\":{\"keepHead\":{\"description\":\"Exact PR head whose entire diff is within the revised slice. Omit when this cannot be verified.\",\"type\":\"string\"},\"ownerDecision\":{\"description\":\"Owner decision affected by the proposal, if any.\",\"enum\":[\"expected-outcome\",\"answered-decision\",\"false-premise\"],\"type\":\"string\"},\"summary\":{\"description\":\"One line describing what changed. Include the wrong level and repeating theme.\",\"type\":\"string\"}},\"required\":[\"summary\"],\"type\":\"object\",\"unevaluatedProperties\":false},\"taskId\":{\"type\":\"string\"},\"title\":{\"description\":\"Short name for the task. Maximum 4,000 Unicode code points.\",\"maxLength\":4000,\"type\":\"string\"},\"visualImpact\":{\"description\":\"Fleet tasks only. Set completionRequirements.visualImpact at intake. To declare or change the impact with task_update, the task must be nonterminal, have object-valued completionRequirements and be before the first implementation writer, except for a Fleet owner promoting a stopped, unpublished task to full design. Repeating the stored declaration is allowed. A visual task can switch to minor-ui or nonvisual before a design is selected. An unknown task cannot switch directly to either. A minor-ui task can move to the full workflow.\",\"enum\":[\"visual\",\"unknown\",\"minor-ui\",\"nonvisual\"],\"type\":\"string\"},\"waiveDependencyId\":{\"type\":\"string\"}},\"required\":[\"taskId\"],\"type\":\"object\",\"unevaluatedProperties\":false}")},
 		"work_stalls_view":          {Read: true, Long: false, Errors: []int{400}, Auth: "person", Agent: "tool", Description: "Current recorded task stalls in the viewer’s project focus, with a reason and onset for each task and actionable owner recovery decisions.", View: true, Changes: []string{"task", "problem", "question"}, InputSchema: json.RawMessage("{\"additionalProperties\":false,\"properties\":{\"excludeProjectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"projectIds\":{\"items\":{\"type\":\"string\"},\"type\":\"array\"}},\"type\":\"object\"}")},
 	} {
 		addOperation(n, o)

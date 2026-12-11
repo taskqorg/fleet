@@ -462,9 +462,14 @@ WHERE (sqlc.narg(project_id)::text IS NULL OR t.project_id = sqlc.narg(project_i
 ORDER BY t.seq;
 
 -- name: TaskUpdateFields :exec
--- The given fields of a task (title, expected outcome, priority, result destination); the others stay.
+-- Update only supplied task fields and preserve the rest of the completion policy.
 UPDATE task SET title=coalesce(sqlc.narg(title),title),expected_outcome=coalesce(sqlc.narg(expected_outcome),expected_outcome),
- priority=coalesce(sqlc.narg(priority),priority),result_destination=coalesce(sqlc.narg(result_destination),result_destination),updated_at=now()
+ priority=coalesce(sqlc.narg(priority),priority),result_destination=coalesce(sqlc.narg(result_destination),result_destination),
+ completion_requirements=CASE
+   WHEN sqlc.narg(live_check)::text IS NULL THEN completion_requirements
+   WHEN sqlc.narg(live_check)::text = '' THEN completion_requirements - 'liveCheck'
+   ELSE jsonb_set(completion_requirements,'{liveCheck}',to_jsonb(sqlc.narg(live_check)::text))
+ END,updated_at=now()
 WHERE id = @id;
 
 -- name: TaskRegisterLiveCheck :exec

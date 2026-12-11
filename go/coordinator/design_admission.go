@@ -92,8 +92,20 @@ func minorUITask(t db.Task) bool {
 var errDesignImpactReduced = fail(409, "Task was reclassified and no longer needs a design turn")
 
 func taskAllowsSessionTurn(q *Request, s *agentSession, task string) error {
-	if err := taskAllowsWork(q, task); err != nil || task == "" || s.ProjectID != "fleet" {
+	if err := taskAllowsWork(q, task); err != nil || task == "" {
 		return err
+	}
+	if s.Access != "read" && q.reviewReplanTask != task {
+		t, err := taskLoad(q, task)
+		if err != nil {
+			return err
+		}
+		if deref(t.WaitReason) == awaitingReviewReplan {
+			return fail(409, "The task is waiting for its review replan")
+		}
+	}
+	if s.ProjectID != "fleet" {
+		return nil
 	}
 	profile, _ := s.profile()
 	if !fleetDesigner(s.ProjectID, profile.ID) {

@@ -562,6 +562,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if t.HeldBy != nil {
 		return "task held", deadlineWake, nil
 	}
+	if deref(t.WaitReason) == awaitingReviewReplan {
+		return reviewReplanStep(q, t, now)
+	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", time.Time{}, err

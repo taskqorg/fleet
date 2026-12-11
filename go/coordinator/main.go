@@ -52,15 +52,15 @@ type Person struct {
 }
 
 type App struct {
-	store         *Store
-	people        atomic.Pointer[peopleSnapshot]
-	machinePeople atomic.Pointer[peopleSnapshot]
+	store          *Store
+	people         atomic.Pointer[peopleSnapshot]
+	machinePeople  atomic.Pointer[peopleSnapshot]
 	peopleFile     string
 	browserSecret  string
 	agentHubOrigin string
 	agentHub       *agentHubState
 	hostID         string
-	stream        *Broadcast
+	stream         *Broadcast
 
 	peopleCloudflare            *peopleCloudflare
 	peopleCloudflareConfigError error
@@ -89,12 +89,12 @@ type App struct {
 	// Each cursor belongs to its single-flight pass.
 	staleDecisionCursor        passCursor
 	staleDeliveryProblemCursor passCursor
-	archiveCursor         passCursor
-	lostCursor            passCursor
-	stalledTurnCursor     passCursor
-	strandedReceiptCursor passCursor
-	tokenCleanupCursor    passCursor
-	usageReconcileCursor  passCursor
+	archiveCursor              passCursor
+	lostCursor                 passCursor
+	stalledTurnCursor          passCursor
+	strandedReceiptCursor      passCursor
+	tokenCleanupCursor         passCursor
+	usageReconcileCursor       passCursor
 
 	envCacheGen      atomic.Uint64
 	envMu            sync.RWMutex
@@ -529,14 +529,15 @@ type errorBody struct {
 
 // Request: the credential check's outcome and the route's transaction.
 type Request struct {
-	app             *App
-	r               *http.Request
-	person          *Person
-	peopleView      *peopleSnapshot
-	host            *authHost
-	agent           string // execution:<id> when a host agent calls on behalf of its director
-	agentRunProject string // set only after proving the project execution and its conversation match
-	hubProject      string // outside agent hub single-project RLS boundary (refreshRequestAccess)
+	app              *App
+	r                *http.Request
+	person           *Person
+	peopleView       *peopleSnapshot
+	host             *authHost
+	agent            string // execution:<id> when a host agent calls on behalf of its director
+	agentRunProject  string // set only after proving the project execution and its conversation match
+	reviewReplanTask string // coordinator-owned writer continuation after an applied replan
+	hubProject       string // outside agent hub single-project RLS boundary (refreshRequestAccess)
 	// wakeTerminal: the board checks of queued messages (id -> terminal), read before the promoting transaction took
 	// its locks (dispatch.promote); nil checks inside the transaction (boardWakeTerminal).
 	wakeTerminal map[string]bool

@@ -244,6 +244,27 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 	if err != nil {
 		return out, err
 	}
+	replans, err := q.db().TaskReviewReplanChanges(q.ctx(), db.TaskReviewReplanChangesParams{
+		WindowStart: bounds.WindowStart, WindowEnd: bounds.WindowEnd,
+	})
+	if err != nil {
+		return out, err
+	}
+	for _, row := range replans {
+		project := deref(row.ProjectID)
+		if slices.Contains(excludedProjects, project) || scoped && !slices.Contains(projects, project) ||
+			project == "" && excludeOutside {
+			continue
+		}
+		var replan reviewReplanAudit
+		if json.Unmarshal(row.Value, &replan) == nil {
+			stopped = append(stopped, contract.DailySummaryStopped{
+				Title: dailySummaryCleanLine(replan.Task),
+				Reason: dailySummaryCleanLine("Review replan · " + firstString(replan.Theme, "repeated Fail rounds") +
+					" · " + replan.Level + " · " + replan.Change),
+			})
+		}
+	}
 	out.LostOrStopped = stopped
 
 	return out, nil

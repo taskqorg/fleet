@@ -624,6 +624,10 @@ func settleTask(q *Request, id, target string) (string, error) {
 
 func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 	id := t.ID
+	if deref(t.WaitReason) == awaitingReviewReplan {
+		return awaitingReviewReplan, nil
+	}
+
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
 	if err != nil || pending {
 		return "", err
@@ -966,6 +970,10 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if deref(task.WaitReason) == awaitingReviewReplan {
+		return false, nil
+	}
+
 	if err := withdrawUnsupportedAcceptanceOffers(q, id); err != nil {
 		return false, err
 	}
@@ -1642,19 +1650,19 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 type questionData struct {
 	TaskFailureTriage      *taskFailureTriage     `json:"taskFailureTriage,omitempty"`
 	ReviewConvergence      *reviewConvergenceData `json:"reviewConvergence,omitempty"`
-	BlockerBot             string             `json:"blockerBot,omitempty"`
-	BlockerDelivery        map[string]string  `json:"blockerDelivery,omitempty"`
-	UnansweredExecution    string             `json:"unansweredExecution,omitempty"`
-	Blocker                string             `json:"blocker,omitempty"`
-	SiteAccessKeys         []string           `json:"siteAccessKeys,omitempty"`
-	EarlierResult          bool               `json:"earlierResult"`
-	Idle                   bool               `json:"idle"`
-	StallEscalation        bool               `json:"stallEscalation,omitempty"`
-	TaskRecovery           string             `json:"taskRecovery,omitempty"`
-	ArtifactIds            []string           `json:"artifactIds"`
-	Delivery               *deliveryMergedPR  `json:"delivery,omitempty"`
-	FailedCheckExecutionID string             `json:"failedCheckExecutionId,omitempty"`
-	FailedCheckSummary     string             `json:"failedCheckSummary,omitempty"`
+	BlockerBot             string                 `json:"blockerBot,omitempty"`
+	BlockerDelivery        map[string]string      `json:"blockerDelivery,omitempty"`
+	UnansweredExecution    string                 `json:"unansweredExecution,omitempty"`
+	Blocker                string                 `json:"blocker,omitempty"`
+	SiteAccessKeys         []string               `json:"siteAccessKeys,omitempty"`
+	EarlierResult          bool                   `json:"earlierResult"`
+	Idle                   bool                   `json:"idle"`
+	StallEscalation        bool                   `json:"stallEscalation,omitempty"`
+	TaskRecovery           string                 `json:"taskRecovery,omitempty"`
+	ArtifactIds            []string               `json:"artifactIds"`
+	Delivery               *deliveryMergedPR      `json:"delivery,omitempty"`
+	FailedCheckExecutionID string                 `json:"failedCheckExecutionId,omitempty"`
+	FailedCheckSummary     string                 `json:"failedCheckSummary,omitempty"`
 }
 
 func sameDeliveryRef(a, b *deliveryMergedPR) bool {
@@ -2976,6 +2984,17 @@ func init() {
 		if err != nil {
 			return none, err
 		}
+		if p, replan, err := reviewReplanExecution(q); err != nil {
+			return none, err
+		} else if p.ID != "" {
+			if err := reviewReplanUpdate(q, t, r, p, replan); err != nil {
+				return none, err
+			}
+			return taskDetail(q, id)
+		} else if r.ReviewReplan != nil {
+			return none, fail(403, "Only the admitted replan execution may record a proposal")
+		}
+
 		if r.Action != nil {
 			trig := map[string]string{"pause": "pause", "resume": "resume", "cancel": "cancel", "fail": "operator_fail"}[*r.Action]
 			if trig == "" {
@@ -3013,7 +3032,7 @@ func init() {
 			name string
 			v    *string
 			to   **string
-		}{{"title", r.Title, &set.Title}, {"expectedOutcome", r.ExpectedOutcome, &set.ExpectedOutcome}, {"priority", r.Priority, &set.Priority}, {"resultDestination", r.ResultDestination, &set.ResultDestination}} {
+		}{{"title", r.Title, &set.Title}, {"expectedOutcome", r.ExpectedOutcome, &set.ExpectedOutcome}, {"priority", r.Priority, &set.Priority}, {"resultDestination", r.ResultDestination, &set.ResultDestination}, {"liveCheck", r.LiveCheck, &set.LiveCheck}} {
 			if f.v == nil {
 				continue
 			}
@@ -3028,7 +3047,13 @@ func init() {
 			}
 			*f.to = &v
 		}
-		if set.Title != nil || set.ExpectedOutcome != nil || set.Priority != nil || set.ResultDestination != nil {
+		if set.LiveCheck != nil {
+			*set.LiveCheck = strings.TrimSpace(*set.LiveCheck)
+			if registration := registeredLiveCheck(t); registration != nil && *set.LiveCheck != registration.Request.Criterion {
+				return none, fail(409, "The live check is bound to a registered installation.")
+			}
+		}
+		if set.Title != nil || set.ExpectedOutcome != nil || set.Priority != nil || set.ResultDestination != nil || set.LiveCheck != nil {
 			if err := q.db().TaskUpdateFields(q.ctx(), set); err != nil {
 				return none, err
 			}

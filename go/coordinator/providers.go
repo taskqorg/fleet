@@ -1090,6 +1090,18 @@ const providersJSON = `
     },
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "path": "^config/[a-z-]+\\.json$", "ref": "^[0-9a-f]{40}$"}
    },
+   "review_replan_document": {
+    "coordinatorRequires": "pull_get",
+    "serviceActor": "coordinator",
+    "method": "GET",
+    "path": "/repos/{owner}/{repo}/contents/{path}?ref={ref}",
+    "unit": "requests",
+    "idempotent": true,
+    "headers": {"Accept": "application/vnd.github.raw+json", "User-Agent": "fleet-gateway"},
+    "description": "Read a repository design document for a review replan at an exact commit.",
+    "inputSchema": {"type": "object", "required": ["owner", "repo", "path", "ref"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "path": {"type": "string"}, "ref": {"type": "string"}}},
+    "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "path": "^docs/([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.md$", "ref": "^[0-9a-f]{40}$"}
+   },
    "repos_search": {
     "method": "GET",
     "path": "/search/repositories?q={q}&per_page=50",
