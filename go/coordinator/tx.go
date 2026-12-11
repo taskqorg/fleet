@@ -57,7 +57,32 @@ func (s *Store) write(ctx context.Context, q *Request, locks []string, retry boo
 		}
 		return fn(q)
 	}
-	return s.run(ctx, q, true, locks, retry, fn)
+	if !retry {
+		return s.run(ctx, q, true, locks, false, fn)
+	}
+	var publications map[db.DeliveryTaskNewerChangeParams]deliveryPublication
+	run := func(wq *Request) error {
+		wq.deliveryPublications = publications
+		defer func() { wq.deliveryPublications = nil }()
+		return fn(wq)
+	}
+	for {
+		err := s.run(ctx, q, true, locks, retry, run)
+		var need *deliveryPublicationNeeded
+		if !errors.As(err, &need) {
+			return err
+		}
+		// The write rolled back, including any receipt and commit hooks. Read in
+		// the same caller's scope, with neither the GLOBAL lock nor a write checkout.
+		observed, err := s.readDeliveryPublication(ctx, q, need.params)
+		if err != nil {
+			return err
+		}
+		if publications == nil {
+			publications = make(map[db.DeliveryTaskNewerChangeParams]deliveryPublication)
+		}
+		publications[need.params] = observed
+	}
 }
 
 func (s *Store) appOf() *App {

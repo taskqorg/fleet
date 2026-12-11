@@ -41,6 +41,10 @@ Help, not block: the right path is the easy one, and rules exist only where a re
 
 ## Stored facts
 
+The Questions queue uses a content-only question list. Its detail view asks for a fresh eligibility observation for one question. Home, Conversations, Projects and session views retain eligibility for their current inline answer cards. The target for those cards is to read eligibility for just the question the person opens, with list responses carrying question content alone. Submission checks the current answer authority and action prerequisites in both stages. Daily summary and its overflow share the same owner-action filter and ordering.
+
+Periodic passes use a separate PostgreSQL read pool. The inbox browser operations have a 20-second per-request deadline that covers pool admission and the read itself. The change stream keeps its own connection lifetime. The focus control reads the count of questions and runs needing attention outside the focus from `nav_counts.outside`.
+
 A list that a screen rereads reads stored facts, not a recount:
 
 - `session_summary` (migration 116) holds a session's state, activity, run count and open questions. Triggers on execution, message, event, question and session keep it in the same transaction as those writes. A row is visible when its session is. It is a table of its own, so a session or thread redesign can re-key it.

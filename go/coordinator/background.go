@@ -19,6 +19,7 @@ import (
 )
 
 type bgTrackerKey struct{}
+type backgroundReadKey struct{}
 
 // bgTracker coordinates graceful shutdown of background goroutines without racing WaitGroup.Add against Wait.
 type bgTracker struct {
@@ -202,6 +203,7 @@ func observePassItems(ctx context.Context, a *App, name string, failures []strin
 // the ticker started; a tick that finds a wake pending counts as woken. d <= 0 leaves only wakes and runNow; with no
 // wake as well the pass is off. nextDelay can adjust the next timer after a pass, keeping d as the normal period.
 func everyWake(ctx context.Context, name string, d time.Duration, wake <-chan struct{}, runNow bool, fn func(ctx context.Context, woken bool) error, nextDelay ...func() time.Duration) {
+	ctx = context.WithValue(ctx, backgroundReadKey{}, true)
 	if d <= 0 && wake == nil {
 		return
 	}
@@ -302,6 +304,7 @@ func coalesced[T any](name string, fn func(context.Context, T) error, modes ...c
 			}
 			bg = sc.bg
 		}
+		ctx = context.WithValue(ctx, backgroundReadKey{}, true)
 		if running {
 			queued = true
 			return

@@ -1760,6 +1760,12 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 	if err != nil {
 		return "", err
 	}
+	return questionEligibility(q, row, blocked)
+}
+
+// With no blocked-answer output, only action visibility matters. Blocked choices can
+// change an eligible decision to rework-only, which remains visible in the daily summary.
+func questionEligibility(q *Request, row db.Question, blocked *[]string) (string, error) {
 	if row.State != db.QuestionStateOpen {
 		return "read-only", nil
 	}
@@ -1807,7 +1813,7 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 	if err != nil {
 		return "", err
 	}
-	if design != nil {
+	if design != nil && blocked != nil {
 		err = checkDesignEvidence(q, row, design, false)
 	}
 	if row.Kind == db.QuestionKindAcceptance {
@@ -1824,6 +1830,9 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 	}
 	if err != nil {
 		return "", err
+	}
+	if blocked == nil {
+		return "eligible", nil
 	}
 	if budget, err := budgetAskOf(recOf(row.Data)["budgetAsk"]); err != nil {
 		return "", err
@@ -2221,12 +2230,13 @@ func rawJSON(b []byte) json.RawMessage {
 
 // questionsList: projects keeps those projects only, exclude leaves those out ('-' is no project in both; OR-34).
 func questionsList(q *Request, taskID, botID, state, kind string, projects, exclude []string, limit *int64) ([]contract.QuestionRow, error) {
-	return questionRows(q, db.TaskQuestionsParams{TaskID: strPtr(taskID), BotID: strPtr(botID), State: strPtr(state), Kind: strPtr(kind), Lim: limit}, projects, exclude)
+	return questionRows(q, db.TaskQuestionsParams{TaskID: strPtr(taskID), BotID: strPtr(botID), State: strPtr(state), Kind: strPtr(kind), Lim: limit}, projects, exclude, true)
 }
 
-func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []string) ([]contract.QuestionRow, error) {
+func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []string, includeEligibility bool) ([]contract.QuestionRow, error) {
 	p.Projects, p.ProjectsNull = projectSplit(projects)
 	p.Excluded, p.ExcludeNull = projectSplit(exclude)
+	p.IncludeEligibility = includeEligibility
 	rs, err := q.db().TaskQuestions(q.ctx(), p)
 	if err != nil {
 		return nil, err
@@ -2268,10 +2278,12 @@ func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []stri
 		if receipt, ok := receipts[r.ID]; ok {
 			row.AnswerDelivery = ptr(answerDelivery(receipt))
 		}
-		if r.RetiredRecoveryOffer {
-			row.AnswerEligibility = ptr("unavailable")
-		} else if row.State == "open" {
-			row.AnswerEligibility = observeQuestionEligibility(q, row.Id, &row.BlockedAnswers)
+		if includeEligibility {
+			if r.RetiredRecoveryOffer {
+				row.AnswerEligibility = ptr("unavailable")
+			} else if row.State == "open" {
+				row.AnswerEligibility = observeQuestionEligibility(q, row.Id, &row.BlockedAnswers)
+			}
 		}
 		out = append(out, row)
 	}
@@ -3323,6 +3335,13 @@ func init() {
 		return taskDetail(q, id)
 	})
 	op("questions_list", func(q *Request, r *contract.QuestionsListRequest) (contract.QuestionsListReply, error) {
+		mode := "list"
+		if r.QuestionId != nil && (r.OwnerOnly == nil || !*r.OwnerOnly) {
+			mode = "single"
+		}
+		includeEligibility := r.IncludeEligibility == nil || *r.IncludeEligibility
+		obs.From(q.ctx()).Set("fleet.questions.read", mode)
+		obs.From(q.ctx()).Set("fleet.questions.include_eligibility", strconv.FormatBool(includeEligibility))
 		if err := excludeCheck(r.ExcludeProjectIds); err != nil {
 			return contract.QuestionsListReply{}, err
 		}
@@ -3340,7 +3359,7 @@ func init() {
 			if len(ids) == 0 {
 				return contract.QuestionsListReply{Questions: []contract.QuestionRow{}}, nil
 			}
-			qs, err := questionRows(q, db.TaskQuestionsParams{State: ptr("open"), PeopleOnly: true}, r.ProjectIds, r.ExcludeProjectIds)
+			qs, err := questionRows(q, db.TaskQuestionsParams{State: ptr("open"), PeopleOnly: true}, r.ProjectIds, r.ExcludeProjectIds, includeEligibility)
 			if err != nil {
 				return contract.QuestionsListReply{}, err
 			}
@@ -3357,7 +3376,7 @@ func init() {
 			return contract.QuestionsListReply{Questions: out}, nil
 		}
 		qs, err := questionRows(q, db.TaskQuestionsParams{ID: r.QuestionId, TaskID: strPtr(deref(r.TaskId)), BotID: strPtr(deref(r.BotId)), State: strPtr(deref(r.State)), Kind: strPtr(deref(r.Kind)), Lim: r.Limit,
-			PeopleOnly: r.ForPeople != nil && *r.ForPeople, IncludeFailureTriage: r.IncludeFailureTriage != nil && *r.IncludeFailureTriage}, r.ProjectIds, r.ExcludeProjectIds)
+			PeopleOnly: r.ForPeople != nil && *r.ForPeople, IncludeFailureTriage: r.IncludeFailureTriage != nil && *r.IncludeFailureTriage}, r.ProjectIds, r.ExcludeProjectIds, includeEligibility)
 		return contract.QuestionsListReply{Questions: qs}, err
 	})
 	// Withdrawals preserve the actor and reason and schedule normal task settlement.
@@ -3509,7 +3528,7 @@ func init() {
 // questionRow: one question row as its contract type (404 when the row is not in the caller's scope); taskID, when set,
 // must be its task.
 func questionRow(q *Request, taskID, id string) (contract.QuestionRow, error) {
-	rs, err := questionRows(q, db.TaskQuestionsParams{ID: &id, TaskID: strPtr(taskID)}, nil, nil)
+	rs, err := questionRows(q, db.TaskQuestionsParams{ID: &id, TaskID: strPtr(taskID)}, nil, nil, true)
 	if err != nil {
 		return contract.QuestionRow{}, err
 	}
@@ -3541,7 +3560,7 @@ func rawAny(m json.RawMessage) any {
 
 // findQuestion: the question id of the task as its row, nil when it is not one.
 func findQuestion(q *Request, taskID, id string) (any, error) {
-	rs, err := questionRows(q, db.TaskQuestionsParams{ID: &id, TaskID: strPtr(taskID)}, nil, nil)
+	rs, err := questionRows(q, db.TaskQuestionsParams{ID: &id, TaskID: strPtr(taskID)}, nil, nil, true)
 	if err != nil || len(rs) == 0 {
 		return nil, err
 	}

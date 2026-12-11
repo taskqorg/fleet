@@ -363,18 +363,7 @@ func (q *Queries) DailySummaryLostOrStoppedTasks(ctx context.Context, arg DailyS
 }
 
 const dailySummaryOpenQuestions = `-- name: DailySummaryOpenQuestions :many
-SELECT
-  q.id::text AS id,
-  coalesce(q.code, '')::text AS code,
-  q.kind::text AS kind,
-  q.class,
-  q.project_id,
-  q.text::text AS text,
-  q.options,
-  q.data,
-  q.asked_at,
-  coalesce(q.addressed_to, '')::text AS addressed_to,
-  coalesce(q.cause, '')::text AS cause
+SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.text, q.options, q.asked_by, q.asked_at, q.answer, q.answered_by, q.answered_at, q.state, q.updated_at, q.data, q.seq, q.cause, q.addressed_to, q.request_id, q.code, q.tombstoned_at, q.class
 FROM question q
 WHERE q.state = 'open' AND q.class IN ('owner_action', 'owner_decision')
   AND q.tombstoned_at IS NULL
@@ -395,22 +384,8 @@ type DailySummaryOpenQuestionsParams struct {
 	ExcludeOutside bool
 }
 
-type DailySummaryOpenQuestionsRow struct {
-	ID          string
-	Code        string
-	Kind        string
-	Class       string
-	ProjectID   *string
-	Text        string
-	Options     []byte
-	Data        []byte
-	AskedAt     time.Time
-	AddressedTo string
-	Cause       string
-}
-
 // Open questions addressed to the owner or unaddressed for people, oldest first, in visible non-ignored projects.
-func (q *Queries) DailySummaryOpenQuestions(ctx context.Context, arg DailySummaryOpenQuestionsParams) ([]DailySummaryOpenQuestionsRow, error) {
+func (q *Queries) DailySummaryOpenQuestions(ctx context.Context, arg DailySummaryOpenQuestionsParams) ([]Question, error) {
 	rows, err := q.db.Query(ctx, dailySummaryOpenQuestions,
 		arg.OwnerEmail,
 		arg.Scoped,
@@ -423,21 +398,33 @@ func (q *Queries) DailySummaryOpenQuestions(ctx context.Context, arg DailySummar
 		return nil, err
 	}
 	defer rows.Close()
-	var items []DailySummaryOpenQuestionsRow
+	var items []Question
 	for rows.Next() {
-		var i DailySummaryOpenQuestionsRow
+		var i Question
 		if err := rows.Scan(
 			&i.ID,
-			&i.Code,
 			&i.Kind,
-			&i.Class,
 			&i.ProjectID,
+			&i.TaskID,
+			&i.ExecutionID,
+			&i.SessionID,
 			&i.Text,
 			&i.Options,
-			&i.Data,
+			&i.AskedBy,
 			&i.AskedAt,
-			&i.AddressedTo,
+			&i.Answer,
+			&i.AnsweredBy,
+			&i.AnsweredAt,
+			&i.State,
+			&i.UpdatedAt,
+			&i.Data,
+			&i.Seq,
 			&i.Cause,
+			&i.AddressedTo,
+			&i.RequestID,
+			&i.Code,
+			&i.TombstonedAt,
+			&i.Class,
 		); err != nil {
 			return nil, err
 		}

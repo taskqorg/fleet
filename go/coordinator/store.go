@@ -28,6 +28,7 @@ import (
 type Store struct {
 	pool           *pgxpool.Pool
 	readPool       *pgxpool.Pool
+	backgroundPool *pgxpool.Pool
 	app            *App
 	authMu         sync.Mutex
 	authWrites     int
@@ -525,7 +526,7 @@ func openStore(ctx context.Context, url string) (*Store, error) {
 	// JIT compiles a plan to machine code when its estimated cost is high. Coordinator statements are short indexed
 	// lookups whose estimates can still be large (FORCE RLS filters, LIMIT over big tables): measured on 1m-history data,
 	// the processor's candidate selection ran in 1.2 ms and then spent 124 ms compiling, on every call. Off for every
-	// connection of both Store pools; heavy analytics belong to ClickHouse.
+	// connection of all Store pools; heavy analytics belong to ClickHouse.
 	// Appended, so options given in the connection URL still apply.
 	cfg.ConnConfig.RuntimeParams["options"] = strings.TrimSpace(cfg.ConnConfig.RuntimeParams["options"] + " -c fleet.project_ids=* -c jit=off")
 	cfg.ConnConfig.RuntimeParams["statement_timeout"] = dbTimeoutMillis("FLEET_DB_STATEMENT_TIMEOUT_MS", 120000)
@@ -543,13 +544,25 @@ func openStore(ctx context.Context, url string) (*Store, error) {
 		p.Close()
 		return nil, err
 	}
+	backgroundCfg := readCfg.Copy()
+	backgroundCfg.MaxConns = 4
+	backgroundCfg.ConnConfig.Tracer = &dbPoolTracer{name: "background-read", timeout: acquireTimeout}
+	background, err := pgxpool.NewWithConfig(ctx, backgroundCfg)
+	if err != nil {
+		r.Close()
+		p.Close()
+		return nil, err
+	}
 	observerCfg := readCfg.ConnConfig.Copy()
 	observerCfg.Tracer = nil
 	observerCfg.RuntimeParams["statement_timeout"] = strconv.FormatInt(executionLockSampleTimeout.Milliseconds(), 10)
-	return &Store{pool: p, readPool: r, lockObserver: executionLockObserver{config: observerCfg}}, nil
+	return &Store{pool: p, readPool: r, backgroundPool: background, lockObserver: executionLockObserver{config: observerCfg}}, nil
 }
 
 func (s *Store) Close() {
+	if s.backgroundPool != nil {
+		s.backgroundPool.Close()
+	}
 	if s.readPool != nil {
 		s.readPool.Close()
 	}
@@ -652,14 +665,20 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 	pool := s.pool
 	if !write && s.readPool != nil {
 		pool = s.readPool
+		if s.backgroundPool != nil && ctx.Value(backgroundReadKey{}) == true {
+			pool = s.backgroundPool
+		}
 	}
 	ctx, deliveryDB := deliverySpan(ctx, "db")
 	_, begin := deliverySpan(ctx, "db-begin")
 	// BeginTxFunc enters its callback only after the pool returns a connection
 	// and PostgreSQL acknowledges BEGIN.
-	if pool == s.readPool {
+	switch pool {
+	case s.backgroundPool:
+		begin.Set("fleet.pool", "background-read")
+	case s.readPool:
 		begin.Set("fleet.pool", "read")
-	} else {
+	default:
 		begin.Set("fleet.pool", "write")
 	}
 	var admissionStart, workEnd time.Time

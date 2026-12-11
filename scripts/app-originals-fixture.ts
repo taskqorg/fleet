@@ -38,7 +38,7 @@ const shared = [
   response('boot', {}, { person: 'known', me, settings, cursor: 0 }, true),
   response('me', {}, me),
   response('person_settings_get', {}, settings),
-  response('nav_counts', {}, { focused: false, sections: {} }),
+  response('nav_counts', {}, { focused: false, outside: 0, sections: {} }),
   response('project_list', {}, { projects: [{ id: project, code: 'TST', name: 'Synthetic project' }] }),
   response('projects_view', {}, { catalogue: [], lines: [], delivery: [], waiting: [], waitingTotal: 0 }),
   response('changes_since', {}, changes),

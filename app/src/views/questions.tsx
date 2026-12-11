@@ -35,8 +35,8 @@ function QuestionQueue(props: { detail?: string }) {
   const [text, setText] = useSearchBox(query, value => change('q', value));
   const read = useOp('questions_list', () => prefsRead.value
     ? questionClass() === 'only-you'
-      ? { ...scopeIds(false), state: 'open', ownerOnly: true }
-      : { ...scopeIds(), state: 'open', forPeople: true, includeFailureTriage: true }
+      ? { ...scopeIds(false), state: 'open', ownerOnly: true, includeEligibility: false }
+      : { ...scopeIds(), state: 'open', forPeople: true, includeFailureTriage: true, includeEligibility: false }
     : null);
   markContent('/questions', read, () => read.status !== 403);
   const all = createMemo(() => {
@@ -86,7 +86,7 @@ function QuestionDetail(props: { id: string }) {
     if (resolved.status === 403 || resolved.status === 404) return undefined;
     return resolved.data?.type === 'Q' ? resolved.data.id : undefined;
   };
-  const read = useOp('questions_list', () => id() ? { questionId: id()! } : null);
+  const read = useOp('questions_list', () => id() ? { questionId: id()!, includeEligibility: true } : null);
   const answers = useAnswers(read.reload);
   const q = createMemo(() => id() && read.status !== 403 && read.status !== 404 ? read.data?.questions[0] : undefined);
   const eligibility = () => decisionEligibility(read, q()?.answerEligibility);

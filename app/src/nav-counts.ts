@@ -17,7 +17,7 @@ const lastRead = cell<Read | null>(null);
 const TONES: Record<string, Tone> = { questions: 'attention', hosts: 'attention' };
 
 /** Each section's counter by section id, none while unread; ready: access is open and the person's settings are read. */
-export function useNavCounts(ready: MaybeAccessor<boolean>): Accessor<Record<string, NavCount>> {
+export function useNavCounts(ready: MaybeAccessor<boolean>): { sections: Accessor<Record<string, NavCount>>; outside: Accessor<number> } {
   // The server names nav_counts in every change that can move a count, this person's settings (focus, ignored projects,
   // counter views) included: reread via setting-change SSE at most once per 5 s, and every 30 s for hosts,
   // whose liveness moves without a change row.
@@ -26,13 +26,14 @@ export function useNavCounts(ready: MaybeAccessor<boolean>): Accessor<Record<str
   // next person never sees them.
   const read = createMemo(() => (readValue(ready) ? doc.data : null));
   createEffect(() => read(), r => { lastRead.value = r; });
-  return createMemo(() => {
+  const sections = createMemo(() => {
     const r = read();
     if (!r) return {};
     return Object.fromEntries(Object.entries(r.sections).map(([id, c]) => [id, {
       n: c.inFocus, outside: c.split ? c.outside : undefined, tone: TONES[id] ?? 'neutral', label: c.label,
     }]));
   });
+  return { sections, outside: () => read()?.outside ?? 0 };
 }
 
 /**

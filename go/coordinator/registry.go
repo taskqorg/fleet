@@ -273,11 +273,14 @@ func onStart(fn func(ctx context.Context, a *App)) { starters = append(starters,
 
 // runningApp is set before any starter runs: a starter's ticker goroutine may read it while later starters run.
 func startAll(ctx context.Context, a *App) {
+	ctx = context.WithValue(ctx, backgroundReadKey{}, true)
 	runningApp = a
 	for _, fn := range starters {
 		fn(ctx, a)
 	}
 }
+
+var errInboxReadDeadline = errors.New("inbox read deadline exceeded")
 
 // registered builds the mux of every registered route, with the /api/ops dispatcher when any operation exists.
 func (a *App) registered() *http.ServeMux {
@@ -305,7 +308,9 @@ func (a *App) registered() *http.ServeMux {
 		register("POST /api/ops/{name}", func(w http.ResponseWriter, hr *http.Request) {
 			name := hr.PathValue("name")
 			if inboxReadTiming(name) {
-				hr = hr.WithContext(withDBPoolOperation(hr.Context(), name))
+				ctx, cancel := context.WithTimeoutCause(withDBPoolOperation(hr.Context(), name), 20*time.Second, errInboxReadDeadline)
+				defer cancel()
+				hr = hr.WithContext(ctx)
 			}
 			w, hr = withPhases(w, hr) // Server-Timing: the operation's marked phases (server_timing.go)
 			a.serve(w, hr, txNone, func(q *Request) (any, error) { return a.runOp(q, name, q.body, nil) })
@@ -403,6 +408,9 @@ func (a *App) serve(w http.ResponseWriter, hr *http.Request, kind int, h handler
 		if err == nil && kind == txWrite {
 			a.wakeDispatch()
 		}
+	}
+	if errors.Is(context.Cause(hr.Context()), errInboxReadDeadline) {
+		err = fail(http.StatusGatewayTimeout, "Read timed out")
 	}
 	flushOK := true
 	if err == nil {
