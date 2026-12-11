@@ -247,7 +247,11 @@ func githubRead(ctx context.Context, a *App, project, tool string, args map[stri
 // githubReadKeyed: through the connection only, never the public fallback: the delivery history makes hundreds of
 // reads, which must not spend the shared keyless budget. A tool the connection does not grant fails with the
 // gateway's error (unknown-tool: connections_set_tools).
-func githubReadKeyed(ctx context.Context, a *App, project, tool string, args map[string]string) (_ []byte, err error) {
+func githubReadKeyed(ctx context.Context, a *App, project, tool string, args map[string]string) ([]byte, error) {
+	return readGitHubKeyed(ctx, a, project, tool, args, 30*time.Second)
+}
+
+func readGitHubKeyed(ctx context.Context, a *App, project, tool string, args map[string]string, ttl time.Duration) (_ []byte, err error) {
 	ctx, span := deliverySpan(ctx, "forge-read")
 	defer func() { span.End(err) }()
 	var connection string
@@ -265,11 +269,11 @@ func githubReadKeyed(ctx context.Context, a *App, project, tool string, args map
 	if err != nil {
 		return nil, err
 	}
-	if tool == "delivery_required_branch" {
-		// Resolve the moving branch at the time of the review growth calculation.
+	if ttl == 0 || tool == "delivery_required_branch" {
+		// Resolve a moving ref at observation time.
 		return readForgeGateway(ctx, a, "github", connection, project, tool, args)
 	}
-	return githubOnce(ctx, "key "+connection+" "+project+" "+path, 30*time.Second, func() ([]byte, error) {
+	return githubOnce(ctx, "key "+connection+" "+project+" "+path, ttl, func() ([]byte, error) {
 		return readForgeGateway(ctx, a, "github", connection, project, tool, args)
 	}, func(err error) bool { return err == nil })
 }

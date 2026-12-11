@@ -19,6 +19,7 @@ SELECT
   COALESCE(NULLIF(w.review_head, ''), NULLIF(s.payload->>'reviewHead', ''), '')::text AS review_head,
   COALESCE(w.verdict, '')::text AS verdict,
   COALESCE(w.verdict_summary, '')::text AS verdict_summary,
+  COALESCE((s.payload->'reviewRecovery')::text, 'null')::text AS review_recovery,
   COALESCE(
     NULLIF(w.artifact_id, ''),
     (SELECT a.id FROM artifact a
@@ -28,6 +29,11 @@ SELECT
     ''
   )::text AS artifact_id,
   (e.state = 'succeeded')::bool AS completed,
+  COALESCE(
+    CASE WHEN e.data->>'createdAt' ~ '^[0-9]{13}$' THEN to_timestamp((e.data->>'createdAt')::double precision / 1000) END,
+    s.created_at,
+    '1970-01-01T00:00:00Z'::timestamptz
+  ) AS requested_at,
   COALESCE(e.ended_at, w.delivered_at, e.started_at, e.updated_at) AS finished_at,
   EXISTS (
     SELECT 1 FROM artifact a
@@ -41,6 +47,7 @@ WHERE e.tombstoned_at IS NULL
   AND s.tombstoned_at IS NULL
   AND e.kind = 'agent_run'
   AND e.state IN ('succeeded', 'failed', 'cancelled')
+  AND e.observation = 'confirmed'
   AND (
     w.execution_id IS NOT NULL
     OR (s.payload->'branch' = 'false'::jsonb
@@ -52,7 +59,7 @@ WHERE e.tombstoned_at IS NULL
     OR s.subject = 'task:' || sqlc.arg(task_id)::text
     OR s.created_by_session_id IN (SELECT id FROM task_sessions)
     OR s.created_by_execution_id IN (SELECT id FROM task_execs)
-    OR s.payload->>'pipelineRunId' IN (SELECT id FROM task_pipeline_runs)
+    OR s.pipeline_run_id IN (SELECT id FROM task_pipeline_runs)
   )
 ORDER BY COALESCE(e.ended_at, w.delivered_at, e.started_at, e.updated_at) ASC, e.id ASC;
 
@@ -145,25 +152,60 @@ SELECT
   COALESCE(a.value->>'provider', '')::text AS provider,
   COALESCE(a.value->>'host', '')::text AS host,
   COALESCE(a.value->>'repo', '')::text AS repo,
-  COALESCE((a.value->>'number')::bigint, 0)::bigint AS number,
+  (CASE WHEN a.value->>'number' ~ '^[0-9]{1,18}$' THEN (a.value->>'number')::bigint ELSE 0 END)::bigint AS number,
   COALESCE(a.value->>'branch', '')::text AS branch,
   COALESCE(NULLIF(a.value->>'baseBranch', ''), 'main')::text AS base_branch,
   COALESCE(a.value->>'headSha', '')::text AS head_sha,
   COALESCE(a.value->>'url', '')::text AS url,
   COALESCE(a.value->>'state', '')::text AS state,
-  COALESCE(a.value->>'sourceExecutionId', '')::text AS source_execution_id
+  COALESCE(a.value->>'sourceExecutionId', '')::text AS source_execution_id,
+  a.at AS published_at
 FROM audit_log a
 WHERE a.target LIKE 'publishing:%'
   AND a.field IN ('publish_draft', 'republish_draft')
   AND COALESCE(a.value->>'outcome', 'completed') = 'completed'
   AND COALESCE(a.value->>'error', '') = ''
-  AND COALESCE((a.value->>'number')::bigint, 0) > 0
+  AND (CASE WHEN a.value->>'number' ~ '^[0-9]{1,18}$' THEN (a.value->>'number')::bigint ELSE 0 END) > 0
   AND (
     a.value->>'sourceExecutionId' IN (SELECT id FROM task_execs)
     OR a.value->>'executionId' IN (SELECT id FROM task_execs)
   )
 ORDER BY a.at DESC, a.seq DESC
 LIMIT 1;
+
+-- name: TaskReviewPublishedChanges :many
+WITH task_sessions AS (
+  SELECT id FROM session WHERE task_id = sqlc.arg(task_id)::text AND tombstoned_at IS NULL
+),
+task_execs AS (
+  SELECT id FROM execution WHERE tombstoned_at IS NULL AND (
+    task_id = sqlc.arg(task_id)::text
+    OR session_id IN (SELECT id FROM task_sessions)
+  )
+)
+SELECT
+  COALESCE(a.value->>'provider', '')::text AS provider,
+  COALESCE(a.value->>'host', '')::text AS host,
+  COALESCE(a.value->>'repo', '')::text AS repo,
+  (CASE WHEN a.value->>'number' ~ '^[0-9]{1,18}$' THEN (a.value->>'number')::bigint ELSE 0 END)::bigint AS number,
+  COALESCE(a.value->>'branch', '')::text AS branch,
+  COALESCE(NULLIF(a.value->>'baseBranch', ''), 'main')::text AS base_branch,
+  COALESCE(a.value->>'headSha', '')::text AS head_sha,
+  COALESCE(a.value->>'url', '')::text AS url,
+  COALESCE(a.value->>'state', '')::text AS state,
+  COALESCE(a.value->>'sourceExecutionId', '')::text AS source_execution_id,
+  a.at AS published_at
+FROM audit_log a
+WHERE a.target LIKE 'publishing:%'
+  AND a.field IN ('publish_draft', 'republish_draft')
+  AND COALESCE(a.value->>'outcome', 'completed') = 'completed'
+  AND COALESCE(a.value->>'error', '') = ''
+  AND (CASE WHEN a.value->>'number' ~ '^[0-9]{1,18}$' THEN (a.value->>'number')::bigint ELSE 0 END) > 0
+  AND (
+    a.value->>'sourceExecutionId' IN (SELECT id FROM task_execs)
+    OR a.value->>'executionId' IN (SELECT id FROM task_execs)
+  )
+ORDER BY a.at ASC, a.seq ASC;
 
 -- name: TaskActiveWriterExecution :one
 SELECT e.id, e.session_id
@@ -179,3 +221,74 @@ WHERE e.tombstoned_at IS NULL
   AND COALESCE(s.payload->>'preset', '') <> 'review'
 ORDER BY e.seq DESC, e.id DESC
 LIMIT 1;
+
+-- name: TaskLastWriterExecution :one
+SELECT e.id, e.session_id
+FROM execution e
+JOIN session s ON s.id = e.session_id
+WHERE e.tombstoned_at IS NULL
+  AND s.tombstoned_at IS NULL
+  AND e.kind = 'agent_run'
+  AND e.state IN ('succeeded', 'failed', 'cancelled') AND e.observation = 'confirmed' AND e.ended_at IS NOT NULL
+  AND (e.task_id = sqlc.arg(task_id)::text OR s.task_id = sqlc.arg(task_id)::text)
+  AND COALESCE(s.payload->>'branch', 'true') <> 'false'
+  AND COALESCE(s.payload->>'role', '') <> 'reviewer'
+  AND COALESCE(s.payload->>'preset', '') <> 'review'
+ORDER BY e.seq DESC, e.id DESC
+LIMIT 1;
+
+-- name: TaskReviewLatestRefusal :one
+SELECT value FROM audit_log
+WHERE target = 'task:' || sqlc.arg(task_id)::text AND field = 'review-not-converging'
+  AND value->>'action' = 'replan_pending'
+ORDER BY seq DESC LIMIT 1;
+
+-- name: TaskReviewOwnerAnswers :many
+SELECT q.text, COALESCE(q.answer,'')::text AS answer, COALESCE(q.answered_by, '')::text AS answered_by
+FROM question q
+LEFT JOIN execution e ON q.answered_by = 'execution:' || e.id
+WHERE q.task_id = sqlc.arg(task_id)::text AND q.state = 'answered' AND q.tombstoned_at IS NULL
+  AND q.answered_by IS NOT NULL
+  AND (lower(q.addressed_to) = lower(sqlc.arg(owner_email)::text)
+    OR lower(q.answered_by) = lower(sqlc.arg(owner_email)::text)
+    OR lower(e.directed_by) = lower(sqlc.arg(owner_email)::text))
+ORDER BY q.seq;
+
+-- name: TaskReviewReplanProblem :one
+SELECT * FROM problem WHERE cause = 'review-nonconvergent:' || sqlc.arg(task_id)::text AND tombstoned_at IS NULL
+ORDER BY seq DESC LIMIT 1;
+
+-- name: TaskReviewReplanChanges :many
+SELECT a.project_id, a.value, a.at, ''::text AS pending_task FROM audit_log a
+WHERE a.field = 'review-replan' AND a.at >= sqlc.arg(window_start) AND a.at < sqlc.arg(window_end)
+UNION ALL
+SELECT p.project_id, p.data, q.asked_at, COALESCE(t.code, t.id)::text
+FROM problem p
+JOIN question q ON q.id=p.question_id
+JOIN task t ON t.id=q.task_id
+WHERE p.source='review-convergence' AND p.tombstoned_at IS NULL AND p.closed_at IS NULL
+  AND q.tombstoned_at IS NULL AND q.state='open'
+  AND q.asked_at >= sqlc.arg(window_start) AND q.asked_at < sqlc.arg(window_end)
+ORDER BY at DESC;
+
+
+-- name: TaskReviewReplanByClose :one
+SELECT * FROM problem WHERE source = 'review-convergence' AND tombstoned_at IS NULL
+ AND data->'change'->>'closeRequestId' = sqlc.arg(request_id)::text
+ORDER BY seq DESC LIMIT 1;
+
+-- name: TaskReviewReplanSpend :one
+SELECT jsonb_build_object('value', cost_value, 'currency', cost_currency, 'basis', cost_basis,
+ 'groups', payload, 'unpricedCalls', cost_unpriced)
+FROM execution_spend WHERE execution_id = sqlc.arg(execution_id)::text AND tombstoned_at IS NULL
+ AND NOT stale;
+
+
+-- name: TaskReviewReplanActiveWork :one
+-- Queued messages stay attached to their conversations while existing executions stop.
+SELECT EXISTS (
+ SELECT 1 FROM execution e LEFT JOIN session s ON s.id=e.session_id
+ WHERE e.tombstoned_at IS NULL AND e.kind IN ('agent_run','pipeline_run')
+ AND e.state IN ('preparing','running','waiting') AND NOT (e.data ? 'receiptHistoryOnly')
+ AND (e.task_id = sqlc.arg(task_id) OR s.task_id = sqlc.arg(task_id))
+)::boolean;

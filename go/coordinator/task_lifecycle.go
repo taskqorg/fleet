@@ -316,7 +316,11 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 	case "reply":
 		disposition, due, err = deliverTaskReply(q, now, w)
 	case "task":
+		q.reviewReplanWake = c
 		disposition, due, err = decideTaskAction(q, now, w)
+		if c.Call != nil {
+			return err
+		}
 		if err == nil && due.IsZero() && disposition != "" && disposition != "operator pause" {
 			err = clearSupersededTaskRecovery(q, w.SourceID)
 		}
@@ -585,6 +589,14 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	}
 	if t.HeldBy != nil {
 		return "task held", deadlineWake, nil
+	}
+	if deref(t.WaitReason) == awaitingReviewReplan {
+		return reviewReplanStep(q, t, now)
+	}
+	if deref(t.WaitReason) == "question" && q.reviewReplanWake != nil {
+		if handled, err := reviewReplanPublishStep(q, t); handled || err != nil {
+			return "review replan publishing decision", time.Time{}, err
+		}
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &t.ID})
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
