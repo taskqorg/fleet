@@ -521,7 +521,7 @@ func TestReviewReplanInputsAndOutcomeBoundaries(t *testing.T) {
 	if themes := designThemeClauses(indentedFence); len(themes) != 0 {
 		t.Fatalf("an indented example fence introduced findings: %v", themes)
 	}
-	text := "https://github.com/taskqorg/fleet/blob/main/docs/designs/fleet-delivery-pipeline.md#review-rounds-are-bounded docs/contracts/task-lifecycle.md https://github.com/other/spec/blob/revised/docs/contracts/task-lifecycle.md"
+	text := "https://github.com/taskqorg/fleet/blob/main/docs/designs/fleet-delivery-pipeline.md#review-rounds-are-bounded docs/contracts/task-lifecycle.md //github.com/other/spec/blob/revised/docs/contracts/task-lifecycle.md"
 	want := []replanDesignReference{
 		{Path: "docs/designs/fleet-delivery-pipeline.md", Host: "github.com", Repository: "taskqorg/fleet", Revision: "main", Linked: true},
 		{Path: "docs/contracts/task-lifecycle.md"},
@@ -538,7 +538,8 @@ func TestReviewReplanInputsAndOutcomeBoundaries(t *testing.T) {
 	const old = "Expected outcome:\nKeep the receipt.\n\nAcceptance checks:\nCheck the route."
 	const dropped = "Expected outcome:\n\nOut list:\nKeep the receipt."
 	const bold = "Expected outcome:\n\n**Out list:**\nKeep the receipt."
-	if !droppedReviewOutcome(old, dropped) || !droppedReviewOutcome(old, bold) || droppedReviewOutcome(old, strings.ReplaceAll(old, "Check the route.", "Check the receipt.")) {
+	const nested = "Expected outcome:\n\n# Out list\nDeferred paths\n--------------\nKeep the receipt."
+	if !droppedReviewOutcome(old, dropped) || !droppedReviewOutcome(old, bold) || !droppedReviewOutcome(old, nested) || droppedReviewOutcome(old, strings.ReplaceAll(old, "Check the route.", "Check the receipt.")) {
 		t.Fatal("replan must preserve outcome lines in the outcome scope and allow changing acceptance checks")
 	}
 }
@@ -579,8 +580,11 @@ func TestReviewReplanPublishChoiceKeepsQuestionOpenOnMovedHead(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM question WHERE task_id=$1 AND state='open'`, taskID).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	e.opInto(t, "question_answer", doc{"questionId": id, "answer": strings.TrimSpace(reviewConvergencePublishPrefix)},
-		e.ownerHeaders(), &contract.QuestionAnswerReply{})
+	status, _ := e.callJSON(t, "POST", "/api/ops/question_answer",
+		doc{"questionId": id, "answer": strings.TrimSpace(reviewConvergencePublishPrefix)}, e.ownerHeaders())
+	if status != 409 {
+		t.Fatalf("an unverified choice must leave the card actionable: status=%d", status)
+	}
 
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		task, err := taskLoad(q, taskID)
@@ -615,7 +619,7 @@ func TestReviewReplanPublishChoiceKeepsQuestionOpenOnMovedHead(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	status, _ := e.callJSON(t, "POST", "/api/ops/question_answer", doc{
+	status, _ = e.callJSON(t, "POST", "/api/ops/question_answer", doc{
 		"questionId": id, "answer": strings.TrimSpace(reviewConvergencePublishPrefix),
 	}, e.ownerHeaders())
 	if status != 409 {

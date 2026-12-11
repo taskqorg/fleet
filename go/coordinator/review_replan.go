@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -506,32 +507,34 @@ func droppedReviewOutcome(old, next string) bool {
 
 func reviewOutcomeLines(text string) []string {
 	var lines []string
-	amendable := false
+	amendable, sectionDepth := false, 0
 	rows := strings.Split(text, "\n")
 	for i, raw := range rows {
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
 		}
+		depth := len(line) - len(strings.TrimLeft(line, "#"))
+		if depth == 0 && i+1 < len(rows) {
+			underline := strings.TrimSpace(rows[i+1])
+			switch {
+			case underline != "" && strings.Trim(underline, "=") == "":
+				depth = 1
+			case underline != "" && strings.Trim(underline, "-") == "":
+				depth = 2
+			}
+		}
 		title := strings.TrimSpace(strings.Trim(line, "#*_"))
 		title, _, colon := strings.Cut(title, ":")
 		title = strings.ToLower(strings.Trim(strings.TrimSpace(title), "*_"))
-		setext := false
-		if i+1 < len(rows) {
-			underline := strings.TrimSpace(rows[i+1])
-			setext = len(underline) > 0 && strings.Trim(underline, "-") == "" ||
-				len(underline) > 0 && strings.Trim(underline, "=") == ""
-		}
-		if colon && !strings.HasPrefix(line, "- ") || setext || strings.HasPrefix(line, "#") || title == strings.ToLower(strings.Trim(line, "*_")) && strings.HasPrefix(line, "**") {
+		heading := depth != 0 || colon && !strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "**")
+		// A subheading or field inside an excluded section remains in that section.
+		if heading && !(amendable && sectionDepth != 0 && (depth == 0 || depth > sectionDepth)) {
 			switch title {
 			case "core slice", "out list", "out of scope", "exclusions", "terms", "term definitions", "acceptance", "acceptance checks", "checklist", "tests", "how to check", "landing", "live check":
-				amendable = true
+				amendable, sectionDepth = true, depth
 			case "expected outcome", "expected outcome (new)", "purpose", "scope", "limits", "keep", "approvals":
-				amendable = false
-			default:
-				if strings.HasPrefix(line, "#") || setext {
-					amendable = false
-				}
+				amendable, sectionDepth = false, 0
 			}
 		}
 		if !amendable {
@@ -963,6 +966,45 @@ type replanPublishAnswer struct {
 	By         string
 }
 
+// Admission returns a retryable refusal so clients keep the open card actionable.
+// Persist only the verified caller's pending selection after that rollback.
+func stageReviewReplanPublish(ctx context.Context, app *App, taskID, caller string, pending replanPublishAnswer) {
+	err := app.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		person, err := resolvePersonLive(q, pending.Email)
+		if err != nil {
+			return err
+		}
+		sub := *q
+		sub.person, sub.agent = person, caller
+		row, err := resolveQuestionForAnswer(&sub, pending.QuestionID)
+		if err != nil {
+			return err
+		}
+		if row.ID != pending.QuestionID || row.State != db.QuestionStateOpen || deref(row.TaskID) != taskID {
+			return nil
+		}
+		if err := questionAnswerAuthority(&sub, row); err != nil {
+			return err
+		}
+		p, r, err := reviewReplanLoad(q, taskID)
+		if err != nil {
+			return err
+		}
+		if !r.Escalated || deref(p.QuestionID) != row.ID || r.PublishAnswer != nil ||
+			r.Change.PRNumber == 0 || reviewConvergencePublishChoice(r.Change) == "" {
+			return nil
+		}
+		r.PublishAnswer = &pending
+		if err := reviewReplanSave(q, p, r); err != nil {
+			return err
+		}
+		return wakeTask(q, taskID)
+	})
+	if err != nil {
+		slog.Warn("review replan publishing selection could not be retained", "task", taskID, "error", err)
+	}
+}
+
 // Keep the card open until the selected lease is observed and the answering
 // principal is rechecked. The task wake performs the forge read outside SQL locks.
 func reviewReplanPublishStep(q *Request, t db.Task) (handled bool, err error) {
@@ -1041,14 +1083,14 @@ func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionDat
 	}
 	if answer == reviewConvergencePublishChoice(r.Change) && r.Change.PRNumber != 0 {
 		if q.reviewReplanWake == nil {
-			r.PublishAnswer = &replanPublishAnswer{QuestionID: row.ID, Email: q.person.Email, By: by}
-			if err := reviewReplanSave(q, p, r); err != nil {
-				return nil, err
+			if r.PublishAnswer == nil {
+				pending := replanPublishAnswer{QuestionID: row.ID, Email: q.person.Email, By: by}
+				ctx, app, taskID, caller := context.WithoutCancel(q.ctx()), q.app, t.ID, q.agent
+				afterRollback(q, func() {
+					stageReviewReplanPublish(ctx, app, taskID, caller, pending)
+				})
 			}
-			if err := wakeTask(q, t.ID); err != nil {
-				return nil, err
-			}
-			return questionRecord(q, row.ID)
+			return nil, fail(409, "Fleet is verifying the publishing lease. This question stays open until verification.")
 		}
 		seen, ok := q.reviewReplanWake.Result.(replanLiveHead)
 		if !ok || !seen.Matches || seen.Binding != replanHeadBindingOf(r.Change) {
