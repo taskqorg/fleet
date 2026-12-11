@@ -106,7 +106,7 @@ func workClaims(e db.Execution, data rawObject) (edit, commit bool) {
 		}
 		switch b.Name {
 		case "fileChange", "file_change":
-			edit = edit || deref(e.ProjectID) != "fleet" || !fleetWorkingPaperChanges(e, b.Input)
+			edit = edit || !nonWorktreeFileChanges(e, b.Input)
 		case "Edit", "MultiEdit", "Write", "apply_patch", "write_to_file", "replace_file_content", "multi_replace_file_content":
 			edit = true
 		case "commandExecution", "command_execution", "Bash", "bash", "shell", "run_shell_command", "exec_command", "local_shell":
@@ -116,9 +116,12 @@ func workClaims(e db.Execution, data rawObject) (edit, commit bool) {
 	return edit, commit
 }
 
-// Fleet reserves the worktree's .egm directory for ignored working papers.
+// Excluded from worktree edit claims:
+// - Fleet's Git-ignored .egm/ working-paper directory (project "fleet" only).
+// - This execution's own temporary directory (<data>/run-tmp/<execution>/), which
+//   lives outside the sampled worktree for every project.
 // A move can affect the sampled worktree at either endpoint.
-func fleetWorkingPaperChanges(e db.Execution, input json.RawMessage) bool {
+func nonWorktreeFileChanges(e db.Execution, input json.RawMessage) bool {
 	var changes []struct {
 		Path string `json:"path"`
 		Kind struct {
@@ -134,7 +137,11 @@ func fleetWorkingPaperChanges(e db.Execution, input json.RawMessage) bool {
 	if key := rawObject(recOf(json.RawMessage(e.Data))).object("dispatch").text("workspaceKey"); key != "" {
 		workspace = path.Join(session, "workspaces", contract.WorkspaceDirectory(key))
 	}
+	isFleet := deref(e.ProjectID) == "fleet"
 	workingPaper := func(name string) bool {
+		if !isFleet {
+			return false
+		}
 		if path.IsAbs(name) {
 			if session == "" {
 				return false
@@ -143,15 +150,29 @@ func fleetWorkingPaperChanges(e db.Execution, input json.RawMessage) bool {
 		}
 		return strings.HasPrefix(path.Clean(name), ".egm/")
 	}
+	runTemp := func(name string) bool {
+		if e.ID == "" || !path.IsAbs(name) {
+			return false
+		}
+		cleaned := path.Clean(name)
+		if session != "" && strings.Contains(cleaned, "/"+workspace+"/worktree/") {
+			return false
+		}
+		prefix, rest, ok := strings.Cut(cleaned, "/run-tmp/"+e.ID+"/")
+		return ok && prefix != "" && rest != "" && !strings.HasSuffix(prefix, "/worktree") && !strings.Contains(prefix, "/worktree/")
+	}
+	excluded := func(name string) bool {
+		return workingPaper(name) || runTemp(name)
+	}
 	for _, change := range changes {
-		if !workingPaper(change.Path) {
+		if !excluded(change.Path) {
 			return false
 		}
 		switch change.Kind.Type {
 		case "add", "delete":
 		case "update":
 			var destination *string
-			if json.Unmarshal(change.Kind.MovePath, &destination) != nil || destination != nil && !workingPaper(*destination) {
+			if json.Unmarshal(change.Kind.MovePath, &destination) != nil || destination != nil && !excluded(*destination) {
 				return false
 			}
 		default:

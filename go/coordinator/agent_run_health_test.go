@@ -550,3 +550,288 @@ func TestPlacementDefectWaitRoutes(t *testing.T) {
 		t.Error("an offline route counts as a defect wait")
 	}
 }
+
+func TestRunWorkFileChangeClaims(t *testing.T) {
+	const (
+		execID  = "dde5070a-3130-424e-a837-d36e181e71be"
+		otherID = "11111111-2222-3333-4444-555555555555"
+		sessID  = "1e48607b-7200-4224-a0b1-e340ac4cf04e"
+		root    = "/home/fleet-agent/data/executor-pds18"
+	)
+	worktree := root + "/sessions/" + sessID + "/worktree"
+	runTmp := root + "/run-tmp/" + execID
+	head, digest := strings.Repeat("a", 40), strings.Repeat("b", 64)
+
+	keyedData := jsonBytes(doc{"dispatch": doc{"workspaceKey": "worker-1"}})
+	keyedWorktree := root + "/sessions/" + sessID + "/workspaces/" + contract.WorkspaceDirectory("worker-1") + "/worktree"
+
+	mkEvent := func(input any) rawObject {
+		return rawObject{
+			"fleetNormalized": jsonBytes(doc{
+				"blocks": []doc{{
+					"kind":  "tool",
+					"name":  "fileChange",
+					"state": "completed",
+					"input": input,
+				}},
+			}),
+		}
+	}
+
+	for _, tc := range []struct {
+		name     string
+		project  string
+		execID   string
+		data     []byte
+		input    any
+		wantEdit bool
+	}{
+		{
+			name:     "P-2076 run-tmp diagnosis (cs)",
+			project:  "cs",
+			execID:   execID,
+			input:    []doc{{"path": runTmp + "/cbz159.iUGAnv/T-CBZ-159-diagnosis.md", "kind": doc{"type": "add"}}},
+			wantEdit: false,
+		},
+		{
+			name:     "T-FLT-838 fleet .egm working paper",
+			project:  "fleet",
+			execID:   execID,
+			input:    []doc{{"path": worktree + "/.egm/host-body-check.mjs", "kind": doc{"type": "update", "move_path": nil}}},
+			wantEdit: false,
+		},
+		{
+			name:     "T-FLT-838 fleet keyed workspace .egm",
+			project:  "fleet",
+			execID:   execID,
+			data:     keyedData,
+			input:    []doc{{"path": keyedWorktree + "/.egm/notes.md", "kind": doc{"type": "add"}}},
+			wantEdit: false,
+		},
+		{
+			name:     "non-fleet .egm path",
+			project:  "cs",
+			execID:   execID,
+			input:    []doc{{"path": worktree + "/.egm/notes.md", "kind": doc{"type": "add"}}},
+			wantEdit: true,
+		},
+		{
+			name:     "worktree source edit",
+			project:  "cs",
+			execID:   execID,
+			input:    []doc{{"path": worktree + "/app/entry.server.tsx", "kind": doc{"type": "update", "move_path": nil}}},
+			wantEdit: true,
+		},
+		{
+			name:     "other execution run-tmp",
+			project:  "cs",
+			execID:   execID,
+			input:    []doc{{"path": root + "/run-tmp/" + otherID + "/diag.md", "kind": doc{"type": "add"}}},
+			wantEdit: true,
+		},
+		{
+			name:     "relative run-tmp path",
+			project:  "cs",
+			execID:   execID,
+			input:    []doc{{"path": "run-tmp/" + execID + "/diag.md", "kind": doc{"type": "add"}}},
+			wantEdit: true,
+		},
+		{
+			name:     "worktree subdir named run-tmp",
+			project:  "cs",
+			execID:   execID,
+			input:    []doc{{"path": worktree + "/run-tmp/" + execID + "/diag.md", "kind": doc{"type": "add"}}},
+			wantEdit: true,
+		},
+		{
+			name:     "run-tmp path traversal into worktree",
+			project:  "cs",
+			execID:   execID,
+			input:    []doc{{"path": runTmp + "/../../sessions/" + sessID + "/worktree/app/entry.server.tsx", "kind": doc{"type": "add"}}},
+			wantEdit: true,
+		},
+		{
+			name:     "move from run-tmp into worktree",
+			project:  "cs",
+			execID:   execID,
+			input:    []doc{{"path": runTmp + "/diag.md", "kind": doc{"type": "update", "move_path": worktree + "/app/diag.md"}}},
+			wantEdit: true,
+		},
+		{
+			name:     "move from worktree into run-tmp",
+			project:  "cs",
+			execID:   execID,
+			input:    []doc{{"path": worktree + "/app/diag.md", "kind": doc{"type": "update", "move_path": runTmp + "/diag.md"}}},
+			wantEdit: true,
+		},
+		{
+			name:     "move within run-tmp",
+			project:  "cs",
+			execID:   execID,
+			input:    []doc{{"path": runTmp + "/a.md", "kind": doc{"type": "update", "move_path": runTmp + "/b.md"}}},
+			wantEdit: false,
+		},
+		{
+			name:    "mixed run-tmp and worktree edit",
+			project: "cs",
+			execID:  execID,
+			input: []doc{
+				{"path": runTmp + "/diag.md", "kind": doc{"type": "add"}},
+				{"path": worktree + "/app/entry.server.tsx", "kind": doc{"type": "update", "move_path": nil}},
+			},
+			wantEdit: true,
+		},
+		{
+			name:     "empty fileChange input",
+			project:  "cs",
+			execID:   execID,
+			input:    nil,
+			wantEdit: true,
+		},
+		{
+			name:     "unknown kind type in run-tmp",
+			project:  "cs",
+			execID:   execID,
+			input:    []doc{{"path": runTmp + "/diag.md", "kind": doc{"type": "rename"}}},
+			wantEdit: true,
+		},
+		{
+			name:     "empty execution ID with run-tmp path",
+			project:  "cs",
+			execID:   "",
+			input:    []doc{{"path": runTmp + "/diag.md", "kind": doc{"type": "add"}}},
+			wantEdit: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proj, sess := tc.project, sessID
+			exec := db.Execution{ID: tc.execID, ProjectID: &proj, SessionID: &sess, Data: tc.data}
+			edit, commit := workClaims(exec, mkEvent(tc.input))
+			if commit {
+				t.Fatal("unexpected commit claim")
+			}
+			if edit != tc.wantEdit {
+				t.Fatalf("workClaims edit = %v, want %v", edit, tc.wantEdit)
+			}
+			var h runHealth
+			h.observe(runWorkSample("start", head, digest), 1000)
+			h.EditClaim = edit
+			gotMissing := h.observe(runWorkSample("turn", head, digest), 2000)
+			wantMissing := ""
+			if tc.wantEdit {
+				wantMissing = "edit"
+			}
+			if gotMissing != wantMissing {
+				t.Fatalf("observe missing = %q, want %q", gotMissing, wantMissing)
+			}
+		})
+	}
+}
+
+// Reproduces P-2076 (T-CBZ-159): a blocked diagnostic run writes its report under
+// run-tmp/<execution>, retains a required original, and reports outcome=failed.
+// Verifies no unobserved-edit Problem is opened, real source-edit claims and
+// missing-artifact exits still alert, and diagnostic work existence stays
+// separate from task acceptance.
+func TestRunWorkBlockedDiagnosticReplay(t *testing.T) {
+	t.Setenv("FLEET_PROJECT_CONFIG_DIRECTORY", filepath.Join("..", "..", "config"))
+	e := openTestCoordinator(t, false)
+	host := "pds18-native"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	head, digest := strings.Repeat("a", 40), strings.Repeat("b", 64)
+
+	for _, tc := range []struct {
+		name           string
+		editInWorktree bool
+		storeArtifact  bool
+		wantProblems   int
+		wantState      string
+	}{
+		{"blocked-diagnostic-retained", false, true, 0, "succeeded"},
+		{"run-tmp-only-no-artifact", false, false, 0, "failed"},
+		{"claimed-source-edit-unchanged", true, true, 1, "succeeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, session, run := newID(), newID(), newID()
+			lifecycleTask(t, e, task, session, run, "running")
+			lifecycleSQL(t, e, `UPDATE task SET project_id='cs',completion_requirements='{"visualImpact":"nonvisual"}' WHERE id=$1`, task)
+			lifecycleSQL(t, e, `UPDATE session SET project_id='cs' WHERE id=$1`, session)
+			lifecycleSQL(t, e, `UPDATE execution SET project_id='cs',host_id=$2,harness='codex',
+				data=data||'{"report":{"outcome":"failed","summary":"Historical correlation unavailable"}}' WHERE id=$1`, run, host)
+			command := "start-" + run
+			lifecycleSQL(t, e, `INSERT INTO command(id,execution_id,host_id,kind,status)
+				VALUES($1,$2,$3,'start','started')`, command, run, host)
+			event := func(seq int64, kind string, data any) {
+				t.Helper()
+				b := contract.HostEvents{HostId: host, ExecutionId: run, Events: []contract.HostEvent{{
+					Id: fmt.Sprint(seq), Seq: seq, Type: kind, Timestamp: 1000 + seq, Data: jsonBytes(data),
+				}}}
+				if code, body := e.callJSON(t, "POST", contract.RouteEvents.Path, b, headers); code != 200 {
+					t.Fatalf("event %s: %d %v", kind, code, body)
+				}
+			}
+
+			event(1, "worktree.observation", runWorkSample("start", head, digest))
+			targetPath := "/home/fleet-agent/data/executor-pds18/run-tmp/" + run + "/cbz159.iUGAnv/T-CBZ-159-diagnosis.md"
+			if tc.editInWorktree {
+				targetPath = "/home/fleet-agent/data/executor-pds18/sessions/" + session + "/worktree/app/entry.server.tsx"
+			}
+			event(2, "item.completed", doc{
+				"fleetNormalized": doc{
+					"blocks": []doc{{
+						"kind":  "tool",
+						"name":  "fileChange",
+						"state": "completed",
+						"input": []doc{{"path": targetPath, "kind": doc{"type": "add"}}},
+					}},
+				},
+			})
+			event(3, "worktree.observation", runWorkSample("turn", head, digest))
+
+			var problems int
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM problem WHERE cause=$1 AND state='open'`,
+				"gap:run:"+run+":unobserved-edit").Scan(&problems); err != nil {
+				t.Fatal(err)
+			}
+			if problems != tc.wantProblems {
+				t.Fatalf("unobserved-edit problems = %d, want %d", problems, tc.wantProblems)
+			}
+
+			if tc.storeArtifact {
+				lifecycleSQL(t, e, `INSERT INTO artifact(id,project_id,execution_id,task_id,name,scope,state,role,required,content_hash,media_type,size)
+					VALUES($1,'cs',$2,$3,'T-CBZ-159 P-2068 and P-2070 incident diagnosis','prod','stored','original',true,$4,'text/markdown',6893)`,
+					newID(), run, task, digest)
+			}
+
+			b := contract.Receipt{HostId: host, ExecutionId: run, CommandId: command, Status: "completed", Artifacts: []string{},
+				ProcessClosed: &contract.HostEvent{Id: command + "-4", Seq: 4, Type: "process.closed", Timestamp: 1004,
+					Data: jsonBytes(contract.ProcessClosed{ExitCode: new(int64), StdoutClosed: true, WorktreeObservation: runWorkSample("exit", head, digest)})}}
+			if status, body := e.callJSON(t, "POST", contract.RouteReceipts.Path, b, headers); status != 200 {
+				t.Fatalf("finish: %d %v", status, body)
+			}
+
+			var state, reportOutcome string
+			if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state, coalesce(data->'report'->>'outcome','') FROM execution WHERE id=$1`, run).Scan(&state, &reportOutcome); err != nil {
+				t.Fatal(err)
+			}
+			if state != tc.wantState {
+				t.Fatalf("state = %q, want %q", state, tc.wantState)
+			}
+			if reportOutcome != "failed" {
+				t.Fatalf("report.outcome = %q, want failed", reportOutcome)
+			}
+
+			// Failed/blocked diagnostic work is never selected for task acceptance.
+			var accepted taskAcceptanceResult
+			if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				accepted, _ = acceptanceResult(q, task, false, false, true)
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if accepted.id != "" {
+				t.Fatalf("blocked diagnostic run unexpectedly selected for acceptance: %q", accepted.id)
+			}
+		})
+	}
+}
