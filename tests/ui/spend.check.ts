@@ -22,6 +22,7 @@ export async function checkSpend(page: Page, origin: string, seed: ReturnType<ty
   const comparisons: Ops['spend_configurations']['request'][] = [];
   let blocked: Route | undefined;
   let hold = false;
+  let failNext = false;
   let dailyReads = 0;
   const requests = (name: string) => (request: Request) => request.url().endsWith('/api/ops/' + name);
   await page.route('**/api/ops/spend_summary', async route => {
@@ -29,6 +30,11 @@ export async function checkSpend(page: Page, origin: string, seed: ReturnType<ty
     if (body.by === 'day') dailyReads++;
     if (body.includeDaily) {
       summaries.push(body);
+      if (failNext) {
+        failNext = false;
+        await route.fulfill({ status: 500, json: { message: 'Fixture Spend refresh failed' } });
+        return;
+      }
       if (hold) {
         assert.equal(blocked, undefined, 'duplicate summary while the selection is pending');
         blocked = route;
@@ -51,6 +57,14 @@ export async function checkSpend(page: Page, origin: string, seed: ReturnType<ty
   assert.equal(summaries[0].configuration, undefined);
   assert.equal(comparisons.length, 0);
 
+  async function rejectRefresh() {
+    failNext = true;
+    const rejected = page.waitForResponse(response => requests('spend_summary')(response.request()) && response.status() === 500);
+    await pageRoot.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await rejected;
+    await pageRoot.getByText('Fixture Spend refresh failed', { exact: true }).waitFor();
+  }
+
   async function change(select: () => Promise<void>, liveTouch = false) {
     const initial = await figures.elementHandle();
     const before = summaries.length;
@@ -68,13 +82,14 @@ export async function checkSpend(page: Page, origin: string, seed: ReturnType<ty
         }, state);
         assert.ok(await figures.evaluate((node, previous) => node === previous, initial), state);
       }
+      await rejectRefresh();
       await page.mouse.move(5, 5);
       await pageRoot.evaluate(root => (root.ownerDocument.activeElement as HTMLElement | null)?.blur());
       const id = seed.task({ projectId: 'fleet', title: 'Fixture Spend live touch' });
       await page.waitForFunction(id => (window as ProbeWindow).spendChanges
         ?.some(change => change.id === id && change.touches?.includes('spend_summary')), id);
       await page.clock.fastForward(31_000);
-      assert.equal(summaries.length, before + 1, 'a live touch overlapped the held request');
+      assert.equal(summaries.length, before + 2, 'a live touch overlapped the held selection after Refresh failed');
     }
     const route = blocked;
     assert.ok(route, 'new summary is held at the operation boundary');
@@ -92,8 +107,8 @@ export async function checkSpend(page: Page, origin: string, seed: ReturnType<ty
   assert.equal(summaries.length, 3);
   await pageRoot.getByRole('button', { name: 'Group by Model' }).click();
   await change(() => page.getByRole('menuitemradio', { name: 'Purpose' }).click(), true);
-  assert.equal(summaries.length, 4);
-  assert.deepEqual(summaries.map(request => request.by), ['purpose', 'purpose', 'model', 'purpose']);
+  assert.equal(summaries.length, 5);
+  assert.deepEqual(summaries.map(request => request.by), ['purpose', 'purpose', 'model', 'purpose', 'purpose']);
   assert.equal(comparisons.length, 0);
 
   await pageRoot.getByText('Agent configurations', { exact: true }).click();
@@ -105,7 +120,7 @@ export async function checkSpend(page: Page, origin: string, seed: ReturnType<ty
   assert.equal((await rejected).status(), 400);
   await pageRoot.getByText('Configuration comparison requires a projectId', { exact: true }).waitFor();
   assert.deepEqual(comparisons.map(request => request.projectId), ['hello-world', '-']);
-  assert.equal(summaries.length, 4);
+  assert.equal(summaries.length, 5);
   assert.equal(dailyReads, 0);
 
   // The first mount may display the saved 30d reply while its request is held.
@@ -141,6 +156,7 @@ export async function checkSpend(page: Page, origin: string, seed: ReturnType<ty
     await updating.waitFor({ state: 'hidden' });
   }
   await reopen(() => page.reload());
+  await rejectRefresh();
   await page.locator('[data-node-id="nav:runners"]').click();
   await page.waitForURL('**/system/runners');
   await reopen(() => page.locator('[data-node-id="nav:spend"]').click());

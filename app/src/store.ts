@@ -31,7 +31,7 @@ type Entry = {
   pageError: boolean; fetchedAt: number; affected: Set<string>; lastMembershipAt: number;
   reconciling?: Promise<void>; throttleTimer?: ReturnType<typeof setTimeout>;
 };
-type Doc = { data: unknown; error: string | null; status?: number | null; restored?: boolean; stale?: boolean; reply?: number };
+type Doc = { data: unknown; error: string | null; status?: number | null; restored?: boolean; stale?: boolean; reply?: number; settled?: number };
 type DocEntry = { signal: Cell<Doc | null>; fetchedAt: number; startedAt: number; dirty: boolean; dirtySeq: number; name?: OpName; request?: unknown };
 
 const FRESH_MS = 30_000;
@@ -426,9 +426,9 @@ export function useList<K extends Kind>(kind: K, urlViewInput: MaybeAccessor<Vie
  * a running one, and an answer is shown only when it started after the one on screen.
  */
 type DocReader = { fetch: () => Promise<unknown>; revalidate?: boolean };
-type DocFlight = { readers: Set<DocReader>; started: number; shown: number; failed: number; scheduled: boolean; live?: boolean; liveQueued?: boolean; cleared: number };
+type DocFlight = { readers: Set<DocReader>; started: number; shown: number; failed: number; active: number; scheduled: boolean; live?: boolean; liveQueued?: boolean; cleared: number };
 const flights = new Map<string, DocFlight>();
-let revalidatedReply = 0;
+let revalidationRevision = 0;
 const liveCIRead = (key: string) => /^(gitlab_ci_pipeline|gitlab_ci_jobs|ci_job_host_pressure):/.test(key);
 function docEntry(name: string): DocEntry {
   let e = docs.get(name);
@@ -460,6 +460,7 @@ async function startDoc(name: string, f: DocFlight, awaitResult = false, live = 
   const reader = [...f.readers].pop(); if (!reader) return;
   const read = ++f.started, generation = accessGeneration(), entry = docEntry(name), s = entry.signal, dirtyAtStart = entry.dirtySeq;
   const newest = () => flights.get(name) === f && read > f.shown && isAccessCurrent(generation);
+  f.active++;
   try {
     await ensureAccessGeneration(); assertAccessGeneration(generation);
     entry.startedAt = Date.now();
@@ -469,9 +470,10 @@ async function startDoc(name: string, f: DocFlight, awaitResult = false, live = 
       f.shown = read;
       // Patch, not replace: parts equal to what is on screen keep their objects (share.ts), so a live reread never
       // remounts the rows, cards and inputs it did not change.
+      const revision = reader.revalidate ? ++revalidationRevision : undefined;
       s.value = { data: share(s.value?.data ?? d, d), error: f.failed > read ? s.value?.error ?? null : null,
         ...(entry.dirtySeq !== dirtyAtStart ? { stale: true } : {}),
-        ...(reader.revalidate ? { reply: ++revalidatedReply } : {}) };
+        ...(revision !== undefined ? { reply: revision, settled: revision } : {}) };
       if (!liveCIRead(name)) persist(name, d);
       if (f.failed <= read) { entry.fetchedAt = Date.now(); if (entry.dirtySeq === dirtyAtStart) entry.dirty = false; }
       touchDoc(name, entry);
@@ -493,11 +495,13 @@ async function startDoc(name: string, f: DocFlight, awaitResult = false, live = 
       f.failed = Math.max(f.failed, read);
       entry.fetchedAt = 0;
       if (denied) f.shown = read; // A request started before the denial cannot restore its snapshot.
-      s.value = { ...s.value, data: denied ? null : s.value?.data ?? null, error: errMsg(e), status };
+      s.value = { ...s.value, data: denied ? null : s.value?.data ?? null, error: errMsg(e), status,
+        ...(reader.revalidate ? { settled: ++revalidationRevision } : {}) };
     }
     if (awaitResult) throw e;
   } finally {
-    if (f.liveQueued && flights.get(name) === f && f.started <= Math.max(f.shown, f.failed)) {
+    f.active--;
+    if (f.liveQueued && flights.get(name) === f && f.active === 0) {
       f.liveQueued = false;
       for (const reader of mounted) if (reader.key === name) readOrDefer(reader);
     }
@@ -507,7 +511,7 @@ async function startDoc(name: string, f: DocFlight, awaitResult = false, live = 
 export function readDoc(name: string, live = false, afterCurrent = false) {
   const f = flights.get(name);
   if (!f) return;
-  if (afterCurrent && f.started > Math.max(f.shown, f.failed)) {
+  if (afterCurrent && f.active > 0) {
     f.liveQueued = true;
     return;
   }
@@ -521,7 +525,7 @@ export function readDoc(name: string, live = false, afterCurrent = false) {
 }
 /** Mount a reader and fetch unless fresh cached data is already held while live. Returns the release. */
 export function holdDoc(name: string, fetch: () => Promise<unknown>, opts?: { name?: OpName; request?: unknown; maxAge?: number; revalidate?: boolean; onMountRead?: () => void }) {
-  let f = flights.get(name); if (!f) flights.set(name, f = { readers: new Set(), started: 0, shown: 0, failed: 0, scheduled: false, cleared: 0 });
+  let f = flights.get(name); if (!f) flights.set(name, f = { readers: new Set(), started: 0, shown: 0, failed: 0, active: 0, scheduled: false, cleared: 0 });
   const flight = f, reader: DocReader = { fetch, revalidate: opts?.revalidate }; flight.readers.add(reader);
   const entry = docEntry(name);
   if (opts?.name) { entry.name = opts.name; entry.request = opts.request; }
@@ -835,13 +839,14 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
     const req = resolved();
     return req === null ? null : opKey(name, req);
   });
-  type Selection = { signal: ReturnType<typeof docSignal>; previousReply: number; changed: boolean };
+  type Selection = { signal: ReturnType<typeof docSignal>; previousReply: number; previousSettlement: number; changed: boolean };
   const selection = createMemo((previous?: Selection | null): Selection | null => {
     const k = key();
     if (!k) return null;
     const signal = docSignal(k);
     // The first mount can show a saved reply while revalidating. A changed selection waits for its new reply.
-    return { signal, previousReply: signal.peek()?.reply ?? 0, changed: previous != null };
+    const saved = signal.peek();
+    return { signal, previousReply: saved?.reply ?? 0, previousSettlement: saved?.settled ?? 0, changed: previous != null };
   });
   const s = () => selection()?.signal;
   const awaitingReply = () => {
@@ -892,8 +897,10 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
     get error() { return s()?.value?.error ?? null; },
     get status() { return s()?.value?.status ?? null; },
     get state() {
-      const value = s()?.value;
-      const updating = !!value?.data && !value.error && !selection()?.changed && awaitingReply();
+      const selected = selection();
+      const value = selected?.signal.value;
+      const updating = !!opts.revalidate && !!value?.data && selected != null && !selected.changed
+        && (value.settled ?? 0) <= selected.previousSettlement;
       return freshness(!!value?.restored || updating);
     },
     reload: () => reloadFn(),
