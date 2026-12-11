@@ -44,9 +44,14 @@ export function Balancing() {
       <BalancingStageOne data={overview()!} window={window()} setWindow={setWindow} clock={read.data?.serverNow ?? clock}
         preview={async c => {
           const r = await mutate(c, true);
-          return r.preview.length ? 'The queued runs would be evaluated with this setting. Running work stays assigned.' : 'No queued runs would move. Running work stays assigned.';
+          return r.warning ?? (r.preview.length ? 'The queued runs would be evaluated with this setting. Running work stays assigned.' : 'No queued runs would move. Running work stays assigned.');
         }}
-        apply={async c => { receipt = (await mutate(c, false)).changeId ?? undefined; await read.reload(); }}
+        apply={async c => {
+          const result = await mutate(c, false);
+          receipt = result.changeId ?? undefined;
+          await read.reload();
+          return result.warning;
+        }}
         undo={async () => { if (receipt) await op('balance_undo', { change: receipt }); receipt = undefined; await read.reload(); }}
         openSpend={opener => go('/system/spend', { retainSource: true, opener })} />
     </Show>

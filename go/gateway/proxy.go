@@ -784,9 +784,7 @@ func (g *gateway) line(q *request, a *answer) contract.CallLine {
 	}
 	if a.err != "" {
 		line.ErrorCode = &a.err
-		if q.p.Transport != nil && (*q.p.Transport == contract.GatewayTransportMysql || *q.p.Transport == contract.GatewayTransportPostgres) && a.err == "query-refused" {
-			line.CallFailureClasses = ptr(contract.CallFailureClassesVersion)
-		}
+		line.CallFailureClasses = failureClassesStamp(q.p.Transport, a.err)
 	}
 	if a.detail != "" {
 		line.Detail = &a.detail
@@ -823,6 +821,13 @@ func (g *gateway) finish(w http.ResponseWriter, q *request, a *answer, transfer 
 	replyCall(w, q, a)
 }
 
+func failureClassesStamp(transport *contract.GatewayTransport, code string) *int64 {
+	if transport != nil && (*transport == contract.GatewayTransportMysql || *transport == contract.GatewayTransportPostgres) && code == "query-refused" {
+		return ptr(contract.CallFailureClassesVersion)
+	}
+	return nil
+}
+
 func replyCall(w http.ResponseWriter, q *request, a *answer) {
 	w.Header().Set("X-Fleet-Call-Id", q.id)
 	if q.connection == "telegram" && q.run != nil && q.run.SystemActor != nil && *q.run.SystemActor == "coordinator" && q.run.DirectedBy == "" && q.run.ProjectId == "" && a.key != "" {
@@ -834,6 +839,9 @@ func replyCall(w http.ResponseWriter, q *request, a *answer) {
 	w.Header().Set("X-Fleet-Outcome", a.outcome)
 	if a.err != "" {
 		w.Header().Set("X-Fleet-Error", a.err)
+		if stamp := failureClassesStamp(q.p.Transport, a.err); stamp != nil {
+			w.Header().Set(contract.CallFailureClassesHeader, strconv.FormatInt(*stamp, 10))
+		}
 	}
 	if a.retryAfter != "" {
 		w.Header().Set("Retry-After", a.retryAfter)

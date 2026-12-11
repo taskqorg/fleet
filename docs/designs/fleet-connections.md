@@ -273,6 +273,12 @@ The gateway and coordinator install together through the normal release. Before 
 
 The gateway stamps new split `query-refused` records with the failure class version. Health treats that code as caller evidence only on records carrying the matching stamp. A current gateway capability cannot reclassify an unstamped historical `query-refused` as a caller rejection. `file-refused` remains failure evidence at either version. An older coordinator treats the new refusal codes as failures.
 
+#### Connection health Problems
+
+A fresh service-class failure opens one Problem per connection. Fleet first makes one automatic read-only check per outage when the connection already grants a check tool. The check must also report a service failure. Without such a tool, the failed call is the confirmation. A later success closes the Problem. The connection holder reads it, with the operator taking over while a holder bot is paused. The caller receives the tool reply.
+
+After 24 hours without fresh health evidence, Access shows “Unknown, last evidence N h ago”. Later caller and intake refusals do not refresh the evidence. Placement uses the shared call outcome class for gateway refusal codes. Tool-run attribution retains the connection, token identity and class.
+
 #### Subscription sign-in
 
 With `accountId`, `account_hosts` uses the same account visibility as `account_list` and reports the login state on each candidate host (`signed-in`, `not-signed-in`, `failed` or `excluded`), the binding when known, readiness, reason and whether discovery holds a free protected slot. **Runs on** offers sign-in on an eligible unsigned host with a free slot. Without a free slot it explains why the action is disabled. Fleet uses the binding from host discovery and checks that no other account owns or is claiming it when the action starts. A queued or active sign-in for the same account and host prevents a competing start on a different binding.

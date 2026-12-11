@@ -25,8 +25,11 @@ WHERE g.source = 'gateway' AND g.at >= @since::timestamptz
 -- name: AgentGapRows :many
 -- The failures of a window with the run they belong to, newest first (the reply groups them).
 SELECT g.id, g.execution_id, g.project_id, g.source, g.at, g.class, g.family, g.tool, g.line, g.rules,
-  x.host_id, x.harness, coalesce(x.config_ref->>'profileId', x.data->>'profileId', '')::text AS profile_id, x.session_id, x.task_id, x.experiment_id
+  x.host_id, x.harness, coalesce(x.config_ref->>'profileId', x.data->>'profileId', '')::text AS profile_id, x.session_id, x.task_id, x.experiment_id,
+  coalesce(nullif(c.data->>'agentConnectionId', ''), 'bot:' || x.bot_id, c.system_actor,
+    nullif(c.data->>'tokenName', ''), c.profile_id, x.config_ref->>'profileId', c.directed_by, '')::text AS caller
 FROM agent_gap g JOIN execution x ON x.id = g.execution_id
+LEFT JOIN execution c ON g.source = 'gateway' AND c.id = g.id
 WHERE g.at >= @since::timestamptz AND g.at < @until::timestamptz
 ORDER BY g.at DESC, g.id
 LIMIT 50001;
@@ -56,9 +59,12 @@ ORDER BY seq;
 -- Failed gateway calls since since: the tool_run rows spool ingest wrote (connection_ingest.go).
 SELECT id, parent_execution_id, project_id, coalesce(started_at, updated_at)::timestamptz AS occurred_at,
   coalesce(data->>'tool', '')::text AS tool, coalesce(data->>'connection', '')::text AS connection,
-  coalesce(data->>'errorCode', '')::text AS error_code, coalesce(data->>'outcome', '')::text AS outcome
+  coalesce(data->>'errorCode', '')::text AS error_code, coalesce(data->>'outcome', '')::text AS outcome,
+  coalesce((data->>'callFailureClasses')::bigint, 0)::bigint AS failure_classes
 FROM execution
-WHERE kind = 'tool_run' AND state = 'failed' AND coalesce(started_at, updated_at) >= @since::timestamptz;
+WHERE kind = 'tool_run' AND state = 'failed' AND coalesce(started_at, updated_at) >= @since::timestamptz
+ AND coalesce(data->>'phase', '') <> 'started'
+ AND (id NOT LIKE 'call:hub:%' OR data ? 'errorClass');
 
 -- name: AgentGapLegacyCallTime :one
 -- The durable fallback used by the rebuild, for a newly ingested call with no start time.
@@ -96,7 +102,17 @@ DELETE FROM agent_gap_finding WHERE class = @class::text;
 
 -- name: AgentGapClassCount :one
 -- Failures of one class in [since, until) (the watch's before and after windows).
-SELECT count(*)::int FROM agent_gap WHERE class = @class::text AND at >= @since::timestamptz AND at < @until::timestamptz;
+SELECT coalesce(sum(n), 0)::int FROM (
+ SELECT count(*) AS n
+ FROM agent_gap g
+ LEFT JOIN execution c ON g.family = 'gateway-rejected' AND c.id = g.id
+ LEFT JOIN execution x ON g.family = 'gateway-rejected' AND x.id = g.execution_id
+ WHERE g.class = @class::text AND g.at >= @since::timestamptz AND g.at < @until::timestamptz
+ GROUP BY g.family, g.line
+ HAVING g.family <> 'gateway-rejected' OR count(DISTINCT nullif(
+   coalesce(nullif(c.data->>'agentConnectionId', ''), 'bot:' || x.bot_id, c.system_actor,
+     nullif(c.data->>'tokenName', ''), c.profile_id, x.config_ref->>'profileId', c.directed_by, ''), '')) >= 2
+) observations;
 
 -- name: AgentGapRunCount :one
 -- Agent runs started in [since, until): the denominator of a class's rate.

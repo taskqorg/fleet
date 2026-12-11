@@ -61,7 +61,7 @@ UPDATE problem SET
    ELSE @data::jsonb END,
  severity = @severity,
  snoozed_until = CASE WHEN trim(work) <> '' THEN snoozed_until ELSE NULL END,
- owner_bot_id = CASE WHEN source = 'reader-watch' THEN NULL ELSE coalesce(owner_bot_id, sqlc.narg(owner_bot_id)) END,
+ owner_bot_id = CASE WHEN source IN ('reader-watch', 'connection-health') THEN sqlc.narg(owner_bot_id) ELSE coalesce(owner_bot_id, sqlc.narg(owner_bot_id)) END,
  wake_reason = CASE
    WHEN source = 'reader-watch' THEN NULL
    WHEN trim(work) = '' THEN 'back'
@@ -269,7 +269,7 @@ WHERE t.id = sqlc.arg(task_id)::text AND t.project_id = sqlc.arg(project_id)::te
 -- Problems without an owner get one (a duty saved after they opened).
 -- Watchdog, breaker and reader-watch Problems are never routed to a duty bot (D4).
 UPDATE problem SET owner_bot_id = @bot::text WHERE state = 'open' AND owner_bot_id IS NULL
- AND source NOT IN ('reader-watch', 'watchdog', 'breaker')
+ AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
  AND (CASE WHEN @system::bool THEN project_id IS NULL OR NOT (project_id = ANY(@claimed::text[])) ELSE false END
   OR project_id = ANY(@projects::text[]));
 
@@ -768,11 +768,12 @@ WHERE project_id = sqlc.arg(project_id)::text AND source = 'publishing-blocker'
 -- True when this open/reopen cycle of the Problem already delivered (or had answered) a non-suppressed
 -- notification at the current severity (or higher); a rise to critical is allowed one fresh notification
 -- (even on a second rise after dropping back to normal), and an unsent/pending/failed card withdrawn
--- before Telegram delivery does not suppress its replacement.
+-- before Telegram delivery or at the coverage reset does not suppress its replacement.
 SELECT EXISTS (
  SELECT 1 FROM question q
  WHERE q.data->>'problemId' = @problem_id::text
   AND coalesce(q.data->>'suppressTelegram', 'false') <> 'true'
+  AND coalesce(q.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
   AND coalesce(q.data->'stallActions'->>0, '') <> 'wait'
   AND (
    q.state = 'answered'
@@ -791,3 +792,10 @@ SELECT EXISTS (
    )
   )
 );
+
+-- name: ProblemConnectionReader :exec
+UPDATE problem SET owner_bot_id = sqlc.narg(bot), woken_at = NULL,
+ data = jsonb_set(data, '{reader}', to_jsonb(@reader::text), true),
+ wake_reason = CASE WHEN phase <> 'snoozed' AND sqlc.narg(bot)::text IS NOT NULL THEN 'changed' ELSE NULL END
+WHERE id = @id AND state = 'open' AND source = 'connection-health'
+ AND (owner_bot_id IS DISTINCT FROM sqlc.narg(bot)::text OR data->>'reader' IS DISTINCT FROM @reader::text);

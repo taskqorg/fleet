@@ -530,6 +530,7 @@ type BalanceSetReply struct {
 	Preview   []BalancePreview          `json:"preview"`
 	Setting   *BalancePreferenceSetting `json:"setting,omitempty"`
 	Value     *BalanceSettingValue      `json:"value,omitempty"`
+	Warning   *string                   `json:"warning,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

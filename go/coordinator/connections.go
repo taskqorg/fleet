@@ -61,32 +61,34 @@ func envMs(k string, d int) time.Duration {
 // apiConnection: a connection row (api_connection: the columns and the payload fields). Writers keep the typed record
 // shape (typed_records.go): columns first, then all remaining fields in payload.
 type apiConnection struct {
-	ID        string                      `json:"id"`
-	Name      string                      `json:"name"`
-	Provider  string                      `json:"provider"`
-	Holder    string                      `json:"holder,omitempty"`
-	ProjectID *string                     `json:"projectId,omitempty"`
-	Access    connAccess                  `json:"access"`
-	Intake    string                      `json:"intake"`
-	Tools     []string                    `json:"tools"`
-	Comment   string                      `json:"comment"`
-	CreatedAt json.RawMessage             `json:"createdAt,omitempty"`
-	UpdatedAt *int64                      `json:"updatedAt,omitempty"`
-	Limits    json.RawMessage             `json:"limits,omitempty"`
-	KeyPolicy json.RawMessage             `json:"keyPolicy,omitempty"`
-	HTTP      *contract.ProjectHTTPConfig `json:"http,omitempty"`
+	healthProbeAfter *int64
+	ID               string                      `json:"id"`
+	Name             string                      `json:"name"`
+	Provider         string                      `json:"provider"`
+	Holder           string                      `json:"holder,omitempty"`
+	ProjectID        *string                     `json:"projectId,omitempty"`
+	Access           connAccess                  `json:"access"`
+	Intake           string                      `json:"intake"`
+	Tools            []string                    `json:"tools"`
+	Comment          string                      `json:"comment"`
+	CreatedAt        json.RawMessage             `json:"createdAt,omitempty"`
+	UpdatedAt        *int64                      `json:"updatedAt,omitempty"`
+	Limits           json.RawMessage             `json:"limits,omitempty"`
+	KeyPolicy        json.RawMessage             `json:"keyPolicy,omitempty"`
+	HTTP             *contract.ProjectHTTPConfig `json:"http,omitempty"`
 }
 
 type apiConnectionPayload struct {
-	Access    connAccess                  `json:"access"`
-	Intake    string                      `json:"intake"`
-	Tools     []string                    `json:"tools"`
-	Comment   string                      `json:"comment"`
-	CreatedAt json.RawMessage             `json:"createdAt,omitempty"`
-	UpdatedAt *int64                      `json:"updatedAt,omitempty"`
-	Limits    json.RawMessage             `json:"limits,omitempty"`
-	KeyPolicy json.RawMessage             `json:"keyPolicy,omitempty"`
-	HTTP      *contract.ProjectHTTPConfig `json:"http,omitempty"`
+	HealthProbeAfter *int64                      `json:"healthProbeAfter,omitempty"`
+	Access           connAccess                  `json:"access"`
+	Intake           string                      `json:"intake"`
+	Tools            []string                    `json:"tools"`
+	Comment          string                      `json:"comment"`
+	CreatedAt        json.RawMessage             `json:"createdAt,omitempty"`
+	UpdatedAt        *int64                      `json:"updatedAt,omitempty"`
+	Limits           json.RawMessage             `json:"limits,omitempty"`
+	KeyPolicy        json.RawMessage             `json:"keyPolicy,omitempty"`
+	HTTP             *contract.ProjectHTTPConfig `json:"http,omitempty"`
 }
 
 func apiConnectionOf(r db.ApiConnection) (apiConnection, error) {
@@ -96,7 +98,7 @@ func apiConnectionOf(r db.ApiConnection) (apiConnection, error) {
 	}
 	return apiConnection{
 		ID: r.ID, Name: r.Name, Provider: deref(r.Provider), Holder: deref(r.Holder), ProjectID: r.ProjectID,
-		Access: p.Access, Intake: p.Intake, Tools: p.Tools, Comment: p.Comment,
+		Access: p.Access, Intake: p.Intake, Tools: p.Tools, Comment: p.Comment, healthProbeAfter: p.HealthProbeAfter,
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, Limits: p.Limits, KeyPolicy: p.KeyPolicy, HTTP: p.HTTP,
 	}, nil
 }

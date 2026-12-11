@@ -37,6 +37,10 @@ type RefusalCode string
 
 const (
 	// Passing causes: transient conditions that clear on their own.
+	RefusalConnectionService               RefusalCode = "connection_service"
+	RefusalConnectionCaller                RefusalCode = "connection_caller"
+	RefusalConnectionKey                   RefusalCode = "connection_key"
+	RefusalConnectionIntake                RefusalCode = "connection_intake"
 	RefusalHostOffline                     RefusalCode = "host_offline"
 	RefusalHostUpdating                    RefusalCode = "host_updating"
 	RefusalHostOverloaded                  RefusalCode = "host_overloaded"
@@ -96,6 +100,10 @@ type RefusalCauseDef struct {
 }
 
 var refusalRegistryList = []RefusalCauseDef{
+	{Code: RefusalConnectionService, Class: ClassPassing},
+	{Code: RefusalConnectionCaller, Class: ClassIntendedSetting},
+	{Code: RefusalConnectionKey, Class: ClassDefect, Fixer: FixerPerson, Action: "Check the connection key"},
+	{Code: RefusalConnectionIntake, Class: ClassPassing},
 	// Passing
 	{Code: RefusalHostOffline, Class: ClassPassing},
 	{Code: RefusalHostUpdating, Class: ClassPassing},
@@ -371,6 +379,9 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 		return RefusalPlacementReviewProfile, "placement"
 	case cause == "placement:review:binding":
 		return RefusalPlacementReviewBinding, "placement"
+	case strings.HasPrefix(cause, "connection:"):
+		name, code, _ := strings.Cut(strings.TrimPrefix(cause, "connection:"), ":")
+		return connectionPlacementRefusal(code), "connection:" + name
 	case strings.HasPrefix(cause, "director:"):
 		return RefusalDirectorSubscription, cause
 	case strings.HasPrefix(cause, "budget:") && strings.HasSuffix(cause, ":reached"):
@@ -458,7 +469,8 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 		case strings.HasPrefix(rest, "roots:"):
 			return RefusalHostRoots, res
 		case strings.HasPrefix(rest, "connection:"):
-			return RefusalHostConnection, res
+			_, code, _ := strings.Cut(strings.TrimPrefix(rest, "connection:"), ":")
+			return connectionPlacementRefusal(code), res
 		case strings.HasPrefix(rest, "subscription:"):
 			return RefusalHostSubscriptionHarness, res
 		case strings.HasSuffix(rest, "-version"):
@@ -468,6 +480,23 @@ func ClassifyCauseString(cause string) (RefusalCode, string) {
 		return RefusalPlacementHarness, cause
 	}
 	return "", ""
+}
+
+// connectionPlacementRefusal also reads historical host connection causes
+// that carry no gateway code; they still describe a missing connection.
+func connectionPlacementRefusal(code string) RefusalCode {
+	switch contract.CallErrorClass(code) {
+	case contract.CallService:
+		return RefusalConnectionService
+	case contract.CallCaller:
+		return RefusalConnectionCaller
+	case contract.CallKey:
+		return RefusalConnectionKey
+	case contract.CallNotEvidence:
+		return RefusalConnectionIntake
+	default:
+		return RefusalHostConnection
+	}
 }
 
 // eligibilityRefusal: the director or project may not use the route at all: no subscription of the director applies,

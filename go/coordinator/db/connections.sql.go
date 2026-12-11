@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const aPIConnectionByID = `-- name: APIConnectionByID :one
@@ -55,7 +57,8 @@ func (q *Queries) APIConnectionByIDLocked(ctx context.Context, id string) (ApiCo
 const aPIConnectionPut = `-- name: APIConnectionPut :execrows
 INSERT INTO api_connection(id, name, provider, holder, project_id, payload)
 VALUES ($1, $2, $3, $4, $5, $6)
-ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=now(),
+ON CONFLICT(id) DO UPDATE SET payload=excluded.payload ||
+ jsonb_strip_nulls(jsonb_build_object('healthProbeAfter', api_connection.payload->'healthProbeAfter')), updated_at=now(),
  name=excluded.name, holder=excluded.holder, project_id=excluded.project_id
 WHERE api_connection.provider IS NOT DISTINCT FROM excluded.provider
 `
@@ -184,6 +187,7 @@ LEFT JOIN LATERAL (
    JOIN LATERAL (SELECT e.id, e.kind, e.state, e.observation, e.last_seen_at, e.project_id, e.task_id, e.experiment_id, e.variant, e.parent_execution_id, e.session_id, e.account_id, e.host_id, e.environment_id, e.harness, e.harness_version, e.model, e.config_ref, e.problem, e.started_at, e.ended_at, e.updated_at, e.delegation, e.data, e.seq, e.request_id, e.directed_by, e.wait_reason, e.definitions, e.profile_id, e.profile_revision, e.pipeline_id, e.pipeline_revision, e.step_id, e.tombstoned_at, e.system_actor, e.bot_id, e.app_id, e.review_task_id, e.spend_bot_id FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
    CROSS JOIN LATERAL (SELECT coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code) ec
    WHERE s.connection=c.name AND s.kind='tool_run'
+    AND coalesce(e.data->>'phase','') <> 'started'
     AND (s.state='succeeded' OR (s.state IN ('failed', 'cancelled')
      AND NOT coalesce((CASE WHEN ec.code = 'query-refused' AND e.data->'callFailureClasses' IS DISTINCT FROM to_jsonb($2::bigint)
      THEN 'legacy-query-refused' ELSE ec.code END), '') = ANY($4::text[])))
@@ -518,6 +522,23 @@ func (q *Queries) ConnTakesCalls(ctx context.Context, name string) (bool, error)
 	return exists, err
 }
 
+const connToolLineage = `-- name: ConnToolLineage :one
+SELECT parent_execution_id, project_id, started_at FROM execution WHERE id = $1 AND kind = 'tool_run'
+`
+
+type ConnToolLineageRow struct {
+	ParentExecutionID *string
+	ProjectID         *string
+	StartedAt         *time.Time
+}
+
+func (q *Queries) ConnToolLineage(ctx context.Context, id string) (ConnToolLineageRow, error) {
+	row := q.db.QueryRow(ctx, connToolLineage, id)
+	var i ConnToolLineageRow
+	err := row.Scan(&i.ParentExecutionID, &i.ProjectID, &i.StartedAt)
+	return i, err
+}
+
 const connTransferComplete = `-- name: ConnTransferComplete :execrows
 UPDATE execution SET problem= $1::text, data=data|| $2::jsonb,
  ended_at=started_at+make_interval(secs => $3::bigint/1000.0) WHERE id= $4::text AND
@@ -579,6 +600,48 @@ func (q *Queries) ConnUsageKeyCount(ctx context.Context, arg ConnUsageKeyCountPa
 	var count int64
 	err := row.Scan(&count)
 	return count, err
+}
+
+const connectionHealthClaimProbe = `-- name: ConnectionHealthClaimProbe :execrows
+UPDATE api_connection SET payload = jsonb_set(payload, '{healthProbeAfter}', to_jsonb($1::bigint))
+WHERE id = $2 AND tombstoned_at IS NULL AND payload->>'intake' IS DISTINCT FROM 'paused'
+ AND coalesce((payload->>'healthProbeAfter')::bigint, -1) < $1::bigint
+`
+
+type ConnectionHealthClaimProbeParams struct {
+	AfterSuccess int64
+	ID           string
+}
+
+// Persist the attempt before sending it, including attempts with no gateway receipt.
+func (q *Queries) ConnectionHealthClaimProbe(ctx context.Context, arg ConnectionHealthClaimProbeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, connectionHealthClaimProbe, arg.AfterSuccess, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const connectionHealthProbe = `-- name: ConnectionHealthProbe :one
+SELECT coalesce(e.data->>'errorCode', '')::text
+FROM execution_spend s JOIN execution e ON e.id = s.execution_id
+WHERE s.connection = $1 AND s.kind = 'tool_run'
+ AND s.started_at >= $2::timestamptz AND e.system_actor = 'connection-health'
+ORDER BY s.started_at DESC, s.execution_id COLLATE "C" DESC
+LIMIT 1
+`
+
+type ConnectionHealthProbeParams struct {
+	Connection *string
+	Since      pgtype.Timestamptz
+}
+
+// Latest recorded probe after the success that ended the previous outage.
+func (q *Queries) ConnectionHealthProbe(ctx context.Context, arg ConnectionHealthProbeParams) (string, error) {
+	row := q.db.QueryRow(ctx, connectionHealthProbe, arg.Connection, arg.Since)
+	var column_1 string
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const connectionKeyByID = `-- name: ConnectionKeyByID :one
@@ -882,6 +945,32 @@ type RevokeStepTokensBeforeParams struct {
 func (q *Queries) RevokeStepTokensBefore(ctx context.Context, arg RevokeStepTokensBeforeParams) error {
 	_, err := q.db.Exec(ctx, revokeStepTokensBefore, arg.At, arg.Started)
 	return err
+}
+
+const runAttributeGatewayFailure = `-- name: RunAttributeGatewayFailure :one
+WITH matched AS (
+ SELECT e.data->>'connection' AS connection, e.data->>'tokenRef' AS token_ref,
+        e.data->>'errorClass' AS class, e.data->>'errorCode' AS code, e.id AS call_id
+ FROM execution p JOIN execution e ON e.parent_execution_id = p.id
+ WHERE p.id = $1::text AND p.state = 'failed'
+   AND e.kind = 'tool_run' AND e.state = 'failed'
+   AND (e.problem = p.problem OR p.problem = 'turn.failed: ' || (e.data->>'errorCode'))
+   AND e.data->>'errorClass' IS NOT NULL AND coalesce(e.data->>'phase', '') <> 'started'
+ ORDER BY e.ended_at DESC NULLS LAST, e.seq DESC LIMIT 1
+)
+UPDATE execution p SET data = jsonb_set(p.data, '{outcomeAttribution}',
+ jsonb_strip_nulls(jsonb_build_object('connection', m.connection, 'tokenRef', m.token_ref,
+    'class', m.class, 'code', m.code, 'callId', m.call_id)))
+FROM matched m WHERE p.id = $1::text
+RETURNING m.class::text
+`
+
+// Correlate an explicit run failure with its matching failed tool call.
+func (q *Queries) RunAttributeGatewayFailure(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, runAttributeGatewayFailure, id)
+	var m_class string
+	err := row.Scan(&m_class)
+	return m_class, err
 }
 
 const runTokenByID = `-- name: RunTokenByID :one

@@ -21,6 +21,8 @@ type telegramDecisionData struct {
 	blockedAnswers         []string
 	TaskFailureTriage      *taskFailureTriage                     `json:"taskFailureTriage"`
 	HumanOnly              bool                                   `json:"humanOnly"`
+	CoverageSignInPath     string                                 `json:"coverageSignInPath"`
+	CoverageResetAt        int64                                  `json:"coverageResetAt"`
 	StallEscalation        bool                                   `json:"stallEscalation"`
 	StallActions           []string                               `json:"stallActions"`
 	StallTaskCode          string                                 `json:"stallTaskCode"`
@@ -610,7 +612,7 @@ func (d telegramDecisionData) presentation(lang string) *contract.TelegramDecisi
 }
 
 func telegramDecisionChoices(row db.TelegramPrivateDecisionsRow, data telegramDecisionData, lang, kind string) (choices, labels []string, numbered telegramNumberedChoice) {
-	choices = tgChoices(row.Options)
+	choices = coverageQuestionChoices(row.Options, data.CoverageResetAt)
 	if kind == "choice" && data.DesignOffer == nil && data.ProductChoice == nil {
 		numbered = telegramNumberedQuestion(row.Kind, decisionCardCopy(row.Text), choices)
 		if len(numbered.options) > 0 {
@@ -663,6 +665,8 @@ func telegramFleetLink(path, id string) string {
 
 func telegramDecisionLink(row db.TelegramPrivateDecisionsRow, data telegramDecisionData) string {
 	switch {
+	case strings.HasPrefix(data.CoverageSignInPath, "/system/accounts/") || strings.HasPrefix(data.CoverageSignInPath, "/system/access?host="):
+		return telegramFleetLink(data.CoverageSignInPath, "")
 	case len(data.SiteAccessKeys) > 0:
 		return telegramFleetLink("/home?question=", row.ID)
 	case data.StallTaskCode != "":

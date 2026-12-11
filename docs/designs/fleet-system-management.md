@@ -212,6 +212,8 @@ Reconciliation preserves the current stall occurrence and its admitted passes wh
 | `problem:subscription:<id>:{limit,paused,not-ready,refused}` | [digest rule `subscription-stall`](fleet-telemetry.md#6-rules) | a subscription cause blocks queued work without a candidate | built |
 | `update:<host>:<version>` | direct: refused or failed update in a poll | at once | built |
 | `key:<fingerprint>:problem` | direct: an active key records a provider problem | at once. Clears on a newer healthy call, re-enable, disable or retirement | built |
+| `problem:connection:<name>:service` | confirmed service failure | closes on the next success. The holder reads it, with the operator taking over while the holder bot is paused. | built |
+| `problem:coverage:<host>:<harness>` | [login coverage](../work-allocation.md#requirements) | opens after ten minutes, clears after two clean checks. Duty offers sign-in or leaving the coverage empty until reset. | built |
 | `key:<fingerprint>:disabled` | direct: a provider refused a pooled key | at once | built |
 | `pins:<kind>:<sha>`, `pins:cli:revert:<harness>@<version>` | pins pass | a pin proposal failed qualification or is reverted | built |
 | `problem:host:<id>:silent` | rule `absence-host` | no heartbeat 3 min (dispatch's `host:<id>:offline` is about placement, this is about the heartbeat) | stage 1 |

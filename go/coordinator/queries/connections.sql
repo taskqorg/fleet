@@ -130,7 +130,8 @@ SELECT * FROM api_connection ORDER BY seq;
 -- Keep an existing name bound to its provider, including when an SSH grant or key import races enrollment.
 INSERT INTO api_connection(id, name, provider, holder, project_id, payload)
 VALUES (@id, @name, sqlc.narg(provider), sqlc.narg(holder), sqlc.narg(project_id), @payload)
-ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=now(),
+ON CONFLICT(id) DO UPDATE SET payload=excluded.payload ||
+ jsonb_strip_nulls(jsonb_build_object('healthProbeAfter', api_connection.payload->'healthProbeAfter')), updated_at=now(),
  name=excluded.name, holder=excluded.holder, project_id=excluded.project_id
 WHERE api_connection.provider IS NOT DISTINCT FROM excluded.provider;
 
@@ -215,6 +216,7 @@ LEFT JOIN LATERAL (
    JOIN LATERAL (SELECT e.* FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
    CROSS JOIN LATERAL (SELECT coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code) ec
    WHERE s.connection=c.name AND s.kind='tool_run'
+    AND coalesce(e.data->>'phase','') <> 'started'
     AND (s.state='succeeded' OR (s.state IN ('failed', 'cancelled')
      AND NOT coalesce((CASE WHEN ec.code = 'query-refused' AND e.data->'callFailureClasses' IS DISTINCT FROM to_jsonb(@failure_classes::bigint)
      THEN 'legacy-query-refused' ELSE ec.code END), '') = ANY(@non_health_codes::text[])))
@@ -268,3 +270,39 @@ CROSS JOIN LATERAL jsonb_array_elements_text(t.payload->'bugsinkProjects') p(nam
 WHERE t.execution_id = @execution_id::text AND t.revoked_at IS NULL
  AND t.director_access_revoked_at IS NULL
 ORDER BY p.name;
+
+-- name: ConnectionHealthProbe :one
+-- Latest recorded probe after the success that ended the previous outage.
+SELECT coalesce(e.data->>'errorCode', '')::text
+FROM execution_spend s JOIN execution e ON e.id = s.execution_id
+WHERE s.connection = @connection AND s.kind = 'tool_run'
+ AND s.started_at >= @since::timestamptz AND e.system_actor = 'connection-health'
+ORDER BY s.started_at DESC, s.execution_id COLLATE "C" DESC
+LIMIT 1;
+
+-- name: ConnectionHealthClaimProbe :execrows
+-- Persist the attempt before sending it, including attempts with no gateway receipt.
+UPDATE api_connection SET payload = jsonb_set(payload, '{healthProbeAfter}', to_jsonb(@after_success::bigint))
+WHERE id = @id AND tombstoned_at IS NULL AND payload->>'intake' IS DISTINCT FROM 'paused'
+ AND coalesce((payload->>'healthProbeAfter')::bigint, -1) < @after_success::bigint;
+
+-- name: ConnToolLineage :one
+SELECT parent_execution_id, project_id, started_at FROM execution WHERE id = @id AND kind = 'tool_run';
+
+-- name: RunAttributeGatewayFailure :one
+-- Correlate an explicit run failure with its matching failed tool call.
+WITH matched AS (
+ SELECT e.data->>'connection' AS connection, e.data->>'tokenRef' AS token_ref,
+        e.data->>'errorClass' AS class, e.data->>'errorCode' AS code, e.id AS call_id
+ FROM execution p JOIN execution e ON e.parent_execution_id = p.id
+ WHERE p.id = @id::text AND p.state = 'failed'
+   AND e.kind = 'tool_run' AND e.state = 'failed'
+   AND (e.problem = p.problem OR p.problem = 'turn.failed: ' || (e.data->>'errorCode'))
+   AND e.data->>'errorClass' IS NOT NULL AND coalesce(e.data->>'phase', '') <> 'started'
+ ORDER BY e.ended_at DESC NULLS LAST, e.seq DESC LIMIT 1
+)
+UPDATE execution p SET data = jsonb_set(p.data, '{outcomeAttribution}',
+ jsonb_strip_nulls(jsonb_build_object('connection', m.connection, 'tokenRef', m.token_ref,
+    'class', m.class, 'code', m.code, 'callId', m.call_id)))
+FROM matched m WHERE p.id = @id::text
+RETURNING m.class::text;

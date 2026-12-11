@@ -9,6 +9,8 @@ import (
 // CallFailureClassesVersion is advertised by the gateway and stamps its split query refusals.
 const CallFailureClassesVersion int64 = 1
 
+const CallFailureClassesHeader = "X-Fleet-Call-Failure-Classes"
+
 type CallClass string
 
 const (
@@ -79,6 +81,15 @@ func callHTTPStatus(status string) int {
 		return 0
 	}
 	return n
+}
+
+// RecordedCallErrorClass honors the gateway's distinction between historical
+// query refusals and the versioned caller-only refusal.
+func RecordedCallErrorClass(code string, version *int64) CallClass {
+	if code == "query-refused" && (version == nil || *version != CallFailureClassesVersion) {
+		return CallUnknown
+	}
+	return CallErrorClass(code)
 }
 
 // CallErrorCodes enumerates the caller and non-evidence classes for storage filters.

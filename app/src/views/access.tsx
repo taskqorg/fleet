@@ -37,8 +37,10 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
   useAccessGrants(() => undefined);
   const search = useSearch();
   const [selected, setSelected] = createSignal<AccessSelection>();
-  createEffect(() => new URLSearchParams(search()).get('item'), item => {
-    if (item) setSelected({ id: item });
+  createEffect(search, query => {
+    const params = new URLSearchParams(query);
+    const id = params.get('item');
+    if (id) setSelected({ id, hostId: params.get('host') ?? undefined });
   });
   const [flow, setFlow] = createSignal<Flow | null>(null);
   const [checking, setChecking] = createSignal<string | null>(null);
