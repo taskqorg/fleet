@@ -1,10 +1,13 @@
 package main
 
 import (
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 func TestBalanceWindowsLoginCoverage(t *testing.T) {
@@ -153,5 +156,74 @@ func TestCoverageExpiresDeliveredResetChoice(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestCoverageKeepsDeliveredResetTerms(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const id, old, replacement = "fixture-coverage-problem", "fixture-coverage-old", "fixture-coverage-new"
+	const cause, signIn = "problem:coverage:windows:codex", "Sign in on windows"
+	now := time.Now()
+	reset := now.Add(-time.Hour).UnixMilli()
+	options := jsonBytes([]string{signIn, coverageWaitOption})
+	decision := func(at int64) []byte {
+		return jsonBytes(workStallDecision{ProblemID: id, CoverageResetAt: at})
+	}
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,state,cause,options,data)
+		VALUES ($1,'operator_decision','Sign in or wait','open',$2,$3,$4)`, old, cause, options, decision(reset))
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,rule,text,state,phase,question_id)
+		VALUES ($1,$2,$3,$3,'Coverage lost','open','escalated',$4)`, id, cause, loginCoverageSource, old)
+	answer := contract.QuestionAnswerRequest{QuestionId: old, Answer: coverageWaitOption}
+	if status, _ := e.callJSON(t, "POST", "/api/ops/question_answer", answer, e.ownerHeaders()); status != 409 {
+		t.Fatalf("Answer to an expired open card returned %d", status)
+	}
+	later := now.Add(time.Hour).UnixMilli()
+	err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		rows, err := questionRows(q, db.TaskQuestionsParams{ID: ptr(old)}, nil, nil)
+		if err != nil {
+			return err
+		}
+		if len(rows) != 1 || !slices.Equal(tgChoices(rows[0].Options), []string{signIn}) {
+			t.Fatalf("Duty read must hide the expired choice before the scan: %+v", rows)
+		}
+		spec, err := telegramRoomCardSpec(q, old, "en", true)
+		if err != nil {
+			return err
+		}
+		if len(spec.Options) != 1 || spec.Options[0].Value != signIn {
+			t.Fatalf("Telegram must offer only sign-in: %+v", spec.Options)
+		}
+		p, err := q.db().ProblemGet(q.ctx(), id)
+		if err != nil {
+			return err
+		}
+		_, err = createProblemDecision(q, p, questionAsk{Options: options, Data: decision(later)}, "")
+		var refusal *HTTPError
+		if !errors.As(err, &refusal) || refusal.Code != 409 {
+			t.Fatalf("A same-options escalation should reject a changed deadline: %v", err)
+		}
+		return expireLoginCoverageQuestion(q, id, now)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, e, `INSERT INTO question(id,kind,text,state,cause,options,data)
+		VALUES ($1,'operator_decision','Sign in or wait','open',$2,$3,$4)`, replacement, cause, options, decision(later))
+	if status, _ := e.callJSON(t, "POST", "/api/ops/question_answer", answer, e.ownerHeaders()); status != 409 {
+		t.Fatalf("Answer to a replaced expired card returned %d", status)
+	}
+	err = e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		next, err := resolveQuestionForAnswer(q, replacement)
+		if err != nil || next.State != db.QuestionStateOpen {
+			t.Fatalf("Replacement is not open: %s, %v", next.State, err)
+		}
+		got, err := resolveQuestionForAnswer(q, old)
+		if err == nil && (got.ID != old || got.State != db.QuestionStateWithdrawn) {
+			t.Fatalf("Expired answer redirected to the next deadline: %s (%s)", got.ID, got.State)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

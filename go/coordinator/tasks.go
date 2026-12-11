@@ -1978,6 +1978,9 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 	if cur.State != db.QuestionStateOpen {
 		return nil, fail(409, "Question withdrawn")
 	}
+	if answer == coverageWaitOption && coverageResetExpired(stall.CoverageResetAt, nowMs()) {
+		return nil, fail(409, coverageResetPassed)
+	}
 	if cur.Kind == db.QuestionKindAcceptance {
 		if err := checkRetiredRecoveryOffer(q, cur.ID, deref(cur.AskedBy)); err != nil {
 			return nil, err
@@ -2254,8 +2257,13 @@ func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []stri
 		if err != nil {
 			return nil, err
 		}
+		options := rawJSON(r.Options)
+		resetAt, _ := jsonAs[int64](r.CoverageReset)
+		if r.State == "open" && coverageResetExpired(resetAt, nowMs()) {
+			options = jsonBytes(coverageQuestionChoices(r.Options, resetAt))
+		}
 		row := contract.QuestionRow{ChoiceCard: choice, Id: r.ID, Code: r.Code, Class: strPtr(r.Class), Kind: contract.QuestionKind(r.Kind), ProjectId: r.ProjectID, TaskId: r.TaskID, ExecutionId: r.ExecutionID,
-			SessionId: r.SessionID, Text: decisionCardCopy(r.Text), Options: rawJSON(r.Options), AskedBy: r.AskedBy, AskedAt: timeText(r.AskedAt), Answer: r.Answer, AnsweredBy: r.AnsweredBy,
+			SessionId: r.SessionID, Text: decisionCardCopy(r.Text), Options: options, AskedBy: r.AskedBy, AskedAt: timeText(r.AskedAt), Answer: r.Answer, AnsweredBy: r.AnsweredBy,
 			AnsweredAt: optTime(r.AnsweredAt), State: r.State, ArtifactIds: r.ArtifactIds, Acceptance: contexts[r.ID], Cause: r.Cause, ReworkNote: optStr(r.ReworkNote), UnansweredReason: optStr(r.UnansweredReason), AddressedTo: strPtr(r.AddressedTo)}
 		if receipt, ok := receipts[r.ID]; ok {
 			row.AnswerDelivery = ptr(answerDelivery(receipt))

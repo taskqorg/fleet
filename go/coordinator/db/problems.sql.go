@@ -735,6 +735,7 @@ SELECT EXISTS (
  SELECT 1 FROM question q
  WHERE q.data->>'problemId' = $1::text
   AND coalesce(q.data->>'suppressTelegram', 'false') <> 'true'
+  AND coalesce(q.data #>> '{withdrawal,reason}', '') <> 'coverage-reset'
   AND coalesce(q.data->'stallActions'->>0, '') <> 'wait'
   AND (
    q.state = 'answered'
@@ -765,7 +766,7 @@ type ProblemNotifiedInCycleParams struct {
 // True when this open/reopen cycle of the Problem already delivered (or had answered) a non-suppressed
 // notification at the current severity (or higher); a rise to critical is allowed one fresh notification
 // (even on a second rise after dropping back to normal), and an unsent/pending/failed card withdrawn
-// before Telegram delivery does not suppress its replacement.
+// before Telegram delivery or at the coverage reset does not suppress its replacement.
 func (q *Queries) ProblemNotifiedInCycle(ctx context.Context, arg ProblemNotifiedInCycleParams) (bool, error) {
 	row := q.db.QueryRow(ctx, problemNotifiedInCycle,
 		arg.ProblemID,

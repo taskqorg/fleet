@@ -22,6 +22,7 @@ type telegramDecisionData struct {
 	TaskFailureTriage      *taskFailureTriage                     `json:"taskFailureTriage"`
 	HumanOnly              bool                                   `json:"humanOnly"`
 	CoverageSignInPath     string                                 `json:"coverageSignInPath"`
+	CoverageResetAt        int64                                  `json:"coverageResetAt"`
 	StallEscalation        bool                                   `json:"stallEscalation"`
 	StallActions           []string                               `json:"stallActions"`
 	StallTaskCode          string                                 `json:"stallTaskCode"`
@@ -611,7 +612,7 @@ func (d telegramDecisionData) presentation(lang string) *contract.TelegramDecisi
 }
 
 func telegramDecisionChoices(row db.TelegramPrivateDecisionsRow, data telegramDecisionData, lang, kind string) (choices, labels []string, numbered telegramNumberedChoice) {
-	choices = tgChoices(row.Options)
+	choices = coverageQuestionChoices(row.Options, data.CoverageResetAt)
 	if kind == "choice" && data.DesignOffer == nil && data.ProductChoice == nil {
 		numbered = telegramNumberedQuestion(row.Kind, decisionCardCopy(row.Text), choices)
 		if len(numbered.options) > 0 {

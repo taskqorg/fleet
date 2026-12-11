@@ -16,6 +16,7 @@ const (
 	loginCoverageSource = "login-coverage"
 	loginCoverageDelay  = 10 * time.Minute
 	coverageWaitOption  = "Leave empty until reset"
+	coverageResetPassed = "The recorded quota reset has passed. Check current coverage before leaving the login empty."
 )
 
 type coverageKey struct {
@@ -230,4 +231,16 @@ func loginCoverageDecision(p db.Problem) (string, []string) {
 		options = append(options, coverageWaitOption)
 	}
 	return fmt.Sprintf("%s Open %s, then select %s.", p.Text, evidence.SignInPath, evidence.SignInLabel), options
+}
+
+func coverageResetExpired(resetAt, now int64) bool {
+	return resetAt != 0 && resetAt <= now
+}
+
+func coverageQuestionChoices(options []byte, resetAt int64) []string {
+	choices := tgChoices(options)
+	if coverageResetExpired(resetAt, nowMs()) {
+		choices = slices.DeleteFunc(choices, func(choice string) bool { return choice == coverageWaitOption })
+	}
+	return choices
 }

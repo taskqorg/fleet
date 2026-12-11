@@ -1143,14 +1143,18 @@ func sameQuestionOptions(a, b []byte) bool {
 
 // sameDeliveryAuthorityTerms ensures in-place reuse and answer redirection never change
 // the consent-bearing terms (delivery authority, choice labels/consequences, recommendation,
-// policy binding, target, or site-access target keys) of an already-delivered approval decision,
+// policy binding, target, site-access target keys, or coverage reset) of an already-delivered decision,
 // while permitting evidence-only refreshes.
 func sameDeliveryAuthorityTerms(existingData, nextData []byte) bool {
 	var prevSite, nextSite struct {
-		Keys []string `json:"siteAccessKeys"`
+		Keys            []string `json:"siteAccessKeys"`
+		CoverageResetAt int64    `json:"coverageResetAt"`
 	}
 	_ = json.Unmarshal(existingData, &prevSite)
 	_ = json.Unmarshal(nextData, &nextSite)
+	if prevSite.CoverageResetAt != nextSite.CoverageResetAt {
+		return false
+	}
 	if len(prevSite.Keys) > 0 || len(nextSite.Keys) > 0 {
 		if !slices.Equal(prevSite.Keys, nextSite.Keys) {
 			return false
@@ -1601,7 +1605,7 @@ func expireLoginCoverageQuestion(q *Request, id string, now time.Time) error {
 		return err
 	}
 	decision, _ := jsonAs[workStallDecision](question.Data)
-	if decision.CoverageResetAt == 0 || decision.CoverageResetAt > now.UnixMilli() {
+	if !coverageResetExpired(decision.CoverageResetAt, now.UnixMilli()) {
 		return nil
 	}
 	if err := questionsWithdrawReason(q, []string{question.ID}, "coverage-reset"); err != nil {
@@ -1618,7 +1622,7 @@ func expireLoginCoverageQuestion(q *Request, id string, now time.Time) error {
 
 func snoozeLoginCoverage(q *Request, p db.Problem, reset int64) error {
 	if reset <= nowMs() {
-		return fail(409, "The recorded quota reset has passed. Check current coverage before leaving the login empty.")
+		return fail(409, coverageResetPassed)
 	}
 	until := time.UnixMilli(reset)
 	if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{
