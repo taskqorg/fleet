@@ -135,6 +135,8 @@ func TestClassifyRunOutcome(t *testing.T) {
 		{"failed", "preparation failed", "preparation", ""},
 		{"failed", "harness exited 1: panic", "agent-crashed", ""},
 		{"failed", "infra:http-429", "provider-limit", ""},
+		{"failed", "turn.failed: provider-timeout", "connection-service", ""},
+		{"failed", "turn.failed: bad-query", "connection-caller", ""},
 		{"failed", "provider quota reached", "provider-limit", ""},
 		// False-positive substrings in unstructured text must not misclassify.
 		{"failed", "tool output: error 1429 permission denied on forge expired", "other", ""},

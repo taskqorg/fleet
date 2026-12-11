@@ -386,7 +386,6 @@ type dispatchContext struct {
 	readiness              map[string][]contract.HostReadinessEntry
 	reviewHarnesses        map[string][]string
 	roots                  map[string][]string
-	connectionFailureCodes map[string]string
 	conns                  map[string][]string             // git connection names each host reported; absent: unknown
 	loads                  map[string]*hostLoadObservation // latest reported load/CPU/memory per host
 	memory                 placementMemory
@@ -1493,17 +1492,7 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 			// The repository's git connection must be on the host, else the run fails after setup (2026-11-11).
 			if have, known := k.conns[id]; known && !design {
 				if need := repoConnection(settings.Repos, cos, id); need != "" && !slices.Contains(have, need) {
-					code, err := k.connectionFailureCode(q, need, limitNow)
-					if err != nil {
-						return nil, err
-					}
-					cause := fmt.Sprintf("host:%s:connection:%s", id, need)
-					reason := fmt.Sprintf("%s has no git connection %s", id, need)
-					if code != "" {
-						cause += ":" + code
-						reason += " (" + code + ")"
-					}
-					skip(connectionPlacementRefusal(code), reason, cause)
+					skip(RefusalHostConnection, fmt.Sprintf("%s has no git connection %s", id, need), fmt.Sprintf("host:%s:connection:%s", id, need))
 					continue
 				}
 			}

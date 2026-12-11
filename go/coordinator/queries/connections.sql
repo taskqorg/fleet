@@ -296,8 +296,9 @@ WITH matched AS (
         e.data->>'errorClass' AS class, e.data->>'errorCode' AS code, e.id AS call_id
  FROM execution p JOIN execution e ON e.parent_execution_id = p.id
  WHERE p.id = @id::text AND p.state = 'failed'
-   AND e.kind = 'tool_run' AND e.state = 'failed' AND e.problem = p.problem
-   AND e.data ? 'errorClass' AND coalesce(e.data->>'phase', '') <> 'started'
+   AND e.kind = 'tool_run' AND e.state = 'failed'
+   AND (e.problem = p.problem OR p.problem = 'turn.failed: ' || (e.data->>'errorCode'))
+   AND e.data->>'errorClass' IS NOT NULL AND coalesce(e.data->>'phase', '') <> 'started'
  ORDER BY e.ended_at DESC NULLS LAST, e.seq DESC LIMIT 1
 )
 UPDATE execution p SET data = jsonb_set(p.data, '{outcomeAttribution}',

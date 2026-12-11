@@ -103,8 +103,8 @@ func ClassifyRunOutcome(status, detail string) (cause string, checkName string) 
 func runGatewayErrorClass(detail string) contract.CallClass {
 	code := detail
 	switch prefix, rest, ok := strings.Cut(detail, ":"); {
-	case ok && (prefix == "step" || prefix == "infra" || prefix == "unknown"):
-		code = rest
+	case ok && (prefix == "step" || prefix == "infra" || prefix == "unknown" || prefix == "turn.failed"):
+		code = strings.TrimSpace(rest)
 	case ok && prefix == "connection":
 		_, code, _ = strings.Cut(rest, ":")
 	}

@@ -1561,8 +1561,8 @@ func problemAnswerAfter(q *Request, questionID string, data json.RawMessage, wak
 		return err
 	}
 	if p.Source == loginCoverageSource && answer == coverageWaitOption {
-		reset, _ := jsonAs[int64](recOf(p.Data)["resetAt"])
-		return snoozeLoginCoverage(q, p, reset)
+		evidence, _ := jsonAs[coverageProblemEvidence](p.Data)
+		return snoozeLoginCoverage(q, p, evidence.ResetAt)
 	}
 	var phase *string
 	if p.Phase != "snoozed" {

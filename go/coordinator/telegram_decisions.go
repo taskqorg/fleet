@@ -664,7 +664,7 @@ func telegramFleetLink(path, id string) string {
 
 func telegramDecisionLink(row db.TelegramPrivateDecisionsRow, data telegramDecisionData) string {
 	switch {
-	case strings.HasPrefix(data.CoverageSignInPath, "/system/accounts/") || strings.HasPrefix(data.CoverageSignInPath, "/system/access?item=account%3A"):
+	case strings.HasPrefix(data.CoverageSignInPath, "/system/accounts/") || strings.HasPrefix(data.CoverageSignInPath, "/system/access?host="):
 		return telegramFleetLink(data.CoverageSignInPath, "")
 	case len(data.SiteAccessKeys) > 0:
 		return telegramFleetLink("/home?question=", row.ID)

@@ -92,6 +92,7 @@ func TestConnectionHealthProblem(t *testing.T) {
 		return p
 	}
 
+	record("health-previous-success", "succeeded", "", at.Add(-time.Second))
 	record("health-caller", "failed", "bad-query", at)
 	check(false)
 	if len(probes) != 0 {

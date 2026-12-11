@@ -126,7 +126,7 @@ func measureLoginCoverage(q *Request, k *dispatchContext, now int64, includeCand
 				case online.State == "not-signed-in" && online.FreeSlot && online.Reason == "":
 					path = "/system/accounts/" + url.PathEscape(a.ID)
 				case online.State == "failed" && bindingLoginMetadata(&b, harness) != nil:
-					path = "/system/access?item=" + url.QueryEscape("account:"+a.ID)
+					path = "/system/access?" + url.Values{"item": {"account:" + a.ID}, "host": {id}}.Encode()
 				}
 			}
 			if path != "" && current.account == "" {
@@ -178,7 +178,7 @@ func syncLoginCoverage(q *Request, coverage map[coverageKey]loginCoverage, first
 		label := "Sign in on " + key.host
 		current = append(current, Problem{
 			Cause: cause, Rule: loginCoverageSource, RefreshText: true, RefreshData: true,
-			Text: fmt.Sprintf("%s has no usable %s login. Choose %s or %s.", key.host, coverageHarnessLabel(key.harness), label, coverageWaitOption),
+			Text: fmt.Sprintf("%s has no usable %s login.", key.host, coverageHarnessLabel(key.harness)),
 			Data: coverageProblemEvidence{
 				HostID: key.host, Harness: key.harness, AccountID: coverage.account, ResetAt: coverage.resetAt,
 				SignInLabel: label, SignInPath: coverage.path,
@@ -220,8 +220,11 @@ func balanceCoverageWarning(k *dispatchContext, apply func(*dispatchContext), no
 
 // Escalation is initiated by the owner bot through problem_escalate. The
 // coordinator supplies the same choices and existing sign-in destination.
-func loginCoverageDecision(p db.Problem) (text string, options []string) {
-	label := jsonPathString(p.Data, "signInLabel")
-	path := jsonPathString(p.Data, "signInPath")
-	return fmt.Sprintf("%s Open %s, then select %s.", p.Text, path, label), []string{label, coverageWaitOption}
+func loginCoverageDecision(p db.Problem) (string, []string) {
+	evidence, _ := jsonAs[coverageProblemEvidence](p.Data)
+	options := []string{evidence.SignInLabel}
+	if evidence.ResetAt > nowMs() {
+		options = append(options, coverageWaitOption)
+	}
+	return fmt.Sprintf("%s Open %s, then select %s.", p.Text, evidence.SignInPath, evidence.SignInLabel), options
 }

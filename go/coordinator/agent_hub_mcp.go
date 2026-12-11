@@ -648,6 +648,14 @@ type hubToolOutcome struct {
 	detail         *string // the audit text of a write (sql_execute)
 }
 
+func hubGatewayOutcome(line contract.CallLine, token string, project *string) hubToolOutcome {
+	return hubToolOutcome{
+		callID: line.CallId, failureClasses: line.CallFailureClasses, tokenRef: callTokenRef("run-token:" + secretHash(token)),
+		connection: line.Connection, projectID: project, status: line.Status, outcome: line.Outcome,
+		errorCode: line.ErrorCode, result: line.Output,
+	}
+}
+
 func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAuthContext, sessionID, tool string, rawArgs json.RawMessage) (hubCallResult, *hubRPCError) {
 	started := time.Now()
 	if len(rawArgs) == 0 {
@@ -1233,16 +1241,7 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 	if writeNonce != "" && line.CallId == "" {
 		line.CallId = contract.GatewayWriteCallID(tok, writeNonce)
 	}
-	out := hubToolOutcome{
-		callID:         line.CallId,
-		failureClasses: line.CallFailureClasses,
-		tokenRef:       callTokenRef("run-token:" + secretHash(tok)),
-		connection:     connName,
-		projectID:      &pid,
-		status:         line.Status,
-		outcome:        line.Outcome,
-		errorCode:      line.ErrorCode,
-	}
+	out := hubGatewayOutcome(line, tok, &pid)
 	if tool == "sql_execute" {
 		out.detail = hubWriteDetail(connName, line, args.SQL)
 	}
@@ -1258,7 +1257,6 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 		}
 		return out, fail(int(max(line.Status, 502)), "Database call failed: "+msg)
 	}
-	out.result = line.Output
 	if tool == "sql_execute" {
 		out.result = boundedHubWriteReply(line.Output)
 	}
@@ -1340,7 +1338,7 @@ func (a *App) dispatchHubBugsinkTool(ctx context.Context, auth *hubAuthContext, 
 	// Resolve allowed Bugsink numeric project IDs from bugsink/projects.
 	projLine := gatewayCall(ctx, tok, bugsinkConn, "projects", struct{}{}, true)
 	if projLine.Outcome != contract.CallOutcomeOk {
-		return hubToolOutcome{callID: projLine.CallId, connection: bugsinkConn, projectID: &pid, status: projLine.Status, outcome: projLine.Outcome, errorCode: projLine.ErrorCode},
+		return hubGatewayOutcome(projLine, tok, &pid),
 			fail(int(max(projLine.Status, 502)), "Bugsink projects lookup failed")
 	}
 	var projResp struct {
@@ -1388,18 +1386,20 @@ func (a *App) dispatchHubBugsinkTool(ctx context.Context, auth *hubAuthContext, 
 			Issue string `json:"issue"`
 		}{Issue: args.Issue}, true)
 		if check.Outcome != contract.CallOutcomeOk {
-			return hubToolOutcome{callID: check.CallId, connection: bugsinkConn, projectID: &pid, status: check.Status, outcome: check.Outcome, errorCode: check.ErrorCode},
+			return hubGatewayOutcome(check, tok, &pid),
 				fail(int(max(check.Status, 502)), "Bugsink issue lookup failed")
 		}
 		var iss struct {
 			Project int64 `json:"project"`
 		}
 		if json.Unmarshal(check.Output, &iss) != nil || !allowedIDs[iss.Project] {
-			return hubToolOutcome{callID: check.CallId, connection: bugsinkConn, projectID: &pid, status: 403, outcome: contract.CallOutcomeError, errorCode: new("project-mismatch")},
+			out := hubGatewayOutcome(check, tok, &pid)
+			out.status, out.outcome, out.errorCode, out.result = 403, contract.CallOutcomeError, new("project-mismatch"), nil
+			return out,
 				fail(403, "Bugsink issue does not belong to project "+pid)
 		}
 		if tool == "bugsink_issue_get" {
-			return hubToolOutcome{callID: check.CallId, connection: bugsinkConn, projectID: &pid, status: check.Status, outcome: check.Outcome, result: check.Output}, nil
+			return hubGatewayOutcome(check, tok, &pid), nil
 		}
 		gwTool = "issue_events"
 		gwArgs = struct {
@@ -1414,18 +1414,20 @@ func (a *App) dispatchHubBugsinkTool(ctx context.Context, auth *hubAuthContext, 
 			Event string `json:"event"`
 		}{Event: args.Event}, true)
 		if check.Outcome != contract.CallOutcomeOk {
-			return hubToolOutcome{callID: check.CallId, connection: bugsinkConn, projectID: &pid, status: check.Status, outcome: check.Outcome, errorCode: check.ErrorCode},
+			return hubGatewayOutcome(check, tok, &pid),
 				fail(int(max(check.Status, 502)), "Bugsink event lookup failed")
 		}
 		var ev struct {
 			Project int64 `json:"project"`
 		}
 		if json.Unmarshal(check.Output, &ev) != nil || !allowedIDs[ev.Project] {
-			return hubToolOutcome{callID: check.CallId, connection: bugsinkConn, projectID: &pid, status: 403, outcome: contract.CallOutcomeError, errorCode: new("project-mismatch")},
+			out := hubGatewayOutcome(check, tok, &pid)
+			out.status, out.outcome, out.errorCode, out.result = 403, contract.CallOutcomeError, new("project-mismatch"), nil
+			return out,
 				fail(403, "Bugsink event does not belong to project "+pid)
 		}
 		if tool == "bugsink_event_get" {
-			return hubToolOutcome{callID: check.CallId, connection: bugsinkConn, projectID: &pid, status: check.Status, outcome: check.Outcome, result: check.Output}, nil
+			return hubGatewayOutcome(check, tok, &pid), nil
 		}
 		gwTool = "event_stacktrace"
 		gwArgs = struct {
@@ -1433,19 +1435,9 @@ func (a *App) dispatchHubBugsinkTool(ctx context.Context, auth *hubAuthContext, 
 		}{Event: args.Event}
 	}
 	line := gatewayCall(ctx, tok, bugsinkConn, gwTool, gwArgs, true)
-	out := hubToolOutcome{
-		callID:         line.CallId,
-		failureClasses: line.CallFailureClasses,
-		tokenRef:       callTokenRef("run-token:" + secretHash(tok)),
-		connection:     bugsinkConn,
-		projectID:      &pid,
-		status:         line.Status,
-		outcome:        line.Outcome,
-		errorCode:      line.ErrorCode,
-	}
+	out := hubGatewayOutcome(line, tok, &pid)
 	if line.Outcome != contract.CallOutcomeOk {
 		return out, fail(int(max(line.Status, 502)), "Bugsink call failed")
 	}
-	out.result = line.Output
 	return out, nil
 }

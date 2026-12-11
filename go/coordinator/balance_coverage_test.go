@@ -79,6 +79,12 @@ func TestBalanceWindowsLoginCoverage(t *testing.T) {
 			if err == nil && (jsonPathString(p.Data, "accountId") != secondary || jsonPathString(p.Data, "signInLabel") != "Sign in on windows") {
 				t.Fatalf("Problem sign-in target: %+v", p)
 			}
+			if err == nil {
+				_, options := loginCoverageDecision(p)
+				if len(options) != 2 || options[1] != coverageWaitOption {
+					t.Fatalf("coverage with a future reset did not offer snooze: %v", options)
+				}
+			}
 			return err
 		}); err != nil {
 			t.Fatal(err)

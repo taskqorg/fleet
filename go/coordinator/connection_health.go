@@ -186,7 +186,8 @@ func observeConnectionHealth(q *Request, c apiConnection, call db.AccessLastCall
 		if err != nil {
 			return err
 		}
-		if evidenceAt, _ := jsonAs[int64](recOf(p.Data)["evidenceAt"]); call.OkStartedAt > evidenceAt {
+		evidence, _ := jsonAs[connectionProblemEvidence](p.Data)
+		if call.OkStartedAt > evidence.EvidenceAt {
 			return problemClose(q, cause)
 		}
 		bot, reader, err := connectionProblemReader(q, c.Holder)
