@@ -555,7 +555,7 @@ LEFT JOIN LATERAL (
 ) p ON true
 WHERE t.state IN ('queued','in_progress','waiting','paused')
  AND t.accepted_at IS NULL AND t.tombstoned_at IS NULL
- AND ($1::text IS NULL OR t.id=$1::text)
+ AND ($1::text[] IS NULL OR t.id=ANY($1::text[]))
 ORDER BY t.created_at
 `
 
@@ -577,8 +577,8 @@ type TaskDeliveryCandidatesRow struct {
 }
 
 // Unaccepted tasks eligible for delivery reconciliation.
-func (q *Queries) TaskDeliveryCandidates(ctx context.Context, taskID *string) ([]TaskDeliveryCandidatesRow, error) {
-	rows, err := q.db.Query(ctx, taskDeliveryCandidates, taskID)
+func (q *Queries) TaskDeliveryCandidates(ctx context.Context, taskIds []string) ([]TaskDeliveryCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, taskDeliveryCandidates, taskIds)
 	if err != nil {
 		return nil, err
 	}

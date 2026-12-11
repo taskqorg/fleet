@@ -659,7 +659,7 @@ LEFT JOIN LATERAL (
 ) p ON true
 WHERE t.state IN ('queued','in_progress','waiting','paused')
  AND t.accepted_at IS NULL AND t.tombstoned_at IS NULL
- AND (sqlc.narg(task_id)::text IS NULL OR t.id=sqlc.narg(task_id)::text)
+ AND (sqlc.narg(task_ids)::text[] IS NULL OR t.id=ANY(sqlc.narg(task_ids)::text[]))
 ORDER BY t.created_at;
 
 -- name: TaskDeliverySessions :many

@@ -118,6 +118,13 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 		!validCommitSHA(pr.ReleaseTarget) || len(pr.InstalledOn) == 0) {
 		pr.Delivered = false
 	}
+	if taskDeliveryInstalled(old) && !pr.Delivered && deref(previous.ProjectID) == deref(t.ProjectID) &&
+		(old.URL != pr.URL || old.HeadSHA != pr.HeadSHA) {
+		// Keep the verified installation until the current change qualifies for delivery.
+		if current, err := taskDeliveryIsCurrent(q, t.ID, old); err != nil || !current {
+			return err
+		}
+	}
 	pr.OpenedAt, pr.MergedAt = deliveryTimestamp(pr.OpenedAt), deliveryTimestamp(pr.MergedAt)
 	landing := pr
 	if previous.TaskID != "" && pr.Stage != "ambiguous" &&
@@ -329,7 +336,7 @@ func requestedAutoAcceptance(q *Request, t db.Task) (bool, *deliveryMergedPR, er
 }
 
 func taskDeliveryIsCurrent(q *Request, taskID string, pr deliveryMergedPR) (bool, error) {
-	candidates, err := q.db().TaskDeliveryCandidates(q.ctx(), &taskID)
+	candidates, err := q.db().TaskDeliveryCandidates(q.ctx(), []string{taskID})
 	return err == nil && (len(candidates) == 0 || matchesCurrentPublication(candidates[0], pr)), err
 }
 

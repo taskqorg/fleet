@@ -103,7 +103,7 @@ ORDER BY triage.asked_at DESC,triage.seq DESC LIMIT 3;
 SELECT id, task_id FROM session WHERE id=ANY($1::text[]) AND task_id IS NOT NULL;
 
 -- name: HomeDeliveredResults :many
-SELECT code, title FROM task
+SELECT id, code, title, delivered_result FROM task
 WHERE state = 'waiting' AND wait_reason = 'delivered' AND delivered_result IS NOT NULL
   AND code IS NOT NULL AND tombstoned_at IS NULL
   AND (NOT @scoped::boolean OR project_id = ANY(@projects::text[]) OR (@include_outside::boolean AND project_id IS NULL))

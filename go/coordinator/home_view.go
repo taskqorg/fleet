@@ -163,7 +163,23 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 	if err != nil {
 		return out, err
 	}
+	deliveryTaskIDs := make([]string, 0, len(delivered))
 	for _, row := range delivered {
+		deliveryTaskIDs = append(deliveryTaskIDs, row.ID)
+	}
+	currentDeliveries, err := q.db().TaskDeliveryCandidates(q.ctx(), deliveryTaskIDs)
+	if err != nil {
+		return out, err
+	}
+	currentByTask := make(map[string]db.TaskDeliveryCandidatesRow, len(currentDeliveries))
+	for _, current := range currentDeliveries {
+		currentByTask[current.ID] = current
+	}
+	for _, row := range delivered {
+		offer, ok := deliveredTaskResultOf(db.Task{DeliveredResult: row.DeliveredResult})
+		if ok && offer.Delivery != nil && !matchesCurrentPublication(currentByTask[row.ID], *offer.Delivery) {
+			continue
+		}
 		out.DeliveredResults = append(out.DeliveredResults, contract.HomeDeliveredResult{Code: deref(row.Code), Title: row.Title})
 	}
 	out.Questions = append(out.Questions, qs...)

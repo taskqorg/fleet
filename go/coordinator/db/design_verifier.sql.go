@@ -117,7 +117,11 @@ WHERE a.project_id = 'fleet' AND a.target = 'publishing:taskqorg/fleet'
  AND a.value->>'provider' = 'github' AND a.value->>'host' = 'github.com'
  AND a.value->>'kind' = 'pull_request' AND a.value->>'baseBranch' = 'main'
  AND a.value->>'state' = 'OPEN' AND a.value->>'number' <> '' AND a.value->>'branch' <> '' AND a.value->>'headSha' <> ''
-ORDER BY a.seq DESC LIMIT 1
+ORDER BY CASE
+ WHEN pg_input_is_valid(a.value->'result'->>'observedAt', 'timestamp with time zone')
+ THEN least((a.value->'result'->>'observedAt')::timestamptz, a.at)
+ ELSE a.at
+ END DESC, a.seq DESC LIMIT 1
 `
 
 type TaskLatestVisualPublicationRow struct {

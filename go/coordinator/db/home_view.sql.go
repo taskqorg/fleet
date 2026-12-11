@@ -51,7 +51,7 @@ func (q *Queries) HomeBotOwnedExecutions(ctx context.Context, ids []string) ([]s
 }
 
 const homeDeliveredResults = `-- name: HomeDeliveredResults :many
-SELECT code, title FROM task
+SELECT id, code, title, delivered_result FROM task
 WHERE state = 'waiting' AND wait_reason = 'delivered' AND delivered_result IS NOT NULL
   AND code IS NOT NULL AND tombstoned_at IS NULL
   AND (NOT $1::boolean OR project_id = ANY($2::text[]) OR ($3::boolean AND project_id IS NULL))
@@ -69,8 +69,10 @@ type HomeDeliveredResultsParams struct {
 }
 
 type HomeDeliveredResultsRow struct {
-	Code  *string
-	Title string
+	ID              string
+	Code            *string
+	Title           string
+	DeliveredResult []byte
 }
 
 func (q *Queries) HomeDeliveredResults(ctx context.Context, arg HomeDeliveredResultsParams) ([]HomeDeliveredResultsRow, error) {
@@ -88,7 +90,12 @@ func (q *Queries) HomeDeliveredResults(ctx context.Context, arg HomeDeliveredRes
 	var items []HomeDeliveredResultsRow
 	for rows.Next() {
 		var i HomeDeliveredResultsRow
-		if err := rows.Scan(&i.Code, &i.Title); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.Title,
+			&i.DeliveredResult,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
