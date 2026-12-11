@@ -341,6 +341,7 @@ type runToken struct {
 	PipelineRunID           *string         `json:"pipelineRunId"`
 	Connections             []string        `json:"connections"`
 	CreatedAt               json.RawMessage `json:"createdAt,omitempty"`
+	BugsinkProjects         []string        `json:"bugsinkProjects,omitempty"`
 	FileDownloads           []string        `json:"fileDownloads,omitempty"`
 	Step                    bool            `json:"step,omitempty"`
 	Personal                *string         `json:"personal,omitempty"`
@@ -361,11 +362,12 @@ type tokenCalls struct {
 }
 
 type runTokenPayload struct {
-	ExperimentID  *string               `json:"experimentId"`
-	Connections   []string              `json:"connections"`
-	FileDownloads []string              `json:"fileDownloads,omitempty"`
-	SystemActor   *string               `json:"systemActor,omitempty"`
-	Calls         map[string]tokenCalls `json:"calls,omitempty"`
+	ExperimentID    *string               `json:"experimentId"`
+	Connections     []string              `json:"connections"`
+	BugsinkProjects []string              `json:"bugsinkProjects,omitempty"`
+	FileDownloads   []string              `json:"fileDownloads,omitempty"`
+	SystemActor     *string               `json:"systemActor,omitempty"`
+	Calls           map[string]tokenCalls `json:"calls,omitempty"`
 }
 
 func runTokenOf(r db.RunToken) (runToken, error) {
@@ -376,7 +378,7 @@ func runTokenOf(r db.RunToken) (runToken, error) {
 	return runToken{
 		ID: r.ID, Sha256: deref(r.Sha256), ExecutionID: r.ExecutionID, DirectedBy: r.DirectedBy,
 		ProjectID: r.ProjectID, ExperimentID: p.ExperimentID, PipelineRunID: r.PipelineRunID,
-		Connections: p.Connections, CreatedAt: msRaw(r.CreatedAt), FileDownloads: p.FileDownloads,
+		Connections: p.Connections, CreatedAt: msRaw(r.CreatedAt), FileDownloads: p.FileDownloads, BugsinkProjects: p.BugsinkProjects,
 		Step: r.Step != nil && *r.Step, Personal: r.Personal, SystemActor: p.SystemActor,
 		RevokedAt: msRaw(r.RevokedAt), DirectorAccessRevokedAt: msRaw(r.DirectorAccessRevokedAt), Calls: p.Calls,
 	}, nil
@@ -418,11 +420,12 @@ func runTokensAll(q *Request) ([]runToken, error) {
 
 func runTokenPayloadBytes(t runToken) []byte {
 	return jsonBytes(runTokenPayload{
-		ExperimentID:  t.ExperimentID,
-		Connections:   t.Connections,
-		FileDownloads: t.FileDownloads,
-		SystemActor:   t.SystemActor,
-		Calls:         t.Calls,
+		ExperimentID:    t.ExperimentID,
+		Connections:     t.Connections,
+		FileDownloads:   t.FileDownloads,
+		BugsinkProjects: t.BugsinkProjects,
+		SystemActor:     t.SystemActor,
+		Calls:           t.Calls,
 	})
 }
 

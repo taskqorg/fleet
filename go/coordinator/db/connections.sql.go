@@ -760,10 +760,43 @@ func (q *Queries) DeleteAPIConnection(ctx context.Context, id string) error {
 	return err
 }
 
+const executionTokenBugsinkProjects = `-- name: ExecutionTokenBugsinkProjects :many
+SELECT DISTINCT p.name::text
+FROM run_token t
+CROSS JOIN LATERAL jsonb_array_elements_text(t.payload->'bugsinkProjects') p(name)
+WHERE t.execution_id = $1::text AND t.revoked_at IS NULL
+ AND t.director_access_revoked_at IS NULL
+ORDER BY p.name
+`
+
+// Read the captured project scope when authorizing direction of an issued worker turn.
+func (q *Queries) ExecutionTokenBugsinkProjects(ctx context.Context, executionID string) ([]string, error) {
+	rows, err := q.db.Query(ctx, executionTokenBugsinkProjects, executionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var p_name string
+		if err := rows.Scan(&p_name); err != nil {
+			return nil, err
+		}
+		items = append(items, p_name)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const executionTokenConnections = `-- name: ExecutionTokenConnections :many
 SELECT DISTINCT c.name::text
 FROM run_token t
-CROSS JOIN LATERAL jsonb_array_elements_text(t.payload->'connections') c(name)
+CROSS JOIN LATERAL jsonb_array_elements_text(
+ COALESCE(t.payload->'connections', '[]'::jsonb) ||
+ CASE WHEN t.payload ? 'bugsinkProjects' THEN '["bugsink"]'::jsonb ELSE '[]'::jsonb END
+) c(name)
 WHERE t.execution_id = $1::text AND t.revoked_at IS NULL
  AND t.director_access_revoked_at IS NULL
 ORDER BY c.name

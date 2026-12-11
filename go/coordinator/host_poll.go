@@ -931,6 +931,10 @@ func commandHandoutAuthority(q *Request, cv pollCommandView, e agentExecution, k
 		email, boundProject = taskMessageAuthor(agentSession{TaskID: e.TaskID}, m), m.SenderProject
 	}
 	if email == "" {
+		if cv.Kind == "steer" {
+			scoped, err := issuedTasklessBugsink(q, e)
+			return !scoped && err == nil, err
+		}
 		return true, nil
 	}
 	if boundProject != "" && boundProject != e.ProjectID {

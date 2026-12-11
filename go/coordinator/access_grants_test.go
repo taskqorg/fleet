@@ -1,8 +1,10 @@
 package main
 
 import (
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"fleet/contract"
 )
@@ -165,6 +167,188 @@ func TestAccessExpandGitlabProvider(t *testing.T) {
 			t.Fatalf("fleet got %+v refused=%v, want refused=[gitlab]", denied.Connections, denied.Refused)
 		}
 		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A retained worker profile can receive a newly implied Bugsink connection.
+// The same grant admits bounded recovery and carries only the worker project's scope.
+func TestWorkerBugsinkProfileExpansion(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const mapped, unmapped = "mapped-errors", "unmapped-errors"
+	h := e.ownerHeaders()
+	operator := e.ownerHeaders()
+	operator["X-Fleet-Person"] = "outsider@trial.test"
+	code, body := e.callJSON(t, "POST", "/api/ops/project_create", doc{"id": mapped, "requestId": "unapproved-mapping", "content": doc{
+		"settings":     doc{"id": mapped, "name": mapped, "contextFiles": []string{"rules.md"}, "errors": doc{"bugsink": []string{"other-errors"}}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Bugsink fixture."}},
+	}}, operator)
+	if code != 403 || body["message"] != "Changing the Bugsink project mapping requires Fleet administration access" {
+		t.Fatalf("operator could grant an external Bugsink project: %d %v", code, body)
+	}
+	var mappedRevision int64
+	for _, project := range []string{mapped, unmapped} {
+		settings := doc{"id": project, "name": project, "contextFiles": []string{"rules.md"}, "roles": doc{"worker": "coding-worker", "pm": "pm"}}
+		if project == mapped {
+			settings["errors"] = doc{"bugsink": []string{"fixture-errors"}}
+		}
+		var created projectWriteResult
+		e.opInto(t, "project_create", doc{"id": project, "requestId": project, "content": doc{
+			"settings": settings, "contextFiles": []doc{{"path": "rules.md", "text": "Bugsink fixture."}},
+		}}, h, &created)
+		if project == mapped {
+			mappedRevision = created.Revision
+		}
+	}
+	e.opInto(t, "connections_create", doc{"name": "bugsink", "provider": "bugsink"}, h, &doc{})
+	e.opInto(t, "connections_set_access", doc{"connection": "bugsink", "access": doc{"projects": []string{"*"}}}, h, &doc{})
+
+	task, sid, prior := newID(), newID(), newID()
+	lifecycleTask(t, e, task, sid, prior, "succeeded")
+	lifecycleSQL(t, e, `UPDATE task SET project_id=$2,state='waiting',wait_reason=$3 WHERE id=$1`, task, mapped, awaitingRecovery)
+	lifecycleSQL(t, e, `UPDATE session SET project_id=$2,payload='{"role":"worker","agentConfig":{"id":"coding-worker","harness":"codex","connections":["youtrack"]}}' WHERE id=$1`, sid, mapped)
+	lifecycleSQL(t, e, `UPDATE execution SET project_id=$2,data='{"report":{"outcome":"failed","blockedConnection":{"connection":"bugsink","tool":"issue_get"}}}' WHERE id=$1`, prior, mapped)
+
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		denied, err := mintSpecs(q, mintRun{ProjectID: new(unmapped), SessionRole: "worker"}, runConnections([]string{"bugsink"}))
+		if err != nil {
+			return err
+		}
+		if slices.Contains(denied.names, bugsinkConn) {
+			t.Fatal("worker without errors.bugsink received Bugsink from its profile")
+		}
+		pm, err := mintSpecs(q, mintRun{ProjectID: new(unmapped), SessionProfile: "pm"}, runConnections([]string{"bugsink"}))
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(pm.names, bugsinkConn) || len(pm.bugsinkProjects) != 0 {
+			t.Fatal("an explicit PM profile was treated as a scoped worker")
+		}
+		m, err := mintGrantFor(q, mintRun{ProjectID: new(mapped), ExecutionID: &prior, SessionProfile: "coding-worker"}, runConnections([]string{"youtrack"}))
+		if err != nil {
+			return err
+		}
+		if m.Token == nil || !slices.ContainsFunc(m.Connections, func(c connSpec) bool { return c.Name == bugsinkConn }) {
+			t.Fatal("mapped worker did not receive Bugsink tools")
+		}
+		snapshot, err := connSnapshot(q)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(snapshot.Tokens, func(tok contract.GatewayRunToken) bool { return tok.ExecutionId == prior })
+		if i < 0 || !slices.Equal(snapshot.Tokens[i].BugsinkProjects, []string{"fixture-errors"}) ||
+			slices.Contains(snapshot.Tokens[i].Connections, bugsinkConn) {
+			t.Fatal("snapshot must carry the mapped scope without an unrestricted grant")
+		}
+		active, err := q.db().ExecutionTokenConnections(q.ctx(), prior)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(active, bugsinkConn) {
+			t.Fatal("active-turn authorization missed the scoped connection")
+		}
+		return recordTaskStallSignal(q, task, time.Now(), true)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var retries int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM execution WHERE session_id=$1 AND id<>$2`, sid, prior).Scan(&retries); err != nil || retries != 1 {
+		t.Fatalf("stall audit queued %d retries, want 1 (%v)", retries, err)
+	}
+
+	const director = "outsider@trial.test"
+	lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2)`, director, mapped)
+	const host = "windows"
+	e.registerHost(t, host)
+	lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ($1,now(),'{"capabilities":["steer"]}')
+		ON CONFLICT (id) DO UPDATE SET payload=excluded.payload`, host)
+	tasklessSession, tasklessRun := newID(), newID()
+	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by,payload)
+		VALUES ($1,$2,$3,'{"role":"worker","agentConfig":{"id":"coding-worker","harness":"codex"}}')`, tasklessSession, mapped, director)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,project_id,host_id,directed_by,started_at)
+		VALUES ($1,'agent_run','running','confirmed',$2,$3,$4,$5,now())`, tasklessRun, tasklessSession, mapped, host, director)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		_, err := mintGrantFor(q, mintRun{ExecutionID: &tasklessRun, ProjectID: new(mapped), DirectedBy: new(director), SessionRole: "worker"}, runConnections(nil))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sendSteer := func(headers map[string]string, request, want string) string {
+		t.Helper()
+		e.opInto(t, "message_send", doc{"sessionId": tasklessSession, "requestId": request, "text": request, "delivery": "steer"}, headers, &doc{})
+		var state, command string
+		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text,COALESCE(steer_command_id,'') FROM queued_message
+			WHERE session_id=$1 AND request_id=$2`, tasklessSession, request).Scan(&state, &command)
+		if err != nil || state != want {
+			t.Fatalf("taskless message %s = %q, want %q (%v)", request, state, want, err)
+		}
+		return command
+	}
+	wildcardOperator := e.ownerHeaders()
+	wildcardOperator["X-Fleet-Person"] = "agents@trial.test"
+	steerSenders := []map[string]string{operator, h, wildcardOperator}
+	pendingSteers := make([]string, 0, len(steerSenders))
+	for _, sender := range steerSenders {
+		pendingSteers = append(pendingSteers, sendSteer(sender, "before-narrowing-"+sender["X-Fleet-Person"], "steering"))
+	}
+	checkDirection := func(want bool) {
+		t.Helper()
+		err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			person, err := resolvePersonLive(q, director)
+			if err != nil {
+				return err
+			}
+			allowed, err := mayDirectIssuedRun(q, person, agentExecution{ID: prior, DirectedBy: director, ProjectID: mapped})
+			if err != nil {
+				return err
+			}
+			if allowed != want {
+				t.Errorf("retained turn direction = %t, want %t", allowed, want)
+			}
+			run, err := getExecution(q, tasklessRun)
+			if err != nil {
+				return err
+			}
+			for i, commandID := range pendingSteers {
+				allowed, err = commandHandoutAuthority(q, pollCommandView{ID: commandID, Kind: "steer", HandedOut: new(false)}, run, "agent_run")
+				if err != nil {
+					return err
+				}
+				if allowed != want {
+					t.Errorf("taskless steer handout for %s = %t, want %t", steerSenders[i]["X-Fleet-Person"], allowed, want)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkDirection(true)
+	e.opInto(t, "project_update", doc{"projectId": mapped, "requestId": "narrow-bugsink", "baseRevision": mappedRevision, "content": doc{
+		"settings":     doc{"id": mapped, "name": mapped, "contextFiles": []string{"rules.md"}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Bugsink fixture."}},
+	}}, h, &doc{})
+	checkDirection(false)
+	for _, sender := range steerSenders {
+		sendSteer(sender, "after-narrowing-"+sender["X-Fleet-Person"], "queued")
+	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		run, err := executionMaybe(q, prior)
+		if err != nil {
+			return err
+		}
+		s, err := sessionByID(q, sid)
+		if err != nil {
+			return err
+		}
+		s.AgentConfig = jsonBytes(doc{"id": "coding-worker", "connections": []string{"bugsink"}})
+		block, err := taskRecoveryConnectionBlock(q, task, run, &s)
+		if err == nil && (block.profileOmission || !strings.Contains(block.reason, "The project has no scoped Bugsink grant.")) {
+			t.Errorf("recovery should report the missing mapping even with no other grants: %+v", block)
+		}
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}

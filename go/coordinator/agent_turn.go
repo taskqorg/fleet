@@ -517,21 +517,23 @@ func taskRunScopeAllowed(q *Request, sender *Person, email, project string) (boo
 }
 
 // mayDirectTaskRun checks the connections a proposed turn could receive.
-func mayDirectTaskRun(q *Request, sender *Person, email, project string, cfg json.RawMessage, holder *string) (bool, error) {
-	allowed, err := taskRunScopeAllowed(q, sender, email, project)
-	if err != nil || !allowed || fullAccess(sender) || sender.Email == email {
+func mayDirectTaskRun(q *Request, sender *Person, s agentSession, holder *string) (bool, error) {
+	allowed, err := taskRunScopeAllowed(q, sender, s.DirectedBy, s.ProjectID)
+	if err != nil || !allowed || fullAccess(sender) || sender.Email == s.DirectedBy {
 		return allowed, err
 	}
 	return unscoped(q, func() (bool, error) {
-		requested := runConnections(jsonStrings(recOf(cfg)["connections"]))
-		return taskRunConnectionsCovered(q, sender.Email, email, project, cfg, requested, holder)
+		return taskRunConnectionsCovered(q, sender.Email, s, holder)
 	})
 }
 
 // A nil holder means placement has yet to choose an eligible subscription.
-func taskRunConnectionsCovered(q *Request, sender, target, project string, cfg json.RawMessage, requested []string, holder *string) (bool, error) {
-	source := mintRun{DirectedBy: &sender, ProjectID: strPtr(project)}
-	use := mintRun{DirectedBy: &target, ProjectID: strPtr(project), SubscriptionHolder: holder}
+func taskRunConnectionsCovered(q *Request, sender string, s agentSession, holder *string) (bool, error) {
+	profile := recOf(s.AgentConfig)
+	requested := runConnections(jsonStrings(profile["connections"]))
+	source := mintRun{DirectedBy: &sender, ProjectID: strPtr(s.ProjectID), SessionRole: s.Role, SessionProfile: rawText(profile["id"])}
+	use := source
+	use.DirectedBy, use.SubscriptionHolder = &s.DirectedBy, holder
 	permitted, err := mintSpecs(q, source, requested)
 	if err != nil {
 		return false, err
@@ -550,8 +552,8 @@ func taskRunConnectionsCovered(q *Request, sender, target, project string, cfg j
 		return false, err
 	}
 	for _, subscription := range subscriptions {
-		if subscription.Harness != harnessOfProfile(cfg) || subscription.Intake == "paused" ||
-			subscription.Holder != target && !mayTakeAccount(q, target, project, takeProjectsOf(subscription.Take)) {
+		if subscription.Harness != harnessOfProfile(s.AgentConfig) || subscription.Intake == "paused" ||
+			subscription.Holder != s.DirectedBy && !mayTakeAccount(q, s.DirectedBy, s.ProjectID, takeProjectsOf(subscription.Take)) {
 			continue
 		}
 		use.SubscriptionHolder = strPtr(subscription.Holder)
@@ -581,16 +583,47 @@ func activeTaskConnectionsCovered(q *Request, sender *Person, executionID, proje
 				return false, nil
 			}
 		}
-		return true, nil
+		if !slices.Contains(names, bugsinkConn) {
+			return true, nil
+		}
+		return issuedBugsinkScopeCovered(q, executionID, project)
 	})
+}
+
+func issuedBugsinkScopeCovered(q *Request, executionID, project string) (bool, error) {
+	scope, err := q.db().ExecutionTokenBugsinkProjects(q.ctx(), executionID)
+	if err != nil || len(scope) == 0 {
+		return err == nil, err
+	}
+	settings, err := bugsinkProjectSettings(q, project)
+	if err != nil {
+		return false, err
+	}
+	current := projectBugsinkNames(settings)
+	return !slices.ContainsFunc(scope, func(p string) bool { return !slices.Contains(current, p) }), nil
+}
+
+func issuedTasklessBugsink(q *Request, run agentExecution) (bool, error) {
+	if run.TaskID != "" || run.ProjectID == "" {
+		return false, nil
+	}
+	scope, err := unscoped(q, func() ([]string, error) {
+		return q.db().ExecutionTokenBugsinkProjects(q.ctx(), run.ID)
+	})
+	return len(scope) > 0, err
 }
 
 // mayDirectIssuedRun uses the stored token for steers and prepared starts.
 func mayDirectIssuedRun(q *Request, sender *Person, run agentExecution) (bool, error) {
 	director := firstString(run.TakenFrom, run.DirectedBy)
 	allowed, err := taskRunScopeAllowed(q, sender, director, run.ProjectID)
-	if err != nil || !allowed || sender.Email == director {
+	if err != nil || !allowed {
 		return allowed, err
+	}
+	if fullAccess(sender) || sender.Email == director {
+		return unscoped(q, func() (bool, error) {
+			return issuedBugsinkScopeCovered(q, run.ID, run.ProjectID)
+		})
 	}
 	return activeTaskConnectionsCovered(q, sender, run.ID, run.ProjectID)
 }
@@ -631,7 +664,7 @@ func checkMessageGrant(q *Request, s agentSession, email, boundProject string) e
 	if err != nil {
 		return err
 	}
-	allowed, err := mayDirectTaskRun(q, sender, s.DirectedBy, s.ProjectID, s.AgentConfig, nil)
+	allowed, err := mayDirectTaskRun(q, sender, s, nil)
 	if err == nil && !allowed {
 		return errTaskMessagePermission
 	}
@@ -643,7 +676,7 @@ func checkNewTurnAccess(q *Request, s agentSession) error {
 	if err != nil {
 		return err
 	}
-	allowed, err := mayDirectTaskRun(q, q.person, effective.DirectedBy, effective.ProjectID, effective.AgentConfig, nil)
+	allowed, err := mayDirectTaskRun(q, q.person, effective, nil)
 	if err == nil && !allowed {
 		return fail(403, "This conversation can run with broader tool access. Start a task conversation within your grant.")
 	}
@@ -900,12 +933,19 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	// A run asked to stop takes no steer: the message waits for the next turn (cancelWithStop).
 	steer := queueReason == "" && deref(r.Delivery) == "steer" && active != nil && active.State == "running" && !isTrue(active.StopRequested) &&
 		len(attachments) == 0 && (r.Composer == nil || r.Composer.ExecutionId != nil)
-	if steer && s.TaskID != "" && q.person != nil {
-		allowed, err := mayDirectIssuedRun(q, q.person, *active)
+	var scopedTasklessSteer bool
+	if steer {
+		scopedTasklessSteer, err = issuedTasklessBugsink(q, *active)
 		if err != nil {
 			return none, err
 		}
-		steer = allowed && active.ProjectID == s.ProjectID && active.TaskID == s.TaskID
+		if scopedTasklessSteer || s.TaskID != "" && q.person != nil {
+			allowed, err := mayDirectIssuedRun(q, q.person, *active)
+			if err != nil {
+				return none, err
+			}
+			steer = allowed && active.ProjectID == s.ProjectID && active.TaskID == s.TaskID
+		}
 	}
 	if steer {
 		// The steer goes to the host running the turn, whoever sends it (composer, MCP or agent).
@@ -925,6 +965,12 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 				return none, err
 			}
 			m.State, m.SteerCommandID, m.ExecutionID = "steering", c.ID, active.ID
+			if scopedTasklessSteer {
+				m.AuthoritySender = q.person.Email
+				if isManagedMachinePrincipal(q.person) {
+					m.SenderProject = q.agentRunProject
+				}
+			}
 		}
 	}
 	if checkSteerTarget && !startNow && m.State != "steering" {

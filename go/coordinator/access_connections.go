@@ -139,6 +139,29 @@ func runConnections(profile []string) []string {
 	return append(append([]string{}, profile...), accessGrantAll)
 }
 
+func bugsinkProjectSettings(q *Request, project string) (rawObject, error) {
+	head, ok, err := headText(q, "project", project)
+	if err != nil || !ok {
+		return nil, err
+	}
+	return projectHeadSettings(project, head), nil
+}
+
+// Resolve an explicit profile against the project's worker role when no role was assigned.
+func workerBugsinkScopes(q *Request, run mintRun) (bool, []string, error) {
+	if deref(run.ProjectID) == "" || run.SessionRole != "worker" && (run.SessionRole != "" || run.SessionProfile == "") {
+		return false, nil, nil
+	}
+	settings, err := bugsinkProjectSettings(q, *run.ProjectID)
+	if err != nil {
+		return false, nil, err
+	}
+	if run.SessionRole == "worker" || presetSettingsOf(settings).Roles["worker"] == run.SessionProfile {
+		return true, projectBugsinkNames(settings), nil
+	}
+	return false, nil, nil
+}
+
 // accessExpand replaces project-access with the run project's access connections, and expands the provider alias
 // "gitlab" to every active GitLab connection allowed for the run when any match.
 func accessExpand(q *Request, run mintRun, requested []string) ([]string, error) {
