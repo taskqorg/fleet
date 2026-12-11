@@ -730,6 +730,7 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 			Recommendation: &contract.QuestionRecommendation{Option: "A", Reason: "Earlier draft"},
 			Presentation: &contract.TelegramDecisionPresentation{
 				Language: "ru", Summary: "Какую подпись поставить на карточке?",
+				OnSilence: ptr("Текущая подпись остаётся."), Reason: ptr("Совпадает с глоссарием."),
 				Options: map[string]contract.TelegramDecisionOption{
 					"A":          {Label: "Первая подпись", Effect: "Оставить исходную подпись"},
 					"B":          {Label: "Вторая подпись", Effect: "Поставить подпись из глоссария"},
@@ -763,7 +764,7 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if englishKeys.InlineKeyboard[0][1]["text"] != "2 · B" {
+		if englishKeys.InlineKeyboard[1][0]["text"] != "2 · Полная подпись" {
 			t.Fatal("Russian presentation replaced the English option labels")
 		}
 		edits, err := q.db().TelegramQuestionsEnded(q.ctx())
