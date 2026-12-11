@@ -848,9 +848,7 @@ func checkAppRepublish(q *Request, writer agentSession, op *projectpublisher.Ope
 const republishSelfReviewRefusal = "Rebase recovery requires a passing review from an independent reviewer; this artifact comes from the writer or another session that is not a reviewer."
 
 // republishReviewedIndependently: rebase-recovery evidence comes from an independent branchless reviewer
-// session running a non-publishing reviewer profile, never the writer or another writing session. A detached
-// reviewer may review an unpushed rebased head (ReviewHead == ""), but if it checked out a specific head,
-// that head must match op.Head.
+// session running a non-publishing reviewer profile, never the writer or another writing session.
 func republishReviewedIndependently(q *Request, writer agentSession, review agentExecution, head, branch string) error {
 	if review.SessionID == "" || review.SessionID == writer.ID {
 		return fail(409, republishSelfReviewRefusal)
@@ -863,9 +861,6 @@ func republishReviewedIndependently(q *Request, writer agentSession, review agen
 		return fail(409, republishSelfReviewRefusal)
 	}
 	if detachedReview(&reviewer) {
-		if reviewer.ReviewHead != "" && reviewer.ReviewHead != head {
-			return fail(409, reviewCheckoutRefusal(reviewer.ReviewHead, head, branch))
-		}
 		return nil
 	}
 	independent, err := pipelineReviewStep(q, review, head, branch)

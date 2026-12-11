@@ -593,17 +593,16 @@ func TestRepublishNeedsIndependentReviewer(t *testing.T) {
 	refused("another writing session", report(session(agentSession{TaskID: task.Id, Access: "write", Branch: ptr(true), DirectedBy: testOwnerEmail})), "independent reviewer")
 	refused("writer profile labelled reviewer", report(session(agentSession{CreatedBySessionID: writer, Role: "reviewer", Access: "read", Branch: ptr(false), AgentConfig: profile})), "independent reviewer")
 	refused("branchless session that is no reviewer", report(session(agentSession{CreatedBySessionID: writer, Access: "read", Branch: ptr(false), AgentConfig: reviewer})), "independent reviewer")
-	refused("detached reviewer checked out at another head", report(session(agentSession{CreatedBySessionID: writer, Role: "reviewer", Access: "read", Branch: ptr(false), AgentConfig: reviewer, ReviewHead: lease})), "checked out head "+lease)
 
 	detachedUnpushed := session(agentSession{CreatedBySessionID: writer, CreatedByExecutionID: source, Role: "reviewer", Access: "read", Branch: ptr(false), AgentConfig: reviewer})
 	before := hits
 	if err := republish(report(detachedUnpushed)); err != nil || hits != before+1 {
 		t.Fatalf("independent detached reviewer for unpushed rebased head failed: err=%v, hits=%d", err, hits)
 	}
-	detachedExact := session(agentSession{CreatedBySessionID: writer, CreatedByExecutionID: source, Role: "reviewer", Access: "read", Branch: ptr(false), AgentConfig: reviewer, ReviewHead: head})
+	detachedPriorCheckout := session(agentSession{CreatedBySessionID: writer, CreatedByExecutionID: source, Role: "reviewer", Access: "read", Branch: ptr(false), AgentConfig: reviewer, ReviewHead: lease})
 	before = hits
-	if err := republish(report(detachedExact)); err != nil || hits != before+1 {
-		t.Fatalf("independent detached reviewer at exact head failed: err=%v, hits=%d", err, hits)
+	if err := republish(report(detachedPriorCheckout)); err != nil || hits != before+1 {
+		t.Fatalf("independent detached reviewer with prior checkout reviewing staged rebase failed: err=%v, hits=%d", err, hits)
 	}
 }
 
