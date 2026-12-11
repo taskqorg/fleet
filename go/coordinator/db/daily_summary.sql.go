@@ -12,6 +12,23 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const dailySummaryDefer = `-- name: DailySummaryDefer :exec
+UPDATE telegram_outbox
+SET next_attempt_at = $1::pg_catalog.timestamptz
+WHERE id = $2 AND state = 'pending'
+`
+
+type DailySummaryDeferParams struct {
+	NextAttemptAt time.Time
+	ID            string
+}
+
+// Defer a pending daily summary during quiet hours without head-of-line blocking later private messages.
+func (q *Queries) DailySummaryDefer(ctx context.Context, arg DailySummaryDeferParams) error {
+	_, err := q.db.Exec(ctx, dailySummaryDefer, arg.NextAttemptAt, arg.ID)
+	return err
+}
+
 const dailySummaryDegradedProblems = `-- name: DailySummaryDegradedProblems :many
 SELECT id, cause, source, project_id, text, opened_at, data
 FROM problem

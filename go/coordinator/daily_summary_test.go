@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 func TestDailySummaryFormatting(t *testing.T) {
@@ -441,5 +443,71 @@ func TestDailySummaryRecoveryAndCheckoutFailOpen(t *testing.T) {
 	var tueState string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM telegram_outbox WHERE id='daily-summary:2026-12-08'`).Scan(&tueState); err != nil || tueState != "pending" {
 		t.Fatalf("expected Tuesday slot to be recovered as pending, got state=%q err=%v", tueState, err)
+	}
+
+	// 5. First summary queued at Tuesday 09:00 before quiet hours (09:05-07:00) is deferred in place
+	// without head-of-line blocking later private messages, and stays pending for Wednesday 08:00 delivery
+	// with a first-send window starting Monday 09:00.
+	lifecycleSQL(t, e, `DELETE FROM telegram_outbox WHERE id LIKE 'daily-summary:%' OR id='reply:nonblock'`)
+	if st, body := e.callJSON(t, "POST", "/api/ops/person_settings_set", doc{
+		"timezone": "UTC",
+		"telegramNotify": doc{
+			"quietHours": doc{"start": "09:05", "end": "07:00", "timezone": "UTC"},
+		},
+	}, e.ownerHeaders()); st != 200 {
+		t.Fatalf("person_settings_set 09:05-07:00 quiet hours: %d %s", st, body)
+	}
+	tue0900 := time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC)
+	if err := e.app.store.Write(e.ctx, nil, []string{telegramWatchLock}, func(q *Request) error {
+		return telegramDailySummary(q, tue0900)
+	}); err != nil {
+		t.Fatalf("tuesday 09:00 enqueue: %v", err)
+	}
+	tue0906 := time.Date(2026, 12, 8, 9, 6, 0, 0, time.UTC)
+	deferClaim := &kitClaim{Key: "daily-summary:2026-12-08"}
+	if err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
+		return telegramSendStep(q, tue0906, deferClaim)
+	}); err != nil {
+		t.Fatalf("tuesday 09:06 defer step: %v", err)
+	}
+	if deferClaim.Call != nil {
+		t.Fatal("deferred summary during quiet hours must not send")
+	}
+	// A later private message for the same chat must still be selected by TelegramOutboxDue.
+	lifecycleSQL(t, e, `INSERT INTO telegram_outbox(id, chat_id, thread_id, kind, text, state, next_attempt_at)
+		VALUES ('reply:nonblock', $1, 0, 'text', 'hello', 'pending', $2)`, ownerChat, tue0906)
+	var dueIDs []string
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		rows, err := q.db().TelegramOutboxDue(q.ctx(), db.TelegramOutboxDueParams{Now: tue0906, Lim: 10})
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			dueIDs = append(dueIDs, r.ID)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("TelegramOutboxDue during quiet hours: %v", err)
+	}
+	if !slices.Contains(dueIDs, "reply:nonblock") || slices.Contains(dueIDs, "daily-summary:2026-12-08") {
+		t.Fatalf("expected reply:nonblock due and deferred daily summary skipped, got %v", dueIDs)
+	}
+	// After quiet hours end (Wednesday 08:00), the preserved Tuesday slot becomes due and keeps Monday 09:00 as WindowStart.
+	lifecycleSQL(t, e, `DELETE FROM telegram_outbox WHERE id='reply:nonblock'`)
+	dueIDs = nil
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		rows, err := q.db().TelegramOutboxDue(q.ctx(), db.TelegramOutboxDueParams{Now: wed0800, Lim: 10})
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			dueIDs = append(dueIDs, r.ID)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("TelegramOutboxDue after quiet hours: %v", err)
+	}
+	if !slices.Contains(dueIDs, "daily-summary:2026-12-08") {
+		t.Fatalf("expected preserved Tuesday slot due at Wednesday 08:00, got %v", dueIDs)
 	}
 }

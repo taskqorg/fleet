@@ -159,9 +159,12 @@ func telegramSendDailySummary(q *Request, now time.Time, c *kitClaim, o db.Teleg
 		return err
 	}
 	if telegramQuiet(settings.TelegramNotify.QuietHours, now) {
-		// Drop the queued item during quiet hours so later private replies in this chat are not head-of-line blocked;
-		// telegramWatch re-queues the same daily slot once quiet hours end.
-		return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
+		// Defer in place rather than dropping: TelegramOutboxDue skips deferred daily-summary rows so later
+		// private messages are not head-of-line blocked, while preserving the slot across midnight.
+		return q.db().DailySummaryDefer(q.ctx(), db.DailySummaryDeferParams{
+			ID:            o.ID,
+			NextAttemptAt: now.Add(5 * time.Minute),
+		})
 	}
 	loc := dailySummaryLocation(settings)
 	bounds, err := dailySummarySendBounds(q, owner.Email, slot, now, loc)
