@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -610,42 +611,67 @@ func isMissingKey(err error) bool {
 	return errors.As(err, &se) && (se.Code == "NoSuchKey" || se.Status == 404)
 }
 
-// reopenPendingCopy creates a fresh multipart upload session when a pending reservation's upload session or staging
-// object is missing or its store became unreachable, avoiding duplicate pending artifact rows.
+// reopenPendingCopy preserves an existing multipart session or verification
+// until the store answers for that reservation.
 func reopenPendingCopy(ctx context.Context, a *App, id, executionID, hostID string) (*contract.ArtifactReserveReply, error) {
 	c, err := copyOf(ctx, a, id, "")
 	if err != nil {
 		return nil, err
 	}
-	needNew := c == nil || (c.State != "pending" && c.State != "copying") || c.UploadID == nil
-	if !needNew {
-		oldStore, err := storeGet(ctx, a, c.StoreID)
-		if err != nil {
-			oldStore = nil
-		}
-		if oldStore == nil || oldStore.State != "reachable" {
-			needNew = true
-		} else if t, err := tunnel(oldStore); err == nil {
-			if _, err := t.text("GET", t.path(oldStore.Bucket, deref(c.StagingKey)), map[string]string{"uploadId": *c.UploadID, "max-parts": "1"}, nil, nil); err != nil && isMissingUpload(err) {
-				needNew = true
-			}
-		}
-	}
-	if !needNew {
-		return nil, nil
-	}
 	x, err := artifactRow(ctx, a, id)
 	if err != nil {
 		return nil, err
 	}
-	var priorUnreachable bool
+	if c != nil && c.UploadID != nil {
+		s, err := storeGet(ctx, a, c.StoreID)
+		if err != nil {
+			return nil, err
+		}
+		local := coordinatorLoopback(s)
+		t, err := s3For(s, local)
+		if err != nil {
+			return nil, err
+		}
+		attempt, cancel := context.WithTimeout(ctx, storeProbeTimeout)
+		res, err := t.once(attempt, "GET", t.path(s.Bucket, deref(c.StagingKey)), map[string]string{"uploadId": *c.UploadID, "max-parts": "1"}, nil, nil)
+		if res != nil {
+			res.Body.Close()
+		}
+		cancel()
+		if err == nil {
+			storeObjectObserved(ctx, a, s)
+			return nil, nil
+		}
+		if !isMissingUpload(err) && !s3Status(err, http.StatusNotFound) {
+			if !local {
+				storeReadFailure(ctx, s.ID, err)
+			}
+			return nil, nil // retain the reservation through a failed transport
+		}
+		evidence := recoveryEvidence(ctx, a, x, s, c)
+		switch evidence.state {
+		case "verifying", "stored", "size-mismatch":
+			state, err := applyReverification(ctx, a, x, s, c, evidence)
+			if err != nil {
+				return nil, err
+			}
+			switch state {
+			case "stored", "failed", "verifying":
+				return &contract.ArtifactReserveReply{ArtifactId: id, StoreId: &s.ID, State: state}, nil
+			}
+			return nil, fail(503, "Artifact reservation changed")
+		case "missing":
+			// The vanished multipart session has neither object. Start a fresh one below.
+		default:
+			return nil, fail(503, "Awaiting artifact verification")
+		}
+	}
 	if c != nil && c.awaitingVerification(x) {
 		s, err := storeGet(ctx, a, c.StoreID)
 		if err != nil {
 			return nil, err
 		}
-		priorUnreachable = s.State == "unreachable"
-		state, err := reverify(ctx, a, x, s, c, hostID)
+		state, err := reverify(ctx, a, x, s, c)
 		if err != nil {
 			return nil, err
 		}
@@ -664,6 +690,16 @@ func reopenPendingCopy(ctx context.Context, a *App, id, executionID, hostID stri
 	target, err := selectStore(ctx, a, artifactLocations(a, e.ProjectID), hostID)
 	if err != nil {
 		return nil, err
+	}
+	if target == nil && c != nil {
+		prior, err := storeGet(ctx, a, c.StoreID)
+		if err != nil {
+			return nil, err
+		}
+		if contains(artifactLocations(a, e.ProjectID), prior.HostID) &&
+			(prior.FreeSpaceWarningBytes == nil || prior.CapacityBytes == nil || *prior.CapacityBytes >= *prior.FreeSpaceWarningBytes) {
+			target = prior
+		}
 	}
 	if target == nil {
 		return nil, reserveNoStore(ctx)
@@ -699,7 +735,7 @@ func reopenPendingCopy(ctx context.Context, a *App, id, executionID, hostID stri
 			if err != nil {
 				return err
 			}
-			if open || priorUnreachable && (s.State != "unreachable" || target.ID == s.ID) {
+			if open {
 				return fail(503, "Awaiting artifact verification")
 			}
 		}
@@ -1093,7 +1129,7 @@ func artifactCommit(q *Request, b *contract.ArtifactCommitRequest) (any, error) 
 			return nil, err
 		}
 	}
-	size, err := t.Head(s.Bucket, *c.StagingKey)
+	size, err := objectSizeProbe(ctx, a, s, *c.StagingKey)
 	if err != nil {
 		return nil, err
 	}
@@ -1198,7 +1234,7 @@ func renewCopy(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow
 			owner = e.HostID == hostID
 		}
 		if owner {
-			state, err := reverify(ctx, a, x, s, c, hostID)
+			state, err := reverify(ctx, a, x, s, c)
 			if err != nil || state != c.State {
 				return state, err
 			}
@@ -1224,32 +1260,21 @@ const maxVerifyFailures = 5
 
 // reverify retains the missing, already-promoted and failed outcomes of renewal. It reads the store without
 // a write lock, then rechecks the reservation and open work before applying any outcome or sending a fresh GET.
-func reverify(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow, uploader string) (string, error) {
+func reverify(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow) (string, error) {
 	open, err := verificationOpen(ctx, a, x.ID, s)
 	if err != nil || open {
 		return c.State, err
 	}
-	next := c.State
-	if s.State == "unreachable" {
-		target, err := selectStore(ctx, a, artifactLocations(a, x.ProjectID), uploader)
-		if err != nil || target == nil || target.ID == s.ID {
-			return c.State, err
-		}
-		next = "missing"
-	} else if t, err := tunnel(s); err == nil {
-		if size, err := t.Head(s.Bucket, *c.StagingKey); err == nil && size < 0 {
-			present, err := promotedSize(t, x, s)
-			if err == nil {
-				next = "missing"
-				if present {
-					next = "stored"
-				}
-			}
-		}
+	return applyReverification(ctx, a, x, s, c, recoveryEvidence(ctx, a, x, s, c))
+}
+
+func applyReverification(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow, evidence reservationEvidence) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return c.State, err
 	}
 
 	state := c.State
-	err = txCtx(ctx, a, func(tx pgx.Tx) error {
+	err := txCtx(ctx, a, func(tx pgx.Tx) error {
 		state = c.State
 		tctx := context.WithValue(ctx, txKey{}, tx)
 		d := db.New(tx)
@@ -1261,19 +1286,24 @@ func reverify(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow,
 		if err != nil || open {
 			return err
 		}
-		switch next {
+		switch evidence.state {
 		case "missing":
-			if s.State == "unreachable" {
-				current, err := storeGet(tctx, a, s.ID)
-				if err != nil || current.State != "unreachable" {
-					return err
-				}
-			}
-			state = next
+			state = "missing"
 			return nil
 		case "stored":
-			state = next
+			state = "stored"
 			return copyVerified(tctx, d, x, s)
+		case "size-mismatch":
+			state = "failed"
+			why := fmt.Sprintf("size %d differs from reserved %d", evidence.size, x.Size)
+			return rejectCopy(tctx, d, x.ID, s.ID, why)
+		case "verifying":
+			if c.UploadID != nil {
+				if err := lease(tctx, a, x.ID, s.ID, true, false); err != nil {
+					return err
+				}
+				state = "verifying"
+			}
 		}
 		failed, err := d.ArtVerifyFailures(tctx, db.ArtVerifyFailuresParams{HostID: &s.HostID, ArtifactID: x.ID,
 			StoreID: s.ID, StagingKey: *c.StagingKey, PathSuffix: "/" + s3enc(*c.StagingKey, true)})
@@ -1302,18 +1332,44 @@ func reverify(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow,
 	return state, nil
 }
 
-// Content keys are written only from verified content. Matching the reserved size at this key
-// lets an interrupted settlement complete without another read of the entire object.
-func promotedSize(t *S3, x *Artifact, s *StoreRow) (bool, error) {
-	n, err := t.Head(s.Bucket, keyOf(x))
-	return err == nil && n >= 0 && n == x.Size, err
+type reservationEvidence struct {
+	state string
+	size  int64
+}
+
+// A wrong-sized promoted object does not prove absence. Only a 404 on
+// both keys authorizes the uploader to replace this reservation.
+func recoveryEvidence(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow) reservationEvidence {
+	n, err := objectSizeProbe(ctx, a, s, deref(c.StagingKey))
+	switch {
+	case err != nil:
+		return reservationEvidence{}
+	case n >= 0 && n == x.Size:
+		return reservationEvidence{state: "verifying"}
+	case n >= 0:
+		return reservationEvidence{state: "size-mismatch", size: n}
+	}
+	n, err = objectSizeProbe(ctx, a, s, keyOf(x))
+	switch {
+	case err != nil:
+		return reservationEvidence{}
+	case n == -1:
+		return reservationEvidence{state: "missing"}
+	case n == x.Size:
+		return reservationEvidence{state: "stored"}
+	default:
+		return reservationEvidence{}
+	}
 }
 
 func copyVerified(ctx context.Context, d *db.Queries, x *Artifact, s *StoreRow) error {
 	if err := artifactCopyTransition(ctx, d, x.ID, s.ID, artifactCopyEvent{To: "verified"}); err != nil {
 		return err
 	}
-	return d.ArtStoredNow(ctx, x.ID)
+	if err := d.ArtStoredNow(ctx, x.ID); err != nil {
+		return err
+	}
+	return d.ArtStoreObjectObserved(ctx, s.ID)
 }
 
 func settleCopy(ctx context.Context, a *App, x *Artifact) error {
@@ -1485,7 +1541,7 @@ func finishArtifactVerification(ctx context.Context, a *App, x *Artifact, s *Sto
 	if err != nil {
 		return none, err
 	}
-	if err := promote(t, s.Bucket, staging, keyOf(x), x.Size); err != nil {
+	if err := promote(ctx, a, t, s, staging, keyOf(x), x.Size); err != nil {
 		return none, err
 	}
 	stored, err := settleReservation(ctx, a, x, s, c)
@@ -1538,41 +1594,8 @@ func artifactDeclare(q *Request, b *contract.ArtifactDeclareRequest) (any, error
 	return contract.OkReply{Ok: true}, nil
 }
 
-// source: a verified copy to read from, the reader host's own store first; a store with a purge pending serves nothing.
-func source(ctx context.Context, a *App, x *Artifact, hostID string) (*StoreRow, error) {
-	rs, err := connDB(ctx, a).ArtReadableStores(ctx, x.ID)
-	if err != nil {
-		return nil, err
-	}
-	all, err := storeListAll(ctx, a)
-	if err != nil {
-		return nil, err
-	}
-	var pick *StoreRow
-	for i := range all {
-		s := &all[i]
-		if s.State == "unreachable" {
-			continue
-		}
-		for _, r := range rs {
-			if r == s.ID {
-				if s.HostID == hostID {
-					return s, nil
-				}
-				if pick == nil {
-					pick = s
-				}
-			}
-		}
-	}
-	return pick, nil
-}
-
 // artifactRead streams the bytes of a stored artifact from a verified copy.
-func artifactRead(ctx context.Context, a *App, id string, rng []int64) (*Artifact, func() (interface {
-	Read([]byte) (int, error)
-	Close() error
-}, error), error) {
+func artifactRead(ctx context.Context, a *App, id string, rng []int64) (*Artifact, func() (readCloser, error), error) {
 	x, err := artifactRow(ctx, a, id)
 	if err != nil {
 		return nil, nil, err
@@ -1583,26 +1606,18 @@ func artifactRead(ctx context.Context, a *App, id string, rng []int64) (*Artifac
 	if x.State != "stored" {
 		return nil, nil, fail(409, "Artifact not stored")
 	}
-	s, err := source(ctx, a, x, "")
+	copies, err := orderedSources(ctx, a, x, "")
 	if err != nil {
 		return nil, nil, err
 	}
-	if s == nil {
-		return nil, nil, fail(503, "Artifact unavailable: no reachable store holds a verified copy")
+	if len(copies) == 0 {
+		return nil, nil, fail(503, "Artifact unavailable: no verified copy")
 	}
-	return x, func() (interface {
-		Read([]byte) (int, error)
-		Close() error
-	}, error) {
-		t, err := tunnel(s)
-		if err != nil {
-			return nil, err
-		}
-		return t.Get(s.Bucket, keyOf(x), rng)
+	return x, func() (readCloser, error) {
+		return openArtifactCopy(ctx, a, copies, x, rng)
 	}, nil
 }
 
-// artifactBytes: bounded read for coordinator code; larger than max is refused before any byte is read.
 func artifactBytes(ctx context.Context, a *App, id string, max int64) ([]byte, error) {
 	x, open, err := artifactRead(ctx, a, id, nil)
 	if err != nil {
@@ -1654,23 +1669,32 @@ func artifactView(ctx context.Context, a *App, id, hostID string) (contract.Arti
 		v.Copies = append(v.Copies, contract.ArtifactCopyState{StoreId: c.StoreID, State: c.State})
 	}
 	if x.State == "stored" {
-		s, err := source(ctx, a, x, hostID)
+		copies, err := orderedSources(ctx, a, x, hostID)
 		if err != nil {
 			return contract.ArtifactView{}, err
 		}
 		v.Availability = "unavailable"
-		if s != nil {
-			v.Availability = "available"
-			if hostID == "" {
-				// People and agent tools read through Fleet's existing authorization and stream.
-				v.Url = ptr("/api/results/" + url.PathEscape(x.ID))
-			} else {
-				u, err := presignFor(s, hostID, "GET", keyOf(x), map[string]string{"response-content-type": x.MediaType})
-				if err != nil {
-					return contract.ArtifactView{}, err
-				}
-				v.Url = &u
+		if hostID != "" {
+			v.DownloadCandidates = presignedCopies(copies, x, hostID, urlSeconds, map[string]string{"response-content-type": x.MediaType})
+			if len(v.DownloadCandidates) > 0 {
+				v.Url = &v.DownloadCandidates[0].Url // Older hosts consume only this URL.
 			}
+		} else {
+			for _, s := range copies {
+				if coordinatorLoopback(&s) || !storeBackingOff(s.ID) {
+					n, err := objectSizeProbe(ctx, a, &s, keyOf(x))
+					if err == nil && n == x.Size {
+						v.Url = ptr("/api/results/" + url.PathEscape(x.ID))
+						break
+					}
+				}
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return contract.ArtifactView{}, err
+		}
+		if v.Url != nil {
+			v.Availability = "available"
 		}
 	}
 	return v, nil
@@ -1937,24 +1961,27 @@ func expireLeases(ctx context.Context, a *App) error {
 			continue
 		}
 		c := &copyRow{StoreID: copy.StoreID, State: copy.State, StagingKey: copy.StagingKey, UploadID: copy.UploadID}
-		if s.Bucket != "" && s.State != "unreachable" {
-			if t, err := tunnel(s); err == nil {
-				if up := deref(c.UploadID); up != "" {
-					_ = t.AbortMultipartUpload(s.Bucket, deref(c.StagingKey), up)
-				} else if present, err := promotedSize(t, x, s); err == nil && present {
-					stored, err := settleReservation(ctx, a, x, s, c)
-					if err != nil {
+		if s.Bucket != "" {
+			if up := deref(c.UploadID); up != "" {
+				if s.State != "unreachable" {
+					if t, err := tunnel(s); err == nil {
+						_ = t.AbortMultipartUpload(s.Bucket, deref(c.StagingKey), up)
+					}
+				}
+			} else if n, err := objectSizeProbe(ctx, a, s, keyOf(x)); err == nil && n == x.Size {
+				stored, err := settleReservation(ctx, a, x, s, c)
+				if err != nil {
+					return err
+				}
+				if stored {
+					if err := settleCopy(ctx, a, x); err != nil {
 						return err
 					}
-					if stored {
-						if err := settleCopy(ctx, a, x); err != nil {
-							return err
-						}
-					}
-					continue
 				}
+				continue
 			}
 		}
+
 		if err := reject(ctx, a, x, s, deref(c.StagingKey), "upload lease expired", c); err != nil {
 			return err
 		}
@@ -2111,14 +2138,19 @@ func keys(m map[string]bool) []string {
 
 // promote copies a verified staging object to its content key when that key is absent (a verified object is never
 // overwritten); above copyLimit as a multipart copy.
-func promote(t *S3, bucket, staging, final string, size int64) error {
-	n, err := t.Head(bucket, final)
+func promote(ctx context.Context, a *App, t *S3, s *StoreRow, staging, final string, size int64) error {
+	bucket := s.Bucket
+	n, err := objectSizeProbe(ctx, a, s, final)
 	if err != nil || n >= 0 {
 		return err
 	}
 	src := bucket + "/" + staging
 	if size <= copyLimit {
-		return t.Copy(bucket, final, src)
+		if err := t.Copy(bucket, final, src); err != nil {
+			return err
+		}
+		storeObjectObserved(ctx, a, s)
+		return nil
 	}
 	up, err := t.CreateMultipartUpload(bucket, final, "")
 	if err != nil {
@@ -2132,7 +2164,11 @@ func promote(t *S3, bucket, staging, final string, size int64) error {
 		}
 		done = append(done, S3Part{k, etag})
 	}
-	return t.CompleteMultipartUpload(bucket, final, up, done)
+	if err := t.CompleteMultipartUpload(bucket, final, up, done); err != nil {
+		return err
+	}
+	storeObjectObserved(ctx, a, s)
+	return nil
 }
 
 // writeObject: an object the coordinator writes itself, straight to its content key when absent.
@@ -2157,13 +2193,14 @@ func writeObject(ctx context.Context, a *App, projectID *string, scope string, d
 	if err != nil {
 		return nil, "", err
 	}
-	if n, err := t.Head(target.Bucket, key); err != nil || n < 0 {
+	if n, err := objectSizeProbe(ctx, a, target, key); err != nil || n < 0 {
 		if data == nil {
 			data = []byte{}
 		}
 		if err := t.Put(target.Bucket, key, data, media); err != nil {
 			return nil, "", err
 		}
+		storeObjectObserved(ctx, a, target)
 	}
 	return target, hash, nil
 }

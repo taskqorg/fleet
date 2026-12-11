@@ -177,7 +177,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 		}
 		data := ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value, HostID: f.HostId, StoreID: f.StoreId, ExecutionID: f.ExecutionId, DiskGrowth: f.DiskGrowth}
 		requestRule := strings.HasPrefix(f.Cause, coordinatorSpikePrefix) || f.Rule == "latency"
-		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, Severity: ruleProblemSeverity(f.Rule, diskReadings[f.Subject]), RefreshText: requestRule || f.Rule == "resource-failing" || f.Rule == "work-stalled" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule || f.Rule == hostSaturationRule || f.Rule == hostCPUHogRule || f.Rule == hostSwapThrashRule || f.Rule == hostHealthRule || f.Rule == "host-outbox", RefreshData: requestRule, Data: data}
+		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, Severity: ruleProblemSeverity(f.Rule, diskReadings[f.Subject]), RefreshText: requestRule || f.Rule == "absence-store" || f.Rule == "resource-failing" || f.Rule == "work-stalled" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule || f.Rule == hostSaturationRule || f.Rule == hostCPUHogRule || f.Rule == hostSwapThrashRule || f.Rule == hostHealthRule || f.Rule == "host-outbox", RefreshData: requestRule || f.Rule == "absence-store", Data: data}
 		if f.ProjectId != nil {
 			p.ProjectID = *f.ProjectId
 		}
@@ -558,7 +558,12 @@ func stateRules(ctx context.Context, a *App, outboxKnown map[string]bool) ([]con
 				text(&f, fmt.Sprintf("Store %s on %s has less free space than its warning level.", id, host))
 			} else {
 				f.Rule, f.Cause = "absence-store", "problem:store:"+id+":offline"
-				text(&f, fmt.Sprintf("Store %s on %s has not reported as reachable.", id, host))
+				f.Value = float64(s.SoleCopies)
+				noun := "artifacts"
+				if s.SoleCopies == 1 {
+					noun = "artifact"
+				}
+				text(&f, fmt.Sprintf("Store %s on %s has not reported as reachable (%d sole-copy %s).", id, host, s.SoleCopies, noun))
 			}
 			out = append(out, f)
 		}
@@ -685,7 +690,7 @@ func groupFindings(fs []contract.Finding, active map[string]bool) []contract.Fin
 		}
 	}
 	for i := range kept {
-		if f := &kept[i]; f.HostId != nil && f.Rule != "absence-host" && silent[*f.HostId] != "" {
+		if f := &kept[i]; f.HostId != nil && f.Rule != "absence-host" && f.Rule != "absence-store" && silent[*f.HostId] != "" {
 			f.GroupCause = ptr(silent[*f.HostId])
 		}
 	}

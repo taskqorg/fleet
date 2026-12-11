@@ -135,9 +135,10 @@ type captureTransferPin struct {
 }
 
 func (c *transferClient) captureArtifact(request captureStageRequest, pin captureTransferPin) (io.ReadCloser, *failure) {
-	r, f := transferReply(c, contract.RouteArtifactsGet, contract.HostArtifactGetRequest{
+	req := contract.HostArtifactGetRequest{
 		HostId: c.host, ExecutionId: &request.ExecutionID, CommandId: &request.CommandID, ArtifactId: pin.ID,
-	})
+	}
+	r, f := transferReply(c, contract.RouteArtifactsGet, req)
 	if f != nil {
 		return nil, f
 	}
@@ -145,7 +146,7 @@ func (c *transferClient) captureArtifact(request captureStageRequest, pin captur
 		r.State != "stored" || r.Url == nil || r.Size <= 0 || r.Size > pin.Limit {
 		return nil, permanentf("Capture artifact identity or length differs")
 	}
-	return c.get(*r.Url)
+	return c.getArtifactCopies(context.Background(), *r.Url, r.DownloadCandidates, req, r.Size)
 }
 
 func executeCaptureStage(request captureStageRequest,
@@ -215,12 +216,12 @@ func (r *captureBody) interrupted(expected int64) bool {
 
 // A fresh grant may complete despite later cancellation. Read and hash the
 // granted bytes before creating any designer-visible file.
-func downloadGrantedCapture(client *transferClient, view contract.ArtifactGetReply) (*os.File, *failure) {
+func downloadGrantedCapture(client *transferClient, view contract.ArtifactGetReply, req contract.HostArtifactGetRequest) (*os.File, *failure) {
 	if view.Name != "capture.tar" || view.Size <= 0 || view.Size > maxCaptureWire ||
 		!sceneSHA.MatchString(view.Sha256) || view.Url == nil || protectCaptureMemory() != nil {
 		return nil, permanentf("Invalid capture download grant")
 	}
-	body, f := client.get(*view.Url)
+	body, f := client.getArtifactCopies(context.Background(), *view.Url, view.DownloadCandidates, req, view.Size)
 	if f != nil {
 		return nil, f
 	}

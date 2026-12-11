@@ -454,9 +454,8 @@ func awaitPublishingPack(db *sql.DB, id string, seconds int) (string, string, er
 }
 
 func (c *transferClient) publishingPack(command, artifact, head string) (io.ReadCloser, error) {
-	r, f := transferReply(c, contract.RouteArtifactsGet, contract.HostArtifactGetRequest{
-		HostId: c.host, ArtifactId: artifact, CommandId: &command,
-	})
+	req := contract.HostArtifactGetRequest{HostId: c.host, ArtifactId: artifact, CommandId: &command}
+	r, f := transferReply(c, contract.RouteArtifactsGet, req)
 	if f != nil {
 		return nil, f
 	}
@@ -464,7 +463,7 @@ func (c *transferClient) publishingPack(command, artifact, head string) (io.Read
 		r.MediaType != projectpublisher.PackMediaType || r.Name != "publishing-"+head+".pack" {
 		return nil, errors.New("publishing pack does not match the granted execution")
 	}
-	pack, f := c.get(*r.Url)
+	pack, f := c.getArtifactCopies(context.Background(), *r.Url, r.DownloadCandidates, req, r.Size)
 	if f != nil {
 		return nil, f
 	}
