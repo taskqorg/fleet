@@ -689,6 +689,9 @@ WHERE ($1::text IS NULL OR session_id = $1)
  AND ($2::text IS NULL OR request_id = $2)
  AND ($3::text IS NULL OR state = $3)
  AND ($4::text IS NULL OR steer_command_id = $4)
+ AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id=queued_message.request_id
+  AND queued_message.source='wake' AND queued_message.state='cancelled'
+  AND w.kind='reply' AND w.disposition='read by asking session')
 ORDER BY seq
 `
 

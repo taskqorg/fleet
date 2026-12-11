@@ -843,6 +843,9 @@ func (q *Queries) TaskDeliveryReviewPublisher(ctx context.Context, arg TaskDeliv
 const taskDeliveryVerificationAdmit = `-- name: TaskDeliveryVerificationAdmit :exec
 INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
 VALUES ($1,$2,$3,$4,$5,$6)
+ON CONFLICT (verification_key,attempt) DO UPDATE SET execution_id=excluded.execution_id, deadline=excluded.deadline
+WHERE EXISTS (SELECT 1 FROM execution x WHERE x.id=task_delivery_verification.execution_id
+ AND x.state='cancelled' AND x.started_at IS NULL AND x.data->>'automaticStop'='superseded')
 `
 
 type TaskDeliveryVerificationAdmitParams struct {
@@ -867,7 +870,10 @@ func (q *Queries) TaskDeliveryVerificationAdmit(ctx context.Context, arg TaskDel
 }
 
 const taskDeliveryVerificationAttempts = `-- name: TaskDeliveryVerificationAttempts :many
-SELECT verification_key, task_id, project_id, execution_id, deadline, attempt FROM task_delivery_verification WHERE verification_key=$1 ORDER BY attempt
+SELECT v.verification_key, v.task_id, v.project_id, v.execution_id, v.deadline, v.attempt FROM task_delivery_verification v WHERE v.verification_key=$1
+ AND NOT EXISTS (SELECT 1 FROM execution x WHERE x.id=v.execution_id
+  AND x.state='cancelled' AND x.started_at IS NULL AND x.data->>'automaticStop'='superseded')
+ORDER BY v.attempt
 `
 
 func (q *Queries) TaskDeliveryVerificationAttempts(ctx context.Context, verificationKey string) ([]TaskDeliveryVerification, error) {
@@ -908,6 +914,24 @@ SELECT EXISTS (
 func (q *Queries) TaskDeliveryVerificationOwnsExecution(ctx context.Context, executionID string) (bool, error) {
 	row := q.db.QueryRow(ctx, taskDeliveryVerificationOwnsExecution, executionID)
 	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const taskDeliveryVerificationSuperseded = `-- name: TaskDeliveryVerificationSuperseded :one
+SELECT coalesce((SELECT x.id FROM task_delivery_verification v JOIN execution x ON x.id=v.execution_id
+ WHERE v.verification_key=$1 AND v.attempt=$2
+  AND x.state='cancelled' AND x.started_at IS NULL AND x.data->>'automaticStop'='superseded'), '')::text
+`
+
+type TaskDeliveryVerificationSupersededParams struct {
+	VerificationKey string
+	Attempt         int32
+}
+
+func (q *Queries) TaskDeliveryVerificationSuperseded(ctx context.Context, arg TaskDeliveryVerificationSupersededParams) (string, error) {
+	row := q.db.QueryRow(ctx, taskDeliveryVerificationSuperseded, arg.VerificationKey, arg.Attempt)
+	var column_1 string
 	err := row.Scan(&column_1)
 	return column_1, err
 }

@@ -1604,6 +1604,9 @@ func decideDeliveredTask(q *Request, now time.Time, t db.Task, e *agentExecution
 	if err != nil {
 		return awaitingAcceptancePolicy, time.Time{}, deliveredTaskDecision(q, t, e, awaitingAcceptancePolicy)
 	}
+	if reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: latest.SessionID}); err != nil || reply {
+		return "pending owner answer", now.Add(5 * time.Second), err
+	}
 	if needsDesignSelection(t) && proof.VerificationKey != taskDeliveryCheckKey(t, requirement, pr) {
 		return reconcileDeliveryCheck(q, now, t, e, proof, pr, requirement)
 	}
@@ -1685,6 +1688,12 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 		return "", time.Time{}, err
 	}
 	nativeInstalled, installed := deliveryCheckInstallation(pr)
+	superseded, err := q.db().TaskDeliveryVerificationSuperseded(q.ctx(), db.TaskDeliveryVerificationSupersededParams{
+		VerificationKey: key, Attempt: int32(len(attempts) + 1),
+	})
+	if err != nil {
+		return "", time.Time{}, err
+	}
 	fresh := installed && len(attempts) == 0 && e != nil && e.Problem == "unknown:abandoned"
 	if fresh {
 		// A refusal to replay the abandoned run does not authorize or block
@@ -1733,14 +1742,11 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if recoveryBlocked != "" {
 		return recoveryBlocked, time.Time{}, nil
 	}
-	if exhausted || deliveryCheckRetryUnavailable(installed, attempts, latestID) {
+	if exhausted || superseded == "" && deliveryCheckRetryUnavailable(installed, attempts, latestID) {
 		return recover("The delivery verification window or retry budget ended without an affirmative live check for the delivered target.")
 	}
 	if len(attempts) == 1 && e != nil && e.Report != nil && e.Report.Outcome == "failed" && !reportedDeliveryGap(e, key) {
 		return recover("The delivery verification reported a failure without an affirmative live check or a recorded evidence gap.")
-	}
-	if reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: sessionID}); err != nil || reply {
-		return "pending owner answer", now.Add(5 * time.Second), err
 	}
 	deadline := windowEnd
 	if installed {
@@ -1752,6 +1758,9 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	requestID := "verify-delivery:" + key
 	if len(attempts) == 1 {
 		requestID += ":retry"
+	}
+	if superseded != "" {
+		requestID += ":after:" + superseded
 	}
 	var continued *agentExecution
 	if fresh {
@@ -1957,7 +1966,6 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 		_, err := settleTask(q, taskID, "")
 		return true, err
 	}
-	// Installed evidence can settle the task while a reply wake is still being reconciled.
 	pending, err := q.db().TaskPendingWork(q.ctx(), db.TaskPendingWorkParams{TaskID: &taskID})
 	if err != nil {
 		return false, err

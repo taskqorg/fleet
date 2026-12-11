@@ -1834,7 +1834,9 @@ func (a *App) dispatchRun(ctx context.Context, polling string) error {
 				skip = true
 				return nil
 			}
-			if e.PipelineRunID != nil {
+			// Generated claims must serialize with owner answer writes. The session
+			// lock already serializes them with ordinary chat submissions.
+			if e.PipelineRunID != nil || e.AutomationSource != "" || e.LaunchTriggerID != "" {
 				locks = append(locks, GLOBAL)
 			}
 			locks = append(locks, DISPATCH) // the session's lock: tried in dispatchOne, never waited for under DISPATCH

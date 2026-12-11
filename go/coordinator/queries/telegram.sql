@@ -509,14 +509,15 @@ LEFT JOIN history_outbox prior_history ON prior_history.id = history.id
 -- Keep the original message ID when repairing acknowledged private history.
 CROSS JOIN LATERAL (VALUES (CASE
   WHEN q.state='answered'
-    AND EXISTS (SELECT 1 FROM history_outbox sent WHERE starts_with(sent.id, split_part(history.id, ':ru', 1))
+    AND EXISTS (SELECT 1 FROM history_outbox sent
+      WHERE sent.id IN (split_part(history.id, ':ru', 1), split_part(history.id, ':ru', 1) || ':ru')
       AND sent.state='sent' AND sent.chat_id=o.chat_id AND sent.telegram_message_id=o.telegram_message_id AND position(' · waiting: ' in sent.text)>0)
     AND EXISTS (SELECT 1 FROM message m JOIN execution x ON x.id=m.execution_id
       WHERE m.request_id='reply:'||q.id AND m.source='wake' AND m.tombstoned_at IS NULL
         AND (m.session_id=q.session_id OR (q.session_id IS NULL AND EXISTS (
           SELECT 1 FROM session s WHERE s.id=m.session_id AND s.task_id=q.task_id)))
         AND x.started_at IS NOT NULL AND x.tombstoned_at IS NULL)
-  THEN history.id || ':delivered'
+  THEN split_part(history.id, ':ru', 1) || ':delivered'
   WHEN starts_with(o.id, 'qp:') AND prior_history.state='sent'
     AND prior_history.telegram_message_id=o.telegram_message_id AND (
       (q.kind='secret' OR q.data ?| ARRAY['access','budgetAsk'] OR q.data->>'escalation'='only-you')

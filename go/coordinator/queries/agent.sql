@@ -83,6 +83,9 @@ WHERE (sqlc.narg(session_id)::text IS NULL OR session_id = sqlc.narg(session_id)
  AND (sqlc.narg(request_id)::text IS NULL OR request_id = sqlc.narg(request_id))
  AND (sqlc.narg(state)::text IS NULL OR state = sqlc.narg(state))
  AND (sqlc.narg(steer_command_id)::text IS NULL OR steer_command_id = sqlc.narg(steer_command_id))
+ AND NOT EXISTS (SELECT 1 FROM task_wake w WHERE w.id=queued_message.request_id
+  AND queued_message.source='wake' AND queued_message.state='cancelled'
+  AND w.kind='reply' AND w.disposition='read by asking session')
 ORDER BY seq;
 
 -- name: QueuedActiveMessages :many

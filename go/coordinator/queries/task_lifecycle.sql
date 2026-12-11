@@ -382,10 +382,21 @@ ORDER BY a.seq DESC LIMIT 1;
 
 -- name: TaskDeliveryVerificationAdmit :exec
 INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
-VALUES ($1,$2,$3,$4,$5,$6);
+VALUES ($1,$2,$3,$4,$5,$6)
+ON CONFLICT (verification_key,attempt) DO UPDATE SET execution_id=excluded.execution_id, deadline=excluded.deadline
+WHERE EXISTS (SELECT 1 FROM execution x WHERE x.id=task_delivery_verification.execution_id
+ AND x.state='cancelled' AND x.started_at IS NULL AND x.data->>'automaticStop'='superseded');
 
 -- name: TaskDeliveryVerificationAttempts :many
-SELECT * FROM task_delivery_verification WHERE verification_key=$1 ORDER BY attempt;
+SELECT v.* FROM task_delivery_verification v WHERE v.verification_key=$1
+ AND NOT EXISTS (SELECT 1 FROM execution x WHERE x.id=v.execution_id
+  AND x.state='cancelled' AND x.started_at IS NULL AND x.data->>'automaticStop'='superseded')
+ORDER BY v.attempt;
+
+-- name: TaskDeliveryVerificationSuperseded :one
+SELECT coalesce((SELECT x.id FROM task_delivery_verification v JOIN execution x ON x.id=v.execution_id
+ WHERE v.verification_key=$1 AND v.attempt=$2
+  AND x.state='cancelled' AND x.started_at IS NULL AND x.data->>'automaticStop'='superseded'), '')::text;
 
 -- name: TaskFixtureRecheckDecision :one
 SELECT * FROM question WHERE id=sqlc.arg(id) AND task_id=sqlc.arg(task_id)

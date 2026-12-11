@@ -494,13 +494,18 @@ func TestTelegramReworkReceiptRefreshesAfterDelivery(t *testing.T) {
 	_, session, designer, picture := designStageTask(t, e, "Refresh the Telegram receipt")
 	qid := postDesignCard(t, e, designer, picture)
 	cardID, chat := "q:"+qid, int64(12345)
+	privateCard := "qp:" + qid
 	lifecycleSQL(t, e, `INSERT INTO telegram_person (email,telegram_user_id,language) VALUES ($1,$2,'en')`, testOwnerEmail, chat)
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		return telegramQuestionMessage(q, cardID, qid, "en", chat, 0, "", session, nil)
+		if err := telegramQuestionMessage(q, cardID, qid, "en", chat, 0, "", session, nil); err != nil {
+			return err
+		}
+		return telegramQuestionMessage(q, privateCard, qid, "en", chat, 0, "", session, nil)
 	}); err != nil {
 		t.Fatal(err)
 	}
 	lifecycleSQL(t, e, "UPDATE telegram_outbox SET state='sent',telegram_message_id=678 WHERE id=$1", cardID)
+	lifecycleSQL(t, e, "UPDATE telegram_outbox SET state='sent',telegram_message_id=679 WHERE id=$1", privateCard)
 	e.opInto(t, "questions_answer", doc{"questionId": qid, "answer": designRework, "reworkNote": "Keep the header."}, e.ownerHeaders(), &contract.QuestionRow{})
 	pass := func() {
 		t.Helper()
@@ -516,6 +521,7 @@ func TestTelegramReworkReceiptRefreshesAfterDelivery(t *testing.T) {
 		t.Fatalf("initial Telegram receipt %q (%v)", text, err)
 	}
 	lifecycleSQL(t, e, "UPDATE telegram_outbox SET state='sent',telegram_message_id=678 WHERE id=$1", edit)
+	lifecycleSQL(t, e, "UPDATE telegram_outbox SET state='sent',telegram_message_id=679 WHERE id='qlog:'||$1", qid)
 	runLifecycleWake(t, e, "reply:"+qid, time.Now().Add(time.Second))
 	lifecycleSQL(t, e, `UPDATE execution SET state='running',started_at='2026-12-11T08:00:00Z'
 		WHERE id=(SELECT execution_id FROM message WHERE session_id=$1 AND request_id=$2)`, session, "reply:"+qid)
@@ -524,5 +530,12 @@ func TestTelegramReworkReceiptRefreshesAfterDelivery(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT text FROM telegram_outbox WHERE id=$1 AND edit_message_id=678", edit+":delivered").Scan(&text); err != nil ||
 		!strings.Contains(text, "“Keep the header.” · delivered to "+designProfileID+" 08:00 UTC") {
 		t.Fatalf("updated Telegram receipt %q (%v)", text, err)
+	}
+	lifecycleSQL(t, e, "UPDATE telegram_person SET language='ru' WHERE telegram_user_id=$1", chat)
+	lifecycleSQL(t, e, `UPDATE question SET data=data||'{"inboxPresentation":{}}' WHERE id=$1`, qid)
+	pass()
+	var edits int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM telegram_outbox WHERE edit_message_id=679 AND id LIKE 'qlog:'||$1||'%delivered'", qid).Scan(&edits); err != nil || edits != 1 {
+		t.Fatalf("private Telegram delivery edits = %d after localization (%v)", edits, err)
 	}
 }
