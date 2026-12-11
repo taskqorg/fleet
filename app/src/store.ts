@@ -835,16 +835,19 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
     const req = resolved();
     return req === null ? null : opKey(name, req);
   });
-  type Selection = { signal: ReturnType<typeof docSignal>; waitAfter: number | null };
+  type Selection = { signal: ReturnType<typeof docSignal>; previousReply: number; changed: boolean };
   const selection = createMemo((previous?: Selection | null): Selection | null => {
     const k = key();
     if (!k) return null;
     const signal = docSignal(k);
     // The first mount can show a saved reply while revalidating. A changed selection waits for its new reply.
-    const waitAfter = opts.revalidate && previous ? signal.peek()?.reply ?? 0 : null;
-    return { signal, waitAfter };
+    return { signal, previousReply: signal.peek()?.reply ?? 0, changed: previous != null };
   });
   const s = () => selection()?.signal;
+  const awaitingReply = () => {
+    const selected = selection();
+    return !!opts.revalidate && selected != null && (selected.signal.value?.reply ?? 0) <= selected.previousReply;
+  };
   let currentReq: Ops[K]['request'] | null = null;
   let reloadFn = () => {};
   createEffect(
@@ -881,16 +884,18 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
   }
   return {
     get data() {
-      const selected = selection();
-      const value = selected?.signal.value;
-      if (selected?.waitAfter != null && (value?.reply ?? 0) <= selected.waitAfter) return null;
-      return (value?.data ?? null) as Ops[K]['reply'] | null;
+      if (selection()?.changed && awaitingReply()) return null;
+      return (s()?.value?.data ?? null) as Ops[K]['reply'] | null;
     },
     get restored() { return !!s()?.value?.restored; },
     get stale() { return !!s()?.value?.stale; },
     get error() { return s()?.value?.error ?? null; },
     get status() { return s()?.value?.status ?? null; },
-    get state() { return freshness(!!s()?.value?.restored); },
+    get state() {
+      const value = s()?.value;
+      const updating = !!value?.data && !value.error && !selection()?.changed && awaitingReply();
+      return freshness(!!value?.restored || updating);
+    },
     reload: () => reloadFn(),
     // A write's readback must start after its receipt, even when a previous read is still in flight.
     refresh: async () => {

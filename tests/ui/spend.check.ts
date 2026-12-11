@@ -123,15 +123,26 @@ export async function checkSpend(page: Page, origin: string, seed: ReturnType<ty
     };
     open.onerror = () => resolve(false);
   }), summaries[0].window.from);
-  hold = true;
-  const reload = page.waitForRequest(request => requests('spend_summary')(request) && !!request.postDataJSON().includeDaily);
-  await page.reload();
-  await reload;
-  await pageRoot.getByText('Total, 30 days', { exact: true }).waitFor();
-  await page.locator('[data-ui="offline-marker"][aria-label="updating"]').first().waitFor();
-  assert.equal(summaries.length, 5);
-  assert.ok(blocked, 'the saved result is visible before the fresh summary returns');
-  hold = false;
-  await blocked.continue();
+  const updating = page.locator('[data-ui="offline-marker"][aria-label="updating"]').first();
+  async function reopen(open: () => Promise<unknown>) {
+    const before = summaries.length;
+    hold = true;
+    const freshRequest = page.waitForRequest(request => requests('spend_summary')(request) && !!request.postDataJSON().includeDaily);
+    await open();
+    await freshRequest;
+    await pageRoot.getByText('Total, 30 days', { exact: true }).waitFor();
+    await updating.waitFor();
+    assert.equal(summaries.length, before + 1);
+    const route = blocked;
+    assert.ok(route, 'the saved result is visible before the fresh summary returns');
+    hold = false;
+    blocked = undefined;
+    await route.continue();
+    await updating.waitFor({ state: 'hidden' });
+  }
+  await reopen(() => page.reload());
+  await page.locator('[data-node-id="nav:runners"]').click();
+  await page.waitForURL('**/system/runners');
+  await reopen(() => page.locator('[data-node-id="nav:spend"]').click());
   console.log('    /system/spend: one summary on entry, period and grouping; retained figures, saved reload and lazy configurations');
 }
