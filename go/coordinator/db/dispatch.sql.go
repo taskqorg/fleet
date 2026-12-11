@@ -633,23 +633,28 @@ func (q *Queries) DispHarnessVersion(ctx context.Context, arg DispHarnessVersion
 	return err
 }
 
-const dispLatestDesignWithdrawal = `-- name: DispLatestDesignWithdrawal :one
-SELECT latest.id,latest.updated_at FROM (
- SELECT q.id,q.updated_at,q.state FROM question q WHERE q.task_id=$1
+const dispLatestDesignCard = `-- name: DispLatestDesignCard :one
+SELECT q.id,q.updated_at,q.state,q.answer FROM question q WHERE q.task_id=$1
  AND (q.data ? 'designOffer' OR q.data->'productChoice' ? 'unsealedArtifacts')
- ORDER BY q.seq DESC LIMIT 1
-) latest WHERE latest.state='withdrawn'
+ORDER BY q.seq DESC LIMIT 1
 `
 
-type DispLatestDesignWithdrawalRow struct {
+type DispLatestDesignCardRow struct {
 	ID        string
 	UpdatedAt time.Time
+	State     QuestionState
+	Answer    *string
 }
 
-func (q *Queries) DispLatestDesignWithdrawal(ctx context.Context, taskID *string) (DispLatestDesignWithdrawalRow, error) {
-	row := q.db.QueryRow(ctx, dispLatestDesignWithdrawal, taskID)
-	var i DispLatestDesignWithdrawalRow
-	err := row.Scan(&i.ID, &i.UpdatedAt)
+func (q *Queries) DispLatestDesignCard(ctx context.Context, taskID *string) (DispLatestDesignCardRow, error) {
+	row := q.db.QueryRow(ctx, dispLatestDesignCard, taskID)
+	var i DispLatestDesignCardRow
+	err := row.Scan(
+		&i.ID,
+		&i.UpdatedAt,
+		&i.State,
+		&i.Answer,
+	)
 	return i, err
 }
 

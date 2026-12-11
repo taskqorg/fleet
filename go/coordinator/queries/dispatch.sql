@@ -458,12 +458,10 @@ WHERE t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS 
  )
 ORDER BY t.priority DESC, t.created_at;
 
--- name: DispLatestDesignWithdrawal :one
-SELECT latest.id,latest.updated_at FROM (
- SELECT q.id,q.updated_at,q.state FROM question q WHERE q.task_id=$1
+-- name: DispLatestDesignCard :one
+SELECT q.id,q.updated_at,q.state,q.answer FROM question q WHERE q.task_id=$1
  AND (q.data ? 'designOffer' OR q.data->'productChoice' ? 'unsealedArtifacts')
- ORDER BY q.seq DESC LIMIT 1
-) latest WHERE latest.state='withdrawn';
+ORDER BY q.seq DESC LIMIT 1;
 
 -- name: DispDesignPreviewReserved :one
 SELECT (EXISTS(

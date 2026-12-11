@@ -146,17 +146,23 @@ func designAutoStart(q *Request, id string) (string, string, error) {
 		}
 		return "worker", "autostart:implement:" + choice.ID, nil
 	}
-	withdrawal, err := q.db().DispLatestDesignWithdrawal(q.ctx(), &id)
+	card, err := q.db().DispLatestDesignCard(q.ctx(), &id)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", "", err
 	}
+	var withdrawalID string
+	var withdrawnAt pgtype.Timestamptz
+	if card.State == db.QuestionStateWithdrawn {
+		withdrawalID = card.ID
+		withdrawnAt = pgtype.Timestamptz{Time: card.UpdatedAt, Valid: true}
+	}
 	reserved, err := q.db().DispDesignPreviewReserved(q.ctx(), db.DispDesignPreviewReservedParams{
-		TaskID: &id, DesignerProfile: designProfileID, WithdrawnAt: pgtype.Timestamptz{Time: withdrawal.UpdatedAt, Valid: withdrawal.ID != ""},
+		TaskID: &id, DesignerProfile: designProfileID, WithdrawnAt: withdrawnAt,
 	})
 	if err != nil || reserved {
 		return "", "", err
 	}
-	return "designer", "autostart:design:" + id + ":" + withdrawal.ID, nil
+	return "designer", "autostart:design:" + id + ":" + withdrawalID, nil
 }
 
 // autoStartText gives the agent the task as written.

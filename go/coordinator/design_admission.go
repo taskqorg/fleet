@@ -255,9 +255,13 @@ func askDesignerForPictures(q *Request, t db.Task) (bool, error) {
 	if offered, err := q.db().TaskOpenUnsealedDesignOffer(q.ctx(), &t.ID); err != nil || offered {
 		return false, err
 	}
-	// A withdrawn card restarts the design stage in a fresh conversation (designAutoStart).
-	if _, err := q.db().DispLatestDesignWithdrawal(q.ctx(), &t.ID); !errors.Is(err, pgx.ErrNoRows) {
+	card, err := q.db().DispLatestDesignCard(q.ctx(), &t.ID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, err
+	}
+	// A withdrawal starts a fresh conversation. A rework answer reaches the designer through its reply wake.
+	if card.State == db.QuestionStateWithdrawn || card.State == db.QuestionStateAnswered && deref(card.Answer) == designRework {
+		return false, nil
 	}
 	id, err := q.db().DispLatestDesignerRun(q.ctx(), db.DispLatestDesignerRunParams{TaskID: t.ID, DesignerProfile: designProfileID})
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -25,7 +25,7 @@ export function QuestionCard(p: {
   evidenceAfterAnswer?: boolean;
   onAnswer?: (answer: string) => void;
   answerPrompt?: string;
-  reworkValue?: string;
+  reworkWithNoteLabel?: string;
   onTypedAnswer?: (answer: string) => void;
   /** A key request: the one-line field takes the key (write-only) and Add key sends it here, never to onAnswer. */
   onSecret?: (value: string) => void;
@@ -44,6 +44,8 @@ export function QuestionCard(p: {
     ];
   };
   const danger = () => p.tone === 'danger';
+  const reworkValue = () => p.onTypedAnswer ? 'Request changes' : undefined;
+  const hasReworkNote = (value: string) => value === reworkValue() && !!answer().trim();
   // An answered question has no draft left.
   createEffect(() => !!p.answered, done => { if (done) clearAnswer(); });
   const send = (s: string) => { if (s.trim() && !p.answering) p.onAnswer?.(s.trim()); };
@@ -60,7 +62,7 @@ export function QuestionCard(p: {
       when={p.answered}
       keyed
       fallback={
-        <div class={['qcard', { danger: danger() }]} data-ui="question-card" data-structured-choice={!!(p.choiceCard || p.reworkValue) || undefined} role="group" aria-label={decision()} data-question-images={p.showImages || p.choiceCard ? p.questionId ?? '' : undefined} onClick={e => e.stopPropagation()}>
+        <div class={['qcard', { danger: danger() }]} data-ui="question-card" data-structured-choice={!!p.choiceCard || buttons().some(c => (c.value ?? c.label) === reworkValue()) || undefined} role="group" aria-label={decision()} data-question-images={p.showImages || p.choiceCard ? p.questionId ?? '' : undefined} onClick={e => e.stopPropagation()}>
           {ref()}
           {/* Codes, Fleet links and UUIDs in the text are entity references (OR-38, OR-44), never raw ids or URLs. */}
           <p class="qcard-q">{linkCodes(decision(), 0)}</p>
@@ -97,14 +99,14 @@ export function QuestionCard(p: {
             <For each={buttons()} keyed={c => c.value ?? c.label}>
               {c => (
                 <Button
-                  label={c().label}
+                  label={hasReworkNote(c().value ?? c().label) ? p.reworkWithNoteLabel ?? 'Request changes with note' : c().label}
                   kind={c().primary ? (danger() ? 'danger' : 'primary') : danger() ? 'default' : 'attention'}
                   busy={p.answering === (c().value ?? c().label)}
                   disabledReason={p.blockedAnswers?.includes(c().value ?? c().label) ? 'This choice is unavailable'
                     : p.answering && p.answering !== (c().value ?? c().label) ? 'Sending the answer' : undefined}
                   onClick={() => {
                     const value = c().value ?? c().label;
-                    if (value === p.reworkValue && answer().trim()) sendTyped();
+                    if (hasReworkNote(value)) sendTyped();
                     else send(value);
                   }}
                 />
