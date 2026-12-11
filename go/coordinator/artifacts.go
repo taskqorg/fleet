@@ -630,10 +630,28 @@ func reopenPendingCopy(ctx context.Context, a *App, id, executionID, hostID stri
 		if err != nil {
 			oldStore = nil
 		}
-		if oldStore == nil || oldStore.State != "reachable" {
+		if oldStore == nil {
 			needNew = true
-		} else if t, err := tunnel(oldStore); err == nil {
-			if _, err := t.text("GET", t.path(oldStore.Bucket, deref(c.StagingKey)), map[string]string{"uploadId": *c.UploadID, "max-parts": "1"}, nil, nil); err != nil && isMissingUpload(err) {
+		} else if t, err := tunnel(oldStore); err != nil {
+			if oldStore.State != "reachable" {
+				needNew = true
+			}
+		} else {
+			qctx := ctx
+			var cancel context.CancelFunc
+			if oldStore.State != "reachable" {
+				qctx, cancel = context.WithTimeout(ctx, storeProbeTimeout)
+			}
+			res, err := t.sendContext(qctx, "GET", t.path(oldStore.Bucket, deref(c.StagingKey)), map[string]string{"uploadId": *c.UploadID, "max-parts": "1"}, nil, nil)
+			if cancel != nil {
+				cancel()
+			}
+			if res != nil {
+				drain(res, nil)
+			}
+			if err == nil {
+				refreshStoreObserved(ctx, a, oldStore)
+			} else if isMissingUpload(err) || oldStore.State != "reachable" {
 				needNew = true
 			}
 		}
@@ -1219,22 +1237,36 @@ func reverify(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow,
 		return c.State, err
 	}
 	next := c.State
-	if s.State == "unreachable" {
+	storeAnswered := false
+	if t, err := tunnel(s); err == nil {
+		var size int64
+		if s.State == "unreachable" {
+			pctx, cancel := context.WithTimeout(ctx, storeProbeTimeout)
+			size, err = t.headContext(pctx, s.Bucket, *c.StagingKey)
+			cancel()
+		} else {
+			size, err = t.Head(s.Bucket, *c.StagingKey)
+		}
+		if err == nil {
+			storeAnswered = true
+			refreshStoreObserved(ctx, a, s)
+			if size < 0 {
+				present, perr := promotedSize(t, x, s)
+				if perr == nil {
+					next = "missing"
+					if present {
+						next = "stored"
+					}
+				}
+			}
+		}
+	}
+	if !storeAnswered && s.State == "unreachable" {
 		target, err := selectStore(ctx, a, artifactLocations(a, x.ProjectID), uploader)
 		if err != nil || target == nil || target.ID == s.ID {
 			return c.State, err
 		}
 		next = "missing"
-	} else if t, err := tunnel(s); err == nil {
-		if size, err := t.Head(s.Bucket, *c.StagingKey); err == nil && size < 0 {
-			present, err := promotedSize(t, x, s)
-			if err == nil {
-				next = "missing"
-				if present {
-					next = "stored"
-				}
-			}
-		}
 	}
 
 	state := c.State
@@ -1536,10 +1568,17 @@ type storeProbeEntry struct {
 	failures int
 }
 
+type storeProbeFlight struct {
+	done     chan struct{}
+	ok       bool
+	canceled bool
+}
+
 var (
-	storeProbeMu    sync.Mutex
-	storeProbeState = map[string]storeProbeEntry{}
-	storeTouchLast  = map[string]time.Time{}
+	storeProbeMu      sync.Mutex
+	storeProbeState   = map[string]storeProbeEntry{}
+	storeProbeFlights = map[string]*storeProbeFlight{}
+	storeTouchLast    = map[string]time.Time{}
 )
 
 func storeProbeAllowed(storeID string, now time.Time) bool {
@@ -1571,6 +1610,68 @@ func storeProbeFailed(storeID string, now time.Time) {
 	storeProbeState[storeID] = e
 }
 
+// probeStoreObject checks one store with a bounded HEAD, per-store backoff and singleflight coalescing.
+// Caller cancellation never records a store failure against other readers.
+func probeStoreObject(ctx context.Context, a *App, s *StoreRow, key string) (bool, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		now := time.Now()
+		storeProbeMu.Lock()
+		if f, active := storeProbeFlights[s.ID]; active {
+			storeProbeMu.Unlock()
+			select {
+			case <-f.done:
+				if f.canceled {
+					continue
+				}
+				return f.ok, nil
+			case <-ctx.Done():
+				return false, ctx.Err()
+			}
+		}
+		if e, has := storeProbeState[s.ID]; has && now.Before(e.until) {
+			storeProbeMu.Unlock()
+			return false, nil
+		}
+		f := &storeProbeFlight{done: make(chan struct{})}
+		storeProbeFlights[s.ID] = f
+		storeProbeMu.Unlock()
+
+		var ok, canceled bool
+		t, err := tunnel(s)
+		if err != nil {
+			storeProbeFailed(s.ID, now)
+		} else {
+			pctx, cancel := context.WithTimeout(ctx, storeProbeTimeout)
+			size, herr := t.headContext(pctx, s.Bucket, key)
+			cancel()
+			switch {
+			case herr != nil && ctx.Err() != nil:
+				canceled = true
+			case herr != nil:
+				storeProbeFailed(s.ID, now)
+			case size >= 0:
+				refreshStoreObserved(ctx, a, s)
+				ok = true
+			}
+		}
+
+		storeProbeMu.Lock()
+		f.ok = ok
+		f.canceled = canceled
+		delete(storeProbeFlights, s.ID)
+		close(f.done)
+		storeProbeMu.Unlock()
+
+		if canceled {
+			return false, ctx.Err()
+		}
+		return ok, nil
+	}
+}
+
 // refreshStoreObserved records live read/probe evidence on a store (refreshing observed_at and moving an
 // unreachable store back to reachable/full). Runs in its own short write transaction so it is safe inside
 // read-only operations such as artifact_get.
@@ -1599,24 +1700,22 @@ func refreshStoreObserved(ctx context.Context, a *App, s *StoreRow) {
 	storeProbeMu.Unlock()
 }
 
-// source: a verified copy to read from, the reader host's own store first; a store with a purge pending serves nothing.
-// Reachable stores are tried first; if none holds a verified copy, stores marked unreachable are probed with a short
-// timeout and per-store backoff, and a store that answers has its observed_at refreshed.
-func source(ctx context.Context, a *App, x *Artifact, hostID string) (*StoreRow, error) {
+// orderedSources returns stores holding a verified copy without a pending purge, split into reachable and
+// unreachable groups with the caller's own host first in each group.
+func orderedSources(ctx context.Context, a *App, x *Artifact, hostID string) ([]*StoreRow, []*StoreRow, error) {
 	rs, err := connDB(ctx, a).ArtReadableStores(ctx, x.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	all, err := storeListAll(ctx, a)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	readable := make(map[string]bool, len(rs))
 	for _, r := range rs {
 		readable[r] = true
 	}
-	var pick *StoreRow
-	var unreachable []*StoreRow
+	var reachable, unreachable []*StoreRow
 	for i := range all {
 		s := &all[i]
 		if !readable[s.ID] {
@@ -1631,43 +1730,50 @@ func source(ctx context.Context, a *App, x *Artifact, hostID string) (*StoreRow,
 			continue
 		}
 		if s.HostID == hostID {
-			return s, nil
-		}
-		if pick == nil {
-			pick = s
+			reachable = append([]*StoreRow{s}, reachable...)
+		} else {
+			reachable = append(reachable, s)
 		}
 	}
-	if pick != nil {
-		return pick, nil
+	return reachable, unreachable, nil
+}
+
+// source: a verified copy to read from, the reader host's own store first; a store with a purge pending serves nothing.
+// Reachable stores are tried first; if a reachable store fails or none is reachable, stores marked unreachable are
+// probed with a short timeout and per-store backoff, and a store that answers has its observed_at refreshed.
+func source(ctx context.Context, a *App, x *Artifact, hostID string) (*StoreRow, error) {
+	reachable, unreachable, err := orderedSources(ctx, a, x, hostID)
+	if err != nil {
+		return nil, err
 	}
 	key := keyOf(x)
+	// Fast path: one reachable store, no fallback candidates, not in backoff.
+	if len(reachable) == 1 && len(unreachable) == 0 && storeProbeAllowed(reachable[0].ID, time.Now()) {
+		return reachable[0], nil
+	}
+	for _, s := range reachable {
+		ok, err := probeStoreObject(ctx, a, s, key)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return s, nil
+		}
+	}
 	for _, s := range unreachable {
-		now := time.Now()
-		if !storeProbeAllowed(s.ID, now) {
-			continue
-		}
-		t, err := tunnel(s)
+		ok, err := probeStoreObject(ctx, a, s, key)
 		if err != nil {
-			storeProbeFailed(s.ID, now)
-			continue
+			return nil, err
 		}
-		pctx, cancel := context.WithTimeout(ctx, storeProbeTimeout)
-		size, err := t.headContext(pctx, s.Bucket, key)
-		cancel()
-		if err != nil {
-			storeProbeFailed(s.ID, now)
-			continue
+		if ok {
+			return s, nil
 		}
-		if size < 0 {
-			continue
-		}
-		refreshStoreObserved(ctx, a, s)
-		return s, nil
 	}
 	return nil, nil
 }
 
-// artifactRead streams the bytes of a stored artifact from a verified copy.
+// artifactRead streams the bytes of a stored artifact from a verified copy, falling back across
+// reachable and then unreachable stores by live S3 evidence.
 func artifactRead(ctx context.Context, a *App, id string, rng []int64) (*Artifact, func() (interface {
 	Read([]byte) (int, error)
 	Close() error
@@ -1682,27 +1788,101 @@ func artifactRead(ctx context.Context, a *App, id string, rng []int64) (*Artifac
 	if x.State != "stored" {
 		return nil, nil, fail(409, "Artifact not stored")
 	}
-	s, err := source(ctx, a, x, "")
+	reachable, unreachable, err := orderedSources(ctx, a, x, "")
 	if err != nil {
 		return nil, nil, err
 	}
-	if s == nil {
+	if len(reachable) == 0 && len(unreachable) == 0 {
 		return nil, nil, fail(503, "Artifact unavailable: no reachable store holds a verified copy")
+	}
+	key := keyOf(x)
+	// When no store is marked reachable, verify at least one unreachable store answers before returning open.
+	var first *StoreRow
+	if len(reachable) == 0 {
+		for _, s := range unreachable {
+			ok, perr := probeStoreObject(ctx, a, s, key)
+			if perr != nil {
+				return nil, nil, perr
+			}
+			if ok {
+				first = s
+				break
+			}
+		}
+		if first == nil {
+			return nil, nil, fail(503, "Artifact unavailable: no reachable store holds a verified copy")
+		}
 	}
 	return x, func() (interface {
 		Read([]byte) (int, error)
 		Close() error
 	}, error) {
-		t, err := tunnel(s)
-		if err != nil {
-			return nil, err
+		var lastErr error
+		tryRead := func(s *StoreRow) (interface {
+			Read([]byte) (int, error)
+			Close() error
+		}, error) {
+			t, err := tunnel(s)
+			if err != nil {
+				return nil, err
+			}
+			r, err := t.get(ctx, s.Bucket, key, rng)
+			if err != nil {
+				return nil, err
+			}
+			refreshStoreObserved(ctx, a, s)
+			return r, nil
 		}
-		r, err := t.Get(s.Bucket, keyOf(x), rng)
-		if err != nil {
-			return nil, err
+		if first != nil {
+			if r, err := tryRead(first); err == nil {
+				return r, nil
+			} else {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				storeProbeFailed(first.ID, time.Now())
+				lastErr = err
+			}
 		}
-		refreshStoreObserved(ctx, a, s)
-		return r, nil
+		for _, s := range reachable {
+			if !storeProbeAllowed(s.ID, time.Now()) {
+				continue
+			}
+			if r, err := tryRead(s); err == nil {
+				return r, nil
+			} else {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				storeProbeFailed(s.ID, time.Now())
+				lastErr = err
+			}
+		}
+		for _, s := range unreachable {
+			if first != nil && s.ID == first.ID {
+				continue
+			}
+			ok, perr := probeStoreObject(ctx, a, s, key)
+			if perr != nil {
+				return nil, perr
+			}
+			if !ok {
+				continue
+			}
+			if r, err := tryRead(s); err == nil {
+				return r, nil
+			} else {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				storeProbeFailed(s.ID, time.Now())
+				lastErr = err
+			}
+		}
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, fail(503, "Artifact unavailable: no reachable store holds a verified copy")
 	}, nil
 }
 

@@ -89,10 +89,6 @@ func artifactVerifyStep(q *Request, _ time.Time, claim *kitClaim) error {
 	if err != nil {
 		return err
 	}
-	if s.State == "unreachable" {
-		// A new reservation on an eligible store may proceed after this work closes.
-		return d.ArtVerifyWorkDelete(ctx, claim.Key)
-	}
 	claim.Call = func(ctx context.Context) any {
 		if err := verifyLegacyArtifact(ctx, a, &x, s, c, work.Digest); err != nil {
 			return err

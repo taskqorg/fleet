@@ -789,6 +789,7 @@ func (e *executor) reconcileProcesses() (int, time.Duration, error) {
 		launches = append(launches, x)
 	}
 
+	cleanupStart := time.Now()
 	for _, x := range launches {
 		rows, err := e.db.Query("SELECT pid,identity FROM owned WHERE execution=?", x.execution)
 		if err != nil {
@@ -874,11 +875,10 @@ func (e *executor) reconcileProcesses() (int, time.Duration, error) {
 			}
 		}
 		if err := e.release(x.execution); err != nil {
-			return launchCount, 0, err
+			return launchCount, time.Since(cleanupStart), err
 		}
 		removeWorkerDir(e.root, x.execution)
 	}
-	cleanupStart := time.Now()
 	if wdirs, err := filepath.Glob(filepath.Join(e.root, "workers", "*")); err == nil {
 		for _, wd := range wdirs {
 			ex := filepath.Base(wd)
@@ -959,8 +959,11 @@ func (e *executor) reconcile() error {
 					return err
 				}
 				if e.insideDirs(dir) {
-					cleanup := contract.ScriptPersonalCleanup{Removed: e.removeScriptStaging(dir)}
-					if err := e.event(cmd, seq+1, contract.FleetEventTypeScriptPersonalCleanup, cleanup); err != nil {
+					t0 := time.Now()
+					removed := e.removeScriptStaging(dir)
+					cleanup += time.Since(t0)
+					stagingCleanup := contract.ScriptPersonalCleanup{Removed: removed}
+					if err := e.event(cmd, seq+1, contract.FleetEventTypeScriptPersonalCleanup, stagingCleanup); err != nil {
 						return err
 					}
 				}

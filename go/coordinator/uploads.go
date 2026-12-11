@@ -738,7 +738,11 @@ func (a *App) finishNow(ctx context.Context, p *Person, u upload) (any, error) {
 			MediaType: u.MediaType, Name: u.Name, SessionID: u.SessionID}); err != nil {
 			return err
 		}
-		return artifactCopyInsertVerified(ctx, d, id, s.ID, projectID)
+		if err := artifactCopyInsertVerified(ctx, d, id, s.ID, projectID); err != nil {
+			return err
+		}
+		storeProbeSucceeded(s.ID)
+		return storeObserve(ctx, d, db.ArtStoreObserveParams{ID: s.ID, HostID: s.HostID, Reachable: true})
 	})
 	if err != nil {
 		return nil, err

@@ -126,6 +126,43 @@ func TestArtifactGetReadsUnreachableStoreByEvidence(t *testing.T) {
 	if headCalls.Load() != afterFirst {
 		t.Fatalf("expected backoff to skip second probe, got %d extra HEADs", headCalls.Load()-afterFirst)
 	}
+
+	// 4. Caller cancellation during probe must not poison backoff for other readers.
+	failS3.Store(false)
+	storeProbeSucceeded("s-evidence")
+	canceledCtx, cancel := context.WithCancel(e.ctx)
+	cancel()
+	if _, err := artifactBytes(canceledCtx, e.app, "a-evidence", 1024); err == nil {
+		t.Fatal("expected error for canceled caller")
+	}
+	if !storeProbeAllowed("s-evidence", time.Now()) {
+		t.Fatal("canceled caller poisoned store backoff")
+	}
+	if got2, err := artifactBytes(e.ctx, e.app, "a-evidence", 1024); err != nil || string(got2) != payload {
+		t.Fatalf("read after canceled caller = %q, %v", string(got2), err)
+	}
+
+	// 5. Stale reachable store failing GET falls back to healthy store marked unreachable.
+	deadSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(503)
+	}))
+	t.Cleanup(deadSrv.Close)
+	if err := os.WriteFile(filepath.Join(keys, "s-dead.key"), []byte(`{"accessKeyId":"k","secretAccessKey":"s"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s3cache.Delete("s-dead")
+	storeProbeSucceeded("s-dead")
+	t.Cleanup(func() {
+		s3cache.Delete("s-dead")
+		storeProbeSucceeded("s-dead")
+	})
+	_ = e.registerHost(t, "h-dead")
+	exec(`INSERT INTO store (id, host_id, bucket, endpoint, state, observed_at) VALUES ('s-dead', 'h-dead', 'fleet', $1, 'reachable', now())`, deadSrv.URL)
+	exec(`UPDATE store SET state = 'unreachable' WHERE id = 's-evidence'`)
+	exec(`INSERT INTO artifact_copy (artifact_id, store_id, project_id, state, verified_at) VALUES ('a-evidence', 's-dead', 'hello-world', 'verified', now())`)
+	if got3, err := artifactBytes(e.ctx, e.app, "a-evidence", 1024); err != nil || string(got3) != payload {
+		t.Fatalf("fallback from stale reachable store = %q, %v", string(got3), err)
+	}
 }
 
 // Requirement: /api/hosts/stores/report refreshes store.observed_at independently of ordinary polls
