@@ -481,14 +481,14 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
                     : <TaskQuestionContext question={q()} />}
                   typed={typedAnswer(q())}
                   options={answerChoices(q()).map((c, i) => ({ ...c, kbd: String(i + 1) }))}
-                  answered={answer() ? { by: 'you', answer: answer()!.answer, at: answer()!.at, delivered: true, reworkNote: answer()!.reworkNote, answerDelivery: answer()!.answerDelivery } : undefined}
+                  answered={answer() ? { by: actor(answer()!.by) || 'you', answer: answer()!.answer, at: answer()!.at, delivered: true, reworkNote: answer()!.reworkNote, answerDelivery: answer()!.answerDelivery } : undefined}
                   answering={answers.answering(q().id)}
                   readOnly={eligibility() !== 'eligible'}
+                  feedback={<AnswerNote answers={answers} id={q().id} readOnly={eligibility() !== 'eligible'} />}
                   onAnswer={a => answers.send(q(), a)}
                   onSecret={keyConnection(q().options) ? v => answers.addKey(q(), v) : undefined}
                 />
                 <Show when={eligibility() === 'unknown' && !answer()}><p class="muted">Answer eligibility is unavailable.</p></Show>
-                <AnswerNote answers={answers} id={q().id} readOnly={eligibility() !== 'eligible'} />
               </>}>
                 <OpenQuestion q={{ ...q(), answerEligibility: eligibility() }} answers={answers} showImages />
               </Show>

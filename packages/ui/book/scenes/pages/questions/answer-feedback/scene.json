@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "spec": "docs/design-system/controls/decision-block.md",
+  "route": "/questions",
+  "states": {
+    "default": "/questions/answer-feedback",
+    "sending": "/questions/answer-feedback-sending",
+    "answered": "/questions/answer-feedback-answered",
+    "error": "/questions/answer-feedback-error",
+    "interactive": "/questions/answer-feedback-interactive"
+  },
+  "landmark": "[data-ui=question-card]"
+}

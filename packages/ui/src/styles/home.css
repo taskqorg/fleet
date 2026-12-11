@@ -72,9 +72,24 @@
   }
   .qcard .btn.default { background: none; }
   .qcard-answer { height: var(--size-chip); min-width: 0; padding: var(--space-1) var(--space-3); border: 1px solid var(--attention-line); border-radius: var(--radius-md); background: none; color: var(--fg); font: inherit; font-size: var(--font-size-sm); }
+  .decision .qcard-compose { flex: 1 0 100%; min-inline-size: 0; }
+  .qcard-compose { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--space-2); }
+  .qcard-compose .qcard-answer { width: 100%; min-block-size: var(--size-control); height: auto; field-sizing: content; max-block-size: 8rem; resize: none; padding-block: var(--space-2); background: var(--surface); }
+  .qcard-compose .btn { min-block-size: var(--size-control); height: auto; align-self: start; }
+  .qcard-compose .btn[aria-busy=true], .qcard-options .btn[aria-busy=true], .decision .btn[aria-busy=true] { color: var(--fg); }
+  .qcard-compose .qcard-answer:disabled { opacity: .72; }
+  .qcard .err-banner { border: 1px solid var(--line-soft); border-radius: var(--radius-md); background: var(--surface); padding-inline: var(--space-2); overflow-wrap: anywhere; }
+  .qcard .err-banner .grow { display: none; }
+  .qcard .err-banner .btn { margin-inline-start: auto; }
+  .qcard-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  @media (pointer: coarse), (max-width: 600px) {
+    .qcard-compose .qcard-answer { padding-block: var(--space-3); }
+    .qcard-compose .qcard-answer, .qcard-compose .btn, .qcard-options .btn, .qcard .err-banner .btn { min-block-size: var(--size-hit-phone); }
+  }
   .qcard-answer::placeholder { color: var(--fg-faint); }
   .qcard-answer:focus-visible { outline-offset: 0; }
   .qcard.answered { padding: var(--space-2) var(--space-4); border-color: var(--line-soft); background: none; color: var(--fg-muted); font-size: var(--font-size-sm); }
+  .qcard.answered strong { color: var(--success-fg); }
   .qcard.answered [role="status"] { white-space: pre-wrap; overflow-wrap: anywhere; }
 
   /* Session card */

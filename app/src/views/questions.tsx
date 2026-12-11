@@ -1,7 +1,7 @@
 import { Match, Show, Switch, createMemo } from 'solid-js';
 import {
-  Ago, AnswerNote, Button, DetailHead, DetailSection, Empty, EntityCode, ErrorBanner, FilterBar, ListDetail, ListFrame, OfflineMarker, actor, answerChoices,
-  OpenQuestion, QuestionCard, Skeleton, SortControl, StateBadge, VirtualList, catalogueRow, matchSearch, reworkAnswer,
+  Ago, Button, DetailHead, DetailSection, Empty, EntityCode, ErrorBanner, FilterBar, ListDetail, ListFrame, OfflineMarker, actor, answerChoices,
+  OpenQuestion, QuestionCard, Skeleton, SortControl, StateBadge, VirtualList, catalogueRow, matchSearch,
 } from '../../../packages/ui/src/index.ts';
 import type { QuestionRow } from '../../../contracts/generated/ops.ts';
 import { decisionEligibility, useAnswers } from '../answers.ts';
@@ -108,7 +108,7 @@ function QuestionDetail(props: { id: string }) {
           </Show></p>}</Show>
           <Switch>
             <Match when={row().state === 'open'}>
-              <OpenQuestion q={{ ...row(), answerEligibility: eligibility() }} answers={answers} showImages evidenceAfterAnswer hideNote />
+              <OpenQuestion q={{ ...row(), answerEligibility: eligibility() }} answers={answers} showImages evidenceAfterAnswer />
               <Show when={eligibility() === 'unknown' && read.error}>
                 <ErrorBanner text="The decision could not be refreshed." onRetry={read.reload} />
               </Show>
@@ -124,10 +124,6 @@ function QuestionDetail(props: { id: string }) {
               <p>Question withdrawn.</p>
             </Match>
           </Switch>
-          <AnswerNote answers={answers} id={row().id}
-            readOnly={row().state !== 'open' || !['eligible', 'rework-only'].includes(eligibility())}
-            retryOnly={eligibility() === 'rework-only' ? reworkAnswer(row().kind) : undefined}
-            blockedAnswers={row().blockedAnswers} />
           <Show when={row().taskId || row().sessionId}><DetailSection title="Source">
             <Show when={row().taskId}>{task => <Button label="Open task" name="Open related task" icon="list" onClick={() => go('/tasks/' + encodeURIComponent(task()), { retainSource: true })} />}</Show>
             <Show when={row().sessionId}>{session =>
