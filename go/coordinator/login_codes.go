@@ -160,7 +160,9 @@ func (a *App) observeLoginPoll(host string, sequence int64, active []contract.Ac
 		slot.lastSequence = max(slot.lastSequence, sequence)
 		if slices.Contains(active, key.attempt(slot.startedAt)) {
 			slot.lastPoll = now
-			if slot.pickedUp && slot.offeredOn > 0 && sequence > slot.offeredOn {
+			// Legacy executors also apply each reply before polling again.
+			followsOffer := sequence > slot.offeredOn || (sequence == 0 && slot.offeredOn == 0)
+			if slot.pickedUp && followsOffer {
 				slot.pickedUp = false
 				slot.deliveryLost = true
 			}

@@ -175,8 +175,17 @@ func TestAccountLoginCodeHandoff(t *testing.T) {
 	if len(got) != 1 || got[0].Attempt != attempt || got[0].Code != invented {
 		t.Fatal("the live host did not pick up its code")
 	}
+	// The executor did not apply its previous reply and still reports the attempt.
+	// Neither of these legacy polls supplies an accountLoginPoll sequence.
 	if len(poll(nativeHost, native, attempt).AccountLoginCodes) != 0 {
-		t.Fatal("pickup replayed the code")
+		t.Fatal("a lost reply replayed the code")
+	}
+	key := loginBindingKey{nativeHost, account.ID, binding}
+	if !e.app.loginDeliveryLost(key, attempt.StartedAt) {
+		t.Fatal("legacy poll did not report the lost reply")
+	}
+	if err := e.app.reserveLoginRetry(key, attempt.StartedAt); err != nil {
+		t.Fatalf("an undelivered legacy code still blocked retry: %v", err)
 	}
 	submit(owner, 409)
 	report(contract.AccountLoginPrompt{State: "signed-in", StartedAt: prompt.StartedAt}, "ready")
