@@ -61,6 +61,13 @@ export async function checkSpend(page: Page, origin: string, seed: ReturnType<ty
     await pageRoot.getByText('Updating spend…', { exact: true }).waitFor();
     assert.ok(await figures.evaluate((node, previous) => node === previous, initial));
     if (liveTouch) {
+      for (const state of ['offline', 'online']) {
+        await page.evaluate(async state => {
+          window.dispatchEvent(new Event(state));
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        }, state);
+        assert.ok(await figures.evaluate((node, previous) => node === previous, initial), state);
+      }
       await page.mouse.move(5, 5);
       await pageRoot.evaluate(root => (root.ownerDocument.activeElement as HTMLElement | null)?.blur());
       const id = seed.task({ projectId: 'fleet', title: 'Fixture Spend live touch' });
@@ -100,5 +107,31 @@ export async function checkSpend(page: Page, origin: string, seed: ReturnType<ty
   assert.deepEqual(comparisons.map(request => request.projectId), ['hello-world', '-']);
   assert.equal(summaries.length, 4);
   assert.equal(dailyReads, 0);
-  console.log('    /system/spend: one summary on entry, period and grouping; retained figures and lazy configurations');
+
+  // The first mount may display the saved 30d reply while its request is held.
+  await page.waitForFunction(from => new Promise<boolean>(resolve => {
+    const open = indexedDB.open('fleet-data');
+    open.onsuccess = () => {
+      const db = open.result;
+      const keys = db.transaction('reads').objectStore('reads').getAllKeys();
+      keys.onsuccess = () => {
+        db.close();
+        resolve(keys.result.some(key => String(key).includes('spend_summary:')
+          && String(key).includes('"includeDaily":true') && String(key).includes(`"from":"${from}"`)));
+      };
+      keys.onerror = () => { db.close(); resolve(false); };
+    };
+    open.onerror = () => resolve(false);
+  }), summaries[0].window.from);
+  hold = true;
+  const reload = page.waitForRequest(request => requests('spend_summary')(request) && !!request.postDataJSON().includeDaily);
+  await page.reload();
+  await reload;
+  await pageRoot.getByText('Total, 30 days', { exact: true }).waitFor();
+  await page.locator('[data-ui="offline-marker"][aria-label="updating"]').first().waitFor();
+  assert.equal(summaries.length, 5);
+  assert.ok(blocked, 'the saved result is visible before the fresh summary returns');
+  hold = false;
+  await blocked.continue();
+  console.log('    /system/spend: one summary on entry, period and grouping; retained figures, saved reload and lazy configurations');
 }

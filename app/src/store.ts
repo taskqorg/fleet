@@ -835,11 +835,14 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
     const req = resolved();
     return req === null ? null : opKey(name, req);
   });
-  const selection = createMemo(() => {
+  type Selection = { signal: ReturnType<typeof docSignal>; waitAfter: number | null };
+  const selection = createMemo((previous?: Selection | null): Selection | null => {
     const k = key();
     if (!k) return null;
     const signal = docSignal(k);
-    return { signal, previousReply: opts.revalidate ? signal.peek()?.reply ?? 0 : 0 };
+    // The first mount can show a saved reply while revalidating. A changed selection waits for its new reply.
+    const waitAfter = opts.revalidate && previous ? signal.peek()?.reply ?? 0 : null;
+    return { signal, waitAfter };
   });
   const s = () => selection()?.signal;
   let currentReq: Ops[K]['request'] | null = null;
@@ -880,7 +883,7 @@ export function useOp<K extends OpName>(name: K, request: MaybeAccessor<Ops[K]['
     get data() {
       const selected = selection();
       const value = selected?.signal.value;
-      if (opts.revalidate && online.value && (value?.reply ?? 0) <= (selected?.previousReply ?? 0)) return null;
+      if (selected?.waitAfter != null && (value?.reply ?? 0) <= selected.waitAfter) return null;
       return (value?.data ?? null) as Ops[K]['reply'] | null;
     },
     get restored() { return !!s()?.value?.restored; },
