@@ -3,7 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -458,6 +463,147 @@ func TestPassingRepublishReview(t *testing.T) {
 		if !passingRepublishReview(report, head) {
 			t.Fatalf("readable passing report refused: %q", report)
 		}
+	}
+}
+
+// Requirement: T-FLT-829 — rebase-recovery republish_draft requires a passing review from an independent reviewer session, never the writer itself.
+// Risk: a writer saves its own Pass report and satisfies checkAppRepublish to force-push a rebased head without independent review.
+func TestRepublishNeedsIndependentReviewer(t *testing.T) {
+	env := openTestCoordinator(t, false)
+	const host = projectpublisher.Executor
+	var project projectWriteResult
+	env.opInto(t, "project_create", doc{"requestId": "republish-review-project", "id": "fleet", "content": doc{
+		"settings": doc{"id": "fleet", "name": "Fleet", "contextFiles": []string{"rules.md"},
+			"execution":   doc{"forge": true, "profiles": []string{"coding-worker"}},
+			"repos":       []doc{{"id": "main", "remote": "https://github.com/" + projectpublisher.Repo}},
+			"integration": doc{"mode": "pr", "autoMerge": true}},
+		"contextFiles": []doc{{"path": "rules.md", "text": "Invented republish fixture."}},
+	}}, env.ownerHeaders(), &project)
+	var task contract.TaskDetail
+	env.opInto(t, "task_create", doc{"title": "Rebase an invented change", "projectId": "fleet", "completionRequirements": doc{"visualImpact": "nonvisual"}}, env.ownerHeaders(), &task)
+	q := &Request{app: env.app, host: &authHost{HostID: host, Holder: testOwnerEmail},
+		person: env.app.peopleSnapshot().person(testOwnerEmail)}
+	write := func(fn func(*Request) error) {
+		t.Helper()
+		if err := env.app.store.Write(env.ctx, q, []string{GLOBAL}, fn); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writer, source, cmd := newID(), newID(), newID()
+	branch := "fleet/" + writer
+	lease := strings.Repeat("b", 40)
+	head := strings.Repeat("a", 40)
+	profile := jsonBytes(agentProfile{ID: "coding-worker", Harness: "codex"})
+	now := time.Now()
+	write(func(q *Request) error {
+		if err := q.db().HostObservationPut(q.ctx(), db.HostObservationPutParams{ID: host, Holder: ptr(testOwnerEmail), LastSeenAt: &now,
+			Payload: jsonBytes(hostPollObservationPayload{Capabilities: &[]string{projectpublisher.Capability}})}); err != nil {
+			return err
+		}
+		if err := sessionPut(q, &agentSession{ID: writer, ProjectID: "fleet", TaskID: task.Id, Access: "write", Branch: ptr(true),
+			HostID: host, DirectedBy: testOwnerEmail, AgentConfig: profile}); err != nil {
+			return err
+		}
+		if err := executionWrite(q, &agentExecution{ID: source, SessionID: writer, ProjectID: "fleet", TaskID: task.Id, HostID: ptr(host),
+			State: "running", CreatedAt: now.UnixMilli(), DirectedBy: testOwnerEmail, AgentConfig: profile}); err != nil {
+			return err
+		}
+		if err := commandPut(q, &agentCommand{ID: cmd, ExecutionID: source, SessionID: writer, HostID: host, Kind: "start", Status: "accepted",
+			Payload: jsonBytes(contract.StartPayload{ProjectId: ptr("fleet"), Branch: ptr(true),
+				Project: map[string]json.RawMessage{"execution": jsonBytes(contract.ProjectExecution{Forge: ptr(true)})}})}); err != nil {
+			return err
+		}
+		return audit(q, "publishing:"+projectpublisher.Repo, "publish_draft", nil, contract.PublishingHostRecord{
+			ExecutionId: &source, SourceExecutionId: &source, ProjectId: ptr("fleet"), Provider: "github",
+			Host: projectpublisher.Host, Branch: branch, BaseBranch: ptr("main"), Number: 42,
+			State: "OPEN", HeadSha: lease,
+		}, auditExtra{ProjectID: ptr("fleet")})
+	})
+
+	storeHost := "republish-review-store"
+	env.registerHost(t, storeHost)
+	objects := map[string][]byte{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, ok := objects[filepath.Base(r.URL.Path)]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write(b)
+	}))
+	t.Cleanup(srv.Close)
+	oldSecrets := storeSecretsDir
+	storeSecretsDir = t.TempDir()
+	t.Cleanup(func() { storeSecretsDir = oldSecrets })
+	if err := os.WriteFile(filepath.Join(storeSecretsDir, "republish-store.key"), []byte(`{"accessKeyId":"invented","secretAccessKey":"invented"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleSQL(t, env, `INSERT INTO store (id,host_id,bucket,endpoint,state) VALUES ('republish-store',$1,'fleet',$2,'reachable')`, storeHost, srv.URL)
+
+	session := func(s agentSession) string {
+		t.Helper()
+		s.ID, s.ProjectID = newID(), "fleet"
+		run := newID()
+		write(func(q *Request) error {
+			if err := sessionPut(q, &s); err != nil {
+				return err
+			}
+			return executionWrite(q, &agentExecution{ID: run, SessionID: s.ID, ProjectID: "fleet", TaskID: task.Id,
+				State: "running", CreatedAt: now.UnixMilli(), DirectedBy: testOwnerEmail})
+		})
+		return run
+	}
+	report := func(execution string) string {
+		t.Helper()
+		id := newID()
+		b := []byte("head_sha: " + head + "\n\n## Verdict\n\nPass\n")
+		hash := sha256hex(b)
+		objects[hash] = b
+		lifecycleSQL(t, env, `INSERT INTO artifact (id,project_id,scope,content_hash,size,media_type,name,task_id,execution_id,state,role)
+			VALUES ($1,'fleet','prod',$2,$3,'text/markdown','code-review.md',$4,$5,'stored','original')`, id, hash, len(b), task.Id, execution)
+		lifecycleSQL(t, env, `INSERT INTO artifact_copy (artifact_id,store_id,project_id,state) VALUES ($1,'republish-store','fleet','verified')`, id)
+		return id
+	}
+	hits := 0
+	authorize := func(_ context.Context, _ projectpublisher.Operation) (projectpublisher.Reply, error) {
+		hits++
+		return projectpublisher.Reply{Ticket: "invented-ticket"}, nil
+	}
+	republish := func(artifact string) error {
+		_, err := publishApp(q, &contract.PublishingAppRequest{
+			HostId: host, ExecutionId: source, CommandId: cmd, AgentToolKey: newID(),
+			Action: projectpublisher.RepublishDraft, Number: ptr(int64(42)), Lease: &lease,
+			ExpectedHeadSha: &head, RequestId: ptr(newID()), ArtifactId: &artifact,
+			Title: ptr("Invented rebased PR"), Body: ptr("Invented body"),
+		}, authorize)
+		return err
+	}
+	refused := func(name, artifact, says string) {
+		t.Helper()
+		before := hits
+		err := republish(artifact)
+		var httpErr *HTTPError
+		if !errors.As(err, &httpErr) || httpErr.Code != 409 || !strings.Contains(err.Error(), says) || hits != before {
+			t.Fatalf("%s: got err=%v, hits=%d (before %d); want 409 containing %q without authorizing", name, err, hits, before, says)
+		}
+	}
+
+	reviewer := jsonBytes(doc{"id": codexReviewProfile})
+	refused("writer's own Pass report", report(source), "independent reviewer")
+	refused("another writing session", report(session(agentSession{TaskID: task.Id, Access: "write", Branch: ptr(true), DirectedBy: testOwnerEmail})), "independent reviewer")
+	refused("writer profile labelled reviewer", report(session(agentSession{CreatedBySessionID: writer, Role: "reviewer", Access: "read", Branch: ptr(false), AgentConfig: profile})), "independent reviewer")
+	refused("branchless session that is no reviewer", report(session(agentSession{CreatedBySessionID: writer, Access: "read", Branch: ptr(false), AgentConfig: reviewer})), "independent reviewer")
+	refused("detached reviewer checked out at another head", report(session(agentSession{CreatedBySessionID: writer, Role: "reviewer", Access: "read", Branch: ptr(false), AgentConfig: reviewer, ReviewHead: lease})), "checked out head "+lease)
+
+	detachedUnpushed := session(agentSession{CreatedBySessionID: writer, CreatedByExecutionID: source, Role: "reviewer", Access: "read", Branch: ptr(false), AgentConfig: reviewer})
+	before := hits
+	if err := republish(report(detachedUnpushed)); err != nil || hits != before+1 {
+		t.Fatalf("independent detached reviewer for unpushed rebased head failed: err=%v, hits=%d", err, hits)
+	}
+	detachedExact := session(agentSession{CreatedBySessionID: writer, CreatedByExecutionID: source, Role: "reviewer", Access: "read", Branch: ptr(false), AgentConfig: reviewer, ReviewHead: head})
+	before = hits
+	if err := republish(report(detachedExact)); err != nil || hits != before+1 {
+		t.Fatalf("independent detached reviewer at exact head failed: err=%v, hits=%d", err, hits)
 	}
 }
 

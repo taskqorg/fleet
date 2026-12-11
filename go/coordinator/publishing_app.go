@@ -503,7 +503,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 		if !owningTask {
 			return g, fail(403, "Rebase recovery requires the owning task session; contact the orchestrator")
 		}
-		if err := checkAppRepublish(q, op, taskID, artifactID); err != nil {
+		if err := checkAppRepublish(q, session, op, taskID, artifactID); err != nil {
 			return g, err
 		}
 		g.recoveryArtifact = artifactID
@@ -806,7 +806,7 @@ func appPackReadback(q *Request, cmdID string) (publishingCmdOutcome, error) {
 	return publishingCmdOutcome{outcome: "completed", result: record.Result}, nil
 }
 
-func checkAppRepublish(q *Request, op *projectpublisher.Operation, taskID, artifactID string) error {
+func checkAppRepublish(q *Request, writer agentSession, op *projectpublisher.Operation, taskID, artifactID string) error {
 	number := strconv.FormatInt(op.Number, 10)
 	owned, err := q.db().AuditFleetRepublishOwned(q.ctx(), db.AuditFleetRepublishOwnedParams{
 		TaskID: taskID, Branch: op.Branch, Number: number,
@@ -839,7 +839,43 @@ func checkAppRepublish(q *Request, op *projectpublisher.Operation, taskID, artif
 	if err != nil {
 		return err
 	}
+	if err := republishReviewedIndependently(q, writer, reviewer, op.Head, op.Branch); err != nil {
+		return err
+	}
 	return verifyPipelineReviewEvidence(q, reviewer, taskID, op.Head, string(content))
+}
+
+const republishSelfReviewRefusal = "Rebase recovery requires a passing review from an independent reviewer; this artifact comes from the writer or another session that is not a reviewer."
+
+// republishReviewedIndependently: rebase-recovery evidence comes from an independent branchless reviewer
+// session running a non-publishing reviewer profile, never the writer or another writing session. A detached
+// reviewer may review an unpushed rebased head (ReviewHead == ""), but if it checked out a specific head,
+// that head must match op.Head.
+func republishReviewedIndependently(q *Request, writer agentSession, review agentExecution, head, branch string) error {
+	if review.SessionID == "" || review.SessionID == writer.ID {
+		return fail(409, republishSelfReviewRefusal)
+	}
+	reviewer, err := sessionByID(q, review.SessionID)
+	if err != nil {
+		return fail(403, "Review session unavailable")
+	}
+	if reviewer.Branch == nil || *reviewer.Branch || !reviewerProfile(q, &reviewer) {
+		return fail(409, republishSelfReviewRefusal)
+	}
+	if detachedReview(&reviewer) {
+		if reviewer.ReviewHead != "" && reviewer.ReviewHead != head {
+			return fail(409, reviewCheckoutRefusal(reviewer.ReviewHead, head, branch))
+		}
+		return nil
+	}
+	independent, err := pipelineReviewStep(q, review, head, branch)
+	if err != nil {
+		return err
+	}
+	if !independent {
+		return fail(409, republishSelfReviewRefusal)
+	}
+	return nil
 }
 
 const appRecoveryLock = "publishing:fleet"
