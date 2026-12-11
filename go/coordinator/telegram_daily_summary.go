@@ -177,13 +177,10 @@ func telegramSendDailySummary(q *Request, now time.Time, c *kitClaim, o db.Teleg
 		return err
 	}
 	if telegramQuiet(settings.TelegramNotify.QuietHours, now) {
-		// Defer in place rather than dropping: TelegramOutboxDue skips deferred daily-summary rows so later
-		// private messages are not head-of-line blocked, while clamping next_attempt_at to quiet-hours end
-		// so narrow delivery windows (e.g. 09:01-09:00) are never overshot.
-		return q.db().DailySummaryDefer(q.ctx(), db.DailySummaryDeferParams{
-			ID:            o.ID,
-			NextAttemptAt: telegramQuietNextCheck(settings.TelegramNotify.QuietHours, now),
-		})
+		// Defer in place via work_kit rather than dropping: TelegramOutboxDue skips deferred daily-summary rows
+		// so later private messages are not head-of-line blocked, while clamping next_attempt_at to quiet-hours
+		// end so narrow delivery windows (e.g. 09:01-09:00) are never overshot.
+		return kitSchedule(q, "telegram-send", o.ID, telegramQuietNextCheck(settings.TelegramNotify.QuietHours, now))
 	}
 	loc := dailySummaryLocation(settings)
 	bounds, err := dailySummarySendBounds(q, owner.Email, slot, now, loc)

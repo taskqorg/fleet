@@ -8,12 +8,6 @@ WHERE id LIKE 'daily-summary:%' AND chat_id = @chat_id AND state = 'sent' AND se
 ORDER BY sent_at DESC, id DESC
 LIMIT 1;
 
--- name: DailySummaryDefer :exec
--- Defer a pending daily summary during quiet hours without head-of-line blocking later private messages.
-UPDATE telegram_outbox
-SET next_attempt_at = @next_attempt_at::pg_catalog.timestamptz
-WHERE id = @id AND state = 'pending';
-
 -- name: DailySummaryDeliveredTasks :many
 -- Tasks delivered within (window_start, window_end] in visible non-ignored projects, using one stable delivery
 -- event timestamp per task (proof deliveredAt/mergedAt, else accepted_at/state_at — unaffected by verification key
