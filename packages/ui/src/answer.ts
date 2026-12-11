@@ -117,10 +117,15 @@ const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** The answer state of every question a view shows, keyed by question id. */
 export function useAnswer<R = unknown>(io: AnswerIO<R>): Answers<R> {
-  const [state, setState] = createSignal<Record<string, Outcome<R>>>({});
-  const put = (id: string, o: Outcome<R>) => setState(m => ({ ...m, [id]: o }));
+  let latest: Record<string, Outcome<R>> = {};
+  const [state, setState] = createSignal(latest);
+  const put = (id: string, outcome: Outcome<R>) => {
+    latest = { ...latest, [id]: outcome };
+    setState(latest);
+  };
   const write = async (q: OpenQuestionRow, label: string, call: (onUnknown: () => void) => Promise<R | undefined>, retryable = true) => {
-    if (state()[q.id]?.answering || state()[q.id]?.answered) return;
+    // Event handlers can reenter before Solid publishes the pending state to the controls.
+    if (latest[q.id]?.answering || latest[q.id]?.answered) return;
     const retry = retryable ? () => write(q, label, call) : undefined;
     if (!io.online()) { put(q.id, { error: 'Offline: the answer was not sent.', retry, attempted: label }); return; }
     put(q.id, { answering: label });

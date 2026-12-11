@@ -8,13 +8,13 @@
 1. Heading: the question ("Accept this result?").
 2. Meta line in `fg-muted`: asked by, addressed to, waiting time as an age chip (OR-18), what waits on it.
 3. Context: short summary and links to evidence (result, checks).
-4. Answers: option buttons (first is primary when the asker marked a default), a free-text field "Answer", and a send button that appears when text is entered.
+4. Answers: option buttons (first is primary when the asker marked a default), a free-text field "Answer", and an Answer button beside the field, visible when the field is empty.
 
 **Variants.** *Full* (task detail); *row* (Overview list: question, project, waiting time, option buttons inline; free text opens the full block).
 
 **States.** Open; answering (buttons busy); answered ("Answered by Alex · Accept · delivered 10:42" in `success-fg`, block turns neutral and collapses to one line); delivery pending ("Answer saved, delivery pending" in `attention-fg`); not addressed to you (read only, shows the addressee); withdrawn (asker no longer needs it, neutral).
 
-**Behaviour.** One click or one key answers with an option. Typed answers need `Enter` (`Shift+Enter` for a new line). Answering in one place updates the other views of the same question at once. In a conversation, a confirmed reply immediately updates transcript history and removes the current answer controls even while live updates are delayed. Failed or unknown writes do not establish an answered state. Destructive answers (cancel) confirm in place.
+**Behaviour.** One click or one key answers with an option. Typed answers use Answer or `Enter`. `Shift+Enter` inserts a new line. While the write is pending, the active control shows Sending… and all answer controls are disabled. A confirmed response replaces the controls with Answered, the stored answer and time. A failed request keeps the draft and presents its reason with Retry. Answering in one place updates the other views of the same question at once. In a conversation, a confirmed reply immediately updates transcript history and removes the current answer controls even while live updates are delayed. Failed or unknown writes do not establish an answered state. Destructive answers (cancel) confirm in place.
 
 **Keyboard.** Within the focused block: option shortcuts shown in each button (`a`, `r`, digits `1`–`9` for numbered options); `t` focuses the text field.
 
@@ -62,3 +62,5 @@ This spec is the one source of these rules (moved here on 2026-11-26; ids are ke
 * **UR-28.** Picking an offered answer takes one click or one key; a free-text answer is always offered. *Check:* Browser: answer a question with one click.
 * **UR-29.** After an answer the card says "Answered by …" and whether delivery is done or pending; a shown action is not proof that it completed. *Check:* Browser: answer, expect the delivery state on the card.
 * **UR-58.** (merged with OR-53) A question is answered in place on its card; the answer never needs another page ([OR-53](#rules-kept-here)). *Check:* Browser: answer a question; the URL stays the same.
+
+Answer feedback scene: [empty, sending, answered and error](../../../packages/ui/book/scenes/pages/questions/answer-feedback/scene.json).

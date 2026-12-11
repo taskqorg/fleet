@@ -32,14 +32,14 @@ try {
     claim(reread === 6 && shown > 0, `${label}: 6 live changes reached the page (${reread} renamed, "${last}" shown ${shown}x)`);
     claim(st.same && st.focus && st.value === text, `${label}: same node, focus and text through them (${JSON.stringify(st)})`);
   };
-  await field('.session-view input.qcard-answer', 'answer draft', 'answer', page);
+  await field('.session-view textarea.qcard-answer', 'answer draft', 'answer', page);
   await field('[data-ui=composer] textarea', 'composer draft', 'composer', page);
   await page.waitForTimeout(500);
   await page.reload();
   await page.locator('[data-ui=composer] textarea').first().waitFor();
   await page.waitForTimeout(1500);
   claim(await page.locator('[data-ui=composer] textarea').first().inputValue() === 'composer draft', 'reload keeps the composer draft');
-  claim(await page.locator('.session-view input.qcard-answer').first().inputValue() === 'answer draft', 'reload keeps the answer draft');
+  claim(await page.locator('.session-view textarea.qcard-answer').first().inputValue() === 'answer draft', 'reload keeps the answer draft');
   claim(errors.length === 0, `no page errors (${errors.join('; ')})`);
 } finally { await b.close(); await close(); }
 if (failures.length) { console.log(`${failures.length} failed`); process.exit(1); }

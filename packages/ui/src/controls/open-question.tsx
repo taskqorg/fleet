@@ -17,7 +17,7 @@ export function AnswerNote(p: { answers: Answers<unknown>; id: string; readOnly?
  * One open question as a card: its choices, a typed answer, or for a key request a password field with Add key and
  * decline. `title` replaces the question's text (a list names the asking session first).
  */
-export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>; title?: string; showImages?: boolean; evidenceAfterAnswer?: boolean; hideNote?: boolean }) {
+export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>; title?: string; showImages?: boolean; evidenceAfterAnswer?: boolean }) {
   const authority = () => deliveryAuthorityContent(p.q);
   const machine = () => p.q.machineEnrollment ?? machineEnrollmentContent(p.q.options);
   const reworkOnly = () => p.q.answerEligibility === 'rework-only';
@@ -64,6 +64,8 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
               : choice)}
         answering={p.answers.answering(p.q.id)}
         answered={answered()}
+        feedback={<AnswerNote answers={p.answers} id={p.q.id} readOnly={blocked()}
+          retryOnly={reworkOnly() ? reworkAnswer(p.q.kind) : undefined} blockedAnswers={p.q.blockedAnswers} />}
         onAnswer={a => void p.answers.send(p.q, a)}
         onTypedAnswer={(p.q.choiceCard || machine()) ? note => void p.answers.send(p.q, 'Request changes', note) : undefined}
         onSecret={keyConnection(p.q.options) ? v => void p.answers.addKey(p.q, v) : undefined}
@@ -80,7 +82,6 @@ export function OpenQuestion(p: { q: OpenQuestionRow; answers: Answers<unknown>;
           : reworkOnly() ? (p.q.kind === 'acceptance' ? 'This result is unavailable for acceptance.' : 'The design evidence is unavailable for selection.')
           : p.q.answerEligibility === 'unavailable' ? 'This offer is no longer available.' : 'This decision is read-only for you.'}</p>
       </Show>
-      <Show when={!p.hideNote}><AnswerNote answers={p.answers} id={p.q.id} readOnly={blocked()} retryOnly={reworkOnly() ? reworkAnswer(p.q.kind) : undefined} blockedAnswers={p.q.blockedAnswers} /></Show>
     </>
   );
 }

@@ -4,7 +4,8 @@ import type { JSX } from '@solidjs/web';
 import { createEffect, createSignal, For, Show } from 'solid-js';
 import { createDraft } from '../drafts.ts';
 import { isSubmitEnter } from '../keys.ts';
-import { Button, Ago } from './primitives.tsx';
+import { Button } from './primitives.tsx';
+import { utcClock, exact } from '../format.ts';
 import { EntityCode, linkCodes, QuestionImages } from './overlays.tsx';
 import { answerReceiptText, type AnswerReceipt, type QuestionChoice } from '../answer.ts';
 
@@ -15,7 +16,7 @@ import { answerReceiptText, type AnswerReceipt, type QuestionChoice } from '../a
  */
 export function QuestionCard(p: {
   code?: string | null; questionId?: string | null; artifactIds?: unknown; showImages?: boolean;
-  question: string; context?: JSX.Element; choiceCard?: ProductChoiceCard; choices: QuestionChoice[]; tone?: 'attention' | 'danger';
+  question: string; context?: JSX.Element; feedback?: JSX.Element; choiceCard?: ProductChoiceCard; choices: QuestionChoice[]; tone?: 'attention' | 'danger';
   /** The chosen label while its answer is on the way: that button is busy, the others wait. */
   answering?: string;
   answered?: { answer: string; at: number; by?: string } & AnswerReceipt;
@@ -31,9 +32,15 @@ export function QuestionCard(p: {
   onSecret?: (value: string) => void;
   /** Where the typed answer is kept (drafts.ts), e.g. `question:<id>`: a remount or reload keeps it. A key is never kept. */
   draftKey?: string;
+  initialDraft?: string;
 }) {
-  const [answer, setAnswer, clearAnswer] = createDraft(() => p.draftKey);
+  const [answer, setAnswer, clearAnswer] = createDraft(() => p.draftKey, p.initialDraft);
   const [secret, setSecret] = createSignal('');
+  const [fromField, setFromField] = createSignal(false);
+  let card: HTMLDivElement | undefined;
+  let receiptElement: HTMLSpanElement | undefined;
+  let submittedFromCard = false;
+  const rememberFocus = () => { submittedFromCard = !!card?.contains(document.activeElement); };
   const decision = () => p.choiceCard?.decision ?? p.question;
   const buttons = (): QuestionChoice[] => {
     const card = p.choiceCard;
@@ -53,10 +60,24 @@ export function QuestionCard(p: {
   createEffect(() => p.answered, receipt => {
     if (receipt && (!noteEntered() || receipt.reworkNote === answer())) clearAnswer();
   });
-  const send = (s: string) => { if (s.trim() && !p.answering) p.onAnswer?.(s); };
+  createEffect(() => p.answered, receipt => {
+    if (receipt && submittedFromCard) queueMicrotask(() => {
+      if (document.activeElement === document.body) receiptElement?.focus({ preventScroll: true });
+      submittedFromCard = false;
+    });
+  });
+  const send = (s: string, typed = false) => {
+    if (!s.trim() || p.answering) return;
+    rememberFocus();
+    setFromField(typed);
+    p.onAnswer?.(s);
+  };
   const sendTyped = () => {
     const note = answer();
-    if (note.trim() && !p.answering) (p.onTypedAnswer ?? send)(note);
+    if (!note.trim() || p.answering) return;
+    rememberFocus();
+    if (p.onTypedAnswer) p.onTypedAnswer(note);
+    else send(note, true);
   };
   const addKey = () => { const v = secret().trim(); if (v && !p.answering) p.onSecret?.(v); };
   const ref = () => (p.code || p.questionId)
@@ -67,7 +88,7 @@ export function QuestionCard(p: {
       when={p.answered}
       keyed
       fallback={
-        <div class={['qcard', { danger: danger() }]} data-ui="question-card" data-structured-choice={!!p.choiceCard || buttons().some(c => (c.value ?? c.label) === reworkValue()) || undefined} role="group" aria-label={decision()} data-question-images={p.showImages || p.choiceCard ? p.questionId ?? '' : undefined} onClick={e => e.stopPropagation()}>
+        <div ref={card} class={['qcard', { danger: danger() }]} data-ui="question-card" data-structured-choice={!!p.choiceCard || buttons().some(c => (c.value ?? c.label) === reworkValue()) || undefined} role="group" aria-label={decision()} data-question-images={p.showImages || p.choiceCard ? p.questionId ?? '' : undefined} onClick={e => e.stopPropagation()}>
           {ref()}
           {/* Codes, Fleet links and UUIDs in the text are entity references (OR-38, OR-44), never raw ids or URLs. */}
           <p class="qcard-q">{linkCodes(decision(), 0)}</p>
@@ -103,15 +124,16 @@ export function QuestionCard(p: {
               </div>
             )}
           </Show>
-          <Show when={!p.readOnly}><div class="qcard-choices">
+          <Show when={!p.readOnly && buttons().length > 0}><div class="qcard-choices qcard-options">
             <For each={buttons()} keyed={c => c.value ?? c.label}>
               {c => (
                 <Button
                   label={hasReworkNote(c().value ?? c().label) ? withNoteLabel(c().label) : c().label}
                   kind={c().primary ? (danger() ? 'danger' : 'primary') : danger() ? 'default' : 'attention'}
-                  busy={p.answering === (c().value ?? c().label)}
+                  busyLabel="Sending…"
+                  busy={!fromField() && p.answering === (c().value ?? c().label)}
                   disabledReason={p.blockedAnswers?.includes(c().value ?? c().label) ? 'This choice is unavailable'
-                    : p.answering && p.answering !== (c().value ?? c().label) ? 'Sending the answer'
+                    : p.answering && (fromField() || p.answering !== (c().value ?? c().label)) ? 'Sending the answer'
                       : noteEntered() && !hasReworkNote(c().value ?? c().label) ? 'Clear the note to choose another option' : undefined}
                   onClick={() => {
                     const value = c().value ?? c().label;
@@ -136,28 +158,37 @@ export function QuestionCard(p: {
                 onInput={e => setSecret(e.currentTarget.value)}
                 onKeyDown={e => { if (isSubmitEnter(e)) { e.preventDefault(); addKey(); } }}
               />
-              <Button label="Add key" icon="shield" kind="primary" busy={p.answering === 'key added'} disabledReason={secret().trim() ? undefined : 'Paste the key first'} onClick={addKey} />
+              <Button label="Add key" icon="shield" kind="primary" busy={p.answering === 'key added'} disabledReason={p.answering ? 'Sending the answer' : secret().trim() ? undefined : 'Paste the key first'} onClick={addKey} />
             </div>
           </Show>
           <Show when={!p.readOnly && !danger() && !p.onSecret && p.allowTyped !== false}>
-            <input
-              class="qcard-answer"
-              value={answer()}
-              placeholder={p.answerPrompt ?? (p.onTypedAnswer ? "Request rework…" : "Answer…")}
-              aria-label={p.answerPrompt ?? `${p.onTypedAnswer ? "Request rework" : "Answer"}: ${decision()}`}
-              disabled={!!p.answering}
-              onInput={e => setAnswer(e.currentTarget.value)}
-              onKeyDown={e => { if (isSubmitEnter(e)) { e.preventDefault(); sendTyped(); } }}
-            />
+            <Show when={!p.onTypedAnswer} fallback={
+              <input
+                class="qcard-answer"
+                value={answer()}
+                placeholder={p.answerPrompt ?? "Request rework…"}
+                aria-label={p.answerPrompt ?? `Request rework: ${decision()}`}
+                disabled={!!p.answering}
+                onInput={e => setAnswer(e.currentTarget.value)}
+                onKeyDown={e => { if (isSubmitEnter(e)) { e.preventDefault(); sendTyped(); } }}
+              />
+            }>
+              <QuestionAnswerField value={answer()} onInput={setAnswer} onSubmit={sendTyped}
+                name={p.answerPrompt ?? `Answer: ${decision()}`} placeholder={p.answerPrompt}
+                pending={!!p.answering}
+                sending={!!p.answering && (fromField() || buttons().length === 0)} />
+            </Show>
           </Show>
+          <span class="qcard-announcement" role="status">{p.answering ? 'Sending…' : ''}</span>
+          {p.feedback}
         </div>
       }
     >
       {a => <div class="qcard answered" data-ui="question-card">
         {ref()}
-        <span role="status">Answered · {buttons().find(choice => choice.value === a.answer)?.label ?? a.answer}
+        <span ref={receiptElement} role="status" tabindex={-1}><strong>Answered</strong> · {buttons().find(choice => choice.value === a.answer)?.label ?? a.answer}
           <Show when={a.answerDelivery !== undefined || a.reworkNote !== undefined}>{answerReceiptText(a)}</Show>
-          <Show when={a.by}> · {a.by}</Show><Show when={Number.isFinite(a.at)}> · <Ago t={a.at} /></Show>
+          <Show when={a.by}> · {a.by}</Show><Show when={Number.isFinite(a.at)}> · <time class="when" datetime={new Date(a.at).toISOString()} data-tip={exact(a.at)}>{utcClock(a.at)}</time></Show>
         </span>
         <Show when={p.evidenceAfterAnswer}>
           <p class="qcard-q">{linkCodes(decision(), 0)}</p>
@@ -169,4 +200,26 @@ export function QuestionCard(p: {
       </div>}
     </Show>
   );
+}
+
+
+/** The multiline answer field used in the card and full decision block. */
+export function QuestionAnswerField(p: {
+  value: string; name: string; placeholder?: string; pending: boolean; sending: boolean;
+  onInput: (value: string) => void; onSubmit: () => void;
+}) {
+  return <form class="qcard-compose" onSubmit={event => { event.preventDefault(); if (!p.pending) p.onSubmit(); }}>
+    <textarea class="qcard-answer" rows={1} value={p.value} aria-label={p.name}
+      placeholder={p.placeholder ?? "Write a reply…"} disabled={p.pending}
+      onInput={event => p.onInput(event.currentTarget.value)}
+      onKeyDown={event => {
+        if (!event.shiftKey && isSubmitEnter(event)) {
+          event.preventDefault();
+          event.currentTarget.form?.requestSubmit();
+        }
+      }}
+    />
+    <Button type="submit" label="Answer" busyLabel="Sending…" kind="primary" busy={p.sending}
+      disabledReason={p.pending ? 'Sending the answer' : p.value.trim() ? undefined : 'Write an answer first'} />
+  </form>;
 }

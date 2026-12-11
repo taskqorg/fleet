@@ -471,6 +471,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
                 <DecisionBlock
                   question={authority()?.title ?? q().text}
                   questionId={q().id}
+                  draftKey={'question:' + q().id}
                   artifactIds={q().artifactIds}
                   askedBy={actor(q().askedBy) || q().kind}
                   addressedTo="you"
@@ -481,14 +482,14 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
                     : <TaskQuestionContext question={q()} />}
                   typed={typedAnswer(q())}
                   options={answerChoices(q()).map((c, i) => ({ ...c, kbd: String(i + 1) }))}
-                  answered={answer() ? { by: 'you', answer: answer()!.answer, at: answer()!.at, delivered: true, reworkNote: answer()!.reworkNote, answerDelivery: answer()!.answerDelivery } : undefined}
+                  answered={answer() ? { by: actor(answer()!.by) || 'you', answer: answer()!.answer, at: answer()!.at, delivered: true, reworkNote: answer()!.reworkNote, answerDelivery: answer()!.answerDelivery } : undefined}
                   answering={answers.answering(q().id)}
                   readOnly={eligibility() !== 'eligible'}
+                  feedback={<AnswerNote answers={answers} id={q().id} readOnly={eligibility() !== 'eligible'} />}
                   onAnswer={a => answers.send(q(), a)}
                   onSecret={keyConnection(q().options) ? v => answers.addKey(q(), v) : undefined}
                 />
                 <Show when={eligibility() === 'unknown' && !answer()}><p class="muted">Answer eligibility is unavailable.</p></Show>
-                <AnswerNote answers={answers} id={q().id} readOnly={eligibility() !== 'eligible'} />
               </>}>
                 <OpenQuestion q={{ ...q(), answerEligibility: eligibility() }} answers={answers} showImages />
               </Show>
@@ -553,7 +554,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
               {q => (
                 <p class="state-line">
                   <Icon name={q.answer === 'accepted' ? 'circle-check' : q.answer === 'rejected' ? 'circle-x' : 'message-circle-question'} />
-                  <span>{q.kind === 'acceptance' ? q.answer : `${q.text}: ${q.answer}`}{answerReceiptText(q)}</span>
+                  <span>{q.kind === 'acceptance' ? '' : q.text + ': '}<span class="decision-answer-text">{q.answer}</span>{answerReceiptText(q)}</span>
                   <Show when={q.answeredBy}><span class="muted">by {actor(q.answeredBy!)}</span></Show>
                   <Show when={ms(q.answeredAt)}>{at => <AgeChip t={at()} />}</Show>
                 </p>
