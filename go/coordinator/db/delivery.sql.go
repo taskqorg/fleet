@@ -842,7 +842,7 @@ const deliveryTaskMergeHistory = `-- name: DeliveryTaskMergeHistory :many
 WITH waiting AS (
  SELECT t.id,t.project_id,t.completion_requirements,t.result_destination,d.proof
  FROM task t LEFT JOIN task_delivery_result d ON d.task_id=t.id
- WHERE t.project_id=ANY($1::text[]) AND t.state='waiting'
+ WHERE t.project_id=ANY($2::text[]) AND t.state='waiting'
   AND t.wait_reason IN ('awaiting result','awaiting delivery proof (project delivery observer)','awaiting live-check proof (authorized verification execution)')
   AND t.accepted_at IS NULL AND t.tombstoned_at IS NULL
 ), refs AS (
@@ -852,17 +852,22 @@ WITH waiting AS (
  ORDER BY a.value->>'headSha',a.seq DESC
 )
 SELECT p.payload AS pull, r.payload AS release,
- coalesce(nullif(a.branch,''), linked.proof->>'branch','')::text AS branch
+ coalesce(nullif(publication.branch,''), nullif(a.branch,''), linked.proof->>'branch','')::text AS branch
 FROM delivery_pr p
 LEFT JOIN delivery_release r ON r.tag=p.payload->>'release' AND r.project_id=p.project_id AND r.tombstoned_at IS NULL
 LEFT JOIN refs a ON a.head=p.payload->>'headSha'
+LEFT JOIN LATERAL (
+ SELECT min(current_ref.branch) AS branch
+ FROM jsonb_to_recordset($1::jsonb) AS current_ref(number text, head text, branch text)
+ WHERE current_ref.number=p.number::text AND current_ref.head=p.payload->>'headSha'
+) publication ON true
 LEFT JOIN LATERAL (
  SELECT w.proof FROM waiting w
  WHERE w.proof->>'url'=p.payload->>'url' AND w.proof->>'headSha'=p.payload->>'headSha'
  LIMIT 1
 ) linked ON true
 WHERE p.project_id='fleet' AND p.tombstoned_at IS NULL AND (
- a.head IS NOT NULL OR linked.proof IS NOT NULL OR EXISTS (
+ publication.branch IS NOT NULL OR a.head IS NOT NULL OR linked.proof IS NOT NULL OR EXISTS (
   SELECT 1 FROM waiting w WHERE
    w.completion_requirements->>'prNumber'=p.number::text
    OR w.completion_requirements->>'pullRequest' IN (p.number::text,'#'||p.number::text)
@@ -876,6 +881,11 @@ WHERE p.project_id='fleet' AND p.tombstoned_at IS NULL AND (
 )
 `
 
+type DeliveryTaskMergeHistoryParams struct {
+	Publications []byte
+	ProjectIds   []string
+}
+
 type DeliveryTaskMergeHistoryRow struct {
 	Pull    []byte
 	Release []byte
@@ -883,9 +893,9 @@ type DeliveryTaskMergeHistoryRow struct {
 }
 
 // Fleet's history outlives the recent closed-PR read. Select historical merges named
-// by a waiting task, its retained proof, or its exact-head managed review.
-func (q *Queries) DeliveryTaskMergeHistory(ctx context.Context, projectIds []string) ([]DeliveryTaskMergeHistoryRow, error) {
-	rows, err := q.db.Query(ctx, deliveryTaskMergeHistory, projectIds)
+// by a waiting task, its retained proof, its current publication or its exact-head managed review.
+func (q *Queries) DeliveryTaskMergeHistory(ctx context.Context, arg DeliveryTaskMergeHistoryParams) ([]DeliveryTaskMergeHistoryRow, error) {
+	rows, err := q.db.Query(ctx, deliveryTaskMergeHistory, arg.Publications, arg.ProjectIds)
 	if err != nil {
 		return nil, err
 	}

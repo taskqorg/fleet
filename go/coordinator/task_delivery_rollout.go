@@ -161,8 +161,28 @@ func (r taskDeliveryRollout) observed() []taskDeliveryHostProof {
 // candidate target. Qualification still checks its ancestry and current installation.
 func supplementFleetTaskMerges(ctx context.Context, a *App, projects []string, recent []deliveryMergedPR, rollout taskDeliveryRollout) ([]deliveryMergedPR, error) {
 	var history []db.DeliveryTaskMergeHistoryRow
-	if err := a.store.Read(ctx, nil, func(q *Request) (err error) {
-		history, err = q.db().DeliveryTaskMergeHistory(q.ctx(), projects)
+	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		tasks, err := q.db().TaskDeliveryCandidates(q.ctx())
+		if err != nil {
+			return err
+		}
+		type publication struct {
+			Number string `json:"number"`
+			Head   string `json:"head"`
+			Branch string `json:"branch"`
+		}
+		publications := []publication{}
+		for _, t := range tasks {
+			if t.State == "waiting" && slices.Contains(projects, t.ProjectID) &&
+				strings.EqualFold(t.PublicationHost, "github.com") && strings.EqualFold(t.PublicationRepo, githubPublicRepo) {
+				publications = append(publications, publication{
+					Number: t.PublicationNumber, Head: t.PublicationHead, Branch: t.PublicationBranch,
+				})
+			}
+		}
+		history, err = q.db().DeliveryTaskMergeHistory(q.ctx(), db.DeliveryTaskMergeHistoryParams{
+			ProjectIds: projects, Publications: jsonBytes(publications),
+		})
 		return err
 	}); err != nil {
 		return recent, err

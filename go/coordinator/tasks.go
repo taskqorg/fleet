@@ -3714,8 +3714,20 @@ func matchTaskDeliveredPR(
 		return cmp.Compare(a.number, b.number)
 	})
 	destRefs = slices.Compact(destRefs)
+	if t.PublicationNumber != "" {
+		// The successful publication correlates this exact change even without a review receipt.
+		forgeRefs = []db.TaskDeliveryForgeRefsRow{{Repo: t.PublicationRepo, HeadSha: t.PublicationHead}}
+	}
 	var matched []deliveryMergedPR
 	for _, pr := range delivered {
+		if t.PublicationNumber != "" {
+			ref, err := url.Parse(pr.URL)
+			if err != nil || !strings.EqualFold(ref.Hostname(), t.PublicationHost) ||
+				!strings.EqualFold(pr.Repo, t.PublicationRepo) || strconv.FormatInt(pr.Number, 10) != t.PublicationNumber ||
+				pr.HeadSHA != t.PublicationHead {
+				continue
+			}
+		}
 		if prMatchesTask(t, req, pol, destRefs, sessionIDs, forgeRefs, pr) {
 			matched = append(matched, pr)
 		}

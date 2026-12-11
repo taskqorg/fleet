@@ -518,13 +518,39 @@ func (q *Queries) TaskDeleteTriggers(ctx context.Context, taskID *string) error 
 }
 
 const taskDeliveryCandidates = `-- name: TaskDeliveryCandidates :many
-SELECT id,coalesce(code,'')::text AS code,coalesce(project_id,'')::text AS project_id,title,
- coalesce(expected_outcome,'')::text AS expected_outcome,state::text AS state,
- completion_requirements,coalesce(result_destination,'')::text AS result_destination,created_at
-FROM task
-WHERE state IN ('queued','in_progress','waiting','paused')
- AND accepted_at IS NULL AND tombstoned_at IS NULL
-ORDER BY created_at
+SELECT t.id,coalesce(t.code,'')::text AS code,coalesce(t.project_id,'')::text AS project_id,t.title,
+ coalesce(t.expected_outcome,'')::text AS expected_outcome,t.state::text AS state,
+ t.completion_requirements,coalesce(t.result_destination,'')::text AS result_destination,t.created_at,
+ coalesce(p.repo,'')::text AS publication_repo,coalesce(p.host,'')::text AS publication_host,
+ coalesce(p.number,'')::text AS publication_number,coalesce(p.head,'')::text AS publication_head,
+ coalesce(p.branch,'')::text AS publication_branch
+FROM task t
+LEFT JOIN LATERAL (
+ SELECT a.repo,a.host,a.number,a.head,a.branch
+ FROM (
+  SELECT e.id FROM execution e
+  WHERE e.task_id=t.id AND e.project_id=t.project_id AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+  UNION ALL
+  SELECT e.id FROM session s JOIN execution e ON e.session_id=s.id
+  WHERE s.task_id=t.id AND s.project_id=t.project_id AND s.tombstoned_at IS NULL
+   AND e.task_id IS NULL AND e.project_id=t.project_id AND e.kind='agent_run' AND e.tombstoned_at IS NULL
+ ) source
+ CROSS JOIN LATERAL (
+  SELECT a.seq, substring(a.target FROM length('publishing:')+1) AS repo, a.value->>'host' AS host,
+   a.value->>'number' AS number, a.value->>'headSha' AS head, a.value->>'branch' AS branch
+  FROM audit_log a
+  WHERE a.value->>'sourceExecutionId'=source.id AND a.project_id=t.project_id AND a.target LIKE 'publishing:%'
+   AND a.field IN ('publish_draft','republish_draft')
+   AND coalesce(a.value->>'state','') <> '' AND coalesce(a.value->>'error','') = ''
+   AND (a.value->>'number') ~ '^[0-9]+$' AND a.value->>'number' <> '0'
+   AND (a.value->>'headSha') ~ '^[0-9a-f]{40}$' AND a.value->>'host' <> ''
+  ORDER BY a.seq DESC LIMIT 1
+ ) a
+ ORDER BY a.seq DESC LIMIT 1
+) p ON true
+WHERE t.state IN ('queued','in_progress','waiting','paused')
+ AND t.accepted_at IS NULL AND t.tombstoned_at IS NULL
+ORDER BY t.created_at
 `
 
 type TaskDeliveryCandidatesRow struct {
@@ -537,6 +563,11 @@ type TaskDeliveryCandidatesRow struct {
 	CompletionRequirements []byte
 	ResultDestination      string
 	CreatedAt              time.Time
+	PublicationRepo        string
+	PublicationHost        string
+	PublicationNumber      string
+	PublicationHead        string
+	PublicationBranch      string
 }
 
 // Unaccepted tasks eligible for delivery reconciliation.
@@ -559,6 +590,11 @@ func (q *Queries) TaskDeliveryCandidates(ctx context.Context) ([]TaskDeliveryCan
 			&i.CompletionRequirements,
 			&i.ResultDestination,
 			&i.CreatedAt,
+			&i.PublicationRepo,
+			&i.PublicationHost,
+			&i.PublicationNumber,
+			&i.PublicationHead,
+			&i.PublicationBranch,
 		); err != nil {
 			return nil, err
 		}
