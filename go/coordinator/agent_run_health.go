@@ -20,6 +20,7 @@ type runHealth struct {
 	Sequence    int64                         `json:"sequence"`
 	EditClaim   bool                          `json:"editClaim,omitempty"`
 	CommitClaim bool                          `json:"commitClaim,omitempty"`
+	PaperTrees  map[string]string             `json:"paperTrees,omitempty"`
 	Handoff     bool                          `json:"handoff,omitempty"` // passed on an open handoff
 }
 
@@ -44,6 +45,7 @@ func validWorktreeObservation(s *contract.WorktreeObservation) bool {
 }
 
 func (h *runHealth) observe(s *contract.WorktreeObservation, at int64) string {
+	h.PaperTrees = nil
 	if s.Phase == "start" {
 		h.Start = s
 		h.Work.Since = at
@@ -93,27 +95,68 @@ func observedWorkChange(before, after *contract.WorktreeObservation) string {
 
 // Read positive tool reports only. An attempted edit or commit is not a claim
 // of success, and ordinary prose is not reliable effect evidence.
-var gitCommitCommand = regexp.MustCompile(`\bgit(?:[ \t]+-C[ \t]+[^ \t]+)?[ \t]+commit(?:[ \t]|$)`)
+var (
+	gitCommitCommand = regexp.MustCompile(`\bgit(?:[ \t]+-C[ \t]+([^ \t]+))?[ \t]+commit(?:[ \t]|$)`)
+	gitCommitReport  = regexp.MustCompile(`(?m)^\[([^\r\n\]]+) [0-9a-f]{7,64}\] [^\r\n]+`)
+	paperTreeAdd     = regexp.MustCompile(`\bgit[ \t]+worktree[ \t]+add[ \t]+-b[ \t]+([A-Za-z0-9_./-]+)[ \t]+(\.egm/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]*/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*)(?:[ \t]|$)`)
+)
 
-var gitCommitReport = regexp.MustCompile(`(?m)^\[[^\r\n\]]+ [0-9a-f]{7,64}\] [^\r\n]+`)
-
-func workClaims(e db.Execution, data rawObject) (edit, commit bool) {
+func (h *runHealth) claimWork(e db.Execution, data rawObject) bool {
 	var blocks []gapBlock
 	_ = json.Unmarshal(data.object("fleetNormalized")["blocks"], &blocks)
+	var edit, commit, paperTreeAdded bool
+	fleetProject := deref(e.ProjectID) == "fleet"
 	for _, b := range blocks {
 		if b.Kind != "tool" || b.State != "completed" {
 			continue
 		}
 		switch b.Name {
 		case "fileChange", "file_change":
-			edit = edit || deref(e.ProjectID) != "fleet" || !fleetWorkingPaperChanges(e, b.Input)
+			edit = edit || !fleetProject || !fleetWorkingPaperChanges(e, b.Input)
 		case "Edit", "MultiEdit", "Write", "apply_patch", "write_to_file", "replace_file_content", "multi_replace_file_content":
 			edit = true
 		case "commandExecution", "command_execution", "Bash", "bash", "shell", "run_shell_command", "exec_command", "local_shell":
-			commit = commit || (gitCommitCommand.MatchString(outputText(b.Input)) && gitCommitReport.MatchString(outputText(b.Output)))
+			input, output := outputText(b.Input), outputText(b.Output)
+			commit = commit || h.claimsSampledCommit(input, output)
+			if fleetProject {
+				paperTreeAdded = h.observePaperTree(input, output) || paperTreeAdded
+			}
 		}
 	}
-	return edit, commit
+	h.EditClaim, h.CommitClaim = h.EditClaim || edit, h.CommitClaim || commit
+	return edit || commit || paperTreeAdded
+}
+
+func (h *runHealth) claimsSampledCommit(input, output string) bool {
+	commands := gitCommitCommand.FindAllStringSubmatch(input, 2)
+	if len(commands) == 0 {
+		return false
+	}
+	reports := gitCommitReport.FindAllStringSubmatch(output, 2)
+	if len(reports) == 0 {
+		return false
+	}
+	return len(commands) != 1 || len(reports) != 1 || h.PaperTrees[commands[0][1]] != reports[0][1]
+}
+
+// A directory under .egm can still resolve to the parent Git worktree.
+// Require a completed linked-worktree creation for this turn and use its branch
+// to attribute the later commit report. Ambiguous shell text keeps the claim.
+func (h *runHealth) observePaperTree(input, output string) bool {
+	adds := paperTreeAdd.FindAllStringSubmatch(input, 2)
+	if len(adds) != 1 {
+		return false
+	}
+	branch, dir := adds[0][1], adds[0][2]
+	if !strings.HasPrefix(output, "Preparing worktree (new branch '"+branch+"')\n") ||
+		!strings.Contains(output, "\nHEAD is now at ") {
+		return false
+	}
+	if h.PaperTrees == nil {
+		h.PaperTrees = make(map[string]string)
+	}
+	h.PaperTrees[dir] = branch
+	return true
 }
 
 // Fleet reserves the worktree's .egm directory for ignored working papers.
@@ -200,11 +243,9 @@ func ingestRunHealth(q *Request, e db.Execution, batch []preparedEvent) error {
 			}
 		}
 		if s == nil {
-			edit, commit := workClaims(e, d)
-			if !edit && !commit {
+			if !h.claimWork(e, d) {
 				continue
 			}
-			h.EditClaim, h.CommitClaim = h.EditClaim || edit, h.CommitClaim || commit
 		} else {
 			if s.Phase == "start" && h.Start != nil {
 				continue
