@@ -149,7 +149,7 @@ func productChoiceDefaultRecipient(q *Request, task db.Task, holder string, pers
 	botID, botHolder := strings.CutPrefix(holder, "bot:")
 	if !botHolder {
 		if person == nil || !person.machine() {
-			return person, nil
+			return q.peopleSnapshot().person(ownerEmail(q)), nil
 		}
 		var err error
 		botID, err = q.db().TaskManagingBot(q.ctx(), task.ID)
