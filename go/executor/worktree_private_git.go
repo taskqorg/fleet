@@ -2,10 +2,14 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"fleet/contract"
 )
 
 const privateGitName = "worktree.git"
@@ -137,30 +141,104 @@ func fetchLocalGit(dst, source string, refs ...string) error {
 	return hardenedGit(append(args, refs...)...).Run()
 }
 
+// Transfer only a clean, published shared worktree. Scan ignored files too
+// so migration never drops local material.
+func sharedWorktreeHead(top, work, branchRef string, project contract.ProjectContext, host string, explicit bool) (string, error) {
+	if !ownsTeardownWorktree(top, work) {
+		return "", errors.New("existing shared Antigravity worktree ownership is unverified")
+	}
+	ref, err := worktreeHeadRef(work)
+	if err != nil || ref != branchRef {
+		return "", fmt.Errorf("existing shared Antigravity worktree retained: HEAD points to %q, expected %q", ref, branchRef)
+	}
+	status, err := hardenedGit("-C", work, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored").Output()
+	if err != nil || len(status) != 0 {
+		return "", errors.New("existing shared Antigravity worktree retained: clean source could not be verified")
+	}
+	head, err := teardownGit(work, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", errors.New("existing shared Antigravity worktree retained: HEAD could not be verified")
+	}
+	if branchRef == "" {
+		ahead, err := teardownGit(work, "rev-list", "-n", "1", head, "--not", "--remotes")
+		if err != nil || ahead != "" {
+			return "", errors.New("existing shared Antigravity worktree retained: detached HEAD could not be verified against remote-tracking refs")
+		}
+		return head, nil
+	}
+	remoteRef := "origin:" + branchRef
+	_, repo := hostEnvironmentForCheckout(project, host, top, explicit)
+	if err := verifyPublishedWorktreeHead(project, repo, top, branchRef, head); err != nil {
+		return "", fmt.Errorf("existing shared Antigravity worktree retained: cannot verify %s at %s against %s: %w", branchRef, head, remoteRef, err)
+	}
+	return head, nil
+}
+
+// Use the project remote and a fresh Git directory so a worker's checkout
+// cannot supply transport configuration to a host-side fetch.
+func verifyPublishedWorktreeHead(project contract.ProjectContext, repo *contract.ProjectRepo, top, branchRef, head string) error {
+	if repo == nil || repo.Remote == nil {
+		return errors.New("checkout has no bound repository")
+	}
+	want, ok := contract.ParseRepoRemote(*repo.Remote, str0(repo.Forge), str0(repo.Host))
+	if !ok {
+		return errors.New("bound repository remote is unverified")
+	}
+	origin, err := teardownGit(top, "remote", "get-url", "origin")
+	got, ok := contract.ParseRepoRemote(origin, str0(repo.Forge), str0(repo.Host))
+	if err != nil || !ok || got.Provider != want.Provider || !strings.EqualFold(got.Host, want.Host) || !strings.EqualFold(got.Slug, want.Slug) {
+		return errors.New("checkout origin does not match the bound repository")
+	}
+	access, err := gitEnv(project, repo, connectionsDir())
+	if err != nil {
+		return err
+	}
+	format, err := teardownGit(top, "rev-parse", "--show-object-format")
+	if err != nil {
+		return errors.New("source Git object format could not be resolved")
+	}
+	stage, err := os.MkdirTemp("", "fleet-published-worktree-")
+	if err != nil {
+		return errors.New("publication verification repository could not be created")
+	}
+	defer removeTree(stage)
+	if hardenedGit("-C", stage, "init", "--bare", "--template=", "--object-format="+format, ".").Run() != nil {
+		return errors.New("publication verification repository could not be initialized")
+	}
+	remoteGit := func(args ...string) *exec.Cmd {
+		c := cleanCmd("git", append([]string{"-C", stage, "-c", "protocol.allow=never",
+			"-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always",
+			"-c", "http.followRedirects=false"}, args...)...)
+		gitApply(c, access)
+		return c
+	}
+	out, err := remoteGit("ls-remote", "--exit-code", "--refs", "--", *repo.Remote, branchRef).Output()
+	if err != nil {
+		return errors.New("could not read the published branch")
+	}
+	fields := strings.Fields(string(out))
+	if len(fields) == 2 && fields[0] == head && fields[1] == branchRef {
+		return nil
+	}
+	if remoteGit("fetch", "--no-tags", "--recurse-submodules=no", "--", *repo.Remote, branchRef+":"+branchRef).Run() != nil {
+		return errors.New("could not fetch the published branch")
+	}
+	published, err := teardownGit(stage, "rev-parse", "--verify", branchRef+"^{commit}")
+	if err != nil {
+		return errors.New("published commit could not be read")
+	}
+	if hardenedGit("-C", stage, "merge-base", "--is-ancestor", head, published).Run() != nil {
+		return fmt.Errorf("checkout commit could not be verified in the history of published commit %s", published)
+	}
+	return nil
+}
+
 func makePrivateWorktree(top, work, base, branchRef string, existing bool) error {
 	dir, err := canon(filepath.Dir(work))
 	if err != nil {
 		return err
 	}
 	work = filepath.Join(dir, filepath.Base(work))
-	if existing {
-		// Transfer only a clean, published shared worktree. Scan ignored
-		// files too so migration never drops local material.
-		if !ownsTeardownWorktree(top, work) {
-			return errors.New("existing shared Antigravity worktree ownership is unverified")
-		}
-		ref, refErr := worktreeHeadRef(work)
-		status, statusErr := hardenedGit("-C", work, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored").Output()
-		ahead, aheadErr := teardownGit(work, "rev-list", "-n", "1", "HEAD", "--not", "--remotes")
-		if refErr != nil || ref != branchRef ||
-			statusErr != nil || len(status) != 0 || aheadErr != nil || ahead != "" {
-			return errors.New("existing shared Antigravity worktree retained: clean, published source could not be verified")
-		}
-		base, err = teardownGit(work, "rev-parse", "--verify", "HEAD^{commit}")
-		if err != nil {
-			return errors.New("existing shared Antigravity worktree head could not be verified")
-		}
-	}
 	head, err := teardownGit(top, "rev-parse", "--verify", "--end-of-options", base+"^{commit}")
 	if err != nil {
 		return errors.New("private Git worktree base could not be resolved")

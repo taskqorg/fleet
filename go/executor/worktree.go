@@ -517,6 +517,12 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 		args = append(args, base)
 	}
 	if private {
+		if existing {
+			base, err = sharedWorktreeHead(top, w, branchRef, project, host, explicit)
+			if err != nil {
+				return
+			}
+		}
 		err = makePrivateWorktree(top, w, base, branchRef, existing)
 	} else {
 		c := hardenedGit(args...)

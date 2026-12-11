@@ -30,6 +30,35 @@ func TestPrivateAntigravityWorktreeLifecycle(t *testing.T) {
 	git("-C", top, "config", "user.email", "author@example.invalid")
 	git("-C", top, "commit", "-qm", "base", "--allow-empty")
 	git("-C", top, "-c", "protocol.file.allow=always", "push", "-q", "origin", "main")
+	// Keep a production-shaped bound URL. The test transport rewrites that
+	// exact URL to the fixture, without putting the rewrite in checkout config.
+	const remoteURL = "https://github.com/invented/fleet-executor-fixture.git"
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(filepath.Join(bin, "real"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realGit, filepath.Join(bin, "real", "git")); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+bin="${0%/*}"
+for arg do
+  if [ "$arg" = '` + remoteURL + `' ]; then
+    exec "$bin/real/git" -c protocol.file.allow=always -c "url.$bin/../remote.insteadOf=$arg" "$@"
+  fi
+done
+exec "$bin/real/git" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	git("-C", top, "remote", "set-url", "origin", remoteURL)
+	git("-C", top, "config", "remote.origin.uploadpack", "fleet-test-unused-upload-pack")
 	sibling := filepath.Join(root, "sibling")
 	git("-C", top, "worktree", "add", "-qb", "fleet/sibling", sibling)
 	siblingLink, err := os.ReadFile(filepath.Join(sibling, ".git"))
@@ -38,7 +67,7 @@ func TestPrivateAntigravityWorktreeLifecycle(t *testing.T) {
 	}
 	dir := t.TempDir()
 	session := "private-session"
-	project := proj(M{"worktree": M{"baseRef": "origin/main"}})
+	project := proj(M{"repos": []M{{"remote": remoteURL, "forge": "github"}}, "worktree": M{"baseRef": "origin/main"}})
 	prepare := func(private bool) (string, bool, error) {
 		w, _, created, _, err := worktree(dir, session, top, true, []string{root}, nil, project, "", false, false, private)
 		return w, created, err
@@ -63,10 +92,41 @@ func TestPrivateAntigravityWorktreeLifecycle(t *testing.T) {
 		t.Fatal("unpushed legacy checkout was eligible for migration")
 	}
 	branch := "fleet/" + session
-	git("-C", w, "-c", "protocol.file.allow=always", "push", "-q", "origin", branch)
+	branchRef, trackingRef := "refs/heads/"+branch, "refs/remotes/origin/"+branch
+	base := git("-C", w, "rev-parse", "HEAD^")
+	published := git("-C", w, "rev-parse", "HEAD")
+	git("-C", remote, "update-ref", branchRef, base)
+	git("-C", top, "update-ref", trackingRef, published)
+	if _, _, err := prepare(true); err == nil || !strings.Contains(err.Error(), branchRef) ||
+		!strings.Contains(err.Error(), "origin:"+branchRef) || !exists(local) {
+		t.Fatal("behind published branch did not retain the worktree with both refs", err)
+	}
+	git("-C", top, "update-ref", trackingRef, base)
+
+	// Publish the execution pack from a separate repository, as the managed
+	// publisher does. A push here cannot update the source's origin ref.
+	publisher := t.TempDir()
+	sourcePack, err := createPublishingPack(forgeContext{Workdir: w, Branch: branch}, published, publisher)
+	if err != nil {
+		t.Fatal("shared worktree publication pack", err)
+	}
+	defer sourcePack.Close()
+	git("init", "--bare", "-q", publisher)
+	index := hardenedGit("-C", publisher, "index-pack", "--strict", "--stdin")
+	index.Stdin = sourcePack
+	if out, err := index.CombinedOutput(); err != nil {
+		t.Fatal("publisher pack import", err, string(out))
+	}
+	git("-C", publisher, "-c", "protocol.file.allow=always", "push", "-q", "--", remote, published+":"+branchRef)
+	if got := git("-C", top, "rev-parse", trackingRef); got != base {
+		t.Fatal("publication updated the source tracking ref", got)
+	}
 	w, created, err = prepare(true)
 	if err != nil || !created || !exists(local) {
 		t.Fatal("published legacy workspace did not migrate", created, err)
+	}
+	if got := git("-C", w, "rev-parse", "HEAD"); got != published {
+		t.Fatal("migration changed the published worktree head", got)
 	}
 	cmd := &exec.Cmd{}
 	if err := addAntigravityGitWorkspace(cmd, w); err != nil {
@@ -170,7 +230,7 @@ func TestPrivateAntigravityWorktreeLifecycle(t *testing.T) {
 		t.Fatal("App publication accepted a stale snapshot")
 	}
 	git("-C", w, "update-ref", "refs/heads/"+branch, head)
-	git("-C", w, "-c", "protocol.file.allow=always", "push", "-q", "origin", branch)
+	git("-C", w, "-c", "protocol.file.allow=always", "push", "-q", "--", remote, branch)
 	if got := git("-C", remote, "rev-parse", "refs/heads/"+branch); got != head {
 		t.Fatal("pushed branch has wrong head", got)
 	}
