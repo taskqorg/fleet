@@ -238,14 +238,13 @@ func ingestRunHealth(q *Request, e db.Execution, batch []preparedEvent) error {
 				continue
 			}
 			at, ok := jsonAs[int64](v["timestamp"])
-			sampledAt := at
 			if !ok || at <= 0 {
 				at = nowMs()
 			}
 			editClaim, scratchAdds := h.EditClaim, h.ScratchAdds
 			if missing := h.observe(s, at); missing != "" && !executionEnds(string(e.State)) {
 				if missing == "edit" && !editClaim {
-					retained, err := runScratchAddsRetained(q, e, scratchAdds, sampledAt)
+					retained, err := runScratchAddsRetained(q, e, scratchAdds, valueOr(s.SampledAt))
 					if err != nil {
 						return err
 					}

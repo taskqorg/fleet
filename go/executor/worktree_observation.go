@@ -35,6 +35,7 @@ func observeRunWorktree(git, dir string, worktree bool, phase string) *contract.
 	run := func(args ...string) ([]byte, error) {
 		return boundedOutput(command(args...), probeWait)
 	}
+	sampledAt := nowMs()
 	head, err := run("rev-parse", "--verify", "HEAD^{commit}")
 	if err != nil {
 		return observation
@@ -67,6 +68,7 @@ func observeRunWorktree(git, dir string, worktree bool, phase string) *contract.
 	observation.Head = new(strings.TrimSpace(string(head)))
 	observation.ChangedFiles = &files
 	observation.WorktreeDigest = new(hex.EncodeToString(digest.Sum(nil)))
+	observation.SampledAt = &sampledAt
 	observation.State = "observed"
 	if branch, err := run("symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
 		tracking, err := run("rev-parse", "--verify", "--quiet", "@{upstream}^{commit}")

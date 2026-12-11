@@ -4643,6 +4643,7 @@ type WorktreeObservation struct {
 	Phase          string  `json:"phase"`
 	Pushed         *bool   `json:"pushed,omitempty"`
 	RunTempDir     *string `json:"runTempDir,omitempty"`
+	SampledAt      *int64  `json:"sampledAt,omitempty"`
 	State          string  `json:"state"`
 	WorktreeDigest *string `json:"worktreeDigest,omitempty"`
 }
