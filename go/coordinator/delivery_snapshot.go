@@ -6,9 +6,11 @@ import (
 	"errors"
 	"log"
 	"strconv"
+	"strings"
 	"time"
 
 	"fleet/contract"
+	"fleet/coordinator/db"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -133,6 +135,9 @@ func deliverySave(q *Request, s deliveryState) error {
 	if err := q.db().DeliverySnapshotPut(q.ctx(), jsonBytes(snapshotOf(s))); err != nil {
 		return err
 	}
+	if err := recordReviewChangeObservations(q, s); err != nil {
+		return err
+	}
 	var merges []sessionMergeEvidence
 	var closedPRs []string
 	for key, repo := range s.repos {
@@ -152,6 +157,59 @@ func deliverySave(q *Request, s deliveryState) error {
 		return err
 	}
 	return observeTaskDeliveries(q, s.repos)
+}
+
+// Keep the last confirmed state of known managed changes after a bounded
+// delivery snapshot drops them. Absence from a list carries no state.
+func recordReviewChangeObservations(q *Request, s deliveryState) error {
+	for key, repo := range s.repos {
+		if repo.problem != "" || repo.ci.ReadAt.IsZero() {
+			continue
+		}
+		ref := contract.RepoRef{Provider: "github", Host: "github.com", Slug: key}
+		if gitlab, ok := strings.CutPrefix(key, "gitlab:"); ok {
+			ref.Provider = "gitlab"
+			ref.Host, ref.Slug, _ = strings.Cut(gitlab, "/")
+		}
+		for number, change := range repo.ci.Changes {
+			if number <= 0 || !validForgeBranch(change.Branch) || !forgeSHAPattern.MatchString(change.Head) {
+				continue
+			}
+			state, at := "OPEN", repo.ci.OpenListReadAt
+			if change.Closed {
+				state, at = "CLOSED", repo.ci.ReadAt
+			}
+			if at.IsZero() {
+				continue
+			}
+			for _, project := range repo.projects {
+				prior, err := q.db().TaskReviewChangeState(q.ctx(), db.TaskReviewChangeStateParams{
+					ProjectID: project, Provider: ref.Provider, ForgeHost: ref.Host, Repo: ref.Slug,
+					Number: number, Branch: change.Branch,
+				})
+				if errors.Is(err, pgx.ErrNoRows) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if !at.After(prior.ObservedAt.Time) || strings.EqualFold(prior.State, state) && prior.Head == change.Head {
+					continue
+				}
+				record := contract.PublishingHostRecord{
+					Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug, Number: number,
+					Branch: change.Branch, HeadSha: change.Head, State: state,
+					Result: jsonBytes(struct {
+						ObservedAt time.Time `json:"observedAt"`
+					}{at}),
+				}
+				if err := audit(q, "publishing:"+ref.Slug, "review-change-observed", nil, record, auditExtra{ProjectID: &project}); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // restoreMissedTaskDeliveries uses the durable snapshot when the independent audit finds unowned work.

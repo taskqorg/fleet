@@ -219,7 +219,7 @@ WHERE project_id = sqlc.arg(project_id)::text
  AND value->>'host' = sqlc.arg(forge_host)::text
  AND value->>'branch' = sqlc.arg(branch)::text
  AND value->>'number' = sqlc.arg(number)::bigint::text
- AND field IN ('status', 'request_merge', 'mark_ready', 'record_code_review', 'publish_draft', 'republish_draft')
+ AND field IN ('status', 'request_merge', 'mark_ready', 'record_code_review', 'publish_draft', 'republish_draft', 'review-change-observed')
  AND COALESCE(value->>'outcome', 'completed') = 'completed'
  AND COALESCE(value->>'error', '') = ''
  AND lower(value->>'state') IN ('open', 'opened', 'closed', 'merged')

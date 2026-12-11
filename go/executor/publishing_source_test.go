@@ -19,9 +19,12 @@ import (
 // Risk: retained executions cannot publish, or a conflicting command redirects publication to another checkout.
 func TestPublishingSourceWorktree(t *testing.T) {
 	e, root := scriptExecutor(t)
-	insert := func(id, execution, session, kind, key string) {
+	insert := func(id, execution, session, kind, key string, retained ...string) {
 		t.Helper()
 		p := &contract.StartPayload{WorkspaceKey: optStr(key)}
+		if len(retained) != 0 {
+			p.RetainedWorkspaceSessionId = &retained[0]
+		}
 		var c contract.Command
 		switch kind {
 		case "start":
@@ -60,6 +63,16 @@ func TestPublishingSourceWorktree(t *testing.T) {
 	got, err = e.publishingSourceWorktree("execution-transition")
 	if err != nil || got != nested {
 		t.Fatalf("transition: got %q, %v", got, err)
+	}
+	insert("start-replanned", "execution-replanned", "session-successor", "start", "project-v2", "session-transition")
+	insert("input-replanned", "execution-replanned", "session-successor", "input", "project-v2", "session-transition")
+	got, err = e.publishingSourceWorktree("execution-replanned")
+	if err != nil || got != nested {
+		t.Fatalf("replanned writer's publishing source: got %q, %v", got, err)
+	}
+	insert("conflicting-replanned", "execution-replanned", "session-successor", "input", "project-v2", "session-unrelated")
+	if _, err = e.publishingSourceWorktree("execution-replanned"); err == nil {
+		t.Fatal("a conflicting retained workspace redirected publishing")
 	}
 	insert("input-only", "execution-input-only", "session-transition", "input", "project-v2")
 	got, err = e.publishingSourceWorktree("execution-input-only")

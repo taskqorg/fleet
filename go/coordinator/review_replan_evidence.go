@@ -220,11 +220,12 @@ func replanHeadBindingOf(rc reviewConvergenceData) replanHeadBinding {
 }
 
 type replanLiveHead struct {
-	Binding  replanHeadBinding
-	Observed bool
-	Matches  bool
-	OpenHead string
-	Closed   bool
+	Binding           replanHeadBinding
+	Observed          bool
+	Matches           bool
+	OpenHead          string
+	Closed            bool
+	ChangedDuringRead bool
 }
 
 func reviewReplanObserveHead(ctx context.Context, app *App, project string, binding reviewConvergenceData) replanLiveHead {
@@ -257,6 +258,7 @@ func reviewReplanObserveHead(ctx context.Context, app *App, project string, bind
 			}
 			result.Observed = err == nil && json.Unmarshal(raw, &branch) == nil &&
 				branch.Name == binding.PRBranch && forgeSHAPattern.MatchString(branch.Commit.SHA)
+			result.ChangedDuringRead = result.Observed && branch.Commit.SHA != result.OpenHead
 			if !result.Observed || branch.Commit.SHA != result.OpenHead {
 				result.OpenHead = ""
 			}
@@ -282,6 +284,7 @@ func reviewReplanObserveHead(ctx context.Context, app *App, project string, bind
 			}
 			result.Observed = err == nil && json.Unmarshal(raw, &branch) == nil &&
 				branch.Name == binding.PRBranch && forgeSHAPattern.MatchString(branch.Commit.ID)
+			result.ChangedDuringRead = result.Observed && branch.Commit.ID != result.OpenHead
 			if !result.Observed || branch.Commit.ID != result.OpenHead {
 				result.OpenHead = ""
 			}

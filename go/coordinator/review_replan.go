@@ -561,8 +561,10 @@ func reviewOutcomeLines(text string) []string {
 		title, _, colon := strings.Cut(title, ":")
 		title = strings.ToLower(strings.Trim(strings.TrimSpace(title), "*_"))
 		heading := depth != 0 || colon && !strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "**")
+		protected := title == "required output" || title == "requirements" || title == "deliverables" ||
+			title == "expected outcome" || title == "expected outcome (new)"
 		// A subheading or field inside an excluded section remains in that section.
-		if heading && !(amendable && sectionDepth != 0 && (depth == 0 || depth > sectionDepth)) {
+		if heading && (protected || !(amendable && sectionDepth != 0 && (depth == 0 || depth > sectionDepth))) {
 			switch title {
 			case "core slice", "out list", "out of scope", "exclusions", "terms", "term definitions", "acceptance", "acceptance checks", "checklist", "tests", "how to check", "landing", "live check":
 				amendable, sectionDepth = true, depth
@@ -837,6 +839,9 @@ func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) er
 		}
 		if observed.Closed {
 			return reviewReplanFresh(q, t, p, r)
+		}
+		if observed.ChangedDuringRead {
+			return errors.New("review replan PR head changed during verification")
 		}
 		if !observed.Matches && !forgeSHAPattern.MatchString(observed.OpenHead) {
 			return reviewReplanNote(q, p, "The forge did not confirm the open pull request and exact narrowed head. The writer is waiting for that binding to be verified.")

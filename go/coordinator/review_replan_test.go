@@ -335,6 +335,21 @@ func TestReviewReplanPR1911DoesNotCountAgainstPR1929(t *testing.T) {
 		deliveryLast = previousDelivery
 		deliveryMu.Unlock()
 	})
+	snapshot := deliveryState{repos: map[string]*deliveryRepo{
+		"taskqorg/fleet": {projects: []string{"fleet"}, ci: deliveryEvidence{
+			ReadAt: start.Add(5 * time.Minute), Changes: map[int64]deliveryRevision{
+				1911: {Branch: "fleet/" + writer, Head: oldHead, Closed: true},
+			},
+		}},
+	}}
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return recordReviewChangeObservations(q, snapshot)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	deliveryMu.Lock()
+	deliveryLast = deliveryState{}
+	deliveryMu.Unlock()
 	for i, head := range []string{"", strings.Repeat("c", 40), oldHead} {
 		eid, _ := seedReviewRound(t, e, taskID, writer, executionID, head, reviewFail, "Late PR 1911 result",
 			start.Add(time.Duration(i+5)*time.Minute), false)
@@ -680,7 +695,11 @@ func TestReviewReplanClosesVerifiedMovedHead(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		q.reviewReplanWake = &kitClaim{Result: replanLiveHead{Binding: replanHeadBindingOf(rc), Observed: true, OpenHead: moved}}
+		q.reviewReplanWake = &kitClaim{Result: replanLiveHead{Binding: replanHeadBindingOf(rc), Observed: true, ChangedDuringRead: true}}
+		if err := reviewReplanResume(q, task, p, &r); err == nil || r.Finished || r.Change.ClosePending {
+			t.Fatalf("conflicting forge reads must retry before disposition: %+v, %v", r.Change, err)
+		}
+		q.reviewReplanWake.Result = replanLiveHead{Binding: replanHeadBindingOf(rc), Observed: true, OpenHead: moved}
 		if err := reviewReplanResume(q, task, p, &r); err != nil {
 			return err
 		}
@@ -741,8 +760,10 @@ func TestReviewReplanInputsAndOutcomeBoundaries(t *testing.T) {
 		}
 	}
 	const oldWithSibling = "## Expected outcome\nKeep the receipt.\n\n## Acceptance checks\nCheck the route.\n\n## Required output\nRecord the reference."
-	if !droppedReviewOutcome(oldWithSibling, strings.TrimSuffix(oldWithSibling, "\nRecord the reference.")) {
-		t.Fatal("a sibling section following the acceptance checks must be protected")
+	for _, old := range []string{oldWithSibling, strings.Replace(oldWithSibling, "## Required output", "**Required output**", 1)} {
+		if !droppedReviewOutcome(old, strings.TrimSuffix(old, "\nRecord the reference.")) {
+			t.Fatal("a sibling section following the acceptance checks must be protected")
+		}
 	}
 	const old = "Expected outcome:\nKeep the receipt.\n\nAcceptance checks:\nCheck the route."
 	const dropped = "Expected outcome:\n\nOut list:\nKeep the receipt."

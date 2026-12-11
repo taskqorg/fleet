@@ -294,7 +294,7 @@ WHERE project_id = $1::text
  AND value->>'host' = $4::text
  AND value->>'branch' = $5::text
  AND value->>'number' = $6::bigint::text
- AND field IN ('status', 'request_merge', 'mark_ready', 'record_code_review', 'publish_draft', 'republish_draft')
+ AND field IN ('status', 'request_merge', 'mark_ready', 'record_code_review', 'publish_draft', 'republish_draft', 'review-change-observed')
  AND COALESCE(value->>'outcome', 'completed') = 'completed'
  AND COALESCE(value->>'error', '') = ''
  AND lower(value->>'state') IN ('open', 'opened', 'closed', 'merged')

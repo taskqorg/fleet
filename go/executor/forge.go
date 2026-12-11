@@ -2305,7 +2305,7 @@ func (e *executor) publishingSourceWorktree(execution string) (string, error) {
 		return "", err
 	}
 	defer rows.Close()
-	var session, key string
+	var session, workspaceSessionID, key string
 	found := false
 	for rows.Next() {
 		var body string
@@ -2325,10 +2325,17 @@ func (e *executor) publishingSourceWorktree(execution string) (string, error) {
 			return "", errors.New("invalid source execution payload")
 		}
 		workspace := str0(payload.WorkspaceKey)
-		if found && (session != sourceSession || key != workspace) {
+		owner := sourceSession
+		if retained := str0(payload.RetainedWorkspaceSessionId); retained != "" {
+			if !safeNativeID(retained) || retained == sourceSession {
+				return "", errors.New("invalid retained source workspace session")
+			}
+			owner = retained
+		}
+		if found && (session != sourceSession || workspaceSessionID != owner || key != workspace) {
 			return "", errors.New("ambiguous source execution workspace")
 		}
-		session, key, found = sourceSession, workspace, true
+		session, workspaceSessionID, key, found = sourceSession, owner, workspace, true
 	}
 	if err := rows.Err(); err != nil {
 		return "", err
@@ -2336,7 +2343,7 @@ func (e *executor) publishingSourceWorktree(execution string) (string, error) {
 	if !found {
 		return "", errors.New("source execution command unavailable")
 	}
-	dir := e.commandDir(session, key)
+	dir := e.commandDir(workspaceSessionID, key)
 	worktree := filepath.Join(dir, "worktree")
 	if !e.insideDirs(dir) || !e.insideDirs(worktree) || !exists(filepath.Join(worktree, ".git")) {
 		return "", errors.New("source execution worktree unavailable on host")
