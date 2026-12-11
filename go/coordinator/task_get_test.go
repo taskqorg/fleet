@@ -26,12 +26,16 @@ func TestTaskGetExactLookupAndGuidance(t *testing.T) {
 			t.Fatal(err)
 		}
 		taskIDDesc := schema.Properties["taskId"].Description
-		if !strings.Contains(tool.Description, "verbatim") ||
-			!strings.Contains(tool.Description, "never reconstruct") ||
-			!strings.Contains(tool.Description, "fresh discovery") ||
-			!strings.Contains(taskIDDesc, "verbatim") ||
-			!strings.Contains(taskIDDesc, "fresh discovery") {
-			t.Errorf("task_get discovery guidance missing verbatim/recovery rules: desc=%q taskId=%q", tool.Description, taskIDDesc)
+		for _, text := range []string{tool.Description, taskIDDesc} {
+			if !strings.Contains(text, "verbatim") ||
+				!strings.Contains(text, "fresh discovery") ||
+				!strings.Contains(text, "task_page row") ||
+				!strings.Contains(text, "search hit of kind task") ||
+				!strings.Contains(text, "entity_resolve result of type task") ||
+				strings.Contains(text, "problem_get") ||
+				strings.Contains(text, "questions_list") {
+				t.Errorf("task_get discovery guidance must name exact task sources only: %q", text)
+			}
 		}
 		break
 	}
