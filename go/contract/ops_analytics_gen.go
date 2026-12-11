@@ -858,16 +858,31 @@ func (v SpendGroupBy) Valid() bool {
 }
 
 type SpendOutcomeAmounts struct {
-	Delivered           *float64 `json:"delivered,omitempty"`
-	DeliveredPartial    *bool    `json:"deliveredPartial,omitempty"`
-	InFlight            *float64 `json:"inFlight,omitempty"`
-	InFlightPartial     *bool    `json:"inFlightPartial,omitempty"`
-	NotDelivered        *float64 `json:"notDelivered,omitempty"`
-	NotDeliveredPartial *bool    `json:"notDeliveredPartial,omitempty"`
+	Delivered            *float64              `json:"delivered,omitempty"`
+	DeliveredCoverage    *SpendPricingCoverage `json:"deliveredCoverage,omitempty"`
+	InFlight             *float64              `json:"inFlight,omitempty"`
+	InFlightCoverage     *SpendPricingCoverage `json:"inFlightCoverage,omitempty"`
+	NotDelivered         *float64              `json:"notDelivered,omitempty"`
+	NotDeliveredCoverage *SpendPricingCoverage `json:"notDeliveredCoverage,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
 func (v *SpendOutcomeAmounts) Validate() error {
+	if v.DeliveredCoverage != nil {
+		if err := Check(v.DeliveredCoverage, "deliveredCoverage"); err != nil {
+			return err
+		}
+	}
+	if v.InFlightCoverage != nil {
+		if err := Check(v.InFlightCoverage, "inFlightCoverage"); err != nil {
+			return err
+		}
+	}
+	if v.NotDeliveredCoverage != nil {
+		if err := Check(v.NotDeliveredCoverage, "notDeliveredCoverage"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -946,6 +961,16 @@ func (v *SpendOverviewDay) Validate() error {
 			return err
 		}
 	}
+	return nil
+}
+
+type SpendPricingCoverage struct {
+	Priced int64 `json:"priced"`
+	Total  int64 `json:"total"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *SpendPricingCoverage) Validate() error {
 	return nil
 }
 

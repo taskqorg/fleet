@@ -397,9 +397,18 @@
         "delivered": {"type": ["number", "null"]},
         "notDelivered": {"type": ["number", "null"]},
         "inFlight": {"type": ["number", "null"]},
-        "deliveredPartial": {"type": "boolean"},
-        "notDeliveredPartial": {"type": "boolean"},
-        "inFlightPartial": {"type": "boolean"}
+        "deliveredCoverage": {"$ref": "#/$defs/SpendPricingCoverage"},
+        "notDeliveredCoverage": {"$ref": "#/$defs/SpendPricingCoverage"},
+        "inFlightCoverage": {"$ref": "#/$defs/SpendPricingCoverage"}
+      },
+      "additionalProperties": false
+    },
+    "SpendPricingCoverage": {
+      "type": "object",
+      "required": ["priced", "total"],
+      "properties": {
+        "priced": {"type": "integer", "$comment": "Executions with a complete USD figure."},
+        "total": {"type": "integer", "$comment": "Executions with recorded cost or a pricing gap."}
       },
       "additionalProperties": false
     },

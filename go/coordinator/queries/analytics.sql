@@ -544,6 +544,9 @@ stale_cost_items AS (
   p.active_ms, p.wall_fallback,
   ci.currency, ci.cost_basis, ci.amount, ci.price_id, ci.obs_ms, ci.unpriced,
   bool_or(ci.unpriced > 0) OVER (PARTITION BY p.id) AS pricing_gap,
+  bool_or(ci.currency IS NOT NULL OR ci.unpriced > 0) OVER (PARTITION BY p.id) AS expects_price,
+  (bool_or(ci.currency = 'USD' AND ci.amount IS NOT NULL) OVER (PARTITION BY p.id)
+   AND NOT bool_or(coalesce(ci.currency <> 'USD', false) OR coalesce(ci.unpriced > 0, false)) OVER (PARTITION BY p.id)) AS fully_priced,
   row_number() OVER (PARTITION BY p.id ORDER BY ci.currency NULLS LAST, ci.cost_basis NULLS LAST, ci.price_id NULLS LAST) AS rn
  FROM stale_priced p
  LEFT JOIN LATERAL (
@@ -653,7 +656,9 @@ spend_items AS NOT MATERIALIZED (
   CASE WHEN s.gemini_gap AND num_nonnulls(s.tokens_input, s.tokens_output) > 0
     THEN coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) END AS unpriced_gemini_tokens,
   s.task_id, s.item_key,
-  (s.kind = 'agent_run' AND s.state IN ('failed', 'cancelled')) AS bad_run
+  (s.kind = 'agent_run' AND s.state IN ('failed', 'cancelled')) AS bad_run,
+  coalesce(s.cost_currency = 'USD' AND s.cost_value IS NOT NULL AND s.unpriced = 0, false)::int AS fully_priced,
+  (s.cost_currency IS NOT NULL OR s.unpriced > 0)::int AS expects_price
  FROM cached_items s
  WHERE s.payload IS NULL
 
@@ -673,7 +678,7 @@ spend_items AS NOT MATERIALIZED (
   NULL, 0::bigint, 0::bigint, 0::bigint, 0::bigint, NULL, 0::bigint,
   sum(t.wall_ms)::bigint, count(t.wall_ms), 0,
   CASE WHEN sqlc.arg(include_daily)::boolean THEN (e.started_at AT TIME ZONE 'UTC')::date END,
-  0, count(*)::bigint, 0, NULL::bigint, NULL::text, NULL::text, false
+  0, count(*)::bigint, 0, NULL::bigint, NULL::text, NULL::text, false, 0, 0
  FROM tool_call_receipt e
  LEFT JOIN tool_call_telemetry t ON t.id = e.id AND t.started_at = e.started_at
   AND t.started_at >= sqlc.arg(win_from)::timestamptz AND t.started_at < sqlc.arg(win_to)::timestamptz
@@ -720,7 +725,11 @@ spend_items AS NOT MATERIALIZED (
   CASE WHEN coalesce(ci.ord, 1) = 1 AND s.gemini_gap AND num_nonnulls(s.tokens_input, s.tokens_output) > 0
     THEN coalesce(s.tokens_input, 0) + coalesce(s.tokens_output, 0) END,
   s.task_id, s.item_key,
-  (s.kind = 'agent_run' AND s.state IN ('failed', 'cancelled')) AS bad_run
+  (s.kind = 'agent_run' AND s.state IN ('failed', 'cancelled')) AS bad_run,
+  (coalesce(ci.ord, 1) = 1 AND s.unpriced = 0
+   AND s.payload @? '$[*] ? (@.currency == "USD" && @.value != null)'
+   AND NOT s.payload @? '$[*] ? ((@.currency != null && @.currency != "USD") || @.unpriced > 0)')::int,
+  (coalesce(ci.ord, 1) = 1)::int
  FROM cached_items s
  LEFT JOIN LATERAL (
   SELECT
@@ -769,7 +778,9 @@ spend_items AS NOT MATERIALIZED (
     AND num_nonnulls(sc.tokens_input, sc.tokens_output) > 0
     THEN coalesce(sc.tokens_input, 0) + coalesce(sc.tokens_output, 0) END,
   sc.task_id, sc.item_key,
-  (sc.kind = 'agent_run' AND sc.state IN ('failed', 'cancelled'))
+  (sc.kind = 'agent_run' AND sc.state IN ('failed', 'cancelled')),
+  coalesce(sc.rn = 1 AND sc.fully_priced, false)::int,
+  coalesce(sc.rn = 1 AND sc.expects_price, false)::int
  FROM stale_cost_items sc
 ),
 overview_items AS MATERIALIZED (
@@ -803,7 +814,8 @@ top_items AS (
 task_spend AS (
  SELECT coalesce(to_char(utc_day, 'YYYY-MM-DD'), '') AS day, task_id AS id,
   sum(cost_val) FILTER (WHERE cost_currency = 'USD') AS usd,
-  bool_or(unpriced > 0 OR coalesce(cost_currency <> 'USD', false)) AS partial
+  bool_or(unpriced > 0 OR coalesce(cost_currency <> 'USD', false)) AS partial,
+  sum(fully_priced)::bigint AS priced, sum(expects_price)::bigint AS pricing
  FROM overview_items
  WHERE purpose = 'task' AND task_id IS NOT NULL
  GROUP BY utc_day, task_id

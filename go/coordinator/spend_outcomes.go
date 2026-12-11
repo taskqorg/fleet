@@ -10,8 +10,9 @@ import (
 )
 
 type spendAmount struct {
-	Usd     *float64
-	Partial bool
+	Usd             *float64
+	Partial         bool
+	Priced, Pricing int64
 }
 
 func (a *spendAmount) add(b spendAmount) {
@@ -22,6 +23,8 @@ func (a *spendAmount) add(b spendAmount) {
 		*a.Usd += *b.Usd
 	}
 	a.Partial = a.Partial || b.Partial
+	a.Priced += b.Priced
+	a.Pricing += b.Pricing
 }
 
 type spendTaskDay struct {
@@ -130,16 +133,16 @@ func (s spendSplit) figures() *contract.SpendOutcomeAmounts {
 		}
 		return a.Usd
 	}
-	partial := func(a spendAmount) *bool {
-		if a.Partial {
-			return ptr(true)
+	coverage := func(a spendAmount) *contract.SpendPricingCoverage {
+		if a.Priced < a.Pricing {
+			return &contract.SpendPricingCoverage{Priced: a.Priced, Total: a.Pricing}
 		}
 		return nil
 	}
 	return &contract.SpendOutcomeAmounts{
 		Delivered: value(s[spendDelivered]), NotDelivered: value(s[spendNotDelivered]), InFlight: value(s[spendInFlight]),
-		DeliveredPartial: partial(s[spendDelivered]), NotDeliveredPartial: partial(s[spendNotDelivered]),
-		InFlightPartial: partial(s[spendInFlight]),
+		DeliveredCoverage: coverage(s[spendDelivered]), NotDeliveredCoverage: coverage(s[spendNotDelivered]),
+		InFlightCoverage: coverage(s[spendInFlight]),
 	}
 }
 

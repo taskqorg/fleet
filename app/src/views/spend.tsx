@@ -124,25 +124,29 @@ export function spendRequest(days: number, by: SpendGroupBy = 'purpose'): Ops['s
   };
 }
 
-function SpendAmount(props: { value?: number | null; hourly?: boolean; partial?: boolean }) {
+function SpendAmount(props: { value?: number | null; hourly?: boolean; partial?: boolean | string }) {
   return <Show when={props.value != null} fallback={<span class="muted" aria-label="USD spend unavailable" data-tip="USD spend unavailable">—</span>}>
-    <Num m={{ value: props.value ?? null, basis: 'estimated', partial: props.partial ? 'Partial pricing' : undefined }} kind="money" />{props.hourly ? '/h' : ''}
+    <Num m={{ value: props.value ?? null, basis: 'estimated', partial: typeof props.partial === 'string' ? props.partial : props.partial ? 'Partial pricing' : undefined }} kind="money" />{props.hourly ? '/h' : ''}
   </Show>;
 }
 
 function SpendOutcomeSplit(props: { amounts: SpendOutcomeAmounts; label: string }) {
   const rows = () => [
-    { label: 'Delivered', value: props.amounts.delivered, partial: props.amounts.deliveredPartial },
-    { label: 'Not delivered', value: props.amounts.notDelivered, partial: props.amounts.notDeliveredPartial },
-    { label: 'In flight', value: props.amounts.inFlight, partial: props.amounts.inFlightPartial },
+    { label: 'Delivered', value: props.amounts.delivered, coverage: props.amounts.deliveredCoverage },
+    { label: 'Not delivered', value: props.amounts.notDelivered, coverage: props.amounts.notDeliveredCoverage },
+    { label: 'In flight', value: props.amounts.inFlight, coverage: props.amounts.inFlightCoverage },
   ];
   return <dl class="spend-outcomes" aria-label={props.label}>
-    <For each={rows()} keyed={row => row.label}>{row =>
-      <div><dt>{row().label}</dt><dd>
-        <SpendAmount value={row().value} partial={row().partial} />
-        <Show when={row().partial && row().value != null}><small class="muted">Partial</small></Show>
-      </dd></div>
-    }</For>
+    <For each={rows()} keyed={row => row.label}>{row => {
+      const coverage = () => {
+        const value = row().coverage;
+        return value ? `${value.priced.toLocaleString()} of ${value.total.toLocaleString()} executions fully priced` : undefined;
+      };
+      return <div><dt>{row().label}</dt><dd>
+        <SpendAmount value={row().value} partial={coverage()} />
+        <Show when={coverage()}>{label => <small class="muted">{label()}</small>}</Show>
+      </dd></div>;
+    }}</For>
   </dl>;
 }
 

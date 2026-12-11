@@ -520,8 +520,10 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 		byProfile.add(r.ProfileID, r)
 		byModel.add(r.Model, r)
 		byHost.add(r.HostID, r)
+		if bot := firstString(r.BotID, r.SpendBotID); bot != "" {
+			byBot.add(bot, r)
+		}
 		if r.BotID != "" {
-			byBot.add(r.BotID, r)
 			botRuns++
 			if r.State == "succeeded" && r.TokensInput > 0 && r.TokensOutput < th.smallRunOutputTokens {
 				smallN++
