@@ -1066,17 +1066,25 @@ func (q *Queries) ProblemReassignOwner(ctx context.Context, arg ProblemReassignO
 
 const problemRecentClosed = `-- name: ProblemRecentClosed :one
 SELECT id FROM problem WHERE cause = $1 AND state = 'closed' AND closed_at > $2::timestamptz
+ AND (NOT $3::bool OR project_id IS NOT DISTINCT FROM $4::text)
 ORDER BY closed_at DESC LIMIT 1 FOR UPDATE
 `
 
 type ProblemRecentClosedParams struct {
-	Cause string
-	Since pgtype.Timestamptz
+	Cause        string
+	Since        pgtype.Timestamptz
+	MatchProject bool
+	ProjectID    *string
 }
 
 // The newest closed row of cause closed after since: a returning cause reopens it.
 func (q *Queries) ProblemRecentClosed(ctx context.Context, arg ProblemRecentClosedParams) (string, error) {
-	row := q.db.QueryRow(ctx, problemRecentClosed, arg.Cause, arg.Since)
+	row := q.db.QueryRow(ctx, problemRecentClosed,
+		arg.Cause,
+		arg.Since,
+		arg.MatchProject,
+		arg.ProjectID,
+	)
 	var id string
 	err := row.Scan(&id)
 	return id, err

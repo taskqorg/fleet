@@ -125,6 +125,15 @@ func TestFleetPublisherWaitAndPlacementDefectRecovery(t *testing.T) {
 
 	const sharedHost, otherProject = "invented-shared", "invented-other-project"
 	sharedResource := "host:" + sharedHost
+	sharedCause := defectProblemCause(sharedResource, RefusalHostForge)
+	placementDefectPass(t, e, false, func(q *Request) {
+		if err := problemRaise(q, "placement-defect", Problem{Cause: sharedCause, Rule: "placement-defect", ProjectID: project, Text: "Invented closed Fleet refusal"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := problemClose(q, sharedCause); err != nil {
+			t.Fatal(err)
+		}
+	})
 	e.app.defectProducer.Observe(now, sharedResource, RefusalHostForge, "Invented Fleet refusal", project)
 	foreign := e.app.defectProducer.Observe(now.Add(PlacementDefectWindow), sharedResource, RefusalHostForge, "Invented other-project refusal", otherProject)
 	if foreign == nil {
@@ -139,6 +148,27 @@ func TestFleetPublisherWaitAndPlacementDefectRecovery(t *testing.T) {
 	e.app.defectProducer.MarkOpened(foreign.Cause, otherProject)
 	if !placementDefectOpen(t, e, foreign.Cause) || !slices.Equal(e.app.defectProducer.OpenedCauses(sharedResource), []string{foreign.Cause}) {
 		t.Fatal("Fleet App readiness cleared the other project's Problem or its pending observation")
+	}
+
+	const fleetRecoveryHost = "invented-fleet-recovery"
+	recoveryResource := "host:" + fleetRecoveryHost
+	recoveryCause := defectProblemCause(recoveryResource, RefusalHostForge)
+	placementDefectPass(t, e, false, func(q *Request) {
+		if err := problemRaise(q, "placement-defect", Problem{Cause: recoveryCause, Rule: "placement-defect", ProjectID: otherProject, Text: "Invented closed other-project refusal"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := problemClose(q, recoveryCause); err != nil {
+			t.Fatal(err)
+		}
+		if err := problemRaise(q, "placement-defect", Problem{Cause: recoveryCause, Rule: "placement-defect", ProjectID: project, Text: "Invented returning Fleet refusal"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	e.app.defectProducer.Observe(now, recoveryResource, RefusalHostForge, "Invented Fleet refusal", project)
+	e.app.defectProducer.MarkOpened(recoveryCause, project)
+	placementDefectPass(t, e, false, func(q *Request) { e.app.clearAppPublishingDefect(q, fleetRecoveryHost, project) })
+	if placementDefectOpen(t, e, recoveryCause) {
+		t.Fatal("Fleet App readiness did not clear Fleet's Problem after another project's Problem closed")
 	}
 }
 

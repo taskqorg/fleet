@@ -112,7 +112,10 @@ func problemRaiseID(q *Request, source string, p Problem) (string, error) {
 		}
 	}
 	since := tsOf(new(time.Now().Add(-problemReopenHours * time.Hour)))
-	id, err := q.db().ProblemRecentClosed(q.ctx(), db.ProblemRecentClosedParams{Cause: p.Cause, Since: since})
+	matchProject := source == "placement-defect" && strings.HasSuffix(p.Cause, ":"+string(RefusalHostForge))
+	id, err := q.db().ProblemRecentClosed(q.ctx(), db.ProblemRecentClosedParams{
+		Cause: p.Cause, Since: since, MatchProject: matchProject, ProjectID: optStr(p.ProjectID),
+	})
 	if err == nil {
 		if p.KeepClosed {
 			return id, nil

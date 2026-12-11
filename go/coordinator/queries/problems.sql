@@ -7,6 +7,7 @@ SELECT id, misses, project_id FROM problem WHERE cause = $1 AND state = 'open' F
 -- name: ProblemRecentClosed :one
 -- The newest closed row of cause closed after since: a returning cause reopens it.
 SELECT id FROM problem WHERE cause = @cause AND state = 'closed' AND closed_at > @since::timestamptz
+ AND (NOT @match_project::bool OR project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text)
 ORDER BY closed_at DESC LIMIT 1 FOR UPDATE;
 
 -- name: ProblemInsert :exec
