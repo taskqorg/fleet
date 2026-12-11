@@ -42,18 +42,25 @@ type registryEntry struct {
 	CredentialHome      string `json:"credentialHome"`
 }
 
-func readRegistry() (map[string]registryEntry, error) {
-	path := os.Getenv("FLEET_NATIVE_ACCOUNTS")
+func readNativeRegistryFile(path string) ([]byte, error) {
 	if path == "" {
 		return nil, errors.New("FLEET_NATIVE_ACCOUNTS required")
 	}
 	if err := private(path); err != nil {
 		return nil, err
 	}
-	if st, err := os.Stat(path); err != nil || owner(st) != os.Geteuid() {
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if owner(st) != os.Geteuid() {
 		return nil, errors.New("registry must be owned by executor user")
 	}
-	b, err := os.ReadFile(path)
+	return os.ReadFile(path)
+}
+
+func readRegistry() (map[string]registryEntry, error) {
+	b, err := readNativeRegistryFile(os.Getenv("FLEET_NATIVE_ACCOUNTS"))
 	if err != nil {
 		return nil, err
 	}

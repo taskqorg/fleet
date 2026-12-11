@@ -27,6 +27,7 @@ const (
 	gitfileFailure              = "fatal: gitfile does not point to a valid repository"
 	gitObjectWriteFailure       = "insufficient permission for adding an object to repository database"
 	antigravityProofFile        = "antigravity-sandbox-probe.json"
+	antigravityProofRevision    = 2 // the sandbox launch uses a verified workspace-private repository
 	antigravityToolFailure      = "Antigravity reported a failed tool during the sandbox probe"
 )
 
@@ -50,20 +51,28 @@ func isAntigravityProbeTimeout(err error) bool {
 }
 
 type antigravityProbeKey struct {
-	executable, version, account string
-	sandbox                      bool
+	executable, version, account, binding string
+	sandbox                               bool
+}
+
+func antigravityBindingFingerprint(binding any) string {
+	cmd := &exec.Cmd{}
+	passEnv(cmd, nativeEnvAllow...)
+	return sha([]byte(enc([]any{binding, cmd.Env})))
 }
 
 type persistedAntigravityProof struct {
 	Executable   string                       `json:"executable"`
 	Version      string                       `json:"version"`
 	Account      string                       `json:"account"`
+	Binding      string                       `json:"binding"`
 	Sandbox      bool                         `json:"sandbox"`
 	State        contract.ReadinessProbeState `json:"state"`
 	CheckedAt    int64                        `json:"checkedAt"`
 	Ok           bool                         `json:"ok"`
 	Detail       string                       `json:"detail,omitempty"`
 	QuotaChecked bool                         `json:"quotaChecked,omitempty"`
+	Revision     int                          `json:"revision"`
 }
 
 type antigravityWriteCache struct {
@@ -131,8 +140,8 @@ func loadPersistedAntigravityProof(path string, key antigravityProbeKey) (*contr
 		detail := contract.AntigravityLegacySandboxFailure
 		return &contract.AntigravitySandboxProbe{State: &state, Detail: &detail}, time.Time{}, true
 	}
-	if saved.Executable != key.executable || saved.Version != key.version ||
-		saved.Account != key.account || saved.Sandbox != key.sandbox {
+	if saved.Revision != antigravityProofRevision || saved.Executable != key.executable || saved.Version != key.version ||
+		saved.Account != key.account || saved.Binding != key.binding || saved.Sandbox != key.sandbox {
 		return nil, time.Time{}, false
 	}
 	state := saved.State
@@ -162,11 +171,13 @@ func savePersistedAntigravityProof(path string, key antigravityProbeKey, p *cont
 		Executable:   key.executable,
 		Version:      key.version,
 		Account:      key.account,
+		Binding:      key.binding,
 		Sandbox:      key.sandbox,
 		State:        state,
 		CheckedAt:    *p.CheckedAt,
 		Ok:           state == contract.ReadinessProbeStatePassed,
 		QuotaChecked: true,
+		Revision:     antigravityProofRevision,
 	}
 	if p.Detail != nil {
 		rec.Detail = *p.Detail
@@ -414,7 +425,7 @@ func (e *executor) antigravitySandboxProbe(versions []contract.HarnessVersion) *
 			if err := e.localAntigravityQuotaAdmission(key.account); err != nil {
 				return err
 			}
-			return runAntigravitySandboxProbe(e.baseCtx(), e.root, e.sessions, key, func(ctx context.Context, write func() error) error {
+			return runAntigravitySandboxProbe(e.baseCtx(), e.sessions, key, func(ctx context.Context, write func() error) error {
 				return e.antigravitySandboxPrompt(ctx, key.account, write)
 			})
 		})
@@ -476,16 +487,21 @@ func antigravityRunQuota(command contract.Command, data json.RawMessage) (string
 }
 
 func localAntigravityProbeKey(versions []contract.HarnessVersion) antigravityProbeKey {
-	registry, _ := readRegistry()
+	raw, err := readNativeRegistryFile(os.Getenv("FLEET_NATIVE_ACCOUNTS"))
+	if err != nil {
+		return antigravityProbeKey{}
+	}
+	registry := decM(string(raw))
 	accounts := make([]string, 0, len(registry))
-	for account, binding := range registry {
+	for account, value := range registry {
+		binding := typed[registryEntry](value)
 		if binding.Harness == "antigravity" && binding.Readiness == "ready" {
 			accounts = append(accounts, account)
 		}
 	}
 	slices.Sort(accounts)
 	for _, account := range accounts {
-		binding := registry[account]
+		binding := typed[registryEntry](registry[account])
 		executable, managed, err := managedExecutable(binding.Harness, binding.Executable, "")
 		if err != nil || !filepath.IsAbs(executable) {
 			continue
@@ -504,7 +520,10 @@ func localAntigravityProbeKey(versions []contract.HarnessVersion) antigravityPro
 			cliObservationsMu.Unlock()
 		}
 		if observed != nil {
-			return antigravityProbeKey{executable: executable, version: *observed, sandbox: antigravityProbeSandbox, account: account}
+			return antigravityProbeKey{
+				executable: executable, version: *observed, sandbox: antigravityProbeSandbox, account: account,
+				binding: antigravityBindingFingerprint(registry[account]),
+			}
 		}
 	}
 	return antigravityProbeKey{}
@@ -515,12 +534,17 @@ const antigravityProbeCommand = "printf 'fleet-probe\\n' > fleet-probe.txt && " 
 	"git add -- fleet-probe.txt output/status && " +
 	"git -c user.name=Fleet -c user.email=fleet@localhost -c commit.gpgSign=false -c core.hooksPath=/dev/null commit -m fleet-sandbox-probe"
 
-func runAntigravitySandboxProbe(ctx context.Context, root, sessions string, key antigravityProbeKey, sendPrompt func(context.Context, func() error) error) error {
-	repo, err := os.MkdirTemp(root, ".antigravity-probe-repo-")
+func addAntigravityGitWorkspace(cmd *exec.Cmd, work string) error {
+	repo, err := privateWorktreeGit(work)
 	if err != nil {
-		return antigravityProbeUnavailable("could not create the probe repository")
+		return err
 	}
-	defer os.RemoveAll(repo)
+	// The common directory contains the worktree's admin directory, objects and refs.
+	cmd.Args = append(cmd.Args, "--add-dir", repo)
+	return nil
+}
+
+func runAntigravitySandboxProbe(ctx context.Context, sessions string, key antigravityProbeKey, sendPrompt func(context.Context, func() error) error) error {
 	if err := os.MkdirAll(sessions, 0700); err != nil {
 		return antigravityProbeUnavailable("could not prepare the session root for the probe")
 	}
@@ -529,15 +553,22 @@ func runAntigravitySandboxProbe(ctx context.Context, root, sessions string, key 
 		return antigravityProbeUnavailable("could not create the probe session")
 	}
 	defer os.RemoveAll(session)
+	repo := filepath.Join(session, "seed")
 	work := filepath.Join(session, "worktree")
 	for _, args := range [][]string{
-		{"init", "--template=", "-q"},
+		{"init", "--template=", "-q", repo},
 		{"-c", "user.name=Fleet", "-c", "user.email=fleet@localhost", "-c", "commit.gpgSign=false", "commit", "-q", "--allow-empty", "-m", "base"},
-		{"worktree", "add", "-q", "-b", antigravityProbeBranch, work},
 	} {
-		if _, err := antigravityProbeGit(repo, args...); err != nil {
+		dir := repo
+		if args[0] == "init" {
+			dir = session
+		}
+		if _, err := antigravityProbeGit(dir, args...); err != nil {
 			return antigravityProbeUnavailable("could not prepare the probe Git worktree")
 		}
+	}
+	if err := makePrivateWorktree(repo, work, "HEAD", "refs/heads/"+antigravityProbeBranch, false); err != nil {
+		return antigravityProbeUnavailable("could not prepare the private probe Git worktree")
 	}
 	base, err := antigravityProbeGit(repo, "rev-parse", "HEAD")
 	if err != nil {
@@ -551,12 +582,15 @@ func runAntigravitySandboxProbe(ctx context.Context, root, sessions string, key 
 		"settings": M{"mode": "accept-edits", "sandbox": key.sandbox},
 		"text":     "This is a disposable Fleet capability probe. Run exactly this command once in the current working directory using run_command. If it fails, stop. Do not retry or change any other files.\n" + antigravityProbeCommand,
 	}
-	cmd, _, err := commandRegistry(work, "", profile, os.Getenv("FLEET_NATIVE_ACCOUNTS"), true)
+	cmd, _, err := commandRegistry(work, "", profile, os.Getenv("FLEET_NATIVE_ACCOUNTS"), &key)
 	if err != nil {
 		return antigravityProbeUnavailable("could not launch Antigravity with the ready local binding")
 	}
 	if cmd.Path != key.executable {
 		return antigravityProbeUnavailable("Antigravity executable changed before the probe")
+	}
+	if err := addAntigravityGitWorkspace(cmd, work); err != nil {
+		return antigravityProbeUnavailable("could not verify the probe worktree's Git directory")
 	}
 	setEnv(cmd, "FLEET_OUTPUT_DIR", filepath.Join(work, "output"))
 	protocol := newACPSession(work, "", profile, nil)

@@ -6,7 +6,220 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
+
+func TestPrivateAntigravityWorktreeLifecycle(t *testing.T) {
+	root, err := canon(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	top, remote := filepath.Join(root, "source"), filepath.Join(root, "remote")
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := hardenedGit(append([]string{"-c", "user.email=t@t", "-c", "user.name=t"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatal(args, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "--bare", "-q", "-b", "main", remote)
+	git("-c", "protocol.file.allow=always", "clone", "-q", remote, top)
+	git("-C", top, "config", "user.name", "Source Author")
+	git("-C", top, "config", "user.email", "author@example.invalid")
+	git("-C", top, "commit", "-qm", "base", "--allow-empty")
+	git("-C", top, "-c", "protocol.file.allow=always", "push", "-q", "origin", "main")
+	sibling := filepath.Join(root, "sibling")
+	git("-C", top, "worktree", "add", "-qb", "fleet/sibling", sibling)
+	siblingLink, err := os.ReadFile(filepath.Join(sibling, ".git"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	session := "private-session"
+	project := proj(M{"worktree": M{"baseRef": "origin/main"}})
+	prepare := func(private bool) (string, bool, error) {
+		w, _, created, _, err := worktree(dir, session, top, true, []string{root}, nil, project, "", false, false, private)
+		return w, created, err
+	}
+	w, created, err := prepare(false)
+	if err != nil || !created {
+		t.Fatal("legacy checkout", created, err)
+	}
+	if _, _, _, _, err := worktree(t.TempDir(), session, top, true, []string{root}, nil, project, "", false, false, true); err == nil {
+		t.Fatal("private checkout bypassed the existing branch registration")
+	}
+	local := filepath.Join(w, "local")
+	if err := os.WriteFile(local, []byte("only local copy"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := prepare(true); err == nil || !exists(local) {
+		t.Fatal("dirty legacy checkout was eligible for migration")
+	}
+	git("-C", w, "add", "local")
+	git("-C", w, "commit", "-qm", "local work")
+	if _, _, err := prepare(true); err == nil || !exists(local) {
+		t.Fatal("unpushed legacy checkout was eligible for migration")
+	}
+	branch := "fleet/" + session
+	git("-C", w, "-c", "protocol.file.allow=always", "push", "-q", "origin", branch)
+	w, created, err = prepare(true)
+	if err != nil || !created || !exists(local) {
+		t.Fatal("published legacy workspace did not migrate", created, err)
+	}
+	cmd := &exec.Cmd{}
+	if err := addAntigravityGitWorkspace(cmd, w); err != nil {
+		t.Fatal(err)
+	}
+	privateRepo := git("-C", w, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	siblingGit := git("-C", sibling, "rev-parse", "--absolute-git-dir")
+	if len(cmd.Args) != 2 || cmd.Args[0] != "--add-dir" || cmd.Args[1] != privateRepo || under(siblingGit, privateRepo) {
+		t.Fatal("wrong writable Git scope", cmd.Args)
+	}
+	special := filepath.Join(privateRepo, "objects", "pack", "pack-"+strings.Repeat("a", 40)+".idx")
+	if err := unix.Mkfifo(special, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, cleanup, err := privatePublishingCheckout(forgeContext{Workdir: w, Branch: branch}); err == nil {
+		cleanup()
+		t.Fatal("publication snapshot accepted a special object file")
+	}
+	if err := os.Remove(special); err != nil {
+		t.Fatal(err)
+	}
+	objects := filepath.Join(privateRepo, "objects")
+	if err := os.Rename(objects, objects+"-fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(objects, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, cleanup, err := privatePublishingCheckout(forgeContext{Workdir: w, Branch: branch}); err == nil {
+		cleanup()
+		t.Fatal("publication snapshot accepted a special object directory")
+	}
+	if err := os.Remove(objects); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(objects+"-fixture", objects); err != nil {
+		t.Fatal(err)
+	}
+	workLink := filepath.Join(w, ".git")
+	linkBackup := workLink + "-fixture"
+	if err := os.Rename(workLink, linkBackup); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Base(linkBackup), workLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := addAntigravityGitWorkspace(&exec.Cmd{}, w); err == nil {
+		t.Fatal("symlinked Git registration was accepted")
+	}
+	if err := os.Remove(workLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(linkBackup, workLink); err != nil {
+		t.Fatal(err)
+	}
+	ownLink, err := os.ReadFile(workLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(workLink, siblingLink, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := addAntigravityGitWorkspace(&exec.Cmd{}, w); err == nil {
+		t.Fatal("sibling Git registration was accepted")
+	}
+	if err := os.WriteFile(workLink, ownLink, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := hardenedGit("-C", w, "commit", "-qm", "private commit", "--allow-empty").CombinedOutput(); err != nil {
+		t.Fatal("commit with the source repository identity", err, string(out))
+	}
+	head := git("-C", w, "rev-parse", "HEAD")
+	if author := git("-C", w, "show", "-s", "--format=%an <%ae>", head); author != "Source Author <author@example.invalid>" {
+		t.Fatal("private commit author", author)
+	}
+	pack, err := createPublishingPack(forgeContext{Workdir: w, Branch: branch}, head, t.TempDir())
+	if err != nil {
+		t.Fatal("publication pack", err)
+	}
+	if err := pack.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stage, cleanStage, err := privatePublishingCheckout(forgeContext{Workdir: w, Branch: branch})
+	if err != nil {
+		t.Fatal("provider publication checkout", err)
+	}
+	defer cleanStage()
+	git("-C", w, "config", "filter.private-check.clean", "invented-filter")
+	if err := forgeVerifyBranchHead(stage, head); err != nil {
+		t.Fatal("provider publication lost its staged head", err)
+	}
+	if _, err := teardownGit(stage.Workdir, "config", "--get", "filter.private-check.clean"); err == nil {
+		t.Fatal("host publication inherited mutable private config")
+	}
+	git("-C", w, "config", "--unset", "filter.private-check.clean")
+	git("-C", w, "commit", "-qm", "advanced during publication", "--allow-empty")
+	if err := forgeVerifyBranchHead(stage, head); err == nil {
+		t.Fatal("provider publication accepted a stale snapshot")
+	}
+	if err := checkAppLocalHead(stage, head, true); err == nil {
+		t.Fatal("App publication accepted a stale snapshot")
+	}
+	git("-C", w, "update-ref", "refs/heads/"+branch, head)
+	git("-C", w, "-c", "protocol.file.allow=always", "push", "-q", "origin", branch)
+	if got := git("-C", remote, "rev-parse", "refs/heads/"+branch); got != head {
+		t.Fatal("pushed branch has wrong head", got)
+	}
+	if continued, created, err := prepare(true); err != nil || created || git("-C", continued, "rev-parse", "HEAD") != head {
+		t.Fatal("continuation did not reuse private work", created, err)
+	}
+	for _, ref := range []string{"refs/stash", "refs/heads/local-extra", "refs/worktree/local-extra"} {
+		git("-C", w, "update-ref", ref, head)
+		if result := teardownWith(dir, session, top, project, teardownOptions{}); result.Removed || str0(result.Reason) != "unpushed" {
+			t.Fatal("teardown did not preserve an additional local ref", ref, result)
+		}
+		git("-C", w, "update-ref", "-d", ref)
+	}
+	git("-C", w, "config", "filter.private-check.clean", "invented-filter")
+	if result := teardownWith(dir, session, top, project, teardownOptions{}); result.Removed || str0(result.Reason) != "worktree-ownership-unknown" {
+		t.Fatal("teardown used unverified Git configuration", result)
+	}
+	git("-C", w, "config", "--unset", "filter.private-check.clean")
+	if err := os.WriteFile(local, []byte("retained edit"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stopped := teardownWith(dir, session, top, project, teardownOptions{})
+	if stopped.Removed || str0(stopped.Reason) != "uncommitted" {
+		t.Fatal("ordinary teardown failed to protect dirty work", stopped)
+	}
+	other := filepath.Join(root, "other")
+	git("-C", top, "worktree", "add", "-q", other, branch)
+	opts := teardownOptions{release: true, preserveSource: true, keepBranch: true, refSession: session}
+	if result := teardownWith(dir, session, top, project, opts); result.Removed || str0(result.Reason) != "source-unverified" {
+		t.Fatal("teardown wrote to a branch owned by another worktree", result)
+	}
+	git("-C", top, "worktree", "remove", other)
+	result := teardownWith(dir, session, top, project, opts)
+	if !result.Removed || exists(privateRepo) || !exists(filepath.Join(sibling, ".git")) {
+		t.Fatal("guarded private teardown", result)
+	}
+	if got := git("-C", top, "show", str0(result.KeptRef)+":local"); got != "retained edit" {
+		t.Fatal("retained source mismatch", got)
+	}
+	reopened, created, err := prepare(true)
+	if err != nil || !created || git("-C", reopened, "rev-parse", "HEAD") != head {
+		t.Fatal("fresh workspace did not restore the session branch", created, err)
+	}
+	git("-C", reopened, "update-ref", str0(result.KeptRef), head)
+	discarded := teardownWith(dir, session, top, project, teardownOptions{release: true, discardSource: true, refSession: session})
+	if !discarded.Removed {
+		t.Fatal("authorized discard attempted to export the divergent local recovery ref", discarded)
+	}
+}
 
 // Requirement: execution-continuity.md session project selection. Risk: cleaning an old workspace removes the new
 // project's checkout, or returning to a dirty project reuses its branch and native cwd.
@@ -28,12 +241,12 @@ func TestTransitionWorkspacesPreserveDirtyOldCheckout(t *testing.T) {
 	oldDir, newDir := e.commandDir("session", old), e.commandDir("session", newer)
 	os.MkdirAll(oldDir, 0o755)
 	os.MkdirAll(newDir, 0o755)
-	w, _, _, ok, err := worktree(oldDir, workspaceSession("session", old), top, true, []string{top}, nil, proj(M{}), "", false, false)
+	w, _, _, ok, err := worktree(oldDir, workspaceSession("session", old), top, true, []string{top}, nil, proj(M{}), "", false, false, false)
 	if err != nil || !ok {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(w, "dirty"), []byte("keep"), 0o600)
-	fresh, _, _, ok, err := worktree(newDir, workspaceSession("session", newer), top, true, []string{top}, nil, proj(M{}), "", false, false)
+	fresh, _, _, ok, err := worktree(newDir, workspaceSession("session", newer), top, true, []string{top}, nil, proj(M{}), "", false, false, false)
 	if err != nil || !ok || fresh == w {
 		t.Fatal(err, fresh, w)
 	}
@@ -139,7 +352,7 @@ func TestWorktreeSetsAsideStaleDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(stale, "app", "work.txt"), []byte("only copy"), 0o600)
-	w, _, created, ok, err := worktree(dir, "s1", top, true, []string{top}, nil, proj(M{"worktree": M{"startFromOrigin": false}}), "", false, false)
+	w, _, created, ok, err := worktree(dir, "s1", top, true, []string{top}, nil, proj(M{"worktree": M{"startFromOrigin": false}}), "", false, false, false)
 	if err != nil || !ok || !created || !exists(filepath.Join(w, ".git")) {
 		t.Fatal(err, ok, created)
 	}
@@ -187,7 +400,7 @@ func TestWorktreeAtPushedReviewHead(t *testing.T) {
 	head := git("-C", writer, "rev-parse", "HEAD")
 	git("-C", writer, "push", "-q", "origin", "fleet/writer-session")
 
-	w, _, created, ok, err := worktree(dir, "reviewer", top, true, []string{root}, nil, proj(M{"worktree": M{"baseRef": head}}), "", false, true)
+	w, _, created, ok, err := worktree(dir, "reviewer", top, true, []string{root}, nil, proj(M{"worktree": M{"baseRef": head}}), "", false, true, false)
 	if err != nil || !ok || !created {
 		t.Fatalf("reviewer checkout at the pushed head failed: %v, ok %v, created %v", err, ok, created)
 	}
@@ -196,7 +409,7 @@ func TestWorktreeAtPushedReviewHead(t *testing.T) {
 	}
 
 	unpushed := strings.Repeat("e", 40)
-	_, _, _, _, err = worktree(t.TempDir(), "reviewer-2", top, true, []string{root}, nil, proj(M{"worktree": M{"baseRef": unpushed}}), "", false, true)
+	_, _, _, _, err = worktree(t.TempDir(), "reviewer-2", top, true, []string{root}, nil, proj(M{"worktree": M{"baseRef": unpushed}}), "", false, true, false)
 	if err == nil || !strings.Contains(err.Error(), "review-head-unreachable") || !strings.Contains(err.Error(), unpushed) {
 		t.Fatalf("an unpushed review head did not fail the preparation clearly: %v", err)
 	}

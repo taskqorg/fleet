@@ -69,6 +69,8 @@ type forgeContext struct {
 	openPublishingPack   func() (io.ReadCloser, error)
 	checkMergePermission func(contract.PublishingHostRecord) (contract.PublishingHostRecordReply, error)
 	mergeProbeDeadline   time.Time
+	privateWorkdir       string
+	privateHead          string
 	// prepare: the run preparation's context. Its deadline bounds the repository probe and its retry; its cancellation
 	// ends the retry pause and starts no new attempt. nil leaves the probe bounded by probeWait alone.
 	prepare context.Context
@@ -705,6 +707,9 @@ func validForgeStatusDescription(s string) bool {
 }
 
 func forgeVerifyBranchHead(ctx forgeContext, headSha string) error {
+	if err := checkLivePrivatePublishingHead(ctx); err != nil {
+		return err
+	}
 	current, err := boundedOutput(forgeCommand(ctx, "git", "symbolic-ref", "--short", "HEAD"), probeWait)
 	if err != nil || strings.TrimSpace(string(current)) != ctx.Branch {
 		return errors.New("execution branch changed")
@@ -1915,6 +1920,11 @@ func executeRepublishDraft(ctx forgeContext, args publishingArgs) (M, error) {
 }
 
 func executePublishingAction(ctx forgeContext, action string, args publishingArgs) (M, error) {
+	ctx, cleanup, err := privatePublishingCheckout(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
 	if ref, ok := ctx.resolvedRef(); ok && projectpublisher.Required(ref) {
 		return appPublishing(ctx, ref, action, args)
 	}

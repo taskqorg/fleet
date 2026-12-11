@@ -337,8 +337,15 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	}
 	explicitCheckout := sp.WorkingDirectory != nil && *sp.WorkingDirectory != ""
 	repo, hasRepo := repoPath(sp.WorkingDirectory, project, e.host)
+	antigravityConfig := cfg
+	if !hasCfg {
+		antigravityConfig = p
+	}
+	privateGit := name == "antigravity" && !jIsTrue(p, "readOnly") &&
+		jAt(antigravityConfig, "settings", "mode") == "accept-edits" && jIsTrue(antigravityConfig, "settings", "sandbox")
 	checkoutTop := ""
-	w, top, created, hasW, err := worktree(dir, workspaceSession(session, key), repo, hasRepo, projectRootsFor(project, e.host), e.forbidden(), project, e.host, explicitCheckout, sp.Branch != nil && !*sp.Branch)
+	gitCheckout := ""
+	w, top, created, hasW, err := worktree(dir, workspaceSession(session, key), repo, hasRepo, projectRootsFor(project, e.host), e.forbidden(), project, e.host, explicitCheckout, sp.Branch != nil && !*sp.Branch, privateGit)
 	if err != nil {
 		return fail(1, err.Error())
 	}
@@ -348,6 +355,16 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	}
 	if hasW {
 		checkoutTop = top
+		gitCheckout = top
+		if privateGitPathExists(dir) {
+			if err := verifyPrivateGitSource(w, top); err != nil {
+				return fail(1, err.Error())
+			}
+			gitCheckout, err = privateWorktreeGit(w)
+			if err != nil {
+				return fail(1, err.Error())
+			}
+		}
 		if created && project.Scripts != nil && project.Scripts.Setup != nil && str0(sp.Setup) != "skip" {
 			r := projectScript("setup", *project.Scripts.Setup, top, w, session)
 			failSeq = 2
@@ -363,6 +380,11 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	work := dir
 	if hasW {
 		work = w
+	}
+	if privateGit && hasW {
+		if err := addAntigravityGitWorkspace(cmd, work); err != nil {
+			return fail(1, "could not verify the Antigravity worktree's Git directory")
+		}
 	}
 	// Output collected when the run ends, and the folder artifact_get downloads into.
 	outputDir, inputDir := filepath.Join(work, "output"), filepath.Join(dir, "input")
@@ -672,7 +694,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 	// gitNetwork: Codex's sandbox network on and the checkout's common .git writable; code mode's sh gets the same.
 	var gitRoots []any
 	if name == "codex" && sp.GitNetwork != nil && *sp.GitNetwork && checkoutTop != "" {
-		if gitRoots, err = nativeGitRoots(checkoutTop, work); err != nil {
+		if gitRoots, err = nativeGitRoots(gitCheckout, work); err != nil {
 			return fail(1, err.Error())
 		}
 	}
@@ -693,7 +715,7 @@ func (e *executor) start(c contract.Command, cid, execution, session string, p M
 		if jAt(auth.shell, "sandbox") == true && checkoutTop != "" {
 			roots := gitRoots
 			if roots == nil {
-				roots, _ = nativeGitRoots(checkoutTop, work) // on a failure no extra read: sh lacks Git, nothing more
+				roots, _ = nativeGitRoots(gitCheckout, work) // on a failure no extra read: sh lacks Git, nothing more
 			}
 			auth.shell["read"] = append(jArr(auth.shell, "read"), roots...)
 		}
