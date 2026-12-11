@@ -275,11 +275,16 @@ func TestRegisterOmittedInstalledVisualCheck(t *testing.T) {
 			sql(`UPDATE execution SET data=jsonb_set(data #- '{report,liveCheckGap}','{report,outcome}','"succeeded"') WHERE id=$1`, receipt.ExecutionId)
 			write(t, func(q *Request) error { return checkEvidence(q, true) })
 			if scenario == "time-bound brief" {
-				// A matching confirmed check after installation permits a human offer.
+				// A matching confirmed check after installation records Delivered state for optional human acceptance (not an open question).
 				write(t, func(q *Request) error { return wakeTask(q, task.Id) })
 				runLifecycleWake(t, e, "task:"+task.Id, time.Now().Add(time.Second))
-				assertOpenOffers(1)
-				t.Log("incomplete observation: zero offers, stale automatic offer withdrawn with audit; eligible keyed observation: one human offer")
+				assertOpenOffers(0)
+				var delivered contract.TaskDetail
+				e.opInto(t, "task_get", doc{"taskId": task.Id}, e.ownerHeaders(), &delivered)
+				if delivered.Delivered == nil {
+					t.Fatalf("eligible keyed observation did not record delivered state: state=%s", delivered.State)
+				}
+				t.Log("incomplete observation: zero offers, stale automatic offer withdrawn with audit; eligible keyed observation: delivered state recorded without open question")
 				return
 			}
 			sql(`UPDATE execution SET data=data||jsonb_build_object('report',jsonb_build_object(
