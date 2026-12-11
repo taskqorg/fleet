@@ -74,8 +74,13 @@ func (t *dbPoolTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _
 func (t *dbPoolTracer) TraceAcquireEnd(ctx context.Context, pool *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
 	checkout := ctx.Value(dbCheckoutKey{}).(dbCheckout)
 	defer checkout.cancel()
-	if t.name == "read" && data.Err == nil && data.Conn != nil {
+	if data.Err == nil && data.Conn != nil {
 		operation, _ := ctx.Value(dbPoolOperationKey{}).(string)
+		if t.name == "write" {
+			if label := writeOperation(ctx); label != "unknown" {
+				operation = label
+			}
+		}
 		if operation == "" {
 			operation = "unknown"
 		}
@@ -98,9 +103,7 @@ func (t *dbPoolTracer) TraceAcquireEnd(ctx context.Context, pool *pgxpool.Pool, 
 	span.Set("fleet.pool", t.name)
 	slots := strconv.Itoa(int(stats.MaxConns()))
 	span.Set("fleet.pool.slots", slots)
-	if t.name == "read" {
-		t.recordHolders(span)
-	}
+	t.recordHolders(span)
 	span.End(errDBPoolExhausted)
 
 	now := time.Now()
@@ -111,11 +114,9 @@ func (t *dbPoolTracer) TraceAcquireEnd(ctx context.Context, pool *pgxpool.Pool, 
 }
 
 func (t *dbPoolTracer) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseData) {
-	if t.name == "read" {
-		t.mu.Lock()
-		delete(t.holders, data.Conn)
-		t.mu.Unlock()
-	}
+	t.mu.Lock()
+	delete(t.holders, data.Conn)
+	t.mu.Unlock()
 }
 
 func (t *dbPoolTracer) recordHolders(span *obs.Span) {
