@@ -979,6 +979,7 @@ func init() {
 		"decisionUnsealed":           {"Pictures taken by the designer", "Картинки снял дизайнер"},
 		"decisionAcceptDraft":        {"Accept draft", "Принять черновик"},
 		"decisionSamePictures":       {"Same pictures as %s (changes requested)", "Те же изображения, что в %s (запрошена доработка)"},
+		"decisionRecorded":           {"decision recorded", "решение записано"},
 		"decisionNoNote":             {"no note", "без комментария"},
 		"decisionDraftRework":        {"Request changes", "Запросить доработку"},
 		"effectDraftRework":          {"Keep implementation waiting for a revised draft.", "Реализация будет ждать обновлённого черновика."},

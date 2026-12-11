@@ -256,7 +256,11 @@ func telegramCloseCard(q *Request, spec *telegramCardSpec, x db.TelegramQuestion
 		if receipt.ReworkNote != "" {
 			note = "“" + clip(receipt.ReworkNote, 300) + "”"
 		}
-		spec.Answer.Receipt = " · " + note + " · " + answerDelivery(receipt)
+		delivery := answerDelivery(receipt)
+		if delivery == "decision recorded" {
+			delivery = say(spec.Language, "decisionRecorded", "")
+		}
+		spec.Answer.Receipt = " · " + note + " · " + delivery
 	}
 	return nil
 }

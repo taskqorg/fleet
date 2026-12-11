@@ -630,7 +630,7 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 		return "", time.Time{}, err
 	}
 	lease := expiredRecoveryLease(now, t, recovery, latest)
-	if reply && (active || lease.IsZero()) {
+	if reply && active {
 		return "pending owner answer", now.Add(5 * time.Second), nil
 	}
 	if active {
@@ -661,11 +661,11 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 			return "", time.Time{}, err
 		}
 		if taskDeliveryInstalled(pr) {
-			if reply {
-				return "pending owner answer", now.Add(5 * time.Second), nil
-			}
 			return decideDeliveredTask(q, now, t, e, proof, pr, latest, bindingFailure)
 		}
+	}
+	if reply && lease.IsZero() {
+		return "pending owner answer", now.Add(5 * time.Second), nil
 	}
 	const idlePR = "The linked pull request is open without observed delivery progress. Inspect its review and delivery status."
 	const pendingReply = "A retained answer still needs reconciliation."

@@ -1406,7 +1406,7 @@ func wakeRetainedTaskDelivery(q *Request, id string) error {
 	if err != nil || t.State != db.TaskStateWaiting || t.HeldBy != nil || t.AcceptedAt != nil {
 		return err
 	}
-	pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
+	pending, err := q.db().TaskPendingWork(q.ctx(), db.TaskPendingWorkParams{TaskID: &id})
 	if err != nil || pending {
 		return err
 	}
@@ -1739,6 +1739,9 @@ func reconcileDeliveryCheck(q *Request, now time.Time, t db.Task, e *agentExecut
 	if len(attempts) == 1 && e != nil && e.Report != nil && e.Report.Outcome == "failed" && !reportedDeliveryGap(e, key) {
 		return recover("The delivery verification reported a failure without an affirmative live check or a recorded evidence gap.")
 	}
+	if reply, err := q.db().TaskWakePendingReply(q.ctx(), db.TaskWakePendingReplyParams{TaskID: &t.ID, SessionID: sessionID}); err != nil || reply {
+		return "pending owner answer", now.Add(5 * time.Second), err
+	}
 	deadline := windowEnd
 	if installed {
 		if attemptDeadline := now.Add(deliveryCheckWindow); attemptDeadline.Before(deadline) {
@@ -1908,7 +1911,7 @@ func earlierDeliveryOffer(q *Request, t db.Task, pr deliveryMergedPR) (bool, err
 			data.Delivery != nil && !sameDeliveryRef(data.Delivery, &pr) {
 			return false, fail(409, "The selected delivery no longer matches the verified result")
 		}
-		pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID)
+		pending, err := q.db().TaskPendingWork(q.ctx(), db.TaskPendingWorkParams{TaskID: &t.ID})
 		if err != nil {
 			return false, err
 		}
@@ -1954,7 +1957,8 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 		_, err := settleTask(q, taskID, "")
 		return true, err
 	}
-	pending, err := q.db().TaskHasPendingWork(q.ctx(), &taskID)
+	// Installed evidence can settle the task while a reply wake is still being reconciled.
+	pending, err := q.db().TaskPendingWork(q.ctx(), db.TaskPendingWorkParams{TaskID: &taskID})
 	if err != nil {
 		return false, err
 	}
