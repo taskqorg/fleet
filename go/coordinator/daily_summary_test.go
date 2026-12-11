@@ -511,11 +511,21 @@ func TestDailySummaryRecoveryAndCheckoutFailOpen(t *testing.T) {
 		t.Fatalf("expected preserved Tuesday slot due at Wednesday 08:00, got %v", dueIDs)
 	}
 
-	// 6. Narrow delivery window (quiet hours 09:01-09:00) is never overshot: deferring at 08:59 schedules 09:00 exact.
+	// 6. Narrow delivery window (quiet hours 09:01-09:00) is never overshot, including across DST spring-forward.
 	narrowQH := &contract.TelegramQuietHours{Start: "09:01", End: "09:00", Timezone: "UTC"}
 	wed0859 := time.Date(2026, 12, 9, 8, 59, 0, 0, time.UTC)
 	wed0900 := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
 	if got := telegramQuietNextCheck(narrowQH, wed0859); !got.Equal(wed0900) {
 		t.Fatalf("telegramQuietNextCheck(09:01-09:00, 08:59) = %v, want %v", got, wed0900)
+	}
+	nyLoc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatalf("LoadLocation America/New_York: %v", err)
+	}
+	dstQH := &contract.TelegramQuietHours{Start: "03:01", End: "02:00", Timezone: "America/New_York"}
+	dstBefore := time.Date(2026, 3, 8, 1, 59, 0, 0, nyLoc) // 06:59 UTC (EST)
+	dstOpen := time.Date(2026, 3, 8, 3, 0, 0, 0, nyLoc)    // 07:00 UTC (EDT)
+	if got := telegramQuietNextCheck(dstQH, dstBefore); !got.Equal(dstOpen) {
+		t.Fatalf("telegramQuietNextCheck(DST 03:01-02:00, 01:59 EST) = %v, want %v", got, dstOpen)
 	}
 }

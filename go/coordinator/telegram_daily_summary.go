@@ -37,30 +37,20 @@ var telegramDocumentCall = func(ctx context.Context, a *App, caption contract.Te
 	return telegramUnwrapUpload(line)
 }
 
-// telegramQuietNextCheck returns the next time to re-check a quiet-hours deferred daily summary:
-// min(now+5m, next quiet-hours end) so narrow delivery windows (e.g. 09:01-09:00) are never overshot
-// while still noticing early quiet-hours cancellation within 5 minutes.
+// telegramQuietNextCheck returns the earliest minute boundary in (now, now+5m] where telegramQuiet
+// becomes false (using real elapsed minutes so DST transitions cannot overshoot a narrow delivery
+// window), or now+5m if quiet hours remain active throughout.
 func telegramQuietNextCheck(h *contract.TelegramQuietHours, now time.Time) time.Time {
 	fallback := now.Add(5 * time.Minute)
 	if h == nil {
 		return fallback
 	}
-	loc, err := time.LoadLocation(h.Timezone)
-	if err != nil {
-		return fallback
-	}
-	endMin := telegramClock(h.End)
-	if endMin < 0 {
-		return fallback
-	}
-	local := now.In(loc)
-	endHour, endM := endMin/60, endMin%60
-	end := time.Date(local.Year(), local.Month(), local.Day(), endHour, endM, 0, 0, loc)
-	if !end.After(now) {
-		end = time.Date(local.Year(), local.Month(), local.Day()+1, endHour, endM, 0, 0, loc)
-	}
-	if end.Before(fallback) {
-		return end
+	base := now.Truncate(time.Minute)
+	for i := 1; i <= 5; i++ {
+		t := base.Add(time.Duration(i) * time.Minute)
+		if !telegramQuiet(h, t) {
+			return t
+		}
 	}
 	return fallback
 }
