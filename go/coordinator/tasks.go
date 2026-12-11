@@ -1015,6 +1015,12 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		if err != nil && (!errors.As(err, &conflict) || conflict.Code != 409) {
 			return false, err
 		}
+		if errors.Is(err, errUnconfiguredObservation) && deref(question.AskedBy) == deliveryActor {
+			if err := withdrawLifecycleDecision(q, question.ID, task.ProjectID, awaitingObservationPolicy); err != nil {
+				return false, err
+			}
+			continue
+		}
 		if errors.Is(err, errRetainedResultReconciliation) &&
 			!data.EarlierResult && len(data.ArtifactIds) == 0 && selected.id == deref(question.ExecutionID) {
 			// Existing empty cards stay visible. The answer path rechecks eligibility.
