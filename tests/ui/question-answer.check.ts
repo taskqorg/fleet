@@ -28,7 +28,7 @@ try {
       const prompt = 'Fixture decision: ' + method;
       const options = method === 'option' ? ['Yes', 'Later'] : undefined;
       const id = seed.question({ kind: 'operator_decision', text: prompt, options });
-      seed.sql(`UPDATE question SET addressed_to=${lit(OWNER)} WHERE id=${lit(id)}`);
+      seed.sql(`UPDATE question SET class='owner_decision', addressed_to=${lit(OWNER)} WHERE id=${lit(id)}`);
       const url = origin + '/questions/' + id;
       await page.goto(url);
       const card = page.locator('[data-ui=question-card]').filter({ hasText: prompt });

@@ -471,6 +471,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
                 <DecisionBlock
                   question={authority()?.title ?? q().text}
                   questionId={q().id}
+                  draftKey={'question:' + q().id}
                   artifactIds={q().artifactIds}
                   askedBy={actor(q().askedBy) || q().kind}
                   addressedTo="you"

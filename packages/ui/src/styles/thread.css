@@ -102,6 +102,7 @@
   .answers input { flex: 1 1 var(--size-search); min-width: 0; height: var(--size-control); padding: 0 var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
   .decision.answered { display: flex; align-items: center; gap: var(--space-2); background: var(--surface); border-left: 3px solid var(--success-fg); padding: var(--space-3) var(--space-4); color: var(--fg-muted); }
   .decision.answered b { color: var(--success-fg); }
+  .decision-answer-text { white-space: pre-wrap; overflow-wrap: anywhere; }
   .th-q .decision, .conversation .decision { margin: 0; background: transparent; padding: var(--space-2) var(--space-3); }
   .th-q .decision.thread-answer { display: grid; background: transparent; border: 0; border-inline-start: 2px solid var(--line); gap: var(--space-2); }
   .th-q .thread-answer .dq { color: var(--fg); }

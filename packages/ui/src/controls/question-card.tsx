@@ -158,7 +158,7 @@ export function QuestionCard(p: {
                 onInput={e => setSecret(e.currentTarget.value)}
                 onKeyDown={e => { if (isSubmitEnter(e)) { e.preventDefault(); addKey(); } }}
               />
-              <Button label="Add key" icon="shield" kind="primary" busy={p.answering === 'key added'} disabledReason={secret().trim() ? undefined : 'Paste the key first'} onClick={addKey} />
+              <Button label="Add key" icon="shield" kind="primary" busy={p.answering === 'key added'} disabledReason={p.answering ? 'Sending the answer' : secret().trim() ? undefined : 'Paste the key first'} onClick={addKey} />
             </div>
           </Show>
           <Show when={!p.readOnly && !danger() && !p.onSecret && p.allowTyped !== false}>

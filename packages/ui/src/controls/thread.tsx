@@ -9,6 +9,7 @@ import { createWindow, ListEnd } from '../infinite.tsx';
 import { parse, renderBlocks, type TextHook } from '../markdown.tsx';
 import { author, clipMessage, writeClip } from '../clip.ts';
 import { isSubmitEnter } from '../keys.ts';
+import { createDraft } from '../drafts.ts';
 import tokens from '../../tokens.json';
 import { Icon, Button, StateBadge, StageChip, Num, CostFigures, Ago, AgeChip, HarnessMark, Empty, ErrorBanner, copyText, SearchBox, ProblemRow } from './primitives.tsx';
 import { EntityCode, linkCodes, openResultImage, QuestionImages, useReferencedCode } from './overlays.tsx';
@@ -26,7 +27,7 @@ const ROW = parseInt(tokens.size.row);
 
 type DecisionProps = {
   question: string; askedBy: string; addressedTo: string; since: number; now: number; waits?: JSX.Element;
-  questionId?: string; artifactIds?: unknown;
+  questionId?: string; artifactIds?: unknown; draftKey?: string;
   context?: JSX.Element; feedback?: JSX.Element; timeInRow?: boolean; technicalAnswer?: boolean; options: { label: string; kbd?: string; primary?: boolean }[];
   answered?: { by: string; answer: string; at: number; delivered: boolean } & AnswerReceipt;
   /** The chosen label while its answer is on the way: that button is busy, the others wait. */
@@ -40,13 +41,15 @@ type DecisionProps = {
   onSecret?: (value: string) => Promise<unknown>;
 };
 export function DecisionBlock(p: DecisionProps) {
-  const [text, setText] = createSignal('');
+  const [text, setText, clearText] = createDraft(() => p.draftKey);
+  const [keyValue, setKeyValue] = createSignal('');
   const [failed, setFailed] = createSignal<string | null>(null);
   const [fromField, setFromField] = createSignal(false);
   let block: HTMLDivElement | undefined;
   let receipt: HTMLDivElement | undefined;
   let submittedFromBlock = false;
   createEffect(() => p.answered, answer => {
+    if (answer) clearText();
     if (answer && submittedFromBlock) queueMicrotask(() => {
       if (document.activeElement === document.body) receipt?.focus({ preventScroll: true });
       submittedFromBlock = false;
@@ -62,10 +65,10 @@ export function DecisionBlock(p: DecisionProps) {
   };
   // The field clears once the key is stored; a refusal shows its reason, never the value.
   const secret = () => {
-    const v = text().trim();
-    if (!v || !p.onSecret) return;
+    const v = keyValue().trim();
+    if (!v || !p.onSecret || p.answering || p.readOnly) return;
     setFailed(null);
-    p.onSecret(v).then(() => setText(''), e => setFailed(String((e as Error | null)?.message ?? e)));
+    p.onSecret(v).then(() => setKeyValue(''), e => setFailed(String((e as Error | null)?.message ?? e)));
   };
   return (
     <Show
@@ -111,13 +114,14 @@ export function DecisionBlock(p: DecisionProps) {
                 type="password"
                 autocomplete="off"
                 spellcheck="false"
-                value={text()}
+                value={keyValue()}
+                disabled={!!p.answering}
                 placeholder="Paste key"
                 aria-label="Key value"
-                onInput={e => setText(e.currentTarget.value)}
+                onInput={e => setKeyValue(e.currentTarget.value)}
                 onKeyDown={e => { if (isSubmitEnter(e)) { e.preventDefault(); secret(); } }}
               />
-              <Button label="Add key" icon="shield" kind="primary" disabledReason={text().trim() ? undefined : 'paste the key first'} onClick={secret} />
+              <Button label="Add key" icon="shield" kind="primary" busy={p.answering === 'key added'} disabledReason={p.answering ? 'Sending the answer' : keyValue().trim() ? undefined : 'Paste the key first'} onClick={secret} />
             </Show>
           </div></Show>
           <span class="qcard-announcement" role="status">{p.answering ? 'Sending…' : ''}</span>
@@ -132,7 +136,7 @@ export function DecisionBlock(p: DecisionProps) {
           fallback={
             <div ref={receipt} class="decision answered" data-ui="decision-block" role="status" tabindex={-1}>
               <Icon name={a.delivered ? 'check-check' : 'history'} />
-              <span>{linkCodes(p.question, 0)} · <strong>Answered</strong> · {a.answer} · {a.by}<Show when={Number.isFinite(a.at)}> · <time class="when" datetime={new Date(a.at).toISOString()} data-tip={exact(a.at)}>{utcClock(a.at)}</time></Show>{a.answerDelivery ? answerReceiptText(a) : a.delivered ? '' : ' · delivery pending'}</span>
+              <span>{linkCodes(p.question, 0)} · <strong>Answered</strong> · <span class="decision-answer-text">{a.answer}</span> · {a.by}<Show when={Number.isFinite(a.at)}> · <time class="when" datetime={new Date(a.at).toISOString()} data-tip={exact(a.at)}>{utcClock(a.at)}</time></Show>{a.answerDelivery ? answerReceiptText(a) : a.delivered ? '' : ' · delivery pending'}</span>
             </div>
           }
         >
