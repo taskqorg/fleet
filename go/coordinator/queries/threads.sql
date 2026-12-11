@@ -156,16 +156,21 @@ SELECT execution_id, coalesce(markdown, '')::text AS markdown, delta_of FROM (
 -- name: ThreadTotal :one
 -- The blocks of executions @ids, without the execution starts and open streams: messages, event blocks, questions and
 -- the result block of each ended execution with stored artifacts or a linked publishing observation.
+-- Materialize the filtered observations so a nested loop under RLS cannot scan the audit log once per execution.
+WITH publishing AS MATERIALIZED (
+ SELECT p.project_id, p.value->>'sourceExecutionId' AS execution_id
+ FROM audit_log p
+ WHERE split_part(p.target, ':', 1)='publishing' AND p.value->>'sourceExecutionId'=ANY(@ids::text[])
+   AND jsonb_typeof(p.value->'number')='number' AND p.value->'number' > '0'::jsonb
+   AND coalesce(p.value->>'error','')=''
+)
 SELECT ((SELECT count(*) FROM message WHERE execution_id = ANY (@ids::text[]))
  +(SELECT coalesce(sum(jsonb_array_length(coalesce(payload->'data'->'fleetNormalized'->'blocks','[]'::jsonb))),0) FROM event WHERE NOT delta AND execution_id = ANY (@ids::text[]))
  +(SELECT count(*) FROM question WHERE execution_id = ANY (@ids::text[]))
  +(SELECT count(*) FROM event v WHERE NOT v.delta AND v.type='execution.ended' AND v.execution_id = ANY (@ids::text[])
    AND (EXISTS (SELECT 1 FROM artifact a WHERE a.execution_id=v.execution_id AND a.state='stored')
-     OR EXISTS (SELECT 1 FROM execution e JOIN audit_log p ON p.project_id=e.project_id
-       WHERE e.id=v.execution_id AND split_part(p.target, ':', 1)='publishing'
-         AND p.value->>'sourceExecutionId'=e.id
-         AND jsonb_typeof(p.value->'number')='number' AND p.value->'number' > '0'::jsonb
-         AND coalesce(p.value->>'error','')=''))))::bigint AS n;
+     OR v.execution_id IN (
+       SELECT e.id FROM execution e JOIN publishing p ON p.execution_id=e.id AND p.project_id=e.project_id))))::bigint AS n;
 
 -- name: ThreadOpenStreams :many
 -- The streams executions @ids opened (their first delta).
