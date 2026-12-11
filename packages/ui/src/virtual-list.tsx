@@ -34,7 +34,7 @@ export type VirtualListProps<T> = ({
   rowClass?: (item: T) => string;
   /** Extra attributes and handlers for an item's row element (drag to reorder, reorder.tsx). */
   rowProps?: (item: T) => Record<string, unknown> | undefined;
-  /** Right click (or long press) on a row: the page opens its row menu (ContextMenu) at the pointer. */
+  /** Open the row menu at the pointer or focused row. */
   onRowMenu?: (item: T, at: { x: number; y: number }) => void;
   /** Infinite scroll (OR-11): called once per list length when the last rows come into view. */
   onEnd?: () => void;
@@ -367,6 +367,14 @@ export function VirtualList<T>(props: VirtualListProps<T>) {
                   {...(props.rowProps && item() !== undefined ? props.rowProps(item()!) : {})}
                   class={['vl-row', { dyn: !!props.dynamic }, props.rowClass && item() !== undefined ? props.rowClass(item()!) : '']}
                   style={{ transform: `translateY(${vi().start}px)`, height: props.dynamic ? undefined : `${rowHeight()}px` }}
+                  onKeyDown={e => {
+                    if (e.defaultPrevented || !props.onRowMenu || !(e.key === 'ContextMenu' || e.key === 'F10' && e.shiftKey)) return;
+                    const it = item();
+                    if (it === undefined) return;
+                    e.preventDefault();
+                    const row = e.currentTarget.getBoundingClientRect();
+                    props.onRowMenu(it, { x: row.left, y: row.bottom });
+                  }}
                   onContextMenu={e => {
                     if (!props.onRowMenu) return;
                     const it = item();

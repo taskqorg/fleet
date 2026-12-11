@@ -451,7 +451,6 @@ export function ListPagePanel<R extends ListRow, F extends Family, G extends str
                   if (e.altKey || e.ctrlKey || e.metaKey) return;
                   if (e.key === 'p') { e.preventDefault(); g.pins.toggle(row().id); }
                   else if (e.key === 'x') { e.preventDefault(); g.select(row()); }
-                  // The Menu key and Shift+F10 fire contextmenu on the row: onRowMenu opens the menu.
                 }}>{p.title(row())}</a><EntityCode code={row().code} id={row().id} kind={g.entity} form="code" /></span>
               <span class="rz">{p.facts(row)}</span>
               <Show when={p.after}>{after => after()(row)}</Show>
