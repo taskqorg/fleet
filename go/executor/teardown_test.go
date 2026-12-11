@@ -107,7 +107,14 @@ func TestPrivateAntigravityWorktreeLifecycle(t *testing.T) {
 	if stopped.Removed || str0(stopped.Reason) != "uncommitted" {
 		t.Fatal("ordinary teardown failed to protect dirty work", stopped)
 	}
-	result := teardownWith(dir, session, top, project, teardownOptions{release: true, preserveSource: true, keepBranch: true, refSession: session})
+	other := filepath.Join(root, "other")
+	git("-C", top, "worktree", "add", "-q", other, branch)
+	opts := teardownOptions{release: true, preserveSource: true, keepBranch: true, refSession: session}
+	if result := teardownWith(dir, session, top, project, opts); result.Removed || str0(result.Reason) != "source-unverified" {
+		t.Fatal("teardown wrote to a branch owned by another worktree", result)
+	}
+	git("-C", top, "worktree", "remove", other)
+	result := teardownWith(dir, session, top, project, opts)
 	if !result.Removed || exists(privateRepo) || !exists(filepath.Join(sibling, ".git")) {
 		t.Fatal("guarded private teardown", result)
 	}

@@ -183,6 +183,11 @@ func retainPrivateGitRef(dst, source, ref string) error {
 	if strings.Trim(old, "0") != "" && hardenedGit("-C", dst, "merge-base", "--is-ancestor", old, head).Run() != nil {
 		return errors.New("private Git recovery ref diverged")
 	}
+	if strings.HasPrefix(ref, "refs/heads/") {
+		if err := worktreeRegistrationBlock(dst, "", ref, ""); err != nil {
+			return err
+		}
+	}
 	if _, err = teardownGit(dst, "update-ref", "--no-deref", ref, head, old); err != nil {
 		return err
 	}

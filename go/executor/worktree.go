@@ -854,7 +854,10 @@ func teardownWithOutcome(dir, session, top string, project contract.ProjectConte
 			return out, contract.InventoryOutcomeWorktreeRemoveFailed
 		}
 		if !detached && deleteBranch && !opt.keepBranch {
-			out.BranchDeleted = new(true)
+			ref := "refs/heads/" + contract.SessionBranch(project, session)
+			_, err := teardownGit(top, "show-ref", "--verify", "--quiet", ref)
+			var missing *exec.ExitError
+			out.BranchDeleted = new(errors.As(err, &missing) && missing.ExitCode() == 1)
 		}
 		return out, contract.InventoryOutcomeRemoved
 	}
