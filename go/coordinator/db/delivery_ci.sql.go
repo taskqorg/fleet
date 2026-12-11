@@ -255,6 +255,49 @@ func (q *Queries) DeliveryCompletionReceipt(ctx context.Context, executionID str
 	return i, err
 }
 
+const deliveryQuestionPublication = `-- name: DeliveryQuestionPublication :one
+SELECT lower(a.value->>'state')::text AS state, coalesce(a.value->>'headSha', '')::text AS head, a.at
+FROM execution e JOIN audit_log a ON a.value->>'sourceExecutionId' = e.id AND a.project_id = e.project_id
+WHERE e.task_id = $1::text AND e.project_id = $2::text
+ AND e.kind = 'agent_run' AND e.tombstoned_at IS NULL
+ AND a.target = 'publishing:' || $3::text
+ AND a.value->>'provider' = $4::text AND a.value->>'host' = $5::text
+ AND a.value->>'number' = $6::text
+ AND a.field IN ('publish_draft', 'republish_draft', 'status', 'mark_ready', 'request_merge', 'record_code_review')
+ AND coalesce(a.value->>'state', '') <> '' AND coalesce(a.value->>'error', '') = ''
+ORDER BY a.seq DESC LIMIT 1
+`
+
+type DeliveryQuestionPublicationParams struct {
+	TaskID    string
+	ProjectID string
+	Repo      string
+	Provider  string
+	Host      string
+	Number    string
+}
+
+type DeliveryQuestionPublicationRow struct {
+	State string
+	Head  string
+	At    time.Time
+}
+
+// Latest publishing observation of the exact change owned by the question's task.
+func (q *Queries) DeliveryQuestionPublication(ctx context.Context, arg DeliveryQuestionPublicationParams) (DeliveryQuestionPublicationRow, error) {
+	row := q.db.QueryRow(ctx, deliveryQuestionPublication,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.Repo,
+		arg.Provider,
+		arg.Host,
+		arg.Number,
+	)
+	var i DeliveryQuestionPublicationRow
+	err := row.Scan(&i.State, &i.Head, &i.At)
+	return i, err
+}
+
 const deliveryRecoveryLast = `-- name: DeliveryRecoveryLast :one
 SELECT value FROM audit_log
 WHERE target = $1::text AND field = 'delivery-recovery-admission'

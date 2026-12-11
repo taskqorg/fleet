@@ -3,16 +3,21 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"fleet/contract"
 	"fleet/coordinator/db"
 )
 
 const (
 	supersededClosedQuestion   = "A newer published change has superseded this closed change"
 	supersededDeliveryQuestion = "A newer published change has superseded this delivery decision"
+	mergedDeliveryQuestion     = "The published change has merged"
+	changedDeliveryHead        = "The published head has changed since this delivery decision"
 )
 
 type deliveryQuestionPremise struct {
@@ -69,7 +74,7 @@ func (premise deliveryQuestionPremise) displacedBy(p db.Problem) string {
 		return "The delivery recovery Problem now concerns a different published change"
 	}
 	if current.Head != "" && premise.Head != "" && current.Head != premise.Head {
-		return "The published head has changed since this delivery decision"
+		return changedDeliveryHead
 	}
 	return ""
 }
@@ -77,38 +82,80 @@ func (premise deliveryQuestionPremise) displacedBy(p db.Problem) string {
 // A fresh forge observation may invalidate the head or closure named by
 // the current card even while other conditions still block delivery recovery.
 func withdrawStaleRecoveryDecisions(q *Request, target deliveryRecoveryTarget, observation deliveryRecoveryObservation, merged bool) error {
+	card, reason, err := staleObservedRecoveryDecision(q, target, observation, merged)
+	if err != nil || reason == "" {
+		return err
+	}
+	return withdrawLifecycleDecision(q, card.ID, card.ProjectID, reason)
+}
+
+func staleObservedRecoveryDecision(q *Request, target deliveryRecoveryTarget, observation deliveryRecoveryObservation, merged bool) (db.Question, string, error) {
 	p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(deref(target.worker.TaskID), deliveryRecoveryCause))
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && p.QuestionID == nil {
-		return nil
+	if errors.Is(err, pgx.ErrNoRows) {
+		return db.Question{}, "", nil
 	}
 	if err != nil {
-		return err
+		return db.Question{}, "", err
 	}
-	card, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && card.State != db.QuestionStateOpen {
-		return nil
-	}
-	if err != nil {
-		return err
+	card, err := linkedRecoveryQuestion(q, p)
+	if err != nil || card.ID == "" {
+		return card, "", err
 	}
 	var decision workStallDecision
 	if lenientDecode(card.Data, &decision) != nil || decision.ProblemID != p.ID ||
-		(decision.DeliveryPremise == nil && decision.ClosedChange == nil) {
-		return nil
+		(decision.DeliveryPremise == nil && decision.ClosedChange == nil && !isDeliveryCancelDecision(card, decision)) {
+		return card, "", nil
 	}
 	premise := deliveryPremiseOf(decision, p)
 	if premise.Change != target.key() || (!observation.readAt.IsZero() && observation.readAt.Before(card.AskedAt)) {
-		return nil
+		return card, "", nil
 	}
 	switch {
 	case merged:
-		return withdrawLifecycleDecision(q, card.ID, card.ProjectID, "The published change has merged")
+		return card, mergedDeliveryQuestion, nil
 	case decision.ClosedChange != nil && !observation.closed:
-		return withdrawLifecycleDecision(q, card.ID, card.ProjectID, "The published change is no longer closed")
+		return card, "The published change is no longer closed", nil
 	case observation.head != "" && premise.Head != "" && observation.head != premise.Head:
-		return withdrawLifecycleDecision(q, card.ID, card.ProjectID, "The published head has changed since this delivery decision")
+		return card, changedDeliveryHead, nil
 	}
-	return nil
+	return card, "", nil
+}
+
+func (premise deliveryQuestionPremise) recordedInvalidation(q *Request, row db.Question, closed bool) (string, error) {
+	p := premise.publication()
+	record, err := q.db().DeliveryQuestionPublication(q.ctx(), db.DeliveryQuestionPublicationParams{
+		TaskID: deref(row.TaskID), ProjectID: deref(row.ProjectID), Repo: p.Repo,
+		Provider: p.Provider, Host: p.Host, Number: strconv.FormatInt(p.Number, 10),
+	})
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	if record.State == "merged" {
+		return mergedDeliveryQuestion, nil
+	}
+	proof, err := q.db().TaskDeliveryProof(q.ctx(), deref(row.TaskID))
+	if err == nil {
+		pr, decodeErr := retainedDelivery(proof)
+		changePath := "/pull/"
+		if p.Provider == "gitlab" {
+			changePath = "/-/merge_requests/"
+		}
+		url := fmt.Sprintf("https://%s/%s%s%d", p.Host, p.Repo, changePath, p.Number)
+		if decodeErr == nil && pr.URL == url && !publishingOpenStage(contract.DeliveryStage(pr.Stage), "") {
+			return mergedDeliveryQuestion, nil
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	if record.At.After(row.AskedAt) {
+		if closed && (record.State == "open" || record.State == "opened") {
+			return "The published change is no longer closed", nil
+		}
+		if record.Head != "" && premise.Head != "" && record.Head != premise.Head {
+			return changedDeliveryHead, nil
+		}
+	}
+	return "", nil
 }
 
 func staleDeliveryQuestionReason(q *Request, row db.Question) (string, error) {
@@ -140,6 +187,9 @@ func staleDeliveryQuestionReason(q *Request, row db.Question) (string, error) {
 		}
 		if newer {
 			return superseded, nil
+		}
+		if reason, err := premise.recordedInvalidation(q, row, closed); err != nil || reason != "" {
+			return reason, err
 		}
 	}
 	if closed && premise.Change != "" {

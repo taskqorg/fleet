@@ -1072,8 +1072,7 @@ func retireStaleDeliveryObservationCard(q *Request, taskID string, projectID *st
 	return nil
 }
 
-// reconcileMergedWorkerObservationCard retires an orphaned transient delivery-observation-unavailable
-// card when the latest publishing receipt for the change already recorded state "merged".
+// reconcileMergedWorkerObservationCard retires stale decisions after a recorded merge.
 func reconcileMergedWorkerObservationCard(ctx context.Context, a *App, target deliveryRecoveryTarget) {
 	id := deref(target.worker.TaskID)
 	if id == "" {
@@ -1081,6 +1080,11 @@ func reconcileMergedWorkerObservationCard(ctx context.Context, a *App, target de
 	}
 	var hasStale bool
 	if err := a.store.Read(ctx, nil, func(q *Request) error {
+		_, reason, err := staleObservedRecoveryDecision(q, target, deliveryRecoveryObservation{}, true)
+		if err != nil || reason != "" {
+			hasStale = reason != ""
+			return err
+		}
 		cards, err := q.db().DeliveryStaleObservationCards(q.ctx(), db.DeliveryStaleObservationCardsParams{
 			TaskID: id, Change: target.key(),
 		})
@@ -1106,6 +1110,9 @@ func reconcileMergedWorkerObservationCard(ctx context.Context, a *App, target de
 			return nil
 		}
 		if err != nil || deref(t.ProjectID) != deref(target.worker.ProjectID) {
+			return err
+		}
+		if err := withdrawStaleRecoveryDecisions(q, target, deliveryRecoveryObservation{}, true); err != nil {
 			return err
 		}
 		return retireStaleDeliveryObservationCard(q, id, t.ProjectID, target.key(), "Recorded merge receipt confirmed "+target.key()+" merged")
