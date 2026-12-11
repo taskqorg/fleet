@@ -181,7 +181,7 @@ export function Spend() {
   const bounds = createMemo(() => period() === 'restart' ? windowBounds(1, restartAt()) : windowBounds(Number(period())));
   const req = createMemo(() => ({
     ...spendRequest(1, by()), window: bounds(), includeDaily: true, includeOverview: true,
-    ...(period() === 'restart' ? { sinceRestart: true } : {}),
+    ...(period() === 'restart' ? { sinceRestart: true } : { calendarDays: Number(period()) }),
   }));
   const summary = useView('spend_summary', () => prefsRead.value ? req() : null, { quiet: 30_000, revalidate: true });
   const requestScope = createMemo(() => canonical(scope()));
@@ -235,6 +235,7 @@ export function Spend() {
     return !!window && at >= Date.parse(window.from) && at < Date.parse(window.to);
   };
   const restartDay = () => dailyRows().find(d => d.key === restartKey());
+  const largestDay = createMemo(() => Math.max(0, ...dailyRows().map(d => d.priced ? d.usd : 0)));
   const trend = createMemo(() => {
     const window = selected()?.window;
     if (!window) return [];
@@ -358,7 +359,10 @@ export function Spend() {
                 <th scope="row"><time datetime={d().key}>{utcDayLabel(new Date(d().key))}</time>
                   <Show when={restartInPeriod() && d().key === restartKey()}><small class="muted">Restart {utcClock(Date.parse(restart()!)).replace(/ UTC$/, "")}</small></Show>
                 </th>
-                <td class="num"><SpendAmount value={d().priced ? d().usd : null} /></td>
+                <td class="num"><span class="spend-day-amount">
+                  <SpendBar value={d().priced ? d().usd : null} max={largestDay()} />
+                  <SpendAmount value={d().priced ? d().usd : null} />
+                </span></td>
                 <td class="num">{d().delivered?.toLocaleString() ?? '—'}</td>
                 <td class="num"><SpendAmount value={d().delivered && d().deliveredUsd != null ? d().deliveredUsd! / d().delivered! : null} partial={d().deliveredPartial} />
                   <Show when={d().deliveredPartial && d().deliveredUsd != null}><small class="muted">Partial</small></Show></td>

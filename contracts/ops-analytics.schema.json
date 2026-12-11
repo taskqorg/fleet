@@ -330,6 +330,7 @@
         "projectId": {"type": "string"},
         "configuration": {"$ref": "#/$defs/SpendConfigurationRequest", "description": "Legacy inline comparison for one release. Use spend_configurations for new calls."},
         "includeOverview": {"type": "boolean", "description": "Include Spend page comparisons, top items and delivered counts."},
+        "calendarDays": {"type": "integer", "description": "Resolve the overview preset using the current UTC day and 1, 7, 30, or 90 calendar days."},
         "sinceRestart": {"type": "boolean", "description": "Resolve the overview window at the current coordinator restart and read time."},
         "includeDaily": {"type": "boolean", "description": "Include daily trends and run and tool counts for the Spend overview."},
         "projectIds": {"type": "array", "items": {"type": "string"}, "$comment": "keep rows of these projects only (the app passes the person's focus, OR-34); '-' is no project"},

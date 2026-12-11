@@ -1578,6 +1578,12 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (out contract.Spe
 		restart := time.UnixMilli(processStarted).UTC()
 		if r.SinceRestart != nil && *r.SinceRestart {
 			from, to = restart, now
+		} else if r.CalendarDays != nil {
+			days := *r.CalendarDays
+			if days != 1 && days != 7 && days != 30 && days != 90 {
+				return out, fail(400, "Invalid Spend calendar period")
+			}
+			from, to = now.Truncate(24*time.Hour).AddDate(0, 0, 1-int(days)), now
 		} else if from.Before(now) && to.After(now) {
 			to = now
 		}
@@ -1902,6 +1908,9 @@ func spendSummary(q *Request, r *contract.SpendSummaryRequest) (out contract.Spe
 			dayFor(restart.Format("2006-01-02"))
 		}
 		for _, day := range daily {
+			if overview != nil && day.Delivered == nil {
+				day.Delivered = ptr(int64(0))
+			}
 			activity.Days = append(activity.Days, *day)
 		}
 		sort.Slice(activity.Days, func(i, j int) bool { return activity.Days[i].Key < activity.Days[j].Key })
