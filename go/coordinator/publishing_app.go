@@ -172,9 +172,30 @@ func publishApp(q *Request, b *contract.PublishingAppRequest, authorize func(con
 		g.op.TargetURL = deref(evidence.TargetUrl)
 	}
 	if !fenced {
-		ctx, cancel := context.WithTimeout(q.ctx(), 30*time.Second)
-		defer cancel()
-		out, authorizeErr = authorize(ctx, g.op)
+		call := func(ctx context.Context) {
+			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			out, authorizeErr = authorize(ctx, g.op)
+		}
+		if g.op.TaskID == "" {
+			call(q.ctx())
+		} else {
+			providerCalled := false
+			err = q.app.store.Write(q.ctx(), q, nil, func(rq *Request) error {
+				if providerCalled {
+					return fail(409, "Publishing outcome is unconfirmed. Read live status before retrying.")
+				}
+				if err := checkCurrentPublishingSession(rq, "fleet", g.op.TaskID, g.writerSession); err != nil {
+					return err
+				}
+				providerCalled = true
+				call(rq.ctx())
+				return nil
+			})
+			if err != nil {
+				return reply, err
+			}
+		}
 	}
 	if authorizeErr != nil {
 		reply.Error = ptr(authorizeErr.Error())
@@ -227,6 +248,7 @@ func lockActiveAppSource(q *Request, id string) error {
 type appPublishingGrant struct {
 	op               projectpublisher.Operation
 	source, request  string
+	writerSession    string
 	directMutation   bool
 	recoveryArtifact string
 	packTask         string
@@ -406,7 +428,7 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	}
 
 	// The coordinator already authorized this operator's veto. An open PR can outlive its session or task.
-	if hostJob && op.Action == "cancel_merge_request" {
+	if hostJob && op.Action == "cancel_merge_request" && deref(payload.SourceExecutionId) == "" {
 		if op.Branch != "" && !validForgeBranch(op.Branch) {
 			return g, fail(400, "Publishing branch invalid")
 		}
@@ -467,8 +489,12 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	}
 	g.person = person
 	if op.Action != "status" && op.Action != "capabilities" {
-		if err := checkCurrentPublishingSession(q, projectID, e, session); err != nil {
-			return g, err
+		if !hostJob || deref(payload.SourceExecutionId) != "" {
+			g.writerSession = session.ID
+			op.TaskID = publishingTask(e, session)
+			if err := checkCurrentPublishingSession(q, projectID, op.TaskID, g.writerSession); err != nil {
+				return g, err
+			}
 		}
 		dispatch, err := executionGetAs[dispatchExecution](q, e.ID)
 		if err != nil {

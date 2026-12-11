@@ -134,15 +134,7 @@ func TestDeliveryClosedWithoutMergeChoices(t *testing.T) {
 			t.Fatalf("fresh writer prompt missing expected outcome or abandonment context: %q", newInput)
 		}
 		if err := e.appStore.Write(e.ctx, nil, nil, func(q *Request) error {
-			old, err := getExecution(q, runID)
-			if err != nil {
-				return err
-			}
-			previous, err := sessionByID(q, sid)
-			if err != nil {
-				return err
-			}
-			return checkCurrentPublishingSession(q, project, old, previous)
+			return checkCurrentPublishingSession(q, project, taskID, sid)
 		}); err == nil || !strings.Contains(err.Error(), "Publishing moved to a fresh writer") {
 			t.Fatalf("closed-change restart did not fence publishing by the earlier writer: %v", err)
 		}

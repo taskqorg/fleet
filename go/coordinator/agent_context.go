@@ -1746,6 +1746,11 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 		if first.execution != nil {
 			out.ExecutionId, out.HostId = jsonBytes(first.execution.ID), jsonBytes(first.execution.HostID)
 		}
+		if isTrue(r.StartFresh) {
+			if err := fenceFreshWriterPublishing(q, pid, taskID); err != nil {
+				return none, err
+			}
+		}
 	} else if taskID != "" {
 		out.NextAction = ptr(sessionStartNoTurn)
 	}

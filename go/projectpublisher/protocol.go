@@ -31,6 +31,7 @@ const (
 	PackReuseCapability = "publishing-app-pack-reuse-v1:github:github.com:taskqorg/fleet"
 	RepublishDraft      = "republish_draft"
 	FenceRecovery       = "fence_recovery"
+	FenceTaskPushes     = "fence_task_pushes"
 	ResolveMergeTarget  = "resolve_merge_target"
 	PackMediaType       = "application/x-git-packed-objects"
 	PackRequired        = "pack_required"
@@ -79,6 +80,7 @@ func Identity() Readiness {
 }
 
 type Operation struct {
+	TaskID               string `json:",omitempty"`
 	RetirementStep       string `json:",omitempty"`
 	ProviderRepositoryID int64  `json:",omitempty"`
 	ClosedAt             string `json:",omitempty"`

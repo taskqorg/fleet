@@ -21,6 +21,31 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func TestTaskPublishingHandoff(t *testing.T) {
+	p := &publisher{tickets: make(map[string]pushTicket)}
+	const task = "invented-task"
+	op := Operation{Action: "publish_draft", Branch: "fleet/invented-writer", TaskID: task}
+	redeeming, waiting := p.issue(op), p.issue(op)
+	other := p.issue(Operation{Action: "publish_draft", Branch: "fleet/other-writer", TaskID: "invented-other-task"})
+	if _, ok := p.consume(redeeming); !ok {
+		t.Fatal("publishing ticket could not start its push")
+	}
+	if err := p.fenceTaskPushes(task); err == nil {
+		t.Fatal("moved publishing while the prior writer was pushing")
+	}
+	p.finishTaskPush(task)
+	if err := p.fenceTaskPushes(task); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.consume(waiting); ok {
+		t.Fatal("the superseded writer redeemed its unused ticket")
+	}
+	if _, ok := p.consume(other); !ok {
+		t.Fatal("the handoff affected another task's ticket")
+	}
+	p.finishTaskPush("invented-other-task")
+}
+
 // The operator service admits only scoped operations. Its provider path verifies repository scope,
 // refreshes its installation identity, and fences delivery against the pull request's exact head.
 func TestPublishingAppAPI(t *testing.T) {

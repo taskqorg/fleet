@@ -1106,6 +1106,9 @@ func startFreshReviewConvergenceTurn(q *Request, t db.Task, questionID string, r
 			return err
 		}
 	}
+	if err := fenceFreshWriterPublishing(q, pid, t.ID); err != nil {
+		return err
+	}
 	rc.RestartSessionID = out.SessionId
 	if deref(t.WaitReason) != "" {
 		if err := q.db().DispTaskSetWaitReason(q.ctx(), db.DispTaskSetWaitReasonParams{ID: t.ID}); err != nil {

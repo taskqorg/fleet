@@ -16,6 +16,8 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/projectpublisher"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // A normal dispatch writes its project into the execution and start payload, not the command column. The
@@ -151,7 +153,8 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 		legacyPack := newID()
 		write(func(q *Request) error {
 			if err := executionWrite(q, &agentExecution{ID: prior, SessionID: session, ProjectID: "fleet", TaskID: task.Id, HostID: ptr("invented-remote"),
-				State: "succeeded", CreatedAt: now.UnixMilli(), Dispatch: &agentDispatch{ProjectID: ptr("fleet"), WorkspaceKey: ptr(key)}}); err != nil {
+				State: "succeeded", CreatedAt: now.UnixMilli(), AgentConfig: jsonBytes(agentProfile{ID: "coding-worker", Harness: "codex"}),
+				Dispatch: &agentDispatch{ProjectID: ptr("fleet"), WorkspaceKey: ptr(key)}}); err != nil {
 				return err
 			}
 			row := db.ArtInsertParams{ID: pack, ProjectID: ptr("fleet"), Scope: "prod",
@@ -371,10 +374,22 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 	t.Run("fresh writer can publish while the earlier PR is open", func(t *testing.T) {
 		start := doc{"projectId": "fleet", "taskId": task.Id, "profileId": "coding-worker",
 			"startFresh": true, "requestId": "invented-fresh-writer", "text": "Publish the replacement on a fresh branch."}
+		env.app.fenceTaskPublishing = func(context.Context, string) error {
+			return fail(409, "A publishing push for this task is in progress")
+		}
+		defer func() { env.app.fenceTaskPublishing = nil }()
+		if status, _ := env.callJSON(t, "POST", "/api/ops/session_start", start, env.ownerHeaders()); status != 409 {
+			t.Fatalf("fresh writer started while the prior push still had custody: %d", status)
+		}
+		var fenced string
+		env.app.fenceTaskPublishing = func(_ context.Context, taskID string) error {
+			fenced = taskID
+			return nil
+		}
 		var fresh contract.SessionStartReply
 		env.opInto(t, "session_start", start, env.ownerHeaders(), &fresh)
 		freshExecution, _ := jsonText(fresh.ExecutionId)
-		if fresh.SessionId == session || freshExecution == "" {
+		if fresh.SessionId == session || freshExecution == "" || fenced != task.Id {
 			t.Fatalf("fresh session did not queue a separate execution: %+v", fresh)
 		}
 		var command dispatchStartCommand
@@ -409,8 +424,13 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 		freshRequest.AgentToolKey, freshRequest.RequestId = "invented-fresh-authorization", ptr("invented-fresh-draft")
 		freshRequest.ExpectedHeadSha = ptr(strings.Repeat("c", 40))
 		reply, err := publishApp(q, &freshRequest, func(_ context.Context, op projectpublisher.Operation) (projectpublisher.Reply, error) {
-			if op.Branch != "fleet/"+fresh.SessionId || op.Branch == branch || op.Number != 0 || op.Head != *freshRequest.ExpectedHeadSha {
+			if op.Branch != "fleet/"+fresh.SessionId || op.Branch == branch || op.Number != 0 || op.Head != *freshRequest.ExpectedHeadSha || op.TaskID != task.Id {
 				t.Fatalf("fresh draft used the wrong publishing binding: %+v", op)
+			}
+			_, err := env.ownerStore.pool.Exec(env.ctx, "SELECT 1 FROM task WHERE id=$1 FOR UPDATE NOWAIT", task.Id)
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+				t.Fatalf("task handoff was not locked during ticket issuance: %v", err)
 			}
 			return projectpublisher.Reply{Ticket: "invented-fresh-ticket"}, nil
 		})
@@ -421,6 +441,35 @@ func TestFleetAppPublishingStartAuthority(t *testing.T) {
 		previous.AgentToolKey, previous.RequestId = "invented-superseded-authorization", ptr("invented-superseded-draft")
 		if _, err := publishApp(q, &previous, authorize); err == nil || !strings.Contains(err.Error(), "Publishing moved to a fresh writer") || hits != 1 {
 			t.Fatalf("superseded writer reached the provider: %v, hits %d", err, hits)
+		}
+		for _, action := range []string{"mark_ready", "request_merge"} {
+			if err := env.app.store.Write(env.ctx, q, []string{GLOBAL}, func(rq *Request) error {
+				rq.person = rq.peopleSnapshot().person(testOwnerEmail)
+				id := newID()
+				if err := insertPublishingCommand(rq, host, id, contract.PublishingCommandPayload{
+					Action: action, ProjectId: "fleet", Repo: projectpublisher.Repo, Provider: "github", Host: projectpublisher.Host,
+					BaseBranch: "main", Branch: &branch, Number: ptr(int64(42)), MergeMethod: "squash", AutoMerge: true,
+				}); err != nil {
+					return err
+				}
+				c, err := commandGet(rq, id)
+				if err != nil {
+					return err
+				}
+				c.Status = "accepted"
+				if err := commandPut(rq, &c); err != nil {
+					return err
+				}
+				grant, err := appPublishingScope(rq, &contract.PublishingAppRequest{
+					Action: action, HostId: host, CommandId: id, ExecutionId: c.ExecutionID,
+				})
+				if err == nil && (grant.op.Branch != branch || grant.op.TaskID != "") {
+					return fmt.Errorf("operator action received the wrong grant: %+v", grant.op)
+				}
+				return err
+			}); err != nil {
+				t.Fatalf("operator %s on the earlier PR: %v", action, err)
+			}
 		}
 		var replay contract.SessionStartReply
 		env.opInto(t, "session_start", start, env.ownerHeaders(), &replay)

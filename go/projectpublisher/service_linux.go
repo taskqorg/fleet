@@ -35,8 +35,9 @@ type publisher struct {
 	coordinator, executor uint32
 	mu                    sync.Mutex
 	// ponytail: serialize recovery and vetoes across this publisher; use per-PR locks if operations contend.
-	recoveryMu sync.Mutex
-	tickets    map[string]pushTicket
+	recoveryMu   sync.Mutex
+	tickets      map[string]pushTicket
+	activePushes map[string]int
 }
 
 type pushTicket struct {
@@ -192,9 +193,22 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeReply(w, Reply{}, errors.New("publisher-operation-invalid"))
 			return
 		}
+		if op.Action == FenceTaskPushes {
+			writeReply(w, Reply{Result: json.RawMessage(`{"fenced":true}`)}, p.fenceTaskPushes(op.TaskID))
+			return
+		}
 		if PushAction(op.Action) {
+			if op.TaskID != "" {
+				p.mu.Lock()
+				p.beginTaskPush(op.TaskID)
+				p.mu.Unlock()
+				defer p.finishTaskPush(op.TaskID)
+			}
 			if _, err := p.installation.access(r.Context()); err != nil {
 				writeReply(w, Reply{}, err)
+				return
+			}
+			if r.Context().Err() != nil {
 				return
 			}
 			ticket := p.issue(op)
@@ -245,6 +259,9 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeReply(w, Reply{}, errors.New("publisher-push-ticket-invalid; read the current PR status before retrying"))
 			return
 		}
+		if op.TaskID != "" {
+			defer p.finishTaskPush(op.TaskID)
+		}
 		p.run(w, r, op, r.Body)
 	default:
 		w.WriteHeader(http.StatusForbidden)
@@ -270,7 +287,45 @@ func (p *publisher) consume(ticket string) (Operation, bool) {
 	defer p.mu.Unlock()
 	t, ok := p.tickets[ticket]
 	delete(p.tickets, ticket)
-	return t.op, ok && time.Now().Before(t.expires)
+	if !ok || !time.Now().Before(t.expires) {
+		return t.op, false
+	}
+	if task := t.op.TaskID; task != "" {
+		p.beginTaskPush(task)
+	}
+	return t.op, true
+}
+
+// The caller holds mu.
+func (p *publisher) beginTaskPush(task string) {
+	if p.activePushes == nil {
+		p.activePushes = make(map[string]int)
+	}
+	p.activePushes[task]++
+}
+
+func (p *publisher) finishTaskPush(task string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.activePushes[task]--
+	if p.activePushes[task] == 0 {
+		delete(p.activePushes, task)
+	}
+}
+
+// Order the handoff against both unused tickets and pushes already consuming one.
+func (p *publisher) fenceTaskPushes(task string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.activePushes[task] > 0 {
+		return errors.New("A publishing push for this task is in progress")
+	}
+	for id, t := range p.tickets {
+		if t.op.TaskID == task {
+			delete(p.tickets, id)
+		}
+	}
+	return nil
 }
 
 // A veto and a recovery ref update are ordered under recoveryMu. A veto that
@@ -291,6 +346,9 @@ func validOperation(op Operation) bool {
 	if op.Base != "main" || op.Number < 0 || (op.Lease != "" && op.Action != RepublishDraft) || (op.Head != "" && !validSHA(op.Head)) ||
 		strings.ContainsAny(op.Branch, " ~^:?*[\\\x00\t\n\r") || strings.Contains(op.Branch, "..") {
 		return false
+	}
+	if op.Action == FenceTaskPushes {
+		return op.TaskID != "" && op.Branch == "" && op.Number == 0
 	}
 	if op.Action == FenceRecovery || op.Action == "cancel_merge_request" {
 		return op.Branch != "" || op.Number > 0
