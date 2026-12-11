@@ -952,7 +952,12 @@ func accessOnboardKey(q *Request, r *contract.AccessOnboardRequest) (contract.Ac
 	if g.billingURL != "" {
 		out.Steps = append(out.Steps, "Make sure billing or credits are on: "+g.billingURL)
 	}
-	out.Steps = append(out.Steps, "Paste the key on System › Access › "+c.Name+" (Add and check); Fleet checks it at once")
+	if g.probe == "" {
+		out.Guide.CheckUnavailable = strPtr("Fleet has no read-only check for " + c.Provider)
+		out.Steps = append(out.Steps, "Paste the key on System › Access › "+c.Name+" (Add key)")
+	} else {
+		out.Steps = append(out.Steps, "Paste the key on System › Access › "+c.Name+" (Add and check). Fleet checks it at once.")
+	}
 	if r.ProjectId != nil && r.RequestId != nil {
 		if q.person != nil && !fullAccess(q.person) && !hasRole(q.person, "architect") {
 			return no, fail(403, "Asking the owner for a key needs the architect role")

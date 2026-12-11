@@ -247,7 +247,12 @@ function KeyFlow(props: { flow: Flow & { kind: 'key' }; onDone: () => void; onCh
     void op('connections_key_add', { connection: g.connection, value: v })
       .then(() => {
         if (closed) return;
-        setValue(''); setAdded(before); timer = window.setTimeout(() => setLate(true), 30_000);
+        setValue('');
+        if (g.guide?.checkUnavailable) {
+          props.onChanged(); props.onDone();
+          return;
+        }
+        setAdded(before); timer = window.setTimeout(() => setLate(true), 30_000);
       }, e => { setBusy(false); setValue(''); setErr(String(e.message ?? e)); });
   };
   return <DetailSection title={target ? `Add an API key · ${target.name}` : 'Add an API key'}>
@@ -261,7 +266,8 @@ function KeyFlow(props: { flow: Flow & { kind: 'key' }; onDone: () => void; onCh
         <Show when={guide()!.guide?.note}>{n => <span class="muted">{n()}</span>}</Show>
         <TextField label="Key" type="password" focus value={value()} onChange={setValue} help="Sent once to Fleet's key store, never shown again; Fleet keeps only its fingerprint." />
         <div class="res-bar">
-          <Button label="Add and check" kind="primary" disabledReason={busy() ? 'Checking' : !value().trim() ? 'Paste a key' : undefined} onClick={add} />
+          <Button label={guide()?.guide?.checkUnavailable ? 'Add key' : 'Add and check'} kind="primary"
+            disabledReason={busy() ? 'Saving' : !value().trim() ? 'Paste a key' : undefined} onClick={add} />
           <Button label="Cancel" kind="quiet" onClick={props.onDone} />
         </div>
         <span role="status"><Show when={added() !== null && !result()}><span class="t-running">Key added. Waiting for a new check…</span></Show></span>
