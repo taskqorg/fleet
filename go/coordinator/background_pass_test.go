@@ -49,6 +49,41 @@ func TestReadTokensEndRevokesWhileGlobalHeld(t *testing.T) {
 	lifecycleSQL(t, e, `INSERT INTO run_token (id,execution_id,step)
 		VALUES ('tok-expired',$1,true), ('tok-grace',$2,true)`, expiredExec, graceExec)
 
+	holderCtx, cancelHolder := context.WithCancel(e.ctx)
+	held := make(chan struct{})
+	release := make(chan struct{})
+	holderErr := make(chan error, 1)
+	go func() {
+		holderErr <- e.ownerStore.Write(holderCtx, nil, []string{GLOBAL}, func(*Request) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	acquired := false
+	holderDone := false
+	t.Cleanup(func() {
+		if !acquired {
+			cancelHolder()
+		}
+		close(release)
+		if !holderDone {
+			if err := <-holderErr; err != nil && (acquired || !errors.Is(err, context.Canceled)) {
+				t.Errorf("GLOBAL holder exited with error: %v", err)
+			}
+		}
+		cancelHolder()
+	})
+	select {
+	case <-held:
+		acquired = true
+	case err := <-holderErr:
+		holderDone = true
+		t.Fatalf("GLOBAL holder failed before acquiring lock: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting to acquire GLOBAL lock")
+	}
+
 	now := time.Now()
 	readTokMu.Lock()
 	readTokEnds[expiredExec] = &readToken{token: "t-exp", exec: expiredExec, until: now.Add(-time.Second), users: 0}
@@ -61,28 +96,6 @@ func TestReadTokensEndRevokesWhileGlobalHeld(t *testing.T) {
 		delete(readTokEnds, graceExec)
 		delete(readToks, expiredKey)
 		readTokMu.Unlock()
-	})
-
-	held := make(chan struct{})
-	release := make(chan struct{})
-	holderErr := make(chan error, 1)
-	go func() {
-		holderErr <- e.ownerStore.Write(e.ctx, nil, []string{GLOBAL}, func(*Request) error {
-			close(held)
-			<-release
-			return nil
-		})
-	}()
-	<-held
-	t.Cleanup(func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-		if err := <-holderErr; err != nil {
-			t.Errorf("GLOBAL holder exited with error: %v", err)
-		}
 	})
 
 	ctx, cancel := context.WithTimeout(e.ctx, time.Second)
