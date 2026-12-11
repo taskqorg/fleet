@@ -365,6 +365,15 @@ A coordinator checkout that reaches its own timeout while every slot in that poo
 [alert path](fleet-error-tracking.md#5-alerts-become-problems) at most once per pool per minute. Emission does not need a PostgreSQL
 connection. A client cancellation or a checkout timeout with unoccupied slots does not establish pool exhaustion.
 
+On read-pool exhaustion, the span includes `fleet.pool.holder_count` and one pair of attributes per observed
+checkout, oldest first. The zero-based `fleet.pool.holder.<n>.operation` contains a registered operation name,
+matched route pattern, named background pass, or `unknown` for an unlabelled caller.
+`fleet.pool.holder.<n>.age_ms` measures elapsed milliseconds from successful pgx checkout to the snapshot.
+The release hook clears the holder when pgx starts returning or discarding its connection. Slots in
+acquisition or release can count toward saturation without an observed holder. Each snapshot has at most one
+entry per slot at the time it is taken. Holder attributes contain only fixed operation labels, ages and a count.
+Existing telemetry access, trace linkage and Bugsink alert fields apply.
+
 | Rule | Stage | Fires when | Subject | Cause key |
 |---|---|---|---|---|
 | `absence-host` | 1 | no `host.heartbeat` for 3 minutes from a host not `removed` and with `intake` not `paused` | host | `problem:host:<id>:silent` |

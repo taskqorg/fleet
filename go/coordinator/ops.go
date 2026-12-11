@@ -29,7 +29,8 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 	nameHTTPSpan(q.ctx(), name)
 	sub := *q
 	if q.r != nil {
-		sub.r = q.r.WithContext(withWriteOperation(q.baseCtx(), name))
+		ctx := withWriteOperation(q.baseCtx(), name)
+		sub.r = q.r.WithContext(withDBPoolOperation(ctx, name))
 	}
 	sub.body = b
 	if name == "access_onboard" && recOf(b)["code"] != nil {
@@ -77,7 +78,7 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 	}
 	var err error
 	if read {
-		err = a.store.Read(q.ctx(), &sub, run)
+		err = a.store.Read(withDBPoolOperation(q.ctx(), name), &sub, run)
 	} else {
 		lock := GLOBAL
 		if l := opLocks[name]; l != nil {

@@ -5,14 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
 	"fleet/obs"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // FLT-104: holder checks must leave the read pool available, and a blocked
@@ -22,19 +23,9 @@ func TestCoordinatorPoolRecovery(t *testing.T) {
 	t.Setenv("FLEET_DB_STATEMENT_TIMEOUT_MS", "1000")
 	t.Setenv("FLEET_DB_IDLE_TX_TIMEOUT_MS", "500")
 	e := openTestCoordinator(t, false)
-	for _, pool := range []**pgxpool.Pool{&e.appStore.readPool, &e.appStore.pool} {
-		cfg := (*pool).Config()
-		cfg.MaxConns = 1
-		replacement, err := pgxpool.NewWithConfig(e.ctx, cfg)
-		if err != nil {
-			t.Fatal(err)
-		}
-		(*pool).Close()
-		*pool = replacement
-	}
 
 	host := e.registerHost(t, "pool-host")
-	ctx, cancel := context.WithTimeout(e.ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
 	defer cancel()
 	e.ctx = ctx
 	if _, err := e.app.hostFromSecret(ctx, host); err != nil {
@@ -55,12 +46,52 @@ func TestCoordinatorPoolRecovery(t *testing.T) {
 	})
 	defer obs.SetSink(nil)
 
-	blocked, err := e.appStore.readPool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
+	pool := e.appStore.readPool
+	tracer := pool.Config().ConnConfig.Tracer.(*dbPoolTracer)
+	assertReleased := func() {
+		t.Helper()
+		tracer.mu.Lock()
+		defer tracer.mu.Unlock()
+		if len(tracer.holders) != 0 {
+			t.Fatalf("checkout remained after release: holders=%d", len(tracer.holders))
+		}
 	}
+
+	// The pass label must survive a child span. The synthetic actor, task and
+	// child label must not enter the exhaustion span.
+	holderCtx, stopHolder := context.WithCancel(obs.WithRun(ctx, obs.Run{Actor: "invented@example.test", TaskID: "invented-task"}))
+	defer stopHolder()
+	ready, released := make(chan error, 1), make(chan struct{})
+	everyWake(holderCtx, "pool-fixture", 0, make(chan struct{}), true, func(ctx context.Context, _ bool) error {
+		defer close(released)
+		ctx, child := obs.Start(ctx, "fixture-child", obs.KindInternal)
+		conn, err := pool.Acquire(ctx)
+		ready <- err
+		if err == nil {
+			defer conn.Release()
+			<-ctx.Done()
+		}
+		child.End(err)
+		return nil
+	})
+	select {
+	case err := <-ready:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
 	func() {
-		defer blocked.Release()
+		const slots = 16
+		for range slots - 1 {
+			conn, err := pool.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Release()
+		}
 		short, stop := context.WithTimeout(ctx, 20*time.Millisecond)
 		defer stop()
 		if _, err := e.appStore.readPool.Acquire(short); !errors.Is(err, context.DeadlineExceeded) {
@@ -71,8 +102,8 @@ func TestCoordinatorPoolRecovery(t *testing.T) {
 			t.Fatalf("caller deadline or host check emitted an alert: %+v", span)
 		default:
 		}
-		tracer := e.appStore.readPool.Config().ConnConfig.Tracer.(*dbPoolTracer)
 		var firstAlert *time.Time
+		var oldestAge int64
 		for i, op := range []string{"account_hosts", "projects_view"} {
 			code, reply := e.callJSON(t, "POST", "/api/ops/"+op, doc{}, e.ownerHeaders())
 			if code != http.StatusServiceUnavailable {
@@ -84,9 +115,31 @@ func TestCoordinatorPoolRecovery(t *testing.T) {
 			default:
 				t.Fatal("checkout timeout emitted no pool exhaustion span")
 			}
-			if span.Outcome != obs.Error || span.Attrs["fleet.pool"] != "read" || span.Attrs["fleet.pool.slots"] != "1" {
+			if span.Outcome != obs.Error || span.Actor != "fleet" || span.TaskID != nil ||
+				span.Attrs["fleet.pool"] != "read" || span.Attrs["fleet.pool.slots"] != "16" ||
+				span.Attrs["fleet.pool.holder_count"] != "16" || len(span.Attrs) != 3+2*slots {
 				t.Fatalf("pool exhaustion signal %d: %+v", i+1, span)
 			}
+			var previousAge int64
+			for n := range slots {
+				key := "fleet.pool.holder." + strconv.Itoa(n)
+				operation := "unknown"
+				if n == 0 {
+					operation = "pass.pool-fixture"
+				}
+				age, err := strconv.ParseInt(span.Attrs[key+".age_ms"], 10, 64)
+				if err != nil || age < 250 || (n > 0 && age > previousAge) || span.Attrs[key+".operation"] != operation {
+					t.Fatalf("exhaustion %d holder %d: %+v", i+1, n, span.Attrs)
+				}
+				if n == 0 {
+					if age <= oldestAge {
+						t.Fatalf("oldest checkout age did not increase: %d -> %d", oldestAge, age)
+					}
+					oldestAge = age
+				}
+				previousAge = age
+			}
+			t.Logf("exhaustion %d: slots=16 holders=16 oldest=pass.pool-fixture age_ms=%d youngest=unknown age_ms=%d", i+1, oldestAge, previousAge)
 			if last := tracer.lastAlert.Load(); last == nil {
 				t.Fatal("Bugsink alert was not triggered")
 			} else if i == 0 {
@@ -105,6 +158,13 @@ func TestCoordinatorPoolRecovery(t *testing.T) {
 			t.Fatalf("host account report with read pool occupied: %d %v", code, reply)
 		}
 	}()
+	stopHolder()
+	select {
+	case <-released:
+	case <-ctx.Done():
+		t.Fatal("pass did not release its checkout")
+	}
+	assertReleased()
 
 	// A scoped read resolves another holder on its own connection and
 	// restores the caller's row scope before reading account or project data.
@@ -132,9 +192,19 @@ func TestCoordinatorPoolRecovery(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	assertReleased()
+
+	// PostgreSQL rejects BEGIN after pgx has successfully checked out a slot.
+	if tx, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "BEGIN INVALID"}); pgCode(err) != "42601" {
+		if tx != nil {
+			_ = tx.Rollback(ctx)
+		}
+		t.Fatalf("fixture BEGIN: expected syntax error, got %v", err)
+	}
+	assertReleased()
 
 	rolledBack := false
-	err = e.appStore.Write(ctx, nil, nil, func(q *Request) error {
+	err := e.appStore.Write(ctx, nil, nil, func(q *Request) error {
 		afterRollback(q, func() { rolledBack = true })
 		_, err := q.tx.Exec(q.ctx(), "SELECT pg_sleep(3)")
 		return err
@@ -160,6 +230,7 @@ func TestCoordinatorPoolRecovery(t *testing.T) {
 	if pgCode(err) != "25P03" || !rolledBack {
 		t.Fatalf("idle transaction timeout: error=%v, rolled back=%v", err, rolledBack)
 	}
+	assertReleased()
 	for _, check := range []struct {
 		op   string
 		body doc

@@ -281,28 +281,33 @@ func startAll(ctx context.Context, a *App) {
 // registered builds the mux of every registered route, with the /api/ops dispatcher when any operation exists.
 func (a *App) registered() *http.ServeMux {
 	mux := http.NewServeMux()
+	register := func(pattern string, h http.HandlerFunc) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, hr *http.Request) {
+			h(w, hr.WithContext(withDBPoolOperation(hr.Context(), pattern)))
+		})
+	}
 	for _, rt := range routeTable {
 		if rt.public != nil {
-			mux.HandleFunc(rt.pattern, rt.public)
+			register(rt.pattern, rt.public)
 			continue
 		}
 		if rt.raw != nil {
 			h := rt.raw
-			mux.HandleFunc(rt.pattern, func(w http.ResponseWriter, hr *http.Request) { h(a, w, hr) })
+			register(rt.pattern, func(w http.ResponseWriter, hr *http.Request) { h(a, w, hr) })
 			continue
 		}
 		rt := rt
-		mux.HandleFunc(rt.pattern, func(w http.ResponseWriter, hr *http.Request) { a.serve(w, hr, rt.tx, rt.h) })
+		register(rt.pattern, func(w http.ResponseWriter, hr *http.Request) { a.serve(w, hr, rt.tx, rt.h) })
 	}
 	if len(operations) > 0 {
 		// Every operation, long or not, through the one dispatcher (runOp opens its transaction).
-		mux.HandleFunc("POST /api/ops/{name}", func(w http.ResponseWriter, hr *http.Request) {
+		register("POST /api/ops/{name}", func(w http.ResponseWriter, hr *http.Request) {
 			name := hr.PathValue("name")
 			w, hr = withPhases(w, hr) // Server-Timing: the operation's marked phases (server_timing.go)
 			a.serve(w, hr, txNone, func(q *Request) (any, error) { return a.runOp(q, name, q.body, nil) })
 		})
 		// A project app's operations (fleet-project-apps.md): the same dispatcher behind the app key (authorizeApp).
-		mux.HandleFunc("POST /api/apps/ops/{name}", func(w http.ResponseWriter, hr *http.Request) {
+		register("POST /api/apps/ops/{name}", func(w http.ResponseWriter, hr *http.Request) {
 			name := hr.PathValue("name")
 			w, hr = withPhases(w, hr)
 			a.serve(w, hr, txNone, func(q *Request) (any, error) { return a.runOp(q, name, q.body, nil) })
@@ -326,9 +331,13 @@ func (a *App) routes() http.Handler {
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		stream := hr.Method == "GET" && hr.URL.Path == "/api/stream"
+		if stream {
+			hr = hr.WithContext(withDBPoolOperation(hr.Context(), "GET /api/stream"))
+		}
 		q := &Request{r: hr, app: a}
 		err := a.authorize(q)
-		if err == nil && hr.Method == "GET" && hr.URL.Path == "/api/stream" {
+		if err == nil && stream {
 			// The stream runs its own short reads: no body, no person gate, no surrounding transaction (stream.go).
 			err = a.serveStream(q, w)
 		} else if err == nil {
