@@ -221,29 +221,27 @@ func reviewResultCause(execution string) string { return "review-result-missing:
 
 func reviewRequesterCause(execution string) string { return "review-result-undelivered:" + execution }
 
-func reconcilePendingReviewReport(ctx context.Context, a *App, candidate db.PendingReviewReportsRow) error {
-	return a.store.Write(ctx, nil, nil, func(q *Request) error {
-		locks, err := hostReceiptEntityLocks(q, candidate.ExecutionID)
-		if err != nil {
-			return err
-		}
-		if err := kitLock(q, locks...); err != nil {
-			return err
-		}
-		ctx, d := q.ctx(), q.db()
-		row, err := d.ArtReviewReportLock(ctx, candidate.ID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		current, err := d.PendingReviewReports(ctx, &row.ID)
-		if err != nil || len(current) == 0 {
-			return err
-		}
-		return repairReviewReport(q, row, candidate.ExecutionID)
-	})
+func reconcilePendingReviewReport(q *Request, candidate db.PendingReviewReportsRow) error {
+	locks, err := hostReceiptEntityLocks(q, candidate.ExecutionID)
+	if err != nil {
+		return err
+	}
+	if err := kitLock(q, locks...); err != nil {
+		return err
+	}
+	ctx, d := q.ctx(), q.db()
+	row, err := d.ArtReviewReportLock(ctx, candidate.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	current, err := d.PendingReviewReports(ctx, &row.ID)
+	if err != nil || len(current) == 0 {
+		return err
+	}
+	return repairReviewReport(q, row, candidate.ExecutionID)
 }
 
 func repairReviewReport(q *Request, row db.Artifact, executionID string) error {
