@@ -472,6 +472,18 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		}
 	}
 	if latest.Kind != db.ExecutionKindAgentRun || deref(latest.SessionID) != deref(w.SessionID) || designStageExecution(latest) {
+		// The cancel action also rejects superseded changes. Recheck under the
+		// admission locks because a newer publication can arrive during the forge read.
+		newer, err := q.db().DeliveryTaskNewerChange(q.ctx(), db.DeliveryTaskNewerChangeParams{
+			Repo: target.ref.Slug, ProjectID: deref(t.ProjectID), TaskID: id,
+			Provider: target.ref.Provider, Host: target.ref.Host, Number: workerNumber(w.Number),
+		})
+		if err != nil {
+			return err
+		}
+		if newer {
+			return skip("change-superseded")
+		}
 		return problem(deliveryCustody, "The last eligible worker does not own the published branch")
 	}
 	execution, err := executionMaybe(q, latest.ID)
