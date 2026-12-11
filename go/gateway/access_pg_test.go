@@ -215,6 +215,7 @@ func testPGWriteGateway(t *testing.T) (call func(tool, sql, actor string) *answe
 		INSERT INTO app_users VALUES (1, 'a@x', NULL, 'hash');
 		CREATE ROLE fleet_app_abc123 LOGIN NOINHERIT BYPASSRLS PASSWORD 'pw0123456789abcdefghijkl';
 		ALTER ROLE fleet_app_abc123 SET default_transaction_read_only = off;
+		ALTER ROLE fleet_app_abc123 SET standard_conforming_strings = off;
 		REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 		GRANT USAGE ON SCHEMA public TO fleet_app_abc123;
 		GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO fleet_app_abc123;
@@ -258,10 +259,11 @@ func testPGWriteGateway(t *testing.T) (call func(tool, sql, actor string) *answe
 // statement, count and person as the call's audit detail; sql_query on the same grant stays read-only.
 func TestAccessPostgresWriteCommits(t *testing.T) {
 	call, _ := testPGWriteGateway(t)
-	a := call("sql_execute", "INSERT INTO events(name) VALUES ('concert') RETURNING id, actor, current_setting('fleet.actor') AS fleet_actor", "simon@x")
+	a := call("sql_execute", "INSERT INTO events(name) VALUES ('concert') RETURNING id, actor, current_setting('fleet.actor'), current_setting('standard_conforming_strings')", "simon@x")
 	var out sqlReply
 	_ = json.Unmarshal(a.body, &out)
-	if a.status != 200 || out.RowsAffected != 1 || !out.Committed || len(out.Rows) != 1 || out.Rows[0][1] != "simon@x" || out.Rows[0][2] != "simon@x" {
+	if a.status != 200 || out.RowsAffected != 1 || !out.Committed || len(out.Rows) != 1 || len(out.Rows[0]) != 4 ||
+		out.Rows[0][1] != "simon@x" || out.Rows[0][2] != "simon@x" || out.Rows[0][3] != "on" {
 		t.Fatalf("insert: %d %s", a.status, a.body)
 	}
 	if !strings.Contains(a.detail, "INSERT INTO events") || !strings.Contains(a.detail, "rows: 1") || !strings.Contains(a.detail, "actor: simon@x") {

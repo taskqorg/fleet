@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -143,6 +144,8 @@ func TestAccessWriteGrantPeople(t *testing.T) {
 
 	// sql_execute through a stand-in gateway: simon's call goes out and is recorded; bob's never leaves the hub.
 	var gwCalls atomic.Int32
+	executeCtx, cancelBeforeReceipt := context.WithCancel(e.ctx)
+	defer cancelBeforeReceipt()
 	sql := "UPDATE events SET name = 'x' WHERE id = 7 RETURNING id /* " + strings.Repeat("a", 8100) + " */"
 	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {
@@ -153,7 +156,9 @@ func TestAccessWriteGrantPeople(t *testing.T) {
 		if r.URL.Path != "/v1/call/cs-write/sql_execute" || !strings.Contains(string(body), "UPDATE events") {
 			t.Errorf("gateway call %s %s", r.URL.Path, body)
 		}
-		gwCalls.Add(1)
+		if gwCalls.Add(1) == 1 {
+			cancelBeforeReceipt() // The client disconnects while the gateway can still return its receipt.
+		}
 		w.Header().Set("X-Fleet-Call-Id", "call:w1")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(jsonBytes(doc{"columns": []string{"id"}, "rows": [][]string{{strings.Repeat("7", agentHubMaxReplyBytes)}},
@@ -169,7 +174,7 @@ func TestAccessWriteGrantPeople(t *testing.T) {
 	execute := func(email, conn string) hubCallResult {
 		t.Helper()
 		auth := &hubAuthContext{person: person(email), connID: conn, label: "laptop", clientClaim: "claude-code"}
-		res, rpcErr := e.app.agentHubToolCall(e.ctx, nil, auth, "mcp-"+conn, "sql_execute",
+		res, rpcErr := e.app.agentHubToolCall(executeCtx, nil, auth, "mcp-"+conn, "sql_execute",
 			jsonBytes(doc{"projectId": "wg", "sql": sql}))
 		if rpcErr != nil {
 			t.Fatalf("rpc error: %+v", rpcErr)
@@ -181,6 +186,7 @@ func TestAccessWriteGrantPeople(t *testing.T) {
 		!strings.Contains(res.Content[0].Text, `"committed":true`) || !strings.Contains(res.Content[0].Text, `"truncated":true`) || gwCalls.Load() != 1 {
 		t.Fatalf("simon's write: %+v (gateway calls %d)", res, gwCalls.Load())
 	}
+	executeCtx = e.ctx
 	var data callData
 	var directed, project string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data, directed_by, project_id FROM execution WHERE kind = 'tool_run' AND data->>'tool' = 'sql_execute' AND data->>'agentConnectionId' = 'conn-simon'`).Scan(&data, &directed, &project); err != nil {

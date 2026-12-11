@@ -643,6 +643,10 @@ func (g *gateway) runWrite(ctx context.Context, db *sql.DB, a *contract.GatewayA
 			return err
 		}
 		defer tx.Rollback(context.Background())
+		// The embedded parser uses standard SQL strings. Pin the database parse to the same rule.
+		if _, err := tx.Exec(ctx, "SET LOCAL standard_conforming_strings = on"); err != nil {
+			return err
+		}
 		if dl, ok := ctx.Deadline(); ok {
 			ms := max(time.Until(dl).Milliseconds(), 1)
 			if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout = %d", ms)); err != nil {

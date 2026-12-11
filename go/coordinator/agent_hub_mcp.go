@@ -1201,8 +1201,16 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 			MaxRows int    `json:"maxRows"`
 		}{SQL: args.SQL, MaxRows: maxRows}
 	}
-	// A write is not idempotent: an unknown outcome is reported, never retried.
-	line := gatewayCall(ctx, tok, connName, tool, gwArgs, tool != "sql_execute")
+	callCtx := ctx
+	if tool == "sql_execute" {
+		if err := ctx.Err(); err != nil {
+			return hubToolOutcome{projectID: &pid, connection: connName}, err
+		}
+		// After dispatch, the gateway's own timeouts govern the write and receipt.
+		// A disconnected client must not cut off the acknowledgement needed for the audit.
+		callCtx = context.WithoutCancel(ctx)
+	}
+	line := gatewayCall(callCtx, tok, connName, tool, gwArgs, tool != "sql_execute")
 	out := hubToolOutcome{
 		callID:     line.CallId,
 		connection: connName,
