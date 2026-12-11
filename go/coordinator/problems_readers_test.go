@@ -717,12 +717,12 @@ func TestOneCauseOneQuestionAndHAL0Replay(t *testing.T) {
 	).Scan(&riseSuppressed, &riseSeverity); err != nil || riseSuppressed == "true" || riseSeverity != "critical" {
 		t.Fatalf("expected rise to critical to create a non-suppressed critical question, got suppressed=%q severity=%q (%v)", riseSuppressed, riseSeverity, err)
 	}
-	// Pre-existing open card lacking notifySeverity on a normal Problem that rises to critical via ProblemObserve
-	// must be picked up by the watchdog (problemsWatch) and replaced with a fresh critical notification.
+	// A pre-existing authority request lacking notifySeverity remains eligible for one
+	// critical update when the watchdog observes a rise in severity.
 	exec(`INSERT INTO problem (id, cause, source, text, project_id, phase, phase_at, severity)
 	 VALUES ('p-legacy-rise', 'problem:test:legacy-rise', 'rules', 'Legacy normal problem', 'fleet', 'new', now() - interval '2 hours', 'normal')`)
 	exec(`INSERT INTO question (id, kind, project_id, text, asked_by, addressed_to, state, cause, asked_at, data)
-	 VALUES ('q-legacy-rise', 'operator_decision', 'fleet', 'Legacy card', 'fleet', $1, 'open', 'problem:test:legacy-rise', now() - interval '1 hour', '{"problemId":"p-legacy-rise"}')`, testOwnerEmail)
+	 VALUES ('q-legacy-rise', 'operator_decision', 'fleet', 'Approve the vendor credential', 'fleet', $1, 'open', 'problem:test:legacy-rise', now() - interval '1 hour', '{"problemId":"p-legacy-rise","blocker":"authority"}')`, testOwnerEmail)
 	exec(`UPDATE problem SET question_id = 'q-legacy-rise' WHERE id = 'p-legacy-rise'`)
 	write(func(q *Request) error {
 		return q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{

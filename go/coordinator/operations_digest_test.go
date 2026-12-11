@@ -353,7 +353,7 @@ func TestOperationsOwnerQuestions(t *testing.T) {
 	}
 	// A new misrouted question still triggers the defect-level Problem, and a subsequent pass
 	// after reopen must NOT resurface previously covered questions.
-	lifecycleSQL(t, e, `INSERT INTO question (id, project_id, kind, text, addressed_to, state, asked_at, updated_at, data)
+	legacyTechnicalRoute(t, e, `INSERT INTO question (id, project_id, kind, text, addressed_to, state, asked_at, updated_at, data)
 	  VALUES ('tech-new', 'specq', 'operator_decision', 'New technical routing defect', $2, 'open', $1::timestamptz - interval '1 minute', $1::timestamptz - interval '1 minute', '{"blocker":"technical"}'::jsonb)`, at, testOwnerEmail)
 	for pass := 1; pass <= 2; pass++ {
 		findings, err = digestStateRules(e.ctx, e.app, at)
