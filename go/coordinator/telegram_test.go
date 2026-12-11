@@ -693,7 +693,7 @@ func TestTelegramPrivateDecisionFlow(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if !strings.Contains(text, "Какую подпись используем?") || !strings.Contains(text, "Выбрано: 2 · B · ") ||
+		if !strings.Contains(text, "Какую подпись используем?") || !strings.Contains(text, "Выбрано: 2 · Полная подпись · ") ||
 			edits[0].AnsweredAt == nil || !strings.Contains(text, edits[0].AnsweredAt.UTC().Format("UTC 15:04")) ||
 			strings.Contains(text, edits[0].AnsweredAt.UTC().Format(time.RFC3339)) ||
 			strings.Contains(string(jsonBytes(keys)), "callback_data") {
