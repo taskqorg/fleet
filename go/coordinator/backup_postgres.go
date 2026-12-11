@@ -37,7 +37,7 @@ func init() {
 			freshnessErr := a.store.Write(ctx, nil, []string{"problems:postgres-backup"}, func(q *Request) error {
 				return problemsSync(q, "postgres-backup", problems)
 			})
-			return errors.Join(freshnessErr, a.importBackupReceipts(ctx, "/backup/fleet/.backup-receipts"))
+			return errors.Join(freshnessErr, a.importBackupReceipts(ctx, fmt.Sprintf("/run/user/%d/fleet-backup-receipts", os.Getuid())))
 		})
 	})
 }

@@ -7,8 +7,7 @@ export LC_ALL=C
 backup_receipt() (
     set -e
     umask 077
-    local root=$1 job=$2 status=$3 detail=$4 dir tmp
-    dir="$root/.backup-receipts"
+    local dir=${1:-/run/user/$(id -u)/fleet-backup-receipts} job=$2 status=$3 detail=$4 tmp
     mkdir -p -- "$dir" || return
     tmp=$(mktemp -- "$dir/.receipt.XXXXXXXX") || return
     trap 'rm -f -- "$tmp"' EXIT
@@ -25,6 +24,7 @@ fi
 root=${1:-/backup/fleet}
 config=${2:-/home/fleet/.config/fleet}
 source_bucket=${3:-fleetstore:fleet}
+receipt_dir=${4:-}
 day=$(date -u +%F)
 dest="$root/$day"
 mirror="$dest/garage/fleet"
@@ -37,6 +37,16 @@ dated_backups() {
             printf '%s\n' "$path"
         fi
     done
+}
+
+# A failed run can leave a dated directory without a completed Garage mirror.
+dated_garage_trees() {
+    local path
+    while IFS= read -r path; do
+        if [[ -d $path/garage/fleet && ! -L $path/garage && ! -L $path/garage/fleet ]]; then
+            printf '%s\n' "$path"
+        fi
+    done < <(dated_backups)
 }
 
 disk_free() {
@@ -70,8 +80,8 @@ finish() {
     fi
     if [[ -n $plain ]]; then rm -f -- "$plain" || status=1; fi
     if [[ -n $work ]]; then rm -rf -- "$work" || status=1; fi
-    if ((status == 0)); then backup_receipt "$root" fleet-backup ok "$stage" || status=1
-    else backup_receipt "$root" fleet-backup failed "day=$day stage=$stage" || true
+    if ((status == 0)); then backup_receipt "$receipt_dir" fleet-backup ok "$stage" || status=1
+    else backup_receipt "$receipt_dir" fleet-backup failed "day=$day stage=$stage" || true
     fi
     exit "$status"
 }
@@ -85,10 +95,10 @@ sampler=$!
 
 previous=
 while IFS= read -r path; do
-    if [[ ${path##*/} < $day && -d $path/garage/fleet && ! -L $path/garage/fleet ]]; then
+    if [[ ${path##*/} < $day ]]; then
         previous="$path/garage/fleet"
     fi
-done < <(dated_backups)
+done < <(dated_garage_trees)
 
 set -a
 # shellcheck source=/dev/null
@@ -135,9 +145,9 @@ if proof=$(prove_restore "$work/fleet"); then
     mv -T -- "$work/fleet" "$mirror"
     mirror_bytes=$(du -sx -B1 -- ${previous:+"$previous"} "$mirror" | tail -n 1 | cut -f1)
     printf 'garage_restore status=match %s\n' "$proof"
-    backup_receipt "$root" garage-restore ok "$proof"
+    backup_receipt "$receipt_dir" garage-restore ok "$proof"
 else
-    backup_receipt "$root" garage-restore failed "tree=$day/garage/fleet read_or_comparison_failed"
+    backup_receipt "$receipt_dir" garage-restore failed "tree=$day/garage/fleet read_or_comparison_failed"
     exit 1
 fi
 
@@ -157,7 +167,7 @@ fi
 
 # Count retained trees first so du only charges inodes removed from the backup.
 stage=dated_rotation
-mapfile -t days < <(dated_backups)
+mapfile -t days < <(dated_garage_trees)
 pruned_bytes=0
 pruned_count=0
 if (("${#days[@]}" > keep)); then

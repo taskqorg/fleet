@@ -9,7 +9,8 @@ mode=$3
 as_fleet() { runuser -u fleet -- "$@"; }
 # Pass the embedded function separately: runuser gives the receipt fleet ownership.
 report_script=$4
-report() { as_fleet /bin/bash -c "$report_script" _ --receipt "$root" "$job" "$1" "$2"; }
+receipt_dir=${6:-}
+report() { as_fleet /bin/bash -c "$report_script" _ --receipt "$receipt_dir" "$job" "$1" "$2"; }
 
 job=postgres-backup
 if [[ $mode == prove ]]; then job=postgres-restore; fi
@@ -64,31 +65,53 @@ else
         mv -fT -- "$tmp" "$1.verified"
     ' _ "$archive"
     detail="archive=daily/$name $proof"
-    report ok "$detail"
-    printf '%s\n' "$detail"
-    # Rotate only after today's archive is proved. The older tree may be the last good copy.
-    job=postgres-retention
-    detail=rotation
-    bytes=$(as_fleet /bin/bash -euo pipefail -c '
-        cd "$1"
-        shopt -s nullglob
-        files=()
-        while IFS= read -r name; do
-            [[ -n $name ]] && files+=("daily/$name" "daily/$name.verified")
-        done < <(printf "%s\n" "$2" | tail -n +3)
-        for path in weekly/fleet-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].dump; do
-            [[ -f $path && ! -L $path ]] && files+=("$path")
-        done
-        bytes=0
-        for path in "${files[@]}"; do
-            if [[ -f $path && ! -L $path ]]; then
-                read -r blocks links < <(stat -c "%b %h" -- "$path")
-                rm -- "$path"
-                if ((links == 1)); then bytes=$((bytes + blocks * 512)); fi
+fi
+report ok "$detail"
+printf '%s %s\n' "$job" "$detail"
+
+# Keep the newest dump and one predecessor. Prefer a verified predecessor
+# until the newest dump itself has a valid restore proof.
+job=postgres-retention
+detail=rotation
+bytes=$(as_fleet /bin/bash -euo pipefail -c '
+    cd "$1"
+    shopt -s nullglob
+    archives=$(find daily -maxdepth 1 -regextype posix-extended -type f -regex "daily/fleet-[0-9]{8}\.dump" | sort -r)
+    mapfile -t dumps <<< "$archives"
+    newest=${dumps[0]}
+    previous=${dumps[1]:-}
+    verified() {
+        local marker="$1.verified" identity
+        [[ -f $marker && ! -L $marker ]] &&
+            identity=$(stat -c "%i %s %y" -- "$1") &&
+            [[ $(cat -- "$marker") == "$identity" ]]
+    }
+    if ! verified "$newest"; then
+        for path in "${dumps[@]:1}"; do
+            if verified "$path"; then
+                previous=$path
+                break
             fi
         done
-        printf "%s\n" "$bytes"
-    ' _ "$root" "$archives")
-    detail="pruned_allocated_bytes=$bytes"
-fi
+    fi
+    files=()
+    for path in "${dumps[@]:1}"; do
+        if [[ $path != "$previous" ]]; then
+            files+=("$path" "$path.verified")
+        fi
+    done
+    for path in weekly/fleet-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9].dump; do
+        [[ -f $path && ! -L $path ]] && files+=("$path")
+    done
+    bytes=0
+    for path in "${files[@]}"; do
+        if [[ -f $path && ! -L $path ]]; then
+            read -r blocks links < <(stat -c "%b %h" -- "$path")
+            rm -- "$path"
+            if ((links == 1)); then bytes=$((bytes + blocks * 512)); fi
+        fi
+    done
+    printf "%s\n" "$bytes"
+' _ "$root")
+detail="pruned_allocated_bytes=$bytes"
 printf '%s %s\n' "$job" "$detail"

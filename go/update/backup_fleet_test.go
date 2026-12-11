@@ -21,6 +21,7 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, "backup", "fleet")
 	bucket := filepath.Join(dir, "bucket")
+	spool := filepath.Join(dir, "receipts")
 	write := func(name, data string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
@@ -50,11 +51,11 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 	mirror := func(daysAgo int) string {
 		return filepath.Join(root, today.AddDate(0, 0, -daysAgo).Format("2006-01-02"), "garage", "fleet")
 	}
-	for day := 1; day <= 5; day++ {
+	for day := 2; day <= 6; day++ {
 		write(filepath.Join(mirror(day), "shared name"), "same")
 	}
-	write(filepath.Join(mirror(1), "changed"), "old")
-	write(filepath.Join(mirror(1), "removed"), "keep in yesterday")
+	write(filepath.Join(mirror(2), "changed"), "old")
+	write(filepath.Join(mirror(2), "removed"), "keep in yesterday")
 	write(filepath.Join(bucket, "shared name"), "same")
 	write(filepath.Join(bucket, "empty"), "")
 	write(filepath.Join(root, today.AddDate(0, 0, -1).Format("2006-01-02"), "clickhouse", "chunk"), "yesterday")
@@ -72,14 +73,14 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 	wrapper := filepath.Join(dir, "rclone")
 	write(wrapper, "#!/bin/sh\nprintf partial > \"$3/partial\"\nexit 1\n")
 	run := func() ([]byte, error) {
-		cmd := exec.Command("bash", "-c", fleetBackupScript, "fleet-backup", root, dir, bucket)
+		cmd := exec.Command("bash", "-c", fleetBackupScript, "fleet-backup", root, dir, bucket, spool)
 		cmd.Env = append(os.Environ(), "PATH="+dir+":"+filepath.Dir(rclone)+":"+os.Getenv("PATH"))
 		return cmd.CombinedOutput()
 	}
 	if out, err := run(); err == nil {
 		t.Fatalf("transfer error accepted: %s", out)
 	}
-	stat(mirror(5))
+	stat(mirror(6))
 	if _, err := os.Stat(mirror(0)); !os.IsNotExist(err) {
 		t.Fatalf("failed mirror visible: %v", err)
 	}
@@ -99,24 +100,25 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 			t.Errorf("missing %q in %s", field, out)
 		}
 	}
-	if !os.SameFile(stat(filepath.Join(mirror(1), "shared name")), stat(filepath.Join(mirror(0), "shared name"))) {
+	if !os.SameFile(stat(filepath.Join(mirror(2), "shared name")), stat(filepath.Join(mirror(0), "shared name"))) {
 		t.Error("unchanged object did not share its inode")
 	}
-	read(filepath.Join(mirror(1), "changed"), "old")
+	read(filepath.Join(mirror(2), "changed"), "old")
 	read(filepath.Join(mirror(0), "changed"), "new")
-	read(filepath.Join(mirror(1), "removed"), "keep in yesterday")
+	read(filepath.Join(mirror(2), "removed"), "keep in yesterday")
 	read(filepath.Join(mirror(0), "nested", "added"), "new object")
 	// Two dated trees stay by default; the four older ones go.
-	for _, path := range []string{mirror(5), mirror(4), mirror(3), mirror(2), filepath.Join(mirror(0), "removed"), filepath.Join(root, "2026-12-09", "clickhouse")} {
+	for _, path := range []string{mirror(6), mirror(5), mirror(4), mirror(3), filepath.Join(mirror(0), "removed"), filepath.Join(root, "2026-12-09", "clickhouse")} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Errorf("expected removal of %s: %v", path, err)
 		}
 	}
-	for day := 0; day < 2; day++ {
-		stat(mirror(day))
-	}
+	stat(mirror(0))
+	stat(mirror(2))
+	// The incomplete day cannot displace the preceding completed mirror.
+	stat(filepath.Join(root, "2026-12-09"))
 	read(unrelated, "other backup")
-	proofs, err := filepath.Glob(filepath.Join(root, ".backup-receipts", "*.receipt"))
+	proofs, err := filepath.Glob(filepath.Join(spool, "*.receipt"))
 	if err != nil || len(proofs) != 3 {
 		t.Fatalf("expected transfer failure, proof, and successful backup receipts: %v %v", proofs, err)
 	}
@@ -148,7 +150,7 @@ func TestFleetBackupRejectsEmptyRestore(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command("bash", "-c", fleetBackupScript, "fleet-backup", root, dir, "invented:bucket")
+	cmd := exec.Command("bash", "-c", fleetBackupScript, "fleet-backup", root, dir, "invented:bucket", filepath.Join(dir, "receipts"))
 	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
 	out, err := cmd.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "reason=no_nonempty_objects") {
@@ -157,7 +159,7 @@ func TestFleetBackupRejectsEmptyRestore(t *testing.T) {
 	if _, err := os.Stat(previous); err != nil {
 		t.Fatalf("retention ran after empty proof: %v", err)
 	}
-	receipts, err := os.ReadDir(filepath.Join(root, ".backup-receipts"))
+	receipts, err := os.ReadDir(filepath.Join(dir, "receipts"))
 	if err != nil || len(receipts) != 2 {
 		t.Fatalf("expected proof and backup failure receipts: %v %v", receipts, err)
 	}

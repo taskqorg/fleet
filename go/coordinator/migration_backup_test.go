@@ -10,6 +10,7 @@ func TestMigrationBackupReuseSafety(t *testing.T) {
 		{"ALTER TABLE task ADD COLUMN priority int; CREATE INDEX task_priority ON task(priority);", true},
 		{"CREATE TABLE replacement (id text PRIMARY KEY); ALTER TABLE task RENAME TO original_task;", true},
 		{"-- DELETE FROM task;\nALTER TABLE task ADD COLUMN note text DEFAULT 'DROP TABLE task';", true},
+		{"ALTER TABLE task DROP CONSTRAINT task_state_check; ALTER TABLE task ADD CONSTRAINT task_state_check CHECK (state IS NOT NULL);", true},
 		{"ALTER TABLE task ADD COLUMN other int, DROP COLUMN notes;", false},
 		{"ALTER TABLE task ADD COLUMN note text DEFAULT purge_old_rows();", false},
 		{"DELETE FROM task WHERE closed;", false},

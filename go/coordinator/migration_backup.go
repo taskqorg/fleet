@@ -36,7 +36,8 @@ func migrationReusesBackup(sql string) bool {
 			for _, node := range stmt.AlterTableStmt.Cmds {
 				switch node.GetAlterTableCmd().GetSubtype() {
 				case pg.AlterTableType_AT_AddColumn, pg.AlterTableType_AT_AddConstraint,
-					pg.AlterTableType_AT_ColumnDefault, pg.AlterTableType_AT_SetNotNull, pg.AlterTableType_AT_DropNotNull:
+					pg.AlterTableType_AT_ColumnDefault, pg.AlterTableType_AT_SetNotNull, pg.AlterTableType_AT_DropNotNull,
+					pg.AlterTableType_AT_DropConstraint:
 				default:
 					return false
 				}
