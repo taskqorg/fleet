@@ -467,7 +467,7 @@ func attachmentIDs(xs []string) ([]string, error) {
 // agentSubmit: a message starts a turn, or is queued (or steered) behind an active execution; nothing is refused for
 // being busy. source is internal provenance, never taken from the caller's arguments.
 func agentSubmit(q *Request, r *contract.MessageSendRequest, source string) (agentSubmitted, error) {
-	return agentSubmitFrom(q, r, source, "", nil)
+	return agentSubmitFrom(q, r, source, "", nil, nil)
 }
 
 // messageRunTarget resolves the effective grant scope without updating the stored conversation.
@@ -691,11 +691,6 @@ func checkSteerReplayAccess(q *Request, s agentSession, run agentExecution) erro
 	return err
 }
 
-// agentSubmitFrom: agentSubmit for a message a trigger sends; triggerID marks the queued and the sent message.
-func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, triggerID string, wake *botWakeProvenance) (agentSubmitted, error) {
-	return agentSubmitOrdered(q, r, source, triggerID, wake, nil)
-}
-
 func sessionEarlierReply(q *Request, sid, taskID string, questionID *string, before *time.Time) (bool, error) {
 	return unscoped(q, func() (bool, error) {
 		return q.db().SessionEarlierReply(q.ctx(), db.SessionEarlierReplyParams{
@@ -718,7 +713,8 @@ func fleetGeneratedMessage(source string, wake *botWakeProvenance) bool {
 	return source == "wake" || source == "trigger" || source == "transition" || wake != nil
 }
 
-func agentSubmitOrdered(q *Request, r *contract.MessageSendRequest, source, triggerID string, wake *botWakeProvenance, answeredAt *time.Time) (agentSubmitted, error) {
+// For a reply, answeredAt preserves the owner's place in the conversation queue.
+func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, triggerID string, wake *botWakeProvenance, answeredAt *time.Time) (agentSubmitted, error) {
 	const changedComposerTarget = "Composer target changed. Review the new target and send again."
 	var none agentSubmitted
 	sid := deref(r.SessionId)

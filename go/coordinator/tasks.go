@@ -625,11 +625,21 @@ func settleTask(q *Request, id, target string) (string, error) {
 func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 	id := t.ID
 	pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
-	if err != nil || pending {
+	if err != nil || pending && !needsDesignSelection(t) {
 		return "", err
+	}
+	if pending {
+		// A selected design can wait for its implementation while the selection reply is queued.
+		active, err := q.db().TaskPendingWork(q.ctx(), db.TaskPendingWorkParams{TaskID: &id})
+		if err != nil || active {
+			return "", err
+		}
 	}
 	latest, err := q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
 	if errors.Is(err, pgx.ErrNoRows) {
+		if pending {
+			return "", nil
+		}
 		if started {
 			return awaitingRecovery, nil
 		}
@@ -646,8 +656,15 @@ func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 	if retired, err := designRetiredSession(q, t, deref(latest.SessionID)); retired || err != nil {
 		return awaitingImplementation, err
 	}
-	if latest.State != db.ExecutionStateSucceeded || latest.Observation != db.ObservationConfirmed || latest.Outcome == "failed" ||
-		(latest.Kind != db.ExecutionKindAgentRun && latest.Kind != db.ExecutionKindPipelineRun) {
+	successful := latest.State == db.ExecutionStateSucceeded && latest.Observation == db.ObservationConfirmed &&
+		latest.Outcome != "failed" && (latest.Kind == db.ExecutionKindAgentRun || latest.Kind == db.ExecutionKindPipelineRun)
+	if successful && designStageExecution(latest) {
+		return awaitingImplementation, nil
+	}
+	if pending {
+		return "", nil
+	}
+	if !successful {
 		offers, err := q.db().TaskOpenAcceptances(q.ctx(), &id)
 		if err != nil {
 			return "", err
@@ -658,9 +675,6 @@ func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 			return awaitingResult, nil
 		}
 		return awaitingRecovery, nil
-	}
-	if designStageExecution(latest) {
-		return awaitingImplementation, nil
 	}
 	req, err := taskAcceptancePolicy(t)
 	if err == nil {

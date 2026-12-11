@@ -380,7 +380,7 @@ func TestProjectlessPMWakeRetainsTriggerAuthor(t *testing.T) {
 		}
 		q.person = person
 		reply, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &session, Text: ptr("Invented PM change"),
-			RequestId: ptr("trigger:private-pm")}, "trigger", "invented-trigger", &botWakeProvenance{Cause: "needs_you"})
+			RequestId: ptr("trigger:private-pm")}, "trigger", "invented-trigger", &botWakeProvenance{Cause: "needs_you"}, nil)
 		if err == nil && (reply.queued == nil || reply.queued.AuthoritySender != author || reply.queued.SentBy != "Fleet") {
 			t.Fatalf("queued wake lost its author or display sender: %+v", reply.queued)
 		}

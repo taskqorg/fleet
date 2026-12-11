@@ -493,7 +493,7 @@ func deliverTaskReply(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 	if answeredAt == nil {
 		answeredAt = &w.CreatedAt
 	}
-	delivery, err := agentSubmitOrdered(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: &w.ID, Text: &text},
+	delivery, err := agentSubmitFrom(q, &contract.MessageSendRequest{SessionId: &sid, RequestId: &w.ID, Text: &text},
 		"wake", "", nil, answeredAt)
 	if err != nil {
 		var he *HTTPError
