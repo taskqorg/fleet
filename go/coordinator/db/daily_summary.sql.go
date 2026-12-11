@@ -448,3 +448,55 @@ func (q *Queries) DailySummaryOpenQuestions(ctx context.Context, arg DailySummar
 	}
 	return items, nil
 }
+
+const dailySummaryReviewReplans = `-- name: DailySummaryReviewReplans :many
+SELECT (COALESCE(a.value->>'task', '') || ' · ' ||
+        COALESCE(a.value->>'theme', 'unknown') || ' · ' ||
+        COALESCE(a.value->>'level', 'unknown') || ' · ' ||
+        COALESCE(a.value->>'change', 'unknown'))::text AS line
+FROM audit_log a
+WHERE a.field = 'review-replan'
+  AND a.at >= $1::timestamptz AND a.at < $2::timestamptz
+  AND (NOT $3::boolean OR a.project_id = ANY($4::text[]) OR ($5::boolean AND a.project_id IS NULL))
+  AND NOT coalesce(a.project_id = ANY($6::text[]), false)
+  AND (NOT $7::boolean OR a.project_id IS NOT NULL)
+ORDER BY a.seq
+`
+
+type DailySummaryReviewReplansParams struct {
+	WindowStart    pgtype.Timestamptz
+	WindowEnd      pgtype.Timestamptz
+	Scoped         bool
+	Projects       []string
+	IncludeOutside bool
+	Excluded       []string
+	ExcludeOutside bool
+}
+
+func (q *Queries) DailySummaryReviewReplans(ctx context.Context, arg DailySummaryReviewReplansParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, dailySummaryReviewReplans,
+		arg.WindowStart,
+		arg.WindowEnd,
+		arg.Scoped,
+		arg.Projects,
+		arg.IncludeOutside,
+		arg.Excluded,
+		arg.ExcludeOutside,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			return nil, err
+		}
+		items = append(items, line)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

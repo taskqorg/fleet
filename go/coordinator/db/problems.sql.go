@@ -1641,7 +1641,7 @@ func (q *Queries) ProblemsClose(ctx context.Context, arg ProblemsCloseParams) ([
 
 const problemsCriticalDue = `-- name: ProblemsCriticalDue :many
 SELECT p.id, p.seq, p.cause, p.source, p.rule, p.project_id, p.text, p.data, p.state, p.phase, p.owner_bot_id, p.note, p.work, p.question_id, p.count, p.misses, p.quiet_wakes, p.reopened, p.opened_at, p.seen_at, p.phase_at, p.closed_at, p.close_reason, p.tombstoned_at, p.woken_at, p.wake_reason, p.stall_since, p.stall_stage, p.stall_deadline, p.stall_pass_id, p.severity, p.snoozed_until FROM problem p
-WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.source <> 'reader-watch'
+WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.source NOT IN ('reader-watch', 'review-replan')
  AND (
    (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= $1::timestamptz))
    OR (
@@ -2013,7 +2013,7 @@ func (q *Queries) ProblemsOwnedIDs(ctx context.Context, bot string) ([]string, e
 
 const problemsSetOwner = `-- name: ProblemsSetOwner :exec
 UPDATE problem SET owner_bot_id = $1::text WHERE state = 'open' AND owner_bot_id IS NULL
- AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
+ AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'review-replan')
  AND (CASE WHEN $2::bool THEN project_id IS NULL OR NOT (project_id = ANY($3::text[])) ELSE false END
   OR project_id = ANY($4::text[]))
 `

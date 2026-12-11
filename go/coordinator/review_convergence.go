@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -22,7 +24,7 @@ const (
 	reviewConvergenceNarrowScope    = "Narrow scope"
 	reviewConvergenceThreeMore      = "3 more rounds"
 	reviewConvergenceCancel         = "Cancel"
-	reviewConvergencePublishPrefix  = "Publish last passed head "
+	reviewConvergencePublishPrefix  = "Publish last passed head"
 	reviewConvergenceRefusalMessage = "review not converging"
 	reviewConvergenceClosePrefix    = "review-convergence:close:"
 )
@@ -33,6 +35,9 @@ type reviewConvergenceReportSlot struct {
 }
 
 type reviewConvergenceData struct {
+	Replan                  bool                          `json:"replan,omitempty"`
+	ReplanText              *string                       `json:"replanText,omitempty"`
+	ReplanLiveCheck         *string                       `json:"replanLiveCheck,omitempty"`
 	TaskCode                string                        `json:"taskCode,omitempty"`
 	Title                   string                        `json:"title,omitempty"`
 	FailCount               int                           `json:"failCount"`
@@ -74,6 +79,9 @@ type reviewConvergenceRound struct {
 }
 
 type reviewConvergenceRefusal struct {
+	RoundCount           int
+	Theme                string
+	ReportIDs            []string
 	TaskID               string
 	ProjectID            string
 	Path                 string
@@ -97,16 +105,17 @@ type reviewConvergenceRefusal struct {
 }
 
 type reviewConvergenceAudit struct {
-	Path               string `json:"path"`
-	FailCount          int    `json:"failCount"`
-	RequestedHead      string `json:"requestedHead,omitempty"`
-	WriterExecutionID  string `json:"writerExecutionId,omitempty"`
-	WriterSessionID    string `json:"writerSessionId,omitempty"`
-	FirstReviewedHead  string `json:"firstReviewedHead,omitempty"`
-	LatestReviewedHead string `json:"latestReviewedHead,omitempty"`
-	LastPassedHead     string `json:"lastPassedHead,omitempty"`
-	QuestionID         string `json:"questionId,omitempty"`
-	Action             string `json:"action,omitempty"`
+	Path               string                    `json:"path"`
+	FailCount          int                       `json:"failCount"`
+	RequestedHead      string                    `json:"requestedHead,omitempty"`
+	WriterExecutionID  string                    `json:"writerExecutionId,omitempty"`
+	WriterSessionID    string                    `json:"writerSessionId,omitempty"`
+	FirstReviewedHead  string                    `json:"firstReviewedHead,omitempty"`
+	LatestReviewedHead string                    `json:"latestReviewedHead,omitempty"`
+	LastPassedHead     string                    `json:"lastPassedHead,omitempty"`
+	QuestionID         string                    `json:"questionId,omitempty"`
+	Action             string                    `json:"action,omitempty"`
+	Refusal            *reviewConvergenceRefusal `json:"refusal,omitempty"`
 }
 
 func reviewConvergencePublishOption(head string) string {
@@ -114,13 +123,20 @@ func reviewConvergencePublishOption(head string) string {
 	if len(head) > 7 {
 		head = head[:7]
 	}
-	return reviewConvergencePublishPrefix + head
+	return reviewConvergencePublishPrefix + " " + head
 }
 
 func reviewConvergenceOptions(rc reviewConvergenceData) []string {
 	opts := []string{reviewConvergenceNarrowScope, reviewConvergenceThreeMore}
+	if rc.Replan {
+		opts = []string{reviewReplanNarrow}
+	}
 	if rc.LastPassedHead != "" && rc.LastPassedArtifactID != "" {
-		opts = append(opts, reviewConvergencePublishOption(rc.LastPassedHead))
+		option := reviewConvergencePublishOption(rc.LastPassedHead)
+		if rc.Replan {
+			option = reviewConvergencePublishPrefix
+		}
+		opts = append(opts, option)
 	}
 	opts = append(opts, reviewConvergenceCancel)
 	return opts
@@ -151,9 +167,7 @@ func reviewConvergenceWatermark(lastUsedPassAt *time.Time, existing *db.Question
 	return since, restartAt
 }
 
-// reviewConvergenceCheck evaluates whether a task has reached 3 Fail review rounds
-// since its last used Pass or its last answered escalation. It is read-only inside
-// the caller's transaction; any bad row on another task is isolated by task_id.
+// reviewConvergenceCheck is the shared, read-only reviewer admission gate.
 func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerSessionID, requestedHead, path string) (*reviewConvergenceRefusal, error) {
 	if taskID == "" {
 		return nil, nil
@@ -162,18 +176,26 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 	if err != nil {
 		return nil, err
 	}
-	if len(rounds) < reviewConvergenceFailLimit {
+	if len(rounds) < 2 {
 		return nil, nil
+	}
+	pr, err := q.db().TaskLatestPublishedPR(q.ctx(), taskID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
 	}
 	passReceipts, err := q.db().TaskLastUsedPassReceipts(q.ctx(), taskID)
 	if err != nil {
 		return nil, err
 	}
 	var lastUsedPassAt *time.Time
-	for _, pr := range passReceipts {
-		at := pr.AuditAt
-		if pr.ObservedAt != "" {
-			if obs, err := time.Parse(time.RFC3339Nano, pr.ObservedAt); err == nil && obs.Before(at) {
+	for _, receipt := range passReceipts {
+		if pr.ReplacementAt.Valid && receipt.PublicationNumber != "" && receipt.PublicationNumber != "0" &&
+			receipt.PublicationNumber != fmt.Sprint(pr.Number) {
+			continue
+		}
+		at := receipt.AuditAt
+		if receipt.ObservedAt != "" {
+			if obs, err := time.Parse(time.RFC3339Nano, receipt.ObservedAt); err == nil && obs.Before(at) {
 				at = obs
 			}
 		}
@@ -189,6 +211,21 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 		return nil, err
 	}
 	since, restartAt := reviewConvergenceWatermark(lastUsedPassAt, existing)
+	replanAt, err := q.db().TaskLastAppliedReviewReplan(q.ctx(), taskID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if replanAt.After(since) {
+		since = replanAt
+	}
+	if pr.ReplacementAt.Valid && pr.ReplacementAt.Time.After(since) {
+		since = pr.ReplacementAt.Time
+	}
+
+	themes := map[string]bool{}
+	var repeatingTheme string
+	roundCount := 0
+	var reportIDs []string
 
 	var fails []reviewConvergenceRound
 	var firstHead, latestHead, lastPassedHead, lastPassedArt string
@@ -197,15 +234,19 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 		parsedHead := r.ParsedHead
 		reviewHead := r.ReviewHead
 		verdictSummary := r.VerdictSummary
-		if verdict == "" {
+		var final string
+		if verdict == "" || !r.ThemesParsed && r.FinishedAt.After(since) {
 			// Fallback for previously delivered or unparsed reviews: parse final reply from events.
 			// Missing/lost events leave final empty and never count.
-			final, err := q.db().ReviewFinalReply(q.ctx(), db.ReviewFinalReplyParams{
+			var err error
+			final, err = q.db().ReviewFinalReply(q.ctx(), db.ReviewFinalReplyParams{
 				ExecutionID: &r.ExecutionID, Completed: r.Completed,
 			})
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return nil, err
 			}
+		}
+		if verdict == "" {
 			if strings.TrimSpace(final) == "" {
 				continue
 			}
@@ -227,6 +268,28 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 		if !restartAt.IsZero() && !r.FinishedAt.After(restartAt) {
 			continue
 		}
+		if r.ArtifactStored && r.ArtifactID != "" {
+			reportIDs = append(reportIDs, r.ArtifactID)
+		}
+		if verdict != reviewPass && verdict != reviewFail {
+			continue
+		}
+		if pr.ReplacementAt.Valid && (!r.BeganAt.Valid || !r.BeganAt.Time.After(pr.ReplacementAt.Time)) {
+			continue
+		}
+		if r.FinishedAt.After(since) {
+			roundCount++
+			clauses := r.BriefDesignThemes
+			if !r.ThemesParsed {
+				clauses = reviewDesignThemes(final)
+			}
+			for _, clause := range clauses {
+				if themes[clause] && (repeatingTheme == "" || clause < repeatingTheme) {
+					repeatingTheme = clause
+				}
+				themes[clause] = true
+			}
+		}
 		if forgeSHAPattern.MatchString(reviewHead) {
 			if firstHead == "" {
 				firstHead = reviewHead
@@ -247,7 +310,7 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 			})
 		}
 	}
-	if len(fails) < reviewConvergenceFailLimit {
+	if len(fails) < reviewConvergenceFailLimit && repeatingTheme == "" {
 		return nil, nil
 	}
 	if latestHead == "" && forgeSHAPattern.MatchString(requestedHead) {
@@ -259,6 +322,9 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 	}
 	ref := &reviewConvergenceRefusal{
 		TaskID:               taskID,
+		RoundCount:           roundCount,
+		Theme:                repeatingTheme,
+		ReportIDs:            reportIDs,
 		ProjectID:            projectID,
 		Path:                 path,
 		WriterExecutionID:    writerExecID,
@@ -271,18 +337,14 @@ func reviewConvergenceCheck(q *Request, taskID, projectID, writerExecID, writerS
 		LastPassedArtifactID: lastPassedArt,
 		LastThree:            lastThree,
 	}
-	if pr, err := q.db().TaskLatestPublishedPR(q.ctx(), taskID); err == nil {
-		ref.PRProvider = pr.Provider
-		ref.PRHost = pr.Host
-		ref.PRRepo = pr.Repo
-		ref.PRNumber = pr.Number
-		ref.PRBranch = pr.Branch
-		ref.PRBaseBranch = pr.BaseBranch
-		ref.PRHead = pr.HeadSha
-		ref.PRURL = pr.Url
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		slog.Warn("review convergence PR lookup failed", "task", taskID, "error", err)
-	}
+	ref.PRProvider = pr.Provider
+	ref.PRHost = pr.Host
+	ref.PRRepo = pr.Repo
+	ref.PRNumber = pr.Number
+	ref.PRBranch = pr.Branch
+	ref.PRBaseBranch = pr.BaseBranch
+	ref.PRHead = pr.HeadSha
+	ref.PRURL = pr.Url
 	return ref, nil
 }
 
@@ -326,73 +388,6 @@ func resolveSessionStartReviewTask(q *Request, explicitTaskID, subject, pid, cal
 
 // reviewConvergenceChangeGrowth reads line counts against merge-base via GitHub compare_commits
 // outside any DB transaction. Information only, never a trigger; returns "unknown" on any gap.
-func reviewConvergenceChangeGrowth(ctx context.Context, a *App, ref *reviewConvergenceRefusal) string {
-	if a == nil || ref == nil || ref.ProjectID == "" || ref.PRProvider != "github" || ref.PRRepo == "" ||
-		!forgeSHAPattern.MatchString(ref.FirstReviewedHead) || !forgeSHAPattern.MatchString(ref.LatestReviewedHead) {
-		return "unknown"
-	}
-	owner, repo, ok := strings.Cut(ref.PRRepo, "/")
-	if !ok || owner == "" || repo == "" {
-		return "unknown"
-	}
-	branch := firstString(ref.PRBaseBranch, "main")
-	callCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	var resolved struct {
-		Commit struct {
-			SHA string `json:"sha"`
-		} `json:"commit"`
-	}
-	raw, err := githubReadKeyed(callCtx, a, ref.ProjectID, "delivery_required_branch", map[string]string{
-		"owner": owner, "repo": repo, "ref": branch,
-	})
-	if err != nil || json.Unmarshal(raw, &resolved) != nil || !forgeSHAPattern.MatchString(resolved.Commit.SHA) {
-		return "unknown"
-	}
-	base := resolved.Commit.SHA
-	firstLines, ok := githubCompareChangedLines(callCtx, a, ref.ProjectID, owner, repo, base, ref.FirstReviewedHead)
-	if !ok {
-		return "unknown"
-	}
-	latestLines := firstLines
-	if ref.LatestReviewedHead != ref.FirstReviewedHead {
-		latestLines, ok = githubCompareChangedLines(callCtx, a, ref.ProjectID, owner, repo, base, ref.LatestReviewedHead)
-		if !ok {
-			return "unknown"
-		}
-	}
-	delta := latestLines - firstLines
-	sign := "+"
-	if delta < 0 {
-		sign = ""
-	}
-	return fmt.Sprintf("%d lines (first reviewed) -> %d lines (latest reviewed, %s%d lines vs %s)",
-		firstLines, latestLines, sign, delta, branch)
-}
-
-func githubCompareChangedLines(ctx context.Context, a *App, project, owner, repo, base, head string) (int, bool) {
-	raw, err := githubReadKeyed(ctx, a, project, "compare_commits", map[string]string{
-		"owner": owner, "repo": repo, "base": base, "head": head,
-	})
-	if err != nil || len(raw) == 0 {
-		return 0, false
-	}
-	var cmp struct {
-		Files []struct {
-			Additions int `json:"additions"`
-			Deletions int `json:"deletions"`
-		} `json:"files"`
-	}
-	if json.Unmarshal(raw, &cmp) != nil || cmp.Files == nil {
-		return 0, false
-	}
-	total := 0
-	for _, f := range cmp.Files {
-		total += f.Additions + f.Deletions
-	}
-	return total, true
-}
-
 func reviewConvergenceQuestionText(t db.Task, ref *reviewConvergenceRefusal, rc reviewConvergenceData) string {
 	var b strings.Builder
 	code := firstString(deref(t.Code), t.ID)
@@ -433,187 +428,70 @@ func reviewConvergenceQuestionText(t db.Task, ref *reviewConvergenceRefusal, rc 
 	return b.String()
 }
 
-// recordReviewConvergenceRefusal commits the refusal audit, ends the active writer turn,
-// and creates the single owner escalation question (or applies the recommendation if
-// "3 more rounds" was already granted and failed) in its own transaction so a 409 rollback
-// cannot remove it.
+// The refused operation rolls back. Keep its stop request and audit in a separate transaction.
 func recordReviewConvergenceRefusal(ctx context.Context, a *App, ref *reviewConvergenceRefusal) {
 	if a == nil || ref == nil || ref.TaskID == "" {
 		return
 	}
-	growth := reviewConvergenceChangeGrowth(ctx, a, ref)
-	err := a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(wq *Request) error {
-		if err := wq.db().TaskLifecycleLock(wq.ctx(), ref.TaskID); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil
-			}
+	err := a.store.Write(ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
+		if err := q.db().TaskLifecycleLock(q.ctx(), ref.TaskID); err != nil {
 			return err
 		}
-		t, err := taskLoad(wq, ref.TaskID)
-		if err != nil {
-			if errors.Is(err, errNotFound) {
-				return nil
-			}
-			return err
-		}
-		// Re-check convergence under TaskLifecycleLock so a delayed refusal cannot
-		// consume a concurrent "3 more rounds" answer or a newly committed used Pass.
-		// Always audit the 409 refusal that already occurred.
-		currentRef, err := reviewConvergenceCheck(wq, ref.TaskID, deref(t.ProjectID), ref.WriterExecutionID, ref.WriterSessionID, ref.RequestedHead, ref.Path)
+		current, err := reviewConvergenceCheck(q, ref.TaskID, ref.ProjectID, ref.WriterExecutionID, ref.WriterSessionID, ref.RequestedHead, ref.Path)
 		if err != nil {
 			return err
 		}
-		if currentRef == nil {
-			return audit(wq, "task:"+ref.TaskID, "review-not-converging", nil, reviewConvergenceAudit{
-				Path:               ref.Path,
-				FailCount:          ref.FailCount,
-				RequestedHead:      ref.RequestedHead,
-				WriterExecutionID:  ref.WriterExecutionID,
-				WriterSessionID:    ref.WriterSessionID,
-				FirstReviewedHead:  ref.FirstReviewedHead,
-				LatestReviewedHead: ref.LatestReviewedHead,
-				LastPassedHead:     ref.LastPassedHead,
-				Action:             "refused_cleared",
-			}, auditExtra{ProjectID: t.ProjectID, Reason: reviewConvergenceRefusalMessage})
+		entry := reviewConvergenceAudit{
+			Path: ref.Path, FailCount: ref.FailCount, RequestedHead: ref.RequestedHead,
+			WriterExecutionID: ref.WriterExecutionID, WriterSessionID: ref.WriterSessionID,
+			FirstReviewedHead: ref.FirstReviewedHead, LatestReviewedHead: ref.LatestReviewedHead,
+			LastPassedHead: ref.LastPassedHead, Action: "refused_cleared",
 		}
-		ref = currentRef
-
-		writerExecID, writerSessionID := ref.WriterExecutionID, ref.WriterSessionID
-		if writerExecID == "" {
-			if active, err := wq.db().TaskActiveWriterExecution(wq.ctx(), ref.TaskID); err == nil {
-				writerExecID = active.ID
-				if writerSessionID == "" {
-					writerSessionID = deref(active.SessionID)
-				}
-			}
-		}
-		if writerExecID != "" {
-			if err := stopReviewConvergenceWriter(wq, writerExecID); err != nil {
-				return err
-			}
-		}
-
-		existing, err := wq.db().TaskReviewConvergenceQuestion(wq.ctx(), ref.TaskID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		hasExisting := err == nil
-		questionID := ""
-		action := ""
-
-		switch {
-		case !hasExisting:
-			slots := make([]reviewConvergenceReportSlot, 0, len(ref.LastThree))
-			reportIDs := make([]string, 0, len(ref.LastThree))
-			for _, r := range ref.LastThree {
-				slots = append(slots, reviewConvergenceReportSlot{
-					ExecutionID: r.ExecutionID,
-					ArtifactID:  r.ArtifactID,
-				})
-				if r.ArtifactID != "" {
-					reportIDs = append(reportIDs, r.ArtifactID)
-				}
-			}
-			rc := reviewConvergenceData{
-				TaskCode:              deref(t.Code),
-				Title:                 failureTaskTitle(t.Title),
-				FailCount:             ref.FailCount,
-				FirstReviewedHead:     ref.FirstReviewedHead,
-				LatestReviewedHead:    ref.LatestReviewedHead,
-				ChangeGrowth:          growth,
-				PRProvider:            ref.PRProvider,
-				PRHost:                ref.PRHost,
-				PRRepo:                ref.PRRepo,
-				PRNumber:              ref.PRNumber,
-				PRBranch:              ref.PRBranch,
-				PRBaseBranch:          firstString(ref.PRBaseBranch, "main"),
-				PRHead:                ref.PRHead,
-				PRURL:                 ref.PRURL,
-				LastFailRounds:        slots,
-				LastReportArtifactIDs: reportIDs,
-				LastPassedHead:        ref.LastPassedHead,
-				LastPassedArtifactID:  ref.LastPassedArtifactID,
-				WriterSessionID:       writerSessionID,
-				Recommendation:        reviewConvergenceNarrowScope,
-			}
-			options := reviewConvergenceOptions(rc)
-			text := reviewConvergenceQuestionText(t, ref, rc)
-			askedBy := "fleet"
-			qid, err := askQuestionAs(wq, questionAsk{
-				Kind:          "operator_decision",
-				ProjectID:     deref(t.ProjectID),
-				TaskID:        t.ID,
-				ExecutionID:   optStr(writerExecID),
-				SessionID:     optStr(writerSessionID),
-				Text:          text,
-				Options:       jsonBytes(options),
-				AskedBy:       &askedBy,
-				DirectToOwner: true,
-				Data:          jsonBytes(questionData{ReviewConvergence: &rc}),
-			})
+		if current != nil {
+			t, err := taskLoad(q, ref.TaskID)
 			if err != nil {
 				return err
 			}
-			if owner := ownerEmail(wq); owner != "" {
-				if err := wq.db().AddressQuestion(wq.ctx(), db.AddressQuestionParams{Holder: owner, ID: qid}); err != nil {
+			if openTask[string(t.State)] {
+				entry, err = queueReviewReplan(q, t, current, entry)
+				if err != nil {
 					return err
 				}
-			}
-			questionID = qid
-			action = "question_opened"
-
-		case existing.State == db.QuestionStateOpen:
-			questionID = existing.ID
-			action = "question_reused"
-			if _, err := settleTask(wq, t.ID, ""); err != nil {
-				return err
-			}
-
-		case existing.State == db.QuestionStateWithdrawn:
-			questionID = existing.ID
-			action = "refused_after_withdrawal"
-
-		case existing.State == db.QuestionStateAnswered:
-			questionID = existing.ID
-			var data questionData
-			if len(existing.Data) > 0 {
-				_ = json.Unmarshal(existing.Data, &data)
-			}
-			if data.ReviewConvergence != nil && data.ReviewConvergence.ExtraRoundsGranted && !data.ReviewConvergence.RecommendationApplied {
-				rc := data.ReviewConvergence
-				now := time.Now().UTC()
-				if err := applyReviewConvergenceNarrowScope(wq, t, existing.ID, rc, firstString(rc.AuthorizedActorEmail, deref(existing.AnsweredBy))); err != nil {
-					return err
-				}
-				rc.RecommendationApplied = true
-				rc.RecommendationAppliedAt = &now
-				rc.AppliedAction = reviewConvergenceNarrowScope
-				rc.AppliedAt = &now
-				if err := wq.db().QuestionRestPut(wq.ctx(), db.QuestionRestPutParams{ID: existing.ID, Data: jsonBytes(data)}); err != nil {
-					return err
-				}
-				action = "recommendation_applied"
-			} else {
-				action = "refused_after_escalation"
 			}
 		}
-
-		return audit(wq, "task:"+ref.TaskID, "review-not-converging", nil, reviewConvergenceAudit{
-			Path:               ref.Path,
-			FailCount:          ref.FailCount,
-			RequestedHead:      ref.RequestedHead,
-			WriterExecutionID:  writerExecID,
-			WriterSessionID:    writerSessionID,
-			FirstReviewedHead:  ref.FirstReviewedHead,
-			LatestReviewedHead: ref.LatestReviewedHead,
-			LastPassedHead:     ref.LastPassedHead,
-			QuestionID:         questionID,
-			Action:             action,
-		}, auditExtra{ProjectID: t.ProjectID, Reason: reviewConvergenceRefusalMessage})
+		return audit(q, "task:"+ref.TaskID, "review-not-converging", nil, entry,
+			auditExtra{ProjectID: optStr(ref.ProjectID), Reason: reviewConvergenceRefusalMessage})
 	})
 	if err != nil {
 		slog.Warn("review convergence refusal commit failed", "task", ref.TaskID, "error", err)
 	}
+}
+
+var reviewDesignFinding = regexp.MustCompile(`^F[1-9][0-9]* \[brief-design\] ([^:]+): .+$`)
+
+// A design citation identifies the theme. Repeated mentions within one report count once.
+func reviewDesignThemes(report string) []string {
+	themes := map[string]bool{}
+	fenced := false
+	for line := range strings.Lines(report) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+			fenced = !fenced
+			continue
+		}
+		if fenced {
+			continue
+		}
+		match := reviewDesignFinding.FindStringSubmatch(strings.TrimSpace(line))
+		if len(match) > 0 {
+			themes[strings.TrimSpace(match[1])] = true
+		}
+	}
+	clauses := slices.Sorted(maps.Keys(themes))
+	if clauses == nil {
+		return []string{}
+	}
+	return clauses
 }
 
 func stopReviewConvergenceWriter(q *Request, execID string) error {
@@ -641,6 +519,9 @@ func answerReviewConvergence(q *Request, row db.Question, data questionData, ans
 	publishOpt := ""
 	if rc.LastPassedHead != "" && rc.LastPassedArtifactID != "" {
 		publishOpt = reviewConvergencePublishOption(rc.LastPassedHead)
+		if rc.Replan {
+			publishOpt = reviewConvergencePublishPrefix
+		}
 	}
 	var continueSid string
 	if answer == reviewConvergenceThreeMore || (publishOpt != "" && answer == publishOpt) {
@@ -686,7 +567,33 @@ func answerReviewConvergence(q *Request, row db.Question, data questionData, ans
 	rc.AppliedAction = answer
 	rc.AppliedAt = &now
 
+	cancelNow := false
 	switch answer {
+	case reviewReplanNarrow:
+		if rc.ReplanText != nil {
+			if err := q.db().TaskUpdateFields(q.ctx(), db.TaskUpdateFieldsParams{ID: t.ID, ExpectedOutcome: rc.ReplanText}); err != nil {
+				return nil, err
+			}
+		}
+		if rc.ReplanLiveCheck != nil {
+			if err := updateTaskLiveCheck(q, t, *rc.ReplanLiveCheck); err != nil {
+				return nil, err
+			}
+		}
+		comment := "Closed after the review replan decision. The branch is retained."
+		pending, err := queueReviewConvergencePRClose(q, t, row.ID, rc, true, comment, "")
+		if err != nil {
+			return nil, err
+		}
+		if !pending {
+			fresh, err := taskLoad(q, t.ID)
+			if err != nil {
+				return nil, err
+			}
+			if err := startFreshReviewConvergenceTurn(q, fresh, row.ID, rc); err != nil {
+				return nil, err
+			}
+		}
 	case reviewConvergenceNarrowScope:
 		if err := applyReviewConvergenceNarrowScope(q, t, row.ID, rc, ""); err != nil {
 			return nil, err
@@ -707,15 +614,14 @@ func answerReviewConvergence(q *Request, row db.Question, data questionData, ans
 			return nil, err
 		}
 	case reviewConvergenceCancel:
+		if rc.Replan && (q.person == nil || !q.person.Owner) {
+			return nil, fail(403, "Only the owner can cancel after a replan")
+		}
 		pending, err := queueReviewConvergencePRClose(q, t, row.ID, rc, true, "Closed after a review convergence decision (task cancelled; branch kept).", "")
 		if err != nil {
 			return nil, err
 		}
-		if !pending {
-			if err := cancelTask(q, t.ID); err != nil {
-				return nil, err
-			}
-		}
+		cancelNow = !pending
 	default:
 		return nil, fail(400, "Choose one of the listed review convergence options")
 	}
@@ -730,10 +636,20 @@ func answerReviewConvergence(q *Request, row db.Question, data questionData, ans
 	if !moved {
 		return nil, fail(409, "This review convergence decision has already been answered")
 	}
+	if cancelNow {
+		if err := cancelTask(q, t.ID); err != nil {
+			return nil, err
+		}
+	}
 	if err := audit(q, "task:"+t.ID, "review-convergence-decision", nil, rc, auditExtra{
 		ProjectID: t.ProjectID, Reason: answer,
 	}); err != nil {
 		return nil, err
+	}
+	if rc.Replan {
+		if err := problemClose(q, reviewReplanCause(tid)); err != nil {
+			return nil, err
+		}
 	}
 	return questionRecord(q, row.ID)
 }
@@ -867,6 +783,9 @@ func completeReviewConvergenceAfterPRClose(q *Request, row db.ForgeRetirement) e
 }
 
 func completeReviewConvergenceAfterPRCloseByRequest(q *Request, requestID, closedAt string) error {
+	if handled, err := settleReviewReplanClose(q, requestID, ""); handled || err != nil {
+		return err
+	}
 	qRow, err := q.db().ReviewConvergenceQuestionByCloseRequest(q.ctx(), requestID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -909,7 +828,7 @@ func completeReviewConvergenceAfterPRCloseByRequest(q *Request, requestID, close
 				return err
 			}
 		}
-	case reviewConvergenceNarrowScope:
+	case reviewReplanNarrow, reviewConvergenceNarrowScope:
 		if openTask[string(t.State)] && rc.RestartSessionID == "" {
 			if err := withSavepoint(q, func(sub *Request) error {
 				return startFreshReviewConvergenceTurn(sub, t, qRow.ID, rc)
@@ -931,6 +850,9 @@ func failReviewConvergencePRClose(q *Request, row db.ForgeRetirement, reason str
 }
 
 func failReviewConvergencePRCloseByRequest(q *Request, requestID, reason string) error {
+	if handled, err := settleReviewReplanClose(q, requestID, reason); handled || err != nil {
+		return err
+	}
 	qRow, err := q.db().ReviewConvergenceQuestionByCloseRequest(q.ctx(), requestID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -1046,7 +968,11 @@ func startFreshReviewConvergenceTurn(q *Request, t db.Task, questionID string, r
 	if s := strings.TrimSpace(deref(t.ExpectedOutcome)); s != "" {
 		fmt.Fprintf(&b, "\nExpected outcome:\n%s\n", s)
 	}
-	fmt.Fprintf(&b, "\nThe previous attempt did not converge in review. Start fresh from %s on a new branch with the original task text and keep scope tight.", base)
+	if rc.Replan {
+		fmt.Fprintf(&b, "\nReview replanning cleared the prior findings. Start from %s in this fresh session and follow the amended task text.", base)
+	} else {
+		fmt.Fprintf(&b, "\nThe previous attempt did not converge in review. Start fresh from %s on a new branch with the original task text and keep scope tight.", base)
+	}
 	text := b.String()
 	reqID := "review-convergence:narrow-scope:" + questionID
 	r := contract.SessionStartRequest{

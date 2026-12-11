@@ -174,3 +174,17 @@ WHERE q.class = 'information' AND q.kind <> 'acceptance' AND q.tombstoned_at IS 
   AND (NOT @scoped::boolean OR q.project_id = ANY(@projects::text[]) OR (@include_outside::boolean AND q.project_id IS NULL))
   AND NOT coalesce(q.project_id = ANY(@excluded::text[]), false)
   AND (NOT @exclude_outside::boolean OR q.project_id IS NOT NULL);
+
+
+-- name: DailySummaryReviewReplans :many
+SELECT (COALESCE(a.value->>'task', '') || ' · ' ||
+        COALESCE(a.value->>'theme', 'unknown') || ' · ' ||
+        COALESCE(a.value->>'level', 'unknown') || ' · ' ||
+        COALESCE(a.value->>'change', 'unknown'))::text AS line
+FROM audit_log a
+WHERE a.field = 'review-replan'
+  AND a.at >= @window_start::timestamptz AND a.at < @window_end::timestamptz
+  AND (NOT @scoped::boolean OR a.project_id = ANY(@projects::text[]) OR (@include_outside::boolean AND a.project_id IS NULL))
+  AND NOT coalesce(a.project_id = ANY(@excluded::text[]), false)
+  AND (NOT @exclude_outside::boolean OR a.project_id IS NOT NULL)
+ORDER BY a.seq;

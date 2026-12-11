@@ -1504,7 +1504,8 @@ CREATE TABLE review_result_work (
   "last_error" text,
   "review_head" text,
   "verdict" text,
-  "verdict_summary" text
+  "verdict_summary" text,
+  "brief_design_themes" text[]
 );
 CREATE TABLE route_decision (
   "id" bigint NOT NULL,

@@ -736,6 +736,10 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	}
 	// An addressed blocker is a coordinator wake. The bot's own authority is
 	// checked below, including when the wake queues behind an active turn.
+	if s.Role == reviewReplanRole && !q.reviewReplanStarting {
+		return none, fail(409, "A review replan has one turn")
+	}
+
 	botBlockerWake := s.BotID != "" && technicalBlockerWake(source, deref(r.RequestId), wake)
 	scopedTaskSender := source != "wake" && wake == nil && s.TaskID != "" && q.person != nil && !fullAccess(q.person)
 	checkSteerTarget := scopedTaskSender && deref(r.Delivery) == "steer"

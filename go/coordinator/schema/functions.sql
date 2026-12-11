@@ -2126,6 +2126,7 @@ AS $function$
  SELECT (x.parent_execution_id IS NULL OR (x.kind='agent_run' AND x.delegation IS NULL AND EXISTS (
   SELECT 1 FROM execution up WHERE up.id=x.parent_execution_id AND up.kind='agent_run' AND up.task_id IS DISTINCT FROM x.task_id
  )))
+ AND NOT EXISTS (SELECT 1 FROM session s WHERE s.id=x.session_id AND s.payload->>'role'='review-replan')
  AND NOT (x.state='cancelled' AND (
   coalesce(x.data->>'automaticStop','')='superseded'
   OR (coalesce(x.data->>'automaticStop','')='deadline' AND EXISTS (

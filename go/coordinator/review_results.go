@@ -100,7 +100,7 @@ func reviewResultStep(q *Request, _ time.Time, claim *kitClaim) error {
 				head = s.ReviewHead
 			}
 			if err := q.db().ReviewResultSetVerdict(q.ctx(), db.ReviewResultSetVerdictParams{
-				ExecutionID: e.ID, ReviewHead: head, Verdict: verdict, VerdictSummary: summary,
+				ExecutionID: e.ID, ReviewHead: head, Verdict: verdict, VerdictSummary: summary, BriefDesignThemes: reviewDesignThemes(final),
 			}); err != nil {
 				return err
 			}

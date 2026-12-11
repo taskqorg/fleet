@@ -28,6 +28,7 @@ export const full: DailySummaryData = {
     { title: 'Migrate warehouse alerts', reason: 'Paused' },
     { title: 'Publish the Finance report', reason: 'Waiting for stopped Report Bot' },
   ],
+  reviewReplans: ['T-TST-1 · Recovery scope · brief · Kept the primary delivery route'],
 };
 
 export const noOwnerActions: DailySummaryData = { ...full, ownerActions: [], moreActions: undefined };

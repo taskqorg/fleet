@@ -269,7 +269,7 @@ WHERE t.id = sqlc.arg(task_id)::text AND t.project_id = sqlc.arg(project_id)::te
 -- Problems without an owner get one (a duty saved after they opened).
 -- Watchdog, breaker and reader-watch Problems are never routed to a duty bot (D4).
 UPDATE problem SET owner_bot_id = @bot::text WHERE state = 'open' AND owner_bot_id IS NULL
- AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health')
+ AND source NOT IN ('reader-watch', 'watchdog', 'breaker', 'connection-health', 'review-replan')
  AND (CASE WHEN @system::bool THEN project_id IS NULL OR NOT (project_id = ANY(@claimed::text[])) ELSE false END
   OR project_id = ANY(@projects::text[]));
 
@@ -315,7 +315,7 @@ WHERE state = 'open' AND phase = 'snoozed' AND snoozed_until <= now();
 
 -- name: ProblemsCriticalDue :many
 SELECT p.* FROM problem p
-WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.source <> 'reader-watch'
+WHERE p.state = 'open' AND p.phase <> 'snoozed' AND p.source NOT IN ('reader-watch', 'review-replan')
  AND (
    (p.severity = 'critical' AND (p.owner_bot_id IS NULL OR GREATEST(p.phase_at, coalesce((p.data->>'readerMovedAt')::timestamptz, p.phase_at)) <= @before::timestamptz))
    OR (

@@ -316,7 +316,13 @@ func applyTaskWake(q *Request, now time.Time, c *kitClaim) error {
 	case "reply":
 		disposition, due, err = deliverTaskReply(q, now, w)
 	case "task":
-		disposition, due, err = decideTaskAction(q, now, w)
+		disposition, due, err = reviewReplanTaskWake(q, now, w, c)
+		if c.Call != nil {
+			return nil
+		}
+		if disposition == "" && err == nil {
+			disposition, due, err = decideTaskAction(q, now, w)
+		}
 		if err == nil && due.IsZero() && disposition != "" && disposition != "operator pause" {
 			err = clearSupersededTaskRecovery(q, w.SourceID)
 		}
@@ -1736,6 +1742,18 @@ func taskNextAction(q *Request, t db.Task, detail contract.TaskDetail) (*contrac
 			return makeAction(contract.TaskNextActionKindRun, "coordinator", e.Id, "The active execution is placed or its result is observed."), nil
 		}
 	}
+	if deref(t.WaitReason) == reviewReplanWait {
+		ref := t.ID
+		p, err := q.db().ProblemOpenGet(q.ctx(), reviewReplanCause(t.ID))
+		if err == nil {
+			ref = problemCode(p.Seq)
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		return makeAction(contract.TaskNextActionKindReconcile, "coordinator", ref,
+			"Fleet waits for the writer to stop, the replan result or confirmed PR closure."), nil
+	}
+
 	if id, err := q.db().TaskFirstPendingMessage(q.ctx(), &t.ID); err == nil {
 		return makeAction(contract.TaskNextActionKindRun, "coordinator", id, "The admitted message is promoted."), nil
 	} else if !errors.Is(err, pgx.ErrNoRows) {

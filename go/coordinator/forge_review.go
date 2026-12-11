@@ -515,7 +515,7 @@ func passingReview(content, head string) error {
 // review started by a caller session whose checkout began at head (session_start reviewHeadSha), or the review step
 // of a pipeline run for head. Neither may write a branch or run a publishing profile.
 func reviewedIndependently(q *Request, writer agentSession, review agentExecution, head, branch string) (bool, error) {
-	if review.SessionID == "" || review.SessionID == writer.ID {
+	if !independentExecution(review.ID, review.SessionID, nil, []string{writer.ID}) {
 		return false, nil
 	}
 	reviewer, err := sessionByID(q, review.SessionID)

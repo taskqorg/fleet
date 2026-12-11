@@ -256,6 +256,18 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 	}
 	out.InformationCount = &information
 
+	replans, err := q.db().DailySummaryReviewReplans(q.ctx(), db.DailySummaryReviewReplansParams{
+		Scoped: scoped, Projects: projects, IncludeOutside: includeOutside,
+		Excluded: excludedProjects, ExcludeOutside: excludeOutside,
+		WindowStart: tsOf(&bounds.WindowStart), WindowEnd: tsOf(&bounds.WindowEnd),
+	})
+	if err != nil {
+		return out, err
+	}
+	for _, line := range replans {
+		out.ReviewReplans = append(out.ReviewReplans, dailySummaryCleanLine(line))
+	}
+
 	return out, nil
 }
 

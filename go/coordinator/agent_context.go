@@ -1289,6 +1289,9 @@ const sessionStartNoTurn = "This start queued no first turn. Check the task for 
 
 func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.SessionStartReply, error) {
 	var none contract.SessionStartReply
+	if deref(r.Role) == reviewReplanRole && !q.reviewReplanStarting {
+		return none, fail(403, "Fleet starts review replan sessions")
+	}
 	given := bodyKeys(q)
 	machineReview := machineReviewStart(q, given)
 	if machineReview {

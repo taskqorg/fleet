@@ -82,22 +82,23 @@ func (q *Queries) ReviewResultDelivered(ctx context.Context, executionID string)
 }
 
 const reviewResultGet = `-- name: ReviewResultGet :one
-SELECT w.execution_id, w.status, w.artifact_id, w.delivered_at, w.attempts, w.next_attempt_at, w.last_error, w.review_head, w.verdict, w.verdict_summary, EXISTS (SELECT 1 FROM artifact a WHERE a.id=w.artifact_id AND a.state='stored') AS artifact_stored
+SELECT w.execution_id, w.status, w.artifact_id, w.delivered_at, w.attempts, w.next_attempt_at, w.last_error, w.review_head, w.verdict, w.verdict_summary, w.brief_design_themes, EXISTS (SELECT 1 FROM artifact a WHERE a.id=w.artifact_id AND a.state='stored') AS artifact_stored
 FROM review_result_work w WHERE w.execution_id=$1
 `
 
 type ReviewResultGetRow struct {
-	ExecutionID    string
-	Status         string
-	ArtifactID     *string
-	DeliveredAt    *time.Time
-	Attempts       int32
-	NextAttemptAt  time.Time
-	LastError      *string
-	ReviewHead     *string
-	Verdict        *string
-	VerdictSummary *string
-	ArtifactStored bool
+	ExecutionID       string
+	Status            string
+	ArtifactID        *string
+	DeliveredAt       *time.Time
+	Attempts          int32
+	NextAttemptAt     time.Time
+	LastError         *string
+	ReviewHead        *string
+	Verdict           *string
+	VerdictSummary    *string
+	BriefDesignThemes []string
+	ArtifactStored    bool
 }
 
 func (q *Queries) ReviewResultGet(ctx context.Context, executionID string) (ReviewResultGetRow, error) {
@@ -114,13 +115,14 @@ func (q *Queries) ReviewResultGet(ctx context.Context, executionID string) (Revi
 		&i.ReviewHead,
 		&i.Verdict,
 		&i.VerdictSummary,
+		&i.BriefDesignThemes,
 		&i.ArtifactStored,
 	)
 	return i, err
 }
 
 const reviewResultRecordPipeline = `-- name: ReviewResultRecordPipeline :exec
-INSERT INTO review_result_work(execution_id, status, artifact_id, delivered_at, review_head, verdict, verdict_summary)
+INSERT INTO review_result_work(execution_id, status, artifact_id, delivered_at, review_head, verdict, verdict_summary, brief_design_themes)
 VALUES (
   $1,
   $2,
@@ -128,7 +130,8 @@ VALUES (
   now(),
   NULLIF($4::text, ''),
   NULLIF($5::text, ''),
-  NULLIF($6::text, '')
+  NULLIF($6::text, ''),
+  $7::text[]
 )
 ON CONFLICT (execution_id) DO UPDATE SET
   status = EXCLUDED.status,
@@ -136,16 +139,18 @@ ON CONFLICT (execution_id) DO UPDATE SET
   delivered_at = COALESCE(review_result_work.delivered_at, EXCLUDED.delivered_at),
   review_head = COALESCE(EXCLUDED.review_head, review_result_work.review_head),
   verdict = COALESCE(EXCLUDED.verdict, review_result_work.verdict),
-  verdict_summary = COALESCE(EXCLUDED.verdict_summary, review_result_work.verdict_summary)
+  verdict_summary = COALESCE(EXCLUDED.verdict_summary, review_result_work.verdict_summary),
+  brief_design_themes = EXCLUDED.brief_design_themes
 `
 
 type ReviewResultRecordPipelineParams struct {
-	ExecutionID    string
-	Status         string
-	ArtifactID     string
-	ReviewHead     string
-	Verdict        string
-	VerdictSummary string
+	ExecutionID       string
+	Status            string
+	ArtifactID        string
+	ReviewHead        string
+	Verdict           string
+	VerdictSummary    string
+	BriefDesignThemes []string
 }
 
 func (q *Queries) ReviewResultRecordPipeline(ctx context.Context, arg ReviewResultRecordPipelineParams) error {
@@ -156,6 +161,7 @@ func (q *Queries) ReviewResultRecordPipeline(ctx context.Context, arg ReviewResu
 		arg.ReviewHead,
 		arg.Verdict,
 		arg.VerdictSummary,
+		arg.BriefDesignThemes,
 	)
 	return err
 }
@@ -201,15 +207,17 @@ const reviewResultSetVerdict = `-- name: ReviewResultSetVerdict :exec
 UPDATE review_result_work
 SET review_head = NULLIF($1::text, ''),
     verdict = NULLIF($2::text, ''),
-    verdict_summary = NULLIF($3::text, '')
-WHERE execution_id = $4
+    verdict_summary = NULLIF($3::text, ''),
+    brief_design_themes = $4::text[]
+WHERE execution_id = $5
 `
 
 type ReviewResultSetVerdictParams struct {
-	ReviewHead     string
-	Verdict        string
-	VerdictSummary string
-	ExecutionID    string
+	ReviewHead        string
+	Verdict           string
+	VerdictSummary    string
+	BriefDesignThemes []string
+	ExecutionID       string
 }
 
 func (q *Queries) ReviewResultSetVerdict(ctx context.Context, arg ReviewResultSetVerdictParams) error {
@@ -217,6 +225,7 @@ func (q *Queries) ReviewResultSetVerdict(ctx context.Context, arg ReviewResultSe
 		arg.ReviewHead,
 		arg.Verdict,
 		arg.VerdictSummary,
+		arg.BriefDesignThemes,
 		arg.ExecutionID,
 	)
 	return err

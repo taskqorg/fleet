@@ -8,6 +8,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const reviewConvergenceOwnedChanges = `-- name: ReviewConvergenceOwnedChanges :many
@@ -19,14 +21,27 @@ CROSS JOIN LATERAL (
 ) c
 WHERE q.task_id = $1::text
   AND q.kind = 'operator_decision' AND q.state = 'answered' AND q.tombstoned_at IS NULL
-  AND d.decision->>'appliedAction' = 'Narrow scope'
+  AND d.decision->>'appliedAction' IN ('Narrow scope', 'Narrow with the replan text')
   AND c.change_key IS NOT NULL
   AND (d.decision->>'restartSessionId' <> '' OR (
     d.decision->>'closePending' = 'true' AND d.decision->>'closeRequestId' <> ''
   ))
+UNION
+SELECT (d.delivery->>'prProvider') || ':' || (d.delivery->>'prHost') || '/' ||
+       (d.delivery->>'prRepo') || '#' || (d.delivery->>'prNumber')
+FROM problem p
+CROSS JOIN LATERAL (SELECT p.data->'replan'->'delivery' AS delivery) d
+WHERE p.source = 'review-replan' AND p.state = 'open'
+  AND p.data->>'taskId' = $1::text
+  AND p.data->'replan'->>'stage' IN ('closing', 'apply', 'restart')
+  AND d.delivery->>'closeRequestId' <> ''
+UNION
+SELECT p.data->>'supersededChange' FROM problem p
+WHERE p.source = 'review-replan' AND p.data->>'taskId' = $1::text
+  AND p.data->>'supersededChange' <> ''
 `
 
-// A queued close or a successfully admitted fresh writer owns the recorded change.
+// A queued close or successfully admitted fresh writer owns the recorded change.
 func (q *Queries) ReviewConvergenceOwnedChanges(ctx context.Context, taskID string) ([]string, error) {
 	rows, err := q.db.Query(ctx, reviewConvergenceOwnedChanges, taskID)
 	if err != nil {
@@ -105,6 +120,69 @@ func (q *Queries) ReviewConvergenceQuestionRefresh(ctx context.Context, arg Revi
 	return err
 }
 
+const reviewReplanPRClose = `-- name: ReviewReplanPRClose :one
+SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until FROM problem WHERE source = 'review-replan' AND state = 'open'
+  AND data->'replan'->'delivery'->>'closeRequestId' = $1::text
+FOR UPDATE
+`
+
+func (q *Queries) ReviewReplanPRClose(ctx context.Context, requestID string) (Problem, error) {
+	row := q.db.QueryRow(ctx, reviewReplanPRClose, requestID)
+	var i Problem
+	err := row.Scan(
+		&i.ID,
+		&i.Seq,
+		&i.Cause,
+		&i.Source,
+		&i.Rule,
+		&i.ProjectID,
+		&i.Text,
+		&i.Data,
+		&i.State,
+		&i.Phase,
+		&i.OwnerBotID,
+		&i.Note,
+		&i.Work,
+		&i.QuestionID,
+		&i.Count,
+		&i.Misses,
+		&i.QuietWakes,
+		&i.Reopened,
+		&i.OpenedAt,
+		&i.SeenAt,
+		&i.PhaseAt,
+		&i.ClosedAt,
+		&i.CloseReason,
+		&i.TombstonedAt,
+		&i.WokenAt,
+		&i.WakeReason,
+		&i.StallSince,
+		&i.StallStage,
+		&i.StallDeadline,
+		&i.StallPassID,
+		&i.Severity,
+		&i.SnoozedUntil,
+	)
+	return i, err
+}
+
+const reviewReplanUpdateProblem = `-- name: ReviewReplanUpdateProblem :exec
+UPDATE problem SET data = data || $1::jsonb,
+    phase = CASE WHEN $1::jsonb #>> '{replan,stage}' = 'question' THEN 'escalated' ELSE 'working' END,
+    phase_at = now(), wake_reason = NULL
+WHERE id = $2::text AND state = 'open'
+`
+
+type ReviewReplanUpdateProblemParams struct {
+	Data []byte
+	ID   string
+}
+
+func (q *Queries) ReviewReplanUpdateProblem(ctx context.Context, arg ReviewReplanUpdateProblemParams) error {
+	_, err := q.db.Exec(ctx, reviewReplanUpdateProblem, arg.Data, arg.ID)
+	return err
+}
+
 const taskActiveWriterExecution = `-- name: TaskActiveWriterExecution :one
 SELECT e.id, e.session_id
 FROM execution e
@@ -115,7 +193,7 @@ WHERE e.tombstoned_at IS NULL
   AND e.state IN ('preparing', 'running')
   AND (e.task_id = $1::text OR s.task_id = $1::text)
   AND COALESCE(s.payload->>'branch', 'true') <> 'false'
-  AND COALESCE(s.payload->>'role', '') <> 'reviewer'
+  AND COALESCE(s.payload->>'role', '') NOT IN ('reviewer', 'review-replan')
   AND COALESCE(s.payload->>'preset', '') <> 'review'
 ORDER BY e.seq DESC, e.id DESC
 LIMIT 1
@@ -133,6 +211,20 @@ func (q *Queries) TaskActiveWriterExecution(ctx context.Context, taskID string) 
 	return i, err
 }
 
+const taskLastAppliedReviewReplan = `-- name: TaskLastAppliedReviewReplan :one
+SELECT at FROM audit_log
+WHERE target = 'task:' || $1::text AND field = 'review-replan'
+  AND value->>'result' = 'applied'
+ORDER BY seq DESC LIMIT 1
+`
+
+func (q *Queries) TaskLastAppliedReviewReplan(ctx context.Context, taskID string) (time.Time, error) {
+	row := q.db.QueryRow(ctx, taskLastAppliedReviewReplan, taskID)
+	var at time.Time
+	err := row.Scan(&at)
+	return at, err
+}
+
 const taskLastUsedPassReceipts = `-- name: TaskLastUsedPassReceipts :many
 WITH task_sessions AS (
   SELECT id FROM session WHERE task_id = $1::text AND tombstoned_at IS NULL
@@ -145,6 +237,7 @@ task_execs AS (
 )
 SELECT
   a.at AS audit_at,
+  COALESCE(a.value->>'number', '')::text AS publication_number,
   COALESCE(a.value->'result'->>'observedAt', '')::text AS observed_at
 FROM audit_log a
 WHERE a.target LIKE 'publishing:%'
@@ -159,8 +252,9 @@ WHERE a.target LIKE 'publishing:%'
 `
 
 type TaskLastUsedPassReceiptsRow struct {
-	AuditAt    time.Time
-	ObservedAt string
+	AuditAt           time.Time
+	PublicationNumber string
+	ObservedAt        string
 }
 
 func (q *Queries) TaskLastUsedPassReceipts(ctx context.Context, taskID string) ([]TaskLastUsedPassReceiptsRow, error) {
@@ -172,7 +266,7 @@ func (q *Queries) TaskLastUsedPassReceipts(ctx context.Context, taskID string) (
 	var items []TaskLastUsedPassReceiptsRow
 	for rows.Next() {
 		var i TaskLastUsedPassReceiptsRow
-		if err := rows.Scan(&i.AuditAt, &i.ObservedAt); err != nil {
+		if err := rows.Scan(&i.AuditAt, &i.PublicationNumber, &i.ObservedAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -192,6 +286,17 @@ task_execs AS (
     task_id = $1::text
     OR session_id IN (SELECT id FROM task_sessions)
   )
+), publications AS (
+  SELECT a.id, a.target, a.field, a.previous, a.value, a.actor, a.on_behalf_of, a.holder, a.project_id, a.at, a.payload, a.seq FROM audit_log a
+  WHERE a.target LIKE 'publishing:%'
+    AND a.field IN ('publish_draft', 'republish_draft')
+    AND COALESCE(a.value->>'outcome', 'completed') = 'completed'
+    AND COALESCE(a.value->>'error', '') = ''
+    AND a.value->>'number' ~ '^[1-9][0-9]{0,17}$'
+    AND (
+      a.value->>'sourceExecutionId' IN (SELECT id FROM task_execs)
+      OR a.value->>'executionId' IN (SELECT id FROM task_execs)
+    )
 )
 SELECT
   COALESCE(a.value->>'provider', '')::text AS provider,
@@ -203,17 +308,14 @@ SELECT
   COALESCE(a.value->>'headSha', '')::text AS head_sha,
   COALESCE(a.value->>'url', '')::text AS url,
   COALESCE(a.value->>'state', '')::text AS state,
-  COALESCE(a.value->>'sourceExecutionId', '')::text AS source_execution_id
-FROM audit_log a
-WHERE a.target LIKE 'publishing:%'
-  AND a.field IN ('publish_draft', 'republish_draft')
-  AND COALESCE(a.value->>'outcome', 'completed') = 'completed'
-  AND COALESCE(a.value->>'error', '') = ''
-  AND COALESCE((a.value->>'number')::bigint, 0) > 0
-  AND (
-    a.value->>'sourceExecutionId' IN (SELECT id FROM task_execs)
-    OR a.value->>'executionId' IN (SELECT id FROM task_execs)
-  )
+  COALESCE(a.value->>'sourceExecutionId', '')::text AS source_execution_id,
+  (SELECT min(p.at) FROM publications p
+   WHERE p.value->>'number' = a.value->>'number'
+     AND p.target = a.target
+     AND EXISTS (SELECT 1 FROM publications other
+                 WHERE other.target <> a.target OR other.value->>'number' <> a.value->>'number')
+  )::timestamptz AS replacement_at
+FROM publications a
 ORDER BY a.at DESC, a.seq DESC
 LIMIT 1
 `
@@ -229,6 +331,7 @@ type TaskLatestPublishedPRRow struct {
 	Url               string
 	State             string
 	SourceExecutionID string
+	ReplacementAt     pgtype.Timestamptz
 }
 
 func (q *Queries) TaskLatestPublishedPR(ctx context.Context, taskID string) (TaskLatestPublishedPRRow, error) {
@@ -245,8 +348,28 @@ func (q *Queries) TaskLatestPublishedPR(ctx context.Context, taskID string) (Tas
 		&i.Url,
 		&i.State,
 		&i.SourceExecutionID,
+		&i.ReplacementAt,
 	)
 	return i, err
+}
+
+const taskPendingReviewRefusal = `-- name: TaskPendingReviewRefusal :one
+SELECT value FROM audit_log a
+WHERE a.target = 'task:' || $1::text AND a.field = 'review-not-converging'
+  AND a.value->>'action' = 'replan_pending'
+  AND NOT EXISTS (
+    SELECT 1 FROM audit_log applied
+    WHERE applied.target = a.target AND applied.field IN ('review-replan', 'review-convergence-decision')
+      AND applied.seq > a.seq
+  )
+ORDER BY a.seq DESC LIMIT 1
+`
+
+func (q *Queries) TaskPendingReviewRefusal(ctx context.Context, taskID string) ([]byte, error) {
+	row := q.db.QueryRow(ctx, taskPendingReviewRefusal, taskID)
+	var value []byte
+	err := row.Scan(&value)
+	return value, err
 }
 
 const taskReviewConvergenceQuestion = `-- name: TaskReviewConvergenceQuestion :one
@@ -334,6 +457,57 @@ func (q *Queries) TaskReviewConvergenceQuestionLocked(ctx context.Context, taskI
 	return i, err
 }
 
+const taskReviewReplanAttempted = `-- name: TaskReviewReplanAttempted :one
+SELECT EXISTS (
+  SELECT 1 FROM audit_log
+  WHERE target = 'task:' || $1::text AND field = 'review-replan'
+  UNION ALL
+  SELECT 1 FROM problem
+  WHERE cause = 'review-nonconvergent:' || $1::text AND source = 'review-replan'
+    AND COALESCE(data->'replan'->>'executionId', '') <> ''
+)
+`
+
+func (q *Queries) TaskReviewReplanAttempted(ctx context.Context, taskID string) (bool, error) {
+	row := q.db.QueryRow(ctx, taskReviewReplanAttempted, taskID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const taskReviewReplanDecisions = `-- name: TaskReviewReplanDecisions :many
+SELECT text, COALESCE(answer, '')::text AS answer
+FROM question
+WHERE task_id = $1::text AND state = 'answered' AND tombstoned_at IS NULL
+  AND kind = 'operator_decision' AND class IN ('owner_action', 'owner_decision')
+ORDER BY asked_at, id
+`
+
+type TaskReviewReplanDecisionsRow struct {
+	Text   string
+	Answer string
+}
+
+func (q *Queries) TaskReviewReplanDecisions(ctx context.Context, taskID string) ([]TaskReviewReplanDecisionsRow, error) {
+	rows, err := q.db.Query(ctx, taskReviewReplanDecisions, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TaskReviewReplanDecisionsRow
+	for rows.Next() {
+		var i TaskReviewReplanDecisionsRow
+		if err := rows.Scan(&i.Text, &i.Answer); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const taskReviewRounds = `-- name: TaskReviewRounds :many
 WITH task_sessions AS (
   SELECT id FROM session WHERE task_id = $1::text AND tombstoned_at IS NULL
@@ -351,10 +525,13 @@ task_pipeline_runs AS (
 )
 SELECT
   e.id AS execution_id,
+  s.id AS session_id,
   COALESCE(NULLIF(w.review_head, ''), '')::text AS parsed_head,
   COALESCE(NULLIF(w.review_head, ''), NULLIF(s.payload->>'reviewHead', ''), '')::text AS review_head,
   COALESCE(w.verdict, '')::text AS verdict,
   COALESCE(w.verdict_summary, '')::text AS verdict_summary,
+  w.brief_design_themes,
+  (w.brief_design_themes IS NOT NULL)::bool AS themes_parsed,
   COALESCE(
     NULLIF(w.artifact_id, ''),
     (SELECT a.id FROM artifact a
@@ -365,6 +542,7 @@ SELECT
   )::text AS artifact_id,
   (e.state = 'succeeded')::bool AS completed,
   COALESCE(e.ended_at, w.delivered_at, e.started_at, e.updated_at) AS finished_at,
+  COALESCE(e.started_at, s.created_at)::timestamptz AS began_at,
   EXISTS (
     SELECT 1 FROM artifact a
     WHERE a.tombstoned_at IS NULL AND a.state = 'stored'
@@ -377,6 +555,7 @@ WHERE e.tombstoned_at IS NULL
   AND s.tombstoned_at IS NULL
   AND e.kind = 'agent_run'
   AND e.state IN ('succeeded', 'failed', 'cancelled')
+  AND e.observation = 'confirmed'
   AND (
     w.execution_id IS NOT NULL
     OR (s.payload->'branch' = 'false'::jsonb
@@ -394,15 +573,19 @@ ORDER BY COALESCE(e.ended_at, w.delivered_at, e.started_at, e.updated_at) ASC, e
 `
 
 type TaskReviewRoundsRow struct {
-	ExecutionID    string
-	ParsedHead     string
-	ReviewHead     string
-	Verdict        string
-	VerdictSummary string
-	ArtifactID     string
-	Completed      bool
-	FinishedAt     time.Time
-	ArtifactStored bool
+	ExecutionID       string
+	SessionID         string
+	ParsedHead        string
+	ReviewHead        string
+	Verdict           string
+	VerdictSummary    string
+	BriefDesignThemes []string
+	ThemesParsed      bool
+	ArtifactID        string
+	Completed         bool
+	FinishedAt        time.Time
+	BeganAt           pgtype.Timestamptz
+	ArtifactStored    bool
 }
 
 func (q *Queries) TaskReviewRounds(ctx context.Context, taskID string) ([]TaskReviewRoundsRow, error) {
@@ -416,13 +599,17 @@ func (q *Queries) TaskReviewRounds(ctx context.Context, taskID string) ([]TaskRe
 		var i TaskReviewRoundsRow
 		if err := rows.Scan(
 			&i.ExecutionID,
+			&i.SessionID,
 			&i.ParsedHead,
 			&i.ReviewHead,
 			&i.Verdict,
 			&i.VerdictSummary,
+			&i.BriefDesignThemes,
+			&i.ThemesParsed,
 			&i.ArtifactID,
 			&i.Completed,
 			&i.FinishedAt,
+			&i.BeganAt,
 			&i.ArtifactStored,
 		); err != nil {
 			return nil, err

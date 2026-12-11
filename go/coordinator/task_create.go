@@ -101,6 +101,20 @@ func lookupTaskCreate(q *Request, requestID *string) (string, error) {
 
 func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, error) {
 	var none taskCreateReply
+	if q.reviewReplanTask != "" {
+		if len(r.DependsOn) != 0 || r.BlocksTaskId != nil || r.BotId != nil || r.YoutrackIssue != nil {
+			return none, fail(403, "A replan follow-up cannot change dependencies or assignments")
+		}
+		parent, err := taskLoad(q, q.reviewReplanTask)
+		if err != nil {
+			return none, err
+		}
+		if deref(r.ProjectId) != deref(parent.ProjectID) {
+			return none, fail(403, "A replan follow-up must belong to the same project")
+		}
+		r.ExpectedOutcome = ptr("Follow-up to " + firstString(deref(parent.Code), parent.ID) + "\n\n" + deref(r.ExpectedOutcome))
+	}
+
 	if id, err := lookupTaskCreate(q, r.RequestId); err != nil || id != "" {
 		if err != nil {
 			return none, err
@@ -137,6 +151,12 @@ func taskCreateOp(q *Request, r *contract.TaskCreateRequest) (taskCreateReply, e
 			Youtrack: q.taskYoutrack, RequireVisualImpact: true})
 		if err != nil {
 			return none, err
+		}
+		if q.reviewReplanTask != "" {
+			if err := audit(q, "task:"+id, "replan_followup_of", nil, q.reviewReplanTask,
+				auditExtra{ProjectID: strPtr(r.ProjectId)}); err != nil {
+				return none, err
+			}
 		}
 	}
 	if r.RequestId != nil {

@@ -143,4 +143,6 @@ Show the owner’s Daily summary first in Home’s work area (2026-12-09 owner d
 - **Delivered since the last summary** shows the count and the three largest deliveries (ranked by recorded active execution time). Mark each delivery whose live check is unproven.
 - **Lost or stopped** names tasks closed without delivered change, paused tasks and work waiting on a stopped addressee. Show the reason beside the task.
 
-Omit confirmed empty sections. When the owner-action read confirms an empty list, show “Nothing needs you.” Keep any other populated sections. Home shows only that sentence in the block body when all four sections are empty. Failed reads use Home’s stale or unavailable treatment. Follow [Telegram delivery and shared content](../../contracts/telegram-cards.md#daily-summary).
+- **Review replans** shows the task, repeating review theme, level and change for each replan in the summary window.
+
+Omit confirmed empty sections. When the owner-action read confirms an empty list, show “Nothing needs you.” Keep any other populated sections. Home shows only that sentence in the block body when all sections are empty. Failed reads use Home’s stale or unavailable treatment. Follow [Telegram delivery and shared content](../../contracts/telegram-cards.md#daily-summary).

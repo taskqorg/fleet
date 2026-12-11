@@ -272,6 +272,13 @@ func waitReasonIgnoring(q *Request, id, ignoreQuestionID string) (string, error)
 	if ok, err := openDependency(q, id); err != nil || ok {
 		return "dependency", err
 	}
+	task, err := taskLoad(q, id)
+	if err != nil {
+		return "", err
+	}
+	if deref(task.WaitReason) == reviewReplanWait {
+		return reviewReplanWait, nil
+	}
 	return "", nil
 }
 
@@ -391,6 +398,9 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 			if err := closeCancelledDeliveryRecoveryProblems(q, &id); err != nil {
 				return "", err
 			}
+		}
+		if err := problemClose(q, reviewReplanCause(id)); err != nil {
+			return "", err
 		}
 		// Nothing wakes a closed task: its design-stage problem closes with it.
 		if err := problemClose(q, designPicturesCause(id)); err != nil {
@@ -1034,6 +1044,9 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 	}
 	if err != nil {
 		return false, err
+	}
+	if deref(task.WaitReason) == reviewReplanWait {
+		return false, nil
 	}
 	if err := withdrawUnsupportedAcceptanceOffers(q, id); err != nil {
 		return false, err
@@ -3135,9 +3148,31 @@ func init() {
 		if !idOK(id) {
 			return none, fail(400, "Expected taskId")
 		}
+		if r.LiveCheck != nil || r.ReviewReplan != nil {
+			if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return none, errNotFound
+				}
+				return none, err
+			}
+		}
 		t, err := taskLoad(q, id)
 		if err != nil {
 			return none, err
+		}
+		if q.reviewReplanTask != "" || r.ReviewReplan != nil {
+			if err := stageReviewReplan(q, t, r); err != nil {
+				return none, err
+			}
+			return taskDetail(q, id)
+		}
+		if r.LiveCheck != nil {
+			if err := updateTaskLiveCheck(q, t, *r.LiveCheck); err != nil {
+				return none, err
+			}
+			if err := wakeTask(q, id); err != nil {
+				return none, err
+			}
 		}
 		if r.ExpectedPausedRuns != nil && (deref(r.Action) != "cancel" || *r.ExpectedPausedRuns < 1) {
 			return none, fail(400, "expectedPausedRuns requires cancel and a positive run count")

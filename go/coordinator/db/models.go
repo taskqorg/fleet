@@ -1991,16 +1991,17 @@ type ResourceWorkScope struct {
 }
 
 type ReviewResultWork struct {
-	ExecutionID    string
-	Status         string
-	ArtifactID     *string
-	DeliveredAt    *time.Time
-	Attempts       int32
-	NextAttemptAt  time.Time
-	LastError      *string
-	ReviewHead     *string
-	Verdict        *string
-	VerdictSummary *string
+	ExecutionID       string
+	Status            string
+	ArtifactID        *string
+	DeliveredAt       *time.Time
+	Attempts          int32
+	NextAttemptAt     time.Time
+	LastError         *string
+	ReviewHead        *string
+	Verdict           *string
+	VerdictSummary    *string
+	BriefDesignThemes []string
 }
 
 type RouteDecision struct {

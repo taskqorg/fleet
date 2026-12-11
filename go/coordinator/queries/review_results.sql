@@ -61,11 +61,12 @@ WHERE execution_id=sqlc.arg(execution_id) AND delivered_at IS NOT NULL;
 UPDATE review_result_work
 SET review_head = NULLIF(sqlc.arg(review_head)::text, ''),
     verdict = NULLIF(sqlc.arg(verdict)::text, ''),
-    verdict_summary = NULLIF(sqlc.arg(verdict_summary)::text, '')
+    verdict_summary = NULLIF(sqlc.arg(verdict_summary)::text, ''),
+    brief_design_themes = sqlc.arg(brief_design_themes)::text[]
 WHERE execution_id = sqlc.arg(execution_id);
 
 -- name: ReviewResultRecordPipeline :exec
-INSERT INTO review_result_work(execution_id, status, artifact_id, delivered_at, review_head, verdict, verdict_summary)
+INSERT INTO review_result_work(execution_id, status, artifact_id, delivered_at, review_head, verdict, verdict_summary, brief_design_themes)
 VALUES (
   sqlc.arg(execution_id),
   sqlc.arg(status),
@@ -73,7 +74,8 @@ VALUES (
   now(),
   NULLIF(sqlc.arg(review_head)::text, ''),
   NULLIF(sqlc.arg(verdict)::text, ''),
-  NULLIF(sqlc.arg(verdict_summary)::text, '')
+  NULLIF(sqlc.arg(verdict_summary)::text, ''),
+  sqlc.arg(brief_design_themes)::text[]
 )
 ON CONFLICT (execution_id) DO UPDATE SET
   status = EXCLUDED.status,
@@ -81,4 +83,5 @@ ON CONFLICT (execution_id) DO UPDATE SET
   delivered_at = COALESCE(review_result_work.delivered_at, EXCLUDED.delivered_at),
   review_head = COALESCE(EXCLUDED.review_head, review_result_work.review_head),
   verdict = COALESCE(EXCLUDED.verdict, review_result_work.verdict),
-  verdict_summary = COALESCE(EXCLUDED.verdict_summary, review_result_work.verdict_summary);
+  verdict_summary = COALESCE(EXCLUDED.verdict_summary, review_result_work.verdict_summary),
+  brief_design_themes = EXCLUDED.brief_design_themes;

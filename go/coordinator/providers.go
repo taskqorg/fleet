@@ -1071,6 +1071,12 @@ const providersJSON = `
     "inputSchema": {"type": "object", "required": ["owner", "repo", "number"], "properties": {"owner": {"type": "string"}, "repo": {"type": "string"}, "number": {"type": "string"}}},
     "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "number": "^[0-9]+$"}
    },
+   "review_replan_design_file": {
+    "method": "GET", "path": "/repos/{owner}/{repo}/contents/{path}?ref={ref}",
+    "coordinatorRequires": "pull_get", "serviceActor": "coordinator", "unit": "requests", "idempotent": true,
+    "headers": {"Accept": "application/vnd.github.raw+json", "User-Agent": "fleet-gateway"},
+    "pathPatterns": {"owner": "^[A-Za-z0-9_.-]+$", "repo": "^[A-Za-z0-9_.-]+$", "path": "^docs/(designs|design-system)/([A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\\.md$", "ref": "^[a-f0-9]{40}$"}
+   },
    "file_at": {
     "method": "GET",
     "path": "/repos/{owner}/{repo}/contents/{path}?ref={ref}",

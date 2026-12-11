@@ -8,6 +8,7 @@ export type DailySummaryData = {
   degraded: { work: string; since: string }[];
   delivered: { count: number; rows: { title: string; unproven?: boolean }[] };
   informationCount?: number;
+  reviewReplans?: string[];
   lostOrStopped: { title: string; reason: string }[];
 };
 
@@ -46,7 +47,7 @@ export function DailySummary(p: {
       lastFocusedHref = next instanceof HTMLAnchorElement ? next.getAttribute('href') : null;
     }
   });
-  const hasDetails = () => p.data.ownerActions.length || p.data.degraded.length || p.data.delivered.count || p.data.lostOrStopped.length || p.data.informationCount;
+  const hasDetails = () => p.data.ownerActions.length || p.data.degraded.length || p.data.delivered.count || p.data.lostOrStopped.length || p.data.reviewReplans?.length || p.data.informationCount;
   return <section ref={el => { section = el; }} class="daily-summary" aria-labelledby={heading} data-daily-summary
     onFocusIn={e => {
       if (e.target instanceof HTMLElement) {
@@ -83,6 +84,11 @@ export function DailySummary(p: {
         <Show when={p.data.lostOrStopped.length}>
           <DetailSection title="Lost or stopped">
             <ul><For each={p.data.lostOrStopped}>{row => <li>{row.title} <span class="daily-summary-note">· {row.reason}</span></li>}</For></ul>
+          </DetailSection>
+        </Show>
+        <Show when={p.data.reviewReplans?.length}>
+          <DetailSection title="Review replans">
+            <ul><For each={p.data.reviewReplans}>{line => <li>{line}</li>}</For></ul>
           </DetailSection>
         </Show>
         <Show when={p.data.informationCount}>

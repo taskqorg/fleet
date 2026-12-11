@@ -15,10 +15,13 @@ task_pipeline_runs AS (
 )
 SELECT
   e.id AS execution_id,
+  s.id AS session_id,
   COALESCE(NULLIF(w.review_head, ''), '')::text AS parsed_head,
   COALESCE(NULLIF(w.review_head, ''), NULLIF(s.payload->>'reviewHead', ''), '')::text AS review_head,
   COALESCE(w.verdict, '')::text AS verdict,
   COALESCE(w.verdict_summary, '')::text AS verdict_summary,
+  w.brief_design_themes,
+  (w.brief_design_themes IS NOT NULL)::bool AS themes_parsed,
   COALESCE(
     NULLIF(w.artifact_id, ''),
     (SELECT a.id FROM artifact a
@@ -29,6 +32,7 @@ SELECT
   )::text AS artifact_id,
   (e.state = 'succeeded')::bool AS completed,
   COALESCE(e.ended_at, w.delivered_at, e.started_at, e.updated_at) AS finished_at,
+  COALESCE(e.started_at, s.created_at)::timestamptz AS began_at,
   EXISTS (
     SELECT 1 FROM artifact a
     WHERE a.tombstoned_at IS NULL AND a.state = 'stored'
@@ -41,6 +45,7 @@ WHERE e.tombstoned_at IS NULL
   AND s.tombstoned_at IS NULL
   AND e.kind = 'agent_run'
   AND e.state IN ('succeeded', 'failed', 'cancelled')
+  AND e.observation = 'confirmed'
   AND (
     w.execution_id IS NOT NULL
     OR (s.payload->'branch' = 'false'::jsonb
@@ -68,6 +73,7 @@ task_execs AS (
 )
 SELECT
   a.at AS audit_at,
+  COALESCE(a.value->>'number', '')::text AS publication_number,
   COALESCE(a.value->'result'->>'observedAt', '')::text AS observed_at
 FROM audit_log a
 WHERE a.target LIKE 'publishing:%'
@@ -116,7 +122,7 @@ WHERE kind = 'operator_decision'
 LIMIT 1;
 
 -- name: ReviewConvergenceOwnedChanges :many
--- A queued close or a successfully admitted fresh writer owns the recorded change.
+-- A queued close or successfully admitted fresh writer owns the recorded change.
 SELECT c.change_key::text FROM question q
 CROSS JOIN LATERAL (SELECT q.data->'reviewConvergence' AS decision) d
 CROSS JOIN LATERAL (
@@ -125,11 +131,24 @@ CROSS JOIN LATERAL (
 ) c
 WHERE q.task_id = sqlc.arg(task_id)::text
   AND q.kind = 'operator_decision' AND q.state = 'answered' AND q.tombstoned_at IS NULL
-  AND d.decision->>'appliedAction' = 'Narrow scope'
+  AND d.decision->>'appliedAction' IN ('Narrow scope', 'Narrow with the replan text')
   AND c.change_key IS NOT NULL
   AND (d.decision->>'restartSessionId' <> '' OR (
     d.decision->>'closePending' = 'true' AND d.decision->>'closeRequestId' <> ''
-  ));
+  ))
+UNION
+SELECT (d.delivery->>'prProvider') || ':' || (d.delivery->>'prHost') || '/' ||
+       (d.delivery->>'prRepo') || '#' || (d.delivery->>'prNumber')
+FROM problem p
+CROSS JOIN LATERAL (SELECT p.data->'replan'->'delivery' AS delivery) d
+WHERE p.source = 'review-replan' AND p.state = 'open'
+  AND p.data->>'taskId' = sqlc.arg(task_id)::text
+  AND p.data->'replan'->>'stage' IN ('closing', 'apply', 'restart')
+  AND d.delivery->>'closeRequestId' <> ''
+UNION
+SELECT p.data->>'supersededChange' FROM problem p
+WHERE p.source = 'review-replan' AND p.data->>'taskId' = sqlc.arg(task_id)::text
+  AND p.data->>'supersededChange' <> '';
 
 -- name: TaskLatestPublishedPR :one
 WITH task_sessions AS (
@@ -140,6 +159,17 @@ task_execs AS (
     task_id = sqlc.arg(task_id)::text
     OR session_id IN (SELECT id FROM task_sessions)
   )
+), publications AS (
+  SELECT a.* FROM audit_log a
+  WHERE a.target LIKE 'publishing:%'
+    AND a.field IN ('publish_draft', 'republish_draft')
+    AND COALESCE(a.value->>'outcome', 'completed') = 'completed'
+    AND COALESCE(a.value->>'error', '') = ''
+    AND a.value->>'number' ~ '^[1-9][0-9]{0,17}$'
+    AND (
+      a.value->>'sourceExecutionId' IN (SELECT id FROM task_execs)
+      OR a.value->>'executionId' IN (SELECT id FROM task_execs)
+    )
 )
 SELECT
   COALESCE(a.value->>'provider', '')::text AS provider,
@@ -151,17 +181,14 @@ SELECT
   COALESCE(a.value->>'headSha', '')::text AS head_sha,
   COALESCE(a.value->>'url', '')::text AS url,
   COALESCE(a.value->>'state', '')::text AS state,
-  COALESCE(a.value->>'sourceExecutionId', '')::text AS source_execution_id
-FROM audit_log a
-WHERE a.target LIKE 'publishing:%'
-  AND a.field IN ('publish_draft', 'republish_draft')
-  AND COALESCE(a.value->>'outcome', 'completed') = 'completed'
-  AND COALESCE(a.value->>'error', '') = ''
-  AND COALESCE((a.value->>'number')::bigint, 0) > 0
-  AND (
-    a.value->>'sourceExecutionId' IN (SELECT id FROM task_execs)
-    OR a.value->>'executionId' IN (SELECT id FROM task_execs)
-  )
+  COALESCE(a.value->>'sourceExecutionId', '')::text AS source_execution_id,
+  (SELECT min(p.at) FROM publications p
+   WHERE p.value->>'number' = a.value->>'number'
+     AND p.target = a.target
+     AND EXISTS (SELECT 1 FROM publications other
+                 WHERE other.target <> a.target OR other.value->>'number' <> a.value->>'number')
+  )::timestamptz AS replacement_at
+FROM publications a
 ORDER BY a.at DESC, a.seq DESC
 LIMIT 1;
 
@@ -175,7 +202,52 @@ WHERE e.tombstoned_at IS NULL
   AND e.state IN ('preparing', 'running')
   AND (e.task_id = sqlc.arg(task_id)::text OR s.task_id = sqlc.arg(task_id)::text)
   AND COALESCE(s.payload->>'branch', 'true') <> 'false'
-  AND COALESCE(s.payload->>'role', '') <> 'reviewer'
+  AND COALESCE(s.payload->>'role', '') NOT IN ('reviewer', 'review-replan')
   AND COALESCE(s.payload->>'preset', '') <> 'review'
 ORDER BY e.seq DESC, e.id DESC
 LIMIT 1;
+
+-- name: TaskLastAppliedReviewReplan :one
+SELECT at FROM audit_log
+WHERE target = 'task:' || sqlc.arg(task_id)::text AND field = 'review-replan'
+  AND value->>'result' = 'applied'
+ORDER BY seq DESC LIMIT 1;
+
+-- name: TaskReviewReplanAttempted :one
+SELECT EXISTS (
+  SELECT 1 FROM audit_log
+  WHERE target = 'task:' || sqlc.arg(task_id)::text AND field = 'review-replan'
+  UNION ALL
+  SELECT 1 FROM problem
+  WHERE cause = 'review-nonconvergent:' || sqlc.arg(task_id)::text AND source = 'review-replan'
+    AND COALESCE(data->'replan'->>'executionId', '') <> ''
+);
+
+-- name: TaskPendingReviewRefusal :one
+SELECT value FROM audit_log a
+WHERE a.target = 'task:' || sqlc.arg(task_id)::text AND a.field = 'review-not-converging'
+  AND a.value->>'action' = 'replan_pending'
+  AND NOT EXISTS (
+    SELECT 1 FROM audit_log applied
+    WHERE applied.target = a.target AND applied.field IN ('review-replan', 'review-convergence-decision')
+      AND applied.seq > a.seq
+  )
+ORDER BY a.seq DESC LIMIT 1;
+
+-- name: TaskReviewReplanDecisions :many
+SELECT text, COALESCE(answer, '')::text AS answer
+FROM question
+WHERE task_id = sqlc.arg(task_id)::text AND state = 'answered' AND tombstoned_at IS NULL
+  AND kind = 'operator_decision' AND class IN ('owner_action', 'owner_decision')
+ORDER BY asked_at, id;
+
+-- name: ReviewReplanUpdateProblem :exec
+UPDATE problem SET data = data || sqlc.arg(data)::jsonb,
+    phase = CASE WHEN sqlc.arg(data)::jsonb #>> '{replan,stage}' = 'question' THEN 'escalated' ELSE 'working' END,
+    phase_at = now(), wake_reason = NULL
+WHERE id = sqlc.arg(id)::text AND state = 'open';
+
+-- name: ReviewReplanPRClose :one
+SELECT * FROM problem WHERE source = 'review-replan' AND state = 'open'
+  AND data->'replan'->'delivery'->>'closeRequestId' = sqlc.arg(request_id)::text
+FOR UPDATE;

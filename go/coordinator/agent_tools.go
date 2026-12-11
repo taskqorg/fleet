@@ -476,6 +476,12 @@ func init() {
 					focus, sessionProject, focused = focusIDsOf(s.Focus), s.ProjectID, s.Focus != nil
 					sessionDirector = s.DirectedBy
 					sessionTask = s.TaskID
+					if s.Role == reviewReplanRole {
+						q.reviewReplanTask = s.TaskID
+						if rpc.Method == "tools/call" && !reviewReplanTool(rpc.Params.Name) {
+							return fail(403, "Operation is outside the review replan grant")
+						}
+					}
 					bindToolCallerSpan(q, deref(row.TaskID), s.Role)
 					if s.BotID != "" {
 						bot, err := unscoped(q, func() (botFull, error) {

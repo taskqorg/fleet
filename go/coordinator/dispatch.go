@@ -2967,6 +2967,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	}{liveSession.AgentConfig, d.ProjectID, liveSession.Role, snapSettings}) {
 		p.GitNetwork = ptr(true)
 	}
+	replanning := deref(liveSession.Role) == reviewReplanRole
 	var opsDirector *Person // an agent with Fleet operations gets the generated capability section (agent_capabilities.go)
 	var opsList []agentOperation
 	// Match hostAgentPerson: a subscription take keeps the original requester's grants.
@@ -2977,7 +2978,23 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			deref(p.ProjectId) == harnessrelease.NativeBunProject && host == harnessrelease.NativeBunHost && profile.ID == "coding-worker" {
 			p.NativeBun = ptr(true)
 		}
-		if design {
+		if replanning {
+			p.GitNetwork = ptr(false)
+			p.Setup = ptr("skip")
+			cfg["collaborationTools"] = jsonBytes(false)
+			cfg["mcpServers"] = jsonBytes([]contract.ProfileMcpGrant{})
+			cfg["fleetTools"] = jsonBytes(true)
+			delete(cfg, "delegationProfiles")
+			if toolPerson != nil {
+				for _, operation := range fleetOperationsFor(toolPerson, false) {
+					if reviewReplanTool(operation.Name) {
+						opsList = append(opsList, operation)
+					}
+				}
+				p.FleetOperations = rawList(opsList)
+				opsDirector = toolPerson
+			}
+		} else if design {
 			if toolPerson != nil {
 				p.FleetOperations = rawList(fleetOperationsFor(toolPerson, true))
 			}
@@ -3242,7 +3259,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			return none, errTaskMessagePermission
 		}
 	}
-	if !design && e.PipelineRunID == nil {
+	if !design && !replanning && e.PipelineRunID == nil {
 		minted, err := mintGrantFor(q, mintRun{ExecutionID: &e.ID, DirectedBy: e.DirectedBy, SubscriptionHolder: subscriptionHolder, ProjectID: d.ProjectID,
 			ExperimentID: e.ExperimentID, PipelineRunID: liveSession.PipelineRunID,
 			SessionRole: deref(liveSession.Role), SessionProfile: prof.ID}, granted)
@@ -3257,7 +3274,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			e.ConnectionsRefused = minted.Refused
 		}
 	}
-	if opsDirector != nil {
+	if opsDirector != nil && !replanning {
 		gitConns, err := hostGitConnections(q)
 		if err != nil {
 			return none, err
