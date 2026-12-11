@@ -131,7 +131,7 @@ r_os_user() {
 		IFS=',' read -ra items <<< "$paths"
 		for item in "${items[@]}"; do
 			local mode=${item%%:*} src=${item#*:}
-			[[ "$src" != *..* ]] || die "bad path: $src"
+			[[ "$src" != *..* && ! "$src" =~ (^|/)\.(/|$) && "$src" != / && "$src" != */ ]] || die "bad path: $src"
 			[[ -d "$src" ]] || die "no folder: $src"
 			local dst; dst="$root/$(basename "$src")"
 			wanted+=("$dst")

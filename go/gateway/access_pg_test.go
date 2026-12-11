@@ -308,7 +308,8 @@ func TestAccessPostgresWriteRefusals(t *testing.T) {
 		"SET app.actor_email = 'x'", "COPY events TO PROGRAM 'id'", "DO $$ BEGIN END $$", "CALL p()", "LOCK events",
 		"SELECT * INTO events_copy FROM events", "SELECT set_config('app.actor_email', 'other@x', true)",
 		"SELECT pg_catalog.set_config('fleet.actor', 'x', false)", `SELECT "set_config"('a.b', 'c', false)`,
-		"SELECT merge_events(1, 2)", "SELECT query_to_xml('DROP TABLE events', true, true, '')", "SELECT pg_advisory_lock(1)",
+		"SELECT merge_events(1, 2)", "SELECT set_config/**/('fleet.actor', 'x', true)", "SELECT set_config--x\n('fleet.actor', 'x', true)",
+		"SELECT set_config\f('fleet.actor', 'x', true)", `SELECT "set_config"/* */('a.b', 'c', false)`, "SELECT query_to_xml('DROP TABLE events', true, true, '')", "SELECT pg_advisory_lock(1)",
 		"DELETE FROM events; DROP TABLE events", "/* only a comment */",
 	} {
 		if a := call("sql_execute", sql, "simon@x"); a.status == 200 || a.err != "bad-query" {
@@ -354,7 +355,7 @@ func TestWriteStatementGuard(t *testing.T) {
 		}
 	}
 	bad := []string{"merge into t using u on true when matched then delete", "vacuum t", "select 'unclosed", "select $a$ x", "explain analyze delete from t",
-		"select x from t into y", `"insert" into t values (1)`, "select my_fn(1)"}
+		"select x from t into y", `"insert" into t values (1)`, "select my_fn(1)", `select name'\' , set_config('a.b','c',false) --'`}
 	for _, s := range bad {
 		if _, err := writeStatement(s, []string{"my_fn"}); err == nil {
 			t.Errorf("%q passed", s)

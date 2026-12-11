@@ -559,7 +559,7 @@ func accessScopeCheck(kind string, s *contract.AccessScope) error {
 			return fail(400, "A files scope names absolute paths")
 		}
 		for _, p := range s.Paths {
-			if !accessPath.MatchString(p) || strings.Contains(p, "..") {
+			if !accessPath.MatchString(p) || strings.Contains(p, "..") || slices.Contains(strings.Split(p, "/")[1:], ".") || strings.HasSuffix(p, "/") {
 				return fail(400, "Bad path "+p)
 			}
 		}
@@ -890,6 +890,10 @@ func accessGrantPeople(q *Request, r *contract.AccessGrantPeopleRequest) (contra
 	}
 	if slices.Equal(next, g.People) {
 		return accessGrantView(g, via), nil
+	}
+	if len(next) == 0 && g.Level == "read" {
+		// A read grant that names nobody serves the whole project roster: removing its last person would widen it.
+		return accessGrantView(g, via), fail(409, "Removing the last person would open read grant "+g.ID+" to the whole project roster; revoke the grant instead")
 	}
 	if err := q.db().AccessGrantNote(q.ctx(), db.AccessGrantNoteParams{ID: g.ID, Field: "people", Value: jsonBytes(next)}); err != nil {
 		return accessGrantView(g, via), err

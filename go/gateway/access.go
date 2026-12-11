@@ -601,7 +601,8 @@ func sqlWords(s string) ([]sqlWord, error) {
 			i += end + 4
 		case c == '\'':
 			j := i + 1
-			escapes := i > 0 && (s[i-1] == 'e' || s[i-1] == 'E')
+			// E'...' only when the e stands alone: name'...' is an identifier and a plain string.
+			escapes := i > 0 && (s[i-1] == 'e' || s[i-1] == 'E') && (i < 2 || !isWord(s[i-2]))
 			for {
 				if j >= len(s) {
 					return nil, errors.New("unclosed string literal")
@@ -672,17 +673,12 @@ func writeStatement(text string, deny []string) (string, error) {
 		return "", errors.New("sql_execute runs one INSERT, UPDATE, DELETE or SELECT statement (or a WITH of those); schema, role and setting changes go through the project's migrations")
 	}
 	for i, w := range words {
-		if w.quote {
-			if w.call && (slices.Contains(writeDenied, w.text) || slices.Contains(deny, w.text)) {
-				return "", fmt.Errorf("function %s is refused on this grant", w.text)
-			}
-			continue
-		}
-		if w.text == "into" && (i == 0 || words[i-1].text != "insert") {
-			return "", errors.New("SELECT INTO creates a table: refused (INSERT INTO ... SELECT writes into an existing one)")
-		}
-		if w.call && (slices.Contains(writeDenied, w.text) || slices.Contains(deny, w.text)) {
+		// A refused name is refused wherever it stands: a comment or form feed between the name and "(" still calls it.
+		if slices.Contains(writeDenied, w.text) || slices.Contains(deny, w.text) {
 			return "", fmt.Errorf("function %s is refused on this grant", w.text)
+		}
+		if !w.quote && w.text == "into" && (i == 0 || words[i-1].text != "insert") {
+			return "", errors.New("SELECT INTO creates a table: refused (INSERT INTO ... SELECT writes into an existing one)")
 		}
 	}
 	return s, nil
