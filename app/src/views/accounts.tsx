@@ -1,7 +1,7 @@
 // System › Accounts & limits: one subscription (docs/design-system/pages/system.md, /system/accounts/<id>) and the narrow
 // limits read the System tree and readiness share. J5 (docs/designs/fleet-ia-and-journeys.md §3): where the account can
 // run, per host, from the account's own inspections, so an account no host can start shows before work is routed to it.
-import { createMemo, createSignal, For, onCleanup, onSettled, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from 'solid-js';
 import {
   AgeChip, Button, DataTable, DetailHead, DetailSection, Empty, ErrorBanner, FillBar, HarnessMark, KvRow, Skeleton, StateBadge,
   countdown, exact, harnesses, type Harness,
@@ -161,6 +161,13 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
                   const id = host().id;
                   const active = () => login()?.hostId === id ? login() : undefined;
                   const state = () => host().state;
+                  const showAction = () => state() === 'not-signed-in' && canSignIn();
+                  let actionFocused = false;
+                  createEffect(showAction, visible => {
+                    if (!visible && actionFocused && (document.activeElement === document.body || row.contains(document.activeElement))) {
+                      row.focus({ preventScroll: true });
+                    }
+                  });
                   const disabled = () => active() ? 'Sign-in is open'
                     : login() ? 'Close the open sign-in first'
                     : host().freeSlot && host().binding && host().onboardingSupported && host().connectivity === 'online'
@@ -168,10 +175,12 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
                   const notes = () => state() === 'signed-in'
                     ? [modelsText(binding(id)), cli(id)?.observed].filter(Boolean).join(' · ')
                     : host().reason;
-                  return <div class="account-host-row" ref={row} tabindex={-1}>
+                  return <div class="account-host-row" ref={row} tabindex={-1}
+                    onFocusIn={event => { actionFocused = (event.target as HTMLElement).dataset.returnKey === `account-sign-in:${id}`; }}
+                    onFocusOut={event => { if (event.relatedTarget) actionFocused = false; }}>
                     <KvRow icon="panels-top-left" label={id}
                       value={<Show when={state()}>{s => <StateBadge family="accountHost" state={s()} />}</Show>} />
-                    <Show when={state() === 'not-signed-in' && canSignIn()} fallback={
+                    <Show when={showAction()} fallback={
                       <Show when={notes()}>{n => <div class="account-host-meta muted">{n()}</div>}</Show>
                     }>
                       <div class="account-host-meta">

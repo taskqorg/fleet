@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -54,6 +55,29 @@ func TestAccountHostsPerAccountState(t *testing.T) {
 	lifecycleSQL(t, e, `UPDATE account_catalogue SET payload=jsonb_set(payload,'{bindings}',(payload->'bindings')-1) WHERE id='windows-catalogue'`)
 	if h := read(request)[windows]; isTrue(h.FreeSlot) || h.Binding != nil || h.Reason != "No free login slot on windows yet" {
 		t.Fatalf("owned Windows slot must not be offered: %+v", h)
+	}
+	lifecycleSQL(t, e, `UPDATE managed_account SET project_id='desiign' WHERE id=$1`, id)
+	lifecycleSQL(t, e, `UPDATE host SET project_id='desiign' WHERE id=$1`, "host:"+windows)
+	member := e.ownerHeaders()
+	member["X-Fleet-Person"] = "member@trial.test"
+	code, body := e.callJSON(t, "POST", "/api/ops/account_hosts", request, member)
+	if code != 200 {
+		t.Fatalf("a person who can read the account could not read its hosts: %d", code)
+	}
+	type wireHost struct {
+		ID      string          `json:"id"`
+		Binding json.RawMessage `json:"binding"`
+	}
+	var wire struct {
+		Hosts []wireHost `json:"hosts"`
+	}
+	if err := json.Unmarshal(jsonBytes(body), &wire); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(wire.Hosts, func(h wireHost) bool {
+		return h.ID == windows && string(h.Binding) == "null"
+	}) {
+		t.Fatalf("missing explicit null on an account host without a binding: %+v", body)
 	}
 	if h := read(contract.AccountHostsRequest{})[windows]; h.State != nil || h.FreeSlot != nil || h.Binding != nil {
 		t.Fatalf("host-only discovery should preserve its shape: %+v", h)

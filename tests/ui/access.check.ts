@@ -223,16 +223,20 @@ export async function checkAccountRunsOn(page: Page, origin: string) {
   const viewport = page.viewportSize();
   const at = Date.now();
   const starts: Ops['access_onboard']['request'][] = [];
+  const refreshed = Promise.withResolvers<void>();
   const candidate = { inspector: null, lastSeenAt: at, platform: 'linux', connectivity: 'online',
     eligible: true, onboardingSupported: true, state: 'not-signed-in', readiness: 'unknown' } as const;
   await page.route(accounts, route => route.fulfill({ json: { catalogues: [], accounts: [{
     id: 'fixture-login', name: 'Fixture subscription', harness: 'antigravity', holder: 'owner@trial.test',
     intake: 'all', bindings: [],
   }] } }));
-  await page.route(hosts, route => {
+  await page.route(hosts, async route => {
     assert.deepEqual(route.request().postDataJSON(), { accountId: 'fixture-login' });
+    const signedIn = starts.length > 0;
+    if (signedIn) await refreshed.promise;
     return route.fulfill({ json: { hosts: [
-      { ...candidate, id: 'windows', platform: 'win32', freeSlot: true, binding: 'windows-binding', reason: '' },
+      { ...candidate, id: 'windows', platform: 'win32', freeSlot: !signedIn, binding: 'windows-binding', reason: '',
+        state: signedIn ? 'signed-in' : 'not-signed-in', readiness: signedIn ? 'ready' : 'unknown' },
       { ...candidate, id: 'linux-spare', freeSlot: false, reason: 'No free login slot on linux-spare yet' },
       { ...candidate, id: 'build-runner', eligible: false, state: 'excluded', freeSlot: false, reason: 'Disallowed for this account' },
     ] } });
@@ -275,6 +279,11 @@ export async function checkAccountRunsOn(page: Page, origin: string) {
     assert.equal(await detail.evaluate(el => el.scrollTop), top);
     assert.equal(new URL(page.url()).pathname, path);
 
+    refreshed.resolve();
+    await detail.getByText('Signed in', { exact: true }).waitFor();
+    await page.waitForFunction(() => document.activeElement?.classList.contains('account-host-row'));
+    assert.equal(await detail.evaluate(el => el.scrollTop), top);
+
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(origin + '/system/access');
     const paused = page.getByRole('img', { name: 'Paused with fixture-quota-subscription', exact: true });
@@ -285,6 +294,7 @@ export async function checkAccountRunsOn(page: Page, origin: string) {
     }), 'the paused badge must fit its state cell');
 
   } finally {
+    refreshed.resolve();
     if (viewport) await page.setViewportSize(viewport);
     for (const route of [onboard, status, accounts, hosts]) await page.unroute(route);
   }

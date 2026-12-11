@@ -29,7 +29,17 @@ func init() {
 		return replyAs[contract.AccountCreateReply](accountCreate(q, r))
 	})
 	op("account_hosts", func(q *Request, r *contract.AccountHostsRequest) (contract.AccountHostsReply, error) {
-		return replyAs[contract.AccountHostsReply](accountHostsOp(q, r))
+		reply, err := replyAs[contract.AccountHostsReply](accountHostsOp(q, r))
+		if r.AccountId != nil {
+			for i := range reply.Hosts {
+				h := &reply.Hosts[i]
+				if h.Binding == nil {
+					// The legacy harness-only reply omits binding; the account read returns null.
+					h.Rest = map[string]json.RawMessage{"binding": json.RawMessage("null")}
+				}
+			}
+		}
+		return reply, err
 	})
 	op("account_discover", func(q *Request, r *contract.AccountDiscoverRequest) (contract.AccountDiscoverReply, error) {
 		return replyAs[contract.AccountDiscoverReply](accountInspect(q, r.AccountId, deref(r.HostId), nil))
@@ -570,6 +580,9 @@ func accountHostsOp(q *Request, r *contract.AccountHostsRequest) (any, error) {
 		harness = *r.Harness
 	}
 	var account *accountRec
+	if r.AccountId == nil && !fullAccess(q.person) && !hasRole(q.person, "architect") {
+		return nil, errNotFound
+	}
 	if r.AccountId != nil {
 		a, err := accountGet(q, *r.AccountId)
 		if err != nil {
@@ -608,7 +621,7 @@ func accountHostLogins(q *Request, a accountRec, hosts []accountHost) error {
 			return err
 		}
 		for _, b := range bindings {
-			if !claimed[host][deref(b.Name)] {
+			if !claimed[host][deref(b.Name)] && a.binding(host, b.Name, true) == nil {
 				free[host] = b.Name
 				break
 			}
@@ -641,11 +654,11 @@ func accountHostLogins(q *Request, a accountRec, hosts []accountHost) error {
 			continue
 		}
 		h.OnboardingSupported = loginHostSupported(*h, a.Harness)
-		if b == nil {
-			login.Binding = free[h.ID]
-			login.FreeSlot = login.Binding != nil
-		}
+		login.FreeSlot = free[h.ID] != nil
 		if login.State == "not-signed-in" {
+			if login.FreeSlot {
+				login.Binding = free[h.ID]
+			}
 			switch {
 			case !login.FreeSlot:
 				h.Reason = "No free login slot on " + h.ID + " yet"
@@ -851,6 +864,12 @@ func integrationHost(q *Request) (string, error) {
 // Include inspections in flight so a discovered slot stays reserved until the host reports ownership
 // or the inspection ends. The queue and account receipts both take GLOBAL.
 func claimedAccountBindings(q *Request, accountID string) (map[string]map[string]bool, error) {
+	return unscoped(q, func() (map[string]map[string]bool, error) {
+		return readClaimedAccountBindings(q, accountID)
+	})
+}
+
+func readClaimedAccountBindings(q *Request, accountID string) (map[string]map[string]bool, error) {
 	others, err := accountRecs(q)
 	if err != nil {
 		return nil, err
@@ -1497,7 +1516,7 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 		return nil, err
 	}
 	current := a.binding(host, nil, false)
-	if current == nil || deref(current.Binding) == b.Binding || binding.Readiness == "ready" {
+	if current == nil || deref(current.Binding) == b.Binding || replaceAccountBinding(a.Harness, *current, binding) {
 		encoded := jsonBytes(binding)
 		kept := make([]json.RawMessage, 0, len(a.Bindings)+1)
 		inserted := false
@@ -1522,6 +1541,16 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 		a.Bindings = []json.RawMessage{}
 	}
 	return a, accountPut(q, a)
+}
+
+// A discovered slot can take over an unsigned host. While that login is waiting, a
+// late status receipt for a different slot must not remove its prompt.
+func replaceAccountBinding(harness string, current accountBinding, incoming accountBindingOut) bool {
+	observed := accessSubscriptionHost(current, contract.HasAccountAuthProbe(harness))
+	if observed.Login != nil && observed.Login.State == "waiting" {
+		return false
+	}
+	return incoming.Readiness == "ready" || (incoming.Login != nil && observed.Readiness != "ready")
 }
 
 // accountCatalogue stores metadata under the native host from the matched inspection command.

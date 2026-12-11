@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -59,12 +60,34 @@ func TestAccountLoginCodeHandoff(t *testing.T) {
 		return reply
 	}
 	poll(nativeHost, native)
-	lifecycleSQL(t, e, `INSERT INTO account_catalogue(id,host_id,harness,payload) VALUES
-	 ('login-catalogue',$1,'antigravity',$2)`, nativeHost, jsonBytes(doc{"bindings": []doc{
-		{"name": binding, "executable": "/invented/antigravity", "environment": doc{"HOME": "/invented/account-home"}},
-	}}))
 	var competitor accountRec
 	e.opInto(t, "account_create", contract.AccountCreateRequest{Name: "other-subscription", Harness: "antigravity"}, owner, &competitor)
+	lifecycleSQL(t, e, `UPDATE managed_account SET payload=jsonb_set(payload,'{bindings}',$1) WHERE id=$2`,
+		jsonBytes([]doc{{"hostId": nativeHost, "binding": "old-unavailable", "readiness": "unavailable"}}), account.ID)
+	lifecycleSQL(t, e, `UPDATE managed_account SET project_id='hello-world', payload=jsonb_set(payload,'{bindings}',$1) WHERE id=$2`,
+		jsonBytes([]doc{{"hostId": nativeHost, "binding": "private-slot", "readiness": "ready"}}), competitor.ID)
+	lifecycleSQL(t, e, `INSERT INTO account_catalogue(id,host_id,harness,project_id,payload) VALUES
+	 ('login-catalogue',$1,'antigravity','desiign',$2)`, nativeHost, jsonBytes(doc{"bindings": []doc{
+		{"name": "private-slot", "executable": "/invented/antigravity"},
+		{"name": "old-unavailable", "executable": "/invented/antigravity"},
+		{"name": binding, "executable": "/invented/antigravity"},
+	}}))
+	lifecycleSQL(t, e, `UPDATE host SET project_id='desiign' WHERE id=$1`, "host:"+nativeHost)
+	lifecycleSQL(t, e, `UPDATE host_observation SET project_id='desiign' WHERE id=$1`, nativeHost)
+	member := person("member@trial.test")
+	var hostStates contract.AccountHostsReply
+	e.opInto(t, "account_hosts", contract.AccountHostsRequest{AccountId: &account.ID}, member, &hostStates)
+	if !slices.ContainsFunc(hostStates.Hosts, func(h contract.AccountHost) bool {
+		return h.Id == nativeHost && h.Connectivity == "online" && h.OnboardingSupported && isTrue(h.FreeSlot) && deref(h.Binding) == binding
+	}) {
+		t.Fatalf("unsigned host did not select the free slot: %+v", hostStates.Hosts)
+	}
+	crossScope := contract.AccessOnboardRequest{Kind: contract.AccessOnboardKindLogin, AccountId: &account.ID,
+		HostId: ptr(nativeHost), Binding: ptr("private-slot"), Start: ptr(true)}
+	if code, reply := e.callJSON(t, "POST", "/api/ops/access_onboard", crossScope, member); code != 409 ||
+		!strings.Contains(string(jsonBytes(reply)), "Host binding already belongs to another managed account") {
+		t.Fatalf("slot held outside the subscription holder's scope must be refused: %d %v", code, reply)
+	}
 	start := contract.AccessOnboardRequest{Kind: contract.AccessOnboardKindLogin, AccountId: &account.ID, HostId: ptr(nativeHost), Binding: ptr(binding), Start: ptr(true)}
 	var started contract.AccessOnboardReply
 	e.opInto(t, "access_onboard", start, owner, &started)
