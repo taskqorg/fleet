@@ -63,6 +63,28 @@ Offer acceptance to people, including for bot-managed tasks. Show the task, resu
 
 Operators may reject an open offer after its result loses eligibility. Reject only that result.
 
+## Delivery and proof states
+
+Tasks and Home derive the outcome of delivery work from retained evidence and the current lifecycle. Lifecycle, delivery and proof are separate facts. Apply this projection to new work only and preserve historical labels, task states and recovery decisions.
+
+- **Delivery state** is pending until Fleet verifies that this task's exact linked PR or MR head was merged and that the required targets installed a release containing that merge. Show a confirmed merge as **Merged** while installation is pending and **Installed** when delivery is verified. Report-only tasks follow [result selection and acceptance](#result-selection-and-acceptance) and show their recorded lifecycle and completion independently of change delivery.
+- **Proof state** follows the latest eligible evidence for the delivered head. Show **Proven** when the evidence satisfies the task's verification requirement, including when verified installation is the full requirement. Show **Not yet proven** while evidence is pending or unavailable without a recorded disposition. Show **Cannot be proven** with the recorded reason when the required observation could not be made. An observed regression stays visible as a failure and leaves proof outstanding.
+- An observation is **eligible** when its project, task, head, installation and check identity match the delivery it verifies and it meets that check's existing requirements. Evidence for a replacement head belongs to the task that delivered the replacement. Choose the latest eligible evidence by its recorded observation order. A delayed observation has the same effect as if it had arrived on time. The same evidence produces the same outcome regardless of arrival order.
+- **Proof clears a gap** when a later eligible affirmative check on the exact delivered head changes proof to **Proven**. This removes the unproven mark and closes that delivery's open verification-gap Problem through evidence reconciliation. The task view and Home only read the result. A **historical gap** is a retained task verification gap from an earlier delivery disposition. Preserve its recorded reason and audit even when later evidence resolves it.
+
+| Outcome | What determines it |
+| --- | --- |
+| Delivered | The linked head is confirmed merged and installed. Mark missing proof and show the reason when one is recorded. Addressed decisions and open Problems remain visible through their existing paths. |
+| Waiting for you | Delivery is pending and a current unanswered decision is addressed to the viewer. |
+| Lost | Delivery is pending and the task ended unsuccessfully with no delivered change. Keep the lifecycle and reason available. |
+| Moving | Delivery is pending and the work can still advance. Show the actual hold, pause, dependency, delivery or other wait when present. |
+
+A **late failure** is an execution failure that occurred after the installation of that task's exact merged head, as established by the retained delivery and execution observations. It remains visible through its Problem and execution diagnostic while the task shows Delivered. A **genuine failure** has no matching prior verified delivery and keeps its operational meaning. An **operational signal** is a failure observation or its existing Problem, count, health, triage or breaker input. To **suppress** a signal is to hide it or omit it from one of those paths. The task outcome projection preserves these signals and the existing [routing rule](../designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner). A diagnostic is **linked** when the retained execution identifies its associated diagnostic, including its Bugsink link when available. A **watch** in Problem management is the Problem phase `watching`. A delivery watch observes delivery progress. Each retains its existing eligibility.
+
+**Paused-run Stop.** Pause prevents new work from starting and allows active work to continue. Show the observed number of active runs while paused and offer Stop when that count is positive. The confirmation names the task and explains that Stop cancels it under the existing task authority. Keep or Escape dismisses the confirmation and returns focus to the invoking control. Confirm cancels the task, records the audited stop request and asks the owning host to stop current work. Show the last observed run state until the host confirms the outcome. Returning from task detail restores the originating route, focus and scroll.
+
+Not built: The Tasks and Home delivery and proof projection, automatic verification-gap closure from later proof, and the paused-run Stop control.
+
 ## Recovery and reconciliation
 
 For an open host execution with a recorded process close or a poll reporting its queued close, elapsed time since close alone cannot settle the run. Measure host silence for offline reconciliation only while the current coordinator can accept host polls. Use the existing host-offline interval. A reported undelivered outbox entry for the execution keeps it open through stale polls, coordinator restart and incomplete outbox observations. A newer complete poll reporting neither active work nor queued work can establish absence. An older host may omit the outbox report. In that case a live poll without the execution is insufficient to settle a closed run. Independent evidence such as host removal, teardown, a settled work command or a rejected terminal receipt retains its existing effect.
