@@ -150,7 +150,7 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 
 	// Questions: every open question is a card's question, oldest first; problems are a summary, never questions.
 	// Only questions to people: one a bot owns (a question in a task it manages) is the bot's to answer.
-	qs, err := questionRows(q, db.TaskQuestionsParams{State: ptr("open"), PeopleOnly: true}, r.ProjectIds, r.ExcludeProjectIds, false)
+	qs, err := questionRows(q, db.TaskQuestionsParams{State: ptr("open"), PeopleOnly: true}, r.ProjectIds, r.ExcludeProjectIds, true)
 	if err != nil {
 		return out, err
 	}

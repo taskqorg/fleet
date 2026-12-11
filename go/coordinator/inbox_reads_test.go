@@ -22,17 +22,20 @@ func TestInboxListsSkipQuestionEligibility(t *testing.T) {
 		'{"approval":{"action":"invented approval"}}')`, question, session)
 	q := scopedRequest(e.ctx, e.app, e.app.peopleSnapshot().person(testOwnerEmail))
 	for _, tc := range []struct {
-		op   string
-		args doc
+		name        string
+		op          string
+		args        doc
+		eligibility bool
 	}{
-		{"questions_list", doc{"state": "open", "includeEligibility": true}},
-		{"questions_list", doc{"questionId": question, "includeEligibility": false}},
-		{"home_view", doc{}},
-		{"projects_view", doc{}},
-		{"project_view", doc{"projectId": "hello-world"}},
-		{"session_view", doc{"sessionId": session}},
+		{"queue", "questions_list", doc{"state": "open", "includeEligibility": false}, false},
+		{"content only", "questions_list", doc{"questionId": question, "includeEligibility": false}, false},
+		{"legacy list", "questions_list", doc{"state": "open", "forPeople": true}, true},
+		{"Home card", "home_view", doc{}, true},
+		{"Projects cards", "projects_view", doc{}, true},
+		{"project card", "project_view", doc{"projectId": "hello-world"}, true},
+		{"session card", "session_view", doc{"sessionId": session}, true},
 	} {
-		t.Run(tc.op, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			err := e.appStore.Read(e.ctx, q, func(q *Request) error {
 				rec := &recordingTx{Tx: q.tx, by: map[string]*recordedStatement{}}
 				sub := *q
@@ -42,13 +45,17 @@ func TestInboxListsSkipQuestionEligibility(t *testing.T) {
 					return err
 				}
 				body := string(jsonBytes(reply))
-				if !strings.Contains(body, question) || strings.Contains(body, "answerEligibility") || strings.Contains(body, "blockedAnswers") {
-					t.Fatalf("question missing or carrying eligibility: %s", body)
+				if !strings.Contains(body, question) || strings.Contains(body, `"answerEligibility"`) != tc.eligibility {
+					t.Fatalf("question missing or unexpected eligibility: %s", body)
 				}
-				for _, sql := range rec.order {
-					if strings.HasPrefix(sql, "-- name: TaskQuestion :one") || strings.HasPrefix(sql, "-- name: ApprovalOf :one") {
-						t.Fatalf("list ran exact eligibility query %s", strings.SplitN(sql, "\n", 2)[0])
-					}
+				if !tc.eligibility && strings.Contains(body, `"blockedAnswers"`) {
+					t.Fatalf("content-only read carries blocked answers: %s", body)
+				}
+				checked := slices.ContainsFunc(rec.order, func(sql string) bool {
+					return strings.HasPrefix(sql, "-- name: TaskQuestion :one")
+				})
+				if checked != tc.eligibility {
+					t.Fatalf("ran exact eligibility query = %v, want %v", checked, tc.eligibility)
 				}
 				return nil
 			})

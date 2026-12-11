@@ -25,7 +25,7 @@ if (flags.some(arg => arg.startsWith('--') && !['--fixture', '--server-only', '-
 
 const RUNS = 20;
 const RTT = 300;
-const questionArgs = { state: 'open', forPeople: true, includeFailureTriage: true };
+const questionArgs = { state: 'open', forPeople: true, includeFailureTriage: true, includeEligibility: false };
 const inbox = {
   questions_list: questionArgs, home_view: {}, daily_summary_view: {}, projects_view: {}, nav_counts: {},
 };
@@ -141,10 +141,12 @@ async function localFixture() {
     return id;
   };
   try {
+    let questionId = '';
     fixture.seed.bulk(() => {
-      for (let n = 0; n < 6; n++) addQuestion(`Invented inbox question ${n}`);
+      questionId = addQuestion('Invented inbox question 0');
+      for (let n = 1; n < 6; n++) addQuestion(`Invented inbox question ${n}`);
     });
-    return { ...fixture, addQuestion };
+    return { ...fixture, addQuestion, questionId };
   } catch (error) {
     await fixture.close();
     throw error;
@@ -319,6 +321,7 @@ type Post = (op: string, args: unknown) => Promise<{ status: number; header: str
 
 async function serverRuns(post: Post, fixture: Fixture | undefined) {
   console.log('\n| Operation | Server total p50 / p95 ms (n) | Handler p50 / p95 ms (n) | Pool checkout p50 / p95 ms (n) | HTTP status counts |\n|---|---:|---:|---:|---|');
+  const samples = fixture ? 200 : RUNS;
   const report = (op: string, reads: Awaited<ReturnType<Post>>[]) => {
     const phases = reads.map(r => r.status === 200 ? timings(r.header) : new Map<string, number>());
     const statuses = [...new Set(reads.map(r => r.status))].map(code => `${code} × ${reads.filter(r => r.status === code).length}`).join(', ');
@@ -326,24 +329,31 @@ async function serverRuns(post: Post, fixture: Fixture | undefined) {
       const waits = [...t].filter(([name]) => name.startsWith('pool.checkout.'));
       return waits.length ? waits.reduce((sum, [, ms]) => sum + ms, 0) : null;
     });
-    console.log(`| ${op} | ${percentiles(phases.map(t => t.get('total')))} | ${percentiles(phases.map(t => t.get('handler')))} | ${percentiles(checkout)} | ${statuses || 'unobserved'} |`);
+    console.log(`| ${op} | ${percentiles(phases.map(t => t.get('total')), samples)} | ${percentiles(phases.map(t => t.get('handler')), samples)} | ${percentiles(checkout, samples)} | ${statuses || 'unobserved'} |`);
   };
   for (const [op, args] of Object.entries(inbox)) {
     const reads = [];
-    for (let run = 0; run < RUNS; run++) reads.push(await post(op, args));
+    for (let run = 0; run < samples; run++) reads.push(await post(op, args));
     report(op, reads);
   }
   if (fixture) {
-    await fixture.c.restart();
-    const ready = Date.now();
-    const reads = [];
-    for (let run = 0; run < RUNS; run++) {
-      // Include reads started in the window, including one that finishes late.
-      if (Date.now() - ready >= 60_000) break;
-      reads.push(await post('questions_list', questionArgs));
-      if (run < RUNS - 1) await delay(Math.max(0, ready + (run + 1) * 3000 - Date.now()));
+    const exact = [];
+    for (let run = 0; run < samples; run++) {
+      exact.push(await post('questions_list', { questionId: fixture.questionId, includeEligibility: true }));
     }
-    report('questions_list, first 60 s after fixture coordinator ready', reads);
+    report('questions_list, one question', exact);
+    for (let restart = 1; restart <= 3; restart++) {
+      await fixture.c.restart();
+      const ready = Date.now();
+      const reads = [];
+      for (let run = 0; run < samples; run++) {
+        // Include reads started in the window, including one that finishes late.
+        if (Date.now() - ready >= 60_000) break;
+        reads.push(await post('questions_list', questionArgs));
+        if (run < samples - 1) await delay(Math.max(0, ready + (run + 1) * 60_000 / samples - Date.now()));
+      }
+      report(`questions_list, first 60 s after fixture restart ${restart}`, reads);
+    }
   }
 
   for (const [view, args] of Object.entries(inbox)) {

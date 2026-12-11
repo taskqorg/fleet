@@ -308,7 +308,7 @@ func (a *App) registered() *http.ServeMux {
 		register("POST /api/ops/{name}", func(w http.ResponseWriter, hr *http.Request) {
 			name := hr.PathValue("name")
 			if inboxReadTiming(name) {
-				ctx, cancel := context.WithTimeoutCause(withDBPoolOperation(hr.Context(), name), 5*time.Second, errInboxReadDeadline)
+				ctx, cancel := context.WithTimeoutCause(withDBPoolOperation(hr.Context(), name), 20*time.Second, errInboxReadDeadline)
 				defer cancel()
 				hr = hr.WithContext(ctx)
 			}

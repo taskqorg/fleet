@@ -35,8 +35,8 @@ function QuestionQueue(props: { detail?: string }) {
   const [text, setText] = useSearchBox(query, value => change('q', value));
   const read = useOp('questions_list', () => prefsRead.value
     ? questionClass() === 'only-you'
-      ? { ...scopeIds(false), state: 'open', ownerOnly: true }
-      : { ...scopeIds(), state: 'open', forPeople: true, includeFailureTriage: true }
+      ? { ...scopeIds(false), state: 'open', ownerOnly: true, includeEligibility: false }
+      : { ...scopeIds(), state: 'open', forPeople: true, includeFailureTriage: true, includeEligibility: false }
     : null);
   markContent('/questions', read, () => read.status !== 403);
   const all = createMemo(() => {

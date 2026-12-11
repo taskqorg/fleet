@@ -141,6 +141,9 @@ func sessionViewOp(q *Request, r *contract.SessionViewRequest) (contract.Session
 		if json.Unmarshal(x.Options, &authority) == nil && authority.DeliveryAuthority {
 			question.Options, question.DeliveryAuthority = authority.Choices, ptr(true)
 		}
+		if question.MachineAnswer == nil {
+			question.AnswerEligibility = observeQuestionEligibility(q, x.ID, &question.BlockedAnswers)
+		}
 		out.Questions = append(out.Questions, question)
 	}
 
