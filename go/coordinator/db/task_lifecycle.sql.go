@@ -1668,6 +1668,52 @@ func (q *Queries) TaskRegisteredCheckReport(ctx context.Context, arg TaskRegiste
 	return items, nil
 }
 
+const taskRegistrationHasManagedReview = `-- name: TaskRegistrationHasManagedReview :one
+SELECT coalesce(
+ coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')=$1::text
+ OR (a.value->'independent'='true'::jsonb AND a.value->>'sessionId'=e.session_id
+     AND e.session_id=$2::text
+     AND e.task_id=$3::text AND e.project_id=$4::text
+     AND e.kind='agent_run' AND e.tombstoned_at IS NULL),
+ false)::boolean AS matched
+FROM audit_log a
+LEFT JOIN execution e ON e.id=coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
+WHERE a.project_id=$4::text AND split_part(a.target,':',1)='forge' AND a.field='code-review'
+ AND a.value->>'taskId'=$3::text AND lower(a.value->>'repo')=lower($5::text)
+ AND a.value->>'host'=$6::text AND a.value->>'branch'=$7::text
+ AND a.value->>'headSha'=$8::text
+ORDER BY a.seq DESC LIMIT 1
+`
+
+type TaskRegistrationHasManagedReviewParams struct {
+	PublisherID        string
+	PublisherSessionID string
+	TaskID             string
+	ProjectID          string
+	Repo               string
+	Host               string
+	Branch             string
+	HeadSha            string
+}
+
+// Preserve the exact publishing execution, even when its conversation attests
+// independent review in a later execution.
+func (q *Queries) TaskRegistrationHasManagedReview(ctx context.Context, arg TaskRegistrationHasManagedReviewParams) (bool, error) {
+	row := q.db.QueryRow(ctx, taskRegistrationHasManagedReview,
+		arg.PublisherID,
+		arg.PublisherSessionID,
+		arg.TaskID,
+		arg.ProjectID,
+		arg.Repo,
+		arg.Host,
+		arg.Branch,
+		arg.HeadSha,
+	)
+	var matched bool
+	err := row.Scan(&matched)
+	return matched, err
+}
+
 const taskReplyRecoveryBlocked = `-- name: TaskReplyRecoveryBlocked :one
 SELECT EXISTS (
  SELECT 1 FROM task_wake w JOIN question qq ON qq.id=w.source_id

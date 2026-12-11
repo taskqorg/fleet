@@ -317,6 +317,24 @@ WHERE project_id=sqlc.arg(project_id)::text AND split_part(target,':',1)='forge'
  AND value->>'headSha'=sqlc.arg(head_sha)::text
 ORDER BY seq DESC LIMIT 1;
 
+-- name: TaskRegistrationHasManagedReview :one
+-- Preserve the exact publishing execution, even when its conversation attests
+-- independent review in a later execution.
+SELECT coalesce(
+ coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')=sqlc.arg(publisher_id)::text
+ OR (a.value->'independent'='true'::jsonb AND a.value->>'sessionId'=e.session_id
+     AND e.session_id=sqlc.arg(publisher_session_id)::text
+     AND e.task_id=sqlc.arg(task_id)::text AND e.project_id=sqlc.arg(project_id)::text
+     AND e.kind='agent_run' AND e.tombstoned_at IS NULL),
+ false)::boolean AS matched
+FROM audit_log a
+LEFT JOIN execution e ON e.id=coalesce(nullif(a.value->>'sourceExecutionId',''),a.value->>'executionId','')
+WHERE a.project_id=sqlc.arg(project_id)::text AND split_part(a.target,':',1)='forge' AND a.field='code-review'
+ AND a.value->>'taskId'=sqlc.arg(task_id)::text AND lower(a.value->>'repo')=lower(sqlc.arg(repo)::text)
+ AND a.value->>'host'=sqlc.arg(host)::text AND a.value->>'branch'=sqlc.arg(branch)::text
+ AND a.value->>'headSha'=sqlc.arg(head_sha)::text
+ORDER BY a.seq DESC LIMIT 1;
+
 -- name: TaskDeliveryVerificationAdmit :exec
 INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
 VALUES ($1,$2,$3,$4,$5,$6);
