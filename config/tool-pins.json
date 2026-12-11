@@ -3,27 +3,27 @@
   "targets": {
     "linux-amd64": {
       "node": {
-        "version": "26.13.1",
-        "url": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-linux-x64.tar.gz",
-        "sha256": "518674de2b621728a5e4486f5fb3b7d2900bb3cc4aa97969edaa463db99f9778",
-        "entry": "node-v26.13.1-linux-x64/bin/node"
+        "version": "26.15.0",
+        "url": "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64.tar.gz",
+        "sha256": "a531f5c08156828506cb0db029ef0ed4c4411482a2961763bcb1408ff2dbc0c0",
+        "entry": "node-v26.15.0-linux-x64/bin/node"
       },
       "pnpm": {
-        "version": "12.23.0",
-        "url": "https://github.com/pnpm/pnpm/releases/download/v12.23.0/pnpm-linux-x64.tar.gz",
-        "sha256": "b515e29f2ac1adc0fbe63173414a6682827baff24f17e7ad3476821bdef236ac",
+        "version": "12.29.0",
+        "url": "https://github.com/pnpm/pnpm/releases/download/v12.29.0/pnpm-linux-x64.tar.gz",
+        "sha256": "a53b536f534d100d1b1d7e7409495910bd52b2014a73156ae1dd463db8b61eaf",
         "entry": "pnpm"
       },
       "gh": {
-        "version": "2.106.0",
-        "url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_amd64.tar.gz",
-        "sha256": "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033",
-        "entry": "gh_2.106.0_linux_amd64/bin/gh"
+        "version": "2.107.0",
+        "url": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_amd64.tar.gz",
+        "sha256": "3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270",
+        "entry": "gh_2.107.0_linux_amd64/bin/gh"
       },
       "glab": {
-        "version": "1.133.0",
-        "url": "https://gitlab.com/gitlab-org/cli/-/releases/v1.133.0/downloads/glab_1.133.0_linux_amd64.tar.gz",
-        "sha256": "b17f858b8d700f1607f8ec02fe092a455da6a8dd18dac3eb6ccb09db1befd4bf",
+        "version": "1.138.0",
+        "url": "https://gitlab.com/gitlab-org/cli/-/releases/v1.138.0/downloads/glab_1.138.0_linux_amd64.tar.gz",
+        "sha256": "e05114f037d4d93a80003c410473c271421808c2939163d490fc30d4107d9971",
         "entry": "bin/glab"
       },
       "jq": {
@@ -38,47 +38,47 @@
         "entry": "ripgrep-16.0.0-x86_64-unknown-linux-musl/rg"
       },
       "python": {
-        "version": "3.15.2",
-        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.15.2%2B20261124-x86_64-unknown-linux-gnu-install_only.tar.gz",
-        "sha256": "9fbcb18c390909c3f30542d097a14443bee7a5c678d4b06b5b63cc7a9af624d3",
+        "version": "3.15.3",
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.15.3%2B20261211-x86_64-unknown-linux-gnu-install_only.tar.gz",
+        "sha256": "26f40486b03841eb86fe056e5e8d264b6f54d9ce7f6159dd50f81e37b5a7684d",
         "entry": "python/bin/python"
       },
       "playwright": {
-        "version": "1.65.1",
-        "url": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.65.1.tgz",
-        "sha512": "86a3e9cfb6e548c3f1595768784d728814b35ec2a254e77693e9230af994cb00f618f3b60ddf477dc5a7abd34dd061db3590c5819f497c116bf97e7f04ba34ab",
+        "version": "1.66.0",
+        "url": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.0.tgz",
+        "sha512": "56302d9afa08d04e6835879ab3b978b153726ebd90d1f5baed82d019d5d0818bc6e185760e2bed48345a2a756e26e45886a13a941b3f31babb0741442eea528c",
         "entry": "package/cli.js"
       },
       "chromium": {
-        "version": "158.0.8127.88",
-        "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/linux64/chrome-headless-shell-linux64.zip",
-        "sha256": "63401333cc587645bfaeea7f0c90958b327d249251e23954a47f30112ca23d5b",
+        "version": "159.0.8154.59",
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux64/chrome-headless-shell-linux64.zip",
+        "sha256": "175781202ddace36fc99c5f7ea3d610bb43a6e0bebe318ac61fd4480b0d3f693",
         "entry": "chrome-headless-shell-linux64/chrome-headless-shell"
       }
     },
     "darwin-arm64": {
       "node": {
-        "version": "26.13.1",
-        "url": "https://nodejs.org/dist/v26.13.1/node-v26.13.1-darwin-arm64.tar.gz",
-        "sha256": "aec2514ea1ceb2ba52455e9ec65986f6749a06dd759e5db2a72e6889668c9735",
-        "entry": "node-v26.13.1-darwin-arm64/bin/node"
+        "version": "26.15.0",
+        "url": "https://nodejs.org/dist/v26.15.0/node-v26.15.0-darwin-arm64.tar.gz",
+        "sha256": "6de622de10ad1bd66a25d6d5d9cef09aafc9b9985a79e83dfa0d52f0c93be406",
+        "entry": "node-v26.15.0-darwin-arm64/bin/node"
       },
       "pnpm": {
-        "version": "12.23.0",
-        "url": "https://github.com/pnpm/pnpm/releases/download/v12.23.0/pnpm-darwin-arm64.tar.gz",
-        "sha256": "52bb314bf0d48928fc15126ccce42aa199275e29018bef112a04ae8acdcaaf14",
+        "version": "12.29.0",
+        "url": "https://github.com/pnpm/pnpm/releases/download/v12.29.0/pnpm-darwin-arm64.tar.gz",
+        "sha256": "4718bb2908ac21ceab16abc4d9d075d9ef4c4998982e95b334846f9386381a52",
         "entry": "pnpm"
       },
       "gh": {
-        "version": "2.106.0",
-        "url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_macOS_arm64.zip",
-        "sha256": "22b2b723dfbc69b6022b1b08604ff51c0db5aa8b6774b4ced1a47b8413a995d6",
-        "entry": "gh_2.106.0_macOS_arm64/bin/gh"
+        "version": "2.107.0",
+        "url": "https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_macOS_arm64.zip",
+        "sha256": "91e143fc21df77ec3130b7e68711f71075dd6aae330296f25fc8819a2f574fbe",
+        "entry": "gh_2.107.0_macOS_arm64/bin/gh"
       },
       "glab": {
-        "version": "1.133.0",
-        "url": "https://gitlab.com/gitlab-org/cli/-/releases/v1.133.0/downloads/glab_1.133.0_darwin_arm64.tar.gz",
-        "sha256": "d81ed2620b0d1374e2e0a8bfd90a3ef8945d177667d065a0945b301a1eada3e2",
+        "version": "1.138.0",
+        "url": "https://gitlab.com/gitlab-org/cli/-/releases/v1.138.0/downloads/glab_1.138.0_darwin_arm64.tar.gz",
+        "sha256": "cb55e007079663a9a5ecb76dc18e546b8c516d187c2d05db500ab5cae9135c18",
         "entry": "bin/glab"
       },
       "jq": {
@@ -93,21 +93,21 @@
         "entry": "ripgrep-16.0.0-aarch64-apple-darwin/rg"
       },
       "python": {
-        "version": "3.15.2",
-        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.15.2%2B20261124-aarch64-apple-darwin-install_only.tar.gz",
-        "sha256": "ca5a25ce351817d7c6fcc7c2f2c327ec28c540f728d2a5c8b4e380ed92c68936",
+        "version": "3.15.3",
+        "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261211/cpython-3.15.3%2B20261211-aarch64-apple-darwin-install_only.tar.gz",
+        "sha256": "6481800a99099ac2ec9fb995eb5ac4e44fd978d810219dfcce38a44e1cf20927",
         "entry": "python/bin/python"
       },
       "playwright": {
-        "version": "1.65.1",
-        "url": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.65.1.tgz",
-        "sha512": "86a3e9cfb6e548c3f1595768784d728814b35ec2a254e77693e9230af994cb00f618f3b60ddf477dc5a7abd34dd061db3590c5819f497c116bf97e7f04ba34ab",
+        "version": "1.66.0",
+        "url": "https://registry.npmjs.org/playwright-core/-/playwright-core-1.66.0.tgz",
+        "sha512": "56302d9afa08d04e6835879ab3b978b153726ebd90d1f5baed82d019d5d0818bc6e185760e2bed48345a2a756e26e45886a13a941b3f31babb0741442eea528c",
         "entry": "package/cli.js"
       },
       "chromium": {
-        "version": "158.0.8127.88",
-        "url": "https://storage.googleapis.com/chrome-for-testing-public/158.0.8127.88/mac-arm64/chrome-headless-shell-mac-arm64.zip",
-        "sha256": "69320f6869c4defbbdac8b8fa83aef65dc63975e83bbd06899b75dbea5c464b3",
+        "version": "159.0.8154.59",
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/mac-arm64/chrome-headless-shell-mac-arm64.zip",
+        "sha256": "ecc6d4de24a3b0319fd1c6b7c284d05c6798ce4649c4b74a7d657fd6ad1b4c3b",
         "entry": "chrome-headless-shell-mac-arm64/chrome-headless-shell"
       }
     }
