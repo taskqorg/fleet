@@ -109,8 +109,8 @@ var workingPaperAdd = regexp.MustCompile(`^git worktree add -b ([A-Za-z0-9][A-Za
 var workingPaperCommand = regexp.MustCompile(`^(diff --(?:check|stat)(?: [A-Za-z0-9][A-Za-z0-9_./-]*)?|status (?:-sb|--short)|add(?: [A-Za-z0-9][A-Za-z0-9_./-]*)+|(commit) -m '[A-Za-z0-9_./: ()-]+'|format-patch -1 --stdout > \.egm/[A-Za-z0-9_-]+\.patch)$`)
 
 // ponytail: recognize literal Git chains; other shell syntax keeps the ordinary claim.
-func workingPaperChain(commands []string, target string) (commits int, readOnly, ok bool) {
-	readOnly = true
+func workingPaperChain(commands []string, target string) (commits int, keepsCheckout, ok bool) {
+	keepsCheckout = true
 	for _, command := range commands {
 		args, found := strings.CutPrefix(command, "git -C "+target+" ")
 		match := workingPaperCommand.FindStringSubmatch(args)
@@ -120,9 +120,9 @@ func workingPaperChain(commands []string, target string) (commits int, readOnly,
 		if match[2] != "" {
 			commits++
 		}
-		readOnly = readOnly && (strings.HasPrefix(args, "diff ") || strings.HasPrefix(args, "status "))
+		keepsCheckout = keepsCheckout && !strings.HasPrefix(args, "format-patch ")
 	}
-	return commits, readOnly, true
+	return commits, commits == 0 && keepsCheckout, true
 }
 
 // Scope only native Codex commands whose checkout is established by an earlier
@@ -163,11 +163,11 @@ func (h *runHealth) workingPaperCommit(e db.Execution, item rawObject, input, ou
 	if draft == nil || draft.Cwd != cwd {
 		return false
 	}
-	commits, readOnly, known := workingPaperChain(commands, draft.Path)
+	commits, keepsCheckout, known := workingPaperChain(commands, draft.Path)
 	if !known {
 		return false
 	}
-	if readOnly {
+	if keepsCheckout {
 		h.Draft = draft
 		return false
 	}
@@ -228,8 +228,19 @@ func (d workingPaperCheckout) keepsCheckout(input json.RawMessage) bool {
 		relative, inside := strings.CutPrefix(change.Path, path.Join(d.Cwd, d.Path)+"/")
 		if !inside || relative == "" || path.Clean(relative) != relative ||
 			slices.Contains(strings.Split(relative, "/"), ".git") ||
-			relative == ".." || strings.HasPrefix(relative, "../") ||
-			change.Kind.Type != "update" || string(change.Kind.MovePath) != "null" {
+			relative == ".." || strings.HasPrefix(relative, "../") {
+			return false
+		}
+		switch change.Kind.Type {
+		case "add", "delete":
+			if len(change.Kind.MovePath) != 0 && string(change.Kind.MovePath) != "null" {
+				return false
+			}
+		case "update":
+			if string(change.Kind.MovePath) != "null" {
+				return false
+			}
+		default:
 			return false
 		}
 	}
