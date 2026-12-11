@@ -269,7 +269,8 @@ func artifactSave(ctx *delegationContext, q artifactArgs, db dbExec) (any, error
 	if err != nil {
 		return nil, err
 	}
-	body := M{"path": spool, "spool": true, "previews": true, "name": name, "mediaType": media, "executionId": ctx.ExecutionId.V, "required": q.Required}
+	body := M{"path": spool, "spool": true, "previews": q.Role != contract.BlockedDiagnosticRole, "name": name, "mediaType": media,
+		"executionId": ctx.ExecutionId.V, "required": q.Required}
 	if q.Role != "" {
 		body["role"] = q.Role
 		body["commandId"] = ctx.CommandId
