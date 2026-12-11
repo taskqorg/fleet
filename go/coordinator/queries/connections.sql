@@ -31,6 +31,12 @@ WHERE t.revoked_at IS NULL AND t.execution_id IS NOT NULL
   AND e.state IN ('preparing','running','waiting'))
 ORDER BY t.seq;
 
+-- name: LockDanglingRunTokenExecution :exec
+-- Serialize dangling-token cleanup with concurrent execution state transitions (e.g. a late receipt restoring waiting)
+-- before rechecking eligibility, without acquiring GLOBAL.
+SELECT e.id FROM execution e JOIN run_token t ON t.execution_id = e.id
+WHERE t.id = $1 FOR SHARE OF e;
+
 -- name: RevokeDanglingRunToken :execrows
 UPDATE run_token t SET revoked_at=now(), updated_at=now()
 WHERE t.id=$1 AND t.revoked_at IS NULL

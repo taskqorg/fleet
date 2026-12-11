@@ -362,6 +362,9 @@ func connTickPass(ctx context.Context, a *App) error {
 		func(q *Request, _ *passCursor) ([]string, error) { return q.db().DanglingRunTokens(q.ctx()) },
 		func(id string) (int64, string) { return 0, id },
 		func(q *Request, id string) error {
+			if err := q.db().LockDanglingRunTokenExecution(q.ctx(), id); err != nil {
+				return err
+			}
 			n, err := q.db().RevokeDanglingRunToken(q.ctx(), id)
 			if n > 0 {
 				publish(q)
