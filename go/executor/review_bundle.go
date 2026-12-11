@@ -66,6 +66,10 @@ func (e *executor) prepareReviewBundle(dir, work, execution, head string, bundle
 // A review cannot launch before ready is written. A verified private worktree
 // without it is disposable preparation state, even if Git stopped mid-checkout.
 func recoverReviewBundleWorkspace(dir string) error {
+	head, err := reviewBundleWorkspace(dir)
+	if err != nil || head == "" {
+		return errors.New("review bundle workspace recovery is unverified")
+	}
 	ready := filepath.Join(dir, reviewBundleReady)
 	if _, err := os.Lstat(ready); err == nil {
 		if !realDirectory(ready) {
@@ -76,20 +80,34 @@ func recoverReviewBundleWorkspace(dir string) error {
 		return err
 	}
 	work := filepath.Join(dir, "worktree")
-	if !exists(filepath.Join(work, ".git")) {
-		return nil
-	}
-	repo, err := privateWorktreeGit(work)
-	if err != nil {
+	repo := filepath.Join(dir, privateGitName)
+	if _, err := os.Lstat(filepath.Join(work, ".git")); err == nil {
+		privateRepo, err := privateWorktreeGit(work)
+		if err != nil {
+			return err
+		}
+		if hardenedGit("-C", privateRepo, "worktree", "remove", "--force", "--", work).Run() != nil {
+			return errors.New("could not release interrupted review preparation")
+		}
+	} else if !os.IsNotExist(err) {
 		return err
 	}
-	if hardenedGit("-C", repo, "worktree", "remove", "--force", "--", work).Run() != nil {
-		return errors.New("could not release interrupted review preparation")
-	}
-	if err := removeTree(repo); err != nil {
+	// Worktree removal can finish one turn before repository removal. These
+	// fixed paths belong to the reserved, never-launched review workspace.
+	if info, err := os.Lstat(repo); err == nil {
+		if !info.IsDir() || info.Mode().Perm()&0o022 != 0 || owner(info) != os.Geteuid() {
+			return errors.New("interrupted review repository ownership is unverified")
+		}
+		if err := removeTree(repo); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
 		return err
 	}
-	return os.Remove(privateGitSourcePath(work))
+	if err := os.Remove(privateGitSourcePath(work)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }
 
 func (e *executor) stageReviewBundle(dir, execution string, bundle *contract.ReviewBundleCheckout) (string, error) {

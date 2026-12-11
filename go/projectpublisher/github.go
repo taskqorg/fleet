@@ -130,6 +130,7 @@ type queueEntry struct {
 }
 
 type pullStatus struct {
+	observedAt          time.Time
 	ID                  string
 	State               string
 	HeadRefOid          string
@@ -183,10 +184,12 @@ func (g github) status(ctx context.Context, pr pull, withChecks bool) (pullStatu
 				autoMergeRequest{enabledAt} mergeQueueEntry{id state position}}}}`
 			delete(vars, "after")
 		}
+		observedAt := time.Now().UTC()
 		if err := g.graph(ctx, query, vars, &reply); err != nil {
 			return outcome, nil, err
 		}
 		outcome = reply.Repository.PullRequest
+		outcome.observedAt = observedAt
 		if outcome.ID != pr.ID || outcome.HeadRefOid != pr.Head.SHA || outcome.State == "" {
 			return outcome, nil, errors.New("pull request head changed; read the current head before continuing")
 		}
@@ -431,6 +434,7 @@ func (g github) publicationForPull(ctx context.Context, op Operation, pr pull) (
 	}
 	if op.Action == "status" {
 		out["state"], out["published"], out["isDraft"] = s.State, true, s.IsDraft
+		out["observedAt"] = s.observedAt.Format(time.RFC3339Nano)
 		out["mergeable"], out["mergeStateStatus"], out["statusCheckRollup"] = s.Mergeable, s.MergeStateStatus, checks
 		out["autoMergeRequest"], out["autoMergeEnabled"] = s.AutoMergeRequest, s.autoMerge() || s.MergeQueueEntry != nil
 		if s.MergeQueueEntry != nil {

@@ -78,6 +78,7 @@ func TestPublishingAppAPI(t *testing.T) {
 	var listedHead string
 	var ready, queued bool
 	var statusWrites, draftWrites int
+	var latestGraphRead time.Time
 	var branchExists bool
 	permissionsJSON := baselineFixture
 	repositoryJSON := fmt.Sprintf(`{"id":%d,"full_name":%q}`, RepoID, Repo)
@@ -218,6 +219,7 @@ func TestPublishingAppAPI(t *testing.T) {
 				return reply(`{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"queue-fixture"}}}}`), nil
 			}
 			entry := "null"
+			latestGraphRead = time.Now().UTC()
 			if queued {
 				entry = `{"id":"queue-fixture","state":"QUEUED","position":1}`
 			}
@@ -431,6 +433,15 @@ func TestPublishingAppAPI(t *testing.T) {
 	op.Action = "status"
 	if w := serve(1, "/operation", op); operational == old || mints != 4 || !strings.Contains(w.Body.String(), `"state":"QUEUED"`) {
 		t.Fatalf("status after forced rotation: %s", w.Body)
+	} else {
+		var reply struct {
+			Result struct {
+				ObservedAt time.Time `json:"observedAt"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || reply.Result.ObservedAt.IsZero() || reply.Result.ObservedAt.After(latestGraphRead) {
+			t.Fatalf("status observation was not dated at its provider read: observed=%v provider=%v err=%v", reply.Result.ObservedAt, latestGraphRead, err)
+		}
 	}
 	checkReadiness(workflowFixture)
 	permissionsJSON = baselineFixture

@@ -65,6 +65,17 @@ func TestRecoveryReviewBundleCheckout(t *testing.T) {
 	if err := makePrivateWorktree(main, work, base, "", false); err != nil {
 		t.Fatal(err)
 	}
+	privateRepo, err := privateWorktreeGit(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git("-C", privateRepo, "worktree", "remove", "--force", "--", work)
+	if err := recoverReviewBundleWorkspace(root); err != nil || exists(privateRepo) || exists(privateGitSourcePath(work)) {
+		t.Fatal("interrupted release left a private repository or its source marker:", err)
+	}
+	if err := makePrivateWorktree(main, work, base, "", false); err != nil {
+		t.Fatal(err)
+	}
 	bytes, err := os.ReadFile(bundle)
 	if err != nil {
 		t.Fatal(err)
