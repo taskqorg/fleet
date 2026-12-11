@@ -141,6 +141,7 @@ type artifactArgs struct {
 	Text        *string   `json:"text"`
 	Name        jsonValue `json:"name"`
 	MediaType   jsonValue `json:"media_type"`
+	Role        string    `json:"role"`
 	Required    bool      `json:"required"`
 	ArtifactId  jsonValue `json:"artifact_id"`
 	ExecutionId string    `json:"execution_id"`
@@ -202,6 +203,9 @@ func artifactFile(ctx *delegationContext, path string) (*os.File, string, error)
 }
 
 func artifactSave(ctx *delegationContext, q artifactArgs, db dbExec) (any, error) {
+	if q.Role != "" && (q.Role != contract.BlockedDiagnosticRole || q.Required) {
+		return nil, refusal("role must be blocked-diagnostic and requires an optional artifact")
+	}
 	if (q.Path == nil) == (q.Text == nil) {
 		return nil, refusal("pass exactly one of path or text")
 	}
@@ -263,6 +267,9 @@ func artifactSave(ctx *delegationContext, q artifactArgs, db dbExec) (any, error
 		return nil, err
 	}
 	body := M{"path": spool, "spool": true, "previews": true, "name": name, "mediaType": media, "executionId": ctx.ExecutionId.V, "required": q.Required}
+	if q.Role != "" {
+		body["role"] = q.Role
+	}
 	if err := db.tx(func(x execer) error {
 		if _, err := x.Exec("INSERT INTO transfers(id,kind,body,created_at) VALUES(?,'upload',?,?)", key, enc(body), nowMs()); err != nil {
 			return err

@@ -12,6 +12,19 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const artBlockedDiagnostic = `-- name: ArtBlockedDiagnostic :one
+SELECT id FROM artifact WHERE execution_id = $1 AND role='blocked-diagnostic'
+ AND state='stored' AND deleted_at IS NULL AND tombstoned_at IS NULL
+ ORDER BY seq LIMIT 1
+`
+
+func (q *Queries) ArtBlockedDiagnostic(ctx context.Context, executionID *string) (string, error) {
+	row := q.db.QueryRow(ctx, artBlockedDiagnostic, executionID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const artByID = `-- name: ArtByID :one
 SELECT id, project_id, scope, content_hash, size, media_type, name, execution_id, task_id, required, previous_artifact_id, derived_from_artifact_id, role, state, last_error, deleted_at, deleted_by, legacy_id, created_at, updated_at, seq, approved_at, tombstoned_at, session_id, code, use_case_id, summary FROM artifact WHERE (id=$1 OR legacy_id=$1) AND tombstoned_at IS NULL ORDER BY (id=$1) DESC LIMIT 1
 `
@@ -698,6 +711,23 @@ func (q *Queries) ArtLiveCopyStore(ctx context.Context, artifactID string) (stri
 	return store_id, err
 }
 
+const artLockLiveDiagnosticRun = `-- name: ArtLockLiveDiagnosticRun :one
+SELECT id FROM execution WHERE id = $1 AND host_id = $2 AND kind='agent_run' AND session_id IS NOT NULL
+ AND state='running' AND ended_at IS NULL AND tombstoned_at IS NULL FOR UPDATE
+`
+
+type ArtLockLiveDiagnosticRunParams struct {
+	ExecutionID string
+	HostID      *string
+}
+
+func (q *Queries) ArtLockLiveDiagnosticRun(ctx context.Context, arg ArtLockLiveDiagnosticRunParams) (string, error) {
+	row := q.db.QueryRow(ctx, artLockLiveDiagnosticRun, arg.ExecutionID, arg.HostID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
+}
+
 const artMarkDeleted = `-- name: ArtMarkDeleted :exec
 UPDATE artifact SET state='deleted',deleted_at=now(),deleted_by= $1 WHERE id= $2
 `
@@ -713,7 +743,7 @@ func (q *Queries) ArtMarkDeleted(ctx context.Context, arg ArtMarkDeletedParams) 
 }
 
 const artMarkRequired = `-- name: ArtMarkRequired :exec
-UPDATE artifact SET required=true WHERE execution_id= $1 AND name= $2
+UPDATE artifact SET required=true WHERE execution_id= $1 AND name= $2 AND role<>'blocked-diagnostic'
 `
 
 type ArtMarkRequiredParams struct {

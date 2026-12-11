@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -534,6 +535,37 @@ type fleetReadGapData struct {
 	Detail       string   `json:"detail,omitempty"`
 }
 
+const unobservedEdit = "unobserved-edit"
+
+func runEditProblemCause(executionID string) string {
+	return "gap:run:" + executionID + ":" + unobservedEdit
+}
+
+func runEditProblemClass(ctx context.Context, d *db.Queries, executionID string) (string, map[string]string, error) {
+	id, err := d.ArtBlockedDiagnostic(ctx, &executionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "No source edits", map[string]string{"class": "no source edits"}, nil
+	}
+	if err != nil {
+		return "", nil, err
+	}
+	link := strings.TrimRight(browserOrigin, "/") + "/results/" + url.PathEscape(id)
+	return "Blocked, diagnostic kept. " + link, map[string]string{"class": "blocked, diagnostic kept", "url": link}, nil
+}
+
+// A diagnostic may become readable after the alert opens. Its storage and this
+// update run under the execution lock shared with host event ingestion.
+func refreshRunEditProblem(ctx context.Context, tx pgx.Tx, executionID string) error {
+	d := db.New(tx)
+	text, classification, err := runEditProblemClass(ctx, d, executionID)
+	if err != nil || classification["url"] == "" {
+		return err
+	}
+	return d.ProblemRefreshRunEditClass(ctx, db.ProblemRefreshRunEditClassParams{
+		Cause: runEditProblemCause(executionID), Text: text, Classification: jsonBytes(classification),
+	})
+}
+
 func raiseRunGap(q *Request, e db.Execution, class, text, detail string) error {
 	if gapFamilyOf(class) == "fleet-read" {
 		cause := gapCause(class)
@@ -574,10 +606,19 @@ func raiseRunGap(q *Request, e db.Execution, class, text, detail string) error {
 	if err != nil || exists {
 		return err
 	}
+	data := map[string]string{"executionId": e.ID, "taskId": deref(e.TaskID), "class": class, "hostId": deref(e.HostID),
+		"harness": deref(e.Harness), "accountId": deref(e.AccountID), "detail": detail}
+	if class == unobservedEdit {
+		var classification map[string]string
+		text, classification, err = runEditProblemClass(q.ctx(), q.db(), e.ID)
+		if err != nil {
+			return err
+		}
+		maps.Copy(data, classification)
+	}
 	return problemRaise(q, gapSource, Problem{
 		Cause: cause, ProjectID: deref(e.ProjectID), Text: text, Rule: "agent-run-gap",
-		Data: map[string]string{"executionId": e.ID, "taskId": deref(e.TaskID), "class": class, "hostId": deref(e.HostID),
-			"harness": deref(e.Harness), "accountId": deref(e.AccountID), "detail": detail},
+		Data: data,
 	})
 }
 

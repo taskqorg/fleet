@@ -3,6 +3,10 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,6 +15,141 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 )
+
+func TestUnobservedEditProblemDiagnostic(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	const host = "blocked-diagnostic-host"
+	const storeID = "blocked-diagnostic-store"
+	headers := map[string]string{"Authorization": "Bearer " + e.registerHost(t, host)}
+	oldOrigin, oldSecrets, oldLocations := browserOrigin, storeSecretsDir, defaultLocations
+	browserOrigin, storeSecretsDir, defaultLocations = "https://fleet.example.test", t.TempDir(), []string{host}
+	t.Cleanup(func() { browserOrigin, storeSecretsDir, defaultLocations = oldOrigin, oldSecrets, oldLocations })
+	t.Setenv("FLEET_GATEWAY_DIR", "")
+	if err := os.WriteFile(filepath.Join(storeSecretsDir, storeID+".key"), []byte(`{"accessKeyId":"test","secretAccessKey":"test"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			io.WriteString(w, "<UploadId>fixture</UploadId>")
+		case http.MethodHead:
+			http.NotFound(w, r)
+		case http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		case http.MethodPut:
+			w.Header().Set("ETag", `"fixture"`)
+		default:
+			t.Errorf("unexpected store request: %s", r.Method)
+		}
+	}))
+	defer store.Close()
+	lifecycleSQL(t, e, `INSERT INTO store (id,host_id,bucket,endpoint,state)
+		VALUES ($1,$2,'fleet',$3,'reachable')`, storeID, host, store.URL)
+
+	head, digest := strings.Repeat("a", 40), strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name, artifactName   string
+		late, foreign, ahead bool
+	}{
+		{name: "diagnostic before alert", artifactName: "diagnosis.txt"},
+		{name: "diagnostic after alert", artifactName: "diagnosis.txt", late: true},
+		{name: "outside run temp directory", artifactName: "output/diagnosis.txt"},
+		{name: "worker clock ahead of PostgreSQL", artifactName: "diagnosis.txt", ahead: true},
+		{name: "another execution in the same session and task", artifactName: "diagnosis.txt", foreign: true},
+		{name: "no diagnostic"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task, session, run, artifactID := newID(), newID(), newID(), newID()
+			lifecycleTask(t, e, task, session, run, "running")
+			lifecycleSQL(t, e, "UPDATE execution SET host_id=$2 WHERE id=$1", run, host)
+			command := "start-" + run
+			lifecycleSQL(t, e, "INSERT INTO command(id,execution_id,host_id,kind,status) VALUES($1,$2,$3,'start','started')", command, run, host)
+			reserve := func(executionID, id string, size int64, hash string, want int) map[string]any {
+				t.Helper()
+				b := contract.ArtifactReserveRequest{HostId: host, ExecutionId: executionID, ArtifactId: &id,
+					Name: tc.artifactName, MediaType: "text/plain", Role: ptr(contract.BlockedDiagnosticRole), Size: size, Sha256: hash}
+				status, reply := e.callJSON(t, "POST", contract.RouteArtifactsReserve.Path, b, headers)
+				if status != want {
+					t.Fatalf("reserve: %d %v, want HTTP %d", status, reply, want)
+				}
+				return reply
+			}
+			bound := run
+			if tc.foreign {
+				bound = newID()
+				lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,host_id,session_id,task_id,observation)
+					VALUES($1,'agent_run','running',$2,$3,$4,'confirmed')`, bound, host, session, task)
+			}
+			at := time.Now()
+			if tc.ahead {
+				at = at.Add(time.Hour)
+			}
+			event := func(seq int64, kind string, data any) contract.HostEvent {
+				return contract.HostEvent{Id: fmt.Sprintf("%s-%d", command, seq), Seq: seq, Type: kind, Timestamp: at.UnixMilli() + seq, Data: jsonBytes(data)}
+			}
+			events := contract.HostEvents{HostId: host, ExecutionId: run, Events: []contract.HostEvent{
+				event(1, "worktree.observation", runWorkSample("start", head, digest)),
+				event(2, "item.completed", json.RawMessage(`{"fleetNormalized":{"blocks":[{"kind":"tool","name":"fileChange","state":"completed"}]}}`)),
+			}}
+			if status, body := e.callJSON(t, "POST", contract.RouteEvents.Path, events, headers); status != 200 {
+				t.Fatalf("events: %d %v", status, body)
+			}
+			if tc.artifactName != "" {
+				size, hash, state := int64(0), emptySHA256, "stored"
+				if tc.late {
+					size, hash, state = 1, digest, "pending"
+				}
+				if got := reserve(bound, artifactID, size, hash, 200); got["state"] != state || got["artifactId"] != artifactID {
+					t.Fatalf("reservation: %+v, want %s %s", got, artifactID, state)
+				}
+			}
+			closeEvent := event(3, "process.closed", contract.ProcessClosed{ExitCode: new(int64), StdoutClosed: true,
+				WorktreeObservation: runWorkSample("exit", head, digest)})
+			finish := contract.Receipt{HostId: host, ExecutionId: run, CommandId: command, Status: "completed",
+				Artifacts: []string{}, ProcessClosed: &closeEvent}
+			if status, body := e.callJSON(t, "POST", contract.RouteReceipts.Path, finish, headers); status != 200 {
+				t.Fatalf("finish: %d %v", status, body)
+			}
+			readProblem := func(wantDiagnostic bool) string {
+				t.Helper()
+				var class, text, link, otherFields string
+				err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT data->>'class', text, coalesce(data->>'url',''),
+					(to_jsonb(p) - ARRAY['text','data']::text[])::text FROM problem p WHERE cause=$1 AND state='open'`,
+					runEditProblemCause(run)).Scan(&class, &text, &link, &otherFields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantClass, wantText, wantLink := "no source edits", "No source edits", ""
+				if wantDiagnostic {
+					wantClass, wantLink = "blocked, diagnostic kept", browserOrigin+"/results/"+artifactID
+					wantText = "Blocked, diagnostic kept. " + wantLink
+				}
+				if class != wantClass || text != wantText || link != wantLink {
+					t.Fatalf("class, text, link = %q, %q, %q; want %q, %q, %q", class, text, link, wantClass, wantText, wantLink)
+				}
+				return otherFields
+			}
+			before := readProblem(tc.artifactName != "" && !tc.late && !tc.foreign)
+			if tc.late {
+				// A new binding is refused once the run ends. Verification of the
+				// existing reservation still updates the exact Problem in place.
+				reserve(run, newID(), 0, emptySHA256, 409)
+				if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+					a, err := artifactRow(q.ctx(), q.app, artifactID)
+					if err != nil {
+						return err
+					}
+					return copyVerified(q.ctx(), q.tx, a, &StoreRow{ID: storeID})
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if after := readProblem(true); before != after {
+					t.Fatalf("late storage changed Problem fields beyond text and data:\n%s\n%s", before, after)
+				}
+			}
+		})
+	}
+}
 
 func runWorkSample(phase, head, digest string) *contract.WorktreeObservation {
 	return &contract.WorktreeObservation{Phase: phase, State: "observed", Head: &head, WorktreeDigest: &digest, ChangedFiles: new(int64)}

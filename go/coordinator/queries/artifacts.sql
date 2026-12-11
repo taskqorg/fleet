@@ -65,6 +65,15 @@ SELECT EXISTS (SELECT 1 FROM artifact a JOIN artifact_copy c ON c.artifact_id=a.
 INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,required,role,derived_from_artifact_id,previous_artifact_id,state)
 VALUES(@id,sqlc.narg(project_id),@scope,@content_hash,@size,@media_type,@name,sqlc.narg(execution_id),sqlc.narg(task_id),@required,@role,sqlc.narg(derived_from_artifact_id),sqlc.narg(previous_artifact_id),@state);
 
+-- name: ArtLockLiveDiagnosticRun :one
+SELECT id FROM execution WHERE id = @execution_id AND host_id = @host_id AND kind='agent_run' AND session_id IS NOT NULL
+ AND state='running' AND ended_at IS NULL AND tombstoned_at IS NULL FOR UPDATE;
+
+-- name: ArtBlockedDiagnostic :one
+SELECT id FROM artifact WHERE execution_id = @execution_id AND role='blocked-diagnostic'
+ AND state='stored' AND deleted_at IS NULL AND tombstoned_at IS NULL
+ ORDER BY seq LIMIT 1;
+
 -- name: ArtInsertStored :exec
 -- An object the coordinator wrote itself for an execution.
 INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,state,summary)
@@ -145,7 +154,7 @@ UPDATE execution SET data=jsonb_set(data,'{requiredArtifacts}',(SELECT coalesce(
  FROM jsonb_array_elements_text(coalesce(data->'requiredArtifacts','[]')||to_jsonb(sqlc.arg(name)::text)) v)) WHERE id= @execution_id;
 
 -- name: ArtMarkRequired :exec
-UPDATE artifact SET required=true WHERE execution_id= @execution_id AND name= @name;
+UPDATE artifact SET required=true WHERE execution_id= @execution_id AND name= @name AND role<>'blocked-diagnostic';
 
 -- name: ArtReadableStores :many
 -- Stores with a verified copy; a store with a purge pending serves nothing.

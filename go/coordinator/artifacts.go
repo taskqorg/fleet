@@ -825,14 +825,34 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 	}
 	required := b.Required != nil && *b.Required || contains(declaredRequired(e), file)
 	role := deref(b.Role)
-	if role != "thumbnail" && role != "poster" {
+	blockedDiagnostic := role == contract.BlockedDiagnosticRole
+	if blockedDiagnostic {
+		if isTrue(b.Required) || b.DerivedFrom != nil || b.PreviousArtifactId != nil {
+			return nil, fail(400, "Blocked diagnostics must be optional and saved directly by the run")
+		}
+		required = false
+	} else if diagnosticFile(file) || publishingPack(file, media) {
+		role = "diagnostic"
+	} else if role != "thumbnail" && role != "poster" {
 		role = "original"
 	}
-	if diagnosticFile(file) || publishingPack(file, media) {
-		role = "diagnostic"
-	}
 	insert := func(tx pgx.Tx, state string) error {
-		return db.New(tx).ArtInsert(ctx, db.ArtInsertParams{ID: id, ProjectID: e.ProjectID, Scope: scope, ContentHash: hash, Size: size, MediaType: media, Name: file,
+		d := db.New(tx)
+		if blockedDiagnostic {
+			if err := acquireTxLocks(ctx, tx, "execution:"+e.ID); err != nil {
+				return err
+			}
+			// Serialize admission with terminal execution updates. A reserved
+			// artifact can still be verified later.
+			_, err := d.ArtLockLiveDiagnosticRun(ctx, db.ArtLockLiveDiagnosticRunParams{ExecutionID: e.ID, HostID: &owned.HostID})
+			if errors.Is(err, pgx.ErrNoRows) {
+				return failCode(409, "Blocked diagnostics must be bound to a live session execution", "diagnostic_run_inactive")
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return d.ArtInsert(ctx, db.ArtInsertParams{ID: id, ProjectID: e.ProjectID, Scope: scope, ContentHash: hash, Size: size, MediaType: media, Name: file,
 			ExecutionID: &e.ID, TaskID: e.TaskID, Required: required, Role: role, DerivedFromArtifactID: optStr(deref(b.DerivedFrom)),
 			PreviousArtifactID: optStr(deref(b.PreviousArtifactId)), State: state})
 	}
@@ -890,7 +910,13 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 			if err := insert(tx, "stored"); err != nil {
 				return err
 			}
-			return artifactCopyInsertVerified(ctx, db.New(tx), id, at.ID, e.ProjectID)
+			if err := artifactCopyInsertVerified(ctx, db.New(tx), id, at.ID, e.ProjectID); err != nil {
+				return err
+			}
+			if blockedDiagnostic {
+				return refreshRunEditProblem(ctx, tx, e.ID)
+			}
+			return nil
 		})
 		if err != nil {
 			return nil, err
@@ -923,6 +949,10 @@ func artifactReserve(q *Request, b *contract.ArtifactReserveRequest) (any, error
 			StagingKey: &staging, LeaseMs: leaseMS})
 	})
 	if err != nil {
+		var refusal *codedError
+		if blockedDiagnostic && errors.As(err, &refusal) && refusal.code == "diagnostic_run_inactive" {
+			_ = c.AbortMultipartUpload(target.Bucket, staging, upload)
+		}
 		return nil, err
 	}
 	ps := int64(partSize)
@@ -1273,7 +1303,7 @@ func reverify(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow,
 			return nil
 		case "stored":
 			state = next
-			return copyVerified(tctx, d, x, s)
+			return copyVerified(tctx, tx, x, s)
 		}
 		failed, err := d.ArtVerifyFailures(tctx, db.ArtVerifyFailuresParams{HostID: &s.HostID, ArtifactID: x.ID,
 			StoreID: s.ID, StagingKey: *c.StagingKey, PathSuffix: "/" + s3enc(*c.StagingKey, true)})
@@ -1309,11 +1339,24 @@ func promotedSize(t *S3, x *Artifact, s *StoreRow) (bool, error) {
 	return err == nil && n >= 0 && n == x.Size, err
 }
 
-func copyVerified(ctx context.Context, d *db.Queries, x *Artifact, s *StoreRow) error {
+func copyVerified(ctx context.Context, tx pgx.Tx, x *Artifact, s *StoreRow) error {
+	d := db.New(tx)
+	diagnostic := x.Role == contract.BlockedDiagnosticRole && x.ExecutionID != nil
+	if diagnostic {
+		if err := acquireTxLocks(ctx, tx, "execution:"+*x.ExecutionID); err != nil {
+			return err
+		}
+	}
 	if err := artifactCopyTransition(ctx, d, x.ID, s.ID, artifactCopyEvent{To: "verified"}); err != nil {
 		return err
 	}
-	return d.ArtStoredNow(ctx, x.ID)
+	if err := d.ArtStoredNow(ctx, x.ID); err != nil {
+		return err
+	}
+	if diagnostic {
+		return refreshRunEditProblem(ctx, tx, *x.ExecutionID)
+	}
+	return nil
 }
 
 func settleCopy(ctx context.Context, a *App, x *Artifact) error {
@@ -1514,7 +1557,7 @@ func settleReservation(ctx context.Context, a *App, x *Artifact, s *StoreRow, c 
 			return err
 		}
 		stored = true
-		return copyVerified(tctx, db.New(tx), x, s)
+		return copyVerified(tctx, tx, x, s)
 	})
 	return stored, err
 }

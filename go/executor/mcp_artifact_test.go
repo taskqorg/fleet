@@ -8,6 +8,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"fleet/contract"
 )
 
 // answerTransfers plays the transfer lane: every queued transfer gets reply until the test ends.
@@ -233,5 +235,36 @@ func TestArtifactSaveInlineText(t *testing.T) {
 		if !refused(reply) {
 			t.Fatalf("invalid inline save accepted: %v", args)
 		}
+	}
+}
+
+func TestArtifactSaveBlockedDiagnostic(t *testing.T) {
+	workdir, runTemp := t.TempDir(), t.TempDir()
+	note := filepath.Join(workdir, "diagnosis.txt")
+	noErr(t, os.WriteFile(note, []byte("invented sandbox diagnostic"), 0o600))
+	db := artifactJournal(t)
+	ctx := M{"hostId": "h", "executionId": "own-run", "spool": t.TempDir(), "workdir": workdir, "tempDir": runTemp}
+	args := M{"path": note, "role": contract.BlockedDiagnosticRole}
+	reply, err := delegationCall("artifact_save", args, ctx, db)
+	noErr(t, err)
+	if refused(reply) {
+		t.Fatalf("worktree diagnostic refused: %v", reply)
+	}
+	var role, execution string
+	var required bool
+	noErr(t, db.QueryRow(`SELECT json_extract(body,'$.role'), json_extract(body,'$.executionId'),
+		json_extract(body,'$.required') FROM transfers WHERE kind='upload'`).Scan(&role, &execution, &required))
+	if role != contract.BlockedDiagnosticRole || execution != "own-run" || required {
+		t.Fatalf("unexpected transfer: role=%q execution=%q required=%v", role, execution, required)
+	}
+	args["execution_id"] = "another-run"
+	reply, err = delegationCall("artifact_save", args, ctx, db)
+	if err == nil && !refused(reply) {
+		t.Fatalf("artifact_save accepted a caller-supplied execution: %v", reply)
+	}
+	var transfers int
+	noErr(t, db.QueryRow("SELECT count(*) FROM transfers WHERE kind='upload'").Scan(&transfers))
+	if transfers != 1 {
+		t.Fatalf("caller-supplied execution queued a transfer: got %d", transfers)
 	}
 }

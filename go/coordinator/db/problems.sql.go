@@ -1112,6 +1112,23 @@ func (q *Queries) ProblemRefreshRecovery(ctx context.Context, arg ProblemRefresh
 	return err
 }
 
+const problemRefreshRunEditClass = `-- name: ProblemRefreshRunEditClass :exec
+UPDATE problem SET text = $1, data = data || $2::jsonb
+WHERE cause = $3 AND state='open' AND tombstoned_at IS NULL
+ AND (text IS DISTINCT FROM $1 OR NOT data @> $2::jsonb)
+`
+
+type ProblemRefreshRunEditClassParams struct {
+	Text           string
+	Classification []byte
+	Cause          string
+}
+
+func (q *Queries) ProblemRefreshRunEditClass(ctx context.Context, arg ProblemRefreshRunEditClassParams) error {
+	_, err := q.db.Exec(ctx, problemRefreshRunEditClass, arg.Text, arg.Classification, arg.Cause)
+	return err
+}
+
 const problemReopen = `-- name: ProblemReopen :exec
 UPDATE problem SET
  state = 'open',
