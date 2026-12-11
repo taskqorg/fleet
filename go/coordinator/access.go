@@ -189,9 +189,22 @@ func accessSubscriptions(q *Request, profiles []accessProfile) ([]contract.Acces
 	for id, rs := range latest {
 		left[id] = bindingPeriod(rs, from)
 	}
+	paused := map[string]string{}
+	for _, a := range as {
+		if balanceIntake(&a.Intake) == "out" {
+			paused[a.ID] = a.Name
+		}
+	}
 	out := []contract.AccessItem{}
 	for _, a := range as {
-		out = append(out, accessSubscription(a, left[quotaAccountID(a.ID, links.aliases)], profiles))
+		quotaID := quotaAccountID(a.ID, links.aliases)
+		item := accessSubscription(a, left[quotaID], profiles)
+		if name := paused[quotaID]; quotaID != a.ID && name != "" {
+			item.State, item.StateText = contract.AccessStatePaused, "Paused with "+name
+			item.PausedWith = &name
+			item.Next = nil
+		}
+		out = append(out, item)
 	}
 	return out, nil
 }

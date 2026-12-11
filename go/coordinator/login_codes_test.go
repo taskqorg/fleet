@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -47,16 +48,6 @@ func TestAccountLoginCodeHandoff(t *testing.T) {
 		t.Fatalf("agent submission status %d, want 403", status)
 	}
 
-	var execution string
-	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
-		var err error
-		execution, err = accountInspectionJob(q, nativeHost, contract.AccountInspectPayload{
-			AccountId: account.ID, Harness: "antigravity", Binding: ptr(binding), NativeHostId: ptr(nativeHost), Mode: ptr("login"),
-		}, "")
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
 	poll := func(host string, headers map[string]string, attempts ...contract.AccountLoginAttempt) contract.PollReply {
 		t.Helper()
 		status, body := e.callJSON(t, "POST", contract.RoutePoll.Path+"?wait=1ms", contract.PollRequest{
@@ -68,11 +59,68 @@ func TestAccountLoginCodeHandoff(t *testing.T) {
 		}
 		return reply
 	}
+	poll(nativeHost, native)
+	var competitor accountRec
+	e.opInto(t, "account_create", contract.AccountCreateRequest{Name: "other-subscription", Harness: "antigravity"}, owner, &competitor)
+	lifecycleSQL(t, e, `UPDATE managed_account SET payload=jsonb_set(payload,'{bindings}',$1) WHERE id=$2`,
+		jsonBytes([]doc{{"hostId": nativeHost, "binding": "old-unavailable", "readiness": "unavailable"}}), account.ID)
+	lifecycleSQL(t, e, `UPDATE managed_account SET project_id='hello-world', payload=jsonb_set(payload,'{bindings}',$1) WHERE id=$2`,
+		jsonBytes([]doc{{"hostId": nativeHost, "binding": "private-slot", "readiness": "ready"}}), competitor.ID)
+	lifecycleSQL(t, e, `INSERT INTO account_catalogue(id,host_id,harness,project_id,payload) VALUES
+	 ('login-catalogue',$1,'antigravity','desiign',$2)`, nativeHost, jsonBytes(doc{"bindings": []doc{
+		{"name": "private-slot", "executable": "/invented/antigravity"},
+		{"name": "old-unavailable", "executable": "/invented/antigravity"},
+		{"name": binding, "executable": "/invented/antigravity"},
+		{"name": "second-free-slot", "executable": "/invented/antigravity"},
+	}}))
+	lifecycleSQL(t, e, `UPDATE host SET project_id='desiign' WHERE id=$1`, "host:"+nativeHost)
+	lifecycleSQL(t, e, `UPDATE host_observation SET project_id='desiign' WHERE id=$1`, nativeHost)
+	member := person("member@trial.test")
+	var hostStates contract.AccountHostsReply
+	e.opInto(t, "account_hosts", contract.AccountHostsRequest{AccountId: &account.ID}, member, &hostStates)
+	if !slices.ContainsFunc(hostStates.Hosts, func(h contract.AccountHost) bool {
+		return h.Id == nativeHost && h.Connectivity == "online" && h.OnboardingSupported && isTrue(h.FreeSlot) && deref(h.Binding) == binding
+	}) {
+		t.Fatalf("unsigned host did not select the free slot: %+v", hostStates.Hosts)
+	}
+	crossScope := contract.AccessOnboardRequest{Kind: contract.AccessOnboardKindLogin, AccountId: &account.ID,
+		HostId: ptr(nativeHost), Binding: ptr("private-slot"), Start: ptr(true)}
+	if code, reply := e.callJSON(t, "POST", "/api/ops/access_onboard", crossScope, member); code != 409 ||
+		!strings.Contains(string(jsonBytes(reply)), "Host binding already belongs to another managed account") {
+		t.Fatalf("slot held outside the subscription holder's scope must be refused: %d %v", code, reply)
+	}
+	start := contract.AccessOnboardRequest{Kind: contract.AccessOnboardKindLogin, AccountId: &account.ID, HostId: ptr(nativeHost), Binding: ptr(binding), Start: ptr(true)}
+	var started contract.AccessOnboardReply
+	e.opInto(t, "access_onboard", start, owner, &started)
+	if !isTrue(started.Started) {
+		t.Fatal("discovered free slot did not start")
+	}
+	otherSlot := start
+	otherSlot.Binding = ptr("second-free-slot")
+	expectCompetingLogin := func() {
+		t.Helper()
+		code, reply := e.callJSON(t, "POST", "/api/ops/access_onboard", otherSlot, owner)
+		if code != 409 || !strings.Contains(string(jsonBytes(reply)), "Another sign-in is already in progress") {
+			t.Fatalf("a competing start should leave the earlier login intact: %d %v", code, reply)
+		}
+	}
+	expectCompetingLogin() // the earlier login reserves the host before its first receipt
+	taken := start
+	taken.AccountId = &competitor.ID
+	expectTaken := func() {
+		t.Helper()
+		status, _ := e.callJSON(t, "POST", "/api/ops/access_onboard", taken, owner)
+		if status != 409 {
+			t.Fatalf("slot claimed by another account returned %d, want 409", status)
+		}
+	}
+	expectTaken() // the first inspection is queued and has not yet produced a binding
 	initial := poll(nativeHost, native)
 	if len(initial.Commands) != 1 || initial.Commands[0].AccountInspect == nil {
 		t.Fatal("fixture login command missing")
 	}
 	command := initial.Commands[0].AccountInspect.Id
+	execution := initial.Commands[0].AccountInspect.ExecutionId
 	prompt := contract.AccountLoginPrompt{State: "waiting", NeedsCode: ptr(true), StartedAt: nowMs(),
 		Url: ptr("https://provider.example.invalid/login?redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback")}
 	attempt := contract.AccountLoginAttempt{AccountId: account.ID, Binding: binding, StartedAt: prompt.StartedAt}
@@ -88,6 +136,14 @@ func TestAccountLoginCodeHandoff(t *testing.T) {
 		}
 	}
 	report(prompt, "unknown")
+	expectCompetingLogin()
+	e.opInto(t, "account_hosts", contract.AccountHostsRequest{AccountId: &account.ID}, owner, &hostStates)
+	if !slices.ContainsFunc(hostStates.Hosts, func(h contract.AccountHost) bool {
+		return h.Id == nativeHost && deref(h.Binding) == binding && h.Reason == "Sign-in is already in progress on "+nativeHost
+	}) {
+		t.Fatalf("waiting sign-in must not offer another binding: %+v", hostStates.Hosts)
+	}
+	expectTaken() // the host has now reported the binding
 	var access contract.AccessStatusReply
 	e.opInto(t, "access_status", contract.AccessStatusRequest{}, owner, &access)
 	seen := false

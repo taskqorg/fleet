@@ -1,14 +1,16 @@
 // System › Accounts & limits: one subscription (docs/design-system/pages/system.md, /system/accounts/<id>) and the narrow
 // limits read the System tree and readiness share. J5 (docs/designs/fleet-ia-and-journeys.md §3): where the account can
 // run, per host, from the account's own inspections, so an account no host can start shows before work is routed to it.
-import { createMemo, createSignal, For, onSettled, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from 'solid-js';
 import {
   AgeChip, Button, DataTable, DetailHead, DetailSection, Empty, ErrorBanner, FillBar, HarnessMark, KvRow, Skeleton, StateBadge,
   countdown, exact, harnesses, type Harness,
   useTick,
 } from '../../../packages/ui/src/index.ts';
-import type { LimitPeriod, LimitSubscription } from '../../../contracts/generated/ops.ts';
+import type { AccountHost, LimitPeriod, LimitSubscription } from '../../../contracts/generated/ops.ts';
 import { useOp } from '../store.ts';
+import { capturePane, restorePane, type PaneSnapshot } from '../route-return.ts';
+import { LoginFlow } from './access.tsx';
 import { accountProfiles, compatProfiles, modelSkips, type CompatAccount, type ModelBinding } from '../compat.ts';
 
 const HOUR = 36e5;
@@ -40,6 +42,10 @@ export function tightest(s: LimitSubscription): LimitPeriod | undefined {
 export function nearLimit(p: LimitPeriod | undefined): boolean {
   return !!p && (p.low || p.firstEmpty.state === 'at' || (p.left !== null && p.left < 15));
 }
+
+type AccountLogin = {
+  hostId: string; binding: string; opener: HTMLElement; snapshot?: PaneSnapshot;
+};
 
 type Check = { hostId: string; binding?: string | null; readiness: string; reason?: string | null; observedAt?: number };
 type Account = { id: string; name: string; harness?: string; holder?: string; intake?: string; plan?: string | null;
@@ -75,8 +81,33 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
   const hostsOp = useOp('hosts_list', {}, { every: 5000, quiet: 5000 });
   const sub = createMemo(() => limits.data?.subscriptions.find(s => s.id === props.id));
   const acct = createMemo(() => (accounts.data?.accounts as Account[] | undefined)?.find(a => a.id === props.id));
+  const name = () => sub() ? accountName(sub()!) : acct()?.name ?? props.id;
   const now = () => limits.data?.serverNow ?? Date.now();
-  const hosts = createMemo(() => accountHosts(acct()));
+  const hostLogins = useOp('account_hosts', () => ({ accountId: props.id }));
+  const currentHostLogins = () => hostLogins.state === 'current' && !hostLogins.stale && !hostLogins.error;
+  const me = useOp('me', {});
+  const canSignIn = () => !!(me.data?.owner || me.data?.email && me.data.email === (acct()?.holder ?? sub()?.holder));
+  const [login, setLogin] = createSignal<AccountLogin>();
+  let detail!: HTMLElement;
+  let stopRestore: (() => void) | undefined;
+  onCleanup(() => stopRestore?.());
+  const openLogin = (host: AccountHost, event: MouseEvent) => {
+    if (!host.binding || !canSignIn() || !currentHostLogins()) return;
+    stopRestore?.();
+    const opener = event.currentTarget as HTMLElement;
+    setLogin({ hostId: host.id, binding: host.binding, opener, snapshot: capturePane(opener) });
+  };
+  const closeLogin = (current: AccountLogin, row: HTMLElement) => {
+    void hostLogins.refresh().catch(() => undefined);
+    setLogin(undefined);
+    requestAnimationFrame(() => {
+      const pane = detail.closest<HTMLElement>('.work-route:not([inert])');
+      if (!pane) return;
+      const target = current.opener.isConnected ? current.opener : row;
+      if (current.snapshot) stopRestore = restorePane(pane, current.snapshot, target);
+      else target.focus({ preventScroll: true });
+    });
+  };
   const harness = () => accountHarness(sub()?.harness ?? acct()?.harness ?? '');
   const hostRow = (id: string) => hostsOp.data?.hosts.find(h => h.id === id);
   const cli = (id: string) => hostRow(id)?.harnessVersions?.find(v => v.harness === (sub()?.harness ?? acct()?.harness));
@@ -96,9 +127,9 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
     return [...by.values()].toSorted((a, b) => b.refusing.length - a.refusing.length || b.names.length - a.names.length);
   });
   return (
-    <article class="detail" data-ui="detail" tabindex={-1} aria-label={sub() ? accountName(sub()!) : props.id}>
+    <article ref={detail} class="detail" data-ui="detail" tabindex={-1} aria-label={name()}>
       <DetailHead crumb="system · account" onClose={props.onClose}
-        title={<>{harness() && <HarnessMark h={harness()!} />} {sub() ? accountName(sub()!) : acct()?.name ?? props.id}</>}
+        title={<>{harness() && <HarnessMark h={harness()!} />} {name()}</>}
         state={<Show when={sub()}>{s => <><StateBadge family="subscription" state={s().intake === 'paused' ? 'paused' : 'all'} compact /> <span class="muted">{String(s().holder ?? '')}</span></>}</Show>}
         actions={<Button label="Limits" icon="gauge" kind="quiet" onClick={() => props.onOpen('/hosts/limits')} />} />
       <Show when={limits.error ?? accounts.error}>{e => <ErrorBanner text={e()} onRetry={() => { void limits.reload(); void accounts.reload(); }} />}</Show>
@@ -120,15 +151,55 @@ export function AccountDetail(props: { id: string; onClose: () => void; onOpen: 
             </Show>
           </DetailSection>
           <DetailSection title="Runs on">
-            <Show when={hosts().length} fallback={<span class="muted">No host has a login for this account.</span>}>
-              <For each={hosts()}>{c => (
-                <KvRow icon="panels-top-left" label={c.hostId}
-                  meta={<span data-tip={c.binding ?? undefined}>{modelsText(binding(c.hostId))}</span>}
-                  value={<span class={c.readiness === 'ready' ? '' : 't-danger'}>
-                    {readinessText(c)}
-                    <Show when={cli(c.hostId)}>{v => <span class="muted mono"> · {v().observed ?? '—'}</span>}</Show>
-                  </span>} />
-              )}</For>
+            <Show when={hostLogins.data} fallback={
+              <Show when={hostLogins.error} fallback={<Skeleton rows={2} />}>{e =>
+                <ErrorBanner text={e()} onRetry={hostLogins.reload} />
+              }</Show>
+            }>
+              <Show when={hostLogins.data!.hosts.length} fallback={<span class="muted">No hosts are available for this account.</span>}>
+                <For each={hostLogins.data!.hosts} keyed={host => host.id}>{host => {
+                  let row!: HTMLDivElement;
+                  const id = host().id;
+                  const active = () => login()?.hostId === id ? login() : undefined;
+                  const state = () => host().state;
+                  const showAction = () => state() === 'not-signed-in' && canSignIn();
+                  let actionFocused = false;
+                  createEffect(showAction, visible => {
+                    if (!visible && actionFocused && (document.activeElement === document.body || row.contains(document.activeElement))) {
+                      row.focus({ preventScroll: true });
+                    }
+                  });
+                  const disabled = () => active() ? 'Sign-in is open'
+                    : login() ? 'Close the open sign-in first'
+                    : host().reason ? host().reason
+                    : !currentHostLogins() ? 'Waiting for current host status'
+                    : (host().freeSlot && host().binding && host().onboardingSupported && host().connectivity === 'online'
+                      ? undefined : `No free login slot on ${id} yet`);
+                  const notes = () => state() === 'signed-in'
+                    ? [modelsText(binding(id)), cli(id)?.observed].filter(Boolean).join(' · ')
+                    : host().reason;
+                  return <div class="account-host-row" ref={row} tabindex={-1}
+                    onFocusIn={event => { actionFocused = (event.target as HTMLElement).dataset.returnKey === `account-sign-in:${id}`; }}
+                    onFocusOut={event => { if (event.relatedTarget) actionFocused = false; }}>
+                    <KvRow icon="panels-top-left" label={id}
+                      value={<Show when={state()}>{s => <StateBadge family="accountHost" state={s()} />}</Show>} />
+                    <Show when={showAction()} fallback={
+                      <Show when={notes()}>{n => <div class="account-host-meta muted">{n()}</div>}</Show>
+                    }>
+                      <div class="account-host-meta">
+                        <Button label={`Sign in on ${id}`} icon="shield" kind={host().freeSlot ? 'attention' : 'default'}
+                          disabledReason={disabled()} expanded={!!active()} returnKey={`account-sign-in:${id}`}
+                          onClick={event => openLogin(host(), event)} />
+                        <Show when={host().reason}>{reason => <span class="muted">{reason()}</span>}</Show>
+                      </div>
+                    </Show>
+                    <Show when={active()} keyed>{current =>
+                      <LoginFlow accountId={props.id} accountName={name()}
+                        host={{ hostId: id, binding: current.binding }} source="account" onDone={() => closeLogin(current, row)} />
+                    }</Show>
+                  </div>;
+                }}</For>
+              </Show>
             </Show>
           </DetailSection>
           <Show when={models().length}>

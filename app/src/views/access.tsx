@@ -192,11 +192,11 @@ export function Access(props: { onOpen: (path: string, opener?: HTMLElement) => 
             case 'limit': return setFlow({ kind: 'limit', item, returnTo: remember(event, `access:${item.id}`) });
           }
         }}
-        needsLoginPanel={<Show when={loginInNeeds()} keyed>{f => <LoginFlow flow={f} onDone={() => closeFlow(f)} />}</Show>}
+        needsLoginPanel={<Show when={loginInNeeds()} keyed>{f => <LoginFlow accountId={f.item.id.slice('account:'.length)} accountName={f.item.name} host={f.host} source={f.source} onDone={() => closeFlow(f)} />}</Show>}
         loginPanel={(itemId, hostId) => <Show when={(() => {
           const f = activeLogin();
           return f?.source === 'row' && f.item.id === itemId && f.host.hostId === hostId && f;
-        })()} keyed>{f => <LoginFlow flow={f} onDone={() => closeFlow(f)} />}</Show>}
+        })()} keyed>{f => <LoginFlow accountId={f.item.id.slice('account:'.length)} accountName={f.item.name} host={f.host} source={f.source} onDone={() => closeFlow(f)} />}</Show>}
         inlinePanel={inlineFlow} />
       <Show when={status.data?.managesMachines}>
         <MachineAccess grants={status.data?.machineGrants ?? []} onChange={status.reload} />
@@ -291,9 +291,12 @@ function KeyFlow(props: { flow: Flow & { kind: 'key' }; onDone: () => void; onCh
 
 /** Sign a subscription in on a host: Fleet starts the vendor login there only on Sign in, then shows the link and code
  * the host printed; the owner signs in in the browser and Fleet never sees the password. */
-function LoginFlow(props: { flow: Flow & { kind: 'login' }; onDone: () => void }) {
-  const { item, host } = props.flow;
-  const target = { accountId: item.id.slice('account:'.length), hostId: host.hostId, binding: host.binding };
+export function LoginFlow(props: {
+  accountId: string; accountName: string; host: Pick<AccessHost, 'hostId' | 'binding' | 'login'>;
+  source: 'needs' | 'row' | 'account'; onDone: () => void;
+}) {
+  const { host } = props;
+  const target = { accountId: props.accountId, hostId: host.hostId, binding: host.binding };
   let panel!: HTMLDivElement;
   const closeKey = 'close-host-sign-in';
   const [started, setStarted] = createSignal<number | null>(null);
@@ -307,7 +310,7 @@ function LoginFlow(props: { flow: Flow & { kind: 'login' }; onDone: () => void }
   onCleanup(() => flowRequest.abort());
   // Only the active sign-in form rereads Access while the host is working.
   const live = useOp('access_status', () => (started() !== null ? {} : null), { every: 3000 });
-  const observedHost = () => live.data?.items.find(i => i.id === item.id)?.hosts?.find(
+  const observedHost = () => live.data?.items.find(i => i.id === `account:${target.accountId}`)?.hosts?.find(
     x => x.hostId === host.hostId && x.binding === host.binding,
   );
   const prompt = createMemo(() => {
@@ -355,7 +358,7 @@ function LoginFlow(props: { flow: Flow & { kind: 'login' }; onDone: () => void }
     }
   };
   onSettled(() => {
-    panel.scrollIntoView({ block: props.flow.source === 'row' ? 'center' : 'nearest', behavior: 'instant' });
+    panel.scrollIntoView({ block: props.source === 'needs' ? 'nearest' : 'center', behavior: 'instant' });
     panel.querySelector<HTMLElement>(`[data-return-key="${closeKey}"]`)?.focus({ preventScroll: true });
     void start();
   });
@@ -363,8 +366,10 @@ function LoginFlow(props: { flow: Flow & { kind: 'login' }; onDone: () => void }
     if (current?.state === 'waiting' && panel.contains(document.activeElement)) {
       const close = panel.querySelector(`[data-return-key="${closeKey}"]`);
       if (document.activeElement === close) {
-        const target = panel.querySelector('a') ?? panel.querySelector('input');
-        if (props.flow.source === 'row') {
+        const link = panel.querySelector('a');
+        const input = panel.querySelector('input');
+        const target = props.source === 'account' ? input ?? link : link ?? input;
+        if (props.source !== 'needs') {
           panel.scrollIntoView({ block: 'center', behavior: 'instant' });
           target?.focus({ preventScroll: true });
         } else {
@@ -374,7 +379,7 @@ function LoginFlow(props: { flow: Flow & { kind: 'login' }; onDone: () => void }
     }
   });
   return <div class="access-host-login" ref={panel}>
-    <DetailSection title={`Sign in · ${item.name} · ${host.hostId}`}>
+    <DetailSection title={`Sign in · ${props.accountName} · ${host.hostId}`}>
       <div class="stack sys-form">
         <Show when={err()}>{e => <ErrorBanner text={e()} />}</Show>
         <Show when={starting() || started() !== null}>

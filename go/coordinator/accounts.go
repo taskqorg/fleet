@@ -29,7 +29,17 @@ func init() {
 		return replyAs[contract.AccountCreateReply](accountCreate(q, r))
 	})
 	op("account_hosts", func(q *Request, r *contract.AccountHostsRequest) (contract.AccountHostsReply, error) {
-		return replyAs[contract.AccountHostsReply](accountHostsOp(q, r))
+		reply, err := replyAs[contract.AccountHostsReply](accountHostsOp(q, r))
+		if r.AccountId != nil {
+			for i := range reply.Hosts {
+				h := &reply.Hosts[i]
+				if h.Binding == nil {
+					// The legacy harness-only reply omits binding; the account read returns null.
+					h.Rest = map[string]json.RawMessage{"binding": json.RawMessage("null")}
+				}
+			}
+		}
+		return reply, err
 	})
 	op("account_discover", func(q *Request, r *contract.AccountDiscoverRequest) (contract.AccountDiscoverReply, error) {
 		return replyAs[contract.AccountDiscoverReply](accountInspect(q, r.AccountId, deref(r.HostId), nil))
@@ -441,7 +451,15 @@ type accountHost struct {
 	Connectivity        string   `json:"connectivity"`
 	Eligible            bool     `json:"eligible"`
 	OnboardingSupported bool     `json:"onboardingSupported"`
-	Reason              string   `json:"reason"`
+	*accountHostLogin
+	Reason string `json:"reason"`
+}
+
+type accountHostLogin struct {
+	State     string  `json:"state"`
+	Binding   *string `json:"binding"`
+	Readiness string  `json:"readiness"`
+	FreeSlot  bool    `json:"freeSlot"`
 }
 
 // accountHosts: the hosts a subscription of this harness may bind to, with their inspector and readiness.
@@ -561,17 +579,103 @@ func accountHostsOp(q *Request, r *contract.AccountHostsRequest) (any, error) {
 	if r.Harness != nil {
 		harness = *r.Harness
 	}
+	var account *accountRec
+	if r.AccountId == nil && !fullAccess(q.person) && !hasRole(q.person, "architect") {
+		return nil, errNotFound
+	}
 	if r.AccountId != nil {
 		a, err := accountGet(q, *r.AccountId)
 		if err != nil {
 			return nil, err
 		}
-		harness = a.Harness
+		account, harness = &a, a.Harness
 	}
 	hs, err := accountHosts(q, harness)
+	if err == nil && account != nil {
+		err = accountHostLogins(q, *account, hs)
+	}
 	return struct {
 		Hosts []accountHost `json:"hosts"`
 	}{hs}, err
+}
+
+func accountHostLogins(q *Request, a accountRec, hosts []accountHost) error {
+	claimed, err := claimedAccountBindings(q, a.ID)
+	if err != nil {
+		return err
+	}
+	catalogues, err := q.db().AccountCatalogues(q.ctx(), db.AccountCataloguesParams{Harness: &a.Harness})
+	if err != nil {
+		return err
+	}
+	free := map[string]*string{}
+	for _, catalogue := range catalogues {
+		host := deref(catalogue.HostID)
+		// Use the same first catalogue per host as accountLoginHandoff.
+		if _, seen := free[host]; seen {
+			continue
+		}
+		free[host] = nil
+		bindings, err := loginCatalogueBindings(catalogue.Payload)
+		if err != nil {
+			return err
+		}
+		for _, b := range bindings {
+			if !claimed[host][deref(b.Name)] && a.binding(host, b.Name, true) == nil {
+				free[host] = b.Name
+				break
+			}
+		}
+	}
+	oauth := contract.HasAccountAuthProbe(a.Harness)
+	for i := range hosts {
+		h := &hosts[i]
+		login := &accountHostLogin{State: "not-signed-in", Readiness: "unknown"}
+		h.accountHostLogin = login
+		b := a.binding(h.ID, nil, false)
+		if b != nil {
+			observation := accessSubscriptionHost(*b, oauth)
+			login.Binding, login.Readiness = b.Binding, observation.Readiness
+			h.Reason = deref(observation.StateText)
+			switch {
+			case observation.Readiness == "ready":
+				login.State, h.Reason = "signed-in", ""
+			case deref(observation.Reason) == "auth-expired":
+				login.State, h.Reason = "failed", "Authorization expired"
+			case observation.Login != nil && observation.Login.State == "failed":
+				login.State = "failed"
+				h.Reason = firstString(deref(observation.Login.Text), "Sign-in failed")
+			case deref(observation.Reason) == "auth-failed" || deref(observation.Reason) == "configuration-error":
+				login.State = "failed"
+			}
+		}
+		if !h.Eligible {
+			login.State, h.Reason = "excluded", "Disallowed for this account"
+			continue
+		}
+		h.OnboardingSupported = loginHostSupported(*h, a.Harness)
+		login.FreeSlot = free[h.ID] != nil
+		if login.State == "not-signed-in" {
+			if accountLoginWaiting(b) {
+				h.Reason = "Sign-in is already in progress on " + h.ID
+				continue
+			}
+			if login.FreeSlot {
+				login.Binding = free[h.ID]
+			}
+			switch {
+			case !login.FreeSlot:
+				h.Reason = "No free login slot on " + h.ID + " yet"
+			case !h.OnboardingSupported:
+				h.Reason = "Sign-in needs a supported executor on " + h.ID
+			case h.Connectivity != "online":
+				h.Reason = h.ID + " is not online"
+			default:
+				h.Reason = ""
+			}
+		}
+	}
+	return nil
 }
 
 type accountInspectionPayload struct {
@@ -761,16 +865,50 @@ func integrationHost(q *Request) (string, error) {
 	return hostWithRole(q, "inspector-for:"+defaultHostID(q))
 }
 
-// accountBound: the error when a subscription other than a already has binding name on host.
-func accountBound(q *Request, a accountRec, host string, name *string) error {
+// Include inspections in flight so a discovered slot stays reserved until the host reports ownership
+// or the inspection ends. The queue and account receipts both take GLOBAL.
+func claimedAccountBindings(q *Request, accountID string) (map[string]map[string]bool, error) {
+	return unscoped(q, func() (map[string]map[string]bool, error) {
+		return readClaimedAccountBindings(q, accountID)
+	})
+}
+
+func readClaimedAccountBindings(q *Request, accountID string) (map[string]map[string]bool, error) {
 	others, err := accountRecs(q)
+	if err != nil {
+		return nil, err
+	}
+	claimed := map[string]map[string]bool{}
+	add := func(host, name string) {
+		if claimed[host] == nil {
+			claimed[host] = map[string]bool{}
+		}
+		claimed[host][name] = true
+	}
+	for _, o := range others {
+		if o.ID != accountID {
+			for _, b := range o.bindings() {
+				add(deref(b.HostID), deref(b.Binding))
+			}
+		}
+	}
+	pending, err := q.db().AccountPendingBindings(q.ctx(), accountID)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range pending {
+		add(deref(b.HostID), b.Binding)
+	}
+	return claimed, nil
+}
+
+func accountBound(q *Request, a accountRec, host string, name *string) error {
+	claimed, err := claimedAccountBindings(q, a.ID)
 	if err != nil {
 		return err
 	}
-	for _, o := range others {
-		if o.ID != a.ID && o.binding(host, name, true) != nil {
-			return fail(409, "Host binding already belongs to another managed account")
-		}
+	if claimed[host][deref(name)] {
+		return fail(409, "Host binding already belongs to another managed account")
 	}
 	return nil
 }
@@ -839,8 +977,30 @@ func queueAccountInspection(q *Request, a accountRec, h accountHost, binding *st
 	if err != nil {
 		return nil, err
 	}
+	if mode == "login" {
+		current := a.binding(host, nil, false)
+		if accountLoginWaiting(current) && !sameText(current.Binding, binding) {
+			return nil, fail(409, "Another sign-in is already in progress on "+host)
+		}
+	}
 	for _, x := range olds {
-		if x.HostID != host || !sameText(x.Binding, binding) || mode == "login" {
+		if x.HostID != host {
+			continue
+		}
+		if mode == "login" {
+			// An inspection can be queued before the host publishes its waiting prompt.
+			if x.Mode == "login" && !sameText(x.Binding, binding) {
+				e, err := accountInspectionExecution(q, x.ID)
+				if err != nil {
+					return nil, err
+				}
+				if !executionEnds(deref(e.State)) {
+					return nil, fail(409, "Another sign-in is already in progress on "+host)
+				}
+			}
+			continue
+		}
+		if !sameText(x.Binding, binding) {
 			continue
 		}
 		if x.Mode != mode && (trigger != accountAuthWatchdog || x.Mode != "login") {
@@ -892,6 +1052,27 @@ type catalogueBinding struct {
 	Executable       json.RawMessage `json:"executable"`
 	Environment      json.RawMessage `json:"environment"`
 	BehaviorApproved json.RawMessage `json:"behaviorApproved,omitempty"`
+}
+
+func loginHostSupported(host accountHost, harness string) bool {
+	return host.OnboardingSupported && len(loginArgv[harness]) != 0 &&
+		(host.Inspector == nil || *host.Inspector == host.ID || !contract.HasAccountAuthProbe(harness))
+}
+
+func loginCatalogueBindings(payload json.RawMessage) ([]catalogueBinding, error) {
+	var catalogue accountCataloguePayload
+	if err := lenientDecode(payload, &catalogue); err != nil {
+		return nil, err
+	}
+	var out []catalogueBinding
+	for _, raw := range catalogue.Bindings {
+		b, ok := jsonAs[catalogueBinding](raw)
+		executable, _ := jsonAs[string](b.Executable)
+		if ok && accountName.MatchString(deref(b.Name)) && absoluteAccountPath(executable) {
+			out = append(out, b)
+		}
+	}
+	return out, nil
 }
 
 // bindingLoginMetadata uses only the roots retained for the selected subscription binding.
@@ -1011,15 +1192,14 @@ func accountLoginHandoff(q *Request, r *contract.AccountLoginHandoffRequest) (co
 	}
 	var binding *catalogueBinding
 	if len(cats) > 0 {
-		var cp accountCataloguePayload
-		if err := lenientDecode(cats[0].Payload, &cp); err != nil {
+		bindings, err := loginCatalogueBindings(cats[0].Payload)
+		if err != nil {
 			return no, err
 		}
-		for _, x := range cp.Bindings {
-			if m, ok := jsonAs[catalogueBinding](x); ok && sameText(m.Name, name) {
-				if executable, _ := jsonAs[string](m.Executable); absoluteAccountPath(executable) {
-					binding = &m
-				}
+		for _, b := range bindings {
+			if sameText(b.Name, name) {
+				binding = &b
+				break
 			}
 		}
 	}
@@ -1362,7 +1542,7 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 		return nil, err
 	}
 	current := a.binding(host, nil, false)
-	if current == nil || deref(current.Binding) == b.Binding || binding.Readiness == "ready" {
+	if current == nil || deref(current.Binding) == b.Binding || replaceAccountBinding(a.Harness, *current, binding) {
 		encoded := jsonBytes(binding)
 		kept := make([]json.RawMessage, 0, len(a.Bindings)+1)
 		inserted := false
@@ -1387,6 +1567,21 @@ func accountReport(q *Request, b *contract.AccountObservation, host, loginExecut
 		a.Bindings = []json.RawMessage{}
 	}
 	return a, accountPut(q, a)
+}
+
+func accountLoginWaiting(b *accountBinding) bool {
+	return b != nil && b.Login != nil && b.Login.State == "waiting" &&
+		nowMs()-b.Login.StartedAt < contract.AccountLoginWindow.Milliseconds()
+}
+
+// A discovered slot can take over an unsigned host. While that login is waiting, a
+// late status receipt for a different slot must not remove its prompt.
+func replaceAccountBinding(harness string, current accountBinding, incoming accountBindingOut) bool {
+	if accountLoginWaiting(&current) {
+		return false
+	}
+	observed := accessSubscriptionHost(current, contract.HasAccountAuthProbe(harness))
+	return incoming.Readiness == "ready" || (incoming.Login != nil && observed.Readiness != "ready")
 }
 
 // accountCatalogue stores metadata under the native host from the matched inspection command.

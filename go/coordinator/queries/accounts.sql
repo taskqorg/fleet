@@ -167,6 +167,12 @@ ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=now(),
 SELECT * FROM account_inspection
 WHERE (sqlc.narg(account_id)::text IS NULL OR account_id = sqlc.narg(account_id)) ORDER BY seq;
 
+-- name: AccountPendingBindings :many
+SELECT DISTINCT i.host_id, coalesce(i.payload->>'binding', '')::text AS binding
+FROM account_inspection i JOIN execution e ON e.id = i.execution_id
+WHERE i.account_id <> @account_id::text AND i.payload->>'binding' IS NOT NULL
+  AND e.state IN ('preparing', 'waiting', 'running');
+
 -- name: AccountInspectionPut :exec
 INSERT INTO account_inspection(id, account_id, execution_id, host_id, project_id, payload)
 VALUES (@id, sqlc.narg(account_id), sqlc.narg(execution_id), sqlc.narg(host_id), sqlc.narg(project_id), @payload)
