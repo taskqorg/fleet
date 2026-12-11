@@ -24,16 +24,27 @@ type phases struct {
 // phase starts timing a named phase of the request in ctx; the returned func ends it. A no-op outside an operation. The
 // header is written with the response's first byte: a phase that ends later is not in it.
 func phase(ctx context.Context, name string) func() {
-	p, _ := ctx.Value(phaseKey{}).(*phases)
-	if p == nil {
+	if _, ok := ctx.Value(phaseKey{}).(*phases); !ok {
 		return func() {}
 	}
-	t := time.Now()
-	return func() {
-		ms := float64(time.Since(t).Microseconds()) / 1000
+	start := time.Now()
+	return func() { recordPhase(ctx, name, time.Since(start)) }
+}
+
+func recordPhase(ctx context.Context, name string, elapsed time.Duration) {
+	if p, _ := ctx.Value(phaseKey{}).(*phases); p != nil {
 		p.mu.Lock()
-		p.list = append(p.list, fmt.Sprintf("%s;dur=%.1f", name, ms))
+		p.list = append(p.list, fmt.Sprintf("%s;dur=%.1f", name, float64(elapsed.Microseconds())/1000))
 		p.mu.Unlock()
+	}
+}
+
+func inboxReadTiming(name string) bool {
+	switch name {
+	case "questions_list", "home_view", "daily_summary_view", "projects_view", "nav_counts":
+		return true
+	default:
+		return false
 	}
 }
 

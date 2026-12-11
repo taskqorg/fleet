@@ -732,7 +732,9 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 				name := map[string]string{GLOBAL: "tx.lock-wait.global", DISPATCH: "tx.lock-wait.dispatch"}[sortedLocks[0]]
 				_, span = obs.Start(ctx, name, obs.KindInternal)
 			}
+			endAdmission := phase(ctx, "write.lock-admission")
 			err := acquireTxLocks(ctx, tx, sortedLocks...)
+			endAdmission()
 			span.End(err)
 			if err != nil {
 				return err

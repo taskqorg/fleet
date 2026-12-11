@@ -3,6 +3,7 @@
 // Setup · History (Overview, Pipelines, a pipeline page and History: project-overview.tsx; Setup: below, board Approved P-A3).
 // Tasks, Results and Delivery are the same list views as before, laid out in one column inside the facet (routes.ts maps
 // `/projects/FLT/tasks/T-FLT-42` to the Tasks view filtered to the project).
+import { markContent } from '../content-timing.ts';
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from 'solid-js';
 import { closeWork, useLocation, useSearch, workParent } from '../router.ts';
 import {
@@ -235,6 +236,7 @@ function Summary(props: { names: Map<string, string>; rows: Map<string, Catalogu
   const raw = (id: string) => props.rows.get(id)?.raw;
   const code = (id: string) => props.rows.get(id)?.code ?? '';
   const view = useProjectsView();
+  markContent('/projects', view);
   const name = (id: string | null) => (id ? props.names.get(id) ?? id : 'No project');
   // Every project with sessions working or tasks in flight, in name order.
   const lines = createMemo(() => (view.data?.lines ?? []).filter(l => l.projectId).map(l => ({ id: l.projectId!, tasks: l.inFlight, working: l.working }))

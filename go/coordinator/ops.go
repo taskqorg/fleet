@@ -75,6 +75,9 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 			}
 			out, err = agentReceipt(sub, rc.key, rc.execution, name, payload, func() (any, error) { return reg.h(sub) })
 		} else {
+			if inboxReadTiming(name) {
+				defer phase(sub.ctx(), "handler")()
+			}
 			out, err = reg.h(sub)
 		}
 		return err
