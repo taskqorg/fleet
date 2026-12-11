@@ -16,7 +16,16 @@ var journalObservationPosition atomic.Int64
 
 func outboxSnapshot(db *sql.DB) (*contract.OutboxSnapshot, error) {
 	position := journalObservationPosition.Add(1)
-	rows, err := db.Query(`SELECT route, enqueued_at, attempts, last_error,
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	launches, err := retainedLaunchInventory(tx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(`SELECT route, enqueued_at, attempts, last_error,
 		CASE WHEN json_valid(body) THEN json_extract(body,'$.executionId') END,
 		CASE WHEN route=? AND json_valid(body) THEN
 			coalesce(json_extract(body,'$.status') IN ('completed','failed','stopped')
@@ -31,6 +40,7 @@ func outboxSnapshot(db *sql.DB) (*contract.OutboxSnapshot, error) {
 	at := nowMs()
 	out := &contract.OutboxSnapshot{
 		JournalEpoch: &journalObservationEpoch, JournalPosition: &position, Executions: []contract.OutboxExecution{},
+		RetainedLaunches: launches,
 	}
 	byExecution := map[string]contract.OutboxExecution{}
 	for rows.Next() {
@@ -68,6 +78,9 @@ func outboxSnapshot(db *sql.DB) (*contract.OutboxSnapshot, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
 	for _, ex := range byExecution {
 		out.Executions = append(out.Executions, ex)
 	}
@@ -75,6 +88,23 @@ func outboxSnapshot(db *sql.DB) (*contract.OutboxSnapshot, error) {
 		return out.Executions[i].ExecutionId < out.Executions[j].ExecutionId
 	})
 	return out, nil
+}
+
+func retainedLaunchInventory(tx *sql.Tx) (*contract.RetainedLaunchInventory, error) {
+	rows, err := tx.Query("SELECT execution FROM launches ORDER BY execution")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	inventory := &contract.RetainedLaunchInventory{Executions: []string{}}
+	for rows.Next() {
+		var execution string
+		if err := rows.Scan(&execution); err != nil {
+			return nil, err
+		}
+		inventory.Executions = append(inventory.Executions, execution)
+	}
+	return inventory, rows.Err()
 }
 
 // Keep transport metadata in the poll. Response bodies and URLs can contain private data.

@@ -464,7 +464,15 @@
         "journalEpoch": {"type": "string", "description": "Identity of the executor process ordering its journal observations."},
         "journalPosition": {"type": "integer", "description": "Position assigned when the outbox snapshot began."},
         "oldest": {"$ref": "#/$defs/OutboxOldest"},
+        "retainedLaunches": {"$ref": "#/$defs/RetainedLaunchInventory"},
         "executions": {"type": "array", "items": {"$ref": "#/$defs/OutboxExecution"}}
+      }
+    },
+    "RetainedLaunchInventory": {
+      "type": "object",
+      "required": ["executions"],
+      "properties": {
+        "executions": {"type": "array", "items": {"type": "string"}, "description": "Execution IDs whose launch records remain in the same journal snapshot."}
       }
     },
     "OutboxOldest": {
@@ -580,7 +588,7 @@
           }
         },
         "activeExecutions": {
-          "$comment": "execution ids currently open on this host or holding a queued status receipt in its outbox; active-executions-launches-v1 also includes retained launch records; omitted when inventory is unavailable or by older hosts",
+          "$comment": "execution ids currently open on this host or holding a queued status receipt in its outbox; omitted by older hosts",
           "type": "array",
           "items": {
             "type": "string"

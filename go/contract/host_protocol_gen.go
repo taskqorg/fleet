@@ -2782,11 +2782,12 @@ func (v *OutboxOldest) Validate() error {
 }
 
 type OutboxSnapshot struct {
-	Depth           int64             `json:"depth"`
-	Executions      []OutboxExecution `json:"executions"`
-	JournalEpoch    *string           `json:"journalEpoch,omitempty"`
-	JournalPosition *int64            `json:"journalPosition,omitempty"`
-	Oldest          *OutboxOldest     `json:"oldest,omitempty"`
+	Depth            int64                    `json:"depth"`
+	Executions       []OutboxExecution        `json:"executions"`
+	JournalEpoch     *string                  `json:"journalEpoch,omitempty"`
+	JournalPosition  *int64                   `json:"journalPosition,omitempty"`
+	Oldest           *OutboxOldest            `json:"oldest,omitempty"`
+	RetainedLaunches *RetainedLaunchInventory `json:"retainedLaunches,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
@@ -2801,6 +2802,11 @@ func (v *OutboxSnapshot) Validate() error {
 	}
 	if v.Oldest != nil {
 		if err := Check(v.Oldest, "oldest"); err != nil {
+			return err
+		}
+	}
+	if v.RetainedLaunches != nil {
+		if err := Check(v.RetainedLaunches, "retainedLaunches"); err != nil {
 			return err
 		}
 	}
@@ -4015,6 +4021,18 @@ func (v ReceiptStatus) Valid() bool {
 		}
 	}
 	return false
+}
+
+type RetainedLaunchInventory struct {
+	Executions []string `json:"executions"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *RetainedLaunchInventory) Validate() error {
+	if v.Executions == nil {
+		return Missing("executions")
+	}
+	return nil
 }
 
 type ReviewBundleCheckout struct {

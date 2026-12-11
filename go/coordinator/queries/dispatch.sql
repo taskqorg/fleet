@@ -224,11 +224,13 @@ WITH flagged AS (
       OR (c.kind='publishing' AND c.status='pending' AND c.handed_out AND c.payload->'payload'->>'action'='close_pr')))))
    AND ho.last_seen_at > now() - interval '300 seconds'
    AND jsonb_typeof(ho.payload->'activeExecutions')='array' AND NOT (ho.payload->'activeExecutions' ? execution.id)
+   AND (kind<>'agent_run' OR state<>'running'
+    OR NOT coalesce((ho.payload #> '{outbox,retainedLaunches,executions}') ? execution.id,false))
    AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < ho.last_seen_at - make_interval(secs => @closed_grace_secs::float8)
    AND coalesce(execution.last_seen_at, execution.started_at, execution.updated_at) < now() - make_interval(secs => @closed_grace_secs::float8)
    -- For a running agent with a stop request, absence must cover retained launches.
    AND (kind<>'agent_run' OR state<>'running' OR (stop.stop_id IS NULL AND data->>'stopRequested' IS DISTINCT FROM 'true') OR (
-    ho.payload->'capabilities' @> '["active-executions-launches-v1"]'::jsonb
+    jsonb_typeof(ho.payload #> '{outbox,retainedLaunches,executions}')='array'
     AND jsonb_typeof(ho.payload->'outbox'->'executions')='array'
     AND ho.payload #>> '{journalEpochObservation,id}'=ho.payload #>> '{outbox,journalEpoch}'
     AND extract(epoch FROM coalesce(execution.last_seen_at, execution.started_at, execution.updated_at))*1000

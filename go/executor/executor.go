@@ -482,17 +482,15 @@ func (e *executor) poll() (*pollReply, error) {
 	return e.pollWait(e.baseCtx(), 0)
 }
 
-// activeExecutions includes retained launches, open commands and undelivered status receipts.
-// Reading SQLite avoids racing with the main goroutine's e.live map.
+// activeExecutions returns the sorted, deduplicated execution IDs currently open in the journal or still holding
+// an undelivered status receipt in the outbox. Reading SQLite avoids racing with the main goroutine's e.live map.
 func (e *executor) activeExecutions() []string {
-	if e.db == nil {
-		return nil
-	}
 	out := []string{}
+	if e.db == nil {
+		return out
+	}
 	rows, err := e.db.Query(
 		`SELECT DISTINCT json_extract(body,'$.executionId') FROM commands WHERE terminal=0
-		 UNION
-		 SELECT execution FROM launches
 		 UNION
 		 SELECT DISTINCT json_extract(body,'$.executionId') FROM outbox WHERE route=?`,
 		contract.RouteReceipts.Path,
@@ -568,9 +566,6 @@ func (e *executor) pollWaitSignal(ctx context.Context, wait time.Duration, flush
 	active := e.activeExecutions()
 	harnessVersions := managedVersions()
 	caps := capabilities(browserReady != nil && *browserReady, harnessVersions)
-	if active != nil {
-		caps = append(caps, contract.ActiveExecutionsLaunchesV1)
-	}
 	antigravityProof := e.antigravitySandboxProbe(harnessVersions)
 	if antigravityProof.Passed() {
 		caps = append(caps, string(contract.CapabilityAntigravitySandboxWriteV1))

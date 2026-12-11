@@ -391,9 +391,10 @@ func pollOutboxSignature(outbox *contract.OutboxSnapshot) string {
 	}
 	sort.Slice(pending, func(i, j int) bool { return pending[i].ID < pending[j].ID })
 	return canonical(struct {
-		Epoch   string
-		Pending []pendingExecution
-	}{deref(outbox.JournalEpoch), pending})
+		Epoch            string
+		Pending          []pendingExecution
+		RetainedLaunches *contract.RetainedLaunchInventory
+	}{deref(outbox.JournalEpoch), pending, outbox.RetainedLaunches})
 }
 
 func (a *App) clearHostCache(hostID string) {
