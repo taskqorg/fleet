@@ -271,7 +271,7 @@ func TestCIRerunDurableCoordinator(t *testing.T) {
 			Branch: "fleet/" + sid, Number: 13, Head: strings.Repeat("3", 40),
 			Task: task.Id, Session: sid, Execution: source, Operation: "ci_logs", Reason: "diagnostics_unavailable"}
 		const observedRun = 155
-		var questionID string
+		var questionID, problemID string
 		write(func(q *Request) error {
 			snapshot := deliverySnapshot{Repos: map[string]deliverySnapRepo{"example/repo": {
 				Projects: []string{proj}, CI: deliveryEvidence{
@@ -288,6 +288,7 @@ func TestCIRerunDurableCoordinator(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			problemID = p.ID
 			policyKey, err := deliveryPolicy(q, proj, bot, target)
 			if err != nil {
 				return err
@@ -320,9 +321,20 @@ func TestCIRerunDurableCoordinator(t *testing.T) {
 		}
 		callClaim(claim, 200)
 		report(claim, true, contract.PublishingCIObservation{State: "dispatched", RunId: ptr(int64(observedRun)), Attempt: ptr(int64(1))})
-		if row := readRow(key); !row.Dispatched {
+		row := readRow(key)
+		if !row.Dispatched {
 			t.Fatal("missing provider dispatch acknowledgement")
 		}
+		advance(key, row.NextAttemptAt.Add(time.Millisecond))
+		readback, _ := loadCommand(readRow(key))
+		report(readback, false, contract.PublishingCIObservation{State: "passed", RunId: ptr(int64(observedRun)), Attempt: ptr(int64(2))})
+		write(func(q *Request) error {
+			p, err := q.db().ProblemGet(q.ctx(), problemID)
+			if err == nil && p.State != "closed" {
+				t.Fatal("the observed replacement attempt must clear the original Problem")
+			}
+			return err
+		})
 	})
 
 	for _, veto := range []struct {

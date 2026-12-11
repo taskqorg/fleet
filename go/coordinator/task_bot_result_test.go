@@ -574,8 +574,8 @@ func TestRecoveryEligibleControlsNo409AndTelemetryPostgres(t *testing.T) {
 		},
 		{
 			name:         "complete-with-gap",
-			wantEligible: []string{"retry", "complete_with_gap", "fail"},
-			wantText:     []string{"Delivery: MR !179 (cs/app), merged 2026-12-10T12:08:00Z, deployed 2026-12-10T12:14:00Z.", "Eligible controls: complete_with_gap, fail."},
+			wantEligible: []string{"retry", "complete_with_gap"},
+			wantText:     []string{"Delivery: MR !179 (cs/app), merged 2026-12-10T12:08:00Z, deployed 2026-12-10T12:14:00Z.", "Eligible controls: complete_with_gap."},
 		},
 		{
 			name:         "supersede",

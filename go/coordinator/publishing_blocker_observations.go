@@ -270,9 +270,14 @@ func observeCIRecoveryBlockers(q *Request, row db.PublishingCiRecovery, p ciReco
 		if d.mergePermission() || d.Branch != deref(p.Target.Branch) || d.Number != row.Number || d.Head != row.HeadSha {
 			continue
 		}
-		if o.Reason == "stale_head" || d.Run == row.RunNumber &&
-			(staleRun || valueOr(o.Attempt) > d.Attempt || valueOr(o.RunId) > 0 && valueOr(o.RunId) != row.RunNumber) ||
-			o.State == contract.PublishingCIStatePassed && d.isCI() && d.Run == row.RunNumber {
+		sameRun := d.Run == row.RunNumber
+		attempt := d.Attempt
+		if problem.ID == p.OwnerProblem && d.isCI() && d.Task == p.Task && d.Session == p.Session {
+			sameRun, attempt = true, row.OriginalAttempt
+		}
+		if o.Reason == "stale_head" || sameRun &&
+			(staleRun || valueOr(o.Attempt) > attempt || valueOr(o.RunId) > 0 && valueOr(o.RunId) != row.RunNumber) ||
+			o.State == contract.PublishingCIStatePassed && d.isCI() && sameRun {
 			if err := closeDeliveryBlocker(q, problem, "cleared", "The CI recovery run changed or passed"); err != nil {
 				return err
 			}

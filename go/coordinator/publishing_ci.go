@@ -23,13 +23,14 @@ const (
 )
 
 type ciRecoveryPayload struct {
-	Target      contract.PublishingCommandPayload `json:"target"`
-	Reason      string                            `json:"reason"`
-	Session     string                            `json:"session"`
-	Task        string                            `json:"task"`
-	Director    string                            `json:"director"`
-	OwnerAnswer string                            `json:"ownerAnswer,omitempty"`
-	Observation *contract.PublishingCIObservation `json:"observation,omitempty"`
+	Target       contract.PublishingCommandPayload `json:"target"`
+	Reason       string                            `json:"reason"`
+	Session      string                            `json:"session"`
+	Task         string                            `json:"task"`
+	Director     string                            `json:"director"`
+	OwnerAnswer  string                            `json:"ownerAnswer,omitempty"`
+	OwnerProblem string                            `json:"ownerProblem,omitempty"`
+	Observation  *contract.PublishingCIObservation `json:"observation,omitempty"`
 }
 
 // The request identity survives a worker continuation in its original session. The
@@ -338,6 +339,7 @@ func checkOwnerCIRerun(q *Request, p db.Problem, d deliveryBlocker, questionID s
 		return empty, fail(409, "Fleet has no current failed attempt for the granted workflow")
 	}
 	payload.Target.CiRecovery.RunId, payload.Target.CiRecovery.Attempt = d.Run, d.Attempt
+	payload.OwnerProblem = p.ID
 	host, err := ciChooseHost(q, project, target)
 	if err != nil {
 		return empty, err
@@ -507,7 +509,7 @@ func ciCheckSource(q *Request, row db.PublishingCiRecovery, p ciRecoveryPayload)
 			return err
 		}
 		decision, typed := deliveryAuthorityOf(answer.Data)
-		if !typed || answer.State != db.QuestionStateAnswered || deref(answer.Answer) != rerunCIAnswer ||
+		if !typed || decision.ProblemID != p.OwnerProblem || answer.State != db.QuestionStateAnswered || deref(answer.Answer) != rerunCIAnswer ||
 			deref(answer.TaskID) != p.Task || deref(answer.ProjectID) != row.ProjectID ||
 			decision.Target.Execution != row.SourceExecutionID || decision.Target.Head != row.HeadSha ||
 			decision.Target.Number != row.Number || decision.Target.Run != 0 && decision.Target.Run != row.RunNumber ||
