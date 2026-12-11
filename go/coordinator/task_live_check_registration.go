@@ -265,10 +265,11 @@ func checkRegistrationPublication(q *Request, t db.Task, r *contract.TaskReconci
 	if err != nil {
 		return err
 	}
-	reviewed, err := q.db().TaskDeliveryReviewPublisher(q.ctx(), db.TaskDeliveryReviewPublisherParams{
+	reviewed, err := q.db().TaskRegistrationHasManagedReview(q.ctx(), db.TaskRegistrationHasManagedReviewParams{
 		ProjectID: deref(t.ProjectID), TaskID: t.ID, Repo: pr.Repo, Host: "github.com", Branch: pr.Branch, HeadSha: pr.HeadSHA,
+		PublisherID: publisher.ID, PublisherSessionID: deref(publisher.SessionID),
 	})
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && reviewed != publisher.ID {
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !reviewed {
 		return fail(409, "The exact publisher has no matching managed review")
 	}
 	if err != nil {
