@@ -349,3 +349,97 @@ func TestDailySummaryViewAndTelegramParity(t *testing.T) {
 		t.Fatalf("permanent refusal final state = %q (err=%v), want failed", finalState, err)
 	}
 }
+
+func TestDailySummaryRecoveryAndCheckoutFailOpen(t *testing.T) {
+	// 1. Checkout index fails open when project listing or project config loading fails.
+	idx := dailySummaryCheckoutIndex{
+		failed: map[string]bool{"broken-proj": true},
+		active: map[string]bool{"h1|ok-proj|main": true},
+	}
+	if idx.isStale("h1", "broken-proj", "main") {
+		t.Fatal("failed project config load must fail open (not mark restriction stale)")
+	}
+	if idx.isStale("h1", "ok-proj", "main") {
+		t.Fatal("active checkout must not be marked stale")
+	}
+	if !idx.isStale("h1", "ok-proj", "removed") {
+		t.Fatal("removed checkout in a loaded project should be marked stale")
+	}
+	allFailed := dailySummaryCheckoutIndex{allFailed: true}
+	if allFailed.isStale("h1", "ok-proj", "removed") {
+		t.Fatal("projectIDs failure must fail open")
+	}
+
+	e := openTestCoordinator(t, false)
+	const ownerChat = int64(777002)
+	lifecycleSQL(t, e, `INSERT INTO telegram_person(email, telegram_user_id, username, language, linked_at)
+		VALUES ($1, $2, 'owner', 'en', '2026-12-06T00:00:00Z')`, testOwnerEmail, ownerChat)
+	lifecycleSQL(t, e, `INSERT INTO telegram_room(id, chat_id, thread_id, kind, title)
+		VALUES ($1, $2, 0, 'private', 'Owner')`, telegramRoomID(ownerChat, 0), ownerChat)
+
+	// 2. First-time rollout at 08:00 with no quiet hours and no sent history does NOT enqueue yesterday's slot.
+	wed0800 := time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)
+	if err := e.app.store.Write(e.ctx, nil, []string{telegramWatchLock}, func(q *Request) error {
+		return telegramDailySummary(q, wed0800)
+	}); err != nil {
+		t.Fatalf("first-time rollout 08:00: %v", err)
+	}
+	var count int
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM telegram_outbox WHERE id LIKE 'daily-summary:%'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("first-time rollout at 08:00 enqueued %d rows (err=%v), want 0", count, err)
+	}
+
+	// 3. First summary genuinely deferred from Tuesday (quiet hours 09:00-07:00 UTC) recovers Tuesday's slot
+	// at Wednesday 08:00 with a window starting Monday 09:00 UTC (not Tuesday 09:00 UTC).
+	if st, body := e.callJSON(t, "POST", "/api/ops/person_settings_set", doc{
+		"timezone": "UTC",
+		"telegramNotify": doc{
+			"quietHours": doc{"start": "09:00", "end": "07:00", "timezone": "UTC"},
+		},
+	}, e.ownerHeaders()); st != 200 {
+		t.Fatalf("person_settings_set quiet hours: %d %s", st, body)
+	}
+	if err := e.app.store.Write(e.ctx, nil, []string{telegramWatchLock}, func(q *Request) error {
+		return telegramDailySummary(q, wed0800)
+	}); err != nil {
+		t.Fatalf("deferred first summary recovery: %v", err)
+	}
+	var payloadRaw []byte
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT payload FROM telegram_outbox WHERE id='daily-summary:2026-12-08'`).Scan(&payloadRaw); err != nil {
+		t.Fatalf("expected recovered Tuesday slot daily-summary:2026-12-08: %v", err)
+	}
+	var payload dailySummaryOutboxPayload
+	if err := json.Unmarshal(payloadRaw, &payload); err != nil {
+		t.Fatalf("unmarshal payload: %v", err)
+	}
+	mon0900 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC).UnixMilli()
+	if payload.WindowStart != mon0900 {
+		t.Fatalf("recovered Tuesday first-send windowStart = %d, want Monday 09:00 (%d)", payload.WindowStart, mon0900)
+	}
+
+	// 4. Monday's slot acknowledged Tuesday at 09:01 does not suppress Wednesday 08:00 recovery of Tuesday's slot.
+	lifecycleSQL(t, e, `DELETE FROM telegram_outbox WHERE id LIKE 'daily-summary:%'`)
+	if st, body := e.callJSON(t, "POST", "/api/ops/person_settings_set", doc{
+		"timezone":       "UTC",
+		"telegramNotify": doc{"quietHours": doc{}},
+	}, e.ownerHeaders()); st != 200 {
+		t.Fatalf("person_settings_set clear quiet hours: %d %s", st, body)
+	}
+	monPayload := jsonBytes(dailySummaryOutboxPayload{
+		Slot:        "2026-12-07",
+		WindowStart: time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC).UnixMilli(),
+		AsOf:        time.Date(2026, 12, 8, 9, 1, 0, 0, time.UTC).UnixMilli(),
+	})
+	lifecycleSQL(t, e, `INSERT INTO telegram_outbox(id, chat_id, thread_id, kind, text, payload, state, sent_at)
+		VALUES ('daily-summary:2026-12-07', $1, 0, 'text', 'ok', $2::jsonb, 'sent', '2026-12-08T09:01:00Z')`,
+		ownerChat, string(monPayload))
+	if err := e.app.store.Write(e.ctx, nil, []string{telegramWatchLock}, func(q *Request) error {
+		return telegramDailySummary(q, wed0800)
+	}); err != nil {
+		t.Fatalf("tuesday slot recovery after late monday ack: %v", err)
+	}
+	var tueState string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state FROM telegram_outbox WHERE id='daily-summary:2026-12-08'`).Scan(&tueState); err != nil || tueState != "pending" {
+		t.Fatalf("expected Tuesday slot to be recovered as pending, got state=%q err=%v", tueState, err)
+	}
+}

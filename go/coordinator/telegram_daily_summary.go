@@ -70,14 +70,20 @@ func telegramDailySummary(q *Request, now time.Time) error {
 	loc := dailySummaryLocation(settings)
 	slot, slotAt := dailySummarySlotAt(now, loc)
 	if now.Before(slotAt) {
-		// Before today's 09:00: recover yesterday's daily slot if it was deferred across midnight (e.g. by quiet hours).
+		// Before today's 09:00: recover yesterday's daily slot only when there is evidence it was
+		// missed/deferred (either an earlier slot was sent and yesterday's was not, or quiet hours
+		// covered yesterday's 09:00 after the owner's Telegram account was already linked).
 		prevAt := slotAt.AddDate(0, 0, -1)
 		prevSlot := prevAt.In(loc).Format("2006-01-02")
-		last, sentAt, err := dailySummaryLastSent(q, owner.Email)
+		last, _, err := dailySummaryLastSent(q, owner.Email)
 		if err != nil {
 			return err
 		}
-		if last != nil && (last.Slot >= prevSlot || !sentAt.Before(prevAt)) {
+		if last != nil {
+			if last.Slot >= prevSlot {
+				return nil
+			}
+		} else if !telegramQuiet(settings.TelegramNotify.QuietHours, prevAt) || tp.LinkedAt.After(prevAt) {
 			return nil
 		}
 		slot = prevSlot
@@ -91,7 +97,7 @@ func telegramDailySummary(q *Request, now time.Time) error {
 		return err
 	}
 
-	bounds, err := dailySummarySendBounds(q, owner.Email, now, loc)
+	bounds, err := dailySummarySendBounds(q, owner.Email, slot, now, loc)
 	if err != nil {
 		return err
 	}
@@ -158,7 +164,7 @@ func telegramSendDailySummary(q *Request, now time.Time, c *kitClaim, o db.Teleg
 		return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
 	}
 	loc := dailySummaryLocation(settings)
-	bounds, err := dailySummarySendBounds(q, owner.Email, now, loc)
+	bounds, err := dailySummarySendBounds(q, owner.Email, slot, now, loc)
 	if err != nil {
 		return err
 	}

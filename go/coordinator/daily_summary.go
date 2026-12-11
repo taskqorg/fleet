@@ -154,14 +154,26 @@ func dailySummaryHomeBounds(q *Request, email string, now time.Time, loc *time.L
 	}, nil
 }
 
+// dailySummarySlotTime parses a YYYY-MM-DD slot date into its 09:00 local scheduled time.
+func dailySummarySlotTime(slot string, loc *time.Location) (time.Time, bool) {
+	d, err := time.ParseInLocation("2006-01-02", slot, loc)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return time.Date(d.Year(), d.Month(), d.Day(), dailySummaryHour, 0, 0, 0, loc), true
+}
+
 // dailySummarySendBounds returns the delivery window for a new daily Telegram digest at now:
-// (previous acknowledged snapshot, now], or (preceding scheduled daily slot, now] for the first send.
-func dailySummarySendBounds(q *Request, email string, now time.Time, loc *time.Location) (dailySummaryBounds, error) {
+// (previous acknowledged snapshot, now], or (preceding scheduled daily slot for slot, now] for the first send.
+func dailySummarySendBounds(q *Request, email, slot string, now time.Time, loc *time.Location) (dailySummaryBounds, error) {
 	last, sentAt, err := dailySummaryLastSent(q, email)
 	if err != nil {
 		return dailySummaryBounds{}, err
 	}
 	start := dailySummaryPrevSlot(now, loc)
+	if slotAt, ok := dailySummarySlotTime(slot, loc); ok {
+		start = slotAt.AddDate(0, 0, -1)
+	}
 	if last != nil && last.AsOf > 0 {
 		start = time.UnixMilli(last.AsOf)
 	} else if last != nil && !sentAt.IsZero() {
@@ -489,7 +501,7 @@ func dailySummaryDegraded(q *Request, owner *Person, ignored []string, excludeOu
 				continue
 			}
 			if entry.Check == readinessCheckWorktreeWrite && entry.Project != nil && *entry.Project != "" {
-				if !activeCheckouts[id+"|"+*entry.Project+"|"+worktreeCheckoutKey(deref(entry.Target))] {
+				if activeCheckouts.isStale(id, *entry.Project, worktreeCheckoutKey(deref(entry.Target))) {
 					continue // skip stale poll entry for a removed or replaced project/checkout target
 				}
 			}
@@ -537,7 +549,7 @@ func dailySummaryDegraded(q *Request, owner *Person, ignored []string, excludeOu
 				if len(parts) > 7 {
 					checkoutKey = strings.Join(parts[7:], ":")
 				}
-				if !activeCheckouts[parts[3]+"|"+parts[4]+"|"+checkoutKey] {
+				if activeCheckouts.isStale(parts[3], parts[4], checkoutKey) {
 					continue
 				}
 			}
@@ -554,19 +566,38 @@ func dailySummaryDegraded(q *Request, owner *Person, ignored []string, excludeOu
 	return out, nil
 }
 
-func dailySummaryActiveHostCheckouts(q *Request) map[string]bool {
-	active := map[string]bool{}
+type dailySummaryCheckoutIndex struct {
+	allFailed bool
+	failed    map[string]bool // existing projects whose settings failed to load (fail open)
+	active    map[string]bool // "host|project|checkoutKey" for successfully loaded projects
+}
+
+func (idx dailySummaryCheckoutIndex) isStale(hostID, projectID, checkoutKey string) bool {
+	if idx.allFailed || projectID == "" || idx.failed[projectID] {
+		return false
+	}
+	return !idx.active[hostID+"|"+projectID+"|"+checkoutKey]
+}
+
+func dailySummaryActiveHostCheckouts(q *Request) dailySummaryCheckoutIndex {
+	idx := dailySummaryCheckoutIndex{
+		failed: map[string]bool{},
+		active: map[string]bool{},
+	}
 	ids, err := projectIDs(q)
 	if err != nil {
-		return active
+		idx.allFailed = true
+		return idx
 	}
 	for _, p := range ids {
 		d, err := projectContext(q, p)
 		if err != nil {
+			idx.failed[p] = true
 			continue
 		}
 		st, _, err := projectSettings(d)
 		if err != nil {
+			idx.failed[p] = true
 			continue
 		}
 		cfg := agentView[runSettings](st)
@@ -574,10 +605,10 @@ func dailySummaryActiveHostCheckouts(q *Request) map[string]bool {
 			if env.HostID == "" {
 				continue
 			}
-			active[env.HostID+"|"+p+"|"+worktreeCheckoutKey(env.CheckoutPath)] = true
+			idx.active[env.HostID+"|"+p+"|"+worktreeCheckoutKey(env.CheckoutPath)] = true
 		}
 	}
-	return active
+	return idx
 }
 
 func nonEmptyStrings(xs ...string) []string {
