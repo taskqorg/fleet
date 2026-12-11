@@ -179,6 +179,14 @@ func TestGrantsDrift(t *testing.T) {
 			t.Errorf("%s: missing %v, want %v with matching Problem state", tc.connection, got, want)
 		}
 	}
+
+	// Removing the last named person leaves the write grant with no hub users.
+	lifecycleSQL(t, e, `UPDATE access_grant SET payload = payload - 'people' WHERE id = 'drift-write'`)
+	pass()
+	pass()
+	if c := of(drift(), "drift-write"); len(c.Needed) != 0 || held("problem:grant:drift-write") {
+		t.Fatalf("write grant with no people: needed %v, want none and a cleared Problem", c.Needed)
+	}
 }
 
 // TestGatewayUsesListed: every catalogue tool name written in a file that reads a provider through the coordinator's

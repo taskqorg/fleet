@@ -206,6 +206,9 @@ func grantsDrift(q *Request, history bool) (contract.ConnectionsDriftReply, erro
 			case grant.Level == "write":
 				accessUser = "outside agent hub (PostgreSQL write grant)"
 				profileEligible = false
+				if len(grant.People) == 0 {
+					eligible = nil
+				}
 			default:
 				eligible = slices.DeleteFunc(slices.Clone(catalogue), func(t string) bool { return t == "sql_execute" })
 			}
