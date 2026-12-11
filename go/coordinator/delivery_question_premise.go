@@ -122,6 +122,9 @@ func staleObservedRecoveryDecision(q *Request, target deliveryRecoveryTarget, ob
 }
 
 func (premise deliveryQuestionPremise) recordedInvalidation(q *Request, row db.Question, closed bool) (string, error) {
+	if !premise.hasChange() {
+		return "", nil
+	}
 	p := premise.publication()
 	record, err := q.db().DeliveryQuestionPublication(q.ctx(), db.DeliveryQuestionPublicationParams{
 		TaskID: deref(row.TaskID), ProjectID: deref(row.ProjectID), Repo: p.Repo,
