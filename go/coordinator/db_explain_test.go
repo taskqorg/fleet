@@ -12,11 +12,11 @@ import (
 )
 
 // Requirement: db_explain shows a view's statements as the app runs them, under RLS, with their plans, for full
-// access only and for view operations only. Risk: a plan is taken as postgres (RLS skipped, plans 3-5x optimistic), a
+// access only and for allowed reads only. Risk: a plan is taken as postgres (RLS skipped, plans 3-5x optimistic), a
 // caller explains arbitrary SQL or a write, or a failed EXPLAIN aborts the rest.
 func TestDbExplain(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	for _, view := range []string{"home_view", "library_view"} {
+	for _, view := range []string{"home_view", "library_view", "projects_view", "daily_summary_view", "questions_list", "nav_counts"} {
 		var got contract.DbExplainReply
 		e.opInto(t, "db_explain", map[string]any{"view": view}, e.ownerHeaders(), &got)
 		if got.View != view || len(got.Statements) < 3 {
@@ -35,7 +35,7 @@ func TestDbExplain(t *testing.T) {
 			t.Fatalf("%s plans with ANALYZE: %d of %d", view, explained, len(got.Statements))
 		}
 	}
-	for _, view := range []string{"questions_list", "db_explain", "message_send", "nope"} {
+	for _, view := range []string{"me", "db_explain", "message_send", "nope"} {
 		if code, _ := e.callJSON(t, "POST", "/api/ops/db_explain", map[string]any{"view": view}, e.ownerHeaders()); code != 400 {
 			t.Fatalf("%s: %d, want 400", view, code)
 		}

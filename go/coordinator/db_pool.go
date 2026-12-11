@@ -80,13 +80,22 @@ func (t *dbPoolTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _
 func (t *dbPoolTracer) TraceAcquireEnd(ctx context.Context, pool *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
 	checkout := ctx.Value(dbCheckoutKey{}).(dbCheckout)
 	defer checkout.cancel()
+	operation, _ := ctx.Value(dbPoolOperationKey{}).(string)
+	if inboxReadTiming(operation) {
+		recordPhase(ctx, "pool.checkout."+t.name, time.Since(checkout.started))
+		if obs.From(ctx) != nil {
+			_, span := obs.StartAt(ctx, "db.pool.checkout", obs.KindInternal, checkout.started)
+			span.Set("fleet.pool", t.name)
+			span.Set("fleet.operation", operation)
+			span.End(data.Err)
+		}
+	}
 	if data.Err == nil && data.Conn != nil {
 		if admission, _ := ctx.Value(spendAdmissionKey{}).(*spendReadAdmission); admission != nil {
 			_, span := obs.StartAt(ctx, "spend_summary.pool-checkout", obs.KindInternal, checkout.started)
 			span.End(nil)
 			admission.checkoutEnd = time.Now()
 		}
-		operation, _ := ctx.Value(dbPoolOperationKey{}).(string)
 		if t.name == "write" {
 			if label := writeOperation(ctx); label != "unknown" {
 				operation = label

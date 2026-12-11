@@ -21,6 +21,7 @@ import { RecoveryPanel, useRecoveryPage, useStallReturn } from '../stall-recover
 import { useOp, useView } from '../store.ts';
 import { scopeIds, noProject, prefsRead, prefs } from '../prefs.ts';
 import type { SessionRow, QuestionRow, HomeBlocker, HomePausedProblem } from '../../../contracts/generated/ops.ts';
+import { markContent } from '../content-timing.ts';
 import type { BotListItem } from '../../../contracts/generated/ops-bots.ts';
 import { botPicture, botColor, reasonLabel } from '../bot-view.ts';
 import { problemPath, problemPausedOwnerLabel } from './problem-signals.ts';
@@ -153,6 +154,7 @@ function HomePage() {
   // The day's start for "done today", fixed for this visit (a new day reads anew on the next open).
   const today = dayStart(Date.now());
   const view = useView('home_view', () => (prefsRead.value ? { ...scope(), dayStart: today } : null), { quiet: 2000 });
+  markContent('/overview', view);
   const summary = useView('daily_summary_view', () => me.data?.owner ? {} : null, { quiet: 2000 });
   const projects = useOp('project_list', {});
 

@@ -725,14 +725,25 @@ func (s *Store) once(ctx context.Context, sc *Scope, write bool, sortedLocks []s
 			}
 		}
 		if write && len(sortedLocks) > 0 {
-			// The wait for the shared write locks, a span of its own: the work of a transaction and its wait for GLOBAL or
-			// DISPATCH read apart (incident 2026-11-26: every write queued on them).
+			// Keep lock admission separate from transaction work and preserve the shared-lock span names.
+			var name string
+			switch sortedLocks[0] {
+			case GLOBAL:
+				name = "tx.lock-wait.global"
+			case DISPATCH:
+				name = "tx.lock-wait.dispatch"
+			default:
+				if ctx.Value(phaseKey{}) != nil && obs.From(ctx) != nil {
+					name = "tx.lock-wait.entity"
+				}
+			}
 			var span *obs.Span
-			if sortedLocks[0] == GLOBAL || sortedLocks[0] == DISPATCH {
-				name := map[string]string{GLOBAL: "tx.lock-wait.global", DISPATCH: "tx.lock-wait.dispatch"}[sortedLocks[0]]
+			if name != "" {
 				_, span = obs.Start(ctx, name, obs.KindInternal)
 			}
+			endAdmission := phase(ctx, "write.lock-admission")
 			err := acquireTxLocks(ctx, tx, sortedLocks...)
+			endAdmission()
 			span.End(err)
 			if err != nil {
 				return err

@@ -13,7 +13,7 @@ Build, CI, documentation, Lab import and delivery tools run from the repository 
 | [docs-report.ts](docs-report.ts) | `kind`, `linkFixOnly`, `anchors`, `links`; CLI `--base <ref>` or `--self-check`. |
 | [ui-context.ts](ui-context.ts) | `rules`, `principles`, `cited`, `refs`, `links`, `section`, `context`; CLI `<page>` prints the minimal reading for one page (spec, canvas, blocks, controls, patterns, cited rule texts, the data-layer rules). |
 | [app-originals-fixture.ts](app-originals-fixture.ts) | Typed synthetic replies for the [normal app designer capture](../deploy/design-verifier/README.md#capture-app-originals-in-a-designer-execution). |
-| [page-budget.ts](page-budget.ts) | CLI `<path>...`: reads, bytes and settle time of a deployed screen on open, reload, Alt-Tab and Back, as site-agents ([data layer](../docs/designs/fleet-data-layer.md)); a tool, not a gate. |
+| [page-budget.ts](page-budget.ts) | CLI `[--fixture] [--server-only] [--navigation] [/path ...]`: 20 runs of the inbox timing scenarios at 300 ms RTT, per-read Server-Timing with `PAGE_BUDGET_OPS=1`, and statement timing ([data layer](../docs/designs/fleet-data-layer.md)); a tool, not a gate. |
 | [hscroll.ts](hscroll.ts) | CLI `[path...]`: every sideways overflow of the deployed site at 1440, 1100, 768 and 390 px over the section routes and their first details, as site-agents ([OR-66](../docs/design-system/patterns/no-horizontal-scroll.md#rules-kept-here)); a tool, not a gate. |
 | [lab-drift.ts](lab-drift.ts) | `Source`, `Status`, `slug`, `section`, `hash`, `repoDir`, `current`, `check`, `registryDir`, `loadRegistry`, `run`; CLI can report, `--write`, or `--pin` registry sources. |
 | [lab-example-format.ts](lab-example-format.ts) | `ExampleFile`, `Example`, `useCaseIds`, `parseExample`: validated canonical Lab inputs. |
@@ -25,6 +25,12 @@ Build, CI, documentation, Lab import and delivery tools run from the repository 
 | [delivery-latency.sh](delivery-latency.sh) | Report merged PR stage times from GitHub, current host updates and the PDS18 journal. |
 | [watch-landing.sh](watch-landing.sh), [watch-landings.sh](watch-landings.sh) | Operator tools using the operator's GitHub CLI. Observe one PR, or concurrent open/queued/recently merged PRs, through release and host/site installation. Managed runs use Fleet Publishing. After a landing, `watch-landings.sh` prints the J1–J5 walk report ([tests/journeys/walk.ts](../tests/journeys/walk.ts)) without changing its exit. |
 | [lab/](lab/README.md) | Shipped pipeline scripts and Blender artifact processing. |
+
+## Inbox baseline
+
+Build with `pnpm run build` and use the installed Playwright Chromium and PostgreSQL tools. Run `node scripts/page-budget.ts --fixture` from the repository root. The fixture uses separate test data, an invented owner, and the PostgreSQL app role `fleet_app`. It changes one invented question and restarts only its own coordinator. Base the PR tables on the command's output. Use `--server-only` when only HTTP or SQL evidence is needed. Use `--navigation` to include the simulated Alt-Tab and browser Back samples.
+
+Omit `--fixture` for read-only production probes. Source the Access service token as described in [AGENTS.md](../AGENTS.md) or run with an authorized, private Playwright storage state in `PAGE_BUDGET_STORAGE_STATE`. Daily Summary needs an owner. Production restart and change scenarios need separate observations. A new document in a warm browser profile measures web content startup with a stored copy as a proxy for PWA launch. Record native installed-app launch separately. The network profile adds 300 ms of Chromium latency to the connection’s existing latency. Production browser routing blocks app writes and disables the HTTP cache.
 
 ## Invariants
 

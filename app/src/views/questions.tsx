@@ -4,6 +4,7 @@ import {
   OpenQuestion, QuestionCard, Skeleton, SortControl, StateBadge, VirtualList, catalogueRow, matchSearch, reworkAnswer,
 } from '../../../packages/ui/src/index.ts';
 import type { QuestionRow } from '../../../contracts/generated/ops.ts';
+import { markContent } from '../content-timing.ts';
 import { decisionEligibility, useAnswers } from '../answers.ts';
 import { isCode } from '../codes.ts';
 import { prefsRead, scopeIds } from '../prefs.ts';
@@ -37,6 +38,7 @@ function QuestionQueue(props: { detail?: string }) {
       ? { ...scopeIds(false), state: 'open', ownerOnly: true }
       : { ...scopeIds(), state: 'open', forPeople: true, includeFailureTriage: true }
     : null);
+  markContent('/questions', read, () => read.status !== 403);
   const all = createMemo(() => {
     const base = read.data?.questions ?? [];
     return questionClass() === 'only-you' ? base : base.filter(ordinary);
