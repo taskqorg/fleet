@@ -237,7 +237,12 @@ export async function checkAccountRunsOn(page: Page, origin: string) {
       { ...candidate, id: 'build-runner', eligible: false, state: 'excluded', freeSlot: false, reason: 'Disallowed for this account' },
     ] } });
   });
-  await page.route(status, route => route.fulfill({ json: accessSubscriptionFixture(at, starts.length ? 'waiting' : 'idle') }));
+  await page.route(status, route => {
+    const fixture = accessSubscriptionFixture(at, starts.length ? 'waiting' : 'idle');
+    const paused = { ...fixture.items[0], id: 'account:fixture-linked', name: 'Fixture linked login',
+      state: 'paused' as const, stateText: 'Paused with fixture-quota-subscription', pausedWith: 'fixture-quota-subscription' };
+    return route.fulfill({ json: { ...fixture, items: [...fixture.items, paused] } });
+  });
   await page.route(onboard, route => {
     starts.push(route.request().postDataJSON());
     return route.fulfill({ json: { kind: 'login', steps: [], started: true } });
@@ -269,6 +274,16 @@ export async function checkAccountRunsOn(page: Page, origin: string) {
     await page.waitForFunction(() => document.activeElement?.textContent === 'Sign in on windows');
     assert.equal(await detail.evaluate(el => el.scrollTop), top);
     assert.equal(new URL(page.url()).pathname, path);
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(origin + '/system/access');
+    const paused = page.getByRole('img', { name: 'Paused with fixture-quota-subscription', exact: true });
+    await paused.waitFor();
+    assert.ok(await paused.evaluate(el => {
+      const cell = el.closest('td')!.getBoundingClientRect();
+      return el.getBoundingClientRect().right <= cell.right;
+    }), 'the paused badge must fit its state cell');
+
   } finally {
     if (viewport) await page.setViewportSize(viewport);
     for (const route of [onboard, status, accounts, hosts]) await page.unroute(route);

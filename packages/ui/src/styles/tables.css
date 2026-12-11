@@ -247,6 +247,8 @@
   .access-ledger thead th:last-child { width: 6rem; }
   .access-ledger th, .access-ledger td { white-space: normal; overflow-wrap: anywhere; vertical-align: middle; }
   .access-ledger thead th:last-child, .access-ledger td.access-verified { text-align: end; }
+  .access-state .state, .access-state .badge { max-inline-size: 100%; }
+  .access-state .badge { block-size: auto; min-block-size: var(--size-badge); white-space: normal; }
   .access-ledger .access-group { background: var(--surface-raised); color: var(--fg-muted); font-size: var(--font-size-xs); font-weight: var(--font-weight-medium); }
   .access-identity > .muted { display: block; font-size: var(--font-size-xs); font-weight: normal; }
   .access-identity .access-name { padding: 0; max-inline-size: 100%; height: auto; min-height: var(--size-chip); color: var(--fg); font-weight: var(--font-weight-medium); text-align: start; white-space: normal; }
@@ -277,7 +279,7 @@
     .access-ledger .access-group, .access-ledger .access-open { grid-column: 1 / -1; }
     .access-ledger-frame > .table-frame > .access-ledger > tbody > tr:has(.access-open) { background: var(--selected); }
     .access-ledger .access-open { box-shadow: none; }
-    .access-ledger .access-state { align-self: start; text-align: end; }
+    .access-ledger .access-state { align-self: start; text-align: end; max-inline-size: 55cqi; }
     .access-ledger .access-verified { align-self: end; }
     .access-ledger .access-use { margin-block-start: var(--space-1); }
   }
