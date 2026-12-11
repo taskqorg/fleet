@@ -21,6 +21,13 @@ type runHealth struct {
 	EditClaim   bool                          `json:"editClaim,omitempty"`
 	CommitClaim bool                          `json:"commitClaim,omitempty"`
 	Handoff     bool                          `json:"handoff,omitempty"` // passed on an open handoff
+	Draft       *workingPaperCheckout         `json:"draft,omitempty"`
+}
+
+type workingPaperCheckout struct {
+	Cwd    string `json:"cwd"`
+	Path   string `json:"path"`
+	Branch string `json:"branch"`
 }
 
 func readRunHealth(raw json.RawMessage) runHealth {
@@ -44,6 +51,7 @@ func validWorktreeObservation(s *contract.WorktreeObservation) bool {
 }
 
 func (h *runHealth) observe(s *contract.WorktreeObservation, at int64) string {
+	h.Draft = nil
 	if s.Phase == "start" {
 		h.Start = s
 		h.Work.Since = at
@@ -95,45 +103,167 @@ func observedWorkChange(before, after *contract.WorktreeObservation) string {
 // of success, and ordinary prose is not reliable effect evidence.
 var gitCommitCommand = regexp.MustCompile(`\bgit(?:[ \t]+-C[ \t]+[^ \t]+)?[ \t]+commit(?:[ \t]|$)`)
 
-var gitCommitReport = regexp.MustCompile(`(?m)^\[[^\r\n\]]+ [0-9a-f]{7,64}\] [^\r\n]+`)
+var gitCommitReport = regexp.MustCompile(`(?m)^\[([^\r\n\]]+) [0-9a-f]{7,64}\] [^\r\n]+`)
 
-func workClaims(e db.Execution, data rawObject) (edit, commit bool) {
+var workingPaperAdd = regexp.MustCompile(`^git worktree add -b ([A-Za-z0-9][A-Za-z0-9_./-]*) (\.egm/[A-Za-z0-9][A-Za-z0-9_-]*) [A-Za-z0-9][A-Za-z0-9_./-]*$`)
+var workingPaperCommand = regexp.MustCompile(`^(diff --(?:check|stat)(?: [A-Za-z0-9][A-Za-z0-9_./-]*)?|status (?:-sb|--short)|add(?: [A-Za-z0-9][A-Za-z0-9_./-]*)+|(commit) -m '[A-Za-z0-9_./: ()-]+'|format-patch -1 --stdout > \.egm/[A-Za-z0-9_-]+\.patch)$`)
+
+// ponytail: recognize literal Git chains; other shell syntax keeps the ordinary claim.
+func workingPaperChain(commands []string, target string) (commits int, keepsCheckout, ok bool) {
+	keepsCheckout = true
+	for _, command := range commands {
+		args, found := strings.CutPrefix(command, "git -C "+target+" ")
+		match := workingPaperCommand.FindStringSubmatch(args)
+		if !found || match == nil {
+			return 0, false, false
+		}
+		if match[2] != "" {
+			commits++
+		}
+		keepsCheckout = keepsCheckout && !strings.HasPrefix(args, "format-patch ")
+	}
+	return commits, commits == 0 && keepsCheckout, true
+}
+
+// Scope only native Codex commands whose checkout is established by an earlier
+// Git worktree creation. Consume the evidence at the first commit or ambiguity.
+func (h *runHealth) workingPaperCommit(e db.Execution, item rawObject, input, output string) bool {
+	draft := h.Draft
+	h.Draft = nil
+	cwd := item.text("cwd")
+	exit, exited := jsonAs[int](item["exitCode"])
+	if deref(e.ProjectID) != "fleet" || deref(e.Harness) != "codex" || !exited || exit != 0 ||
+		item.text("type") != "commandExecution" || item.text("command") != input || !path.IsAbs(cwd) || path.Clean(cwd) != cwd {
+		return false
+	}
+	dispatch := rawObject(recOf(json.RawMessage(e.Data))).object("dispatch")
+	managed, _ := jsonAs[bool](dispatch["branch"])
+	if deref(e.SessionID) == "" || !managed || dispatch.text("workingDirectory") != "" ||
+		!strings.HasSuffix(cwd, "/"+runWorktreeDirectory(e)+"/worktree") {
+		return false
+	}
+	script, found := strings.CutPrefix(input, "/bin/bash -lc ")
+	if !found || len(script) < 2 || (script[0] != '\'' && script[0] != '"') || script[len(script)-1] != script[0] {
+		return false
+	}
+	body := script[1 : len(script)-1]
+	if strings.ContainsRune(body, rune(script[0])) {
+		return false
+	}
+	commands := strings.Split(body, " && ")
+	if add := workingPaperAdd.FindStringSubmatch(commands[0]); add != nil {
+		// Creation evidence permits only a read-only follow-up in this command.
+		if (len(commands) == 1 || len(commands) == 2 && commands[1] == "git -C "+add[2]+" status -sb") &&
+			strings.HasPrefix(output, "Preparing worktree (new branch '"+add[1]+"')\n") &&
+			strings.Contains(output, "\nHEAD is now at ") && !gitCommitReport.MatchString(output) {
+			h.Draft = &workingPaperCheckout{Cwd: cwd, Path: add[2], Branch: add[1]}
+		}
+		return false
+	}
+	if draft == nil || draft.Cwd != cwd {
+		return false
+	}
+	commits, keepsCheckout, known := workingPaperChain(commands, draft.Path)
+	if !known {
+		return false
+	}
+	if keepsCheckout {
+		h.Draft = draft
+		return false
+	}
+	reports := gitCommitReport.FindAllStringSubmatch(output, 2)
+	return commits == 1 && len(reports) == 1 && reports[0][1] == draft.Branch
+}
+
+func (h *runHealth) workClaims(e db.Execution, data rawObject) (edit, commit bool) {
 	var blocks []gapBlock
 	_ = json.Unmarshal(data.object("fleetNormalized")["blocks"], &blocks)
 	for _, b := range blocks {
-		if b.Kind != "tool" || b.State != "completed" {
+		if b.Kind != "tool" {
+			continue
+		}
+		if b.State != "completed" {
+			h.Draft = nil
 			continue
 		}
 		switch b.Name {
 		case "fileChange", "file_change":
 			edit = edit || deref(e.ProjectID) != "fleet" || !fleetWorkingPaperChanges(e, b.Input)
+			if h.Draft != nil && !h.Draft.keepsCheckout(b.Input) {
+				h.Draft = nil
+			}
 		case "Edit", "MultiEdit", "Write", "apply_patch", "write_to_file", "replace_file_content", "multi_replace_file_content":
 			edit = true
+			h.Draft = nil
 		case "commandExecution", "command_execution", "Bash", "bash", "shell", "run_shell_command", "exec_command", "local_shell":
-			commit = commit || (gitCommitCommand.MatchString(outputText(b.Input)) && gitCommitReport.MatchString(outputText(b.Output)))
+			input, output := outputText(b.Input), outputText(b.Output)
+			draftCommit := false
+			if len(blocks) == 1 && b.Name == "commandExecution" {
+				draftCommit = h.workingPaperCommit(e, data.object("item"), input, output)
+			} else {
+				h.Draft = nil
+			}
+			commit = commit || (!draftCommit && gitCommitCommand.MatchString(input) && gitCommitReport.MatchString(output))
+		default:
+			h.Draft = nil
 		}
 	}
 	return edit, commit
 }
 
+type codexFileChange struct {
+	Path string `json:"path"`
+	Kind struct {
+		Type     string          `json:"type"`
+		MovePath json.RawMessage `json:"move_path"`
+	} `json:"kind"`
+}
+
+func (d workingPaperCheckout) keepsCheckout(input json.RawMessage) bool {
+	var changes []codexFileChange
+	if json.Unmarshal(input, &changes) != nil || len(changes) == 0 {
+		return false
+	}
+	for _, change := range changes {
+		relative, inside := strings.CutPrefix(change.Path, path.Join(d.Cwd, d.Path)+"/")
+		if !inside || relative == "" || path.Clean(relative) != relative ||
+			slices.Contains(strings.Split(relative, "/"), ".git") ||
+			relative == ".." || strings.HasPrefix(relative, "../") {
+			return false
+		}
+		switch change.Kind.Type {
+		case "add", "delete":
+			if len(change.Kind.MovePath) != 0 && string(change.Kind.MovePath) != "null" {
+				return false
+			}
+		case "update":
+			if string(change.Kind.MovePath) != "null" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func runWorktreeDirectory(e db.Execution) string {
+	session := deref(e.SessionID)
+	if key := rawObject(recOf(json.RawMessage(e.Data))).object("dispatch").text("workspaceKey"); key != "" {
+		return path.Join(session, "workspaces", contract.WorkspaceDirectory(key))
+	}
+	return session
+}
+
 // Fleet reserves the worktree's .egm directory for ignored working papers.
 // A move can affect the sampled worktree at either endpoint.
 func fleetWorkingPaperChanges(e db.Execution, input json.RawMessage) bool {
-	var changes []struct {
-		Path string `json:"path"`
-		Kind struct {
-			Type     string          `json:"type"`
-			MovePath json.RawMessage `json:"move_path"`
-		} `json:"kind"`
-	}
+	var changes []codexFileChange
 	if json.Unmarshal(input, &changes) != nil || len(changes) == 0 {
 		return false
 	}
 	session := deref(e.SessionID)
-	workspace := session
-	if key := rawObject(recOf(json.RawMessage(e.Data))).object("dispatch").text("workspaceKey"); key != "" {
-		workspace = path.Join(session, "workspaces", contract.WorkspaceDirectory(key))
-	}
+	workspace := runWorktreeDirectory(e)
 	workingPaper := func(name string) bool {
 		if path.IsAbs(name) {
 			if session == "" {
@@ -200,8 +330,9 @@ func ingestRunHealth(q *Request, e db.Execution, batch []preparedEvent) error {
 			}
 		}
 		if s == nil {
-			edit, commit := workClaims(e, d)
-			if !edit && !commit {
+			draft := h.Draft
+			edit, commit := h.workClaims(e, d)
+			if !edit && !commit && draft == h.Draft {
 				continue
 			}
 			h.EditClaim, h.CommitClaim = h.EditClaim || edit, h.CommitClaim || commit
