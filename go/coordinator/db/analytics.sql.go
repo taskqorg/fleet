@@ -670,6 +670,43 @@ func (q *Queries) AnalyticsSetJIT(ctx context.Context, jit string) error {
 	return err
 }
 
+const analyticsSpendDeliveryProofs = `-- name: AnalyticsSpendDeliveryProofs :many
+SELECT task_id, project_id, proof, verification_key FROM task_delivery_result
+WHERE task_id = ANY($1::text[])
+`
+
+type AnalyticsSpendDeliveryProofsRow struct {
+	TaskID          string
+	ProjectID       *string
+	Proof           []byte
+	VerificationKey string
+}
+
+func (q *Queries) AnalyticsSpendDeliveryProofs(ctx context.Context, taskIds []string) ([]AnalyticsSpendDeliveryProofsRow, error) {
+	rows, err := q.db.Query(ctx, analyticsSpendDeliveryProofs, taskIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AnalyticsSpendDeliveryProofsRow
+	for rows.Next() {
+		var i AnalyticsSpendDeliveryProofsRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.ProjectID,
+			&i.Proof,
+			&i.VerificationKey,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const analyticsSpendSummary = `-- name: AnalyticsSpendSummary :many
 WITH stale_ids AS MATERIALIZED (
  SELECT s.execution_id
@@ -1223,25 +1260,25 @@ func (q *Queries) AnalyticsSpendSummary(ctx context.Context, arg AnalyticsSpendS
 }
 
 const analyticsSpendTasks = `-- name: AnalyticsSpendTasks :many
-SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence, p.proof, coalesce(p.verification_key, '')::text AS verification_key
+SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_result, t.acceptance_evidence
 FROM task t
-LEFT JOIN task_delivery_result p ON p.task_id = t.id AND p.project_id IS NOT DISTINCT FROM t.project_id
 WHERE t.tombstoned_at IS NULL
   AND (t.id = ANY($1::text[]) OR
     (t.state = 'completed' AND coalesce(t.accepted_at, t.state_at) >= $2::timestamptz
       AND coalesce(t.accepted_at, t.state_at) < $3::timestamptz) OR
-    (t.created_at > $4::timestamptz AND p.task_id IS NOT NULL
+    ($4::boolean AND t.created_at > $5::timestamptz
       AND t.created_at < $3::timestamptz))
-  AND ($5::text IS NULL OR t.project_id = $5::text)
-  AND ($6::text[] IS NULL OR t.project_id = ANY($6::text[]) OR ($7::boolean AND t.project_id IS NULL))
-  AND NOT coalesce(t.project_id = ANY($8::text[]), false)
-  AND (NOT $9::boolean OR t.project_id IS NOT NULL)
+  AND ($6::text IS NULL OR t.project_id = $6::text)
+  AND ($7::text[] IS NULL OR t.project_id = ANY($7::text[]) OR ($8::boolean AND t.project_id IS NULL))
+  AND NOT coalesce(t.project_id = ANY($9::text[]), false)
+  AND (NOT $10::boolean OR t.project_id IS NOT NULL)
 `
 
 type AnalyticsSpendTasksParams struct {
 	TaskIds        []string
 	WinFrom        pgtype.Timestamptz
 	WinTo          pgtype.Timestamptz
+	IncludeProof   bool
 	OutcomeSince   pgtype.Timestamptz
 	ProjectID      *string
 	ProjectIds     []string
@@ -1251,18 +1288,17 @@ type AnalyticsSpendTasksParams struct {
 }
 
 type AnalyticsSpendTasksRow struct {
-	Task            Task
-	Proof           []byte
-	VerificationKey string
+	Task Task
 }
 
-// Include the current states of charged tasks, completed fallback tasks, and new
-// delivery candidates. Installation time and eligibility are resolved by the outcome reader.
+// Include charged tasks, the completed cohort, and, when requested, tasks
+// eligible for the read-only delivery outcome projection.
 func (q *Queries) AnalyticsSpendTasks(ctx context.Context, arg AnalyticsSpendTasksParams) ([]AnalyticsSpendTasksRow, error) {
 	rows, err := q.db.Query(ctx, analyticsSpendTasks,
 		arg.TaskIds,
 		arg.WinFrom,
 		arg.WinTo,
+		arg.IncludeProof,
 		arg.OutcomeSince,
 		arg.ProjectID,
 		arg.ProjectIds,
@@ -1311,8 +1347,6 @@ func (q *Queries) AnalyticsSpendTasks(ctx context.Context, arg AnalyticsSpendTas
 			&i.Task.NormalizedTitle,
 			&i.Task.DeliveredResult,
 			&i.Task.AcceptanceEvidence,
-			&i.Proof,
-			&i.VerificationKey,
 		); err != nil {
 			return nil, err
 		}

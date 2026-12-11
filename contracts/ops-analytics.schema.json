@@ -396,7 +396,10 @@
       "properties": {
         "delivered": {"type": ["number", "null"]},
         "notDelivered": {"type": ["number", "null"]},
-        "inFlight": {"type": ["number", "null"]}
+        "inFlight": {"type": ["number", "null"]},
+        "deliveredPartial": {"type": "boolean"},
+        "notDeliveredPartial": {"type": "boolean"},
+        "inFlightPartial": {"type": "boolean"}
       },
       "additionalProperties": false
     },

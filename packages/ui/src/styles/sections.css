@@ -238,6 +238,7 @@
   .spend-outcomes dt { color: var(--fg-muted); }
   .spend-outcomes dd { margin: var(--space-1) 0 0; font-weight: 700; }
   .spend-task-totals dd { font-size: 1rem; }
+  .spend-outcomes dd small { display: block; font-size: var(--font-size-sm); font-weight: normal; }
   .spend-task-note { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
   .spend-daily-outcomes { background: var(--hover); }
   .spend-daily-outcomes dl { margin: 0; }

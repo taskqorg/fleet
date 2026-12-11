@@ -1584,9 +1584,13 @@ func sessionStart(q *Request, r *contract.SessionStartRequest) (contract.Session
 	var reviewTaskID string
 	if reviewSession || machineReview || role == "reviewer" || reviewer != "" || mappedReviewer || (pre != nil && pre.ID == "review") {
 		convTaskID, writerExecID, writerSessionID := resolveSessionStartReviewTask(q, taskID, deref(r.Subject), pid, deref(r.CallerExecutionId), deref(r.CallerSessionId))
-		// Only link detached reviews to a resolved task in the same project.
-		if reviewSession && pid != "" && writerExecID != "" {
-			reviewTaskID = convTaskID
+		// The caller's task or an explicit task subject can establish accounting.
+		if reviewSession && pid != "" {
+			if writerExecID != "" {
+				reviewTaskID = convTaskID
+			} else if target, ok := strings.CutPrefix(deref(r.Subject), "task:"); ok && target != "" {
+				reviewTaskID, _ = taskFor(q, target, pid, false)
+			}
 		}
 		if ref, err := reviewConvergenceCheck(q, convTaskID, pid, writerExecID, writerSessionID, reviewHead, "session_start"); err != nil {
 			return none, err

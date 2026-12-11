@@ -862,21 +862,24 @@ WHERE b.tombstoned_at IS NULL;
 
 
 -- name: AnalyticsSpendTasks :many
--- Include the current states of charged tasks, completed fallback tasks, and new
--- delivery candidates. Installation time and eligibility are resolved by the outcome reader.
-SELECT sqlc.embed(t), p.proof, coalesce(p.verification_key, '')::text AS verification_key
+-- Include charged tasks, the completed cohort, and, when requested, tasks
+-- eligible for the read-only delivery outcome projection.
+SELECT sqlc.embed(t)
 FROM task t
-LEFT JOIN task_delivery_result p ON p.task_id = t.id AND p.project_id IS NOT DISTINCT FROM t.project_id
 WHERE t.tombstoned_at IS NULL
   AND (t.id = ANY(sqlc.arg(task_ids)::text[]) OR
     (t.state = 'completed' AND coalesce(t.accepted_at, t.state_at) >= sqlc.arg(win_from)::timestamptz
       AND coalesce(t.accepted_at, t.state_at) < sqlc.arg(win_to)::timestamptz) OR
-    (t.created_at > sqlc.arg(outcome_since)::timestamptz AND p.task_id IS NOT NULL
+    (sqlc.arg(include_proof)::boolean AND t.created_at > sqlc.arg(outcome_since)::timestamptz
       AND t.created_at < sqlc.arg(win_to)::timestamptz))
   AND (sqlc.narg(project_id)::text IS NULL OR t.project_id = sqlc.narg(project_id)::text)
   AND (sqlc.narg(project_ids)::text[] IS NULL OR t.project_id = ANY(sqlc.narg(project_ids)::text[]) OR (sqlc.arg(project_ids_null)::boolean AND t.project_id IS NULL))
   AND NOT coalesce(t.project_id = ANY(sqlc.narg(exclude_ids)::text[]), false)
   AND (NOT sqlc.arg(exclude_null)::boolean OR t.project_id IS NOT NULL);
+
+-- name: AnalyticsSpendDeliveryProofs :many
+SELECT task_id, project_id, proof, verification_key FROM task_delivery_result
+WHERE task_id = ANY(sqlc.arg(task_ids)::text[]);
 
 -- name: AnalyticsReviewSpendSince :one
 SELECT applied_at FROM schema_migration WHERE id = '20261211T1333Z_review_spend';

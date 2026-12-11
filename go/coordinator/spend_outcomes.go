@@ -48,24 +48,46 @@ const (
 	spendInFlight
 )
 
-func spendTaskOutcomes(q *Request, params db.AnalyticsSpendSummaryParams, ids []string) (map[string]spendTaskOutcome, error) {
+func spendTaskOutcomes(q *Request, params db.AnalyticsSpendSummaryParams, ids []string, includeProof bool) (map[string]spendTaskOutcome, error) {
 	out := make(map[string]spendTaskOutcome)
 	if params.SystemMode == "only" {
 		return out, nil
 	}
 	rows, err := q.db().AnalyticsSpendTasks(q.ctx(), db.AnalyticsSpendTasksParams{
-		TaskIds: ids, WinFrom: tstz(params.WinFrom), WinTo: tstz(params.WinTo), OutcomeSince: tstz(taskOutcomeSince),
+		TaskIds: ids, WinFrom: tstz(params.WinFrom), WinTo: tstz(params.WinTo), OutcomeSince: tstz(taskOutcomeSince), IncludeProof: includeProof,
 		ProjectID: params.ProjectID, ProjectIds: params.ProjectIds, ProjectIdsNull: params.ProjectIdsNull,
 		ExcludeIds: params.ExcludeIds, ExcludeNull: params.ExcludeNull,
 	})
 	if err != nil {
 		return nil, err
 	}
+	proofs := make(map[string]db.AnalyticsSpendDeliveryProofsRow)
+	if includeProof {
+		ids := make([]string, 0, len(rows))
+		for _, row := range rows {
+			if row.Task.CreatedAt.After(taskOutcomeSince) {
+				ids = append(ids, row.Task.ID)
+			}
+		}
+		if len(ids) != 0 {
+			retained, err := q.db().AnalyticsSpendDeliveryProofs(q.ctx(), ids)
+			if err != nil {
+				return nil, err
+			}
+			for _, proof := range retained {
+				proofs[proof.TaskID] = proof
+			}
+		}
+	}
 	for _, row := range rows {
 		t := row.Task
 		result := spendTaskOutcome{bucket: spendInFlight, project: deref(t.ProjectID), fallback: true}
-		if t.CreatedAt.After(taskOutcomeSince) {
-			retained := db.TaskDeliveryResult{TaskID: t.ID, ProjectID: t.ProjectID, Proof: row.Proof, VerificationKey: row.VerificationKey}
+		if includeProof && t.CreatedAt.After(taskOutcomeSince) {
+			p := proofs[t.ID]
+			retained := db.TaskDeliveryResult{TaskID: t.ID, ProjectID: t.ProjectID}
+			if sameText(p.ProjectID, t.ProjectID) {
+				retained.Proof, retained.VerificationKey = p.Proof, p.VerificationKey
+			}
 			delivery, _, installed, err := taskOutcomeInstallation(q, t, retained)
 			if err != nil {
 				return nil, err
@@ -108,8 +130,16 @@ func (s spendSplit) figures() *contract.SpendOutcomeAmounts {
 		}
 		return a.Usd
 	}
+	partial := func(a spendAmount) *bool {
+		if a.Partial {
+			return ptr(true)
+		}
+		return nil
+	}
 	return &contract.SpendOutcomeAmounts{
 		Delivered: value(s[spendDelivered]), NotDelivered: value(s[spendNotDelivered]), InFlight: value(s[spendInFlight]),
+		DeliveredPartial: partial(s[spendDelivered]), NotDeliveredPartial: partial(s[spendNotDelivered]),
+		InFlightPartial: partial(s[spendInFlight]),
 	}
 }
 
@@ -123,7 +153,7 @@ func summarizeSpendOutcomes(q *Request, params db.AnalyticsSpendSummaryParams, d
 	for _, entry := range details.TaskSpend {
 		ids[entry.ID] = true
 	}
-	outcomes, err := spendTaskOutcomes(q, params, slices.Collect(maps.Keys(ids)))
+	outcomes, err := spendTaskOutcomes(q, params, slices.Collect(maps.Keys(ids)), overview != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -153,6 +183,7 @@ func summarizeSpendOutcomes(q *Request, params db.AnalyticsSpendSummaryParams, d
 		if outcome.deliveredAt.IsZero() {
 			continue
 		}
+		fallback = fallback || outcome.fallback
 		project := projects[outcome.project]
 		project.count++
 		cost := deliveredCost[id]

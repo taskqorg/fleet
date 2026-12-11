@@ -131,10 +131,18 @@ function SpendAmount(props: { value?: number | null; hourly?: boolean; partial?:
 }
 
 function SpendOutcomeSplit(props: { amounts: SpendOutcomeAmounts; label: string }) {
+  const rows = () => [
+    { label: 'Delivered', value: props.amounts.delivered, partial: props.amounts.deliveredPartial },
+    { label: 'Not delivered', value: props.amounts.notDelivered, partial: props.amounts.notDeliveredPartial },
+    { label: 'In flight', value: props.amounts.inFlight, partial: props.amounts.inFlightPartial },
+  ];
   return <dl class="spend-outcomes" aria-label={props.label}>
-    <div><dt>Delivered</dt><dd><SpendAmount value={props.amounts.delivered} /></dd></div>
-    <div><dt>Not delivered</dt><dd><SpendAmount value={props.amounts.notDelivered} /></dd></div>
-    <div><dt>In flight</dt><dd><SpendAmount value={props.amounts.inFlight} /></dd></div>
+    <For each={rows()} keyed={row => row.label}>{row =>
+      <div><dt>{row().label}</dt><dd>
+        <SpendAmount value={row().value} partial={row().partial} />
+        <Show when={row().partial && row().value != null}><small class="muted">Partial</small></Show>
+      </dd></div>
+    }</For>
   </dl>;
 }
 

@@ -185,7 +185,7 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 	if in.questions, err = d.WorkReportQuestions(ctx, db.WorkReportQuestionsParams{WinFrom: in.from, WinMid: in.mid, WinTo: in.to}); err != nil {
 		return out, err
 	}
-	in.delivered, err = spendTaskOutcomes(q, db.AnalyticsSpendSummaryParams{WinFrom: in.from, WinTo: in.to}, nil)
+	in.delivered, err = spendTaskOutcomes(q, db.AnalyticsSpendSummaryParams{WinFrom: in.from, WinTo: in.to}, nil, true)
 	if err != nil {
 		return out, err
 	}

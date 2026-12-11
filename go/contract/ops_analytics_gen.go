@@ -858,9 +858,12 @@ func (v SpendGroupBy) Valid() bool {
 }
 
 type SpendOutcomeAmounts struct {
-	Delivered    *float64 `json:"delivered,omitempty"`
-	InFlight     *float64 `json:"inFlight,omitempty"`
-	NotDelivered *float64 `json:"notDelivered,omitempty"`
+	Delivered           *float64 `json:"delivered,omitempty"`
+	DeliveredPartial    *bool    `json:"deliveredPartial,omitempty"`
+	InFlight            *float64 `json:"inFlight,omitempty"`
+	InFlightPartial     *bool    `json:"inFlightPartial,omitempty"`
+	NotDelivered        *float64 `json:"notDelivered,omitempty"`
+	NotDeliveredPartial *bool    `json:"notDeliveredPartial,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

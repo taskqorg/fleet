@@ -1180,6 +1180,7 @@ func startAgentStep(q *Request, run *runRecord, step *pipelineDefStep, stepExecu
 			afterCommit(q, func() { recordReviewConvergenceRefusal(baseCtx, app, ref) })
 			return "", fail(409, reviewConvergenceRefusalMessage)
 		}
+		s.ReviewTaskID = convTaskID
 	}
 	if step.Role == "reviewer" || reviewStep {
 		s.Access, s.Branch = "read", new(false)
