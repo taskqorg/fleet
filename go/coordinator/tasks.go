@@ -1715,7 +1715,9 @@ func exactQuestionEligibility(q *Request, id string, blocked *[]string) (string,
 	if err == nil && lenientDecode(row.Data, &stall) == nil && isDeliveryCancelDecision(row, stall) {
 		if _, err := checkDeliveryCancel(q, row, stall, false); err != nil {
 			if errors.As(err, &denied) && denied.Code < 500 {
-				*blocked = append(*blocked, closedChangeCancel)
+				if blocked != nil {
+					*blocked = append(*blocked, closedChangeCancel)
+				}
 				return "unavailable", nil
 			}
 			return "", err

@@ -774,8 +774,10 @@ func isDeliveryCancelDecision(row db.Question, d workStallDecision) bool {
 }
 
 func addDeliveryCancelChoice(q *Request, p db.Problem, change string) error {
-	var evidence map[string]string
-	if json.Unmarshal(p.Data, &evidence) != nil || evidence["change"] != change ||
+	var evidence struct {
+		Change string `json:"change"`
+	}
+	if json.Unmarshal(p.Data, &evidence) != nil || evidence.Change != change ||
 		isClosedChangeProblem(p, deliveryRecoveryCause) {
 		return nil
 	}
@@ -822,11 +824,13 @@ func checkDeliveryCancel(q *Request, row db.Question, d workStallDecision, lock 
 		(t.State != db.TaskStateInProgress && t.State != db.TaskStateWaiting) {
 		return p, fail(409, "The delivery recovery decision is no longer current")
 	}
-	var evidence map[string]string
+	var evidence struct {
+		Change string `json:"change"`
+	}
 	if err := json.Unmarshal(p.Data, &evidence); err != nil {
 		return p, err
 	}
-	repository, numberText, _ := strings.Cut(evidence["change"], "#")
+	repository, numberText, _ := strings.Cut(evidence.Change, "#")
 	provider, remote, _ := strings.Cut(repository, ":")
 	host, repo, _ := strings.Cut(remote, "/")
 	number := workerNumber(numberText)
