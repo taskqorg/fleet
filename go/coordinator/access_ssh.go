@@ -390,7 +390,7 @@ func accessCheckProvision(script []byte, run func([]string, string) (string, err
 		return observed, []string{"fleet-provision changed from " + version + " to " + observed}, nil
 	}
 	if err != nil {
-		return version, nil, fmt.Errorf("self-update version readback: %w", errors.Join(updateErr, err))
+		return "", nil, fmt.Errorf("self-update version readback: %w", errors.Join(updateErr, err))
 	}
 	if updateErr != nil {
 		return observed, nil, updateErr

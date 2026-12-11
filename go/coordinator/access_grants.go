@@ -56,7 +56,8 @@ type accessGrantPayload struct {
 
 // accessServerPayload: access_server.payload.
 type accessServerPayload struct {
-	Checked *contract.AccessCheckResult `json:"checked,omitempty"`
+	Checked             *contract.AccessCheckResult `json:"checked,omitempty"`
+	LastObservedVersion string                      `json:"lastObservedVersion,omitempty"`
 }
 
 // accessGrant: one grant row as the code reads it.
@@ -374,11 +375,11 @@ func accessServerAdd(q *Request, r *contract.AccessServerAddRequest) (contract.A
 			}
 		}
 		out = cur.view()
+		if cur.needsEnroll() {
+			out.Enroll = new(accessEnrollCommand(body))
+		}
 		return nil
 	})
-	if err == nil && accessNeedsEnroll(out) {
-		out.Enroll = new(accessEnrollCommand(body))
-	}
 	return out, err
 }
 
@@ -439,12 +440,14 @@ func accessServerCheck(q *Request, r *contract.AccessServerCheckRequest) (contra
 	return out, err
 }
 
-// accessNeedsEnroll covers the first enrollment and the one-time bootstrap of a legacy script.
-func accessNeedsEnroll(s contract.AccessServerView) bool {
-	if s.Checked != nil {
-		if installed, err := strconv.Atoi(deref(s.Checked.Version)); err == nil && installed > 0 {
-			return installed < fleetProvisionFirstSelfUpdate
-		}
+// needsEnroll covers first enrollment and one-time legacy bootstrap, even after a failed check.
+func (s *accessServer) needsEnroll() bool {
+	version := s.LastObservedVersion
+	if s.Checked != nil && s.Checked.Version != nil {
+		version = *s.Checked.Version
+	}
+	if installed, err := strconv.Atoi(version); err == nil && installed > 0 {
+		return installed < fleetProvisionFirstSelfUpdate
 	}
 	return s.EnrolledAt == nil
 }
@@ -469,7 +472,7 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 		sv := v.view()
 		// A server that needs enrollment shows its public provisioning command to Fleet administrators.
 		// The read only loads the provisioner key (access_server_add makes it); without it the read answers without the command.
-		if accessNeedsEnroll(sv) && fullAccess(q.person) {
+		if v.needsEnroll() && fullAccess(q.person) {
 			if enroll == "" {
 				if signer, err := accessKeyLoad("provisioner"); err == nil {
 					body, _ := accessPublic(signer)
