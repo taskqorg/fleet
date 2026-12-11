@@ -9,6 +9,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,7 +39,7 @@ func init() {
 			freshnessErr := a.store.Write(ctx, nil, []string{"problems:postgres-backup"}, func(q *Request) error {
 				return problemsSync(q, "postgres-backup", problems)
 			})
-			return errors.Join(freshnessErr, ingestBackupReports(ctx, a, "/backup/fleet/.reports"))
+			return errors.Join(freshnessErr, ingestBackupReports(ctx, a, "/backup/fleet/.reports", "/run/fleet-backup-reports"))
 		})
 	})
 }
@@ -95,21 +96,26 @@ type backupReport struct {
 	Detail string    `json:"detail"`
 }
 
-func ingestBackupReports(ctx context.Context, a *App, dir string) error {
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
+func ingestBackupReports(ctx context.Context, a *App, dirs ...string) error {
+	var paths []string
 	var failures []error
-	for _, entry := range entries {
-		match := backupReportName.FindStringSubmatch(entry.Name())
-		if match == nil || !entry.Type().IsRegular() {
+	for _, dir := range dirs {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				failures = append(failures, err)
+			}
 			continue
 		}
-		path := filepath.Join(dir, entry.Name())
+		for _, entry := range entries {
+			if entry.Type().IsRegular() && backupReportName.MatchString(entry.Name()) {
+				paths = append(paths, filepath.Join(dir, entry.Name()))
+			}
+		}
+	}
+	slices.SortFunc(paths, func(a, b string) int { return strings.Compare(filepath.Base(a), filepath.Base(b)) })
+	for _, path := range paths {
+		match := backupReportName.FindStringSubmatch(filepath.Base(path))
 		if err := ingestBackupReport(ctx, a, path, match[1], match[2]); err != nil {
 			failures = append(failures, err)
 		}

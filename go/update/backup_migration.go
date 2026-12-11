@@ -24,14 +24,14 @@ const (
 
 // stagedMigrates compares the staged coordinator's IDs with schema_migration IDs or legacy version numbers.
 func stagedMigrates(staged string) (backupMode, error) {
-	cmd := exec.Command(filepath.Join(staged, "fleet-coordinator"), "migrations")
-	cmd.Env = append(os.Environ(), "FLEET_MIGRATION_BACKUP=1")
-	out, err := cmd.Output()
+	applied, err := exec.Command("runuser", "-u", "postgres", "--", "psql", "-d", "fleet", "-Atc",
+		"SELECT coalesce(to_jsonb(m)->>'id', to_jsonb(m)->>'version') FROM schema_migration m").Output()
 	if err != nil {
 		return backupFull, err
 	}
-	applied, err := exec.Command("runuser", "-u", "postgres", "--", "psql", "-d", "fleet", "-Atc",
-		"SELECT coalesce(to_jsonb(m)->>'id', to_jsonb(m)->>'version') FROM schema_migration m").Output()
+	cmd := exec.Command(filepath.Join(staged, "fleet-coordinator"), "migrations")
+	cmd.Env = append(os.Environ(), "FLEET_MIGRATION_BACKUP=1", "FLEET_APPLIED_MIGRATIONS="+string(applied))
+	out, err := cmd.Output()
 	if err != nil {
 		return backupFull, err
 	}

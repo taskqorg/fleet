@@ -68,9 +68,11 @@ func run(args []string) error {
 	case len(args) == 4 && args[0] == "backup-report":
 		return writeBackupReport(args[1], args[2], args[3])
 	case len(args) == 3 && args[0] == "record-backup-proof":
-		return changeBackupProof(args[1], args[2])
+		return changeBackupProof(args[1], args[2], false)
 	case len(args) == 2 && args[0] == "revoke-backup-proof":
-		return changeBackupProof(args[1], "")
+		return changeBackupProof(args[1], "", false)
+	case len(args) == 2 && args[0] == "reject-backup-proof":
+		return changeBackupProof(args[1], "", true)
 	}
 	if len(args) != 1 && (len(args) != 3 || args[0] != "install-local") && (len(args) != 5 || args[0] != "stage-candidate") {
 		return errors.New(usage)
@@ -84,6 +86,18 @@ func run(args []string) error {
 	case "install-local":
 		if len(args) != 3 {
 			return errors.New(usage)
+		}
+		pds18 := filepath.Clean(args[2]) == pdsCoordinatorReleases
+		var state State
+		if pds18 {
+			if os.Geteuid() != 0 {
+				return errors.New("PDS18 coordinator installation requires the root updater for the migration backup")
+			}
+			unlock, err := lockManualPDS18Install(&state)
+			if err != nil {
+				return err
+			}
+			defer unlock()
 		}
 		root, err := openReleases(args[2])
 		if err != nil {
@@ -102,8 +116,8 @@ func run(args []string) error {
 		if !verRe.MatchString(ver) {
 			return errors.New("invalid staged release version")
 		}
-		p := &part{r: root, root: args[2], stage: args[2]}
-		if filepath.Clean(args[2]) != pdsCoordinatorReleases {
+		p := &part{r: root, root: args[2], stage: args[2], dump: pds18, st: &state}
+		if !pds18 {
 			if err := u.prepareHarnesses(p, args[1]); err != nil {
 				return err
 			}
@@ -190,6 +204,27 @@ func (u *updater) runExecutor() error {
 	return nil
 }
 
+func lockManualPDS18Install(state *State) (func(), error) {
+	const dir = "/var/lib/fleet-update"
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	unlock, ok, err := lock(filepath.Join(dir, "update.lock"))
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errors.New("another PDS18 update is active")
+	}
+	if err := prepareBackupReportFallback(); err != nil {
+		log.Print("prepare runtime backup reports: ", err)
+	}
+	var previous contract.Pds18StateFile
+	readJSON(filepath.Join(dir, "pds18-state.json"), &previous)
+	*state = previous.Coordinator
+	return unlock, nil
+}
+
 func (u *updater) runPDS18() error {
 	const s, coordRoot, execRoot = "/var/lib/fleet-update", pdsCoordinatorReleases, "/opt/fleet-agent/releases"
 	if err := os.MkdirAll(s, 0o755); err != nil {
@@ -200,6 +235,9 @@ func (u *updater) runPDS18() error {
 		return err
 	}
 	defer unlock()
+	if err := prepareBackupReportFallback(); err != nil {
+		log.Print("prepare runtime backup reports: ", err)
+	}
 	installPostgresBackup()
 	if err := installFleetBackup("/home/fleet"); err != nil {
 		log.Print("refresh fleet-backup script: ", err)

@@ -99,7 +99,7 @@ sampler=$!
 
 previous=
 while IFS= read -r path; do
-    if [[ ${path##*/} < $day && -d $path/garage/fleet && ! -L $path/garage/fleet ]]; then
+    if [[ ${path##*/} < $day && -d $path/garage/fleet && ! -L $path/garage/fleet && ! -e $path/.garage-proof-pending ]]; then
         previous="$path/garage/fleet"
     fi
 done < <(dated_backups)
@@ -139,7 +139,9 @@ if ((${#old_clickhouse[@]} > 0)); then
 fi
 
 stage=garage_sync
-if [[ ! -d $mirror ]]; then
+pending_proof="$dest/.garage-proof-pending"
+if [[ ! -d $mirror || -e $pending_proof ]]; then
+    touch -- "$pending_proof"
     # rclone v1.60 can overwrite local files in place. Move replaced and
     # removed names out of the stage before writing any shared inode.
     mkdir -- "$work/fleet"
@@ -148,6 +150,7 @@ if [[ ! -d $mirror ]]; then
     fi
     rclone sync "$source_bucket" "$work/fleet" --checksum --backup-dir "$work/replaced"
     rm -rf -- "$work/replaced"
+    if [[ -d $mirror ]]; then mv -T -- "$mirror" "$work/rejected"; fi
     mv -T -- "$work/fleet" "$mirror"
 fi
 
@@ -167,8 +170,10 @@ if [[ -f $config/backup-age.env ]]; then
 fi
 
 stage=garage_proof
+touch -- "$pending_proof"
 if proof=$(prove_restore "$mirror" "$previous"); then
     printf '%s\n' "$proof"
+    rm -f -- "$pending_proof"
     "$reporter" backup-report garage-restore ok "$proof"
 else
     printf '%s\n' "$proof"
@@ -185,7 +190,7 @@ kept=()
 expired=()
 for ((i = ${#days[@]} - 1; i >= 0; i--)); do
     path=${days[i]}
-    if [[ -d $path/garage/fleet && ${#kept[@]} -lt 2 ]]; then
+    if [[ -d $path/garage/fleet && ! -e $path/.garage-proof-pending && ${#kept[@]} -lt 2 ]]; then
         kept+=("$path")
     else
         expired+=("$path")

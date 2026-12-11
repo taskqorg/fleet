@@ -67,6 +67,7 @@ func TestMigrationLintStatements(t *testing.T) {
 		{"transactional DDL", "ALTER TABLE x ADD COLUMN y int; CREATE INDEX i ON x(y); REINDEX TABLE x; ANALYZE x;", ""},
 		{"reusable additive migration", "-- fleet: backup-reuse\nALTER TABLE x ADD COLUMN y int;", ""},
 		{"reusable deleting CTE", "-- fleet: backup-reuse\nWITH d AS (DELETE FROM x WHERE id = 1 RETURNING id) SELECT * FROM d;", "a data-deleting migration cannot declare backup-reuse"},
+		{"reusable deleting MERGE", "-- fleet: backup-reuse\nMERGE INTO x USING y ON x.id=y.id WHEN MATCHED THEN DELETE;", "a data-deleting migration cannot declare backup-reuse"},
 		{"reusable drop column", "-- fleet: backup-reuse\nALTER TABLE x DROP COLUMN y;", "a data-deleting migration cannot declare backup-reuse"},
 		{"scoped CTE", "WITH d AS (DELETE FROM x WHERE id = 1 RETURNING id) SELECT * FROM d;", ""},
 		{"literal and comment", "/* COMMIT; */ UPDATE x SET value = $$DELETE FROM x;$$ WHERE id = 1;", ""},
@@ -155,22 +156,4 @@ func migrationLintFinding(node *pg.Node) string {
 		return "replace TRUNCATE with DELETE and an explicit WHERE clause"
 	}
 	return ""
-}
-
-// Direct deletion can be detected statically. Review of the declaration also
-// covers indirect effects such as functions, triggers and cascades.
-func migrationDeletesData(node *pg.Node) bool {
-	switch stmt := node.Node.(type) {
-	case *pg.Node_DeleteStmt, *pg.Node_TruncateStmt:
-		return true
-	case *pg.Node_DropStmt:
-		switch stmt.DropStmt.RemoveType {
-		case pg.ObjectType_OBJECT_TABLE, pg.ObjectType_OBJECT_SCHEMA, pg.ObjectType_OBJECT_MATVIEW,
-			pg.ObjectType_OBJECT_FOREIGN_TABLE:
-			return true
-		}
-	case *pg.Node_AlterTableCmd:
-		return stmt.AlterTableCmd.Subtype == pg.AlterTableType_AT_DropColumn
-	}
-	return false
 }

@@ -272,7 +272,7 @@ The [operations contract](../contracts/fleet-operations.md#pds18-database-backup
 
 * The PDS18 updater installs a 03:30 UTC PostgreSQL timer. The job runs a full LZ4 custom-format dump as `postgres`, with low CPU and idle I/O priority, and publishes a synced private archive at `/backup/fleet/daily/fleet-<YYYYMMDD>.dump`. Rotation follows a successful dump.
 * A separate 05:05 UTC timer restores the newest nightly archive and the newest full pre-deploy archive if it is still within 24 hours. The drill runs in an isolated PostgreSQL instance over a private socket. It records archive size, restored table count, and row counts for `schema_migration`, `task`, and `execution`. The proof identifies the exact archive verified. An old one-time marker cannot qualify an archive.
-* The PDS18 jobs spool completed backup and proof outcomes for the coordinator. Fleet records them under `backup:pds18` in the audit log and opens a Problem for a failed run or proof. A later successful result of the same kind clears the failure. The nightly freshness Problem remains separate.
+* The PDS18 jobs spool completed backup and proof outcomes for the coordinator. If the backup volume cannot record an outcome, the job uses a runtime spool independent of that volume. Fleet records outcomes under `backup:pds18` in the audit log and opens a Problem for a failed run or proof. A later successful result of the same kind clears the failure. The nightly freshness Problem remains separate.
 * Production restore stays a runbook step with the coordinator stopped.
 
 ### System screen

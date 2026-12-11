@@ -8,7 +8,7 @@ as_fleet() { runuser -u fleet -- "$@"; }
 day=$(date -u +%Y%m%d)
 name=fleet-$day.dump
 as_fleet mkdir -m 0700 -p -- "$root/daily"
-if as_fleet test -s "$root/daily/$name"; then
+if as_fleet test -s "$root/daily/$name" && ! as_fleet test -e "$root/.proofs/$name.rejected"; then
     printf 'archive=daily/%s bytes=%s same_day=true\n' "$name" "$(as_fleet stat -c %s -- "$root/daily/$name")"
 else
     # Timestamp the recovery point at the start of the dump.
@@ -20,6 +20,7 @@ else
     as_fleet test -s "$tmp"
     as_fleet touch -d "@$started" -- "$tmp"
     as_fleet mv -T -- "$tmp" "$root/daily/$name"
+    as_fleet rm -f -- "$root/.proofs/$name.rejected"
     as_fleet sync -f "$root/daily"
     printf 'archive=daily/%s bytes=%s\n' "$name" "$(as_fleet stat -c %s -- "$root/daily/$name")"
 fi
@@ -37,7 +38,7 @@ as_fleet /bin/bash -euo pipefail -c '
         free_before=$(df --output=avail -B1 -- "$root" | tail -1)
         rm -f -- "${expired[@]}"
         for path in "${expired[@]}"; do
-            if [[ $path == "$root"/daily/* ]]; then rm -f -- "$root/.proofs/${path##*/}"; fi
+            if [[ $path == "$root"/daily/* ]]; then rm -f -- "$root/.proofs/${path##*/}" "$root/.proofs/${path##*/}.rejected"; fi
         done
         free_after=$(df --output=avail -B1 -- "$root" | tail -1)
         printf "pruned_archives=%s free_before_bytes=%s free_after_bytes=%s\n" "${#expired[@]}" "$free_before" "$free_after"

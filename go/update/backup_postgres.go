@@ -25,6 +25,12 @@ const (
 )
 
 func installPostgresBackup() {
+	const runtimeSpool = "/etc/tmpfiles.d/fleet-backup-reports.conf"
+	loadTrigger(&trigger{
+		file: runtimeSpool,
+		body: []byte("d " + backupReportFallback + " 0700 fleet - -\n"),
+		load: []step{{argv: []string{"systemd-tmpfiles", "--create", runtimeSpool}}},
+	})
 	installBackupTimer(postgresDumpUnit, "Fleet nightly PostgreSQL dump", "backup-postgres", "03:30:00", "postgresql.service", true)
 	installBackupTimer("fleet-postgres-restore", "Fleet PostgreSQL restore proof", "prove-postgres", "05:05:00", postgresDumpUnit+".service", false)
 }
@@ -131,6 +137,9 @@ func newestArchiveIn(root, dir string, now time.Time, verified bool, eligible fu
 				continue
 			}
 			marker := filepath.Join(root, ".proofs", name)
+			if _, err := os.Lstat(marker + ".rejected"); !errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			// Only a small regular file written by the proof runner qualifies.
 			st, err := os.Lstat(marker)
 			if err != nil || !st.Mode().IsRegular() || st.Size() > 128 {
@@ -170,7 +179,9 @@ func reportPostgresProof(kind string, archive postgresArchive, now time.Time) er
 	if err != nil {
 		// A failed recurring proof revokes an earlier qualification of this archive.
 		if archive.path != "" {
-			err = errors.Join(err, asFleetBackup("revoke-backup-proof", filepath.Base(archive.path)))
+			if current, statErr := os.Lstat(archive.path); statErr == nil && os.SameFile(current, archive.info) {
+				err = errors.Join(err, asFleetBackup("reject-backup-proof", filepath.Base(archive.path)))
+			}
 		}
 	}
 	fmt.Println(detail)

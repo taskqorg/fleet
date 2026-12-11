@@ -11,6 +11,14 @@ set -eu
 . "$(dirname "$0")/status.sh"
 releases=${FLEET_RELEASES:-$HOME/releases}
 mkdir -p "$releases"
+releases=$(cd "$releases" && pwd -P)
+fleet_systemctl() {
+  if [ "$releases" = /home/fleet/releases ] && [ "$(id -u)" = 0 ]; then
+    systemctl --user -M fleet@ "$@"
+  else
+    systemctl --user "$@"
+  fi
+}
 activated=no
 if [ "${1:-}" = --rollback ]; then
   target=$(readlink "$releases/previous") || { echo "no previous release" >&2; exit 1; }
@@ -28,7 +36,7 @@ else
   for bin in fleet-coordinator fleet-gateway fleet-executor fleet-update; do
     if [ -x "$partial/$bin" ]; then "$partial/$bin" selftest >/dev/null; fi
   done
-  if [ -f "$partial/config/harness-pins.json" ]; then
+  if [ "$releases" = /home/fleet/releases ] || [ -f "$partial/config/harness-pins.json" ]; then
     "$partial/fleet-update" install-local "$partial" "$releases"
     activated=yes
     rm -rf "$partial"
@@ -48,16 +56,16 @@ if [ "$(uname)" = Darwin ]; then
   launchctl print "$agent" >/dev/null 2>&1 && launchctl kickstart -k "$agent"
 else
   for unit in fleet fleet-gateway fleet-access-guard fleet-executor; do
-    systemctl --user cat "$unit.service" >/dev/null 2>&1 || continue
+    fleet_systemctl cat "$unit.service" >/dev/null 2>&1 || continue
     status working 75 "restarting $unit"
-    systemctl --user restart "$unit.service"
+    fleet_systemctl restart "$unit.service"
   done
-  if systemctl --user cat fleet.service >/dev/null 2>&1; then
+  if fleet_systemctl cat fleet.service >/dev/null 2>&1; then
     status working 90 "waiting for coordinator health"
     i=0; until curl -fsS -m 3 http://127.0.0.1:9470/api/health >/dev/null 2>&1; do
       i=$((i+1)); [ $i -lt 30 ] || { echo "coordinator health check failed" >&2; exit 1; }; sleep 1; done
   fi
-  if systemctl --user is-active --quiet fleet-gateway.socket; then
+  if fleet_systemctl is-active --quiet fleet-gateway.socket; then
     curl -fsS http://127.0.0.1:8742/healthz >/dev/null || { echo "gateway health check failed" >&2; exit 1; }
   fi
 fi
