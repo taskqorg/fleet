@@ -1,0 +1,995 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
+	"fleet/obs"
+
+	"github.com/jackc/pgx/v5"
+)
+
+const (
+	awaitingReviewReplan    = "review replan"
+	reviewReplanSource      = "review-convergence"
+	reviewReplanNarrow      = "Narrow with the replan text"
+	reviewReplanClosePrefix = reviewConvergenceClosePrefix + "replan:"
+)
+
+type reviewReplan struct {
+	TaskID            string                             `json:"taskId"`
+	Refusal           reviewConvergenceRefusal           `json:"refusal"`
+	Change            reviewConvergenceData              `json:"change"`
+	StartedAt         time.Time                          `json:"startedAt"`
+	SessionID         string                             `json:"sessionId,omitempty"`
+	ExecutionID       string                             `json:"executionId,omitempty"`
+	OldText           string                             `json:"oldText"`
+	OldLiveCheck      string                             `json:"oldLiveCheck"`
+	CompleteDiff      bool                               `json:"completeDiff,omitempty"`
+	OldTextArtifact   string                             `json:"oldTextArtifact,omitempty"`
+	Proposal          *contract.TaskReviewReplanProposal `json:"proposal,omitempty"`
+	ProposedText      *string                            `json:"proposedText,omitempty"`
+	ProposedLiveCheck *string                            `json:"proposedLiveCheck,omitempty"`
+	AppliedAt         *time.Time                         `json:"appliedAt,omitempty"`
+	AuditRecorded     bool                               `json:"auditRecorded,omitempty"`
+	EscalationHash    string                             `json:"escalationHash,omitempty"`
+	TimedOut          bool                               `json:"timedOut,omitempty"`
+	Escalated         bool                               `json:"escalated,omitempty"`
+	Finished          bool                               `json:"finished,omitempty"`
+}
+
+func reviewReplanCause(taskID string) string { return "review-nonconvergent:" + taskID }
+
+func reviewReplanLoad(q *Request, taskID string) (db.Problem, reviewReplan, error) {
+	p, err := q.db().TaskReviewReplanProblem(q.ctx(), taskID)
+	if err != nil {
+		return p, reviewReplan{}, err
+	}
+	var r reviewReplan
+	err = json.Unmarshal(p.Data, &r)
+	return p, r, err
+}
+
+func reviewReplanSave(q *Request, p db.Problem, r reviewReplan) error {
+	data, err := problemData(reviewReplanSource, Problem{Cause: p.Cause, Data: r})
+	if err != nil {
+		return err
+	}
+	return q.db().ProblemObserve(q.ctx(), db.ProblemObserveParams{ID: p.ID, Data: data})
+}
+
+// independentReviewIdentity is shared with the publication review gate. A new
+// execution on a forbidden conversation is not independent work.
+func independentReviewIdentity(candidate agentExecution, executionID, sessionID string) bool {
+	return candidate.SessionID != "" && (executionID == "" || candidate.ID != executionID) && candidate.SessionID != sessionID
+}
+
+// Advances the existing task wake. Terminal execution and retirement receipts
+// wake this task as usual, including after coordinator restart.
+func reviewReplanStep(q *Request, t db.Task, now time.Time) (string, time.Time, error) {
+	if reason, err := waitReason(q, t.ID); err != nil || reason != "" {
+		return reason, time.Time{}, err
+	}
+	p, r, err := reviewReplanLoad(q, t.ID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && r.Finished {
+		return reviewReplanBegin(q, t, now, r.Finished)
+	}
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if r.Escalated {
+		return "review replan awaits owner", time.Time{}, nil
+	}
+	if r.Change.ClosePending {
+		return "review replan awaits PR retirement", time.Time{}, nil
+	}
+	if r.Change.CloseError != "" {
+		return "review replan PR retirement blocked", time.Time{}, nil
+	}
+	if r.Change.ClosedAt != "" {
+		return "review replan PR retired", time.Time{}, reviewReplanFresh(q, t, p, &r)
+	}
+	if r.AppliedAt != nil {
+		return "review replan applied", time.Time{}, reviewReplanResume(q, t, p, &r)
+	}
+	e, err := executionMaybe(q, r.ExecutionID)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if e == nil || e.SessionID != r.SessionID {
+		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "Fleet could not verify replan execution ownership.")
+	}
+	deadline := r.StartedAt.Add(recoveryWindow)
+	if !e.terminal() {
+		if now.Before(deadline) {
+			return "", deadline, nil
+		}
+		if !r.TimedOut {
+			r.TimedOut = true
+			if err := reviewReplanSave(q, p, r); err != nil {
+				return "", time.Time{}, err
+			}
+		}
+		return "review replan timed out, awaiting stop", time.Time{}, stopReviewConvergenceWriter(q, e.ID)
+	}
+	switch {
+	case r.TimedOut:
+		return "review replan timed out", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan timed out.")
+	case e.unconfirmed():
+		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan stopped with an unconfirmed result.")
+	case e.State != "succeeded" || e.Report != nil && e.Report.Outcome == "failed":
+		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan failed or timed out.")
+	case r.Proposal == nil:
+		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The replan ended without a task_update.")
+	case r.Proposal.OwnerDecision != nil:
+		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The proposal identifies an owner decision: "+string(*r.Proposal.OwnerDecision)+".")
+	case r.ProposedText != nil && droppedReviewOutcome(r.OldText, *r.ProposedText):
+		return "review replan awaits owner", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The proposal drops an expected-outcome line.")
+	default:
+		return "review replan applied", time.Time{}, reviewReplanApply(q, t, p, &r, "")
+	}
+}
+
+func reviewReplanBegin(q *Request, t db.Task, now time.Time, used bool) (string, time.Time, error) {
+	raw, err := q.db().TaskReviewLatestRefusal(q.ctx(), t.ID)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	var event reviewConvergenceAudit
+	if err := json.Unmarshal(raw, &event); err != nil || event.Replan == nil {
+		return "", time.Time{}, fail(409, "Review replan refusal is unavailable")
+	}
+	ref := *event.Replan
+	if ref.WriterExecutionID != "" {
+		writer, err := executionMaybe(q, ref.WriterExecutionID)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		if writer == nil || !writer.terminal() || writer.unconfirmed() {
+			return "review replan awaits confirmed writer stop", time.Time{}, nil
+		}
+	}
+	if ref.WriterSessionID == "" {
+		last, err := q.db().TaskLastWriterExecution(q.ctx(), t.ID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return "", time.Time{}, err
+		}
+		ref.WriterExecutionID, ref.WriterSessionID = last.ID, deref(last.SessionID)
+	}
+
+	if pending, err := q.db().TaskReviewReplanActiveWork(q.ctx(), &t.ID); err != nil || pending {
+		return "review replan awaits active work", time.Time{}, err
+	}
+	if used {
+		p, r, err := reviewReplanLoad(q, t.ID)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		r.Refusal = ref
+		r.Change = replanChange(t, ref)
+		r.Finished, r.Escalated = false, false
+		id, err := problemRaiseID(q, reviewReplanSource, Problem{
+			Cause: p.Cause, ProjectID: deref(t.ProjectID), Text: "Review did not converge after replan on " + firstString(deref(t.Code), t.ID),
+			Data: r, RefreshText: true,
+		})
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		p, err = problemFind(q, id, "")
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		return "second review convergence trip", time.Time{}, reviewReplanEscalate(q, t, p, &r, "The review did not converge after the one allowed replan.")
+	}
+	check, _ := taskLiveCheck(t)
+	r := reviewReplan{TaskID: t.ID, Refusal: ref, Change: replanChange(t, ref), StartedAt: now, OldText: deref(t.ExpectedOutcome), OldLiveCheck: check}
+	p := Problem{Cause: reviewReplanCause(t.ID), ProjectID: deref(t.ProjectID),
+		Text: "Review did not converge on " + firstString(deref(t.Code), t.ID), Data: r}
+	id, err := problemRaiseID(q, reviewReplanSource, p)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	row, err := problemFind(q, id, "")
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if err := audit(q, "task:"+t.ID, "review-replan-started", nil, id, auditExtra{ProjectID: t.ProjectID}); err != nil {
+		return "", time.Time{}, err
+	}
+	var inputs []string
+	if err := withSavepoint(q, func(q *Request) (err error) {
+		inputs, err = reviewReplanInputs(q, t, &r)
+		return err
+	}); err != nil {
+		r.OldTextArtifact = ""
+		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, row, &r, "The replan inputs could not be retained ("+obs.Classify(err)+").")
+	}
+	if err := withSavepoint(q, func(q *Request) error { return reviewReplanStart(q, t, row, &r, inputs) }); err != nil {
+		r.ExecutionID, r.SessionID = "", ""
+		return "review replan failed", time.Time{}, reviewReplanEscalate(q, t, row, &r, "Fleet could not admit the replan execution ("+obs.Classify(err)+").")
+	}
+	return "", now.Add(recoveryWindow), nil
+}
+
+func replanChange(t db.Task, ref reviewConvergenceRefusal) reviewConvergenceData {
+	return reviewConvergenceData{
+		TaskCode: deref(t.Code), Title: failureTaskTitle(t.Title), FailCount: ref.FailCount,
+		PRProvider: ref.PRProvider, PRHost: ref.PRHost, PRRepo: ref.PRRepo, PRNumber: ref.PRNumber,
+		PRBranch: ref.PRBranch, PRHead: ref.PRHead, PRBaseBranch: ref.PRBaseBranch, PRURL: ref.PRURL,
+		LastPassedHead: ref.LastPassedHead, LastPassedArtifactID: ref.LastPassedArtifactID,
+		WriterSessionID: ref.WriterSessionID, Recommendation: reviewReplanNarrow,
+	}
+}
+
+func reviewReplanStart(q *Request, t db.Task, p db.Problem, r *reviewReplan, ids []string) error {
+	pid := deref(t.ProjectID)
+	writer, err := sessionMaybe(q, r.Refusal.WriterSessionID)
+	if err != nil {
+		return err
+	}
+	if writer == nil {
+		return fail(409, "The stopped writer session is unavailable")
+	}
+	operator, err := resolvePersonLive(q, firstString(writer.DirectedBy, deref(t.DirectedBy)))
+	if err != nil || !mayWriteProject(operator) || !mayAccessProjectID(operator, pid) {
+		return fail(403, "The original writer director no longer has project write access")
+	}
+	r.Change.AuthorizedActorEmail = operator.Email
+	role := "pm"
+	access := contract.SessionAccessRead
+	req := contract.SessionStartRequest{
+		ProjectId: &pid, TaskId: &t.ID, RequestId: ptr("review-replan:" + p.ID),
+		Access: &access, Branch: ptr(false), Attachments: ids,
+		Text: ptr(reviewReplanPrompt(t.ID)),
+	}
+	if profileForRole(projectSettingsOf(q, pid), role) {
+		req.Role = &role
+	} else {
+		req.ProfileId = &role
+	}
+	sub := *q
+	sub.person, sub.body, sub.agent = operator, jsonBytes(req), ""
+	sub.reviewReplanParent = r.Refusal.WriterExecutionID
+	replan, err := sessionStart(&sub, &req)
+	if err != nil {
+		return err
+	}
+	var eid string
+	_ = json.Unmarshal(replan.ExecutionId, &eid)
+	if eid == "" {
+		return fail(409, "Replan did not admit an execution")
+	}
+	candidate := agentExecution{ID: eid, SessionID: replan.SessionId}
+	if !independentReviewIdentity(candidate, r.Refusal.WriterExecutionID, writer.ID) ||
+		!independentReviewIdentity(candidate, writer.CreatedByExecutionID, writer.CreatedBySessionID) {
+		return fail(409, "Replan requires an independent execution")
+	}
+	rounds, err := q.db().TaskReviewRounds(q.ctx(), t.ID)
+	if err != nil {
+		return err
+	}
+	for _, round := range rounds {
+		reviewer, err := executionMaybe(q, round.ExecutionID)
+		if err != nil {
+			return err
+		}
+		if reviewer != nil && !independentReviewIdentity(candidate, reviewer.ID, reviewer.SessionID) {
+			return fail(409, "Replan requires an independent execution")
+		}
+	}
+	r.SessionID, r.ExecutionID = candidate.SessionID, candidate.ID
+	if err := q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Phase: ptr("working")}); err != nil {
+		return err
+	}
+	return reviewReplanSave(q, p, *r)
+}
+
+func reviewReplanPrompt(taskID string) string {
+	return "Replan the same task (" + taskID + ") once using the attached evidence. Read the task text, answered owner decisions, review reports, design documents and exact PR comparison. Identify the wrong level and repeating theme. " +
+		"Submit task_update with expectedOutcome and/or liveCheck and reviewReplan.summary, level and theme. Revise only the core slice, out list, term definitions, acceptance or live checks, or put design-first first. Preserve all other requirements. " +
+		"Set reviewReplan.ownerDecision to expected-outcome, answered-decision or false-premise if one applies; retain the proposed text for the owner. " +
+		"Supply reviewReplan.keepHead only when the complete exact PR diff fits the proposed slice. An unknown diff cannot qualify. " +
+		"Any follow-up uses task_create with held true and dependsOn this task. Do not edit design documents, modify dependencies on the current task, publish, close a PR, answer an owner decision or cancel. End after the proposal."
+}
+
+func reviewReplanInputs(q *Request, t db.Task, r *reviewReplan) ([]string, error) {
+	save := func(name, body string) (string, error) {
+		id, _, err := saveTaskObject(withTx(q), q.app, t.ProjectID, &t.ID, "prod", r.Refusal.WriterExecutionID, name, []byte(body), "text/markdown")
+		return id, err
+	}
+	old, err := save("pre-replan-task.md", r.OldText)
+	if err != nil {
+		return nil, err
+	}
+	r.OldTextArtifact = old
+	ids := []string{old}
+	answers, err := q.db().TaskReviewOwnerAnswers(q.ctx(), db.TaskReviewOwnerAnswersParams{TaskID: t.ID, OwnerEmail: ownerEmail(q)})
+	if err != nil {
+		return nil, err
+	}
+	var evidence strings.Builder
+	fmt.Fprintf(&evidence, "Task: %s\nPR: %s\nLast passed head: %s\nStored live check: %s\nRepeating theme: %s\n", t.Title, firstString(r.Refusal.PRURL, "unknown"),
+		firstString(r.Refusal.LastPassedHead, "unknown"), firstString(r.OldLiveCheck, "none"), firstString(r.Refusal.Theme, "unknown"))
+	for _, a := range answers {
+		fmt.Fprintf(&evidence, "\n%s\n\nAnswer by %s: %s\n", a.Text, a.AnsweredBy, a.Answer)
+	}
+	var citations strings.Builder
+	citations.WriteString(r.OldText)
+	citations.WriteString(evidence.String())
+	rounds, err := q.db().TaskReviewRounds(q.ctx(), t.ID)
+	if err != nil {
+		return nil, err
+	}
+	for i, round := range rounds {
+		report, err := reviewRoundText(q, round, true)
+		if err != nil {
+			return nil, err
+		}
+		citations.WriteByte('\n')
+		citations.WriteString(report)
+		if round.ArtifactStored && round.ArtifactID != "" {
+			if !slices.Contains(ids, round.ArtifactID) {
+				ids = append(ids, round.ArtifactID)
+			}
+		} else if _, verdict, _ := reviewVerdictDetail(report); verdict != "" {
+			id, err := save(fmt.Sprintf("review-round-%d.md", i+1), report)
+			if err != nil {
+				return nil, err
+			}
+			ids = append(ids, id)
+		}
+	}
+	diffstat, designs, complete := reviewReplanForgeEvidence(q, r.Refusal, citations.String())
+	r.CompleteDiff = complete
+	fmt.Fprintf(&evidence, "\nDiffstat against merge base:\n%s\n", diffstat)
+	id, err := save("replan-evidence.md", evidence.String())
+	if err != nil {
+		return nil, err
+	}
+	ids = append(ids, id)
+	if designs != "" {
+		id, err := save("replan-design-documents.md", designs)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+func reviewReplanExecution(q *Request) (db.Problem, reviewReplan, error) {
+	var none db.Problem
+	eid, ok := strings.CutPrefix(q.agent, "execution:")
+	if !ok || eid == "" {
+		return none, reviewReplan{}, nil
+	}
+	e, err := executionMaybe(q, eid)
+	if err == nil && (e == nil || e.TaskID == "") {
+		return none, reviewReplan{}, nil
+	}
+	if err != nil {
+		return none, reviewReplan{}, err
+	}
+	p, r, err := reviewReplanLoad(q, e.TaskID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (r.SessionID == "" || r.SessionID != e.SessionID) {
+		return none, reviewReplan{}, nil
+	}
+	return p, r, err
+}
+
+func reviewReplanOp(q *Request, name string) error {
+	if contract.Operations[name].Read {
+		return nil
+	}
+	if q.tx == nil {
+		return q.app.store.Read(q.ctx(), q, func(q *Request) error {
+			return reviewReplanOp(q, name)
+		})
+	}
+	p, r, err := reviewReplanExecution(q)
+	if err != nil || p.ID == "" {
+		return err
+	}
+	if r.Finished || r.Escalated || q.agent != "execution:"+r.ExecutionID {
+		return fail(403, "This execution no longer owns the review replan")
+	}
+	if !reviewReplanOperation(name) {
+		return fail(403, "The review replan may propose task changes and create Held follow-ups")
+	}
+	return nil
+}
+
+func reviewReplanOperation(name string) bool {
+	if contract.Operations[name].Read {
+		return true
+	}
+	switch name {
+	case "task_update", "task_create", "artifact_save", "worker_done":
+		return true
+	default:
+		return false
+	}
+}
+
+func reviewReplanUpdate(q *Request, t db.Task, r *contract.TaskUpdateRequest, p db.Problem, planning reviewReplan) error {
+	if planning.TaskID != t.ID || r.ReviewReplan == nil || r.Action != nil || r.Title != nil ||
+		r.Priority != nil || r.ResultDestination != nil || r.WaiveDependencyId != nil || r.ReplaceDependencyId != nil || r.VisualImpact != nil {
+		return fail(403, "The replan may only propose outcome text and live-check changes for its task")
+	}
+	if planning.Proposal != nil {
+		return fail(409, "The replan already recorded a proposal")
+	}
+	if r.LiveCheck != nil && registeredLiveCheck(t) != nil {
+		return fail(409, "The live check is bound to a registered installation.")
+	}
+	proposal := r.ReviewReplan
+	if strings.TrimSpace(proposal.Summary) == "" || strings.ContainsAny(proposal.Summary, "\r\n") ||
+		utf8.RuneCountInString(proposal.Summary) > 4000 ||
+		(r.ExpectedOutcome == nil && r.LiveCheck == nil && proposal.OwnerDecision == nil) {
+		return fail(400, "Expected a one-line replan summary and proposed text, live check or owner decision")
+	}
+	for _, value := range []*string{proposal.Level, proposal.Theme} {
+		if value != nil && (strings.ContainsAny(*value, "\r\n") || utf8.RuneCountInString(*value) > 200) {
+			return fail(400, "The level and theme each allow one line of up to 200 Unicode code points")
+		}
+	}
+	for _, value := range []*string{r.ExpectedOutcome, r.LiveCheck} {
+		if value != nil && utf8.RuneCountInString(*value) > 4000 {
+			return fail(400, "Proposed text and live check each allow at most 4,000 Unicode code points")
+		}
+	}
+	if proposal.KeepHead != nil && (!planning.CompleteDiff || !contract.ValidPublishingSHA(*proposal.KeepHead) || *proposal.KeepHead != planning.Refusal.PRHead) {
+		return fail(409, "The retained PR must match the original reviewed head")
+	}
+	planning.Proposal, planning.ProposedText, planning.ProposedLiveCheck = proposal, r.ExpectedOutcome, r.LiveCheck
+	return reviewReplanSave(q, p, planning)
+}
+
+func droppedReviewOutcome(old, next string) bool {
+	amendable := false
+	for line := range strings.SplitSeq(old, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if title, _, headed := strings.Cut(line, ":"); headed && !strings.HasPrefix(line, "- ") {
+			switch strings.ToLower(strings.TrimSpace(strings.TrimLeft(title, "#"))) {
+			case "core slice", "out list", "terms", "term definitions", "acceptance", "acceptance checks", "checklist", "tests", "how to check", "landing", "live check":
+				amendable = true
+			case "expected outcome", "expected outcome (new)", "purpose", "scope", "limits", "keep", "approvals":
+				amendable = false
+			}
+		} else if strings.HasPrefix(line, "#") {
+			title := strings.ToLower(strings.TrimSpace(strings.TrimLeft(line, "#")))
+			switch title {
+			case "core slice", "out list", "terms", "term definitions", "acceptance", "acceptance checks", "checklist", "tests", "how to check", "live check":
+				amendable = true
+			default:
+				amendable = false
+			}
+		}
+		if !amendable && !briefHasLiveCriterion(next, line) {
+			return true
+		}
+	}
+	return false
+}
+
+func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, reason string) error {
+	if r.Escalated {
+		return nil
+	}
+	r.Escalated = true
+	r.EscalationHash = ""
+	if r.ProposedText == nil && r.ProposedLiveCheck == nil {
+		if err := reviewReplanRecord(q, t, r, "Awaiting owner decision. "+reason); err != nil {
+			return err
+		}
+	}
+	rc := &r.Change
+	rc.ReplanProblemID = p.ID
+	text := fmt.Sprintf("Review not converging on %s (%s). %s\n", firstString(deref(t.Code), t.ID), t.Title, reason)
+	if r.Proposal != nil {
+		text += "\nReplan: " + r.Proposal.Summary + "\n"
+	}
+	if r.ProposedText != nil {
+		text += "\nProposed task text:\n" + *r.ProposedText
+	}
+	if r.ProposedLiveCheck != nil {
+		text += "\nProposed live check: " + *r.ProposedLiveCheck
+	}
+	if r.AppliedAt != nil || r.ProposedText == nil && r.ProposedLiveCheck == nil {
+		text += "\nEdit the task with the narrowed text before choosing Narrow."
+		r.EscalationHash = replanTaskScopeHash(t)
+	}
+	if rc.LastPassedHead != "" && rc.LastPassedArtifactID != "" {
+		text += "\n" + reviewConvergencePublishOption(rc.LastPassedHead)
+	}
+	if rc.PRURL != "" {
+		text += "\nPull request: " + rc.PRURL
+	}
+	if href := telegramFleetLink("/results/", r.OldTextArtifact); r.OldTextArtifact != "" && href != "" {
+		text += "\nOriginal task text: " + href
+	}
+	if _, err := createProblemDecision(q, p, questionAsk{
+		Kind: "operator_decision", ProjectID: deref(t.ProjectID), TaskID: t.ID, SessionID: optStr(rc.WriterSessionID),
+		Text: text, Options: jsonBytes(reviewConvergenceOptions(*rc)), AskedBy: ptr("fleet"), DirectToOwner: true,
+		AddressedTo: optStr(ownerEmail(q)), Data: jsonBytes(questionData{ReviewConvergence: rc}),
+	}, ownerEmail(q)); err != nil {
+		return err
+	}
+	return reviewReplanSave(q, p, *r)
+}
+
+func replanTaskScopeHash(t db.Task) string {
+	check, _ := taskLiveCheck(t)
+	return sha256hex(jsonBytes([]string{deref(t.ExpectedOutcome), check}))
+}
+
+func replanCloseRequestID(problemID string, rc reviewConvergenceData) string {
+	binding := jsonBytes([]any{rc.PRProvider, rc.PRHost, rc.PRRepo, rc.PRNumber, rc.PRBranch, rc.PRHead})
+	return reviewReplanClosePrefix + problemID + ":" + sha256hex(binding)
+}
+
+type reviewReplanAudit struct {
+	Task, Theme, Level, Change, OldTextHash, NewTextHash string
+	ProposedTextHash                                     string `json:",omitempty"`
+	RoundCount                                           int
+	ExecutionID                                          string
+	OldTextArtifact                                      string
+	Spend                                                json.RawMessage
+}
+
+func reviewReplanRecord(q *Request, t db.Task, r *reviewReplan, change string) error {
+	if r.AuditRecorded {
+		return nil
+	}
+	spend, err := q.db().TaskReviewReplanSpend(q.ctx(), r.ExecutionID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if len(spend) == 0 {
+		spend = jsonBytes("unknown")
+	}
+	theme, level := reviewReplanDiagnosis(*r)
+	record := reviewReplanAudit{Task: firstString(deref(t.Code), t.ID), Theme: theme, Level: level,
+		Change: change, RoundCount: r.Refusal.RoundCount, OldTextHash: sha256hex([]byte(r.OldText)),
+		NewTextHash: sha256hex([]byte(deref(t.ExpectedOutcome))), ExecutionID: r.ExecutionID,
+		OldTextArtifact: r.OldTextArtifact, Spend: spend}
+	if r.ProposedText != nil && *r.ProposedText != deref(t.ExpectedOutcome) {
+		record.ProposedTextHash = sha256hex([]byte(*r.ProposedText))
+	}
+	if err := audit(q, "task:"+t.ID, "review-replan", nil, record, auditExtra{ProjectID: t.ProjectID}); err != nil {
+		return err
+	}
+	r.AuditRecorded = true
+	return nil
+}
+
+func reviewReplanDiagnosis(r reviewReplan) (theme, level string) {
+	theme, level = r.Refusal.Theme, "unknown"
+	if theme != "" {
+		level = "brief-design"
+	}
+	if r.Proposal != nil {
+		level = firstString(deref(r.Proposal.Level), level)
+		theme = firstString(deref(r.Proposal.Theme), theme)
+	}
+	return
+}
+
+func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, authorizedActor string) error {
+	if r.AppliedAt == nil {
+		check, _ := taskLiveCheck(t)
+		next := db.TaskUpdateFieldsParams{ID: t.ID, ExpectedOutcome: r.ProposedText, LiveCheck: r.ProposedLiveCheck}
+		stale := r.OldText != deref(t.ExpectedOutcome) || check != r.OldLiveCheck
+		if stale && authorizedActor == "" {
+			return reviewReplanEscalate(q, t, p, r, "The task changed while the replan was running.")
+		}
+		if stale {
+			// An operator may resolve the decision by correcting the task first.
+			next.ExpectedOutcome, next.LiveCheck = nil, nil
+			if r.Proposal != nil {
+				r.Proposal.KeepHead = nil
+			}
+		}
+		if next.LiveCheck != nil && registeredLiveCheck(t) != nil {
+			return fail(409, "The live check is bound to a registered installation.")
+		}
+		if next.LiveCheck != nil {
+			next.LiveCheck = ptr(strings.TrimSpace(*next.LiveCheck))
+		}
+		if err := q.db().TaskUpdateFields(q.ctx(), next); err != nil {
+			return err
+		}
+		if next.ExpectedOutcome != nil {
+			t.ExpectedOutcome = next.ExpectedOutcome
+		}
+		r.AppliedAt = ptr(time.Now().UTC())
+		if err := discardFrozenReviewWakes(q, t.ID); err != nil {
+			return err
+		}
+		change := "Scope confirmed by the owner"
+		if r.Proposal != nil {
+			change = r.Proposal.Summary
+		}
+		if err := reviewReplanRecord(q, t, r, change); err != nil {
+			return err
+		}
+	}
+	if authorizedActor != "" {
+		r.Change.AuthorizedActorEmail = authorizedActor
+	}
+	r.Escalated = false
+	if err := reviewReplanSave(q, p, *r); err != nil {
+		return err
+	}
+	return reviewReplanResume(q, t, p, r)
+}
+
+func discardFrozenReviewWakes(q *Request, taskID string) error {
+	rounds, err := q.db().TaskReviewRounds(q.ctx(), taskID)
+	if err != nil {
+		return err
+	}
+	for _, round := range rounds {
+		queued, err := queuedMessages(q, db.QueuedMessagesParams{
+			RequestID: ptr("wake:" + round.ExecutionID), State: ptr("queued"),
+		})
+		if err != nil {
+			return err
+		}
+		for _, message := range queued {
+			if message.Source == "wake" {
+				message.State, message.Error = "cancelled", "review findings superseded by replan"
+				if err := queuedMessagePut(q, &message); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func reviewReplanResume(q *Request, t db.Task, p db.Problem, r *reviewReplan) error {
+	if r.Finished || r.Change.ClosePending {
+		return nil
+	}
+	rc := &r.Change
+	rc.ReplanProblemID = p.ID
+	pr, open, err := liveReviewConvergencePR(q, t.ID, deref(t.ProjectID))
+	if err != nil {
+		return err
+	}
+	if open && !reviewReplanSamePR(pr, *rc) {
+		return reviewReplanNote(q, p, "The pull request changed after the replan. The current branch owner and head need verification before continuing.")
+	}
+	if open && r.Proposal != nil && deref(r.Proposal.KeepHead) == rc.PRHead && rc.PRHead != "" {
+		continued, err := reviewReplanContinue(q, t, p, *rc)
+		if err != nil {
+			return err
+		}
+		if continued == nil {
+			return reviewReplanNote(q, p, "The narrowed pull request is retained. Its branch owner needs an eligible host to resume.")
+		}
+		return reviewReplanFinish(q, p, r)
+	}
+	if open {
+		rc.CloseRequestID = replanCloseRequestID(p.ID, *rc)
+		rc.ClosePending = true
+		if err := reviewReplanSave(q, p, *r); err != nil {
+			return err
+		}
+		var pending bool
+		err := withSavepoint(q, func(q *Request) (err error) {
+			pending, err = queueReviewConvergencePRClose(q, t, p.ID, rc, true,
+				"Closed after review replan; the branch is retained.", rc.AuthorizedActorEmail)
+			return err
+		})
+		if err != nil {
+			rc.ClosePending = false
+			rc.CloseError = "The exact PR retirement could not be admitted (" + obs.Classify(err) + ")."
+			if err := reviewReplanSave(q, p, *r); err != nil {
+				return err
+			}
+			return reviewReplanNote(q, p, rc.CloseError)
+		}
+		if pending {
+			return reviewReplanSave(q, p, *r)
+		}
+		rc.ClosePending = false
+	}
+	return reviewReplanFresh(q, t, p, r)
+}
+
+func reviewReplanSamePR(pr db.TaskLatestPublishedPRRow, rc reviewConvergenceData) bool {
+	return pr.Provider == rc.PRProvider && pr.Host == rc.PRHost && pr.Repo == rc.PRRepo &&
+		pr.Number == rc.PRNumber && pr.Branch == rc.PRBranch && pr.HeadSha == rc.PRHead
+}
+
+func reviewReplanContinue(q *Request, t db.Task, p db.Problem, rc reviewConvergenceData) (*agentExecution, error) {
+	owner, sess, err := publishingCloseOwner(q, deref(t.ProjectID), branchPrefix(rc.PRBranch), rc.PRBranch,
+		contract.RepoRef{Provider: rc.PRProvider, Host: rc.PRHost, Slug: rc.PRRepo})
+	if err != nil {
+		return nil, nil
+	}
+	if sess.TaskID != t.ID || deref(owner.HostID) == "" || !owner.terminal() || owner.unconfirmed() {
+		return nil, nil
+	}
+	s, err := sessionLocked(q, sess.ID)
+	if errors.Is(err, errNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ok, err := taskSessionAuthorized(q, &s)
+	if err != nil || !ok {
+		return nil, err
+	}
+	if active, err := agentActive(q, s.ID); err != nil || active != nil {
+		return nil, err
+	}
+	if s.TaskID != t.ID || s.PendingTransition != nil {
+		return nil, nil
+	}
+	online, err := reviewReplanHostOnline(q, *owner.HostID)
+	if err != nil || !online {
+		return nil, err
+	}
+	text := "Replan applied. Continue on the existing PR at its verified head. Review starts at round 1 using the revised task text.\n\n" + deref(t.ExpectedOutcome)
+	var run *agentExecution
+	err = withSavepoint(q, func(q *Request) error {
+		q.reviewReplanTask = t.ID
+		// Only this turn is bound to the original workspace host.
+		before := s.HostID
+		s.HostID = *owner.HostID
+		if s.PendingHandoffID != "" {
+			handoff, err := handoffGet(q, s.PendingHandoffID)
+			if err != nil {
+				return err
+			}
+			handoff.State = "superseded"
+			if err := handoffPut(q, &handoff); err != nil {
+				return err
+			}
+			s.PendingHandoffID = ""
+		}
+		if err := sessionPut(q, &s); err != nil {
+			return err
+		}
+		request := "review-replan:continue:" + p.ID
+		submitted, err := agentSubmit(q, &contract.MessageSendRequest{
+			SessionId: &s.ID, RequestId: &request, Text: &text,
+		}, "wake")
+		if err != nil {
+			return err
+		}
+		if submitted.execution == nil {
+			return fail(409, "The original writer could not be admitted")
+		}
+		run = submitted.execution
+		saved, err := sessionLocked(q, s.ID)
+		if err != nil {
+			return err
+		}
+		saved.HostID = before
+		return sessionPut(q, &saved)
+	})
+	var refusal *HTTPError
+	if errors.As(err, &refusal) && refusal.Code < 500 {
+		return nil, nil
+	}
+	return run, err
+}
+
+func reviewReplanHostOnline(q *Request, hostID string) (bool, error) {
+	online, err := unscoped(q, func() ([]publishingHostView, error) { return publishingOnlineHosts(q) })
+	return slices.ContainsFunc(online, func(h publishingHostView) bool { return h.id == hostID }), err
+}
+
+func reviewReplanNote(q *Request, p db.Problem, note string) error {
+	return q.db().ProblemUpdate(q.ctx(), db.ProblemUpdateParams{ID: p.ID, Note: &note})
+}
+
+func branchPrefix(branch string) string {
+	at := strings.LastIndexByte(branch, '/')
+	if at < 0 {
+		return ""
+	}
+	return branch[:at]
+}
+
+func reviewReplanFresh(q *Request, t db.Task, p db.Problem, r *reviewReplan) error {
+	r.Change.PRBaseBranch = "main"
+	sub := *q
+	sub.reviewReplanTask = t.ID
+	if err := startFreshReviewConvergenceTurn(&sub, t, p.ID, &r.Change); err != nil {
+		return err
+	}
+	return reviewReplanFinish(q, p, r)
+}
+
+func reviewReplanFinish(q *Request, p db.Problem, r *reviewReplan) error {
+	r.Finished = true
+	if err := reviewReplanSave(q, p, *r); err != nil {
+		return err
+	}
+	// The task entered waiting via the lifecycle reducer, not queued dispatch.
+	t, err := taskLoad(q, r.TaskID)
+	if err != nil {
+		return err
+	}
+	if t.State == db.TaskStateWaiting && deref(t.WaitReason) == awaitingReviewReplan {
+		if reason, err := waitReason(q, t.ID); err != nil {
+			return err
+		} else if reason == "" {
+			if _, err := taskTransition(q, t.ID, "unblocked", ""); err != nil {
+				return err
+			}
+		}
+	}
+	return problemClose(q, p.Cause)
+}
+
+func reviewReplanRetirementAuthorized(q *Request, operator *Person, payload contract.PublishingCommandPayload) (bool, error) {
+	p, err := q.db().TaskReviewReplanByClose(q.ctx(), payload.RequestId)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var r reviewReplan
+	if err := json.Unmarshal(p.Data, &r); err != nil {
+		return false, err
+	}
+	rc := r.Change
+	return r.AppliedAt != nil && rc.ClosePending && deref(p.ProjectID) == payload.ProjectId &&
+		p.Cause == reviewReplanCause(r.TaskID) && mayWriteProject(operator) && mayAccessProjectID(operator, payload.ProjectId) &&
+		rc.AuthorizedActorEmail == operator.Email && isTrue(payload.KeepBranch) && valueOr(payload.Number) == rc.PRNumber &&
+		payload.Provider == rc.PRProvider && payload.Host == rc.PRHost && payload.Repo == rc.PRRepo &&
+		deref(payload.Branch) == rc.PRBranch && deref(payload.ExpectedHeadSha) == rc.PRHead, nil
+}
+
+func answerReviewReplan(q *Request, t db.Task, row db.Question, data questionData, answer, by, continueSid string) (json.RawMessage, error) {
+	p, r, err := reviewReplanLoad(q, t.ID)
+	if err != nil {
+		return nil, err
+	}
+	if p.ID != data.ReviewConvergence.ReplanProblemID || !r.Escalated || deref(p.QuestionID) != row.ID {
+		return nil, fail(409, "The question is no longer the current review replan decision")
+	}
+	if answer == reviewConvergenceCancel && !q.person.Owner {
+		return nil, fail(403, "Cancelling after a replan requires the Fleet owner")
+	}
+	if answer == reviewReplanNarrow && r.EscalationHash != "" && r.EscalationHash == replanTaskScopeHash(t) {
+		return nil, fail(409, "Edit the task with the narrowed text before choosing Narrow.")
+	}
+	moved, err := recordQuestionAnswer(q, row, answer, by)
+	if err != nil || !moved {
+		if err == nil {
+			err = fail(409, "The decision is already answered")
+		}
+		return nil, err
+	}
+	if _, err := taskTransition(q, t.ID, "blocked", awaitingReviewReplan); err != nil {
+		return nil, err
+	}
+	t.WaitReason = ptr(awaitingReviewReplan)
+	if answer == reviewReplanNarrow {
+		r.Finished = false
+		if r.EscalationHash != "" && r.Proposal != nil {
+			r.Proposal.KeepHead = nil
+		}
+		if err := reviewReplanApply(q, t, p, &r, q.person.Email); err != nil {
+			return nil, err
+		}
+	} else if answer == reviewConvergenceCancel {
+		if err := reviewReplanRecord(q, t, &r, "The owner cancelled the task"); err != nil {
+			return nil, err
+		}
+		r.Change.AuthorizedActorEmail = q.person.Email
+		r.Change.AppliedAction = reviewConvergenceCancel
+		r.Escalated = false
+		// Owner cancellation is a recorded scoped answer, even if the proposal
+		// failed and never yielded an applied amendment.
+		if r.AppliedAt == nil {
+			r.AppliedAt = ptr(time.Now().UTC())
+		}
+		if err := reviewReplanCancel(q, t, p, &r); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := reviewReplanRecord(q, t, &r, "The owner selected the last passed head"); err != nil {
+			return nil, err
+		}
+		input := fmt.Sprintf("The owner selected the last passed head %s (review artifact %s). Publish only that exact head through the ordinary exact-head Pass and CI checks.",
+			r.Change.LastPassedHead, r.Change.LastPassedArtifactID)
+		sub := *q
+		sub.reviewReplanTask = t.ID
+		if err := continueReviewConvergenceWriter(&sub, t, row.ID, continueSid, input); err != nil {
+			return nil, err
+		}
+		if err := reviewReplanFinish(q, p, &r); err != nil {
+			return nil, err
+		}
+	}
+	if err := audit(q, "task:"+t.ID, "review-convergence-decision", nil, answer, auditExtra{ProjectID: t.ProjectID, Reason: answer}); err != nil {
+		return nil, err
+	}
+	return questionRecord(q, row.ID)
+}
+
+func reviewReplanCancel(q *Request, t db.Task, p db.Problem, r *reviewReplan) error {
+	r.Change.CloseRequestID = replanCloseRequestID(p.ID, r.Change)
+	r.Change.ClosePending = true
+	if err := reviewReplanSave(q, p, *r); err != nil {
+		return err
+	}
+	pending, err := queueReviewConvergencePRClose(q, t, p.ID, &r.Change, true,
+		"Closed after the owner cancelled the task; the branch is retained.", r.Change.AuthorizedActorEmail)
+	if err != nil {
+		return err
+	}
+	if pending {
+		return reviewReplanSave(q, p, *r)
+	}
+	r.Change.ClosePending = false
+	if err := cancelTask(q, t.ID); err != nil {
+		return err
+	}
+	return reviewReplanFinish(q, p, r)
+}
+
+func reviewReplanRetirementResult(q *Request, requestID, closedAt, reason string) error {
+	p, err := q.db().TaskReviewReplanByClose(q.ctx(), requestID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var r reviewReplan
+	if err := json.Unmarshal(p.Data, &r); err != nil {
+		return err
+	}
+	if !r.Change.ClosePending {
+		return nil
+	}
+	if err := kitLock(q, DISPATCH); err != nil {
+		return err
+	}
+	if err := q.db().TaskLifecycleLock(q.ctx(), r.TaskID); err != nil {
+		return err
+	}
+	t, err := taskLoad(q, r.TaskID)
+	if err != nil {
+		return err
+	}
+	r.Change.ClosePending = false
+	r.Change.ClosedAt, r.Change.CloseError = closedAt, reason
+	if err := reviewReplanSave(q, p, r); err != nil {
+		return err
+	}
+	if reason != "" {
+		return reviewReplanNote(q, p, "Review replan PR retirement is blocked: "+reason)
+	}
+	if !openTask[string(t.State)] {
+		return reviewReplanFinish(q, p, &r)
+	}
+	if r.Change.AppliedAction == reviewConvergenceCancel {
+		if err := cancelTask(q, t.ID); err != nil {
+			return err
+		}
+		return reviewReplanFinish(q, p, &r)
+	}
+	return wakeTask(q, t.ID)
+}

@@ -244,6 +244,40 @@ func buildDailySummary(q *Request, owner *Person, settings contract.PersonSettin
 	if err != nil {
 		return out, err
 	}
+	replans, err := q.db().TaskReviewReplanChanges(q.ctx(), db.TaskReviewReplanChangesParams{
+		WindowStart: bounds.WindowStart, WindowEnd: bounds.WindowEnd,
+	})
+	if err != nil {
+		return out, err
+	}
+	replanTasks := make(map[string]bool)
+	for _, row := range replans {
+		project := deref(row.ProjectID)
+		if slices.Contains(excludedProjects, project) || scoped && !slices.Contains(projects, project) ||
+			project == "" && excludeOutside {
+			continue
+		}
+		var replan reviewReplanAudit
+		if row.PendingTask != "" {
+			var pending reviewReplan
+			if json.Unmarshal(row.Value, &pending) != nil {
+				continue
+			}
+			replan.Task, replan.Change = row.PendingTask, "awaiting owner decision"
+			replan.Theme, replan.Level = reviewReplanDiagnosis(pending)
+		} else if json.Unmarshal(row.Value, &replan) != nil {
+			continue
+		}
+		if replan.Task == "" || replanTasks[replan.Task] {
+			continue
+		}
+		replanTasks[replan.Task] = true
+		stopped = append(stopped, contract.DailySummaryStopped{
+			Title: dailySummaryCleanLine(replan.Task),
+			Reason: dailySummaryCleanLine("Review replan · " + firstString(replan.Theme, "repeated Fail rounds") +
+				" · " + replan.Level + " · " + replan.Change),
+		})
+	}
 	out.LostOrStopped = stopped
 
 	information, err := q.db().DailySummaryInformationCount(q.ctx(), db.DailySummaryInformationCountParams{

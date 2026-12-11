@@ -968,6 +968,8 @@ type dispatchExecution struct {
 	LaunchTriggerID       string               `json:"launchTriggerId,omitempty"`
 	ForkOfNativeSessionID string               `json:"forkOfNativeSessionId,omitempty"`
 	HandoffID             string               `json:"handoffId,omitempty"`
+	ReviewReplan          bool                 `json:"reviewReplan,omitempty"`
+	FreshReviewContext    bool                 `json:"freshReviewContext,omitempty"`
 	NativeResumeOf        string               `json:"nativeResumeOf,omitempty"`
 	BotContext            *botExecutionContext `json:"botContext,omitempty"`
 	rest                  recordRest
@@ -2941,7 +2943,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			if err := restrictFleetDesignStart(p, cfg, host); err != nil {
 				return none, err
 			}
-		} else if !publishes(e) {
+		} else if e.ReviewReplan || !publishes(e) {
 			withoutForge(p.Project)
 		}
 		if liveSession.ReviewHead != "" {
@@ -2959,7 +2961,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	if snapshot != nil {
 		snapSettings = snapshot.Settings
 	}
-	if !design && gitNetworkOf(q, struct {
+	if !design && !e.ReviewReplan && gitNetworkOf(q, struct {
 		AgentConfig     json.RawMessage `json:"agentConfig"`
 		ProjectID       *string         `json:"projectId"`
 		Role            *string         `json:"role"`
@@ -2981,6 +2983,14 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			if toolPerson != nil {
 				p.FleetOperations = rawList(fleetOperationsFor(toolPerson, true))
 			}
+		} else if e.ReviewReplan && toolPerson != nil {
+			opsDirector = toolPerson
+			for _, operation := range fleetOperationsFor(toolPerson, false) {
+				if reviewReplanOperation(operation.Name) {
+					opsList = append(opsList, operation)
+				}
+			}
+			p.FleetOperations = rawList(opsList)
 		} else if prof.FleetOperations && toolPerson != nil {
 			opsDirector, opsList = toolPerson, fleetOperationsFor(toolPerson, false)
 			p.FleetOperations = rawList(opsList)
@@ -3094,7 +3104,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		}
 	}
 	nativeReset := e.NativeResumeOf != ""
-	if d.NativeStale || accountChange || worktreeGone || nativeReset {
+	if d.NativeStale || accountChange || worktreeGone || nativeReset || e.FreshReviewContext {
 		p.NativeSessionId = nil
 	}
 	moved := deref(liveSession.NativeSessionID) != "" && deref(p.NativeSessionId) == ""
@@ -3106,7 +3116,9 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		ProjectID: deref(d.ProjectID), WorkingDirectory: deref(d.WorkingDirectory), WorkspaceKey: deref(d.WorkspaceKey),
 		NativeSessionID: deref(p.NativeSessionId), ForkNativeSessionID: liveSession.ForkNativeSessionID, PendingHandoffID: liveSession.PendingHandoffID,
 		BotID: deref(liveSession.BotID)}
-	if nativeReset {
+	if e.FreshReviewContext {
+		sess.ForkNativeSessionID, sess.PendingHandoffID = "", ""
+	} else if nativeReset {
 		sess.ForkNativeSessionID = ""
 	} else if sess.ForkNativeSessionID != "" && (liveSession.Account != nil || binding != nil) {
 		lineage := agentView[agentForkOf](liveSession.rest["forkOf"])
@@ -3166,7 +3178,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 	// queued request, keeping the earlier request as history.
 	noCodexThread := d.Harness == "codex" && deref(d.Last) != "" && sess.NativeSessionID == ""
 	rolloverRecovery := liveSession.PMRolloverSeq > 0 && deref(liveSession.NativeSessionID) == ""
-	if (moved || noCodexThread || rolloverRecovery || nativeReset) && sess.PendingHandoffID == "" {
+	if !e.FreshReviewContext && (moved || noCodexThread || rolloverRecovery || nativeReset) && sess.PendingHandoffID == "" {
 		turns, err := transcriptRecent(q, sess.ID, sess.ProjectID, e.ID, e.NativeResumeOf)
 		if err != nil {
 			return none, err
@@ -3242,7 +3254,7 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 			return none, errTaskMessagePermission
 		}
 	}
-	if !design && e.PipelineRunID == nil {
+	if !design && !e.ReviewReplan && e.PipelineRunID == nil {
 		minted, err := mintGrantFor(q, mintRun{ExecutionID: &e.ID, DirectedBy: e.DirectedBy, SubscriptionHolder: subscriptionHolder, ProjectID: d.ProjectID,
 			ExperimentID: e.ExperimentID, PipelineRunID: liveSession.PipelineRunID,
 			SessionRole: deref(liveSession.Role), SessionProfile: prof.ID}, granted)
@@ -3258,9 +3270,12 @@ func (a *App) startCommand(q *Request, e *dispatchExecution, host string, bindin
 		}
 	}
 	if opsDirector != nil {
-		gitConns, err := hostGitConnections(q)
-		if err != nil {
-			return none, err
+		var gitConns map[string][]string
+		if !e.ReviewReplan {
+			gitConns, err = hostGitConnections(q)
+			if err != nil {
+				return none, err
+			}
 		}
 		p.Instructions = ptr(strings.TrimSpace(deref(p.Instructions) + "\n\n" + capabilityInstruction(opsDirector, opsList, runConns, gitConns)))
 	} else if cfg != nil && e.PipelineRunID == nil && e.ExperimentID == nil { // pipeline and Lab runs keep their exact instructions
