@@ -736,6 +736,44 @@ func (q *Queries) RunHealthResultNames(ctx context.Context, executionID *string)
 	return items, nil
 }
 
+const runHealthScratchResults = `-- name: RunHealthScratchResults :many
+SELECT name, content_hash FROM artifact
+WHERE execution_id=$1 AND task_id=$2 AND state='stored' AND role='original' AND required
+ AND scope='prod' AND deleted_at IS NULL AND tombstoned_at IS NULL
+ AND content_hash=ANY($3::text[])
+`
+
+type RunHealthScratchResultsParams struct {
+	ExecutionID *string
+	TaskID      *string
+	Hashes      []string
+}
+
+type RunHealthScratchResultsRow struct {
+	Name        string
+	ContentHash string
+}
+
+func (q *Queries) RunHealthScratchResults(ctx context.Context, arg RunHealthScratchResultsParams) ([]RunHealthScratchResultsRow, error) {
+	rows, err := q.db.Query(ctx, runHealthScratchResults, arg.ExecutionID, arg.TaskID, arg.Hashes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RunHealthScratchResultsRow
+	for rows.Next() {
+		var i RunHealthScratchResultsRow
+		if err := rows.Scan(&i.Name, &i.ContentHash); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const runHealthTaskWorker = `-- name: RunHealthTaskWorker :one
 SELECT EXISTS (
  SELECT 1 FROM execution e JOIN session s ON s.id=e.session_id

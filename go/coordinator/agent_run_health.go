@@ -19,6 +19,7 @@ type runHealth struct {
 	Last        *contract.WorktreeObservation `json:"last,omitempty"`
 	Sequence    int64                         `json:"sequence"`
 	EditClaim   bool                          `json:"editClaim,omitempty"`
+	ScratchAdds []string                      `json:"scratchAdds,omitempty"`
 	CommitClaim bool                          `json:"commitClaim,omitempty"`
 	Handoff     bool                          `json:"handoff,omitempty"` // passed on an open handoff
 }
@@ -70,12 +71,13 @@ func (h *runHealth) observe(s *contract.WorktreeObservation, at int64) string {
 		switch {
 		case h.CommitClaim && deref(h.Last.Head) == deref(s.Head):
 			missing = "commit"
-		case h.EditClaim && change != "edit" && change != "commit":
+		case (h.EditClaim || len(h.ScratchAdds) > 0) && change != "edit" && change != "commit":
 			missing = "edit"
 		}
 	}
 	h.Last = s
 	h.EditClaim, h.CommitClaim = false, false
+	h.ScratchAdds = nil
 	return missing
 }
 
@@ -97,7 +99,7 @@ var gitCommitCommand = regexp.MustCompile(`\bgit(?:[ \t]+-C[ \t]+[^ \t]+)?[ \t]+
 
 var gitCommitReport = regexp.MustCompile(`(?m)^\[[^\r\n\]]+ [0-9a-f]{7,64}\] [^\r\n]+`)
 
-func workClaims(e db.Execution, data rawObject) (edit, commit bool) {
+func workClaims(e db.Execution, data rawObject) (edit, commit bool, scratchAdds []string) {
 	var blocks []gapBlock
 	_ = json.Unmarshal(data.object("fleetNormalized")["blocks"], &blocks)
 	for _, b := range blocks {
@@ -106,29 +108,54 @@ func workClaims(e db.Execution, data rawObject) (edit, commit bool) {
 		}
 		switch b.Name {
 		case "fileChange", "file_change":
-			edit = edit || deref(e.ProjectID) != "fleet" || !fleetWorkingPaperChanges(e, b.Input)
+			var changes []nativeFileChange
+			if json.Unmarshal(b.Input, &changes) != nil || len(changes) == 0 {
+				edit = true
+				continue
+			}
+			if deref(e.ProjectID) == "fleet" && fleetWorkingPaperChanges(e, changes) {
+				continue
+			}
+			for _, change := range changes {
+				if change.isRunScratchAdd(e.ID) {
+					// Codex reports the full contents of a newly added file.
+					scratchAdds = append(scratchAdds, sha256Text(change.Diff))
+				} else {
+					edit = true
+				}
+			}
 		case "Edit", "MultiEdit", "Write", "apply_patch", "write_to_file", "replace_file_content", "multi_replace_file_content":
 			edit = true
 		case "commandExecution", "command_execution", "Bash", "bash", "shell", "run_shell_command", "exec_command", "local_shell":
 			commit = commit || (gitCommitCommand.MatchString(outputText(b.Input)) && gitCommitReport.MatchString(outputText(b.Output)))
 		}
 	}
-	return edit, commit
+	return edit, commit, scratchAdds
+}
+
+type nativeFileChange struct {
+	Path string `json:"path"`
+	Diff string `json:"diff"`
+	Kind struct {
+		Type     string          `json:"type"`
+		MovePath json.RawMessage `json:"move_path"`
+	} `json:"kind"`
+}
+
+func (change nativeFileChange) isRunScratchAdd(executionID string) bool {
+	if executionID == "" || change.Kind.Type != "add" || len(change.Kind.MovePath) != 0 || change.Diff == "" ||
+		!path.IsAbs(change.Path) || path.Clean(change.Path) != change.Path {
+		return false
+	}
+	// The executor creates TMPDIR at <data>/run-tmp/<execution>. A
+	// lookalike path inside a sampled worktree still carries an edit claim.
+	prefix, name, ok := strings.Cut(change.Path, "/run-tmp/"+executionID+"/")
+	return ok && name != "" && !strings.Contains(prefix+"/", "/worktree/")
 }
 
 // Fleet reserves the worktree's .egm directory for ignored working papers.
 // A move can affect the sampled worktree at either endpoint.
-func fleetWorkingPaperChanges(e db.Execution, input json.RawMessage) bool {
-	var changes []struct {
-		Path string `json:"path"`
-		Kind struct {
-			Type     string          `json:"type"`
-			MovePath json.RawMessage `json:"move_path"`
-		} `json:"kind"`
-	}
-	if json.Unmarshal(input, &changes) != nil || len(changes) == 0 {
-		return false
-	}
+func fleetWorkingPaperChanges(e db.Execution, changes []nativeFileChange) bool {
 	session := deref(e.SessionID)
 	workspace := session
 	if key := rawObject(recOf(json.RawMessage(e.Data))).object("dispatch").text("workspaceKey"); key != "" {
@@ -200,11 +227,12 @@ func ingestRunHealth(q *Request, e db.Execution, batch []preparedEvent) error {
 			}
 		}
 		if s == nil {
-			edit, commit := workClaims(e, d)
-			if !edit && !commit {
+			edit, commit, scratchAdds := workClaims(e, d)
+			if !edit && !commit && len(scratchAdds) == 0 {
 				continue
 			}
 			h.EditClaim, h.CommitClaim = h.EditClaim || edit, h.CommitClaim || commit
+			h.ScratchAdds = append(h.ScratchAdds, scratchAdds...)
 		} else {
 			if s.Phase == "start" && h.Start != nil {
 				continue
@@ -213,9 +241,21 @@ func ingestRunHealth(q *Request, e db.Execution, batch []preparedEvent) error {
 			if !ok || at <= 0 {
 				at = nowMs()
 			}
+			editClaim, scratchAdds := h.EditClaim, h.ScratchAdds
 			if missing := h.observe(s, at); missing != "" && !executionEnds(string(e.State)) {
-				if err := raiseRunGap(q, e, "unobserved-"+missing, "Work reported but no "+missing+" observed", "The executor sampled the worktree at the turn boundary."); err != nil {
-					return err
+				if missing == "edit" && !editClaim {
+					retained, err := runScratchAddsRetained(q, e, scratchAdds)
+					if err != nil {
+						return err
+					}
+					if retained {
+						missing = ""
+					}
+				}
+				if missing != "" {
+					if err := raiseRunGap(q, e, "unobserved-"+missing, "Work reported but no "+missing+" observed", "The executor sampled the worktree at the turn boundary."); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -241,6 +281,30 @@ func runResultArtifact(name string) bool {
 		}
 	}
 	return !diagnosticFile(name)
+}
+
+func runScratchAddsRetained(q *Request, e db.Execution, hashes []string) (bool, error) {
+	if e.TaskID == nil {
+		return false, nil
+	}
+	rows, err := q.db().RunHealthScratchResults(q.ctx(), db.RunHealthScratchResultsParams{
+		ExecutionID: &e.ID, TaskID: e.TaskID, Hashes: hashes,
+	})
+	if err != nil {
+		return false, err
+	}
+	retained := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		if runResultArtifact(row.Name) {
+			retained[row.ContentHash] = true
+		}
+	}
+	for _, hash := range hashes {
+		if !retained[hash] {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // The native process receipt establishes exit, while this gate establishes

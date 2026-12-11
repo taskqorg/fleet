@@ -130,6 +130,12 @@ SELECT EXISTS (
 SELECT name FROM artifact WHERE execution_id=$1 AND state='stored' AND role='original'
  AND scope='prod' AND deleted_at IS NULL AND tombstoned_at IS NULL;
 
+-- name: RunHealthScratchResults :many
+SELECT name, content_hash FROM artifact
+WHERE execution_id=$1 AND task_id=$2 AND state='stored' AND role='original' AND required
+ AND scope='prod' AND deleted_at IS NULL AND tombstoned_at IS NULL
+ AND content_hash=ANY(sqlc.arg(hashes)::text[]);
+
 -- name: RunHealthOpenHandoff :one
 -- Work handed off and still active: delegations and conversations started by this run or by an earlier run of the
 -- same task conversation. A run held by a defect-class placement cause is not active work (same rule as
