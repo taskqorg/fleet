@@ -21,7 +21,7 @@ func seedReviewRound(t *testing.T, e *testCoordEnv, taskID, writerSessionID, wri
 	}
 	payload := jsonBytes(doc{
 		"access": "read", "branch": false, "role": "reviewer", "preset": "review",
-		"reviewHead": head,
+		"reviewHead": head, "agentConfig": doc{"id": claudeReviewProfile},
 	})
 	lifecycleSQL(t, e, `INSERT INTO session(id, project_id, task_id, payload, created_by_session_id, created_by_execution_id, created_at)
 		VALUES ($1, 'fleet', $2, $3::jsonb, NULLIF($4, ''), NULLIF($5, ''), $6)`,
@@ -360,7 +360,7 @@ func TestReviewConvergenceUsedPassResetsCount(t *testing.T) {
 	}
 }
 
-func seedLegacyConvergenceQuestion(t *testing.T, e *testCoordEnv, taskID, writerSessionID string) {
+func seedLegacyConvergenceQuestion(t *testing.T, e *testCoordEnv, taskID, writerSessionID, savedPassArtifact string) {
 	t.Helper()
 	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL, DISPATCH}, func(q *Request) error {
 		task, err := taskLoad(q, taskID)
@@ -372,6 +372,7 @@ func seedLegacyConvergenceQuestion(t *testing.T, e *testCoordEnv, taskID, writer
 			t.Fatalf("legacy fixture requires 3 Fail rounds: %+v %v", ref, err)
 		}
 		rc := replanChange(task, *ref)
+		rc.LastPassedArtifactID = savedPassArtifact
 		rc.Recommendation = reviewConvergenceNarrowScope
 		for _, r := range ref.LastThree {
 			rc.LastFailRounds = append(rc.LastFailRounds, reviewConvergenceReportSlot{ExecutionID: r.ExecutionID, ArtifactID: r.ArtifactID})
@@ -402,15 +403,16 @@ func TestReviewConvergenceAnswersEndToEnd(t *testing.T) {
 		// Mark writer execution succeeded so continuation can start cleanly when testing 3 more rounds / publish passed head.
 		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', ended_at=now() WHERE id=$1`, writerExecID)
 		base := time.Now().UTC().Add(-15 * time.Minute)
+		var savedPassArtifact string
 		if withPass {
 			passHead = "abcdef1234567890abcdef1234567890abcdef12"
-			seedReviewRound(t, e, taskID, writerSessionID, writerExecID, passHead, reviewPass, "Clean pass", base, true)
+			_, savedPassArtifact = seedReviewRound(t, e, taskID, writerSessionID, writerExecID, passHead, reviewPass, "Clean pass", base, true)
 		}
 		for i := range 3 {
 			seedReviewRound(t, e, taskID, writerSessionID, writerExecID,
 				strings.Repeat(string(rune('a'+i)), 40), reviewFail, "Still failing", base.Add(time.Duration(i+1)*time.Minute), true)
 		}
-		seedLegacyConvergenceQuestion(t, e, taskID, writerSessionID)
+		seedLegacyConvergenceQuestion(t, e, taskID, writerSessionID, savedPassArtifact)
 		code, _ := e.callJSON(t, "POST", "/api/ops/session_start", doc{
 			"projectId": "fleet", "taskId": taskID, "role": "reviewer", "access": "read", "branch": false, "requestId": newID(),
 			"callerSessionId": writerSessionID, "callerExecutionId": writerExecID,
@@ -728,7 +730,7 @@ func TestReviewConvergenceRound3Fixes(t *testing.T) {
 			subjExec, strings.Repeat("3", 40))
 
 		// Trigger escalation.
-		seedLegacyConvergenceQuestion(t, e, taskID, writerSessionID)
+		seedLegacyConvergenceQuestion(t, e, taskID, writerSessionID, "")
 		code, _ := e.callJSON(t, "POST", "/api/ops/session_start", doc{
 			"projectId": "fleet", "taskId": taskID, "role": "reviewer", "access": "read", "branch": false, "requestId": newID(),
 		}, h)
@@ -874,7 +876,7 @@ func TestReviewConvergenceRound3Fixes(t *testing.T) {
 		for i := 1; i <= 3; i++ {
 			seedReviewRound(t, e, taskID, writerSessionID, "", strings.Repeat(fmt.Sprintf("%d", i), 40), reviewFail, fmt.Sprintf("Fail %d", i), now.Add(time.Duration(i-4)*time.Minute), true)
 		}
-		seedLegacyConvergenceQuestion(t, e, taskID, writerSessionID)
+		seedLegacyConvergenceQuestion(t, e, taskID, writerSessionID, "")
 		code, _ := e.callJSON(t, "POST", "/api/ops/session_start", doc{
 			"projectId": "fleet", "taskId": taskID, "role": "reviewer", "access": "read", "branch": false, "requestId": newID(),
 		}, h)
@@ -929,7 +931,7 @@ func TestReviewConvergenceRound3Fixes(t *testing.T) {
 		for i := 1; i <= 3; i++ {
 			seedReviewRound(t, e, taskID, writerSessionID, "", strings.Repeat(fmt.Sprintf("%d", i), 40), reviewFail, fmt.Sprintf("Fail %d", i), now.Add(time.Duration(i-4)*time.Minute), true)
 		}
-		seedLegacyConvergenceQuestion(t, e, taskID, writerSessionID)
+		seedLegacyConvergenceQuestion(t, e, taskID, writerSessionID, "")
 		code, _ := e.callJSON(t, "POST", "/api/ops/session_start", doc{
 			"projectId": "fleet", "taskId": taskID, "role": "reviewer", "access": "read", "branch": false, "requestId": newID(),
 		}, h)
@@ -977,7 +979,7 @@ func TestReviewConvergenceRound3Fixes(t *testing.T) {
 		for i := 1; i <= 3; i++ {
 			seedReviewRound(t, e, taskID, writerSessionID, "", strings.Repeat(fmt.Sprintf("%d", i), 40), reviewFail, fmt.Sprintf("Fail %d", i), now.Add(time.Duration(i-4)*time.Minute), true)
 		}
-		seedLegacyConvergenceQuestion(t, e, taskID, writerSessionID)
+		seedLegacyConvergenceQuestion(t, e, taskID, writerSessionID, "")
 		code, _ := e.callJSON(t, "POST", "/api/ops/session_start", doc{
 			"projectId": "fleet", "taskId": taskID, "role": "reviewer", "access": "read", "branch": false, "requestId": newID(),
 		}, h)
