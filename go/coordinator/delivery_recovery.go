@@ -370,22 +370,20 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return problem(deliveryHeld, "The task is Held")
 	}
 	ownsBranch := latest.Kind == db.ExecutionKindAgentRun && deref(latest.SessionID) == deref(w.SessionID) && !designStageExecution(latest)
-	if number := workerNumber(w.Number); !ownsBranch && !target.latestChange && number > 0 {
+	if target.latestChange {
+		// Clear the obsolete card before checking pending decisions, even if the
+		// older change could not reach admission on its own poll.
+		if err := retireSupersededCustodyProblem(q, t, target); err != nil {
+			return err
+		}
+	} else if number := workerNumber(w.Number); !ownsBranch && number > 0 && (!o.closed || readErr != nil) {
 		// Recheck the same retained publishing evidence that already fences Cancel at answer time.
-		newer, err := q.db().DeliveryTaskNewerChange(q.ctx(), db.DeliveryTaskNewerChangeParams{
-			Repo: target.ref.Slug, ProjectID: deref(t.ProjectID), TaskID: id,
-			Provider: target.ref.Provider, Host: target.ref.Host, Number: number,
-		})
+		newer, err := deliveryRecoveryHasNewerChange(q, t, target.ref, number)
 		if err != nil {
 			return err
 		}
 		if newer {
-			if err := retireSupersededCustodyProblem(q, t, target.key()); err != nil {
-				return err
-			}
-			if !o.closed || readErr != nil {
-				return skip("change-superseded")
-			}
+			return skip("change-superseded")
 		}
 	}
 	freshObserved := readErr == nil && !retainedUnread && o.head != "" && (o.readAt.IsZero() || latest.EndedAt == nil || !o.readAt.Before(*latest.EndedAt))
@@ -792,7 +790,13 @@ func isDeliveryCancelDecision(row db.Question, d workStallDecision) bool {
 		d.ProblemID != "" && d.Escalation == "authority" && slices.Equal(d.Actions, []string{closedActionCancel})
 }
 
-func retireSupersededCustodyProblem(q *Request, t db.Task, change string) error {
+func deliveryRecoveryHasNewerChange(q *Request, t db.Task, ref contract.RepoRef, number int64) (bool, error) {
+	return q.db().DeliveryTaskNewerChange(q.ctx(), db.DeliveryTaskNewerChangeParams{
+		Repo: ref.Slug, ProjectID: deref(t.ProjectID), TaskID: t.ID, Provider: ref.Provider, Host: ref.Host, Number: number,
+	})
+}
+
+func retireSupersededCustodyProblem(q *Request, t db.Task, target deliveryRecoveryTarget) error {
 	p, err := q.db().ProblemOpenGet(q.ctx(), taskRecoveryCause(t.ID, deliveryRecoveryCause))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -807,8 +811,18 @@ func retireSupersededCustodyProblem(q *Request, t db.Task, change string) error 
 		Code   deliveryRecoveryCode `json:"code"`
 		Change string               `json:"change"`
 	}
-	if json.Unmarshal(p.Data, &evidence) != nil || evidence.Code != deliveryCustody || evidence.Change != change {
+	if json.Unmarshal(p.Data, &evidence) != nil || evidence.Code != deliveryCustody {
 		return nil
+	}
+	repository, numberText, _ := strings.Cut(evidence.Change, "#")
+	targetRepository, _, _ := strings.Cut(target.key(), "#")
+	number := workerNumber(numberText)
+	if repository != targetRepository || number <= 0 || number >= workerNumber(target.worker.Number) {
+		return nil
+	}
+	newer, err := deliveryRecoveryHasNewerChange(q, t, target.ref, number)
+	if err != nil || !newer {
+		return err
 	}
 	row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
 	if errors.Is(err, pgx.ErrNoRows) {
