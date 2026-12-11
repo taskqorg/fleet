@@ -205,6 +205,9 @@ func everyWake(ctx context.Context, name string, d time.Duration, wake <-chan st
 	if d <= 0 && wake == nil {
 		return
 	}
+	if name != "" {
+		ctx = withDBPoolOperation(ctx, "pass."+name)
+	}
 	bg := backgroundTracker(ctx)
 	if !bg.tryAdd() {
 		return

@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -32,9 +34,24 @@ type dbPoolTracer struct {
 	name      string
 	timeout   time.Duration
 	lastAlert atomic.Pointer[time.Time]
+
+	mu      sync.Mutex
+	holders map[*pgx.Conn]dbPoolHolder
 }
 
 type dbCheckoutKey struct{}
+
+type dbPoolOperationKey struct{}
+
+// Only registered operations, matched route patterns and named passes supply labels.
+func withDBPoolOperation(ctx context.Context, operation string) context.Context {
+	return context.WithValue(ctx, dbPoolOperationKey{}, operation)
+}
+
+type dbPoolHolder struct {
+	operation string
+	acquired  time.Time
+}
 
 type dbCheckout struct {
 	started time.Time
@@ -57,6 +74,19 @@ func (t *dbPoolTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _
 func (t *dbPoolTracer) TraceAcquireEnd(ctx context.Context, pool *pgxpool.Pool, data pgxpool.TraceAcquireEndData) {
 	checkout := ctx.Value(dbCheckoutKey{}).(dbCheckout)
 	defer checkout.cancel()
+	if t.name == "read" && data.Err == nil && data.Conn != nil {
+		operation, _ := ctx.Value(dbPoolOperationKey{}).(string)
+		if operation == "" {
+			operation = "unknown"
+		}
+		holder := dbPoolHolder{operation: operation, acquired: time.Now()}
+		t.mu.Lock()
+		if t.holders == nil {
+			t.holders = make(map[*pgx.Conn]dbPoolHolder)
+		}
+		t.holders[data.Conn] = holder
+		t.mu.Unlock()
+	}
 	if !errors.Is(data.Err, context.DeadlineExceeded) || context.Cause(ctx) != errDBAcquireTimeout {
 		return
 	}
@@ -68,11 +98,40 @@ func (t *dbPoolTracer) TraceAcquireEnd(ctx context.Context, pool *pgxpool.Pool, 
 	span.Set("fleet.pool", t.name)
 	slots := strconv.Itoa(int(stats.MaxConns()))
 	span.Set("fleet.pool.slots", slots)
+	if t.name == "read" {
+		t.recordHolders(span)
+	}
 	span.End(errDBPoolExhausted)
 
 	now := time.Now()
 	last := t.lastAlert.Load()
 	if (last == nil || now.Sub(*last) >= time.Minute) && t.lastAlert.CompareAndSwap(last, &now) {
 		errtrack.Capture(errDBPoolExhausted, map[string]string{"pool": t.name, "slots": slots})
+	}
+}
+
+func (t *dbPoolTracer) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseData) {
+	if t.name == "read" {
+		t.mu.Lock()
+		delete(t.holders, data.Conn)
+		t.mu.Unlock()
+	}
+}
+
+func (t *dbPoolTracer) recordHolders(span *obs.Span) {
+	t.mu.Lock()
+	now := time.Now()
+	holders := make([]dbPoolHolder, 0, len(t.holders))
+	for _, holder := range t.holders {
+		holders = append(holders, holder)
+	}
+	t.mu.Unlock()
+
+	slices.SortFunc(holders, func(a, b dbPoolHolder) int { return a.acquired.Compare(b.acquired) })
+	span.Set("fleet.pool.holder_count", strconv.Itoa(len(holders)))
+	for i, holder := range holders {
+		key := "fleet.pool.holder." + strconv.Itoa(i)
+		span.Set(key+".operation", holder.operation)
+		span.Set(key+".age_ms", strconv.FormatInt(now.Sub(holder.acquired).Milliseconds(), 10))
 	}
 }
