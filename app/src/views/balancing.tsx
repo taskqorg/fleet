@@ -31,6 +31,15 @@ export function Balancing() {
     };
   };
   let receipt: string | undefined;
+  const [readbackError, setReadbackError] = createSignal(false);
+  async function refreshAfterWrite() {
+    try {
+      await read.refresh();
+      setReadbackError(false);
+    } catch {
+      setReadbackError(true);
+    }
+  }
   const mutate = (change: Change, dryRun: boolean) => op('balance_set', {
     item: { kind: { accounts: 'subscription', computers: 'host', agents: 'harness' }[change.kind] as BalanceSetRequest['item']['kind'], id: change.id },
     field: change.kind === 'agents' ? 'preference' : 'intake',
@@ -39,15 +48,19 @@ export function Balancing() {
   });
   return <>
     <Show when={hasWorkOrigin()}><WorkReturn parent="/system" close={false} /></Show>
-    <Show when={read.error}>{error => <ErrorBanner text={error()} onRetry={read.reload} />}</Show>
+    <Show when={readbackError()} fallback={
+      <Show when={read.error}>{error => <ErrorBanner text={error()} onRetry={read.reload} />}</Show>
+    }>
+      <ErrorBanner text="The change was saved. Refresh Balancing to see the latest value." onRetry={refreshAfterWrite} />
+    </Show>
     <Show when={overview() != null} fallback={<Skeleton rows={5} />}>
       <BalancingStageOne data={overview()!} window={window()} setWindow={setWindow} clock={read.data?.serverNow ?? clock}
         preview={async c => {
           const r = await mutate(c, true);
           return r.preview.length ? 'The queued runs would be evaluated with this setting. Running work stays assigned.' : 'No queued runs would move. Running work stays assigned.';
         }}
-        apply={async c => { receipt = (await mutate(c, false)).changeId ?? undefined; await read.refresh(); }}
-        undo={async () => { if (receipt) await op('balance_undo', { change: receipt }); receipt = undefined; await read.refresh(); }}
+        apply={async c => { receipt = (await mutate(c, false)).changeId ?? undefined; await refreshAfterWrite(); }}
+        undo={async () => { if (receipt) await op('balance_undo', { change: receipt }); receipt = undefined; await refreshAfterWrite(); }}
         openSpend={opener => go('/system/spend', { retainSource: true, opener })} />
     </Show>
   </>;

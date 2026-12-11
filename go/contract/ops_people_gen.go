@@ -981,22 +981,23 @@ func (v *BalanceUsage) Validate() error {
 }
 
 type BalanceViewReply struct {
-	AllocationComplete *bool                 `json:"allocationComplete,omitempty"`
-	Budgets            []Budget              `json:"budgets"`
-	CanEditProject     *bool                 `json:"canEditProject,omitempty"`
-	Hosts              []BalanceHost         `json:"hosts"`
-	ModelClasses       []BalanceModelClass   `json:"modelClasses"`
-	ModelClassesReason *string               `json:"modelClassesReason"`
-	PlacementOrder     []string              `json:"placementOrder"`
-	Projects           []BalanceProject      `json:"projects"`
-	Queue              []BalanceQueuedRun    `json:"queue"`
-	RecentPicks        []BalancePick         `json:"recentPicks"`
-	ServerNow          int64                 `json:"serverNow"`
-	Spend              BalanceSpend          `json:"spend"`
-	StageOne           *BalanceStageOne      `json:"stageOne,omitempty"`
-	Subscriptions      []BalanceSubscription `json:"subscriptions"`
-	Suggestions        []BalanceSuggestion   `json:"suggestions"`
-	Window             BalanceWindow         `json:"window"`
+	AllocationComplete *bool                            `json:"allocationComplete,omitempty"`
+	Budgets            []Budget                         `json:"budgets"`
+	CanEditProject     *bool                            `json:"canEditProject,omitempty"`
+	Hosts              []BalanceHost                    `json:"hosts"`
+	ModelClasses       []BalanceModelClass              `json:"modelClasses"`
+	ModelClassesReason *string                          `json:"modelClassesReason"`
+	ModelPreferences   map[string]BalancePreferenceView `json:"modelPreferences,omitempty"`
+	PlacementOrder     []string                         `json:"placementOrder"`
+	Projects           []BalanceProject                 `json:"projects"`
+	Queue              []BalanceQueuedRun               `json:"queue"`
+	RecentPicks        []BalancePick                    `json:"recentPicks"`
+	ServerNow          int64                            `json:"serverNow"`
+	Spend              BalanceSpend                     `json:"spend"`
+	StageOne           *BalanceStageOne                 `json:"stageOne,omitempty"`
+	Subscriptions      []BalanceSubscription            `json:"subscriptions"`
+	Suggestions        []BalanceSuggestion              `json:"suggestions"`
+	Window             BalanceWindow                    `json:"window"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

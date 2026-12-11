@@ -34,7 +34,10 @@ func settingsEmail(q *Request, email *string) (string, error) {
 	if q.person != nil {
 		me = q.person.Email
 	}
-	if me == installationBalanceKey || (email != nil && strings.EqualFold(*email, installationBalanceKey)) || (q.person == nil && q.agent != "") {
+	if me == installationBalanceKey || (email != nil && strings.EqualFold(*email, installationBalanceKey)) {
+		return "", fail(403, "Installation preferences use the balancing operations")
+	}
+	if q.person == nil && q.agent != "" {
 		return "", fail(403, "No authenticated settings holder")
 	}
 	if email == nil || strings.ToLower(*email) == me {

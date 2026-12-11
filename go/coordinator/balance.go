@@ -307,6 +307,13 @@ func balanceView(q *Request, r *contract.BalanceViewRequest) (contract.BalanceVi
 	if err != nil {
 		return out, err
 	}
+	out.ModelPreferences = make(map[string]contract.BalancePreferenceView)
+	for model := range installation.ModelPreferences {
+		out.ModelPreferences[model] = effectivePreferenceView(installation.ModelPreferences[model], settings.ModelPreferences[model], o.now)
+	}
+	for model := range settings.ModelPreferences {
+		out.ModelPreferences[model] = effectivePreferenceView(installation.ModelPreferences[model], settings.ModelPreferences[model], o.now)
+	}
 	out.ModelClasses, out.ModelClassesReason, err = balanceModelClasses(q, installation, settings, queued.classes, o.now)
 	if err != nil {
 		return out, err

@@ -137,6 +137,8 @@ CREATE POLICY access_server_change ON change FOR SELECT TO public USING (((kind 
   WHERE ((g.server_id = change.id) AND fleet_visible(g.project_id))))));
 DROP POLICY IF EXISTS directed_change ON change;
 CREATE POLICY directed_change ON change FOR ALL TO public USING (((project_id IS NULL) AND fleet_own_projectless_session(session_id)));
+DROP POLICY IF EXISTS installation_balance_change ON change;
+CREATE POLICY installation_balance_change ON change FOR SELECT TO public USING (((kind = 'setting-change'::text) AND (setting_target = 'installation:balance'::text)));
 DROP POLICY IF EXISTS project_scope ON change;
 CREATE POLICY project_scope ON change FOR ALL TO public USING ((fleet_visible(project_id) OR (holder = current_setting('fleet.person'::text, true))));
 

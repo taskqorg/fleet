@@ -520,12 +520,27 @@ func TestInstallationBalancePreferenceScopes(t *testing.T) {
 	if code, _ := e.callJSON(t, "POST", "/api/ops/balance_set", request, member); code != 403 {
 		t.Fatalf("preview of installation write by a scoped director returned %d", code)
 	}
+	var cursor contract.ChangesSinceReply
+	e.opInto(t, "changes_since", doc{}, member, &cursor)
+	checkSharedChange := func(receipt string) {
+		t.Helper()
+		var feed contract.ChangesSinceReply
+		e.opInto(t, "changes_since", doc{"cursor": cursor.Cursor}, member, &feed)
+		if !slices.ContainsFunc(feed.Changes, func(change contract.Change) bool {
+			return change.Kind == "setting-change" && change.Id == receipt &&
+				deref(change.SettingTarget) == installationBalanceTarget && slices.Contains(change.Touches, "balance_view")
+		}) {
+			t.Fatalf("scoped director's feed omitted the installation balance change: %+v", feed)
+		}
+		cursor.Cursor = feed.Cursor
+	}
 	delete(request, "dryRun")
 	var shared contract.BalanceSetReply
 	e.opInto(t, "balance_set", request, full, &shared)
 	if shared.ChangeId == nil {
 		t.Fatal("installation write lacks an audit receipt")
 	}
+	checkSharedChange(*shared.ChangeId)
 	if code, _ := e.callJSON(t, "POST", "/api/ops/balance_undo", doc{"change": *shared.ChangeId}, member); code != 404 && code != 403 {
 		t.Fatalf("undo of installation write by a scoped director returned %d", code)
 	}
@@ -560,6 +575,19 @@ func TestInstallationBalancePreferenceScopes(t *testing.T) {
 	}
 	check(owner, "inherited", contract.BalancePreferencePrefer)
 	check(full, "inherited", contract.BalancePreferencePrefer)
+	checkMemberModel := func(source string, value contract.BalancePreference) {
+		t.Helper()
+		var view contract.BalanceViewReply
+		e.opInto(t, "balance_view", doc{}, member, &view)
+		p := view.ModelPreferences["sonnet"]
+		if len(view.ModelClasses) != 0 || p.Value != value || deref(p.Source) != source {
+			t.Fatalf("scoped read must expose %s/%s without the architect definitions: %+v", value, source, p)
+		}
+	}
+	checkMemberModel("inherited", contract.BalancePreferencePrefer)
+	request["scope"], request["value"] = "personal", "avoid"
+	e.opInto(t, "balance_set", request, member, &contract.BalanceSetReply{})
+	checkMemberModel("personal", contract.BalancePreferenceAvoid)
 
 	request["scope"], request["value"] = "personal", "avoid"
 	var personal contract.BalanceSetReply
@@ -575,6 +603,8 @@ func TestInstallationBalancePreferenceScopes(t *testing.T) {
 	request["scope"], request["value"] = "personal", "prefer"
 	e.opInto(t, "balance_set", request, full, &personal)
 	check(full, "inherited", contract.BalancePreferenceAvoid)
-	e.opInto(t, "balance_undo", doc{"change": *avoid.ChangeId}, full, &contract.BalanceUndoReply{})
+	var undone contract.BalanceUndoReply
+	e.opInto(t, "balance_undo", doc{"change": *avoid.ChangeId}, full, &undone)
+	checkSharedChange(undone.ChangeId)
 	check(full, "personal", contract.BalancePreferencePrefer)
 }
