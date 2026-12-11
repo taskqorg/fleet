@@ -88,7 +88,40 @@ func TestPrivateAntigravityWorktreeLifecycle(t *testing.T) {
 	if err := os.Remove(special); err != nil {
 		t.Fatal(err)
 	}
+	objects := filepath.Join(privateRepo, "objects")
+	if err := os.Rename(objects, objects+"-fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(objects, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, cleanup, err := privatePublishingCheckout(forgeContext{Workdir: w, Branch: branch}); err == nil {
+		cleanup()
+		t.Fatal("publication snapshot accepted a special object directory")
+	}
+	if err := os.Remove(objects); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(objects+"-fixture", objects); err != nil {
+		t.Fatal(err)
+	}
 	workLink := filepath.Join(w, ".git")
+	linkBackup := workLink + "-fixture"
+	if err := os.Rename(workLink, linkBackup); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Base(linkBackup), workLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := addAntigravityGitWorkspace(&exec.Cmd{}, w); err == nil {
+		t.Fatal("symlinked Git registration was accepted")
+	}
+	if err := os.Remove(workLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(linkBackup, workLink); err != nil {
+		t.Fatal(err)
+	}
 	ownLink, err := os.ReadFile(workLink)
 	if err != nil {
 		t.Fatal(err)

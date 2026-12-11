@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -65,7 +64,7 @@ func privatePublishingCheckout(ctx forgeContext) (forgeContext, func(), error) {
 	if hardenedGit("init", "--bare", "--template=", "--object-format="+format, stage).Run() != nil {
 		return ctx, noop, unverified
 	}
-	objects, err := fs.ReadDir(source.FS(), "objects")
+	objects, err := readPrivateGitDir(source, "objects")
 	if err != nil {
 		return ctx, noop, err
 	}
@@ -94,21 +93,50 @@ func privatePublishingCheckout(ctx forgeContext) (forgeContext, func(), error) {
 	return ctx, cleanup, nil
 }
 
-func openPrivateGitRegular(repo *os.Root, path string) (*os.File, error) {
-	f, err := repo.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW, 0)
+// Open every component relative to the already owned root. A descriptor
+// holds each opened directory even if the turn replaces its pathname.
+func openPrivateGitPath(repo *os.Root, path string, directory bool) (*os.File, error) {
+	if !filepath.IsLocal(path) || filepath.Clean(path) != path || path == "." {
+		return nil, errors.New("invalid private Git path")
+	}
+	f, err := repo.Open(".")
 	if err != nil {
 		return nil, err
 	}
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	parts := strings.Split(path, string(filepath.Separator))
+	for i, part := range parts {
+		flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_CLOEXEC
+		if directory || i < len(parts)-1 {
+			flags |= unix.O_DIRECTORY
+		}
+		fd, err := unix.Openat(int(f.Fd()), part, flags, 0)
 		f.Close()
-		return nil, errors.New("private Git file is not regular")
+		if err != nil {
+			return nil, err
+		}
+		f = os.NewFile(uintptr(fd), part)
+	}
+	if !directory {
+		info, err := f.Stat()
+		if err != nil || !info.Mode().IsRegular() {
+			f.Close()
+			return nil, errors.New("private Git file is not regular")
+		}
 	}
 	return f, nil
 }
 
+func readPrivateGitDir(repo *os.Root, path string) ([]os.DirEntry, error) {
+	dir, err := openPrivateGitPath(repo, path, true)
+	if err != nil {
+		return nil, err
+	}
+	defer dir.Close()
+	return dir.ReadDir(-1)
+}
+
 func readPrivateGitRegular(repo *os.Root, path string) ([]byte, error) {
-	f, err := openPrivateGitRegular(repo, path)
+	f, err := openPrivateGitPath(repo, path, false)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +145,7 @@ func readPrivateGitRegular(repo *os.Root, path string) ([]byte, error) {
 }
 
 func copyPrivateGitObjects(source *os.Root, stage, path, dir string, hashLength int) error {
-	entries, err := fs.ReadDir(source.FS(), path)
+	entries, err := readPrivateGitDir(source, path)
 	if err != nil {
 		return err
 	}
@@ -144,7 +172,7 @@ func copyPrivateGitObjects(source *os.Root, stage, path, dir string, hashLength 
 			continue
 		}
 		rel := filepath.Join(path, name)
-		in, err := openPrivateGitRegular(source, rel)
+		in, err := openPrivateGitPath(source, rel, false)
 		if err != nil {
 			return err
 		}
