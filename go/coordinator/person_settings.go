@@ -326,9 +326,14 @@ func personSettingsSet(q *Request, r *contract.PersonSettingsSetRequest) (contra
 		next.NavCollapsed = *r.NavCollapsed
 	}
 	// The person's time zone (agents and Telegram show times in it): an IANA name Go knows, or empty to clear.
+	// A standalone non-empty timezone write requires timezoneExplicit: true so a stale browser tab running an older
+	// bundle's automatic page-load effect ({timezone}) cannot overwrite a profile's timezone after deploy.
 	if r.Timezone != nil {
 		if !knownZone(*r.Timezone) {
 			return contract.PersonSettings{}, fail(400, "timezone: an IANA time zone name such as Europe/Nicosia")
+		}
+		if *r.Timezone != "" && !valueOr(r.TimezoneExplicit) && timezoneOnlyPatch(r) {
+			return contract.PersonSettings{}, fail(400, "timezone: requires explicit setting (timezoneExplicit: true)")
 		}
 		next.Timezone = *r.Timezone
 	}
@@ -608,6 +613,16 @@ func candidateResetAt(c *candidate, readings map[string][]Reading, aliases map[s
 		}
 	}
 	return best
+}
+
+// timezoneOnlyPatch reports whether the request changes only timezone (the exact shape the legacy browser
+// auto-save effect sent on page load).
+func timezoneOnlyPatch(r *contract.PersonSettingsSetRequest) bool {
+	return r.Order == nil && r.Pins == nil && r.Views == nil && r.Focus == nil && r.FocusPresets == nil &&
+		r.Ignored == nil && r.Widths == nil && r.RowPins == nil && r.NavCollapsed == nil && r.RailPinned == nil &&
+		r.LastViews == nil && r.ListGroups == nil && r.NavCounters == nil && r.Panels == nil &&
+		r.TelegramNotify == nil && r.ViewPut == nil && r.ViewDelete == nil && r.RowPin == nil &&
+		r.FocusPresetPut == nil && r.FocusPresetDelete == nil && r.Ignore == nil
 }
 
 // knownZone: empty (unknown) or a zone name time.LoadLocation loads; "Local" (the coordinator's own zone) is refused.
