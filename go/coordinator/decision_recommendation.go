@@ -47,8 +47,8 @@ func askDecisionRecommendation(q *Request, row db.TelegramPrivateDecisionsRow, l
 	code := *row.Code
 	instruction := "Read Fleet question " + code + " and its evidence. Use question_history for the original structured choice. If no recommendation is recorded and the evidence supports an offered option, use question_recommend with its exact option and a one-line reason. Leave the choice to the addressee."
 	if lang == "ru" {
-		instruction += " Supply presentation in Russian, with any new recommendation in the same call. Summarize the real decision in one sentence (for acceptance, what was actually delivered) and supply the exact offered options as keys with a short Russian button label and actual consequence for each. Use concise factual sentences, with no generic acceptance question or outcome prefix. Write option effects as the material differences and omit repeats of the button label. For a product choice include Fleet's built-in 'Request changes' answer with its own Russian label and effect. Put consequences in presentation.options. Preserve answer values. Translate the recommendation's reason if present. For a structured choice, translate choice.onSilence into presentation.onSilence and use the structured option effects. For a legacy choice, use the original question and evidence for effects. Do not invent evidence, choices, or consequences."
-		instruction += fmt.Sprintf(" Use a nonempty, trimmed line for each presentation text field, without tabs or machine IDs. Limits in Unicode code points are %d for summary, %d for each option label, and %d each for an option effect, reason, or onSilence.", presentationSummaryLimit, presentationLabelLimit, presentationDetailLimit)
+		instruction += " Supply presentation in Russian, with any new recommendation in the same call. Summarize the real decision in one sentence (for acceptance, what was actually delivered) and supply the exact offered options as keys with a short Russian button label and actual consequence for each. Use one or two concise factual sentences, with no generic acceptance question or outcome prefix. Write option effects as the material differences and omit verbatim or rephrased repeats of the button label. For a product choice include Fleet's built-in 'Request changes' answer with its own Russian label and effect. Put consequences in presentation.options. Preserve answer values. Translate the recommendation's reason if present. For a structured choice, translate choice.onSilence into presentation.onSilence and use the structured option effects. For a legacy choice, take the effects from its original question and evidence. Do not invent evidence, choices, or consequences."
+		instruction += fmt.Sprintf(" Use nonempty, trimmed lines without tabs or machine IDs. Limits in Unicode code points are %d for summary, %d for each option label, and %d each for an option effect, reason, or a structured choice's onSilence.", presentationSummaryLimit, presentationLabelLimit, presentationDetailLimit)
 		instruction += " A 409 saying the decision already has localized copy confirms that a presentation is stored. " + localizedCopyReadback
 	}
 	dedupKey := "decision-recommendation:" + row.ID
@@ -171,8 +171,8 @@ func recommendDecision(q *Request, r *contract.QuestionRecommendRequest) (contra
 		}
 	}
 	if p := r.Presentation; p != nil {
-		if p.Language != "ru" || !deliveryDecisionLine(p.Summary, presentationSummaryLimit) || len(p.Options) != len(choices) {
-			return out, fail(400, "Supply a Russian summary and copy for each offered option")
+		if p.Language != "ru" || !deliveryDecisionLine(p.Summary, presentationSummaryLimit) {
+			return out, fail(400, "Supply a Russian summary")
 		}
 		labels := map[string]bool{}
 		structured := hasProductChoiceDetails(data.ProductChoice)
@@ -191,6 +191,9 @@ func recommendDecision(q *Request, r *contract.QuestionRecommendRequest) (contra
 				return out, fail(400, fmt.Sprintf("Set %s.effect to the actual consequence in Russian on one plain line of at most %d Unicode code points", field, presentationDetailLimit))
 			}
 			labels[label] = true
+		}
+		if len(p.Options) != len(choices) {
+			return out, fail(400, "Use only the exact offered answer values as presentation.options keys")
 		}
 		if structured && !deliveryDecisionLine(deref(p.OnSilence), presentationDetailLimit) {
 			return out, fail(400, "Set presentation.onSilence to the Russian consequence of silence in one line")

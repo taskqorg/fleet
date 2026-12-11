@@ -908,9 +908,6 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 		}
 		req := &contract.QuestionRecommendRequest{QuestionCode: deref(result.Code), Presentation: copy}
 		original := copy.Options["header"]
-		overlong := original
-		overlong.Effect = strings.Repeat("я", 289)
-		copy.Options["header"] = overlong
 		recommendationError := func(code int, message string) {
 			t.Helper()
 			_, err := recommendDecision(q, req)
@@ -919,6 +916,11 @@ func TestTelegramStructuredDraftChoice(t *testing.T) {
 				t.Fatalf("question_recommend error = %v, want %d containing %q", err, code, message)
 			}
 		}
+		delete(copy.Options, "header")
+		recommendationError(400, `Include presentation.options["header"]`)
+		overlong := original
+		overlong.Effect = strings.Repeat("я", 289)
+		copy.Options["header"] = overlong
 		recommendationError(400, `presentation.options["header"].effect`)
 		copy.Options["header"] = original
 		if saved, err := recommendDecision(q, req); err != nil || !saved.Saved {
