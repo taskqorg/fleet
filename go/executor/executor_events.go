@@ -366,14 +366,16 @@ func reviewHarnessCapabilities(versions []contract.HarnessVersion, claudeAllowed
 	return caps
 }
 
-func (e *executor) stores() []contract.StoreReport {
+func (e *executor) stores() ([]contract.StoreReport, json.RawMessage) {
 	if e.storeCfg == nil {
-		return []contract.StoreReport{}
+		return []contract.StoreReport{}, nil
 	}
 	if e.storeAt.IsZero() || time.Since(e.storeAt) >= 15*time.Second {
-		e.storeAt, e.storeLast = time.Now(), storeReport(e.storeCfg)
+		e.storeAt = time.Now()
+		reports, trace := storeReport(e.storeCfg)
+		e.storeLast, e.storeProbeTrace = reports, json.RawMessage(enc(trace))
 	}
-	return e.storeLast
+	return e.storeLast, e.storeProbeTrace
 }
 
 // sessionDir: existing sessions keep their directory; new ones go under FLEET_SESSIONS_ROOT.

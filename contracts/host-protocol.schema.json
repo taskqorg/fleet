@@ -523,6 +523,9 @@
             "$ref": "#/$defs/StoreReport"
           }
         },
+        "storeProbeTrace": {
+          "$comment": "Optional lowercase 32-character trace ID of the cached sample for one local store. Invalid values are ignored. Telemetry only."
+        },
         "problems": {
           "type": "array",
           "items": {

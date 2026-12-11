@@ -19,6 +19,7 @@ import (
 	"fleet/contract"
 	"fleet/coordinator/db"
 	"fleet/errtrack"
+	"fleet/obs"
 	"fleet/projectpublisher"
 
 	"github.com/jackc/pgx/v5"
@@ -215,9 +216,10 @@ type hostHeartbeat struct {
 }
 
 type hostWakeEntry struct {
-	mu            sync.Mutex
-	ch            chan struct{}
-	observationMu sync.Mutex
+	mu             sync.Mutex
+	ch             chan struct{}
+	observationMu  sync.Mutex
+	lastStoreProbe string // telemetry deduplication, under mu
 }
 
 func (e *hostWakeEntry) current() <-chan struct{} {
@@ -1430,8 +1432,10 @@ func observeAntigravitySandboxProblem(q *Request, host string, probe *contract.A
 }
 
 func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*string, uint64, error) {
-	pt := pollTraceFrom(q.ctx())
-	pt.enter(q.ctx(), "observe_prepare")
+	ctx := q.ctx()
+	httpSpan := obs.From(ctx)
+	pt := pollTraceFrom(ctx)
+	pt.enter(ctx, "observe_prepare")
 	host := hostOf(q)
 	open := q.obj() // the open parts (stores, update) as the host's plain JSON
 	stores := rawAny(open.Stores)
@@ -1517,6 +1521,11 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	// Keep the cache check, SQL write and commit callback in order for this
 	// host. The transaction releases its host lock before the callback runs.
 	entry := a.hostWakeEntryFor(host)
+	probe := storePollProbe(b)
+	reported := probe != "" && entry.markStoreProbeArrival(probe)
+	if reported {
+		recordStorePoll(ctx, host, b.Stores[0], probe, now)
+	}
 	pt.enter(q.ctx(), "observe_lock")
 	lockStart := time.Now()
 	entry.observationMu.Lock()
@@ -1526,6 +1535,14 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	}
 	defer entry.observationMu.Unlock()
 	flushObs, flushStores, stateChanged := a.heartbeatNeedsFlush(host, stateSig, storesSig, outboxSig, now)
+	if flushStores && !reported && len(b.Stores) == 1 && storeIDPattern.MatchString(b.Stores[0].Id) {
+		recordStorePoll(ctx, host, b.Stores[0], probe, now)
+		reported = true
+	}
+	settlement := "debounced"
+	if reported {
+		defer func() { httpSpan.Set("fleet.store_settlement", settlement) }()
+	}
 	loadObs := hostLoadFromContract(b.Load, now)
 	if loadObs != nil {
 		if a.recordHostLoad(host, loadObs, false) {
@@ -1544,7 +1561,6 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 	flushObs = flushObs || captureRefresh
 
 	var flushGen uint64
-	ctx := q.ctx()
 	if pt != nil {
 		pt.observeFlushSet = true
 		pt.observeFlush = flushObs || flushStores
@@ -1560,6 +1576,7 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 		}
 		writeStart := time.Now()
 		err := a.store.Write(writeCtx, nil, []string{"host:" + host}, func(wq *Request) error {
+			storeUpdated := false
 			if flushObs {
 				type previousPoll struct {
 					Update         json.RawMessage                     `json:"update"`
@@ -1572,6 +1589,9 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 				var prev *previousPoll
 				if r, err := wq.db().HostObservationOf(wq.ctx(), host); err == nil {
 					if r.LastSeenAt != nil && r.LastSeenAt.UnixMilli() > now {
+						if flushStores {
+							afterCommit(wq, func() { settlement = "superseded" })
+						}
 						return nil // older polls cannot overwrite a newer observation
 					}
 					// For equal timestamps, the host lock orders the writes.
@@ -1584,7 +1604,9 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 					return err
 				}
 				if flushStores {
-					if err := storesObserve(wq.ctx(), wq.tx, host, stores); err != nil {
+					var err error
+					storeUpdated, err = storesObserve(wq, host, stores, probe)
+					if err != nil {
 						return err
 					}
 				}
@@ -1657,6 +1679,12 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 				}
 			}
 			afterCommit(wq, func() {
+				if flushStores {
+					settlement = "unchanged"
+					if storeUpdated {
+						settlement = "committed"
+					}
+				}
 				if !captureRefresh {
 					a.commitHostHeartbeat(host, stateSig, storesSig, outboxSig, now)
 				}
@@ -1670,10 +1698,44 @@ func (a *App) observeHostPoll(q *Request, b *contract.PollRequest, now int64) (*
 			pt.observeWriteDur += time.Since(writeStart)
 		}
 		if err != nil {
+			if flushStores {
+				settlement = "failed"
+			}
 			return nil, 0, err
 		}
 	}
 	return pace.target, flushGen, nil
+}
+
+func storePollProbe(b *contract.PollRequest) string {
+	if len(b.Stores) != 1 || !storeIDPattern.MatchString(b.Stores[0].Id) {
+		return ""
+	}
+	var trace string
+	if json.Unmarshal(b.StoreProbeTrace, &trace) != nil || !obs.ValidTraceID(trace) {
+		return ""
+	}
+	return trace
+}
+
+// Record a changed probe before waiting for observation admission, independently of the heartbeat cache.
+func (e *hostWakeEntry) markStoreProbeArrival(trace string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	changed := e.lastStoreProbe != trace
+	e.lastStoreProbe = trace
+	return changed
+}
+
+func recordStorePoll(ctx context.Context, host string, report contract.StoreReport, trace string, now int64) {
+	_, span := obs.StartAt(ctx, "store.report", obs.KindCheck, time.UnixMilli(now))
+	span.Set("fleet.store_key", obs.StoreKey(report.Id))
+	span.Set("fleet.store_host", host)
+	span.Set("fleet.store_report_reachable", strconv.FormatBool(report.Reachable))
+	if trace != "" {
+		span.Set("fleet.store_probe_trace", trace)
+	}
+	span.End(nil)
 }
 
 func (a *App) pollOnce(q *Request, b *contract.PollRequest, now int64) (contract.PollReply, error) {

@@ -5,6 +5,7 @@ package main
 // {id, zone, bucket, endpoint, localEndpoint, keyFile, capacityBytes, backingPath, requiresLogon}.
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"fleet/contract"
+	"fleet/obs"
 )
 
 // storeFile: FLEET_STORE_CONFIG; a field of another type counts as absent.
@@ -172,18 +174,21 @@ func s3EncodeSegment(s string) string {
 	return b.String()
 }
 
-// storeReachable keeps the ordinary poll's process reachability check.
-func storeReachable(cfg *storeFile) bool {
+// probeStore: any HTTP answer from the loopback endpoint means the store process is up.
+func probeStore(cfg *storeFile) string {
 	u := str0(cfg.LocalEndpoint)
 	if u == "" {
-		return false
+		return "missing_endpoint"
 	}
 	r, err := httpClient(2 * time.Second).Get(u)
 	if err != nil {
-		return false
+		if timeout, ok := err.(net.Error); ok && timeout.Timeout() {
+			return "timeout"
+		}
+		return "transport_error"
 	}
 	r.Body.Close()
-	return true
+	return "http_reply"
 }
 
 // storeBucketReachable probes the loopback bucket with a SigV4-authenticated S3 HEAD.
@@ -242,10 +247,15 @@ func storeRegistration(cfg *storeFile, host string) *contract.StoresRequest {
 		CapacityBytes: effectiveCapacity(cfg), RequiresLogon: &logon}}
 }
 
-func storeReport(cfg *storeFile) []contract.StoreReport {
-	return storeReportWithReachability(cfg, storeReachable(cfg))
-}
-
 func storeReportWithReachability(cfg *storeFile, reachable bool) []contract.StoreReport {
 	return []contract.StoreReport{{Id: cfg.Id, Reachable: reachable, CapacityBytes: effectiveCapacity(cfg)}}
+}
+
+func storeReport(cfg *storeFile) ([]contract.StoreReport, string) {
+	_, probe := obs.Start(context.Background(), "store.probe", obs.KindCheck)
+	result := probeStore(cfg)
+	probe.Set("fleet.store_key", obs.StoreKey(cfg.Id))
+	probe.Set("fleet.store_probe_result", result)
+	probe.End(nil)
+	return storeReportWithReachability(cfg, result == "http_reply"), probe.TraceID
 }

@@ -2879,6 +2879,7 @@ type PollRequest struct {
 	Problems                []EdgeProblem              `json:"problems"`
 	ProjectRoots            []string                   `json:"projectRoots"`
 	Readiness               []HostReadinessEntry       `json:"readiness,omitempty"`
+	StoreProbeTrace         json.RawMessage            `json:"storeProbeTrace,omitempty"`
 	Stores                  []StoreReport              `json:"stores"`
 	ToolVersions            []ToolVersion              `json:"toolVersions,omitempty"`
 	Update                  *UpdateResult              `json:"update,omitempty"`

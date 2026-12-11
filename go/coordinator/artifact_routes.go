@@ -92,7 +92,8 @@ func init() {
 	}))
 	hostRoute(contract.RouteStoresReport, func(q *Request, b *contract.StoreReportRequest) (contract.OkReply, error) {
 		if err := q.app.store.Write(q.ctx(), nil, []string{"host:" + q.hostID()}, func(wq *Request) error {
-			return storesObserve(wq.ctx(), wq.tx, q.hostID(), b.Stores)
+			_, err := storesObserve(wq, q.hostID(), b.Stores, "")
+			return err
 		}); err != nil {
 			return contract.OkReply{}, err
 		}
@@ -208,7 +209,9 @@ func init() {
 			return reconcileArtifactWaits(ctx, a)
 		})
 		every(ctx, "placement", placementTick, func(ctx context.Context) error {
-			sweep := artWrite(ctx, a, func(d *db.Queries) error { return storesSweepUnreachable(ctx, d, storeUnseenMS) })
+			sweep := a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+				return storesSweepUnreachable(q, storeUnseenMS)
+			})
 			if sweep != nil {
 				log.Printf("store sweep: %v", sweep)
 			}
