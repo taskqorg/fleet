@@ -1,6 +1,8 @@
 # PilotQ Telegram cards
 
-PilotQ uses one presentation contract for acceptance, choice and design selection, operator decisions and stalled work, and outside-project or action approvals. It applies to the private inbox, room cards, and their in-place edits. Routing, delivery, evidence and answer authority follow the [Telegram channel specification](../designs/fleet-telegram.md#private-decision-inbox).
+Owner decision (2026-12-09): PilotQ delivers only `owner_action` and `owner_decision` questions to the owner's private inbox and Telegram rooms. `information` questions stay on the task and in the daily summary. Result acceptance is a task state (`delivered`), not an open question, so PilotQ sends no acceptance cards and no acceptance reminders.
+
+PilotQ uses one presentation contract for choice and design selection, operator decisions and stalled work, and outside-project or action approvals. It applies to the private inbox, room cards, and their in-place edits. Routing, delivery, evidence and answer authority follow the [Telegram channel specification](../designs/fleet-telegram.md#private-decision-inbox).
 
 ## Message
 

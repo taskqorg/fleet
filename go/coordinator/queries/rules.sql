@@ -208,6 +208,7 @@ WITH bounds AS (
         '2026-12-08 00:00 UTC'::timestamptz AS decision
 ), questions AS (
  SELECT q.id, q.code, q.project_id, q.asked_at, q.state = 'open' AS is_open,
+        q.class::text AS class,
         coalesce(q.data->>'blocker', '')::text AS blocker,
         coalesce(q.data->>'escalation', '')::text AS escalation,
         q.asked_at >= b.today AS asked_today,
@@ -224,7 +225,7 @@ WITH bounds AS (
    AND (q.state = 'open' OR q.asked_at >= b.today OR q.updated_at >= b.today
      OR (sqlc.narg(project_id)::text IS NULL AND (q.asked_at >= b.decision OR q.updated_at >= b.decision)))
 )
-SELECT id, code, project_id, asked_at, is_open, blocker, escalation, asked_today,
+SELECT id, code, project_id, asked_at, is_open, class, blocker, escalation, asked_today,
        (withdrawn AND updated_today) AS withdrawn_today, withdrawn,
        (sqlc.narg(project_id)::text IS NULL
         AND ((blocker = 'technical' AND (is_open OR asked_since_decision OR closed_since_decision))

@@ -268,7 +268,7 @@ func (q *Queries) StaleLifecycleDecisions(ctx context.Context, arg StaleLifecycl
 }
 
 const taskAskerQuestion = `-- name: TaskAskerQuestion :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE id=$1 AND kind IN ('agent_question','operator_decision')
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE id=$1 AND kind IN ('agent_question','operator_decision')
  AND asked_by='execution:'||execution_id AND session_id IS NOT NULL
 `
 
@@ -298,6 +298,7 @@ func (q *Queries) TaskAskerQuestion(ctx context.Context, id string) (Question, e
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }
@@ -1009,7 +1010,7 @@ func (q *Queries) TaskFixtureRecheckConflictingWork(ctx context.Context, id stri
 }
 
 const taskFixtureRecheckDecision = `-- name: TaskFixtureRecheckDecision :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE id=$1 AND task_id=$2
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE id=$1 AND task_id=$2
  AND project_id=$3 AND kind='operator_decision' AND state='answered'
  AND tombstoned_at IS NULL AND answer='Allow one fixture recheck' AND data->>'escalation'='product'
 `
@@ -1046,6 +1047,7 @@ func (q *Queries) TaskFixtureRecheckDecision(ctx context.Context, arg TaskFixtur
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }

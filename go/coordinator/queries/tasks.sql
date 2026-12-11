@@ -87,8 +87,8 @@ UPDATE task SET directed_by= @directed_by,taken_from=sqlc.narg(taken_from),updat
 SELECT task_id,project_id,session_id FROM execution WHERE id=$1;
 
 -- name: TaskQuestionInsert :exec
-INSERT INTO question(id,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,request_id,data)
-VALUES( @id, @kind,sqlc.narg(project_id),sqlc.narg(task_id),sqlc.narg(execution_id),sqlc.narg(session_id), @text,sqlc.narg(options),
+INSERT INTO question(id,kind,class,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,request_id,data)
+VALUES( @id, @kind,coalesce(nullif(@class::text, ''), 'owner_decision'),sqlc.narg(project_id),sqlc.narg(task_id),sqlc.narg(execution_id),sqlc.narg(session_id), @text,sqlc.narg(options),
  sqlc.narg(asked_by),coalesce(sqlc.narg(asked_at)::timestamptz,now()),sqlc.narg(request_id), @data);
 
 -- name: TaskOpenAcceptances :many
@@ -286,7 +286,14 @@ SELECT * FROM question WHERE id=$1 FOR UPDATE;
 SELECT task_recovery_offer_retired(sqlc.arg(offer_id)::text)::boolean AS retired;
 
 -- name: TaskAccept :exec
-UPDATE task SET accepted_by= @accepted_by,accepted_at=now(),accepted_artifact_ids= @artifact_ids::text[] WHERE id= @id;
+UPDATE task SET accepted_by= @accepted_by,accepted_at=now(),accepted_artifact_ids= @artifact_ids::text[],
+ acceptance_evidence=sqlc.narg(acceptance_evidence)::jsonb,delivered_state=NULL WHERE id= @id;
+
+-- name: TaskSetDelivered :exec
+UPDATE task SET delivered_state= @delivered_state::jsonb,wait_reason='delivered',updated_at=now() WHERE id= @id;
+
+-- name: TaskClearDelivered :exec
+UPDATE task SET delivered_state=NULL,wait_reason=CASE WHEN wait_reason='delivered' THEN NULL ELSE wait_reason END,updated_at=now() WHERE id= @id;
 
 -- name: QuestionSetReworkNote :exec
 UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb(@note::text)) WHERE id = @id AND state='open';
@@ -294,7 +301,7 @@ UPDATE question SET data=jsonb_set(data,'{reworkNote}',to_jsonb(@note::text)) WH
 -- name: TaskQuestions :many
 -- Question rows (questions_list): each filter optional; projects keeps those projects (projects_null: and questions
 -- outside projects), excluded leaves those out (exclude_null: and questions outside projects).
-SELECT id,code,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,state::text AS state,
+SELECT id,code,kind,class,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,state::text AS state,
  (data->'artifactIds')::jsonb AS artifact_ids,(data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to,coalesce(data->>'unansweredReason','')::text AS unanswered_reason,
  (CASE WHEN state='open' AND asked_by='fleet:recovery' THEN task_recovery_offer_retired(id) ELSE false END)::boolean AS retired_recovery_offer,
  CASE WHEN data ?| ARRAY['productChoice','designOffer'] THEN jsonb_build_object('productChoice', data->'productChoice', 'designOffer', data->'designOffer', 'inboxPresentation', data->'inboxPresentation', 'inboxRecommendation', data->'inboxRecommendation') END::jsonb AS choice_data
@@ -312,6 +319,8 @@ WHERE (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id))
  AND NOT coalesce(project_id = ANY(sqlc.narg(excluded)::text[]), false) AND (NOT @exclude_null::boolean OR project_id IS NOT NULL)
  AND (NOT @people_only::boolean OR (
   coalesce(addressed_to, '') NOT LIKE 'bot:%'
+  AND class IN ('owner_action', 'owner_decision')
+  AND kind <> 'acceptance'
   AND (@include_failure_triage::boolean OR NOT (data ? 'taskFailureTriage'))
   AND (task_id IS NULL OR task_recovery_question_cause(kind::text, asked_by, data) IS NULL)
  ))

@@ -11,7 +11,7 @@ import (
 )
 
 const agentQuestionByID = `-- name: AgentQuestionByID :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE id=$1 AND kind='agent_question'
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE id=$1 AND kind='agent_question'
 `
 
 func (q *Queries) AgentQuestionByID(ctx context.Context, id string) (Question, error) {
@@ -40,12 +40,13 @@ func (q *Queries) AgentQuestionByID(ctx context.Context, id string) (Question, e
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }
 
 const agentQuestions = `-- name: AgentQuestions :many
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE kind='agent_question'
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE kind='agent_question'
  AND ($1::text IS NULL OR execution_id=$1::text)
  AND ($2::text IS NULL OR session_id=$2::text)
  AND ($3::text IS NULL OR project_id=$3::text)
@@ -101,6 +102,7 @@ func (q *Queries) AgentQuestions(ctx context.Context, arg AgentQuestionsParams) 
 			&i.RequestID,
 			&i.Code,
 			&i.TombstonedAt,
+			&i.Class,
 		); err != nil {
 			return nil, err
 		}
@@ -167,7 +169,7 @@ WITH target_cause AS (
     (SELECT p.cause FROM problem p WHERE p.id = $2::text LIMIT 1)
   ) AS cause
 )
-SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.text, q.options, q.asked_by, q.asked_at, q.answer, q.answered_by, q.answered_at, q.state, q.updated_at, q.data, q.seq, q.cause, q.addressed_to, q.request_id, q.code, q.tombstoned_at FROM question q, target_cause tc
+SELECT q.id, q.kind, q.project_id, q.task_id, q.execution_id, q.session_id, q.text, q.options, q.asked_by, q.asked_at, q.answer, q.answered_by, q.answered_at, q.state, q.updated_at, q.data, q.seq, q.cause, q.addressed_to, q.request_id, q.code, q.tombstoned_at, q.class FROM question q, target_cause tc
 WHERE q.state = 'open' AND q.tombstoned_at IS NULL AND q.id <> $1::text
   AND (
     (tc.cause IS NOT NULL AND q.cause = tc.cause)
@@ -212,6 +214,7 @@ func (q *Queries) QuestionOpenForCauseRedirect(ctx context.Context, arg Question
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }

@@ -832,7 +832,11 @@ func init() {
 			return prior, err
 		}
 		at := time.UnixMilli(v.CreatedAt).UTC()
-		ask := questionAsk{ID: v.Id, Kind: "operator_decision", Text: r.Text, ProjectID: r.ProjectId, AskedBy: &v.Actor, RequestID: &v.RequestId, AskedAt: &at, Options: options, TaskLaunch: taskLaunch}
+		var reqClass string
+		if r.Class != nil {
+			reqClass = string(*r.Class)
+		}
+		ask := questionAsk{ID: v.Id, Kind: "operator_decision", Class: reqClass, Text: r.Text, ProjectID: r.ProjectId, AskedBy: &v.Actor, RequestID: &v.RequestId, AskedAt: &at, Options: options, TaskLaunch: taskLaunch}
 		var parentBotID string
 		if r.Blocker != nil || r.OwnerAction != nil {
 			ask.TaskID, ask.SessionID, ask.ExecutionID, ask.AskedBy = *taskID, link.SessionID, &eid, &q.agent
@@ -882,6 +886,10 @@ func init() {
 			v = projectQuestionOf(existing)
 			v.Reused, v.Code = ptr(true), existing.Code
 			return v, nil
+		}
+		holder, err = preventTechnicalOwnerRouting(q, holder, ask.Data, ask.ProjectID)
+		if err != nil {
+			return v, err
 		}
 		if _, err = askQuestionAs(q, ask); err != nil {
 			return v, err

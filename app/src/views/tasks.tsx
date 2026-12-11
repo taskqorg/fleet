@@ -373,6 +373,16 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
     catch (e) { setFailure(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(null); setConfirming(false); }
   };
+  const deliverAct = async (kind: 'accept' | 'reopen') => {
+    setBusy(kind);
+    setFailure(null);
+    try {
+      if (kind === 'accept') await op('task_accept', { taskId: props.id });
+      else await op('task_reopen', { taskId: props.id });
+      tDoc.reload();
+    } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(null); }
+  };
 
   const t = createMemo(() => tDoc.status === 403 || tDoc.status === 404 ? undefined : tDoc.data);
   const fault = () => workFault('Task', tDoc.status);
@@ -463,6 +473,35 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
             );
           }}
         </For>
+        <Show when={!isFinished('task', task().state) ? task().delivered : undefined} keyed>
+          {del => (
+            <DetailSection title="Delivered">
+              <Show when={del.summary}><p>{del.summary}</p></Show>
+              <Show when={del.failedCheckSummary}><p class="muted">Not checked: {del.failedCheckSummary}</p></Show>
+              <Show when={task().canControl === true}>
+                <div class="row-actions">
+                  <Button label={busy() === 'accept' ? 'Accepting…' : 'Accept'} icon="circle-check" kind="primary" disabledReason={busy() ? 'Working' : disabled()} onClick={() => void deliverAct('accept')} />
+                  <Button label={busy() === 'reopen' ? 'Reopening…' : 'Reopen'} icon="rotate-ccw" disabledReason={busy() ? 'Working' : disabled()} onClick={() => void deliverAct('reopen')} />
+                </div>
+              </Show>
+            </DetailSection>
+          )}
+        </Show>
+        <Show when={task().acceptance} keyed>
+          {acc => (
+            <DetailSection title="Acceptance">
+              <p class="state-line">
+                <Icon name="circle-check" />
+                <span>
+                  {acc.byPerson
+                    ? `Accepted by ${actor(acc.actor)} — checked ${acc.checked.join(', ')}`
+                    : (acc.display || `accepted automatically by ${acc.policyOrBot || acc.actor}: checked ${acc.checked.join(', ')}`)}
+                </span>
+                <Show when={ms(task().acceptedAt)}>{at => <AgeChip t={at()} />}</Show>
+              </p>
+            </DetailSection>
+          )}
+        </Show>
         <Show when={result()}>{linked =>
           <DetailSection title="Linked deliverable">
             <EntityCode id={linked().artifactId ?? linked().id} kind="result" form="full"

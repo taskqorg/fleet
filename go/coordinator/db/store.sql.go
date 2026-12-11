@@ -182,13 +182,14 @@ func (q *Queries) ExecutionLockReadOnly(ctx context.Context) error {
 }
 
 const questionAsk = `-- name: QuestionAsk :exec
-INSERT INTO question(id, kind, project_id, text, options, asked_by, data)
-VALUES ($1, $2::question_kind, $3, $4, $5, $6, $7)
+INSERT INTO question(id, kind, class, project_id, text, options, asked_by, data)
+VALUES ($1, $2::question_kind, coalesce(nullif($3::text, ''), 'owner_decision'), $4, $5, $6, $7, $8)
 `
 
 type QuestionAskParams struct {
 	ID        string
 	Kind      QuestionKind
+	Class     string
 	ProjectID *string
 	Text      string
 	Options   []byte
@@ -200,6 +201,7 @@ func (q *Queries) QuestionAsk(ctx context.Context, arg QuestionAskParams) error 
 	_, err := q.db.Exec(ctx, questionAsk,
 		arg.ID,
 		arg.Kind,
+		arg.Class,
 		arg.ProjectID,
 		arg.Text,
 		arg.Options,

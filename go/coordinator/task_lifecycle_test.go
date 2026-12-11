@@ -1683,7 +1683,8 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 		h := e.ownerHeaders()
 		var acceptance contract.QuestionRow
 		e.opInto(t, "task_request_acceptance", doc{"taskId": acceptTaskID}, h, &acceptance)
-		human := []string{acceptance.Id}
+		// Owner decision 2026-12-09 (T-FLT-756): acceptance is in home_view.delivered, not in open inbox questions.
+		var human []string
 		for _, decision := range []string{"product", "only-you", "authority"} {
 			id := newID()
 			human = append(human, id)
@@ -1700,7 +1701,13 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 			var home contract.HomeViewReply
 			e.opInto(t, "questions_list", doc{"state": "open", "forPeople": true}, h, &questions)
 			e.opInto(t, "home_view", doc{}, h, &home)
+			if !slices.ContainsFunc(home.Delivered, func(d contract.HomeDeliveredTask) bool { return d.Id == acceptTaskID }) {
+				t.Fatalf("delivered task %s missing from home_view.delivered", acceptTaskID)
+			}
 			for _, rows := range [][]contract.QuestionRow{questions.Questions, home.Questions} {
+				if slices.ContainsFunc(rows, func(row contract.QuestionRow) bool { return row.Id == acceptance.Id }) {
+					t.Fatalf("acceptance question %s should not appear in people inbox", acceptance.Id)
+				}
 				for _, id := range human {
 					if !slices.ContainsFunc(rows, func(row contract.QuestionRow) bool { return row.Id == id }) {
 						t.Fatalf("human question %s missing from inbox", id)
@@ -1754,10 +1761,16 @@ func TestTaskTechnicalRecoveryRouting(t *testing.T) {
 		if offered.QuestionId == nil || offered.Problem.State != "closed" {
 			t.Fatalf("missing human result offer or Problem settlement: %+v", offered)
 		}
+		// Owner decision 2026-12-09 (T-FLT-756): offered acceptance is recorded on task.delivered, not in people inbox questions.
+		var deliveredTask contract.TaskDetail
+		e.opInto(t, "task_get", doc{"taskId": taskID}, h, &deliveredTask)
+		if deliveredTask.Delivered == nil || deref(deliveredTask.Delivered.ExecutionId) != run {
+			t.Fatalf("exact retained result missing from task delivered state: %+v", deliveredTask.Delivered)
+		}
 		var qrows contract.QuestionsListReply
 		e.opInto(t, "questions_list", doc{"taskId": taskID, "state": "open", "forPeople": true}, h, &qrows)
-		if len(qrows.Questions) != 1 || qrows.Questions[0].Id != *offered.QuestionId || deref(qrows.Questions[0].ExecutionId) != run {
-			t.Fatalf("exact retained result missing from the people inbox: %+v", qrows)
+		if len(qrows.Questions) != 0 {
+			t.Fatalf("acceptance offer should not appear in people inbox: %+v", qrows)
 		}
 
 		taskID, sid, run = newID(), newID(), newID()
@@ -2137,29 +2150,31 @@ func TestTaskAcceptanceOffersDirectorStartedWorker(t *testing.T) {
 	lifecycleTask(t, e, taskID, sid, worker, "succeeded")
 	botSession, botRun, artifact := newID(), newID(), newID()
 	lifecycleSQL(t, e, "INSERT INTO session(id,directed_by) VALUES($1,$2)", botSession, testOwnerEmail)
+	lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{"acceptance":"human"}' WHERE id=$1`, taskID)
 	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id) VALUES($1,'agent_run','succeeded','confirmed',$2)`, botRun, botSession)
 	lifecycleSQL(t, e, `UPDATE session SET created_by_execution_id=$2 WHERE id=$1`, sid, botRun)
 	lifecycleSQL(t, e, `UPDATE execution SET parent_execution_id=$2,data='{"report":{"outcome":"succeeded"}}' WHERE id=$1`, worker, botRun)
 	lifecycleSQL(t, e, `INSERT INTO artifact(id,scope,content_hash,size,media_type,name,task_id,execution_id,state)
 		VALUES($1,'prod','delivery',1,'text/plain','delivery.txt',$2,$3,'stored')`, artifact, taskID, worker)
-	offered := func() []contract.QuestionRow {
+	settle := func() contract.TaskDetail {
 		t.Helper()
 		if err := auditTaskLifecycle(e.ctx, e.app); err != nil {
 			t.Fatal(err)
 		}
 		runLifecycleWake(t, e, "task:"+taskID, time.Now().Add(time.Second))
-		var questions contract.QuestionsListReply
-		e.opInto(t, "questions_list", doc{"taskId": taskID, "state": "open", "kind": "acceptance"}, e.ownerHeaders(), &questions)
-		return questions.Questions
+		var detail contract.TaskDetail
+		e.opInto(t, "task_get", doc{"taskId": taskID}, e.ownerHeaders(), &detail)
+		return detail
 	}
-	automatic := offered()
-	if len(automatic) != 1 || deref(automatic[0].ExecutionId) != worker {
-		t.Fatalf("expected the automatic offer of the worker result, got %+v", automatic)
+	// Owner decision 2026-12-09 (T-FLT-756): acceptance is a delivered state on the task, not an open question.
+	detail := settle()
+	if detail.Delivered == nil || deref(detail.Delivered.ExecutionId) != worker {
+		t.Fatalf("expected delivered state for the worker result, got %+v", detail.Delivered)
 	}
 	var direct contract.QuestionRow
 	e.opInto(t, "task_request_acceptance", doc{"taskId": taskID}, e.ownerHeaders(), &direct)
-	if direct.Id != automatic[0].Id {
-		t.Fatalf("direct request did not return the worker offer: %s, %s", direct.Id, automatic[0].Id)
+	if deref(direct.ExecutionId) != worker {
+		t.Fatalf("direct request did not select the worker execution: %+v", direct)
 	}
 
 	// The worker's own child session carries the task and a later successful report; it is not the task result.
@@ -2169,9 +2184,9 @@ func TestTaskAcceptanceOffersDirectorStartedWorker(t *testing.T) {
 		VALUES($1,'agent_run','succeeded','confirmed',$2,$3,$4,now(),'{"report":{"outcome":"succeeded"}}')`, child, taskID, childSession, worker)
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,task_id,execution_id,asked_by,text,data)
 		VALUES($1,'acceptance',$2,$3,'fleet','Accept the review','{}')`, childOffer, taskID, child)
-	remaining := offered()
-	if len(remaining) != 1 || remaining[0].Id != direct.Id {
-		t.Fatalf("expected only the worker offer, got %+v", remaining)
+	detail = settle()
+	if detail.Delivered == nil || deref(detail.Delivered.ExecutionId) != worker {
+		t.Fatalf("expected delivered state to remain on worker, got %+v", detail.Delivered)
 	}
 	var state string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, "SELECT state FROM question WHERE id=$1", childOffer).Scan(&state); err != nil || state != "withdrawn" {
@@ -2225,25 +2240,20 @@ func TestTaskAcceptancePrimaryPipelineResult(t *testing.T) {
 				t.Fatal(err)
 			}
 			runLifecycleWake(t, e, "task:"+task, time.Now().Add(time.Second))
-			var questions contract.QuestionsListReply
-			e.opInto(t, "questions_list", doc{"taskId": task, "state": "open", "kind": "acceptance"}, e.ownerHeaders(), &questions)
+			var detail contract.TaskDetail
+			e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &detail)
 			if tc.name != "verified result" {
-				if len(questions.Questions) != 0 {
-					t.Fatalf("ineligible pipeline offered: %+v", questions.Questions)
+				if detail.Delivered != nil {
+					t.Fatalf("ineligible pipeline marked delivered: %+v", detail.Delivered)
 				}
 				return
 			}
-			if len(questions.Questions) != 1 || deref(questions.Questions[0].ExecutionId) != pipeline || !slices.Equal(jsonStrings(questions.Questions[0].ArtifactIds), []string{artifact}) {
-				t.Fatalf("expected only the pipeline's canonical result, got %+v", questions.Questions)
+			// Owner decision 2026-12-09 (T-FLT-756): verified primary pipeline result enters task.delivered, accepted via task_accept.
+			if detail.Delivered == nil || deref(detail.Delivered.ExecutionId) != pipeline || !slices.Equal(detail.Delivered.ArtifactIds, []string{artifact}) {
+				t.Fatalf("expected only the pipeline's canonical result in delivered state, got %+v", detail.Delivered)
 			}
-			qid := questions.Questions[0].Id
-			status, _ := e.callJSON(t, "POST", "/api/ops/questions_answer", doc{"questionId": qid, "answer": "accepted", "artifactIds": []string{}}, e.ownerHeaders())
-			if status != 409 {
-				t.Fatalf("acceptance without the canonical artifact returned %d", status)
-			}
-			e.opInto(t, "questions_answer", doc{"questionId": qid, "answer": "accepted"}, e.ownerHeaders(), &contract.QuestionRow{})
 			var result contract.TaskDetail
-			e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &result)
+			e.opInto(t, "task_accept", doc{"taskId": task}, e.ownerHeaders(), &result)
 			if result.State != "completed" || !slices.Equal(result.AcceptedArtifactIds, []string{artifact}) {
 				t.Fatalf("pipeline result was not accepted: %+v", result)
 			}

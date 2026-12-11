@@ -48,7 +48,7 @@ func (q *Queries) SpendConfigurationAcceptedExecution(ctx context.Context, id st
 }
 
 const spendConfigurationCandidates = `-- name: SpendConfigurationCandidates :many
-SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title
+SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_state, t.acceptance_evidence
 FROM task t
 LEFT JOIN task_delivery_result d ON d.task_id=t.id AND d.project_id=t.project_id
 WHERE t.project_id=$1 AND t.tombstoned_at IS NULL AND (
@@ -118,6 +118,8 @@ func (q *Queries) SpendConfigurationCandidates(ctx context.Context, arg SpendCon
 			&i.Task.HeldByName,
 			&i.Task.DuplicateAnchor,
 			&i.Task.NormalizedTitle,
+			&i.Task.DeliveredState,
+			&i.Task.AcceptanceEvidence,
 		); err != nil {
 			return nil, err
 		}

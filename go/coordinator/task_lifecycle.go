@@ -803,6 +803,9 @@ func decideTaskAction(q *Request, now time.Time, w db.TaskWake) (string, time.Ti
 // Older waits can predate the recovery row. Use the point when the task
 // stopped making progress so a missing row cannot hold them indefinitely.
 func expiredRecoveryLease(now time.Time, t db.Task, r db.TaskRecovery, latest db.TaskAcceptanceExecutionRow) time.Time {
+	if deref(t.WaitReason) == awaitingDelivered || (len(t.DeliveredState) > 0 && string(t.DeliveredState) != "null") {
+		return time.Time{}
+	}
 	deadline := r.Deadline
 	if deadline.IsZero() && taskCanReviewResult(t) && deref(t.WaitReason) != awaitingImplementation {
 		last := t.StateAt
@@ -823,7 +826,7 @@ func settleExpiredRecovery(q *Request, now, deadline time.Time, t db.Task, lates
 	if err != nil || !openTask[string(current.State)] {
 		return "result settled", time.Time{}, err
 	}
-	if !taskCanReviewResult(current) || deref(current.WaitReason) == awaitingImplementation {
+	if !taskCanReviewResult(current) || deref(current.WaitReason) == awaitingImplementation || deref(current.WaitReason) == awaitingDelivered {
 		return "existing task lifecycle", time.Time{}, nil
 	}
 	if blocked, err := waitReason(q, t.ID); err != nil || blocked != "" {

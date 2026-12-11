@@ -62,5 +62,5 @@ WHERE e.project_id=sqlc.arg(project_id)::text AND e.system_actor IS NULL
 
 -- name: BudgetAskInsert :exec
 -- An operator decision asking to raise a budget (questions table; budgetAsk in data names the budget).
-INSERT INTO question(id,kind,project_id,text,options,asked_by,data) VALUES($1,'operator_decision',$2,$3,$4,$5,$6);
+INSERT INTO question(id,kind,class,project_id,text,options,asked_by,data) VALUES($1,'operator_decision','owner_action',$2,$3,$4,$5,$6);
 

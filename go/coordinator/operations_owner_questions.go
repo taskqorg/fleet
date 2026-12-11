@@ -24,10 +24,10 @@ type ownerQuestionInstance struct {
 }
 
 type ownerQuestionSignals struct {
-	known                             bool
-	day                               string
-	asked, technical, withdrawn, open int
-	oldest                            time.Duration
+	known                                        bool
+	day                                          string
+	asked, technical, withdrawn, open, infoToday int
+	oldest                                       time.Duration
 	classes                           map[string]int
 	questionIDs                       []string
 	questionCodes                     []string
@@ -53,6 +53,9 @@ func readOwnerQuestionSignals(q *Request, at time.Time, project *string) (ownerQ
 			signals.classes[ownerQuestionClass(row.Blocker, row.Escalation)]++
 			if technical {
 				signals.technical++
+			}
+			if row.Class == questionClassInformation {
+				signals.infoToday++
 			}
 		}
 		if isTrue(row.WithdrawnToday) {
@@ -105,8 +108,8 @@ func (s ownerQuestionSignals) summary(budget int) string {
 	if !s.known {
 		return "Owner questions: unknown"
 	}
-	line := fmt.Sprintf("Owner questions %s UTC: %d asked (%d technical), %d withdrawn unanswered, %d open",
-		s.day, s.asked, s.technical, s.withdrawn, s.open)
+	line := fmt.Sprintf("Owner questions %s UTC: %d asked (%d technical, %d info), %d withdrawn unanswered, %d open",
+		s.day, s.asked, s.technical, s.infoToday, s.withdrawn, s.open)
 	if s.open > 0 {
 		line += fmt.Sprintf(" (oldest %s)", s.oldest.Round(time.Minute))
 	}

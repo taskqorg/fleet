@@ -1248,8 +1248,10 @@ WHERE (q.state='open' OR $3::boolean AND $4::text IS NOT NULL)
     $4::text IS NOT NULL AND push.state='sent'
     OR (
       coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
+      AND q.class IN ('owner_action', 'owner_decision')
+      AND q.kind <> 'acceptance'
       AND task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL
-      AND (q.kind IN ('acceptance','secret')
+      AND (q.kind = 'secret'
         OR q.data @> '{"humanOnly":true}'::jsonb
         OR q.data ?| ARRAY['designOffer','productChoice','access','budgetAsk','approval','deliveryAuthority','taskFailureTriage','stallEscalation','siteAccessKeys']
         OR q.data->>'escalation' IN ('only-you','product','authority')
@@ -1570,6 +1572,8 @@ WHERE q.state = 'open' AND (q.asked_at > clock_timestamp() - interval '2 days' O
   AND NOT (q.data ?| ARRAY['deliveryAuthority','stallEscalation'])
   AND coalesce((q.data->>'suppressTelegram')::boolean, false) = false
   AND coalesce(q.addressed_to, '') NOT LIKE 'bot:%'
+  AND q.class IN ('owner_action', 'owner_decision')
+  AND q.kind <> 'acceptance'
   AND (q.task_id IS NULL OR task_recovery_question_cause(q.kind::text, q.asked_by, q.data) IS NULL)
   AND NOT EXISTS (SELECT 1 FROM telegram_outbox o WHERE o.id IN ('q:' || q.id, 'qp:' || q.id, 'qp:' || q.id || ':resend'))
   AND NOT EXISTS (

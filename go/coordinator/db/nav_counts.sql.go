@@ -16,6 +16,8 @@ SELECT (count(*) FILTER (WHERE cardinality($1::text[])=0 OR coalesce(project_id,
 FROM question
 WHERE state='open' AND NOT coalesce(project_id,'-')=ANY($2::text[])
  AND coalesce(addressed_to, '') NOT LIKE 'bot:%'
+ AND class IN ('owner_action', 'owner_decision')
+ AND kind <> 'acceptance'
  AND (task_id IS NULL OR task_recovery_question_cause(kind::text, asked_by, data) IS NULL)
  AND nullif(data->'cause', 'null'::jsonb) IS NULL
 `

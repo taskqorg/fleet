@@ -74,6 +74,9 @@ func homeView(q *Request, r *contract.HomeViewRequest) (contract.HomeViewReply, 
 	if out.FailedTasks, err = homeFailedTasks(q, r.ProjectIds, r.ExcludeProjectIds); err != nil {
 		return out, err
 	}
+	if out.Delivered, err = homeDeliveredTasks(q, r.ProjectIds, r.ExcludeProjectIds); err != nil {
+		return out, err
+	}
 
 	// The last Home visit: the quiet summary counts from it (from the day's start without one). The app records a visit
 	// when the person leaves Home, so it stays put while Home is open and rereads.

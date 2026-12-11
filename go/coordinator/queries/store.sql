@@ -31,8 +31,8 @@ SELECT coalesce(current_setting('fleet.project_ids', true), '')::text AS project
 SELECT set_config('fleet.deleted', @shown::text, true);
 
 -- name: QuestionAsk :exec
-INSERT INTO question(id, kind, project_id, text, options, asked_by, data)
-VALUES (@id, @kind::question_kind, sqlc.narg(project_id), @text, sqlc.narg(options), @asked_by, @data);
+INSERT INTO question(id, kind, class, project_id, text, options, asked_by, data)
+VALUES (@id, @kind::question_kind, coalesce(nullif(@class::text, ''), 'owner_decision'), sqlc.narg(project_id), @text, sqlc.narg(options), @asked_by, @data);
 
 -- name: ConnTokensWrite :exec
 -- A model tool call's token split and model (gateway usageFields), measured as an agent run's are: the price lookup

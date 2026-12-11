@@ -50,6 +50,71 @@ func (q *Queries) HomeBotOwnedExecutions(ctx context.Context, ids []string) ([]s
 	return items, nil
 }
 
+const homeDeliveredTasks = `-- name: HomeDeliveredTasks :many
+SELECT t.id, t.code, t.project_id, t.title, t.delivered_state, t.updated_at
+FROM task t
+WHERE t.delivered_state IS NOT NULL
+ AND t.state NOT IN ('completed', 'cancelled')
+ AND t.tombstoned_at IS NULL
+ AND (NOT $1::boolean OR t.project_id=ANY($2::text[])
+  OR ($3::boolean AND t.project_id IS NULL))
+ AND NOT coalesce(t.project_id=ANY($4::text[]), false)
+ AND (NOT $5::boolean OR t.project_id IS NOT NULL)
+ORDER BY t.updated_at DESC
+LIMIT 50
+`
+
+type HomeDeliveredTasksParams struct {
+	Scoped         bool
+	Projects       []string
+	IncludeOutside bool
+	Excluded       []string
+	ExcludeOutside bool
+}
+
+type HomeDeliveredTasksRow struct {
+	ID             string
+	Code           *string
+	ProjectID      *string
+	Title          string
+	DeliveredState []byte
+	UpdatedAt      time.Time
+}
+
+// Finished tasks in delivered state where the owner may accept or reopen without waiting or reminders.
+func (q *Queries) HomeDeliveredTasks(ctx context.Context, arg HomeDeliveredTasksParams) ([]HomeDeliveredTasksRow, error) {
+	rows, err := q.db.Query(ctx, homeDeliveredTasks,
+		arg.Scoped,
+		arg.Projects,
+		arg.IncludeOutside,
+		arg.Excluded,
+		arg.ExcludeOutside,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []HomeDeliveredTasksRow
+	for rows.Next() {
+		var i HomeDeliveredTasksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Code,
+			&i.ProjectID,
+			&i.Title,
+			&i.DeliveredState,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const homeFailedSessions = `-- name: HomeFailedSessions :many
 
 SELECT s.id::text AS session_id,

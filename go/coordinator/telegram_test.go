@@ -1544,86 +1544,14 @@ func TestTelegramAcceptanceSourceAndLocalizedCopy(t *testing.T) {
 		VALUES ($1,'acceptance','hello-world','accept-task','accept-execution','Accept the result of: Trace delayed receipts',
 		        '["accepted","rejected"]',$2)`, id, testOwnerEmail)
 	err := e.app.store.Write(e.ctx, nil, nil, func(q *Request) error {
-		row, data, _, err := telegramPrivateDecision(q, id, false)
+		// Owner decision 2026-12-09 (T-FLT-756): acceptance is not a question, so PilotQ sends no acceptance cards.
+		row, _, _, err := telegramPrivateDecision(q, id, false)
 		if err != nil {
 			return err
 		}
-		source, _, err := telegramDecisionContent(q, row, data, "acceptance", "ru", nil, true)
-		if err != nil {
-			return err
+		if row.ID != "" {
+			t.Fatalf("acceptance question should not be routed to Telegram private inbox, got %+v", row)
 		}
-		if !strings.Contains(source, "Compared the receipts across three hosts. (На языке источника)") {
-			t.Fatalf("source fallback missing or mislabeled: %s", source)
-		}
-		if strings.Contains(source, "diagnosis-only") || strings.Contains(source, "Internal notes follow") || strings.Contains(source, "Рекомендация") {
-			t.Fatalf("source fallback is verbose or invented a recommendation: %s", source)
-		}
-		data.InboxRecommendation = &contract.QuestionRecommendation{Option: "accepted", Reason: "Readback established the cause."}
-		data.InboxPresentation = &contract.TelegramDecisionPresentation{
-			Language: "ru",
-			Summary:  "Результат: Сопоставлены задержки получения данных на трёх хостах. Причина установлена.",
-			Reason:   ptr("Замеры подтвердили причину."),
-			Options: map[string]contract.TelegramDecisionOption{
-				"accepted": {Label: "Принять отчёт", Effect: "Закрыть задачу с подтверждённым диагнозом."},
-				"rejected": {Label: "Вернуть отчёт", Effect: "Оставить задачу открытой для дальнейших замеров."},
-			},
-		}
-		open, keys, err := telegramDecisionContent(q, row, data, "acceptance", "ru", nil, true)
-		if err != nil {
-			return err
-		}
-		closed, history, err := telegramDecisionContent(q, row, data, "acceptance", "ru", nil, false)
-		if err != nil {
-			return err
-		}
-		for _, body := range []string{open, closed} {
-			for _, want := range []string{"\n\nСопоставлены задержки", "\n\n1. ★ Закрыть задачу", "подтверждённым диагнозом",
-				"дальнейших замеров", "Замеры подтвердили причину."} {
-				if !strings.Contains(body, want) {
-					t.Fatalf("localized card lacks %q: %s", want, body)
-				}
-			}
-			for _, unwanted := range []string{"Принять результат работы?", "Результат:", "Исходное описание результата:",
-				"Принять отчёт —", "Ответьте на сообщение", "diagnosis-only"} {
-				if strings.Contains(body, unwanted) {
-					t.Fatalf("localized card carries %q: %s", unwanted, body)
-				}
-			}
-		}
-		if !strings.Contains(string(jsonBytes(keys)), "qp:"+id+":0") || strings.Contains(string(jsonBytes(history)), "callback_data") {
-			t.Fatal("live actions or history retirement missing")
-		}
-		if _, err := q.tx.Exec(q.ctx(), `UPDATE question SET state='answered',answer='accepted',answered_by=$2,answered_at=now(),
-			data=$3 WHERE id=$1`, id, testOwnerEmail, jsonBytes(doc{
-			"inboxPresentation": data.InboxPresentation, "inboxRecommendation": data.InboxRecommendation,
-		})); err != nil {
-			return err
-		}
-		if _, err := q.tx.Exec(q.ctx(), `INSERT INTO telegram_person(email,telegram_user_id,language) VALUES ($1,918009,'ru')`,
-			testOwnerEmail); err != nil {
-			return err
-		}
-		if _, err := q.tx.Exec(q.ctx(), `INSERT INTO telegram_outbox(id,chat_id,kind,state,telegram_message_id,edit_message_id,text)
-			VALUES ('qp:'||$1,918009,'text','sent',110,NULL,'Earlier original'),
-			       ('qlog:'||$1||':ru',918009,'edit','sent',110,110,'Earlier localized history')`, id); err != nil {
-			return err
-		}
-		edits, err := q.db().TelegramQuestionsEnded(q.ctx())
-		if err != nil {
-			return err
-		}
-		if len(edits) != 1 || edits[0].EditID != "qlog:"+id+":recommendation:ru" || edits[0].TelegramMessageID == nil ||
-			*edits[0].TelegramMessageID != 110 || edits[0].AnsweredBy != testOwnerEmail || edits[0].Answer != "accepted" {
-			t.Fatalf("legacy history repair lost the original answer or message: %+v", edits)
-		}
-		use, _, err := telegramPrivateDecisionEnd(q, edits[0])
-		if err != nil {
-			return err
-		}
-		if !strings.Contains(use, "1. ★ Закрыть задачу") || !strings.Contains(use, "Выбрано: 1 · Принять отчёт · ") {
-			t.Fatalf("repaired history did not keep the recommendation and answer: %s", use)
-		}
-
 		return nil
 	})
 	if err != nil {
@@ -1695,30 +1623,18 @@ func TestTelegramMachineDirectedDecisions(t *testing.T) {
 				return err
 			}
 		}
+		// Owner decision 2026-12-09 (T-FLT-756): acceptance is not a Telegram question.
+		if _, err := q.db().TelegramOutboxGet(q.ctx(), "qp:machine-acceptance"); !errors.Is(err, pgx.ErrNoRows) {
+			t.Errorf("machine-acceptance: want no private card, got %v", err)
+		}
 		for id, chat := range map[string]int64{
-			"machine-acceptance": ownerChat, "machine-human-only": ownerChat, "machine-addressed": memberChat, "machine-agent": ownerChat,
+			"machine-human-only": ownerChat, "machine-addressed": memberChat, "machine-agent": ownerChat,
 		} {
 			card, err := q.db().TelegramOutboxGet(q.ctx(), "qp:"+id)
 			button := "qp:" + id + ":0"
-			if id == "machine-acceptance" {
-				// This fixture has no eligible result, so the card only offers rejection.
-				if strings.Contains(string(card.Payload), button) {
-					t.Error("the machine-directed card offers acceptance without an eligible result")
-				}
-				button = "qp:" + id + ":1"
-			}
 			if err != nil || card.ChatID != chat || !strings.Contains(string(card.Payload), button) {
 				t.Errorf("%s: want actionable card in chat %d, got chat=%d, error=%v", id, chat, card.ChatID, err)
 			}
-		}
-		stale := jsonBytes(tgMarkup{InlineKeyboard: [][]map[string]string{{
-			{"text": "Accept", "callback_data": "qp:machine-acceptance:0"},
-			{"text": "Reject", "callback_data": "qp:machine-acceptance:1"},
-		}}})
-		filtered, err := telegramCurrentPrivateMarkup(q, "machine-acceptance", ownerChat, stale)
-		if err != nil || strings.Contains(string(filtered), "qp:machine-acceptance:0") ||
-			!strings.Contains(string(filtered), "qp:machine-acceptance:1") {
-			t.Fatalf("stale queued buttons survived the send check: %s, %v", filtered, err)
 		}
 		cards, err := q.db().TelegramCardDeliveries(q.ctx(), db.TelegramCardDeliveriesParams{QuestionID: "machine-overdue", ChatID: ownerChat})
 		if err != nil || len(cards) != 1 || cards[0].ID != "qp:machine-overdue:resend" ||

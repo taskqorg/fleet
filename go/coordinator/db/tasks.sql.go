@@ -27,17 +27,24 @@ func (q *Queries) QuestionSetReworkNote(ctx context.Context, arg QuestionSetRewo
 }
 
 const taskAccept = `-- name: TaskAccept :exec
-UPDATE task SET accepted_by= $1,accepted_at=now(),accepted_artifact_ids= $2::text[] WHERE id= $3
+UPDATE task SET accepted_by= $1,accepted_at=now(),accepted_artifact_ids= $2::text[],
+ acceptance_evidence=$3::jsonb,delivered_state=NULL WHERE id= $4
 `
 
 type TaskAcceptParams struct {
-	AcceptedBy  *string
-	ArtifactIds []string
-	ID          string
+	AcceptedBy         *string
+	ArtifactIds        []string
+	AcceptanceEvidence []byte
+	ID                 string
 }
 
 func (q *Queries) TaskAccept(ctx context.Context, arg TaskAcceptParams) error {
-	_, err := q.db.Exec(ctx, taskAccept, arg.AcceptedBy, arg.ArtifactIds, arg.ID)
+	_, err := q.db.Exec(ctx, taskAccept,
+		arg.AcceptedBy,
+		arg.ArtifactIds,
+		arg.AcceptanceEvidence,
+		arg.ID,
+	)
 	return err
 }
 
@@ -448,6 +455,15 @@ AND (m.task_id= $1 OR (m.task_id IS NULL AND EXISTS (SELECT 1 FROM session s WHE
 
 func (q *Queries) TaskCancelQueuedMessages(ctx context.Context, taskID *string) error {
 	_, err := q.db.Exec(ctx, taskCancelQueuedMessages, taskID)
+	return err
+}
+
+const taskClearDelivered = `-- name: TaskClearDelivered :exec
+UPDATE task SET delivered_state=NULL,wait_reason=CASE WHEN wait_reason='delivered' THEN NULL ELSE wait_reason END,updated_at=now() WHERE id= $1
+`
+
+func (q *Queries) TaskClearDelivered(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, taskClearDelivered, id)
 	return err
 }
 
@@ -1009,7 +1025,7 @@ func (q *Queries) TaskFailureRoomSession(ctx context.Context, arg TaskFailureRoo
 
 const taskGet = `-- name: TaskGet :one
 
-SELECT id, project_id, title, expected_outcome, state, state_before_pause, wait_reason, priority, completion_requirements, result_destination, delivery_method, accepted_by, accepted_at, accepted_artifact_ids, created_by, created_at, updated_at, seq, directed_by, requested_by, taken_from, pause_reason, code, state_at, created_by_session_id, created_by_execution_id, tombstoned_at, held_by, held_by_name, duplicate_anchor, normalized_title FROM task WHERE id=$1
+SELECT id, project_id, title, expected_outcome, state, state_before_pause, wait_reason, priority, completion_requirements, result_destination, delivery_method, accepted_by, accepted_at, accepted_artifact_ids, created_by, created_at, updated_at, seq, directed_by, requested_by, taken_from, pause_reason, code, state_at, created_by_session_id, created_by_execution_id, tombstoned_at, held_by, held_by_name, duplicate_anchor, normalized_title, delivered_state, acceptance_evidence FROM task WHERE id=$1
 `
 
 // Tasks, their questions and acceptance (tasks.go), owner problems (problems.go) and execution trace origins
@@ -1049,6 +1065,8 @@ func (q *Queries) TaskGet(ctx context.Context, id string) (Task, error) {
 		&i.HeldByName,
 		&i.DuplicateAnchor,
 		&i.NormalizedTitle,
+		&i.DeliveredState,
+		&i.AcceptanceEvidence,
 	)
 	return i, err
 }
@@ -1388,7 +1406,7 @@ func (q *Queries) TaskInsert(ctx context.Context, arg TaskInsertParams) error {
 }
 
 const taskList = `-- name: TaskList :many
-SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title,v.execution_count,v.executions_by_state,v.open_questions FROM task t JOIN task_view v ON v.task_id=t.id
+SELECT t.id, t.project_id, t.title, t.expected_outcome, t.state, t.state_before_pause, t.wait_reason, t.priority, t.completion_requirements, t.result_destination, t.delivery_method, t.accepted_by, t.accepted_at, t.accepted_artifact_ids, t.created_by, t.created_at, t.updated_at, t.seq, t.directed_by, t.requested_by, t.taken_from, t.pause_reason, t.code, t.state_at, t.created_by_session_id, t.created_by_execution_id, t.tombstoned_at, t.held_by, t.held_by_name, t.duplicate_anchor, t.normalized_title, t.delivered_state, t.acceptance_evidence,v.execution_count,v.executions_by_state,v.open_questions FROM task t JOIN task_view v ON v.task_id=t.id
 WHERE ($1::text IS NULL OR t.project_id = $1)
  AND ($2::text IS NULL OR (CASE WHEN t.state='paused' AND t.pause_reason='held' THEN 'held' ELSE t.state::text END) = $2)
 ORDER BY t.seq
@@ -1448,6 +1466,8 @@ func (q *Queries) TaskList(ctx context.Context, arg TaskListParams) ([]TaskListR
 			&i.Task.HeldByName,
 			&i.Task.DuplicateAnchor,
 			&i.Task.NormalizedTitle,
+			&i.Task.DeliveredState,
+			&i.Task.AcceptanceEvidence,
 			&i.ExecutionCount,
 			&i.ExecutionsByState,
 			&i.OpenQuestions,
@@ -1702,7 +1722,7 @@ func (q *Queries) TaskPriorDesignWriterSessions(ctx context.Context, taskID *str
 }
 
 const taskQuestion = `-- name: TaskQuestion :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE id=$1
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE id=$1
 `
 
 func (q *Queries) TaskQuestion(ctx context.Context, id string) (Question, error) {
@@ -1731,12 +1751,13 @@ func (q *Queries) TaskQuestion(ctx context.Context, id string) (Question, error)
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }
 
 const taskQuestionForAnswer = `-- name: TaskQuestionForAnswer :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE id=$1 FOR UPDATE
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE id=$1 FOR UPDATE
 `
 
 // Serialize acceptance authority checks with an in-place change of addressee.
@@ -1766,19 +1787,21 @@ func (q *Queries) TaskQuestionForAnswer(ctx context.Context, id string) (Questio
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }
 
 const taskQuestionInsert = `-- name: TaskQuestionInsert :exec
-INSERT INTO question(id,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,request_id,data)
-VALUES( $1, $2,$3,$4,$5,$6, $7,$8,
- $9,coalesce($10::timestamptz,now()),$11, $12)
+INSERT INTO question(id,kind,class,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,request_id,data)
+VALUES( $1, $2,coalesce(nullif($3::text, ''), 'owner_decision'),$4,$5,$6,$7, $8,$9,
+ $10,coalesce($11::timestamptz,now()),$12, $13)
 `
 
 type TaskQuestionInsertParams struct {
 	ID          string
 	Kind        QuestionKind
+	Class       string
 	ProjectID   *string
 	TaskID      *string
 	ExecutionID *string
@@ -1795,6 +1818,7 @@ func (q *Queries) TaskQuestionInsert(ctx context.Context, arg TaskQuestionInsert
 	_, err := q.db.Exec(ctx, taskQuestionInsert,
 		arg.ID,
 		arg.Kind,
+		arg.Class,
 		arg.ProjectID,
 		arg.TaskID,
 		arg.ExecutionID,
@@ -1824,7 +1848,7 @@ func (q *Queries) TaskQuestionProject(ctx context.Context, id string) (string, e
 }
 
 const taskQuestions = `-- name: TaskQuestions :many
-SELECT id,code,kind,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,state::text AS state,
+SELECT id,code,kind,class,project_id,task_id,execution_id,session_id,text,options,asked_by,asked_at,answer,answered_by,answered_at,state::text AS state,
  (data->'artifactIds')::jsonb AS artifact_ids,(data->'cause')::jsonb AS cause,coalesce(data->>'reworkNote', '')::text AS rework_note,addressed_to,coalesce(data->>'unansweredReason','')::text AS unanswered_reason,
  (CASE WHEN state='open' AND asked_by='fleet:recovery' THEN task_recovery_offer_retired(id) ELSE false END)::boolean AS retired_recovery_offer,
  CASE WHEN data ?| ARRAY['productChoice','designOffer'] THEN jsonb_build_object('productChoice', data->'productChoice', 'designOffer', data->'designOffer', 'inboxPresentation', data->'inboxPresentation', 'inboxRecommendation', data->'inboxRecommendation') END::jsonb AS choice_data
@@ -1842,6 +1866,8 @@ WHERE ($1::text IS NULL OR id = $1)
  AND NOT coalesce(project_id = ANY($8::text[]), false) AND (NOT $9::boolean OR project_id IS NOT NULL)
  AND (NOT $10::boolean OR (
   coalesce(addressed_to, '') NOT LIKE 'bot:%'
+  AND class IN ('owner_action', 'owner_decision')
+  AND kind <> 'acceptance'
   AND ($11::boolean OR NOT (data ? 'taskFailureTriage'))
   AND (task_id IS NULL OR task_recovery_question_cause(kind::text, asked_by, data) IS NULL)
  ))
@@ -1868,6 +1894,7 @@ type TaskQuestionsRow struct {
 	ID                   string
 	Code                 *string
 	Kind                 QuestionKind
+	Class                string
 	ProjectID            *string
 	TaskID               *string
 	ExecutionID          *string
@@ -1917,6 +1944,7 @@ func (q *Queries) TaskQuestions(ctx context.Context, arg TaskQuestionsParams) ([
 			&i.ID,
 			&i.Code,
 			&i.Kind,
+			&i.Class,
 			&i.ProjectID,
 			&i.TaskID,
 			&i.ExecutionID,
@@ -1974,7 +2002,7 @@ func (q *Queries) TaskRegisterLiveCheck(ctx context.Context, arg TaskRegisterLiv
 }
 
 const taskReusableDecision = `-- name: TaskReusableDecision :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question
 WHERE task_id = $1::text AND tombstoned_at IS NULL
  AND project_id IS NOT DISTINCT FROM $2::text
  AND kind IN ('agent_question', 'operator_decision')
@@ -2032,6 +2060,7 @@ func (q *Queries) TaskReusableDecision(ctx context.Context, arg TaskReusableDeci
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }
@@ -2086,6 +2115,20 @@ func (q *Queries) TaskSessionDeliveredRun(ctx context.Context, arg TaskSessionDe
 	var id string
 	err := row.Scan(&id)
 	return id, err
+}
+
+const taskSetDelivered = `-- name: TaskSetDelivered :exec
+UPDATE task SET delivered_state= $1::jsonb,wait_reason='delivered',updated_at=now() WHERE id= $2
+`
+
+type TaskSetDeliveredParams struct {
+	DeliveredState []byte
+	ID             string
+}
+
+func (q *Queries) TaskSetDelivered(ctx context.Context, arg TaskSetDeliveredParams) error {
+	_, err := q.db.Exec(ctx, taskSetDelivered, arg.DeliveredState, arg.ID)
+	return err
 }
 
 const taskSetDirector = `-- name: TaskSetDirector :exec

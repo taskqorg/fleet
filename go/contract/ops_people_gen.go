@@ -1527,6 +1527,25 @@ func (v *HomeCounts) Validate() error {
 	return nil
 }
 
+type HomeDeliveredTask struct {
+	CanControl      *bool   `json:"canControl,omitempty"`
+	Code            *string `json:"code,omitempty"`
+	DeliveredAt     int64   `json:"deliveredAt"`
+	DeliveryNumber  *int64  `json:"deliveryNumber,omitempty"`
+	DeliveryRelease *string `json:"deliveryRelease,omitempty"`
+	DeliveryRepo    *string `json:"deliveryRepo,omitempty"`
+	DeliveryUrl     *string `json:"deliveryUrl,omitempty"`
+	Id              string  `json:"id"`
+	ProjectId       *string `json:"projectId,omitempty"`
+	Summary         *string `json:"summary,omitempty"`
+	Title           string  `json:"title"`
+}
+
+// Validate: the schema's required fields and enums (see Check).
+func (v *HomeDeliveredTask) Validate() error {
+	return nil
+}
+
 type HomeFailedTask struct {
 	Code     string `json:"code"`
 	FailedAt int64  `json:"failedAt"`
@@ -1644,6 +1663,7 @@ type HomeViewReply struct {
 	Blockers    []HomeBlocker       `json:"blockers"`
 	Bots        []BotListItem       `json:"bots"`
 	Counts      HomeCounts          `json:"counts"`
+	Delivered   []HomeDeliveredTask `json:"delivered,omitempty"`
 	FailedTasks *HomeFailedTasks    `json:"failedTasks,omitempty"`
 	Failures    []HomeFailure       `json:"failures"`
 	Problems    *HomeProblems       `json:"problems,omitempty"`
@@ -1672,6 +1692,11 @@ func (v *HomeViewReply) Validate() error {
 	}
 	if err := Check(&v.Counts, "counts"); err != nil {
 		return err
+	}
+	for i := range v.Delivered {
+		if err := Check(&v.Delivered[i], "delivered"); err != nil {
+			return err
+		}
 	}
 	if v.FailedTasks != nil {
 		if err := Check(v.FailedTasks, "failedTasks"); err != nil {

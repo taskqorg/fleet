@@ -156,7 +156,7 @@ func (q *Queries) DesignOfferArtifact(ctx context.Context, id string) (Artifact,
 }
 
 const designOfferRequest = `-- name: DesignOfferRequest :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE task_id=$1 AND execution_id=$2
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE task_id=$1 AND execution_id=$2
 AND data->'designOffer'->>'requestId'=$3::text ORDER BY (data->'designOffer'->>'revision')::bigint DESC LIMIT 1
 `
 
@@ -192,6 +192,7 @@ func (q *Queries) DesignOfferRequest(ctx context.Context, arg DesignOfferRequest
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }
@@ -217,7 +218,7 @@ func (q *Queries) DesignSealedAnsweredFrom(ctx context.Context, arg DesignSealed
 }
 
 const latestDesignOffer = `-- name: LatestDesignOffer :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE task_id=$1 AND data ? 'designOffer'
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE task_id=$1 AND data ? 'designOffer'
 ORDER BY (data->'designOffer'->>'revision')::bigint DESC LIMIT 1
 `
 
@@ -248,12 +249,13 @@ func (q *Queries) LatestDesignOffer(ctx context.Context, taskID *string) (Questi
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }
 
 const latestUnsealedDesignSelection = `-- name: LatestUnsealedDesignSelection :one
-SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question WHERE task_id=$1 AND data ? 'designUnsealedSelection' AND NOT data ? 'designOffer'
+SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at, class FROM question WHERE task_id=$1 AND data ? 'designUnsealedSelection' AND NOT data ? 'designOffer'
 ORDER BY (data->'designUnsealedSelection'->>'revision')::bigint DESC LIMIT 1
 `
 
@@ -284,6 +286,7 @@ func (q *Queries) LatestUnsealedDesignSelection(ctx context.Context, taskID *str
 		&i.RequestID,
 		&i.Code,
 		&i.TombstonedAt,
+		&i.Class,
 	)
 	return i, err
 }

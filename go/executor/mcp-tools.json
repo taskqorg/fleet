@@ -249,6 +249,7 @@
         "text"
       ],
       "properties": {
+        "class": {"type": "string", "enum": ["owner_action", "owner_decision", "information"], "description": "Declared question class. Only owner_action and owner_decision reach the owner inbox and Telegram; information goes to the task and daily summary."},
         "taskId": {"type": "string", "description": "For a task-bound execution, omit to use its task. An explicit ID must match. For a decision on another task, use its authorized task handoff."},
         "taskLaunch": {"type": "boolean", "description": "Set true when launching work on this task is the sole pending action. Fleet withdraws the question if the task is cancelled. Omit for shared questions and product decisions."},
         "ownerAction": {

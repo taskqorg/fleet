@@ -383,7 +383,7 @@ func selectUnsealedDesign(q *Request, r *contract.DesignUnsealedSelectRequest) (
 	owner := q.person.Email
 	// The decision is answered in the transaction that asks it: it never blocks the task, so the task is not settled.
 	id := newID()
-	if err := q.db().TaskQuestionInsert(q.ctx(), db.TaskQuestionInsertParams{ID: id, Kind: db.QuestionKindOperatorDecision, ProjectID: t.ProjectID, TaskID: &t.ID,
+	if err := q.db().TaskQuestionInsert(q.ctx(), db.TaskQuestionInsertParams{ID: id, Kind: db.QuestionKindOperatorDecision, Class: questionClassOwnerDecision, ProjectID: t.ProjectID, TaskID: &t.ID,
 		Text: unsealedDesignQuestion(t, &s), Options: jsonBytes([]string{designUnsealedAnswer}), AskedBy: &owner, Data: jsonBytes(unsealedDesignData{Selection: &s})}); err != nil {
 		return out, err
 	}

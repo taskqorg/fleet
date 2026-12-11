@@ -893,7 +893,8 @@ func askRow(q *Request, kind, text string, projectID any, options any, askedBy s
 	if p, ok := projectID.(string); ok {
 		project = &p
 	}
-	err := q.db().QuestionAsk(q.ctx(), db.QuestionAskParams{ID: id, Kind: db.QuestionKind(kind), ProjectID: project, Text: text, Options: opts, AskedBy: &askedBy, Data: d})
+	class := classifyQuestion("", kind, askedBy, opts, d)
+	err := q.db().QuestionAsk(q.ctx(), db.QuestionAskParams{ID: id, Kind: db.QuestionKind(kind), Class: class, ProjectID: project, Text: text, Options: opts, AskedBy: &askedBy, Data: d})
 	return id, err
 }
 

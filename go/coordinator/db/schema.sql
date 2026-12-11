@@ -1346,7 +1346,8 @@ CREATE TABLE question (
   "addressed_to" text,
   "request_id" text,
   "code" text,
-  "tombstoned_at" timestamp with time zone
+  "tombstoned_at" timestamp with time zone,
+  "class" text NOT NULL
 );
 CREATE TABLE queued_message (
   "id" text NOT NULL,
@@ -1735,7 +1736,9 @@ CREATE TABLE task (
   "held_by" text,
   "held_by_name" text,
   "duplicate_anchor" text,
-  "normalized_title" text
+  "normalized_title" text,
+  "delivered_state" jsonb,
+  "acceptance_evidence" jsonb
 );
 CREATE TABLE task_create_request (
   "requested_by" text NOT NULL,

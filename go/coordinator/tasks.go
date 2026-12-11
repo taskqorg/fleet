@@ -44,7 +44,7 @@ const (
 func taskCanReviewResult(t db.Task) bool {
 	reason := deref(t.WaitReason)
 	return t.State == db.TaskStateWaiting && (reason == awaitingResult || reason == awaitingRecovery || reason == awaitingImplementation ||
-		reason == awaitingDeliveryProof || reason == awaitingLiveCheckProof || reason == awaitingAcceptancePolicy)
+		reason == awaitingDeliveryProof || reason == awaitingLiveCheckProof || reason == awaitingAcceptancePolicy || reason == awaitingDelivered)
 }
 
 type taskRule struct {
@@ -675,7 +675,7 @@ func taskResultWait(q *Request, t db.Task, started bool) (string, error) {
 // questionAsk: a new question. ProjectID and TaskID "" are none (TaskID is then its execution's); Options is JSON or
 // nil; AskedAt nil is now; Data is a JSON object (nil: {}).
 type questionAsk struct {
-	ID, Kind, Text                             string
+	ID, Kind, Class, Text                      string
 	ProjectID, TaskID                          string
 	ExecutionID, SessionID, AskedBy, RequestID *string
 	Options, Data                              []byte
@@ -895,7 +895,11 @@ func askQuestionAs(q *Request, a questionAsk) (string, error) {
 	if a.AskedAt != nil {
 		at = pgtype.Timestamptz{Time: *a.AskedAt, Valid: true}
 	}
-	if err := q.db().TaskQuestionInsert(q.ctx(), db.TaskQuestionInsertParams{ID: a.ID, Kind: db.QuestionKind(a.Kind), ProjectID: strPtr(a.ProjectID), TaskID: strPtr(a.TaskID),
+	class := classifyQuestion(a.Class, a.Kind, deref(a.AskedBy), a.Options, a.Data)
+	if isTechnicalQuestionData(a.Data) {
+		a.DirectToOwner = false
+	}
+	if err := q.db().TaskQuestionInsert(q.ctx(), db.TaskQuestionInsertParams{ID: a.ID, Kind: db.QuestionKind(a.Kind), Class: class, ProjectID: strPtr(a.ProjectID), TaskID: strPtr(a.TaskID),
 		ExecutionID: a.ExecutionID, SessionID: a.SessionID, Text: a.Text, Options: a.Options, AskedBy: a.AskedBy, AskedAt: at, RequestID: a.RequestID, Data: a.Data}); err != nil {
 		return "", err
 	}
@@ -1072,19 +1076,27 @@ func settleIdleTask(q *Request, id string) (bool, error) {
 		return false, err
 	}
 	if !needsDecision {
-		_, err = requestAcceptance(q, acceptTask{ID: t.ID, Title: t.Title, ProjectID: t.ProjectID}, nil, nil, "fleet")
+		selected, selErr := eligibleTaskResult(q, t.ID, false, false, true, nil)
 		var ineligible *HTTPError
-		if errors.As(err, &ineligible) && ineligible.Code == 409 {
+		if errors.As(selErr, &ineligible) && ineligible.Code == 409 {
 			if err := recordAcceptanceRefusalAudit(q, task, latest.ID, ineligible.Msg); err != nil {
 				return false, err
 			}
-			if errors.Is(err, errRetainedResultReconciliation) {
+			if errors.Is(selErr, errRetainedResultReconciliation) {
 				return true, taskRecoveryProblem(q, task, latest.ID, deref(latest.SessionID), ineligible.Msg, "result")
 			}
 			return false, nil
 		}
-		if err != nil {
+		if selErr != nil {
+			return false, selErr
+		}
+		if err := markTaskDelivered(q, t.ID, selected.id, selected.artifacts, "", selected.delivery, "", ""); err != nil {
 			return false, err
+		}
+		if task.State == db.TaskStateInProgress {
+			if _, err := taskTransition(q, t.ID, "blocked", awaitingDelivered); err != nil {
+				return false, err
+			}
 		}
 		return true, errors.Join(closeTaskRecoveryKind(q, id, "result"), closeTaskRecoveryKind(q, id, recoveryContinuationBlocked), closeTaskRecoveryKind(q, id, "missing_result"))
 	}
@@ -1553,7 +1565,10 @@ func requestAcceptanceWithDelivery(q *Request, t acceptTask, artifactIDs []strin
 	ask := questionAsk{Kind: "acceptance", TaskID: t.ID, ProjectID: deref(t.ProjectID), Text: body, Options: jsonBytes([]string{"accepted", "rejected"}),
 		AskedBy: &askedBy, ExecutionID: strPtr(selected.id), Data: jsonBytes(data)}
 	if t.AutoAccept {
-		return autoAcceptRequestedResult(q, t, ask, ids, open)
+		return autoAcceptRequestedResult(q, t, ask, ids, open, delivery)
+	}
+	if err := markTaskDelivered(q, t.ID, selected.id, ids, body, delivery, t.FailedCheckExecutionID, t.FailedCheckSummary); err != nil {
+		return "", err
 	}
 	for _, question := range open {
 		var data questionData
@@ -1595,7 +1610,7 @@ func automaticOfferMaySupersede(raw json.RawMessage) error {
 	return nil
 }
 
-func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []string, open []db.TaskOpenAcceptancesRow) (string, error) {
+func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []string, open []db.TaskOpenAcceptancesRow, delivery *deliveryMergedPR) (string, error) {
 	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), &t.ID)
 	if err != nil {
 		return "", err
@@ -1613,22 +1628,18 @@ func autoAcceptRequestedResult(q *Request, t acceptTask, ask questionAsk, ids []
 	if err := questionsWithdraw(q, superseded); err != nil {
 		return "", err
 	}
-	// The offer and answer commit together, so inbox consumers only see the settled receipt.
-	id, err := askQuestionAs(q, ask)
-	if err != nil {
+	liveCheck := ""
+	if taskRow, loadErr := taskLoad(q, t.ID); loadErr == nil {
+		if lc, lcErr := taskLiveCheck(taskRow); lcErr == nil && lc != "" && delivery != nil {
+			liveCheck = "verified"
+		}
+	}
+	ev := buildAcceptanceEvidence(q, "fleet", "project auto-accept policy", delivery, liveCheck, "integration.autoAccept")
+	// Record acceptance directly on the task without opening a fake same-second question row (T-FLT-756, Q-CBZ-446).
+	if err := acceptTaskResultWithEvidence(q, t.ID, "fleet", ids, ev); err != nil {
 		return "", err
 	}
-	moved, err := questionTransition(q, id, questionEvent{To: "answered", Answer: ptr("accepted"), AnsweredBy: ptr("fleet"), AnsweredNow: true})
-	if err != nil {
-		return "", err
-	}
-	if !moved {
-		return "", fail(409, "The acceptance offer could not be settled")
-	}
-	if err := acceptTaskResult(q, t.ID, "fleet", ids); err != nil {
-		return "", err
-	}
-	return id, audit(q, t.ID, "result_auto_accepted", nil, deref(ask.ExecutionID), auditExtra{ProjectID: t.ProjectID})
+	return "", audit(q, t.ID, "result_auto_accepted", nil, deref(ask.ExecutionID), auditExtra{ProjectID: t.ProjectID})
 }
 
 // questionData: the fields of a question's data the answer path reads.
@@ -2057,11 +2068,16 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 }
 
 func acceptTaskResult(q *Request, id, by string, artifacts []string) error {
+	return acceptTaskResultWithEvidence(q, id, by, artifacts, buildAcceptanceEvidence(q, by, "", nil, "", ""))
+}
+
+func acceptTaskResultWithEvidence(q *Request, id, by string, artifacts []string, ev taskAcceptanceEvidence) error {
 	if _, err := taskTransition(q, id, "accepted", ""); err != nil {
 		return err
 	}
 	if err := q.db().TaskAccept(q.ctx(), db.TaskAcceptParams{
 		ID: id, AcceptedBy: &by, ArtifactIds: append([]string{}, artifacts...),
+		AcceptanceEvidence: jsonBytes(ev),
 	}); err != nil {
 		return err
 	}
@@ -2135,7 +2151,7 @@ func questionRows(q *Request, p db.TaskQuestionsParams, projects, exclude []stri
 		if err != nil {
 			return nil, err
 		}
-		row := contract.QuestionRow{ChoiceCard: choice, Id: r.ID, Code: r.Code, Kind: contract.QuestionKind(r.Kind), ProjectId: r.ProjectID, TaskId: r.TaskID, ExecutionId: r.ExecutionID,
+		row := contract.QuestionRow{ChoiceCard: choice, Class: ptr(contract.QuestionClass(r.Class)), Id: r.ID, Code: r.Code, Kind: contract.QuestionKind(r.Kind), ProjectId: r.ProjectID, TaskId: r.TaskID, ExecutionId: r.ExecutionID,
 			SessionId: r.SessionID, Text: decisionCardCopy(r.Text), Options: rawJSON(r.Options), AskedBy: r.AskedBy, AskedAt: timeText(r.AskedAt), Answer: r.Answer, AnsweredBy: r.AnsweredBy,
 			AnsweredAt: optTime(r.AnsweredAt), State: r.State, ArtifactIds: r.ArtifactIds, Acceptance: contexts[r.ID], Cause: r.Cause, ReworkNote: optStr(r.ReworkNote), UnansweredReason: optStr(r.UnansweredReason), AddressedTo: strPtr(r.AddressedTo)}
 		if r.RetiredRecoveryOffer {
@@ -2603,6 +2619,8 @@ func taskDetail(q *Request, id string) (contract.TaskDetail, error) {
 		RequestedBy: it.RequestedBy, TakenFrom: it.TakenFrom, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, PauseReason: it.PauseReason,
 		HeldBy: it.HeldBy, HeldByName: it.HeldByName,
 		CanControl: ptr(q.person != nil && !isViewer(q.person)),
+		Acceptance: acceptanceRecordOut(t.AcceptanceEvidence, t.AcceptedBy),
+		Delivered:  deliveredStateOut(t.DeliveredState),
 		Progress:   it.Progress, OpenQuestions: it.OpenQuestions, LatestResult: rawJSON(v.LatestResult)}
 	d.VisualStage, err = taskVisualStage(q, t)
 	if err != nil {
@@ -3080,6 +3098,15 @@ func init() {
 		// The blocked continuation's Problem names this request as its control.
 		if err := problemClose(q, taskRecoveryCause(t.ID, recoveryContinuationBlocked)); err != nil {
 			return none, err
+		}
+		if qid == "" {
+			nowText := timeText(time.Now().UTC())
+			return contract.QuestionRow{
+				Id: t.ID, Kind: contract.QuestionKindAcceptance, Class: ptr(contract.QuestionClassInformation),
+				ProjectId: t.ProjectID, TaskId: &t.ID, Text: "Accept the result of: " + t.Title,
+				AskedBy: ptr(actor(q, "operator")), AskedAt: nowText, State: "answered",
+				Answer: ptr("accepted"), AnsweredBy: ptr("fleet"), AnsweredAt: &nowText,
+			}, nil
 		}
 		return questionRow(q, id, qid)
 	})

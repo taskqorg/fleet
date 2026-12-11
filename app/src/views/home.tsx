@@ -217,7 +217,22 @@ function HomePage() {
       return { ...g, cards: xs };
     }),
   );
-  const [closed, setClosed] = createSignal<(Group | 'asleep')[]>([]);
+  const [closed, setClosed] = createSignal<(Group | 'asleep' | 'delivered')[]>([]);
+  const delivered = createMemo(() => view.data?.delivered ?? []);
+  const [deliveredBusy, setDeliveredBusy] = createSignal<Record<string, boolean>>({});
+  const [deliveredErr, setDeliveredErr] = createSignal<string | null>(null);
+  const runDeliveredAction = async (key: string, fn: () => Promise<unknown>) => {
+    setDeliveredBusy(m => ({ ...m, [key]: true }));
+    setDeliveredErr(null);
+    try {
+      await fn();
+      view.reload();
+    } catch (e) {
+      setDeliveredErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setDeliveredBusy(m => { const n = { ...m }; delete n[key]; return n; });
+    }
+  };
   // One row per group (OR-30): as many cards (or tiles) as the grid's columns hold at this width, then +K. The grids
   // lay out with auto-fill, so their column count is the row's capacity whatever the number of items.
   let page: HTMLElement | undefined;
@@ -548,6 +563,48 @@ function HomePage() {
           </For>
         </Match>
       </Switch>
+      <Show when={delivered().length > 0}>
+        <section class="home-group" aria-label="Delivered">
+          <GroupHeader icon="circle-check" tone="neutral" label="Delivered" count={delivered().length} open={!closed().includes('delivered')}
+            onToggle={() => setClosed(c => (c.includes('delivered') ? c.filter(x => x !== 'delivered') : [...c, 'delivered']))} />
+          <Show when={!closed().includes('delivered')}>
+            <Show when={deliveredErr()}>{e => <ErrorBanner text={e()} />}</Show>
+            <div class="home-cards">
+              <For each={delivered()} keyed={d => d.id}>
+                {d => (
+                  <SessionCard
+                    name={d().title}
+                    project={d().projectId ?? undefined}
+                    avatar={{ letter: 'D', tone: 'neutral' }}
+                    state="done"
+                    now={d().summary || (d().deliveryNumber ? `PR #${d().deliveryNumber}${d().deliveryRelease ? ` (${d().deliveryRelease})` : ''}` : 'Delivered result')}
+                    meta={d().code ? [d().code!] : []}
+                    facts={<Fact tip="Delivered"><Ago t={d().deliveredAt} /></Fact>}
+                    question={d().canControl ? (
+                      <div class="row-actions">
+                        <Button
+                          label={deliveredBusy()[`accept:${d().id}`] ? 'Accepting…' : 'Accept'}
+                          icon="circle-check"
+                          kind="primary"
+                          disabledReason={(deliveredBusy()[`accept:${d().id}`] || deliveredBusy()[`reopen:${d().id}`]) ? 'Working' : undefined}
+                          onClick={e => { e.stopPropagation(); void runDeliveredAction(`accept:${d().id}`, () => op('task_accept', { taskId: d().id }, { signal: alive })); }}
+                        />
+                        <Button
+                          label={deliveredBusy()[`reopen:${d().id}`] ? 'Reopening…' : 'Reopen'}
+                          icon="rotate-ccw"
+                          disabledReason={(deliveredBusy()[`accept:${d().id}`] || deliveredBusy()[`reopen:${d().id}`]) ? 'Working' : undefined}
+                          onClick={e => { e.stopPropagation(); void runDeliveredAction(`reopen:${d().id}`, () => op('task_reopen', { taskId: d().id }, { signal: alive })); }}
+                        />
+                      </div>
+                    ) : undefined}
+                    onOpen={() => go(targetUrl(formatView({ view: 'tasks', focus: d().code ?? d().id })))}
+                  />
+                )}
+              </For>
+            </div>
+          </Show>
+        </section>
+      </Show>
       <Show when={asleep().length > 0}>
         <section class="home-group" aria-label="Asleep">
           <GroupHeader icon="bot" tone="neutral" label="Asleep" count={asleep().length} open={!closed().includes('asleep')}

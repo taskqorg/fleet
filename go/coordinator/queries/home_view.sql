@@ -98,3 +98,17 @@ WHERE t.state='failed' AND t.code IS NOT NULL
  AND NOT coalesce(t.project_id=ANY(sqlc.arg(excluded)::text[]), false)
  AND (NOT sqlc.arg(exclude_outside)::boolean OR t.project_id IS NOT NULL)
 ORDER BY triage.asked_at DESC,triage.seq DESC LIMIT 3;
+
+-- name: HomeDeliveredTasks :many
+-- Finished tasks in delivered state where the owner may accept or reopen without waiting or reminders.
+SELECT t.id, t.code, t.project_id, t.title, t.delivered_state, t.updated_at
+FROM task t
+WHERE t.delivered_state IS NOT NULL
+ AND t.state NOT IN ('completed', 'cancelled')
+ AND t.tombstoned_at IS NULL
+ AND (NOT sqlc.arg(scoped)::boolean OR t.project_id=ANY(sqlc.arg(projects)::text[])
+  OR (sqlc.arg(include_outside)::boolean AND t.project_id IS NULL))
+ AND NOT coalesce(t.project_id=ANY(sqlc.arg(excluded)::text[]), false)
+ AND (NOT sqlc.arg(exclude_outside)::boolean OR t.project_id IS NOT NULL)
+ORDER BY t.updated_at DESC
+LIMIT 50;

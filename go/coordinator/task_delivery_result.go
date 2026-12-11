@@ -402,14 +402,20 @@ func canAutoAcceptNonPRBotResult(t db.Task, run db.TaskAcceptanceExecutionRow, b
 		!taskRequiresPR(t, req)
 }
 
-// A confirmed report can complete bot work directly, before any inbox question exists.
+// A confirmed report can complete bot or evidence-only/diagnostic work directly, before any inbox question exists.
 func autoAcceptNonPRBotResult(q *Request, t db.Task, run db.TaskAcceptanceExecutionRow, open []db.TaskOpenAcceptancesRow) (bool, error) {
 	bot, err := q.db().TaskManagingBot(q.ctx(), t.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		bot, err = "", nil
 	}
-	if err != nil || !canAutoAcceptNonPRBotResult(t, run, bot, deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept) {
+	if err != nil {
 		return false, err
+	}
+	projectAuto := deliveryPolicyForProject(q, deref(t.ProjectID)).autoAccept
+	botAuto := canAutoAcceptNonPRBotResult(t, run, bot, projectAuto)
+	evidenceAuto := canAutoAcceptEvidenceOrDiagnosticTask(t, run)
+	if !botAuto && !evidenceAuto {
+		return false, nil
 	}
 	var legacy []string
 	for _, offer := range open {
@@ -429,8 +435,11 @@ func autoAcceptNonPRBotResult(q *Request, t db.Task, run db.TaskAcceptanceExecut
 	if errors.As(err, &conflict) && conflict.Code == 409 {
 		return false, nil
 	}
-	if err != nil || selected.id != run.ID || len(selected.artifacts) == 0 {
+	if err != nil || selected.id != run.ID {
 		return false, err
+	}
+	if botAuto && !evidenceAuto && len(selected.artifacts) == 0 {
+		return false, nil
 	}
 	rejected, err := q.db().TaskDeliveryRejections(q.ctx(), &t.ID)
 	if err != nil || slices.ContainsFunc(rejected, func(r db.TaskDeliveryRejectionsRow) bool { return r.ExecutionID == selected.id }) {
@@ -439,7 +448,18 @@ func autoAcceptNonPRBotResult(q *Request, t db.Task, run db.TaskAcceptanceExecut
 	if err := questionsWithdraw(q, legacy); err != nil {
 		return false, err
 	}
-	if err := acceptTaskResult(q, t.ID, "fleet", selected.artifacts); err != nil {
+	policyOrBot := "evidence-only/diagnostic task policy"
+	policySource := "evidence-only/diagnostic task policy"
+	if botAuto {
+		policyOrBot = "project auto-accept policy"
+		policySource = "project integration.autoAccept"
+	}
+	extra := []string{"confirmed successful run"}
+	if len(selected.artifacts) > 0 {
+		extra = append(extra, fmt.Sprintf("%d stored result %s", len(selected.artifacts), pluralWord(len(selected.artifacts), "artifact", "artifacts")))
+	}
+	ev := buildAcceptanceEvidence(q, "fleet", policyOrBot, nil, "", policySource, extra...)
+	if err := acceptTaskResultWithEvidence(q, t.ID, "fleet", selected.artifacts, ev); err != nil {
 		return false, err
 	}
 	return true, audit(q, t.ID, "result_auto_accepted", nil, selected.id, auditExtra{ProjectID: t.ProjectID})
@@ -1878,26 +1898,30 @@ func reconcileTaskDelivery(q *Request, taskID string, pr deliveryMergedPR) (bool
 		if err := questionsWithdraw(q, legacy); err != nil {
 			return false, err
 		}
-		if err := acceptTaskResult(q, taskID, deliveryActor, selected.artifacts); err != nil {
+		liveCheck := ""
+		if lc, lcErr := taskLiveCheck(t); lcErr == nil && lc != "" {
+			liveCheck = "verified"
+		}
+		ev := buildAcceptanceEvidence(q, deliveryActor, "fleet:delivery", &pr, liveCheck, "project integration.autoAccept")
+		if err := acceptTaskResultWithEvidence(q, taskID, deliveryActor, selected.artifacts, ev); err != nil {
 			return false, err
 		}
 		return true, audit(q, taskID, "delivery_reconciled", nil, pr, auditExtra{ProjectID: t.ProjectID, Reason: "auto_accepted"})
 	}
-	offerText := fmt.Sprintf("PR #%d (%s) merged and delivered. Accept the result of: %s", pr.Number, pr.Repo, t.Title)
+	summary := fmt.Sprintf("PR #%d (%s) merged and delivered", pr.Number, pr.Repo)
 	if pr.Release != "" {
-		offerText = fmt.Sprintf("PR #%d (%s) merged and delivered (%s). Accept the result of: %s", pr.Number, pr.Repo, pr.Release, t.Title)
+		summary = fmt.Sprintf("PR #%d (%s) merged and delivered (%s)", pr.Number, pr.Repo, pr.Release)
 	}
-	_, err = requestAcceptanceWithDelivery(q, acceptTask{ID: taskID, Title: t.Title, ProjectID: t.ProjectID, EarlierResult: earlier}, nil, &offerText, deliveryActor, &pr)
-	if err != nil {
+	if err := markTaskDelivered(q, taskID, selected.id, selected.artifacts, summary, &pr, "", ""); err != nil {
 		return false, err
 	}
-	if t.State == db.TaskStateQueued {
+	if t.State == db.TaskStateQueued || t.State == db.TaskStateInProgress {
 		current, err := taskLoad(q, taskID)
 		if err != nil {
 			return false, err
 		}
-		if current.State == db.TaskStateQueued {
-			_, err = taskTransition(q, taskID, "blocked", awaitingResult)
+		if current.State == db.TaskStateQueued || current.State == db.TaskStateInProgress {
+			_, err = taskTransition(q, taskID, "blocked", awaitingDelivered)
 			return err == nil, err
 		}
 	}

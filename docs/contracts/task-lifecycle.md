@@ -23,6 +23,12 @@ Opening the task leaves it untriaged. An actor with project write access other t
 
 ## Result selection and acceptance
 
+Owner decision (2026-12-09):
+- **Declared question class.** Every question carries a declared class stored on its row at creation: `owner_action` (grant or approve access, finish a sign-in, supply a credential, spend money), `owner_decision` (choose between options with stated consequences), or `information`. Only `owner_action` and `owner_decision` reach the owner's inbox and Telegram; `information` stays on the task and is counted in the daily summary.
+- **Acceptance is not a question.** A finished result whose completion requirements name the owner as acceptor is recorded in the task's `delivered` state (`task.delivered_state`) and appears in the Delivered list on Home where the owner may accept (`task_accept`) or reopen (`task_reopen`) it; nothing waits on the owner and nothing reminds the owner. Evidence-only and diagnostic tasks (no PR/MR, no live check, nonvisual, no explicit `acceptance: "human"` or `autoAccept: false`) complete automatically without an acceptance step.
+- **Acceptance provenance.** Every acceptance records who answered and what was checked (delivery proof, live check, policy source, or `nothing`) in `task.acceptance_evidence`. Automatic acceptance creates no question row; an acceptance not given by a person renders on the task as `accepted automatically by <policy or bot>: checked <facts>`.
+- **Technical routing prevention.** Technical blockers (`blocker: "technical"`) are classified as `information` and routed to a project PM or duty bot at creation; Fleet refuses to address them to the owner by default rather than reporting after the fact.
+
 Project and task rules govern acceptance. Operators can inspect and intervene. With project auto-acceptance enabled, a confirmed successful primary agent run on a bot-created or bot-managed nonvisual task completes without an acceptance card when it reports success and retains a result artifact. A destination that requires a PR only if code changes permits a diagnosis-only result without a PR. Observed PRs, required delivery and live checks, explicit human acceptance, task opt-outs and visual work keep their acceptance gates.
 
 Acceptance selects primary work. Directors start primary workers outside the task. Confirmed successful primary pipelines supply their verified canonical artifact. Work started within a task, pipeline invocations and steps cannot replace the parent task result.
