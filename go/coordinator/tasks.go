@@ -3052,6 +3052,16 @@ func init() {
 		if err != nil {
 			return none, err
 		}
+		if r.DeliveryRecoverySelection != nil {
+			if r.Action != nil || r.Title != nil || r.ExpectedOutcome != nil || r.Priority != nil ||
+				r.ResultDestination != nil || r.WaiveDependencyId != nil || r.ReplaceDependencyId != nil || r.VisualImpact != nil {
+				return none, fail(400, "Record the delivery recovery selection in a separate task update")
+			}
+			if err := recordDeliveryRecoverySelection(q, id, *r.DeliveryRecoverySelection); err != nil {
+				return none, err
+			}
+			return taskDetail(q, id)
+		}
 		if r.Action != nil {
 			trig := map[string]string{"pause": "pause", "resume": "resume", "cancel": "cancel", "fail": "operator_fail"}[*r.Action]
 			if trig == "" {
@@ -3529,6 +3539,13 @@ func findTaskDeliveryMatches(q *Request, delivered []deliveryMergedPR) ([]taskDe
 	for _, r := range forgeRefs {
 		forgeByTask[r.TaskID] = append(forgeByTask[r.TaskID], r)
 	}
+	var selections map[string]deliveryRecoverySelection
+	if slices.ContainsFunc(delivered, func(pr deliveryMergedPR) bool { return pr.Repo == githubPublicRepo && pr.Delivered }) {
+		selections, err = deliveryRecoverySelections(q, taskIDs)
+		if err != nil {
+			return nil, err
+		}
+	}
 	policies := map[string]deliveryProjectPolicy{}
 	var matches []taskDeliveryMatch
 	for _, t := range candidates {
@@ -3537,7 +3554,11 @@ func findTaskDeliveryMatches(q *Request, delivered []deliveryMergedPR) ([]taskDe
 			pol = deliveryPolicyForProject(q, t.ProjectID)
 			policies[t.ProjectID] = pol
 		}
-		pr, matched := matchTaskDeliveredPR(t, pol, sessionsByTask[t.ID], forgeByTask[t.ID], delivered)
+		observed := delivered
+		if selection, ok := selections[t.ID]; ok {
+			observed = selection.deliveryCandidates(t, pol, delivered)
+		}
+		pr, matched := matchTaskDeliveredPR(t, pol, sessionsByTask[t.ID], forgeByTask[t.ID], observed)
 		if !matched {
 			continue
 		}

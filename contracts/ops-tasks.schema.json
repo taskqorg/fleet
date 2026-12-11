@@ -233,6 +233,13 @@
     },
     "TaskRecheckLiveCheckReply": {"$ref": "#/$defs/TaskReconcileLiveCheckReply"},
     "TaskUpdateReply": {"$ref": "#/$defs/TaskDetail"},
+    "TaskDeliveryRecoverySelection": {
+      "type": "object", "required": ["selectedNumber", "selectedHead", "supersededNumber", "supersededHead"],
+      "properties": {
+        "selectedNumber": {"type": "integer"}, "selectedHead": {"type": "string"},
+        "supersededNumber": {"type": "integer"}, "supersededHead": {"type": "string"}
+      }
+    },
     "TaskUpdateRequest": {
       "type": "object", "required": ["taskId"],
       "properties": {
@@ -244,7 +251,8 @@
         "resultDestination": {"type": "string", "maxLength": 4000, "description": "Name where the task result must be delivered. Maximum 4,000 Unicode code points. Empty, the exact PR/MR URL, owner/repo#N, GitLab MR phrases (mr, merge request, reviewed merge request), or GitHub PR phrases (PR, pull request, merged/reviewed pull request [in <repo>] matching the delivered repo) settle from the delivered PR/MR alone; destinations asking for extra evidence still require a work report."},
         "waiveDependencyId": {"type": "string"},
         "replaceDependencyId": {"type": "string"},
-        "visualImpact": {"$ref": "#/$defs/TaskVisualImpact"}
+        "visualImpact": {"$ref": "#/$defs/TaskVisualImpact"},
+        "deliveryRecoverySelection": {"$ref": "#/$defs/TaskDeliveryRecoverySelection", "description": "On its own, record an installed Fleet PR and the exact open PR revision it supersedes for this task."}
       },
       "additionalProperties": true,
       "$comment": "action pause, resume, cancel or fail. A Fleet task can declare visualImpact before its first writer. The Fleet owner can promote a stopped, unpublished task to full design after a writer. A visual task can switch to minor-ui or nonvisual before design selection and before the first implementation writer. An unknown task cannot switch directly to either. A minor-ui task cannot switch to nonvisual."
