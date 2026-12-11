@@ -52,11 +52,11 @@ INSERT INTO person_setting(id, email, project_id, payload) VALUES($1::text, $2::
 
 type PersonSettingPutParams struct {
 	ID      string
-	Email   string
+	Email   *string
 	Payload []byte
 }
 
-// One row per person, no project; payload holds the settings fields under their record names.
+// Person settings and the reserved installation settings row have no project.
 func (q *Queries) PersonSettingPut(ctx context.Context, arg PersonSettingPutParams) error {
 	_, err := q.db.Exec(ctx, personSettingPut, arg.ID, arg.Email, arg.Payload)
 	return err

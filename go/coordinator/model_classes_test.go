@@ -170,14 +170,11 @@ func TestCodingModelClassPlacement(t *testing.T) {
 		var preference contract.BalanceSetReply
 		until := nowMs() + time.Hour.Milliseconds()
 		e.opInto(t, "balance_set", doc{"item": doc{"kind": "harness", "id": "antigravity"}, "field": "preference",
-			"value": "prefer", "until": until, "reason": "Invented routing fixture"}, h, &preference)
+			"value": "prefer", "until": until, "reason": "Invented routing fixture"}, otherHeaders, &preference)
 		if preference.ChangeId == nil || preference.Effective != contract.BalancePreferencePrefer {
 			t.Fatalf("preference was not audited: %+v", preference)
 		}
-		var settings contract.PersonSettings
-		e.opInto(t, "person_settings_get", doc{}, h, &settings)
-		p := settings.HarnessPreferences["antigravity"]
-		if p.Until == nil || *p.Until != until || effectivePreference(p, until) != contract.BalancePreferenceDefault {
+		if p := preference.Setting; p == nil || (p.Until == nil || *p.Until != until) || effectivePreference(*p, until) != contract.BalancePreferenceDefault {
 			t.Fatalf("temporary preference did not retain its expiry and fallback: %+v", p)
 		}
 		// The preferred login offers only the routine model: the standard candidate is skipped, never the routine model
@@ -194,6 +191,79 @@ func TestCodingModelClassPlacement(t *testing.T) {
 		if slices.ContainsFunc(standard, func(c candidate) bool { return c.Model == routineAntigravity }) {
 			t.Fatalf("ordinary coding offered the routine model: %+v", standard)
 		}
+		item := doc{"kind": "harness", "id": "antigravity"}
+		queue := func(requestID string, headers map[string]string) string {
+			t.Helper()
+			var session contract.SessionStartReply
+			e.opInto(t, "session_start", doc{"projectId": "balance-fixture", "profileId": "coding-worker",
+				"requestId": requestID, "text": "Run the invented coding placement fixture."}, headers, &session)
+			id, _ := jsonText(session.ExecutionId)
+			return id
+		}
+		other := assertStart(t, queue("balance-other-inherits", otherHeaders), "antigravity", models["antigravity"], "")
+		harnessOrder := func(candidates []candidate) []string {
+			var order []string
+			for _, c := range candidates {
+				if !slices.Contains(order, c.Harness) {
+					order = append(order, c.Harness)
+				}
+			}
+			return order
+		}
+		if want, got := harnessOrder(standard), harnessOrder(other); !slices.Equal(want, got) {
+			t.Fatalf("directors got different harness orders: %v and %v", want, got)
+		}
+		var setter string
+		if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT actor FROM audit_log WHERE id=$1 AND target=$2`,
+			*preference.ChangeId, installationBalanceTarget).Scan(&setter); err != nil || setter != otherHeaders["X-Fleet-Person"] {
+			t.Fatalf("installation audit setter: %q, %v", setter, err)
+		}
+		var personal contract.BalanceSetReply
+		e.opInto(t, "balance_set", doc{"item": item, "field": "preference", "value": "avoid",
+			"preferenceScope": "director"}, otherHeaders, &personal)
+		assertStart(t, queue("balance-other-narrows", otherHeaders), "codex", models["codex"], "")
+		var personalView contract.BalanceViewReply
+		e.opInto(t, "balance_view", doc{"project": "balance-fixture"}, otherHeaders, &personalView)
+		if personalView.StageOne == nil || !slices.ContainsFunc(personalView.StageOne.Agents, func(a contract.BalanceStageOneAgent) bool {
+			return a.Id == "antigravity" && a.Value == "prefer" && a.Until != nil && *a.Until == until &&
+				a.Preference != nil && a.Preference.Value == contract.BalancePreferenceAvoid && deref(a.Preference.Source) == "own"
+		}) {
+			t.Fatalf("director narrowing and inherited installation value: %+v", personalView.StageOne)
+		}
+		e.opInto(t, "balance_undo", doc{"change": deref(personal.ChangeId)}, otherHeaders, &contract.BalanceUndoReply{})
+		assertStart(t, queue("balance-other-undo-narrowing", otherHeaders), "antigravity", models["antigravity"], "")
+		ownerRun := queue("balance-preview-owner", h)
+		otherRun := queue("balance-preview-other", otherHeaders)
+		request := doc{"item": doc{"kind": "model", "id": models["antigravity"]},
+			"field": "preference", "value": "avoid", "dryRun": true}
+		outsider := e.ownerHeaders()
+		outsider["X-Fleet-Person"] = "outsider@trial.test"
+		if code, body := e.callJSON(t, "POST", "/api/ops/balance_set", request, outsider); code != 403 {
+			t.Fatalf("preview of installation change without owner authority = %d %v", code, body)
+		}
+		var preview contract.BalanceSetReply
+		e.opInto(t, "balance_set", request, h, &preview)
+		if preview.ChangeId != nil || len(preview.Preview) != 2 {
+			t.Fatalf("installation preview must cover both queued directors without writing: %+v", preview)
+		}
+		for _, id := range []string{ownerRun, otherRun} {
+			if !slices.ContainsFunc(preview.Preview, func(p contract.BalancePreview) bool {
+				return p.ExecutionId == id && p.Before != nil && p.After != nil &&
+					deref(p.Before.Harness) == "antigravity" && deref(p.After.Harness) == "codex"
+			}) {
+				t.Fatalf("missing installation model preference in preview of %s: %+v", id, preview.Preview)
+			}
+		}
+		delete(request, "dryRun")
+		var applied contract.BalanceSetReply
+		e.opInto(t, "balance_set", request, h, &applied)
+		if applied.ChangeId == nil || !sameJSON(jsonBytes(applied.Preview), jsonBytes(preview.Preview)) {
+			t.Fatalf("installation preview differs from apply: %+v / %+v", preview, applied)
+		}
+		e.opInto(t, "balance_undo", doc{"change": *applied.ChangeId}, otherHeaders, &contract.BalanceUndoReply{})
+		assertStart(t, ownerRun, "antigravity", models["antigravity"], "")
+		assertStart(t, otherRun, "antigravity", models["antigravity"], "")
+
 		var view contract.BalanceViewReply
 		e.opInto(t, "balance_view", doc{"project": "balance-fixture"}, h, &view)
 		// Antigravity is preferred now: preferring it again changes nothing, returning it to default puts Codex first.
@@ -215,7 +285,6 @@ func TestCodingModelClassPlacement(t *testing.T) {
 		routineID, _ := jsonText(session.ExecutionId)
 		assertStart(t, routineID, "antigravity", routineAntigravity, "")
 
-		item := doc{"kind": "harness", "id": "antigravity"}
 		e.opInto(t, "balance_set", doc{"item": item, "field": "preference", "value": "avoid"}, h, &preference)
 		firstID, _ := jsonText(session.ExecutionId)
 		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded', started_at=now(), ended_at=now() WHERE id=$1`, firstID)

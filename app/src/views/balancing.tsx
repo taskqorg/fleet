@@ -33,6 +33,7 @@ export function Balancing() {
   let receipt: string | undefined;
   const mutate = (change: Change, dryRun: boolean) => op('balance_set', {
     item: { kind: { accounts: 'subscription', computers: 'host', agents: 'harness' }[change.kind] as BalanceSetRequest['item']['kind'], id: change.id },
+    preferenceScope: change.kind === 'agents' ? 'installation' : undefined,
     field: change.kind === 'agents' ? 'preference' : 'intake',
     value: change.value as BalanceSetRequest['value'], until: change.until ?? undefined, dryRun,
   });

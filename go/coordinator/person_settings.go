@@ -140,7 +140,11 @@ func putPersonSettings(q *Request, ps contract.PersonSettings) error {
 }
 
 func putPersonSettingPayload(q *Request, email string, payload []byte) error {
-	return q.db().PersonSettingPut(q.ctx(), db.PersonSettingPutParams{ID: "person-setting:" + email, Email: email, Payload: payload})
+	holder := &email
+	if email == installationBalanceKey {
+		holder = nil
+	}
+	return q.db().PersonSettingPut(q.ctx(), db.PersonSettingPutParams{ID: "person-setting:" + email, Email: holder, Payload: payload})
 }
 
 func orEmpty(xs []string) []string {

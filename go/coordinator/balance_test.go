@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"fleet/contract"
+)
 
 // FLT-56 / B4: each quota window uses the subscription_limits burn rate through its own reset.
 // An unavailable reading, reset or burn measurement must never look like measured zero.
@@ -73,5 +77,104 @@ func TestBalancePreviewScopesWaitDetails(t *testing.T) {
 	full, _ := balancePlacementPreview("queued", before, after, k, false)
 	if deref(full.Reason) != after[0].Skipped {
 		t.Fatalf("full access lost the wait reason: %+v", full)
+	}
+}
+
+// B5: a director's temporary narrowing can expire between ranking and journal cleanup.
+func TestInstallationBalancePrecedence(t *testing.T) {
+	now := int64(100)
+	for _, tc := range []struct {
+		name              string
+		install, personal contract.BalancePreferenceSetting
+		want              contract.BalancePreference
+		source            string
+	}{
+		{"inherit", contract.BalancePreferenceSetting{Value: "prefer"}, contract.BalancePreferenceSetting{}, "prefer", "inherited"},
+		{"narrow", contract.BalancePreferenceSetting{Value: "prefer"}, contract.BalancePreferenceSetting{Value: "avoid"}, "avoid", "own"},
+		{"promote allowed", contract.BalancePreferenceSetting{}, contract.BalancePreferenceSetting{Value: "prefer"}, "prefer", "own"},
+		{"respect avoid", contract.BalancePreferenceSetting{Value: "avoid"}, contract.BalancePreferenceSetting{Value: "prefer"}, "avoid", "inherited"},
+		{"expiry inherits", contract.BalancePreferenceSetting{Value: "prefer"}, contract.BalancePreferenceSetting{Value: "avoid", Until: &now}, "prefer", "inherited"},
+		{"expiry restores personal", contract.BalancePreferenceSetting{Value: "prefer"}, contract.BalancePreferenceSetting{Value: "default", Until: &now, Fallback: ptr(contract.BalancePreferenceAvoid)}, "avoid", "own"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := scopedBalancePreferenceView(tc.install, tc.personal, now)
+			if p.Value != tc.want || deref(p.Source) != tc.source {
+				t.Fatalf("effective preference %s (%s), want %s (%s)", p.Value, deref(p.Source), tc.want, tc.source)
+			}
+		})
+	}
+}
+
+// Project-scoped directors can read their configured model preferences without
+// model class access. Installation changes must refresh the same scoped view.
+func TestScopedBalanceModelPreferencesAndChanges(t *testing.T) {
+	e := openTestCoordinator(t, false)
+	owner, member := e.ownerHeaders(), e.ownerHeaders()
+	member["X-Fleet-Person"] = "member@trial.test"
+	var start contract.ChangesSinceReply
+	e.opInto(t, "changes_since", doc{}, member, &start)
+	set := func(model, value string, headers map[string]string, scope string, until *int64) string {
+		t.Helper()
+		request := doc{"item": doc{"kind": "model", "id": model}, "field": "preference", "value": value}
+		if scope != "" {
+			request["preferenceScope"] = scope
+		}
+		if until != nil {
+			request["until"] = *until
+		}
+		var result contract.BalanceSetReply
+		e.opInto(t, "balance_set", request, headers, &result)
+		if result.ChangeId == nil {
+			t.Fatal("preference change was not journaled")
+		}
+		return *result.ChangeId
+	}
+	inherited := set("invented-inherited", "prefer", owner, "", nil)
+	set("invented-own", "prefer", owner, "", nil)
+	set("invented-own", "avoid", member, "director", nil)
+	private := set("invented-private", "avoid", owner, "director", nil)
+	var view contract.BalanceViewReply
+	e.opInto(t, "balance_view", doc{}, member, &view)
+	for model, want := range map[string]struct {
+		value  contract.BalancePreference
+		source string
+	}{
+		"invented-inherited": {"prefer", "inherited"},
+		"invented-own":       {"avoid", "own"},
+	} {
+		got := view.ModelPreferences[model]
+		if got.Value != want.value || deref(got.Source) != want.source {
+			t.Fatalf("model %s has preference %s (%s), want %s (%s)", model, got.Value, deref(got.Source), want.value, want.source)
+		}
+	}
+	if len(view.ModelClasses) != 0 || len(view.ModelPreferences) != 2 {
+		t.Fatalf("scoped view exposed unrelated settings or definitions: %+v / %+v", view.ModelPreferences, view.ModelClasses)
+	}
+
+	var undo contract.BalanceUndoReply
+	e.opInto(t, "balance_undo", doc{"change": inherited}, owner, &undo)
+	until := nowMs() + hourMs
+	temporary := set("invented-temporary", "prefer", owner, "", &until)
+	if err := expireBalanceSettings(e.ctx, e.app, until); err != nil {
+		t.Fatal(err)
+	}
+	var expiry string
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT id FROM audit_log
+	 WHERE target=$1 AND field='modelPreferences.invented-temporary' AND value IS NULL`, installationBalanceTarget).Scan(&expiry); err != nil {
+		t.Fatal(err)
+	}
+	var feed contract.ChangesSinceReply
+	e.opInto(t, "changes_since", doc{"cursor": start.Cursor}, member, &feed)
+	visible := make(map[string]string)
+	for _, change := range feed.Changes {
+		visible[change.Id] = deref(change.SettingTarget)
+	}
+	for _, id := range []string{inherited, undo.ChangeId, temporary, expiry} {
+		if visible[id] != installationBalanceTarget {
+			t.Fatalf("scoped change feed missed installation preference update %s", id)
+		}
+	}
+	if _, ok := visible[private]; ok {
+		t.Fatal("scoped change feed exposed the owner's personal change")
 	}
 }
