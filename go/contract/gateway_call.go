@@ -29,6 +29,9 @@ const GatewayAdmissionHeader = "X-Fleet-Gateway-Admitted-Ms"
 // GatewayTelegramKeyHeader identifies the key used on coordinator-only Telegram poll and menu replies.
 const GatewayTelegramKeyHeader = "X-Fleet-Telegram-Key-Fingerprint"
 
+// GatewayWriteNonceHeader supplies the hub's audit nonce before gateway admission.
+const GatewayWriteNonceHeader = "X-Fleet-Write-Nonce"
+
 // GatewayWriteCallID gives the hub and gateway the same audit ID before a write's receipt exists.
 // The bearer scopes the nonce to this token without putting the bearer in either audit record.
 func GatewayWriteCallID(token, nonce string) string {

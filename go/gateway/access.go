@@ -255,10 +255,9 @@ func (g *gateway) accessPG(name string, l *accessLink, a *contract.GatewayAccess
 
 // accessArgs: the arguments of a project access tool.
 type accessArgs struct {
-	SQL        string `json:"sql"`
-	MaxRows    int64  `json:"maxRows"`
-	Path       string `json:"path"`
-	WriteNonce string `json:"writeNonce"`
+	SQL     string `json:"sql"`
+	MaxRows int64  `json:"maxRows"`
+	Path    string `json:"path"`
 }
 
 var readStatement = regexp.MustCompile(`(?i)^(select|show|describe|desc|explain|with)\b`)
@@ -412,12 +411,6 @@ func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *reques
 	raw, _ := json.Marshal(args)
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return refusal(400, "error", "bad-request", "arguments: "+err.Error())
-	}
-	if q.tool == "sql_execute" && q.run != nil && in.WriteNonce != "" {
-		if !isHex(in.WriteNonce, 32) {
-			return refusal(400, "error", "bad-request", "invalid write nonce")
-		}
-		q.id = contract.GatewayWriteCallID(q.bearer, in.WriteNonce)
 	}
 	ctx, cancel := context.WithTimeout(callerCtx, g.config.requestTimeout*4)
 	defer cancel()

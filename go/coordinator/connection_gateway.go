@@ -588,11 +588,14 @@ func connReconcileMarkUnknown(ctx context.Context, a *App, reason string) error 
 // flag: an edge 5xx (no gateway call id) on a tool that may not be repeated reads unknown. A tool the connection does
 // not grant is recorded for the grants drift problem (grants.go).
 func gatewayCall(ctx context.Context, token, connection, tool string, args any, idempotent bool) contract.CallLine {
+	return gatewayCallTarget(ctx, gatewayTarget(token, idempotent), connection, tool, args)
+}
+
+func gatewayCallTarget(ctx context.Context, target contract.GatewayTarget, connection, tool string, args any) contract.CallLine {
 	var span *obs.Span
 	if connection == telegramConn && tool == "get_updates" {
 		_, span = telegramPollStage(ctx, "gateway-call")
 	}
-	target := gatewayTarget(token, idempotent)
 	var admittedAt time.Time
 	if span != nil {
 		target.ObserveAdmission = func(at time.Time) { admittedAt = at }

@@ -447,6 +447,34 @@ func TestInvalidSnapshotKeepsLastValidAndPausedIntakeRefuses(t *testing.T) {
 	}
 }
 
+// A paused grant must spool the preassigned audit ID even though its SQL never reaches the provider.
+func TestAccessWriteAuditIDOnAdmissionRefusal(t *testing.T) {
+	gw := newFixture(t, "http://127.0.0.1", "invented-key")
+	pg := contract.GatewayTransportPostgres
+	gw.write(contract.GatewaySnapshot{
+		Schema: 2, GeneratedMs: 1,
+		Providers: map[string]provider{"postgres": {BaseUrl: "ssh://project-server", Transport: &pg,
+			Tools: map[string]tool{"sql_execute": {Path: "/sql/execute"}}}},
+		Connections: map[string]connection{"app-postgres": {Provider: "postgres", Intake: "paused",
+			Keys: []contract.GatewayKey{}, Blocked: []string{}, Tools: []string{"sql_execute"}}},
+		Tokens: []contract.GatewayRunToken{{Sha256: sha(testToken), ExecutionId: "exec-1", Connections: []string{"app-postgres"}}},
+	})
+	gw.adoptWritten()
+	const nonce = "11111111111111111111111111111111"
+	target := contract.GatewayTarget{URL: "http://" + gw.address, Token: testToken,
+		Header: map[string]string{contract.GatewayWriteNonceHeader: nonce}}
+	line := contract.GatewayCall(context.Background(), target, "app-postgres", "sql_execute", []byte(`{"sql":"SELECT 1"}`))
+	expect(t, line.Status, http.StatusForbidden, "paused grant status")
+	expect(t, line.ErrorCode, "intake-paused", "paused grant reason")
+	want := contract.GatewayWriteCallID(testToken, nonce)
+	expect(t, line.CallId, want, "receipt audit ID")
+	lines, _ := gw.spool()
+	if len(lines) != 1 {
+		t.Fatalf("expected one refusal spool line, got %d", len(lines))
+	}
+	expect(t, lines[0]["callId"], want, "spooled refusal audit ID")
+}
+
 // Requirement: the gateway binds only to loopback (Caddy forwards /v1/call/* alone). Risk: a config listen on 0.0.0.0 exposes /v1/usage.
 func TestListenRefusesNonLoopback(t *testing.T) {
 	if l, err := listen("0.0.0.0:0"); err == nil {

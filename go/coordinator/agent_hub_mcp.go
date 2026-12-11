@@ -1188,10 +1188,6 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 		return hubToolOutcome{projectID: &pid, connection: connName, status: 503, errorCode: new("token-unavailable")}, fail(503, err.Error())
 	}
 	var gwArgs any = struct{}{}
-	writeNonce := ""
-	if tool == "sql_execute" {
-		writeNonce = strings.ReplaceAll(newID(), "-", "")
-	}
 	if tool == "sql_query" || tool == "sql_execute" {
 		if strings.TrimSpace(args.SQL) == "" {
 			return hubToolOutcome{projectID: &pid, connection: connName}, fail(400, "sql is required")
@@ -1201,12 +1197,13 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 			maxRows = min(*args.MaxRows, 500)
 		}
 		gwArgs = struct {
-			SQL        string `json:"sql"`
-			MaxRows    int    `json:"maxRows"`
-			WriteNonce string `json:"writeNonce,omitempty"`
-		}{SQL: args.SQL, MaxRows: maxRows, WriteNonce: writeNonce}
+			SQL     string `json:"sql"`
+			MaxRows int    `json:"maxRows"`
+		}{SQL: args.SQL, MaxRows: maxRows}
 	}
 	callCtx := ctx
+	target := gatewayTarget(tok, tool != "sql_execute")
+	writeNonce := ""
 	if tool == "sql_execute" {
 		if err := ctx.Err(); err != nil {
 			return hubToolOutcome{projectID: &pid, connection: connName}, err
@@ -1214,8 +1211,13 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 		// After dispatch, the gateway's own timeouts govern the write and receipt.
 		// A disconnected client must not cut off the acknowledgement needed for the audit.
 		callCtx = context.WithoutCancel(ctx)
+		writeNonce = strings.ReplaceAll(newID(), "-", "")
+		if target.Header == nil {
+			target.Header = map[string]string{}
+		}
+		target.Header[contract.GatewayWriteNonceHeader] = writeNonce
 	}
-	line := gatewayCall(callCtx, tok, connName, tool, gwArgs, tool != "sql_execute")
+	line := gatewayCallTarget(callCtx, target, connName, tool, gwArgs)
 	if writeNonce != "" && line.CallId == "" {
 		line.CallId = contract.GatewayWriteCallID(tok, writeNonce)
 	}

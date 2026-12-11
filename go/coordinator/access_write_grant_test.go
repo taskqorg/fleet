@@ -157,11 +157,11 @@ func TestAccessWriteGrantPeople(t *testing.T) {
 		if r.URL.Path != "/v1/call/cs-write/sql_execute" || !strings.Contains(string(body), "UPDATE events") {
 			t.Errorf("gateway call %s %s", r.URL.Path, body)
 		}
-		var args struct{ WriteNonce string }
-		if err := json.Unmarshal(body, &args); err != nil || len(args.WriteNonce) != 32 {
-			t.Errorf("missing preassigned write nonce: %v", err)
+		nonce := r.Header.Get(contract.GatewayWriteNonceHeader)
+		if len(nonce) != 32 {
+			t.Error("missing preassigned write nonce")
 		}
-		id := contract.GatewayWriteCallID(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), args.WriteNonce)
+		id := contract.GatewayWriteCallID(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), nonce)
 		if gwCalls.Add(1) == 1 {
 			cancelBeforeReceipt() // The client disconnects while the gateway can still return its receipt.
 		} else {
