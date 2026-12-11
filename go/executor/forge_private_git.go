@@ -68,13 +68,9 @@ func privatePublishingCheckout(ctx forgeContext) (forgeContext, func(), error) {
 	if err != nil {
 		return ctx, noop, err
 	}
-	for _, entry := range objects {
-		name := entry.Name()
+	for _, name := range objects {
 		if name != "pack" && (len(name) != 2 || !isHex(name)) {
 			continue
-		}
-		if !entry.IsDir() {
-			return ctx, noop, unverified
 		}
 		path := filepath.Join("objects", name)
 		if err := copyPrivateGitObjects(source, stage, path, name, len(head)); err != nil {
@@ -126,13 +122,14 @@ func openPrivateGitPath(repo *os.Root, path string, directory bool) (*os.File, e
 	return f, nil
 }
 
-func readPrivateGitDir(repo *os.Root, path string) ([]os.DirEntry, error) {
+func readPrivateGitDir(repo *os.Root, path string) ([]string, error) {
 	dir, err := openPrivateGitPath(repo, path, true)
 	if err != nil {
 		return nil, err
 	}
 	defer dir.Close()
-	return dir.ReadDir(-1)
+	// The descriptor has no trustworthy absolute path for DirEntry stat fallback.
+	return dir.Readdirnames(-1)
 }
 
 func readPrivateGitRegular(repo *os.Root, path string) ([]byte, error) {
@@ -152,8 +149,7 @@ func copyPrivateGitObjects(source *os.Root, stage, path, dir string, hashLength 
 	if err := os.MkdirAll(filepath.Join(stage, path), 0700); err != nil {
 		return err
 	}
-	for _, entry := range entries {
-		name := entry.Name()
+	for _, name := range entries {
 		object := name
 		if dir == "pack" {
 			stem, suffix, _ := strings.Cut(name, ".")

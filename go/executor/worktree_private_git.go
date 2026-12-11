@@ -68,11 +68,11 @@ func privateWorktreeRegistration(work string) (string, string, error) {
 	}
 	defer root.Close()
 	entries, err := readPrivateGitDir(root, filepath.Join(privateGitName, "worktrees"))
-	if err != nil || len(entries) != 1 || !entries[0].IsDir() {
+	if err != nil || len(entries) != 1 {
 		return "", "", unverified
 	}
-	admin := filepath.Join(adminRoot, entries[0].Name())
-	adminRel := filepath.Join(privateGitName, "worktrees", entries[0].Name())
+	admin := filepath.Join(adminRoot, entries[0])
+	adminRel := filepath.Join(privateGitName, "worktrees", entries[0])
 	back, err := readPrivateGitRegular(root, filepath.Join(adminRel, "gitdir"))
 	if err != nil || strings.TrimSuffix(string(back), "\n") != filepath.Join(work, ".git") {
 		return "", "", unverified
