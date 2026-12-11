@@ -97,6 +97,7 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 	}
 	var current *deliverySnapRepo
 	var previous map[int64]deliveryRevision
+	var duplicateReadAt time.Time
 	poll := func(observedHead string) {
 		t.Helper()
 		deliveryCIWorkerPassWithEvidence(e.ctx, e.app, fleetDeliveryRepo, []string{project}, nil, func(ctx context.Context, _, tool string, args map[string]string) ([]byte, error) {
@@ -119,7 +120,11 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 				p.Number, p.State, p.URL, p.MergedAt = 41, "closed", pr.URL, &merged
 				p.Head.Ref, p.Head.SHA = pr.Branch, pr.HeadSHA
 			}
-			*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = time.Now()
+			readAt := time.Now()
+			if p.Number == 42 && !duplicateReadAt.IsZero() {
+				readAt = duplicateReadAt
+			}
+			*(ctx.Value(forgeReadAtKey{}).(*time.Time)) = readAt
 			return jsonBytes(p), nil
 		}, current, previous)
 	}
@@ -207,6 +212,16 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 	snapshot(true, true)
 	poll("")
 	checkRecovery(head, false) // A newer closure removes the retained-open fallback.
+	closure := observedRepo(true, true)
+	revision := closure.CI.Changes[42]
+	revision.ObservedAt = time.Now().Add(-time.Second)
+	closure.CI.Changes[42] = revision
+	current = &closure
+	duplicateReadAt = revision.ObservedAt.Add(-time.Second)
+	poll(head)
+	checkRecovery(head, false) // An older individual open observation cannot clear the Problem either.
+	duplicateReadAt = time.Time{}
+	current = nil
 	snapshot(true, false)
 	poll(head)
 	checkRecovery("", false)

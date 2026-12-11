@@ -362,6 +362,9 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 		number := workerNumber(target.worker.Number)
 		previous := target.evidence.CI.Changes[number]
 		closed := o.closed || o.merged
+		if !closed && o.base.Head == o.head && previous.Closed && !o.readAt.After(previous.ObservedAt) {
+			return recordDeliveryRecoverySkip(ctx, a, target, o.head, "open-observation-predates-closure")
+		}
 		if (closed || o.base.Head == o.head) && (o.readAt.After(previous.ObservedAt) || closed && o.readAt.Equal(previous.ObservedAt)) {
 			target.evidence.CI.Changes[number] = deliveryRevision{
 				Branch: target.worker.Branch, Head: o.head, Closed: closed, ObservedAt: o.readAt,
