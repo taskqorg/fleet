@@ -1817,6 +1817,7 @@ type MeReply struct {
 	ChangeLogRetentionDays int64    `json:"changeLogRetentionDays"`
 	Email                  *string  `json:"email"`
 	GrantsVersion          *string  `json:"grantsVersion"`
+	Machine                *bool    `json:"machine,omitempty"`
 	ManagesPeople          *bool    `json:"managesPeople,omitempty"`
 	Name                   *string  `json:"name"`
 	Owner                  bool     `json:"owner"`

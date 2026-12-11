@@ -183,6 +183,9 @@ export const setPanel = (key: string, open: boolean) => key === 'nav'
   ? savePrefs(() => ({ navCollapsed: !open }), { navCollapsed: !open })
   : savePrefs(s => ({ panels: { ...s.panels, [key]: open } }), { panels: { [key]: open } });
 
+/** Explicitly set the person's IANA time zone (or empty to clear); never called automatically on page load. */
+export const setTimezone = (timezone: string) => savePrefs(() => ({ timezone }), { timezone });
+
 /** A column or side-panel width in px by key (nav, control, session-context); 0 resets to the default. */
 export const setWidth = (key: string, px: number) =>
   savePrefs(s => { const w = { ...s.widths }; if (px) w[key] = Math.round(px); else delete w[key]; return { widths: w }; }, { widths: { [key]: Math.round(px) } });
