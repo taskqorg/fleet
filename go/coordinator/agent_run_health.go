@@ -21,6 +21,12 @@ type runHealth struct {
 	EditClaim   bool                          `json:"editClaim,omitempty"`
 	CommitClaim bool                          `json:"commitClaim,omitempty"`
 	Handoff     bool                          `json:"handoff,omitempty"` // passed on an open handoff
+	Draft       *runHealthDraft               `json:"draft,omitempty"`
+}
+
+type runHealthDraft struct {
+	Path   string `json:"path"`
+	Branch string `json:"branch"`
 }
 
 func readRunHealth(raw json.RawMessage) runHealth {
@@ -44,6 +50,7 @@ func validWorktreeObservation(s *contract.WorktreeObservation) bool {
 }
 
 func (h *runHealth) observe(s *contract.WorktreeObservation, at int64) string {
+	h.Draft = nil
 	if s.Phase == "start" {
 		h.Start = s
 		h.Work.Since = at
@@ -97,48 +104,74 @@ var gitCommitCommand = regexp.MustCompile(`\bgit(?:[ \t]+-C[ \t]+([^ \t]+))?[ \t
 
 var gitCommitReport = regexp.MustCompile(`(?m)^\[([^\r\n\]]+) [0-9a-f]{7,64}\] [^\r\n]+`)
 
-var workingPaperCommitPath = regexp.MustCompile(`^\.egm/[A-Za-z0-9_./-]+$`)
+var draftWorktreeAdd = regexp.MustCompile(`^git worktree add -b ([A-Za-z0-9_./-]+) (\.egm/[A-Za-z0-9_./-]+) [A-Za-z0-9_./-]+$`)
+var draftWorktreeReady = regexp.MustCompile(`(?m)^HEAD is now at [0-9a-f]{7,64} [^\r\n]+`)
+var draftGitCommand = regexp.MustCompile(`^(?:diff --(?:check|stat)(?: [A-Za-z0-9_./-]+)?|status (?:-sb|--short)|add(?: [A-Za-z0-9_./-]+)+|commit -m '[A-Za-z0-9_./: ()-]+'|format-patch -1 --stdout > \.egm/[A-Za-z0-9_-]+\.patch)$`)
 
-// A Git commit from a subdirectory can still update the enclosing checkout.
-// Require both an explicit draft path and a report on a different branch.
-func sampledWorktreeCommitClaim(e db.Execution, input, output string) bool {
-	commands := gitCommitCommand.FindAllStringSubmatch(input, 2)
-	reports := gitCommitReport.FindAllStringSubmatch(output, 2)
-	if len(commands) == 0 || len(reports) == 0 {
-		return false
+// ponytail: recognize literal Git chains from the retained Codex command shape.
+// Other shell syntax keeps the existing claim and clears the checkout evidence.
+func draftGitChain(commands []string, target string) bool {
+	for _, command := range commands {
+		args, ok := strings.CutPrefix(command, "git -C "+target+" ")
+		if !ok || !draftGitCommand.MatchString(args) {
+			return false
+		}
 	}
-	if deref(e.ProjectID) != "fleet" || len(commands) != 1 || len(reports) != 1 {
-		return true
+	return true
+}
+
+func (h *runHealth) shellCommitClaim(e db.Execution, b gapBlock) bool {
+	input, output := outputText(b.Input), outputText(b.Output)
+	commit := b.State == "completed" && gitCommitCommand.MatchString(input) && gitCommitReport.MatchString(output)
+	previous := h.Draft
+	h.Draft = nil
+	if deref(e.ProjectID) != "fleet" || deref(e.Harness) != "codex" || b.State != "completed" {
+		return commit
 	}
-	target, branch := commands[0][1], reports[0][1]
-	if !workingPaperCommitPath.MatchString(target) || path.Clean(target) != target ||
-		strings.ContainsAny(branch, " \t") {
-		return true
+	if script, ok := strings.CutPrefix(input, "/bin/bash -lc "); ok && len(script) >= 2 &&
+		(script[0] == '\'' || script[0] == '"') && script[len(script)-1] == script[0] {
+		input = script[1 : len(script)-1]
+	}
+	commands := strings.Split(input, " && ")
+	if previous != nil && draftGitChain(commands, previous.Path) {
+		if !commit {
+			h.Draft = previous
+			return false
+		}
+		reports := gitCommitReport.FindAllStringSubmatch(output, 2)
+		matches := gitCommitCommand.FindAllStringSubmatch(input, 2)
+		return len(matches) != 1 || len(reports) != 1 || reports[0][1] != previous.Branch
+	}
+	add := draftWorktreeAdd.FindStringSubmatch(commands[0])
+	if add == nil || path.Clean(add[2]) != add[2] || !draftGitChain(commands[1:], add[2]) ||
+		!strings.HasPrefix(output, "Preparing worktree (new branch '"+add[1]+"')\n") || !draftWorktreeReady.MatchString(output) {
+		return commit
 	}
 	session := deref(e.SessionID)
 	dispatch := rawObject(recOf(json.RawMessage(e.Data))).object("dispatch")
 	managed, _ := jsonAs[bool](dispatch["branch"])
-	if session == "" || !managed || dispatch.text("workingDirectory") != "" {
-		return true
+	if session != "" && managed && dispatch.text("workingDirectory") == "" &&
+		!strings.HasSuffix(add[1], "/"+contract.WorkspaceSession(session, dispatch.text("workspaceKey"))) {
+		h.Draft = &runHealthDraft{Path: add[2], Branch: add[1]}
 	}
-	// SessionBranch always ends with the workspace session, even with a configured prefix.
-	return strings.HasSuffix(branch, "/"+contract.WorkspaceSession(session, dispatch.text("workspaceKey")))
+	return commit
 }
 
-func workClaims(e db.Execution, data rawObject) (edit, commit bool) {
+func (h *runHealth) workClaims(e db.Execution, data rawObject) (edit, commit bool) {
 	var blocks []gapBlock
 	_ = json.Unmarshal(data.object("fleetNormalized")["blocks"], &blocks)
 	for _, b := range blocks {
-		if b.Kind != "tool" || b.State != "completed" {
+		if b.Kind != "tool" {
 			continue
 		}
 		switch b.Name {
 		case "fileChange", "file_change":
-			edit = edit || deref(e.ProjectID) != "fleet" || !fleetWorkingPaperChanges(e, b.Input)
+			edit = edit || b.State == "completed" && (deref(e.ProjectID) != "fleet" || !fleetWorkingPaperChanges(e, b.Input))
 		case "Edit", "MultiEdit", "Write", "apply_patch", "write_to_file", "replace_file_content", "multi_replace_file_content":
-			edit = true
+			edit = edit || b.State == "completed"
 		case "commandExecution", "command_execution", "Bash", "bash", "shell", "run_shell_command", "exec_command", "local_shell":
-			commit = commit || sampledWorktreeCommitClaim(e, outputText(b.Input), outputText(b.Output))
+			claim := h.shellCommitClaim(e, b)
+			commit = commit || claim
 		}
 	}
 	return edit, commit
@@ -228,8 +261,9 @@ func ingestRunHealth(q *Request, e db.Execution, batch []preparedEvent) error {
 			}
 		}
 		if s == nil {
-			edit, commit := workClaims(e, d)
-			if !edit && !commit {
+			previousDraft := h.Draft
+			edit, commit := h.workClaims(e, d)
+			if !edit && !commit && previousDraft == h.Draft {
 				continue
 			}
 			h.EditClaim, h.CommitClaim = h.EditClaim || edit, h.CommitClaim || commit

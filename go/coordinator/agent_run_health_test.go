@@ -20,32 +20,47 @@ func TestRunWorkPublicationContinuation(t *testing.T) {
 	const session = "3f0e212e-ea99-496d-a326-42e07a51570f"
 	const head = "4afc336fb4d0d6649febfab78c0364bf90651dd2"
 	const digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	const create = `/bin/bash -lc 'git worktree add -b draft/t-flt-834-s0 .egm/t-flt-834-s0 origin/main && git -C .egm/t-flt-834-s0 status -sb'`
+	const created = "Preparing worktree (new branch 'draft/t-flt-834-s0')\nbranch 'draft/t-flt-834-s0' set up to track 'origin/main'.\nHEAD is now at d5241392e Merge pull request #1923 from taskqorg/fleet/3f0e212e-ea99-496d-a326-42e07a51570f\n## draft/t-flt-834-s0...origin/main\n"
+	const inspect = `/bin/bash -lc 'git -C .egm/t-flt-834-s0 diff --check && git -C .egm/t-flt-834-s0 diff --stat'`
 	const draft = `/bin/bash -lc "git -C .egm/t-flt-834-s0 diff --check && git -C .egm/t-flt-834-s0 add docs/contracts/task-lifecycle.md docs/designs/fleet-system-management.md docs/design-system/pages/home.md && git -C .egm/t-flt-834-s0 commit -m 'docs(tasks): define delivery and proof states' && git -C .egm/t-flt-834-s0 format-patch -1 --stdout > .egm/T-FLT-834-S0.patch && git -C .egm/t-flt-834-s0 status --short && git -C .egm/t-flt-834-s0 diff --check origin/main...HEAD"`
 	const report = "[draft/t-flt-834-s0 2cb794092] docs(tasks): define delivery and proof states\n 3 files changed, 24 insertions(+), 1 deletion(-)\n"
 	managed := strings.Replace(report, "draft/t-flt-834-s0", "fleet/"+session, 1)
 	for _, tc := range []struct {
 		name, command, output string
 		want                  string
+		draftCreated          bool
 	}{
-		{"retained publication continuation", draft, report, ""},
-		{"required commit", "git commit -m change", managed, "commit"},
-		{"managed branch from working-paper directory", draft, managed, "commit"},
-		{"mixed commit commands", draft + " && git commit -m change", report, "commit"},
-		{"mixed commit reports", draft, report + managed, "commit"},
-		{"unknown destination", "git -C ${draft} commit -m change", report, "commit"},
-		{"path escapes working-paper directory", "git -C .egm/../src commit -m change", report, "commit"},
+		{"retained publication continuation", draft, report, "", true},
+		{"required commit", "git commit -m change", managed, "commit", true},
+		{"managed branch from working-paper directory", draft, managed, "commit", true},
+		{"mixed commit commands", "git -C .egm/t-flt-834-s0 commit -m 'docs' && git commit -m change", report, "commit", true},
+		{"mixed commit reports", draft, report + managed, "commit", true},
+		{"unknown destination", "git -C ${draft} commit -m change", report, "commit", true},
+		{"path escapes working-paper directory", "git -C .egm/../src commit -m change", report, "commit", true},
+		{"missing linked-worktree evidence", draft, report, "commit", false},
+		{"ordinary subdirectory and switched branch", "git switch -c recovery && git -C .egm/notes commit -m fix && git switch -", "[recovery 2cb794092] fix", "commit", false},
+		{"second commit with global options", "git -C .egm/t-flt-834-s0 commit -m 'docs' && git -c core.editor=true commit -m fix >/dev/null", report, "commit", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := db.Execution{ProjectID: new("fleet"), SessionID: new(session), Data: json.RawMessage(`{"dispatch":{"branch":true}}`)}
-			block := gapBlock{Kind: "tool", Name: "commandExecution", State: "completed", Input: jsonBytes(tc.command), Output: jsonBytes(tc.output)}
-			data := rawObject{"fleetNormalized": jsonBytes(map[string][]gapBlock{"blocks": {block}})}
+			e := db.Execution{ProjectID: new("fleet"), Harness: new("codex"), SessionID: new(session), Data: json.RawMessage(`{"dispatch":{"branch":true}}`)}
 			start := runWorkSample("start", head, digest)
 			start.Pushed = new(true)
 			turn := runWorkSample("turn", head, digest)
 			turn.Pushed = new(true)
 			var h runHealth
 			h.observe(start, 1000)
-			h.EditClaim, h.CommitClaim = workClaims(e, data)
+			record := func(command, output string) {
+				block := gapBlock{Kind: "tool", Name: "commandExecution", State: "completed", Input: jsonBytes(command), Output: jsonBytes(output)}
+				data := rawObject{"fleetNormalized": jsonBytes(map[string][]gapBlock{"blocks": {block}})}
+				edit, commit := h.workClaims(e, data)
+				h.EditClaim, h.CommitClaim = h.EditClaim || edit, h.CommitClaim || commit
+			}
+			if tc.draftCreated {
+				record(create, created)
+				record(inspect, "")
+			}
+			record(tc.command, tc.output)
 			if got := h.observe(turn, 2000); got != tc.want {
 				t.Fatalf("unchanged worktree produced %q, want %q", got, tc.want)
 			}
