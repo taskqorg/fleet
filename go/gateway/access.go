@@ -19,6 +19,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -295,11 +296,16 @@ type sqlReply struct {
 	RowCount  int      `json:"rowCount"`
 	Truncated bool     `json:"truncated,omitempty"`
 	Note      string   `json:"note,omitempty"`
+	// RowsAffected: sql_execute only: the rows the statement inserted, updated, deleted or selected.
+	RowsAffected int64 `json:"rowsAffected"`
+	Committed    bool  `json:"committed,omitempty"`
 }
 
-func (g *gateway) runQuery(ctx context.Context, db *sql.DB, a *contract.GatewayAccess, pg bool, text string, maxRows int64, cap int64) (sqlReply, error) {
+// runQuery runs a read (sql_query, sql_schema) in a read-only transaction that is always rolled back, for every grant
+// level: writes go through sql_execute only.
+func (g *gateway) runQuery(ctx context.Context, db *sql.DB, pg bool, text string, maxRows int64, cap int64) (sqlReply, error) {
 	out := sqlReply{Columns: []string{}, Rows: [][]any{}}
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: a.Level == contract.GatewayAccessLevelRead})
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return out, err
 	}
@@ -437,9 +443,33 @@ func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *reques
 		text := ""
 		switch q.tool {
 		case "sql_query":
-			if text, err = sqlText(in.SQL, a.Level); err != nil {
+			if text, err = sqlText(in.SQL, contract.GatewayAccessLevelRead); err != nil {
 				return failed(400, "bad-query", err, "sql: "+in.SQL)
 			}
+		case "sql_execute":
+			if !pg || a.Level != contract.GatewayAccessLevelWrite {
+				return failed(403, "not-granted", errors.New("sql_execute needs a PostgreSQL write grant"), "sql: "+in.SQL)
+			}
+			actor := ""
+			if q.run != nil {
+				actor = q.run.DirectedBy
+			}
+			if actor == "" {
+				return failed(403, "not-granted", errors.New("a write needs the caller's Fleet person"), "sql: "+in.SQL)
+			}
+			if text, err = writeStatement(in.SQL, a.DenyFunctions); err != nil {
+				return failed(400, "bad-query", err, "sql: "+in.SQL)
+			}
+			out, err := g.runWrite(ctx, db, a, actor, text, in.MaxRows, replyCap-1024)
+			detail := fmt.Sprintf("sql: %s; rows: %d; actor: %s", text, out.RowsAffected, actor)
+			if err != nil {
+				code := accessQueryError(err)
+				if !errors.Is(callerCtx.Err(), context.Canceled) && contract.CallErrorClass(code) == contract.CallService {
+					g.drop(q.connection, l)
+				}
+				return failed(400, code, err, detail+"; rolled back")
+			}
+			return ok(out, detail)
 		case "sql_schema":
 			text = "SELECT table_name, column_name, column_type, column_key, is_nullable FROM information_schema.columns WHERE table_schema = DATABASE() ORDER BY table_name, ordinal_position"
 			if pg { // information_schema shows only the columns this role may read
@@ -448,7 +478,7 @@ func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *reques
 		default:
 			return refusal(404, "error", "unknown-tool", "the connection has no such tool")
 		}
-		out, err := g.runQuery(ctx, db, a, pg, text, in.MaxRows, replyCap-1024)
+		out, err := g.runQuery(ctx, db, pg, text, in.MaxRows, replyCap-1024)
 		detail := fmt.Sprintf("sql: %s; rows: %d", text, out.RowCount)
 		if err != nil {
 			code := accessQueryError(err)
@@ -513,4 +543,229 @@ func chrootPath(granted []string, given string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("%s is outside the granted folders %s", given, strings.Join(granted, ", "))
+}
+
+// --- writes (docs/designs/fleet-project-access.md#writes) ---------------------------------------------------------
+
+// writeFirst: the statements sql_execute runs. Everything else (DDL, GRANT, REVOKE, SET, RESET, COPY, CALL, DO, LOCK,
+// TRUNCATE, VACUUM, LISTEN, PREPARE, ...) is refused before it reaches the database.
+var writeFirst = map[string]bool{"select": true, "insert": true, "update": true, "delete": true, "with": true}
+
+// writeDenied: functions sql_execute refuses whatever the database role may do: changing settings (the actor fields),
+// reaching server files or programs, other sessions, session-wide locks left on a pooled connection, and running
+// SQL text the guard has not seen. A grant's denyFunctions add to this list. The role's privileges stay the first
+// line; this guard is the second.
+var writeDenied = []string{
+	"set_config", "pg_terminate_backend", "pg_cancel_backend", "pg_reload_conf", "pg_rotate_logfile",
+	"pg_read_file", "pg_read_binary_file", "pg_ls_dir", "pg_stat_file", "pg_file_write",
+	"lo_import", "lo_export", "lo_unlink", "lo_create", "lo_open", "lo_put", "lo_from_bytea",
+	"dblink", "dblink_exec", "dblink_connect", "dblink_connect_u", "dblink_send_query",
+	"pg_advisory_lock", "pg_advisory_lock_shared", "pg_try_advisory_lock", "pg_try_advisory_lock_shared", "pg_advisory_unlock_all",
+	"pg_notify", "query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema", "cursor_to_xml",
+	"pg_switch_wal", "pg_create_restore_point", "pg_promote", "pg_logical_emit_message",
+}
+
+// sqlWord: one token of a statement as the write guard sees it: a word (identifier or keyword, lowercased, a quoted
+// identifier unquoted) and whether "(" follows it.
+type sqlWord struct {
+	text  string
+	call  bool
+	quote bool
+}
+
+// sqlWords splits a statement into words, skipping string literals, dollar-quoted bodies and comments, so a keyword
+// inside a value never counts. It refuses a statement it cannot read to the end (an unclosed literal or comment).
+func sqlWords(s string) ([]sqlWord, error) {
+	var out []sqlWord
+	isWord := func(c byte) bool { return c == '_' || c == '$' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0x80 }
+	nextCall := func(i int) bool {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+			i++
+		}
+		return i < len(s) && s[i] == '('
+	}
+	for i := 0; i < len(s); {
+		c := s[i]
+		switch {
+		case c == '-' && i+1 < len(s) && s[i+1] == '-':
+			nl := strings.IndexByte(s[i:], '\n')
+			if nl < 0 {
+				return out, nil
+			}
+			i += nl + 1
+		case c == '/' && i+1 < len(s) && s[i+1] == '*':
+			end := strings.Index(s[i+2:], "*/")
+			if end < 0 {
+				return nil, errors.New("unclosed comment")
+			}
+			i += end + 4
+		case c == '\'':
+			j := i + 1
+			escapes := i > 0 && (s[i-1] == 'e' || s[i-1] == 'E')
+			for {
+				if j >= len(s) {
+					return nil, errors.New("unclosed string literal")
+				}
+				if escapes && s[j] == '\\' {
+					j += 2
+					continue
+				}
+				if s[j] == '\'' {
+					if j+1 < len(s) && s[j+1] == '\'' {
+						j += 2
+						continue
+					}
+					break
+				}
+				j++
+			}
+			i = j + 1
+		case c == '"':
+			end := strings.IndexByte(s[i+1:], '"')
+			if end < 0 {
+				return nil, errors.New("unclosed quoted identifier")
+			}
+			out = append(out, sqlWord{text: strings.ToLower(s[i+1 : i+1+end]), call: nextCall(i + end + 2), quote: true})
+			i += end + 2
+		case c == '$' && (i == 0 || !isWord(s[i-1])):
+			// $tag$ ... $tag$ (a positional $1 has no closing $ before a non-word byte and is skipped as a word)
+			j := i + 1
+			for j < len(s) && s[j] != '$' && (s[j] == '_' || s[j] >= 'a' && s[j] <= 'z' || s[j] >= 'A' && s[j] <= 'Z' || s[j] >= '0' && s[j] <= '9') {
+				j++
+			}
+			if j < len(s) && s[j] == '$' {
+				tag := s[i : j+1]
+				end := strings.Index(s[j+1:], tag)
+				if end < 0 {
+					return nil, errors.New("unclosed dollar-quoted string")
+				}
+				i = j + 1 + end + len(tag)
+				continue
+			}
+			i = j
+		case isWord(c):
+			j := i
+			for j < len(s) && isWord(s[j]) {
+				j++
+			}
+			out = append(out, sqlWord{text: strings.ToLower(s[i:j]), call: nextCall(j)})
+			i = j
+		default:
+			i++
+		}
+	}
+	return out, nil
+}
+
+// writeStatement: the statement sql_execute runs: one statement (sqlText), starting with SELECT, INSERT, UPDATE,
+// DELETE or WITH, no INTO but INSERT INTO (SELECT INTO creates a table), and no call of a refused function.
+func writeStatement(text string, deny []string) (string, error) {
+	s, err := sqlText(text, contract.GatewayAccessLevelWrite)
+	if err != nil {
+		return "", err
+	}
+	words, err := sqlWords(s)
+	if err != nil {
+		return "", err
+	}
+	if len(words) == 0 || words[0].quote || !writeFirst[words[0].text] {
+		return "", errors.New("sql_execute runs one INSERT, UPDATE, DELETE or SELECT statement (or a WITH of those); schema, role and setting changes go through the project's migrations")
+	}
+	for i, w := range words {
+		if w.quote {
+			if w.call && (slices.Contains(writeDenied, w.text) || slices.Contains(deny, w.text)) {
+				return "", fmt.Errorf("function %s is refused on this grant", w.text)
+			}
+			continue
+		}
+		if w.text == "into" && (i == 0 || words[i-1].text != "insert") {
+			return "", errors.New("SELECT INTO creates a table: refused (INSERT INTO ... SELECT writes into an existing one)")
+		}
+		if w.call && (slices.Contains(writeDenied, w.text) || slices.Contains(deny, w.text)) {
+			return "", fmt.Errorf("function %s is refused on this grant", w.text)
+		}
+	}
+	return s, nil
+}
+
+// runWrite runs one write statement for actor (the caller's Fleet person) and commits it: statement_timeout to the
+// call's remaining time, fleet.actor, application_name and the grant's actorSettings set to the person for this
+// transaction only, so the application's triggers and logs see who wrote. Values come back as text (the simple
+// protocol), the count from the command tag. Any error rolls the transaction back.
+func (g *gateway) runWrite(ctx context.Context, db *sql.DB, a *contract.GatewayAccess, actor, text string, maxRows int64, cap int64) (sqlReply, error) {
+	out := sqlReply{Columns: []string{}, Rows: [][]any{}}
+	if maxRows <= 0 || maxRows > 500 {
+		maxRows = 100
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer conn.Close()
+	err = conn.Raw(func(dc any) error {
+		pc := dc.(*stdlib.Conn).Conn()
+		tx, err := pc.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadWrite})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(context.Background())
+		if dl, ok := ctx.Deadline(); ok {
+			ms := max(time.Until(dl).Milliseconds(), 1)
+			if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout = %d", ms)); err != nil {
+				return err
+			}
+		}
+		settings := map[string]string{"fleet.actor": actor, "application_name": "fleet:" + actor}
+		for _, name := range a.ActorSettings {
+			settings[name] = actor
+		}
+		for name, value := range settings {
+			if _, err := tx.Exec(ctx, "SELECT set_config($1, $2, true)", name, value); err != nil {
+				return err
+			}
+		}
+		rows, err := tx.Query(ctx, text, pgx.QueryExecModeSimpleProtocol)
+		if err != nil {
+			return err
+		}
+		for _, f := range rows.FieldDescriptions() {
+			out.Columns = append(out.Columns, f.Name)
+		}
+		size := int64(0)
+		for rows.Next() {
+			raw := rows.RawValues()
+			row := make([]any, len(raw))
+			for i, v := range raw {
+				if v != nil {
+					if utf8.Valid(v) {
+						row[i] = string(v)
+					} else {
+						row[i] = "base64:" + b64(v)
+					}
+				}
+			}
+			b, _ := json.Marshal(row)
+			if int64(len(out.Rows)) >= maxRows || size+int64(len(b)) > cap {
+				out.Truncated = true
+				continue // read every row: the statement runs to its end and its count is complete
+			}
+			size += int64(len(b)) + 1
+			out.Rows = append(out.Rows, row)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		out.RowsAffected = rows.CommandTag().RowsAffected()
+		if err := tx.Commit(ctx); err != nil {
+			return err
+		}
+		out.Committed = true
+		return nil
+	})
+	out.RowCount = len(out.Rows)
+	if out.Truncated {
+		out.Note = fmt.Sprintf("committed; returned %d of %d rows (maxRows or the reply size limit of %d bytes)", len(out.Rows), out.RowsAffected, cap)
+	}
+	return out, err
 }

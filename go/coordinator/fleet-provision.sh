@@ -5,7 +5,7 @@
 # refuses anything else. Secrets (a database password) come on standard input, never as arguments.
 set -euo pipefail
 umask 022
-FLEET_PROVISION_VERSION=3
+FLEET_PROVISION_VERSION=4
 SELF=/usr/local/sbin/fleet-provision
 KEYS=/etc/ssh/fleet-keys
 ROOTS=/srv/fleet
@@ -24,26 +24,75 @@ P_TARGET='^[A-Za-z0-9.-]{1,253}:[0-9]{1,5}$'
 P_LABEL='^[a-z0-9@._-]{1,64}$'
 P_LEVEL='^(read|write)$'
 P_PW='^[A-Za-z0-9]{24,64}$'
-# PostgreSQL tables: names, or * followed by -name exclusions (every table of public but those).
-P_PGTABLES='^(\*(,-[a-z_][a-z0-9_]{0,62}){0,199}|[a-z_][a-z0-9_]{0,62}(,[a-z_][a-z0-9_]{0,62}){0,199})$'
+# PostgreSQL tables: names, or * followed by rules: -name (no access), =name (read only), %name:col:...:!col (by column:
+# SELECT on every column but the !col ones, UPDATE on the plain ones for write, no INSERT or DELETE).
 P_PGNAME='^[a-z_][a-z0-9_]{0,62}$'
+# (checked item by item in pg_tables_valid: one regular expression with nested counts is too large for some engines)
 PG_TIMEOUT=120s
+
+# pg_tables_valid <tables>: names (at most 200), or * followed by at most 199 rules: -name, =name, %name:col:...:!col.
+pg_tables_valid() {
+	local s=$1 items t parts c
+	[[ -n "$s" && ${#s} -le 16000 && "$s" != *, && "$s" != ,* && "$s" != *,,* ]] || return 1
+	IFS=',' read -ra items <<< "$s"
+	(( ${#items[@]} >= 1 && ${#items[@]} <= 200 )) || return 1
+	if [[ "${items[0]}" == '*' ]]; then
+		for t in "${items[@]:1}"; do
+			case "$t" in
+				[-=]*) [[ "${t:1}" =~ $P_PGNAME ]] || return 1 ;;
+				%*)
+					[[ "$t" != *: && "$t" != *::* ]] || return 1
+					IFS=':' read -ra parts <<< "${t:1}"
+					(( ${#parts[@]} >= 2 && ${#parts[@]} <= 101 )) || return 1
+					[[ "${parts[0]}" =~ $P_PGNAME ]] || return 1
+					for c in "${parts[@]:1}"; do [[ "${c#!}" =~ $P_PGNAME ]] || return 1; done ;;
+				*) return 1 ;;
+			esac
+		done
+	else
+		for t in "${items[@]}"; do [[ "$t" =~ $P_PGNAME ]] || return 1; done
+	fi
+}
 
 pg_root() { # the postgres superuser by peer authentication; SQL on standard input, never in arguments
 	(cd / && runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 "$@")
 }
 
-# pg_tables_split <tables>: sets PG_ALL (1 for *), PG_LIST (the named tables) and PG_EXCLUDE (the exclusions).
+# pg_tables_split <tables>: sets PG_ALL (1 for *), PG_LIST (the named tables), PG_EXCLUDE (no access), PG_RO (read
+# only) and PG_COLS (by-column rules, each table:col:...:!col).
 pg_tables_split() {
-	PG_ALL=0; PG_LIST=(); PG_EXCLUDE=()
+	PG_ALL=0; PG_LIST=(); PG_EXCLUDE=(); PG_RO=(); PG_COLS=()
 	local items t; IFS=',' read -ra items <<< "$1"
 	for t in "${items[@]}"; do
 		case "$t" in
 			'*') PG_ALL=1 ;;
 			-*) PG_EXCLUDE+=("${t#-}") ;;
+			=*) PG_RO+=("${t#=}") ;;
+			%*) PG_COLS+=("${t#%}") ;;
 			*) PG_LIST+=("$t") ;;
 		esac
 	done
+}
+
+# pg_col_split <table:col:...:!col>: sets PGC_TABLE, PGC_UPDATE (plain columns) and PGC_HIDE (the !col ones).
+pg_col_split() {
+	PGC_UPDATE=(); PGC_HIDE=()
+	local parts c; IFS=':' read -ra parts <<< "$1"
+	PGC_TABLE=${parts[0]}
+	for c in "${parts[@]:1}"; do
+		case "$c" in
+			!*) PGC_HIDE+=("${c#!}") ;;
+			*) PGC_UPDATE+=("$c") ;;
+		esac
+	done
+}
+
+# pg_quote_list <name>...: 'a', 'b' for an IN list ('' when empty); names already match P_PGNAME.
+pg_quote_list() {
+	local out="" n
+	for n in "$@"; do out+="${out:+, }'$n'"; done
+	[[ -n "$out" ]] || out="''"
+	printf '%s' "$out"
 }
 
 mysql_root() { # the server's administrative login: Debian's maintenance file when present, else root by socket
@@ -214,14 +263,26 @@ pg_hba_set() {
 # SELECT, INSERT, UPDATE, DELETE (write) on the tables of schema public, nothing else.
 r_pg_user() {
 	local u=$1 database=$2 tables=$3 level=$4
-	want "$u" "$P_DBUSER" "database user"; want "$database" "$P_PGNAME" database; want "$tables" "$P_PGTABLES" tables; want "$level" "$P_LEVEL" level
+	want "$u" "$P_DBUSER" "database user"; want "$database" "$P_PGNAME" database; { pg_tables_valid "$tables" || die "bad tables: $tables"; }; want "$level" "$P_LEVEL" level
 	local pw; pw=$(read_password)
-	local privs="SELECT" ro=on t; [[ "$level" == write ]] && { privs="SELECT, INSERT, UPDATE, DELETE"; ro=off; }
+	local privs="SELECT" ro=on t c; [[ "$level" == write ]] && { privs="SELECT, INSERT, UPDATE, DELETE"; ro=off; }
 	pg_tables_split "$tables"
 	local grants=""
 	if [[ $PG_ALL == 1 ]]; then
 		grants="GRANT $privs ON ALL TABLES IN SCHEMA public TO $u;"
+		# Inserts into serial columns need the sequences.
+		[[ "$level" == write ]] && grants+=$'\n'"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO $u;"
 		for t in "${PG_EXCLUDE[@]+"${PG_EXCLUDE[@]}"}"; do grants+=$'\n'"REVOKE ALL ON TABLE public.\"$t\" FROM $u;"; done
+		for t in "${PG_RO[@]+"${PG_RO[@]}"}"; do grants+=$'\n'"REVOKE ALL ON TABLE public.\"$t\" FROM $u;"$'\n'"GRANT SELECT ON TABLE public.\"$t\" TO $u;"; done
+		for c in "${PG_COLS[@]+"${PG_COLS[@]}"}"; do
+			pg_col_split "$c"; t=$PGC_TABLE
+			grants+=$'\n'"REVOKE ALL ON TABLE public.\"$t\" FROM $u;"
+			grants+=$'\n'"SELECT format('GRANT SELECT (%s) ON TABLE public.%I TO $u', string_agg(quote_ident(attname), ', ' ORDER BY attnum), '$t') FROM pg_attribute WHERE attrelid = 'public.\"$t\"'::regclass AND attnum > 0 AND NOT attisdropped AND attname NOT IN ($(pg_quote_list "${PGC_HIDE[@]+"${PGC_HIDE[@]}"}")) HAVING count(*) > 0 \\gexec"
+			if [[ "$level" == write && ${#PGC_UPDATE[@]} -gt 0 ]]; then
+				local cols="" x; for x in "${PGC_UPDATE[@]}"; do cols+="${cols:+, }\"$x\""; done
+				grants+=$'\n'"GRANT UPDATE ($cols) ON TABLE public.\"$t\" TO $u;"
+			fi
+		done
 	else
 		for t in "${PG_LIST[@]}"; do grants+=$'\n'"GRANT $privs ON TABLE public.\"$t\" TO $u;"; done
 	fi
@@ -246,7 +307,7 @@ SQL
 # read, an insert of no rows in a read-write transaction is refused by privilege; each excluded table is refused.
 r_probe_pg() {
 	local u=$1 database=$2 tables=$3 level=$4
-	want "$u" "$P_DBUSER" "database user"; want "$database" "$P_PGNAME" database; want "$tables" "$P_PGTABLES" tables; want "$level" "$P_LEVEL" level
+	want "$u" "$P_DBUSER" "database user"; want "$database" "$P_PGNAME" database; { pg_tables_valid "$tables" || die "bad tables: $tables"; }; want "$level" "$P_LEVEL" level
 	local pw; pw=$(read_password)
 	PROBE_PASS=$(mktemp); chmod 0600 "$PROBE_PASS"
 	trap 'rm -f "$PROBE_PASS"' RETURN
@@ -264,6 +325,36 @@ r_probe_pg() {
 	want "$table" "$P_PGNAME" table
 	echo "SELECT 1 FROM public.\"$table\" LIMIT 1" | as_user >/dev/null || die "probe: $u cannot read $database.$table"
 	echo "read ok $database.$table"
+	if [[ "$level" == write ]]; then
+		# An insert of no rows into a table the grant writes must work (it changes nothing).
+		local wt; wt=$table
+		if [[ $PG_ALL == 1 ]]; then
+			wt=$(echo "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND has_table_privilege(c.oid, 'INSERT') ORDER BY 1 LIMIT 1" | as_user) || die "probe: $u cannot list its tables"
+			[[ -n "$wt" ]] || die "probe: $u may write no table in $database"
+		fi
+		want "$wt" "$P_PGNAME" table
+		printf 'BEGIN READ WRITE;\nINSERT INTO public."%s" SELECT * FROM public."%s" WHERE false;\nROLLBACK;\n' "$wt" "$wt" | as_user >/dev/null || die "probe: $u cannot write $database.$wt"
+		echo "write ok $database.$wt"
+		for t in "${PG_RO[@]+"${PG_RO[@]}"}"; do
+			echo "SELECT 1 FROM public.\"$t\" LIMIT 1" | as_user >/dev/null || die "probe: $u cannot read read-only $database.$t"
+			if printf 'BEGIN READ WRITE;\nINSERT INTO public."%s" SELECT * FROM public."%s" WHERE false;\nROLLBACK;\n' "$t" "$t" | as_user >/dev/null 2>&1; then
+				die "probe: $u may write read-only $database.$t"
+			fi
+			echo "read only $database.$t"
+		done
+	fi
+	local c x
+	for c in "${PG_COLS[@]+"${PG_COLS[@]}"}"; do
+		pg_col_split "$c"
+		for x in "${PGC_HIDE[@]+"${PGC_HIDE[@]}"}"; do
+			if echo "SELECT \"$x\" FROM public.\"$PGC_TABLE\" LIMIT 1" | as_user >/dev/null 2>&1; then die "probe: $u may read hidden $database.$PGC_TABLE.$x"; fi
+			echo "hidden refused $database.$PGC_TABLE.$x"
+		done
+		if printf 'BEGIN READ WRITE;\nDELETE FROM public."%s" WHERE false;\nROLLBACK;\n' "$PGC_TABLE" | as_user >/dev/null 2>&1; then
+			die "probe: $u may delete from $database.$PGC_TABLE"
+		fi
+		echo "by column $database.$PGC_TABLE"
+	done
 	if [[ "$level" == read ]]; then
 		if printf 'BEGIN READ WRITE;\nINSERT INTO public."%s" SELECT * FROM public."%s" WHERE false;\nROLLBACK;\n' "$table" "$table" | as_user 2>/dev/null; then
 			die "probe: $u may write $database.$table"
@@ -393,17 +484,23 @@ install_self() {
 self_test() {
 	local ok=0 bad=0
 	t() { if [[ "$2" =~ $3 ]]; then r=1; else r=0; fi; if [[ $r == "$1" ]]; then ok=$((ok+1)); else bad=$((bad+1)); echo "FAIL $2 ~ $3 want $1"; fi; }
+	tp() { if pg_tables_valid "$2"; then r=1; else r=0; fi; if [[ $r == "$1" ]]; then ok=$((ok+1)); else bad=$((bad+1)); echo "FAIL tables $2 want $1"; fi; }
 	t 1 fleet-dam "$P_USER"; t 0 root "$P_USER"; t 0 'fleet-dam;id' "$P_USER"; t 0 fleet-Dam "$P_USER"
 	t 1 fleet_dam_a1b2c3 "$P_DBUSER"; t 0 "fleet_dam'" "$P_DBUSER"
 	t 1 'models,releases' "$P_TABLES"; t 1 '*' "$P_TABLES"; t 0 'a b' "$P_TABLES"; t 0 'a;drop' "$P_TABLES"; t 0 'a`b' "$P_TABLES"
 	t 1 'ro:/home/revilio/revilio.com/web/uploads' "$P_PATHS"; t 1 - "$P_PATHS"; t 0 'ro:/a b' "$P_PATHS"; t 0 '/a' "$P_PATHS"; t 0 'ro:/a;id' "$P_PATHS"
 	t 1 '192.168.60.9:22' "$P_TARGET"; t 0 '192.168.60.9' "$P_TARGET"
 	t 1 AbCd1234AbCd1234AbCd1234 "$P_PW"; t 0 "AbCd1234AbCd1234AbCd123'" "$P_PW"
-	t 1 '*' "$P_PGTABLES"; t 1 '*,-host,-run_token' "$P_PGTABLES"; t 1 'task,session' "$P_PGTABLES"; t 0 'task,-host' "$P_PGTABLES"
-	t 0 '-host' "$P_PGTABLES"; t 0 'Task' "$P_PGTABLES"; t 0 'a"b' "$P_PGTABLES"; t 0 '*,-a;drop' "$P_PGTABLES"; t 0 '*,*' "$P_PGTABLES"
+	tp 1 '*'; tp 1 '*,-host,-run_token'; tp 1 'task,session'; tp 0 'task,-host'
+	tp 0 '-host'; tp 0 'Task'; tp 0 'a"b'; tp 0 '*,-a;drop'; tp 0 '*,*'
+	tp 1 '*,-sessions,=email_sends,%app_users:banned_until:!password_hash'; tp 0 'task,=host'
+	tp 0 ''; tp 0 'a,'; tp 0 '*,%t:'; tp 0 '*,%t::a'; tp 0 '*,%app_users'; tp 0 "*,%app_users:a'b"; tp 0 '*,%app_users:!!a'; tp 0 '*,=A'
 	t 1 fleet "$P_PGNAME"; t 0 'fleet"' "$P_PGNAME"; t 0 'Fleet' "$P_PGNAME"
 	pg_tables_split '*,-host,-run_token'
 	if [[ "$PG_ALL ${#PG_LIST[@]} ${PG_EXCLUDE[*]}" == "1 0 host run_token" ]]; then ok=$((ok+1)); else bad=$((bad+1)); echo "FAIL pg_tables_split"; fi
+	pg_tables_split '*,-sessions,=email_sends,%app_users:banned_until:deleted_at:!password_hash'
+	pg_col_split "${PG_COLS[0]}"
+	if [[ "${PG_EXCLUDE[*]}|${PG_RO[*]}|$PGC_TABLE|${PGC_UPDATE[*]}|${PGC_HIDE[*]}|$(pg_quote_list "${PGC_HIDE[@]}")" == "sessions|email_sends|app_users|banned_until deleted_at|password_hash|'password_hash'" ]]; then ok=$((ok+1)); else bad=$((bad+1)); echo "FAIL pg rules split"; fi
 	echo "self-test: $ok ok, $bad failed"
 	[[ $bad == 0 ]]
 }
@@ -412,7 +509,8 @@ self_test() {
 
 if [[ "${1:-}" == install ]]; then install_self "${2:-}"; exit; fi
 if [[ "${1:-}" == --self-test ]]; then self_test; exit; fi
-[[ -n "${SSH_ORIGINAL_COMMAND:-}" ]] || die "run through Fleet's provisioner key (or: install <key>, --self-test)"
+if [[ "${1:-}" == --check-tables ]]; then pg_tables_valid "${2:-}"; exit; fi
+[[ -n "${SSH_ORIGINAL_COMMAND:-}" ]] || die "run through Fleet's provisioner key (or: install <key>, --self-test, --check-tables <tables>)"
 read -ra cmd <<< "$SSH_ORIGINAL_COMMAND"
 [[ ${#cmd[@]} -le 6 ]] || die "too many arguments"
 case "${cmd[0]}" in

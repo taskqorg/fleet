@@ -1911,7 +1911,7 @@ const providersJSON = `
  "project-postgres": {
   "baseUrl": "ssh://project-server",
   "transport": "postgres",
-  "instructions": "Read access to a project's production PostgreSQL, granted by the owner (docs/designs/fleet-project-access.md). The gateway runs your query as the grant's database user on the project's server: only the granted tables, SELECT privileges only for a read grant, one statement per call, inside a read-only transaction with a statement timeout; tables with secret material are not granted. Every query is recorded with its text and row count. Start with sql_schema, then sql_query with explicit columns and a LIMIT; page with LIMIT/OFFSET. The data can be personal (people, messages): keep it inside Fleet, never paste it into another service, and quote only what the task needs.",
+  "instructions": "Read access to a project's production PostgreSQL, granted by the owner (docs/designs/fleet-project-access.md). The gateway runs your query as the grant's database user on the project's server: only the granted tables, SELECT privileges only for a read grant, one statement per call, inside a read-only transaction with a statement timeout; tables with secret material are not granted. A write grant serves sql_execute to the outside agents of the people it names only: one statement per call, committed, recorded with the person. Every query is recorded with its text and row count. Start with sql_schema, then sql_query with explicit columns and a LIMIT; page with LIMIT/OFFSET. The data can be personal (people, messages): keep it inside Fleet, never paste it into another service, and quote only what the task needs.",
   "tools": {
    "sql_schema": {
     "path": "/sql/schema",
@@ -1926,6 +1926,13 @@ const providersJSON = `
     "idempotent": true,
     "description": "Runs one SELECT, SHOW, EXPLAIN or WITH statement and answers columns and rows (values as text, NULL as null). truncated is true when maxRows or the reply size limit stopped it.",
     "inputSchema": {"type": "object", "required": ["sql"], "properties": {"sql": {"type": "string", "description": "one statement"}, "maxRows": {"type": "integer", "description": "stop after this many rows (optional)"}}}
+   },
+   "sql_execute": {
+    "path": "/sql/execute",
+    "unit": "queries",
+    "idempotent": false,
+    "description": "Write grants only: runs one INSERT, UPDATE, DELETE or SELECT statement (a WITH of those too) and commits it. DDL, GRANT and REVOKE, role, SET and RESET, COPY, SELECT INTO and refused functions are refused. Answers rowsAffected, and columns and rows of a RETURNING clause or SELECT (bounded by maxRows).",
+    "inputSchema": {"type": "object", "required": ["sql"], "properties": {"sql": {"type": "string", "description": "one statement"}, "maxRows": {"type": "integer", "description": "stop after this many returned rows (optional)"}}}
    }
   }
  },

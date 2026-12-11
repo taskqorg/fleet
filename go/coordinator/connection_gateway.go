@@ -61,6 +61,7 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 		return snap, err
 	}
 	httpConnections := map[string]apiConnection{}
+	writeSQL := map[string]bool{} // database write grants: only the hub tokens of their people reach them
 	for _, c := range connections {
 		ks, err := connKeys(q, c.Name)
 		if err != nil {
@@ -107,6 +108,9 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 				log.Printf("connection %s: access not published: %v", c.Name, err)
 				gc.Access = nil
 			}
+			if gc.Access != nil && gc.Access.Level == contract.GatewayAccessLevelWrite && c.Provider != "project-files" {
+				writeSQL[c.Name] = true
+			}
 		}
 		// A value that does not decode leaves this connection at its defaults; it never blocks every other one.
 		if limits, err := c.limits(); err != nil {
@@ -151,6 +155,9 @@ func connSnapshot(q *Request) (contract.GatewaySnapshot, error) {
 		} else {
 			conns = make([]string, 0, len(t.Connections))
 			for _, name := range t.Connections {
+				if writeSQL[name] {
+					continue
+				}
 				if c, ok := httpConnections[name]; !ok || connAllowedFor(c, mintRun{ProjectID: t.ProjectID}) {
 					conns = append(conns, name)
 				}
