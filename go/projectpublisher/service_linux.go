@@ -34,7 +34,7 @@ type publisher struct {
 	installation          *installation
 	coordinator, executor uint32
 	mu                    sync.Mutex
-	// ponytail: serialize recovery and vetoes across this publisher; use per-PR locks if operations contend.
+	// ponytail: serialize pushes, readiness, and recovery across this publisher; use per-PR locks if operations contend.
 	recoveryMu   sync.Mutex
 	tickets      map[string]pushTicket
 	activePushes map[string]int
@@ -248,13 +248,10 @@ func (p *publisher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		p.run(w, r, op, nil)
 	case r.Method == http.MethodPost && r.URL.Path == "/push" && uid == p.executor:
+		// A push must not move the head between mark_ready's review check and mutation.
 		p.recoveryMu.Lock()
+		defer p.recoveryMu.Unlock()
 		op, ok := p.consume(r.Header.Get("X-Fleet-Publish-Ticket"))
-		if ok && op.Action == RepublishDraft {
-			defer p.recoveryMu.Unlock()
-		} else {
-			p.recoveryMu.Unlock()
-		}
 		if !ok {
 			writeReply(w, Reply{}, errors.New("publisher-push-ticket-invalid; read the current PR status before retrying"))
 			return
