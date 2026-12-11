@@ -4,6 +4,8 @@ Executor readiness, worker model preference, native handoff and closure, and ses
 
 ## Readiness and placement
 
+Fleet writes that require the repository GitHub App wait and retry while its publishing host is offline or updating. The refusal names the publishing host and its temporary condition. A missing route while the publisher is online and available reports the App or executor capability that needs attention.
+
 The Antigravity sandbox write probe checks native usage and the coordinator’s active quota rejection for the host binding before sending its prompt. The coordinator check is the admission point for quota reports from other hosts. The executor journals a run’s quota stop with the worker checkpoint and serializes local quota updates with the prompt write. The stop defers the probe through its reset, including across executor restarts and hosts sharing the subscription. Failed proofs from before quota checking are unverified and can no longer open a write Problem.
 
 Owner decision (2026-12-09): every run outcome is classified by `(host, agent kind, account, project)` and a registered cause from `vocabulary.json` (`host-checkout`, `host-remote`, `host-not-ready`, `host-files`, `host-login`, `preparation`, `agent-crashed`, `provider-limit`, `other`), and tracked per combination.

@@ -130,7 +130,7 @@ func TestDispatchWaitsForForgeMergeReadiness(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	producer.MarkOpened(defect.Cause)
+	producer.MarkOpened(defect.Cause, defect.ProjectID)
 	problemOpen := func() bool {
 		t.Helper()
 		var open bool

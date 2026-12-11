@@ -356,6 +356,36 @@ func (q *Queries) OpenDeliveryProblems(ctx context.Context, arg OpenDeliveryProb
 	return items, nil
 }
 
+const openPlacementDefectCauses = `-- name: OpenPlacementDefectCauses :many
+SELECT cause, project_id FROM problem
+WHERE state = 'open' AND source = 'placement-defect' AND starts_with(cause, 'placement-defect:')
+`
+
+type OpenPlacementDefectCausesRow struct {
+	Cause     string
+	ProjectID *string
+}
+
+func (q *Queries) OpenPlacementDefectCauses(ctx context.Context) ([]OpenPlacementDefectCausesRow, error) {
+	rows, err := q.db.Query(ctx, openPlacementDefectCauses)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OpenPlacementDefectCausesRow
+	for rows.Next() {
+		var i OpenPlacementDefectCausesRow
+		if err := rows.Scan(&i.Cause, &i.ProjectID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const problemBySeq = `-- name: ProblemBySeq :one
 SELECT id, seq, cause, source, rule, project_id, text, data, state, phase, owner_bot_id, note, work, question_id, count, misses, quiet_wakes, reopened, opened_at, seen_at, phase_at, closed_at, close_reason, tombstoned_at, woken_at, wake_reason, stall_since, stall_stage, stall_deadline, stall_pass_id, severity, snoozed_until FROM problem WHERE seq = $1
 `
@@ -811,12 +841,13 @@ func (q *Queries) ProblemObserve(ctx context.Context, arg ProblemObserveParams) 
 
 const problemOpenByCause = `-- name: ProblemOpenByCause :one
 
-SELECT id, misses FROM problem WHERE cause = $1 AND state = 'open' FOR UPDATE
+SELECT id, misses, project_id FROM problem WHERE cause = $1 AND state = 'open' FOR UPDATE
 `
 
 type ProblemOpenByCauseRow struct {
-	ID     string
-	Misses int32
+	ID        string
+	Misses    int32
+	ProjectID *string
 }
 
 // Problems (problems.go, docs/designs/fleet-system-management.md#problems-anomalies-with-a-bot-owner): problems.go
@@ -824,7 +855,7 @@ type ProblemOpenByCauseRow struct {
 func (q *Queries) ProblemOpenByCause(ctx context.Context, cause string) (ProblemOpenByCauseRow, error) {
 	row := q.db.QueryRow(ctx, problemOpenByCause, cause)
 	var i ProblemOpenByCauseRow
-	err := row.Scan(&i.ID, &i.Misses)
+	err := row.Scan(&i.ID, &i.Misses, &i.ProjectID)
 	return i, err
 }
 
@@ -1035,17 +1066,25 @@ func (q *Queries) ProblemReassignOwner(ctx context.Context, arg ProblemReassignO
 
 const problemRecentClosed = `-- name: ProblemRecentClosed :one
 SELECT id FROM problem WHERE cause = $1 AND state = 'closed' AND closed_at > $2::timestamptz
+ AND (NOT $3::bool OR project_id IS NOT DISTINCT FROM $4::text)
 ORDER BY closed_at DESC LIMIT 1 FOR UPDATE
 `
 
 type ProblemRecentClosedParams struct {
-	Cause string
-	Since pgtype.Timestamptz
+	Cause        string
+	Since        pgtype.Timestamptz
+	MatchProject bool
+	ProjectID    *string
 }
 
 // The newest closed row of cause closed after since: a returning cause reopens it.
 func (q *Queries) ProblemRecentClosed(ctx context.Context, arg ProblemRecentClosedParams) (string, error) {
-	row := q.db.QueryRow(ctx, problemRecentClosed, arg.Cause, arg.Since)
+	row := q.db.QueryRow(ctx, problemRecentClosed,
+		arg.Cause,
+		arg.Since,
+		arg.MatchProject,
+		arg.ProjectID,
+	)
 	var id string
 	err := row.Scan(&id)
 	return id, err
@@ -1519,6 +1558,7 @@ func (q *Queries) ProblemsBotAddressees(ctx context.Context) ([]ProblemsBotAddre
 
 const problemsClose = `-- name: ProblemsClose :many
 UPDATE problem SET state = 'closed', closed_at = now(), close_reason = $1::text,
+ note = CASE WHEN $2::text = '' THEN note ELSE concat_ws(E'\n', nullif(note, ''), $2::text) END,
  data = CASE
    WHEN cause = 'problem:digest:owner-question-routing' AND data ? 'questionIds' THEN
      jsonb_set(data, '{coveredQuestionIds}', (
@@ -1531,16 +1571,17 @@ UPDATE problem SET state = 'closed', closed_at = now(), close_reason = $1::text,
      ), true)
    ELSE data
  END
-WHERE id = ANY($2::text[]) AND state = 'open' RETURNING id
+WHERE id = ANY($3::text[]) AND state = 'open' RETURNING id
 `
 
 type ProblemsCloseParams struct {
-	Reason string
-	Ids    []string
+	Reason    string
+	CloseNote string
+	Ids       []string
 }
 
 func (q *Queries) ProblemsClose(ctx context.Context, arg ProblemsCloseParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, problemsClose, arg.Reason, arg.Ids)
+	rows, err := q.db.Query(ctx, problemsClose, arg.Reason, arg.CloseNote, arg.Ids)
 	if err != nil {
 		return nil, err
 	}

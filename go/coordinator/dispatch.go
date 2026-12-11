@@ -1006,12 +1006,37 @@ func (a *App) raisePlacementDefects(q *Request, cs []*candidate, projectID strin
 				if err := problemRaise(q, "placement-defect", *p); err != nil {
 					log.Printf("placement defect raise %s: %v", p.Cause, err)
 				} else {
-					cause := p.Cause
-					afterCommit(q, func() { a.defectProducer.MarkOpened(cause) })
+					afterCommit(q, func() { a.defectProducer.MarkOpened(p.Cause, p.ProjectID) })
 				}
 			}
 		}
 	}
+}
+
+// A confirmed App route clears its publishing defect even when another host wins placement.
+func (a *App) clearAppPublishingDefect(q *Request, host, projectID string) {
+	cause := defectProblemCause("host:"+host, RefusalHostForge)
+	if a.defectProducer == nil || !txWrites(q.tx) {
+		return
+	}
+	if !a.defectProducer.observedForProject(cause, projectID) {
+		return
+	}
+	// The Problem can already be committed while its MarkOpened callback is pending.
+	problem, err := q.db().ProblemOpenByCause(q.ctx(), cause)
+	if err == nil {
+		if deref(problem.ProjectID) != projectID {
+			return
+		}
+		err = problemsCloseIDsWithNote(q, []string{problem.ID}, "cleared", "GitHub App publishing route ready on "+host)
+	} else if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	if err != nil {
+		log.Printf("placement defect close %s: %v", cause, err)
+		return
+	}
+	afterCommit(q, func() { a.defectProducer.forgetCause(cause) })
 }
 
 // clearPlacementDefects closes the placement-defect Problems of a resource that
@@ -1019,17 +1044,25 @@ func (a *App) raisePlacementDefects(q *Request, cs []*candidate, projectID strin
 // which cannot close a Problem: they keep the observation so the next
 // write-side dispatch pass closes it. The observation is dropped only after the
 // close commits, so a rolled-back pass leaves it for the next one.
-func (a *App) clearPlacementDefects(q *Request, resource string) {
+func (a *App) clearPlacementDefects(q *Request, resource, reason string) {
 	if a.defectProducer == nil || !txWrites(q.tx) {
 		return
 	}
-	for _, cause := range a.defectProducer.OpenedCauses(resource) {
-		if err := problemClose(q, cause); err != nil {
-			log.Printf("placement defect close %s: %v", cause, err)
+	causes := a.defectProducer.OpenedCauses(resource)
+	// Starts that skip publishing cannot establish recovery of Fleet's App route.
+	var excludedCause string
+	appForgeCause := defectProblemCause(resource, RefusalHostForge)
+	if a.defectProducer.observedForProject(appForgeCause, "fleet") {
+		excludedCause = appForgeCause
+		causes = slices.DeleteFunc(causes, func(cause string) bool { return cause == excludedCause })
+	}
+	if len(causes) > 0 {
+		if err := problemsCloseOf(q, db.ProblemsOpenOfParams{Causes: causes}, reason); err != nil {
+			log.Printf("placement defects close on %s: %v", resource, err)
 			return
 		}
 	}
-	afterCommit(q, func() { a.defectProducer.ClearResource(resource) })
+	afterCommit(q, func() { a.defectProducer.ClearResource(resource, excludedCause) })
 }
 
 // rankFixedCandidates applies subscription and host placement for one resolved harness and model.
@@ -1237,11 +1270,17 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 		subs = append(subs, nil)
 	}
 	dp := x.payload()
-	appReady := deref(projectID) == "fleet" && k.hosts[projectpublisher.Executor].ID != "" &&
-		a.placementHostSeen(k.persistedSeen, projectpublisher.Executor) > float64(nowMs()-hostStaleMs) &&
+	limitNow, limitInterval := nowMs(), limitRefreshInterval()
+	var publisherWait RefusalCode
+	switch {
+	case k.hosts[projectpublisher.Executor].ID == "" || !k.hostOnline(a, projectpublisher.Executor, limitNow):
+		publisherWait = RefusalHostOffline
+	case k.updating[projectpublisher.Executor] != "":
+		publisherWait = RefusalHostUpdating
+	}
+	appReady := deref(projectID) == "fleet" && publisherWait == "" &&
 		publishingAppExecutorReady(k.caps[projectpublisher.Executor]) &&
 		hostHolderAllowsProject(q, deref(k.hosts[projectpublisher.Executor].Holder), deref(projectID))
-	limitNow, limitInterval := nowMs(), limitRefreshInterval()
 	trusted := map[string]bool{}
 	for _, s := range subs {
 		for _, id := range order {
@@ -1292,12 +1331,23 @@ func (a *App) rankFixedCandidates(q *Request, e *dispatchExecution, k *dispatchC
 					skip(RefusalForgePermissionDenied, reason+". Recheck project readiness after updating access", contract.ForgePermissionDenied)
 					continue
 				}
-				a.clearPlacementDefects(q, "forge")
+				a.clearPlacementDefects(q, "forge", "forge readiness passed")
 			}
 			if requirements != nil && requirements.Forge && publishes(e) {
-				if reason := hostProjectPublishingMissingReason(k.caps[id], settings, id, appReady); reason != "" {
-					skip(RefusalHostForge, reason, "host:"+id+":forge")
+				code, reason, appRouteReady := hostProjectPublishingRefusal(k.caps[id], settings, id, appReady, publisherWait)
+				if code != "" {
+					cause := "host:" + id + ":forge"
+					switch code {
+					case RefusalHostOffline:
+						cause = "host:" + projectpublisher.Executor + ":offline"
+					case RefusalHostUpdating:
+						cause = "host:" + projectpublisher.Executor + ":updating"
+					}
+					skip(code, reason, cause)
 					continue
+				}
+				if appRouteReady {
+					a.clearAppPublishingDefect(q, id, deref(projectID))
 				}
 			}
 			if needsMergeReadiness {
@@ -2173,7 +2223,7 @@ func (a *App) dispatchOne(q *Request, id string, k *dispatchContext, polling str
 					resources = append(resources, "subscription:"+best.Subscription.ID)
 				}
 				for _, res := range resources {
-					a.clearPlacementDefects(q, res)
+					a.clearPlacementDefects(q, res, "placement succeeded on "+host)
 				}
 			}
 			if err := recordDecision(q, claimed, firstString(polling, best.Host), cs, best); err != nil {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -223,16 +224,42 @@ func TestFleetAppPublishingPlacement(t *testing.T) {
 	legacy := []string{contract.PublishingHostCapability("github", "github.com", projectpublisher.Repo)}
 	app := []string{projectpublisher.Capability}
 	settings := runSettings{Repos: []projectRepo{{ID: "main", Remote: "https://github.com/" + projectpublisher.Repo + ".git"}}}
-	if hostHasProjectPublishingCapability(legacy, settings, projectpublisher.Executor, false) ||
-		hostHasProjectPublishingCapability(app, settings, "owner-mac", false) ||
-		!hostHasProjectPublishingCapability(app, settings, projectpublisher.Executor, false) {
-		t.Fatal("Fleet dispatch did not require the ready App on PDS18")
+	remote := []string{projectpublisher.SourceCapability, string(contract.CapabilityArtifactStore)}
+	for _, tt := range []struct {
+		name, host string
+		caps       []string
+		appReady   bool
+		wait, want RefusalCode
+	}{
+		{name: "publisher offline", host: "owner-mac", caps: remote, wait: RefusalHostOffline, want: RefusalHostOffline},
+		{name: "publisher updating", host: "windows", caps: remote, wait: RefusalHostUpdating, want: RefusalHostUpdating},
+		{name: "local publisher updating", host: projectpublisher.Executor, caps: app, wait: RefusalHostUpdating, want: RefusalHostUpdating},
+		{name: "local legacy login", host: projectpublisher.Executor, caps: legacy, want: RefusalHostForge},
+		{name: "online publisher lacks App route", host: "owner-mac", caps: remote, want: RefusalHostForge},
+		{name: "remote candidate lacks source capabilities", host: "owner-mac", caps: app, appReady: true, want: RefusalHostForge},
+		{name: "local App route ready", host: projectpublisher.Executor, caps: app},
+		{name: "remote App route ready", host: "owner-mac", caps: remote, appReady: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			code, reason, _ := hostProjectPublishingRefusal(tt.caps, settings, tt.host, tt.appReady, tt.wait)
+			if code != tt.want || strings.Contains(reason, "hosts.yml") {
+				t.Fatalf("got %q, %q, want code %q and GitHub App guidance", code, reason, tt.want)
+			}
+			if tt.wait != "" {
+				def, _ := LookupRefusalCause(code)
+				if def.Class != ClassPassing || !strings.Contains(reason, projectpublisher.Executor) {
+					t.Fatalf("got class %q and reason %q, want a temporary publisher wait", def.Class, reason)
+				}
+			}
+		})
 	}
 	settings.Repos[0].Remote = "https://github.com/invented/project.git"
+	if code, _, _ := hostProjectPublishingRefusal(app, settings, projectpublisher.Executor, false, RefusalHostOffline); code != RefusalHostForge {
+		t.Fatal("Fleet App capability authorized an unrelated legacy repository")
+	}
 	unconfigured := []string{contract.PublishingHostCapability("github", "github.com", "invented/project")}
-	if hostHasProjectPublishingCapability(app, settings, projectpublisher.Executor, false) ||
-		!hostHasProjectPublishingCapability(unconfigured, settings, "owner-mac", false) {
-		t.Fatal("Fleet App authority affected a different repository")
+	if code, _, _ := hostProjectPublishingRefusal(unconfigured, settings, "owner-mac", false, RefusalHostOffline); code != "" {
+		t.Fatal("Fleet App availability affected an unrelated legacy repository")
 	}
 }
 

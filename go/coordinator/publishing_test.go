@@ -16,7 +16,10 @@ func TestHostProjectPublishingMissingReason(t *testing.T) {
 			Host:   "gitlab.ufobe.com",
 		}},
 	}
-	got := hostProjectPublishingMissingReason(nil, settings, "windows", false)
+	code, got, _ := hostProjectPublishingRefusal(nil, settings, "windows", false, "")
+	if code != RefusalHostForge {
+		t.Fatalf("got %q, want host_forge", code)
+	}
 	if !strings.HasPrefix(got, "project forge connection unavailable on windows: ") {
 		t.Fatalf("unexpected prefix: %q", got)
 	}
@@ -28,7 +31,7 @@ func TestHostProjectPublishingMissingReason(t *testing.T) {
 	}
 
 	caps := []string{contract.PublishingHostCapability("gitlab", "gitlab.ufobe.com", "gradus/cs")}
-	if got := hostProjectPublishingMissingReason(caps, settings, "windows", false); got != "" {
+	if code, got, _ := hostProjectPublishingRefusal(caps, settings, "windows", false, ""); code != "" || got != "" {
 		t.Fatalf("expected empty reason when capability present, got %q", got)
 	}
 }

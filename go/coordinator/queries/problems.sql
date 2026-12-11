@@ -2,11 +2,12 @@
 -- alone writes these rows.
 
 -- name: ProblemOpenByCause :one
-SELECT id, misses FROM problem WHERE cause = $1 AND state = 'open' FOR UPDATE;
+SELECT id, misses, project_id FROM problem WHERE cause = $1 AND state = 'open' FOR UPDATE;
 
 -- name: ProblemRecentClosed :one
 -- The newest closed row of cause closed after since: a returning cause reopens it.
 SELECT id FROM problem WHERE cause = @cause AND state = 'closed' AND closed_at > @since::timestamptz
+ AND (NOT @match_project::bool OR project_id IS NOT DISTINCT FROM sqlc.narg(project_id)::text)
 ORDER BY closed_at DESC LIMIT 1 FOR UPDATE;
 
 -- name: ProblemInsert :exec
@@ -147,6 +148,7 @@ WHERE id = @id AND (misses <> @misses OR text <> sqlc.narg(text)::text OR data <
 
 -- name: ProblemsClose :many
 UPDATE problem SET state = 'closed', closed_at = now(), close_reason = @reason::text,
+ note = CASE WHEN @close_note::text = '' THEN note ELSE concat_ws(E'\n', nullif(note, ''), @close_note::text) END,
  data = CASE
    WHEN cause = 'problem:digest:owner-question-routing' AND data ? 'questionIds' THEN
      jsonb_set(data, '{coveredQuestionIds}', (
@@ -174,6 +176,10 @@ ORDER BY id FOR UPDATE;
 
 -- name: ProblemsOpenOfSource :many
 SELECT id, cause, misses FROM problem WHERE state = 'open' AND source = @source::text AND cause LIKE 'problem:%' ORDER BY id;
+
+-- name: OpenPlacementDefectCauses :many
+SELECT cause, project_id FROM problem
+WHERE state = 'open' AND source = 'placement-defect' AND starts_with(cause, 'placement-defect:');
 
 -- name: ProblemIsOpen :one
 SELECT EXISTS(SELECT 1 FROM problem WHERE cause = $1 AND state = 'open');

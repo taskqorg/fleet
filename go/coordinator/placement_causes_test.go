@@ -129,22 +129,22 @@ func TestPlacementDefectProducerNoFlappingAndCriticality(t *testing.T) {
 	}
 
 	// Before MarkOpened, a retry can still produce the Problem; after MarkOpened, it does not duplicate.
-	p.MarkOpened(prob.Cause)
+	p.MarkOpened(prob.Cause, prob.ProjectID)
 	if got := p.Observe(t0.Add(6*time.Minute), "host:windows", RefusalHostConnection, "windows has no git connection gradus-gitlab", "fleet"); got != nil {
 		t.Fatalf("duplicate Problem opened after MarkOpened: %+v", got)
 	}
 
 	// Stopping demand (no further Observe calls) does NOT close the Problem.
-	closed := p.ClearResource("host:other")
+	closed := p.ClearResource("host:other", "")
 	if len(closed) != 0 {
 		t.Fatalf("unrelated ClearResource closed %v", closed)
 	}
-	closed = p.ClearResource("host:windows")
+	closed = p.ClearResource("host:windows", "")
 	if len(closed) != 1 || closed[0] != prob.Cause {
 		t.Fatalf("expected [%s] to close, got %v", prob.Cause, closed)
 	}
 
-	// Forge defect opens and clears via ClearResource("forge").
+	// The forge readiness observation clears its own resource.
 	if got := p.Observe(t0, "forge", RefusalForgePermissionDenied, "forge permission denied", "fleet"); got != nil {
 		t.Fatalf("forge opened before window: %+v", got)
 	}
@@ -152,8 +152,8 @@ func TestPlacementDefectProducerNoFlappingAndCriticality(t *testing.T) {
 	if forgeProb == nil {
 		t.Fatal("expected forge Problem to open at 5m")
 	}
-	p.MarkOpened(forgeProb.Cause)
-	if closed := p.ClearResource("forge"); len(closed) != 1 || closed[0] != forgeProb.Cause {
+	p.MarkOpened(forgeProb.Cause, forgeProb.ProjectID)
+	if closed := p.ClearResource("forge", ""); len(closed) != 1 || closed[0] != forgeProb.Cause {
 		t.Fatalf("expected forge Problem [%s] to close, got %v", forgeProb.Cause, closed)
 	}
 }
