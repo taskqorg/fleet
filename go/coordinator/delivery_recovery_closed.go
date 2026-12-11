@@ -247,19 +247,20 @@ func closeSupersededClosedChangeProblemInTx(q *Request, taskID, changeKey string
 }
 
 func reviewConvergenceOwnsClosedChange(q *Request, taskID, changeKey string) (bool, error) {
-	return q.db().ReviewConvergenceOwnsChange(q.ctx(), db.ReviewConvergenceOwnsChangeParams{
-		TaskID: taskID, ChangeKey: changeKey,
-	})
+	changes, err := q.db().ReviewConvergenceOwnedChanges(q.ctx(), taskID)
+	return slices.Contains(changes, changeKey), err
 }
 
-func requireCurrentClosedChangeRecovery(q *Request, taskID, changeKey string) error {
-	if changeKey == "" {
-		return nil
-	}
-	if owned, err := reviewConvergenceOwnsClosedChange(q, taskID, changeKey); err != nil {
+func requireCurrentClosedChangeRecovery(q *Request, taskID string, p db.Problem) error {
+	changes, err := q.db().ReviewConvergenceOwnedChanges(q.ctx(), taskID)
+	if err != nil {
 		return err
-	} else if owned {
-		return fail(409, "The review-convergence decision already owns recovery for this closed change")
+	}
+	for _, change := range changes {
+		// Legacy Problems can retain the change key only in the Problem or question text.
+		if problemMatchesClosedChange(q, p, change) {
+			return fail(409, "The review-convergence decision already owns recovery for this closed change")
+		}
 	}
 	return nil
 }
@@ -514,7 +515,7 @@ func applyClosedChangeAnswer(q *Request, row db.Question, d workStallDecision, a
 	if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
 		return fail(409, "The task is no longer open for this closed-change decision")
 	}
-	if err := requireCurrentClosedChangeRecovery(q, tid, cc.Change); err != nil {
+	if err := requireCurrentClosedChangeRecovery(q, tid, p); err != nil {
 		return err
 	}
 	if cc.Repo != "" && cc.Provider != "" && cc.Host != "" && workerNumber(cc.Number) > 0 {

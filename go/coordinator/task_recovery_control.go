@@ -287,7 +287,6 @@ func recoveryTarget(q *Request, p db.Problem, lock bool) (db.Task, db.TaskAccept
 	var evidence struct {
 		TaskID      string `json:"taskId"`
 		ExecutionID string `json:"executionId"`
-		Change      string `json:"change"`
 	}
 	if p.Source != "task-recovery" || p.State != "open" ||
 		json.Unmarshal(p.Data, &evidence) != nil || evidence.TaskID == "" {
@@ -311,7 +310,7 @@ func recoveryTarget(q *Request, p db.Problem, lock bool) (db.Task, db.TaskAccept
 	}
 	closedProblem := isClosedChangeProblem(p, kind)
 	if closedProblem {
-		if err := requireCurrentClosedChangeRecovery(q, t.ID, evidence.Change); err != nil {
+		if err := requireCurrentClosedChangeRecovery(q, t.ID, p); err != nil {
 			return t, latest, "", err
 		}
 	}
