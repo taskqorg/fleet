@@ -64,16 +64,23 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	snapshot := func(installed bool) {
+	snapshot := func(installed, closed bool) {
 		t.Helper()
 		pr.Delivered = installed
 		pr.Stage = string(contract.DeliveryStageInstalling)
 		if installed {
 			pr.Stage = string(contract.DeliveryStageInstalled)
 		}
+		open := ghPull{Number: 42, Head: ghPullHead{Ref: branch, SHA: head}, UpdatedAt: "2026-12-11T12:50:00Z"}
+		observed := ghRepo{open: []ghPull{open}}
+		if closed {
+			closedPR := open
+			closedPR.ClosedAt = "2026-12-11T13:00:00Z"
+			observed.closed = []ghPull{closedPR}
+		}
 		snap := deliverySnapshot{Repos: map[string]deliverySnapRepo{githubPublicRepo: {
 			Projects: []string{project}, Delivered: []deliverySnapPR{{deliveryMergedPR: pr, SnapDelivered: installed}},
-			CI: deliveryEvidence{Changes: map[int64]deliveryRevision{42: {Head: head, Branch: branch}}},
+			CI: githubDeliveryFacts(observed, time.Now()),
 		}}}
 		if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 			return q.db().DeliverySnapshotPut(q.ctx(), jsonBytes(snap))
@@ -86,6 +93,9 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 		deliveryCIWorkerPass(e.ctx, e.app, fleetDeliveryRepo, []string{project}, nil, func(ctx context.Context, _, tool string, args map[string]string) ([]byte, error) {
 			if tool != "pull_get" {
 				t.Fatalf("unexpected forge read %s", tool)
+			}
+			if observedHead == "" && args["number"] == "42" {
+				return nil, errors.New("github pull_get: not granted")
 			}
 			p := ghPull{Number: 42, State: "open", URL: duplicate.URL, MergeState: "dirty"}
 			p.Head.Ref, p.Head.SHA, p.Head.Repo.FullName, p.Base.Ref = branch, observedHead, githubPublicRepo, "main"
@@ -135,16 +145,16 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 		}
 	}
 
-	snapshot(true)
+	snapshot(true, false)
 	poll(head)
 	checkRecovery(head, true) // The retained informational answer alone never authorizes a recovery change.
 	match(duplicate, "ambiguous")
 
-	snapshot(false)
+	snapshot(false, false)
 	register(409, "The selected pull request has no matching verified installation")
 	checkRecovery(head, true)
 
-	snapshot(true)
+	snapshot(true, false)
 	register(409, "The selected pull request needs recorded exact-head review")
 	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
 		return audit(q, "forge:"+githubPublicRepo+":"+pr.HeadSHA, "code-review", nil, doc{
@@ -163,10 +173,21 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 		t.Fatalf("own-revision selection returned %v, want 403", err)
 	}
 
+	snapshot(true, true)
+	register(409, "The superseded revision needs a matching open delivery observation")
+	snapshot(true, false)
 	register(200, "")
 	poll(head)
 	checkRecovery("", false)
+	poll("")
+	checkRecovery("", false)
 	match(duplicate, string(contract.DeliveryStageInstalled))
+	snapshot(true, true)
+	poll("")
+	checkRecovery(head, false) // A newer closure removes the retained-open fallback.
+	snapshot(true, false)
+	poll(head)
+	checkRecovery("", false)
 	var answered string
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT answer FROM question WHERE task_id=$1 AND class='information'
 		AND state='answered'`, id).Scan(&answered); err != nil || answered != "Use #41 and stop recovery on #42" {
@@ -186,6 +207,6 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 	checkRecovery(changed.HeadSHA, false)
 	match(changed, "ambiguous")
 
-	snapshot(false)
+	snapshot(false, false)
 	match(duplicate, "ambiguous")
 }

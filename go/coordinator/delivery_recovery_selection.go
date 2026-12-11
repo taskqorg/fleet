@@ -29,6 +29,11 @@ func (s deliveryRecoverySelection) supersededKey() string {
 	return "github:github.com/" + githubPublicRepo + "#" + strconv.FormatInt(s.SupersededNumber, 10)
 }
 
+func (s deliveryRecoverySelection) retainedOpen(repo deliverySnapRepo) bool {
+	revision := repo.CI.Changes[s.SupersededNumber]
+	return !revision.Closed && revision.Branch == s.SupersededBranch && revision.Head == s.SupersededHead
+}
+
 func fleetDeliveryPRURL(number int64) string {
 	return fmt.Sprintf("https://github.com/%s/pull/%d", githubPublicRepo, number)
 }
@@ -150,8 +155,7 @@ func recordDeliveryRecoverySelection(q *Request, taskID string, r contract.TaskD
 	if !ok {
 		return fail(409, "The selected pull request has no matching verified installation")
 	}
-	revision := repo.CI.Changes[r.SupersededNumber]
-	if revision.Closed || revision.Branch != superseded.Branch || revision.Head != r.SupersededHead {
+	if !selection.retainedOpen(repo) {
 		return fail(409, "The superseded revision needs a matching open delivery observation")
 	}
 	reviewed, err := deliveryRecoveryReviewed(q, deref(t.ProjectID), fleetDeliveryRepo, selected.Branch, r.SelectedHead)
@@ -180,7 +184,7 @@ func recordDeliveryRecoverySelection(q *Request, taskID string, r contract.TaskD
 	return wakeTask(q, taskID)
 }
 
-func supersededRecoveryRevision(q *Request, t db.Task, change, branch, head string) (bool, error) {
+func supersededRecoveryRevision(q *Request, t db.Task, change, branch, head string, requireRetainedOpen bool) (bool, error) {
 	selections, err := deliveryRecoverySelections(q, []string{t.ID})
 	if err != nil {
 		return false, err
@@ -193,7 +197,11 @@ func supersededRecoveryRevision(q *Request, t db.Task, change, branch, head stri
 	if err != nil {
 		return false, err
 	}
-	_, installed := s.snapshotInstallation(snap.Repos[githubPublicRepo], t, deliveryPolicyForProject(q, deref(t.ProjectID)))
+	repo := snap.Repos[githubPublicRepo]
+	if requireRetainedOpen && !s.retainedOpen(repo) {
+		return false, nil
+	}
+	_, installed := s.snapshotInstallation(repo, t, deliveryPolicyForProject(q, deref(t.ProjectID)))
 	return installed, nil
 }
 

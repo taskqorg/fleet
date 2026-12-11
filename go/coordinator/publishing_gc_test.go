@@ -87,13 +87,30 @@ func TestPublishingGCSelection(t *testing.T) {
 			{cancelled.Id, "fleet", 1}, {completed.Id, "fleet", 2}, {"", "fleet", 3},
 			{cancelled.Id, "automation", 4}, {cancelled.Id, "claude", 5}, {cancelled.Id, "rewrite", 6},
 			{current.Id, "fleet", 7}, {cancelled.Id, "fleet-other", 8}, {completed.Id, "fleet", 99},
-			{"", "fleet", 12},
+			{"", "fleet", 12}, {completed.Id, "fleet", 13},
 		} {
 			o, err := seed(q, entry.task, entry.prefix, entry.number)
 			if err != nil {
 				return err
 			}
 			scan.gcOpen = append(scan.gcOpen, o)
+			if entry.number == 13 {
+				if err := audit(q, "task:"+completed.Id, deliveryRecoverySelectionField, nil, deliveryRecoverySelection{
+					SupersededNumber: o.number, SupersededBranch: o.branch, SupersededHead: o.head,
+				}, auditExtra{ProjectID: ptr(project)}); err != nil {
+					return err
+				}
+				_, wanted, err := publishingGCDesired(q, db.PublishingGcWork{
+					ProjectID: project, TaskID: completed.Id, Provider: ref.Provider, Host: ref.Host, Repo: ref.Slug,
+					Number: o.number, Branch: o.branch, HeadSha: o.head, Reason: gcSuperseded,
+				}, "fleet")
+				if err != nil {
+					return err
+				}
+				if wanted {
+					t.Fatal("queued retirement still wanted the explicitly preserved branch")
+				}
+			}
 		}
 		cancelledPR := scan.gcOpen[0]
 		merged, fork := cancelledPR, cancelledPR
