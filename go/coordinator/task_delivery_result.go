@@ -113,6 +113,15 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 		if err != nil {
 			return err
 		}
+		if !old.Delivered && gitLabMerge(old) && deref(previous.ProjectID) == deref(t.ProjectID) {
+			recorded, err := retainedDelivery(previous)
+			if err != nil {
+				return err
+			}
+			if taskDeliveryInstalled(recorded) {
+				old = recorded // Current deploy policy does not erase prior installation.
+			}
+		}
 	}
 	if strings.EqualFold(pr.Repo, githubPublicRepo) && (!pr.ReleaseCovered ||
 		!validCommitSHA(pr.ReleaseTarget) || len(pr.InstalledOn) == 0) {
@@ -135,7 +144,7 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 				if !pr.Delivered {
 					pr.RollbackConfirmed = true
 				}
-			} else if !pr.Delivered || old.GitLab != nil || laterNativeDeliveryRelease(old, pr) {
+			} else if !pr.Delivered || sameGitLabInstallationPolicy(old, pr) || laterNativeDeliveryRelease(old, pr) {
 				old.OpenedAt = firstString(old.OpenedAt, pr.OpenedAt)
 				pr = old
 			}
@@ -172,6 +181,10 @@ func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
 		return nil
 	}
 	return wakeTask(q, t.ID)
+}
+
+func sameGitLabInstallationPolicy(old, next deliveryMergedPR) bool {
+	return old.GitLab != nil && next.GitLab != nil && old.GitLab.Policy == next.GitLab.Policy
 }
 
 // The rolling release read can lose the first covering release while still seeing its PR.

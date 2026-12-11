@@ -213,10 +213,7 @@ func autoCompleteDeliveredWithGap(q *Request, t db.Task, pr deliveryMergedPR, ch
 		return false, err
 	}
 	native, _ := deliveryCheckInstallation(pr)
-	if !native && plan.gap != contract.LiveCheckGapMissingFixture {
-		return false, nil
-	}
-	if !plan.autoAccept {
+	if !native || !plan.autoAccept {
 		if plan.gap != contract.LiveCheckGapMissingFixture {
 			return false, nil
 		}
