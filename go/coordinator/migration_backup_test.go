@@ -14,6 +14,8 @@ func TestMigrationBackupReuseSafety(t *testing.T) {
 		{"ALTER TABLE task ADD COLUMN other int, DROP COLUMN notes;", false},
 		{"CREATE INDEX execution_pinned ON execution (started_at) WHERE jsonb_typeof(definitions) = 'array';", true},
 		{"CREATE INDEX execution_pinned ON execution (started_at) WHERE public.jsonb_typeof(definitions) = 'array';", false},
+		{"CREATE INDEX execution_pinned ON execution (started_at) WHERE jsonb_typeof('[]') = 'array';", false},
+		{"ALTER TABLE task ADD COLUMN note text DEFAULT jsonb_typeof('[]');", false},
 		{"ALTER TABLE task ADD COLUMN note text DEFAULT purge_old_rows();", false},
 		{"DELETE FROM task WHERE closed;", false},
 		{"WITH d AS (DELETE FROM task RETURNING id) SELECT * FROM d;", false},

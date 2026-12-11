@@ -79,7 +79,7 @@ func (u *updater) prepareDatabase(ver, staged string) error {
 		log.Printf("%s: no new migration, no pre-deploy dump", ver)
 		return nil
 	case backupMayReuse:
-		path := recentVerifiedDump(u.backupDir, u.now())
+		path := recentVerifiedDump(u.backupDir, ver, u.now())
 		if path != "" {
 			log.Printf("%s: migration relies on verified dump %s", ver, path)
 			return u.backupReport("pre-deploy-reuse", "ok", "release="+ver+" archive="+path)
@@ -107,7 +107,7 @@ func archiveIdentity(info fs.FileInfo) string {
 		info.ModTime().UTC().Format("2006-01-02 15:04:05.000000000 -0700"))
 }
 
-func recentVerifiedDump(root string, now time.Time) string {
+func recentVerifiedDump(root, candidate string, now time.Time) string {
 	var newest string
 	var at time.Time
 	for _, dir := range []string{"daily", "pre-deploy"} {
@@ -132,8 +132,10 @@ func recentVerifiedDump(root string, now time.Time) string {
 				}
 			} else if preDeployVersion(name) == "" || strings.HasSuffix(name, "-without-event.dump") {
 				continue
-			} else if _, err := repository.Lstat(name + ".pending"); !errors.Is(err, fs.ErrNotExist) {
-				continue // this release has not completed and its archive may be pruned
+			} else if preDeployVersion(name) != candidate {
+				if _, err := repository.Lstat(name + ".pending"); !errors.Is(err, fs.ErrNotExist) {
+					continue // a different pending release may be superseded and its archive pruned
+				}
 			}
 			info, err := entry.Info()
 			if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
@@ -170,6 +172,22 @@ func reportBackup(job, status, detail string) error {
 	cmd := exec.Command("runuser", "-u", "fleet", "--", "/bin/bash", "-c", fleetBackupScript, "_", "--receipt", "", job, status, detail)
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
+}
+
+func markPredeployPending(root *os.Root, name string) error {
+	marker, err := root.OpenFile(name+".pending", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	parent, err := root.Open(".")
+	if err != nil {
+		return errors.Join(err, marker.Close())
+	}
+	defer parent.Close()
+	return errors.Join(marker.Close(), parent.Sync())
 }
 
 func pgDump(ver, file string) (err error) {
@@ -242,18 +260,14 @@ func pgDump(ver, file string) (err error) {
 	if err := errors.Join(writeErr, marker.Sync(), marker.Close()); err != nil {
 		return err
 	}
+	if err := markPredeployPending(root, name); err != nil {
+		return err
+	}
 	parent, err := root.Open(".")
 	if err != nil {
 		return err
 	}
 	defer parent.Close()
-	pending, err := root.OpenFile(name+".pending", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err == nil {
-		err = errors.Join(pending.Close(), parent.Sync())
-	}
-	if err != nil && !errors.Is(err, fs.ErrExist) {
-		return err
-	}
 	if err := root.Rename(temp, name); err != nil {
 		return err
 	}
@@ -277,12 +291,16 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 		return 0, err
 	}
 	defer root.Close()
+	var latestHealthy string
 	for _, version := range healthy {
 		if _, refused := st.Refused[version]; refused {
 			continue
 		}
 		if err := root.Remove("fleet-pre-" + version + ".dump.pending"); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return 0, err
+		}
+		if newer(version, latestHealthy) {
+			latestHealthy = version
 		}
 	}
 	entries, err := fs.ReadDir(root.FS(), ".")
@@ -291,8 +309,22 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 	}
 	pending := map[string]bool{}
 	for _, entry := range entries {
-		if archive, ok := strings.CutSuffix(entry.Name(), ".pending"); ok && preDeployVersion(archive) != "" {
-			pending[preDeployVersion(archive)] = true
+		archive, marker := strings.CutSuffix(entry.Name(), ".pending")
+		ver := preDeployVersion(archive)
+		if ver == "" {
+			continue
+		}
+		if marker || latestHealthy == "" {
+			pending[ver] = true
+			continue
+		}
+		// Remember unmarked archives from older and manual updaters before a
+		// subsequently installed version can make them look completed.
+		if _, refused := st.Refused[ver]; !refused && newer(ver, latestHealthy) && entry.Type().IsRegular() {
+			if err := markPredeployPending(root, "fleet-pre-"+ver+".dump"); err != nil {
+				return 0, err
+			}
+			pending[ver] = true
 		}
 	}
 	var versions []string
@@ -317,7 +349,7 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 		if ver == "" || keep[ver] {
 			continue
 		}
-		if _, refused := st.Refused[ver]; pending[ver] && !refused && (len(healthy) == 0 || newer(ver, healthy[0])) {
+		if _, refused := st.Refused[ver]; pending[ver] && !refused && (latestHealthy == "" || newer(ver, latestHealthy)) {
 			continue
 		}
 		info, err := entry.Info()

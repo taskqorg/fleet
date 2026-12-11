@@ -244,7 +244,7 @@ func TestPruneDumps(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	freed, err := pruneDumps(dumps, &State{Refused: map[string]string{"1.261111.12": "unhealthy"}})
+	freed, err := pruneDumps(dumps, &State{Refused: map[string]string{"1.261111.12": "unhealthy"}}, "1.261111.11")
 	if err != nil || freed == 0 {
 		t.Fatalf("pruned bytes = %d, error = %v", freed, err)
 	}
@@ -256,16 +256,23 @@ func TestPruneDumps(t *testing.T) {
 	}
 
 	pending := "fleet-pre-1.261111.13.dump"
-	for _, name := range []string{pending, pending + ".pending"} {
-		if err := os.WriteFile(filepath.Join(dumps, name), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(dumps, pending), nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := pruneDumps(dumps, &State{}, "1.261111.11"); err != nil {
 		t.Fatal(err)
 	}
 	if !exists(filepath.Join(dumps, names[2])) || !exists(filepath.Join(dumps, pending)) {
-		t.Fatal("a pending dump displaced an installed migration's restore point")
+		t.Fatal("an unmarked pending dump displaced an installed migration's restore point")
+	}
+	if !exists(filepath.Join(dumps, pending+".pending")) {
+		t.Fatal("the backup from the older updater was never marked pending")
+	}
+	if _, err := pruneDumps(dumps, &State{}, "1.261111.11"); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(filepath.Join(dumps, names[2])) || !exists(filepath.Join(dumps, pending)) {
+		t.Fatal("a marked pending dump displaced an installed migration's restore point")
 	}
 	if _, err := pruneDumps(dumps, &State{}, "1.261111.13"); err != nil {
 		t.Fatal(err)
@@ -275,10 +282,11 @@ func TestPruneDumps(t *testing.T) {
 		t.Fatal("a healthy release did not replace the older restore point")
 	}
 	replaced := "fleet-pre-1.261111.14.dump"
-	for _, name := range []string{replaced, replaced + ".pending"} {
-		if err := os.WriteFile(filepath.Join(dumps, name), nil, 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(filepath.Join(dumps, replaced), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pruneDumps(dumps, &State{}, "1.261111.13"); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := pruneDumps(dumps, &State{}, "1.261111.15", "1.261111.13"); err != nil {
 		t.Fatal(err)
@@ -556,6 +564,7 @@ func TestDumpOnlyForMigrations(t *testing.T) {
 		{name: "replaced", carried: "1\n2 reuse-safe", snapshot: "daily/fleet-20261211.dump", age: time.Hour, invalidate: "changed", dump: true},
 		{name: "partial archive", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-1.261110.3-without-event.dump", age: time.Hour, dump: true},
 		{name: "pending archive", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-1.261110.3.dump", age: time.Hour, invalidate: "pending", dump: true},
+		{name: "retry own pending archive", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-" + version + ".dump", age: time.Hour, invalidate: "pending", reliesOn: "pre-deploy/fleet-pre-" + version + ".dump"},
 		{name: "fresh even when verified", carried: "1\n2 reuse-safe\n3", snapshot: "daily/fleet-20261211.dump", age: time.Hour, dump: true},
 		{name: "older staged coordinator", carried: "1\n2", dump: true},
 		{name: "unreadable list", dump: true},

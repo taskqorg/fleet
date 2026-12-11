@@ -22,7 +22,7 @@ func migrationReusesBackup(sql string) bool {
 		if err := walk.Range(raw.Stmt.ProtoReflect(), func(path protopath.Values) error {
 			if message, ok := path.Index(-1).Value.Interface().(protoreflect.Message); ok {
 				if node, ok := message.Interface().(*pg.Node); ok {
-					if call := node.GetFuncCall(); call != nil && !backupSafeFunction(call.Funcname) {
+					if call := node.GetFuncCall(); call != nil && !backupSafeIndexFunction(raw.Stmt.GetIndexStmt(), call) {
 						safe = false
 					}
 				}
@@ -51,8 +51,19 @@ func migrationReusesBackup(sql string) bool {
 	return true
 }
 
-func backupSafeFunction(name []*pg.Node) bool {
-	// Partial indexes use this PostgreSQL built-in to test a JSON value's type.
+func backupSafeIndexFunction(index *pg.IndexStmt, call *pg.FuncCall) bool {
+	// execution.definitions is a known jsonb column. An untyped or unrelated
+	// argument could resolve to a different overload of the same function.
+	relation := index.GetRelation()
+	if relation.GetRelname() != "execution" || (relation.GetSchemaname() != "" && relation.GetSchemaname() != "public") ||
+		len(call.Args) != 1 {
+		return false
+	}
+	fields := call.Args[0].GetColumnRef().GetFields()
+	if len(fields) != 1 || fields[0].GetString_().GetSval() != "definitions" {
+		return false
+	}
+	name := call.Funcname
 	if len(name) == 2 && name[0].GetString_().GetSval() == "pg_catalog" {
 		name = name[1:]
 	}

@@ -47,7 +47,7 @@ printf 'bytes=4 tables=3 schema_migration_rows=1 task_rows=2 execution_rows=3\n'
 	if exists(filepath.Join(dir, "weekly/fleet-20261206.dump")) || exists(filepath.Join(dir, "daily/fleet-20261208.dump")) {
 		t.Fatal("old daily or weekly archive was retained after a good proof")
 	}
-	if got := recentVerifiedDump(dir, time.Now().Add(time.Second)); got != "daily/fleet-20261210.dump" {
+	if got := recentVerifiedDump(dir, "", time.Now().Add(time.Second)); got != "daily/fleet-20261210.dump" {
 		t.Fatalf("the install path rejected the nightly proof: %q", got)
 	}
 	if out, err := run("20261209"); err == nil || exists(filepath.Join(dir, "daily/fleet-20261210.dump.verified")) {
