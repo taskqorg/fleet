@@ -402,7 +402,7 @@ func analyticsBaseLeavesSelect(needCategory, needCalls, systemCalls bool) string
   CASE
    WHEN e.system_actor IS NOT NULL THEN 'system'
    WHEN e.experiment_id IS NOT NULL THEN 'lab'
-   WHEN e.task_id IS NOT NULL THEN 'task'
+   WHEN coalesce(e.task_id, e.review_task_id) IS NOT NULL THEN 'task'
    WHEN e.session_id IS NOT NULL THEN 'conversation'
    ELSE 'other'
   END AS purpose,

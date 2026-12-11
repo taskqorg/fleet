@@ -25,7 +25,7 @@ import { Limits } from './limits.tsx';
 import { AccountDetail, accountHarness, accountName, nearLimit, tightest, useAccountLimits } from './accounts.tsx';
 import { KeyDetail, KeysIdle, connectionScope, normalizeConnections, person } from './keys.tsx';
 import { Runners } from './runners.tsx';
-import { Spend, listPriceValue, paidSpend, spendRequest } from './spend.tsx';
+import { listPriceValue, paidSpend, spendRequest } from './spend.tsx';
 import { Humans } from './humans.tsx';
 import { Access } from './access.tsx';
 import { AgentGaps } from './agent-gaps.tsx';
@@ -42,7 +42,7 @@ import { HostDisk } from './host-disk.tsx';
 import { HostDiskCapacity } from './host-disk-capacity.tsx';
 import { profileGaps, type CompatAccount } from '../compat.ts';
 
-export type InfraSection = 'hosts' | 'limits' | 'keys' | 'runners' | 'spend' | 'people' | 'access' | 'agents' | 'problems' | 'triggers';
+export type InfraSection = 'hosts' | 'limits' | 'keys' | 'runners' | 'people' | 'access' | 'agents' | 'problems' | 'triggers';
 
 const INFRA_PINS = 'infrastructure';
 const INFRA_TREE_GROUPS = 'infrastructure:tree';
@@ -173,7 +173,7 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
   function openLeaf(node: CatalogueTreeNode) {
     if (!node.href) return;
     const selector = `[data-node-id="${CSS.escape(node.id)}"]`;
-    if (node.id === 'nav:balancing') {
+    if (node.id === 'nav:balancing' || node.id === NAV_SPEND_ID) {
       const opener = treePanel?.querySelector<HTMLElement>(selector) ?? undefined;
       go(node.href, { retainSource: true, opener });
       return;
@@ -345,7 +345,6 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
     if (sec === 'agents') return NAV_AGENTS_ID;
     if (sec === 'problems') return NAV_PROBLEMS_ID;
     if (sec === 'triggers') return NAV_TRIGGERS_ID;
-    if (sec === 'spend') return NAV_SPEND_ID;
     if (sec === 'access') return NAV_ACCESS_ID;
     if (sec === 'keys') return props.id ? `key:${props.id}` : ROOT_KEYS_ID;
     if (sec === 'limits') return props.id ? `account:${props.id}` : ROOT_ACCOUNTS_ID;
@@ -454,10 +453,10 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
   const selHost = createMemo(() => (section() === 'hosts' && props.id ? hostRows().find(h => h.id === props.id) : undefined));
   const selConn = createMemo(() => (section() === 'keys' && props.id ? conns().find(c => c.name === props.id) : undefined));
 
-  // The work area: Runners, Spend, Limits and People are pages of their own; a host, account or connection is an item.
+  // The work area: Runners, Limits and People are pages of their own; a host, account or connection is an item.
   const detailKey = createMemo(() => {
     const sec = section();
-    if (sec === 'runners' || sec === 'spend' || sec === 'access' || sec === 'triggers') return sec;
+    if (sec === 'runners' || sec === 'access' || sec === 'triggers') return sec;
     if (sec === 'people') return `people:${props.id ?? ''}`;
     if (sec === 'limits') return props.id ? `account:${props.id}` : 'limits';
     if (sec === 'keys') return props.id ? `key:${props.id}` : undefined;
@@ -476,7 +475,6 @@ export function Hosts(props: { section?: InfraSection; id?: string }) {
           <Switch>
             <Match when={section() === 'triggers'}><Triggers onClose={closeTriggers} /></Match>
             <Match when={section() === 'runners'}><Runners onClose={() => go('/hosts')} /></Match>
-            <Match when={section() === 'spend'}><Spend /></Match>
             <Match when={section() === 'access'}><Access onOpen={(path, opener) => go(path, { retainSource: true, opener })} /></Match>
             <Match when={section() === 'people'}><Humans id={props.id} /></Match>
             <Match when={section() === 'limits' && !props.id}><Limits onClose={() => go('/hosts')} /></Match>

@@ -344,6 +344,7 @@ type sessionPayload struct {
 	TransitionCleanup    json.RawMessage        `json:"transitionCleanup,omitempty"`
 	Focus                *agentFocus            `json:"focus,omitempty"`
 	ReadinessOfSessionID string                 `json:"readinessOfSessionId,omitempty"`
+	ReviewTaskID         string                 `json:"reviewTaskId,omitempty"`
 	ReviewHead           string                 `json:"reviewHead,omitempty"`
 	ReviewRecovery       *reviewRecoveryBinding `json:"reviewRecovery,omitempty"`
 	StartBaseBranch      string                 `json:"startBaseBranch,omitempty"`
@@ -550,6 +551,7 @@ func sessionPut(q *Request, s *agentSession) error {
 		Focus:                s.Focus,
 		ReadinessOfSessionID: s.ReadinessOfSessionID,
 		ReviewHead:           s.ReviewHead,
+		ReviewTaskID:         s.ReviewTaskID,
 		ReviewRecovery:       s.ReviewRecovery,
 		StartBaseBranch:      s.StartBaseBranch,
 		StartRepo:            s.StartRepo,

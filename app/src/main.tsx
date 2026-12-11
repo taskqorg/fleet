@@ -440,6 +440,7 @@ function PrivateWorkRoute(props: { frame: RouteFrame }) {
   </RouteFrameContext>;
 }
 
+const Spend = lazy(() => import('./views/spend.tsx'), { export: 'Spend' });
 const Balancing = lazy(() => import('./views/balancing.tsx').then(m => ({ default: m.Balancing })));
 
 function PrivateRoutes() {
@@ -464,7 +465,7 @@ function PrivateRoutes() {
     if ((x = one(/^\/hosts\/limits(?:\/([^/]+))?\/?$/))) return { section: 'limits', id: x[1] ? decodeSegment(x[1]) : undefined };
     if ((x = one(/^\/(hosts|keys|humans)(?:\/([^/]+))?\/?$/))) return { section: x[1] === 'humans' ? 'people' : x[1] as InfraSection, id: x[2] ? decodeSegment(x[2]) : undefined };
     if (p === '/system/triggers' || p === '/system/triggers/') return { section: 'triggers' };
-    if ((x = one(/^\/(runners|spend|access)\/?$/))) return { section: x[1] as InfraSection };
+    if ((x = one(/^\/(runners|access)\/?$/))) return { section: x[1] as InfraSection };
     if ((x = one(/^\/agent-gaps(?:\/([^/]+))?\/?$/))) return { section: 'agents', id: x[1] ? decodeSegment(x[1]) : undefined };
     if ((x = one(/^\/problems(?:\/([^/]+))?\/?$/))) return { section: 'problems', id: x[1] ? decodeSegment(x[1]) : undefined };
     return null;
@@ -512,6 +513,7 @@ function PrivateRoutes() {
         }</Match>
         <Match when={run()} keyed>{id => <ProducingRun id={decodeSegment(id)} />}</Match>
         <Match when={loc() === '/balancing' || loc() === '/balancing/'}><Balancing /></Match>
+        <Match when={loc() === '/spend' || loc() === '/spend/'}><Spend /></Match>
         <Match when={infraSection()}>
           {sec => <Infrastructure section={sec()} id={infraId()} />}
         </Match>

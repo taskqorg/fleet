@@ -278,7 +278,7 @@ FROM execution e
 LEFT JOIN execution_totals t ON t.execution_id = e.id
 LEFT JOIN execution_spend sp ON sp.execution_id = e.id
 LEFT JOIN session s ON s.id = e.session_id
-LEFT JOIN task tk ON tk.id = coalesce(s.task_id, e.task_id)
+LEFT JOIN task tk ON tk.id = coalesce(e.review_task_id, s.task_id, e.task_id) AND tk.project_id IS NOT DISTINCT FROM e.project_id
 WHERE e.kind IN ('agent_run', 'child_agent') AND NOT (e.kind = 'child_agent' AND t.execution_id IS NULL)
   AND e.started_at >= $1::pg_catalog.timestamptz
   AND e.started_at < $2::pg_catalog.timestamptz

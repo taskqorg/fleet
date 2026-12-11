@@ -107,6 +107,7 @@ type workReportIn struct {
 	queue                        []db.WorkReportQueueWaitRow
 	questions                    []db.WorkReportQuestionsRow
 	completed, previousCompleted int64
+	delivered                    map[string]spendTaskOutcome
 	delivery                     bool                  // the caller may read the delivery history
 	prs                          []contract.DeliveryPr // merged in [from, to)
 	prProjects                   []string              // the project of each
@@ -138,14 +139,32 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 	if in.hours > math.MaxInt64/int64(2*time.Hour) {
 		return out, fail(400, "hours is longer than a time span can hold")
 	}
-	// Whole seconds: the delivery records keep their times so, and one clock splits the windows everywhere.
-	in.to = in.to.Truncate(time.Second)
 	var err error
 	if in.th, err = workReportDefaults.with(r.Thresholds); err != nil {
 		return out, err
 	}
-	in.mid = in.to.Add(-time.Duration(in.hours) * time.Hour)
-	in.from = in.mid.Add(-time.Duration(in.hours) * time.Hour)
+	if start := strings.TrimSpace(string(r.From)); start != "" && start != "null" {
+		if r.Hours != nil {
+			return out, fail(400, "Use from or hours")
+		}
+		in.mid, err = parseAnalyticsBound(r.From)
+		if err != nil {
+			return out, err
+		}
+		if !in.mid.Before(in.to) {
+			return out, fail(400, "from must be before to")
+		}
+		seconds := in.to.Unix() - in.mid.Unix()
+		if in.to.Nanosecond() < in.mid.Nanosecond() {
+			seconds--
+		}
+		in.hours = seconds / 3600
+	} else {
+		// Keep the existing rolling report pinned to whole seconds.
+		in.to = in.to.Truncate(time.Second)
+		in.mid = in.to.Add(-time.Duration(in.hours) * time.Hour)
+	}
+	in.from = workReportPreviousStart(in.mid, in.to)
 	if in.to.Year() > 9999 || in.from.Year() < 1 {
 		return out, fail(400, "the window is outside the years 1 to 9999")
 	}
@@ -166,19 +185,19 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 	if in.questions, err = d.WorkReportQuestions(ctx, db.WorkReportQuestionsParams{WinFrom: in.from, WinMid: in.mid, WinTo: in.to}); err != nil {
 		return out, err
 	}
-	completed := func(from, to time.Time) (int64, error) {
-		rows, err := d.AnalyticsCompletedTasksByProject(ctx, db.AnalyticsCompletedTasksByProjectParams{WinFrom: from, WinTo: to})
-		n := int64(0)
-		for _, x := range rows {
-			n += x.N
+	in.delivered, err = spendTaskOutcomes(q, db.AnalyticsSpendSummaryParams{WinFrom: in.from, WinTo: in.to}, nil)
+	if err != nil {
+		return out, err
+	}
+	for _, task := range in.delivered {
+		if task.deliveredAt.IsZero() {
+			continue
 		}
-		return n, err
-	}
-	if in.completed, err = completed(in.mid, in.to); err != nil {
-		return out, err
-	}
-	if in.previousCompleted, err = completed(in.from, in.mid); err != nil {
-		return out, err
+		if task.deliveredAt.Before(in.mid) {
+			in.previousCompleted++
+		} else {
+			in.completed++
+		}
 	}
 	if deliveryMay(q) == nil {
 		// An agent's token passes deliveryMay; without the project in its scope it reads no state row.
@@ -189,7 +208,7 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 		in.delivery, in.refreshedAt, in.deliveryProblem, in.deliveryFrom = err == nil, st.RefreshedAt, st.Problem, st.BackfilledFrom
 	}
 	if in.delivery {
-		rows, err := d.WorkReportMergedPrs(ctx, db.WorkReportMergedPrsParams{MergedFrom: in.from.Format(time.RFC3339), MergedTo: in.to.Format(time.RFC3339)})
+		rows, err := d.WorkReportMergedPrs(ctx, db.WorkReportMergedPrsParams{MergedFrom: workReportDeliveryBound(in.from), MergedTo: workReportDeliveryBound(in.to)})
 		if err != nil {
 			return out, err
 		}
@@ -200,7 +219,36 @@ func analyticsWorkReport(q *Request, r *contract.AnalyticsWorkReportRequest) (co
 			}
 		}
 	}
-	return workReportOf(in), nil
+	out = workReportOf(in)
+	_, out.PreviousListPriceUsd, err = workReportPreviousSpend(q, db.AnalyticsSpendSummaryParams{
+		WinFrom: in.mid, WinTo: in.to, SystemMode: "exclude",
+	})
+	return out, err
+}
+
+func workReportPreviousStart(from, to time.Time) time.Time {
+	return time.Unix(2*from.Unix()-to.Unix(), int64(2*from.Nanosecond()-to.Nanosecond())).UTC()
+}
+
+func workReportPreviousSpend(q *Request, params db.AnalyticsSpendSummaryParams) (time.Time, *float64, error) {
+	params.WinTo, params.WinFrom = params.WinFrom, workReportPreviousStart(params.WinFrom, params.WinTo)
+	params.IncludeOverview, params.IncludeDaily, params.IncludeOutcome = false, false, false
+	params.GroupBy = "purpose"
+	rows, err := q.db().AnalyticsSpendSummary(q.ctx(), params)
+	if err != nil {
+		return time.Time{}, nil, err
+	}
+	usd, _ := spendKnownUsd(rows)
+	return params.WinFrom, usd, nil
+}
+
+// Delivery records are whole seconds. Ceil fractional bounds before comparing their UTC strings.
+func workReportDeliveryBound(at time.Time) string {
+	whole := at.Truncate(time.Second)
+	if whole.Before(at) {
+		whole = whole.Add(time.Second)
+	}
+	return whole.Format(time.RFC3339)
 }
 
 // ---- cost and groups ----
@@ -438,7 +486,7 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 		return f
 	}
 	sessions, tasks := map[string]*workSession{}, map[string]*workTask{}
-	var small, heavy, child workCost
+	var small, heavy, child, deliveredCost workCost
 	var smallN, botRuns, heavyN, measuredTurns, childN int64
 	var repricing contract.WorkReportRepricing
 	heavyRuns := []contract.WorkReportRun{}
@@ -459,6 +507,9 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 			continue
 		}
 		cur.add(r)
+		if at := in.delivered[r.TaskID].deliveredAt; !at.IsZero() && !at.Before(in.mid) {
+			deliveredCost.add(r)
+		}
 		if r.CostRepricing {
 			repricing.Runs++
 			repricing.TokensInput, repricing.TokensOutput, repricing.TokensCacheRead = repricing.TokensInput+r.TokensInput,
@@ -542,7 +593,7 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 		}
 	}
 
-	out := contract.AnalyticsWorkReportReply{From: in.mid.Format(time.RFC3339), To: in.to.Format(time.RFC3339), PreviousFrom: in.from.Format(time.RFC3339),
+	out := contract.AnalyticsWorkReportReply{From: in.mid.Format(time.RFC3339Nano), To: in.to.Format(time.RFC3339Nano), PreviousFrom: in.from.Format(time.RFC3339Nano),
 		Hours: in.hours, Thresholds: th.reply(), Totals: cur.reply(), Previous: prev.reply(),
 		ByProject: byProject.rows(), ByProfile: byProfile.rows(), ByBot: byBot.rows(), ByModel: byModel.rows(), ByHost: byHost.rows(),
 		TopSessions: []contract.WorkReportSession{}, Notes: slices.Clone(workReportNotes)}
@@ -634,7 +685,7 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 		out.Delivery = &del
 		unit.MergedPrs = del.MergedPrs
 		// Cost per merged pull request: per project, the project's spend in the window over its pull requests merged in it.
-		mid, merged := in.mid.Format(time.RFC3339), map[string]int64{}
+		mid, merged := workReportDeliveryBound(in.mid), map[string]int64{}
 		for i, p := range in.prs {
 			if p.Merged < mid {
 				unit.PreviousMergedPrs++
@@ -664,7 +715,7 @@ func workReportOf(in workReportIn) contract.AnalyticsWorkReportReply {
 	} else {
 		out.Notes = append(out.Notes, "The delivery history has no record this caller can read: merged pull requests and delivery are not in the report.")
 	}
-	if usd := cur.cost.usd(); usd > 0 && unit.CompletedTasks > 0 {
+	if usd := deliveredCost.usd(); len(deliveredCost.bases) > 0 && unit.CompletedTasks > 0 {
 		unit.CostPerCompletedTask = ptr(cents(usd / float64(unit.CompletedTasks)))
 	}
 	out.Repricing = repricing
@@ -719,7 +770,7 @@ func workQuestions(rows []db.WorkReportQuestionsRow, now time.Time) contract.Wor
 // history's records and its own percentile.
 func workDelivery(in workReportIn) contract.WorkReportDelivery {
 	out := contract.WorkReportDelivery{Repo: ciOwner + "/" + ciRepo, RefreshedAt: optStr(in.refreshedAt), Stats: []contract.WorkReportStat{}}
-	from, until := in.mid.Format(time.RFC3339), in.to.Format(time.RFC3339)
+	from, until := workReportDeliveryBound(in.mid), workReportDeliveryBound(in.to)
 	for _, p := range in.prs {
 		if p.Merged >= from && p.Merged < until {
 			out.MergedPrs++

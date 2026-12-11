@@ -827,6 +827,7 @@ BEGIN
     e.id AS execution_id,
     e.project_id,
     e.bot_id,
+    e.review_task_id,
     e.started_at,
     e.kind,
     e.state,
@@ -834,7 +835,7 @@ BEGIN
     CASE
      WHEN e.system_actor IS NOT NULL THEN 'system'
      WHEN e.experiment_id IS NOT NULL THEN 'lab'
-     WHEN e.task_id IS NOT NULL THEN 'task'
+     WHEN coalesce(e.task_id, e.review_task_id) IS NOT NULL THEN 'task'
      WHEN e.session_id IS NOT NULL THEN 'conversation'
      ELSE 'other'
     END AS purpose,
@@ -961,13 +962,13 @@ BEGIN
    GROUP BY cg.execution_id
   )
   INSERT INTO execution_spend(
-   execution_id, project_id, bot_id, started_at, kind, state, system_actor, purpose, profile_id, model, host_id,
+   execution_id, project_id, bot_id, review_task_id, started_at, kind, state, system_actor, purpose, profile_id, model, host_id,
    account_id, connection, conn_subject, conn_unit, conn_amount, has_conn_cost, has_direct_cost, is_sub,
    failed_i, tokens_input, tin_sub_i, tin_est_i, tin_exp_i, tokens_output, tout_sub_i, tout_est_i, tout_exp_i,
    stale, cost_currency, cost_basis, cost_value, cost_unpriced, cost_price_refs, payload, tombstoned_at
   )
   SELECT
-   l.execution_id, l.project_id, l.bot_id, l.started_at, l.kind, l.state, l.system_actor, l.purpose, l.profile_id, l.model, l.host_id,
+   l.execution_id, l.project_id, l.bot_id, l.review_task_id, l.started_at, l.kind, l.state, l.system_actor, l.purpose, l.profile_id, l.model, l.host_id,
    l.account_id, l.connection, l.conn_subject, l.conn_unit, l.conn_amount, l.has_conn_cost, (l.direct_currency IS NOT NULL), l.is_sub,
    l.failed_i, l.tokens_input, l.tin_sub_i, l.tin_est_i, l.tin_exp_i, l.tokens_output, l.tout_sub_i, l.tout_est_i, l.tout_exp_i,
    false, cr.cost_currency, cr.cost_basis, cr.cost_value, coalesce(cr.cost_unpriced, 0), cr.cost_price_refs, cr.payload, l.tombstoned_at
@@ -976,6 +977,7 @@ BEGIN
   ON CONFLICT (execution_id) DO UPDATE SET
    project_id = excluded.project_id,
    bot_id = excluded.bot_id,
+   review_task_id = excluded.review_task_id,
    started_at = excluded.started_at,
    kind = excluded.kind,
    state = excluded.state,
@@ -1608,6 +1610,10 @@ WITH RECURSIVE
   FROM (SELECT session_id FROM direct_sessions) p JOIN execution e ON e.delegation->>'parentSessionId' = p.session_id WHERE e.delegation IS NOT NULL
   UNION
   SELECT e.id, e.session_id, true FROM delegated_sessions s JOIN execution e ON e.session_id = s.id
+  UNION
+  SELECT e.id, e.session_id, false
+  FROM execution e JOIN task t ON t.id = e.review_task_id AND t.project_id IS NOT DISTINCT FROM e.project_id
+  WHERE e.review_task_id = $1
  ),
  del_tree AS (
   SELECT id, session_id, follow_session FROM del_seed
