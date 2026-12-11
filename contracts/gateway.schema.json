@@ -80,7 +80,9 @@
       "password": {"type": "string"},
       "database": {"type": "string"},
       "tables": {"type": "array", "items": {"type": "string"}},
-      "paths": {"type": "array", "items": {"type": "string"}}}},
+      "paths": {"type": "array", "items": {"type": "string"}},
+      "actorSettings": {"$comment": "postgres write: settings set to the caller's Fleet person in each sql_execute transaction.", "type": "array", "items": {"type": "string"}},
+      "denyFunctions": {"$comment": "postgres write: function names sql_execute refuses on top of the gateway's fixed list.", "type": "array", "items": {"type": "string"}}}},
     "GatewayAccessLevel": {"type": "string", "enum": ["read", "write"]},
     "GatewayHop": {"type": "object", "required": ["address", "hostKey"], "properties": {
       "address": {"type": "string"},

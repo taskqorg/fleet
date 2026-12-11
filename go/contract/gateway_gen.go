@@ -197,16 +197,18 @@ func (v *CallUsage) Validate() error {
 
 // GatewayAccess: The project access grant a transport connection serves: the way to the server (each hop's address and pinned host key; every hop but the last is passed as fleet-jump), the OS user, the credential files relative to the access directory (<FLEET_SECRET_DIR>/access, never values), and the scope.
 type GatewayAccess struct {
-	Database *string            `json:"database,omitempty"`
-	DbUser   *string            `json:"dbUser,omitempty"`
-	Grant    string             `json:"grant"`
-	Hops     []GatewayHop       `json:"hops"`
-	Key      string             `json:"key"`
-	Level    GatewayAccessLevel `json:"level"`
-	Password *string            `json:"password,omitempty"`
-	Paths    []string           `json:"paths,omitempty"`
-	Tables   []string           `json:"tables,omitempty"`
-	User     string             `json:"user"`
+	ActorSettings []string           `json:"actorSettings,omitempty"`
+	Database      *string            `json:"database,omitempty"`
+	DbUser        *string            `json:"dbUser,omitempty"`
+	DenyFunctions []string           `json:"denyFunctions,omitempty"`
+	Grant         string             `json:"grant"`
+	Hops          []GatewayHop       `json:"hops"`
+	Key           string             `json:"key"`
+	Level         GatewayAccessLevel `json:"level"`
+	Password      *string            `json:"password,omitempty"`
+	Paths         []string           `json:"paths,omitempty"`
+	Tables        []string           `json:"tables,omitempty"`
+	User          string             `json:"user"`
 }
 
 // Validate: the schema's required fields and enums (see Check).

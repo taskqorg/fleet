@@ -368,11 +368,15 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 	}
 	allIDs := make([]string, 0, len(projects))
 	dbIDs := []string{}
+	writeIDs := []string{}
 	bugsinkIDs := []string{}
 	for _, pr := range projects {
 		allIDs = append(allIDs, pr.ID)
-		if len(pr.Databases) > 0 {
+		if len(pr.readable()) > 0 {
 			dbIDs = append(dbIDs, pr.ID)
+		}
+		if len(pr.WriteDatabases) > 0 {
+			writeIDs = append(writeIDs, pr.ID)
 		}
 		if len(pr.BugsinkProjects) > 0 {
 			bugsinkIDs = append(bugsinkIDs, pr.ID)
@@ -542,6 +546,24 @@ func (a *App) agentHubToolsList(ctx context.Context, p *Person) ([]mcpserve.Tool
 			},
 		)
 	}
+	if len(writeIDs) > 0 {
+		tools = append(tools, mcpserve.Tool{
+			Name: "sql_execute",
+			Description: "Run one INSERT, UPDATE, DELETE or SELECT statement (or a WITH of those) on a PostgreSQL write grant that names you, and commit it. " +
+				"Schema changes (DDL), GRANT/REVOKE, roles, SET/RESET, COPY and SELECT INTO are refused; the grant's database role limits tables and columns. " +
+				"Every statement is recorded in Fleet with your name. Prefer a WHERE on a key and RETURNING to see what changed.",
+			InputSchema: jsonBytes(hubToolSchema{
+				Type:     "object",
+				Required: []string{"projectId", "sql"},
+				Properties: map[string]hubSchemaProp{
+					"projectId":  hubProjectProp(writeIDs),
+					"sql":        {Type: "string", Description: "One INSERT, UPDATE, DELETE or SELECT statement"},
+					"maxRows":    {Type: "integer", Description: "Maximum returned rows (default 100, max 500)", Minimum: &minOne, Maximum: &maxRows},
+					"connection": {Type: "string", Description: "Optional write connection name when the project has more than one"},
+				},
+			}),
+		})
+	}
 	if len(bugsinkIDs) > 0 {
 		tools = append(tools,
 			mcpserve.Tool{
@@ -621,6 +643,7 @@ type hubToolOutcome struct {
 	errorCode  *string
 	result     any
 	noTruncate bool
+	detail     *string // the audit text of a write (sql_execute)
 }
 
 func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAuthContext, sessionID, tool string, rawArgs json.RawMessage) (hubCallResult, *hubRPCError) {
@@ -634,7 +657,9 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 		out.connection = "agent-hub"
 	}
 	if callErr != nil {
-		out.outcome = contract.CallOutcomeError
+		if out.outcome == "" || out.outcome == contract.CallOutcomeOk {
+			out.outcome = contract.CallOutcomeError
+		}
 		if out.status == 0 {
 			out.status = 400
 			var he *HTTPError
@@ -651,7 +676,12 @@ func (a *App) agentHubToolCall(ctx context.Context, r *http.Request, auth *hubAu
 			out.status = 200
 		}
 	}
-	if err := a.recordHubToolRun(ctx, auth, sessionID, tool, out, started.UnixMilli(), elapsedMs); err != nil {
+	auditCtx := ctx
+	if tool == "sql_execute" {
+		// The database may have committed even when the client disconnects.
+		auditCtx = context.WithoutCancel(ctx)
+	}
+	if err := a.recordHubToolRun(auditCtx, auth, sessionID, tool, out, started.UnixMilli(), elapsedMs); err != nil {
 		return hubCallResult{}, &hubRPCError{Code: -32603, Message: "Could not record tool call"}
 	}
 	if callErr != nil {
@@ -697,6 +727,7 @@ func (a *App) recordHubToolRun(ctx context.Context, auth *hubAuthContext, sessio
 		AgentConnectionID: &auth.connID,
 		McpSessionID:      mcpSess,
 		ClientClaim:       claim,
+		Detail:            out.detail,
 	}
 	return a.store.Write(ctx, nil, []string{"agent-conn:" + auth.connID}, func(q *Request) error {
 		if err := q.db().AgentConnectionTouch(q.ctx(), auth.connID); err != nil {
@@ -787,7 +818,7 @@ func (a *App) dispatchHubTool(ctx context.Context, r *http.Request, auth *hubAut
 	case "artifact_get":
 		return a.dispatchHubArtifactGet(ctx, r, auth, rawArgs)
 
-	case "sql_schema", "sql_query":
+	case "sql_schema", "sql_query", "sql_execute":
 		return a.dispatchHubDBTool(ctx, auth, tool, rawArgs)
 
 	case "bugsink_issues", "bugsink_issue_get", "bugsink_issue_events", "bugsink_event_get", "bugsink_event_stacktrace":
@@ -1127,17 +1158,24 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 		return hubToolOutcome{}, err
 	}
 	pid := proj.ID
-	if len(proj.Databases) == 0 {
+	dbs := proj.readable()
+	if tool == "sql_execute" {
+		dbs = proj.WriteDatabases
+		if len(dbs) == 0 {
+			return hubToolOutcome{projectID: &pid, status: 403, errorCode: new("no-write-grant")}, fail(403, "Project "+pid+" has no write grant that names you")
+		}
+	}
+	if len(dbs) == 0 {
 		return hubToolOutcome{projectID: &pid}, fail(403, "Project "+pid+" has no ready database grant")
 	}
 	connName := strings.TrimSpace(args.Connection)
 	if connName == "" {
-		if len(proj.Databases) > 1 {
-			return hubToolOutcome{projectID: &pid}, fail(400, "Project "+pid+" has multiple databases ("+strings.Join(proj.Databases, ", ")+"); specify connection")
+		if len(dbs) > 1 {
+			return hubToolOutcome{projectID: &pid}, fail(400, "Project "+pid+" has multiple databases ("+strings.Join(dbs, ", ")+"); specify connection")
 		}
-		connName = proj.Databases[0]
-	} else if !slices.Contains(proj.Databases, connName) {
-		return hubToolOutcome{projectID: &pid}, fail(403, "Database connection "+connName+" is not granted to project "+pid)
+		connName = dbs[0]
+	} else if !slices.Contains(dbs, connName) {
+		return hubToolOutcome{projectID: &pid, status: 403}, fail(403, "Database connection "+connName+" is not granted to you on project "+pid)
 	}
 	if !a.hub().acquireDB(auth.connID) {
 		return hubToolOutcome{projectID: &pid, connection: connName, status: 429, errorCode: new("concurrency-limit")},
@@ -1150,7 +1188,7 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 		return hubToolOutcome{projectID: &pid, connection: connName, status: 503, errorCode: new("token-unavailable")}, fail(503, err.Error())
 	}
 	var gwArgs any = struct{}{}
-	if tool == "sql_query" {
+	if tool == "sql_query" || tool == "sql_execute" {
 		if strings.TrimSpace(args.SQL) == "" {
 			return hubToolOutcome{projectID: &pid, connection: connName}, fail(400, "sql is required")
 		}
@@ -1163,7 +1201,26 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 			MaxRows int    `json:"maxRows"`
 		}{SQL: args.SQL, MaxRows: maxRows}
 	}
-	line := gatewayCall(ctx, tok, connName, tool, gwArgs, true)
+	callCtx := ctx
+	target := gatewayTarget(tok, tool != "sql_execute")
+	writeNonce := ""
+	if tool == "sql_execute" {
+		if err := ctx.Err(); err != nil {
+			return hubToolOutcome{projectID: &pid, connection: connName}, err
+		}
+		// After dispatch, the gateway's own timeouts govern the write and receipt.
+		// A disconnected client must not cut off the acknowledgement needed for the audit.
+		callCtx = context.WithoutCancel(ctx)
+		writeNonce = strings.ReplaceAll(newID(), "-", "")
+		if target.Header == nil {
+			target.Header = map[string]string{}
+		}
+		target.Header[contract.GatewayWriteNonceHeader] = writeNonce
+	}
+	line := gatewayCallTarget(callCtx, target, connName, tool, gwArgs)
+	if writeNonce != "" && line.CallId == "" {
+		line.CallId = contract.GatewayWriteCallID(tok, writeNonce)
+	}
 	out := hubToolOutcome{
 		callID:     line.CallId,
 		connection: connName,
@@ -1172,12 +1229,75 @@ func (a *App) dispatchHubDBTool(ctx context.Context, auth *hubAuthContext, tool 
 		outcome:    line.Outcome,
 		errorCode:  line.ErrorCode,
 	}
+	if tool == "sql_execute" {
+		out.detail = hubWriteDetail(connName, line, args.SQL)
+	}
 	if line.Outcome != contract.CallOutcomeOk {
 		msg := firstString(deref(line.ErrorCode), string(line.Outcome))
+		var refusal struct {
+			Reason string `json:"reason"`
+		}
+		if tool == "sql_execute" && json.Unmarshal(line.Output, &refusal) == nil && refusal.Reason != "" {
+			msg += ": " + refusal.Reason // the database's own refusal, so the agent can correct the statement
+		} else if tool == "sql_execute" && line.Outcome == contract.CallOutcomeUnknown {
+			msg += ": Database write outcome is unknown. Verify the write before retrying."
+		}
 		return out, fail(int(max(line.Status, 502)), "Database call failed: "+msg)
 	}
 	out.result = line.Output
+	if tool == "sql_execute" {
+		out.result = boundedHubWriteReply(line.Output)
+	}
 	return out, nil
+}
+
+// boundedHubWriteReply keeps the commit receipt and trims whole rows within the hub's reply cap.
+func boundedHubWriteReply(output json.RawMessage) json.RawMessage {
+	if len(jsonBytes(output)) <= agentHubMaxReplyBytes {
+		return output
+	}
+	var reply struct {
+		Columns      []string          `json:"columns"`
+		Rows         []json.RawMessage `json:"rows"`
+		RowCount     int               `json:"rowCount"`
+		RowsAffected int64             `json:"rowsAffected"`
+		Committed    bool              `json:"committed"`
+		Truncated    bool              `json:"truncated"`
+	}
+	if err := json.Unmarshal(output, &reply); err != nil {
+		return json.RawMessage(`{"truncated":true,"outcome":"unknown"}`)
+	}
+	rows := reply.Rows
+	reply.Rows, reply.RowCount, reply.Truncated = []json.RawMessage{}, 0, true
+	size := len(jsonBytes(reply)) + len(fmt.Sprint(len(rows)))
+	if size > agentHubMaxReplyBytes {
+		reply.Columns = []string{}
+		return jsonBytes(reply)
+	}
+	for _, row := range rows {
+		size += len(jsonBytes(row)) + 1
+		if size > agentHubMaxReplyBytes {
+			break
+		}
+		reply.Rows = append(reply.Rows, row)
+	}
+	reply.RowCount = len(reply.Rows)
+	return jsonBytes(reply)
+}
+
+// hubWriteDetail: the audit text of one sql_execute call on its tool_run row: the connection (its grant), the gateway
+// call, the statement and the rows it changed. The gateway's spool line carries the same statement under the same call.
+func hubWriteDetail(conn string, line contract.CallLine, sql string) *string {
+	var reply struct {
+		RowsAffected *int64 `json:"rowsAffected"`
+	}
+	_ = json.Unmarshal(line.Output, &reply)
+	rows := "unknown"
+	if reply.RowsAffected != nil {
+		rows = fmt.Sprint(*reply.RowsAffected)
+	}
+	d := fmt.Sprintf("connection: %s; call: %s; rows: %s; sql: %s", conn, line.CallId, rows, sql)
+	return &d
 }
 
 func (a *App) dispatchHubBugsinkTool(ctx context.Context, auth *hubAuthContext, tool string, rawArgs json.RawMessage) (hubToolOutcome, error) {

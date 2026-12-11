@@ -454,9 +454,61 @@
               "items": {
                 "type": "string"
               }
+            },
+            "readOnly": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "columns": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "table"
+                ],
+                "properties": {
+                  "table": {
+                    "type": "string"
+                  },
+                  "update": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "hide": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "actorSettings": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "denyFunctions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
             }
           },
-          "description": "mysql: database and tables (or [\"*\"]); postgres: the same, plus exclude (tables left out of [\"*\"]); files: absolute folder paths on the server."
+          "description": "mysql: database and tables (or [\"*\"]); postgres: the same, plus exclude (tables left out of [\"*\"]); for a postgres write grant on [\"*\"] also readOnly (SELECT only), columns ({table, update, hide}), actorSettings (settings set to the writer's email) and denyFunctions; files: absolute folder paths on the server."
+        },
+        "people": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Roster emails whose outside agents may use a database grant. A write grant serves only the people it names."
         },
         "reason": {
           "type": "string",

@@ -112,9 +112,17 @@ func TestAccessRecipeText(t *testing.T) {
 	if got := accessPGTables(g.Scope); got != "*,-host,-run_token" {
 		t.Errorf("pg tables argument %q", got)
 	}
-	// Go's regexp caps nested repeats: the count limit is fleet-provision's own self-test.
-	if m := regexp.MustCompile(`P_PGTABLES='([^']*)'`).FindStringSubmatch(string(fleetProvisionScript)); m == nil || !regexp.MustCompile(strings.ReplaceAll(m[1], "{0,199}", "*")).MatchString(accessPGTables(g.Scope)) {
-		t.Error("fleet-provision refuses the pg tables argument Fleet derives")
+	fleetProvisionTablesOK(t, accessPGTables(g.Scope))
+}
+
+// fleetProvisionTablesOK: fleet-provision's own check accepts a pg tables argument Fleet derives.
+func fleetProvisionTablesOK(t *testing.T, tables string) {
+	t.Helper()
+	if _, err := osexec.LookPath("bash"); err != nil {
+		t.Skip("no bash")
+	}
+	if out, err := osexec.Command("bash", "fleet-provision.sh", "--check-tables", tables).CombinedOutput(); err != nil {
+		t.Errorf("fleet-provision refuses the pg tables argument %q: %v %s", tables, err, out)
 	}
 }
 

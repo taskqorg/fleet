@@ -255,11 +255,21 @@ type agentHubProject struct {
 	ID              string   `json:"id"`
 	Name            string   `json:"name"`
 	Databases       []string `json:"databases"`
+	WriteDatabases  []string `json:"writeDatabases"`
 	BugsinkProjects []string `json:"bugsinkProjects"`
 }
 
+// readable: every database connection the person may read (read grants and their own write grants).
+func (p agentHubProject) readable() []string {
+	out := append(append([]string{}, p.Databases...), p.WriteDatabases...)
+	sort.Strings(out)
+	return out
+}
+
 // agentHubAllowedProjects computes the person's currently accessible projects for outside agents at call time
-// using the one canonical project access rule (mayAccessProjectID) plus the H1 outsideAgents setting.
+// using the one canonical project access rule (mayAccessProjectID) plus the H1 outsideAgents setting. A database
+// grant is offered when it is ready, not past expires_at and names the person (accessPersonListed): read grants that
+// name nobody keep serving the whole roster; PostgreSQL write grants serve only the people they name.
 func agentHubAllowedProjects(q *Request, p *Person) ([]agentHubProject, error) {
 	if p == nil {
 		return nil, nil
@@ -272,18 +282,25 @@ func agentHubAllowedProjects(q *Request, p *Person) ([]agentHubProject, error) {
 	if err != nil {
 		return nil, err
 	}
-	dbByProject := map[string][]string{}
+	dbByProject, writeByProject := map[string][]string{}, map[string][]string{}
 	for _, c := range conns {
 		if c.Intake != "all" || (c.Provider != "project-mysql" && c.Provider != "project-postgres") {
 			continue
 		}
-		ga, err := accessGatewayAccess(q, c.Name)
-		if err != nil || ga == nil || ga.Level != "read" {
+		g, err := accessGrantServing(q, c.Name)
+		if err != nil || g == nil || !accessPersonListed(*g, p.Email) {
 			continue
+		}
+		into := dbByProject
+		if g.Level == "write" {
+			if c.Provider != "project-postgres" {
+				continue // sql_execute is PostgreSQL only
+			}
+			into = writeByProject
 		}
 		for _, pid := range c.Access.Projects {
 			if pid != "" && pid != "*" {
-				dbByProject[pid] = append(dbByProject[pid], c.Name)
+				into[pid] = append(into[pid], c.Name)
 			}
 		}
 	}
@@ -296,8 +313,10 @@ func agentHubAllowedProjects(q *Request, p *Person) ([]agentHubProject, error) {
 		name := firstString(set.text("name"), h.id)
 		dbs := append([]string{}, dbByProject[h.id]...)
 		sort.Strings(dbs)
+		writes := append([]string{}, writeByProject[h.id]...)
+		sort.Strings(writes)
 		bugsink := projectBugsinkNames(set)
-		out = append(out, agentHubProject{ID: h.id, Name: name, Databases: dbs, BugsinkProjects: bugsink})
+		out = append(out, agentHubProject{ID: h.id, Name: name, Databases: dbs, WriteDatabases: writes, BugsinkProjects: bugsink})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
@@ -340,7 +359,7 @@ func agentHubGatewayConnections(q *Request, email string, connections []apiConne
 	allowedDB := map[string]bool{}
 	wantBugsink := false
 	for _, proj := range projects {
-		for _, dbName := range proj.Databases {
+		for _, dbName := range proj.readable() {
 			allowedDB[dbName] = true
 		}
 		if len(proj.BugsinkProjects) > 0 {

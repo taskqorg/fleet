@@ -29,6 +29,7 @@ func init() {
 	op("access_grant_ask", accessGrantAsk)
 	op("access_grant_check", accessGrantCheck)
 	op("access_grant_revoke", accessGrantRevoke)
+	op("access_grant_people", accessGrantPeople)
 }
 
 var (
@@ -38,6 +39,7 @@ var (
 	accessPath       = regexp.MustCompile(`^/[A-Za-z0-9._/@+-]{1,255}$`)
 	accessPGName     = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
 	accessNameStrip  = regexp.MustCompile(`[^a-z0-9]+`)
+	accessSetting    = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}\.[a-z_][a-z0-9_]{0,62}$`)
 	accessCallBudget = 3 * time.Minute
 )
 
@@ -45,6 +47,7 @@ var (
 type accessGrantPayload struct {
 	Scope  contract.AccessScope        `json:"scope"`
 	Reason string                      `json:"reason"`
+	People []string                    `json:"people,omitempty"` // roster emails whose outside agents may use the grant
 	Probe  *contract.AccessCheckResult `json:"probe,omitempty"`
 	Error  string                      `json:"error,omitempty"`
 }
@@ -109,16 +112,48 @@ func accessPathItems(level string, scope contract.AccessScope) []string {
 	return out
 }
 
-// accessPGTables: a postgres scope's tables as fleet-provision takes them: names, or * followed by -name exclusions.
+// accessPGTables: a postgres scope's tables as fleet-provision takes them: names, or * followed by rules: -name (no
+// access), =name (read only), %name:col:...:!col (by column: UPDATE on the plain columns, no SELECT on the ! ones).
 func accessPGTables(scope contract.AccessScope) string {
 	if len(scope.Tables) == 1 && scope.Tables[0] == "*" {
 		out := "*"
 		for _, t := range scope.Exclude {
 			out += ",-" + t
 		}
+		for _, t := range scope.ReadOnly {
+			out += ",=" + t
+		}
+		for _, c := range scope.Columns {
+			out += ",%" + c.Table
+			for _, col := range c.Update {
+				out += ":" + col
+			}
+			for _, col := range c.Hide {
+				out += ":!" + col
+			}
+		}
 		return out
 	}
 	return strings.Join(scope.Tables, ",")
+}
+
+// accessPGRules: the deny-list rules of a postgres scope in words, for the card and access_grants.
+func accessPGRules(s contract.AccessScope) []string {
+	var out []string
+	if len(s.ReadOnly) > 0 {
+		out = append(out, "read only (SELECT) on "+strings.Join(s.ReadOnly, ", "))
+	}
+	for _, c := range s.Columns {
+		line := c.Table + ": no INSERT or DELETE"
+		if len(c.Update) > 0 {
+			line += "; UPDATE only (" + strings.Join(c.Update, ", ") + ")"
+		}
+		if len(c.Hide) > 0 {
+			line += "; SELECT on every column but " + strings.Join(c.Hide, ", ")
+		}
+		out = append(out, line)
+	}
+	return out
 }
 
 // accessRecipe: what the provisioner runs for g, as the card and access_grants show it.
@@ -163,10 +198,29 @@ func accessRecipe(g accessGrant, via string) []string {
 			fmt.Sprintf("On %s: OS user %s, no shell, may forward only to 127.0.0.1:5432", g.ServerID, user),
 			fmt.Sprintf("PostgreSQL: role %s (login from 127.0.0.1 to %s only, reads whole tables past row policies%s, statement timeout); GRANT %s ON %s; nothing else",
 				accessDBUser(g.ProjectID, g.ID), deref(g.Scope.Database), ro, privs, on))
+		for _, r := range accessPGRules(g.Scope) {
+			out = append(out, "PostgreSQL: "+r)
+		}
+		if g.Level == "write" {
+			out = append(out, "Writes: sql_execute through the outside agent hub only, one INSERT, UPDATE, DELETE or SELECT per call, committed; DDL, roles, settings and COPY refused; every statement recorded with the person")
+			if len(g.Scope.ActorSettings) > 0 {
+				out = append(out, "Each write sets fleet.actor and "+strings.Join(g.Scope.ActorSettings, ", ")+" to the person's email")
+			}
+		}
+	}
+	if g.Kind == "mysql" || g.Kind == "postgres" {
+		switch {
+		case len(g.People) > 0:
+			out = append(out, "People: "+strings.Join(g.People, ", "))
+		case g.Level == "write":
+			out = append(out, "People: nobody yet (the owner adds people with access_grant_people)")
+		}
 	}
 	probe := "Probe: reading works"
 	if g.Level == "read" {
 		probe += ", writing is refused"
+	} else if g.Kind == "postgres" {
+		probe += ", an empty write works, read-only tables and hidden columns are refused"
 	}
 	return append(out, probe, "Credentials stay on PDS18 (fleet secrets); only fingerprints are stored")
 }
@@ -174,7 +228,8 @@ func accessRecipe(g accessGrant, via string) []string {
 func accessGrantView(g accessGrant, via string) contract.AccessGrantView {
 	v := contract.AccessGrantView{Id: g.ID, ProjectId: g.ProjectID, Server: g.ServerID, Kind: contract.AccessKind(g.Kind), Level: contract.AccessLevel(g.Level),
 		State: contract.AccessGrantState(g.State), RequestId: g.RequestID, AskedBy: g.AskedBy, QuestionId: g.QuestionID, Credential: g.Credential,
-		Scope: g.Scope, Reason: g.Reason, Recipe: accessRecipe(g, via), User: accessOSUser(g.ProjectID), Probe: g.Probe, CreatedAt: g.CreatedAt.UnixMilli()}
+		Scope: g.Scope, Reason: g.Reason, Recipe: accessRecipe(g, via), User: accessOSUser(g.ProjectID), Probe: g.Probe, CreatedAt: g.CreatedAt.UnixMilli(),
+		People: g.People}
 	if g.ExpiresAt != nil {
 		v.ExpiresAt = new(g.ExpiresAt.UnixMilli())
 	}
@@ -433,7 +488,7 @@ func accessGrants(q *Request, r *contract.AccessGrantsRequest) (contract.AccessG
 func accessScopeCheck(kind string, s *contract.AccessScope) error {
 	switch kind {
 	case "mysql":
-		if s.Database == nil || !accessDBName.MatchString(*s.Database) || len(s.Tables) == 0 || len(s.Tables) > 200 || len(s.Paths) > 0 || len(s.Exclude) > 0 {
+		if s.Database == nil || !accessDBName.MatchString(*s.Database) || len(s.Tables) == 0 || len(s.Tables) > 200 || len(s.Paths) > 0 || len(s.Exclude) > 0 || accessPGOnly(s) {
 			return fail(400, "A mysql scope names database and tables (table names, or [\"*\"] for every table)")
 		}
 		for _, t := range s.Tables {
@@ -445,16 +500,53 @@ func accessScopeCheck(kind string, s *contract.AccessScope) error {
 			}
 		}
 	case "postgres":
-		if s.Database == nil || !accessPGName.MatchString(*s.Database) || len(s.Tables) == 0 || len(s.Tables) > 200 || len(s.Paths) > 0 || len(s.Exclude) > 199 {
-			return fail(400, "A postgres scope names database and tables (lowercase table names, or [\"*\"] with an optional exclude list)")
+		if s.Database == nil || !accessPGName.MatchString(*s.Database) || len(s.Tables) == 0 || len(s.Tables) > 200 || len(s.Paths) > 0 ||
+			len(s.Exclude)+len(s.ReadOnly)+len(s.Columns) > 199 {
+			return fail(400, "A postgres scope names database and tables (lowercase table names, or [\"*\"] with optional exclude, readOnly and columns lists)")
 		}
 		all := len(s.Tables) == 1 && s.Tables[0] == "*"
-		if len(s.Exclude) > 0 && !all {
-			return fail(400, "exclude goes with tables [\"*\"] only")
+		if (len(s.Exclude) > 0 || len(s.ReadOnly) > 0 || len(s.Columns) > 0) && !all {
+			return fail(400, "exclude, readOnly and columns go with tables [\"*\"] only")
 		}
-		for _, t := range s.Exclude {
+		seen := map[string]bool{}
+		named := func(t string) error {
 			if !accessPGName.MatchString(t) {
 				return fail(400, "Bad table name "+t)
+			}
+			if seen[t] {
+				return fail(400, "Table "+t+" is named twice in exclude, readOnly or columns")
+			}
+			seen[t] = true
+			return nil
+		}
+		for _, t := range append(append([]string{}, s.Exclude...), s.ReadOnly...) {
+			if err := named(t); err != nil {
+				return err
+			}
+		}
+		for _, c := range s.Columns {
+			if err := named(c.Table); err != nil {
+				return err
+			}
+			if len(c.Update)+len(c.Hide) == 0 || len(c.Update)+len(c.Hide) > 100 {
+				return fail(400, "A columns rule for "+c.Table+" names update or hide columns (at most 100)")
+			}
+			cols := map[string]bool{}
+			for _, col := range append(append([]string{}, c.Update...), c.Hide...) {
+				if !accessPGName.MatchString(col) || cols[col] {
+					return fail(400, "Bad or repeated column "+col+" of "+c.Table)
+				}
+				cols[col] = true
+			}
+		}
+		for _, n := range s.ActorSettings {
+			if !accessSetting.MatchString(n) {
+				return fail(400, "Bad actor setting "+n+" (expected a custom setting such as app.actor_email)")
+			}
+		}
+		for _, f := range s.DenyFunctions {
+			if !accessPGName.MatchString(f) {
+				return fail(400, "Bad function name "+f)
 			}
 		}
 		for _, t := range s.Tables {
@@ -463,11 +555,11 @@ func accessScopeCheck(kind string, s *contract.AccessScope) error {
 			}
 		}
 	case "files":
-		if len(s.Paths) == 0 || len(s.Paths) > 50 || s.Database != nil || len(s.Tables) > 0 || len(s.Exclude) > 0 {
+		if len(s.Paths) == 0 || len(s.Paths) > 50 || s.Database != nil || len(s.Tables) > 0 || len(s.Exclude) > 0 || accessPGOnly(s) {
 			return fail(400, "A files scope names absolute paths")
 		}
 		for _, p := range s.Paths {
-			if !accessPath.MatchString(p) || strings.Contains(p, "..") {
+			if !accessPath.MatchString(p) || strings.Contains(p, "..") || slices.Contains(strings.Split(p, "/")[1:], ".") || strings.HasSuffix(p, "/") {
 				return fail(400, "Bad path "+p)
 			}
 		}
@@ -477,8 +569,53 @@ func accessScopeCheck(kind string, s *contract.AccessScope) error {
 	return nil
 }
 
+// accessPGOnly: the scope uses a field only postgres grants take.
+func accessPGOnly(s *contract.AccessScope) bool {
+	return len(s.ReadOnly) > 0 || len(s.Columns) > 0 || len(s.ActorSettings) > 0 || len(s.DenyFunctions) > 0
+}
+
+// accessLevelCheck: rules that only make sense for one level. A read grant has no UPDATE columns, read-only list or
+// write settings.
+func accessLevelCheck(level string, s contract.AccessScope) error {
+	if level == "write" {
+		return nil
+	}
+	if len(s.ReadOnly) > 0 || len(s.ActorSettings) > 0 || len(s.DenyFunctions) > 0 {
+		return fail(400, "readOnly, actorSettings and denyFunctions belong to a write grant")
+	}
+	for _, c := range s.Columns {
+		if len(c.Update) > 0 {
+			return fail(400, "A read grant updates no column ("+c.Table+")")
+		}
+	}
+	return nil
+}
+
 func sameScope(a, b contract.AccessScope) bool {
-	return deref(a.Database) == deref(b.Database) && slices.Equal(a.Tables, b.Tables) && slices.Equal(a.Paths, b.Paths) && slices.Equal(a.Exclude, b.Exclude)
+	return string(jsonBytes(a)) == string(jsonBytes(b))
+}
+
+// accessPeopleCheck: roster emails, lowercased, without repeats, each a person who may access the project.
+func accessPeopleCheck(q *Request, project string, people []string) ([]string, error) {
+	out := []string{}
+	for _, e := range people {
+		e = strings.ToLower(strings.TrimSpace(e))
+		if e == "" || slices.Contains(out, e) {
+			continue
+		}
+		p, err := resolveAccessTx(q.ctx(), q.tx, e)
+		if err != nil || p == nil {
+			return nil, fail(400, e+" is not a person on the Fleet roster")
+		}
+		if !mayAccessProjectID(p, project) {
+			return nil, fail(400, e+" has no access to project "+project+" on the roster")
+		}
+		out = append(out, e)
+	}
+	if len(out) > 50 {
+		return nil, fail(400, "At most 50 people on a grant")
+	}
+	return out, nil
 }
 
 // accessGrantAsk creates a grant asked with its approval card, or reads it again by requestId.
@@ -494,6 +631,16 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	if err := accessScopeCheck(string(r.Kind), &r.Scope); err != nil {
 		return no, err
 	}
+	if err := accessLevelCheck(string(r.Level), r.Scope); err != nil {
+		return no, err
+	}
+	if len(r.People) > 0 && r.Kind == "files" {
+		return no, fail(400, "people go with database grants (the outside agent hub serves databases only)")
+	}
+	people, err := accessPeopleCheck(q, r.ProjectId, r.People)
+	if err != nil {
+		return no, err
+	}
 	_, server, err := accessHops(q, r.Server)
 	if err != nil {
 		return no, err
@@ -503,7 +650,7 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return no, err
 	}
-	payload := accessGrantPayload{Scope: r.Scope, Reason: reason}
+	payload := accessGrantPayload{Scope: r.Scope, Reason: reason, People: people}
 	if err == nil {
 		g := accessGrantOf(db.AccessGrantGetRow(prev))
 		if g.ServerID == r.Server && g.Kind == string(r.Kind) && g.Level == string(r.Level) && sameScope(g.Scope, r.Scope) {
@@ -518,6 +665,7 @@ func accessGrantAsk(q *Request, r *contract.AccessGrantAskRequest) (contract.Acc
 				return no, err
 			}
 		}
+		payload.People = g.People // people change through access_grant_people, not a new ask
 		g.accessGrantPayload = payload
 		qid, err := accessAskCard(q, g, via)
 		if err != nil {
@@ -701,4 +849,63 @@ func accessGrantRevoke(q *Request, r *contract.AccessGrantRevokeRequest) (contra
 		err = fail(409, "Grant "+g.ID+" is "+g.State)
 	}
 	return accessGrantView(g, via), err
+}
+
+// accessGrantPeople adds and removes people on a database grant (owner): only the listed people's outside agents see
+// and use a write grant; a read grant with nobody listed serves everyone on the project roster. Each change is an audit
+// row on the grant (its project's history) and republishes the gateway snapshot, so the hub and the gateway follow at
+// once.
+func accessGrantPeople(q *Request, r *contract.AccessGrantPeopleRequest) (contract.AccessGrantPeopleReply, error) {
+	g, via, err := accessGrantGet(q, r.Grant)
+	if err != nil {
+		return contract.AccessGrantPeopleReply{}, err
+	}
+	if g.Kind != "mysql" && g.Kind != "postgres" {
+		return accessGrantView(g, via), fail(400, "people go with database grants")
+	}
+	switch g.State {
+	case "declined", "withdrawn", "revoking", "revoked":
+		return accessGrantView(g, via), fail(409, "Grant "+g.ID+" is "+g.State)
+	}
+	add, err := accessPeopleCheck(q, g.ProjectID, r.Add)
+	if err != nil {
+		return accessGrantView(g, via), err
+	}
+	if len(add) == 0 && len(r.Remove) == 0 {
+		return accessGrantView(g, via), fail(400, "Expected add or remove (roster emails)")
+	}
+	next := []string{}
+	for _, e := range g.People {
+		if !slices.ContainsFunc(r.Remove, func(x string) bool { return strings.EqualFold(strings.TrimSpace(x), e) }) {
+			next = append(next, e)
+		}
+	}
+	for _, e := range add {
+		if !slices.Contains(next, e) {
+			next = append(next, e)
+		}
+	}
+	if len(next) > 50 {
+		return accessGrantView(g, via), fail(400, "At most 50 people on a grant")
+	}
+	if slices.Equal(next, g.People) {
+		return accessGrantView(g, via), nil
+	}
+	if len(next) == 0 && g.Level == "read" {
+		// A read grant that names nobody serves the whole project roster: removing its last person would widen it.
+		return accessGrantView(g, via), fail(409, "Removing the last person would open read grant "+g.ID+" to the whole project roster; revoke the grant instead")
+	}
+	if err := q.db().AccessGrantNote(q.ctx(), db.AccessGrantNoteParams{ID: g.ID, Field: "people", Value: jsonBytes(next)}); err != nil {
+		return accessGrantView(g, via), err
+	}
+	prev := g.People
+	if prev == nil {
+		prev = []string{}
+	}
+	if err := audit(q, "access-grant:"+g.ID, "people", prev, next, auditExtra{ProjectID: &g.ProjectID}); err != nil {
+		return accessGrantView(g, via), err
+	}
+	publish(q)
+	g.People = next
+	return accessGrantView(g, via), nil
 }

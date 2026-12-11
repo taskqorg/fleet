@@ -19,6 +19,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,7 +29,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
+	pg "github.com/pganalyze/pg_query_go/v6"
+	pgquery "github.com/wasilibs/go-pgquery"
 	"golang.org/x/crypto/ssh"
+	"google.golang.org/protobuf/reflect/protopath"
+	"google.golang.org/protobuf/reflect/protorange"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"fleet/contract"
 )
@@ -295,11 +301,16 @@ type sqlReply struct {
 	RowCount  int      `json:"rowCount"`
 	Truncated bool     `json:"truncated,omitempty"`
 	Note      string   `json:"note,omitempty"`
+	// RowsAffected: sql_execute only: the rows the statement inserted, updated, deleted or selected.
+	RowsAffected int64 `json:"rowsAffected"`
+	Committed    bool  `json:"committed,omitempty"`
 }
 
-func (g *gateway) runQuery(ctx context.Context, db *sql.DB, a *contract.GatewayAccess, pg bool, text string, maxRows int64, cap int64) (sqlReply, error) {
+// runQuery runs a read (sql_query, sql_schema) in a read-only transaction that is always rolled back, for every grant
+// level: writes go through sql_execute only.
+func (g *gateway) runQuery(ctx context.Context, db *sql.DB, pg bool, text string, maxRows int64, cap int64) (sqlReply, error) {
 	out := sqlReply{Columns: []string{}, Rows: [][]any{}}
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: a.Level == contract.GatewayAccessLevelRead})
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return out, err
 	}
@@ -437,9 +448,39 @@ func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *reques
 		text := ""
 		switch q.tool {
 		case "sql_query":
-			if text, err = sqlText(in.SQL, a.Level); err != nil {
+			if text, err = sqlText(in.SQL, contract.GatewayAccessLevelRead); err != nil {
 				return failed(400, "bad-query", err, "sql: "+in.SQL)
 			}
+		case "sql_execute":
+			if !pg || a.Level != contract.GatewayAccessLevelWrite {
+				return failed(403, "not-granted", errors.New("sql_execute needs a PostgreSQL write grant"), "sql: "+in.SQL)
+			}
+			actor := ""
+			if q.run != nil {
+				actor = q.run.DirectedBy
+			}
+			if actor == "" {
+				return failed(403, "not-granted", errors.New("a write needs the caller's Fleet person"), "sql: "+in.SQL)
+			}
+			if text, err = writeStatement(in.SQL, a.DenyFunctions); err != nil {
+				return failed(400, "bad-query", err, "sql: "+in.SQL)
+			}
+			out, err := g.runWrite(ctx, db, a, actor, text, in.MaxRows, replyCap-1024)
+			detail := fmt.Sprintf("sql: %s; rows: %d; actor: %s", in.SQL, out.RowsAffected, actor)
+			if errors.Is(err, errWriteCommitUnknown) {
+				g.drop(q.connection, l)
+				a := refusal(502, "unknown", "commit-unconfirmed", "Database commit outcome is unknown. Verify the write before retrying.")
+				a.detail = detail + "; commit unconfirmed"
+				return a
+			}
+			if err != nil {
+				code := accessQueryError(err)
+				if !errors.Is(callerCtx.Err(), context.Canceled) && contract.CallErrorClass(code) == contract.CallService {
+					g.drop(q.connection, l)
+				}
+				return failed(400, code, err, detail+"; rolled back")
+			}
+			return ok(out, detail)
 		case "sql_schema":
 			text = "SELECT table_name, column_name, column_type, column_key, is_nullable FROM information_schema.columns WHERE table_schema = DATABASE() ORDER BY table_name, ordinal_position"
 			if pg { // information_schema shows only the columns this role may read
@@ -448,7 +489,7 @@ func (g *gateway) serveAccess(w httpWriter, callerCtx context.Context, q *reques
 		default:
 			return refusal(404, "error", "unknown-tool", "the connection has no such tool")
 		}
-		out, err := g.runQuery(ctx, db, a, pg, text, in.MaxRows, replyCap-1024)
+		out, err := g.runQuery(ctx, db, pg, text, in.MaxRows, replyCap-1024)
 		detail := fmt.Sprintf("sql: %s; rows: %d", text, out.RowCount)
 		if err != nil {
 			code := accessQueryError(err)
@@ -513,4 +554,156 @@ func chrootPath(granted []string, given string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("%s is outside the granted folders %s", given, strings.Join(granted, ", "))
+}
+
+// --- writes (docs/designs/fleet-project-access.md#people-on-a-grant-and-writes) ----------------------------------
+
+// writeDenied: functions sql_execute refuses whatever the database role may do: changing settings (the actor fields),
+// reaching server files or programs, other sessions, session-wide locks left on a pooled connection, and running
+// SQL text the guard has not seen. A grant's denyFunctions add to this list. The role's privileges stay the first
+// line; this guard is the second.
+var writeDenied = []string{
+	"set_config", "pg_terminate_backend", "pg_cancel_backend", "pg_reload_conf", "pg_rotate_logfile",
+	"pg_read_file", "pg_read_binary_file", "pg_ls_dir", "pg_stat_file", "pg_file_write",
+	"lo_import", "lo_export", "lo_unlink", "lo_create", "lo_open", "lo_put", "lo_from_bytea",
+	"dblink", "dblink_exec", "dblink_connect", "dblink_connect_u", "dblink_send_query",
+	"pg_advisory_lock", "pg_advisory_lock_shared", "pg_try_advisory_lock", "pg_try_advisory_lock_shared", "pg_advisory_unlock_all",
+	"pg_notify", "query_to_xml", "query_to_xmlschema", "query_to_xml_and_xmlschema", "cursor_to_xml",
+	"pg_switch_wal", "pg_create_restore_point", "pg_promote", "pg_logical_emit_message",
+}
+
+// writeStatement uses PostgreSQL's parser so quoting and statement boundaries agree with the server.
+func writeStatement(text string, deny []string) (string, error) {
+	s := strings.TrimSpace(text)
+	tree, err := pgquery.Parse(s)
+	if err != nil {
+		return "", err
+	}
+	if len(tree.Stmts) != 1 {
+		return "", errors.New("one statement per call")
+	}
+	stmt := tree.Stmts[0].Stmt
+	switch stmt.Node.(type) {
+	case *pg.Node_SelectStmt, *pg.Node_InsertStmt, *pg.Node_UpdateStmt, *pg.Node_DeleteStmt:
+	default:
+		return "", errors.New("sql_execute runs one INSERT, UPDATE, DELETE or SELECT statement (or a WITH of those); schema, role and setting changes go through the project's migrations")
+	}
+	err = protorange.Range(stmt.ProtoReflect(), func(path protopath.Values) error {
+		message, ok := path.Index(-1).Value.Interface().(protoreflect.Message)
+		if !ok {
+			return nil
+		}
+		switch node := message.Interface().(type) {
+		case *pg.MergeStmt:
+			return errors.New("MERGE is not supported by sql_execute")
+		case *pg.SelectStmt:
+			if node.IntoClause != nil {
+				return errors.New("SELECT INTO creates a table: refused")
+			}
+		case *pg.FuncCall:
+			name := strings.ToLower(node.Funcname[len(node.Funcname)-1].GetString_().Sval)
+			if slices.Contains(writeDenied, name) || slices.Contains(deny, name) {
+				return fmt.Errorf("function %s is refused on this grant", name)
+			}
+		}
+		return nil
+	})
+	return s, err
+}
+
+var errWriteCommitUnknown = errors.New("database commit outcome unknown")
+
+func writeCommitError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.Is(err, pgx.ErrTxCommitRollback) || pgconn.SafeToRetry(err) ||
+		(errors.As(err, &pgErr) && pgErr.SeverityUnlocalized == "ERROR" && pgErr.Code != "40003") {
+		return err
+	}
+	return fmt.Errorf("%w: %w", errWriteCommitUnknown, err)
+}
+
+// runWrite runs one write statement for actor (the caller's Fleet person) and commits it: statement_timeout to the
+// call's remaining time, fleet.actor, application_name and the grant's actorSettings set to the person for this
+// transaction only, so the application's triggers and logs see who wrote. Values come back as text and the count comes from the command tag.
+// A lost commit acknowledgement leaves the write outcome unknown.
+func (g *gateway) runWrite(ctx context.Context, db *sql.DB, a *contract.GatewayAccess, actor, text string, maxRows int64, cap int64) (sqlReply, error) {
+	out := sqlReply{Columns: []string{}, Rows: [][]any{}}
+	if maxRows <= 0 || maxRows > 500 {
+		maxRows = 100
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer conn.Close()
+	err = conn.Raw(func(dc any) error {
+		pc := dc.(*stdlib.Conn).Conn()
+		tx, err := pc.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadWrite})
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback(context.Background())
+		// The embedded parser uses standard SQL strings. Pin the database parse to the same rule.
+		if _, err := tx.Exec(ctx, "SET LOCAL standard_conforming_strings = on"); err != nil {
+			return err
+		}
+		if dl, ok := ctx.Deadline(); ok {
+			ms := max(time.Until(dl).Milliseconds(), 1)
+			if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout = %d", ms)); err != nil {
+				return err
+			}
+		}
+		settings := map[string]string{"fleet.actor": actor, "application_name": "fleet:" + actor}
+		for _, name := range a.ActorSettings {
+			settings[name] = actor
+		}
+		for name, value := range settings {
+			if _, err := tx.Exec(ctx, "SELECT set_config($1, $2, true)", name, value); err != nil {
+				return err
+			}
+		}
+		rows, err := tx.Query(ctx, text, pgx.QueryExecModeExec)
+		if err != nil {
+			return err
+		}
+		for _, f := range rows.FieldDescriptions() {
+			out.Columns = append(out.Columns, f.Name)
+		}
+		size := int64(0)
+		for rows.Next() {
+			raw := rows.RawValues()
+			row := make([]any, len(raw))
+			for i, v := range raw {
+				if v != nil {
+					if utf8.Valid(v) {
+						row[i] = string(v)
+					} else {
+						row[i] = "base64:" + b64(v)
+					}
+				}
+			}
+			b, _ := json.Marshal(row)
+			if int64(len(out.Rows)) >= maxRows || size+int64(len(b)) > cap {
+				out.Truncated = true
+				continue // read every row: the statement runs to its end and its count is complete
+			}
+			size += int64(len(b)) + 1
+			out.Rows = append(out.Rows, row)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		out.RowsAffected = rows.CommandTag().RowsAffected()
+		if err := tx.Commit(ctx); err != nil {
+			return writeCommitError(err)
+		}
+		out.Committed = true
+		return nil
+	})
+	out.RowCount = len(out.Rows)
+	if out.Truncated {
+		out.Note = fmt.Sprintf("committed; returned %d of %d rows (maxRows or the reply size limit of %d bytes)", len(out.Rows), out.RowsAffected, cap)
+	}
+	return out, err
 }

@@ -31,7 +31,7 @@ var callErrorCodes = map[CallClass][]string{
 		"file-refused", "no-usable-key", "all-keys-cooling-down", "provider-timeout",
 		"provider-unreachable", "provider-stalled", "provider-body", "provider-redirect",
 		"http-policy-unavailable", "multipart-failed", "staging-failed", "spool-failed",
-		"download-cut", "download-unfinished", "upload-unfinished",
+		"download-cut", "download-unfinished", "upload-unfinished", "commit-unconfirmed",
 	},
 	CallNotEvidence: {"intake-paused", "budget-reached", "draining", "upload-interrupted"},
 }

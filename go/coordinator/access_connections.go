@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -60,8 +61,12 @@ func accessConnectionUp(q *Request, g accessGrant) error {
 	if err != nil {
 		return err
 	}
+	tools := toolNames(accessProvider(g.Kind))
+	if g.Level != "write" { // sql_execute serves write grants only
+		tools = slices.DeleteFunc(tools, func(t string) bool { return t == "sql_execute" })
+	}
 	c := apiConnection{ID: "connection:" + name, Name: name, Provider: accessProvider(g.Kind), Holder: ownerEmail(q),
-		Access: connAccess{Projects: []string{g.ProjectID}}.stored(), Intake: "all", Tools: toolNames(accessProvider(g.Kind)),
+		Access: connAccess{Projects: []string{g.ProjectID}}.stored(), Intake: "all", Tools: tools,
 		Comment: "Project access grant " + g.ID + " on " + g.ServerID, CreatedAt: jsonBytes(nowMs())}
 	if old != nil {
 		c.CreatedAt, c.Limits, c.KeyPolicy = old.CreatedAt, old.Limits, old.KeyPolicy
@@ -106,14 +111,10 @@ func (g accessGrant) connection() *string {
 // accessGatewayAccess: what the gateway needs to serve connection name: the ready grant's way, user, credential file
 // names and scope; nil when no ready grant serves it (the gateway then refuses its calls).
 func accessGatewayAccess(q *Request, name string) (*contract.GatewayAccess, error) {
-	r, err := q.db().AccessGrantByConnection(q.ctx(), name)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
+	g, err := accessGrantServing(q, name)
+	if g == nil || err != nil {
 		return nil, err
 	}
-	g := accessGrantOf(db.AccessGrantGetRow(r))
 	hops, _, err := accessHops(q, g.ServerID)
 	if err != nil {
 		return nil, err
@@ -124,9 +125,50 @@ func accessGatewayAccess(q *Request, name string) (*contract.GatewayAccess, erro
 		a.Hops = append(a.Hops, contract.GatewayHop{Address: h.hostPort(), HostKey: h.HostKey})
 	}
 	if g.Kind == "mysql" || g.Kind == "postgres" {
-		a.DbUser, a.Password, a.Database, a.Tables = new(accessDBUser(g.ProjectID, g.ID)), new(accessPasswordName(g)), g.Scope.Database, g.Scope.Tables
+		a.DbUser, a.Password, a.Database, a.Tables = new(accessDBUser(g.ProjectID, g.ID)), new(accessPasswordName(*g)), g.Scope.Database, g.Scope.Tables
+	}
+	if g.Kind == "postgres" && g.Level == "write" {
+		a.ActorSettings, a.DenyFunctions = g.Scope.ActorSettings, g.Scope.DenyFunctions
 	}
 	return a, nil
+}
+
+// accessGrantServing: the ready grant that serves connection name, or nil. A grant past its expires_at serves nothing
+// (the hub stops offering it and the gateway refuses its calls).
+func accessGrantServing(q *Request, name string) (*accessGrant, error) {
+	r, err := q.db().AccessGrantByConnection(q.ctx(), name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	g := accessGrantOf(db.AccessGrantGetRow(r))
+	if g.ExpiresAt != nil && !g.ExpiresAt.After(time.Now()) {
+		return nil, nil
+	}
+	return &g, nil
+}
+
+// accessPersonListed: email may use database grant g through the outside agent hub. A grant that names people serves
+// only them; a read grant that names nobody serves everyone on the project roster (the rule before people existed);
+// a write grant that names nobody serves nobody.
+func accessPersonListed(g accessGrant, email string) bool {
+	if len(g.People) == 0 {
+		return g.Level == "read"
+	}
+	return slices.ContainsFunc(g.People, func(e string) bool { return strings.EqualFold(e, email) })
+}
+
+// accessSQLWrite: c serves a database write grant. Those reach only the outside agent hub's tokens of the grant's
+// people: accessExpand leaves them out of a Fleet run's connections, and the gateway snapshot (connSnapshot) drops
+// them from every token that is not a hub token, a personal connection token included.
+func accessSQLWrite(q *Request, c apiConnection) bool {
+	if c.Provider != "project-mysql" && c.Provider != "project-postgres" {
+		return false
+	}
+	g, err := accessGrantServing(q, c.Name)
+	return err == nil && g != nil && g.Level == "write"
 }
 
 // runConnections: an agent run's requested connections: its profile's, plus project-access. Every agent run of a
@@ -177,7 +219,7 @@ func accessExpand(q *Request, run mintRun, requested []string) ([]string, error)
 	var accessNames, gitlabNames []string
 	if hasAccess && run.ProjectID != nil && *run.ProjectID != "" {
 		for _, c := range all {
-			if c.Intake == "all" && (isAccessProvider(c.Provider) || c.Provider == contract.ProjectHTTPProvider) && connAllowedFor(c, run) {
+			if c.Intake == "all" && (isAccessProvider(c.Provider) || c.Provider == contract.ProjectHTTPProvider) && connAllowedFor(c, run) && !accessSQLWrite(q, c) {
 				accessNames = append(accessNames, c.Name)
 			}
 		}
