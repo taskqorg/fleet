@@ -25,6 +25,20 @@ const (
 	outboxStallAge         = 5 * time.Minute
 )
 
+const (
+	inboxReadBudgetRule    = "inbox-read-budget"
+	inboxReadBudgetPrefix  = "problem:" + inboxReadBudgetRule + ":"
+	inboxReadBudgetSamples = 200
+)
+
+var inboxReadBudgets = map[string]time.Duration{
+	"questions_list":     100 * time.Millisecond,
+	"home_view":          300 * time.Millisecond,
+	"daily_summary_view": 500 * time.Millisecond,
+	"projects_view":      300 * time.Millisecond,
+	"nav_counts":         150 * time.Millisecond,
+}
+
 // Rule factors (settings rules.<rule>.*; these are the defaults, tuned from the first week of data).
 var (
 	rulesEvery          = time.Minute
@@ -83,7 +97,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 		return err
 	}
 	var fs []contract.Finding
-	var spanErr, latencyErr, healthErr error
+	var spanErr, latencyErr, inboxBudgetErr, healthErr error
 	var spanEvaluated, latencyEvaluated bool
 	if spanStore != nil {
 		fs, spanErr = spanRules(ctx)
@@ -125,6 +139,12 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 			rulesMu.Unlock()
 		}
 	}
+	var inboxBudgetEvaluated map[string]bool
+	if spanStore != nil {
+		var budgets []contract.Finding
+		budgets, inboxBudgetEvaluated, inboxBudgetErr = inboxReadBudgetFindings(ctx)
+		fs = append(fs, budgets...)
+	}
 	var healthRecovered map[string]bool
 	if spanStore != nil {
 		var health []contract.Finding
@@ -164,7 +184,8 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	rulesMu.Unlock()
 	holdRequest := func(cause string) bool {
 		return !spanEvaluated && strings.HasPrefix(cause, "problem:error-spike:coordinator:") ||
-			!latencyEvaluated && strings.HasPrefix(cause, requestLatencyPrefix)
+			!latencyEvaluated && strings.HasPrefix(cause, requestLatencyPrefix) ||
+			strings.HasPrefix(cause, inboxReadBudgetPrefix) && !inboxBudgetEvaluated[cause]
 	}
 	var ps []Problem
 	for _, f := range fs {
@@ -176,7 +197,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 			txt = *f.Text
 		}
 		data := ruleProblemData{Exemplars: f.Exemplars, Value: &f.Value, HostID: f.HostId, StoreID: f.StoreId, ExecutionID: f.ExecutionId, DiskGrowth: f.DiskGrowth}
-		requestRule := strings.HasPrefix(f.Cause, coordinatorSpikePrefix) || f.Rule == "latency"
+		requestRule := strings.HasPrefix(f.Cause, coordinatorSpikePrefix) || f.Rule == "latency" || f.Rule == inboxReadBudgetRule
 		p := Problem{Cause: f.Cause, Text: txt, Rule: f.Rule, Severity: ruleProblemSeverity(f.Rule, diskReadings[f.Subject]), RefreshText: requestRule || f.Rule == "absence-store" || f.Rule == "resource-failing" || f.Rule == "work-stalled" || f.Rule == "personal-output" || f.Rule == "leftovers" || f.Rule == diskCapacityRule || f.Rule == hostSaturationRule || f.Rule == hostCPUHogRule || f.Rule == hostSwapThrashRule || f.Rule == hostHealthRule || f.Rule == "host-outbox", RefreshData: requestRule || f.Rule == "absence-store", Data: data}
 		if f.ProjectId != nil {
 			p.ProjectID = *f.ProjectId
@@ -202,7 +223,7 @@ func rulesPass(ctx context.Context, a *App) (passErr error) {
 	}); err != nil {
 		return err
 	}
-	passErr = errors.Join(spanErr, latencyErr, healthErr, diskErr, digestErr)
+	passErr = errors.Join(spanErr, latencyErr, inboxBudgetErr, healthErr, diskErr, digestErr)
 	rulesMu.Lock()
 	rulesIncomplete = passErr != nil || spanStore == nil
 	if !rulesIncomplete {
@@ -531,6 +552,54 @@ func requestLatencyFindings(ctx context.Context) ([]contract.Finding, bool, erro
 		findings = append(findings, f)
 	}
 	return findings, ready, nil
+}
+
+// Read the span table by its (service, name, start) key. The general request
+// rollup combines list and detail calls for questions_list.
+func inboxReadBudgetFindings(ctx context.Context) ([]contract.Finding, map[string]bool, error) {
+	names := make([]string, 0, len(inboxReadBudgets))
+	for name := range inboxReadBudgets {
+		names = append(names, "'"+name+"'")
+	}
+	sort.Strings(names)
+	var rows []struct {
+		Name      string
+		Calls     uint64
+		P95       float64
+		Exemplars []string
+	}
+	err := spanStore.Query(ctx, `WITH toStartOfMinute(now64()) AS through
+		SELECT name AS Name, count() AS Calls,
+			quantileExact(0.95)(duration_ns) / 1e6 AS P95,
+			arrayMap(x -> toString(x.2), groupArraySorted(5)((-toInt64(duration_ns), trace_id))) AS Exemplars
+		FROM span
+		WHERE service = 'coordinator' AND name IN {ops:Array(String)}
+			AND start >= through - INTERVAL 24 HOUR AND start < through
+			AND kind = 'server' AND outcome IN ('ok', 'error')
+			AND (name != 'questions_list' OR attrs['fleet.questions.read'] = 'list')
+		GROUP BY name`, map[string]string{"ops": "[" + strings.Join(names, ",") + "]"}, &rows)
+	if err != nil {
+		return nil, nil, fmt.Errorf("inbox read budgets: %w", err)
+	}
+	evaluated := make(map[string]bool, len(rows))
+	var findings []contract.Finding
+	for _, row := range rows {
+		budget, ok := inboxReadBudgets[row.Name]
+		if !ok || row.Calls < inboxReadBudgetSamples {
+			continue
+		}
+		cause := inboxReadBudgetPrefix + row.Name
+		evaluated[cause] = true
+		target := float64(budget.Milliseconds())
+		if row.P95 <= target {
+			continue
+		}
+		f := contract.Finding{Rule: inboxReadBudgetRule, Subject: "coordinator " + row.Name,
+			Value: row.P95, Baseline: &target, Cause: cause, Exemplars: row.Exemplars}
+		text(&f, fmt.Sprintf("The 24-hour p95 for %s was %.1f ms across %d coordinator calls, above the %.0f ms budget.", row.Name, row.P95, row.Calls, target))
+		findings = append(findings, f)
+	}
+	return findings, evaluated, nil
 }
 
 // stateRules: rules over Postgres state (store-fill, absence-store, stuck, unknown) and the host filter of the span rules.
