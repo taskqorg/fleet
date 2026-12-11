@@ -152,8 +152,9 @@ Code mode adds no authority. The code server bridges only the tools that the exe
 
 Bridge calls follow the existing rule: an uncertain effect stays unknown and is never repeated automatically.
 
-- A Fleet mutation without an answer rejects with `FleetCallError` with `outcome: "unknown"`, `code: "pending"` and `output: {status: "pending", requestKey}`. A `request_child` without a host answer (`status: "pending-or-rejected"` and no `response`) rejects the same way; a retry with the same `requestId` is the same request. A host refusal rejects with `outcome: "error"`. The code reads it later with `fleet.agent_tool_result({requestKey})`. The bridge never retries it.
-- `telemetry_trace` and `telemetry_findings` use the same pending error shape and identify the operation as a telemetry read in `output.instruction`. Use `fleet.agent_tool_result({requestKey})` to retrieve the original result.
+- A Fleet mutation without an answer rejects with `FleetCallError` with `outcome: "unknown"`, `code: "pending"` and `output: {status: "pending", requestKey, instruction}`. With a receipt key, use `fleet.agent_tool_result({requestKey})` within the same command and execution, including in another Code Mode job in that turn. A settled refusal reports `outcome: "error"`. After the turn ends, follow [native outcome recovery](fleet-pm-agent.md#non-functional-requirements) and read the affected resource's state. The bridge never retries the mutation.
+- A `request_child` without a host answer (`status: "pending-or-rejected"` and no `response`) also rejects with `outcome: "unknown"` and `code: "pending"`. Its own protocol identifies the same request by `requestId`.
+- `telemetry_trace` and `telemetry_findings` use the same pending receipt shape and identify the operation as a telemetry read in `output.instruction`.
 - A bridged call started before the code returns is part of its job, awaited or not: the final reply waits for it and lists its outcome in `calls`. So is a call chained off one of them (`fleet.a().then(fleet.b)`): a call counts as in flight until the runtime has run the callbacks of its reply.
 - A bridged call made after the code returned and its calls ended (a timer) is refused with `code: "job-ended"` and never sent: its effect would reach no reply.
 - Arguments that do not serialize (a `BigInt`, a cycle) reject with `code: "bad-arguments"`.

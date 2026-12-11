@@ -44,6 +44,8 @@ Continue automatically within established rules; route substantive choices to th
 
 A handoff carries the goal, accepted decisions, completed work, remaining steps, files, results and unresolved external operations. Provide sufficient working context and references to retained history; reading the entire history is not mandatory.
 
+For pending Fleet tool calls from earlier turns, use any retained resource reference for an [authorized status read](designs/fleet-pm-agent.md#non-functional-requirements). A receipt lookup refusal leaves the original outcome unknown.
+
 The system builds the handoff from retained data without requiring a response from the previous agent. That agent may supplement it when available. Identify missing or unconfirmed information rather than presenting an incomplete handoff as complete.
 
 Coordinate access so handoff does not create conflicting writers to the same files. When the previous executor is unreachable, expose the uncertainty and establish safe access before continuing. Follow the [external-effect recovery rule](../fleet.md#system-requirements).
