@@ -8,6 +8,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"fleet/contract"
 )
 
 // answerTransfers plays the transfer lane: every queued transfer gets reply until the test ends.
@@ -140,6 +142,35 @@ func TestArtifactSaveAbsolutePath(t *testing.T) {
 	noErr(t, db.QueryRow("SELECT json_extract(body,'$.name') FROM transfers WHERE kind='upload' ORDER BY rowid DESC LIMIT 1").Scan(&name))
 	if name != "dam-files/doc.jpg" {
 		t.Fatalf("an input file saves under its name below the input folder, got %q", name)
+	}
+}
+
+// The artifact tool supplies the native command and execution itself. A file
+// in the worktree can serve as evidence even though it is outside run-tmp.
+func TestArtifactSaveBlockedDiagnostic(t *testing.T) {
+	db := artifactJournal(t)
+	work := t.TempDir()
+	noErr(t, os.WriteFile(filepath.Join(work, "diagnostic.txt"), []byte("sandbox denied write"), 0600))
+	ctx := M{"hostId": "h", "executionId": "this-run", "commandId": "this-command",
+		"workdir": work, "tempDir": t.TempDir(), "spool": t.TempDir()}
+	args := M{"path": "diagnostic.txt", "role": contract.BlockedDiagnosticRole}
+	r, err := artifactCall(ctx, "artifact_save", args, dbExec{db})
+	noErr(t, err)
+	if refused(r) {
+		t.Fatalf("refused: %v", r)
+	}
+	var role, executionID, commandID string
+	var previews, required bool
+	noErr(t, db.QueryRow(`SELECT json_extract(body,'$.role'), json_extract(body,'$.executionId'), json_extract(body,'$.commandId'),
+  json_extract(body,'$.previews'), json_extract(body,'$.required') FROM transfers WHERE kind='upload'`).
+		Scan(&role, &executionID, &commandID, &previews, &required))
+	if role != contract.BlockedDiagnosticRole || executionID != "this-run" || commandID != "this-command" || previews || required {
+		t.Fatalf("unexpected diagnostic transfer: %s %s %s previews=%t required=%t", role, executionID, commandID, previews, required)
+	}
+	args["execution_id"] = "another-run"
+	_, err = artifactCall(ctx, "artifact_save", args, dbExec{db})
+	if err == nil || err.Error() != "Invalid artifact tool arguments" {
+		t.Fatalf("artifact_save with a caller-selected execution returned %v", err)
 	}
 }
 

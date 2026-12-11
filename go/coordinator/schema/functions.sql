@@ -421,7 +421,7 @@ AS $function$
 DECLARE t text := CASE TG_TABLE_NAME WHEN 'task' THEN 'T' WHEN 'session' THEN 'C' WHEN 'artifact' THEN 'R' WHEN 'experiment' THEN 'E' WHEN 'bot' THEN 'B' ELSE 'Q' END; prev text;
 BEGIN
  IF t = 'R' THEN
-  IF NEW.role <> 'original' THEN
+  IF NEW.role NOT IN ('original', 'blocked-diagnostic') THEN
    RETURN NEW;
   END IF;
  END IF;

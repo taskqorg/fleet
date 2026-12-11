@@ -11,6 +11,7 @@ Opening the task leaves it untriaged. An actor with project write access other t
 ## Result artifact handling
 
 - `artifact_save` accepts either a file path or inline `text` with a nonblank `name` and `media_type`. Inline text is stored as UTF-8 bytes through the ordinary execution artifact transfer, including from a read-only session. The `required` flag and storage state have the same meaning for both input modes.
+- A run can save optional sandbox-block evidence with `artifact_save` role `blocked-diagnostic`. Only its own live session can reserve a diagnostic bound to its execution. An existing reservation can finish storage after the run ends. The diagnostic serves the [no-source-edits Problem](../designs/fleet-telemetry.md#run-health).
 - Raw result responses use the artifact's stored media type, including declared charset and other MIME parameters.
   The same media type applies to full and partial content without changing the bytes or access rules.
   Bare media type filters and preview classification use the base type.

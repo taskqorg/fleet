@@ -698,6 +698,29 @@ func (q *Queries) ArtLiveCopyStore(ctx context.Context, artifactID string) (stri
 	return store_id, err
 }
 
+const artLockDiagnosticExecution = `-- name: ArtLockDiagnosticExecution :one
+SELECT e.state = 'running' AND e.ended_at IS NULL AND c.status IN ('accepted','started') AS live
+FROM execution e
+JOIN command c ON c.execution_id=e.id AND c.session_id=e.session_id AND c.host_id=e.host_id
+WHERE e.id = $1 AND e.host_id = $2 AND c.id = $3
+ AND e.kind='agent_run' AND c.kind IN ('start','input')
+ AND e.tombstoned_at IS NULL AND c.tombstoned_at IS NULL
+FOR UPDATE OF e
+`
+
+type ArtLockDiagnosticExecutionParams struct {
+	ExecutionID string
+	HostID      *string
+	CommandID   string
+}
+
+func (q *Queries) ArtLockDiagnosticExecution(ctx context.Context, arg ArtLockDiagnosticExecutionParams) (*bool, error) {
+	row := q.db.QueryRow(ctx, artLockDiagnosticExecution, arg.ExecutionID, arg.HostID, arg.CommandID)
+	var live *bool
+	err := row.Scan(&live)
+	return live, err
+}
+
 const artMarkDeleted = `-- name: ArtMarkDeleted :exec
 UPDATE artifact SET state='deleted',deleted_at=now(),deleted_by= $1 WHERE id= $2
 `
@@ -713,7 +736,7 @@ func (q *Queries) ArtMarkDeleted(ctx context.Context, arg ArtMarkDeletedParams) 
 }
 
 const artMarkRequired = `-- name: ArtMarkRequired :exec
-UPDATE artifact SET required=true WHERE execution_id= $1 AND name= $2
+UPDATE artifact SET required=true WHERE execution_id= $1 AND name= $2 AND role<>'blocked-diagnostic'
 `
 
 type ArtMarkRequiredParams struct {
@@ -911,7 +934,7 @@ func (q *Queries) ArtReadableStores(ctx context.Context, artifactID string) ([]s
 }
 
 const artReservation = `-- name: ArtReservation :one
-SELECT state, execution_id, content_hash, size FROM artifact WHERE id=$1
+SELECT state, execution_id, content_hash, size, role FROM artifact WHERE id=$1
 `
 
 type ArtReservationRow struct {
@@ -919,6 +942,7 @@ type ArtReservationRow struct {
 	ExecutionID *string
 	ContentHash string
 	Size        int64
+	Role        string
 }
 
 func (q *Queries) ArtReservation(ctx context.Context, id string) (ArtReservationRow, error) {
@@ -929,7 +953,27 @@ func (q *Queries) ArtReservation(ctx context.Context, id string) (ArtReservation
 		&i.ExecutionID,
 		&i.ContentHash,
 		&i.Size,
+		&i.Role,
 	)
+	return i, err
+}
+
+const artRunBlockedDiagnostic = `-- name: ArtRunBlockedDiagnostic :one
+SELECT id, code FROM artifact
+WHERE execution_id = $1 AND role='blocked-diagnostic'
+ AND state='stored' AND deleted_at IS NULL AND tombstoned_at IS NULL
+ORDER BY seq LIMIT 1
+`
+
+type ArtRunBlockedDiagnosticRow struct {
+	ID   string
+	Code *string
+}
+
+func (q *Queries) ArtRunBlockedDiagnostic(ctx context.Context, executionID *string) (ArtRunBlockedDiagnosticRow, error) {
+	row := q.db.QueryRow(ctx, artRunBlockedDiagnostic, executionID)
+	var i ArtRunBlockedDiagnosticRow
+	err := row.Scan(&i.ID, &i.Code)
 	return i, err
 }
 

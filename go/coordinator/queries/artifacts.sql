@@ -48,7 +48,7 @@ UPDATE store SET state='unreachable' WHERE state<>'unreachable' AND (observed_at
 SELECT * FROM artifact WHERE (id=$1 OR legacy_id=$1) AND tombstoned_at IS NULL ORDER BY (id=$1) DESC LIMIT 1;
 
 -- name: ArtReservation :one
-SELECT state, execution_id, content_hash, size FROM artifact WHERE id=$1;
+SELECT state, execution_id, content_hash, size, role FROM artifact WHERE id=$1;
 
 -- name: ArtLiveCopyStore :one
 SELECT store_id FROM artifact_copy WHERE artifact_id=$1 AND state IN ('pending','copying','verified') ORDER BY state LIMIT 1;
@@ -64,6 +64,21 @@ SELECT EXISTS (SELECT 1 FROM artifact a JOIN artifact_copy c ON c.artifact_id=a.
 -- name: ArtInsert :exec
 INSERT INTO artifact(id,project_id,scope,content_hash,size,media_type,name,execution_id,task_id,required,role,derived_from_artifact_id,previous_artifact_id,state)
 VALUES(@id,sqlc.narg(project_id),@scope,@content_hash,@size,@media_type,@name,sqlc.narg(execution_id),sqlc.narg(task_id),@required,@role,sqlc.narg(derived_from_artifact_id),sqlc.narg(previous_artifact_id),@state);
+
+-- name: ArtLockDiagnosticExecution :one
+SELECT e.state = 'running' AND e.ended_at IS NULL AND c.status IN ('accepted','started') AS live
+FROM execution e
+JOIN command c ON c.execution_id=e.id AND c.session_id=e.session_id AND c.host_id=e.host_id
+WHERE e.id = @execution_id AND e.host_id = @host_id AND c.id = @command_id
+ AND e.kind='agent_run' AND c.kind IN ('start','input')
+ AND e.tombstoned_at IS NULL AND c.tombstoned_at IS NULL
+FOR UPDATE OF e;
+
+-- name: ArtRunBlockedDiagnostic :one
+SELECT id, code FROM artifact
+WHERE execution_id = @execution_id AND role='blocked-diagnostic'
+ AND state='stored' AND deleted_at IS NULL AND tombstoned_at IS NULL
+ORDER BY seq LIMIT 1;
 
 -- name: ArtInsertStored :exec
 -- An object the coordinator wrote itself for an execution.
@@ -145,7 +160,7 @@ UPDATE execution SET data=jsonb_set(data,'{requiredArtifacts}',(SELECT coalesce(
  FROM jsonb_array_elements_text(coalesce(data->'requiredArtifacts','[]')||to_jsonb(sqlc.arg(name)::text)) v)) WHERE id= @execution_id;
 
 -- name: ArtMarkRequired :exec
-UPDATE artifact SET required=true WHERE execution_id= @execution_id AND name= @name;
+UPDATE artifact SET required=true WHERE execution_id= @execution_id AND name= @name AND role<>'blocked-diagnostic';
 
 -- name: ArtReadableStores :many
 -- Stores with a verified copy; a store with a purge pending serves nothing.

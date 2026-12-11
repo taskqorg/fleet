@@ -1237,6 +1237,23 @@ func (q *Queries) ProblemReopen(ctx context.Context, arg ProblemReopenParams) er
 	return err
 }
 
+const problemRunEditDiagnostic = `-- name: ProblemRunEditDiagnostic :exec
+UPDATE problem SET text = $1, data=data || $2::jsonb
+WHERE cause = $3 AND tombstoned_at IS NULL
+ AND (text IS DISTINCT FROM $1 OR NOT data @> $2::jsonb)
+`
+
+type ProblemRunEditDiagnosticParams struct {
+	Text           string
+	Classification []byte
+	Cause          string
+}
+
+func (q *Queries) ProblemRunEditDiagnostic(ctx context.Context, arg ProblemRunEditDiagnosticParams) error {
+	_, err := q.db.Exec(ctx, problemRunEditDiagnostic, arg.Text, arg.Classification, arg.Cause)
+	return err
+}
+
 const problemSiteAccessDecision = `-- name: ProblemSiteAccessDecision :one
 SELECT id, kind, project_id, task_id, execution_id, session_id, text, options, asked_by, asked_at, answer, answered_by, answered_at, state, updated_at, data, seq, cause, addressed_to, request_id, code, tombstoned_at FROM question
 WHERE project_id = $1::text AND kind = 'operator_decision'

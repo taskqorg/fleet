@@ -376,6 +376,7 @@ type ArtifactFailedRequest struct {
 	HostId      string  `json:"hostId"`
 	Name        *string `json:"name,omitempty"`
 	Refused     *bool   `json:"refused,omitempty"`
+	Role        *string `json:"role,omitempty"`
 	StoreId     *string `json:"storeId,omitempty"`
 }
 
@@ -468,6 +469,7 @@ func (v *ArtifactReserveReply) Validate() error {
 // ArtifactReserveRequest: POST /api/hosts/artifacts/reserve: an upload's artifact row; the reply names its state and store.
 type ArtifactReserveRequest struct {
 	ArtifactId         *string `json:"artifactId,omitempty"`
+	CommandId          *string `json:"commandId,omitempty"`
 	DerivedFrom        *string `json:"derivedFrom,omitempty"`
 	ExecutionId        string  `json:"executionId"`
 	HostId             string  `json:"hostId"`

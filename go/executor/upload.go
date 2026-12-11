@@ -34,6 +34,7 @@ import (
 // progress of an upload or copy.
 type transferJob struct {
 	CaptureCommand *string             `json:"captureCommandId"`
+	CommandID      *string             `json:"commandId"`
 	Path           string              `json:"path"`
 	Spool          string              `json:"spool"` // copy: the spool folder (an upload's true is read by the cleanup)
 	Name           string              `json:"name"`
@@ -535,7 +536,7 @@ func runUpload(c *transferClient, db *sql.DB, id string, body *transferJob) (any
 			}
 		}
 		if body.ArtifactId == nil || *body.ArtifactId == "" {
-			req := contract.ArtifactReserveRequest{HostId: c.host, ExecutionId: body.ExecutionId, ArtifactId: optStr(id), Name: body.Name, MediaType: body.MediaType,
+			req := contract.ArtifactReserveRequest{HostId: c.host, ExecutionId: body.ExecutionId, CommandId: body.CommandID, ArtifactId: optStr(id), Name: body.Name, MediaType: body.MediaType,
 				Size: int64(size), Sha256: digest, Required: &required, DerivedFrom: optStr(body.DerivedFrom), Role: optStr(body.Role)}
 			r, f := transferReply(c, contract.RouteArtifactsReserve, req)
 			if f != nil {
@@ -901,6 +902,9 @@ func settleJob(x execer, host, id, kind string, body transferJob, attempts int64
 				aid = *body.ArtifactId
 			}
 			req := contract.ArtifactFailedRequest{HostId: host, ArtifactId: aid, Error: f.msg, Name: optStr(body.Name)}
+			if body.Role == contract.BlockedDiagnosticRole {
+				req.Role = &body.Role
+			}
 			if body.ExecutionId != "" {
 				req.ExecutionId = &body.ExecutionId
 			}
