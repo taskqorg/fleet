@@ -1,12 +1,24 @@
 package main
 
 import (
+	"crypto/sha256"
+	"fmt"
+
 	pg "github.com/pganalyze/pg_query_go/v6"
 	pgquery "github.com/wasilibs/go-pgquery"
 	"google.golang.org/protobuf/reflect/protopath"
 	"google.golang.org/protobuf/reflect/protorange"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
+
+const pinnedIndexMigrationID = "20261125T2050Z_execution_pinned"
+
+func shippedPinnedIndex(sql string) bool {
+	// Only the immutable, shipped statement can use the live jsonb type check.
+	// A general exception for this function's spelling could admit an overload.
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(sql))) ==
+		"a96abcc904bd5469641afce3a8ca50ba8addc26784f4771b1f82e1482c827596"
+}
 
 // Reuse requires a known non-destructive shape. Opaque statements, callbacks,
 // destructive DDL and older binaries must fall back to a fresh snapshot.
@@ -22,7 +34,7 @@ func migrationReusesBackup(sql string) bool {
 		if err := walk.Range(raw.Stmt.ProtoReflect(), func(path protopath.Values) error {
 			if message, ok := path.Index(-1).Value.Interface().(protoreflect.Message); ok {
 				if node, ok := message.Interface().(*pg.Node); ok {
-					if call := node.GetFuncCall(); call != nil && !backupSafeIndexFunction(raw.Stmt.GetIndexStmt(), call) {
+					if node.GetFuncCall() != nil {
 						safe = false
 					}
 				}
@@ -49,23 +61,4 @@ func migrationReusesBackup(sql string) bool {
 		}
 	}
 	return true
-}
-
-func backupSafeIndexFunction(index *pg.IndexStmt, call *pg.FuncCall) bool {
-	// execution.definitions is a known jsonb column. An untyped or unrelated
-	// argument could resolve to a different overload of the same function.
-	relation := index.GetRelation()
-	if relation.GetRelname() != "execution" || (relation.GetSchemaname() != "" && relation.GetSchemaname() != "public") ||
-		len(call.Args) != 1 {
-		return false
-	}
-	fields := call.Args[0].GetColumnRef().GetFields()
-	if len(fields) != 1 || fields[0].GetString_().GetSval() != "definitions" {
-		return false
-	}
-	name := call.Funcname
-	if len(name) == 2 && name[0].GetString_().GetSval() == "pg_catalog" {
-		name = name[1:]
-	}
-	return len(name) == 1 && name[0].GetString_().GetSval() == "jsonb_typeof"
 }

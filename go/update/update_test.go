@@ -232,6 +232,42 @@ func TestExecutorHealth(t *testing.T) {
 	}
 }
 
+func TestPruneDumpsWithUnobservedReleaseHealth(t *testing.T) {
+	dir := t.TempDir()
+	write := func(ver string) string {
+		t.Helper()
+		name := filepath.Join(dir, "fleet-pre-"+ver+".dump")
+		if err := os.WriteFile(name, []byte("archive"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return name
+	}
+	older := write("1.261111.10")
+	previous := write("1.261111.11")
+	unclassified := write("1.261111.12")
+	latest := write("1.261111.13")
+	if _, err := pruneDumps(dir, &State{}); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(unclassified + ".unknown") {
+		t.Fatal("uncertain legacy dump status did not survive the pass")
+	}
+	if _, err := pruneDumps(dir, &State{}, "1.261111.13"); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(older) || !exists(previous) || !exists(unclassified) {
+		t.Fatal("one healthy release displaced an uncertain legacy restore point")
+	}
+	next := write("1.261111.14")
+	if _, err := pruneDumps(dir, &State{}, "1.261111.14", "1.261111.13"); err != nil {
+		t.Fatal(err)
+	}
+	if exists(older) || exists(previous) || exists(unclassified) || exists(unclassified+".unknown") ||
+		!exists(latest) || !exists(next) {
+		t.Fatal("uncertain legacy dumps did not yield to two newer completed restore points")
+	}
+}
+
 func TestPruneDumps(t *testing.T) {
 	dumps := t.TempDir()
 	names := []string{

@@ -102,7 +102,7 @@ func migrationsText() string {
 // migrationIDs: the ids this build carries, one per line (`fleet-coordinator migrations`). fleet-update dumps the
 // database before a release only when one of them is missing from schema_migration (docs/designs/fleet-self-update.md,
 // step 8).
-func migrationIDs(backupMode, applied string) (string, error) {
+func migrationIDs(backupMode, applied string, pinnedIndexTyped bool) (string, error) {
 	ms, err := migrations()
 	if err != nil {
 		return "", err
@@ -112,14 +112,19 @@ func migrationIDs(backupMode, applied string) (string, error) {
 		have[id] = true
 	}
 	ids := make([]string, len(ms))
+	priorPending := false
 	for i, m := range ms {
 		ids[i] = m.id
 		firstLine, _, _ := strings.Cut(m.body, "\n")
 		switch {
 		case backupMode == "1" && firstLine == "-- fleet: event-independent":
 			ids[i] += " event-independent"
-		case backupMode == "2" && !have[m.id] && migrationReusesBackup(m.body):
-			ids[i] += " reuse-safe"
+		case backupMode == "2" && !have[m.id]:
+			if migrationReusesBackup(m.body) ||
+				(!priorPending && pinnedIndexTyped && m.id == pinnedIndexMigrationID && shippedPinnedIndex(m.body)) {
+				ids[i] += " reuse-safe"
+			}
+			priorPending = true
 		}
 	}
 	return strings.Join(ids, "\n"), nil

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,7 +35,26 @@ func stagedMigrates(staged string) (backupMode, error) {
 		return backupFresh, err
 	}
 	cmd := exec.Command(filepath.Join(staged, "fleet-coordinator"), "migrations")
-	cmd.Env = append(os.Environ(), "FLEET_MIGRATION_BACKUP=2", "FLEET_APPLIED_MIGRATIONS="+string(applied))
+	indexTyped := "0"
+	if !slices.Contains(strings.Fields(string(applied)), "20261125T2050Z_execution_pinned") {
+		// Use the database identity that applies the migration. The migration
+		// reader also requires this exact statement to precede all pending DDL.
+		out, err := exec.Command("runuser", "-u", "fleet", "--", "psql", "-XAtc", `
+SELECT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_attribute
+    WHERE attrelid = pg_catalog.to_regclass('execution')
+      AND attrelid = pg_catalog.to_regclass('public.execution')
+      AND attname = 'definitions' AND NOT attisdropped
+      AND atttypid = 'pg_catalog.jsonb'::pg_catalog.regtype
+      AND pg_catalog.to_regprocedure('jsonb_typeof(pg_catalog.jsonb)') =
+          'pg_catalog.jsonb_typeof(pg_catalog.jsonb)'::pg_catalog.regprocedure
+)`, "-d", "fleet").Output()
+		if err == nil && strings.TrimSpace(string(out)) == "t" {
+			indexTyped = "1"
+		}
+	}
+	cmd.Env = append(os.Environ(), "FLEET_MIGRATION_BACKUP=2", "FLEET_APPLIED_MIGRATIONS="+string(applied),
+		"FLEET_BACKUP_PINNED_INDEX_TYPED="+indexTyped)
 	out, err := cmd.Output()
 	if err != nil {
 		return backupFresh, err
@@ -174,8 +194,8 @@ func reportBackup(job, status, detail string) error {
 	return cmd.Run()
 }
 
-func markPredeployPending(root *os.Root, name string) error {
-	marker, err := root.OpenFile(name+".pending", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+func markPredeployArchive(root *os.Root, name string) error {
+	marker, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, fs.ErrExist) {
 		return nil
 	}
@@ -260,7 +280,7 @@ func pgDump(ver, file string) (err error) {
 	if err := errors.Join(writeErr, marker.Sync(), marker.Close()); err != nil {
 		return err
 	}
-	if err := markPredeployPending(root, name); err != nil {
+	if err := markPredeployArchive(root, name+".pending"); err != nil {
 		return err
 	}
 	parent, err := root.Open(".")
@@ -296,8 +316,10 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 		if _, refused := st.Refused[version]; refused {
 			continue
 		}
-		if err := root.Remove("fleet-pre-" + version + ".dump.pending"); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return 0, err
+		for _, marker := range []string{".pending", ".unknown"} {
+			if err := root.Remove("fleet-pre-" + version + ".dump" + marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return 0, err
+			}
 		}
 		if newer(version, latestHealthy) {
 			latestHealthy = version
@@ -308,20 +330,29 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 		return 0, err
 	}
 	pending := map[string]bool{}
+	unknown := map[string]bool{}
 	for _, entry := range entries {
-		archive, marker := strings.CutSuffix(entry.Name(), ".pending")
-		ver := preDeployVersion(archive)
-		if ver == "" {
+		if archive, ok := strings.CutSuffix(entry.Name(), ".pending"); ok {
+			pending[preDeployVersion(archive)] = true
+		}
+		if archive, ok := strings.CutSuffix(entry.Name(), ".unknown"); ok {
+			unknown[preDeployVersion(archive)] = true
+		}
+	}
+	for _, entry := range entries {
+		ver := preDeployVersion(entry.Name())
+		if _, refused := st.Refused[ver]; ver == "" || refused || pending[ver] || unknown[ver] || !entry.Type().IsRegular() {
 			continue
 		}
-		if marker || latestHealthy == "" {
-			pending[ver] = true
-			continue
-		}
-		// Remember unmarked archives from older and manual updaters before a
-		// subsequently installed version can make them look completed.
-		if _, refused := st.Refused[ver]; !refused && newer(ver, latestHealthy) && entry.Type().IsRegular() {
-			if err := markPredeployPending(root, "fleet-pre-"+ver+".dump"); err != nil {
+		name := "fleet-pre-" + ver + ".dump"
+		if latestHealthy == "" {
+			if err := markPredeployArchive(root, name+".unknown"); err != nil {
+				return 0, err
+			}
+			unknown[ver] = true
+		} else if newer(ver, latestHealthy) {
+			// A legacy writer can leave a dump for a version that never activated.
+			if err := markPredeployArchive(root, name+".pending"); err != nil {
 				return 0, err
 			}
 			pending[ver] = true
@@ -331,7 +362,7 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 	keep := map[string]bool{}
 	for _, entry := range entries {
 		if ver := preDeployVersion(entry.Name()); ver != "" && entry.Type().IsRegular() {
-			if _, refused := st.Refused[ver]; !refused && !keep[ver] && !pending[ver] {
+			if _, refused := st.Refused[ver]; !refused && !keep[ver] && !pending[ver] && !unknown[ver] {
 				keep[ver] = true
 				versions = append(versions, ver)
 			}
@@ -345,12 +376,17 @@ func pruneDumps(dir string, st *State, healthy ...string) (int64, error) {
 	var errs []error
 	for _, entry := range entries {
 		name := entry.Name()
-		ver := preDeployVersion(strings.TrimSuffix(strings.TrimSuffix(name, ".verified"), ".pending"))
+		ver := preDeployVersion(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(name, ".verified"), ".pending"), ".unknown"))
 		if ver == "" || keep[ver] {
 			continue
 		}
-		if _, refused := st.Refused[ver]; pending[ver] && !refused && (latestHealthy == "" || newer(ver, latestHealthy)) {
-			continue
+		if _, refused := st.Refused[ver]; !refused {
+			if pending[ver] && (latestHealthy == "" || newer(ver, latestHealthy)) {
+				continue
+			}
+			if unknown[ver] && (len(versions) < 2 || !newer(versions[1], ver)) {
+				continue
+			}
 		}
 		info, err := entry.Info()
 		if err != nil {
