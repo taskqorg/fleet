@@ -427,7 +427,7 @@ func reviewChangeWatermark(q *Request, project string, changes []db.TaskReviewPu
 		if !checked {
 			pr := db.TaskLatestPublishedPRRow{
 				Provider: change.Provider, Host: change.Host, Repo: change.Repo,
-				Number: change.Number, Branch: change.Branch, HeadSha: change.HeadSha, State: change.State,
+				Number: change.Number, Branch: change.Branch, HeadSha: change.HeadSha, State: change.State, PublishedAt: change.PublishedAt,
 			}
 			var err error
 			_, closed, err = observedReviewConvergencePR(q, project, pr)
@@ -454,7 +454,7 @@ func reviewChangeWatermark(q *Request, project string, changes []db.TaskReviewPu
 	return currentSince, previous, nil
 }
 
-var reviewDesignFinding = regexp.MustCompile(`^F[1-9][0-9]* \[brief-design\] (.+?): `)
+var reviewDesignFinding = regexp.MustCompile(`^F[1-9][0-9]* \[brief-design\] (task text L[1-9][0-9]*|[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*#[A-Za-z0-9_.-]+): `)
 
 func designThemeClauses(report string) []string {
 	var clauses []string
@@ -839,6 +839,9 @@ func observedReviewConvergencePR(q *Request, projectID string, pr db.TaskLatestP
 	pr.State = firstString(observed.State, pr.State)
 	pr.HeadSha = firstString(observed.Head, pr.HeadSha)
 	observedAt := observed.ObservedAt.Time
+	if observedAt.IsZero() {
+		observedAt = pr.PublishedAt
+	}
 	// Overlay the live observation before checking the exact retirement receipt.
 	pubMu.Lock()
 	rec := pubRecords[publishingRecordKey(projectID, contract.PublishingRecord{
@@ -853,15 +856,23 @@ func observedReviewConvergencePR(q *Request, projectID string, pr db.TaskLatestP
 	deliveryMu.Lock()
 	for _, dr := range deliveryLast.repos {
 		for _, it := range dr.items {
-			if it.ProjectId == projectID && strings.EqualFold(it.Repo, pr.Repo) && it.Number == pr.Number {
-				if deref(it.HeadSha) != "" {
-					pr.HeadSha = *it.HeadSha
-				}
-				if it.Stage == "merged" {
-					pr.State = "MERGED"
-				}
-				break
+			if it.ProjectId != projectID || !strings.EqualFold(it.Repo, pr.Repo) || it.Number != pr.Number ||
+				deref(it.Provider) != pr.Provider || !strings.EqualFold(deref(it.Host), pr.Host) || deref(it.Branch) != pr.Branch {
+				continue
 			}
+			at := dr.ci.ReadAt
+			if it.Stage != contract.DeliveryStageMerged && !dr.ci.OpenListReadAt.IsZero() {
+				at = dr.ci.OpenListReadAt
+			}
+			if at.After(observedAt) && deref(it.HeadSha) != "" {
+				switch {
+				case it.Stage == contract.DeliveryStageMerged:
+					pr.HeadSha, pr.State, observedAt = *it.HeadSha, "MERGED", at
+				case openRecoveryDeliveryStage(it.Stage):
+					pr.HeadSha, pr.State, observedAt = *it.HeadSha, "OPEN", at
+				}
+			}
+			break
 		}
 	}
 	deliveryMu.Unlock()

@@ -267,6 +267,26 @@ func TestReviewReplanThemeAmendmentAndSecondTrip(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+		rows, err := q.db().TaskReviewReplanChanges(q.ctx(), db.TaskReviewReplanChangesParams{
+			WindowStart: now.Add(-time.Minute), WindowEnd: time.Now().Add(time.Minute),
+		})
+		if err != nil {
+			return err
+		}
+		if len(rows) != 2 {
+			t.Fatalf("daily summary changes = %d; want the owner amendment and one replan", len(rows))
+		}
+		var amendment reviewReplanAudit
+		if err := json.Unmarshal(rows[0].Value, &amendment); err != nil || amendment.RoundCount != 3 ||
+			amendment.OldTextHash != sha256hex([]byte(next)) || amendment.NewTextHash != sha256hex([]byte(designFirstReplanText(next))) ||
+			amendment.Change != "The owner put design-first at the top of the checklist" {
+			t.Fatalf("latest daily summary change = %+v, %v", amendment, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestReviewReplanPR1911DoesNotCountAgainstPR1929(t *testing.T) {
@@ -298,16 +318,16 @@ func TestReviewReplanPR1911DoesNotCountAgainstPR1929(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	status := func(receivedAt, observedAt time.Time, state string) {
+	status := func(receivedAt, observedAt time.Time, state, head string) {
 		t.Helper()
 		lifecycleSQL(t, e, `INSERT INTO audit_log(id, actor, target, project_id, field, at, value)
 			VALUES ($1, 'host:test', 'publishing:taskqorg/fleet', 'fleet', 'status', $2, $3::jsonb)`,
 			newID(), receivedAt, jsonBytes(doc{"sourceExecutionId": executionID, "number": 1911,
-				"provider": "github", "host": "github.com", "repo": "taskqorg/fleet", "headSha": oldHead,
+				"provider": "github", "host": "github.com", "repo": "taskqorg/fleet", "headSha": head,
 				"branch": "fleet/" + writer, "state": state, "result": doc{"observedAt": observedAt}}))
 	}
-	status(start.Add(4*time.Minute), start.Add(3*time.Minute), "OPEN")
-	status(start.Add(5*time.Minute), start.Add(2*time.Minute), "CLOSED")
+	status(start.Add(4*time.Minute), start.Add(3*time.Minute), "OPEN", oldHead)
+	status(start.Add(5*time.Minute), start.Add(2*time.Minute), "CLOSED", oldHead)
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		ref, err := reviewConvergenceCheck(q, taskID, "fleet", executionID, writer, newHead, "session_start")
 		if ref == nil || ref.FailCount != 3 {
@@ -317,7 +337,21 @@ func TestReviewReplanPR1911DoesNotCountAgainstPR1929(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	status(start.Add(6*time.Minute), start.Add(5*time.Minute), "CLOSED")
+	branch, movedHead := "fleet/"+writer, strings.Repeat("d", 40)
+	status(start.Add(7*time.Minute), start.Add(6*time.Minute), "OPEN", movedHead)
+	deliveryMu.Lock()
+	saved := deliveryLast
+	deliveryLast = deliveryState{repos: map[string]*deliveryRepo{"taskqorg/fleet": {
+		ci: deliveryEvidence{ReadAt: start.Add(5 * time.Minute)},
+		items: []contract.DeliveryItem{{ProjectId: "fleet", Repo: "taskqorg/fleet", Provider: ptr("github"), Host: ptr("github.com"),
+			Number: 1911, Branch: &branch, HeadSha: &oldHead, Stage: contract.DeliveryStagePrOpen}},
+	}}}
+	deliveryMu.Unlock()
+	t.Cleanup(func() { deliveryMu.Lock(); deliveryLast = saved; deliveryMu.Unlock() })
+	lifecycleSQL(t, e, `INSERT INTO forge_retirement(id, project_id, request_id, provider, forge_host, repo, repo_id,
+		provider_repository_id, request_number, source_ref, base_ref, branch_prefix, expected_head_sha, directed_by, keep_branch, state, closed_at, closed_by)
+		VALUES ($1, 'fleet', $1, 'github', 'github.com', 'taskqorg/fleet', 'main', 123, 1911, $2, 'main', 'fleet/', $3, $4, true, 'closed', $5, 'test')`,
+		newID(), branch, movedHead, testOwnerEmail, start.Add(8*time.Minute).Format(time.RFC3339Nano))
 	for i, head := range []string{"", strings.Repeat("c", 40), oldHead} {
 		eid, _ := seedReviewRound(t, e, taskID, writer, executionID, head, reviewFail, "Late PR 1911 result",
 			start.Add(time.Duration(i+5)*time.Minute), false)
@@ -415,6 +449,7 @@ func TestReviewReplanRetirementReceiptReleasesFreshWriter(t *testing.T) {
 		}
 		now := time.Now().UTC()
 		rc := reviewConvergenceData{WriterSessionID: sid, PRBranch: "fleet/" + sid, PRBaseBranch: "saved-base",
+			PRProvider: "github", PRHost: "github.com", PRRepo: "taskqorg/fleet",
 			PRHead: strings.Repeat("a", 40), PRNumber: 1929, CloseRequestID: closeRequest, ClosePending: true}
 		_, err = problemRaiseID(q, reviewReplanSource, Problem{Cause: reviewReplanCause(taskID), ProjectID: "fleet",
 			Text: "Invented retained source", Data: reviewReplan{TaskID: taskID, Change: rc, AppliedAt: &now}})
@@ -425,9 +460,18 @@ func TestReviewReplanRetirementReceiptReleasesFreshWriter(t *testing.T) {
 		if err != nil || wait != "review replan awaits PR retirement" {
 			t.Fatalf("writer released before retirement confirmation: %s %v", wait, err)
 		}
+		assertRetirementOwned := func() {
+			t.Helper()
+			owned, err := reviewConvergenceOwnsClosedChange(q, taskID, "github:github.com/taskqorg/fleet#1929")
+			if err != nil || !owned {
+				t.Fatalf("delivery recovery did not recognize owned replan retirement: %v, %v", owned, err)
+			}
+		}
+		assertRetirementOwned()
 		if err := reviewReplanRetirementResult(q, closeRequest, now.Format(time.RFC3339Nano), ""); err != nil {
 			return err
 		}
+		assertRetirementOwned()
 		step, _, err := reviewReplanStep(q, task, now)
 		if err != nil || step != "review replan PR retired" {
 			t.Fatalf("after confirmed retirement = %q %v", step, err)
@@ -607,6 +651,15 @@ func TestReviewReplanRetirementFences(t *testing.T) {
 }
 
 func TestReviewReplanInputsAndOutcomeBoundaries(t *testing.T) {
+	for _, provider := range []string{"github", "gitlab"} {
+		if !isTrue(gatewayProviders[provider].Tools["review_replan_document"].TextReply) {
+			t.Errorf("%s design documents need the gateway text reply envelope", provider)
+		}
+	}
+	const markdown = "# Decisions\n\nKeep the receipt.\n"
+	if got := replanDocumentText(jsonBytes(doc{"text": markdown})); got != markdown {
+		t.Fatalf("replan document text = %q", got)
+	}
 	noPR := reviewReplanForgeEvidence(context.Background(), nil, reviewConvergenceRefusal{}, nil,
 		"Read docs/contracts/task-lifecycle.md#delivery-and-proof-states.")
 	if noPR.Complete || !strings.Contains(noPR.Designs, "docs/contracts/task-lifecycle.md") ||
@@ -628,8 +681,9 @@ func TestReviewReplanInputsAndOutcomeBoundaries(t *testing.T) {
 	}
 	report := "F1 [brief-design] docs/brief.md#goal: Real finding.\n" +
 		"````text\nF2 [brief-design] docs/brief.md#example: Quoted example.\n```\n" +
-		"F3 [brief-design] docs/brief.md#nested: Still quoted.\n````\n"
-	if want := []string{"docs/brief.md#goal"}; !slices.Equal(designThemeClauses(report), want) {
+		"F3 [brief-design] docs/brief.md#nested: Still quoted.\n````\n" +
+		"F4 [brief-design] -: Uncited.\nF5 [brief-design] arbitrary text: Uncited.\nF6 [brief-design] task text L12: Valid.\n"
+	if want := []string{"docs/brief.md#goal", "task text L12"}; !slices.Equal(designThemeClauses(report), want) {
 		t.Fatalf("themes = %v want %v", designThemeClauses(report), want)
 	}
 	indentedFence := "```text\n    ```\nF1 [brief-design] docs/brief.md#quoted: Still inside the example.\n```\n"
@@ -659,6 +713,11 @@ func TestReviewReplanInputsAndOutcomeBoundaries(t *testing.T) {
 	const nested = "Expected outcome:\n\n# Out list\nDeferred paths\n--------------\nKeep the receipt."
 	if !droppedReviewOutcome(old, dropped) || !droppedReviewOutcome(old, bold) || !droppedReviewOutcome(old, nested) || droppedReviewOutcome(old, strings.ReplaceAll(old, "Check the route.", "Check the receipt.")) {
 		t.Fatal("replan must preserve outcome lines in the outcome scope and allow changing acceptance checks")
+	}
+	for _, original := range []string{"Checklist:\n- Design first: agree on the slice.", "## Checklist\n\n1. **Design-first** before work."} {
+		if got := designFirstReplanText(original); got != original {
+			t.Fatalf("checklist already starts with design-first: %q became %q", original, got)
+		}
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -636,13 +637,19 @@ func reviewReplanEscalate(q *Request, t db.Task, p db.Problem, r *reviewReplan, 
 	return reviewReplanSave(q, p, *r)
 }
 
+var replanDesignFirstItem = regexp.MustCompile(`(?i)^\s*(?:[-+*]|[0-9]+[.)])\s+(?:\[[ x]\]\s+)?[*_]*design(?:-|\s+)first\b`)
+
 func designFirstReplanText(text string) string {
 	const line = "- Design first. Establish the smallest slice that preserves the expected outcome before implementation."
 	rows := strings.Split(text, "\n")
 	for index, row := range rows {
 		heading := strings.Trim(strings.TrimSpace(row), "#*_: ")
 		if strings.EqualFold(heading, "checklist") {
-			if index+1 < len(rows) && strings.TrimSpace(rows[index+1]) == line {
+			next := index + 1
+			for next < len(rows) && strings.TrimSpace(rows[next]) == "" {
+				next++
+			}
+			if next < len(rows) && replanDesignFirstItem.MatchString(rows[next]) {
 				return text
 			}
 			return strings.Join(slices.Insert(rows, index+1, line), "\n")
@@ -674,26 +681,34 @@ func reviewReplanRecord(q *Request, t db.Task, r *reviewReplan, change string) e
 	if r.AuditRecorded {
 		return nil
 	}
-	spend, err := q.db().TaskReviewReplanSpend(q.ctx(), r.ExecutionID)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if err := auditReviewReplan(q, t, r, "review-replan", r.OldText, change); err != nil {
 		return err
+	}
+	r.AuditRecorded = true
+	return nil
+}
+
+func auditReviewReplan(q *Request, t db.Task, r *reviewReplan, field, oldText, change string) error {
+	var spend json.RawMessage
+	if r.ExecutionID != "" {
+		var err error
+		spend, err = q.db().TaskReviewReplanSpend(q.ctx(), r.ExecutionID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 	}
 	if len(spend) == 0 {
 		spend = jsonBytes("unknown")
 	}
 	theme, level := reviewReplanDiagnosis(*r)
 	record := reviewReplanAudit{Task: firstString(deref(t.Code), t.ID), Theme: theme, Level: level,
-		Change: change, RoundCount: r.Refusal.RoundCount, OldTextHash: sha256hex([]byte(r.OldText)),
+		Change: change, RoundCount: r.Refusal.RoundCount, OldTextHash: sha256hex([]byte(oldText)),
 		NewTextHash: sha256hex([]byte(deref(t.ExpectedOutcome))), ExecutionID: r.ExecutionID,
 		OldTextArtifact: r.OldTextArtifact, Spend: spend}
 	if r.ProposedText != nil && *r.ProposedText != deref(t.ExpectedOutcome) {
 		record.ProposedTextHash = sha256hex([]byte(*r.ProposedText))
 	}
-	if err := audit(q, "task:"+t.ID, "review-replan", nil, record, auditExtra{ProjectID: t.ProjectID}); err != nil {
-		return err
-	}
-	r.AuditRecorded = true
-	return nil
+	return audit(q, "task:"+t.ID, field, nil, record, auditExtra{ProjectID: t.ProjectID})
 }
 
 func reviewReplanDiagnosis(r reviewReplan) (theme, level string) {
@@ -710,6 +725,7 @@ func reviewReplanDiagnosis(r reviewReplan) (theme, level string) {
 
 func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, authorizedActor string) error {
 	if r.AppliedAt == nil {
+		oldText := deref(t.ExpectedOutcome)
 		next, changedDuringReplan := reviewReplanFields(t, r)
 		if changedDuringReplan && r.Proposal != nil {
 			r.Proposal.KeepHead = nil
@@ -738,7 +754,14 @@ func reviewReplanApply(q *Request, t db.Task, p db.Problem, r *reviewReplan, aut
 		} else if r.ProposedText != nil {
 			change = "The owner put design-first at the top of the checklist"
 		}
-		if err := reviewReplanRecord(q, t, r, change); err != nil {
+		if r.AuditRecorded && authorizedActor != "" {
+			// The second trip is an owner amendment rather than a second replanner run.
+			ownerAmendment := *r
+			ownerAmendment.ExecutionID, ownerAmendment.OldTextArtifact = "", ""
+			if err := auditReviewReplan(q, t, &ownerAmendment, "review-replan-owner-amendment", oldText, change); err != nil {
+				return err
+			}
+		} else if err := reviewReplanRecord(q, t, r, change); err != nil {
 			return err
 		}
 	}

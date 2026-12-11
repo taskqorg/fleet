@@ -1093,6 +1093,7 @@ const providersJSON = `
    "review_replan_document": {
     "coordinatorRequires": "pull_get",
     "serviceActor": "coordinator",
+    "textReply": true,
     "method": "GET",
     "path": "/repos/{owner}/{repo}/contents/{path}?ref={ref}",
     "unit": "requests",
@@ -1731,6 +1732,7 @@ const providersJSON = `
    "review_replan_document": {
     "coordinatorRequires": "mrs_merged",
     "serviceActor": "coordinator",
+    "textReply": true,
     "method": "GET",
     "path": "/api/v4/projects/{project_id}/repository/files/{path}/raw?ref={ref}",
     "unit": "requests",

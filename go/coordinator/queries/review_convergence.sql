@@ -124,8 +124,8 @@ WHERE kind = 'operator_decision'
 LIMIT 1;
 
 -- name: ReviewConvergenceOwnedChanges :many
--- A queued close or a successfully admitted fresh writer owns the recorded change.
-SELECT c.change_key::text FROM question q
+-- Review convergence owns retirement before and after the forge close receipt.
+SELECT c.change_key::text AS change_key FROM question q
 CROSS JOIN LATERAL (SELECT q.data->'reviewConvergence' AS decision) d
 CROSS JOIN LATERAL (
   SELECT (d.decision->>'prProvider') || ':' || (d.decision->>'prHost') || '/' ||
@@ -137,7 +137,18 @@ WHERE q.task_id = sqlc.arg(task_id)::text
   AND c.change_key IS NOT NULL
   AND (d.decision->>'restartSessionId' <> '' OR (
     d.decision->>'closePending' = 'true' AND d.decision->>'closeRequestId' <> ''
-  ));
+  ))
+UNION
+SELECT c.change_key::text AS change_key FROM problem p
+CROSS JOIN LATERAL (SELECT p.data->'change' AS change) d
+CROSS JOIN LATERAL (
+  SELECT (d.change->>'prProvider') || ':' || (d.change->>'prHost') || '/' ||
+         (d.change->>'prRepo') || '#' || (d.change->>'prNumber') AS change_key
+) c
+WHERE p.cause = 'review-nonconvergent:' || sqlc.arg(task_id)::text
+  AND p.source = 'review-convergence' AND p.tombstoned_at IS NULL
+  AND c.change_key IS NOT NULL AND d.change->>'closeRequestId' <> ''
+  AND (d.change->>'closePending' = 'true' OR d.change->>'closedAt' <> '');
 
 -- name: TaskLatestPublishedPR :one
 WITH task_sessions AS (
@@ -279,7 +290,7 @@ ORDER BY seq DESC LIMIT 1;
 
 -- name: TaskReviewReplanChanges :many
 SELECT a.project_id, a.value, a.at, ''::text AS pending_task FROM audit_log a
-WHERE a.field = 'review-replan' AND a.at >= sqlc.arg(window_start) AND a.at < sqlc.arg(window_end)
+WHERE a.field IN ('review-replan', 'review-replan-owner-amendment') AND a.at >= sqlc.arg(window_start) AND a.at < sqlc.arg(window_end)
 UNION ALL
 SELECT p.project_id, p.data, q.asked_at, COALESCE(t.code, t.id)::text
 FROM problem p

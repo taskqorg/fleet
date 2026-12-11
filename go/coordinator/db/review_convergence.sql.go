@@ -13,7 +13,7 @@ import (
 )
 
 const reviewConvergenceOwnedChanges = `-- name: ReviewConvergenceOwnedChanges :many
-SELECT c.change_key::text FROM question q
+SELECT c.change_key::text AS change_key FROM question q
 CROSS JOIN LATERAL (SELECT q.data->'reviewConvergence' AS decision) d
 CROSS JOIN LATERAL (
   SELECT (d.decision->>'prProvider') || ':' || (d.decision->>'prHost') || '/' ||
@@ -26,9 +26,20 @@ WHERE q.task_id = $1::text
   AND (d.decision->>'restartSessionId' <> '' OR (
     d.decision->>'closePending' = 'true' AND d.decision->>'closeRequestId' <> ''
   ))
+UNION
+SELECT c.change_key::text AS change_key FROM problem p
+CROSS JOIN LATERAL (SELECT p.data->'change' AS change) d
+CROSS JOIN LATERAL (
+  SELECT (d.change->>'prProvider') || ':' || (d.change->>'prHost') || '/' ||
+         (d.change->>'prRepo') || '#' || (d.change->>'prNumber') AS change_key
+) c
+WHERE p.cause = 'review-nonconvergent:' || $1::text
+  AND p.source = 'review-convergence' AND p.tombstoned_at IS NULL
+  AND c.change_key IS NOT NULL AND d.change->>'closeRequestId' <> ''
+  AND (d.change->>'closePending' = 'true' OR d.change->>'closedAt' <> '')
 `
 
-// A queued close or a successfully admitted fresh writer owns the recorded change.
+// Review convergence owns retirement before and after the forge close receipt.
 func (q *Queries) ReviewConvergenceOwnedChanges(ctx context.Context, taskID string) ([]string, error) {
 	rows, err := q.db.Query(ctx, reviewConvergenceOwnedChanges, taskID)
 	if err != nil {
@@ -37,11 +48,11 @@ func (q *Queries) ReviewConvergenceOwnedChanges(ctx context.Context, taskID stri
 	defer rows.Close()
 	var items []string
 	for rows.Next() {
-		var c_change_key string
-		if err := rows.Scan(&c_change_key); err != nil {
+		var change_key string
+		if err := rows.Scan(&change_key); err != nil {
 			return nil, err
 		}
-		items = append(items, c_change_key)
+		items = append(items, change_key)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -619,7 +630,7 @@ func (q *Queries) TaskReviewReplanByClose(ctx context.Context, requestID string)
 
 const taskReviewReplanChanges = `-- name: TaskReviewReplanChanges :many
 SELECT a.project_id, a.value, a.at, ''::text AS pending_task FROM audit_log a
-WHERE a.field = 'review-replan' AND a.at >= $1 AND a.at < $2
+WHERE a.field IN ('review-replan', 'review-replan-owner-amendment') AND a.at >= $1 AND a.at < $2
 UNION ALL
 SELECT p.project_id, p.data, q.asked_at, COALESCE(t.code, t.id)::text
 FROM problem p

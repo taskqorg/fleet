@@ -202,12 +202,20 @@ func reviewReplanForgeEvidence(ctx context.Context, app *App, ref reviewConverge
 		if err != nil {
 			designs.WriteString("Original unavailable.\n")
 		} else {
-			designs.Write(doc)
+			designs.WriteString(replanDocumentText(doc))
 			designs.WriteByte('\n')
 		}
 	}
 	out.Diffstat, out.Designs, out.Complete = diffstat, designs.String(), cmp.Complete
 	return out
+}
+
+func replanDocumentText(body []byte) string {
+	var reply struct{ Text *string }
+	if json.Unmarshal(body, &reply) == nil && reply.Text != nil {
+		return *reply.Text
+	}
+	return string(body)
 }
 
 type replanHeadBinding struct {
