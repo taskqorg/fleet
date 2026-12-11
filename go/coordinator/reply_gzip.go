@@ -10,6 +10,7 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -29,18 +30,24 @@ func writeJSONReply(w http.ResponseWriter, r *http.Request, out any) error {
 	h.Set("Content-Type", "application/json; charset=utf-8")
 	h.Add("Vary", "Accept-Encoding")
 	if body.Len() < gzipMin || !acceptsGzip(r) {
+		h.Set("Content-Length", strconv.Itoa(body.Len()))
 		_, err := w.Write(body.Bytes())
 		return err
 	}
-	h.Set("Content-Encoding", "gzip")
-	h.Del("Content-Length")
+	var gz bytes.Buffer
 	zw := gzipWriters.Get().(*gzip.Writer)
 	defer gzipWriters.Put(zw)
-	zw.Reset(w)
+	zw.Reset(&gz)
 	if _, err := zw.Write(body.Bytes()); err != nil {
 		return err
 	}
-	return zw.Close()
+	if err := zw.Close(); err != nil {
+		return err
+	}
+	h.Set("Content-Encoding", "gzip")
+	h.Set("Content-Length", strconv.Itoa(gz.Len()))
+	_, err := w.Write(gz.Bytes())
+	return err
 }
 
 // acceptsGzip: the request's Accept-Encoding names gzip without q=0.

@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +41,16 @@ func (a *App) currentDispatchReqGen() uint64 {
 	a.dispatchMu.Lock()
 	defer a.dispatchMu.Unlock()
 	return a.dispatchReqGen
+}
+
+func (a *App) currentDispatchDoneGen() uint64 {
+	if a == nil {
+		return 0
+	}
+	a.ensureRuntime()
+	a.dispatchMu.Lock()
+	defer a.dispatchMu.Unlock()
+	return a.dispatchDoneGen
 }
 
 func (a *App) wakeDispatch() {
@@ -98,8 +109,16 @@ func startDispatchLoop(ctx context.Context, a *App) {
 	everyWake(ctx, "dispatch", envMs("FLEET_DISPATCH_FALLBACK_MS", 5000), a.dispatchCh, true, func(ctx context.Context, woken bool) error {
 		a.dispatchMu.Lock()
 		target := a.dispatchReqGen
-		explicit := woken || target > a.dispatchDoneGen
+		doneBefore := a.dispatchDoneGen
+		explicit := woken || target > doneBefore
 		a.dispatchMu.Unlock()
+		span := obs.From(ctx)
+		if span != nil {
+			span.Set("fleet.dispatch.target_gen", strconv.FormatUint(target, 10))
+			span.Set("fleet.dispatch.done_before_gen", strconv.FormatUint(doneBefore, 10))
+			span.Set("fleet.dispatch.woken", strconv.FormatBool(woken))
+			span.Set("fleet.dispatch.explicit", strconv.FormatBool(explicit))
+		}
 		err := a.dispatchPass(ctx, explicit)
 		if err != nil && ctx.Err() == nil {
 			log.Printf("dispatch pass: %v", err)
@@ -108,9 +127,13 @@ func startDispatchLoop(ctx context.Context, a *App) {
 		if target > a.dispatchDoneGen {
 			a.dispatchDoneGen = target
 		}
+		doneAfter := a.dispatchDoneGen
 		close(a.dispatchDoneCh)
 		a.dispatchDoneCh = make(chan struct{})
 		a.dispatchMu.Unlock()
+		if span != nil {
+			span.Set("fleet.dispatch.done_after_gen", strconv.FormatUint(doneAfter, 10))
+		}
 		return err
 	})
 }
