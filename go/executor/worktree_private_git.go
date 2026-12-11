@@ -2,10 +2,13 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"fleet/contract"
 )
 
 const privateGitName = "worktree.git"
@@ -137,30 +140,53 @@ func fetchLocalGit(dst, source string, refs ...string) error {
 	return hardenedGit(append(args, refs...)...).Run()
 }
 
+// Transfer only a clean, published shared worktree. Scan ignored files too
+// so migration never drops local material.
+func sharedWorktreeHead(top, work, branchRef string, project contract.ProjectContext, host string, explicit bool) (string, error) {
+	if !ownsTeardownWorktree(top, work) {
+		return "", errors.New("existing shared Antigravity worktree ownership is unverified")
+	}
+	ref, err := worktreeHeadRef(work)
+	if err != nil || ref != branchRef {
+		return "", fmt.Errorf("existing shared Antigravity worktree retained: HEAD points to %q, expected %q", ref, branchRef)
+	}
+	status, err := hardenedGit("-C", work, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored").Output()
+	if err != nil || len(status) != 0 {
+		return "", errors.New("existing shared Antigravity worktree retained: clean source could not be verified")
+	}
+	head, err := teardownGit(work, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", errors.New("existing shared Antigravity worktree retained: HEAD could not be verified")
+	}
+	if branchRef == "" {
+		ahead, err := teardownGit(work, "rev-list", "-n", "1", head, "--not", "--remotes")
+		if err != nil || ahead != "" {
+			return "", errors.New("existing shared Antigravity worktree retained: detached HEAD could not be verified against remote-tracking refs")
+		}
+		return head, nil
+	}
+	branch := strings.TrimPrefix(branchRef, "refs/heads/")
+	originRef := "refs/remotes/origin/" + branch
+	_, boundRepo := hostEnvironmentForCheckout(project, host, top, explicit)
+	if boundRepo == nil && len(project.Repos) > 0 {
+		return "", fmt.Errorf("existing shared Antigravity worktree retained: cannot compare %s with %s: checkout does not match a configured repository", branchRef, originRef)
+	}
+	if err := fetchOriginBranch(top, project, boundRepo, branch); err != nil {
+		return "", fmt.Errorf("existing shared Antigravity worktree retained: cannot compare %s with %s: %w", branchRef, originRef, err)
+	}
+	published, err := teardownGit(top, "rev-parse", "--verify", originRef+"^{commit}")
+	if err != nil || hardenedGit("--no-replace-objects", "-C", work, "merge-base", "--is-ancestor", head, published).Run() != nil {
+		return "", fmt.Errorf("existing shared Antigravity worktree retained: %s at %s is not verified as an ancestor of %s at %q", branchRef, head, originRef, published)
+	}
+	return head, nil
+}
+
 func makePrivateWorktree(top, work, base, branchRef string, existing bool) error {
 	dir, err := canon(filepath.Dir(work))
 	if err != nil {
 		return err
 	}
 	work = filepath.Join(dir, filepath.Base(work))
-	if existing {
-		// Transfer only a clean, published shared worktree. Scan ignored
-		// files too so migration never drops local material.
-		if !ownsTeardownWorktree(top, work) {
-			return errors.New("existing shared Antigravity worktree ownership is unverified")
-		}
-		ref, refErr := worktreeHeadRef(work)
-		status, statusErr := hardenedGit("-C", work, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored").Output()
-		ahead, aheadErr := teardownGit(work, "rev-list", "-n", "1", "HEAD", "--not", "--remotes")
-		if refErr != nil || ref != branchRef ||
-			statusErr != nil || len(status) != 0 || aheadErr != nil || ahead != "" {
-			return errors.New("existing shared Antigravity worktree retained: clean, published source could not be verified")
-		}
-		base, err = teardownGit(work, "rev-parse", "--verify", "HEAD^{commit}")
-		if err != nil {
-			return errors.New("existing shared Antigravity worktree head could not be verified")
-		}
-	}
 	head, err := teardownGit(top, "rev-parse", "--verify", "--end-of-options", base+"^{commit}")
 	if err != nil {
 		return errors.New("private Git worktree base could not be resolved")

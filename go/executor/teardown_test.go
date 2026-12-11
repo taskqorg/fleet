@@ -63,10 +63,40 @@ func TestPrivateAntigravityWorktreeLifecycle(t *testing.T) {
 		t.Fatal("unpushed legacy checkout was eligible for migration")
 	}
 	branch := "fleet/" + session
-	git("-C", w, "-c", "protocol.file.allow=always", "push", "-q", "origin", branch)
+	branchRef, trackingRef := "refs/heads/"+branch, "refs/remotes/origin/"+branch
+	base := git("-C", w, "rev-parse", "HEAD^")
+	published := git("-C", w, "rev-parse", "HEAD")
+	git("-C", remote, "update-ref", branchRef, base)
+	git("-C", top, "update-ref", trackingRef, published)
+	if _, _, err := prepare(true); err == nil || !strings.Contains(err.Error(), branchRef) ||
+		!strings.Contains(err.Error(), trackingRef) || !exists(local) {
+		t.Fatal("behind published branch did not retain the worktree with both refs", err)
+	}
+
+	// Publish the execution pack from a separate repository, as the managed
+	// publisher does. A push here cannot update the source's origin ref.
+	publisher := t.TempDir()
+	sourcePack, err := createPublishingPack(forgeContext{Workdir: w, Branch: branch}, published, publisher)
+	if err != nil {
+		t.Fatal("shared worktree publication pack", err)
+	}
+	defer sourcePack.Close()
+	git("init", "--bare", "-q", publisher)
+	index := hardenedGit("-C", publisher, "index-pack", "--strict", "--stdin")
+	index.Stdin = sourcePack
+	if out, err := index.CombinedOutput(); err != nil {
+		t.Fatal("publisher pack import", err, string(out))
+	}
+	git("-C", publisher, "-c", "protocol.file.allow=always", "push", "-q", "--", remote, published+":"+branchRef)
+	if got := git("-C", top, "rev-parse", trackingRef); got != base {
+		t.Fatal("publication updated the source tracking ref", got)
+	}
 	w, created, err = prepare(true)
 	if err != nil || !created || !exists(local) {
 		t.Fatal("published legacy workspace did not migrate", created, err)
+	}
+	if got := git("-C", w, "rev-parse", "HEAD"); got != published {
+		t.Fatal("migration changed the published worktree head", got)
 	}
 	cmd := &exec.Cmd{}
 	if err := addAntigravityGitWorkspace(cmd, w); err != nil {
@@ -509,7 +539,7 @@ func TestWorktreeRepoPathPrefersLabelledPrimaryRepo(t *testing.T) {
 	}
 
 	// fetchOriginBranch refuses a checkout whose origin points to a different repository.
-	if err := fetchOriginBranch(top, project, "main"); err == nil || !strings.Contains(err.Error(), "does not match requested repository") {
+	if err := fetchOriginBranch(top, project, gitRepo(project, nil), "main"); err == nil || !strings.Contains(err.Error(), "does not match requested repository") {
 		t.Fatalf("fetchOriginBranch wrong origin err = %v, want mismatch error", err)
 	}
 	// A custom checkout directory not listed in environments still resolves its repository via git origin.

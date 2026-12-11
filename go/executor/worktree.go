@@ -285,29 +285,29 @@ func gitFetch(top string, project contract.ProjectContext, boundRepo *contract.P
 	return c.Run() == nil
 }
 
-// fetchOriginBranch verifies the checkout's origin matches the primary repo (when configured)
+// fetchOriginBranch verifies the checkout's origin against the supplied repository
 // and fetches one exact remote branch head into refs/remotes/origin/<branch>, failing if absent.
-func fetchOriginBranch(top string, project contract.ProjectContext, branch string) error {
-	primary := gitRepo(project, nil)
-	if primary != nil && str0(primary.Remote) != "" {
-		if want, ok := contract.ParseRepoRemote(*primary.Remote, str0(primary.Forge), str0(primary.Host)); ok {
-			out, err := hardenedGit("-C", top, "remote", "get-url", "origin").Output()
-			if err != nil {
-				return errors.New("could not read checkout origin remote")
-			}
-			originURL := strings.TrimSpace(string(out))
-			got, ok2 := contract.ParseRepoRemote(originURL, str0(primary.Forge), str0(primary.Host))
-			if !ok2 || got.Provider != want.Provider || !strings.EqualFold(got.Host, want.Host) || !strings.EqualFold(got.Slug, want.Slug) {
-				return errors.New("checkout origin does not match requested repository " + want.Provider + ":" + want.Host + "/" + want.Slug)
-			}
+func fetchOriginBranch(top string, project contract.ProjectContext, repo *contract.ProjectRepo, branch string) error {
+	if repo != nil && str0(repo.Remote) != "" {
+		want, ok := contract.ParseRepoRemote(*repo.Remote, str0(repo.Forge), str0(repo.Host))
+		if !ok {
+			return errors.New("requested repository remote could not be verified")
+		}
+		out, err := hardenedGit("-C", top, "remote", "get-url", "origin").Output()
+		if err != nil {
+			return errors.New("could not read checkout origin remote")
+		}
+		got, ok := contract.ParseRepoRemote(strings.TrimSpace(string(out)), str0(repo.Forge), str0(repo.Host))
+		if !ok || got.Provider != want.Provider || !strings.EqualFold(got.Host, want.Host) || !strings.EqualFold(got.Slug, want.Slug) {
+			return errors.New("checkout origin does not match requested repository " + want.Provider + ":" + want.Host + "/" + want.Slug)
 		}
 	}
-	access, err := gitEnv(project, primary, connectionsDir())
+	access, err := gitEnv(project, repo, connectionsDir())
 	if err != nil {
 		return err
 	}
 	refspec := "+refs/heads/" + branch + ":refs/remotes/origin/" + branch
-	c := cleanCmd("git", "-c", "core.hooksPath=/dev/null", "-C", top, "fetch", "--quiet", "--no-tags", "origin", refspec)
+	c := cleanCmd("git", "-C", top, "fetch", "--quiet", "--no-tags", "--recurse-submodules=no", "--refmap=", "origin", refspec)
 	gitApply(c, access)
 	if c.Run() != nil {
 		return errors.New("git fetch failed for origin/" + branch)
@@ -499,7 +499,7 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 			baseRef := *wt.BaseRef
 			if wt.StartFromOrigin != nil && *wt.StartFromOrigin && strings.HasPrefix(baseRef, "origin/") {
 				branch := strings.TrimPrefix(baseRef, "origin/")
-				if err = fetchOriginBranch(top, project, branch); err != nil {
+				if err = fetchOriginBranch(top, project, gitRepo(project, nil), branch); err != nil {
 					return
 				}
 				baseRef = "refs/remotes/origin/" + branch
@@ -517,6 +517,12 @@ func worktree(dir, session, repo string, hasRepo bool, roots, forbidden []string
 		args = append(args, base)
 	}
 	if private {
+		if existing {
+			base, err = sharedWorktreeHead(top, w, branchRef, project, host, explicit)
+			if err != nil {
+				return
+			}
+		}
 		err = makePrivateWorktree(top, w, base, branchRef, existing)
 	} else {
 		c := hardenedGit(args...)
