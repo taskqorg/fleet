@@ -159,6 +159,9 @@ ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=now(),
  step=excluded.step, directed_by=excluded.directed_by, created_at=excluded.created_at, revoked_at=excluded.revoked_at,
  director_access_revoked_at=excluded.director_access_revoked_at, project_id=excluded.project_id;
 
+-- name: RunTokenUpdatePayload :exec
+UPDATE run_token SET payload = @payload, updated_at = now() WHERE id = @id;
+
 -- name: AccessLastCalls :many
 -- Each source can use its connection/start index. Compare only the latest candidate from each source.
 SELECT c.name::text AS connection,

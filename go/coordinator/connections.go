@@ -416,6 +416,26 @@ func runTokensAll(q *Request) ([]runToken, error) {
 	return out, nil
 }
 
+func runTokenPayloadBytes(t runToken) []byte {
+	return jsonBytes(runTokenPayload{
+		ExperimentID:  t.ExperimentID,
+		Connections:   t.Connections,
+		FileDownloads: t.FileDownloads,
+		SystemActor:   t.SystemActor,
+		Calls:         t.Calls,
+	})
+}
+
+func runTokenUpdatePayload(q *Request, t runToken) error {
+	if t.ID == "" {
+		return fmt.Errorf("run-token record without an id")
+	}
+	return q.db().RunTokenUpdatePayload(q.ctx(), db.RunTokenUpdatePayloadParams{
+		ID:      t.ID,
+		Payload: runTokenPayloadBytes(t),
+	})
+}
+
 func runTokenPut(q *Request, t runToken) error {
 	if t.ID == "" {
 		return fmt.Errorf("run-token record without an id")
@@ -423,13 +443,6 @@ func runTokenPut(q *Request, t runToken) error {
 	var step *bool
 	if t.Step {
 		step = ptr(true)
-	}
-	p := runTokenPayload{
-		ExperimentID:  t.ExperimentID,
-		Connections:   t.Connections,
-		FileDownloads: t.FileDownloads,
-		SystemActor:   t.SystemActor,
-		Calls:         t.Calls,
 	}
 	return q.db().RunTokenPut(q.ctx(), db.RunTokenPutParams{
 		ID:                      t.ID,
@@ -443,7 +456,7 @@ func runTokenPut(q *Request, t runToken) error {
 		RevokedAt:               rawMs(t.RevokedAt),
 		DirectorAccessRevokedAt: rawMs(t.DirectorAccessRevokedAt),
 		ProjectID:               t.ProjectID,
-		Payload:                 jsonBytes(p),
+		Payload:                 runTokenPayloadBytes(t),
 	})
 }
 

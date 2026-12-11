@@ -839,6 +839,20 @@ func (q *Queries) RunTokenPut(ctx context.Context, arg RunTokenPutParams) error 
 	return err
 }
 
+const runTokenUpdatePayload = `-- name: RunTokenUpdatePayload :exec
+UPDATE run_token SET payload = $1, updated_at = now() WHERE id = $2
+`
+
+type RunTokenUpdatePayloadParams struct {
+	Payload []byte
+	ID      string
+}
+
+func (q *Queries) RunTokenUpdatePayload(ctx context.Context, arg RunTokenUpdatePayloadParams) error {
+	_, err := q.db.Exec(ctx, runTokenUpdatePayload, arg.Payload, arg.ID)
+	return err
+}
+
 const runTokens = `-- name: RunTokens :many
 SELECT id, sha256, execution_id, pipeline_run_id, personal, step, directed_by, created_at, revoked_at, director_access_revoked_at, project_id, payload, seq, updated_at, tombstoned_at FROM run_token ORDER BY seq
 `
