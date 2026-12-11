@@ -793,14 +793,14 @@ func (e *executor) reconcileProcesses() (int, time.Duration, error) {
 	for _, x := range launches {
 		rows, err := e.db.Query("SELECT pid,identity FROM owned WHERE execution=?", x.execution)
 		if err != nil {
-			return launchCount, 0, err
+			return launchCount, time.Since(cleanupStart), err
 		}
 		for rows.Next() {
 			var pid int
 			var ident string
 			if err := rows.Scan(&pid, &ident); err != nil {
 				rows.Close()
-				return launchCount, 0, err
+				return launchCount, time.Since(cleanupStart), err
 			}
 			x.l.owned[pid] = ident
 		}
@@ -860,7 +860,7 @@ func (e *executor) reconcileProcesses() (int, time.Duration, error) {
 		if b, ok := e.commandBody(x.command, true); ok {
 			if err := e.event(commandOf(b), uint64(nowMs()), contract.FleetEventTypeProcessReconciled, contract.ProcessReconciled{OwnedProcesses: int64(len(x.l.owned)), Survived: x.survived,
 				LaunchWindowUnresolved: len(x.l.owned) == 0, Resolved: resolved}); err != nil {
-				return launchCount, 0, err
+				return launchCount, time.Since(cleanupStart), err
 			}
 		}
 		if !resolved {
@@ -871,7 +871,7 @@ func (e *executor) reconcileProcesses() (int, time.Duration, error) {
 			// Preserve staging when there is no confirmed exit. The
 			// separate command flag lets ordinary process cleanup proceed.
 			if err := e.holdScriptStaging(x.command, true); err != nil {
-				return launchCount, 0, err
+				return launchCount, time.Since(cleanupStart), err
 			}
 		}
 		if err := e.release(x.execution); err != nil {

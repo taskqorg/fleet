@@ -1251,7 +1251,16 @@ func reverify(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow,
 			storeAnswered = true
 			refreshStoreObserved(ctx, a, s)
 			if size < 0 {
-				present, perr := promotedSize(t, x, s)
+				var present bool
+				var perr error
+				if s.State == "unreachable" {
+					pctx, cancel := context.WithTimeout(ctx, storeProbeTimeout)
+					n, herr := t.headContext(pctx, s.Bucket, keyOf(x))
+					cancel()
+					present, perr = herr == nil && n >= 0 && n == x.Size, herr
+				} else {
+					present, perr = promotedSize(t, x, s)
+				}
 				if perr == nil {
 					next = "missing"
 					if present {
@@ -1284,7 +1293,7 @@ func reverify(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow,
 		}
 		switch next {
 		case "missing":
-			if s.State == "unreachable" {
+			if !storeAnswered && s.State == "unreachable" {
 				current, err := storeGet(tctx, a, s.ID)
 				if err != nil || current.State != "unreachable" {
 					return err
@@ -1610,16 +1619,17 @@ func storeProbeFailed(storeID string, now time.Time) {
 	storeProbeState[storeID] = e
 }
 
-// probeStoreObject checks one store with a bounded HEAD, per-store backoff and singleflight coalescing.
+// probeStoreObject checks one store/object with a bounded HEAD, per-store backoff and per-(store,key) singleflight.
 // Caller cancellation never records a store failure against other readers.
 func probeStoreObject(ctx context.Context, a *App, s *StoreRow, key string) (bool, error) {
+	flightKey := s.ID + "\x00" + key
 	for {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
 		now := time.Now()
 		storeProbeMu.Lock()
-		if f, active := storeProbeFlights[s.ID]; active {
+		if f, active := storeProbeFlights[flightKey]; active {
 			storeProbeMu.Unlock()
 			select {
 			case <-f.done:
@@ -1636,7 +1646,7 @@ func probeStoreObject(ctx context.Context, a *App, s *StoreRow, key string) (boo
 			return false, nil
 		}
 		f := &storeProbeFlight{done: make(chan struct{})}
-		storeProbeFlights[s.ID] = f
+		storeProbeFlights[flightKey] = f
 		storeProbeMu.Unlock()
 
 		var ok, canceled bool
@@ -1661,7 +1671,7 @@ func probeStoreObject(ctx context.Context, a *App, s *StoreRow, key string) (boo
 		storeProbeMu.Lock()
 		f.ok = ok
 		f.canceled = canceled
-		delete(storeProbeFlights, s.ID)
+		delete(storeProbeFlights, flightKey)
 		close(f.done)
 		storeProbeMu.Unlock()
 
@@ -1747,9 +1757,12 @@ func source(ctx context.Context, a *App, x *Artifact, hostID string) (*StoreRow,
 		return nil, err
 	}
 	key := keyOf(x)
-	// Fast path: one reachable store, no fallback candidates, not in backoff.
-	if len(reachable) == 1 && len(unreachable) == 0 && storeProbeAllowed(reachable[0].ID, time.Now()) {
-		return reachable[0], nil
+	// Fast path: one reachable store with no fallback candidates, or a host's own reachable loopback store
+	// (the host reads it directly over loopback even if the coordinator's tunnel is unavailable).
+	if len(reachable) > 0 && storeProbeAllowed(reachable[0].ID, time.Now()) {
+		if (len(reachable) == 1 && len(unreachable) == 0) || (hostID != "" && reachable[0].HostID == hostID && reachable[0].LocalEndpoint != nil) {
+			return reachable[0], nil
+		}
 	}
 	for _, s := range reachable {
 		ok, err := probeStoreObject(ctx, a, s, key)
@@ -1833,6 +1846,11 @@ func artifactRead(ctx context.Context, a *App, id string, rng []int64) (*Artifac
 			refreshStoreObserved(ctx, a, s)
 			return r, nil
 		}
+		recordReadFailure := func(storeID string, err error) {
+			if !isMissingKey(err) {
+				storeProbeFailed(storeID, time.Now())
+			}
+		}
 		if first != nil {
 			if r, err := tryRead(first); err == nil {
 				return r, nil
@@ -1840,7 +1858,7 @@ func artifactRead(ctx context.Context, a *App, id string, rng []int64) (*Artifac
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
-				storeProbeFailed(first.ID, time.Now())
+				recordReadFailure(first.ID, err)
 				lastErr = err
 			}
 		}
@@ -1854,7 +1872,7 @@ func artifactRead(ctx context.Context, a *App, id string, rng []int64) (*Artifac
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
-				storeProbeFailed(s.ID, time.Now())
+				recordReadFailure(s.ID, err)
 				lastErr = err
 			}
 		}
@@ -1875,7 +1893,7 @@ func artifactRead(ctx context.Context, a *App, id string, rng []int64) (*Artifac
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
-				storeProbeFailed(s.ID, time.Now())
+				recordReadFailure(s.ID, err)
 				lastErr = err
 			}
 		}

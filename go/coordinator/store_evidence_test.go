@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,10 +25,23 @@ func TestArtifactGetReadsUnreachableStoreByEvidence(t *testing.T) {
 	const payload = "hello from garage"
 	var headCalls atomic.Int32
 	var failS3 atomic.Bool
+	var hookMu sync.Mutex
+	var headStarted chan struct{}
+	var headRelease chan struct{}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "HEAD" {
 			headCalls.Add(1)
+			hookMu.Lock()
+			started, release := headStarted, headRelease
+			hookMu.Unlock()
+			if started != nil {
+				select {
+				case started <- struct{}{}:
+				default:
+				}
+				<-release
+			}
 		}
 		if failS3.Load() {
 			w.WriteHeader(503)
@@ -127,19 +141,34 @@ func TestArtifactGetReadsUnreachableStoreByEvidence(t *testing.T) {
 		t.Fatalf("expected backoff to skip second probe, got %d extra HEADs", headCalls.Load()-afterFirst)
 	}
 
-	// 4. Caller cancellation during probe must not poison backoff for other readers.
+	// 4. In-flight caller cancellation during probe must not poison backoff for other readers.
 	failS3.Store(false)
 	storeProbeSucceeded("s-evidence")
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	hookMu.Lock()
+	headStarted, headRelease = started, release
+	hookMu.Unlock()
 	canceledCtx, cancel := context.WithCancel(e.ctx)
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := artifactBytes(canceledCtx, e.app, "a-evidence", 1024)
+		errCh <- err
+	}()
+	<-started
 	cancel()
-	if _, err := artifactBytes(canceledCtx, e.app, "a-evidence", 1024); err == nil {
-		t.Fatal("expected error for canceled caller")
+	close(release)
+	if err := <-errCh; err == nil {
+		t.Fatal("expected error for in-flight canceled caller")
 	}
+	hookMu.Lock()
+	headStarted, headRelease = nil, nil
+	hookMu.Unlock()
 	if !storeProbeAllowed("s-evidence", time.Now()) {
-		t.Fatal("canceled caller poisoned store backoff")
+		t.Fatal("in-flight canceled caller poisoned store backoff")
 	}
 	if got2, err := artifactBytes(e.ctx, e.app, "a-evidence", 1024); err != nil || string(got2) != payload {
-		t.Fatalf("read after canceled caller = %q, %v", string(got2), err)
+		t.Fatalf("read after in-flight canceled caller = %q, %v", string(got2), err)
 	}
 
 	// 5. Stale reachable store failing GET falls back to healthy store marked unreachable.
