@@ -16,6 +16,7 @@ job=postgres-backup
 if [[ $mode == prove ]]; then job=postgres-restore; fi
 detail=setup
 tmp=
+receipt_failed=0
 finish() {
     local status=$?
     trap - EXIT
@@ -23,6 +24,7 @@ finish() {
     if ((status == 0)); then report ok "$detail" || status=1
     else report failed "$detail" || true
     fi
+    if ((receipt_failed)); then status=1; fi
     exit "$status"
 }
 trap finish EXIT
@@ -66,7 +68,7 @@ else
     ' _ "$archive"
     detail="archive=daily/$name $proof"
 fi
-report ok "$detail"
+report ok "$detail" || receipt_failed=1
 printf '%s %s\n' "$job" "$detail"
 
 # Keep the newest dump and one predecessor. Prefer a verified predecessor

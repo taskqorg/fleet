@@ -97,17 +97,17 @@ func TestNightlyRetentionWhenRestoresFail(t *testing.T) {
 		t.Fatal(err)
 	}
 	write("backup/daily/fleet-20261210.dump.verified", archiveIdentity(info))
-	run := func(root, mode, day string) ([]byte, error) {
+	run := func(root, spool, mode, day string) ([]byte, error) {
 		cmd := exec.Command("bash", "-c", backupPostgresScript, "postgres-backup", root, "exit 5", mode,
 			fleetBackupScript, filepath.Join(dir, "lock"), spool)
 		cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "FIXTURE_DAY="+day)
 		return cmd.CombinedOutput()
 	}
 	for _, day := range []string{"20261211", "20261212", "20261213"} {
-		if out, err := run(root, "dump", day); err != nil {
+		if out, err := run(root, spool, "dump", day); err != nil {
 			t.Fatalf("nightly dump: %v\n%s", err, out)
 		}
-		if out, err := run(root, "prove", day); err == nil {
+		if out, err := run(root, spool, "prove", day); err == nil {
 			t.Fatalf("invalid dump passed: %s", out)
 		}
 	}
@@ -118,7 +118,7 @@ func TestNightlyRetentionWhenRestoresFail(t *testing.T) {
 	}
 	// A path that cannot hold a directory simulates an unavailable backup volume.
 	write("unavailable", "not a directory")
-	if out, err := run(filepath.Join(dir, "unavailable"), "dump", "20261214"); err == nil {
+	if out, err := run(filepath.Join(dir, "unavailable"), spool, "dump", "20261214"); err == nil {
 		t.Fatalf("unavailable backup volume accepted: %s", out)
 	}
 	receipts, err := filepath.Glob(filepath.Join(spool, "*.receipt"))
@@ -129,4 +129,16 @@ func TestNightlyRetentionWhenRestoresFail(t *testing.T) {
 	if err != nil || string(last) != "postgres-backup\tfailed\tsetup\n" {
 		t.Fatalf("unavailable backup volume receipt: %q, %v", last, err)
 	}
+	// A completed dump must still rotate older copies when receipt writes fail.
+	write("backup/weekly/fleet-20261206.dump", "weekly")
+	if out, err := run(root, filepath.Join(dir, "unavailable"), "dump", "20261214"); err == nil ||
+		!strings.Contains(string(out), "postgres-retention pruned_allocated_bytes=") {
+		t.Fatalf("receipt failure interrupted retention or went unreported: %v\n%s", err, out)
+	}
+	dumps, err = filepath.Glob(filepath.Join(root, "daily/*.dump"))
+	if err != nil || len(dumps) != 2 || dumps[0] != good || filepath.Base(dumps[1]) != "fleet-20261214.dump" ||
+		exists(filepath.Join(root, "weekly/fleet-20261206.dump")) {
+		t.Fatalf("receipt failure prevented rotation: %v, %v", dumps, err)
+	}
+
 }

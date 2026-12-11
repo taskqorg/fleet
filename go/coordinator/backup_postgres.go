@@ -9,6 +9,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -37,7 +38,8 @@ func init() {
 			freshnessErr := a.store.Write(ctx, nil, []string{"problems:postgres-backup"}, func(q *Request) error {
 				return problemsSync(q, "postgres-backup", problems)
 			})
-			return errors.Join(freshnessErr, a.importBackupReceipts(ctx, fmt.Sprintf("/run/user/%d/fleet-backup-receipts", os.Getuid())))
+			return errors.Join(freshnessErr, a.importBackupReceipts(ctx, filepath.Join(account.HomeDir, "data", "backup-receipts"),
+				fmt.Sprintf("/run/user/%d/fleet-backup-receipts", os.Getuid())))
 		})
 	})
 }
@@ -87,28 +89,41 @@ func latestPostgresDump(dir string) (time.Time, error) {
 
 var backupReceiptName = regexp.MustCompile(`^([0-9]+)-[A-Za-z0-9]{8}\.receipt$`)
 
-func (a *App) importBackupReceipts(ctx context.Context, dir string) error {
-	root, err := os.OpenRoot(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil // a previous updater or the first run has not created the spool
+func (a *App) importBackupReceipts(ctx context.Context, dirs ...string) error {
+	type receipt struct {
+		root         *os.Root
+		name, micros string
 	}
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	entries, err := fs.ReadDir(root.FS(), ".")
-	if err != nil {
-		return err
-	}
+	var receipts []receipt
 	var errs []error
-	for _, entry := range entries {
-		name := entry.Name()
-		match := backupReceiptName.FindStringSubmatch(name)
-		if match == nil || !entry.Type().IsRegular() {
+	for _, dir := range dirs {
+		root, err := os.OpenRoot(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // a previous updater or the first run has not created the spool
+		}
+		if err != nil {
+			errs = append(errs, err)
 			continue
 		}
-		if err := a.importBackupReceipt(ctx, root, name, match[1]); err != nil {
-			errs = append(errs, fmt.Errorf("backup receipt %s: %w", name, err))
+		defer root.Close()
+		entries, err := fs.ReadDir(root.FS(), ".")
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			match := backupReceiptName.FindStringSubmatch(name)
+			if match != nil && entry.Type().IsRegular() {
+				receipts = append(receipts, receipt{root, name, match[1]})
+			}
+		}
+	}
+	// Preserve report order across the durable spool and the runtime fallback.
+	sort.Slice(receipts, func(i, j int) bool { return receipts[i].name < receipts[j].name })
+	for _, r := range receipts {
+		if err := a.importBackupReceipt(ctx, r.root, r.name, r.micros); err != nil {
+			errs = append(errs, fmt.Errorf("backup receipt %s: %w", r.name, err))
 		}
 	}
 	return errors.Join(errs...)

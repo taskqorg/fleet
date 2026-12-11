@@ -164,3 +164,46 @@ func TestFleetBackupRejectsEmptyRestore(t *testing.T) {
 		t.Fatalf("expected proof and backup failure receipts: %v %v", receipts, err)
 	}
 }
+
+// A coordinator outage can outlast the runtime directory. Keep the receipt on disk
+// when writable, and keep reporting on the runtime filesystem during disk failure.
+func TestBackupReceiptUsesDurableSpoolWithFallback(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the PDS18 backup uses GNU filesystem tools")
+	}
+	dir := t.TempDir()
+	fallback := filepath.Join(dir, "runtime", "receipts")
+	home := filepath.Join(dir, "home")
+	send := func(home string) {
+		t.Helper()
+		cmd := exec.Command("bash", "-c", fleetBackupScript, "fleet-backup", "--receipt", "",
+			"postgres-restore", "failed", "restore archive=fixture", fallback)
+		cmd.Env = append(os.Environ(), "HOME="+home)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("receipt write: %v\n%s", err, out)
+		}
+	}
+	verify := func(dir string) {
+		t.Helper()
+		matches, err := filepath.Glob(filepath.Join(dir, "*.receipt"))
+		if err != nil || len(matches) != 1 {
+			t.Fatalf("receipt in %s: %v, %v", dir, matches, err)
+		}
+		data, err := os.ReadFile(matches[0])
+		if err != nil || string(data) != "postgres-restore\tfailed\trestore archive=fixture\n" {
+			t.Fatalf("unexpected receipt: %q, %v", data, err)
+		}
+	}
+	send(home)
+	verify(filepath.Join(home, "data", "backup-receipts"))
+	if _, err := os.Stat(fallback); !os.IsNotExist(err) {
+		t.Fatalf("durable write should leave the volatile fallback unused: %v", err)
+	}
+	unavailable := filepath.Join(dir, "unavailable")
+	if err := os.WriteFile(unavailable, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	send(unavailable)
+	verify(fallback)
+	verify(filepath.Join(home, "data", "backup-receipts"))
+}

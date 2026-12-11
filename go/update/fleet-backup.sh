@@ -4,16 +4,29 @@ set -euo pipefail
 umask 077
 export LC_ALL=C
 # Reports contain only job-owned fields. Raw command output stays in the host journal.
-backup_receipt() (
+write_backup_receipt() (
     set -e
     umask 077
-    local dir=${1:-/run/user/$(id -u)/fleet-backup-receipts} job=$2 status=$3 detail=$4 tmp
+    local dir=$1 job=$2 status=$3 detail=$4 tmp
     mkdir -p -- "$dir" || return
     tmp=$(mktemp -- "$dir/.receipt.XXXXXXXX") || return
     trap 'rm -f -- "$tmp"' EXIT
     printf '%s\t%s\t%s\n' "$job" "$status" "$detail" > "$tmp" || return
-    mv -T -- "$tmp" "$dir/${EPOCHREALTIME/./}-${tmp##*.}.receipt"
+    sync -- "$tmp" || return
+    mv -T -- "$tmp" "$dir/${EPOCHREALTIME/./}-${tmp##*.}.receipt" || return
+    sync -- "$dir" "${dir%/*}"
 )
+
+backup_receipt() {
+    if [[ -n $1 ]]; then
+        write_backup_receipt "$1" "$2" "$3" "$4"
+        return
+    fi
+    # Keep receipts across reboots. The separate runtime filesystem remains
+    # writable when host storage is full or read-only.
+    write_backup_receipt "$HOME/data/backup-receipts" "$2" "$3" "$4" ||
+        write_backup_receipt "${5:-/run/user/$(id -u)/fleet-backup-receipts}" "$2" "$3" "$4"
+}
 
 # The updater invokes the same writer as fleet for its PostgreSQL jobs.
 if [[ ${1:-} == --receipt ]]; then
