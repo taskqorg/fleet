@@ -129,7 +129,7 @@ func retainDeliveredResult(q *Request, taskID, executionID, summary, askedBy str
 			return err
 		}
 		_, err := unscoped(q, func() (struct{}, error) { return struct{}{}, wakeBlocker(q, taskID) })
-		return errors.Join(err, closeTaskRecoveryKind(q, taskID, "stalled"))
+		return errors.Join(err, closeTaskRecoveryKind(q, taskID, recoveryExhaustedStall))
 	}
 	return nil
 }
