@@ -27,6 +27,7 @@ type runHealth struct {
 type runHealthDraft struct {
 	Path   string `json:"path"`
 	Branch string `json:"branch"`
+	Cwd    string `json:"cwd"`
 }
 
 func readRunHealth(raw json.RawMessage) runHealth {
@@ -120,12 +121,12 @@ func draftGitChain(commands []string, target string) bool {
 	return true
 }
 
-func (h *runHealth) shellCommitClaim(e db.Execution, b gapBlock) bool {
+func (h *runHealth) shellCommitClaim(e db.Execution, b gapBlock, cwd string) bool {
 	input, output := outputText(b.Input), outputText(b.Output)
 	commit := b.State == "completed" && gitCommitCommand.MatchString(input) && gitCommitReport.MatchString(output)
 	previous := h.Draft
 	h.Draft = nil
-	if deref(e.ProjectID) != "fleet" || deref(e.Harness) != "codex" || b.State != "completed" {
+	if deref(e.ProjectID) != "fleet" || deref(e.Harness) != "codex" || b.State != "completed" || !path.IsAbs(cwd) {
 		return commit
 	}
 	if script, ok := strings.CutPrefix(input, "/bin/bash -lc "); ok && len(script) >= 2 &&
@@ -133,7 +134,7 @@ func (h *runHealth) shellCommitClaim(e db.Execution, b gapBlock) bool {
 		input = script[1 : len(script)-1]
 	}
 	commands := strings.Split(input, " && ")
-	if previous != nil && draftGitChain(commands, previous.Path) {
+	if previous != nil && previous.Cwd == cwd && draftGitChain(commands, previous.Path) {
 		if !commit {
 			h.Draft = previous
 			return false
@@ -152,7 +153,7 @@ func (h *runHealth) shellCommitClaim(e db.Execution, b gapBlock) bool {
 	managed, _ := jsonAs[bool](dispatch["branch"])
 	if session != "" && managed && dispatch.text("workingDirectory") == "" &&
 		!strings.HasSuffix(add[1], "/"+contract.WorkspaceSession(session, dispatch.text("workspaceKey"))) {
-		h.Draft = &runHealthDraft{Path: add[2], Branch: add[1]}
+		h.Draft = &runHealthDraft{Path: add[2], Branch: add[1], Cwd: cwd}
 	}
 	return commit
 }
@@ -170,7 +171,7 @@ func (h *runHealth) workClaims(e db.Execution, data rawObject) (edit, commit boo
 		case "Edit", "MultiEdit", "Write", "apply_patch", "write_to_file", "replace_file_content", "multi_replace_file_content":
 			edit = edit || b.State == "completed"
 		case "commandExecution", "command_execution", "Bash", "bash", "shell", "run_shell_command", "exec_command", "local_shell":
-			claim := h.shellCommitClaim(e, b)
+			claim := h.shellCommitClaim(e, b, data.object("item").text("cwd"))
 			commit = commit || claim
 		}
 	}

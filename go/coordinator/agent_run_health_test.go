@@ -20,6 +20,7 @@ func TestRunWorkPublicationContinuation(t *testing.T) {
 	const session = "3f0e212e-ea99-496d-a326-42e07a51570f"
 	const head = "4afc336fb4d0d6649febfab78c0364bf90651dd2"
 	const digest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	const workspace = "/sessions/" + session + "/worktree"
 	const create = `/bin/bash -lc 'git worktree add -b draft/t-flt-834-s0 .egm/t-flt-834-s0 origin/main && git -C .egm/t-flt-834-s0 status -sb'`
 	const created = "Preparing worktree (new branch 'draft/t-flt-834-s0')\nbranch 'draft/t-flt-834-s0' set up to track 'origin/main'.\nHEAD is now at d5241392e Merge pull request #1923 from taskqorg/fleet/3f0e212e-ea99-496d-a326-42e07a51570f\n## draft/t-flt-834-s0...origin/main\n"
 	const inspect = `/bin/bash -lc 'git -C .egm/t-flt-834-s0 diff --check && git -C .egm/t-flt-834-s0 diff --stat'`
@@ -30,17 +31,20 @@ func TestRunWorkPublicationContinuation(t *testing.T) {
 		name, command, output string
 		want                  string
 		draftCreated          bool
+		cwd                   string
 	}{
-		{"retained publication continuation", draft, report, "", true},
-		{"required commit", "git commit -m change", managed, "commit", true},
-		{"managed branch from working-paper directory", draft, managed, "commit", true},
-		{"mixed commit commands", "git -C .egm/t-flt-834-s0 commit -m 'docs' && git commit -m change", report, "commit", true},
-		{"mixed commit reports", draft, report + managed, "commit", true},
-		{"unknown destination", "git -C ${draft} commit -m change", report, "commit", true},
-		{"path escapes working-paper directory", "git -C .egm/../src commit -m change", report, "commit", true},
-		{"missing linked-worktree evidence", draft, report, "commit", false},
-		{"ordinary subdirectory and switched branch", "git switch -c recovery && git -C .egm/notes commit -m fix && git switch -", "[recovery 2cb794092] fix", "commit", false},
-		{"second commit with global options", "git -C .egm/t-flt-834-s0 commit -m 'docs' && git -c core.editor=true commit -m fix >/dev/null", report, "commit", true},
+		{"retained publication continuation", draft, report, "", true, workspace},
+		{"required commit", "git commit -m change", managed, "commit", true, workspace},
+		{"managed branch from working-paper directory", draft, managed, "commit", true, workspace},
+		{"mixed commit commands", "git -C .egm/t-flt-834-s0 commit -m 'docs' && git commit -m change", report, "commit", true, workspace},
+		{"mixed commit reports", draft, report + managed, "commit", true, workspace},
+		{"unknown destination", "git -C ${draft} commit -m change", report, "commit", true, workspace},
+		{"path escapes working-paper directory", "git -C .egm/../src commit -m change", report, "commit", true, workspace},
+		{"missing linked-worktree evidence", draft, report, "commit", false, workspace},
+		{"ordinary subdirectory and switched branch", "git switch -c recovery && git -C .egm/notes commit -m fix && git switch -", "[recovery 2cb794092] fix", "commit", false, workspace},
+		{"second commit with global options", "git -C .egm/t-flt-834-s0 commit -m 'docs' && git -c core.editor=true commit -m fix >/dev/null", report, "commit", true, workspace},
+		{"same relative path in different directory", draft, report, "commit", true, "/another/repo"},
+		{"missing working directory", draft, report, "commit", true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := db.Execution{ProjectID: new("fleet"), Harness: new("codex"), SessionID: new(session), Data: json.RawMessage(`{"dispatch":{"branch":true}}`)}
@@ -50,17 +54,20 @@ func TestRunWorkPublicationContinuation(t *testing.T) {
 			turn.Pushed = new(true)
 			var h runHealth
 			h.observe(start, 1000)
-			record := func(command, output string) {
+			record := func(command, output, cwd string) {
 				block := gapBlock{Kind: "tool", Name: "commandExecution", State: "completed", Input: jsonBytes(command), Output: jsonBytes(output)}
-				data := rawObject{"fleetNormalized": jsonBytes(map[string][]gapBlock{"blocks": {block}})}
+				data := rawObject{
+					"fleetNormalized": jsonBytes(map[string][]gapBlock{"blocks": {block}}),
+					"item":            jsonBytes(map[string]string{"cwd": cwd}),
+				}
 				edit, commit := h.workClaims(e, data)
 				h.EditClaim, h.CommitClaim = h.EditClaim || edit, h.CommitClaim || commit
 			}
 			if tc.draftCreated {
-				record(create, created)
-				record(inspect, "")
+				record(create, created, workspace)
+				record(inspect, "", workspace)
 			}
-			record(tc.command, tc.output)
+			record(tc.command, tc.output, tc.cwd)
 			if got := h.observe(turn, 2000); got != tc.want {
 				t.Fatalf("unchanged worktree produced %q, want %q", got, tc.want)
 			}
