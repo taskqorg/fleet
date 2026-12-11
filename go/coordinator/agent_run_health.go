@@ -97,7 +97,7 @@ var gitCommitCommand = regexp.MustCompile(`\bgit(?:[ \t]+-C[ \t]+[^ \t]+)?[ \t]+
 
 var gitCommitReport = regexp.MustCompile(`(?m)^\[[^\r\n\]]+ [0-9a-f]{7,64}\] [^\r\n]+`)
 
-func workClaims(data rawObject) (edit, commit bool) {
+func workClaims(e db.Execution, data rawObject) (edit, commit bool) {
 	var blocks []gapBlock
 	_ = json.Unmarshal(data.object("fleetNormalized")["blocks"], &blocks)
 	for _, b := range blocks {
@@ -105,13 +105,55 @@ func workClaims(data rawObject) (edit, commit bool) {
 			continue
 		}
 		switch b.Name {
-		case "Edit", "MultiEdit", "Write", "apply_patch", "fileChange", "file_change", "write_to_file", "replace_file_content", "multi_replace_file_content":
+		case "fileChange", "file_change":
+			edit = edit || deref(e.ProjectID) != "fleet" || !fleetWorkingPaperChanges(b.Input, deref(e.SessionID))
+		case "Edit", "MultiEdit", "Write", "apply_patch", "write_to_file", "replace_file_content", "multi_replace_file_content":
 			edit = true
 		case "commandExecution", "command_execution", "Bash", "bash", "shell", "run_shell_command", "exec_command", "local_shell":
 			commit = commit || (gitCommitCommand.MatchString(outputText(b.Input)) && gitCommitReport.MatchString(outputText(b.Output)))
 		}
 	}
 	return edit, commit
+}
+
+// Fleet reserves the worktree's .egm directory for ignored working papers.
+// A move can affect the sampled worktree at either endpoint.
+func fleetWorkingPaperChanges(input json.RawMessage, session string) bool {
+	var changes []struct {
+		Path string `json:"path"`
+		Kind struct {
+			Type     string          `json:"type"`
+			MovePath json.RawMessage `json:"move_path"`
+		} `json:"kind"`
+	}
+	if json.Unmarshal(input, &changes) != nil || len(changes) == 0 {
+		return false
+	}
+	workingPaper := func(name string) bool {
+		if path.IsAbs(name) {
+			if session == "" {
+				return false
+			}
+			_, name, _ = strings.Cut(name, "/"+session+"/worktree/")
+		}
+		return strings.HasPrefix(path.Clean(name), ".egm/")
+	}
+	for _, change := range changes {
+		if !workingPaper(change.Path) {
+			return false
+		}
+		switch change.Kind.Type {
+		case "add", "delete":
+		case "update":
+			var destination *string
+			if json.Unmarshal(change.Kind.MovePath, &destination) != nil || destination != nil && !workingPaper(*destination) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func ingestRunHealth(q *Request, e db.Execution, batch []preparedEvent) error {
@@ -153,7 +195,7 @@ func ingestRunHealth(q *Request, e db.Execution, batch []preparedEvent) error {
 			}
 		}
 		if s == nil {
-			edit, commit := workClaims(d)
+			edit, commit := workClaims(e, d)
 			if !edit && !commit {
 				continue
 			}
