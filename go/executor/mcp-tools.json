@@ -880,7 +880,7 @@
   },
   {
     "name": "agent_tool_result",
-    "description": "Look up a pending Fleet call by requestKey from the same command and execution. A settled receipt returns the original operation's outcome, which may be a refusal. While the outcome is pending, check the same key again and do not repeat the operation.",
+    "description": "Look up a pending Fleet call by requestKey in its original turn (same command and execution). A settled receipt returns the original operation's outcome, which may be a refusal. While pending, check the same key in that turn. After the turn ends, use an authorized status read for the affected resource. An inconclusive read leaves the outcome unknown. Do not repeat a mutation with an unknown outcome.",
     "inputSchema": {
       "type": "object",
       "properties": {

@@ -496,6 +496,7 @@ func pendingToolReply(name, key string, lookup bool) M {
 	} else {
 		instruction += " Do not repeat the mutation."
 	}
+	instruction += " The key works only in this turn, under the same command and execution. On a later turn, use an authorized status read for the affected resource if available."
 	return mcpText(M{"status": "pending", "requestKey": key, "instruction": instruction}, &yes)
 }
 

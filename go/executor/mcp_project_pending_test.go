@@ -18,6 +18,7 @@ import (
 func TestAgentToolPendingGuidance(t *testing.T) {
 	const telemetryPending = "Outcome unknown; use agent_tool_result with this requestKey. The original telemetry read is still pending."
 	const telemetryLookup = "Outcome unknown; inspect this request again. The original telemetry read is still pending."
+	const turnScope = " The key works only in this turn, under the same command and execution. On a later turn, use an authorized status read for the affected resource if available."
 	for _, tc := range []struct {
 		name, initial, lookup string
 	}{
@@ -52,8 +53,8 @@ func TestAgentToolPendingGuidance(t *testing.T) {
 					t.Fatalf("Code Mode pending reply: %+v", failure)
 				}
 			}
-			checkPending(pendingToolReply(tc.name, key, false), tc.initial)
-			checkPending(lookup("execution"), tc.lookup)
+			checkPending(pendingToolReply(tc.name, key, false), tc.initial+turnScope)
+			checkPending(lookup("execution"), tc.lookup+turnScope)
 			original := mcpText(M{"original": tc.name}, &no)
 			if _, err := db.Exec("UPDATE delegation_requests SET response=? WHERE id=?", enc(M{"result": original}), key); err != nil {
 				t.Fatal(err)
