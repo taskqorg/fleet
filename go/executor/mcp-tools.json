@@ -503,6 +503,13 @@
           },
           "description": "mysql: database and tables (or [\"*\"]); postgres: the same, plus exclude (tables left out of [\"*\"]); for a postgres write grant on [\"*\"] also readOnly (SELECT only), columns ({table, update, hide}), actorSettings (settings set to the writer's email) and denyFunctions; files: absolute folder paths on the server."
         },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Person group IDs to include in the resource grant audience."
+        },
         "people": {
           "type": "array",
           "items": {

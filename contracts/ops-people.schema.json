@@ -4,7 +4,7 @@
   "operations": {
     "my_access": {"read": true,"errors": [400,403,404,409],"auth": "person","agent": "tool","description": "Read your own effective project membership and resource grants with their access sources.","changes": ["access-grant","definition","api-connection","setting-change"]},
     "project_person_groups_change": {"read": false,"errors": [400,403,404,409],"auth": "owner","agent": "tool","description": "Owner only. Add or remove groups by ID from a project\u2019s scoped membership."},
-    "project_person_groups": {"read": true,"errors": [400,403,404,409],"auth": "owner","agent": "tool","description": "Read group assignments for a project.","changes": ["access-grant","definition","api-connection","setting-change"]},
+    "project_person_groups": {"read": true,"errors": [400,403,404,409],"auth": "owner","agent": "tool","description": "Read group assignments for a project.","changes": ["definition","setting-change"]},
     "person_group_change": {"read": false,"errors": [400,403,404,409],"auth": "owner","agent": "tool","description": "Owner only. Create, rename, delete, addMember or removeMember using a group ID and a roster email."},
     "person_groups": {"read": true,"errors": [400,403,404,409],"auth": "owner","agent": "tool","description": "List person groups, members, assignments and available Humans roster entries.","changes": ["access-grant","definition","api-connection","setting-change"]},
     "agent_connections_list": {"read": true, "errors": [400, 403], "auth": "person", "agent": "tool", "changes": ["activity"], "description": "List outside agent connections (and optionally recent calls) for yourself, or for any person when you have owner or full access."},

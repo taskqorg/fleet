@@ -104,8 +104,9 @@ func TestAccessGrantsScopeEnrollAndChanges(t *testing.T) {
 	if got := strings.Join(kinds, ","); got != want {
 		t.Fatalf("changes %s, want %s", got, want)
 	}
-	if got := contract.Touches("access-grant", "ag-1"); len(got) != 1 || got[0] != "access_grants" {
-		t.Fatalf("an access-grant change touches %v, want access_grants", got)
+	// The same write refreshes the list, effective access and the groups' usage.
+	if got := strings.Join(contract.Touches("access-grant", "ag-1"), ","); got != "access_grants,my_access,person_groups" {
+		t.Fatalf("an access-grant change touches %s, want access_grants,my_access,person_groups", got)
 	}
 }
 
