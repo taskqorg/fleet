@@ -766,7 +766,7 @@ func TestRecoveryEligibleControlsNo409AndTelemetryPostgres(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(problemText, "Eligible controls: none (escalate to a person).") {
+		if !strings.Contains(problemText, "Eligible controls: none (Problems duty).") {
 			t.Fatalf("work-stall Problem text missing dead-end summary: %s", problemText)
 		}
 		mu.Lock()
@@ -782,18 +782,8 @@ func TestRecoveryEligibleControlsNo409AndTelemetryPostgres(t *testing.T) {
 		}
 	})
 
-	// Production delivery recovery writer (deliveryRecoveryProblemWith) recomputes eligibility after linking
-	// a person-routed decision so the committed Problem text never advertises controls blocked by its own card.
-	t.Run("delivery-writer-person-routed-matches-post-decision-eligibility", func(t *testing.T) {
-		var mu sync.Mutex
-		var spans []*obs.Span
-		obs.SetSink(func(s *obs.Span) {
-			mu.Lock()
-			spans = append(spans, s)
-			mu.Unlock()
-		})
-		defer obs.SetSink(nil)
-
+	// The delivery writer keeps unavailable observations with duty and does not block recovery with a Cancel-only card.
+	t.Run("delivery-writer-unavailable-observation-stays-with-duty", func(t *testing.T) {
 		id := "delivery-writer-unread"
 		sessionID, runID := id+"-session", id+"-run"
 		lifecycleTask(t, e, id, sessionID, runID, "failed")
@@ -814,34 +804,17 @@ func TestRecoveryEligibleControlsNo409AndTelemetryPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		cause := taskRecoveryCause(id, deliveryRecoveryCause)
-		var problemID, problemText string
 		if err := e.appStore.Read(e.ctx, nil, func(q *Request) error {
 			p, err := q.db().ProblemOpenGet(q.ctx(), cause)
-			if err == nil {
-				problemID, problemText = p.ID, p.Text
+			if err != nil {
+				return err
 			}
-			return err
+			if p.QuestionID != nil || jsonPathString(p.Data, "cardFault") != "no_eligible_controls" {
+				t.Fatalf("delivery observation should remain a Fleet fault with no card, got %+v", p)
+			}
+			return nil
 		}); err != nil {
 			t.Fatal(err)
-		}
-		if !strings.Contains(problemText, "Eligible controls: none (escalate to a person).") {
-			t.Fatalf("delivery Problem text should reflect linked decision (no eligible controls), got: %s", problemText)
-		}
-		var detail contract.ProblemGetReply
-		e.opInto(t, "problem_get", doc{"id": problemID}, headers, &detail)
-		if detail.Recovery == nil || len(recoveryActionsEligible(detail.Recovery.Actions)) != 0 {
-			t.Fatalf("expected zero eligible controls after linked delivery decision, got %+v", detail.Recovery)
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		found := false
-		for _, s := range spans {
-			if s.Name == "problem.recovery.dead_end" && s.Kind == obs.KindCheck && deref(s.TaskID) == id && s.Attrs["fleet.recovery.source"] == "problem_raise" {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatal("expected problem.recovery.dead_end span from deliveryRecoveryProblemWith after linking decision")
 		}
 	})
 
@@ -888,7 +861,7 @@ func TestRecoveryEligibleControlsNo409AndTelemetryPostgres(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(problemText, "Eligible controls: none (escalate to a person).") {
+		if !strings.Contains(problemText, "Eligible controls: none (Problems duty).") {
 			t.Fatalf("expected dead-end fallback text, got: %s", problemText)
 		}
 		var detail contract.ProblemGetReply

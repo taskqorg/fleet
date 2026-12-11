@@ -224,6 +224,21 @@ Observation confidence is separate from execution state. Lost contact means curr
 
 Routine work advances automatically. People resolve substantive decisions and exceptions beyond the system's authority; project acceptance rules still apply.
 
+### State reconciliation
+
+- **R-STATE-RECONCILIATION.** Fleet repairs a stuck state when it can observe the subject, preserve the work and apply an already decided outcome. It never accepts or cancels work, closes a change or deletes data as a self-repair. Otherwise it keeps one Problem for the cause. A recovery card offers only controls that pass the checks used to apply them. An accepted control applies the action or records its fenced dispatch in the same transaction. Zero eligible controls, including a recovery route with only cancellation left, is a Fleet fault owned by Problems duty. Owner copy describes the observed state and available actions in Fleet terms.
+- A retained installation settles as delivered with any verification gap named and with the existing acceptance authority. A managed rebase of an eligible draft can proceed through the delivery ladder. Review of its new head follows the push.
+
+Every stored reconciliation fact names its live subject, key, re-check trigger and owner. Existing owners extend this register when they retain a new fact.
+
+| Stored fact | Live subject | Key | Re-check trigger | Owner |
+|---|---|---|---|---|
+| Work stall and its decision | Task and latest execution, source question or system stall | Stall episode and subject key | Task liveness audit, card read and answer | Work stall audit |
+| Delivery recovery and its decision | Published change and primary worker | Task, repository, change, branch and head | Delivery observation, card read and answer | Delivery recovery pass |
+| Publishing authority decision | Project grant and exact delivery target | Problem cause, policy and target | Publishing observation, reader watchdog, card read and answer | Publishing blocker reconciliation |
+| CI retry receipt | Required check on the published head | Repository, change, head, workflow run and attempt | Answer, CI work kit dispatch and provider readback | Publishing CI recovery |
+| Installation and verification gap | Installed change and required live check | Task, published head, installation and check key | Delivery and worker result wakes | Task lifecycle reducer |
+
 ## Stack
 
 Fleet's services move to Go, one language for all of them: the coordinator first, then the executor and the gateway together; the executor probe showed it builds without a C compiler (pull request #115).

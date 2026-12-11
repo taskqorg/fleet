@@ -280,6 +280,13 @@ func openDependency(q *Request, id string) (bool, error) {
 }
 
 func taskTransition(q *Request, id, trigger, reason string) (string, error) {
+	failing := trigger == "operator_fail" || trigger == "recovery_fail"
+	if failing {
+		if err := q.db().TaskLifecycleLock(q.ctx(), id); err != nil {
+			return "", err
+		}
+	}
+
 	t, err := taskLoad(q, id)
 	if err != nil {
 		return "", err
@@ -288,6 +295,11 @@ func taskTransition(q *Request, id, trigger, reason string) (string, error) {
 	state := string(t.State)
 	if !slices.Contains(rule.from, state) {
 		return "", fail(409, fmt.Sprintf("Task %s cannot %s", state, strings.Replace(trigger, "_", " ", 1)))
+	}
+	if failing {
+		if err := checkTaskFailureDelivery(q, t, nil); err != nil {
+			return "", err
+		}
 	}
 	if trigger == "first_execution" {
 		started, err := q.db().TaskHasStartedExecution(q.ctx(), &id)
@@ -1790,18 +1802,52 @@ func questionEligibility(q *Request, row db.Question, blocked *[]string) (string
 	}
 	if err == nil && authority {
 		err = checkDeliveryAuthorityAnswer(q, row, decision)
+		if err == nil {
+			var eligible []string
+			eligible, err = projectedDeliveryAuthorityControls(q, row, decision)
+			if err == nil {
+				if blocked != nil {
+					for _, answer := range tgChoices(row.Options) {
+						if !slices.Contains(eligible, answer) {
+							*blocked = append(*blocked, answer)
+						}
+					}
+				}
+				if len(eligible) == 0 {
+					return "unavailable", nil
+				}
+			}
+		}
 	}
 	var denied *HTTPError
 	var stall workStallDecision
-	if err == nil && lenientDecode(row.Data, &stall) == nil && isDeliveryCancelDecision(row, stall) {
-		if _, err := checkDeliveryCancel(q, row, stall, false); err != nil {
-			if errors.As(err, &denied) && denied.Code < 500 {
-				if blocked != nil {
-					*blocked = append(*blocked, closedChangeCancel)
+	if err == nil && lenientDecode(row.Data, &stall) == nil {
+		options := tgChoices(row.Options)
+		if isDeliveryCancelDecision(row, stall) {
+			if blocked != nil {
+				*blocked = append(*blocked, options...)
+			}
+			return "unavailable", nil
+		}
+		if stall.ClosedChange != nil || stall.StallEscalation && stall.Escalation == "work-stall" && stall.Key != nil {
+			eligible, err := recoveryQuestionActions(q, row, stall)
+			if err != nil {
+				return "", err
+			}
+			actions := stall.Actions
+			if stall.ClosedChange != nil {
+				actions = stall.ClosedChange.Actions
+			}
+			if blocked != nil {
+				for i, answer := range options {
+					if i >= len(actions) || !slices.Contains(eligible, actions[i]) {
+						*blocked = append(*blocked, answer)
+					}
 				}
+			}
+			if len(eligible) == 0 {
 				return "unavailable", nil
 			}
-			return "", err
 		}
 	}
 	if errors.As(err, &denied) && denied.Code < 500 {
@@ -2097,9 +2143,7 @@ func answerQuestion(q *Request, id, answer, by string, artifactIDs []any) (json.
 		}
 	}
 	if deliveryCancel {
-		if err := applyDeliveryCancelAnswer(q, cur, stall, answer); err != nil {
-			return nil, err
-		}
+		return nil, fail(409, "This delivery recovery belongs to Problems duty")
 	}
 	if err := runAnswerAfter(q, id); err != nil {
 		return nil, err

@@ -288,7 +288,7 @@ func (p *publisher) revokeRecoveries(veto Operation) {
 }
 
 func validOperation(op Operation) bool {
-	if op.Base != "main" || op.Number < 0 || (op.Lease != "" && op.Action != RepublishDraft) || (op.Head != "" && !validSHA(op.Head)) ||
+	if op.Base != "main" || op.Number < 0 || (op.DraftOnly && op.Action != RepublishDraft) || (op.Lease != "" && op.Action != RepublishDraft) || (op.Head != "" && !validSHA(op.Head)) ||
 		strings.ContainsAny(op.Branch, " ~^:?*[\\\x00\t\n\r") || strings.Contains(op.Branch, "..") {
 		return false
 	}

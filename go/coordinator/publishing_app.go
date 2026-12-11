@@ -500,9 +500,9 @@ func appPublishingScope(q *Request, b *contract.PublishingAppRequest) (appPublis
 	}
 	if recovery {
 		if !forgeSHAPattern.MatchString(op.Head) || !forgeSHAPattern.MatchString(op.Lease) || op.Head == op.Lease ||
-			op.Number <= 0 || strings.TrimSpace(g.request) == "" || !forgeArtifactPattern.MatchString(artifactID) ||
+			op.Number <= 0 || strings.TrimSpace(g.request) == "" || (artifactID != "" && !forgeArtifactPattern.MatchString(artifactID)) ||
 			len(artifactID) > 200 || strings.Contains(artifactID, "..") {
-			return g, fail(400, "Rebase recovery requires the PR number, both exact heads, stored review and requestId; read the existing PR status")
+			return g, fail(400, "Rebase recovery requires the PR number, both exact heads and requestId; read the existing PR status")
 		}
 		if !owningTask {
 			return g, fail(403, "Rebase recovery requires the owning task session; contact the orchestrator")
@@ -823,6 +823,20 @@ func checkAppRepublish(q *Request, writer agentSession, op *projectpublisher.Ope
 	}
 	if err := checkAppPublishingVeto(q, op); err != nil {
 		return err
+	}
+	if artifactID == "" {
+		if _, err := q.db().TaskDeliveryPublisher(q.ctx(), db.TaskDeliveryPublisherParams{
+			TaskID: taskID, ProjectID: "fleet", Repo: projectpublisher.Repo, Host: projectpublisher.Host,
+			Branch: op.Branch, HeadSha: op.Lease, Number: number,
+		}); errors.Is(err, pgx.ErrNoRows) {
+			return fail(409, "Draft rebase recovery requires a recorded publication of the current head")
+		} else if err != nil {
+			return err
+		}
+		// The publisher must enforce draft state at the leased push. An older
+		// publisher rejects this operation because its request decoder is strict.
+		op.DraftOnly = true
+		return nil
 	}
 	art, err := artifactRow(withTx(q), q.app, artifactID)
 	if err != nil {

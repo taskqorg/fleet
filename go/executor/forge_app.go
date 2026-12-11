@@ -55,9 +55,9 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 	remoteDraft := remotePush && action == "publish_draft"
 	if action == projectpublisher.RepublishDraft &&
 		(!validForgeHex40(head) || !validForgeHex40(args.leaseSHA) || head == args.leaseSHA ||
-			args.Number == nil || *args.Number <= 0 || !validForgeArtifact(str0(args.ArtifactId)) ||
+			args.Number == nil || *args.Number <= 0 || (args.ArtifactId != nil && !validForgeArtifact(*args.ArtifactId)) ||
 			strings.TrimSpace(str0(args.RequestId)) == "") {
-		return nil, errors.New("rebase recovery requires the existing PR number, distinct exact local and remote heads, a stored review artifact and requestId; read status and use the owning branch")
+		return nil, errors.New("rebase recovery requires the existing PR number, distinct exact local and remote heads and requestId; read status and use the owning branch")
 	}
 	if args.PackArtifactId != nil && (!remotePush || !validForgeArtifact(*args.PackArtifactId) ||
 		!validForgeHex40(head) || strings.TrimSpace(str0(args.RequestId)) == "") {
@@ -188,7 +188,7 @@ func appPublishing(ctx forgeContext, ref contract.RepoRef, action string, args p
 		}
 		return capabilities, nil
 	}
-	if action == projectpublisher.RepublishDraft {
+	if action == projectpublisher.RepublishDraft && args.ArtifactId != nil {
 		out["artifactId"] = *args.ArtifactId
 	}
 	if remotePush && req.PackArtifactId != nil {

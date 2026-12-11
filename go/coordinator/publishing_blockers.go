@@ -332,6 +332,18 @@ func reconcileDeliveryAuthority(q *Request) error {
 		if err != nil {
 			return err
 		}
+		if current {
+			eligible, err := eligibleDeliveryAuthorityControls(q, p, qu, data, tgChoices(qu.Options))
+			if err != nil {
+				return err
+			}
+			if len(eligible) == 0 {
+				if err := recoveryCardFault(q, p, qu.ID); err != nil {
+					return err
+				}
+				continue
+			}
+		}
 		if !current {
 			if err := withdrawDeliveryAuthority(q, p, data, "Delivery authority or task changed", true); err != nil {
 				return err
@@ -449,13 +461,40 @@ func askDeliveryAuthority(q *Request, p db.Problem, r *contract.ProblemEscalateR
 	if taskID == "" && !target.mergePermission() {
 		return contract.ProblemEscalateReply{}, fail(409, "The delivery task is no longer active")
 	}
+	eligible, err := eligibleDeliveryAuthorityControls(q, p, db.Question{SessionID: optStr(session)}, data, choices)
+	if err != nil {
+		return contract.ProblemEscalateReply{}, err
+	}
+	if len(eligible) == 0 {
+		return contract.ProblemEscalateReply{Problem: problemOut(q, p)}, recoveryCardFault(q, p, "")
+	}
+	if len(eligible) != len(choices) {
+		decisionCopy := *decision
+		decisionCopy.Choices = slices.DeleteFunc(slices.Clone(decision.Choices), func(choice contract.DeliveryAuthorityChoice) bool {
+			return !slices.Contains(eligible, choice.Label)
+		})
+		if !slices.Contains(eligible, decisionCopy.Recommendation) {
+			decisionCopy.Recommendation = eligible[0]
+		}
+		data.Decision = decisionCopy
+		choices = eligible
+		var lines []string
+		for _, label := range choices {
+			for _, choice := range decisionCopy.Choices {
+				if choice.Label == label {
+					lines = append(lines, choice.Label+" — "+choice.Consequence)
+				}
+			}
+		}
+		consequences = strings.Join(lines, "\n")
+	}
 	botName, err := q.db().ProblemOwnerName(q.ctx(), bot)
 	if err != nil {
 		return contract.ProblemEscalateReply{}, err
 	}
 	text := fmt.Sprintf("%s\n\n%s · %s · %s → Fleet owner\n%s\nCheck: %s\n%s\nAttempts: %s\nStill unknown: %s\nWaiting: %s\n\n%s\nRecommended: %s",
-		title, subject, code, botName, p.Text, decision.Check, decision.Diagnosis, decision.Attempts, decision.Uncertainty,
-		decision.Waiting, consequences, decision.Recommendation)
+		title, subject, code, botName, target.changeLabel(), decision.Check, decision.Diagnosis, decision.Attempts, decision.Uncertainty,
+		decision.Waiting, consequences, data.Decision.Recommendation)
 	text += "\nAuthority: " + authority
 	if link := target.changeURL(); link != "" {
 		text += "\n" + link
@@ -567,31 +606,67 @@ func checkDeliveryAuthorityTarget(q *Request, row db.Question, d deliveryAuthori
 	return validateReportedDelivery(q, deref(p.ProjectID), d.Target, p.SeenAt)
 }
 
-func continueDeliveryAuthority(q *Request, asked db.Question, data deliveryAuthorityQuestion, answer string) error {
+func deliveryAuthoritySession(q *Request, p db.Problem, asked db.Question) (string, error) {
 	sid := deref(asked.SessionID)
 	if sid == "" {
-		return fail(409, "The duty conversation is unavailable")
-	}
-	if err := acquireTxLock(q, "session:"+sid); err != nil {
-		return err
+		return "", fail(409, "The duty conversation is unavailable")
 	}
 	s, err := sessionMaybe(q, sid)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if s == nil {
-		return fail(409, "The duty conversation is unavailable")
+		return "", fail(409, "The duty conversation is unavailable")
+	}
+	if s.BotID == "" || s.BotID != deref(p.OwnerBotID) || s.ArchivedAt != nil || s.DirectorAccessRevokedAt != nil {
+		return "", fail(409, "The duty conversation can no longer continue this decision")
+	}
+	person := q.peopleSnapshot().person(s.DirectedBy)
+	if person == nil || !mayAccessProjectID(person, deref(p.ProjectID)) {
+		return "", fail(409, "The duty bot lost access to this delivery project")
+	}
+	return sid, nil
+}
+
+func projectedDeliveryAuthorityControls(q *Request, row db.Question, d deliveryAuthorityQuestion) ([]string, error) {
+	return unscoped(q, func() ([]string, error) {
+		p, err := q.db().ProblemGet(q.ctx(), d.ProblemID)
+		if err != nil {
+			return nil, err
+		}
+		return eligibleDeliveryAuthorityControls(q, p, row, d, tgChoices(row.Options))
+	})
+}
+
+func checkDeliveryAuthorityControl(q *Request, p db.Problem, row db.Question, d deliveryAuthorityQuestion, answer string) error {
+	if answer == rerunCIAnswer {
+		_, err := checkOwnerCIRerun(q, p, d.Target, row.ID)
+		return err
+	}
+	_, err := deliveryAuthoritySession(q, p, row)
+	return err
+}
+
+func eligibleDeliveryAuthorityControls(q *Request, p db.Problem, row db.Question, d deliveryAuthorityQuestion, choices []string) ([]string, error) {
+	return checkedRecoveryControls(choices, func(answer string) error {
+		return checkDeliveryAuthorityControl(q, p, row, d, answer)
+	})
+}
+
+func continueDeliveryAuthority(q *Request, asked db.Question, data deliveryAuthorityQuestion, answer string) error {
+	if answer == rerunCIAnswer {
+		return applyOwnerCIRerun(q, asked, data)
+	}
+	if err := acquireTxLock(q, "session:"+deref(asked.SessionID)); err != nil {
+		return err
 	}
 	p, err := q.db().ProblemGet(q.ctx(), data.ProblemID)
 	if err != nil {
 		return err
 	}
-	if s.BotID == "" || s.BotID != deref(p.OwnerBotID) || s.ArchivedAt != nil || s.DirectorAccessRevokedAt != nil {
-		return fail(409, "The duty conversation can no longer continue this decision")
-	}
-	person := q.peopleSnapshot().person(s.DirectedBy)
-	if person == nil || !mayAccessProjectID(person, deref(p.ProjectID)) {
-		return fail(409, "The duty bot lost access to this delivery project")
+	sid, err := deliveryAuthoritySession(q, p, asked)
+	if err != nil {
+		return err
 	}
 	// Give the bot the exact recorded target privately. Any follow-up must read
 	// current provider state and use the original, fenced publishing operation.

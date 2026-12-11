@@ -508,32 +508,18 @@ func applyClosedChangeAnswer(q *Request, row db.Question, d workStallDecision, a
 		}
 		return err
 	}
-	t, err := taskLoad(q, tid)
-	if err != nil {
-		return err
-	}
-	if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
-		return fail(409, "The task is no longer open for this closed-change decision")
-	}
-	if err := requireCurrentClosedChangeRecovery(q, tid, p); err != nil {
-		return err
-	}
-	if cc.Repo != "" && cc.Provider != "" && cc.Host != "" && workerNumber(cc.Number) > 0 {
-		newer, err := deliveryTaskNewerChange(q, db.DeliveryTaskNewerChangeParams{
-			Repo: cc.Repo, ProjectID: deref(t.ProjectID), TaskID: t.ID,
-			Provider: cc.Provider, Host: cc.Host, Number: workerNumber(cc.Number),
-		})
+	if action == closedActionCancel {
+		eligible, err := recoveryQuestionActions(q, row, d)
 		if err != nil {
 			return err
 		}
-		if newer {
-			return fail(409, "A newer published change has superseded this closed change")
+		if !slices.Contains(eligible, action) {
+			return fail(409, "This closed change no longer has an eligible recovery route")
 		}
 	}
-	if action == closedActionReopen {
-		if err := validateClosedChangeReopenSession(q, t, reopenSid); err != nil {
-			return err
-		}
+	t, err := checkClosedChangeAction(q, p, tid, cc, action, reopenSid)
+	if err != nil {
+		return err
 	}
 	record := closedChangeRecord{
 		Change:     cc.Change,
@@ -576,8 +562,50 @@ func applyClosedChangeAnswer(q *Request, row db.Question, d workStallDecision, a
 	return fail(409, "The closed-change action is unavailable")
 }
 
+func checkClosedChangeAction(q *Request, p db.Problem, tid string, cc *closedChangeDecision, action, reopenSid string) (db.Task, error) {
+	t, err := taskLoad(q, tid)
+	if err != nil {
+		return t, err
+	}
+	if !openTask[string(t.State)] || t.State == db.TaskStatePaused || t.HeldBy != nil {
+		return t, fail(409, "The task is no longer open for this closed-change decision")
+	}
+	if err := requireCurrentClosedChangeRecovery(q, tid, p); err != nil {
+		return t, err
+	}
+	if cc.Repo != "" && cc.Provider != "" && cc.Host != "" && workerNumber(cc.Number) > 0 {
+		newer, err := deliveryTaskNewerChange(q, db.DeliveryTaskNewerChangeParams{
+			Repo: cc.Repo, ProjectID: deref(t.ProjectID), TaskID: t.ID,
+			Provider: cc.Provider, Host: cc.Host, Number: workerNumber(cc.Number),
+		})
+		if err != nil {
+			return t, err
+		}
+		if newer {
+			return t, fail(409, "A newer published change has superseded this closed change")
+		}
+	}
+	switch action {
+	case closedActionStartFresh:
+		_, _, err := closedChangeFreshRequest(q, t, "", cc)
+		return t, err
+	case closedActionReopen:
+		if q.app == nil || q.app.closedChangeReopen == nil {
+			return t, fail(409, "Fleet has no eligible provider operation to reopen this change")
+		}
+		if reopenSid == "" {
+			reopenSid = cc.SessionID
+		}
+		return t, validateClosedChangeReopenSession(q, t, reopenSid)
+	case closedActionCancel:
+		_, err := taskRecoveryOperator(q, tid)
+		return t, err
+	}
+	return t, fail(409, "The closed-change action is unavailable")
+}
+
 func validateClosedChangeReopenSession(q *Request, t db.Task, sid string) error {
-	s, err := sessionLocked(q, sid)
+	s, err := sessionByID(q, sid)
 	if err != nil {
 		if errors.Is(err, errNotFound) {
 			return fail(409, "The closed change's task session is unavailable")
@@ -863,10 +891,11 @@ func reopenClosedChangeOnForge(ctx context.Context, a *App, project, taskID stri
 	return errors.New("this forge does not support conditional head-fenced reopening of a closed change")
 }
 
-func startFreshClosedChangeTurn(q *Request, t db.Task, questionID string, cc *closedChangeDecision) error {
+func closedChangeFreshRequest(q *Request, t db.Task, questionID string, cc *closedChangeDecision) (contract.SessionStartRequest, *Person, error) {
+	var empty contract.SessionStartRequest
 	pid := deref(t.ProjectID)
 	if pid == "" {
-		return fail(409, "The task has no project")
+		return empty, nil, fail(409, "The task has no project")
 	}
 	if cc.Repo != "" {
 		foundRepo := false
@@ -880,12 +909,12 @@ func startFreshClosedChangeTurn(q *Request, t db.Task, questionID string, cc *cl
 			}
 		}
 		if !foundRepo {
-			return fail(409, "The closed change's repository is no longer configured on this project")
+			return empty, nil, fail(409, "The closed change's repository is no longer configured on this project")
 		}
 	}
 	director, err := resolveClosedChangeDirector(q, t, pid)
 	if err != nil {
-		return err
+		return empty, nil, err
 	}
 	base := firstString(cc.BaseBranch, "main")
 	changeLabel := firstString(cc.URL, cc.Change)
@@ -915,22 +944,30 @@ func startFreshClosedChangeTurn(q *Request, t db.Task, questionID string, cc *cl
 			}
 		}
 		if prevID == "" {
-			return fail(409, "The project has no configured worker role and no previous session profile")
+			return empty, nil, fail(409, "The project has no configured worker role and no previous session profile")
 		}
 		prev, err := sessionMaybe(q, prevID)
 		if err != nil {
-			return err
+			return empty, nil, err
 		}
 		if prev == nil {
-			return fail(409, "The previous task session is unavailable")
+			return empty, nil, fail(409, "The previous task session is unavailable")
 		}
 		profile, _ := prev.profile()
 		if profile.ID == "" {
-			return fail(409, "The previous task session has no worker profile")
+			return empty, nil, fail(409, "The previous task session has no worker profile")
 		}
 		access := contract.SessionAccessWrite
 		branch := true
 		r.ProfileId, r.Access, r.Branch = &profile.ID, &access, &branch
+	}
+	return r, director, nil
+}
+
+func startFreshClosedChangeTurn(q *Request, t db.Task, questionID string, cc *closedChangeDecision) error {
+	r, director, err := closedChangeFreshRequest(q, t, questionID, cc)
+	if err != nil {
+		return err
 	}
 	person, body, agent := q.person, q.body, q.agent
 	q.person, q.body, q.agent = director, jsonBytes(r), ""
@@ -945,7 +982,7 @@ func startFreshClosedChangeTurn(q *Request, t db.Task, questionID string, cc *cl
 	if s, err := sessionLocked(q, out.SessionId); err != nil {
 		return err
 	} else {
-		s.StartBaseBranch = base
+		s.StartBaseBranch = firstString(cc.BaseBranch, "main")
 		if cc.Provider != "" && cc.Host != "" && cc.Repo != "" {
 			s.StartRepo = cc.Provider + ":" + cc.Host + "/" + cc.Repo
 		} else {

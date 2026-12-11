@@ -96,6 +96,7 @@ type Operation struct {
 	Description          string
 	TargetURL            string
 	KeepBranch           bool `json:",omitempty"`
+	DraftOnly            bool `json:",omitempty"`
 }
 
 type Reply struct {

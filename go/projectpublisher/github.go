@@ -301,6 +301,9 @@ func (g github) republish(ctx context.Context, op Operation, push func(context.C
 	if state.State != "OPEN" || state.autoMerge() || state.MergeQueueEntry != nil {
 		return nil, errors.New("rebase recovery requires an open PR with no active merge request; contact the orchestrator")
 	}
+	if op.DraftOnly && (!pr.Draft || !state.IsDraft) {
+		return nil, errors.New("rebase recovery without an exact-head review requires the existing PR to remain a draft")
+	}
 	if err := pushDraftPack(ctx, push); err != nil {
 		return nil, fmt.Errorf("rebase recovery push refused or unconfirmed; read status before retrying: %w", err)
 	}

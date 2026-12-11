@@ -300,7 +300,7 @@ func TestWorkStallEscalationReplay(t *testing.T) {
 	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT text,options FROM question WHERE state='open'
 	 AND addressed_to=$1 AND id=$2`, testOwnerEmail, *owner.QuestionID).Scan(&card, &options); err != nil ||
 		!strings.HasPrefix(card, code+" Verify the workspace. Не удалось запустить исполнителя.") ||
-		!strings.Contains(card, "Отчёт исполнителя: "+reason) || !strings.Contains(card, "Заметка дежурного бота: "+dutyNote) ||
+		strings.Contains(card, reason) ||
 		!slices.Equal(tgChoices(options), []string{retry, diagnose, cancel}) {
 		t.Fatalf("owner inbox text=%q options=%s: %v", card, options, err)
 	}
