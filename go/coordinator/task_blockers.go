@@ -147,11 +147,7 @@ func questionAnswerAuthority(q *Request, row db.Question) error {
 		forceHuman := json.Unmarshal(row.Data, &offer) == nil && offer.FailedCheckExecutionID != ""
 		return checkHumanAcceptance(q, t, actor(q, "operator"), forceHuman)
 	}
-	// The approval lookup is needed only for rows holding an approval scope.
-	if _, approval := data["approval"]; approval || jsonKind(row.Data) != '{' {
-		return approvalMayAnswer(q, row.ID)
-	}
-	return nil
+	return approvalMayAnswer(q, row.ID)
 }
 
 func technicalBlockerMayWithdrawOrEscalate(q *Request, row db.Question, data questionData) (bool, error) {
