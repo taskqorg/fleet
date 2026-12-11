@@ -257,14 +257,44 @@ func TestWorkerBugsinkProfileExpansion(t *testing.T) {
 		t.Fatalf("stall audit queued %d retries, want 1 (%v)", retries, err)
 	}
 
+	const director = "outsider@trial.test"
+	lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2)`, director, mapped)
+	checkDirection := func(want bool) {
+		t.Helper()
+		err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
+			person, err := resolvePersonLive(q, director)
+			if err != nil {
+				return err
+			}
+			allowed, err := mayDirectIssuedRun(q, person, agentExecution{ID: prior, DirectedBy: director, ProjectID: mapped})
+			if err == nil && allowed != want {
+				t.Errorf("retained turn direction = %t, want %t", allowed, want)
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkDirection(true)
 	e.opInto(t, "project_update", doc{"projectId": mapped, "requestId": "narrow-bugsink", "baseRevision": mappedRevision, "content": doc{
 		"settings":     doc{"id": mapped, "name": mapped, "contextFiles": []string{"rules.md"}},
 		"contextFiles": []doc{{"path": "rules.md", "text": "Bugsink fixture."}},
 	}}, h, &doc{})
+	checkDirection(false)
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
-		allowed, err := activeTaskConnectionsCovered(q, &Person{Email: "operator@fixture.invalid"}, prior, mapped)
-		if err == nil && allowed {
-			t.Error("retained turn admitted direction after the operator's Bugsink scope narrowed")
+		run, err := executionMaybe(q, prior)
+		if err != nil {
+			return err
+		}
+		s, err := sessionByID(q, sid)
+		if err != nil {
+			return err
+		}
+		s.AgentConfig = jsonBytes(doc{"id": "coding-worker", "connections": []string{"bugsink"}})
+		block, err := taskRecoveryConnectionBlock(q, task, run, &s)
+		if err == nil && (block.profileOmission || !strings.Contains(block.reason, "The project has no scoped Bugsink grant.")) {
+			t.Errorf("recovery should report the missing mapping even with no other grants: %+v", block)
 		}
 		return err
 	}); err != nil {

@@ -586,25 +586,34 @@ func activeTaskConnectionsCovered(q *Request, sender *Person, executionID, proje
 		if !slices.Contains(names, bugsinkConn) {
 			return true, nil
 		}
-		scope, err := q.db().ExecutionTokenBugsinkProjects(q.ctx(), executionID)
-		if err != nil || len(scope) == 0 {
-			return err == nil, err
-		}
-		settings, err := bugsinkProjectSettings(q, project)
-		if err != nil {
-			return false, err
-		}
-		current := projectBugsinkNames(settings)
-		return !slices.ContainsFunc(scope, func(p string) bool { return !slices.Contains(current, p) }), nil
+		return issuedBugsinkScopeCovered(q, executionID, project)
 	})
+}
+
+func issuedBugsinkScopeCovered(q *Request, executionID, project string) (bool, error) {
+	scope, err := q.db().ExecutionTokenBugsinkProjects(q.ctx(), executionID)
+	if err != nil || len(scope) == 0 {
+		return err == nil, err
+	}
+	settings, err := bugsinkProjectSettings(q, project)
+	if err != nil {
+		return false, err
+	}
+	current := projectBugsinkNames(settings)
+	return !slices.ContainsFunc(scope, func(p string) bool { return !slices.Contains(current, p) }), nil
 }
 
 // mayDirectIssuedRun uses the stored token for steers and prepared starts.
 func mayDirectIssuedRun(q *Request, sender *Person, run agentExecution) (bool, error) {
 	director := firstString(run.TakenFrom, run.DirectedBy)
 	allowed, err := taskRunScopeAllowed(q, sender, director, run.ProjectID)
-	if err != nil || !allowed || sender.Email == director {
+	if err != nil || !allowed || fullAccess(sender) {
 		return allowed, err
+	}
+	if sender.Email == director {
+		return unscoped(q, func() (bool, error) {
+			return issuedBugsinkScopeCovered(q, run.ID, run.ProjectID)
+		})
 	}
 	return activeTaskConnectionsCovered(q, sender, run.ID, run.ProjectID)
 }

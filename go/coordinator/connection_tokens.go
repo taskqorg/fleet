@@ -289,7 +289,7 @@ func mintSpecs(q *Request, run mintRun, requested []string) (mintedSpecs, error)
 		}
 	}
 	if len(granted) == 0 {
-		return mintedSpecs{mintGrant: mintGrant{Refused: uniq, Connections: []connSpec{}}}, nil
+		return mintedSpecs{mintGrant: mintGrant{Refused: uniq, Connections: []connSpec{}}, projectWorker: projectWorker}, nil
 	}
 	names, specs, refused := []string{}, []connSpec{}, []string{}
 	var fileDownloads []string
