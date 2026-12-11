@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"fleet/coordinator/db"
+	"fleet/obs"
 )
 
 // resolveAccess never mutates the file projection or borrows the owner's identity.
@@ -238,7 +239,13 @@ func refreshRequestAccess(q *Request) error {
 		if sc != nil {
 			ids, person = sc.ProjectIDs, sc.Person
 		}
-		err = q.db().DefSetScope(q.ctx(), db.DefSetScopeParams{Ids: ids, Person: person})
+		ctx := q.ctx()
+		var scopeRefresh *obs.Span
+		if ctx.Value(dbPoolOperationKey{}) == "spend_summary" && obs.From(ctx) != nil {
+			_, scopeRefresh = obs.Start(ctx, "spend_summary.rls-refresh", obs.KindInternal)
+		}
+		err = q.db().DefSetScope(ctx, db.DefSetScopeParams{Ids: ids, Person: person})
+		scopeRefresh.End(err)
 		if err == nil {
 			q.accessTx = q.tx
 		}

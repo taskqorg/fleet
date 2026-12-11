@@ -43,6 +43,12 @@ type dbCheckoutKey struct{}
 
 type dbPoolOperationKey struct{}
 
+type spendAdmissionKey struct{}
+
+// Each Store attempt has its own checkout end so the BEGIN boundary stays
+// separate even when a read retries.
+type spendReadAdmission struct{ checkoutEnd time.Time }
+
 // Only registered operations, matched route patterns and named passes supply labels.
 func withDBPoolOperation(ctx context.Context, operation string) context.Context {
 	return context.WithValue(ctx, dbPoolOperationKey{}, operation)
@@ -75,6 +81,11 @@ func (t *dbPoolTracer) TraceAcquireEnd(ctx context.Context, pool *pgxpool.Pool, 
 	checkout := ctx.Value(dbCheckoutKey{}).(dbCheckout)
 	defer checkout.cancel()
 	if data.Err == nil && data.Conn != nil {
+		if admission, _ := ctx.Value(spendAdmissionKey{}).(*spendReadAdmission); admission != nil {
+			_, span := obs.StartAt(ctx, "spend_summary.pool-checkout", obs.KindInternal, checkout.started)
+			span.End(nil)
+			admission.checkoutEnd = time.Now()
+		}
 		operation, _ := ctx.Value(dbPoolOperationKey{}).(string)
 		if t.name == "write" {
 			if label := writeOperation(ctx); label != "unknown" {
