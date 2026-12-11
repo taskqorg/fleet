@@ -169,7 +169,8 @@ ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated_at=now(),
 UPDATE run_token SET payload = @payload, updated_at = now() WHERE id = @id;
 
 -- name: AccessLastCalls :many
--- Each source can use its connection/start index. Compare only the latest candidate from each source.
+-- Walk each connection/start index before looking up the RLS-visible execution.
+-- OFFSET 0 keeps the ordered lookups from being reordered into scans of execution.
 SELECT c.name::text AS connection,
  coalesce(l.id, '')::text AS last_id, coalesce(l.state, '')::text AS last_state, coalesce(l.problem, '')::text AS last_problem,
  coalesce(l.code, '')::text AS last_code, coalesce(l.caller, '')::text AS last_caller,
@@ -190,7 +191,8 @@ LEFT JOIN LATERAL (
   (SELECT e.id, s.state::text AS state, e.problem, e.data->>'tool' AS tool, (e.data->>'startedAt')::bigint AS started_ms, s.started_at,
    coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code,
    coalesce(e.profile_id, e.system_actor, e.data->>'tokenName', e.directed_by) AS caller
-   FROM execution_spend s JOIN execution e ON e.id=s.execution_id
+   FROM execution_spend s
+   JOIN LATERAL (SELECT e.* FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
    WHERE s.connection=c.name AND s.kind='tool_run'
    ORDER BY s.started_at DESC,s.execution_id COLLATE "C" DESC LIMIT 1)
   UNION ALL
@@ -203,7 +205,8 @@ LEFT JOIN LATERAL (
  SELECT x.state, x.problem, x.code, x.started_ms FROM (
   (SELECT e.id, s.state::text AS state, e.problem, s.started_at, (e.data->>'startedAt')::bigint AS started_ms,
    coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code
-   FROM execution_spend s JOIN execution e ON e.id=s.execution_id
+   FROM execution_spend s
+   JOIN LATERAL (SELECT e.* FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
    WHERE s.connection=c.name AND s.kind='tool_run'
     AND (s.state='succeeded' OR (s.state IN ('failed', 'cancelled')
      AND NOT coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1), '') = ANY(@non_health_codes::text[])))
@@ -217,7 +220,8 @@ LEFT JOIN LATERAL (
 LEFT JOIN LATERAL (
  SELECT x.started_ms FROM (
   (SELECT e.id,(e.data->>'startedAt')::bigint AS started_ms,s.started_at
-   FROM execution_spend s JOIN execution e ON e.id=s.execution_id
+   FROM execution_spend s
+   JOIN LATERAL (SELECT e.* FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
    WHERE s.connection=c.name AND s.kind='tool_run' AND s.state='succeeded'
    ORDER BY s.started_at DESC,s.execution_id COLLATE "C" DESC LIMIT 1)
   UNION ALL

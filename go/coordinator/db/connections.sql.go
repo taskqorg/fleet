@@ -160,7 +160,8 @@ LEFT JOIN LATERAL (
   (SELECT e.id, s.state::text AS state, e.problem, e.data->>'tool' AS tool, (e.data->>'startedAt')::bigint AS started_ms, s.started_at,
    coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code,
    coalesce(e.profile_id, e.system_actor, e.data->>'tokenName', e.directed_by) AS caller
-   FROM execution_spend s JOIN execution e ON e.id=s.execution_id
+   FROM execution_spend s
+   JOIN LATERAL (SELECT e.id, e.kind, e.state, e.observation, e.last_seen_at, e.project_id, e.task_id, e.experiment_id, e.variant, e.parent_execution_id, e.session_id, e.account_id, e.host_id, e.environment_id, e.harness, e.harness_version, e.model, e.config_ref, e.problem, e.started_at, e.ended_at, e.updated_at, e.delegation, e.data, e.seq, e.request_id, e.directed_by, e.wait_reason, e.definitions, e.profile_id, e.profile_revision, e.pipeline_id, e.pipeline_revision, e.step_id, e.tombstoned_at, e.system_actor, e.bot_id, e.app_id FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
    WHERE s.connection=c.name AND s.kind='tool_run'
    ORDER BY s.started_at DESC,s.execution_id COLLATE "C" DESC LIMIT 1)
   UNION ALL
@@ -173,7 +174,8 @@ LEFT JOIN LATERAL (
  SELECT x.state, x.problem, x.code, x.started_ms FROM (
   (SELECT e.id, s.state::text AS state, e.problem, s.started_at, (e.data->>'startedAt')::bigint AS started_ms,
    coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code
-   FROM execution_spend s JOIN execution e ON e.id=s.execution_id
+   FROM execution_spend s
+   JOIN LATERAL (SELECT e.id, e.kind, e.state, e.observation, e.last_seen_at, e.project_id, e.task_id, e.experiment_id, e.variant, e.parent_execution_id, e.session_id, e.account_id, e.host_id, e.environment_id, e.harness, e.harness_version, e.model, e.config_ref, e.problem, e.started_at, e.ended_at, e.updated_at, e.delegation, e.data, e.seq, e.request_id, e.directed_by, e.wait_reason, e.definitions, e.profile_id, e.profile_revision, e.pipeline_id, e.pipeline_revision, e.step_id, e.tombstoned_at, e.system_actor, e.bot_id, e.app_id FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
    WHERE s.connection=c.name AND s.kind='tool_run'
     AND (s.state='succeeded' OR (s.state IN ('failed', 'cancelled')
      AND NOT coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1), '') = ANY($3::text[])))
@@ -187,7 +189,8 @@ LEFT JOIN LATERAL (
 LEFT JOIN LATERAL (
  SELECT x.started_ms FROM (
   (SELECT e.id,(e.data->>'startedAt')::bigint AS started_ms,s.started_at
-   FROM execution_spend s JOIN execution e ON e.id=s.execution_id
+   FROM execution_spend s
+   JOIN LATERAL (SELECT e.id, e.kind, e.state, e.observation, e.last_seen_at, e.project_id, e.task_id, e.experiment_id, e.variant, e.parent_execution_id, e.session_id, e.account_id, e.host_id, e.environment_id, e.harness, e.harness_version, e.model, e.config_ref, e.problem, e.started_at, e.ended_at, e.updated_at, e.delegation, e.data, e.seq, e.request_id, e.directed_by, e.wait_reason, e.definitions, e.profile_id, e.profile_revision, e.pipeline_id, e.pipeline_revision, e.step_id, e.tombstoned_at, e.system_actor, e.bot_id, e.app_id FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
    WHERE s.connection=c.name AND s.kind='tool_run' AND s.state='succeeded'
    ORDER BY s.started_at DESC,s.execution_id COLLATE "C" DESC LIMIT 1)
   UNION ALL
@@ -221,7 +224,8 @@ type AccessLastCallsRow struct {
 	OkStartedAt     int64
 }
 
-// Each source can use its connection/start index. Compare only the latest candidate from each source.
+// Walk each connection/start index before looking up the RLS-visible execution.
+// OFFSET 0 keeps the ordered lookups from being reordered into scans of execution.
 func (q *Queries) AccessLastCalls(ctx context.Context, arg AccessLastCallsParams) ([]AccessLastCallsRow, error) {
 	rows, err := q.db.Query(ctx, accessLastCalls, arg.CallerCodes, arg.Names, arg.NonHealthCodes)
 	if err != nil {
