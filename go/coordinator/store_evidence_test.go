@@ -170,6 +170,14 @@ func TestArtifactGetReadsVerifiedObjectsByEvidence(t *testing.T) {
 		*hostView.Url != hostView.DownloadCandidates[1].Url {
 		t.Fatalf("host view did not preserve legacy URL and loopback order: candidates=%d err=%v", len(hostView.DownloadCandidates), err)
 	}
+	exec(`UPDATE store SET state='full' WHERE id='s-broken'`)
+	exec(`UPDATE store SET state='reachable' WHERE id='s-evidence'`)
+	legacyView, err := artifactView(e.ctx, e.app, "a-readable", "another-host")
+	if err != nil || legacyView.Url == nil || len(legacyView.DownloadCandidates) != 2 ||
+		legacyView.DownloadCandidates[0].StoreId != "s-evidence" || *legacyView.Url != legacyView.DownloadCandidates[1].Url {
+		t.Fatalf("legacy host did not retain store-ID ordering: candidates=%d err=%v", len(legacyView.DownloadCandidates), err)
+	}
+
 }
 
 // The executor test checks reporting cadence while startup is held. This

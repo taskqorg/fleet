@@ -209,20 +209,22 @@ test('remote verification recovers missing staging from the uploader spool', {ti
   }
   // Garage completed these multipart sessions before Fleet recorded the
   // commit. A re-reserve must not send the uploader back to the old part URLs.
-  for (const promoted of [false, true]) {
-    const id = randomUUID(), bytes = Buffer.from('invented finished upload ' + promoted);
+  for (const [location, expected] of [['staging', 'verifying'], ['promoted', 'stored'], ['wrong-size staging', 'failed']]) {
+    const id = randomUUID(), bytes = Buffer.from('invented finished upload ' + location);
     const hash = createHash('sha256').update(bytes).digest('hex');
     const staging = '_/prod/.pending/' + id;
-    s3.objects.set(promoted ? finalKey(bytes) : '/fleet/' + staging, bytes);
+    s3.objects.set(location === 'promoted' ? finalKey(bytes) : '/fleet/' + staging, bytes);
+    const size = location === 'wrong-size staging' ? bytes.length + 1 : bytes.length;
     coordinator.sql(`INSERT INTO artifact(id,scope,content_hash,size,media_type,name,execution_id,state)
-      VALUES(${lit(id)},'prod',${lit(hash)},${bytes.length},'application/octet-stream','finished.bin',${lit(executionId)},'pending');
+      VALUES(${lit(id)},'prod',${lit(hash)},${size},'application/octet-stream','finished.bin',${lit(executionId)},'pending');
       INSERT INTO artifact_copy(artifact_id,store_id,state,upload_id,staging_key,lease_expires_at)
       VALUES(${lit(id)},'test-store','pending','invented-finished-upload',${lit(staging)},now() + interval '1 hour')`);
     const reopened = ok(await uploader.post('artifacts/reserve', {
-      artifactId: id, executionId, name: 'finished.bin', size: bytes.length, sha256: hash, mediaType: 'application/octet-stream',
+      artifactId: id, executionId, name: 'finished.bin', size, sha256: hash, mediaType: 'application/octet-stream',
     }));
-    assert.equal(reopened.state, promoted ? 'stored' : 'verifying');
-    await until(() => coordinator.sql(`SELECT state FROM artifact WHERE id=${lit(id)}`).trim() === 'stored' || undefined,
+    assert.equal(reopened.state, expected);
+    const settled = expected === 'failed' ? 'failed' : 'stored';
+    await until(() => coordinator.sql(`SELECT state FROM artifact WHERE id=${lit(id)}`).trim() === settled || undefined,
       'the completed multipart reservation settled without sending new parts', t.signal);
   }
   for (const s of scenarios.slice(0, 3)) enqueue(s);

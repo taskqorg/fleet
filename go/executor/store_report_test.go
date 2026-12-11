@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -224,6 +225,22 @@ func TestArtifactDownloadFallsBackAndReportsOnlyCompleteReads(t *testing.T) {
 			w.WriteHeader(200)
 			w.(http.Flusher).Flush()
 			<-r.Context().Done()
+		case "/partial":
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			_, _ = io.WriteString(w, payload[:1])
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case "/resume":
+			if r.Header.Get("Range") != "bytes=1-"+strconv.Itoa(len(payload)-1) {
+				w.WriteHeader(400)
+				return
+			}
+			w.Header().Set("Content-Range", "bytes 1-"+strconv.Itoa(len(payload)-1)+"/"+strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = io.WriteString(w, payload[1:])
+		case "/empty":
+			w.Header().Set("Content-Length", "0")
+			w.WriteHeader(200)
 		case "/transport":
 			w.WriteHeader(503)
 		case "/missing":
@@ -264,7 +281,7 @@ func TestArtifactDownloadFallsBackAndReportsOnlyCompleteReads(t *testing.T) {
 	}
 	_, err := io.ReadAll(body)
 	body.Close()
-	if err != io.ErrUnexpectedEOF || observations.Load() != 0 {
+	if err != errArtifactSize || observations.Load() != 0 {
 		t.Fatalf("truncated read: err=%v observations=%d", err, observations.Load())
 	}
 
@@ -277,4 +294,36 @@ func TestArtifactDownloadFallsBackAndReportsOnlyCompleteReads(t *testing.T) {
 	if err != nil || string(got) != payload || observations.Load() != 1 {
 		t.Fatalf("fallback read: bytes=%q observations=%d err=%v", got, observations.Load(), err)
 	}
+
+	body, f = fetch("/partial", "/resume")
+	if f != nil {
+		t.Fatal(f)
+	}
+	body.(*artifactDownload).idle = 100 * time.Millisecond
+	got, err = io.ReadAll(body)
+	body.Close()
+	if err != nil || string(got) != payload || observations.Load() != 2 {
+		t.Fatalf("resumed read: bytes=%q observations=%d err=%v", got, observations.Load(), err)
+	}
+
+	empty := candidate("/empty")
+	body, f = client.getArtifactCopies(ctx, "", []contract.ArtifactDownloadCandidate{empty}, req, int64(len(payload)))
+	if f == nil || f.storeTransport || tunnelBackingOff(empty.StoreId) {
+		if body != nil {
+			body.Close()
+		}
+		t.Fatalf("empty body set store-wide backoff: %v", f)
+	}
+	other := candidate("/healthy")
+	other.StoreId = empty.StoreId
+	body, f = client.getArtifactCopies(ctx, "", []contract.ArtifactDownloadCandidate{other}, req, int64(len(payload)))
+	if f != nil {
+		t.Fatal(f)
+	}
+	got, err = io.ReadAll(body)
+	body.Close()
+	if err != nil || string(got) != payload || observations.Load() != 3 {
+		t.Fatalf("same store next object: bytes=%q observations=%d err=%v", got, observations.Load(), err)
+	}
+
 }

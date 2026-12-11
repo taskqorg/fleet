@@ -219,6 +219,10 @@ func isRecoverableUploadText(s string) bool {
 // (such as a missing or unreadable local file) are permanent because *os.PathError wraps syscall.Errno which satisfies
 // net.Error in Go's stdlib.
 func ioFailure(err error) *failure {
+	var f *failure
+	if errors.As(err, &f) {
+		return f
+	}
 	var pe *os.PathError
 	if errors.As(err, &pe) && !errors.Is(err, syscall.EINTR) && !errors.Is(err, syscall.EAGAIN) {
 		return permanentf("%s", err)
@@ -266,10 +270,10 @@ func transferReply[Req, Rep any](c *transferClient, r contract.HostRoute[Req, Re
 // storeDo: Access headers are added (never signed) unless the URL is loopback; a redirect is an edge condition of that
 // store and is retried, never followed; 4xx is permanent. The caller closes the body.
 func (c *transferClient) storeDo(method, url string, body []byte) (*http.Response, *failure) {
-	return c.storeDoContext(context.Background(), method, url, body)
+	return c.storeDoContext(context.Background(), method, url, body, nil)
 }
 
-func (c *transferClient) storeDoContext(ctx context.Context, method, url string, body []byte) (*http.Response, *failure) {
+func (c *transferClient) storeDoContext(ctx context.Context, method, url string, body []byte, headers http.Header) (*http.Response, *failure) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
@@ -277,6 +281,9 @@ func (c *transferClient) storeDoContext(ctx context.Context, method, url string,
 	req, err := http.NewRequestWithContext(ctx, method, url, rd)
 	if err != nil {
 		return nil, permanentf("%s", err)
+	}
+	for key, values := range headers {
+		req.Header[key] = values
 	}
 	if c.access != nil {
 		hosts := c.accessHosts

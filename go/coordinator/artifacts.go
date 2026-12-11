@@ -645,8 +645,8 @@ func reopenPendingCopy(ctx context.Context, a *App, id, executionID, hostID stri
 			return nil, nil // retain the reservation through a failed transport
 		}
 		evidence := recoveryEvidence(ctx, a, x, s, c)
-		switch evidence {
-		case "verifying", "stored":
+		switch evidence.state {
+		case "verifying", "stored", "size-mismatch":
 			state, err := applyReverification(ctx, a, x, s, c, evidence)
 			if err != nil {
 				return nil, err
@@ -1264,7 +1264,7 @@ func reverify(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow)
 	return applyReverification(ctx, a, x, s, c, recoveryEvidence(ctx, a, x, s, c))
 }
 
-func applyReverification(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow, next string) (string, error) {
+func applyReverification(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow, evidence reservationEvidence) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return c.State, err
 	}
@@ -1282,19 +1282,23 @@ func applyReverification(ctx context.Context, a *App, x *Artifact, s *StoreRow, 
 		if err != nil || open {
 			return err
 		}
-		switch next {
+		switch evidence.state {
 		case "missing":
-			state = next
+			state = "missing"
 			return nil
 		case "stored":
-			state = next
+			state = "stored"
 			return copyVerified(tctx, d, x, s)
+		case "size-mismatch":
+			state = "failed"
+			why := fmt.Sprintf("size %d differs from reserved %d", evidence.size, x.Size)
+			return rejectCopy(tctx, d, x.ID, s.ID, why)
 		case "verifying":
 			if c.UploadID != nil {
 				if err := lease(tctx, a, x.ID, s.ID, true, false); err != nil {
 					return err
 				}
-				state = next
+				state = "verifying"
 			}
 		}
 		failed, err := d.ArtVerifyFailures(tctx, db.ArtVerifyFailuresParams{HostID: &s.HostID, ArtifactID: x.ID,
@@ -1324,26 +1328,33 @@ func applyReverification(ctx context.Context, a *App, x *Artifact, s *StoreRow, 
 	return state, nil
 }
 
+type reservationEvidence struct {
+	state string
+	size  int64
+}
+
 // A wrong-sized promoted object does not prove absence. Only a 404 on
 // both keys authorizes the uploader to replace this reservation.
-func recoveryEvidence(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow) string {
+func recoveryEvidence(ctx context.Context, a *App, x *Artifact, s *StoreRow, c *copyRow) reservationEvidence {
 	n, err := objectSizeProbe(ctx, a, s, deref(c.StagingKey))
-	if err != nil {
-		return c.State
-	}
-	if n >= 0 {
-		return "verifying"
+	switch {
+	case err != nil:
+		return reservationEvidence{}
+	case n >= 0 && n == x.Size:
+		return reservationEvidence{state: "verifying"}
+	case n >= 0:
+		return reservationEvidence{state: "size-mismatch", size: n}
 	}
 	n, err = objectSizeProbe(ctx, a, s, keyOf(x))
 	switch {
 	case err != nil:
-		return c.State
+		return reservationEvidence{}
 	case n == -1:
-		return "missing"
+		return reservationEvidence{state: "missing"}
 	case n == x.Size:
-		return "stored"
+		return reservationEvidence{state: "stored"}
 	default:
-		return c.State
+		return reservationEvidence{}
 	}
 }
 

@@ -234,12 +234,15 @@ func coordinatorLoopback(s *StoreRow) bool {
 func presignedCopies(copies []StoreRow, x *Artifact, hostID string, seconds int, query map[string]string) ([]contract.ArtifactDownloadCandidate, *contract.ArtifactDownloadCandidate) {
 	var candidates []contract.ArtifactDownloadCandidate
 	legacy := -1
+	legacyOwn := false
 	for _, s := range copies {
 		local := ownStore(&s, hostID)
 		t, err := s3For(&s, local)
 		if err == nil {
-			if legacy < 0 && s.State != "unreachable" {
-				legacy = len(candidates)
+			ownHost := hostID != "" && s.HostID == hostID
+			if s.State != "unreachable" && (legacy < 0 || ownHost && !legacyOwn ||
+				ownHost == legacyOwn && s.ID < candidates[legacy].StoreId) {
+				legacy, legacyOwn = len(candidates), ownHost
 			}
 			candidates = append(candidates, contract.ArtifactDownloadCandidate{
 				StoreId: s.ID, Loopback: local, Url: t.Presign("GET", s.Bucket, keyOf(x), seconds, query),
@@ -249,7 +252,7 @@ func presignedCopies(copies []StoreRow, x *Artifact, hostID string, seconds int,
 	if len(candidates) == 0 {
 		return nil, nil
 	}
-	// Older hosts take only one URL. Preserve their prior preference for
-	// a reported-reachable copy while current hosts try their own first.
+	// Older hosts take one URL. Keep their prior local-first, then store-ID
+	// order among non-unreachable stores.
 	return candidates, &candidates[max(legacy, 0)]
 }
