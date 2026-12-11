@@ -174,13 +174,16 @@ UPDATE run_token SET payload = @payload, updated_at = now() WHERE id = @id;
 SELECT c.name::text AS connection,
  coalesce(l.id, '')::text AS last_id, coalesce(l.state, '')::text AS last_state, coalesce(l.problem, '')::text AS last_problem,
  coalesce(l.code, '')::text AS last_code, coalesce(l.caller, '')::text AS last_caller,
+ coalesce(l.state IN ('failed', 'cancelled') AND l.code = ANY(@caller_codes::text[]), false)::boolean AS last_caller_failure,
  coalesce(h.started_ms, 0)::bigint AS health_started_at, coalesce(h.state, '')::text AS health_state, coalesce(h.problem, '')::text AS health_problem, coalesce(h.code, '')::text AS health_code,
  CASE WHEN l.state IN ('failed', 'cancelled') AND l.code = ANY(@caller_codes::text[]) THEN (
   SELECT count(*) FROM execution_spend s JOIN execution e ON e.id=s.execution_id
+  CROSS JOIN LATERAL (SELECT coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code) ec
   WHERE s.connection=c.name AND s.kind='tool_run' AND s.state IN ('failed', 'cancelled')
    AND s.started_at >= date_trunc('day', now(), 'UTC')
    AND s.started_at < date_trunc('day', now(), 'UTC') + interval '24 hours'
-   AND coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1))=l.code
+   AND (CASE WHEN ec.code = 'query-refused' AND e.data->'callFailureClasses' IS DISTINCT FROM to_jsonb(@failure_classes::bigint)
+     THEN 'legacy-query-refused' ELSE ec.code END)=l.code
    AND coalesce(e.profile_id, e.system_actor, e.data->>'tokenName', e.directed_by, '')=coalesce(l.caller, '')
  ) ELSE 0 END::bigint AS rejected_today,
  coalesce(l.tool, '')::text AS last_tool, coalesce(l.started_ms, 0)::bigint AS last_started_at,
@@ -189,10 +192,12 @@ FROM unnest(@names::text[]) AS c(name)
 LEFT JOIN LATERAL (
  SELECT x.id, x.state, x.problem, x.tool, x.started_ms, x.code, x.caller FROM (
   (SELECT e.id, s.state::text AS state, e.problem, e.data->>'tool' AS tool, (e.data->>'startedAt')::bigint AS started_ms, s.started_at,
-   coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code,
+   (CASE WHEN ec.code = 'query-refused' AND e.data->'callFailureClasses' IS DISTINCT FROM to_jsonb(@failure_classes::bigint)
+     THEN 'legacy-query-refused' ELSE ec.code END) AS code,
    coalesce(e.profile_id, e.system_actor, e.data->>'tokenName', e.directed_by) AS caller
    FROM execution_spend s
    JOIN LATERAL (SELECT e.* FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
+   CROSS JOIN LATERAL (SELECT coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code) ec
    WHERE s.connection=c.name AND s.kind='tool_run'
    ORDER BY s.started_at DESC,s.execution_id COLLATE "C" DESC LIMIT 1)
   UNION ALL
@@ -204,19 +209,22 @@ LEFT JOIN LATERAL (
 LEFT JOIN LATERAL (
  SELECT x.state, x.problem, x.code, x.started_ms FROM (
   (SELECT e.id, s.state::text AS state, e.problem, s.started_at, (e.data->>'startedAt')::bigint AS started_ms,
-   coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code
+   (CASE WHEN ec.code = 'query-refused' AND e.data->'callFailureClasses' IS DISTINCT FROM to_jsonb(@failure_classes::bigint)
+     THEN 'legacy-query-refused' ELSE ec.code END) AS code
    FROM execution_spend s
    JOIN LATERAL (SELECT e.* FROM execution e WHERE e.id=s.execution_id OFFSET 0) e ON true
+   CROSS JOIN LATERAL (SELECT coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1)) AS code) ec
    WHERE s.connection=c.name AND s.kind='tool_run'
     AND (s.state='succeeded' OR (s.state IN ('failed', 'cancelled')
-     AND NOT coalesce(e.data->>'errorCode', split_part(e.problem, ':', -1), '') = ANY(@non_health_codes::text[])))
+     AND NOT coalesce((CASE WHEN ec.code = 'query-refused' AND e.data->'callFailureClasses' IS DISTINCT FROM to_jsonb(@failure_classes::bigint)
+     THEN 'legacy-query-refused' ELSE ec.code END), '') = ANY(@non_health_codes::text[])))
    ORDER BY s.started_at DESC,s.execution_id COLLATE "C" DESC LIMIT 1)
   UNION ALL
   (SELECT r.id,'succeeded',NULL,r.started_at,(extract(epoch FROM r.started_at)*1000)::bigint,NULL
    FROM tool_call_receipt r WHERE r.connection=c.name
    ORDER BY r.started_at DESC,r.id COLLATE "C" DESC LIMIT 1)
  ) x ORDER BY x.started_at DESC,x.id COLLATE "C" DESC LIMIT 1
-) h ON true
+) h ON @split::boolean
 LEFT JOIN LATERAL (
  SELECT x.started_ms FROM (
   (SELECT e.id,(e.data->>'startedAt')::bigint AS started_ms,s.started_at

@@ -268,7 +268,9 @@ One read shows every subscription login, model API key and service key Fleet has
 
 `contract.CallErrorClass` in `go/contract/call_outcome.go` owns the classification. Bad input, missing files, denied call scope, caller cancellation and ordinary provider 4xx replies are caller outcomes. Access transport errors, provider 5xx replies, timeouts, unreachable providers, unavailable keys and 429 are service outcomes. Provider 401, 403, 432 and 433 are key outcomes. Intake pauses, budget refusals and draining carry no health evidence. Both `provider-NNN` and `http-NNN` spellings have the same class. Other unlisted codes are unknown and read as failing.
 
-Deploy the gateway split before the coordinator uses the classes for health. An older coordinator treats the new codes as failures. Old `query-refused` and `file-refused` records retain their original codes and lack the information needed to reconstruct the driver error.
+The gateway and coordinator install together through the normal release. Before each connection health read or Check, the coordinator asks the configured gateway it serves calls through for `/healthz`. Only a fresh HTTP 200 with healthy status and the expected `callFailureClasses` version enables the new health rules and project grant probes. A missing, different, unhealthy or unreachable reply keeps the previous health behavior. The latest call determines health and a ready grant with no call stays ready. A failed refresh drops confirmation. The coordinator exposes the observed capability and gateway version through `system_versions`.
+
+The gateway stamps new split `query-refused` records with the failure class version. Health treats that code as caller evidence only on records carrying the matching stamp. A current gateway capability cannot reclassify an unstamped historical `query-refused` as a caller rejection. `file-refused` remains failure evidence at either version. An older coordinator treats the new refusal codes as failures.
 
 #### Subscription sign-in
 

@@ -6,6 +6,9 @@ import (
 	"strings"
 )
 
+// CallFailureClassesVersion is advertised by the gateway and stamps its split query refusals.
+const CallFailureClassesVersion int64 = 1
+
 type CallClass string
 
 const (

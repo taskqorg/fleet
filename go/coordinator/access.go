@@ -374,13 +374,21 @@ func accessConnections(q *Request, profiles []accessProfile) ([]contract.AccessI
 		names = append(names, c.Name)
 	}
 	done = phase(q.baseCtx(), "lastcalls")
-	calls, err := q.db().AccessLastCalls(q.ctx(), db.AccessLastCallsParams{Names: names, CallerCodes: accessCallerCodes, NonHealthCodes: accessNonHealthCodes})
+	params := db.AccessLastCallsParams{Names: names, Split: q.accessSplit, FailureClasses: contract.CallFailureClassesVersion,
+		CallerCodes: []string{}, NonHealthCodes: []string{}}
+	if q.accessSplit {
+		params.CallerCodes, params.NonHealthCodes = accessCallerCodes, accessNonHealthCodes
+	}
+	calls, err := q.db().AccessLastCalls(q.ctx(), params)
 	done()
 	if err != nil {
 		return nil, err
 	}
 	last := map[string]db.AccessLastCallsRow{}
 	for _, c := range calls {
+		if !q.accessSplit {
+			c.HealthState, c.HealthCode, c.HealthProblem, c.HealthStartedAt = c.LastState, c.LastCode, c.LastProblem, c.LastStartedAt
+		}
 		last[c.Connection] = c
 	}
 	done = phase(q.baseCtx(), "budgets")
@@ -415,7 +423,7 @@ func accessConnections(q *Request, profiles []accessProfile) ([]contract.AccessI
 		if isAccessProvider(c.Provider) {
 			it := accessConnection(c, nil, last[c.Name], b, profiles)
 			g, ok := grants[c.Name]
-			out = append(out, accessGrantItem(it, last[c.Name], g, ok, c.Intake == "paused"))
+			out = append(out, accessGrantItem(it, last[c.Name], g, ok, c.Intake == "paused", q.accessSplit))
 			continue
 		}
 		has[c.Provider] = true
@@ -512,7 +520,7 @@ func accessConnection(c apiConnection, keys []connKey, call db.AccessLastCallsRo
 		if call.OkStartedAt > 0 {
 			chk.LastOkAt = &call.OkStartedAt
 		}
-		if !ok && contract.CallErrorClass(call.LastCode) == contract.CallCaller {
+		if call.LastCallerFailure {
 			chk.CallerRejection = strPtr(accessCallerRejection(call, text))
 		}
 		it.LastCheck = chk
@@ -558,6 +566,8 @@ func accessFailureText(code, problem string) string {
 	switch code {
 	case "", "failed", "outcome":
 		return "Fleet did not record why"
+	case "legacy-query-refused":
+		return "Fleet did not distinguish rejected SQL from a database failure"
 	case "bad-query", "query-refused":
 		return "bad SQL"
 	case "bad-path":
@@ -616,7 +626,7 @@ func setCallHealth(it *contract.AccessItem, call db.AccessLastCallsRow) {
 }
 
 // accessGrantItem uses the provisioning state until the grant can take calls.
-func accessGrantItem(it contract.AccessItem, call db.AccessLastCallsRow, g accessGrant, ok, paused bool) contract.AccessItem {
+func accessGrantItem(it contract.AccessItem, call db.AccessLastCallsRow, g accessGrant, ok, paused, split bool) contract.AccessItem {
 	it.Kind, it.Keys, it.Next = "grant", nil, nil
 	switch {
 	case paused:
@@ -625,8 +635,13 @@ func accessGrantItem(it contract.AccessItem, call db.AccessLastCallsRow, g acces
 		it.State, it.StateText = contract.AccessStateFailing, "No grant serves it. Ask for one with access_grant_ask."
 	case g.State == "ready":
 		setCallHealth(&it, call)
-		if it.State == contract.AccessStateWorks {
+		if it.State == contract.AccessStateWorks || (!split && it.State == contract.AccessStateUnknown) {
+			it.State, it.Next = contract.AccessStateWorks, nil
 			it.StateText = "Grant ready on " + g.ServerID + " (" + g.Level + ")"
+		}
+		if !split {
+			it.Guide.CheckUnavailable = strPtr("Fleet has not confirmed the gateway can check this grant.")
+			it.Next = nil
 		}
 		return it
 	case g.State == "provisioning" || g.State == "asked":
@@ -702,6 +717,7 @@ func accessCheck(q *Request, r *contract.AccessCheckRequest) (contract.AccessChe
 		err := read(func(q *Request) (err error) { it, err = accessItem(q, r.Id); return })
 		return contract.AccessCheckReply{Item: it}, err
 	case "connection":
+		q.accessSplit = accessFailureClasses(q.baseCtx())
 		var c apiConnection
 		var it contract.AccessItem
 		if err := read(func(q *Request) (err error) {
@@ -739,6 +755,7 @@ func accessCheck(q *Request, r *contract.AccessCheckRequest) (contract.AccessChe
 		if err := accessProbe(q, c, project, g); err != nil {
 			return no, err
 		}
+		q.accessSplit = accessFailureClasses(q.baseCtx())
 		err := read(func(q *Request) (err error) { it, err = accessItem(q, r.Id); return })
 		return contract.AccessCheckReply{Item: it}, err
 	}

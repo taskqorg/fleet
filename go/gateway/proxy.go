@@ -777,6 +777,9 @@ func (g *gateway) line(q *request, a *answer) contract.CallLine {
 	}
 	if a.err != "" {
 		line.ErrorCode = &a.err
+		if q.p.Transport != nil && (*q.p.Transport == contract.GatewayTransportMysql || *q.p.Transport == contract.GatewayTransportPostgres) && a.err == "query-refused" {
+			line.CallFailureClasses = ptr(contract.CallFailureClassesVersion)
+		}
 	}
 	if a.detail != "" {
 		line.Detail = &a.detail

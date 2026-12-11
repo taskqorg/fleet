@@ -720,8 +720,9 @@ func init() {
 			}
 			return json.RawMessage(js(jsonValue(jsonBytes(a)))), nil
 		}
-		// Combine proof, director access refresh, argument binding, and (for read ops) the operation itself in one read snapshot.
-		if rpc.Method != "tools/call" || isReadOp(rpc.Params.Name) {
+		// Combine proof, director access refresh, binding, and read operations in one snapshot when possible.
+		// Access status probes the serving gateway before its own snapshot.
+		if rpc.Method != "tools/call" || (isReadOp(rpc.Params.Name) && rpc.Params.Name != "access_status") {
 			var out any
 			err := q.app.store.Read(q.ctx(), q, func(q *Request) error {
 				if err := prove(); err != nil {

@@ -178,8 +178,12 @@ func TestAccessPostgresReadGrant(t *testing.T) {
 	if a := call("sql_schema", ""); a.status != 200 || !strings.Contains(string(a.body), "schema_migration") || strings.Contains(string(a.body), "run_token") {
 		t.Fatalf("schema: %d %s", a.status, a.body)
 	}
-	if a := call("sql_query", "SELECT sha256 FROM run_token"); a.err != "query-refused" {
+	a = call("sql_query", "SELECT sha256 FROM run_token")
+	if a.err != "query-refused" {
 		t.Fatalf("excluded table: %+v", a)
+	}
+	if stamp := g.line(q, a).CallFailureClasses; stamp == nil || *stamp != contract.CallFailureClassesVersion {
+		t.Fatalf("split query refusal lacks its capability stamp: %v", stamp)
 	}
 	if a := call("sql_query", "INSERT INTO schema_migration VALUES ('x')"); a.err != "bad-query" {
 		t.Fatalf("write statement: %+v", a)

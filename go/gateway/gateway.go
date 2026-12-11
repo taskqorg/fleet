@@ -274,14 +274,15 @@ func (g *gateway) usageReport(ctx context.Context) usageReportReply {
 }
 
 type healthReply struct {
-	Status    string                             `json:"status"`
-	Version   string                             `json:"version"`
-	UptimeS   int                                `json:"uptime_s"`
-	Snapshot  healthSnapshot                     `json:"snapshot"`
-	Keys      healthKeys                         `json:"keys"`
-	Spool     healthSpool                        `json:"spool"`
-	Limits    map[string]*contract.GatewayLimits `json:"limits"`
-	Transfers int64                              `json:"transfers"`
+	CallFailureClasses int64                              `json:"callFailureClasses"`
+	Status             string                             `json:"status"`
+	Version            string                             `json:"version"`
+	UptimeS            int                                `json:"uptime_s"`
+	Snapshot           healthSnapshot                     `json:"snapshot"`
+	Keys               healthKeys                         `json:"keys"`
+	Spool              healthSpool                        `json:"spool"`
+	Limits             map[string]*contract.GatewayLimits `json:"limits"`
+	Transfers          int64                              `json:"transfers"`
 }
 
 type healthSnapshot struct {
@@ -321,9 +322,10 @@ func (g *gateway) health() healthReply {
 	disabled := len(g.disabled)
 	g.disabledLock.Unlock()
 	return healthReply{
-		Status:  status,
-		Version: version,
-		UptimeS: int(time.Since(g.started).Seconds()),
+		CallFailureClasses: contract.CallFailureClassesVersion,
+		Status:             status,
+		Version:            version,
+		UptimeS:            int(time.Since(g.started).Seconds()),
 		Snapshot: healthSnapshot{
 			Revision: s.revision,
 			AgeS:     max(nowMs()-s.GeneratedMs, 0) / 1000,
@@ -351,6 +353,7 @@ func bearer(r *http.Request) (string, bool) {
 
 func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == "GET" && r.URL.Path == "/healthz" {
+		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, 200, g.health())
 		return
 	}

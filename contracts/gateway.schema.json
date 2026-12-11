@@ -118,6 +118,7 @@
       "status": {"type": "integer"},
       "retriedAfterStatus": {"$comment": "Spool only: the upstream HTTP status that triggered one GitHub GET retry within this call.", "type": "integer"},
       "errorCode": {"type": "string"},
+      "callFailureClasses": {"type": "integer", "$comment": "Spool only. The classification version of a split query refusal."},
       "outcome": {"$ref": "#/$defs/CallOutcome"},
       "usage": {"$ref": "#/$defs/CallUsage"},
       "tokens": {"$ref": "#/$defs/CallTokens"},

@@ -1,9 +1,11 @@
 package main
 
 import (
-	"fleet/coordinator/db"
 	"testing"
 	"time"
+
+	"fleet/contract"
+	"fleet/coordinator/db"
 )
 
 // Requirement: access_status shows each connection's latest call and latest success (AccessLastCalls), chosen in
@@ -19,21 +21,26 @@ func TestAccessLastCalls(t *testing.T) {
 		}
 	}
 	now := time.Now().UTC().Truncate(24 * time.Hour).Add(12 * time.Hour)
-	call := func(id, kind, state, conn, code string, ago time.Duration) {
+	call := func(id, kind, state, conn, code string, ago time.Duration, stamp *int64) {
 		at := now.Add(-ago)
 		exec(`INSERT INTO execution (id, kind, state, project_id, started_at, data, observation, config_ref)
-		 VALUES ($1, $2::execution_kind, $3::execution_state, 'fleet', $4, jsonb_build_object('connection', $5::text, 'tool', 'search', 'startedAt', $6::bigint, 'errorCode', $7::text), 'confirmed', '{}')`,
-			id, kind, state, at, conn, at.UnixMilli(), code)
+		 VALUES ($1, $2::execution_kind, $3::execution_state, 'fleet', $4, jsonb_build_object('connection', $5::text, 'tool', 'search', 'startedAt', $6::bigint, 'errorCode', $7::text, 'callFailureClasses', $8::bigint), 'confirmed', '{}')`,
+			id, kind, state, at, conn, at.UnixMilli(), code, stamp)
 	}
-	call("lc-a1", "tool_run", "succeeded", "tavily", "", 3*time.Minute)
-	call("lc-a2", "tool_run", "failed", "tavily", "bad-query", 2*time.Minute)
-	call("lc-a3", "agent_run", "succeeded", "tavily", "", time.Minute)
-	call("lc-b1", "tool_run", "failed", "meshy", "provider-503", 3*time.Minute)
-	call("lc-b2", "tool_run", "failed", "meshy", "budget-reached", 2*time.Minute)
-	call("lc-b3", "tool_run", "failed", "meshy", "bad-query", time.Minute)
-	call("lc-c1", "tool_run", "failed", "caller-only", "provider-422", time.Minute)
+	call("lc-a1", "tool_run", "succeeded", "tavily", "", 3*time.Minute, nil)
+	call("lc-a2", "tool_run", "failed", "tavily", "bad-query", 2*time.Minute, nil)
+	call("lc-a3", "agent_run", "succeeded", "tavily", "", time.Minute, nil)
+	call("lc-b1", "tool_run", "failed", "meshy", "provider-503", 3*time.Minute, nil)
+	call("lc-b2", "tool_run", "failed", "meshy", "budget-reached", 2*time.Minute, nil)
+	call("lc-b3", "tool_run", "failed", "meshy", "bad-query", time.Minute, nil)
+	call("lc-c1", "tool_run", "failed", "caller-only", "provider-422", time.Minute, nil)
+	call("lc-legacy-ok", "tool_run", "succeeded", "legacy", "", 3*time.Minute, nil)
+	call("lc-legacy-refusal", "tool_run", "failed", "legacy", "query-refused", 2*time.Minute, nil)
+	call("lc-split-ok", "tool_run", "succeeded", "split", "", 3*time.Minute, nil)
+	call("lc-split-legacy", "tool_run", "failed", "split", "query-refused", 2*time.Minute, nil)
+	call("lc-split-refusal", "tool_run", "failed", "split", "query-refused", time.Minute, ptr(contract.CallFailureClassesVersion))
 	err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
-		rows, err := q.db().AccessLastCalls(q.ctx(), db.AccessLastCallsParams{Names: []string{"tavily", "meshy", "none", "caller-only"}, CallerCodes: accessCallerCodes, NonHealthCodes: accessNonHealthCodes})
+		rows, err := q.db().AccessLastCalls(q.ctx(), db.AccessLastCallsParams{Names: []string{"tavily", "meshy", "none", "caller-only", "legacy", "split"}, Split: true, FailureClasses: contract.CallFailureClassesVersion, CallerCodes: accessCallerCodes, NonHealthCodes: accessNonHealthCodes})
 		if err != nil {
 			return err
 		}
@@ -46,6 +53,8 @@ func TestAccessLastCalls(t *testing.T) {
 			"meshy":       {"lc-b3", "bad-query", "failed", "provider-503", int64(0), int64(1)},
 			"none":        {"", "", "", "", int64(0), int64(0)},
 			"caller-only": {"lc-c1", "provider-422", "", "", int64(0), int64(1)},
+			"legacy":      {"lc-legacy-refusal", "legacy-query-refused", "failed", "legacy-query-refused", now.Add(-3 * time.Minute).UnixMilli(), int64(0)},
+			"split":       {"lc-split-refusal", "query-refused", "failed", "legacy-query-refused", now.Add(-3 * time.Minute).UnixMilli(), int64(1)},
 		}
 		for k, w := range want {
 			if got[k] != w {

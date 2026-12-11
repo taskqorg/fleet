@@ -55,6 +55,9 @@ func (a *App) runOp(q *Request, name string, b json.RawMessage, rc *toolReceipt)
 			return nil, err
 		}
 	}
+	if name == "access_status" && sub.tx == nil {
+		sub.accessSplit = accessFailureClasses(sub.baseCtx())
+	}
 	var out any
 	run := func(sub *Request) error {
 		err := authorizeOp(sub, name)

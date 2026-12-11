@@ -1523,9 +1523,10 @@ func (v GatewayState) Valid() bool {
 }
 
 type GatewayVersion struct {
-	ObservedAt *float64     `json:"observedAt"`
-	State      GatewayState `json:"state"`
-	Version    *string      `json:"version,omitempty"`
+	CallFailureClasses *int64       `json:"callFailureClasses,omitempty"`
+	ObservedAt         *float64     `json:"observedAt"`
+	State              GatewayState `json:"state"`
+	Version            *string      `json:"version,omitempty"`
 }
 
 // Validate: the schema's required fields and enums (see Check).
