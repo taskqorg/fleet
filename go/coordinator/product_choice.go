@@ -116,10 +116,19 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 			return "", err
 		}
 	}
-	person := q.peopleSnapshot().person(holder)
+	person, err := resolvePersonLive(q, holder)
+	if err != nil {
+		return "", err
+	}
+	if r.AddressedTo == nil && len(choice.UnsealedArtifacts) == 0 {
+		person, err = productChoiceDefaultRecipient(q, task, holder, person)
+		if err != nil {
+			return "", err
+		}
+	}
 	if person == nil || person.machine() || !mayAccessProjectID(person, ask.ProjectID) ||
 		len(choice.UnsealedArtifacts) > 0 && !person.Owner {
-		return "", fail(400, "Set addressedTo to the email of an authorized Fleet person with access to this project. If omitted, Fleet uses the task director if set, otherwise the Fleet owner. Unsealed design choices always require and default to the Fleet owner.")
+		return "", fail(400, "Set addressedTo to the email of an authorized Fleet person with access to this project. Omit it to use the default decision routing. Unsealed design choices always require and default to the Fleet owner.")
 	}
 	if person.Owner && !hasProductChoiceDetails(choice) {
 		return "", fail(400, "Set choice.decision, choice.onSilence and each option's consequence before asking the Fleet owner")
@@ -133,7 +142,37 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 	ask.Options = jsonBytes(append(slices.Clone(choice.Options), designRework))
 	ask.Data = jsonBytes(productChoiceData{Choice: choice, SamePicturesAs: samePicturesAs})
 	ask.DirectToOwner = true
-	return holder, nil
+	return person.Email, nil
+}
+
+func productChoiceDefaultRecipient(q *Request, task db.Task, holder string, person *Person) (*Person, error) {
+	botID, botHolder := strings.CutPrefix(holder, "bot:")
+	if !botHolder {
+		if person == nil || !person.machine() {
+			return q.peopleSnapshot().person(ownerEmail(q)), nil
+		}
+		var err error
+		botID, err = q.db().TaskManagingBot(q.ctx(), task.ID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+	}
+	if botID != "" {
+		bot, err := readBotFull(q, botID)
+		if err != nil && !errors.Is(err, errNotFound) {
+			return nil, err
+		}
+		if err == nil {
+			person, err := resolvePersonLive(q, bot.Director)
+			if err != nil {
+				return nil, err
+			}
+			if mayWriteProject(person) && mayAccessProjectID(person, deref(task.ProjectID)) && !person.machine() {
+				return person, nil
+			}
+		}
+	}
+	return q.peopleSnapshot().person(ownerEmail(q)), nil
 }
 
 func designPictureIDs(choice *contract.ProductChoice, option string) []string {

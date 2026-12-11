@@ -765,6 +765,9 @@ func init() {
 		if r.Choice != nil && r.Options != nil {
 			return contract.QuestionAskReply{}, fail(400, "Use options or choice.options")
 		}
+		if r.Choice != nil && deref(r.AddressedTo) == "" {
+			r.AddressedTo = nil
+		}
 		taskLaunch := isTrue(r.TaskLaunch)
 		if taskLaunch && (r.Choice != nil || deref(r.Blocker) == "product") {
 			return contract.QuestionAskReply{}, fail(400, "A task launch question cannot also be a product decision")

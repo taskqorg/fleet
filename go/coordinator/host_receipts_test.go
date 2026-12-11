@@ -58,7 +58,7 @@ func TestNativeQuestionAsk(t *testing.T) {
 		{"decision on another task", "choice", project, "use its authorized task handoff", 400, doc{"choice": choice, "taskId": "blocker-task"}},
 		{"wrong project", "blocker", "other-project", "Project grant rejected", 403, doc{"blocker": "technical"}},
 		{"missing project grant", "denied", project, "Unknown project", 404, doc{"choice": choice}},
-		{"ineligible default addressee", "choice", project, "Set addressedTo to the email of an authorized Fleet person", 400, doc{"choice": choice}},
+		{"ineligible explicit addressee", "choice", project, "Set addressedTo to the email of an authorized Fleet person", 400, doc{"choice": choice, "addressedTo": "outsider@trial.test"}},
 		{"owner choice needs consequences", "choice", project, "each option's consequence", 400, doc{"choice": choice, "addressedTo": testOwnerEmail}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
