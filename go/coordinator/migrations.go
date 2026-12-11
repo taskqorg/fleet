@@ -268,14 +268,21 @@ func applyMigrations(ctx context.Context, url string, ms []migration) error {
 }
 
 func applyMigrationSteps(ctx context.Context, conn *pgx.Conn, ms []migration) error {
-	if err := migrateLocked(ctx, conn, func(_ *db.Queries, tx pgx.Tx) error {
+	if err := migrateLocked(ctx, conn, "", func(_ *db.Queries, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, migrationLedgerDDL, pgx.QueryExecModeSimpleProtocol)
 		return err
 	}); err != nil {
 		return fmt.Errorf("migration ledgers: %w", err)
 	}
 	for _, m := range ms {
-		err := migrateLocked(ctx, conn, func(q *db.Queries, tx pgx.Tx) error {
+		pinnedIndex := m.id == pinnedIndexMigrationID && shippedPinnedIndex(m.body)
+		var isolation pgx.TxIsoLevel
+		if pinnedIndex {
+			// The type check must use a snapshot taken after the table lock,
+			// even when the connection defaults to Repeatable Read.
+			isolation = pgx.ReadCommitted
+		}
+		err := migrateLocked(ctx, conn, isolation, func(q *db.Queries, tx pgx.Tx) error {
 			// Decided under the lock: another coordinator may have applied this migration while this one waited for it.
 			if applied, err := q.MigrationApplied(ctx, m.id); err != nil || applied {
 				return err
@@ -286,7 +293,7 @@ func applyMigrationSteps(ctx context.Context, conn *pgx.Conn, ms []migration) er
 			if err := q.MigrationScope(ctx); err != nil {
 				return err
 			}
-			if m.id == pinnedIndexMigrationID && shippedPinnedIndex(m.body) {
+			if pinnedIndex {
 				if err := applyShippedPinnedIndex(ctx, q); err != nil {
 					return err
 				}
@@ -363,7 +370,7 @@ func schemaFiles() ([]schemaFile, error) {
 
 func applySchemaFiles(ctx context.Context, conn *pgx.Conn, files []schemaFile) error {
 	for _, file := range files {
-		err := migrateLocked(ctx, conn, func(q *db.Queries, tx pgx.Tx) error {
+		err := migrateLocked(ctx, conn, "", func(q *db.Queries, tx pgx.Tx) error {
 			have, err := q.SchemaFileHash(ctx, file.name)
 			if err == nil && have == file.hash {
 				return nil

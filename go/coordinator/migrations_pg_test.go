@@ -19,7 +19,7 @@ func TestPinnedIndexMigrationUsesCatalogWithCustomSearchPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	url := testPGURL("fleet", name, sock, port) + "&search_path=shadow%2Cpublic%2Cpg_catalog"
+	url := testPGURL("fleet", name, sock, port) + "&search_path=shadow%2Cpublic%2Cpg_catalog&default_transaction_isolation=repeatable%20read"
 	conn, err := pgx.Connect(ctx, url)
 	if err != nil {
 		t.Fatal(err)
@@ -51,6 +51,57 @@ INSERT INTO public.execution VALUES ('[]', now()), ('["fixture"]', now());
 		t.Fatalf("changed column type was not rejected before index creation: %v", err)
 	}
 	if _, err := conn.Exec(ctx, "ALTER TABLE public.execution ALTER COLUMN definitions TYPE pg_catalog.jsonb USING definitions::pg_catalog.jsonb"); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the DDL uncommitted until the migration has reached its SHARE lock.
+	// An earlier Repeatable Read snapshot still has the old started_at type.
+	ddl, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ddl.Rollback(context.Background())
+	if _, err := ddl.Exec(ctx, "ALTER TABLE public.execution ALTER COLUMN started_at TYPE timestamp"); err != nil {
+		t.Fatal(err)
+	}
+	migrationCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	migrationConn, err := connectMigration(migrationCtx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := int32(migrationConn.PgConn().PID())
+	done := make(chan error, 1)
+	go func() {
+		err := applyMigrationSteps(migrationCtx, migrationConn, step)
+		closeMigration(migrationConn)
+		done <- err
+	}()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var blocked bool
+		err := ddl.QueryRow(migrationCtx, "SELECT pg_catalog.pg_backend_pid() = ANY(pg_catalog.pg_blocking_pids($1))", pid).Scan(&blocked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("migration returned before waiting for the table lock: %v", err)
+		case <-migrationCtx.Done():
+			t.Fatal("migration never waited for the table lock")
+		case <-ticker.C:
+		}
+	}
+	if err := ddl.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "requires public.execution definitions jsonb and started_at timestamptz") {
+		t.Fatalf("concurrent type change was not rejected after acquiring the table lock: %v", err)
+	}
+	if _, err := conn.Exec(ctx, "ALTER TABLE public.execution ALTER COLUMN started_at TYPE pg_catalog.timestamptz"); err != nil {
 		t.Fatal(err)
 	}
 	if err := applyMigrations(ctx, url, step); err != nil {

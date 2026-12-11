@@ -819,8 +819,8 @@ func onEnd(tx pgx.Tx, fn func(committed bool)) {
 }
 
 // migrateLocked runs a step under GLOBAL, so concurrent starts apply it once.
-func migrateLocked(ctx context.Context, conn *pgx.Conn, fn func(q *db.Queries, tx pgx.Tx) error) error {
-	tx, err := conn.Begin(ctx)
+func migrateLocked(ctx context.Context, conn *pgx.Conn, isolation pgx.TxIsoLevel, fn func(q *db.Queries, tx pgx.Tx) error) error {
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: isolation})
 	if err != nil {
 		return err
 	}
