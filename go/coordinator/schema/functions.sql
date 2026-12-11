@@ -270,6 +270,7 @@ BEGIN
   -- Only operator-facing semantic changes project into History. The audit keeps every source row.
   namespace := split_part(r.target, ':', 1);
   k := CASE
+   WHEN namespace = 'task' AND r.field = 'designImpactReduction' THEN 'task'
    WHEN r.target LIKE 'publishing:%' AND r.field IN ('publish_draft', 'mark_ready', 'record_code_review', 'request_merge', 'cancel_merge_request') THEN 'delivery'
    WHEN r.target LIKE 'host:%' AND r.field = 'release' THEN 'release'
    WHEN r.target = 'people' OR namespace IN ('person', 'access-grant', 'access-server', 'service-grant', 'telegram-person', 'connection-key', 'agent-connection')
@@ -283,7 +284,9 @@ BEGIN
   END;
   IF k IS NULL THEN RETURN NULL; END IF;
   IF k = 'release' THEN hid := substr(r.target, length('host:') + 1); END IF;
-  v := 'changed'; o := 'info'; sec := 'system'; subj := r.target; act := r.actor; hold := r.holder; gk := r.target || ':' || r.field;
+  IF k = 'task' THEN tid := substr(r.target, length('task:') + 1); END IF;
+  v := 'changed'; o := 'info'; sec := CASE WHEN k = 'task' THEN 'work' ELSE 'system' END;
+  subj := r.target; act := r.actor; hold := r.holder; gk := r.target || ':' || r.field;
   det := jsonb_strip_nulls(jsonb_build_object('field', r.field, 'previous', CASE WHEN length(r.previous::text) <= 2000 THEN r.previous END,
    'value', CASE WHEN length(r.value::text) <= 2000 THEN r.value END));
  ELSE RETURN NULL; END IF;
@@ -303,6 +306,7 @@ BEGIN
   ELSIF TG_TABLE_NAME = 'task' THEN ttl := coalesce(r.code || ' ', '') || r.title;
   ELSIF TG_TABLE_NAME = 'question' THEN ttl := r.text;
   ELSIF TG_TABLE_NAME = 'experiment' THEN ttl := coalesce(r.title, r.lab_group, r.goal, r.kind::text);
+  ELSIF k = 'task' THEN SELECT coalesce(t.code || ' ', '') || t.title INTO ttl FROM task t WHERE t.id = tid;
   ELSE ttl := r.target || ' ' || r.field; END IF;
   INSERT INTO activity (kind, verb, outcome, section, subject, title, actor, project_id, task_id, session_id, host_id, bot_id, experiment_id, holder, group_key, detail)
   VALUES (k, v, o, sec, subj, left(coalesce(ttl, ''), 300), coalesce(act, nullif(current_setting('fleet.actor', true), ''), nullif(current_setting('fleet.person', true), '')),

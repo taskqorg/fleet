@@ -57,6 +57,11 @@ func configureProductChoice(q *Request, r *contract.QuestionAskRequest, ask *que
 	}
 	var task db.Task
 	if ask.TaskID != "" {
+		if len(choice.UnsealedArtifacts) > 0 {
+			if err := q.db().TaskLifecycleLock(q.ctx(), ask.TaskID); err != nil {
+				return "", err
+			}
+		}
 		var err error
 		task, err = taskLoad(q, ask.TaskID)
 		if err != nil {

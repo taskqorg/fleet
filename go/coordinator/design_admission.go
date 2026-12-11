@@ -103,16 +103,31 @@ func declareDesignImpact(q *Request, id, impact string, approvedQuestion bool) e
 	if !jsonIsObject(task.CompletionRequirements) {
 		return fail(409, "Task completion requirements must be an object to declare design impact")
 	}
-	if designImpactOf(task.CompletionRequirements) == impact {
+	previous := designImpactOf(task.CompletionRequirements)
+	if previous == impact {
 		return nil
 	}
 	switch task.State {
 	case db.TaskStateCompleted, db.TaskStateCancelled, db.TaskStateFailed:
 		return fail(409, "A terminal task cannot change its design declaration")
 	}
-	if needsDesignSelection(task) && (impact == "nonvisual" || impact == minorUIImpact) ||
-		minorUITask(task) && impact == "nonvisual" {
+	lighter := impact == "nonvisual" || impact == minorUIImpact
+	if previous == "unknown" && lighter || previous == minorUIImpact && impact == "nonvisual" {
 		return fail(409, "An enrolled visual task cannot move to a lighter workflow")
+	}
+	reducing := previous == "visual" && lighter
+	var designCards []string
+	if reducing {
+		rows, err := q.db().DesignImpactQuestions(q.ctx(), db.DesignImpactQuestionsParams{TaskID: &id, Rework: ptr(designRework)})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.State == db.QuestionStateAnswered {
+				return fail(409, "A task with a recorded design selection cannot move to a lighter workflow")
+			}
+			designCards = append(designCards, row.ID)
+		}
 	}
 	prior, err := q.db().TaskPriorDesignWriterSessions(q.ctx(), &id)
 	if err != nil {
@@ -132,12 +147,23 @@ func declareDesignImpact(q *Request, id, impact string, approvedQuestion bool) e
 			Impact          string   `json:"impact"`
 			RetiredSessions []string `json:"retiredSessions"`
 		}{impact, prior}
-		if err := audit(q, "task:"+id, "designImpactPromotion", designImpactOf(task.CompletionRequirements), promotion, auditExtra{ProjectID: task.ProjectID}); err != nil {
+		if err := audit(q, "task:"+id, "designImpactPromotion", previous, promotion, auditExtra{ProjectID: task.ProjectID}); err != nil {
 			return err
 		}
 	}
 	if err := q.db().TaskDeclareDesignImpact(q.ctx(), db.TaskDeclareDesignImpactParams{TaskID: id, Impact: impact}); err != nil {
 		return err
+	}
+	if reducing {
+		if err := audit(q, "task:"+id, "designImpactReduction", previous, impact, auditExtra{ProjectID: task.ProjectID}); err != nil {
+			return err
+		}
+		if err := questionsWithdraw(q, designCards); err != nil {
+			return err
+		}
+		if err := problemClose(q, designPicturesCause(id)); err != nil {
+			return err
+		}
 	}
 	wakeDispatchAfter(q)
 	return wakeTask(q, id)

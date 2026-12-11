@@ -75,6 +75,16 @@ func autoStartTask(q *Request, t db.DispStartableTasksRow) error {
 		if err != nil || role == "" {
 			return err
 		}
+	} else if t.AfterDesignReduction {
+		if reason, err := waitReason(q, t.ID); err != nil || reason != "" {
+			return err
+		}
+		if pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID); err != nil || pending {
+			return err
+		}
+		if prior, err := q.db().TaskPriorDesignWriterSessions(q.ctx(), &t.ID); err != nil || len(prior) > 0 {
+			return err
+		}
 	}
 	if !profileForRole(projectSettingsOf(q, t.ProjectID), role) {
 		reason := noWorkerRole

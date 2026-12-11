@@ -1494,8 +1494,12 @@ const dispStartableTasks = `-- name: DispStartableTasks :many
 SELECT t.id, coalesce(t.code,'')::text AS code, t.project_id::text AS project_id, t.title,
  coalesce(t.expected_outcome,'')::text AS expected_outcome, coalesce(t.wait_reason,'')::text AS wait_reason,
  coalesce(t.directed_by,'')::text AS directed_by,
- coalesce(t.project_id='fleet' AND t.completion_requirements->>'visualImpact' IN ('visual','unknown'), false)::boolean AS full_design
+ coalesce(t.project_id='fleet' AND t.completion_requirements->>'visualImpact' IN ('visual','unknown'), false)::boolean AS full_design,
+ (reduction.target IS NOT NULL)::boolean AS after_design_reduction
 FROM task t
+LEFT JOIN LATERAL (
+ SELECT a.target FROM audit_log a WHERE a.target='task:'||t.id AND a.field='designImpactReduction' LIMIT 1
+) reduction ON t.project_id='fleet' AND t.completion_requirements->>'visualImpact' IN ('minor-ui','nonvisual')
 WHERE t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS NULL AND t.held_by IS NULL
  AND ($1::text IS NULL OR t.id=$1::text)
  AND NOT EXISTS(SELECT 1 FROM bot_task bt WHERE bt.task_id=t.id AND bt.link_kind='managed')
@@ -1503,9 +1507,13 @@ WHERE t.project_id IS NOT NULL AND t.tombstoned_at IS NULL AND t.accepted_at IS 
  AND (
   (t.project_id='fleet' AND t.completion_requirements->>'visualImpact' IN ('visual','unknown')
    AND t.state IN ('queued','in_progress','waiting'))
-  OR (t.state='queued' AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run'))
+  OR ((t.state='queued' OR (reduction.target IS NOT NULL AND t.state IN ('waiting','in_progress')))
+   AND NOT EXISTS(SELECT 1 FROM execution e WHERE e.task_id=t.id AND e.kind NOT IN ('child_agent','tool_run')
+    AND NOT (reduction.target IS NOT NULL AND e.kind='agent_run' AND e.observation='confirmed'
+     AND e.state IN ('succeeded','failed','cancelled')
+     AND coalesce(e.profile_id,e.data->'agentConfig'->>'id','')=$2::text))
    AND NOT EXISTS(SELECT 1 FROM session s WHERE s.task_id=t.id AND s.tombstoned_at IS NULL AND (
-    (s.project_id='fleet' AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL AND s.payload->'agentConfig'->>'id'=$2::text)
+    (reduction.target IS NULL AND s.project_id='fleet' AND s.archived_at IS NULL AND s.director_access_revoked_at IS NULL AND s.payload->'agentConfig'->>'id'=$2::text)
     OR EXISTS(SELECT 1 FROM execution e WHERE e.session_id=s.id AND e.kind='agent_run' AND e.state IN ('preparing','running','waiting') AND e.tombstoned_at IS NULL)
     OR EXISTS(SELECT 1 FROM queued_message m WHERE m.session_id=s.id AND m.state IN ('queued','steering') AND m.tombstoned_at IS NULL)
    )))
@@ -1519,18 +1527,20 @@ type DispStartableTasksParams struct {
 }
 
 type DispStartableTasksRow struct {
-	ID              string
-	Code            string
-	ProjectID       string
-	Title           string
-	ExpectedOutcome string
-	WaitReason      string
-	DirectedBy      string
-	FullDesign      bool
+	ID                   string
+	Code                 string
+	ProjectID            string
+	Title                string
+	ExpectedOutcome      string
+	WaitReason           string
+	DirectedBy           string
+	FullDesign           bool
+	AfterDesignReduction bool
 }
 
 // Ordinary autostart is first-turn only. A full-design task can advance between
-// stages after earlier runs; the stage is checked under its task lock.
+// stages after earlier runs. A task reclassified before selection can start its first
+// writer after preview work settles. Admission is rechecked under the task lock.
 func (q *Queries) DispStartableTasks(ctx context.Context, arg DispStartableTasksParams) ([]DispStartableTasksRow, error) {
 	rows, err := q.db.Query(ctx, dispStartableTasks, arg.TaskID, arg.DesignerProfile)
 	if err != nil {
@@ -1549,6 +1559,7 @@ func (q *Queries) DispStartableTasks(ctx context.Context, arg DispStartableTasks
 			&i.WaitReason,
 			&i.DirectedBy,
 			&i.FullDesign,
+			&i.AfterDesignReduction,
 		); err != nil {
 			return nil, err
 		}

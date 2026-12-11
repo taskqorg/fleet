@@ -58,3 +58,9 @@ WHERE task_id=sqlc.arg(task_id) AND data ? 'designUnsealedSelection' AND data ? 
 -- name: TaskOpenUnsealedDesignOffer :one
 SELECT EXISTS (SELECT 1 FROM question WHERE task_id=$1 AND state='open'
  AND data->'productChoice' ? 'unsealedArtifacts');
+
+-- name: DesignImpactQuestions :many
+-- A historical selection still counts after a later card is opened, withdrawn or answered with rework.
+SELECT id, state FROM question
+WHERE task_id=sqlc.arg(task_id) AND (data ? 'designOffer' OR data ? 'designUnsealedSelection' OR data->'productChoice' ? 'unsealedArtifacts')
+AND (state='open' OR (state='answered' AND answered_by<>'' AND answer<>'' AND answer<>sqlc.arg(rework)));
