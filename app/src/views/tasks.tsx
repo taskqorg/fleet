@@ -9,7 +9,7 @@ import {
   SplitButton, Icon, DetailSection, Markdown, actions, OutcomeBlock, DecisionBlock, OpenQuestion, ExecTree, Empty, ErrorBanner, Skeleton, OfflineMarker, harnesses,
   OpsSummary, StatStrip, StateCounters, KvRow, Num, TabBar, useTick,
   QuestionImages, ListEnd, resultImageReturnPending, taskOutcomeDisplay, TaskDeliveryFacts,
-  type TreeNode, type Harness, type StateOf, type Stat, states as states_, isFinished, openStates,
+  type TreeNode, type Harness, type StateOf, type Stat, type TaskOutcomeFacts, states as states_, isFinished, openStates,
   type Tone, life, answerReceiptText, keyConnection, answerChoices, deliveryAuthorityContent, AnswerNote, EntityCode, actor, fileLabel, viewOf, ShellStatus, causeOf,
 } from '../../../packages/ui/src/index.ts';
 import { op, online } from '../api.ts';
@@ -30,6 +30,13 @@ import { RowSpend, useRowSpend, ScopedRollupBar, buildExecTree } from './resourc
 import { SwarmPanel, hasSwarmBoard, useSwarmBoard } from './swarm-panel.tsx';
 import { TaskQuestionContext, typedAnswer } from './task-question-context.tsx';
 import { CHIP_STAGE } from './delivery-model.tsx';
+
+function taskDisplayOutcome(task?: { waitReason?: string | null; outcome?: TaskOutcomeFacts } | null) {
+  if (task?.waitReason === 'delivered' && task.outcome?.state !== 'delivered') {
+    return { label: 'Delivered', indicator: 'done' as const };
+  }
+  return taskOutcomeDisplay(task?.outcome);
+}
 
 const GROUPS = [['priority', 'Priority'], ['state', 'State'], ['project', 'Project'], ['agent', 'Agent'], ['host', 'Host'], ['none', 'None']] as const;
 const SORTS = [['changed', 'Changed'], ['created', 'Created']] as const;
@@ -121,7 +128,7 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
         retainOnOpen
         cls="task-outcome-list"
         dynamic
-        after={t => <Show when={taskOutcomeDisplay(t().outcome)}>{display =>
+        after={t => <Show when={taskDisplayOutcome(t())}>{display =>
           <span class="task-outcome-fact muted">{display().label}</span>
         }</Show>}
         title={t => t.title}
@@ -129,13 +136,13 @@ export function Tasks(props: { id?: string; project?: string; frame?: Frame }) {
         state={t => {
           const unconfirmed = createMemo(() => isUnconfirmedActiveTask(t()));
           return (
-            <Show when={taskOutcomeDisplay(t().outcome)} fallback={
-              <StateBadge family="task" state={t().waitReason === 'delivered' ? 'completed' : t().pauseReason === 'held' ? 'held' : t().state}
-                label={t().waitReason === 'delivered' ? 'Delivered' : undefined} reason={t().waitReason === 'delivered' ? undefined : t().waitReason ?? undefined} unconfirmed={unconfirmed()}
+            <Show when={taskDisplayOutcome(t())} fallback={
+              <StateBadge family="task" state={t().pauseReason === 'held' ? 'held' : t().state}
+                reason={t().waitReason ?? undefined} unconfirmed={unconfirmed()}
                 lastSeen={unconfirmed() ? (ms(t().activeLastSeenAt) ?? undefined) : undefined} compact />
             }>
               {display => <StateBadge family="life" state={display().indicator} label={display().label}
-                reason={t().outcome?.reason} unconfirmed={unconfirmed()}
+                reason={t().waitReason === 'delivered' && t().outcome?.state !== 'delivered' ? undefined : t().outcome?.reason} unconfirmed={unconfirmed()}
                 lastSeen={unconfirmed() ? (ms(t().activeLastSeenAt) ?? undefined) : undefined} compact />}
             </Show>
           );
@@ -394,7 +401,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
   };
 
   const t = createMemo(() => tDoc.status === 403 || tDoc.status === 404 ? undefined : tDoc.data);
-  const display = () => taskOutcomeDisplay(t()?.outcome);
+  const display = () => taskDisplayOutcome(t());
   const lifecycle = () => t()!.pauseReason === 'held' ? 'held' : t()!.state;
   const fault = () => workFault('Task', tDoc.status);
   useTalkContext(() => t() ? { project: t()?.projectId } : undefined);
@@ -555,7 +562,7 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
           </DetailSection>
         </Show>
         <DetailSection title="Task facts">
-          <Show when={display()}>
+          <Show when={display() && !task().deliveredResult}>
             <KvRow label="Lifecycle" value={<StateBadge family="task" state={lifecycle()} />} />
           </Show>
           <Show when={(!task().outcome || task().outcome!.delivery === 'not_delivered') && deliveryFact()}>{fact =>
@@ -609,8 +616,8 @@ function TaskDetail(props: { id: string; onClose: () => void }) {
           <Show when={failure()}>{f => <ErrorBanner text={f()} />}</Show>
           <h2 class="detail-title">{t()!.title}<EntityCode code={t()!.code} id={t()!.id} kind="task" form="code" /></h2>
           <div class="state-line">
-            <Show when={display()} fallback={<StateBadge family="task" state={t()!.deliveredResult ? 'completed' : lifecycle()} label={t()!.deliveredResult ? 'Delivered' : undefined} unconfirmed={unconfirmed()} reason={t()!.deliveredResult ? undefined : t()!.waitReason ?? undefined} />}>
-              {state => <StateBadge family="life" state={state().indicator} label={state().label} unconfirmed={unconfirmed()} reason={t()!.outcome?.reason} />}
+            <Show when={display()} fallback={<StateBadge family="task" state={lifecycle()} unconfirmed={unconfirmed()} reason={t()!.waitReason ?? undefined} />}>
+              {state => <StateBadge family="life" state={state().indicator} label={state().label} unconfirmed={unconfirmed()} reason={t()!.deliveredResult && t()!.outcome?.state !== 'delivered' ? undefined : t()!.outcome?.reason} />}
             </Show>
             <Show when={t()!.pauseReason === 'held' && t()!.heldByName}>{who => <span class="muted">by {who()}</span>}</Show>
             <Show when={t()!.createdBy && !(t()!.pauseReason === 'held' && t()!.heldByName && t()!.heldBy === t()!.createdBy)}>

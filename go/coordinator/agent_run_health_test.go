@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -373,16 +374,16 @@ func TestRunWorkAcknowledgeTurnsKeepDeliveredResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	runLifecycleWake(t, e, "task:"+task, time.Now().Add(time.Second))
-	var early int
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT count(*) FROM question WHERE task_id=$1 AND kind='acceptance'`, task).Scan(&early); err != nil || early != 0 {
-		t.Fatalf("acceptance offered while helpers run: %d, %v", early, err)
+	var early bool
+	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT delivered_result IS NOT NULL OR accepted_at IS NOT NULL FROM task WHERE id=$1`, task).Scan(&early); err != nil || early {
+		t.Fatalf("acceptance offered while helpers run: %t, %v", early, err)
 	}
 	for _, helper := range helpers {
 		lifecycleSQL(t, e, `UPDATE execution SET state='succeeded',ended_at=now() WHERE id=$1`, helper)
 	}
-	report := turn()
+	report, original := turn(), newID()
 	lifecycleSQL(t, e, `INSERT INTO artifact(id,execution_id,task_id,name,scope,state,role,required,content_hash,media_type,size)
-		VALUES($1,$2,$3,'J1 signed-in walkthrough on next.md','prod','stored','original',true,$4,'text/markdown',1)`, newID(), report, task, digest)
+		VALUES($1,$2,$3,'J1 signed-in walkthrough on next.md','prod','stored','original',true,$4,'text/markdown',1)`, original, report, task, digest)
 	finish(report)
 	acknowledged := []string{turn()}
 	finish(acknowledged[0])
@@ -398,13 +399,11 @@ func TestRunWorkAcknowledgeTurnsKeepDeliveredResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	runLifecycleWake(t, e, "task:"+task, time.Now().Add(time.Second))
-	var waitReason *string
-	var offered string
-	if err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT t.wait_reason, coalesce(t.delivered_result->>'executionId','') FROM task t WHERE t.id=$1`, task).Scan(&waitReason, &offered); err != nil {
-		t.Fatal(err)
-	}
-	if offered != report || deref(waitReason) == awaitingRecovery {
-		t.Fatalf("acceptance offers %q (want the report run %q), wait reason %q", offered, report, deref(waitReason))
+	var completed contract.TaskDetail
+	e.opInto(t, "task_get", doc{"taskId": task}, e.ownerHeaders(), &completed)
+	if completed.State != "completed" || !slices.Equal(completed.AcceptedArtifactIds, []string{original}) ||
+		completed.AcceptanceEvidence == nil || completed.AcceptanceEvidence.AutomaticBy == nil {
+		t.Fatalf("acknowledgement turns displaced the evidence-only result: %+v", completed)
 	}
 }
 
