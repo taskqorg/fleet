@@ -261,8 +261,16 @@ func TestRegisterOmittedInstalledVisualCheck(t *testing.T) {
 			})
 			write(t, func(q *Request) error { return checkEvidence(q, false) })
 			sql(`UPDATE execution SET state='succeeded',observation='confirmed',started_at=now(),ended_at=now(),
-				data=data||jsonb_build_object('report',jsonb_build_object('outcome','failed','liveCheck',$2::text,'liveCheckGap','missing_fixture'))
+				data=data||jsonb_build_object('report',jsonb_build_object('outcome','failed','liveCheck',$2::text,'liveCheckGap','missing_fixture','summary','Invented fixture missing'))
 				WHERE id=$1`, receipt.ExecutionId, receipt.LiveCheck)
+			write(t, func(q *Request) error {
+				outcomes, err := taskOutcomes(q, []string{task.Id})
+				got := outcomes[task.Id]
+				if err == nil && (deref(got.Proof) != "cannot_be_proven" || deref(got.ProofReason) != "Invented fixture missing") {
+					t.Fatalf("registered gap without Problem: proof %q reason %q", deref(got.Proof), deref(got.ProofReason))
+				}
+				return err
+			})
 			runLifecycleWake(t, e, "task:"+task.Id, time.Now().Add(time.Second))
 			err = e.ownerStore.pool.QueryRow(e.ctx, "SELECT count(*) FROM task_delivery_verification WHERE task_id=$1", task.Id).Scan(&admissions)
 			if err != nil || admissions != 1 {

@@ -652,28 +652,36 @@ func dailySummaryDelivered(
 	if err != nil {
 		return contract.DailySummaryDelivered{}, err
 	}
-	out := contract.DailySummaryDelivered{
-		Count: int64(len(rows)),
-		Rows:  make([]contract.DailySummaryDelivery, 0, min(dailySummaryMaxDeliver, len(rows))),
-	}
-	preview := rows[:min(dailySummaryMaxDeliver, len(rows))]
 	var outcomes map[string]contract.TaskOutcomeFacts
 	if currentProof {
-		ids := make([]string, 0, len(preview))
-		for _, row := range preview {
-			ids = append(ids, row.ID)
+		ids := make([]string, 0, len(rows))
+		for _, row := range rows {
+			if row.CreatedAt.After(taskOutcomeSince) {
+				ids = append(ids, row.ID)
+			}
 		}
 		outcomes, err = taskOutcomes(q, ids)
 		if err != nil {
 			return contract.DailySummaryDelivered{}, err
 		}
 	}
-	for _, row := range preview {
-		item := contract.DailySummaryDelivery{Title: firstString(dailySummaryCleanLine(row.Title), row.Code, "Delivered task")}
+	out := contract.DailySummaryDelivered{
+		Rows: make([]contract.DailySummaryDelivery, 0, min(dailySummaryMaxDeliver, len(rows))),
+	}
+	for _, row := range rows {
 		unproven := row.Unproven
-		if outcome, ok := outcomes[row.ID]; ok && outcome.State == "delivered" {
+		if currentProof && row.CreatedAt.After(taskOutcomeSince) {
+			outcome := outcomes[row.ID]
+			if outcome.State != "delivered" {
+				continue
+			}
 			unproven = deref(outcome.Proof) != "proven"
 		}
+		out.Count++
+		if len(out.Rows) == dailySummaryMaxDeliver {
+			continue
+		}
+		item := contract.DailySummaryDelivery{Title: firstString(dailySummaryCleanLine(row.Title), row.Code, "Delivered task")}
 		if unproven {
 			item.Unproven = ptr(true)
 		}

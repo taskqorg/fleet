@@ -440,6 +440,7 @@ function HomePage() {
         stateLabel={display()?.label}
         stateIndicator={display()?.indicator}
         now={(s().state === 'failed' ? failureOf().get(s().id)?.text : undefined) || outcome()?.reason || s().now || (w().name === s().title ? 'No message yet' : s().title || 'No message yet')}
+        meta={display()?.details}
         facts={cardFacts(c())}
         question={question()}
         returnKey={s().code ?? s().id}

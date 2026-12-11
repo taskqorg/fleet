@@ -43,7 +43,7 @@ One card per session; the board shows its anatomy ([design board](#design-board)
 
 * **Head:** avatar (the bot's mark, or `P` for a project PM in the project's colour), name and project chip.
 * **State:** the word and dot from the [state vocabulary](../owner-rules.md) (OR-55).
-  A task-linked card shows the [task delivery outcome and proof mark](../../contracts/task-lifecycle.md#delivery-and-proof-states) in the state line of its existing card. The group and border still follow the session. Addressed decisions and Problems keep their existing paths on Home. The [Home book scene](../../../packages/ui/book/scenes/pages/home/delivery-proof/scene.json) shows the four outcomes.
+  A task-linked card shows the [task delivery outcome and proof mark](../../contracts/task-lifecycle.md#delivery-and-proof-states) in the state line of its existing card. The card facts show a confirmed merge awaiting installation or the recorded proof reason. The group and border still follow the session. Addressed decisions and Problems keep their existing paths on Home. The [Home book scene](../../../packages/ui/book/scenes/pages/home/delivery-proof/scene.json) shows the four outcomes.
 * **Now:** one line saying what the session does now.
 * **Progress:** a thin bar, only when the session has a plan with steps.
 * **Meta line:** step, host, and the next timer when one is set; at its right end the [work facts](../controls/work-facts.md) with the time last ([OR-64](../owner-rules.md)): how long the card waits for you, else its run's time in work, else a failing start's `×N` and latest start, else the last activity. No agent mark: the avatar and the name say who. Long times stand out against the cards of the same group (`peerFence`).

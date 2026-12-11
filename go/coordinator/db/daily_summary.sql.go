@@ -72,6 +72,7 @@ SELECT
   t.id::text AS id,
   coalesce(t.code, '')::text AS code,
   t.title::text AS title,
+  t.created_at,
   coalesce(
     CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
       THEN (dr.proof->>'deliveredAt')::timestamptz END,
@@ -159,6 +160,7 @@ type DailySummaryDeliveredTasksRow struct {
 	ID          string
 	Code        string
 	Title       string
+	CreatedAt   time.Time
 	DeliveredAt time.Time
 	ActiveMs    int64
 	Unproven    bool
@@ -189,6 +191,7 @@ func (q *Queries) DailySummaryDeliveredTasks(ctx context.Context, arg DailySumma
 			&i.ID,
 			&i.Code,
 			&i.Title,
+			&i.CreatedAt,
 			&i.DeliveredAt,
 			&i.ActiveMs,
 			&i.Unproven,

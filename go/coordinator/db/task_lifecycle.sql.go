@@ -1344,21 +1344,36 @@ func (q *Queries) TaskNeedsRecoveryWake(ctx context.Context, taskID string) (boo
 
 const taskOutcomeChecks = `-- name: TaskOutcomeChecks :many
 SELECT e.id, e.ended_at AS observed_at,
- CASE WHEN e.state='succeeded' THEN 'proven' ELSE 'not_yet_proven' END::text AS verdict
+ CASE WHEN e.data->'report'->>'liveCheckGap' IS NOT NULL THEN 'cannot_be_proven'
+      WHEN e.state='succeeded' THEN 'proven' ELSE 'not_yet_proven' END::text AS verdict,
+ coalesce(e.data->'report'->>'summary', '')::text AS summary
 FROM execution e
 LEFT JOIN task_delivery_verification v ON v.execution_id=e.id AND v.task_id=e.task_id
  AND v.project_id IS NOT DISTINCT FROM e.project_id AND v.verification_key=$1::text
 WHERE e.task_id=$2::text AND e.project_id IS NOT DISTINCT FROM $3::text
- AND e.kind='agent_run' AND e.observation='confirmed' AND e.tombstoned_at IS NULL
+ AND e.kind='agent_run' AND e.tombstoned_at IS NULL
  AND e.ended_at>=$4::timestamptz
  AND ($5::text IS NULL OR (
    e.id=$5::text AND e.started_at>=$4::timestamptz
    AND e.ended_at<=v.deadline
  ))
- AND ((e.state='succeeded' AND e.data->'report'->>'outcome'='succeeded'
-   AND e.data->'report'->>'liveCheck'=$1::text)
-  OR (e.state='failed' AND v.execution_id IS NOT NULL
-   AND e.data->'report'->>'outcome'='failed' AND e.data->'report'->>'liveCheckGap' IS NULL))
+ AND (
+  (e.observation='confirmed' AND e.data->'report'->>'liveCheckGap' IS NULL AND (
+   (e.state='succeeded' AND e.data->'report'->>'outcome'='succeeded'
+    AND e.data->'report'->>'liveCheck'=$1::text)
+   OR (e.state='failed' AND v.execution_id IS NOT NULL AND e.data->'report'->>'outcome'='failed')
+  ))
+  OR (e.state IN ('succeeded','failed','cancelled') AND v.execution_id IS NOT NULL
+   AND e.data->'report'->>'outcome'='failed'
+   AND e.data->'report'->>'liveCheck'=$1::text
+   AND e.data->'report'->>'liveCheckGap' IN ('missing_fixture','expired_observation_window','unavailable_evidence')
+   AND nullif(btrim(e.data->'report'->>'summary'), '') IS NOT NULL
+   AND (e.observation='confirmed' OR EXISTS (
+    SELECT 1 FROM worker_done w
+    WHERE w.execution_id=e.id AND w.project_id IS NOT DISTINCT FROM e.project_id
+     AND w.payload->>'action'='accepted' AND w.payload->'report'=e.data->'report'
+   )))
+ )
 `
 
 type TaskOutcomeChecksParams struct {
@@ -1373,6 +1388,7 @@ type TaskOutcomeChecksRow struct {
 	ID         string
 	ObservedAt *time.Time
 	Verdict    string
+	Summary    string
 }
 
 // A failed ordinary check reports without a key. Its admission binds the failure to the delivery.
@@ -1391,7 +1407,12 @@ func (q *Queries) TaskOutcomeChecks(ctx context.Context, arg TaskOutcomeChecksPa
 	var items []TaskOutcomeChecksRow
 	for rows.Next() {
 		var i TaskOutcomeChecksRow
-		if err := rows.Scan(&i.ID, &i.ObservedAt, &i.Verdict); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.ObservedAt,
+			&i.Verdict,
+			&i.Summary,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1403,34 +1424,41 @@ func (q *Queries) TaskOutcomeChecks(ctx context.Context, arg TaskOutcomeChecksPa
 }
 
 const taskOutcomeGaps = `-- name: TaskOutcomeGaps :many
-SELECT p.id, p.opened_at AS observed_at, (p.data->>'reason')::text AS reason
+SELECT p.id, coalesce(e.ended_at, p.opened_at)::timestamptz AS observed_at, (p.data->>'reason')::text AS reason
 FROM problem p
+LEFT JOIN execution e ON e.id=p.data->>'executionId' AND e.task_id=$1::text
+ AND e.project_id IS NOT DISTINCT FROM p.project_id AND e.kind='agent_run'
+ AND e.data->'report'->>'liveCheck'=$2::text
+ AND e.ended_at>=$3::timestamptz AND e.tombstoned_at IS NULL
 WHERE p.cause='delivery-verification-gap:'||$1::text
- AND p.project_id IS NOT DISTINCT FROM $2::text
+ AND p.project_id IS NOT DISTINCT FROM $4::text
  AND p.source='delivery-verification-gap' AND p.tombstoned_at IS NULL
- AND p.data->>'taskId'=$1::text AND p.data->>'liveCheck'=$3::text
- AND p.opened_at>=$4::timestamptz AND nullif(btrim(p.data->>'reason'), '') IS NOT NULL
+ AND p.data->>'taskId'=$1::text AND p.data->>'liveCheck'=$2::text
+ AND p.opened_at>=$3::timestamptz AND nullif(btrim(p.data->>'reason'), '') IS NOT NULL
+ AND (nullif(p.data->>'executionId', '') IS NULL OR e.id IS NOT NULL)
 `
 
 type TaskOutcomeGapsParams struct {
 	TaskID          string
-	ProjectID       *string
 	VerificationKey string
 	InstalledAt     pgtype.Timestamptz
+	ProjectID       *string
 }
 
 type TaskOutcomeGapsRow struct {
 	ID         string
-	ObservedAt time.Time
+	ObservedAt pgtype.Timestamptz
 	Reason     string
 }
 
+// A report-backed Problem records a disposition of an earlier observation.
+// For a disposition made directly by an operator, opened_at is the observation.
 func (q *Queries) TaskOutcomeGaps(ctx context.Context, arg TaskOutcomeGapsParams) ([]TaskOutcomeGapsRow, error) {
 	rows, err := q.db.Query(ctx, taskOutcomeGaps,
 		arg.TaskID,
-		arg.ProjectID,
 		arg.VerificationKey,
 		arg.InstalledAt,
+		arg.ProjectID,
 	)
 	if err != nil {
 		return nil, err

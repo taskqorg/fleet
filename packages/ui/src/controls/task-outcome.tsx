@@ -15,10 +15,10 @@ const outcomes: Record<TaskOutcomeFacts['state'], { label: string; indicator: Li
 export function taskOutcomeDisplay(facts: TaskOutcomeFacts | undefined) {
   if (!facts) return undefined;
   const display = outcomes[facts.state];
-  if (facts.state === 'delivered' && facts.proof !== 'proven') {
-    return { ...display, label: 'Delivered · unproven' };
-  }
-  return display;
+  const details = [facts.delivery === 'merged' ? 'Merged · installation pending' : undefined, facts.proofReason]
+    .filter((fact): fact is string => !!fact);
+  const label = facts.state === 'delivered' && facts.proof !== 'proven' ? 'Delivered · unproven' : display.label;
+  return { label, indicator: display.indicator, details };
 }
 
 const deliveryLabels = { not_delivered: 'Not delivered', merged: 'Merged', installed: 'Installed' };

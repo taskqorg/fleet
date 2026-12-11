@@ -16,6 +16,7 @@ SELECT
   t.id::text AS id,
   coalesce(t.code, '')::text AS code,
   t.title::text AS title,
+  t.created_at,
   coalesce(
     CASE WHEN dr.task_id IS NOT NULL AND dr.proof->>'delivered' = 'true' AND pg_input_is_valid(dr.proof->>'deliveredAt', 'timestamp with time zone')
       THEN (dr.proof->>'deliveredAt')::timestamptz END,

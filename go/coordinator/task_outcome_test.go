@@ -37,7 +37,7 @@ func TestTaskOutcomeObservationOrder(t *testing.T) {
 
 func TestTaskOutcomeViewsReadOnly(t *testing.T) {
 	e := openTestCoordinator(t, false)
-	project := installedRecoveryTestProject(t, e)
+	project := installedRecoveryTestProject(t, e, doc{"remote": "https://github.com/example/release.git"})
 	created := taskOutcomeSince.Add(time.Second)
 	merged := time.Now().Add(-20 * time.Minute).Truncate(time.Second)
 	headers := e.ownerHeaders()
@@ -78,7 +78,10 @@ func TestTaskOutcomeViewsReadOnly(t *testing.T) {
 		}
 		pr := installedRecoveryTestPR(sid, merged)
 		if c.name == "merged" {
-			pr.Delivered, pr.Stage, pr.DeliveredAt = false, "installing", ""
+			// External GitHub repositories can retain a merge as delivered
+			// even though Fleet cannot verify installation on any target.
+			pr.Repo, pr.URL, pr.Stage = "example/release", "https://github.com/example/release/pull/42", "merged"
+			pr.ReleaseCovered, pr.InstalledOn, pr.ReleaseTarget = false, nil, ""
 		}
 		prs[c.name] = pr
 		key := deliveryCheckKey(id, requirement, pr)
@@ -86,31 +89,29 @@ func TestTaskOutcomeViewsReadOnly(t *testing.T) {
 		lifecycleSQL(t, e, `INSERT INTO task_delivery_result(task_id,project_id,proof,verification_key)
 		 VALUES($1,$2,$3,$4)`, id, project, jsonBytes(deliverySnapPR{deliveryMergedPR: pr, SnapDelivered: pr.Delivered}), key)
 	}
-	lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{}',accepted_at=$2 WHERE id=$1`, tasks["report"], created)
+	lifecycleSQL(t, e, `UPDATE task SET completion_requirements='{}',accepted_at=$2 WHERE id=$1`, tasks["report"], merged)
 	lifecycleSQL(t, e, `INSERT INTO question(id,kind,project_id,task_id,text,asked_by,addressed_to,state)
 	 VALUES ($1,'operator_decision',$2,$3,'Review the invented decision',$4,$4,'open')`, newID(), project, tasks["decision"], testOwnerEmail)
 	gapAt := merged.Add(3 * time.Minute)
-	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,rule,project_id,text,data,state,phase,note,work,count,misses,
-	 quiet_wakes,reopened,opened_at,seen_at,phase_at,severity)
-	 VALUES($1,$2,'delivery-verification-gap','delivery-verification-gap',$3,'Fixture unavailable',$4,'open','new',
-	  '','',1,0,0,0,$5,$5,$5,'normal')`, newID(), deliveryGapCause(tasks["gap"]), project,
-		jsonBytes(doc{"taskId": tasks["gap"], "liveCheck": keys["gap"], "reason": "Fixture unavailable"}), gapAt)
-	addCheck := func(name, key, state string, at time.Time, attempt int) {
+	addCheck := func(name, key, state string, at time.Time, attempt int, report doc) string {
 		id := newID()
-		report := doc{"outcome": state, "summary": "Invented check outcome"}
-		if state == "succeeded" {
-			report["liveCheck"] = key
-		}
 		lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,project_id,task_id,started_at,ended_at,data)
 		 VALUES($1,'agent_run',$2,'confirmed',$3,$4,$5,$6,$7)`,
 			id, state, project, tasks[name], merged.Add(2*time.Minute), at, jsonBytes(doc{"report": report}))
-		lifecycleSQL(t, e, `INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
-		 VALUES($1,$2,$3,$4,$5,$6)`, key, tasks[name], project, id, at.Add(time.Minute), attempt)
+		if attempt > 0 {
+			lifecycleSQL(t, e, `INSERT INTO task_delivery_verification(verification_key,task_id,project_id,execution_id,deadline,attempt)
+			 VALUES($1,$2,$3,$4,$5,$6)`, key, tasks[name], project, id, at.Add(time.Minute), attempt)
+		}
+		return id
 	}
+	gapRun := addCheck("gap", keys["gap"], "succeeded", gapAt, 1, doc{
+		"outcome": "failed", "liveCheck": keys["gap"], "liveCheckGap": "missing_fixture", "summary": "Fixture unavailable",
+	})
 	prior := prs["replacement"]
 	prior.HeadSHA = strings.Repeat("c", 40)
-	addCheck("replacement", deliveryCheckKey(tasks["replacement"], requirement, prior), "failed", gapAt.Add(2*time.Minute), 1)
-	addCheck("replacement", keys["replacement"], "succeeded", gapAt, 1)
+	addCheck("replacement", deliveryCheckKey(tasks["replacement"], requirement, prior), "failed", gapAt.Add(2*time.Minute), 1, doc{"outcome": "failed"})
+	addCheck("replacement", keys["replacement"], "succeeded", gapAt, 1,
+		doc{"outcome": "succeeded", "liveCheck": keys["replacement"]})
 	// Compare entire protected rows (including states and timestamps), not only counts.
 	readWrites := func() string {
 		t.Helper()
@@ -173,6 +174,9 @@ func TestTaskOutcomeViewsReadOnly(t *testing.T) {
 			if facts == nil || !seen || facts.State != c.outcome || facts.Delivery != c.delivery || deref(facts.Proof) != c.proof {
 				t.Fatalf("%s detail=%s home=%s", c.name, mustOutcomeJSON(t, facts), mustOutcomeJSON(t, homeFacts))
 			}
+			if c.name == "gap" && c.proof == "cannot_be_proven" && deref(facts.ProofReason) != "Fixture unavailable" {
+				t.Fatalf("retained gap reason = %v", facts.ProofReason)
+			}
 			if want := mustOutcomeJSON(t, facts); mustOutcomeJSON(t, homeFacts) != want || mustOutcomeJSON(t, list[detail.Id]) != want {
 				t.Fatalf("%s differs between detail, Home and page", c.name)
 			}
@@ -182,9 +186,19 @@ func TestTaskOutcomeViewsReadOnly(t *testing.T) {
 		}
 	}
 	checkViews("cannot_be_proven")
-	addCheck("gap", keys["gap"], "succeeded", gapAt.Add(time.Minute), 1)
+	// The gap Problem materializes after the affirmative observation, which
+	// arrives late. The report time orders the gap ahead of that proof.
+	lifecycleSQL(t, e, `INSERT INTO problem(id,cause,source,rule,project_id,text,data,state,phase,note,work,count,misses,
+	 quiet_wakes,reopened,opened_at,seen_at,phase_at,severity)
+	 VALUES($1,$2,'delivery-verification-gap','delivery-verification-gap',$3,'Fixture unavailable',$4,'open','new',
+	  '','',1,0,0,0,$5,$5,$5,'normal')`, newID(), deliveryGapCause(tasks["gap"]), project,
+		jsonBytes(doc{"taskId": tasks["gap"], "executionId": gapRun, "liveCheck": keys["gap"], "reason": "Fixture unavailable"}),
+		gapAt.Add(3*time.Minute))
+	checkViews("cannot_be_proven")
+	addCheck("gap", keys["gap"], "succeeded", gapAt.Add(time.Minute), 0,
+		doc{"outcome": "succeeded", "liveCheck": keys["gap"]})
 	checkViews("proven")
-	addCheck("gap", keys["gap"], "failed", gapAt.Add(2*time.Minute), 2)
+	addCheck("gap", keys["gap"], "failed", gapAt.Add(2*time.Minute), 2, doc{"outcome": "failed"})
 	checkViews("not_yet_proven")
 }
 

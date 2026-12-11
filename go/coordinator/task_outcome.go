@@ -159,13 +159,16 @@ func taskOutcomeVerification(q *Request, t db.Task, retained db.TaskDeliveryResu
 	observations := make([]taskProofObservation, 0, len(checks)+len(gaps))
 	for _, check := range checks {
 		observation := taskProofObservation{id: check.ID, at: *check.ObservedAt, verdict: check.Verdict}
-		if check.Verdict == "not_yet_proven" {
+		switch check.Verdict {
+		case "cannot_be_proven":
+			observation.reason = check.Summary
+		case "not_yet_proven":
 			observation.reason = "The required live check failed."
 		}
 		observations = append(observations, observation)
 	}
 	for _, gap := range gaps {
-		observations = append(observations, taskProofObservation{id: gap.ID, at: gap.ObservedAt, verdict: "cannot_be_proven", reason: gap.Reason})
+		observations = append(observations, taskProofObservation{id: gap.ID, at: gap.ObservedAt.Time, verdict: "cannot_be_proven", reason: gap.Reason})
 	}
 	return latestTaskProof(observations), nil
 }
