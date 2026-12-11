@@ -378,6 +378,27 @@ func (q *Queries) DeliveryRecoveryReviewed(ctx context.Context, arg DeliveryReco
 	return column_1, err
 }
 
+const deliveryRecoverySkipRecorded = `-- name: DeliveryRecoverySkipRecorded :one
+SELECT EXISTS (
+ SELECT 1 FROM audit_log
+ WHERE target = $1::text AND project_id = $2::text
+   AND field = 'delivery-recovery-skip' AND value @> $3::jsonb
+)::boolean
+`
+
+type DeliveryRecoverySkipRecordedParams struct {
+	TaskTarget string
+	ProjectID  string
+	Skip       []byte
+}
+
+func (q *Queries) DeliveryRecoverySkipRecorded(ctx context.Context, arg DeliveryRecoverySkipRecordedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, deliveryRecoverySkipRecorded, arg.TaskTarget, arg.ProjectID, arg.Skip)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deliveryRecoveryTurns = `-- name: DeliveryRecoveryTurns :one
 SELECT count(*) FROM audit_log
 WHERE target = $1::text AND field = 'delivery-recovery-admission'

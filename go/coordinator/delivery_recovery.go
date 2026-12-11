@@ -209,6 +209,19 @@ func workerNumber(s string) int64 {
 	return n
 }
 
+func auditDeliveryRecoverySkip(q *Request, target deliveryRecoveryTarget, head, reason string) error {
+	task := "task:" + deref(target.worker.TaskID)
+	project := target.worker.ProjectID
+	value := map[string]string{"change": target.key(), "head": firstString(head, target.worker.Head), "reason": reason}
+	recorded, err := q.db().DeliveryRecoverySkipRecorded(q.ctx(), db.DeliveryRecoverySkipRecordedParams{
+		TaskTarget: task, ProjectID: deref(project), Skip: jsonBytes(value),
+	})
+	if err != nil || recorded {
+		return err
+	}
+	return audit(q, task, "delivery-recovery-skip", nil, value, auditExtra{ProjectID: project, Reason: reason})
+}
+
 func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTarget, queue []int64, read deliveryRecoveryRead) error {
 	id := deref(target.worker.TaskID)
 	var pending bool
@@ -233,19 +246,27 @@ func deliveryCIWorkerPoll(ctx context.Context, a *App, target deliveryRecoveryTa
 			pendingReopen = &rec
 		}
 		return nil
-	}); err != nil || pending {
+	}); err != nil {
 		return err
+	}
+	skip := func(head, reason string) error {
+		return a.store.Write(ctx, nil, []string{GLOBAL}, func(q *Request) error {
+			return auditDeliveryRecoverySkip(q, target, head, reason)
+		})
+	}
+	if pending {
+		return skip("", "pending-work-at-poll")
 	}
 	readProject := func(ctx context.Context, tool string, args map[string]string) ([]byte, error) {
 		return read(ctx, deref(target.worker.ProjectID), tool, args)
 	}
 	o, err := observeDeliveryRecovery(ctx, target, queue, readProject)
 	if isDeferredDeliveryReadError(err) && pendingReopen == nil {
-		return nil
+		return skip(o.head, "forge-read-deferred")
 	}
 	if isTransientForgeReadError(err) && pendingReopen == nil {
 		log.Printf("delivery recovery %s: transient forge read failure, deferring to next pass: %v", target.key(), err)
-		return nil
+		return skip(o.head, "forge-read-transient-failure")
 	}
 	if pendingReopen != nil {
 		return runPendingClosedChangeReopen(ctx, a, target, *pendingReopen, o, err)
@@ -274,8 +295,11 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return err
 	}
 	t, err := taskLoad(q, id)
+	skip := func(reason string) error {
+		return auditDeliveryRecoverySkip(q, target, o.head, reason)
+	}
 	if errors.Is(err, errNotFound) || err == nil && (t.State != db.TaskStateInProgress && t.State != db.TaskStateWaiting) {
-		return nil
+		return skip("task-no-longer-active")
 	}
 	if err != nil {
 		return err
@@ -285,7 +309,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return deliveryRecoveryProblemWith(q, t, target, latest, o, code, reason)
 	}
 	if deref(t.ProjectID) != deref(w.ProjectID) {
-		return nil // The binding no longer owns this task.
+		return skip("project-binding-changed")
 	}
 	// The retained row is per task and holds the change observed last. It silences recovery only as this change
 	// past merge; another change's row, or an open, closed or ambiguous one, leaves the target's own observation to decide.
@@ -308,7 +332,7 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	}
 	if landed {
 		if readErr != nil {
-			return nil
+			return skip("retained-merge-proof")
 		}
 		reason := "Retained merge proof confirmed " + target.key() + " merged"
 		if o.merged {
@@ -324,10 +348,13 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	}); err != nil {
 		return err
 	} else if decision == closedActionStartFresh {
-		return nil // The closed change was recorded as abandoned.
+		return skip("change-abandoned")
 	} else if !target.latestChange && decision != "" {
 		// A superseded change that already went through closed-change handling never re-enters recovery.
-		return closeSupersededClosedChangeProblemInTx(q, id, target.key())
+		if err := closeSupersededClosedChangeProblemInTx(q, id, target.key()); err != nil {
+			return err
+		}
+		return skip("change-superseded")
 	}
 	latest, err = q.db().TaskAcceptanceExecution(q.ctx(), db.TaskAcceptanceExecutionParams{TaskID: &id})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -349,11 +376,14 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return closeDeliveryProblemForChange(q, id, target.key())
 	}
 	if o.closed && readErr == nil && !target.latestChange {
-		return closeSupersededClosedChangeProblemInTx(q, id, target.key())
+		if err := closeSupersededClosedChangeProblemInTx(q, id, target.key()); err != nil {
+			return err
+		}
+		return skip("change-superseded")
 	}
 	var ignoreLegacyClosedQID string
 	if o.closed && readErr == nil {
-		if qid, err := legacyClosedQuestionID(q, id); err != nil {
+		if qid, err := replaceableClosedQuestionID(q, id, target.key()); err != nil {
 			return err
 		} else {
 			ignoreLegacyClosedQID = qid
@@ -363,8 +393,11 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		var refusal *HTTPError
 		if errors.As(err, &refusal) && refusal.Code == 409 {
 			pending, err := q.db().TaskHasPendingWork(q.ctx(), &id)
-			if err != nil || pending {
-				return err // The active turn can advance delivery.
+			if err != nil {
+				return err
+			}
+			if pending {
+				return skip("pending-work-at-admission")
 			}
 			return problem(deliveryDecision, refusal.Msg)
 		}
@@ -383,12 +416,9 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 		return problem(deliveryUnread, readErr.Error())
 	}
 	if latest.EndedAt != nil && o.readAt.Before(*latest.EndedAt) {
-		return nil // Read before the last worker released custody.
+		return skip("observation-predates-worker-completion")
 	}
 	if o.closed {
-		if !target.latestChange {
-			return nil // A newer published change for this task supersedes this earlier closed change.
-		}
 		return problem(deliveryClosed, "The forge closed this published change without a merge")
 	}
 	if o.head == "" {
@@ -431,8 +461,11 @@ func admitDeliveryCIWorker(q *Request, target deliveryRecoveryTarget, o delivery
 	}
 	if work.code == deliveryCheckFailed {
 		owned, err := publishingCIHandlesHead(q, target, o.head)
-		if err != nil || owned {
+		if err != nil {
 			return err
+		}
+		if owned {
+			return skip("publishing-ci-owns-head")
 		}
 	}
 	if latest.Kind != db.ExecutionKindAgentRun || deref(latest.SessionID) != deref(w.SessionID) || designStageExecution(latest) {
@@ -630,6 +663,11 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 	if err != nil {
 		return err
 	}
+	if code == deliveryDecision && open.QuestionID != nil {
+		if err := addDeliveryCancelChoice(q, open, target.key()); err != nil {
+			return err
+		}
+	}
 	if !route.person {
 		if len(deadEndActions) > 0 {
 			recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, open.ID, cause, "", deadEndActions)
@@ -649,8 +687,8 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 			if err := refreshTaskRecoveryProblem(q, open, p); err != nil {
 				return err
 			}
-		} else if code == deliveryClosed && isLegacyClosedChangeQuestion(existing) {
-			// Upgrade a legacy Fleet-generated optionless closed-change question to the typed choice card.
+		} else if code == deliveryClosed && replaceableClosedQuestion(open, existing, target.key()) {
+			// Replace the former recovery decision with the typed closed-change choices.
 			if err := questionsWithdraw(q, []string{existing.ID}); err != nil {
 				return err
 			}
@@ -687,7 +725,8 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 	by := "fleet"
 	ask := questionAsk{Kind: "operator_decision", Text: baseText,
 		AskedBy: &by, TaskID: t.ID, ProjectID: deref(t.ProjectID), DirectToOwner: true,
-		Data: jsonBytes(workStallDecision{ProblemID: open.ID, Problem: problemCode(open.Seq), Escalation: "authority"}),
+		Options: jsonBytes([]string{closedChangeCancel}),
+		Data:    jsonBytes(workStallDecision{ProblemID: open.ID, Problem: problemCode(open.Seq), Escalation: "authority", Actions: []string{closedActionCancel}}),
 	}
 	if code == deliveryClosed {
 		canReopen := deliveryCanReopen(q, target, o)
@@ -724,6 +763,74 @@ func deliveryRecoveryProblemWith(q *Request, t db.Task, target deliveryRecoveryT
 		recordRecoveryDeadEnd(q, "problem_raise", deref(t.ProjectID), t.ID, eid, open.ID, cause, "", postDeadEnd)
 	}
 	return nil
+}
+
+func isDeliveryCancelDecision(row db.Question, d workStallDecision) bool {
+	return row.Kind == db.QuestionKindOperatorDecision && deref(row.AskedBy) == "fleet" &&
+		d.ProblemID != "" && d.Escalation == "authority" && slices.Equal(d.Actions, []string{closedActionCancel})
+}
+
+func addDeliveryCancelChoice(q *Request, p db.Problem, change string) error {
+	var evidence map[string]string
+	if json.Unmarshal(p.Data, &evidence) != nil || evidence["change"] != change ||
+		isClosedChangeProblem(p, deliveryRecoveryCause) {
+		return nil
+	}
+	row, err := q.db().TaskQuestion(q.ctx(), *p.QuestionID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || !isLegacyClosedChangeQuestion(row) {
+		return err
+	}
+	var d workStallDecision
+	if lenientDecode(row.Data, &d) != nil || d.Escalation != "authority" || d.ProblemID != p.ID {
+		return nil
+	}
+	d.Actions = []string{closedActionCancel}
+	return q.db().QuestionUpdateInPlace(q.ctx(), db.QuestionUpdateInPlaceParams{
+		ID: row.ID, Text: row.Text, Options: jsonBytes([]string{closedChangeCancel}), Data: jsonBytes(d),
+	})
+}
+
+func applyDeliveryCancelAnswer(q *Request, row db.Question, d workStallDecision, answer string) error {
+	if answer != closedChangeCancel || !slices.Contains(tgChoices(row.Options), answer) {
+		return fail(400, "Choose the listed delivery recovery action")
+	}
+	p, err := q.db().ProblemGet(q.ctx(), d.ProblemID)
+	if err != nil {
+		return err
+	}
+	id := deref(row.TaskID)
+	if id == "" || p.State != "open" || p.Source != "task-recovery" || deref(p.QuestionID) != row.ID ||
+		p.Cause != taskRecoveryCause(id, deliveryRecoveryCause) {
+		return fail(409, "The delivery recovery decision is no longer current")
+	}
+	if _, err := q.db().TaskRecoveryTaskLock(q.ctx(), id); err != nil {
+		return err
+	}
+	t, err := taskRecoveryOperator(q, id)
+	if err != nil {
+		return err
+	}
+	if deref(t.ProjectID) != deref(p.ProjectID) || deref(t.ProjectID) != deref(row.ProjectID) ||
+		(t.State != db.TaskStateInProgress && t.State != db.TaskStateWaiting) {
+		return fail(409, "The delivery recovery decision is no longer current")
+	}
+	if pending, err := q.db().TaskHasPendingWork(q.ctx(), &t.ID); err != nil {
+		return err
+	} else if pending {
+		return fail(409, "Task work or an answer continuation is pending")
+	}
+	if blocked, err := waitReason(q, t.ID); err != nil {
+		return err
+	} else if blocked != "" {
+		return fail(409, "The task has an unresolved "+blocked)
+	}
+	if err := cancelTask(q, t.ID); err != nil {
+		return err
+	}
+	return problemClose(q, p.Cause)
 }
 
 // retireStaleDeliveryObservationCard withdraws open Fleet-generated delivery-observation-unavailable
