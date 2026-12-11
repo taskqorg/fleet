@@ -64,7 +64,7 @@ func telegramDailySummary(q *Request, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	loc := dailySummaryLocation(settings.TelegramNotify)
+	loc := dailySummaryLocation(settings)
 	slot, slotAt := dailySummarySlotAt(now, loc)
 	if now.Before(slotAt) || telegramQuiet(settings.TelegramNotify.QuietHours, now) {
 		return nil
@@ -140,9 +140,11 @@ func telegramSendDailySummary(q *Request, now time.Time, c *kitClaim, o db.Teleg
 		return err
 	}
 	if telegramQuiet(settings.TelegramNotify.QuietHours, now) {
-		return nil
+		// Drop the queued item during quiet hours so later private replies in this chat are not head-of-line blocked;
+		// telegramWatch re-queues the same daily slot once quiet hours end.
+		return q.db().TelegramPrivateCardDrop(q.ctx(), o.ID)
 	}
-	loc := dailySummaryLocation(settings.TelegramNotify)
+	loc := dailySummaryLocation(settings)
 	bounds, err := dailySummarySendBounds(q, owner.Email, now, loc)
 	if err != nil {
 		return err

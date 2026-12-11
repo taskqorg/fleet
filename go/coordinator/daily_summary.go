@@ -66,7 +66,7 @@ func dailySummaryView(q *Request, _ *contract.DailySummaryViewRequest) (contract
 	if err != nil {
 		return out, err
 	}
-	loc := dailySummaryLocation(settings.TelegramNotify)
+	loc := dailySummaryLocation(settings)
 	bounds, err := dailySummaryHomeBounds(q, q.person.Email, now, loc)
 	if err != nil {
 		return out, err
@@ -74,8 +74,13 @@ func dailySummaryView(q *Request, _ *contract.DailySummaryViewRequest) (contract
 	return buildDailySummary(q, q.person, settings, bounds)
 }
 
-func dailySummaryLocation(n *contract.TelegramNotify) *time.Location {
-	if n != nil && n.QuietHours != nil && n.QuietHours.Timezone != "" {
+func dailySummaryLocation(settings contract.PersonSettings) *time.Location {
+	if settings.Timezone != "" {
+		if loc, err := time.LoadLocation(settings.Timezone); err == nil {
+			return loc
+		}
+	}
+	if n := settings.TelegramNotify; n != nil && n.QuietHours != nil && n.QuietHours.Timezone != "" {
 		if loc, err := time.LoadLocation(n.QuietHours.Timezone); err == nil {
 			return loc
 		}
@@ -449,6 +454,7 @@ func dailySummaryDegraded(q *Request, owner *Person, ignored []string, excludeOu
 		})
 	}
 
+	activeCheckouts := dailySummaryActiveHostCheckouts(q)
 	nowMillis := nowMs()
 	hostOnlineMap := map[string]bool{}
 	degradedHosts := map[string]bool{}
@@ -481,6 +487,11 @@ func dailySummaryDegraded(q *Request, owner *Person, ignored []string, excludeOu
 			}
 			if entry.Project == nil && excludeOutside {
 				continue
+			}
+			if entry.Check == readinessCheckWorktreeWrite && entry.Project != nil && *entry.Project != "" {
+				if !activeCheckouts[id+"|"+*entry.Project+"|"+worktreeCheckoutKey(deref(entry.Target))] {
+					continue // skip stale poll entry for a removed or replaced project/checkout target
+				}
 			}
 			degradedHosts[id] = true
 			// Preserve the exact restriction scope (project, harness, account binding, checkout target) and
@@ -528,6 +539,32 @@ func dailySummaryDegraded(q *Request, owner *Person, ignored []string, excludeOu
 		add(p.Text, p.OpenedAt)
 	}
 	return out, nil
+}
+
+func dailySummaryActiveHostCheckouts(q *Request) map[string]bool {
+	active := map[string]bool{}
+	ids, err := projectIDs(q)
+	if err != nil {
+		return active
+	}
+	for _, p := range ids {
+		d, err := projectContext(q, p)
+		if err != nil {
+			continue
+		}
+		st, _, err := projectSettings(d)
+		if err != nil {
+			continue
+		}
+		cfg := agentView[runSettings](st)
+		for _, env := range cfg.Environments {
+			if env.HostID == "" {
+				continue
+			}
+			active[env.HostID+"|"+p+"|"+worktreeCheckoutKey(env.CheckoutPath)] = true
+		}
+	}
+	return active
 }
 
 func nonEmptyStrings(xs ...string) []string {
