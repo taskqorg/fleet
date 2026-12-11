@@ -4,11 +4,117 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 )
+
+func TestPinnedIndexMigrationUsesCatalogWithCustomSearchPath(t *testing.T) {
+	sock, port, bin := ensureTestPostgres(t)
+	name := fmt.Sprintf("fleet_go_test_%d_%d", os.Getpid(), testDBSeq.Add(1))
+	t.Cleanup(func() { dropTestDB(sock, port, name) })
+	if err := provisionTestDB(bin, sock, port, name); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	url := testPGURL("fleet", name, sock, port) + "&search_path=shadow%2Cpublic%2Cpg_catalog&default_transaction_isolation=repeatable%20read"
+	conn, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	if _, err := conn.Exec(ctx, `
+CREATE SCHEMA shadow;
+CREATE FUNCTION shadow.jsonb_typeof(pg_catalog.jsonb, integer DEFAULT 0)
+RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
+BEGIN RAISE EXCEPTION 'fixture overload invoked'; END
+$$;
+CREATE TABLE public.execution(definitions pg_catalog.jsonb, started_at pg_catalog.timestamptz);
+INSERT INTO public.execution VALUES ('[]', now()), ('["fixture"]', now());
+`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, "SELECT jsonb_typeof('[]'::pg_catalog.jsonb)"); err == nil {
+		t.Fatal("test search path did not select the defaulted overload")
+	}
+	body, err := migrationFS.ReadFile("migrations/" + pinnedIndexMigrationID + ".sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	step := []migration{{id: pinnedIndexMigrationID, body: string(body)}}
+	if _, err := conn.Exec(ctx, "ALTER TABLE public.execution ALTER COLUMN definitions TYPE text"); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyMigrations(ctx, url, step); err == nil || !strings.Contains(err.Error(), "requires public.execution definitions jsonb") {
+		t.Fatalf("changed column type was not rejected before index creation: %v", err)
+	}
+	if _, err := conn.Exec(ctx, "ALTER TABLE public.execution ALTER COLUMN definitions TYPE pg_catalog.jsonb USING definitions::pg_catalog.jsonb"); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the DDL uncommitted until the migration has reached its SHARE lock.
+	// An earlier Repeatable Read snapshot still has the old started_at type.
+	ddl, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ddl.Rollback(context.Background())
+	if _, err := ddl.Exec(ctx, "ALTER TABLE public.execution ALTER COLUMN started_at TYPE timestamp"); err != nil {
+		t.Fatal(err)
+	}
+	migrationCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	migrationConn, err := connectMigration(migrationCtx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := int32(migrationConn.PgConn().PID())
+	done := make(chan error, 1)
+	go func() {
+		err := applyMigrationSteps(migrationCtx, migrationConn, step)
+		closeMigration(migrationConn)
+		done <- err
+	}()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var blocked bool
+		err := ddl.QueryRow(migrationCtx, "SELECT pg_catalog.pg_backend_pid() = ANY(pg_catalog.pg_blocking_pids($1))", pid).Scan(&blocked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("migration returned before waiting for the table lock: %v", err)
+		case <-migrationCtx.Done():
+			t.Fatal("migration never waited for the table lock")
+		case <-ticker.C:
+		}
+	}
+	if err := ddl.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "requires public.execution definitions jsonb and started_at timestamptz") {
+		t.Fatalf("concurrent type change was not rejected after acquiring the table lock: %v", err)
+	}
+	if _, err := conn.Exec(ctx, "ALTER TABLE public.execution ALTER COLUMN started_at TYPE pg_catalog.timestamptz"); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyMigrations(ctx, url, step); err != nil {
+		t.Fatal(err)
+	}
+	var applied bool
+	if err := conn.QueryRow(ctx, `
+SELECT pg_catalog.to_regclass('public.execution_pinned') IS NOT NULL
+    AND EXISTS(SELECT 1 FROM shadow.schema_migration WHERE id = $1)
+`, pinnedIndexMigrationID).Scan(&applied); err != nil || !applied {
+		t.Fatalf("index or migration ledger missing: %v, %v", applied, err)
+	}
+}
 
 // Requirement: a database migrated before migration files existed (schema_migration keyed by version int, every numbered
 // section applied) converts in place, runs none of its numbered sections again, then runs the files it lacks, also one

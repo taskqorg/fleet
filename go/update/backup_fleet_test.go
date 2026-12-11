@@ -21,6 +21,7 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 	dir := t.TempDir()
 	root := filepath.Join(dir, "backup", "fleet")
 	bucket := filepath.Join(dir, "bucket")
+	spool := filepath.Join(dir, "receipts")
 	write := func(name, data string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
@@ -50,12 +51,14 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 	mirror := func(daysAgo int) string {
 		return filepath.Join(root, today.AddDate(0, 0, -daysAgo).Format("2006-01-02"), "garage", "fleet")
 	}
-	for day := 1; day <= 5; day++ {
+	for day := 2; day <= 6; day++ {
 		write(filepath.Join(mirror(day), "shared name"), "same")
 	}
-	write(filepath.Join(mirror(1), "changed"), "old")
-	write(filepath.Join(mirror(1), "removed"), "keep in yesterday")
+	write(filepath.Join(mirror(2), "changed"), "old")
+	write(filepath.Join(mirror(2), "removed"), "keep in yesterday")
 	write(filepath.Join(bucket, "shared name"), "same")
+	write(filepath.Join(bucket, "empty"), "")
+	write(filepath.Join(root, today.AddDate(0, 0, -1).Format("2006-01-02"), "clickhouse", "chunk"), "yesterday")
 	write(filepath.Join(bucket, "changed"), "new")
 	write(filepath.Join(bucket, "nested", "added"), "new object")
 	unrelated := filepath.Join(dir, "backup", "postgres", "keep")
@@ -64,20 +67,20 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 
 	write(filepath.Join(dir, "clickhouse.env"), "CLICKHOUSE_USER=invented\nCLICKHOUSE_PASSWORD=invented\n")
 	write(filepath.Join(dir, "backup-garage.env"), "")
-	write(filepath.Join(dir, "curl"), "#!/bin/sh\ncat >/dev/null\n")
+	write(filepath.Join(dir, "curl"), "#!/bin/sh\ncat >/dev/null\nprintf 'invented-id\\tBACKUP_CREATED\\n'\n")
 	write(filepath.Join(dir, "date"), "#!/bin/sh\nprintf '%s\\n' "+today.Format("2006-01-02")+"\n")
 	// Simulate a transfer failing after a staged inode has been written.
 	wrapper := filepath.Join(dir, "rclone")
 	write(wrapper, "#!/bin/sh\nprintf partial > \"$3/partial\"\nexit 1\n")
 	run := func() ([]byte, error) {
-		cmd := exec.Command("bash", "-c", fleetBackupScript, "fleet-backup", root, dir, bucket)
-		cmd.Env = append(os.Environ(), "PATH="+dir+":"+filepath.Dir(rclone)+":"+os.Getenv("PATH"))
+		cmd := exec.Command("bash", "-c", fleetBackupScript, "fleet-backup", root, dir, bucket, spool)
+		cmd.Env = append(os.Environ(), "PATH="+dir+":"+filepath.Dir(rclone)+":"+os.Getenv("PATH"), "TEST_RCLONE="+rclone)
 		return cmd.CombinedOutput()
 	}
 	if out, err := run(); err == nil {
 		t.Fatalf("transfer error accepted: %s", out)
 	}
-	stat(mirror(5))
+	stat(mirror(6))
 	if _, err := os.Stat(mirror(0)); !os.IsNotExist(err) {
 		t.Fatalf("failed mirror visible: %v", err)
 	}
@@ -85,34 +88,167 @@ func TestFleetBackupDatedMirrors(t *testing.T) {
 	if err != nil || len(matches) != 0 {
 		t.Fatalf("failed stage left behind: %v, %v", matches, err)
 	}
+	// A successful transfer that omitted a nonempty source object still fails proof.
+	write(wrapper, "#!/bin/sh\n[ \"$1\" != sync ] || exit 0\nexec \"$TEST_RCLONE\" \"$@\"\n")
+	if out, err := run(); err == nil || !strings.Contains(string(out), "missing") {
+		t.Fatalf("incomplete tree passed proof: %v\n%s", err, out)
+	}
+	stat(mirror(6))
 	if err := os.Remove(wrapper); err != nil {
+		t.Fatal(err)
+	}
+	// The proof itself must be reported even if publication fails afterward.
+	write(mirror(0), "publication obstacle")
+	if out, err := run(); err == nil || !strings.Contains(string(out), "garage_restore status=match") {
+		t.Fatalf("publication failure lost the proof: %v\n%s", err, out)
+	}
+	if err := os.Remove(mirror(0)); err != nil {
 		t.Fatal(err)
 	}
 	out, err := run()
 	if err != nil {
 		t.Fatalf("backup: %v\n%s", err, out)
 	}
-	for _, field := range []string{"object=reused status=match", "object=new status=match", "free_lowest_sample_bytes=", "garage_additional_bytes=", "pruned_days=4", "pruned_allocated_bytes="} {
+	for _, field := range []string{"garage_restore status=match tree=2026-12-10/garage/fleet objects=3 bytes=17", "free_lowest_sample_bytes=", "garage_additional_bytes=", "pruned_days=4", "pruned_allocated_bytes=", "clickhouse_pruned_allocated_bytes="} {
 		if !strings.Contains(string(out), field) {
 			t.Errorf("missing %q in %s", field, out)
 		}
 	}
-	if !os.SameFile(stat(filepath.Join(mirror(1), "shared name")), stat(filepath.Join(mirror(0), "shared name"))) {
+	if !os.SameFile(stat(filepath.Join(mirror(2), "shared name")), stat(filepath.Join(mirror(0), "shared name"))) {
 		t.Error("unchanged object did not share its inode")
 	}
-	read(filepath.Join(mirror(1), "changed"), "old")
+	read(filepath.Join(mirror(2), "changed"), "old")
 	read(filepath.Join(mirror(0), "changed"), "new")
-	read(filepath.Join(mirror(1), "removed"), "keep in yesterday")
+	read(filepath.Join(mirror(2), "removed"), "keep in yesterday")
 	read(filepath.Join(mirror(0), "nested", "added"), "new object")
 	// Two dated trees stay by default; the four older ones go.
-	for _, path := range []string{mirror(5), mirror(4), mirror(3), mirror(2), filepath.Join(mirror(0), "removed")} {
+	for _, path := range []string{mirror(6), mirror(5), mirror(4), mirror(3), filepath.Join(mirror(0), "removed"), filepath.Join(root, "2026-12-09", "clickhouse")} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Errorf("expected removal of %s: %v", path, err)
 		}
 	}
-	for day := 0; day < 2; day++ {
-		stat(mirror(day))
+	stat(mirror(0))
+	stat(mirror(2))
+	// Recover from the dated tree with both the bucket and its predecessor absent.
+	if err := os.RemoveAll(bucket); err != nil {
+		t.Fatal(err)
 	}
+	if err := os.RemoveAll(mirror(2)); err != nil {
+		t.Fatal(err)
+	}
+	restored := filepath.Join(dir, "restored")
+	if out, err := exec.Command(rclone, "copy", mirror(0), restored).CombinedOutput(); err != nil {
+		t.Fatalf("independent restore: %v\n%s", err, out)
+	}
+	read(filepath.Join(restored, "shared name"), "same")
+	read(filepath.Join(restored, "changed"), "new")
+	read(filepath.Join(restored, "nested", "added"), "new object")
+	read(filepath.Join(restored, "empty"), "")
+	// The incomplete day cannot displace the preceding completed mirror.
+	stat(filepath.Join(root, "2026-12-09"))
 	read(unrelated, "other backup")
+	proofs, err := filepath.Glob(filepath.Join(spool, "*.receipt"))
+	if err != nil || len(proofs) != 7 {
+		t.Fatalf("expected proof and backup receipts for the failures and successful run: %v %v", proofs, err)
+	}
 	read(filepath.Join(root, "pre-deploy", "keep"), "other Fleet backup")
+}
+
+// Empty placeholders cannot qualify a restore or let retention remove the last good tree.
+func TestFleetBackupRejectsEmptyRestore(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the PDS18 backup uses GNU filesystem tools")
+	}
+	dir := t.TempDir()
+	root := filepath.Join(dir, "backup")
+	previous := filepath.Join(root, "2026-12-08", "garage", "fleet")
+	if err := os.MkdirAll(previous, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "2026-12-09", "garage", "fleet"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"date":              "#!/bin/sh\necho 2026-12-10\n",
+		"clickhouse.env":    "CLICKHOUSE_USER=invented\nCLICKHOUSE_PASSWORD=invented\n",
+		"backup-garage.env": "",
+		"curl":              "#!/bin/sh\ncat >/dev/null\nprintf 'invented-id\\tBACKUP_CREATED\\n'\n",
+		"rclone":            "#!/bin/sh\n[ \"$1\" = sync ] || exit 2\ntouch \"$3/empty\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command("bash", "-c", fleetBackupScript, "fleet-backup", root, dir, "invented:bucket", filepath.Join(dir, "receipts"))
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "reason=no_nonempty_objects") {
+		t.Fatalf("empty proof: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(previous); err != nil {
+		t.Fatalf("retention ran after empty proof: %v", err)
+	}
+	receipts, err := os.ReadDir(filepath.Join(dir, "receipts"))
+	if err != nil || len(receipts) != 2 {
+		t.Fatalf("expected proof and backup failure receipts: %v %v", receipts, err)
+	}
+}
+
+// A coordinator outage can outlast the runtime directory. Keep the receipt on disk
+// when writable, and keep reporting on the runtime filesystem during disk failure.
+func TestBackupReceiptUsesDurableSpoolWithFallback(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the PDS18 backup uses GNU filesystem tools")
+	}
+	dir := t.TempDir()
+	fallback := filepath.Join(dir, "runtime", "receipts")
+	home := filepath.Join(dir, "home")
+	send := func(home, fallback, failSyncDir string) {
+		t.Helper()
+		cmd := exec.Command("bash", "-c", fleetBackupScript, "fleet-backup", "--receipt", "",
+			"postgres-restore", "failed", "restore archive=fixture", fallback)
+		cmd.Env = append(os.Environ(), "HOME="+home, "PATH="+dir+":"+os.Getenv("PATH"), "FAIL_SYNC_DIR="+failSyncDir)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("receipt write: %v\n%s", err, out)
+		}
+	}
+	verify := func(dir string) string {
+		t.Helper()
+		matches, err := filepath.Glob(filepath.Join(dir, "*.receipt"))
+		if err != nil || len(matches) != 1 {
+			t.Fatalf("receipt in %s: %v, %v", dir, matches, err)
+		}
+		data, err := os.ReadFile(matches[0])
+		if err != nil || string(data) != "postgres-restore\tfailed\trestore archive=fixture\n" {
+			t.Fatalf("unexpected receipt: %q, %v", data, err)
+		}
+		return filepath.Base(matches[0])
+	}
+	send(home, fallback, "")
+	verify(filepath.Join(home, "data", "backup-receipts"))
+	if _, err := os.Stat(fallback); !os.IsNotExist(err) {
+		t.Fatalf("durable write should leave the volatile fallback unused: %v", err)
+	}
+	unavailable := filepath.Join(dir, "unavailable")
+	if err := os.WriteFile(unavailable, []byte("not a directory"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	send(unavailable, fallback, "")
+	verify(fallback)
+	verify(filepath.Join(home, "data", "backup-receipts"))
+
+	// A failed directory sync can leave a visible durable copy as well as the
+	// fallback copy. Fleet must see one receipt identity across both spools.
+	syncStub := "#!/bin/sh\nif [ \"$2\" = \"$FAIL_SYNC_DIR\" ]; then exit 1; fi\nexec /usr/bin/sync \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "sync"), []byte(syncStub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	secondHome := filepath.Join(dir, "second-home")
+	secondDurable := filepath.Join(secondHome, "data", "backup-receipts")
+	secondFallback := filepath.Join(dir, "second-runtime", "receipts")
+	send(secondHome, secondFallback, secondDurable)
+	if durable, fallback := verify(secondDurable), verify(secondFallback); durable != fallback {
+		t.Fatalf("one job produced two receipt identities: %s and %s", durable, fallback)
+	}
+
 }

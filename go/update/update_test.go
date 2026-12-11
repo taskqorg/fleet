@@ -232,32 +232,112 @@ func TestExecutorHealth(t *testing.T) {
 	}
 }
 
-func TestPruneDumps(t *testing.T) {
-	root, dumps := t.TempDir(), t.TempDir()
-	os.Symlink("1.261111.2", filepath.Join(root, "current"))
-	os.Symlink("1.261111.1", filepath.Join(root, "previous"))
-	for _, v := range []string{"1.261111.0", "1.261111.1", "1.261111.2"} {
-		for _, omitEvent := range []bool{false, true} {
-			if err := os.WriteFile(filepath.Join(dumps, dumpName(v, omitEvent)), nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
+func TestPruneDumpsWithUnobservedReleaseHealth(t *testing.T) {
+	dir := t.TempDir()
+	write := func(ver string) string {
+		t.Helper()
+		name := filepath.Join(dir, "fleet-pre-"+ver+".dump")
+		if err := os.WriteFile(name, []byte("archive"), 0o600); err != nil {
+			t.Fatal(err)
 		}
+		return name
 	}
-	if err := os.WriteFile(filepath.Join(dumps, "fleet-pre-1.261111.3-without-event.dump"), nil, 0o600); err != nil {
+	older := write("1.261111.10")
+	previous := write("1.261111.11")
+	unclassified := write("1.261111.12")
+	latest := write("1.261111.13")
+	if _, err := pruneDumps(dir, &State{}); err != nil {
 		t.Fatal(err)
 	}
-	r, _ := os.OpenRoot(root)
-	defer r.Close()
-	pruneDumps(dumps, r, &State{Refused: map[string]string{"1.261111.3": "unhealthy"}})
-	for _, omitEvent := range []bool{false, true} {
-		if exists(filepath.Join(dumps, dumpName("1.261111.0", omitEvent))) ||
-			!exists(filepath.Join(dumps, dumpName("1.261111.1", omitEvent))) ||
-			!exists(filepath.Join(dumps, dumpName("1.261111.2", omitEvent))) {
-			t.Fatal("wrong dumps pruned")
+	if !exists(unclassified + ".unknown") {
+		t.Fatal("uncertain legacy dump status did not survive the pass")
+	}
+	if _, err := pruneDumps(dir, &State{}, "1.261111.13"); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(older) || !exists(previous) || !exists(unclassified) {
+		t.Fatal("one healthy release displaced an uncertain legacy restore point")
+	}
+	next := write("1.261111.14")
+	if _, err := pruneDumps(dir, &State{}, "1.261111.14", "1.261111.13"); err != nil {
+		t.Fatal(err)
+	}
+	if exists(older) || exists(previous) || exists(unclassified) || exists(unclassified+".unknown") ||
+		!exists(latest) || !exists(next) {
+		t.Fatal("uncertain legacy dumps did not yield to two newer completed restore points")
+	}
+}
+
+func TestPruneDumps(t *testing.T) {
+	dumps := t.TempDir()
+	names := []string{
+		"fleet-pre-1.261111.0.dump", "fleet-pre-1.261111.1.dump", "fleet-pre-1.261111.10.dump",
+		"fleet-pre-1.261111.11-without-event.dump", "fleet-pre-1.261111.11.dump",
+		"fleet-pre-1.261111.12.dump", "fleet-pre-1.261111.12.dump.verified", "unrelated.dump",
+	}
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(dumps, name), []byte("archive"), 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if !exists(filepath.Join(dumps, "fleet-pre-1.261111.3-without-event.dump")) {
-		t.Fatal("refused release's dump pruned")
+	freed, err := pruneDumps(dumps, &State{Refused: map[string]string{"1.261111.12": "unhealthy"}}, "1.261111.11")
+	if err != nil || freed == 0 {
+		t.Fatalf("pruned bytes = %d, error = %v", freed, err)
+	}
+	for i, name := range names {
+		want := i >= 2 && i <= 4 || i == 7
+		if exists(filepath.Join(dumps, name)) != want {
+			t.Errorf("retained %s, want %t", name, want)
+		}
+	}
+
+	pending := "fleet-pre-1.261111.13.dump"
+	if err := os.WriteFile(filepath.Join(dumps, pending), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pruneDumps(dumps, &State{}, "1.261111.11"); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(filepath.Join(dumps, names[2])) || !exists(filepath.Join(dumps, pending)) {
+		t.Fatal("an unmarked pending dump displaced an installed migration's restore point")
+	}
+	if !exists(filepath.Join(dumps, pending+".pending")) {
+		t.Fatal("the backup from the older updater was never marked pending")
+	}
+	if _, err := pruneDumps(dumps, &State{}, "1.261111.11"); err != nil {
+		t.Fatal(err)
+	}
+	if !exists(filepath.Join(dumps, names[2])) || !exists(filepath.Join(dumps, pending)) {
+		t.Fatal("a marked pending dump displaced an installed migration's restore point")
+	}
+	if _, err := pruneDumps(dumps, &State{}, "1.261111.13"); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(dumps, names[2])) || exists(filepath.Join(dumps, pending+".pending")) ||
+		!exists(filepath.Join(dumps, pending)) {
+		t.Fatal("a healthy release did not replace the older restore point")
+	}
+	replaced := "fleet-pre-1.261111.14.dump"
+	if err := os.WriteFile(filepath.Join(dumps, replaced), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pruneDumps(dumps, &State{}, "1.261111.13"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pruneDumps(dumps, &State{}, "1.261111.15", "1.261111.13"); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(dumps, replaced)) || exists(filepath.Join(dumps, replaced+".pending")) ||
+		!exists(filepath.Join(dumps, pending)) {
+		t.Fatal("a superseded dump stayed or a completed restore point was removed")
+	}
+	link := filepath.Join(t.TempDir(), "pre-deploy")
+	if err := os.Symlink(dumps, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pruneDumps(link, &State{Refused: map[string]string{"1.261111.13": "unhealthy"}}); err == nil ||
+		!exists(filepath.Join(dumps, pending)) {
+		t.Fatal("retention followed a symlink outside the backup directory")
 	}
 }
 
@@ -501,37 +581,99 @@ func TestLatestConditionalGet(t *testing.T) {
 	}
 }
 
-// The pre-deploy dump runs only for a release that carries a migration the database lacks, or when that cannot be told.
+// Exercise the install path with its real proof selection and a stubbed dump.
 func TestDumpOnlyForMigrations(t *testing.T) {
+	const version = "1.261111.0"
+	now := time.Now().UTC().Truncate(time.Minute).Add(time.Minute)
 	for _, c := range []struct {
-		name, carried, applied string
-		want                   backupMode
+		name, carried, snapshot, invalidate, reliesOn string
+		age                                           time.Duration
+		dump                                          bool
 	}{
-		{"all applied", "1\n2 event-independent", "1\n2", backupSkip},
-		{"old coordinator", "1\n2", "1", backupFull},
-		{"event independent", "1\n2 event-independent", "1", backupWithoutEvent},
-		{"mixed pending migrations", "1\n2 event-independent\n3", "1", backupFull},
-		{"unreadable list", "", "1", backupFull},
-		{"invalid metadata", "1\n2 unexpected", "1", backupFull},
+		{name: "all applied", carried: "1"},
+		{name: "recent nightly", carried: "1\n2 reuse-safe", snapshot: "daily/fleet-20261211.dump", age: time.Hour, reliesOn: "daily/fleet-20261211.dump"},
+		{name: "newer pre-deploy", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-1.261110.3.dump", age: time.Hour, reliesOn: "pre-deploy/fleet-pre-1.261110.3.dump"},
+		{name: "exact boundary", carried: "1\n2 reuse-safe", snapshot: "daily/fleet-20261211.dump", age: 24 * time.Hour, reliesOn: "daily/fleet-20261211.dump"},
+		{name: "stale", carried: "1\n2 reuse-safe", snapshot: "daily/fleet-20261211.dump", age: 24*time.Hour + time.Second, dump: true},
+		{name: "future", carried: "1\n2 reuse-safe", snapshot: "daily/fleet-20261211.dump", age: -time.Hour, dump: true},
+		{name: "unproved", carried: "1\n2 reuse-safe", snapshot: "daily/fleet-20261211.dump", age: time.Hour, invalidate: "missing", dump: true},
+		{name: "replaced", carried: "1\n2 reuse-safe", snapshot: "daily/fleet-20261211.dump", age: time.Hour, invalidate: "changed", dump: true},
+		{name: "partial archive", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-1.261110.3-without-event.dump", age: time.Hour, dump: true},
+		{name: "pending archive", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-1.261110.3.dump", age: time.Hour, invalidate: "pending", dump: true},
+		{name: "retry own pending archive", carried: "1\n2 reuse-safe", snapshot: "pre-deploy/fleet-pre-" + version + ".dump", age: time.Hour, invalidate: "pending", reliesOn: "pre-deploy/fleet-pre-" + version + ".dump"},
+		{name: "fresh even when verified", carried: "1\n2 reuse-safe\n3", snapshot: "daily/fleet-20261211.dump", age: time.Hour, dump: true},
+		{name: "older staged coordinator", carried: "1\n2", dump: true},
+		{name: "unreadable list", dump: true},
+		{name: "invalid metadata", carried: "1\n2 unexpected", dump: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFixture(t)
 			f.p.dump = true
-			got := backupSkip
-			f.u.dumpCmd = func(ver, file string, omitEvent bool) error {
-				got = backupFull
-				if omitEvent {
-					got = backupWithoutEvent
+			f.u.backupDir = t.TempDir()
+			f.u.now = func() time.Time { return now }
+			writeArchive := func(relative string, age time.Duration, invalidate string) {
+				t.Helper()
+				file := filepath.Join(f.u.backupDir, relative)
+				if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+					t.Fatal(err)
 				}
-				if filepath.Base(file) != dumpName(ver, omitEvent) {
+				if err := os.WriteFile(file, []byte("archive"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(file, now.Add(-age), now.Add(-age)); err != nil {
+					t.Fatal(err)
+				}
+				info, err := os.Stat(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if invalidate != "missing" {
+					if err := os.WriteFile(file+".verified", []byte(archiveIdentity(info)), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if invalidate == "changed" {
+					if err := os.WriteFile(file, []byte("different archive"), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if invalidate == "pending" {
+					if err := os.WriteFile(file+".pending", nil, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if c.snapshot != "" {
+				writeArchive(c.snapshot, c.age, c.invalidate)
+			}
+			if c.name == "newer pre-deploy" {
+				writeArchive("daily/fleet-20261211.dump", 2*time.Hour, "")
+			}
+			var dumped bool
+			var relied string
+			f.u.backupReport = func(job, status, detail string) error {
+				if job != "pre-deploy-reuse" || status != "ok" {
+					t.Fatalf("wrong reuse receipt: %s %s %s", job, status, detail)
+				}
+				relied = detail
+				return nil
+			}
+			f.u.dumpCmd = func(ver, file string) error {
+				dumped = true
+				if filepath.Base(file) != "fleet-pre-"+ver+".dump" {
 					t.Fatalf("wrong archive name: %s", file)
 				}
 				return nil
 			}
-			f.u.migrates = func(string) (backupMode, error) { return migrationBackup(c.carried, c.applied) }
-			f.release("1.261111.0", 0)
-			if r := f.run("1.261111.0"); r.State != "ok" || got != c.want {
-				t.Fatalf("%+v, backup mode %v, want %v", r, got, c.want)
+			f.u.migrates = func(string) (backupMode, error) { return migrationBackup(c.carried, "1") }
+			f.release(version, 0)
+			r := f.run(version)
+			wantReceipt := ""
+			if c.reliesOn != "" {
+				wantReceipt = "release=" + version + " archive=" + c.reliesOn
+			}
+			if r.State != "ok" || dumped != c.dump || relied != wantReceipt {
+				t.Fatalf("%+v, dumped=%t want %t, reused=%q want %q", r, dumped, c.dump, relied, wantReceipt)
 			}
 		})
 	}

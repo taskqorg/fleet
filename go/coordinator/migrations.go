@@ -102,17 +102,29 @@ func migrationsText() string {
 // migrationIDs: the ids this build carries, one per line (`fleet-coordinator migrations`). fleet-update dumps the
 // database before a release only when one of them is missing from schema_migration (docs/designs/fleet-self-update.md,
 // step 8).
-func migrationIDs(backupMetadata bool) (string, error) {
+func migrationIDs(backupMode, applied string, pinnedIndexTyped bool) (string, error) {
 	ms, err := migrations()
 	if err != nil {
 		return "", err
 	}
+	have := map[string]bool{}
+	for _, id := range strings.Fields(applied) {
+		have[id] = true
+	}
 	ids := make([]string, len(ms))
+	priorPending := false
 	for i, m := range ms {
 		ids[i] = m.id
 		firstLine, _, _ := strings.Cut(m.body, "\n")
-		if backupMetadata && firstLine == "-- fleet: event-independent" {
+		switch {
+		case backupMode == "1" && firstLine == "-- fleet: event-independent":
 			ids[i] += " event-independent"
+		case backupMode == "2" && !have[m.id]:
+			if migrationReusesBackup(m.body) ||
+				(!priorPending && pinnedIndexTyped && m.id == pinnedIndexMigrationID && shippedPinnedIndex(m.body)) {
+				ids[i] += " reuse-safe"
+			}
+			priorPending = true
 		}
 	}
 	return strings.Join(ids, "\n"), nil
@@ -256,14 +268,21 @@ func applyMigrations(ctx context.Context, url string, ms []migration) error {
 }
 
 func applyMigrationSteps(ctx context.Context, conn *pgx.Conn, ms []migration) error {
-	if err := migrateLocked(ctx, conn, func(_ *db.Queries, tx pgx.Tx) error {
+	if err := migrateLocked(ctx, conn, "", func(_ *db.Queries, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, migrationLedgerDDL, pgx.QueryExecModeSimpleProtocol)
 		return err
 	}); err != nil {
 		return fmt.Errorf("migration ledgers: %w", err)
 	}
 	for _, m := range ms {
-		err := migrateLocked(ctx, conn, func(q *db.Queries, tx pgx.Tx) error {
+		pinnedIndex := m.id == pinnedIndexMigrationID && shippedPinnedIndex(m.body)
+		var isolation pgx.TxIsoLevel
+		if pinnedIndex {
+			// The type check must use a snapshot taken after the table lock,
+			// even when the connection defaults to Repeatable Read.
+			isolation = pgx.ReadCommitted
+		}
+		err := migrateLocked(ctx, conn, isolation, func(q *db.Queries, tx pgx.Tx) error {
 			// Decided under the lock: another coordinator may have applied this migration while this one waited for it.
 			if applied, err := q.MigrationApplied(ctx, m.id); err != nil || applied {
 				return err
@@ -274,9 +293,15 @@ func applyMigrationSteps(ctx context.Context, conn *pgx.Conn, ms []migration) er
 			if err := q.MigrationScope(ctx); err != nil {
 				return err
 			}
-			// Simple protocol: the whole migration runs as one multi-statement query inside the transaction.
-			if _, err := tx.Exec(ctx, m.body, pgx.QueryExecModeSimpleProtocol); err != nil {
-				return err
+			if pinnedIndex {
+				if err := applyShippedPinnedIndex(ctx, q); err != nil {
+					return err
+				}
+			} else {
+				// Simple protocol runs the whole migration in one query inside the transaction.
+				if _, err := tx.Exec(ctx, m.body, pgx.QueryExecModeSimpleProtocol); err != nil {
+					return err
+				}
 			}
 			if m.id == taskSiteReleaseMigration {
 				if err := installTaskSiteReleaseSchema(ctx, tx); err != nil {
@@ -290,6 +315,32 @@ func applyMigrationSteps(ctx context.Context, conn *pgx.Conn, ms []migration) er
 		}
 	}
 	return nil
+}
+
+// Keep the shipped migration immutable. Resolve its one statement against the
+// PostgreSQL catalog even when the migration connection uses another search path.
+func applyShippedPinnedIndex(ctx context.Context, q *db.Queries) error {
+	searchPath, err := q.MigrationSearchPath(ctx)
+	if err != nil {
+		return err
+	}
+	if err := q.MigrationSetSearchPath(ctx, "pg_catalog, pg_temp"); err != nil {
+		return err
+	}
+	if err := q.MigrationLockPinnedIndexTable(ctx); err != nil {
+		return err
+	}
+	typed, err := q.MigrationPinnedIndexColumns(ctx)
+	if err != nil {
+		return err
+	}
+	if !typed {
+		return errors.New("pinned execution index requires public.execution definitions jsonb and started_at timestamptz")
+	}
+	if err := q.MigrationCreatePinnedIndex(ctx); err != nil {
+		return err
+	}
+	return q.MigrationSetSearchPath(ctx, searchPath)
 }
 
 // The canonical definitions load in dependency order.
@@ -319,7 +370,7 @@ func schemaFiles() ([]schemaFile, error) {
 
 func applySchemaFiles(ctx context.Context, conn *pgx.Conn, files []schemaFile) error {
 	for _, file := range files {
-		err := migrateLocked(ctx, conn, func(q *db.Queries, tx pgx.Tx) error {
+		err := migrateLocked(ctx, conn, "", func(q *db.Queries, tx pgx.Tx) error {
 			have, err := q.SchemaFileHash(ctx, file.name)
 			if err == nil && have == file.hash {
 				return nil

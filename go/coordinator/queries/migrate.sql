@@ -25,3 +25,24 @@ ON CONFLICT (name) DO UPDATE SET sha256 = excluded.sha256, applied_at = now();
 -- name: MigrationScope :exec
 -- Every migration sees every row: all projects and tombstoned rows (FORCE ROW LEVEL SECURITY applies to the owner too).
 SELECT set_config('fleet.project_ids', '*', true), set_config('fleet.deleted', 'on', true);
+
+-- name: MigrationSearchPath :one
+SELECT pg_catalog.current_setting('search_path')::pg_catalog.text;
+
+-- name: MigrationSetSearchPath :exec
+SELECT pg_catalog.set_config('search_path', sqlc.arg(search_path)::pg_catalog.text, true);
+
+-- name: MigrationLockPinnedIndexTable :exec
+LOCK TABLE public.execution IN SHARE MODE;
+
+-- name: MigrationPinnedIndexColumns :one
+SELECT (count(*) = 2)::boolean
+FROM pg_catalog.pg_attribute
+WHERE attrelid = 'public.execution'::pg_catalog.regclass AND NOT attisdropped
+  AND ((attname = 'definitions' AND atttypid = 'pg_catalog.jsonb'::pg_catalog.regtype)
+    OR (attname = 'started_at' AND atttypid = 'pg_catalog.timestamptz'::pg_catalog.regtype));
+
+-- name: MigrationCreatePinnedIndex :exec
+-- The runner uses a catalog-only expression scope for the immutable old index migration.
+CREATE INDEX IF NOT EXISTS execution_pinned ON public.execution (started_at)
+WHERE jsonb_typeof(definitions) = 'array' AND definitions <> '[]'::jsonb;

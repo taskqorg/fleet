@@ -15,16 +15,21 @@ var restorePostgresScript string
 const postgresBackupUnit = "fleet-postgres-backup"
 
 func installPostgresBackup() {
-	const service = "/etc/systemd/system/" + postgresBackupUnit + ".service"
+	installPostgresJob(postgresBackupUnit, "PostgreSQL dump", "backup-postgres", "03:30:00", true)
+	installPostgresJob("fleet-postgres-restore-proof", "PostgreSQL restore proof", "prove-postgres-backup", "05:15:00", false)
+}
+
+func installPostgresJob(unit, description, subcommand, schedule string, firstRun bool) {
+	service := "/etc/systemd/system/" + unit + ".service"
 	loadTrigger(&trigger{
 		file: service,
 		body: []byte(`[Unit]
-Description=Fleet nightly PostgreSQL dump
+Description=Fleet ` + description + `
 After=postgresql.service
 
 [Service]
 Type=oneshot
-ExecStart=/opt/fleet/update/fleet-update backup-postgres
+ExecStart=/opt/fleet/update/fleet-update ` + subcommand + `
 WorkingDirectory=/
 UMask=0077
 Nice=19
@@ -35,29 +40,32 @@ IOSchedulingClass=idle
 	if !exists(service) {
 		return
 	}
+	steps := []step{
+		{argv: []string{"systemctl", "daemon-reload"}},
+		{argv: []string{"systemctl", "enable", unit + ".timer"}},
+		{argv: []string{"systemctl", "restart", unit + ".timer"}},
+	}
+	if firstRun {
+		steps = append(steps, step{argv: []string{"systemctl", "start", "--no-block", unit + ".service"}})
+	}
 	loadTrigger(&trigger{
-		file: "/etc/systemd/system/" + postgresBackupUnit + ".timer",
+		file: "/etc/systemd/system/" + unit + ".timer",
 		body: []byte(`[Unit]
-Description=Fleet nightly PostgreSQL dump
+Description=Fleet ` + description + `
 
 [Timer]
-OnCalendar=*-*-* 03:30:00 UTC
+OnCalendar=*-*-* ` + schedule + ` UTC
 Persistent=true
 
 [Install]
 WantedBy=timers.target
 `),
-		load: []step{
-			{argv: []string{"systemctl", "daemon-reload"}},
-			{argv: []string{"systemctl", "enable", postgresBackupUnit + ".timer"}},
-			{argv: []string{"systemctl", "restart", postgresBackupUnit + ".timer"}},
-			{argv: []string{"systemctl", "start", "--no-block", postgresBackupUnit + ".service"}},
-		},
+		load: steps,
 	})
 }
 
-func backupPostgres() error {
-	cmd := exec.Command("/bin/bash", "-c", backupPostgresScript, "fleet-postgres-backup", "/backup/fleet", restorePostgresScript)
+func backupPostgres(mode string) error {
+	cmd := exec.Command("/bin/bash", "-c", backupPostgresScript, "fleet-postgres-backup", backupRoot, restorePostgresScript, mode, fleetBackupScript, "/var/lib/fleet-update/postgres-backup.lock")
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	return cmd.Run()
 }
