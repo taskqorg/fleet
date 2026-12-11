@@ -77,9 +77,11 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 			closedPR.ClosedAt = "2026-12-11T13:00:00Z"
 			observed.closed = []ghPull{closedPR}
 		}
+		ci := githubDeliveryFacts(observed, time.Now())
+		ci.OpenListReadAt = observed.openReadAt
 		return deliverySnapRepo{
 			Projects: []string{project}, Delivered: []deliverySnapPR{{deliveryMergedPR: pr, SnapDelivered: installed}},
-			CI: githubDeliveryFacts(observed, time.Now()),
+			CI: ci,
 		}
 	}
 	save := func(repo deliverySnapRepo) {
@@ -196,6 +198,9 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 	snapshot(true, true)
 	register(409, "The superseded revision needs a matching open delivery observation")
 	snapshot(true, false)
+	lifecycleSQL(t, e, "UPDATE task SET result_destination='Reviewed pull request in owner/other-repo' WHERE id=$1", id)
+	register(409, "The selected pull request has no matching verified installation")
+	lifecycleSQL(t, e, "UPDATE task SET result_destination='Reviewed pull request in TASKQORG/FLEET' WHERE id=$1", id)
 	register(200, "")
 	poll(head)
 	checkRecovery("", false)
@@ -212,12 +217,21 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 	snapshot(true, true)
 	poll("")
 	checkRecovery(head, false) // A newer closure removes the retained-open fallback.
-	closure := observedRepo(true, true)
-	revision := closure.CI.Changes[42]
-	revision.ObservedAt = time.Now().Add(-time.Second)
-	closure.CI.Changes[42] = revision
+	snapshot(true, false)      // A partial poll must fence off the older good snapshot.
+	priorRepo := deliveryRepo{projects: []string{project}, delivered: []deliveryMergedPR{pr}, ci: observedRepo(true, false).CI}
+	partial := priorRepo
+	partial.problem = "invented workflow read failure"
+	closedAt := time.Now().Add(-time.Second)
+	closure := fleetPartialRecoveryEvidence(&partial, &priorRepo, ghRepo{
+		closed: []ghPull{{Number: 42, Head: ghPullHead{Ref: branch, SHA: head}}}, closedReadAt: closedAt,
+	})
+	if revision := partial.ci.Changes[42]; !revision.Closed || !revision.ObservedAt.Equal(closedAt) {
+		t.Fatalf("partial repository lost its observed closure: %+v", revision)
+	}
 	current = &closure
-	duplicateReadAt = revision.ObservedAt.Add(-time.Second)
+	poll("")
+	checkRecovery(head, false) // A denied individual read cannot reuse the older good snapshot.
+	duplicateReadAt = closedAt.Add(-time.Second)
 	poll(head)
 	checkRecovery(head, false) // An older individual open observation cannot clear the Problem either.
 	duplicateReadAt = time.Time{}
@@ -240,9 +254,28 @@ func TestInstalledDeliveryRecoverySelection(t *testing.T) {
 
 	changed := duplicate
 	changed.HeadSHA = strings.Repeat("e", 40)
+	fresh = observedRepo(true, false)
+	fresh.Items = []contract.DeliveryItem{{Repo: githubPublicRepo, Number: 42, Url: duplicate.URL,
+		Stage: contract.DeliveryStagePrOpen, Branch: &branch, HeadSha: &head}}
+	current = &fresh
 	poll(changed.HeadSHA)
 	checkRecovery(changed.HeadSHA, false)
-	match(changed, "ambiguous")
+	if err := e.appStore.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		state := (deliverySnapshot{Repos: map[string]deliverySnapRepo{githubPublicRepo: fresh}}).state()
+		if err := observeTaskDeliveries(q, state.repos); err != nil {
+			return err
+		}
+		proof, err := q.db().TaskDeliveryProof(q.ctx(), id)
+		if err != nil {
+			return err
+		}
+		if stage := jsonPathString(proof.Proof, "stage"); stage != "ambiguous" {
+			return fmt.Errorf("delivery correlated as %q with a newer competing head", stage)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	snapshot(false, false)
 	match(duplicate, "ambiguous")

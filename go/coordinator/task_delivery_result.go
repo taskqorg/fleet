@@ -56,8 +56,7 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 			switch it.Stage {
 			case contract.DeliveryStagePrOpen, contract.DeliveryStagePrCi, contract.DeliveryStagePrFailed,
 				contract.DeliveryStageMqWait, contract.DeliveryStageMqCi, contract.DeliveryStageMqFailed:
-				candidates = append(candidates, deliveryMergedPR{Repo: it.Repo, Number: it.Number, URL: it.Url,
-					Branch: deref(it.Branch), HeadSHA: deref(it.HeadSha), Stage: string(it.Stage)})
+				candidates = append(candidates, openTaskDeliveryCandidate(it, repo.ci))
 				reposByURL[it.Url] = repo
 			}
 		}
@@ -92,6 +91,24 @@ func observeTaskDeliveries(q *Request, repos map[string]*deliveryRepo) error {
 		}
 	}
 	return nil
+}
+
+func openTaskDeliveryCandidate(it contract.DeliveryItem, ci deliveryEvidence) deliveryMergedPR {
+	pr := deliveryMergedPR{Repo: it.Repo, Number: it.Number, URL: it.Url,
+		Branch: deref(it.Branch), HeadSHA: deref(it.HeadSha), Stage: string(it.Stage)}
+	if pr.Repo != githubPublicRepo || pr.URL != fleetDeliveryPRURL(pr.Number) {
+		return pr
+	}
+	revision := ci.Changes[pr.Number]
+	if revision.Branch != pr.Branch || revision.ObservedAt.IsZero() || revision.ObservedAt.Before(ci.OpenListReadAt) {
+		return pr
+	}
+	if revision.Closed {
+		pr.HeadSHA, pr.Stage = revision.Head, "closed"
+	} else if revision.Head != pr.HeadSHA {
+		pr.HeadSHA, pr.Stage = revision.Head, string(contract.DeliveryStagePrOpen)
+	}
+	return pr
 }
 
 func retainTaskDelivery(q *Request, t db.Task, pr deliveryMergedPR) error {
@@ -1467,16 +1484,18 @@ func standalonePRRef(dest string) (deliveryPRRef, bool) {
 	return deliveryPRRef{}, false
 }
 
-func githubPRDestinationMatches(dest, repo string) bool {
+func githubPRDestinationRepo(dest string) (string, bool) {
 	normalized := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(dest, ".")))
 	m := githubPRDestinationPattern.FindStringSubmatch(normalized)
 	if m == nil {
-		return false
+		return "", false
 	}
-	if m[1] == "" {
-		return true
-	}
-	return repo != "" && strings.EqualFold(repo, strings.Trim(m[1], "`"))
+	return strings.Trim(m[1], "`"), true
+}
+
+func githubPRDestinationMatches(dest, repo string) bool {
+	target, ok := githubPRDestinationRepo(dest)
+	return ok && (target == "" || strings.EqualFold(repo, target))
 }
 
 func deliverySuppliesResult(t db.Task, pr deliveryMergedPR) bool {

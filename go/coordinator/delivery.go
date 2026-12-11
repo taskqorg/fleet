@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -528,12 +529,14 @@ func deliveryPass(ctx context.Context, a *App) error {
 			}
 			// The read is made for the first project listing the repository (its token's access check).
 			if body, _, err = githubRead(readCtx, a, t.projects[0], r.tool, map[string]string{"owner": t.owner, "repo": t.repo}); err == nil {
+				err = json.Unmarshal(body, r.into)
+			}
+			if err == nil {
 				if r.tool == "pulls_open" {
 					g.openReadAt = replyAt
 				} else if r.tool == "pulls_closed" {
 					g.closedReadAt = replyAt
 				}
-				err = json.Unmarshal(body, r.into)
 			}
 			if err != nil {
 				break // the rest would be thrown away, and a rate limit only grows with more reads
@@ -548,8 +551,14 @@ func deliveryPass(ctx context.Context, a *App) error {
 		name := t.owner + "/" + t.repo
 		if err != nil {
 			// The last good items of this repository stand; it records no sample this pass (a gap, not a dip).
-			deliveryCIWorkerPass(pollCtx, a, recoveryRef, t.projects, nil, readRecovery)
-			return retain(err)
+			result, retainErr := retain(err)
+			if recoveryRef == fleetDeliveryRepo && !g.closedReadAt.IsZero() {
+				evidence := fleetPartialRecoveryEvidence(result.repo, prev.repos[key], g)
+				deliveryCIWorkerPassWithEvidence(pollCtx, a, recoveryRef, t.projects, nil, readRecovery, &evidence, nil)
+			} else {
+				deliveryCIWorkerPass(pollCtx, a, recoveryRef, t.projects, nil, readRecovery)
+			}
+			return result, retainErr
 		}
 		// Failed checks: the latest finished pull_request runs, through the key only (never the keyless budget) and not
 		// required: a connection that does not grant runs_completed_pr leaves failed checks unseen, not the repository.
@@ -719,6 +728,25 @@ func deliveryPass(ctx context.Context, a *App) error {
 		}
 	}
 	return nil
+}
+
+// Keep positive closure observations even if the rest of the repository poll failed.
+func fleetPartialRecoveryEvidence(repo, last *deliveryRepo, partial ghRepo) deliverySnapRepo {
+	changes := maps.Clone(repo.ci.Changes)
+	if changes == nil {
+		changes = map[int64]deliveryRevision{}
+	}
+	for number, revision := range githubDeliveryFacts(partial, repo.checkedAt).Changes {
+		if revision.Closed && !revision.ObservedAt.Before(changes[number].ObservedAt) {
+			changes[number] = revision
+		}
+	}
+	repo.ci.Changes = changes
+	evidence := snapshotDeliveryRepo(repo)
+	if last != nil {
+		evidence.Problem = last.problem // Recovery previously used the last retained installation on this path.
+	}
+	return evidence
 }
 
 // snapshotDeliveredPRs returns the latest cached delivered pull requests without reading GitHub.

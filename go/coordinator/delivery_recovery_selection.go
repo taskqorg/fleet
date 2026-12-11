@@ -56,7 +56,8 @@ func deliveryRecoverySelections(q *Request, tasks []string) (map[string]delivery
 
 func (s deliveryRecoverySelection) installed(pr deliveryMergedPR, task db.Task, req taskCompletionReq, policy deliveryProjectPolicy) bool {
 	destination := deref(task.ResultDestination)
-	if strings.Contains(destination, "/-/merge_requests/") {
+	repo, _ := githubPRDestinationRepo(destination)
+	if strings.Contains(destination, "/-/merge_requests/") || repo != "" && !strings.EqualFold(repo, pr.Repo) {
 		return false
 	}
 	return pr.Repo == githubPublicRepo && pr.URL == fleetDeliveryPRURL(pr.Number) &&
