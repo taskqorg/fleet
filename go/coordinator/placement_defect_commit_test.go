@@ -106,6 +106,22 @@ func TestFleetPublisherWaitAndPlacementDefectRecovery(t *testing.T) {
 	if got := e.app.defectProducer.Observe(now.Add(PlacementDefectWindow), resource, RefusalHostForge, "Invented forge refusal", project); got != nil {
 		t.Fatalf("publishing readiness left a pre-recovery refusal in the persistence window: %+v", got)
 	}
+
+	// A second pass can see the committed Problem before MarkOpened runs.
+	raised := e.app.defectProducer.Observe(now.Add(2*PlacementDefectWindow), resource, RefusalHostForge, "Invented forge refusal", project)
+	if raised == nil {
+		t.Fatal("expected the refusal to persist")
+	}
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		return problemRaise(q, "placement-defect", *raised)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pass("")
+	e.app.defectProducer.MarkOpened(raised.Cause, project)
+	if placementDefectOpen(t, e, cause) {
+		t.Fatal("App readiness left a committed Problem open while MarkOpened was pending")
+	}
 }
 
 // placementDefectPass runs fn in a write transaction, as a dispatch pass does,

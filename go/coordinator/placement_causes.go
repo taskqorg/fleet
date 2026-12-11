@@ -298,14 +298,11 @@ func (p *PlacementDefectProducer) MarkOpened(cause, projectID string) {
 	}
 }
 
-func (p *PlacementDefectProducer) projectObservation(cause, projectID string) (observed, opened bool) {
+func (p *PlacementDefectProducer) observedForProject(cause, projectID string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	o := p.obs[cause]
-	if o == nil || o.projectID != projectID {
-		return false, false
-	}
-	return true, o.opened
+	return o != nil && o.projectID == projectID
 }
 
 func (p *PlacementDefectProducer) forgetCause(cause string) {

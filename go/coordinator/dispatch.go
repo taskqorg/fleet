@@ -1019,15 +1019,13 @@ func (a *App) clearAppPublishingDefect(q *Request, host, projectID string) {
 	if a.defectProducer == nil || !txWrites(q.tx) {
 		return
 	}
-	observed, opened := a.defectProducer.projectObservation(cause, projectID)
-	if !observed {
+	if !a.defectProducer.observedForProject(cause, projectID) {
 		return
 	}
-	if opened {
-		if err := problemsCloseOf(q, db.ProblemsOpenOfParams{Causes: []string{cause}}, "GitHub App publishing route ready on "+host); err != nil {
-			log.Printf("placement defect close %s: %v", cause, err)
-			return
-		}
+	// The Problem can already be committed while its MarkOpened callback is pending.
+	if err := problemsCloseOf(q, db.ProblemsOpenOfParams{Causes: []string{cause}}, "GitHub App publishing route ready on "+host); err != nil {
+		log.Printf("placement defect close %s: %v", cause, err)
+		return
 	}
 	afterCommit(q, func() { a.defectProducer.forgetCause(cause) })
 }
@@ -1045,7 +1043,7 @@ func (a *App) clearPlacementDefects(q *Request, resource, reason string) {
 	// Starts that skip publishing cannot establish recovery of Fleet's App route.
 	var excludedCause string
 	appForgeCause := defectProblemCause(resource, RefusalHostForge)
-	if observed, _ := a.defectProducer.projectObservation(appForgeCause, "fleet"); observed {
+	if a.defectProducer.observedForProject(appForgeCause, "fleet") {
 		excludedCause = appForgeCause
 		causes = slices.DeleteFunc(causes, func(cause string) bool { return cause == excludedCause })
 	}
