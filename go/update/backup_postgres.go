@@ -96,6 +96,24 @@ func (a postgresArchive) identity() string {
 	return fmt.Sprintf("%d %d %d %d", st.Dev, st.Ino, a.info.Size(), a.info.ModTime().UnixNano())
 }
 
+// After a reboot a previously recorded runtime rejection may be gone. Require
+// a completed proof from this boot before using an archive for an install.
+func backupProofBoot() (string, error) {
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(boot))
+	if id == "" {
+		return "", errors.New("missing PostgreSQL proof boot identity")
+	}
+	return id, nil
+}
+
+func (a postgresArchive) qualification(boot string) string {
+	return boot + " " + a.identity()
+}
+
 func newestVerifiedArchive(root string, now time.Time, eligible func(string) bool) postgresArchive {
 	best := newestArchiveIn(root, "daily", now, true, nil)
 	pre := newestArchiveIn(root, "pre-deploy", now, true, eligible)
@@ -107,6 +125,14 @@ func newestVerifiedArchive(root string, now time.Time, eligible func(string) boo
 
 func newestArchiveIn(root, dir string, now time.Time, verified bool, eligible func(string) bool) postgresArchive {
 	var best postgresArchive
+	var boot string
+	if verified {
+		var err error
+		boot, err = backupProofBoot()
+		if err != nil {
+			return best
+		}
+	}
 	entries, err := os.ReadDir(filepath.Join(root, dir))
 	if err != nil {
 		return best
@@ -146,11 +172,11 @@ func newestArchiveIn(root, dir string, now time.Time, verified bool, eligible fu
 			}
 			// Only a small regular file written by the proof runner qualifies.
 			st, err := os.Lstat(marker)
-			if err != nil || !st.Mode().IsRegular() || st.Size() > 128 {
+			if err != nil || !st.Mode().IsRegular() || st.Size() > 192 {
 				continue
 			}
 			var proof string
-			if !readJSON(marker, &proof) || proof != a.identity() {
+			if !readJSON(marker, &proof) || proof != a.qualification(boot) {
 				continue
 			}
 		}
@@ -217,7 +243,11 @@ func restorePostgresArchive(archive postgresArchive, now time.Time) (string, err
 	if err != nil || !info.Mode().IsRegular() || (postgresArchive{archive.path, info}).identity() != archive.identity() {
 		return detail + " reason=archive_changed", errors.New("archive changed while restoring")
 	}
-	if err := asFleetBackup("record-backup-proof", filepath.Base(archive.path), archive.identity()); err != nil {
+	boot, err := backupProofBoot()
+	if err != nil {
+		return detail + " reason=boot_identity_unavailable", err
+	}
+	if err := asFleetBackup("record-backup-proof", filepath.Base(archive.path), archive.qualification(boot)); err != nil {
 		return detail + " reason=proof_write_failed", err
 	}
 	return detail, nil

@@ -27,6 +27,12 @@ func TestMigrationBackupClassification(t *testing.T) {
 	if !migrationBackupReusable("ALTER TABLE task ADD COLUMN ready boolean DEFAULT false NOT NULL;") {
 		t.Fatal("a constant default on an added column needs no marker")
 	}
+	if !migrationBackupReusable("ALTER TABLE task ADD COLUMN settings jsonb NOT NULL DEFAULT '{}'::jsonb;") {
+		t.Fatal("a literal default cast to jsonb needs no marker")
+	}
+	if migrationBackupReusable("ALTER TABLE task ADD COLUMN value custom.type DEFAULT 'x'::custom.type;") {
+		t.Fatal("a user-defined cast needs explicit review")
+	}
 	if migrationBackupReusable("ALTER TABLE task ADD COLUMN value integer DEFAULT call_user_function();") {
 		t.Fatal("an opaque default needs explicit review")
 	}

@@ -111,7 +111,7 @@ func rejectedBackupProofs(root, name string) []string {
 }
 
 func changeBackupProof(name, identity string, rejected bool) error {
-	if name != filepath.Base(name) || !strings.HasSuffix(name, ".dump") || len(identity) > 128 {
+	if name != filepath.Base(name) || !strings.HasSuffix(name, ".dump") || len(identity) > 192 {
 		return errors.New("invalid backup proof")
 	}
 	dir := filepath.Join(fleetBackupDir, ".proofs")

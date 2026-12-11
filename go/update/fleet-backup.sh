@@ -92,6 +92,12 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
 before=$(disk_free)
+stage=garage_retry_cleanup
+pending_proof="$dest/.garage-proof-pending"
+if [[ -e $pending_proof && ! -e $dest/.garage-verified ]]; then
+    rm -rf -- "$mirror"
+fi
+stage=setup
 work=$(mktemp -d "$root/.garage.XXXXXXXX")
 printf '%s\n' "$before" > "$work/free"
 (while sleep 1; do disk_free >> "$work/free" || exit 1; done) &
@@ -139,10 +145,6 @@ if ((${#old_clickhouse[@]} > 0)); then
 fi
 
 stage=garage_sync
-pending_proof="$dest/.garage-proof-pending"
-if [[ -e $pending_proof && ! -e $dest/.garage-verified ]]; then
-    rm -rf -- "$mirror"
-fi
 if [[ ! -d $mirror ]]; then
     touch -- "$pending_proof"
     # rclone v1.60 can overwrite local files in place. Move replaced and

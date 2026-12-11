@@ -55,7 +55,7 @@ func migrationAddsDataOnly(node *pg.Node) bool {
 				return false
 			}
 			column := alter.Def.GetColumnDef()
-			if column == nil || (column.RawDefault != nil && column.RawDefault.GetAConst() == nil) {
+			if column == nil || (column.RawDefault != nil && !literalBackupDefault(column.RawDefault)) {
 				return false
 			}
 			for _, item := range column.Constraints {
@@ -65,7 +65,7 @@ func migrationAddsDataOnly(node *pg.Node) bool {
 				}
 				switch constraint.Contype {
 				case pg.ConstrType_CONSTR_DEFAULT:
-					if constraint.RawExpr.GetAConst() == nil {
+					if !literalBackupDefault(constraint.RawExpr) {
 						return false
 					}
 				case pg.ConstrType_CONSTR_NULL, pg.ConstrType_CONSTR_NOTNULL:
@@ -74,6 +74,30 @@ func migrationAddsDataOnly(node *pg.Node) bool {
 				}
 			}
 		}
+		return true
+	}
+	return false
+}
+
+// Constant casts to built-in types cannot run user migration functions.
+func literalBackupDefault(expr *pg.Node) bool {
+	if expr.GetAConst() != nil {
+		return true
+	}
+	cast := expr.GetTypeCast()
+	if cast == nil || !literalBackupDefault(cast.Arg) {
+		return false
+	}
+	names := cast.TypeName.GetNames()
+	if len(names) == 2 && names[0].GetString_().GetSval() == "pg_catalog" {
+		names = names[1:]
+	}
+	if len(names) != 1 {
+		return false
+	}
+	switch names[0].GetString_().GetSval() {
+	case "bool", "int2", "int4", "int8", "numeric", "float4", "float8", "text", "varchar",
+		"json", "jsonb", "uuid", "date", "time", "timetz", "timestamp", "timestamptz", "interval", "bytea":
 		return true
 	}
 	return false

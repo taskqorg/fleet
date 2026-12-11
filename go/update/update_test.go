@@ -507,10 +507,14 @@ func TestLatestConditionalGet(t *testing.T) {
 
 // Reuse only a current full restore proof for a data-preserving migration.
 func TestDumpOnlyForMigrations(t *testing.T) {
+	boot, err := backupProofBoot()
+	if err != nil {
+		t.Skip("PDS18 boot identity is unavailable")
+	}
 	for _, c := range []struct {
-		name, carried, applied          string
-		age                             time.Duration
-		proof, changed, preDeploy, dump bool
+		name, carried, applied                     string
+		age                                        time.Duration
+		proof, otherBoot, changed, preDeploy, dump bool
 	}{
 		{name: "all applied", carried: "1\n2 backup-reuse", applied: "1\n2"},
 		{name: "fresh nightly", carried: "1\n2 backup-reuse", applied: "1", age: time.Hour, proof: true},
@@ -518,6 +522,7 @@ func TestDumpOnlyForMigrations(t *testing.T) {
 		{name: "stale", carried: "1\n2 backup-reuse", applied: "1", age: 24*time.Hour + time.Second, proof: true, dump: true},
 		{name: "future", carried: "1\n2 backup-reuse", applied: "1", age: -time.Second, proof: true, dump: true},
 		{name: "unverified", carried: "1\n2 backup-reuse", applied: "1", dump: true},
+		{name: "different boot", carried: "1\n2 backup-reuse", applied: "1", proof: true, otherBoot: true, dump: true},
 		{name: "replaced archive", carried: "1\n2 backup-reuse", applied: "1", proof: true, changed: true, dump: true},
 		{name: "destructive alongside safe migration", carried: "1\n2 backup-reuse\n3", applied: "1", proof: true, dump: true},
 		{name: "legacy metadata", carried: "1\n2 event-independent", applied: "1", proof: true, dump: true},
@@ -552,7 +557,11 @@ func TestDumpOnlyForMigrations(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := writeJSON(filepath.Join(f.u.backupDir, ".proofs", name), (postgresArchive{path, info}).identity(), 0o600); err != nil {
+				proofBoot := boot
+				if c.otherBoot {
+					proofBoot = "invented-earlier-boot"
+				}
+				if err := writeJSON(filepath.Join(f.u.backupDir, ".proofs", name), (postgresArchive{path, info}).qualification(proofBoot), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
