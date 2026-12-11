@@ -259,6 +259,33 @@ func TestWorkerBugsinkProfileExpansion(t *testing.T) {
 
 	const director = "outsider@trial.test"
 	lifecycleSQL(t, e, `INSERT INTO person_grant(email,object_kind,object_id) VALUES ($1,'project',$2)`, director, mapped)
+	const host = "windows"
+	e.registerHost(t, host)
+	lifecycleSQL(t, e, `INSERT INTO host_observation(id,last_seen_at,payload) VALUES ($1,now(),'{"capabilities":["steer"]}')
+		ON CONFLICT (id) DO UPDATE SET payload=excluded.payload`, host)
+	tasklessSession, tasklessRun := newID(), newID()
+	lifecycleSQL(t, e, `INSERT INTO session(id,project_id,directed_by,payload)
+		VALUES ($1,$2,$3,'{"role":"worker","agentConfig":{"id":"coding-worker","harness":"codex"}}')`, tasklessSession, mapped, director)
+	lifecycleSQL(t, e, `INSERT INTO execution(id,kind,state,observation,session_id,project_id,host_id,directed_by,started_at)
+		VALUES ($1,'agent_run','running','confirmed',$2,$3,$4,$5,now())`, tasklessRun, tasklessSession, mapped, host, director)
+	if err := e.app.store.Write(e.ctx, nil, []string{GLOBAL}, func(q *Request) error {
+		_, err := mintGrantFor(q, mintRun{ExecutionID: &tasklessRun, ProjectID: new(mapped), DirectedBy: new(director), SessionRole: "worker"}, runConnections(nil))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sendSteer := func(request, want string) string {
+		t.Helper()
+		e.opInto(t, "message_send", doc{"sessionId": tasklessSession, "requestId": request, "text": request, "delivery": "steer"}, operator, &doc{})
+		var state, command string
+		err := e.ownerStore.pool.QueryRow(e.ctx, `SELECT state::text,COALESCE(steer_command_id,'') FROM queued_message
+			WHERE session_id=$1 AND request_id=$2`, tasklessSession, request).Scan(&state, &command)
+		if err != nil || state != want {
+			t.Fatalf("taskless message %s = %q, want %q (%v)", request, state, want, err)
+		}
+		return command
+	}
+	commandID := sendSteer("before-narrowing", "steering")
 	checkDirection := func(want bool) {
 		t.Helper()
 		err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
@@ -267,8 +294,19 @@ func TestWorkerBugsinkProfileExpansion(t *testing.T) {
 				return err
 			}
 			allowed, err := mayDirectIssuedRun(q, person, agentExecution{ID: prior, DirectedBy: director, ProjectID: mapped})
-			if err == nil && allowed != want {
+			if err != nil {
+				return err
+			}
+			if allowed != want {
 				t.Errorf("retained turn direction = %t, want %t", allowed, want)
+			}
+			run, err := getExecution(q, tasklessRun)
+			if err != nil {
+				return err
+			}
+			allowed, err = commandHandoutAuthority(q, pollCommandView{ID: commandID, Kind: "steer", HandedOut: new(false)}, run, "agent_run")
+			if err == nil && allowed != want {
+				t.Errorf("taskless steer handout = %t, want %t", allowed, want)
 			}
 			return err
 		})
@@ -282,6 +320,7 @@ func TestWorkerBugsinkProfileExpansion(t *testing.T) {
 		"contextFiles": []doc{{"path": "rules.md", "text": "Bugsink fixture."}},
 	}}, h, &doc{})
 	checkDirection(false)
+	sendSteer("after-narrowing", "queued")
 	if err := e.app.store.Read(e.ctx, nil, func(q *Request) error {
 		run, err := executionMaybe(q, prior)
 		if err != nil {

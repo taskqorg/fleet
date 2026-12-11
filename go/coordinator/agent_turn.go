@@ -603,6 +603,16 @@ func issuedBugsinkScopeCovered(q *Request, executionID, project string) (bool, e
 	return !slices.ContainsFunc(scope, func(p string) bool { return !slices.Contains(current, p) }), nil
 }
 
+func issuedTasklessBugsink(q *Request, run agentExecution) (bool, error) {
+	if run.TaskID != "" || run.ProjectID == "" {
+		return false, nil
+	}
+	scope, err := unscoped(q, func() ([]string, error) {
+		return q.db().ExecutionTokenBugsinkProjects(q.ctx(), run.ID)
+	})
+	return len(scope) > 0, err
+}
+
 // mayDirectIssuedRun uses the stored token for steers and prepared starts.
 func mayDirectIssuedRun(q *Request, sender *Person, run agentExecution) (bool, error) {
 	director := firstString(run.TakenFrom, run.DirectedBy)
@@ -923,12 +933,19 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 	// A run asked to stop takes no steer: the message waits for the next turn (cancelWithStop).
 	steer := queueReason == "" && deref(r.Delivery) == "steer" && active != nil && active.State == "running" && !isTrue(active.StopRequested) &&
 		len(attachments) == 0 && (r.Composer == nil || r.Composer.ExecutionId != nil)
-	if steer && s.TaskID != "" && q.person != nil {
-		allowed, err := mayDirectIssuedRun(q, q.person, *active)
+	var scopedTasklessSteer bool
+	if steer {
+		scopedTasklessSteer, err = issuedTasklessBugsink(q, *active)
 		if err != nil {
 			return none, err
 		}
-		steer = allowed && active.ProjectID == s.ProjectID && active.TaskID == s.TaskID
+		if scopedTasklessSteer || s.TaskID != "" && q.person != nil {
+			allowed, err := mayDirectIssuedRun(q, q.person, *active)
+			if err != nil {
+				return none, err
+			}
+			steer = allowed && active.ProjectID == s.ProjectID && active.TaskID == s.TaskID
+		}
 	}
 	if steer {
 		// The steer goes to the host running the turn, whoever sends it (composer, MCP or agent).
@@ -948,6 +965,12 @@ func agentSubmitFrom(q *Request, r *contract.MessageSendRequest, source, trigger
 				return none, err
 			}
 			m.State, m.SteerCommandID, m.ExecutionID = "steering", c.ID, active.ID
+			if scopedTasklessSteer {
+				m.AuthoritySender = q.person.Email
+				if isManagedMachinePrincipal(q.person) {
+					m.SenderProject = q.agentRunProject
+				}
+			}
 		}
 	}
 	if checkSteerTarget && !startNow && m.State != "steering" {
